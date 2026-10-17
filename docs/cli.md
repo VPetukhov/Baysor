@@ -26,6 +26,7 @@ Xenium `experiment.xenium` manifest. See [Input data](inputs.md).
 | `-g, --gene-column` | `gene` | Gene-name column. |
 | `--qv-column` | `qv` | Quality-value column used by `--min-qv`. |
 | `--min-qv` | `-1` | Drop molecules below this quality value; disabled unless set to a nonnegative value. |
+| `--ignore-input-errors` | off | Drop invalid input rows and continue with a warning instead of stopping. See [input validation](inputs.md#validation-and-error-handling). |
 | `--force-2d` | off | Ignore the z column. |
 | `--x-min`, `--x-max` | −∞, +∞ | Keep molecules within this x range. |
 | `--y-min`, `--y-max` | −∞, +∞ | Keep molecules within this y range. |

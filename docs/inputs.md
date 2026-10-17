@@ -53,6 +53,38 @@ The gene-filter flags are `run`-only; use the corresponding config keys for
 `preview` or `segfree`. Crops are useful for choosing parameters, but use the
 full dataset for [Xenium Ranger import](xenium.md#xenium-explorer-handoff).
 
+## Validation and error handling
+
+Baysor checks every column it uses (`x`, `y`, `z` when used, `gene`, the
+quality column when `--min-qv` is enabled, a prior-label column and
+`confidence`) for missing (null) values, `NaN` / `inf` numbers, unparsable
+values and empty gene names. The same checks run for CSV and Parquet. Row
+numbers in messages are 1-based data rows (the CSV header is not counted).
+
+Broken rows are dropped together with a warning that reports the count per
+problem and a few example rows. When more than `max(10 rows, 0.1 % of rows)`
+are broken, Baysor stops before the expensive segmentation with an error that
+lists the problems and exits non-zero. Pass `--ignore-input-errors` (or set
+`ignore_input_errors` to `true` under `[molecules]`) to drop the broken rows and
+continue with the warning instead. The 0.1 % default keeps isolated dropouts
+manageable while stopping structurally broken files, and the floor of 10 means
+a handful of bad rows in a small file still counts as "few".
+
+The prior-label column is treated differently: a missing label means "not
+assigned to any prior cell" and the molecules are still used, so null or empty
+prior values are reported but the rows are kept and counted as unassigned. Use
+`--unassigned-prior-label` for a non-empty sentinel such as `UNASSIGNED`; the
+default is `0`.
+
+A prior that covers less than 1 % of the molecules is treated as a unit or
+coordinate mismatch (for example an image mask in pixels with molecule
+coordinates in microns, or the reverse). Baysor stops and suggests checking
+the units; `--ignore-input-errors` continues with the ineffective prior. The
+check also runs when `--scale` is given, so a prior cannot be ignored silently.
+If segmentation ends with 0 cells (typically the same mismatch the other way
+round), Baysor stops with an error instead of writing an empty or corrupt
+output bundle.
+
 ## 2D and 3D
 
 A varying z column enables 3D segmentation; missing or constant z gives a 2D

@@ -504,6 +504,55 @@ TEST(Cov5CliRun, ImagePriorNoClusteringTsvWithoutPolygons) {
     EXPECT_GT(std::stod(toml_value(dump, "scale")), 0.0) << dump;
 }
 
+TEST(Cov5CliRun, ZeroCellsGuardStopsBeforeOutputs) {
+    TempDir tmp("run_zero_cells");
+    // Isolated molecules spread over a huge area: with a unit scale the model
+    // finds no cells (the A3 unit-mismatch case).
+    std::string csv = "x,y,gene\n";
+    for (int i = 0; i < 200; ++i) {
+        // Deterministic pseudo-random spread: spacing is many orders of
+        // magnitude larger than the unit scale.
+        csv += std::to_string((i * 7919) % 1000000) + "," +
+               std::to_string((i * 104729) % 1000000) + ",G" + std::to_string(i % 3) + "\n";
+    }
+    const fs::path path = tmp.write("isolated.csv", csv);
+    const fs::path out = tmp.path / "seg";
+
+    auto r = run_cli(tmp, "run '" + path.string() +
+                          "' -m 5 -s 1 --iters 5 --skip-ncv-color -o '" + out.string() + "'");
+    EXPECT_EQ(r.exit_code, 1) << r.out << r.err;
+    EXPECT_NE(r.err.find("segmentation finished with 0 cells"), std::string::npos) << r.err;
+    EXPECT_NE(r.err.find("units"), std::string::npos) << r.err;
+    // Stop before writing the segmentation table and count matrix.
+    EXPECT_FALSE(fs::exists(out / "segmentation.csv"));
+    EXPECT_FALSE(fs::exists(out / "segmentation_counts.loom"));
+}
+
+TEST(Cov5CliRun, PriorCoverageMismatchWithExplicitScaleStops) {
+    TempDir tmp("run_prior_cov");
+    auto csv = write_2d_csv(tmp, 20);
+    // Boundary polygon far outside the molecule bounding box: it is filtered
+    // out, so no molecule gets a prior label.
+    tmp.write("far_bounds.csv", "cell_id,vertex_x,vertex_y\n"
+                                "cell1,1000,1000\ncell1,1000,1100\n"
+                                "cell1,1100,1100\ncell1,1100,1000\n");
+    const fs::path out = tmp.path / "seg";
+
+    // Even with an explicit scale the prior must not be silently ignored (A2).
+    auto r = run_cli(tmp, "run '" + csv.string() + "' '" + tmp.file("far_bounds.csv") +
+                          "' -m 10 -s 2.5 --iters 10 --skip-ncv-color -o '" + out.string() + "'");
+    EXPECT_EQ(r.exit_code, 1) << r.out << r.err;
+    EXPECT_NE((r.out + r.err).find("Prior segmentation covers only"), std::string::npos) << r.out << r.err;
+    EXPECT_NE((r.out + r.err).find("--ignore-input-errors"), std::string::npos) << r.out << r.err;
+
+    // With the override flag the run continues (the prior is simply ineffective).
+    auto r2 = run_cli(tmp, "run '" + csv.string() + "' '" + tmp.file("far_bounds.csv") +
+                           "' -m 10 -s 2.5 --iters 10 --skip-ncv-color --ignore-input-errors -o '" +
+                           out.string() + "'");
+    ASSERT_TRUE(cli_success(r2));
+    expect_files(out, {"segmentation.csv"});
+}
+
 // ============================================================================
 // preview / segfree
 // ============================================================================
@@ -573,6 +622,34 @@ TEST(Cov5CliSegfree, InfersDefaultKAndWritesLoom) {
     ASSERT_TRUE(cli_success(r));
     // default_param_value("composition_neighborhood", min_molecules_per_cell=10, n_genes=4) == 10
     EXPECT_NE(r.out.find("Using k=10 neighbors for NCV composition"), std::string::npos) << r.out;
+    expect_files(tmp.path, {"ncvs.loom"});
+}
+
+TEST(Cov5CliSegfree, IgnoreInputErrorsFlagContinues) {
+    TempDir tmp("segfree_ignore");
+    // 200 valid molecules plus 11 rows with a missing x (above the 10-row floor).
+    std::string csv = "x,y,gene,cell_id\n";
+    for (int c = 0; c < 4; ++c) {
+        for (int i = 0; i < 50; ++i) {
+            csv += std::to_string(10.0 + 20.0 * (c % 2) + 0.1 * i) + "," +
+                   std::to_string(10.0 + 20.0 * (c / 2) + 0.1 * i) + ",G" +
+                   std::to_string(i % 4) + ",0\n";
+        }
+    }
+    for (int i = 0; i < 11; ++i) csv += ",1,G1,0\n";
+    const fs::path path = tmp.write("mols_bad.csv", csv);
+    const fs::path out = tmp.path / "ncvs.loom";
+
+    // Without the flag the run stops and names the override.
+    auto r0 = run_cli(tmp, "segfree '" + path.string() + "' -m 10 -k 10 -o '" + out.string() + "'");
+    EXPECT_EQ(r0.exit_code, 1) << r0.out << r0.err;
+    EXPECT_NE(r0.err.find("--ignore-input-errors"), std::string::npos) << r0.err;
+
+    // The segfree subcommand accepts the flag and drops the broken rows.
+    auto r = run_cli(tmp, "segfree '" + path.string() +
+                          "' -m 10 -k 10 --ignore-input-errors -o '" + out.string() + "'");
+    ASSERT_TRUE(cli_success(r));
+    EXPECT_NE(r.out.find("Dropped 11 invalid rows"), std::string::npos) << r.out;
     expect_files(tmp.path, {"ncvs.loom"});
 }
 

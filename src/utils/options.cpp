@@ -296,6 +296,8 @@ RunOptions load_config(const std::string& path) {
         opts.molecules.confidence_nn_id = toml_get_int(
             sec, "confidence_nn_id", opts.molecules.confidence_nn_id);
         opts.molecules.min_qv = toml_get_double(sec, "min_qv", opts.molecules.min_qv);
+        opts.molecules.ignore_input_errors = toml_get_bool(
+            sec, "ignore_input_errors", opts.molecules.ignore_input_errors);
         opts.molecules.x_min = toml_get_double(sec, "x_min", opts.molecules.x_min);
         opts.molecules.x_max = toml_get_double(sec, "x_max", opts.molecules.x_max);
         opts.molecules.y_min = toml_get_double(sec, "y_min", opts.molecules.y_min);
@@ -434,6 +436,11 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
     f << "y_max = " << opts.molecules.y_max << "\n";
     f << "z_min = " << opts.molecules.z_min << "\n";
     f << "z_max = " << opts.molecules.z_max << "\n";
+    // Written only when set so that valid, non-ignoring runs keep the
+    // historical parameter dump byte-for-byte.
+    if (opts.molecules.ignore_input_errors) {
+        f << "ignore_input_errors = true\n";
+    }
 
     f << "\n[prior]\n";
     const char* prior_type = "none";

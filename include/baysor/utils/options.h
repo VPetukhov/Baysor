@@ -40,6 +40,9 @@ struct MoleculeInputOptions {
     double y_max =  std::numeric_limits<double>::infinity();
     double z_min = -std::numeric_limits<double>::infinity();
     double z_max =  std::numeric_limits<double>::infinity();
+    /// Drop invalid input rows and continue instead of stopping when too many
+    /// rows are broken (`--ignore-input-errors`, config `ignore_input_errors`).
+    bool ignore_input_errors = false;
 };
 
 struct PriorInputOptions {

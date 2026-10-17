@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 #include <cstdint>
+#include <stdexcept>
 #include <Eigen/Dense>
 #include "baysor/utils/options.h"
 
@@ -47,11 +48,21 @@ struct MoleculeData {
 /// Handles column remapping, read-time molecule filtering, gene encoding,
 /// optional fused prior-column loading, and z-column handling.
 /// This is the main entry point for transcript/molecule loading.
+/// Validates the columns Baysor uses: invalid rows are dropped with a warning
+/// when they are few, and raise InputValidationError when they are many unless
+/// opts.ignore_input_errors is set.
 MoleculeData load_molecules(
     const std::string& path,
     const MoleculeInputOptions& opts,
     const PriorInputOptions& prior_opts = PriorInputOptions{}
 );
+
+/// Thrown when the input molecule table contains more invalid rows than the
+/// accepted threshold. The message names the problems and how to override.
+class InputValidationError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
 
 /// Internal: read a tabular file (CSV or Parquet) into raw column vectors.
 /// Returns columns as named vectors. Detects format by file extension.
