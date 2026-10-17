@@ -43,9 +43,9 @@ a dry run on a whole slide takes about a second. A CSV is streamed once. With
 `--crop auto` the estimate is for the chosen window.
 
 The dry run is a prediction, not a promise: it uses the model below, whose
-error on the measured datasets is about -35 % to +40 % for memory and -45 % to
-+80 % for CPU time (the printed band). Wall time additionally depends on the
-host load.
+error on the measured datasets stays inside the printed band: -40 % to +50 %
+for memory and -45 % to +80 % for CPU time. Wall time additionally depends on
+the host load.
 
 ## The model
 
