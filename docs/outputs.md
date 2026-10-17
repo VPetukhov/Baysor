@@ -21,9 +21,9 @@ baysor run -m 30 -s 8 --output-style parquet -o out molecules.csv
 
 For 3D data, joined polygons pool each cell's molecules across the z-stack.
 In molecule tables, cell `0` means noise / unassigned; other cells are named
-`cell_1`, `cell_2`, etc. Cell statistics include a `qc_flags` column with
-named quality flags (empty for clean cells) — see
-[QC flags](output_files.md#qc-flags). See
+`cell_1`, `cell_2`, etc. Cell statistics include a `qc_flags` column that
+names likely fragments (`fragment_*`) and merged or admixed cells
+(`merged_prior`, `admixed`) — see [QC flags](output_files.md#qc-flags). See
 [Output file formats](output_files.md) for columns and storage layouts.
 
 Add `-p` / `--plot` for two self-contained browser reports in either style:

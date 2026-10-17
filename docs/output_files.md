@@ -56,37 +56,65 @@ cell, x, y [,z] [,cluster], n_transcripts, density, elongation, area, avg_confid
 | `avg_assignment_confidence` | Mean assignment stability. |
 | `max_cluster_frac` | Fraction of molecules in the most frequent molecule cluster. |
 | `lifespan` | Consecutive stored iterations in which the component exists; limited by the retained history window. |
-| `qc_flags` | Semicolon-separated QC flag names; empty for clean cells. |
+| `qc_flags` | Semicolon-separated QC flag names (see below); empty when no flag fired. |
 
 `cell` and `qc_flags` are strings; every other column is numeric (labels and
-counts are stored as floating-point values). Low `avg_assignment_confidence`
-can flag unstable assignments, while low `max_cluster_frac` can flag mixtures
-of molecule clusters; both are folded into `qc_flags` (see below).
+counts are stored as floating-point values).
 
 #### QC flags
 
-The `qc_flags` column is computed from the statistics in the same row and,
-for the outlier and prior flags, from the rest of the run. Flag names are
-joined with `[qc] separator` (default `;`); an empty value marks a clean cell.
-In pandas filter with `df["qc_flags"].str.contains("mixed")`; in R use
-`grepl("mixed", df$qc_flags)`.
+`qc_flags` names the kind of segmentation error a cell probably has. Flags
+never change the segmentation, and an empty value only means that no rule
+fired, not that the cell is correct. Flag names are joined with
+`[qc] separator` (default `;`) and always appear in the order below.
 
-| Flag | Fires when (default threshold) |
-| --- | --- |
-| `low_confidence` | `avg_assignment_confidence < low_confidence` (`0.8`); skipped when the run stores no history. |
-| `mixed` | `max_cluster_frac < mixed_max_cluster_frac` (`0.6`); skipped when molecule clustering did not run. |
-| `size_outlier` | `log(area)` lies outside `median ± outlier_k·MAD` over all cells (`outlier_k = 3`). |
-| `shape_outlier` | `log(elongation)` lies outside `median ± outlier_k·MAD` over all cells (`outlier_k = 3`). |
-| `near_min` | `n_transcripts <= near_min_factor · min_molecules_per_cell` (`1.05`). |
-| `prior_split` | A prior is present, one label supplies at least `prior_dominant_frac` of the cell (`0.5`), and the cell holds less than `prior_split_share` of that label's molecules (`0.5`). |
-| `prior_merged` | A prior is present and at least two labels each supply at least `prior_merge_frac` of the cell (`0.25`). |
+Cell size is deliberately not a flag: most fragments are small, and
+`n_transcripts` (or `area`) already lets you drop small cells at a threshold
+of your choice. The flags below use other evidence: prior overlap, assignment
+stability and molecule clusters.
 
-`size_outlier` and `shape_outlier` skip the flag when fewer than three cells
-have a finite positive value or when the MAD is zero. `low_confidence`,
-`mixed`, `size_outlier` and `shape_outlier` are only written when their input
-column is present. All thresholds are configurable in
+**Fragment-type flags** (over-segmentation: the cell is a piece of a larger
+cell). Dropping them removes incomplete cells; the counts of the remaining
+cells do not change.
+
+| Flag | Fires when (default) | Needs |
+| --- | --- | --- |
+| `fragment_prior` | One prior label supplies at least `prior_dominant_frac` (`0.5`) of the cell, but the cell holds less than `prior_split_share` (`0.5`) of that label's molecules: the prior cell was split and this is the smaller piece. | a prior segmentation |
+| `fragment_unstable` | `avg_assignment_confidence < unstable_confidence` (`0.7`): the cell's molecules kept switching between cells in the last iterations. | stored assignment history |
+
+**Merge / contamination-type flags** (the cell holds molecules of more than
+one cell). Removing these cells makes the count matrix purer.
+
+| Flag | Fires when (default) | Needs |
+| --- | --- | --- |
+| `merged_prior` | Two or more prior labels each supply at least `prior_merge_frac` (`0.2`) of the cell: two prior cells were joined. | a prior segmentation |
+| `admixed` | The second most frequent molecule cluster supplies at least `admixed_cluster_frac` (`0.3`) and at least `admixed_min_molecules` (`10`) of the cell's molecules: the cell's expression mixes two cell types (a heterotypic merge or contamination from a neighbour). | molecule clustering |
+
+A flag whose input is missing never fires (for example, no prior means no
+`fragment_prior` / `merged_prior`). All thresholds are configurable in
 [`[qc]`](configuration.md#qc); the run log prints the number of cells for
 each flag.
+
+What to expect, from a validation on benchmark simulations with ground truth
+and on five Xenium crops:
+
+- On the Xenium crops 6–12 % of cells carry any flag.
+- On simulations 75–100 % of `fragment_prior` / `fragment_unstable` cells are
+  fragments, and about 80–100 % of `merged_prior` cells are true merges.
+- On the real crops `merged_prior` cells overlap more vendor cells
+  (vendor impurity +0.2–0.35 above other cells) and `admixed` cells carry
+  5–25× more neighbour-type marker molecules than unflagged cells. Fragment
+  flags mark cells that are pure but incomplete.
+- Flags are not evenly spread over cell types: cell types that sit next to
+  many other types collect more `admixed` cells. Removing flagged cells shifts
+  the overall cell-type composition by at most a few percent, but a rare type
+  with small cells can lose a third of its cells; check per-type flag rates
+  before filtering.
+
+In pandas, `flags = df["qc_flags"].fillna("")` (empty CSV fields read as NaN);
+then `df[~flags.str.contains("merged_prior|admixed")]` drops merge-type cells
+and `df[flags == ""]` keeps only cells without any flag. In R use
+`grepl("merged_prior|admixed", df$qc_flags)`.
 
 ### `segmentation_polygons_2d.json`
 

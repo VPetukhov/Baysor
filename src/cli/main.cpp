@@ -444,13 +444,17 @@ int cmd_run(
                         ? (ev(1) / ev(0)) : std::numeric_limits<double>::quiet_NaN();
                 }
 
-                // max_cluster_frac
+                // max_cluster_frac (and the second cluster's share for QC)
                 if (has_clmol && np > 0) {
                     std::unordered_map<int,int> cl_cnt;
                     for (int mol : ids) cl_cnt[bm_data.cluster_per_molecule[mol]]++;
-                    int mc = 0;
-                    for (auto& [k, v] : cl_cnt) if (v > mc) mc = v;
+                    int mc = 0, mc2 = 0;
+                    for (auto& [k, v] : cl_cnt) {
+                        if (v > mc) { mc2 = mc; mc = v; }
+                        else if (v > mc2) mc2 = v;
+                    }
                     cell_stats_mat(ci, ci_map["max_cluster_frac"]) = static_cast<double>(mc) / np;
+                    qc.second_cluster_count = mc2;
                 }
 
                 // lifespan
@@ -460,16 +464,12 @@ int cmd_run(
                     cell_stats_mat(ci, ci_map["lifespan"]) = (it2 != lifespan_map.end()) ? it2->second : -1;
                 }
 
-                qc.area = cell_stats_mat(ci, ci_map["area"]);
-                qc.elongation = cell_stats_mat(ci, ci_map["elongation"]);
-                if (has_ac)    qc.avg_assignment_confidence =
+                if (has_ac) qc.avg_assignment_confidence =
                     cell_stats_mat(ci, ci_map["avg_assignment_confidence"]);
-                if (has_clmol) qc.max_cluster_frac = cell_stats_mat(ci, ci_map["max_cluster_frac"]);
             }
 
             QcFlagSummary qc_summary;
-            qc_flags = compute_qc_flags(
-                qc_cells, opts.qc, min_mols, prior_totals, &qc_summary);
+            qc_flags = compute_qc_flags(qc_cells, opts.qc, prior_totals, &qc_summary);
             spdlog::info("QC flags: {}/{} cells flagged", // GCOVR_EXCL_LINE: gcov artifact
                          qc_summary.n_flagged_cells, qc_summary.n_cells);
             for (const auto& [flag_name, flag_count] : qc_summary.per_flag) {

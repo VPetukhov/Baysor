@@ -388,19 +388,18 @@ RunOptions load_config(const std::string& path) {
     // [qc]
     if (doc.count("qc")) {
         auto& sec = doc["qc"];
-        opts.qc.low_confidence = toml_get_double(
-            sec, "low_confidence", opts.qc.low_confidence);
-        opts.qc.mixed_max_cluster_frac = toml_get_double(
-            sec, "mixed_max_cluster_frac", opts.qc.mixed_max_cluster_frac);
-        opts.qc.outlier_k = toml_get_double(sec, "outlier_k", opts.qc.outlier_k);
-        opts.qc.near_min_factor = toml_get_double(
-            sec, "near_min_factor", opts.qc.near_min_factor);
         opts.qc.prior_dominant_frac = toml_get_double(
             sec, "prior_dominant_frac", opts.qc.prior_dominant_frac);
         opts.qc.prior_split_share = toml_get_double(
             sec, "prior_split_share", opts.qc.prior_split_share);
+        opts.qc.unstable_confidence = toml_get_double(
+            sec, "unstable_confidence", opts.qc.unstable_confidence);
         opts.qc.prior_merge_frac = toml_get_double(
             sec, "prior_merge_frac", opts.qc.prior_merge_frac);
+        opts.qc.admixed_cluster_frac = toml_get_double(
+            sec, "admixed_cluster_frac", opts.qc.admixed_cluster_frac);
+        opts.qc.admixed_min_molecules = toml_get_int(
+            sec, "admixed_min_molecules", opts.qc.admixed_min_molecules);
         opts.qc.separator = toml_get(sec, "separator", opts.qc.separator);
     }
 
@@ -481,13 +480,12 @@ void save_params_toml(const RunOptions& opts, const std::string& cli_cmd,
     // keep byte-identical params dumps with previous releases.
     if (!qc_options_are_default(opts.qc)) {
         f << "\n[qc]\n";
-        f << "low_confidence = " << opts.qc.low_confidence << "\n";
-        f << "mixed_max_cluster_frac = " << opts.qc.mixed_max_cluster_frac << "\n";
-        f << "outlier_k = " << opts.qc.outlier_k << "\n";
-        f << "near_min_factor = " << opts.qc.near_min_factor << "\n";
         f << "prior_dominant_frac = " << opts.qc.prior_dominant_frac << "\n";
         f << "prior_split_share = " << opts.qc.prior_split_share << "\n";
+        f << "unstable_confidence = " << opts.qc.unstable_confidence << "\n";
         f << "prior_merge_frac = " << opts.qc.prior_merge_frac << "\n";
+        f << "admixed_cluster_frac = " << opts.qc.admixed_cluster_frac << "\n";
+        f << "admixed_min_molecules = " << opts.qc.admixed_min_molecules << "\n";
         f << "separator = \"" << opts.qc.separator << "\"\n";
     }
 }

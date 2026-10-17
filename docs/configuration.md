@@ -128,13 +128,12 @@ Thresholds for the per-cell `qc_flags` column (see
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `low_confidence` | float | `0.8` | Flag `low_confidence` when `avg_assignment_confidence` is below this. |
-| `mixed_max_cluster_frac` | float | `0.6` | Flag `mixed` when `max_cluster_frac` is below this. |
-| `outlier_k` | float | `3.0` | Robust z multiplier for `size_outlier` / `shape_outlier`: `|log(value) - median| > k · MAD`. |
-| `near_min_factor` | float | `1.05` | Flag `near_min` when `n_transcripts <= factor · min_molecules_per_cell`. |
-| `prior_dominant_frac` | float | `0.5` | Minimum share of a cell's molecules from one prior label for `prior_split`. |
-| `prior_split_share` | float | `0.5` | Flag `prior_split` when the cell holds less than this share of its dominant prior label's molecules. |
-| `prior_merge_frac` | float | `0.25` | A prior label contributes to `prior_merged` at this per-cell share; two or more labels trigger it. |
+| `prior_dominant_frac` | float | `0.5` | `fragment_prior`: minimum share of the cell's molecules from its dominant prior label. |
+| `prior_split_share` | float | `0.5` | `fragment_prior`: fires when the cell holds less than this share of that label's molecules. |
+| `unstable_confidence` | float | `0.7` | `fragment_unstable`: fires when `avg_assignment_confidence` is below this. |
+| `prior_merge_frac` | float | `0.2` | `merged_prior`: a prior label counts at this per-cell share; two or more labels fire the flag. |
+| `admixed_cluster_frac` | float | `0.3` | `admixed`: minimum share of the cell's molecules in its second most frequent molecule cluster. |
+| `admixed_min_molecules` | int | `10` | `admixed`: minimum number of molecules in that second cluster. |
 | `separator` | string | `";"` | Separator joining flag names in `qc_flags`. |
 
 These keys are only written to the params dump when at least one differs from

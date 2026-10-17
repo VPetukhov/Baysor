@@ -82,23 +82,22 @@ struct PlottingOptions {
 /// computed from statistics Baysor already produces, so they never change
 /// segmentation. `[qc]` in the config file overrides any of these.
 struct QcOptions {
-    /// Cell flagged when avg_assignment_confidence is below this value.
-    double low_confidence = 0.8;
-    /// Cell flagged as `mixed` when max_cluster_frac is below this value.
-    double mixed_max_cluster_frac = 0.6;
-    /// Robust outlier multiplier: |value - median| > k * MAD on the log scale.
-    double outlier_k = 3.0;
-    /// Cell flagged as `near_min` when n_transcripts <= factor * min_molecules_per_cell.
-    double near_min_factor = 1.05;
-    /// Share of a cell's molecules that must come from its dominant prior label
-    /// for `prior_split` to be considered.
+    /// `fragment_prior`: the cell's dominant prior label must supply at least
+    /// this share of the cell's molecules ...
     double prior_dominant_frac = 0.5;
-    /// Cell is a `prior_split` fragment when it holds less than this share of
-    /// its dominant prior label's total molecules.
+    /// ... and the cell must hold less than this share of that label's
+    /// molecules.
     double prior_split_share = 0.5;
-    /// A prior label counts towards `prior_merged` when it contributes at least
-    /// this share of the cell's molecules; two or more labels trigger the flag.
-    double prior_merge_frac = 0.25;
+    /// `fragment_unstable`: avg_assignment_confidence below this value.
+    double unstable_confidence = 0.7;
+    /// `merged_prior`: two or more prior labels each supply at least this
+    /// share of the cell's molecules.
+    double prior_merge_frac = 0.2;
+    /// `admixed`: the second most frequent molecule cluster holds at least
+    /// this share of the cell's molecules ...
+    double admixed_cluster_frac = 0.3;
+    /// ... and at least this many molecules.
+    int admixed_min_molecules = 10;
     /// Separator used to join flag names in the `qc_flags` column.
     std::string separator = ";";
 };

@@ -10,6 +10,15 @@
 
 namespace baysor {
 
+/// Flag names, in the order they appear in the `qc_flags` column. The
+/// `fragment_*` flags mark over-segmentation (the cell is a piece of a larger
+/// cell); `merged_prior` and `admixed` mark under-segmentation or
+/// contamination (the cell holds molecules of more than one cell).
+inline constexpr const char* QC_FLAG_FRAGMENT_PRIOR    = "fragment_prior";
+inline constexpr const char* QC_FLAG_FRAGMENT_UNSTABLE = "fragment_unstable";
+inline constexpr const char* QC_FLAG_MERGED_PRIOR      = "merged_prior";
+inline constexpr const char* QC_FLAG_ADMIXED           = "admixed";
+
 /// Per-cell inputs for the QC flag rules. All statistics already exist in the
 /// cell-stats pipeline; this struct only repackages them so the rules can be
 /// unit-tested on synthetic cells.
@@ -18,13 +27,10 @@ struct QcCellStats {
 
     /// Mean assignment stability; NaN when the run stores no history.
     double avg_assignment_confidence = std::numeric_limits<double>::quiet_NaN();
-    /// Fraction of molecules in the most frequent molecule cluster; NaN when
-    /// molecule clustering did not run.
-    double max_cluster_frac = std::numeric_limits<double>::quiet_NaN();
-    /// 2D convex-hull area; NaN for cells with <= 2 molecules.
-    double area = std::numeric_limits<double>::quiet_NaN();
-    /// 2D covariance eigenvalue ratio; NaN for degenerate cells.
-    double elongation = std::numeric_limits<double>::quiet_NaN();
+    /// Number of the cell's molecules in its second most frequent molecule
+    /// cluster (0 for a single-cluster cell); -1 when molecule clustering did
+    /// not run.
+    int second_cluster_count = -1;
 
     /// (prior label, molecule count) pairs for labels > 0, in any order.
     std::vector<std::pair<int, int>> prior_counts;
@@ -40,15 +46,13 @@ struct QcFlagSummary {
 /// Compute the `qc_flags` string for each cell (empty when the cell is clean).
 ///
 /// \param cells            one entry per final cell, in output order
-/// \param opts              `[qc]` thresholds
-/// \param min_molecules_per_cell  the run's `-m` value, used by `near_min`
+/// \param opts             `[qc]` thresholds
 /// \param prior_totals     global molecule count per prior label (labels > 0);
 ///                         when empty, totals are summed from `cells` instead
 /// \param summary          optional; receives per-flag counts
 std::vector<std::string> compute_qc_flags(
     const std::vector<QcCellStats>& cells,
     const QcOptions& opts,
-    int min_molecules_per_cell,
     const std::map<int, long long>& prior_totals,
     QcFlagSummary* summary = nullptr);
 
