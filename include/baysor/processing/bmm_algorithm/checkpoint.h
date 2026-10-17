@@ -1,0 +1,151 @@
+#pragma once
+
+// Checkpoints of `baysor run`: the serialized algorithm state at a stage
+// boundary or at a BMM iteration boundary, and the policy of when to write,
+// verify, resume from and remove them (RunCheckpoints).
+//
+// A checkpoint is one file, <checkpoint dir>/checkpoint.bin, replaced
+// atomically by every save. Its payload holds, in order:
+//   1. the molecule-clustering section (always);
+//   2. for stage Bmm: the BMM loop state after an iteration;
+//      for stage BmmFinal: the SegmentationResult of the finished BMM.
+
+#include "baysor/processing/bmm_algorithm/molecule_clustering.h"
+#include "baysor/processing/models/bmm_data.h"
+#include "baysor/utils/checkpoint_io.h"
+
+#include <chrono>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace baysor {
+
+struct MoleculeData;
+
+/// What the post-segmentation stages need from the BMM run.
+struct SegmentationResult {
+    std::vector<int> assignment;                ///< per molecule, 0 = noise
+    std::vector<double> assignment_confidence;  ///< empty without history
+    std::vector<int> cluster_per_cell;          ///< empty without molecule clusters
+    int n_cells = 0;
+    /// Per cell: number of trailing history entries the cell survived
+    /// (-1 if it is not in the history); empty without history.
+    std::vector<int> cell_lifespan;
+    std::vector<std::unordered_map<int, int>> n_components_trace;
+};
+
+template<int N>
+SegmentationResult make_segmentation_result(BmmData<N>& data);
+
+void write_segmentation_result(CompressedWriter& w, const SegmentationResult& r);
+SegmentationResult read_segmentation_result(CompressedReader& r, int n_molecules);
+
+/// The molecule-clustering result (an empty optional: no clustering ran).
+/// The NCV model of graph clustering is not stored (see main.cpp).
+void write_clustering_section(CompressedWriter& w, const std::optional<ClusteringResult>& clustering);
+std::optional<ClusteringResult> read_clustering_section(CompressedReader& r, int n_molecules);
+
+/// BMM loop state at an iteration boundary (outside the history window):
+/// assignment, components, noise model, prior bookkeeping, the trace and
+/// the global RNG state. read_bmm_state needs `data` initialized by
+/// initialize_bmm_data with the same input (the static data).
+template<int N>
+void write_bmm_state(CompressedWriter& w, const BmmData<N>& data);
+template<int N>
+void read_bmm_state(CompressedReader& r, BmmData<N>& data);
+
+/// Fingerprint of the loaded molecules (positions, genes, prior labels...).
+std::uint64_t molecule_data_fingerprint(const MoleculeData& data);
+
+enum class CheckpointStage { None = 0, Clustering = 1, Bmm = 2, BmmFinal = 3 };
+
+std::string to_string(CheckpointStage stage);
+
+struct CheckpointOptions {
+    bool enabled = true;              ///< false with --no-checkpoints
+    bool resume = false;              ///< --resume
+    bool keep = false;                ///< --keep-checkpoints
+    double interval_seconds = 1800;   ///< --checkpoint-interval; 0 = no periodic BMM checkpoints
+    std::string dir;                  ///< --checkpoint-dir (resolved)
+};
+
+/// The checkpoint does not match the run (parameters, input or version).
+struct CheckpointMismatch : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+class RunCheckpoints {
+public:
+    /// `resume_command`: the command line that resumes this run; `version`:
+    /// the Baysor version (a checkpoint is resumed only by the same version).
+    RunCheckpoints(CheckpointOptions options, std::string resume_command, std::string input_path,
+                   std::string version);
+    ~RunCheckpoints();
+
+    const CheckpointOptions& options() const { return opts_; }
+    std::string file_path() const;
+
+    /// Called once the input and the effective parameters are known.
+    /// `params_text`: the parameter dump (segmentation_params.dump.toml)
+    /// of the effective parameters. With --resume, opens and verifies the
+    /// checkpoint (throws CheckpointMismatch); without it, reports an
+    /// existing checkpoint, which the first save replaces.
+    void start(const MoleculeData& data, const std::string& params_text, int n_threads);
+
+    /// Stage of the checkpoint being resumed (None: start from the beginning).
+    CheckpointStage resume_stage() const { return resume_stage_; }
+    int resume_iteration() const { return resume_iteration_; }
+    /// Reader positioned at the payload of the resumed checkpoint.
+    CompressedReader& reader();
+    /// Verifies the end of the payload and closes the reader.
+    void finish_reading();
+
+    /// Writes a checkpoint (replacing the previous one). On failure logs a
+    /// warning and returns false: the run continues without it.
+    bool save(CheckpointStage stage, int iteration, int n_iters,
+              const std::function<void(CompressedWriter&)>& write_payload);
+
+    /// Seconds since the last checkpoint was written or loaded (since the
+    /// start of the run if none).
+    double seconds_since_last_save() const;
+
+    /// Whether a usable checkpoint of this run exists.
+    bool has_checkpoint() const { return have_checkpoint_; }
+    const std::string& resume_command() const { return resume_command_; }
+    /// How to resume (empty if there is no checkpoint).
+    std::string resume_hint() const;
+
+    /// After the core outputs are written: removes the checkpoint unless
+    /// --keep-checkpoints or `keep` (optional stages failed).
+    void finish(bool keep);
+
+private:
+    void update_exit_hint() const;
+
+    CheckpointOptions opts_;
+    std::string resume_command_;
+    std::string input_path_;
+    std::string version_;
+    std::string params_text_;
+    std::uint64_t data_hash_ = 0;
+    int n_molecules_ = 0;
+    int n_genes_ = 0;
+    int dim_ = 0;
+    int n_threads_ = 0;
+    std::chrono::steady_clock::time_point run_start_;
+    std::chrono::steady_clock::time_point last_save_;
+    CheckpointStage resume_stage_ = CheckpointStage::None;
+    int resume_iteration_ = 0;
+    std::unique_ptr<CompressedReader> reader_;
+    bool have_checkpoint_ = false;
+    std::string checkpoint_desc_;   ///< e.g. "after BMM iteration 200/500"
+    bool announced_ = false;
+    bool start_called_ = false;
+};
+
+} // namespace baysor

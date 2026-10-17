@@ -144,6 +144,18 @@ Eigen::SparseMatrix<double> sparse_gene_spatial_cor(
 
 } // namespace detail
 
+/// The NCV model that graph clustering (louvain/leiden) fits and shares with
+/// the NCV colour step (ClusteringResult::ncv_projected_model). Checkpoints
+/// do not store it: a resumed run refits it with this function.
+std::shared_ptr<NcvProjectedModel> fit_graph_clustering_ncv_model(
+    const Eigen::MatrixXd& pos_data,
+    const std::vector<int>& genes,
+    const std::vector<double>& confidence,
+    int spatial_k,
+    int n_dims,
+    int basis_sample_size
+);
+
 ClusteringResult cluster_molecules_louvain(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,

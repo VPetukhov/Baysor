@@ -885,7 +885,7 @@ void bmm(BmmData<N>& data,
          int assignment_history_depth, bool verbose,
          int component_split_step, bool refine,
          bool freeze_composition, bool freeze_position, bool freeze_components,
-         double tol, int min_molecules_display)
+         double tol, int min_molecules_display, BmmLoopControl* control)
 {
     // Display threshold: matches Julia's min_molecules_per_cell for the progress bar.
     // Drop threshold: matches Julia's hardcoded min_n_samples=2 in drop_unused_components!
@@ -924,9 +924,17 @@ void bmm(BmmData<N>& data,
     std::vector<double> change_fracs;
     change_fracs.reserve(n_iters);
 
-    // Initial maximize to warm-start parameters + trace
-    maximize(data, freeze_composition, freeze_position);
-    trace_n_components(data, disp_thresh, ws.ids_by_comp);
+    const int start_iter = control ? std::max(control->start_iter, 1) : 1;
+    if (start_iter > 1) {
+        // Resumed from a checkpoint: parameters and trace are restored, only
+        // the grouping of the M-step has to be rebuilt.
+        prepare_workspace(data);
+        parallel_region([&](ParallelRegion& region) { group_phase(region, data); });
+    } else {
+        // Initial maximize to warm-start parameters + trace
+        maximize(data, freeze_composition, freeze_position);
+        trace_n_components(data, disp_thresh, ws.ids_by_comp);
+    }
 
     const bool has_segments = !data.segment_per_molecule.empty();
     auto guid_of = [&](int i) {
@@ -934,7 +942,7 @@ void bmm(BmmData<N>& data,
         return (a > 0) ? data.components[a - 1].guid : 0;
     };
 
-    for (int iter = 1; iter <= n_iters; ++iter) {
+    for (int iter = start_iter; iter <= n_iters; ++iter) {
         const bool split_now = (iter % component_split_step == 0) || (iter == n_iters);
         // With tol == 0 all n_iters iterations run, so only the last
         // assignment_history_depth entries can survive the trimming.
@@ -1024,6 +1032,10 @@ void bmm(BmmData<N>& data,
             spdlog::info("Iter {:4d}/{}: {}", iter, n_iters, build_diag_str());
         }
 
+        if (control && control->after_iteration) {
+            control->after_iteration(iter, data.assignment_history.empty());
+        }
+
         // Convergence check
         if (tol > 0.0 && iter >= n_iters_without_update) {
             int look_back = std::min(n_iters_without_update,
@@ -1067,8 +1079,8 @@ void bmm(BmmData<N>& data,
 }
 
 // Explicit instantiations
-template void bmm<2>(BmmData<2>&, int, int, int, bool, int, bool, bool, bool, bool, double, int);
-template void bmm<3>(BmmData<3>&, int, int, int, bool, int, bool, bool, bool, bool, double, int);
+template void bmm<2>(BmmData<2>&, int, int, int, bool, int, bool, bool, bool, bool, double, int, BmmLoopControl*);
+template void bmm<3>(BmmData<3>&, int, int, int, bool, int, bool, bool, bool, bool, double, int, BmmLoopControl*);
 template EstepStats expect_dirichlet_spatial<2>(BmmData<2>&, bool, std::uint64_t);
 template EstepStats expect_dirichlet_spatial<3>(BmmData<3>&, bool, std::uint64_t);
 template void maximize<2>(BmmData<2>&, bool, bool);

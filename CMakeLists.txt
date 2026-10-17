@@ -212,8 +212,10 @@ endif()
 # --- Library target ---
 add_library(baysor_lib
     # Utils
+    src/utils/checkpoint_io.cpp
     src/utils/general.cpp
     src/utils/options.cpp
+    src/utils/run_control.cpp
     src/utils/thread_pool.cpp
     src/utils/xenium.cpp
 
@@ -238,6 +240,7 @@ add_library(baysor_lib
     src/processing/data_processing/boundary_estimation.cpp
     # Processing - bmm_algorithm
     src/processing/bmm_algorithm/bmm_algorithm.cpp
+    src/processing/bmm_algorithm/checkpoint.cpp
     src/processing/bmm_algorithm/molecule_clustering.cpp
     src/processing/bmm_algorithm/molecule_clustering_ica.cpp
     src/processing/bmm_algorithm/molecule_clustering_louvain.cpp

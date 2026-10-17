@@ -1,5 +1,6 @@
 #include "baysor/reporting/output.h"
 #include "baysor/data_loading/data.h"
+#include "baysor/utils/checkpoint_io.h"
 
 #include <arrow/api.h>
 #include <arrow/io/api.h>
@@ -101,7 +102,8 @@ std::shared_ptr<arrow::Table> make_table(
     return arrow::Table::Make(schema, arrays);
 }
 
-void write_parquet_table(const std::shared_ptr<arrow::Table>& table, const std::string& path) {
+void write_parquet_table(const std::shared_ptr<arrow::Table>& table, const std::string& final_path) {
+    write_file_atomically(final_path, [&](const std::string& path) {
     auto sink = arrow_unwrap(arrow::io::FileOutputStream::Open(path), "Open parquet output");
     auto writer = arrow_unwrap(
         parquet::arrow::FileWriter::Open(*table->schema(), arrow::default_memory_pool(), sink),
@@ -114,6 +116,7 @@ void write_parquet_table(const std::shared_ptr<arrow::Table>& table, const std::
                 "Write parquet table");
     arrow_check(writer->Close(), "Close parquet writer");
     arrow_check(sink->Close(), "Close parquet output");
+    });
 }
 
 std::shared_ptr<arrow::Array> build_string_array(const std::vector<std::string>& values) {
@@ -324,7 +327,7 @@ static void write_doubles(hid_t grp, const char* name,
     H5Sclose(space);
 }
 
-void save_matrix_to_loom(
+static void write_loom_file(
     const Eigen::SparseMatrix<float, Eigen::RowMajor>& matrix,   // n_cells × n_genes
     const std::vector<std::string>& gene_names,
     const std::vector<std::string>& cell_names,
@@ -446,7 +449,19 @@ void save_matrix_to_loom(
         H5Gclose(grp);
     }
 
-    H5Fclose(fid);
+    check(H5Fclose(fid), "H5Fclose (flushing the file)");
+}
+
+void save_matrix_to_loom(
+    const Eigen::SparseMatrix<float, Eigen::RowMajor>& matrix,
+    const std::vector<std::string>& gene_names,
+    const std::vector<std::string>& cell_names,
+    const std::string& path,
+    const LoomColAttrs& col_attrs
+) {
+    write_file_atomically(path, [&](const std::string& tmp) {
+        write_loom_file(matrix, gene_names, cell_names, tmp, col_attrs);
+    });
 }
 
 void save_matrix_to_loom(
@@ -460,7 +475,7 @@ void save_matrix_to_loom(
     save_matrix_to_loom(row_major, gene_names, cell_names, path, col_attrs);
 }
 
-void save_matrix_to_10x_h5(
+static void write_10x_h5_file(
     const Eigen::SparseMatrix<float>& matrix,   // n_cells x n_genes
     const std::vector<std::string>& gene_names,
     const std::vector<std::string>& cell_names,
@@ -528,7 +543,18 @@ void save_matrix_to_10x_h5(
 
     H5Gclose(features_grp);
     H5Gclose(matrix_grp);
-    H5Fclose(fid);
+    check(H5Fclose(fid), "H5Fclose (flushing the file)");
+}
+
+void save_matrix_to_10x_h5(
+    const Eigen::SparseMatrix<float>& matrix,
+    const std::vector<std::string>& gene_names,
+    const std::vector<std::string>& cell_names,
+    const std::string& path
+) {
+    write_file_atomically(path, [&](const std::string& tmp) {
+        write_10x_h5_file(matrix, gene_names, cell_names, tmp);
+    });
 }
 
 // ============================================================================
@@ -576,7 +602,7 @@ OutputPaths get_output_paths(const std::string& base_path,
 // save_segmented_df — per-molecule CSV
 // ============================================================================
 
-void save_segmented_df(const MoleculeData& data,
+static void write_segmented_df_csv(const MoleculeData& data,
                        const std::vector<int>& assignment,
                        const std::vector<std::string>& gene_names,
                        const std::string& path,
@@ -624,6 +650,19 @@ void save_segmented_df(const MoleculeData& data,
             f << ',' << (cell == 0 ? 1 : 0) << '\n';
         }
     }
+    close_checked(f, path);
+}
+
+void save_segmented_df(const MoleculeData& data,
+                       const std::vector<int>& assignment,
+                       const std::vector<std::string>& gene_names,
+                       const std::string& path,
+                       const std::vector<std::string>* ncv_color,
+                       const std::vector<double>* assignment_confidence,
+                       const std::vector<int>* cluster) {
+    write_file_atomically(path, [&](const std::string& tmp) {
+        write_segmented_df_csv(data, assignment, gene_names, tmp, ncv_color, assignment_confidence, cluster);
+    });
 }
 
 void save_segmented_df_parquet(const MoleculeData& data,
@@ -694,7 +733,7 @@ void save_segmented_df_parquet(const MoleculeData& data,
 // save_cell_stat_df — per-cell CSV
 // ============================================================================
 
-void save_cell_stat_df(const Eigen::MatrixXd& stats,
+static void write_cell_stat_csv(const Eigen::MatrixXd& stats,
                        const std::vector<std::string>& cell_names,
                        const std::vector<std::string>& col_names,
                        const std::string& path) {
@@ -712,6 +751,16 @@ void save_cell_stat_df(const Eigen::MatrixXd& stats,
         for (int c = 0; c < nc; ++c) f << ',' << stats(r, c);
         f << '\n';
     }
+    close_checked(f, path);
+}
+
+void save_cell_stat_df(const Eigen::MatrixXd& stats,
+                       const std::vector<std::string>& cell_names,
+                       const std::vector<std::string>& col_names,
+                       const std::string& path) {
+    write_file_atomically(path, [&](const std::string& tmp) {
+        write_cell_stat_csv(stats, cell_names, col_names, tmp);
+    });
 }
 
 void save_cell_stat_df_parquet(const Eigen::MatrixXd& stats,
@@ -738,7 +787,7 @@ void save_cell_stat_df_parquet(const Eigen::MatrixXd& stats,
 // save_matrix_to_tsv
 // ============================================================================
 
-void save_matrix_to_tsv(const Eigen::SparseMatrix<double>& matrix,
+static void write_matrix_tsv(const Eigen::SparseMatrix<double>& matrix,
                          const std::vector<std::string>& gene_names,
                          const std::vector<std::string>& cell_names,
                          const std::string& path) {
@@ -770,6 +819,16 @@ void save_matrix_to_tsv(const Eigen::SparseMatrix<double>& matrix,
         for (double v : row) f << '\t' << v;
         f << '\n';
     }
+    close_checked(f, path);
+}
+
+void save_matrix_to_tsv(const Eigen::SparseMatrix<double>& matrix,
+                        const std::vector<std::string>& gene_names,
+                        const std::vector<std::string>& cell_names,
+                        const std::string& path) {
+    write_file_atomically(path, [&](const std::string& tmp) {
+        write_matrix_tsv(matrix, gene_names, cell_names, tmp);
+    });
 }
 
 // ============================================================================
@@ -782,9 +841,13 @@ void save_polygons_geojson(const PolygonCollection& polygons,
     const PolygonFormat fmt = parse_polygon_format(format);
     if (fmt == PolygonFormat::None || polygons.empty()) return;
 
-    std::ofstream f(path);
-    if (!f) throw std::runtime_error("save_polygons_geojson: cannot open " + path);
-    f << polygons_to_geojson_json(polygons, fmt).dump();
+    const std::string text = polygons_to_geojson_json(polygons, fmt).dump();
+    write_file_atomically(path, [&](const std::string& tmp) {
+        std::ofstream f(tmp);
+        if (!f) throw std::runtime_error("save_polygons_geojson: cannot open " + tmp);
+        f << text;
+        close_checked(f, tmp);
+    });
 }
 
 void save_polygons_geoparquet(const PolygonCollection& polygons,
@@ -845,9 +908,13 @@ void save_polygon_stack_geojson(const PolygonStack& polygons,
 
     if (!has_3d) return;
 
-    std::ofstream f(out_paths.polygons_3d);
-    if (!f) throw std::runtime_error("save_polygon_stack_geojson: cannot open " + out_paths.polygons_3d);
-    f << by_layer.dump();
+    const std::string text = by_layer.dump();
+    write_file_atomically(out_paths.polygons_3d, [&](const std::string& tmp) {
+        std::ofstream f(tmp);
+        if (!f) throw std::runtime_error("save_polygon_stack_geojson: cannot open " + tmp);
+        f << text;
+        close_checked(f, tmp);
+    });
 }
 
 void save_polygon_stack_geoparquet(const PolygonStack& polygons,
