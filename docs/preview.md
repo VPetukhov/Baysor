@@ -6,9 +6,21 @@ Check the data before choosing parameters for a full segmentation:
 baysor preview -m 30 -o preview.html molecules.csv
 ```
 
-Open `preview.html` in a browser. It shows molecule-confidence diagnostics,
-local gene-composition colors and gene structure, without assigning molecules
-to cells. `-m` must be positive (CLI or config); no scale or prior is needed.
+Open `preview.html` in a browser. It is the [dataset report](reports.md#dataset-report):
+a pan/zoom overview of the whole dataset coloured by local gene composition
+(NCV colours), zoomed insets of the different tissue regions, density,
+confidence and z views that reveal artifacts such as tile seams, gene maps,
+the noise model and gene structure — without assigning molecules to cells.
+`-m` must be positive (CLI or config); no scale or prior is needed. The file is
+self-contained and works offline.
+
+Add stain images to see the molecules over DAPI or membrane stains
+(see [Stain images](reports.md#stain-images)):
+
+```bash
+baysor preview -m 30 -o preview.html molecules.csv \
+  --image dapi=dapi.tif --image-pixel-size 0.108 --image-origin 0,0
+```
 
 For a large dataset, preview a crop first:
 
@@ -17,8 +29,9 @@ baysor preview -m 30 --x-min 0 --x-max 2000 --y-min 0 --y-max 2000 \
   -o preview.html molecules.csv
 ```
 
-The bounds are in the input coordinate units. Whole-slide reports can be
-large and slow to open.
+The bounds are in the input coordinate units. The report size is bounded by
+fixed pixel budgets (about 25–30 MB at most), so whole slides work too; their
+overview is just coarser.
 
 CSV, Parquet and Xenium manifests are accepted; see [Input data](inputs.md).
 Use `-c config.toml` for column mappings and filters, or `-x`, `-y`, `-z`,
@@ -26,5 +39,6 @@ Use `-c config.toml` for column mappings and filters, or `-x`, `-y`, `-z`,
 already maps Xenium columns.
 
 `-o` names an HTML file (default `preview.html`), not a directory.
+`--image`, `--image-pixel-size` and `--image-origin` add stain images.
 `--threads` controls worker threads as for [run](run.md#threading).
 See the [CLI reference](cli.md) or `baysor preview --help` for all options.

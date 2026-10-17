@@ -14,7 +14,8 @@ The checker fails (exit code 1) when:
 2. the docs mention a config key that ``src/utils/options.cpp`` does not
    parse. A "config key mention" is a snake_case identifier inside inline
    code spans or a top-level ``key = value`` line in a fenced ``toml`` block;
-3. a fenced ``toml`` block uses an unknown key.
+3. a fenced ``toml`` block uses an unknown key (keys of the free-form
+   ``[plotting.images]`` section are image names and are not checked).
 
 It warns (exit code 0) about Baysor CLI options and config keys that exist in
 the sources but are never mentioned in the docs.
@@ -51,6 +52,9 @@ EXTERNAL_OPTIONS = {
     # docker run (user override in the installation page's Docker section)
     "--user",
 }
+
+# --- config sections whose keys are user-chosen names, not config keys ----
+FREE_KEY_SECTIONS = {"plotting.images"}
 
 # --- flags the extractor does not see: CLI11's --help, set_version_flag ----
 UNIVERSAL_OPTIONS = {"--help", "--version"}
@@ -165,8 +169,16 @@ def main():
             if is_code:
                 # 3. top-level keys of toml blocks must be config keys
                 if lang == "toml":
+                    section = ""
                     for line in content.splitlines():
+                        sec = re.match(r"\s*\[([^\]]+)\]", line)
+                        if sec:
+                            section = sec.group(1).strip().lower()
+                            continue
                         m = TOML_KEY_LINE.match(line)
+                        # [plotting.images] keys are free-form image names
+                        if m and section in FREE_KEY_SECTIONS:
+                            continue
                         if m:
                             key = m.group(1)
                             mentioned_keys.add(key)

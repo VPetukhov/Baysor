@@ -115,13 +115,15 @@ not every setting is serialized (for example, `tol` is omitted).
 Text log with stage progress, iteration summaries, convergence and save
 messages.
 
-### `diagnostic_report.html`
+### `dataset_report.html`
 
-Self-contained HTML diagnostics, written only with `--plot`.
+Self-contained, offline HTML [dataset report](reports.md#dataset-report),
+written only with `--plot`.
 
-### `segmentation_plot.html`
+### `segmentation_report.html`
 
-Self-contained molecule / cell visualization, written only with `--plot`.
+Self-contained, offline HTML [segmentation QC report](reports.md#segmentation-qc-report),
+written only with `--plot`.
 
 ## Parquet bundle
 
@@ -187,6 +189,6 @@ Same config dump and limitations as `segmentation_params.dump.toml`.
 
 Text log for Parquet output.
 
-### `diagnostic_report.html` / `segmentation_plot.html`
+### `dataset_report.html` / `segmentation_report.html`
 
 Same reports as in legacy output; written only with `--plot`.

@@ -32,6 +32,17 @@ Xenium `experiment.xenium` manifest. See [Input data](inputs.md).
 | `--z-min`, `--z-max` | −∞, +∞ | Keep molecules within this z range. |
 | `-t, --threads` | auto | Worker threads; `OMP_NUM_THREADS`, then physical CPU cores. |
 
+### Stain images (`run`, `preview`)
+
+Images shown in the [HTML reports](reports.md#stain-images) (`run --plot`,
+`preview`); they do not affect the segmentation.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--image` | — | `NAME=PATH` of a TIFF stain image; repeat for several images. Multi-page stacks are max-projected. Replaces the images of the config. |
+| `--image-pixel-size` | — | Image pixel size in micrometres; required with images. |
+| `--image-origin` | `0,0` | Molecule coordinates `X,Y` of the image corner (pixel 0,0). Use `--image-origin=-1,-2` for negative values. |
+
 `--help` lists a subcommand's options. `baysor --version` prints the release
 version.
 
@@ -86,7 +97,7 @@ also apply to `preview` and `segfree`.
 | `--output-style` | `legacy` | `legacy` or `parquet`; see [Outputs](outputs.md). |
 | `--polygon-format` | `FeatureCollection` | `FeatureCollection`, `GeometryCollection`, `GeometryCollectionLegacy` or `none` (case-insensitive). Legacy output only. |
 | `--count-matrix-format` | `loom` | `loom` or `tsv`. Legacy output only. |
-| `-p, --plot` | off | Write `diagnostic_report.html` and `segmentation_plot.html`. |
+| `-p, --plot` | off | Write the [HTML reports](reports.md) `dataset_report.html` and `segmentation_report.html`. |
 | `--skip-ncv-color` | off | Skip NCV color embedding; omits `ncv_color` from the molecule table. |
 
 ### Not implemented

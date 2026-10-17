@@ -311,22 +311,22 @@ struct Synthetic {
     baysor::PriorInputOptions prior;
 };
 
-// Cells on a grid in a 200 x 150 um field; two "tissue types" left and right.
-Synthetic make_synthetic(bool with_z = true, unsigned seed = 7) {
+// Cells on a grid in a W x H um field; two "tissue types" left and right.
+Synthetic make_synthetic(bool with_z = true, unsigned seed = 7, double W = 200, double H = 150) {
     Synthetic s;
     std::mt19937 rng(seed);
     std::normal_distribution<double> nd(0.0, 2.0);
-    std::uniform_real_distribution<double> ux(0.0, 200.0), uy(0.0, 150.0);
+    std::uniform_real_distribution<double> ux(0.0, W), uy(0.0, H);
     const int n_genes = 12;
     for (int g = 0; g < n_genes; ++g) s.data.gene_names.push_back("G" + std::to_string(g + 1));
     int cell = 0;
     std::vector<double> cx, cy;
-    for (double y = 6; y < 150; y += 12) {
-        for (double x = 6; x < 200; x += 12) {
+    for (double y = 6; y < H; y += 12) {
+        for (double x = 6; x < W; x += 12) {
             ++cell;
             cx.push_back(x);
             cy.push_back(y);
-            const int type = x < 100 ? 0 : 1;
+            const int type = x < W / 2 ? 0 : 1;
             for (int k = 0; k < 40; ++k) {
                 s.data.x.push_back(x + nd(rng));
                 s.data.y.push_back(y + nd(rng));
@@ -351,7 +351,7 @@ Synthetic make_synthetic(bool with_z = true, unsigned seed = 7) {
     for (int i = 0; i < n; ++i) {
         s.data.confidence.push_back(s.assignment[i] > 0 ? 0.97 : 0.2);
         s.assign_conf.push_back(s.assignment[i] > 0 ? 0.9 : 0.4);
-        s.ncv.push_back(s.data.x[i] < 100 ? "#d04030" : "#3060d0");
+        s.ncv.push_back(s.data.x[i] < W / 2 ? "#d04030" : "#3060d0");
         s.edges.push_back(s.assignment[i] > 0 ? 1.5 + 0.1 * (i % 7) : 6.0 + (i % 5));
     }
     s.noise.signal_mu = 1.8; s.noise.signal_sigma = 0.3;
@@ -361,7 +361,7 @@ Synthetic make_synthetic(bool with_z = true, unsigned seed = 7) {
                     "avg_assignment_confidence", "max_cluster_frac", "lifespan"};
     s.cell_stats.resize(cell, static_cast<int>(s.cell_names.size()));
     for (int c = 0; c < cell; ++c) {
-        const int type = cx[c] < 100 ? 1 : 2;
+        const int type = cx[c] < W / 2 ? 1 : 2;
         s.cell_stats.row(c) << cx[c], cy[c], type, 40, 0.8, 1.3, 50.0, 0.97, 0.9, (c % 5 == 0 ? 0.6 : 0.95), 20;
         Eigen::MatrixXd sq(2, 4);
         sq << cx[c] - 4, cx[c] + 4, cx[c] + 4, cx[c] - 4,
@@ -395,7 +395,7 @@ baysor::ReportInputs run_inputs(const Synthetic& s) {
     in.scale_std = "25%";
     in.min_molecules_per_cell = 30;
     in.settings.inset_px = 160;  // keep the tests fast
-    in.settings.inset_target_molecules = 1500;  // ~70 um insets in the 200 x 150 um field
+    in.settings.inset_target_molecules = 600;  // ~50 um insets in the 200 x 150 um field
     return in;
 }
 
@@ -873,7 +873,8 @@ TEST(Reports, PreviewReportIsOfflineAndHasTheViews) {
 }
 
 TEST(Reports, RunReportsHaveQcMapsGalleryAndWarnings) {
-    const Synthetic s = make_synthetic();
+    // Large enough for the worst-spot insets and the random spots.
+    const Synthetic s = make_synthetic(true, 7, 400, 300);
     const auto in = run_inputs(s);
     const auto out = baysor::generate_reports(in, true);
     ASSERT_FALSE(out.segmentation_html.empty());

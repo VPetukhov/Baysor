@@ -110,25 +110,26 @@ QcPlan plan_segmentation_report(const Context& c) {
         return s;
     };
     auto add = [&](const std::string& name, const std::string& title, const std::string& caption,
-                   std::vector<double> v, bool high_good) {
+                   std::vector<double> v, bool high_good, std::pair<double, double> span = {NAN, NAN}) {
         q.names.push_back(name);
         q.titles.push_back(title);
         q.captions.push_back(caption);
         q.values.push_back(std::move(v));
         q.reverse.push_back(high_good);
+        q.span.push_back(span);
     };
 
     add("noise", "Noise fraction", "Fraction of molecules not assigned to any cell. High in sparse tissue and at "
         "edges; high inside dense tissue suggests too small a scale or a poor noise model.",
-        mol_mean([&](int i) { return a[i] == 0 ? 1.0 : 0.0; }, [](int) { return true; }), false);
+        mol_mean([&](int i) { return a[i] == 0 ? 1.0 : 0.0; }, [](int) { return true; }), false, {0.0, 0.3});
     if (c.in.assignment_confidence && static_cast<int>(c.in.assignment_confidence->size()) == n) {
         const auto& ac = *c.in.assignment_confidence;
         add("assign_conf", "Assignment confidence", "Mean over assigned molecules of the fraction of the last "
             "iterations that agree with the final cell. Low values mark unstable boundaries.",
-            mol_mean([&](int i) { return ac[i]; }, [&](int i) { return a[i] > 0; }), true);
+            mol_mean([&](int i) { return ac[i]; }, [&](int i) { return a[i] > 0; }), true, {0.6, 1.0});
     }
     add("mol_conf", "Molecule confidence", "Mean molecule confidence of the noise model (before segmentation).",
-        mol_mean([&](int i) { return d.confidence[i]; }, [](int) { return true; }), true);
+        mol_mean([&](int i) { return d.confidence[i]; }, [](int) { return true; }), true, {0.5, 1.0});
 
     // Cell-level metrics, binned by centroid; only cells with >= min_molecules_per_cell.
     const CellTable& ct = c.cells;
@@ -162,7 +163,7 @@ QcPlan plan_segmentation_report(const Context& c) {
         if (ct.has_purity) {
             add("purity", "Cell purity", "Mean <code>max_cluster_frac</code> of the cells (share of the most frequent "
                 "molecule cluster in a cell). Low values suggest admixture of neighbouring cells or doublets.",
-                cell_stat(by_bin_pur, true), true);
+                cell_stat(by_bin_pur, true), true, {0.6, 1.0});
         }
         add("n_mols", "Molecules per cell", "Median number of molecules of the cells with centroids in the bin.",
             cell_stat(by_bin_n, false), true);
@@ -178,13 +179,28 @@ QcPlan plan_segmentation_report(const Context& c) {
     if (ps.present) {
         add("prior", "Prior agreement", "Share of the molecules with a prior label that are in the Baysor cell holding "
             "most of their prior cell.", mol_mean([&](int i) { return ps.mol_agree[i]; },
-                                                  [&](int i) { return std::isfinite(ps.mol_agree[i]); }), true);
+                                                  [&](int i) { return std::isfinite(ps.mol_agree[i]); }), true, {0.5, 1.0});
     }
 
     // ---- gallery: worst spots per metric + random tissue spots -----------
     std::vector<double> sup;
     for (double v : cnt) if (v >= support) sup.push_back(v);
     const double dense = 0.5 * (sup.empty() ? 0.0 : finite_quantile(sup, 0.5));
+    // Candidate spots: dense bins whose 8 neighbours are tissue too, so that
+    // the insets do not sit on tissue edges (any dense bin if there are none).
+    std::vector<uint8_t> spot(g.size(), 0);
+    int n_interior = 0;
+    for (int b = 0; b < g.size(); ++b) {
+        if (cnt[b] < std::max(support, dense)) continue;
+        const int bx = b % g.nx, by = b / g.nx;
+        bool interior = bx > 0 && by > 0 && bx + 1 < g.nx && by + 1 < g.ny;
+        for (int dy = -1; dy <= 1 && interior; ++dy)
+            for (int dx = -1; dx <= 1 && interior; ++dx)
+                interior = cnt[(by + dy) * g.nx + bx + dx] >= support;
+        spot[b] = interior ? 2 : 1;
+        n_interior += interior;
+    }
+    const uint8_t spot_level = n_interior > 0 ? 2 : 1;
     const double side = c.inset_side;
     auto overlaps = [&](double cx, double cy) {
         for (const auto& in : q.insets) {
@@ -217,7 +233,7 @@ QcPlan plan_segmentation_report(const Context& c) {
         const size_t mi = static_cast<size_t>(it - q.names.begin());
         const auto& v = q.values[mi];
         std::vector<int> order;
-        for (int b = 0; b < g.size(); ++b) if (std::isfinite(v[b]) && cnt[b] >= dense) order.push_back(b);
+        for (int b = 0; b < g.size(); ++b) if (std::isfinite(v[b]) && spot[b] >= spot_level) order.push_back(b);
         std::stable_sort(order.begin(), order.end(), [&](int x, int y) { return r.want_max ? v[x] > v[y] : v[x] < v[y]; });
         for (int b : order) {
             if (overlaps(g.center_x(b), g.center_y(b))) continue;
@@ -227,7 +243,7 @@ QcPlan plan_segmentation_report(const Context& c) {
     }
     {
         std::vector<int> tissue;
-        for (int b = 0; b < g.size(); ++b) if (cnt[b] >= std::max(support, dense)) tissue.push_back(b);
+        for (int b = 0; b < g.size(); ++b) if (spot[b] >= spot_level) tissue.push_back(b);
         std::mt19937 rng(42);
         int added = 0;
         for (int attempt = 0; attempt < 200 && added < c.st.n_random_qc_insets && !tissue.empty(); ++attempt) {
@@ -415,7 +431,9 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
     // Maps.
     h += "<h2 id=\"qc-maps\">QC maps</h2><p class=\"note\">Each map aggregates molecules or cell centroids into " +
          fmt("%.0f", plan.grid.bin) + " µm bins (bins with few molecules are blank). Colours are oriented so that "
-         "<b>yellow is the worse end</b> (for cell density and area, yellow = high). Hover a map for values.</p>";
+         "<b>yellow is the worse end</b> (for cell density and area, yellow = high). Fraction maps always span a "
+         "fixed range (noise 0–0.3, confidences and purity from 0.5–0.6 to 1), so clean data stays dark; the other "
+         "maps span the 2nd–98th percentiles. Hover a map for values.</p>";
     h += "<div class=\"grid\" style=\"--min:300px\">";
     // Display size: fit into 320 x 420 px, upscaled with nearest-neighbour pixels.
     const int dw = std::max(40, static_cast<int>(std::min(320.0, 420.0 * plan.grid.nx / plan.grid.ny)));
@@ -423,6 +441,8 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
         const auto& v = plan.values[k];
         double lo = finite_quantile(v, 0.02), hi = finite_quantile(v, 0.98);
         if (!std::isfinite(lo)) { lo = 0; hi = 1; }
+        if (std::isfinite(plan.span[k].first)) lo = std::min(lo, plan.span[k].first);
+        if (std::isfinite(plan.span[k].second)) hi = std::max(hi, plan.span[k].second);
         if (!(hi > lo)) hi = lo + (lo == 0 ? 1 : std::abs(lo) * 0.1);
         h += heatmap_card("qc-" + plan.names[k], plan.titles[k], plan.captions[k], plan.grid, v, lo, hi,
                           plan.reverse[k], dw);
@@ -453,8 +473,9 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
     h += "</div>";
 
     // Gallery with a locator.
-    h += "<h2 id=\"qc-gallery\">Gallery</h2><p class=\"note\">Insets at the worst bin of each QC map (bins with at "
-         "least half the median molecule count, so that tissue edges do not dominate) and at random tissue spots. "
+    h += "<h2 id=\"qc-gallery\">Gallery</h2><p class=\"note\">Insets at the worst bin of each QC map and at random "
+         "tissue spots. Only bins with at least half the median molecule count whose neighbours are tissue too are "
+         "used, so that tissue edges do not dominate. "
          "The worst spots show where to look, not how common a problem is: use the maps for that. Click an inset "
          "to open it in a zoomable view.</p>";
     {

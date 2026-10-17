@@ -16,7 +16,9 @@ control genes, sets `-m` to `50`, uses prior confidence `0.5` and treats
 `--min-qv` if needed. See [Configuration](configuration.md#protocol-presets).
 
 Passing `transcripts.parquet` directly also works, but the manifest is the
-recommended entrypoint. Add `-p` for [HTML diagnostics](outputs.md).
+recommended entrypoint. Add `-p` for the [HTML reports](reports.md); add
+`--image dapi=morphology_focus/ch0000_dapi.ome.tif --image-pixel-size 0.2125`
+to see the molecules over the DAPI stain.
 
 ## Alternative priors
 
@@ -42,7 +44,7 @@ baysor run -c xenium.toml --cluster-method louvain --n-clusters 10 \
 ```
 
 This uses a neighborhood-composition graph instead of the default MRF
-clustering prior. Inspect the diagnostic report before adjusting the cluster
+clustering prior. Inspect the cluster maps of the dataset report before adjusting the cluster
 count; it describes coarse cell types, not the number of segmented cells.
 
 ## Xenium Explorer handoff

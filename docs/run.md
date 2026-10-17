@@ -67,7 +67,11 @@ are downloaded separately from the binary.
 The default [output bundle](outputs.md) contains molecule assignments
 (`segmentation.csv`), cell statistics (`segmentation_cell_stats.csv`), a count
 matrix (`segmentation_counts.loom`) and cell polygons. Add `-p` / `--plot` to
-write `diagnostic_report.html` and `segmentation_plot.html` for quality checks.
+write two offline [HTML reports](reports.md): `dataset_report.html` (the whole
+dataset with cell outlines in zoomed insets) and `segmentation_report.html`
+(QC summary with warnings, spatial QC maps and a gallery of the worst spots).
+Add `--image NAME=PATH --image-pixel-size UM` to show stain images under the
+molecules.
 Use `--output-style parquet` for Parquet tables and a 10x-style HDF5 matrix.
 
 ## Clustering methods

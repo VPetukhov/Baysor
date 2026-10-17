@@ -147,6 +147,9 @@ struct QcPlan {
     std::vector<std::string> names, titles, captions;
     std::vector<std::vector<double>> values;
     std::vector<bool> reverse;  ///< true when high values are good
+    /// Values the colour range always includes (NaN: robust range only), so
+    /// that small variation in good data does not look alarming.
+    std::vector<std::pair<double, double>> span;
     std::vector<Inset> insets;
 };
 QcPlan plan_segmentation_report(const Context& c);
