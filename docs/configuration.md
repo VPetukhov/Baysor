@@ -145,7 +145,9 @@ Thresholds for the per-cell `qc_flags` column (see
 | `separator` | string | `";"` | Separator joining flag names in `qc_flags`. |
 
 These keys are only written to the params dump when at least one differs from
-its default, so runs that leave `[qc]` untouched keep byte-identical dumps.
+its default, so runs that leave `[qc]` untouched keep byte-identical dumps. They
+are not part of the [`--resume`](checkpoints.md#resume) parameter check: a
+resumed run may change them.
 
 A run records config values and its invocation in
 [`segmentation_params.dump.toml`](output_files.md#segmentation_paramsdumptoml)

@@ -42,6 +42,20 @@ file footer and only the columns needed for the active filters are decoded, so
 a dry run on a whole slide takes about a second. A CSV is streamed once. With
 `--crop auto` the estimate is for the chosen window.
 
+A dry run checks the options as a real run does (for example a positive `-m`,
+the prior options, the stain image paths and the `--crop` value) and exits with
+code 1 on an error, but it does not validate the input rows (null or `NaN`
+values are only detected when a run loads the data). It writes nothing: no
+output directory, log, parameter dump or checkpoint, also when `--resume` or
+`--checkpoint-dir` is given.
+
+What the estimate covers: loading, confidence estimation, molecule clustering,
+the segmentation iterations and the NCV colours (`--skip-ncv-color` removes
+them), and the output files. `-p` adds 5 % to the predicted memory; the CPU
+time of the HTML reports is not modelled because their size is bounded by
+fixed pixel budgets (about 2 s for 130,000 molecules). Stain images
+(`--image`) are not included.
+
 The dry run is a prediction, not a promise: it uses the model below, whose
 error on the measured datasets stays inside the printed band: -40 % to +50 %
 for memory and -45 % to +80 % for CPU time. Wall time additionally depends on
@@ -224,6 +238,12 @@ above); in a true 3D volume the window is a box in coordinate units. The
 molecule count inside the window is reported before the gene filters; the run's
 own `Loaded N transcripts` line shows the final count (it is lower when
 `--min-molecules-per-gene` drops genes that are rare inside the crop).
+
+With [`--resume`](checkpoints.md#resume), `--crop auto` does not choose the
+window again: the resumed run uses the bounds recorded in the checkpoint, so it
+works on exactly the molecules of the interrupted run. A checkpoint of a run
+with `--crop auto` is refused by a resume without it (the coordinate bounds
+differ).
 
 ## Sizing a cluster job
 

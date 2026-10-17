@@ -45,7 +45,8 @@ All notable changes to the C++ line of Baysor are documented here.
   deterministic representative window (dense, in tissue, gene composition
   close to the whole dataset) in 2D or 3D and records the chosen bounds in
   `segmentation_params.dump.toml`, so the run can be reproduced with explicit
-  `--x-min/...`.
+  `--x-min/...`. With `--resume` the bounds of the checkpoint are reused
+  instead of choosing the window again.
 - A "Large datasets and resources" documentation page with the fitted resource
   model, its measured error band and crop examples.
 - Per-cell `qc_flags` column in cell stats (`segmentation_cell_stats.csv`,
@@ -59,7 +60,9 @@ All notable changes to the C++ line of Baysor are documented here.
   (default `;`); unflagged cells get an empty value. Cell size is not a flag;
   filter on `n_transcripts` directly. Thresholds are configurable in a new
   `[qc]` config section; see [Output file formats](docs/output_files.md#qc-flags).
-  Segmentation and all existing output columns are unchanged.
+  Segmentation and all existing output columns are unchanged. The
+  segmentation report summary shows the number of cells with each flag. The
+  `[qc]` thresholds are not part of the `--resume` parameter check.
 
 ### Changed
 
@@ -69,7 +72,7 @@ All notable changes to the C++ line of Baysor are documented here.
   memory.
 - The output directory, the log file and the parameter dump are created
   before the data are loaded, so early errors are logged too. A resumed run
-  appends to the log.
+  appends to the log. `run --dry-run` checks the options and writes nothing.
 - New HTML reports, offline and self-contained (no CDN; charts are inline SVG),
   with sizes bounded by fixed pixel budgets instead of the number of molecules
   (see "HTML reports" in the docs):

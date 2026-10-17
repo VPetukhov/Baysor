@@ -161,7 +161,8 @@ static void warn_if_estimate_exceeds_memory(
 static AutoCropResult apply_auto_crop(
     const std::string& path,
     const std::string& spec,
-    RunOptions& opts
+    RunOptions& opts,
+    bool written_to_dump = false
 ) {
     AutoCropRequest request = parse_crop_spec(spec);
     spdlog::info("Choosing an automatic crop of about {} molecules from '{}'...",
@@ -178,7 +179,7 @@ static AutoCropResult apply_auto_crop(
         opts.molecules.z_min = crop.z_min;
         opts.molecules.z_max = crop.z_max;
     }
-    spdlog::info("Auto crop bounds (recorded in the params dump): {}",
+    spdlog::info("Auto crop bounds{}: {}", written_to_dump ? " (recorded in the params dump)" : "",
                  auto_crop_bounds_args(crop));
     return crop;
 }
@@ -238,7 +239,7 @@ static void apply_run_crop(
                      bounds.x_min, bounds.x_max, bounds.y_min, bounds.y_max, bounds.z_min, bounds.z_max);
         return;
     }
-    apply_auto_crop(path, spec, opts);
+    apply_auto_crop(path, spec, opts, /*written_to_dump=*/true);
 }
 
 // ============================================================================

@@ -79,7 +79,8 @@ co-occurrence.
 **Summary and warnings.** Cells (with at least `min_molecules_per_cell`
 molecules), noise fraction, molecules per cell, cell area against the area
 expected from the scale (π·scale²), assignment confidence, cell purity,
-clusters, prior agreement, iterations. The automatic warnings are heuristics:
+clusters, the number of cells with each [QC flag](output_files.md#qc-flags),
+prior agreement, iterations. The automatic warnings are heuristics:
 
 | Warning | Rule |
 | --- | --- |

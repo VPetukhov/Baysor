@@ -169,7 +169,8 @@ baysor run -m 50 -s 4.3 --crop auto:40000 molecules.parquet :prior
 The chosen bounds are logged and written into `segmentation_params.dump.toml`,
 so the same run can be reproduced with explicit `--x-min/--x-max/--y-min/--y-max`
 flags. `--crop auto` works in 2D and 3D, respects the input filters and crops a
-prior consistently. See [Large datasets and resources](resources.md) for the
+prior consistently; a resumed run (`--resume`) reuses the window of its
+checkpoint. See [Large datasets and resources](resources.md) for the
 model, its accuracy, the crop algorithm and examples.
 
 For all options and defaults, see the [CLI reference](cli.md) or run
