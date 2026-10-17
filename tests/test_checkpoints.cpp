@@ -399,6 +399,12 @@ TEST(BmmCheckpoint, SegmentationResultAndClusteringRoundTrip) {
     s.n_cells = 2;
     s.cell_lifespan = {3, -1};
     s.n_components_trace = {{{1, 5}, {2, 3}}, {{1, 4}, {2, 2}}};
+    s.stability.history_window = 50;
+    s.stability.change_iters = 48;
+    s.stability.change_frac = 0.031;
+    s.stability.drift_iters = 100;
+    s.stability.n_cells_end = 42;
+    s.stability.cell_drift = 0.012;
     std::optional<baysor::ClusteringResult> cl = baysor::ClusteringResult{};
     cl->assignment = {1, 2, 1, 2, 2};
     cl->diffs = {0.5, 0.1};
@@ -422,6 +428,12 @@ TEST(BmmCheckpoint, SegmentationResultAndClusteringRoundTrip) {
     EXPECT_EQ(s2.cluster_per_cell, s.cluster_per_cell);
     EXPECT_EQ(s2.cell_lifespan, s.cell_lifespan);
     EXPECT_EQ(s2.n_components_trace, s.n_components_trace);
+    EXPECT_EQ(s2.stability.history_window, s.stability.history_window);
+    EXPECT_EQ(s2.stability.change_iters, s.stability.change_iters);
+    EXPECT_EQ(s2.stability.change_frac, s.stability.change_frac);
+    EXPECT_EQ(s2.stability.drift_iters, s.stability.drift_iters);
+    EXPECT_EQ(s2.stability.n_cells_end, s.stability.n_cells_end);
+    EXPECT_EQ(s2.stability.cell_drift, s.stability.cell_drift);
 
     baysor::CompressedReader r2(tmp.file("s.bin"));
     EXPECT_THROW(baysor::read_clustering_section(r2, 6), baysor::CheckpointFormatError);
@@ -609,7 +621,7 @@ void expect_same_outputs(const fs::path& a, const fs::path& b) {
 }
 
 std::string run_args(const std::string& csv, const fs::path& out, bool prior, int threads,
-                     const std::string& extra = "", int iters = 30) {
+                     const std::string& extra = "", int iters = 60) {
     return "run '" + csv + "'" + (prior ? " :cell_id --prior-segmentation-confidence 0.5" : "") +
            " -m 10 -s 3 --n-clusters 2 --count-matrix-format tsv --iters " + std::to_string(iters) +
            " -t " + std::to_string(threads) + " -o '" + out.string() + "'" + extra;
@@ -662,13 +674,13 @@ TEST(CliCheckpoints, ResumeGivesTheOutputsOfTheUninterruptedRun) {
         {"clustering", 2, 2, true, "", "Resuming from the checkpoint after molecule clustering"},
         {"bmm:10", 1, 1, true, "", "continuing with iteration 11"},
         {"bmm:10", 4, 2, false, "", "continuing with iteration 11"},
-        {"bmm:27", 2, 3, true, " -p", "continuing with iteration 28"},  // last before the history window
+        {"bmm:5", 2, 3, true, " -p", "continuing with iteration 6"},
         {"bmm_final", 1, 1, false, "", "Segmentation restored from the checkpoint"},
         {"bmm_final", 4, 2, true, " -p", "Segmentation restored from the checkpoint"},
         // A periodic checkpoint every iteration; interrupted inside the
         // history window, where the process exits at once: the resume starts
-        // from the last checkpoint before the window.
-        {"bmm:29", 2, 2, true, " --checkpoint-interval 0.001s", "continuing with iteration 28"},
+        // from the last checkpoint before the window (iteration 10).
+        {"bmm:29", 2, 2, true, " --checkpoint-interval 0.001s", "continuing with iteration 11"},
         // The segmentation of a post-BMM checkpoint is the one of the first
         // run, so the thread change keeps the multi-threaded random streams.
         {"ncv", 2, 3, true, "", "Segmentation restored from the checkpoint"},
@@ -732,10 +744,10 @@ TEST(CliCheckpoints, ResumeRefusesChangedParametersOrInput) {
     const std::string base = " :cell_id --prior-segmentation-confidence 0.5 -m 10 --n-clusters 2"
                              " --count-matrix-format tsv -t 2 -o '" + out.string() + "' --resume";
     const Refusal refusals[] = {
-        {"run '" + csv + "'" + base + " -s 3.5 --iters 30", "segmentation.scale = 3 in the checkpoint, 3.5 now"},
-        {"run '" + csv + "'" + base + " -s 3 --iters 40", "segmentation.iters = 30 in the checkpoint, 40 now"},
-        {"run '" + changed_csv + "'" + base + " -s 3 --iters 30", "the input data differ (same size"},
-        {"run '" + smaller_csv + "'" + base + " -s 3 --iters 30", "the input data differ: the checkpoint has"},
+        {"run '" + csv + "'" + base + " -s 3.5 --iters 60", "segmentation.scale = 3 in the checkpoint, 3.5 now"},
+        {"run '" + csv + "'" + base + " -s 3 --iters 40", "segmentation.iters = 60 in the checkpoint, 40 now"},
+        {"run '" + changed_csv + "'" + base + " -s 3 --iters 60", "the input data differ (same size"},
+        {"run '" + smaller_csv + "'" + base + " -s 3 --iters 60", "the input data differ: the checkpoint has"},
     };
     for (const auto& r : refusals) {
         const auto res = baysor_cli(tmp, r.args);
@@ -748,7 +760,7 @@ TEST(CliCheckpoints, ResumeRefusesChangedParametersOrInput) {
     // Without --resume an existing checkpoint is reported and replaced.
     const auto fresh = baysor_cli(tmp, run_args(csv, out, true, 2));
     ASSERT_EQ(fresh.exit_code, 0) << fresh.out;
-    EXPECT_NE(fresh.out.find("Found a checkpoint after segmentation iteration 10/30"), std::string::npos)
+    EXPECT_NE(fresh.out.find("Found a checkpoint after segmentation iteration 10/60"), std::string::npos)
         << fresh.out;
     EXPECT_FALSE(fs::exists(out / "checkpoint"));
 

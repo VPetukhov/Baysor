@@ -340,6 +340,7 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
     std::vector<ChartLine> conv_lines;
     size_t main_line = 0;
     double drift = NAN;
+    int drift_iters = 0;
     int n_iters = 0;
     if (c.in.n_components_trace && !c.in.n_components_trace->empty()) {
         const auto& tr = *c.in.n_components_trace;
@@ -368,6 +369,13 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
             const size_t k0 = main.y.size() - std::max<size_t>(3, main.y.size() / 10);
             const double y0 = main.y[k0], y1 = main.y.back();
             drift = std::abs(y1 - y0) / std::max(1.0, y1);
+            drift_iters = static_cast<int>(main.y.size() - k0);
+        }
+        // Reuse the run's own stability statistic (last 100 iterations) when
+        // it is available; the report-only fallback above uses the last 10%.
+        if (c.in.stability && c.in.stability->has_drift()) {
+            drift = c.in.stability->cell_drift;
+            drift_iters = c.in.stability->drift_iters;
         }
     }
 
@@ -406,8 +414,11 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
                                                          "% of prior-labelled molecules agree with the prior segmentation."});
     }
     if (std::isfinite(drift) && drift > 0.05) {
+        const std::string over = drift_iters > 0
+                                     ? "the last " + std::to_string(drift_iters) + " iterations"
+                                     : "the last 10% of iterations";
         warns.push_back({1, "The number of cells still changed by " + fmt("%.0f", 100 * drift) +
-                                "% over the last 10% of iterations: consider more iterations."});
+                                "% over " + over + ": consider more iterations."});
     }
     {
         // Share of the supported tissue area with more than half of the molecules marked as noise.
@@ -470,8 +481,14 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
     }
     if (c.in.scale > 0) rows.push_back({"Scale", fmt("%.3g", c.in.scale) + " µm (scale_std " + esc(c.in.scale_std) + ")"});
     if (n_iters > 0) {
-        rows.push_back({"Iterations", std::to_string(n_iters) +
-                                          (std::isfinite(drift) ? "; cell count change over the last 10%: " + fmt("%.1f", 100 * drift) + "%" : "")});
+        std::string it = std::to_string(n_iters);
+        if (std::isfinite(drift)) {
+            const std::string over = drift_iters > 0
+                                         ? "the last " + std::to_string(drift_iters) + " iterations"
+                                         : "the last 10% of iterations";
+            it += "; cell count change over " + over + ": " + fmt("%.1f", 100 * drift) + "%";
+        }
+        rows.push_back({"Iterations", it});
     }
     rows.push_back({"QC maps", "Gaussian kernels: h = " + fmt("%.2f", c.mr->h_mol) + " µm for molecule maps, h = " +
                                    fmt("%.2f", c.mr->h_cell) + " µm for cell maps; " +
@@ -658,7 +675,26 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
     h += "</div>";
 
     // Convergence.
-    h += "<h2 id=\"qc-conv\">Convergence</h2><div class=\"grid\">";
+    h += "<h2 id=\"qc-conv\">Convergence</h2>";
+    if (c.in.stability && (c.in.stability->has_change() || c.in.stability->has_drift())) {
+        const BmmStabilityStats& s = *c.in.stability;
+        std::string note = "The loop is stochastic and does not reach a fixed point: ";
+        if (s.has_change()) {
+            note += "the last " + std::to_string(s.change_iters) + " iterations changed " +
+                    fmt("%.2f", 100 * s.change_frac) +
+                    "% of the molecules per iteration on average (averaged over whole "
+                    "3-iteration split periods)";
+        }
+        if (s.has_drift()) {
+            if (s.has_change()) note += ", and ";
+            note += "the number of cells changed by " + fmt("%.1f", 100 * s.cell_drift) +
+                    "% over the last " + std::to_string(s.drift_iters) + " iterations";
+        }
+        note += ". A non-zero change floor is expected; the final assignment is a majority "
+                "vote over the last " + std::to_string(s.history_window) + " iterations.";
+        h += "<p class=\"note\">" + note + "</p>";
+    }
+    h += "<div class=\"grid\">";
     {
         ChartOptions o;
         o.title = "Number of cells";

@@ -18,6 +18,7 @@
 
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/bmm_algorithm/molecule_clustering.h"
+#include "baysor/processing/bmm_algorithm/tracing.h"
 #include "baysor/processing/data_processing/boundary_estimation.h"
 #include "baysor/processing/data_processing/noise_estimation.h"
 #include "baysor/reporting/color_utils.h"
@@ -72,6 +73,7 @@ struct ReportInputs {
     const Eigen::MatrixXd* cell_stats = nullptr;
     const std::vector<std::string>* cell_stat_names = nullptr;
     const std::vector<std::unordered_map<int, int>>* n_components_trace = nullptr;
+    const BmmStabilityStats* stability = nullptr;  ///< end-of-run loop stability
     const ClusteringResult* clustering = nullptr;
     const NcvReportEmbedding* ncv_report = nullptr;
     const PriorInputOptions* prior = nullptr;

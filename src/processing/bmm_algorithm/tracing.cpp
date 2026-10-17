@@ -2,9 +2,17 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <set>
 
 namespace baysor {
+
+int vote_window_depth(int n_iters) {
+    // Fixed 50-iteration vote window; shorter runs vote over all their
+    // iterations. The default --iters 500 keeps the historical depth of 50.
+    constexpr int kFixedVoteWindow = 50;
+    return std::max(1, std::min(kFixedVoteWindow, n_iters));
+}
 
 template<int N>
 void trace_n_components(BmmData<N>& data, int min_molecules_per_cell,
@@ -82,6 +90,72 @@ std::unordered_map<int, int> estimate_component_lifespan(
         for (int guid : tracking) lifespans[guid]++;
     }
     return lifespans;
+}
+
+// ============================================================================
+// End-of-run stability diagnostics
+// ============================================================================
+
+double mean_change_frac_period3(const AssignmentHistory& history) {
+    if (history.size() < 2) return NAN;
+    const std::size_t steps = history.size() - 1;
+    const std::size_t use = (steps / 3) * 3;
+    const int n = static_cast<int>(history.back().size());
+    if (use == 0 || n <= 0) return NAN;
+
+    // The connected-component split runs every 3rd iteration, so the
+    // per-iteration change fraction oscillates with period 3. Averaging over
+    // a whole number of periods removes the phase bias.
+    std::int64_t changed = 0;
+    for (std::size_t t = steps - use; t < steps; ++t) {
+        changed += static_cast<std::int64_t>(history.changes_after(t).size());
+    }
+    return static_cast<double>(changed) / (static_cast<double>(use) * static_cast<double>(n));
+}
+
+double cell_count_drift(const std::vector<std::unordered_map<int, int>>& trace,
+                        int min_molecules_display, int lookback, int* n_cells_end) {
+    if (n_cells_end) *n_cells_end = 0;
+    if (trace.size() < 2) return NAN;
+    const auto& newest = trace.back();
+    if (newest.empty()) return NAN;
+
+    // Threshold closest to the requested display threshold (the trace stores a
+    // few fixed multiples of it).
+    int thr = newest.begin()->first;
+    for (const auto& [t, _] : newest) {
+        if (std::abs(t - min_molecules_display) < std::abs(thr - min_molecules_display)) thr = t;
+    }
+
+    const std::size_t end = trace.size() - 1;
+    const std::size_t look = std::min<std::size_t>(
+        lookback > 0 ? static_cast<std::size_t>(lookback) : 0, end);
+    if (look == 0) return NAN;
+    auto count_at = [&](std::size_t i) -> int {
+        const auto it = trace[i].find(thr);
+        return it == trace[i].end() ? 0 : it->second;
+    };
+    const int c_end = count_at(end);
+    const int c_start = count_at(end - look);
+    if (n_cells_end) *n_cells_end = c_end;
+    return static_cast<double>(std::abs(c_end - c_start)) / std::max(1, c_end);
+}
+
+BmmStabilityStats estimate_stability(const AssignmentHistory& history,
+                                     const std::vector<std::unordered_map<int, int>>& trace,
+                                     int min_molecules_display, int drift_lookback) {
+    BmmStabilityStats s;
+    s.history_window = static_cast<int>(history.size());
+    s.change_frac = mean_change_frac_period3(history);
+    if (std::isfinite(s.change_frac)) {
+        s.change_iters = static_cast<int>(((history.size() - 1) / 3) * 3);
+    }
+    s.cell_drift = cell_count_drift(trace, min_molecules_display, drift_lookback, &s.n_cells_end);
+    if (std::isfinite(s.cell_drift) && trace.size() >= 2) {
+        s.drift_iters = static_cast<int>(std::min<std::size_t>(
+            static_cast<std::size_t>(drift_lookback), trace.size() - 1));
+    }
+    return s;
 }
 
 template void trace_n_components<2>(BmmData<2>&, int, const IdsByComponent&);

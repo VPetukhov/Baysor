@@ -555,12 +555,22 @@ int cmd_run(
         constexpr int N = decltype(tag)::value;
 
         SegmentationResult seg;
+        // End-of-run stability diagnostics (log + report). Computed from the
+        // loop's own traces after bmm() returns; not part of the outputs.
+        BmmStabilityStats stability;
         if (resume_stage == CheckpointStage::BmmFinal) {
             seg = read_segmentation_result(checkpoints.reader(), data.n_molecules());
             checkpoints.finish_reading();
             spdlog::info("Segmentation restored from the checkpoint.");
         } else {
             set_stage("segmentation");
+            if (opts.segmentation.tol > 0.0) {
+                spdlog::warn("--tol {} rarely triggers below about 0.1: the stochastic EM loop has a "
+                             "dataset-specific change floor (0.9-18% of molecules per iteration), so "
+                             "higher tolerances stop in the fast phase and lower ones never fire. A "
+                             "planned `--iters auto` will stop at a plateau instead; until then, prefer "
+                             "the default `--iters`.", opts.segmentation.tol);
+            }
             spdlog::info("Initializing BmmData ({}D)...", N);
             // adj_list is not needed afterwards: move it instead of keeping two copies.
             auto bm_data = initialize_bmm_data<N>(
@@ -571,8 +581,10 @@ int cmd_run(
                 bm_data.cluster_per_molecule = mol_clusters;
             }
 
-            // History depth: match Julia's round(iters * 0.1)
-            int history_depth = std::max(1, n_iters / 10);
+            // Vote window: fixed 50 iterations (or `n_iters` if smaller),
+            // independent of --iters above 50. The default 500 keeps the
+            // historical depth of 50, so default outputs are unchanged.
+            int history_depth = vote_window_depth(n_iters);
 
             BmmLoopControl control;
             if (resume_stage == CheckpointStage::Bmm) {
@@ -638,7 +650,31 @@ int cmd_run(
             run_control::set_deferrable(false);
             run_control::test_fail_point("bmm");
 
+            // End-of-run stability: change fraction over the vote window
+            // (averaged over whole 3-iteration split periods) and the
+            // cell-count drift over the last 100 iterations. Diagnostics only.
+            stability = estimate_stability(bm_data.assignment_history,
+                                           bm_data.n_components_trace, min_mols);
+            if (stability.has_change()) {
+                std::string line = spdlog::fmt_lib::format(
+                    "Stability: change {:.2f}%/iter over {} iters (vote window {}), "
+                    "cells {:.1f}% over the last {} iters ({} cells).",
+                    100.0 * stability.change_frac, stability.change_iters,
+                    stability.history_window, 100.0 * stability.cell_drift,
+                    stability.drift_iters, stability.n_cells_end);
+                if (stability.has_drift() && stability.cell_drift > 0.02) {
+                    line += " Not settled: the number of cells still drifts, so further iterations "
+                            "give a different segmentation.";
+                } else {
+                    line += spdlog::fmt_lib::format(
+                        " Settled: further iterations change < {:.2f}% of the molecules per iteration.",
+                        100.0 * stability.change_frac);
+                }
+                spdlog::info("{}", line);
+            }
+
             seg = make_segmentation_result(bm_data);
+            seg.stability = stability;
 
             // Expected-count matrix (layer `expected`), built now so that the
             // accumulator is released before the output stage. It is part of
@@ -1018,6 +1054,7 @@ int cmd_run(
             ri.cell_stats = &cell_stats_mat;
             ri.cell_stat_names = &cell_stat_col_names;
             ri.n_components_trace = &seg.n_components_trace;
+            ri.stability = &seg.stability;
             ri.clustering = clustering_result ? &*clustering_result : nullptr;
             ri.ncv_report = ncv_report ? &*ncv_report : nullptr;
             ri.prior = &opts.prior;
