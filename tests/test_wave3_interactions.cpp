@@ -114,9 +114,12 @@ std::string write_cells_csv(const TempDir& tmp, const std::string& name, int nx,
 
 std::string run_args(const std::string& csv, const fs::path& out, const std::string& extra = "",
                      int threads = 2) {
-    // TSV counts: Loom (HDF5) files differ in metadata bytes between any two runs.
+    // 60 iterations: the fixed 50-iteration vote window starts at iteration
+    // 11, so iterations 1..10 can be checkpointed (see tracing.h,
+    // vote_window_depth). TSV counts: Loom (HDF5) files differ in metadata
+    // bytes between any two runs.
     return "run '" + csv + "' :cell_id --prior-segmentation-confidence 0.5 -m 10 -s 3 --n-clusters 2"
-           " --count-matrix-format tsv --iters 30 -t " + std::to_string(threads) + " -o '" + out.string() +
+           " --count-matrix-format tsv --iters 60 -t " + std::to_string(threads) + " -o '" + out.string() +
            "'" + extra;
 }
 
@@ -157,8 +160,8 @@ TEST(Wave3Cli, ExpectedCountsOfAResumedRunMatchTheUninterruptedRun) {
         std::string expect;  // in the log of the resumed run
     };
     const Case cases[] = {
-        {"bmm:10", "", "continuing with iteration 11"},
-        {"bmm:27", "", "continuing with iteration 28"},  // last iteration before the window
+        {"bmm:2", "", "continuing with iteration 3"},
+        {"bmm:10", "", "continuing with iteration 11"},  // last iteration before the window
         {"bmm_final", "", "Segmentation restored from the checkpoint"},
         {"ncv", " -p", "Segmentation restored from the checkpoint"},
         // --tol > 0: two accumulator blocks, no BMM checkpoints

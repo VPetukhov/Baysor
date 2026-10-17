@@ -10,6 +10,7 @@
 
 #include <Eigen/Dense>
 #include <algorithm>
+#include <cmath>
 #include <random>
 #include <unordered_map>
 #include <vector>
@@ -173,4 +174,96 @@ TEST(AssignmentHistory, HistoryVoteMatchesRowBasedComputation) {
             EXPECT_EQ(frac, ref_frac) << "threads " << n_threads << " seed " << seed;
         }
     }
+}
+
+// ============================================================================
+// End-of-run stability diagnostics
+// ============================================================================
+
+TEST(BmmStability, VoteWindowIsFixedAt50Above50Iterations) {
+    // The default --iters 500 keeps the historical depth of 50; every longer
+    // run uses the same window and every shorter run votes over all of it.
+    EXPECT_EQ(baysor::vote_window_depth(500), 50);
+    EXPECT_EQ(baysor::vote_window_depth(1000), 50);
+    EXPECT_EQ(baysor::vote_window_depth(200), 50);
+    EXPECT_EQ(baysor::vote_window_depth(51), 50);
+    EXPECT_EQ(baysor::vote_window_depth(50), 50);
+    EXPECT_EQ(baysor::vote_window_depth(30), 30);
+    EXPECT_EQ(baysor::vote_window_depth(1), 1);
+    EXPECT_EQ(baysor::vote_window_depth(0), 1);
+}
+
+TEST(BmmStability, ChangeFractionAveragesWholeSplitPeriods) {
+    // 8 rows -> 7 steps; only the first step changes molecules. The average
+    // over the last multiple-of-3 steps (steps 1..6, two whole periods) is 0.
+    const int n = 100;
+    std::vector<std::vector<int>> rows(8, std::vector<int>(n, 0));
+    for (int t = 1; t < 8; ++t) rows[t].assign(n, 1);
+    EXPECT_DOUBLE_EQ(baysor::mean_change_frac_period3(AssignmentHistory(rows)), 0.0);
+
+    // Every step changes a quarter of the molecules; 8 rows -> 7 steps, the
+    // last 6 of which are averaged. Every whole period changes 3 * 25.
+    std::vector<std::vector<int>> toggling(8, std::vector<int>(n, 0));
+    for (int t = 1; t < 8; ++t) {
+        for (int i = 0; i < 25; ++i) toggling[t][i] = t % 2;
+    }
+    EXPECT_DOUBLE_EQ(baysor::mean_change_frac_period3(AssignmentHistory(toggling)), 0.25);
+
+    // Fewer than two entries: no change statistic.
+    EXPECT_TRUE(std::isnan(baysor::mean_change_frac_period3(AssignmentHistory())));
+    AssignmentHistory one;
+    one.push_back({1, 0, 0});
+    EXPECT_TRUE(std::isnan(baysor::mean_change_frac_period3(one)));
+}
+
+TEST(BmmStability, CellCountDriftUsesTheRequestedLookback) {
+    std::vector<std::unordered_map<int, int>> trace;
+    for (int i = 0; i <= 150; ++i) trace.push_back({{1, 1}, {2, i}});
+    int n_cells_end = -1;
+    const double drift = baysor::cell_count_drift(trace, /*min_molecules_display=*/2,
+                                                  /*lookback=*/100, &n_cells_end);
+    EXPECT_EQ(n_cells_end, 150);
+    EXPECT_DOUBLE_EQ(drift, 100.0 / 150.0);
+    // A negative/zero lookback and a trace without a second entry give no drift.
+    EXPECT_TRUE(std::isnan(baysor::cell_count_drift(trace, 2, 0, nullptr)));
+    std::vector<std::unordered_map<int, int>> one;
+    one.push_back({{2, 5}});
+    EXPECT_TRUE(std::isnan(baysor::cell_count_drift(one, 2, 100, nullptr)));
+}
+
+TEST(BmmStability, EstimateCombinesHistoryAndTrace) {
+    std::vector<std::vector<int>> rows(11, std::vector<int>(40, 0));
+    std::vector<std::unordered_map<int, int>> trace;
+    for (int i = 0; i < 60; ++i) trace.push_back({{2, 10 + i}});
+    const auto s = baysor::estimate_stability(AssignmentHistory(rows), trace, /*min_molecules_display=*/2,
+                                              /*drift_lookback=*/100);
+    EXPECT_EQ(s.history_window, 11);
+    EXPECT_EQ(s.change_iters, 9);  // (11 - 1) / 3 * 3
+    EXPECT_TRUE(s.has_change());
+    EXPECT_DOUBLE_EQ(s.change_frac, 0.0);
+    EXPECT_TRUE(s.has_drift());
+    EXPECT_EQ(s.drift_iters, 59);
+    EXPECT_EQ(s.n_cells_end, 69);
+    EXPECT_DOUBLE_EQ(s.cell_drift, 59.0 / 69.0);
+}
+
+TEST(BmmStability, WordingDescribesNoiseAndDriftWithoutClaimingConvergence) {
+    baysor::BmmStabilityStats s;
+    s.history_window = 50;
+    s.change_iters = 48;
+    s.change_frac = 0.183;
+    s.drift_iters = 100;
+    s.n_cells_end = 434;
+    s.cell_drift = 0.018;
+    const std::string reass = baysor::format_reassignment(s);
+    EXPECT_NE(reass.find("sampling noise"), std::string::npos) << reass;
+    EXPECT_NE(reass.find("18.3%"), std::string::npos) << reass;
+    const std::string stable = baysor::format_cell_drift(s);
+    EXPECT_NE(stable.find("Cell count stable"), std::string::npos) << stable;
+    EXPECT_EQ(stable.find("not expected to improve"), std::string::npos) << stable;
+    s.cell_drift = 0.084;
+    s.n_cells_end = 1013;
+    const std::string drifting = baysor::format_cell_drift(s);
+    EXPECT_NE(drifting.find("Cell count still drifting"), std::string::npos) << drifting;
+    EXPECT_NE(drifting.find("not expected to improve it"), std::string::npos) << drifting;
 }

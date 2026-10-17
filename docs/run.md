@@ -119,7 +119,8 @@ most and is cleared and redrawn around log messages so it is never garbled.
 
 Redirected output (`baysor run … > out.log`, `nohup`, SLURM) and the log file
 (`segmentation_log.log` / `run.log`) contain no per-iteration lines; they keep
-the stage start and end lines, the convergence summary and the save messages.
+the stage start and end lines, the end-of-run stability line and the save
+messages.
 Two environment variables control the behaviour:
 
 | Variable | Effect |
@@ -129,6 +130,65 @@ Two environment variables control the behaviour:
 
 On Ctrl-C or SIGTERM the bar line is ended before the interruption messages
 and the resume command are printed (see [Checkpoints and resume](checkpoints.md)).
+
+## Convergence, iterations and the vote window
+
+The BMM loop is a stochastic EM: the E-step samples each molecule's cell, so the
+per-iteration change fraction never reaches zero. After a fast phase (roughly the
+first 60-250 iterations) it settles into a dataset-specific floor of about
+0.9-18 % of molecules changing per iteration, with a period-3 oscillation
+because the connected-component split runs every third iteration. The loop has no
+pointwise fixed point.
+
+The final assignment is a majority vote over the last iterations of the loop.
+That vote window is now fixed at **50 iterations** (or all iterations when
+`--iters` is smaller), independent of `--iters`. The default `--iters 500` keeps
+the historical window of 50, so its output is unchanged. `--iters N` only decides
+where the loop stops: above 50, a larger `N` gives a *different* answer, not a
+more converged one. The cell count keeps drifting by about 1-3 % per 100
+iterations, and extra iterations act as a hidden regularizer on the number of
+cells rather than improving accuracy.
+
+At the end of the segmentation Baysor logs one stability line, for example:
+
+```text
+Stability: Per-iteration reassignment (sampling noise, averaged over 3-iteration periods): 16.1%. Cell count still drifting: changed by 3.8% over the last 100 iterations (1144 cells). This is normal for Baysor's stochastic optimisation; more iterations change the result but are not expected to improve it (see "Choosing --iters" in docs/run.md).
+```
+
+The first number is the mean fraction of molecules that changed their recorded
+assignment per iteration, averaged over whole 3-iteration split periods (a
+shorter window would be biased by the period-3 cycle). It is the sampling noise
+of the stochastic E-step, not a convergence measure: it has a dataset-specific
+floor and the vote over 50 iterations averages it out. The second number is the
+relative change of the cell count over the last 100 iterations; `Cell count
+stable` is printed when it is at most 2 %.
+
+### Choosing `--iters`
+
+`--iters 500` (the default) is a good choice for every dataset:
+
+- going from 500 to 1,500 iterations changes accuracy by -0.013 ... +0.013
+  (mean -0.0003) over 10 simulated datasets, i.e. within the run-to-run noise;
+- past about 300 iterations the result changes less than between two runs that
+  differ only in the input row order;
+- the cell count keeps drifting by 1-3 % per 100 iterations even after 4,000
+  iterations, so a larger `--iters` gives a different answer rather than a more
+  converged one.
+
+This is why the vote window is fixed at 50 and `--iters` is not a convergence
+knob. The stability line reports the drift; it is normal and does not mean the
+result is wrong.
+
+`--tol` is the legacy stopping rule: it stops when the maximum per-iteration
+change over 20 iterations falls below `tol`. Because the change floor is
+dataset-specific, tolerances below about 0.1 almost never fire on real data, and
+tolerances that do fire stop in the fast phase. Because of that, Baysor warns
+whenever `--tol > 0`; the semantics are unchanged. An opt-in `--iters auto`
+plateau rule that stops after the fast phase is planned.
+
+The convergence panel of the segmentation report (`-p`) shows the same
+statistics: the number of cells above each size threshold per iteration, its
+change between consecutive 3-iteration windows, and the stability summary.
 
 ## Threading
 

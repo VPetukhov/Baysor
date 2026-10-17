@@ -190,6 +190,12 @@ void write_segmentation_result(CompressedWriter& w, const SegmentationResult& r)
     w.vec(r.cluster_per_cell);
     w.vec(r.cell_lifespan);
     write_trace(w, r.n_components_trace);
+    w.pod(static_cast<std::int32_t>(r.stability.history_window));
+    w.pod(static_cast<std::int32_t>(r.stability.change_iters));
+    w.pod(r.stability.change_frac);
+    w.pod(static_cast<std::int32_t>(r.stability.drift_iters));
+    w.pod(static_cast<std::int32_t>(r.stability.n_cells_end));
+    w.pod(r.stability.cell_drift);
     const std::uint8_t has_expected = r.expected_counts.has_value() ? 1 : 0;
     w.pod(has_expected);
     if (has_expected) {
@@ -217,6 +223,12 @@ SegmentationResult read_segmentation_result(CompressedReader& r, int n_molecules
     r.vec(s.cluster_per_cell);
     r.vec(s.cell_lifespan);
     s.n_components_trace = read_trace(r);
+    s.stability.history_window = r.pod<std::int32_t>();
+    s.stability.change_iters = r.pod<std::int32_t>();
+    s.stability.change_frac = r.pod<double>();
+    s.stability.drift_iters = r.pod<std::int32_t>();
+    s.stability.n_cells_end = r.pod<std::int32_t>();
+    s.stability.cell_drift = r.pod<double>();
     if (r.pod<std::uint8_t>()) {
         const auto rows = r.pod<std::int64_t>();
         const auto cols = r.pod<std::int64_t>();

@@ -75,7 +75,7 @@ marker detection) and the integer counts for methods that require integers
 Turn it off with `--no-expected-counts` or `[segmentation] expected_counts = false`.
 It needs 36 bytes of memory per molecule during segmentation (72 with `--tol`
 above 0, where the window end is not known in advance and the last one to two
-blocks of `iters / 10` iterations are used).
+blocks of the 50-iteration vote window are used).
 
 A run resumed with `--resume` writes the same expected counts as an
 uninterrupted run: the checkpoint after the segmentation stores the matrix,

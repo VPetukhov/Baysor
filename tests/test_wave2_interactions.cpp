@@ -85,9 +85,12 @@ std::string write_cells_csv(const TempDir& tmp, const std::string& name, int nx,
 
 std::string run_args(const std::string& csv, const fs::path& out, const std::string& extra = "",
                      int threads = 2) {
-    // TSV counts: Loom (HDF5) files differ in metadata bytes between any two runs.
+    // 60 iterations: the fixed 50-iteration vote window starts at iteration
+    // 11, so iterations 1..10 can be checkpointed (see tracing.h,
+    // vote_window_depth). TSV counts: Loom (HDF5) files differ in metadata
+    // bytes between any two runs.
     return "run '" + csv + "' :cell_id --prior-segmentation-confidence 0.5 -m 10 -s 3 --n-clusters 2"
-           " --count-matrix-format tsv --iters 30 -t " + std::to_string(threads) + " -o '" + out.string() +
+           " --count-matrix-format tsv --iters 60 -t " + std::to_string(threads) + " -o '" + out.string() +
            "'" + extra;
 }
 

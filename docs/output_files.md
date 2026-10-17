@@ -55,7 +55,7 @@ cell, x, y [,z] [,cluster], n_transcripts, density, elongation, area, avg_confid
 | `avg_confidence` | Mean molecule confidence. |
 | `avg_assignment_confidence` | Mean assignment stability. |
 | `max_cluster_frac` | Fraction of molecules in the most frequent molecule cluster. |
-| `lifespan` | Consecutive stored iterations in which the component exists; limited by the retained history window. |
+| `lifespan` | Consecutive stored iterations in which the component exists; limited by the retained vote window (50 iterations, or fewer for shorter runs). |
 | `qc_flags` | Semicolon-separated QC flag names (see below); empty when no flag fired. |
 
 `cell` and `qc_flags` are strings; every other column is numeric (labels and

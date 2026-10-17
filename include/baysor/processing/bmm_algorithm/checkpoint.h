@@ -13,6 +13,7 @@
 //      inside the history window, after the last BMM checkpoint).
 
 #include "baysor/processing/bmm_algorithm/molecule_clustering.h"
+#include "baysor/processing/bmm_algorithm/tracing.h"
 #include "baysor/processing/models/bmm_data.h"
 #include "baysor/utils/checkpoint_io.h"
 
@@ -42,6 +43,10 @@ struct SegmentationResult {
     /// (-1 if it is not in the history); empty without history.
     std::vector<int> cell_lifespan;
     std::vector<std::unordered_map<int, int>> n_components_trace;
+    /// End-of-run stability of the BMM loop (diagnostics; see tracing.h).
+    /// Stored so that a report generated after a BmmFinal resume matches the
+    /// uninterrupted run.
+    BmmStabilityStats stability;
     /// Expected cell x gene matrix (n_cells x n_genes); empty with
     /// --no-expected-counts. Set by the caller, not by make_segmentation_result.
     std::optional<Eigen::SparseMatrix<float, Eigen::RowMajor>> expected_counts;
