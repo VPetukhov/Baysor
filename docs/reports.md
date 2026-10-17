@@ -138,11 +138,10 @@ elongation, purity, assignment and molecule confidence, and the noise model.
 relative change of the cell count between consecutive windows of 3 iterations
 (cells are split every third iteration), and the molecule-clustering
 convergence. A short summary above the charts repeats the end-of-run stability
-statistics: the mean per-iteration fraction of molecules that changed their
-recorded assignment over the vote window (averaged over whole 3-iteration split
-periods) and the cell-count drift over the last 100 iterations. The BMM loop is
-stochastic and has a dataset-specific change floor, so a non-zero change
-fraction is expected.
+statistics: the per-iteration reassignment (sampling noise, averaged over whole
+3-iteration split periods) and the cell-count drift over the last 100
+iterations. The BMM loop is stochastic and has a dataset-specific change floor,
+so a non-zero reassignment is expected and does not mean the result is wrong.
 
 **NCV manifold.** UMAP of the anchor molecules of the NCV colour embedding,
 coloured by NCV colour and by cluster.

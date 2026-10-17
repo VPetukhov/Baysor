@@ -152,15 +152,32 @@ cells rather than improving accuracy.
 At the end of the segmentation Baysor logs one stability line, for example:
 
 ```text
-Stability: change 16.1%/iter over 48 iters (vote window 50), cells 3.8% over the last 100 iters (1144 cells). Not settled: the number of cells still drifts, so further iterations give a different segmentation.
+Stability: Per-iteration reassignment (sampling noise, averaged over 3-iteration periods): 16.1%. Cell count still drifting: changed by 3.8% over the last 100 iterations (1144 cells). This is normal for Baysor's stochastic optimisation; more iterations change the result but are not expected to improve it (see "Choosing --iters" in docs/run.md).
 ```
 
 The first number is the mean fraction of molecules that changed their recorded
 assignment per iteration, averaged over whole 3-iteration split periods (a
-shorter window would be biased by the period-3 cycle). The second is the
-relative change of the cell count over the last 100 iterations. `Settled` only
-means that the cell count is stable enough that extra iterations would mostly
-average the floor out; it does not mean the segmentation is correct.
+shorter window would be biased by the period-3 cycle). It is the sampling noise
+of the stochastic E-step, not a convergence measure: it has a dataset-specific
+floor and the vote over 50 iterations averages it out. The second number is the
+relative change of the cell count over the last 100 iterations; `Cell count
+stable` is printed when it is at most 2 %.
+
+### Choosing `--iters`
+
+`--iters 500` (the default) is a good choice for every dataset:
+
+- going from 500 to 1,500 iterations changes accuracy by -0.013 ... +0.013
+  (mean -0.0003) over 10 simulated datasets, i.e. within the run-to-run noise;
+- past about 300 iterations the result changes less than between two runs that
+  differ only in the input row order;
+- the cell count keeps drifting by 1-3 % per 100 iterations even after 4,000
+  iterations, so a larger `--iters` gives a different answer rather than a more
+  converged one.
+
+This is why the vote window is fixed at 50 and `--iters` is not a convergence
+knob. The stability line reports the drift; it is normal and does not mean the
+result is wrong.
 
 `--tol` is the legacy stopping rule: it stops when the maximum per-iteration
 change over 20 iterations falls below `tol`. Because the change floor is

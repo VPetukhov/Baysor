@@ -7,12 +7,12 @@ All notable changes to the C++ line of Baysor are documented here.
 ### Added
 
 - An end-of-run stability line for the segmentation loop, in the log and in
-  the report's convergence panel: the mean fraction of molecules that changed
-  their recorded assignment per iteration over the vote window (averaged over
-  whole 3-iteration split periods) and the cell-count drift over the last 100
-  iterations, with a `settled` / `not settled` verdict. `--tol > 0` now warns
-  at the start that the legacy rule rarely fires below ~0.1 because the
-  stochastic loop has a dataset-specific change floor.
+  the report's convergence panel: the per-iteration reassignment (sampling
+  noise of the stochastic E-step, averaged over whole 3-iteration split
+  periods) and the cell-count drift over the last 100 iterations, with a note
+  that more iterations change the result but are not expected to improve it.
+  `--tol > 0` now warns at the start that the legacy rule rarely fires below
+  ~0.1 because the stochastic loop has a dataset-specific change floor.
 - Checkpoints, on by default: `baysor run` saves its state after molecule
   clustering, every 30 minutes during the segmentation iterations and after
   the segmentation, in one compressed file (about 5 bytes per molecule) that
