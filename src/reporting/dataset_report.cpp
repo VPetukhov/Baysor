@@ -390,6 +390,15 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
     rows.push_back({"Overview", fmt("%.2f", c.overview.um_per_px) + " µm/px (" + std::to_string(c.overview.width) + " × " +
                                     std::to_string(c.overview.height) + " px)"});
     rows.push_back({"Insets", fmt("%.0f", c.inset_side) + " µm at " + fmt("%.3f", c.inset_side / c.st.inset_px) + " µm/px"});
+    {
+        const MapRaster& mr = *c.mr;
+        rows.push_back({"Maps", "Gaussian kernels: h = " + fmt("%.2f", mr.h_mol) + " µm for molecule maps (" +
+                                    (mr.capped ? "raised from " + fmt("%.2f", mr.h_mol_data) + " µm to 2 px by the pixel budget"
+                                               : mr.h_mol_source) +
+                                    "), h = " + fmt("%.2f", mr.h_cell) + " µm for cell-scale maps; " +
+                                    fmt("%.2f", mr.win.um_per_px) + " µm/px (" + std::to_string(mr.win.width) + " × " +
+                                    std::to_string(mr.win.height) + " px)"});
+    }
     for (const auto& s : c.stains) {
         rows.push_back({"Stain " + s.spec.name, esc(s.spec.path) + "<br>" + std::to_string(s.info.width) + " × " +
                                                     std::to_string(s.info.height) + " px, " + std::to_string(s.info.n_pages) +
