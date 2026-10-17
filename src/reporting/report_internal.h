@@ -151,6 +151,12 @@ struct Warning {
 };
 std::string warnings_box(const std::vector<Warning>& warnings);
 
+/// Summary section folded by default: a heading line with the warning count, the
+/// key/value table and the warnings inside a closed <details>. Opens when its
+/// anchor is the URL hash or a navigation link to it is followed.
+std::string folded_summary(const std::string& id, const std::string& table_html,
+                           const std::vector<Warning>& warnings);
+
 /// Layer controls for molecules/background/polygons. `scope` is a CSS
 /// selector of the elements the controls apply to.
 std::string layer_controls(const Context& c, const std::string& scope, const std::string& prefix,

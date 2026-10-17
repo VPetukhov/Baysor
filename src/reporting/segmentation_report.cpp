@@ -496,7 +496,7 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
                                    fmt("%.2f", c.mr->win.um_per_px) + " µm/px (" + std::to_string(c.mr->win.width) +
                                    " × " + std::to_string(c.mr->win.height) + " px)"});
     if (!c.in.command.empty()) rows.push_back({"Command", "<code>" + esc(c.in.command) + "</code>"});
-    h += "<h2 id=\"qc-summary\">Summary</h2><div class=\"card\">" + kv_table(rows) + "</div>" + warnings_box(warns);
+    h += folded_summary("qc-summary", kv_table(rows), warns);
     h += "<p class=\"note\">Molecule colours, stain overlays and the whole-dataset view are in "
          "<code>dataset_report.html</code>.</p>";
 

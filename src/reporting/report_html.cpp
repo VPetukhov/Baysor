@@ -36,6 +36,13 @@ table.kv td:first-child{color:var(--muted);width:14em}
 .warn.l1{background:#fff6dd;border:1px solid #f0d58a}
 .warn.l2{background:#fde8e6;border:1px solid #f1a9a0}
 .warn.ok{background:#e9f6ec;border:1px solid #a8d8b3}
+details.fold>summary{cursor:pointer;list-style:none;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;border-bottom:2px solid var(--fg);padding-bottom:3px;margin-top:34px}
+details.fold>summary::-webkit-details-marker{display:none}
+details.fold>summary h2{display:inline;border:0;margin:0;padding:0}
+details.fold>summary h2::before{content:"\25B8\00A0";font-size:.8em}
+details.fold[open]>summary h2::before{content:"\25BE\00A0"}
+details.fold>summary .cap{font-size:13px}
+details.fold[open]>summary{margin-bottom:8px}
 .ctl{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:4px 8px;margin:8px 0;font-size:13px;position:sticky;top:42px;z-index:10}
 .ctl .grp{display:flex;flex-wrap:wrap;gap:2px 6px;align-items:center}
 .ctl .grp>span{color:var(--muted)}
@@ -216,7 +223,12 @@ function openBox(layers){
   st.dataset.w=w; st.dataset.h=h; st.dataset.x0=layers.dataset.x0; st.dataset.y0=layers.dataset.y0; st.dataset.p=layers.dataset.p;
   m.style.display='flex'; initViewer(v);
 }
+function openFold(){ var id=location.hash.slice(1); var d=id&&document.getElementById(id); if(d&&d.tagName==='DETAILS') d.open=true; }
+addEventListener('hashchange',openFold);
 document.addEventListener('DOMContentLoaded',function(){
+  openFold();
+  document.querySelectorAll('header.top a[href^="#"]').forEach(function(a){ a.addEventListener('click',function(){
+    var d=document.getElementById(a.getAttribute('href').slice(1)); if(d&&d.tagName==='DETAILS') d.open=true; }); });
   document.querySelectorAll('.ctl').forEach(function(ctl){ applyCtl(ctl); ctl.addEventListener('change',function(){ applyCtl(ctl); }); ctl.addEventListener('input',function(e){ if(e.target.type==='range') applyCtl(ctl); }); });
   document.querySelectorAll('main .viewer').forEach(initViewer);
   document.querySelectorAll('figure.inset .layers').forEach(function(l){ l.addEventListener('click',function(){ openBox(l); }); });
@@ -292,6 +304,20 @@ std::string warnings_box(const std::vector<Warning>& warnings) {
              (w.level >= 2 ? "<b>Problem:</b> " : "<b>Warning:</b> ") + w.text + "</div>";
     }
     return s;
+}
+
+std::string folded_summary(const std::string& id, const std::string& table_html,
+                           const std::vector<Warning>& warnings) {
+    int n_problems = 0, n_warnings = 0;
+    for (const auto& w : warnings) (w.level >= 2 ? n_problems : n_warnings)++;
+    std::string teaser;
+    if (n_problems > 0) teaser += std::to_string(n_problems) + (n_problems == 1 ? " problem" : " problems");
+    if (n_warnings > 0) teaser += (teaser.empty() ? "" : ", ") + std::to_string(n_warnings) + (n_warnings == 1 ? " warning" : " warnings");
+    if (teaser.empty()) teaser = "no automatic warnings";
+    const char* tone = n_problems > 0 ? " style=\"color:#b3261e\"" : (n_warnings > 0 ? " style=\"color:#8a6100\"" : "");
+    return "<details class=\"fold\" id=\"" + id + "\"><summary><h2>Summary</h2><span class=\"cap\"" + tone + ">" + teaser +
+           " &middot; tap to expand</span></summary><div class=\"card\">" + table_html + "</div>" + warnings_box(warnings) +
+           "</details>";
 }
 
 std::string layer_controls(const Context& c, const std::string& scope, const std::string& prefix,

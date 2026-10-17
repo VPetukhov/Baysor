@@ -408,7 +408,7 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
                                                     ") µm; covers " + fmt("%.0f", 100 * s.coverage) + "% of the data"});
     }
     if (!c.in.command.empty()) rows.push_back({"Command", "<code>" + esc(c.in.command) + "</code>"});
-    h += "<h2 id=\"ds-summary\">Summary</h2><div class=\"card\">" + kv_table(rows) + "</div>" + warnings_box(warns);
+    h += folded_summary("ds-summary", kv_table(rows), warns);
 
     // Overview.
     h += "<h2 id=\"ds-overview\">Overview</h2><p class=\"note\">Whole dataset; molecules are coloured by the "

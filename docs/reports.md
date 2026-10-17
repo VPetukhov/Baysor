@@ -15,7 +15,7 @@ attachments. Open them in any current browser.
 
 ## Dataset report
 
-**Summary.** Molecules, genes, extent, tissue area and density, z range,
+**Summary** (folded by default: the heading shows the number of warnings and problems; tap or follow the *Summary* link to expand). Molecules, genes, extent, tissue area and density, z range,
 noise level of the molecule-confidence model, stain images and the command.
 Automatic warnings flag a high noise level, one gene dominating the panel,
 periodic density stripes (tile seams, see below) and stain images that do not
@@ -84,7 +84,7 @@ co-occurrence.
 
 ## Segmentation QC report
 
-**Summary and warnings.** Cells (with at least `min_molecules_per_cell`
+**Summary and warnings** (folded by default, with the warning count on the heading line). Cells (with at least `min_molecules_per_cell`
 molecules), noise fraction, molecules per cell, cell area against the area
 expected from the scale (π·scale²), assignment confidence, cell purity,
 clusters, the number of cells with each [QC flag](output_files.md#qc-flags),
