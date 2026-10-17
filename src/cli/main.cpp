@@ -639,7 +639,7 @@ int cmd_run(
                 if (expected < 0.5 * m || expected > 20.0 * m) {
                     spdlog::warn(
                         "Scale/parameter check: scale={:.4g} and the molecule density imply about "
-                        "{:.1f} molecules per cell, while -m is {}. {}",
+                        "{:.4g} molecules per cell, while -m is {}. {}",
                         scale, expected, opts.molecules.min_molecules_per_cell,
                         expected < 0.5 * m
                             ? "Cells will often fall below -m; the scale may be too small."
