@@ -20,7 +20,7 @@ that was never interrupted, byte for byte.
 | After molecule clustering | The clustering. |
 | During the segmentation iterations, every `--checkpoint-interval` (default `30m`) | All iterations up to the checkpoint. |
 | Before the last tenth of the iterations, if a tenth of the interval has passed since the previous checkpoint | The iterations before that point. |
-| After the segmentation | The whole segmentation: a failure in the NCV colors, the polygons or the output files needs only these steps again. |
+| After the segmentation | The whole segmentation, including the [expected-count matrix](outputs.md#expected-counts): a failure in the NCV colors, the polygons or the output files needs only these steps again. |
 
 Loading, confidence estimation and the molecule graph are not saved: they
 take about 5 % of a run and are recomputed on resume.
@@ -40,19 +40,25 @@ because the disk is full, the run logs a warning and continues.
 ## Size and cost
 
 Checkpoints are compressed. The checkpoint during the iterations holds the
-cell assignment and the parameters of every cell; the others are smaller.
+cell assignment and the parameters of every cell; the one after the
+segmentation holds the cell assignment and the expected-count matrix; the
+one after clustering is smaller.
 Measured sizes:
 
 | Dataset | Molecules | After clustering | During the iterations | After segmentation |
 | --- | ---: | ---: | ---: | ---: |
-| Xenium lung crop | 130 k | 0.1 MB | 0.7 MB | 0.4 MB |
-| MERFISH ileum | 820 k | 0.5 MB | 3.6–4.1 MB | 2.4 MB |
+| Xenium lung crop | 130 k | 0.1 MB | 0.7 MB | 0.8 MB |
+| MERFISH ileum | 820 k | 0.5 MB | 3.6–4.1 MB | 3.2 MB |
 
-That is about 5 bytes per molecule in the largest checkpoint, or about
+That is about 5–6 bytes per molecule in the largest checkpoint, or about
 0.4 GB for a 70-million-molecule slide. Writing a checkpoint takes about
 0.5 s per million molecules; the flush to disk runs in the background. On the
 820 k-molecule run (6 minutes at 4 threads) the default checkpoints added
 0.5 s, under 0.2 % of the run time.
+
+The expected-count matrix takes 8 bytes per non-zero entry before
+compression (about 0.4 MB of the 0.8 MB on the lung crop, 0.8 MB on the
+ileum); it is absent with `--no-expected-counts`.
 
 ## Resume
 
@@ -65,7 +71,11 @@ belongs to this run:
   path of the prior, the stain images of the HTML reports (`--image`,
   `--image-pixel-size`, `--image-origin` and their config keys) and the
   [`[qc]`](configuration.md#qc) thresholds, whose `qc_flags` column is
-  computed after the segmentation; the coordinate bounds of `--crop auto`
+  computed after the segmentation; `--no-expected-counts` /
+  `[segmentation] expected_counts` is part of the check, because the
+  expected counts are summed during the last tenth of the iterations, where
+  there are no checkpoints, so a checkpoint written without them cannot
+  provide them; the coordinate bounds of `--crop auto`
   are part of the check, and a resumed `--crop auto` run reuses them instead
   of choosing the window again;
 - the same input after loading and filtering: number of molecules and genes
@@ -134,7 +144,7 @@ directory of a failed job. Put checkpoints outside it with
 | ---: | --- |
 | `0` | Success. `run --dry-run` also exits with `0` after printing the estimate. |
 | `1` | Error. The log names the step and the file or the cause, including out of memory. If a checkpoint exists, the log gives the command to resume. Errors of the input are also printed on stderr (`Error: …`) and leave no checkpoint (a run with 0 cells removes it unless `--keep-checkpoints` is given): too many invalid input rows (the message suggests `--ignore-input-errors`), a prior that covers almost no molecules, and a segmentation that ends with 0 cells; see [input validation](inputs.md#validation-and-error-handling). Invalid option values found after parsing (for example `--checkpoint-interval 5q` or `--crop dense`) also exit with `1`, before the output directory is created. |
-| `3` | Completed with errors: the molecule table, cell statistics and count matrix are written, but NCV colors, polygons or an HTML report failed. The checkpoint is kept, so `--resume` (for example with `--skip-ncv-color`) redoes only the steps after the segmentation. |
+| `3` | Completed with errors: the molecule table, cell statistics and count matrix (with the expected counts) are written, but NCV colors, polygons or an HTML report failed. The checkpoint is kept, so `--resume` (for example with `--skip-ncv-color`) redoes only the steps after the segmentation. |
 | `130`, `143` | Interrupted by SIGINT or SIGTERM. During the segmentation iterations a checkpoint is saved first; the log and the console give the command to resume. |
 | `100`–`115` | The command line could not be parsed (codes of the CLI11 parser, for example `106` for a missing required argument, `109` for an unknown option). Nothing is written. |
 

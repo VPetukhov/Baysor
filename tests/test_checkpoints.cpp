@@ -427,6 +427,98 @@ TEST(BmmCheckpoint, SegmentationResultAndClusteringRoundTrip) {
     EXPECT_THROW(baysor::read_clustering_section(r2, 6), baysor::CheckpointFormatError);
 }
 
+// Expected counts: the accumulator lives only inside the history window,
+// after the last BMM checkpoint, so a resumed run rebuilds the same sums.
+TEST(BmmCheckpoint, ExpectedCountsAreRebuiltOnResume) {
+    for (const int save_at : {12, kIters - kDepth}) {
+        SCOPED_TRACE("save at " + std::to_string(save_at));
+        GlobalRngGuard rng_guard;
+        PoolSizeGuard pool(2);
+        TempDir tmp("bmm_expected_resume");
+        const std::string path = tmp.file("state.bin");
+        const auto mols = make_molecules(60, true);
+
+        baysor::reset_global_xoshiro_rng(11);
+        auto full = init_bmm(mols, 0.5);
+        baysor::ExpectedCountsAccumulator acc_full;
+        full.expected_counts = &acc_full;
+        baysor::BmmLoopControl control;
+        control.after_iteration = [&](int iter, bool can_checkpoint) {
+            if (iter != save_at) return;
+            ASSERT_TRUE(can_checkpoint);
+            baysor::CompressedWriter w(path, "{}");
+            baysor::write_bmm_state(w, full);
+            w.finish();
+        };
+        run_bmm(full, &control);
+
+        baysor::reset_global_xoshiro_rng(999);
+        auto resumed = init_bmm(mols, 0.5);
+        baysor::ExpectedCountsAccumulator acc_resumed;
+        resumed.expected_counts = &acc_resumed;
+        baysor::CompressedReader r(path);
+        baysor::read_bmm_state(r, resumed);
+        r.expect_end();
+        baysor::BmmLoopControl control2;
+        control2.start_iter = save_at + 1;
+        run_bmm(resumed, &control2);
+
+        ASSERT_EQ(acc_full.size(), mols.n_molecules());
+        ASSERT_EQ(acc_resumed.size(), acc_full.size());
+        double total = 0.0;
+        for (int m = 0; m < acc_full.size(); ++m) {
+            ASSERT_EQ(acc_full.noise_sum(m), acc_resumed.noise_sum(m)) << m;
+            total += acc_full.noise_sum(m);
+            for (int k = 0; k < baysor::ExpectedCountsAccumulator::kSlots; ++k) {
+                ASSERT_EQ(acc_full.slot_guid(m, k), acc_resumed.slot_guid(m, k)) << m;
+                ASSERT_EQ(acc_full.slot_sum(m, k), acc_resumed.slot_sum(m, k)) << m;
+                total += acc_full.slot_sum(m, k);
+            }
+        }
+        // At most one unit of probability per molecule and window iteration
+        // (mass of a replaced slot is dropped).
+        const double units = static_cast<double>(kDepth) * mols.n_molecules();
+        EXPECT_GT(total, 0.9 * units);
+        EXPECT_LE(total, units * (1.0 + 1e-4));
+    }
+}
+
+TEST(BmmCheckpoint, SegmentationResultStoresTheExpectedCounts) {
+    TempDir tmp("seg_result_expected");
+    baysor::SegmentationResult s;
+    s.assignment = {0, 1, 2, 2, 1};
+    s.n_cells = 2;
+    Eigen::SparseMatrix<float, Eigen::RowMajor> m(2, 4);
+    m.insert(0, 1) = 0.25f;
+    m.insert(0, 3) = 1.75f;
+    m.insert(1, 0) = 2.0f / 3.0f;
+    m.makeCompressed();
+    s.expected_counts = m;
+    baysor::SegmentationResult without = s;
+    without.expected_counts.reset();
+    {
+        baysor::CompressedWriter w(tmp.file("s.bin"), "{}");
+        baysor::write_segmentation_result(w, s);
+        baysor::write_segmentation_result(w, without);
+        w.finish();
+    }
+    baysor::CompressedReader r(tmp.file("s.bin"));
+    const auto s2 = baysor::read_segmentation_result(r, 5);
+    const auto w2 = baysor::read_segmentation_result(r, 5);
+    r.expect_end();
+    ASSERT_TRUE(s2.expected_counts.has_value());
+    const auto& m2 = *s2.expected_counts;
+    ASSERT_EQ(m2.rows(), 2);
+    ASSERT_EQ(m2.cols(), 4);
+    ASSERT_EQ(m2.nonZeros(), 3);
+    EXPECT_EQ(m2.coeff(0, 1), 0.25f);
+    EXPECT_EQ(m2.coeff(0, 3), 1.75f);
+    EXPECT_EQ(m2.coeff(1, 0), 2.0f / 3.0f);
+    EXPECT_EQ(m2.coeff(1, 2), 0.0f);
+    EXPECT_FALSE(w2.expected_counts.has_value());
+    EXPECT_EQ(w2.assignment, s.assignment);
+}
+
 // ============================================================================
 // End-to-end CLI runs (POSIX, need the baysor binary)
 // ============================================================================

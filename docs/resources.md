@@ -24,12 +24,13 @@ Dry run: estimating resources, no segmentation is performed.
   threads          12
   NCV colours      on
   plot report      off
+  expected counts  on (36 B per molecule)
 
-Predicted peak RSS   1.18 GiB   (band 722 MiB - 1.76 GiB)
+Predicted peak RSS   1.24 GiB   (band 764 MiB - 1.86 GiB)
 Predicted CPU time   19.0 min   (band 10.4 min - 34.2 min)
 Predicted wall time  2.80 min at 12 threads   (band 84.0 s - 5.60 min)
 
-  Model: RSS = 115 MiB + molecules x 517 B + gene term; CPU = 20 s + per-molecule terms + NCV colour embedding. Fitted to cpp-0.9.0 measurements; see the "Large datasets and resources" documentation page.
+  Model: RSS = 115 MiB + molecules x 517 B + gene term + molecules x 36 B expected counts; CPU = 20 s + per-molecule terms + NCV colour embedding. Fitted to cpp-0.9.0 measurements; see the "Large datasets and resources" documentation page.
 
 Memory available     39.3 GiB   (MemAvailable 39.3 GiB)
 Verdict              fits.
@@ -78,7 +79,13 @@ RSS = 115 MiB
     + 2.5 B x genes^2             (gene-by-gene tables)
     x 1.09                        (NCV colour embedding, unless --skip-ncv-color)
     x 1.05                        (-p / --plot)
+    + molecules x 36 B            (expected counts, unless --no-expected-counts;
+                                   72 B with --tol > 0)
 ```
+
+The expected-count term is the accumulator of the
+[expected-count matrix](outputs.md#expected-counts), which did not exist in the
+cpp-0.9.0 measurements; it is added at its exact size.
 
 The `genes^2` terms are why a big panel costs memory without being used
 densely: below 3,000 genes the molecule clustering builds dense gene-by-gene
