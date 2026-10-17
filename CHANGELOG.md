@@ -6,6 +6,15 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Added
 
+- `--iters auto` (config `iters = "auto"`), opt-in: the segmentation loop
+  stops at its plateau — the change fraction averaged over 48-iteration
+  windows no longer falls by more than 1 % and the cell count changed by at
+  most 2 % over 99 iterations, checked every 3rd iteration from 150 on — then
+  runs the 50-iteration vote window and stops, with the result of the fixed
+  `--iters` of that length. The cap is 500 iterations (`auto:N`: *N*); without
+  a plateau the result is the default one. The stop is logged and shown in the
+  report. Checkpoints and `--resume` work as for a fixed `--iters`. It cannot
+  be combined with `--tol`. The default stays `--iters 500`.
 - An end-of-run stability line for the segmentation loop, in the log and in
   the report's convergence panel: the per-iteration reassignment (sampling
   noise of the stochastic E-step, averaged over whole 3-iteration split
@@ -110,6 +119,9 @@ All notable changes to the C++ line of Baysor are documented here.
   https://kharchenkolab.github.io/Baysor/latest/ instead of Markdown files in
   the repository.
 
+- Checkpoint format version 4: the segmentation state also stores the
+  per-iteration change fractions (needed by `--iters auto`). Checkpoints of
+  earlier versions are refused with the version message.
 - The final assignment is now a majority vote over a fixed 50-iteration vote
   window (or all iterations when `--iters` is smaller), independent of
   `--iters`. The default `--iters 500` keeps the historical window of 50 and

@@ -69,7 +69,7 @@ also apply to `preview` and `segfree`.
 | --- | --- | --- |
 | `-s, --scale` | — | Approximate cell radius. A positive scale disables scale estimation from the prior. |
 | `--scale-std` | `25%` | Scale variation across cells: absolute value or percentage of scale. Replaced by the prior estimate when scale is estimated from a prior. |
-| `--iters` | `500` | Maximum segmentation iterations. The final assignment is always a majority vote over the last 50 iterations (or all of them when `--iters` is smaller). |
+| `--iters` | `500` | Number of segmentation iterations, or `auto` to stop at the plateau of the loop (at most 500 iterations; `auto:N`: at most *N*), see [`--iters auto`](run.md#iters-auto). The final assignment is always a majority vote over the last 50 iterations (or all of them when `--iters` is smaller). |
 | `--tol` | `0` | Legacy stopping rule: stop when fewer than this fraction of molecules change assignment over 20 consecutive iterations. The stochastic loop has a dataset-specific change floor (0.9-18 %), so values below ~0.1 rarely fire and values that do fire stop in the fast phase; prefer the default. |
 | `--n-cells-init` | auto | Initial cell count; derived from molecule count and `-m`, reduced when a prior is available. |
 

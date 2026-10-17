@@ -28,7 +28,10 @@ take about 5 % of a run and are recomputed on resume.
 There are no checkpoints during the last tenth of the iterations, whose
 assignments feed the final vote, and none during the iterations when
 `--tol` is above 0. A run interrupted there resumes from the checkpoint
-before.
+before. With [`--iters auto`](run.md#iters-auto) the vote window follows the
+iteration at which the plateau rule fires: that iteration takes the place of
+the checkpoint before the window, and the resumed run stops at the same
+iteration as the uninterrupted one.
 
 The checkpoint is one file, `<output>/checkpoint/checkpoint.bin`. Every new
 checkpoint replaces the previous one only once it is completely written, so

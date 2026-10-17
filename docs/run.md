@@ -201,8 +201,60 @@ result is wrong.
 change over 20 iterations falls below `tol`. Because the change floor is
 dataset-specific, tolerances below about 0.1 almost never fire on real data, and
 tolerances that do fire stop in the fast phase. Because of that, Baysor warns
-whenever `--tol > 0`; the semantics are unchanged. An opt-in `--iters auto`
-plateau rule that stops after the fast phase is planned.
+whenever `--tol > 0`; the semantics are unchanged. `--iters auto` (below)
+stops after the fast phase instead and cannot be combined with `--tol`.
+
+### `--iters auto` {#iters-auto}
+
+`--iters auto` stops the loop when it has reached its plateau instead of after a
+fixed number of iterations. It is opt-in: the default stays `--iters 500`.
+
+The rule is checked every third iteration (the split period) from iteration 150
+on. It fires at the first iteration *t* where both hold:
+
+- the mean per-iteration change fraction over the last 48 iterations is at most
+  1 % below its mean over the 48 iterations before, i.e. the change fraction has
+  reached its floor (the fast phase is over);
+- the number of cells with at least `min_molecules_per_cell` molecules changed by
+  at most 2 % over the last 99 iterations.
+
+The loop then runs the 50-iteration vote window after *t* and stops at *t* + 50.
+The result is exactly the result of `--iters` *t* + 50, including
+`assignment_confidence`, `lifespan` and the expected-count layer. Without a
+plateau by iteration 450 the run ends at the cap of 500 iterations with the
+default result; `--iters auto:N` sets another cap (the rule may then fire up to
+iteration *N* − 50). In the config file use `iters = "auto"` or
+`iters = "auto:800"` in `[segmentation]`.
+
+The log names the stop, for example:
+
+```text
+Plateau reached at iteration 267 (--iters auto): running the 50-iteration vote window, stopping at iteration 317.
+--iters auto: plateau reached at iteration 267; stopped after the 50-iteration vote window at iteration 317 of at most 500.
+```
+
+and the report's Summary and Convergence sections repeat it. Checkpoints work as
+in a fixed run: the vote window has none, and the iteration at which the rule
+fires takes the place of the checkpoint before the window, so `--resume` gives
+the result of the uninterrupted run.
+
+What to expect, from 23 simulated datasets and 5 real crops with 5 input row
+orders each, and the 70 crops of the benchmark suite's quick tier:
+
+- the plateau comes after a median of about 250-270 iterations, so about 300-330
+  iterations run; the stop does not move later on larger inputs;
+- accuracy and admixture are the same as with the default within run-to-run
+  noise, and 95-99 % of the cells match the default result, more than between
+  two default runs with a different input row order (85-92 %);
+- the segmentation stage takes about 35 % less time, the whole run 20-45 % less
+  CPU time (more on larger inputs, where the iterations dominate);
+- there are about 2-3 % more cells than with the default, never fewer, because
+  the cell count keeps falling slowly with more iterations (see above);
+- on some datasets (ISS in the suite) the cell count drifts until the cap and
+  the run takes the full 500 iterations.
+
+`--iters auto` is not the default because it changes every result (the cell
+count above all), even though no accuracy is lost.
 
 The convergence panel of the segmentation report (`-p`) shows the same
 statistics: the number of cells above each size threshold per iteration, its

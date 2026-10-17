@@ -226,4 +226,28 @@ TEST(ItersAutoCli, StopEqualsFixedIterationsAndResumes) {
     }
 }
 
+// The report's Summary and Convergence sections name the automatic stop; a
+// fixed run's report does not mention it.
+TEST(ItersAutoCli, ReportNamesTheStop) {
+    TempDir tmp("iters_auto_cli_report");
+    const std::string csv = write_csv(tmp);
+    auto args = [&](const std::string& out, const std::string& iters) {
+        return "run '" + csv + "' -s 3 -m 10 --n-clusters 1 -t 2 -p --iters " + iters + " -o '" +
+               (tmp.path / out).string() + "'";
+    };
+    const auto a = run_cli(tmp, args("auto", "auto:400"));
+    ASSERT_EQ(a.exit_code, 0) << a.out;
+    const int t = plateau_iteration(a.out);
+    ASSERT_GT(t, 0) << a.out;
+    const std::string html = read_file(tmp.path / "auto" / "segmentation_report.html");
+    const std::string stop = "--iters auto: plateau reached at iteration " + std::to_string(t);
+    size_t n = 0;
+    for (size_t pos = html.find(stop); pos != std::string::npos; pos = html.find(stop, pos + 1)) ++n;
+    EXPECT_EQ(n, 2u) << "expected the stop in the Summary row and the Convergence note";
+
+    const auto f = run_cli(tmp, args("fixed", "120"));
+    ASSERT_EQ(f.exit_code, 0) << f.out;
+    EXPECT_EQ(read_file(tmp.path / "fixed" / "segmentation_report.html").find("--iters auto"), std::string::npos);
+}
+
 #endif
