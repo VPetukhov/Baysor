@@ -2,6 +2,17 @@
 
 All notable changes to the C++ line of Baysor are documented here.
 
+## [Unreleased]
+
+### Changed
+
+- Algorithm iterations are no longer written to the log or to non-interactive
+  output. On a terminal, the segmentation and molecule-clustering loops show an
+  in-place progress bar on stderr (stage, k/N, percent, elapsed, ETA, cells and
+  noise / cluster statistics). The log keeps one line per stage start and end.
+  Set `BAYSOR_LOG_LEVEL=debug` to restore the per-iteration `Iter k/N: …`
+  lines for development, and `BAYSOR_NO_PROGRESS=1` to disable the bar.
+
 ## [cpp-0.9.0] — 2026-10-02
 
 ### Added

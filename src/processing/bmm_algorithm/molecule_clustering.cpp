@@ -1,13 +1,16 @@
 #include "baysor/processing/bmm_algorithm/molecule_clustering.h"
 #include "baysor/utils/general.h"
+#include "baysor/utils/progress.h"
 #include "baysor/utils/thread_pool.h"
 
 #include <Eigen/Dense>
 #include <spdlog/spdlog.h>
+#include <spdlog/fmt/fmt.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <numeric>
 #include <vector>
 
@@ -176,6 +179,10 @@ ClusteringResult cluster_molecules_on_mrf(
     std::vector<double> chunk_max_diff(static_cast<size_t>(n_chunks));
     std::vector<int> chunk_n_changed(static_cast<size_t>(n_chunks));
 
+    // Interactive progress bar for the EM loop (verbose + stderr is a TTY).
+    std::unique_ptr<progress::Bar> progress_bar;
+    if (verbose) progress_bar = std::make_unique<progress::Bar>("Molecule clustering", max_iters);
+
     // ------------------------------------------------------------------
     // Step 2: EM loop
     // ------------------------------------------------------------------
@@ -255,8 +262,16 @@ ClusteringResult cluster_molecules_on_mrf(
         max_diffs.push_back(max_diff);
         change_fracs.push_back(static_cast<double>(n_changed) / n_mols);
 
-        if (verbose && (iter % 100 == 0 || iter < 5)) {
-            spdlog::info("  Clustering iter {:4d}: max_diff={:.4f}, change_frac={:.4f}", iter + 1, max_diff, change_fracs.back());
+        if (verbose) {
+            if (progress_bar) {
+                progress_bar->set_values(fmt::format(
+                    "max_diff={:.4f} change_frac={:.4f}", max_diff, change_fracs.back()));
+                progress_bar->update(iter + 1);
+            }
+            if ((iter % 100 == 0 || iter < 5) &&
+                spdlog::default_logger_raw()->should_log(spdlog::level::debug)) {
+                spdlog::debug("  Clustering iter {:4d}: max_diff={:.4f}, change_frac={:.4f}", iter + 1, max_diff, change_fracs.back());
+            }
         }
 
         // Stop if last n_iters_without_update all below tol
@@ -273,6 +288,14 @@ ClusteringResult cluster_molecules_on_mrf(
                 break;
             }
         }
+    }
+
+    if (progress_bar) {
+        progress_bar->finish(n_iters_done,
+            max_diffs.empty()
+                ? std::string()
+                : fmt::format("max_diff={:.4f} change_frac={:.4f}",
+                              max_diffs.back(), change_fracs.back()));
     }
 
     if (verbose && !max_diffs.empty()) {

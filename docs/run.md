@@ -84,6 +84,26 @@ merging communities; for `mrf` it is the fitted count. See the
 Compartment segmentation (`--nuclei-genes` / `--cyto-genes`) is not implemented
 in C++; setting either option makes `run` exit with an error.
 
+## Progress and logging
+
+While `run` is working, the segmentation and molecule-clustering stages show an
+in-place progress bar on **stderr** when stderr is a terminal: stage name, bar,
+iteration counter, percent, elapsed time, ETA and the key per-stage statistics
+(for segmentation, the number of cells and the noise fraction, averaged over
+the last three iterations because the connected-component split makes those
+values oscillate with period 3). The bar is redrawn a few times per second at
+most and is cleared and redrawn around log messages so it is never garbled.
+
+Redirected output (`baysor run … > out.log`, `nohup`, SLURM) and the log file
+(`segmentation_log.log` / `run.log`) contain no per-iteration lines; they keep
+the stage start and end lines, the convergence summary and the save messages.
+Two environment variables control the behaviour:
+
+| Variable | Effect |
+| --- | --- |
+| `BAYSOR_LOG_LEVEL` | Log level (`trace`, `debug`, `info`, `warn`, `error`, `critical`, `off`; default `info`). `debug` restores one `Iter k/N: …` line per iteration for both the segmentation and the molecule-clustering loops. |
+| `BAYSOR_NO_PROGRESS` | Set to `1`/`true`/`yes`/`on` to disable the interactive bar even on a terminal. |
+
 ## Threading
 
 `run`, `preview` and `segfree` use the same `--threads` / `-t` option and
