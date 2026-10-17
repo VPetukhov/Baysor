@@ -89,6 +89,22 @@ also apply to `preview` and `segfree`.
 | `-p, --plot` | off | Write `diagnostic_report.html` and `segmentation_plot.html`. |
 | `--skip-ncv-color` | off | Skip NCV color embedding; omits `ncv_color` from the molecule table. |
 
+### Checkpoints
+
+See [Checkpoints and resume](checkpoints.md).
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--resume` | off | Continue an interrupted run from its checkpoint; start from the beginning if there is none. |
+| `--checkpoint-interval` | `30m` | Time between checkpoints during the segmentation iterations (`90s`, `30m`, `1h30m`; a bare number means minutes); `0` keeps only the checkpoints after clustering and after the segmentation. |
+| `--checkpoint-dir` | `<output>/checkpoint` | Checkpoint directory. |
+| `--keep-checkpoints` | off | Keep the checkpoint after a successful run. |
+| `--no-checkpoints` | off | Write no checkpoints; incompatible with `--resume`. |
+
+`run` exits with `0` on success, `1` on errors, `3` when the core outputs are
+written but NCV colors, polygons or an HTML report failed, and `130` / `143`
+when interrupted by SIGINT / SIGTERM.
+
 ### Not implemented
 
 `--nuclei-genes` and `--cyto-genes` accept comma-separated compartment-specific

@@ -59,6 +59,7 @@ nav:
   - Usage:
       - Summary: summary.md
       - Cell segmentation: run.md
+      - Checkpoints and resume: checkpoints.md
       - Dataset preview: preview.md
       - Segmentation-free analysis: segfree.md
       - Configuration: configuration.md

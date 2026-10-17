@@ -50,6 +50,8 @@ EXTERNAL_OPTIONS = {
     "--no-local", "--rm", "--strict", "--check", "--ignore-missing",
     # docker run (user override in the installation page's Docker section)
     "--user",
+    # sbatch (SLURM job script in the checkpoints page)
+    "--time", "--requeue", "--signal",
 }
 
 # --- flags the extractor does not see: CLI11's --help, set_version_flag ----

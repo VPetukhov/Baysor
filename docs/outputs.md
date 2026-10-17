@@ -19,6 +19,12 @@ baysor run -m 30 -s 8 --output-style parquet -o out molecules.csv
 | Config values and invocation | `segmentation_params.dump.toml` | `run_params.toml` |
 | Log | `segmentation_log.log` | `run.log` |
 
+While a run is in progress, the directory also holds the run's checkpoint in
+`checkpoint/` (removed after a successful run, see
+[Checkpoints and resume](checkpoints.md)), and files being written carry a
+`.tmp` suffix until they are complete. Of the molecule table, cell statistics
+and count matrix, the count matrix is written last.
+
 For 3D data, joined polygons pool each cell's molecules across the z-stack.
 In molecule tables, cell `0` means noise / unassigned; other cells are named
 `cell_1`, `cell_2`, etc. See [Output file formats](output_files.md) for columns
