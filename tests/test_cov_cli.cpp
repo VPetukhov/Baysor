@@ -568,6 +568,34 @@ TEST(Cov5CliSegfree, InfersDefaultKAndWritesLoom) {
     expect_files(tmp.path, {"ncvs.loom"});
 }
 
+TEST(Cov5CliSegfree, IgnoreInputErrorsFlagContinues) {
+    TempDir tmp("segfree_ignore");
+    // 200 valid molecules plus 11 rows with a missing x (above the 10-row floor).
+    std::string csv = "x,y,gene,cell_id\n";
+    for (int c = 0; c < 4; ++c) {
+        for (int i = 0; i < 50; ++i) {
+            csv += std::to_string(10.0 + 20.0 * (c % 2) + 0.1 * i) + "," +
+                   std::to_string(10.0 + 20.0 * (c / 2) + 0.1 * i) + ",G" +
+                   std::to_string(i % 4) + ",0\n";
+        }
+    }
+    for (int i = 0; i < 11; ++i) csv += ",1,G1,0\n";
+    const fs::path path = tmp.write("mols_bad.csv", csv);
+    const fs::path out = tmp.path / "ncvs.loom";
+
+    // Without the flag the run stops and names the override.
+    auto r0 = run_cli(tmp, "segfree '" + path.string() + "' -m 10 -k 10 -o '" + out.string() + "'");
+    EXPECT_EQ(r0.exit_code, 1) << r0.out << r0.err;
+    EXPECT_NE(r0.err.find("--ignore-input-errors"), std::string::npos) << r0.err;
+
+    // The segfree subcommand accepts the flag and drops the broken rows.
+    auto r = run_cli(tmp, "segfree '" + path.string() +
+                          "' -m 10 -k 10 --ignore-input-errors -o '" + out.string() + "'");
+    ASSERT_TRUE(cli_success(r));
+    EXPECT_NE(r.out.find("Dropped 11 invalid rows"), std::string::npos) << r.out;
+    expect_files(tmp.path, {"ncvs.loom"});
+}
+
 TEST(Cov5CliSegfree, ExplicitKWithXeniumManifestInput) {
     TempDir tmp("segfree_xenium");
     fs::create_directories(tmp.path / "xen");
