@@ -383,6 +383,23 @@ RunOptions load_config(const std::string& path) {
         opts.plotting.max_plot_size = toml_get_int(sec, "max_plot_size", opts.plotting.max_plot_size);
         opts.plotting.max_z_slices = toml_get_int(sec, "max_z_slices", opts.plotting.max_z_slices);
         opts.plotting.ncv_method = toml_get(sec, "ncv_method", opts.plotting.ncv_method);
+        opts.plotting.image_pixel_size = toml_get_double(sec, "image_pixel_size", opts.plotting.image_pixel_size);
+        opts.plotting.image_origin_x = toml_get_double(sec, "image_origin_x", opts.plotting.image_origin_x);
+        opts.plotting.image_origin_y = toml_get_double(sec, "image_origin_y", opts.plotting.image_origin_y);
+    }
+
+    // [plotting.images]: one `name = "path"` per stain image, in name order
+    // (the TOML reader does not keep the file order).
+    if (doc.count("plotting.images")) {
+        std::vector<std::pair<std::string, std::string>> images;
+        for (const auto& [name, value] : doc["plotting.images"]) {
+            if (strip(name).empty() || strip(value.raw).empty()) {
+                throw_invalid_value(value.raw, name, "a non-empty image path");
+            }
+            images.emplace_back(strip(name), strip(value.raw));
+        }
+        std::sort(images.begin(), images.end());
+        opts.plotting.images = std::move(images);
     }
 
     return opts;
@@ -457,6 +474,17 @@ void save_params_toml(const RunOptions& opts, const std::string& cli_cmd,
     f << "max_plot_size = " << opts.plotting.max_plot_size << "\n";
     f << "max_z_slices = " << opts.plotting.max_z_slices << "\n";
     f << "ncv_method = \"" << opts.plotting.ncv_method << "\"\n";
+    // Stain images only affect the HTML reports; they are written only when
+    // given, so dumps of runs without images are unchanged.
+    if (!opts.plotting.images.empty()) {
+        f << "image_pixel_size = " << opts.plotting.image_pixel_size << "\n";
+        f << "image_origin_x = " << opts.plotting.image_origin_x << "\n";
+        f << "image_origin_y = " << opts.plotting.image_origin_y << "\n";
+        f << "\n[plotting.images]\n";
+        for (const auto& [name, path] : opts.plotting.images) {
+            f << name << " = \"" << path << "\"\n";
+        }
+    }
 }
 
 } // namespace baysor

@@ -3,6 +3,8 @@
 #include <string>
 #include <stdexcept>
 #include <limits>
+#include <utility>
+#include <vector>
 
 namespace baysor {
 
@@ -76,6 +78,12 @@ struct PlottingOptions {
     int max_plot_size = 3000;
     int max_z_slices = 10;  ///< z-layers for 3D polygons; larger z-stacks are binned
     std::string ncv_method = "ri";
+    /// Stain images shown in the HTML reports: (name, TIFF path) pairs from
+    /// `--image NAME=PATH` or the [plotting.images] config section.
+    std::vector<std::pair<std::string, std::string>> images;
+    double image_pixel_size = 0.0;  ///< micrometres per image pixel (required with images)
+    double image_origin_x = 0.0;    ///< x of the image corner (pixel (0, 0)), micrometres
+    double image_origin_y = 0.0;    ///< y of the image corner, micrometres
 };
 
 struct RunOptions {

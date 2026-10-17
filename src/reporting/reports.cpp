@@ -1,0 +1,470 @@
+#include "report_internal.h"
+
+#include "baysor/reporting/svg_charts.h"
+#include "baysor/utils/thread_pool.h"
+
+#include <spdlog/spdlog.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <limits>
+#include <numeric>
+#include <stdexcept>
+
+namespace baysor {
+
+namespace report {
+
+namespace {
+
+int column_index(const std::vector<std::string>* names, const std::string& target) {
+    if (!names) return -1;
+    for (int i = 0; i < static_cast<int>(names->size()); ++i) {
+        if ((*names)[i] == target) return i;
+    }
+    return -1;
+}
+
+} // namespace
+
+Context::Context(const ReportInputs& inputs) : in(inputs), d(*inputs.data), st(inputs.settings) {
+    const int n = d.n_molecules();
+    run = inputs.assignment != nullptr;
+    box = points_bbox(d.x, d.y);
+    if (box.width() <= 0) box.xmax = box.xmin + 1.0;
+    if (box.height() <= 0) box.ymax = box.ymin + 1.0;
+    const double area = box.width() * box.height();
+
+    index = SpatialIndex(d.x, d.y, std::clamp(std::sqrt(area / 40000.0), 5.0, 200.0));
+
+    has_ncv = inputs.ncv_color && static_cast<int>(inputs.ncv_color->size()) == n && n > 0;
+    if (has_ncv) {
+        ncv_rgb.resize(n);
+        for (int i = 0; i < n; ++i) {
+            Rgb c{150, 150, 150};
+            parse_hex_color((*inputs.ncv_color)[i], c);
+            ncv_rgb[i] = pack_rgb(c);
+        }
+    }
+    has_assignment = inputs.assignment && static_cast<int>(inputs.assignment->size()) == n;
+    has_clusters = inputs.molecule_clusters && static_cast<int>(inputs.molecule_clusters->size()) == n && n > 0;
+    if (has_clusters) {
+        for (int k : *inputs.molecule_clusters) n_clusters = std::max(n_clusters, k);
+        has_clusters = n_clusters > 0;
+    }
+    if (has_clusters) {
+        cluster_rgb.resize(n);
+        const uint32_t grey = pack_rgb(Rgb{160, 160, 160});
+        for (int i = 0; i < n; ++i) {
+            const int k = (*inputs.molecule_clusters)[i];
+            const bool noise = has_assignment && (*inputs.assignment)[i] == 0;
+            cluster_rgb[i] = (noise || k <= 0) ? grey : pack_rgb(categorical_color(k - 1));
+        }
+    }
+    if (inputs.polygons) polys = make_polygon_set(*inputs.polygons);
+
+    // Cell table from the cell-stats matrix.
+    if (inputs.cell_stats && inputs.cell_stat_names) {
+        const Eigen::MatrixXd& m = *inputs.cell_stats;
+        auto col = [&](const std::string& name) {
+            std::vector<double> v(m.rows(), std::numeric_limits<double>::quiet_NaN());
+            const int k = column_index(inputs.cell_stat_names, name);
+            if (k >= 0 && k < m.cols()) for (int i = 0; i < m.rows(); ++i) v[i] = m(i, k);
+            return v;
+        };
+        cells.x = col("x");
+        cells.y = col("y");
+        cells.n = col("n_transcripts");
+        cells.area = col("area");
+        cells.elongation = col("elongation");
+        cells.density = col("density");
+        cells.purity = col("max_cluster_frac");
+        cells.assign_conf = col("avg_assignment_confidence");
+        cells.has_purity = column_index(inputs.cell_stat_names, "max_cluster_frac") >= 0;
+        cells.has_assign_conf = column_index(inputs.cell_stat_names, "avg_assignment_confidence") >= 0;
+        cells.has_cluster = column_index(inputs.cell_stat_names, "cluster") >= 0;
+        const auto cl = col("cluster");
+        cells.cluster.resize(cl.size());
+        for (size_t i = 0; i < cl.size(); ++i) cells.cluster[i] = std::isfinite(cl[i]) ? static_cast<int>(cl[i]) : 0;
+    }
+
+    // Tissue density from 20 um bins.
+    const Grid g = make_grid(box, 20.0);
+    std::vector<double> counts(g.size(), 0.0);
+    for (int i = 0; i < n; ++i) {
+        const int k = g.cell(d.x[i], d.y[i]);
+        if (k >= 0) counts[k] += 1.0;
+    }
+    std::vector<double> nonzero;
+    for (double v : counts) if (v > 0) nonzero.push_back(v);
+    if (!nonzero.empty()) {
+        const double thr = 0.1 * finite_quantile(nonzero, 0.9);
+        std::vector<double> tissue;
+        for (double v : nonzero) if (v >= thr) tissue.push_back(v);
+        tissue_area = tissue.size() * g.bin * g.bin;
+        tissue_density = finite_quantile(tissue, 0.5) / (g.bin * g.bin);
+    }
+    if (!(tissue_density > 0)) tissue_density = std::max(1e-6, n / area);
+    if (!(tissue_area > 0)) tissue_area = area;
+
+    double side = std::sqrt(st.inset_target_molecules / tissue_density);
+    side = std::clamp(side, st.inset_min_um, st.inset_max_um);
+    side = std::max(10.0, std::round(side / 10.0) * 10.0);
+    // Never larger than the data.
+    side = std::min(side, std::max(box.width(), box.height()));
+    inset_side = side;
+    const double px_area = static_cast<double>(st.inset_px) * st.inset_px;
+    const double n_inset = std::max(1.0, tissue_density * side * side);
+    inset_radius = std::clamp(static_cast<int>(std::lround(std::sqrt(0.3 * px_area / (M_PI * n_inset)))), 1, 4);
+
+    double p = st.overview_min_um_per_px;
+    p = std::max(p, std::sqrt(area / (st.overview_max_mpx * 1e6)));
+    p = std::max(p, std::max(box.width(), box.height()) / st.overview_max_side);
+    overview = window_for_bbox(box, p);
+    overview_radius = (tissue_density * p * p < 1.0) ? 1 : 0;
+
+    if (!inputs.stains.empty()) {
+        double ps = std::max(p, std::sqrt(area / (st.stain_overview_max_mpx * 1e6)));
+        stain_overview_window = add_stain_window(window_for_bbox(box, ps));
+    }
+}
+
+int Context::add_stain_window(const RasterWindow& w) {
+    stain_windows.push_back(w);
+    return static_cast<int>(stain_windows.size()) - 1;
+}
+
+// ---------------------------------------------------------------------------
+// Inset planning
+// ---------------------------------------------------------------------------
+
+std::vector<Inset> plan_dataset_insets(const Context& c, int n_insets) {
+    std::vector<Inset> out;
+    const int n = c.d.n_molecules();
+    if (n == 0 || n_insets <= 0) return out;
+    const double side = c.inset_side;
+    const double f = side / 4.0;
+    const Grid g = make_grid(c.box, f);
+
+    // Molecule classes for the composition features.
+    int K = 0;
+    std::vector<int> cls(n, 0);
+    if (c.has_ncv) {
+        K = 64;
+        for (int i = 0; i < n; ++i) {
+            const uint32_t v = c.ncv_rgb[i];
+            cls[i] = static_cast<int>((((v >> 16) & 255) >> 6) * 16 + (((v >> 8) & 255) >> 6) * 4 + ((v & 255) >> 6));
+        }
+    } else if (c.has_clusters) {
+        K = c.n_clusters + 1;
+        for (int i = 0; i < n; ++i) cls[i] = std::max(0, (*c.in.molecule_clusters)[i]);
+    } else {
+        const int G = c.d.n_genes();
+        std::vector<int> cnt(G, 0);
+        for (int gi : c.d.gene) if (gi >= 1 && gi <= G) cnt[gi - 1]++;
+        std::vector<int> order(G);
+        std::iota(order.begin(), order.end(), 0);
+        std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return cnt[a] > cnt[b]; });
+        const int top = std::min(G, 31);
+        std::vector<int> rank(G, top);
+        for (int r = 0; r < top; ++r) rank[order[r]] = r;
+        K = top + 1;
+        for (int i = 0; i < n; ++i) {
+            const int gi = c.d.gene[i] - 1;
+            cls[i] = (gi >= 0 && gi < G) ? rank[gi] : top;
+        }
+    }
+
+    std::vector<float> hist(static_cast<size_t>(g.size()) * K, 0.0f);
+    for (int i = 0; i < n; ++i) {
+        const int b = g.cell(c.d.x[i], c.d.y[i]);
+        if (b >= 0) hist[static_cast<size_t>(b) * K + cls[i]] += 1.0f;
+    }
+
+    struct Cand { int i, j; double cx, cy, count; std::vector<double> feat; };
+    std::vector<Cand> cands;
+    const int span = 4;
+    auto starts = [&](int nbins) {
+        std::vector<int> s;
+        for (int i = 0; i + span <= std::max(nbins, span); i += 2) s.push_back(i);
+        return s;
+    };
+    for (int j : starts(g.ny)) {
+        for (int i : starts(g.nx)) {
+            Cand cd{i, j, g.x0 + (i + span / 2.0) * f, g.y0 + (j + span / 2.0) * f, 0.0, std::vector<double>(K, 0.0)};
+            for (int jj = j; jj < std::min(j + span, g.ny); ++jj) {
+                for (int ii = i; ii < std::min(i + span, g.nx); ++ii) {
+                    const float* h = hist.data() + static_cast<size_t>(jj * g.nx + ii) * K;
+                    for (int k = 0; k < K; ++k) cd.feat[k] += h[k];
+                }
+            }
+            for (double v : cd.feat) cd.count += v;
+            if (cd.count > 0) cands.push_back(std::move(cd));
+        }
+    }
+    if (cands.empty()) return out;
+    std::vector<double> counts;
+    for (const auto& cd : cands) counts.push_back(cd.count);
+    const double thr = 0.35 * finite_quantile(counts, 0.95);
+    std::vector<Cand> tissue;
+    for (auto& cd : cands) if (cd.count >= thr) tissue.push_back(std::move(cd));
+
+    const double diag = std::hypot(c.box.width(), c.box.height());
+    const double w_pos = 0.35;
+    const int D = K + 2;
+    std::vector<std::vector<double>> X(tissue.size(), std::vector<double>(D, 0.0));
+    for (size_t t = 0; t < tissue.size(); ++t) {
+        for (int k = 0; k < K; ++k) X[t][k] = std::sqrt(tissue[t].feat[k] / tissue[t].count);
+        X[t][K] = w_pos * (tissue[t].cx - c.box.xmin) / diag;
+        X[t][K + 1] = w_pos * (tissue[t].cy - c.box.ymin) / diag;
+    }
+    auto dist2 = [&](const std::vector<double>& a, const std::vector<double>& b) {
+        double s = 0;
+        for (int k = 0; k < D; ++k) s += (a[k] - b[k]) * (a[k] - b[k]);
+        return s;
+    };
+
+    // k-means with farthest-point initialisation from the densest candidate.
+    const int k_n = std::min<int>(n_insets, static_cast<int>(tissue.size()));
+    std::vector<std::vector<double>> centers;
+    {
+        size_t first = 0;
+        for (size_t t = 1; t < tissue.size(); ++t) if (tissue[t].count > tissue[first].count) first = t;
+        centers.push_back(X[first]);
+        std::vector<double> md(tissue.size(), std::numeric_limits<double>::infinity());
+        while (static_cast<int>(centers.size()) < k_n) {
+            size_t best = 0;
+            double bd = -1;
+            for (size_t t = 0; t < tissue.size(); ++t) {
+                md[t] = std::min(md[t], dist2(X[t], centers.back()));
+                if (md[t] > bd) { bd = md[t]; best = t; }
+            }
+            centers.push_back(X[best]);
+        }
+    }
+    std::vector<int> lab(tissue.size(), 0);
+    for (int it = 0; it < 30; ++it) {
+        bool changed = false;
+        for (size_t t = 0; t < tissue.size(); ++t) {
+            int b = 0;
+            double bd = std::numeric_limits<double>::infinity();
+            for (int k = 0; k < k_n; ++k) {
+                const double dd = dist2(X[t], centers[k]);
+                if (dd < bd) { bd = dd; b = k; }
+            }
+            if (b != lab[t]) { lab[t] = b; changed = true; }
+        }
+        std::vector<std::vector<double>> sum(k_n, std::vector<double>(D, 0.0));
+        std::vector<int> cnt(k_n, 0);
+        for (size_t t = 0; t < tissue.size(); ++t) {
+            cnt[lab[t]]++;
+            for (int q = 0; q < D; ++q) sum[lab[t]][q] += X[t][q];
+        }
+        for (int k = 0; k < k_n; ++k) {
+            if (cnt[k] == 0) continue;
+            for (int q = 0; q < D; ++q) centers[k][q] = sum[k][q] / cnt[k];
+        }
+        if (!changed && it > 0) break;
+    }
+    std::vector<int> size(k_n, 0);
+    for (int l : lab) size[l]++;
+    std::vector<int> order(k_n);
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return size[a] > size[b]; });
+
+    std::vector<size_t> chosen;
+    auto overlaps = [&](size_t t) {
+        for (size_t o : chosen) {
+            if (std::max(std::abs(tissue[o].cx - tissue[t].cx), std::abs(tissue[o].cy - tissue[t].cy)) < 0.95 * side)
+                return true;
+        }
+        return false;
+    };
+    std::vector<int> chosen_type;
+    for (int rank = 0; rank < k_n; ++rank) {
+        const int k = order[rank];
+        std::vector<size_t> members;
+        for (size_t t = 0; t < tissue.size(); ++t) if (lab[t] == k) members.push_back(t);
+        std::stable_sort(members.begin(), members.end(), [&](size_t a, size_t b) {
+            return dist2(X[a], centers[k]) < dist2(X[b], centers[k]);
+        });
+        for (size_t t : members) {
+            if (!overlaps(t)) { chosen.push_back(t); chosen_type.push_back(rank); break; }
+        }
+    }
+    // Fill up with spatially distant candidates when some types gave none.
+    while (static_cast<int>(chosen.size()) < k_n) {
+        size_t best = tissue.size();
+        double bd = -1;
+        for (size_t t = 0; t < tissue.size(); ++t) {
+            if (overlaps(t)) continue;
+            double md = std::numeric_limits<double>::infinity();
+            for (size_t o : chosen) md = std::min(md, std::hypot(tissue[o].cx - tissue[t].cx, tissue[o].cy - tissue[t].cy));
+            if (md > bd) { bd = md; best = t; }
+        }
+        if (best == tissue.size()) break;
+        chosen.push_back(best);
+        chosen_type.push_back(-1);
+    }
+
+    for (size_t q = 0; q < chosen.size(); ++q) {
+        const Cand& cd = tissue[chosen[q]];
+        Inset in;
+        in.win = centered_window(cd.cx, cd.cy, side, c.st.inset_px);
+        const int rank = chosen_type[q];
+        char buf[160];
+        if (rank >= 0) {
+            std::snprintf(buf, sizeof buf, "Region type %d (%.0f%% of tissue windows)", rank + 1,
+                          100.0 * size[order[rank]] / tissue.size());
+        } else {
+            std::snprintf(buf, sizeof buf, "Additional tissue spot");
+        }
+        in.title = buf;
+        in.detail = window_composition_note(c, in.win);
+        out.push_back(std::move(in));
+    }
+    return out;
+}
+
+std::string window_composition_note(const Context& c, const RasterWindow& w) {
+    const auto ids = c.index.query(w.x0, w.y0, w.x1(), w.y1());
+    const int G = c.d.n_genes();
+    std::vector<double> gw(G, 0.0), gg(G, 0.0);
+    for (int gi : c.d.gene) if (gi >= 1 && gi <= G) gg[gi - 1] += 1;
+    int n_noise = 0;
+    std::vector<int> cl_cnt(c.n_clusters + 1, 0);
+    for (int i : ids) {
+        const int gi = c.d.gene[i];
+        if (gi >= 1 && gi <= G) gw[gi - 1] += 1;
+        if (c.has_assignment && (*c.in.assignment)[i] == 0) n_noise++;
+        if (c.has_clusters) {
+            const int k = (*c.in.molecule_clusters)[i];
+            if (k >= 0 && k <= c.n_clusters) cl_cnt[k]++;
+        }
+    }
+    const double nw = static_cast<double>(ids.size()), ng = static_cast<double>(c.d.n_molecules());
+    std::vector<std::pair<double, int>> enr;
+    for (int k = 0; k < G; ++k) {
+        if (gw[k] < 10) continue;
+        const double r = ((gw[k] + 1) / (nw + G)) / ((gg[k] + 1) / (ng + G));
+        if (r > 1.5) enr.push_back({-r, k});
+    }
+    std::sort(enr.begin(), enr.end());
+    std::string s;
+    char buf[200];
+    std::snprintf(buf, sizeof buf, "%s molecules", format_number(nw).c_str());
+    s += buf;
+    if (c.has_assignment && nw > 0) {
+        std::snprintf(buf, sizeof buf, " · noise %.0f%%", 100.0 * n_noise / nw);
+        s += buf;
+    }
+    if (!enr.empty()) {
+        s += " · enriched: ";
+        for (size_t q = 0; q < std::min<size_t>(3, enr.size()); ++q) {
+            if (q) s += ", ";
+            std::snprintf(buf, sizeof buf, " (×%.1f)", -enr[q].first);
+            s += esc(c.d.gene_names[enr[q].second]) + buf;
+        }
+    }
+    if (c.has_clusters && nw > 0) {
+        std::vector<std::pair<int, int>> cc;
+        for (int k = 1; k <= c.n_clusters; ++k) if (cl_cnt[k] > 0) cc.push_back({-cl_cnt[k], k});
+        std::sort(cc.begin(), cc.end());
+        if (!cc.empty()) {
+            s += " · clusters: ";
+            for (size_t q = 0; q < std::min<size_t>(3, cc.size()); ++q) {
+                if (q) s += ", ";
+                const Rgb col = categorical_color(cc[q].second - 1);
+                std::snprintf(buf, sizeof buf, "<span class=\"sw\" style=\"background:%s\"></span>%d (%.0f%%)",
+                              to_hex(col).c_str(), cc[q].second, -100.0 * cc[q].first / nw);
+                s += buf;
+            }
+        }
+    }
+    return s;
+}
+
+// ---------------------------------------------------------------------------
+// Stains
+// ---------------------------------------------------------------------------
+
+void load_stains(Context& c) {
+    const auto& specs = c.in.stains;
+    c.stains.assign(specs.size(), StainRender{});
+    parallel_for(0, static_cast<std::int64_t>(specs.size()), 1, [&](std::int64_t si) {
+        StainRender& s = c.stains[static_cast<size_t>(si)];
+        s.spec = specs[static_cast<size_t>(si)];
+        auto values = read_stain_windows(s.spec, c.stain_windows, &s.info);
+        s.contrast = estimate_stain_contrast(values[static_cast<size_t>(c.stain_overview_window)]);
+        s.gray.resize(values.size());
+        for (size_t k = 0; k < values.size(); ++k) {
+            s.gray[k] = stain_to_gray(values[k], c.stain_windows[k].width, c.stain_windows[k].height, s.contrast);
+            std::vector<float>().swap(values[k]);
+        }
+        const double ix0 = s.spec.origin_x_um, iy0 = s.spec.origin_y_um;
+        const double ix1 = ix0 + s.info.width * s.spec.pixel_size_um, iy1 = iy0 + s.info.height * s.spec.pixel_size_um;
+        const double ox = std::max(0.0, std::min(ix1, c.box.xmax) - std::max(ix0, c.box.xmin));
+        const double oy = std::max(0.0, std::min(iy1, c.box.ymax) - std::max(iy0, c.box.ymin));
+        s.coverage = ox * oy / (c.box.width() * c.box.height());
+    });
+}
+
+} // namespace report
+
+// ---------------------------------------------------------------------------
+// Public entry points
+// ---------------------------------------------------------------------------
+
+std::vector<StainImageSpec> stain_specs_from_options(const PlottingOptions& opts) {
+    std::vector<StainImageSpec> out;
+    if (opts.images.empty()) return out;
+    if (!(opts.image_pixel_size > 0.0)) {
+        throw std::invalid_argument(
+            "Stain images need a positive pixel size: set --image-pixel-size (or [plotting] image_pixel_size)");
+    }
+    for (const auto& [name, path] : opts.images) {
+        StainImageSpec s;
+        s.name = name;
+        s.path = path;
+        s.pixel_size_um = opts.image_pixel_size;
+        s.origin_x_um = opts.image_origin_x;
+        s.origin_y_um = opts.image_origin_y;
+        out.push_back(s);
+    }
+    return out;
+}
+
+ReportOutputs generate_reports(const ReportInputs& inputs, bool with_segmentation_report) {
+    if (!inputs.data) throw std::invalid_argument("generate_reports: molecule data is required");
+    using clock = std::chrono::steady_clock;
+    const auto t0 = clock::now();
+    ReportOutputs out;
+    report::Context c(inputs);
+
+    auto insets = report::plan_dataset_insets(c, inputs.settings.n_dataset_insets);
+    report::QcPlan plan;
+    const bool qc = with_segmentation_report && c.has_assignment;
+    if (qc) plan = report::plan_segmentation_report(c);
+
+    if (!inputs.stains.empty()) {
+        for (auto& in : insets) in.stain_window = c.add_stain_window(in.win);
+        for (auto& in : plan.insets) in.stain_window = c.add_stain_window(in.win);
+        const auto ts = clock::now();
+        report::load_stains(c);
+        out.stain_seconds = std::chrono::duration<double>(clock::now() - ts).count();
+        for (const auto& s : c.stains) {
+            spdlog::info("Stain '{}': {}x{} px, {} page(s), {}-bit; covers {:.0f}% of the molecule bounding box",
+                         s.spec.name, s.info.width, s.info.height, s.info.n_pages, s.info.bits_per_sample,
+                         100.0 * s.coverage);
+        }
+    }
+
+    out.dataset_html = report::dataset_report_html(c, insets);
+    if (qc) out.segmentation_html = report::segmentation_report_html(c, plan);
+    out.total_seconds = std::chrono::duration<double>(clock::now() - t0).count();
+    return out;
+}
+
+} // namespace baysor

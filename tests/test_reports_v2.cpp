@@ -1,0 +1,978 @@
+// Offline HTML reports (dataset report, segmentation QC report): image
+// encoding, rasterization, geometry, stain-image reading, SVG charts, option
+// parsing and the generated pages.
+
+#include "baysor/reporting/report_image.h"
+#include "baysor/reporting/report_raster.h"
+#include "baysor/reporting/reports.h"
+#include "baysor/reporting/stain_image.h"
+#include "baysor/reporting/svg_charts.h"
+#include "baysor/utils/options.h"
+
+#include "test_cov_helpers.h"
+
+#include <Eigen/Dense>
+#include <gtest/gtest.h>
+#include <tiffio.h>
+#include <zlib.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <functional>
+#include <random>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace {
+
+using baysor_test::TempDir;
+
+// ---------------------------------------------------------------------------
+// Independent minimal PNG decoder (8-bit gray / RGB / RGBA, all filters)
+// ---------------------------------------------------------------------------
+
+struct Png {
+    uint32_t width = 0, height = 0;
+    int channels = 0;
+    std::vector<uint8_t> px;
+};
+
+uint32_t be32(const uint8_t* p) {
+    return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]);
+}
+
+std::vector<uint8_t> b64decode(const std::string& s) {
+    auto val = [](char c) -> int {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+        return -1;
+    };
+    std::vector<uint8_t> out;
+    uint32_t acc = 0;
+    int bits = 0;
+    for (char c : s) {
+        const int v = val(c);
+        if (v < 0) break;
+        acc = (acc << 6) | static_cast<uint32_t>(v);
+        bits += 6;
+        if (bits >= 8) { bits -= 8; out.push_back(static_cast<uint8_t>(acc >> bits)); }
+    }
+    return out;
+}
+
+Png decode_png(const std::vector<uint8_t>& png) {
+    static const uint8_t sig[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+    if (png.size() < 8 || !std::equal(sig, sig + 8, png.begin())) throw std::runtime_error("bad signature");
+    Png out;
+    std::vector<uint8_t> z;
+    size_t pos = 8;
+    bool iend = false;
+    while (pos + 12 <= png.size()) {
+        const uint32_t len = be32(&png[pos]);
+        const std::string type(reinterpret_cast<const char*>(&png[pos + 4]), 4);
+        const uint8_t* d = &png[pos + 8];
+        const uint32_t crc = static_cast<uint32_t>(crc32(crc32(0L, Z_NULL, 0), &png[pos + 4], 4 + len));
+        if (crc != be32(&png[pos + 8 + len])) throw std::runtime_error("bad CRC");
+        if (type == "IHDR") {
+            out.width = be32(d);
+            out.height = be32(d + 4);
+            out.channels = d[9] == 0 ? 1 : d[9] == 2 ? 3 : d[9] == 6 ? 4 : 0;
+            if (d[8] != 8 || out.channels == 0) throw std::runtime_error("unsupported format");
+        } else if (type == "IDAT") {
+            z.insert(z.end(), d, d + len);
+        } else if (type == "IEND") {
+            iend = true;
+        }
+        pos += 12 + len;
+    }
+    if (!iend) throw std::runtime_error("no IEND");
+    const size_t bpp = out.channels, stride = out.width * bpp;
+    std::vector<uint8_t> raw((stride + 1) * out.height);
+    uLongf n = static_cast<uLongf>(raw.size());
+    if (uncompress(raw.data(), &n, z.data(), static_cast<uLong>(z.size())) != Z_OK || n != raw.size())
+        throw std::runtime_error("inflate failed");
+    out.px.assign(stride * out.height, 0);
+    for (size_t y = 0; y < out.height; ++y) {
+        const uint8_t f = raw[y * (stride + 1)];
+        const uint8_t* src = &raw[y * (stride + 1) + 1];
+        uint8_t* dst = &out.px[y * stride];
+        const uint8_t* up = y ? &out.px[(y - 1) * stride] : nullptr;
+        for (size_t i = 0; i < stride; ++i) {
+            const int a = i >= bpp ? dst[i - bpp] : 0, b = up ? up[i] : 0, c = (up && i >= bpp) ? up[i - bpp] : 0;
+            int pred = 0;
+            switch (f) {
+                case 0: pred = 0; break;
+                case 1: pred = a; break;
+                case 2: pred = b; break;
+                case 3: pred = (a + b) / 2; break;
+                case 4: {
+                    const int p = a + b - c, pa = std::abs(p - a), pb = std::abs(p - b), pc = std::abs(p - c);
+                    pred = (pa <= pb && pa <= pc) ? a : (pb <= pc ? b : c);
+                    break;
+                }
+                default: throw std::runtime_error("bad filter");
+            }
+            dst[i] = static_cast<uint8_t>(src[i] + pred);
+        }
+    }
+    return out;
+}
+
+Png decode_uri(const std::string& uri) {
+    const std::string prefix = "data:image/png;base64,";
+    if (uri.rfind(prefix, 0) != 0) throw std::runtime_error("not a PNG data URI");
+    return decode_png(b64decode(uri.substr(prefix.size())));
+}
+
+
+// Minimal baseline JPEG decoder for one-component images (tables are read
+// from the stream).
+std::vector<uint8_t> decode_gray_jpeg(const std::vector<uint8_t>& j, int& w, int& h) {
+    size_t pos = 2;
+    if (j.size() < 4 || j[0] != 0xff || j[1] != 0xd8) throw std::runtime_error("no SOI");
+    int qt[64] = {0};
+    struct Huff { std::vector<std::pair<std::pair<int, int>, int>> codes; };  // ((len, code), value)
+    Huff dc, ac;
+    static const int zz[64] = {0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48,
+                               41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23,
+                               30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63};
+    while (pos + 4 <= j.size()) {
+        if (j[pos] != 0xff) throw std::runtime_error("bad marker");
+        const int m = j[pos + 1];
+        const int len = (j[pos + 2] << 8) | j[pos + 3];
+        const uint8_t* d = &j[pos + 4];
+        if (m == 0xdb) {
+            for (int k = 0; k < 64; ++k) qt[zz[k]] = d[1 + k];
+        } else if (m == 0xc0) {
+            h = (d[1] << 8) | d[2];
+            w = (d[3] << 8) | d[4];
+            if (d[5] != 1) throw std::runtime_error("not gray");
+        } else if (m == 0xc4) {
+            Huff& t = (d[0] >> 4) ? ac : dc;
+            int code = 0, k = 17;
+            for (int l = 1; l <= 16; ++l) {
+                for (int i = 0; i < d[l]; ++i) t.codes.push_back({{l, code++}, d[k++]});
+                code <<= 1;
+            }
+        } else if (m == 0xda) {
+            pos += 2 + len;
+            break;
+        }
+        pos += 2 + len;
+    }
+    // Entropy-coded data with byte unstuffing.
+    std::vector<uint8_t> data;
+    for (; pos + 1 < j.size(); ++pos) {
+        if (j[pos] == 0xff) {
+            if (j[pos + 1] == 0x00) { data.push_back(0xff); ++pos; continue; }
+            break;  // EOI
+        }
+        data.push_back(j[pos]);
+    }
+    size_t bit = 0;
+    auto get = [&](int n) {
+        int v = 0;
+        for (int i = 0; i < n; ++i, ++bit) v = (v << 1) | ((data.at(bit / 8) >> (7 - bit % 8)) & 1);
+        return v;
+    };
+    auto sym = [&](const Huff& t) {
+        int code = 0;
+        for (int l = 1; l <= 16; ++l) {
+            code = (code << 1) | get(1);
+            for (const auto& c : t.codes) if (c.first.first == l && c.first.second == code) return c.second;
+        }
+        throw std::runtime_error("bad Huffman code");
+    };
+    auto extend = [](int v, int n) { return (n && v < (1 << (n - 1))) ? v - (1 << n) + 1 : v; };
+    std::vector<uint8_t> img(static_cast<size_t>(w) * h);
+    int prev = 0;
+    for (int by = 0; by < h; by += 8) {
+        for (int bx = 0; bx < w; bx += 8) {
+            double c[64] = {0};
+            const int n = sym(dc);
+            prev += extend(get(n), n);
+            c[0] = prev * qt[0];
+            for (int k = 1; k < 64;) {
+                const int rs = sym(ac);
+                if (rs == 0) break;
+                if (rs == 0xf0) { k += 16; continue; }
+                k += rs >> 4;
+                const int s = rs & 15;
+                c[zz[k]] = extend(get(s), s) * qt[zz[k]];
+                ++k;
+            }
+            for (int y = 0; y < 8; ++y) {
+                for (int x = 0; x < 8; ++x) {
+                    double v = 0;
+                    for (int u = 0; u < 8; ++u)
+                        for (int vv = 0; vv < 8; ++vv)
+                            v += (u ? 0.5 : std::sqrt(0.125)) * (vv ? 0.5 : std::sqrt(0.125)) * c[vv * 8 + u] *
+                                 std::cos((2 * x + 1) * u * M_PI / 16) * std::cos((2 * y + 1) * vv * M_PI / 16);
+                    if (by + y < h && bx + x < w)
+                        img[static_cast<size_t>(by + y) * w + bx + x] =
+                            static_cast<uint8_t>(std::clamp(std::lround(v + 128), 0L, 255L));
+                }
+            }
+        }
+    }
+    return img;
+}
+
+// ---------------------------------------------------------------------------
+// TIFF writer for stain tests
+// ---------------------------------------------------------------------------
+
+struct TiffSpec {
+    uint32_t width = 40, height = 30;
+    int pages = 1;
+    int bits = 8;
+    int spp = 1;
+    bool tiled = false;
+    uint16_t compression = COMPRESSION_NONE;
+    bool reduced_last_page = false;  // append a half-size reduced-resolution page
+};
+
+void write_tiff(const std::string& path, const TiffSpec& s, const std::function<double(int, int, int, int)>& value) {
+    TIFF* t = TIFFOpen(path.c_str(), "w");
+    ASSERT_NE(t, nullptr);
+    const int total = s.pages + (s.reduced_last_page ? 1 : 0);
+    for (int pg = 0; pg < total; ++pg) {
+        const bool reduced = pg == s.pages;
+        const uint32_t w = reduced ? s.width / 2 : s.width, h = reduced ? s.height / 2 : s.height;
+        TIFFSetField(t, TIFFTAG_IMAGEWIDTH, w);
+        TIFFSetField(t, TIFFTAG_IMAGELENGTH, h);
+        TIFFSetField(t, TIFFTAG_SAMPLESPERPIXEL, s.spp);
+        TIFFSetField(t, TIFFTAG_BITSPERSAMPLE, s.bits);
+        TIFFSetField(t, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
+        TIFFSetField(t, TIFFTAG_PHOTOMETRIC, s.spp == 3 ? PHOTOMETRIC_RGB : PHOTOMETRIC_MINISBLACK);
+        TIFFSetField(t, TIFFTAG_COMPRESSION, s.compression);
+        if (reduced) TIFFSetField(t, TIFFTAG_SUBFILETYPE, FILETYPE_REDUCEDIMAGE);
+        const int bytes = s.bits / 8;
+        auto put = [&](uint8_t* dst, int x, int y) {
+            for (int k = 0; k < s.spp; ++k) {
+                const double v = reduced ? 255.0 : value(pg, x, y, k);
+                if (bytes == 1) dst[k] = static_cast<uint8_t>(v);
+                else { const uint16_t u = static_cast<uint16_t>(v); std::memcpy(dst + 2 * k, &u, 2); }
+            }
+        };
+        const size_t px_bytes = static_cast<size_t>(bytes) * s.spp;
+        if (s.tiled && !reduced) {
+            const uint32_t tw = 16, th = 16;
+            TIFFSetField(t, TIFFTAG_TILEWIDTH, tw);
+            TIFFSetField(t, TIFFTAG_TILELENGTH, th);
+            std::vector<uint8_t> tile(tw * th * px_bytes);
+            for (uint32_t ty = 0; ty < h; ty += th) {
+                for (uint32_t tx = 0; tx < w; tx += tw) {
+                    std::fill(tile.begin(), tile.end(), 0);
+                    for (uint32_t yy = 0; yy < th; ++yy)
+                        for (uint32_t xx = 0; xx < tw; ++xx)
+                            if (tx + xx < w && ty + yy < h)
+                                put(&tile[(yy * tw + xx) * px_bytes], tx + xx, ty + yy);
+                    TIFFWriteTile(t, tile.data(), tx, ty, 0, 0);
+                }
+            }
+        } else {
+            TIFFSetField(t, TIFFTAG_ROWSPERSTRIP, 7);
+            std::vector<uint8_t> row(w * px_bytes);
+            for (uint32_t y = 0; y < h; ++y) {
+                for (uint32_t x = 0; x < w; ++x) put(&row[x * px_bytes], x, y);
+                TIFFWriteScanline(t, row.data(), y, 0);
+            }
+        }
+        TIFFWriteDirectory(t);
+    }
+    TIFFClose(t);
+}
+
+// ---------------------------------------------------------------------------
+// Synthetic dataset for the report generators
+// ---------------------------------------------------------------------------
+
+struct Synthetic {
+    baysor::MoleculeData data;
+    std::vector<std::string> ncv;
+    std::vector<double> edges;
+    baysor::NoiseFitResult noise;
+    std::vector<int> assignment, clusters;
+    std::vector<double> assign_conf;
+    baysor::PolygonCollection polygons;
+    Eigen::MatrixXd cell_stats;
+    std::vector<std::string> cell_names;
+    std::vector<std::unordered_map<int, int>> trace;
+    baysor::PriorInputOptions prior;
+};
+
+// Cells on a grid in a 200 x 150 um field; two "tissue types" left and right.
+Synthetic make_synthetic(bool with_z = true, unsigned seed = 7) {
+    Synthetic s;
+    std::mt19937 rng(seed);
+    std::normal_distribution<double> nd(0.0, 2.0);
+    std::uniform_real_distribution<double> ux(0.0, 200.0), uy(0.0, 150.0);
+    const int n_genes = 12;
+    for (int g = 0; g < n_genes; ++g) s.data.gene_names.push_back("G" + std::to_string(g + 1));
+    int cell = 0;
+    std::vector<double> cx, cy;
+    for (double y = 6; y < 150; y += 12) {
+        for (double x = 6; x < 200; x += 12) {
+            ++cell;
+            cx.push_back(x);
+            cy.push_back(y);
+            const int type = x < 100 ? 0 : 1;
+            for (int k = 0; k < 40; ++k) {
+                s.data.x.push_back(x + nd(rng));
+                s.data.y.push_back(y + nd(rng));
+                if (with_z) s.data.z.push_back(static_cast<double>(k % 3));
+                s.data.gene.push_back(1 + type * 6 + static_cast<int>(rng() % 6));
+                s.assignment.push_back(cell);
+                s.clusters.push_back(type + 1);
+                s.data.prior_segmentation.push_back(k < 30 ? cell : 0);
+            }
+        }
+    }
+    for (int k = 0; k < 300; ++k) {  // background noise
+        s.data.x.push_back(ux(rng));
+        s.data.y.push_back(uy(rng));
+        if (with_z) s.data.z.push_back(1.0);
+        s.data.gene.push_back(1 + static_cast<int>(rng() % n_genes));
+        s.assignment.push_back(0);
+        s.clusters.push_back(1 + static_cast<int>(rng() % 2));
+        s.data.prior_segmentation.push_back(0);
+    }
+    const int n = s.data.n_molecules();
+    for (int i = 0; i < n; ++i) {
+        s.data.confidence.push_back(s.assignment[i] > 0 ? 0.97 : 0.2);
+        s.assign_conf.push_back(s.assignment[i] > 0 ? 0.9 : 0.4);
+        s.ncv.push_back(s.data.x[i] < 100 ? "#d04030" : "#3060d0");
+        s.edges.push_back(s.assignment[i] > 0 ? 1.5 + 0.1 * (i % 7) : 6.0 + (i % 5));
+    }
+    s.noise.signal_mu = 1.8; s.noise.signal_sigma = 0.3;
+    s.noise.noise_mu = 7.0; s.noise.noise_sigma = 1.5;
+
+    s.cell_names = {"x", "y", "cluster", "n_transcripts", "density", "elongation", "area", "avg_confidence",
+                    "avg_assignment_confidence", "max_cluster_frac", "lifespan"};
+    s.cell_stats.resize(cell, static_cast<int>(s.cell_names.size()));
+    for (int c = 0; c < cell; ++c) {
+        const int type = cx[c] < 100 ? 1 : 2;
+        s.cell_stats.row(c) << cx[c], cy[c], type, 40, 0.8, 1.3, 50.0, 0.97, 0.9, (c % 5 == 0 ? 0.6 : 0.95), 20;
+        Eigen::MatrixXd sq(2, 4);
+        sq << cx[c] - 4, cx[c] + 4, cx[c] + 4, cx[c] - 4,
+              cy[c] - 4, cy[c] - 4, cy[c] + 4, cy[c] + 4;
+        s.polygons["cell_" + std::to_string(c + 1)] = sq;
+    }
+    for (int it = 0; it < 30; ++it) s.trace.push_back({{15, 300 - it}, {30, cell + (30 - it) / 3}});
+    s.prior.type = baysor::PriorInputType::Column;
+    s.prior.column_name = "prior";
+    return s;
+}
+
+baysor::ReportInputs run_inputs(const Synthetic& s) {
+    baysor::ReportInputs in;
+    in.data = &s.data;
+    in.ncv_color = &s.ncv;
+    in.edge_lengths = &s.edges;
+    in.noise = &s.noise;
+    in.confidence_nn_id = 5;
+    in.input_path = "synthetic <data>.csv";
+    in.command = "baysor run --plot";
+    in.assignment = &s.assignment;
+    in.molecule_clusters = &s.clusters;
+    in.assignment_confidence = &s.assign_conf;
+    in.polygons = &s.polygons;
+    in.cell_stats = &s.cell_stats;
+    in.cell_stat_names = &s.cell_names;
+    in.n_components_trace = &s.trace;
+    in.prior = &s.prior;
+    in.scale = 4.0;
+    in.scale_std = "25%";
+    in.min_molecules_per_cell = 30;
+    in.settings.inset_px = 160;  // keep the tests fast
+    in.settings.inset_target_molecules = 1500;  // ~70 um insets in the 200 x 150 um field
+    return in;
+}
+
+// Plain string scanning: std::regex recurses per character and overflows the
+// stack on multi-megabyte data URIs.
+bool loads_from_network(const std::string& html) {
+    std::string lower(html.size(), ' ');
+    std::transform(html.begin(), html.end(), lower.begin(), [](unsigned char c) { return std::tolower(c); });
+    for (const char* attr : {"src=\"http://", "src=\"https://", "href=\"http://", "href=\"https://"}) {
+        if (lower.find(attr) != std::string::npos) return true;
+    }
+    return false;
+}
+
+std::vector<std::string> data_uris(const std::string& html) {
+    std::vector<std::string> out;
+    const std::string key = "\"data:image/png;base64,";
+    for (size_t pos = html.find(key); pos != std::string::npos; pos = html.find(key, pos + 1)) {
+        const size_t end = html.find('"', pos + 1);
+        out.push_back(html.substr(pos + 1, end - pos - 1));
+    }
+    return out;
+}
+
+} // namespace
+
+// ===========================================================================
+// report_image
+// ===========================================================================
+
+TEST(ReportImage, PngRoundTripForAllChannelCounts) {
+    std::mt19937 rng(3);
+    for (int ch : {1, 3, 4}) {
+        baysor::Image8 img(37, 23, ch);
+        for (size_t i = 0; i < img.pixels.size(); ++i) {
+            // Smooth gradient plus noise so that every filter type is useful somewhere.
+            img.pixels[i] = static_cast<uint8_t>((i % 97) * 2 + (rng() % 5));
+        }
+        const Png p = decode_png(baysor::encode_png_image(img));
+        EXPECT_EQ(p.width, 37u);
+        EXPECT_EQ(p.height, 23u);
+        EXPECT_EQ(p.channels, ch);
+        EXPECT_EQ(p.px, img.pixels) << "channels " << ch;
+    }
+}
+
+TEST(ReportImage, PngRejectsEmptyAndBadChannels) {
+    EXPECT_THROW(baysor::encode_png_image(baysor::Image8{}), std::invalid_argument);
+    EXPECT_THROW(baysor::encode_png_image(baysor::Image8(2, 2, 2)), std::invalid_argument);
+    EXPECT_EQ(baysor::png_data_uri(baysor::Image8{}), "");
+}
+
+TEST(ReportImage, ParallelDataUrisKeepOrder) {
+    baysor_test::PoolSizeGuard g(4);
+    std::vector<baysor::Image8> imgs;
+    for (int k = 0; k < 6; ++k) imgs.emplace_back(5 + k, 4, 1, static_cast<uint8_t>(10 * k));
+    std::vector<const baysor::Image8*> ptrs;
+    for (const auto& im : imgs) ptrs.push_back(&im);
+    ptrs.push_back(nullptr);
+    const auto uris = baysor::png_data_uris(ptrs);
+    ASSERT_EQ(uris.size(), 7u);
+    for (int k = 0; k < 6; ++k) {
+        const Png p = decode_uri(uris[k]);
+        EXPECT_EQ(p.width, static_cast<uint32_t>(5 + k));
+        EXPECT_EQ(p.px[0], 10 * k);
+    }
+    EXPECT_EQ(uris[6], "");
+}
+
+TEST(ReportImage, JpegRoundTripIsClose) {
+    // Smooth blobs plus fine texture, odd size to exercise edge padding.
+    baysor::Image8 img(53, 37, 1);
+    for (int y = 0; y < img.height; ++y)
+        for (int x = 0; x < img.width; ++x)
+            img.pixels[y * img.width + x] = static_cast<uint8_t>(
+                std::clamp(128 + 90 * std::sin(x / 7.0) * std::cos(y / 5.0) + ((x * 7 + y * 3) % 11) - 5, 0.0, 255.0));
+    for (int quality : {50, 90}) {
+        const auto jpg = baysor::encode_jpeg_gray(img, quality);
+        ASSERT_GE(jpg.size(), 4u);
+        EXPECT_EQ(jpg[0], 0xff); EXPECT_EQ(jpg[1], 0xd8);
+        EXPECT_EQ(jpg[jpg.size() - 2], 0xff); EXPECT_EQ(jpg.back(), 0xd9);
+        int w = 0, h = 0;
+        const auto dec = decode_gray_jpeg(jpg, w, h);
+        ASSERT_EQ(w, 53);
+        ASSERT_EQ(h, 37);
+        double mae = 0;
+        int max_err = 0;
+        for (size_t i = 0; i < dec.size(); ++i) {
+            const int e = std::abs(int(dec[i]) - int(img.pixels[i]));
+            mae += e;
+            max_err = std::max(max_err, e);
+        }
+        mae /= dec.size();
+        EXPECT_LT(mae, quality >= 90 ? 2.5 : 6.0) << quality;
+        EXPECT_LT(max_err, quality >= 90 ? 20 : 45) << quality;
+    }
+    // A flat image compresses to almost nothing and decodes exactly.
+    baysor::Image8 flat(64, 64, 1, 200);
+    const auto fj = baysor::encode_jpeg_gray(flat, 85);
+    EXPECT_LT(fj.size(), 1000u);
+    int w = 0, h = 0;
+    const auto fd = decode_gray_jpeg(fj, w, h);
+    EXPECT_TRUE(std::all_of(fd.begin(), fd.end(), [](uint8_t v) { return std::abs(int(v) - 200) <= 1; }));
+    EXPECT_THROW(baysor::encode_jpeg_gray(baysor::Image8(4, 4, 3)), std::invalid_argument);
+    EXPECT_EQ(baysor::jpeg_data_uri(baysor::Image8{}), "");
+    EXPECT_EQ(baysor::jpeg_data_uri(flat).rfind("data:image/jpeg;base64,/9j/", 0), 0u);
+    const auto uris = baysor::jpeg_data_uris({&flat, nullptr});
+    EXPECT_FALSE(uris[0].empty());
+    EXPECT_TRUE(uris[1].empty());
+}
+
+TEST(ReportImage, Base64KnownVectors) {
+    auto enc = [](const std::string& s) {
+        return baysor::base64_encode(reinterpret_cast<const uint8_t*>(s.data()), s.size());
+    };
+    EXPECT_EQ(enc(""), "");
+    EXPECT_EQ(enc("f"), "Zg==");
+    EXPECT_EQ(enc("fo"), "Zm8=");
+    EXPECT_EQ(enc("foo"), "Zm9v");
+    EXPECT_EQ(enc("foob"), "Zm9vYg==");
+    EXPECT_EQ(enc("fooba"), "Zm9vYmE=");
+    EXPECT_EQ(enc("foobar"), "Zm9vYmFy");
+}
+
+TEST(ReportImage, HexColoursAndColourMaps) {
+    baysor::Rgb c{1, 2, 3};
+    EXPECT_TRUE(baysor::parse_hex_color("#A0b1C2", c));
+    EXPECT_EQ(c.r, 0xa0); EXPECT_EQ(c.g, 0xb1); EXPECT_EQ(c.b, 0xc2);
+    EXPECT_EQ(baysor::to_hex(c), "#a0b1c2");
+    for (const char* bad : {"", "#12345", "123456x", "#12345g", "#1234567"}) {
+        baysor::Rgb d{9, 9, 9};
+        EXPECT_FALSE(baysor::parse_hex_color(bad, d)) << bad;
+        EXPECT_EQ(d.r, 9);
+    }
+    // Viridis: dark purple to yellow; NaN and out-of-range values are clamped.
+    const auto v0 = baysor::viridis(0.0), v1 = baysor::viridis(1.0);
+    EXPECT_NEAR(v0.r, 68, 4); EXPECT_NEAR(v0.g, 1, 4); EXPECT_NEAR(v0.b, 84, 4);
+    EXPECT_NEAR(v1.r, 253, 4); EXPECT_NEAR(v1.g, 231, 4); EXPECT_NEAR(v1.b, 37, 6);
+    EXPECT_EQ(baysor::to_hex(baysor::viridis(-3)), baysor::to_hex(v0));
+    EXPECT_EQ(baysor::to_hex(baysor::viridis(NAN)), baysor::to_hex(v0));
+    EXPECT_EQ(baysor::to_hex(baysor::viridis(7)), baysor::to_hex(v1));
+    std::set<std::string> cats;
+    for (int k = 0; k < 40; ++k) cats.insert(baysor::to_hex(baysor::categorical_color(k)));
+    EXPECT_EQ(cats.size(), 40u);
+    EXPECT_EQ(baysor::to_hex(baysor::categorical_color(-1)), baysor::to_hex(baysor::categorical_color(0)));
+}
+
+// ===========================================================================
+// report_raster
+// ===========================================================================
+
+TEST(ReportRaster, SpatialIndexMatchesBruteForce) {
+    std::mt19937 rng(11);
+    std::uniform_real_distribution<double> u(-50, 150);
+    std::vector<double> x(3000), y(3000);
+    for (size_t i = 0; i < x.size(); ++i) { x[i] = u(rng); y[i] = u(rng) * 0.5; }
+    const baysor::SpatialIndex idx(x, y, 7.0);
+    for (int q = 0; q < 50; ++q) {
+        double a = u(rng), b = u(rng), c = u(rng) * 0.5, d = u(rng) * 0.5;
+        if (a > b) std::swap(a, b);
+        if (c > d) std::swap(c, d);
+        std::vector<int> expected;
+        for (int i = 0; i < static_cast<int>(x.size()); ++i)
+            if (x[i] >= a && x[i] <= b && y[i] >= c && y[i] <= d) expected.push_back(i);
+        EXPECT_EQ(idx.query(a, c, b, d), expected);
+    }
+    EXPECT_TRUE(idx.query(10, 10, 5, 5).empty());  // inverted rectangle
+    EXPECT_TRUE(baysor::SpatialIndex().query(0, 0, 1, 1).empty());
+}
+
+TEST(ReportRaster, RenderAveragesOverlapsIndependentlyOfOrder) {
+    baysor::RasterWindow w{0.0, 0.0, 1.0, 10, 8};
+    const std::vector<double> x = {2.5, 2.5, 7.5, 100.0}, y = {2.5, 2.5, 5.5, 100.0};
+    const std::vector<uint32_t> rgb = {0xff0000, 0x0000ff, 0x00ff00, 0xffffff};
+    const auto a = baysor::render_molecules(w, x, y, rgb, {0, 1, 2, 3}, 0);
+    const auto b = baysor::render_molecules(w, x, y, rgb, {3, 2, 1, 0}, 0);
+    EXPECT_EQ(a.pixels, b.pixels);
+    ASSERT_EQ(a.channels, 4);
+    const uint8_t* p = a.at(2, 2);  // red and blue averaged
+    EXPECT_EQ(p[0], 128); EXPECT_EQ(p[1], 0); EXPECT_EQ(p[2], 128); EXPECT_EQ(p[3], 255);
+    const uint8_t* q = a.at(7, 5);
+    EXPECT_EQ(q[1], 255); EXPECT_EQ(q[3], 255);
+    EXPECT_EQ(a.at(0, 0)[3], 0);  // empty pixels stay transparent
+    int opaque = 0;
+    for (size_t i = 3; i < a.pixels.size(); i += 4) opaque += a.pixels[i] == 255;
+    EXPECT_EQ(opaque, 2);  // the out-of-window molecule is skipped
+    // Radius 1: a molecule covers its 3 x 3 neighbourhood.
+    const auto r1 = baysor::render_molecules(w, x, y, rgb, {2}, 1);
+    opaque = 0;
+    for (size_t i = 3; i < r1.pixels.size(); i += 4) opaque += r1.pixels[i] == 255;
+    EXPECT_EQ(opaque, 9);
+}
+
+TEST(ReportRaster, WindowsAndGrids) {
+    const auto box = baysor::points_bbox({1.0, 11.0, 4.0}, {2.0, 3.0, 22.0});
+    EXPECT_DOUBLE_EQ(box.xmin, 1.0); EXPECT_DOUBLE_EQ(box.xmax, 11.0);
+    EXPECT_DOUBLE_EQ(box.ymin, 2.0); EXPECT_DOUBLE_EQ(box.ymax, 22.0);
+    const auto w = baysor::window_for_bbox(box, 0.5);
+    EXPECT_EQ(w.width, 20); EXPECT_EQ(w.height, 40);
+    const auto c = baysor::centered_window(10, 20, 30, 60);
+    EXPECT_DOUBLE_EQ(c.x0, -5); EXPECT_DOUBLE_EQ(c.y0, 5); EXPECT_DOUBLE_EQ(c.um_per_px, 0.5);
+    EXPECT_DOUBLE_EQ(c.x1(), 25);
+
+    const auto g = baysor::make_grid(box, 5.0);
+    EXPECT_EQ(g.nx, 3); EXPECT_EQ(g.ny, 5);
+    EXPECT_EQ(g.cell(1.0, 2.0), 0);
+    EXPECT_EQ(g.cell(11.0, 22.0), 4 * 3 + 2);  // max corner is inside
+    EXPECT_EQ(g.cell(0.9, 5.0), -1);
+    EXPECT_EQ(g.cell(NAN, 5.0), -1);
+    EXPECT_EQ(g.cell(100.0, 5.0), -1);
+    EXPECT_DOUBLE_EQ(g.center_x(1), 8.5);
+    EXPECT_DOUBLE_EQ(g.center_y(3), 9.5);  // bin 3 is in the second row
+    EXPECT_EQ(baysor::grid_cells(g, {1.0, 50.0}, {2.0, 2.0}), (std::vector<int>{0, -1}));
+
+    std::vector<double> v(g.size(), NAN);
+    v[0] = 0.0; v[1] = 1.0;
+    const auto img = baysor::grid_to_image(g, v, 0.0, 1.0);
+    EXPECT_EQ(img.at(2, 0)[3], 0);
+    EXPECT_EQ(img.at(0, 0)[3], 255);
+    EXPECT_EQ(baysor::to_hex({img.at(1, 0)[0], img.at(1, 0)[1], img.at(1, 0)[2]}), baysor::to_hex(baysor::viridis(1.0)));
+    const auto rev = baysor::grid_to_image(g, v, 0.0, 1.0, true);
+    EXPECT_EQ(baysor::to_hex({rev.at(1, 0)[0], rev.at(1, 0)[1], rev.at(1, 0)[2]}), baysor::to_hex(baysor::viridis(0.0)));
+    std::vector<int> cats(g.size(), -1);
+    cats[2] = 3;
+    const auto ci = baysor::grid_to_categorical_image(g, cats);
+    EXPECT_EQ(ci.at(0, 0)[3], 0);
+    EXPECT_EQ(baysor::to_hex({ci.at(2, 0)[0], ci.at(2, 0)[1], ci.at(2, 0)[2]}), baysor::to_hex(baysor::categorical_color(3)));
+
+    EXPECT_DOUBLE_EQ(baysor::finite_quantile({3.0, NAN, 1.0, 2.0}, 0.5), 2.0);
+    EXPECT_DOUBLE_EQ(baysor::finite_quantile({0.0, 10.0}, 0.25), 2.5);
+    EXPECT_TRUE(std::isnan(baysor::finite_quantile({NAN}, 0.5)));
+}
+
+TEST(ReportRaster, PolygonPathsAreOrderedAndClipped) {
+    baysor::PolygonCollection polys;
+    Eigen::MatrixXd a(2, 3), b(3, 2), bad(1, 1);
+    a << 0, 4, 4,
+         0, 0, 4;
+    b << 20, 20,
+         24, 20,
+         24, 24;
+    polys["cell_10"] = b;
+    polys["cell_2"] = a;
+    polys["cell_bad"] = bad;
+    const auto set = baysor::make_polygon_set(polys);
+    ASSERT_EQ(set.coords.size(), 2u);
+    EXPECT_EQ(set.cell_id, (std::vector<int>{2, 10}));
+    EXPECT_DOUBLE_EQ(set.bbox[1].xmax, 24);
+
+    baysor::RasterWindow w{0, 0, 0.5, 20, 20};  // covers 0..10 um: only cell_2
+    EXPECT_EQ(baysor::polygons_svg_path(set, w), "M0.0 0.0L8.0 0.0L8.0 8.0Z");
+    baysor::RasterWindow all{0, 0, 1.0, 30, 30};
+    const auto d = baysor::polygons_svg_path(set, all);
+    EXPECT_EQ(std::count(d.begin(), d.end(), 'Z'), 2);
+    EXPECT_LT(d.find("M0.0"), d.find("M20.0"));
+}
+
+// ===========================================================================
+// stain images
+// ===========================================================================
+
+TEST(StainImage, ParseImageArguments) {
+    auto [n, p] = baysor::parse_image_arg(" dapi = /data/x=y.tif ");
+    EXPECT_EQ(n, "dapi");
+    EXPECT_EQ(p, "/data/x=y.tif");
+    for (const char* bad : {"dapi", "=x.tif", "dapi=", " = "}) {
+        EXPECT_THROW(baysor::parse_image_arg(bad), std::invalid_argument) << bad;
+    }
+    auto [x, y] = baysor::parse_image_origin("-3108.9, 12");
+    EXPECT_DOUBLE_EQ(x, -3108.9);
+    EXPECT_DOUBLE_EQ(y, 12);
+    for (const char* bad : {"", "1", "1,", "a,2", "1,2,3", "1;2", "nan,1"}) {
+        EXPECT_THROW(baysor::parse_image_origin(bad), std::invalid_argument) << bad;
+    }
+}
+
+TEST(StainImage, AreaMeanWithinPagesAndMaxOverPages) {
+    TempDir tmp("stain_basic");
+    TiffSpec ts;
+    ts.width = 40; ts.height = 30; ts.pages = 3; ts.reduced_last_page = true;
+    // Page p is bright (200) in column band [10p, 10p + 10), 10 elsewhere;
+    // the reduced-resolution page (255) must be ignored.
+    write_tiff(tmp.file("s.tif"), ts, [](int p, int x, int, int) { return (x >= 10 * p && x < 10 * p + 10) ? 200 : 10; });
+    baysor::StainImageSpec spec{"dapi", tmp.file("s.tif"), 0.5, 100.0, 50.0};
+
+    // Window 1: 4 x 3 output pixels of 5 um = 10 x 10 image pixels each.
+    baysor::RasterWindow w1{100.0, 50.0, 5.0, 4, 3};
+    // Window 2: finer than the image (nearest pixel), partly outside it.
+    baysor::RasterWindow w2{118.0, 50.0, 0.25, 16, 4};
+    baysor::StainImageInfo info;
+    const auto out = baysor::read_stain_windows(spec, {w1, w2}, &info);
+    EXPECT_EQ(info.width, 40);
+    EXPECT_EQ(info.height, 30);
+    EXPECT_EQ(info.n_pages, 3);
+    EXPECT_EQ(info.bits_per_sample, 8);
+    ASSERT_EQ(out.size(), 2u);
+    ASSERT_EQ(out[0].size(), 12u);
+    // Columns 0..2 are bright in one page each -> max 200; column 3 never.
+    for (int j = 0; j < 3; ++j) {
+        for (int i = 0; i < 3; ++i) EXPECT_FLOAT_EQ(out[0][j * 4 + i], 200.0f) << i << "," << j;
+        EXPECT_FLOAT_EQ(out[0][j * 4 + 3], 10.0f);
+    }
+    // w2: x from 118 um = image column 36 (0.25 um output pixels = half pixels),
+    // so output column i maps to image column 36 + i / 2; columns >= 40 are outside.
+    for (int i = 0; i < 16; ++i) {
+        const int col = 36 + i / 2;
+        const float expected = col < 40 ? 10.0f : 0.0f;
+        EXPECT_FLOAT_EQ(out[1][i], expected) << i;
+    }
+}
+
+TEST(StainImage, SixteenBitTiledCompressedAndRgb) {
+    TempDir tmp("stain_formats");
+    auto f = [](int p, int x, int y, int k) { return 1000.0 * (p + 1) + 10.0 * x + y + 100.0 * k; };
+    baysor::RasterWindow w{0.0, 0.0, 2.0, 5, 4};  // 2 x 2 image pixels per output pixel
+    auto expect_means = [&](const std::vector<float>& v, int spp, int pages) {
+        for (int j = 0; j < 4; ++j) {
+            for (int i = 0; i < 5; ++i) {
+                // mean over x in {2i, 2i+1}, y in {2j, 2j+1}, mean over samples, last page is max.
+                const double e = 1000.0 * pages + 10.0 * (2 * i + 0.5) + (2 * j + 0.5) + 100.0 * (spp - 1) / 2.0;
+                EXPECT_NEAR(v[j * 5 + i], e, 1e-3) << i << "," << j;
+            }
+        }
+    };
+    for (bool tiled : {false, true}) {
+        for (uint16_t comp : {static_cast<uint16_t>(COMPRESSION_NONE), static_cast<uint16_t>(COMPRESSION_ADOBE_DEFLATE)}) {
+            TiffSpec ts;
+            ts.width = 20; ts.height = 18; ts.pages = 2; ts.bits = 16; ts.tiled = tiled; ts.compression = comp;
+            const std::string path = tmp.file("t" + std::to_string(tiled) + std::to_string(comp) + ".tif");
+            write_tiff(path, ts, f);
+            baysor::StainImageInfo info;
+            const auto out = baysor::read_stain_windows({"m", path, 1.0, 0.0, 0.0}, {w}, &info);
+            EXPECT_EQ(info.tiled, tiled);
+            EXPECT_EQ(info.bits_per_sample, 16);
+            expect_means(out[0], 1, 2);
+        }
+    }
+    TiffSpec rgb;
+    rgb.width = 20; rgb.height = 18; rgb.spp = 3;
+    write_tiff(tmp.file("rgb.tif"), rgb, [&](int p, int x, int y, int k) { return std::fmod(f(p, x, y, k), 256.0); });
+    baysor::StainImageInfo info;
+    const auto out = baysor::read_stain_windows({"he", tmp.file("rgb.tif"), 1.0, 0.0, 0.0}, {{0.0, 0.0, 1.0, 1, 1}}, &info);
+    EXPECT_EQ(info.samples_per_pixel, 3);
+    EXPECT_NEAR(out[0][0], (std::fmod(1000.0, 256.0) + std::fmod(1100.0, 256.0) + std::fmod(1200.0, 256.0)) / 3.0, 1e-3);
+}
+
+TEST(StainImage, ErrorsAndContrast) {
+    EXPECT_THROW(baysor::read_stain_windows({"x", "/nonexistent/x.tif", 1.0}, {}), std::runtime_error);
+    EXPECT_THROW(baysor::read_stain_windows({"x", "/nonexistent/x.tif", 0.0}, {}), std::runtime_error);
+    TempDir tmp("stain_err");
+    tmp.write("not.tif", "this is not a tiff");
+    EXPECT_THROW(baysor::read_stain_windows({"x", tmp.file("not.tif"), 1.0}, {}), std::runtime_error);
+
+    std::vector<float> v;
+    for (int i = 0; i <= 1000; ++i) v.push_back(static_cast<float>(i));
+    v.push_back(0.0f);  // zeros (outside the image) are ignored
+    const auto c = baysor::estimate_stain_contrast(v, 0.1, 0.9);
+    EXPECT_NEAR(c.lo, 100.9, 1.0);
+    EXPECT_NEAR(c.hi, 900.1, 1.0);
+    const auto flat = baysor::estimate_stain_contrast({5.0f, 5.0f});
+    EXPECT_GT(flat.hi, flat.lo);
+    const auto empty = baysor::estimate_stain_contrast({});
+    EXPECT_DOUBLE_EQ(empty.lo, 0.0);
+    const auto g = baysor::stain_to_gray({0.0f, 100.0f, 140.0f, 300.0f}, 2, 2, {100.0, 202.0});
+    EXPECT_EQ(g.channels, 1);
+    EXPECT_EQ(g.pixels, (std::vector<uint8_t>{0, 0, 100, 255}));
+}
+
+// ===========================================================================
+// SVG charts
+// ===========================================================================
+
+TEST(SvgCharts, HistogramBinsAndCharts) {
+    const auto b = baysor::histogram_bins({0.0, 1.0, 2.0, 3.0, NAN, 100.0}, 4, 0.0, 4.0);
+    EXPECT_EQ(b.counts, (std::vector<double>{1, 1, 1, 2}));  // 100 is clamped into the last bin
+    const auto auto_range = baysor::histogram_bins({1.0, 1.0}, 3);
+    ASSERT_EQ(auto_range.counts.size(), 3u);
+    EXPECT_DOUBLE_EQ(auto_range.counts[1], 2.0);
+    EXPECT_TRUE(baysor::histogram_bins({NAN}, 4).counts.empty());
+
+    baysor::ChartOptions o;
+    o.title = "A <b> & \"c\"";
+    o.log_y = true;
+    const auto h = baysor::svg_histogram(b, o, {{"fit", "#f00", {0, 4}, {1, 1}}}, {{2.0, "mark"}});
+    EXPECT_EQ(h.rfind("<svg", 0), 0u);
+    EXPECT_NE(h.find("A &lt;b&gt; &amp; &quot;c&quot;"), std::string::npos);
+    EXPECT_NE(h.find("mark"), std::string::npos);
+    EXPECT_NE(baysor::svg_histogram({}, o).find("no data"), std::string::npos);
+    EXPECT_NE(baysor::svg_line_chart({}, o).find("no data"), std::string::npos);
+    baysor::ChartOptions lo;
+    lo.y_max = 5;
+    const auto l = baysor::svg_line_chart({{"s", "#000", {1, 2, 3}, {1, 50, 2}}}, lo);
+    EXPECT_NE(l.find("<polyline"), std::string::npos);
+    EXPECT_NE(baysor::svg_stacked_bars({"g1", "g2"}, {{"a", "#111", {1, 2}}, {"b", "#222", {3, 4}}}, o).find("g2"),
+              std::string::npos);
+    EXPECT_NE(baysor::svg_stacked_bars({}, {}, o).find("no data"), std::string::npos);
+    EXPECT_NE(baysor::svg_labeled_scatter({0, 1}, {0, 1}, {1, 2}, {"x<y", "z"}, o).find("x&lt;y"), std::string::npos);
+    EXPECT_NE(baysor::svg_colorbar(0, 1, true).find("<rect"), std::string::npos);
+    EXPECT_EQ(baysor::format_number(12345), "12.3k");
+    EXPECT_EQ(baysor::format_number(2.5e6), "2.5M");
+    EXPECT_EQ(baysor::format_number(0.123456), "0.123");
+    EXPECT_EQ(baysor::format_number(42), "42");
+    EXPECT_EQ(baysor::format_number(NAN), "NA");
+    EXPECT_EQ(baysor::xml_escape("<'&'>"), "&lt;&#39;&amp;&#39;&gt;");
+}
+
+// ===========================================================================
+// Options: --image and [plotting.images]
+// ===========================================================================
+
+TEST(ReportOptions, ConfigImagesAndDump) {
+    TempDir tmp("report_opts");
+    const auto cfg = tmp.write("c.toml",
+                               "[plotting]\nimage_pixel_size = 0.25\nimage_origin_x = -10.5\nimage_origin_y = 3\n"
+                               "[plotting.images]\nmembrane = \"/a/m.tif\"\ndapi = \"/a/d.tif\"\n");
+    auto opts = baysor::load_config(cfg);
+    ASSERT_EQ(opts.plotting.images.size(), 2u);
+    EXPECT_EQ(opts.plotting.images[0], (std::pair<std::string, std::string>{"dapi", "/a/d.tif"}));
+    EXPECT_DOUBLE_EQ(opts.plotting.image_pixel_size, 0.25);
+    const auto specs = baysor::stain_specs_from_options(opts.plotting);
+    ASSERT_EQ(specs.size(), 2u);
+    EXPECT_EQ(specs[1].name, "membrane");
+    EXPECT_DOUBLE_EQ(specs[1].origin_x_um, -10.5);
+    EXPECT_DOUBLE_EQ(specs[1].origin_y_um, 3.0);
+
+    // The dump round-trips the images; without images it has no image keys.
+    baysor::save_params_toml(opts, "cmd", tmp.file("dump.toml"));
+    const auto back = baysor::load_config(tmp.file("dump.toml"));
+    EXPECT_EQ(back.plotting.images, opts.plotting.images);
+    EXPECT_DOUBLE_EQ(back.plotting.image_origin_x, -10.5);
+    baysor::RunOptions plain;
+    baysor::save_params_toml(plain, "cmd", tmp.file("plain.toml"));
+    EXPECT_EQ(baysor_test::read_text_file(tmp.file("plain.toml")).find("image"), std::string::npos);
+
+    baysor::PlottingOptions no_px;
+    no_px.images = {{"dapi", "/a/d.tif"}};
+    EXPECT_THROW(baysor::stain_specs_from_options(no_px), std::invalid_argument);
+    EXPECT_TRUE(baysor::stain_specs_from_options(baysor::PlottingOptions{}).empty());
+    const auto bad = tmp.write("bad.toml", "[plotting.images]\ndapi = \"\"\n");
+    EXPECT_THROW(baysor::load_config(bad), std::runtime_error);
+}
+
+// ===========================================================================
+// Report generation
+// ===========================================================================
+
+TEST(Reports, PreviewReportIsOfflineAndHasTheViews) {
+    const Synthetic s = make_synthetic();
+    baysor::ReportInputs in;
+    in.data = &s.data;
+    in.ncv_color = &s.ncv;
+    in.edge_lengths = &s.edges;
+    in.noise = &s.noise;
+    in.confidence_nn_id = 5;
+    baysor::GeneStructureEmbedding gs;
+    gs.x = {0, 1, 2};
+    gs.y = {0, 1, 0};
+    gs.gene_names = {"G1", "G2", "G3"};
+    gs.marker_sizes = {1, 2, 3};
+    in.gene_structure = &gs;
+    in.settings.inset_px = 128;
+    in.settings.n_dataset_insets = 4;
+    const auto out = baysor::generate_reports(in, /*with_segmentation_report=*/true);
+    EXPECT_TRUE(out.segmentation_html.empty());  // no assignment: no QC report
+    const std::string& h = out.dataset_html;
+    EXPECT_FALSE(loads_from_network(h));
+    for (const char* text : {"id=\"ds-overview\"", "class=\"viewer\"", "data-k=\"ncv\"", "data-k=\"density\"",
+                             "data-k=\"confidence\"", "data-k=\"z\"", "figure class=\"inset\"", "Gene structure",
+                             "Molecules per z plane", "Noise model", "ds-inset-1"}) {
+        EXPECT_NE(h.find(text), std::string::npos) << text;
+    }
+    EXPECT_EQ(h.find("svg class=\"poly\""), std::string::npos);  // no polygons in a preview
+    EXPECT_EQ(h.find("Stain:"), std::string::npos);
+    for (const auto& uri : data_uris(h)) EXPECT_NO_THROW(decode_uri(uri));
+}
+
+TEST(Reports, RunReportsHaveQcMapsGalleryAndWarnings) {
+    const Synthetic s = make_synthetic();
+    const auto in = run_inputs(s);
+    const auto out = baysor::generate_reports(in, true);
+    ASSERT_FALSE(out.segmentation_html.empty());
+    EXPECT_FALSE(loads_from_network(out.dataset_html));
+    EXPECT_FALSE(loads_from_network(out.segmentation_html));
+    EXPECT_NE(out.dataset_html.find("svg class=\"poly\""), std::string::npos);
+    EXPECT_NE(out.dataset_html.find("data-k=\"cluster\""), std::string::npos);
+    EXPECT_NE(out.dataset_html.find("Molecule clusters"), std::string::npos);
+    const std::string& q = out.segmentation_html;
+    for (const char* text : {"hmv-qc-noise", "hmv-qc-assign_conf", "hmv-qc-purity", "hmv-qc-n_mols",
+                             "hmv-qc-cell_density", "hmv-qc-area", "hmv-qc-prior", "Dominant cluster",
+                             "qc-inset-1", "Random tissue spot", "Number of cells", "Cell area", "π·scale²",
+                             "synthetic &lt;data&gt;.csv"}) {
+        EXPECT_NE(q.find(text), std::string::npos) << text;
+    }
+    // Median area 50 um^2 vs pi * 4^2 = 50.3: no scale warning; 300 noise
+    // molecules of ~10k: no noise warning.
+    EXPECT_EQ(q.find("scale may be off"), std::string::npos);
+    EXPECT_EQ(q.find("are noise"), std::string::npos);
+    for (const auto& uri : data_uris(q)) EXPECT_NO_THROW(decode_uri(uri));
+
+    // A wrong scale and a short run raise warnings.
+    auto in2 = in;
+    in2.scale = 1.0;
+    const auto out2 = baysor::generate_reports(in2, true);
+    EXPECT_NE(out2.segmentation_html.find("scale may be off"), std::string::npos);
+    EXPECT_NE(out2.segmentation_html.find("larger than 4× the expected area"), std::string::npos);
+}
+
+TEST(Reports, IdenticalForAnyThreadCount) {
+    const Synthetic s = make_synthetic(false, 13);
+    auto in = run_inputs(s);
+    std::string one, four;
+    {
+        baysor_test::PoolSizeGuard g(1);
+        const auto o = baysor::generate_reports(in, true);
+        one = o.dataset_html + o.segmentation_html;
+    }
+    {
+        baysor_test::PoolSizeGuard g(4);
+        const auto o = baysor::generate_reports(in, true);
+        four = o.dataset_html + o.segmentation_html;
+    }
+    EXPECT_EQ(one, four);
+}
+
+TEST(Reports, StainLayersAndCoverageWarning) {
+    TempDir tmp("report_stain");
+    const Synthetic s = make_synthetic();
+    TiffSpec ts;
+    ts.width = 100; ts.height = 75; ts.pages = 2;
+    write_tiff(tmp.file("dapi.tif"), ts, [](int p, int x, int y, int) { return ((x / 6 + y / 6) % 2) ? 180 + p : 20; });
+    auto in = run_inputs(s);
+    // 2 um pixels: the image covers the whole 200 x 150 um field.
+    in.stains = {{"dapi", tmp.file("dapi.tif"), 2.0, 0.0, 0.0}, {"half", tmp.file("dapi.tif"), 1.0, 0.0, 0.0}};
+    const auto out = baysor::generate_reports(in, true);
+    for (const std::string* h : {&out.dataset_html, &out.segmentation_html}) {
+        EXPECT_NE(h->find("img class=\"stain s0\" data-g=\"bg\" data-k=\"dapi all\""), std::string::npos);
+        EXPECT_NE(h->find("src=\"data:image/jpeg;base64,"), std::string::npos);
+        EXPECT_NE(h->find("value=\"all\""), std::string::npos);
+        EXPECT_FALSE(loads_from_network(*h));
+    }
+    // The second registration covers only a quarter of the data.
+    EXPECT_NE(out.dataset_html.find("Stain <b>half</b> covers only"), std::string::npos);
+    EXPECT_EQ(out.dataset_html.find("Stain <b>dapi</b> covers only"), std::string::npos);
+    EXPECT_GE(out.stain_seconds, 0.0);
+
+    in.stains = {{"bad", tmp.file("missing.tif"), 1.0, 0.0, 0.0}};
+    EXPECT_THROW(baysor::generate_reports(in, true), std::runtime_error);
+    baysor::ReportInputs none;
+    EXPECT_THROW(baysor::generate_reports(none, false), std::invalid_argument);
+}
+
+TEST(Reports, SizeIsBoundedByPixelBudgets) {
+    // A sparse field 20 mm wide: the overview must respect its pixel budget.
+    baysor::MoleculeData d;
+    d.gene_names = {"A", "B"};
+    std::mt19937 rng(5);
+    std::uniform_real_distribution<double> ux(0, 20000), uy(0, 5000);
+    for (int i = 0; i < 20000; ++i) {
+        d.x.push_back(ux(rng));
+        d.y.push_back(uy(rng));
+        d.gene.push_back(1 + i % 2);
+        d.confidence.push_back(0.9);
+    }
+    baysor::ReportInputs in;
+    in.data = &d;
+    in.settings.inset_px = 96;
+    in.settings.overview_max_mpx = 1.0;
+    const auto out = baysor::generate_reports(in, false);
+    EXPECT_FALSE(loads_from_network(out.dataset_html));
+    // Without NCV colours the overview still has density and confidence layers.
+    EXPECT_NE(out.dataset_html.find("data-k=\"density\""), std::string::npos);
+    size_t px = 0;
+    for (const auto& uri : data_uris(out.dataset_html)) {
+        const Png p = decode_uri(uri);
+        px += static_cast<size_t>(p.width) * p.height;
+    }
+    // Overview layers (<= 1 Mpx each) + insets + small maps.
+    EXPECT_LT(px, 6'000'000u);
+    EXPECT_LT(out.dataset_html.size(), 8'000'000u);
+}

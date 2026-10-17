@@ -1,0 +1,124 @@
+#pragma once
+
+// Geometry and rasterization helpers of the HTML reports: windows in
+// micrometres, a uniform-grid spatial index of molecules, mean-colour
+// molecule rendering, binned grids and polygon outlines as SVG paths.
+//
+// Orientation: every raster uses the image convention, x to the right and y
+// growing downwards, so pixel (0, 0) is the corner (x0, y0) of the window.
+// This matches stain TIFFs whose pixel (0, 0) sits at the image origin.
+
+#include "baysor/processing/data_processing/boundary_estimation.h"
+#include "baysor/reporting/report_image.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace baysor {
+
+struct BBox {
+    double xmin = 0, ymin = 0, xmax = 0, ymax = 0;
+    double width() const { return xmax - xmin; }
+    double height() const { return ymax - ymin; }
+};
+
+/// Bounding box of the points; all zeros for empty input.
+BBox points_bbox(const std::vector<double>& x, const std::vector<double>& y);
+
+/// Raster window: `width` x `height` pixels of `um_per_px` micrometres whose
+/// top-left corner is (x0, y0).
+struct RasterWindow {
+    double x0 = 0, y0 = 0;
+    double um_per_px = 1.0;
+    int width = 0, height = 0;
+
+    double x1() const { return x0 + width * um_per_px; }
+    double y1() const { return y0 + height * um_per_px; }
+};
+
+/// Window of the given pixel size that covers the box (at least 1 x 1 px).
+RasterWindow window_for_bbox(const BBox& box, double um_per_px);
+
+/// Square window of side_um micrometres and side_px pixels centred on (cx, cy).
+RasterWindow centered_window(double cx, double cy, double side_um, int side_px);
+
+/// Uniform-grid index of 2D points for rectangle queries.
+class SpatialIndex {
+public:
+    SpatialIndex() = default;
+    SpatialIndex(const std::vector<double>& x, const std::vector<double>& y, double cell_um);
+
+    /// Ids of the points inside [xmin, xmax] x [ymin, ymax], ascending.
+    std::vector<int> query(double xmin, double ymin, double xmax, double ymax) const;
+
+private:
+    const std::vector<double>* x_ = nullptr;
+    const std::vector<double>* y_ = nullptr;
+    double x0_ = 0, y0_ = 0, cell_ = 1;
+    int nx_ = 0, ny_ = 0;
+    std::vector<int> start_;  // CSR offsets per grid cell
+    std::vector<int> ids_;
+};
+
+/// Packed 0xRRGGBB colour.
+inline uint32_t pack_rgb(Rgb c) {
+    return (uint32_t(c.r) << 16) | (uint32_t(c.g) << 8) | uint32_t(c.b);
+}
+
+/// Render molecules `ids` into an RGBA image of the window. Every molecule
+/// paints a disc of radius_px pixels (0 = one pixel) in its colour; where
+/// discs overlap, colours are averaged. Pixels without molecules stay fully
+/// transparent. Integer accumulation makes the result independent of the
+/// molecule order and of the thread count.
+Image8 render_molecules(const RasterWindow& win,
+                        const std::vector<double>& x,
+                        const std::vector<double>& y,
+                        const std::vector<uint32_t>& rgb,
+                        const std::vector<int>& ids,
+                        int radius_px);
+
+/// Regular grid of square bins over a box; bin (0, 0) holds (xmin, ymin).
+struct Grid {
+    double x0 = 0, y0 = 0, bin = 1;
+    int nx = 0, ny = 0;
+
+    int size() const { return nx * ny; }
+    /// Flat bin index of a point, or -1 outside the grid.
+    int cell(double x, double y) const;
+    double center_x(int i) const { return x0 + (i % nx + 0.5) * bin; }
+    double center_y(int i) const { return y0 + (i / nx + 0.5) * bin; }
+};
+
+Grid make_grid(const BBox& box, double bin);
+
+/// Bin index of every point (-1 outside).
+std::vector<int> grid_cells(const Grid& grid, const std::vector<double>& x, const std::vector<double>& y);
+
+/// Colour a grid of values (NaN = no data, transparent) with viridis between
+/// vmin and vmax; `reverse` flips the colour map. One pixel per bin.
+Image8 grid_to_image(const Grid& grid, const std::vector<double>& values,
+                     double vmin, double vmax, bool reverse = false);
+
+/// Categorical grid image: value k >= 0 gets categorical_color(k), -1 is
+/// transparent.
+Image8 grid_to_categorical_image(const Grid& grid, const std::vector<int>& values);
+
+/// Quantile (linear interpolation) of the finite values; NaN when there are none.
+double finite_quantile(const std::vector<double>& values, double q);
+
+/// Cell polygons with their bounding boxes, ordered by cell id.
+struct PolygonSet {
+    std::vector<int> cell_id;     ///< numeric id parsed from names like "cell_12" (0 if none)
+    std::vector<std::vector<double>> coords;  ///< x0, y0, x1, y1, ... per polygon
+    std::vector<BBox> bbox;
+    bool empty() const { return coords.empty(); }
+};
+
+PolygonSet make_polygon_set(const PolygonCollection& polygons);
+
+/// SVG path data ("M x y L ... Z") of the polygons that intersect the
+/// window, in window pixel coordinates rounded to 0.1 px.
+std::string polygons_svg_path(const PolygonSet& polygons, const RasterWindow& win);
+
+} // namespace baysor
