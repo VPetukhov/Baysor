@@ -27,9 +27,9 @@ Dry run: estimating resources, no segmentation is performed.
 
 Predicted peak RSS   1.18 GiB   (band 722 MiB - 1.76 GiB)
 Predicted CPU time   19.0 min   (band 10.4 min - 34.2 min)
-Predicted wall time  5.74 min at 12 threads   (band 2.87 min - 11.5 min)
+Predicted wall time  2.80 min at 12 threads   (band 84.0 s - 5.60 min)
 
-  Model: RSS = 115 MiB + molecules x 517 B + gene term; CPU = 20 s + per-molecule terms + NCV colour embedding. Fitted to cpp-0.9.0 measurements; see docs/run.md.
+  Model: RSS = 115 MiB + molecules x 517 B + gene term; CPU = 20 s + per-molecule terms + NCV colour embedding. Fitted to cpp-0.9.0 measurements; see the "Large datasets and resources" documentation page.
 
 Memory available     39.3 GiB   (MemAvailable 39.3 GiB)
 Verdict              fits.
