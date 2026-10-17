@@ -655,21 +655,14 @@ int cmd_run(
             // cell-count drift over the last 100 iterations. Diagnostics only.
             stability = estimate_stability(bm_data.assignment_history,
                                            bm_data.n_components_trace, min_mols);
-            if (stability.has_change()) {
-                std::string line = spdlog::fmt_lib::format(
-                    "Stability: change {:.2f}%/iter over {} iters (vote window {}), "
-                    "cells {:.1f}% over the last {} iters ({} cells).",
-                    100.0 * stability.change_frac, stability.change_iters,
-                    stability.history_window, 100.0 * stability.cell_drift,
-                    stability.drift_iters, stability.n_cells_end);
-                if (stability.has_drift() && stability.cell_drift > 0.02) {
-                    line += " Not settled: the number of cells still drifts, so further iterations "
-                            "give a different segmentation.";
-                } else {
-                    line += spdlog::fmt_lib::format(
-                        " Settled: further iterations change < {:.2f}% of the molecules per iteration.",
-                        100.0 * stability.change_frac);
+            if (stability.has_change() || stability.has_drift()) {
+                std::string line = "Stability: " + format_reassignment(stability);
+                const std::string drift = format_cell_drift(stability);
+                if (!drift.empty()) {
+                    if (!line.empty() && line.back() != ' ') line += ". ";
+                    line += drift;
                 }
+                line += ".";
                 spdlog::info("{}", line);
             }
 

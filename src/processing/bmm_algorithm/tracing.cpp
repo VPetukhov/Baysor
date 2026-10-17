@@ -1,5 +1,7 @@
 #include "baysor/processing/bmm_algorithm/tracing.h"
 
+#include <spdlog/fmt/fmt.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -156,6 +158,23 @@ BmmStabilityStats estimate_stability(const AssignmentHistory& history,
             static_cast<std::size_t>(drift_lookback), trace.size() - 1));
     }
     return s;
+}
+
+std::string format_reassignment(const BmmStabilityStats& s) {
+    if (!s.has_change()) return {};
+    return fmt::format(
+        "Per-iteration reassignment (sampling noise, averaged over 3-iteration periods): {:.1f}%",
+        100.0 * s.change_frac);
+}
+
+std::string format_cell_drift(const BmmStabilityStats& s) {
+    if (!s.has_drift()) return {};
+    const std::string amount = fmt::format("changed by {:.1f}% over the last {} iterations ({} cells)",
+                                           100.0 * s.cell_drift, s.drift_iters, s.n_cells_end);
+    if (s.cell_drift <= 0.02) return "Cell count stable: " + amount;
+    return "Cell count still drifting: " + amount +
+           ". This is normal for Baysor's stochastic optimisation; more iterations change the result "
+           "but are not expected to improve it (see \"Choosing --iters\" in docs/run.md)";
 }
 
 template void trace_n_components<2>(BmmData<2>&, int, const IdsByComponent&);

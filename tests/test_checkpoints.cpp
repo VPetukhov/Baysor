@@ -116,6 +116,33 @@ TEST(CheckpointIo, TruncatedAndCorruptedFilesAreRejected) {
     EXPECT_THROW(baysor::CompressedReader r(tmp.file("missing.bin")), baysor::CheckpointFormatError);
 }
 
+// The format version guards the change to the post-segmentation payload
+// (stability statistics, version 3). An older/wrong version is refused with
+// the clear version message instead of a misread or an end-marker error.
+TEST(CheckpointIo, UnknownFormatVersionIsRefused) {
+    TempDir tmp("ckpt_version");
+    const std::string path = tmp.file("v.bin");
+    {
+        baysor::CompressedWriter w(path, "{}");
+        w.pod(std::int32_t{1});
+        w.finish();
+    }
+    std::string bytes = read_text_file(path);
+    ASSERT_GE(bytes.size(), 12u);
+    // The version is a little-endian uint32 right after the 8-byte magic.
+    bytes[8] = static_cast<char>(1);
+    bytes[9] = bytes[10] = bytes[11] = 0;
+    const std::string older = tmp.file("older.bin");
+    std::ofstream(older, std::ios::binary).write(bytes.data(), bytes.size());
+    try {
+        baysor::CompressedReader r(older);
+        FAIL() << "expected a format-version refusal";
+    } catch (const baysor::CheckpointFormatError& e) {
+        EXPECT_NE(std::string(e.what()).find("format version 1 is not supported"), std::string::npos)
+            << e.what();
+    }
+}
+
 TEST(CheckpointIo, AtomicWriteKeepsTheOldFileOnFailure) {
     TempDir tmp("ckpt_atomic");
     const std::string path = tmp.file("out.txt");

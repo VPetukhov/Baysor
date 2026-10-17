@@ -417,8 +417,9 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
         const std::string over = drift_iters > 0
                                      ? "the last " + std::to_string(drift_iters) + " iterations"
                                      : "the last 10% of iterations";
-        warns.push_back({1, "The number of cells still changed by " + fmt("%.0f", 100 * drift) +
-                                "% over " + over + ": consider more iterations."});
+        warns.push_back({1, "The cell count changed by " + fmt("%.0f", 100 * drift) + "% over " + over +
+                                ". This is normal for Baysor's stochastic optimisation; more iterations "
+                                "change the result but are not expected to improve it."});
     }
     {
         // Share of the supported tissue area with more than half of the molecules marked as noise.
@@ -678,20 +679,13 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
     h += "<h2 id=\"qc-conv\">Convergence</h2>";
     if (c.in.stability && (c.in.stability->has_change() || c.in.stability->has_drift())) {
         const BmmStabilityStats& s = *c.in.stability;
-        std::string note = "The loop is stochastic and does not reach a fixed point: ";
-        if (s.has_change()) {
-            note += "the last " + std::to_string(s.change_iters) + " iterations changed " +
-                    fmt("%.2f", 100 * s.change_frac) +
-                    "% of the molecules per iteration on average (averaged over whole "
-                    "3-iteration split periods)";
-        }
-        if (s.has_drift()) {
-            if (s.has_change()) note += ", and ";
-            note += "the number of cells changed by " + fmt("%.1f", 100 * s.cell_drift) +
-                    "% over the last " + std::to_string(s.drift_iters) + " iterations";
-        }
-        note += ". A non-zero change floor is expected; the final assignment is a majority "
-                "vote over the last " + std::to_string(s.history_window) + " iterations.";
+        std::string note = "The loop is stochastic and does not reach a fixed point. ";
+        const std::string reass = format_reassignment(s);
+        const std::string drift = format_cell_drift(s);
+        if (!reass.empty()) note += reass + ". ";
+        if (!drift.empty()) note += drift + ". ";
+        note += "The final assignment is a majority vote over the last " +
+                std::to_string(s.history_window) + " iterations.";
         h += "<p class=\"note\">" + note + "</p>";
     }
     h += "<div class=\"grid\">";

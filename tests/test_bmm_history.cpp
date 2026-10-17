@@ -246,3 +246,24 @@ TEST(BmmStability, EstimateCombinesHistoryAndTrace) {
     EXPECT_EQ(s.n_cells_end, 69);
     EXPECT_DOUBLE_EQ(s.cell_drift, 59.0 / 69.0);
 }
+
+TEST(BmmStability, WordingDescribesNoiseAndDriftWithoutClaimingConvergence) {
+    baysor::BmmStabilityStats s;
+    s.history_window = 50;
+    s.change_iters = 48;
+    s.change_frac = 0.183;
+    s.drift_iters = 100;
+    s.n_cells_end = 434;
+    s.cell_drift = 0.018;
+    const std::string reass = baysor::format_reassignment(s);
+    EXPECT_NE(reass.find("sampling noise"), std::string::npos) << reass;
+    EXPECT_NE(reass.find("18.3%"), std::string::npos) << reass;
+    const std::string stable = baysor::format_cell_drift(s);
+    EXPECT_NE(stable.find("Cell count stable"), std::string::npos) << stable;
+    EXPECT_EQ(stable.find("not expected to improve"), std::string::npos) << stable;
+    s.cell_drift = 0.084;
+    s.n_cells_end = 1013;
+    const std::string drifting = baysor::format_cell_drift(s);
+    EXPECT_NE(drifting.find("Cell count still drifting"), std::string::npos) << drifting;
+    EXPECT_NE(drifting.find("not expected to improve it"), std::string::npos) << drifting;
+}

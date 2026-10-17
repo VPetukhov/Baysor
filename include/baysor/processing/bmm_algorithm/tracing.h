@@ -3,6 +3,7 @@
 #include "baysor/processing/models/bmm_data.h"
 
 #include <cmath>
+#include <string>
 
 namespace baysor {
 
@@ -64,5 +65,19 @@ BmmStabilityStats estimate_stability(
     int min_molecules_display,
     int drift_lookback = 100
 );
+
+/// "per-iteration reassignment (sampling noise, averaged over 3-iteration
+/// periods): 18.3%". The per-iteration reassignment is the sampling noise of
+/// the stochastic E-step, not a convergence measure. Empty without a change
+/// statistic.
+std::string format_reassignment(const BmmStabilityStats& s);
+
+/// "cell count stable: changed by 1.8% over the last 100 iterations (434
+/// cells)" when the drift is at most 2% per `drift_iters`, otherwise
+/// "cell count still drifting: changed by 8.4% ..." followed by the shared
+/// note that more iterations change the result but do not improve it. Empty
+/// without a drift statistic. Shared by the log line, the report panel and
+/// the documentation.
+std::string format_cell_drift(const BmmStabilityStats& s);
 
 } // namespace baysor
