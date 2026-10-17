@@ -117,7 +117,9 @@ std::vector<std::vector<float>> read_stain_windows(const StainImageSpec& spec,
         throw std::runtime_error("Image '" + spec.name + "': pixel size must be positive");
     }
     TIFFSetWarningHandler(nullptr);
-    std::unique_ptr<TIFF, TiffCloser> tif(TIFFOpen(spec.path.c_str(), "r"));
+    // "m": no memory mapping. A mapped stack would count fully towards the
+    // resident memory while it is scanned; buffered reads keep one row.
+    std::unique_ptr<TIFF, TiffCloser> tif(TIFFOpen(spec.path.c_str(), "rm"));
     if (!tif) throw std::runtime_error("Cannot open image '" + spec.name + "': " + spec.path);
 
     uint32_t width = 0, height = 0;
