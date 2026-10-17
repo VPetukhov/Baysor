@@ -416,6 +416,19 @@ void RunCheckpoints::finish_reading() {
     reader_.reset();
 }
 
+std::string RunCheckpoints::resumable_params() const {
+    if (!opts_.resume) return {};
+    const std::string path = file_path();
+    std::error_code ec;
+    if (!fs::exists(path, ec)) return {};
+    try {
+        const auto m = nlohmann::json::parse(CompressedReader::read_manifest(path));
+        return m.value("params", std::string());
+    } catch (const std::exception&) {
+        return {};
+    }
+}
+
 void RunCheckpoints::start(const MoleculeData& data, const std::string& params_text, int n_threads) {
     params_text_ = params_text;
     n_molecules_ = data.n_molecules();

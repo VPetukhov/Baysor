@@ -1,0 +1,237 @@
+# Large datasets and resources
+
+Baysor keeps roughly 0.5 KB per molecule in memory, so a whole Xenium slide with
+10 M transcripts needs about 5 GiB and an hour at 8 threads (see
+[Profiling](performance/profiling.md)). This page shows how to predict that
+before starting, how to get an early warning when a run will not fit, and how to
+run on automatically chosen representative window of the data.
+
+## Predict resources before a run: `--dry-run`
+
+`baysor run --dry-run` takes the same arguments as a real run, prints the
+predicted peak memory, CPU time and wall time, and exits without segmenting:
+
+```bash
+baysor run -m 50 -s 4.3 --dry-run molecules.parquet :prior
+```
+
+```
+Dry run: estimating resources, no segmentation is performed.
+
+  molecules        1,999,991  (kept after --min-qv, coordinate bounds and gene filters)
+  genes            377  (after --min-molecules-per-gene and --exclude-genes)
+  dimensions       2D
+  threads          12
+  NCV colours      on
+  plot report      off
+
+Predicted peak RSS   1.18 GiB   (band 722 MiB - 1.76 GiB)
+Predicted CPU time   19.0 min   (band 10.4 min - 34.2 min)
+Predicted wall time  2.80 min at 12 threads   (band 84.0 s - 5.60 min)
+
+  Model: RSS = 115 MiB + molecules x 517 B + gene term; CPU = 20 s + per-molecule terms + NCV colour embedding. Fitted to cpp-0.9.0 measurements; see the "Large datasets and resources" documentation page.
+
+Memory available     39.3 GiB   (MemAvailable 39.3 GiB)
+Verdict              fits.
+```
+
+The counts are the post-filter values the run will load: `-m` is not needed,
+but `--min-qv`, the coordinate bounds, `--min-molecules-per-gene` and
+`--exclude-genes` are applied. For Parquet input the row count comes from the
+file footer and only the columns needed for the active filters are decoded, so
+a dry run on a whole slide takes about a second. A CSV is streamed once. With
+`--crop auto` the estimate is for the chosen window.
+
+The dry run is a prediction, not a promise: it uses the model below, whose
+error on the measured datasets stays inside the printed band: -40 % to +50 %
+for memory and -45 % to +80 % for CPU time. Wall time additionally depends on
+the host load.
+
+## The model
+
+Both formulas were fitted to the cpp-0.9.0 measurements in
+[Profiling](performance/profiling.md) and the release-candidate report (26 real
+datasets, 0.08 M to 10.6 M molecules, 35 to 18,935 genes). The constants are in
+`include/baysor/utils/resource_estimate.h`.
+
+**Peak memory** (bytes):
+
+```
+RSS = 115 MiB
+    + molecules x 517 B           (+ 8 B per molecule in 3D)
+    + 24 B x genes^2              (when genes <= 3000: dense ICA matrices)
+    + 0.012 B x genes^2           (when genes > 3000: sparse truncated solver)
+    + 2.5 B x genes^2             (gene-by-gene tables)
+    x 1.09                        (NCV colour embedding, unless --skip-ncv-color)
+    x 1.05                        (-p / --plot)
+```
+
+The `genes^2` terms are why a big panel costs memory without being used
+densely: below 3,000 genes the molecule clustering builds dense gene-by-gene
+matrices, above it the sparse truncated solver is used. A 130k-molecule crop
+with 2,000 genes therefore needs more memory than the same crop with 5,000
+genes, while for a 17,000-gene whole-transcriptome panel the gene tables
+dominate. Measured examples: 130k molecules with 320 genes use 175 MiB,
+122k molecules with 2,672 genes use 312 MiB, 150k molecules with 17,533 genes
+use 1.0 GiB, and 10.6 M molecules with 377 genes use 5.3 GiB.
+
+**CPU time** (seconds, all threads together):
+
+```
+CPU = 20 s + molecules/1e6 x 60 x ( 3.2 x (genes/1000)^0.55
+                                  + 4.4 x (molecules/1e6)^0.47 )
+      + 13 s + 75 s x molecules/1e6      (NCV colour embedding)
+```
+
+The first per-molecule term is the gene-panel cost (neighbourhood kNN with
+`k = genes/10` and the ICA initialisation), the second is the super-linear part
+of the BMM loop and molecule clustering. At 377 genes this is about 16 CPU-min
+per million molecules at 10 M molecules (measured: 15.8); at 18,935 genes the
+model gives about 25 CPU-min per million, and the measured whole-transcriptome
+crop needed 33, the largest under-prediction of the calibration set.
+
+**Wall time** converts CPU time with the serial share of the run, which falls
+with size (small crops are dominated by the serial NCV colour layout):
+
+```
+serial = 0.07 + 0.5 x exp(-molecules / 200,000)
+wall   = CPU x (serial + (1 - serial) / threads)
+```
+
+The printed bands are x[0.6, 1.5] for memory, x[0.55, 1.8] for CPU time and
+x[0.5, 2.0] for wall time.
+
+### How accurate is it?
+
+Model/measured ratio over the calibration data (cpp-0.9.0, 6 or 8 threads):
+
+| group | points | memory | CPU |
+| --- | ---: | --- | --- |
+| real benchmark crops, 0.08-2.0 M molecules, 35-17,533 genes, NCV colours off | 26 | 0.65-1.12 | 0.62-1.71 |
+| whole-slide ladders, 0.1-10.6 M molecules, NCV colours on | 16 | 0.64-1.20 | 0.75-1.05 |
+| simulated gene-panel family, 64k-116k molecules, 20-4,963 genes | 11 | 0.99-1.34 | - |
+| held-out runs measured for this page | 4 | 0.99-1.14 | 0.61-0.79* |
+
+\* the held-out CPU times were measured at a 1-minute load average of 45-55,
+so the measured CPU time is 1.3-1.6x the prediction; on the calibration runs
+(load 5-20) the ratio stays within 0.62-1.71. Peak memory does not depend on
+the load and agrees within 14 % on all four held-out runs, including the
+full-size 3D MERFISH ileum run (574 MiB predicted, 577 MiB measured).
+
+What the model does not capture: hardware speed (the constants are for the
+2012 Xeon of the profiling runs; a modern CPU is faster but uses the same
+memory), pathological datasets where segmentation iterates far more than
+usual, and GPU builds.
+
+## Early warning during a run
+
+After loading, every `run` logs the same estimate for the data it actually
+loaded, and warns when the prediction does not fit into the memory the process
+may still allocate:
+
+```
+[info] Resource estimate: peak RSS 5.69 GiB (3.41 GiB-8.54 GiB), CPU 2.91 h (1.60 h-5.24 h), wall 32.6 min at 8 threads for 10,605,483 molecules, 377 genes.
+[warn] Resource check: the predicted peak memory (5.69 GiB) exceeds the available memory (3.9 GiB); this run may be killed. Try --crop auto, fewer threads (--threads), --skip-ncv-color, no -p/--plot.
+```
+
+The budget is `/proc/meminfo` `MemAvailable`, or the remaining cgroup v2
+headroom (`memory.max - memory.current`) when the process runs in a limited
+cgroup, whichever is smaller. If an allocation fails anyway, Baysor catches the
+error and prints the same advice instead of a bare abort.
+
+Remedies, in the order that usually helps most:
+
+- run on a representative window with [`--crop auto`](#automatic-crop-crop-auto),
+  and then on tiles or per-sample subsets for production;
+- `--skip-ncv-color` saves the NCV colour embedding (roughly +9 % memory and,
+  on small crops, most of the CPU time);
+- fewer threads do not lower peak memory much, but they make an over-committed
+  host less likely to kill the process; more threads shorten the wall time;
+- drop `-p` / `--plot` for very large runs (the HTML report keeps extra copies
+  of the molecule table).
+
+## Automatic crop: `--crop auto`
+
+```bash
+# a representative window of about 150,000 molecules
+baysor run -m 50 -s 4.3 --crop auto molecules.parquet :prior
+
+# about 40,000 molecules
+baysor preview -m 30 --crop auto:40000 molecules.parquet -o preview.html
+```
+
+`--crop auto` (default target: 150,000 molecules) and `--crop auto:N` choose a
+window that is dense, inside tissue, and whose gene composition is close to the
+whole dataset. The choice is deterministic: the same input and options always
+give the same window, independent of the thread count.
+
+The chosen window is logged and written into the parameter dump, so a run can
+be reproduced with explicit bounds:
+
+```
+[info] auto crop: x [5890, 6350], y [910, 1370] -> 147,972 molecules (target 150,000, 1,999,991 in the input), gene-composition r = 0.988772, tissue occupancy 1 (9 candidates)
+[info] Auto crop bounds (recorded in the params dump): --x-min 5890 --x-max 6350 --y-min 910 --y-max 1370
+```
+
+```bash
+baysor run -m 50 -s 4.3 --x-min 5890 --x-max 6350 --y-min 910 --y-max 1370 molecules.parquet :prior
+```
+
+`--crop auto` composes with the input filters: `--min-qv`, `--min-molecules-per-gene`
+and `--exclude-genes` apply first, and explicit `--x-min/...` bounds define the
+region the window is chosen from (so you can crop inside a tissue region). A
+prior segmentation is cropped consistently, because the window is applied as
+the same explicit coordinate bounds the run would otherwise get; image priors
+are read at the cropped molecule positions.
+
+**How the window is chosen.** Two streaming passes over the coordinate and gene
+columns:
+
+1. The bounding box, the molecule count and the gene frequencies of the whole
+   (filtered) dataset.
+2. A fixed histogram grid over the bounding box, with per-bin molecule counts
+   and per-bin counts of the 32 most frequent genes. The grid resolution starts
+   at about 16 bins across the expected window and is coarsened until the grid
+   fits a fixed memory budget, so memory stays at a few MiB regardless of the
+   input size.
+
+The window side starts from the average density (`sqrt(target/density)` in 2D,
+`cube root` in 3D) and is refitted for at most 16 rounds by moving to the
+densest window of the current size and scaling the side by
+`(target/count)^(1/free dimensions)`, damped to a factor of 2 per round. In a
+thin z-stack the z extent is clamped and the refit continues in x/y. Up to 8
+near-dense alternative positions are then compared and the one whose gene
+frequency vector (the 32 most frequent genes plus a pooled "other" channel) has
+the highest Pearson correlation with the whole dataset wins; ties go to the
+window closest to the target size, then to raster order. "Inside tissue" is
+implicit: the search maximises molecule counts, and the printed occupancy (the
+fraction of occupied grid bins in the window) shows how solid the window is —
+a window in empty space or across a tissue edge has a low occupancy.
+
+Examples on the benchmark datasets (target 50,000 molecules unless noted):
+
+| dataset | dimensions, genes | chosen window | molecules in it | gene-composition r | occupancy |
+| --- | --- | --- | ---: | ---: | ---: |
+| Xenium lung cancer (130k) | 2D, 377 | x [8900, 9180], y [1280, 1560] | 55,234 | 0.999 | 1.00 |
+| Xenium Prime 5K ovarian (130k) | 2D, 4,603 | x [2880, 3090], y [5350, 5560] | 51,648 | 1.000 | 1.00 |
+| CosMx WTx colon (150k) | 2D, 17,533 | x [1122, 1160], y [11172, 11210] | 55,514 | 1.000 | 1.00 |
+| MERFISH ileum (149k) | 3D, 239 | x [-2860, -2730], y [-650, -520], z [0, 20] | 41,500 | 0.968 | 1.00 |
+| ISS hippocampus (82k) | 2D, 84, image prior | x [7510, 8550], y [4810, 5850] | 31,724 | 0.946 | 0.68 |
+| Xenium pancreas (2.0M, target 150k) | 2D, 377 | x [5890, 6350], y [910, 1370] | 147,972 | 0.989 | 1.00 |
+
+The crop keeps the whole z range when the data is a thin z-stack (MERFISH
+above); in a true 3D volume the window is a box in coordinate units. The
+molecule count inside the window is reported before the gene filters; the run's
+own `Loaded N transcripts` line shows the final count (it is lower when
+`--min-molecules-per-gene` drops genes that are rare inside the crop).
+
+## Sizing a cluster job
+
+For a first estimate of the `memory` and `time` a pipeline step needs, run
+`baysor run --dry-run` with the intended arguments and take the upper end of the
+printed bands, then add 10-20 % for the cluster's memory accounting. For
+example, the whole Xenium lung slide (10.6 M molecules, 377 genes, 8 threads) is
+predicted at 5.8 GiB / 2.9 h CPU / 33 min wall; the measured run on a host at
+load 19 was 5.3 GiB, 167 CPU-min and 63 min of wall time, so use the CPU band
+for the wall time of a busy cluster. A 10^9-transcript slide does not fit this
+model's extrapolation well and should be tiled.

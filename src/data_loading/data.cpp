@@ -1289,6 +1289,197 @@ std::vector<double> read_double_column(const std::string& path, const std::strin
 }
 
 // ============================================================================
+// Cheap streaming passes: --dry-run counting and --crop auto
+// ============================================================================
+
+namespace {
+
+/// Projection of a scan: which optional columns to decode.
+struct ScanProjection {
+    int x = -1;
+    int y = -1;
+    int z = -1;
+    int gene = -1;
+    int qv = -1;
+};
+
+ScanProjection make_scan_projection(
+    const std::shared_ptr<arrow::Schema>& schema,
+    const MoleculeInputOptions& opts
+) {
+    ScanProjection p;
+    p.x = find_column_index(schema, opts.x_col);
+    p.y = find_column_index(schema, opts.y_col);
+    p.gene = find_column_index(schema, opts.gene_col);
+    if (!opts.force_2d && has_column(schema, opts.z_col)) {
+        p.z = find_column_index(schema, opts.z_col);
+    }
+    if (opts.min_qv >= 0.0 && has_column(schema, opts.qv_col)) {
+        p.qv = find_column_index(schema, opts.qv_col);
+    }
+    return p;
+}
+
+/// Emit the rows of one decoded batch through the scanner callback.
+/// `p` holds indices into `batch` (not into the file schema).
+void scan_batch(
+    const std::shared_ptr<arrow::RecordBatch>& batch,
+    const ScanProjection& p,
+    const MoleculeInputOptions& opts,
+    const std::function<void(const ScannedRow&)>& callback
+) {
+    auto x_arr = batch->column(p.x);
+    auto y_arr = batch->column(p.y);
+    std::shared_ptr<arrow::Array> z_arr;
+    if (p.z >= 0) z_arr = batch->column(p.z);
+    auto gene_arr = batch->column(p.gene);
+    std::shared_ptr<arrow::Array> qv_arr;
+    if (p.qv >= 0) qv_arr = batch->column(p.qv);
+
+    const bool has_z = p.z >= 0;
+    const bool has_qv = p.qv >= 0;
+    NumericArrayView x_view(x_arr);
+    NumericArrayView y_view(y_arr);
+    NumericArrayView z_view(z_arr);
+    NumericArrayView qv_view(qv_arr);
+    StringArrayView gene_view(gene_arr);
+
+    ScannedRow row;
+    row.has_z = has_z;
+    row.has_qv = has_qv;
+    for (int64_t i = 0; i < batch->num_rows(); ++i) {
+        double x = x_view.value(i);
+        double y = y_view.value(i);
+        double z = has_z ? z_view.value(i) : 0.0;
+        double qv = has_qv ? qv_view.value(i) : 0.0;
+        if (!row_passes_static_filters(x, y, has_z, z, has_qv, qv, opts)) continue;
+        row.x = x;
+        row.y = y;
+        row.z = z;
+        row.qv = qv;
+        row.gene = gene_view.value(i);
+        callback(row);
+    }
+}
+
+/// Create a streaming CSV reader restricted to the columns the scan needs.
+/// Falls back to fewer columns when an optional one is absent from the file.
+std::shared_ptr<arrow::RecordBatchReader> make_csv_stream(
+    const std::string& path, const MoleculeInputOptions& opts
+) {
+    auto read_options = arrow::csv::ReadOptions::Defaults();
+    read_options.block_size = 1 << 23;   // fewer, larger batches
+    auto parse_options = arrow::csv::ParseOptions::Defaults();
+
+    std::vector<std::vector<std::string>> attempts = {
+        {opts.x_col, opts.y_col, opts.z_col, opts.gene_col, opts.qv_col},
+        {opts.x_col, opts.y_col, opts.gene_col, opts.qv_col},
+        {opts.x_col, opts.y_col, opts.z_col, opts.gene_col},
+        {opts.x_col, opts.y_col, opts.gene_col},
+    };
+    std::string last_error;
+    for (auto& columns : attempts) {
+        // A new stream per attempt: a failed Make() has already consumed the
+        // header of the previous one.
+        auto input = arrow_unwrap(arrow::io::ReadableFile::Open(path));
+        auto convert_options = arrow::csv::ConvertOptions::Defaults();
+        convert_options.include_columns = columns;
+        auto maybe = arrow::csv::StreamingReader::Make(
+            arrow::io::default_io_context(), input, read_options, parse_options,
+            convert_options);
+        if (maybe.ok()) return std::move(*maybe);
+        last_error = maybe.status().ToString();
+    }
+    throw std::runtime_error("Cannot read '" + path + "': " + last_error);
+}
+
+} // anonymous namespace
+
+void scan_dataset(
+    const std::string& path,
+    const MoleculeInputOptions& opts,
+    const std::function<void(const ScannedRow&)>& callback,
+    std::int64_t* rows_out
+) {
+    std::string ext = file_extension(path);
+    std::int64_t rows = 0;
+
+    if (ext == "parquet" || ext == "pq") {
+        auto reader = open_parquet_reader(path);
+        auto schema = get_parquet_schema(reader);
+        auto file_projection = make_scan_projection(schema, opts);
+
+        // The projected batch contains exactly the requested columns, in this order.
+        std::vector<int> projected = {file_projection.x, file_projection.y};
+        ScanProjection batch_projection;
+        batch_projection.x = 0;
+        batch_projection.y = 1;
+        int next = 2;
+        if (file_projection.z >= 0) {
+            projected.push_back(file_projection.z);
+            batch_projection.z = next++;
+        }
+        projected.push_back(file_projection.gene);
+        batch_projection.gene = next++;
+        if (file_projection.qv >= 0) {
+            projected.push_back(file_projection.qv);
+            batch_projection.qv = next++;
+        }
+
+        rows = reader->parquet_reader()->metadata()->num_rows();
+        auto batch_reader = arrow_unwrap(reader->GetRecordBatchReader(all_row_groups(reader), projected));
+        std::shared_ptr<arrow::RecordBatch> batch;
+        while (true) {
+            ARROW_CHECK_OK(batch_reader->ReadNext(&batch));
+            if (!batch) break;
+            scan_batch(batch, batch_projection, opts, callback);
+        }
+    } else if (ext == "csv" || ext == "tsv") {
+        auto stream = make_csv_stream(path, opts);
+        auto schema = stream->schema();
+        ScanProjection projection;
+        projection.x = find_column_index(schema, opts.x_col);
+        projection.y = find_column_index(schema, opts.y_col);
+        projection.gene = find_column_index(schema, opts.gene_col);
+        if (!opts.force_2d) projection.z = schema->GetFieldIndex(opts.z_col);
+        if (opts.min_qv >= 0.0) projection.qv = schema->GetFieldIndex(opts.qv_col);
+
+        std::shared_ptr<arrow::RecordBatch> batch;
+        while (true) {
+            ARROW_CHECK_OK(stream->ReadNext(&batch));
+            if (!batch) break;
+            rows += batch->num_rows();
+            scan_batch(batch, projection, opts, callback);
+        }
+    } else {
+        throw std::runtime_error("Unsupported file format: ." + ext +
+                                 ". Provide a CSV or Parquet file.");
+    }
+
+    if (rows_out) *rows_out = rows;
+}
+
+DatasetSummary summarize_dataset(const std::string& path, const MoleculeInputOptions& opts) {
+    DatasetSummary summary;
+    std::unordered_map<std::string, std::int64_t> gene_counts;
+
+    scan_dataset(path, opts, [&](const ScannedRow& row) {
+        if (row.has_z) summary.has_z = true;
+        if (row.gene.empty()) return;
+        gene_counts[std::string(row.gene)]++;
+    }, &summary.n_rows);
+
+    auto patterns = compile_gene_patterns(split_string_list(opts.exclude_genes));
+    for (const auto& [gene, count] : gene_counts) {
+        if (count < opts.min_molecules_per_gene) continue;
+        if (matches_any_gene_pattern(gene, patterns)) continue;
+        summary.n_genes++;
+        summary.n_molecules += count;
+    }
+    return summary;
+}
+
+// ============================================================================
 // Main loading function
 // ============================================================================
 

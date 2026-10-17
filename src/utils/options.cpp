@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <climits>
+#include <cstdlib>
 #include <cmath>
 #include <optional>
 #include <stdexcept>
@@ -412,6 +413,28 @@ RunOptions load_config(const std::string& path) {
 // save_params_toml — serialise RunOptions to a TOML dump (matches Julia format)
 // ============================================================================
 
+namespace {
+
+/// Coordinate bounds are written with enough digits to reproduce the exact
+/// double (an automatic crop records its window here; a resumed run reads it
+/// back from the checkpoint): at least 10 significant digits, more when 10 do
+/// not round-trip. Infinite bounds keep the plain `inf` / `-inf` text of
+/// earlier versions.
+std::string format_bound(double value) {
+    if (!std::isfinite(value)) return value > 0 ? "inf" : "-inf";
+    std::string text;
+    for (int precision = 10; precision <= 17; ++precision) {
+        std::ostringstream os;
+        os.precision(precision);
+        os << value;
+        text = os.str();
+        if (std::strtod(text.c_str(), nullptr) == value) break;
+    }
+    return text;
+}
+
+} // anonymous namespace
+
 std::string params_toml_string(const RunOptions& opts, const std::string& cli_cmd) {
     std::ostringstream f;
 
@@ -430,12 +453,12 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
     f << "min_molecules_per_cell = " << opts.molecules.min_molecules_per_cell << "\n";
     f << "confidence_nn_id = " << opts.molecules.confidence_nn_id << "\n";
     f << "min_qv = " << opts.molecules.min_qv << "\n";
-    f << "x_min = " << opts.molecules.x_min << "\n";
-    f << "x_max = " << opts.molecules.x_max << "\n";
-    f << "y_min = " << opts.molecules.y_min << "\n";
-    f << "y_max = " << opts.molecules.y_max << "\n";
-    f << "z_min = " << opts.molecules.z_min << "\n";
-    f << "z_max = " << opts.molecules.z_max << "\n";
+    f << "x_min = " << format_bound(opts.molecules.x_min) << "\n";
+    f << "x_max = " << format_bound(opts.molecules.x_max) << "\n";
+    f << "y_min = " << format_bound(opts.molecules.y_min) << "\n";
+    f << "y_max = " << format_bound(opts.molecules.y_max) << "\n";
+    f << "z_min = " << format_bound(opts.molecules.z_min) << "\n";
+    f << "z_max = " << format_bound(opts.molecules.z_max) << "\n";
     // Written only when set so that valid, non-ignoring runs keep the
     // historical parameter dump byte-for-byte.
     if (opts.molecules.ignore_input_errors) {

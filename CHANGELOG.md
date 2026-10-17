@@ -35,6 +35,19 @@ All notable changes to the C++ line of Baysor are documented here.
   given, so a prior is never ignored silently.
 - A run that ends with 0 cells stops with a clear error before writing any
   output, instead of crashing in HDF5 with partial files.
+- `baysor run --dry-run` predicts peak memory and CPU/wall time for the same
+  arguments without segmenting, and compares the prediction with the available
+  memory (it applies `--min-qv`, the coordinate bounds and the gene filters
+  cheaply, from the Parquet footer and one streaming pass for CSV). Every run
+  logs the same estimate after loading and warns, with remedies, when the
+  predicted peak exceeds `MemAvailable` or the remaining cgroup v2 memory.
+- `--crop auto` / `--crop auto:N` for `run` and `preview` chooses a
+  deterministic representative window (dense, in tissue, gene composition
+  close to the whole dataset) in 2D or 3D and records the chosen bounds in
+  `segmentation_params.dump.toml`, so the run can be reproduced with explicit
+  `--x-min/...`.
+- A "Large datasets and resources" documentation page with the fitted resource
+  model, its measured error band and crop examples.
 
 ### Changed
 
@@ -74,6 +87,9 @@ All notable changes to the C++ line of Baysor are documented here.
   noise / cluster statistics). The log keeps one line per stage start and end.
   Set `BAYSOR_LOG_LEVEL=debug` to restore the per-iteration `Iter k/N: …`
   lines for development, and `BAYSOR_NO_PROGRESS=1` to disable the bar.
+- The parameter dump writes finite coordinate bounds with enough digits to
+  reproduce them exactly (previously six significant digits). Infinite bounds
+  are unchanged.
 
 ### Fixed
 

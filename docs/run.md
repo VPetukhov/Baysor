@@ -33,7 +33,8 @@ absolute value.
 
 A run needs a positive `-m` and either an explicit scale or a usable prior.
 Use a [preview](preview.md) or a small crop to check the data and parameters
-before a full run.
+before a full run; [`--crop auto`](#large-datasets-and-resources) picks a
+representative crop for you, and `--dry-run` predicts the resources it needs.
 
 Baysor validates the input columns before segmentation. A few broken rows are
 dropped with a warning; many broken rows stop the run with an error that names
@@ -139,6 +140,37 @@ The effective count is logged at startup; some steps remain serial.
 Repeated runs are deterministic for the same data, parameters and thread
 count. Multi-threaded outputs agree across multi-threaded counts, but a
 single-threaded run can differ.
+
+## Large datasets and resources
+
+A run needs roughly 0.5 KB of memory per molecule, plus a gene-panel term, and
+takes about 16 CPU-minutes per million molecules at 377 genes. Before starting
+a large run, ask Baysor to predict it with the same arguments:
+
+```bash
+baysor run -m 50 -s 4.3 --dry-run molecules.parquet :prior
+```
+
+This prints the predicted peak memory, CPU time and wall time with an
+uncertainty band and compares the peak with the available memory, without
+segmenting anything. Every real run logs the same estimate after loading, and
+warns (with remedies) when the prediction does not fit into the available
+memory or the cgroup limit.
+
+To try parameters before a full run, crop automatically to a representative
+window that is dense, inside tissue and has a gene composition close to the
+whole dataset:
+
+```bash
+baysor run -m 50 -s 4.3 --crop auto molecules.parquet :prior      # ~150,000 molecules
+baysor run -m 50 -s 4.3 --crop auto:40000 molecules.parquet :prior
+```
+
+The chosen bounds are logged and written into `segmentation_params.dump.toml`,
+so the same run can be reproduced with explicit `--x-min/--x-max/--y-min/--y-max`
+flags. `--crop auto` works in 2D and 3D, respects the input filters and crops a
+prior consistently. See [Large datasets and resources](resources.md) for the
+model, its accuracy, the crop algorithm and examples.
 
 For all options and defaults, see the [CLI reference](cli.md) or run
 `baysor run --help`.

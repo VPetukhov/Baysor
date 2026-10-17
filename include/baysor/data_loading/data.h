@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 #include <cstdint>
@@ -89,6 +90,51 @@ void filter_genes_by_pattern(MoleculeData& data, const std::vector<std::string>&
 /// Read a string column from a CSV or Parquet file by name.
 /// Used for loading prior segmentation from a column in the molecule file.
 std::vector<std::string> read_string_column(const std::string& path, const std::string& col_name);
+
+// ============================================================================
+// Cheap passes over the input (resource estimate, --dry-run, --crop auto)
+// ============================================================================
+
+/// One row of the cheap scan. `gene` points into the Arrow batch that is alive
+/// only during the callback.
+struct ScannedRow {
+    double x = 0;
+    double y = 0;
+    double z = 0;
+    double qv = 0;
+    bool has_z = false;
+    bool has_qv = false;
+    std::string gene;
+};
+
+/// Stream x, y, z (when present), gene and qv (only when a quality filter is
+/// active) through a callback, applying the same static row filters as
+/// `load_molecules`: non-finite coordinates and rows outside --min-qv / the
+/// coordinate bounds are skipped. Rows with an empty gene name are passed
+/// through; the caller decides what to do with them.
+///
+/// Nothing is materialised per molecule, so this is cheap enough for the
+/// Parquet row count metadatum plus one decoded column to be the whole cost of
+/// `baysor run --dry-run` on a whole slide.
+/// `rows_out`, when given, receives the number of data rows in the file (from
+/// the Parquet footer, or counted while streaming a CSV).
+void scan_dataset(const std::string& path, const MoleculeInputOptions& opts,
+                  const std::function<void(const ScannedRow&)>& callback,
+                  std::int64_t* rows_out = nullptr);
+
+/// Post-filter dataset size, used by `--dry-run` and the resource estimate.
+struct DatasetSummary {
+    std::int64_t n_rows = 0;        ///< data rows in the file before any filter
+    std::int64_t n_molecules = 0;   ///< rows that survive the filters and gene selection
+    int n_genes = 0;                ///< genes after --min-molecules-per-gene / --exclude-genes
+    bool has_z = false;
+    bool rows_from_metadata = false;  ///< n_rows came from the Parquet footer, not a scan
+};
+
+/// Count molecules and genes the way `load_molecules` would, without holding
+/// the molecules in memory. For Parquet the row count comes from the file
+/// footer and only the columns needed for the active filters are decoded.
+DatasetSummary summarize_dataset(const std::string& path, const MoleculeInputOptions& opts);
 
 /// Read a numeric column from a CSV or Parquet file by name.
 std::vector<double> read_double_column(const std::string& path, const std::string& col_name);

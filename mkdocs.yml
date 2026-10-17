@@ -61,6 +61,7 @@ nav:
       - Cell segmentation: run.md
       - Checkpoints and resume: checkpoints.md
       - Dataset preview: preview.md
+      - Large datasets and resources: resources.md
       - Segmentation-free analysis: segfree.md
       - Configuration: configuration.md
       - Xenium workflow: xenium.md

@@ -215,12 +215,14 @@ add_library(baysor_lib
     src/utils/checkpoint_io.cpp
     src/utils/general.cpp
     src/utils/options.cpp
+    src/utils/resource_estimate.cpp
     src/utils/run_control.cpp
     src/utils/thread_pool.cpp
     src/utils/xenium.cpp
     src/utils/progress.cpp
 
     # Data loading
+    src/data_loading/crop.cpp
     src/data_loading/data.cpp
     src/data_loading/prior_segmentation.cpp
 

@@ -1,0 +1,112 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+namespace baysor {
+
+/// Inputs of the resource model. All counts are post-filter values, i.e. what
+/// Baysor will actually load, not the raw file size.
+struct ResourceEstimateInputs {
+    std::int64_t n_molecules = 0;
+    int n_genes = 0;
+    int n_dims = 2;              ///< 3 when the input has a real z column
+    int threads = 1;             ///< worker threads the run will use
+    bool ncv_colors = true;      ///< neighbourhood-composition colour embedding (on unless --skip-ncv-color)
+    bool plot = false;           ///< -p / --plot (HTML diagnostic report)
+};
+
+/// Predicted resource use of a full `baysor run` and its uncertainty band.
+///
+/// The model is documented in docs/resources.md ("Large datasets and resources")
+/// and in notes/usability/estimate-autocrop.md of the baysor-workspace; it was
+/// fitted to the cpp-0.9.0 measurements in docs/performance/.
+struct ResourceEstimate {
+    ResourceEstimateInputs inputs;
+    double peak_rss_bytes = 0;
+    double cpu_seconds = 0;
+    double wall_seconds = 0;
+    // Multiplicative uncertainty band around each prediction.
+    double rss_band_low = 0.6;
+    double rss_band_high = 1.5;
+    double cpu_band_low = 0.55;
+    double cpu_band_high = 1.8;
+    double wall_band_low = 0.5;
+    double wall_band_high = 2.0;
+};
+
+/// Constants of the fitted model. Exposed for the docs, the tests and so that
+/// the notes report the same numbers the binary uses.
+struct ResourceModelConstants {
+    // Peak RSS: base + n_molecules * per_molecule + gene term.
+    double rss_base_bytes = 115.0 * 1048576.0;
+    double rss_per_molecule_bytes = 517.0;
+    double rss_per_molecule_z_bytes = 8.0;  ///< extra per molecule for a z coordinate in 3D
+    /// Dense gene x gene ICA co-occurrence matrices (3 copies), only below
+    /// `dense_ica_max_genes`; above it the sparse truncated solver is used.
+    double dense_ica_bytes_per_gene_squared = 24.0;
+    double sparse_ica_bytes_per_gene_squared = 0.012;
+    int dense_ica_max_genes = 3000;
+    double gene_term_bytes_per_gene_squared = 2.5;
+    double rss_ncv_color_factor = 1.09;   ///< NCV colour embedding overhead
+    double rss_plot_factor = 1.05;        ///< -p diagnostic report overhead
+
+    // CPU time: fixed startup + per-molecule terms + NCV colour embedding.
+    double cpu_fixed_seconds = 20.0;
+    double cpu_panel_minutes_per_million = 3.2;      ///< gene-panel part at 1,000 genes
+    double cpu_panel_exponent = 0.55;
+    double cpu_size_minutes_per_million = 4.4;       ///< super-linear part (clustering)
+    double cpu_size_exponent = 0.47;
+    double cpu_ncv_fixed_seconds = 13.0;
+    double cpu_ncv_seconds_per_million = 75.0;
+
+    // Wall time: cpu * (serial + (1 - serial) / threads).
+    double wall_serial_floor = 0.07;
+    double wall_serial_amplitude = 0.5;
+    double wall_serial_scale_molecules = 200000.0;
+};
+
+const ResourceModelConstants& resource_model_constants();
+
+/// Predict peak RSS, CPU time and wall time for the given inputs.
+ResourceEstimate estimate_resources(const ResourceEstimateInputs& inputs);
+
+/// Parse `/proc/meminfo` text; returns MemAvailable in bytes or -1 if absent.
+double parse_meminfo_mem_available(const std::string& text);
+/// Parse a cgroup v2 `memory.max` file; returns bytes, -1 for "max", -2 for
+/// something unparsable.
+double parse_cgroup_memory_max(const std::string& text);
+/// Parse a cgroup v2 `memory.current` file; returns bytes or -1.
+double parse_cgroup_memory_current(const std::string& text);
+
+/// Memory the process may still allocate without swapping.
+struct MemoryBudget {
+    bool known = false;
+    double available_bytes = 0;       ///< min(MemAvailable, cgroup headroom)
+    double mem_available_bytes = -1;  ///< /proc/meminfo MemAvailable
+    double cgroup_limit_bytes = -1;   ///< cgroup v2 memory.max (-1: unset)
+    double cgroup_used_bytes = -1;    ///< cgroup v2 memory.current
+};
+
+/// Read the host memory budget: `/proc/meminfo` MemAvailable and, when the
+/// process runs in a cgroup v2 with a limit, the remaining cgroup headroom.
+MemoryBudget query_memory_budget();
+/// Same as query_memory_budget(), with the file paths overridable for tests.
+MemoryBudget query_memory_budget(const std::string& meminfo_path,
+                                 const std::string& cgroup_max_path,
+                                 const std::string& cgroup_current_path);
+
+/// "1,299,709" (thousands separators for readability).
+std::string format_count(std::int64_t n);
+/// "517 B", "1.2 MiB", "1.06 GiB".
+std::string format_bytes(double bytes);
+/// "42 s", "16 min", "2.4 h".
+std::string format_duration(double seconds);
+
+/// One-line estimate, used by every normal run after loading.
+std::string format_estimate_summary(const ResourceEstimate& estimate);
+/// Multi-line report printed by `baysor run --dry-run` (verbosity adds the
+/// model breakdown and the memory budget verdict).
+std::string format_estimate_report(const ResourceEstimate& estimate);
+
+} // namespace baysor

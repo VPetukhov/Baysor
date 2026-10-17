@@ -22,16 +22,25 @@ baysor preview -m 30 -o preview.html molecules.csv \
   --image dapi=dapi.tif --image-pixel-size 0.108 --image-origin 0,0
 ```
 
-For a large dataset, preview a crop first:
+For a large dataset, preview a representative crop instead of the whole slide:
+
+```bash
+baysor preview -m 30 --crop auto molecules.csv -o preview.html  # ~150,000 molecules
+baysor preview -m 30 --crop auto:40000 molecules.csv -o preview.html
+```
+
+`--crop auto[:N]` picks a dense window inside tissue whose gene composition is
+close to the whole dataset, and logs the chosen bounds; see
+[Large datasets and resources](resources.md#automatic-crop-crop-auto). Explicit
+bounds work too, in input coordinate units:
 
 ```bash
 baysor preview -m 30 --x-min 0 --x-max 2000 --y-min 0 --y-max 2000 \
   -o preview.html molecules.csv
 ```
 
-The bounds are in the input coordinate units. The report size is bounded by
-fixed pixel budgets (about 25–30 MB at most), so whole slides work too; their
-overview is just coarser.
+The report size is bounded by fixed pixel budgets (about 25–30 MB at most), so
+whole slides work too; their overview is just coarser.
 
 CSV, Parquet and Xenium manifests are accepted; see [Input data](inputs.md).
 Use `-c config.toml` for column mappings and filters, or `-x`, `-y`, `-z`,

@@ -100,6 +100,12 @@ public:
     /// existing checkpoint, which the first save replaces.
     void start(const MoleculeData& data, const std::string& params_text, int n_threads);
 
+    /// With --resume, the parameter dump stored in the existing checkpoint
+    /// (read from its header, before start()); empty without --resume, when
+    /// there is no checkpoint or its header cannot be read (start() then
+    /// reports the problem). Used to reuse the window of `--crop auto`.
+    std::string resumable_params() const;
+
     /// Stage of the checkpoint being resumed (None: start from the beginning).
     CheckpointStage resume_stage() const { return resume_stage_; }
     int resume_iteration() const { return resume_iteration_; }
