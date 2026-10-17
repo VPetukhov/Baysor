@@ -43,6 +43,12 @@ that ends with 0 cells stops with an error instead of writing an empty output
 bundle; that usually means the scale is in different units than the
 coordinates. See [Input data](inputs.md#validation-and-error-handling).
 
+After the noise model, Baysor checks the scale against the data: it warns when
+`scale` is more than about 30× or less than about 0.3× the median signal
+nearest-neighbour distance, and when the scale and molecule density imply an
+expected molecules-per-cell far from `-m`. Both usually mean the scale and the
+coordinates use different units (µm vs pixels) or the prior is misaligned.
+
 ## Use a prior segmentation
 
 If the table contains prior cell labels in `cell_id`:
@@ -57,6 +63,12 @@ The prior can also be a TIFF mask or a CSV / Parquet boundary table. Without
 prior's assignment penalty; `1` keeps each retained prior segment together,
 but allows cells to merge or grow. See [Prior segmentation](priors.md) for
 formats, unassigned labels and the confidence-1 guarantee.
+
+Every run with a prior logs a `Prior diagnostics:` line: the prior type, the
+number of retained segments, the share of molecules inside the prior and the
+molecule bounding box (next to the mask size for image priors). A prior that
+covers less than 1 % of the molecules stops the run with a unit/origin hint
+instead of being ignored silently.
 
 ## Use a config
 
@@ -131,6 +143,12 @@ Two environment variables control the behaviour:
 On Ctrl-C or SIGTERM the bar line is ended before the interruption messages
 and the resume command are printed (see [Checkpoints and resume](checkpoints.md)).
 
+Warnings and errors go to **stderr** as well as to the log and stdout, so a
+pipeline that keeps only stderr (Nextflow `.command.err`, sopa) still sees the
+reason a run failed. The run's provenance — version, git commit, full command,
+thread count and input size — is logged at startup and written to
+[`run_info.json`](output_files.md#run_infojson) in the output directory.
+
 ## Convergence, iterations and the vote window
 
 The BMM loop is a stochastic EM: the E-step samples each molecule's cell, so the
@@ -189,7 +207,6 @@ plateau rule that stops after the fast phase is planned.
 The convergence panel of the segmentation report (`-p`) shows the same
 statistics: the number of cells above each size threshold per iteration, its
 change between consecutive 3-iteration windows, and the stability summary.
-
 ## Threading
 
 `run`, `preview` and `segfree` use the same `--threads` / `-t` option and

@@ -7,6 +7,10 @@ Use a molecule table with one row per detected molecule. `run`, `preview` and
 baysor run -m 30 -s 8 -o out molecules.csv
 ```
 
+Gzip-compressed tables are read directly: `.csv.gz` / `.tsv.gz` (and `.zst`)
+are decompressed on the fly, so a Xenium `transcripts.csv.gz` needs no manual
+conversion. Parquet is already compressed internally and is not gzipped.
+
 ## Table columns
 
 | Column | Required? | Meaning |

@@ -145,7 +145,8 @@ void fill_and_check_plotting_options(PlottingOptions& opts, int min_molecules_pe
                                      int n_genes = -1);
 
 /// Load RunOptions from a TOML file. Missing keys retain defaults.
-RunOptions load_config(const std::string& path);
+/// Unknown sections/keys are warned about; with `strict` they are an error.
+RunOptions load_config(const std::string& path, bool strict = false);
 
 /// The TOML dump of RunOptions written by save_params_toml.
 std::string params_toml_string(const RunOptions& opts, const std::string& cli_cmd);

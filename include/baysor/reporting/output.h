@@ -43,6 +43,7 @@ struct OutputPaths {
     std::string polygons_3d;
     std::string params_dump;   ///< segmentation_params.dump.toml
     std::string log_file;      ///< segmentation_log.log
+    std::string run_info;      ///< run_info.json (provenance record)
 };
 
 OutputPaths get_output_paths(const std::string& base_path,

@@ -9,6 +9,7 @@
 #include <arrow/result.h>
 #include <arrow/status.h>
 #include <arrow/util/bit_util.h>
+#include <arrow/util/compression.h>
 #include <parquet/arrow/reader.h>
 #include <spdlog/spdlog.h>
 
@@ -40,6 +41,38 @@ std::string file_extension(const std::string& path) {
     return ext;
 }
 
+/// Compression of a tabular input file. `.csv.gz` / `.tsv.gz` (and the same
+/// with `.zst`) are decompressed with Arrow's streaming codec; everything else
+/// is read directly. This fixes the Xenium-manifest fallback to
+/// `transcripts.csv.gz` (pain-points B4/B5).
+enum class InputCompression { None, Gzip, Zstd };
+
+struct InputFormat {
+    std::string extension;  ///< csv, tsv, parquet, pq (after stripping .gz/.zst)
+    InputCompression compression = InputCompression::None;
+    bool compressed() const { return compression != InputCompression::None; }
+};
+
+InputFormat input_format(const std::string& path) {
+    InputFormat f;
+    std::string lower = path;
+    std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+    auto strip_suffix = [&](const char* suffix, InputCompression kind) {
+        const std::size_t n = std::char_traits<char>::length(suffix);
+        if (lower.size() > n && lower.compare(lower.size() - n, n, suffix) == 0) {
+            f.compression = kind;
+            lower = lower.substr(0, lower.size() - n);
+            return true;
+        }
+        return false;
+    };
+    if (!strip_suffix(".gz", InputCompression::Gzip)) {
+        strip_suffix(".zst", InputCompression::Zstd);
+    }
+    f.extension = file_extension(lower);
+    return f;
+}
+
 /// Macro-like helper: check Arrow status/result
 #define ARROW_CHECK_OK(expr)                                                   \
     do {                                                                        \
@@ -57,9 +90,28 @@ T arrow_unwrap(arrow::Result<T>&& result) {
     return std::move(*result);
 }
 
+/// Codec kept alive for the whole process: CompressedInputStream does not own
+/// the codec it is handed.
+arrow::util::Codec* shared_codec(InputCompression compression) {
+    static std::shared_ptr<arrow::util::Codec> gzip =
+        arrow_unwrap(arrow::util::Codec::Create(arrow::Compression::GZIP));
+    static std::shared_ptr<arrow::util::Codec> zstd =
+        arrow_unwrap(arrow::util::Codec::Create(arrow::Compression::ZSTD));
+    return compression == InputCompression::Zstd ? zstd.get() : gzip.get();
+}
+
+/// Open the raw file, wrapped in a streaming decompressor for `.gz` / `.zst`.
+std::shared_ptr<arrow::io::InputStream> open_input_stream(const std::string& path,
+                                                          InputCompression compression) {
+    auto raw = arrow_unwrap(arrow::io::ReadableFile::Open(path));
+    if (compression == InputCompression::None) return raw;
+    return arrow_unwrap(
+        arrow::io::CompressedInputStream::Make(shared_codec(compression), raw));
+}
+
 /// Read a CSV file into an Arrow Table
-std::shared_ptr<arrow::Table> read_csv_arrow(const std::string& path) {
-    auto input = arrow_unwrap(arrow::io::ReadableFile::Open(path));
+std::shared_ptr<arrow::Table> read_csv_arrow(const std::string& path, InputCompression compression) {
+    auto input = open_input_stream(path, compression);
     auto read_options = arrow::csv::ReadOptions::Defaults();
     auto parse_options = arrow::csv::ParseOptions::Defaults();
     auto convert_options = arrow::csv::ConvertOptions::Defaults();
@@ -81,16 +133,21 @@ std::shared_ptr<arrow::Table> read_parquet_arrow(const std::string& path) {
     return table;
 }
 
-/// Read a tabular file (detect format by extension)
+/// Read a tabular file (detect format by extension, transparently gunzip `.gz`)
 std::shared_ptr<arrow::Table> read_table(const std::string& path) {
-    std::string ext = file_extension(path);
-    if (ext == "csv" || ext == "tsv") {
-        return read_csv_arrow(path);
-    } else if (ext == "parquet" || ext == "pq") {
+    const InputFormat fmt = input_format(path);
+    if (fmt.extension == "csv" || fmt.extension == "tsv") {
+        return read_csv_arrow(path, fmt.compression);
+    } else if (fmt.extension == "parquet" || fmt.extension == "pq") {
+        if (fmt.compressed()) {
+            throw std::runtime_error(
+                "Unsupported file format: " + path +
+                ". Parquet is already compressed internally; pass the .parquet file itself.");
+        }
         return read_parquet_arrow(path);
     } else {
-        throw std::runtime_error("Unsupported file format: ." + ext +
-                                 ". Provide a CSV or Parquet file.");
+        throw std::runtime_error("Unsupported file format: ." + fmt.extension +
+                                 ". Provide a CSV/CSV.gz or Parquet file.");
     }
 }
 
@@ -1378,10 +1435,11 @@ std::shared_ptr<arrow::RecordBatchReader> make_csv_stream(
         {opts.x_col, opts.y_col, opts.gene_col},
     };
     std::string last_error;
+    const InputCompression compression = input_format(path).compression;
     for (auto& columns : attempts) {
         // A new stream per attempt: a failed Make() has already consumed the
         // header of the previous one.
-        auto input = arrow_unwrap(arrow::io::ReadableFile::Open(path));
+        auto input = open_input_stream(path, compression);
         auto convert_options = arrow::csv::ConvertOptions::Defaults();
         convert_options.include_columns = columns;
         auto maybe = arrow::csv::StreamingReader::Make(
@@ -1401,10 +1459,15 @@ void scan_dataset(
     const std::function<void(const ScannedRow&)>& callback,
     std::int64_t* rows_out
 ) {
-    std::string ext = file_extension(path);
+    const InputFormat fmt = input_format(path);
     std::int64_t rows = 0;
 
-    if (ext == "parquet" || ext == "pq") {
+    if (fmt.compressed() && (fmt.extension == "parquet" || fmt.extension == "pq")) {
+        throw std::runtime_error(
+            "Unsupported file format: " + path +
+            ". Parquet is already compressed internally; pass the .parquet file itself.");
+    }
+    if (fmt.extension == "parquet" || fmt.extension == "pq") {
         auto reader = open_parquet_reader(path);
         auto schema = get_parquet_schema(reader);
         auto file_projection = make_scan_projection(schema, opts);
@@ -1434,7 +1497,7 @@ void scan_dataset(
             if (!batch) break;
             scan_batch(batch, batch_projection, opts, callback);
         }
-    } else if (ext == "csv" || ext == "tsv") {
+    } else if (fmt.extension == "csv" || fmt.extension == "tsv") {
         auto stream = make_csv_stream(path, opts);
         auto schema = stream->schema();
         ScanProjection projection;
@@ -1452,8 +1515,8 @@ void scan_dataset(
             scan_batch(batch, projection, opts, callback);
         }
     } else {
-        throw std::runtime_error("Unsupported file format: ." + ext +
-                                 ". Provide a CSV or Parquet file.");
+        throw std::runtime_error("Unsupported file format: ." + fmt.extension +
+                                 ". Provide a CSV/CSV.gz or Parquet file.");
     }
 
     if (rows_out) *rows_out = rows;
@@ -1528,8 +1591,13 @@ MoleculeData load_molecules(
     const bool load_prior_column = prior_opts.type == PriorInputType::Column && !prior_opts.column_name.empty();
     const std::string& prior_column_name = prior_opts.column_name;
 
-    std::string ext = file_extension(path);
-    if (ext == "parquet" || ext == "pq") {
+    const InputFormat fmt = input_format(path);
+    if (fmt.compressed() && (fmt.extension == "parquet" || fmt.extension == "pq")) {
+        throw std::runtime_error(
+            "Unsupported file format: " + path +
+            ". Parquet is already compressed internally; pass the .parquet file itself.");
+    }
+    if (fmt.extension == "parquet" || fmt.extension == "pq") {
         auto pass1 = scan_parquet_pass1(
             path, opts, load_prior_column ? prior_column_name : "", load_prior_column);
         handle_input_problems(pass1.validator, opts.ignore_input_errors);

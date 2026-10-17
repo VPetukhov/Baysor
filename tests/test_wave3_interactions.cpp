@@ -146,6 +146,11 @@ void expect_same_outputs(const fs::path& a, const fs::path& b) {
             *t = std::regex_replace(*t, std::regex("^# CLI params:[^\n]*"), "# CLI");
             *t = std::regex_replace(*t, std::regex("\nthreads = [0-9]+"), "\nthreads = X");
             *t = std::regex_replace(*t, std::regex("<tr><td>Command</td><td><code>[^<]*</code>"), "C");
+            // The provenance record names the exact command and thread count.
+            if (name == "run_info.json") {
+                *t = std::regex_replace(*t, std::regex("\"command\": \"[^\"]*\""), "\"command\": \"X\"");
+                *t = std::regex_replace(*t, std::regex("\"threads\": [0-9]+"), "\"threads\": X");
+            }
         }
         EXPECT_TRUE(ta == tb) << name << " differs between " << a << " and " << b;
     }

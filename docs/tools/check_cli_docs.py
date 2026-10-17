@@ -53,6 +53,8 @@ EXTERNAL_OPTIONS = {
     "--user",
     # sbatch (SLURM job script in the checkpoints page)
     "--time", "--requeue", "--signal",
+    # Julia-era Baysor flags quoted in the migration guide (docs/migrating.md)
+    "--save-polygons", "--no-ncv-estimation",
 }
 
 # --- config sections whose keys are user-chosen names, not config keys ----

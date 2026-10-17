@@ -33,6 +33,7 @@
 #include "baysor/utils/progress.h"
 
 #include <Eigen/Dense>
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -56,6 +57,10 @@
 #include <utility>
 
 using namespace baysor;
+
+#ifndef BAYSOR_GIT_COMMIT
+#define BAYSOR_GIT_COMMIT "unknown"
+#endif
 
 // Thread-pool size: --threads (or config `threads`), else OMP_NUM_THREADS
 // (kept for existing scripts), else the physical cores.
@@ -90,6 +95,77 @@ static std::vector<StainImageSpec> checked_stain_specs(const PlottingOptions& op
 static void write_report_file(const std::string& path, const std::string& html, const std::string& what) {
     write_text_file_atomically(path, html);
     spdlog::info("Wrote {} '{}' ({:.1f} MB)", what, path, html.size() / 1e6);
+}
+
+/// Provenance record of a run, next to the results: version, git commit, the
+/// full command, the thread count and the input (and prior) file sizes. Kept
+/// out of the parameter dump so that default dumps stay byte-identical.
+static void write_run_info(const std::string& path, const std::string& cli_cmd,
+                           int n_threads, const std::string& input_path,
+                           const PriorInputOptions& prior) {
+    nlohmann::json info;
+    info["baysor_version"] = BAYSOR_VERSION;
+    info["git_commit"] = BAYSOR_GIT_COMMIT;
+    info["command"] = cli_cmd;
+    info["threads"] = n_threads;
+    auto describe_file = [](const std::string& p) {
+        nlohmann::json f;
+        f["path"] = p;
+        std::error_code ec;
+        const auto size = std::filesystem::file_size(p, ec);
+        f["size_bytes"] = ec ? nlohmann::json(nullptr) : nlohmann::json(size);
+        return f;
+    };
+    info["input"] = describe_file(input_path);
+    if (prior.type == PriorInputType::Image || prior.type == PriorInputType::Boundary) {
+        info["prior"] = describe_file(prior.path);
+    }
+    write_text_file_atomically(path, info.dump(2) + "\n");
+}
+
+/// True when `value` ends in `suffix`.
+static bool has_suffix(const std::string& value, const std::string& suffix) {
+    return value.size() >= suffix.size() &&
+           value.compare(value.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+/// One-line migration hint for known Julia-era flags that CLI11 rejects. These
+/// appear in the 10x guide, old issues and the nf-core module (pain-points B8).
+static std::string julia_flag_hint(int argc, char* argv[]) {
+    static const std::pair<const char*, const char*> known[] = {
+        {"--save-polygons", "use --polygon-format FeatureCollection"},
+        {"--no-ncv-estimation", "use --skip-ncv-color"},
+        {"--no-ncv", "use --skip-ncv-color"},
+    };
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        for (const auto& [flag, hint] : known) {
+            if (arg == flag || arg.rfind(std::string(flag) + "=", 0) == 0) {
+                return std::string("Julia-era flag '") + flag +
+                       "' is not supported by the C++ Baysor: " + hint +
+                       ". See docs/migrating.md.";
+            }
+        }
+        if (arg.rfind("--config.", 0) == 0) {
+            return "Julia-era dotted overrides such as '" + arg +
+                   "' are not supported: use the flat CLI flags or edit the TOML "
+                   "config passed with -c. See docs/migrating.md.";
+        }
+        if (arg == "-i") {
+            return "Julia-era flag '-i' (iterations) is now '--iters'. See docs/migrating.md.";
+        }
+        if (arg == "-n") {
+            return "Julia-era flag '-n' (cluster count) is now '--n-clusters'. See docs/migrating.md.";
+        }
+    }
+    return "";
+}
+
+/// True when JULIA_NUM_THREADS is set but neither --threads nor OMP_NUM_THREADS
+/// is (the nf-core module's failure mode, pain-points B8/§1.3).
+static bool julia_threads_env_ignored(int requested_threads) {
+    return std::getenv("JULIA_NUM_THREADS") != nullptr &&
+           requested_threads <= 0 && std::getenv("OMP_NUM_THREADS") == nullptr;
 }
 
 // Log level: BAYSOR_LOG_LEVEL (trace/debug/info/warn/error/critical/off),
@@ -246,6 +322,17 @@ static void apply_run_crop(
     apply_auto_crop(path, spec, opts, /*written_to_dump=*/true);
 }
 
+/// Human-readable prior type for the diagnostics and the run info.
+static const char* prior_type_name(PriorInputType type) {
+    switch (type) {
+        case PriorInputType::None: return "none";
+        case PriorInputType::Column: return "column";
+        case PriorInputType::Image: return "image";
+        case PriorInputType::Boundary: return "boundary";
+    }
+    return "none";  // GCOVR_EXCL_LINE: unreachable
+}
+
 // ============================================================================
 // Subcommand: run
 // ============================================================================
@@ -283,6 +370,7 @@ int cmd_run(
     // Written first, so that a failed run keeps a record of its parameters;
     // rewritten below with the effective values.
     save_params_toml(opts, cli_cmd, out_paths.params_dump);
+    write_run_info(out_paths.run_info, cli_cmd, n_threads, coordinates, opts.prior);
 
     // Option checks first, then the automatic crop, then loading (with the
     // validation of the input rows), as in --dry-run and preview.
@@ -297,7 +385,10 @@ int cmd_run(
     }
 
     set_stage("loading data");
-    spdlog::info("Loading data from '{}'...", coordinates);
+    std::error_code input_ec;
+    const auto input_bytes = std::filesystem::file_size(coordinates, input_ec);
+    spdlog::info("Loading data from '{}' ({} bytes)...", coordinates,
+                 input_ec ? "unknown" : std::to_string(input_bytes));
     run_control::test_fail_point("load");
 
     auto data = load_molecules(
@@ -326,14 +417,50 @@ int cmd_run(
             prior_load_error = e.what();
         }
 
+        // Prior diagnostics (pain-points item 2): always report the type, the
+        // number of segments, how many molecules carry a prior label and the
+        // molecule bounding box. The image loader logs the mask size next to
+        // it, so a unit or origin mismatch is visible at a glance.
+        const int64_t n_molecules = data.n_molecules();
+        int64_t n_with_prior = 0;
+        int max_prior_label = 0;
+        for (int label : data.prior_segmentation) {
+            if (label > 0) ++n_with_prior;
+            max_prior_label = std::max(max_prior_label, label);
+        }
+        int n_prior_segments = 0;
+        if (max_prior_label > 0) {
+            std::vector<char> seen(static_cast<size_t>(max_prior_label) + 1, 0);
+            for (int label : data.prior_segmentation) {
+                if (label > 0 && !seen[static_cast<size_t>(label)]) {
+                    seen[static_cast<size_t>(label)] = 1;
+                    ++n_prior_segments;
+                }
+            }
+        }
+        if (!data.prior_segmentation.empty()) {
+            const auto [min_x, max_x] = std::minmax_element(data.x.begin(), data.x.end());
+            const auto [min_y, max_y] = std::minmax_element(data.y.begin(), data.y.end());
+            const double pct = n_molecules > 0
+                ? 100.0 * static_cast<double>(n_with_prior) / static_cast<double>(n_molecules)
+                : 0.0;
+            std::string z_bbox;
+            if (!data.z.empty()) {
+                std::ostringstream zs;
+                zs << ", z=[" << *std::min_element(data.z.begin(), data.z.end())
+                   << ", " << *std::max_element(data.z.begin(), data.z.end()) << "]";
+                z_bbox = zs.str();
+            }
+            spdlog::info(
+                "Prior diagnostics: type={}, segments={}, molecules inside the prior={}/{} "
+                "({:.2f}%), molecule bbox x=[{:.4g}, {:.4g}], y=[{:.4g}, {:.4g}]{}",
+                prior_type_name(opts.prior.type), n_prior_segments, n_with_prior, n_molecules, pct,
+                *min_x, *max_x, *min_y, *max_y, z_bbox);
+        }
+
         // Prior sanity: a prior that covers (almost) no molecules is a unit or
         // coordinate mismatch, not a usable prior. Check it even when -s was
         // given so that a silently ignored prior cannot happen (pain-points A2).
-        const int64_t n_molecules = data.n_molecules();
-        int64_t n_with_prior = 0;
-        for (int label : data.prior_segmentation) {
-            if (label > 0) ++n_with_prior;
-        }
         const bool coverage_low =
             !data.prior_segmentation.empty() && n_molecules > 0 &&
             static_cast<double>(n_with_prior) < 0.01 * static_cast<double>(n_molecules);
@@ -449,6 +576,77 @@ int cmd_run(
     data.confidence.resize(data.n_molecules());
     for (int i = 0; i < data.n_molecules(); ++i) {
         data.confidence[i] = conf_details.fit_result.assignment_probs(i, 0);
+    }
+
+    // Scale/unit sanity (pain-points item 3). The signal nearest-neighbour
+    // distance is in coordinate units, so its ratio to `scale` exposes a
+    // pixel/micron mix-up; the implied molecules per cell catches a scale that
+    // is orders of magnitude away from `-m`.
+    {
+        std::vector<double> signal_dists;
+        const int n_fit = static_cast<int>(conf_details.fit_result.assignment.size());
+        for (int i = 0; i < n_fit; ++i) {
+            if (conf_details.fit_result.assignment[i] == 1) {
+                signal_dists.push_back(conf_details.edge_lengths[i]);
+            }
+        }
+        double median_signal_nn = 0.0;
+        if (!signal_dists.empty()) {
+            const std::size_t mid = signal_dists.size() / 2;
+            std::nth_element(signal_dists.begin(), signal_dists.begin() + mid, signal_dists.end());
+            median_signal_nn = signal_dists[mid];
+            if (signal_dists.size() % 2 == 0) {
+                const double upper = median_signal_nn;
+                std::nth_element(signal_dists.begin(), signal_dists.begin() + mid - 1,
+                                 signal_dists.begin() + mid);
+                median_signal_nn = 0.5 * (upper + signal_dists[mid - 1]);
+            }
+        } else if (conf_details.fit_result.signal_mu > 0) {
+            median_signal_nn = conf_details.fit_result.signal_mu;
+        }
+
+        const double scale = opts.segmentation.scale;
+        if (median_signal_nn > 0 && scale > 0) {
+            const double ratio = scale / median_signal_nn;
+            if (ratio < 0.3 || ratio > 30.0) {
+                spdlog::warn(
+                    "Scale/unit check: scale={:.4g} is {:.4g}x the median signal nearest-neighbour "
+                    "distance ({:.4g}). A ratio outside 0.3-30 usually means the scale and the "
+                    "coordinates use different units (um vs pixels) or the prior is misaligned. "
+                    "Check --scale and the coordinate units.",
+                    scale, ratio, median_signal_nn);
+            }
+        }
+
+        if (scale > 0 && !data.x.empty()) {
+            const auto [min_x, max_x] = std::minmax_element(data.x.begin(), data.x.end());
+            const auto [min_y, max_y] = std::minmax_element(data.y.begin(), data.y.end());
+            const double dx = *max_x - *min_x;
+            const double dy = *max_y - *min_y;
+            double cell_volume = 0.0, bbox_volume = 0.0;
+            if (data.z.empty()) {
+                cell_volume = kPi * scale * scale;
+                bbox_volume = dx * dy;
+            } else {
+                const auto [min_z, max_z] = std::minmax_element(data.z.begin(), data.z.end());
+                cell_volume = (4.0 / 3.0) * kPi * scale * scale * scale;
+                bbox_volume = dx * dy * (*max_z - *min_z);
+            }
+            if (bbox_volume > 0) {
+                const double expected =
+                    static_cast<double>(data.n_molecules()) * cell_volume / bbox_volume;
+                const double m = static_cast<double>(opts.molecules.min_molecules_per_cell);
+                if (expected < 0.5 * m || expected > 20.0 * m) {
+                    spdlog::warn(
+                        "Scale/parameter check: scale={:.4g} and the molecule density imply about "
+                        "{:.4g} molecules per cell, while -m is {}. {}",
+                        scale, expected, opts.molecules.min_molecules_per_cell,
+                        expected < 0.5 * m
+                            ? "Cells will often fall below -m; the scale may be too small."
+                            : "The scale may be too large (cells merge) or -m too low.");
+                }
+            }
+        }
     }
 
     // Build molecule adjacency graph (MRF), reusing the Delaunay edges of the
@@ -1165,10 +1363,15 @@ static int run_command(
         // interactive progress bar on stderr.
         auto console_sink = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
         auto guarded_console = progress::guard_sink(console_sink);
+        // Warnings and errors also go to stderr (progress bar guarded too), so
+        // pipelines that keep stderr see the reason; the log file keeps them all.
+        auto stderr_sink = std::make_shared<spdlog::sinks::stderr_color_sink_mt>();
+        auto guarded_stderr = progress::guard_sink(stderr_sink);
+        guarded_stderr->set_level(spdlog::level::warn);
         file_sink         = std::make_shared<spdlog::sinks::basic_file_sink_mt>(
                                 out_paths.log_file, /*truncate=*/!checkpoint_opts.resume);
         auto logger = std::make_shared<spdlog::logger>(
-                          "baysor", spdlog::sinks_init_list{guarded_console, file_sink});
+                          "baysor", spdlog::sinks_init_list{guarded_console, guarded_stderr, file_sink});
         const auto level = resolve_log_level();
         logger->set_level(level);
         logger->flush_on(level);
@@ -1181,9 +1384,13 @@ static int run_command(
     // Before any other thread starts: the threads inherit the signal mask.
     run_control::install_signal_handling();
     if (checkpoint_opts.resume) spdlog::info("==================== resumed run ====================");
-    spdlog::info("Baysor {}: {}", BAYSOR_VERSION, cli_cmd);
+    spdlog::info("Baysor {} (git {}): {}", BAYSOR_VERSION, BAYSOR_GIT_COMMIT, cli_cmd);
     set_thread_pool_size(n_threads);
     spdlog::info("Using {} threads", n_threads);
+    if (julia_threads_env_ignored(opts.threads)) {
+        spdlog::warn("JULIA_NUM_THREADS is set but the C++ Baysor ignores it; use --threads or "
+                     "OMP_NUM_THREADS. Using {} threads from the physical cores.", n_threads);
+    }
 
     RunCheckpoints checkpoints(checkpoint_opts, resume_cmd, coordinates, BAYSOR_VERSION);
     auto log_hint = [&]() {
@@ -1382,6 +1589,20 @@ int cmd_segfree(
 // ============================================================================
 
 int main(int argc, char* argv[]) {
+    // Default logger before `run` installs its file logger: warnings and errors
+    // also go to stderr, so config errors and the preview/segfree messages reach
+    // pipelines that keep stderr.
+    {
+        auto console = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
+        auto errors = std::make_shared<spdlog::sinks::stderr_color_sink_mt>();
+        errors->set_level(spdlog::level::warn);
+        auto logger = std::make_shared<spdlog::logger>(
+            "baysor", spdlog::sinks_init_list{console, errors});
+        logger->set_level(spdlog::level::info);
+        logger->flush_on(spdlog::level::info);
+        spdlog::set_default_logger(logger);
+    }
+
     CLI::App app{"Baysor — Bayesian cell segmentation of spatial transcriptomics data"};
     app.set_version_flag("--version", std::string("baysor ") + BAYSOR_VERSION,
                          "Print the Baysor version and exit");
@@ -1391,18 +1612,20 @@ int main(int argc, char* argv[]) {
     // option defaults. This way config values serve as defaults and explicit CLI
     // flags override them (proper config-then-CLI precedence).
     std::string config_path;
-    for (int i = 1; i < argc - 1; ++i) {
+    bool strict_config = false;
+    for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
-        if (arg == "-c" || arg == "--config") {
+        if ((arg == "-c" || arg == "--config") && i + 1 < argc) {
             config_path = argv[i + 1];
-            break;
+        } else if (arg == "--strict-config") {
+            strict_config = true;
         }
     }
 
     RunOptions opts;
     if (!config_path.empty()) {
         try {
-            opts = load_config(config_path);
+            opts = load_config(config_path, strict_config);
             spdlog::info("Loaded config from '{}'", config_path);
         } catch (const std::exception& e) {
             spdlog::error("Failed to load config '{}': {}", config_path, e.what());
@@ -1477,6 +1700,8 @@ int main(int argc, char* argv[]) {
 
     run->add_option("-c,--config", config_path,
         "TOML file with configuration");
+    run->add_flag("--strict-config", strict_config,
+        "Treat unknown config sections and keys as an error (default: warn)");
     run->add_option("-x,--x-column", opts.molecules.x_col,
         "Name of x column (default: x)");
     run->add_option("-y,--y-column", opts.molecules.y_col,
@@ -1607,6 +1832,8 @@ int main(int argc, char* argv[]) {
         ->required();
     preview->add_option("-c,--config", config_path,
         "TOML file with configuration");
+    preview->add_flag("--strict-config", strict_config,
+        "Treat unknown config sections and keys as an error (default: warn)");
     preview->add_option("-x,--x-column", opts.molecules.x_col,
         "Name of x column (default: x)");
     preview->add_option("-y,--y-column", opts.molecules.y_col,
@@ -1657,6 +1884,8 @@ int main(int argc, char* argv[]) {
         ->required();
     segfree->add_option("-c,--config", config_path,
         "TOML file with configuration");
+    segfree->add_flag("--strict-config", strict_config,
+        "Treat unknown config sections and keys as an error (default: warn)");
     segfree->add_option("-x,--x-column", opts.molecules.x_col,
         "Name of x column (default: x)");
     segfree->add_option("-y,--y-column", opts.molecules.y_col,
@@ -1694,14 +1923,24 @@ int main(int argc, char* argv[]) {
     add_threads_option(segfree);
 
     // ---- Parse ----
-    CLI11_PARSE(app, argc, argv);
+    try {
+        app.parse(argc, argv);
+    } catch (const CLI::ParseError& e) {
+        const std::string hint = julia_flag_hint(argc, argv);
+        if (!hint.empty()) spdlog::error("{}", hint);
+        return app.exit(e);
+    }
 
     // The global thread pool is configured once, before any parallel work
     // (for `run`, after its signal handling is set up).
     const int n_threads = resolve_thread_count(opts.threads);
-    auto start_thread_pool = [n_threads]() {
+    auto start_thread_pool = [n_threads, &opts]() {
         set_thread_pool_size(n_threads);
         spdlog::info("Using {} threads", n_threads);
+        if (julia_threads_env_ignored(opts.threads)) {
+            spdlog::warn("JULIA_NUM_THREADS is set but the C++ Baysor ignores it; use --threads or "
+                         "OMP_NUM_THREADS. Using {} threads from the physical cores.", n_threads);
+        }
     };
 
     // Reconstruct CLI command string for params dump
@@ -1766,6 +2005,24 @@ int main(int argc, char* argv[]) {
             if (opts.prior.type == PriorInputType::None && opts.segmentation.scale <= 0) {
                 spdlog::error("Either prior_segmentation or --scale must be provided.");
                 return 1;
+            }
+            // `-o` is a directory for `run`; a file-looking value is the
+            // nf-core / 10x-guide mistake (pain-points B9).
+            {
+                std::string lower = run_output;
+                std::transform(lower.begin(), lower.end(), lower.begin(),
+                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                static const char* kFileSuffixes[] = {".csv", ".tsv", ".json", ".loom", ".html", ".txt"};
+                for (const char* suffix : kFileSuffixes) {
+                    if (has_suffix(lower, suffix)) {
+                        spdlog::warn(
+                            "-o/--output names an output directory for `run`; '{}' looks like a file. "
+                            "Use a directory (the run writes several files); `preview -o file.html` and "
+                            "`segfree -o file.loom` take files.",
+                            run_output);
+                        break;
+                    }
+                }
             }
             RunArgs run_args;
             run_args.output = run_output;
