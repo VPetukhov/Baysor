@@ -129,6 +129,24 @@ Stain images for the HTML reports, one `name = "path"` line per image (shown
 in name order); see [Stain images](reports.md#stain-images). `--image` on the
 command line replaces this list.
 
+## `[qc]`
+
+Thresholds for the per-cell `qc_flags` column (see
+[QC flags](output_files.md#qc-flags)). The flags never change segmentation.
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `prior_dominant_frac` | float | `0.5` | `fragment_prior`: minimum share of the cell's molecules from its dominant prior label. |
+| `prior_split_share` | float | `0.5` | `fragment_prior`: fires when the cell holds less than this share of that label's molecules. |
+| `unstable_confidence` | float | `0.7` | `fragment_unstable`: fires when `avg_assignment_confidence` is below this. |
+| `prior_merge_frac` | float | `0.2` | `merged_prior`: a prior label counts at this per-cell share; two or more labels fire the flag. |
+| `admixed_cluster_frac` | float | `0.3` | `admixed`: minimum share of the cell's molecules in its second most frequent molecule cluster. |
+| `admixed_min_molecules` | int | `10` | `admixed`: minimum number of molecules in that second cluster. |
+| `separator` | string | `";"` | Separator joining flag names in `qc_flags`. |
+
+These keys are only written to the params dump when at least one differs from
+its default, so runs that leave `[qc]` untouched keep byte-identical dumps.
+
 A run records config values and its invocation in
 [`segmentation_params.dump.toml`](output_files.md#segmentation_paramsdumptoml)
 (or `run_params.toml` for Parquet output). Keep your original config as well:

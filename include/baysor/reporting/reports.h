@@ -21,6 +21,7 @@
 #include "baysor/processing/data_processing/boundary_estimation.h"
 #include "baysor/processing/data_processing/noise_estimation.h"
 #include "baysor/reporting/color_utils.h"
+#include "baysor/reporting/qc_flags.h"
 #include "baysor/reporting/stain_image.h"
 #include "baysor/utils/options.h"
 
@@ -76,6 +77,7 @@ struct ReportInputs {
     double scale = 0.0;
     std::string scale_std;
     int min_molecules_per_cell = 0;
+    const QcFlagSummary* qc_flags = nullptr;         ///< counts of the qc_flags column
 
     std::vector<StainImageSpec> stains;
     ReportSettings settings;

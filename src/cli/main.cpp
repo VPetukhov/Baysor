@@ -19,6 +19,7 @@
 #include "baysor/processing/bmm_algorithm/tracing.h"
 #include "baysor/reporting/color_utils.h"
 #include "baysor/reporting/output.h"
+#include "baysor/reporting/qc_flags.h"
 #include "baysor/reporting/preview_report.h"
 #include "baysor/reporting/reports.h"
 #include "baysor/reporting/run_report.h"
@@ -715,6 +716,8 @@ int cmd_run(
         spdlog::info("Saving cell stats...");
         Eigen::MatrixXd cell_stats_mat;
         std::vector<std::string> cell_stat_col_names;
+        std::vector<std::string> qc_flags;
+        QcFlagSummary qc_summary;
         // Names are indexed by component id. Cover every assigned label so the
         // polygons are named exactly like the molecule table (#165); the
         // cell-stats writer reads only the first n_cells_final names.
@@ -756,9 +759,20 @@ int cmd_run(
             cell_stats_mat.resize(n_cells_final, n_cols);
             cell_stats_mat.fill(std::numeric_limits<double>::quiet_NaN());
 
+            // Global prior-label sizes for the prior QC flags.
+            std::map<int, long long> prior_totals;
+            for (int lab : data.prior_segmentation) {
+                if (lab > 0) prior_totals[lab]++;
+            }
+            std::vector<QcCellStats> qc_cells(n_cells_final);
+
             for (int ci = 0; ci < n_cells_final; ++ci) {
                 const auto& ids = ids_by_cell[ci];
                 int np = static_cast<int>(ids.size());
+
+                QcCellStats& qc = qc_cells[ci];
+                qc.n_transcripts = np;
+                std::unordered_map<int, int> prior_counts_local;
 
                 // --- Position means ---
                 double sx = 0, sy = 0, sz = 0;
@@ -768,6 +782,13 @@ int cmd_run(
                     if (N == 3 && !data.z.empty()) sz += data.z[mol];
                     sum_conf += data.confidence[mol];
                     if (has_ac) sum_ac += seg.assignment_confidence[mol];
+                    if (mol < static_cast<int>(data.prior_segmentation.size())) {
+                        const int lab = data.prior_segmentation[mol];
+                        if (lab > 0) prior_counts_local[lab]++;
+                    }
+                }
+                for (const auto& [lab, cnt] : prior_counts_local) {
+                    qc.prior_counts.emplace_back(lab, cnt);
                 }
                 double denom = np > 0 ? np : 1.0;
 
@@ -809,25 +830,44 @@ int cmd_run(
                         ? (ev(1) / ev(0)) : std::numeric_limits<double>::quiet_NaN();
                 }
 
-                // max_cluster_frac
+                // max_cluster_frac (and the second cluster's share for QC)
                 if (has_clmol && np > 0) {
                     std::unordered_map<int,int> cl_cnt;
                     for (int mol : ids) cl_cnt[cluster_per_molecule[mol]]++;
-                    int mc = 0;
-                    for (auto& [k, v] : cl_cnt) if (v > mc) mc = v;
+                    int mc = 0, mc2 = 0;
+                    for (auto& [k, v] : cl_cnt) {
+                        if (v > mc) { mc2 = mc; mc = v; }
+                        else if (v > mc2) mc2 = v;
+                    }
                     cell_stats_mat(ci, ci_map["max_cluster_frac"]) = static_cast<double>(mc) / np;
+                    qc.second_cluster_count = mc2;
                 }
 
                 // lifespan
                 if (has_lspan) {
                     cell_stats_mat(ci, ci_map["lifespan"]) = seg.cell_lifespan[ci];
                 }
+
+                if (has_ac) qc.avg_assignment_confidence =
+                    cell_stats_mat(ci, ci_map["avg_assignment_confidence"]);
+            }
+
+            qc_flags = compute_qc_flags(qc_cells, opts.qc, prior_totals, &qc_summary);
+            spdlog::info("QC flags: {}/{} cells flagged", // GCOVR_EXCL_LINE: gcov artifact
+                         qc_summary.n_flagged_cells, qc_summary.n_cells);
+            for (const auto& [flag_name, flag_count] : qc_summary.per_flag) {
+                spdlog::info("  QC flag '{}': {} cell(s) ({:.1f}%)", // GCOVR_EXCL_LINE: gcov artifact
+                             flag_name, flag_count,
+                             100.0 * static_cast<double>(flag_count) /
+                                 static_cast<double>(std::max(1, qc_summary.n_cells)));
             }
 
             if (output_style == OutputStyle::Parquet) {
-                save_cell_stat_df_parquet(cell_stats_mat, cell_names, cell_stat_col_names, out_paths.cell_stats);
+                save_cell_stat_df_parquet(cell_stats_mat, cell_names, cell_stat_col_names,
+                                          out_paths.cell_stats, &qc_flags);
             } else {
-                save_cell_stat_df(cell_stats_mat, cell_names, cell_stat_col_names, out_paths.cell_stats);
+                save_cell_stat_df(cell_stats_mat, cell_names, cell_stat_col_names,
+                                  out_paths.cell_stats, &qc_flags);
             }
         }
 
@@ -907,7 +947,9 @@ int cmd_run(
             } else {
                 Eigen::SparseMatrix<float, Eigen::RowMajor> cm(n_cells_final, ng);
                 cm.setFromTriplets(trips.begin(), trips.end());
-                save_matrix_to_loom(cm, data.gene_names, cell_names_cm, out_paths.counts);
+                LoomColAttrs col_attrs;
+                col_attrs["qc_flags"] = qc_flags;
+                save_matrix_to_loom(cm, data.gene_names, cell_names_cm, out_paths.counts, col_attrs);
             }
         }
 
@@ -934,6 +976,7 @@ int cmd_run(
             ri.scale = opts.segmentation.scale;
             ri.scale_std = opts.segmentation.scale_std;
             ri.min_molecules_per_cell = min_mols;
+            ri.qc_flags = &qc_summary;
             ri.stains = stain_specs;
             // The reports are optional outputs: a failure (e.g. an unreadable
             // image or a failed write) is reported and the run exits with 3.

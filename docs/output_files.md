@@ -40,7 +40,7 @@ One row per retained molecule (`N` rows). Column order:
 One row per final cell (`C` rows). Column order:
 
 ```text
-cell, x, y [,z] [,cluster], n_transcripts, density, elongation, area, avg_confidence [,avg_assignment_confidence] [,max_cluster_frac] [,lifespan]
+cell, x, y [,z] [,cluster], n_transcripts, density, elongation, area, avg_confidence [,avg_assignment_confidence] [,max_cluster_frac] [,lifespan], qc_flags
 ```
 
 | Column | Meaning |
@@ -56,11 +56,65 @@ cell, x, y [,z] [,cluster], n_transcripts, density, elongation, area, avg_confid
 | `avg_assignment_confidence` | Mean assignment stability. |
 | `max_cluster_frac` | Fraction of molecules in the most frequent molecule cluster. |
 | `lifespan` | Consecutive stored iterations in which the component exists; limited by the retained history window. |
+| `qc_flags` | Semicolon-separated QC flag names (see below); empty when no flag fired. |
 
-All columns except `cell` are numeric; labels and counts are stored as
-floating-point values. Low `avg_assignment_confidence` can flag unstable
-assignments, while low `max_cluster_frac` can flag mixtures of molecule
-clusters. These are diagnostics, not automatic cell-quality filters.
+`cell` and `qc_flags` are strings; every other column is numeric (labels and
+counts are stored as floating-point values).
+
+#### QC flags
+
+`qc_flags` names the kind of segmentation error a cell probably has. Flags
+never change the segmentation, and an empty value only means that no rule
+fired, not that the cell is correct. Flag names are joined with
+`[qc] separator` (default `;`) and always appear in the order below.
+
+Cell size is deliberately not a flag: most fragments are small, and
+`n_transcripts` (or `area`) already lets you drop small cells at a threshold
+of your choice. The flags below use other evidence: prior overlap, assignment
+stability and molecule clusters.
+
+**Fragment-type flags** (over-segmentation: the cell is a piece of a larger
+cell). Dropping them removes incomplete cells; the counts of the remaining
+cells do not change.
+
+| Flag | Fires when (default) | Needs |
+| --- | --- | --- |
+| `fragment_prior` | One prior label supplies at least `prior_dominant_frac` (`0.5`) of the cell, but the cell holds less than `prior_split_share` (`0.5`) of that label's molecules: the prior cell was split and this is the smaller piece. | a prior segmentation |
+| `fragment_unstable` | `avg_assignment_confidence < unstable_confidence` (`0.7`): the cell's molecules kept switching between cells in the last iterations. | stored assignment history |
+
+**Merge / contamination-type flags** (the cell holds molecules of more than
+one cell). Removing these cells makes the count matrix purer.
+
+| Flag | Fires when (default) | Needs |
+| --- | --- | --- |
+| `merged_prior` | Two or more prior labels each supply at least `prior_merge_frac` (`0.2`) of the cell: two prior cells were joined. | a prior segmentation |
+| `admixed` | The second most frequent molecule cluster supplies at least `admixed_cluster_frac` (`0.3`) and at least `admixed_min_molecules` (`10`) of the cell's molecules: the cell's expression mixes two cell types (a heterotypic merge or contamination from a neighbour). | molecule clustering |
+
+A flag whose input is missing never fires (for example, no prior means no
+`fragment_prior` / `merged_prior`). All thresholds are configurable in
+[`[qc]`](configuration.md#qc); the run log prints the number of cells for
+each flag.
+
+What to expect, from a validation on benchmark simulations with ground truth
+and on five Xenium crops:
+
+- On the Xenium crops 6–12 % of cells carry any flag.
+- On simulations 75–100 % of `fragment_prior` / `fragment_unstable` cells are
+  fragments, and about 80–100 % of `merged_prior` cells are true merges.
+- On the real crops `merged_prior` cells overlap more vendor cells
+  (vendor impurity +0.2–0.35 above other cells) and `admixed` cells carry
+  5–25× more neighbour-type marker molecules than unflagged cells. Fragment
+  flags mark cells that are pure but incomplete.
+- Flags are not evenly spread over cell types: cell types that sit next to
+  many other types collect more `admixed` cells. Removing flagged cells shifts
+  the overall cell-type composition by at most a few percent, but a rare type
+  with small cells can lose a third of its cells; check per-type flag rates
+  before filtering.
+
+In pandas, `flags = df["qc_flags"].fillna("")` (empty CSV fields read as NaN);
+then `df[~flags.str.contains("merged_prior|admixed")]` drops merge-type cells
+and `df[flags == ""]` keeps only cells without any flag. In R use
+`grepl("merged_prior|admixed", df$qc_flags)`.
 
 ### `segmentation_polygons_2d.json`
 
@@ -98,6 +152,7 @@ Counts in Loom 3.0.0 format:
 | `/row_attrs/Name` | UTF-8 string array, length `G` | Gene names. |
 | `/col_attrs/Name` | UTF-8 string array, length `C` | Cell names. |
 | `/col_attrs/CellID` | float64 array, length `C` | IDs `1` … `C`. |
+| `/col_attrs/qc_flags` | UTF-8 string array, length `C` | Per-cell QC flags, same values as `segmentation_cell_stats.csv`; empty for clean cells. |
 
 ### `segmentation_counts.tsv`
 
@@ -149,7 +204,7 @@ Ranger compatibility.
 ### `cells.parquet`
 
 `C` rows, with the same columns and order as `segmentation_cell_stats.csv`:
-`cell` is UTF-8 string; all statistics are float64.
+`cell` and `qc_flags` are UTF-8 string; all statistics are float64.
 
 ### `cell_boundaries.parquet`
 

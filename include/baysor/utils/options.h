@@ -89,11 +89,41 @@ struct PlottingOptions {
     double image_origin_y = 0.0;    ///< y of the image corner, micrometres
 };
 
+/// Thresholds for the per-cell `qc_flags` output column. All flags are
+/// computed from statistics Baysor already produces, so they never change
+/// segmentation. `[qc]` in the config file overrides any of these.
+struct QcOptions {
+    /// `fragment_prior`: the cell's dominant prior label must supply at least
+    /// this share of the cell's molecules ...
+    double prior_dominant_frac = 0.5;
+    /// ... and the cell must hold less than this share of that label's
+    /// molecules.
+    double prior_split_share = 0.5;
+    /// `fragment_unstable`: avg_assignment_confidence below this value.
+    double unstable_confidence = 0.7;
+    /// `merged_prior`: two or more prior labels each supply at least this
+    /// share of the cell's molecules.
+    double prior_merge_frac = 0.2;
+    /// `admixed`: the second most frequent molecule cluster holds at least
+    /// this share of the cell's molecules ...
+    double admixed_cluster_frac = 0.3;
+    /// ... and at least this many molecules.
+    int admixed_min_molecules = 10;
+    /// Separator used to join flag names in the `qc_flags` column.
+    std::string separator = ";";
+};
+
+/// True when every `[qc]` option is still at its default value. The params
+/// dump only writes the `[qc]` section for non-default options so runs that do
+/// not configure QC keep byte-identical output.
+bool qc_options_are_default(const QcOptions& opts);
+
 struct RunOptions {
     MoleculeInputOptions molecules;
     PriorInputOptions prior;
     SegmentationOptions segmentation;
     PlottingOptions plotting;
+    QcOptions qc;
     int threads = 0;  ///< thread-pool size; 0 = OMP_NUM_THREADS or physical cores
 };
 

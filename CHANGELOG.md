@@ -48,6 +48,18 @@ All notable changes to the C++ line of Baysor are documented here.
   `--x-min/...`.
 - A "Large datasets and resources" documentation page with the fitted resource
   model, its measured error band and crop examples.
+- Per-cell `qc_flags` column in cell stats (`segmentation_cell_stats.csv`,
+  `cells.parquet`) and in `/col_attrs/qc_flags` of `segmentation_counts.loom`.
+  It names the likely error type of a cell: fragment-type flags
+  `fragment_prior` (the smaller piece of a split prior cell) and
+  `fragment_unstable` (`avg_assignment_confidence < 0.7`), and merge /
+  contamination-type flags `merged_prior` (two or more prior cells joined)
+  and `admixed` (a second molecule cluster supplies at least 30 % and 10
+  molecules of the cell). Flags are joined with the `[qc] separator`
+  (default `;`); unflagged cells get an empty value. Cell size is not a flag;
+  filter on `n_transcripts` directly. Thresholds are configurable in a new
+  `[qc]` config section; see [Output file formats](docs/output_files.md#qc-flags).
+  Segmentation and all existing output columns are unchanged.
 
 ### Changed
 

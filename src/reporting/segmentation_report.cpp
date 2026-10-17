@@ -411,6 +411,21 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
     if (std::isfinite(med_ac)) rows.push_back({"Assignment confidence", "median " + fmt("%.2f", med_ac) + " over assigned molecules"});
     if (std::isfinite(med_pur)) rows.push_back({"Cell purity (max_cluster_frac)", "median " + fmt("%.2f", med_pur)});
     if (c.has_clusters) rows.push_back({"Molecule clusters", std::to_string(c.n_clusters)});
+    if (c.in.qc_flags && c.in.qc_flags->n_cells > 0) {
+        const QcFlagSummary& q = *c.in.qc_flags;
+        std::string v = std::to_string(q.n_flagged_cells) + " of " + std::to_string(q.n_cells) + " cells (" +
+                        fmt("%.1f", 100.0 * q.n_flagged_cells / q.n_cells) + "%)";
+        std::string per_flag;
+        for (const char* name : {QC_FLAG_FRAGMENT_PRIOR, QC_FLAG_FRAGMENT_UNSTABLE, QC_FLAG_MERGED_PRIOR,
+                                 QC_FLAG_ADMIXED}) {
+            const auto it = q.per_flag.find(name);
+            if (it == q.per_flag.end() || it->second == 0) continue;
+            per_flag += (per_flag.empty() ? "" : ", ") + std::string("<code>") + name + "</code> " +
+                        std::to_string(it->second);
+        }
+        if (!per_flag.empty()) v += ": " + per_flag;
+        rows.push_back({"QC flags", v + " (<code>qc_flags</code> column of the cell statistics)"});
+    }
     if (ps.present) {
         rows.push_back({"Prior", fmt("%.1f", 100 * ps.agreement) + "% of prior-labelled molecules agree; " +
                                      std::to_string(ps.n_split) + " of " + std::to_string(ps.n_prior) +

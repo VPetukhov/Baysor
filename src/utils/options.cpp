@@ -406,6 +406,24 @@ RunOptions load_config(const std::string& path) {
         opts.plotting.images = std::move(images);
     }
 
+    // [qc]
+    if (doc.count("qc")) {
+        auto& sec = doc["qc"];
+        opts.qc.prior_dominant_frac = toml_get_double(
+            sec, "prior_dominant_frac", opts.qc.prior_dominant_frac);
+        opts.qc.prior_split_share = toml_get_double(
+            sec, "prior_split_share", opts.qc.prior_split_share);
+        opts.qc.unstable_confidence = toml_get_double(
+            sec, "unstable_confidence", opts.qc.unstable_confidence);
+        opts.qc.prior_merge_frac = toml_get_double(
+            sec, "prior_merge_frac", opts.qc.prior_merge_frac);
+        opts.qc.admixed_cluster_frac = toml_get_double(
+            sec, "admixed_cluster_frac", opts.qc.admixed_cluster_frac);
+        opts.qc.admixed_min_molecules = toml_get_int(
+            sec, "admixed_min_molecules", opts.qc.admixed_min_molecules);
+        opts.qc.separator = toml_get(sec, "separator", opts.qc.separator);
+    }
+
     return opts;
 }
 
@@ -516,6 +534,19 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
         for (const auto& [name, path] : opts.plotting.images) {
             f << name << " = \"" << path << "\"\n";
         }
+    }
+
+    // Only dump non-default QC thresholds so runs that do not configure QC
+    // keep byte-identical params dumps with previous releases.
+    if (!qc_options_are_default(opts.qc)) {
+        f << "\n[qc]\n";
+        f << "prior_dominant_frac = " << opts.qc.prior_dominant_frac << "\n";
+        f << "prior_split_share = " << opts.qc.prior_split_share << "\n";
+        f << "unstable_confidence = " << opts.qc.unstable_confidence << "\n";
+        f << "prior_merge_frac = " << opts.qc.prior_merge_frac << "\n";
+        f << "admixed_cluster_frac = " << opts.qc.admixed_cluster_frac << "\n";
+        f << "admixed_min_molecules = " << opts.qc.admixed_min_molecules << "\n";
+        f << "separator = \"" << opts.qc.separator << "\"\n";
     }
     return f.str();
 }

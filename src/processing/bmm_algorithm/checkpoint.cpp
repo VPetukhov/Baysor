@@ -134,7 +134,13 @@ std::map<std::string, std::string> parse_params(const std::string& text) {
         const auto eq = line.find(" = ");
         if (eq == std::string::npos) continue;
         const std::string key = (section.empty() ? "" : section + ".") + line.substr(0, eq);
-        if (key == "threads" || key == "prior.path" || key.rfind("plotting.image", 0) == 0) continue;
+        // Not result-affecting: the thread count, the prior path, the stain
+        // images of the reports and the [qc] thresholds (the qc_flags column
+        // is computed after the restored segmentation).
+        if (key == "threads" || key == "prior.path" || key.rfind("plotting.image", 0) == 0 ||
+            key.rfind("qc.", 0) == 0) {
+            continue;
+        }
         out[key] = line.substr(eq + 3);
     }
     return out;
