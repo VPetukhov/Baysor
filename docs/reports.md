@@ -209,11 +209,17 @@ molecules:
 | Gene and cluster maps | ≤ 40 000 bins each |
 | QC maps | ≤ 20 000 bins each |
 
-On the 0.6 × 1.0 mm MERFISH mouse ileum (820 k molecules, two 9-plane stain
-stacks) the dataset report is about 15 MB and the QC report about 12 MB, and
-both take about 10 s to build, mostly reading the 2 × 474 MB stacks. For a whole
-slide the budgets bound each report to about 25–30 MB: the overview gets
-coarser (e.g. ~2 µm/px for a 10 × 4 mm slide), the insets stay at full
+Measured on a shared, heavily loaded host with 4 threads:
+
+- MERFISH mouse ileum, 0.6 × 1.0 mm, 820 k molecules, two 9-plane stain stacks
+  of 474 MB: dataset report 15.9 MB, QC report 14.6 MB, built in 10 s (4 % of
+  the `run`, about half of it reading the stacks); peak memory 0.78 GB against
+  0.67 GB for cpp-0.9.0 `run --plot`. `preview`: 11.4 MB in 6 s.
+- Xenium lung whole slide, 10.9 × 3.6 mm, 10.6 M molecules, no stains:
+  `preview` report 16.0 MB in 9 s.
+
+The budgets bound each report to about 25–30 MB on any slide: the overview
+gets coarser (about 2.6 µm/px for the lung slide), the insets stay at full
 resolution.
 
 The inset side follows the tissue density (about 25 000 molecules per inset,
