@@ -229,8 +229,10 @@ TEST(Cov5CliHelp, VersionFlags) {
 }
 
 TEST(Cov5Cli, ThreadCountFromOmpNumThreads) {
-    // The thread count is logged before the (missing) input is read.
+    // The thread count is logged before the (missing) input is read. The
+    // output directory is created before that, so it goes to `tmp`.
     TempDir tmp("threads");
+    const std::string out = " -o '" + (tmp.path / "seg").string() + "' ";
     const struct { const char* env; const char* args; const char* expected; } cases[] = {
         {"3", "", "Using 3 threads"},
         {"3", "-t 2 ", "Using 2 threads"},  // --threads wins
@@ -238,12 +240,12 @@ TEST(Cov5Cli, ThreadCountFromOmpNumThreads) {
     };
     for (const auto& c : cases) {
         setenv("OMP_NUM_THREADS", c.env, 1);
-        const auto r = run_cli(tmp, std::string("run ") + c.args + "-s 5 '" +
+        const auto r = run_cli(tmp, std::string("run ") + c.args + "-s 5" + out + "'" +
                                         (tmp.path / "missing.csv").string() + "'");
         EXPECT_NE(r.out.find(c.expected), std::string::npos) << c.env << " " << c.args << r.out;
     }
     setenv("OMP_NUM_THREADS", "bogus", 1);  // ignored: falls back to the core count
-    const auto r = run_cli(tmp, "run -s 5 '" + (tmp.path / "missing.csv").string() + "'");
+    const auto r = run_cli(tmp, "run -s 5" + out + "'" + (tmp.path / "missing.csv").string() + "'");
     EXPECT_NE(r.out.find("Using " + std::to_string(baysor::default_thread_count()) + " threads"),
               std::string::npos) << r.out;
     unsetenv("OMP_NUM_THREADS");
@@ -280,9 +282,12 @@ TEST(Cov5Cli, InvalidInvocationsFailWithMessage) {
         {"run " + csv + " -m 10 -s 2.5 --cluster-method kmeans", 1, {"cluster_method must be one of"}},
         {"run " + csv + " -m 10", 1, {"Either prior_segmentation or --scale must be provided."}},
         {"run " + csv + " -c '" + dir + "/missing.toml' -m 10 -s 2.5", 1, {"Failed to load config"}},
-        {"run '" + dir + "/nope.csv' -m 10 -s 2.5", 1,
+        // The output directory and its log are created before the input is
+        // read, so these cases write into the temporary directory.
+        {"run '" + dir + "/nope.csv' -m 10 -s 2.5 -o '" + dir + "/seg_nope'", 1,
          {"Arrow error: IOError: Failed to open local file", "No such file or directory"}},
-        {"run " + csv + " '" + dir + "/missing_mask.tiff' -m 10 -s 2.5", 1, {"Cannot open TIFF mask file"}},
+        {"run " + csv + " '" + dir + "/missing_mask.tiff' -m 10 -s 2.5 -o '" + dir + "/seg_mask'", 1,
+         {"Cannot open TIFF mask file"}},
         {"run '" + dir + "/xen/experiment.xenium' -m 10 -s 2.5", 1, {"Could not locate transcripts"}},
         // The boundary contains no molecules: scale estimation warns and the
         // run aborts before segmentation.
