@@ -12,7 +12,10 @@
 #include <optional>
 #include <stdexcept>
 #include <unordered_map>
+#include <unordered_set>
 #include <functional>
+#include <vector>
+#include <spdlog/spdlog.h>
 
 namespace baysor {
 
@@ -103,7 +106,10 @@ int default_param_value(const std::string& param, int min_molecules_per_cell,
 
 void fill_and_check_molecule_input_options(MoleculeInputOptions& opts) {
     if (opts.min_molecules_per_cell <= 0) {
-        throw std::runtime_error("'min_molecules_per_cell' must be positive");
+        throw std::runtime_error(
+            "'min_molecules_per_cell' must be positive. Set it with -m / "
+            "--min-molecules-per-cell on the command line or the config key "
+            "'min_molecules_per_cell' under [molecules] (alias [data]).");
     }
     if (opts.confidence_nn_id == 0) {
         opts.confidence_nn_id = default_param_value("confidence_nn_id",
@@ -268,14 +274,145 @@ bool toml_get_bool(const TomlSection& sec, const std::string& key, bool def) {
     throw_invalid_value(it->second.raw, key, "a boolean (true or false)");
 }
 
+// ============================================================================
+// Strict config: known sections/keys and did-you-mean suggestions
+// ============================================================================
+
+/// Every section and key the parser understands. `[data]` is an alias of
+/// `[molecules]`; `[plotting.images]` keys are user-chosen image names and are
+/// not checked. Used to warn (or, with --strict-config, fail) on keys that a
+/// migrated or misspelled config silently drops.
+const std::unordered_map<std::string, std::unordered_set<std::string>>& known_config_schema() {
+    static const std::unordered_map<std::string, std::unordered_set<std::string>> schema = {
+        {"", {"threads"}},
+        {"molecules", {
+            "x", "y", "z", "gene", "qv", "force_2d",
+            "min_molecules_per_gene", "exclude_genes", "min_molecules_per_cell",
+            "confidence_nn_id", "min_qv", "ignore_input_errors",
+            "x_min", "x_max", "y_min", "y_max", "z_min", "z_max",
+            "min_molecules_per_segment",
+        }},
+        {"data", {}},  // filled from [molecules] below
+        {"segmentation", {
+            "scale", "scale_std", "cluster_method", "n_clusters",
+            "cluster_resolution", "cluster_graph_k", "cluster_n_dims",
+            "cluster_basis_sample_size", "prior_segmentation_confidence",
+            "iters", "tol", "n_cells_init", "expected_counts",
+            "nuclei_genes", "cyto_genes",
+            "estimate_scale_from_centers", "unassigned_prior_label",
+        }},
+        {"prior", {
+            "type", "path", "column_name", "unassigned_label",
+            "min_molecules_per_segment", "estimate_scale_from_prior",
+        }},
+        {"plotting", {
+            "gene_composition_neigborhood", "gene_composition_neighborhood",
+            "min_pixels_per_cell", "max_plot_size", "max_z_slices", "ncv_method",
+            "image_pixel_size", "image_origin_x", "image_origin_y",
+        }},
+        {"plotting.images", {}},
+        {"qc", {
+            "prior_dominant_frac", "prior_split_share", "unstable_confidence",
+            "prior_merge_frac", "admixed_cluster_frac", "admixed_min_molecules",
+            "separator",
+        }},
+    };
+    return schema;
+}
+
+/// Levenshtein edit distance, used for the did-you-mean suggestions.
+std::size_t edit_distance(const std::string& a, const std::string& b) {
+    std::vector<std::size_t> prev(b.size() + 1), cur(b.size() + 1);
+    for (std::size_t j = 0; j <= b.size(); ++j) prev[j] = j;
+    for (std::size_t i = 1; i <= a.size(); ++i) {
+        cur[0] = i;
+        for (std::size_t j = 1; j <= b.size(); ++j) {
+            const std::size_t cost = (a[i - 1] == b[j - 1]) ? 0 : 1;
+            cur[j] = std::min({prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost});
+        }
+        prev.swap(cur);
+    }
+    return prev[b.size()];
+}
+
+/// Closest candidate to `name`, or empty when nothing is close enough.
+std::string closest_name(const std::string& name,
+                         const std::unordered_set<std::string>& candidates) {
+    std::string best;
+    std::size_t best_dist = std::numeric_limits<std::size_t>::max();
+    for (const auto& cand : candidates) {
+        const std::size_t d = edit_distance(name, cand);
+        if (d < best_dist) { best_dist = d; best = cand; }
+    }
+    // Allow roughly a third of the length in edits, at least 2.
+    const std::size_t limit = std::max<std::size_t>(2, name.size() / 3 + 1);
+    return best_dist <= limit ? best : std::string();
+}
+
+/// Warn about (or reject, with strict) unknown sections and keys. A dashed key
+/// (`min-molecules-per-cell`) is normalised before matching, so Julia-era
+/// configs get a usable suggestion.
+void check_config_schema(const TomlDoc& doc, bool strict) {
+    const auto& schema = known_config_schema();
+    std::unordered_set<std::string> section_names;
+    for (const auto& [section, keys] : schema) {
+        (void)keys;
+        section_names.insert(section);
+    }
+
+    std::vector<std::string> problems;
+    for (const auto& [section, keys] : doc) {
+        auto sec_it = schema.find(section);
+        if (sec_it == schema.end()) {
+            std::string msg = "Unknown config section [" + section + "]";
+            const std::string suggestion = closest_name(section, section_names);
+            if (!suggestion.empty()) msg += "; did you mean [" + suggestion + "]?";
+            problems.push_back(std::move(msg));
+            continue;  // do not check keys against an unknown section
+        }
+        if (section == "plotting.images") continue;  // free-form image names
+        // [data] is an alias of [molecules] and accepts the same keys.
+        const std::unordered_set<std::string>& known_keys =
+            (section == "data") ? schema.at("molecules") : sec_it->second;
+
+        for (const auto& [key, value] : keys) {
+            (void)value;
+            if (known_keys.count(key)) continue;
+            std::string normalized = key;
+            std::replace(normalized.begin(), normalized.end(), '-', '_');
+            std::string suggestion;
+            if (known_keys.count(normalized)) {
+                suggestion = normalized;
+            } else {
+                suggestion = closest_name(normalized, known_keys);
+            }
+            std::string msg = "Unknown config key '" + key + "' in [" + section + "]";
+            if (!suggestion.empty()) msg += "; did you mean '" + suggestion + "'?";
+            problems.push_back(std::move(msg));
+        }
+    }
+
+    if (problems.empty()) return;
+    if (strict) {
+        std::string msg = "--strict-config: ";
+        for (std::size_t i = 0; i < problems.size(); ++i) {
+            if (i) msg += " ";
+            msg += problems[i] + ".";
+        }
+        throw std::runtime_error(msg);
+    }
+    for (const auto& p : problems) spdlog::warn("{}", p);
+}
+
 } // anonymous namespace
 
-RunOptions load_config(const std::string& path) {
+RunOptions load_config(const std::string& path, bool strict) {
     RunOptions opts;
 
     if (path.empty()) return opts;
 
     auto doc = parse_toml_simple(path);
+    check_config_schema(doc, strict);
 
     // Top-level keys (before any [section])
     if (doc.count("")) {

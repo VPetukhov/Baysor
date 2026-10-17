@@ -3,6 +3,7 @@
 #include "baysor/utils/general.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <limits>
 #include <set>
@@ -23,6 +24,20 @@ std::string file_extension_lower(const std::string& path) {
     std::string ext = path.substr(dot + 1);
     std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
     return ext;
+}
+
+/// True when a raw prior value means "no assignment": the configured
+/// unassigned label, an empty value (null / empty cell), or the common
+/// missing-data spellings of pandas and the Xenium output. Without this, a
+/// NaN or `UNASSIGNED` column is silently read as one big prior segment
+/// (pain-points A6).
+bool is_unassigned_prior_value(const std::string& value, const std::string& unassigned_label) {
+    if (value == unassigned_label || value.empty()) return true;
+    std::string lower = value;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return lower == "unassigned" || lower == "nan" || lower == "na" ||
+           lower == "null" || lower == "none";
 }
 
 struct BoundaryPolygon {
@@ -295,7 +310,7 @@ std::vector<int> encode_prior_labels(
     // Encode labels: collect unique non-unassigned values, sort, assign 1-based IDs
     std::set<std::string> unique_labels;
     for (const auto& v : raw_values) {
-        if (v != unassigned_label && !v.empty()) {
+        if (!is_unassigned_prior_value(v, unassigned_label)) {
             unique_labels.insert(v);
         }
     }
@@ -311,7 +326,7 @@ std::vector<int> encode_prior_labels(
     std::vector<int> result(n, 0);
     int n_unassigned = 0;
     for (int i = 0; i < n; ++i) {
-        if (raw_values[i] == unassigned_label || raw_values[i].empty()) {
+        if (is_unassigned_prior_value(raw_values[i], unassigned_label)) {
             n_unassigned++;
             continue;
         }
@@ -679,6 +694,16 @@ ImageSegResult load_prior_from_image(
 ) {
     auto [meta_tif, full_width, full_height, meta_bps] = open_tiff_with_metadata(image_path);
     TIFFClose(meta_tif);
+
+    // Molecule bounding box next to the mask size, so a unit or origin
+    // mismatch (um molecules on a pixel mask) is visible before the run.
+    if (!mol_x.empty()) {
+        const auto [min_x, max_x] = std::minmax_element(mol_x.begin(), mol_x.end());
+        const auto [min_y, max_y] = std::minmax_element(mol_y.begin(), mol_y.end());
+        spdlog::info("Prior image '{}': mask {}x{} px; molecules span "
+                     "x=[{:.4g}, {:.4g}], y=[{:.4g}, {:.4g}]",
+                     image_path, full_width, full_height, *min_x, *max_x, *min_y, *max_y);
+    }
 
     TiffWindow window = compute_tiff_window_from_molecules(
         mol_x, mol_y, full_width, full_height);

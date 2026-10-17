@@ -325,6 +325,19 @@ add_executable(baysor
 
 target_link_libraries(baysor PRIVATE baysor_lib)
 target_compile_definitions(baysor PRIVATE BAYSOR_VERSION="${PROJECT_VERSION}")
+
+# Provenance: the git commit is recorded in run_info.json and the log.
+# "unknown" in a source tarball without a git checkout.
+execute_process(
+    COMMAND git rev-parse --short HEAD
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    OUTPUT_VARIABLE BAYSOR_GIT_COMMIT
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET)
+if(NOT BAYSOR_GIT_COMMIT)
+    set(BAYSOR_GIT_COMMIT "unknown")
+endif()
+target_compile_definitions(baysor PRIVATE BAYSOR_GIT_COMMIT="${BAYSOR_GIT_COMMIT}")
 install(TARGETS baysor RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 # Release binaries (packaging/) ship the VC++ runtime DLLs next to baysor.exe;

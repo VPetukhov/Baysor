@@ -593,12 +593,23 @@ void expect_same_outputs(const fs::path& a, const fs::path& b) {
         return std::regex_replace(std::regex_replace(text, std::regex("^# CLI params:[^\n]*"), "# CLI"),
                                   std::regex("\nthreads = [0-9]+"), "\nthreads = X");
     };
+    // The provenance record names the exact command and thread count, which
+    // intentionally differ between an uninterrupted and a resumed run.
+    auto masked_info = [](const std::string& text) {
+        return std::regex_replace(
+            std::regex_replace(text, std::regex("\"command\": \"[^\"]*\""), "\"command\": \"X\""),
+            std::regex("\"threads\": [0-9]+"), "\"threads\": X");
+    };
     for (const auto& name : names_a) {
         if (!fs::exists(b / name)) continue;
         std::string ta = read_text_file(a / name), tb = read_text_file(b / name);
         if (name.find("params") != std::string::npos) {
             ta = masked(ta);
             tb = masked(tb);
+        }
+        if (name == "run_info.json") {
+            ta = masked_info(ta);
+            tb = masked_info(tb);
         }
         if (name.size() > 5 && name.substr(name.size() - 5) == ".html") {
             ta = masked_html(ta);

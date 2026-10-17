@@ -620,6 +620,7 @@ OutputPaths get_output_paths(const std::string& base_path,
         p.polygons_3d        = base + "/cell_boundaries_3d.parquet";
         p.params_dump        = base + "/run_params.toml";
         p.log_file           = base + "/run.log";
+        p.run_info           = base + "/run_info.json";
         p.counts             = base + "/feature_matrix.h5";
         p.counts_expected    = base + "/feature_matrix_expected.h5";
         return p;
@@ -632,6 +633,7 @@ OutputPaths get_output_paths(const std::string& base_path,
     p.polygons_3d        = base + "/segmentation_polygons_3d.json";
     p.params_dump        = base + "/segmentation_params.dump.toml";
     p.log_file           = base + "/segmentation_log.log";
+    p.run_info           = base + "/run_info.json";
 
     if (count_matrix_format == "tsv") {
         p.counts = base + "/segmentation_counts.tsv";
