@@ -244,17 +244,21 @@ orders each, and the 70 crops of the benchmark suite's quick tier:
 - the plateau comes after a median of about 250-270 iterations, so about 300-330
   iterations run; the stop does not move later on larger inputs;
 - accuracy and admixture are the same as with the default within run-to-run
-  noise, and 95-99 % of the cells match the default result, more than between
-  two default runs with a different input row order (85-92 %);
-- the segmentation stage takes about 35 % less time, the whole run 20-45 % less
-  CPU time (more on larger inputs, where the iterations dominate);
-- there are about 2-3 % more cells than with the default, never fewer, because
-  the cell count keeps falling slowly with more iterations (see above);
-- on some datasets (ISS in the suite) the cell count drifts until the cap and
-  the run takes the full 500 iterations.
+  noise, and about 97-99 % of the cells match the default result, more than
+  between two default runs with a different input row order (85-92 %);
+- the segmentation stage takes 30-40 % less time and the whole run 15-45 % less
+  CPU time: about a third on large slides, less where molecule clustering
+  dominates (panels of thousands of genes);
+- the outputs have about 2-3 % more cells, never fewer, because the cell count
+  keeps falling slowly with more iterations (see above). On real data nearly all
+  of the extra cells are fragments below `min_molecules_per_cell`; the number of
+  cells above it stays about the same;
+- on some datasets (ISS and CosMx whole-transcriptome crops in the benchmark
+  suite) the cell count drifts until the cap, and the run takes the full 500
+  iterations with the default result.
 
-`--iters auto` is not the default because it changes every result (the cell
-count above all), even though no accuracy is lost.
+`--iters auto` is not the default because it changes every result, even though
+no accuracy is lost.
 
 The convergence panel of the segmentation report (`-p`) shows the same
 statistics: the number of cells above each size threshold per iteration, its
