@@ -105,6 +105,11 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Changed
 
+- Messages (Julia-flag hints, the stability line, the `--dry-run` model line)
+  and the HTML reports link to the published documentation at
+  https://kharchenkolab.github.io/Baysor/latest/ instead of Markdown files in
+  the repository.
+
 - The final assignment is now a majority vote over a fixed 50-iteration vote
   window (or all iterations when `--iters` is smaller), independent of
   `--iters`. The default `--iters 500` keeps the historical window of 50 and

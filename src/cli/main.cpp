@@ -1,4 +1,5 @@
 #include <third_party/CLI11.hpp>
+#include "baysor/utils/docs_links.h"
 #include <spdlog/spdlog.h>
 #include <spdlog/sinks/basic_file_sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
@@ -143,19 +144,19 @@ static std::string julia_flag_hint(int argc, char* argv[]) {
             if (arg == flag || arg.rfind(std::string(flag) + "=", 0) == 0) {
                 return std::string("Julia-era flag '") + flag +
                        "' is not supported by the C++ Baysor: " + hint +
-                       ". See docs/migrating.md.";
+                       ". See " + docs_url("migrating") + ".";
             }
         }
         if (arg.rfind("--config.", 0) == 0) {
             return "Julia-era dotted overrides such as '" + arg +
                    "' are not supported: use the flat CLI flags or edit the TOML "
-                   "config passed with -c. See docs/migrating.md.";
+                   "config passed with -c. See " + docs_url("migrating") + ".";
         }
         if (arg == "-i") {
-            return "Julia-era flag '-i' (iterations) is now '--iters'. See docs/migrating.md.";
+            return "Julia-era flag '-i' (iterations) is now '--iters'. See " + docs_url("migrating") + ".";
         }
         if (arg == "-n") {
-            return "Julia-era flag '-n' (cluster count) is now '--n-clusters'. See docs/migrating.md.";
+            return "Julia-era flag '-n' (cluster count) is now '--n-clusters'. See " + docs_url("migrating") + ".";
         }
     }
     return "";

@@ -1,4 +1,5 @@
 #include "baysor/processing/bmm_algorithm/tracing.h"
+#include "baysor/utils/docs_links.h"
 
 #include <spdlog/fmt/fmt.h>
 
@@ -174,7 +175,7 @@ std::string format_cell_drift(const BmmStabilityStats& s) {
     if (s.cell_drift <= 0.02) return "Cell count stable: " + amount;
     return "Cell count still drifting: " + amount +
            ". This is normal for Baysor's stochastic optimisation; more iterations change the result "
-           "but are not expected to improve it (see \"Choosing --iters\" in docs/run.md)";
+           "but are not expected to improve it (see " + docs_url("run", "choosing-iters") + ")";
 }
 
 template void trace_n_components<2>(BmmData<2>&, int, const IdsByComponent&);

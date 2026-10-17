@@ -1,4 +1,5 @@
 #include "report_internal.h"
+#include "baysor/utils/docs_links.h"
 
 #include "baysor/reporting/svg_charts.h"
 
@@ -503,8 +504,8 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
     // Maps.
     {
         const MapRaster& mr = *c.mr;
-        h += "<h2 id=\"qc-maps\">QC maps</h2><p class=\"note\">Smooth Gaussian-kernel estimates (see "
-             "<i>Maps</i> in the docs). Molecule maps (noise, confidences, prior agreement, dominant cluster) use "
+        h += "<h2 id=\"qc-maps\">QC maps</h2><p class=\"note\">Smooth Gaussian-kernel estimates (see <a href=\"" + docs_url("reports", "maps") +
+             "\" target=\"_blank\" rel=\"noopener\">Maps</a> in the documentation). Molecule maps (noise, confidences, prior agreement, dominant cluster) use "
              "h = " + fmt("%.2f", mr.h_mol) + " µm, " +
              (mr.capped ? std::string("raised from ") + fmt("%.2f", mr.h_mol_data) + " µm to 2 pixels by the pixel budget"
                         : "set to " + mr.h_mol_source) +

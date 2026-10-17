@@ -412,10 +412,23 @@ baysor::ReportInputs run_inputs(const Synthetic& s) {
 bool loads_from_network(const std::string& html) {
     std::string lower(html.size(), ' ');
     std::transform(html.begin(), html.end(), lower.begin(), [](unsigned char c) { return std::tolower(c); });
-    for (const char* attr : {"src=\"http://", "src=\"https://", "href=\"http://", "href=\"https://"}) {
+    for (const char* attr : {"src=\"http://", "src=\"https://", "url(http://", "url(https://", "url(\"http", "url('http"}) {
         if (lower.find(attr) != std::string::npos) return true;
     }
+    // href on anything but a plain hyperlink (<a ...>) loads a resource, e.g. <link href=...>.
+    for (const char* attr : {"href=\"http://", "href=\"https://"}) {
+        for (size_t pos = lower.find(attr); pos != std::string::npos; pos = lower.find(attr, pos + 1)) {
+            const size_t tag = lower.rfind('<', pos);
+            if (tag == std::string::npos || lower.compare(tag, 3, "<a ") != 0) return true;
+        }
+    }
     return false;
+}
+
+TEST(Reports, NetworkCheckAllowsDocumentationHyperlinks) {
+    EXPECT_FALSE(loads_from_network("<p>see <a href=\"https://kharchenkolab.github.io/Baysor/latest/reports/#maps\">Maps</a></p>"));
+    EXPECT_TRUE(loads_from_network("<link rel=\"stylesheet\" href=\"https://cdn.example/x.css\">"));
+    EXPECT_TRUE(loads_from_network("<script src=\"https://cdn.jsdelivr.net/npm/vega@5\"></script>"));
 }
 
 std::vector<std::string> data_uris(const std::string& html) {

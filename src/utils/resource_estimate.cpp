@@ -1,4 +1,5 @@
 #include "baysor/utils/resource_estimate.h"
+#include "baysor/utils/docs_links.h"
 
 #include <algorithm>
 #include <cmath>
@@ -273,8 +274,7 @@ std::string format_estimate_report(const ResourceEstimate& e) {
     if (in.expected_counts) os << " + molecules x " << expected_counts_bytes_per_molecule(in) << " B expected counts";
     os << "; CPU = " << c.cpu_fixed_seconds << " s + per-molecule terms";
     if (in.ncv_colors) os << " + NCV colour embedding";
-    os << ". Fitted to cpp-0.9.0 measurements; see the \"Large datasets and resources\" "
-          "documentation page.\n\n";
+    os << ". Fitted to cpp-0.9.0 measurements; see " << docs_url("resources") << "\n\n";
 
     if (budget.known) {
         os << "Memory available     " << format_bytes(budget.available_bytes);

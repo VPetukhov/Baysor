@@ -170,7 +170,7 @@ cells rather than improving accuracy.
 At the end of the segmentation Baysor logs one stability line, for example:
 
 ```text
-Stability: Per-iteration reassignment (sampling noise, averaged over 3-iteration periods): 16.1%. Cell count still drifting: changed by 3.8% over the last 100 iterations (1144 cells). This is normal for Baysor's stochastic optimisation; more iterations change the result but are not expected to improve it (see "Choosing --iters" in docs/run.md).
+Stability: Per-iteration reassignment (sampling noise, averaged over 3-iteration periods): 16.1%. Cell count still drifting: changed by 3.8% over the last 100 iterations (1144 cells). This is normal for Baysor's stochastic optimisation; more iterations change the result but are not expected to improve it (see https://kharchenkolab.github.io/Baysor/latest/run/#choosing-iters).
 ```
 
 The first number is the mean fraction of molecules that changed their recorded
