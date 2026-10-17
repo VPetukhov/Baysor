@@ -2,6 +2,39 @@
 
 All notable changes to the C++ line of Baysor are documented here.
 
+## [Unreleased]
+
+### Added
+
+- Checkpoints, on by default: `baysor run` saves its state after molecule
+  clustering, every 30 minutes during the segmentation iterations and after
+  the segmentation, in one compressed file (about 5 bytes per molecule) that
+  is removed after a successful run. `--resume` continues an interrupted or
+  failed run with results identical to an uninterrupted run, also with
+  another thread count; it refuses a checkpoint whose parameters, input or
+  version differ. New options `--resume`, `--checkpoint-interval`,
+  `--checkpoint-dir`, `--keep-checkpoints` and `--no-checkpoints`.
+- SIGINT / SIGTERM during the segmentation iterations save a checkpoint and
+  exit with 130 / 143; a second signal exits at once. A stopped or failed
+  run logs the command to resume it.
+
+### Changed
+
+- A failure in NCV colors, polygons or the HTML reports no longer loses the
+  results: the molecule table, cell statistics and count matrix are written
+  and the run exits with code 3. Errors name the step, including out of
+  memory.
+- The output directory, the log file and the parameter dump are created
+  before the data are loaded, so early errors are logged too. A resumed run
+  appends to the log.
+
+### Fixed
+
+- A full disk or exceeded quota while writing an output file was not
+  detected (the run reported success with a truncated file). Every write is
+  now checked, and output files are written under a temporary name and
+  renamed when complete.
+
 ## [cpp-0.9.0] — 2026-10-02
 
 ### Added

@@ -84,6 +84,17 @@ merging communities; for `mrf` it is the fitted count. See the
 Compartment segmentation (`--nuclei-genes` / `--cyto-genes`) is not implemented
 in C++; setting either option makes `run` exit with an error.
 
+## Long runs: checkpoints and resume
+
+Runs save checkpoints by default: after molecule clustering, every 30 minutes
+during the segmentation iterations and after the segmentation. If a run fails,
+is killed or reaches a time limit, rerun the same command with `--resume`; the
+log of the stopped run prints this command. The resumed run gives the same
+results as an uninterrupted one. Ctrl-C or SIGTERM during the iterations
+saves a checkpoint before exiting. A successful run removes its checkpoint.
+See [Checkpoints and resume](checkpoints.md) for the options, the checks
+`--resume` makes, exit codes and use with SLURM or workflow managers.
+
 ## Threading
 
 `run`, `preview` and `segfree` use the same `--threads` / `-t` option and

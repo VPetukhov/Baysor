@@ -1,5 +1,6 @@
 #include "baysor/utils/options.h"
 #include "baysor/utils/general.h"
+#include "baysor/utils/checkpoint_io.h"
 
 #include <fstream>
 #include <sstream>
@@ -392,10 +393,8 @@ RunOptions load_config(const std::string& path) {
 // save_params_toml — serialise RunOptions to a TOML dump (matches Julia format)
 // ============================================================================
 
-void save_params_toml(const RunOptions& opts, const std::string& cli_cmd,
-                      const std::string& path) {
-    std::ofstream f(path);
-    if (!f) throw std::runtime_error("save_params_toml: cannot open " + path);
+std::string params_toml_string(const RunOptions& opts, const std::string& cli_cmd) {
+    std::ostringstream f;
 
     f << "# CLI params: `" << cli_cmd << "`\n";
     f << "threads = " << opts.threads << "\n";
@@ -457,6 +456,18 @@ void save_params_toml(const RunOptions& opts, const std::string& cli_cmd,
     f << "max_plot_size = " << opts.plotting.max_plot_size << "\n";
     f << "max_z_slices = " << opts.plotting.max_z_slices << "\n";
     f << "ncv_method = \"" << opts.plotting.ncv_method << "\"\n";
+    return f.str();
+}
+
+void save_params_toml(const RunOptions& opts, const std::string& cli_cmd,
+                      const std::string& path) {
+    const std::string text = params_toml_string(opts, cli_cmd);
+    write_file_atomically(path, [&](const std::string& tmp) {
+        std::ofstream f(tmp);
+        if (!f) throw std::runtime_error("save_params_toml: cannot open " + tmp);
+        f << text;
+        close_checked(f, tmp);
+    });
 }
 
 } // namespace baysor

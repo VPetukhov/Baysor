@@ -105,6 +105,9 @@ void fill_and_check_plotting_options(PlottingOptions& opts, int min_molecules_pe
 /// Load RunOptions from a TOML file. Missing keys retain defaults.
 RunOptions load_config(const std::string& path);
 
+/// The TOML dump of RunOptions written by save_params_toml.
+std::string params_toml_string(const RunOptions& opts, const std::string& cli_cmd);
+
 /// Serialize RunOptions to a TOML dump file (like Julia's segmentation_params.dump.toml).
 /// cli_cmd is the full CLI invocation string recorded as a comment.
 void save_params_toml(const RunOptions& opts, const std::string& cli_cmd,

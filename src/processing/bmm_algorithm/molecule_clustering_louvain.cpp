@@ -774,6 +774,21 @@ std::vector<int> leiden_partition(
     return membership;
 }
 
+std::shared_ptr<NcvProjectedModel> fit_graph_clustering_ncv_model(
+    const Eigen::MatrixXd& pos_data,
+    const std::vector<int>& genes,
+    const std::vector<double>& confidence,
+    int spatial_k,
+    int n_dims,
+    int basis_sample_size
+) {
+    const int n_genes = *std::max_element(genes.begin(), genes.end());
+    const int effective_spatial_k = spatial_k > 0 ? spatial_k : std::max(3, n_genes / 10);
+    return std::make_shared<NcvProjectedModel>(fit_ncv_projected_model(
+        pos_data, genes, n_genes, confidence, effective_spatial_k, basis_sample_size, n_dims, true
+    ));
+}
+
 static ClusteringResult cluster_molecules_graph_backend(
     ClusterMethod method,
     const Eigen::MatrixXd& pos_data,
@@ -789,11 +804,9 @@ static ClusteringResult cluster_molecules_graph_backend(
 ) {
     if (pos_data.cols() == 0) return {};
 
-    const int n_genes = *std::max_element(genes.begin(), genes.end());
-    const int effective_spatial_k = spatial_k > 0 ? spatial_k : std::max(3, n_genes / 10);
-    auto ncv_model = std::make_shared<NcvProjectedModel>(fit_ncv_projected_model(
-        pos_data, genes, n_genes, confidence, effective_spatial_k, basis_sample_size, n_dims, true
-    ));
+    auto ncv_model = fit_graph_clustering_ncv_model(
+        pos_data, genes, confidence, spatial_k, n_dims, basis_sample_size);
+    const int effective_spatial_k = ncv_model->basis.spatial_k;
     const std::vector<int>& cluster_anchor_ids = ncv_model->basis.basis_ids;
     std::vector<double> cluster_anchor_confidence;
     cluster_anchor_confidence.reserve(cluster_anchor_ids.size());

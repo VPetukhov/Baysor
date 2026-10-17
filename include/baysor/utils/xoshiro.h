@@ -53,6 +53,14 @@ public:
         return static_cast<double>(next_uint64() >> 11) * 0x1.0p-53;
     }
 
+    /// Raw generator state, for checkpoints.
+    std::array<std::uint64_t, 4> state() const {
+        return {state_[0], state_[1], state_[2], state_[3]};
+    }
+    void set_state(const std::array<std::uint64_t, 4>& s) {
+        for (int i = 0; i < 4; ++i) state_[i] = s[i];
+    }
+
 private:
     inline static constexpr std::uint32_t kSha256Init[8] = {
         0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU,

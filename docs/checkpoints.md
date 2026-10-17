@@ -1,0 +1,135 @@
+# Checkpoints and resume
+
+A long `baysor run` that fails, runs out of memory, hits a scheduler time
+limit or is stopped with Ctrl-C keeps its progress. By default the run saves
+checkpoints, and `--resume` continues from the latest one:
+
+```bash
+baysor run -c config.toml -o out molecules.parquet            # interrupted
+baysor run -c config.toml -o out molecules.parquet --resume   # continues
+```
+
+When a run stops after a checkpoint was saved, its last log message gives the
+exact command to resume. A resumed run gives the same output files as a run
+that was never interrupted, byte for byte.
+
+## When checkpoints are saved
+
+| When | What it saves the run from repeating |
+| --- | --- |
+| After molecule clustering | The clustering. |
+| During the segmentation iterations, every `--checkpoint-interval` (default `30m`) | All iterations up to the checkpoint. |
+| Before the last tenth of the iterations, if a tenth of the interval has passed since the previous checkpoint | The iterations before that point. |
+| After the segmentation | The whole segmentation: a failure in the NCV colors, the polygons or the output files needs only these steps again. |
+
+Loading, confidence estimation and the molecule graph are not saved: they
+take about 5 % of a run and are recomputed on resume.
+
+There are no checkpoints during the last tenth of the iterations, whose
+assignments feed the final vote, and none during the iterations when
+`--tol` is above 0. A run interrupted there resumes from the checkpoint
+before.
+
+The checkpoint is one file, `<output>/checkpoint/checkpoint.bin`. Every new
+checkpoint replaces the previous one only once it is completely written, so
+an interruption during the write leaves the previous checkpoint usable. A run
+that finishes without errors removes the checkpoint (keep it with
+`--keep-checkpoints`). If a checkpoint cannot be written, for example
+because the disk is full, the run logs a warning and continues.
+
+## Size and cost
+
+Checkpoints are compressed. The checkpoint during the iterations holds the
+cell assignment and the parameters of every cell; the others are smaller.
+Measured sizes:
+
+| Dataset | Molecules | After clustering | During the iterations | After segmentation |
+| --- | ---: | ---: | ---: | ---: |
+| Xenium lung crop | 130 k | 0.1 MB | 0.7 MB | 0.4 MB |
+| MERFISH ileum | 820 k | 0.5 MB | 3.6–4.1 MB | 2.4 MB |
+
+That is about 5 bytes per molecule in the largest checkpoint, or about
+0.4 GB for a 70-million-molecule slide. Writing a checkpoint takes about
+0.5 s per million molecules; the flush to disk runs in the background. On the
+820 k-molecule run (6 minutes at 4 threads) the default checkpoints added
+0.5 s, under 0.2 % of the run time.
+
+## Resume
+
+Rerun the same command with `--resume`. Baysor checks that the checkpoint
+belongs to this run:
+
+- the same Baysor version;
+- the same parameters that affect the results: the CLI options and config
+  values of the parameter dump, except `threads`, the output options and the
+  path of the prior;
+- the same input after loading and filtering: number of molecules and genes
+  and a fingerprint of the positions, genes and prior labels.
+
+If anything differs, the run stops with an error that names the difference,
+for example `segmentation.scale = 3.91 in the checkpoint, 4 now`. Run with the
+original parameters, or without `--resume` to start from the beginning.
+
+The thread count may change: multi-threaded runs give the same results for
+any number of threads. A single-threaded run uses another random-number
+stream, so a run should not switch between 1 and several threads during the
+iterations; Baysor warns if it does.
+
+`--resume` without a checkpoint starts from the beginning, so job scripts
+can always pass it. Without `--resume`, an existing checkpoint is reported
+and then replaced by the new run.
+
+A resumed run appends to the log of the interrupted one.
+
+## Interrupting a run
+
+On SIGINT (Ctrl-C) or SIGTERM during the segmentation iterations, Baysor
+finishes the current iteration, saves a checkpoint and exits with code 130
+(SIGINT) or 143 (SIGTERM). An iteration takes a few seconds on a slide with
+10 million molecules at 8 threads. In other steps, or on a second signal,
+Baysor exits at once and the resume starts from the latest checkpoint.
+SIGKILL, including the Linux out-of-memory killer, cannot be handled; the
+latest checkpoint is still there.
+
+SLURM sends SIGTERM when a job reaches its time limit and SIGKILL 30 seconds
+later (`KillWait`), which is usually enough to finish the iteration. For very
+large slides, ask SLURM for an earlier signal with the `--signal` option of
+`sbatch`. A job that can be requeued and continues where it stopped:
+
+```bash
+#!/bin/bash
+#SBATCH --time=24:00:00
+#SBATCH --requeue
+baysor run -c config.toml -o out molecules.parquet --resume
+```
+
+## Options
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--resume` | off | Continue from the checkpoint; start from the beginning if there is none. |
+| `--checkpoint-interval` | `30m` | Time between checkpoints during the iterations: `90s`, `30m`, `1h`, `1h30m`; a bare number means minutes. `0` keeps only the checkpoints after clustering and after the segmentation. |
+| `--checkpoint-dir` | `<output>/checkpoint` | Checkpoint directory. |
+| `--keep-checkpoints` | off | Keep the checkpoint after a successful run. |
+| `--no-checkpoints` | off | Write no checkpoints. |
+
+Workflow managers such as Snakemake and Nextflow delete or replace the output
+directory of a failed job. Put checkpoints outside it with
+`--checkpoint-dir`, for example on a per-sample scratch directory.
+
+## Exit codes and partial results
+
+| Code | Meaning |
+| ---: | --- |
+| `0` | Success. |
+| `1` | Error. The log names the step and the file or the cause, including out of memory. If a checkpoint exists, the log gives the command to resume. |
+| `3` | Completed with errors: the molecule table, cell statistics and count matrix are written, but NCV colors, polygons or an HTML report failed. The checkpoint is kept, so `--resume` (for example with `--skip-ncv-color`) redoes only the steps after the segmentation. |
+| `130`, `143` | Interrupted by SIGINT or SIGTERM. |
+
+Output files are written under a temporary name (`<file>.tmp`) and renamed
+when complete, so a file with its final name is never partial. Every write is
+checked: a full disk or exceeded quota stops the run with an error that names
+the file. The count matrix is the last of the core outputs, so its presence
+means that the molecule table and cell statistics are complete (Sopa relies on
+this). The output directory, the log and the parameter dump are created
+before the data are loaded, so even early errors are logged.

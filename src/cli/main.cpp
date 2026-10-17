@@ -10,6 +10,7 @@
 #include "baysor/processing/data_processing/neighborhood_composition.h"
 #include "baysor/processing/data_processing/initialization.h"
 #include "baysor/processing/bmm_algorithm/bmm_algorithm.h"
+#include "baysor/processing/bmm_algorithm/checkpoint.h"
 #include "baysor/processing/bmm_algorithm/molecule_clustering.h"
 #include "baysor/processing/utils/utils.h"
 #include "baysor/processing/utils/convex_hull.h"
@@ -19,7 +20,9 @@
 #include "baysor/reporting/preview_report.h"
 #include "baysor/reporting/run_report.h"
 
+#include "baysor/utils/checkpoint_io.h"
 #include "baysor/utils/general.h"
+#include "baysor/utils/run_control.h"
 #include "baysor/utils/thread_pool.h"
 #include "baysor/utils/xenium.h"
 
@@ -28,7 +31,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -58,18 +63,42 @@ static int resolve_thread_count(int requested) {
 // Subcommand: run
 // ============================================================================
 
+/// Exit code of a run that wrote all core outputs but where an optional
+/// stage (NCV colors, polygons, HTML reports) failed.
+constexpr int kExitCompletedWithErrors = 3;
+
+struct RunArgs {
+    std::string output;
+    OutputStyle output_style = OutputStyle::Legacy;
+    bool plot = false;
+    bool skip_ncv_color = false;
+    std::string polygon_format;
+    std::string count_matrix_format;
+};
+
 int cmd_run(
     const std::string& coordinates,
     RunOptions& opts,
-    const std::string& output,
-    OutputStyle output_style,
-    bool plot,
-    bool skip_ncv_color,
-    const std::string& polygon_format,
-    const std::string& count_matrix_format,
-    const std::string& cli_cmd
+    const RunArgs& args,
+    const OutputPaths& out_paths,
+    const std::string& cli_cmd,
+    RunCheckpoints& checkpoints,
+    int n_threads
 ) {
+    using run_control::set_stage;
+    const OutputStyle output_style = args.output_style;
+    const bool plot = args.plot;
+    const std::string& polygon_format = args.polygon_format;
+    const std::string& count_matrix_format = args.count_matrix_format;
+    const std::string& output = args.output;
+
+    // Written first, so that a failed run keeps a record of its parameters;
+    // rewritten below with the effective values.
+    save_params_toml(opts, cli_cmd, out_paths.params_dump);
+
+    set_stage("loading data");
     spdlog::info("Loading data from '{}'...", coordinates);
+    run_control::test_fail_point("load");
 
     fill_and_check_molecule_input_options(opts.molecules);
     fill_and_check_prior_input_options(opts.prior, opts.molecules.min_molecules_per_cell);
@@ -83,6 +112,7 @@ int cmd_run(
 
     // Load prior segmentation if provided
     if (opts.prior.type != PriorInputType::None) {
+        set_stage("loading the prior segmentation");
         auto [scale, scale_std] = load_prior_segmentation(
             data, opts.prior, opts.molecules.min_molecules_per_cell
         );
@@ -147,8 +177,20 @@ int cmd_run(
     spdlog::info("Using scale={:.2f}, scale_std={}", // GCOVR_EXCL_LINE: gcov artifact
                  opts.segmentation.scale, opts.segmentation.scale_std);
 
+    // Guard unimplemented features
+    if (!opts.segmentation.nuclei_genes.empty() || !opts.segmentation.cyto_genes.empty()) {
+        spdlog::error("--nuclei-genes / --cyto-genes compartment segmentation is not yet implemented.");
+        return 1;
+    }
+
+    // The parameters are final from here on.
+    save_params_toml(opts, cli_cmd, out_paths.params_dump);
+    checkpoints.start(data, params_toml_string(opts, ""), n_threads);
+    const CheckpointStage resume_stage = checkpoints.resume_stage();
+
     double psc = opts.segmentation.prior_segmentation_confidence;
 
+    set_stage("confidence estimation");
     spdlog::info("Estimating confidence...");
     auto conf_details = estimate_confidence_details(data, opts.molecules.confidence_nn_id, psc);
     data.confidence.resize(data.n_molecules());
@@ -157,38 +199,15 @@ int cmd_run(
     }
 
     // Build molecule adjacency graph (MRF), reusing the Delaunay edges of the
-    // confidence step.
-    spdlog::info("Building molecule graph...");
-    auto adj_list = build_molecule_graph(
-        data, /*filter=*/true, /*use_local_gene_similarities=*/false,
-        AdjacencyType::Auto, /*composition_neighborhood=*/0, /*n_gene_pcs=*/0,
-        std::move(conf_details.adjacency));
-
-    // Create output directory
-    {
-        std::string mkdir_cmd = "mkdir -p \"" + output + "\"";
-        if (std::system(mkdir_cmd.c_str()) != 0) {
-            spdlog::warn("Could not create output directory '{}'", output);
-        }
-    }
-    auto out_paths = get_output_paths(output, output_style, count_matrix_format);
-
-    // Set up dual logger: console + log file (matches Julia's setup_logger)
-    {
-        auto console_sink = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
-        auto file_sink    = std::make_shared<spdlog::sinks::basic_file_sink_mt>(
-                                out_paths.log_file, /*truncate=*/true);
-        auto logger = std::make_shared<spdlog::logger>(
-                          "baysor", spdlog::sinks_init_list{console_sink, file_sink});
-        logger->set_level(spdlog::level::info);
-        logger->flush_on(spdlog::level::info);
-        spdlog::set_default_logger(logger);
-    }
-
-    // Guard unimplemented features
-    if (!opts.segmentation.nuclei_genes.empty() || !opts.segmentation.cyto_genes.empty()) {
-        spdlog::error("--nuclei-genes / --cyto-genes compartment segmentation is not yet implemented.");
-        return 1;
+    // confidence step. Not needed when the segmentation is restored.
+    AdjList adj_list;
+    if (resume_stage != CheckpointStage::BmmFinal) {
+        set_stage("building the molecule graph");
+        spdlog::info("Building molecule graph...");
+        adj_list = build_molecule_graph(
+            data, /*filter=*/true, /*use_local_gene_similarities=*/false,
+            AdjacencyType::Auto, /*composition_neighborhood=*/0, /*n_gene_pcs=*/0,
+            std::move(conf_details.adjacency));
     }
 
     int min_mols     = opts.molecules.min_molecules_per_cell;
@@ -203,22 +222,31 @@ int cmd_run(
     // same dispatcher and downstream contract.
     std::vector<int> mol_clusters;
     std::optional<ClusteringResult> clustering_result;
-    {
-        ClusteringOptions clustering_opts;
-        clustering_opts.method = opts.segmentation.cluster_method;
-        clustering_opts.n_clusters = opts.segmentation.n_clusters;
-        clustering_opts.resolution = opts.segmentation.cluster_resolution;
-        clustering_opts.graph_k = opts.segmentation.cluster_graph_k;
-        clustering_opts.spatial_k = opts.plotting.gene_composition_neighborhood;
-        clustering_opts.n_dims = opts.segmentation.cluster_n_dims;
-        clustering_opts.basis_sample_size = opts.segmentation.cluster_basis_sample_size;
+    ClusteringOptions clustering_opts;
+    clustering_opts.method = opts.segmentation.cluster_method;
+    clustering_opts.n_clusters = opts.segmentation.n_clusters;
+    clustering_opts.resolution = opts.segmentation.cluster_resolution;
+    clustering_opts.graph_k = opts.segmentation.cluster_graph_k;
+    clustering_opts.spatial_k = opts.plotting.gene_composition_neighborhood;
+    clustering_opts.n_dims = opts.segmentation.cluster_n_dims;
+    clustering_opts.basis_sample_size = opts.segmentation.cluster_basis_sample_size;
+    const bool graph_clustering =
+        clustering_opts.method == ClusterMethod::Louvain ||
+        clustering_opts.method == ClusterMethod::Leiden;
 
+    if (resume_stage != CheckpointStage::None) {
+        clustering_result = read_clustering_section(checkpoints.reader(), data.n_molecules());
+        if (clustering_result && !clustering_result->assignment.empty()) {
+            mol_clusters = clustering_result->assignment;
+            spdlog::info("Molecule clusters restored from the checkpoint.");
+        }
+    } else {
         const bool run_clustering =
-            clustering_opts.method == ClusterMethod::Louvain ||
-            clustering_opts.method == ClusterMethod::Leiden ||
+            graph_clustering ||
             (clustering_opts.method == ClusterMethod::Mrf && clustering_opts.n_clusters > 1);
 
         if (run_clustering) {
+            set_stage("molecule clustering");
             if (clustering_opts.method == ClusterMethod::Mrf) {
                 spdlog::info("Clustering molecules into {} types (ICA init)...",
                              clustering_opts.n_clusters);
@@ -231,9 +259,7 @@ int cmd_run(
             }
 
             clustering_result = cluster_molecules(
-                (clustering_opts.method == ClusterMethod::Louvain ||
-                 clustering_opts.method == ClusterMethod::Leiden)
-                    ? data.position_matrix() : Eigen::MatrixXd(),
+                graph_clustering ? data.position_matrix() : Eigen::MatrixXd(),
                 data.gene, adj_list, data.confidence,
                 clustering_opts, /*verbose=*/true
             );
@@ -241,86 +267,190 @@ int cmd_run(
                 mol_clusters = clustering_result->assignment;  // 1-based cluster IDs
                 spdlog::info("Molecule clustering complete.");
             }
+            run_control::test_fail_point("clustering");
+            checkpoints.save(CheckpointStage::Clustering, 0, n_iters, [&](CompressedWriter& w) {
+                write_clustering_section(w, clustering_result);
+            });
+            run_control::test_interrupt_point("clustering");
         }
     }
+    if (run_control::stop_requested()) throw RunInterrupted{run_control::stop_signal()};
+
+    // Molecule clusters of the cell stats (an input `cluster` column without clustering)
+    const std::vector<int>& cluster_per_molecule = mol_clusters.empty() ? data.cluster : mol_clusters;
+
+    // Optional stages: a failure is logged and the run goes on with the core outputs.
+    int n_optional_failures = 0;
+    auto optional_stage = [&](const char* key, const char* stage, const std::string& consequence,
+                              const std::function<void()>& fn) {
+        set_stage(stage);
+        try {
+            run_control::test_fail_point(key);
+            fn();
+            return true;
+        } catch (const std::bad_alloc&) {
+            spdlog::error("Out of memory during {}. {}", stage, consequence);
+        } catch (const std::exception& e) {
+            spdlog::error("Error during {}: {}. {}", stage, e.what(), consequence);
+        }
+        ++n_optional_failures;
+        return false;
+    };
 
     // Dispatch on dimensionality
     auto run_segmentation = [&](auto tag) {
         constexpr int N = decltype(tag)::value;
 
-        spdlog::info("Initializing BmmData ({}D)...", N);
-        // adj_list is not needed afterwards: move it instead of keeping two copies.
-        auto bm_data = initialize_bmm_data<N>(
-            data, std::move(adj_list), n_cells, scale, scale_std, psc, min_mols, /*verbose=*/true);
+        SegmentationResult seg;
+        if (resume_stage == CheckpointStage::BmmFinal) {
+            seg = read_segmentation_result(checkpoints.reader(), data.n_molecules());
+            checkpoints.finish_reading();
+            spdlog::info("Segmentation restored from the checkpoint.");
+        } else {
+            set_stage("segmentation");
+            spdlog::info("Initializing BmmData ({}D)...", N);
+            // adj_list is not needed afterwards: move it instead of keeping two copies.
+            auto bm_data = initialize_bmm_data<N>(
+                data, std::move(adj_list), n_cells, scale, scale_std, psc, min_mols, /*verbose=*/true);
 
-        // Wire molecule clusters into BmmData
-        if (!mol_clusters.empty()) {
-            bm_data.cluster_per_molecule = mol_clusters;
+            // Wire molecule clusters into BmmData
+            if (!mol_clusters.empty()) {
+                bm_data.cluster_per_molecule = mol_clusters;
+            }
+
+            // History depth: match Julia's round(iters * 0.1)
+            int history_depth = std::max(1, n_iters / 10);
+
+            BmmLoopControl control;
+            if (resume_stage == CheckpointStage::Bmm) {
+                read_bmm_state(checkpoints.reader(), bm_data);
+                control.start_iter = checkpoints.resume_iteration() + 1;
+                spdlog::info("Segmentation state restored from the checkpoint; continuing with iteration {}.",
+                             control.start_iter);
+            }
+            checkpoints.finish_reading();
+
+            // Periodic checkpoints: every checkpoint_interval, and before the
+            // last history_depth iterations (whose assignment history the
+            // checkpoints do not store) if a tenth of the interval has passed.
+            const bool checkpoints_on = checkpoints.options().enabled;
+            const int last_checkpoint_iter = (opts.segmentation.tol > 0.0) ? 0 : n_iters - history_depth;
+            const double interval = checkpoints.options().interval_seconds;
+            if (checkpoints_on && interval > 0 && opts.segmentation.tol > 0.0) {
+                spdlog::info("No checkpoints during the segmentation iterations with --tol > 0.");
+            }
+            control.after_iteration = [&](int iter, bool can_checkpoint) {
+                run_control::test_interrupt_point("bmm:" + std::to_string(iter));
+                run_control::set_deferrable(checkpoints_on && iter + 1 <= last_checkpoint_iter);
+                const bool stop = run_control::stop_requested();
+                if (checkpoints_on && can_checkpoint) {
+                    const double since = checkpoints.seconds_since_last_save();
+                    const bool due = interval > 0 &&
+                        (since >= interval || (iter == last_checkpoint_iter && since >= interval / 10));
+                    if (stop || due) {
+                        checkpoints.save(CheckpointStage::Bmm, iter, n_iters, [&](CompressedWriter& w) {
+                            write_clustering_section(w, clustering_result);
+                            write_bmm_state(w, bm_data);
+                        });
+                    }
+                }
+                if (stop) throw RunInterrupted{run_control::stop_signal()};
+            };
+
+            spdlog::info("Running segmentation ({} iters, history_depth={}, tol={})...", // GCOVR_EXCL_LINE: gcov artifact
+                         n_iters, history_depth, opts.segmentation.tol);
+            run_control::set_deferrable(checkpoints_on && control.start_iter <= last_checkpoint_iter);
+            // Julia hardcodes min_n_samples=2 in drop_unused_components! — match that exactly.
+            // min_mols = min_molecules_per_cell = display threshold only.
+            bmm(bm_data, /*min_molecules_drop=*/2, n_iters,
+                history_depth,
+                /*verbose=*/true,
+                /*component_split_step=*/3,
+                /*refine=*/true,
+                /*freeze_composition=*/false,
+                /*freeze_position=*/false,
+                /*freeze_components=*/false,
+                opts.segmentation.tol,
+                /*min_molecules_display=*/min_mols,
+                &control);
+            run_control::set_deferrable(false);
+            run_control::test_fail_point("bmm");
+
+            seg = make_segmentation_result(bm_data);
+            checkpoints.save(CheckpointStage::BmmFinal, n_iters, n_iters, [&](CompressedWriter& w) {
+                write_clustering_section(w, clustering_result);
+                write_segmentation_result(w, seg);
+            });
+            run_control::test_interrupt_point("bmm_final");
+            if (run_control::stop_requested()) throw RunInterrupted{run_control::stop_signal()};
         }
 
-        // History depth: match Julia's round(iters * 0.1)
-        int history_depth = std::max(1, n_iters / 10);
-
-        spdlog::info("Running segmentation ({} iters, history_depth={}, tol={})...", // GCOVR_EXCL_LINE: gcov artifact
-                     n_iters, history_depth, opts.segmentation.tol);
-        // Julia hardcodes min_n_samples=2 in drop_unused_components! — match that exactly.
-        // min_mols = min_molecules_per_cell = display threshold only.
-        bmm(bm_data, /*min_molecules_drop=*/2, n_iters,
-            history_depth,
-            /*verbose=*/true,
-            /*component_split_step=*/3,
-            /*refine=*/true,
-            /*freeze_composition=*/false,
-            /*freeze_position=*/false,
-            /*freeze_components=*/false,
-            opts.segmentation.tol,
-            /*min_molecules_display=*/min_mols);
-
-        int n_cells_final = bm_data.n_components();
+        const int n_cells_final = seg.n_cells;
         spdlog::info("Segmentation complete: {} cells.", n_cells_final);
 
         std::vector<std::string> ncv_color;
         std::optional<NcvReportEmbedding> ncv_report;
-        if (!skip_ncv_color) {
-            spdlog::info("Computing neighborhood composition colors...");
-            int ncv_spatial_k = opts.plotting.gene_composition_neighborhood;
-            int ncv_graph_k = opts.segmentation.cluster_graph_k;
-            auto pos = data.position_matrix();
-            const NcvProjectedModel* shared_ncv_model =
-                (clustering_result && clustering_result->ncv_projected_model)
-                    ? clustering_result->ncv_projected_model.get()
-                    : nullptr;
-            if (plot) {
-                ncv_report = gene_composition_report_embedding_streaming(
-                    pos, data.gene, data.n_genes(), data.confidence, ncv_spatial_k,
-                    100000, 20000, 42, 10, ncv_graph_k, shared_ncv_model
-                );
-                ncv_color = ncv_report->colors;
-            } else {
-                ncv_color = gene_composition_color_embedding_streaming(
-                    pos, data.gene, data.n_genes(), data.confidence, ncv_spatial_k,
-                    100000, 20000, 42, 10, ncv_graph_k, shared_ncv_model
-                );
+        if (!args.skip_ncv_color) {
+            const bool ok = optional_stage("ncv", "neighborhood composition colors",
+                "The molecule table is written without the ncv_color column; --skip-ncv-color skips this step.",
+                [&]() {
+                spdlog::info("Computing neighborhood composition colors...");
+                int ncv_spatial_k = opts.plotting.gene_composition_neighborhood;
+                int ncv_graph_k = opts.segmentation.cluster_graph_k;
+                auto pos = data.position_matrix();
+                // Graph clustering shares its NCV model; checkpoints do not
+                // store it, so a resumed run fits it again.
+                if (clustering_result && graph_clustering && !clustering_result->ncv_projected_model) {
+                    spdlog::info("Fitting the NCV model of the molecule clustering again...");
+                    clustering_result->ncv_projected_model = fit_graph_clustering_ncv_model(
+                        pos, data.gene, data.confidence, clustering_opts.spatial_k,
+                        clustering_opts.n_dims, clustering_opts.basis_sample_size);
+                }
+                const NcvProjectedModel* shared_ncv_model =
+                    (clustering_result && clustering_result->ncv_projected_model)
+                        ? clustering_result->ncv_projected_model.get()
+                        : nullptr;
+                if (plot) {
+                    ncv_report = gene_composition_report_embedding_streaming(
+                        pos, data.gene, data.n_genes(), data.confidence, ncv_spatial_k,
+                        100000, 20000, 42, 10, ncv_graph_k, shared_ncv_model
+                    );
+                    ncv_color = ncv_report->colors;
+                } else {
+                    ncv_color = gene_composition_color_embedding_streaming(
+                        pos, data.gene, data.n_genes(), data.confidence, ncv_spatial_k,
+                        100000, 20000, 42, 10, ncv_graph_k, shared_ncv_model
+                    );
+                }
+                run_control::test_interrupt_point("ncv");
+            });
+            if (!ok) {
+                ncv_color.clear();
+                ncv_report.reset();
             }
         }
 
         // Save per-molecule segmentation table
+        set_stage("writing the molecule table");
+        run_control::test_fail_point("molecule_table");
         spdlog::info("Saving segmented molecule table...");
-        const std::vector<double>* ac_ptr = bm_data.assignment_confidence.empty()
-                                            ? nullptr : &bm_data.assignment_confidence;
+        const std::vector<double>* ac_ptr = seg.assignment_confidence.empty()
+                                            ? nullptr : &seg.assignment_confidence;
         if (output_style == OutputStyle::Parquet) {
             save_segmented_df_parquet(
-                data, bm_data.assignment, data.gene_names, out_paths.segmented_df,
+                data, seg.assignment, data.gene_names, out_paths.segmented_df,
                 &ncv_color, ac_ptr, mol_clusters.empty() ? nullptr : &mol_clusters
             );
         } else {
             save_segmented_df(
-                data, bm_data.assignment, data.gene_names, out_paths.segmented_df,
+                data, seg.assignment, data.gene_names, out_paths.segmented_df,
                 &ncv_color, ac_ptr, mol_clusters.empty() ? nullptr : &mol_clusters
             );
         }
 
         // Save per-cell stats CSV
+        set_stage("writing the cell stats");
+        run_control::test_fail_point("cell_stats");
         spdlog::info("Saving cell stats...");
         Eigen::MatrixXd cell_stats_mat;
         std::vector<std::string> cell_stat_col_names;
@@ -328,27 +458,21 @@ int cmd_run(
         // polygons are named exactly like the molecule table (#165); the
         // cell-stats writer reads only the first n_cells_final names.
         int n_cell_names = n_cells_final;
-        for (int a : bm_data.assignment) n_cell_names = std::max(n_cell_names, a);
+        for (int a : seg.assignment) n_cell_names = std::max(n_cell_names, a);
         std::vector<std::string> cell_names(n_cell_names);
         for (int i = 0; i < n_cell_names; ++i) {
             cell_names[i] = "cell_" + std::to_string(i + 1);
         }
         {
-            auto ids_by_cell = split_ids(bm_data.assignment, n_cells_final, true);
-
-            // Precompute lifespan map (guid → lifespan)
-            std::unordered_map<int,int> lifespan_map;
-            if (!bm_data.assignment_history.empty()) {
-                lifespan_map = estimate_component_lifespan(bm_data.assignment_history);
-            }
+            auto ids_by_cell = split_ids(seg.assignment, n_cells_final, true);
 
             // Column names — order matches Julia:
             // cell, x, y, [z,] [cluster,] n_transcripts, density, elongation, area,
             // avg_confidence, [avg_assignment_confidence,] [max_cluster_frac,] [lifespan]
-            bool has_cluster = !bm_data.cluster_per_cell.empty();
-            bool has_ac      = !bm_data.assignment_confidence.empty();
-            bool has_clmol   = !bm_data.cluster_per_molecule.empty();
-            bool has_lspan   = !lifespan_map.empty();
+            bool has_cluster = !seg.cluster_per_cell.empty();
+            bool has_ac      = !seg.assignment_confidence.empty();
+            bool has_clmol   = !cluster_per_molecule.empty();
+            bool has_lspan   = !seg.cell_lifespan.empty();
 
             cell_stat_col_names = {"x", "y"};
             if (N == 3) cell_stat_col_names.push_back("z");
@@ -382,7 +506,7 @@ int cmd_run(
                     sx += data.x[mol]; sy += data.y[mol];
                     if (N == 3 && !data.z.empty()) sz += data.z[mol];
                     sum_conf += data.confidence[mol];
-                    if (has_ac) sum_ac += bm_data.assignment_confidence[mol];
+                    if (has_ac) sum_ac += seg.assignment_confidence[mol];
                 }
                 double denom = np > 0 ? np : 1.0;
 
@@ -393,7 +517,7 @@ int cmd_run(
                 cell_stats_mat(ci, ci_map["n_transcripts"]) = np;
                 cell_stats_mat(ci, ci_map["avg_confidence"]) = sum_conf / denom;
                 if (has_ac)    cell_stats_mat(ci, ci_map["avg_assignment_confidence"]) = sum_ac / denom;
-                if (has_cluster) cell_stats_mat(ci, ci_map["cluster"]) = bm_data.cluster_per_cell[ci];
+                if (has_cluster) cell_stats_mat(ci, ci_map["cluster"]) = seg.cluster_per_cell[ci];
 
                 // --- Convex hull metrics (only for cells with > 2 molecules) ---
                 if (np > 2) {
@@ -427,7 +551,7 @@ int cmd_run(
                 // max_cluster_frac
                 if (has_clmol && np > 0) {
                     std::unordered_map<int,int> cl_cnt;
-                    for (int mol : ids) cl_cnt[bm_data.cluster_per_molecule[mol]]++;
+                    for (int mol : ids) cl_cnt[cluster_per_molecule[mol]]++;
                     int mc = 0;
                     for (auto& [k, v] : cl_cnt) if (v > mc) mc = v;
                     cell_stats_mat(ci, ci_map["max_cluster_frac"]) = static_cast<double>(mc) / np;
@@ -435,9 +559,7 @@ int cmd_run(
 
                 // lifespan
                 if (has_lspan) {
-                    int guid = bm_data.components[ci].guid;
-                    auto it2 = lifespan_map.find(guid);
-                    cell_stats_mat(ci, ci_map["lifespan"]) = (it2 != lifespan_map.end()) ? it2->second : -1;
+                    cell_stats_mat(ci, ci_map["lifespan"]) = seg.cell_lifespan[ci];
                 }
             }
 
@@ -453,33 +575,44 @@ int cmd_run(
         PolygonStack poly_stack;
         bool have_polygons = false;
         if (output_style == OutputStyle::Parquet || polygon_format != "none" || plot) {
-            auto pos = data.position_matrix();
-            auto polys = boundary_polygons_auto(
-                pos, bm_data.assignment, /*estimate_per_z=*/(N == 3), &cell_names, /*verbose=*/true,
-                opts.plotting.max_z_slices);
-            poly_joined = std::move(polys.first);
-            poly_stack = std::move(polys.second);
-            have_polygons = true;
-        }
+            const bool ok = optional_stage("polygons", "cell polygons",
+                "The polygon files are not written.", [&]() {
+                auto pos = data.position_matrix();
+                auto polys = boundary_polygons_auto(
+                    pos, seg.assignment, /*estimate_per_z=*/(N == 3), &cell_names, /*verbose=*/true,
+                    opts.plotting.max_z_slices);
+                poly_joined = std::move(polys.first);
+                poly_stack = std::move(polys.second);
+                have_polygons = true;
 
-        if (output_style == OutputStyle::Parquet || polygon_format != "none") {
-            spdlog::info("Saving cell polygons...");
-            if (output_style == OutputStyle::Parquet) {
-                if (N == 3) {
-                    save_polygon_stack_geoparquet(poly_stack, out_paths);
-                } else {
-                    save_polygons_geoparquet(poly_joined, out_paths.polygons_2d);
+                if (output_style == OutputStyle::Parquet || polygon_format != "none") {
+                    spdlog::info("Saving cell polygons...");
+                    if (output_style == OutputStyle::Parquet) {
+                        if (N == 3) {
+                            save_polygon_stack_geoparquet(poly_stack, out_paths);
+                        } else {
+                            save_polygons_geoparquet(poly_joined, out_paths.polygons_2d);
+                        }
+                    } else {
+                        if (N == 3) {
+                            save_polygon_stack_geojson(poly_stack, out_paths, polygon_format);
+                        } else {
+                            save_polygons_geojson(poly_joined, out_paths.polygons_2d, polygon_format);
+                        }
+                    }
                 }
-            } else {
-                if (N == 3) {
-                    save_polygon_stack_geojson(poly_stack, out_paths, polygon_format);
-                } else {
-                    save_polygons_geojson(poly_joined, out_paths.polygons_2d, polygon_format);
-                }
+            });
+            if (!ok) {
+                poly_joined.clear();
+                poly_stack.clear();
+                have_polygons = false;
             }
         }
 
-        // Save count matrix
+        // Save count matrix: the last core output (pipelines such as sopa take
+        // the count matrix as the sign of a finished run).
+        set_stage("writing the count matrix");
+        run_control::test_fail_point("counts");
         spdlog::info("Saving count matrix...");
         {
             int ng = data.n_genes();
@@ -488,13 +621,13 @@ int cmd_run(
                 cell_names_cm[i] = "cell_" + std::to_string(i + 1);
 
             // Build sparse count matrix: n_cells x n_genes
-            // Using composition_data which is 0-based internally
+            // Using 0-based gene ids
             std::vector<Eigen::Triplet<float>> trips;
-            auto ids_by_cell_cm = split_ids(bm_data.assignment, n_cells_final, true);
+            auto ids_by_cell_cm = split_ids(seg.assignment, n_cells_final, true);
             for (int ci = 0; ci < n_cells_final; ++ci) {
                 std::unordered_map<int,float> cnt;
                 for (int mol : ids_by_cell_cm[ci]) {
-                    int g = bm_data.composition_data[mol];  // 0-based
+                    int g = data.gene[mol] > 0 ? data.gene[mol] - 1 : -1;  // 0-based
                     if (g >= 0 && g < ng) cnt[g] += 1.0f;
                 }
                 for (auto& [g, v] : cnt) {
@@ -517,48 +650,38 @@ int cmd_run(
             }
         }
 
-        // Save parameters dump
-        save_params_toml(opts, cli_cmd, out_paths.params_dump);
-
         if (plot) {
             spdlog::info("Generating HTML run report...");
-            auto diagnostic_html = generate_run_diagnostic_html(
-                data,
-                conf_details.edge_lengths,
-                conf_details.fit_result,
-                conf_details.nn_id,
-                bm_data.assignment,
-                bm_data.n_components_trace,
-                bm_data.assignment_confidence,
-                clustering_result ? &*clustering_result : nullptr,
-                ncv_report ? &*ncv_report : nullptr,
-                cell_stats_mat,
-                cell_stat_col_names,
-                opts.prior,
-                opts.segmentation.scale,
-                opts.segmentation.scale_std
-            );
-            std::ofstream diag_file(out_paths.diagnostic_report);
-            if (!diag_file) {
-                spdlog::warn("Could not write diagnostic report '{}'", out_paths.diagnostic_report);
-            } else {
-                diag_file << diagnostic_html;
-            }
-
-            auto segmentation_html = generate_run_segmentation_html(
-                data,
-                bm_data.assignment,
-                ncv_color,
-                mol_clusters.empty() ? nullptr : &mol_clusters,
-                have_polygons ? &poly_joined : nullptr,
-                opts.plotting.max_plot_size
-            );
-            std::ofstream seg_plot_file(out_paths.molecule_plot);
-            if (!seg_plot_file) {
-                spdlog::warn("Could not write segmentation plot '{}'", out_paths.molecule_plot);
-            } else {
-                seg_plot_file << segmentation_html;
-            }
+            optional_stage("report", "the diagnostic report", "The diagnostic report is not written.", [&]() {
+                auto diagnostic_html = generate_run_diagnostic_html(
+                    data,
+                    conf_details.edge_lengths,
+                    conf_details.fit_result,
+                    conf_details.nn_id,
+                    seg.assignment,
+                    seg.n_components_trace,
+                    seg.assignment_confidence,
+                    clustering_result ? &*clustering_result : nullptr,
+                    ncv_report ? &*ncv_report : nullptr,
+                    cell_stats_mat,
+                    cell_stat_col_names,
+                    opts.prior,
+                    opts.segmentation.scale,
+                    opts.segmentation.scale_std
+                );
+                write_text_file_atomically(out_paths.diagnostic_report, diagnostic_html);
+            });
+            optional_stage("report", "the segmentation plot", "The segmentation plot is not written.", [&]() {
+                auto segmentation_html = generate_run_segmentation_html(
+                    data,
+                    seg.assignment,
+                    ncv_color,
+                    mol_clusters.empty() ? nullptr : &mol_clusters,
+                    have_polygons ? &poly_joined : nullptr,
+                    opts.plotting.max_plot_size
+                );
+                write_text_file_atomically(out_paths.molecule_plot, segmentation_html);
+            });
         }
 
         spdlog::info("Results saved to '{}' in {} style", output, to_string(output_style));
@@ -570,7 +693,108 @@ int cmd_run(
         run_segmentation(std::integral_constant<int, 2>{});
     }
 
+    set_stage("finishing");
+    if (n_optional_failures > 0) {
+        checkpoints.finish(/*keep=*/true);
+        spdlog::error("The run completed with errors: {} optional step(s) failed (see above). "
+                      "The molecule table, cell stats and count matrix are complete.", n_optional_failures);
+        if (checkpoints.has_checkpoint()) {
+            spdlog::error("To redo the failed steps without repeating the segmentation, run: {}",
+                          checkpoints.resume_command());
+        }
+        return kExitCompletedWithErrors;
+    }
+    checkpoints.finish(/*keep=*/false);
     return 0;
+}
+
+// Quotes `arg` for a POSIX shell if needed.
+static std::string shell_quote(const std::string& arg) {
+    if (!arg.empty() && arg.find_first_not_of(
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-+=/.,:%@") == std::string::npos) {
+        return arg;
+    }
+    std::string out = "'";
+    for (char c : arg) {
+        if (c == '\'') out += "'\\''";
+        else out += c;
+    }
+    return out + "'";
+}
+
+// Output directory, log file, signals and checkpoints of `baysor run`, then cmd_run.
+static int run_command(
+    const std::string& coordinates,
+    RunOptions& opts,
+    const RunArgs& args,
+    const CheckpointOptions& checkpoint_opts,
+    const std::string& cli_cmd,
+    const std::string& resume_cmd,
+    int n_threads
+) {
+    // Output directory and log file first: every message of the run, and any
+    // error, reaches the log.
+    const auto out_paths = get_output_paths(args.output, args.output_style, args.count_matrix_format);
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(args.output, ec);
+        if (ec) {
+            spdlog::error("Could not create output directory '{}': {}", args.output, ec.message());
+            return 1;
+        }
+    }
+    // Set up dual logger: console + log file (matches Julia's setup_logger).
+    // A resumed run appends to the log of the interrupted one.
+    try {
+        auto console_sink = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
+        auto file_sink    = std::make_shared<spdlog::sinks::basic_file_sink_mt>(
+                                out_paths.log_file, /*truncate=*/!checkpoint_opts.resume);
+        auto logger = std::make_shared<spdlog::logger>(
+                          "baysor", spdlog::sinks_init_list{console_sink, file_sink});
+        logger->set_level(spdlog::level::info);
+        logger->flush_on(spdlog::level::info);
+        spdlog::set_default_logger(logger);
+    } catch (const spdlog::spdlog_ex& e) {
+        spdlog::error("Cannot write the log file '{}': {}", out_paths.log_file, e.what());
+        return 1;
+    }
+
+    // Before any other thread starts: the threads inherit the signal mask.
+    run_control::install_signal_handling();
+    if (checkpoint_opts.resume) spdlog::info("==================== resumed run ====================");
+    spdlog::info("Baysor {}: {}", BAYSOR_VERSION, cli_cmd);
+    set_thread_pool_size(n_threads);
+    spdlog::info("Using {} threads", n_threads);
+
+    RunCheckpoints checkpoints(checkpoint_opts, resume_cmd, coordinates, BAYSOR_VERSION);
+    auto log_hint = [&]() {
+        checkpoints.sync();
+        const std::string hint = checkpoints.resume_hint();
+        if (!hint.empty()) spdlog::error("{}", hint);
+    };
+    try {
+        return cmd_run(coordinates, opts, args, out_paths, cli_cmd, checkpoints, n_threads);
+    } catch (const RunInterrupted& e) {
+        checkpoints.sync();
+        spdlog::error("Interrupted by {} during {}.", run_control::signal_name(e.signal), run_control::stage());
+        if (checkpoints.has_checkpoint()) {
+            log_hint();
+        } else {
+            spdlog::error("No checkpoint was written: the run has to start from the beginning.");
+        }
+        return e.exit_code();
+    } catch (const CheckpointMismatch& e) {
+        spdlog::error("{}", e.what());
+        return 1;
+    } catch (const std::bad_alloc&) {
+        spdlog::error("Out of memory during {}.", run_control::stage());
+        log_hint();
+        return 1;
+    } catch (const std::exception& e) {
+        spdlog::error("Error during {}: {}", run_control::stage(), e.what());
+        log_hint();
+        return 1;
+    }
 }
 
 // ============================================================================
@@ -860,6 +1084,24 @@ int main(int argc, char* argv[]) {
         "Label for unassigned cells in prior segmentation (default: 0)");
     add_threads_option(run);
 
+    bool run_resume = false;
+    bool run_no_checkpoints = false;
+    bool run_keep_checkpoints = false;
+    std::string run_checkpoint_dir;
+    std::string run_checkpoint_interval = "30m";
+    auto* resume_flag = run->add_flag("--resume", run_resume,
+        "Continue an interrupted run from its checkpoint (starts from the beginning if there is none)");
+    auto* no_checkpoints_flag = run->add_flag("--no-checkpoints", run_no_checkpoints,
+        "Do not write checkpoints");
+    resume_flag->excludes(no_checkpoints_flag);
+    run->add_option("--checkpoint-interval", run_checkpoint_interval,
+        "Time between checkpoints during the segmentation iterations, e.g. 30m, 1h, 90s; "
+        "0 = checkpoints only after molecule clustering and after segmentation (default: 30m)");
+    run->add_option("--checkpoint-dir", run_checkpoint_dir,
+        "Checkpoint directory (default: <output>/checkpoint)");
+    run->add_flag("--keep-checkpoints", run_keep_checkpoints,
+        "Keep the checkpoint after a successful run");
+
     // ---- preview ----
     auto* preview = add_subcommand("preview", "Plot a dataset preview");
 
@@ -952,10 +1194,13 @@ int main(int argc, char* argv[]) {
     // ---- Parse ----
     CLI11_PARSE(app, argc, argv);
 
-    // Configure the global thread pool once, before any parallel work.
-    int n_threads = resolve_thread_count(opts.threads);
-    set_thread_pool_size(n_threads);
-    spdlog::info("Using {} threads", n_threads);
+    // The global thread pool is configured once, before any parallel work
+    // (for `run`, after its signal handling is set up).
+    const int n_threads = resolve_thread_count(opts.threads);
+    auto start_thread_pool = [n_threads]() {
+        set_thread_pool_size(n_threads);
+        spdlog::info("Using {} threads", n_threads);
+    };
 
     // Reconstruct CLI command string for params dump
     std::string cli_cmd;
@@ -1016,10 +1261,42 @@ int main(int argc, char* argv[]) {
                 spdlog::error("Either prior_segmentation or --scale must be provided.");
                 return 1;
             }
-            return cmd_run(resolved_run_input, opts, run_output, output_style,
-                           run_plot, run_skip_ncv_color, run_polygon_format, run_count_format, cli_cmd);
+            RunArgs run_args;
+            run_args.output = run_output;
+            run_args.output_style = output_style;
+            run_args.plot = run_plot;
+            run_args.skip_ncv_color = run_skip_ncv_color;
+            run_args.polygon_format = run_polygon_format;
+            run_args.count_matrix_format = run_count_format;
+            CheckpointOptions checkpoint_opts;
+            try {
+                checkpoint_opts.interval_seconds = run_control::parse_duration_seconds(run_checkpoint_interval);
+            } catch (const std::exception& e) {
+                spdlog::error("--checkpoint-interval: {}", e.what());
+                return 1;
+            }
+            checkpoint_opts.enabled = !run_no_checkpoints;
+            checkpoint_opts.resume = run_resume;
+            checkpoint_opts.keep = run_keep_checkpoints;
+            checkpoint_opts.dir = run_checkpoint_dir.empty()
+                ? (std::filesystem::path(run_output) / "checkpoint").string()
+                : run_checkpoint_dir;
+
+            // The command that resumes this run
+            std::string resume_cmd;
+            bool has_resume = false;
+            for (int i = 0; i < argc; ++i) {
+                if (i > 0) resume_cmd += " ";
+                resume_cmd += shell_quote(argv[i]);
+                has_resume = has_resume || std::string(argv[i]) == "--resume";
+            }
+            if (!has_resume) resume_cmd += " --resume";
+
+            return run_command(resolved_run_input, opts, run_args, checkpoint_opts,
+                               cli_cmd, resume_cmd, n_threads);
         }
 
+        start_thread_pool();
         if (preview->parsed()) {
             return cmd_preview(resolve_xenium_input(prev_coordinates), opts, prev_output);
         }

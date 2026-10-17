@@ -2,11 +2,24 @@
 
 #include "baysor/processing/models/bmm_data.h"
 #include <cstdint>
+#include <functional>
 
 namespace baysor {
 
 struct EstepStats {
     std::int64_t n_changed = 0;
+};
+
+/// Hooks of the BMM loop for checkpoints and interruptions.
+struct BmmLoopControl {
+    /// Above 1: the loop state after iteration start_iter - 1 was restored
+    /// (read_bmm_state); the loop skips the initial M-step and continues
+    /// with iteration start_iter.
+    int start_iter = 1;
+    /// Called after every iteration, after its M-step and tracing.
+    /// `can_checkpoint`: no assignment history is recorded yet, so the loop
+    /// state can be saved with write_bmm_state. May throw to stop the loop.
+    std::function<void(int iter, bool can_checkpoint)> after_iteration;
 };
 
 /// Run the main BMM segmentation algorithm (EM loop).
@@ -28,7 +41,8 @@ void bmm(BmmData<N>& data,
          bool freeze_position = false,
          bool freeze_components = false,
          double tol = 0.0,
-         int min_molecules_display = 0);  ///< display threshold (0 = same as min_molecules_drop)
+         int min_molecules_display = 0,  ///< display threshold (0 = same as min_molecules_drop)
+         BmmLoopControl* control = nullptr);
 
 /// E-step: reassign molecules to components based on spatial + expression density.
 /// `rng_salt` keys the multi-threaded per-chunk RNG streams (pass the iteration
