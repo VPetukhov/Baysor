@@ -2,6 +2,30 @@
 
 All notable changes to the C++ line of Baysor are documented here.
 
+## [Unreleased]
+
+### Added
+
+- `baysor run --dry-run` predicts peak memory and CPU/wall time for the same
+  arguments without segmenting, and compares the prediction with the available
+  memory (it applies `--min-qv`, the coordinate bounds and the gene filters
+  cheaply, from the Parquet footer and one streaming pass for CSV). Every run
+  logs the same estimate after loading and warns, with remedies, when the
+  predicted peak exceeds `MemAvailable` or the remaining cgroup v2 memory.
+- `--crop auto` / `--crop auto:N` for `run` and `preview` chooses a
+  deterministic representative window (dense, in tissue, gene composition
+  close to the whole dataset) in 2D or 3D and records the chosen bounds in
+  `segmentation_params.dump.toml`, so the run can be reproduced with explicit
+  `--x-min/...`.
+- A "Large datasets and resources" documentation page with the fitted resource
+  model, its measured error band and crop examples.
+
+### Changed
+
+- The parameter dump writes finite coordinate bounds with enough digits to
+  reproduce them exactly (previously six significant digits). Infinite bounds
+  are unchanged.
+
 ## [cpp-0.9.0] — 2026-10-02
 
 ### Added

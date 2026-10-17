@@ -392,6 +392,21 @@ RunOptions load_config(const std::string& path) {
 // save_params_toml — serialise RunOptions to a TOML dump (matches Julia format)
 // ============================================================================
 
+namespace {
+
+/// Coordinate bounds are written with enough digits to reproduce the exact
+/// double (an automatic crop records its window here), while infinite bounds
+/// keep the plain `inf` / `-inf` text of earlier versions.
+std::string format_bound(double value) {
+    if (!std::isfinite(value)) return value > 0 ? "inf" : "-inf";
+    std::ostringstream os;
+    os.precision(10);
+    os << value;
+    return os.str();
+}
+
+} // anonymous namespace
+
 void save_params_toml(const RunOptions& opts, const std::string& cli_cmd,
                       const std::string& path) {
     std::ofstream f(path);
@@ -412,12 +427,12 @@ void save_params_toml(const RunOptions& opts, const std::string& cli_cmd,
     f << "min_molecules_per_cell = " << opts.molecules.min_molecules_per_cell << "\n";
     f << "confidence_nn_id = " << opts.molecules.confidence_nn_id << "\n";
     f << "min_qv = " << opts.molecules.min_qv << "\n";
-    f << "x_min = " << opts.molecules.x_min << "\n";
-    f << "x_max = " << opts.molecules.x_max << "\n";
-    f << "y_min = " << opts.molecules.y_min << "\n";
-    f << "y_max = " << opts.molecules.y_max << "\n";
-    f << "z_min = " << opts.molecules.z_min << "\n";
-    f << "z_max = " << opts.molecules.z_max << "\n";
+    f << "x_min = " << format_bound(opts.molecules.x_min) << "\n";
+    f << "x_max = " << format_bound(opts.molecules.x_max) << "\n";
+    f << "y_min = " << format_bound(opts.molecules.y_min) << "\n";
+    f << "y_max = " << format_bound(opts.molecules.y_max) << "\n";
+    f << "z_min = " << format_bound(opts.molecules.z_min) << "\n";
+    f << "z_max = " << format_bound(opts.molecules.z_max) << "\n";
 
     f << "\n[prior]\n";
     const char* prior_type = "none";

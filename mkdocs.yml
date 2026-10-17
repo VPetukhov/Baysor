@@ -60,6 +60,7 @@ nav:
       - Summary: summary.md
       - Cell segmentation: run.md
       - Dataset preview: preview.md
+      - Large datasets and resources: resources.md
       - Segmentation-free analysis: segfree.md
       - Configuration: configuration.md
       - Xenium workflow: xenium.md

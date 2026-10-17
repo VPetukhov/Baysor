@@ -60,6 +60,15 @@ also apply to `preview` and `segfree`.
 | `--tol` | `0` | Stop when fewer than this fraction of molecules change assignment over 20 consecutive iterations; `0` runs all iterations. |
 | `--n-cells-init` | auto | Initial cell count; derived from molecule count and `-m`, reduced when a prior is available. |
 
+### Resources and cropping
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--crop` | off | `auto` or `auto:N` (N target molecules, default `150000`): choose a dense, representative window and record it in the params dump. `run` and `preview`. |
+| `--dry-run` | off | Predict peak memory, CPU and wall time for these inputs and exit without segmenting. `run` only. |
+
+See [Large datasets and resources](resources.md).
+
 ### Clustering
 
 | Option | Default | Meaning |
@@ -101,6 +110,7 @@ In addition to the [shared options](#input-and-threads-all-subcommands):
 
 | Option | Default | Meaning |
 | --- | --- | --- |
+| `--crop` | off | `auto` or `auto:N`: preview a representative window instead of the whole dataset. |
 | `-o, --output` | `preview.html` | Output HTML file, not a directory. |
 
 ## Segmentation-free analysis (`segfree`)

@@ -4,6 +4,8 @@
 #include <spdlog/sinks/stdout_color_sinks.h>
 
 #include "baysor/utils/options.h"
+#include "baysor/utils/resource_estimate.h"
+#include "baysor/data_loading/crop.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/data_loading/prior_segmentation.h"
 #include "baysor/processing/data_processing/noise_estimation.h"
@@ -28,6 +30,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <new>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -55,6 +58,80 @@ static int resolve_thread_count(int requested) {
 }
 
 // ============================================================================
+// Resource estimate / auto crop helpers
+// ============================================================================
+
+/// Resource estimate of a run with the given options, logged by every run and
+/// used for the early out-of-memory warning.
+static ResourceEstimate estimate_for_run(
+    std::int64_t n_molecules,
+    int n_genes,
+    int n_dims,
+    int n_threads,
+    bool ncv_colors,
+    bool plot
+) {
+    ResourceEstimateInputs inputs;
+    inputs.n_molecules = n_molecules;
+    inputs.n_genes = n_genes;
+    inputs.n_dims = n_dims;
+    inputs.threads = n_threads;
+    inputs.ncv_colors = ncv_colors;
+    inputs.plot = plot;
+    return estimate_resources(inputs);
+}
+
+/// Warn when the predicted peak does not fit into the memory this process may
+/// still allocate. `stage` names the check for the log.
+static void warn_if_estimate_exceeds_memory(
+    const ResourceEstimate& estimate,
+    const std::string& stage,
+    bool include_plot_advice
+) {
+    const MemoryBudget budget = query_memory_budget();
+    if (!budget.known) return;
+    if (estimate.peak_rss_bytes <= budget.available_bytes) return;
+
+    std::string remedies = "--crop auto, fewer threads (--threads)";
+    remedies += ", --skip-ncv-color";
+    if (include_plot_advice) remedies += ", no -p/--plot";
+    spdlog::warn(
+        "{}: the predicted peak memory ({}) exceeds the available memory ({}); "
+        "this run may be killed. Try {}.",
+        stage, format_bytes(estimate.peak_rss_bytes), format_bytes(budget.available_bytes),
+        remedies);
+}
+
+/// Apply `--crop auto[:N]` to the molecule input options.
+///
+/// The chosen window is written into the coordinate bounds, so loading, the
+/// prior and the parameter dump all see the same explicit bounds.
+static AutoCropResult apply_auto_crop(
+    const std::string& path,
+    const std::string& spec,
+    RunOptions& opts
+) {
+    AutoCropRequest request = parse_crop_spec(spec);
+    spdlog::info("Choosing an automatic crop of about {} molecules from '{}'...",
+                 request.target_molecules, path);
+    AutoCropResult crop = select_auto_crop(path, opts.molecules, request);
+    spdlog::info("{}", format_auto_crop(crop));
+    if (!crop.cropped) return crop;
+
+    opts.molecules.x_min = crop.x_min;
+    opts.molecules.x_max = crop.x_max;
+    opts.molecules.y_min = crop.y_min;
+    opts.molecules.y_max = crop.y_max;
+    if (crop.is_3d) {
+        opts.molecules.z_min = crop.z_min;
+        opts.molecules.z_max = crop.z_max;
+    }
+    spdlog::info("Auto crop bounds (recorded in the params dump): {}",
+                 auto_crop_bounds_args(crop));
+    return crop;
+}
+
+// ============================================================================
 // Subcommand: run
 // ============================================================================
 
@@ -79,6 +156,7 @@ int cmd_run(
     spdlog::info("Loaded {} transcripts, {} genes.", data.n_molecules(), data.n_genes());
 
     fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell, data.n_genes());
+
     const bool infer_n_cells_init = opts.segmentation.n_cells_init <= 0;
 
     // Load prior segmentation if provided
@@ -189,6 +267,17 @@ int cmd_run(
     if (!opts.segmentation.nuclei_genes.empty() || !opts.segmentation.cyto_genes.empty()) {
         spdlog::error("--nuclei-genes / --cyto-genes compartment segmentation is not yet implemented.");
         return 1;
+    }
+
+    // Resource estimate of the loaded data. Logged once, after the dual
+    // console+file logger is in place, so it also reaches segmentation_log.log,
+    // and before the expensive segmentation stages.
+    {
+        const ResourceEstimate estimate = estimate_for_run(
+            data.n_molecules(), data.n_genes(), data.n_dims(),
+            resolve_thread_count(opts.threads), !skip_ncv_color, plot);
+        spdlog::info("{}", format_estimate_summary(estimate));
+        warn_if_estimate_exceeds_memory(estimate, "Resource check", plot);
     }
 
     int min_mols     = opts.molecules.min_molecules_per_cell;
@@ -764,6 +853,8 @@ int main(int argc, char* argv[]) {
     std::string run_cluster_method = cluster_method_to_string(opts.segmentation.cluster_method);
     bool run_plot = false;
     bool run_skip_ncv_color = false;
+    bool run_dry_run = false;
+    std::string run_crop;
 
     run->add_option("coordinates", run_coordinates,
         "CSV/Parquet molecule table, or a Xenium experiment.xenium manifest")
@@ -821,6 +912,13 @@ int main(int argc, char* argv[]) {
         "Minimum z coordinate to keep during input loading");
     run->add_option("--z-max", opts.molecules.z_max,
         "Maximum z coordinate to keep during input loading");
+    run->add_option("--crop", run_crop,
+        "Pick a representative window automatically: 'auto' or 'auto:N' "
+        "(N target molecules, default 150000). Writes the chosen bounds into the "
+        "params dump; combine with --x-min/... to crop inside a region");
+    run->add_flag("--dry-run", run_dry_run,
+        "Predict peak memory and CPU/wall time for these inputs, then exit "
+        "without segmenting");
     run->add_option("--nuclei-genes", opts.segmentation.nuclei_genes,
         "Comma-separated list of nuclei-specific genes");
     run->add_option("--cyto-genes", opts.segmentation.cyto_genes,
@@ -865,6 +963,7 @@ int main(int argc, char* argv[]) {
 
     std::string prev_coordinates;
     std::string prev_output = "preview.html";
+    std::string prev_crop;
 
     preview->add_option("coordinates", prev_coordinates,
         "CSV/Parquet molecule table, or a Xenium experiment.xenium manifest")
@@ -897,6 +996,9 @@ int main(int argc, char* argv[]) {
         "Minimum z coordinate to keep during input loading");
     preview->add_option("--z-max", opts.molecules.z_max,
         "Maximum z coordinate to keep during input loading");
+    preview->add_option("--crop", prev_crop,
+        "Pick a representative window automatically: 'auto' or 'auto:N' "
+        "(N target molecules, default 150000)");
     preview->add_option("-o,--output", prev_output,
         "Output HTML file (default: preview.html)");
     preview->add_flag("--force-2d", opts.molecules.force_2d,
@@ -1012,6 +1114,17 @@ int main(int argc, char* argv[]) {
             if (opts.segmentation.scale > 0) {
                 opts.prior.estimate_scale_from_prior = false;
             }
+            if (!run_crop.empty()) {
+                apply_auto_crop(resolved_run_input, run_crop, opts);
+            }
+            if (run_dry_run) {
+                DatasetSummary summary = summarize_dataset(resolved_run_input, opts.molecules);
+                ResourceEstimate estimate = estimate_for_run(
+                    summary.n_molecules, summary.n_genes, summary.has_z ? 3 : 2,
+                    n_threads, !run_skip_ncv_color, run_plot);
+                std::cout << format_estimate_report(estimate);
+                return 0;
+            }
             if (opts.prior.type == PriorInputType::None && opts.segmentation.scale <= 0) {
                 spdlog::error("Either prior_segmentation or --scale must be provided.");
                 return 1;
@@ -1021,9 +1134,20 @@ int main(int argc, char* argv[]) {
         }
 
         if (preview->parsed()) {
-            return cmd_preview(resolve_xenium_input(prev_coordinates), opts, prev_output);
+            std::string preview_input = resolve_xenium_input(prev_coordinates);
+            if (!prev_crop.empty()) {
+                apply_auto_crop(preview_input, prev_crop, opts);
+            }
+            return cmd_preview(preview_input, opts, prev_output);
         }
         return cmd_segfree(resolve_xenium_input(sf_coordinates), opts, sf_k_neighbors, sf_output);
+    } catch (const std::bad_alloc&) {
+        spdlog::error(
+            "Out of memory: the allocation failed before the run could finish. "
+            "Run on a smaller window (--crop auto), use fewer threads (--threads), "
+            "skip the NCV colours (--skip-ncv-color) or drop -p/--plot; "
+            "`baysor run --dry-run` predicts the peak memory for the same arguments.");
+        return 1;
     } catch (const std::exception& e) {
         spdlog::error("{}", e.what());
         return 1;

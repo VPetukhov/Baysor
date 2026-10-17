@@ -214,10 +214,12 @@ add_library(baysor_lib
     # Utils
     src/utils/general.cpp
     src/utils/options.cpp
+    src/utils/resource_estimate.cpp
     src/utils/thread_pool.cpp
     src/utils/xenium.cpp
 
     # Data loading
+    src/data_loading/crop.cpp
     src/data_loading/data.cpp
     src/data_loading/prior_segmentation.cpp
 

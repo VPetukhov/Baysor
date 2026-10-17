@@ -6,7 +6,9 @@ of molecules, threads and genes. For what the segmentations look like, see
 
 *All numbers were measured on an old server CPU (Intel Xeon E5-2670, Sandy
 Bridge generation, 2011–2012); current hardware is expected to be noticeably
-faster.*
+faster. `baysor run --dry-run` predicts these numbers for your own data from
+the model fitted to the tables below; see
+[Large datasets and resources](../resources.md).*
 
 ??? info "Measurement setup"
 
