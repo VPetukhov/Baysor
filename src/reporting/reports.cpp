@@ -444,7 +444,8 @@ MapRaster build_map_raster(const Context& c) {
     }
     m.n_cells = static_cast<int>(m.cell_x.size());
     auto cell_h = [&](double tissue_area) {
-        if (m.n_cells == 0 || !(tissue_area > 0)) return h;
+        // Without cells (preview): one cell diameter.
+        if (m.n_cells == 0 || !(tissue_area > 0)) return 2.0 * h;
         const double lambda = m.n_cells / tissue_area;
         return std::max(h, std::sqrt(kTargetCellNeff / (4.0 * kPi * lambda)));
     };

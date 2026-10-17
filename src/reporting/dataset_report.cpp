@@ -568,11 +568,11 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
             maps.push_back(std::move(m));
         }
         // Kernel density maps of the chosen genes on a raster of at most
-        // 1.5 Mpx: bandwidth h_cell (a few cells), since genes are expressed
+        // small_map_max_mpx: bandwidth h_cell (a few cells), since genes are expressed
         // per cell and single-cell resolution makes rare genes a set of dots.
         const MapRaster& mr = *c.mr;
         BBox gb{mr.win.x0, mr.win.y0, mr.win.x1(), mr.win.y1()};
-        const double pg = std::max(mr.win.um_per_px, std::sqrt(gb.width() * gb.height() / 1.5e6));
+        const double pg = std::max(mr.win.um_per_px, std::sqrt(gb.width() * gb.height() / (c.st.small_map_max_mpx * 1e6)));
         const RasterWindow gw = window_for_bbox(gb, pg);
         const double hg = std::max(mr.h_cell, 2.0 * pg);
         const double hc = std::max(mr.h_mol, 2.0 * pg);
