@@ -18,6 +18,7 @@ baysor run -m 30 -s 8 --output-style parquet -o out molecules.csv
 | Gene × cell count matrix | `segmentation_counts.loom` or `segmentation_counts.tsv` | `feature_matrix.h5` |
 | [Expected counts](#expected-counts) | Loom layer `expected`, or `segmentation_counts_expected.tsv` | `feature_matrix_expected.h5` |
 | Config values and invocation | `segmentation_params.dump.toml` | `run_params.toml` |
+| Provenance record | `run_info.json` | `run_info.json` |
 | Log | `segmentation_log.log` | `run.log` |
 
 While a run is in progress, the directory also holds the run's checkpoint in

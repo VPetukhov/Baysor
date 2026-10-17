@@ -31,7 +31,14 @@ Start with [Cell segmentation](run.md) for a working command.
 - Replace dotted Julia-era overrides such as
   `--config.data.exclude-genes='Blank*'` with flat flags such as
   `--exclude-genes 'Blank*'`, or edit the TOML config passed with `-c`.
-- Use `--threads` or `OMP_NUM_THREADS`, not `JULIA_NUM_THREADS`.
+- Use `--threads` or `OMP_NUM_THREADS`, not `JULIA_NUM_THREADS` (Baysor warns
+  when `JULIA_NUM_THREADS` is set and neither of the others is).
+- Common Julia-era flags now print a one-line migration hint instead of a bare
+  "argument was not expected": `--save-polygons` → `--polygon-format`,
+  `--no-ncv-estimation` → `--skip-ncv-color`, `-i` → `--iters` and `-n` →
+  `--n-clusters`. Dotted `--config.*` overrides point at the flat flags.
+- `run -o` takes a **directory**; a value ending in `.csv`/`.json`/`.tsv`/
+  `.loom`/`.html` gets a warning, since the run writes several files.
 - TIFF masks and `:column_name` priors remain supported; MATLAB `.mat` masks
   are not. CSV / Parquet [boundary tables](priors.md) are also accepted.
 - Compartment options (`--nuclei-genes` / `--cyto-genes`) are not implemented
@@ -47,6 +54,10 @@ Most existing configs can be reused, but check the
 [C++ key reference](configuration.md#config-key-reference) for behavior:
 
 - `[data]` is an alias for `[molecules]`.
+- Unknown sections and keys are reported with a did-you-mean suggestion
+  (dashed keys are matched after replacing `-` with `_`); `--strict-config`
+  turns the warning into an error. See
+  [Unknown sections and keys](configuration.md#unknown-sections-and-keys).
 - Prefer `[prior]` for prior settings. The old
   `[segmentation].unassigned_prior_label` and
   `[segmentation].estimate_scale_from_centers` remain accepted.

@@ -49,7 +49,11 @@ above. This is the recommended mode for Xenium; see its
 
 `--unassigned-prior-label` identifies the value meaning no assignment
 (default `0`; the Xenium preset uses `UNASSIGNED`). It does not control final
-cell names.
+cell names. Independently of that label, a null or empty value and the
+common missing-data spellings `UNASSIGNED`, `NaN`, `NA`, `null` and `none`
+(case-insensitive) are always treated as unassigned, so a pandas column with
+`NaN` or an Xenium `UNASSIGNED` column is not read as one giant prior
+segment.
 
 ### Image masks: TIFF
 

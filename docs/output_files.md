@@ -170,7 +170,27 @@ column per cell name, with one row per gene. Shape: `G × (1 + C)`.
 
 Config values used by the pipeline, with the CLI invocation in a comment on
 the first line. Keep the original config and command for reproducibility:
-not every setting is serialized (for example, `tol` is omitted).
+not every setting is serialized. The Baysor version and git commit are in
+`run_info.json` rather than here, so default dumps stay byte-identical.
+
+### `run_info.json`
+
+Small provenance record of the run, written at the start (so a failed run
+keeps it) and named the same in both output styles:
+
+```json
+{
+  "baysor_version": "0.9.0",
+  "git_commit": "3bda17f",
+  "command": "baysor run -m 30 -s 8 molecules.csv",
+  "threads": 4,
+  "input": { "path": "molecules.csv", "size_bytes": 1234567 },
+  "prior": { "path": "mask.tiff", "size_bytes": 89012 }
+}
+```
+
+`prior` is present only for image and boundary priors. This is the file to
+quote when reporting a problem; it records which Baysor produced the run.
 
 ### `segmentation_log.log`
 
@@ -256,6 +276,11 @@ GeoParquet metadata match `cell_boundaries.parquet`.
 ### `run_params.toml`
 
 Same config dump and limitations as `segmentation_params.dump.toml`.
+
+### `run_info.json`
+
+Same provenance record as in legacy output (see
+[`run_info.json`](#run_infojson)).
 
 ### `run.log`
 

@@ -77,6 +77,24 @@ All notable changes to the C++ line of Baysor are documented here.
   `--dry-run` estimate includes. A resumed run writes the same expected
   counts: the checkpoint after the segmentation stores the matrix, and the
   option is part of the `--resume` parameter check.
+- Provenance record `run_info.json` in the output directory: Baysor version,
+  git commit, full command, thread count and input (and prior) file sizes. It
+  is written at the start, so a failed run keeps it, and it is separate from
+  the parameter dump so default dumps stay byte-identical. The version and
+  commit are also logged at startup.
+- `--strict-config` turns an unknown config section or key into an error. By
+  default they are reported on stderr and in the log with a did-you-mean
+  suggestion (`[segmentationx]` → `[segmentation]`, dashed
+  `min-molecules-per-cell` → `min_molecules_per_cell`).
+- `.csv.gz` / `.tsv.gz` (and `.zst`) molecule tables are decompressed on the
+  fly with Arrow's streaming codec, fixing the Xenium-manifest fallback to
+  `transcripts.csv.gz`.
+- A `Prior diagnostics:` log line on every run with a prior: prior type,
+  number of retained segments, share of molecules inside the prior and the
+  molecule bounding box (next to the mask size for image priors). Null / empty
+  prior values and the spellings `UNASSIGNED`, `NaN`, `NA`, `null` and `none`
+  are always treated as unassigned, so a `NaN` or `UNASSIGNED` column is no
+  longer read as one giant prior segment.
 
 ### Changed
 
@@ -124,6 +142,20 @@ All notable changes to the C++ line of Baysor are documented here.
 - The parameter dump writes finite coordinate bounds with enough digits to
   reproduce them exactly (previously six significant digits). Infinite bounds
   are unchanged.
+- Warnings and errors also go to **stderr** (stdout and the log file keep
+  them), so pipelines that keep stderr see why a run failed. The 0-cell and
+  invalid-input errors keep their stderr-only behavior.
+- After the noise model, a scale/unit check warns when `scale` is more than
+  about 30× or less than about 0.3× the median signal nearest-neighbour
+  distance, and when the scale and molecule density imply an expected
+  molecules-per-cell far from `-m`. Both usually mean µm/pixel confusion.
+- Julia-era flags print a one-line migration hint: `--save-polygons` →
+  `--polygon-format`, `--no-ncv-estimation` → `--skip-ncv-color`, `-i` →
+  `--iters`, `-n` → `--n-clusters`, and dotted `--config.*` overrides. `run -o`
+  warns when the value looks like a file (`.csv`, `.json`, …), and a set
+  `JULIA_NUM_THREADS` warns when neither `-t` nor `OMP_NUM_THREADS` is given.
+- The "must be positive" error for `min_molecules_per_cell` names `-m` /
+  `--min-molecules-per-cell` and the config key.
 
 ### Fixed
 
