@@ -91,6 +91,7 @@ Use `[molecules]` in new configs. `[data]` is an alias; if both are present,
 | `iters` | int | `500` | Maximum segmentation iterations. |
 | `tol` | float | `0` | Stop when fewer than this fraction of molecules change assignment over 20 consecutive iterations; `0` runs all iterations. |
 | `n_cells_init` | int | `0` | Auto = `2 * floor(n_molecules / m)`, reduced when a prior is available. |
+| `expected_counts` | bool | `true` | Also write the [expected-count matrix](outputs.md#expected-counts); `false` is the same as `--no-expected-counts`. Written to the params dump only when `false`; part of the `--resume` parameter check. |
 | `nuclei_genes`, `cyto_genes` | string | empty | Not implemented in C++; setting either makes `run` fail. |
 | `estimate_scale_from_centers` | bool | `true` | Compatibility alias for `[prior].estimate_scale_from_prior`. |
 | `unassigned_prior_label` | string | `0` | Compatibility alias for `[prior].unassigned_label`. |

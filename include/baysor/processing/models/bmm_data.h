@@ -4,6 +4,7 @@
 #include "baysor/processing/models/adj_list.h"
 #include "baysor/processing/models/assignment_history.h"
 #include "baysor/processing/models/bmm_workspace.h"
+#include "baysor/processing/models/expected_counts.h"
 #include <vector>
 #include <string>
 #include <any>
@@ -59,6 +60,12 @@ struct BmmData {
 
     // --- Output: per-molecule assignment confidence (fraction of history agreeing with final) ---
     std::vector<double> assignment_confidence;
+
+    // --- Expected counts (optional output; see expected_counts.h) ---
+    /// When set, bmm() sums the E-step posterior over the history window into
+    /// it. Read-only with respect to the algorithm: the result does not change.
+    ExpectedCountsAccumulator* expected_counts = nullptr;
+    bool expected_counts_active = false;   ///< set by bmm() for window iterations
 
     // --- Scratch buffers of the BMM loop (no algorithm state) ---
     BmmWorkspace workspace;

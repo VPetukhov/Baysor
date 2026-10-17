@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <sstream>
 #include <utility>
@@ -189,6 +190,18 @@ void write_segmentation_result(CompressedWriter& w, const SegmentationResult& r)
     w.vec(r.cluster_per_cell);
     w.vec(r.cell_lifespan);
     write_trace(w, r.n_components_trace);
+    const std::uint8_t has_expected = r.expected_counts.has_value() ? 1 : 0;
+    w.pod(has_expected);
+    if (has_expected) {
+        Eigen::SparseMatrix<float, Eigen::RowMajor> m = *r.expected_counts;
+        m.makeCompressed();
+        w.pod(static_cast<std::int64_t>(m.rows()));
+        w.pod(static_cast<std::int64_t>(m.cols()));
+        const auto nnz = static_cast<std::size_t>(m.nonZeros());
+        w.vec(std::vector<int>(m.outerIndexPtr(), m.outerIndexPtr() + m.rows() + 1));
+        w.vec(std::vector<int>(m.innerIndexPtr(), m.innerIndexPtr() + nnz));
+        w.vec(std::vector<float>(m.valuePtr(), m.valuePtr() + nnz));
+    }
     write_end_marker(w);
 }
 
@@ -204,6 +217,32 @@ SegmentationResult read_segmentation_result(CompressedReader& r, int n_molecules
     r.vec(s.cluster_per_cell);
     r.vec(s.cell_lifespan);
     s.n_components_trace = read_trace(r);
+    if (r.pod<std::uint8_t>()) {
+        const auto rows = r.pod<std::int64_t>();
+        const auto cols = r.pod<std::int64_t>();
+        std::vector<int> outer, inner;
+        std::vector<float> values;
+        r.vec(outer);
+        r.vec(inner);
+        r.vec(values);
+        if (rows != s.n_cells || cols < 0 || cols > std::numeric_limits<int>::max() ||
+            outer.size() != static_cast<std::size_t>(rows) + 1 || inner.size() != values.size() ||
+            outer.front() != 0 || outer.back() != static_cast<int>(inner.size()) ||
+            !std::is_sorted(outer.begin(), outer.end()) ||
+            std::any_of(inner.begin(), inner.end(), [&](int g) { return g < 0 || g >= cols; })) {
+            throw CheckpointFormatError("checkpoint is corrupted (expected counts)");
+        }
+        Eigen::SparseMatrix<float, Eigen::RowMajor> m(static_cast<Eigen::Index>(rows),
+                                                      static_cast<Eigen::Index>(cols));
+        std::vector<int> nnz(static_cast<std::size_t>(rows));
+        for (std::int64_t c = 0; c < rows; ++c) nnz[c] = outer[c + 1] - outer[c];
+        m.reserve(nnz);
+        for (std::int64_t c = 0; c < rows; ++c) {
+            for (int k = outer[c]; k < outer[c + 1]; ++k) m.insert(c, inner[k]) = values[k];
+        }
+        m.makeCompressed();
+        s.expected_counts = std::move(m);
+    }
     read_end_marker(r);
     for (int a : s.assignment) {
         if (a < 0) throw CheckpointFormatError("checkpoint is corrupted (assignment)");

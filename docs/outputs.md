@@ -16,6 +16,7 @@ baysor run -m 30 -s 8 --output-style parquet -o out molecules.csv
 | Joined 2D polygons | `segmentation_polygons_2d.json` | `cell_boundaries.parquet` |
 | Per-layer polygons (3D only) | `segmentation_polygons_3d.json` | `cell_boundaries_3d.parquet` |
 | Gene × cell count matrix | `segmentation_counts.loom` or `segmentation_counts.tsv` | `feature_matrix.h5` |
+| [Expected counts](#expected-counts) | Loom layer `expected`, or `segmentation_counts_expected.tsv` | `feature_matrix_expected.h5` |
 | Config values and invocation | `segmentation_params.dump.toml` | `run_params.toml` |
 | Log | `segmentation_log.log` | `run.log` |
 
@@ -39,6 +40,86 @@ style (see [HTML reports](reports.md)):
   with cell outlines and optional stain images, artifact views, gene maps
 - `segmentation_report.html` — segmentation QC: summary with warnings, spatial
   QC maps, gallery of worst and random spots, distributions, convergence
+
+## Expected counts
+
+The count matrix (`/matrix` in the Loom file, `feature_matrix.h5`) counts every
+molecule in its final cell: integer counts that match the molecule table.
+Baysor also writes an **expected-count matrix** with the same cells and genes.
+In it, a molecule near a cell boundary is shared between the cells it could
+belong to, in proportion to the model's posterior. The values are fractional.
+
+How it is computed: during the last 10 % of the iterations (the iterations whose
+assignments are also used for `assignment_confidence`), Baysor sums each
+molecule's E-step probabilities over its candidate cells and noise. At the end
+these sums are normalised over the final cells and noise. Cell shares below
+0.2 are removed and the rest is renormalised, so most molecules stay in one
+cell and only genuinely ambiguous ones are split. The noise share is not
+counted in any cell. With `prior_segmentation_confidence = 1`, molecules with a
+prior label keep their (enforced) prior cell.
+
+In simulations with known truth the expected counts give per-cell expression
+profiles closer to the truth than the integer counts (about 4 % lower total
+variation distance on average), without raising the measured neighbour
+admixture on real Xenium data. The integer matrix is unchanged; use the
+expected counts for profile-level analysis (normalisation, clustering,
+marker detection) and the integer counts for methods that require integers
+(for example DESeq2, or Scanpy highly variable genes with the Seurat v3 flavour).
+
+| Output | Where |
+| --- | --- |
+| Legacy Loom | layer `/layers/expected` of `segmentation_counts.loom`, same layout as `/matrix` |
+| Legacy TSV | `segmentation_counts_expected.tsv`, same layout as `segmentation_counts.tsv` |
+| Parquet | `feature_matrix_expected.h5`, 10x layout like `feature_matrix.h5` with float32 `data` |
+
+Turn it off with `--no-expected-counts` or `[segmentation] expected_counts = false`.
+It needs 36 bytes of memory per molecule during segmentation (72 with `--tol`
+above 0, where the window end is not known in advance and the last one to two
+blocks of `iters / 10` iterations are used).
+
+A run resumed with `--resume` writes the same expected counts as an
+uninterrupted run: the checkpoint after the segmentation stores the matrix,
+and a run resumed from a checkpoint during the iterations sums the posterior
+again (checkpoints are never written inside the window). The option is part of
+the [resume check](checkpoints.md#resume): a checkpoint written with
+`--no-expected-counts` is resumed only with it, and the reverse.
+
+Scanpy, from the Loom file (`h5py` + AnnData; `sc.read_loom` also works
+when `loompy` is installed and puts the layer into `adata.layers`):
+
+```python
+import anndata as ad, h5py, numpy as np, scanpy as sc, scipy.sparse as sp
+with h5py.File("segmentation_counts.loom") as f:
+    counts = sp.csr_matrix(f["matrix"][:].T)                  # cells x genes, integers
+    expected = sp.csr_matrix(f["layers/expected"][:].T)       # cells x genes, fractional
+    cells = f["col_attrs/Name"].asstr()[:]
+    genes = f["row_attrs/Name"].asstr()[:]
+adata = ad.AnnData(X=expected, layers={"counts": counts})
+adata.obs_names, adata.var_names = cells, genes
+sc.pp.normalize_total(adata); sc.pp.log1p(adata)              # analyse expected counts
+```
+
+Parquet output (`feature_matrix_expected.h5`), with `h5py`:
+
+```python
+import h5py, scipy.sparse as sp
+with h5py.File("feature_matrix_expected.h5") as f:
+    m = f["matrix"]
+    X = sp.csc_matrix((m["data"][:], m["indices"][:], m["indptr"][:]),
+                      shape=tuple(m["shape"][:])).T.tocsr()     # cells x genes
+```
+
+Seurat (R), from the Loom layer:
+
+```r
+library(hdf5r); library(Seurat)
+f <- H5File$new("segmentation_counts.loom", mode = "r")
+expected <- t(f[["layers/expected"]][, ])       # genes x cells
+rownames(expected) <- f[["row_attrs/Name"]][]
+colnames(expected) <- f[["col_attrs/Name"]][]
+obj <- CreateSeuratObject(counts = as(expected, "dgCMatrix"))
+obj <- NormalizeData(obj)                       # LogNormalize works on fractional values
+```
 
 ## Legacy output
 

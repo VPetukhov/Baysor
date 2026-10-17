@@ -153,11 +153,18 @@ Counts in Loom 3.0.0 format:
 | `/col_attrs/Name` | UTF-8 string array, length `C` | Cell names. |
 | `/col_attrs/CellID` | float64 array, length `C` | IDs `1` … `C`. |
 | `/col_attrs/qc_flags` | UTF-8 string array, length `C` | Per-cell QC flags, same values as `segmentation_cell_stats.csv`; empty for clean cells. |
+| `/layers/expected` | float32, `(G, C)` | [Expected counts](outputs.md#expected-counts) (fractional); absent with `--no-expected-counts`. |
 
 ### `segmentation_counts.tsv`
 
 Dense tab-separated counts: the first column is `gene`, followed by one
 column per cell name, with one row per gene. Shape: `G × (1 + C)`.
+
+### `segmentation_counts_expected.tsv`
+
+[Expected counts](outputs.md#expected-counts) in the layout of
+`segmentation_counts.tsv` (fractional values); written with
+`--count-matrix-format tsv` unless expected counts are turned off.
 
 ### `segmentation_params.dump.toml`
 
@@ -239,6 +246,12 @@ GeoParquet metadata match `cell_boundaries.parquet`.
 | `/matrix/features/id`, `/matrix/features/name` | UTF-8 strings, length `G` | Gene names in both arrays. |
 | `/matrix/features/feature_type` | UTF-8 strings, length `G` | `Gene Expression`. |
 | `/matrix/features/genome` | UTF-8 strings, length `G` | Empty strings. |
+
+### `feature_matrix_expected.h5`
+
+[Expected counts](outputs.md#expected-counts) in the layout of
+`feature_matrix.h5`, except that `/matrix/data` is float32. Absent with
+`--no-expected-counts`.
 
 ### `run_params.toml`
 

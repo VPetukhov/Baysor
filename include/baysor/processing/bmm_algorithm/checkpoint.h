@@ -8,7 +8,9 @@
 // atomically by every save. Its payload holds, in order:
 //   1. the molecule-clustering section (always);
 //   2. for stage Bmm: the BMM loop state after an iteration;
-//      for stage BmmFinal: the SegmentationResult of the finished BMM.
+//      for stage BmmFinal: the SegmentationResult of the finished BMM,
+//      including the expected-count matrix (its accumulator only exists
+//      inside the history window, after the last BMM checkpoint).
 
 #include "baysor/processing/bmm_algorithm/molecule_clustering.h"
 #include "baysor/processing/models/bmm_data.h"
@@ -40,6 +42,9 @@ struct SegmentationResult {
     /// (-1 if it is not in the history); empty without history.
     std::vector<int> cell_lifespan;
     std::vector<std::unordered_map<int, int>> n_components_trace;
+    /// Expected cell x gene matrix (n_cells x n_genes); empty with
+    /// --no-expected-counts. Set by the caller, not by make_segmentation_result.
+    std::optional<Eigen::SparseMatrix<float, Eigen::RowMajor>> expected_counts;
 };
 
 template<int N>

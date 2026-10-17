@@ -339,6 +339,8 @@ RunOptions load_config(const std::string& path) {
         opts.segmentation.iters = toml_get_int(sec, "iters", opts.segmentation.iters);
         opts.segmentation.tol   = toml_get_double(sec, "tol", opts.segmentation.tol);
         opts.segmentation.n_cells_init = toml_get_int(sec, "n_cells_init", opts.segmentation.n_cells_init);
+        opts.segmentation.expected_counts = toml_get_bool(
+            sec, "expected_counts", opts.segmentation.expected_counts);
         opts.segmentation.nuclei_genes = toml_get(sec, "nuclei_genes", opts.segmentation.nuclei_genes);
         opts.segmentation.cyto_genes = toml_get(sec, "cyto_genes", opts.segmentation.cyto_genes);
         // Backward-compatible prior keys formerly stored under [segmentation]
@@ -512,6 +514,8 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
     f << "iters = " << opts.segmentation.iters << "\n";
     f << "tol = " << opts.segmentation.tol << "\n";
     f << "n_cells_init = " << opts.segmentation.n_cells_init << "\n";
+    // Written only when disabled, so that default dumps stay unchanged
+    if (!opts.segmentation.expected_counts) f << "expected_counts = false\n";
     f << "nuclei_genes = \"" << opts.segmentation.nuclei_genes << "\"\n";
     f << "cyto_genes = \"" << opts.segmentation.cyto_genes << "\"\n";
 

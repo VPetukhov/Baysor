@@ -22,7 +22,8 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr char kMagic[8] = {'B', 'A', 'Y', 'S', 'C', 'K', 'P', 'T'};
-constexpr std::uint32_t kFormatVersion = 1;
+// 2: the post-segmentation section stores the expected-count matrix.
+constexpr std::uint32_t kFormatVersion = 2;
 constexpr std::uint32_t kByteOrderMark = 0x01020304U;
 constexpr std::size_t kBufferSize = 1 << 20;
 // zlib counts bytes in 32-bit uInt: feed it at most this much per call.

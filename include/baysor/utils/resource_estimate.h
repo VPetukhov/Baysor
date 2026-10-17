@@ -14,6 +14,8 @@ struct ResourceEstimateInputs {
     int threads = 1;             ///< worker threads the run will use
     bool ncv_colors = true;      ///< neighbourhood-composition colour embedding (on unless --skip-ncv-color)
     bool plot = false;           ///< -p / --plot (HTML diagnostic report)
+    bool expected_counts = false;  ///< expected-count matrix (on unless --no-expected-counts)
+    bool tol_positive = false;     ///< --tol > 0 (doubles the expected-count accumulator)
 };
 
 /// Predicted resource use of a full `baysor run` and its uncertainty band.
@@ -50,6 +52,9 @@ struct ResourceModelConstants {
     double gene_term_bytes_per_gene_squared = 2.5;
     double rss_ncv_color_factor = 1.09;   ///< NCV colour embedding overhead
     double rss_plot_factor = 1.05;        ///< -p diagnostic report overhead
+    /// Expected-count accumulator during the segmentation: 4 (GUID, sum)
+    /// slots and a noise sum per molecule; two accumulators with --tol > 0.
+    double rss_expected_counts_bytes_per_molecule = 36.0;
 
     // CPU time: fixed startup + per-molecule terms + NCV colour embedding.
     double cpu_fixed_seconds = 20.0;
@@ -67,6 +72,9 @@ struct ResourceModelConstants {
 };
 
 const ResourceModelConstants& resource_model_constants();
+
+/// Expected-count accumulator bytes per molecule (0 when the layer is off).
+double expected_counts_bytes_per_molecule(const ResourceEstimateInputs& inputs);
 
 /// Predict peak RSS, CPU time and wall time for the given inputs.
 ResourceEstimate estimate_resources(const ResourceEstimateInputs& inputs);

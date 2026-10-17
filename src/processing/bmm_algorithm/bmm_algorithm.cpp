@@ -288,6 +288,26 @@ static std::uint64_t estep_stream_seed(std::uint64_t rng_salt, std::int64_t chun
 // 256 balances per-chunk RNG setup against load balance on shared hosts.
 static constexpr std::int64_t kEstepChunkSize = 256;
 
+// Add the normalised E-step probabilities of one molecule to the expected
+// counts. `classes` are 1-based components (0 = noise); a molecule with no
+// candidate or a vanishing total counts as noise. Reads the scores only.
+template<int N>
+static void add_expected_counts(const BmmData<N>& data, int mol_id,
+                                const std::vector<int>& classes,
+                                const std::vector<double>& denses, double sum_d) {
+    ExpectedCountsAccumulator& acc = *data.expected_counts;
+    if (classes.empty() || !(sum_d >= 1e-100)) {
+        acc.add_noise(mol_id, 1.0f);
+        return;
+    }
+    for (size_t j = 0; j < classes.size(); ++j) {
+        const float p = static_cast<float>(denses[j] / sum_d);
+        const int c = classes[j];
+        if (c == 0) acc.add_noise(mol_id, p);
+        else acc.add_component(mol_id, data.components[c - 1].guid, p);
+    }
+}
+
 // E-step over all molecules into workspace.new_assignment. Work-shared:
 // every participant of the region must call it.
 template<int N>
@@ -372,6 +392,9 @@ static void estep_phase(ParallelRegion& region, BmmData<N>& data, bool stochasti
             if (n_adj == 0 && data.confidence[mol_id] >= 1.0) {
                 // No adjacent cells and high confidence → stays noise
                 new_assignment[mol_id] = 0;
+                if (data.expected_counts_active) {
+                    data.expected_counts->add_noise(mol_id, 1.0f);
+                }
                 continue;
             }
 
@@ -456,6 +479,10 @@ static void estep_phase(ParallelRegion& region, BmmData<N>& data, bool stochasti
             int n_total = static_cast<int>(adj_classes.size());
             double sum_d = 0.0;
             for (double d : denses) sum_d += d;
+
+            if (data.expected_counts_active) {
+                add_expected_counts<N>(data, mol_id, adj_classes, denses, sum_d);
+            }
 
             if (sum_d < 1e-100) {
                 new_assignment[mol_id] = 0;
@@ -950,6 +977,16 @@ void bmm(BmmData<N>& data,
     }
 
     const bool has_segments = !data.segment_per_molecule.empty();
+
+    // Expected counts accumulate over the iterations of the history window.
+    // With tol == 0 that is the last assignment_history_depth iterations. With
+    // tol > 0 the end is unknown, so the sums run in blocks of that length and
+    // the previous block is kept: the window then covers the last 1-2 blocks.
+    ExpectedCountsAccumulator* const expected = data.expected_counts;
+    ExpectedCountsAccumulator expected_prev;
+    if (expected) expected->reset(data.n_molecules());
+    const int expected_block = std::max(assignment_history_depth, 1);
+
     auto guid_of = [&](int i) {
         const int a = data.assignment[i];
         return (a > 0) ? data.components[a - 1].guid : 0;
@@ -992,6 +1029,17 @@ void bmm(BmmData<N>& data,
             // Update prior probabilities: each component's prior = n_samples
             for (auto& comp : data.components) {
                 comp.prior_probability = static_cast<double>(comp.n_samples);
+            }
+        }
+        if (expected) {
+            if (tol > 0.0) {
+                if (iter > 1 && (iter - 1) % expected_block == 0) {
+                    std::swap(expected_prev, *expected);
+                    expected->reset(data.n_molecules());
+                }
+                data.expected_counts_active = true;
+            } else {
+                data.expected_counts_active = iter > n_iters - assignment_history_depth;
             }
         }
         if (record_history) {
@@ -1052,6 +1100,7 @@ void bmm(BmmData<N>& data,
         });
         update_noise_density(data);
         if (record_history) data.assignment_history.end_push();
+        data.expected_counts_active = false;
 
         // Tracing
         trace_n_components(data, disp_thresh, ws.ids_by_comp);
@@ -1095,6 +1144,11 @@ void bmm(BmmData<N>& data,
                 break;
             }
         }
+    }
+
+    if (expected && !expected_prev.empty()) {
+        expected->merge(expected_prev);
+        expected_prev.clear();
     }
 
     // Refinement phase

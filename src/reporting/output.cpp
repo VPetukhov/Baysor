@@ -327,34 +327,12 @@ static void write_doubles(hid_t grp, const char* name,
     H5Sclose(space);
 }
 
-static void write_loom_file(
-    const Eigen::SparseMatrix<float, Eigen::RowMajor>& matrix,   // n_cells × n_genes
-    const std::vector<std::string>& gene_names,
-    const std::vector<std::string>& cell_names,
-    const std::string& path,
-    const LoomColAttrs& col_attrs
-) {
-    int n_cells = static_cast<int>(matrix.rows());
-    int n_genes = static_cast<int>(matrix.cols());
-
-    if (static_cast<int>(gene_names.size()) != n_genes)
-        throw std::runtime_error("save_matrix_to_loom: gene_names length mismatch");
-    if (static_cast<int>(cell_names.size()) != n_cells)
-        throw std::runtime_error("save_matrix_to_loom: cell_names length mismatch");
-    for (const auto& [key, val] : col_attrs) {
-        size_t attr_len = std::holds_alternative<std::vector<std::string>>(val)
-            ? std::get<std::vector<std::string>>(val).size()
-            : std::get<std::vector<double>>(val).size();
-        if (attr_len != static_cast<size_t>(n_cells)) {
-            throw std::runtime_error("save_matrix_to_loom: col_attrs '" + key + "' length mismatch");
-        }
-    }
-
-    // Open file
-    hid_t fid = H5Fcreate(path.c_str(), H5F_ACC_TRUNC, H5P_DEFAULT, H5P_DEFAULT);
-    check(fid, "H5Fcreate");
-
-    // ---- /matrix (float32, chunked, shuffle + deflate-3) ----
+// Write a cells x genes matrix as a Loom genes x cells float32 dataset
+// (chunked, shuffle + deflate-3).
+static void write_loom_matrix(hid_t loc, const char* name,
+                              const Eigen::SparseMatrix<float, Eigen::RowMajor>& matrix) {
+    const int n_cells = static_cast<int>(matrix.rows());
+    const int n_genes = static_cast<int>(matrix.cols());
     {
         hsize_t dims[2]  = { static_cast<hsize_t>(n_genes),
                              static_cast<hsize_t>(n_cells) };
@@ -368,9 +346,9 @@ static void write_loom_file(
         H5Pset_shuffle(plist);
         H5Pset_deflate(plist, 3);
 
-        hid_t ds = H5Dcreate2(fid, "matrix", H5T_NATIVE_FLOAT, space,
+        hid_t ds = H5Dcreate2(loc, name, H5T_NATIVE_FLOAT, space,
                                H5P_DEFAULT, plist, H5P_DEFAULT);
-        check(ds, "create /matrix");
+        check(ds, (std::string("create ") + name).c_str());
 
         // Write Loom rows as genes. The input matrix stays cells x genes to
         // match the other count-matrix writers.
@@ -398,8 +376,8 @@ static void write_loom_file(
             H5Sselect_hyperslab(file_space, H5S_SELECT_SET,
                                 block_offset, nullptr, block_dims, nullptr);
             hid_t mem_space = H5Screate_simple(2, block_dims, nullptr);
-            H5Dwrite(ds, H5T_NATIVE_FLOAT, mem_space, file_space, H5P_DEFAULT,
-                     block_buf.data());
+            check(H5Dwrite(ds, H5T_NATIVE_FLOAT, mem_space, file_space, H5P_DEFAULT,
+                           block_buf.data()), name);
             H5Sclose(mem_space);
             H5Sclose(file_space);
         }
@@ -408,6 +386,39 @@ static void write_loom_file(
         H5Pclose(plist);
         H5Sclose(space);
     }
+
+}
+
+static void write_loom_file(
+    const Eigen::SparseMatrix<float, Eigen::RowMajor>& matrix,   // n_cells × n_genes
+    const std::vector<std::string>& gene_names,
+    const std::vector<std::string>& cell_names,
+    const std::string& path,
+    const LoomColAttrs& col_attrs,
+    const LoomLayers& layers
+) {
+    int n_cells = static_cast<int>(matrix.rows());
+    int n_genes = static_cast<int>(matrix.cols());
+
+    if (static_cast<int>(gene_names.size()) != n_genes)
+        throw std::runtime_error("save_matrix_to_loom: gene_names length mismatch");
+    if (static_cast<int>(cell_names.size()) != n_cells)
+        throw std::runtime_error("save_matrix_to_loom: cell_names length mismatch");
+    for (const auto& [key, val] : col_attrs) {
+        size_t attr_len = std::holds_alternative<std::vector<std::string>>(val)
+            ? std::get<std::vector<std::string>>(val).size()
+            : std::get<std::vector<double>>(val).size();
+        if (attr_len != static_cast<size_t>(n_cells)) {
+            throw std::runtime_error("save_matrix_to_loom: col_attrs '" + key + "' length mismatch");
+        }
+    }
+
+    // Open file
+    hid_t fid = H5Fcreate(path.c_str(), H5F_ACC_TRUNC, H5P_DEFAULT, H5P_DEFAULT);
+    check(fid, "H5Fcreate");
+
+    // ---- /matrix (float32, chunked, shuffle + deflate-3) ----
+    write_loom_matrix(fid, "matrix", matrix);
 
     // ---- /attrs ----
     {
@@ -449,6 +460,18 @@ static void write_loom_file(
         H5Gclose(grp);
     }
 
+    // ---- /layers (only when there are extra layers) ----
+    if (!layers.empty()) {
+        hid_t grp = H5Gcreate2(fid, "layers", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+        check(grp, "create /layers");
+        for (const auto& [name, layer] : layers) {
+            if (layer->rows() != n_cells || layer->cols() != n_genes)
+                throw std::runtime_error("save_matrix_to_loom: layer '" + name + "' shape mismatch");
+            write_loom_matrix(grp, name.c_str(), *layer);
+        }
+        H5Gclose(grp);
+    }
+
     check(H5Fclose(fid), "H5Fclose (flushing the file)");
 }
 
@@ -457,10 +480,11 @@ void save_matrix_to_loom(
     const std::vector<std::string>& gene_names,
     const std::vector<std::string>& cell_names,
     const std::string& path,
-    const LoomColAttrs& col_attrs
+    const LoomColAttrs& col_attrs,
+    const LoomLayers& layers
 ) {
     write_file_atomically(path, [&](const std::string& tmp) {
-        write_loom_file(matrix, gene_names, cell_names, tmp, col_attrs);
+        write_loom_file(matrix, gene_names, cell_names, tmp, col_attrs, layers);
     });
 }
 
@@ -479,7 +503,8 @@ static void write_10x_h5_file(
     const Eigen::SparseMatrix<float>& matrix,   // n_cells x n_genes
     const std::vector<std::string>& gene_names,
     const std::vector<std::string>& cell_names,
-    const std::string& path
+    const std::string& path,
+    bool integer_values
 ) {
     const int n_cells = static_cast<int>(matrix.rows());
     const int n_genes = static_cast<int>(matrix.cols());
@@ -487,11 +512,16 @@ static void write_10x_h5_file(
     Eigen::SparseMatrix<float> feature_by_cell = matrix.transpose(); // n_genes x n_cells
     feature_by_cell.makeCompressed();
 
-    std::vector<int32_t> data(feature_by_cell.nonZeros());
+    std::vector<int32_t> data(integer_values ? feature_by_cell.nonZeros() : 0);
+    std::vector<float> data_float(integer_values ? 0 : feature_by_cell.nonZeros());
     std::vector<int32_t> indices(feature_by_cell.nonZeros());
     std::vector<int64_t> indptr(n_cells + 1);
     for (int k = 0; k < feature_by_cell.nonZeros(); ++k) {
-        data[k] = static_cast<int32_t>(std::lround(feature_by_cell.valuePtr()[k]));
+        if (integer_values) {
+            data[k] = static_cast<int32_t>(std::lround(feature_by_cell.valuePtr()[k]));
+        } else {
+            data_float[k] = feature_by_cell.valuePtr()[k];
+        }
         indices[k] = static_cast<int32_t>(feature_by_cell.innerIndexPtr()[k]);
     }
     for (int k = 0; k < n_cells + 1; ++k) {
@@ -536,7 +566,18 @@ static void write_10x_h5_file(
         H5Sclose(space);
     };
 
-    write_int32(matrix_grp, "data", data);
+    if (integer_values) {
+        write_int32(matrix_grp, "data", data);
+    } else {
+        hsize_t dim = data_float.size();
+        hid_t space = H5Screate_simple(1, &dim, nullptr);
+        hid_t ds = H5Dcreate2(matrix_grp, "data", H5T_NATIVE_FLOAT, space,
+                              H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+        check(ds, "data");
+        check(H5Dwrite(ds, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, data_float.data()), "data");
+        H5Dclose(ds);
+        H5Sclose(space);
+    }
     write_int32(matrix_grp, "indices", indices);
     write_int64(matrix_grp, "indptr", indptr);
     write_int64(matrix_grp, "shape", shape);
@@ -550,10 +591,11 @@ void save_matrix_to_10x_h5(
     const Eigen::SparseMatrix<float>& matrix,
     const std::vector<std::string>& gene_names,
     const std::vector<std::string>& cell_names,
-    const std::string& path
+    const std::string& path,
+    bool integer_values
 ) {
     write_file_atomically(path, [&](const std::string& tmp) {
-        write_10x_h5_file(matrix, gene_names, cell_names, tmp);
+        write_10x_h5_file(matrix, gene_names, cell_names, tmp, integer_values);
     });
 }
 
@@ -579,6 +621,7 @@ OutputPaths get_output_paths(const std::string& base_path,
         p.params_dump        = base + "/run_params.toml";
         p.log_file           = base + "/run.log";
         p.counts             = base + "/feature_matrix.h5";
+        p.counts_expected    = base + "/feature_matrix_expected.h5";
         return p;
     }
     p.segmented_df       = base + "/segmentation.csv";
@@ -592,6 +635,7 @@ OutputPaths get_output_paths(const std::string& base_path,
 
     if (count_matrix_format == "tsv") {
         p.counts = base + "/segmentation_counts.tsv";
+        p.counts_expected = base + "/segmentation_counts_expected.tsv";
     } else {
         p.counts = base + "/segmentation_counts.loom";
     }

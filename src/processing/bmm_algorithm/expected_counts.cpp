@@ -1,0 +1,166 @@
+#include "baysor/processing/models/expected_counts.h"
+#include "baysor/utils/thread_pool.h"
+
+#include <algorithm>
+#include <numeric>
+
+namespace baysor {
+
+void ExpectedCountsAccumulator::reset(int n) {
+    guid_.assign(static_cast<size_t>(n) * kSlots, 0);
+    sum_.assign(static_cast<size_t>(n) * kSlots, 0.0f);
+    noise_.assign(static_cast<size_t>(n), 0.0f);
+}
+
+void ExpectedCountsAccumulator::add_component(int mol, std::int32_t guid, float p) {
+    std::int32_t* g = guid_.data() + static_cast<size_t>(mol) * kSlots;
+    float* s = sum_.data() + static_cast<size_t>(mol) * kSlots;
+    int free_slot = -1, min_slot = 0;
+    for (int k = 0; k < kSlots; ++k) {
+        if (g[k] == guid) { s[k] += p; return; }
+        if (g[k] == 0) {
+            if (free_slot < 0) free_slot = k;
+        } else if (s[k] < s[min_slot] || g[min_slot] == 0) {
+            min_slot = k;
+        }
+    }
+    if (free_slot >= 0) {
+        g[free_slot] = guid;
+        s[free_slot] = p;
+    } else if (p > s[min_slot]) {
+        g[min_slot] = guid;
+        s[min_slot] = p;
+    }
+}
+
+void ExpectedCountsAccumulator::merge(const ExpectedCountsAccumulator& other) {
+    const int n = size();
+    parallel_for(0, n, 4096, [&](std::int64_t i) {
+        const int mol = static_cast<int>(i);
+        noise_[mol] += other.noise_[mol];
+        for (int k = 0; k < kSlots; ++k) {
+            const std::int32_t g = other.slot_guid(mol, k);
+            if (g != 0) add_component(mol, g, other.slot_sum(mol, k));
+        }
+    });
+}
+
+void expected_molecule_weights(const ExpectedCountsAccumulator& acc, int mol,
+                               const std::unordered_map<int, int>& guid_to_cell,
+                               int hard_cell, bool has_prior_segment,
+                               const ExpectedCountsParams& params,
+                               std::vector<std::pair<int, float>>& out) {
+    out.clear();
+    if (params.hard_prior && has_prior_segment) {
+        out.emplace_back(hard_cell, 1.0f);
+        return;
+    }
+    // Survivors + noise
+    double total = acc.noise_sum(mol);
+    if (acc.noise_sum(mol) > 0.0f) out.emplace_back(0, acc.noise_sum(mol));
+    for (int k = 0; k < ExpectedCountsAccumulator::kSlots; ++k) {
+        const std::int32_t g = acc.slot_guid(mol, k);
+        if (g == 0) continue;
+        auto it = guid_to_cell.find(g);
+        if (it == guid_to_cell.end()) continue;   // component vanished
+        const float s = acc.slot_sum(mol, k);
+        if (s <= 0.0f) continue;
+        out.emplace_back(it->second, s);
+        total += s;
+    }
+    if (total <= 0.0) {
+        out.clear();
+        out.emplace_back(hard_cell, 1.0f);
+        return;
+    }
+    // Normalise, prune small cell weights, renormalise
+    size_t best = 0;
+    for (size_t j = 0; j < out.size(); ++j) {
+        out[j].second = static_cast<float>(out[j].second / total);
+        if (out[j].second > out[best].second) best = j;
+    }
+    const auto best_entry = out[best];
+    double kept = 0.0;
+    size_t m = 0;
+    for (size_t j = 0; j < out.size(); ++j) {
+        if (out[j].first == 0 || out[j].second >= params.prune_below) {
+            kept += out[j].second;
+            out[m++] = out[j];
+        }
+    }
+    out.resize(m);
+    if (!(kept > 0.0)) {
+        out.assign(1, {best_entry.first, 1.0f});
+        return;
+    }
+    for (auto& e : out) e.second = static_cast<float>(e.second / kept);
+}
+
+Eigen::SparseMatrix<float, Eigen::RowMajor> expected_count_matrix(
+    const ExpectedCountsAccumulator& acc,
+    const std::unordered_map<int, int>& guid_to_cell,
+    const std::vector<int>& assignment, const std::vector<int>& genes,
+    const std::vector<int>& segment, int n_cells, int n_genes,
+    const ExpectedCountsParams& params) {
+    const int n = acc.size();
+    constexpr std::int64_t kBlock = 16384;
+    const int n_blocks = static_cast<int>((n + kBlock - 1) / kBlock);
+
+    // Pass 1: final weights per molecule into per-block (cell, gene, w) lists
+    struct Entry { std::int32_t cell; std::int32_t gene; float w; };
+    std::vector<std::vector<Entry>> block_entries(n_blocks);
+    parallel_for(0, n_blocks, 1, [&](std::int64_t blk) {
+        std::vector<std::pair<int, float>> wts;
+        auto& out = block_entries[blk];
+        const int b = static_cast<int>(blk * kBlock);
+        const int e = static_cast<int>(std::min<std::int64_t>(n, b + kBlock));
+        for (int i = b; i < e; ++i) {
+            const int g = genes[i];
+            if (g < 0 || g >= n_genes) continue;
+            const bool has_seg = !segment.empty() && segment[i] > 0;
+            expected_molecule_weights(acc, i, guid_to_cell, assignment[i], has_seg, params, wts);
+            for (const auto& [c, w] : wts) {
+                if (c > 0 && c <= n_cells && w > 0.0f) out.push_back({c - 1, g, w});
+            }
+        }
+    });
+
+    // Pass 2: bucket by cell (counting sort), then sum per (cell, gene)
+    std::vector<std::int64_t> offsets(static_cast<size_t>(n_cells) + 1, 0);
+    for (const auto& be : block_entries)
+        for (const auto& en : be) offsets[en.cell + 1]++;
+    std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
+    std::vector<std::pair<std::int32_t, float>> by_cell(static_cast<size_t>(offsets.back()));
+    {
+        std::vector<std::int64_t> pos(offsets.begin(), offsets.end() - 1);
+        for (auto& be : block_entries) {
+            for (const auto& en : be) by_cell[pos[en.cell]++] = {en.gene, en.w};
+            std::vector<Entry>().swap(be);
+        }
+    }
+
+    std::vector<std::vector<std::pair<std::int32_t, float>>> rows(n_cells);
+    parallel_for(0, n_cells, 64, [&](std::int64_t c) {
+        auto first = by_cell.begin() + offsets[c];
+        auto last = by_cell.begin() + offsets[c + 1];
+        std::sort(first, last, [](const auto& x, const auto& y) { return x.first < y.first; });
+        auto& row = rows[c];
+        for (auto it = first; it != last;) {
+            const std::int32_t g = it->first;
+            double s = 0.0;
+            for (; it != last && it->first == g; ++it) s += it->second;
+            row.emplace_back(g, static_cast<float>(s));
+        }
+    });
+
+    Eigen::SparseMatrix<float, Eigen::RowMajor> mat(n_cells, n_genes);
+    std::vector<int> nnz(n_cells);
+    for (int c = 0; c < n_cells; ++c) nnz[c] = static_cast<int>(rows[c].size());
+    mat.reserve(nnz);
+    for (int c = 0; c < n_cells; ++c)
+        for (const auto& [g, v] : rows[c]) mat.insert(c, g) = v;
+    mat.makeCompressed();
+    return mat;
+}
+
+} // namespace baysor

@@ -17,6 +17,7 @@
 #include "baysor/processing/utils/utils.h"
 #include "baysor/processing/utils/convex_hull.h"
 #include "baysor/processing/bmm_algorithm/tracing.h"
+#include "baysor/processing/models/expected_counts.h"
 #include "baysor/reporting/color_utils.h"
 #include "baysor/reporting/output.h"
 #include "baysor/reporting/qc_flags.h"
@@ -121,7 +122,8 @@ static ResourceEstimate estimate_for_run(
     int n_dims,
     int n_threads,
     bool ncv_colors,
-    bool plot
+    bool plot,
+    const SegmentationOptions& seg_opts
 ) {
     ResourceEstimateInputs inputs;
     inputs.n_molecules = n_molecules;
@@ -130,6 +132,8 @@ static ResourceEstimate estimate_for_run(
     inputs.threads = n_threads;
     inputs.ncv_colors = ncv_colors;
     inputs.plot = plot;
+    inputs.expected_counts = seg_opts.expected_counts;
+    inputs.tol_positive = seg_opts.tol > 0.0;
     return estimate_resources(inputs);
 }
 
@@ -427,7 +431,7 @@ int cmd_run(
     {
         const ResourceEstimate estimate = estimate_for_run(
             data.n_molecules(), data.n_genes(), data.n_dims(),
-            n_threads, !args.skip_ncv_color, plot);
+            n_threads, !args.skip_ncv_color, plot, opts.segmentation);
         spdlog::info("{}", format_estimate_summary(estimate));
         warn_if_estimate_exceeds_memory(estimate, "Resource check", plot);
     }
@@ -579,6 +583,15 @@ int cmd_run(
             }
             checkpoints.finish_reading();
 
+            // Expected counts: E-step posterior summed over the history window.
+            // The window lies after the last BMM checkpoint, so a resumed run
+            // rebuilds the sums from scratch (bmm() resets the accumulator).
+            std::optional<ExpectedCountsAccumulator> expected_acc;
+            if (opts.segmentation.expected_counts) {
+                expected_acc.emplace();
+                bm_data.expected_counts = &*expected_acc;
+            }
+
             // Periodic checkpoints: every checkpoint_interval, and before the
             // last history_depth iterations (whose assignment history the
             // checkpoints do not store) if a tenth of the interval has passed.
@@ -626,6 +639,26 @@ int cmd_run(
             run_control::test_fail_point("bmm");
 
             seg = make_segmentation_result(bm_data);
+
+            // Expected-count matrix (layer `expected`), built now so that the
+            // accumulator is released before the output stage. It is part of
+            // the post-segmentation checkpoint.
+            if (expected_acc) {
+                std::unordered_map<int, int> guid_to_cell;
+                for (int c = 0; c < seg.n_cells; ++c) guid_to_cell[bm_data.components[c].guid] = c + 1;
+                ExpectedCountsParams ec_params;
+                ec_params.hard_prior = bm_data.prior_seg_confidence >= 1.0
+                                       && !bm_data.segment_per_molecule.empty();
+                const size_t acc_mb = expected_acc->memory_bytes() >> 20;
+                seg.expected_counts = expected_count_matrix(
+                    *expected_acc, guid_to_cell, bm_data.assignment, bm_data.composition_data,
+                    bm_data.segment_per_molecule, seg.n_cells, data.n_genes(), ec_params);
+                bm_data.expected_counts = nullptr;
+                expected_acc.reset();
+                spdlog::info("Expected counts: {} non-zeros (accumulator {} MB).",
+                             seg.expected_counts->nonZeros(), acc_mb);
+            }
+
             checkpoints.save(CheckpointStage::BmmFinal, n_iters, n_iters, [&](CompressedWriter& w) {
                 write_clustering_section(w, clustering_result);
                 write_segmentation_result(w, seg);
@@ -936,11 +969,23 @@ int cmd_run(
                     trips.emplace_back(ci, g, v);
                 }
             }
+            // The expected-count file of the Parquet and TSV styles is written
+            // before the count matrix, which stays the last core output.
+            const auto& expected_matrix = seg.expected_counts;
             if (output_style == OutputStyle::Parquet) {
+                if (expected_matrix) {
+                    Eigen::SparseMatrix<float> em(*expected_matrix);
+                    save_matrix_to_10x_h5(em, data.gene_names, cell_names_cm,
+                                          out_paths.counts_expected, /*integer_values=*/false);
+                }
                 Eigen::SparseMatrix<float> cm(n_cells_final, ng);
                 cm.setFromTriplets(trips.begin(), trips.end());
                 save_matrix_to_10x_h5(cm, data.gene_names, cell_names_cm, out_paths.counts);
             } else if (count_matrix_format == "tsv") {
+                if (expected_matrix) {
+                    Eigen::SparseMatrix<double> em_d = expected_matrix->cast<double>();
+                    save_matrix_to_tsv(em_d, data.gene_names, cell_names_cm, out_paths.counts_expected);
+                }
                 Eigen::SparseMatrix<float> cm(n_cells_final, ng);
                 cm.setFromTriplets(trips.begin(), trips.end());
                 Eigen::SparseMatrix<double> cm_d = cm.cast<double>();
@@ -950,7 +995,9 @@ int cmd_run(
                 cm.setFromTriplets(trips.begin(), trips.end());
                 LoomColAttrs col_attrs;
                 col_attrs["qc_flags"] = qc_flags;
-                save_matrix_to_loom(cm, data.gene_names, cell_names_cm, out_paths.counts, col_attrs);
+                LoomLayers layers;
+                if (expected_matrix) layers.emplace_back("expected", &*expected_matrix);
+                save_matrix_to_loom(cm, data.gene_names, cell_names_cm, out_paths.counts, col_attrs, layers);
             }
         }
 
@@ -1054,7 +1101,7 @@ static int dry_run(
     const DatasetSummary summary = summarize_dataset(coordinates, opts.molecules);
     const ResourceEstimate estimate = estimate_for_run(
         summary.n_molecules, summary.n_genes, summary.has_z ? 3 : 2,
-        n_threads, !args.skip_ncv_color, args.plot);
+        n_threads, !args.skip_ncv_color, args.plot, opts.segmentation);
     std::cout << format_estimate_report(estimate);
     return 0;
 }
@@ -1385,6 +1432,7 @@ int main(int argc, char* argv[]) {
     std::string run_output_style = "legacy";
     std::string run_polygon_format = "FeatureCollection";
     std::string run_count_format = "loom";
+    bool run_no_expected_counts = false;
     std::string run_cluster_method = cluster_method_to_string(opts.segmentation.cluster_method);
     bool run_plot = false;
     bool run_skip_ncv_color = false;
@@ -1478,6 +1526,9 @@ int main(int argc, char* argv[]) {
         "Count matrix format: loom or tsv (default: loom)");
     run->add_flag("-p,--plot", run_plot,
         "Write the HTML reports dataset_report.html and segmentation_report.html");
+    run->add_flag("--no-expected-counts", run_no_expected_counts,
+        "Do not write the expected-count matrix (Loom layer `expected`, "
+        "feature_matrix_expected.h5 or segmentation_counts_expected.tsv)");
     run->add_flag("--skip-ncv-color", run_skip_ncv_color,
         "Skip neighborhood composition color embedding to speed up development runs");
     run->add_flag("--force-2d", opts.molecules.force_2d,
@@ -1673,6 +1724,9 @@ int main(int argc, char* argv[]) {
                 }
             }
             if (!apply_image_cli()) return 1;
+            if (run_no_expected_counts) {
+                opts.segmentation.expected_counts = false;
+            }
             if (!run_prior_seg.empty()) {
                 apply_prior_input_spec(opts.prior, run_prior_seg);
             }

@@ -51,6 +51,12 @@ const ResourceModelConstants& resource_model_constants() {
 // The model
 // ============================================================================
 
+double expected_counts_bytes_per_molecule(const ResourceEstimateInputs& inputs) {
+    if (!inputs.expected_counts) return 0.0;
+    const double b = resource_model_constants().rss_expected_counts_bytes_per_molecule;
+    return inputs.tol_positive ? 2.0 * b : b;
+}
+
 ResourceEstimate estimate_resources(const ResourceEstimateInputs& inputs) {
     const ResourceModelConstants& c = resource_model_constants();
     ResourceEstimate e;
@@ -75,6 +81,7 @@ ResourceEstimate estimate_resources(const ResourceEstimateInputs& inputs) {
     }
     if (inputs.ncv_colors) rss *= c.rss_ncv_color_factor;
     if (inputs.plot) rss *= c.rss_plot_factor;
+    if (inputs.expected_counts) rss += n * expected_counts_bytes_per_molecule(inputs);
     e.peak_rss_bytes = rss;
 
     // --- CPU time ---------------------------------------------------------
@@ -238,7 +245,14 @@ std::string format_estimate_report(const ResourceEstimate& e) {
     os << "  dimensions       " << (in.n_dims >= 3 ? "3D" : "2D") << "\n";
     os << "  threads          " << std::max(in.threads, 1) << "\n";
     os << "  NCV colours      " << (in.ncv_colors ? "on" : "off (--skip-ncv-color)") << "\n";
-    os << "  plot report      " << (in.plot ? "on (-p)" : "off") << "\n\n";
+    os << "  plot report      " << (in.plot ? "on (-p)" : "off") << "\n";
+    os << "  expected counts  ";
+    if (in.expected_counts) {
+        os << "on (" << expected_counts_bytes_per_molecule(in) << " B per molecule"
+           << (in.tol_positive ? " with --tol > 0" : "") << ")\n\n";
+    } else {
+        os << "off (--no-expected-counts)\n\n";
+    }
 
     os << "Predicted peak RSS   " << format_bytes(e.peak_rss_bytes)
        << "   (band " << format_bytes(e.peak_rss_bytes * e.rss_band_low) << " - "
@@ -255,7 +269,9 @@ std::string format_estimate_report(const ResourceEstimate& e) {
     os << "  Model: RSS = " << format_bytes(c.rss_base_bytes) << " + molecules x "
        << c.rss_per_molecule_bytes << " B"
        << (in.n_dims >= 3 ? " (+8 B for z)" : "")
-       << " + gene term; CPU = " << c.cpu_fixed_seconds << " s + per-molecule terms";
+       << " + gene term";
+    if (in.expected_counts) os << " + molecules x " << expected_counts_bytes_per_molecule(in) << " B expected counts";
+    os << "; CPU = " << c.cpu_fixed_seconds << " s + per-molecule terms";
     if (in.ncv_colors) os << " + NCV colour embedding";
     os << ". Fitted to cpp-0.9.0 measurements; see the \"Large datasets and resources\" "
           "documentation page.\n\n";
