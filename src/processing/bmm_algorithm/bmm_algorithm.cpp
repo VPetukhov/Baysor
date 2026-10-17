@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <memory_resource>
 #include <optional>
@@ -961,15 +962,39 @@ void bmm(BmmData<N>& data,
     };
 
     constexpr int n_iters_without_update = 20;
-    std::vector<double> change_fracs;
-    change_fracs.reserve(n_iters);
+    std::vector<double>& change_fracs = data.change_frac_trace;
 
     const int start_iter = control ? std::max(control->start_iter, 1) : 1;
+    if (start_iter <= 1) change_fracs.clear();
+    change_fracs.reserve(n_iters);
+
+    // --iters auto: the loop ends at end_iter, n_iters (the cap) until the
+    // plateau rule fires at some t <= n_iters - assignment_history_depth; it
+    // then becomes t + assignment_history_depth, so that the vote window (and
+    // the expected-count window and the forced last split) follow the
+    // plateau, exactly as `--iters t + depth` would run.
+    const PlateauRule* const plateau = (control && control->plateau) ? &*control->plateau : nullptr;
+    const int last_plateau_iter = n_iters - assignment_history_depth;
+    int end_iter = n_iters;
+    int plateau_iter = 0;
+    std::function<void(int)> progress_bar_set_total;  // set with the progress bar below
+    auto check_plateau = [&](int iter) {
+        if (!plateau || plateau_iter > 0 || iter > last_plateau_iter) return;
+        if (!plateau_reached(change_fracs, data.n_components_trace, iter, disp_thresh, *plateau)) return;
+        plateau_iter = iter;
+        end_iter = iter + assignment_history_depth;
+        if (progress_bar_set_total) progress_bar_set_total(end_iter);
+        spdlog::info("Plateau reached at iteration {} (--iters auto): running the {}-iteration vote window, "
+                     "stopping at iteration {}.", iter, assignment_history_depth, end_iter);
+    };
     if (start_iter > 1) {
         // Resumed from a checkpoint: parameters and trace are restored, only
         // the grouping of the M-step has to be rebuilt.
         prepare_workspace(data);
         parallel_region([&](ParallelRegion& region) { group_phase(region, data); });
+        // A checkpoint can be taken at the iteration where the plateau rule
+        // fired (its history is still empty): re-evaluate the rule there.
+        check_plateau(start_iter - 1);
     } else {
         // Initial maximize to warm-start parameters + trace
         maximize(data, freeze_composition, freeze_position);
@@ -997,7 +1022,10 @@ void bmm(BmmData<N>& data,
     // 3rd iteration, so noise % and cell counts oscillate with that period.
     std::unique_ptr<progress::Bar> progress_bar;
     // A resumed run starts at start_iter; the ETA counts only this run's iterations.
-    if (verbose) progress_bar = std::make_unique<progress::Bar>("Segmentation", n_iters, start_iter - 1);
+    if (verbose) {
+        progress_bar = std::make_unique<progress::Bar>("Segmentation", end_iter, start_iter - 1);
+        progress_bar_set_total = [&](int total) { progress_bar->set_total(total); };
+    }
     constexpr int kStatWindow = 3;
     std::vector<DiagStats> recent_stats;
     recent_stats.reserve(kStatWindow);
@@ -1013,12 +1041,12 @@ void bmm(BmmData<N>& data,
     };
 
     int iters_done = start_iter - 1;
-    for (int iter = start_iter; iter <= n_iters; ++iter) {
+    for (int iter = start_iter; iter <= end_iter; ++iter) {
         iters_done = iter;
-        const bool split_now = (iter % component_split_step == 0) || (iter == n_iters);
-        // With tol == 0 all n_iters iterations run, so only the last
+        const bool split_now = (iter % component_split_step == 0) || (iter == end_iter);
+        // With tol == 0 all end_iter iterations run, so only the last
         // assignment_history_depth entries can survive the trimming.
-        const bool record_history = (tol > 0.0 || iter > n_iters - assignment_history_depth);
+        const bool record_history = (tol > 0.0 || iter > end_iter - assignment_history_depth);
         std::int64_t n_changed = 0;
 
         // Serial set-up, so that the region needs no set-up barriers.
@@ -1039,7 +1067,7 @@ void bmm(BmmData<N>& data,
                 }
                 data.expected_counts_active = true;
             } else {
-                data.expected_counts_active = iter > n_iters - assignment_history_depth;
+                data.expected_counts_active = iter > end_iter - assignment_history_depth;
             }
         }
         if (record_history) {
@@ -1105,12 +1133,9 @@ void bmm(BmmData<N>& data,
         // Tracing
         trace_n_components(data, disp_thresh, ws.ids_by_comp);
 
-        // Compute fraction of changed assignments
-        if (tol > 0.0) {
-            int n_total   = data.n_molecules();
-            change_fracs.push_back(
-                static_cast<double>(n_changed) / std::max(n_total, 1));
-        }
+        // Fraction of changed assignments (--tol, --iters auto)
+        change_fracs.push_back(static_cast<double>(n_changed) / std::max(data.n_molecules(), 1));
+        check_plateau(iter);
 
         if (verbose) {
             const DiagStats diag = compute_diag();
@@ -1121,12 +1146,14 @@ void bmm(BmmData<N>& data,
                 progress_bar->update(iter);
             }
             if (spdlog::default_logger_raw()->should_log(spdlog::level::debug)) {
-                spdlog::debug("Iter {:4d}/{}: {}", iter, n_iters, format_diag(diag));
+                spdlog::debug("Iter {:4d}/{}: {}", iter, end_iter, format_diag(diag));
             }
         }
 
-        if (control && control->after_iteration) {
-            control->after_iteration(iter, data.assignment_history.empty());
+        if (control) {
+            control->plateau_iter = plateau_iter;
+            control->end_iter = end_iter;
+            if (control->after_iteration) control->after_iteration(iter, data.assignment_history.empty());
         }
 
         // Convergence check
@@ -1144,6 +1171,11 @@ void bmm(BmmData<N>& data,
                 break;
             }
         }
+    }
+
+    if (control) {
+        control->plateau_iter = plateau_iter;
+        control->end_iter = end_iter;
     }
 
     if (expected && !expected_prev.empty()) {

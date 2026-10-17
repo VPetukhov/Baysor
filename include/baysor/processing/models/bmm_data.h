@@ -57,6 +57,9 @@ struct BmmData {
     // --- Tracing ---
     AssignmentHistory assignment_history;   // global GUIDs per molecule, delta-encoded
     std::vector<std::unordered_map<int, int>> n_components_trace;
+    /// Per BMM iteration (index iter - 1): fraction of molecules whose E-step
+    /// assignment changed. Read by `--tol` and the `--iters auto` plateau rule.
+    std::vector<double> change_frac_trace;
 
     // --- Output: per-molecule assignment confidence (fraction of history agreeing with final) ---
     std::vector<double> assignment_confidence;

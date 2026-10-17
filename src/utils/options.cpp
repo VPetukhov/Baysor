@@ -40,6 +40,41 @@ ClusterMethod parse_cluster_method(const std::string& method_raw) {
     );
 }
 
+void parse_iters_spec(const std::string& spec_raw, SegmentationOptions& seg) {
+    std::string spec = spec_raw;
+    std::transform(spec.begin(), spec.end(), spec.begin(), ::tolower);
+    auto parse_count = [&](const std::string& s) {
+        size_t pos = 0;
+        long v = 0;
+        try {
+            v = std::stol(s, &pos);
+        } catch (const std::exception&) {
+            pos = 0;
+        }
+        if (s.empty() || pos != s.size() || v < 1 || v > INT_MAX) {
+            throw std::invalid_argument("invalid --iters value '" + spec_raw +
+                                        "': expected a positive number of iterations, 'auto' or 'auto:N'");
+        }
+        return static_cast<int>(v);
+    };
+    if (spec == "auto") {
+        seg.iters_auto = true;
+        seg.iters = SegmentationOptions{}.iters;
+    } else if (spec.rfind("auto:", 0) == 0) {
+        seg.iters_auto = true;
+        seg.iters = parse_count(spec.substr(5));
+    } else {
+        seg.iters_auto = false;
+        seg.iters = parse_count(spec);
+    }
+}
+
+std::string iters_spec_string(const SegmentationOptions& seg) {
+    if (!seg.iters_auto) return std::to_string(seg.iters);
+    if (seg.iters == SegmentationOptions{}.iters) return "auto";
+    return "auto:" + std::to_string(seg.iters);
+}
+
 std::string cluster_method_to_string(ClusterMethod method) {
     switch (method) {
         case ClusterMethod::None: return "none";
@@ -473,7 +508,17 @@ RunOptions load_config(const std::string& path, bool strict) {
             sec, "cluster_basis_sample_size", opts.segmentation.cluster_basis_sample_size);
         opts.segmentation.prior_segmentation_confidence = toml_get_double(
             sec, "prior_segmentation_confidence", opts.segmentation.prior_segmentation_confidence);
-        opts.segmentation.iters = toml_get_int(sec, "iters", opts.segmentation.iters);
+        // A number, or "auto" / "auto:N" (stop at a plateau, at most N iterations)
+        if (auto it = sec.find("iters"); it != sec.end() && it->second.raw.rfind("auto", 0) == 0) {
+            try {
+                parse_iters_spec(it->second.raw, opts.segmentation);
+            } catch (const std::invalid_argument&) {
+                throw_invalid_value(it->second.raw, "iters", "an integer, \"auto\" or \"auto:N\"");
+            }
+        } else if (it != sec.end()) {
+            opts.segmentation.iters = toml_get_int(sec, "iters", opts.segmentation.iters);
+            opts.segmentation.iters_auto = false;
+        }
         opts.segmentation.tol   = toml_get_double(sec, "tol", opts.segmentation.tol);
         opts.segmentation.n_cells_init = toml_get_int(sec, "n_cells_init", opts.segmentation.n_cells_init);
         opts.segmentation.expected_counts = toml_get_bool(
@@ -648,7 +693,11 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
     f << "cluster_n_dims = " << opts.segmentation.cluster_n_dims << "\n";
     f << "cluster_basis_sample_size = " << opts.segmentation.cluster_basis_sample_size << "\n";
     f << "prior_segmentation_confidence = " << opts.segmentation.prior_segmentation_confidence << "\n";
-    f << "iters = " << opts.segmentation.iters << "\n";
+    if (opts.segmentation.iters_auto) {
+        f << "iters = \"" << iters_spec_string(opts.segmentation) << "\"\n";
+    } else {
+        f << "iters = " << opts.segmentation.iters << "\n";
+    }
     f << "tol = " << opts.segmentation.tol << "\n";
     f << "n_cells_init = " << opts.segmentation.n_cells_init << "\n";
     // Written only when disabled, so that default dumps stay unchanged

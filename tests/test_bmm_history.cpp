@@ -11,6 +11,7 @@
 #include <Eigen/Dense>
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <random>
 #include <unordered_map>
 #include <vector>
@@ -266,4 +267,116 @@ TEST(BmmStability, WordingDescribesNoiseAndDriftWithoutClaimingConvergence) {
     const std::string drifting = baysor::format_cell_drift(s);
     EXPECT_NE(drifting.find("Cell count still drifting"), std::string::npos) << drifting;
     EXPECT_NE(drifting.find("not expected to improve it"), std::string::npos) << drifting;
+}
+
+// ============================================================================
+// --iters auto: plateau rule
+// ============================================================================
+
+namespace {
+
+// Change fractions of iterations 1..n and a cell-count trace (initial entry +
+// one per iteration) at the display threshold 10.
+struct PlateauSeries {
+    std::vector<double> change;
+    std::vector<std::unordered_map<int, int>> trace;
+};
+
+PlateauSeries plateau_series(int n, const std::function<double(int)>& change_at,
+                             const std::function<int(int)>& cells_at) {
+    PlateauSeries s;
+    s.trace.push_back({{5, cells_at(0)}, {10, cells_at(0)}});
+    for (int it = 1; it <= n; ++it) {
+        s.change.push_back(change_at(it));
+        s.trace.push_back({{5, cells_at(it) + 7}, {10, cells_at(it)}});
+    }
+    return s;
+}
+
+bool plateau_at(const PlateauSeries& s, int iter) {
+    PlateauSeries cut;
+    cut.change.assign(s.change.begin(), s.change.begin() + iter);
+    cut.trace.assign(s.trace.begin(), s.trace.begin() + iter + 1);
+    return baysor::plateau_reached(cut.change, cut.trace, iter, /*min_molecules_display=*/10);
+}
+
+}  // namespace
+
+TEST(BmmPlateau, FiresAtTheFirstSplitIterationFromTheMinimum) {
+    // Flat change floor with the period-3 split oscillation and a constant
+    // cell count: the rule holds as soon as it may be checked.
+    const auto s = plateau_series(300, [](int it) { return it % 3 == 0 ? 0.15 : 0.13; },
+                                  [](int) { return 400; });
+    const baysor::PlateauRule rule;
+    EXPECT_EQ(rule.min_iter, 150);
+    EXPECT_FALSE(plateau_at(s, 147));  // before the minimum
+    EXPECT_FALSE(plateau_at(s, 151));  // not a split iteration
+    EXPECT_FALSE(plateau_at(s, 152));
+    EXPECT_TRUE(plateau_at(s, 150));
+    EXPECT_TRUE(plateau_at(s, 153));
+}
+
+TEST(BmmPlateau, WaitsForTheChangeFractionToLevelOff) {
+    // The change fraction falls by 0.5 % of its value per iteration until
+    // iteration 200, then stays flat: the two 48-iteration windows differ by
+    // more than 1 % until the earlier one has nearly levelled off too
+    // (iterations 187-234 vs 235-282: 0.96 %).
+    auto change = [](int it) { return 0.2 * std::pow(0.995, std::min(it, 200)); };
+    const auto s = plateau_series(400, change, [](int) { return 400; });
+    int first = 0;
+    for (int it = 1; it <= 400 && !first; ++it) {
+        if (plateau_at(s, it)) first = it;
+    }
+    EXPECT_EQ(first, 282);
+    // A rising change fraction is no obstacle (only a decrease means the fast
+    // phase is still under way).
+    const auto rising = plateau_series(300, [](int it) { return 0.1 + 0.001 * it; }, [](int) { return 400; });
+    EXPECT_TRUE(plateau_at(rising, 150));
+}
+
+TEST(BmmPlateau, WaitsForTheCellCountToSettle) {
+    // Constant change; the cell count falls by 3 per iteration from 1500 to
+    // 750 at iteration 250, then stays there. The rule compares the count
+    // with the one 99 iterations back and allows 2 % (15 of 750 cells).
+    auto cells = [](int it) { return 1500 - 3 * std::min(it, 250); };
+    const auto s = plateau_series(500, [](int) { return 0.1; }, cells);
+    EXPECT_FALSE(plateau_at(s, 249));  // 753 vs 1050 at 150
+    EXPECT_FALSE(plateau_at(s, 324));  // 750 vs 825 at 225: 10 %
+    // 342 reaches back to 243 (771: 2.8 %), 345 to 246 (762: 1.6 %).
+    EXPECT_FALSE(plateau_at(s, 342));
+    EXPECT_TRUE(plateau_at(s, 345));
+}
+
+TEST(BmmPlateau, RejectsInconsistentInputs) {
+    const auto s = plateau_series(200, [](int) { return 0.1; }, [](int) { return 100; });
+    // The change series must end at the checked iteration.
+    EXPECT_FALSE(baysor::plateau_reached(s.change, s.trace, 150, 10));
+    // A zero change fraction (nothing moves) cannot be compared relatively.
+    const auto frozen = plateau_series(200, [](int) { return 0.0; }, [](int) { return 100; });
+    EXPECT_FALSE(plateau_at(frozen, 150));
+    // A custom rule: shorter windows and an earlier minimum.
+    baysor::PlateauRule quick;
+    quick.change_window = 6;
+    quick.cell_window = 9;
+    quick.min_iter = 12;
+    std::vector<double> ch(s.change.begin(), s.change.begin() + 12);
+    std::vector<std::unordered_map<int, int>> tr(s.trace.begin(), s.trace.begin() + 13);
+    EXPECT_TRUE(baysor::plateau_reached(ch, tr, 12, 10, quick));
+}
+
+TEST(BmmPlateau, AutoStopWording) {
+    baysor::BmmStabilityStats s;
+    s.history_window = 50;
+    EXPECT_EQ(baysor::format_auto_stop(s), "");  // fixed --iters
+    s.plateau_iter = 276;
+    s.n_iters_run = 326;
+    s.iters_cap = 500;
+    const std::string fired = baysor::format_auto_stop(s);
+    EXPECT_NE(fired.find("plateau reached at iteration 276"), std::string::npos) << fired;
+    EXPECT_NE(fired.find("at iteration 326 of at most 500"), std::string::npos) << fired;
+    s.plateau_iter = 0;
+    s.n_iters_run = 500;
+    const std::string capped = baysor::format_auto_stop(s);
+    EXPECT_NE(capped.find("no plateau before iteration 450"), std::string::npos) << capped;
+    EXPECT_NE(capped.find("ran all 500 iterations"), std::string::npos) << capped;
 }

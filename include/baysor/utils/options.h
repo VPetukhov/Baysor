@@ -64,13 +64,21 @@ struct SegmentationOptions {
     int cluster_n_dims = 20;
     int cluster_basis_sample_size = 100000;
     double prior_segmentation_confidence = 0.2;
-    int iters = 500;
+    int iters = 500;      ///< iterations; with iters_auto, the cap
+    bool iters_auto = false;  ///< `--iters auto`: stop at a plateau of the loop (at most `iters`)
     double tol = 0.0;     ///< convergence tolerance for main BMM loop (0 = run all iters, matching Julia)
     int n_cells_init = 0;
     bool expected_counts = true;  ///< also write the expected-count matrix (layer `expected`)
     std::string nuclei_genes;
     std::string cyto_genes;
 };
+
+/// `--iters` / `[segmentation] iters`: a number of iterations, `auto` (stop at
+/// a plateau of the segmentation loop, at most 500 iterations) or `auto:N` (at
+/// most N). Sets `iters` and `iters_auto`; throws std::invalid_argument.
+void parse_iters_spec(const std::string& spec, SegmentationOptions& seg);
+/// The inverse of parse_iters_spec: "500", "auto" or "auto:800".
+std::string iters_spec_string(const SegmentationOptions& seg);
 
 ClusterMethod parse_cluster_method(const std::string& method);
 std::string cluster_method_to_string(ClusterMethod method);

@@ -1,8 +1,10 @@
 #pragma once
 
+#include "baysor/processing/bmm_algorithm/tracing.h"
 #include "baysor/processing/models/bmm_data.h"
 #include <cstdint>
 #include <functional>
+#include <optional>
 
 namespace baysor {
 
@@ -16,10 +18,20 @@ struct BmmLoopControl {
     /// (read_bmm_state); the loop skips the initial M-step and continues
     /// with iteration start_iter.
     int start_iter = 1;
-    /// Called after every iteration, after its M-step and tracing.
-    /// `can_checkpoint`: no assignment history is recorded yet, so the loop
-    /// state can be saved with write_bmm_state. May throw to stop the loop.
+    /// Called after every iteration, after its M-step, tracing and the
+    /// plateau check. `can_checkpoint`: no assignment history is recorded yet,
+    /// so the loop state can be saved with write_bmm_state. May throw to stop
+    /// the loop.
     std::function<void(int iter, bool can_checkpoint)> after_iteration;
+    /// `--iters auto`: when the plateau rule fires at iteration t (t <= n_iters
+    /// - assignment_history_depth), the loop runs the vote window after it and
+    /// stops at t + assignment_history_depth, exactly like `--iters` with that
+    /// number. Without a plateau it runs all n_iters (the cap).
+    std::optional<PlateauRule> plateau;
+    /// Set by bmm() with `plateau`: the iteration at which the rule fired (0 =
+    /// not yet / never) and the last iteration of the loop.
+    int plateau_iter = 0;
+    int end_iter = 0;
 };
 
 /// Run the main BMM segmentation algorithm (EM loop).

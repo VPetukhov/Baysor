@@ -28,6 +28,31 @@ std::unordered_map<int, int> estimate_component_lifespan(
     const AssignmentHistory& assignment_history
 );
 
+/// Plateau stopping rule of `--iters auto` (rule B of the iteration study).
+/// The stochastic E-step never reaches a fixed point: after a fast phase the
+/// per-iteration change fraction settles at a dataset-specific floor and the
+/// cell count drifts slowly. The rule fires at the first iteration where both
+/// have levelled off; the defaults are the validated values.
+struct PlateauRule {
+    int change_window = 48;     ///< iterations per change-fraction window (multiple of 3)
+    double change_tol = 0.01;   ///< max relative decrease of the windowed mean change fraction
+    int cell_window = 99;       ///< iterations of the cell-count comparison (multiple of 3)
+    double cell_tol = 0.02;     ///< max relative change of the cell count over cell_window
+    int min_iter = 150;         ///< first iteration at which the rule may fire
+};
+
+/// Whether `rule` holds at iteration `iter` (1-based): `iter` is a multiple of
+/// 3 (the split period) and at least `rule.min_iter`; the mean change fraction
+/// over the last `change_window` iterations is at most `change_tol`
+/// (relative) below the mean over the `change_window` iterations before; and
+/// the cell count above `min_molecules_display` changed by at most `cell_tol`
+/// (relative to the current count) over the last `cell_window` iterations.
+/// `change_fracs[k]` is the change fraction of iteration k + 1; `trace` is
+/// BmmData::n_components_trace, whose newest entry is iteration `iter`.
+bool plateau_reached(const std::vector<double>& change_fracs,
+                     const std::vector<std::unordered_map<int, int>>& trace,
+                     int iter, int min_molecules_display, const PlateauRule& rule = {});
+
 /// End-of-run stability of the BMM loop, estimated from the recorded
 /// assignment history and the cell-count trace. Diagnostics only: it does not
 /// affect the segmentation. All fields are NAN when the corresponding input is
@@ -39,6 +64,11 @@ struct BmmStabilityStats {
     int drift_iters = 0;       ///< iterations of the cell-count drift
     int n_cells_end = 0;       ///< cells above the display threshold at the end
     double cell_drift = NAN;   ///< relative cell-count change over drift_iters
+    /// `--iters auto`: iteration at which the plateau rule fired (0: it did not
+    /// fire before the cap); -1 with a fixed --iters.
+    int plateau_iter = -1;
+    int n_iters_run = 0;       ///< `--iters auto`: iterations run (stop or cap)
+    int iters_cap = 0;         ///< `--iters auto`: the cap
 
     bool has_change() const { return std::isfinite(change_frac); }
     bool has_drift() const { return std::isfinite(cell_drift); }
@@ -79,5 +109,11 @@ std::string format_reassignment(const BmmStabilityStats& s);
 /// without a drift statistic. Shared by the log line, the report panel and
 /// the documentation.
 std::string format_cell_drift(const BmmStabilityStats& s);
+
+/// `--iters auto` outcome: "plateau reached at iteration 276; stopped after
+/// the 50-iteration vote window at 326 of at most 500 iterations" or "no
+/// plateau before iteration 450; ran all 500 iterations (the cap)". Empty
+/// with a fixed --iters.
+std::string format_auto_stop(const BmmStabilityStats& s);
 
 } // namespace baysor

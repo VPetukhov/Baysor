@@ -766,9 +766,9 @@ int cmd_run(
             if (opts.segmentation.tol > 0.0) {
                 spdlog::warn("--tol {} rarely triggers below about 0.1: the stochastic EM loop has a "
                              "dataset-specific change floor (0.9-18% of molecules per iteration), so "
-                             "higher tolerances stop in the fast phase and lower ones never fire. A "
-                             "planned `--iters auto` will stop at a plateau instead; until then, prefer "
-                             "the default `--iters`.", opts.segmentation.tol);
+                             "higher tolerances stop in the fast phase and lower ones never fire. "
+                             "`--iters auto` stops at a plateau instead (see {}).",
+                             opts.segmentation.tol, docs_url("run", "choosing-iters"));
             }
             spdlog::info("Initializing BmmData ({}D)...", N);
             // adj_list is not needed afterwards: move it instead of keeping two copies.
@@ -786,6 +786,8 @@ int cmd_run(
             int history_depth = vote_window_depth(n_iters);
 
             BmmLoopControl control;
+            const bool iters_auto = opts.segmentation.iters_auto;
+            if (iters_auto) control.plateau = PlateauRule{};
             if (resume_stage == CheckpointStage::Bmm) {
                 read_bmm_state(checkpoints.reader(), bm_data);
                 control.start_iter = checkpoints.resume_iteration() + 1;
@@ -806,20 +808,27 @@ int cmd_run(
             // Periodic checkpoints: every checkpoint_interval, and before the
             // last history_depth iterations (whose assignment history the
             // checkpoints do not store) if a tenth of the interval has passed.
+            // With --iters auto the window starts after the iteration at which
+            // the plateau rule fires (or at the cap), so that iteration is the
+            // last one with a checkpoint.
             const bool checkpoints_on = checkpoints.options().enabled;
-            const int last_checkpoint_iter = (opts.segmentation.tol > 0.0) ? 0 : n_iters - history_depth;
+            const int cap_checkpoint_iter = (opts.segmentation.tol > 0.0) ? 0 : n_iters - history_depth;
+            auto last_checkpoint_iter = [&]() {
+                return (iters_auto && control.plateau_iter > 0) ? control.plateau_iter : cap_checkpoint_iter;
+            };
             const double interval = checkpoints.options().interval_seconds;
             if (checkpoints_on && interval > 0 && opts.segmentation.tol > 0.0) {
                 spdlog::info("No checkpoints during the segmentation iterations with --tol > 0.");
             }
             control.after_iteration = [&](int iter, bool can_checkpoint) {
                 run_control::test_interrupt_point("bmm:" + std::to_string(iter));
-                run_control::set_deferrable(checkpoints_on && iter + 1 <= last_checkpoint_iter);
+                const int last_ckpt = last_checkpoint_iter();
+                run_control::set_deferrable(checkpoints_on && iter + 1 <= last_ckpt);
                 const bool stop = run_control::stop_requested();
                 if (checkpoints_on && can_checkpoint) {
                     const double since = checkpoints.seconds_since_last_save();
                     const bool due = interval > 0 &&
-                        (since >= interval || (iter == last_checkpoint_iter && since >= interval / 10));
+                        (since >= interval || (iter == last_ckpt && since >= interval / 10));
                     if (stop || due) {
                         checkpoints.save(CheckpointStage::Bmm, iter, n_iters, [&](CompressedWriter& w) {
                             write_clustering_section(w, clustering_result);
@@ -830,9 +839,14 @@ int cmd_run(
                 if (stop) throw RunInterrupted{run_control::stop_signal()};
             };
 
-            spdlog::info("Running segmentation ({} iters, history_depth={}, tol={})...", // GCOVR_EXCL_LINE: gcov artifact
-                         n_iters, history_depth, opts.segmentation.tol);
-            run_control::set_deferrable(checkpoints_on && control.start_iter <= last_checkpoint_iter);
+            if (iters_auto) {
+                spdlog::info("Running segmentation (--iters auto: stop at a plateau, at most {} iters, "
+                             "history_depth={})...", n_iters, history_depth);
+            } else {
+                spdlog::info("Running segmentation ({} iters, history_depth={}, tol={})...", // GCOVR_EXCL_LINE: gcov artifact
+                             n_iters, history_depth, opts.segmentation.tol);
+            }
+            run_control::set_deferrable(checkpoints_on && control.start_iter <= last_checkpoint_iter());
             // Julia hardcodes min_n_samples=2 in drop_unused_components! — match that exactly.
             // min_mols = min_molecules_per_cell = display threshold only.
             bmm(bm_data, /*min_molecules_drop=*/2, n_iters,
@@ -854,6 +868,12 @@ int cmd_run(
             // cell-count drift over the last 100 iterations. Diagnostics only.
             stability = estimate_stability(bm_data.assignment_history,
                                            bm_data.n_components_trace, min_mols);
+            if (iters_auto) {
+                stability.plateau_iter = control.plateau_iter;
+                stability.n_iters_run = control.end_iter;
+                stability.iters_cap = n_iters;
+                spdlog::info("{}.", format_auto_stop(stability));
+            }
             if (stability.has_change() || stability.has_drift()) {
                 std::string line = "Stability: " + format_reassignment(stability);
                 const std::string drift = format_cell_drift(stability);
@@ -1789,8 +1809,20 @@ int main(int argc, char* argv[]) {
         "Skip neighborhood composition color embedding to speed up development runs");
     run->add_flag("--force-2d", opts.molecules.force_2d,
         "Ignore z-column in the data");
-    run->add_option("--iters", opts.segmentation.iters,
-        "Maximum number of algorithm iterations (default: 500)");
+    run->add_option_function<std::string>("--iters",
+        [&opts](const std::string& v) { parse_iters_spec(v, opts.segmentation); },
+        "Number of segmentation iterations (default: 500), or 'auto' to stop at a plateau of the "
+        "loop (at most 500 iterations; 'auto:N': at most N)")
+        ->type_name("N|auto[:N]")
+        ->check([](const std::string& v) {
+            try {
+                SegmentationOptions probe;
+                parse_iters_spec(v, probe);
+                return std::string();
+            } catch (const std::exception& e) {
+                return std::string(e.what());
+            }
+        });
     run->add_option("--tol", opts.segmentation.tol,
         "Convergence tolerance: stop when <tol fraction of molecules change assignment "
         "over 20 consecutive iterations. 0 = always run all --iters (default: 0)");
@@ -2002,6 +2034,10 @@ int main(int argc, char* argv[]) {
             }
             if (opts.segmentation.scale > 0) {
                 opts.prior.estimate_scale_from_prior = false;
+            }
+            if (opts.segmentation.iters_auto && opts.segmentation.tol > 0.0) {
+                spdlog::error("--iters auto and --tol > 0 are two different stopping rules; use one of them.");
+                return 1;
             }
             if (opts.prior.type == PriorInputType::None && opts.segmentation.scale <= 0) {
                 spdlog::error("Either prior_segmentation or --scale must be provided.");

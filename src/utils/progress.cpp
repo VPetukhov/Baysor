@@ -211,6 +211,12 @@ void Bar::update(int completed) {
     render_locked(false);
 }
 
+void Bar::set_total(int total) {
+    SharedState& state = shared();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    total_ = std::max(total, 1);
+}
+
 void Bar::render_locked(bool force) {
     SharedState& state = shared();
     if (!state.active || !interactive_) return;

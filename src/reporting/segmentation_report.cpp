@@ -490,6 +490,9 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
                                          : "the last 10% of iterations";
             it += "; cell count change over " + over + ": " + fmt("%.1f", 100 * drift) + "%";
         }
+        if (c.in.stability && c.in.stability->plateau_iter >= 0) {
+            it += "; " + esc(format_auto_stop(*c.in.stability));
+        }
         rows.push_back({"Iterations", it});
     }
     rows.push_back({"QC maps", "Gaussian kernels: h = " + fmt("%.2f", c.mr->h_mol) + " µm for molecule maps, h = " +
@@ -687,6 +690,8 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
         if (!drift.empty()) note += drift + ". ";
         note += "The final assignment is a majority vote over the last " +
                 std::to_string(s.history_window) + " iterations.";
+        const std::string auto_stop = format_auto_stop(s);
+        if (!auto_stop.empty()) note += " " + esc(auto_stop) + ".";
         h += "<p class=\"note\">" + note + "</p>";
     }
     h += "<div class=\"grid\">";

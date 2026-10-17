@@ -417,6 +417,145 @@ TEST(BmmCheckpoint, NegativeControlWithoutRngState) {
     EXPECT_NE(full.result.assignment, outcome_of(resumed).result.assignment);
 }
 
+// ============================================================================
+// --iters auto: the plateau stop at the library level
+// ============================================================================
+
+void run_bmm_iters(baysor::BmmData<2>& data, int n_iters, baysor::BmmLoopControl* control) {
+    baysor::bmm(data, /*min_molecules_drop=*/2, n_iters, kDepth, /*verbose=*/false,
+                /*component_split_step=*/3, /*refine=*/true, false, false, false,
+                /*tol=*/0.0, /*min_molecules_display=*/10, control);
+}
+
+// Short windows that fire at the first check from iteration 15 on (the change
+// fraction can never fall by more than 100 %).
+baysor::PlateauRule quick_plateau() {
+    baysor::PlateauRule r;
+    r.change_window = 6;
+    r.change_tol = 1.0;
+    r.cell_window = 9;
+    r.cell_tol = 10.0;
+    r.min_iter = 15;
+    return r;
+}
+
+// The plateau fires at iteration t: the loop runs the vote window after it
+// and stops at t + depth, exactly like a fixed run of t + depth iterations
+// (same history window, expected-count window and forced last split).
+TEST(BmmAutoStop, StopsAfterTheVoteWindowLikeTheFixedIterationCount) {
+    GlobalRngGuard rng_guard;
+    PoolSizeGuard pool(2);
+    const auto mols = make_molecules(60, true);
+
+    baysor::reset_global_xoshiro_rng(11);
+    auto fixed = init_bmm(mols, 0.5);
+    baysor::ExpectedCountsAccumulator acc_fixed;
+    fixed.expected_counts = &acc_fixed;
+    run_bmm_iters(fixed, 15 + kDepth, nullptr);
+
+    baysor::reset_global_xoshiro_rng(11);
+    auto data = init_bmm(mols, 0.5);
+    baysor::ExpectedCountsAccumulator acc_auto;
+    data.expected_counts = &acc_auto;
+    baysor::BmmLoopControl control;
+    control.plateau = quick_plateau();
+    std::vector<int> checkpointable, seen;
+    control.after_iteration = [&](int iter, bool can_checkpoint) {
+        seen.push_back(iter);
+        if (can_checkpoint) checkpointable.push_back(iter);
+    };
+    run_bmm(data, &control);  // cap kIters = 40
+    EXPECT_EQ(control.plateau_iter, 15);
+    EXPECT_EQ(control.end_iter, 15 + kDepth);
+    ASSERT_FALSE(seen.empty());
+    EXPECT_EQ(seen.back(), 15 + kDepth);
+    // The plateau iteration is the last one with a checkpoint.
+    ASSERT_FALSE(checkpointable.empty());
+    EXPECT_EQ(checkpointable.back(), 15);
+    EXPECT_EQ(data.change_frac_trace.size(), static_cast<size_t>(15 + kDepth));
+    expect_same(outcome_of(fixed), outcome_of(data));
+    ASSERT_EQ(acc_auto.size(), acc_fixed.size());
+    for (int m = 0; m < acc_fixed.size(); ++m) {
+        ASSERT_EQ(acc_fixed.noise_sum(m), acc_auto.noise_sum(m)) << m;
+        for (int k = 0; k < baysor::ExpectedCountsAccumulator::kSlots; ++k) {
+            ASSERT_EQ(acc_fixed.slot_sum(m, k), acc_auto.slot_sum(m, k)) << m;
+        }
+    }
+}
+
+// Without a plateau before cap - depth the run is the fixed run of `cap`
+// iterations; a plateau exactly at cap - depth ends at the cap as well.
+TEST(BmmAutoStop, WithoutAPlateauRunsToTheCap) {
+    GlobalRngGuard rng_guard;
+    PoolSizeGuard pool(2);
+    const auto mols = make_molecules(60, false);
+    baysor::reset_global_xoshiro_rng(11);
+    auto fixed = init_bmm(mols, 0.5);
+    run_bmm(fixed, nullptr);
+    const auto ref = outcome_of(fixed);
+
+    baysor::PlateauRule never = quick_plateau();
+    never.cell_tol = -1.0;  // a relative change is never below -1
+    baysor::PlateauRule late = quick_plateau();
+    late.min_iter = kIters - kDepth;
+    baysor::PlateauRule too_late = quick_plateau();
+    too_late.min_iter = kIters - kDepth + 3;
+    const std::pair<baysor::PlateauRule, int> cases[] = {{never, 0}, {late, kIters - kDepth}, {too_late, 0}};
+    for (const auto& [rule, expected_plateau] : cases) {
+        SCOPED_TRACE("min_iter " + std::to_string(rule.min_iter));
+        baysor::reset_global_xoshiro_rng(11);
+        auto data = init_bmm(mols, 0.5);
+        baysor::BmmLoopControl control;
+        control.plateau = rule;
+        run_bmm(data, &control);
+        EXPECT_EQ(control.plateau_iter, expected_plateau);
+        EXPECT_EQ(control.end_iter, kIters);
+        expect_same(ref, outcome_of(data));
+    }
+}
+
+// Resume of an auto run from a checkpoint before the plateau (the rule needs
+// the restored change-fraction trace) and from the plateau iteration itself
+// (the rule is evaluated again on resume).
+TEST(BmmAutoStop, ResumeBeforeAndAtThePlateauIsByteIdentical) {
+    for (const int save_at : {9, 12, 15}) {
+        SCOPED_TRACE("save at " + std::to_string(save_at));
+        GlobalRngGuard rng_guard;
+        PoolSizeGuard pool(2);
+        TempDir tmp("bmm_auto_resume");
+        const std::string path = tmp.file("state.bin");
+        const auto mols = make_molecules(60, true);
+
+        baysor::reset_global_xoshiro_rng(11);
+        auto full = init_bmm(mols, 0.5);
+        baysor::BmmLoopControl control;
+        control.plateau = quick_plateau();
+        control.after_iteration = [&](int iter, bool can_checkpoint) {
+            if (iter != save_at) return;
+            ASSERT_TRUE(can_checkpoint);
+            baysor::CompressedWriter w(path, "{}");
+            baysor::write_bmm_state(w, full);
+            w.finish();
+        };
+        run_bmm(full, &control);
+        ASSERT_EQ(control.plateau_iter, 15);
+
+        baysor::reset_global_xoshiro_rng(999);
+        auto resumed = init_bmm(mols, 0.5);
+        baysor::CompressedReader r(path);
+        baysor::read_bmm_state(r, resumed);
+        r.expect_end();
+        EXPECT_EQ(resumed.change_frac_trace.size(), static_cast<size_t>(save_at));
+        baysor::BmmLoopControl control2;
+        control2.plateau = quick_plateau();
+        control2.start_iter = save_at + 1;
+        run_bmm(resumed, &control2);
+        EXPECT_EQ(control2.plateau_iter, 15);
+        EXPECT_EQ(control2.end_iter, 15 + kDepth);
+        expect_same(outcome_of(full), outcome_of(resumed));
+    }
+}
+
 TEST(BmmCheckpoint, SegmentationResultAndClusteringRoundTrip) {
     TempDir tmp("seg_result");
     baysor::SegmentationResult s;
@@ -432,6 +571,9 @@ TEST(BmmCheckpoint, SegmentationResultAndClusteringRoundTrip) {
     s.stability.drift_iters = 100;
     s.stability.n_cells_end = 42;
     s.stability.cell_drift = 0.012;
+    s.stability.plateau_iter = 276;
+    s.stability.n_iters_run = 326;
+    s.stability.iters_cap = 500;
     std::optional<baysor::ClusteringResult> cl = baysor::ClusteringResult{};
     cl->assignment = {1, 2, 1, 2, 2};
     cl->diffs = {0.5, 0.1};
@@ -461,6 +603,9 @@ TEST(BmmCheckpoint, SegmentationResultAndClusteringRoundTrip) {
     EXPECT_EQ(s2.stability.drift_iters, s.stability.drift_iters);
     EXPECT_EQ(s2.stability.n_cells_end, s.stability.n_cells_end);
     EXPECT_EQ(s2.stability.cell_drift, s.stability.cell_drift);
+    EXPECT_EQ(s2.stability.plateau_iter, s.stability.plateau_iter);
+    EXPECT_EQ(s2.stability.n_iters_run, s.stability.n_iters_run);
+    EXPECT_EQ(s2.stability.iters_cap, s.stability.iters_cap);
 
     baysor::CompressedReader r2(tmp.file("s.bin"));
     EXPECT_THROW(baysor::read_clustering_section(r2, 6), baysor::CheckpointFormatError);

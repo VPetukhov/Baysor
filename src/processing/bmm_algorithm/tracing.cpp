@@ -144,6 +144,28 @@ double cell_count_drift(const std::vector<std::unordered_map<int, int>>& trace,
     return static_cast<double>(std::abs(c_end - c_start)) / std::max(1, c_end);
 }
 
+bool plateau_reached(const std::vector<double>& change_fracs,
+                     const std::vector<std::unordered_map<int, int>>& trace,
+                     int iter, int min_molecules_display, const PlateauRule& rule) {
+    if (iter < rule.min_iter || iter % 3 != 0) return false;
+    const int w = rule.change_window;
+    if (w <= 0 || static_cast<int>(change_fracs.size()) != iter || iter < 2 * w) return false;
+    if (static_cast<int>(trace.size()) <= rule.cell_window) return false;
+
+    // Change fraction: the decrease of the mean over the last window relative
+    // to the window before. Both windows are whole split periods, so the
+    // period-3 oscillation does not bias the comparison.
+    double prev = 0.0, last = 0.0;
+    for (int k = iter - 2 * w; k < iter - w; ++k) prev += change_fracs[k];
+    for (int k = iter - w; k < iter; ++k) last += change_fracs[k];
+    if (prev <= 0.0) return false;
+    if ((prev - last) / prev > rule.change_tol) return false;
+
+    // Cell count above the display threshold over the last cell_window iterations.
+    const double drift = cell_count_drift(trace, min_molecules_display, rule.cell_window, nullptr);
+    return std::isfinite(drift) && drift <= rule.cell_tol;
+}
+
 BmmStabilityStats estimate_stability(const AssignmentHistory& history,
                                      const std::vector<std::unordered_map<int, int>>& trace,
                                      int min_molecules_display, int drift_lookback) {
@@ -176,6 +198,17 @@ std::string format_cell_drift(const BmmStabilityStats& s) {
     return "Cell count still drifting: " + amount +
            ". This is normal for Baysor's stochastic optimisation; more iterations change the result "
            "but are not expected to improve it (see " + docs_url("run", "choosing-iters") + ")";
+}
+
+std::string format_auto_stop(const BmmStabilityStats& s) {
+    if (s.plateau_iter < 0) return {};
+    if (s.plateau_iter == 0) {
+        return fmt::format("--iters auto: no plateau before iteration {}; ran all {} iterations (the cap)",
+                           s.iters_cap - s.history_window, s.n_iters_run);
+    }
+    return fmt::format("--iters auto: plateau reached at iteration {}; stopped after the {}-iteration vote "
+                       "window at iteration {} of at most {}",
+                       s.plateau_iter, s.history_window, s.n_iters_run, s.iters_cap);
 }
 
 template void trace_n_components<2>(BmmData<2>&, int, const IdsByComponent&);

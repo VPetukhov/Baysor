@@ -62,6 +62,10 @@ public:
     /// Mark `completed` iterations done and redraw (rate-limited).
     void update(int completed);
 
+    /// Change the number of iterations of the stage (`--iters auto` once the
+    /// stop iteration is known).
+    void set_total(int total);
+
     /// Render the final state, print a newline and log the stage summary.
     void finish(int completed, std::string values = "");
 

@@ -196,6 +196,9 @@ void write_segmentation_result(CompressedWriter& w, const SegmentationResult& r)
     w.pod(static_cast<std::int32_t>(r.stability.drift_iters));
     w.pod(static_cast<std::int32_t>(r.stability.n_cells_end));
     w.pod(r.stability.cell_drift);
+    w.pod(static_cast<std::int32_t>(r.stability.plateau_iter));
+    w.pod(static_cast<std::int32_t>(r.stability.n_iters_run));
+    w.pod(static_cast<std::int32_t>(r.stability.iters_cap));
     const std::uint8_t has_expected = r.expected_counts.has_value() ? 1 : 0;
     w.pod(has_expected);
     if (has_expected) {
@@ -229,6 +232,9 @@ SegmentationResult read_segmentation_result(CompressedReader& r, int n_molecules
     s.stability.drift_iters = r.pod<std::int32_t>();
     s.stability.n_cells_end = r.pod<std::int32_t>();
     s.stability.cell_drift = r.pod<double>();
+    s.stability.plateau_iter = r.pod<std::int32_t>();
+    s.stability.n_iters_run = r.pod<std::int32_t>();
+    s.stability.iters_cap = r.pod<std::int32_t>();
     if (r.pod<std::uint8_t>()) {
         const auto rows = r.pod<std::int64_t>();
         const auto cols = r.pod<std::int64_t>();
@@ -341,6 +347,7 @@ void write_bmm_state(CompressedWriter& w, const BmmData<N>& d) {
         w.vec(entries);
     }
     write_trace(w, d.n_components_trace);
+    w.vec(d.change_frac_trace);
     write_end_marker(w);
 }
 
@@ -401,6 +408,7 @@ void read_bmm_state(CompressedReader& r, BmmData<N>& d) {
     }
     d.components = std::move(components);
     d.n_components_trace = read_trace(r);
+    r.vec(d.change_frac_trace);
     read_end_marker(r);
     for (int a : d.assignment) {
         if (a < 0 || a > d.n_components()) throw CheckpointFormatError("checkpoint is corrupted (assignment)");
