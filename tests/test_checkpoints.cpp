@@ -682,7 +682,8 @@ TEST(CliCheckpoints, SigtermStopsAtTheNextIterationAndResumes) {
     const pid_t pid = fork();
     if (pid == 0) {
         const std::string log = (tmp.path / "sigterm.out").string();
-        const std::string cmd = "exec '" + std::string(BAYSOR_CLI_PATH) + "' " +
+        // Debug level: the per-iteration lines show when the iterations are under way.
+        const std::string cmd = "exec env BAYSOR_LOG_LEVEL=debug '" + std::string(BAYSOR_CLI_PATH) + "' " +
                                 run_args(csv, out, true, 2, "", 1500) + " > '" + log + "' 2>&1";
         execl("/bin/sh", "sh", "-c", cmd.c_str(), static_cast<char*>(nullptr));
         _exit(127);

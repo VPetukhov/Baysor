@@ -26,10 +26,12 @@
 #include "baysor/utils/run_control.h"
 #include "baysor/utils/thread_pool.h"
 #include "baysor/utils/xenium.h"
+#include "baysor/utils/progress.h"
 
 #include <Eigen/Dense>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -82,6 +84,24 @@ static std::vector<StainImageSpec> checked_stain_specs(const PlottingOptions& op
 static void write_report_file(const std::string& path, const std::string& html, const std::string& what) {
     write_text_file_atomically(path, html);
     spdlog::info("Wrote {} '{}' ({:.1f} MB)", what, path, html.size() / 1e6);
+}
+
+// Log level: BAYSOR_LOG_LEVEL (trace/debug/info/warn/error/critical/off),
+// default info. `debug` restores the per-iteration lines for development.
+static spdlog::level::level_enum resolve_log_level() {
+    const char* env = std::getenv("BAYSOR_LOG_LEVEL");
+    if (env == nullptr || *env == '\0') return spdlog::level::info;
+    std::string name(env);
+    for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (name == "trace")    return spdlog::level::trace;
+    if (name == "debug")    return spdlog::level::debug;
+    if (name == "info")     return spdlog::level::info;
+    if (name == "warn" || name == "warning") return spdlog::level::warn;
+    if (name == "error")    return spdlog::level::err;
+    if (name == "critical") return spdlog::level::critical;
+    if (name == "off")      return spdlog::level::off;
+    spdlog::warn("Unknown BAYSOR_LOG_LEVEL '{}', using info", name);
+    return spdlog::level::info;
 }
 
 // ============================================================================
@@ -841,13 +861,17 @@ static int run_command(
     // A resumed run appends to the log of the interrupted one.
     std::shared_ptr<spdlog::sinks::basic_file_sink_mt> file_sink;
     try {
+        // The console sink is wrapped so that log messages do not garble the
+        // interactive progress bar on stderr.
         auto console_sink = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
+        auto guarded_console = progress::guard_sink(console_sink);
         file_sink         = std::make_shared<spdlog::sinks::basic_file_sink_mt>(
                                 out_paths.log_file, /*truncate=*/!checkpoint_opts.resume);
         auto logger = std::make_shared<spdlog::logger>(
-                          "baysor", spdlog::sinks_init_list{console_sink, file_sink});
-        logger->set_level(spdlog::level::info);
-        logger->flush_on(spdlog::level::info);
+                          "baysor", spdlog::sinks_init_list{guarded_console, file_sink});
+        const auto level = resolve_log_level();
+        logger->set_level(level);
+        logger->flush_on(level);
         spdlog::set_default_logger(logger);
     } catch (const spdlog::spdlog_ex& e) {
         spdlog::error("Cannot write the log file '{}': {}", out_paths.log_file, e.what());

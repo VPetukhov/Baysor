@@ -1,4 +1,5 @@
 #include "baysor/utils/run_control.h"
+#include "baysor/utils/progress.h"
 
 #include <spdlog/spdlog.h>
 
@@ -105,6 +106,7 @@ void exit_now(int signal) {
         before_exit = g_before_exit;
     }
     if (before_exit) before_exit();
+    progress::clear_for_exit();
     spdlog::error("Interrupted by {} during {}.", signal_name(signal), stage());
     const std::string hint = exit_hint();
     if (!hint.empty()) spdlog::error("{}", hint);

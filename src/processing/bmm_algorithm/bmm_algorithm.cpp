@@ -2,6 +2,7 @@
 #include "baysor/processing/bmm_algorithm/tracing.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/julia_int_dict.h"
+#include "baysor/utils/progress.h"
 #include "baysor/utils/thread_pool.h"
 
 #include <spdlog/spdlog.h>
@@ -9,6 +10,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <memory>
 #include <memory_resource>
 #include <optional>
 #include <cmath>
@@ -898,25 +900,36 @@ void bmm(BmmData<N>& data,
     // This gives comparable output to Julia's tracer thresholds.
     // Called right after an M-step: the per-cell counts come from its grouping.
     BmmWorkspace& ws = data.workspace;
-    auto build_diag_str = [&]() -> std::string {
-        int n1 = 0, nd = 0, ndisp = 0;
+
+    // Per-iteration diagnostics. The values are shared by the debug log line
+    // and the progress bar; `format_diag` keeps the historical text format.
+    struct DiagStats {
+        double noise_pct = 0.0;
+        int n1 = 0;
+        int nd = 0;
+        int ndisp = 0;
+    };
+    auto compute_diag = [&]() -> DiagStats {
+        DiagStats st;
         for (int c = 0; c < data.n_components(); ++c) {
             const int m = ws.ids_by_comp.size(c);
-            if (m >= 1)           ++n1;
-            if (m >= min_molecules_drop)  ++nd;
-            if (m >= disp_thresh) ++ndisp;
+            if (m >= 1)                   ++st.n1;
+            if (m >= min_molecules_drop)  ++st.nd;
+            if (m >= disp_thresh)         ++st.ndisp;
         }
         const int n_noise = data.n_molecules() - static_cast<int>(ws.ids_by_comp.ids.size());
-        double noise_pct = 100.0 * n_noise / std::max(data.n_molecules(), 1);
-
+        st.noise_pct = 100.0 * n_noise / std::max(data.n_molecules(), 1);
+        return st;
+    };
+    auto format_diag = [&](const DiagStats& st) -> std::string {
         // Format: "noise=X%, total=N, >=drop=N, >=disp=N"
         // Omit redundant columns when thresholds coincide.
-        std::string s = fmt::format("noise={:.1f}%", noise_pct);
-        s += fmt::format(", total={}", n1);
+        std::string s = fmt::format("noise={:.1f}%", st.noise_pct);
+        s += fmt::format(", total={}", st.n1);
         if (min_molecules_drop > 1)
-            s += fmt::format(", >={}_segs={}", min_molecules_drop, nd);
+            s += fmt::format(", >={}_segs={}", min_molecules_drop, st.nd);
         if (disp_thresh != min_molecules_drop)
-            s += fmt::format(", >={}_cells={}", disp_thresh, ndisp);
+            s += fmt::format(", >={}_cells={}", disp_thresh, st.ndisp);
         return s;
     };
 
@@ -942,7 +955,29 @@ void bmm(BmmData<N>& data,
         return (a > 0) ? data.components[a - 1].guid : 0;
     };
 
+    // Interactive progress bar (stderr is a terminal and verbose is on).
+    // Stats are averaged over the last 3 iterations: cells are split every
+    // 3rd iteration, so noise % and cell counts oscillate with that period.
+    std::unique_ptr<progress::Bar> progress_bar;
+    // A resumed run starts at start_iter; the ETA counts only this run's iterations.
+    if (verbose) progress_bar = std::make_unique<progress::Bar>("Segmentation", n_iters, start_iter - 1);
+    constexpr int kStatWindow = 3;
+    std::vector<DiagStats> recent_stats;
+    recent_stats.reserve(kStatWindow);
+    auto averaged_values = [&]() -> std::string {
+        if (recent_stats.empty()) return {};
+        double cells = 0.0, noise = 0.0;
+        for (const auto& st : recent_stats) {
+            cells += st.ndisp;
+            noise += st.noise_pct;
+        }
+        const double n = static_cast<double>(recent_stats.size());
+        return fmt::format("cells={:.0f} noise={:.1f}%", cells / n, noise / n);
+    };
+
+    int iters_done = start_iter - 1;
     for (int iter = start_iter; iter <= n_iters; ++iter) {
+        iters_done = iter;
         const bool split_now = (iter % component_split_step == 0) || (iter == n_iters);
         // With tol == 0 all n_iters iterations run, so only the last
         // assignment_history_depth entries can survive the trimming.
@@ -1029,7 +1064,16 @@ void bmm(BmmData<N>& data,
         }
 
         if (verbose) {
-            spdlog::info("Iter {:4d}/{}: {}", iter, n_iters, build_diag_str());
+            const DiagStats diag = compute_diag();
+            if (recent_stats.size() == kStatWindow) recent_stats.erase(recent_stats.begin());
+            recent_stats.push_back(diag);
+            if (progress_bar) {
+                progress_bar->set_values(averaged_values());
+                progress_bar->update(iter);
+            }
+            if (spdlog::default_logger_raw()->should_log(spdlog::level::debug)) {
+                spdlog::debug("Iter {:4d}/{}: {}", iter, n_iters, format_diag(diag));
+            }
         }
 
         if (control && control->after_iteration) {
@@ -1073,8 +1117,16 @@ void bmm(BmmData<N>& data,
         maximize(data);
 
         if (verbose) {
-            spdlog::info("Post-refine: {}", build_diag_str());
+            spdlog::info("Post-refine: {}", format_diag(compute_diag()));
         }
+    }
+
+    // Close the interactive bar and log the stage summary (iterations, wall
+    // time, final stats) in both terminal and non-interactive runs.
+    if (progress_bar) {
+        const DiagStats final_diag = compute_diag();
+        progress_bar->finish(iters_done,
+            fmt::format("cells={} noise={:.1f}%", final_diag.ndisp, final_diag.noise_pct));
     }
 }
 

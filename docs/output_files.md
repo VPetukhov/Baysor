@@ -112,8 +112,12 @@ not every setting is serialized (for example, `tol` is omitted).
 
 ### `segmentation_log.log`
 
-Text log with stage progress, iteration summaries, convergence and save
-messages.
+Text log with stage start/end summaries, the final cell counts and
+convergence, and save messages. When the console is a terminal, algorithm
+iterations are shown as an in-place progress bar on **stderr** instead of log
+lines, so the log stays short. Set `BAYSOR_LOG_LEVEL=debug` to also write one
+`Iter k/N: …` line per iteration (to stderr and the log); set
+`BAYSOR_NO_PROGRESS=1` to disable the bar.
 
 ### `dataset_report.html`
 

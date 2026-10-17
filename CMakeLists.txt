@@ -218,6 +218,7 @@ add_library(baysor_lib
     src/utils/run_control.cpp
     src/utils/thread_pool.cpp
     src/utils/xenium.cpp
+    src/utils/progress.cpp
 
     # Data loading
     src/data_loading/data.cpp

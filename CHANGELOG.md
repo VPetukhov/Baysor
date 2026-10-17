@@ -21,7 +21,8 @@ All notable changes to the C++ line of Baysor are documented here.
   `--image-pixel-size` and `--image-origin` for `run` and `preview`, and the
   `[plotting] image_pixel_size`, `image_origin_x`, `image_origin_y` keys and
   the `[plotting.images]` section. Multi-page TIFF stacks are max-projected
-  and read row by row with bounded memory.
+  and read row by row with bounded memory. The images are not part of the
+  `--resume` parameter check, so a resumed run may add or change them.
 - Input validation at load time: null, `NaN`/`inf`, unparsable and empty gene
   values are detected in every column Baysor uses, for CSV and Parquet. A few
   broken rows are dropped with a warning naming the columns, counts and example
@@ -67,6 +68,12 @@ All notable changes to the C++ line of Baysor are documented here.
 - The `Either provide prior_segmentation or set --scale` error was replaced by
   a message that names the prior when one was provided but scale estimation
   failed.
+- Algorithm iterations are no longer written to the log or to non-interactive
+  output. On a terminal, the segmentation and molecule-clustering loops show an
+  in-place progress bar on stderr (stage, k/N, percent, elapsed, ETA, cells and
+  noise / cluster statistics). The log keeps one line per stage start and end.
+  Set `BAYSOR_LOG_LEVEL=debug` to restore the per-iteration `Iter k/N: …`
+  lines for development, and `BAYSOR_NO_PROGRESS=1` to disable the bar.
 
 ### Fixed
 
