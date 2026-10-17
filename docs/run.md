@@ -119,7 +119,8 @@ most and is cleared and redrawn around log messages so it is never garbled.
 
 Redirected output (`baysor run … > out.log`, `nohup`, SLURM) and the log file
 (`segmentation_log.log` / `run.log`) contain no per-iteration lines; they keep
-the stage start and end lines, the convergence summary and the save messages.
+the stage start and end lines, the end-of-run stability line and the save
+messages.
 Two environment variables control the behaviour:
 
 | Variable | Effect |
@@ -129,6 +130,48 @@ Two environment variables control the behaviour:
 
 On Ctrl-C or SIGTERM the bar line is ended before the interruption messages
 and the resume command are printed (see [Checkpoints and resume](checkpoints.md)).
+
+## Convergence, iterations and the vote window
+
+The BMM loop is a stochastic EM: the E-step samples each molecule's cell, so the
+per-iteration change fraction never reaches zero. After a fast phase (roughly the
+first 60-250 iterations) it settles into a dataset-specific floor of about
+0.9-18 % of molecules changing per iteration, with a period-3 oscillation
+because the connected-component split runs every third iteration. The loop has no
+pointwise fixed point.
+
+The final assignment is a majority vote over the last iterations of the loop.
+That vote window is now fixed at **50 iterations** (or all iterations when
+`--iters` is smaller), independent of `--iters`. The default `--iters 500` keeps
+the historical window of 50, so its output is unchanged. `--iters N` only decides
+where the loop stops: above 50, a larger `N` gives a *different* answer, not a
+more converged one. The cell count keeps drifting by about 1-3 % per 100
+iterations, and extra iterations act as a hidden regularizer on the number of
+cells rather than improving accuracy.
+
+At the end of the segmentation Baysor logs one stability line, for example:
+
+```text
+Stability: change 16.1%/iter over 48 iters (vote window 50), cells 3.8% over the last 100 iters (1144 cells). Not settled: the number of cells still drifts, so further iterations give a different segmentation.
+```
+
+The first number is the mean fraction of molecules that changed their recorded
+assignment per iteration, averaged over whole 3-iteration split periods (a
+shorter window would be biased by the period-3 cycle). The second is the
+relative change of the cell count over the last 100 iterations. `Settled` only
+means that the cell count is stable enough that extra iterations would mostly
+average the floor out; it does not mean the segmentation is correct.
+
+`--tol` is the legacy stopping rule: it stops when the maximum per-iteration
+change over 20 iterations falls below `tol`. Because the change floor is
+dataset-specific, tolerances below about 0.1 almost never fire on real data, and
+tolerances that do fire stop in the fast phase. Because of that, Baysor warns
+whenever `--tol > 0`; the semantics are unchanged. An opt-in `--iters auto`
+plateau rule that stops after the fast phase is planned.
+
+The convergence panel of the segmentation report (`-p`) shows the same
+statistics: the number of cells above each size threshold per iteration, its
+change between consecutive 3-iteration windows, and the stability summary.
 
 ## Threading
 

@@ -6,6 +6,13 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Added
 
+- An end-of-run stability line for the segmentation loop, in the log and in
+  the report's convergence panel: the mean fraction of molecules that changed
+  their recorded assignment per iteration over the vote window (averaged over
+  whole 3-iteration split periods) and the cell-count drift over the last 100
+  iterations, with a `settled` / `not settled` verdict. `--tol > 0` now warns
+  at the start that the legacy rule rarely fires below ~0.1 because the
+  stochastic loop has a dataset-specific change floor.
 - Checkpoints, on by default: `baysor run` saves its state after molecule
   clustering, every 30 minutes during the segmentation iterations and after
   the segmentation, in one compressed file (about 5 bytes per molecule) that
@@ -80,6 +87,12 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Changed
 
+- The final assignment is now a majority vote over a fixed 50-iteration vote
+  window (or all iterations when `--iters` is smaller), independent of
+  `--iters`. The default `--iters 500` keeps the historical window of 50 and
+  its outputs are unchanged; other `--iters` values now give a different, not
+  more converged, result. The expected-count accumulator, checkpoints and the
+  `lifespan` column follow the same window.
 - A failure in NCV colors, polygons or the HTML reports no longer loses the
   results: the molecule table, cell statistics and count matrix are written
   and the run exits with code 3. Errors name the step, including out of

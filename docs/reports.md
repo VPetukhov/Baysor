@@ -100,7 +100,7 @@ prior agreement, iterations. The automatic warnings are heuristics:
 | Unstable boundaries | median assignment confidence < 0.7, or > 20 % of assigned molecules below 0.5 |
 | Admixture | median cell purity (`max_cluster_frac`) < 0.7 |
 | Poor prior agreement | < 50 % of prior-labelled molecules agree (problem below 30 %) |
-| Not converged | cell count changed > 5 % over the last 10 % of iterations |
+| Not converged | cell count changed > 5 % over the last 100 iterations (or the last 10 % of iterations when the run's stability statistics are unavailable) |
 | Local noise | > 10 % of the supported tissue area has more than half of its molecules as noise |
 
 **QC maps.** Smooth kernel estimates on a fine raster (see [Maps](#maps)) in
@@ -137,8 +137,12 @@ elongation, purity, assignment and molecule confidence, and the noise model.
 **Convergence.** Number of cells above each size threshold per iteration, the
 relative change of the cell count between consecutive windows of 3 iterations
 (cells are split every third iteration), and the molecule-clustering
-convergence. The BMM loop does not record the fraction of molecules changing
-cell per iteration unless `tol` is set, so it is not shown.
+convergence. A short summary above the charts repeats the end-of-run stability
+statistics: the mean per-iteration fraction of molecules that changed their
+recorded assignment over the vote window (averaged over whole 3-iteration split
+periods) and the cell-count drift over the last 100 iterations. The BMM loop is
+stochastic and has a dataset-specific change floor, so a non-zero change
+fraction is expected.
 
 **NCV manifold.** UMAP of the anchor molecules of the NCV colour embedding,
 coloured by NCV colour and by cluster.
