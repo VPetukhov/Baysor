@@ -71,6 +71,7 @@ nav:
       - Command-line options: cli.md
       - Outputs: outputs.md
       - Output file formats: output_files.md
+      - HTML reports: reports.md
   - Performance:
       - Benchmarks: performance/benchmarks.md
       - Profiling: performance/profiling.md

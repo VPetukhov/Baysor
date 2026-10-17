@@ -30,10 +30,13 @@ In molecule tables, cell `0` means noise / unassigned; other cells are named
 `cell_1`, `cell_2`, etc. See [Output file formats](output_files.md) for columns
 and storage layouts.
 
-Add `-p` / `--plot` for two self-contained browser reports in either style:
+Add `-p` / `--plot` for two self-contained, offline browser reports in either
+style (see [HTML reports](reports.md)):
 
-- `diagnostic_report.html` — quality checks and run diagnostics
-- `segmentation_plot.html` — molecule and cell visualization
+- `dataset_report.html` — the whole dataset: pan/zoom NCV overview, insets
+  with cell outlines and optional stain images, artifact views, gene maps
+- `segmentation_report.html` — segmentation QC: summary with warnings, spatial
+  QC maps, gallery of worst and random spots, distributions, convergence
 
 ## Legacy output
 

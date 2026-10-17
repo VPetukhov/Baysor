@@ -17,6 +17,11 @@ All notable changes to the C++ line of Baysor are documented here.
 - SIGINT / SIGTERM during the segmentation iterations save a checkpoint and
   exit with 130 / 143; a second signal exits at once. A stopped or failed
   run logs the command to resume it.
+- Stain images in the reports: `--image NAME=PATH` (repeatable),
+  `--image-pixel-size` and `--image-origin` for `run` and `preview`, and the
+  `[plotting] image_pixel_size`, `image_origin_x`, `image_origin_y` keys and
+  the `[plotting.images]` section. Multi-page TIFF stacks are max-projected
+  and read row by row with bounded memory.
 
 ### Changed
 
@@ -27,6 +32,23 @@ All notable changes to the C++ line of Baysor are documented here.
 - The output directory, the log file and the parameter dump are created
   before the data are loaded, so early errors are logged too. A resumed run
   appends to the log.
+- New HTML reports, offline and self-contained (no CDN; charts are inline SVG),
+  with sizes bounded by fixed pixel budgets instead of the number of molecules
+  (see "HTML reports" in the docs):
+  - `run --plot` writes `dataset_report.html` and `segmentation_report.html`
+    instead of `segmentation_plot.html` and `diagnostic_report.html`;
+    `preview` writes the dataset report.
+  - Dataset report: pan/zoom whole-dataset overview coloured by NCV (and by
+    cluster, density, confidence, mean z), zoomed insets of the different
+    tissue regions with cell outlines, density profiles with tile-seam
+    detection, z distribution, noise model, per-gene and per-cluster maps.
+  - Segmentation QC report: summary with automatic warnings, spatial QC maps
+    (noise, assignment confidence, purity, molecules per cell, cell density,
+    area, prior agreement, dominant cluster), a gallery of the worst and
+    random spots, distributions and convergence.
+  - Cells and molecules are coloured by cluster or NCV instead of cell id.
+  - Views use the image orientation (y grows downwards).
+- `[plotting] max_plot_size` is accepted but no longer used.
 
 ### Fixed
 

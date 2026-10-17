@@ -258,6 +258,14 @@ add_library(baysor_lib
     src/reporting/output.cpp
     src/reporting/preview_report.cpp
     src/reporting/run_report.cpp
+    src/reporting/report_image.cpp
+    src/reporting/report_raster.cpp
+    src/reporting/stain_image.cpp
+    src/reporting/svg_charts.cpp
+    src/reporting/report_html.cpp
+    src/reporting/reports.cpp
+    src/reporting/dataset_report.cpp
+    src/reporting/segmentation_report.cpp
 )
 
 add_library(baysor_umap_wrappers STATIC

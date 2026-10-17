@@ -117,8 +117,9 @@ CheckpointStage parse_stage(const std::string& s) {
     return CheckpointStage::None;
 }
 
-// "section.key" -> value of a parameter dump; the CLI comment, `threads`
-// and the prior path (the prior labels are in the data fingerprint) are
+// "section.key" -> value of a parameter dump; the CLI comment, `threads`,
+// the prior path (the prior labels are in the data fingerprint) and the stain
+// images of the HTML reports (`plotting.image_*`, `[plotting.images]`) are
 // skipped: they do not affect the results.
 std::map<std::string, std::string> parse_params(const std::string& text) {
     std::map<std::string, std::string> out;
@@ -133,7 +134,7 @@ std::map<std::string, std::string> parse_params(const std::string& text) {
         const auto eq = line.find(" = ");
         if (eq == std::string::npos) continue;
         const std::string key = (section.empty() ? "" : section + ".") + line.substr(0, eq);
-        if (key == "threads" || key == "prior.path") continue;
+        if (key == "threads" || key == "prior.path" || key.rfind("plotting.image", 0) == 0) continue;
         out[key] = line.substr(eq + 3);
     }
     return out;

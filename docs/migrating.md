@@ -51,7 +51,8 @@ Most existing configs can be reused, but check the
   `[segmentation].unassigned_prior_label` and
   `[segmentation].estimate_scale_from_centers` remain accepted.
 - `ncv_method` and `min_pixels_per_cell` are accepted but do not affect the
-  C++ pipeline. `max_plot_size` controls molecule-image size in HTML reports.
+  C++ pipeline. `max_plot_size` is accepted but unused: the HTML reports have
+  fixed pixel budgets.
 - `max_z_slices` (default `10`) controls the layer count for 3D polygons.
 
 CLI flags still override config values. Output-directory and format choices
@@ -62,8 +63,10 @@ are CLI-only, not config keys.
 `-o` now names a directory (default `segmentation`), not a Julia-era file
 prefix. Other changes:
 
-- HTML reports are named `diagnostic_report.html` and `segmentation_plot.html`
-  (Julia: `segmentation_diagnostics.html` and `segmentation_borders.html`).
+- HTML reports are named `dataset_report.html` and `segmentation_report.html`
+  (Julia: `segmentation_diagnostics.html` and `segmentation_borders.html`;
+  cpp-0.9.0: `diagnostic_report.html` and `segmentation_plot.html`). See
+  [HTML reports](reports.md).
 - In `segmentation.csv`, noise has cell name `0`, not an empty string.
   `is_noise` is `true` / `false` when transcript IDs are retained, and `1` / `0`
   otherwise.

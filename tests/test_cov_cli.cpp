@@ -400,9 +400,9 @@ TEST(Cov5CliRun, ParquetStyleWithPlotAndIgnoredFormatWarnings) {
     EXPECT_NE(r.out.find("Generating HTML run report"), std::string::npos);
 
     expect_files(out, {"molecules.parquet", "cells.parquet", "cell_boundaries.parquet", "feature_matrix.h5",
-                       "diagnostic_report.html", "segmentation_plot.html", "run_params.toml", "run.log"});
-    EXPECT_NE(read_text_file(out / "diagnostic_report.html").find("html"), std::string::npos);
-    EXPECT_NE(read_text_file(out / "segmentation_plot.html").find("html"), std::string::npos);
+                       "dataset_report.html", "segmentation_report.html", "run_params.toml", "run.log"});
+    EXPECT_NE(read_text_file(out / "dataset_report.html").find("html"), std::string::npos);
+    EXPECT_NE(read_text_file(out / "segmentation_report.html").find("html"), std::string::npos);
     EXPECT_FALSE(fs::exists(out / "segmentation.csv"));
     EXPECT_FALSE(fs::exists(out / "segmentation_counts.loom"));
 }
@@ -454,18 +454,18 @@ TEST(Cov5CliRun, PlotHtmlWriteFailuresAreReported) {
     TempDir tmp("run_plot_fail");
     auto csv = write_wide_csv(tmp, 20);
     const fs::path out = tmp.path / "seg";
-    fs::create_directories(out / "diagnostic_report.html");
-    fs::create_directories(out / "segmentation_plot.html");
+    fs::create_directories(out / "dataset_report.html");
+    fs::create_directories(out / "segmentation_report.html");
 
     auto r = run_cli(tmp, "run '" + csv.string() + "' -m 10 -s 2.5 --iters 10 -p"
                           " --cluster-method none --skip-ncv-color -o '" + out.string() + "'");
     // The reports are optional outputs: their failures are reported, the core
     // outputs are written and the run exits with 3 ("completed with errors").
     EXPECT_EQ(r.exit_code, 3) << r.out << r.err;
-    EXPECT_NE(r.out.find("Error during the diagnostic report: Could not write '" +
-                         (out / "diagnostic_report.html").string() + "'"), std::string::npos) << r.out;
-    EXPECT_NE(r.out.find("Error during the segmentation plot: Could not write '" +
-                         (out / "segmentation_plot.html").string() + "'"), std::string::npos) << r.out;
+    EXPECT_NE(r.out.find("Error during the dataset report: Could not write '" +
+                         (out / "dataset_report.html").string() + "'"), std::string::npos) << r.out;
+    EXPECT_NE(r.out.find("Error during the segmentation report: Could not write '" +
+                         (out / "segmentation_report.html").string() + "'"), std::string::npos) << r.out;
     EXPECT_NE(r.out.find("completed with errors"), std::string::npos) << r.out;
     expect_files(out, {"segmentation.csv", "segmentation_cell_stats.csv", "segmentation_counts.loom",
                        "segmentation_params.dump.toml"});
@@ -517,6 +517,51 @@ TEST(Cov5CliPreview, WritesHtmlReport) {
     ASSERT_TRUE(cli_success(r));
     EXPECT_NE(r.out.find("Preview saved to"), std::string::npos) << r.out;
     EXPECT_NE(read_text_file(out).find("html"), std::string::npos);
+}
+
+TEST(Cov5CliPreview, StainImagesInTheReport) {
+    TempDir tmp("preview_image");
+    auto table = make_clumped_table(30, /*with_z=*/false, 0);
+    auto csv = write_table_csv(tmp, "mols.csv", table);
+    auto tif = write_mask_tiff(tmp.path / "stain.tif", table);
+    const fs::path out = tmp.path / "preview.html";
+
+    auto r = run_cli(tmp, "preview '" + csv.string() + "' -m 10 -o '" + out.string() + "' --image 'dapi=" +
+                          tif.string() + "' --image-pixel-size 1 --image-origin 0,0");
+    ASSERT_TRUE(cli_success(r));
+    EXPECT_NE(r.out.find("Stain 'dapi': 64x64 px"), std::string::npos) << r.out;
+    const std::string html = read_text_file(out);
+    EXPECT_NE(html.find("data-k=\"dapi all\""), std::string::npos);
+    EXPECT_EQ(html.find("src=\"http"), std::string::npos);
+}
+
+TEST(Cov5CliRun, StainImageArgumentsAreCheckedBeforeTheRun) {
+    TempDir tmp("run_image_args");
+    auto csv = write_wide_csv(tmp, 20);
+    auto tif = write_mask_tiff(tmp.path / "stain.tif", make_clumped_table(10, false, 0));
+    const std::string base = "run '" + csv.string() + "' -m 10 -s 2.5 --iters 5 --cluster-method none"
+                             " --skip-ncv-color -o '" + (tmp.path / "seg").string() + "'";
+
+    auto no_px = run_cli(tmp, base + " -p --image 'dapi=" + tif.string() + "'");
+    EXPECT_EQ(no_px.exit_code, 1);
+    EXPECT_NE(no_px.out.find("--image-pixel-size"), std::string::npos) << no_px.out;
+
+    auto missing = run_cli(tmp, base + " -p --image dapi=/nonexistent/x.tif --image-pixel-size 1");
+    EXPECT_EQ(missing.exit_code, 1);
+    EXPECT_NE(missing.out.find("not found"), std::string::npos) << missing.out;
+    EXPECT_EQ(missing.out.find("Running segmentation"), std::string::npos) << missing.out;
+
+    auto bad = run_cli(tmp, base + " --image dapi");
+    EXPECT_EQ(bad.exit_code, 1);
+    EXPECT_NE(bad.out.find("NAME=PATH"), std::string::npos) << bad.out;
+
+    auto bad_origin = run_cli(tmp, base + " --image 'dapi=" + tif.string() + "' --image-pixel-size 1 --image-origin 5");
+    EXPECT_EQ(bad_origin.exit_code, 1);
+    EXPECT_NE(bad_origin.out.find("X,Y"), std::string::npos) << bad_origin.out;
+
+    auto no_plot = run_cli(tmp, base + " --image 'dapi=" + tif.string() + "' --image-pixel-size 1");
+    ASSERT_TRUE(cli_success(no_plot));
+    EXPECT_NE(no_plot.out.find("add --plot"), std::string::npos) << no_plot.out;
 }
 
 TEST(Cov5CliSegfree, InfersDefaultKAndWritesLoom) {

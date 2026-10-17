@@ -18,6 +18,7 @@
 #include "baysor/reporting/color_utils.h"
 #include "baysor/reporting/output.h"
 #include "baysor/reporting/preview_report.h"
+#include "baysor/reporting/reports.h"
 #include "baysor/reporting/run_report.h"
 
 #include "baysor/utils/checkpoint_io.h"
@@ -29,6 +30,7 @@
 #include <Eigen/Dense>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -39,6 +41,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -57,6 +60,27 @@ static int resolve_thread_count(int requested) {
         } catch (...) {}
     }
     return default_thread_count();
+}
+
+// Stain images of the reports, checked before the (possibly long) run so that
+// a wrong path or a missing pixel size fails early.
+static std::vector<StainImageSpec> checked_stain_specs(const PlottingOptions& opts, bool used) {
+    auto specs = stain_specs_from_options(opts);
+    for (const auto& s : specs) {
+        if (!std::filesystem::is_regular_file(s.path)) {
+            throw std::runtime_error("Image '" + s.name + "' not found: " + s.path);
+        }
+    }
+    if (!specs.empty() && !used) {
+        spdlog::warn("--image is used only by the HTML reports; add --plot to write them");
+    }
+    return specs;
+}
+
+// Write an HTML report atomically; a failed write throws (see optional_stage in cmd_run).
+static void write_report_file(const std::string& path, const std::string& html, const std::string& what) {
+    write_text_file_atomically(path, html);
+    spdlog::info("Wrote {} '{}' ({:.1f} MB)", what, path, html.size() / 1e6);
 }
 
 // ============================================================================
@@ -102,6 +126,7 @@ int cmd_run(
 
     fill_and_check_molecule_input_options(opts.molecules);
     fill_and_check_prior_input_options(opts.prior, opts.molecules.min_molecules_per_cell);
+    const auto stain_specs = checked_stain_specs(opts.plotting, plot);
 
     auto data = load_molecules(
         coordinates, opts.molecules, opts.prior);
@@ -652,36 +677,46 @@ int cmd_run(
 
         if (plot) {
             spdlog::info("Generating HTML run report...");
-            optional_stage("report", "the diagnostic report", "The diagnostic report is not written.", [&]() {
-                auto diagnostic_html = generate_run_diagnostic_html(
-                    data,
-                    conf_details.edge_lengths,
-                    conf_details.fit_result,
-                    conf_details.nn_id,
-                    seg.assignment,
-                    seg.n_components_trace,
-                    seg.assignment_confidence,
-                    clustering_result ? &*clustering_result : nullptr,
-                    ncv_report ? &*ncv_report : nullptr,
-                    cell_stats_mat,
-                    cell_stat_col_names,
-                    opts.prior,
-                    opts.segmentation.scale,
-                    opts.segmentation.scale_std
-                );
-                write_text_file_atomically(out_paths.diagnostic_report, diagnostic_html);
+            ReportInputs ri;
+            ri.data = &data;
+            ri.ncv_color = &ncv_color;
+            ri.edge_lengths = &conf_details.edge_lengths;
+            ri.noise = &conf_details.fit_result;
+            ri.confidence_nn_id = conf_details.nn_id;
+            ri.input_path = coordinates;
+            ri.command = cli_cmd;
+            ri.assignment = &seg.assignment;
+            ri.molecule_clusters = mol_clusters.empty() ? nullptr : &mol_clusters;
+            ri.assignment_confidence = &seg.assignment_confidence;
+            ri.polygons = have_polygons ? &poly_joined : nullptr;
+            ri.cell_stats = &cell_stats_mat;
+            ri.cell_stat_names = &cell_stat_col_names;
+            ri.n_components_trace = &seg.n_components_trace;
+            ri.clustering = clustering_result ? &*clustering_result : nullptr;
+            ri.ncv_report = ncv_report ? &*ncv_report : nullptr;
+            ri.prior = &opts.prior;
+            ri.scale = opts.segmentation.scale;
+            ri.scale_std = opts.segmentation.scale_std;
+            ri.min_molecules_per_cell = min_mols;
+            ri.stains = stain_specs;
+            // The reports are optional outputs: a failure (e.g. an unreadable
+            // image or a failed write) is reported and the run exits with 3.
+            std::optional<ReportOutputs> reports;
+            optional_stage("report", "the HTML reports", "The HTML reports are not written.", [&]() {
+                reports = generate_reports(ri, /*with_segmentation_report=*/true);
+                spdlog::info("HTML reports generated in {:.1f} s (stain images {:.1f} s)",
+                             reports->total_seconds, reports->stain_seconds);
             });
-            optional_stage("report", "the segmentation plot", "The segmentation plot is not written.", [&]() {
-                auto segmentation_html = generate_run_segmentation_html(
-                    data,
-                    seg.assignment,
-                    ncv_color,
-                    mol_clusters.empty() ? nullptr : &mol_clusters,
-                    have_polygons ? &poly_joined : nullptr,
-                    opts.plotting.max_plot_size
-                );
-                write_text_file_atomically(out_paths.molecule_plot, segmentation_html);
-            });
+            if (reports) {
+                optional_stage("report:write", "the dataset report", "The dataset report is not written.", [&]() {
+                    write_report_file(out_paths.dataset_report, reports->dataset_html, "dataset report");
+                });
+                optional_stage("report:write", "the segmentation report", "The segmentation report is not written.",
+                               [&]() {
+                    write_report_file(out_paths.segmentation_report, reports->segmentation_html,
+                                      "segmentation report");
+                });
+            }
         }
 
         spdlog::info("Results saved to '{}' in {} style", output, to_string(output_style));
@@ -804,11 +839,13 @@ static int run_command(
 int cmd_preview(
     const std::string& coordinates,
     RunOptions& opts,
-    const std::string& output
+    const std::string& output,
+    const std::string& cli_cmd
 ) {
     spdlog::info("Loading data from '{}'...", coordinates);
 
     fill_and_check_molecule_input_options(opts.molecules);
+    const auto stain_specs = checked_stain_specs(opts.plotting, true);
 
     auto data = load_molecules(coordinates, opts.molecules);
     spdlog::info("Loaded {} transcripts, {} genes.", data.n_molecules(), data.n_genes());
@@ -851,15 +888,27 @@ int cmd_preview(
 
     // Generate HTML report
     spdlog::info("Generating HTML report...");
-    auto html = generate_preview_html(data, gene_colors, edge_lengths, noise_result, nn_id, &gene_structure,
-                                      opts.plotting.max_plot_size);
+    ReportInputs ri;
+    ri.data = &data;
+    ri.ncv_color = &gene_colors;
+    ri.edge_lengths = &edge_lengths;
+    ri.noise = &noise_result;
+    ri.confidence_nn_id = nn_id;
+    ri.gene_structure = &gene_structure;
+    ri.input_path = coordinates;
+    ri.command = cli_cmd;
+    ri.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
+    ri.stains = stain_specs;
+    const auto reports = generate_reports(ri, /*with_segmentation_report=*/false);
+    spdlog::info("HTML report generated in {:.1f} s (stain images {:.1f} s)",
+                 reports.total_seconds, reports.stain_seconds);
 
     std::ofstream out_file(output);
     if (!out_file) {
         spdlog::error("Could not write to '{}'", output);
         return 1;
     }
-    out_file << html;
+    out_file << reports.dataset_html;
     out_file.close();
 
     spdlog::info("Preview saved to '{}'", output);
@@ -977,6 +1026,37 @@ int main(int argc, char* argv[]) {
             "then the number of physical CPU cores)");
     };
 
+    // Stain images for the HTML reports (run --plot, preview).
+    std::vector<std::string> image_args;
+    std::string image_origin;
+    auto add_image_options = [&](CLI::App* sub) {
+        sub->add_option("--image", image_args,
+            "Stain image for the HTML reports as NAME=PATH (TIFF; multi-page stacks are max-projected). "
+            "Repeat for several images")
+            ->expected(1)
+            ->multi_option_policy(CLI::MultiOptionPolicy::TakeAll);
+        sub->add_option("--image-pixel-size", opts.plotting.image_pixel_size,
+            "Image pixel size in micrometres (required with --image)");
+        sub->add_option("--image-origin", image_origin,
+            "Molecule coordinates X,Y of the image corner (pixel 0,0), micrometres (default: 0,0)");
+    };
+    // --image replaces the images of the config; --image-origin overrides its origin.
+    auto apply_image_cli = [&]() {
+        try {
+            if (!image_args.empty()) {
+                opts.plotting.images.clear();
+                for (const auto& a : image_args) opts.plotting.images.push_back(parse_image_arg(a));
+            }
+            if (!image_origin.empty()) {
+                std::tie(opts.plotting.image_origin_x, opts.plotting.image_origin_y) = parse_image_origin(image_origin);
+            }
+        } catch (const std::exception& e) {
+            spdlog::error("{}", e.what());
+            return false;
+        }
+        return true;
+    };
+
     // ---- run ----
     auto* run = add_subcommand("run", "Run cell segmentation");
 
@@ -1068,7 +1148,7 @@ int main(int argc, char* argv[]) {
     run->add_option("--count-matrix-format", run_count_format,
         "Count matrix format: loom or tsv (default: loom)");
     run->add_flag("-p,--plot", run_plot,
-        "Save an HTML diagnostic plot");
+        "Write the HTML reports dataset_report.html and segmentation_report.html");
     run->add_flag("--skip-ncv-color", run_skip_ncv_color,
         "Skip neighborhood composition color embedding to speed up development runs");
     run->add_flag("--force-2d", opts.molecules.force_2d,
@@ -1083,6 +1163,7 @@ int main(int argc, char* argv[]) {
     run->add_option("--unassigned-prior-label", opts.prior.unassigned_label,
         "Label for unassigned cells in prior segmentation (default: 0)");
     add_threads_option(run);
+    add_image_options(run);
 
     bool run_resume = false;
     bool run_no_checkpoints = false;
@@ -1144,6 +1225,7 @@ int main(int argc, char* argv[]) {
     preview->add_flag("--force-2d", opts.molecules.force_2d,
         "Ignore z-column in the data");
     add_threads_option(preview);
+    add_image_options(preview);
 
     // ---- segfree ----
     auto* segfree = add_subcommand("segfree", "Extract Neighborhood Composition Vectors (NCVs)");
@@ -1251,6 +1333,7 @@ int main(int argc, char* argv[]) {
                     spdlog::warn("--count-matrix-format is ignored for output style '{}'", run_output_style);
                 }
             }
+            if (!apply_image_cli()) return 1;
             if (!run_prior_seg.empty()) {
                 apply_prior_input_spec(opts.prior, run_prior_seg);
             }
@@ -1298,7 +1381,8 @@ int main(int argc, char* argv[]) {
 
         start_thread_pool();
         if (preview->parsed()) {
-            return cmd_preview(resolve_xenium_input(prev_coordinates), opts, prev_output);
+            if (!apply_image_cli()) return 1;
+            return cmd_preview(resolve_xenium_input(prev_coordinates), opts, prev_output, cli_cmd);
         }
         return cmd_segfree(resolve_xenium_input(sf_coordinates), opts, sf_k_neighbors, sf_output);
     } catch (const std::exception& e) {

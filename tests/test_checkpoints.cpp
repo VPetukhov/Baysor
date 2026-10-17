@@ -725,7 +725,7 @@ TEST(CliCheckpoints, OptionalStageFailuresKeepTheCoreOutputs) {
         {"ncv", "Error during neighborhood composition colors: simulated failure", ""},
         {"ncv:oom", "Out of memory during neighborhood composition colors", ""},
         {"polygons", "Error during cell polygons: simulated failure", "segmentation_polygons_2d.json"},
-        {"report", "Error during the diagnostic report: simulated failure", "diagnostic_report.html"},
+        {"report", "Error during the HTML reports: simulated failure", "segmentation_report.html"},
     };
     int i = 0;
     for (const auto& f : failures) {
