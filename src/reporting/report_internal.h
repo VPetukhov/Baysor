@@ -3,11 +3,13 @@
 // Internal pieces shared by reports.cpp, dataset_report.cpp,
 // segmentation_report.cpp and report_html.cpp.
 
+#include "baysor/reporting/kernel_maps.h"
 #include "baysor/reporting/report_image.h"
 #include "baysor/reporting/report_raster.h"
 #include "baysor/reporting/reports.h"
 #include "baysor/reporting/stain_image.h"
 
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -37,6 +39,8 @@ struct StainRender {
     double coverage = 0.0;     ///< fraction of the molecule bounding box the image covers
 };
 
+struct MapRaster;
+
 struct Context {
     const ReportInputs& in;
     const MoleculeData& d;
@@ -64,9 +68,61 @@ struct Context {
     int stain_overview_window = -1;
     std::vector<StainRender> stains;
 
+    const MapRaster* mr = nullptr;  ///< smoothed-map raster, set by generate_reports
+
     explicit Context(const ReportInputs& inputs);
     int add_stain_window(const RasterWindow& w);
 };
+
+/// Raster and bandwidths of the smoothed maps (docs/reports.md, "Maps").
+struct MapRaster {
+    RasterWindow win;            ///< molecule bounding box + 3 h_cell margin
+    double h_mol = 0.0;          ///< bandwidth of molecule-level maps, um
+    double h_mol_data = 0.0;     ///< h_mol before raising it to 2 px (pixel cap)
+    std::string h_mol_source;    ///< how h_mol was chosen
+    double h_cell = 0.0;         ///< bandwidth of cell-level maps, um
+    double cell_lambda = 0.0;    ///< cells per um^2 of tissue
+    int n_cells = 0;             ///< cells with >= min_molecules_per_cell
+    bool capped = false;         ///< pixel = h_mol / 2 exceeded the pixel budget
+    std::vector<float> mol_density, mol_n_eff;
+    std::vector<uint8_t> tissue;  ///< 1: inside tissue (enough molecule density and support)
+    double tissue_threshold = 0.0;  ///< molecule density threshold, per um^2
+    double tissue_area = 0.0;       ///< um^2
+    std::vector<double> cell_x, cell_y;  ///< centroids of the cells used
+    std::vector<int> cell_index;         ///< their rows in the cell table
+    int size() const { return win.width * win.height; }
+};
+
+constexpr double kMinMolNeff = 10.0;   ///< molecule maps: less support = low support
+constexpr double kMinCellNeff = 3.0;   ///< cell maps: fewer effective cells = low support
+constexpr double kTargetCellNeff = 10.0;  ///< h_cell gives this n_eff at the median cell density
+
+MapRaster build_map_raster(const Context& c);
+
+/// One layer of a map viewer: an index image (kernel_maps.h palette) on the raster.
+struct MapLayer {
+    std::string key, title, caption;
+    Image8 index;
+    char palette = 'v';      ///< 'v' viridis, 'r' reversed viridis, 'c' categorical
+    double lo = 0.0, hi = 1.0;
+    std::string support;     ///< support layer key ("mol", "cell") or ""
+    std::string legend;      ///< colour bar / categorical legend HTML
+    std::string unit;        ///< appended to read-out values
+};
+
+/// Log-scaled n_eff image for the read-out ("~N molecules in the kernel").
+struct SupportLayer {
+    std::string key, label;
+    Image8 index;  ///< 0..253 = log10(1 + n) / log10(1 + nmax) * 253
+    double nmax = 1.0;
+};
+SupportLayer make_support_layer(const std::string& key, const std::string& label,
+                                const std::vector<float>& n_eff, int width, int height);
+
+/// Robust colour range of a map: 2nd-98th percentiles of the supported
+/// pixels, widened to include `span` when given.
+std::pair<double, double> map_range(const std::vector<float>& v, const std::vector<uint8_t>& state,
+                                    std::pair<double, double> span);
 
 // --- reports.cpp ----------------------------------------------------------
 
@@ -118,15 +174,25 @@ struct OverviewLayer {
     std::vector<std::pair<RasterWindow, std::string>> tiles;  ///< tiles (window in um, uri)
     RasterWindow placement;  ///< where a single image goes (um extents)
     std::string css_class;
+    std::string extra_attrs;  ///< extra HTML attributes of the images (e.g. data-sup)
+    std::string meta;         ///< map read-out metadata (HTML), placed once in the viewer
 };
 std::string overview_viewer(const Context& c, const std::string& id, const RasterWindow& stage,
                             const std::vector<OverviewLayer>& layers, const std::vector<Inset>& insets,
                             const std::string& inset_id_prefix, int height_px);
 
-/// Heatmap card with colour bar and hover values.
-std::string heatmap_card(const std::string& id, const std::string& title, const std::string& caption,
-                         const Grid& grid, const std::vector<double>& values, double vmin, double vmax,
-                         bool reverse, int display_width);
+/// Map section: a pan/zoom viewer of the layers (tiled, lazily decoded
+/// palette PNGs; tap or hover reads the value and its support back from the
+/// image), radio chips to switch layers, and a grid of tappable thumbnails.
+std::string map_viewer(const std::string& id, const RasterWindow& win, const std::vector<MapLayer>& layers,
+                       const std::vector<SupportLayer>& supports, const std::vector<Inset>& insets,
+                       const std::string& inset_id_prefix, int tile_px);
+
+/// Read-out helpers shared by the overview and the map viewer.
+std::string map_palettes_script();
+std::string map_meta_html(const MapLayer& L);
+std::string support_meta_html(const SupportLayer& S);
+std::string map_uri(const MapLayer& L, const Image8& img);
 
 /// Render tiles of an overview layer.
 std::vector<std::pair<RasterWindow, std::string>> render_overview_tiles(const Context& c,
@@ -141,15 +207,20 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets);
 /// SVG of the noise-model histogram with the fitted components ("" without data).
 std::string noise_model_chart(const Context& c);
 
+struct QcMap {
+    std::string name, title, caption;
+    bool high_good = false;
+    std::pair<double, double> span{NAN, NAN};
+    bool cell_level = false;
+    std::vector<float> value;
+    std::vector<uint8_t> state;  ///< MapState per pixel
+    std::vector<float> n_eff;    ///< own support when it differs from the shared one
+    double lo = 0.0, hi = 1.0;
+};
 struct QcPlan {
-    Grid grid;
-    std::vector<int> mol_bin;
-    std::vector<std::string> names, titles, captions;
-    std::vector<std::vector<double>> values;
-    std::vector<bool> reverse;  ///< true when high values are good
-    /// Values the colour range always includes (NaN: robust range only), so
-    /// that small variation in good data does not look alarming.
-    std::vector<std::pair<double, double>> span;
+    std::vector<QcMap> maps;
+    std::vector<float> cell_n_eff;    ///< all cells used for the cell maps
+    std::vector<int> dominant;        ///< dominant cluster per pixel (-1 none), empty without clusters
     std::vector<Inset> insets;
 };
 QcPlan plan_segmentation_report(const Context& c);

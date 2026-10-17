@@ -46,8 +46,9 @@ struct ReportSettings {
     double inset_target_molecules = 25000;///< sets the inset side from the tissue density
     double inset_min_um = 40, inset_max_um = 250;
     int n_gene_maps = 12;
-    double qc_min_bin_um = 25;            ///< QC heatmap bin: max(this, sqrt(area / qc_max_bins))
-    double qc_max_bins = 20000;
+    double map_max_mpx = 2.0;             ///< smoothed maps: pixel budget per layer (megapixels)
+    double small_map_max_mpx = 1.0;       ///< gene / cluster maps: pixel budget per layer
+    int map_tile = 1024;                  ///< smoothed maps: tile size, pixels
 };
 
 /// Everything the reports can show. Pointers that are null (or point to

@@ -2,6 +2,7 @@
 // encoding, rasterization, geometry, stain-image reading, SVG charts, option
 // parsing and the generated pages.
 
+#include "baysor/reporting/kernel_maps.h"
 #include "baysor/reporting/report_image.h"
 #include "baysor/reporting/report_raster.h"
 #include "baysor/reporting/reports.h"
@@ -40,7 +41,9 @@ using baysor_test::TempDir;
 struct Png {
     uint32_t width = 0, height = 0;
     int channels = 0;
+    bool indexed = false;
     std::vector<uint8_t> px;
+    std::vector<uint8_t> plte, trns;  // indexed images
 };
 
 uint32_t be32(const uint8_t* p) {
@@ -85,8 +88,13 @@ Png decode_png(const std::vector<uint8_t>& png) {
         if (type == "IHDR") {
             out.width = be32(d);
             out.height = be32(d + 4);
-            out.channels = d[9] == 0 ? 1 : d[9] == 2 ? 3 : d[9] == 6 ? 4 : 0;
+            out.channels = (d[9] == 0 || d[9] == 3) ? 1 : d[9] == 2 ? 3 : d[9] == 6 ? 4 : 0;
+            out.indexed = d[9] == 3;
             if (d[8] != 8 || out.channels == 0) throw std::runtime_error("unsupported format");
+        } else if (type == "PLTE") {
+            out.plte.assign(d, d + len);
+        } else if (type == "tRNS") {
+            out.trns.assign(d, d + len);
         } else if (type == "IDAT") {
             z.insert(z.end(), d, d + len);
         } else if (type == "IEND") {
@@ -888,8 +896,10 @@ TEST(Reports, RunReportsHaveQcMapsGalleryAndWarnings) {
     EXPECT_NE(out.dataset_html.find("data-k=\"cluster\""), std::string::npos);
     EXPECT_NE(out.dataset_html.find("Molecule clusters"), std::string::npos);
     const std::string& q = out.segmentation_html;
-    for (const char* text : {"hmv-qc-noise", "hmv-qc-assign_conf", "hmv-qc-purity", "hmv-qc-n_mols",
-                             "hmv-qc-cell_density", "hmv-qc-area", "hmv-qc-prior", "Dominant cluster",
+    for (const char* text : {"mapmeta\" hidden data-k=\"noise\"", "data-k=\"assign_conf\"", "data-k=\"purity\"",
+                             "data-k=\"n_mols\"", "data-k=\"cell_density\"", "data-k=\"area\"", "data-k=\"prior\"",
+                             "data-k=\"dominant\"", "Dominant cluster", "class=\"supmeta\" hidden data-sup=\"cell\"",
+                             "h = 4.00 µm for molecule maps", "class=\"thumb",
                              "qc-inset-1", "Random tissue spot", "Number of cells", "Cell area", "π·scale²",
                              "synthetic &lt;data&gt;.csv"}) {
         EXPECT_NE(q.find(text), std::string::npos) << text;
@@ -980,4 +990,156 @@ TEST(Reports, SizeIsBoundedByPixelBudgets) {
     // Overview layers (<= 1 Mpx each) + insets + small maps.
     EXPECT_LT(px, 6'000'000u);
     EXPECT_LT(out.dataset_html.size(), 8'000'000u);
+}
+
+// ===========================================================================
+// Kernel maps
+// ===========================================================================
+
+TEST(KernelMaps, BlurKeepsMassAndMatchesGaussianVariance) {
+    const int W = 201, H = 151;
+    for (double sigma : {1.5, 6.0, 17.0}) {
+        std::vector<float> img(static_cast<size_t>(W) * H, 0.0f);
+        img[75 * W + 100] = 1.0f;
+        baysor::gaussian_blur(img, W, H, sigma);
+        double sum = 0, mx = 0, vx = 0, vy = 0;
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                const double v = img[static_cast<size_t>(y) * W + x];
+                sum += v; mx += v * x; vx += v * (x - 100) * (x - 100); vy += v * (y - 75) * (y - 75);
+            }
+        EXPECT_NEAR(sum, 1.0, 1e-4) << sigma;
+        EXPECT_NEAR(mx / sum, 100.0, 1e-3) << sigma;
+        EXPECT_NEAR(std::sqrt(vx / sum), sigma, 0.08 * sigma + 0.15) << sigma;
+        EXPECT_NEAR(std::sqrt(vy / sum), sigma, 0.08 * sigma + 0.15) << sigma;
+    }
+    std::vector<float> same = {1, 2, 3, 4};
+    baysor::gaussian_blur(same, 2, 2, 0.0);
+    EXPECT_EQ(same, (std::vector<float>{1, 2, 3, 4}));
+}
+
+TEST(KernelMaps, UniformPointsGiveDensityNeffAndRatio) {
+    // Points every 0.5 um on [0, 100]^2: density 4 per um^2.
+    std::vector<double> x, y;
+    std::vector<float> half, quarter;
+    std::vector<uint8_t> every_other;
+    for (int j = 0; j < 200; ++j)
+        for (int i = 0; i < 200; ++i) {
+            x.push_back(0.25 + 0.5 * i);
+            y.push_back(0.25 + 0.5 * j);
+            half.push_back((i + j) % 2 ? 1.0f : 0.0f);
+            quarter.push_back(0.25f);
+            every_other.push_back(i % 2);
+        }
+    const baysor::RasterWindow win{0.0, 0.0, 1.0, 100, 100};
+    const double h = 3.0;
+    const auto e = baysor::kernel_estimate(win, x, y, &half, nullptr, h, true);
+    const size_t c = 50 * 100 + 50;
+    EXPECT_NEAR(e.density[c], 4.0, 0.2);
+    EXPECT_NEAR(e.n_eff[c], 4.0 * M_PI * h * h * 4.0, 0.1 * 4.0 * M_PI * h * h * 4.0);
+    EXPECT_NEAR(e.value[c], 0.5, 0.02);
+    const auto q = baysor::kernel_estimate(win, x, y, &quarter, &every_other, h, false);
+    EXPECT_NEAR(q.value[c], 0.25, 1e-4);
+    EXPECT_NEAR(q.density[c], 2.0, 0.1);
+    EXPECT_TRUE(q.n_eff.empty());
+    // Near the raster edge the kernel loses mass: density drops, the ratio stays.
+    EXPECT_LT(e.density[50 * 100], 3.0f);
+    EXPECT_NEAR(e.value[50 * 100], 0.5, 0.05);
+    // No points: density 0, value NaN.
+    const auto none = baysor::kernel_estimate(win, {}, {}, &quarter, nullptr, h, true);
+    EXPECT_EQ(none.density[c], 0.0f);
+    EXPECT_TRUE(std::isnan(none.value[c]));
+    EXPECT_EQ(none.n_eff[c], 0.0f);
+}
+
+TEST(KernelMaps, IdenticalForAnyThreadCount) {
+    std::mt19937 rng(9);
+    std::uniform_real_distribution<double> u(0, 300);
+    std::vector<double> x(20000), y(20000);
+    std::vector<float> w(20000);
+    for (size_t i = 0; i < x.size(); ++i) { x[i] = u(rng); y[i] = u(rng); w[i] = static_cast<float>(i % 3); }
+    const baysor::RasterWindow win{-10.0, -10.0, 1.3, 247, 251};
+    baysor::KernelEstimate one, four;
+    {
+        baysor_test::PoolSizeGuard g(1);
+        one = baysor::kernel_estimate(win, x, y, &w, nullptr, 4.0, true);
+    }
+    {
+        baysor_test::PoolSizeGuard g(4);
+        four = baysor::kernel_estimate(win, x, y, &w, nullptr, 4.0, true);
+    }
+    EXPECT_EQ(one.density, four.density);
+    EXPECT_EQ(one.n_eff, four.n_eff);
+    EXPECT_EQ(0, std::memcmp(one.value.data(), four.value.data(), one.value.size() * sizeof(float)));
+}
+
+TEST(KernelMaps, MapIndexImagesPalettesAndThumbnails) {
+    const std::vector<float> v = {0.0f, 0.5f, 1.0f, 2.0f, NAN, 0.3f};
+    const std::vector<uint8_t> st = {baysor::kMapOk, baysor::kMapOk, baysor::kMapOk, baysor::kMapOk,
+                                     baysor::kMapOk, baysor::kMapLow};
+    const auto img = baysor::map_index_image(v, st, 3, 2, 0.0, 1.0);
+    EXPECT_EQ(img.pixels, (std::vector<uint8_t>{0, 127, 253, 253, baysor::kMapOutside, baysor::kMapLowSupport}));
+    EXPECT_NEAR(baysor::map_index_value(127, 0.0, 1.0), 0.5, 0.003);
+    EXPECT_TRUE(std::isnan(baysor::map_index_value(baysor::kMapLowSupport, 0.0, 1.0)));
+    const auto vp = baysor::value_palette(false), rp = baysor::value_palette(true);
+    ASSERT_EQ(vp.rgb.size(), 256u);
+    EXPECT_EQ(baysor::to_hex(vp.rgb[0]), baysor::to_hex(rp.rgb[253]));
+    EXPECT_EQ(vp.alpha[255], 0);
+    EXPECT_EQ(vp.alpha[254], 255);
+    const auto cp = baysor::categorical_palette(3);
+    EXPECT_EQ(baysor::to_hex(cp.rgb[2]), baysor::to_hex(baysor::categorical_color(2)));
+
+    // 4 x 2 -> 2 x 1 thumbnails.
+    baysor::Image8 m(4, 2, 1);
+    m.pixels = {10, 20, 5, 5, 30, 40, 255, 255, 
+                10, 20, 5, 7, 30, 40, 255, 254};
+    m.width = 8; m.height = 2;
+    const auto mean = baysor::downscale_index_image(m, 2, false);
+    ASSERT_EQ(mean.width, 4);
+    EXPECT_EQ(mean.pixels[0], 15);   // mean of 10, 20, 10, 20
+    EXPECT_EQ(mean.pixels[1], 6);    // 5, 5, 5, 7
+    EXPECT_EQ(mean.pixels[3], baysor::kMapOutside);  // 3 of 4 outside
+    const auto cat = baysor::downscale_index_image(m, 2, true);
+    EXPECT_EQ(cat.pixels[1], 5);
+    EXPECT_EQ(baysor::downscale_index_image(m, 1, false).pixels, m.pixels);
+    const auto crop = baysor::crop_image(m, 2, 1, 3, 1);
+    EXPECT_EQ(crop.pixels, (std::vector<uint8_t>{5, 7, 30}));
+}
+
+TEST(KernelMaps, IndexedPngRoundTrip) {
+    baysor::Image8 idx(37, 21, 1);
+    for (size_t i = 0; i < idx.pixels.size(); ++i) idx.pixels[i] = static_cast<uint8_t>((i * 7) % 256);
+    const auto pal = baysor::value_palette(true);
+    const Png p = decode_png(baysor::encode_png_indexed(idx, pal.rgb, pal.alpha));
+    EXPECT_TRUE(p.indexed);
+    EXPECT_EQ(p.px, idx.pixels);
+    EXPECT_EQ(p.plte.size(), 3u * 256u);
+    EXPECT_EQ(p.trns.size(), 256u);
+    EXPECT_EQ(p.plte[3 * 10], pal.rgb[10].r);
+    EXPECT_THROW(baysor::encode_png_indexed(baysor::Image8(2, 2, 3), pal.rgb), std::invalid_argument);
+    EXPECT_THROW(baysor::encode_png_indexed(idx, {}), std::invalid_argument);
+    EXPECT_EQ(baysor::png_indexed_data_uri(baysor::Image8{}, pal.rgb), "");
+}
+
+TEST(Reports, MobileFriendlyAndLazyMarkup) {
+    const Synthetic s = make_synthetic(true, 7, 400, 300);
+    const auto out = baysor::generate_reports(run_inputs(s), true);
+    for (const std::string* h : {&out.dataset_html, &out.segmentation_html}) {
+        EXPECT_NE(h->find("name=\"viewport\" content=\"width=device-width"), std::string::npos);
+        EXPECT_NE(h->find("@media (max-width:700px)"), std::string::npos);
+        EXPECT_NE(h->find("@media (pointer:coarse)"), std::string::npos);
+        EXPECT_NE(h->find("pointercancel"), std::string::npos);  // touch gestures
+        EXPECT_NE(h->find("loading=\"lazy\""), std::string::npos);
+        // Big viewer layers are never decoded eagerly: they carry data-src only.
+        size_t big = 0, eager = 0;
+        for (size_t pos = h->find("big\""); pos != std::string::npos; pos = h->find("big\"", pos + 1)) {
+            ++big;
+            const size_t end = h->find('>', pos);
+            if (h->substr(pos, end - pos).find(" src=\"") != std::string::npos) ++eager;
+        }
+        EXPECT_GT(big, 0u);
+        EXPECT_EQ(eager, 0u);
+    }
+    // The QC raster resolves h/2: pixel = 2 um for scale 4.
+    EXPECT_NE(out.segmentation_html.find("2.00 µm/px"), std::string::npos);
 }

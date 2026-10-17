@@ -21,19 +21,23 @@ Automatic warnings flag a high noise level, one gene dominating the panel,
 periodic density stripes (tile seams, see below) and stain images that do not
 cover the molecules (wrong pixel size or origin).
 
-**Overview.** The whole dataset in a pan/zoom viewer (scroll to zoom, drag to
-pan, double-click to zoom in). Layers:
+**Overview.** The whole dataset in a pan/zoom viewer (drag to pan, pinch or
+scroll to zoom, double-tap to reset; double-click zooms in with a mouse).
+Layers:
 
 - *NCV colour*: molecules coloured by the composition of their neighbourhood
   (neighbourhood composition vectors, NCVs). Similar colours mean similar local
   gene composition, so tissue domains and cell types show up as colour regions.
 - *cluster* (after `run`): molecule clusters of the segmentation prior; noise
   molecules are left out.
-- *density*: molecules per µm².
-- *confidence*: mean molecule confidence of the noise model (yellow = likely
-  background).
-- *mean z* (3D data): mean z per bin; a gradient reveals a tilted or uneven
+- *density*: kernel density of the molecules, per µm² (see [Maps](#maps)).
+- *confidence*: kernel mean of the molecule confidence of the noise model
+  (yellow = likely background).
+- *mean z* (3D data): kernel mean of z; a gradient reveals a tilted or uneven
   section.
+
+Tap (or hover) the density, confidence or mean-z layer for its value and the
+number of molecules in the kernel.
 - *Stain*: any stain image given with `--image`, alone or as an additive colour
   composite (*all*), under the molecules; the opacity slider fades the
   molecules.
@@ -68,7 +72,11 @@ most from the overall molecule density: the chi-square of the gene counts in
 bins of at least 16 µm against the total density, minus its expectation under
 spatial randomness. This favours abundant genes that outline the tissue
 architecture. Genes whose map correlates above 0.85 with a map already shown
-are skipped. After `run`, maps of the share of each molecule cluster follow.
+are skipped. The maps are kernel densities with the cell-scale bandwidth
+h_cell (genes are expressed per cell, and single-cell resolution turns rare
+genes into dots), shown in a map viewer with thumbnails; tap a thumbnail to
+switch genes and the map for the density. After `run`, the kernel share of
+each molecule cluster among the assigned molecules follows (bandwidth h_mol).
 
 **Genes.** Frequencies of the most common genes split by confidence, and
 (preview only) the gene-structure plot: a UMAP of the genes by their spatial
@@ -93,31 +101,34 @@ prior agreement, iterations. The automatic warnings are heuristics:
 | Admixture | median cell purity (`max_cluster_frac`) < 0.7 |
 | Poor prior agreement | < 50 % of prior-labelled molecules agree (problem below 30 %) |
 | Not converged | cell count changed > 5 % over the last 10 % of iterations |
-| Local noise | > 10 % of the tissue bins have more than half of their molecules as noise |
+| Local noise | > 10 % of the supported tissue area has more than half of its molecules as noise |
 
-**QC maps.** Heatmaps on a grid of max(25 µm, √(area / 20 000)) bins, where
-area is that of the molecule bounding box: 25 µm up to 12.5 mm² (e.g.
-3.5 × 3.5 mm), about 70 µm on a 10 × 10 mm slide. Hover a map for values. Colours are oriented so that
-**yellow is the worse end**. Fraction maps always include a fixed range (noise
-0–0.3, confidences and purity 0.5–0.6 to 1) so clean data stays dark; the
-other maps span their 2nd–98th percentiles. Bins with few molecules are blank.
+**QC maps.** Smooth kernel estimates on a fine raster (see [Maps](#maps)) in
+one pan/zoom map viewer: radio chips or the thumbnails below switch the map,
+tap or hover reads the value and its support (molecules or effective cells in
+the kernel) back from the image, and the gallery spots are marked. Colours are
+oriented so that **yellow is the worse end**. Fraction maps always include a
+fixed range (noise 0–0.3, confidences and purity 0.5–0.6 to 1) so clean data
+stays dark; the other maps span the 2nd–98th percentiles of their supported
+pixels. Transparent: outside tissue; grey: too little support.
 
 | Map | Definition |
 | --- | --- |
-| Noise fraction | share of the molecules not assigned to any cell |
-| Assignment confidence | mean over assigned molecules of the share of the last iterations that agree with the final cell |
-| Molecule confidence | mean confidence of the noise model |
-| Cell purity | mean `max_cluster_frac` of the cells with centroids in the bin |
-| Molecules per cell | median over cells with centroids in the bin |
-| Cell density | cells per 10⁴ µm² |
-| Cell area | median convex-hull area, µm² |
-| Prior agreement | share of the prior-labelled molecules that are in the Baysor cell holding most of their prior cell (prior runs only) |
-| Dominant cluster | most frequent cluster of the assigned molecules |
+| Noise fraction | molecule map: kernel share of the molecules not assigned to any cell |
+| Assignment confidence | molecule map over assigned molecules: share of the last iterations that agree with the final cell |
+| Molecule confidence | molecule map: confidence of the noise model |
+| Cell purity | cell map: kernel-weighted mean `max_cluster_frac` over cell centroids |
+| Molecules per cell | cell map: kernel-weighted mean |
+| Cell density | kernel density of the cell centroids, per 10⁴ µm² |
+| Cell area | cell map: kernel-weighted mean convex-hull area, µm² |
+| Prior agreement | molecule map over prior-labelled molecules: share in the Baysor cell holding most of their prior cell (prior runs only) |
+| Dominant cluster | arg max over clusters of the kernel share among the assigned molecules |
 
-**Gallery.** Insets (same layers as in the dataset report) at the worst bin of
-each map and at 4 random tissue spots, with a locator overview. Only bins with
-at least half the median molecule count and tissue in all 8 neighbouring bins
-are used, so tissue edges do not dominate. The worst spots show where to look,
+**Gallery.** Insets (same layers as in the dataset report) at the worst pixel
+of each map and at 4 random tissue spots, with a locator overview. Only
+supported tissue pixels with at least half the median tissue molecule density
+and at least 90 % tissue within half an inset around them are used, so tissue
+edges do not dominate. The worst spots show where to look,
 not how common a problem is; use the maps for that.
 
 **Distributions** of molecules per cell, cell area (with π·scale²), density,
@@ -185,6 +196,73 @@ buffers per window plus one image row, so a 474 MB stack is never loaded. The
 display range of each stain is its 0.5th–99.8th percentile over the overview.
 For multi-channel files, extract the channel first.
 
+## Maps
+
+All spatial maps of the reports (QC maps, the density / confidence / mean-z
+layers, gene and cluster maps) are Gaussian kernel estimates on a raster whose
+pixel size is set by the bandwidth, not by a bin size.
+
+**Estimators.** With K_h the Gaussian of standard deviation h (normalised to
+integrate to 1):
+
+- molecule-level quantities (noise, confidences, prior agreement, cluster
+  shares) are ratios of kernel sums, Σ w_i K_h(x − x_i) / Σ K_h(x − x_i);
+- densities (molecules, cell centroids, genes) are kernel density estimates
+  Σ K_h(x − x_i), per µm²;
+- cell-level quantities (purity, molecules per cell, area) are kernel-weighted
+  means over the centroids of the cells with at least `min_molecules_per_cell`
+  molecules.
+
+Points are splatted bilinearly onto the raster and blurred with a separable
+Gaussian (three box filters), so a map costs O(pixels) for any number of
+molecules, and is identical for any thread count. The raster covers the
+molecules plus 3 h_cell, so no kernel mass is lost at the data edge.
+
+**Support.** Each pixel has an effective number of points in the kernel,
+n_eff = (Σ K)² / Σ K², computed exactly from a second blur (K_h² is a Gaussian
+of width h/√2 divided by 4πh²); for a uniform density ρ, n_eff = 4πh²ρ. The
+read-out shows it next to the value.
+
+**Bandwidths.**
+
+- Molecule maps: h_mol = the cell scale (radius) of the run — per-molecule
+  quantities have no meaningful structure below one cell. Without a run
+  (`preview`), h_mol is the radius of a disc holding `min_molecules_per_cell`
+  molecules at the median tissue density.
+- Cell maps: h_cell such that n_eff = 4π h_cell² λ = 10 cells at the mean cell
+  density λ of the tissue, i.e. about two cell radii. This trades resolution
+  for a standard error of about 1/√10 of the cell-to-cell spread. Without
+  cells (`preview`), h_cell = 2 h_mol (one cell diameter).
+
+**Pixel.** h_mol / 2 — the Gaussian has negligible power above 1/(2h), so this
+samples it at the Nyquist rate. A layer is limited to 2 Mpx (gene and cluster
+maps to 1 Mpx); when the budget needs larger pixels, h is raised to 2 px so the
+map does not alias. Maps are stored as 8-bit palette PNGs whose palette index
+encodes the value (254 levels between the colour-bar limits), which keeps
+smooth maps at 0.2–0.4 bytes per pixel and lets the page read values back.
+
+**Masks.** Outside tissue (transparent): molecule density below 10 % of its
+90th percentile, or fewer than 10 molecules in the kernel. Too little support
+(grey): fewer than 10 molecules (molecule maps over a subset, e.g. assigned
+molecules) or fewer than 3 effective cells (cell maps) in the kernel.
+
+| Dataset | h_mol | h_cell | Pixel | QC raster |
+| --- | --- | --- | --- | --- |
+| MERFISH ileum `run` (scale 3.49 µm, 0.0157 cells/µm²) | 3.49 µm | 7.13 µm | 1.75 µm | 376 × 612 px |
+| MERFISH ileum `preview` (m = 30) | 2.28 µm | 4.56 µm | 1.14 µm | 561 × 923 px |
+| Xenium lung whole slide `preview` (10.9 × 3.6 mm) | 8.98 µm (data: 4.93 µm, raised by the budget) | 17.95 µm | 4.49 µm | 2436 × 822 px |
+
+The hard-binned maps of the first version had 25 µm bins (25 × 41 bins on the
+ileum).
+
+## Viewing on phones
+
+The reports adapt to narrow screens (fluid grids, no horizontal page
+scrolling, controls of at least 40 px for touch). All viewers use Pointer
+Events: one finger pans, two fingers pinch-zoom, a double tap resets, a tap
+shows the value under the finger (and the title of chart bars). Large viewer
+layers are decoded only while shown; other images load lazily.
+
 ## Design choices
 
 - **Orientation.** All views use the image convention: x to the right, y
@@ -209,19 +287,18 @@ molecules:
 | --- | --- |
 | Overview molecule layers (NCV, cluster) | ≤ 6 Mpx each, at ≥ 0.5 µm/px, longer side ≤ 8192 px, in 1024 px tiles |
 | Overview stain layers | ≤ 4 Mpx each (JPEG) |
-| Density / confidence / mean-z layers | ≤ 1 Mpx / ≤ 0.25 Mpx |
 | Insets | 9 (dataset) + up to 12 (QC) × 640 × 640 px per layer |
-| Gene and cluster maps | ≤ 40 000 bins each |
-| QC maps | ≤ 20 000 bins each |
+| Map layers (QC maps, density / confidence / mean z) | ≤ 2 Mpx each, palette PNG, 1024 px tiles |
+| Gene and cluster maps | ≤ 1 Mpx each |
 
 Measured on a shared, heavily loaded host with 4 threads:
 
 - MERFISH mouse ileum, 0.6 × 1.0 mm, 820 k molecules, two 9-plane stain stacks
-  of 474 MB: dataset report 15.9 MB, QC report 14.6 MB, built in 10 s (4 % of
-  the `run`, about half of it reading the stacks); peak memory 0.78 GB against
-  0.67 GB for cpp-0.9.0 `run --plot`. `preview`: 11.4 MB in 6 s.
+  of 474 MB: dataset report 16.6 MB, QC report 16.7 MB, built in 8.5 s (6 % of
+  the `run`, a third of it reading the stacks); peak memory 0.79 GB against
+  0.67 GB for cpp-0.9.0 `run --plot`. `preview`: 13.0 MB in 6.5 s.
 - Xenium lung whole slide, 10.9 × 3.6 mm, 10.6 M molecules, no stains:
-  `preview` report 16.0 MB in 9 s.
+  `preview` report 18.0 MB in 12 s.
 
 The budgets bound each report to about 25–30 MB on any slide: the overview
 gets coarser (about 2.6 µm/px for the lung slide), the insets stay at full

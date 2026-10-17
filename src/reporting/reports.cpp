@@ -411,6 +411,121 @@ void load_stains(Context& c) {
     });
 }
 
+// ---------------------------------------------------------------------------
+// Smoothed maps
+// ---------------------------------------------------------------------------
+
+MapRaster build_map_raster(const Context& c) {
+    constexpr double kPi = 3.14159265358979323846;
+    MapRaster m;
+    const int n = c.d.n_molecules();
+    const double min_n = std::max(1, c.in.min_molecules_per_cell);
+
+    // Molecule-level bandwidth: one cell radius; nothing smaller can be
+    // resolved by per-molecule quantities aggregated over cells.
+    double h = 0.0;
+    if (c.in.scale > 0) {
+        h = c.in.scale;
+        m.h_mol_source = "the cell scale (radius) of the run";
+    } else {
+        const double mm = std::max(3, c.in.min_molecules_per_cell > 0 ? c.in.min_molecules_per_cell : 30);
+        h = std::sqrt(mm / (kPi * std::max(1e-9, c.tissue_density)));
+        m.h_mol_source = "the radius of a disc holding min_molecules_per_cell molecules at the median tissue density";
+    }
+    h = std::clamp(h, 0.5, 100.0);
+    m.h_mol_data = h;
+
+    // Cells used by the cell-level maps.
+    for (int i = 0; i < c.cells.size(); ++i) {
+        if (!(c.cells.n[i] >= min_n) || !std::isfinite(c.cells.x[i]) || !std::isfinite(c.cells.y[i])) continue;
+        m.cell_x.push_back(c.cells.x[i]);
+        m.cell_y.push_back(c.cells.y[i]);
+        m.cell_index.push_back(i);
+    }
+    m.n_cells = static_cast<int>(m.cell_x.size());
+    auto cell_h = [&](double tissue_area) {
+        // Without cells (preview): one cell diameter.
+        if (m.n_cells == 0 || !(tissue_area > 0)) return 2.0 * h;
+        const double lambda = m.n_cells / tissue_area;
+        return std::max(h, std::sqrt(kTargetCellNeff / (4.0 * kPi * lambda)));
+    };
+
+    // Raster: the bounding box plus 3 bandwidths, so that no kernel mass
+    // falls outside; pixel = h_mol / 2 (Nyquist for the Gaussian), coarser
+    // only when the pixel budget requires it, and then h_mol = 2 px.
+    const double margin = 3.0 * std::max(h, cell_h(c.tissue_area));
+    BBox b{c.box.xmin - margin, c.box.ymin - margin, c.box.xmax + margin, c.box.ymax + margin};
+    double p = h / 2.0;
+    const double p_cap = std::sqrt(b.width() * b.height() / (c.st.map_max_mpx * 1e6));
+    if (p_cap > p) {
+        p = p_cap;
+        h = 2.0 * p;
+        m.capped = true;
+    }
+    m.h_mol = h;
+    m.win = window_for_bbox(b, p);
+
+    KernelEstimate e = kernel_estimate(m.win, c.d.x, c.d.y, nullptr, nullptr, h, true);
+    m.mol_density = std::move(e.density);
+    m.mol_n_eff = std::move(e.n_eff);
+    (void)n;
+
+    // Tissue: molecule density of at least 10% of its 90th percentile (over
+    // pixels with any density) and enough molecules in the kernel.
+    float dmax = 0.0f;
+    for (float v : m.mol_density) dmax = std::max(dmax, v);
+    std::vector<double> pos;
+    const size_t step = std::max<size_t>(1, m.mol_density.size() / 2000000);
+    for (size_t k = 0; k < m.mol_density.size(); k += step) {
+        if (m.mol_density[k] > 1e-4f * dmax) pos.push_back(m.mol_density[k]);
+    }
+    m.tissue_threshold = pos.empty() ? 0.0 : 0.1 * finite_quantile(pos, 0.9);
+    m.tissue.assign(m.mol_density.size(), 0);
+    size_t n_tissue = 0;
+    for (size_t k = 0; k < m.tissue.size(); ++k) {
+        m.tissue[k] = m.mol_density[k] >= m.tissue_threshold && m.mol_n_eff[k] >= kMinMolNeff && m.mol_density[k] > 0;
+        n_tissue += m.tissue[k];
+    }
+    m.tissue_area = n_tissue * p * p;
+
+    // Cell-level bandwidth: n_eff = 4 pi h^2 lambda reaches kTargetCellNeff
+    // at the mean cell density of the tissue.
+    if (m.n_cells > 0) m.cell_lambda = m.n_cells / std::max(1e-9, m.tissue_area);
+    m.h_cell = cell_h(m.tissue_area);
+    return m;
+}
+
+SupportLayer make_support_layer(const std::string& key, const std::string& label,
+                                const std::vector<float>& n_eff, int width, int height) {
+    SupportLayer s;
+    s.key = key;
+    s.label = label;
+    for (float v : n_eff) s.nmax = std::max(s.nmax, static_cast<double>(v));
+    s.index = Image8(width, height, 1, 0);
+    const double scale = (kMapLevels - 1) / std::log10(1.0 + s.nmax);
+    for (size_t k = 0; k < s.index.pixels.size() && k < n_eff.size(); ++k) {
+        const double v = std::max(0.0f, n_eff[k]);
+        s.index.pixels[k] = static_cast<uint8_t>(std::clamp(std::lround(std::log10(1.0 + v) * scale), 0L,
+                                                            static_cast<long>(kMapLevels - 1)));
+    }
+    return s;
+}
+
+std::pair<double, double> map_range(const std::vector<float>& v, const std::vector<uint8_t>& state,
+                                    std::pair<double, double> span) {
+    std::vector<double> ok;
+    const size_t step = std::max<size_t>(1, v.size() / 1000000);
+    for (size_t k = 0; k < v.size(); k += step) {
+        if ((k >= state.size() || state[k] == kMapOk) && std::isfinite(v[k])) ok.push_back(v[k]);
+    }
+    double lo = finite_quantile(ok, 0.02), hi = finite_quantile(ok, 0.98);
+    if (!std::isfinite(lo)) { lo = 0; hi = 1; }
+    if (std::isfinite(span.first)) lo = std::min(lo, span.first);
+    if (std::isfinite(span.second)) hi = std::max(hi, span.second);
+    if (!(hi > lo)) hi = lo + (lo == 0 ? 1 : std::abs(lo) * 0.1);
+    return {lo, hi};
+}
+
 } // namespace report
 
 // ---------------------------------------------------------------------------
@@ -442,6 +557,8 @@ ReportOutputs generate_reports(const ReportInputs& inputs, bool with_segmentatio
     const auto t0 = clock::now();
     ReportOutputs out;
     report::Context c(inputs);
+    const report::MapRaster mr = report::build_map_raster(c);
+    c.mr = &mr;
 
     auto insets = report::plan_dataset_insets(c, inputs.settings.n_dataset_insets);
     report::QcPlan plan;

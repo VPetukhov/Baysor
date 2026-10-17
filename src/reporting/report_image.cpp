@@ -64,16 +64,22 @@ long filter_row(int f, const uint8_t* cur, const uint8_t* prev, size_t stride, i
 
 } // namespace
 
-std::vector<uint8_t> encode_png_image(const Image8& image, int level) {
+namespace {
+
+std::vector<uint8_t> encode_png_core(const Image8& image, int level, const std::vector<Rgb>* palette,
+                                     const std::vector<uint8_t>* alpha) {
     if (image.empty() || image.width <= 0 || image.height <= 0) {
         throw std::invalid_argument("encode_png_image: empty image");
     }
     uint8_t colour_type = 0;
     switch (image.channels) {
-        case 1: colour_type = 0; break;
+        case 1: colour_type = palette ? 3 : 0; break;
         case 3: colour_type = 2; break;
         case 4: colour_type = 6; break;
         default: throw std::invalid_argument("encode_png_image: channels must be 1, 3 or 4");
+    }
+    if (palette && (image.channels != 1 || palette->empty() || palette->size() > 256)) {
+        throw std::invalid_argument("encode_png_indexed: needs a one-channel image and 1..256 colours");
     }
     static const uint8_t signature[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
     std::vector<uint8_t> png(signature, signature + 8);
@@ -90,6 +96,15 @@ std::vector<uint8_t> encode_png_image(const Image8& image, int level) {
     ihdr[11] = 0;
     ihdr[12] = 0;
     append_chunk(png, "IHDR", ihdr, sizeof ihdr);
+    if (palette) {
+        std::vector<uint8_t> plte;
+        for (const Rgb& c : *palette) { plte.push_back(c.r); plte.push_back(c.g); plte.push_back(c.b); }
+        append_chunk(png, "PLTE", plte.data(), plte.size());
+        if (alpha && !alpha->empty()) {
+            const size_t na = std::min(alpha->size(), palette->size());
+            append_chunk(png, "tRNS", alpha->data(), na);
+        }
+    }
 
     z_stream zs{};
     if (deflateInit(&zs, std::clamp(level, 0, 9)) != Z_OK) {
@@ -136,6 +151,24 @@ std::vector<uint8_t> encode_png_image(const Image8& image, int level) {
     deflateEnd(&zs);
     append_chunk(png, "IEND", nullptr, 0);
     return png;
+}
+
+} // namespace
+
+std::vector<uint8_t> encode_png_image(const Image8& image, int level) {
+    return encode_png_core(image, level, nullptr, nullptr);
+}
+
+std::vector<uint8_t> encode_png_indexed(const Image8& index, const std::vector<Rgb>& palette,
+                                        const std::vector<uint8_t>& alpha, int level) {
+    return encode_png_core(index, level, &palette, &alpha);
+}
+
+std::string png_indexed_data_uri(const Image8& index, const std::vector<Rgb>& palette,
+                                 const std::vector<uint8_t>& alpha, int level) {
+    if (index.empty()) return "";
+    const auto png = encode_png_indexed(index, palette, alpha, level);
+    return "data:image/png;base64," + base64_encode(png.data(), png.size());
 }
 
 std::string base64_encode(const uint8_t* data, size_t size) {

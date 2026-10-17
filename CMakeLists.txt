@@ -264,6 +264,7 @@ add_library(baysor_lib
     src/reporting/run_report.cpp
     src/reporting/report_image.cpp
     src/reporting/report_raster.cpp
+    src/reporting/kernel_maps.cpp
     src/reporting/stain_image.cpp
     src/reporting/svg_charts.cpp
     src/reporting/report_html.cpp
