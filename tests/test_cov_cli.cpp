@@ -454,9 +454,16 @@ TEST(Cov5CliRun, PlotHtmlWriteFailuresAreReported) {
 
     auto r = run_cli(tmp, "run '" + csv.string() + "' -m 10 -s 2.5 --iters 10 -p"
                           " --cluster-method none --skip-ncv-color -o '" + out.string() + "'");
-    ASSERT_TRUE(cli_success(r));
-    EXPECT_NE(r.out.find("Could not write diagnostic report"), std::string::npos) << r.out;
-    EXPECT_NE(r.out.find("Could not write segmentation plot"), std::string::npos) << r.out;
+    // The reports are optional outputs: their failures are reported, the core
+    // outputs are written and the run exits with 3 ("completed with errors").
+    EXPECT_EQ(r.exit_code, 3) << r.out << r.err;
+    EXPECT_NE(r.out.find("Error during the diagnostic report: Could not write '" +
+                         (out / "diagnostic_report.html").string() + "'"), std::string::npos) << r.out;
+    EXPECT_NE(r.out.find("Error during the segmentation plot: Could not write '" +
+                         (out / "segmentation_plot.html").string() + "'"), std::string::npos) << r.out;
+    EXPECT_NE(r.out.find("completed with errors"), std::string::npos) << r.out;
+    expect_files(out, {"segmentation.csv", "segmentation_cell_stats.csv", "segmentation_counts.loom",
+                       "segmentation_params.dump.toml"});
 }
 
 TEST(Cov5CliRun, ImagePriorNoClusteringTsvWithoutPolygons) {

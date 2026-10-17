@@ -774,16 +774,17 @@ TEST_F(Cov4OutputFiles, ParquetOpenFailureThrowsRuntimeError) {
 
 #ifndef _WIN32
 TEST_F(Cov4OutputFiles, ParquetOpenWriteFailureThrowsRuntimeError) {
-    // /dev/full accepts open() but fails the very first write (the parquet
-    // magic bytes emitted by FileWriter::Open) with ENOSPC, surfacing the
-    // arrow_unwrap() error path.
+    // Outputs are written to '<path>.tmp' and renamed: a path whose
+    // temporary file cannot be created ('/dev/full.tmp') fails with an
+    // error naming the output file. Failures while writing (disk full) are
+    // tested in test_checkpoints.cpp (OutputWriteFailures).
     if (!fs::exists("/dev/full")) {
         GTEST_SKIP() << "/dev/full is not available";
     }
     Eigen::MatrixXd stats(1, 1);
     stats << 1.0;
     EXPECT_THROW_MSG(baysor::save_cell_stat_df_parquet(stats, {"c1"}, {"area"}, "/dev/full"),
-                     std::runtime_error, "Open parquet writer: IOError");
+                     std::runtime_error, "Could not write '/dev/full': Open parquet output: IOError");
 }
 #endif  // !_WIN32
 
