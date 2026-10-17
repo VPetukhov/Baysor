@@ -826,6 +826,10 @@ TEST(ReportOptions, ConfigImagesAndDump) {
     const auto back = baysor::load_config(tmp.file("dump.toml"));
     EXPECT_EQ(back.plotting.images, opts.plotting.images);
     EXPECT_DOUBLE_EQ(back.plotting.image_origin_x, -10.5);
+    // Registration values keep full precision in the dump.
+    opts.plotting.image_origin_x = -3108.923657188209;
+    baysor::save_params_toml(opts, "cmd", tmp.file("dump2.toml"));
+    EXPECT_DOUBLE_EQ(baysor::load_config(tmp.file("dump2.toml")).plotting.image_origin_x, -3108.923657188209);
     baysor::RunOptions plain;
     baysor::save_params_toml(plain, "cmd", tmp.file("plain.toml"));
     EXPECT_EQ(baysor_test::read_text_file(tmp.file("plain.toml")).find("image"), std::string::npos);

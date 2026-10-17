@@ -477,9 +477,12 @@ void save_params_toml(const RunOptions& opts, const std::string& cli_cmd,
     // Stain images only affect the HTML reports; they are written only when
     // given, so dumps of runs without images are unchanged.
     if (!opts.plotting.images.empty()) {
+        // Full precision: the registration must reproduce the run exactly.
+        const auto old_precision = f.precision(17);
         f << "image_pixel_size = " << opts.plotting.image_pixel_size << "\n";
         f << "image_origin_x = " << opts.plotting.image_origin_x << "\n";
         f << "image_origin_y = " << opts.plotting.image_origin_y << "\n";
+        f.precision(old_precision);
         f << "\n[plotting.images]\n";
         for (const auto& [name, path] : opts.plotting.images) {
             f << name << " = \"" << path << "\"\n";
