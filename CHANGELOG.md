@@ -2,6 +2,19 @@
 
 All notable changes to the C++ line of Baysor are documented here.
 
+## [Unreleased]
+
+### Added
+
+- Per-cell `qc_flags` column in cell stats (`segmentation_cell_stats.csv`,
+  `cells.parquet`) and in `/col_attrs/qc_flags` of `segmentation_counts.loom`.
+  It joins named flags (`low_confidence`, `mixed`, `size_outlier`,
+  `shape_outlier`, `near_min`, `prior_split`, `prior_merged`) with the
+  `[qc] separator` (default `;`); clean cells get an empty value. Thresholds
+  are configurable in a new `[qc]` config section; see
+  [Output file formats](docs/output_files.md#qc-flags). Segmentation and all
+  existing output columns are unchanged.
+
 ## [cpp-0.9.0] — 2026-10-02
 
 ### Added

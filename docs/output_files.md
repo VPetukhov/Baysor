@@ -40,7 +40,7 @@ One row per retained molecule (`N` rows). Column order:
 One row per final cell (`C` rows). Column order:
 
 ```text
-cell, x, y [,z] [,cluster], n_transcripts, density, elongation, area, avg_confidence [,avg_assignment_confidence] [,max_cluster_frac] [,lifespan]
+cell, x, y [,z] [,cluster], n_transcripts, density, elongation, area, avg_confidence [,avg_assignment_confidence] [,max_cluster_frac] [,lifespan], qc_flags
 ```
 
 | Column | Meaning |
@@ -56,11 +56,37 @@ cell, x, y [,z] [,cluster], n_transcripts, density, elongation, area, avg_confid
 | `avg_assignment_confidence` | Mean assignment stability. |
 | `max_cluster_frac` | Fraction of molecules in the most frequent molecule cluster. |
 | `lifespan` | Consecutive stored iterations in which the component exists; limited by the retained history window. |
+| `qc_flags` | Semicolon-separated QC flag names; empty for clean cells. |
 
-All columns except `cell` are numeric; labels and counts are stored as
-floating-point values. Low `avg_assignment_confidence` can flag unstable
-assignments, while low `max_cluster_frac` can flag mixtures of molecule
-clusters. These are diagnostics, not automatic cell-quality filters.
+`cell` and `qc_flags` are strings; every other column is numeric (labels and
+counts are stored as floating-point values). Low `avg_assignment_confidence`
+can flag unstable assignments, while low `max_cluster_frac` can flag mixtures
+of molecule clusters; both are folded into `qc_flags` (see below).
+
+#### QC flags
+
+The `qc_flags` column is computed from the statistics in the same row and,
+for the outlier and prior flags, from the rest of the run. Flag names are
+joined with `[qc] separator` (default `;`); an empty value marks a clean cell.
+In pandas filter with `df["qc_flags"].str.contains("mixed")`; in R use
+`grepl("mixed", df$qc_flags)`.
+
+| Flag | Fires when (default threshold) |
+| --- | --- |
+| `low_confidence` | `avg_assignment_confidence < low_confidence` (`0.8`); skipped when the run stores no history. |
+| `mixed` | `max_cluster_frac < mixed_max_cluster_frac` (`0.6`); skipped when molecule clustering did not run. |
+| `size_outlier` | `log(area)` lies outside `median ± outlier_k·MAD` over all cells (`outlier_k = 3`). |
+| `shape_outlier` | `log(elongation)` lies outside `median ± outlier_k·MAD` over all cells (`outlier_k = 3`). |
+| `near_min` | `n_transcripts <= near_min_factor · min_molecules_per_cell` (`1.05`). |
+| `prior_split` | A prior is present, one label supplies at least `prior_dominant_frac` of the cell (`0.5`), and the cell holds less than `prior_split_share` of that label's molecules (`0.5`). |
+| `prior_merged` | A prior is present and at least two labels each supply at least `prior_merge_frac` of the cell (`0.25`). |
+
+`size_outlier` and `shape_outlier` skip the flag when fewer than three cells
+have a finite positive value or when the MAD is zero. `low_confidence`,
+`mixed`, `size_outlier` and `shape_outlier` are only written when their input
+column is present. All thresholds are configurable in
+[`[qc]`](configuration.md#qc); the run log prints the number of cells for
+each flag.
 
 ### `segmentation_polygons_2d.json`
 
@@ -98,6 +124,7 @@ Counts in Loom 3.0.0 format:
 | `/row_attrs/Name` | UTF-8 string array, length `G` | Gene names. |
 | `/col_attrs/Name` | UTF-8 string array, length `C` | Cell names. |
 | `/col_attrs/CellID` | float64 array, length `C` | IDs `1` … `C`. |
+| `/col_attrs/qc_flags` | UTF-8 string array, length `C` | Per-cell QC flags, same values as `segmentation_cell_stats.csv`; empty for clean cells. |
 
 ### `segmentation_counts.tsv`
 
@@ -143,7 +170,7 @@ Ranger compatibility.
 ### `cells.parquet`
 
 `C` rows, with the same columns and order as `segmentation_cell_stats.csv`:
-`cell` is UTF-8 string; all statistics are float64.
+`cell` and `qc_flags` are UTF-8 string; all statistics are float64.
 
 ### `cell_boundaries.parquet`
 

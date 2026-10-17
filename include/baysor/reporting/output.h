@@ -67,16 +67,19 @@ void save_segmented_df_parquet(const MoleculeData& data,
                                const std::vector<double>* assignment_confidence = nullptr,
                                const std::vector<int>* cluster = nullptr);
 
-/// Save cell statistics to CSV
+/// Save cell statistics to CSV. When `qc_flags` is non-null it is appended as
+/// a final `qc_flags` string column (empty for clean cells).
 void save_cell_stat_df(const Eigen::MatrixXd& stats,
                        const std::vector<std::string>& cell_names,
                        const std::vector<std::string>& col_names,
-                       const std::string& path);
+                       const std::string& path,
+                       const std::vector<std::string>* qc_flags = nullptr);
 
 void save_cell_stat_df_parquet(const Eigen::MatrixXd& stats,
                                const std::vector<std::string>& cell_names,
                                const std::vector<std::string>& col_names,
-                               const std::string& path);
+                               const std::string& path,
+                               const std::vector<std::string>* qc_flags = nullptr);
 
 /// Per-column attributes that can be written into a Loom col_attrs group.
 /// Each value is either a vector of strings or a vector of doubles.

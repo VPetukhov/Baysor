@@ -697,12 +697,14 @@ void save_segmented_df_parquet(const MoleculeData& data,
 void save_cell_stat_df(const Eigen::MatrixXd& stats,
                        const std::vector<std::string>& cell_names,
                        const std::vector<std::string>& col_names,
-                       const std::string& path) {
+                       const std::string& path,
+                       const std::vector<std::string>* qc_flags) {
     std::ofstream f(path);
     if (!f) throw std::runtime_error("save_cell_stat_df: cannot open " + path);
 
     f << "cell";
     for (const auto& c : col_names) f << ',' << c;
+    if (qc_flags) f << ",qc_flags";
     f << '\n';
 
     int nr = static_cast<int>(stats.rows());
@@ -710,6 +712,7 @@ void save_cell_stat_df(const Eigen::MatrixXd& stats,
     for (int r = 0; r < nr; ++r) {
         f << cell_names[r];
         for (int c = 0; c < nc; ++c) f << ',' << stats(r, c);
+        if (qc_flags) f << ',' << (*qc_flags)[r];
         f << '\n';
     }
 }
@@ -717,7 +720,8 @@ void save_cell_stat_df(const Eigen::MatrixXd& stats,
 void save_cell_stat_df_parquet(const Eigen::MatrixXd& stats,
                                const std::vector<std::string>& cell_names,
                                const std::vector<std::string>& col_names,
-                               const std::string& path) {
+                               const std::string& path,
+                               const std::vector<std::string>* qc_flags) {
     std::vector<std::shared_ptr<arrow::Field>> fields;
     std::vector<std::shared_ptr<arrow::Array>> arrays;
 
@@ -729,6 +733,11 @@ void save_cell_stat_df_parquet(const Eigen::MatrixXd& stats,
         for (int r = 0; r < stats.rows(); ++r) col[r] = stats(r, c);
         fields.push_back(arrow::field(col_names[c], arrow::float64()));
         arrays.push_back(build_double_array(col));
+    }
+
+    if (qc_flags) {
+        fields.push_back(arrow::field("qc_flags", arrow::utf8()));
+        arrays.push_back(build_string_array(*qc_flags));
     }
 
     write_parquet_table(make_table(fields, arrays), path);

@@ -121,6 +121,25 @@ the compatibility forms above; explicit CLI flags override both.
 | `max_z_slices` | int | `10` | Maximum z-layers for 3D polygons; larger stacks are binned. Must be ≥ 1. |
 | `ncv_method` | string | `ri` | Compatibility values `ri`, `dense`, `sparse`; the C++ pipeline uses random indexing regardless. |
 
+## `[qc]`
+
+Thresholds for the per-cell `qc_flags` column (see
+[QC flags](output_files.md#qc-flags)). The flags never change segmentation.
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `low_confidence` | float | `0.8` | Flag `low_confidence` when `avg_assignment_confidence` is below this. |
+| `mixed_max_cluster_frac` | float | `0.6` | Flag `mixed` when `max_cluster_frac` is below this. |
+| `outlier_k` | float | `3.0` | Robust z multiplier for `size_outlier` / `shape_outlier`: `|log(value) - median| > k · MAD`. |
+| `near_min_factor` | float | `1.05` | Flag `near_min` when `n_transcripts <= factor · min_molecules_per_cell`. |
+| `prior_dominant_frac` | float | `0.5` | Minimum share of a cell's molecules from one prior label for `prior_split`. |
+| `prior_split_share` | float | `0.5` | Flag `prior_split` when the cell holds less than this share of its dominant prior label's molecules. |
+| `prior_merge_frac` | float | `0.25` | A prior label contributes to `prior_merged` at this per-cell share; two or more labels trigger it. |
+| `separator` | string | `";"` | Separator joining flag names in `qc_flags`. |
+
+These keys are only written to the params dump when at least one differs from
+its default, so runs that leave `[qc]` untouched keep byte-identical dumps.
+
 A run records config values and its invocation in
 [`segmentation_params.dump.toml`](output_files.md#segmentation_paramsdumptoml)
 (or `run_params.toml` for Parquet output). Keep your original config as well:

@@ -63,6 +63,9 @@ KNOWN_IDENTIFIERS = {
     "is_noise", "ncv_color", "assignment_confidence", "max_cluster_frac",
     "avg_confidence", "avg_assignment_confidence", "n_transcripts",
     "n_vertices",
+    # qc_flags column and flag names (not config keys)
+    "qc_flags", "size_outlier", "shape_outlier", "near_min",
+    "prior_split", "prior_merged",
     # CLI positionals and accepted enum values, not config keys
     "prior_segmentation", "ica_mrf",
     # GitHub Actions event names referenced from the docs pages
