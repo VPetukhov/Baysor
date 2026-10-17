@@ -4,7 +4,9 @@
 #include "baysor/utils/thread_pool.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <functional>
 #include <cstdio>
 #include <limits>
 #include <map>
@@ -130,6 +132,41 @@ std::vector<double> box_blur(const std::vector<double>& v, int nx, int ny) {
     return out;
 }
 
+// Encode an image in tiles of at most T pixels (the window of each tile in um).
+std::vector<std::pair<RasterWindow, std::string>> image_tiles(const Image8& img, const RasterWindow& win, int T,
+                                                              const std::function<std::string(const Image8&)>& enc) {
+    std::vector<RasterWindow> wins;
+    std::vector<std::array<int, 4>> rects;
+    for (int y = 0; y < img.height; y += T) {
+        for (int x = 0; x < img.width; x += T) {
+            const int w = std::min(T, img.width - x), h = std::min(T, img.height - y);
+            wins.push_back(RasterWindow{win.x0 + x * win.um_per_px, win.y0 + y * win.um_per_px, win.um_per_px, w, h});
+            rects.push_back({x, y, w, h});
+        }
+    }
+    std::vector<std::pair<RasterWindow, std::string>> out(wins.size());
+    parallel_for(0, static_cast<std::int64_t>(wins.size()), 1, [&](std::int64_t k) {
+        const auto& r = rects[static_cast<size_t>(k)];
+        const bool whole = r[2] == img.width && r[3] == img.height;
+        out[static_cast<size_t>(k)] = {wins[static_cast<size_t>(k)], enc(whole ? img : crop_image(img, r[0], r[1], r[2], r[3]))};
+    });
+    return out;
+}
+
+// Tissue mask on another raster: molecule density (bandwidth h) above the
+// threshold of the main map raster.
+std::vector<uint8_t> tissue_on(const Context& c, const RasterWindow& win, double h) {
+    if (win.width == c.mr->win.width && win.height == c.mr->win.height && std::abs(h - c.mr->h_mol) < 1e-9) {
+        return c.mr->tissue;
+    }
+    const KernelEstimate e = kernel_estimate(win, c.d.x, c.d.y, nullptr, nullptr, h, true);
+    std::vector<uint8_t> t(e.density.size());
+    for (size_t k = 0; k < t.size(); ++k) {
+        t[k] = e.density[k] >= c.mr->tissue_threshold && e.density[k] > 0 && e.n_eff[k] >= kMinMolNeff;
+    }
+    return t;
+}
+
 } // namespace
 
 std::string noise_model_chart(const Context& c) {
@@ -233,7 +270,7 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
         OverviewLayer L{"mol", "cluster", "", render_overview_tiles(c, c.cluster_rgb, &inc, c.overview, c.overview_radius), {}, "mol"};
         layers.push_back(std::move(L));
         modes.push_back({"cluster", "cluster"});
-        legends += "<div class=\"legend\"><span class=\"cap\">Clusters (assigned molecules):</span>";
+        legends += "<div class=\"legend\" data-g=\"mol\" data-k=\"cluster\"><span class=\"cap\">Clusters (assigned molecules):</span>";
         for (int k = 1; k <= c.n_clusters; ++k) {
             legends += "<span><span class=\"sw\" style=\"background:" + to_hex(categorical_color(k - 1)) + "\"></span>" +
                        std::to_string(k) + "</span>";
@@ -241,59 +278,72 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
         legends += "</div>";
     }
     {
-        // Molecule density.
-        const double bin = std::max({2.0, c.overview.um_per_px, std::sqrt(area / 1e6)});
-        const Grid g = make_grid(c.box, bin);
-        std::vector<double> v(g.size(), 0.0);
-        for (int i = 0; i < n; ++i) { const int k = g.cell(d.x[i], d.y[i]); if (k >= 0) v[k] += 1; }
-        for (double& x : v) x = x > 0 ? x / (bin * bin) : NAN;
-        const double hi = finite_quantile(v, 0.995);
-        OverviewLayer L;
-        L.group = "mol"; L.key = "density"; L.css_class = "mol";
-        L.placement = RasterWindow{g.x0, g.y0, g.bin, g.nx, g.ny};
-        L.uri = png_data_uri(grid_to_image(g, v, 0.0, hi > 0 ? hi : 1.0));
-        layers.push_back(std::move(L));
-        modes.push_back({"density", "density"});
-        legends += "<div class=\"legend\"><span class=\"cap\">Density, molecules / µm² (" + fmt("%.1f", bin) +
-                   " µm bins):</span>" + svg_colorbar(0.0, hi > 0 ? hi : 1.0, false) + "</div>";
-    }
-    {
-        // Mean molecule confidence (noise model).
-        const double bin = std::max(5.0, std::sqrt(area / 250000.0));
-        const Grid g = make_grid(c.box, bin);
-        std::vector<double> s(g.size(), 0.0), cnt(g.size(), 0.0);
-        for (int i = 0; i < n; ++i) {
-            const int k = g.cell(d.x[i], d.y[i]);
-            if (k >= 0) { s[k] += d.confidence[i]; cnt[k] += 1; }
+        // Smoothed maps on the map raster (kernel estimates, docs/reports.md "Maps").
+        const MapRaster& mr = *c.mr;
+        const int W = mr.win.width, H = mr.win.height;
+        const int T = std::max(64, c.st.map_tile);
+        const SupportLayer sup = make_support_layer("mol", "molecules in the kernel", mr.mol_n_eff, W, H);
+        bool first_map = true;
+        auto add_map = [&](const std::string& key, const std::string& label, const std::string& title,
+                           const std::vector<float>& v, const std::vector<uint8_t>& state, double lo, double hi,
+                           char pal, const std::string& unit) {
+            MapLayer M;
+            M.key = key;
+            M.title = title;
+            M.palette = pal;
+            M.lo = lo;
+            M.hi = hi;
+            M.support = "mol";
+            M.unit = unit;
+            M.index = map_index_image(v, state, W, H, lo, hi);
+            OverviewLayer L;
+            L.group = "mol";
+            L.key = key;
+            L.css_class = "mol map";
+            L.tiles = image_tiles(M.index, mr.win, T, [&](const Image8& im) { return map_uri(M, im); });
+            L.meta = map_meta_html(M);
+            if (first_map) {
+                L.meta = map_palettes_script() + L.meta + support_meta_html(sup);
+                first_map = false;
+            }
+            layers.push_back(std::move(L));
+            modes.push_back({key, label});
+        };
+        std::vector<uint8_t> state(mr.size(), kMapOk);
+        for (size_t k = 0; k < state.size(); ++k) if (!mr.tissue[k]) state[k] = kMapOut;
+        // Density: shown wherever there are molecules, so sparse artifacts stay visible.
+        std::vector<uint8_t> dstate(mr.size(), kMapOk);
+        std::vector<float> tissue_d;
+        for (size_t k = 0; k < dstate.size(); ++k) {
+            if (mr.mol_density[k] < 0.05 * mr.tissue_threshold) dstate[k] = kMapOut;
+            if (mr.tissue[k]) tissue_d.push_back(mr.mol_density[k]);
         }
-        for (int k = 0; k < g.size(); ++k) s[k] = cnt[k] >= 3 ? s[k] / cnt[k] : NAN;
-        OverviewLayer L;
-        L.group = "mol"; L.key = "confidence"; L.css_class = "mol";
-        L.placement = RasterWindow{g.x0, g.y0, g.bin, g.nx, g.ny};
-        L.uri = png_data_uri(grid_to_image(g, s, 0.0, 1.0, true));
-        layers.push_back(std::move(L));
-        modes.push_back({"confidence", "confidence"});
-        legends += "<div class=\"legend\"><span class=\"cap\">Mean molecule confidence (" + fmt("%.0f", bin) +
-                   " µm bins; yellow = likely noise):</span>" + svg_colorbar(0.0, 1.0, true) + "</div>";
-    }
-    if (d.is_3d()) {
-        const double bin = std::max(5.0, std::sqrt(area / 250000.0));
-        const Grid g = make_grid(c.box, bin);
-        std::vector<double> s(g.size(), 0.0), cnt(g.size(), 0.0);
-        for (int i = 0; i < n; ++i) {
-            const int k = g.cell(d.x[i], d.y[i]);
-            if (k >= 0) { s[k] += d.z[i]; cnt[k] += 1; }
+        std::vector<double> td(tissue_d.begin(), tissue_d.end());
+        double dhi = finite_quantile(td, 0.995);
+        if (!(dhi > 0)) dhi = 1.0;
+        add_map("density", "density", "Molecule density", mr.mol_density, dstate, 0.0, dhi, 'v', " molecules/µm²");
+        legends += "<div class=\"legend\" data-g=\"mol\" data-k=\"density\"><span class=\"cap\">Molecule density, per µm² "
+                   "(Gaussian kernel h = " + fmt("%.2f", mr.h_mol) + " µm):</span>" + svg_colorbar(0.0, dhi, false) + "</div>";
+        std::vector<float> w(n);
+        for (int i = 0; i < n; ++i) w[i] = static_cast<float>(d.confidence[i]);
+        const KernelEstimate ce = kernel_estimate(mr.win, d.x, d.y, &w, nullptr, mr.h_mol, false);
+        add_map("confidence", "confidence", "Molecule confidence", ce.value, state, 0.0, 1.0, 'r', "");
+        legends += "<div class=\"legend\" data-g=\"mol\" data-k=\"confidence\"><span class=\"cap\">Mean molecule confidence "
+                   "(h = " + fmt("%.2f", mr.h_mol) + " µm; yellow = likely noise):</span>" + svg_colorbar(0.0, 1.0, true) + "</div>";
+        if (d.is_3d()) {
+            for (int i = 0; i < n; ++i) w[i] = static_cast<float>(d.z[i]);
+            const KernelEstimate ze = kernel_estimate(mr.win, d.x, d.y, &w, nullptr, mr.h_mol, false);
+            const auto r = map_range(ze.value, state, {NAN, NAN});
+            add_map("z", "mean z", "Mean z", ze.value, state, r.first, r.second, 'v', "");
+            legends += "<div class=\"legend\" data-g=\"mol\" data-k=\"z\"><span class=\"cap\">Mean z (h = " +
+                       fmt("%.2f", mr.h_mol) + " µm):</span>" + svg_colorbar(r.first, r.second, false) + "</div>";
         }
-        for (int k = 0; k < g.size(); ++k) s[k] = cnt[k] >= 3 ? s[k] / cnt[k] : NAN;
-        const double lo = finite_quantile(s, 0.01), hi = finite_quantile(s, 0.99);
-        OverviewLayer L;
-        L.group = "mol"; L.key = "z"; L.css_class = "mol";
-        L.placement = RasterWindow{g.x0, g.y0, g.bin, g.nx, g.ny};
-        L.uri = png_data_uri(grid_to_image(g, s, lo, hi > lo ? hi : lo + 1));
-        layers.push_back(std::move(L));
-        modes.push_back({"z", "mean z"});
-        legends += "<div class=\"legend\"><span class=\"cap\">Mean z (" + fmt("%.0f", bin) + " µm bins):</span>" +
-                   svg_colorbar(lo, hi > lo ? hi : lo + 1, false) + "</div>";
+        // Support image for the read-out (never shown).
+        OverviewLayer S;
+        S.css_class = "sup";
+        S.extra_attrs = "data-sup=\"mol\"";
+        S.tiles = image_tiles(sup.index, mr.win, T, [](const Image8& im) { return png_data_uri(im, 9); });
+        layers.push_back(std::move(S));
     }
     modes.push_back({"none", "none"});
 
@@ -354,10 +404,11 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
     // Overview.
     h += "<h2 id=\"ds-overview\">Overview</h2><p class=\"note\">Whole dataset; molecules are coloured by the "
          "composition of their neighbourhood (NCV colour: similar colours = similar local gene composition). "
-         "Scroll to zoom, drag to pan, double-click to zoom in. Red boxes are the insets below (click to jump). "
+         "Drag to pan, pinch or scroll to zoom, double-tap to reset (double-click zooms in). Tap or hover a map layer "
+         "(density, confidence, mean z) for its value. Red boxes are the insets below (tap to jump). "
          "Orientation: image convention, y grows downwards.</p>";
     {
-        std::string ctl = "<div class=\"ctl\" data-scope=\"#ds-ov\"><div class=\"grp\"><span>Layer:</span>";
+        std::string ctl = "<div class=\"ctl\" data-scope=\"#ds-ov, #ds-ov-leg\"><div class=\"grp\"><span>Layer:</span>";
         for (size_t i = 0; i < modes.size(); ++i) {
             ctl += "<label><input type=\"radio\" name=\"ov-mol\" data-g=\"mol\" value=\"" + modes[i].first + "\"" +
                    (i == 0 ? " checked" : "") + "> " + esc(modes[i].second) + "</label>";
@@ -380,7 +431,7 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
         const int vh = std::clamp(static_cast<int>(1100.0 * c.overview.height / std::max(1, c.overview.width)), 420, 1000);
         h += overview_viewer(c, "ds-ov", c.overview, layers, insets, "ds-inset-", vh);
     }
-    h += legends;
+    h += "<div id=\"ds-ov-leg\">" + legends + "</div>";
 
     // Insets.
     h += "<h2 id=\"ds-insets\">Insets</h2><p class=\"note\">Zoomed windows at full resolution, chosen to cover "
@@ -516,49 +567,80 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
             chosen.push_back(gi);
             maps.push_back(std::move(m));
         }
-        std::vector<Image8> imgs(chosen.size());
-        for (size_t q = 0; q < chosen.size(); ++q) {
-            std::vector<double> v = maps[q];
-            for (int k = 0; k < g.size(); ++k) if (total[k] <= 0) v[k] = NAN;
-            double hi = finite_quantile(v, 0.995);
-            if (!(hi > 0)) hi = 1;
-            imgs[q] = grid_to_image(g, v, 0.0, hi);
-        }
-        std::vector<const Image8*> ptrs;
-        for (const auto& im : imgs) ptrs.push_back(&im);
-        const auto uris = png_data_uris(ptrs);
-        h += "<div class=\"grid\" style=\"--min:220px\">";
-        for (size_t q = 0; q < chosen.size(); ++q) {
-            const int gi = chosen[q];
-            h += "<div class=\"mapcard\"><h4>" + esc(d.gene_names[gi]) + " <span class=\"cap\">" +
-                 format_number(gene_cnt[gi]) + " molecules (" + fmt("%.1f", 100.0 * gene_cnt[gi] / n) +
-                 "%)</span></h4><img alt=\"\" src=\"" + uris[q] + "\"></div>";
-        }
-        h += "</div>";
+        // Kernel density maps of the chosen genes on a raster of at most
+        // 1.5 Mpx: bandwidth h_cell (a few cells), since genes are expressed
+        // per cell and single-cell resolution makes rare genes a set of dots.
+        const MapRaster& mr = *c.mr;
+        BBox gb{mr.win.x0, mr.win.y0, mr.win.x1(), mr.win.y1()};
+        const double pg = std::max(mr.win.um_per_px, std::sqrt(gb.width() * gb.height() / 1.5e6));
+        const RasterWindow gw = window_for_bbox(gb, pg);
+        const double hg = std::max(mr.h_cell, 2.0 * pg);
+        const double hc = std::max(mr.h_mol, 2.0 * pg);
+        const std::vector<uint8_t> tissue_g = tissue_on(c, gw, hc);
+        std::vector<MapLayer> glayers(chosen.size());
+        parallel_for(0, static_cast<std::int64_t>(chosen.size()), 1, [&](std::int64_t qi) {
+            const int gi = chosen[static_cast<size_t>(qi)];
+            std::vector<uint8_t> inc(n);
+            for (int i = 0; i < n; ++i) inc[i] = d.gene[i] - 1 == gi;
+            const KernelEstimate e = kernel_estimate(gw, d.x, d.y, nullptr, &inc, hg, false);
+            std::vector<uint8_t> st(e.density.size(), kMapOk);
+            std::vector<double> vals;
+            for (size_t k = 0; k < st.size(); ++k) {
+                if (!tissue_g[k]) st[k] = kMapOut;
+                else vals.push_back(e.density[k]);
+            }
+            double hi = finite_quantile(vals, 0.995);
+            if (!(hi > 0)) hi = 1.0;
+            MapLayer& L = glayers[static_cast<size_t>(qi)];
+            L.key = "g" + std::to_string(qi);
+            L.title = d.gene_names[gi];
+            L.caption = format_number(gene_cnt[gi]) + " molecules (" + fmt("%.1f", 100.0 * gene_cnt[gi] / n) +
+                        "% of all); colour 0 to the 99.5th percentile in tissue.";
+            L.index = map_index_image(e.density, st, gw.width, gw.height, 0.0, hi);
+            L.palette = 'v';
+            L.lo = 0.0;
+            L.hi = hi;
+            L.unit = " molecules/µm²";
+            L.legend = svg_colorbar(0.0, hi, false);
+        });
+        h += "<p class=\"note\">Gaussian kernel density, h = " + fmt("%.2f", hg) + " µm, " + fmt("%.2f", pg) +
+             " µm/px. Tap a thumbnail to show the gene; tap or hover the map for the density.</p>";
+        h += map_viewer("ds-genev", gw, glayers, {}, {}, "", c.st.map_tile);
 
         if (c.has_clusters) {
-            h += "<h3>Molecule clusters</h3><p class=\"note\">Fraction of the molecules in each " + fmt("%.0f", bin) +
-                 " µm bin that belong to the cluster (bins with ≥ 5 molecules).</p><div class=\"grid\" style=\"--min:220px\">";
-            std::vector<std::vector<double>> frac(c.n_clusters + 1, std::vector<double>(g.size(), 0.0));
+            h += "<h3>Molecule clusters</h3><p class=\"note\">Kernel share of each cluster among the assigned molecules "
+                 "(h = " + fmt("%.2f", hc) + " µm); grey: fewer than " + fmt("%.0f", kMinMolNeff) +
+                 " assigned molecules in the kernel.</p>";
             std::vector<double> ccount(c.n_clusters + 1, 0.0);
+            std::vector<uint8_t> assigned(n, 1);
             for (int i = 0; i < n; ++i) {
                 const int k = (*c.in.molecule_clusters)[i];
-                if (k >= 1 && k <= c.n_clusters) { ccount[k] += 1; if (cells_of[i] >= 0) frac[k][cells_of[i]] += 1; }
+                if (k >= 1 && k <= c.n_clusters) ccount[k] += 1;
+                if (c.has_assignment) assigned[i] = (*c.in.assignment)[i] != 0;
             }
-            std::vector<Image8> cim(c.n_clusters);
-            for (int k = 1; k <= c.n_clusters; ++k) {
-                for (int b = 0; b < g.size(); ++b) frac[k][b] = total[b] >= 5 ? frac[k][b] / total[b] : NAN;
-                cim[k - 1] = grid_to_image(g, frac[k], 0.0, 1.0);
-            }
-            std::vector<const Image8*> cp;
-            for (const auto& im : cim) cp.push_back(&im);
-            const auto cu = png_data_uris(cp);
-            for (int k = 1; k <= c.n_clusters; ++k) {
-                h += "<div class=\"mapcard\"><h4><span class=\"sw\" style=\"background:" + to_hex(categorical_color(k - 1)) +
-                     "\"></span>Cluster " + std::to_string(k) + " <span class=\"cap\">" +
-                     fmt("%.1f", 100.0 * ccount[k] / n) + "% of molecules</span></h4><img alt=\"\" src=\"" + cu[k - 1] + "\"></div>";
-            }
-            h += "</div>" + svg_colorbar(0.0, 1.0, false);
+            std::vector<MapLayer> clayers(c.n_clusters);
+            parallel_for(0, c.n_clusters, 1, [&](std::int64_t ki) {
+                const int k = static_cast<int>(ki) + 1;
+                std::vector<float> w(n);
+                for (int i = 0; i < n; ++i) w[i] = (*c.in.molecule_clusters)[i] == k ? 1.0f : 0.0f;
+                const KernelEstimate e = kernel_estimate(gw, d.x, d.y, &w, &assigned, hc, true);
+                std::vector<uint8_t> st(e.value.size(), kMapOk);
+                for (size_t px = 0; px < st.size(); ++px) {
+                    if (!tissue_g[px]) st[px] = kMapOut;
+                    else if (e.n_eff[px] < kMinMolNeff) st[px] = kMapLow;
+                }
+                MapLayer& L = clayers[static_cast<size_t>(ki)];
+                L.key = "c" + std::to_string(k);
+                L.title = "Cluster " + std::to_string(k);
+                L.caption = fmt("%.1f", 100.0 * ccount[k] / n) + "% of molecules.";
+                L.index = map_index_image(e.value, st, gw.width, gw.height, 0.0, 1.0);
+                L.palette = 'v';
+                L.lo = 0.0;
+                L.hi = 1.0;
+                L.legend = "<span class=\"sw\" style=\"background:" + to_hex(categorical_color(k - 1)) + "\"></span>" +
+                           svg_colorbar(0.0, 1.0, false);
+            });
+            h += map_viewer("ds-clusterv", gw, clayers, {}, {}, "", c.st.map_tile);
         }
     }
 

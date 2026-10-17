@@ -23,10 +23,6 @@ std::string fmt(const char* f, double v) {
     return buf;
 }
 
-double median_of(std::vector<double> v) {
-    return finite_quantile(v, 0.5);
-}
-
 struct PriorStats {
     bool present = false;
     std::vector<double> mol_agree;  // per molecule: 1 agree, 0 disagree, NaN no prior label
@@ -83,125 +79,159 @@ PriorStats prior_stats(const Context& c) {
 
 QcPlan plan_segmentation_report(const Context& c) {
     QcPlan q;
+    const MapRaster& mr = *c.mr;
     const MoleculeData& d = c.d;
     const int n = d.n_molecules();
-    const double area = c.box.width() * c.box.height();
-    const double bin = std::max(c.st.qc_min_bin_um, std::sqrt(area / c.st.qc_max_bins));
-    q.grid = make_grid(c.box, bin);
-    const Grid& g = q.grid;
-    q.mol_bin = grid_cells(g, d.x, d.y);
     const auto& a = *c.in.assignment;
+    const size_t NP = static_cast<size_t>(mr.size());
 
-    std::vector<double> cnt(g.size(), 0.0);
-    for (int i = 0; i < n; ++i) if (q.mol_bin[i] >= 0) cnt[q.mol_bin[i]] += 1;
-    std::vector<double> nz;
-    for (double v : cnt) if (v > 0) nz.push_back(v);
-    const double support = std::max(20.0, 0.2 * (nz.empty() ? 0.0 : finite_quantile(nz, 0.5)));
-
-    auto mol_mean = [&](auto value_fn, auto use_fn) {
-        std::vector<double> s(g.size(), 0.0), k(g.size(), 0.0);
-        for (int i = 0; i < n; ++i) {
-            const int b = q.mol_bin[i];
-            if (b < 0 || !use_fn(i)) continue;
-            s[b] += value_fn(i);
-            k[b] += 1;
+    auto state_of = [&](const std::vector<float>* n_eff, double min_n_eff) {
+        std::vector<uint8_t> st(NP, kMapOk);
+        for (size_t k = 0; k < NP; ++k) {
+            if (!mr.tissue[k]) st[k] = kMapOut;
+            else if (n_eff && (*n_eff)[k] < min_n_eff) st[k] = kMapLow;
         }
-        for (int b = 0; b < g.size(); ++b) s[b] = (cnt[b] >= support && k[b] >= 5) ? s[b] / k[b] : NAN;
-        return s;
+        return st;
     };
-    auto add = [&](const std::string& name, const std::string& title, const std::string& caption,
-                   std::vector<double> v, bool high_good, std::pair<double, double> span = {NAN, NAN}) {
-        q.names.push_back(name);
-        q.titles.push_back(title);
-        q.captions.push_back(caption);
-        q.values.push_back(std::move(v));
-        q.reverse.push_back(high_good);
-        q.span.push_back(span);
+    auto add = [&](QcMap m) {
+        const auto r = map_range(m.value, m.state, m.span);
+        m.lo = r.first;
+        m.hi = r.second;
+        q.maps.push_back(std::move(m));
+    };
+    // Molecule-level map: kernel-weighted mean of w over the molecules in `include`.
+    auto mol_map = [&](const std::string& name, const std::string& title, const std::string& caption,
+                       const std::vector<float>& w, const std::vector<uint8_t>* include, bool high_good,
+                       std::pair<double, double> span) {
+        QcMap m{name, title, caption, high_good, span, false, {}, {}, {}, 0.0, 1.0};
+        KernelEstimate e = kernel_estimate(mr.win, d.x, d.y, &w, include, mr.h_mol, include != nullptr);
+        m.value = std::move(e.value);
+        if (include) {
+            m.state = state_of(&e.n_eff, kMinMolNeff);
+            m.n_eff = std::move(e.n_eff);
+        } else {
+            m.state = state_of(nullptr, 0.0);
+        }
+        add(std::move(m));
     };
 
-    add("noise", "Noise fraction", "Fraction of molecules not assigned to any cell. High in sparse tissue and at "
-        "edges; high inside dense tissue suggests too small a scale or a poor noise model.",
-        mol_mean([&](int i) { return a[i] == 0 ? 1.0 : 0.0; }, [](int) { return true; }), false, {0.0, 0.3});
+    std::vector<float> w(n);
+    for (int i = 0; i < n; ++i) w[i] = a[i] == 0 ? 1.0f : 0.0f;
+    mol_map("noise", "Noise fraction", "Share of molecules not assigned to any cell. High in sparse tissue and at "
+            "edges; high inside dense tissue suggests too small a scale or a poor noise model.",
+            w, nullptr, false, {0.0, 0.3});
+    std::vector<uint8_t> assigned(n);
+    for (int i = 0; i < n; ++i) assigned[i] = a[i] > 0;
     if (c.in.assignment_confidence && static_cast<int>(c.in.assignment_confidence->size()) == n) {
-        const auto& ac = *c.in.assignment_confidence;
-        add("assign_conf", "Assignment confidence", "Mean over assigned molecules of the fraction of the last "
-            "iterations that agree with the final cell. Low values mark unstable boundaries.",
-            mol_mean([&](int i) { return ac[i]; }, [&](int i) { return a[i] > 0; }), true, {0.6, 1.0});
+        for (int i = 0; i < n; ++i) w[i] = static_cast<float>((*c.in.assignment_confidence)[i]);
+        mol_map("assign_conf", "Assignment confidence", "Mean over assigned molecules of the share of the last "
+                "iterations that agree with the final cell. Low values mark unstable boundaries.",
+                w, &assigned, true, {0.6, 1.0});
     }
-    add("mol_conf", "Molecule confidence", "Mean molecule confidence of the noise model (before segmentation).",
-        mol_mean([&](int i) { return d.confidence[i]; }, [](int) { return true; }), true, {0.5, 1.0});
+    for (int i = 0; i < n; ++i) w[i] = static_cast<float>(d.confidence[i]);
+    mol_map("mol_conf", "Molecule confidence", "Mean molecule confidence of the noise model (before segmentation).",
+            w, nullptr, true, {0.5, 1.0});
 
-    // Cell-level metrics, binned by centroid; only cells with >= min_molecules_per_cell.
+    // Cell-level maps over the centroids of the cells with >= min_molecules_per_cell.
     const CellTable& ct = c.cells;
-    const double min_n = std::max(1, c.in.min_molecules_per_cell);
-    std::vector<std::vector<double>> by_bin_n(g.size()), by_bin_area(g.size()), by_bin_pur(g.size());
-    std::vector<double> ncell(g.size(), 0.0);
-    for (int i = 0; i < ct.size(); ++i) {
-        if (!(ct.n[i] >= min_n)) continue;
-        const int b = g.cell(ct.x[i], ct.y[i]);
-        if (b < 0) continue;
-        ncell[b] += 1;
-        by_bin_n[b].push_back(ct.n[i]);
-        by_bin_area[b].push_back(ct.area[i]);
-        if (ct.has_purity) by_bin_pur[b].push_back(ct.purity[i]);
-    }
-    auto cell_stat = [&](const std::vector<std::vector<double>>& bb, bool mean) {
-        std::vector<double> v(g.size(), NAN);
-        for (int b = 0; b < g.size(); ++b) {
-            if (cnt[b] < support || bb[b].size() < 2) continue;
-            if (mean) {
-                double s = 0; int k = 0;
-                for (double x : bb[b]) if (std::isfinite(x)) { s += x; ++k; }
-                v[b] = k > 0 ? s / k : NAN;
-            } else {
-                v[b] = median_of(bb[b]);
+    if (mr.n_cells > 0) {
+        KernelEstimate all = kernel_estimate(mr.win, mr.cell_x, mr.cell_y, nullptr, nullptr, mr.h_cell, true);
+        q.cell_n_eff = all.n_eff;
+        auto cell_map = [&](const std::string& name, const std::string& title, const std::string& caption,
+                            const std::vector<double>& col, bool high_good, std::pair<double, double> span) {
+            std::vector<float> cw(mr.n_cells);
+            std::vector<uint8_t> inc(mr.n_cells);
+            for (int j = 0; j < mr.n_cells; ++j) {
+                const double v = col[mr.cell_index[j]];
+                inc[j] = std::isfinite(v);
+                cw[j] = inc[j] ? static_cast<float>(v) : 0.0f;
             }
-        }
-        return v;
-    };
-    if (ct.size() > 0) {
+            QcMap m{name, title, caption, high_good, span, true, {}, {}, {}, 0.0, 1.0};
+            KernelEstimate e = kernel_estimate(mr.win, mr.cell_x, mr.cell_y, &cw, &inc, mr.h_cell, true);
+            m.value = std::move(e.value);
+            m.state = state_of(&e.n_eff, kMinCellNeff);
+            m.n_eff = std::move(e.n_eff);
+            add(std::move(m));
+        };
         if (ct.has_purity) {
-            add("purity", "Cell purity", "Mean <code>max_cluster_frac</code> of the cells (share of the most frequent "
-                "molecule cluster in a cell). Low values suggest admixture of neighbouring cells or doublets.",
-                cell_stat(by_bin_pur, true), true, {0.6, 1.0});
+            cell_map("purity", "Cell purity", "Kernel-weighted mean <code>max_cluster_frac</code> of the cells (share of "
+                     "the most frequent molecule cluster in a cell). Low values suggest admixture of neighbouring cells "
+                     "or doublets.", ct.purity, true, {0.6, 1.0});
         }
-        add("n_mols", "Molecules per cell", "Median number of molecules of the cells with centroids in the bin.",
-            cell_stat(by_bin_n, false), true);
-        std::vector<double> dens(g.size(), NAN);
-        for (int b = 0; b < g.size(); ++b) if (cnt[b] >= support) dens[b] = ncell[b] / (bin * bin) * 1e4;
-        add("cell_density", "Cell density", "Cells per 10<sup>4</sup> µm² (100 × 100 µm). Very high values next to "
-            "normal ones suggest over-segmentation.", dens, false);
-        std::string area_cap = "Median convex-hull area of the cells, µm².";
+        cell_map("n_mols", "Molecules per cell", "Kernel-weighted mean number of molecules per cell.", ct.n, true,
+                 {NAN, NAN});
+        {
+            QcMap m{"cell_density", "Cell density", "Cells per 10<sup>4</sup> µm² (100 × 100 µm): kernel density of the "
+                    "cell centroids. Very high values next to normal ones suggest over-segmentation.",
+                    false, {NAN, NAN}, true, {}, {}, {}, 0.0, 1.0};
+            m.value.resize(NP);
+            for (size_t k = 0; k < NP; ++k) m.value[k] = all.density[k] * 1e4f;
+            m.state = state_of(nullptr, 0.0);
+            add(std::move(m));
+        }
+        std::string area_cap = "Kernel-weighted mean convex-hull area of the cells, µm².";
         if (c.in.scale > 0) area_cap += " Expected from the scale: π·scale² = " + fmt("%.0f", kPi * c.in.scale * c.in.scale) + " µm².";
-        add("area", "Cell area", area_cap, cell_stat(by_bin_area, false), false);
+        cell_map("area", "Cell area", area_cap, ct.area, false, {NAN, NAN});
     }
     const PriorStats ps = prior_stats(c);
     if (ps.present) {
-        add("prior", "Prior agreement", "Share of the molecules with a prior label that are in the Baysor cell holding "
-            "most of their prior cell.", mol_mean([&](int i) { return ps.mol_agree[i]; },
-                                                  [&](int i) { return std::isfinite(ps.mol_agree[i]); }), true, {0.5, 1.0});
+        std::vector<uint8_t> labelled(n);
+        for (int i = 0; i < n; ++i) {
+            labelled[i] = std::isfinite(ps.mol_agree[i]);
+            w[i] = labelled[i] ? static_cast<float>(ps.mol_agree[i]) : 0.0f;
+        }
+        mol_map("prior", "Prior agreement", "Share of the molecules with a prior label that are in the Baysor cell "
+                "holding most of their prior cell.", w, &labelled, true, {0.5, 1.0});
+    }
+    if (c.has_clusters) {
+        // Dominant cluster of the assigned molecules: arg max of the kernel shares.
+        std::vector<float> best(NP, -1.0f);
+        q.dominant.assign(NP, -1);
+        for (int k = 1; k <= c.n_clusters; ++k) {
+            for (int i = 0; i < n; ++i) w[i] = (*c.in.molecule_clusters)[i] == k ? 1.0f : 0.0f;
+            KernelEstimate e = kernel_estimate(mr.win, d.x, d.y, &w, &assigned, mr.h_mol, false);
+            for (size_t px = 0; px < NP; ++px) {
+                if (std::isfinite(e.value[px]) && e.value[px] > best[px]) { best[px] = e.value[px]; q.dominant[px] = k - 1; }
+            }
+        }
+        for (size_t px = 0; px < NP; ++px) if (!mr.tissue[px]) q.dominant[px] = -1;
     }
 
-    // ---- gallery: worst spots per metric + random tissue spots -----------
-    std::vector<double> sup;
-    for (double v : cnt) if (v >= support) sup.push_back(v);
-    const double dense = 0.5 * (sup.empty() ? 0.0 : finite_quantile(sup, 0.5));
-    // Candidate spots: dense bins whose 8 neighbours are tissue too, so that
-    // the insets do not sit on tissue edges (any dense bin if there are none).
-    std::vector<uint8_t> spot(g.size(), 0);
-    int n_interior = 0;
-    for (int b = 0; b < g.size(); ++b) {
-        if (cnt[b] < std::max(support, dense)) continue;
-        const int bx = b % g.nx, by = b / g.nx;
-        bool interior = bx > 0 && by > 0 && bx + 1 < g.nx && by + 1 < g.ny;
-        for (int dy = -1; dy <= 1 && interior; ++dy)
-            for (int dx = -1; dx <= 1 && interior; ++dx)
-                interior = cnt[(by + dy) * g.nx + bx + dx] >= support;
-        spot[b] = interior ? 2 : 1;
-        n_interior += interior;
+    // ---- gallery: worst spots per map + random tissue spots ---------------
+    // Candidates: supported tissue pixels with at least half the median
+    // tissue molecule density, whose surroundings (a box of half an inset)
+    // are >= 90% tissue, so that the insets do not sit on tissue edges.
+    const int W = mr.win.width, H = mr.win.height;
+    const double p = mr.win.um_per_px, side = c.inset_side;
+    std::vector<double> tissue_density;
+    for (size_t k = 0; k < NP; k += std::max<size_t>(1, NP / 1000000)) if (mr.tissue[k]) tissue_density.push_back(mr.mol_density[k]);
+    const double dense = 0.5 * (tissue_density.empty() ? 0.0 : finite_quantile(tissue_density, 0.5));
+    std::vector<int64_t> sat(static_cast<size_t>(W + 1) * (H + 1), 0);
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            sat[static_cast<size_t>(y + 1) * (W + 1) + x + 1] = mr.tissue[static_cast<size_t>(y) * W + x] +
+                sat[static_cast<size_t>(y) * (W + 1) + x + 1] + sat[static_cast<size_t>(y + 1) * (W + 1) + x] -
+                sat[static_cast<size_t>(y) * (W + 1) + x];
+        }
     }
-    const uint8_t spot_level = n_interior > 0 ? 2 : 1;
-    const double side = c.inset_side;
+    const int r = std::max(1, static_cast<int>(side / 4 / p));
+    std::vector<uint8_t> cand(NP, 0);
+    int n_interior = 0;
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            const size_t k = static_cast<size_t>(y) * W + x;
+            if (!mr.tissue[k] || mr.mol_density[k] < dense) continue;
+            const int x0 = std::max(0, x - r), x1 = std::min(W, x + r + 1), y0 = std::max(0, y - r), y1 = std::min(H, y + r + 1);
+            const int64_t t = sat[static_cast<size_t>(y1) * (W + 1) + x1] - sat[static_cast<size_t>(y0) * (W + 1) + x1] -
+                              sat[static_cast<size_t>(y1) * (W + 1) + x0] + sat[static_cast<size_t>(y0) * (W + 1) + x0];
+            const bool interior = t >= 0.9 * (2 * r + 1) * (2 * r + 1);
+            cand[k] = interior ? 2 : 1;
+            n_interior += interior;
+        }
+    }
+    const uint8_t level = n_interior > 0 ? 2 : 1;
+    auto cx_of = [&](size_t k) { return mr.win.x0 + (static_cast<double>(k % W) + 0.5) * p; };
+    auto cy_of = [&](size_t k) { return mr.win.y0 + (static_cast<double>(k / W) + 0.5) * p; };
     auto overlaps = [&](double cx, double cy) {
         for (const auto& in : q.insets) {
             const double ox = in.win.x0 + side / 2, oy = in.win.y0 + side / 2;
@@ -209,9 +239,9 @@ QcPlan plan_segmentation_report(const Context& c) {
         }
         return false;
     };
-    auto add_inset = [&](int b, const std::string& title) {
+    auto add_inset = [&](size_t k, const std::string& title) {
         Inset in;
-        in.win = centered_window(g.center_x(b), g.center_y(b), side, c.st.inset_px);
+        in.win = centered_window(cx_of(k), cy_of(k), side, c.st.inset_px);
         in.title = title;
         in.detail = window_composition_note(c, in.win);
         q.insets.push_back(std::move(in));
@@ -227,29 +257,32 @@ QcPlan plan_segmentation_report(const Context& c) {
         {"cell_density", true, "Highest cell density"},
         {"mol_conf", false, "Lowest molecule confidence"},
     };
-    for (const auto& r : rules) {
-        const auto it = std::find(q.names.begin(), q.names.end(), r.name);
-        if (it == q.names.end()) continue;
-        const size_t mi = static_cast<size_t>(it - q.names.begin());
-        const auto& v = q.values[mi];
-        std::vector<int> order;
-        for (int b = 0; b < g.size(); ++b) if (std::isfinite(v[b]) && spot[b] >= spot_level) order.push_back(b);
-        std::stable_sort(order.begin(), order.end(), [&](int x, int y) { return r.want_max ? v[x] > v[y] : v[x] < v[y]; });
-        for (int b : order) {
-            if (overlaps(g.center_x(b), g.center_y(b))) continue;
-            add_inset(b, r.label + ": " + format_number(v[b]) + " (" + fmt("%.0f", bin) + " µm bin)");
-            break;
+    for (const auto& rule : rules) {
+        const auto it = std::find_if(q.maps.begin(), q.maps.end(), [&](const QcMap& m) { return m.name == rule.name; });
+        if (it == q.maps.end()) continue;
+        const QcMap& m = *it;
+        size_t best = NP;
+        for (size_t k = 0; k < NP; ++k) {
+            if (cand[k] < level || m.state[k] != kMapOk || !std::isfinite(m.value[k])) continue;
+            if (best < NP && !(rule.want_max ? m.value[k] > m.value[best] : m.value[k] < m.value[best])) continue;
+            if (overlaps(cx_of(k), cy_of(k))) continue;
+            best = k;
         }
+        if (best == NP) continue;
+        const std::vector<float>& ne = !m.n_eff.empty() ? m.n_eff : (m.cell_level ? q.cell_n_eff : mr.mol_n_eff);
+        const std::string support = m.cell_level ? "n_eff " + fmt("%.1f", ne[best]) + " cells"
+                                                 : "≈ " + format_number(std::round(ne[best])) + " molecules";
+        add_inset(best, rule.label + ": " + format_number(m.value[best]) + " (" + support + " in the kernel)");
     }
     {
-        std::vector<int> tissue;
-        for (int b = 0; b < g.size(); ++b) if (spot[b] >= spot_level) tissue.push_back(b);
+        std::vector<size_t> tissue;
+        for (size_t k = 0; k < NP; ++k) if (cand[k] >= level) tissue.push_back(k);
         std::mt19937 rng(42);
         int added = 0;
-        for (int attempt = 0; attempt < 200 && added < c.st.n_random_qc_insets && !tissue.empty(); ++attempt) {
-            const int b = tissue[rng() % tissue.size()];
-            if (overlaps(g.center_x(b), g.center_y(b))) continue;
-            add_inset(b, "Random tissue spot");
+        for (int attempt = 0; attempt < 400 && added < c.st.n_random_qc_insets && !tissue.empty(); ++attempt) {
+            const size_t k = tissue[rng() % tissue.size()];
+            if (overlaps(cx_of(k), cy_of(k))) continue;
+            add_inset(k, "Random tissue spot");
             ++added;
         }
     }
@@ -377,14 +410,17 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
                                 "% over the last 10% of iterations: consider more iterations."});
     }
     {
-        // Share of tissue bins with more than half of the molecules marked as noise.
-        const auto it = std::find(plan.names.begin(), plan.names.end(), "noise");
-        if (it != plan.names.end()) {
-            const auto& v = plan.values[static_cast<size_t>(it - plan.names.begin())];
-            int k = 0, m = 0;
-            for (double x : v) if (std::isfinite(x)) { ++m; k += x > 0.5; }
-            if (m > 0 && k > 0.1 * m) {
-                warns.push_back({1, fmt("%.0f", 100.0 * k / m) + "% of the tissue area has more than half of the "
+        // Share of the supported tissue area with more than half of the molecules marked as noise.
+        for (const QcMap& m : plan.maps) {
+            if (m.name != "noise") continue;
+            size_t k = 0, total = 0;
+            for (size_t px = 0; px < m.value.size(); ++px) {
+                if (m.state[px] != kMapOk) continue;
+                ++total;
+                k += m.value[px] > 0.5f;
+            }
+            if (total > 0 && k > 0.1 * total) {
+                warns.push_back({1, fmt("%.0f", 100.0 * k / total) + "% of the tissue area has more than half of the "
                                     "molecules marked as noise (see the noise-fraction map)."});
             }
         }
@@ -422,60 +458,83 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
         rows.push_back({"Iterations", std::to_string(n_iters) +
                                           (std::isfinite(drift) ? "; cell count change over the last 10%: " + fmt("%.1f", 100 * drift) + "%" : "")});
     }
-    rows.push_back({"QC map bin", fmt("%.0f", plan.grid.bin) + " µm"});
+    rows.push_back({"QC maps", "Gaussian kernels: h = " + fmt("%.2f", c.mr->h_mol) + " µm for molecule maps, h = " +
+                                   fmt("%.2f", c.mr->h_cell) + " µm for cell maps; " +
+                                   fmt("%.2f", c.mr->win.um_per_px) + " µm/px (" + std::to_string(c.mr->win.width) +
+                                   " × " + std::to_string(c.mr->win.height) + " px)"});
     if (!c.in.command.empty()) rows.push_back({"Command", "<code>" + esc(c.in.command) + "</code>"});
     h += "<h2 id=\"qc-summary\">Summary</h2><div class=\"card\">" + kv_table(rows) + "</div>" + warnings_box(warns);
     h += "<p class=\"note\">Molecule colours, stain overlays and the whole-dataset view are in "
          "<code>dataset_report.html</code>.</p>";
 
     // Maps.
-    h += "<h2 id=\"qc-maps\">QC maps</h2><p class=\"note\">Each map aggregates molecules or cell centroids into " +
-         fmt("%.0f", plan.grid.bin) + " µm bins (bins with few molecules are blank). Colours are oriented so that "
-         "<b>yellow is the worse end</b> (for cell density and area, yellow = high). Fraction maps always span a "
-         "fixed range (noise 0–0.3, confidences and purity from 0.5–0.6 to 1), so clean data stays dark; the other "
-         "maps span the 2nd–98th percentiles. Hover a map for values.</p>";
-    h += "<div class=\"grid\" style=\"--min:300px\">";
-    // Display size: fit into 320 x 420 px, upscaled with nearest-neighbour pixels.
-    const int dw = std::max(40, static_cast<int>(std::min(320.0, 420.0 * plan.grid.nx / plan.grid.ny)));
-    for (size_t k = 0; k < plan.names.size(); ++k) {
-        const auto& v = plan.values[k];
-        double lo = finite_quantile(v, 0.02), hi = finite_quantile(v, 0.98);
-        if (!std::isfinite(lo)) { lo = 0; hi = 1; }
-        if (std::isfinite(plan.span[k].first)) lo = std::min(lo, plan.span[k].first);
-        if (std::isfinite(plan.span[k].second)) hi = std::max(hi, plan.span[k].second);
-        if (!(hi > lo)) hi = lo + (lo == 0 ? 1 : std::abs(lo) * 0.1);
-        h += heatmap_card("qc-" + plan.names[k], plan.titles[k], plan.captions[k], plan.grid, v, lo, hi,
-                          plan.reverse[k], dw);
+    {
+        const MapRaster& mr = *c.mr;
+        h += "<h2 id=\"qc-maps\">QC maps</h2><p class=\"note\">Smooth Gaussian-kernel estimates (see "
+             "<i>Maps</i> in the docs). Molecule maps (noise, confidences, prior agreement, dominant cluster) use "
+             "h = " + fmt("%.2f", mr.h_mol) + " µm, " +
+             (mr.capped ? std::string("raised from ") + fmt("%.2f", mr.h_mol_data) + " µm to 2 pixels by the pixel budget"
+                        : "set to " + mr.h_mol_source) +
+             "; cell maps (purity, molecules per cell, density, area) use h = " + fmt("%.2f", mr.h_cell) +
+             " µm, chosen so that about " + fmt("%.0f", kTargetCellNeff) + " cells fall into the kernel at the mean "
+             "cell density (" + fmt("%.4f", mr.cell_lambda) + " cells/µm²). Pixels are " + fmt("%.2f", mr.win.um_per_px) +
+             " µm (h/2). Transparent: outside tissue (molecule density below " + fmt("%.2f", mr.tissue_threshold) +
+             "/µm²); grey: too little support (fewer than " + fmt("%.0f", kMinMolNeff) + " molecules or " +
+             fmt("%.0f", kMinCellNeff) + " effective cells in the kernel). Colours are oriented so that <b>yellow is the "
+             "worse end</b> (for cell density and area, yellow = high); fraction maps always span a fixed range "
+             "(noise 0–0.3, confidences and purity from 0.5–0.6 to 1). Tap or hover the map for the value and its "
+             "support; drag to pan, pinch or scroll to zoom, double-tap to reset; tap a thumbnail to switch maps.</p>";
+        std::vector<MapLayer> layers;
+        for (const QcMap& m : plan.maps) {
+            MapLayer L;
+            L.key = m.name;
+            L.title = m.title;
+            L.caption = m.caption;
+            L.index = map_index_image(m.value, m.state, mr.win.width, mr.win.height, m.lo, m.hi);
+            L.palette = m.high_good ? 'r' : 'v';
+            L.lo = m.lo;
+            L.hi = m.hi;
+            L.support = m.cell_level ? "cell" : "mol";
+            L.legend = svg_colorbar(m.lo, m.hi, m.high_good) +
+                       "<span class=\"cap\"><span class=\"sw\" style=\"background:#d6d6d6\"></span>low support</span>";
+            if (m.name == "cell_density") L.unit = " cells / 10⁴ µm²";
+            if (m.name == "area") L.unit = " µm²";
+            layers.push_back(std::move(L));
+        }
+        if (!plan.dominant.empty()) {
+            MapLayer L;
+            L.key = "dominant";
+            L.title = "Dominant cluster";
+            L.caption = "Molecule cluster with the largest kernel share among the assigned molecules (h = " +
+                        fmt("%.2f", mr.h_mol) + " µm).";
+            L.index = Image8(mr.win.width, mr.win.height, 1, kMapOutside);
+            for (size_t k = 0; k < plan.dominant.size(); ++k) {
+                if (plan.dominant[k] >= 0) L.index.pixels[k] = static_cast<uint8_t>(std::min(plan.dominant[k], kMapLevels - 1));
+            }
+            L.palette = 'c';
+            L.support = "mol";
+            L.legend = "<span class=\"legend\">";
+            for (int k = 1; k <= c.n_clusters; ++k) {
+                L.legend += "<span><span class=\"sw\" style=\"background:" + to_hex(categorical_color(k - 1)) + "\"></span>" +
+                            std::to_string(k) + "</span>";
+            }
+            L.legend += "</span>";
+            layers.push_back(std::move(L));
+        }
+        std::vector<SupportLayer> supports;
+        supports.push_back(make_support_layer("mol", "molecules in the kernel", mr.mol_n_eff, mr.win.width, mr.win.height));
+        if (!plan.cell_n_eff.empty()) {
+            supports.push_back(make_support_layer("cell", "effective cells in the kernel", plan.cell_n_eff,
+                                                  mr.win.width, mr.win.height));
+        }
+        h += map_viewer("qc-mapv", mr.win, layers, supports, plan.insets, "qc-inset-", c.st.map_tile);
     }
-    if (c.has_clusters) {
-        std::vector<std::vector<int>> cc(plan.grid.size(), std::vector<int>(c.n_clusters + 1, 0));
-        for (int i = 0; i < n; ++i) {
-            const int b = plan.mol_bin[i];
-            const int k = (*c.in.molecule_clusters)[i];
-            if (b >= 0 && k >= 1 && k <= c.n_clusters && a[i] > 0) cc[b][k]++;
-        }
-        std::vector<int> dom(plan.grid.size(), -1);
-        for (int b = 0; b < plan.grid.size(); ++b) {
-            int best = 0, bk = -1;
-            for (int k = 1; k <= c.n_clusters; ++k) if (cc[b][k] > best) { best = cc[b][k]; bk = k - 1; }
-            if (best >= 5) dom[b] = bk;
-        }
-        const int dh = std::max(1, static_cast<int>(std::lround(static_cast<double>(dw) * plan.grid.ny / plan.grid.nx)));
-        h += "<div class=\"hm card\"><h4>Dominant cluster</h4><div class=\"hmimg\"><img alt=\"\" style=\"width:" +
-             std::to_string(dw) + "px;height:" + std::to_string(dh) + "px\" src=\"" +
-             png_data_uri(grid_to_categorical_image(plan.grid, dom)) + "\"></div><div class=\"legend\">";
-        for (int k = 1; k <= c.n_clusters; ++k) {
-            h += "<span><span class=\"sw\" style=\"background:" + to_hex(categorical_color(k - 1)) + "\"></span>" +
-                 std::to_string(k) + "</span>";
-        }
-        h += "</div><p class=\"cap\">Most frequent molecule cluster among the assigned molecules of each bin.</p></div>";
-    }
-    h += "</div>";
 
     // Gallery with a locator.
-    h += "<h2 id=\"qc-gallery\">Gallery</h2><p class=\"note\">Insets at the worst bin of each QC map and at random "
-         "tissue spots. Only bins with at least half the median molecule count whose neighbours are tissue too are "
-         "used, so that tissue edges do not dominate. "
+    h += "<h2 id=\"qc-gallery\">Gallery</h2><p class=\"note\">Insets at the worst pixel of each QC map and at random "
+         "tissue spots (also marked on the QC map viewer). Only supported tissue pixels with at least half the median "
+         "molecule density and at least 90% tissue around them (half an inset) are used, so that tissue edges do "
+         "not dominate. "
          "The worst spots show where to look, not how common a problem is: use the maps for that. Click an inset "
          "to open it in a zoomable view.</p>";
     {

@@ -42,6 +42,16 @@ struct Rgb {
 /// unsupported channel counts.
 std::vector<uint8_t> encode_png_image(const Image8& image, int level = 6);
 
+/// Encode a one-channel image of palette indices as an 8-bit indexed PNG
+/// (PLTE, plus tRNS when `alpha` is not empty: alpha per palette entry).
+/// Smooth maps quantised to a palette compress far better than RGBA.
+std::vector<uint8_t> encode_png_indexed(const Image8& index, const std::vector<Rgb>& palette,
+                                        const std::vector<uint8_t>& alpha = {}, int level = 9);
+
+/// Data URI of encode_png_indexed ("" for an empty image).
+std::string png_indexed_data_uri(const Image8& index, const std::vector<Rgb>& palette,
+                                 const std::vector<uint8_t>& alpha = {}, int level = 9);
+
 /// Standard base64 (RFC 4648) with padding.
 std::string base64_encode(const uint8_t* data, size_t size);
 
