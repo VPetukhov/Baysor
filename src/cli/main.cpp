@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -83,13 +84,52 @@ int cmd_run(
 
     // Load prior segmentation if provided
     if (opts.prior.type != PriorInputType::None) {
-        auto [scale, scale_std] = load_prior_segmentation(
-            data, opts.prior, opts.molecules.min_molecules_per_cell
-        );
+        std::optional<std::string> prior_load_error;
+        try {
+            auto [scale, scale_std] = load_prior_segmentation(
+                data, opts.prior, opts.molecules.min_molecules_per_cell
+            );
+            if (opts.prior.estimate_scale_from_prior && scale > 0) {
+                opts.segmentation.scale = scale;
+                opts.segmentation.scale_std = std::to_string(scale_std);
+            }
+        } catch (const InputValidationError&) {
+            throw;
+        } catch (const std::exception& e) {
+            prior_load_error = e.what();
+        }
 
-        if (opts.prior.estimate_scale_from_prior && scale > 0) {
-            opts.segmentation.scale = scale;
-            opts.segmentation.scale_std = std::to_string(scale_std);
+        // Prior sanity: a prior that covers (almost) no molecules is a unit or
+        // coordinate mismatch, not a usable prior. Check it even when -s was
+        // given so that a silently ignored prior cannot happen (pain-points A2).
+        const int64_t n_molecules = data.n_molecules();
+        int64_t n_with_prior = 0;
+        for (int label : data.prior_segmentation) {
+            if (label > 0) ++n_with_prior;
+        }
+        const bool coverage_low =
+            !data.prior_segmentation.empty() && n_molecules > 0 &&
+            static_cast<double>(n_with_prior) < 0.01 * static_cast<double>(n_molecules);
+        if (coverage_low) {
+            char pct_buf[32];
+            std::snprintf(pct_buf, sizeof(pct_buf), "%.2f",
+                          100.0 * static_cast<double>(n_with_prior) /
+                              static_cast<double>(n_molecules));
+            std::string msg =
+                "Prior segmentation covers only " + std::to_string(n_with_prior) +
+                " of " + std::to_string(n_molecules) + " molecules (" + pct_buf +
+                "%). This usually means the prior and the molecule coordinates use "
+                "different units (um vs pixels) or a different origin. Check the prior "
+                "file, or pass --ignore-input-errors to continue with this prior anyway.";
+            if (opts.segmentation.scale <= 0) {
+                msg = "Scale could not be determined. " + msg;
+            }
+            if (!opts.molecules.ignore_input_errors) {
+                throw InputValidationError(msg);
+            }
+            spdlog::warn("{}", msg);
+        } else if (prior_load_error) {
+            throw std::runtime_error(*prior_load_error);
         }
     }
 
@@ -140,7 +180,12 @@ int cmd_run(
     }
 
     if (opts.segmentation.scale <= 0) {
-        spdlog::error("Scale could not be determined. Either provide prior_segmentation or set --scale.");
+        if (opts.prior.type != PriorInputType::None) {
+            spdlog::error("Scale could not be determined from the prior segmentation. "
+                          "Set --scale explicitly, or check the prior file and units.");
+        } else {
+            spdlog::error("Either prior_segmentation or --scale must be provided.");
+        }
         return 1;
     }
 
@@ -245,7 +290,7 @@ int cmd_run(
     }
 
     // Dispatch on dimensionality
-    auto run_segmentation = [&](auto tag) {
+    auto run_segmentation = [&](auto tag) -> int {
         constexpr int N = decltype(tag)::value;
 
         spdlog::info("Initializing BmmData ({}D)...", N);
@@ -278,6 +323,18 @@ int cmd_run(
 
         int n_cells_final = bm_data.n_components();
         spdlog::info("Segmentation complete: {} cells.", n_cells_final);
+
+        // Guard against the downstream HDF5 crash and partial outputs when the
+        // scale does not match the coordinate units (pain-points A3).
+        if (n_cells_final == 0) {
+            std::cerr << "Error: segmentation finished with 0 cells. This usually means "
+                         "--scale does not match the coordinate units (for example a "
+                         "scale in pixels for coordinates in um, or the reverse). Check "
+                         "--scale and the input units, or provide a valid prior "
+                         "segmentation. Stopping before writing the segmentation "
+                         "outputs.\n";
+            return 1;
+        }
 
         std::vector<std::string> ncv_color;
         std::optional<NcvReportEmbedding> ncv_report;
@@ -562,15 +619,17 @@ int cmd_run(
         }
 
         spdlog::info("Results saved to '{}' in {} style", output, to_string(output_style));
+        return 0;
     };
 
+    int result = 0;
     if (data.is_3d()) {
-        run_segmentation(std::integral_constant<int, 3>{});
+        result = run_segmentation(std::integral_constant<int, 3>{});
     } else {
-        run_segmentation(std::integral_constant<int, 2>{});
+        result = run_segmentation(std::integral_constant<int, 2>{});
     }
 
-    return 0;
+    return result;
 }
 
 // ============================================================================
@@ -858,6 +917,8 @@ int main(int argc, char* argv[]) {
         "Initial number of cells (default: auto)");
     run->add_option("--unassigned-prior-label", opts.prior.unassigned_label,
         "Label for unassigned cells in prior segmentation (default: 0)");
+    run->add_flag("--ignore-input-errors", opts.molecules.ignore_input_errors,
+        "Drop invalid input rows and continue with a warning instead of stopping");
     add_threads_option(run);
 
     // ---- preview ----
@@ -901,6 +962,8 @@ int main(int argc, char* argv[]) {
         "Output HTML file (default: preview.html)");
     preview->add_flag("--force-2d", opts.molecules.force_2d,
         "Ignore z-column in the data");
+    preview->add_flag("--ignore-input-errors", opts.molecules.ignore_input_errors,
+        "Drop invalid input rows and continue with a warning instead of stopping");
     add_threads_option(preview);
 
     // ---- segfree ----
@@ -947,6 +1010,8 @@ int main(int argc, char* argv[]) {
         "Output .loom file (default: ncvs.loom)");
     segfree->add_flag("--force-2d", opts.molecules.force_2d,
         "Ignore z-column in the data");
+    segfree->add_flag("--ignore-input-errors", opts.molecules.ignore_input_errors,
+        "Drop invalid input rows and continue with a warning instead of stopping");
     add_threads_option(segfree);
 
     // ---- Parse ----
@@ -1024,6 +1089,10 @@ int main(int argc, char* argv[]) {
             return cmd_preview(resolve_xenium_input(prev_coordinates), opts, prev_output);
         }
         return cmd_segfree(resolve_xenium_input(sf_coordinates), opts, sf_k_neighbors, sf_output);
+    } catch (const InputValidationError& e) {
+        // Input errors go to stderr so pipelines that keep stderr see the cause.
+        std::cerr << "Error: " << e.what() << "\n";
+        return 1;
     } catch (const std::exception& e) {
         spdlog::error("{}", e.what());
         return 1;

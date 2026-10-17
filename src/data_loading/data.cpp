@@ -10,6 +10,7 @@
 #include <arrow/status.h>
 #include <arrow/util/bit_util.h>
 #include <parquet/arrow/reader.h>
+#include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <cmath>
@@ -105,13 +106,28 @@ int find_column_index(const std::shared_ptr<arrow::Table>& table, const std::str
     return idx;
 }
 
-/// Extract a double column from an Arrow table (handles chunked arrays, int/float types)
+/// Parse a string as double; returns NaN for empty or unparsable values.
+double parse_double_or_nan(const std::string& s) {
+    if (s.empty()) return std::numeric_limits<double>::quiet_NaN();
+    try {
+        std::size_t pos = 0;
+        double v = std::stod(s, &pos);
+        if (pos != s.size()) return std::numeric_limits<double>::quiet_NaN();
+        return v;
+    } catch (...) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+}
+
+/// Extract a double column from an Arrow table (handles chunked arrays, int/float types).
+/// Null and unparsable values become NaN; the caller validates and drops them.
 std::vector<double> extract_double_column(const std::shared_ptr<arrow::Table>& table,
                                            const std::string& name) {
     int idx = find_column_index(table, name);
     auto chunked = table->column(idx);
     int64_t n = chunked->length();
     std::vector<double> result(n);
+    const double nan = std::numeric_limits<double>::quiet_NaN();
 
     int64_t offset = 0;
     for (int c = 0; c < chunked->num_chunks(); ++c) {
@@ -122,27 +138,48 @@ std::vector<double> extract_double_column(const std::shared_ptr<arrow::Table>& t
         if (chunk->type_id() == arrow::Type::DOUBLE) {
             auto arr = std::static_pointer_cast<arrow::DoubleArray>(chunk);
             for (int64_t i = 0; i < len; ++i) {
-                result[offset + i] = arr->Value(i);
+                result[offset + i] = arr->IsValid(i) ? arr->Value(i) : nan;
             }
         } else if (chunk->type_id() == arrow::Type::FLOAT) {
             auto arr = std::static_pointer_cast<arrow::FloatArray>(chunk);
             for (int64_t i = 0; i < len; ++i) {
-                result[offset + i] = static_cast<double>(arr->Value(i));
+                result[offset + i] = arr->IsValid(i) ? static_cast<double>(arr->Value(i)) : nan;
             }
         } else if (chunk->type_id() == arrow::Type::INT64) {
             auto arr = std::static_pointer_cast<arrow::Int64Array>(chunk);
             for (int64_t i = 0; i < len; ++i) {
-                result[offset + i] = static_cast<double>(arr->Value(i));
+                result[offset + i] = arr->IsValid(i) ? static_cast<double>(arr->Value(i)) : nan;
             }
         } else if (chunk->type_id() == arrow::Type::INT32) {
             auto arr = std::static_pointer_cast<arrow::Int32Array>(chunk);
             for (int64_t i = 0; i < len; ++i) {
-                result[offset + i] = static_cast<double>(arr->Value(i));
+                result[offset + i] = arr->IsValid(i) ? static_cast<double>(arr->Value(i)) : nan;
             }
         } else if (chunk->type_id() == arrow::Type::INT16) {
             auto arr = std::static_pointer_cast<arrow::Int16Array>(chunk);
             for (int64_t i = 0; i < len; ++i) {
-                result[offset + i] = static_cast<double>(arr->Value(i));
+                result[offset + i] = arr->IsValid(i) ? static_cast<double>(arr->Value(i)) : nan;
+            }
+        } else if (chunk->type_id() == arrow::Type::STRING) {
+            auto arr = std::static_pointer_cast<arrow::StringArray>(chunk);
+            for (int64_t i = 0; i < len; ++i) {
+                result[offset + i] = arr->IsValid(i)
+                    ? parse_double_or_nan(std::string(arr->GetView(i))) : nan;
+            }
+        } else if (chunk->type_id() == arrow::Type::LARGE_STRING) {
+            auto arr = std::static_pointer_cast<arrow::LargeStringArray>(chunk);
+            for (int64_t i = 0; i < len; ++i) {
+                result[offset + i] = arr->IsValid(i)
+                    ? parse_double_or_nan(std::string(arr->GetView(i))) : nan;
+            }
+        } else if (chunk->type_id() == arrow::Type::DICTIONARY) {
+            // Dictionary-encoded strings (common for Parquet string columns).
+            auto dict_arr = std::static_pointer_cast<arrow::DictionaryArray>(chunk);
+            auto values = dict_arr->dictionary();
+            for (int64_t i = 0; i < len; ++i) {
+                if (!dict_arr->IsValid(i)) { result[offset + i] = nan; continue; }
+                auto scalar = arrow_unwrap(dict_arr->GetScalar(i));
+                result[offset + i] = parse_double_or_nan(scalar->ToString());
             }
         } else {
             // Try casting to double
@@ -153,7 +190,7 @@ std::vector<double> extract_double_column(const std::shared_ptr<arrow::Table>& t
             }
             auto casted = std::static_pointer_cast<arrow::DoubleArray>(*maybe_casted);
             for (int64_t i = 0; i < len; ++i) {
-                result[offset + i] = casted->Value(i);
+                result[offset + i] = casted->IsValid(i) ? casted->Value(i) : nan;
             }
         }
         offset += len;
@@ -177,12 +214,12 @@ std::vector<std::string> extract_string_column(const std::shared_ptr<arrow::Tabl
         if (chunk->type_id() == arrow::Type::STRING) {
             auto arr = std::static_pointer_cast<arrow::StringArray>(chunk);
             for (int64_t i = 0; i < len; ++i) {
-                result[offset + i] = arr->GetString(i);
+                result[offset + i] = arr->IsValid(i) ? arr->GetString(i) : "";
             }
         } else if (chunk->type_id() == arrow::Type::LARGE_STRING) {
             auto arr = std::static_pointer_cast<arrow::LargeStringArray>(chunk);
             for (int64_t i = 0; i < len; ++i) {
-                result[offset + i] = arr->GetString(i);
+                result[offset + i] = arr->IsValid(i) ? arr->GetString(i) : "";
             }
         } else if (chunk->type_id() == arrow::Type::DICTIONARY) {
             // Dictionary-encoded strings (common in Parquet)
@@ -226,6 +263,7 @@ std::vector<std::string> extract_string_column(const std::shared_ptr<arrow::Tabl
         } else {
             // Numeric column used as gene — convert to string
             for (int64_t i = 0; i < len; ++i) {
+                if (!chunk->IsValid(i)) { result[offset + i] = ""; continue; }
                 auto scalar = arrow_unwrap(chunk->GetScalar(i));
                 result[offset + i] = scalar->ToString();
             }
@@ -548,6 +586,160 @@ struct StringArrayView {
     }
 };
 
+// ============================================================================
+// Input row validation
+// ============================================================================
+
+/// Fraction of hard-invalid rows accepted without --ignore-input-errors.
+/// 0.1 % keeps single dropouts in large tables usable while stopping files
+/// that are structurally broken.
+constexpr double kMaxInvalidRowFraction = 0.001;
+/// Absolute floor: up to this many hard-invalid rows are always accepted, so a
+/// handful of broken rows in a tiny file still counts as "few".
+constexpr int64_t kMinInvalidRowFloor = 10;
+/// Example row numbers recorded per (column, problem) pair.
+constexpr std::size_t kMaxProblemExamples = 3;
+
+enum class ProblemKind { Null, NonFinite, Unparsable, Empty };
+
+const char* problem_kind_name(ProblemKind kind) {
+    switch (kind) {
+        case ProblemKind::Null: return "null";
+        case ProblemKind::NonFinite: return "non-finite";
+        case ProblemKind::Unparsable: return "unparsable";
+        case ProblemKind::Empty: return "empty";
+    }
+    return "invalid"; // GCOVR_EXCL_LINE: unreachable
+}
+
+struct ProblemRecord {
+    std::string column;
+    ProblemKind kind;
+    int64_t count = 0;
+    std::vector<int64_t> examples;
+};
+
+/// Accumulates per-column problem counts and the number of distinct bad rows.
+/// Row numbers are 1-based data rows (the CSV header is not counted). The
+/// caller maintains `bad_rows` (the union of hard-invalid rows).
+class InputValidator {
+public:
+    int64_t total_rows = 0;
+    int64_t bad_rows = 0;
+
+    /// Record one problem. Soft problems are reported but the row is kept.
+    void record(const std::string& column, ProblemKind kind, int64_t row) {
+        ProblemRecord* rec = find_or_add(column, kind);
+        rec->count++;
+        if (rec->examples.size() < kMaxProblemExamples) rec->examples.push_back(row);
+    }
+
+    const std::vector<ProblemRecord>& problems() const { return problems_; }
+    bool empty() const { return problems_.empty(); }
+
+    /// Human-readable "column: N kind (rows a, b, ...)" list.
+    std::string details() const {
+        std::string out;
+        for (const auto& p : problems_) {
+            if (!out.empty()) out += "; ";
+            out += p.column + ": " + std::to_string(p.count) + " " + problem_kind_name(p.kind) + " (";
+            out += p.examples.size() == 1 ? "row " : "rows ";
+            for (size_t i = 0; i < p.examples.size(); ++i) {
+                if (i) out += ", ";
+                out += std::to_string(p.examples[i]);
+            }
+            if (p.count > static_cast<int64_t>(p.examples.size())) out += ", ...";
+            out += ")";
+        }
+        return out;
+    }
+
+    /// Maximum accepted number of hard-invalid rows before stopping.
+    int64_t limit() const {
+        if (total_rows <= 0) return kMinInvalidRowFloor;
+        const double fraction = kMaxInvalidRowFraction * static_cast<double>(total_rows);
+        return std::max<int64_t>(kMinInvalidRowFloor, static_cast<int64_t>(std::ceil(fraction)));
+    }
+
+private:
+    ProblemRecord* find_or_add(const std::string& column, ProblemKind kind) {
+        for (auto& p : problems_) {
+            if (p.column == column && p.kind == kind) return &p;
+        }
+        problems_.push_back({column, kind, 0, {}});
+        return &problems_.back();
+    }
+
+    std::vector<ProblemRecord> problems_;
+};
+
+/// Inspect one numeric value. Sets `kind` and returns true when invalid.
+bool numeric_problem(const NumericArrayView& v, int64_t i, ProblemKind& kind) {
+    if (!v.is_valid(i)) {
+        kind = ProblemKind::Null;
+        return true;
+    }
+    double value = 0.0;
+    try {
+        value = v.value(i);
+    } catch (...) {
+        kind = ProblemKind::Unparsable;
+        return true;
+    }
+    if (!std::isfinite(value)) {
+        kind = ProblemKind::NonFinite;
+        return true;
+    }
+    return false;
+}
+
+/// Inspect one string value: null and empty are reported separately.
+bool string_problem(const StringArrayView& v, int64_t i, ProblemKind& kind) {
+    if (!v.is_valid(i)) {
+        kind = ProblemKind::Null;
+        return true;
+    }
+    if (v.value(i).empty()) {
+        kind = ProblemKind::Empty;
+        return true;
+    }
+    return false;
+}
+
+/// Log the accumulated problems, or stop when too many hard-invalid rows were
+/// found and --ignore-input-errors is not set.
+void handle_input_problems(const InputValidator& validator, bool ignore_errors) {
+    if (validator.total_rows == 0) {
+        throw InputValidationError(
+            "Input table has no data rows. Check that the file contains molecules and "
+            "that the column names are correct.");
+    }
+    if (validator.empty()) return;
+    const std::string details = validator.details();
+    if (validator.bad_rows == validator.total_rows) {
+        throw InputValidationError(
+            "All " + std::to_string(validator.total_rows) + " input rows are invalid "
+            "(problems: " + details + "). Nothing to segment; fix the input file.");
+    }
+    if (validator.bad_rows > 0 && !ignore_errors && validator.bad_rows > validator.limit()) {
+        throw InputValidationError(
+            "Input validation failed: " + std::to_string(validator.bad_rows) + " of " +
+            std::to_string(validator.total_rows) + " rows are invalid (limit " +
+            std::to_string(validator.limit()) + "). Problems: " + details +
+            ". Fix the input file, or pass --ignore-input-errors (config key "
+            "`ignore_input_errors`) to drop the invalid rows and continue.");
+    }
+    if (validator.bad_rows > 0) {
+        const double pct = validator.total_rows > 0
+            ? 100.0 * static_cast<double>(validator.bad_rows) / static_cast<double>(validator.total_rows)
+            : 0.0;
+        spdlog::warn("Dropped {} invalid rows out of {} ({:.3f}%). Problems: {}",
+                     validator.bad_rows, validator.total_rows, pct, details);
+    } else {
+        spdlog::warn("Input problems (rows kept): {}", details);
+    }
+}
+
 std::vector<std::regex> compile_gene_patterns(const std::vector<std::string>& patterns) {
     std::vector<std::regex> regexes;
     regexes.reserve(patterns.size());
@@ -588,6 +780,7 @@ struct Pass1Summary {
     std::vector<std::string> gene_names;
     std::unordered_map<std::string, int> gene_id_map;
     int64_t kept_rows = 0;
+    InputValidator validator;
 };
 
 struct ParquetScanPlan {
@@ -658,22 +851,120 @@ std::vector<int> all_row_groups(const std::shared_ptr<parquet::arrow::FileReader
     return groups;
 }
 
+/// Validate one Parquet row. Returns true when the row is hard-invalid and must
+/// be dropped; soft problems (prior, confidence) are recorded but kept.
+bool validate_parquet_row(
+    InputValidator& validator,
+    const NumericArrayView& x,
+    const NumericArrayView& y,
+    const NumericArrayView& z,
+    const NumericArrayView& qv,
+    const NumericArrayView& confidence,
+    const StringArrayView& gene,
+    const StringArrayView& prior,
+    bool has_z,
+    bool validate_qv,
+    bool has_confidence,
+    bool has_prior,
+    const std::string& prior_name,
+    int64_t i,
+    int64_t row
+) {
+    ProblemKind kind;
+    bool hard = false;
+    if (numeric_problem(x, i, kind)) { validator.record("x", kind, row); hard = true; }
+    if (numeric_problem(y, i, kind)) { validator.record("y", kind, row); hard = true; }
+    if (has_z && numeric_problem(z, i, kind)) { validator.record("z", kind, row); hard = true; }
+    if (validate_qv && numeric_problem(qv, i, kind)) { validator.record("qv", kind, row); hard = true; }
+    if (string_problem(gene, i, kind)) { validator.record("gene", kind, row); hard = true; }
+    if (has_confidence && numeric_problem(confidence, i, kind)) {
+        validator.record("confidence", kind, row);
+    }
+    if (has_prior && string_problem(prior, i, kind)) {
+        validator.record(prior_name, kind, row);
+    }
+    if (hard) ++validator.bad_rows;
+    return hard;
+}
+
+enum class CsvColumnRole { HardNumeric, SoftNumeric, Gene, SoftPrior };
+
+struct CsvColumnSpec {
+    std::string name;
+    CsvColumnRole role;
+};
+
+/// Validate CSV/Arrow table columns. Marks hard-invalid rows in `bad`.
+void validate_csv_columns(
+    const std::shared_ptr<arrow::Table>& table,
+    const std::vector<CsvColumnSpec>& specs,
+    InputValidator& validator,
+    std::vector<uint8_t>& bad
+) {
+    const int64_t total = table->num_rows();
+    validator.total_rows = total;
+    bad.assign(static_cast<size_t>(total), 0);
+
+    for (const auto& spec : specs) {
+        const int idx = find_column_index(table, spec.name);
+        auto chunked = table->column(idx);
+        int64_t offset = 0;
+        for (int c = 0; c < chunked->num_chunks(); ++c) {
+            auto chunk = chunked->chunk(c);
+            const int64_t len = chunk->length();
+            NumericArrayView num_view(chunk);
+            StringArrayView str_view(chunk);
+            for (int64_t i = 0; i < len; ++i) {
+                const int64_t row = offset + i + 1;
+                ProblemKind kind;
+                if (spec.role == CsvColumnRole::HardNumeric ||
+                        spec.role == CsvColumnRole::SoftNumeric) {
+                    if (numeric_problem(num_view, i, kind)) {
+                        validator.record(spec.name, kind, row);
+                        if (spec.role == CsvColumnRole::HardNumeric) bad[offset + i] = 1;
+                    }
+                } else if (spec.role == CsvColumnRole::Gene) {
+                    if (string_problem(str_view, i, kind)) {
+                        validator.record(spec.name, kind, row);
+                        bad[offset + i] = 1;
+                    }
+                } else {  // SoftPrior
+                    if (string_problem(str_view, i, kind)) {
+                        validator.record(spec.name, kind, row);
+                    }
+                }
+            }
+            offset += len;
+        }
+    }
+    validator.bad_rows = static_cast<int64_t>(std::count(bad.begin(), bad.end(), uint8_t{1}));
+}
+
 Pass1Summary scan_parquet_pass1(
     const std::string& path,
-    const MoleculeInputOptions& opts
+    const MoleculeInputOptions& opts,
+    const std::string& prior_column_name,
+    bool load_prior_column
 ) {
     auto reader = open_parquet_reader(path);
     auto schema = get_parquet_schema(reader);
-    auto plan = make_parquet_scan_plan(schema, opts, "");
+    auto plan = make_parquet_scan_plan(schema, opts, load_prior_column ? prior_column_name : "");
+
+    const bool validate_qv = plan.qv >= 0 && opts.min_qv >= 0.0;
+    const bool has_prior = plan.prior >= 0;
+    const bool has_confidence = plan.confidence >= 0;
 
     std::vector<int> projected = {plan.x, plan.y};
     if (plan.z >= 0) projected.push_back(plan.z);
     projected.push_back(plan.gene);
     if (plan.qv >= 0) projected.push_back(plan.qv);
+    if (has_prior) projected.push_back(plan.prior);
+    if (has_confidence) projected.push_back(plan.confidence);
 
     auto batch_reader = arrow_unwrap(reader->GetRecordBatchReader(all_row_groups(reader), projected));
 
     std::unordered_map<std::string, int64_t> gene_counts;
+    Pass1Summary summary;
     std::shared_ptr<arrow::RecordBatch> batch;
     while (true) {
         ARROW_CHECK_OK(batch_reader->ReadNext(&batch));
@@ -687,6 +978,10 @@ Pass1Summary scan_parquet_pass1(
         auto gene_arr = batch->column(col++);
         std::shared_ptr<arrow::Array> qv_arr;
         if (plan.qv >= 0) qv_arr = batch->column(col++);
+        std::shared_ptr<arrow::Array> prior_arr;
+        if (has_prior) prior_arr = batch->column(col++);
+        std::shared_ptr<arrow::Array> confidence_arr;
+        if (has_confidence) confidence_arr = batch->column(col++);
 
         const bool has_z = plan.z >= 0;
         const bool has_qv = plan.qv >= 0;
@@ -694,12 +989,22 @@ Pass1Summary scan_parquet_pass1(
         NumericArrayView y_view(y_arr);
         NumericArrayView z_view(z_arr);
         NumericArrayView qv_view(qv_arr);
+        NumericArrayView confidence_view(confidence_arr);
         StringArrayView gene_view(gene_arr);
+        StringArrayView prior_view(prior_arr);
 
         if (gene_view.is_dictionary()) {
             std::vector<int64_t> batch_gene_counts(
                 static_cast<size_t>(gene_view.dictionary_length()), 0);
             for (int64_t i = 0; i < batch->num_rows(); ++i) {
+                const int64_t row = ++summary.validator.total_rows;
+                if (validate_parquet_row(summary.validator, x_view, y_view, z_view, qv_view,
+                                         confidence_view, gene_view, prior_view, has_z,
+                                         validate_qv, has_confidence, has_prior,
+                                         prior_column_name, i, row)) {
+                    continue;
+                }
+
                 double x = x_view.value(i);
                 double y = y_view.value(i);
                 double z = has_z ? z_view.value(i) : 0.0;
@@ -719,6 +1024,14 @@ Pass1Summary scan_parquet_pass1(
             }
         } else {
             for (int64_t i = 0; i < batch->num_rows(); ++i) {
+                const int64_t row = ++summary.validator.total_rows;
+                if (validate_parquet_row(summary.validator, x_view, y_view, z_view, qv_view,
+                                         confidence_view, gene_view, prior_view, has_z,
+                                         validate_qv, has_confidence, has_prior,
+                                         prior_column_name, i, row)) {
+                    continue;
+                }
+
                 double x = x_view.value(i);
                 double y = y_view.value(i);
                 double z = has_z ? z_view.value(i) : 0.0;
@@ -733,7 +1046,6 @@ Pass1Summary scan_parquet_pass1(
     }
 
     auto patterns = compile_gene_patterns(split_string_list(opts.exclude_genes));
-    Pass1Summary summary;
     for (const auto& [gene, count] : gene_counts) {
         if (count < opts.min_molecules_per_gene) continue;
         if (matches_any_gene_pattern(gene, patterns)) continue;
@@ -1027,7 +1339,9 @@ MoleculeData load_molecules(
 
     std::string ext = file_extension(path);
     if (ext == "parquet" || ext == "pq") {
-        auto pass1 = scan_parquet_pass1(path, opts);
+        auto pass1 = scan_parquet_pass1(
+            path, opts, load_prior_column ? prior_column_name : "", load_prior_column);
+        handle_input_problems(pass1.validator, opts.ignore_input_errors);
         data.gene_names = pass1.gene_names;
 
         auto reader = open_parquet_reader(path);
@@ -1059,6 +1373,8 @@ MoleculeData load_molecules(
         if (plan.prior >= 0) prior_raw.resize(pass1.kept_rows);
 
         int64_t out_idx = 0;
+        int64_t row_idx = 0;
+        InputValidator pass2_validator;  // discard problems: already reported in pass 1
         std::shared_ptr<arrow::RecordBatch> batch;
         while (true) {
             ARROW_CHECK_OK(batch_reader->ReadNext(&batch));
@@ -1085,6 +1401,7 @@ MoleculeData load_molecules(
 
             const bool has_z = plan.z >= 0;
             const bool has_qv = plan.qv >= 0;
+            const bool validate_qv = has_qv && opts.min_qv >= 0.0;
             NumericArrayView x_view(x_arr);
             NumericArrayView y_view(y_arr);
             NumericArrayView z_view(z_arr);
@@ -1107,6 +1424,14 @@ MoleculeData load_molecules(
             }
 
             for (int64_t i = 0; i < batch->num_rows(); ++i) {
+                const int64_t row = ++row_idx;
+                if (validate_parquet_row(pass2_validator, x_view, y_view, z_view, qv_view,
+                                         confidence_view, gene_view, prior_view, has_z,
+                                         validate_qv, plan.confidence >= 0, plan.prior >= 0,
+                                         prior_column_name, i, row)) {
+                    continue;
+                }
+
                 double x = x_view.value(i);
                 double y = y_view.value(i);
                 double z = has_z ? z_view.value(i) : 0.0;
@@ -1232,37 +1557,61 @@ MoleculeData load_molecules(
         prior_raw = extract_string_column(table, prior_column_name);
     }
 
-    // Apply static row filters before gene encoding / gene-count filtering.
-    std::vector<int> keep_indices;
-    keep_indices.reserve(data.x.size());
-    bool has_z = !data.z.empty();
-    bool has_qv = !qv_values.empty();
-    for (int i = 0; i < data.n_molecules(); ++i) {
-        double z = has_z ? data.z[i] : 0.0;
-        double qv = has_qv ? qv_values[i] : 0.0;
-        if (row_passes_static_filters(data.x[i], data.y[i], has_z, z, has_qv, qv, opts)) {
-            keep_indices.push_back(i);
+    // Validate the columns Baysor uses and drop / reject invalid rows.
+    {
+        std::vector<CsvColumnSpec> specs = {
+            {opts.x_col, CsvColumnRole::HardNumeric},
+            {opts.y_col, CsvColumnRole::HardNumeric},
+            {opts.gene_col, CsvColumnRole::Gene},
+        };
+        if (!data.z.empty()) specs.push_back({opts.z_col, CsvColumnRole::HardNumeric});
+        if (!qv_values.empty() && opts.min_qv >= 0.0) {
+            specs.push_back({opts.qv_col, CsvColumnRole::HardNumeric});
         }
+        if (has_column(table, "confidence")) {
+            specs.push_back({"confidence", CsvColumnRole::SoftNumeric});
+        }
+        if (load_prior_column) {
+            specs.push_back({prior_column_name, CsvColumnRole::SoftPrior});
+        }
+        InputValidator validator;
+        std::vector<uint8_t> bad;
+        validate_csv_columns(table, specs, validator, bad);
+        handle_input_problems(validator, opts.ignore_input_errors);
+
+        // Drop invalid rows together with the user-requested static filters.
+        std::vector<int> keep_indices;
+        keep_indices.reserve(data.x.size());
+        bool has_z_col = !data.z.empty();
+        bool has_qv_col = !qv_values.empty();
+        for (int i = 0; i < data.n_molecules(); ++i) {
+            if (!bad.empty() && bad[i]) continue;
+            double z = has_z_col ? data.z[i] : 0.0;
+            double qv = has_qv_col ? qv_values[i] : 0.0;
+            if (row_passes_static_filters(data.x[i], data.y[i], has_z_col, z, has_qv_col, qv, opts)) {
+                keep_indices.push_back(i);
+            }
+        }
+
+        auto compact = [&](auto& vec) {
+            if (vec.empty()) return;
+            using T = typename std::decay<decltype(vec)>::type;
+            T new_vec;
+            new_vec.reserve(keep_indices.size());
+            for (int idx : keep_indices) new_vec.push_back(std::move(vec[idx]));
+            vec = std::move(new_vec);
+        };
+
+        compact(data.x);
+        compact(data.y);
+        compact(data.z);
+        compact(data.confidence);
+        compact(data.cluster);
+        compact(data.nuclei_probs);
+        compact(data.source_transcript_id);
+        compact(gene_strings);
+        compact(prior_raw);
     }
-
-    auto compact = [&](auto& vec) {
-        if (vec.empty()) return;
-        using T = typename std::decay<decltype(vec)>::type;
-        T new_vec;
-        new_vec.reserve(keep_indices.size());
-        for (int idx : keep_indices) new_vec.push_back(std::move(vec[idx]));
-        vec = std::move(new_vec);
-    };
-
-    compact(data.x);
-    compact(data.y);
-    compact(data.z);
-    compact(data.confidence);
-    compact(data.cluster);
-    compact(data.nuclei_probs);
-    compact(data.source_transcript_id);
-    compact(gene_strings);
-    compact(prior_raw);
 
     // Drop z if only 1 unique value after filtering
     if (!data.z.empty()) {
