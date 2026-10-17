@@ -11,6 +11,7 @@
 #include <arrow/io/api.h>
 #include <parquet/arrow/writer.h>
 #include <tiffio.h>
+#include <hdf5.h>
 
 #include <algorithm>
 #include <cmath>
@@ -490,6 +491,102 @@ TEST(Cov5CliRun, ImagePriorNoClusteringTsvWithoutPolygons) {
     const std::string dump = read_text_file(out / "segmentation_params.dump.toml");
     EXPECT_EQ(toml_value(dump, "type"), "\"image\"") << dump;
     EXPECT_GT(std::stod(toml_value(dump, "scale")), 0.0) << dump;
+}
+
+// ============================================================================
+// Expected counts (Loom layer `expected`, *_expected files, opt-out)
+// ============================================================================
+
+namespace {
+
+// Sum and shape of a 2-D float dataset; rows = -1 when it does not exist.
+struct H5Sum { long long rows = -1, cols = -1; double sum = 0.0; double min = 0.0; };
+
+H5Sum h5_sum_2d(const fs::path& file, const char* name) {
+    H5Sum out;
+    hid_t f = H5Fopen(file.string().c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+    if (f < 0) return out;
+    const bool exists = H5Lexists(f, "layers", H5P_DEFAULT) > 0 || std::string(name) == "/matrix";
+    hid_t ds = exists ? H5Dopen2(f, name, H5P_DEFAULT) : -1;
+    if (ds >= 0) {
+        hid_t space = H5Dget_space(ds);
+        hsize_t dims[2] = {0, 0};
+        H5Sget_simple_extent_dims(space, dims, nullptr);
+        std::vector<float> v(dims[0] * dims[1]);
+        H5Dread(ds, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, v.data());
+        out.rows = static_cast<long long>(dims[0]);
+        out.cols = static_cast<long long>(dims[1]);
+        for (float x : v) out.sum += x;
+        out.min = v.empty() ? 0.0 : *std::min_element(v.begin(), v.end());
+        H5Sclose(space);
+        H5Dclose(ds);
+    }
+    H5Fclose(f);
+    return out;
+}
+
+} // namespace
+
+TEST(Cov5CliRun, ExpectedCountsLayerAndOptOut) {
+    TempDir tmp("run_expected");
+    auto csv = write_2d_csv(tmp, 50);
+    const fs::path out = tmp.path / "seg";
+    auto r = run_cli(tmp, "run '" + csv.string() + "' ':cell_id' -m 10 --iters 20 -o '" + out.string() + "'");
+    ASSERT_TRUE(cli_success(r));
+    EXPECT_NE(r.out.find("Expected counts:"), std::string::npos) << r.out;
+    const auto hard = h5_sum_2d(out / "segmentation_counts.loom", "/matrix");
+    const auto exp = h5_sum_2d(out / "segmentation_counts.loom", "/layers/expected");
+    ASSERT_GT(hard.rows, 0);
+    EXPECT_EQ(exp.rows, hard.rows);
+    EXPECT_EQ(exp.cols, hard.cols);
+    EXPECT_GE(exp.min, 0.0);
+    // expected cell mass is close to the hard cell mass
+    EXPECT_NEAR(exp.sum, hard.sum, 0.1 * hard.sum);
+    EXPECT_EQ(read_text_file(out / "segmentation_params.dump.toml").find("expected_counts"), std::string::npos);
+
+    // --no-expected-counts: no layer, the dump records it; X unchanged
+    const fs::path out2 = tmp.path / "seg_off";
+    r = run_cli(tmp, "run '" + csv.string() + "' ':cell_id' -m 10 --iters 20 --no-expected-counts -o '" +
+                     out2.string() + "'");
+    ASSERT_TRUE(cli_success(r));
+    EXPECT_EQ(r.out.find("Expected counts:"), std::string::npos) << r.out;
+    EXPECT_EQ(h5_sum_2d(out2 / "segmentation_counts.loom", "/layers/expected").rows, -1);
+    EXPECT_DOUBLE_EQ(h5_sum_2d(out2 / "segmentation_counts.loom", "/matrix").sum, hard.sum);
+    EXPECT_EQ(read_text_file(out2 / "segmentation.csv"), read_text_file(out / "segmentation.csv"));
+    EXPECT_NE(read_text_file(out2 / "segmentation_params.dump.toml").find("expected_counts = false"),
+              std::string::npos);
+}
+
+TEST(Cov5CliRun, ExpectedCountsParquetAndTsvFiles) {
+    TempDir tmp("run_expected_files");
+    auto csv = write_2d_csv(tmp, 40);
+    const fs::path pq = tmp.path / "pq";
+    auto r = run_cli(tmp, "run '" + csv.string() + "' ':cell_id' -m 10 --iters 12 --output-style parquet"
+                          " --skip-ncv-color -o '" + pq.string() + "'");
+    ASSERT_TRUE(cli_success(r));
+    expect_files(pq, {"feature_matrix.h5", "feature_matrix_expected.h5"});
+    {
+        hid_t f = H5Fopen((pq / "feature_matrix_expected.h5").string().c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+        ASSERT_GE(f, 0);
+        hid_t ds = H5Dopen2(f, "/matrix/data", H5P_DEFAULT);
+        hid_t type = H5Dget_type(ds);
+        EXPECT_EQ(H5Tget_class(type), H5T_FLOAT);
+        H5Tclose(type);
+        H5Dclose(ds);
+        H5Fclose(f);
+    }
+    const fs::path tsv = tmp.path / "tsv";
+    r = run_cli(tmp, "run '" + csv.string() + "' ':cell_id' -m 10 --iters 12 --count-matrix-format tsv"
+                     " --skip-ncv-color -o '" + tsv.string() + "'");
+    ASSERT_TRUE(cli_success(r));
+    expect_files(tsv, {"segmentation_counts.tsv", "segmentation_counts_expected.tsv"});
+    EXPECT_EQ(first_line(tsv / "segmentation_counts_expected.tsv"), first_line(tsv / "segmentation_counts.tsv"));
+
+    const fs::path off = tmp.path / "pq_off";
+    r = run_cli(tmp, "run '" + csv.string() + "' ':cell_id' -m 10 --iters 12 --output-style parquet"
+                     " --skip-ncv-color --no-expected-counts -o '" + off.string() + "'");
+    ASSERT_TRUE(cli_success(r));
+    EXPECT_FALSE(fs::exists(off / "feature_matrix_expected.h5"));
 }
 
 // ============================================================================

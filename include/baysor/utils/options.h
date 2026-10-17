@@ -62,6 +62,7 @@ struct SegmentationOptions {
     int iters = 500;
     double tol = 0.0;     ///< convergence tolerance for main BMM loop (0 = run all iters, matching Julia)
     int n_cells_init = 0;
+    bool expected_counts = true;  ///< also write the expected-count matrix (layer `expected`)
     std::string nuclei_genes;
     std::string cyto_genes;
 };

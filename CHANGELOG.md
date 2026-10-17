@@ -2,6 +2,22 @@
 
 All notable changes to the C++ line of Baysor are documented here.
 
+## [Unreleased]
+
+### Added
+
+- Expected-count matrix next to the integer count matrix: Loom layer
+  `/layers/expected` (legacy output), `segmentation_counts_expected.tsv`
+  (`--count-matrix-format tsv`) or `feature_matrix_expected.h5` (Parquet
+  output). Each molecule is shared between its candidate cells in proportion
+  to its E-step posterior, averaged over the last 10 % of the iterations;
+  shares below 0.2 are dropped. In simulations the per-cell profiles are closer
+  to the truth than with integer counts, and the admixture on real Xenium
+  crops does not increase. The integer matrix and all other outputs are
+  unchanged. On by default; `--no-expected-counts` or
+  `[segmentation] expected_counts = false` turns it off. Costs 36 bytes of
+  memory per molecule during segmentation.
+
 ## [cpp-0.9.0] — 2026-10-02
 
 ### Added

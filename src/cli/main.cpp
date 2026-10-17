@@ -14,6 +14,7 @@
 #include "baysor/processing/utils/utils.h"
 #include "baysor/processing/utils/convex_hull.h"
 #include "baysor/processing/bmm_algorithm/tracing.h"
+#include "baysor/processing/models/expected_counts.h"
 #include "baysor/reporting/color_utils.h"
 #include "baysor/reporting/output.h"
 #include "baysor/reporting/preview_report.h"
@@ -261,6 +262,13 @@ int cmd_run(
         // History depth: match Julia's round(iters * 0.1)
         int history_depth = std::max(1, n_iters / 10);
 
+        // Expected counts: E-step posterior summed over the history window
+        std::optional<ExpectedCountsAccumulator> expected_acc;
+        if (opts.segmentation.expected_counts) {
+            expected_acc.emplace();
+            bm_data.expected_counts = &*expected_acc;
+        }
+
         spdlog::info("Running segmentation ({} iters, history_depth={}, tol={})...", // GCOVR_EXCL_LINE: gcov artifact
                      n_iters, history_depth, opts.segmentation.tol);
         // Julia hardcodes min_n_samples=2 in drop_unused_components! — match that exactly.
@@ -278,6 +286,25 @@ int cmd_run(
 
         int n_cells_final = bm_data.n_components();
         spdlog::info("Segmentation complete: {} cells.", n_cells_final);
+
+        // Expected-count matrix (layer `expected`), built now so that the
+        // accumulator is released before the output stage.
+        std::optional<Eigen::SparseMatrix<float, Eigen::RowMajor>> expected_matrix;
+        if (expected_acc) {
+            std::unordered_map<int, int> guid_to_cell;
+            for (int c = 0; c < n_cells_final; ++c) guid_to_cell[bm_data.components[c].guid] = c + 1;
+            ExpectedCountsParams ec_params;
+            ec_params.hard_prior = bm_data.prior_seg_confidence >= 1.0
+                                   && !bm_data.segment_per_molecule.empty();
+            const size_t acc_mb = expected_acc->memory_bytes() >> 20;
+            expected_matrix = expected_count_matrix(
+                *expected_acc, guid_to_cell, bm_data.assignment, bm_data.composition_data,
+                bm_data.segment_per_molecule, n_cells_final, data.n_genes(), ec_params);
+            bm_data.expected_counts = nullptr;
+            expected_acc.reset();
+            spdlog::info("Expected counts: {} non-zeros (accumulator {} MB).",
+                         expected_matrix->nonZeros(), acc_mb);
+        }
 
         std::vector<std::string> ncv_color;
         std::optional<NcvReportEmbedding> ncv_report;
@@ -505,15 +532,26 @@ int cmd_run(
                 Eigen::SparseMatrix<float> cm(n_cells_final, ng);
                 cm.setFromTriplets(trips.begin(), trips.end());
                 save_matrix_to_10x_h5(cm, data.gene_names, cell_names_cm, out_paths.counts);
+                if (expected_matrix) {
+                    Eigen::SparseMatrix<float> em(*expected_matrix);
+                    save_matrix_to_10x_h5(em, data.gene_names, cell_names_cm,
+                                          out_paths.counts_expected, /*integer_values=*/false);
+                }
             } else if (count_matrix_format == "tsv") {
                 Eigen::SparseMatrix<float> cm(n_cells_final, ng);
                 cm.setFromTriplets(trips.begin(), trips.end());
                 Eigen::SparseMatrix<double> cm_d = cm.cast<double>();
                 save_matrix_to_tsv(cm_d, data.gene_names, cell_names_cm, out_paths.counts);
+                if (expected_matrix) {
+                    Eigen::SparseMatrix<double> em_d = expected_matrix->cast<double>();
+                    save_matrix_to_tsv(em_d, data.gene_names, cell_names_cm, out_paths.counts_expected);
+                }
             } else {
                 Eigen::SparseMatrix<float, Eigen::RowMajor> cm(n_cells_final, ng);
                 cm.setFromTriplets(trips.begin(), trips.end());
-                save_matrix_to_loom(cm, data.gene_names, cell_names_cm, out_paths.counts);
+                LoomLayers layers;
+                if (expected_matrix) layers.emplace_back("expected", &*expected_matrix);
+                save_matrix_to_loom(cm, data.gene_names, cell_names_cm, out_paths.counts, {}, layers);
             }
         }
 
@@ -761,6 +799,7 @@ int main(int argc, char* argv[]) {
     std::string run_output_style = "legacy";
     std::string run_polygon_format = "FeatureCollection";
     std::string run_count_format = "loom";
+    bool run_no_expected_counts = false;
     std::string run_cluster_method = cluster_method_to_string(opts.segmentation.cluster_method);
     bool run_plot = false;
     bool run_skip_ncv_color = false;
@@ -845,6 +884,9 @@ int main(int argc, char* argv[]) {
         "Count matrix format: loom or tsv (default: loom)");
     run->add_flag("-p,--plot", run_plot,
         "Save an HTML diagnostic plot");
+    run->add_flag("--no-expected-counts", run_no_expected_counts,
+        "Do not write the expected-count matrix (Loom layer `expected`, "
+        "feature_matrix_expected.h5 or segmentation_counts_expected.tsv)");
     run->add_flag("--skip-ncv-color", run_skip_ncv_color,
         "Skip neighborhood composition color embedding to speed up development runs");
     run->add_flag("--force-2d", opts.molecules.force_2d,
@@ -1005,6 +1047,9 @@ int main(int argc, char* argv[]) {
                 if (run_count_format != "loom") {
                     spdlog::warn("--count-matrix-format is ignored for output style '{}'", run_output_style);
                 }
+            }
+            if (run_no_expected_counts) {
+                opts.segmentation.expected_counts = false;
             }
             if (!run_prior_seg.empty()) {
                 apply_prior_input_spec(opts.prior, run_prior_seg);

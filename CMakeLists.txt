@@ -238,6 +238,7 @@ add_library(baysor_lib
     src/processing/data_processing/boundary_estimation.cpp
     # Processing - bmm_algorithm
     src/processing/bmm_algorithm/bmm_algorithm.cpp
+    src/processing/bmm_algorithm/expected_counts.cpp
     src/processing/bmm_algorithm/molecule_clustering.cpp
     src/processing/bmm_algorithm/molecule_clustering_ica.cpp
     src/processing/bmm_algorithm/molecule_clustering_louvain.cpp

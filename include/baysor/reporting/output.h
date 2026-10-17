@@ -36,6 +36,7 @@ struct OutputPaths {
     std::string segmented_df;
     std::string cell_stats;
     std::string counts;
+    std::string counts_expected;   ///< expected-count matrix file ("" = a layer of `counts`)
     std::string diagnostic_report;
     std::string molecule_plot;
     std::string polygons_2d;
@@ -93,16 +94,26 @@ void save_matrix_to_loom(const Eigen::SparseMatrix<float>& matrix,
                          const std::string& path,
                          const LoomColAttrs& col_attrs = {});
 
+/// Extra Loom layers (/layers/<name>), each n_cells x n_genes like `matrix`.
+using LoomLayers = std::vector<std::pair<std::string, const Eigen::SparseMatrix<float, Eigen::RowMajor>*>>;
+
+/// `layers`: optional /layers/<name> datasets with the same layout as /matrix
+/// (the group is written only when there are layers).
 void save_matrix_to_loom(const Eigen::SparseMatrix<float, Eigen::RowMajor>& matrix,
                          const std::vector<std::string>& gene_names,
                          const std::vector<std::string>& cell_names,
                          const std::string& path,
-                         const LoomColAttrs& col_attrs = {});
+                         const LoomColAttrs& col_attrs = {},
+                         const LoomLayers& layers = {});
 
+/// Save a count matrix in the 10x Genomics HDF5 layout. With
+/// `integer_values` (default) /matrix/data is int32 (values rounded); otherwise
+/// float32 (used for fractional matrices such as expected counts).
 void save_matrix_to_10x_h5(const Eigen::SparseMatrix<float>& matrix,
                            const std::vector<std::string>& gene_names,
                            const std::vector<std::string>& cell_names,
-                           const std::string& path);
+                           const std::string& path,
+                           bool integer_values = true);
 
 /// Save count matrix to TSV as a dense gene x cell table.
 /// Input matrix is n_cells x n_genes, matching the other count-matrix writers.

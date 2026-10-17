@@ -88,6 +88,7 @@ also apply to `preview` and `segfree`.
 | `--count-matrix-format` | `loom` | `loom` or `tsv`. Legacy output only. |
 | `-p, --plot` | off | Write `diagnostic_report.html` and `segmentation_plot.html`. |
 | `--skip-ncv-color` | off | Skip NCV color embedding; omits `ncv_color` from the molecule table. |
+| `--no-expected-counts` | off | Do not write the [expected-count matrix](outputs.md#expected-counts) (Loom layer `expected`, `feature_matrix_expected.h5` or `segmentation_counts_expected.tsv`). Same as `[segmentation] expected_counts = false`. |
 
 ### Not implemented
 
