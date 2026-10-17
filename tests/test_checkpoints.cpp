@@ -475,8 +475,9 @@ std::string write_molecules_csv(const TempDir& tmp, const std::string& name, int
 }
 
 // All output files of two runs are identical (logs and checkpoints are
-// skipped; the CLI comment and `threads` line of the parameter dump differ
-// legitimately between an interrupted and a resumed run).
+// skipped; the CLI comment and `threads` line of the parameter dump and the
+// command line in the HTML reports differ legitimately between an
+// interrupted and a resumed run).
 std::vector<std::string> output_files(const fs::path& dir) {
     std::vector<std::string> names;
     for (const auto& e : fs::directory_iterator(dir)) {
@@ -491,6 +492,11 @@ void expect_same_outputs(const fs::path& a, const fs::path& b) {
     const auto names_b = output_files(b);
     EXPECT_EQ(names_a, names_b);
     EXPECT_FALSE(names_a.empty());
+    // The HTML reports record the command line of the run that wrote them.
+    auto masked_html = [](const std::string& text) {
+        return std::regex_replace(text, std::regex("<tr><td>Command</td><td><code>[^<]*</code>"),
+                                  "<tr><td>Command</td><td><code>X</code>");
+    };
     auto masked = [](const std::string& text) {
         return std::regex_replace(std::regex_replace(text, std::regex("^# CLI params:[^\n]*"), "# CLI"),
                                   std::regex("\nthreads = [0-9]+"), "\nthreads = X");
@@ -501,6 +507,10 @@ void expect_same_outputs(const fs::path& a, const fs::path& b) {
         if (name.find("params") != std::string::npos) {
             ta = masked(ta);
             tb = masked(tb);
+        }
+        if (name.size() > 5 && name.substr(name.size() - 5) == ".html") {
+            ta = masked_html(ta);
+            tb = masked_html(tb);
         }
         EXPECT_TRUE(ta == tb) << name << " differs between " << a << " and " << b;
     }
