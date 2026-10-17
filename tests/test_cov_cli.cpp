@@ -471,6 +471,33 @@ TEST(Cov5CliRun, PlotHtmlWriteFailuresAreReported) {
                        "segmentation_params.dump.toml"});
 }
 
+// The reports are an optional stage of a checkpointed run: after a report
+// failure (exit 3) the same command with --resume writes them from the kept
+// checkpoint. Stain images only affect the reports, so they may be added on
+// resume without the parameter check refusing the checkpoint.
+TEST(Cov5CliRun, ResumeAfterReportFailureWritesTheReportsWithNewImages) {
+    TempDir tmp("run_plot_resume");
+    auto csv = write_wide_csv(tmp, 20);
+    auto tif = write_mask_tiff(tmp.path / "stain.tif", make_clumped_table(10, false, 0));
+    const fs::path out = tmp.path / "seg";
+    fs::create_directories(out / "dataset_report.html");
+    const std::string base = "run '" + csv.string() + "' -m 10 -s 2.5 --iters 10 -p"
+                             " --cluster-method none --skip-ncv-color -o '" + out.string() + "'";
+
+    auto failed = run_cli(tmp, base);
+    EXPECT_EQ(failed.exit_code, 3) << failed.out << failed.err;
+    EXPECT_TRUE(fs::exists(out / "checkpoint" / "checkpoint.bin"));
+    EXPECT_NE(failed.out.find("--resume"), std::string::npos) << failed.out;
+
+    fs::remove(out / "dataset_report.html");
+    auto resumed = run_cli(tmp, base + " --resume --image 'dapi=" + tif.string() + "' --image-pixel-size 1");
+    ASSERT_TRUE(cli_success(resumed));
+    EXPECT_NE(resumed.out.find("Segmentation restored from the checkpoint"), std::string::npos) << resumed.out;
+    EXPECT_NE(read_text_file(out / "dataset_report.html").find("data-k=\"dapi all\""), std::string::npos);
+    EXPECT_TRUE(fs::exists(out / "segmentation_report.html"));
+    EXPECT_FALSE(fs::exists(out / "checkpoint"));
+}
+
 TEST(Cov5CliRun, ImagePriorNoClusteringTsvWithoutPolygons) {
     TempDir tmp("run_image");
     auto table = make_clumped_table(50, /*with_z=*/false, 0);
@@ -526,6 +553,31 @@ TEST(Cov5CliRun, ZeroCellsGuardStopsBeforeOutputs) {
     // Stop before writing the segmentation table and count matrix.
     EXPECT_FALSE(fs::exists(out / "segmentation.csv"));
     EXPECT_FALSE(fs::exists(out / "segmentation_counts.loom"));
+    // Resuming cannot help: the checkpoint is removed; the error is in the log.
+    EXPECT_FALSE(fs::exists(out / "checkpoint"));
+    EXPECT_NE(read_text_file(out / "segmentation_log.log").find("0 cells"), std::string::npos);
+}
+
+// Invalid input stops after the log and the parameter dump are written: the
+// error goes to stderr and to the log, and no checkpoint is left.
+TEST(Cov5CliRun, InvalidInputStopsWithoutACheckpoint) {
+    TempDir tmp("run_invalid_input");
+    std::string csv = "x,y,gene\n";
+    for (int i = 0; i < 200; ++i) {
+        csv += (i % 10 == 0 ? std::string() : std::to_string(1.0 + 0.1 * i)) + "," +
+               std::to_string(1.0 + 0.05 * i) + ",G" + std::to_string(i % 3) + "\n";
+    }
+    const fs::path path = tmp.write("bad.csv", csv);
+    const fs::path out = tmp.path / "seg";
+
+    auto r = run_cli(tmp, "run '" + path.string() + "' -m 5 -s 2 --iters 5 -o '" + out.string() + "'");
+    EXPECT_EQ(r.exit_code, 1) << r.out << r.err;
+    EXPECT_NE(r.err.find("Error: Input validation failed"), std::string::npos) << r.err;
+    EXPECT_NE(r.err.find("--ignore-input-errors"), std::string::npos) << r.err;
+    EXPECT_EQ(r.out.find("Input validation failed"), std::string::npos) << r.out;
+    EXPECT_NE(read_text_file(out / "segmentation_log.log").find("Input validation failed"), std::string::npos);
+    EXPECT_FALSE(fs::exists(out / "checkpoint"));
+    EXPECT_EQ(r.err.find("--resume"), std::string::npos) << r.err;
 }
 
 TEST(Cov5CliRun, PriorCoverageMismatchWithExplicitScaleStops) {
