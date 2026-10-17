@@ -37,6 +37,10 @@ void close_checked(std::ofstream& f, const std::string& path);
 /// Flushes the directory entry of `path` to disk (POSIX; no-op elsewhere).
 void sync_parent_directory(const std::string& path);
 
+/// Flushes the file `path` to disk (POSIX; no-op elsewhere). Throws
+/// std::runtime_error on failure.
+void sync_file(const std::string& path);
+
 /// Fast non-cryptographic 64-bit hash, for input fingerprints.
 class Hasher64 {
 public:
@@ -95,9 +99,10 @@ public:
         write(s.data(), s.size());
     }
 
-    /// Ends the zlib stream, flushes, fsyncs and closes the file. Throws
-    /// std::runtime_error naming the file on any I/O error.
-    void finish();
+    /// Ends the zlib stream, flushes and closes the file; with `sync`, also
+    /// flushes it to disk (fsync). Throws std::runtime_error naming the file
+    /// on any I/O error.
+    void finish(bool sync = true);
     std::uint64_t bytes_written() const;
     std::uint64_t bytes_uncompressed() const;
 

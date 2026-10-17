@@ -13,6 +13,7 @@
 #include <new>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 
 #ifndef _WIN32
 #include <pthread.h>
@@ -29,6 +30,7 @@ std::atomic<int> g_stop_signal{0};
 std::mutex g_text_mutex;
 std::string g_stage = "start-up";
 std::string g_exit_hint;
+std::function<void()> g_before_exit;
 
 const char* env(const char* name) {
     const char* v = std::getenv(name);
@@ -97,6 +99,12 @@ void simulate_signal(int signal) {
 }
 
 void exit_now(int signal) {
+    std::function<void()> before_exit;
+    {
+        std::lock_guard<std::mutex> lock(g_text_mutex);
+        before_exit = g_before_exit;
+    }
+    if (before_exit) before_exit();
     spdlog::error("Interrupted by {} during {}.", signal_name(signal), stage());
     const std::string hint = exit_hint();
     if (!hint.empty()) spdlog::error("{}", hint);
@@ -112,6 +120,11 @@ void set_stage(const std::string& name) {
 std::string stage() {
     std::lock_guard<std::mutex> lock(g_text_mutex);
     return g_stage;
+}
+
+void set_before_exit(std::function<void()> fn) {
+    std::lock_guard<std::mutex> lock(g_text_mutex);
+    g_before_exit = std::move(fn);
 }
 
 void set_exit_hint(const std::string& hint) {

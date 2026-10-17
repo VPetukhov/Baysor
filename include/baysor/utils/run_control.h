@@ -4,6 +4,7 @@
 // in progress (for error messages) and test hooks that simulate interruptions
 // and failures at given points.
 
+#include <functional>
 #include <string>
 
 namespace baysor {
@@ -46,6 +47,10 @@ void simulate_signal(int signal);
 /// Name of the stage in progress, e.g. "molecule clustering".
 void set_stage(const std::string& name);
 std::string stage();
+
+/// Called by exit_now before it logs and exits (e.g. to wait for a
+/// checkpoint being flushed to disk); nullptr to remove.
+void set_before_exit(std::function<void()> fn);
 
 /// Text logged when the process exits on a signal (how to resume).
 void set_exit_hint(const std::string& hint);

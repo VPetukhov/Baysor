@@ -376,9 +376,29 @@ RunCheckpoints::RunCheckpoints(CheckpointOptions options, std::string resume_com
                                std::string input_path, std::string version)
     : opts_(std::move(options)), resume_command_(std::move(resume_command)),
       input_path_(std::move(input_path)), version_(std::move(version)),
-      run_start_(std::chrono::steady_clock::now()), last_save_(run_start_) {}
+      run_start_(std::chrono::steady_clock::now()), last_save_(run_start_) {
+    // An exit on a signal waits for a checkpoint being flushed to disk.
+    run_control::set_before_exit([this]() { wait_for_pending_commit(); });
+}
 
-RunCheckpoints::~RunCheckpoints() = default;
+RunCheckpoints::~RunCheckpoints() {
+    sync();
+    run_control::set_before_exit(nullptr);
+}
+
+void RunCheckpoints::sync() {
+    if (commit_thread_.joinable()) commit_thread_.join();
+}
+
+void RunCheckpoints::wait_for_pending_commit() const {
+    std::unique_lock<std::mutex> lock(mutex_);
+    commit_done_.wait(lock, [this]() { return !commit_pending_; });
+}
+
+bool RunCheckpoints::has_checkpoint() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return have_checkpoint_;
+}
 
 std::string RunCheckpoints::file_path() const {
     return (fs::path(opts_.dir) / kFileName).string();
@@ -499,8 +519,11 @@ void RunCheckpoints::start(const MoleculeData& data, const std::string& params_t
                      "an uninterrupted run with either thread count.", ck_threads, n_threads_);
     }
 
-    checkpoint_desc_ = stage_description(resume_stage_, resume_iteration_, m.value("n_iters", 0));
-    have_checkpoint_ = true;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        checkpoint_desc_ = stage_description(resume_stage_, resume_iteration_, m.value("n_iters", 0));
+        have_checkpoint_ = true;
+    }
     last_save_ = std::chrono::steady_clock::now();
     spdlog::info("Resuming from the checkpoint {} (written {}): '{}'", checkpoint_desc_,
                  m.value("created", std::string("?")), path);
@@ -510,9 +533,10 @@ void RunCheckpoints::start(const MoleculeData& data, const std::string& params_t
 bool RunCheckpoints::save(CheckpointStage stage, int iteration, int n_iters,
                           const std::function<void(CompressedWriter&)>& write_payload) {
     if (!opts_.enabled) return false;
+    sync();  // one checkpoint at a time
     const auto t0 = std::chrono::steady_clock::now();
     const std::string desc = stage_description(stage, iteration, n_iters);
-    const std::string path = file_path();
+    const std::string tmp = file_path() + ".tmp";
 
     nlohmann::json m;
     m["baysor_version"] = version_;
@@ -531,39 +555,82 @@ bool RunCheckpoints::save(CheckpointStage stage, int iteration, int n_iters,
     m["params"] = params_text_;
 
     std::uint64_t size = 0, raw = 0;
+    std::error_code ec;
     try {
-        std::error_code ec;
         fs::create_directories(opts_.dir, ec);
         if (ec) throw std::runtime_error("cannot create directory '" + opts_.dir + "' (" + ec.message() + ")");
         // The resumed file is about to be replaced: it must not be read any more.
         reader_.reset();
-        write_file_atomically(path, [&](const std::string& tmp) {
-            CompressedWriter w(tmp, m.dump(1));
-            write_payload(w);
-            w.finish();
-            size = w.bytes_written();
-            raw = w.bytes_uncompressed();
-        }, /*sync=*/true);
+        fs::remove(tmp, ec);
+        CompressedWriter w(tmp, m.dump(1));
+        write_payload(w);
+        w.finish(/*sync=*/false);
+        size = w.bytes_written();
+        raw = w.bytes_uncompressed();
     } catch (const std::bad_alloc&) {
+        fs::remove(tmp, ec);
         spdlog::warn("Could not write the checkpoint {}: out of memory. The run continues without it.", desc);
         return false;
     } catch (const std::exception& e) {
+        fs::remove(tmp, ec);
         spdlog::warn("Could not write the checkpoint {}: {} The run continues without it.", desc, e.what());
         return false;
     }
 
     last_save_ = std::chrono::steady_clock::now();
-    have_checkpoint_ = true;
-    checkpoint_desc_ = desc;
-    const double secs = std::chrono::duration<double>(last_save_ - t0).count();
-    spdlog::info("Checkpoint saved {}: '{}' ({:.1f} MB, {:.1f} MB uncompressed, {:.2f} s)",
-                 desc, path, size / 1e6, raw / 1e6, secs);
-    if (!announced_) {
-        spdlog::info("If the run stops, continue it with: {}", resume_command_);
-        announced_ = true;
+    const double write_seconds = std::chrono::duration<double>(last_save_ - t0).count();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        commit_pending_ = true;
     }
-    update_exit_hint();
+    commit_thread_ = std::thread([this, tmp, desc, write_seconds, size, raw]() {
+        commit(tmp, desc, write_seconds, size, raw);
+    });
     return true;
+}
+
+// Background part of save(): flush the new file to disk, then replace the
+// previous checkpoint with it, so that the checkpoint on disk is complete at
+// any time.
+void RunCheckpoints::commit(const std::string& tmp, const std::string& desc, double write_seconds,
+                            std::uint64_t size, std::uint64_t raw) {
+    const auto t0 = std::chrono::steady_clock::now();
+    const std::string path = file_path();
+    std::string error;
+    try {
+        sync_file(tmp);
+        std::error_code ec;
+        fs::rename(tmp, path, ec);
+        if (ec) throw std::runtime_error("cannot rename '" + tmp + "' (" + ec.message() + ")");
+        sync_parent_directory(path);
+    } catch (const std::exception& e) {
+        error = e.what();
+    }
+    const double flush_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    if (error.empty()) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            have_checkpoint_ = true;
+            checkpoint_desc_ = desc;
+        }
+        spdlog::info("Checkpoint saved {}: '{}' ({:.1f} MB, {:.1f} MB uncompressed; written in {:.2f} s, "
+                     "flushed to disk in the background in {:.2f} s)",
+                     desc, path, size / 1e6, raw / 1e6, write_seconds, flush_seconds);
+        if (!announced_) {
+            spdlog::info("If the run stops, continue it with: {}", resume_command_);
+            announced_ = true;
+        }
+        update_exit_hint();
+    } else {
+        std::error_code ec;
+        fs::remove(tmp, ec);
+        spdlog::warn("Could not write the checkpoint {}: {}. The run continues without it.", desc, error);
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        commit_pending_ = false;
+    }
+    commit_done_.notify_all();
 }
 
 double RunCheckpoints::seconds_since_last_save() const {
@@ -571,6 +638,7 @@ double RunCheckpoints::seconds_since_last_save() const {
 }
 
 std::string RunCheckpoints::resume_hint() const {
+    std::lock_guard<std::mutex> lock(mutex_);
     if (!have_checkpoint_) return "";
     return "A checkpoint " + checkpoint_desc_ + " is saved in '" + opts_.dir +
            "'. To continue the run from it, run: " + resume_command_;
@@ -582,9 +650,10 @@ void RunCheckpoints::update_exit_hint() const {
 
 void RunCheckpoints::finish(bool keep) {
     reader_.reset();
+    sync();
     if (!opts_.enabled) return;
     if (opts_.keep || keep) {
-        if (have_checkpoint_) spdlog::info("Checkpoint kept in '{}'.", opts_.dir);
+        if (has_checkpoint()) spdlog::info("Checkpoint kept in '{}'.", opts_.dir);
         return;
     }
     std::error_code ec;
@@ -592,7 +661,10 @@ void RunCheckpoints::finish(bool keep) {
     fs::remove(path, ec);
     fs::remove(path + ".tmp", ec);
     fs::remove(opts_.dir, ec);  // only if empty
-    have_checkpoint_ = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        have_checkpoint_ = false;
+    }
     update_exit_hint();
 }
 

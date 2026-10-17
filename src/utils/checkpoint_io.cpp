@@ -66,6 +66,20 @@ void sync_parent_directory(const std::string& path) {
 #endif
 }
 
+void sync_file(const std::string& path) {
+#ifndef _WIN32
+    const int fd = ::open(path.c_str(), O_RDONLY);
+    if (fd < 0) throw std::runtime_error("cannot open '" + path + "' (" + errno_text() + ")");
+    const int err = (::fsync(fd) != 0) ? errno : 0;
+    ::close(fd);
+    if (err != 0 && err != EINVAL && err != EROFS) {
+        throw std::runtime_error("cannot flush '" + path + "' to disk (" + std::strerror(err) + ")");
+    }
+#else
+    (void)path;
+#endif
+}
+
 void write_file_atomically(const std::string& path,
                            const std::function<void(const std::string&)>& write,
                            bool sync) {
@@ -85,9 +99,14 @@ void write_file_atomically(const std::string& path,
         throw;
     }
     if (!fs::exists(tmp, ec)) return;
-#ifndef _WIN32
-    if (sync) fsync_path(tmp, /*directory=*/false);
-#endif
+    if (sync) {
+        try {
+            sync_file(tmp);
+        } catch (const std::exception& e) {
+            fs::remove(tmp, ec);
+            throw std::runtime_error("Could not write '" + path + "': " + e.what());
+        }
+    }
     fs::rename(tmp, path, ec);
     if (ec) {
         std::error_code ec2;
@@ -108,10 +127,16 @@ void write_text_file_atomically(const std::string& path, const std::string& cont
 }
 
 void close_checked(std::ofstream& f, const std::string& path) {
-    errno = 0;
-    f.flush();
+    // A failed stream makes no further system calls, so errno still holds
+    // the error of the write that failed (e.g. ENOSPC).
     bool ok = !f.fail();
     std::string reason = ok ? std::string() : errno_text();
+    if (ok) {
+        errno = 0;
+        f.flush();
+        ok = !f.fail();
+        if (!ok) reason = errno_text();
+    }
     f.close();
     if (ok && f.fail()) {
         ok = false;
@@ -221,13 +246,15 @@ void CompressedWriter::write(const void* data, std::size_t n_bytes) {
     impl_->n_in += n_bytes;
 }
 
-void CompressedWriter::finish() {
+void CompressedWriter::finish(bool sync) {
     impl_->deflate_bytes(nullptr, 0, Z_FINISH);
     deflateEnd(&impl_->zs);
     impl_->z_open = false;
     if (std::fflush(impl_->f) != 0) impl_->fail(errno_text());
 #ifndef _WIN32
-    if (::fsync(fileno(impl_->f)) != 0 && errno != EINVAL && errno != EROFS) impl_->fail(errno_text());
+    if (sync && ::fsync(fileno(impl_->f)) != 0 && errno != EINVAL && errno != EROFS) impl_->fail(errno_text());
+#else
+    (void)sync;
 #endif
     std::FILE* f = impl_->f;
     impl_->f = nullptr;

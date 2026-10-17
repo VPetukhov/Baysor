@@ -768,12 +768,14 @@ static int run_command(
 
     RunCheckpoints checkpoints(checkpoint_opts, resume_cmd, coordinates, BAYSOR_VERSION);
     auto log_hint = [&]() {
+        checkpoints.sync();
         const std::string hint = checkpoints.resume_hint();
         if (!hint.empty()) spdlog::error("{}", hint);
     };
     try {
         return cmd_run(coordinates, opts, args, out_paths, cli_cmd, checkpoints, n_threads);
     } catch (const RunInterrupted& e) {
+        checkpoints.sync();
         spdlog::error("Interrupted by {} during {}.", run_control::signal_name(e.signal), run_control::stage());
         if (checkpoints.has_checkpoint()) {
             log_hint();

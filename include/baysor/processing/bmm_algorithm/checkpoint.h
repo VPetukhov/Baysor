@@ -15,11 +15,14 @@
 #include "baysor/utils/checkpoint_io.h"
 
 #include <chrono>
+#include <condition_variable>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -105,17 +108,24 @@ public:
     /// Verifies the end of the payload and closes the reader.
     void finish_reading();
 
-    /// Writes a checkpoint (replacing the previous one). On failure logs a
-    /// warning and returns false: the run continues without it.
+    /// Writes a checkpoint. The state is serialized to <file>.tmp here; a
+    /// background thread then flushes it to disk and renames it over the
+    /// previous checkpoint, so that a slow disk does not stall the run. On
+    /// failure logs a warning and returns false: the run continues without
+    /// it.
     bool save(CheckpointStage stage, int iteration, int n_iters,
               const std::function<void(CompressedWriter&)>& write_payload);
+
+    /// Waits until the last saved checkpoint is on disk.
+    void sync();
 
     /// Seconds since the last checkpoint was written or loaded (since the
     /// start of the run if none).
     double seconds_since_last_save() const;
 
-    /// Whether a usable checkpoint of this run exists.
-    bool has_checkpoint() const { return have_checkpoint_; }
+    /// Whether a usable checkpoint of this run exists (call sync() first to
+    /// include a checkpoint being written).
+    bool has_checkpoint() const;
     const std::string& resume_command() const { return resume_command_; }
     /// How to resume (empty if there is no checkpoint).
     std::string resume_hint() const;
@@ -126,6 +136,9 @@ public:
 
 private:
     void update_exit_hint() const;
+    void commit(const std::string& tmp, const std::string& desc, double write_seconds,
+                std::uint64_t size, std::uint64_t raw);
+    void wait_for_pending_commit() const;
 
     CheckpointOptions opts_;
     std::string resume_command_;
@@ -142,10 +155,13 @@ private:
     CheckpointStage resume_stage_ = CheckpointStage::None;
     int resume_iteration_ = 0;
     std::unique_ptr<CompressedReader> reader_;
+    std::thread commit_thread_;
+    mutable std::mutex mutex_;              ///< guards the members below
+    mutable std::condition_variable commit_done_;
+    bool commit_pending_ = false;
     bool have_checkpoint_ = false;
-    std::string checkpoint_desc_;   ///< e.g. "after BMM iteration 200/500"
+    std::string checkpoint_desc_;   ///< e.g. "after segmentation iteration 200/500"
     bool announced_ = false;
-    bool start_called_ = false;
 };
 
 } // namespace baysor
