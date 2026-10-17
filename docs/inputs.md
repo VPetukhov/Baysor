@@ -85,6 +85,10 @@ If segmentation ends with 0 cells (typically the same mismatch the other way
 round), Baysor stops with an error instead of writing an empty or corrupt
 output bundle.
 
+These errors are printed on stderr (`Error: …`), written to the log of `run`
+and exit with code 1; they leave no checkpoint. See
+[exit codes](checkpoints.md#exit-codes-and-partial-results).
+
 ## 2D and 3D
 
 A varying z column enables 3D segmentation; missing or constant z gives a 2D

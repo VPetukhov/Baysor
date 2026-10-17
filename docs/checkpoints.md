@@ -61,8 +61,9 @@ belongs to this run:
 
 - the same Baysor version;
 - the same parameters that affect the results: the CLI options and config
-  values of the parameter dump, except `threads`, the output options and the
-  path of the prior;
+  values of the parameter dump, except `threads`, the output options, the
+  path of the prior and the stain images of the HTML reports (`--image`,
+  `--image-pixel-size`, `--image-origin` and their config keys);
 - the same input after loading and filtering: number of molecules and genes
   and a fingerprint of the positions, genes and prior labels.
 
@@ -80,6 +81,12 @@ can always pass it. Without `--resume`, an existing checkpoint is reported
 and then replaced by the new run.
 
 A resumed run appends to the log of the interrupted one.
+
+The HTML reports are written after the segmentation from the restored state,
+so `-p` and the stain images may be added, changed or dropped when resuming:
+a resumed `run -p --image …` writes both reports again, also when the
+segmentation was already complete (for example after a report failure,
+exit code 3).
 
 ## Interrupting a run
 
@@ -122,9 +129,10 @@ directory of a failed job. Put checkpoints outside it with
 | Code | Meaning |
 | ---: | --- |
 | `0` | Success. |
-| `1` | Error. The log names the step and the file or the cause, including out of memory. If a checkpoint exists, the log gives the command to resume. |
+| `1` | Error. The log names the step and the file or the cause, including out of memory. If a checkpoint exists, the log gives the command to resume. Errors of the input are also printed on stderr (`Error: …`) and leave no checkpoint (a run with 0 cells removes it unless `--keep-checkpoints` is given): too many invalid input rows (the message suggests `--ignore-input-errors`), a prior that covers almost no molecules, and a segmentation that ends with 0 cells; see [input validation](inputs.md#validation-and-error-handling). Invalid option values found after parsing (for example `--checkpoint-interval 5q`) also exit with `1`. |
 | `3` | Completed with errors: the molecule table, cell statistics and count matrix are written, but NCV colors, polygons or an HTML report failed. The checkpoint is kept, so `--resume` (for example with `--skip-ncv-color`) redoes only the steps after the segmentation. |
-| `130`, `143` | Interrupted by SIGINT or SIGTERM. |
+| `130`, `143` | Interrupted by SIGINT or SIGTERM. During the segmentation iterations a checkpoint is saved first; the log and the console give the command to resume. |
+| `100`–`115` | The command line could not be parsed (codes of the CLI11 parser, for example `106` for a missing required argument, `109` for an unknown option). Nothing is written. |
 
 Output files are written under a temporary name (`<file>.tmp`) and renamed
 when complete, so a file with its final name is never partial. Every write is

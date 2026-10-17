@@ -113,9 +113,10 @@ See [Checkpoints and resume](checkpoints.md).
 | `--keep-checkpoints` | off | Keep the checkpoint after a successful run. |
 | `--no-checkpoints` | off | Write no checkpoints; incompatible with `--resume`. |
 
-`run` exits with `0` on success, `1` on errors, `3` when the core outputs are
-written but NCV colors, polygons or an HTML report failed, and `130` / `143`
-when interrupted by SIGINT / SIGTERM.
+`run` exits with `0` on success, `1` on errors (including invalid input and a
+segmentation with 0 cells), `3` when the core outputs are written but NCV
+colors, polygons or an HTML report failed, and `130` / `143` when interrupted
+by SIGINT / SIGTERM. See [exit codes](checkpoints.md#exit-codes-and-partial-results).
 
 ### Not implemented
 

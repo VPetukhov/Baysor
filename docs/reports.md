@@ -165,8 +165,12 @@ membrane = "images/membrane.tif"
 
 `--image` replaces the images of the config; images in `[plotting.images]` are
 shown in name order. Paths are checked before the run starts; a missing pixel
-size or file is an error. A failure to read an image after the run is logged
-as an error, and the segmentation outputs are kept.
+size or file is an error. A failure to read an image or to write a report
+after the run is logged as an error; the segmentation outputs are kept and
+`run` exits with code 3 (see [exit codes](checkpoints.md#exit-codes-and-partial-results)).
+The checkpoint is kept as well, so the same command with `--resume` writes
+the reports again without repeating the segmentation; the images may be
+changed for it.
 
 Reading: 8-, 16- and 32-bit integer or 32/64-bit float samples, any compression
 libtiff supports, strip or tile layout, BigTIFF. Multi-page TIFFs are treated as
