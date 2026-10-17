@@ -20,6 +20,11 @@ All notable changes to the C++ line of Baysor are documented here.
     (noise, assignment confidence, purity, molecules per cell, cell density,
     area, prior agreement, dominant cluster), a gallery of the worst and
     random spots, distributions and convergence.
+  - Spatial maps are Gaussian kernel estimates on a fine raster (pixel = h/2,
+    h = cell scale for molecule maps, ~10 cells in the kernel for cell maps)
+    with tap/hover read-out of the value and its support, instead of hard bins.
+  - The reports work on phones: fluid layout, touch pan / pinch zoom /
+    double-tap reset, tap read-outs, lazily decoded images.
   - Cells and molecules are coloured by cluster or NCV instead of cell id.
   - Views use the image orientation (y grows downwards).
 - `[plotting] max_plot_size` is accepted but no longer used.
