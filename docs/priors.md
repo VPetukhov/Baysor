@@ -32,6 +32,13 @@ Without an explicit positive scale, Baysor estimates scale and scale
 variation from the retained prior. If estimation fails, provide `-s`.
 Unassigned molecules are segmented freely and may join cells or go to noise.
 
+Baysor also checks that the prior overlaps the molecules. If fewer than 1 % of
+molecules receive a prior label it stops with a message about units or
+coordinates, since a mask in pixels and coordinates in microns (or the
+reverse) match almost nothing; the check also runs when `-s` is given. Pass
+`--ignore-input-errors` to continue with the ineffective prior. See
+[input validation](inputs.md#validation-and-error-handling).
+
 ## Prior types
 
 ### Molecule labels: `:column_name`

@@ -2,6 +2,32 @@
 
 All notable changes to the C++ line of Baysor are documented here.
 
+## [Unreleased]
+
+### Added
+
+- Input validation at load time: null, `NaN`/`inf`, unparsable and empty gene
+  values are detected in every column Baysor uses, for CSV and Parquet. A few
+  broken rows are dropped with a warning naming the columns, counts and example
+  rows; more than `max(10 rows, 0.1 % of rows)` stops the run before
+  segmentation with an actionable error.
+- `--ignore-input-errors` (and the `ignore_input_errors` config key) drops the
+  broken rows and continues with a warning.
+- A prior that covers less than 1 % of the molecules now stops with a
+  unit/coordinate-mismatch message; the check also runs when `--scale` is
+  given, so a prior is never ignored silently.
+- A run that ends with 0 cells stops with a clear error before writing any
+  output, instead of crashing in HDF5 with partial files.
+
+### Changed
+
+- Missing coordinates (`null`, empty or `NaN`) are no longer read as 0: the
+  affected rows are dropped (or the run stops when there are many), matching
+  the treatment of the other invalid values.
+- The `Either provide prior_segmentation or set --scale` error was replaced by
+  a message that names the prior when one was provided but scale estimation
+  failed.
+
 ## [cpp-0.9.0] — 2026-10-02
 
 ### Added
