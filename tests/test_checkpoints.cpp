@@ -460,14 +460,16 @@ CliRun baysor_cli(const TempDir& tmp, const std::string& args, const std::string
 }
 
 std::string write_molecules_csv(const TempDir& tmp, const std::string& name, int per_cell,
-                                double shift_first_x = 0.0) {
+                                double shift_first_x = 0.0, bool with_z = false) {
     const auto d = make_molecules(per_cell, /*with_prior=*/true);
     std::ofstream f(tmp.path / name);
     f.precision(10);
-    f << "x,y,gene,cell_id\n";
+    f << "x,y,gene,cell_id" << (with_z ? ",z" : "") << "\n";
     for (int i = 0; i < d.n_molecules(); ++i) {
         f << d.x[i] + (i == 0 ? shift_first_x : 0.0) << "," << d.y[i] << "," << d.gene_names[d.gene[i] - 1]
-          << "," << d.prior_segmentation[i] << "\n";
+          << "," << d.prior_segmentation[i];
+        if (with_z) f << "," << 1.5 * (i % 3);
+        f << "\n";
     }
     return (tmp.path / name).string();
 }
@@ -547,11 +549,13 @@ struct CliResumeCase {
     bool prior;
     std::string extra;     // extra arguments of both runs
     std::string expect;    // expected in the resumed run's output
+    bool three_d = false;
 };
 
 TEST(CliCheckpoints, ResumeGivesTheOutputsOfTheUninterruptedRun) {
     TempDir tmp("cli_ckpt_resume");
-    const auto csv = write_molecules_csv(tmp, "mols.csv", 40);
+    const auto csv2d = write_molecules_csv(tmp, "mols.csv", 40);
+    const auto csv3d = write_molecules_csv(tmp, "mols3d.csv", 40, 0.0, /*with_z=*/true);
     const CliResumeCase cases[] = {
         {"clustering", 2, 2, true, "", "Resuming from the checkpoint after molecule clustering"},
         {"bmm:10", 1, 1, true, "", "continuing with iteration 11"},
@@ -566,14 +570,22 @@ TEST(CliCheckpoints, ResumeGivesTheOutputsOfTheUninterruptedRun) {
         // The segmentation of a post-BMM checkpoint is the one of the first
         // run, so the thread change keeps the multi-threaded random streams.
         {"ncv", 2, 3, true, "", "Segmentation restored from the checkpoint"},
+        // Graph clustering: its NCV model is not stored but fitted again
+        {"clustering", 2, 2, true, " --cluster-method louvain", "Fitting the NCV model of the molecule clustering again"},
+        {"bmm_final", 2, 4, false, " --cluster-method leiden -p", "Fitting the NCV model of the molecule clustering again"},
+        // 3D
+        {"bmm:10", 2, 3, true, "", "continuing with iteration 11", true},
+        {"bmm_final", 3, 2, false, " -p", "Segmentation restored from the checkpoint", true},
     };
     std::map<std::string, fs::path> references;
     int i = 0;
     for (const auto& c : cases) {
         SCOPED_TRACE(c.point + " threads " + std::to_string(c.threads_first) + "->" +
                      std::to_string(c.threads_resume) + c.extra);
+        const std::string& csv = c.three_d ? csv3d : csv2d;
         // Reference: the uninterrupted run (the 1-thread E-step draws differ)
-        const std::string ref_key = std::to_string(c.prior) + c.extra + (c.threads_resume == 1 ? "1" : "n");
+        const std::string ref_key = std::to_string(c.prior) + c.extra + (c.threads_resume == 1 ? "1" : "n") +
+                                    (c.three_d ? "3d" : "2d");
         if (!references.count(ref_key)) {
             const fs::path ref = tmp.path / ("ref_" + std::to_string(i));
             const auto r = baysor_cli(tmp, run_args(csv, ref, c.prior, c.threads_resume, c.extra));
