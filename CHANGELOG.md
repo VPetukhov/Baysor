@@ -234,6 +234,11 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Fixed
 
+- The HTML reports of 3D runs compute the cell outlines from the molecules
+  projected onto x/y, exactly as for a 2D run with the same assignment, and
+  never draw the per-layer polygons of `segmentation_polygons_3d.json` (one
+  outline per cell instead). The polygon output files and all other results
+  are unchanged.
 - `--dry-run`, `--crop auto` and the resource estimate failed on CSV tables
   whose integer coordinates turn into exponent notation after the first
   8 MB (the CosMx WTx export writes `1e+05`): integer-inferred columns of the

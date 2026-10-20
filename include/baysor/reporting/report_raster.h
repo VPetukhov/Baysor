@@ -117,6 +117,15 @@ struct PolygonSet {
 
 PolygonSet make_polygon_set(const PolygonCollection& polygons);
 
+/// Cell outlines of the molecules projected onto x/y: the boundary estimation
+/// a 2D run would use on these points with the given assignment. Reports of 3D
+/// runs draw these; the per-layer polygon stack is never drawn, so the outlines
+/// look the same as in a 2D report.
+PolygonCollection projected_polygons_2d(const std::vector<double>& x,
+                                        const std::vector<double>& y,
+                                        const std::vector<int>& assignment,
+                                        const std::vector<std::string>* cell_names = nullptr);
+
 /// SVG path data ("M x y L ... Z") of the polygons that intersect the
 /// window, in window pixel coordinates rounded to 0.1 px.
 std::string polygons_svg_path(const PolygonSet& polygons, const RasterWindow& win);
