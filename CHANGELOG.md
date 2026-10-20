@@ -132,10 +132,10 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Changed
 
-- `configs/xenium.toml` also excludes `UnassignedCodeword*`,
-  `DeprecatedCodeword*` (8 % of the molecules of Xenium 5K panels) and
-  `Intergenic_Region*` control codewords. Runs with this file on Xenium
-  Onboard Analysis 2.0+ data change accordingly.
+- `configs/xenium.toml` also excludes the `UnassignedCodeword*`,
+  `DeprecatedCodeword*` (7.5 % of the molecules of the Xenium 5K bundle
+  tested) and `Intergenic_Region*` control codewords. Runs with this file on
+  Xenium Onboard Analysis 2.0+ data change accordingly.
 - A `[prior]` config section without a `type` key keeps the prior set by a
   platform flag; without a platform flag it means no prior, as before.
 - Messages (Julia-flag hints, the stability line, the `--dry-run` model line)
