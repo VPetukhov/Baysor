@@ -69,6 +69,7 @@ flag it is the only positional argument.
 | --- | --- | --- |
 | `--min-molecules-per-gene` | `1` | Drop genes with fewer molecules. |
 | `--exclude-genes` | empty | Comma-separated gene names or glob patterns (`*`, `?`); quote patterns, e.g. `--exclude-genes 'Blank*,MALAT1'`. |
+| `--gene-map` | — | **Experimental.** TSV/CSV table with the columns `gene` and `metagene` (`.gz` allowed) that relabels genes for the segmentation only: shared metagenes are summed, `NA` or an empty metagene hides the gene from every model part while its molecules stay. All outputs keep the original genes. See [gene maps](inputs.md#experimental-gene-maps). |
 
 These flags are `run`-only. The corresponding [config keys](configuration.md#molecules-data)
 also apply to `preview` and `segfree`.

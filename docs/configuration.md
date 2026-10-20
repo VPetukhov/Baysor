@@ -75,6 +75,7 @@ Use `[molecules]` in new configs. `[data]` is an alias; if both are present,
 | `force_2d` | bool | `false` | Ignore the z column. |
 | `min_molecules_per_gene` | int | `1` | Drop genes with fewer molecules. |
 | `exclude_genes` | string | empty | Comma-separated gene names or glob patterns (`*`, `?`). |
+| `gene_map` | string | empty | **Experimental** gene map file (`--gene-map`), see [gene maps](inputs.md#experimental-gene-maps). Applied after `min_molecules_per_gene` and `exclude_genes`; written to the params dump only when set. |
 | `min_molecules_per_cell` | int | `0` | Minimum molecules expected in a real cell; must be set to a positive value. |
 | `confidence_nn_id` | int | `0` | Neighbors for noise-confidence estimation; `0` = `max(m / 2 + 1, 5)`. |
 | `min_qv` | float | `-1` | Drop molecules below this quality value; negative disables. |

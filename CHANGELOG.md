@@ -30,6 +30,20 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Added
 
+- **Experimental `--gene-map FILE`** (config `gene_map`): a TSV/CSV table with
+  the columns `gene` and `metagene` that relabels genes for the segmentation
+  only. Genes may share a metagene, and `NA` (or an empty metagene) hides a
+  gene from every model part — its molecules are never deleted, so density,
+  cell shape, priors and the spatial graph keep them, but they contribute no
+  composition, no molecule-clustering profile, no NCV count and no cell-type
+  compatibility vote. Every output (molecule table, count matrices including
+  the `expected` layer, reports) still reports the original genes. This makes
+  gene-reduction and gene-screening experiments possible without the density
+  confound of `--min-molecules-per-gene`. Without the flag nothing changes.
+  Hidden genes now also use a noise density without the composition factor,
+  which is the only default-output change and only affects data with
+  missing-gene molecules. The map path and SHA-256 are recorded in
+  `run_info.json`. See [gene maps](https://kharchenkolab.github.io/Baysor/latest/inputs/#experimental-gene-maps).
 - Platform presets v2: CosMx z-slice indices are converted with 0.8 µm per
   slice and MERSCOPE plane indices with 1.5 µm per plane. This deliberately
   changes 3D preset results; ordinary inputs and Xenium coordinates are

@@ -71,6 +71,49 @@ The gene-filter flags are `run`-only; use the corresponding config keys for
 `preview` or `segfree`. Crops are useful for choosing parameters, but use the
 full dataset for [Xenium Ranger import](xenium.md#xenium-explorer-handoff).
 
+### Experimental gene maps
+
+`baysor run --gene-map map.tsv` (config key `gene_map`) replaces the gene
+labels the segmentation model sees, without touching the molecules or the
+outputs. Each row of the map assigns one gene to a metagene label; genes that
+share a label are summed into one composition category, and a gene hidden as
+`NA` keeps its position, confidence and priors but carries no gene evidence.
+
+The file is a TSV or CSV table with a header and at least the columns `gene`
+and `metagene` (any order, extra columns are ignored; `.csv.gz` / `.tsv.gz`
+work). `--gene-map` applies **after** `--min-molecules-per-gene` and
+`--exclude-genes`, which still delete molecules.
+
+```text
+gene	metagene
+MS4A1	B_cell
+CD79A	B_cell
+CD3E	T_cell
+MALAT1	NA
+```
+
+Rules:
+
+* `metagene` = `NA` (case-insensitive) or empty → the gene is hidden. Use this
+  instead of a pooled "other" label: molecules of a hidden gene are not counted
+  in any composition, they do not vote for the cell-type compatibility prior,
+  and their noise alternative has no composition factor. They still shape
+  density, cell size, the spatial graph and the prior support.
+* Genes of the data that are absent from the map keep their own name as their
+  label, and map genes absent from the data are ignored; both counts are
+  logged. A gene may appear only once in the map.
+* Labels are the sorted distinct metagene names, so the map is order-independent.
+
+Only the model parts use the reduced labels: BMM composition and the noise
+composition, molecule clustering (ICA/MRF/Louvain), neighbourhood composition
+(NCV) and its colours, the default `gene_composition_neighborhood` (computed
+from the number of non-`NA` labels) and the cell-type compatibility prior.
+Everything reported to you stays in the original gene alphabet: the molecule
+table `gene` column, the count matrix (TSV, Loom, 10x HDF5), the `expected`
+layer and the reports. A map that hides every gene still finishes, as a
+geometry-only segmentation with a warning. The map path and its SHA-256 are
+recorded in `run_info.json`.
+
 ## Validation and error handling
 
 Baysor checks every column it uses (`x`, `y`, `z` when used, `gene`, the

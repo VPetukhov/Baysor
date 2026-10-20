@@ -431,6 +431,15 @@ std::uint64_t molecule_data_fingerprint(const MoleculeData& data) {
     h.update_vector(data.nuclei_probs);
     h.update_vector(data.cluster);
     h.update_vector(data.source_transcript_id);
+    // The segmentation gene view of --gene-map: a resumed run must not mix
+    // labels. Hashed only when a map is active, so the fingerprint of a run
+    // without a map stays what it was.
+    if (!data.model_gene.empty()) {
+        h.update_vector(data.model_gene);
+        const std::uint64_t n_model_names = data.model_gene_names.size();
+        h.update(&n_model_names, sizeof(n_model_names));
+        for (const auto& g : data.model_gene_names) h.update_string(g);
+    }
     return h.digest();
 }
 

@@ -7,8 +7,17 @@
 #include <stdexcept>
 #include <Eigen/Dense>
 #include "baysor/utils/options.h"
+#include "baysor/data_loading/gene_map.h"
 
 namespace baysor {
+
+/// Provenance and effect of the experimental `--gene-map` (all zero/empty
+/// without a map).
+struct GeneMapInfo {
+    std::string path;           ///< map file as given on the command line / config
+    std::string sha256;         ///< SHA-256 of the map file
+    GeneMapSummary summary;
+};
 
 /// Core molecule-level data. Struct-of-arrays layout for cache efficiency.
 /// Replaces Julia's df_spatial DataFrame.
@@ -19,8 +28,21 @@ struct MoleculeData {
     std::vector<double> z;   // empty if 2D
 
     // --- Gene identity ---
+    // Original genes: the identity every output reports (molecule table,
+    // count matrices, reports). Never changed by --gene-map.
     std::vector<int> gene;                      // encoded as integer IDs (1-based, matching Julia convention)
     std::vector<std::string> gene_names;        // gene_names[gene[i]-1] gives the string name
+
+    // --- Segmentation gene view (experimental --gene-map) ---
+    // Reduced labels used by every model part: BMM composition, noise
+    // composition, molecule clustering (ICA/MRF/Louvain), NCVs and their
+    // colours, the default composition_neighborhood and the cell-type
+    // compatibility prior. 1-based into model_gene_names; 0 = missing (NA).
+    // Empty without a map: model_genes() then returns `gene`, i.e. the model
+    // sees the original genes.
+    std::vector<int> model_gene;
+    std::vector<std::string> model_gene_names;
+    GeneMapInfo gene_map;                       // path, hash and counts of the map
 
     // --- Metadata columns (populated during processing) ---
     std::vector<double> confidence;
@@ -39,6 +61,19 @@ struct MoleculeData {
     bool is_3d() const { return !z.empty(); }
     int n_dims() const { return is_3d() ? 3 : 2; }
     int n_genes() const { return static_cast<int>(gene_names.size()); }
+
+    /// True when --gene-map replaced the model's gene labels.
+    bool has_gene_map() const { return !model_gene.empty(); }
+    /// Per-molecule segmentation gene IDs: reduced labels with a map, the
+    /// original IDs otherwise (1-based, 0 = missing).
+    const std::vector<int>& model_genes() const { return model_gene.empty() ? gene : model_gene; }
+    /// Per-molecule labels of the model's gene alphabet: metagene names with a
+    /// map, the original names otherwise.
+    const std::vector<std::string>& model_gene_name_list() const {
+        return model_gene.empty() ? gene_names : model_gene_names;
+    }
+    /// Number of non-NA segmentation labels (0 = geometry-only model).
+    int n_model_genes() const { return model_gene.empty() ? n_genes() : static_cast<int>(model_gene_names.size()); }
 
     /// Return position data as Eigen matrix (dims x n_molecules), column-major.
     /// Each column is one molecule's coordinates.
@@ -78,6 +113,12 @@ RawTableData read_tabular_file(const std::string& path, const MoleculeInputOptio
 /// Sorts unique names alphabetically, assigns 1..N.
 /// Populates data.gene and data.gene_names.
 void encode_genes(MoleculeData& data, const std::vector<std::string>& gene_strings);
+
+/// Build the segmentation gene view from a gene map (see gene_map.h): fills
+/// `data.model_gene` / `data.model_gene_names` and `data.gene_map`, leaving
+/// `data.gene`, `data.gene_names` and every per-molecule count untouched.
+/// Logs the map summary; warns when the map hides every gene.
+GeneMapSummary apply_gene_map(MoleculeData& data, const GeneMap& map);
 
 /// Filter genes with fewer than min_molecules_per_gene total molecules.
 /// Removes molecules of rare genes and re-encodes gene IDs.
@@ -127,6 +168,7 @@ struct DatasetSummary {
     std::int64_t n_rows = 0;        ///< data rows in the file before any filter
     std::int64_t n_molecules = 0;   ///< rows that survive the filters and gene selection
     int n_genes = 0;                ///< genes after --min-molecules-per-gene / --exclude-genes
+    int n_model_genes = -1;         ///< non-NA segmentation labels with --gene-map; -1 = no map
     bool has_z = false;
     bool rows_from_metadata = false;  ///< n_rows came from the Parquet footer, not a scan
 };

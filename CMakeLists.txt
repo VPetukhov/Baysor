@@ -229,6 +229,7 @@ add_library(baysor_lib
     # Data loading
     src/data_loading/crop.cpp
     src/data_loading/data.cpp
+    src/data_loading/gene_map.cpp
     src/data_loading/platform.cpp
     src/data_loading/prior_segmentation.cpp
 

@@ -49,6 +49,9 @@ struct MoleculeInputOptions {
     /// Drop invalid input rows and continue instead of stopping when too many
     /// rows are broken (`--ignore-input-errors`, config `ignore_input_errors`).
     bool ignore_input_errors = false;
+    /// Experimental gene map (`--gene-map`, config `gene_map`): relabels genes
+    /// for the segmentation model only, see data_loading/gene_map.h. Empty: off.
+    std::string gene_map;
 };
 
 struct PriorInputOptions {
