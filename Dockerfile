@@ -24,6 +24,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
        libhdf5-dev \
        nlohmann-json3-dev \
        libtiff-dev \
+       libopenjp2-7-dev \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
@@ -53,6 +54,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
        libhdf5-dev \
        nlohmann-json3-dev \
        libtiff-dev \
+       libopenjp2-7 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /src/build/baysor /usr/local/bin/baysor

@@ -24,6 +24,7 @@
     },
     "nlohmann-json",
     "tiff",
+    "openjpeg",
     "zlib"
   ],
   "features": {

@@ -152,4 +152,9 @@ struct TableColumn {
 /// from that block).
 std::vector<TableColumn> peek_table_columns(const std::string& path);
 
+/// Bounded sample (first decoded batch) for platform z-unit detection.
+/// Explicit *_um columns are preferred; fractions in an index-named column
+/// indicate a table already converted to physical coordinates.
+bool column_sample_has_fraction(const std::string& path, const std::string& column);
+
 } // namespace baysor

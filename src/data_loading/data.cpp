@@ -986,7 +986,9 @@ void validate_csv_columns(
     std::vector<uint8_t>& bad
 ) {
     const int64_t total = table->num_rows();
-    validator.total_rows = total;
+    static const auto null_values = arrow::csv::ConvertOptions::Defaults().null_values;
+    const int64_t row_base = validator.total_rows;
+    validator.total_rows += total;
     bad.assign(static_cast<size_t>(total), 0);
 
     for (const auto& spec : specs) {
@@ -999,11 +1001,17 @@ void validate_csv_columns(
             NumericArrayView num_view(chunk);
             StringArrayView str_view(chunk);
             for (int64_t i = 0; i < len; ++i) {
-                const int64_t row = offset + i + 1;
+                const int64_t row = row_base + offset + i + 1;
                 ProblemKind kind;
                 if (spec.role == CsvColumnRole::HardNumeric ||
                         spec.role == CsvColumnRole::SoftNumeric) {
-                    if (numeric_problem(num_view, i, kind)) {
+                    bool null_text = false;
+                    if (chunk->type_id() == arrow::Type::STRING) {
+                        const auto text = str_view.value(i);
+                        null_text = std::find(null_values.begin(), null_values.end(), text) != null_values.end();
+                    }
+                    if (null_text || numeric_problem(num_view, i, kind)) {
+                        if (null_text) kind = ProblemKind::Null;
                         validator.record(spec.name, kind, row);
                         if (spec.role == CsvColumnRole::HardNumeric) bad[offset + i] = 1;
                     }
@@ -1021,7 +1029,7 @@ void validate_csv_columns(
             offset += len;
         }
     }
-    validator.bad_rows = static_cast<int64_t>(std::count(bad.begin(), bad.end(), uint8_t{1}));
+    validator.bad_rows += static_cast<int64_t>(std::count(bad.begin(), bad.end(), uint8_t{1}));
 }
 
 Pass1Summary scan_parquet_pass1(
@@ -1093,7 +1101,7 @@ Pass1Summary scan_parquet_pass1(
                 double x = x_view.value(i);
                 double y = y_view.value(i);
                 if (scale_xy) { x *= opts.coordinate_scale; y *= opts.coordinate_scale; }
-                double z = has_z ? z_view.value(i) : 0.0;
+                double z = has_z ? z_view.value(i) * opts.z_coordinate_scale : 0.0;
                 double qv = has_qv ? qv_view.value(i) : 0.0;
                 if (!row_passes_static_filters(x, y, has_z, z, has_qv, qv, opts)) continue;
 
@@ -1121,7 +1129,7 @@ Pass1Summary scan_parquet_pass1(
                 double x = x_view.value(i);
                 double y = y_view.value(i);
                 if (scale_xy) { x *= opts.coordinate_scale; y *= opts.coordinate_scale; }
-                double z = has_z ? z_view.value(i) : 0.0;
+                double z = has_z ? z_view.value(i) * opts.z_coordinate_scale : 0.0;
                 double qv = has_qv ? qv_view.value(i) : 0.0;
                 if (!row_passes_static_filters(x, y, has_z, z, has_qv, qv, opts)) continue;
 
@@ -1423,6 +1431,40 @@ std::vector<TableColumn> peek_table_columns(const std::string& path) {
     return columns;
 }
 
+bool column_sample_has_fraction(const std::string& path, const std::string& column) {
+    const auto fmt = input_format(path);
+    std::shared_ptr<arrow::RecordBatchReader> stream;
+    // Keep the Parquet file reader alive while its batch reader is used.
+    std::shared_ptr<parquet::arrow::FileReader> parquet_reader;
+    if (fmt.extension == "parquet" || fmt.extension == "pq") {
+        parquet_reader = open_parquet_reader(path);
+        const auto schema = get_parquet_schema(parquet_reader);
+        if (parquet_reader->num_row_groups() == 0) return false;
+        stream = arrow_unwrap(parquet_reader->GetRecordBatchReader({0}, {find_column_index(schema, column)}));
+    } else {
+        auto read = arrow::csv::ReadOptions::Defaults();
+        read.use_threads = false;
+        read.block_size = 1 << 20;
+        auto convert = arrow::csv::ConvertOptions::Defaults();
+        convert.include_columns = {column};
+        convert.column_types[column] = arrow::utf8();
+        stream = arrow_unwrap(arrow::csv::StreamingReader::Make(
+            arrow::io::default_io_context(), open_input_stream(path, fmt.compression), read,
+            arrow::csv::ParseOptions::Defaults(), convert));
+    }
+    std::shared_ptr<arrow::RecordBatch> batch;
+    ARROW_CHECK_OK(stream->ReadNext(&batch));
+    if (!batch) return false;
+    NumericArrayView view(batch->column(0));
+    for (int64_t i = 0; i < batch->num_rows(); ++i) {
+        try {
+            const double v = view.value(i);
+            if (std::isfinite(v) && std::abs(v - std::round(v)) > 1e-6) return true;
+        } catch (const std::exception&) { /* validation is done by the loader */ }
+    }
+    return false;
+}
+
 // ============================================================================
 // Cheap streaming passes: --dry-run counting and --crop auto
 // ============================================================================
@@ -1487,7 +1529,7 @@ void scan_batch(
         double x = x_view.value(i);
         double y = y_view.value(i);
         if (scale_xy) { x *= opts.coordinate_scale; y *= opts.coordinate_scale; }
-        double z = has_z ? z_view.value(i) : 0.0;
+        double z = has_z ? z_view.value(i) * opts.z_coordinate_scale : 0.0;
         double qv = has_qv ? qv_view.value(i) : 0.0;
         if (!row_passes_static_filters(x, y, has_z, z, has_qv, qv, opts)) continue;
         row.x = x;
@@ -1657,6 +1699,9 @@ RawTableData read_tabular_file(const std::string& path, const MoleculeInputOptio
     // Extract z (optional)
     if (!opts.force_2d && has_column(table, opts.z_col)) {
         raw.z = extract_double_column(table, opts.z_col);
+        if (opts.z_coordinate_scale != 1.0) {
+            for (auto& z : raw.z) z *= opts.z_coordinate_scale;
+        }
         raw.has_z = true;
 
         // Drop z if only 1 unique value
@@ -1801,7 +1846,7 @@ MoleculeData load_molecules(
                 double x = x_view.value(i);
                 double y = y_view.value(i);
                 if (scale_xy) { x *= opts.coordinate_scale; y *= opts.coordinate_scale; }
-                double z = has_z ? z_view.value(i) : 0.0;
+                double z = has_z ? z_view.value(i) * opts.z_coordinate_scale : 0.0;
                 double qv = has_qv ? qv_view.value(i) : 0.0;
                 if (!row_passes_static_filters(x, y, has_z, z, has_qv, qv, opts)) continue;
 
@@ -1880,160 +1925,135 @@ MoleculeData load_molecules(
         return data;
     }
 
-    // Read the full table once (shared with optional column extraction below)
-    auto table = read_table(path);
-
-    // Extract required spatial columns
-    data.x = extract_double_column(table, opts.x_col);
-    data.y = extract_double_column(table, opts.y_col);
-    scale_coordinates(data.x, data.y, opts.coordinate_scale);
-
-    // Extract z (optional)
-    if (!opts.force_2d && has_column(table, opts.z_col)) {
-        data.z = extract_double_column(table, opts.z_col);
-        // Drop z if only 1 unique value
-        if (!data.z.empty()) {
-            double z0 = data.z[0];
-            bool all_same = true;
-            for (size_t i = 1; i < data.z.size(); ++i) {
-                if (data.z[i] != z0) { all_same = false; break; }
-            }
-            if (all_same) {
-                data.z.clear();
-            }
-        }
+    if (fmt.extension != "csv" && fmt.extension != "tsv") {
+        throw std::runtime_error("Unsupported file format: ." + fmt.extension +
+                                 ". Provide a CSV/CSV.gz or Parquet file.");
     }
 
-    // Extract gene column
-    auto gene_strings = extract_string_column(table, opts.gene_col);
+    // One bounded, projected CSV pass. Numeric columns are read as text so a
+    // late exponent, null or malformed value cannot invalidate Arrow's frozen
+    // first-block type inference. Validation still sees every input row, even
+    // outside the crop. Only static-filter survivors are appended.
+    const auto columns = peek_table_columns(path);
+    auto present = [&](const std::string& name) {
+        return std::any_of(columns.begin(), columns.end(), [&](const TableColumn& c) { return c.name == name; });
+    };
+    const bool has_z = !opts.force_2d && present(opts.z_col);
+    const bool has_qv = opts.min_qv >= 0.0 && present(opts.qv_col);
+    const bool has_confidence = present("confidence");
+    const bool has_cluster = present("cluster");
+    const bool has_nuclei = present("nuclei_probs");
+    bool has_ids = false;
+    for (const auto& c : columns) {
+        if (c.name == "transcript_id") {
+            has_ids = c.kind == ColumnKind::Integer || c.kind == ColumnKind::Float;
+            if (!has_ids) spdlog::info("Column 'transcript_id' holds non-numeric values; it is not used as molecule ids.");
+        }
+    }
+    std::vector<CsvColumnSpec> specs = {{opts.x_col, CsvColumnRole::HardNumeric},
+                                       {opts.y_col, CsvColumnRole::HardNumeric},
+                                       {opts.gene_col, CsvColumnRole::Gene}};
+    if (has_z) specs.push_back({opts.z_col, CsvColumnRole::HardNumeric});
+    if (has_qv) specs.push_back({opts.qv_col, CsvColumnRole::HardNumeric});
+    if (has_confidence) specs.push_back({"confidence", CsvColumnRole::SoftNumeric});
+    if (load_prior_column) specs.push_back({prior_column_name, CsvColumnRole::SoftPrior});
+    auto convert = arrow::csv::ConvertOptions::Defaults();
+    auto project = [&](const std::string& name, bool numeric = false) {
+        if (std::find(convert.include_columns.begin(), convert.include_columns.end(), name) == convert.include_columns.end()) {
+            convert.include_columns.push_back(name);
+        }
+        if (numeric) convert.column_types[name] = arrow::utf8();
+    };
+    for (const auto& spec : specs) {
+        project(spec.name, spec.role == CsvColumnRole::HardNumeric || spec.role == CsvColumnRole::SoftNumeric);
+    }
+    if (has_ids) project("transcript_id", true);
+    if (has_cluster) project("cluster", true);
+    if (has_nuclei) project("nuclei_probs", true);
+    if (load_prior_column && !prior_opts.fov_column.empty()) project(prior_opts.fov_column);
+    auto read = arrow::csv::ReadOptions::Defaults();
+    read.use_threads = false; // no unbounded readahead, independent of file size
+    read.block_size = 1 << 23;
+    auto stream = arrow_unwrap(arrow::csv::StreamingReader::Make(
+        arrow::io::default_io_context(), open_input_stream(path, fmt.compression), read,
+        arrow::csv::ParseOptions::Defaults(), convert));
 
-    // Load optional metadata columns (if present in the input file)
-    if (has_column(table, "confidence")) {
-        data.confidence = extract_double_column(table, "confidence");
-    }
-    if (has_column(table, "cluster")) {
-        // cluster column may be int or string; read as double and round
-        auto cluster_dbl = extract_double_column(table, "cluster");
-        data.cluster.resize(cluster_dbl.size());
-        for (size_t i = 0; i < cluster_dbl.size(); ++i) {
-            data.cluster[i] = static_cast<int>(std::round(cluster_dbl[i]));
-        }
-    }
-    if (has_column(table, "nuclei_probs")) {
-        data.nuclei_probs = extract_double_column(table, "nuclei_probs");
-    }
-    std::vector<double> qv_values;
-    if (has_column(table, opts.qv_col)) {
-        qv_values = extract_double_column(table, opts.qv_col);
-    }
-    if (has_column(table, "transcript_id") && !has_numeric_column(table->schema(), "transcript_id")) {
-        // CSV columns of numbers are read as numbers; text means other ids.
-        spdlog::info("Column 'transcript_id' holds non-numeric values; it is not used as molecule ids.");
-    } else if (has_column(table, "transcript_id")) {
-        auto transcript_ids_d = extract_double_column(table, "transcript_id");
-        data.source_transcript_id.resize(transcript_ids_d.size());
-        for (size_t i = 0; i < transcript_ids_d.size(); ++i) {
-            data.source_transcript_id[i] = static_cast<std::uint64_t>(std::llround(transcript_ids_d[i]));
-        }
-    }
-    std::vector<std::string> prior_raw;
-    if (load_prior_column) {
-        prior_raw = extract_string_column(table, prior_column_name);
-        if (!prior_opts.fov_column.empty()) {
-            const auto fovs = extract_string_column(table, prior_opts.fov_column);
-            for (size_t i = 0; i < prior_raw.size(); ++i) {
-                prior_raw[i] = fov_prior_label(fovs[i], prior_raw[i], prior_opts.unassigned_label);
-            }
-        }
-    }
-
-    // Validate the columns Baysor uses and drop / reject invalid rows.
-    {
-        std::vector<CsvColumnSpec> specs = {
-            {opts.x_col, CsvColumnRole::HardNumeric},
-            {opts.y_col, CsvColumnRole::HardNumeric},
-            {opts.gene_col, CsvColumnRole::Gene},
-        };
-        if (!data.z.empty()) specs.push_back({opts.z_col, CsvColumnRole::HardNumeric});
-        if (!qv_values.empty() && opts.min_qv >= 0.0) {
-            specs.push_back({opts.qv_col, CsvColumnRole::HardNumeric});
-        }
-        if (has_column(table, "confidence")) {
-            specs.push_back({"confidence", CsvColumnRole::SoftNumeric});
-        }
-        if (load_prior_column) {
-            specs.push_back({prior_column_name, CsvColumnRole::SoftPrior});
-        }
-        InputValidator validator;
+    InputValidator validator;
+    auto patterns = compile_gene_patterns(split_string_list(opts.exclude_genes));
+    std::unordered_map<std::string, bool> excluded;
+    std::vector<std::string> gene_strings, prior_raw;
+    // CSV historically encodes / filters priors BEFORE gene filtering. Counts
+    // and sorted labels include excluded genes, without retaining their rows.
+    std::unordered_map<std::string, int64_t> prior_counts;
+    int64_t unassigned = 0, static_kept = 0;
+    std::shared_ptr<arrow::RecordBatch> batch;
+    while (true) {
+        ARROW_CHECK_OK(stream->ReadNext(&batch));
+        if (!batch) break;
+        auto table = arrow_unwrap(arrow::Table::FromRecordBatches({batch}));
         std::vector<uint8_t> bad;
         validate_csv_columns(table, specs, validator, bad);
-        handle_input_problems(validator, opts.ignore_input_errors);
-
-        // Drop invalid rows together with the user-requested static filters.
-        std::vector<int> keep_indices;
-        keep_indices.reserve(data.x.size());
-        bool has_z_col = !data.z.empty();
-        bool has_qv_col = !qv_values.empty();
-        for (int i = 0; i < data.n_molecules(); ++i) {
-            if (!bad.empty() && bad[i]) continue;
-            double z = has_z_col ? data.z[i] : 0.0;
-            double qv = has_qv_col ? qv_values[i] : 0.0;
-            if (row_passes_static_filters(data.x[i], data.y[i], has_z_col, z, has_qv_col, qv, opts)) {
-                keep_indices.push_back(i);
-            }
-        }
-
-        auto compact = [&](auto& vec) {
-            if (vec.empty()) return;
-            using T = typename std::decay<decltype(vec)>::type;
-            T new_vec;
-            new_vec.reserve(keep_indices.size());
-            for (int idx : keep_indices) new_vec.push_back(std::move(vec[idx]));
-            vec = std::move(new_vec);
+        auto x = extract_double_column(table, opts.x_col);
+        auto y = extract_double_column(table, opts.y_col);
+        scale_coordinates(x, y, opts.coordinate_scale);
+        auto genes = extract_string_column(table, opts.gene_col);
+        auto numeric = [&](const std::string& name, bool enabled) {
+            return enabled ? extract_double_column(table, name) : std::vector<double>{};
         };
-
-        compact(data.x);
-        compact(data.y);
-        compact(data.z);
-        compact(data.confidence);
-        compact(data.cluster);
-        compact(data.nuclei_probs);
-        compact(data.source_transcript_id);
-        compact(gene_strings);
-        compact(prior_raw);
-    }
-
-    // Drop z if only 1 unique value after filtering
-    if (!data.z.empty()) {
-        double z0 = data.z.front();
-        bool all_same = true;
-        for (size_t i = 1; i < data.z.size(); ++i) {
-            if (data.z[i] != z0) { all_same = false; break; }
+        auto z = numeric(opts.z_col, has_z);
+        if (opts.z_coordinate_scale != 1.0) for (auto& v : z) v *= opts.z_coordinate_scale;
+        auto qv = numeric(opts.qv_col, has_qv);
+        auto confidence = numeric("confidence", has_confidence);
+        auto cluster = numeric("cluster", has_cluster);
+        auto nuclei = numeric("nuclei_probs", has_nuclei);
+        auto ids = numeric("transcript_id", has_ids);
+        auto priors = load_prior_column ? extract_string_column(table, prior_column_name) : std::vector<std::string>{};
+        if (load_prior_column && !prior_opts.fov_column.empty()) {
+            auto fovs = extract_string_column(table, prior_opts.fov_column);
+            for (size_t i = 0; i < priors.size(); ++i) priors[i] = fov_prior_label(fovs[i], priors[i], prior_opts.unassigned_label);
         }
-        if (all_same) data.z.clear();
+        for (size_t i = 0; i < x.size(); ++i) {
+            if (bad[i] || !row_passes_static_filters(x[i], y[i], has_z, has_z ? z[i] : 0.0,
+                                                     has_qv, has_qv ? qv[i] : 0.0, opts)) continue;
+            ++static_kept;
+            if (load_prior_column) {
+                if (is_unassigned_prior_value(priors[i], prior_opts.unassigned_label)) ++unassigned;
+                else ++prior_counts[priors[i]];
+            }
+            auto entry = excluded.find(genes[i]);
+            if (entry == excluded.end()) entry = excluded.emplace(genes[i], matches_any_gene_pattern(genes[i], patterns)).first;
+            if (entry->second) continue;
+            data.x.push_back(x[i]);
+            data.y.push_back(y[i]);
+            if (has_z) data.z.push_back(z[i]);
+            gene_strings.push_back(std::move(genes[i]));
+            if (has_ids) data.source_transcript_id.push_back(static_cast<std::uint64_t>(std::llround(ids[i])));
+            if (has_confidence) data.confidence.push_back(confidence[i]);
+            if (has_cluster) data.cluster.push_back(static_cast<int>(std::round(cluster[i])));
+            if (has_nuclei) data.nuclei_probs.push_back(nuclei[i]);
+            if (load_prior_column) prior_raw.push_back(std::move(priors[i]));
+        }
     }
-
-    // Encode genes on the filtered set
+    handle_input_problems(validator, opts.ignore_input_errors);
+    if (!data.z.empty() && std::all_of(data.z.begin(), data.z.end(), [&](double v) { return v == data.z.front(); })) data.z.clear();
     encode_genes(data, gene_strings);
-
-    if (load_prior_column && !prior_raw.empty()) {
-        data.prior_segmentation = encode_prior_labels(
-            prior_raw, prior_opts.unassigned_label, prior_opts.min_molecules_per_segment);
-    }
-
-    // Filter genes with too few molecules
-    if (opts.min_molecules_per_gene > 1) {
-        filter_genes_by_count(data, opts.min_molecules_per_gene);
-    }
-
-    // Filter genes matching exclude patterns
-    if (!opts.exclude_genes.empty()) {
-        auto patterns = split_string_list(opts.exclude_genes);
-        if (!patterns.empty()) {
-            filter_genes_by_pattern(data, patterns);
+    if (load_prior_column && static_kept > 0) {
+        std::vector<std::string> labels;
+        for (const auto& entry : prior_counts) labels.push_back(entry.first);
+        std::sort(labels.begin(), labels.end());
+        std::unordered_map<std::string, int> label_ids;
+        for (size_t i = 0; i < labels.size(); ++i) {
+            label_ids[labels[i]] = prior_counts.at(labels[i]) >= prior_opts.min_molecules_per_segment ? static_cast<int>(i + 1) : 0;
         }
+        data.prior_segmentation.reserve(prior_raw.size());
+        for (const auto& label : prior_raw) {
+            auto it = label_ids.find(label);
+            data.prior_segmentation.push_back(it == label_ids.end() ? 0 : it->second);
+        }
+        if (unassigned == 0) spdlog::warn("No unassigned molecules found in the prior segmentation. Did you specify the unassigned label correctly ('{}')?", prior_opts.unassigned_label);
+        spdlog::info("Parsed {} prior segments ({} unassigned molecules)", labels.size(), unassigned);
     }
-
+    filter_genes_by_count(data, opts.min_molecules_per_gene);
     return data;
 }
 

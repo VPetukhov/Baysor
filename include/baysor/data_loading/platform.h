@@ -47,6 +47,8 @@ struct PlatformPreset {
     std::string qv_col = "qv";
     double min_qv = -1.0;            ///< < 0: no quality filter
     double coordinate_scale = 1.0;   ///< micrometres per coordinate unit (x, y)
+    double z_coordinate_scale = 1.0;
+    std::string z_coordinate_note;
     std::string coordinate_note;     ///< how coordinate_scale was chosen, for the log
     std::string exclude_genes;       ///< control / blank probes
     int min_molecules_per_gene = 10;

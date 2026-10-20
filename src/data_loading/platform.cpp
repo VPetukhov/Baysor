@@ -2,6 +2,7 @@
 
 #include "baysor/data_loading/data.h"
 #include "baysor/utils/docs_links.h"
+#include "baysor/utils/jpeg2000.h"
 
 #include <nlohmann/json.hpp>
 #include <tiffio.h>
@@ -154,11 +155,38 @@ bool tiff_decodable(const fs::path& path, std::string& why) {
     }
     uint16_t compression = COMPRESSION_NONE;
     TIFFGetFieldDefaulted(tif, TIFFTAG_COMPRESSION, &compression);
+    const bool tiled = TIFFIsTiled(tif);
     TIFFClose(tif);
+    if (is_jpeg2000_compression(compression) && tiled) return true;
     if (TIFFIsCODECConfigured(compression)) return true;
     why = "its compression (TIFF scheme " + std::to_string(compression) +
           (compression == 34712 ? ", JPEG 2000" : "") + ") is not supported by this build";
     return false;
+}
+
+/// Explicit unit-bearing columns beat legacy index names. A fractional value
+/// in the first decoded batch is also evidence of a converted table: vendor
+/// plane indices are integers (even when stored as float). Integer-only crops
+/// are ambiguous; the log states the assumption and --z-coordinate-scale 1
+/// overrides it. Do not assume x/y in microns implies z is too.
+void set_z_units(PlatformPreset& p, const std::vector<TableColumn>& columns,
+                 const std::string& index_column, double step) {
+    for (const auto& name : {index_column + "_um", std::string("z_um")}) {
+        if (find_column(columns, name)) {
+            p.z_col = name;
+            p.z_coordinate_note = name + " already in micrometres (unit-bearing column)";
+            return;
+        }
+    }
+    if (!find_column(columns, index_column)) return;
+    p.z_col = index_column;
+    if (column_sample_has_fraction(p.transcripts_path, index_column)) {
+        p.z_coordinate_note = "already in micrometres (fractional z in the first batch)";
+    } else {
+        p.z_coordinate_scale = step;
+        p.z_coordinate_note = "plane index x " + format_number(step) +
+            " um (vendor spacing; override with --z-coordinate-scale, use 1 for already-micron z)";
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -377,7 +405,8 @@ PlatformPreset detect_merscope(const fs::path& path) {
     require_columns(platform, p.transcripts_path, columns, {"global_x", "global_y", "gene"});
     p.x_col = "global_x";
     p.y_col = "global_y";
-    if (find_column(columns, "global_z")) p.z_col = "global_z";
+    // Vizgen VPT local-dataset vignette: seven planes, 1.5 um apart.
+    set_z_units(p, columns, "global_z", 1.5);
     p.gene_col = "gene";
     p.exclude_genes = kMerscopeControls;
     if (find_column(columns, "cell_id")) {
@@ -475,7 +504,8 @@ PlatformPreset detect_cosmx(const fs::path& path) {
     const auto columns = peek_columns(platform, transcripts);
     require_columns(platform, p.transcripts_path, columns, {"target"});
     p.gene_col = "target";
-    if (find_column(columns, "z")) p.z_col = "z";
+    // CosMx SMI imaging: 0.8 um between z slices (see Platforms sources).
+    set_z_units(p, columns, "z", 0.8);
     p.exclude_genes = kCosmxControls;
 
     const bool atomx = find_column(columns, "cell") != nullptr;
@@ -576,6 +606,7 @@ void apply_platform_preset(const PlatformPreset& preset, RunOptions& opts) {
     m.qv_col = preset.qv_col;
     m.min_qv = preset.min_qv;
     m.coordinate_scale = preset.coordinate_scale;
+    m.z_coordinate_scale = preset.z_coordinate_scale;
     m.exclude_genes = preset.exclude_genes;
     m.min_molecules_per_gene = preset.min_molecules_per_gene;
     m.min_molecules_per_cell = preset.min_molecules_per_cell;
@@ -597,6 +628,7 @@ std::string platform_summary(const PlatformPreset& preset, bool with_prior) {
     if (!preset.z_col.empty()) s << " z=" << preset.z_col;
     s << " gene=" << preset.gene_col;
     if (!preset.coordinate_note.empty()) s << "; coordinates: " << preset.coordinate_note;
+    if (!preset.z_coordinate_note.empty()) s << "; z: " << preset.z_coordinate_note;
     s << "; filters: ";
     if (preset.min_qv >= 0.0) s << preset.qv_col << " >= " << format_number(preset.min_qv) << ", ";
     s << "exclude " << preset.exclude_genes;
@@ -624,6 +656,9 @@ std::string platform_explicit_args(const PlatformPreset& preset, bool with_prior
     }
     if (preset.coordinate_scale != 1.0) {
         a.insert(a.end(), {"--coordinate-scale", format_number(preset.coordinate_scale)});
+    }
+    if (preset.z_coordinate_scale != 1.0) {
+        a.insert(a.end(), {"--z-coordinate-scale", format_number(preset.z_coordinate_scale)});
     }
     a.insert(a.end(), {"--exclude-genes", shell_word(preset.exclude_genes),
                        "--min-molecules-per-gene", std::to_string(preset.min_molecules_per_gene),

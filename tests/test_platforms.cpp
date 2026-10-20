@@ -529,7 +529,7 @@ TEST(PlatformCli, PresetRunEqualsExplicitRun) {
     const auto a = run_cli(tmp, "run --cosmx '" + tx.string() + "'" + common + " -o '" + tmp.file("preset") + "'");
     ASSERT_EQ(a.exit_code, 0) << a.out << a.err;
     const auto b = run_cli(tmp, "run '" + tx.string() + "' :cell_ID -x x_global_px -y y_global_px -z z -g target "
-                                "--coordinate-scale 0.18 --exclude-genes 'NegPrb*,Negative*,SystemControl*,FalseCode*' "
+                                "--coordinate-scale 0.18 --z-coordinate-scale 0.8 --exclude-genes 'NegPrb*,Negative*,SystemControl*,FalseCode*' "
                                 "--prior-segmentation-confidence 0.5 --unassigned-prior-label 0 "
                                 "--prior-fov-column fov" + common + " -o '" + tmp.file("explicit") + "'");
     ASSERT_EQ(b.exit_code, 0) << b.out << b.err;

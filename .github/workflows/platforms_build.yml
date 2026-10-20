@@ -48,7 +48,8 @@ jobs:
             libcgal-dev \
             libhdf5-dev \
             nlohmann-json3-dev \
-            libtiff-dev
+            libtiff-dev \
+            libopenjp2-7-dev
           wget "https://packages.apache.org/artifactory/arrow/$(lsb_release --id --short | tr '[:upper:]' '[:lower:]')/apache-arrow-apt-source-latest-$(lsb_release --codename --short).deb"
           sudo apt-get install -y -V "./apache-arrow-apt-source-latest-$(lsb_release --codename --short).deb"
           sudo apt-get update
@@ -56,7 +57,7 @@ jobs:
 
       - name: Install macOS dependencies
         if: runner.os == 'macOS'
-        run: brew install ninja eigen spdlog cgal apache-arrow hdf5 nlohmann-json libtiff
+        run: brew install ninja eigen spdlog cgal apache-arrow hdf5 nlohmann-json libtiff openjpeg
 
       - name: Read the vcpkg release (as the release builds do)
         if: runner.os == 'Windows'
@@ -170,6 +171,7 @@ jobs:
             libhdf5-dev \
             nlohmann-json3-dev \
             libtiff-dev \
+            libopenjp2-7-dev \
             libgtest-dev
           wget "https://packages.apache.org/artifactory/arrow/$(lsb_release --id --short | tr '[:upper:]' '[:lower:]')/apache-arrow-apt-source-latest-$(lsb_release --codename --short).deb"
           sudo apt-get install -y -V "./apache-arrow-apt-source-latest-$(lsb_release --codename --short).deb"

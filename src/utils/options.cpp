@@ -141,6 +141,10 @@ int default_param_value(const std::string& param, int min_molecules_per_cell,
 }
 
 void fill_and_check_molecule_input_options(MoleculeInputOptions& opts) {
+    if (!std::isfinite(opts.coordinate_scale) || opts.coordinate_scale <= 0.0 ||
+        !std::isfinite(opts.z_coordinate_scale) || opts.z_coordinate_scale <= 0.0) {
+        throw std::runtime_error("coordinate_scale and z_coordinate_scale must be finite and positive");
+    }
     if (opts.min_molecules_per_cell <= 0) {
         throw std::runtime_error(
             "'min_molecules_per_cell' must be positive. Set it with -m / "
@@ -326,7 +330,7 @@ const std::unordered_map<std::string, std::unordered_set<std::string>>& known_co
             "min_molecules_per_gene", "exclude_genes", "min_molecules_per_cell",
             "confidence_nn_id", "min_qv", "ignore_input_errors",
             "x_min", "x_max", "y_min", "y_max", "z_min", "z_max",
-            "min_molecules_per_segment", "coordinate_scale",
+            "min_molecules_per_segment", "coordinate_scale", "z_coordinate_scale",
         }},
         {"data", {}},  // filled from [molecules] below
         {"segmentation", {
@@ -489,6 +493,8 @@ RunOptions load_config(const std::string& path, bool strict, const RunOptions& b
         opts.molecules.z_max = toml_get_double(sec, "z_max", opts.molecules.z_max);
         opts.molecules.coordinate_scale = toml_get_double(
             sec, "coordinate_scale", opts.molecules.coordinate_scale);
+        opts.molecules.z_coordinate_scale = toml_get_double(
+            sec, "z_coordinate_scale", opts.molecules.z_coordinate_scale);
         opts.prior.min_molecules_per_segment = toml_get_int(
             sec, "min_molecules_per_segment", opts.prior.min_molecules_per_segment);
     };
@@ -693,6 +699,9 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
     // Written only when set (platform presets, CosMx pixel coordinates).
     if (opts.molecules.coordinate_scale != 1.0) {
         f << "coordinate_scale = " << format_bound(opts.molecules.coordinate_scale) << "\n";
+    }
+    if (opts.molecules.z_coordinate_scale != 1.0) {
+        f << "z_coordinate_scale = " << format_bound(opts.molecules.z_coordinate_scale) << "\n";
     }
 
     f << "\n[prior]\n";

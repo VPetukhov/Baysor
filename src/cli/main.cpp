@@ -1705,7 +1705,10 @@ int main(int argc, char* argv[]) {
         cosmx->excludes(xenium)->excludes(merscope);
         sub->add_option("--coordinate-scale", opts.molecules.coordinate_scale,
             "Micrometres per x/y coordinate unit of the input, e.g. the pixel size "
-            "(default: 1; coordinate bounds are in micrometres)");
+            "(default: 1; coordinate bounds are in micrometres)")->check(CLI::PositiveNumber);
+        sub->add_option("--z-coordinate-scale", opts.molecules.z_coordinate_scale,
+            "Micrometres per z coordinate unit (default: 1, or platform plane spacing; "
+            "use 1 for already-micron z)")->check(CLI::PositiveNumber);
     };
 
     // Stain images for the HTML reports (run --plot, preview).

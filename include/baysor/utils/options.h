@@ -44,6 +44,8 @@ struct MoleculeInputOptions {
     /// (`--coordinate-scale`, config `coordinate_scale`; CosMx pixel exports).
     /// Coordinate bounds (`--x-min`, ...) are in the scaled units.
     double coordinate_scale = 1.0;
+    /// Multiplier for z only (e.g. micrometres per vendor z-plane index).
+    double z_coordinate_scale = 1.0;
     /// Drop invalid input rows and continue instead of stopping when too many
     /// rows are broken (`--ignore-input-errors`, config `ignore_input_errors`).
     bool ignore_input_errors = false;

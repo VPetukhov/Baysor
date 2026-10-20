@@ -159,6 +159,10 @@ baysor_find_package(TIFF
     TARGET TIFF::TIFF
     INSTALL_HINT "Ubuntu: sudo apt-get install libtiff-dev\nmacOS: brew install libtiff\nvcpkg: vcpkg install tiff"
 )
+baysor_find_package(OpenJPEG
+    TARGET openjp2
+    INSTALL_HINT "Ubuntu: sudo apt-get install libopenjp2-7-dev\nmacOS: brew install openjpeg\nvcpkg: vcpkg install openjpeg\nconda-forge: openjpeg"
+)
 baysor_select_target(BAYSOR_ARROW_TARGET Arrow::arrow_shared Arrow::arrow_static)
 baysor_select_target(BAYSOR_PARQUET_TARGET Parquet::parquet_shared Parquet::parquet_static)
 message(STATUS "Using Arrow target: ${BAYSOR_ARROW_TARGET}")
@@ -214,6 +218,7 @@ add_library(baysor_lib
     # Utils
     src/utils/checkpoint_io.cpp
     src/utils/general.cpp
+    src/utils/jpeg2000.cpp
     src/utils/options.cpp
     src/utils/resource_estimate.cpp
     src/utils/run_control.cpp
@@ -304,6 +309,7 @@ target_link_libraries(baysor_lib PUBLIC
     ${BAYSOR_HDF5_LIBRARIES}
     nlohmann_json::nlohmann_json
     TIFF::TIFF
+    openjp2
     ZLIB::ZLIB
     baysor_umap_wrappers
 )

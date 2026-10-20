@@ -1,6 +1,7 @@
 #include "baysor/reporting/stain_image.h"
 
 #include "baysor/utils/general.h"
+#include "baysor/utils/jpeg2000.h"
 
 #include <tiffio.h>
 
@@ -8,6 +9,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <limits>
 #include <stdexcept>
 
 namespace baysor {
@@ -197,6 +199,9 @@ std::vector<std::vector<float>> read_stain_windows(const StainImageSpec& spec,
         TIFFGetFieldDefaulted(tif.get(), TIFFTAG_SUBFILETYPE, &subfile);
         if (pw != width || ph != height || (subfile & FILETYPE_REDUCEDIMAGE)) continue;
 
+        uint16_t compression = COMPRESSION_NONE;
+        TIFFGetFieldDefaulted(tif.get(), TIFFTAG_COMPRESSION, &compression);
+        const bool jpeg2000 = is_jpeg2000_compression(compression);
         uint16_t bits = 8, spp = 1, format = SAMPLEFORMAT_UINT, planar = PLANARCONFIG_CONTIG;
         TIFFGetFieldDefaulted(tif.get(), TIFFTAG_BITSPERSAMPLE, &bits);
         TIFFGetFieldDefaulted(tif.get(), TIFFTAG_SAMPLESPERPIXEL, &spp);
@@ -239,8 +244,32 @@ std::vector<std::vector<float>> read_stain_windows(const StainImageSpec& spec,
                 buf.assign(band_stride * th, 0);
                 const uint32_t ty0 = (static_cast<uint32_t>(row_first) / th) * th;
                 for (uint32_t ty = ty0; ty <= static_cast<uint32_t>(row_last); ty += th) {
+                    std::fill(buf.begin(), buf.end(), 0);
                     for (uint32_t tx = 0; tx < width; tx += tw) {
-                        if (TIFFReadTile(tif.get(), tile.data(), tx, ty, 0, 0) < 0) {
+                        bool needed = false;
+                        for (const auto& s : states) {
+                            if (s.r_last < static_cast<int>(ty) || s.r_first >= static_cast<int>(ty + th)) continue;
+                            for (size_t c = 0; c < s.cols.lo.size(); ++c) {
+                                if (s.cols.hi[c] > static_cast<int>(tx) && s.cols.lo[c] < static_cast<int>(tx + tw)) {
+                                    needed = true;
+                                    break;
+                                }
+                            }
+                            if (needed) break;
+                        }
+                        if (!needed) continue;
+                        if (jpeg2000) {
+                            const ttile_t index = TIFFComputeTile(tif.get(), tx, ty, 0, 0);
+                            const uint64_t size = TIFFGetStrileByteCount(tif.get(), index);
+                            if (size == 0 || size > static_cast<uint64_t>(std::numeric_limits<tmsize_t>::max())) {
+                                throw std::runtime_error("Image '" + spec.name + "': invalid JPEG 2000 tile size");
+                            }
+                            std::vector<uint8_t> raw(static_cast<size_t>(size));
+                            if (TIFFReadRawTile(tif.get(), index, raw.data(), static_cast<tmsize_t>(size)) != static_cast<tmsize_t>(size)) {
+                                throw std::runtime_error("Image '" + spec.name + "': cannot read raw JPEG 2000 tile");
+                            }
+                            decode_jpeg2000(raw, tile, tw, th, static_cast<uint16_t>(used_spp), bits, format);
+                        } else if (TIFFReadTile(tif.get(), tile.data(), tx, ty, 0, 0) < 0) {
                             throw std::runtime_error("Image '" + spec.name + "': cannot read tile");
                         }
                         const uint32_t cw = std::min(tw, width - tx);
@@ -257,6 +286,7 @@ std::vector<std::vector<float>> read_stain_windows(const StainImageSpec& spec,
                     }
                 }
             } else {
+                if (jpeg2000) throw std::runtime_error("Image '" + spec.name + "': JPEG 2000 requires tiled TIFF");
                 buf.assign(static_cast<size_t>(TIFFScanlineSize(tif.get())), 0);
                 for (int r = row_first; r <= row_last; ++r) {
                     if (TIFFReadScanline(tif.get(), buf.data(), static_cast<uint32_t>(r), 0) < 0) {
