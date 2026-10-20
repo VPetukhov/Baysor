@@ -22,6 +22,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -2011,6 +2012,8 @@ MoleculeData load_molecules(
     // and sorted labels include excluded genes, without retaining their rows.
     std::unordered_map<std::string, int64_t> prior_counts;
     int64_t unassigned = 0, static_kept = 0;
+    double first_static_z = 0.0;
+    bool static_z_varies = false;
     std::shared_ptr<arrow::RecordBatch> batch;
     while (true) {
         ARROW_CHECK_OK(stream->ReadNext(&batch));
@@ -2032,12 +2035,34 @@ MoleculeData load_molecules(
         auto cluster = numeric("cluster", has_cluster);
         auto nuclei = numeric("nuclei_probs", has_nuclei);
         auto ids = numeric("transcript_id", has_ids);
+        // TableReader used to promote the entire ID column to text if any
+        // later block contained an ENST-like id. Keep that all-or-nothing
+        // behaviour, including when the text row lies outside the crop.
+        if (has_ids) {
+            StringArrayView id_text(batch->GetColumnByName("transcript_id"));
+            for (size_t i = 0; i < ids.size(); ++i) {
+                if (!std::isnan(ids[i])) continue;
+                const auto text = id_text.value(i);
+                double value;
+                if (!arrow::internal::ParseValue<arrow::DoubleType>(text.data(), text.size(), &value) &&
+                    std::find(convert.null_values.begin(), convert.null_values.end(), text) == convert.null_values.end()) {
+                    has_ids = false;
+                    data.source_transcript_id.clear();
+                    spdlog::info("Column 'transcript_id' holds non-numeric values; it is not used as molecule ids.");
+                    break;
+                }
+            }
+        }
         StringArrayView prior_view(load_prior_column ? batch->GetColumnByName(prior_column_name) : nullptr);
         StringArrayView fov_view(load_prior_column && !prior_opts.fov_column.empty()
             ? batch->GetColumnByName(prior_opts.fov_column) : nullptr);
         for (size_t i = 0; i < x.size(); ++i) {
             if (bad[i] || !row_passes_static_filters(x[i], y[i], has_z, has_z ? z[i] : 0.0,
                                                      has_qv, has_qv ? qv[i] : 0.0, opts)) continue;
+            if (has_z) {
+                if (static_kept == 0) first_static_z = z[i];
+                else if (z[i] != first_static_z) static_z_varies = true;
+            }
             ++static_kept;
             std::string prior;
             if (load_prior_column) {
@@ -2061,7 +2086,9 @@ MoleculeData load_molecules(
         }
     }
     handle_input_problems(validator, opts.ignore_input_errors);
-    if (!data.z.empty() && std::all_of(data.z.begin(), data.z.end(), [&](double v) { return v == data.z.front(); })) data.z.clear();
+    // CSV historically collapses z before gene filtering. Control-only z
+    // variation must therefore still keep a 3D vector after excluding it.
+    if (!static_z_varies) data.z.clear();
     encode_genes(data, gene_strings);
     if (load_prior_column && static_kept > 0) {
         std::vector<std::string> labels;

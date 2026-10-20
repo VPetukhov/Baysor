@@ -79,6 +79,31 @@ TEST(StreamingCsv, BatchBoundaryValidationProjectionAndPriorOrdering) {
     EXPECT_EQ(d.nuclei_probs, (std::vector<double>{0.4, 0.4}));
 }
 
+TEST(StreamingCsv, GeneFilteringKeepsLegacyZCollapseOrder) {
+    TempDir tmp("csv_z_order");
+    const auto path = tmp.write("t.csv", "x,y,z,gene\n1,1,0,A\n2,2,0,A\n3,3,1,Blank-1\n");
+    baysor::MoleculeInputOptions m;
+    m.exclude_genes = "Blank-*";
+    m.min_molecules_per_gene = 1;
+    const auto d = baysor::load_molecules(path, m);
+    EXPECT_EQ(d.z, (std::vector<double>{0, 0})); // collapse precedes gene filtering, as before
+}
+
+TEST(StreamingCsv, LateTextTranscriptIdsAreIgnoredEvenOutsideCrop) {
+    TempDir tmp("csv_late_ids");
+    std::ofstream f(tmp.file("t.csv"));
+    f << "x,y,gene,transcript_id,unused\n1,1,A,42,x\n2,2,A,43,x\n";
+    for (int i = 0; i < 140000; ++i) f << "999,999,A,123," << std::string(65, 'x') << '\n';
+    f << "999,999,A,ENST000001,x\n";
+    f.close();
+    baysor::MoleculeInputOptions m;
+    m.x_max = 10;
+    m.min_molecules_per_gene = 1;
+    const auto d = baysor::load_molecules(tmp.file("t.csv"), m);
+    EXPECT_EQ(d.n_molecules(), 2);
+    EXPECT_TRUE(d.source_transcript_id.empty());
+}
+
 TEST(Jpeg2000Stain, TilesEdgesEndianProjectionAndRgb) {
     const auto root = fs::path(BAYSOR_TEST_DATA_DIR) / "jpeg2000";
     for (const char* name : {"gray16.tif", "gray16be.tif"}) {
