@@ -18,16 +18,12 @@ namespace baysor {
 /// the smallest sum if its probability is larger, and the replaced mass is
 /// dropped (in the evaluation, 4 slots kept the full posterior to 4 decimals).
 ///
-/// With `tol > 0` the end of the run is not known in advance, so bmm() keeps
-/// two accumulators (the current and the previous block of iterations) and
-/// the memory doubles.
-///
 /// add_* calls for different molecules may run concurrently (the E-step works
 /// on disjoint molecules); calls for the same molecule must not.
 ///
 /// Checkpoints: the accumulator is not saved. BMM checkpoints are never
 /// written inside the history window (the last `assignment_history_depth`
-/// iterations; none at all with `tol > 0`), so a run resumed from one rebuilds
+/// iterations), so a run resumed from one rebuilds
 /// it from scratch like the history itself. The post-segmentation checkpoint
 /// stores the final expected-count matrix instead (SegmentationResult).
 class ExpectedCountsAccumulator {

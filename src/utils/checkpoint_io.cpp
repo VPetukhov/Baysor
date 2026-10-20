@@ -26,7 +26,9 @@ constexpr char kMagic[8] = {'B', 'A', 'Y', 'S', 'C', 'K', 'P', 'T'};
 // 3: the post-segmentation section stores the loop stability statistics.
 // 4: the BMM state stores the change-fraction trace and the post-segmentation
 //    section the --iters auto stop (plateau iteration, iterations run, cap).
-constexpr std::uint32_t kFormatVersion = 4;
+// 5: stored parameters no longer include the removed legacy stopping key;
+//    the default iteration specification is now "auto" rather than 500.
+constexpr std::uint32_t kFormatVersion = 5;
 constexpr std::uint32_t kByteOrderMark = 0x01020304U;
 constexpr std::size_t kBufferSize = 1 << 20;
 // zlib counts bytes in 32-bit uInt: feed it at most this much per call.

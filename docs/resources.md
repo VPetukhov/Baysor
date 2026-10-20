@@ -26,6 +26,8 @@ Dry run: estimating resources, no segmentation is performed.
   plot report      off
   expected counts  on (36 B per molecule)
 
+Time estimates assume 500 iterations (the default auto cap), not the typical plateau stop; they are not adjusted for --iters.
+
 Predicted peak RSS   1.24 GiB   (band 764 MiB - 1.86 GiB)
 Predicted CPU time   19.0 min   (band 10.4 min - 34.2 min)
 Predicted wall time  2.80 min at 12 threads   (band 84.0 s - 5.60 min)
@@ -57,6 +59,13 @@ time of the HTML reports is not modelled because their size is bounded by
 fixed pixel budgets (about 2 s for 130,000 molecules). Stain images
 (`--image`) are not included.
 
+**Iteration assumption:** CPU and wall predictions retain the model calibrated
+at 500 iterations: the full default `--iters auto` cap, **not** the typical
+300-330-iteration stop. They are deliberately conservative for the new default.
+They are not adjusted for explicit `--iters N` or `--iters auto:N`; counts far
+from 500 can fall outside the measured error band. Peak memory is essentially
+unchanged by the automatic stop because the vote window remains 50 iterations.
+
 The dry run is a prediction, not a promise: it uses the model below, whose
 error on the measured datasets stays inside the printed band: -40 % to +50 %
 for memory and -45 % to +80 % for CPU time. Wall time additionally depends on
@@ -79,8 +88,7 @@ RSS = 115 MiB
     + 2.5 B x genes^2             (gene-by-gene tables)
     x 1.09                        (NCV colour embedding, unless --skip-ncv-color)
     x 1.05                        (-p / --plot)
-    + molecules x 36 B            (expected counts, unless --no-expected-counts;
-                                   72 B with --tol > 0)
+    + molecules x 36 B            (expected counts, unless --no-expected-counts)
 ```
 
 The expected-count term is the accumulator of the

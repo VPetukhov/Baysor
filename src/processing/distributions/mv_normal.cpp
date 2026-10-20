@@ -132,7 +132,7 @@ void MvNormal<N>::maximize_indexed(const Eigen::MatrixXd& pos_data, const int* i
 // ============================================================================
 
 template<int N>
-void adjust_cov_matrix(Eigen::Matrix<double, N, N>& sigma, double cov_modifier, double tol) {
+void adjust_cov_matrix(Eigen::Matrix<double, N, N>& sigma, double cov_modifier, double tolerance) {
     using Mat = Eigen::Matrix<double, N, N>;
 
     // Symmetrize
@@ -140,7 +140,7 @@ void adjust_cov_matrix(Eigen::Matrix<double, N, N>& sigma, double cov_modifier, 
 
     for (int iter = 0; iter < 100; ++iter) {
         Eigen::LLT<Mat> llt(sigma);
-        if (llt.info() == Eigen::Success && sigma.determinant() > tol) return;
+        if (llt.info() == Eigen::Success && sigma.determinant() > tolerance) return;
         for (int i = 0; i < N; ++i) sigma(i, i) += cov_modifier;
         cov_modifier *= 1.5;
     }

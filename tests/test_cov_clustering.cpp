@@ -458,7 +458,7 @@ TEST(Cov2Clust, DispatcherRoutesEveryMethodAndRejectsUnknownValues) {
         opts.method = method;
         opts.n_clusters = n_clusters;
         opts.graph_k = graph_k;
-        opts.tol = 0.5;
+        opts.tolerance = 0.5;
         return baysor::cluster_molecules(data.pos, data.genes, data.adj, data.confidence, opts, /*verbose=*/false);
     };
 

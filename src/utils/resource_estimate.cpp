@@ -54,8 +54,7 @@ const ResourceModelConstants& resource_model_constants() {
 
 double expected_counts_bytes_per_molecule(const ResourceEstimateInputs& inputs) {
     if (!inputs.expected_counts) return 0.0;
-    const double b = resource_model_constants().rss_expected_counts_bytes_per_molecule;
-    return inputs.tol_positive ? 2.0 * b : b;
+    return resource_model_constants().rss_expected_counts_bytes_per_molecule;
 }
 
 ResourceEstimate estimate_resources(const ResourceEstimateInputs& inputs) {
@@ -249,11 +248,13 @@ std::string format_estimate_report(const ResourceEstimate& e) {
     os << "  plot report      " << (in.plot ? "on (-p)" : "off") << "\n";
     os << "  expected counts  ";
     if (in.expected_counts) {
-        os << "on (" << expected_counts_bytes_per_molecule(in) << " B per molecule"
-           << (in.tol_positive ? " with --tol > 0" : "") << ")\n\n";
+        os << "on (" << expected_counts_bytes_per_molecule(in) << " B per molecule)\n\n";
     } else {
         os << "off (--no-expected-counts)\n\n";
     }
+
+    os << "Time estimates assume 500 iterations (the default auto cap), not the typical plateau stop; "
+          "they are not adjusted for --iters.\n\n";
 
     os << "Predicted peak RSS   " << format_bytes(e.peak_rss_bytes)
        << "   (band " << format_bytes(e.peak_rss_bytes * e.rss_band_low) << " - "

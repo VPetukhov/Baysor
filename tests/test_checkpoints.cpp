@@ -116,8 +116,8 @@ TEST(CheckpointIo, TruncatedAndCorruptedFilesAreRejected) {
     EXPECT_THROW(baysor::CompressedReader r(tmp.file("missing.bin")), baysor::CheckpointFormatError);
 }
 
-// The format version guards the change to the post-segmentation payload
-// (stability statistics, version 3). An older/wrong version is refused with
+// The format version guards changes to the payload and stored parameters.
+// Version 5 removes the legacy stopping parameter. Older versions are refused with
 // the clear version message instead of a misread or an end-marker error.
 TEST(CheckpointIo, UnknownFormatVersionIsRefused) {
     TempDir tmp("ckpt_version");
@@ -130,7 +130,8 @@ TEST(CheckpointIo, UnknownFormatVersionIsRefused) {
     std::string bytes = read_text_file(path);
     ASSERT_GE(bytes.size(), 12u);
     // The version is a little-endian uint32 right after the 8-byte magic.
-    bytes[8] = static_cast<char>(1);
+    EXPECT_EQ(static_cast<unsigned char>(bytes[8]), 5u);
+    bytes[8] = static_cast<char>(4);
     bytes[9] = bytes[10] = bytes[11] = 0;
     const std::string older = tmp.file("older.bin");
     std::ofstream(older, std::ios::binary).write(bytes.data(), bytes.size());
@@ -138,7 +139,7 @@ TEST(CheckpointIo, UnknownFormatVersionIsRefused) {
         baysor::CompressedReader r(older);
         FAIL() << "expected a format-version refusal";
     } catch (const baysor::CheckpointFormatError& e) {
-        EXPECT_NE(std::string(e.what()).find("format version 1 is not supported"), std::string::npos)
+        EXPECT_NE(std::string(e.what()).find("format version 4 is not supported"), std::string::npos)
             << e.what();
     }
 }
@@ -272,7 +273,7 @@ constexpr int kDepth = 4;
 void run_bmm(baysor::BmmData<2>& data, baysor::BmmLoopControl* control) {
     baysor::bmm(data, /*min_molecules_drop=*/2, kIters, kDepth, /*verbose=*/false,
                 /*component_split_step=*/3, /*refine=*/true, false, false, false,
-                /*tol=*/0.0, /*min_molecules_display=*/10, control);
+                /*min_molecules_display=*/10, control);
 }
 
 struct BmmOutcome {
@@ -424,7 +425,7 @@ TEST(BmmCheckpoint, NegativeControlWithoutRngState) {
 void run_bmm_iters(baysor::BmmData<2>& data, int n_iters, baysor::BmmLoopControl* control) {
     baysor::bmm(data, /*min_molecules_drop=*/2, n_iters, kDepth, /*verbose=*/false,
                 /*component_split_step=*/3, /*refine=*/true, false, false, false,
-                /*tol=*/0.0, /*min_molecules_display=*/10, control);
+                /*min_molecules_display=*/10, control);
 }
 
 // Short windows that fire at the first check from iteration 15 on (the change

@@ -50,8 +50,9 @@ Baysor also writes an **expected-count matrix** with the same cells and genes.
 In it, a molecule near a cell boundary is shared between the cells it could
 belong to, in proportion to the model's posterior. The values are fractional.
 
-How it is computed: during the last 10 % of the iterations (the iterations whose
-assignments are also used for `assignment_confidence`), Baysor sums each
+How it is computed: during the final 50-iteration vote window (or all iterations
+for shorter runs), whose assignments also determine `assignment_confidence`,
+Baysor sums each
 molecule's E-step probabilities over its candidate cells and noise. At the end
 these sums are normalised over the final cells and noise. Cell shares below
 0.2 are removed and the rest is renormalised, so most molecules stay in one
@@ -74,9 +75,7 @@ marker detection) and the integer counts for methods that require integers
 | Parquet | `feature_matrix_expected.h5`, 10x layout like `feature_matrix.h5` with float32 `data` |
 
 Turn it off with `--no-expected-counts` or `[segmentation] expected_counts = false`.
-It needs 36 bytes of memory per molecule during segmentation (72 with `--tol`
-above 0, where the window end is not known in advance and the last one to two
-blocks of the 50-iteration vote window are used).
+It needs 36 bytes of memory per molecule during segmentation.
 
 A run resumed with `--resume` writes the same expected counts as an
 uninterrupted run: the checkpoint after the segmentation stores the matrix,

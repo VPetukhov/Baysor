@@ -915,7 +915,7 @@ void bmm(BmmData<N>& data,
          int assignment_history_depth, bool verbose,
          int component_split_step, bool refine,
          bool freeze_composition, bool freeze_position, bool freeze_components,
-         double tol, int min_molecules_display, BmmLoopControl* control)
+         int min_molecules_display, BmmLoopControl* control)
 {
     // Display threshold: matches Julia's min_molecules_per_cell for the progress bar.
     // Drop threshold: matches Julia's hardcoded min_n_samples=2 in drop_unused_components!
@@ -961,7 +961,6 @@ void bmm(BmmData<N>& data,
         return s;
     };
 
-    constexpr int n_iters_without_update = 20;
     std::vector<double>& change_fracs = data.change_frac_trace;
 
     const int start_iter = control ? std::max(control->start_iter, 1) : 1;
@@ -1004,13 +1003,10 @@ void bmm(BmmData<N>& data,
     const bool has_segments = !data.segment_per_molecule.empty();
 
     // Expected counts accumulate over the iterations of the history window.
-    // With tol == 0 that is the last assignment_history_depth iterations. With
-    // tol > 0 the end is unknown, so the sums run in blocks of that length and
-    // the previous block is kept: the window then covers the last 1-2 blocks.
+    // This is the last assignment_history_depth iterations, after the
+    // plateau (auto) or just before the cap (fixed or no plateau).
     ExpectedCountsAccumulator* const expected = data.expected_counts;
-    ExpectedCountsAccumulator expected_prev;
     if (expected) expected->reset(data.n_molecules());
-    const int expected_block = std::max(assignment_history_depth, 1);
 
     auto guid_of = [&](int i) {
         const int a = data.assignment[i];
@@ -1044,9 +1040,8 @@ void bmm(BmmData<N>& data,
     for (int iter = start_iter; iter <= end_iter; ++iter) {
         iters_done = iter;
         const bool split_now = (iter % component_split_step == 0) || (iter == end_iter);
-        // With tol == 0 all end_iter iterations run, so only the last
-        // assignment_history_depth entries can survive the trimming.
-        const bool record_history = (tol > 0.0 || iter > end_iter - assignment_history_depth);
+        // Only the last assignment_history_depth entries feed the vote.
+        const bool record_history = iter > end_iter - assignment_history_depth;
         std::int64_t n_changed = 0;
 
         // Serial set-up, so that the region needs no set-up barriers.
@@ -1059,17 +1054,7 @@ void bmm(BmmData<N>& data,
                 comp.prior_probability = static_cast<double>(comp.n_samples);
             }
         }
-        if (expected) {
-            if (tol > 0.0) {
-                if (iter > 1 && (iter - 1) % expected_block == 0) {
-                    std::swap(expected_prev, *expected);
-                    expected->reset(data.n_molecules());
-                }
-                data.expected_counts_active = true;
-            } else {
-                data.expected_counts_active = iter > end_iter - assignment_history_depth;
-            }
-        }
+        if (expected) data.expected_counts_active = record_history;
         if (record_history) {
             data.assignment_history.begin_push(data.n_molecules(),
                                                static_cast<size_t>(assignment_history_depth));
@@ -1133,7 +1118,7 @@ void bmm(BmmData<N>& data,
         // Tracing
         trace_n_components(data, disp_thresh, ws.ids_by_comp);
 
-        // Fraction of changed assignments (--tol, --iters auto)
+        // Fraction of changed assignments (plateau rule)
         change_fracs.push_back(static_cast<double>(n_changed) / std::max(data.n_molecules(), 1));
         check_plateau(iter);
 
@@ -1156,31 +1141,11 @@ void bmm(BmmData<N>& data,
             if (control->after_iteration) control->after_iteration(iter, data.assignment_history.empty());
         }
 
-        // Convergence check
-        if (tol > 0.0 && iter >= n_iters_without_update) {
-            int look_back = std::min(n_iters_without_update,
-                                     static_cast<int>(change_fracs.size()));
-            double worst = 0.0;
-            for (int t = static_cast<int>(change_fracs.size()) - look_back;
-                 t < static_cast<int>(change_fracs.size()); ++t) {
-                if (change_fracs[t] > worst) worst = change_fracs[t];
-            }
-            if (worst < tol) {
-                spdlog::info("Algorithm converged after {} iterations. Max change frac: {:.5f}",
-                             iter, worst);
-                break;
-            }
-        }
     }
 
     if (control) {
         control->plateau_iter = plateau_iter;
         control->end_iter = end_iter;
-    }
-
-    if (expected && !expected_prev.empty()) {
-        expected->merge(expected_prev);
-        expected_prev.clear();
     }
 
     // Refinement phase
@@ -1217,8 +1182,8 @@ void bmm(BmmData<N>& data,
 }
 
 // Explicit instantiations
-template void bmm<2>(BmmData<2>&, int, int, int, bool, int, bool, bool, bool, bool, double, int, BmmLoopControl*);
-template void bmm<3>(BmmData<3>&, int, int, int, bool, int, bool, bool, bool, bool, double, int, BmmLoopControl*);
+template void bmm<2>(BmmData<2>&, int, int, int, bool, int, bool, bool, bool, bool, int, BmmLoopControl*);
+template void bmm<3>(BmmData<3>&, int, int, int, bool, int, bool, bool, bool, bool, int, BmmLoopControl*);
 template EstepStats expect_dirichlet_spatial<2>(BmmData<2>&, bool, std::uint64_t);
 template EstepStats expect_dirichlet_spatial<3>(BmmData<3>&, bool, std::uint64_t);
 template void maximize<2>(BmmData<2>&, bool, bool);

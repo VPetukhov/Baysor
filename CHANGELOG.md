@@ -4,24 +4,45 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ## [Unreleased]
 
+### Changed default outputs
+
+- **`--iters auto` is now the default**, capped at **500** iterations. The
+  plateau rule runs the final 50-iteration vote window after the plateau;
+  without a plateau it runs to the cap. An explicit `--iters N` still runs
+  exactly *N* iterations; `--iters auto:N` sets the automatic cap. Config
+  `iters` accepts the same forms and defaults to `"auto"`.
+- Default segmentations deliberately change. Validation on 23 simulations
+  and 5 real crops with 5 input orders each found accuracy/admixture unchanged
+  within run-to-run noise. Real data had about **2-3 % more cells**, almost
+  all fragments below `min_molecules_per_cell`; whole-run CPU fell **15-37 %**
+  on the release suite and large slides. To reproduce the previous default
+  segmentation, use **`--iters 500`** (config `iters = 500`). Benchmark
+  identity and noise-floor baselines are refreshed for the new default.
+- Removed `--tol` and the `[segmentation] tol` key, including their special
+  checkpoint and doubled expected-count-memory paths. The flag fails with a
+  migration hint; the config key warns (errors with `--strict-config`) and
+  suggests `iters = "auto"`. There is no exact replacement for its old stop.
+  See the [migration guide](https://kharchenkolab.github.io/Baysor/latest/migrating/#iteration-default).
+- `--dry-run` keeps the 500-iteration calibration: it assumes the full default
+  cap, not a typical plateau stop, and is not adjusted for other iteration
+  counts. Checkpoint format **v5** reflects the changed stored parameters;
+  older checkpoints must be resumed with their original binary or restarted.
+
 ### Added
 
-- `--iters auto` (config `iters = "auto"`), opt-in: the segmentation loop
+- `--iters auto` (config `iters = "auto"`): the segmentation loop
   stops at its plateau — the change fraction averaged over 48-iteration
   windows no longer falls by more than 1 % and the cell count changed by at
   most 2 % over 99 iterations, checked every 3rd iteration from 150 on — then
   runs the 50-iteration vote window and stops, with the result of the fixed
   `--iters` of that length. The cap is 500 iterations (`auto:N`: *N*); without
-  a plateau the result is the default one. The stop is logged and shown in the
-  report. Checkpoints and `--resume` work as for a fixed `--iters`. It cannot
-  be combined with `--tol`. The default stays `--iters 500`.
+  a plateau the result is the fixed run at the cap. The stop is logged and
+  shown in the report. Checkpoints and `--resume` work as for fixed `--iters`.
 - An end-of-run stability line for the segmentation loop, in the log and in
   the report's convergence panel: the per-iteration reassignment (sampling
   noise of the stochastic E-step, averaged over whole 3-iteration split
   periods) and the cell-count drift over the last 100 iterations, with a note
   that more iterations change the result but are not expected to improve it.
-  `--tol > 0` now warns at the start that the legacy rule rarely fires below
-  ~0.1 because the stochastic loop has a dataset-specific change floor.
 - Checkpoints, on by default: `baysor run` saves its state after molecule
   clustering, every 30 minutes during the segmentation iterations and after
   the segmentation, in one compressed file (about 5 bytes per molecule) that
@@ -83,13 +104,13 @@ All notable changes to the C++ line of Baysor are documented here.
   `/layers/expected` (legacy output), `segmentation_counts_expected.tsv`
   (`--count-matrix-format tsv`) or `feature_matrix_expected.h5` (Parquet
   output). Each molecule is shared between its candidate cells in proportion
-  to its E-step posterior, averaged over the last 10 % of the iterations;
+  to its E-step posterior, averaged over the final 50-iteration vote window;
   shares below 0.2 are dropped. In simulations the per-cell profiles are closer
   to the truth than with integer counts, and the admixture on real Xenium
   crops does not increase. The integer matrix and all other outputs are
   unchanged. On by default; `--no-expected-counts` or
   `[segmentation] expected_counts = false` turns it off. Costs 36 bytes of
-  memory per molecule during segmentation (72 with `--tol` > 0), which the
+  memory per molecule during segmentation, which the
   `--dry-run` estimate includes. A resumed run writes the same expected
   counts: the checkpoint after the segmentation stores the matrix, and the
   option is part of the `--resume` parameter check.
@@ -119,13 +140,13 @@ All notable changes to the C++ line of Baysor are documented here.
   https://kharchenkolab.github.io/Baysor/latest/ instead of Markdown files in
   the repository.
 
-- Checkpoint format version 4: the segmentation state also stores the
-  per-iteration change fractions (needed by `--iters auto`). Checkpoints of
-  earlier versions are refused with the version message.
+- The segmentation checkpoint also stores the per-iteration change fractions
+  (needed by `--iters auto`). Checkpoints of earlier format versions are
+  refused with the version message.
 - The final assignment is now a majority vote over a fixed 50-iteration vote
   window (or all iterations when `--iters` is smaller), independent of
-  `--iters`. The default `--iters 500` keeps the historical window of 50 and
-  its outputs are unchanged; other `--iters` values now give a different, not
+  `--iters`. Explicit `--iters 500` keeps the historical window of 50 and
+  its segmentation is unchanged; other `--iters` values now give a different, not
   more converged, result. The expected-count accumulator, checkpoints and the
   `lifespan` column follow the same window.
 - A failure in NCV colors, polygons or the HTML reports no longer loses the

@@ -1,6 +1,7 @@
 #include "baysor/utils/options.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/checkpoint_io.h"
+#include "baysor/utils/docs_links.h"
 
 #include <fstream>
 #include <sstream>
@@ -332,7 +333,7 @@ const std::unordered_map<std::string, std::unordered_set<std::string>>& known_co
             "scale", "scale_std", "cluster_method", "n_clusters",
             "cluster_resolution", "cluster_graph_k", "cluster_n_dims",
             "cluster_basis_sample_size", "prior_segmentation_confidence",
-            "iters", "tol", "n_cells_init", "expected_counts",
+            "iters", "n_cells_init", "expected_counts",
             "nuclei_genes", "cyto_genes",
             "estimate_scale_from_centers", "unassigned_prior_label",
         }},
@@ -422,7 +423,12 @@ void check_config_schema(const TomlDoc& doc, bool strict) {
                 suggestion = closest_name(normalized, known_keys);
             }
             std::string msg = "Unknown config key '" + key + "' in [" + section + "]";
-            if (!suggestion.empty()) msg += "; did you mean '" + suggestion + "'?";
+            if (section == "segmentation" && key == "tol") {
+                msg += "; this key was removed: delete it and use iters = \"auto\" (the default), "
+                       "or iters = 500 for the previous fixed default. See " + docs_url("migrating", "iteration-default");
+            } else if (!suggestion.empty()) {
+                msg += "; did you mean '" + suggestion + "'?";
+            }
             problems.push_back(std::move(msg));
         }
     }
@@ -509,17 +515,24 @@ RunOptions load_config(const std::string& path, bool strict) {
         opts.segmentation.prior_segmentation_confidence = toml_get_double(
             sec, "prior_segmentation_confidence", opts.segmentation.prior_segmentation_confidence);
         // A number, or "auto" / "auto:N" (stop at a plateau, at most N iterations)
-        if (auto it = sec.find("iters"); it != sec.end() && it->second.raw.rfind("auto", 0) == 0) {
-            try {
-                parse_iters_spec(it->second.raw, opts.segmentation);
-            } catch (const std::invalid_argument&) {
-                throw_invalid_value(it->second.raw, "iters", "an integer, \"auto\" or \"auto:N\"");
+        if (auto it = sec.find("iters"); it != sec.end()) {
+            std::string spec = it->second.raw;
+            std::transform(spec.begin(), spec.end(), spec.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (spec.rfind("auto", 0) == 0) {
+                try {
+                    parse_iters_spec(spec, opts.segmentation);
+                } catch (const std::invalid_argument&) {
+                    throw_invalid_value(it->second.raw, "iters", "an integer, \"auto\" or \"auto:N\"");
+                }
+            } else {
+                opts.segmentation.iters = toml_get_int(sec, "iters", opts.segmentation.iters);
+                if (opts.segmentation.iters <= 0) {
+                    throw_invalid_value(it->second.raw, "iters", "a positive integer, \"auto\" or \"auto:N\"");
+                }
+                opts.segmentation.iters_auto = false;
             }
-        } else if (it != sec.end()) {
-            opts.segmentation.iters = toml_get_int(sec, "iters", opts.segmentation.iters);
-            opts.segmentation.iters_auto = false;
         }
-        opts.segmentation.tol   = toml_get_double(sec, "tol", opts.segmentation.tol);
         opts.segmentation.n_cells_init = toml_get_int(sec, "n_cells_init", opts.segmentation.n_cells_init);
         opts.segmentation.expected_counts = toml_get_bool(
             sec, "expected_counts", opts.segmentation.expected_counts);
@@ -698,7 +711,6 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
     } else {
         f << "iters = " << opts.segmentation.iters << "\n";
     }
-    f << "tol = " << opts.segmentation.tol << "\n";
     f << "n_cells_init = " << opts.segmentation.n_cells_init << "\n";
     // Written only when disabled, so that default dumps stay unchanged
     if (!opts.segmentation.expected_counts) f << "expected_counts = false\n";

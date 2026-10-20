@@ -113,7 +113,7 @@ NoiseFitResult fit_noise_probabilities(
     const AdjList& adj_list,
     const std::vector<double>* min_confidence,
     int max_iters,
-    double tol,
+    double tolerance,
     bool verbose
 ) {
     int n = static_cast<int>(edge_lengths.size());
@@ -194,7 +194,7 @@ NoiseFitResult fit_noise_probabilities(
         mu1 = new_mu1; sigma1 = new_sigma1;
         mu2 = new_mu2; sigma2 = new_sigma2;
 
-        if (param_diff < tol) {
+        if (param_diff < tolerance) {
             n_iters = iter + 1;
             break;
         }
@@ -202,7 +202,7 @@ NoiseFitResult fit_noise_probabilities(
 
     if (verbose) {
         spdlog::info("Noise estimation stopped after {} iterations. Error: {:.4g}. Converged: {}.",
-                     n_iters, diffs.back(), diffs.back() <= tol);
+                     n_iters, diffs.back(), diffs.back() <= tolerance);
     }
 
     // Ensure d1 is the signal (lower mean) component
@@ -300,7 +300,7 @@ ConfidenceEstimationDetails estimate_confidence_details(
 
     // Fit noise model
     auto result = fit_noise_probabilities(mean_dists, adj_list, min_conf_ptr,
-                                          /*max_iters=*/10000, /*tol=*/0.005, /*verbose=*/true);
+                                          /*max_iters=*/10000, /*tolerance=*/0.005, /*verbose=*/true);
 
     spdlog::info("Noise estimation: signal mu={:.4g}, sigma={:.4g}; noise mu={:.4g}, sigma={:.4g}",
                  result.signal_mu, result.signal_sigma, result.noise_mu, result.noise_sigma);

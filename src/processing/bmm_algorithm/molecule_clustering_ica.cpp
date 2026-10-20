@@ -104,7 +104,7 @@ Eigen::MatrixXd whitening_matrix(detail::IcaWhitening wh) {
 // as in Julia's MultivariateStats.ICA. Returns the rotation W (k × k).
 Eigen::MatrixXd fast_ica_rotation(const Eigen::MatrixXd& Z) {
     constexpr int max_iter = 1000;
-    constexpr double tol = 1e-5;
+    constexpr double tolerance = 1e-5;
     const int n_components = static_cast<int>(Z.rows());
     const int n_samples = static_cast<int>(Z.cols());
     std::mt19937 rng(42);
@@ -166,7 +166,7 @@ Eigen::MatrixXd fast_ica_rotation(const Eigen::MatrixXd& Z) {
         for (int i = 0; i < n_components; ++i) {
             chg = std::max(chg, std::abs(std::abs(prod(i, i)) - 1.0));
         }
-        if (chg < tol) break;
+        if (chg < tolerance) break;
     }
     return W;
 }
@@ -369,7 +369,7 @@ ClusteringResult cluster_molecules_ica(
     const AdjList& adj_list,
     const std::vector<double>& confidence,
     int n_clusters,
-    double tol,
+    double tolerance,
     double mrf_weight,
     int max_iters,
     bool verbose,
@@ -419,7 +419,7 @@ ClusteringResult cluster_molecules_ica(
     // Core EM with ICA init (or nullptr → hash fallback)
     return cluster_molecules_on_mrf(
         genes, adj_list, confidence,
-        n_clusters, tol, mrf_weight, max_iters, verbose,
+        n_clusters, tolerance, mrf_weight, max_iters, verbose,
         exprs_init_ptr.get()
     );
 }

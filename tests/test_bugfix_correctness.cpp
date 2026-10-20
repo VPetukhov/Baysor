@@ -140,5 +140,6 @@ TEST(Bug3_ConfigErrors, ValidConfigAndMissingKeysStillUseDefaults) {
     const auto opts = baysor::load_config(path);
     EXPECT_EQ(opts.molecules.min_molecules_per_cell, 7);
     EXPECT_DOUBLE_EQ(opts.molecules.min_qv, -1.0);  // key absent -> default
-    EXPECT_EQ(opts.segmentation.iters, 500);        // key absent -> default
+    EXPECT_EQ(opts.segmentation.iters, 500);        // default cap
+    EXPECT_TRUE(opts.segmentation.iters_auto);      // key absent -> automatic
 }

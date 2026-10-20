@@ -91,8 +91,7 @@ Use `[molecules]` in new configs. `[data]` is an alias; if both are present,
 | `cluster_n_dims` | int | `20` | NCV dimensions used by graph methods. |
 | `cluster_basis_sample_size` | int | `100000` | Maximum NCV basis anchors used by graph methods. |
 | `prior_segmentation_confidence` | float | `0.2` | Prior confidence in `[0, 1]`; see [Prior segmentation](priors.md). |
-| `iters` | int or string | `500` | Number of segmentation iterations, or `"auto"` / `"auto:N"` to stop at the plateau of the loop (at most 500 or *N* iterations), see [`--iters auto`](run.md#iters-auto). The final assignment is always a majority vote over the last 50 iterations (or all of them when `iters` is smaller). |
-| `tol` | float | `0` | Legacy stopping rule: stop when fewer than this fraction of molecules change assignment over 20 consecutive iterations. The stochastic loop has a dataset-specific change floor (0.9-18 %), so values below ~0.1 rarely fire and values that do fire stop in the fast phase; prefer the default. |
+| `iters` | int or string | `"auto"` | Stop at the plateau, capped at 500 iterations; `"auto:N"` sets cap *N*. An integer *N* runs exactly *N* iterations (`iters = 500` reproduces the previous default segmentation). Omitted keys keep `"auto"`; CLI values override this key. See [Choosing `--iters`](run.md#choosing-iters). The final vote uses the last 50 iterations, or all iterations for shorter runs. |
 | `n_cells_init` | int | `0` | Auto = `2 * floor(n_molecules / m)`, reduced when a prior is available. |
 | `expected_counts` | bool | `true` | Also write the [expected-count matrix](outputs.md#expected-counts); `false` is the same as `--no-expected-counts`. Written to the params dump only when `false`; part of the `--resume` parameter check. |
 | `nuclei_genes`, `cyto_genes` | string | empty | Not implemented in C++; setting either makes `run` fail. |

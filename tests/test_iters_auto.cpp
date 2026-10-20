@@ -69,14 +69,35 @@ TEST(ItersAuto, ConfigKeyAndParameterDump) {
     opts = baysor::load_config(dir.write("c.toml", "[segmentation]\niters = 250\n"));
     EXPECT_FALSE(opts.segmentation.iters_auto);
     EXPECT_EQ(opts.segmentation.iters, 250);
+    opts = baysor::load_config(dir.write("upper.toml", "[segmentation]\niters = \"AuTo:321\"\n"));
+    EXPECT_TRUE(opts.segmentation.iters_auto);
+    EXPECT_EQ(opts.segmentation.iters, 321);
+    for (const char* value : {"0", "-1", "\"auto:0\"", "\"auto:\""}) {
+        EXPECT_THROW(baysor::load_config(dir.write("invalid.toml", std::string("[segmentation]\niters = ") + value)),
+                     std::runtime_error) << value;
+    }
     EXPECT_THROW_MSG(baysor::load_config(dir.write("d.toml", "[segmentation]\niters = \"auto:many\"\n")),
                      std::runtime_error,
                      "Invalid value 'auto:many' for config key 'iters': expected an integer, \"auto\" or \"auto:N\"");
 
-    // The dump writes the auto form only when it is used, so default dumps
-    // stay unchanged; it loads back to the same options.
+    // Omitted keys keep the new automatic default, including when the
+    // segmentation section exists; dumps preserve auto vs fixed semantics.
+    for (const auto& config : {std::string(), std::string("[segmentation]\nscale = 3\n")}) {
+        const auto defaults = baysor::load_config(dir.write("defaults.toml", config));
+        EXPECT_TRUE(defaults.segmentation.iters_auto);
+        EXPECT_EQ(defaults.segmentation.iters, 500);
+        const auto text = baysor::params_toml_string(defaults, "x");
+        EXPECT_NE(text.find("\niters = \"auto\"\n"), std::string::npos);
+        EXPECT_EQ(text.find("\ntol ="), std::string::npos);
+        const auto roundtrip = baysor::load_config(dir.write("roundtrip.toml", text));
+        EXPECT_TRUE(roundtrip.segmentation.iters_auto);
+        EXPECT_EQ(roundtrip.segmentation.iters, 500);
+    }
     baysor::RunOptions fixed;
-    EXPECT_NE(baysor::params_toml_string(fixed, "x").find("\niters = 500\n"), std::string::npos);
+    baysor::parse_iters_spec("500", fixed.segmentation);
+    const auto fixed_text = baysor::params_toml_string(fixed, "x");
+    EXPECT_NE(fixed_text.find("\niters = 500\n"), std::string::npos);
+    EXPECT_FALSE(baysor::load_config(dir.write("fixed.toml", fixed_text)).segmentation.iters_auto);
     baysor::RunOptions automatic;
     baysor::parse_iters_spec("auto:650", automatic.segmentation);
     const std::string dumped = baysor::params_toml_string(automatic, "x");
@@ -173,9 +194,67 @@ TEST(ItersAutoCli, RejectsBadValuesAndTheTolerance) {
     EXPECT_NE(bad.exit_code, 0);
     EXPECT_NE(bad.out.find("expected a positive number of iterations, 'auto' or 'auto:N'"), std::string::npos)
         << bad.out;
-    const auto tol = run_cli(tmp, base + " --iters auto --tol 0.1");
-    EXPECT_EQ(tol.exit_code, 1);
-    EXPECT_NE(tol.out.find("--iters auto and --tol > 0"), std::string::npos) << tol.out;
+    for (const char* flag : {" --tol 0.1", " --tol=0", " --iters 500 --tol 0.1"}) {
+        const auto removed = run_cli(tmp, base + flag);
+        EXPECT_NE(removed.exit_code, 0);
+        EXPECT_NE(removed.out.find("Removed flag '--tol'"), std::string::npos) << removed.out;
+        EXPECT_NE(removed.out.find("--iters auto"), std::string::npos) << removed.out;
+        EXPECT_NE(removed.out.find("--iters 500"), std::string::npos) << removed.out;
+        EXPECT_NE(removed.out.find("https://kharchenkolab.github.io/Baysor/latest/migrating/#iteration-default"),
+                  std::string::npos) << removed.out;
+    }
+}
+
+TEST(ItersAutoCli, DefaultAndConfigPrecedence) {
+    TempDir tmp("iters_default");
+    const auto csv = write_csv(tmp);
+    const std::string base = "run '" + csv + "' -s 3 -m 10 --n-clusters 1 -t 2 --count-matrix-format tsv";
+    const auto automatic = run_cli(tmp, base + " -o '" + (tmp.path / "default").string() + "'");
+    ASSERT_EQ(automatic.exit_code, 0) << automatic.out;
+    EXPECT_GT(plateau_iteration(automatic.out), 0) << automatic.out;
+    EXPECT_NE(automatic.out.find("of at most 500"), std::string::npos) << automatic.out;
+    EXPECT_NE(read_file(tmp.path / "default" / "segmentation_params.dump.toml").find("\niters = \"auto\"\n"),
+              std::string::npos);
+    const auto explicit_auto = run_cli(tmp, base + " --iters auto -o '" + (tmp.path / "auto").string() + "'");
+    ASSERT_EQ(explicit_auto.exit_code, 0) << explicit_auto.out;
+    expect_same_results(tmp.path / "default", tmp.path / "auto");
+
+    const auto cfg = tmp.write("auto.toml", "[segmentation]\niters = \"auto:300\"\n");
+    const auto fixed = run_cli(tmp, base + " -c '" + cfg + "' --iters 500 -o '" + (tmp.path / "fixed").string() + "'");
+    ASSERT_EQ(fixed.exit_code, 0) << fixed.out;
+    EXPECT_EQ(plateau_iteration(fixed.out), 0);
+    EXPECT_NE(fixed.out.find("500 fixed iters"), std::string::npos) << fixed.out;
+    EXPECT_NE(read_file(tmp.path / "fixed" / "segmentation_params.dump.toml").find("\niters = 500\n"),
+              std::string::npos);
+    const auto fixed_cfg = tmp.write("fixed.toml", "[segmentation]\niters = 500\n");
+    const auto via_config = run_cli(tmp, base + " -c '" + fixed_cfg + "' -o '" + (tmp.path / "fixed_cfg").string() + "'");
+    ASSERT_EQ(via_config.exit_code, 0) << via_config.out;
+    expect_same_results(tmp.path / "fixed", tmp.path / "fixed_cfg");
+    const auto cli_auto = run_cli(tmp, base + " -c '" + fixed_cfg + "' --iters auto -o '" +
+                                 (tmp.path / "cli_auto").string() + "'");
+    ASSERT_EQ(cli_auto.exit_code, 0) << cli_auto.out;
+    expect_same_results(tmp.path / "default", tmp.path / "cli_auto");
+
+    const auto dry = run_cli(tmp, base + " --dry-run -o '" + (tmp.path / "dry").string() + "'");
+    ASSERT_EQ(dry.exit_code, 0) << dry.out;
+    EXPECT_NE(dry.out.find("500 iterations (the default auto cap), not the typical plateau stop"),
+              std::string::npos) << dry.out;
+    EXPECT_FALSE(fs::exists(tmp.path / "dry"));
+}
+
+TEST(ItersAutoCli, RemovedConfigKeyWarnsOrFailsStrictly) {
+    TempDir tmp("iters_removed_config");
+    const auto csv = write_csv(tmp);
+    const auto cfg = tmp.write("old.toml", "[segmentation]\ntol = 0.1\n");
+    const std::string base = "run '" + csv + "' -s 3 -m 10 -t 2 --dry-run -c '" + cfg + "'";
+    const auto warning = run_cli(tmp, base);
+    ASSERT_EQ(warning.exit_code, 0) << warning.out;
+    EXPECT_NE(warning.out.find("Unknown config key 'tol' in [segmentation]; this key was removed"),
+              std::string::npos) << warning.out;
+    EXPECT_NE(warning.out.find("iters = \"auto\""), std::string::npos) << warning.out;
+    const auto strict = run_cli(tmp, base + " --strict-config");
+    EXPECT_EQ(strict.exit_code, 1) << strict.out;
+    EXPECT_NE(strict.out.find("this key was removed"), std::string::npos) << strict.out;
 }
 
 // The automatic stop at t + 50 equals a fixed run of that many iterations,

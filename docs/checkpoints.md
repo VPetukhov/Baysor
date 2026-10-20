@@ -19,16 +19,16 @@ that was never interrupted, byte for byte.
 | --- | --- |
 | After molecule clustering | The clustering. |
 | During the segmentation iterations, every `--checkpoint-interval` (default `30m`) | All iterations up to the checkpoint. |
-| Before the last tenth of the iterations, if a tenth of the interval has passed since the previous checkpoint | The iterations before that point. |
+| Before the final 50-iteration vote window, if a tenth of the interval has passed since the previous checkpoint | The iterations before that point. |
 | After the segmentation | The whole segmentation, including the [expected-count matrix](outputs.md#expected-counts): a failure in the NCV colors, the polygons or the output files needs only these steps again. |
 
 Loading, confidence estimation and the molecule graph are not saved: they
 take about 5 % of a run and are recomputed on resume.
 
-There are no checkpoints during the last tenth of the iterations, whose
-assignments feed the final vote, and none during the iterations when
-`--tol` is above 0. A run interrupted there resumes from the checkpoint
-before. With [`--iters auto`](run.md#iters-auto) the vote window follows the
+There are no checkpoints during the final vote window (50 iterations, or all
+iterations for shorter runs), whose assignments feed the final vote. A run
+interrupted there resumes from the checkpoint before it. With the default
+[`--iters auto`](run.md#iters-auto), the vote window follows the
 iteration at which the plateau rule fires: that iteration takes the place of
 the checkpoint before the window, and the resumed run stops at the same
 iteration as the uninterrupted one.
@@ -65,6 +65,10 @@ ileum); it is absent with `--no-expected-counts`.
 
 ## Resume
 
+Checkpoint format **v5** reflects the changed iteration default and stored
+parameters. Older checkpoints (including v4) are refused with a format-version
+message; start a new run or resume with the binary that wrote them.
+
 Rerun the same command with `--resume`. Baysor checks that the checkpoint
 belongs to this run:
 
@@ -76,7 +80,7 @@ belongs to this run:
   [`[qc]`](configuration.md#qc) thresholds, whose `qc_flags` column is
   computed after the segmentation; `--no-expected-counts` /
   `[segmentation] expected_counts` is part of the check, because the
-  expected counts are summed during the last tenth of the iterations, where
+  expected counts are summed during the final vote window, where
   there are no checkpoints, so a checkpoint written without them cannot
   provide them; the coordinate bounds of `--crop auto`
   are part of the check, and a resumed `--crop auto` run reuses them instead

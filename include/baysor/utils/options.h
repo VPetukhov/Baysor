@@ -65,8 +65,7 @@ struct SegmentationOptions {
     int cluster_basis_sample_size = 100000;
     double prior_segmentation_confidence = 0.2;
     int iters = 500;      ///< iterations; with iters_auto, the cap
-    bool iters_auto = false;  ///< `--iters auto`: stop at a plateau of the loop (at most `iters`)
-    double tol = 0.0;     ///< convergence tolerance for main BMM loop (0 = run all iters, matching Julia)
+    bool iters_auto = true;  ///< default: stop at a plateau of the loop (at most `iters`)
     int n_cells_init = 0;
     bool expected_counts = true;  ///< also write the expected-count matrix (layer `expected`)
     std::string nuclei_genes;

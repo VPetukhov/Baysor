@@ -56,7 +56,7 @@ extern template struct MvNormal<3>;
 
 /// Adjust covariance matrix to ensure positive-definiteness
 template<int N>
-void adjust_cov_matrix(Eigen::Matrix<double, N, N>& sigma, double cov_modifier = 1e-4, double tol = 1e-10);
+void adjust_cov_matrix(Eigen::Matrix<double, N, N>& sigma, double cov_modifier = 1e-4, double tolerance = 1e-10);
 
 /// Adjust covariance by shape prior (shrinkage toward expected cell size)
 template<int N>

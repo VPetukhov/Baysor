@@ -45,8 +45,27 @@ Start with [Cell segmentation](run.md) for a working command.
   in C++; setting either makes `run` exit with an error.
 
 New controls include Parquet output, molecule-clustering alternatives,
-quality filtering, coordinate crops and convergence tolerance. See the
+quality filtering, coordinate crops and automatic plateau stopping. See the
 [CLI reference](cli.md) rather than translating old commands flag by flag.
+
+## Changed iteration default {#iteration-default}
+
+The C++ default is now `--iters auto`: stop at a plateau, then run the final
+50-iteration vote window, capped at **500 iterations**. Default outputs change
+by design. Validation found similar accuracy/admixture within run-to-run noise,
+about 2-3 % more cells on real data (almost all small fragments), and 15-37 %
+less whole-run CPU on the release suite and large slides.
+
+To get the previous default segmentation, add **`--iters 500`**, or set
+`iters = 500` in `[segmentation]`. A numeric `--iters N` remains a fixed count;
+`--iters auto:N` (config `iters = "auto:N"`) sets an automatic cap. See
+[Choosing `--iters`](run.md#choosing-iters).
+
+`--tol` has been removed: use `--iters auto` instead. There is no exact
+replacement for its old tolerance-dependent stop. Remove the `tol` key from
+old configs; it now produces an unknown-key warning with a migration hint, or
+an error with `--strict-config`. Checkpoint format v5 rejects older checkpoints;
+resume those with their original binary or start a fresh run.
 
 ## Config files
 

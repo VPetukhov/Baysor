@@ -147,6 +147,10 @@ static std::string julia_flag_hint(int argc, char* argv[]) {
                        ". See " + docs_url("migrating") + ".";
             }
         }
+        if (arg == "--tol" || arg.rfind("--tol=", 0) == 0) {
+            return "Removed flag '--tol': use --iters auto (the default) for plateau stopping, "
+                   "or --iters 500 for the previous fixed default. See " + docs_url("migrating", "iteration-default") + ".";
+        }
         if (arg.rfind("--config.", 0) == 0) {
             return "Julia-era dotted overrides such as '" + arg +
                    "' are not supported: use the flat CLI flags or edit the TOML "
@@ -210,7 +214,6 @@ static ResourceEstimate estimate_for_run(
     inputs.ncv_colors = ncv_colors;
     inputs.plot = plot;
     inputs.expected_counts = seg_opts.expected_counts;
-    inputs.tol_positive = seg_opts.tol > 0.0;
     return estimate_resources(inputs);
 }
 
@@ -763,13 +766,6 @@ int cmd_run(
             spdlog::info("Segmentation restored from the checkpoint.");
         } else {
             set_stage("segmentation");
-            if (opts.segmentation.tol > 0.0) {
-                spdlog::warn("--tol {} rarely triggers below about 0.1: the stochastic EM loop has a "
-                             "dataset-specific change floor (0.9-18% of molecules per iteration), so "
-                             "higher tolerances stop in the fast phase and lower ones never fire. "
-                             "`--iters auto` stops at a plateau instead (see {}).",
-                             opts.segmentation.tol, docs_url("run", "choosing-iters"));
-            }
             spdlog::info("Initializing BmmData ({}D)...", N);
             // adj_list is not needed afterwards: move it instead of keeping two copies.
             auto bm_data = initialize_bmm_data<N>(
@@ -781,8 +777,8 @@ int cmd_run(
             }
 
             // Vote window: fixed 50 iterations (or `n_iters` if smaller),
-            // independent of --iters above 50. The default 500 keeps the
-            // historical depth of 50, so default outputs are unchanged.
+            // independent of --iters above 50. Explicit --iters 500 keeps
+            // the historical depth and the previous default segmentation.
             int history_depth = vote_window_depth(n_iters);
 
             BmmLoopControl control;
@@ -812,14 +808,11 @@ int cmd_run(
             // the plateau rule fires (or at the cap), so that iteration is the
             // last one with a checkpoint.
             const bool checkpoints_on = checkpoints.options().enabled;
-            const int cap_checkpoint_iter = (opts.segmentation.tol > 0.0) ? 0 : n_iters - history_depth;
+            const int cap_checkpoint_iter = n_iters - history_depth;
             auto last_checkpoint_iter = [&]() {
                 return (iters_auto && control.plateau_iter > 0) ? control.plateau_iter : cap_checkpoint_iter;
             };
             const double interval = checkpoints.options().interval_seconds;
-            if (checkpoints_on && interval > 0 && opts.segmentation.tol > 0.0) {
-                spdlog::info("No checkpoints during the segmentation iterations with --tol > 0.");
-            }
             control.after_iteration = [&](int iter, bool can_checkpoint) {
                 run_control::test_interrupt_point("bmm:" + std::to_string(iter));
                 const int last_ckpt = last_checkpoint_iter();
@@ -843,8 +836,8 @@ int cmd_run(
                 spdlog::info("Running segmentation (--iters auto: stop at a plateau, at most {} iters, "
                              "history_depth={})...", n_iters, history_depth);
             } else {
-                spdlog::info("Running segmentation ({} iters, history_depth={}, tol={})...", // GCOVR_EXCL_LINE: gcov artifact
-                             n_iters, history_depth, opts.segmentation.tol);
+                spdlog::info("Running segmentation ({} fixed iters, history_depth={})...", // GCOVR_EXCL_LINE: gcov artifact
+                             n_iters, history_depth);
             }
             run_control::set_deferrable(checkpoints_on && control.start_iter <= last_checkpoint_iter());
             // Julia hardcodes min_n_samples=2 in drop_unused_components! — match that exactly.
@@ -857,7 +850,6 @@ int cmd_run(
                 /*freeze_composition=*/false,
                 /*freeze_position=*/false,
                 /*freeze_components=*/false,
-                opts.segmentation.tol,
                 /*min_molecules_display=*/min_mols,
                 &control);
             run_control::set_deferrable(false);
@@ -1811,8 +1803,9 @@ int main(int argc, char* argv[]) {
         "Ignore z-column in the data");
     run->add_option_function<std::string>("--iters",
         [&opts](const std::string& v) { parse_iters_spec(v, opts.segmentation); },
-        "Number of segmentation iterations (default: 500), or 'auto' to stop at a plateau of the "
-        "loop (at most 500 iterations; 'auto:N': at most N)")
+        "Segmentation iterations: 'auto' (default) stops at a plateau, capped at 500; "
+        "'auto:N' sets cap N; a number N runs exactly N iterations "
+        "(--iters 500 reproduces the previous default)")
         ->type_name("N|auto[:N]")
         ->check([](const std::string& v) {
             try {
@@ -1823,9 +1816,6 @@ int main(int argc, char* argv[]) {
                 return std::string(e.what());
             }
         });
-    run->add_option("--tol", opts.segmentation.tol,
-        "Convergence tolerance: stop when <tol fraction of molecules change assignment "
-        "over 20 consecutive iterations. 0 = always run all --iters (default: 0)");
     run->add_option("--n-cells-init", opts.segmentation.n_cells_init,
         "Initial number of cells (default: auto)");
     run->add_option("--unassigned-prior-label", opts.prior.unassigned_label,
@@ -2034,10 +2024,6 @@ int main(int argc, char* argv[]) {
             }
             if (opts.segmentation.scale > 0) {
                 opts.prior.estimate_scale_from_prior = false;
-            }
-            if (opts.segmentation.iters_auto && opts.segmentation.tol > 0.0) {
-                spdlog::error("--iters auto and --tol > 0 are two different stopping rules; use one of them.");
-                return 1;
             }
             if (opts.prior.type == PriorInputType::None && opts.segmentation.scale <= 0) {
                 spdlog::error("Either prior_segmentation or --scale must be provided.");

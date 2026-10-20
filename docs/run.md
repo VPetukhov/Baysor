@@ -160,8 +160,9 @@ pointwise fixed point.
 
 The final assignment is a majority vote over the last iterations of the loop.
 That vote window is now fixed at **50 iterations** (or all iterations when
-`--iters` is smaller), independent of `--iters`. The default `--iters 500` keeps
-the historical window of 50, so its output is unchanged. `--iters N` only decides
+the iteration cap or fixed count is smaller), independent of `--iters`.
+An explicit `--iters 500` keeps the previous default's window and segmentation.
+`--iters N` only decides
 where the loop stops: above 50, a larger `N` gives a *different* answer, not a
 more converged one. The cell count keeps drifting by about 1-3 % per 100
 iterations, and extra iterations act as a hidden regularizer on the number of
@@ -183,31 +184,40 @@ stable` is printed when it is at most 2 %.
 
 ### Choosing `--iters`
 
-`--iters 500` (the default) is a good choice for every dataset:
+**The default is `--iters auto`: stop at the plateau, with a cap of 500.**
+An explicit number still means a **fixed** count, not an automatic cap:
 
-- going from 500 to 1,500 iterations changes accuracy by -0.013 ... +0.013
-  (mean -0.0003) over 10 simulated datasets, i.e. within the run-to-run noise;
-- past about 300 iterations the result changes less than between two runs that
-  differ only in the input row order;
-- the cell count keeps drifting by 1-3 % per 100 iterations even after 4,000
-  iterations, so a larger `--iters` gives a different answer rather than a more
-  converged one.
+| CLI | `[segmentation]` config | Meaning |
+| --- | --- | --- |
+| omitted or `--iters auto` | omitted or `iters = "auto"` | Plateau stop, at most 500 iterations. |
+| `--iters N` | `iters = N` | Exactly *N* iterations, with no plateau stop. |
+| `--iters auto:N` | `iters = "auto:N"` | Plateau stop, at most *N* iterations. |
 
-This is why the vote window is fixed at 50 and `--iters` is not a convergence
-knob. The stability line reports the drift; it is normal and does not mean the
-result is wrong.
+To reproduce the **previous default segmentation**, pass `--iters 500` or set
+`iters = 500`. Existing pipelines with an explicit numeric iteration count
+keep their fixed-count behaviour. CLI values override the config.
 
-`--tol` is the legacy stopping rule: it stops when the maximum per-iteration
-change over 20 iterations falls below `tol`. Because the change floor is
-dataset-specific, tolerances below about 0.1 almost never fire on real data, and
-tolerances that do fire stop in the fast phase. Because of that, Baysor warns
-whenever `--tol > 0`; the semantics are unchanged. `--iters auto` (below)
-stops after the fast phase instead and cannot be combined with `--tol`.
+This default deliberately changes outputs: on the validation datasets, accuracy
+and admixture stayed within run-to-run noise, real data gained about 2-3 % cells
+(almost all fragments below `min_molecules_per_cell`), and whole-run CPU fell
+by about 15-37 % on the release suite and large slides. Details are below.
+
+More iterations are not a convergence knob: the cell count keeps drifting by
+1-3 % per 100 iterations even after 4,000 iterations. Past about 300 iterations
+the result changes less than between runs with different input row orders;
+going from 500 to 1,500 iterations changed simulated accuracy by -0.013 ...
++0.013 (mean -0.0003). The stability line reports this normal drift, not an
+error. The vote window stays fixed at 50.
+
+The [resource estimate](resources.md#predict-resources-before-a-run-dry-run)
+assumes the full 500-iteration default cap, not a typical early stop. It retains
+the 500-iteration calibration even for other `--iters` values.
 
 ### `--iters auto` {#iters-auto}
 
 `--iters auto` stops the loop when it has reached its plateau instead of after a
-fixed number of iterations. It is opt-in: the default stays `--iters 500`.
+fixed number of iterations. This is the default, including when the config
+omits `iters`.
 
 The rule is checked every third iteration (the split period) from iteration 150
 on. It fires at the first iteration *t* where both hold:
@@ -222,7 +232,7 @@ The loop then runs the 50-iteration vote window after *t* and stops at *t* + 50.
 The result is exactly the result of `--iters` *t* + 50, including
 `assignment_confidence`, `lifespan` and the expected-count layer. Without a
 plateau by iteration 450 the run ends at the cap of 500 iterations with the
-default result; `--iters auto:N` sets another cap (the rule may then fire up to
+fixed `--iters 500` result; `--iters auto:N` sets another cap (the rule may then fire up to
 iteration *N* − 50). In the config file use `iters = "auto"` or
 `iters = "auto:800"` in `[segmentation]`.
 
@@ -243,9 +253,9 @@ orders each, and the 70 crops of the benchmark suite's quick tier:
 
 - the plateau comes after a median of about 250-270 iterations, so about 300-330
   iterations run; the stop does not move later on larger inputs;
-- accuracy and admixture are the same as with the default within run-to-run
-  noise, and about 97-99 % of the cells match the default result, more than
-  between two default runs with a different input row order (85-92 %);
+- accuracy and admixture are the same as with fixed `--iters 500` within
+  run-to-run noise, and about 97-99 % of the cells match that result, more than
+  between two fixed runs with a different input row order (85-92 %);
 - the segmentation stage takes 30-40 % less time and the whole run 15-45 % less
   CPU time: about a third on large slides, less where molecule clustering
   dominates (panels of thousands of genes);
@@ -255,10 +265,7 @@ orders each, and the 70 crops of the benchmark suite's quick tier:
   cells above it stays about the same;
 - on some datasets (ISS and CosMx whole-transcriptome crops in the benchmark
   suite) the cell count drifts until the cap, and the run takes the full 500
-  iterations with the default result.
-
-`--iters auto` is not the default because it changes every result, even though
-no accuracy is lost.
+  iterations with the fixed `--iters 500` result.
 
 The convergence panel of the segmentation report (`-p`) shows the same
 statistics: the number of cells above each size threshold per iteration, its

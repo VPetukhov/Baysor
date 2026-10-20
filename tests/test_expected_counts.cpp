@@ -88,12 +88,12 @@ baysor::BmmData<2> make_overlapping_blobs(int n_per_blob) {
     return data;
 }
 
-void run_bmm(baysor::BmmData<2>& data, double tol = 0.0) {
+void run_bmm(baysor::BmmData<2>& data) {
     baysor::bmm(data, /*min_molecules_drop=*/2, /*n_iters=*/9,
                 /*assignment_history_depth=*/4, /*verbose=*/false,
                 /*component_split_step=*/3, /*refine=*/true,
                 /*freeze_composition=*/false, /*freeze_position=*/false,
-                /*freeze_components=*/false, tol);
+                /*freeze_components=*/false);
 }
 
 } // namespace
@@ -229,22 +229,22 @@ TEST(ExpectedCounts, MatrixSumsCellWeightsPerGeneAndSkipsNoise) {
 
 TEST(ExpectedCounts, BmmAccumulationDoesNotChangeTheSegmentation) {
     PoolSizeGuard guard(3);
-    for (double tol : {0.0, 1e-9}) {
+    {
         auto plain = make_overlapping_blobs(400);
-        run_bmm(plain, tol);
+        run_bmm(plain);
 
         auto with = make_overlapping_blobs(400);
         ExpectedCountsAccumulator acc;
         with.expected_counts = &acc;
-        run_bmm(with, tol);
+        run_bmm(with);
 
-        EXPECT_EQ(with.assignment, plain.assignment) << "tol " << tol;
-        EXPECT_EQ(with.assignment_confidence, plain.assignment_confidence) << "tol " << tol;
+        EXPECT_EQ(with.assignment, plain.assignment);
+        EXPECT_EQ(with.assignment_confidence, plain.assignment_confidence);
         EXPECT_FALSE(with.expected_counts_active);
         ASSERT_EQ(acc.size(), with.n_molecules());
         // Every window iteration adds one normalised vector per molecule:
-        // the sums are the window length (4 with tol = 0; 4..7 with tol > 0
-        // and two blocks; nothing is evicted with <= 3 candidates)
+        // the sums are the window length (4 iterations; nothing is evicted
+        // with <= 3 candidates).
         bool split = false;
         for (int i = 0; i < acc.size(); ++i) {
             double s = acc.noise_sum(i);
@@ -253,8 +253,7 @@ TEST(ExpectedCounts, BmmAccumulationDoesNotChangeTheSegmentation) {
                 s += acc.slot_sum(i, k);
                 n_slots += acc.slot_guid(i, k) != 0;
             }
-            if (tol == 0.0) EXPECT_NEAR(s, 4.0, 1e-4);
-            else { EXPECT_GE(s, 4.0 - 1e-4); EXPECT_LE(s, 7.0 + 1e-4); }
+            EXPECT_NEAR(s, 4.0, 1e-4);
             split |= n_slots > 1;
         }
         EXPECT_TRUE(split);

@@ -31,7 +31,7 @@ CompartmentResult segment_molecule_compartments(
     const AdjList& adj_list,
     const std::vector<double>& confidence,
     double weight_mult = 1.0,
-    double tol = 0.01,
+    double tolerance = 0.01,
     int max_iter = 500,
     bool verbose = true
 );

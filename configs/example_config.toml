@@ -25,8 +25,7 @@ estimate_scale_from_prior = true # Estimate the cell scale from the prior cells 
 scale = -1.0 # Approximate cell radius. Negative: estimated from the prior segmentation, which is then required
 scale_std = "25%" # Standard deviation of the scale across cells: a number, or a percentage of the scale
 prior_segmentation_confidence = 0.2 # Confidence of the prior segmentation, from 0 to 1
-iters = 500 # Number of iterations of the segmentation algorithm
-tol = 0.0 # Stop early once the fraction of molecules changing cell stays below this value. 0: run all iterations
+iters = "auto" # Stop at a plateau, cap 500. "auto:N": cap N; integer N: fixed N iterations
 n_cells_init = 0 # Initial number of cells. 0: estimated from the number of molecules, min_molecules_per_cell and the prior
 
 cluster_method = "mrf" # Molecule clustering used as the cell-type prior: mrf, louvain, leiden or none

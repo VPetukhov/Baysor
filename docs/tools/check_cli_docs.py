@@ -57,6 +57,10 @@ EXTERNAL_OPTIONS = {
     "--save-polygons", "--no-ncv-estimation",
 }
 
+# Removed flags may be named only in their migration instructions, not in
+# live reference pages or runnable examples elsewhere.
+MIGRATION_OPTIONS = {"docs/migrating.md": {"--tol"}}
+
 # --- config sections whose keys are user-chosen names, not config keys ----
 FREE_KEY_SECTIONS = {"plotting.images"}
 
@@ -169,7 +173,7 @@ def main():
             # 1. long options everywhere
             for tok in OPTION_TOKEN.findall(content):
                 mentioned_options.add(tok)
-                if tok not in known_options:
+                if tok not in known_options and tok not in MIGRATION_OPTIONS.get(str(rel), set()):
                     errors.append(f"{rel}: unknown option '{tok}'")
 
             if is_code:

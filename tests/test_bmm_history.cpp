@@ -182,7 +182,7 @@ TEST(AssignmentHistory, HistoryVoteMatchesRowBasedComputation) {
 // ============================================================================
 
 TEST(BmmStability, VoteWindowIsFixedAt50Above50Iterations) {
-    // The default --iters 500 keeps the historical depth of 50; every longer
+    // Explicit --iters 500 keeps the historical depth of 50; every longer
     // run uses the same window and every shorter run votes over all of it.
     EXPECT_EQ(baysor::vote_window_depth(500), 50);
     EXPECT_EQ(baysor::vote_window_depth(1000), 50);

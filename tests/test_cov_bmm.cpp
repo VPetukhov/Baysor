@@ -352,7 +352,6 @@ TEST(Cov2Bmm, VerboseLoopWithHistoryAndRefineKeepsStableComponents) {
                 /*freeze_composition=*/false,
                 /*freeze_position=*/false,
                 /*freeze_components=*/false,
-                /*tol=*/0.0,
                 /*min_molecules_display=*/5);  // differs from drop threshold
 
     EXPECT_EQ(data.n_components(), 3);
@@ -382,7 +381,6 @@ TEST(Cov2Bmm, VerboseLoopWithDropOneOmitsRedundantDiagnosticColumns) {
                 /*freeze_composition=*/false,
                 /*freeze_position=*/false,
                 /*freeze_components=*/false,
-                /*tol=*/0.0,
                 /*min_molecules_display=*/0);  // equals drop threshold
 
     EXPECT_EQ(data.n_components(), 3);
@@ -414,7 +412,6 @@ TEST(Cov2Bmm, ThreeDimensionalLoopWithSegmentsAndRefineStaysStable) {
                 /*freeze_composition=*/false,
                 /*freeze_position=*/false,
                 /*freeze_components=*/false,
-                /*tol=*/0.0,
                 /*min_molecules_display=*/3);
 
     // Both spatial groups are internally connected and far apart, so the

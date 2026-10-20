@@ -35,7 +35,7 @@ struct ClusteringOptions {
     int spatial_k = 0;
     int n_dims = 20;
     int basis_sample_size = 100000;
-    double tol = 0.01;
+    double tolerance = 0.01;
     double mrf_weight = 1.0;
     int max_iters = -1;
 };
@@ -86,7 +86,7 @@ ClusteringResult cluster_molecules_on_mrf(
     const AdjList& adj_list,
     const std::vector<double>& confidence,
     int n_clusters,
-    double tol       = 0.01,
+    double tolerance = 0.01,
     double mrf_weight = 1.0,
     int max_iters    = -1,              // -1 = auto (max(10000, n_mols/200))
     bool verbose     = true,
@@ -108,7 +108,7 @@ ClusteringResult cluster_molecules_ica(
     const AdjList& adj_list,
     const std::vector<double>& confidence,
     int n_clusters,
-    double tol       = 0.01,
+    double tolerance = 0.01,
     double mrf_weight = 1.0,
     int max_iters    = -1,
     bool verbose     = true,

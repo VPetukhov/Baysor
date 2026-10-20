@@ -2,10 +2,9 @@
 // resource estimate:
 //  - a run resumed from a BMM checkpoint (before the history window) or from
 //    the post-segmentation checkpoint writes the same expected counts as an
-//    uninterrupted run, also with --tol > 0;
+//    uninterrupted run;
 //  - `expected_counts` is part of the --resume parameter check;
-//  - the --dry-run estimate counts the accumulator (36 B / molecule, 72 B
-//    with --tol > 0).
+//  - the --dry-run estimate counts the accumulator (36 B / molecule).
 
 #include <gtest/gtest.h>
 
@@ -43,11 +42,6 @@ TEST(Wave3Estimate, CountsTheExpectedCountAccumulator) {
     const std::string report = baysor::format_estimate_report(on);
     EXPECT_NE(report.find("expected counts  on (36 B per molecule)"), std::string::npos) << report;
     EXPECT_NE(report.find("+ molecules x 36 B expected counts"), std::string::npos) << report;
-    in.tol_positive = true;
-    const auto tol = baysor::estimate_resources(in);
-    EXPECT_DOUBLE_EQ(tol.peak_rss_bytes - base, 72.0 * 1e6);
-    EXPECT_NE(baysor::format_estimate_report(tol).find("on (72 B per molecule with --tol > 0)"),
-              std::string::npos);
     in.expected_counts = false;
     const auto off = baysor::estimate_resources(in);
     EXPECT_DOUBLE_EQ(off.peak_rss_bytes, base);
@@ -169,8 +163,6 @@ TEST(Wave3Cli, ExpectedCountsOfAResumedRunMatchTheUninterruptedRun) {
         {"bmm:10", "", "continuing with iteration 11"},  // last iteration before the window
         {"bmm_final", "", "Segmentation restored from the checkpoint"},
         {"ncv", " -p", "Segmentation restored from the checkpoint"},
-        // --tol > 0: two accumulator blocks, no BMM checkpoints
-        {"bmm_final", " --tol 0.001", "Segmentation restored from the checkpoint"},
     };
     int i = 0;
     for (const auto& c : cases) {
@@ -246,7 +238,6 @@ TEST(Wave3Cli, DryRunCountsTheExpectedCountAccumulator) {
         const char* line;
     } cases[] = {
         {"", "expected counts  on (36 B per molecule)"},
-        {" --tol 0.01", "expected counts  on (72 B per molecule with --tol > 0)"},
         {" --no-expected-counts", "expected counts  off (--no-expected-counts)"},
     };
     for (const auto& c : cases) {

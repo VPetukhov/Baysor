@@ -52,7 +52,6 @@ void bmm(BmmData<N>& data,
          bool freeze_composition = false,
          bool freeze_position = false,
          bool freeze_components = false,
-         double tol = 0.0,
          int min_molecules_display = 0,  ///< display threshold (0 = same as min_molecules_drop)
          BmmLoopControl* control = nullptr);
 

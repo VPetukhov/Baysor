@@ -907,7 +907,7 @@ ClusteringResult cluster_molecules(
             if (options.n_clusters <= 1) return {};
             return cluster_molecules_ica(
                 genes, adj_list, confidence,
-                options.n_clusters, options.tol, options.mrf_weight,
+                options.n_clusters, options.tolerance, options.mrf_weight,
                 options.max_iters, verbose
             );
         case ClusterMethod::Louvain:

@@ -35,7 +35,7 @@ NoiseFitResult fit_noise_probabilities(
     const AdjList& adj_list,
     const std::vector<double>* min_confidence = nullptr,
     int max_iters = 10000,
-    double tol = 0.005,
+    double tolerance = 0.005,
     bool verbose = false
 );
 

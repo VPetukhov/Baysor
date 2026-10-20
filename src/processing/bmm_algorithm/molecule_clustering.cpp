@@ -36,7 +36,7 @@ ClusteringResult cluster_molecules_on_mrf(
     const AdjList& adj_list,
     const std::vector<double>& confidence,
     int n_clusters,
-    double tol,
+    double tolerance,
     double mrf_weight,
     int max_iters,
     bool verbose,
@@ -274,7 +274,7 @@ ClusteringResult cluster_molecules_on_mrf(
             }
         }
 
-        // Stop if last n_iters_without_update all below tol
+        // Stop if last n_iters_without_update all below tolerance
         if (iter + 1 > n_iters_without_update) {
             int look_back = std::min(n_iters_without_update + 1,
                                      static_cast<int>(max_diffs.size()));
@@ -283,7 +283,7 @@ ClusteringResult cluster_molecules_on_mrf(
                  t < static_cast<int>(max_diffs.size()); ++t) {
                 if (max_diffs[t] > worst) worst = max_diffs[t];
             }
-            if (worst < tol) {
+            if (worst < tolerance) {
                 if (verbose) spdlog::info("Clustering converged after {} iterations. Max diff: {:.4f}", iter + 1, max_diff);
                 break;
             }
@@ -300,7 +300,7 @@ ClusteringResult cluster_molecules_on_mrf(
 
     if (verbose && !max_diffs.empty()) {
         spdlog::info("Clustering stopped after {} iterations. Max diff: {:.4f}. Converged: {}",
-                     n_iters_done, max_diffs.back(), max_diffs.back() < tol ? "true" : "false");
+                     n_iters_done, max_diffs.back(), max_diffs.back() < tolerance ? "true" : "false");
     }
 
     // ---- Final M-step without pseudocount ----

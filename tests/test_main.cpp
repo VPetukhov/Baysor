@@ -3099,7 +3099,6 @@ TEST(BmmLoop, StableDisconnectedComponentsRemainStable) {
                 /*freeze_composition=*/false,
                 /*freeze_position=*/false,
                 /*freeze_components=*/false,
-                /*tol=*/0.0,
                 /*min_molecules_display=*/2);
 
     EXPECT_EQ(data.n_components(), 3);
@@ -3225,7 +3224,6 @@ TEST(BmmLoop, HigherDropThresholdPrunesStableSmallComponent) {
                 /*freeze_composition=*/false,
                 /*freeze_position=*/false,
                 /*freeze_components=*/false,
-                /*tol=*/0.0,
                 /*min_molecules_display=*/2);
 
     baysor::bmm(cpp_like,
@@ -3238,7 +3236,6 @@ TEST(BmmLoop, HigherDropThresholdPrunesStableSmallComponent) {
                 /*freeze_composition=*/false,
                 /*freeze_position=*/false,
                 /*freeze_components=*/false,
-                /*tol=*/0.0,
                 /*min_molecules_display=*/3);
 
     EXPECT_EQ(julia_like.n_components(), 3);
@@ -3246,46 +3243,6 @@ TEST(BmmLoop, HigherDropThresholdPrunesStableSmallComponent) {
 
     EXPECT_EQ(cpp_like.n_components(), 2);
     EXPECT_EQ(cpp_like.assignment, (std::vector<int>{1, 1, 1, 2, 2, 2, 0, 0}));
-}
-
-TEST(BmmLoop, PositiveToleranceStopsBeforeConfiguredIterations) {
-    auto fixed_iters = make_disconnected_bmm_data();
-    auto early_stop = make_disconnected_bmm_data();
-
-    constexpr int n_iters = 30;
-
-    baysor::bmm(fixed_iters,
-                /*min_molecules_drop=*/2,
-                /*n_iters=*/n_iters,
-                /*assignment_history_depth=*/n_iters,
-                /*verbose=*/false,
-                /*component_split_step=*/3,
-                /*refine=*/false,
-                /*freeze_composition=*/false,
-                /*freeze_position=*/false,
-                /*freeze_components=*/false,
-                /*tol=*/0.0,
-                /*min_molecules_display=*/2);
-
-    baysor::bmm(early_stop,
-                /*min_molecules_drop=*/2,
-                /*n_iters=*/n_iters,
-                /*assignment_history_depth=*/n_iters,
-                /*verbose=*/false,
-                /*component_split_step=*/3,
-                /*refine=*/false,
-                /*freeze_composition=*/false,
-                /*freeze_position=*/false,
-                /*freeze_components=*/false,
-                /*tol=*/0.01,
-                /*min_molecules_display=*/2);
-
-    EXPECT_EQ(fixed_iters.assignment_history.size(), static_cast<size_t>(n_iters));
-    EXPECT_EQ(fixed_iters.n_components_trace.size(), static_cast<size_t>(n_iters + 1));
-
-    EXPECT_LT(early_stop.assignment_history.size(), static_cast<size_t>(n_iters));
-    EXPECT_LT(early_stop.n_components_trace.size(), static_cast<size_t>(n_iters + 1));
-    EXPECT_EQ(early_stop.assignment, fixed_iters.assignment);
 }
 
 TEST(RunReport, GeneratesDiagnosticHtml) {
