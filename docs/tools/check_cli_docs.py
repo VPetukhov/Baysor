@@ -173,7 +173,7 @@ def main():
             # 1. long options everywhere
             for tok in OPTION_TOKEN.findall(content):
                 mentioned_options.add(tok)
-                if tok not in known_options and tok not in MIGRATION_OPTIONS.get(str(rel), set()):
+                if tok not in known_options and tok not in MIGRATION_OPTIONS.get(rel.as_posix(), set()):
                     errors.append(f"{rel}: unknown option '{tok}'")
 
             if is_code:
