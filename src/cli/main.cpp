@@ -1658,7 +1658,7 @@ int main(int argc, char* argv[]) {
             }
         }
     }
-    // With two platform flags CLI11 reports the conflict below.
+    // Two platform flags, or one twice: CLI11 reports the conflict below.
     const bool has_platform = !platform_args.empty();
     PlatformPreset preset;
 
@@ -2116,15 +2116,18 @@ int main(int argc, char* argv[]) {
                     return 1;
                 }
                 resolved_run_input = preset.transcripts_path;
+                // A prior argument replaces the vendor prior together with its
+                // unassigned label and FOV column (unless given); naming the
+                // vendor column itself keeps them.
                 if (!run_coordinates.empty()) {
-                    // A prior argument replaces the vendor prior together with
-                    // its unassigned label and FOV column (unless given).
-                    if (unassigned_label_opt->count() == 0 &&
-                            opts.prior.unassigned_label == preset.unassigned_label) {
-                        opts.prior.unassigned_label = PriorInputOptions{}.unassigned_label;
-                    }
-                    if (prior_fov_opt->count() == 0 && opts.prior.fov_column == preset.prior_fov_column) {
-                        opts.prior.fov_column.clear();
+                    if (run_coordinates != ":" + preset.prior_column) {
+                        if (unassigned_label_opt->count() == 0 &&
+                                opts.prior.unassigned_label == preset.unassigned_label) {
+                            opts.prior.unassigned_label = PriorInputOptions{}.unassigned_label;
+                        }
+                        if (prior_fov_opt->count() == 0 && opts.prior.fov_column == preset.prior_fov_column) {
+                            opts.prior.fov_column.clear();
+                        }
                     }
                     if (run_coordinates == "none") {
                         opts.prior.type = PriorInputType::None;

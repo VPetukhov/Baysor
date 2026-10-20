@@ -480,6 +480,7 @@ TEST(PlatformCli, FlagConflictsAndPositionals) {
          "already loads"},
         {"preview --cosmx " + cosmx + " extra.csv -o '" + tmp.file("p.html") + "'", "replaces the coordinates"},
         {"segfree --merscope '" + tmp.path.string() + "'", "no detected_transcripts.csv"},
+        {"run --xenium " + xen + " --xenium " + xen + out, "--xenium: At Most 1"},
         // Without a platform flag the coordinates stay required.
         {"run -m 10 -s 2.5", "coordinates"},
     };
@@ -517,6 +518,12 @@ TEST(PlatformCli, PresetRunEqualsExplicitRun) {
         EXPECT_FALSE(pa.empty()) << f;
         EXPECT_EQ(pa, baysor_test::read_text_file(tmp.path / "explicit" / f)) << f;
     }
+    // Naming the vendor column keeps its FOV column and unassigned label.
+    const auto d = run_cli(tmp, "run --cosmx '" + tx.string() + "' :cell_ID" + common + " -o '" +
+                                    tmp.file("same_column") + "'");
+    ASSERT_EQ(d.exit_code, 0) << d.out << d.err;
+    EXPECT_EQ(baysor_test::read_text_file(tmp.path / "same_column" / "segmentation.csv"),
+              baysor_test::read_text_file(tmp.path / "preset" / "segmentation.csv"));
     // The log file records the detection.
     EXPECT_TRUE(contains(baysor_test::read_text_file(tmp.path / "preset" / "segmentation_log.log"),
                          "Detected CosMx flat-file export (pre-AtoMx)"));
