@@ -63,7 +63,16 @@ Context::Context(const ReportInputs& inputs) : in(inputs), d(*inputs.data), st(i
             cluster_rgb[i] = (noise || k <= 0) ? grey : pack_rgb(categorical_color(k - 1));
         }
     }
-    if (inputs.polygons) polys = make_polygon_set(*inputs.polygons);
+    if (d.is_3d() && has_assignment) {
+        // 3D runs store one outline per cell joined over z and one polygon per
+        // z layer; draw the xy projection the way a 2D run would instead.
+        const PolygonCollection projected =
+            projected_polygons_2d(d.x, d.y, *inputs.assignment);
+        if (!projected.empty()) polys = make_polygon_set(projected);
+        else if (inputs.polygons) polys = make_polygon_set(*inputs.polygons);
+    } else if (inputs.polygons) {
+        polys = make_polygon_set(*inputs.polygons);
+    }
 
     // Cell table from the cell-stats matrix.
     if (inputs.cell_stats && inputs.cell_stat_names) {

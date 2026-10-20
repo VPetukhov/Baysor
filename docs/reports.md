@@ -271,9 +271,13 @@ layers are decoded only while shown; other images load lazily.
 - **Orientation.** All views use the image convention: x to the right, y
   growing downwards, as in the stain TIFFs, napari and Xenium Explorer. (The
   cpp-0.9.0 plots had y growing upwards.)
-- **3D data.** Molecules are projected onto x/y; cell outlines are the joined
-  2D polygons (all z-layers of a cell). The mean-z layer and the z distribution
-  show the third dimension. Stain stacks are max-projected.
+- **3D data.** Molecules are projected onto x/y. Cell outlines are the 2D
+  boundary estimate of the projected molecules with the run's assignment,
+  computed by the report exactly as for a 2D run (one outline per cell). The
+  per-layer polygons of `segmentation_polygons_3d.json` are never drawn: a
+  dense z-stack would otherwise show one outline per layer on top of each
+  other. The mean-z layer and the z distribution show the third dimension.
+  Stain stacks are max-projected.
 - **Colours carry information.** Molecules are coloured by NCV colour or by
   cluster (noise grey), never by cell id. Maps use viridis; clusters use a
   fixed categorical palette shared by all views.

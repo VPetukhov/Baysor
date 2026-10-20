@@ -448,7 +448,7 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
          "(NCV colours" + std::string(c.has_ncv ? "" : " unavailable: clusters or genes") + ") and position, and "
          "the most typical window of each group is shown, largest groups first. Click an inset to open it "
          "in a zoomable view.";
-    if (c.run) h += " Lines are the Baysor cell outlines (joined over z for 3D data).";
+    if (c.run) h += " Lines are the Baysor cell outlines (for 3D data, computed from the molecules projected onto x/y as in a 2D run).";
     h += "</p>";
     {
         std::vector<std::pair<std::string, std::string>> mm;
