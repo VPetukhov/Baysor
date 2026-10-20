@@ -1105,7 +1105,13 @@ int cmd_run(
                 cell_stats_mat(ci, ci_map["n_transcripts"]) = np;
                 cell_stats_mat(ci, ci_map["avg_confidence"]) = sum_conf / denom;
                 if (has_ac)    cell_stats_mat(ci, ci_map["avg_assignment_confidence"]) = sum_ac / denom;
-                if (has_cluster) cell_stats_mat(ci, ci_map["cluster"]) = seg.cluster_per_cell[ci];
+                // kNoClusterVote (no informative votes: every molecule of the
+                // cell has a missing gene) is reported as "no cluster".
+                if (has_cluster) {
+                    const int cell_cluster = seg.cluster_per_cell[ci];
+                    cell_stats_mat(ci, ci_map["cluster"]) =
+                        cell_cluster == kNoClusterVote ? 0 : cell_cluster;
+                }
 
                 // --- Convex hull metrics (only for cells with > 2 molecules) ---
                 if (np > 2) {

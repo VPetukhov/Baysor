@@ -178,7 +178,7 @@ static void maximize_phase(ParallelRegion& region, BmmData<N>& data,
         // Molecules without a gene label (missing gene, e.g. hidden by
         // --gene-map) do not vote: their molecule cluster is a spatial
         // interpolation, not expression evidence. A component without any
-        // informative vote gets -1 (no cluster), which the E-step reads as
+        // informative vote gets kNoClusterVote, which the E-step reads as
         // "no mismatch penalty"; 0 stays the mode of a real cluster 0.
         if (!data.cluster_per_molecule.empty()) {
             // A std::unordered_map on a per-worker arena instead of the heap:
@@ -198,7 +198,7 @@ static void maximize_phase(ParallelRegion& region, BmmData<N>& data,
                 ++n_votes;
             }
             if (n_votes == 0) {
-                data.cluster_per_cell[ci] = -1;
+                data.cluster_per_cell[ci] = kNoClusterVote;
                 return;
             }
             int best = 0, best_cnt = 0;
@@ -444,13 +444,13 @@ static void estep_phase(ParallelRegion& region, BmmData<N>& data, bool stochasti
                 // behavior, but we keep it for parity for now.
                 // Cluster penalty. A molecule without a gene label carries no
                 // expression evidence about its type, and a cell without
-                // informative votes has no mode (cluster_per_cell = -1): both
-                // are exempt (see maximize_phase).
+                // informative votes has no mode (kNoClusterVote): both are
+                // exempt (see maximize_phase).
                 if (has_clusters
                     && gene >= 0
                     && c_adj > 0
                     && c_adj < static_cast<int>(data.cluster_per_cell.size())
-                    && data.cluster_per_cell[c_idx] >= 0
+                    && data.cluster_per_cell[c_idx] != kNoClusterVote
                     && data.cluster_per_cell[c_idx] != mol_cluster) {
                     c_dens *= data.cluster_penalty_mult;
                 }

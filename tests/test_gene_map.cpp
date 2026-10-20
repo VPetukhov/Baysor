@@ -420,8 +420,9 @@ TEST(GeneMapNaSemantics, MissingGeneMoleculeGetsNoClusterMismatchPenalty) {
 }
 
 TEST(GeneMapNaSemantics, CellWithoutInformativeVotesHasNoPenalty) {
-    // mode -1: no informative molecules voted in A.
-    auto data = make_cluster_penalty_data(/*probe_gene=*/0, /*cluster_of_a=*/-1);
+    // kNoClusterVote: no informative molecules voted in A.
+    auto data = make_cluster_penalty_data(/*probe_gene=*/0,
+                                          /*cluster_of_a=*/baysor::kNoClusterVote);
     baysor::expect_dirichlet_spatial(data, /*stochastic=*/false);
     EXPECT_EQ(data.assignment[0], 1) << "a cell without informative votes has no cluster penalty";
 }
@@ -456,13 +457,13 @@ TEST(GeneMapNaSemantics, MissingGenesDoNotVoteForTheCellClusterMode) {
     ASSERT_EQ(data.cluster_per_cell.size(), 1u);
     EXPECT_EQ(data.cluster_per_cell[0], 2);
 
-    // With only missing-gene molecules the mode is "no votes" (-1).
+    // With only missing-gene molecules the mode is "no votes".
     BmmData<2> all_missing = data;
     all_missing.composition_data = {-1, -1, -1};
     all_missing.cluster_per_cell.clear();
     baysor::maximize(all_missing, /*freeze_composition=*/false, /*freeze_position=*/false);
     ASSERT_EQ(all_missing.cluster_per_cell.size(), 1u);
-    EXPECT_EQ(all_missing.cluster_per_cell[0], -1);
+    EXPECT_EQ(all_missing.cluster_per_cell[0], baysor::kNoClusterVote);
 }
 
 }  // namespace
