@@ -1,0 +1,651 @@
+#include "baysor/data_loading/platform.h"
+
+#include "baysor/data_loading/data.h"
+#include "baysor/utils/docs_links.h"
+
+#include <nlohmann/json.hpp>
+#include <tiffio.h>
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <regex>
+#include <sstream>
+#include <stdexcept>
+
+namespace fs = std::filesystem;
+
+namespace baysor {
+
+namespace {
+
+// Control and blank probes per platform (see the Platforms page for sources).
+// Xenium: negative-control probes/codewords, unused (blank/unassigned/
+// deprecated) codewords, intergenic genomic-control probes and the antisense
+// controls of the first panels.
+constexpr const char* kXeniumControls =
+    "NegControl*,BLANK_*,antisense_*,UnassignedCodeword*,DeprecatedCodeword*,Intergenic_Region*";
+// CosMx: negative probes (NegPrb* in the first exports, Negative* in AtoMx),
+// system controls and false codes.
+constexpr const char* kCosmxControls = "NegPrb*,Negative*,SystemControl*,FalseCode*";
+// MERSCOPE: blank barcodes.
+constexpr const char* kMerscopeControls = "Blank-*";
+
+// Xenium Onboard Analysis: Q-Score >= 20 marks the high-quality transcripts
+// used for the cell-feature matrix.
+constexpr double kXeniumMinQv = 20.0;
+// CosMx pixel sizes: AtoMx exports (0.12028 um/px) and the first flat files
+// of the CosMx SMI instrument, e.g. the NSCLC release (0.18 um/px).
+constexpr double kCosmxAtomxPixelUm = 0.12028;
+constexpr double kCosmxLegacyPixelUm = 0.18;
+
+std::string lower(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+bool ends_with(const std::string& s, const std::string& suffix) {
+    return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+std::string platform_docs() { return docs_url("platforms"); }
+
+[[noreturn]] void fail(Platform platform, const std::string& message) {
+    throw std::runtime_error(platform_flag(platform) + ": " + message + " See " + platform_docs());
+}
+
+bool is_file(const fs::path& p) {
+    std::error_code ec;
+    return fs::is_regular_file(p, ec);
+}
+
+bool is_dir(const fs::path& p) {
+    std::error_code ec;
+    return fs::is_directory(p, ec);
+}
+
+/// Files of `dir` (not recursive) whose lower-cased name matches `re`, sorted.
+std::vector<fs::path> files_matching(const fs::path& dir, const std::regex& re) {
+    std::vector<fs::path> out;
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        if (std::regex_match(lower(entry.path().filename().string()), re)) out.push_back(entry.path());
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+std::string names_of(const std::vector<fs::path>& paths) {
+    std::string s;
+    for (const auto& p : paths) s += (s.empty() ? "" : ", ") + p.filename().string();
+    return s;
+}
+
+const TableColumn* find_column(const std::vector<TableColumn>& columns, const std::string& name) {
+    for (const auto& c : columns) {
+        if (c.name == name) return &c;
+    }
+    return nullptr;
+}
+
+void require_columns(Platform platform, const std::string& path, const std::vector<TableColumn>& columns,
+                     const std::vector<std::string>& names) {
+    for (const auto& name : names) {
+        if (find_column(columns, name)) continue;
+        std::string available;
+        for (const auto& c : columns) available += (available.empty() ? "" : ", ") + c.name;
+        fail(platform, "'" + path + "' has no column '" + name + "' (columns: " + available + ").");
+    }
+}
+
+std::vector<TableColumn> peek_columns(Platform platform, const fs::path& path) {
+    try {
+        return peek_table_columns(path.string());
+    } catch (const std::exception& e) {
+        fail(platform, "cannot read the header of '" + path.string() + "': " + e.what());
+    }
+}
+
+/// "2.0.0" from "xenium-2.0.0.10" / "Xenium-1.0.1"; empty when there is none.
+std::string version_number(const std::string& sw_version) {
+    std::smatch m;
+    static const std::regex re(R"((\d+)\.(\d+)(?:\.(\d+))?)");
+    if (!std::regex_search(sw_version, m, re)) return "";
+    std::string v = m[1].str() + "." + m[2].str();
+    if (m[3].matched) v += "." + m[3].str();
+    return v;
+}
+
+std::string format_number(double v) {
+    std::ostringstream os;
+    os << std::setprecision(10) << v;
+    return os.str();
+}
+
+std::string shell_word(const std::string& s) {
+    if (!s.empty() && s.find_first_not_of(
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-./:=,%+@") ==
+            std::string::npos) {
+        return s;
+    }
+    std::string out = "'";
+    for (char c : s) {
+        if (c == '\'') out += "'\\''";
+        else out += c;
+    }
+    return out + "'";
+}
+
+/// Whether libtiff can decode the image; otherwise `why` says why not.
+/// Xenium Onboard Analysis 2.0+ writes JPEG 2000 tiles (compression 34712),
+/// which builds of libtiff without OpenJPEG cannot read.
+bool tiff_decodable(const fs::path& path, std::string& why) {
+    TIFFSetWarningHandler(nullptr);
+    TIFFErrorHandler old_error = TIFFSetErrorHandler(nullptr);
+    TIFF* tif = TIFFOpen(path.string().c_str(), "rm");
+    TIFFSetErrorHandler(old_error);
+    if (!tif) {
+        why = "cannot open it as a TIFF";
+        return false;
+    }
+    uint16_t compression = COMPRESSION_NONE;
+    TIFFGetFieldDefaulted(tif, TIFFTAG_COMPRESSION, &compression);
+    TIFFClose(tif);
+    if (TIFFIsCODECConfigured(compression)) return true;
+    why = "its compression (TIFF scheme " + std::to_string(compression) +
+          (compression == 34712 ? ", JPEG 2000" : "") + ") is not supported by this build";
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+// Xenium
+// ---------------------------------------------------------------------------
+
+fs::path xenium_transcripts_in(const fs::path& dir) {
+    for (const char* name : {"transcripts.parquet", "transcripts.csv.gz", "transcripts.csv"}) {
+        if (is_file(dir / name)) return dir / name;
+    }
+    return {};
+}
+
+PlatformPreset detect_xenium(const fs::path& path) {
+    const Platform platform = Platform::Xenium;
+    PlatformPreset p;
+    p.platform = platform;
+
+    fs::path dir, transcripts;
+    if (is_dir(path)) {
+        dir = path;
+        // Downloads of the first releases keep the bundle in an `outs/` folder.
+        if (!is_file(dir / "experiment.xenium") && xenium_transcripts_in(dir).empty() &&
+            is_dir(dir / "outs")) {
+            dir = dir / "outs";
+        }
+        transcripts = xenium_transcripts_in(dir);
+        if (transcripts.empty()) {
+            fail(platform, "no transcripts.parquet, transcripts.csv.gz or transcripts.csv in '" +
+                               dir.string() + "'. Pass the Xenium output directory (with experiment.xenium).");
+        }
+    } else if (is_file(path)) {
+        dir = path.parent_path().empty() ? fs::path(".") : path.parent_path();
+        if (ends_with(lower(path.filename().string()), ".xenium")) {
+            transcripts = xenium_transcripts_in(dir);
+            if (transcripts.empty()) {
+                fail(platform, "no transcripts.parquet, transcripts.csv.gz or transcripts.csv next to '" +
+                                   path.string() + "'.");
+            }
+        } else {
+            transcripts = path;
+        }
+    } else {
+        fail(platform, "'" + path.string() + "' does not exist.");
+    }
+    p.bundle_dir = dir.string();
+    p.transcripts_path = transcripts.string();
+
+    // experiment.xenium: software version, pixel size and image paths.
+    std::string sw_version, ranger_version;
+    double pixel_size = 0.0;
+    std::string focus_image;
+    const fs::path manifest = dir / "experiment.xenium";
+    if (is_file(manifest)) {
+        try {
+            std::ifstream in(manifest);
+            auto j = nlohmann::json::parse(in);
+            if (j.contains("analysis_sw_version") && j["analysis_sw_version"].is_string()) {
+                sw_version = j["analysis_sw_version"].get<std::string>();
+            }
+            if (j.contains("xenium_ranger") && j["xenium_ranger"].is_object() &&
+                j["xenium_ranger"].contains("version") && j["xenium_ranger"]["version"].is_string()) {
+                ranger_version = j["xenium_ranger"]["version"].get<std::string>();
+            }
+            if (j.contains("pixel_size") && j["pixel_size"].is_number()) {
+                pixel_size = j["pixel_size"].get<double>();
+            }
+            if (j.contains("images") && j["images"].is_object() &&
+                j["images"].contains("morphology_focus_filepath") &&
+                j["images"]["morphology_focus_filepath"].is_string()) {
+                focus_image = j["images"]["morphology_focus_filepath"].get<std::string>();
+            }
+        } catch (const std::exception& e) {
+            fail(platform, "cannot parse '" + manifest.string() + "': " + e.what());
+        }
+    }
+
+    const auto columns = peek_columns(platform, transcripts);
+    require_columns(platform, p.transcripts_path, columns, {"x_location", "y_location", "feature_name"});
+    p.x_col = "x_location";
+    p.y_col = "y_location";
+    if (find_column(columns, "z_location")) p.z_col = "z_location";
+    p.gene_col = "feature_name";
+    if (find_column(columns, "qv")) {
+        p.qv_col = "qv";
+        p.min_qv = kXeniumMinQv;
+    }
+    p.exclude_genes = kXeniumControls;
+
+    // The vendor cells: integer ids with -1 for unassigned transcripts in
+    // Xenium Onboard Analysis 1.x, string ids with "UNASSIGNED" from 2.0 on.
+    std::string schema_era;
+    if (const auto* cell = find_column(columns, "cell_id")) {
+        p.prior_column = "cell_id";
+        if (cell->kind == ColumnKind::Integer || cell->kind == ColumnKind::Float) {
+            p.unassigned_label = "-1";
+            schema_era = "1.x";
+        } else {
+            p.unassigned_label = "UNASSIGNED";
+            schema_era = "2.0+";
+        }
+    }
+
+    if (!ranger_version.empty()) {
+        p.description = "Xenium Ranger " + version_number(ranger_version) + " bundle (" + ranger_version +
+                        (sw_version.empty() ? "" : ", onboard analysis " + sw_version) + ")";
+    } else if (!sw_version.empty()) {
+        p.description = "Xenium Onboard Analysis " + version_number(sw_version) + " bundle (" + sw_version + ")";
+    } else {
+        p.description = "Xenium transcript table" +
+                        std::string(is_file(manifest) ? "" : " (no experiment.xenium; version from the columns: " +
+                                                                 (schema_era.empty() ? std::string("unknown") : schema_era) + ")");
+    }
+
+    // DAPI focus image (channel 0 from 2.0 on), registered by the pixel size.
+    if (pixel_size > 0.0) {
+        std::vector<fs::path> candidates;
+        if (!focus_image.empty()) candidates.push_back(dir / focus_image);
+        candidates.push_back(dir / "morphology_focus" / "ch0000_dapi.ome.tif");
+        candidates.push_back(dir / "morphology_focus" / "morphology_focus_0000.ome.tif");
+        candidates.push_back(dir / "morphology_focus.ome.tif");
+        for (const auto& c : candidates) {
+            if (!is_file(c)) continue;
+            std::string why;
+            if (tiff_decodable(c, why)) {
+                p.has_image = true;
+                p.image = {"dapi", c.string(), pixel_size, 0.0, 0.0};
+            } else {
+                p.image_hint = "The DAPI image " + c.string() + " is not attached: " + why +
+                               ". Convert it to an uncompressed or LZW TIFF and add --image dapi=FILE "
+                               "--image-pixel-size " + format_number(pixel_size);
+            }
+            break;
+        }
+    }
+    return p;
+}
+
+// ---------------------------------------------------------------------------
+// MERSCOPE
+// ---------------------------------------------------------------------------
+
+std::vector<fs::path> merscope_transcripts_in(const fs::path& dir) {
+    static const std::regex re(R"(.*detected_transcripts.*\.(csv|csv\.gz|parquet))");
+    return files_matching(dir, re);
+}
+
+/// micron_to_mosaic_pixel_transform.csv: a 3x3 affine matrix, whitespace
+/// separated, mapping micrometres to mosaic pixels.
+bool read_merscope_transform(const fs::path& path, double& scale, double& tx, double& ty) {
+    std::ifstream in(path);
+    std::vector<double> v;
+    std::string tok;
+    while (in >> tok) {
+        try {
+            v.push_back(std::stod(tok));
+        } catch (const std::exception&) {
+            return false;
+        }
+    }
+    if (v.size() != 9) return false;
+    // Only a uniform scale plus translation maps onto --image-pixel-size/--image-origin.
+    if (v[1] != 0.0 || v[3] != 0.0 || !(v[0] > 0.0) || std::abs(v[0] - v[4]) > 1e-9 * v[0]) return false;
+    scale = v[0];
+    tx = v[2];
+    ty = v[5];
+    return true;
+}
+
+PlatformPreset detect_merscope(const fs::path& path) {
+    const Platform platform = Platform::Merscope;
+    PlatformPreset p;
+    p.platform = platform;
+
+    fs::path dir, transcripts;
+    if (is_dir(path)) {
+        dir = path;
+        auto found = merscope_transcripts_in(dir);
+        if (found.empty()) {
+            // An experiment directory with region_* subdirectories.
+            std::vector<fs::path> regions;
+            std::error_code ec;
+            for (const auto& entry : fs::directory_iterator(dir, ec)) {
+                if (entry.is_directory(ec) && !merscope_transcripts_in(entry.path()).empty()) {
+                    regions.push_back(entry.path());
+                }
+            }
+            std::sort(regions.begin(), regions.end());
+            if (regions.size() == 1) {
+                dir = regions.front();
+                found = merscope_transcripts_in(dir);
+            } else if (regions.size() > 1) {
+                fail(platform, "'" + path.string() + "' has several regions (" + names_of(regions) +
+                                   "); pass one region directory.");
+            }
+        }
+        if (found.empty()) {
+            fail(platform, "no detected_transcripts.csv in '" + path.string() +
+                               "'. Pass the MERSCOPE region directory.");
+        }
+        if (found.size() > 1) {
+            fail(platform, "several transcript tables in '" + dir.string() + "' (" + names_of(found) +
+                               "); pass the file itself.");
+        }
+        transcripts = found.front();
+    } else if (is_file(path)) {
+        dir = path.parent_path().empty() ? fs::path(".") : path.parent_path();
+        transcripts = path;
+    } else {
+        fail(platform, "'" + path.string() + "' does not exist.");
+    }
+    p.bundle_dir = dir.string();
+    p.transcripts_path = transcripts.string();
+
+    const auto columns = peek_columns(platform, transcripts);
+    require_columns(platform, p.transcripts_path, columns, {"global_x", "global_y", "gene"});
+    p.x_col = "global_x";
+    p.y_col = "global_y";
+    if (find_column(columns, "global_z")) p.z_col = "global_z";
+    p.gene_col = "gene";
+    p.exclude_genes = kMerscopeControls;
+    if (find_column(columns, "cell_id")) {
+        p.prior_column = "cell_id";
+        p.unassigned_label = "-1";
+        p.description = "MERSCOPE region (" + transcripts.filename().string() + " with cell_id)";
+    } else {
+        p.description = "MERSCOPE region (" + transcripts.filename().string() +
+                        " without cell_id: no vendor cells to use as the prior)";
+    }
+
+    // The mosaic DAPI planes are whole-slide images of several GB: they are
+    // not attached by default; the log names the flags that attach one.
+    const fs::path images = dir / "images";
+    double scale = 0.0, tx = 0.0, ty = 0.0;
+    if (is_dir(images) && read_merscope_transform(images / "micron_to_mosaic_pixel_transform.csv", scale, tx, ty)) {
+        static const std::regex re(R"(mosaic_dapi_z(\d+)\.tiff?)");
+        auto planes = files_matching(images, re);
+        if (!planes.empty()) {
+            // The middle z plane (z3 of the usual seven).
+            fs::path plane = planes[planes.size() / 2];
+            for (const auto& candidate : planes) {
+                if (lower(candidate.filename().string()) == "mosaic_dapi_z3.tif") plane = candidate;
+            }
+            const double pixel_um = 1.0 / scale;
+            p.image_hint = "The DAPI mosaic is not attached (a whole-slide image of several GB); to show it "
+                           "in the reports add --image dapi=" + shell_word(plane.string()) +
+                           " --image-pixel-size " + format_number(pixel_um) + " --image-origin " +
+                           format_number(-tx * pixel_um) + "," + format_number(-ty * pixel_um);
+        }
+    }
+    return p;
+}
+
+// ---------------------------------------------------------------------------
+// CosMx
+// ---------------------------------------------------------------------------
+
+/// Pixel size from an AtoMx fov_positions_file, which lists every FOV corner
+/// both in pixels and in millimetres; 0 when the file has no such pairs.
+double cosmx_pixel_size_from_fovs(const fs::path& fov_file) {
+    std::vector<TableColumn> columns;
+    try {
+        columns = peek_table_columns(fov_file.string());
+    } catch (const std::exception&) {
+        return 0.0;
+    }
+    std::vector<double> ratios;
+    for (const char* axis : {"x", "y"}) {
+        const std::string px_col = std::string(axis) + "_global_px";
+        const std::string mm_col = std::string(axis) + "_global_mm";
+        if (!find_column(columns, px_col) || !find_column(columns, mm_col)) return 0.0;
+        const auto px = read_double_column(fov_file.string(), px_col);
+        const auto mm = read_double_column(fov_file.string(), mm_col);
+        for (size_t i = 0; i < px.size() && i < mm.size(); ++i) {
+            if (std::isfinite(px[i]) && std::isfinite(mm[i]) && std::abs(px[i]) >= 1000.0) {
+                ratios.push_back(mm[i] * 1000.0 / px[i]);
+            }
+        }
+    }
+    if (ratios.empty()) return 0.0;
+    std::nth_element(ratios.begin(), ratios.begin() + ratios.size() / 2, ratios.end());
+    // Rounded to the precision NanoString documents (0.12028 um).
+    return std::round(ratios[ratios.size() / 2] * 1e5) / 1e5;
+}
+
+PlatformPreset detect_cosmx(const fs::path& path) {
+    const Platform platform = Platform::Cosmx;
+    PlatformPreset p;
+    p.platform = platform;
+    static const std::regex tx_re(R"(.*tx_file.*\.(csv|csv\.gz|parquet))");
+
+    fs::path dir, transcripts;
+    if (is_dir(path)) {
+        dir = path;
+        auto found = files_matching(dir, tx_re);
+        if (found.empty()) {
+            fail(platform, "no *_tx_file.csv(.gz) in '" + dir.string() +
+                               "'. Pass the CosMx flat-file directory or the transcript file.");
+        }
+        if (found.size() > 1) {
+            fail(platform, "several transcript files in '" + dir.string() + "' (" + names_of(found) +
+                               "); pass the file itself.");
+        }
+        transcripts = found.front();
+    } else if (is_file(path)) {
+        dir = path.parent_path().empty() ? fs::path(".") : path.parent_path();
+        transcripts = path;
+    } else {
+        fail(platform, "'" + path.string() + "' does not exist.");
+    }
+    p.bundle_dir = dir.string();
+    p.transcripts_path = transcripts.string();
+
+    const auto columns = peek_columns(platform, transcripts);
+    require_columns(platform, p.transcripts_path, columns, {"target"});
+    p.gene_col = "target";
+    if (find_column(columns, "z")) p.z_col = "z";
+    p.exclude_genes = kCosmxControls;
+
+    const bool atomx = find_column(columns, "cell") != nullptr;
+    std::string export_name = atomx ? "AtoMx flat-file export" : "flat-file export (pre-AtoMx)";
+    if (find_column(columns, "x_global_px") && find_column(columns, "y_global_px")) {
+        p.x_col = "x_global_px";
+        p.y_col = "y_global_px";
+        // The matching fov_positions_file: same prefix, else the only one.
+        fs::path fov_file;
+        const std::string name = transcripts.filename().string();
+        const auto pos = name.find("tx_file");
+        if (pos != std::string::npos) {
+            for (const char* ext : {".csv", ".csv.gz"}) {
+                const fs::path cand = dir / (name.substr(0, pos) + "fov_positions_file" + ext);
+                if (is_file(cand)) { fov_file = cand; break; }
+            }
+        }
+        if (fov_file.empty()) {
+            static const std::regex fov_re(R"(.*fov_positions_file.*\.(csv|csv\.gz))");
+            auto fovs = files_matching(dir, fov_re);
+            if (fovs.size() == 1) fov_file = fovs.front();
+        }
+        const double fitted = fov_file.empty() ? 0.0 : cosmx_pixel_size_from_fovs(fov_file);
+        if (fitted > 0.0) {
+            p.coordinate_scale = fitted;
+            p.coordinate_note = "pixels x " + format_number(fitted) + " um (from " +
+                                fov_file.filename().string() + ")";
+        } else if (atomx) {
+            p.coordinate_scale = kCosmxAtomxPixelUm;
+            p.coordinate_note = "pixels x " + format_number(kCosmxAtomxPixelUm) + " um (AtoMx pixel size)";
+        } else {
+            p.coordinate_scale = kCosmxLegacyPixelUm;
+            p.coordinate_note = "pixels x " + format_number(kCosmxLegacyPixelUm) +
+                                " um (pixel size of the pre-AtoMx CosMx SMI exports)";
+        }
+    } else if (find_column(columns, "x_global_mm") && find_column(columns, "y_global_mm")) {
+        p.x_col = "x_global_mm";
+        p.y_col = "y_global_mm";
+        p.coordinate_scale = 1000.0;
+        p.coordinate_note = "millimetres x 1000";
+    } else if (find_column(columns, "x") && find_column(columns, "y")) {
+        // Stitched micron tables, e.g. Proseg's stitch-cosmx.jl output.
+        p.x_col = "x";
+        p.y_col = "y";
+        p.coordinate_note = "micrometres";
+        export_name = "transcript table in micrometres";
+    } else {
+        fail(platform, "'" + p.transcripts_path +
+                           "' has no x_global_px/y_global_px, x_global_mm/y_global_mm or x/y columns.");
+    }
+    p.description = "CosMx " + export_name;
+
+    // Cell ids are numbered within each FOV; 0 marks unassigned transcripts.
+    if (find_column(columns, "cell_ID")) {
+        p.prior_column = "cell_ID";
+        p.unassigned_label = "0";
+        if (find_column(columns, "fov")) p.prior_fov_column = "fov";
+    }
+    return p;
+}
+
+}  // namespace
+
+std::string platform_flag(Platform platform) {
+    switch (platform) {
+        case Platform::Xenium: return "--xenium";
+        case Platform::Merscope: return "--merscope";
+        case Platform::Cosmx: return "--cosmx";
+    }
+    return "";  // GCOVR_EXCL_LINE: unreachable
+}
+
+std::string platform_name(Platform platform) {
+    switch (platform) {
+        case Platform::Xenium: return "Xenium";
+        case Platform::Merscope: return "MERSCOPE";
+        case Platform::Cosmx: return "CosMx";
+    }
+    return "";  // GCOVR_EXCL_LINE: unreachable
+}
+
+PlatformPreset detect_platform_bundle(Platform platform, const std::string& path) {
+    if (path.empty()) fail(platform, "expects a bundle directory or transcript file.");
+    switch (platform) {
+        case Platform::Xenium: return detect_xenium(path);
+        case Platform::Merscope: return detect_merscope(path);
+        case Platform::Cosmx: return detect_cosmx(path);
+    }
+    fail(platform, "unknown platform");  // GCOVR_EXCL_LINE: unreachable
+}
+
+void apply_platform_preset(const PlatformPreset& preset, RunOptions& opts) {
+    auto& m = opts.molecules;
+    m.x_col = preset.x_col;
+    m.y_col = preset.y_col;
+    if (!preset.z_col.empty()) m.z_col = preset.z_col;
+    m.gene_col = preset.gene_col;
+    m.qv_col = preset.qv_col;
+    m.min_qv = preset.min_qv;
+    m.coordinate_scale = preset.coordinate_scale;
+    m.exclude_genes = preset.exclude_genes;
+    m.min_molecules_per_gene = preset.min_molecules_per_gene;
+    m.min_molecules_per_cell = preset.min_molecules_per_cell;
+    opts.segmentation.prior_segmentation_confidence = preset.prior_segmentation_confidence;
+    if (!preset.prior_column.empty()) {
+        opts.prior.type = PriorInputType::Column;
+        opts.prior.column_name = preset.prior_column;
+        opts.prior.path.clear();
+        opts.prior.unassigned_label = preset.unassigned_label;
+        opts.prior.fov_column = preset.prior_fov_column;
+    }
+}
+
+std::string platform_summary(const PlatformPreset& preset, bool with_prior) {
+    std::ostringstream s;
+    s << "Detected " << preset.description << "; using "
+      << fs::path(preset.transcripts_path).filename().string();
+    s << "; columns x=" << preset.x_col << " y=" << preset.y_col;
+    if (!preset.z_col.empty()) s << " z=" << preset.z_col;
+    s << " gene=" << preset.gene_col;
+    if (!preset.coordinate_note.empty()) s << "; coordinates: " << preset.coordinate_note;
+    s << "; filters: ";
+    if (preset.min_qv >= 0.0) s << preset.qv_col << " >= " << format_number(preset.min_qv) << ", ";
+    s << "exclude " << preset.exclude_genes;
+    if (!with_prior) {
+        // preview / segfree do not use a prior
+    } else if (!preset.prior_column.empty()) {
+        s << "; prior :" << preset.prior_column << " (unassigned '" << preset.unassigned_label << "'";
+        if (!preset.prior_fov_column.empty()) s << ", ids per " << preset.prior_fov_column;
+        s << ", confidence " << format_number(preset.prior_segmentation_confidence) << ")";
+    } else {
+        s << "; no vendor cell assignment (set -s/--scale or pass a prior)";
+    }
+    return s.str();
+}
+
+std::string platform_explicit_args(const PlatformPreset& preset, bool with_prior, bool with_image) {
+    std::vector<std::string> a;
+    a.push_back(shell_word(preset.transcripts_path));
+    if (with_prior && !preset.prior_column.empty()) a.push_back(":" + preset.prior_column);
+    a.insert(a.end(), {"-x", preset.x_col, "-y", preset.y_col});
+    if (!preset.z_col.empty()) a.insert(a.end(), {"-z", preset.z_col});
+    a.insert(a.end(), {"-g", preset.gene_col});
+    if (preset.min_qv >= 0.0) {
+        a.insert(a.end(), {"--qv-column", preset.qv_col, "--min-qv", format_number(preset.min_qv)});
+    }
+    if (preset.coordinate_scale != 1.0) {
+        a.insert(a.end(), {"--coordinate-scale", format_number(preset.coordinate_scale)});
+    }
+    a.insert(a.end(), {"--exclude-genes", shell_word(preset.exclude_genes),
+                       "--min-molecules-per-gene", std::to_string(preset.min_molecules_per_gene),
+                       "-m", std::to_string(preset.min_molecules_per_cell)});
+    if (with_prior) {
+        a.insert(a.end(), {"--prior-segmentation-confidence",
+                           format_number(preset.prior_segmentation_confidence)});
+        if (!preset.prior_column.empty()) {
+            // "=": a value such as -1 must not read as an option.
+            a.push_back("--unassigned-prior-label=" + shell_word(preset.unassigned_label));
+            if (!preset.prior_fov_column.empty()) {
+                a.insert(a.end(), {"--prior-fov-column", preset.prior_fov_column});
+            }
+        }
+    }
+    if (with_image && preset.has_image) {
+        a.insert(a.end(), {"--image", shell_word(preset.image.name + "=" + preset.image.path),
+                           "--image-pixel-size", format_number(preset.image.pixel_size)});
+    }
+    std::string out;
+    for (const auto& w : a) out += (out.empty() ? "" : " ") + w;
+    return out;
+}
+
+}  // namespace baysor

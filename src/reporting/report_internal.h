@@ -74,7 +74,7 @@ struct Context {
     int add_stain_window(const RasterWindow& w);
 };
 
-/// Raster and bandwidths of the smoothed maps (docs/reports.md, "Maps").
+/// Raster and bandwidths of the smoothed maps (the Reports page, "Maps").
 struct MapRaster {
     RasterWindow win;            ///< molecule bounding box + 3 h_cell margin
     double h_mol = 0.0;          ///< bandwidth of molecule-level maps, um

@@ -224,6 +224,7 @@ add_library(baysor_lib
     # Data loading
     src/data_loading/crop.cpp
     src/data_loading/data.cpp
+    src/data_loading/platform.cpp
     src/data_loading/prior_segmentation.cpp
 
     # Processing - distributions
@@ -368,6 +369,7 @@ if(BAYSOR_WITH_TESTS)
     target_compile_definitions(baysor_tests PRIVATE
         BAYSOR_CLI_PATH="$<TARGET_FILE:baysor>"
         BAYSOR_VERSION="${PROJECT_VERSION}"
+        BAYSOR_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data"
     )
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         target_compile_options(baysor_tests PRIVATE -Wno-stringop-overflow)

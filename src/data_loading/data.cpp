@@ -848,10 +848,35 @@ struct ParquetScanPlan {
     int qv = -1;
     int transcript_id = -1;
     int prior = -1;
+    int prior_fov = -1;
     int confidence = -1;
     int cluster = -1;
     int nuclei_probs = -1;
 };
+
+/// A numeric column of that name. `transcript_id` is a molecule id only when
+/// its values are numbers: MERSCOPE uses the name for the gene's transcript
+/// (e.g. ENST...).
+bool has_numeric_column(const std::shared_ptr<arrow::Schema>& schema, const std::string& name) {
+    auto field = schema->GetFieldByName(name);
+    if (!field) return false;
+    return arrow::is_integer(field->type()->id()) || arrow::is_floating(field->type()->id());
+}
+
+/// `--coordinate-scale`: input units to micrometres, x and y only.
+void scale_coordinates(std::vector<double>& x, std::vector<double>& y, double scale) {
+    if (scale == 1.0) return;
+    for (auto& v : x) v *= scale;
+    for (auto& v : y) v *= scale;
+}
+
+/// Prior label of a cell id that is unique only within its field of view
+/// (`[prior] fov_column`): "<fov>_<cell>"; the unassigned label stays as is.
+std::string fov_prior_label(const std::string& fov, const std::string& cell,
+                            const std::string& unassigned_label) {
+    if (is_unassigned_prior_value(cell, unassigned_label)) return cell;
+    return fov + "_" + cell;
+}
 
 bool row_passes_static_filters(
     double x,
@@ -878,7 +903,8 @@ bool row_passes_static_filters(
 ParquetScanPlan make_parquet_scan_plan(
     const std::shared_ptr<arrow::Schema>& schema,
     const MoleculeInputOptions& opts,
-    const std::string& prior_column_name
+    const std::string& prior_column_name,
+    const std::string& prior_fov_column = ""
 ) {
     ParquetScanPlan plan;
     plan.x = find_column_index(schema, opts.x_col);
@@ -893,6 +919,7 @@ ParquetScanPlan make_parquet_scan_plan(
     if (has_column(schema, "transcript_id")) plan.transcript_id = find_column_index(schema, "transcript_id");
     if (!prior_column_name.empty()) {
         plan.prior = find_column_index(schema, prior_column_name);
+        if (!prior_fov_column.empty()) plan.prior_fov = find_column_index(schema, prior_fov_column);
     }
     if (has_column(schema, "confidence")) plan.confidence = find_column_index(schema, "confidence");
     if (has_column(schema, "cluster")) plan.cluster = find_column_index(schema, "cluster");
@@ -1008,6 +1035,7 @@ Pass1Summary scan_parquet_pass1(
     auto plan = make_parquet_scan_plan(schema, opts, load_prior_column ? prior_column_name : "");
 
     const bool validate_qv = plan.qv >= 0 && opts.min_qv >= 0.0;
+    const bool scale_xy = opts.coordinate_scale != 1.0;
     const bool has_prior = plan.prior >= 0;
     const bool has_confidence = plan.confidence >= 0;
 
@@ -1064,6 +1092,7 @@ Pass1Summary scan_parquet_pass1(
 
                 double x = x_view.value(i);
                 double y = y_view.value(i);
+                if (scale_xy) { x *= opts.coordinate_scale; y *= opts.coordinate_scale; }
                 double z = has_z ? z_view.value(i) : 0.0;
                 double qv = has_qv ? qv_view.value(i) : 0.0;
                 if (!row_passes_static_filters(x, y, has_z, z, has_qv, qv, opts)) continue;
@@ -1091,6 +1120,7 @@ Pass1Summary scan_parquet_pass1(
 
                 double x = x_view.value(i);
                 double y = y_view.value(i);
+                if (scale_xy) { x *= opts.coordinate_scale; y *= opts.coordinate_scale; }
                 double z = has_z ? z_view.value(i) : 0.0;
                 double qv = has_qv ? qv_view.value(i) : 0.0;
                 if (!row_passes_static_filters(x, y, has_z, z, has_qv, qv, opts)) continue;
@@ -1345,6 +1375,54 @@ std::vector<double> read_double_column(const std::string& path, const std::strin
     return extract_double_column(table, col_name);
 }
 
+namespace {
+
+ColumnKind column_kind(const std::shared_ptr<arrow::DataType>& type) {
+    auto t = type;
+    if (t->id() == arrow::Type::DICTIONARY) {
+        t = std::static_pointer_cast<arrow::DictionaryType>(t)->value_type();
+    }
+    if (arrow::is_integer(t->id())) return ColumnKind::Integer;
+    if (arrow::is_floating(t->id())) return ColumnKind::Float;
+    switch (t->id()) {
+        case arrow::Type::STRING:
+        case arrow::Type::LARGE_STRING:
+        case arrow::Type::BINARY:
+        case arrow::Type::LARGE_BINARY:
+            return ColumnKind::String;
+        case arrow::Type::BOOL:
+            return ColumnKind::Bool;
+        default:
+            return ColumnKind::Other;
+    }
+}
+
+}  // namespace
+
+std::vector<TableColumn> peek_table_columns(const std::string& path) {
+    const InputFormat fmt = input_format(path);
+    std::shared_ptr<arrow::Schema> schema;
+    if ((fmt.extension == "parquet" || fmt.extension == "pq") && !fmt.compressed()) {
+        schema = get_parquet_schema(open_parquet_reader(path));
+    } else if (fmt.extension == "csv" || fmt.extension == "tsv") {
+        auto read_options = arrow::csv::ReadOptions::Defaults();
+        read_options.block_size = 1 << 20;
+        auto stream = arrow_unwrap(arrow::csv::StreamingReader::Make(
+            arrow::io::default_io_context(), open_input_stream(path, fmt.compression),
+            read_options, arrow::csv::ParseOptions::Defaults(),
+            arrow::csv::ConvertOptions::Defaults()));
+        schema = stream->schema();
+    } else {
+        throw std::runtime_error("Unsupported file format: " + path +
+                                 ". Provide a CSV/CSV.gz or Parquet file.");
+    }
+    std::vector<TableColumn> columns;
+    for (const auto& field : schema->fields()) {
+        columns.push_back({field->name(), column_kind(field->type())});
+    }
+    return columns;
+}
+
 // ============================================================================
 // Cheap streaming passes: --dry-run counting and --crop auto
 // ============================================================================
@@ -1401,12 +1479,14 @@ void scan_batch(
     NumericArrayView qv_view(qv_arr);
     StringArrayView gene_view(gene_arr);
 
+    const bool scale_xy = opts.coordinate_scale != 1.0;
     ScannedRow row;
     row.has_z = has_z;
     row.has_qv = has_qv;
     for (int64_t i = 0; i < batch->num_rows(); ++i) {
         double x = x_view.value(i);
         double y = y_view.value(i);
+        if (scale_xy) { x *= opts.coordinate_scale; y *= opts.coordinate_scale; }
         double z = has_z ? z_view.value(i) : 0.0;
         double qv = has_qv ? qv_view.value(i) : 0.0;
         if (!row_passes_static_filters(x, y, has_z, z, has_qv, qv, opts)) continue;
@@ -1445,7 +1525,26 @@ std::shared_ptr<arrow::RecordBatchReader> make_csv_stream(
         auto maybe = arrow::csv::StreamingReader::Make(
             arrow::io::default_io_context(), input, read_options, parse_options,
             convert_options);
-        if (maybe.ok()) return std::move(*maybe);
+        if (maybe.ok()) {
+            // The stream keeps the types inferred from its first block. The
+            // CosMx WTx export writes integer pixel coordinates that turn into
+            // "1e+05" further down the file, so numeric columns inferred as
+            // integers are read as float64 instead.
+            bool promoted = false;
+            for (const auto& field : (*maybe)->schema()->fields()) {
+                if (field->name() != opts.gene_col && arrow::is_integer(field->type()->id())) {
+                    convert_options.column_types[field->name()] = arrow::float64();
+                    promoted = true;
+                }
+            }
+            if (!promoted) return std::move(*maybe);
+            auto restarted = arrow::csv::StreamingReader::Make(
+                arrow::io::default_io_context(), open_input_stream(path, compression), read_options,
+                parse_options, convert_options);
+            if (restarted.ok()) return std::move(*restarted);
+            last_error = restarted.status().ToString();  // GCOVR_EXCL_LINE: the first Make succeeded
+            continue;  // GCOVR_EXCL_LINE
+        }
         last_error = maybe.status().ToString();
     }
     throw std::runtime_error("Cannot read '" + path + "': " + last_error);
@@ -1553,6 +1652,7 @@ RawTableData read_tabular_file(const std::string& path, const MoleculeInputOptio
     // Extract x, y (required)
     raw.x = extract_double_column(table, opts.x_col);
     raw.y = extract_double_column(table, opts.y_col);
+    scale_coordinates(raw.x, raw.y, opts.coordinate_scale);
 
     // Extract z (optional)
     if (!opts.force_2d && has_column(table, opts.z_col)) {
@@ -1605,7 +1705,9 @@ MoleculeData load_molecules(
 
         auto reader = open_parquet_reader(path);
         auto schema = get_parquet_schema(reader);
-        auto plan = make_parquet_scan_plan(schema, opts, load_prior_column ? prior_column_name : "");
+        auto plan = make_parquet_scan_plan(schema, opts, load_prior_column ? prior_column_name : "",
+                                           load_prior_column ? prior_opts.fov_column : "");
+        const bool scale_xy = opts.coordinate_scale != 1.0;
 
         std::vector<int> projected = {plan.x, plan.y};
         if (plan.z >= 0) projected.push_back(plan.z);
@@ -1613,6 +1715,7 @@ MoleculeData load_molecules(
         if (plan.qv >= 0) projected.push_back(plan.qv);
         if (plan.transcript_id >= 0) projected.push_back(plan.transcript_id);
         if (plan.prior >= 0) projected.push_back(plan.prior);
+        if (plan.prior_fov >= 0) projected.push_back(plan.prior_fov);
         if (plan.confidence >= 0) projected.push_back(plan.confidence);
         if (plan.cluster >= 0) projected.push_back(plan.cluster);
         if (plan.nuclei_probs >= 0) projected.push_back(plan.nuclei_probs);
@@ -1633,6 +1736,7 @@ MoleculeData load_molecules(
 
         int64_t out_idx = 0;
         int64_t row_idx = 0;
+        bool transcript_ids_numeric = true;
         InputValidator pass2_validator;  // discard problems: already reported in pass 1
         std::shared_ptr<arrow::RecordBatch> batch;
         while (true) {
@@ -1651,6 +1755,8 @@ MoleculeData load_molecules(
             if (plan.transcript_id >= 0) transcript_id_arr = batch->column(col++);
             std::shared_ptr<arrow::Array> prior_arr;
             if (plan.prior >= 0) prior_arr = batch->column(col++);
+            std::shared_ptr<arrow::Array> prior_fov_arr;
+            if (plan.prior_fov >= 0) prior_fov_arr = batch->column(col++);
             std::shared_ptr<arrow::Array> confidence_arr;
             if (plan.confidence >= 0) confidence_arr = batch->column(col++);
             std::shared_ptr<arrow::Array> cluster_arr;
@@ -1671,6 +1777,7 @@ MoleculeData load_molecules(
             NumericArrayView nuclei_probs_view(nuclei_probs_arr);
             StringArrayView gene_view(gene_arr);
             StringArrayView prior_view(prior_arr);
+            StringArrayView prior_fov_view(prior_fov_arr);
 
             std::vector<int> dict_to_gene_id;
             if (gene_view.is_dictionary()) {
@@ -1693,6 +1800,7 @@ MoleculeData load_molecules(
 
                 double x = x_view.value(i);
                 double y = y_view.value(i);
+                if (scale_xy) { x *= opts.coordinate_scale; y *= opts.coordinate_scale; }
                 double z = has_z ? z_view.value(i) : 0.0;
                 double qv = has_qv ? qv_view.value(i) : 0.0;
                 if (!row_passes_static_filters(x, y, has_z, z, has_qv, qv, opts)) continue;
@@ -1713,11 +1821,20 @@ MoleculeData load_molecules(
                 data.y[out_idx] = y;
                 if (has_z) data.z[out_idx] = z;
                 data.gene[out_idx] = gene_id;
-                if (plan.transcript_id >= 0) {
-                    data.source_transcript_id[out_idx] =
-                        static_cast<std::uint64_t>(transcript_id_view.int64_value(i));
+                if (plan.transcript_id >= 0 && transcript_ids_numeric) {
+                    try {
+                        data.source_transcript_id[out_idx] =
+                            static_cast<std::uint64_t>(transcript_id_view.int64_value(i));
+                    } catch (const std::exception&) {
+                        transcript_ids_numeric = false;  // e.g. MERSCOPE's ENST... ids
+                    }
                 }
-                if (plan.prior >= 0) prior_raw[out_idx] = prior_view.value(i);
+                if (plan.prior >= 0) {
+                    prior_raw[out_idx] = plan.prior_fov >= 0
+                        ? fov_prior_label(prior_fov_view.value(i), prior_view.value(i),
+                                          prior_opts.unassigned_label)
+                        : prior_view.value(i);
+                }
                 if (plan.confidence >= 0) {
                     data.confidence[out_idx] = confidence_view.value(i);
                 }
@@ -1736,6 +1853,10 @@ MoleculeData load_molecules(
         data.y.resize(out_idx);
         data.gene.resize(out_idx);
         if (!data.z.empty()) data.z.resize(out_idx);
+        if (!transcript_ids_numeric) {
+            spdlog::info("Column 'transcript_id' holds non-numeric values; it is not used as molecule ids.");
+            data.source_transcript_id.clear();
+        }
         if (!data.source_transcript_id.empty()) data.source_transcript_id.resize(out_idx);
         if (!data.confidence.empty()) data.confidence.resize(out_idx);
         if (!data.cluster.empty()) data.cluster.resize(out_idx);
@@ -1765,6 +1886,7 @@ MoleculeData load_molecules(
     // Extract required spatial columns
     data.x = extract_double_column(table, opts.x_col);
     data.y = extract_double_column(table, opts.y_col);
+    scale_coordinates(data.x, data.y, opts.coordinate_scale);
 
     // Extract z (optional)
     if (!opts.force_2d && has_column(table, opts.z_col)) {
@@ -1804,7 +1926,10 @@ MoleculeData load_molecules(
     if (has_column(table, opts.qv_col)) {
         qv_values = extract_double_column(table, opts.qv_col);
     }
-    if (has_column(table, "transcript_id")) {
+    if (has_column(table, "transcript_id") && !has_numeric_column(table->schema(), "transcript_id")) {
+        // CSV columns of numbers are read as numbers; text means other ids.
+        spdlog::info("Column 'transcript_id' holds non-numeric values; it is not used as molecule ids.");
+    } else if (has_column(table, "transcript_id")) {
         auto transcript_ids_d = extract_double_column(table, "transcript_id");
         data.source_transcript_id.resize(transcript_ids_d.size());
         for (size_t i = 0; i < transcript_ids_d.size(); ++i) {
@@ -1814,6 +1939,12 @@ MoleculeData load_molecules(
     std::vector<std::string> prior_raw;
     if (load_prior_column) {
         prior_raw = extract_string_column(table, prior_column_name);
+        if (!prior_opts.fov_column.empty()) {
+            const auto fovs = extract_string_column(table, prior_opts.fov_column);
+            for (size_t i = 0; i < prior_raw.size(); ++i) {
+                prior_raw[i] = fov_prior_label(fovs[i], prior_raw[i], prior_opts.unassigned_label);
+            }
+        }
     }
 
     // Validate the columns Baysor uses and drop / reject invalid rows.

@@ -278,7 +278,7 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
         legends += "</div>";
     }
     {
-        // Smoothed maps on the map raster (kernel estimates, docs/reports.md "Maps").
+        // Smoothed maps on the map raster (kernel estimates, the Reports page "Maps").
         const MapRaster& mr = *c.mr;
         const int W = mr.win.width, H = mr.win.height;
         const int T = std::max(64, c.st.map_tile);

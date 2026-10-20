@@ -1,3 +1,6 @@
+# Xenium preset for `baysor run -c xenium.toml`. `baysor run --xenium BUNDLE`
+# sets the same values, plus qv >= 20 and the unassigned label of the bundle's
+# version (-1 before Xenium Onboard Analysis 2.0); see docs/platforms.md.
 [molecules]
 x = "x_location"
 y = "y_location"
@@ -5,7 +8,7 @@ z = "z_location"
 gene = "feature_name"
 qv = "qv"
 min_molecules_per_gene = 10
-exclude_genes = "NegControl*,BLANK_*,antisense_*"
+exclude_genes = "NegControl*,BLANK_*,antisense_*,UnassignedCodeword*,DeprecatedCodeword*,Intergenic_Region*"
 min_molecules_per_cell = 50
 
 [prior]

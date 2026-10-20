@@ -14,7 +14,15 @@ baysor segfree --help
 ## Input and threads (all subcommands)
 
 Each subcommand takes one required input: a CSV / Parquet molecule table or
-Xenium `experiment.xenium` manifest. See [Input data](inputs.md).
+Xenium `experiment.xenium` manifest, or one platform flag instead. See
+[Input data](inputs.md) and [Platforms](platforms.md).
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--xenium` | — | Xenium output bundle (directory with `experiment.xenium`, or its transcript file): columns, `qv >= 20`, control filters, `-m 50`, prior `:cell_id`. Replaces the coordinates argument; for `run` the only positional argument is then the prior (`none`: no prior). |
+| `--cosmx` | — | CosMx flat-file directory or `*_tx_file.csv[.gz]`: columns, pixel size, control filters, prior `:cell_ID` per FOV. |
+| `--merscope` | — | MERSCOPE region directory or `detected_transcripts.csv`: columns, `Blank-*` filter, prior `:cell_id`. |
+| `--coordinate-scale` | `1` | Micrometres per x/y unit of the input (e.g. pixel size); coordinate bounds and the scale are in micrometres. |
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -51,7 +59,8 @@ version.
 ## Cell segmentation (`run`)
 
 The optional second input is a [prior segmentation](priors.md): a TIFF mask,
-a boundary table or `:column_name` from the molecule table.
+a boundary table or `:column_name` from the molecule table. With a platform
+flag it is the only positional argument.
 
 ### Filtering
 
@@ -97,7 +106,8 @@ See [Large datasets and resources](resources.md).
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--prior-segmentation-confidence` | `0.2` | Prior confidence in `[0, 1]`; see [Prior behavior](priors.md#prior-behavior). |
-| `--unassigned-prior-label` | `0` | Column-prior value meaning no assignment. |
+| `--unassigned-prior-label` | `0` | Column-prior value meaning no assignment. Use `--unassigned-prior-label=-1` for negative values. |
+| `--prior-fov-column` | — | Column that makes the ids of a `:column` prior unique when cells are numbered within each field of view (CosMx `cell_ID` with `fov`); labels become `<fov>_<id>`. |
 
 ### Output
 

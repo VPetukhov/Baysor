@@ -1,0 +1,88 @@
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "baysor/utils/options.h"
+
+namespace baysor {
+
+/// Vendor output bundles that `--xenium`, `--merscope` and `--cosmx` load
+/// with one flag (docs: platforms.md).
+enum class Platform {
+    Xenium,
+    Merscope,
+    Cosmx
+};
+
+/// "--xenium", "--merscope", "--cosmx".
+std::string platform_flag(Platform platform);
+/// "Xenium", "MERSCOPE", "CosMx".
+std::string platform_name(Platform platform);
+
+/// A stain image of the bundle for the HTML reports.
+struct PlatformImage {
+    std::string name;
+    std::string path;
+    double pixel_size = 0.0;  ///< micrometres per pixel
+    double origin_x = 0.0;    ///< molecule coordinates of pixel (0, 0), micrometres
+    double origin_y = 0.0;
+};
+
+/// What a platform flag detected in a bundle and the settings it applies.
+/// Every setting has an explicit flag; `explicit_args` lists them.
+struct PlatformPreset {
+    Platform platform = Platform::Xenium;
+    std::string bundle_dir;
+    std::string transcripts_path;
+    /// The detected software / export version, e.g.
+    /// "Xenium Onboard Analysis 2.0.0 bundle (xenium-2.0.0.10)".
+    std::string description;
+
+    // [molecules]
+    std::string x_col;
+    std::string y_col;
+    std::string z_col;
+    std::string gene_col;
+    std::string qv_col = "qv";
+    double min_qv = -1.0;            ///< < 0: no quality filter
+    double coordinate_scale = 1.0;   ///< micrometres per coordinate unit (x, y)
+    std::string coordinate_note;     ///< how coordinate_scale was chosen, for the log
+    std::string exclude_genes;       ///< control / blank probes
+    int min_molecules_per_gene = 10;
+    int min_molecules_per_cell = 50;
+    double prior_segmentation_confidence = 0.5;
+
+    // Vendor segmentation as a `:column` prior; empty column: none in the bundle.
+    std::string prior_column;
+    std::string unassigned_label;
+    std::string prior_fov_column;    ///< cell ids unique only within a field of view
+
+    /// DAPI image attached to the reports (run -p, preview), when cheap.
+    bool has_image = false;
+    PlatformImage image;
+    /// When the bundle has an image that is not attached: why, and the flags
+    /// that attach it (logged with reports).
+    std::string image_hint;
+};
+
+/// Inspect `path` (the bundle directory or its transcript table) and choose
+/// the transcript file, columns, units, filters and prior for its version.
+/// Reads only the manifest, file headers and small side files.
+/// Throws std::runtime_error with a user-facing message.
+PlatformPreset detect_platform_bundle(Platform platform, const std::string& path);
+
+/// Write the preset into `opts` (molecule columns, filters, -m, prior
+/// confidence and the vendor prior). Explicit config keys and flags are
+/// applied on top of the result.
+void apply_platform_preset(const PlatformPreset& preset, RunOptions& opts);
+
+/// One log line: what was detected and what is applied (the prior only
+/// `with_prior`: `run`).
+std::string platform_summary(const PlatformPreset& preset, bool with_prior = true);
+
+/// The explicit command-line arguments that reproduce the preset:
+/// "<transcripts> [:prior] -x ... -g ... --exclude-genes '...'".
+std::string platform_explicit_args(const PlatformPreset& preset, bool with_prior, bool with_image);
+
+}  // namespace baysor

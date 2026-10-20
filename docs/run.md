@@ -14,8 +14,9 @@ baysor run -m 30 -s 8 molecules.csv
 
 The input is a CSV / Parquet table with `x`, `y` and `gene` columns; optional
 `z` enables 3D segmentation. See [Input data](inputs.md) for other column
-names and [Xenium](xenium.md) for `experiment.xenium` inputs. Need the binary?
-See [Installation](installation.md).
+names. For Xenium, CosMx and MERSCOPE outputs, one flag replaces the input
+and the column options, e.g. `baysor run --xenium xenium_outs -o out`; see
+[Platforms](platforms.md). Need the binary? See [Installation](installation.md).
 
 ## Choose `-m` and scale
 

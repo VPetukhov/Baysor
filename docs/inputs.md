@@ -1,7 +1,9 @@
 # Input data
 
 Use a molecule table with one row per detected molecule. `run`, `preview` and
-`segfree` accept CSV, Parquet or a Xenium `experiment.xenium` manifest:
+`segfree` accept CSV, Parquet or a Xenium `experiment.xenium` manifest. For
+Xenium, CosMx and MERSCOPE output bundles, `--xenium`, `--cosmx` or
+`--merscope` set everything up: see [Platforms](platforms.md).
 
 ```bash
 baysor run -m 30 -s 8 -o out molecules.csv
@@ -19,7 +21,7 @@ conversion. Parquet is already compressed internally and is not gzipped.
 | `gene` | yes | Gene name. |
 | `z` | no | Numeric third coordinate; varying values enable 3D segmentation. |
 | `qv` | no | Quality value; filtered only when `--min-qv` is nonnegative. |
-| `transcript_id` | no | Numeric transcript ID, preserved in legacy output for Xenium Ranger. |
+| `transcript_id` | no | Numeric transcript ID, preserved in legacy output for Xenium Ranger. A non-numeric `transcript_id` column (MERSCOPE stores the gene's transcript there) is ignored. |
 | A prior-label column | no | Existing cell assignments, selected with `:column_name`. |
 
 Coordinates and scale must use the same units. Column names can be changed
@@ -34,13 +36,17 @@ baysor run -m 30 -s 8 -x x_location -y y_location -g feature_name \
 Input `confidence` and `cluster` columns do not bypass fitting: the CLI
 recalculates molecule confidence and computes its own clustering prior.
 
-## Xenium
+## Xenium, CosMx, MERSCOPE
 
-Prefer `experiment.xenium` to a transcript table alone. Baysor locates the
-adjacent transcript table automatically. The
-[Xenium workflow](xenium.md) includes the preset for `x_location`,
-`y_location`, `z_location`, `feature_name` and `qv`, prior labels and the
+`--xenium`, `--cosmx` and `--merscope` take the output bundle, detect its
+version and set columns, units, filters and the vendor prior; see
+[Platforms](platforms.md). A bare `experiment.xenium` manifest as the
+coordinates argument still locates the adjacent transcript table, without
+the other settings. The [Xenium workflow](xenium.md) covers priors and the
 Xenium Ranger handoff.
+
+Coordinates in other units than micrometres (CosMx pixels) are converted with
+`--coordinate-scale` (micrometres per unit), applied to x and y on loading.
 
 ## Filtering and crops
 

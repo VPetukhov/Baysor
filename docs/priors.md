@@ -48,12 +48,17 @@ above. This is the recommended mode for Xenium; see its
 [preset and workflow](xenium.md).
 
 `--unassigned-prior-label` identifies the value meaning no assignment
-(default `0`; the Xenium preset uses `UNASSIGNED`). It does not control final
+(default `0`; the [platform presets](platforms.md) use `UNASSIGNED` or `-1`
+for Xenium, `0` for CosMx and `-1` for MERSCOPE). It does not control final
 cell names. Independently of that label, a null or empty value and the
 common missing-data spellings `UNASSIGNED`, `NaN`, `NA`, `null` and `none`
 (case-insensitive) are always treated as unassigned, so a pandas column with
 `NaN` or an Xenium `UNASSIGNED` column is not read as one giant prior
 segment.
+
+Cell ids numbered within each field of view, like CosMx `cell_ID`, need the
+FOV to tell cells apart: `--prior-fov-column fov` turns the labels into
+`<fov>_<id>` (`--cosmx` sets it).
 
 ### Image masks: TIFF
 

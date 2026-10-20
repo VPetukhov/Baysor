@@ -40,6 +40,10 @@ struct MoleculeInputOptions {
     double y_max =  std::numeric_limits<double>::infinity();
     double z_min = -std::numeric_limits<double>::infinity();
     double z_max =  std::numeric_limits<double>::infinity();
+    /// Micrometres per input coordinate unit, applied to x and y on loading
+    /// (`--coordinate-scale`, config `coordinate_scale`; CosMx pixel exports).
+    /// Coordinate bounds (`--x-min`, ...) are in the scaled units.
+    double coordinate_scale = 1.0;
     /// Drop invalid input rows and continue instead of stopping when too many
     /// rows are broken (`--ignore-input-errors`, config `ignore_input_errors`).
     bool ignore_input_errors = false;
@@ -50,6 +54,10 @@ struct PriorInputOptions {
     std::string path;
     std::string column_name;
     std::string unassigned_label = "0";
+    /// For a column prior: a column whose value makes the cell ids unique
+    /// (CosMx numbers cells within each field of view). Labels become
+    /// "<fov>_<cell>"; the unassigned label is compared before combining.
+    std::string fov_column;
     int min_molecules_per_segment = 0;
     bool estimate_scale_from_prior = true;
 };
@@ -154,6 +162,9 @@ void fill_and_check_plotting_options(PlottingOptions& opts, int min_molecules_pe
 /// Load RunOptions from a TOML file. Missing keys retain defaults.
 /// Unknown sections/keys are warned about; with `strict` they are an error.
 RunOptions load_config(const std::string& path, bool strict = false);
+/// The same, starting from `base` instead of the defaults: keys missing from
+/// the file keep the values of `base` (platform presets, see platform.h).
+RunOptions load_config(const std::string& path, bool strict, const RunOptions& base);
 
 /// The TOML dump of RunOptions written by save_params_toml.
 std::string params_toml_string(const RunOptions& opts, const std::string& cli_cmd);

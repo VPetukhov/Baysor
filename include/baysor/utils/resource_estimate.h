@@ -19,7 +19,8 @@ struct ResourceEstimateInputs {
 
 /// Predicted resource use of a full `baysor run` and its uncertainty band.
 ///
-/// The model is documented in docs/resources.md ("Large datasets and resources")
+/// The model is documented on the Resources page ("Large datasets and
+/// resources")
 /// and in notes/usability/estimate-autocrop.md of the baysor-workspace; it was
 /// fitted to the cpp-0.9.0 measurements in docs/performance/.
 struct ResourceEstimate {

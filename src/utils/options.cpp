@@ -326,7 +326,7 @@ const std::unordered_map<std::string, std::unordered_set<std::string>>& known_co
             "min_molecules_per_gene", "exclude_genes", "min_molecules_per_cell",
             "confidence_nn_id", "min_qv", "ignore_input_errors",
             "x_min", "x_max", "y_min", "y_max", "z_min", "z_max",
-            "min_molecules_per_segment",
+            "min_molecules_per_segment", "coordinate_scale",
         }},
         {"data", {}},  // filled from [molecules] below
         {"segmentation", {
@@ -338,7 +338,7 @@ const std::unordered_map<std::string, std::unordered_set<std::string>>& known_co
             "estimate_scale_from_centers", "unassigned_prior_label",
         }},
         {"prior", {
-            "type", "path", "column_name", "unassigned_label",
+            "type", "path", "column_name", "unassigned_label", "fov_column",
             "min_molecules_per_segment", "estimate_scale_from_prior",
         }},
         {"plotting", {
@@ -448,7 +448,11 @@ void check_config_schema(const TomlDoc& doc, bool strict) {
 } // anonymous namespace
 
 RunOptions load_config(const std::string& path, bool strict) {
-    RunOptions opts;
+    return load_config(path, strict, RunOptions{});
+}
+
+RunOptions load_config(const std::string& path, bool strict, const RunOptions& base) {
+    RunOptions opts = base;
 
     if (path.empty()) return opts;
 
@@ -483,6 +487,8 @@ RunOptions load_config(const std::string& path, bool strict) {
         opts.molecules.y_max = toml_get_double(sec, "y_max", opts.molecules.y_max);
         opts.molecules.z_min = toml_get_double(sec, "z_min", opts.molecules.z_min);
         opts.molecules.z_max = toml_get_double(sec, "z_max", opts.molecules.z_max);
+        opts.molecules.coordinate_scale = toml_get_double(
+            sec, "coordinate_scale", opts.molecules.coordinate_scale);
         opts.prior.min_molecules_per_segment = toml_get_int(
             sec, "min_molecules_per_segment", opts.prior.min_molecules_per_segment);
     };
@@ -551,18 +557,23 @@ RunOptions load_config(const std::string& path, bool strict) {
     // [prior]
     if (doc.count("prior")) {
         auto& sec = doc["prior"];
-        std::string type_raw = toml_get(sec, "type", "");
-        std::string type = type_raw;
-        std::transform(type.begin(), type.end(), type.begin(), ::tolower);
-        if (type == "none" || type.empty()) opts.prior.type = PriorInputType::None;
-        else if (type == "column") opts.prior.type = PriorInputType::Column;
-        else if (type == "image") opts.prior.type = PriorInputType::Image;
-        else if (type == "boundary") opts.prior.type = PriorInputType::Boundary;
-        else throw_invalid_value(type_raw, "type", "one of 'none', 'column', 'image', 'boundary'");
+        // Without a `type` key the prior of `base` (a platform preset) is kept;
+        // from the defaults that is no prior, as before.
+        if (sec.count("type")) {
+            std::string type_raw = toml_get(sec, "type", "");
+            std::string type = type_raw;
+            std::transform(type.begin(), type.end(), type.begin(), ::tolower);
+            if (type == "none" || type.empty()) opts.prior.type = PriorInputType::None;
+            else if (type == "column") opts.prior.type = PriorInputType::Column;
+            else if (type == "image") opts.prior.type = PriorInputType::Image;
+            else if (type == "boundary") opts.prior.type = PriorInputType::Boundary;
+            else throw_invalid_value(type_raw, "type", "one of 'none', 'column', 'image', 'boundary'");
+        }
         opts.prior.path = toml_get(sec, "path", opts.prior.path);
         opts.prior.column_name = toml_get(sec, "column_name", opts.prior.column_name);
         opts.prior.unassigned_label = toml_get(
             sec, "unassigned_label", opts.prior.unassigned_label);
+        opts.prior.fov_column = toml_get(sec, "fov_column", opts.prior.fov_column);
         opts.prior.min_molecules_per_segment = toml_get_int(
             sec, "min_molecules_per_segment", opts.prior.min_molecules_per_segment);
         opts.prior.estimate_scale_from_prior = toml_get_bool(
@@ -679,6 +690,10 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
     if (opts.molecules.ignore_input_errors) {
         f << "ignore_input_errors = true\n";
     }
+    // Written only when set (platform presets, CosMx pixel coordinates).
+    if (opts.molecules.coordinate_scale != 1.0) {
+        f << "coordinate_scale = " << format_bound(opts.molecules.coordinate_scale) << "\n";
+    }
 
     f << "\n[prior]\n";
     const char* prior_type = "none";
@@ -692,6 +707,9 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
     f << "path = \"" << opts.prior.path << "\"\n";
     f << "column_name = \"" << opts.prior.column_name << "\"\n";
     f << "unassigned_label = \"" << opts.prior.unassigned_label << "\"\n";
+    if (!opts.prior.fov_column.empty()) {
+        f << "fov_column = \"" << opts.prior.fov_column << "\"\n";
+    }
     f << "min_molecules_per_segment = " << opts.prior.min_molecules_per_segment << "\n";
     f << "estimate_scale_from_prior = "
       << (opts.prior.estimate_scale_from_prior ? "true" : "false") << "\n";

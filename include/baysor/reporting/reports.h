@@ -14,7 +14,7 @@
 // All images are rendered here and inlined as PNG data URIs; charts are
 // inline SVG; the small viewer script is inlined too. Report sizes are
 // bounded by fixed pixel budgets (ReportSettings), not by the number of
-// molecules. See docs/reports.md.
+// molecules. See the Reports page.
 
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/bmm_algorithm/molecule_clustering.h"
@@ -34,7 +34,7 @@
 namespace baysor {
 
 /// Pixel budgets of the reports. The defaults bound each report to roughly
-/// 30 MB on any slide size (docs/reports.md).
+/// 30 MB on any slide size (the Reports page).
 struct ReportSettings {
     double overview_min_um_per_px = 0.5;  ///< finest overview resolution
     double overview_max_mpx = 6.0;        ///< overview pixel budget (megapixels)
