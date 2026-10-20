@@ -257,6 +257,26 @@ TEST(PlatformCosmx, FovLabelsKeepMissingValuesUnassigned) {
     for (size_t i = 4; i < 8; ++i) EXPECT_EQ(data.prior_segmentation[i], 0) << i;
 }
 
+TEST(PlatformCosmx, IntegerCoordinatesWithExponentLaterInTheFile) {
+    // The WTx AtoMx export writes integer pixel coordinates and, far into the
+    // file, "1e+05"; Arrow infers int64 from the first block only (8 MB for
+    // the streaming scan, 1 MB for the full read).
+    TempDir tmp("platform_exp");
+    std::string csv = "x,y,gene\n";
+    for (int i = 0; i < 800000; ++i) csv += std::to_string(99000 + i % 1000) + "," + std::to_string(i % 977) + ",A\n";
+    csv += "1e+05,5,A\n";
+    const auto path = tmp.write("t.csv", csv);
+    baysor::MoleculeInputOptions mol;
+    const auto data = baysor::load_molecules(path, mol);
+    ASSERT_EQ(data.n_molecules(), 800001);
+    EXPECT_EQ(data.x.back(), 100000.0);
+    int64_t rows = 0;
+    double max_x = 0.0;
+    baysor::scan_dataset(path, mol, [&](const baysor::ScannedRow& r) { max_x = std::max(max_x, r.x); }, &rows);
+    EXPECT_EQ(rows, 800001);
+    EXPECT_EQ(max_x, 100000.0);
+}
+
 TEST(PlatformCosmx, AtomxPixelSizeFromFovPositions) {
     const auto p = baysor::detect_platform_bundle(Platform::Cosmx, (kData / "cosmx_atomx").string());
     EXPECT_TRUE(contains(p.description, "AtoMx flat-file export")) << p.description;

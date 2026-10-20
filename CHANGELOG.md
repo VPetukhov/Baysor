@@ -213,6 +213,10 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Fixed
 
+- `--dry-run`, `--crop auto` and the resource estimate failed on CSV tables
+  whose integer coordinates turn into exponent notation after the first
+  8 MB (the CosMx WTx export writes `1e+05`): integer-inferred columns of the
+  streaming scan are now read as floating point.
 - A non-numeric `transcript_id` column is no longer read as molecule ids:
   MERSCOPE stores the gene's transcript (`ENST...`) there, which gave the
   same meaningless id to every molecule in `segmentation.csv`.

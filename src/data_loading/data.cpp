@@ -1525,7 +1525,26 @@ std::shared_ptr<arrow::RecordBatchReader> make_csv_stream(
         auto maybe = arrow::csv::StreamingReader::Make(
             arrow::io::default_io_context(), input, read_options, parse_options,
             convert_options);
-        if (maybe.ok()) return std::move(*maybe);
+        if (maybe.ok()) {
+            // The stream keeps the types inferred from its first block. The
+            // CosMx WTx export writes integer pixel coordinates that turn into
+            // "1e+05" further down the file, so numeric columns inferred as
+            // integers are read as float64 instead.
+            bool promoted = false;
+            for (const auto& field : (*maybe)->schema()->fields()) {
+                if (field->name() != opts.gene_col && arrow::is_integer(field->type()->id())) {
+                    convert_options.column_types[field->name()] = arrow::float64();
+                    promoted = true;
+                }
+            }
+            if (!promoted) return std::move(*maybe);
+            auto restarted = arrow::csv::StreamingReader::Make(
+                arrow::io::default_io_context(), open_input_stream(path, compression), read_options,
+                parse_options, convert_options);
+            if (restarted.ok()) return std::move(*restarted);
+            last_error = restarted.status().ToString();  // GCOVR_EXCL_LINE: the first Make succeeded
+            continue;  // GCOVR_EXCL_LINE
+        }
         last_error = maybe.status().ToString();
     }
     throw std::runtime_error("Cannot read '" + path + "': " + last_error);
