@@ -6,6 +6,24 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Added
 
+- Platform flags `--xenium`, `--cosmx` and `--merscope` for `run`, `preview`
+  and `segfree`: one flag takes the output bundle (or its transcript file),
+  detects the software / export version and sets the columns, units, control
+  probe filters, the quality filter (Xenium `qv >= 20`), `-m 50`,
+  `--min-molecules-per-gene 10`, prior confidence `0.5` and the vendor cell
+  assignment as the prior with the version's unassigned label. Supported:
+  Xenium Onboard Analysis 1.x-3.x and Xenium Ranger bundles, CosMx AtoMx and
+  pre-AtoMx flat files and micron tables, MERSCOPE `detected_transcripts.csv`
+  with or without `cell_id`. The log names what was detected and the
+  equivalent explicit arguments; `-c` and explicit flags override the preset.
+  With a platform flag the only positional argument of `run` is the prior
+  (`none`: no prior). `run -p` and `preview` show the Xenium DAPI focus image
+  when the build can decode it. See the new Platforms page.
+- `--coordinate-scale` (config `[molecules] coordinate_scale`): micrometres
+  per x/y unit of the input, applied on loading; coordinate bounds are in
+  micrometres. Used for CosMx pixel tables.
+- `--prior-fov-column` (config `[prior] fov_column`): makes the ids of a
+  column prior unique per field of view (CosMx `cell_ID`).
 - `--iters auto` (config `iters = "auto"`), opt-in: the segmentation loop
   stops at its plateau — the change fraction averaged over 48-iteration
   windows no longer falls by more than 1 % and the cell count changed by at
@@ -114,6 +132,12 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Changed
 
+- `configs/xenium.toml` also excludes `UnassignedCodeword*`,
+  `DeprecatedCodeword*` (8 % of the molecules of Xenium 5K panels) and
+  `Intergenic_Region*` control codewords. Runs with this file on Xenium
+  Onboard Analysis 2.0+ data change accordingly.
+- A `[prior]` config section without a `type` key keeps the prior set by a
+  platform flag; without a platform flag it means no prior, as before.
 - Messages (Julia-flag hints, the stability line, the `--dry-run` model line)
   and the HTML reports link to the published documentation at
   https://kharchenkolab.github.io/Baysor/latest/ instead of Markdown files in
@@ -189,6 +213,9 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Fixed
 
+- A non-numeric `transcript_id` column is no longer read as molecule ids:
+  MERSCOPE stores the gene's transcript (`ENST...`) there, which gave the
+  same meaningless id to every molecule in `segmentation.csv`.
 - A full disk or exceeded quota while writing an output file was not
   detected (the run reported success with a truncated file). Every write is
   now checked, and output files are written under a temporary name and

@@ -1,6 +1,23 @@
 # Xenium workflow
 
-Download the preset, then run on the original Xenium output bundle:
+Run on the original Xenium output bundle:
+
+```bash
+baysor run --xenium data -o out --threads 8
+```
+
+`data/` is the directory containing `experiment.xenium` and its transcript
+table (or the table itself). `--xenium` detects the Xenium Onboard Analysis /
+Xenium Ranger version, maps the Xenium columns, keeps transcripts with
+`qv >= 20`, drops control probes and codewords, sets `-m` to `50` and uses the
+vendor cells (`cell_id`) as the prior with confidence `0.5`. See
+[Platforms](platforms.md) for the full list, the supported versions and how
+to override any setting. Add `-p` for the [HTML reports](reports.md); they
+show the DAPI focus image when this build can read it.
+
+The preset file used before `--xenium` existed still works. It maps the
+columns, drops control probes and sets `-m` and the prior confidence, but it
+has no quality filter and one unassigned label for all versions:
 
 ```bash
 curl -fL -o xenium.toml \
@@ -8,29 +25,21 @@ curl -fL -o xenium.toml \
 baysor run -c xenium.toml -o out --threads 8 data/experiment.xenium :cell_id
 ```
 
-`data/` is the directory containing `experiment.xenium` and its transcript
-table. Baysor locates the table automatically; `:cell_id` uses its existing
-cell assignments as the prior. The preset maps the Xenium columns, filters
-control genes, sets `-m` to `50`, uses prior confidence `0.5` and treats
-`UNASSIGNED` as unassigned. It does not enable quality-value filtering; add
-`--min-qv` if needed. See [Configuration](configuration.md#protocol-presets).
-
-Passing `transcripts.parquet` directly also works, but the manifest is the
-recommended entrypoint. Add `-p` for the [HTML reports](reports.md); add
-`--image dapi=morphology_focus/ch0000_dapi.ome.tif --image-pixel-size 0.2125`
-to see the molecules over the DAPI stain.
+With it, add `--min-qv 20` for the quality filter and
+`--unassigned-prior-label=-1` for Xenium Onboard Analysis 1.x bundles. See
+[Configuration](configuration.md#protocol-presets).
 
 ## Alternative priors
 
 To use cell boundaries instead of molecule labels:
 
 ```bash
-baysor run -c xenium.toml -o out data/experiment.xenium data/cell_boundaries.parquet
+baysor run --xenium data data/cell_boundaries.parquet -o out
 ```
 
 Use `data/nucleus_boundaries.parquet` instead for a nucleus prior. These are
 [vertex tables](priors.md#boundary-tables-csv-parquet), assigned by x/y. For
-no prior, omit the second input and provide `-s` / `--scale` in microns. See
+no prior, pass `none` and provide `-s` / `--scale` in microns. See
 [Prior segmentation](priors.md) for confidence and scale estimation.
 
 ## Very large / 5K panel runs
@@ -39,8 +48,8 @@ For large, high-gene-panel datasets, start with Louvain and about `10` coarse
 molecule clusters:
 
 ```bash
-baysor run -c xenium.toml --cluster-method louvain --n-clusters 10 \
-  -o out --threads 8 data/experiment.xenium :cell_id
+baysor run --xenium data --cluster-method louvain --n-clusters 10 \
+  -o out --threads 8
 ```
 
 This uses a neighborhood-composition graph instead of the default MRF

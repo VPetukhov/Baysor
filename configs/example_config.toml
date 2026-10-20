@@ -15,9 +15,11 @@ min_molecules_per_gene = 1 # Drop genes with fewer molecules
 exclude_genes = "" # Comma-separated gene names or wildcards to ignore. Example: "Blank*,MALAT1"
 min_molecules_per_cell = 0 # Required, here or with -m: minimal number of molecules of a real cell. Several defaults below are derived from it
 confidence_nn_id = 0 # Number of nearest neighbors used for the noise (confidence) estimate. 0: max(min_molecules_per_cell / 2 + 1, 5)
+coordinate_scale = 1.0 # Micrometres per x/y unit of the input, e.g. the CosMx pixel size; coordinate bounds are in micrometres
 
 [prior]
 unassigned_label = "0" # Prior label of molecules outside any prior cell (transcript-level prior column)
+fov_column = "" # Column prior only: a column that makes the cell ids unique, for ids numbered per field of view (CosMx fov)
 min_molecules_per_segment = 0 # Prior cells with fewer molecules are ignored. 0: max(min_molecules_per_cell / 4, 2)
 estimate_scale_from_prior = true # Estimate the cell scale from the prior cells unless --scale is given
 

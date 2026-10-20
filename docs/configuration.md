@@ -24,11 +24,16 @@ and `--plot` are CLI flags, not config keys. Use the space-separated form
 
 ## Protocol presets
 
-Download a preset separately from the binary, then adjust it for your data:
+For Xenium, CosMx and MERSCOPE bundles use the built-in presets instead:
+`--xenium`, `--cosmx` or `--merscope` (see [Platforms](platforms.md)). A
+config given with `-c` is applied on top of them.
+
+For other protocols, download a preset separately from the binary, then
+adjust it for your data:
 
 | Preset | Use |
 | --- | --- |
-| [xenium.toml](https://github.com/kharchenkolab/Baysor/blob/cpp-0.9.0/configs/xenium.toml) | Xenium column names, control-gene filters, `min_molecules_per_cell = 50`, prior confidence `0.5` and unassigned label `UNASSIGNED`. |
+| [xenium.toml](https://github.com/kharchenkolab/Baysor/blob/cpp-0.9.0/configs/xenium.toml) | Xenium column names, control-gene filters, `min_molecules_per_cell = 50`, prior confidence `0.5` and unassigned label `UNASSIGNED`. Superseded by `--xenium`. |
 | [iss.toml](https://github.com/kharchenkolab/Baysor/blob/cpp-0.9.0/configs/iss.toml) | Sparse ISS data. |
 | [osm_fish.toml](https://github.com/kharchenkolab/Baysor/blob/cpp-0.9.0/configs/osm_fish.toml) | osm-FISH data. |
 | [starmap.toml](https://github.com/kharchenkolab/Baysor/blob/cpp-0.9.0/configs/starmap.toml) | STARmap data. |
@@ -77,6 +82,7 @@ Use `[molecules]` in new configs. `[data]` is an alias; if both are present,
 | `y_min`, `y_max` | float | −∞, +∞ | Crop in y. |
 | `z_min`, `z_max` | float | −∞, +∞ | Crop in z. |
 | `min_molecules_per_segment` | int | `0` | Prior segment threshold; `0` = `max(m / 4, 2)`. Prefer this key in `[prior]`. |
+| `coordinate_scale` | float | `1` | Micrometres per x/y unit of the input, applied on loading (e.g. the CosMx pixel size); `--coordinate-scale`. Coordinate bounds and the scale are in micrometres. Written to the params dump only when not `1`. |
 
 ## `[segmentation]`
 
@@ -102,7 +108,8 @@ Use `[molecules]` in new configs. `[data]` is an alias; if both are present,
 ## `[prior]`
 
 These keys describe the [prior input](priors.md). The second CLI positional
-argument overrides its type and source. `[prior]` keys take precedence over
+argument overrides its type and source. Without a `type` key the section
+keeps the prior of a [platform flag](platforms.md) (no prior otherwise). `[prior]` keys take precedence over
 the compatibility forms above; explicit CLI flags override both.
 
 | Key | Type | Default | Meaning |
@@ -111,6 +118,7 @@ the compatibility forms above; explicit CLI flags override both.
 | `path` | string | empty | TIFF mask or boundary-table path. |
 | `column_name` | string | empty | Column name for a column prior, without the `:` prefix. |
 | `unassigned_label` | string | `0` | Column-prior value meaning no assignment. |
+| `fov_column` | string | empty | Column prior only: a column whose value makes the cell ids unique, for ids numbered within each field of view (CosMx `cell_ID` with `fov`); labels become `<fov>_<id>`. `--prior-fov-column`. Written to the params dump only when set. |
 | `min_molecules_per_segment` | int | `0` | Discard smaller prior segments; `0` = `max(m / 4, 2)`. |
 | `estimate_scale_from_prior` | bool | `true` | Estimate scale and scale variation from retained prior segments. |
 
