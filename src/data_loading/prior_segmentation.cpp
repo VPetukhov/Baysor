@@ -26,20 +26,6 @@ std::string file_extension_lower(const std::string& path) {
     return ext;
 }
 
-/// True when a raw prior value means "no assignment": the configured
-/// unassigned label, an empty value (null / empty cell), or the common
-/// missing-data spellings of pandas and the Xenium output. Without this, a
-/// NaN or `UNASSIGNED` column is silently read as one big prior segment
-/// (pain-points A6).
-bool is_unassigned_prior_value(const std::string& value, const std::string& unassigned_label) {
-    if (value == unassigned_label || value.empty()) return true;
-    std::string lower = value;
-    std::transform(lower.begin(), lower.end(), lower.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return lower == "unassigned" || lower == "nan" || lower == "na" ||
-           lower == "null" || lower == "none";
-}
-
 struct BoundaryPolygon {
     int label = 0;
     std::vector<double> xs;
@@ -235,6 +221,17 @@ std::vector<int> assign_molecules_to_boundaries(
 }
 
 } // anonymous namespace
+
+// Without this, a NaN or `UNASSIGNED` column is silently read as one big prior
+// segment (pain-points A6).
+bool is_unassigned_prior_value(const std::string& value, const std::string& unassigned_label) {
+    if (value == unassigned_label || value.empty()) return true;
+    std::string lower = value;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return lower == "unassigned" || lower == "nan" || lower == "na" ||
+           lower == "null" || lower == "none";
+}
 
 // ============================================================================
 // Detect prior segmentation type

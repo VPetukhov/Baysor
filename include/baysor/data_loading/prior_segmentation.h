@@ -14,6 +14,12 @@ PriorInputOptions parse_prior_input_spec(const std::string& prior_seg_arg);
 /// interpretation options loaded from config or CLI flags.
 void apply_prior_input_spec(PriorInputOptions& opts, const std::string& prior_seg_arg);
 
+/// True when a raw prior value means "no assignment": the configured
+/// unassigned label, an empty value (null / empty cell), or the common
+/// missing-data spellings of pandas and the Xenium output (UNASSIGNED, NaN,
+/// NA, null, none; case-insensitive).
+bool is_unassigned_prior_value(const std::string& value, const std::string& unassigned_label);
+
 /// Parse prior segmentation from a column in the molecule file.
 /// The column values are strings or ints; unassigned_label marks unassigned molecules.
 /// Returns 0-based integer labels (0 = unassigned).

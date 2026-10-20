@@ -139,4 +139,17 @@ DatasetSummary summarize_dataset(const std::string& path, const MoleculeInputOpt
 /// Read a numeric column from a CSV or Parquet file by name.
 std::vector<double> read_double_column(const std::string& path, const std::string& col_name);
 
+/// Value kind of a table column, as `peek_table_columns` sees it.
+enum class ColumnKind { Integer, Float, String, Bool, Other };
+
+struct TableColumn {
+    std::string name;
+    ColumnKind kind = ColumnKind::Other;
+};
+
+/// Column names and kinds of a CSV(.gz) or Parquet table without loading it:
+/// the Parquet schema, or the header and first block of a CSV (types inferred
+/// from that block).
+std::vector<TableColumn> peek_table_columns(const std::string& path);
+
 } // namespace baysor

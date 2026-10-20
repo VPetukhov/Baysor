@@ -31,6 +31,7 @@
 #include "baysor/utils/run_control.h"
 #include "baysor/utils/thread_pool.h"
 #include "baysor/utils/xenium.h"
+#include "baysor/data_loading/platform.h"
 #include "baysor/utils/progress.h"
 
 #include <Eigen/Dense>
@@ -350,6 +351,9 @@ struct RunArgs {
     std::string polygon_format;
     std::string count_matrix_format;
     std::string crop;   ///< --crop auto[:N]; empty = none
+    /// Messages for the log file (logged once it is open), e.g. what a
+    /// platform flag detected.
+    std::vector<std::string> notes;
 };
 
 int cmd_run(
@@ -1412,6 +1416,7 @@ static int run_command(
         spdlog::warn("JULIA_NUM_THREADS is set but the C++ Baysor ignores it; use --threads or "
                      "OMP_NUM_THREADS. Using {} threads from the physical cores.", n_threads);
     }
+    for (const auto& note : args.notes) spdlog::info("{}", note);
 
     RunCheckpoints checkpoints(checkpoint_opts, resume_cmd, coordinates, BAYSOR_VERSION);
     auto log_hint = [&]() {
@@ -1634,6 +1639,9 @@ int main(int argc, char* argv[]) {
     // flags override them (proper config-then-CLI precedence).
     std::string config_path;
     bool strict_config = false;
+    // Platform flags (--xenium/--merscope/--cosmx PATH) are pre-scanned too:
+    // the preset is the lowest layer, under the config and the explicit flags.
+    std::vector<std::pair<Platform, std::string>> platform_args;
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if ((arg == "-c" || arg == "--config") && i + 1 < argc) {
@@ -1641,12 +1649,32 @@ int main(int argc, char* argv[]) {
         } else if (arg == "--strict-config") {
             strict_config = true;
         }
+        for (Platform platform : {Platform::Xenium, Platform::Merscope, Platform::Cosmx}) {
+            const std::string flag = platform_flag(platform);
+            if (arg == flag && i + 1 < argc) {
+                platform_args.emplace_back(platform, argv[i + 1]);
+            } else if (arg.rfind(flag + "=", 0) == 0) {
+                platform_args.emplace_back(platform, arg.substr(flag.size() + 1));
+            }
+        }
     }
+    // With two platform flags CLI11 reports the conflict below.
+    const bool has_platform = !platform_args.empty();
+    PlatformPreset preset;
 
     RunOptions opts;
+    if (platform_args.size() == 1) {
+        try {
+            preset = detect_platform_bundle(platform_args.front().first, platform_args.front().second);
+        } catch (const std::exception& e) {
+            spdlog::error("{}", e.what());
+            return 1;
+        }
+        apply_platform_preset(preset, opts);
+    }
     if (!config_path.empty()) {
         try {
-            opts = load_config(config_path, strict_config);
+            opts = load_config(config_path, strict_config, opts);
             spdlog::info("Loaded config from '{}'", config_path);
         } catch (const std::exception& e) {
             spdlog::error("Failed to load config '{}': {}", config_path, e.what());
@@ -1665,6 +1693,27 @@ int main(int argc, char* argv[]) {
         sub->add_option("-t,--threads", opts.threads,
             "Number of worker threads (default: OMP_NUM_THREADS, "
             "then the number of physical CPU cores)");
+    };
+    // --xenium/--merscope/--cosmx PATH and --coordinate-scale.
+    std::string platform_path_arg;  // the value is used through the pre-scan
+    auto add_platform_options = [&](CLI::App* sub) {
+        auto* xenium = sub->add_option("--xenium", platform_path_arg,
+            "Xenium output bundle (directory with experiment.xenium, or its transcripts file): "
+            "sets the columns, filters (qv >= 20, control probes) and the vendor cells as the prior. "
+            "Replaces the coordinates argument");
+        auto* merscope = sub->add_option("--merscope", platform_path_arg,
+            "MERSCOPE region directory (with detected_transcripts.csv) or its transcript file: "
+            "sets the columns, filters and the vendor cells as the prior. "
+            "Replaces the coordinates argument");
+        auto* cosmx = sub->add_option("--cosmx", platform_path_arg,
+            "CosMx flat-file directory or *_tx_file.csv(.gz): sets the columns, pixel size, "
+            "filters and the vendor cells as the prior. Replaces the coordinates argument");
+        xenium->excludes(merscope)->excludes(cosmx);
+        merscope->excludes(xenium)->excludes(cosmx);
+        cosmx->excludes(xenium)->excludes(merscope);
+        sub->add_option("--coordinate-scale", opts.molecules.coordinate_scale,
+            "Micrometres per x/y coordinate unit of the input, e.g. the pixel size "
+            "(default: 1; coordinate bounds are in micrometres)");
     };
 
     // Stain images for the HTML reports (run --plot, preview).
@@ -1714,10 +1763,13 @@ int main(int argc, char* argv[]) {
     std::string run_crop;
 
     run->add_option("coordinates", run_coordinates,
-        "CSV/Parquet molecule table, or a Xenium experiment.xenium manifest")
-        ->required();
+        "CSV/Parquet molecule table, or a Xenium experiment.xenium manifest. "
+        "With --xenium/--merscope/--cosmx, the only positional argument is the prior "
+        "segmentation ('none' for no prior)")
+        ->required(!has_platform);
     run->add_option("prior_segmentation", run_prior_seg,
         "Prior segmentation as image mask, boundary CSV/Parquet, or ':column_name' in the coordinates file");
+    add_platform_options(run);
 
     run->add_option("-c,--config", config_path,
         "TOML file with configuration");
@@ -1828,8 +1880,11 @@ int main(int argc, char* argv[]) {
         "over 20 consecutive iterations. 0 = always run all --iters (default: 0)");
     run->add_option("--n-cells-init", opts.segmentation.n_cells_init,
         "Initial number of cells (default: auto)");
-    run->add_option("--unassigned-prior-label", opts.prior.unassigned_label,
+    auto* unassigned_label_opt = run->add_option("--unassigned-prior-label", opts.prior.unassigned_label,
         "Label for unassigned cells in prior segmentation (default: 0)");
+    auto* prior_fov_opt = run->add_option("--prior-fov-column", opts.prior.fov_column,
+        "Column that makes the ids of a ':column' prior unique: cell ids numbered within "
+        "each field of view (CosMx cell_ID) become '<fov>_<id>'");
     run->add_flag("--ignore-input-errors", opts.molecules.ignore_input_errors,
         "Drop invalid input rows and continue with a warning instead of stopping");
     add_threads_option(run);
@@ -1862,7 +1917,8 @@ int main(int argc, char* argv[]) {
 
     preview->add_option("coordinates", prev_coordinates,
         "CSV/Parquet molecule table, or a Xenium experiment.xenium manifest")
-        ->required();
+        ->required(!has_platform);
+    add_platform_options(preview);
     preview->add_option("-c,--config", config_path,
         "TOML file with configuration");
     preview->add_flag("--strict-config", strict_config,
@@ -1914,7 +1970,8 @@ int main(int argc, char* argv[]) {
 
     segfree->add_option("coordinates", sf_coordinates,
         "CSV/Parquet molecule table, or a Xenium experiment.xenium manifest")
-        ->required();
+        ->required(!has_platform);
+    add_platform_options(segfree);
     segfree->add_option("-c,--config", config_path,
         "TOML file with configuration");
     segfree->add_flag("--strict-config", strict_config,
@@ -1991,6 +2048,37 @@ int main(int argc, char* argv[]) {
         return xenium_ctx.transcripts_path;
     };
 
+    // With a platform flag: the detection summary, the equivalent explicit
+    // arguments and the bundle's DAPI image for the reports, unless images
+    // are configured.
+    std::vector<std::string> platform_notes;
+    auto platform_setup = [&](bool with_prior, bool reports) {
+        const bool attach = reports && preset.has_image && opts.plotting.images.empty();
+        if (attach) {
+            opts.plotting.images = {{preset.image.name, preset.image.path}};
+            opts.plotting.image_pixel_size = preset.image.pixel_size;
+            if (image_origin.empty()) {
+                opts.plotting.image_origin_x = preset.image.origin_x;
+                opts.plotting.image_origin_y = preset.image.origin_y;
+            }
+        }
+        platform_notes.push_back(platform_summary(preset, with_prior) +
+                                 (attach ? "; reports show " + preset.image.path : ""));
+        platform_notes.push_back("Equivalent explicit arguments: " +
+                                 platform_explicit_args(preset, with_prior, attach) +
+                                 " (explicit flags and -c override the preset)");
+        if (reports && !preset.image_hint.empty() && opts.plotting.images.empty()) {
+            platform_notes.push_back(preset.image_hint);
+        }
+    };
+    // A positional argument of preview/segfree next to a platform flag.
+    auto reject_platform_positional = [&](const std::string& positional) {
+        if (!has_platform || positional.empty()) return false;
+        spdlog::error("{} replaces the coordinates argument; remove '{}'.",
+                      platform_flag(preset.platform), positional);
+        return true;
+    };
+
     // Dispatch
     try {
         if (run->parsed()) {
@@ -2011,11 +2099,48 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             std::string resolved_run_input = run_coordinates;
-            try {
-                resolved_run_input = resolve_xenium_input(run_coordinates);
-            } catch (const std::exception& e) {
-                spdlog::error("{}", e.what());
-                return 1;
+            if (has_platform) {
+                // The positional arguments shift: the only one is the prior.
+                if (!run_prior_seg.empty()) {
+                    spdlog::error("{} replaces the coordinates argument; pass at most one positional "
+                                  "argument, the prior segmentation (got '{}' and '{}').",
+                                  platform_flag(preset.platform), run_coordinates, run_prior_seg);
+                    return 1;
+                }
+                std::error_code ec;
+                if (!run_coordinates.empty() &&
+                        std::filesystem::equivalent(run_coordinates, preset.transcripts_path, ec)) {
+                    spdlog::error("'{}' is the transcript table {} already loads; the positional "
+                                  "argument is the prior segmentation.",
+                                  run_coordinates, platform_flag(preset.platform));
+                    return 1;
+                }
+                resolved_run_input = preset.transcripts_path;
+                if (!run_coordinates.empty()) {
+                    // A prior argument replaces the vendor prior together with
+                    // its unassigned label and FOV column (unless given).
+                    if (unassigned_label_opt->count() == 0 &&
+                            opts.prior.unassigned_label == preset.unassigned_label) {
+                        opts.prior.unassigned_label = PriorInputOptions{}.unassigned_label;
+                    }
+                    if (prior_fov_opt->count() == 0 && opts.prior.fov_column == preset.prior_fov_column) {
+                        opts.prior.fov_column.clear();
+                    }
+                    if (run_coordinates == "none") {
+                        opts.prior.type = PriorInputType::None;
+                        opts.prior.column_name.clear();
+                        opts.prior.path.clear();
+                    } else {
+                        run_prior_seg = run_coordinates;
+                    }
+                }
+            } else {
+                try {
+                    resolved_run_input = resolve_xenium_input(run_coordinates);
+                } catch (const std::exception& e) {
+                    spdlog::error("{}", e.what());
+                    return 1;
+                }
             }
             if (output_style != OutputStyle::Legacy) {
                 if (run_polygon_format != "FeatureCollection") {
@@ -2026,6 +2151,7 @@ int main(int argc, char* argv[]) {
                 }
             }
             if (!apply_image_cli()) return 1;
+            if (has_platform) platform_setup(true, run_plot);
             if (run_no_expected_counts) {
                 opts.segmentation.expected_counts = false;
             }
@@ -2069,6 +2195,7 @@ int main(int argc, char* argv[]) {
             run_args.polygon_format = run_polygon_format;
             run_args.count_matrix_format = run_count_format;
             run_args.crop = run_crop;
+            run_args.notes = platform_notes;
             CheckpointOptions checkpoint_opts;
             try {
                 checkpoint_opts.interval_seconds = run_control::parse_duration_seconds(run_checkpoint_interval);
@@ -2087,6 +2214,7 @@ int main(int argc, char* argv[]) {
             // After the option checks and before anything is written: a dry
             // run creates no output directory, log or checkpoint.
             if (run_dry_run) {
+                for (const auto& note : platform_notes) spdlog::info("{}", note);
                 return dry_run(resolved_run_input, opts, run_args, n_threads);
             }
             checkpoint_opts.enabled = !run_no_checkpoints;
@@ -2113,8 +2241,20 @@ int main(int argc, char* argv[]) {
         start_thread_pool();
         if (preview->parsed()) {
             if (!apply_image_cli()) return 1;
+            if (reject_platform_positional(prev_coordinates)) return 1;
+            if (has_platform) {
+                platform_setup(false, true);
+                for (const auto& note : platform_notes) spdlog::info("{}", note);
+                return cmd_preview(preset.transcripts_path, opts, prev_output, cli_cmd, prev_crop);
+            }
             return cmd_preview(resolve_xenium_input(prev_coordinates), opts, prev_output, cli_cmd,
                                prev_crop);
+        }
+        if (reject_platform_positional(sf_coordinates)) return 1;
+        if (has_platform) {
+            platform_setup(false, false);
+            for (const auto& note : platform_notes) spdlog::info("{}", note);
+            return cmd_segfree(preset.transcripts_path, opts, sf_k_neighbors, sf_output);
         }
         return cmd_segfree(resolve_xenium_input(sf_coordinates), opts, sf_k_neighbors, sf_output);
     } catch (const InputValidationError& e) {
