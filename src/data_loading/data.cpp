@@ -10,6 +10,7 @@
 #include <arrow/status.h>
 #include <arrow/util/bit_util.h>
 #include <arrow/util/compression.h>
+#include <arrow/util/value_parsing.h>
 #include <parquet/arrow/reader.h>
 #include <spdlog/spdlog.h>
 
@@ -164,16 +165,12 @@ int find_column_index(const std::shared_ptr<arrow::Table>& table, const std::str
 }
 
 /// Parse a string as double; returns NaN for empty or unparsable values.
-double parse_double_or_nan(const std::string& s) {
-    if (s.empty()) return std::numeric_limits<double>::quiet_NaN();
-    try {
-        std::size_t pos = 0;
-        double v = std::stod(s, &pos);
-        if (pos != s.size()) return std::numeric_limits<double>::quiet_NaN();
-        return v;
-    } catch (...) {
-        return std::numeric_limits<double>::quiet_NaN();
-    }
+double parse_double_or_nan(std::string_view s) {
+    double value;
+    // The same locale-independent parser as Arrow's CSV numeric converter,
+    // without allocating a scalar/string or going through std::stod.
+    return arrow::internal::ParseValue<arrow::DoubleType>(s.data(), s.size(), &value)
+        ? value : std::numeric_limits<double>::quiet_NaN();
 }
 
 /// Extract a double column from an Arrow table (handles chunked arrays, int/float types).
@@ -221,13 +218,13 @@ std::vector<double> extract_double_column(const std::shared_ptr<arrow::Table>& t
             auto arr = std::static_pointer_cast<arrow::StringArray>(chunk);
             for (int64_t i = 0; i < len; ++i) {
                 result[offset + i] = arr->IsValid(i)
-                    ? parse_double_or_nan(std::string(arr->GetView(i))) : nan;
+                    ? parse_double_or_nan(arr->GetView(i)) : nan;
             }
         } else if (chunk->type_id() == arrow::Type::LARGE_STRING) {
             auto arr = std::static_pointer_cast<arrow::LargeStringArray>(chunk);
             for (int64_t i = 0; i < len; ++i) {
                 result[offset + i] = arr->IsValid(i)
-                    ? parse_double_or_nan(std::string(arr->GetView(i))) : nan;
+                    ? parse_double_or_nan(arr->GetView(i)) : nan;
             }
         } else if (chunk->type_id() == arrow::Type::DICTIONARY) {
             // Dictionary-encoded strings (common for Parquet string columns).
@@ -379,6 +376,8 @@ struct NumericArrayView {
         UInt32,
         UInt16,
         UInt8,
+        String,
+        LargeString,
         Fallback
     };
 
@@ -395,6 +394,8 @@ struct NumericArrayView {
     const arrow::UInt32Array* uint32_arr = nullptr;
     const arrow::UInt16Array* uint16_arr = nullptr;
     const arrow::UInt8Array* uint8_arr = nullptr;
+    const arrow::StringArray* string_arr = nullptr;
+    const arrow::LargeStringArray* large_string_arr = nullptr;
     std::shared_ptr<arrow::Array> fallback;
 
     NumericArrayView() = default;
@@ -414,6 +415,8 @@ struct NumericArrayView {
         uint32_arr = nullptr;
         uint16_arr = nullptr;
         uint8_arr = nullptr;
+        string_arr = nullptr;
+        large_string_arr = nullptr;
         fallback.reset();
 
         if (!arr) return;
@@ -461,6 +464,14 @@ struct NumericArrayView {
                 uint8_arr = static_cast<const arrow::UInt8Array*>(arr.get());
                 kind = Kind::UInt8;
                 break;
+            case arrow::Type::STRING:
+                string_arr = static_cast<const arrow::StringArray*>(arr.get());
+                kind = Kind::String;
+                break;
+            case arrow::Type::LARGE_STRING:
+                large_string_arr = static_cast<const arrow::LargeStringArray*>(arr.get());
+                kind = Kind::LargeString;
+                break;
             default:
                 fallback = arr;
                 kind = Kind::Fallback;
@@ -486,6 +497,15 @@ struct NumericArrayView {
             case Kind::UInt32: return static_cast<double>(uint32_arr->Value(i));
             case Kind::UInt16: return static_cast<double>(uint16_arr->Value(i));
             case Kind::UInt8: return static_cast<double>(uint8_arr->Value(i));
+            case Kind::String:
+            case Kind::LargeString: {
+                const auto text = kind == Kind::String ? string_arr->GetView(i) : large_string_arr->GetView(i);
+                double v;
+                if (!arrow::internal::ParseValue<arrow::DoubleType>(text.data(), text.size(), &v)) {
+                    throw std::invalid_argument("not a number");
+                }
+                return v;
+            }
             case Kind::Fallback: {
                 auto scalar = arrow_unwrap(fallback->GetScalar(i));
                 return std::stod(scalar->ToString());
@@ -508,6 +528,8 @@ struct NumericArrayView {
             case Kind::UInt8: return static_cast<int64_t>(uint8_arr->Value(i));
             case Kind::Double: return static_cast<int64_t>(std::llround(double_arr->Value(i)));
             case Kind::Float: return static_cast<int64_t>(std::llround(float_arr->Value(i)));
+            case Kind::String: return std::stoll(std::string(string_arr->GetView(i)));
+            case Kind::LargeString: return std::stoll(std::string(large_string_arr->GetView(i)));
             case Kind::Fallback: {
                 auto scalar = arrow_unwrap(fallback->GetScalar(i));
                 return static_cast<int64_t>(std::stoll(scalar->ToString()));
@@ -756,6 +778,9 @@ bool string_problem(const StringArrayView& v, int64_t i, ProblemKind& kind) {
         kind = ProblemKind::Null;
         return true;
     }
+    if (v.kind == StringArrayView::Kind::Fallback && v.fallback &&
+        (arrow::is_integer(v.fallback->type_id()) || arrow::is_floating(v.fallback->type_id()) ||
+         v.fallback->type_id() == arrow::Type::BOOL)) return false;
     if (v.value(i).empty()) {
         kind = ProblemKind::Empty;
         return true;
@@ -2007,18 +2032,19 @@ MoleculeData load_molecules(
         auto cluster = numeric("cluster", has_cluster);
         auto nuclei = numeric("nuclei_probs", has_nuclei);
         auto ids = numeric("transcript_id", has_ids);
-        auto priors = load_prior_column ? extract_string_column(table, prior_column_name) : std::vector<std::string>{};
-        if (load_prior_column && !prior_opts.fov_column.empty()) {
-            auto fovs = extract_string_column(table, prior_opts.fov_column);
-            for (size_t i = 0; i < priors.size(); ++i) priors[i] = fov_prior_label(fovs[i], priors[i], prior_opts.unassigned_label);
-        }
+        StringArrayView prior_view(load_prior_column ? batch->GetColumnByName(prior_column_name) : nullptr);
+        StringArrayView fov_view(load_prior_column && !prior_opts.fov_column.empty()
+            ? batch->GetColumnByName(prior_opts.fov_column) : nullptr);
         for (size_t i = 0; i < x.size(); ++i) {
             if (bad[i] || !row_passes_static_filters(x[i], y[i], has_z, has_z ? z[i] : 0.0,
                                                      has_qv, has_qv ? qv[i] : 0.0, opts)) continue;
             ++static_kept;
+            std::string prior;
             if (load_prior_column) {
-                if (is_unassigned_prior_value(priors[i], prior_opts.unassigned_label)) ++unassigned;
-                else ++prior_counts[priors[i]];
+                prior = prior_view.value(i);
+                if (!prior_opts.fov_column.empty()) prior = fov_prior_label(fov_view.value(i), prior, prior_opts.unassigned_label);
+                if (is_unassigned_prior_value(prior, prior_opts.unassigned_label)) ++unassigned;
+                else ++prior_counts[prior];
             }
             auto entry = excluded.find(genes[i]);
             if (entry == excluded.end()) entry = excluded.emplace(genes[i], matches_any_gene_pattern(genes[i], patterns)).first;
@@ -2031,7 +2057,7 @@ MoleculeData load_molecules(
             if (has_confidence) data.confidence.push_back(confidence[i]);
             if (has_cluster) data.cluster.push_back(static_cast<int>(std::round(cluster[i])));
             if (has_nuclei) data.nuclei_probs.push_back(nuclei[i]);
-            if (load_prior_column) prior_raw.push_back(std::move(priors[i]));
+            if (load_prior_column) prior_raw.push_back(std::move(prior));
         }
     }
     handle_input_problems(validator, opts.ignore_input_errors);
