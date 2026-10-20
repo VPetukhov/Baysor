@@ -77,7 +77,7 @@ KNOWN_IDENTIFIERS = {
     "n_vertices",
     # vendor column, manifest and file names of the platform presets (platforms.md)
     "x_global_px", "y_global_px", "x_global_mm", "y_global_mm",
-    "global_x", "global_y", "global_z", "analysis_sw_version", "xenium_ranger",
+    "global_x", "global_y", "global_z", "global_z_um", "z_um", "analysis_sw_version", "xenium_ranger",
     "pixel_size", "tx_file", "fov_positions_file",
     # qc_flags column and flag names (not config keys)
     "qc_flags", "fragment_prior", "fragment_unstable", "merged_prior",

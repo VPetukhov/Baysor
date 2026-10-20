@@ -23,6 +23,7 @@ Xenium `experiment.xenium` manifest, or one platform flag instead. See
 | `--cosmx` | — | CosMx flat-file directory or `*_tx_file.csv[.gz]`: columns, pixel size, control filters, prior `:cell_ID` per FOV. |
 | `--merscope` | — | MERSCOPE region directory or `detected_transcripts.csv`: columns, `Blank-*` filter, prior `:cell_id`. |
 | `--coordinate-scale` | `1` | Micrometres per x/y unit of the input (e.g. pixel size); coordinate bounds and the scale are in micrometres. |
+| `--z-coordinate-scale` | `1` (or preset spacing) | Multiplier for z only, before bounds/crop; CosMx 0.8 µm and MERSCOPE 1.5 µm per plane. Use `1` for already-micron z. |
 
 | Option | Default | Meaning |
 | --- | --- | --- |

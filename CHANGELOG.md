@@ -30,6 +30,23 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Added
 
+- Platform presets v2: CosMx z-slice indices are converted with 0.8 µm per
+  slice and MERSCOPE plane indices with 1.5 µm per plane. This deliberately
+  changes 3D preset results; ordinary inputs and Xenium coordinates are
+  unchanged. `--z-coordinate-scale` / `[molecules] z_coordinate_scale`
+  overrides the spacing (`1` for already-micron z); explicit unit-bearing
+  columns and fractional sampled z values avoid double scaling. See
+  Platforms for sources and the integer-only ambiguity.
+- Streaming, column-projected CSV loading, including gzip/zstd: crop, quality,
+  control-gene filters and input validation run batch by batch. Cropping a
+  whole slide no longer loads the full table into memory. Parquet continues
+  to stream projected row groups. CSV row order, gene encoding and prior
+  filtering/encoding order are preserved.
+- OpenJPEG is now a required build dependency (conda, vcpkg/releases and
+  system builds). JPEG 2000 tiled TIFF stains, including Xenium 2.0+ DAPI,
+  are decoded directly from raw tiles even when libtiff lacks that codec.
+  Only tiles intersecting report windows are decoded; no TIFF conversion
+  is needed.
 - Platform flags `--xenium`, `--cosmx` and `--merscope` for `run`, `preview`
   and `segfree`: one flag takes the output bundle (or its transcript file),
   detects the software / export version and sets the columns, units, control

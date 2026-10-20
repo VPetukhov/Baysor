@@ -39,6 +39,24 @@ used for the build; source it to rebuild by hand with
 The equivalent raw CMake flow for an end-user (no tests) build is
 `cmake -P cmake/build_and_install.cmake`, which installs to `./install/bin`.
 
+## Image dependency and release builds
+
+CMake requires `OpenJPEG` and links its `openjp2` target. `configure.sh`
+conda mode includes the conda-forge `openjpeg` package; `vcpkg.json` includes
+`openjpeg` for every triplet, including the release CI's Linux x86-64,
+macOS arm64 and Windows x64 paths. Existing release packaging links vcpkg
+libraries statically on Linux/macOS and collects runtime DLLs on Windows;
+no release workflow special case is necessary. System CI installs
+`libopenjp2-7-dev` on Ubuntu and `openjpeg` with Homebrew. The source-build
+Dockerfile installs OpenJPEG in both build and runtime stages.
+
+The stain reader uses libtiff for directories/registration and raw tile
+access, OpenJPEG for JPEG 2000 (schemes 34712, 33003, 33005), and libtiff's
+normal decoder otherwise. It checks component layout against TIFF tags,
+decodes only intersecting tiles, and max-projects full-resolution pages.
+The tiny lossless test fixtures in `tests/data/jpeg2000/` are generated
+independently with tifffile/imagecodecs; Python is not needed to run them.
+
 ## Tests
 
 The test suite is GTest-based and lives in `tests/`. Build and run it with:

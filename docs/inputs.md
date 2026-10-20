@@ -11,7 +11,12 @@ baysor run -m 30 -s 8 -o out molecules.csv
 
 Gzip-compressed tables are read directly: `.csv.gz` / `.tsv.gz` (and `.zst`)
 are decompressed on the fly, so a Xenium `transcripts.csv.gz` needs no manual
-conversion. Parquet is already compressed internally and is not gzipped.
+conversion. CSV loading projects the needed columns and streams bounded
+batches, applying crop, QV and control-gene filters before retaining rows.
+Parquet likewise projects columns and streams row groups. Crops therefore
+need memory for retained molecules, not for the entire input table; the
+entire compressed CSV must still be read. Parquet is already compressed
+internally and is not gzipped.
 
 ## Table columns
 
@@ -47,6 +52,9 @@ Xenium Ranger handoff.
 
 Coordinates in other units than micrometres (CosMx pixels) are converted with
 `--coordinate-scale` (micrometres per unit), applied to x and y on loading.
+Use `--z-coordinate-scale` separately for z-plane spacing; the CosMx and
+MERSCOPE presets use 0.8 and 1.5 µm, respectively. See
+[z units and already-converted tables](platforms.md#z-coordinates-in-micrometres).
 
 ## Filtering and crops
 

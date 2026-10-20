@@ -73,7 +73,8 @@ build tools and Arrow/Parquet are available, otherwise conda).
 ??? note "Using system packages"
 
     A source build needs a C++17 compiler, CMake ≥ 3.20, a build tool, Eigen ≥
-    3.3, spdlog, CGAL, Arrow/Parquet, HDF5, nlohmann_json, libtiff and zlib.
+    3.3, spdlog, CGAL, Arrow/Parquet, HDF5, nlohmann_json, libtiff, OpenJPEG
+    and zlib.
     CMake fetches the header-only UMAP dependencies automatically.
 
     On Ubuntu 24.04, first enable the Apache Arrow apt repository:
@@ -88,14 +89,14 @@ build tools and Arrow/Parquet are available, otherwise conda).
     sudo apt-get install -y --no-install-recommends \
       build-essential cmake ninja-build pkg-config git \
       libeigen3-dev libspdlog-dev libcgal-dev libarrow-dev libparquet-dev \
-      libhdf5-dev nlohmann-json3-dev libtiff-dev zlib1g-dev
+      libhdf5-dev nlohmann-json3-dev libtiff-dev libopenjp2-7-dev zlib1g-dev
     ./configure.sh --deps=system --install
     ```
 
     On macOS with Homebrew:
 
     ```bash
-    brew install cmake ninja pkg-config eigen spdlog cgal apache-arrow hdf5 nlohmann-json libtiff
+    brew install cmake ninja pkg-config eigen spdlog cgal apache-arrow hdf5 nlohmann-json libtiff openjpeg
     ./configure.sh --deps=system --install
     ```
 
@@ -104,6 +105,12 @@ build tools and Arrow/Parquet are available, otherwise conda).
     ```bash
     ./configure.sh --deps=system -- -DCMAKE_PREFIX_PATH=/path/to/prefix
     ```
+
+OpenJPEG is required for JPEG 2000 TIFF stains (Xenium 2.0+). Conda mode
+installs `openjpeg`; vcpkg builds it from the manifest on Linux, macOS and
+Windows. Release archives include it (static on Linux/macOS; the runtime
+DLLs are shipped on Windows). No JPEG 2000-enabled libtiff build is needed:
+Baysor decodes raw tiles directly with OpenJPEG.
 
 The repository also provides a source-build Dockerfile:
 `docker build -t baysor .` from the repository root.

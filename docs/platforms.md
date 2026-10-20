@@ -29,7 +29,7 @@ Equivalent explicit arguments: xenium_outs/transcripts.parquet :cell_id -x x_loc
 | --- | --- | --- | --- |
 | Transcript file | `transcripts.parquet`, else `transcripts.csv.gz` / `.csv`; an `outs/` folder is entered | the only `*tx_file*.csv[.gz]` of the directory | the only `*detected_transcripts*.csv[.gz]`; an experiment folder with one `region_*` is entered |
 | x, y | `x_location`, `y_location` (µm) | `x_global_px`, `y_global_px` × pixel size; or `x_global_mm`, `y_global_mm` × 1000; or `x`, `y` (µm) | `global_x`, `global_y` (µm) |
-| z | `z_location` (µm) | `z` (z-slice index) | `global_z` (z-plane index) |
+| z | `z_location` (µm) | `z` × **0.8 µm** per slice | `global_z` × **1.5 µm** per plane |
 | Gene | `feature_name` | `target` | `gene` |
 | Quality filter | `qv >= 20` | — | — |
 | Excluded genes | `NegControl*`, `BLANK_*`, `antisense_*`, `UnassignedCodeword*`, `DeprecatedCodeword*`, `Intergenic_Region*` | `NegPrb*`, `Negative*`, `SystemControl*`, `FalseCode*` | `Blank-*` |
@@ -78,8 +78,11 @@ baysor run --xenium xenium_outs/ xenium_outs/nucleus_boundaries.parquet -o out
 # No prior
 baysor run --cosmx cosmx_flat_files/ none -s 6 -o out
 
-# Another CosMx pixel size
-baysor run --cosmx cosmx_flat_files/ --coordinate-scale 0.1681 -o out
+# Another CosMx pixel size or z spacing
+baysor run --cosmx cosmx_flat_files/ --coordinate-scale 0.1681 --z-coordinate-scale 0.8 -o out
+
+# z was already converted to micrometres (including integer-only crops)
+baysor run --merscope merscope_output/region_0/ --z-coordinate-scale 1 -o out
 ```
 
 With a platform flag the only positional argument is the prior: a
@@ -92,15 +95,76 @@ Coordinate bounds (`--x-min`, ...) and the scale are in micrometres, also
 for CosMx pixel tables. Prior files given next to `--cosmx` must be in
 micrometres too.
 
+## z coordinates in micrometres
+
+CosMx slice indices are multiplied by **0.8 µm**, and MERSCOPE plane
+indices by **1.5 µm**. The zero remains the table's zero (relative to the
+first plane); no absolute stage-height offset is added. Xenium z is already
+in micrometres and is unchanged. These conversions affect 3D distances,
+segmentation and output z coordinates **only with the platform presets**.
+No per-platform changes to `-m` or prior confidence are made.
+
+Sources:
+
+- NanoString's He et al. [SMI methods](https://www.biorxiv.org/content/10.1101/2021.11.03.467020v2.full),
+  “RNA Readout on SMI”: “eight Z-stack images (0.8 μm step size)”. The
+  [export README](https://nanostring.com/wp-content/uploads/2023/09/SMI-ReadMe-BETA_humanBrainRelease.html)
+  describes `z` as the Z-slice image number, not a physical coordinate.
+- Vizgen's [detected-transcripts specification](https://vizgen.github.io/vizgen-postprocessing/output_data_formats/detected_transcripts_format.html)
+  defines `global_z` as a stack index. Its
+  [local-dataset vignette](https://vizgen.github.io/vizgen-postprocessing/analysis_vignettes/segmentation_of_a_local_dataset.html)
+  maps seven indices 0–6 to positions 1.5, 3, …, 10.5 µm: 1.5 µm spacing.
+
+A unit-bearing `z_um` column (or `global_z_um` for MERSCOPE) is preferred
+to the index column and is not scaled. Otherwise, a fractional z value in
+the **first decoded batch** is treated as evidence that z was already
+converted to micrometres. Integer-only micron tables cannot be distinguished
+from plane indices from values alone: explicitly set `--z-coordinate-scale 1`
+for those. Do not infer z units from x/y units or a floating-point storage
+type: vendor indices can be stored as floats. The detection and assumption
+are printed in the log.
+
+`--z-coordinate-scale` (config `[molecules] z_coordinate_scale`) overrides
+the multiplier; use your acquisition's spacing for a nonstandard protocol.
+It applies before `--z-min` / `--z-max`, the dry-run scan and auto-crop.
+`--force-2d` ignores z entirely. `--coordinate-scale` continues to affect
+x/y only.
+
+## Whole-slide transcript tables
+
+CSV, CSV.gz and CSV.zst are loaded in bounded batches with only the needed
+columns decoded. Coordinate/QV/control filters run during reading, so a
+small crop of a multi-billion-row slide does not materialise the whole
+slide. The minimum-gene-count filter is finalised over the crop; row order,
+gene encoding and CSV prior-label semantics are preserved. Input validation
+still checks the entire table, including rows outside the crop.
+
+```bash
+baysor run --cosmx S0_tx_file.csv.gz --crop auto:100000 -t 4 -o crop
+# Known bounds avoid the preliminary auto-crop scan (bounds are in µm).
+baysor run --cosmx S0_tx_file.csv.gz \
+  --x-min 9150 --x-max 9250 --y-min 13700 --y-max 13800 -t 4 -o crop
+```
+
+Reading a compressed CSV still requires decompressing the entire file;
+`--crop auto` adds a separate preliminary scan. Parquet projects needed
+columns and streams row groups in two passes (gene counting, then loading).
+Memory scales with retained molecules plus bounded batches and gene/prior
+label dictionaries, not the size of a cropped-away slide. Loading the
+**entire** slide without a crop still requires memory for all kept molecules
+and the segmentation itself.
+
 ## Stain images
 
 For `run -p` and `preview`, `--xenium` shows the DAPI focus image
 (`morphology_focus.ome.tif` in 1.x, `morphology_focus/morphology_focus_0000.ome.tif`
 from 2.0) in the [HTML reports](reports.md#stain-images), registered with the
 `pixel_size` of `experiment.xenium` and origin `0,0`. Onboard Analysis 2.0+
-compresses these images with JPEG 2000; when this Baysor build cannot decode
-it, the log says so and the reports have no image. `--image` replaces the
-bundle image.
+compresses these images with JPEG 2000. Baysor reads their raw TIFF tiles
+and decodes them directly with OpenJPEG, independently of libtiff's codec
+configuration. All supported builds include this dependency; there is no
+manual conversion step. Only tiles intersecting report windows are decoded.
+`--image` replaces the bundle image.
 
 The MERSCOPE DAPI mosaics are whole-slide images of several GB, so
 `--merscope` does not attach them. With reports, the log prints the
