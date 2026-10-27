@@ -262,7 +262,9 @@ BmmData<N> initialize_bmm_data(
     bool verbose
 ) {
     int n_mols  = mol_data.n_molecules();
-    int n_genes = mol_data.n_genes();
+    // The composition alphabet of the model: metagene/NA labels with
+    // --gene-map, the original genes otherwise.
+    int n_genes = mol_data.n_model_genes();
 
     // Parse scale_std
     double scale_std = parse_scale_std(scale_std_str, scale);
@@ -324,7 +326,7 @@ BmmData<N> initialize_bmm_data(
     // Build BmmData
     BmmData<N> bm_data;
     bm_data.position_data = mol_data.position_matrix();
-    bm_data.composition_data = mol_data.gene;  // 1-based gene IDs → pass as 0-based below
+    bm_data.composition_data = mol_data.model_genes();  // 1-based gene IDs → pass as 0-based below
 
     // Convert gene IDs from 1-based to 0-based for internal use
     // CategoricalSmoothed uses 0-based gene IDs

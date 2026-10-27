@@ -174,8 +174,12 @@ static void maximize_phase(ParallelRegion& region, BmmData<N>& data,
             freeze_composition
         );
 
-        // cluster_per_cell: mode of cluster_per_molecule for this component
-        // (0 for an empty one)
+        // cluster_per_cell: mode of cluster_per_molecule for this component.
+        // Molecules without a gene label (missing gene, e.g. hidden by
+        // --gene-map) do not vote: their molecule cluster is a spatial
+        // interpolation, not expression evidence. A component without any
+        // informative vote gets kNoClusterVote, which the E-step reads as
+        // "no mismatch penalty"; 0 stays the mode of a real cluster 0.
         if (!data.cluster_per_molecule.empty()) {
             // A std::unordered_map on a per-worker arena instead of the heap:
             // libstdc++'s hashing, bucket policy and iteration order do not
@@ -183,8 +187,19 @@ static void maximize_phase(ParallelRegion& region, BmmData<N>& data,
             auto& arena = ws.cluster_mode_arena[w];
             std::pmr::monotonic_buffer_resource res(arena.data(), arena.size());
             std::pmr::unordered_map<int, int> cnt(&res);
+            int n_votes = 0;
             for (int k = 0; k < np; ++k) {
-                cnt[data.cluster_per_molecule[mol_ids[k]]]++;
+                const int mol = mol_ids[k];
+                if (mol < static_cast<int>(data.composition_data.size()) &&
+                    data.composition_data[mol] < 0) {
+                    continue;   // missing gene: no gene evidence, no vote
+                }
+                cnt[data.cluster_per_molecule[mol]]++;
+                ++n_votes;
+            }
+            if (n_votes == 0) {
+                data.cluster_per_cell[ci] = kNoClusterVote;
+                return;
             }
             int best = 0, best_cnt = 0;
             for (auto& [cl, c] : cnt) {
@@ -427,10 +442,15 @@ static void estep_phase(ParallelRegion& region, BmmData<N>& data, bool stochasti
                 // here, which skips the last component from this penalty path.
                 // That looks like an indexing quirk rather than intended model
                 // behavior, but we keep it for parity for now.
-                // Cluster penalty
+                // Cluster penalty. A molecule without a gene label carries no
+                // expression evidence about its type, and a cell without
+                // informative votes has no mode (kNoClusterVote): both are
+                // exempt (see maximize_phase).
                 if (has_clusters
+                    && gene >= 0
                     && c_adj > 0
                     && c_adj < static_cast<int>(data.cluster_per_cell.size())
+                    && data.cluster_per_cell[c_idx] != kNoClusterVote
                     && data.cluster_per_cell[c_idx] != mol_cluster) {
                     c_dens *= data.cluster_penalty_mult;
                 }
@@ -467,12 +487,17 @@ static void estep_phase(ParallelRegion& region, BmmData<N>& data, bool stochasti
                     seg_prior_pow, sqrt_one_m_psc);
             }
 
-            // Noise term: only added when confidence < 1.0
+            // Noise term: only added when confidence < 1.0. A molecule
+            // without a gene label has no composition evidence, so its noise
+            // density keeps the position part only — matching the cell side,
+            // where the composition factor of a missing gene is 1.
             if (conf < 1.0) {
+                const double noise_density =
+                    gene >= 0 ? data.noise_density : data.noise_position_density;
                 denses.push_back(
                     (1.0 - conf)
                     * std::exp(data.mrf_strength * bg_comp_weight)
-                    * data.noise_density);
+                    * noise_density);
                 adj_classes.push_back(0);
             }
 

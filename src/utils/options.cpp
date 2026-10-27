@@ -336,7 +336,7 @@ const std::unordered_map<std::string, std::unordered_set<std::string>>& known_co
         {"", {"threads"}},
         {"molecules", {
             "x", "y", "z", "gene", "qv", "force_2d",
-            "min_molecules_per_gene", "exclude_genes", "min_molecules_per_cell",
+            "min_molecules_per_gene", "exclude_genes", "gene_map", "min_molecules_per_cell",
             "confidence_nn_id", "min_qv", "ignore_input_errors",
             "x_min", "x_max", "y_min", "y_max", "z_min", "z_max",
             "min_molecules_per_segment", "coordinate_scale", "z_coordinate_scale",
@@ -488,6 +488,7 @@ RunOptions load_config(const std::string& path, bool strict, const RunOptions& b
         opts.molecules.min_molecules_per_gene = toml_get_int(
             sec, "min_molecules_per_gene", opts.molecules.min_molecules_per_gene);
         opts.molecules.exclude_genes = toml_get(sec, "exclude_genes", opts.molecules.exclude_genes);
+        opts.molecules.gene_map = toml_get(sec, "gene_map", opts.molecules.gene_map);
         opts.molecules.min_molecules_per_cell = toml_get_int(
             sec, "min_molecules_per_cell", opts.molecules.min_molecules_per_cell);
         opts.molecules.confidence_nn_id = toml_get_int(
@@ -696,6 +697,11 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
     f << "force_2d = " << (opts.molecules.force_2d ? "true" : "false") << "\n";
     f << "min_molecules_per_gene = " << opts.molecules.min_molecules_per_gene << "\n";
     f << "exclude_genes = \"" << opts.molecules.exclude_genes << "\"\n";
+    // Written only when set so that runs without a map keep the historical
+    // parameter dump byte-for-byte.
+    if (!opts.molecules.gene_map.empty()) {
+        f << "gene_map = \"" << opts.molecules.gene_map << "\"\n";
+    }
     f << "min_molecules_per_cell = " << opts.molecules.min_molecules_per_cell << "\n";
     f << "confidence_nn_id = " << opts.molecules.confidence_nn_id << "\n";
     f << "min_qv = " << opts.molecules.min_qv << "\n";

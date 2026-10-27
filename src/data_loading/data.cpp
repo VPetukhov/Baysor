@@ -1396,6 +1396,17 @@ void filter_genes_by_pattern(MoleculeData& data, const std::vector<std::string>&
 }
 
 // ============================================================================
+// Experimental gene map
+// ============================================================================
+
+/// Apply `--gene-map` after all gene filters: the map relabels genes for the
+/// segmentation model only and never removes molecules (see gene_map.h).
+static void apply_requested_gene_map(MoleculeData& data, const MoleculeInputOptions& opts) {
+    if (opts.gene_map.empty()) return;
+    apply_gene_map(data, load_gene_map(opts.gene_map));
+}
+
+// ============================================================================
 // Read a single string column (for prior segmentation column references)
 // ============================================================================
 
@@ -1700,11 +1711,19 @@ DatasetSummary summarize_dataset(const std::string& path, const MoleculeInputOpt
     }, &summary.n_rows);
 
     auto patterns = compile_gene_patterns(split_string_list(opts.exclude_genes));
+    std::vector<std::string> kept_genes;
     for (const auto& [gene, count] : gene_counts) {
         if (count < opts.min_molecules_per_gene) continue;
         if (matches_any_gene_pattern(gene, patterns)) continue;
         summary.n_genes++;
         summary.n_molecules += count;
+        if (!opts.gene_map.empty()) kept_genes.push_back(gene);
+    }
+    // With --gene-map the model sees the reduced alphabet; report that count
+    // (the original one stays in n_genes).
+    if (!opts.gene_map.empty()) {
+        const GeneLabels labels = build_gene_labels(kept_genes, load_gene_map(opts.gene_map));
+        summary.n_model_genes = static_cast<int>(labels.labels.size());
     }
     return summary;
 }
@@ -1948,6 +1967,7 @@ MoleculeData load_molecules(
                 prior_raw, prior_opts.unassigned_label, prior_opts.min_molecules_per_segment);
         }
 
+        apply_requested_gene_map(data, opts);
         return data;
     }
 
@@ -2107,6 +2127,7 @@ MoleculeData load_molecules(
         spdlog::info("Parsed {} prior segments ({} unassigned molecules)", labels.size(), unassigned);
     }
     filter_genes_by_count(data, opts.min_molecules_per_gene);
+    apply_requested_gene_map(data, opts);
     return data;
 }
 

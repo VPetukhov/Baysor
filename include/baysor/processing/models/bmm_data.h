@@ -8,10 +8,16 @@
 #include <vector>
 #include <string>
 #include <any>
+#include <limits>
 #include <unordered_map>
 #include <Eigen/Dense>
 
 namespace baysor {
+
+/// `BmmData::cluster_per_cell` entry for a cell without any informative vote
+/// (every molecule of the cell has a missing gene): the cell has no molecule
+/// cluster, so the E-step applies no cluster-mismatch penalty for it.
+inline constexpr int kNoClusterVote = std::numeric_limits<int>::min();
 
 /// Core data structure for the Bayesian Mixture Model.
 /// Holds all molecule data, components (cells), and algorithm state.
@@ -40,6 +46,8 @@ struct BmmData {
     double noise_density = 0.0;
 
     // --- Per-cell metadata ---
+    /// Modal molecule cluster of each cell (0 = none, kNoClusterVote = no
+    /// informative vote). Empty without molecule clusters.
     std::vector<int> cluster_per_cell;
 
     // --- Prior segmentation bookkeeping ---

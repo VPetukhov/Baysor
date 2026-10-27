@@ -8,6 +8,7 @@
 #include "baysor/utils/resource_estimate.h"
 #include "baysor/data_loading/crop.h"
 #include "baysor/data_loading/data.h"
+#include "baysor/data_loading/gene_map.h"
 #include "baysor/data_loading/prior_segmentation.h"
 #include "baysor/processing/data_processing/noise_estimation.h"
 #include "baysor/processing/data_processing/neighborhood_composition.h"
@@ -102,9 +103,11 @@ static void write_report_file(const std::string& path, const std::string& html, 
 /// Provenance record of a run, next to the results: version, git commit, the
 /// full command, the thread count and the input (and prior) file sizes. Kept
 /// out of the parameter dump so that default dumps stay byte-identical.
+/// An experimental --gene-map file is recorded with its SHA-256.
 static void write_run_info(const std::string& path, const std::string& cli_cmd,
                            int n_threads, const std::string& input_path,
-                           const PriorInputOptions& prior) {
+                           const PriorInputOptions& prior,
+                           const std::string& gene_map_path) {
     nlohmann::json info;
     info["baysor_version"] = BAYSOR_VERSION;
     info["git_commit"] = BAYSOR_GIT_COMMIT;
@@ -121,6 +124,11 @@ static void write_run_info(const std::string& path, const std::string& cli_cmd,
     info["input"] = describe_file(input_path);
     if (prior.type == PriorInputType::Image || prior.type == PriorInputType::Boundary) {
         info["prior"] = describe_file(prior.path);
+    }
+    if (!gene_map_path.empty()) {
+        nlohmann::json map = describe_file(gene_map_path);
+        map["sha256"] = sha256_file(gene_map_path);
+        info["gene_map"] = map;
     }
     write_text_file_atomically(path, info.dump(2) + "\n");
 }
@@ -378,7 +386,8 @@ int cmd_run(
     // Written first, so that a failed run keeps a record of its parameters;
     // rewritten below with the effective values.
     save_params_toml(opts, cli_cmd, out_paths.params_dump);
-    write_run_info(out_paths.run_info, cli_cmd, n_threads, coordinates, opts.prior);
+    write_run_info(out_paths.run_info, cli_cmd, n_threads, coordinates, opts.prior,
+                   opts.molecules.gene_map);
 
     // Option checks first, then the automatic crop, then loading (with the
     // validation of the input rows), as in --dry-run and preview.
@@ -404,7 +413,11 @@ int cmd_run(
         coordinates, opts.molecules, opts.prior);
     spdlog::info("Loaded {} transcripts, {} genes.", data.n_molecules(), data.n_genes());
 
-    fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell, data.n_genes());
+    // The model parts (composition, clustering, NCVs, default NCV k) use the
+    // segmentation gene view: the metagene/NA labels with --gene-map, the
+    // original genes otherwise.
+    fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell,
+                                    data.n_model_genes());
 
     const bool infer_n_cells_init = opts.segmentation.n_cells_init <= 0;
 
@@ -723,7 +736,7 @@ int cmd_run(
 
             clustering_result = cluster_molecules(
                 graph_clustering ? data.position_matrix() : Eigen::MatrixXd(),
-                data.gene, adj_list, data.confidence,
+                data.model_genes(), adj_list, data.confidence,
                 clustering_opts, /*verbose=*/true
             );
             if (clustering_result && !clustering_result->assignment.empty()) {
@@ -898,8 +911,23 @@ int cmd_run(
                 ec_params.hard_prior = bm_data.prior_seg_confidence >= 1.0
                                        && !bm_data.segment_per_molecule.empty();
                 const size_t acc_mb = expected_acc->memory_bytes() >> 20;
+                // Expected counts are reported per ORIGINAL gene. Without a
+                // gene map the BMM composition already is that alphabet; with
+                // one it holds the metagene labels, so recount per molecule.
+                const std::vector<int>* expected_genes = &bm_data.composition_data;
+                std::vector<int> original_gene0;
+                if (data.has_gene_map()) {
+                    original_gene0.assign(static_cast<std::size_t>(data.n_molecules()), -1);
+                    for (int i = 0; i < data.n_molecules(); ++i) {
+                        if (data.gene[static_cast<std::size_t>(i)] > 0) {
+                            original_gene0[static_cast<std::size_t>(i)] =
+                                data.gene[static_cast<std::size_t>(i)] - 1;
+                        }
+                    }
+                    expected_genes = &original_gene0;
+                }
                 seg.expected_counts = expected_count_matrix(
-                    *expected_acc, guid_to_cell, bm_data.assignment, bm_data.composition_data,
+                    *expected_acc, guid_to_cell, bm_data.assignment, *expected_genes,
                     bm_data.segment_per_molecule, seg.n_cells, data.n_genes(), ec_params);
                 bm_data.expected_counts = nullptr;
                 expected_acc.reset();
@@ -947,7 +975,7 @@ int cmd_run(
                 if (clustering_result && graph_clustering && !clustering_result->ncv_projected_model) {
                     spdlog::info("Fitting the NCV model of the molecule clustering again...");
                     clustering_result->ncv_projected_model = fit_graph_clustering_ncv_model(
-                        pos, data.gene, data.confidence, clustering_opts.spatial_k,
+                        pos, data.model_genes(), data.confidence, clustering_opts.spatial_k,
                         clustering_opts.n_dims, clustering_opts.basis_sample_size);
                 }
                 const NcvProjectedModel* shared_ncv_model =
@@ -956,13 +984,13 @@ int cmd_run(
                         : nullptr;
                 if (plot) {
                     ncv_report = gene_composition_report_embedding_streaming(
-                        pos, data.gene, data.n_genes(), data.confidence, ncv_spatial_k,
+                        pos, data.model_genes(), data.n_model_genes(), data.confidence, ncv_spatial_k,
                         100000, 20000, 42, 10, ncv_graph_k, shared_ncv_model
                     );
                     ncv_color = ncv_report->colors;
                 } else {
                     ncv_color = gene_composition_color_embedding_streaming(
-                        pos, data.gene, data.n_genes(), data.confidence, ncv_spatial_k,
+                        pos, data.model_genes(), data.n_model_genes(), data.confidence, ncv_spatial_k,
                         100000, 20000, 42, 10, ncv_graph_k, shared_ncv_model
                     );
                 }
@@ -1081,7 +1109,13 @@ int cmd_run(
                 cell_stats_mat(ci, ci_map["n_transcripts"]) = np;
                 cell_stats_mat(ci, ci_map["avg_confidence"]) = sum_conf / denom;
                 if (has_ac)    cell_stats_mat(ci, ci_map["avg_assignment_confidence"]) = sum_ac / denom;
-                if (has_cluster) cell_stats_mat(ci, ci_map["cluster"]) = seg.cluster_per_cell[ci];
+                // kNoClusterVote (no informative votes: every molecule of the
+                // cell has a missing gene) is reported as "no cluster".
+                if (has_cluster) {
+                    const int cell_cluster = seg.cluster_per_cell[ci];
+                    cell_stats_mat(ci, ci_map["cluster"]) =
+                        cell_cluster == kNoClusterVote ? 0 : cell_cluster;
+                }
 
                 // --- Convex hull metrics (only for cells with > 2 molecules) ---
                 if (np > 2) {
@@ -1348,10 +1382,18 @@ static int dry_run(
         apply_auto_crop(coordinates, args.crop, opts);
     }
     const DatasetSummary summary = summarize_dataset(coordinates, opts.molecules);
+    // With --gene-map the model only sees the reduced labels, so the estimate
+    // uses their count (n_model_genes < 0: no map).
+    const int estimate_genes = summary.n_model_genes >= 0 ? summary.n_model_genes
+                                                          : summary.n_genes;
     const ResourceEstimate estimate = estimate_for_run(
-        summary.n_molecules, summary.n_genes, summary.has_z ? 3 : 2,
+        summary.n_molecules, estimate_genes, summary.has_z ? 3 : 2,
         n_threads, !args.skip_ncv_color, args.plot, opts.segmentation);
     std::cout << format_estimate_report(estimate);
+    if (summary.n_model_genes >= 0) {
+        std::cout << "  segmentation gene labels: " << summary.n_model_genes
+                  << " (--gene-map; " << summary.n_genes << " original genes)\n";
+    }
     return 0;
 }
 
@@ -1476,7 +1518,8 @@ int cmd_preview(
     auto data = load_molecules(coordinates, opts.molecules);
     spdlog::info("Loaded {} transcripts, {} genes.", data.n_molecules(), data.n_genes());
 
-    fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell, data.n_genes());
+    fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell,
+                                    data.n_model_genes());
 
     // Confidence estimation — done once; reuse knn, adj_list, and noise_result
     // everywhere below instead of recomputing them.
@@ -1501,15 +1544,16 @@ int cmd_preview(
     int ncv_spatial_k = opts.plotting.gene_composition_neighborhood;
     int ncv_graph_k = opts.segmentation.cluster_graph_k;
     auto gene_colors = gene_composition_color_embedding_streaming(
-        pos, data.gene, data.n_genes(), data.confidence, ncv_spatial_k,
+        pos, data.model_genes(), data.n_model_genes(), data.confidence, ncv_spatial_k,
         100000, 20000, 42, 10, ncv_graph_k
     );
     spdlog::info("Done.");
 
-    // Gene structure embedding (reuses adj_list already built above)
+    // Gene structure embedding (reuses adj_list already built above); it is a
+    // view of the segmentation alphabet, so metagenes are shown as metagenes.
     spdlog::info("Estimating gene structure...");
     auto gene_structure = estimate_gene_structure_embedding(
-        data.gene, data.gene_names, data.confidence, adj_list);
+        data.model_genes(), data.model_gene_name_list(), data.confidence, adj_list);
     spdlog::info("Done.");
 
     // Generate HTML report
@@ -1560,14 +1604,17 @@ int cmd_segfree(
 
     if (k_neighbors <= 0) {
         k_neighbors = default_param_value(
-            "composition_neighborhood", opts.molecules.min_molecules_per_cell, -1, data.n_genes());
+            "composition_neighborhood", opts.molecules.min_molecules_per_cell, -1,
+            data.n_model_genes());
     }
     spdlog::info("Using k={} neighbors for NCV composition.", k_neighbors);
 
-    // Neighborhood count matrix: n_genes × n_mols sparse
+    // Neighborhood count matrix: n_genes × n_mols sparse, over the
+    // segmentation gene view (metagenes/NA with --gene-map).
     spdlog::info("Estimating neighborhoods...");
     auto pos = data.position_matrix();
-    auto neighb_cm = neighborhood_count_matrix(pos, data.gene, k_neighbors, data.n_genes());
+    auto neighb_cm = neighborhood_count_matrix(pos, data.model_genes(), k_neighbors,
+                                               data.n_model_genes());
 
     // Log-transform (matching Julia and preview pipeline)
     for (int k = 0; k < neighb_cm.outerSize(); ++k) {
@@ -1582,7 +1629,7 @@ int cmd_segfree(
 
     // Gene vectors via randomized indexing, then UMAP color embedding
     spdlog::info("Estimating gene colors...");
-    auto mol_vecs = estimate_gene_vectors(neighb_cm, data.gene, 20, "ri", true);
+    auto mol_vecs = estimate_gene_vectors(neighb_cm, data.model_genes(), 20, "ri", true);
     auto gene_colors = gene_composition_color_embedding(mol_vecs, data.confidence);
 
     // Cell/NCV names: "V{i}" (1-based), matching Julia's get_cell_name(:ncv)
@@ -1600,7 +1647,7 @@ int cmd_segfree(
     col_attrs["confidence"] = std::vector<double>(data.confidence.begin(),
                                                    data.confidence.end());
 
-    save_matrix_to_loom(ncv_mat, data.gene_names, ncv_names, output, col_attrs);
+    save_matrix_to_loom(ncv_mat, data.model_gene_name_list(), ncv_names, output, col_attrs);
 
     spdlog::info("Done.");
     return 0;
@@ -1815,6 +1862,11 @@ int main(int argc, char* argv[]) {
         "Minimal number of molecules per gene (default: 1)");
     run->add_option("--exclude-genes", opts.molecules.exclude_genes,
         "Comma-separated list of genes or patterns to exclude (e.g. 'Blank*,MALAT1')");
+    run->add_option("--gene-map", opts.molecules.gene_map,
+        "Experimental: TSV/CSV table with the columns 'gene' and 'metagene' "
+        "that relabels genes for the segmentation only (metagene 'NA' or empty = "
+        "the gene carries no gene evidence but keeps its molecules and position); "
+        "all outputs still report the original genes");
     run->add_option("--min-qv", opts.molecules.min_qv,
         "Drop molecules with qv below this threshold during input loading");
     run->add_option("--x-min", opts.molecules.x_min,
