@@ -637,8 +637,19 @@ int cmd_run(
     // The model parts (composition, clustering, NCVs, default NCV k) use the
     // segmentation gene view: the metagene/NA labels with --gene-map or the
     // gene filter, the original genes otherwise.
+    //
+    // NCVs count the hidden (NA) molecules as one extra gene category appended
+    // to the model labels, so the default NCV k sees them too.
+    const NcvGeneCategories ncv_categories =
+        ncv_gene_categories(data.model_genes(), data.n_model_genes());
     fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell,
-                                    data.n_model_genes());
+                                    ncv_categories.n_categories);
+    if (ncv_categories.na_category >= 0) {
+        spdlog::info("NCVs count NA as one extra gene: {} model labels + 1 NA category "
+                     "({} of {} molecules have no model gene); NCV neighborhood k = {}.",
+                     ncv_categories.n_labels, ncv_categories.n_na_molecules,
+                     data.n_molecules(), opts.plotting.gene_composition_neighborhood);
+    }
 
     // Guard unimplemented features
     if (!opts.segmentation.nuclei_genes.empty() || !opts.segmentation.cyto_genes.empty()) {
@@ -775,8 +786,7 @@ int cmd_run(
     clustering_opts.spatial_k = opts.plotting.gene_composition_neighborhood;
     clustering_opts.n_dims = opts.segmentation.cluster_n_dims;
     clustering_opts.basis_sample_size = opts.segmentation.cluster_basis_sample_size;
-    clustering_opts.mrf_weight_per_k = opts.segmentation.mrf_weight_per_k;
-    clustering_opts.mrf_damping = opts.segmentation.mrf_damping;
+    clustering_opts.mrf_weight = opts.segmentation.mrf_weight;
     const bool graph_clustering =
         clustering_opts.method == ClusterMethod::Louvain ||
         clustering_opts.method == ClusterMethod::Leiden;
@@ -795,9 +805,9 @@ int cmd_run(
         if (run_clustering) {
             set_stage("molecule clustering");
             if (clustering_opts.method == ClusterMethod::Mrf) {
-                spdlog::info("Clustering molecules into {} types (ICA init, MRF weight per K {}, "
-                             "damping {})...", clustering_opts.n_clusters,
-                             clustering_opts.mrf_weight_per_k, clustering_opts.mrf_damping);
+                spdlog::info("Clustering molecules into {} types (ICA init, MRF weight floor {}, "
+                             "per-K weight and damped E-step)...", clustering_opts.n_clusters,
+                             clustering_opts.mrf_weight);
             } else if (clustering_opts.method == ClusterMethod::Louvain) {
                 spdlog::info("Clustering molecules with Louvain on NCV kNN graph (k={})...",
                              clustering_opts.graph_k);
@@ -1056,14 +1066,14 @@ int cmd_run(
                         : nullptr;
                 if (plot) {
                     ncv_report = gene_composition_report_embedding_streaming(
-                        pos, data.model_genes(), data.n_model_genes(), data.confidence, ncv_spatial_k,
-                        100000, 20000, 42, 10, ncv_graph_k, shared_ncv_model
+                        pos, data.model_genes(), ncv_categories.n_labels, data.confidence,
+                        ncv_spatial_k, 100000, 20000, 42, 10, ncv_graph_k, shared_ncv_model
                     );
                     ncv_color = ncv_report->colors;
                 } else {
                     ncv_color = gene_composition_color_embedding_streaming(
-                        pos, data.model_genes(), data.n_model_genes(), data.confidence, ncv_spatial_k,
-                        100000, 20000, 42, 10, ncv_graph_k, shared_ncv_model
+                        pos, data.model_genes(), ncv_categories.n_labels, data.confidence,
+                        ncv_spatial_k, 100000, 20000, 42, 10, ncv_graph_k, shared_ncv_model
                     );
                 }
                 run_control::test_interrupt_point("ncv");
@@ -1590,8 +1600,10 @@ int cmd_preview(
     auto data = load_molecules(coordinates, opts.molecules);
     spdlog::info("Loaded {} transcripts, {} genes.", data.n_molecules(), data.n_genes());
 
+    const NcvGeneCategories ncv_categories =
+        ncv_gene_categories(data.model_genes(), data.n_model_genes());
     fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell,
-                                    data.n_model_genes());
+                                    ncv_categories.n_categories);
 
     // Confidence estimation — done once; reuse knn, adj_list, and noise_result
     // everywhere below instead of recomputing them.
@@ -1616,7 +1628,7 @@ int cmd_preview(
     int ncv_spatial_k = opts.plotting.gene_composition_neighborhood;
     int ncv_graph_k = opts.segmentation.cluster_graph_k;
     auto gene_colors = gene_composition_color_embedding_streaming(
-        pos, data.model_genes(), data.n_model_genes(), data.confidence, ncv_spatial_k,
+        pos, data.model_genes(), ncv_categories.n_labels, data.confidence, ncv_spatial_k,
         100000, 20000, 42, 10, ncv_graph_k
     );
     spdlog::info("Done.");
@@ -1674,10 +1686,19 @@ int cmd_segfree(
     auto data = load_molecules(coordinates, opts.molecules);
     spdlog::info("Loaded {} transcripts, {} genes.", data.n_molecules(), data.n_genes());
 
+    // NCVs count hidden (NA) molecules as one extra gene category; the default
+    // k is derived from the model label count including it.
+    const NcvGeneCategories ncv_categories =
+        ncv_gene_categories(data.model_genes(), data.n_model_genes());
     if (k_neighbors <= 0) {
         k_neighbors = default_param_value(
             "composition_neighborhood", opts.molecules.min_molecules_per_cell, -1,
-            data.n_model_genes());
+            ncv_categories.n_categories);
+    }
+    if (ncv_categories.na_category >= 0) {
+        spdlog::info("NCVs count NA as one extra gene: {} model labels + 1 NA category "
+                     "({} of {} molecules have no model gene).",
+                     ncv_categories.n_labels, ncv_categories.n_na_molecules, data.n_molecules());
     }
     spdlog::info("Using k={} neighbors for NCV composition.", k_neighbors);
 
@@ -1686,7 +1707,11 @@ int cmd_segfree(
     spdlog::info("Estimating neighborhoods...");
     auto pos = data.position_matrix();
     auto neighb_cm = neighborhood_count_matrix(pos, data.model_genes(), k_neighbors,
-                                               data.n_model_genes());
+                                               ncv_categories.n_categories,
+                                               /*confidences=*/nullptr,
+                                               /*normalize_by_dist=*/true,
+                                               /*normalize=*/true,
+                                               ncv_categories.na_category);
 
     // Log-transform (matching Julia and preview pipeline)
     for (int k = 0; k < neighb_cm.outerSize(); ++k) {
@@ -1719,7 +1744,9 @@ int cmd_segfree(
     col_attrs["confidence"] = std::vector<double>(data.confidence.begin(),
                                                    data.confidence.end());
 
-    save_matrix_to_loom(ncv_mat, data.model_gene_name_list(), ncv_names, output, col_attrs);
+    std::vector<std::string> ncv_gene_names = data.model_gene_name_list();
+    if (ncv_categories.na_category >= 0) ncv_gene_names.emplace_back("NA");
+    save_matrix_to_loom(ncv_mat, ncv_gene_names, ncv_names, output, col_attrs);
 
     spdlog::info("Done.");
     return 0;
@@ -1921,13 +1948,10 @@ int main(int argc, char* argv[]) {
         "Number of NCV dimensions used by cluster-method=louvain or leiden (default: 20)");
     run->add_option("--cluster-basis-sample-size", opts.segmentation.cluster_basis_sample_size,
         "Maximum number of basis anchors used by cluster-method=louvain or leiden (default: 100000)");
-    run->add_option("--mrf-weight-per-k", opts.segmentation.mrf_weight_per_k,
-        "cluster-method=mrf: raise the MRF neighbour weight to this value * n-clusters / (mean "
-        "confidence-weighted neighbour weight) when that exceeds 1; 0 = the fixed weight 1 "
-        "(default: 1)");
-    run->add_option("--mrf-damping", opts.segmentation.mrf_damping,
-        "cluster-method=mrf: damped MRF E-step, the share of the previous probabilities kept "
-        "per iteration, in [0, 1); 0 = off (default: 0.5)");
+    run->add_option("--mrf-weight", opts.segmentation.mrf_weight,
+        "cluster-method=mrf: floor of the MRF neighbour weight. The weight is always "
+        "max(mrf-weight, n-clusters / mean confidence-weighted neighbour weight) and the "
+        "E-step is damped (default: 1)");
     run->add_option("--prior-segmentation-confidence", opts.segmentation.prior_segmentation_confidence,
         "Confidence of prior segmentation results, in [0,1] (default: 0.2)");
     run->add_option("--min-molecules-per-gene", opts.molecules.min_molecules_per_gene,

@@ -237,7 +237,8 @@ static void fill_colors_from_projected_vectors(
     int seed,
     int n_pca_dims,
     int graph_k,
-    bool include_report_umap
+    bool include_report_umap,
+    int na_category
 ) {
     NcvSampleSelection selection = select_ncv_sample_ids(basis_vecs, basis_conf, sample_size);
     result.chosen_threshold = selection.chosen_threshold;
@@ -301,7 +302,8 @@ static void fill_colors_from_projected_vectors(
             for (size_t i = 0; i < block_query_ids.size(); ++i) {
                 result.colors[block_query_ids[i]] = block_colors[i];
             }
-        }
+        },
+        na_category
     );
 }
 
@@ -664,6 +666,10 @@ NcvReportEmbedding compute_ncv_embedding_streaming(
     NcvReportEmbedding result;
     result.colors.assign(n_mols, NCV_FALLBACK_COLOR);
     if (n_mols == 0 || n_genes <= 0) return result;
+    // NCVs see hidden (NA) molecules as one extra gene category.
+    const NcvGeneCategories categories = ncv_gene_categories(genes, n_genes);
+    const int n_categories = categories.n_categories;
+    const int na_category = categories.na_category;
 
     if (precomputed_model &&
         precomputed_model->basis.spatial_k == k_neighbors &&
@@ -681,14 +687,15 @@ NcvReportEmbedding compute_ncv_embedding_streaming(
             pos_data,
             genes,
             precomputed_model->basis.gene_emb_t,
-            n_genes,
+            n_categories,
             k_neighbors,
             precomputed_model->basis.distance_floor,
             sample_size,
             seed,
             n_pca_dims,
             graph_k,
-            include_report_umap
+            include_report_umap,
+            na_category
         );
         return result;
     }
@@ -718,14 +725,15 @@ NcvReportEmbedding compute_ncv_embedding_streaming(
         pos_data,
         genes,
         basis_model.gene_emb_t,
-        n_genes,
+        n_categories,
         k_neighbors,
         basis_model.distance_floor,
         sample_size,
         seed,
         n_pca_dims,
         graph_k,
-        include_report_umap
+        include_report_umap,
+        na_category
     );
 
     return result;
@@ -768,11 +776,13 @@ NcvBasisModel fit_ncv_basis_model(
     model.spatial_k = k_neighbors;
     model.basis_ids = select_basis_anchor_ids(pos_data, confidence, basis_sample_size);
     if (static_cast<int>(model.basis_ids.size()) <= 1) return model;
+    const NcvGeneCategories categories = ncv_gene_categories(genes, n_genes);
 
     spdlog::info("NCV basis anchors: selected {} molecules for basis learning.", model.basis_ids.size());
     model.distance_floor = neighborhood_distance_floor(pos_data);
     auto anchor_cm = neighborhood_count_matrix_subset(
-        pos_data, genes, model.basis_ids, k_neighbors, n_genes, nullptr, true, true, model.distance_floor
+        pos_data, genes, model.basis_ids, k_neighbors, categories.n_categories, nullptr, true, true,
+        model.distance_floor, categories.na_category
     );
     for (int k = 0; k < anchor_cm.outerSize(); ++k) {
         for (Eigen::SparseMatrix<float>::InnerIterator it(anchor_cm, k); it; ++it) {
@@ -801,9 +811,10 @@ NcvProjectedModel fit_ncv_projected_model(
     );
     if (!include_full_projection || model.basis.gene_emb_t.cols() == 0) return model;
 
+    const NcvGeneCategories categories = ncv_gene_categories(genes, n_genes);
     model.mol_vecs = project_neighborhood_vectors(
-        pos_data, genes, k_neighbors, model.basis.gene_emb_t, n_genes,
-        nullptr, nullptr, true, true, model.basis.distance_floor, true
+        pos_data, genes, k_neighbors, model.basis.gene_emb_t, categories.n_categories,
+        nullptr, nullptr, true, true, model.basis.distance_floor, true, categories.na_category
     );
     return model;
 }

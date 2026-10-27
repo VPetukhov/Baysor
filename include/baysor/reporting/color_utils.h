@@ -75,6 +75,11 @@ NcvReportEmbedding gene_composition_report_embedding(
     int graph_k = 15
 );
 
+/// NCV entry points below take the model gene label count (`n_genes`, i.e.
+/// MoleculeData::n_model_genes()). Molecules whose gene is hidden (id 0, the
+/// built-in gene filter or --gene-map) form one extra NCV gene category
+/// appended to the labels, so the neighbourhood compositions see them; the
+/// extra category is derived internally (ncv_gene_categories).
 NcvBasisModel fit_ncv_basis_model(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,

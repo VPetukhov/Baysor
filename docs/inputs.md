@@ -96,9 +96,12 @@ Rules:
 
 * `metagene` = `NA` (case-insensitive) or empty → the gene is hidden. Use this
   instead of a pooled "other" label: molecules of a hidden gene are not counted
-  in any composition, they do not vote for the cell-type compatibility prior,
-  and their noise alternative has no composition factor. They still shape
-  density, cell size, the spatial graph and the prior support.
+  in the BMM and noise compositions, they do not vote for the cell-type
+  compatibility prior, and their noise alternative has no composition factor.
+  They still shape density, cell size, the spatial graph and the prior support.
+  In neighbourhood composition vectors (NCVs) they are one extra category
+  appended to the model labels, so a molecule's neighbourhood composition still
+  knows how many of its neighbours carry no model gene.
 * Genes of the data that are absent from the map keep their own name as their
   label, and map genes absent from the data are ignored; both counts are
   logged. A gene may appear only once in the map.
@@ -107,7 +110,9 @@ Rules:
 Only the model parts use the reduced labels: BMM composition and the noise
 composition, molecule clustering (ICA/MRF/Louvain), neighbourhood composition
 (NCV) and its colours, the default `gene_composition_neighborhood` (computed
-from the number of non-`NA` labels) and the cell-type compatibility prior.
+from the number of non-`NA` labels plus the `NA` NCV category) and the
+cell-type compatibility prior. `segfree` writes the `NA` row of its loom only
+when hidden molecules exist.
 Everything reported to you stays in the original gene alphabet: the molecule
 table `gene` column, the count matrix (TSV, Loom, 10x HDF5), the `expected`
 layer and the reports. A map that hides every gene still finishes, as a

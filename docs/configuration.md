@@ -103,8 +103,7 @@ Use `[molecules]` in new configs. `[data]` is an alias; if both are present,
 | `cluster_graph_k` | int | `15` | NCV neighbors for graph clustering and NCV UMAPs. |
 | `cluster_n_dims` | int | `20` | NCV dimensions used by graph methods. |
 | `cluster_basis_sample_size` | int | `100000` | Maximum NCV basis anchors used by graph methods. |
-| `mrf_weight_per_k` | float | `1` | `mrf` only: MRF neighbour weight `max(1, c * K / d̄)`; `0` = the fixed weight 1. Same as `--mrf-weight-per-k`. |
-| `mrf_damping` | float | `0.5` | `mrf` only: damped MRF E-step share of the previous probabilities, in `[0, 1)`; `0` = off. Same as `--mrf-damping`. |
+| `mrf_weight` | float | `1` | `mrf` only: floor of the MRF neighbour weight `max(mrf_weight, K / d̄)`. The weight and the damped E-step (`δ = 0.5`) are fixed behaviour, not switches. Same as `--mrf-weight`; see [MRF molecule clustering](cli.md#mrf-molecule-clustering). |
 | `prior_segmentation_confidence` | float | `0.2` | Prior confidence in `[0, 1]`; see [Prior segmentation](priors.md). |
 | `iters` | int or string | `"auto"` | Stop at the plateau, capped at 500 iterations; `"auto:N"` sets cap *N*. An integer *N* runs exactly *N* iterations (`iters = 500` reproduces the previous default segmentation). Omitted keys keep `"auto"`; CLI values override this key. See [Choosing `--iters`](run.md#choosing-iters). The final vote uses the last 50 iterations, or all iterations for shorter runs. |
 | `n_cells_init` | int | `0` | Auto = `2 * floor(n_molecules / m)`, reduced when a prior is available. |
@@ -134,7 +133,7 @@ the compatibility forms above; explicit CLI flags override both.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `gene_composition_neighborhood` | int | `0` | Spatial neighbors for NCVs; auto = `max(n_genes / 10, m, 3)`. |
+| `gene_composition_neighborhood` | int | `0` | Spatial neighbors for NCVs; auto = `max(model genes / 10, m, 3)`, where the model gene count includes the extra `NA` category when hidden molecules exist. |
 | `gene_composition_neigborhood` | int | — | Julia-era misspelling, still accepted; the correctly spelled key takes precedence. |
 | `min_pixels_per_cell` | int | `15` | Accepted for compatibility; unused by the C++ pipeline. |
 | `max_plot_size` | int | `3000` | Accepted for compatibility; unused since the reports have fixed [pixel budgets](reports.md#size-bound-and-cost). |

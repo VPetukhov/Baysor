@@ -6,18 +6,30 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### algo-v2 (algorithm version 2; changes default segmentations)
 
-- **MRF molecule clustering: per-K neighbour weight and a damped E-step,
-  on by default.** With `--cluster-method mrf` the neighbour weight is
-  `w = max(1, c * K / d̄)` (`--mrf-weight-per-k c`, default `1`; *d̄* the mean
-  over molecules of the summed confidence-weighted edge weights, logged with
-  the effective weight) and the mean-field update is damped,
-  `p = δ p_prev + (1 − δ) p_E` (`--mrf-damping δ`, default `0.5`). At the old
+- **MRF molecule clustering: per-K neighbour weight and a damped E-step, the
+  only MRF mode.** With `--cluster-method mrf` the neighbour weight is always
+  `w = max(--mrf-weight, K / d̄)` (*d̄* the mean over molecules of the summed
+  confidence-weighted edge weights, logged with the effective weight) and the
+  mean-field update is always damped, `p = 0.5 p_prev + 0.5 p_E`. At the old
   fixed weight 1 the neighbour term is too weak for K ≳ 10 types and the
   profiles drift; the stronger weight needs the damping, without which the
-  synchronous update oscillates up to the iteration cap. Config keys
-  `[segmentation] mrf_weight_per_k` / `mrf_damping`.
-  `--mrf-weight-per-k 0 --mrf-damping 0` reproduces the previous clustering
-  bit for bit.
+  synchronous update oscillates up to the iteration cap. The tuning switches
+  `--mrf-weight-per-k` / `--mrf-damping` (config `[segmentation]
+  mrf_weight_per_k` / `mrf_damping`) are removed: there is no way back to the
+  fixed weight or the undamped E-step. `--mrf-weight` (config `mrf_weight`,
+  default `1`) sets the floor. At the default `K = 4` the formula is inert
+  (`K / d̄ ≈ 1`) and the damping costs about 27 % more MRF iterations.
+- **Neighbourhood composition vectors count hidden (`NA`) molecules as one
+  extra gene.** With the built-in gene filter or `--gene-map`, molecules whose
+  gene is hidden used to be skipped in NCVs while still occupying kNN slots.
+  They are now one extra category appended to the model labels in every NCV
+  code path: the neighbourhood counts, the randomized-indexing gene vectors,
+  the NCV colours, Louvain/Leiden molecule clustering and `segfree`. The
+  default NCV neighborhood `k` is derived from the model label count including
+  that category and the value is logged; `segfree` writes the loom `NA` row
+  only when hidden molecules exist. Only NCVs change: the BMM composition, the
+  noise term, ICA co-occurrence, MRF profiles and the cluster-penalty votes
+  still treat `NA` as missing. Without hidden molecules nothing changes.
 - **Gene map** (`--gene-map`, experimental, merged from GR-1): see Added.
 - **Built-in gene filter: two combinable flags, per-cluster on by default for
   large panels.** The filters hide genes from the segmentation model as `NA`,
@@ -50,8 +62,9 @@ All notable changes to the C++ line of Baysor are documented here.
   --gene-filter-top-n 0` for the old `none`, `--gene-filter-per-cluster 100
   --gene-filter-top-n 0` for `per-cluster` and `--gene-filter-per-cluster 0
   --gene-filter-top-n 2000` for `top-n`.
-  `--gene-filter-per-cluster 0 --gene-filter-top-n 0 --mrf-weight-per-k 0
-  --mrf-damping 0` reproduces the previous default segmentation.
+  `--gene-filter-per-cluster 0 --gene-filter-top-n 0` with the previous
+  binary reproduces the previous default segmentation; the MRF weight and
+  damping have no off switch.
 
 ### Changed default outputs
 

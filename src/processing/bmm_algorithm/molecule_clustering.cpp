@@ -25,11 +25,10 @@ double mrf_weight_for_clusters(
     const std::vector<double>& confidence,
     int n_clusters,
     double mrf_weight,
-    double weight_per_k,
     bool verbose
 ) {
     const int n_mols = adj_list.n_molecules();
-    if (n_mols <= 0 || weight_per_k <= 0) return mrf_weight;
+    if (n_mols <= 0) return mrf_weight;
     double mean_nb_weight = 0.0;
     for (int i = 0; i < n_mols; ++i)
         for (int j = adj_list.indptr[i]; j < adj_list.indptr[i + 1]; ++j)
@@ -37,11 +36,11 @@ double mrf_weight_for_clusters(
     mean_nb_weight /= n_mols;
     // mrf_weight stays the floor: below it the smoothing gets too weak.
     const double weight = std::max(
-        mrf_weight, weight_per_k * n_clusters / std::max(mean_nb_weight, 1e-12));
+        mrf_weight, kMrfWeightPerCluster * n_clusters / std::max(mean_nb_weight, 1e-12));
     if (verbose)
         spdlog::info("MRF neighbour weight: mean confidence-weighted neighbour weight d={:.4f}, "
                      "K={}, weight = max({}, {} * K / d) = {:.4f}",
-                     mean_nb_weight, n_clusters, mrf_weight, weight_per_k, weight);
+                     mean_nb_weight, n_clusters, mrf_weight, kMrfWeightPerCluster, weight);
     return weight;
 }
 
@@ -61,7 +60,8 @@ double mrf_weight_for_clusters(
 // (e.g. from ICA). When nullptr, falls back to deterministic hash perturbation.
 //
 // damping > 0 runs a damped mean-field E-step, probs = damping * previous +
-// (1 - damping) * E-step; 0 is Julia's update, bit for bit.
+// (1 - damping) * E-step; 0 is the undamped update. `run` always uses
+// kMrfDamping.
 
 ClusteringResult cluster_molecules_on_mrf(
     const std::vector<int>& genes,   // 1-based gene IDs

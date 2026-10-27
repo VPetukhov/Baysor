@@ -132,6 +132,12 @@ struct NeighborhoodScratch {
     }
 };
 
+/// NCV category of molecule @p mol: model gene id 1-based → 0-based category,
+/// NA (id 0) → the extra NA category when there is one, -1 when it is skipped.
+inline int ncv_category(int gene_id, int na_category) {
+    return gene_id > 0 ? gene_id - 1 : na_category;
+}
+
 std::vector<int> make_query_ids(int n, const std::vector<int>* query_ids) {
     if (query_ids) return *query_ids;
     std::vector<int> ids(n);
@@ -209,6 +215,7 @@ void for_each_neighborhood_block_with_searcher(
     bool normalize_by_dist,
     bool normalize,
     double distance_floor,
+    int na_category,
     Callback&& callback
 ) {
     const int block_size = knn_block_size(k);
@@ -249,7 +256,7 @@ void for_each_neighborhood_block_with_searcher(
 
                 for (int j = 0; j < block_k; ++j) {
                     const int idx = idx_ptr[j];
-                    const int gene = genes[idx] - 1;
+                    const int gene = ncv_category(genes[idx], na_category);
                     if (gene < 0 || gene >= n_genes) continue;
 
                     if (scratch.marks[gene] != mark) {
@@ -320,12 +327,13 @@ void for_each_neighborhood_block(
     bool normalize_by_dist,
     bool normalize,
     double distance_floor,
+    int na_category,
     Callback&& callback
 ) {
     KnnBlockSearcher searcher(pos_data);
     for_each_neighborhood_block_with_searcher(
         searcher, pos_data, genes, query_ids, k, n_genes, confidences,
-        normalize_by_dist, normalize, distance_floor,
+        normalize_by_dist, normalize, distance_floor, na_category,
         std::forward<Callback>(callback)
     );
 }
@@ -412,6 +420,25 @@ void compute_diag_and_total_var(
 } // namespace
 
 // ============================================================================
+// NCV gene categories
+// ============================================================================
+
+NcvGeneCategories ncv_gene_categories(const std::vector<int>& model_genes, int n_model_labels) {
+    NcvGeneCategories out;
+    if (n_model_labels <= 0) return out;
+    out.n_labels = n_model_labels;
+    out.n_categories = n_model_labels;
+    for (int g : model_genes) {
+        if (g == 0) ++out.n_na_molecules;
+    }
+    if (out.n_na_molecules > 0) {
+        out.na_category = n_model_labels;
+        out.n_categories = n_model_labels + 1;
+    }
+    return out;
+}
+
+// ============================================================================
 // neighborhood_count_matrix
 // ============================================================================
 
@@ -422,13 +449,15 @@ Eigen::SparseMatrix<float> neighborhood_count_matrix(
     int n_genes,
     const std::vector<double>* confidences,
     bool normalize_by_dist,
-    bool normalize
+    bool normalize,
+    int na_category
 ) {
     int n = static_cast<int>(pos_data.cols());
     if (n == 0) return Eigen::SparseMatrix<float>(n_genes, 0);
     std::vector<int> query_ids = make_query_ids(n, nullptr);
     return neighborhood_count_matrix_subset(
-        pos_data, genes, query_ids, k, n_genes, confidences, normalize_by_dist, normalize
+        pos_data, genes, query_ids, k, n_genes, confidences, normalize_by_dist, normalize,
+        /*distance_floor=*/-1.0, na_category
     );
 }
 
@@ -441,7 +470,8 @@ Eigen::SparseMatrix<float> neighborhood_count_matrix_subset(
     const std::vector<double>* confidences,
     bool normalize_by_dist,
     bool normalize,
-    double distance_floor
+    double distance_floor,
+    int na_category
 ) {
     const int n_query = static_cast<int>(query_ids.size());
     const int n_total = static_cast<int>(pos_data.cols());
@@ -453,6 +483,7 @@ Eigen::SparseMatrix<float> neighborhood_count_matrix_subset(
 
     k = std::min(k, n_total);
     if (n_genes <= 0) n_genes = *std::max_element(genes.begin(), genes.end());
+    if (na_category >= n_genes) n_genes = na_category + 1;
 
     // CSC arrays assembled directly in the result's storage, growing it
     // geometrically across blocks.
@@ -461,7 +492,7 @@ Eigen::SparseMatrix<float> neighborhood_count_matrix_subset(
 
     for_each_neighborhood_block(
         pos_data, genes, query_ids, k, n_genes, confidences,
-        normalize_by_dist, normalize, distance_floor,
+        normalize_by_dist, normalize, distance_floor, na_category,
         [&](int block_start, const auto& block_rows, const auto& block_vals) {
             size_t block_nnz = 0;
             for (const auto& rows : block_rows) block_nnz += rows.size();
@@ -590,7 +621,8 @@ Eigen::MatrixXf project_neighborhood_vectors(
     bool normalize_by_dist,
     bool normalize,
     double distance_floor,
-    bool log_transform
+    bool log_transform,
+    int na_category
 ) {
     const int n_total = static_cast<int>(pos_data.cols());
     std::vector<int> ids = make_query_ids(n_total, query_ids);
@@ -601,7 +633,8 @@ Eigen::MatrixXf project_neighborhood_vectors(
         normalize_by_dist, normalize, distance_floor, log_transform, knn_block_size(k),
         [&](int block_start, const std::vector<int>&, const Eigen::MatrixXf& block_vecs) {
             out.middleCols(block_start, block_vecs.cols()) = block_vecs;
-        }
+        },
+        na_category
     );
     return out;
 }
@@ -619,12 +652,14 @@ void stream_projected_neighborhood_vectors(
     double distance_floor,
     bool log_transform,
     int block_size,
-    const std::function<void(int, const std::vector<int>&, const Eigen::MatrixXf&)>& callback
+    const std::function<void(int, const std::vector<int>&, const Eigen::MatrixXf&)>& callback,
+    int na_category
 ) {
     const int n_total = static_cast<int>(pos_data.cols());
     std::vector<int> ids = make_query_ids(n_total, query_ids);
     if (ids.empty() || !callback) return;
     if (n_genes <= 0) n_genes = *std::max_element(genes.begin(), genes.end());
+    if (na_category >= n_genes) n_genes = na_category + 1;
     if (confidences && normalize_by_dist) confidences = nullptr;
     k = std::min(std::max(k, 3), n_total);
 
@@ -661,7 +696,7 @@ void stream_projected_neighborhood_vectors(
 
                 for (int j = 0; j < block_k; ++j) {
                     const int idx = idx_ptr[j];
-                    const int gene = genes[idx] - 1;
+                    const int gene = ncv_category(genes[idx], na_category);
                     if (gene < 0 || gene >= n_genes) continue;
                     if (scratch.marks[gene] != mark) {
                         scratch.marks[gene] = mark;

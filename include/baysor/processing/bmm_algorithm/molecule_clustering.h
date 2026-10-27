@@ -27,6 +27,16 @@ struct GraphClusteringSummary {
     std::vector<double> move_fracs;
 };
 
+/// algo-v2 MRF: the neighbour weight is max(mrf_weight, kMrfWeightPerCluster *
+/// K / d̄), where d̄ is the mean over molecules of the summed
+/// confidence-weighted edge weights. Fixed: it is not configurable.
+inline constexpr double kMrfWeightPerCluster = 1.0;
+
+/// algo-v2 MRF: share of the previous probabilities kept by the damped
+/// mean-field E-step, p = kMrfDamping * p_prev + (1 - kMrfDamping) * p_E.
+/// Strong neighbour weights make the synchronous update oscillate without it.
+inline constexpr double kMrfDamping = 0.5;
+
 struct ClusteringOptions {
     ClusterMethod method = ClusterMethod::Mrf;
     int n_clusters = 4;
@@ -37,27 +47,19 @@ struct ClusteringOptions {
     int basis_sample_size = 100000;
     double tolerance = 0.01;
     double mrf_weight = 1.0;
-    // MRF only. If > 0, the neighbour weight is raised to mrf_weight_per_k *
-    // K / d̄ when that exceeds mrf_weight (mrf_weight_for_clusters).
-    double mrf_weight_per_k = 0.0;
-    // MRF only: damped mean-field E-step, p = mrf_damping * p_prev +
-    // (1 - mrf_damping) * p_E (0 = off). Strong neighbour weights make the
-    // synchronous update oscillate without it.
-    double mrf_damping = 0.0;
     int max_iters = -1;
 };
 
-/// MRF neighbour weight for K clusters: max(mrf_weight, weight_per_k * K / d̄),
-/// where d̄ is the mean over molecules of the summed confidence-weighted edge
-/// weights, sum_j w_ij * confidence_j (the scale of the MRF term: mean-field
-/// amplifies spatial patterns only above mrf_weight ~ K / d̄). Returns
-/// mrf_weight if weight_per_k <= 0; verbose logs d̄ and the effective weight.
+/// MRF neighbour weight for K clusters: max(mrf_weight, kMrfWeightPerCluster *
+/// K / d̄), where d̄ is the mean over molecules of the summed
+/// confidence-weighted edge weights, sum_j w_ij * confidence_j (the scale of
+/// the MRF term: mean-field amplifies spatial patterns only above
+/// mrf_weight ~ K / d̄). verbose logs d̄ and the effective weight.
 double mrf_weight_for_clusters(
     const AdjList& adj_list,
     const std::vector<double>& confidence,
     int n_clusters,
     double mrf_weight,
-    double weight_per_k,
     bool verbose = true
 );
 
@@ -102,6 +104,8 @@ std::vector<int> graph_partition_to_target(
 /// Core MRF-based categorical EM for molecule clustering.
 /// exprs_init: optional pre-computed n_clusters × n_genes expression profiles
 ///             (e.g. from ICA). Pass nullptr to use deterministic hash fallback.
+/// damping: the core EM keeps the undamped update as its default (0, the
+/// reference behaviour); `cluster_molecules` always passes kMrfDamping.
 ClusteringResult cluster_molecules_on_mrf(
     const std::vector<int>& genes,      // 1-based gene IDs
     const AdjList& adj_list,

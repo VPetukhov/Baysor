@@ -306,55 +306,49 @@ TEST(MrfClusteringParallel, FinalExpressionProfilesMatchSequentialMStep) {
 }
 
 // ============================================================================
-// algo-v2 MRF fix: per-K neighbour weight and the damped E-step
+// algo-v2 MRF: per-K neighbour weight and the damped E-step (the only mode)
 // ============================================================================
 
 // d̄ is the mean over molecules of sum_j w_ij * confidence_j; the weight is
-// max(mrf_weight, c * K / d̄) and stays mrf_weight for c <= 0.
-TEST(MrfWeightPerK, FormulaAndFloor) {
+// always max(mrf_weight, kMrfWeightPerCluster * K / d̄), never a switch.
+TEST(MrfWeight, FormulaAndFloor) {
     // Chain 0-1-2-3, unit weights (both directions stored).
     const AdjList adj = chain_adj(4);
     const std::vector<double> conf = {1.0, 0.5, 0.5, 1.0};
     // Row sums of w_ij * conf_j: 0.5, 1.5, 1.5, 0.5 -> d̄ = 1.
-    EXPECT_DOUBLE_EQ(baysor::mrf_weight_for_clusters(adj, conf, 6, 1.0, 1.0, false), 6.0);
-    EXPECT_DOUBLE_EQ(baysor::mrf_weight_for_clusters(adj, conf, 6, 1.0, 0.5, false), 3.0);
-    // Below the floor the fixed weight wins.
-    EXPECT_DOUBLE_EQ(baysor::mrf_weight_for_clusters(adj, conf, 2, 4.0, 1.0, false), 4.0);
-    // Off.
-    EXPECT_DOUBLE_EQ(baysor::mrf_weight_for_clusters(adj, conf, 6, 1.0, 0.0, false), 1.0);
-    EXPECT_DOUBLE_EQ(baysor::mrf_weight_for_clusters(AdjList{}, {}, 6, 1.0, 1.0, false), 1.0);
+    EXPECT_DOUBLE_EQ(baysor::mrf_weight_for_clusters(adj, conf, 6, 1.0, false), 6.0);
+    // K / d̄ below the floor: the configured weight wins.
+    EXPECT_DOUBLE_EQ(baysor::mrf_weight_for_clusters(adj, conf, 2, 4.0, false), 4.0);
+    EXPECT_DOUBLE_EQ(baysor::mrf_weight_for_clusters(adj, conf, 6, 8.0, false), 8.0);
+    // K = 2 with d̄ = 1: K / d̄ already lifts the default floor of 1.
+    EXPECT_DOUBLE_EQ(baysor::mrf_weight_for_clusters(adj, conf, 2, 1.0, false), 2.0);
+    // No molecules: the floor is returned unchanged.
+    EXPECT_DOUBLE_EQ(baysor::mrf_weight_for_clusters(AdjList{}, {}, 6, 2.5, false), 2.5);
 }
 
-TEST(MrfWeightPerK, LogsMeanNeighbourWeightAndEffectiveWeight) {
+TEST(MrfWeight, LogsMeanNeighbourWeightAndEffectiveWeight) {
     auto sink = std::make_shared<CapturingSink>();
     LoggerGuard guard(sink);
     const AdjList adj = chain_adj(4);
     const std::vector<double> conf = {1.0, 0.5, 0.5, 1.0};
-    baysor::mrf_weight_for_clusters(adj, conf, 6, 1.0, 1.0, true);
+    baysor::mrf_weight_for_clusters(adj, conf, 6, 1.0, true);
     const std::string log = sink->data();
     EXPECT_NE(log.find("d=1.0000"), std::string::npos) << log;
     EXPECT_NE(log.find("= 6.0000"), std::string::npos) << log;
 }
 
-// damping = 0 is Julia's update bit for bit, through the dispatcher too.
-TEST(MrfDamping, ZeroDampingAndZeroWeightPerKMatchTheOldEm) {
+// The undamped core EM (damping 0) is still available to the low-level API and
+// equals the historical update; `run`'s dispatcher always uses kMrfDamping.
+TEST(MrfDamping, ZeroDampingIsTheUndampedUpdate) {
     const GridInput in = make_mrf_grid(40, 20, 5);
     const auto ref = baysor::cluster_molecules_on_mrf(in.genes, in.adj, in.confidence, 3, 0.01,
                                                       1.0, 200, false);
     expect_bitwise_equal(ref, baysor::cluster_molecules_on_mrf(
         in.genes, in.adj, in.confidence, 3, 0.01, 1.0, 200, false, nullptr, 0.0));
-
-    const GridInput ica = make_ica_domains(40, 16, 3);
-    ClusteringOptions opts;
-    opts.method = ClusterMethod::Mrf;
-    opts.n_clusters = 4;
-    opts.max_iters = 200;
-    const auto old_res = baysor::cluster_molecules_ica(ica.genes, ica.adj, ica.confidence, 4, 0.01,
-                                                       1.0, 200, false);
-    opts.mrf_weight_per_k = 0.0;
-    opts.mrf_damping = 0.0;
-    expect_bitwise_equal(old_res, baysor::cluster_molecules(Eigen::MatrixXd(), ica.genes, ica.adj,
-                                                            ica.confidence, opts, false));
+    // The damped run is a different trajectory, so the default is not a no-op.
+    const auto damped = baysor::cluster_molecules_on_mrf(
+        in.genes, in.adj, in.confidence, 3, 0.01, 1.0, 200, false, nullptr, baysor::kMrfDamping);
+    EXPECT_NE(ref.diffs, damped.diffs);
 }
 
 // One damped step from the initial probabilities halves every change, and a
@@ -362,32 +356,39 @@ TEST(MrfDamping, ZeroDampingAndZeroWeightPerKMatchTheOldEm) {
 TEST(MrfDamping, FirstStepIsTheDampedMix) {
     const GridInput in = make_mrf_grid(30, 10, 29);
     const auto one = baysor::cluster_molecules_on_mrf(in.genes, in.adj, in.confidence, 3, 0.0,
-                                                      6.0, 1, false, nullptr, 0.5);
+                                                      6.0, 1, false, nullptr, baysor::kMrfDamping);
     const auto one_plain = baysor::cluster_molecules_on_mrf(in.genes, in.adj, in.confidence, 3, 0.0,
                                                             6.0, 1, false, nullptr, 0.0);
     ASSERT_EQ(one.diffs.size(), 1u);
-    EXPECT_NEAR(one.diffs[0], 0.5 * one_plain.diffs[0], 1e-12);
+    EXPECT_NEAR(one.diffs[0], baysor::kMrfDamping * one_plain.diffs[0], 1e-12);
 }
 
-// The per-K weight and the damping go through the dispatcher: with a strong
-// weight the damped EM still converges before the cap.
-TEST(MrfDamping, DispatcherAppliesWeightPerKAndDamping) {
+// The dispatcher always applies the per-K weight and kMrfDamping: there is no
+// switch back to the fixed weight or the undamped E-step.
+TEST(MrfDamping, DispatcherAlwaysAppliesWeightPerKAndDamping) {
     const GridInput in = make_ica_domains(40, 16, 7);
     ClusteringOptions opts;
     opts.method = ClusterMethod::Mrf;
     opts.n_clusters = 4;
     opts.max_iters = 2000;
-    opts.mrf_weight_per_k = 1.0;
-    opts.mrf_damping = 0.5;
-    const double w = baysor::mrf_weight_for_clusters(in.adj, in.confidence, 4, 1.0, 1.0, false);
+    const double w = baysor::mrf_weight_for_clusters(in.adj, in.confidence, 4, 1.0, false);
     EXPECT_GT(w, 1.0);
     const auto res = baysor::cluster_molecules(Eigen::MatrixXd(), in.genes, in.adj, in.confidence,
                                                opts, false);
-    const auto direct = baysor::cluster_molecules_ica(in.genes, in.adj, in.confidence, 4, 0.01, w,
-                                                      2000, false, baysor::ica_dense_whitening_max_genes,
-                                                      0.5);
+    const auto direct = baysor::cluster_molecules_ica(
+        in.genes, in.adj, in.confidence, 4, 0.01, w, 2000, false,
+        baysor::ica_dense_whitening_max_genes, baysor::kMrfDamping);
     expect_bitwise_equal(direct, res);
+    // With a strong weight the damped EM still converges before the cap.
     EXPECT_LT(res.diffs.size(), 2000u);
+    // A non-default --mrf-weight is the floor of the same formula.
+    opts.mrf_weight = w + 1.0;
+    const auto floored = baysor::cluster_molecules(Eigen::MatrixXd(), in.genes, in.adj,
+                                                   in.confidence, opts, false);
+    const auto floored_direct = baysor::cluster_molecules_ica(
+        in.genes, in.adj, in.confidence, 4, 0.01, w + 1.0, 2000, false,
+        baysor::ica_dense_whitening_max_genes, baysor::kMrfDamping);
+    expect_bitwise_equal(floored_direct, floored);
 }
 
 TEST(MrfDamping, ResultsDoNotDependOnThreadCount) {
@@ -396,13 +397,13 @@ TEST(MrfDamping, ResultsDoNotDependOnThreadCount) {
     {
         PoolSizeGuard pool(1);
         ref = baysor::cluster_molecules_on_mrf(in.genes, in.adj, in.confidence, 3, 0.01, 4.0, 300,
-                                               false, nullptr, 0.5);
+                                               false, nullptr, baysor::kMrfDamping);
     }
     for (int threads : {2, 5}) {
         PoolSizeGuard pool(threads);
         SCOPED_TRACE(threads);
         expect_bitwise_equal(ref, baysor::cluster_molecules_on_mrf(
-            in.genes, in.adj, in.confidence, 3, 0.01, 4.0, 300, false, nullptr, 0.5));
+            in.genes, in.adj, in.confidence, 3, 0.01, 4.0, 300, false, nullptr, baysor::kMrfDamping));
     }
 }
 

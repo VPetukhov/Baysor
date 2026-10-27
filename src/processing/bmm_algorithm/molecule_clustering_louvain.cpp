@@ -783,7 +783,10 @@ std::shared_ptr<NcvProjectedModel> fit_graph_clustering_ncv_model(
     int basis_sample_size
 ) {
     const int n_genes = *std::max_element(genes.begin(), genes.end());
-    const int effective_spatial_k = spatial_k > 0 ? spatial_k : std::max(3, n_genes / 10);
+    // The default NCV neighborhood counts the NA gene category with the labels.
+    const NcvGeneCategories categories = ncv_gene_categories(genes, n_genes);
+    const int effective_spatial_k = spatial_k > 0
+        ? spatial_k : std::max(3, categories.n_categories / 10);
     return std::make_shared<NcvProjectedModel>(fit_ncv_projected_model(
         pos_data, genes, n_genes, confidence, effective_spatial_k, basis_sample_size, n_dims, true
     ));
@@ -905,15 +908,13 @@ ClusteringResult cluster_molecules(
             return {};
         case ClusterMethod::Mrf: {
             if (options.n_clusters <= 1) return {};
-            const double mrf_weight = options.mrf_weight_per_k > 0
-                ? mrf_weight_for_clusters(adj_list, confidence, options.n_clusters,
-                                          options.mrf_weight, options.mrf_weight_per_k, verbose)
-                : options.mrf_weight;
+            const double mrf_weight = mrf_weight_for_clusters(
+                adj_list, confidence, options.n_clusters, options.mrf_weight, verbose);
             return cluster_molecules_ica(
                 genes, adj_list, confidence,
                 options.n_clusters, options.tolerance, mrf_weight,
                 options.max_iters, verbose, ica_dense_whitening_max_genes,
-                options.mrf_damping
+                kMrfDamping
             );
         }
         case ClusterMethod::Louvain:

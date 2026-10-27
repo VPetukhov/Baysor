@@ -774,6 +774,92 @@ TEST(Cov5CliSegfree, InfersDefaultKAndWritesLoom) {
     expect_files(tmp.path, {"ncvs.loom"});
 }
 
+// NCVs count both hidden (NA) and visible genes: with two hidden genes the
+// loom has three rows, the last one named NA.
+namespace {
+
+std::vector<std::string> h5_vlen_strings(const fs::path& file, const char* name) {
+    std::vector<std::string> out;
+    hid_t f = H5Fopen(file.string().c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+    if (f < 0) return out;
+    hid_t ds = H5Dopen2(f, name, H5P_DEFAULT);
+    if (ds >= 0) {
+        hid_t type = H5Dget_type(ds);
+        hid_t space = H5Dget_space(ds);
+        hsize_t n = 0;
+        H5Sget_simple_extent_dims(space, &n, nullptr);
+        std::vector<char*> ptrs(static_cast<size_t>(n), nullptr);
+        H5Dread(ds, type, H5S_ALL, H5S_ALL, H5P_DEFAULT, ptrs.data());
+        for (char* p : ptrs) {
+            out.emplace_back(p ? p : "");
+            if (p) H5free_memory(p);
+        }
+        H5Sclose(space);
+        H5Tclose(type);
+        H5Dclose(ds);
+    }
+    H5Fclose(f);
+    return out;
+}
+
+} // namespace
+
+TEST(Cov5CliSegfree, CountsNaAsOneExtraGeneCategory) {
+    TempDir tmp("segfree_na");
+    auto csv = write_2d_csv(tmp, 50);  // GeneA..GeneD
+    const fs::path out = tmp.path / "ncvs_na.loom";
+    const std::string map = tmp.write("map.tsv", "gene\tmetagene\nGeneC\tNA\nGeneD\tNA\n");
+    // segfree takes the gene map through the config.
+    const std::string cfg = tmp.write("gene_map.toml",
+                                      "[molecules]\ngene_map = \"" + map + "\"\n");
+
+    auto r = run_cli(tmp, "segfree '" + csv.string() + "' -m 10 -k 10 -c '" + cfg +
+                              "' -o '" + out.string() + "'");
+    ASSERT_TRUE(cli_success(r));
+    EXPECT_NE(r.out.find("NCVs count NA as one extra gene: 2 model labels + 1 NA category"),
+              std::string::npos) << r.out;
+    const auto na_matrix = h5_sum_2d(out, "/matrix");
+    const auto na_rows = h5_vlen_strings(out, "/row_attrs/Name");
+    EXPECT_EQ(na_matrix.rows, 3);  // GeneA, GeneB, NA
+    ASSERT_EQ(na_rows.size(), 3u);
+    EXPECT_EQ(na_rows[0], "GeneA");
+    EXPECT_EQ(na_rows[1], "GeneB");
+    EXPECT_EQ(na_rows[2], "NA");
+
+    // No hidden genes: one row per gene and no NA row or log line.
+    const fs::path out_plain = tmp.path / "ncvs_plain.loom";
+    auto r2 = run_cli(tmp, "segfree '" + csv.string() + "' -m 10 -k 10 -o '" + out_plain.string() + "'");
+    ASSERT_TRUE(cli_success(r2));
+    EXPECT_EQ(r2.out.find("NCVs count NA"), std::string::npos) << r2.out;
+    EXPECT_EQ(h5_sum_2d(out_plain, "/matrix").rows, 4);
+    const auto plain_rows = h5_vlen_strings(out_plain, "/row_attrs/Name");
+    ASSERT_EQ(plain_rows.size(), 4u);
+    EXPECT_EQ(std::find(plain_rows.begin(), plain_rows.end(), "NA"), plain_rows.end());
+}
+
+// `run` builds its NCVs over the same categories and says so: with two kept
+// genes the model has two labels plus the NA category, and the default NCV
+// neighborhood k is derived from that count.
+TEST(Cov5CliRun, NcvCountsHiddenGenesAsOneCategory) {
+    TempDir tmp("run_ncv_na");
+    auto csv = write_2d_csv(tmp, 50);
+    const fs::path out = tmp.path / "seg";
+
+    auto r = run_cli(tmp, "run '" + csv.string() + "' -m 10 -s 2.5 --iters 10 "
+                          "--gene-filter-top-n 2 -o '" + out.string() + "'");
+    ASSERT_TRUE(cli_success(r));
+    const std::string log = read_text_file(out / "segmentation_log.log");
+    EXPECT_NE(log.find("NCVs count NA as one extra gene: 2 model labels + 1 NA category"),
+              std::string::npos) << log;
+    EXPECT_NE(log.find("NCV neighborhood k = 10"), std::string::npos) << log;
+
+    // Without hidden genes the line is absent and nothing about NCVs changes.
+    const fs::path out2 = tmp.path / "seg2";
+    auto r2 = run_cli(tmp, "run '" + csv.string() + "' -m 10 -s 2.5 --iters 10 -o '" + out2.string() + "'");
+    ASSERT_TRUE(cli_success(r2));
+    EXPECT_EQ(read_text_file(out2 / "segmentation_log.log").find("NCVs count NA"), std::string::npos);
+}
+
 TEST(Cov5CliSegfree, IgnoreInputErrorsFlagContinues) {
     TempDir tmp("segfree_ignore");
     // 200 valid molecules plus 11 rows with a missing x (above the 10-row floor).

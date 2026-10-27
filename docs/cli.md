@@ -107,8 +107,21 @@ See [Large datasets and resources](resources.md).
 | `--cluster-graph-k` | `15` | NCV neighbors for graph clustering and NCV UMAPs. |
 | `--cluster-n-dims` | `20` | NCV dimensions used by graph methods. |
 | `--cluster-basis-sample-size` | `100000` | Maximum NCV basis anchors for graph methods. |
-| `--mrf-weight-per-k` | `1` | `mrf` only (algo-v2): the MRF neighbour weight is `max(1, c * K / d̄)`, *c* this value, *K* `--n-clusters`, *d̄* the mean confidence-weighted neighbour weight of the molecule graph (logged). `0` keeps the fixed weight 1 of earlier versions. |
-| `--mrf-damping` | `0.5` | `mrf` only (algo-v2): damped mean-field E-step, `p = δ p_prev + (1 − δ) p_E`, δ in `[0, 1)`. Needed with the stronger weight, which oscillates up to the iteration cap without it. `--mrf-weight-per-k 0 --mrf-damping 0` reproduces earlier versions bit for bit. |
+| `--mrf-weight` | `1` | `mrf` only (algo-v2): floor of the MRF neighbour weight. The weight is always `max(mrf-weight, K / d̄)`, *K* `--n-clusters`, *d̄* the mean confidence-weighted neighbour weight of the molecule graph (logged), and the mean-field E-step is damped with `p = 0.5 p_prev + 0.5 p_E`. See [MRF molecule clustering](#mrf-molecule-clustering). |
+
+#### MRF molecule clustering
+
+With `--cluster-method mrf` (the default) the neighbour term is scaled with the
+cluster count: `w = max(--mrf-weight, K / d̄)`, where `d̄` is the mean over
+molecules of the summed confidence-weighted edge weights and `K` is
+`--n-clusters`. At the fixed weight 1 the neighbour term is too weak for
+`K ≳ 10` types and the profiles drift. The stronger weight needs the damped
+synchronous update, `p = δ p_prev + (1 − δ) p_E` with a fixed `δ = 0.5`,
+without which the update oscillates up to the iteration cap. Both are the only
+MRF behaviour since algo-v2; the tuning switches for the per-K factor and the
+damping are gone. At the default `K = 4` the formula is
+inert (`K / d̄ ≈ 1` for the usual `d̄ ≈ 3.5–4.9`), so the extra work is the
+damping: about 27 % more MRF iterations.
 
 ### Prior handling
 
