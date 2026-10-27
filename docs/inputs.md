@@ -114,6 +114,43 @@ layer and the reports. A map that hides every gene still finishes, as a
 geometry-only segmentation with a warning. The map path and its SHA-256 are
 recorded in `run_info.json`.
 
+### Built-in gene filter
+
+Large panels carry many genes that add noise rather than cell-type evidence.
+`baysor run` (algo-v2) therefore hides some genes from the segmentation model
+by default, with the same `NA` semantics as a gene map: hidden genes keep
+their molecules, positions and priors, and every output still reports every
+gene. `--gene-filter` (config `gene_filter`) selects the rule:
+
+* `auto` (default): `per-cluster` when the loaded panel (after
+  `--min-molecules-per-gene` / `--exclude-genes`) has at least 1 000 genes,
+  `none` otherwise.
+* `none`: no filter.
+* `per-cluster`: genes with fewer than `--gene-filter-min-molecules` (10)
+  molecules are `NA` (the floor). The molecules are grouped into 30 first-pass
+  clusters by their neighbourhood composition (30 nearest molecules on x/y,
+  Hellinger transform, rank-30 SVD and k-means fitted on 40 000 molecules,
+  seed `--gene-filter-seed`). A floor survivor is kept when it is among the
+  `--gene-filter-top-per-cluster` (100) most enriched genes of some cluster
+  (enrichment `p(cluster | gene) / p(cluster)`, at least 5 molecules in the
+  cluster). A depth cap then limits the hidden molecules to
+  `clip(1 − 50 / m_cell, 10 %, 70 %)` (`--gene-filter-cell-target` 50):
+  *m_cell* is the mean number of molecules per prior unit, or density × π ×
+  scale² without a prior (or when the prior units hold less than a quarter of
+  that, e.g. nuclei). Above the cap, hidden survivors are un-hidden by their
+  best rank until it holds; the floor stays hidden.
+* `top-n`: the floor, then the `--gene-filter-top-n` (2 000) genes with the
+  most molecules are kept.
+
+Any filter is off when `--gene-map` is given (logged). When the filter hides
+genes, `gene_filter.tsv` next to the outputs lists every gene with `status`
+(`kept` / `NA`), `reason` (`floor`, `top-per-cluster`, `cap`,
+`not-top-per-cluster`, `top-n`, `below-top-n`), `score` (best per-cluster
+rank, `Inf` without a supported cluster; the molecule rank for `top-n`) and
+`n_molecules`. The log and `run_info.json` (`gene_filter`) hold the summary:
+genes and molecules hidden, the depth estimate and the cap. Use
+`--gene-filter none` to segment with every gene.
+
 ## Validation and error handling
 
 Baysor checks every column it uses (`x`, `y`, `z` when used, `gene`, the

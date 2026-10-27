@@ -24,10 +24,13 @@ bool is_unassigned_prior_value(const std::string& value, const std::string& unas
 /// The column values are strings or ints; unassigned_label marks unassigned molecules.
 /// Returns 0-based integer labels (0 = unassigned).
 /// Filters segments with fewer than min_molecules_per_segment molecules.
+/// `n_input_labels` (optional) receives the number of distinct assigned
+/// values before that filter.
 std::vector<int> encode_prior_labels(
     const std::vector<std::string>& raw_values,
     const std::string& unassigned_label = "0",
-    int min_molecules_per_segment = 0
+    int min_molecules_per_segment = 0,
+    int* n_input_labels = nullptr
 );
 
 /// Parse prior segmentation from a column in the molecule file.

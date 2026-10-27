@@ -300,7 +300,8 @@ void filter_segmentation_labels(std::vector<int>& labels, int min_molecules_per_
 std::vector<int> encode_prior_labels(
     const std::vector<std::string>& raw_values,
     const std::string& unassigned_label,
-    int min_molecules_per_segment
+    int min_molecules_per_segment,
+    int* n_input_labels
 ) {
     int n = static_cast<int>(raw_values.size());
 
@@ -313,6 +314,7 @@ std::vector<int> encode_prior_labels(
     }
 
     std::vector<std::string> sorted_labels(unique_labels.begin(), unique_labels.end());
+    if (n_input_labels) *n_input_labels = static_cast<int>(sorted_labels.size());
     std::unordered_map<std::string, int> label_map;
     label_map.reserve(sorted_labels.size());
     for (int i = 0; i < static_cast<int>(sorted_labels.size()); ++i) {

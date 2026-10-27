@@ -247,6 +247,7 @@ add_library(baysor_lib
     src/processing/data_processing/initialization.cpp
     src/processing/data_processing/neighborhood_composition.cpp
     src/processing/data_processing/noise_estimation.cpp
+    src/processing/data_processing/gene_filter.cpp
     src/processing/data_processing/boundary_estimation.cpp
     # Processing - bmm_algorithm
     src/processing/bmm_algorithm/bmm_algorithm.cpp

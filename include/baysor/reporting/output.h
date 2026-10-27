@@ -44,6 +44,7 @@ struct OutputPaths {
     std::string params_dump;   ///< segmentation_params.dump.toml
     std::string log_file;      ///< segmentation_log.log
     std::string run_info;      ///< run_info.json (provenance record)
+    std::string gene_filter;   ///< gene_filter.tsv (built-in gene filter, when applied)
 };
 
 OutputPaths get_output_paths(const std::string& base_path,

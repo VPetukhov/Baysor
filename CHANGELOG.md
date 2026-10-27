@@ -18,6 +18,21 @@ All notable changes to the C++ line of Baysor are documented here.
   `[segmentation] mrf_weight_per_k` / `mrf_damping`.
   `--mrf-weight-per-k 0 --mrf-damping 0` reproduces the previous clustering
   bit for bit.
+- **Gene map** (`--gene-map`, experimental, merged from GR-1): see Added.
+- **Built-in gene filter, on by default for large panels.** `--gene-filter
+  auto|none|per-cluster|top-n` (config `[molecules] gene_filter`) hides genes
+  from the segmentation model as `NA`, with the gene-map semantics (outputs
+  keep every gene). `auto` (default) is `per-cluster` for panels of ≥ 1 000
+  genes and `none` otherwise. `per-cluster` ports the benchmark rule
+  `perclust100-dcap`: a < 10-molecule floor
+  (`--gene-filter-min-molecules`), the 100 most enriched genes of each of 30
+  first-pass molecule clusters (`--gene-filter-top-per-cluster`), and a depth
+  cap `clip(1 − 50 / m_cell, 10 %, 70 %)` of hidden molecules
+  (`--gene-filter-cell-target`); `top-n` keeps the `--gene-filter-top-n`
+  (2 000) genes with the most molecules. The applied filter is written to
+  `gene_filter.tsv`, summarised in the log and in `run_info.json`. A
+  `--gene-map` turns the filter off. `--gene-filter none --mrf-weight-per-k 0
+  --mrf-damping 0` reproduces the previous default segmentation.
 
 ### Changed default outputs
 

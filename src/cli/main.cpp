@@ -9,6 +9,7 @@
 #include "baysor/data_loading/crop.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/data_loading/gene_map.h"
+#include "baysor/processing/data_processing/gene_filter.h"
 #include "baysor/data_loading/prior_segmentation.h"
 #include "baysor/processing/data_processing/noise_estimation.h"
 #include "baysor/processing/data_processing/neighborhood_composition.h"
@@ -103,11 +104,14 @@ static void write_report_file(const std::string& path, const std::string& html, 
 /// Provenance record of a run, next to the results: version, git commit, the
 /// full command, the thread count and the input (and prior) file sizes. Kept
 /// out of the parameter dump so that default dumps stay byte-identical.
-/// An experimental --gene-map file is recorded with its SHA-256.
+/// An experimental --gene-map file is recorded with its SHA-256, the
+/// built-in gene filter (once computed) with its summary.
 static void write_run_info(const std::string& path, const std::string& cli_cmd,
                            int n_threads, const std::string& input_path,
                            const PriorInputOptions& prior,
-                           const std::string& gene_map_path) {
+                           const std::string& gene_map_path,
+                           const GeneFilterResult* gene_filter = nullptr,
+                           const std::string& gene_filter_path = "") {
     nlohmann::json info;
     info["baysor_version"] = BAYSOR_VERSION;
     info["git_commit"] = BAYSOR_GIT_COMMIT;
@@ -129,6 +133,38 @@ static void write_run_info(const std::string& path, const std::string& cli_cmd,
         nlohmann::json map = describe_file(gene_map_path);
         map["sha256"] = sha256_file(gene_map_path);
         info["gene_map"] = map;
+    }
+    if (gene_filter) {
+        const GeneFilterResult& gf = *gene_filter;
+        nlohmann::json j;
+        j["requested"] = gene_filter_mode_to_string(gf.requested);
+        j["applied"] = gene_filter_mode_to_string(gf.applied);
+        if (gf.applied == GeneFilterMode::None) {
+            j["off_reason"] = gf.off_reason;
+        } else {
+            j["table"] = gene_filter_path;
+            j["genes"] = gf.n_genes;
+            j["kept_genes"] = gf.n_kept;
+            j["hidden_genes"] = gf.n_genes - gf.n_kept;
+            j["floor_genes"] = gf.n_floor;
+            j["molecules"] = gf.total_molecules;
+            j["hidden_molecules"] = gf.hidden_molecules;
+            j["hidden_molecule_fraction"] = gf.hidden_fraction();
+            if (gf.applied == GeneFilterMode::PerCluster) {
+                j["molecules_per_cell"] = gf.depth.molecules_per_cell;
+                j["depth_source"] = gf.depth.source;
+                j["prior_units"] = gf.depth.prior_units;
+                j["cap"] = gf.cap;
+                j["cap_bound"] = gf.cap_bound;
+                j["uncapped_hidden_molecule_fraction"] = gf.uncapped_hidden_fraction;
+                j["unhidden_genes"] = gf.unhidden_genes;
+                j["first_pass_clusters"] = gf.first_pass_clusters;
+                j["sample_size"] = gf.sample_size;
+                j["svd_rank"] = gf.svd_rank;
+                j["ncv_k"] = gf.ncv_k;
+            }
+        }
+        info["gene_filter"] = j;
     }
     write_text_file_atomically(path, info.dump(2) + "\n");
 }
@@ -394,6 +430,7 @@ int cmd_run(
     fill_and_check_molecule_input_options(opts.molecules);
     fill_and_check_prior_input_options(opts.prior, opts.molecules.min_molecules_per_cell);
     check_segmentation_options(opts.segmentation);
+    check_gene_filter_options(opts.molecules.gene_filter);
     const auto stain_specs = checked_stain_specs(opts.plotting, plot);
 
     if (!args.crop.empty()) {
@@ -412,12 +449,6 @@ int cmd_run(
     auto data = load_molecules(
         coordinates, opts.molecules, opts.prior);
     spdlog::info("Loaded {} transcripts, {} genes.", data.n_molecules(), data.n_genes());
-
-    // The model parts (composition, clustering, NCVs, default NCV k) use the
-    // segmentation gene view: the metagene/NA labels with --gene-map, the
-    // original genes otherwise.
-    fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell,
-                                    data.n_model_genes());
 
     const bool infer_n_cells_init = opts.segmentation.n_cells_init <= 0;
 
@@ -567,6 +598,30 @@ int cmd_run(
 
     spdlog::info("Using scale={:.2f}, scale_std={}", // GCOVR_EXCL_LINE: gcov artifact
                  opts.segmentation.scale, opts.segmentation.scale_std);
+
+    // Built-in gene filter (algo-v2): hides genes from the segmentation model
+    // as NA, the same view as an NA-only --gene-map; off with a gene map. It
+    // needs the prior labels and the scale (depth estimate), so it runs here.
+    {
+        set_stage("gene filter");
+        const GeneFilterResult gene_filter = compute_gene_filter(
+            data, opts.segmentation.scale, opts.molecules.gene_filter,
+            !opts.molecules.gene_map.empty());
+        spdlog::info("{}", gene_filter_summary(gene_filter));
+        if (gene_filter.applied != GeneFilterMode::None) {
+            apply_gene_filter(data, gene_filter);
+            write_gene_filter_tsv(out_paths.gene_filter, data.gene_names, gene_filter);
+            spdlog::info("Wrote the gene filter table '{}'", out_paths.gene_filter);
+        }
+        write_run_info(out_paths.run_info, cli_cmd, n_threads, coordinates, opts.prior,
+                       opts.molecules.gene_map, &gene_filter, out_paths.gene_filter);
+    }
+
+    // The model parts (composition, clustering, NCVs, default NCV k) use the
+    // segmentation gene view: the metagene/NA labels with --gene-map or the
+    // gene filter, the original genes otherwise.
+    fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell,
+                                    data.n_model_genes());
 
     // Guard unimplemented features
     if (!opts.segmentation.nuclei_genes.empty() || !opts.segmentation.cyto_genes.empty()) {
@@ -1867,6 +1922,23 @@ int main(int argc, char* argv[]) {
         "that relabels genes for the segmentation only (metagene 'NA' or empty = "
         "the gene carries no gene evidence but keeps its molecules and position); "
         "all outputs still report the original genes");
+    std::string run_gene_filter = gene_filter_mode_to_string(opts.molecules.gene_filter.mode);
+    run->add_option("--gene-filter", run_gene_filter,
+        "Built-in gene filter: hide genes from the segmentation model as NA (outputs keep every "
+        "gene): auto (per-cluster for panels of >= 1000 genes, none otherwise), none, "
+        "per-cluster or top-n; off with --gene-map (default: auto)");
+    run->add_option("--gene-filter-top-per-cluster", opts.molecules.gene_filter.top_per_cluster,
+        "per-cluster: keep the genes among this many most enriched ones of some first-pass "
+        "molecule cluster (default: 100)");
+    run->add_option("--gene-filter-min-molecules", opts.molecules.gene_filter.min_molecules,
+        "Gene filter floor: genes with fewer molecules are NA (default: 10)");
+    run->add_option("--gene-filter-cell-target", opts.molecules.gene_filter.cell_target,
+        "per-cluster: hide at most clip(1 - this / molecules-per-cell, 10%, 70%) of the molecules "
+        "(default: 50)");
+    run->add_option("--gene-filter-top-n", opts.molecules.gene_filter.top_n,
+        "top-n: keep this many genes with the most molecules (default: 2000)");
+    run->add_option("--gene-filter-seed", opts.molecules.gene_filter.seed,
+        "per-cluster: seed of the first-pass molecule clustering (default: 0)");
     run->add_option("--min-qv", opts.molecules.min_qv,
         "Drop molecules with qv below this threshold during input loading");
     run->add_option("--x-min", opts.molecules.x_min,
@@ -2140,6 +2212,7 @@ int main(int argc, char* argv[]) {
         if (run->parsed()) {
             try {
                 opts.segmentation.cluster_method = parse_cluster_method(run_cluster_method);
+                opts.molecules.gene_filter.mode = parse_gene_filter_mode(run_gene_filter);
             } catch (const std::exception& e) {
                 spdlog::error("{}", e.what());
                 return 1;

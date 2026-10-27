@@ -48,6 +48,11 @@ struct MoleculeData {
     std::vector<double> confidence;
     std::vector<int> cluster;                    // MRF cluster assignment
     std::vector<int> prior_segmentation;         // prior segmentation labels (0 = unassigned)
+    // Distinct assigned values of an input prior column before the
+    // min_molecules_per_segment filter (-1: no column prior). The built-in
+    // gene filter's depth estimate counts prior units like the reference
+    // implementation does, on the raw column.
+    int n_prior_units_input = -1;
     std::vector<double> nuclei_probs;
 
     // --- Source-side transcript metadata (preserved when present, e.g. Xenium) ---

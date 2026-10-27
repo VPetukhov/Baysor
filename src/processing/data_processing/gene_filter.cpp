@@ -1,0 +1,667 @@
+#include "baysor/processing/data_processing/gene_filter.h"
+
+#include "baysor/data_loading/data.h"
+#include "baysor/processing/utils/utils.h"
+#include "baysor/utils/thread_pool.h"
+#include "baysor/utils/xoshiro.h"
+
+#include <Eigen/Dense>
+#include <Eigen/Sparse>
+#include <irlba/compute.hpp>
+#include <third_party/nanoflann.hpp>
+#include <spdlog/spdlog.h>
+#include <spdlog/fmt/fmt.h>
+
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <limits>
+#include <numeric>
+#include <stdexcept>
+#include <unordered_set>
+
+namespace baysor {
+
+namespace {
+
+using SpMat = Eigen::SparseMatrix<double>;
+constexpr double kInf = std::numeric_limits<double>::infinity();
+constexpr double kPi = 3.14159265358979323846;  // == numpy.pi
+
+// ---------------------------------------------------------------------------
+// k-NN on the x/y plane
+// ---------------------------------------------------------------------------
+
+struct XyAdaptor {
+    const std::vector<double>& x;
+    const std::vector<double>& y;
+    size_t kdtree_get_point_count() const { return x.size(); }
+    double kdtree_get_pt(size_t idx, size_t dim) const { return dim == 0 ? x[idx] : y[idx]; }
+    template <class BBOX>
+    bool kdtree_get_bbox(BBOX&) const { return false; }
+};
+
+using XyTree = nanoflann::KDTreeSingleIndexAdaptor<
+    nanoflann::L2_Simple_Adaptor<double, XyAdaptor>, XyAdaptor, 2, int>;
+
+// Hellinger NCV of one molecule: sqrt(count_g / n_nb) over the genes of its
+// ncv_k nearest other molecules. `idx` / `dist` are scratch of size k + 1.
+void ncv_row(const XyTree& tree, const std::vector<double>& x, const std::vector<double>& y,
+             const std::vector<int>& genes0, int i, int k, std::vector<int>& idx,
+             std::vector<double>& dist, std::vector<std::pair<int, double>>& out) {
+    out.clear();
+    const int q = k + 1;
+    nanoflann::KNNResultSet<double, int> rs(static_cast<size_t>(q));
+    rs.init(idx.data(), dist.data());
+    const double pt[2] = {x[static_cast<size_t>(i)], y[static_cast<size_t>(i)]};
+    tree.findNeighbors(rs, pt, nanoflann::SearchParameters(0.0f, true));
+    const int found = static_cast<int>(rs.size());
+    sort_tied_runs_by_index(idx.data(), dist.data(), found);
+    // The molecule itself is not its own neighbour; without it among the
+    // hits (many duplicates at one position) the farthest hit is dropped.
+    int self_pos = -1;
+    for (int j = 0; j < found; ++j) {
+        if (idx[static_cast<size_t>(j)] == i) { self_pos = j; break; }
+    }
+    if (self_pos < 0) self_pos = found - 1;
+    int n_nb = 0;
+    for (int j = 0; j < found; ++j) {
+        if (j == self_pos) continue;
+        const int g = genes0[static_cast<size_t>(idx[static_cast<size_t>(j)])];
+        if (g < 0) continue;
+        ++n_nb;
+        bool merged = false;
+        for (auto& e : out) {
+            if (e.first == g) { e.second += 1.0; merged = true; break; }
+        }
+        if (!merged) out.emplace_back(g, 1.0);
+    }
+    std::sort(out.begin(), out.end());
+    for (auto& e : out) e.second = std::sqrt(e.second / n_nb);
+}
+
+// X' for irlba, X = genes x sample (see molecule_clustering_ica.cpp): every
+// output entry is one serial dot product, so the products do not depend on
+// the thread count.
+class SparseTransposeOperator {
+public:
+    SparseTransposeOperator(const SpMat& x, const SpMat& x_t) : x_(x), x_t_(x_t) {}
+    Eigen::Index rows() const { return x_.cols(); }
+    Eigen::Index cols() const { return x_.rows(); }
+    struct Workspace {};
+    struct AdjointWorkspace {};
+    Workspace workspace() const { return {}; }
+    AdjointWorkspace adjoint_workspace() const { return {}; }
+    template <class Right>
+    void multiply(const Right& rhs, Workspace&, Eigen::VectorXd& out) const { column_dots(x_, rhs, out); }
+    template <class Right>
+    void adjoint_multiply(const Right& rhs, AdjointWorkspace&, Eigen::VectorXd& out) const {
+        column_dots(x_t_, rhs, out);
+    }
+    template <class EigenMatrix>
+    EigenMatrix realize() const { return EigenMatrix(x_t_); }
+
+private:
+    template <class Right>
+    static void column_dots(const SpMat& m, const Right& rhs, Eigen::VectorXd& out) {
+        out.resize(m.cols());
+        parallel_for(0, m.cols(), 64, [&](std::int64_t j) {
+            double sum = 0.0;
+            for (SpMat::InnerIterator it(m, static_cast<Eigen::Index>(j)); it; ++it)
+                sum += it.value() * rhs.coeff(it.row());
+            out(j) = sum;
+        });
+    }
+    const SpMat& x_;
+    const SpMat& x_t_;
+};
+
+double uniform01(Xoshiro256pp& rng) {
+    return static_cast<double>(rng() >> 11) * 0x1.0p-53;
+}
+
+std::uint64_t uniform_below(Xoshiro256pp& rng, std::uint64_t n) {
+    // Lemire-free rejection sampling, unbiased.
+    const std::uint64_t limit = std::numeric_limits<std::uint64_t>::max() -
+                                std::numeric_limits<std::uint64_t>::max() % n;
+    std::uint64_t v;
+    do { v = rng(); } while (v >= limit);
+    return v % n;
+}
+
+double sq_dist(const double* a, const double* b, int d) {
+    double s = 0.0;
+    for (int j = 0; j < d; ++j) {
+        const double t = a[j] - b[j];
+        s += t * t;
+    }
+    return s;
+}
+
+int nearest_centroid(const double* p, const std::vector<double>& centroids, int k, int d,
+                     double* best_dist = nullptr) {
+    int best = 0;
+    double bd = kInf;
+    for (int c = 0; c < k; ++c) {
+        const double dd = sq_dist(p, centroids.data() + static_cast<size_t>(c) * d, d);
+        if (dd < bd) { bd = dd; best = c; }
+    }
+    if (best_dist) *best_dist = bd;
+    return best;
+}
+
+const char* status_name(bool kept) { return kept ? "kept" : "NA"; }
+
+} // namespace
+
+// ============================================================================
+// Mode resolution
+// ============================================================================
+
+GeneFilterMode resolve_gene_filter_mode(GeneFilterMode requested, int n_genes, bool has_gene_map) {
+    if (has_gene_map) return GeneFilterMode::None;
+    if (requested == GeneFilterMode::Auto) {
+        return n_genes >= gene_filter_auto_min_genes ? GeneFilterMode::PerCluster : GeneFilterMode::None;
+    }
+    return requested;
+}
+
+namespace detail {
+
+// ============================================================================
+// Depth estimate and cap (make_na_maps.depth_stats / depth_cap celltarget)
+// ============================================================================
+
+GeneFilterDepth gene_filter_depth(const MoleculeData& data, double scale) {
+    GeneFilterDepth out;
+    const int n_mols = data.n_molecules();
+    if (n_mols == 0) return out;
+    const double n = static_cast<double>(n_mols);
+    const auto [min_x, max_x] = std::minmax_element(data.x.begin(), data.x.end());
+    const auto [min_y, max_y] = std::minmax_element(data.y.begin(), data.y.end());
+    const double area = (*max_x - *min_x) * (*max_y - *min_y);
+    if (area > 0 && scale > 0) out.molecules_per_cell_density = n / area * kPi * scale * scale;
+
+    int units = 0;
+    if (!data.prior_segmentation.empty()) {
+        if (data.n_prior_units_input >= 0) {
+            units = data.n_prior_units_input;
+        } else {
+            std::unordered_set<int> seen;
+            for (int lab : data.prior_segmentation) if (lab > 0) seen.insert(lab);
+            units = static_cast<int>(seen.size());
+        }
+    }
+    out.prior_units = units;
+    if (units > 0) out.molecules_per_cell_prior = n / static_cast<double>(units);
+
+    const double dens = out.molecules_per_cell_density;
+    const double prior = out.molecules_per_cell_prior;
+    if (prior > 0 && dens > 0 && prior < GeneFilterConstants::small_prior_ratio * dens) {
+        out.molecules_per_cell = dens;
+        out.source = "density (prior units too small)";
+    } else if (prior > 0) {
+        out.molecules_per_cell = prior;
+        out.source = "prior";
+    } else {
+        out.molecules_per_cell = dens;
+        out.source = dens > 0 ? "density" : "";
+    }
+    return out;
+}
+
+double gene_filter_depth_cap(double molecules_per_cell, double cell_target) {
+    if (!(molecules_per_cell > 0)) return GeneFilterConstants::cap_min;
+    const double cap = 1.0 - cell_target / molecules_per_cell;
+    return std::clamp(cap, GeneFilterConstants::cap_min, GeneFilterConstants::cap_max);
+}
+
+// ============================================================================
+// Per-cluster ranks and the cap loop (make_capped_maps.perclust_best_rank,
+// cap_keep)
+// ============================================================================
+
+std::vector<double> per_cluster_best_rank(const std::vector<double>& counts, int n_clusters,
+                                          const std::vector<double>& n, const std::vector<double>& pi,
+                                          const std::vector<char>& eligible, int support) {
+    const int n_genes = static_cast<int>(n.size());
+    std::vector<double> best(static_cast<size_t>(n_genes), kInf);
+    std::vector<int> cand;
+    std::vector<double> enrich(static_cast<size_t>(n_genes), 0.0);
+    for (int k = 0; k < n_clusters; ++k) {
+        cand.clear();
+        for (int g = 0; g < n_genes; ++g) {
+            if (!eligible[static_cast<size_t>(g)]) continue;
+            const double o = counts[static_cast<size_t>(g) * n_clusters + k];
+            if (o < support) continue;
+            cand.push_back(g);
+            const double p = n[static_cast<size_t>(g)] > 0 ? o / n[static_cast<size_t>(g)] : 0.0;
+            enrich[static_cast<size_t>(g)] = pi[static_cast<size_t>(k)] > 0 ? p / pi[static_cast<size_t>(k)] : 0.0;
+        }
+        // enrichment descending, then the in-cluster count, then gene order
+        std::sort(cand.begin(), cand.end(), [&](int a, int b) {
+            const double ea = enrich[static_cast<size_t>(a)], eb = enrich[static_cast<size_t>(b)];
+            if (ea != eb) return ea > eb;
+            const double oa = counts[static_cast<size_t>(a) * n_clusters + k];
+            const double ob = counts[static_cast<size_t>(b) * n_clusters + k];
+            if (oa != ob) return oa > ob;
+            return a < b;
+        });
+        for (size_t r = 0; r < cand.size(); ++r) {
+            double& b = best[static_cast<size_t>(cand[r])];
+            b = std::min(b, static_cast<double>(r + 1));
+        }
+    }
+    return best;
+}
+
+int cap_keep(std::vector<char>& keep, const std::vector<int>& order, const std::vector<double>& n,
+             double total, double cap) {
+    double kept = 0.0;
+    for (size_t g = 0; g < keep.size(); ++g) if (keep[g]) kept += n[g];
+    double hidden = total - kept;
+    int unhidden = 0;
+    if (!(hidden > cap * total)) return 0;
+    for (int g : order) {
+        if (hidden <= cap * total) break;
+        if (!keep[static_cast<size_t>(g)]) {
+            keep[static_cast<size_t>(g)] = 1;
+            hidden -= n[static_cast<size_t>(g)];
+            ++unhidden;
+        }
+    }
+    return unhidden;
+}
+
+// ============================================================================
+// k-means (Lloyd, k-means++ seeding, best of `restarts`)
+// ============================================================================
+
+std::vector<double> kmeans_lloyd(const std::vector<double>& points, int n, int d, int k,
+                                 int restarts, std::uint64_t seed, int max_iters) {
+    if (n <= 0 || d <= 0 || k <= 0) return {};
+    k = std::min(k, n);
+    Xoshiro256pp rng(seed);
+    std::vector<double> best_centroids;
+    double best_inertia = kInf;
+    std::vector<int> assign(static_cast<size_t>(n));
+    std::vector<double> dist(static_cast<size_t>(n));
+    for (int r = 0; r < std::max(1, restarts); ++r) {
+        // k-means++ seeding
+        std::vector<double> cent(static_cast<size_t>(k) * d);
+        const auto first = static_cast<int>(uniform_below(rng, static_cast<std::uint64_t>(n)));
+        std::copy_n(points.data() + static_cast<size_t>(first) * d, d, cent.data());
+        for (int i = 0; i < n; ++i)
+            dist[static_cast<size_t>(i)] = sq_dist(points.data() + static_cast<size_t>(i) * d, cent.data(), d);
+        for (int c = 1; c < k; ++c) {
+            double total = 0.0;
+            for (double v : dist) total += v;
+            int pick = n - 1;
+            if (total > 0) {
+                const double target = uniform01(rng) * total;
+                double acc = 0.0;
+                for (int i = 0; i < n; ++i) {
+                    acc += dist[static_cast<size_t>(i)];
+                    if (acc > target) { pick = i; break; }
+                }
+            } else {
+                pick = static_cast<int>(uniform_below(rng, static_cast<std::uint64_t>(n)));
+            }
+            double* dst = cent.data() + static_cast<size_t>(c) * d;
+            std::copy_n(points.data() + static_cast<size_t>(pick) * d, d, dst);
+            for (int i = 0; i < n; ++i) {
+                const double dd = sq_dist(points.data() + static_cast<size_t>(i) * d, dst, d);
+                if (dd < dist[static_cast<size_t>(i)]) dist[static_cast<size_t>(i)] = dd;
+            }
+        }
+        // Lloyd iterations
+        std::fill(assign.begin(), assign.end(), -1);
+        std::vector<int> new_assign(static_cast<size_t>(n));
+        for (int it = 0; it < max_iters; ++it) {
+            parallel_for(0, n, 1024, [&](std::int64_t i) {
+                double dd;
+                new_assign[static_cast<size_t>(i)] =
+                    nearest_centroid(points.data() + static_cast<size_t>(i) * d, cent, k, d, &dd);
+                dist[static_cast<size_t>(i)] = dd;
+            });
+            const bool changed = new_assign != assign;
+            assign.swap(new_assign);
+            if (!changed) break;
+            std::vector<double> sums(static_cast<size_t>(k) * d, 0.0);
+            std::vector<int> sizes(static_cast<size_t>(k), 0);
+            for (int i = 0; i < n; ++i) {
+                const int c = assign[static_cast<size_t>(i)];
+                ++sizes[static_cast<size_t>(c)];
+                const double* p = points.data() + static_cast<size_t>(i) * d;
+                double* s = sums.data() + static_cast<size_t>(c) * d;
+                for (int j = 0; j < d; ++j) s[j] += p[j];
+            }
+            for (int c = 0; c < k; ++c) {
+                double* dst = cent.data() + static_cast<size_t>(c) * d;
+                if (sizes[static_cast<size_t>(c)] > 0) {
+                    const double* s = sums.data() + static_cast<size_t>(c) * d;
+                    for (int j = 0; j < d; ++j) dst[j] = s[j] / sizes[static_cast<size_t>(c)];
+                } else {
+                    // Empty cluster: move it to the point farthest from its centroid.
+                    int far = 0;
+                    for (int i = 1; i < n; ++i)
+                        if (dist[static_cast<size_t>(i)] > dist[static_cast<size_t>(far)]) far = i;
+                    std::copy_n(points.data() + static_cast<size_t>(far) * d, d, dst);
+                    dist[static_cast<size_t>(far)] = 0.0;
+                }
+            }
+        }
+        double inertia = 0.0;
+        for (int i = 0; i < n; ++i) {
+            double dd;
+            nearest_centroid(points.data() + static_cast<size_t>(i) * d, cent, k, d, &dd);
+            inertia += dd;
+        }
+        if (inertia < best_inertia) {
+            best_inertia = inertia;
+            best_centroids = cent;
+        }
+    }
+    return best_centroids;
+}
+
+// ============================================================================
+// First-pass molecule clusters (make_learned_maps.first_pass_clusters)
+// ============================================================================
+
+std::vector<int> first_pass_clusters(const std::vector<double>& x, const std::vector<double>& y,
+                                     const std::vector<int>& genes0, int n_genes, int seed,
+                                     int ncv_k, int svd_rank, int sample_size, int n_clusters) {
+    const int n = static_cast<int>(x.size());
+    std::vector<int> labels(static_cast<size_t>(n), 0);
+    if (n < 2 || n_genes <= 0 || n_clusters <= 1) return labels;
+    const int k = std::min(ncv_k, n - 1);
+
+    XyAdaptor adaptor{x, y};
+    XyTree tree(2, adaptor, nanoflann::KDTreeSingleIndexAdaptorParams(10));
+    tree.buildIndex();
+
+    // 1. Sample (without replacement, partial Fisher-Yates), sorted.
+    std::vector<int> sample(static_cast<size_t>(n));
+    std::iota(sample.begin(), sample.end(), 0);
+    const int s = std::min(n, sample_size);
+    if (s < n) {
+        Xoshiro256pp rng(static_cast<std::uint64_t>(seed) * 2 + 1);
+        for (int i = 0; i < s; ++i) {
+            const auto j = i + static_cast<int>(uniform_below(rng, static_cast<std::uint64_t>(n - i)));
+            std::swap(sample[static_cast<size_t>(i)], sample[static_cast<size_t>(j)]);
+        }
+        sample.resize(static_cast<size_t>(s));
+        std::sort(sample.begin(), sample.end());
+    }
+
+    // 2. NCVs of the sample as the columns of X (genes x s).
+    std::vector<std::vector<std::pair<int, double>>> rows(static_cast<size_t>(s));
+    parallel_for(0, s, 256, [&](std::int64_t r) {
+        thread_local std::vector<int> idx;
+        thread_local std::vector<double> dist;
+        idx.resize(static_cast<size_t>(k + 1));
+        dist.resize(static_cast<size_t>(k + 1));
+        ncv_row(tree, x, y, genes0, sample[static_cast<size_t>(r)], k, idx, dist, rows[static_cast<size_t>(r)]);
+    });
+    std::vector<Eigen::Triplet<double>> trip;
+    for (int r = 0; r < s; ++r)
+        for (const auto& [g, v] : rows[static_cast<size_t>(r)]) trip.emplace_back(g, r, v);
+    rows.clear();
+    rows.shrink_to_fit();
+    SpMat X(n_genes, s);
+    X.setFromTriplets(trip.begin(), trip.end());
+    trip.clear();
+    trip.shrink_to_fit();
+    const SpMat X_t = X.transpose();
+
+    // 3. Truncated SVD of the uncentred sample NCVs: V (genes x rank).
+    const int rank = std::max(1, std::min({svd_rank, n_genes, s}));
+    Eigen::MatrixXd V;
+    if (rank >= std::min(n_genes, s)) {
+        // The SVD spans the whole row space: any orthonormal basis of it gives
+        // the same distances; use the dense SVD of the small matrix.
+        Eigen::JacobiSVD<Eigen::MatrixXd> svd(Eigen::MatrixXd(X_t), Eigen::ComputeThinV);
+        V = svd.matrixV().leftCols(rank);
+    } else {
+        const SparseTransposeOperator op(X, X_t);
+        irlba::Options opt;
+        opt.convergence_tolerance = 1e-10;
+        opt.max_iterations = 10000;
+        opt.seed = 42 + static_cast<std::uint64_t>(seed);
+        opt.cap_number = true;
+        Eigen::MatrixXd U;
+        Eigen::VectorXd D;
+        const auto stats = irlba::compute(op, rank, U, V, D, opt);
+        if (!stats.first) spdlog::warn("Gene filter: the truncated SVD of the first pass did not fully converge.");
+    }
+    const int d = static_cast<int>(V.cols());
+
+    // l2-normalised embedding of one molecule (zero rows stay zero)
+    auto embed = [&](const std::vector<std::pair<int, double>>& row, double* z) {
+        std::fill(z, z + d, 0.0);
+        for (const auto& [g, v] : row)
+            for (int j = 0; j < d; ++j) z[j] += v * V(g, j);
+        double nrm = 0.0;
+        for (int j = 0; j < d; ++j) nrm += z[j] * z[j];
+        nrm = std::sqrt(nrm);
+        if (nrm > 0) for (int j = 0; j < d; ++j) z[j] /= nrm;
+    };
+
+    // 4. k-means on the sample embedding.
+    std::vector<double> Zs(static_cast<size_t>(s) * d);
+    parallel_for(0, s, 256, [&](std::int64_t r) {
+        thread_local std::vector<int> idx;
+        thread_local std::vector<double> dist;
+        thread_local std::vector<std::pair<int, double>> row;
+        idx.resize(static_cast<size_t>(k + 1));
+        dist.resize(static_cast<size_t>(k + 1));
+        ncv_row(tree, x, y, genes0, sample[static_cast<size_t>(r)], k, idx, dist, row);
+        embed(row, Zs.data() + static_cast<size_t>(r) * d);
+    });
+    const int n_cl = std::min(n_clusters, s);
+    const std::vector<double> centroids = kmeans_lloyd(
+        Zs, s, d, n_cl, GeneFilterConstants::kmeans_restarts, static_cast<std::uint64_t>(seed) * 2 + 2);
+    Zs.clear();
+    Zs.shrink_to_fit();
+
+    // 5. Every molecule to its nearest centroid.
+    parallel_for(0, n, 256, [&](std::int64_t i) {
+        thread_local std::vector<int> idx;
+        thread_local std::vector<double> dist;
+        thread_local std::vector<std::pair<int, double>> row;
+        thread_local std::vector<double> z;
+        idx.resize(static_cast<size_t>(k + 1));
+        dist.resize(static_cast<size_t>(k + 1));
+        z.resize(static_cast<size_t>(d));
+        ncv_row(tree, x, y, genes0, static_cast<int>(i), k, idx, dist, row);
+        embed(row, z.data());
+        labels[static_cast<size_t>(i)] = nearest_centroid(z.data(), centroids, n_cl, d);
+    });
+    return labels;
+}
+
+} // namespace detail
+
+// ============================================================================
+// The filter
+// ============================================================================
+
+GeneFilterResult compute_gene_filter(const MoleculeData& data, double scale,
+                                     const GeneFilterOptions& opts, bool has_gene_map) {
+    GeneFilterResult res;
+    res.requested = opts.mode;
+    const int n_genes = data.n_genes();
+    res.n_genes = n_genes;
+    res.n_molecules.assign(static_cast<size_t>(n_genes), 0);
+    for (int g : data.gene) if (g >= 1 && g <= n_genes) ++res.n_molecules[static_cast<size_t>(g - 1)];
+    for (auto c : res.n_molecules) res.total_molecules += c;
+    res.keep.assign(static_cast<size_t>(n_genes), 1);
+    res.reason.assign(static_cast<size_t>(n_genes), "");
+    res.score.assign(static_cast<size_t>(n_genes), std::numeric_limits<double>::quiet_NaN());
+
+    res.applied = resolve_gene_filter_mode(opts.mode, n_genes, has_gene_map);
+    if (res.applied == GeneFilterMode::None) {
+        if (has_gene_map && opts.mode != GeneFilterMode::None) res.off_reason = "--gene-map is given";
+        else if (opts.mode == GeneFilterMode::Auto)
+            res.off_reason = fmt::format("auto: the panel has {} < {} genes", n_genes, gene_filter_auto_min_genes);
+        else res.off_reason = "--gene-filter none";
+        res.n_kept = n_genes;
+        return res;
+    }
+
+    std::vector<double> n(static_cast<size_t>(n_genes));
+    std::vector<char> surv(static_cast<size_t>(n_genes), 0);
+    for (int g = 0; g < n_genes; ++g) {
+        n[static_cast<size_t>(g)] = static_cast<double>(res.n_molecules[static_cast<size_t>(g)]);
+        surv[static_cast<size_t>(g)] = res.n_molecules[static_cast<size_t>(g)] >= opts.min_molecules;
+        if (!surv[static_cast<size_t>(g)]) ++res.n_floor;
+    }
+
+    if (res.applied == GeneFilterMode::TopN) {
+        std::vector<int> order;
+        for (int g = 0; g < n_genes; ++g) if (surv[static_cast<size_t>(g)]) order.push_back(g);
+        std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+            return res.n_molecules[static_cast<size_t>(a)] > res.n_molecules[static_cast<size_t>(b)];
+        });
+        for (int g = 0; g < n_genes; ++g) {
+            res.keep[static_cast<size_t>(g)] = 0;
+            res.reason[static_cast<size_t>(g)] = "floor";
+        }
+        for (size_t r = 0; r < order.size(); ++r) {
+            const auto g = static_cast<size_t>(order[r]);
+            const bool kept = static_cast<int>(r) < opts.top_n;
+            res.keep[g] = kept;
+            res.reason[g] = kept ? "top-n" : "below-top-n";
+            res.score[g] = static_cast<double>(r + 1);
+        }
+    } else {
+        // per-cluster
+        std::vector<int> genes0(data.gene.size());
+        for (size_t i = 0; i < data.gene.size(); ++i) genes0[i] = data.gene[i] - 1;
+        const std::vector<int> mcl = detail::first_pass_clusters(data.x, data.y, genes0, n_genes, opts.seed);
+        const int K = mcl.empty() ? 0 : *std::max_element(mcl.begin(), mcl.end()) + 1;
+        const int K_cfg = std::min(GeneFilterConstants::n_clusters, std::max(1, data.n_molecules()));
+        const int n_cl = std::max(K, K_cfg);
+        std::vector<double> counts(static_cast<size_t>(n_genes) * n_cl, 0.0);
+        std::vector<double> pi(static_cast<size_t>(n_cl), 0.0);
+        for (size_t i = 0; i < mcl.size(); ++i) {
+            pi[static_cast<size_t>(mcl[i])] += 1.0;
+            if (genes0[i] >= 0) counts[static_cast<size_t>(genes0[i]) * n_cl + mcl[i]] += 1.0;
+        }
+        const double pi_sum = std::accumulate(pi.begin(), pi.end(), 0.0);
+        for (auto& p : pi) p = pi_sum > 0 ? p / pi_sum : 0.0;
+        const std::vector<double> best = detail::per_cluster_best_rank(
+            counts, n_cl, n, pi, surv, GeneFilterConstants::min_support);
+
+        std::vector<char> keep(static_cast<size_t>(n_genes), 0);
+        for (int g = 0; g < n_genes; ++g)
+            keep[static_cast<size_t>(g)] = surv[static_cast<size_t>(g)] &&
+                                           best[static_cast<size_t>(g)] <= opts.top_per_cluster;
+        const std::vector<char> uncapped = keep;
+
+        res.depth = detail::gene_filter_depth(data, scale);
+        res.cap = detail::gene_filter_depth_cap(res.depth.molecules_per_cell, opts.cell_target);
+        const double total = static_cast<double>(res.total_molecules);
+        double kept_mols = 0.0;
+        for (int g = 0; g < n_genes; ++g) if (keep[static_cast<size_t>(g)]) kept_mols += n[static_cast<size_t>(g)];
+        res.uncapped_hidden_fraction = total > 0 ? (total - kept_mols) / total : 0.0;
+        res.cap_bound = (total - kept_mols) > res.cap * total;
+        std::vector<int> order;
+        for (int g = 0; g < n_genes; ++g) if (surv[static_cast<size_t>(g)]) order.push_back(g);
+        std::sort(order.begin(), order.end(), [&](int a, int b) {
+            const double ba = best[static_cast<size_t>(a)], bb = best[static_cast<size_t>(b)];
+            if (ba != bb) return ba < bb;
+            if (n[static_cast<size_t>(a)] != n[static_cast<size_t>(b)]) return n[static_cast<size_t>(a)] > n[static_cast<size_t>(b)];
+            return a < b;
+        });
+        res.unhidden_genes = detail::cap_keep(keep, order, n, total, res.cap);
+
+        for (int g = 0; g < n_genes; ++g) {
+            const auto gi = static_cast<size_t>(g);
+            res.keep[gi] = keep[gi];
+            res.score[gi] = surv[gi] ? best[gi] : std::numeric_limits<double>::quiet_NaN();
+            if (!surv[gi]) res.reason[gi] = "floor";
+            else if (uncapped[gi]) res.reason[gi] = "top-per-cluster";
+            else if (keep[gi]) res.reason[gi] = "cap";
+            else res.reason[gi] = "not-top-per-cluster";
+        }
+        res.first_pass_clusters = n_cl;
+        res.sample_size = std::min(data.n_molecules(), GeneFilterConstants::sample_size);
+        res.svd_rank = std::min({GeneFilterConstants::svd_rank, n_genes, res.sample_size});
+        res.ncv_k = std::min(GeneFilterConstants::ncv_k, std::max(0, data.n_molecules() - 1));
+    }
+
+    res.n_kept = 0;
+    std::int64_t kept_mols = 0;
+    for (int g = 0; g < n_genes; ++g) {
+        if (res.keep[static_cast<size_t>(g)]) {
+            ++res.n_kept;
+            kept_mols += res.n_molecules[static_cast<size_t>(g)];
+        }
+    }
+    res.hidden_molecules = res.total_molecules - kept_mols;
+    return res;
+}
+
+void apply_gene_filter(MoleculeData& data, const GeneFilterResult& result) {
+    if (result.applied == GeneFilterMode::None || result.n_kept == result.n_genes) return;
+    const int n_genes = data.n_genes();
+    if (static_cast<int>(result.keep.size()) != n_genes)
+        throw std::invalid_argument("apply_gene_filter: the result does not match the data's genes");
+    // gene_names are sorted, so the kept names in gene order are the sorted
+    // label alphabet an NA-only gene map gives (apply_gene_map).
+    std::vector<int> new_id(static_cast<size_t>(n_genes), 0);
+    data.model_gene_names.clear();
+    for (int g = 0; g < n_genes; ++g) {
+        if (!result.keep[static_cast<size_t>(g)]) continue;
+        data.model_gene_names.push_back(data.gene_names[static_cast<size_t>(g)]);
+        new_id[static_cast<size_t>(g)] = static_cast<int>(data.model_gene_names.size());
+    }
+    data.model_gene.assign(data.gene.size(), 0);
+    for (size_t i = 0; i < data.gene.size(); ++i) {
+        const int g = data.gene[i];
+        if (g >= 1 && g <= n_genes) data.model_gene[i] = new_id[static_cast<size_t>(g - 1)];
+    }
+    if (data.model_gene_names.empty() && data.n_molecules() > 0) {
+        spdlog::warn("The gene filter hides every gene: the run continues as a geometry-only segmentation.");
+    }
+}
+
+void write_gene_filter_tsv(const std::string& path, const std::vector<std::string>& gene_names,
+                           const GeneFilterResult& result) {
+    std::ofstream f(path);
+    if (!f) throw std::runtime_error("Cannot write the gene filter table '" + path + "'");
+    f << "gene\tstatus\treason\tscore\tn_molecules\n";
+    for (size_t g = 0; g < gene_names.size() && g < result.keep.size(); ++g) {
+        const double sc = result.score[g];
+        std::string score;
+        if (std::isnan(sc)) score = "NA";
+        else if (std::isinf(sc)) score = "Inf";
+        else score = fmt::format("{}", sc);
+        f << gene_names[g] << '\t' << status_name(result.keep[g]) << '\t' << result.reason[g] << '\t'
+          << score << '\t' << result.n_molecules[g] << '\n';
+    }
+    if (!f) throw std::runtime_error("Error writing the gene filter table '" + path + "'");
+}
+
+std::string gene_filter_summary(const GeneFilterResult& r) {
+    if (r.applied == GeneFilterMode::None) {
+        return fmt::format("Gene filter: off ({}).", r.off_reason);
+    }
+    std::string out = fmt::format(
+        "Gene filter {}: {} of {} genes kept, {} hidden as NA ({} below the floor); {}/{} molecules hidden ({:.2f}%)",
+        gene_filter_mode_to_string(r.applied), r.n_kept, r.n_genes, r.n_genes - r.n_kept, r.n_floor,
+        r.hidden_molecules, r.total_molecules, 100.0 * r.hidden_fraction());
+    if (r.applied == GeneFilterMode::PerCluster) {
+        out += fmt::format(
+            "; first pass: {} clusters, {}-NN NCVs, SVD rank {}, sample {}; depth {:.1f} molecules per cell "
+            "({}), cap {:.1f}%{} (uncapped {:.2f}%, {} genes un-hidden)",
+            r.first_pass_clusters, r.ncv_k, r.svd_rank, r.sample_size, r.depth.molecules_per_cell,
+            r.depth.source.empty() ? "unknown" : r.depth.source, 100.0 * r.cap, r.cap_bound ? " bound" : "",
+            100.0 * r.uncapped_hidden_fraction, r.unhidden_genes);
+    }
+    return out + ".";
+}
+
+} // namespace baysor

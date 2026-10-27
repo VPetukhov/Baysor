@@ -76,6 +76,12 @@ Use `[molecules]` in new configs. `[data]` is an alias; if both are present,
 | `min_molecules_per_gene` | int | `1` | Drop genes with fewer molecules. |
 | `exclude_genes` | string | empty | Comma-separated gene names or glob patterns (`*`, `?`). |
 | `gene_map` | string | empty | **Experimental** gene map file (`--gene-map`), see [gene maps](inputs.md#experimental-gene-maps). Applied after `min_molecules_per_gene` and `exclude_genes`; written to the params dump only when set. |
+| `gene_filter` | string | `"auto"` | Built-in gene filter (`--gene-filter`): `auto`, `none`, `per-cluster` or `top-n`; off when `gene_map` is set. See [built-in gene filter](inputs.md#built-in-gene-filter). |
+| `gene_filter_top_per_cluster` | int | `100` | `per-cluster`: genes kept per first-pass cluster. |
+| `gene_filter_min_molecules` | int | `10` | Floor: genes with fewer molecules are `NA`. |
+| `gene_filter_cell_target` | float | `50` | `per-cluster` cap `clip(1 − target / m_cell, 10 %, 70 %)`. |
+| `gene_filter_top_n` | int | `2000` | `top-n`: genes kept. |
+| `gene_filter_seed` | int | `0` | `per-cluster`: first-pass clustering seed. |
 | `min_molecules_per_cell` | int | `0` | Minimum molecules expected in a real cell; must be set to a positive value. |
 | `confidence_nn_id` | int | `0` | Neighbors for noise-confidence estimation; `0` = `max(m / 2 + 1, 5)`. |
 | `min_qv` | float | `-1` | Drop molecules below this quality value; negative disables. |

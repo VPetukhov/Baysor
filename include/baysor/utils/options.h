@@ -22,6 +22,30 @@ enum class ClusterMethod {
     Leiden
 };
 
+/// Built-in gene filter of `run` (algo-v2, `--gene-filter`): hides genes from
+/// the segmentation model as NA, like an NA-only `--gene-map`.
+enum class GeneFilterMode {
+    Auto,        ///< PerCluster for panels of >= gene_filter_auto_min_genes genes, None otherwise
+    None,
+    PerCluster,  ///< top genes per first-pass molecule cluster + depth cap
+    TopN         ///< the gene_filter_top_n genes with most molecules
+};
+
+/// Panels of at least this many genes get the per-cluster filter under `auto`.
+constexpr int gene_filter_auto_min_genes = 1000;
+
+GeneFilterMode parse_gene_filter_mode(const std::string& mode);
+std::string gene_filter_mode_to_string(GeneFilterMode mode);
+
+struct GeneFilterOptions {
+    GeneFilterMode mode = GeneFilterMode::Auto;
+    int top_per_cluster = 100;   ///< per-cluster: genes kept per first-pass cluster
+    int min_molecules = 10;      ///< floor: genes with fewer molecules are NA
+    double cell_target = 50.0;   ///< per-cluster cap clip(1 - target / m_cell, 10 %, 70 %)
+    int top_n = 2000;            ///< top-n: genes kept
+    int seed = 0;                ///< per-cluster: first-pass clustering seed
+};
+
 struct MoleculeInputOptions {
     std::string x_col = "x";
     std::string y_col = "y";
@@ -52,6 +76,9 @@ struct MoleculeInputOptions {
     /// Experimental gene map (`--gene-map`, config `gene_map`): relabels genes
     /// for the segmentation model only, see data_loading/gene_map.h. Empty: off.
     std::string gene_map;
+    /// Built-in gene filter (algo-v2, `--gene-filter*`, config
+    /// `gene_filter*`); off whenever `gene_map` is set.
+    GeneFilterOptions gene_filter;
 };
 
 struct PriorInputOptions {
@@ -169,6 +196,8 @@ void fill_and_check_prior_input_options(PriorInputOptions& opts, int min_molecul
 /// Throws std::runtime_error for out-of-range segmentation options
 /// (mrf_weight_per_k < 0, mrf_damping outside [0, 1)).
 void check_segmentation_options(const SegmentationOptions& opts);
+/// Throws std::runtime_error for out-of-range gene-filter options.
+void check_gene_filter_options(const GeneFilterOptions& opts);
 
 /// Fill plotting defaults
 void fill_and_check_plotting_options(PlottingOptions& opts, int min_molecules_per_cell,

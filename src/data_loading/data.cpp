@@ -1964,7 +1964,8 @@ MoleculeData load_molecules(
         if (load_prior_column && !prior_raw.empty()) {
             prior_raw.resize(out_idx);
             data.prior_segmentation = encode_prior_labels(
-                prior_raw, prior_opts.unassigned_label, prior_opts.min_molecules_per_segment);
+                prior_raw, prior_opts.unassigned_label, prior_opts.min_molecules_per_segment,
+                &data.n_prior_units_input);
         }
 
         apply_requested_gene_map(data, opts);
@@ -2114,6 +2115,7 @@ MoleculeData load_molecules(
         std::vector<std::string> labels;
         for (const auto& entry : prior_counts) labels.push_back(entry.first);
         std::sort(labels.begin(), labels.end());
+        data.n_prior_units_input = static_cast<int>(labels.size());
         std::unordered_map<std::string, int> label_ids;
         for (size_t i = 0; i < labels.size(); ++i) {
             label_ids[labels[i]] = prior_counts.at(labels[i]) >= prior_opts.min_molecules_per_segment ? static_cast<int>(i + 1) : 0;
