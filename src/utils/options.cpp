@@ -20,27 +20,6 @@
 
 namespace baysor {
 
-GeneFilterMode parse_gene_filter_mode(const std::string& mode_raw) {
-    std::string mode = strip(mode_raw);
-    std::transform(mode.begin(), mode.end(), mode.begin(), ::tolower);
-    if (mode.empty() || mode == "auto") return GeneFilterMode::Auto;
-    if (mode == "none") return GeneFilterMode::None;
-    if (mode == "per-cluster" || mode == "per_cluster") return GeneFilterMode::PerCluster;
-    if (mode == "top-n" || mode == "top_n") return GeneFilterMode::TopN;
-    throw std::runtime_error(
-        "gene_filter must be one of 'auto', 'none', 'per-cluster' or 'top-n' (got '" + mode_raw + "')");
-}
-
-std::string gene_filter_mode_to_string(GeneFilterMode mode) {
-    switch (mode) {
-        case GeneFilterMode::Auto: return "auto";
-        case GeneFilterMode::None: return "none";
-        case GeneFilterMode::PerCluster: return "per-cluster";
-        case GeneFilterMode::TopN: return "top-n";
-    }
-    return "auto"; // GCOVR_EXCL_LINE: unreachable
-}
-
 ClusterMethod parse_cluster_method(const std::string& method_raw) {
     std::string method = strip(method_raw);
     std::transform(method.begin(), method.end(), method.begin(), ::tolower);
@@ -202,9 +181,12 @@ void check_segmentation_options(const SegmentationOptions& opts) {
 }
 
 void check_gene_filter_options(const GeneFilterOptions& opts) {
-    if (opts.top_per_cluster <= 0 || opts.top_n <= 0) {
+    if (opts.per_cluster < gene_filter_per_cluster_auto) {
         throw std::runtime_error(
-            "'gene_filter_top_per_cluster' and 'gene_filter_top_n' must be positive");
+            "'gene_filter_per_cluster' (--gene-filter-per-cluster) must be 'auto' or >= 0");
+    }
+    if (opts.top_n < 0) {
+        throw std::runtime_error("'gene_filter_top_n' (--gene-filter-top-n) must be >= 0");
     }
     if (opts.min_molecules < 0) {
         throw std::runtime_error("'gene_filter_min_molecules' must be >= 0");
@@ -373,8 +355,8 @@ const std::unordered_map<std::string, std::unordered_set<std::string>>& known_co
         {"", {"threads"}},
         {"molecules", {
             "x", "y", "z", "gene", "qv", "force_2d",
-            "min_molecules_per_gene", "exclude_genes", "gene_map", "gene_filter",
-            "gene_filter_top_per_cluster", "gene_filter_min_molecules", "gene_filter_cell_target",
+            "min_molecules_per_gene", "exclude_genes", "gene_map", "gene_filter_per_cluster",
+            "gene_filter_min_molecules", "gene_filter_cell_target",
             "gene_filter_top_n", "gene_filter_seed", "min_molecules_per_cell",
             "confidence_nn_id", "min_qv", "ignore_input_errors",
             "x_min", "x_max", "y_min", "y_max", "z_min", "z_max",
@@ -500,6 +482,28 @@ void check_config_schema(const TomlDoc& doc, bool strict) {
 
 } // anonymous namespace
 
+int parse_gene_filter_per_cluster(const std::string& value_raw) {
+    const std::string value = strip(value_raw);
+    std::string v = value;
+    std::transform(v.begin(), v.end(), v.begin(), ::tolower);
+    if (v.empty() || v == "auto") return gene_filter_per_cluster_auto;
+    if (v == "off" || v == "none") return 0;
+    const std::string digits = strip_digit_separators(v);
+    try {
+        size_t pos = 0;
+        const long n = std::stol(digits, &pos);
+        if (pos == digits.size() && n >= 0 && n <= INT_MAX) return static_cast<int>(n);
+    } catch (const std::exception&) {
+    }
+    throw std::runtime_error(
+        "gene_filter_per_cluster (--gene-filter-per-cluster) must be 'auto' or a "
+        "non-negative gene count (got '" + value_raw + "')");
+}
+
+std::string gene_filter_per_cluster_to_string(int value) {
+    return value == gene_filter_per_cluster_auto ? std::string("auto") : std::to_string(value);
+}
+
 RunOptions load_config(const std::string& path, bool strict) {
     return load_config(path, strict, RunOptions{});
 }
@@ -530,9 +534,8 @@ RunOptions load_config(const std::string& path, bool strict, const RunOptions& b
         opts.molecules.gene_map = toml_get(sec, "gene_map", opts.molecules.gene_map);
         {
             GeneFilterOptions& gf = opts.molecules.gene_filter;
-            gf.mode = parse_gene_filter_mode(
-                toml_get(sec, "gene_filter", gene_filter_mode_to_string(gf.mode)));
-            gf.top_per_cluster = toml_get_int(sec, "gene_filter_top_per_cluster", gf.top_per_cluster);
+            gf.per_cluster = parse_gene_filter_per_cluster(toml_get(
+                sec, "gene_filter_per_cluster", gene_filter_per_cluster_to_string(gf.per_cluster)));
             gf.min_molecules = toml_get_int(sec, "gene_filter_min_molecules", gf.min_molecules);
             gf.cell_target = toml_get_double(sec, "gene_filter_cell_target", gf.cell_target);
             gf.top_n = toml_get_int(sec, "gene_filter_top_n", gf.top_n);
@@ -753,8 +756,11 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
     }
     {
         const GeneFilterOptions& gf = opts.molecules.gene_filter;
-        f << "gene_filter = \"" << gene_filter_mode_to_string(gf.mode) << "\"\n";
-        f << "gene_filter_top_per_cluster = " << gf.top_per_cluster << "\n";
+        if (gf.per_cluster == gene_filter_per_cluster_auto) {
+            f << "gene_filter_per_cluster = \"auto\"\n";
+        } else {
+            f << "gene_filter_per_cluster = " << gf.per_cluster << "\n";
+        }
         f << "gene_filter_min_molecules = " << gf.min_molecules << "\n";
         f << "gene_filter_cell_target = " << gf.cell_target << "\n";
         f << "gene_filter_top_n = " << gf.top_n << "\n";

@@ -120,36 +120,44 @@ Large panels carry many genes that add noise rather than cell-type evidence.
 `baysor run` (algo-v2) therefore hides some genes from the segmentation model
 by default, with the same `NA` semantics as a gene map: hidden genes keep
 their molecules, positions and priors, and every output still reports every
-gene. `--gene-filter` (config `gene_filter`) selects the rule:
+gene. Two independent filters can be enabled and combined:
 
-* `auto` (default): `per-cluster` when the loaded panel (after
-  `--min-molecules-per-gene` / `--exclude-genes`) has at least 1 000 genes,
-  `none` otherwise.
-* `none`: no filter.
-* `per-cluster`: genes with fewer than `--gene-filter-min-molecules` (10)
-  molecules are `NA` (the floor). The molecules are grouped into 30 first-pass
-  clusters by their neighbourhood composition (30 nearest molecules on x/y,
-  Hellinger transform, rank-30 SVD and k-means fitted on 40 000 molecules,
-  seed `--gene-filter-seed`). A floor survivor is kept when it is among the
-  `--gene-filter-top-per-cluster` (100) most enriched genes of some cluster
-  (enrichment `p(cluster | gene) / p(cluster)`, at least 5 molecules in the
-  cluster). A depth cap then limits the hidden molecules to
+* `--gene-filter-per-cluster N|auto` (config `gene_filter_per_cluster`) is the
+  per-cluster marker selection. `N` is the number of top genes per first-pass
+  cluster, `0` turns the filter off and `auto` (the default) is `100` when the
+  loaded panel (after `--min-molecules-per-gene` / `--exclude-genes`) has at
+  least 1 000 genes and off otherwise. Genes with fewer than
+  `--gene-filter-min-molecules` (10) molecules are `NA` (the floor). The
+  molecules are grouped into 30 first-pass clusters by their neighbourhood
+  composition (30 nearest molecules on x/y, Hellinger transform, rank-30 SVD
+  and k-means fitted on 40 000 molecules, seed `--gene-filter-seed`). A floor
+  survivor is kept when it is among the `N` most enriched genes of some
+  cluster (enrichment `p(cluster | gene) / p(cluster)`, at least 5 molecules
+  in the cluster). A depth cap then limits the hidden molecules to
   `clip(1 − 50 / m_cell, 10 %, 70 %)` (`--gene-filter-cell-target` 50):
   *m_cell* is the mean number of molecules per prior unit, or density × π ×
   scale² without a prior (or when the prior units hold less than a quarter of
   that, e.g. nuclei). Above the cap, hidden survivors are un-hidden by their
   best rank until it holds; the floor stays hidden.
-* `top-n`: the floor, then the `--gene-filter-top-n` (2 000) genes with the
-  most molecules are kept.
+* `--gene-filter-top-n N` (config `gene_filter_top_n`, default `0` = off)
+  keeps the floor, then the `N` genes with the most molecules.
 
-Any filter is off when `--gene-map` is given (logged). When the filter hides
-genes, `gene_filter.tsv` next to the outputs lists every gene with `status`
-(`kept` / `NA`), `reason` (`floor`, `top-per-cluster`, `cap`,
-`not-top-per-cluster`, `top-n`, `below-top-n`), `score` (best per-cluster
-rank, `Inf` without a supported cluster; the molecule rank for `top-n`) and
-`n_molecules`. The log and `run_info.json` (`gene_filter`) hold the summary:
-genes and molecules hidden, the depth estimate and the cap. Use
-`--gene-filter none` to segment with every gene.
+Each enabled filter is computed independently on all genes (the per-cluster
+one with its own cap), and a gene is kept only if every enabled filter keeps
+it: the hidden genes are the union of the genes hidden by each filter. Floor
+genes are hidden whenever any filter is on, so `--gene-filter-per-cluster 0
+--gene-filter-top-n 0` segments with every gene, as does any configuration
+under a `--gene-map` (logged).
+
+When a filter hides genes, `gene_filter.tsv` next to the outputs lists every
+gene with one column per filter (`per_cluster` / `top_n`: `kept`, `hidden` or
+`off`, plus `per_cluster_score` / `top_n_score`), the final `status` (`kept` /
+`NA`), the `reason` of each enabled filter (`floor`, `top-per-cluster`, `cap`,
+`not-top-per-cluster`, `top-n`, `below-top-n`; joined with `; `, duplicates
+dropped) and `n_molecules`. The scores are the best per-cluster rank (`Inf`
+without a supported cluster) and the molecule rank for `top-n`. The log and
+the gene_filter section of `run_info.json` hold the summary: genes and
+molecules hidden per filter and in total, the depth estimate and the cap.
 
 ## Validation and error handling
 

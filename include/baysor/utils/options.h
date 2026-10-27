@@ -22,27 +22,32 @@ enum class ClusterMethod {
     Leiden
 };
 
-/// Built-in gene filter of `run` (algo-v2, `--gene-filter`): hides genes from
-/// the segmentation model as NA, like an NA-only `--gene-map`.
-enum class GeneFilterMode {
-    Auto,        ///< PerCluster for panels of >= gene_filter_auto_min_genes genes, None otherwise
-    None,
-    PerCluster,  ///< top genes per first-pass molecule cluster + depth cap
-    TopN         ///< the gene_filter_top_n genes with most molecules
-};
+/// Built-in gene filter of `run` (algo-v2): hides genes from the segmentation
+/// model as NA, like an NA-only `--gene-map`. Two independent filters can be
+/// enabled together; a gene is kept only if every enabled filter keeps it.
+///
+/// `gene_filter_per_cluster` (`--gene-filter-per-cluster`): top genes per
+/// first-pass molecule cluster (with the depth cap), `0` off and
+/// gene_filter_per_cluster_auto for the automatic default.
+constexpr int gene_filter_per_cluster_auto = -1;
 
 /// Panels of at least this many genes get the per-cluster filter under `auto`.
 constexpr int gene_filter_auto_min_genes = 1000;
 
-GeneFilterMode parse_gene_filter_mode(const std::string& mode);
-std::string gene_filter_mode_to_string(GeneFilterMode mode);
+/// Top genes per cluster that `auto` selects on panels of at least
+/// gene_filter_auto_min_genes genes.
+constexpr int gene_filter_auto_top_genes = 100;
+
+/// Parse `--gene-filter-per-cluster` / config `gene_filter_per_cluster`:
+/// `auto` (or an empty value) or a non-negative gene count (`0` = off).
+int parse_gene_filter_per_cluster(const std::string& value);
+std::string gene_filter_per_cluster_to_string(int value);
 
 struct GeneFilterOptions {
-    GeneFilterMode mode = GeneFilterMode::Auto;
-    int top_per_cluster = 100;   ///< per-cluster: genes kept per first-pass cluster
+    int per_cluster = gene_filter_per_cluster_auto;  ///< top genes per first-pass cluster; auto = -1, 0 = off
+    int top_n = 0;               ///< keep the top_n genes with most molecules (0 = off)
     int min_molecules = 10;      ///< floor: genes with fewer molecules are NA
     double cell_target = 50.0;   ///< per-cluster cap clip(1 - target / m_cell, 10 %, 70 %)
-    int top_n = 2000;            ///< top-n: genes kept
     int seed = 0;                ///< per-cluster: first-pass clustering seed
 };
 
@@ -76,8 +81,8 @@ struct MoleculeInputOptions {
     /// Experimental gene map (`--gene-map`, config `gene_map`): relabels genes
     /// for the segmentation model only, see data_loading/gene_map.h. Empty: off.
     std::string gene_map;
-    /// Built-in gene filter (algo-v2, `--gene-filter*`, config
-    /// `gene_filter*`); off whenever `gene_map` is set.
+    /// Built-in gene filter (algo-v2, `--gene-filter-*`, config
+    /// `gene_filter_*`); off whenever `gene_map` is set.
     GeneFilterOptions gene_filter;
 };
 

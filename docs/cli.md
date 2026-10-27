@@ -70,11 +70,10 @@ flag it is the only positional argument.
 | `--min-molecules-per-gene` | `1` | Drop genes with fewer molecules. |
 | `--exclude-genes` | empty | Comma-separated gene names or glob patterns (`*`, `?`); quote patterns, e.g. `--exclude-genes 'Blank*,MALAT1'`. |
 | `--gene-map` | — | **Experimental.** TSV/CSV table with the columns `gene` and `metagene` (`.gz` allowed) that relabels genes for the segmentation only: shared metagenes are summed, `NA` or an empty metagene hides the gene from every model part while its molecules stay. All outputs keep the original genes. See [gene maps](inputs.md#experimental-gene-maps). |
-| `--gene-filter` | `auto` | Built-in gene filter (algo-v2): hides genes from the segmentation model as `NA`, like an NA-only gene map; outputs keep every gene. `auto` = `per-cluster` for panels of ≥ 1 000 loaded genes, `none` otherwise; `none`, `per-cluster`, `top-n`. Off with `--gene-map`. Writes `gene_filter.tsv`. See [built-in gene filter](inputs.md#built-in-gene-filter). |
-| `--gene-filter-top-per-cluster` | `100` | `per-cluster`: keep a gene that is among this many most enriched genes of some first-pass molecule cluster. |
+| `--gene-filter-per-cluster` | `auto` | Built-in gene filter 1/2 (algo-v2): keep a gene that is among this many most enriched genes of some first-pass molecule cluster, with a depth cap. `0` turns it off; `auto` = `100` for panels of ≥ 1 000 loaded genes, off otherwise. Off with `--gene-map`. See [built-in gene filter](inputs.md#built-in-gene-filter). |
 | `--gene-filter-min-molecules` | `10` | Floor of both filters: genes with fewer molecules are `NA` (never un-hidden). |
 | `--gene-filter-cell-target` | `50` | `per-cluster` depth cap: at most `clip(1 − target / m_cell, 10 %, 70 %)` of the molecules are hidden, *m_cell* the molecules per prior unit (or density × π·scale²). |
-| `--gene-filter-top-n` | `2000` | `top-n`: keep this many floor survivors with the most molecules. |
+| `--gene-filter-top-n` | `0` | Built-in gene filter 2/2 (algo-v2): keep this many floor survivors with the most molecules; `0` turns it off. Off with `--gene-map`. Both filters enabled keep only the genes that both keep. Writes `gene_filter.tsv`. |
 | `--gene-filter-seed` | `0` | `per-cluster`: seed of the first-pass molecule clustering. |
 
 These flags are `run`-only. The corresponding [config keys](configuration.md#molecules-data)

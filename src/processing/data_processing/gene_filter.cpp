@@ -152,18 +152,31 @@ int nearest_centroid(const double* p, const std::vector<double>& centroids, int 
 
 const char* status_name(bool kept) { return kept ? "kept" : "NA"; }
 
+std::string per_filter_status(bool enabled, bool kept) {
+    return enabled ? (kept ? "kept" : "hidden") : "off";
+}
+
+std::string score_text(double sc) {
+    if (std::isnan(sc)) return "NA";
+    if (std::isinf(sc)) return "Inf";
+    return fmt::format("{}", sc);
+}
+
 } // namespace
 
 // ============================================================================
-// Mode resolution
+// Filter resolution
 // ============================================================================
 
-GeneFilterMode resolve_gene_filter_mode(GeneFilterMode requested, int n_genes, bool has_gene_map) {
-    if (has_gene_map) return GeneFilterMode::None;
-    if (requested == GeneFilterMode::Auto) {
-        return n_genes >= gene_filter_auto_min_genes ? GeneFilterMode::PerCluster : GeneFilterMode::None;
-    }
+int resolve_gene_filter_per_cluster(int requested, int n_genes, bool has_gene_map) {
+    if (has_gene_map) return 0;
+    if (requested == gene_filter_per_cluster_auto)
+        return n_genes >= gene_filter_auto_min_genes ? gene_filter_auto_top_genes : 0;
     return requested;
+}
+
+int resolve_gene_filter_top_n(int requested, bool has_gene_map) {
+    return has_gene_map ? 0 : requested;
 }
 
 namespace detail {
@@ -490,22 +503,38 @@ std::vector<int> first_pass_clusters(const std::vector<double>& x, const std::ve
 GeneFilterResult compute_gene_filter(const MoleculeData& data, double scale,
                                      const GeneFilterOptions& opts, bool has_gene_map) {
     GeneFilterResult res;
-    res.requested = opts.mode;
     const int n_genes = data.n_genes();
     res.n_genes = n_genes;
+    res.per_cluster_requested = opts.per_cluster;
+    res.top_n_requested = opts.top_n;
+    res.per_cluster = resolve_gene_filter_per_cluster(opts.per_cluster, n_genes, has_gene_map);
+    res.top_n = resolve_gene_filter_top_n(opts.top_n, has_gene_map);
+
     res.n_molecules.assign(static_cast<size_t>(n_genes), 0);
     for (int g : data.gene) if (g >= 1 && g <= n_genes) ++res.n_molecules[static_cast<size_t>(g - 1)];
     for (auto c : res.n_molecules) res.total_molecules += c;
+
+    for (GeneFilterDecision* d : {&res.per_cluster_filter, &res.top_n_filter}) {
+        d->keep.assign(static_cast<size_t>(n_genes), 1);
+        d->reason.assign(static_cast<size_t>(n_genes), "");
+        d->score.assign(static_cast<size_t>(n_genes), std::numeric_limits<double>::quiet_NaN());
+    }
+    res.per_cluster_filter.enabled = res.per_cluster > 0;
+    res.top_n_filter.enabled = res.top_n > 0;
     res.keep.assign(static_cast<size_t>(n_genes), 1);
     res.reason.assign(static_cast<size_t>(n_genes), "");
-    res.score.assign(static_cast<size_t>(n_genes), std::numeric_limits<double>::quiet_NaN());
 
-    res.applied = resolve_gene_filter_mode(opts.mode, n_genes, has_gene_map);
-    if (res.applied == GeneFilterMode::None) {
-        if (has_gene_map && opts.mode != GeneFilterMode::None) res.off_reason = "--gene-map is given";
-        else if (opts.mode == GeneFilterMode::Auto)
-            res.off_reason = fmt::format("auto: the panel has {} < {} genes", n_genes, gene_filter_auto_min_genes);
-        else res.off_reason = "--gene-filter none";
+    if (!res.any_enabled()) {
+        if (has_gene_map && (opts.per_cluster != 0 || opts.top_n != 0)) {
+            res.off_reason = "--gene-map is given";
+        } else {
+            if (opts.per_cluster == gene_filter_per_cluster_auto)
+                res.off_reason = fmt::format("auto: the panel has {} < {} genes", n_genes,
+                                             gene_filter_auto_min_genes);
+            else
+                res.off_reason = fmt::format("--gene-filter-per-cluster {}", res.per_cluster);
+            res.off_reason += "; --gene-filter-top-n 0";
+        }
         res.n_kept = n_genes;
         return res;
     }
@@ -518,25 +547,8 @@ GeneFilterResult compute_gene_filter(const MoleculeData& data, double scale,
         if (!surv[static_cast<size_t>(g)]) ++res.n_floor;
     }
 
-    if (res.applied == GeneFilterMode::TopN) {
-        std::vector<int> order;
-        for (int g = 0; g < n_genes; ++g) if (surv[static_cast<size_t>(g)]) order.push_back(g);
-        std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
-            return res.n_molecules[static_cast<size_t>(a)] > res.n_molecules[static_cast<size_t>(b)];
-        });
-        for (int g = 0; g < n_genes; ++g) {
-            res.keep[static_cast<size_t>(g)] = 0;
-            res.reason[static_cast<size_t>(g)] = "floor";
-        }
-        for (size_t r = 0; r < order.size(); ++r) {
-            const auto g = static_cast<size_t>(order[r]);
-            const bool kept = static_cast<int>(r) < opts.top_n;
-            res.keep[g] = kept;
-            res.reason[g] = kept ? "top-n" : "below-top-n";
-            res.score[g] = static_cast<double>(r + 1);
-        }
-    } else {
-        // per-cluster
+    if (res.per_cluster_filter.enabled) {
+        GeneFilterDecision& pc = res.per_cluster_filter;
         std::vector<int> genes0(data.gene.size());
         for (size_t i = 0; i < data.gene.size(); ++i) genes0[i] = data.gene[i] - 1;
         const std::vector<int> mcl = detail::first_pass_clusters(data.x, data.y, genes0, n_genes, opts.seed);
@@ -557,7 +569,7 @@ GeneFilterResult compute_gene_filter(const MoleculeData& data, double scale,
         std::vector<char> keep(static_cast<size_t>(n_genes), 0);
         for (int g = 0; g < n_genes; ++g)
             keep[static_cast<size_t>(g)] = surv[static_cast<size_t>(g)] &&
-                                           best[static_cast<size_t>(g)] <= opts.top_per_cluster;
+                                           best[static_cast<size_t>(g)] <= res.per_cluster;
         const std::vector<char> uncapped = keep;
 
         res.depth = detail::gene_filter_depth(data, scale);
@@ -579,17 +591,56 @@ GeneFilterResult compute_gene_filter(const MoleculeData& data, double scale,
 
         for (int g = 0; g < n_genes; ++g) {
             const auto gi = static_cast<size_t>(g);
-            res.keep[gi] = keep[gi];
-            res.score[gi] = surv[gi] ? best[gi] : std::numeric_limits<double>::quiet_NaN();
-            if (!surv[gi]) res.reason[gi] = "floor";
-            else if (uncapped[gi]) res.reason[gi] = "top-per-cluster";
-            else if (keep[gi]) res.reason[gi] = "cap";
-            else res.reason[gi] = "not-top-per-cluster";
+            pc.keep[gi] = keep[gi];
+            pc.score[gi] = surv[gi] ? best[gi] : std::numeric_limits<double>::quiet_NaN();
+            if (!surv[gi]) pc.reason[gi] = "floor";
+            else if (uncapped[gi]) pc.reason[gi] = "top-per-cluster";
+            else if (keep[gi]) pc.reason[gi] = "cap";
+            else pc.reason[gi] = "not-top-per-cluster";
         }
         res.first_pass_clusters = n_cl;
         res.sample_size = std::min(data.n_molecules(), GeneFilterConstants::sample_size);
         res.svd_rank = std::min({GeneFilterConstants::svd_rank, n_genes, res.sample_size});
         res.ncv_k = std::min(GeneFilterConstants::ncv_k, std::max(0, data.n_molecules() - 1));
+    }
+
+    if (res.top_n_filter.enabled) {
+        GeneFilterDecision& tn = res.top_n_filter;
+        std::vector<int> order;
+        for (int g = 0; g < n_genes; ++g) if (surv[static_cast<size_t>(g)]) order.push_back(g);
+        std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+            return res.n_molecules[static_cast<size_t>(a)] > res.n_molecules[static_cast<size_t>(b)];
+        });
+        tn.keep.assign(static_cast<size_t>(n_genes), 0);
+        for (int g = 0; g < n_genes; ++g) tn.reason[static_cast<size_t>(g)] = "floor";
+        for (size_t r = 0; r < order.size(); ++r) {
+            const auto g = static_cast<size_t>(order[r]);
+            const bool kept = static_cast<int>(r) < res.top_n;
+            tn.keep[g] = kept;
+            tn.reason[g] = kept ? "top-n" : "below-top-n";
+            tn.score[g] = static_cast<double>(r + 1);
+        }
+    }
+
+    // The combination: every enabled filter must keep the gene.
+    for (int g = 0; g < n_genes; ++g) {
+        const auto gi = static_cast<size_t>(g);
+        bool kept = true;
+        std::vector<std::string> reasons;
+        for (const GeneFilterDecision* d : {&res.per_cluster_filter, &res.top_n_filter}) {
+            if (!d->enabled) continue;
+            kept = kept && d->keep[gi];
+            const std::string& reason = d->reason[gi];
+            if (!reason.empty() && std::find(reasons.begin(), reasons.end(), reason) == reasons.end())
+                reasons.push_back(reason);
+        }
+        res.keep[gi] = kept ? 1 : 0;
+        std::string joined;
+        for (size_t i = 0; i < reasons.size(); ++i) {
+            if (i) joined += "; ";
+            joined += reasons[i];
+        }
+        res.reason[gi] = joined;
     }
 
     res.n_kept = 0;
@@ -601,11 +652,23 @@ GeneFilterResult compute_gene_filter(const MoleculeData& data, double scale,
         }
     }
     res.hidden_molecules = res.total_molecules - kept_mols;
+    for (GeneFilterDecision* d : {&res.per_cluster_filter, &res.top_n_filter}) {
+        if (!d->enabled) continue;
+        std::int64_t filter_kept_mols = 0;
+        d->n_kept = 0;
+        for (int g = 0; g < n_genes; ++g) {
+            if (!d->keep[static_cast<size_t>(g)]) continue;
+            ++d->n_kept;
+            filter_kept_mols += res.n_molecules[static_cast<size_t>(g)];
+        }
+        d->n_hidden_genes = n_genes - d->n_kept;
+        d->hidden_molecules = res.total_molecules - filter_kept_mols;
+    }
     return res;
 }
 
 void apply_gene_filter(MoleculeData& data, const GeneFilterResult& result) {
-    if (result.applied == GeneFilterMode::None || result.n_kept == result.n_genes) return;
+    if (result.n_kept == result.n_genes) return;
     const int n_genes = data.n_genes();
     if (static_cast<int>(result.keep.size()) != n_genes)
         throw std::invalid_argument("apply_gene_filter: the result does not match the data's genes");
@@ -632,36 +695,71 @@ void write_gene_filter_tsv(const std::string& path, const std::vector<std::strin
                            const GeneFilterResult& result) {
     std::ofstream f(path);
     if (!f) throw std::runtime_error("Cannot write the gene filter table '" + path + "'");
-    f << "gene\tstatus\treason\tscore\tn_molecules\n";
+    f << "gene\tper_cluster\tper_cluster_score\ttop_n\ttop_n_score\tstatus\treason\tn_molecules\n";
     for (size_t g = 0; g < gene_names.size() && g < result.keep.size(); ++g) {
-        const double sc = result.score[g];
-        std::string score;
-        if (std::isnan(sc)) score = "NA";
-        else if (std::isinf(sc)) score = "Inf";
-        else score = fmt::format("{}", sc);
-        f << gene_names[g] << '\t' << status_name(result.keep[g]) << '\t' << result.reason[g] << '\t'
-          << score << '\t' << result.n_molecules[g] << '\n';
+        const GeneFilterDecision& pc = result.per_cluster_filter;
+        const GeneFilterDecision& tn = result.top_n_filter;
+        f << gene_names[g] << '\t'
+          << per_filter_status(pc.enabled, pc.keep[g] != 0) << '\t' << score_text(pc.score[g]) << '\t'
+          << per_filter_status(tn.enabled, tn.keep[g] != 0) << '\t' << score_text(tn.score[g]) << '\t'
+          << status_name(result.keep[g] != 0) << '\t' << result.reason[g] << '\t'
+          << result.n_molecules[g] << '\n';
     }
     if (!f) throw std::runtime_error("Error writing the gene filter table '" + path + "'");
 }
 
 std::string gene_filter_summary(const GeneFilterResult& r) {
-    if (r.applied == GeneFilterMode::None) {
+    if (!r.any_enabled()) {
         return fmt::format("Gene filter: off ({}).", r.off_reason);
     }
-    std::string out = fmt::format(
-        "Gene filter {}: {} of {} genes kept, {} hidden as NA ({} below the floor); {}/{} molecules hidden ({:.2f}%)",
-        gene_filter_mode_to_string(r.applied), r.n_kept, r.n_genes, r.n_genes - r.n_kept, r.n_floor,
-        r.hidden_molecules, r.total_molecules, 100.0 * r.hidden_fraction());
-    if (r.applied == GeneFilterMode::PerCluster) {
-        out += fmt::format(
+    auto filter_line = [&](const std::string& name, int value, const GeneFilterDecision& d) {
+        return fmt::format(
+            "Gene filter {} ({}): {} of {} genes kept, {} hidden as NA ({} below the floor); "
+            "{}/{} molecules hidden ({:.2f}%)",
+            name, value, d.n_kept, r.n_genes, d.n_hidden_genes, r.n_floor, d.hidden_molecules,
+            r.total_molecules, 100.0 * r.hidden_fraction(d.hidden_molecules));
+    };
+    std::vector<std::string> lines;
+    std::vector<std::string> applied;
+    if (r.per_cluster_filter.enabled) {
+        std::string line = filter_line("per-cluster", r.per_cluster, r.per_cluster_filter);
+        line += fmt::format(
             "; first pass: {} clusters, {}-NN NCVs, SVD rank {}, sample {}; depth {:.1f} molecules per cell "
             "({}), cap {:.1f}%{} (uncapped {:.2f}%, {} genes un-hidden)",
             r.first_pass_clusters, r.ncv_k, r.svd_rank, r.sample_size, r.depth.molecules_per_cell,
             r.depth.source.empty() ? "unknown" : r.depth.source, 100.0 * r.cap, r.cap_bound ? " bound" : "",
             100.0 * r.uncapped_hidden_fraction, r.unhidden_genes);
+        lines.push_back(line + ".");
+        applied.push_back(fmt::format("per-cluster {}", r.per_cluster));
     }
-    return out + ".";
+    if (r.top_n_filter.enabled) {
+        lines.push_back(filter_line("top-n", r.top_n, r.top_n_filter) + ".");
+        applied.push_back(fmt::format("top-n {}", r.top_n));
+    }
+    std::string spec;
+    for (size_t i = 0; i < applied.size(); ++i) {
+        if (i) spec += ", ";
+        spec += applied[i];
+    }
+    std::string combined = fmt::format(
+        "Gene filter combined ({}): {} of {} genes kept, {} hidden as NA ({} below the floor); "
+        "{}/{} molecules hidden ({:.2f}%)",
+        spec, r.n_kept, r.n_genes, r.n_genes - r.n_kept, r.n_floor, r.hidden_molecules,
+        r.total_molecules, 100.0 * r.hidden_fraction());
+    if (applied.size() > 1) {
+        combined += fmt::format("; per-cluster hid {} genes / {} molecules, top-n hid {} genes / {} molecules, "
+                                "union {} genes / {} molecules",
+                                r.per_cluster_filter.n_hidden_genes, r.per_cluster_filter.hidden_molecules,
+                                r.top_n_filter.n_hidden_genes, r.top_n_filter.hidden_molecules,
+                                r.n_genes - r.n_kept, r.hidden_molecules);
+    }
+    if (applied.size() > 1) lines.push_back(combined + ".");
+    std::string out;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        if (i) out += "\n";
+        out += lines[i];
+    }
+    return out;
 }
 
 } // namespace baysor

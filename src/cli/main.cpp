@@ -137,9 +137,9 @@ static void write_run_info(const std::string& path, const std::string& cli_cmd,
     if (gene_filter) {
         const GeneFilterResult& gf = *gene_filter;
         nlohmann::json j;
-        j["requested"] = gene_filter_mode_to_string(gf.requested);
-        j["applied"] = gene_filter_mode_to_string(gf.applied);
-        if (gf.applied == GeneFilterMode::None) {
+        j["per_cluster_requested"] = gene_filter_per_cluster_to_string(gf.per_cluster_requested);
+        j["top_n_requested"] = gf.top_n_requested;
+        if (!gf.any_enabled()) {
             j["off_reason"] = gf.off_reason;
         } else {
             j["table"] = gene_filter_path;
@@ -150,19 +150,34 @@ static void write_run_info(const std::string& path, const std::string& cli_cmd,
             j["molecules"] = gf.total_molecules;
             j["hidden_molecules"] = gf.hidden_molecules;
             j["hidden_molecule_fraction"] = gf.hidden_fraction();
-            if (gf.applied == GeneFilterMode::PerCluster) {
-                j["molecules_per_cell"] = gf.depth.molecules_per_cell;
-                j["depth_source"] = gf.depth.source;
-                j["prior_units"] = gf.depth.prior_units;
-                j["cap"] = gf.cap;
-                j["cap_bound"] = gf.cap_bound;
-                j["uncapped_hidden_molecule_fraction"] = gf.uncapped_hidden_fraction;
-                j["unhidden_genes"] = gf.unhidden_genes;
-                j["first_pass_clusters"] = gf.first_pass_clusters;
-                j["sample_size"] = gf.sample_size;
-                j["svd_rank"] = gf.svd_rank;
-                j["ncv_k"] = gf.ncv_k;
+            auto decision_json = [&](const GeneFilterDecision& d) {
+                nlohmann::json f;
+                f["applied"] = d.enabled;
+                f["kept_genes"] = d.n_kept;
+                f["hidden_genes"] = d.n_hidden_genes;
+                f["hidden_molecules"] = d.hidden_molecules;
+                f["hidden_molecule_fraction"] = gf.hidden_fraction(d.hidden_molecules);
+                return f;
+            };
+            nlohmann::json pc = decision_json(gf.per_cluster_filter);
+            if (gf.per_cluster_filter.enabled) {
+                pc["genes_per_cluster"] = gf.per_cluster;
+                pc["molecules_per_cell"] = gf.depth.molecules_per_cell;
+                pc["depth_source"] = gf.depth.source;
+                pc["prior_units"] = gf.depth.prior_units;
+                pc["cap"] = gf.cap;
+                pc["cap_bound"] = gf.cap_bound;
+                pc["uncapped_hidden_molecule_fraction"] = gf.uncapped_hidden_fraction;
+                pc["unhidden_genes"] = gf.unhidden_genes;
+                pc["first_pass_clusters"] = gf.first_pass_clusters;
+                pc["sample_size"] = gf.sample_size;
+                pc["svd_rank"] = gf.svd_rank;
+                pc["ncv_k"] = gf.ncv_k;
             }
+            j["per_cluster"] = pc;
+            nlohmann::json tn = decision_json(gf.top_n_filter);
+            if (gf.top_n_filter.enabled) tn["n"] = gf.top_n;
+            j["top_n"] = tn;
         }
         info["gene_filter"] = j;
     }
@@ -600,15 +615,17 @@ int cmd_run(
                  opts.segmentation.scale, opts.segmentation.scale_std);
 
     // Built-in gene filter (algo-v2): hides genes from the segmentation model
-    // as NA, the same view as an NA-only --gene-map; off with a gene map. It
-    // needs the prior labels and the scale (depth estimate), so it runs here.
+    // as NA, the same view as an NA-only --gene-map; off with a gene map. The
+    // per-cluster and top-n filters are independent and combine as an
+    // intersection. It needs the prior labels and the scale (depth estimate),
+    // so it runs here.
     {
         set_stage("gene filter");
         const GeneFilterResult gene_filter = compute_gene_filter(
             data, opts.segmentation.scale, opts.molecules.gene_filter,
             !opts.molecules.gene_map.empty());
         spdlog::info("{}", gene_filter_summary(gene_filter));
-        if (gene_filter.applied != GeneFilterMode::None) {
+        if (gene_filter.any_enabled()) {
             apply_gene_filter(data, gene_filter);
             write_gene_filter_tsv(out_paths.gene_filter, data.gene_names, gene_filter);
             spdlog::info("Wrote the gene filter table '{}'", out_paths.gene_filter);
@@ -1922,21 +1939,20 @@ int main(int argc, char* argv[]) {
         "that relabels genes for the segmentation only (metagene 'NA' or empty = "
         "the gene carries no gene evidence but keeps its molecules and position); "
         "all outputs still report the original genes");
-    std::string run_gene_filter = gene_filter_mode_to_string(opts.molecules.gene_filter.mode);
-    run->add_option("--gene-filter", run_gene_filter,
-        "Built-in gene filter: hide genes from the segmentation model as NA (outputs keep every "
-        "gene): auto (per-cluster for panels of >= 1000 genes, none otherwise), none, "
-        "per-cluster or top-n; off with --gene-map (default: auto)");
-    run->add_option("--gene-filter-top-per-cluster", opts.molecules.gene_filter.top_per_cluster,
-        "per-cluster: keep the genes among this many most enriched ones of some first-pass "
-        "molecule cluster (default: 100)");
+    std::string run_gene_filter_per_cluster =
+        gene_filter_per_cluster_to_string(opts.molecules.gene_filter.per_cluster);
+    run->add_option("--gene-filter-per-cluster", run_gene_filter_per_cluster,
+        "Built-in gene filter 1/2: keep the genes among this many most enriched ones of some "
+        "first-pass molecule cluster, with a depth cap; 0 turns it off and auto (default) uses 100 "
+        "for panels of >= 1000 genes and off otherwise; off with --gene-map");
     run->add_option("--gene-filter-min-molecules", opts.molecules.gene_filter.min_molecules,
         "Gene filter floor: genes with fewer molecules are NA (default: 10)");
     run->add_option("--gene-filter-cell-target", opts.molecules.gene_filter.cell_target,
         "per-cluster: hide at most clip(1 - this / molecules-per-cell, 10%, 70%) of the molecules "
         "(default: 50)");
     run->add_option("--gene-filter-top-n", opts.molecules.gene_filter.top_n,
-        "top-n: keep this many genes with the most molecules (default: 2000)");
+        "Built-in gene filter 2/2: keep this many genes with the most molecules; 0 turns it off "
+        "(default: 0); off with --gene-map. Both filters enabled keep only the genes that both keep");
     run->add_option("--gene-filter-seed", opts.molecules.gene_filter.seed,
         "per-cluster: seed of the first-pass molecule clustering (default: 0)");
     run->add_option("--min-qv", opts.molecules.min_qv,
@@ -2212,7 +2228,8 @@ int main(int argc, char* argv[]) {
         if (run->parsed()) {
             try {
                 opts.segmentation.cluster_method = parse_cluster_method(run_cluster_method);
-                opts.molecules.gene_filter.mode = parse_gene_filter_mode(run_gene_filter);
+                opts.molecules.gene_filter.per_cluster =
+                    parse_gene_filter_per_cluster(run_gene_filter_per_cluster);
             } catch (const std::exception& e) {
                 spdlog::error("{}", e.what());
                 return 1;

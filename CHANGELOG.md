@@ -19,19 +19,38 @@ All notable changes to the C++ line of Baysor are documented here.
   `--mrf-weight-per-k 0 --mrf-damping 0` reproduces the previous clustering
   bit for bit.
 - **Gene map** (`--gene-map`, experimental, merged from GR-1): see Added.
-- **Built-in gene filter, on by default for large panels.** `--gene-filter
-  auto|none|per-cluster|top-n` (config `[molecules] gene_filter`) hides genes
-  from the segmentation model as `NA`, with the gene-map semantics (outputs
-  keep every gene). `auto` (default) is `per-cluster` for panels of ≥ 1 000
-  genes and `none` otherwise. `per-cluster` ports the benchmark rule
-  `perclust100-dcap`: a < 10-molecule floor
-  (`--gene-filter-min-molecules`), the 100 most enriched genes of each of 30
-  first-pass molecule clusters (`--gene-filter-top-per-cluster`), and a depth
-  cap `clip(1 − 50 / m_cell, 10 %, 70 %)` of hidden molecules
-  (`--gene-filter-cell-target`); `top-n` keeps the `--gene-filter-top-n`
-  (2 000) genes with the most molecules. The applied filter is written to
-  `gene_filter.tsv`, summarised in the log and in `run_info.json`. A
-  `--gene-map` turns the filter off. `--gene-filter none --mrf-weight-per-k 0
+- **Built-in gene filter: two combinable flags, per-cluster on by default for
+  large panels.** The filters hide genes from the segmentation model as `NA`,
+  with the gene-map semantics (outputs keep every gene):
+  - `--gene-filter-per-cluster N|auto` (config `[molecules]
+    gene_filter_per_cluster`) is the per-cluster marker selection, a port of
+    the benchmark rule `perclust100-dcap`: a < 10-molecule floor
+    (`--gene-filter-min-molecules`), the `N` most enriched genes of each of 30
+    first-pass molecule clusters, and a depth cap `clip(1 − 50 / m_cell,
+    10 %, 70 %)` of hidden molecules (`--gene-filter-cell-target`). `N = 0`
+    turns it off; `auto` (default) is `100` for panels of ≥ 1 000 loaded genes
+    and off otherwise.
+  - `--gene-filter-top-n N` (config `gene_filter_top_n`, default `0` = off)
+    keeps the `N` floor survivors with the most molecules.
+
+  Each enabled filter is computed independently on all genes and a gene is
+  kept only if every enabled filter keeps it (hidden genes are the union of
+  the filters' hidden genes); floor genes are hidden whenever any filter is
+  on. Both default filters are always on/off exactly as before; each single
+  filter gives byte-identical results to the previous single-mode
+  `--gene-filter`.
+  `gene_filter.tsv` gets one column per filter (`kept` / `hidden` / `off`
+  plus each filter's score), the final `status` and the joined `reason`; the
+  log and `run_info.json` report genes and molecules hidden per filter and in
+  total. A `--gene-map` turns both filters off.
+
+  The branch is unpublished, so the single `--gene-filter
+  auto|none|per-cluster|top-n` switch and `--gene-filter-top-per-cluster` are
+  removed without a compatibility shim: use `--gene-filter-per-cluster 0
+  --gene-filter-top-n 0` for the old `none`, `--gene-filter-per-cluster 100
+  --gene-filter-top-n 0` for `per-cluster` and `--gene-filter-per-cluster 0
+  --gene-filter-top-n 2000` for `top-n`.
+  `--gene-filter-per-cluster 0 --gene-filter-top-n 0 --mrf-weight-per-k 0
   --mrf-damping 0` reproduces the previous default segmentation.
 
 ### Changed default outputs

@@ -1,31 +1,38 @@
 #pragma once
 
-// Built-in gene filter of `baysor run` (algo-v2, `--gene-filter`).
+// Built-in gene filter of `baysor run` (algo-v2, `--gene-filter-*`).
 //
-// The filter hides genes from the segmentation model as NA, exactly like an
+// The filters hide genes from the segmentation model as NA, exactly like an
 // NA-only `--gene-map` (data_loading/gene_map.h): hidden genes keep their
 // molecules and positions, every output still reports the original genes.
 //
-// Modes (GeneFilterMode):
-// * per-cluster: port of the benchmark rule `perclust100-dcap`
-//   (baysor-benchmarks `genemap/make_capped_maps.py`). Genes with fewer than
-//   `min_molecules` molecules are NA (the floor). First-pass molecule
-//   clusters: 30-NN neighbourhood composition vectors (self excluded) on x/y,
-//   Hellinger transform, rank-30 truncated SVD fitted on a 40 000-molecule
-//   sample, l2-normalised embedding, k-means with 30 clusters fitted on the
-//   sample and applied to every molecule. A floor survivor is kept when it is
-//   among the `top_per_cluster` most enriched genes, p(k|g) / pi_k, with at
-//   least 5 molecules in some cluster k (ties: more in-cluster molecules, then
-//   gene order). Depth cap: when more than cap = clip(1 - cell_target /
-//   m_cell, 10 %, 70 %) of all molecules are hidden, hidden floor survivors
-//   are un-hidden by best rank (then more molecules, then gene order) until
-//   the cap holds; the floor stays hidden. m_cell = molecules per input prior
-//   unit, or density * pi * scale^2 without a prior or when the prior units
-//   hold less than 25 % of that.
-// * top-n: the `top_n` floor survivors with most molecules are kept (ties by
-//   gene order), the rest is NA.
-// * auto: per-cluster for panels of >= gene_filter_auto_min_genes genes,
-//   none otherwise. Any mode is off when a --gene-map is given.
+// Two independent filters can be enabled together:
+//
+// * per-cluster (`--gene-filter-per-cluster N|auto`, the port of the benchmark
+//   rule `perclust100-dcap`, baysor-benchmarks
+//   `genemap/make_capped_maps.py`). Genes with fewer than `min_molecules`
+//   molecules are NA (the floor). First-pass molecule clusters: 30-NN
+//   neighbourhood composition vectors (self excluded) on x/y, Hellinger
+//   transform, rank-30 truncated SVD fitted on a 40 000-molecule sample,
+//   l2-normalised embedding, k-means with 30 clusters fitted on the sample and
+//   applied to every molecule. A floor survivor is kept when it is among the
+//   `N` most enriched genes, p(k|g) / pi_k, with at least 5 molecules in some
+//   cluster k (ties: more in-cluster molecules, then gene order). Depth cap:
+//   when more than cap = clip(1 - cell_target / m_cell, 10 %, 70 %) of all
+//   molecules are hidden, hidden floor survivors are un-hidden by best rank
+//   (then more molecules, then gene order) until the cap holds; the floor
+//   stays hidden. m_cell = molecules per input prior unit, or
+//   density * pi * scale^2 without a prior or when the prior units hold less
+//   than 25 % of that. `auto` (the default) is N = 100 for panels of at least
+//   1 000 genes and off otherwise; `0` is off.
+// * top-n (`--gene-filter-top-n N`): the `N` floor survivors with most
+//   molecules are kept (ties by gene order), the rest is NA. `0` (the default)
+//   is off.
+//
+// Every enabled filter is computed independently on all genes; a gene is kept
+// only if every enabled filter keeps it, so the hidden genes are the union of
+// the genes hidden by each filter. Floor genes are hidden whenever any filter
+// is enabled. A --gene-map turns both filters off.
 //
 // Differences from the Python reference, all of them RNG or optimiser
 // details: the sample is drawn with Baysor's xoshiro256++ (not NumPy's PCG64),
@@ -67,15 +74,31 @@ struct GeneFilterDepth {
     int prior_units = 0;
 };
 
-/// The applied filter: one entry per original gene (data.gene_names order).
-struct GeneFilterResult {
-    GeneFilterMode requested = GeneFilterMode::Auto;
-    GeneFilterMode applied = GeneFilterMode::None;   ///< None: no gene hidden by the filter
-    std::string off_reason;                          ///< why the filter is off (applied == None)
+/// One filter's own decision over all genes, before the combination.
+struct GeneFilterDecision {
+    bool enabled = false;
+    int n_kept = 0;
+    int n_hidden_genes = 0;             ///< genes this filter alone hides
+    std::int64_t hidden_molecules = 0;  ///< molecules this filter alone hides
+    std::vector<char> keep;             ///< 1 = this filter keeps the gene
+    std::vector<double> score;          ///< NaN: the filter has no score for the gene
+    std::vector<std::string> reason;    ///< this filter's reason per gene
+};
 
-    std::vector<char> keep;              ///< 1 = kept, 0 = NA
-    std::vector<std::string> reason;     ///< floor, top-per-cluster, cap, not-top-per-cluster, top-n, below-top-n
-    std::vector<double> score;           ///< per-cluster: best rank (inf = none); top-n: molecule rank
+/// The applied filters: each filter's own decision, its scores and reasons,
+/// and the combined decision (kept = every enabled filter keeps the gene).
+struct GeneFilterResult {
+    int per_cluster_requested = gene_filter_per_cluster_auto;  ///< as requested (-1 = auto)
+    int per_cluster = 0;                                       ///< effective top genes per cluster (0 = off)
+    int top_n_requested = 0;                                   ///< as requested (0 = off)
+    int top_n = 0;                                             ///< effective (0 = off)
+    std::string off_reason;                                    ///< why both filters are off
+
+    GeneFilterDecision per_cluster_filter;
+    GeneFilterDecision top_n_filter;
+
+    std::vector<char> keep;              ///< 1 = kept, 0 = NA (the combination)
+    std::vector<std::string> reason;     ///< combined reasons ("; "-joined)
     std::vector<std::int64_t> n_molecules;
 
     int n_genes = 0;
@@ -95,19 +118,27 @@ struct GeneFilterResult {
     int svd_rank = 0;
     int ncv_k = 0;
 
-    double hidden_fraction() const {
-        return total_molecules > 0 ? static_cast<double>(hidden_molecules) / static_cast<double>(total_molecules)
-                                   : 0.0;
+    bool any_enabled() const {
+        return per_cluster_filter.enabled || top_n_filter.enabled;
+    }
+    /// Share of all molecules that `hidden` (default: the total) accounts for.
+    double hidden_fraction(std::int64_t hidden = -1) const {
+        const std::int64_t h = hidden < 0 ? hidden_molecules : hidden;
+        return total_molecules > 0 ? static_cast<double>(h) / static_cast<double>(total_molecules) : 0.0;
     }
 };
 
-/// The mode that `requested` resolves to for a panel of `n_genes` genes
-/// (auto -> per-cluster or none); a gene map turns every mode off.
-GeneFilterMode resolve_gene_filter_mode(GeneFilterMode requested, int n_genes, bool has_gene_map);
+/// Effective top genes per cluster: `auto` -> gene_filter_auto_top_genes for
+/// panels of at least gene_filter_auto_min_genes genes, 0 otherwise; 0 when a
+/// gene map is given.
+int resolve_gene_filter_per_cluster(int requested, int n_genes, bool has_gene_map);
 
-/// Compute the filter on the original genes of `data` (positions, genes, prior
-/// labels). `scale` is the run's cell radius (for the density depth estimate).
-/// Does not change `data`.
+/// Effective top-n: 0 when off and 0 when a gene map is given.
+int resolve_gene_filter_top_n(int requested, bool has_gene_map);
+
+/// Compute the filters on the original genes of `data` (positions, genes,
+/// prior labels). `scale` is the run's cell radius (for the density depth
+/// estimate). Does not change `data`.
 GeneFilterResult compute_gene_filter(const MoleculeData& data, double scale,
                                      const GeneFilterOptions& opts, bool has_gene_map);
 
@@ -116,11 +147,13 @@ GeneFilterResult compute_gene_filter(const MoleculeData& data, double scale,
 /// same genes. No-op when nothing is hidden.
 void apply_gene_filter(MoleculeData& data, const GeneFilterResult& result);
 
-/// gene_filter.tsv: gene, status (kept/NA), reason, score, n_molecules.
+/// gene_filter.tsv: gene, per_cluster, per_cluster_score, top_n, top_n_score,
+/// status (kept/NA), reason, n_molecules.
 void write_gene_filter_tsv(const std::string& path, const std::vector<std::string>& gene_names,
                            const GeneFilterResult& result);
 
-/// One-line summary for the run log.
+/// Run-log summary: one line per enabled filter and, when both are enabled,
+/// the combination with the genes/molecules hidden per filter and in total.
 std::string gene_filter_summary(const GeneFilterResult& result);
 
 namespace detail {
