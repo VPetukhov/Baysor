@@ -4,6 +4,21 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ## [Unreleased]
 
+### algo-v2 (algorithm version 2; changes default segmentations)
+
+- **MRF molecule clustering: per-K neighbour weight and a damped E-step,
+  on by default.** With `--cluster-method mrf` the neighbour weight is
+  `w = max(1, c * K / d̄)` (`--mrf-weight-per-k c`, default `1`; *d̄* the mean
+  over molecules of the summed confidence-weighted edge weights, logged with
+  the effective weight) and the mean-field update is damped,
+  `p = δ p_prev + (1 − δ) p_E` (`--mrf-damping δ`, default `0.5`). At the old
+  fixed weight 1 the neighbour term is too weak for K ≳ 10 types and the
+  profiles drift; the stronger weight needs the damping, without which the
+  synchronous update oscillates up to the iteration cap. Config keys
+  `[segmentation] mrf_weight_per_k` / `mrf_damping`.
+  `--mrf-weight-per-k 0 --mrf-damping 0` reproduces the previous clustering
+  bit for bit.
+
 ### Changed default outputs
 
 - **`--iters auto` is now the default**, capped at **500** iterations. The

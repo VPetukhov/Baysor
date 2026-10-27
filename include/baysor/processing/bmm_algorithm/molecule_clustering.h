@@ -37,8 +37,29 @@ struct ClusteringOptions {
     int basis_sample_size = 100000;
     double tolerance = 0.01;
     double mrf_weight = 1.0;
+    // MRF only. If > 0, the neighbour weight is raised to mrf_weight_per_k *
+    // K / d̄ when that exceeds mrf_weight (mrf_weight_for_clusters).
+    double mrf_weight_per_k = 0.0;
+    // MRF only: damped mean-field E-step, p = mrf_damping * p_prev +
+    // (1 - mrf_damping) * p_E (0 = off). Strong neighbour weights make the
+    // synchronous update oscillate without it.
+    double mrf_damping = 0.0;
     int max_iters = -1;
 };
+
+/// MRF neighbour weight for K clusters: max(mrf_weight, weight_per_k * K / d̄),
+/// where d̄ is the mean over molecules of the summed confidence-weighted edge
+/// weights, sum_j w_ij * confidence_j (the scale of the MRF term: mean-field
+/// amplifies spatial patterns only above mrf_weight ~ K / d̄). Returns
+/// mrf_weight if weight_per_k <= 0; verbose logs d̄ and the effective weight.
+double mrf_weight_for_clusters(
+    const AdjList& adj_list,
+    const std::vector<double>& confidence,
+    int n_clusters,
+    double mrf_weight,
+    double weight_per_k,
+    bool verbose = true
+);
 
 ClusteringResult cluster_molecules(
     const Eigen::MatrixXd& pos_data,
@@ -90,7 +111,8 @@ ClusteringResult cluster_molecules_on_mrf(
     double mrf_weight = 1.0,
     int max_iters    = -1,              // -1 = auto (max(10000, n_mols/200))
     bool verbose     = true,
-    const Eigen::MatrixXd* exprs_init = nullptr  // nullptr → hash-based fallback
+    const Eigen::MatrixXd* exprs_init = nullptr, // nullptr → hash-based fallback
+    double damping   = 0.0                       // damped E-step share of p_prev, [0, 1)
 );
 
 /// Gene panels up to this size whiten the ICA input with the dense covariance
@@ -112,7 +134,8 @@ ClusteringResult cluster_molecules_ica(
     double mrf_weight = 1.0,
     int max_iters    = -1,
     bool verbose     = true,
-    int dense_whitening_max_genes = ica_dense_whitening_max_genes
+    int dense_whitening_max_genes = ica_dense_whitening_max_genes,
+    double damping   = 0.0
 );
 
 namespace detail {

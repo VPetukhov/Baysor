@@ -171,6 +171,15 @@ void fill_and_check_prior_input_options(PriorInputOptions& opts, int min_molecul
     }
 }
 
+void check_segmentation_options(const SegmentationOptions& opts) {
+    if (!(opts.mrf_weight_per_k >= 0.0) || !std::isfinite(opts.mrf_weight_per_k)) {
+        throw std::runtime_error("'mrf_weight_per_k' (--mrf-weight-per-k) must be >= 0");
+    }
+    if (!(opts.mrf_damping >= 0.0 && opts.mrf_damping < 1.0)) {
+        throw std::runtime_error("'mrf_damping' (--mrf-damping) must be in [0, 1)");
+    }
+}
+
 void fill_and_check_plotting_options(PlottingOptions& opts, int min_molecules_per_cell,
                                      int n_genes) {
     if (opts.gene_composition_neighborhood <= 0) {
@@ -336,7 +345,8 @@ const std::unordered_map<std::string, std::unordered_set<std::string>>& known_co
         {"segmentation", {
             "scale", "scale_std", "cluster_method", "n_clusters",
             "cluster_resolution", "cluster_graph_k", "cluster_n_dims",
-            "cluster_basis_sample_size", "prior_segmentation_confidence",
+            "cluster_basis_sample_size", "mrf_weight_per_k", "mrf_damping",
+            "prior_segmentation_confidence",
             "iters", "n_cells_init", "expected_counts",
             "nuclei_genes", "cyto_genes",
             "estimate_scale_from_centers", "unassigned_prior_label",
@@ -524,6 +534,10 @@ RunOptions load_config(const std::string& path, bool strict, const RunOptions& b
             sec, "cluster_n_dims", opts.segmentation.cluster_n_dims);
         opts.segmentation.cluster_basis_sample_size = toml_get_int(
             sec, "cluster_basis_sample_size", opts.segmentation.cluster_basis_sample_size);
+        opts.segmentation.mrf_weight_per_k = toml_get_double(
+            sec, "mrf_weight_per_k", opts.segmentation.mrf_weight_per_k);
+        opts.segmentation.mrf_damping = toml_get_double(
+            sec, "mrf_damping", opts.segmentation.mrf_damping);
         opts.segmentation.prior_segmentation_confidence = toml_get_double(
             sec, "prior_segmentation_confidence", opts.segmentation.prior_segmentation_confidence);
         // A number, or "auto" / "auto:N" (stop at a plateau, at most N iterations)
@@ -732,6 +746,8 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
     f << "cluster_graph_k = " << opts.segmentation.cluster_graph_k << "\n";
     f << "cluster_n_dims = " << opts.segmentation.cluster_n_dims << "\n";
     f << "cluster_basis_sample_size = " << opts.segmentation.cluster_basis_sample_size << "\n";
+    f << "mrf_weight_per_k = " << opts.segmentation.mrf_weight_per_k << "\n";
+    f << "mrf_damping = " << opts.segmentation.mrf_damping << "\n";
     f << "prior_segmentation_confidence = " << opts.segmentation.prior_segmentation_confidence << "\n";
     if (opts.segmentation.iters_auto) {
         f << "iters = \"" << iters_spec_string(opts.segmentation) << "\"\n";

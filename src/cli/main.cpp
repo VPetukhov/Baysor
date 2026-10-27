@@ -384,6 +384,7 @@ int cmd_run(
     // validation of the input rows), as in --dry-run and preview.
     fill_and_check_molecule_input_options(opts.molecules);
     fill_and_check_prior_input_options(opts.prior, opts.molecules.min_molecules_per_cell);
+    check_segmentation_options(opts.segmentation);
     const auto stain_specs = checked_stain_specs(opts.plotting, plot);
 
     if (!args.crop.empty()) {
@@ -689,6 +690,8 @@ int cmd_run(
     clustering_opts.spatial_k = opts.plotting.gene_composition_neighborhood;
     clustering_opts.n_dims = opts.segmentation.cluster_n_dims;
     clustering_opts.basis_sample_size = opts.segmentation.cluster_basis_sample_size;
+    clustering_opts.mrf_weight_per_k = opts.segmentation.mrf_weight_per_k;
+    clustering_opts.mrf_damping = opts.segmentation.mrf_damping;
     const bool graph_clustering =
         clustering_opts.method == ClusterMethod::Louvain ||
         clustering_opts.method == ClusterMethod::Leiden;
@@ -707,8 +710,9 @@ int cmd_run(
         if (run_clustering) {
             set_stage("molecule clustering");
             if (clustering_opts.method == ClusterMethod::Mrf) {
-                spdlog::info("Clustering molecules into {} types (ICA init)...",
-                             clustering_opts.n_clusters);
+                spdlog::info("Clustering molecules into {} types (ICA init, MRF weight per K {}, "
+                             "damping {})...", clustering_opts.n_clusters,
+                             clustering_opts.mrf_weight_per_k, clustering_opts.mrf_damping);
             } else if (clustering_opts.method == ClusterMethod::Louvain) {
                 spdlog::info("Clustering molecules with Louvain on NCV kNN graph (k={})...",
                              clustering_opts.graph_k);
@@ -1798,6 +1802,13 @@ int main(int argc, char* argv[]) {
         "Number of NCV dimensions used by cluster-method=louvain or leiden (default: 20)");
     run->add_option("--cluster-basis-sample-size", opts.segmentation.cluster_basis_sample_size,
         "Maximum number of basis anchors used by cluster-method=louvain or leiden (default: 100000)");
+    run->add_option("--mrf-weight-per-k", opts.segmentation.mrf_weight_per_k,
+        "cluster-method=mrf: raise the MRF neighbour weight to this value * n-clusters / (mean "
+        "confidence-weighted neighbour weight) when that exceeds 1; 0 = the fixed weight 1 "
+        "(default: 1)");
+    run->add_option("--mrf-damping", opts.segmentation.mrf_damping,
+        "cluster-method=mrf: damped MRF E-step, the share of the previous probabilities kept "
+        "per iteration, in [0, 1); 0 = off (default: 0.5)");
     run->add_option("--prior-segmentation-confidence", opts.segmentation.prior_segmentation_confidence,
         "Confidence of prior segmentation results, in [0,1] (default: 0.2)");
     run->add_option("--min-molecules-per-gene", opts.molecules.min_molecules_per_gene,

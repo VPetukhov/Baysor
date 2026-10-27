@@ -903,13 +903,19 @@ ClusteringResult cluster_molecules(
     switch (options.method) {
         case ClusterMethod::None:
             return {};
-        case ClusterMethod::Mrf:
+        case ClusterMethod::Mrf: {
             if (options.n_clusters <= 1) return {};
+            const double mrf_weight = options.mrf_weight_per_k > 0
+                ? mrf_weight_for_clusters(adj_list, confidence, options.n_clusters,
+                                          options.mrf_weight, options.mrf_weight_per_k, verbose)
+                : options.mrf_weight;
             return cluster_molecules_ica(
                 genes, adj_list, confidence,
-                options.n_clusters, options.tolerance, options.mrf_weight,
-                options.max_iters, verbose
+                options.n_clusters, options.tolerance, mrf_weight,
+                options.max_iters, verbose, ica_dense_whitening_max_genes,
+                options.mrf_damping
             );
+        }
         case ClusterMethod::Louvain:
             return cluster_molecules_louvain(
                 pos_data, genes, adj_list, confidence,

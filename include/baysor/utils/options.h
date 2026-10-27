@@ -73,6 +73,13 @@ struct SegmentationOptions {
     int cluster_graph_k = 15;
     int cluster_n_dims = 20;
     int cluster_basis_sample_size = 100000;
+    /// cluster_method=mrf (algo-v2): raise the MRF neighbour weight to
+    /// mrf_weight_per_k * n_clusters / d̄ (d̄: mean confidence-weighted
+    /// neighbour weight) when that exceeds 1; 0 = the fixed weight 1.
+    double mrf_weight_per_k = 1.0;
+    /// cluster_method=mrf (algo-v2): damped mean-field E-step, the share of
+    /// the previous probabilities kept per iteration, in [0, 1); 0 = off.
+    double mrf_damping = 0.5;
     double prior_segmentation_confidence = 0.2;
     int iters = 500;      ///< iterations; with iters_auto, the cap
     bool iters_auto = true;  ///< default: stop at a plateau of the loop (at most `iters`)
@@ -156,6 +163,9 @@ int default_param_value(const std::string& param, int min_molecules_per_cell,
 /// Fill in zero-valued derived options from min_molecules_per_cell
 void fill_and_check_molecule_input_options(MoleculeInputOptions& opts);
 void fill_and_check_prior_input_options(PriorInputOptions& opts, int min_molecules_per_cell);
+/// Throws std::runtime_error for out-of-range segmentation options
+/// (mrf_weight_per_k < 0, mrf_damping outside [0, 1)).
+void check_segmentation_options(const SegmentationOptions& opts);
 
 /// Fill plotting defaults
 void fill_and_check_plotting_options(PlottingOptions& opts, int min_molecules_per_cell,

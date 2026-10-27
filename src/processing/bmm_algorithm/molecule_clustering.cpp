@@ -17,6 +17,35 @@
 namespace baysor {
 
 // ============================================================================
+// MRF neighbour weight per cluster count
+// ============================================================================
+
+double mrf_weight_for_clusters(
+    const AdjList& adj_list,
+    const std::vector<double>& confidence,
+    int n_clusters,
+    double mrf_weight,
+    double weight_per_k,
+    bool verbose
+) {
+    const int n_mols = adj_list.n_molecules();
+    if (n_mols <= 0 || weight_per_k <= 0) return mrf_weight;
+    double mean_nb_weight = 0.0;
+    for (int i = 0; i < n_mols; ++i)
+        for (int j = adj_list.indptr[i]; j < adj_list.indptr[i + 1]; ++j)
+            mean_nb_weight += adj_list.weights[j] * confidence[adj_list.indices[j]];
+    mean_nb_weight /= n_mols;
+    // mrf_weight stays the floor: below it the smoothing gets too weak.
+    const double weight = std::max(
+        mrf_weight, weight_per_k * n_clusters / std::max(mean_nb_weight, 1e-12));
+    if (verbose)
+        spdlog::info("MRF neighbour weight: mean confidence-weighted neighbour weight d={:.4f}, "
+                     "K={}, weight = max({}, {} * K / d) = {:.4f}",
+                     mean_nb_weight, n_clusters, mrf_weight, weight_per_k, weight);
+    return weight;
+}
+
+// ============================================================================
 // cluster_molecules_on_mrf — categorical variant
 // ============================================================================
 //
@@ -30,6 +59,9 @@ namespace baysor {
 //
 // Optional exprs_init: pre-computed n_clusters × n_genes expression profiles
 // (e.g. from ICA). When nullptr, falls back to deterministic hash perturbation.
+//
+// damping > 0 runs a damped mean-field E-step, probs = damping * previous +
+// (1 - damping) * E-step; 0 is Julia's update, bit for bit.
 
 ClusteringResult cluster_molecules_on_mrf(
     const std::vector<int>& genes,   // 1-based gene IDs
@@ -40,7 +72,8 @@ ClusteringResult cluster_molecules_on_mrf(
     double mrf_weight,
     int max_iters,
     bool verbose,
-    const Eigen::MatrixXd* exprs_init
+    const Eigen::MatrixXd* exprs_init,
+    double damping
 ) {
     int n_mols  = static_cast<int>(genes.size());
     if (n_mols == 0 || n_clusters <= 1) return {};
@@ -225,6 +258,10 @@ ClusteringResult cluster_molecules_on_mrf(
                     for (int k = 0; k < n_clusters; ++k) probs(k, i) /= col_sum;
                 } else {
                     for (int k = 0; k < n_clusters; ++k) probs(k, i) = 1.0 / n_clusters;
+                }
+                if (damping > 0.0) {
+                    for (int k = 0; k < n_clusters; ++k)
+                        probs(k, i) = damping * prev_probs(k, i) + (1.0 - damping) * probs(k, i);
                 }
 
                 // Largest confidence-weighted probability change of this molecule

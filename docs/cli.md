@@ -101,6 +101,8 @@ See [Large datasets and resources](resources.md).
 | `--cluster-graph-k` | `15` | NCV neighbors for graph clustering and NCV UMAPs. |
 | `--cluster-n-dims` | `20` | NCV dimensions used by graph methods. |
 | `--cluster-basis-sample-size` | `100000` | Maximum NCV basis anchors for graph methods. |
+| `--mrf-weight-per-k` | `1` | `mrf` only (algo-v2): the MRF neighbour weight is `max(1, c * K / d̄)`, *c* this value, *K* `--n-clusters`, *d̄* the mean confidence-weighted neighbour weight of the molecule graph (logged). `0` keeps the fixed weight 1 of earlier versions. |
+| `--mrf-damping` | `0.5` | `mrf` only (algo-v2): damped mean-field E-step, `p = δ p_prev + (1 − δ) p_E`, δ in `[0, 1)`. Needed with the stronger weight, which oscillates up to the iteration cap without it. `--mrf-weight-per-k 0 --mrf-damping 0` reproduces earlier versions bit for bit. |
 
 ### Prior handling
 
