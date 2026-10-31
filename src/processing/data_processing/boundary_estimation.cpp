@@ -921,6 +921,7 @@ struct Params {
     double smooth_step = 0.5;
     int chaikin_rounds = 1;
     double reach = 1.0;        // max outset reached by smoothing, in gap limits
+    double min_cut_turn = 10.0; // degrees
 };
 
 struct Partition {
@@ -1225,7 +1226,9 @@ Chains build_chains(const Partition& p, const Params& prm, double tol) {
             }
         }
 
-        // 3. Corner cutting (Chaikin) where the cut is valid.
+        // 3. Corner cutting (Chaikin) where the cut is valid and the corner
+        // turns by more than `min_cut_turn`.
+        const double min_cut_sin2 = std::pow(std::sin(prm.min_cut_turn * M_PI / 180.0), 2);
         for (int round = 0; round < prm.chaikin_rounds; ++round) {
             out.clear();
             out.push_back(poly[0]);
@@ -1233,6 +1236,12 @@ Chains build_chains(const Partition& p, const Params& prm, double tol) {
                 const V& a = poly[j - 1];
                 const V& v = poly[j];
                 const V& c2 = poly[j + 1];
+                const Eigen::Vector2d d_in = v.x - a.x, d_out = c2.x - v.x;
+                if (cross2(d_in, d_out) * cross2(d_in, d_out) <=
+                    min_cut_sin2 * d_in.squaredNorm() * d_out.squaredNorm() && d_in.dot(d_out) > 0.0) {
+                    out.push_back(v); // nearly straight: nothing to round
+                    continue;
+                }
                 V pa{v.x + 0.25 * (a.x - v.x), 0}, pc{v.x + 0.25 * (c2.x - v.x), 0};
                 pa.pos = pos_at(a, v, 0.75);
                 pc.pos = pos_at(v, c2, 0.25);
