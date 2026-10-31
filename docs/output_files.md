@@ -147,7 +147,12 @@ partition of the plane:
 To keep boundaries from zigzagging around single molecules, `smooth` treats a
 molecule that sits among another cell's molecules as that cell's for drawing
 only; about 0.5–3 % of the assigned molecules end up just outside their own
-polygon. `polygon_style = "strict"` keeps every molecule on its own cell's
+polygon. `polygon_style = "compact"` keeps the same shared boundaries where
+cells touch, but holds each cell within its convex hull grown by half a
+molecule spacing. Cells then no longer fill the gaps between them or reach
+into surrounding noise, and noise molecules inside that envelope do not dent
+them. Their outlines resemble the earlier hulls, without overlaps.
+`polygon_style = "strict"` keeps every molecule on its own cell's
 side of each boundary (outside its polygon only when its cell is split into
 pieces), with more wiggly boundaries. `"legacy"` restores the polygons of
 Baysor 0.9 and earlier: per-cell triangulation hulls that can overlap.

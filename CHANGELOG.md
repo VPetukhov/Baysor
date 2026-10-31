@@ -25,11 +25,17 @@ All notable changes to the C++ line of Baysor are documented here.
   (`[plotting] polygon_style = "smooth"`) 0.5–3 % of
   the assigned molecules are drawn just outside their own polygon so that
   boundaries do not zigzag around single molecules; `"strict"` keeps them in
-  and `"legacy"` restores the old polygons. Polygons have a few times more
-  vertices (polygon files ~3× larger), the polygon stage takes about 1.2× as
-  long on a whole slide (single-threaded triangulation) and is faster for 3D
-  data (z-layers run in parallel), and its peak memory is about 4 GB for 10.6
-  M molecules. Polygons no longer depend on the thread count. Segmentation
+  and `"legacy"` restores the old polygons. `"compact"` holds each cell within
+  its convex hull grown by half a molecule spacing: cells keep their shared
+  boundaries where they touch, but do not fill gaps or reach into noise,
+  noise inside the hull does not dent them, and sharp tips are cut off (on
+  the whole Xenium lung slide: 0.32 spikes > 90° per cell vs 0.60 legacy
+  and 0.88 smooth; median area +18 % vs legacy, −6 % vs smooth). Polygons
+  have a few times more vertices (polygon files ~3× larger). The polygon stage
+  takes about 1.0–1.2× as long on a whole slide (1.2–1.5× for `compact`,
+  single-threaded triangulation) and is about as fast for 3D data (z-layers
+  run in parallel). Its peak memory is about 3.3 GB (3.9 GB `compact`) for
+  10.6 M molecules. Polygons no longer depend on the thread count. Segmentation
   results and all other outputs are unchanged.
 
 - **`--iters auto` is now the default**, capped at **500** iterations. The
