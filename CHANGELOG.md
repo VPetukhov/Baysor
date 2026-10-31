@@ -32,7 +32,7 @@ All notable changes to the C++ line of Baysor are documented here.
   the whole Xenium lung slide: 0.32 spikes > 90° per cell vs 0.60 legacy
   and 0.88 smooth; median area +18 % vs legacy, −6 % vs smooth). Polygons
   have a few times more vertices (polygon files ~3× larger). The polygon stage
-  takes about 1.0–1.2× as long on a whole slide (1.2–1.5× for `compact`,
+  takes about 0.9–1.2× as long on a whole slide (1.2–1.5× for `compact`,
   single-threaded triangulation) and is about as fast for 3D data (z-layers
   run in parallel). Its peak memory is about 3.3 GB (3.9 GB `compact`) for
   10.6 M molecules. Polygons no longer depend on the thread count. Segmentation
