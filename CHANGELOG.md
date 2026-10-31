@@ -12,13 +12,17 @@ All notable changes to the C++ line of Baysor are documented here.
   smoothed boundary halfway between their molecules, polygons end a short
   distance beyond a cell's outer molecules, and three cells meet at Y-shaped
   junctions. The old per-cell hulls did not guarantee non-overlap: on real
-  data 0.9–22 % of the polygon area overlapped (e.g. 20,343 overlapping pairs
-  on a whole Xenium lung slide with the vendor segmentation); the new
-  polygons have zero overlap, checked with exact geometry. The mean turning
-  angle per vertex halves (44–69° → 22–33°), spikes and notches (turns
-  > 90°) drop by up to 45 %. A cell split into pieces keeps the piece with
-  most molecules; holes are filled after a corridor opens any hole that holds
-  another cell. By default (`[plotting] polygon_style = "smooth"`) 1–3 % of
+  data 0.45–2.6 % of the polygon area of 2D slices and z-layers overlapped
+  (e.g. 20,343 overlapping pairs on a whole Xenium lung slide with the vendor
+  segmentation) and 9–15 % of the z-layer polygons were self-intersecting;
+  the new polygons have zero overlap and are all simple, checked with exact
+  geometry. The mean turning angle per vertex drops by a third to a half
+  (37–69° → 22–33°); per cell there are more corners above 45° (the
+  Y-junctions), and spikes above 90° drop on Baysor segmentations (by 7–44 %)
+  but rise on the vendor-segmented whole slide (0.60 → 0.88 per cell). A cell
+  split into pieces keeps the piece with most molecules; holes are filled
+  after a corridor opens any hole that holds another cell. By default
+  (`[plotting] polygon_style = "smooth"`) 0.5–3 % of
   the assigned molecules are drawn just outside their own polygon so that
   boundaries do not zigzag around single molecules; `"strict"` keeps them in
   and `"legacy"` restores the old polygons. Polygons have a few times more

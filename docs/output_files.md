@@ -146,7 +146,7 @@ partition of the plane:
 
 To keep boundaries from zigzagging around single molecules, `smooth` treats a
 molecule that sits among another cell's molecules as that cell's for drawing
-only; about 1–3 % of the assigned molecules end up just outside their own
+only; about 0.5–3 % of the assigned molecules end up just outside their own
 polygon. `polygon_style = "strict"` keeps every molecule on its own cell's
 side of each boundary (outside its polygon only when its cell is split into
 pieces), with more wiggly boundaries. `"legacy"` restores the polygons of
