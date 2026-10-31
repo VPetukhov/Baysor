@@ -17,6 +17,10 @@ enum class PolygonStyle {
     /// of different cells never overlap; single molecules deep in a
     /// neighbouring cell may end up on its side of the boundary.
     Smooth,
+    /// As Smooth, but each cell stays within its convex hull grown by half a
+    /// molecule spacing, does not reach into gaps or noise around it, and
+    /// noise molecules inside that envelope do not dent it.
+    Compact,
     /// As Smooth, but every molecule stays on its own cell's side of the
     /// boundaries, which then bend around single molecules.
     Strict,
@@ -25,7 +29,7 @@ enum class PolygonStyle {
     Legacy
 };
 
-/// Parses "smooth", "strict" or "legacy"; throws std::invalid_argument.
+/// Parses "smooth", "compact", "strict" or "legacy"; throws std::invalid_argument.
 PolygonStyle parse_polygon_style(const std::string& name);
 
 /// Estimate boundary polygons for all cells from molecule positions and assignments

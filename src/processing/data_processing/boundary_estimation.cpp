@@ -13,12 +13,14 @@
 #include <CGAL/Spatial_sort_traits_adapter_2.h>
 #include <CGAL/property_map.h>
 #include <CGAL/hilbert_sort.h>
+#include <CGAL/convex_hull_2.h>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <mutex>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <spdlog/spdlog.h>
 #include <sstream>
@@ -794,10 +796,150 @@ void smooth_labels(Mesh& m, double gap, int iterations, double self_weight) {
     for (int v = 0; v < n_vert; ++v) if (orig[v] > 0 && !present[orig[v]]) m.lab[v] = orig[v];
 }
 
+// Envelope of a cell (`compact` style): the convex hull of its molecules
+// grown by a margin with rounded joins, as a counter-clockwise polygon. It
+// only bounds where the cell's crossing points may go; the partition itself
+// keeps the cells apart.
+struct Envelopes {
+    std::vector<int> off;                 // cell id c: [off[c - 1], off[c])
+    std::vector<Eigen::Vector2d> pts;     // vertex j
+    std::vector<Eigen::Vector2d> nrm;     // outward normal of edge (j, j + 1)
+
+    bool empty(int cell) const { return off[cell - 1] == off[cell]; }
+    bool contains(int cell, const Eigen::Vector2d& x) const {
+        for (int j = off[cell - 1]; j < off[cell]; ++j) {
+            if (nrm[j].dot(x - pts[j]) > 0.0) return false;
+        }
+        return !empty(cell);
+    }
+    // Fraction of the segment a -> b at which it leaves the envelope; 0 if
+    // `a` is outside it.
+    double exit(int cell, const Eigen::Vector2d& a, const Eigen::Vector2d& b) const {
+        if (empty(cell)) return 1.0;
+        const Eigen::Vector2d d = b - a;
+        double t = std::numeric_limits<double>::infinity();
+        for (int j = off[cell - 1]; j < off[cell]; ++j) {
+            const double num = nrm[j].dot(pts[j] - a);
+            if (num < 0.0) return 0.0;
+            const double den = nrm[j].dot(d);
+            if (den > 0.0) t = std::min(t, num / den);
+        }
+        return t;
+    }
+};
+
+// Margin: `margin_factor` times the cell's molecule spacing (median over its
+// molecules of the mean length of their edges to the same cell), at least
+// the slice median and at most the gap limit.
+Envelopes build_envelopes(const Eigen::MatrixXd& pos2d, const std::vector<int>& labels,
+                          const Mesh& base, int max_label, double edge_len, double gap,
+                          double margin_factor) {
+    const int n_vert = static_cast<int>(base.lab.size());
+    std::vector<float> sum(n_vert, 0.0f);
+    std::vector<int> cnt(n_vert, 0);
+    for (const auto& tr : base.tri) {
+        for (int i = 0; i < 3; ++i) {
+            const int u = tr[i], v = tr[next3(i)];
+            if (base.lab[u] <= 0 || base.lab[u] != base.lab[v]) continue;
+            sum[u] += static_cast<float>((base.pts[u] - base.pts[v]).norm());
+            cnt[u]++;
+        }
+    }
+    auto ids = split_ids(labels, max_label, /*drop_zero=*/true);
+    std::vector<std::vector<int>> verts(max_label);
+    for (int v = 0; v < n_vert; ++v) if (base.lab[v] > 0 && cnt[v] > 0) verts[base.lab[v] - 1].push_back(v);
+
+    std::vector<std::vector<Eigen::Vector2d>> polys(max_label);
+    parallel_for(0, max_label, 64, [&](std::int64_t c) {
+        if (ids[c].empty()) return;
+        std::vector<double> sp;
+        for (int v : verts[c]) sp.push_back(sum[v] / cnt[v]);
+        double spacing = edge_len;
+        if (!sp.empty()) {
+            std::nth_element(sp.begin(), sp.begin() + sp.size() / 2, sp.end());
+            spacing = std::clamp(sp[sp.size() / 2], edge_len, gap);
+        }
+        const double margin = margin_factor * spacing;
+        std::vector<CgalPoint> pts, hull;
+        for (int i : ids[c]) pts.emplace_back(pos2d(0, i), pos2d(1, i));
+        CGAL::convex_hull_2(pts.begin(), pts.end(), std::back_inserter(hull));
+        const int k = static_cast<int>(hull.size());
+        auto& out = polys[c];
+        auto arc = [&](const Eigen::Vector2d& h, double a0, double a1) {
+            const int steps = std::max(1, static_cast<int>(std::ceil((a1 - a0) / (M_PI / 6.0))));
+            for (int s = 0; s <= steps; ++s) {
+                const double a = a0 + (a1 - a0) * s / steps;
+                out.push_back(h + margin * Eigen::Vector2d(std::cos(a), std::sin(a)));
+            }
+        };
+        if (k == 1) {
+            const Eigen::Vector2d h(hull[0].x(), hull[0].y());
+            arc(h, 0.0, 2.0 * M_PI * 11.0 / 12.0);
+            return;
+        }
+        for (int i = 0; i < k; ++i) {
+            const Eigen::Vector2d hp(hull[(i + k - 1) % k].x(), hull[(i + k - 1) % k].y());
+            const Eigen::Vector2d h(hull[i].x(), hull[i].y());
+            const Eigen::Vector2d hn(hull[(i + 1) % k].x(), hull[(i + 1) % k].y());
+            const Eigen::Vector2d d_in = h - hp, d_out = hn - h;
+            const double a0 = std::atan2(-d_in.x(), d_in.y());
+            double a1 = std::atan2(-d_out.x(), d_out.y());
+            while (a1 < a0) a1 += 2.0 * M_PI;
+            arc(h, a0, a1);
+        }
+    });
+
+    Envelopes env;
+    env.off.assign(max_label + 1, 0);
+    for (int c = 0; c < max_label; ++c) env.off[c + 1] = env.off[c] + static_cast<int>(polys[c].size());
+    env.pts.resize(env.off[max_label]);
+    env.nrm.resize(env.off[max_label]);
+    parallel_for(0, max_label, 256, [&](std::int64_t c) {
+        const auto& pl = polys[c];
+        const int k = static_cast<int>(pl.size());
+        for (int j = 0; j < k; ++j) {
+            const Eigen::Vector2d d = pl[(j + 1) % k] - pl[j];
+            env.pts[env.off[c] + j] = pl[j];
+            env.nrm[env.off[c] + j] = Eigen::Vector2d(d.y(), -d.x());
+        }
+    });
+    return env;
+}
+
+// Noise molecules inside the envelope of exactly one neighbouring cell join
+// that cell for drawing, so they do not dent it.
+void absorb_noise(Mesh& m, const Envelopes& env) {
+    const int n_vert = static_cast<int>(m.pts.size());
+    std::vector<int> off(n_vert + 1, 0);
+    for (const auto& tr : m.tri) for (int i = 0; i < 3; ++i) off[tr[i] + 1]++;
+    for (int v = 0; v < n_vert; ++v) off[v + 1] += off[v];
+    std::vector<int> adj(off[n_vert]);
+    {
+        std::vector<int> pos(off.begin(), off.end() - 1);
+        for (const auto& tr : m.tri) for (int i = 0; i < 3; ++i) adj[pos[tr[i]]++] = tr[next3(i)];
+    }
+    std::vector<int> next(m.lab);
+    parallel_for(0, n_vert, 4096, [&](std::int64_t v) {
+        if (m.lab[v] != 0 || m.n_mol[v] == 0) return;
+        int found = 0, n_found = 0;
+        for (int k = off[v]; k < off[v + 1]; ++k) {
+            const int l = m.lab[adj[k]];
+            if (l <= 0 || l == found) continue;
+            bool seen = false;
+            for (int k2 = off[v]; k2 < k; ++k2) seen |= m.lab[adj[k2]] == l;
+            if (seen || !env.contains(l, m.pts[v])) continue;
+            found = l;
+            ++n_found;
+        }
+        if (n_found == 1) next[v] = found;
+    });
+    m.lab.swap(next);
+}
+
 // Splits every triangle that touches a cell and has an edge longer than `gap`:
 // a fan around a background centroid, with long cell edges cut at the
 // midpoint. Labels decide which triangles split, so this runs per labelling.
-Mesh subdivide(const Mesh& base, double gap) {
+Mesh subdivide(const Mesh& base, double gap, const Envelopes* env) {
     const int n_tri = static_cast<int>(base.tri.size());
     const double gap2 = gap * gap;
     std::vector<int> void_idx(n_tri, -1);
@@ -810,9 +952,20 @@ Mesh subdivide(const Mesh& base, double gap) {
         std::uint8_t bits = 0;
         for (int i = 0; i < 3; ++i) {
             const int u = tr[i], v = tr[next3(i)];
-            if ((base.pts[u] - base.pts[v]).squaredNorm() <= gap2) continue;
+            const int lu = base.lab[u], lv = base.lab[v];
+            bool cut = (base.pts[u] - base.pts[v]).squaredNorm() > gap2;
+            if (env) {
+                // Compact: a cell spans its own hull; two cells whose
+                // envelopes do not meet along the edge leave a gap there.
+                if (lu > 0 && lu == lv) cut = false;
+                else if (lu > 0 && lv > 0 && lu != lv &&
+                         env->exit(lu, base.pts[u], base.pts[v]) + env->exit(lv, base.pts[v], base.pts[u]) < 1.0) {
+                    cut = true;
+                }
+            }
+            if (!cut) continue;
             is_void = true;
-            if (base.lab[u] > 0 || base.lab[v] > 0) bits |= static_cast<std::uint8_t>(1u << i);
+            if (lu > 0 || lv > 0) bits |= static_cast<std::uint8_t>(1u << i);
         }
         if (is_void) { void_idx[t] = 1; split[t] = bits; }
     });
@@ -922,6 +1075,8 @@ struct Params {
     int chaikin_rounds = 1;
     double reach = 1.0;        // max outset reached by smoothing, in gap limits
     double min_cut_turn = 10.0; // degrees
+    double envelope_margin = 0.5; // compact: hull margin, in molecule spacings
+    double max_tip_turn = 90.0;   // compact: sharper convex tips are cut off
 };
 
 struct Partition {
@@ -935,6 +1090,7 @@ struct Partition {
     std::vector<Tri> mid;                 // mixed edge id per triangle edge, -1 if none
     std::vector<int> junctions;           // triangles with three labels, ascending
     std::vector<Eigen::Vector2d> x, q;    // crossing and junction positions
+    std::vector<Tri> junction_edges;      // crossing points of each junction
 
     int junction_of(int tr) const {
         auto it = std::lower_bound(junctions.begin(), junctions.end(), tr);
@@ -946,14 +1102,15 @@ struct Partition {
         });
         if (!junctions_too) return;
         parallel_for(0, static_cast<std::int64_t>(junctions.size()), 8192, [&](std::int64_t j) {
-            const auto& md = mid[junctions[j]];
+            const auto& md = junction_edges[j];
             q[j] = (x[md[0]] + x[md[1]] + x[md[2]]) / 3.0;
         });
     }
     const Eigen::Vector2d& point(int ref) const { return ref >= 0 ? x[ref] : q[-ref - 1]; }
 };
 
-Partition build_partition(const Mesh& m, double max_outset, double max_reach, const Params& prm) {
+Partition build_partition(const Mesh& m, double max_outset, double max_reach, const Params& prm,
+                          const Envelopes* env) {
     Partition p;
     p.m = &m;
     const int n_tri = static_cast<int>(m.tri.size());
@@ -999,6 +1156,15 @@ Partition build_partition(const Mesh& m, double max_outset, double max_reach, co
                 if (lu == 0) { lo = 1.0 - h; hi = 1.0 - l; rest = 1.0 - r; }
                 else { lo = l; hi = h; rest = r; }
             }
+            if (env) {
+                // Compact: the crossing stays inside the cell's envelope.
+                if (lu > 0) hi = std::min(hi, env->exit(lu, m.pts[u], m.pts[v]));
+                if (lv > 0) lo = std::max(lo, 1.0 - env->exit(lv, m.pts[v], m.pts[u]));
+                lo = std::clamp(lo, prm.min_share, 1.0 - prm.min_share);
+                hi = std::clamp(hi, prm.min_share, 1.0 - prm.min_share);
+                if (lo > hi) lo = hi = 0.5 * (lo + hi);
+                rest = std::clamp(rest, lo, hi);
+            }
             p.lo[id] = lo; p.hi[id] = hi; p.rest[id] = rest; p.t[id] = rest;
             ++id;
         }
@@ -1015,6 +1181,8 @@ Partition build_partition(const Mesh& m, double max_outset, double max_reach, co
         if (p.mid[t][0] >= 0 && p.mid[t][1] >= 0 && p.mid[t][2] >= 0) p.junctions.push_back(t);
     }
     p.q.resize(p.junctions.size());
+    p.junction_edges.resize(p.junctions.size());
+    for (size_t j = 0; j < p.junctions.size(); ++j) p.junction_edges[j] = p.mid[p.junctions[j]];
     // Neighbours along the boundary network: in each triangle of the edge,
     // the other crossing point (two labels) or the junction (three labels).
     parallel_for(0, n_tri, 4096, [&](std::int64_t t) {
@@ -1266,6 +1434,51 @@ Chains build_chains(const Partition& p, const Params& prm, double tol) {
     return ch;
 }
 
+// Compact: blunts tips where a cell turns by more than `max_turn` degrees
+// (mostly where two cells touch briefly and their envelopes part) by cutting
+// the tip vertex off as an ear: the vertex is convex and no other ring vertex
+// lies in the triangle it forms with its neighbours (exact predicates on the
+// existing coordinates). Tips holding one of the cell's own molecules stay.
+// The ring only loses that triangle, so it stays a simple subset of the
+// cell's region.
+void trim_tips(std::vector<Eigen::Vector2d>& ring, const std::vector<Eigen::Vector2d>& own,
+               double max_turn, int passes) {
+    const double cos_max = std::cos(max_turn * M_PI / 180.0);
+    auto pt = [](const Eigen::Vector2d& v) { return CgalPoint(v.x(), v.y()); };
+    for (int pass = 0; pass < passes; ++pass) {
+        bool changed = false;
+        for (size_t j = 0; ring.size() > 3 && j < ring.size();) {
+            const size_t n = ring.size();
+            const Eigen::Vector2d& a = ring[(j + n - 1) % n];
+            const Eigen::Vector2d& v = ring[j];
+            const Eigen::Vector2d& b = ring[(j + 1) % n];
+            const Eigen::Vector2d d_in = v - a, d_out = b - v;
+            const double norm = std::sqrt(d_in.squaredNorm() * d_out.squaredNorm());
+            if (!(norm > 0.0) || d_in.dot(d_out) >= cos_max * norm ||
+                CGAL::orientation(pt(a), pt(v), pt(b)) != CGAL::LEFT_TURN) {
+                ++j;
+                continue;
+            }
+            auto in_triangle = [&](const Eigen::Vector2d& x) {
+                const CgalPoint r = pt(x);
+                return CGAL::orientation(pt(a), pt(v), r) != CGAL::RIGHT_TURN &&
+                       CGAL::orientation(pt(v), pt(b), r) != CGAL::RIGHT_TURN &&
+                       CGAL::orientation(pt(b), pt(a), r) != CGAL::RIGHT_TURN;
+            };
+            bool ear = true;
+            for (size_t k = 0; k < n && ear; ++k) {
+                if (k == j || k == (j + n - 1) % n || k == (j + 1) % n) continue;
+                ear = !in_triangle(ring[k]);
+            }
+            for (size_t k = 0; k < own.size() && ear; ++k) ear = !in_triangle(own[k]);
+            if (!ear) { ++j; continue; }
+            ring.erase(ring.begin() + static_cast<std::ptrdiff_t>(j));
+            changed = true;
+        }
+        if (!changed) break;
+    }
+}
+
 struct UnionFind {
     std::vector<int> parent;
     explicit UnionFind(int n) : parent(n) { std::iota(parent.begin(), parent.end(), 0); }
@@ -1466,7 +1679,8 @@ PolygonCollection build_partition_polygons(
     const std::vector<int>& cell_labels,
     const std::vector<std::string>* cell_names,
     double offset_rel,
-    bool filter_labels
+    bool filter_labels,
+    bool compact
 ) {
     using namespace partition;
     const int n = static_cast<int>(pos_data.cols());
@@ -1479,23 +1693,40 @@ PolygonCollection build_partition_polygons(
     BaseTriangulation base = triangulate(pos2d, cell_labels, prm.gap_factor);
     base.mol_vertex = {};
     const double edge_len = base.gap / prm.gap_factor;
+    std::unique_ptr<Envelopes> env;
+    if (compact) {
+        env = std::make_unique<Envelopes>(build_envelopes(pos2d, cell_labels, base.mesh, max_label,
+                                                          edge_len, base.gap, prm.envelope_margin));
+    }
     smooth_labels(base.mesh, base.gap, prm.label_iterations, prm.self_weight);
+    if (env) absorb_noise(base.mesh, *env);
 
     Mesh mesh;
     Partition part;
     CellBoundaries cells;
     for (int round = 0; ; ++round) {
-        mesh = subdivide(base.mesh, base.gap);
-        part = build_partition(mesh, prm.outset * base.gap, std::max(prm.outset, prm.reach) * base.gap, prm);
+        // Release the previous round first: the structures are large.
+        cells = CellBoundaries{};
+        part = Partition{};
+        mesh = Mesh{};
+        mesh = subdivide(base.mesh, base.gap, env.get());
+        part = build_partition(mesh, prm.outset * base.gap, std::max(prm.outset, prm.reach) * base.gap, prm,
+                               env.get());
         part.m = &mesh;
         cells = trace_cells(mesh, part, max_label, /*cut_corridors=*/round < 8);
         if (cells.corridors.empty() || round == 8) break;
         for (int v : cells.corridors) base.mesh.lab[v] = 0;
     }
+    // Only the geometry is needed from here on.
     base.mesh = Mesh{};
+    env.reset();
+    mesh.nbr = {};
+    part.mid = {};
+    part.loc = {};
     slide(part, prm);
     const Chains chains = build_chains(part, prm, prm.tolerance * edge_len);
 
+    const auto mids_per_cell = split_ids(cell_labels, max_label, /*drop_zero=*/true);
     std::vector<Eigen::MatrixXd> polygons_by_cell(max_label);
     parallel_for(0, max_label, 16, [&](std::int64_t c) {
         // Final vertices: the junctions and, for every run of crossing points
@@ -1538,6 +1769,12 @@ PolygonCollection build_partition_polygons(
                 k += run;
             }
         }
+        if (compact) {
+            std::vector<Eigen::Vector2d> own;
+            own.reserve(mids_per_cell[c].size());
+            for (int i : mids_per_cell[c]) own.push_back(pos2d.col(i));
+            trim_tips(verts, own, prm.max_tip_turn, 3);
+        }
         Eigen::MatrixXd poly(2, static_cast<int>(verts.size()));
         for (size_t i = 0; i < verts.size(); ++i) poly.col(static_cast<int>(i)) = verts[i];
         polygons_by_cell[c] = std::move(poly);
@@ -1546,7 +1783,6 @@ PolygonCollection build_partition_polygons(
     // Cells whose molecules all share positions with other cells' molecules
     // keep the padded bounding box, so every cell still gets a polygon.
     double offset = -1.0;
-    auto mids_per_cell = split_ids(cell_labels, max_label, /*drop_zero=*/true);
     PolygonCollection polygons;
     polygons.reserve(max_label);
     for (int cid = 1; cid <= max_label; ++cid) {
@@ -1580,9 +1816,10 @@ PolygonCollection build_partition_polygons(
 PolygonStyle parse_polygon_style(const std::string& name) {
     if (name == "smooth") return PolygonStyle::Smooth;
     if (name == "strict") return PolygonStyle::Strict;
+    if (name == "compact") return PolygonStyle::Compact;
     if (name == "legacy") return PolygonStyle::Legacy;
     throw std::invalid_argument("Unknown polygon style '" + name +
-                                "'. Expected one of: smooth, strict, legacy");
+                                "'. Expected one of: smooth, compact, strict, legacy");
 }
 
 PolygonCollection boundary_polygons(
@@ -1600,7 +1837,8 @@ PolygonCollection boundary_polygons(
         return build_legacy_polygons(pos_data, cell_labels, cell_names, offset_rel);
     }
     return build_partition_polygons(pos_data, cell_labels, cell_names, offset_rel,
-                                    /*filter_labels=*/style == PolygonStyle::Smooth);
+                                    /*filter_labels=*/style != PolygonStyle::Strict,
+                                    /*compact=*/style == PolygonStyle::Compact);
 }
 
 std::vector<Eigen::MatrixXd> boundary_polygons_from_grid(

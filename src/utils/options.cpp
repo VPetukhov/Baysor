@@ -184,8 +184,9 @@ void fill_and_check_plotting_options(PlottingOptions& opts, int min_molecules_pe
     if (opts.max_z_slices < 1) {
         throw std::runtime_error("max_z_slices must be at least 1");
     }
-    if (opts.polygon_style != "smooth" && opts.polygon_style != "strict" && opts.polygon_style != "legacy") {
-        throw std::runtime_error("polygon_style must be one of 'smooth', 'strict', or 'legacy'");
+    if (opts.polygon_style != "smooth" && opts.polygon_style != "compact" &&
+        opts.polygon_style != "strict" && opts.polygon_style != "legacy") {
+        throw std::runtime_error("polygon_style must be one of 'smooth', 'compact', 'strict', or 'legacy'");
     }
 }
 

@@ -1,4 +1,4 @@
-// Tests for the partition cell polygons (PolygonStyle::Smooth / Strict):
+// Tests for the partition cell polygons (PolygonStyle::Smooth / Compact / Strict):
 // polygons of cells that share no molecule position never overlap, checked
 // with exact geometry (CGAL Epeck) on adversarial layouts; every cell with
 // molecules gets a simple polygon; the result does not depend on the thread
@@ -213,7 +213,7 @@ TEST(PolygonPartition, InterleavedBlobsNeverOverlap) {
     for (unsigned seed : {1u, 2u, 3u}) {
         SCOPED_TRACE(seed);
         const Layout d = interleaved_blobs(seed);
-        for (PolygonStyle style : {PolygonStyle::Smooth, PolygonStyle::Strict}) {
+        for (PolygonStyle style : {PolygonStyle::Smooth, PolygonStyle::Compact, PolygonStyle::Strict}) {
             expect_valid_partition(d, baysor::boundary_polygons(d.pos, d.labels, nullptr, 0.01, style));
         }
     }
@@ -223,7 +223,7 @@ TEST(PolygonPartition, DegenerateLatticeNeverOverlaps) {
     for (unsigned seed : {7u, 8u}) {
         SCOPED_TRACE(seed);
         const Layout d = degenerate_lattice(seed);
-        for (PolygonStyle style : {PolygonStyle::Smooth, PolygonStyle::Strict}) {
+        for (PolygonStyle style : {PolygonStyle::Smooth, PolygonStyle::Compact, PolygonStyle::Strict}) {
             expect_valid_partition(d, baysor::boundary_polygons(d.pos, d.labels, nullptr, 0.01, style));
         }
     }
@@ -231,7 +231,7 @@ TEST(PolygonPartition, DegenerateLatticeNeverOverlaps) {
 
 TEST(PolygonPartition, EnclosingCellLeavesTheEnclosedCellUncovered) {
     const Layout d = ring_around_cell();
-    for (PolygonStyle style : {PolygonStyle::Smooth, PolygonStyle::Strict}) {
+    for (PolygonStyle style : {PolygonStyle::Smooth, PolygonStyle::Compact, PolygonStyle::Strict}) {
         const auto polys = baysor::boundary_polygons(d.pos, d.labels, nullptr, 0.01, style);
         expect_valid_partition(d, polys);
         // The ring keeps most of its area: a narrow corridor, not a cut-off.
@@ -274,15 +274,60 @@ TEST(PolygonPartition, ZLayersNeverOverlap) {
             d.labels.push_back(d2.labels[i]);
         }
     }
-    const auto [joined, stack] = baysor::boundary_polygons_auto(d.pos, d.labels, true, nullptr, false);
-    ASSERT_EQ(stack.size(), 4u);
-    for (int z = 0; z < 3; ++z) {
-        Layout layer;
-        layer.pos = d.pos.block(0, z * n, 2, n);
-        layer.labels.assign(d.labels.begin() + z * n, d.labels.begin() + (z + 1) * n);
-        SCOPED_TRACE(stack[z + 1].first);
-        expect_valid_partition(layer, stack[z + 1].second);
+    for (PolygonStyle style : {PolygonStyle::Smooth, PolygonStyle::Compact}) {
+        const auto [joined, stack] =
+            baysor::boundary_polygons_auto(d.pos, d.labels, true, nullptr, false, 10, style);
+        ASSERT_EQ(stack.size(), 4u);
+        for (int z = 0; z < 3; ++z) {
+            Layout layer;
+            layer.pos = d.pos.block(0, z * n, 2, n);
+            layer.labels.assign(d.labels.begin() + z * n, d.labels.begin() + (z + 1) * n);
+            SCOPED_TRACE(stack[z + 1].first);
+            expect_valid_partition(layer, stack[z + 1].second);
+        }
     }
+}
+
+TEST(PolygonPartition, CompactCellStaysNearItsHullAndIgnoresNoiseInside) {
+    // One disc-shaped cell with noise sprinkled inside and around it, and a
+    // neighbour far enough that only noise lies between them.
+    std::mt19937 rng(21);
+    std::uniform_real_distribution<double> u(0.0, 1.0);
+    std::vector<std::array<double, 3>> pts;
+    for (int k = 0; k < 300; ++k) {
+        const double r = 5.0 * std::sqrt(u(rng)), a = 2.0 * M_PI * u(rng);
+        pts.push_back({r * std::cos(a), r * std::sin(a), 1.0});
+        pts.push_back({20.0 + r * std::cos(a), r * std::sin(a), 2.0});
+    }
+    for (int k = 0; k < 400; ++k) pts.push_back({-10.0 + 40.0 * u(rng), -12.0 + 24.0 * u(rng), 0.0});
+    Layout d;
+    d.pos.resize(2, static_cast<int>(pts.size()));
+    for (size_t i = 0; i < pts.size(); ++i) {
+        d.pos(0, i) = pts[i][0];
+        d.pos(1, i) = pts[i][1];
+        d.labels.push_back(static_cast<int>(pts[i][2]));
+    }
+    const auto compact = baysor::boundary_polygons(d.pos, d.labels, nullptr, 0.01, PolygonStyle::Compact);
+    const auto smooth = baysor::boundary_polygons(d.pos, d.labels, nullptr, 0.01, PolygonStyle::Smooth);
+    expect_valid_partition(d, compact, /*neighbours_touch=*/false);
+
+    const ExactPolygon cell = to_exact(compact.at("1"));
+    double max_r = 0.0;
+    for (const auto& v : cell.vertices()) max_r = std::max(max_r, std::hypot(CGAL::to_double(v.x()), CGAL::to_double(v.y())));
+    // The molecules reach radius ~5 with ~0.5 spacing: the outline stays
+    // within about a spacing of them instead of reaching into the noise.
+    EXPECT_LT(max_r, 6.0);
+    EXPECT_LT(std::abs(baysor::polygon_area(compact.at("1"))),
+              std::abs(baysor::polygon_area(smooth.at("1"))));
+    // Noise well inside the cell does not dent it.
+    int noise_inside = 0, noise_outside = 0;
+    for (int i = 0; i < d.pos.cols(); ++i) {
+        if (d.labels[i] != 0 || std::hypot(d.pos(0, i), d.pos(1, i)) > 4.0) continue;
+        const auto side = cell.bounded_side(Kernel::Point_2(d.pos(0, i), d.pos(1, i)));
+        (side == CGAL::ON_UNBOUNDED_SIDE ? noise_outside : noise_inside)++;
+    }
+    EXPECT_GT(noise_inside, 0);
+    EXPECT_EQ(noise_outside, 0);
 }
 
 TEST(PolygonPartition, ResultDoesNotDependOnTheThreadCount) {
@@ -354,6 +399,7 @@ TEST(PolygonPartition, SmoothPolygonsHaveFewerSharpCornersThanLegacy) {
 TEST(PolygonPartition, StyleNamesParseAndValidate) {
     EXPECT_EQ(baysor::parse_polygon_style("smooth"), PolygonStyle::Smooth);
     EXPECT_EQ(baysor::parse_polygon_style("strict"), PolygonStyle::Strict);
+    EXPECT_EQ(baysor::parse_polygon_style("compact"), PolygonStyle::Compact);
     EXPECT_EQ(baysor::parse_polygon_style("legacy"), PolygonStyle::Legacy);
     EXPECT_THROW(baysor::parse_polygon_style("hull"), std::invalid_argument);
 
