@@ -273,7 +273,8 @@ layers are decoded only while shown; other images load lazily.
   cpp-0.9.0 plots had y growing upwards.)
 - **3D data.** Molecules are projected onto x/y. Cell outlines are the 2D
   boundary estimate of the projected molecules with the run's assignment,
-  computed by the report exactly as for a 2D run (one outline per cell). The
+  computed by the report exactly as for a 2D run (one outline per cell, in
+  the run's `polygon_style`). The
   per-layer polygons of `segmentation_polygons_3d.json` are never drawn: a
   dense z-stack would otherwise show one outline per layer on top of each
   other. The mean-z layer and the z distribution show the third dimension.

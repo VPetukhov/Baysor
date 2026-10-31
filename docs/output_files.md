@@ -119,8 +119,38 @@ and `df[flags == ""]` keeps only cells without any flag. In R use
 ### `segmentation_polygons_2d.json`
 
 One joined polygon per assigned cell. For 3D data, molecules are pooled
-across z. A failed boundary estimate gets a fallback rectangle so that the
-cell set matches `segmentation.csv`.
+across z. The cell set matches `segmentation.csv`.
+
+#### How the polygons are drawn
+
+By default (`[plotting] polygon_style = "smooth"`, see
+[Configuration](configuration.md#plotting)) the polygons of a slice are one
+partition of the plane:
+
+- **They never overlap.** Each boundary between two cells runs halfway
+  between their molecules and is shared by both polygons, so the polygons of
+  two cells only touch. This holds for 2D data, every layer of
+  `segmentation_polygons_3d.json` and the joined 3D polygons. The one
+  exception is a cell whose molecules all sit at positions occupied by
+  another cell's molecules: it keeps a small rectangle around its molecules.
+- **They stay close to the molecules.** Facing empty space or noise, a
+  polygon ends a short distance beyond the cell's outer molecules, and a cell
+  does not bridge gaps much wider than its typical molecule spacing.
+- **They are smooth.** Boundaries are smoothed and rounded at their corners;
+  three cells meet at Y-shaped junctions. Expect roughly 15–60 vertices per
+  cell, a few times more than the per-cell hulls of earlier versions.
+- **One ring per cell.** A cell split into separate pieces keeps the piece
+  with most molecules; holes are filled. If a hole holds another cell, a
+  narrow corridor opens it first, so the filled polygon cannot cover the
+  other cell.
+
+To keep boundaries from zigzagging around single molecules, `smooth` treats a
+molecule that sits among another cell's molecules as that cell's for drawing
+only; about 1–3 % of the assigned molecules end up just outside their own
+polygon. `polygon_style = "strict"` keeps every molecule on its own cell's
+side of each boundary (outside its polygon only when its cell is split into
+pieces), with more wiggly boundaries. `"legacy"` restores the polygons of
+Baysor 0.9 and earlier: per-cell triangulation hulls that can overlap.
 
 `--polygon-format` controls the GeoJSON schema:
 
@@ -131,8 +161,9 @@ cell set matches `segmentation.csv`.
 | `GeometryCollectionLegacy` | Same collection, but `cell` is an integer (`cell_17` → `17`) for Xenium Ranger 3.x. |
 | `none` | No polygon files written. |
 
-Coordinates use data units and one closed outer ring. Format names are
-case-insensitive; unknown names are rejected.
+Coordinates use data units and one closed outer ring (counter-clockwise for
+the default styles). Format names are case-insensitive; unknown names are
+rejected.
 
 ### `segmentation_polygons_3d.json`
 

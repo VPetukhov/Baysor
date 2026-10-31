@@ -6,6 +6,28 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Changed default outputs
 
+- **Cell polygons never overlap and look smooth.** The polygons of a slice
+  (2D data, each z-layer and the joined 3D polygons, also the report
+  outlines) are now one partition of the plane: neighbouring cells share one
+  smoothed boundary halfway between their molecules, polygons end a short
+  distance beyond a cell's outer molecules, and three cells meet at Y-shaped
+  junctions. The old per-cell hulls did not guarantee non-overlap: on real
+  data 0.9–22 % of the polygon area overlapped (e.g. 20,343 overlapping pairs
+  on a whole Xenium lung slide with the vendor segmentation); the new
+  polygons have zero overlap, checked with exact geometry. The mean turning
+  angle per vertex halves (44–69° → 22–33°), spikes and notches (turns
+  > 90°) drop by up to 45 %. A cell split into pieces keeps the piece with
+  most molecules; holes are filled after a corridor opens any hole that holds
+  another cell. By default (`[plotting] polygon_style = "smooth"`) 1–3 % of
+  the assigned molecules are drawn just outside their own polygon so that
+  boundaries do not zigzag around single molecules; `"strict"` keeps them in
+  and `"legacy"` restores the old polygons. Polygons have a few times more
+  vertices (polygon files ~3× larger), the polygon stage takes about 1.2× as
+  long on a whole slide (single-threaded triangulation) and is faster for 3D
+  data (z-layers run in parallel), and its peak memory is about 4 GB for 10.6
+  M molecules. Polygons no longer depend on the thread count. Segmentation
+  results and all other outputs are unchanged.
+
 - **`--iters auto` is now the default**, capped at **500** iterations. The
   plateau rule runs the final 50-iteration vote window after the plateau;
   without a plateau it runs to the cap. An explicit `--iters N` still runs

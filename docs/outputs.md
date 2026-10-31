@@ -28,6 +28,8 @@ While a run is in progress, the directory also holds the run's checkpoint in
 and count matrix, the count matrix is written last.
 
 For 3D data, joined polygons pool each cell's molecules across the z-stack.
+Polygons of different cells never overlap (see
+[how the polygons are drawn](output_files.md#how-the-polygons-are-drawn)).
 In molecule tables, cell `0` means noise / unassigned; other cells are named
 `cell_1`, `cell_2`, etc. Cell statistics include a `qc_flags` column that
 names likely fragments (`fragment_*`) and merged or admixed cells
