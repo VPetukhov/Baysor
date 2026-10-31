@@ -1159,7 +1159,7 @@ int cmd_run(
                 auto pos = data.position_matrix();
                 auto polys = boundary_polygons_auto(
                     pos, seg.assignment, /*estimate_per_z=*/(N == 3), &cell_names, /*verbose=*/true,
-                    opts.plotting.max_z_slices);
+                    opts.plotting.max_z_slices, parse_polygon_style(opts.plotting.polygon_style));
                 poly_joined = std::move(polys.first);
                 poly_stack = std::move(polys.second);
                 have_polygons = true;
@@ -1259,6 +1259,7 @@ int cmd_run(
             ri.molecule_clusters = mol_clusters.empty() ? nullptr : &mol_clusters;
             ri.assignment_confidence = &seg.assignment_confidence;
             ri.polygons = have_polygons ? &poly_joined : nullptr;
+            ri.polygon_style = parse_polygon_style(opts.plotting.polygon_style);
             ri.cell_stats = &cell_stats_mat;
             ri.cell_stat_names = &cell_stat_col_names;
             ri.n_components_trace = &seg.n_components_trace;

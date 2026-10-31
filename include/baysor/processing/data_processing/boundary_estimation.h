@@ -11,12 +11,30 @@ namespace baysor {
 using PolygonCollection = std::unordered_map<std::string, Eigen::MatrixXd>;
 using PolygonStack = std::vector<std::pair<std::string, PolygonCollection>>;
 
+/// How cell polygons are drawn from the molecules of a 2D slice.
+enum class PolygonStyle {
+    /// Smoothed shared boundaries of one partition of the slice, so polygons
+    /// of different cells never overlap; single molecules deep in a
+    /// neighbouring cell may end up on its side of the boundary.
+    Smooth,
+    /// As Smooth, but every molecule stays on its own cell's side of the
+    /// boundaries, which then bend around single molecules.
+    Strict,
+    /// Per-cell triangulation with admixture triangles removed (Baysor <= 0.9);
+    /// polygons can overlap.
+    Legacy
+};
+
+/// Parses "smooth", "strict" or "legacy"; throws std::invalid_argument.
+PolygonStyle parse_polygon_style(const std::string& name);
+
 /// Estimate boundary polygons for all cells from molecule positions and assignments
 PolygonCollection boundary_polygons(
     const Eigen::MatrixXd& pos_data,       // dims x n_molecules
     const std::vector<int>& cell_labels,
     const std::vector<std::string>* cell_names = nullptr,
-    double offset_rel = 0.01
+    double offset_rel = 0.01,
+    PolygonStyle style = PolygonStyle::Smooth
 );
 
 /// Estimate polygons from a grid-based segmentation mask
@@ -34,7 +52,8 @@ std::pair<PolygonCollection, PolygonStack> boundary_polygons_auto(
     bool estimate_per_z = false,
     const std::vector<std::string>* cell_names = nullptr,
     bool verbose = true,
-    int max_z_slices = 10
+    int max_z_slices = 10,
+    PolygonStyle style = PolygonStyle::Smooth
 );
 
 } // namespace baysor

@@ -205,7 +205,8 @@ double finite_quantile(const std::vector<double>& values, double q) {
 PolygonCollection projected_polygons_2d(const std::vector<double>& x,
                                         const std::vector<double>& y,
                                         const std::vector<int>& assignment,
-                                        const std::vector<std::string>* cell_names) {
+                                        const std::vector<std::string>* cell_names,
+                                        PolygonStyle style) {
     const size_t n = x.size();
     if (n == 0 || y.size() != n || assignment.size() != n) return {};
     Eigen::MatrixXd pos(2, static_cast<int>(n));
@@ -213,7 +214,7 @@ PolygonCollection projected_polygons_2d(const std::vector<double>& x,
         pos(0, static_cast<int>(i)) = x[i];
         pos(1, static_cast<int>(i)) = y[i];
     }
-    return boundary_polygons(pos, assignment, cell_names);
+    return boundary_polygons(pos, assignment, cell_names, 0.01, style);
 }
 
 PolygonSet make_polygon_set(const PolygonCollection& polygons) {

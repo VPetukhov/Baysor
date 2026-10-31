@@ -70,6 +70,7 @@ struct ReportInputs {
     const std::vector<int>* molecule_clusters = nullptr;
     const std::vector<double>* assignment_confidence = nullptr;
     const PolygonCollection* polygons = nullptr;
+    PolygonStyle polygon_style = PolygonStyle::Smooth;  ///< for outlines the report draws itself
     const Eigen::MatrixXd* cell_stats = nullptr;
     const std::vector<std::string>* cell_stat_names = nullptr;
     const std::vector<std::unordered_map<int, int>>* n_components_trace = nullptr;

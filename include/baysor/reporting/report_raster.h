@@ -124,7 +124,8 @@ PolygonSet make_polygon_set(const PolygonCollection& polygons);
 PolygonCollection projected_polygons_2d(const std::vector<double>& x,
                                         const std::vector<double>& y,
                                         const std::vector<int>& assignment,
-                                        const std::vector<std::string>* cell_names = nullptr);
+                                        const std::vector<std::string>* cell_names = nullptr,
+                                        PolygonStyle style = PolygonStyle::Smooth);
 
 /// SVG path data ("M x y L ... Z") of the polygons that intersect the
 /// window, in window pixel coordinates rounded to 0.1 px.
