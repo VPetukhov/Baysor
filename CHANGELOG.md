@@ -219,18 +219,23 @@ All notable changes to the C++ line of Baysor are documented here.
   manifold) and are split again into *Cell statistics* and *Confidence*, as in
   the 0.9 diagnostic report.
 - **Each report figure appears once, and every figure says how to read it.** All
-  figures of both reports (and of the `preview` dataset report) now start with a
-  *How to read* paragraph in one standard form and place: 1–3 sentences on what
-  is plotted, what a good result looks like, what a bad pattern means and which
-  interaction helps, followed by that figure's factual definitions (bandwidths,
-  thresholds, colour ranges) instead of a second, repeating note. Concretely:
+  figures of both reports (and of the `preview` dataset report) are now figure
+  blocks with the same order and form: a three-sentence *How to read* paragraph
+  (what one mark, pixel, line or bar is; what a good result looks like; what a
+  bad pattern means and what to check), then a smaller grey note with the facts
+  of that figure (definitions, bandwidths, thresholds, the numbers of the run,
+  how its windows were chosen), then a one-line *Controls* hint where the figure
+  is interactive. No fact is repeated in a second note. Concretely:
   - The reduced *locator* overview above the QC Gallery is gone. It repeated the
     dataset report's overview at a lower resolution (1.63 vs 0.82 µm/px on the
     pancreas crop) with fewer layers, and its only extra — marking the gallery
     spots — the QC map viewer already shows. The spot boxes on the QC map viewer
     are now numbered like the gallery insets and their whole area is clickable
     (also on touch), so a box jumps to its inset; the gallery text points there
-    for the location.
+    for the location. The boxes are clipped to the viewer stage, and an inset
+    window centred near the data edge is shifted inward so that it stays inside
+    the molecule bounding box instead of running past the map and into the text
+    below.
   - The noise-model chart and the molecule-confidence histogram were drawn in
     both reports. In a `run --plot` output they now appear only in the
     *Confidence* subsection of the QC report, and the dataset report links to

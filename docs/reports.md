@@ -13,14 +13,21 @@ inline script provides pan/zoom and layer switches.
 
 Every figure, or set of figures drawn together (a grid of histograms, a map
 viewer with its chips and thumbnails, an inset gallery, the three convergence
-charts), starts with a **How to read** paragraph in the same form and place: a
-few sentences on what is plotted, what a good result looks like, what a bad
-pattern means and which interaction helps, followed by the factual definitions
-of that figure (bandwidths, thresholds, colour ranges). No fact is repeated in
-a second note. A figure appears once: when a view belongs to both reports, the
-dataset report links to the one copy in the QC report. The control rows of the
-viewers stick to the top only while their own figure is on screen, so they never
-cover the next section. The convergence charts and
+charts), is a figure block in the same form and order:
+
+1. **How to read**, at most three short sentences in one pattern everywhere:
+   what one mark, pixel, line or bar is; what a good result looks like; what a
+   bad pattern means and what to check.
+2. A smaller grey **note** with the facts of that figure: definitions,
+   bandwidths, thresholds, colour ranges, the numbers of this run, orientation,
+   and how its windows were chosen. No fact is repeated elsewhere.
+3. A one-line **Controls** hint where the figure is interactive (tap or hover
+   for values, drag to zoom, click an inset, chips switch maps).
+
+A figure appears once: when a view belongs to both reports, the dataset report
+links to the one copy in the QC report. The control rows of the viewers stick to
+the top only while their own figure is on screen, so they never cover the next
+section. The convergence charts and
 the density profiles have crosshair tooltips and an x-axis zoom (see the
 *Convergence* section of the [segmentation QC report](#segmentation-qc-report)).
 Nothing is loaded from the network, so the reports
@@ -178,7 +185,10 @@ pixels. Transparent: outside tissue; grey: too little support.
 of each map and at 4 random tissue spots. The spots are located on the QC maps
 above (the numbered boxes; click one to come here), so there is no separate,
 coarser locator overview: it repeated the dataset report's overview at a lower
-resolution and its only extra, the spot markers, the QC maps already show. Only
+resolution and its only extra, the spot markers, the QC maps already show. An
+inset window centred near the data edge is shifted inward so that it stays
+inside the molecule bounding box, like the dataset insets, instead of reaching
+past the map stage. Only
 supported tissue pixels with at least half the median tissue molecule density
 and at least 90 % tissue within half an inset around them are used, so tissue
 edges do not dominate. The worst spots show where to look,
@@ -372,9 +382,10 @@ Measured on a shared, heavily loaded host with 4 threads:
 - Xenium lung whole slide, 10.9 × 3.6 mm, 10.6 M molecules, no stains:
   `preview` report 18.0 MB in 12 s.
 - Xenium pancreas crop, 2.0 × 2.0 mm, 2.0 M molecules, 33 439 cells, two
-  stain images: dataset report 35.9 MB, QC report 15.4 MB (51.3 MB together),
-  built in 19.5 s of a 4.5-minute run. The QC report was 24.5 MB before the
-  Gallery locator was removed. The cell outlines of the overview
+  stain images: dataset report 35.9 MB, QC report 15.5 MB (51.4 MB together),
+  built in 19.2 s of a 4.7-minute run. The QC report was 24.5 MB before the
+  Gallery locator was removed; the inward shift of inset windows at the data
+  edge costs about 0.1 MB of it. The cell outlines of the overview
   (2450 × 2450 px) and of the map views add 1.8 MB to the dataset report
   (+5 %: 34.2 → 35.9 MB); building them (raster and PNG) takes about 0.6 s.
   The outlines are embedded even when the toggle starts off, which costs the
@@ -382,11 +393,13 @@ Measured on a shared, heavily loaded host with 4 threads:
 
 The budgets bound the reports to about 16–36 MB on any slide: the overview
 gets coarser (about 2.6 µm/px for the lung slide), the insets stay at full
-resolution, and the QC report is the smaller of the two once the gallery
-locator is gone (5.95 MB against 5.76 MB for the dataset report of the quick
-Xenium lung run). The interactive charts add about 33 KB to a 500-iteration QC
-report and 21 KB to the dataset report; the static SVG stays in the file, so
-the charts render without JavaScript.
+resolution. Removing the gallery locator took 1.9 MB off the QC report of the
+quick Xenium lung run (7.90 → 5.95 MB); the inward shift of inset windows that
+would reach past the data edge adds 0.96 MB back on such a small field
+(6.91 MB), because those windows now show tissue instead of empty margin. The
+interactive charts add about 33 KB to a 500-iteration QC report and 21 KB to the
+dataset report; the static SVG stays in the file, so the charts render without
+JavaScript.
 
 The inset side follows the tissue density (about 25 000 molecules per inset,
 40–250 µm); the overview resolution is 0.5 µm/px unless the budget requires a

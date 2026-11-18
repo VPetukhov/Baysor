@@ -24,11 +24,14 @@ main{padding:10px 20px 40px;max-width:1500px}
 h2{border-bottom:2px solid var(--fg);padding-bottom:3px;margin-top:34px}
 h3{margin:18px 0 6px}
 /* A figure block: one figure, or a set of figures drawn together, with its
-   "How to read" paragraph. The sticky control rows below are bounded by this
-   block, so they scroll away with their section instead of covering the next. */
+   "How to read" paragraph, its grey note and its controls line, in that order.
+   The sticky control rows below are bounded by this block, so they scroll away
+   with their section instead of covering the next. */
 .fig{position:relative;margin:6px 0 18px;min-width:0}
-p.howto{background:#f1f5fa;border-left:3px solid #9db8d6;border-radius:0 4px 4px 0;padding:6px 10px;margin:6px 0 8px;color:var(--fg);font-size:13px}
+p.howto{background:#f1f5fa;border-left:3px solid #9db8d6;border-radius:0 4px 4px 0;padding:6px 10px;margin:6px 0 4px;color:var(--fg);font-size:13px}
 p.howto b{color:var(--accent)}
+p.controls{color:var(--muted);font-size:12.5px;margin:2px 0 8px}
+p.controls b{font-weight:600}
 p.note,.cap{color:var(--muted);font-size:12.5px;margin:4px 0}
 code{overflow-wrap:anywhere;white-space:pre-wrap}
 img,svg{max-width:100%}
@@ -561,8 +564,12 @@ std::string how_to_read(const std::string& text) {
     return "<p class=\"howto\"><b>How to read:</b> " + text + "</p>";
 }
 
-std::string figure_block(const std::string& id, const std::string& howto, const std::string& body) {
-    return "<div class=\"fig\" data-fig=\"" + esc(id) + "\">" + how_to_read(howto) + body + "</div>";
+std::string figure_block(const std::string& id, const std::string& howto, const std::string& body,
+                         const std::string& note, const std::string& controls) {
+    std::string h = "<div class=\"fig\" data-fig=\"" + esc(id) + "\">" + how_to_read(howto);
+    if (!note.empty()) h += "<p class=\"note\">" + note + "</p>";
+    if (!controls.empty()) h += "<p class=\"controls\"><b>Controls:</b> " + controls + "</p>";
+    return h + body + "</div>";
 }
 
 std::string count_text(long long v) {
@@ -854,9 +861,12 @@ std::string overview_viewer(const Context& c, const std::string& id, const Raste
     }
     if (!insets.empty()) {
         const double fs = std::max(14.0, std::max(stage.width, stage.height) / 45.0);
+        const std::string clip = "boxclip-" + id;
         s += "<svg class=\"boxes\" data-g=\"boxes\" data-k=\"on\" width=\"" + std::to_string(stage.width) + "\" height=\"" +
              std::to_string(stage.height) + "\" viewBox=\"0 0 " + std::to_string(stage.width) + " " +
-             std::to_string(stage.height) + "\" style=\"left:0;top:0\">";
+             std::to_string(stage.height) + "\" style=\"left:0;top:0\"><defs><clipPath id=\"" + clip +
+             "\"><rect width=\"" + std::to_string(stage.width) + "\" height=\"" +
+             std::to_string(stage.height) + "\"/></clipPath></defs><g clip-path=\"url(#" + clip + ")\">";
         for (size_t q = 0; q < insets.size(); ++q) {
             const RasterWindow& w = insets[q].win;
             const double l = (w.x0 - stage.x0) / stage.um_per_px, t = (w.y0 - stage.y0) / stage.um_per_px;
@@ -867,7 +877,7 @@ std::string overview_viewer(const Context& c, const std::string& id, const Raste
                  "\" height=\"" + px(ww) + "\"/><text x=\"" + px(l) + "\" y=\"" + px(t) + "\" dx=\"0.25em\" dy=\"1em\" font-size=\"" +
                  px(fs) + "\">" + std::to_string(q + 1) + "</text></a>";
         }
-        s += "</svg>";
+        s += "</g></svg>";
     }
     s += "</div><div class=\"vctl\"><button data-zoom=\"1.5\" title=\"zoom in\">+</button><button data-zoom=\"0.667\" "
          "title=\"zoom out\">&minus;</button><button data-zoom=\"fit\" title=\"fit\">fit</button></div>"
@@ -985,9 +995,12 @@ std::string map_viewer(const std::string& id, const RasterWindow& win, const std
              (outlines_on ? "" : ";display:none") + "\" data-src=\"" + outline_uri(ol) + "\">";
     }
     if (!insets.empty()) {
+        const std::string clip = "boxclip-" + id;
         s += "<svg class=\"boxes\" data-g=\"boxes\" data-k=\"on\" width=\"" + std::to_string(win.width) + "\" height=\"" +
              std::to_string(win.height) + "\" viewBox=\"0 0 " + std::to_string(win.width) + " " +
-             std::to_string(win.height) + "\" style=\"left:0;top:0\">";
+             std::to_string(win.height) + "\" style=\"left:0;top:0\"><defs><clipPath id=\"" + clip +
+             "\"><rect width=\"" + std::to_string(win.width) + "\" height=\"" +
+             std::to_string(win.height) + "\"/></clipPath></defs><g clip-path=\"url(#" + clip + ")\">";
         for (size_t q = 0; q < insets.size(); ++q) {
             const RasterWindow& w = insets[q].win;
             const double l = (w.x0 - win.x0) / win.um_per_px, t = (w.y0 - win.y0) / win.um_per_px;
@@ -998,7 +1011,7 @@ std::string map_viewer(const std::string& id, const RasterWindow& win, const std
                  "\" height=\"" + px(ww) + "\"/><text x=\"" + px(l) + "\" y=\"" + px(t) +
                  "\" dx=\"0.25em\" dy=\"1em\" font-size=\"15\">" + std::to_string(q + 1) + "</text></a>";
         }
-        s += "</svg>";
+        s += "</g></svg>";
     }
     s += "</div><div class=\"vctl\"><button data-zoom=\"1.5\" title=\"zoom in\">+</button><button data-zoom=\"0.667\" "
          "title=\"zoom out\">&minus;</button><button data-zoom=\"fit\" title=\"fit\">fit</button></div>";

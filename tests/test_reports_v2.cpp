@@ -465,6 +465,32 @@ std::vector<std::string> take_fig_blocks(std::string& body) {
     return blocks;
 }
 
+// Sentences of a how-to paragraph: a '.', '!' or '?' ends a sentence when a
+// space (or the end of the text) follows, so decimals and "µm" stay inside it.
+std::vector<std::string> sentences_of(const std::string& text) {
+    std::vector<std::string> out;
+    size_t start = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char ch = text[i];
+        if (ch != '.' && ch != '!' && ch != '?') continue;
+        if (i + 1 < text.size() && text[i + 1] != ' ') continue;
+        out.push_back(text.substr(start, i - start + 1));
+        start = i + 2;
+    }
+    return out;
+}
+
+size_t words_of(const std::string& text) {
+    size_t n = 0;
+    bool in_word = false;
+    for (char ch : text) {
+        const bool space = ch == ' ' || ch == '\n' || ch == '\t';
+        if (!space && !in_word) ++n;
+        in_word = !space;
+    }
+    return n;
+}
+
 size_t occurrences(const std::string& hay, const std::string& needle) {
     size_t n = 0;
     for (size_t pos = hay.find(needle); pos != std::string::npos; pos = hay.find(needle, pos + 1)) ++n;
@@ -1184,8 +1210,11 @@ TEST(Reports, SummaryStatesBothCellCounts) {
 }
 
 // Every figure, or set of figures drawn together, is a <div class="fig">
-// block whose first child is the standard "How to read" paragraph; no figure
-// container of the reports lives outside such a block.
+// block whose first child is the standard "How to read" paragraph: at most
+// three short sentences in the same pattern (what one mark is, what good looks
+// like, what a bad pattern means), then the optional grey note with the facts
+// of the figure, then the optional one-line controls hint. No figure container
+// of the reports lives outside such a block.
 TEST(Reports, EveryFigureHasHowToReadText) {
     const Synthetic s = make_synthetic(true, 7, 400, 300);
     const auto run = baysor::generate_reports(run_inputs(s), true);
@@ -1210,8 +1239,28 @@ TEST(Reports, EveryFigureHasHowToReadText) {
             ASSERT_NE(open_end, std::string::npos);
             EXPECT_NE(f.find("data-fig=\""), open_end) << f.substr(0, 80);
             // The paragraph is the first child and carries the standard lead-in.
-            EXPECT_EQ(f.compare(open_end + 1, lead.size(), lead), 0) << f.substr(0, 120);
-            EXPECT_NE(f.find("</b> ", open_end), std::string::npos);
+            ASSERT_EQ(f.compare(open_end + 1, lead.size(), lead), 0) << f.substr(0, 120);
+            const size_t howto_at = open_end + 1, howto_end = f.find("</p>", howto_at);
+            ASSERT_NE(howto_end, std::string::npos);
+            const std::string text = f.substr(howto_at + lead.size(), howto_end - howto_at - lead.size());
+            // 1-3 sentences, at most 70 words in total and about 25 per sentence.
+            const auto sentences = sentences_of(text);
+            EXPECT_GE(sentences.size(), 1u) << text;
+            EXPECT_LE(sentences.size(), 3u) << text;
+            EXPECT_LE(words_of(text), 70u) << text;
+            for (const auto& sentence : sentences) EXPECT_LE(words_of(sentence), 26u) << sentence;
+            // Then the facts, then the controls hint: same order everywhere.
+            const size_t note = f.find("<p class=\"note\">");
+            const size_t ctl = f.find("<p class=\"controls\">");
+            if (note != std::string::npos) {
+                EXPECT_LT(howto_at, note);
+                EXPECT_EQ(f.find("<p class=\"note\">", note + 1), std::string::npos) << f.substr(0, 80);
+            }
+            if (ctl != std::string::npos) {
+                EXPECT_LT(howto_at, ctl);
+                if (note != std::string::npos) EXPECT_LT(note, ctl);
+                EXPECT_EQ(f.find("<p class=\"controls\">", ctl + 1), std::string::npos) << f.substr(0, 80);
+            }
         }
         // No figure container outside a block: charts, viewers, insets, map
         // chips and thumbnails, map legends, raster images.
@@ -1294,7 +1343,7 @@ TEST(Reports, QcMapViewerNumbersTheGallerySpotsAndLinksToThem) {
     // The boxes are on the QC map viewer, whose gallery text sends the reader
     // there for the location.
     EXPECT_LT(qc.find("id=\"qc-mapv\""), qc.find("id=\"qc-gallery\""));
-    EXPECT_NE(qc.find("numbered red boxes on the QC maps for location"), std::string::npos);
+    EXPECT_NE(qc.find("The numbered red boxes on the QC maps mark these spots"), std::string::npos);
 }
 
 // Report text links the documentation instead of printing a raw URL.

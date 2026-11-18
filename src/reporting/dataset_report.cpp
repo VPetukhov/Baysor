@@ -453,15 +453,15 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
     overview_fig += "<div id=\"ds-ov-leg\">" + legends + "</div>";
     h += figure_block(
         "ds-overview",
-        "Start here to see the whole dataset and the tissue architecture before zooming in. Colour regions are "
-        "similar local gene composition (NCV), not cell types, so look for smooth, coherent regions and for "
-        "molecules that ignore the tissue. Regular stripes, or a stain that does not line up with the molecules, "
-        "point to tile seams or to a wrong stain pixel size or origin. Drag to pan, pinch or scroll to zoom, "
-        "double-tap to reset (double-click zooms in); tap or hover a map layer (density, confidence, mean z) for "
-        "its value; tap a red numbered box to jump to its inset. Whole dataset; molecules are coloured by the "
-        "composition of their neighbourhood (NCV colour: similar colours = similar local gene composition). "
-        "Orientation: image convention, y grows downwards.",
-        overview_fig);
+        "Each dot is one molecule, coloured by the gene composition of its neighbourhood, not by cell type. Look "
+        "for smooth, coherent colour regions and for molecules that ignore the tissue. Regular stripes, or a stain "
+        "that does not line up with the molecules, mean tile seams or a wrong stain pixel size or origin.",
+        overview_fig,
+        "NCV colour = the gene composition of the neighbourhood, so similar colours mean a similar local "
+        "composition. The red numbered boxes mark the insets below. Orientation: image convention, y grows "
+        "downwards; 3D data is projected onto x/y.",
+        "drag to pan, scroll or pinch to zoom, double-tap to reset; tap or hover a layer for its value; click a "
+        "red box to jump to its inset.");
 
     // Insets.
     h += "<h2 id=\"ds-insets\">Insets</h2>";
@@ -472,23 +472,25 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
         if (mm.empty()) mm.push_back({"gene", "molecules"});
         std::string insets_fig = layer_controls(c, "#ds-insets-g, #lightbox", "dsi", mm, !c.polys.empty());
         insets_fig += "<div id=\"ds-insets-g\">" + inset_gallery(c, insets, "ds-inset-") + "</div>";
-        const std::string look = c.has_assignment
-            ? "Molecules should form groups that stay inside the outlines (noise molecules are grey); a window "
-              "whose outlines cut through a group, or that leaves most molecules outside every cell, is where to "
-              "check the scale. "
-            : "Molecules of one tissue type should form visible groups; a window where the groups blur into each "
-              "other, or where the colours look random, is where to look closer at the resolution. ";
+        const std::string good = c.has_assignment
+            ? "Molecules should form groups that stay inside their outlines, with noise molecules grey."
+            : "Molecules of one tissue type should form visible, coherent groups.";
+        const std::string bad = c.has_assignment
+            ? "Outlines that cut through a group, or most molecules outside every cell, mean the scale is wrong."
+            : "Groups that blur into each other, or colours that look random, mean the colours or the windows "
+              "need a closer look.";
         h += figure_block(
             "ds-insets",
-            "Each window is a full-resolution crop of one tissue composition, so it shows what the overview can "
-            "only hint at. " + look +
-                std::string(c.run ? "Lines are the Baysor cell outlines (for 3D data, computed from the molecules "
-                                    "projected onto x/y as in a 2D run). " : "") +
-            "Windows of the overview are grouped by their molecule composition "
-            "(NCV colours" + std::string(c.has_ncv ? "" : " unavailable: clusters or genes") +
-            ") and position, and the most typical window of each group is shown, largest groups first. Click an "
-            "inset to open it in a zoomable view; the controls switch molecules and stains.",
-            insets_fig);
+            "Each inset is a full-resolution crop of one tissue type, from the molecules to the cell outlines. " +
+                good + " " + bad,
+            insets_fig,
+            "Windows cover the different tissue compositions: the overview windows are grouped by their molecule "
+            "composition (NCV colours" + std::string(c.has_ncv ? "" : " unavailable: clusters or genes") +
+                ") and position, and the most typical window of each group is shown, largest groups first. "
+                "Lines are the Baysor cell outlines" +
+                std::string(c.run ? "; for 3D data they are computed from the molecules projected onto x/y as in "
+                                    "a 2D run" : "") + ".",
+            "click an inset to open it in a zoomable view; the row above switches molecules and stains.");
     }
 
     // Artifacts. Each set of charts answers one question and gets one block.
@@ -510,15 +512,15 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
         prof += "</div>";
         h += figure_block(
             "ds-density-profiles",
-            "Each card is the molecule density along one axis, so a smooth slope follows the tissue and a repeated "
-            "saw-tooth is a seam. The title gives the period and strength of the strongest repeating pattern, and "
-            "a strength above 0.25 raises a warning. Hover or tap a profile for the density at a position, and drag "
-            "or pinch across it to zoom the x axis onto a suspected seam. Molecule density per µm² of tissue, "
-            "2 µm bins; the report high-passes each profile (22 µm window, which removes broad tissue structure) "
-            "and tests the autocorrelation over periods of 40–600 µm. " +
+            "Each line is the molecule density along one axis, in 2 µm bins per µm² of tissue. A smooth slope "
+            "follows the tissue, while a dip or peak that repeats at a fixed distance is a seam. If the title "
+            "reports a period, check the tiles or fields of view at that spacing before trusting the run.",
+            prof,
+            "The report high-passes each profile (22 µm window, which removes broad tissue structure such as "
+            "villi or layers) and warns when the autocorrelation has a peak above 0.25 at a period of 40–600 µm. " +
                 std::string(d.is_3d() ? "The density, confidence and mean-z layers" : "The density and confidence layers") +
                 " of the overview show the same in 2D.",
-            prof);
+            "hover or tap a profile for the density at a position; drag or pinch to zoom the x axis.");
     }
     if (d.is_3d()) {
         std::map<double, int> zs;
@@ -541,10 +543,11 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
         }
         h += figure_block(
             "ds-z",
-            "Each bar is the number of molecules in one z plane (in one bin of z when z is continuous). Every "
-            "plane should carry a similar count; one plane far above or below the others means a tilted, folded "
-            "or unevenly cut section. All 2D views of the reports project the molecules onto x/y.",
-            zfig);
+            "Each bar is the number of molecules in one z plane, or in one bin of z when z is continuous. Every "
+            "plane should carry a similar count. One plane far above or below the others means a tilted, folded or "
+            "unevenly cut section.",
+            zfig,
+            "All 2D views of the reports project the molecules onto x/y.");
     }
     if (c.run) {
         // The noise model and the molecule confidence histogram have one home:
@@ -557,12 +560,14 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
         if (!nc.empty()) {
             h += figure_block(
                 "ds-noise-model",
-                "The bars are the measured distance from each molecule to its k-th nearest neighbour, and the "
-                "green and red curves are the fitted intracellular and background parts. Two clearly separated "
-                "humps mean the model can tell cells from background; overlapping curves, or curves that miss the "
-                "bars, mean it cannot. Confidence = probability of the intracellular component, so this fit "
-                "decides the noise level and the confidence layer of the overview.",
-                "<div class=\"card\">" + nc + "</div>");
+                "Bars are the measured distances from each molecule to its k-th nearest neighbour; the curves are "
+                "the fitted intracellular and background parts. Two clearly separated humps mean the model can tell "
+                "cells from background. Overlapping curves, or curves that miss the bars, mean it cannot, so the "
+                "confidences are unreliable.",
+                "<div class=\"card\">" + nc + "</div>",
+                "Molecules in cells have short distances to their k-th neighbour, background molecules long ones. "
+                "Confidence = probability of the intracellular component; this fit sets the noise level and the "
+                "confidence layer of the overview.");
         }
         ChartOptions o;
         o.width = 520;
@@ -572,10 +577,11 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
         o.log_y = true;
         h += figure_block(
             "ds-mol-conf-hist",
-            "Each bar counts the molecules with that confidence in the noise model; the y axis is logarithmic, so "
-            "small bars still show. Most molecules should sit near 1. A large mass at low confidence means much "
-            "of the data is treated as background, so check the scale and the noise-model fit above.",
-            "<div class=\"card\">" + svg_histogram(histogram_bins(d.confidence, 40, 0.0, 1.0), o) + "</div>");
+            "Each bar counts molecules with that confidence in the noise model; the y axis is logarithmic. Most "
+            "molecules should sit near 1. A large mass at low confidence means much of the data is treated as "
+            "background, so check the scale and the fit.",
+            "<div class=\"card\">" + svg_histogram(histogram_bins(d.confidence, 40, 0.0, 1.0), o) + "</div>",
+            "Confidence is the noise-model probability of the intracellular component.");
     }
 
     // Gene maps.
@@ -679,15 +685,15 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
         });
         h += figure_block(
             "ds-gene-maps",
-            "Each map is the density of one gene over the tissue; the chips and thumbnails switch the gene and "
-            "the map, and tapping or hovering the map reads the density back. A good map follows the tissue "
-            "architecture and agrees with the overview. Dots or empty holes mean the gene is too sparse for this "
-            "bandwidth, and straight geometric edges mean tiles or bins. These are the genes whose distribution "
-            "differs most from the overall molecule density (chi-square of the counts in ≥ 16 µm bins against the "
-            "total, minus its Poisson expectation); genes whose map is nearly the same as one already shown are "
-            "skipped. Gaussian kernel density, h = " + fmt("%.2f", hg) + " µm, " + fmt("%.2f", pg) +
+            "Each map is the smoothed density of one gene, switched by the chips or the thumbnails. A good map "
+            "follows the tissue architecture and agrees with the overview. Dots or empty holes mean the gene is too "
+            "sparse for this bandwidth; straight edges mean tiles or bins.",
+            map_viewer("ds-genev", gw, glayers, {}, {}, "", c.st.map_tile, &c.polys),
+            "Genes are ranked by the chi-square of their counts in ≥ 16 µm bins against the total molecule "
+            "density, minus its Poisson expectation; genes whose map correlates above 0.85 with one already shown "
+            "are skipped. Gaussian kernel density, h = " + fmt("%.2f", hg) + " µm, " + fmt("%.2f", pg) +
                 " µm/px; colour 0 to the 99.5th percentile in tissue, transparent outside tissue.",
-            map_viewer("ds-genev", gw, glayers, {}, {}, "", c.st.map_tile, &c.polys));
+            "tap a thumbnail to switch the gene; tap or hover the map for the density.");
 
         if (c.has_clusters) {
             h += "<h3>Molecule clusters</h3>";
@@ -722,14 +728,14 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
             });
             h += figure_block(
                 "ds-cluster-maps",
-                "Each map is the share of one molecule cluster among the assigned molecules at that spot, so yellow "
-                "means that cluster dominates there. Clusters should form contiguous regions about a cell wide or "
-                "larger; a speckled mix means the clustering is noisy, and a cluster that only follows tissue edges "
-                "is an artifact. The QC report's Dominant cluster map shows the winning cluster at each spot "
-                "instead of one cluster at a time. Kernel share, h = " + fmt("%.2f", hc) + " µm; grey: fewer than " +
-                    fmt("%.0f", kMinMolNeff) + " assigned molecules in the kernel. Tap a thumbnail to switch the "
-                "cluster, and tap or hover the map for the share.",
-                map_viewer("ds-clusterv", gw, clayers, {}, {}, "", c.st.map_tile, &c.polys));
+                "Each map is the share of one molecule cluster among the assigned molecules, yellow where that "
+                "cluster dominates. Clusters should form contiguous regions about a cell wide or larger. A speckled "
+                "mix means noisy clustering; a cluster that follows only tissue edges is an artifact.",
+                map_viewer("ds-clusterv", gw, clayers, {}, {}, "", c.st.map_tile, &c.polys),
+                "Kernel share, h = " + fmt("%.2f", hc) + " µm; grey means fewer than " +
+                    fmt("%.0f", kMinMolNeff) + " assigned molecules in the kernel. The QC report's Dominant cluster "
+                    "map shows the winning cluster at each spot instead.",
+                "tap a thumbnail to switch the cluster; tap or hover the map for the share.");
         }
     }
 
@@ -760,11 +766,12 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
         o.y_label = "molecules";
         h += figure_block(
             "ds-gene-frequency",
-            "Each bar is one gene of the panel, split into molecules with confidence ≥ 0.5 (blue, usually inside "
-            "cells) and below (orange, likely background). A mostly orange bar means the gene is dominated by "
-            "noise; one bar much taller than the rest means that gene dominates the panel and may be worth "
-            "excluding.",
-            "<div class=\"card\">" + svg_stacked_bars(cats, {real, noise}, o) + "</div>");
+            "Each bar is one gene, split into molecules with confidence ≥ 0.5 (blue) and below (orange). Most of a "
+            "well-behaved gene's bar should be blue, that is, inside cells. A mostly orange bar means the gene is "
+            "dominated by noise; one very tall bar means it dominates the panel.",
+            "<div class=\"card\">" + svg_stacked_bars(cats, {real, noise}, o) + "</div>",
+            "The 60 most frequent genes are shown; confidence ≥ 0.5 is the noise-model probability of the "
+            "intracellular component.");
     }
     if (c.in.gene_structure && !c.in.gene_structure->x.empty()) {
         const auto& gs = *c.in.gene_structure;
@@ -774,9 +781,9 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
         o.title = "Gene structure (UMAP of spatial co-occurrence)";
         h += figure_block(
             "ds-gene-structure",
-            "Each dot is a gene, placed so that genes found in the same places lie close together, and marker size "
-            "is the log of the molecule count. Groups of dots are genes that occur together; a gene far from every "
-            "group carries a spatial signal of its own.",
+            "Each dot is a gene, placed so that genes found in the same places lie close together; marker size is "
+            "the log molecule count. Groups of dots are genes that occur together. A gene far from every group "
+            "carries a spatial signal of its own.",
             "<div class=\"card\">" + svg_labeled_scatter(gs.x, gs.y, gs.marker_sizes, gs.gene_names, o) + "</div>");
     }
     h += "</div>";

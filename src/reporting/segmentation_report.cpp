@@ -248,18 +248,23 @@ QcPlan plan_segmentation_report(const Context& c) {
     const uint8_t level = n_interior > 0 ? 2 : 1;
     auto cx_of = [&](size_t k) { return mr.win.x0 + (static_cast<double>(k % W) + 0.5) * p; };
     auto cy_of = [&](size_t k) { return mr.win.y0 + (static_cast<double>(k / W) + 0.5) * p; };
+    // Chosen spot centres, kept apart from the (edge-clamped) display windows
+    // so that clamping cannot change which spots are chosen.
+    std::vector<std::pair<double, double>> spot_centres;
     auto overlaps = [&](double cx, double cy) {
-        for (const auto& in : q.insets) {
-            const double ox = in.win.x0 + side / 2, oy = in.win.y0 + side / 2;
+        for (const auto& [ox, oy] : spot_centres) {
             if (std::max(std::abs(ox - cx), std::abs(oy - cy)) < 0.6 * side) return true;
         }
         return false;
     };
     auto add_inset = [&](size_t k, const std::string& title) {
         Inset in;
-        in.win = centered_window(cx_of(k), cy_of(k), side, c.st.inset_px);
+        // A spot near the data edge gets a full inset: the window is shifted
+        // inward instead of reaching outside the molecules and the map stage.
+        in.win = clamp_window(centered_window(cx_of(k), cy_of(k), side, c.st.inset_px), c.box);
         in.title = title;
         in.detail = window_composition_note(c, in.win);
+        spot_centres.emplace_back(cx_of(k), cy_of(k));
         q.insets.push_back(std::move(in));
     };
     struct Rule { std::string name; bool want_max; std::string label; };
@@ -528,13 +533,7 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
         const MapRaster& mr = *c.mr;
         h += "<h2 id=\"qc-maps\">QC maps</h2>";
         std::string maps_note =
-             "Each map shows one QC quantity over the tissue; <b>yellow is always the worse end</b>, so scan for "
-             "yellow patches and compare the maps at the same spot. Transparent means outside tissue and grey means "
-             "too little data in the kernel, so grey is not a value. Tap or hover the map for the value and its "
-             "support; chips or thumbnails switch the map, drag to pan, pinch or scroll to zoom, double-tap to "
-             "reset, and <i>cell outlines</i> draws the cell boundaries of the run over the map. The red numbered "
-             "boxes are the gallery insets below: click one to jump to it. Smooth "
-             "Gaussian-kernel estimates (see <a href=\"" + docs_url("reports", "maps") +
+             "Smooth Gaussian-kernel estimates (see <a href=\"" + docs_url("reports", "maps") +
              "\" target=\"_blank\" rel=\"noopener\">Maps</a> in the documentation). Molecule maps (noise, "
              "confidences, prior agreement, dominant cluster) use h = " + fmt("%.2f", mr.h_mol) + " µm, " +
              (mr.capped ? std::string("raised from ") + fmt("%.2f", mr.h_mol_data) + " µm to 2 pixels by the pixel budget"
@@ -545,7 +544,8 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
              " µm (h/2). Transparent: outside tissue (molecule density below " + fmt("%.2f", mr.tissue_threshold) +
              "/µm²); grey: too little support (fewer than " + fmt("%.0f", kMinMolNeff) + " molecules or " +
              fmt("%.0f", kMinCellNeff) + " effective cells in the kernel). For cell density and area, yellow = high; "
-             "fraction maps always span a fixed range (noise 0–0.3, confidences and purity from 0.5–0.6 to 1).";
+             "fraction maps always span a fixed range (noise 0–0.3, confidences and purity from 0.5–0.6 to 1). The "
+             "red numbered boxes are the gallery insets below.";
         std::vector<MapLayer> layers;
         for (const QcMap& m : plan.maps) {
             MapLayer L;
@@ -589,9 +589,15 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
             supports.push_back(make_support_layer("cell", "effective cells in the kernel", plan.cell_n_eff,
                                                   mr.win.width, mr.win.height));
         }
-        h += figure_block("qc-maps", maps_note,
-                          map_viewer("qc-mapv", mr.win, layers, supports, plan.insets, "qc-inset-",
-                                     c.st.map_tile, &c.polys));
+        h += figure_block(
+            "qc-maps",
+            "Each map shows one QC quantity as colour, where yellow is always the worse end. A good run has few "
+            "yellow patches, and the same spot is not bad on several maps at once. Where the maps agree on a yellow "
+            "patch, switch the map or open its numbered inset to see why.",
+            map_viewer("qc-mapv", mr.win, layers, supports, plan.insets, "qc-inset-", c.st.map_tile, &c.polys),
+            maps_note,
+            "tap or hover for values; chips or thumbnails switch the map; drag to pan, scroll or pinch to zoom; "
+            "click a box to jump to its inset.");
     }
 
     // Distributions.
@@ -619,12 +625,11 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
         grid += "</div>";
         h += figure_block(
             "qc-cell-hists",
-            "Each card is one distribution over the same cells, those with at least " + fmt("%.0f", min_n) +
-                " molecules. Expect one hump per card, a cell area near π·scale² and a purity near 1. A second "
-                "hump at small areas means fragments, a long tail at large areas means merged cells, and a "
-                "molecules-per-cell distribution that piles up at the threshold means several cells are cut short. "
-                "Long tails are cut at the 99.5th percentile, and the red marker on cell area is π·scale².",
-            grid);
+            "Each card is the distribution of one property over the cells with at least " + fmt("%.0f", min_n) +
+                " molecules. Expect one hump, cell area near π·scale² and purity near 1. A second hump at small "
+                "areas means fragments; a long tail at large areas means merged cells.",
+            grid,
+            "Long tails are cut at the 99.5th percentile; the red marker on cell area is π·scale².");
     }
     h += "<h3 id=\"qc-conf\">Confidence</h3>";
     {
@@ -652,13 +657,13 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
         grid += "</div>";
         h += figure_block(
             "qc-conf",
-            "These cards are the noise model and how far it is trusted: the assignment confidence of the assigned "
-            "molecules, the molecule confidence of all molecules, and the fit of the noise model itself. Both "
-            "confidence histograms should peak near 1, and the y axis is logarithmic, so small bars still count. A "
-            "large mass below 0.5 means unstable boundaries or more background than the model removes; in the fit, "
-            "two separated humps mean the distances do distinguish cells from background, and curves that miss the "
-            "bars mean they do not.",
-            grid);
+            "The first two cards are confidence histograms (assigned molecules, then all molecules, log y); the "
+            "third is the noise-model fit. Both confidence histograms should peak near 1 and the fit should follow "
+            "the bars. A large mass below 0.5 means unstable boundaries or too much background; curves that miss "
+            "the bars mean a bad noise model.",
+            grid,
+            "Assignment confidence is the share of the last iterations that agree with the final cell; molecule "
+            "confidence is the noise-model probability of the intracellular component.");
     }
 
     // Gallery. Its spots are located on the QC maps above (the numbered red
@@ -681,38 +686,39 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
         }
         h += figure_block(
             "qc-gallery",
-            "Each inset is a full-resolution crop at the worst spot of one QC map, or at a random tissue spot, "
-            "with the reason and the value in the caption. Read it against its map: outlines that cut through a "
-            "group of molecules, or many grey noise molecules, confirm the map value at full resolution. The worst "
-            "spots show where to look, not how common a problem is, so use the maps for that and the numbered red "
-            "boxes on the QC maps for location (click a box to come back here). Only supported tissue pixels with "
-            "at least half the median molecule density and at least 90% tissue around them (half an inset) are "
-            "used, so tissue edges do not dominate. Click an inset to open it in a zoomable view; the controls "
-            "switch molecules and stains.",
-            gal);
+            "Each inset is a full-resolution crop at the worst spot of one QC map, or at a random tissue spot. "
+            "Compare it with its map: outlines through a group of molecules or many grey noise molecules confirm "
+            "the value. The worst spots show where to look, not how common a problem is; use the maps for that.",
+            gal,
+            "The caption gives the reason and the value. Only supported tissue pixels with at least half the median "
+            "molecule density and at least 90% tissue around them (half an inset) are used, and a window at the edge "
+            "is shifted inward so it stays inside the data. The numbered red boxes on the QC maps mark these spots.",
+            "click an inset to enlarge it; click a numbered box on a QC map to come here.");
     }
 
     // Convergence.
     h += "<h2 id=\"qc-conv\">Convergence</h2>";
-    std::string conv_note =
-        "Read the three charts together: the first counts cells above each size threshold per iteration, the "
-        "second how much that count changes every 3 iterations (cells are split every third iteration), and the "
-        "third how the molecule clustering settles. A good run flattens: the change falls towards the sampling "
-        "noise and the lines stop drifting, while a change that never falls, or a cell count that still climbs at "
-        "the end, means more iterations or a different scale. Hover or tap for a crosshair with the value of every "
-        "series, drag or scroll (or pinch) to zoom the x axis, and the y axis rescales to the range; double-click "
-        "or reset restores the full range, and every chart zooms on its own. ";
+    std::string conv_note;
     if (c.in.stability && (c.in.stability->has_change() || c.in.stability->has_drift())) {
         const BmmStabilityStats& s = *c.in.stability;
-        conv_note += "The loop is stochastic and does not reach a fixed point. ";
+        conv_note = "The loop is stochastic and does not reach a fixed point: cells are split every third "
+                    "iteration, the final assignment is a majority vote over the last " +
+                    std::to_string(s.history_window) + " iterations, and the per-iteration reassignment is sampling "
+                    "noise. ";
         const std::string reass = format_reassignment(s);
         if (!reass.empty()) conv_note += reass + ". ";
-        conv_note += drift_note(s) + "The final assignment is a majority vote over the last " +
-                     std::to_string(s.history_window) + " iterations.";
+        conv_note += drift_note(s);
         const std::string auto_stop = format_auto_stop(s);
-        if (!auto_stop.empty()) conv_note += " " + esc(auto_stop) + ".";
+        if (!auto_stop.empty()) conv_note += esc(auto_stop) + ".";
     }
-    h += "<div class=\"fig\" data-fig=\"qc-convergence\">" + how_to_read(conv_note);
+    h += "<div class=\"fig\" data-fig=\"qc-convergence\">" + how_to_read(
+        "The first chart counts cells above each size threshold per iteration, the second the change every 3 "
+        "iterations, the third the molecule clustering. A good run flattens: the change falls to the sampling "
+        "noise and the lines stop drifting. A change that never falls, or a cell count still climbing at the end, "
+        "means more iterations or a different scale.");
+    if (!conv_note.empty()) h += "<p class=\"note\">" + conv_note + "</p>";
+    h += "<p class=\"controls\"><b>Controls:</b> hover or tap for a crosshair; drag or scroll to zoom the x axis; "
+         "double-click to reset.</p>";
     h += "<div class=\"grid\">";
     {
         ChartOptions o;
@@ -793,12 +799,12 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
         manif += "</div>";
         h += figure_block(
             "qc-manifold",
-            "Each dot is one anchor molecule used to fit the NCV colours, placed by its neighbourhood composition, "
-            "so dots close together have a similar gene composition. The two cards colour the same dots by NCV "
-            "colour and by molecule cluster. Colour regions that stay together with the dots mean the embedding "
-            "and the clustering agree; one cluster scattered over the whole manifold means its boundary is "
+            "Each dot is an anchor molecule of the colour embedding, placed by its neighbourhood composition. The "
+            "two cards colour the same dots by NCV colour and by molecule cluster. Colours that stay with the dots "
+            "mean the embedding and clustering agree; one cluster scattered everywhere means its boundary is "
             "arbitrary.",
-            manif);
+            manif,
+            "UMAP of the anchor molecules used to fit the NCV colours.");
     }
     h += "</main>" + page_tail();
     return h;

@@ -321,7 +321,7 @@ std::vector<Inset> plan_dataset_insets(const Context& c, int n_insets) {
     for (size_t q = 0; q < chosen.size(); ++q) {
         const Cand& cd = tissue[chosen[q]];
         Inset in;
-        in.win = centered_window(cd.cx, cd.cy, side, c.st.inset_px);
+        in.win = clamp_window(centered_window(cd.cx, cd.cy, side, c.st.inset_px), c.box);
         const int rank = chosen_type[q];
         char buf[160];
         if (rank >= 0) {
@@ -518,6 +518,19 @@ SupportLayer make_support_layer(const std::string& key, const std::string& label
                                                             static_cast<long>(kMapLevels - 1)));
     }
     return s;
+}
+
+RasterWindow clamp_window(const RasterWindow& w, const BBox& b) {
+    RasterWindow o = w;
+    const double side_x = w.width * w.um_per_px, side_y = w.height * w.um_per_px;
+    // A window larger than the data is centred on it; otherwise the window is
+    // shifted inward just enough to stay inside, so the spot near the edge is
+    // still in it.
+    o.x0 = b.width() <= side_x ? b.xmin + 0.5 * (b.width() - side_x)
+                               : std::clamp(w.x0, b.xmin, b.xmax - side_x);
+    o.y0 = b.height() <= side_y ? b.ymin + 0.5 * (b.height() - side_y)
+                                : std::clamp(w.y0, b.ymin, b.ymax - side_y);
+    return o;
 }
 
 std::pair<double, double> map_range(const std::vector<float>& v, const std::vector<uint8_t>& state,

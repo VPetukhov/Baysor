@@ -150,18 +150,28 @@ std::string count_text(long long v);
 /// Key/value summary table.
 std::string kv_table(const std::vector<std::pair<std::string, std::string>>& rows);
 
-/// Standard "How to read" paragraph of a figure: what is plotted, what a good
-/// result looks like, what a bad one means and which interaction helps. The
-/// text also carries the factual definitions of the figure (bandwidths,
-/// thresholds), so a figure never gets a second, repeating note.
+/// Standard "How to read" paragraph of a figure: at most three short
+/// sentences in the same pattern everywhere (what one mark, pixel, line or bar
+/// is; what a good result looks like; what a bad pattern means and what to
+/// check). Everything else - definitions, bandwidths, thresholds, numbers of
+/// this run, orientation, how windows are chosen - goes into the note below.
 std::string how_to_read(const std::string& text);
 
 /// Wrap one figure, or a set of figures drawn together (a grid of histograms,
 /// a map viewer with its chips, an inset gallery), in the standard figure
-/// block: `<div class="fig" data-fig="id">` with the "How to read"
-/// paragraph first. Every figure container of the reports lives in one of
-/// these blocks, which is what the Reports test checks.
-std::string figure_block(const std::string& id, const std::string& howto, const std::string& body);
+/// block: `<div class="fig" data-fig="id">` with the "How to read" paragraph
+/// first, then the optional grey note with the facts of the figure and the
+/// optional one-line controls hint, then the figure itself. Every figure
+/// container of the reports lives in one of these blocks, which is what the
+/// Reports test checks.
+std::string figure_block(const std::string& id, const std::string& howto, const std::string& body,
+                         const std::string& note = "", const std::string& controls = "");
+
+/// Shift an inset window inward so that it stays inside `b` (the molecule
+/// bounding box); a window larger than `b` is centred on it. A spot near the
+/// data edge otherwise gets a window that reaches outside the data and outside
+/// the viewer stage.
+RasterWindow clamp_window(const RasterWindow& w, const BBox& b);
 
 struct Warning {
     int level = 1;  ///< 1 = warning, 2 = problem
