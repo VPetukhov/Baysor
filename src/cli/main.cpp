@@ -1380,9 +1380,12 @@ static int run_command(
         // The console sink is wrapped so that log messages do not garble the
         // interactive progress bar on stderr.
         auto console_sink = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
-        auto guarded_console = progress::guard_sink(console_sink);
-        // Warnings and errors also go to stderr (progress bar guarded too), so
-        // pipelines that keep stderr see the reason; the log file keeps them all.
+        // Info and below on stdout, warnings and errors on stderr only (see
+        // max_level_sink: otherwise every error is printed twice on a
+        // terminal); pipelines that keep stderr see the reason, the log file
+        // keeps every message once.
+        auto guarded_console = progress::max_level_sink(progress::guard_sink(console_sink),
+                                                        spdlog::level::info);
         auto stderr_sink = std::make_shared<spdlog::sinks::stderr_color_sink_mt>();
         auto guarded_stderr = progress::guard_sink(stderr_sink);
         guarded_stderr->set_level(spdlog::level::warn);
@@ -1612,7 +1615,8 @@ int main(int argc, char* argv[]) {
     // also go to stderr, so config errors and the preview/segfree messages reach
     // pipelines that keep stderr.
     {
-        auto console = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
+        auto console = progress::max_level_sink(std::make_shared<spdlog::sinks::stdout_color_sink_mt>(),
+                                                spdlog::level::info);
         auto errors = std::make_shared<spdlog::sinks::stderr_color_sink_mt>();
         errors->set_level(spdlog::level::warn);
         auto logger = std::make_shared<spdlog::logger>(
