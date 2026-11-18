@@ -10,8 +10,9 @@ Baysor writes two browser reports:
 Each report is **one self-contained HTML file**. Images are inlined as PNG
 (molecules, maps) or JPEG (stain images), charts are inline SVG, and a small
 inline script provides pan/zoom and layer switches. The convergence charts and
-the density profiles have crosshair tooltips and an x-axis zoom (see
-[Convergence](#convergence)). Nothing is loaded from the network, so the reports
+the density profiles have crosshair tooltips and an x-axis zoom (see the
+*Convergence* section of the [segmentation QC report](#segmentation-qc-report)).
+Nothing is loaded from the network, so the reports
 work offline, on air-gapped clusters and as e-mail attachments. Open them in any
 current browser.
 
@@ -339,7 +340,7 @@ molecules:
 | Map layers (QC maps, density / confidence / mean z) | ≤ 2 Mpx each, palette PNG, 1024 px tiles |
 | Gene and cluster maps | ≤ 1 Mpx each |
 | Cell outlines (overview and map views) | one palette PNG per view at the view's resolution, not per cell |
-| Interactive line charts | the plotted points as JSON: 17.5 KB at 500 iterations (tooltip and zoom), plus 8 KB of script shared by the page |
+| Interactive line charts | the plotted points as JSON: 17.5 KB at 500 iterations (tooltip and zoom), plus 12.5 KB of script shared by the page |
 
 Measured on a shared, heavily loaded host with 4 threads:
 
