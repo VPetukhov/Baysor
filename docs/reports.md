@@ -9,7 +9,18 @@ Baysor writes two browser reports:
 
 Each report is **one self-contained HTML file**. Images are inlined as PNG
 (molecules, maps) or JPEG (stain images), charts are inline SVG, and a small
-inline script provides pan/zoom and layer switches. The convergence charts and
+inline script provides pan/zoom and layer switches.
+
+Every figure, or set of figures drawn together (a grid of histograms, a map
+viewer with its chips and thumbnails, an inset gallery, the three convergence
+charts), starts with a **How to read** paragraph in the same form and place: a
+few sentences on what is plotted, what a good result looks like, what a bad
+pattern means and which interaction helps, followed by the factual definitions
+of that figure (bandwidths, thresholds, colour ranges). No fact is repeated in
+a second note. A figure appears once: when a view belongs to both reports, the
+dataset report links to the one copy in the QC report. The control rows of the
+viewers stick to the top only while their own figure is on screen, so they never
+cover the next section. The convergence charts and
 the density profiles have crosshair tooltips and an x-axis zoom (see the
 *Convergence* section of the [segmentation QC report](#segmentation-qc-report)).
 Nothing is loaded from the network, so the reports
@@ -89,9 +100,11 @@ noise fraction (after `run`), the most enriched genes and the main clusters.
   density at a position, and drag (or pinch) to zoom into a seam: the y axis
   rescales to the zoomed range.
 - Molecules per z plane (or a z histogram for continuous z).
-- The noise model: distances to the k-th nearest molecule with the fitted
-  intracellular and background components, and the molecule-confidence
-  histogram.
+- The noise model (distances to the k-th nearest molecule with the fitted
+  intracellular and background components) and the molecule-confidence
+  histogram, in `baysor preview` only. A run shows them once, in the
+  *Confidence* subsection of the QC report, and this section links there
+  instead of repeating them.
 
 **Gene maps.** Density maps of the 12 genes whose spatial distribution differs
 most from the overall molecule density: the chi-square of the gene counts in
@@ -133,7 +146,9 @@ prior agreement, iterations. The automatic warnings are heuristics:
 one pan/zoom map viewer with the same *cell outlines* toggle as the dataset
 report; radio chips or the thumbnails below switch the map,
 tap or hover reads the value and its support (molecules or effective cells in
-the kernel) back from the image, and the gallery spots are marked. Colours are
+the kernel) back from the image, and the gallery spots are marked with numbered
+red boxes: box *n* is inset *n* of the Gallery, and clicking a box jumps to it.
+Colours are
 oriented so that **yellow is the worse end**. Fraction maps always include a
 fixed range (noise 0–0.3, confidences and purity 0.5–0.6 to 1) so clean data
 stays dark; the other maps span the 2nd–98th percentiles of their supported
@@ -156,10 +171,14 @@ pixels. Transparent: outside tissue; grey: too little support.
 - *Cell statistics* (cells with at least `min_molecules_per_cell` molecules):
   molecules per cell, cell area (with π·scale²), density, elongation and purity.
 - *Confidence* (molecules): assignment confidence of the assigned molecules,
-  molecule confidence of the noise model, and the noise-model fit.
+  molecule confidence of the noise model, and the noise-model fit. In a run this
+  is the only copy of the last two: the dataset report links here.
 
 **Gallery.** Insets (same layers as in the dataset report) at the worst pixel
-of each map and at 4 random tissue spots, with a locator overview. Only
+of each map and at 4 random tissue spots. The spots are located on the QC maps
+above (the numbered boxes; click one to come here), so there is no separate,
+coarser locator overview: it repeated the dataset report's overview at a lower
+resolution and its only extra, the spot markers, the QC maps already show. Only
 supported tissue pixels with at least half the median tissue molecule density
 and at least 90 % tissue within half an inset around them are used, so tissue
 edges do not dominate. The worst spots show where to look,
@@ -302,7 +321,9 @@ ileum).
 ## Viewing on phones
 
 The reports adapt to narrow screens (fluid grids, no horizontal page
-scrolling, controls of at least 40 px for touch). All viewers use Pointer
+scrolling, controls of at least 40 px for touch). The How to read paragraphs
+keep their form and the same readable size; the control rows of the viewers do
+not stick on a phone, they scroll with their figure. All viewers use Pointer
 Events: one finger pans, two fingers pinch-zoom, a double tap resets, a tap
 shows the value under the finger (and the title of chart bars). Large viewer
 layers are decoded only while shown; other images load lazily.
@@ -351,18 +372,21 @@ Measured on a shared, heavily loaded host with 4 threads:
 - Xenium lung whole slide, 10.9 × 3.6 mm, 10.6 M molecules, no stains:
   `preview` report 18.0 MB in 12 s.
 - Xenium pancreas crop, 2.0 × 2.0 mm, 2.0 M molecules, 33 439 cells, two
-  stain images: the cell outlines of the overview (2450 × 2450 px) and of the
-  map views add 1.8 MB to the 58.0 MB of both reports (+4 %: 34.2 → 35.9 MB
-  dataset, 23.8 → 24.5 MB QC). Building them (raster and PNG) takes about
-  0.6 s: the report build time stayed at 25 s across alternating runs of the
-  previous and the new binary on this loaded host. The outlines are embedded
-  even when the toggle starts off, which costs the PNG but not the build.
+  stain images: dataset report 35.9 MB, QC report 15.4 MB (51.3 MB together),
+  built in 19.5 s of a 4.5-minute run. The QC report was 24.5 MB before the
+  Gallery locator was removed. The cell outlines of the overview
+  (2450 × 2450 px) and of the map views add 1.8 MB to the dataset report
+  (+5 %: 34.2 → 35.9 MB); building them (raster and PNG) takes about 0.6 s.
+  The outlines are embedded even when the toggle starts off, which costs the
+  PNG but not the build.
 
-The budgets bound each report to about 25–30 MB on any slide: the overview
+The budgets bound the reports to about 16–36 MB on any slide: the overview
 gets coarser (about 2.6 µm/px for the lung slide), the insets stay at full
-resolution. The interactive charts add about 33 KB to a 500-iteration QC
-report (7.86 → 7.90 MB) and 21 KB to the dataset report; the static SVG stays
-in the file, so the charts render without JavaScript.
+resolution, and the QC report is the smaller of the two once the gallery
+locator is gone (5.95 MB against 5.76 MB for the dataset report of the quick
+Xenium lung run). The interactive charts add about 33 KB to a 500-iteration QC
+report and 21 KB to the dataset report; the static SVG stays in the file, so
+the charts render without JavaScript.
 
 The inset side follows the tissue density (about 25 000 molecules per inset,
 40–250 µm); the overview resolution is 0.5 µm/px unless the budget requires a

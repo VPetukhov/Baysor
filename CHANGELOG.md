@@ -218,6 +218,31 @@ All notable changes to the C++ line of Baysor are documented here.
   (section order: Summary, QC maps, Distributions, Gallery, Convergence, NCV
   manifold) and are split again into *Cell statistics* and *Confidence*, as in
   the 0.9 diagnostic report.
+- **Each report figure appears once, and every figure says how to read it.** All
+  figures of both reports (and of the `preview` dataset report) now start with a
+  *How to read* paragraph in one standard form and place: 1–3 sentences on what
+  is plotted, what a good result looks like, what a bad pattern means and which
+  interaction helps, followed by that figure's factual definitions (bandwidths,
+  thresholds, colour ranges) instead of a second, repeating note. Concretely:
+  - The reduced *locator* overview above the QC Gallery is gone. It repeated the
+    dataset report's overview at a lower resolution (1.63 vs 0.82 µm/px on the
+    pancreas crop) with fewer layers, and its only extra — marking the gallery
+    spots — the QC map viewer already shows. The spot boxes on the QC map viewer
+    are now numbered like the gallery insets and their whole area is clickable
+    (also on touch), so a box jumps to its inset; the gallery text points there
+    for the location.
+  - The noise-model chart and the molecule-confidence histogram were drawn in
+    both reports. In a `run --plot` output they now appear only in the
+    *Confidence* subsection of the QC report, and the dataset report links to
+    `segmentation_report.html#qc-conf` in their place. `baysor preview` has no
+    QC report and keeps both in its dataset report.
+  - The control rows of the viewers stick to the top only while their own
+    figure is on screen (the figure block is their sticky container) and are
+    hidden once it has scrolled past, so they no longer cover later sections
+    such as Convergence; on a phone they do not stick at all.
+  - A raw documentation URL in the convergence note is now a normal link with
+    short text, built with `docs_url()`; a test checks that no report prints a
+    bare URL.
 - The report Summary states the two cell counts and what each counts: the cells
   with at least `min_molecules_per_cell` molecules, which the QC maps,
   distributions and warnings use, and every row of
