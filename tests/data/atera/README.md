@@ -18,7 +18,32 @@ and as a JSON list. Stored IDs include UINT64_MAX and values above 2^63.
   forces ZIP64 sizes, offsets and end records even though the fixture is tiny.
 - `raw`: compressor null. Codec/shuffle fixtures cover all 15 combinations of
   zstd/lz4/lz4hc/zlib/blosclz with none/shuffle/bitshuffle.
-- `bad_*`, `missing_chunk`, `zip_deflate`: malformed/unsupported inputs.
+- `delta`, `delta_raw`: stored IDs with the exact `Delta(dtype="<u8",
+  astype="<i8")` filter from 10x's tests, compressed/uncompressed; several
+  row chunks, non-sorted tiles and an empty tile, IDs going up/down and above
+  2^63. The numcodecs encoder is used directly.
+- `delta_high_first`: absolute first values above INT64_MAX, encoded with the
+  equivalent modular differences because NumPy 2's Delta.encode scalar cast
+  rejects those first values. `delta_i1` tests signed narrow encoded values.
+- `delta_integer_arrays`, `delta_integer_c`: Delta on uint32 gene offsets and
+  packed cells, uint8 nucleus flags, with C/F multi-column chunks and an
+  encoded width different from the logical width.
+- `delta_fill`, `delta_partial`: logical fill values are not cumulatively
+  summed, and partial filtered-ID arrays still trigger global generated IDs.
+- `tenx_delta`: ID metadata/chunk bytes produced by the unchanged
+  `_write_atera_dataset` function in 10x's pinned test file (13 rows). The
+  minimal helper's missing bundle metadata was added and its zero QV array
+  changed to native float16; **ID entries were not modified**. To regenerate
+  with the pinned reference venv and downloaded test source, see
+  `notes/atera/generate-tenx.py` and the implementation report in the workspace.
+- `bad_*`, `missing_chunk`, `zip_deflate`: malformed/unsupported inputs,
+  including unknown Delta dtypes, big-endian/float encodings, other filters,
+  filter chains and truncated encoded data.
+
+The reference numcodecs Delta decoder has an independently reproduced
+signed-to-unsigned cumsum precision bug for some large IDs. Reader tests keep
+those exact integer expectations; the workspace report distinguishes stock
+oracle failures from the diagnostic oracle run with explicit integer dtype.
 
 The optional `--sparse /path/to/large.zip` produces a sparse archive with
 entries AND central directory beyond 4 GiB for local ZIP64 integration tests.

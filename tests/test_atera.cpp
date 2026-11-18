@@ -88,6 +88,61 @@ TEST(Atera, StoredUint64AndMixedIdsNeverMixEvenForEmptyTile) {
     }
 }
 
+TEST(Atera, DeltaIdsDecodeWithinEachChunkBeforeFiltering) {
+    const std::vector<std::uint64_t> expected{11, UINT64_MAX, 7, 3, 29, 90, (1ULL << 63) + 50, 25, 4};
+    const auto plain = rows("raw");
+    for (const auto* file : {"delta", "delta_raw", "delta_integer_arrays", "delta_integer_c"}) {
+        const auto r = rows(file);
+        ASSERT_EQ(r.size(), expected.size()) << file;
+        for (std::size_t i = 0; i < r.size(); ++i) {
+            EXPECT_EQ(r[i].transcript_id, expected[i]) << file << " row " << i;
+            EXPECT_EQ(r[i].gene, plain[i].gene); EXPECT_EQ(r[i].cell_id, plain[i].cell_id);
+            EXPECT_EQ(r[i].x, plain[i].x); EXPECT_EQ(r[i].y, plain[i].y); EXPECT_EQ(r[i].z, plain[i].z);
+            EXPECT_EQ(r[i].qv, plain[i].qv); EXPECT_EQ(r[i].overlaps_nucleus, plain[i].overlaps_nucleus);
+        }
+        auto opts = options(file); opts.molecules.min_qv = 20; opts.molecules.min_molecules_per_gene = 2;
+        const auto d = baysor::load_molecules((kData / (std::string(file) + ".zip")).string(), opts.molecules, opts.prior);
+        EXPECT_EQ(d.source_transcript_id, (std::vector<std::uint64_t>{7, 90, (1ULL << 63) + 50}));
+    }
+}
+
+TEST(Atera, DeltaAbsoluteHighBitAndNarrowSignedAstype) {
+    const std::vector<std::uint64_t> high{UINT64_MAX, (1ULL << 63) + 17, 5, (1ULL << 63) - 1,
+        (1ULL << 63) + 7, (1ULL << 63) + 100, 2, 90, 4};
+    const std::vector<std::uint64_t> narrow{125, 120, 4, 0, 63, 80, 5, 122, 13};
+    for (const auto& test : {std::make_pair("delta_high_first", high), std::make_pair("delta_i1", narrow)}) {
+        const auto r = rows(test.first);
+        ASSERT_EQ(r.size(), test.second.size());
+        for (std::size_t i = 0; i < r.size(); ++i) EXPECT_EQ(r[i].transcript_id, test.second[i]);
+    }
+}
+
+TEST(Atera, DeltaMissingChunksAreLogicalFillAndPartialIdsAreIgnored) {
+    const auto fill = rows("delta_fill");
+    ASSERT_EQ(fill.size(), 9u);
+    EXPECT_EQ(fill[0].transcript_id, 7); EXPECT_EQ(fill[1].transcript_id, 7); // not a cumsum of fill
+    const auto partial = rows("delta_partial");
+    for (std::size_t i = 0; i < partial.size(); ++i) EXPECT_EQ(partial[i].transcript_id, i);
+}
+
+TEST(Atera, DeltaRejectsOtherFiltersDtypesAndBadEncodedLengths) {
+    for (const auto* file : {"bad_delta_dtype", "bad_delta_astype", "bad_delta_endian", "bad_filter_other", "bad_filter_chain", "bad_delta_length"}) {
+        try { rows(file); FAIL() << file; }
+        catch (const std::exception& e) {
+            EXPECT_NE(std::string(e.what()).find("Atera:"), std::string::npos) << e.what();
+            EXPECT_NE(std::string(e.what()).find("grid/9,1/id"), std::string::npos) << e.what();
+        }
+    }
+}
+
+TEST(Atera, DeltaFixtureFromUnmodifiedPinnedTenXWriter) {
+    const auto r = rows("tenx_delta");
+    const std::vector<std::uint64_t> ids{40, 7, (1ULL << 63) + 11, 5, UINT64_MAX, 9,
+        13, (1ULL << 63) + 99, 2, 101, 88, 17, UINT64_MAX - 1};
+    ASSERT_EQ(r.size(), ids.size());
+    for (std::size_t i = 0; i < r.size(); ++i) EXPECT_EQ(r[i].transcript_id, ids[i]);
+}
+
 class AteraCodecs : public testing::TestWithParam<std::string> {};
 TEST_P(AteraCodecs, MultiRowAndColumnChunksBothOrdersPaddedEdges) {
     const auto a = rows(GetParam()), b = rows("raw");

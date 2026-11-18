@@ -13,6 +13,10 @@ All notable changes to the C++ line of Baysor are documented here.
   them) and survive every filter unchanged. The preset uses gene-category
   control filtering and lossless packed 64-bit cell priors; no default quality
   cutoff is assumed. Adds c-blosc to conda, vcpkg/release and Docker dependencies.
+- Decode numcodecs Delta-filtered integer arrays, including the `<u8` stored
+  transcript IDs / `<i8` deltas used by 10x's converter tests. Chunk-local
+  modular integer accumulation preserves descending IDs and the full uint64
+  range; unknown filters or filter chains still fail explicitly.
 
 ### Changed default outputs
 

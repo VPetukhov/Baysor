@@ -241,8 +241,13 @@ not a promise that whole-slide segmentation fits RAM.
 
 C- and Fortran-order arrays, multiple chunks in either dimension, padded edge
 chunks, float16 quality scores, uncompressed arrays, and c-blosc with zstd,
-lz4, lz4hc, zlib or blosclz (none/shuffle/bitshuffle) are supported. Unsupported
-versions, units, dtypes, filters, ZIP compression and inconsistent shapes or
+lz4, lz4hc, zlib or blosclz (none/shuffle/bitshuffle) are supported. Integer
+arrays also support a single numcodecs Delta filter, including stored-ID
+arrays with unsigned 64-bit logical values and signed 64-bit encoded deltas.
+The cumulative sum resets per chunk, uses modular integer arithmetic and
+preserves values above 2^63 without floating-point conversion. Encoded integer
+widths of 1, 2, 4 or 8 bytes are supported; other filters/chains remain errors.
+Unsupported versions, units, dtypes, ZIP compression and inconsistent shapes or
 gene offsets fail with an Atera-specific error. Individual decoded chunks
 are limited to 256 MiB. Missing chunks with an undefined (null) fill value
 are errors, not invented zero transcripts. Real whole-transcriptome bundles

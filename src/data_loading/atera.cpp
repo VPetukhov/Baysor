@@ -160,6 +160,8 @@ class Array {
     std::string path_;
     std::uint64_t rows_, cols_, cr_, cc_, item_;
     bool fortran_, compressed_;
+    bool delta_ = false, encoded_signed_ = false;
+    unsigned encoded_item_ = 0;
     Bytes fill_;
     struct Cache { std::uint64_t row = UINT64_MAX; Bytes bytes; };
     std::vector<Cache> cache_;
@@ -169,8 +171,8 @@ public:
         : zip_(zip), path_(std::move(path)) {
         const auto j = zip.json(path_ + "/.zarray");
         if (j.value("zarr_format", 0) != 2 || j.value("dtype", "") != dtype ||
-            j.value("dimension_separator", ".") != "." || !j.at("filters").is_null())
-            fail(path_ + ": expected zarr v2 " + dtype + ", separator '.', filters null");
+            j.value("dimension_separator", ".") != ".")
+            fail(path_ + ": expected zarr v2 " + dtype + ", separator '.'");
         const auto shape = j.at("shape").get<std::vector<std::int64_t>>();
         const auto chunks = j.at("chunks").get<std::vector<std::int64_t>>();
         if (shape.size() != 2 || chunks.size() != 2 || shape[0] < 0 || shape[1] != static_cast<std::int64_t>(cols) ||
@@ -178,8 +180,25 @@ public:
             fail(path_ + ": incompatible shape/chunks");
         rows_ = shape[0]; cols_ = cols; cr_ = chunks[0]; cc_ = chunks[1];
         item_ = static_cast<unsigned>(dtype.back() - '0');
-        if (cr_ > kMaxChunk / item_ || cc_ > kMaxChunk / item_ / cr_)
-            fail(path_ + ": decoded chunk exceeds 256 MiB safety limit");
+        encoded_item_ = item_;
+        const auto filters = j.at("filters");
+        if (!filters.is_null() && !(filters.is_array() && filters.empty())) {
+            if (!filters.is_array() || filters.size() != 1 || !filters[0].is_object() ||
+                filters[0].value("id", "") != "delta")
+                fail(path_ + ": unsupported filters (expected null or a single integer Delta filter)");
+            const auto& filter = filters[0];
+            const std::set<std::string> integers = {"|i1", "|u1", "<i2", "<u2", "<i4", "<u4", "<i8", "<u8"};
+            const auto astype = filter.contains("astype") && !filter["astype"].is_null()
+                ? filter["astype"].get<std::string>() : dtype;
+            if (!integers.count(dtype) || filter.value("dtype", "") != dtype || !integers.count(astype))
+                fail(path_ + ": unsupported Delta dtype/astype (expected matching integer dtype and little-endian integer astype)");
+            delta_ = true;
+            encoded_item_ = static_cast<unsigned>(astype.back() - '0');
+            encoded_signed_ = astype[1] == 'i';
+        }
+        const auto max_item = std::max<std::uint64_t>(item_, encoded_item_);
+        if (cr_ > kMaxChunk / max_item || cc_ > kMaxChunk / max_item / cr_)
+            fail(path_ + ": encoded/decoded chunk exceeds 256 MiB safety limit");
         const auto order = j.value("order", "");
         if (order != "F" && order != "C") fail(path_ + ": unsupported array order");
         fortran_ = order == "F";
@@ -219,6 +238,7 @@ public:
         if (cache.row != r / cr_) {
             const auto key = path_ + "/" + std::to_string(r / cr_) + "." + std::to_string(c / cc_);
             const auto n = cr_ * cc_ * item_;
+            const auto encoded_n = cr_ * cc_ * encoded_item_;
             if (!zip_.has(key)) {
                 if (fill_.empty()) fail("missing chunk with undefined fill_value: '" + key + "'");
                 cache.bytes.resize(n);
@@ -227,15 +247,36 @@ public:
             } else {
                 auto b = zip_.read(key);
                 if (!compressed_) {
-                    if (b.size() != n) fail(key + ": wrong uncompressed chunk length");
+                    if (b.size() != encoded_n) fail(key + ": wrong uncompressed chunk length");
                     cache.bytes = std::move(b);
                 } else {
                     std::size_t actual = 0;
-                    if (blosc_cbuffer_validate(b.data(), b.size(), &actual) != 0 || actual != n)
+                    if (blosc_cbuffer_validate(b.data(), b.size(), &actual) != 0 || actual != encoded_n)
                         fail(key + ": corrupt blosc header or wrong decoded chunk length");
-                    cache.bytes.resize(n);
-                    if (blosc_decompress_ctx(b.data(), cache.bytes.data(), n, 1) != static_cast<int>(n))
+                    cache.bytes.resize(encoded_n);
+                    if (blosc_decompress_ctx(b.data(), cache.bytes.data(), encoded_n, 1) != static_cast<int>(encoded_n))
                         fail(key + ": blosc decompression failed (is the codec enabled in c-blosc?)");
+                }
+                if (delta_) {
+                    // numcodecs Delta flattens each chunk in storage order,
+                    // with its first element absolute. Decode astype with
+                    // sign extension, then cumsum modulo the logical dtype.
+                    // Unsigned arithmetic avoids signed-overflow UB even for
+                    // decreasing uint64 IDs and crossings of bit 63/64.
+                    Bytes decoded;
+                    if (encoded_item_ != item_) decoded.resize(n);
+                    auto* dst = encoded_item_ == item_ ? cache.bytes.data() : decoded.data();
+                    const auto mask = UINT64_MAX >> (64 - 8 * item_);
+                    std::uint64_t sum = 0;
+                    for (std::uint64_t i = 0; i < cr_ * cc_; ++i) {
+                        auto value = le(cache.bytes.data() + i * encoded_item_, encoded_item_);
+                        if (encoded_signed_ && encoded_item_ < 8 &&
+                            (value & (std::uint64_t(1) << (8 * encoded_item_ - 1))))
+                            value |= UINT64_MAX << (8 * encoded_item_);
+                        sum = (sum + value) & mask;
+                        for (unsigned b = 0; b < item_; ++b) dst[i * item_ + b] = (sum >> (8 * b)) & 255;
+                    }
+                    if (encoded_item_ != item_) cache.bytes = std::move(decoded);
                 }
             }
             cache.row = r / cr_;
