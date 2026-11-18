@@ -200,8 +200,36 @@ All notable changes to the C++ line of Baysor are documented here.
   are always treated as unassigned, so a `NaN` or `UNASSIGNED` column is no
   longer read as one giant prior segment.
 
+- **Cell outlines on the whole-tissue views.** The dataset overview, the gene
+  and cluster map viewers and the QC locator and map viewer draw the run's cell
+  boundaries (in its `[plotting] polygon_style`) behind a *cell outlines*
+  toggle, next to the insets, the gallery and the lightbox that already had
+  them. The outlines are one raster layer at the resolution of the view rather
+  than one SVG path per cell, so they scale to whole slides; the toggle starts
+  off when cells are only a few pixels wide there, and outlines are skipped
+  below three pixels per cell. On a dark stain background they are drawn
+  white. The report grows by the outline PNGs only (4 % in total on the
+  pancreas crop, 0.6 s of build time, see
+  [the measurements](docs/reports.md#size-bound-and-cost)).
+
 ### Changed
 
+- The report Summary states the two cell counts and what each counts: the cells
+  with at least `min_molecules_per_cell` molecules, which the QC maps,
+  distributions and warnings use, and every row of
+  `segmentation_cell_stats.csv` (the same cells as in the count matrix, the Loom
+  file and `cells.parquet`), including the smaller fragments below the
+  threshold. The CSV itself is unchanged. See
+  [output file formats](docs/output_files.md#segmentation_cell_statscsv).
+- `--resume` accepts a change of the options that only shape the outputs:
+  every `[plotting]` key (including `polygon_style`, the stain images and the
+  plot sizes), `[qc]`, and the CLI output options that are not part of the
+  parameter dump (`--polygon-format`, `--count-matrix-format`, `--plot`,
+  `--skip-ncv-color`, `-o`, `--output-style`). Such a run logs the difference,
+  keeps the checkpoint and writes only the outputs again; a change of a
+  segmentation parameter is still refused. A `polygon_style` experiment no
+  longer needs a second segmentation. See
+  [checkpoints and resume](docs/checkpoints.md#output-only-changes).
 - `configs/xenium.toml` also excludes the `UnassignedCodeword*`,
   `DeprecatedCodeword*` (7.5 % of the molecules of the Xenium 5K bundle
   tested) and `Intergenic_Region*` control codewords. Runs with this file on
@@ -283,6 +311,25 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Fixed
 
+- A stain image larger than the molecule area (`--image morphology.tif` plus
+  `--crop` or a filtered molecule table) failed with "Compression algorithm
+  does not support random access" and no reports: the reader started
+  scanline reads in the middle of a compressed TIFF strip. It now decodes
+  whole strips (`TIFFReadEncodedStrip`) with one strip in memory, and falls
+  back to sequential reading from the first row for a single-strip image.
+  Tiles, JPEG 2000 tiles, uncompressed strips and multi-page stacks are
+  unchanged.
+- Every warning and error was printed twice on a terminal: the stdout sink and
+  the stderr sink both carried `warn` and above. The stdout sink now stops at
+  `info`, so each message is shown once (stderr keeps warnings and errors for
+  pipelines, the log file keeps everything).
+- Opening a report with a section hash (`dataset_report.html#ds-insets`, also
+  `#ds-artifacts`, `#ds-genes`, `#ds-structure` and the QC report's sections)
+  rendered a blank page: the browser scrolled to the fragment before the big
+  report had painted that region. The page now takes the fragment out of the
+  URL before any section exists, paints, and then scrolls to the section below
+  the sticky header, keeping the hash in the address and honouring the header
+  links, the inset links and the back button.
 - The HTML reports of 3D runs compute the cell outlines from the molecules
   projected onto x/y, exactly as for a 2D run with the same assignment, and
   never draw the per-layer polygons of `segmentation_polygons_3d.json` (one

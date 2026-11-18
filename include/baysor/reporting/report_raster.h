@@ -131,4 +131,23 @@ PolygonCollection projected_polygons_2d(const std::vector<double>& x,
 /// window, in window pixel coordinates rounded to 0.1 px.
 std::string polygons_svg_path(const PolygonSet& polygons, const RasterWindow& win);
 
+/// Cell outlines as one raster layer, for the whole-tissue overview and the
+/// map views: the ring of every polygon that intersects the window, drawn
+/// black on a transparent background in `line_px` px lines (1 = hairlines).
+/// Polygons smaller than `min_cell_px` pixels are skipped, so that a whole
+/// slide with millions of tiny cells does not turn into a solid tint. The
+/// report shows the layer white on dark backgrounds with a CSS filter.
+Image8 outline_raster(const PolygonSet& polygons, const RasterWindow& win, int line_px = 1,
+                      double min_cell_px = 0.0);
+
+/// Median cell size (longer side of the polygon bounding box) in window
+/// pixels; 0 without polygons.
+double median_cell_size_px(const PolygonSet& polygons, const RasterWindow& win);
+
+/// Whether the outline layer of a whole-tissue view is worth drawing, and
+/// whether its toggle starts on: cells must be at least 3 px wide for an
+/// outline to show at that resolution, and 8 px wide for outlines on by
+/// default (otherwise millions of tiny rings only tint the tissue).
+bool outline_layer_state(const PolygonSet& polygons, const RasterWindow& win, bool& default_on);
+
 } // namespace baysor

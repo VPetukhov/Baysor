@@ -380,12 +380,19 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
     if (c.has_assignment) {
         int n_noise = 0;
         for (int a : *c.in.assignment) n_noise += a == 0;
+        const int m = std::max(1, c.in.min_molecules_per_cell);
         int n_cells = 0;
-        for (int i = 0; i < c.cells.size(); ++i) n_cells += c.cells.n[i] >= std::max(1, c.in.min_molecules_per_cell);
-        rows.push_back({"Segmentation", std::to_string(n_cells) + " cells with ≥ " +
-                                            std::to_string(c.in.min_molecules_per_cell) + " molecules; noise " +
+        for (int i = 0; i < c.cells.size(); ++i) n_cells += c.cells.n[i] >= m;
+        const int n_rows = c.cells.size();
+        rows.push_back({"Segmentation", count_text(n_cells) + " cells with ≥ " + std::to_string(m) +
+                                            " molecules (the cells of the QC maps and distributions); noise " +
                                             fmt("%.1f", 100.0 * n_noise / std::max(1, n)) +
                                             "% of molecules. See <code>segmentation_report.html</code>."});
+        rows.push_back({"Cell statistics", count_text(n_rows) + " rows in <code>segmentation_cell_stats.csv</code>, " +
+                                              "one per final cell: the " + count_text(n_rows - n_cells) +
+                                              " smaller fragments with fewer than " + std::to_string(m) +
+                                              " molecules included. The count matrix and the loom hold the same " +
+                                              count_text(n_rows) + " cells."});
     }
     rows.push_back({"Overview", fmt("%.2f", c.overview.um_per_px) + " µm/px (" + std::to_string(c.overview.width) + " × " +
                                     std::to_string(c.overview.height) + " px)"});
@@ -433,6 +440,10 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
             ctl += "</div>";
         }
         if (!insets.empty()) ctl += "<div class=\"grp\"><label><input type=\"checkbox\" data-g=\"boxes\" checked> inset boxes</label></div>";
+        {
+            bool outlines_on = false;
+            if (outline_layer_state(c.polys, c.overview, outlines_on)) ctl += outline_toggle(outlines_on);
+        }
         ctl += "</div>";
         h += ctl;
     }
@@ -614,7 +625,7 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
         });
         h += "<p class=\"note\">Gaussian kernel density, h = " + fmt("%.2f", hg) + " µm, " + fmt("%.2f", pg) +
              " µm/px. Tap a thumbnail to show the gene; tap or hover the map for the density.</p>";
-        h += map_viewer("ds-genev", gw, glayers, {}, {}, "", c.st.map_tile);
+        h += map_viewer("ds-genev", gw, glayers, {}, {}, "", c.st.map_tile, &c.polys);
 
         if (c.has_clusters) {
             h += "<h3>Molecule clusters</h3><p class=\"note\">Kernel share of each cluster among the assigned molecules "
@@ -649,7 +660,7 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
                 L.legend = "<span class=\"sw\" style=\"background:" + to_hex(categorical_color(k - 1)) + "\"></span>" +
                            svg_colorbar(0.0, 1.0, false);
             });
-            h += map_viewer("ds-clusterv", gw, clayers, {}, {}, "", c.st.map_tile);
+            h += map_viewer("ds-clusterv", gw, clayers, {}, {}, "", c.st.map_tile, &c.polys);
         }
     }
 

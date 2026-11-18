@@ -58,6 +58,18 @@ cell, x, y [,z] [,cluster], n_transcripts, density, elongation, area, avg_confid
 | `lifespan` | Consecutive stored iterations in which the component exists; limited by the retained vote window (50 iterations, or fewer for shorter runs). |
 | `qc_flags` | Semicolon-separated QC flag names (see below); empty when no flag fired. |
 
+`C` counts every final cell, including the fragments with fewer than
+`min_molecules_per_cell` (`-m`) molecules. The same `C` cells are in the count
+matrix, the Loom file, the TSV matrices, `cells.parquet` and
+the molecule table (`cell`). The HTML reports distinguish the two numbers: the
+QC maps, distributions and warnings use only the cells with at least
+`-m` molecules, and the report's Summary gives both counts — for example
+"17,648 cells with ≥ 50 molecules" and "33,439 rows in
+`segmentation_cell_stats.csv` … including 15,791 smaller fragments". Filter the
+table by `n_transcripts` to get the cell set of the report, or keep the
+fragments, which can be real small cells or pieces of cells that the
+segmentation split off.
+
 `cell` and `qc_flags` are strings; every other column is numeric (labels and
 counts are stored as floating-point values).
 
@@ -266,7 +278,8 @@ Ranger compatibility.
 
 ### `cells.parquet`
 
-`C` rows, with the same columns and order as `segmentation_cell_stats.csv`:
+`C` rows, with the same columns and order as `segmentation_cell_stats.csv`
+(including the fragments below `min_molecules_per_cell`):
 `cell` and `qc_flags` are UTF-8 string; all statistics are float64.
 
 ### `cell_boundaries.parquet`

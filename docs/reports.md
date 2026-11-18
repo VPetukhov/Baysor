@@ -17,6 +17,14 @@ attachments. Open them in any current browser.
 
 **Summary** (folded by default: the heading shows the number of warnings and problems; tap or follow the *Summary* link to expand). Molecules, genes, extent, tissue area and density, z range,
 noise level of the molecule-confidence model, stain images and the command.
+Cells are given twice, with what each number counts: the cells with at least
+`min_molecules_per_cell` molecules, which the QC report uses for its maps,
+distributions and warnings, and every row of
+[`segmentation_cell_stats.csv`](output_files.md#segmentation_cell_statscsv),
+including the smaller fragments below the threshold (the count matrix, the Loom
+file and `cells.parquet` hold the same cells). For example: "17,648 cells with
+≥ 50 molecules" and "33,439 rows in `segmentation_cell_stats.csv` … including
+15,791 smaller fragments".
 Automatic warnings flag a high noise level, one gene dominating the panel,
 periodic density stripes (tile seams, see below) and stain images that do not
 cover the molecules (wrong pixel size or origin).
@@ -41,8 +49,21 @@ number of molecules in the kernel.
 - *Stain*: any stain image given with `--image`, alone or as an additive colour
   composite (*all*), under the molecules; the opacity slider fades the
   molecules.
+- *Cell outlines* (after `run`): the cell boundaries of the run in the
+  `[plotting] polygon_style` of the run, as one raster layer at the resolution
+  of the view — not one SVG path per cell, so a slide with a million cells
+  stays fast. The toggle is off by default when cells are only a few pixels
+  wide at this resolution (then the million rings would just tint the tissue)
+  and outlines are not drawn at all below three pixels per cell. On a dark
+  stain background the lines are drawn white.
 
 Red numbered boxes mark the insets; click a box to jump to its inset.
+
+A link to a section (`dataset_report.html#ds-insets`, `#ds-artifacts`,
+`#ds-genes`, …) opens that section: the page paints first and then scrolls to
+the section below the sticky header, so a big report never shows a blank page
+while its images are decoded. The same holds for the section links in the
+header and for the inset links.
 
 **Insets.** Zoomed windows at full resolution (default 9). Molecules are drawn
 in NCV colour (or by cluster, with noise molecules grey), with the Baysor cell
@@ -104,7 +125,8 @@ prior agreement, iterations. The automatic warnings are heuristics:
 | Local noise | > 10 % of the supported tissue area has more than half of its molecules as noise |
 
 **QC maps.** Smooth kernel estimates on a fine raster (see [Maps](#maps)) in
-one pan/zoom map viewer: radio chips or the thumbnails below switch the map,
+one pan/zoom map viewer with the same *cell outlines* toggle as the dataset
+report; radio chips or the thumbnails below switch the map,
 tap or hover reads the value and its support (molecules or effective cells in
 the kernel) back from the image, and the gallery spots are marked. Colours are
 oriented so that **yellow is the worse end**. Fraction maps always include a
@@ -298,6 +320,7 @@ molecules:
 | Insets | 9 (dataset) + up to 12 (QC) × 640 × 640 px per layer |
 | Map layers (QC maps, density / confidence / mean z) | ≤ 2 Mpx each, palette PNG, 1024 px tiles |
 | Gene and cluster maps | ≤ 1 Mpx each |
+| Cell outlines (overview and map views) | one palette PNG per view at the view's resolution, not per cell |
 
 Measured on a shared, heavily loaded host with 4 threads:
 
@@ -307,6 +330,13 @@ Measured on a shared, heavily loaded host with 4 threads:
   0.67 GB for cpp-0.9.0 `run --plot`. `preview`: 13.0 MB in 6.5 s.
 - Xenium lung whole slide, 10.9 × 3.6 mm, 10.6 M molecules, no stains:
   `preview` report 18.0 MB in 12 s.
+- Xenium pancreas crop, 2.0 × 2.0 mm, 2.0 M molecules, 33 439 cells, two
+  stain images: the cell outlines of the overview (2450 × 2450 px) and of the
+  map views add 1.8 MB to the 58.0 MB of both reports (+4 %: 34.2 → 35.9 MB
+  dataset, 23.8 → 24.5 MB QC). Building them (raster and PNG) takes about
+  0.6 s: the report build time stayed at 25 s across alternating runs of the
+  previous and the new binary on this loaded host. The outlines are embedded
+  even when the toggle starts off, which costs the PNG but not the build.
 
 The budgets bound each report to about 25–30 MB on any slide: the overview
 gets coarser (about 2.6 µm/px for the lung slide), the insets stay at full

@@ -261,6 +261,124 @@ PolygonSet make_polygon_set(const PolygonCollection& polygons) {
     return set;
 }
 
+// ---------------------------------------------------------------------------
+// Outline raster layer for the overview and map views
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Pixel bounds of a polygon bbox in the window, clamped; false when the
+// polygon misses the window.
+bool pixel_bounds(const BBox& b, const RasterWindow& win, double& x0, double& y0, double& x1, double& y1) {
+    if (!(b.xmax >= win.x0 && b.xmin <= win.x1() && b.ymax >= win.y0 && b.ymin <= win.y1())) return false;
+    x0 = (b.xmin - win.x0) / win.um_per_px;
+    y0 = (b.ymin - win.y0) / win.um_per_px;
+    x1 = (b.xmax - win.x0) / win.um_per_px;
+    y1 = (b.ymax - win.y0) / win.um_per_px;
+    return x1 >= 0 && y1 >= 0 && x0 <= win.width && y0 <= win.height;
+}
+
+// Liang-Barsky clipping of a segment to the image rectangle [0, w-1] x [0, h-1].
+bool clip_segment(double& x0, double& y0, double& x1, double& y1, int w, int h) {
+    const double xmax = w - 1, ymax = h - 1;
+    double t0 = 0, t1 = 1;
+    const double dx = x1 - x0, dy = y1 - y0;
+    const double p[4] = {-dx, dx, -dy, dy};
+    const double q[4] = {x0, xmax - x0, y0, ymax - y0};
+    for (int k = 0; k < 4; ++k) {
+        if (p[k] == 0) {
+            if (q[k] < 0) return false;
+            continue;
+        }
+        const double r = q[k] / p[k];
+        if (p[k] < 0) {
+            if (r > t1) return false;
+            if (r > t0) t0 = r;
+        } else {
+            if (r < t0) return false;
+            if (r < t1) t1 = r;
+        }
+    }
+    const double nx0 = x0 + t0 * dx, ny0 = y0 + t0 * dy;
+    x1 = x0 + t1 * dx;
+    y1 = y0 + t1 * dy;
+    x0 = nx0;
+    y0 = ny0;
+    return true;
+}
+
+// Bresenham line into a black-on-transparent RGBA image; `thick` write one
+// extra pixel to the right and down so that 2 px lines stay visible when the
+// report is printed or scaled.
+void draw_line(Image8& img, double fx0, double fy0, double fx1, double fy1, int thick) {
+    if (!clip_segment(fx0, fy0, fx1, fy1, img.width, img.height)) return;
+    int x0 = static_cast<int>(std::lround(fx0)), y0 = static_cast<int>(std::lround(fy0));
+    const int x1 = static_cast<int>(std::lround(fx1)), y1 = static_cast<int>(std::lround(fy1));
+    const int dx = std::abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
+    const int dy = -std::abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
+    int err = dx + dy;
+    auto plot = [&](int x, int y) {
+        if (x < 0 || y < 0 || x >= img.width || y >= img.height) return;
+        for (int oy = 0; oy < thick; ++oy) {
+            for (int ox = 0; ox < thick; ++ox) {
+                if (x + ox >= img.width || y + oy >= img.height) continue;
+                uint8_t* p = img.at(x + ox, y + oy);
+                p[0] = 0; p[1] = 0; p[2] = 0; p[3] = 255;
+            }
+        }
+    };
+    for (;;) {
+        plot(x0, y0);
+        if (x0 == x1 && y0 == y1) break;
+        const int e2 = 2 * err;
+        if (e2 >= dy) { err += dy; x0 += sx; }
+        if (e2 <= dx) { err += dx; y0 += sy; }
+    }
+}
+
+} // namespace
+
+Image8 outline_raster(const PolygonSet& polygons, const RasterWindow& win, int line_px, double min_cell_px) {
+    Image8 img(win.width, win.height, 4);
+    const int thick = std::clamp(line_px, 1, 3);
+    for (size_t k = 0; k < polygons.coords.size(); ++k) {
+        double px0, py0, px1, py1;
+        if (!pixel_bounds(polygons.bbox[k], win, px0, py0, px1, py1)) continue;
+        // Cells a pixel or two wide merge into a tint at this resolution.
+        if (min_cell_px > 0 && std::max(px1 - px0, py1 - py0) < min_cell_px) continue;
+        const auto& c = polygons.coords[k];
+        const size_t n = c.size() / 2;
+        if (n < 2) continue;
+        for (size_t i = 0; i < n; ++i) {
+            const size_t j = (i + 1) % n;
+            draw_line(img, (c[2 * i] - win.x0) / win.um_per_px, (c[2 * i + 1] - win.y0) / win.um_per_px,
+                      (c[2 * j] - win.x0) / win.um_per_px, (c[2 * j + 1] - win.y0) / win.um_per_px, thick);
+        }
+    }
+    return img;
+}
+
+bool outline_layer_state(const PolygonSet& polygons, const RasterWindow& win, bool& default_on) {
+    default_on = false;
+    if (polygons.empty() || win.width <= 0 || win.height <= 0) return false;
+    const double cell_px = median_cell_size_px(polygons, win);
+    // Cells a couple of pixels wide merge into a tint at this resolution.
+    if (cell_px < 3.0) return false;
+    default_on = cell_px >= 8.0;
+    return true;
+}
+
+double median_cell_size_px(const PolygonSet& polygons, const RasterWindow& win) {
+    std::vector<double> sizes;
+    for (size_t k = 0; k < polygons.coords.size(); ++k) {
+        double px0, py0, px1, py1;
+        if (!pixel_bounds(polygons.bbox[k], win, px0, py0, px1, py1)) continue;
+        sizes.push_back(std::max(px1 - px0, py1 - py0));
+    }
+    if (sizes.empty()) return 0.0;
+    return finite_quantile(sizes, 0.5);
+}
+
 std::string polygons_svg_path(const PolygonSet& polygons, const RasterWindow& win) {
     std::string d;
     char buf[64];

@@ -142,6 +142,11 @@ std::string page_tail();
 std::string nav(const std::vector<std::pair<std::string, std::string>>& items);  // id, label
 std::string esc(const std::string& s);
 
+/// Integer with thousands separators ("17,648"), for the cell counts of the
+/// summaries (format_number() is too compact for a count that must be checked
+/// against a CSV).
+std::string count_text(long long v);
+
 /// Key/value summary table.
 std::string kv_table(const std::vector<std::pair<std::string, std::string>>& rows);
 
@@ -162,6 +167,9 @@ std::string folded_summary(const std::string& id, const std::string& table_html,
 std::string layer_controls(const Context& c, const std::string& scope, const std::string& prefix,
                            const std::vector<std::pair<std::string, std::string>>& mol_modes,
                            bool polygons);
+
+/// The "cell outlines" checkbox of a whole-tissue view (group "poly").
+std::string outline_toggle(bool on);
 
 /// Stacked layers of one inset (stains, molecule layers, polygons); the
 /// first molecule layer is visible initially.
@@ -190,9 +198,10 @@ std::string overview_viewer(const Context& c, const std::string& id, const Raste
 /// Map section: a pan/zoom viewer of the layers (tiled, lazily decoded
 /// palette PNGs; tap or hover reads the value and its support back from the
 /// image), radio chips to switch layers, and a grid of tappable thumbnails.
+/// `polys` (optional) adds the cell outlines as one raster layer.
 std::string map_viewer(const std::string& id, const RasterWindow& win, const std::vector<MapLayer>& layers,
                        const std::vector<SupportLayer>& supports, const std::vector<Inset>& insets,
-                       const std::string& inset_id_prefix, int tile_px);
+                       const std::string& inset_id_prefix, int tile_px, const PolygonSet* polys = nullptr);
 
 /// Read-out helpers shared by the overview and the map viewer.
 std::string map_palettes_script();

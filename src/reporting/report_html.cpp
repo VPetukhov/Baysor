@@ -70,6 +70,9 @@ svg.boxes text{fill:#ff2d55;font-weight:700;paint-order:stroke;stroke:#fff;font-
 .composite>img.s2{filter:url(#tint2)}.composite>img.s3{filter:url(#tint3)}
 svg.poly path{fill:none;stroke:#111;stroke-width:1;vector-effect:non-scaling-stroke;stroke-opacity:.85}
 .dark svg.poly path,.layers.dark svg.poly path{stroke:#fff}
+img.poly{opacity:.85}
+.dark img.poly,.layers.dark img.poly{filter:invert(1)}
+h2[id],details.fold[id],figure.inset[id]{scroll-margin-top:92px}
 figure.inset{margin:0}
 figure.inset figcaption{font-size:12.5px;margin-top:4px;overflow-wrap:anywhere}
 figure.inset figcaption b{color:var(--accent)}
@@ -109,6 +112,32 @@ img.plain{max-width:100%;border:1px solid var(--line)}
 const char* kScript = R"JS(
 (function(){
 'use strict';
+// ---- deep links. Chromium scrolls the document to the fragment before the
+// first paint, and a big report has not painted that region yet: the page
+// stays blank until something forces a repaint. So the hash is taken out of
+// the URL before any section id exists (the parser never scrolls), the page
+// paints from the top, and the target is scrolled into view afterwards. The
+// hash is put back, so the link, the back button and a copy of the address
+// still name the section.
+var deepLink=window.__baysorDeepLink||'';
+var userMoved=false;
+function openFolds(el){ for(var d=el.closest&&el.closest('details');d;d=d.parentElement&&d.parentElement.closest('details')) d.open=true; }
+function goTo(id,updateUrl){ if(!id) return; var el=document.getElementById(id); if(!el) return;
+  openFolds(el); el.scrollIntoView({block:'start'});
+  if(updateUrl) history.replaceState(null,'',location.pathname+location.search+'#'+encodeURIComponent(id)); }
+// Fonts and lazy images can move the target after the first scroll: correct
+// the position once, unless the reader has already panned or scrolled.
+function settle(id){ if(!id||userMoved) return; var el=document.getElementById(id); if(!el) return;
+  var want=parseFloat(getComputedStyle(el).scrollMarginTop)||0;
+  if(Math.abs(el.getBoundingClientRect().top-want)>8) el.scrollIntoView({block:'start'}); }
+// 600 ms: Chromium snapshots a file:// page about 0.1 s after load (headless
+// --screenshot, a phone that restores a tab), and a scroll applied just
+// before that snapshot leaves the new region unpainted (a blank image). By
+// 600 ms the page has painted and the jump repaints in time.
+if(deepLink) addEventListener('load',function(){
+  setTimeout(function(){ goTo(deepLink,true); setTimeout(function(){ settle(deepLink); },500); },600); });
+['wheel','pointerdown','keydown','touchstart'].forEach(function(t){
+  addEventListener(t,function(){ userMoved=true; },{passive:true,once:true}); });
 // ---- lazy images: <img data-src> gets its src when shown; big hidden layers drop it again
 function load(el){ if(el.tagName==='IMG' && el.dataset.src && !el.getAttribute('src')) el.setAttribute('src', el.dataset.src); }
 function show(el,on){ el.style.display=on?'':'none'; if(on) load(el); else if(el.classList.contains('big') && el.dataset.src) el.removeAttribute('src'); }
@@ -223,12 +252,11 @@ function openBox(layers){
   st.dataset.w=w; st.dataset.h=h; st.dataset.x0=layers.dataset.x0; st.dataset.y0=layers.dataset.y0; st.dataset.p=layers.dataset.p;
   m.style.display='flex'; initViewer(v);
 }
-function openFold(){ var id=location.hash.slice(1); var d=id&&document.getElementById(id); if(d&&d.tagName==='DETAILS') d.open=true; }
-addEventListener('hashchange',openFold);
+function openFold(){ var id=decodeURIComponent(location.hash.slice(1)); var d=id&&document.getElementById(id); if(d) openFolds(d); }
+addEventListener('hashchange',function(){ openFold(); goTo(decodeURIComponent(location.hash.slice(1)),false); });
 document.addEventListener('DOMContentLoaded',function(){
-  openFold();
-  document.querySelectorAll('header.top a[href^="#"]').forEach(function(a){ a.addEventListener('click',function(){
-    var d=document.getElementById(a.getAttribute('href').slice(1)); if(d&&d.tagName==='DETAILS') d.open=true; }); });
+  document.querySelectorAll('header.top a[href^="#"]').forEach(function(a){ a.addEventListener('click',function(e){
+    e.preventDefault(); goTo(a.getAttribute('href').slice(1),true); }); });
   document.querySelectorAll('.ctl').forEach(function(ctl){ applyCtl(ctl); ctl.addEventListener('change',function(){ applyCtl(ctl); }); ctl.addEventListener('input',function(e){ if(e.target.type==='range') applyCtl(ctl); }); });
   document.querySelectorAll('main .viewer').forEach(initViewer);
   document.querySelectorAll('figure.inset .layers').forEach(function(l){ l.addEventListener('click',function(){ openBox(l); }); });
@@ -257,11 +285,24 @@ std::string px(double v) {
 
 std::string esc(const std::string& s) { return xml_escape(s); }
 
+std::string count_text(long long v) {
+    std::string digits = std::to_string(v < 0 ? -v : v);
+    for (std::ptrdiff_t i = static_cast<std::ptrdiff_t>(digits.size()) - 3; i > 0; i -= 3) digits.insert(i, 1, ',');
+    return v < 0 ? "-" + digits : digits;
+}
+
 std::string page_head(const std::string& title) {
     std::string h;
+    // The fragment is removed before any content exists, so that the browser
+    // never scrolls to it before the first paint (see the viewer script).
+    static const char* kDeepLink = R"JS(<script>(function(){var h=location.hash;if(h.length<2)return;
+window.__baysorDeepLink=decodeURIComponent(h.slice(1));
+history.replaceState(null,'',location.pathname+location.search);})();</script>
+)JS";
     h += "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n";
     h += "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n";
     h += "<title>" + esc(title) + "</title>\n<style>" + std::string(kCss) + "</style>\n</head>\n<body>\n";
+    h += kDeepLink;
     // Tints for the composite stain view (gray -> colour), used by CSS filters.
     h += "<svg width=\"0\" height=\"0\" style=\"position:absolute\" aria-hidden=\"true\">"
          "<filter id=\"tint0\" color-interpolation-filters=\"sRGB\"><feColorMatrix type=\"matrix\" values=\"0.15 0 0 0 0 0.45 0 0 0 0 1 0 0 0 0 0 0 0 1 0\"/></filter>"
@@ -318,6 +359,28 @@ std::string folded_summary(const std::string& id, const std::string& table_html,
     return "<details class=\"fold\" id=\"" + id + "\"><summary><h2>Summary</h2><span class=\"cap\"" + tone + ">" + teaser +
            " &middot; tap to expand</span></summary><div class=\"card\">" + table_html + "</div>" + warnings_box(warnings) +
            "</details>";
+}
+
+namespace {
+
+// Palette PNG of an outline raster: a transparent index and a black index, so
+// one byte per pixel instead of four RGBA bytes. On a whole slide the layer is
+// then a few hundred kB instead of over a megabyte.
+std::string outline_uri(const Image8& img) {
+    Image8 index(img.width, img.height, 1, 0);
+    for (size_t i = 0; i < index.pixels.size(); ++i) {
+        index.pixels[i] = img.pixels[i * 4 + 3] != 0 ? 1 : 0;
+    }
+    // Level 3: ~0.2 s for the whole-slide layer against 6.5 s at level 9, and
+    // only a third larger; the report stays well inside its size budget.
+    return png_indexed_data_uri(index, {{0, 0, 0}, {0, 0, 0}}, {0, 255}, /*level=*/3);
+}
+
+} // namespace
+
+std::string outline_toggle(bool on) {
+    return "<div class=\"grp\"><label><input type=\"checkbox\" data-g=\"poly\"" + std::string(on ? " checked" : "") +
+           "> cell outlines</label></div>";
 }
 
 std::string layer_controls(const Context& c, const std::string& scope, const std::string& prefix,
@@ -468,7 +531,6 @@ std::vector<std::pair<RasterWindow, std::string>> render_overview_tiles(const Co
 std::string overview_viewer(const Context& c, const std::string& id, const RasterWindow& stage,
                             const std::vector<OverviewLayer>& layers, const std::vector<Inset>& insets,
                             const std::string& inset_id_prefix, int height_px) {
-    (void)c;
     std::string s = "<div class=\"viewer\" id=\"" + id + "\" style=\"height:min(85vh," + std::to_string(height_px) +
                     "px)\"><div class=\"stage\" data-w=\"" + std::to_string(stage.width) + "\" data-h=\"" +
                     std::to_string(stage.height) + "\" data-x0=\"" + px(stage.x0) + "\" data-y0=\"" + px(stage.y0) +
@@ -500,6 +562,15 @@ std::string overview_viewer(const Context& c, const std::string& id, const Raste
             s += "<img" + attrs + boxattrs(L.placement) + " style=\"" + hidden + place(L.placement) + "\" data-src=\"" + L.uri + "\">";
         }
         metas += L.meta;
+    }
+    // Cell outlines of the whole view: one raster at this resolution, not one
+    // SVG path per cell (a slide has up to millions of cells). Hidden layers
+    // keep no src until they are switched on.
+    bool outlines_on = false;
+    if (outline_layer_state(c.polys, stage, outlines_on)) {
+        const Image8 ol = outline_raster(c.polys, stage, /*line_px=*/1, /*min_cell_px=*/2.0);
+        s += "<img class=\"poly big\" alt=\"\" decoding=\"async\" data-g=\"poly\" data-k=\"on\"" + boxattrs(stage) +
+             " style=\"" + (outlines_on ? "" : "display:none;") + place(stage) + "\" data-src=\"" + outline_uri(ol) + "\">";
     }
     if (!insets.empty()) {
         const double fs = std::max(14.0, std::max(stage.width, stage.height) / 45.0);
@@ -564,7 +635,7 @@ std::string map_uri(const MapLayer& L, const Image8& img) {
 
 std::string map_viewer(const std::string& id, const RasterWindow& win, const std::vector<MapLayer>& layers,
                        const std::vector<SupportLayer>& supports, const std::vector<Inset>& insets,
-                       const std::string& inset_id_prefix, int tile_px) {
+                       const std::string& inset_id_prefix, int tile_px, const PolygonSet* polys) {
     if (layers.empty()) return "";
     const int T = std::max(64, tile_px);
     struct Tile { int x, y, w, h; };
@@ -603,6 +674,9 @@ std::string map_viewer(const std::string& id, const RasterWindow& win, const std
              (i == 0 ? " checked" : "") + "> " + esc(layers[i].title) + "</label>";
     }
     s += "</div>";
+    bool outlines_on = false;
+    const bool show_outlines = polys && outline_layer_state(*polys, win, outlines_on);
+    if (show_outlines) s += outline_toggle(outlines_on);
     if (!insets.empty()) s += "<div class=\"grp\"><label><input type=\"checkbox\" data-g=\"boxes\" checked> gallery boxes</label></div>";
     s += "</div>";
     const int vh = std::clamp(static_cast<int>(1000.0 * win.height / std::max(1, win.width)), 360, 760);
@@ -621,6 +695,13 @@ std::string map_viewer(const std::string& id, const RasterWindow& win, const std
             s += "<img class=\"sup big\" alt=\"\" decoding=\"async\" data-sup=\"" + esc(supports[i].key) + "\"" +
                  tile_attrs(tiles[k]) + ";display:none\" data-src=\"" + uris[nt * nl + i * nt + k] + "\">";
         }
+    }
+    if (show_outlines) {
+        const Image8 ol = outline_raster(*polys, win, /*line_px=*/1, /*min_cell_px=*/2.0);
+        s += "<img class=\"poly big\" alt=\"\" decoding=\"async\" data-g=\"poly\" data-k=\"on\" data-x=\"0\" data-y=\"0\" data-w=\"" +
+             std::to_string(win.width) + "\" data-h=\"" + std::to_string(win.height) + "\" style=\"left:0;top:0;width:" +
+             std::to_string(win.width) + "px;height:" + std::to_string(win.height) + "px" +
+             (outlines_on ? "" : ";display:none") + "\" data-src=\"" + outline_uri(ol) + "\">";
     }
     if (!insets.empty()) {
         s += "<svg class=\"boxes\" data-g=\"boxes\" data-k=\"on\" width=\"" + std::to_string(win.width) + "\" height=\"" +

@@ -449,8 +449,12 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
     std::vector<std::pair<std::string, std::string>> rows;
     if (!c.in.input_path.empty()) rows.push_back({"Input", esc(c.in.input_path)});
     rows.push_back({"Molecules / genes", format_number(n) + " / " + std::to_string(d.n_genes())});
-    rows.push_back({"Cells", std::to_string(n_cells) + " with ≥ " + fmt("%.0f", min_n) + " molecules (" +
-                                 std::to_string(n_cells_all - n_cells) + " smaller cells are in the outputs too)"});
+    rows.push_back({"Cells", count_text(n_cells) + " with ≥ " + fmt("%.0f", min_n) +
+                                 " molecules; these are the cells of the warnings, maps and distributions below"});
+    rows.push_back({"Cells in the outputs", count_text(n_cells_all) + " rows in <code>segmentation_cell_stats.csv</code>, " +
+                                         "one per final cell (the count matrix and the loom hold the same cells), including " +
+                                         count_text(n_cells_all - n_cells) + " smaller fragments with fewer than " +
+                                         fmt("%.0f", min_n) + " molecules"});
     rows.push_back({"Noise", fmt("%.1f", 100 * noise_frac) + "% of molecules"});
     if (std::isfinite(med_n)) rows.push_back({"Molecules per cell", "median " + fmt("%.0f", med_n)});
     if (std::isfinite(med_area)) {
@@ -564,7 +568,7 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
             supports.push_back(make_support_layer("cell", "effective cells in the kernel", plan.cell_n_eff,
                                                   mr.win.width, mr.win.height));
         }
-        h += map_viewer("qc-mapv", mr.win, layers, supports, plan.insets, "qc-inset-", c.st.map_tile);
+        h += map_viewer("qc-mapv", mr.win, layers, supports, plan.insets, "qc-inset-", c.st.map_tile, &c.polys);
     }
 
     // Gallery with a locator.
@@ -614,6 +618,10 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
                        esc(s.spec.name) + "</label>";
             }
             ctl += "</div>";
+        }
+        {
+            bool outlines_on = false;
+            if (outline_layer_state(c.polys, loc, outlines_on)) ctl += outline_toggle(outlines_on);
         }
         ctl += "</div>";
         h += ctl;

@@ -650,8 +650,39 @@ TEST(ReportRaster, WindowsAndGrids) {
     EXPECT_TRUE(std::isnan(baysor::finite_quantile({NAN}, 0.5)));
 }
 
-TEST(ReportRaster, PolygonPathsAreOrderedAndClipped) {
-    baysor::PolygonCollection polys;
+TEST(ReportRaster, OutlineRasterDrawsRingsAndSkipsTinyCells) {
+    // Two 10 x 10 um squares at 1 um/px in a 24 x 24 px window.
+    baysor::PolygonSet set;
+    set.cell_id = {1, 2};
+    set.coords = {{0, 0, 10, 0, 10, 10, 0, 10}, {12, 12, 22, 12, 22, 22, 12, 22}};
+    set.bbox = {{0, 0, 10, 10}, {12, 12, 22, 22}};
+    const baysor::RasterWindow w{0, 0, 1.0, 24, 24};
+    EXPECT_DOUBLE_EQ(baysor::median_cell_size_px(set, w), 10.0);
+    const auto img = baysor::outline_raster(set, w);
+    ASSERT_EQ(img.width, 24);
+    ASSERT_EQ(img.channels, 4);
+    EXPECT_EQ(img.at(5, 0)[3], 255);    // top edge of the first square
+    EXPECT_EQ(img.at(0, 5)[3], 255);    // its left edge
+    EXPECT_EQ(img.at(5, 5)[3], 0);      // transparent inside
+    EXPECT_EQ(img.at(15, 5)[3], 0);     // empty window area
+    EXPECT_EQ(img.at(13, 12)[3], 255);  // second square
+    // Cells smaller than a couple of pixels would only tint the tissue.
+    EXPECT_EQ(baysor::outline_raster(set, w, 1, /*min_cell_px=*/11.0).at(5, 0)[3], 0);
+    // The default of the toggle follows the cell size at that resolution.
+    bool on = true;
+    EXPECT_TRUE(baysor::outline_layer_state(set, w, on));
+    EXPECT_TRUE(on);
+    const baysor::RasterWindow coarse{0, 0, 5.0, 4, 4};  // 2 px cells: not drawn at all
+    on = true;
+    EXPECT_FALSE(baysor::outline_layer_state(set, coarse, on));
+    EXPECT_FALSE(on);
+    const baysor::RasterWindow small_px{0, 0, 1.6, 15, 15};  // 6 px cells: drawn, off by default
+    on = true;
+    EXPECT_TRUE(baysor::outline_layer_state(set, small_px, on));
+    EXPECT_FALSE(on);
+}
+
+TEST(ReportRaster, PolygonPathsAreOrderedAndClipped) {    baysor::PolygonCollection polys;
     Eigen::MatrixXd a(2, 3), b(3, 2), bad(1, 1);
     a << 0, 4, 4,
          0, 0, 4;
@@ -968,6 +999,103 @@ TEST(Reports, RunReportsHaveQcMapsGalleryAndWarnings) {
     const auto out2 = baysor::generate_reports(in2, true);
     EXPECT_NE(out2.segmentation_html.find("scale may be off"), std::string::npos);
     EXPECT_NE(out2.segmentation_html.find("larger than 4× the expected area"), std::string::npos);
+}
+
+// The whole-tissue views draw the cell outlines as one raster layer (not one
+// SVG path per cell) behind the same "cell outlines" toggle as the insets.
+TEST(Reports, OverviewAndMapViewsDrawCellOutlines) {
+    const Synthetic s = make_synthetic(true, 7, 400, 300);
+    const auto in = run_inputs(s);
+    const auto out = baysor::generate_reports(in, true);
+    auto count = [](const std::string& h, const std::string& needle) {
+        size_t n = 0;
+        for (size_t pos = h.find(needle); pos != std::string::npos; pos = h.find(needle, pos + 1)) ++n;
+        return n;
+    };
+    // Dataset report: whole overview, gene maps and the cluster map.
+    EXPECT_GE(count(out.dataset_html, "<img class=\"poly big\""), 3u);
+    EXPECT_GE(count(out.dataset_html, "data-g=\"poly\" data-k=\"on\""), 3u);
+    // Segmentation report: the gallery locator and the QC maps.
+    EXPECT_GE(count(out.segmentation_html, "<img class=\"poly big\""), 2u);
+    for (const std::string* h : {&out.dataset_html, &out.segmentation_html}) {
+        EXPECT_NE(h->find("<label><input type=\"checkbox\" data-g=\"poly\"> cell outlines</label>"),
+                  std::string::npos);
+        // The layer is one PNG data URI, not an SVG path per cell.
+        const size_t img = h->find("<img class=\"poly big\"");
+        ASSERT_NE(img, std::string::npos);
+        EXPECT_NE(h->find("data-src=\"data:image/png;base64,", img), std::string::npos);
+        EXPECT_LT(h->find("data-src=\"data:image/png;base64,", img) - img, 400u);
+    }
+
+    // Without polygons (preview) there are no outlines and no toggle.
+    const Synthetic p = make_synthetic();
+    baysor::ReportInputs prev;
+    prev.data = &p.data;
+    prev.ncv_color = &p.ncv;
+    const auto out3 = baysor::generate_reports(prev, false);
+    EXPECT_EQ(out3.dataset_html.find("<img class=\"poly big\""), std::string::npos);
+    EXPECT_EQ(out3.dataset_html.find("data-g=\"poly\""), std::string::npos);
+}
+
+// The Summary states the two cell counts and what each counts: the cells with
+// enough molecules (maps and statistics) and every row of the cell-stats
+// table, including the fragments below the -m threshold.
+TEST(Reports, SummaryStatesBothCellCounts) {
+    // 42 x 25 cells: a four-digit count, so the thousands separator is checked.
+    Synthetic s = make_synthetic(true, 7, 500, 300);
+    // Three small cells: the cell-stats table keeps every final cell.
+    s.cell_stats(0, 3) = 4;   // n_transcripts
+    s.cell_stats(1, 3) = 12;
+    s.cell_stats(2, 3) = 29;
+    const int n_all = static_cast<int>(s.cell_stats.rows());
+    const int n_ge = n_all - 3;
+    ASSERT_GT(n_all, 1000);
+    const int min_n = 30;
+    const auto in = run_inputs(s);
+    const auto out = baysor::generate_reports(in, true);
+    const std::string all = "1,050", ge = "1,047", frag = "3";
+    ASSERT_EQ(std::to_string(n_all), "1050");
+    EXPECT_NE(out.dataset_html.find(ge + " cells with ≥ " + std::to_string(min_n) + " molecules"),
+              std::string::npos);
+    EXPECT_NE(out.dataset_html.find(all + " rows in <code>segmentation_cell_stats.csv</code>"),
+              std::string::npos);
+    EXPECT_NE(out.dataset_html.find(frag + " smaller fragments with fewer than " + std::to_string(min_n) +
+                                    " molecules"),
+              std::string::npos);
+    EXPECT_NE(out.dataset_html.find("The count matrix and the loom hold the same " + all + " cells"),
+              std::string::npos);
+    // Same two numbers in the QC report.
+    EXPECT_NE(out.segmentation_html.find(ge + " with ≥ " + std::to_string(min_n) + " molecules"),
+              std::string::npos);
+    EXPECT_NE(out.segmentation_html.find(all + " rows in <code>segmentation_cell_stats.csv</code>"),
+              std::string::npos);
+    EXPECT_NE(out.segmentation_html.find("including " + frag + " smaller fragments with fewer than " +
+                                         std::to_string(min_n) + " molecules"),
+              std::string::npos);
+}
+
+// A section deep link must not let the browser scroll before the first paint
+// (the page then stays blank on big reports). The fragment is taken out of the
+// URL before any section id exists and the target is scrolled in afterwards.
+TEST(Reports, DeepLinksScrollAfterTheFirstPaint) {
+    const Synthetic s = make_synthetic();
+    const auto out = baysor::generate_reports(run_inputs(s), true);
+    for (const std::string* h : {&out.dataset_html, &out.segmentation_html}) {
+        const size_t boot = h->find("window.__baysorDeepLink");
+        ASSERT_NE(boot, std::string::npos);
+        // Before the first section id: the parser has not seen the target yet.
+        const size_t first_id = h->find(" id=\"");
+        EXPECT_LT(boot, first_id);
+        EXPECT_LT(boot, h->find("<header"));
+        // The scroll happens after load, keeps the sticky header in mind and
+        // puts the hash back into the address.
+        EXPECT_NE(h->find("scroll-margin-top:92px"), std::string::npos);
+        EXPECT_NE(h->find("addEventListener('load'"), std::string::npos);
+        // Late enough that a snapshot taken right after load shows the page.
+        EXPECT_NE(h->find("},600); });"), std::string::npos) << *h;
+        EXPECT_NE(h->find("history.replaceState(null,'',location.pathname+location.search+'#'"), std::string::npos);
+        EXPECT_NE(h->find("function settle("), std::string::npos);
+    }
 }
 
 TEST(Reports, IdenticalForAnyThreadCount) {
