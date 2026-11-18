@@ -146,15 +146,15 @@ pixels. Transparent: outside tissue; grey: too little support.
 | Prior agreement | molecule map over prior-labelled molecules: share in the Baysor cell holding most of their prior cell (prior runs only) |
 | Dominant cluster | arg max over clusters of the kernel share among the assigned molecules |
 
+**Distributions** of molecules per cell, cell area (with π·scale²), density,
+elongation, purity, assignment and molecule confidence, and the noise model.
+
 **Gallery.** Insets (same layers as in the dataset report) at the worst pixel
 of each map and at 4 random tissue spots, with a locator overview. Only
 supported tissue pixels with at least half the median tissue molecule density
 and at least 90 % tissue within half an inset around them are used, so tissue
 edges do not dominate. The worst spots show where to look,
 not how common a problem is; use the maps for that.
-
-**Distributions** of molecules per cell, cell area (with π·scale²), density,
-elongation, purity, assignment and molecule confidence, and the noise model.
 
 **Convergence.** Number of cells above each size threshold per iteration, the
 relative change of the cell count between consecutive windows of 3 iterations

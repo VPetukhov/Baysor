@@ -214,6 +214,9 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Changed
 
+- In the segmentation QC report, Distributions now come before the Gallery
+  (section order: Summary, QC maps, Distributions, Gallery, Convergence, NCV
+  manifold).
 - The report Summary states the two cell counts and what each counts: the cells
   with at least `min_molecules_per_cell` molecules, which the QC maps,
   distributions and warnings use, and every row of

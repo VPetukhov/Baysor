@@ -442,8 +442,8 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
     // ---- page ---------------------------------------------------------------
     std::string h = page_head("Baysor segmentation QC report");
     h += "<header class=\"top\"><b>Baysor segmentation QC report</b>" +
-         nav({{"qc-summary", "Summary"}, {"qc-maps", "QC maps"}, {"qc-gallery", "Gallery"},
-              {"qc-dist", "Distributions"}, {"qc-conv", "Convergence"}, {"qc-manifold", "NCV manifold"}}) +
+         nav({{"qc-summary", "Summary"}, {"qc-maps", "QC maps"}, {"qc-dist", "Distributions"},
+              {"qc-gallery", "Gallery"}, {"qc-conv", "Convergence"}, {"qc-manifold", "NCV manifold"}}) +
          "</header><main>";
 
     std::vector<std::pair<std::string, std::string>> rows;
@@ -571,6 +571,48 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
         h += map_viewer("qc-mapv", mr.win, layers, supports, plan.insets, "qc-inset-", c.st.map_tile, &c.polys);
     }
 
+    // Distributions.
+    h += "<h2 id=\"qc-dist\">Distributions</h2><p class=\"note\">Cells with ≥ " + fmt("%.0f", min_n) +
+         " molecules. Long tails are cut at the 99.5th percentile.</p><div class=\"grid\">";
+    auto hist = [&](const std::vector<double>& v, const std::string& title, const std::string& xl,
+                    const std::vector<ChartMarker>& marks = {}) {
+        ChartOptions o;
+        o.title = title;
+        o.x_label = xl;
+        o.y_label = "count";
+        h += "<div class=\"card\">" + svg_histogram(histogram_bins(v, 40), o, {}, marks) + "</div>";
+    };
+    hist(nmol, "Molecules per cell", "molecules");
+    {
+        std::vector<ChartMarker> m;
+        if (std::isfinite(expected_area)) m.push_back({expected_area, "π·scale²"});
+        hist(areas, "Cell area", "µm²", m);
+    }
+    hist(dens, "Cell density", "molecules / µm²");
+    hist(elong, "Cell elongation", "eigenvalue ratio");
+    if (!pur.empty()) hist(pur, "Cell purity (max_cluster_frac)", "fraction");
+    if (!mol_ac.empty()) {
+        ChartOptions o;
+        o.title = "Assignment confidence (assigned molecules)";
+        o.x_label = "confidence";
+        o.y_label = "molecules";
+        o.log_y = true;
+        h += "<div class=\"card\">" + svg_histogram(histogram_bins(mol_ac, 40, 0.0, 1.0), o) + "</div>";
+    }
+    {
+        ChartOptions o;
+        o.title = "Molecule confidence";
+        o.x_label = "confidence";
+        o.y_label = "molecules";
+        o.log_y = true;
+        h += "<div class=\"card\">" + svg_histogram(histogram_bins(d.confidence, 40, 0.0, 1.0), o) + "</div>";
+    }
+    {
+        const std::string nc = noise_model_chart(c);
+        if (!nc.empty()) h += "<div class=\"card\">" + nc + "</div>";
+    }
+    h += "</div>";
+
     // Gallery with a locator.
     h += "<h2 id=\"qc-gallery\">Gallery</h2><p class=\"note\">Insets at the worst pixel of each QC map and at random "
          "tissue spots (also marked on the QC map viewer). Only supported tissue pixels with at least half the median "
@@ -644,48 +686,6 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
         }
         h += "<span><span class=\"sw\" style=\"background:#a0a0a0\"></span>noise</span></div>";
     }
-
-    // Distributions.
-    h += "<h2 id=\"qc-dist\">Distributions</h2><p class=\"note\">Cells with ≥ " + fmt("%.0f", min_n) +
-         " molecules. Long tails are cut at the 99.5th percentile.</p><div class=\"grid\">";
-    auto hist = [&](const std::vector<double>& v, const std::string& title, const std::string& xl,
-                    const std::vector<ChartMarker>& marks = {}) {
-        ChartOptions o;
-        o.title = title;
-        o.x_label = xl;
-        o.y_label = "count";
-        h += "<div class=\"card\">" + svg_histogram(histogram_bins(v, 40), o, {}, marks) + "</div>";
-    };
-    hist(nmol, "Molecules per cell", "molecules");
-    {
-        std::vector<ChartMarker> m;
-        if (std::isfinite(expected_area)) m.push_back({expected_area, "π·scale²"});
-        hist(areas, "Cell area", "µm²", m);
-    }
-    hist(dens, "Cell density", "molecules / µm²");
-    hist(elong, "Cell elongation", "eigenvalue ratio");
-    if (!pur.empty()) hist(pur, "Cell purity (max_cluster_frac)", "fraction");
-    if (!mol_ac.empty()) {
-        ChartOptions o;
-        o.title = "Assignment confidence (assigned molecules)";
-        o.x_label = "confidence";
-        o.y_label = "molecules";
-        o.log_y = true;
-        h += "<div class=\"card\">" + svg_histogram(histogram_bins(mol_ac, 40, 0.0, 1.0), o) + "</div>";
-    }
-    {
-        ChartOptions o;
-        o.title = "Molecule confidence";
-        o.x_label = "confidence";
-        o.y_label = "molecules";
-        o.log_y = true;
-        h += "<div class=\"card\">" + svg_histogram(histogram_bins(d.confidence, 40, 0.0, 1.0), o) + "</div>";
-    }
-    {
-        const std::string nc = noise_model_chart(c);
-        if (!nc.empty()) h += "<div class=\"card\">" + nc + "</div>";
-    }
-    h += "</div>";
 
     // Convergence.
     h += "<h2 id=\"qc-conv\">Convergence</h2>";
