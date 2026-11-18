@@ -89,14 +89,14 @@ build tools and Arrow/Parquet are available, otherwise conda).
     sudo apt-get install -y --no-install-recommends \
       build-essential cmake ninja-build pkg-config git \
       libeigen3-dev libspdlog-dev libcgal-dev libarrow-dev libparquet-dev \
-      libhdf5-dev nlohmann-json3-dev libtiff-dev libopenjp2-7-dev zlib1g-dev
+      libhdf5-dev nlohmann-json3-dev libtiff-dev libopenjp2-7-dev zlib1g-dev libblosc-dev
     ./configure.sh --deps=system --install
     ```
 
     On macOS with Homebrew:
 
     ```bash
-    brew install cmake ninja pkg-config eigen spdlog cgal apache-arrow hdf5 nlohmann-json libtiff openjpeg
+    brew install cmake ninja pkg-config eigen spdlog cgal apache-arrow hdf5 nlohmann-json libtiff openjpeg c-blosc
     ./configure.sh --deps=system --install
     ```
 

@@ -79,6 +79,7 @@ KNOWN_IDENTIFIERS = {
     "x_global_px", "y_global_px", "x_global_mm", "y_global_mm",
     "global_x", "global_y", "global_z", "global_z_um", "z_um", "analysis_sw_version", "xenium_ranger",
     "pixel_size", "tx_file", "fov_positions_file",
+    "gene_category", "is_gene",  # Atera zarr metadata, not config keys
     # qc_flags column and flag names (not config keys)
     "qc_flags", "fragment_prior", "fragment_unstable", "merged_prior",
     # CLI positionals and accepted enum values, not config keys

@@ -1,9 +1,10 @@
-# Platforms: Xenium, CosMx, MERSCOPE
+# Platforms: Xenium, Atera, CosMx, MERSCOPE
 
 Point Baysor at the output of an imaging platform with one flag:
 
 ```bash
 baysor run --xenium   xenium_outs/              -o out
+baysor run --atera    atera_outs/               -o out
 baysor run --cosmx    cosmx_flat_files/         -o out
 baysor run --merscope merscope_output/region_0/ -o out
 ```
@@ -36,7 +37,7 @@ Equivalent explicit arguments: xenium_outs/transcripts.parquet :cell_id -x x_loc
 | Prior | `:cell_id`; unassigned `-1` (1.x) or `UNASSIGNED` (2.0+) | `:cell_ID` made unique per `fov`; unassigned `0` | `:cell_id`; unassigned `-1` |
 | Stain image (reports) | DAPI focus image, 0.2125 µm/px, if this build can decode it | — | not attached; the log prints the flags |
 
-All three presets also set `--min-molecules-per-gene 10`, `-m 50` and
+All four presets also set `--min-molecules-per-gene 10`, `-m 50` and
 `--prior-segmentation-confidence 0.5`, the values of the former
 `xenium.toml` preset. Choose `-m` for your data as described in
 [Cell segmentation](run.md#choose-m-and-scale).
@@ -171,6 +172,81 @@ The MERSCOPE DAPI mosaics are whole-slide images of several GB, so
 `--image`, `--image-pixel-size` and `--image-origin` flags computed from
 `images/micron_to_mosaic_pixel_transform.csv`. CosMx exports have per-FOV
 images only; none is attached.
+
+## Atera native bundles
+
+`--atera` reads the transcript ZIP directly, without conversion:
+
+```bash
+baysor run --atera atera_outs/ -o out
+baysor preview --atera atera_outs/experiment.spatial -o preview.html
+baysor segfree --atera atera_outs/transcripts.zarr.zip -o ncv.loom
+```
+
+The directory, its `experiment.spatial` manifest, or its transcript ZIP are
+accepted. Manifest transcript paths are honoured. The current reader supports
+Atera 1.0 transcript stores (major version 6), zarr v2 in a STORED ZIP or
+ZIP64 archive. Coordinates are already micrometres: neither manifest pixel
+size nor z-step size is applied. `--force-2d`, coordinate bounds, `--crop auto`,
+`--dry-run`, gene maps and explicit coordinate scaling work as for tables.
+Native fields cannot be remapped to arbitrary CSV column names.
+
+The preset sets `-m 50`, `--min-molecules-per-gene 10` and a `:cell_id`
+prior with confidence 0.5. Both packed 32-bit words are retained before
+encoding distinct cell labels; the all-ones pair is unassigned, while zero
+is a valid cell. A positional `none` disables the prior. Cell/nucleus masks
+and polygons are not read, and no morphology image is attached automatically.
+
+Controls are excluded using the `is_gene` column of `gene_category`, not
+name patterns; the log lists excluded feature names. This native exclusion
+is always active; `--exclude-genes` adds further filters. There is **no default
+quality cutoff**: in 10x's tiny bundle every score is at least 26.75 and the
+1,011 gene transcripts equal the manifest's high-quality count, which does
+not establish a threshold for other bundles. `--min-qv 20` explicitly filters
+native quality scores if wanted. Config values and CLI flags override preset
+parameters. The equivalent-arguments log explains that there is no CSV-column
+equivalent for native zarr input rather than printing an invalid command.
+
+### Transcript identity and 10x import
+
+IDs follow 10x's `spatialdata-io` converter, pinned at
+[`9d24f381752a0f9315e3f8efcf96968f73721365`](https://github.com/10XGenomics/spatialdata-io/blob/9d24f381752a0f9315e3f8efcf96968f73721365/src/spatialdata_io/converters/atera_to_parquet.py):
+
+- Tiles follow the stored grid-key list, **not** sorted group names; rows
+  retain their stored order within each tile, including rows of controls.
+- Stored unsigned 64-bit IDs are used only if **every tile**, including empty
+  tiles, has an ID array. Otherwise all rows are numbered consecutively from
+  zero across the entire store. Stored and generated IDs never mix.
+- IDs precede every filter. Cropping, quality/control filters and gene-count
+  filtering remove rows but **never renumber** surviving transcripts.
+
+The legacy `segmentation.csv` retains these exact `transcript_id` values and
+uses Baysor's existing [Xenium Ranger import format](xenium.md). The planned
+10x Spatial Reanalysis Pipeline import has not yet been tested with that
+unreleased software. Do not use the sorted point-reader order to reconstruct
+IDs. Transcript gene names are checked against their index map and feature
+count (also against the neighbouring cell-feature matrix count when present).
+The tiny bundle's entire feature alphabet has been compared with the converter.
+
+### Large bundles and supported encodings
+
+The ZIP directory is indexed, then entries are read with 64-bit random seeks.
+Only a few chunks and per-gene/per-cell dictionaries are decoded at a time;
+no whole ZIP or spatial tile is materialised. Loading uses two passes so
+memory scales with **retained** molecules, chunk buffers and metadata. Scans
+and crops still visit all rows. Current segmentation uses signed 32-bit
+molecule indices: loading more than 2,147,483,647 retained rows fails clearly;
+use a crop instead. A billion input rows are within the reader's index range,
+not a promise that whole-slide segmentation fits RAM.
+
+C- and Fortran-order arrays, multiple chunks in either dimension, padded edge
+chunks, float16 quality scores, uncompressed arrays, and c-blosc with zstd,
+lz4, lz4hc, zlib or blosclz (none/shuffle/bitshuffle) are supported. Unsupported
+versions, units, dtypes, filters, ZIP compression and inconsistent shapes or
+gene offsets fail with an Atera-specific error. Individual decoded chunks
+are limited to 256 MiB. Missing chunks with an undefined (null) fill value
+are errors, not invented zero transcripts. Real whole-transcriptome bundles
+have not yet been tested; validation so far covers tiny and synthetic data.
 
 ## Other platforms
 

@@ -4,6 +4,16 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ## [Unreleased]
 
+### Atera input
+
+- `run`, `preview` and `segfree` accept `--atera` bundles, manifests or native
+  `transcripts.zarr.zip` stores without conversion. Chunked zarr v2, STORED
+  ZIP/ZIP64 and c-blosc codecs are read in bounded memory. Transcript IDs match
+  10x's pinned converter (grid-key order; stored IDs only when all tiles have
+  them) and survive every filter unchanged. The preset uses gene-category
+  control filtering and lossless packed 64-bit cell priors; no default quality
+  cutoff is assumed. Adds c-blosc to conda, vcpkg/release and Docker dependencies.
+
 ### Changed default outputs
 
 - **`--iters auto` is now the default**, capped at **500** iterations. The
