@@ -112,8 +112,9 @@ def main():
         with zipfile.ZipFile(args.output / "duplicate_metadata.zip", "a") as z:
             # Earlier invalid value is superseded just as in Zarr ZipStore.
             j = json.loads(raw[".zattrs"]); j["major_version"] = 99
-            z.writestr(".zattrs", js(j))
-            z.writestr(".zattrs", raw[".zattrs"])
+            for value in (js(j), raw[".zattrs"]):
+                info = zipfile.ZipInfo(".zattrs", (2020, 1, 1, 0, 0, 0))
+                z.writestr(info, value)
     e = dict(raw)
     j = json.loads(e[".zattrs"]); j["gene_names"] = GENES; e[".zattrs"] = js(j)
     write(args.output / "list_names.zip", e)
