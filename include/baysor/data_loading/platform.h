@@ -7,15 +7,16 @@
 
 namespace baysor {
 
-/// Vendor output bundles that `--xenium`, `--merscope` and `--cosmx` load
+/// Vendor output bundles that `--xenium`, `--atera`, `--merscope` and `--cosmx` load
 /// with one flag (docs: platforms.md).
 enum class Platform {
     Xenium,
     Merscope,
-    Cosmx
+    Cosmx,
+    Atera
 };
 
-/// "--xenium", "--merscope", "--cosmx".
+/// "--xenium", "--atera", "--merscope", "--cosmx".
 std::string platform_flag(Platform platform);
 /// "Xenium", "MERSCOPE", "CosMx".
 std::string platform_name(Platform platform);
@@ -30,7 +31,7 @@ struct PlatformImage {
 };
 
 /// What a platform flag detected in a bundle and the settings it applies.
-/// Every setting has an explicit flag; `explicit_args` lists them.
+/// `explicit_args` lists the equivalent flags, or explains native-only input.
 struct PlatformPreset {
     Platform platform = Platform::Xenium;
     std::string bundle_dir;

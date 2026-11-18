@@ -150,7 +150,11 @@ baysor_find_package(nlohmann_json
     TARGET nlohmann_json::nlohmann_json
     INSTALL_HINT "Ubuntu: sudo apt-get install nlohmann-json3-dev\nmacOS: brew install nlohmann-json\nvcpkg: vcpkg install nlohmann-json"
 )
-# zlib: PNG encoding of the report images.
+baysor_find_package(Blosc
+    TARGET Blosc::Blosc
+    INSTALL_HINT "Ubuntu: sudo apt-get install libblosc-dev\nmacOS: brew install c-blosc\nvcpkg/conda-forge: blosc"
+)
+# zlib: PNG encoding of the report images and Atera ZIP CRC validation.
 baysor_find_package(ZLIB
     TARGET ZLIB::ZLIB
     INSTALL_HINT "Ubuntu: sudo apt-get install zlib1g-dev\nmacOS: part of the SDK (or brew install zlib)\nvcpkg: vcpkg install zlib"
@@ -227,6 +231,7 @@ add_library(baysor_lib
     src/utils/progress.cpp
 
     # Data loading
+    src/data_loading/atera.cpp
     src/data_loading/crop.cpp
     src/data_loading/data.cpp
     src/data_loading/platform.cpp
@@ -311,6 +316,7 @@ target_link_libraries(baysor_lib PUBLIC
     TIFF::TIFF
     openjp2
     ZLIB::ZLIB
+    Blosc::Blosc
     baysor_umap_wrappers
 )
 

@@ -30,6 +30,9 @@ struct MoleculeData {
 
     // --- Source-side transcript metadata (preserved when present, e.g. Xenium) ---
     std::vector<std::uint64_t> source_transcript_id;
+    /// Native Atera coordinates must round-trip exactly in the legacy import
+    /// CSV. Other formats retain their historical six-digit formatting.
+    bool source_coordinates_exact = false;
 
     // --- Extra string columns from input (preserved for output) ---
     // Column name -> values. Only populated if the input had extra columns we want to keep.
@@ -45,7 +48,7 @@ struct MoleculeData {
     Eigen::MatrixXd position_matrix() const;
 };
 
-/// Load molecule data from CSV or Parquet file.
+/// Load molecule data from CSV, Parquet or a native Atera transcript ZIP.
 /// Handles column remapping, read-time molecule filtering, gene encoding,
 /// optional fused prior-column loading, and z-column handling.
 /// This is the main entry point for transcript/molecule loading.

@@ -47,7 +47,7 @@ CONDA_PACKAGES=(
     c-compiler cxx-compiler
     eigen spdlog cgal-cpp
     libarrow libarrow-compute libparquet
-    hdf5 nlohmann_json libtiff openjpeg zlib
+    hdf5 nlohmann_json libtiff openjpeg zlib blosc
 )
 
 # ----------------------------------------------------------------------------
@@ -292,7 +292,9 @@ setup_conda() {
         done
         if [[ ${#missing[@]} -gt 0 ]]; then
             info "Adding to conda env: ${missing[*]}"
-            "$mm" install -y -q -p "$env_dir" -c "$CONDA_CHANNEL" --override-channels "${missing[@]}"
+            # Adding one optional dependency must not upgrade unrelated input
+            # libraries (e.g. Arrow) in a shared, already working environment.
+            "$mm" install -y -q -p "$env_dir" -c "$CONDA_CHANNEL" --override-channels --freeze-installed "${missing[@]}"
         else
             info "Reusing conda env $env_dir"
         fi

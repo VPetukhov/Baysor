@@ -1641,7 +1641,7 @@ int main(int argc, char* argv[]) {
         } else if (arg == "--strict-config") {
             strict_config = true;
         }
-        for (Platform platform : {Platform::Xenium, Platform::Merscope, Platform::Cosmx}) {
+        for (Platform platform : {Platform::Xenium, Platform::Merscope, Platform::Cosmx, Platform::Atera}) {
             const std::string flag = platform_flag(platform);
             if (arg == flag && i + 1 < argc) {
                 platform_args.emplace_back(platform, argv[i + 1]);
@@ -1700,9 +1700,12 @@ int main(int argc, char* argv[]) {
         auto* cosmx = sub->add_option("--cosmx", platform_path_arg,
             "CosMx flat-file directory or *_tx_file.csv(.gz): sets the columns, pixel size, "
             "filters and the vendor cells as the prior. Replaces the coordinates argument");
-        xenium->excludes(merscope)->excludes(cosmx);
-        merscope->excludes(xenium)->excludes(cosmx);
-        cosmx->excludes(xenium)->excludes(merscope);
+        auto* atera = sub->add_option("--atera", platform_path_arg,
+            "10x Atera bundle directory, experiment.spatial or transcripts.zarr.zip: native zarr input, "
+            "10x-compatible transcript IDs, gene_category control filtering and packed cell_id prior. "
+            "Replaces the coordinates argument");
+        for (auto* a : {xenium, merscope, cosmx, atera})
+            for (auto* b : {xenium, merscope, cosmx, atera}) if (a != b) a->excludes(b);
         sub->add_option("--coordinate-scale", opts.molecules.coordinate_scale,
             "Micrometres per x/y coordinate unit of the input, e.g. the pixel size "
             "(default: 1; coordinate bounds are in micrometres)")->check(CLI::PositiveNumber);
@@ -1759,7 +1762,7 @@ int main(int argc, char* argv[]) {
 
     run->add_option("coordinates", run_coordinates,
         "CSV/Parquet molecule table, or a Xenium experiment.xenium manifest. "
-        "With --xenium/--merscope/--cosmx, the only positional argument is the prior "
+        "With --xenium/--merscope/--cosmx/--atera, the only positional argument is the prior "
         "segmentation ('none' for no prior)")
         ->required(!has_platform);
     run->add_option("prior_segmentation", run_prior_seg,

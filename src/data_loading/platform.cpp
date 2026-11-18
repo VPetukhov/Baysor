@@ -1,6 +1,7 @@
 #include "baysor/data_loading/platform.h"
 
 #include "baysor/data_loading/data.h"
+#include "baysor/data_loading/atera.h"
 #include "baysor/utils/docs_links.h"
 #include "baysor/utils/jpeg2000.h"
 
@@ -326,6 +327,45 @@ PlatformPreset detect_xenium(const fs::path& path) {
 }
 
 // ---------------------------------------------------------------------------
+// Atera: native micron coordinates, not pixels or z-plane indices.
+// ---------------------------------------------------------------------------
+
+PlatformPreset detect_atera(const fs::path& path) {
+    PlatformPreset p;
+    p.platform = Platform::Atera;
+    if (!is_dir(path) && !is_file(path)) fail(p.platform, "'" + path.string() + "' does not exist.");
+    fs::path dir = is_dir(path) ? path : path.parent_path();
+    if (dir.empty()) dir = ".";
+    if (is_dir(path) && !is_file(dir / "experiment.spatial") && is_dir(dir / "outs")) dir /= "outs";
+    const auto manifest = !is_dir(path) && path.extension() == ".spatial" ? path : dir / "experiment.spatial";
+    fs::path transcripts = dir / "transcripts.zarr.zip";
+    std::string version;
+    if (is_file(manifest)) {
+        try {
+            std::ifstream in(manifest);
+            const auto j = nlohmann::json::parse(in);
+            version = j.value("analysis_sw_version", "");
+            if (j.contains("explorer_files") && j["explorer_files"].contains("transcripts_zarr_filepath"))
+                transcripts = dir / j["explorer_files"]["transcripts_zarr_filepath"].get<std::string>();
+        } catch (const std::exception& e) {
+            fail(p.platform, "cannot parse '" + manifest.string() + "': " + e.what());
+        }
+    }
+    if (!is_dir(path) && path.extension() != ".spatial") transcripts = path;
+    if (!is_file(transcripts) || !is_atera_transcripts(transcripts.string()))
+        fail(p.platform, "expected a bundle directory, experiment.spatial, or transcripts.zarr.zip: '" + path.string() + "'");
+    // Validate the schema and feature count before setting any defaults.
+    AteraReader reader(transcripts.string());
+    p.bundle_dir = dir.string(); p.transcripts_path = transcripts.string();
+    p.description = "10x Atera bundle" + (version.empty() ? std::string(" (no experiment.spatial)") : " (" + version + ")");
+    p.x_col = "x_location"; p.y_col = "y_location"; p.z_col = "z_location"; p.gene_col = "feature_name";
+    p.qv_col = "quality_score"; // no unproven default threshold; --min-qv remains available
+    p.coordinate_note = "micrometres (native location; no pixel_size/z_step_size scaling)";
+    p.prior_column = "cell_id"; p.unassigned_label = "UNASSIGNED";
+    return p;
+}
+
+// ---------------------------------------------------------------------------
 // MERSCOPE
 // ---------------------------------------------------------------------------
 
@@ -574,6 +614,7 @@ std::string platform_flag(Platform platform) {
         case Platform::Xenium: return "--xenium";
         case Platform::Merscope: return "--merscope";
         case Platform::Cosmx: return "--cosmx";
+        case Platform::Atera: return "--atera";
     }
     return "";  // GCOVR_EXCL_LINE: unreachable
 }
@@ -583,6 +624,7 @@ std::string platform_name(Platform platform) {
         case Platform::Xenium: return "Xenium";
         case Platform::Merscope: return "MERSCOPE";
         case Platform::Cosmx: return "CosMx";
+        case Platform::Atera: return "Atera";
     }
     return "";  // GCOVR_EXCL_LINE: unreachable
 }
@@ -593,6 +635,7 @@ PlatformPreset detect_platform_bundle(Platform platform, const std::string& path
         case Platform::Xenium: return detect_xenium(path);
         case Platform::Merscope: return detect_merscope(path);
         case Platform::Cosmx: return detect_cosmx(path);
+        case Platform::Atera: return detect_atera(path);
     }
     fail(platform, "unknown platform");  // GCOVR_EXCL_LINE: unreachable
 }
@@ -631,7 +674,8 @@ std::string platform_summary(const PlatformPreset& preset, bool with_prior) {
     if (!preset.z_coordinate_note.empty()) s << "; z: " << preset.z_coordinate_note;
     s << "; filters: ";
     if (preset.min_qv >= 0.0) s << preset.qv_col << " >= " << format_number(preset.min_qv) << ", ";
-    s << "exclude " << preset.exclude_genes;
+    if (preset.platform == Platform::Atera) s << "exclude gene_category is_gene=false; no default quality cutoff";
+    else s << "exclude " << preset.exclude_genes;
     if (!with_prior) {
         // preview / segfree do not use a prior
     } else if (!preset.prior_column.empty()) {
@@ -645,6 +689,8 @@ std::string platform_summary(const PlatformPreset& preset, bool with_prior) {
 }
 
 std::string platform_explicit_args(const PlatformPreset& preset, bool with_prior, bool with_image) {
+    if (preset.platform == Platform::Atera)
+        return "none: native Atera zarr input and gene_category filtering require --atera (no CSV-column equivalent)";
     std::vector<std::string> a;
     a.push_back(shell_word(preset.transcripts_path));
     if (with_prior && !preset.prior_column.empty()) a.push_back(":" + preset.prior_column);

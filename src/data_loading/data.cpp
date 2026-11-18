@@ -1,4 +1,5 @@
 #include "baysor/data_loading/data.h"
+#include "baysor/data_loading/atera.h"
 #include "baysor/data_loading/prior_segmentation.h"
 #include "baysor/utils/general.h"
 
@@ -16,6 +17,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <climits>
 #include <limits>
 #include <numeric>
 #include <regex>
@@ -1626,6 +1628,18 @@ void scan_dataset(
     const std::function<void(const ScannedRow&)>& callback,
     std::int64_t* rows_out
 ) {
+    if (is_atera_transcripts(path)) {
+        AteraReader reader(path);
+        reader.scan([&](const AteraRow& r) {
+            const double x = r.x * opts.coordinate_scale, y = r.y * opts.coordinate_scale;
+            const double z = r.z * opts.z_coordinate_scale;
+            if (!reader.is_gene()[r.gene] || !row_passes_static_filters(
+                    x, y, !opts.force_2d, z, true, r.qv, opts)) return;
+            callback(ScannedRow{x, y, z, r.qv, !opts.force_2d, true, reader.genes()[r.gene]});
+        }, false);
+        if (rows_out) *rows_out = static_cast<std::int64_t>(reader.n_rows());
+        return;
+    }
     const InputFormat fmt = input_format(path);
     std::int64_t rows = 0;
 
@@ -1753,11 +1767,130 @@ RawTableData read_tabular_file(const std::string& path, const MoleculeInputOptio
     return raw;
 }
 
+namespace {
+
+// Match the converter's signed int64 spelling of packed cell IDs, but never
+// cast through double (adjacent IDs above 2^53 must remain distinct).
+std::string atera_cell_label(std::uint64_t id) {
+    if (id <= std::uint64_t(INT64_MAX)) return std::to_string(id);
+    return "-" + std::to_string(~id + 1);
+}
+
+MoleculeData load_atera(const std::string& path, const MoleculeInputOptions& opts,
+                        const PriorInputOptions& prior) {
+    if (opts.x_col != "x_location" || opts.y_col != "y_location" ||
+        (!opts.force_2d && opts.z_col != "z_location") || opts.gene_col != "feature_name" ||
+        (opts.min_qv >= 0 && opts.qv_col != "quality_score")) {
+        throw std::runtime_error("Atera: fixed native fields; use --atera without overriding column names");
+    }
+    const bool with_prior = prior.type == PriorInputType::Column;
+    if (with_prior && (prior.column_name != "cell_id" || !prior.fov_column.empty()))
+        throw std::runtime_error("Atera: the only supported native prior column is :cell_id (no FOV column)");
+    AteraReader reader(path);
+    const auto& names = reader.genes();
+    std::vector<std::int64_t> counts(names.size(), 0);
+    auto patterns = compile_gene_patterns(split_string_list(opts.exclude_genes));
+    std::vector<bool> allowed(names.size());
+    std::string excluded;
+    for (std::size_t g = 0; g < names.size(); ++g) {
+        allowed[g] = reader.is_gene()[g] && !matches_any_gene_pattern(names[g], patterns);
+        if (!reader.is_gene()[g]) excluded += (excluded.empty() ? "" : ",") + names[g];
+    }
+    spdlog::info("Atera: {} rows; transcript IDs {}; gene_category excludes {} features: {}",
+                 reader.n_rows(), reader.stored_ids() ? "stored (all tiles)" : "generated in grid_keys order (all rows)",
+                 std::count(reader.is_gene().begin(), reader.is_gene().end(), false), excluded);
+    InputValidator validator;
+    auto passes = [&](const AteraRow& r) {
+        return allowed[r.gene] && row_passes_static_filters(r.x * opts.coordinate_scale,
+            r.y * opts.coordinate_scale, !opts.force_2d, r.z * opts.z_coordinate_scale, true, r.qv, opts);
+    };
+    reader.scan([&](const AteraRow& r) {
+        const auto row = ++validator.total_rows;
+        bool bad = false;
+        auto check = [&](double v, const char* col) {
+            if (!std::isfinite(v)) { validator.record(col, ProblemKind::NonFinite, row); bad = true; }
+        };
+        check(r.x * opts.coordinate_scale, "x"); check(r.y * opts.coordinate_scale, "y");
+        if (!opts.force_2d) check(r.z * opts.z_coordinate_scale, "z");
+        if (opts.min_qv >= 0) check(r.qv, "quality_score");
+        if (bad) { ++validator.bad_rows; return; }
+        if (passes(r)) ++counts[r.gene];
+    }, false);
+    handle_input_problems(validator, opts.ignore_input_errors);
+    MoleculeData data;
+    std::uint64_t kept = 0;
+    for (std::size_t g = 0; g < names.size(); ++g) {
+        if (counts[g] > 0 && counts[g] >= opts.min_molecules_per_gene) {
+            data.gene_names.push_back(names[g]); kept += counts[g];
+        }
+    }
+    // The segmentation algorithms currently use int molecule indices. Crops
+    // of billion-row stores are supported; do not overflow on a full load.
+    if (kept > std::uint64_t(INT_MAX)) throw std::runtime_error("Atera: more than INT_MAX retained molecules; use a crop");
+    std::sort(data.gene_names.begin(), data.gene_names.end());
+    std::vector<int> gene_ids(names.size(), 0);
+    for (std::size_t g = 0; g < names.size(); ++g) {
+        const auto it = std::lower_bound(data.gene_names.begin(), data.gene_names.end(), names[g]);
+        if (it != data.gene_names.end() && *it == names[g]) gene_ids[g] = int(it - data.gene_names.begin()) + 1;
+    }
+    data.source_coordinates_exact = true;
+    data.x.reserve(kept); data.y.reserve(kept); data.gene.reserve(kept);
+    data.source_transcript_id.reserve(kept);
+    if (!opts.force_2d) data.z.reserve(kept);
+    if (with_prior) data.prior_segmentation.reserve(kept);
+    std::unordered_map<std::uint64_t, int> prior_ids;
+    std::vector<std::string> prior_names;
+    reader.scan([&](const AteraRow& r) {
+        if (!gene_ids[r.gene] || !passes(r)) return;
+        data.x.push_back(r.x * opts.coordinate_scale); data.y.push_back(r.y * opts.coordinate_scale);
+        if (!opts.force_2d) data.z.push_back(r.z * opts.z_coordinate_scale);
+        data.gene.push_back(gene_ids[r.gene]);
+        data.source_transcript_id.push_back(r.transcript_id);
+        if (with_prior) {
+            int label = 0;
+            if (r.cell_id != UINT64_MAX) {
+                auto it = prior_ids.find(r.cell_id);
+                if (it == prior_ids.end()) {
+                    const auto name = atera_cell_label(r.cell_id);
+                    label = is_unassigned_prior_value(name, prior.unassigned_label) ? 0 : int(prior_names.size()) + 1;
+                    it = prior_ids.emplace(r.cell_id, label).first;
+                    if (label) prior_names.push_back(name);
+                }
+                label = it->second;
+            }
+            data.prior_segmentation.push_back(label);
+        }
+    }, with_prior);
+    if (with_prior) {
+        // Same lexical dictionary order as tabular priors, without a string
+        // allocation for every transcript or loss of packed 64-bit precision.
+        std::vector<std::size_t> order(prior_names.size());
+        std::iota(order.begin(), order.end(), 0);
+        std::sort(order.begin(), order.end(), [&](auto a, auto b) { return prior_names[a] < prior_names[b]; });
+        std::vector<int> remap(order.size());
+        for (std::size_t i = 0; i < order.size(); ++i) remap[order[i]] = int(i) + 1;
+        data.n_prior_units_input = static_cast<int>(order.size());
+        for (auto& label : data.prior_segmentation) if (label) label = remap[label - 1];
+        spdlog::info("Parsed {} prior segments ({} unassigned molecules)", data.n_prior_units_input,
+                     std::count(data.prior_segmentation.begin(), data.prior_segmentation.end(), 0));
+        filter_segmentation_labels(data.prior_segmentation, prior.min_molecules_per_segment);
+    }
+    if (!data.z.empty() && std::all_of(data.z.begin(), data.z.end(), [&](double z) { return z == data.z.front(); }))
+        data.z.clear();
+    return data;
+}
+} // namespace
+
 MoleculeData load_molecules(
     const std::string& path,
     const MoleculeInputOptions& opts,
     const PriorInputOptions& prior_opts
 ) {
+    if (is_atera_transcripts(path)) {
+        auto data = load_atera(path, opts, prior_opts);
+        apply_requested_gene_map(data, opts);
+        return data;
+    }
     MoleculeData data;
     const bool load_prior_column = prior_opts.type == PriorInputType::Column && !prior_opts.column_name.empty();
     const std::string& prior_column_name = prior_opts.column_name;
