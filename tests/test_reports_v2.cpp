@@ -763,6 +763,45 @@ TEST(StainImage, SixteenBitTiledCompressedAndRgb) {
     EXPECT_NEAR(out[0][0], (std::fmod(1000.0, 256.0) + std::fmod(1100.0, 256.0) + std::fmod(1200.0, 256.0)) / 3.0, 1e-3);
 }
 
+// A window that starts in the middle of a compressed strip: TIFFReadScanline
+// cannot seek there ("Compression algorithm does not support random access"),
+// so the reader decodes whole strips. This is the normal case for a
+// whole-slide morphology image with a cropped or filtered molecule table.
+TEST(StainImage, WindowInsideACompressedStrip) {
+    TempDir tmp("stain_midstrip");
+    auto value = [](int, int x, int y, int) { return 100.0 * x + y; };
+    for (uint16_t comp : {static_cast<uint16_t>(COMPRESSION_ADOBE_DEFLATE),
+                          static_cast<uint16_t>(COMPRESSION_NONE)}) {
+        TiffSpec ts;
+        ts.width = 20; ts.height = 40; ts.bits = 16; ts.compression = comp;
+        const std::string path = tmp.file("strip" + std::to_string(comp) + ".tif");
+        write_tiff(path, ts, value);  // 7 rows per strip
+        // Image rows 10..17: strip 1 holds rows 7..13, the window starts inside it.
+        baysor::RasterWindow w{0.0, 10.0, 1.0, 20, 8};
+        baysor::StainImageInfo info;
+        const auto out = baysor::read_stain_windows({"dapi", path, 1.0, 0.0, 0.0}, {w}, &info);
+        ASSERT_EQ(out.size(), 1u);
+        ASSERT_EQ(out[0].size(), 20u * 8u);
+        for (int j = 0; j < 8; ++j) {
+            for (int i = 0; i < 20; ++i) {
+                // One output pixel per image pixel: row 10 + j of the image.
+                EXPECT_NEAR(out[0][j * 20 + i], 100.0 * i + 10.0 + j, 1e-3) << i << "," << j;
+            }
+        }
+        // A single row inside the strip, and one across the strip boundary.
+        const auto one = baysor::read_stain_windows({"dapi", path, 1.0, 0.0, 0.0},
+                                                     {baysor::RasterWindow{0.0, 12.0, 1.0, 20, 1}});
+        for (int i = 0; i < 20; ++i) EXPECT_NEAR(one[0][i], 100.0 * i + 12.0, 1e-3) << i;
+        const auto across = baysor::read_stain_windows({"dapi", path, 1.0, 0.0, 0.0},
+                                                        {baysor::RasterWindow{0.0, 13.0, 1.0, 20, 2}});
+        // Rows 13 and 14: the strip boundary is between them.
+        for (int i = 0; i < 20; ++i) {
+            EXPECT_NEAR(across[0][i], 100.0 * i + 13.0, 1e-3) << i;
+            EXPECT_NEAR(across[0][20 + i], 100.0 * i + 14.0, 1e-3) << i;
+        }
+    }
+}
+
 TEST(StainImage, ErrorsAndContrast) {
     EXPECT_THROW(baysor::read_stain_windows({"x", "/nonexistent/x.tif", 1.0}, {}), std::runtime_error);
     EXPECT_THROW(baysor::read_stain_windows({"x", "/nonexistent/x.tif", 0.0}, {}), std::runtime_error);

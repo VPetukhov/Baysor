@@ -3,12 +3,13 @@
 // Stain images (DAPI, membrane, ...) shown under the molecules in the HTML
 // reports. Images are used only for display.
 //
-// A TIFF is read once, row by row (strips or tiles), and resampled on the
+// A TIFF is read once (whole strips or rows of tiles) and resampled on the
 // fly into a list of report windows: within a page every output pixel is the
 // mean of the image pixels whose centres fall into it (the nearest pixel when
 // the window is finer than the image), and pages are combined with a maximum
-// projection. Memory is two float buffers per window plus one image row (or
-// one row of tiles), so a stack is never held in memory.
+// projection. Memory is two float buffers per window plus one decoded strip
+// (or one row of tiles), so a stack is never held in memory and only the
+// strips that intersect the windows are decoded.
 
 #include "baysor/reporting/report_image.h"
 #include "baysor/reporting/report_raster.h"
