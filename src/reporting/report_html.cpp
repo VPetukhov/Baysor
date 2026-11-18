@@ -23,6 +23,12 @@ header.top a{color:var(--accent);text-decoration:none;font-size:13px}
 main{padding:10px 20px 40px;max-width:1500px}
 h2{border-bottom:2px solid var(--fg);padding-bottom:3px;margin-top:34px}
 h3{margin:18px 0 6px}
+/* A figure block: one figure, or a set of figures drawn together, with its
+   "How to read" paragraph. The sticky control rows below are bounded by this
+   block, so they scroll away with their section instead of covering the next. */
+.fig{position:relative;margin:6px 0 18px;min-width:0}
+p.howto{background:#f1f5fa;border-left:3px solid #9db8d6;border-radius:0 4px 4px 0;padding:6px 10px;margin:6px 0 8px;color:var(--fg);font-size:13px}
+p.howto b{color:var(--accent)}
 p.note,.cap{color:var(--muted);font-size:12.5px;margin:4px 0}
 code{overflow-wrap:anywhere;white-space:pre-wrap}
 img,svg{max-width:100%}
@@ -62,6 +68,7 @@ details.fold[open]>summary{margin-bottom:8px}
 .coord{position:absolute;left:8px;bottom:6px;right:8px;font-size:12px;background:rgba(255,255,255,.88);padding:2px 6px;border-radius:3px;z-index:5;pointer-events:none;width:max-content;max-width:calc(100% - 16px)}
 .readout{font-size:13px;min-height:2.6em;padding:4px 2px;color:var(--fg)}
 svg.boxes rect{fill:none;stroke:#ff2d55;stroke-width:2}
+svg.boxes a{cursor:pointer}
 svg.boxes text{fill:#ff2d55;font-weight:700;paint-order:stroke;stroke:#fff;font-family:sans-serif}
 .layers{position:relative;width:100%;aspect-ratio:1/1;background:#fff;isolation:isolate;cursor:zoom-in;overflow:hidden}
 .layers>img,.layers>svg{position:absolute;left:0;top:0;width:100%;height:100%;max-width:none}
@@ -202,7 +209,7 @@ function readout(v,sx,sy,retry){
 // ---- pan / pinch / wheel / double-tap viewer (Pointer Events)
 function initViewer(v){
   if(v._init){ v._fit(); return; } v._init=true;
-  var st=v.querySelector('.stage'), s=1, tx=0, ty=0, ptrs=new Map(), g=null, moved=false, lastTap=0;
+  var st=v.querySelector('.stage'), s=1, tx=0, ty=0, ptrs=new Map(), g=null, moved=false, lastTap=0, downLink=null;
   var labels=st.querySelectorAll('svg.boxes text'), rects=st.querySelectorAll('svg.boxes rect');
   function W(){return +st.dataset.w;} function H(){return +st.dataset.h;}
   function apply(){ st.style.transform='translate('+tx+'px,'+ty+'px) scale('+s+')'; v.classList.toggle('px',s>=2);
@@ -217,6 +224,9 @@ function initViewer(v){
   v._fit=fit;
   v.addEventListener('wheel',function(e){ e.preventDefault(); var p=rel(e); zoomAt(Math.exp(-e.deltaY*0.0015),p.x,p.y); },{passive:false});
   v.addEventListener('pointerdown',function(e){ if(e.target.closest('.vctl')) return; if(e.pointerType==='mouse'&&e.target.closest('a')) return;
+    // The captured pointer is delivered to the viewer, so the click never
+    // reaches an inset box link on touch: remember the box under the finger.
+    downLink=e.target.closest&&e.target.closest('svg.boxes a');
     try{ v.setPointerCapture(e.pointerId); }catch(_){}
     if(ptrs.size===0) moved=false; ptrs.set(e.pointerId,rel(e)); start(); v.classList.add('drag'); });
   v.addEventListener('pointermove',function(e){
@@ -228,12 +238,13 @@ function initViewer(v){
       s=ns; tx=m.x-sx*s; ty=m.y-sy*s; apply(); } });
   function up(e){ if(!ptrs.has(e.pointerId)) return; var pan=g&&g.t==='pan'; ptrs.delete(e.pointerId);
     if(ptrs.size>0){ start(); return; } v.classList.remove('drag'); g=null;
+    var link=downLink; downLink=null;
     if(!pan||moved||e.type==='pointercancel') return;
     var now=Date.now(), q=rel(e);
     if(e.pointerType!=='mouse'&&now-lastTap<350){ lastTap=0; fit(); return; }
     lastTap=now;
-    var a=e.target.closest&&e.target.closest('a');
-    if(a&&e.pointerType!=='mouse'){ location.hash=a.getAttribute('href'); return; }
+    var a=link||(e.target.closest&&e.target.closest('svg.boxes a'));
+    if(a){ location.hash=a.getAttribute('href'); return; }
     var t=readout(v,(q.x-tx)/s,(q.y-ty)/s); if(e.pointerType!=='mouse'&&t) showTip(t,e.clientX,e.clientY); }
   v.addEventListener('pointerup',up); v.addEventListener('pointercancel',up);
   v.addEventListener('dblclick',function(e){ if(e.target.closest('.vctl')) return; var p=rel(e); zoomAt(2,p.x,p.y); });
@@ -266,6 +277,17 @@ function openBox(layers){
   st.dataset.w=w; st.dataset.h=h; st.dataset.x0=layers.dataset.x0; st.dataset.y0=layers.dataset.y0; st.dataset.p=layers.dataset.p;
   m.style.display='flex'; initViewer(v);
 }
+// Sticky control rows stick while their own figure is on screen. The sticky
+// box ends with the figure, but the last part of the row would still peek out
+// from under the sticky header; hide it as soon as the figure has scrolled
+// past, and show it again on the way back.
+function stickies(){
+  document.querySelectorAll('main .ctl').forEach(function(c){
+    if(getComputedStyle(c).position!=='sticky'){ c.style.visibility=''; return; }
+    var p=c.parentElement.getBoundingClientRect(), top=parseFloat(getComputedStyle(c).top)||0;
+    c.style.visibility=(p.bottom<top+c.offsetHeight+2)?'hidden':'';
+  });
+}
 function openFold(){ var id=decodeURIComponent(location.hash.slice(1)); var d=id&&document.getElementById(id); if(d) openFolds(d); }
 addEventListener('hashchange',function(){ openFold(); goTo(decodeURIComponent(location.hash.slice(1)),false); });
 document.addEventListener('DOMContentLoaded',function(){
@@ -284,7 +306,9 @@ document.addEventListener('DOMContentLoaded',function(){
   document.addEventListener('click',function(e){ var t=e.target.closest&&e.target.closest('svg.chart rect,svg.chart circle,svg.chart polyline');
     var ti=t&&t.querySelector('title'); if(ti) showTip(ti.textContent,e.clientX,e.clientY); else if(!e.target.closest('.viewer')) hideTip(); });
   document.addEventListener('scroll',hideTip,{passive:true});
-  addEventListener('resize',function(){ document.querySelectorAll('.viewer').forEach(function(v){ if(v._fit) v._fit(); }); });
+  addEventListener('resize',function(){ document.querySelectorAll('.viewer').forEach(function(v){ if(v._fit) v._fit(); }); stickies(); });
+  document.addEventListener('scroll',stickies,{passive:true});
+  stickies();
 });
 })();
 )JS";
@@ -532,6 +556,14 @@ std::string px(double v) {
 } // namespace
 
 std::string esc(const std::string& s) { return xml_escape(s); }
+
+std::string how_to_read(const std::string& text) {
+    return "<p class=\"howto\"><b>How to read:</b> " + text + "</p>";
+}
+
+std::string figure_block(const std::string& id, const std::string& howto, const std::string& body) {
+    return "<div class=\"fig\" data-fig=\"" + esc(id) + "\">" + how_to_read(howto) + body + "</div>";
+}
 
 std::string count_text(long long v) {
     std::string digits = std::to_string(v < 0 ? -v : v);
@@ -829,7 +861,8 @@ std::string overview_viewer(const Context& c, const std::string& id, const Raste
             const RasterWindow& w = insets[q].win;
             const double l = (w.x0 - stage.x0) / stage.um_per_px, t = (w.y0 - stage.y0) / stage.um_per_px;
             const double ww = w.width * w.um_per_px / stage.um_per_px;
-            s += "<a href=\"#" + inset_id_prefix + std::to_string(q + 1) + "\"><title>#" + std::to_string(q + 1) + " " +
+            s += "<a class=\"spot\" href=\"#" + inset_id_prefix + std::to_string(q + 1) +
+                 "\" pointer-events=\"all\"><title>#" + std::to_string(q + 1) + " " +
                  esc(insets[q].title) + "</title><rect x=\"" + px(l) + "\" y=\"" + px(t) + "\" width=\"" + px(ww) +
                  "\" height=\"" + px(ww) + "\"/><text x=\"" + px(l) + "\" y=\"" + px(t) + "\" dx=\"0.25em\" dy=\"1em\" font-size=\"" +
                  px(fs) + "\">" + std::to_string(q + 1) + "</text></a>";
@@ -959,7 +992,8 @@ std::string map_viewer(const std::string& id, const RasterWindow& win, const std
             const RasterWindow& w = insets[q].win;
             const double l = (w.x0 - win.x0) / win.um_per_px, t = (w.y0 - win.y0) / win.um_per_px;
             const double ww = w.width * w.um_per_px / win.um_per_px;
-            s += "<a href=\"#" + inset_id_prefix + std::to_string(q + 1) + "\"><title>#" + std::to_string(q + 1) + " " +
+            s += "<a class=\"spot\" href=\"#" + inset_id_prefix + std::to_string(q + 1) +
+                 "\" pointer-events=\"all\"><title>#" + std::to_string(q + 1) + " " +
                  esc(insets[q].title) + "</title><rect x=\"" + px(l) + "\" y=\"" + px(t) + "\" width=\"" + px(ww) +
                  "\" height=\"" + px(ww) + "\"/><text x=\"" + px(l) + "\" y=\"" + px(t) +
                  "\" dx=\"0.25em\" dy=\"1em\" font-size=\"15\">" + std::to_string(q + 1) + "</text></a>";

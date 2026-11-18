@@ -150,6 +150,19 @@ std::string count_text(long long v);
 /// Key/value summary table.
 std::string kv_table(const std::vector<std::pair<std::string, std::string>>& rows);
 
+/// Standard "How to read" paragraph of a figure: what is plotted, what a good
+/// result looks like, what a bad one means and which interaction helps. The
+/// text also carries the factual definitions of the figure (bandwidths,
+/// thresholds), so a figure never gets a second, repeating note.
+std::string how_to_read(const std::string& text);
+
+/// Wrap one figure, or a set of figures drawn together (a grid of histograms,
+/// a map viewer with its chips, an inset gallery), in the standard figure
+/// block: `<div class="fig" data-fig="id">` with the "How to read"
+/// paragraph first. Every figure container of the reports lives in one of
+/// these blocks, which is what the Reports test checks.
+std::string figure_block(const std::string& id, const std::string& howto, const std::string& body);
+
 struct Warning {
     int level = 1;  ///< 1 = warning, 2 = problem
     std::string text;
