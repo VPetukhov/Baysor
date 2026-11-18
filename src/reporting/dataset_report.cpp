@@ -515,8 +515,9 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
             "a strength above 0.25 raises a warning. Hover or tap a profile for the density at a position, and drag "
             "or pinch across it to zoom the x axis onto a suspected seam. Molecule density per µm² of tissue, "
             "2 µm bins; the report high-passes each profile (22 µm window, which removes broad tissue structure) "
-            "and tests the autocorrelation over periods of 40–600 µm. The density, confidence" +
-                std::string(d.is_3d() ? " and mean-z" : "") + " layers of the overview show the same in 2D.",
+            "and tests the autocorrelation over periods of 40–600 µm. " +
+                std::string(d.is_3d() ? "The density, confidence and mean-z layers" : "The density and confidence layers") +
+                " of the overview show the same in 2D.",
             prof);
     }
     if (d.is_3d()) {

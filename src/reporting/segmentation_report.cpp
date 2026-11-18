@@ -81,12 +81,12 @@ PriorStats prior_stats(const Context& c) {
 // documentation instead of printing it.
 std::string drift_note(const BmmStabilityStats& s) {
     if (!s.has_drift()) return {};
-    const std::string amount = "Cell count changed by " + fmt("%.1f", 100.0 * s.cell_drift) +
-                               "% over the last " + std::to_string(s.drift_iters) + " iterations (" +
+    const std::string amount = "changed by " + fmt("%.1f", 100.0 * s.cell_drift) + "% over the last " +
+                               std::to_string(s.drift_iters) + " iterations (" +
                                std::to_string(s.n_cells_end) + " cells)";
-    if (s.cell_drift <= 0.02) return "Cell count stable: " + amount + ". ";
-    return "Cell count still drifting: " + amount + ". This is normal for Baysor's stochastic optimisation; more "
-           "iterations change the result but are not expected to improve it (see <a href=\"" +
+    if (s.cell_drift <= 0.02) return "The cell count is stable: " + amount + ". ";
+    return "The cell count is still drifting: " + amount + ". This is normal for Baysor's stochastic "
+           "optimisation; more iterations change the result but are not expected to improve it (see <a href=\"" +
            docs_url("run", "choosing-iters") +
            "\" target=\"_blank\" rel=\"noopener\">choosing the number of iterations</a>). ";
 }
