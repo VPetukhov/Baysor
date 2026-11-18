@@ -9,9 +9,11 @@ Baysor writes two browser reports:
 
 Each report is **one self-contained HTML file**. Images are inlined as PNG
 (molecules, maps) or JPEG (stain images), charts are inline SVG, and a small
-inline script provides pan/zoom and layer switches. Nothing is loaded from the
-network, so the reports work offline, on air-gapped clusters and as e-mail
-attachments. Open them in any current browser.
+inline script provides pan/zoom and layer switches. The convergence charts and
+the density profiles have crosshair tooltips and an x-axis zoom (see
+[Convergence](#convergence)). Nothing is loaded from the network, so the reports
+work offline, on air-gapped clusters and as e-mail attachments. Open them in any
+current browser.
 
 ## Dataset report
 
@@ -82,7 +84,9 @@ noise fraction (after `run`), the most enriched genes and the main clusters.
   field-of-view seams show up as sharp dips or peaks at a fixed spacing. The
   report high-passes each profile (22 µm window, which removes broad tissue
   structure such as villi or layers) and warns when its autocorrelation has a
-  peak above 0.25 at a period of 40–600 µm.
+  peak above 0.25 at a period of 40–600 µm. Hover or tap a profile for the
+  density at a position, and drag (or pinch) to zoom into a seam: the y axis
+  rescales to the zoomed range.
 - Molecules per z plane (or a z histogram for continuous z).
 - The noise model: distances to the k-th nearest molecule with the fitted
   intracellular and background components, and the molecule-confidence
@@ -164,6 +168,16 @@ statistics: the per-iteration reassignment (sampling noise, averaged over whole
 3-iteration split periods) and the cell-count drift over the last 100
 iterations. The BMM loop is stochastic and has a dataset-specific change floor,
 so a non-zero reassignment is expected and does not mean the result is wrong.
+
+All three charts are interactive: hover with a mouse (or tap on a phone) for a
+crosshair at the nearest iteration and a tooltip with the value of every series,
+formatted like the axis. Drag a horizontal range — or scroll, pinch with two
+fingers, or use the `+` / `−` buttons — to zoom the x axis; the y axis rescales
+to the data in the range, so the small changes of the late iterations become
+readable, and the ticks are redrawn for the new range. `reset` (also a
+double-click or a double-tap) restores the full range. Each chart zooms on its
+own, tooltips keep working while zoomed, and the charts are plain SVG, so they
+still render with JavaScript switched off.
 
 **NCV manifold.** UMAP of the anchor molecules of the NCV colour embedding,
 coloured by NCV colour and by cluster.
@@ -321,6 +335,7 @@ molecules:
 | Map layers (QC maps, density / confidence / mean z) | ≤ 2 Mpx each, palette PNG, 1024 px tiles |
 | Gene and cluster maps | ≤ 1 Mpx each |
 | Cell outlines (overview and map views) | one palette PNG per view at the view's resolution, not per cell |
+| Interactive line charts | the plotted points as JSON: 17.5 KB at 500 iterations (tooltip and zoom), plus 8 KB of script shared by the page |
 
 Measured on a shared, heavily loaded host with 4 threads:
 
@@ -340,7 +355,9 @@ Measured on a shared, heavily loaded host with 4 threads:
 
 The budgets bound each report to about 25–30 MB on any slide: the overview
 gets coarser (about 2.6 µm/px for the lung slide), the insets stay at full
-resolution.
+resolution. The interactive charts add about 33 KB to a 500-iteration QC
+report (7.86 → 7.90 MB) and 21 KB to the dataset report; the static SVG stays
+in the file, so the charts render without JavaScript.
 
 The inset side follows the tissue density (about 25 000 molecules per inset,
 40–250 µm); the overview resolution is 0.5 µm/px unless the budget requires a

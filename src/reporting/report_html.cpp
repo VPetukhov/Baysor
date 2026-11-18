@@ -90,6 +90,19 @@ figure.inset figcaption b{color:var(--accent)}
 #lightbox .viewer{width:94vw;height:88vh;background:#fff}
 #lightbox .close{position:absolute;right:10px;top:4px;color:#fff;font-size:34px;line-height:1;cursor:pointer;z-index:101;min-width:44px;min-height:44px;text-align:center}
 #tip{position:fixed;z-index:200;background:rgba(20,24,28,.92);color:#fff;font-size:12.5px;padding:4px 8px;border-radius:4px;pointer-events:none;display:none;max-width:80vw}
+.cbox{position:relative}
+.cbox .cctl{display:none;gap:4px;align-items:center;justify-content:flex-end;font-size:12px;color:var(--muted);margin:0 0 2px}
+.cbox.ready .cctl{display:flex}
+.cbox .cctl .cx{margin-right:auto;font-variant-numeric:tabular-nums}
+.cbox .cctl button{font-size:13px;min-width:28px;min-height:26px;padding:1px 7px;border:1px solid #bbb;background:#fff;border-radius:4px;cursor:pointer;line-height:1.1}
+.cbox .cctl button:hover{background:#eef3f9}
+.cbox .cctl button:active{background:#e3ecf7}
+.cbox svg.chart.ready{cursor:crosshair;touch-action:pan-y;user-select:none;-webkit-user-select:none}
+#ctip{position:fixed;z-index:201;background:rgba(20,24,28,.92);color:#fff;font-size:12.5px;padding:5px 8px;border-radius:4px;pointer-events:none;display:none;max-width:80vw}
+#ctip .h{color:#c9d4de;margin-bottom:2px}
+#ctip .rows{display:grid;grid-template-columns:auto auto;column-gap:10px}
+#ctip .n{white-space:nowrap}
+#ctip .v{text-align:right;font-variant-numeric:tabular-nums}
 img.plain{max-width:100%;border:1px solid var(--line)}
 @media (max-width:700px){
  header.top{position:static;padding:6px 10px}
@@ -105,6 +118,7 @@ img.plain{max-width:100%;border:1px solid var(--line)}
  .ctl label{min-height:40px;padding:0 8px}
  .ctl input[type=radio],.ctl input[type=checkbox]{width:20px;height:20px}
  .vctl button{min-width:40px;min-height:40px;font-size:18px}
+ .cbox .cctl button{min-width:40px;min-height:40px;font-size:16px}
  header.top a{display:inline-flex;align-items:center;min-height:44px;padding:0 6px}
 }
 )CSS";
@@ -275,6 +289,240 @@ document.addEventListener('DOMContentLoaded',function(){
 })();
 )JS";
 
+const char* kChartScript = R"JS(
+(function(){
+'use strict';
+// Interactive line charts. The C++ renderer writes the plotted series into the
+// chart wrapper as JSON; this adds a crosshair tooltip and an x-axis zoom that
+// rescales the y axis, in place, on the static SVG. Without JavaScript the
+// static SVG stays as drawn by the renderer.
+var NS='http://www.w3.org/2000/svg', UID=0, TIP=null;
+function hideTip(){ if(TIP) TIP.style.display='none'; }
+function sig3(v){ return String(+v.toPrecision(3)); }
+// Same rules as format_number() in svg_charts.cpp, so tooltips read like the axes.
+function fnum(v){ if(!isFinite(v)) return 'NA'; var a=Math.abs(v);
+  if(a>=1e6) return sig3(v/1e6)+'M';
+  if(a>=1e4) return sig3(v/1e3)+'k';
+  if(a>=100||v===Math.floor(v)) return v.toFixed(0);
+  return sig3(v); }
+// Port of nice_ticks() from svg_charts.cpp.
+function nice(lo,hi,target){ var t=[]; if(!isFinite(lo)||!isFinite(hi)) return t;
+  if(hi<=lo){ t.push(lo); return t; }
+  var raw=(hi-lo)/Math.max(1,target||5), mag=Math.pow(10,Math.floor(Math.log10(raw))), r=raw/mag;
+  var step=(r<1.5?1:r<3?2:r<7?5:10)*mag;
+  for(var v=Math.ceil(lo/step-1e-9)*step; v<=hi+step*1e-9; v+=step) t.push(Math.abs(v)<step*1e-9?0:v);
+  return t; }
+function tipBox(){ if(!TIP){ TIP=document.createElement('div'); TIP.id='ctip'; document.body.appendChild(TIP); } return TIP; }
+function showTip(cx,cy,head,rows){
+  var t=tipBox(); t.textContent='';
+  var h=document.createElement('div'); h.className='h'; h.textContent=head; t.appendChild(h);
+  var g=document.createElement('div'); g.className='rows';
+  for(var i=0;i<rows.length;i++){
+    var a=document.createElement('div'); a.className='n';
+    var sw=document.createElement('span'); sw.className='sw'; sw.style.background=rows[i].c; a.appendChild(sw);
+    a.appendChild(document.createTextNode(rows[i].n));
+    var v=document.createElement('div'); v.className='v'; v.textContent=rows[i].v;
+    g.appendChild(a); g.appendChild(v);
+  }
+  t.appendChild(g); t.style.display='block';
+  var w=t.offsetWidth, hh=t.offsetHeight;
+  var left=Math.max(4,Math.min(innerWidth-w-4,cx+12)), top=cy-hh-12;
+  if(top<4) top=Math.min(innerHeight-hh-4,cy+16);
+  t.style.left=left+'px'; t.style.top=top+'px';
+}
+function initChart(box){
+  var svg=box.querySelector('svg.chart'); if(!svg) return;
+  var D; try{ D=JSON.parse(box.getAttribute('data-chart')||'null'); }catch(e){ return; }
+  if(!D||!D.s||!D.s.length||!D.px||!D.px.length) return;
+  var ml=+D.px[0], mt=+D.px[1], pw=+D.px[2], ph=+D.px[3];
+  var vb=(svg.getAttribute('viewBox')||'').split(/[ ,]+/).map(Number);
+  var VW=vb[2]>0?vb[2]:(ml+pw), VH=vb[3]>0?vb[3]:(mt+ph);
+  var LOG=!!D.lg, X0=+D.x0, X1=+D.x1, XS=(X1>X0?X1-X0:1);
+  var full=[X0,X1], dom=[X0,X1], yt0=0, yt1=1;
+  function ty(v){ return LOG?Math.log10(1+Math.max(0,v)):v; }
+  function unty(t){ return LOG?Math.pow(10,t)-1:t; }
+  function resetY(){ yt0=ty(+D.y0); yt1=ty(+D.y1); if(!(yt1>yt0)){ yt0=Math.min(0,yt0); yt1=yt0+1; } }
+  resetY();
+  var ser=D.s.map(function(s){ return {x:(s.x||D.x||[]), y:s.y||[], c:s.c||'#2f6db5', n:s.n||D.yl||'value'}; });
+  var ref=ser[0]; for(var q=1;q<ser.length;q++) if(ser[q].x.length>ref.x.length) ref=ser[q];
+  var grid=svg.querySelector('g.cg'), labs=svg.querySelector('g.cl'), polys=svg.querySelectorAll('polyline.ser');
+  if(!grid||!labs||!polys.length) return;
+  // Clip the series to the plot so a zoomed or reset chart never draws over
+  // the axes; keep the legend outside the clipped group.
+  var uid='cz'+(++UID), defs=document.createElementNS(NS,'defs');
+  defs.innerHTML='<clipPath id="'+uid+'"><rect x="'+ml+'" y="'+mt+'" width="'+pw+'" height="'+ph+'"/></clipPath>';
+  svg.insertBefore(defs,svg.firstChild);
+  var clip=document.createElementNS(NS,'g');
+  clip.setAttribute('clip-path','url(#'+uid+')');
+  svg.insertBefore(clip,polys[0]);
+  for(var i=0;i<polys.length;i++){ var ti=polys[i].querySelector('title'); if(ti) polys[i].removeChild(ti); clip.appendChild(polys[i]); }
+  var sel=document.createElementNS(NS,'rect');
+  sel.setAttribute('fill','#2f6db5'); sel.setAttribute('fill-opacity','0.12'); sel.setAttribute('stroke','#2f6db5');
+  sel.setAttribute('pointer-events','none'); sel.setAttribute('y',mt); sel.setAttribute('height',ph);
+  sel.style.display='none'; clip.appendChild(sel);
+  var cross=document.createElementNS(NS,'g'); cross.setAttribute('pointer-events','none'); cross.style.display='none';
+  var cxl=document.createElementNS(NS,'line');
+  cxl.setAttribute('stroke','#555'); cxl.setAttribute('stroke-width','1'); cxl.setAttribute('stroke-dasharray','3 3');
+  cxl.setAttribute('y1',mt); cxl.setAttribute('y2',mt+ph); cross.appendChild(cxl);
+  var dots=document.createElementNS(NS,'g'); cross.appendChild(dots);
+  svg.appendChild(cross);
+  function fx(v){ return v.toFixed(1); }
+  function sx(v){ return ml+(dom[1]>dom[0]?(v-dom[0])/(dom[1]-dom[0]):0.5)*pw; }
+  function sy(t){ return mt+ph-(yt1>yt0?(t-yt0)/(yt1-yt0):0.5)*ph; }
+  function syv(v){ return sy(Math.min(ty(v),yt1)); }
+  function valAt(u){ return dom[0]+(u-ml)/pw*(dom[1]-dom[0]); }
+  function ux(clientX){ var r=svg.getBoundingClientRect(); return (clientX-r.left)*(VW/(r.width||VW)); }
+  function uy(clientY){ var r=svg.getBoundingClientRect(); return (clientY-r.top)*(VH/(r.height||VH)); }
+  function yTicks(){ if(!LOG) return nice(yt0,yt1,5);
+    var t=[],p=1; for(;Math.log10(1+p)<=yt1+1e-9;p*=10) t.push(Math.log10(1+p));
+    if(yt0<=1e-9) t.unshift(0); return t; }
+  function points(s){
+    var lo=-1, hi=-1, i;
+    for(i=0;i<s.x.length;i++) if(s.x[i]>=dom[0]){ lo=i; break; }
+    for(i=s.x.length-1;i>=0;i--) if(s.x[i]<=dom[1]){ hi=i; break; }
+    if(lo<0||hi<0||hi<lo) return '';
+    var a=Math.max(0,lo-1), b=Math.min(s.x.length-1,hi+1), out=[];
+    for(i=a;i<=b;i++) if(isFinite(s.y[i])) out.push(fx(sx(s.x[i]))+','+fx(syv(s.y[i])));
+    return out.join(' ');
+  }
+  function draw(){
+    var xt=nice(dom[0],dom[1],5), yt=yTicks(), g='', l='', i, y;
+    for(i=0;i<yt.length;i++){ y=sy(yt[i]);
+      g+='<line x1="'+fx(ml)+'" x2="'+fx(ml+pw)+'" y1="'+fx(y)+'" y2="'+fx(y)+'"/>'; }
+    for(i=0;i<xt.length;i++) l+='<text x="'+fx(sx(xt[i]))+'" y="'+fx(mt+ph+14)+'" text-anchor="middle">'+fnum(xt[i])+'</text>';
+    for(i=0;i<yt.length;i++) l+='<text x="'+fx(ml-4)+'" y="'+fx(sy(yt[i])+4)+'" text-anchor="end">'+fnum(unty(yt[i]))+'</text>';
+    grid.innerHTML=g; labs.innerHTML=l;
+    for(i=0;i<polys.length&&i<ser.length;i++) polys[i].setAttribute('points',points(ser[i]));
+  }
+  function label(){ var c=box.querySelector('.cx'); if(c) c.textContent=fnum(dom[0])+'–'+fnum(dom[1]); }
+  // Fit the y axis to the points inside the x range (dropping the y_max cut of
+  // the full view, which only exists to keep the early iterations readable).
+  function rescaleY(){
+    if(dom[1]-dom[0]>=XS*(1-1e-9)){ resetY(); return; }
+    var lo=Infinity, hi=-Infinity;
+    for(var k=0;k<ser.length;k++){ var s=ser[k];
+      for(var i=0;i<s.x.length;i++) if(s.x[i]>=dom[0]&&s.x[i]<=dom[1]&&isFinite(s.y[i])){
+        var t=ty(s.y[i]); if(t<lo) lo=t; if(t>hi) hi=t; } }
+    if(!isFinite(lo)) return;
+    var a=Math.min(0,lo), b=hi>a?hi+0.05*(hi-a):a+1;
+    yt0=a; yt1=b;
+  }
+  var MIN=Math.max(XS/200,1e-9);
+  function setDom(a,b){
+    if(!(b>a)) return;
+    if(b-a<MIN){ var c=(a+b)/2; a=c-MIN/2; b=c+MIN/2; }
+    if(a<X0){ b+=X0-a; a=X0; }
+    if(b>X1){ a-=b-X1; b=X1; }
+    a=Math.max(a,X0); b=Math.min(b,X1);
+    if(!(b>a)) return;
+    dom=[a,b]; rescaleY(); draw(); label(); hideCross(); hideTip();
+  }
+  function reset(){ dom=[X0,X1]; resetY(); draw(); label(); hideCross(); hideTip(); }
+  function hideCross(){ cross.style.display='none'; }
+  function nearest(s,v){ var best=-1, bd=Infinity; for(var i=0;i<s.x.length;i++){ var d=Math.abs(s.x[i]-v); if(d<bd){ bd=d; best=i; } } return best; }
+  function hover(cx,cy){
+    var u=ux(cx), w=uy(cy);
+    if(u<ml-1||u>ml+pw+1||w<mt-1||w>mt+ph+1){ hideCross(); hideTip(); return; }
+    var v=valAt(Math.max(ml,Math.min(ml+pw,u)));
+    var i=nearest(ref,v); if(i<0||ref.x[i]<dom[0]||ref.x[i]>dom[1]){ hideCross(); hideTip(); return; }
+    var xv=ref.x[i], rows=[];
+    dots.textContent='';
+    for(var k=0;k<ser.length;k++){ var s=ser[k], j=nearest(s,xv); if(j<0) continue;
+      if(s.x[j]<dom[0]||s.x[j]>dom[1]) continue;
+      rows.push({c:s.c,n:s.n,v:fnum(s.y[j])});
+      var cy2=syv(s.y[j]);
+      if(cy2>=mt&&cy2<=mt+ph){
+        var c=document.createElementNS(NS,'circle');
+        c.setAttribute('cx',fx(sx(s.x[j]))); c.setAttribute('cy',fx(cy2)); c.setAttribute('r','2.6');
+        c.setAttribute('fill',s.c); dots.appendChild(c);
+      }
+    }
+    if(!rows.length){ hideCross(); hideTip(); return; }
+    cxl.setAttribute('x1',fx(sx(xv))); cxl.setAttribute('x2',fx(sx(xv)));
+    cross.style.display='';
+    showTip(cx,cy,(D.xl?D.xl+' ':'')+fnum(xv),rows);
+  }
+  var ptrs=new Map(), drag=null, pinch=null, lastTap=0;
+  function showSel(a,b){ sel.setAttribute('x',fx(Math.min(a,b))); sel.setAttribute('width',fx(Math.abs(b-a))); sel.style.display=''; }
+  function hideSel(){ sel.style.display='none'; }
+  svg.addEventListener('pointerdown',function(e){
+    if(e.pointerType==='mouse'&&e.button!==0) return;
+    var u=ux(e.clientX), w=uy(e.clientY);
+    if(u<ml||u>ml+pw||w<mt||w>mt+ph) return;
+    try{ svg.setPointerCapture(e.pointerId); }catch(_){}
+    ptrs.set(e.pointerId,{x:u,cx:e.clientX,cy:e.clientY});
+    hideCross(); hideTip();
+    if(ptrs.size===1){ drag={x0:u,moved:false}; }
+    else if(ptrs.size===2){ var p=Array.from(ptrs.values()), a=p[0], b=p[1];
+      pinch={d0:Math.max(1,Math.abs(a.x-b.x)), dom0:dom.slice(), mid:valAt((a.x+b.x)/2)};
+      drag=null; hideSel(); }
+  });
+  svg.addEventListener('pointermove',function(e){
+    if(!ptrs.has(e.pointerId)){
+      if(e.pointerType==='mouse'&&!drag) hover(e.clientX,e.clientY);
+      return;
+    }
+    var u=ux(e.clientX);
+    ptrs.set(e.pointerId,{x:u,cx:e.clientX,cy:e.clientY});
+    if(pinch){ var p=Array.from(ptrs.values()); if(p.length<2) return;
+      var d=Math.max(1,Math.abs(p[0].x-p[1].x)), f=pinch.d0/d;
+      if(!isFinite(f)||f<=0) return;
+      var o0=pinch.dom0, mid=pinch.mid;
+      setDom(mid-(mid-o0[0])*f, mid+(o0[1]-mid)*f);
+      return; }
+    if(drag){ var dx=u-drag.x0; if(Math.abs(dx)>6) drag.moved=true;
+      if(drag.moved){ showSel(drag.x0,u); hideCross(); hideTip(); } }
+  });
+  function up(e){
+    if(!ptrs.has(e.pointerId)) return;
+    ptrs.delete(e.pointerId);
+    try{ svg.releasePointerCapture(e.pointerId); }catch(_){}
+    if(pinch){ if(!ptrs.size) pinch=null; return; }
+    if(!drag) return;
+    var d=drag; drag=null; hideSel();
+    if(d.moved){ var a=d.x0, b=ux(e.clientX);
+      if(Math.abs(b-a)>8){ setDom(valAt(Math.min(a,b)),valAt(Math.max(a,b))); return; } }
+    if(e.type==='pointercancel') return;
+    if(e.pointerType==='mouse'){ hover(e.clientX,e.clientY); return; }
+    var now=Date.now();
+    if(now-lastTap<350){ lastTap=0; reset(); return; }
+    lastTap=now;
+    hover(e.clientX,e.clientY);
+    clearTimeout(box._ct); box._ct=setTimeout(hideTip,4000);
+  }
+  svg.addEventListener('pointerup',up);
+  svg.addEventListener('pointercancel',up);
+  svg.addEventListener('pointerleave',function(e){ if(e.pointerType==='mouse'&&!drag&&!pinch){ hideCross(); hideTip(); } });
+  svg.addEventListener('dblclick',function(e){ if(e.target.closest&&e.target.closest('button')) return; reset(); });
+  svg.addEventListener('wheel',function(e){
+    if(!e.deltaY) return;
+    e.preventDefault();
+    var v=valAt(Math.max(ml,Math.min(ml+pw,ux(e.clientX))));
+    var dy=e.deltaMode===1?e.deltaY*16:e.deltaY;
+    var f=Math.min(Math.max(Math.exp(dy*0.0015),0.25),4);
+    setDom(v-(v-dom[0])*f, v+(dom[1]-v)*f);
+  },{passive:false});
+  var btns=box.querySelectorAll('[data-cz]');
+  for(var b=0;b<btns.length;b++) btns[b].addEventListener('click',function(e){
+    e.preventDefault(); e.stopPropagation();
+    var cz=this.getAttribute('data-cz');
+    if(cz==='reset'){ reset(); return; }
+    var c=(dom[0]+dom[1])/2, f=(cz==='in'?0.55:1/0.55);
+    setDom(c-(c-dom[0])*f, c+(dom[1]-c)*f);
+  });
+  box.classList.add('ready'); svg.classList.add('ready'); label();
+}
+function initAll(){
+  var boxes=document.querySelectorAll('.cbox[data-chart]');
+  for(var i=0;i<boxes.length;i++) initChart(boxes[i]);
+  document.addEventListener('pointerdown',function(e){
+    if(!e.target.closest||!(e.target.closest('svg.chart')||e.target.closest('.cctl'))) hideTip(); },{passive:true});
+  addEventListener('scroll',hideTip,{passive:true});
+}
+if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',initAll); else initAll();
+})();
+)JS";
+
 std::string px(double v) {
     char buf[32];
     std::snprintf(buf, sizeof buf, "%.2f", v);
@@ -319,7 +567,7 @@ std::string page_tail() {
          "<div class=\"viewer\"><div class=\"stage\"></div>"
          "<div class=\"vctl\"><button data-zoom=\"1.5\">+</button><button data-zoom=\"0.667\">&minus;</button>"
          "<button data-zoom=\"fit\">fit</button></div><div class=\"coord\"></div></div></div>\n";
-    t += "<script>" + std::string(kScript) + "</script>\n</body>\n</html>\n";
+    t += "<script>" + std::string(kScript) + std::string(kChartScript) + "</script>\n</body>\n</html>\n";
     return t;
 }
 

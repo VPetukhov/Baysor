@@ -708,6 +708,7 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
         o.title = "Number of cells";
         o.x_label = "iteration";
         o.y_label = "cells";
+        o.interactive = true;
         h += "<div class=\"card\">" + svg_line_chart(conv_lines, o) + "<p class=\"cap\">Cells above each size "
              "threshold after every iteration.</p></div>";
         // Relative change over windows of 3 iterations (cells are split every 3rd iteration).
@@ -728,6 +729,7 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
         }
         o.title = "Change of the number of cells";
         o.y_label = "% per 3 iterations";
+        o.interactive = true;
         if (ymax > 0) o.y_max = 1.5 * ymax;
         h += "<div class=\"card\">" + svg_line_chart(rel, o) + "<p class=\"cap\">Relative change of the mean cell "
              "count between consecutive windows of 3 iterations (cells ≥ " +
@@ -746,6 +748,7 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
         o.title = "Molecule clustering convergence";
         o.x_label = "iteration";
         o.y_label = "%";
+        o.interactive = true;
         h += "<div class=\"card\">" + svg_line_chart({l1, l2}, o) + "</div>";
     }
     h += "</div>";

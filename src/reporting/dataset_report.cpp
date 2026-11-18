@@ -483,6 +483,9 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
         if (p->strength > 0.1) o.title += " (period ~" + fmt("%.0f", p->period) + " µm, acf " + fmt("%.2f", p->strength) + ")";
         o.x_label = p == &px ? "x, µm" : "y, µm";
         o.y_label = "molecules / µm²";
+        // Tooltip and x zoom are useful here: a seam is a narrow feature of
+        // the profile and the value at a position is the diagnosis.
+        o.interactive = true;
         h += "<div class=\"card\">" + svg_line_chart({{"", "#4e79a7", p->pos, p->density}}, o) + "</div>";
     }
     if (d.is_3d()) {

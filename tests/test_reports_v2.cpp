@@ -893,6 +893,56 @@ TEST(SvgCharts, HistogramBinsAndCharts) {
     EXPECT_EQ(baysor::xml_escape("<'&'>"), "&lt;&#39;&amp;&#39;&gt;");
 }
 
+// The interactive line chart keeps the static SVG and adds a JSON payload that
+// the report script reads; everything the script needs must be in the markup.
+TEST(SvgCharts, InteractiveLineChart) {
+    auto count = [](const std::string& s, const std::string& sub) {
+        size_t n = 0, at = 0;
+        while ((at = s.find(sub, at)) != std::string::npos) { ++n; at += sub.size(); }
+        return n;
+    };
+    baysor::ChartOptions o;
+    o.title = "cells";
+    o.x_label = "iteration";
+    o.y_label = "cells";
+    o.y_max = 100;
+    const auto off = baysor::svg_line_chart({{"a", "#111111", {1, 2, 3}, {10, 40, 90}}}, o);
+    EXPECT_EQ(off.rfind("<svg", 0), 0u);
+    EXPECT_EQ(off.find("cbox"), std::string::npos);
+
+    o.interactive = true;
+    const auto on = baysor::svg_line_chart({{"one \"x\" & y", "#111111", {1, 2, 3}, {10, 40, 90}},
+                                            {"b", "#222222", {1, 2, 3}, {5, 6, 7}}},
+                                           o);
+    EXPECT_EQ(on.rfind("<div class=\"cbox\" data-chart=\"", 0), 0u);
+    EXPECT_NE(on.find("<svg class=\"chart\""), std::string::npos);
+    EXPECT_NE(on.find("<polyline class=\"ser\""), std::string::npos);
+    EXPECT_NE(on.find("data-cz=\"reset\""), std::string::npos);
+    EXPECT_NE(on.find("<g class=\"cg\""), std::string::npos);
+    EXPECT_NE(on.find("<g class=\"cl\""), std::string::npos);
+    // The shared x vector is written once, not once per series.
+    EXPECT_EQ(count(on, "&quot;x&quot;:[1,2,3]"), 1u);
+    EXPECT_EQ(count(on, "&quot;y&quot;:"), 2u);
+    // Ranges as drawn: y_max caps the axis and the 5 % headroom is included.
+    EXPECT_NE(on.find("&quot;y0&quot;:0"), std::string::npos);
+    EXPECT_NE(on.find("&quot;y1&quot;:94.5"), std::string::npos);
+    EXPECT_NE(on.find("&quot;px&quot;:[58.0,26.0,"), std::string::npos);
+    EXPECT_NE(on.find("&quot;xl&quot;:&quot;iteration&quot;"), std::string::npos);
+    // Series names are JSON-escaped and then HTML-escaped in the attribute.
+    EXPECT_NE(on.find("one \\&quot;x\\&quot; &amp; y"), std::string::npos);
+
+    // Series with different x vectors carry their own x.
+    const auto diff = baysor::svg_line_chart({{"a", "#1", {1, 2}, {1, 2}}, {"b", "#2", {1, 3}, {1, 2}}}, o);
+    EXPECT_NE(diff.find("&quot;s&quot;:[{&quot;x&quot;:[1,2]"), std::string::npos);
+    // Log-y charts say so, so the tooltip and the zoom use 10^v - 1 labels.
+    o.log_y = true;
+    EXPECT_NE(baysor::svg_line_chart({{"a", "#1", {1, 2}, {1, 2}}}, o).find("&quot;lg&quot;:1"), std::string::npos);
+    // Other chart types ignore the flag, and an empty interactive chart stays
+    // a plain SVG.
+    EXPECT_EQ(baysor::svg_histogram({{0, 1, 2}, {1, 2}}, o).find("cbox"), std::string::npos);
+    EXPECT_EQ(baysor::svg_line_chart({}, o).find("cbox"), std::string::npos);
+}
+
 // ===========================================================================
 // Options: --image and [plotting.images]
 // ===========================================================================

@@ -79,18 +79,20 @@ void open_svg(std::ostringstream& s, const Frame& f, const ChartOptions& o) {
     }
 }
 
-// Axes, ticks and labels. ylab_fn maps a tick value to its label.
+// Axes, ticks and labels. ylab_fn maps a tick value to its label. The grid
+// and the tick labels carry classes, so the report script can redraw them on
+// an x-axis zoom without touching the rest of the chart.
 template <class LabelFn>
 void draw_axes(std::ostringstream& s, const Frame& f, const ChartOptions& o,
                const std::vector<double>& xt, const std::vector<double>& yt, LabelFn ylab) {
     const double bx = f.ml, by = f.mt + f.ph();
-    s << "<g stroke=\"#ddd\">";
+    s << "<g class=\"cg\" stroke=\"#ddd\">";
     for (double v : yt) s << "<line x1=\"" << fmt(bx) << "\" x2=\"" << fmt(bx + f.pw()) << "\" y1=\"" << fmt(f.sy(v))
                           << "\" y2=\"" << fmt(f.sy(v)) << "\"/>";
     s << "</g><g stroke=\"#444\"><line x1=\"" << fmt(bx) << "\" x2=\"" << fmt(bx + f.pw()) << "\" y1=\"" << fmt(by)
       << "\" y2=\"" << fmt(by) << "\"/><line x1=\"" << fmt(bx) << "\" x2=\"" << fmt(bx) << "\" y1=\"" << fmt(f.mt)
       << "\" y2=\"" << fmt(by) << "\"/></g>";
-    s << "<g fill=\"#333\">";
+    s << "<g class=\"cl\" fill=\"#333\">";
     for (double v : xt) {
         s << "<text x=\"" << fmt(f.sx(v)) << "\" y=\"" << fmt(by + 14) << "\" text-anchor=\"middle\">"
           << format_number(v) << "</text>";
@@ -116,6 +118,99 @@ std::string empty_chart(const ChartOptions& o) {
     open_svg(s, f, o);
     s << "<text x=\"" << o.width / 2 << "\" y=\"" << o.height / 2 << "\" text-anchor=\"middle\" fill=\"#888\">no data</text></svg>";
     return s.str();
+}
+
+// Compact JSON number: integers without a decimal point, other values with six
+// significant digits. The tooltip shows three significant digits, so this is
+// more than enough and keeps the payload of a 500-iteration chart small.
+std::string jnum(double v) {
+    if (!std::isfinite(v)) return "null";
+    char buf[40];
+    if (v == std::floor(v) && std::abs(v) < 1e15) std::snprintf(buf, sizeof buf, "%.0f", v);
+    else std::snprintf(buf, sizeof buf, "%.6g", v);
+    return buf;
+}
+
+std::string jstr(const std::string& s) {
+    std::string o = "\"";
+    for (unsigned char c : s) {
+        switch (c) {
+            case '"': o += "\\\""; break;
+            case '\\': o += "\\\\"; break;
+            case '\n': o += "\\n"; break;
+            case '\r': o += "\\r"; break;
+            case '\t': o += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char b[8];
+                    std::snprintf(b, sizeof b, "\\u%04x", c);
+                    o += b;
+                } else {
+                    o += static_cast<char>(c);
+                }
+        }
+    }
+    return o + "\"";
+}
+
+/// One series of a line chart, reduced to its finite points. The static SVG
+/// and the interactive payload are both built from this, so they cannot
+/// disagree.
+struct ChartSeries {
+    const ChartLine* line;
+    std::vector<double> x, y;
+};
+
+/// JSON payload of an interactive line chart: plot geometry, the full ranges
+/// as drawn, and the series with their colours and names. A shared x vector is
+/// written once (the convergence charts share their iterations).
+std::string chart_payload(const std::vector<ChartSeries>& ser, const Frame& f, const ChartOptions& o) {
+    bool shared = !ser.empty();
+    for (size_t i = 1; i < ser.size(); ++i) {
+        if (ser[i].x != ser.front().x) { shared = false; break; }
+    }
+    std::ostringstream j;
+    j << "{\"px\":[" << fmt(f.ml) << ',' << fmt(f.mt) << ',' << fmt(f.pw()) << ',' << fmt(f.ph()) << ']';
+    j << ",\"x0\":" << jnum(f.x0) << ",\"x1\":" << jnum(f.x1) << ",\"y0\":" << jnum(f.y0)
+      << ",\"y1\":" << jnum(f.y1);
+    if (o.log_y) j << ",\"lg\":1";
+    if (!o.x_label.empty()) j << ",\"xl\":" << jstr(o.x_label);
+    if (!o.y_label.empty()) j << ",\"yl\":" << jstr(o.y_label);
+    if (shared) {
+        j << ",\"x\":[";
+        for (size_t i = 0; i < ser.front().x.size(); ++i) j << (i ? "," : "") << jnum(ser.front().x[i]);
+        j << ']';
+    }
+    j << ",\"s\":[";
+    for (size_t k = 0; k < ser.size(); ++k) {
+        if (k) j << ',';
+        j << '{';
+        if (!shared) {
+            j << "\"x\":[";
+            for (size_t i = 0; i < ser[k].x.size(); ++i) j << (i ? "," : "") << jnum(ser[k].x[i]);
+            j << "],";
+        }
+        j << "\"y\":[";
+        for (size_t i = 0; i < ser[k].y.size(); ++i) j << (i ? "," : "") << jnum(ser[k].y[i]);
+        j << "],\"c\":" << jstr(ser[k].line->color);
+        if (!ser[k].line->name.empty()) j << ",\"n\":" << jstr(ser[k].line->name);
+        j << '}';
+    }
+    j << "]}";
+    return j.str();
+}
+
+/// Wrapper of an interactive chart: the payload, a control row (shown only
+/// once the script has marked the box ready, so the chart looks untouched
+/// without JavaScript) and the static SVG.
+std::string chart_box(const std::string& svg, const std::string& payload) {
+    return "<div class=\"cbox\" data-chart=\"" + xml_escape(payload) +
+           "\"><div class=\"cctl\"><span class=\"cx\"></span>"
+           "<button type=\"button\" data-cz=\"out\" title=\"Zoom out\" aria-label=\"Zoom out\">&minus;</button>"
+           "<button type=\"button\" data-cz=\"in\" title=\"Zoom in\" aria-label=\"Zoom in\">+</button>"
+           "<button type=\"button\" data-cz=\"reset\" title=\"Reset zoom\" aria-label=\"Reset zoom\">reset</button>"
+           "</div>" +
+           svg + "</div>";
 }
 
 } // namespace
@@ -208,16 +303,26 @@ std::string svg_histogram(const HistogramBins& bins, const ChartOptions& o,
 }
 
 std::string svg_line_chart(const std::vector<ChartLine>& lines, const ChartOptions& o) {
+    // Finite points of every series with at least two x values; the static
+    // drawing and the interactive payload both use this list.
+    std::vector<ChartSeries> ser;
     double x0 = std::numeric_limits<double>::infinity(), x1 = -x0, y0 = x0, y1 = -x0;
     for (const auto& l : lines) {
         if (l.x.size() < 2) continue;
+        ChartSeries s{&l, {}, {}};
         for (size_t i = 0; i < l.x.size() && i < l.y.size(); ++i) {
             if (!std::isfinite(l.x[i]) || !std::isfinite(l.y[i])) continue;
-            x0 = std::min(x0, l.x[i]); x1 = std::max(x1, l.x[i]);
-            y0 = std::min(y0, l.y[i]); y1 = std::max(y1, l.y[i]);
+            s.x.push_back(l.x[i]);
+            s.y.push_back(l.y[i]);
         }
+        if (s.x.size() < 2) continue;
+        for (size_t i = 0; i < s.x.size(); ++i) {
+            x0 = std::min(x0, s.x[i]); x1 = std::max(x1, s.x[i]);
+            y0 = std::min(y0, s.y[i]); y1 = std::max(y1, s.y[i]);
+        }
+        ser.push_back(std::move(s));
     }
-    if (!std::isfinite(x0) || !std::isfinite(y0)) return empty_chart(o);
+    if (ser.empty() || !std::isfinite(x0) || !std::isfinite(y0)) return empty_chart(o);
     Frame f{o.width, o.height};
     f.x0 = x0; f.x1 = x1 > x0 ? x1 : x0 + 1;
     f.y0 = std::min(0.0, y0);
@@ -227,12 +332,11 @@ std::string svg_line_chart(const std::vector<ChartLine>& lines, const ChartOptio
     open_svg(s, f, o);
     draw_axes(s, f, o, nice_ticks(f.x0, f.x1), nice_ticks(f.y0, f.y1), [](double v) { return format_number(v); });
     double ly = f.mt + 4;
-    for (const auto& l : lines) {
-        if (l.x.size() < 2) continue;
-        s << "<polyline fill=\"none\" stroke=\"" << l.color << "\" stroke-width=\"1.6\" points=\"";
-        for (size_t i = 0; i < l.x.size() && i < l.y.size(); ++i) {
-            if (!std::isfinite(l.x[i]) || !std::isfinite(l.y[i])) continue;
-            s << fmt(f.sx(l.x[i])) << ',' << fmt(f.sy(std::min(l.y[i], f.y1))) << ' ';
+    for (const auto& sp : ser) {
+        const ChartLine& l = *sp.line;
+        s << "<polyline class=\"ser\" fill=\"none\" stroke=\"" << l.color << "\" stroke-width=\"1.6\" points=\"";
+        for (size_t i = 0; i < sp.x.size(); ++i) {
+            s << fmt(f.sx(sp.x[i])) << ',' << fmt(f.sy(std::min(sp.y[i], f.y1))) << ' ';
         }
         s << "\"><title>" << xml_escape(l.name) << "</title></polyline>";
         if (!l.name.empty()) {
@@ -244,7 +348,8 @@ std::string svg_line_chart(const std::vector<ChartLine>& lines, const ChartOptio
         }
     }
     s << "</svg>";
-    return s.str();
+    if (!o.interactive) return s.str();
+    return chart_box(s.str(), chart_payload(ser, f, o));
 }
 
 std::string svg_stacked_bars(const std::vector<std::string>& categories, const std::vector<BarStack>& stacks,

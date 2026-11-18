@@ -18,6 +18,12 @@ struct ChartOptions {
     std::string y_label;
     bool log_y = false;               ///< histograms: log10(1 + count) axis
     double y_max = std::numeric_limits<double>::quiet_NaN();  ///< line charts: cap of the y axis
+    /// Line charts: also write a JSON payload of the plotted series into the
+    /// chart wrapper and wrap the SVG in a control box. The report script
+    /// turns that into a crosshair tooltip and an x-axis zoom that rescales
+    /// the y axis (see report_html.cpp). The static SVG is unchanged, so the
+    /// chart still renders without JavaScript.
+    bool interactive = false;
 };
 
 struct HistogramBins {
@@ -51,6 +57,11 @@ std::string svg_histogram(const HistogramBins& bins, const ChartOptions& opts,
                           const std::string& bar_color = "#4e79a7");
 
 /// Line chart with a legend (series with fewer than two points are skipped).
+/// With `opts.interactive` the SVG is wrapped in `<div class="cbox">` with a
+/// `data-chart` JSON payload (series colours and names, the full x and y
+/// ranges and the plot geometry) and a hidden zoom control row; the inline
+/// report script enables crosshair tooltips, drag / wheel / pinch x-axis zoom
+/// and a reset.
 std::string svg_line_chart(const std::vector<ChartLine>& lines, const ChartOptions& opts);
 
 struct BarStack {
