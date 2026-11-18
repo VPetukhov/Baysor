@@ -118,10 +118,9 @@ CheckpointStage parse_stage(const std::string& s) {
     return CheckpointStage::None;
 }
 
-// "section.key" -> value of a parameter dump; the CLI comment, `threads`,
-// the prior path (the prior labels are in the data fingerprint) and the stain
-// images of the HTML reports (`plotting.image_*`, `[plotting.images]`) are
-// skipped: they do not affect the results.
+// "section.key" -> value of a parameter dump. The CLI comment, `threads` and
+// the prior path are not compared: the thread count may change (the results
+// do not) and the prior labels are part of the data fingerprint.
 std::map<std::string, std::string> parse_params(const std::string& text) {
     std::map<std::string, std::string> out;
     std::istringstream in(text);
@@ -135,16 +134,23 @@ std::map<std::string, std::string> parse_params(const std::string& text) {
         const auto eq = line.find(" = ");
         if (eq == std::string::npos) continue;
         const std::string key = (section.empty() ? "" : section + ".") + line.substr(0, eq);
-        // Not result-affecting: the thread count, the prior path, the stain
-        // images of the reports and the [qc] thresholds (the qc_flags column
-        // is computed after the restored segmentation).
-        if (key == "threads" || key == "prior.path" || key.rfind("plotting.image", 0) == 0 ||
-            key.rfind("qc.", 0) == 0) {
-            continue;
-        }
+        if (key == "threads" || key == "prior.path") continue;
         out[key] = line.substr(eq + 3);
     }
     return out;
+}
+
+// Keys that only the outputs read, never the segmentation. A change in one of
+// them resumes instead of refusing (docs/checkpoints.md#resume lists them):
+//  - `[plotting]`: `max_plot_size`, `min_pixels_per_cell` and `max_z_slices`
+//    shape the polygon outputs, `ncv_method` the NCV colours, `polygon_style`
+//    the polygons and `gene_composition_neigborhood` the NCV colours and the
+//    molecule clustering. The clustering is stored in every checkpoint, and
+//    the NCV colours, polygons and HTML reports are written after the restored
+//    segmentation, so none of them can change the cell assignment.
+//  - `[qc]`: the `qc_flags` column is computed from the restored segmentation.
+bool output_only_param(const std::string& key) {
+    return key.rfind("plotting.", 0) == 0 || key.rfind("qc.", 0) == 0;
 }
 
 } // namespace
@@ -558,19 +564,32 @@ void RunCheckpoints::start(const MoleculeData& data, const std::string& params_t
     // Parameters that affect the results
     const auto saved = parse_params(m.value("params", std::string()));
     const auto now = parse_params(params_text_);
-    std::vector<std::string> diffs;
+    std::vector<std::string> diffs, output_diffs;
+    auto record = [](std::vector<std::string>& into, const std::string& key, const std::string& old,
+                     const std::string& value) {
+        into.push_back(key + " = " + old + " in the checkpoint, " + value + " now");
+    };
     for (const auto& [key, value] : now) {
         const auto it = saved.find(key);
         const std::string old = (it == saved.end()) ? "(not set)" : it->second;
-        if (old != value) diffs.push_back(key + " = " + old + " in the checkpoint, " + value + " now");
+        if (old != value) record(output_only_param(key) ? output_diffs : diffs, key, old, value);
     }
     for (const auto& [key, value] : saved) {
-        if (!now.count(key)) diffs.push_back(key + " = " + value + " in the checkpoint, not set now");
+        if (!now.count(key)) {
+            record(output_only_param(key) ? output_diffs : diffs, key, value, "not set");
+        }
     }
     if (!diffs.empty()) {
         std::string msg = "the parameters differ: ";
         for (std::size_t i = 0; i < diffs.size(); ++i) msg += (i ? "; " : "") + diffs[i];
         throw refuse(msg + ".");
+    }
+    if (!output_diffs.empty()) {
+        std::string changed;
+        for (std::size_t i = 0; i < output_diffs.size(); ++i) changed += (i ? "; " : "") + output_diffs[i];
+        spdlog::info("Output options changed ({}): they cannot affect the segmentation, so the restored "
+                     "state is kept and only the outputs (NCV colours, polygons, reports) are written again.",
+                     changed);
     }
 
     // Input data
