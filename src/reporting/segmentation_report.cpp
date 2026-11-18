@@ -572,7 +572,8 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
     }
 
     // Distributions.
-    h += "<h2 id=\"qc-dist\">Distributions</h2><p class=\"note\">Cells with ≥ " + fmt("%.0f", min_n) +
+    h += "<h2 id=\"qc-dist\">Distributions</h2>";
+    h += "<h3 id=\"qc-cells\">Cell statistics</h3><p class=\"note\">Cells with ≥ " + fmt("%.0f", min_n) +
          " molecules. Long tails are cut at the 99.5th percentile.</p><div class=\"grid\">";
     auto hist = [&](const std::vector<double>& v, const std::string& title, const std::string& xl,
                     const std::vector<ChartMarker>& marks = {}) {
@@ -591,6 +592,10 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
     hist(dens, "Cell density", "molecules / µm²");
     hist(elong, "Cell elongation", "eigenvalue ratio");
     if (!pur.empty()) hist(pur, "Cell purity (max_cluster_frac)", "fraction");
+    h += "</div>";
+    h += "<h3 id=\"qc-conf\">Confidence</h3><p class=\"note\">Molecules: assignment confidence of the assigned "
+         "molecules, confidence of the noise model for all molecules, and the fit of the noise model.</p>"
+         "<div class=\"grid\">";
     if (!mol_ac.empty()) {
         ChartOptions o;
         o.title = "Assignment confidence (assigned molecules)";

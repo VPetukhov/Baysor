@@ -150,8 +150,12 @@ pixels. Transparent: outside tissue; grey: too little support.
 | Prior agreement | molecule map over prior-labelled molecules: share in the Baysor cell holding most of their prior cell (prior runs only) |
 | Dominant cluster | arg max over clusters of the kernel share among the assigned molecules |
 
-**Distributions** of molecules per cell, cell area (with π·scale²), density,
-elongation, purity, assignment and molecule confidence, and the noise model.
+**Distributions**, in two parts:
+
+- *Cell statistics* (cells with at least `min_molecules_per_cell` molecules):
+  molecules per cell, cell area (with π·scale²), density, elongation and purity.
+- *Confidence* (molecules): assignment confidence of the assigned molecules,
+  molecule confidence of the noise model, and the noise-model fit.
 
 **Gallery.** Insets (same layers as in the dataset report) at the worst pixel
 of each map and at 4 random tissue spots, with a locator overview. Only
