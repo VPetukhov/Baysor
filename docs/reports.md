@@ -18,7 +18,7 @@ active tab is highlighted; clicking another tab hides the previous one.
 **Segmentation Statistics opens first.** Links below the tabs jump to the
 sections of the active tab.
 
-One merged **Summary** is above the tabs, available in every tab and **folded
+One merged **Summary** sits under the title and the tabs, available in every tab and **folded
 by default**. Its heading shows the total warning/problem counts. Every other
 section and subsection is also foldable, but **open by default**. Fold state
 belongs to each section and is kept when switching tabs. Opening a section or

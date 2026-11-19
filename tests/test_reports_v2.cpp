@@ -1115,7 +1115,9 @@ TEST(Reports, TabInventoryFoldsAndMergedSummary) {
     EXPECT_EQ(occurrences(ds, "<details "), 5u);
     EXPECT_EQ(occurrences(qc, "<details "), 1u);
     for (const char* id : {"ds-overview", "qc-manifold", "ds-genes"}) EXPECT_EQ(stats.find("id=\"" + std::string(id) + "\""), std::string::npos);
-    EXPECT_LT(h.find("id=\"ds-summary\""), h.find("<header"));
+    // The merged Summary sits under the title and the tabs, above the tab content.
+    EXPECT_GT(h.find("id=\"ds-summary\""), h.find("</header>"));
+    EXPECT_LT(h.find("id=\"ds-summary\""), h.find("<main>"));
     EXPECT_EQ(occurrences(h, "><h2>Summary</h2>"), 1u);
     EXPECT_NE(h.find("id=\"ds-summary\"><summary>"), std::string::npos);
     for (size_t p = h.find("<details "); p != std::string::npos; p = h.find("<details ", p + 1)) {

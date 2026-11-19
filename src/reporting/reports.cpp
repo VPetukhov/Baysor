@@ -630,9 +630,10 @@ ReportOutputs generate_reports(const ReportInputs& inputs, bool with_segmentatio
     if (!seg.maps.empty()) tabs.push_back({"tab-qc", "QC maps", seg.maps, {{"qc-maps", "QC maps"}}});
 
     std::string h = report::page_head(c.run ? "Baysor run report" : "Baysor preview");
-    // Both old summary anchors still resolve to the one merged Summary.
-    h += "<div class=\"summary-wrap\"><span id=\"qc-summary\"></span>" +
-         report::folded_summary("ds-summary", report::kv_table(ds.rows), ds.warnings) + "</div>";
+    // Both old summary anchors still resolve to the one merged Summary, which sits
+    // under the title and the tabs and above the tab content.
+    const std::string summary = "<div class=\"summary-wrap\"><span id=\"qc-summary\"></span>" +
+        report::folded_summary("ds-summary", report::kv_table(ds.rows), ds.warnings) + "</div>";
     h += "<header class=\"top\"><b>Baysor " + std::string(c.run ? "run report" : "preview") +
          "</b> &middot; <a href=\"#ds-summary\">Summary</a><nav class=\"tabs\" role=\"tablist\" aria-label=\"Report tabs\">";
     for (size_t i = 0; i < tabs.size(); ++i) {
@@ -647,7 +648,7 @@ ReportOutputs generate_reports(const ReportInputs& inputs, bool with_segmentatio
         for (const auto& [id, label] : t.links) h += "<a href=\"#" + id + "\">" + label + "</a>";
         h += "</nav>";
     }
-    h += "</header><main>";
+    h += "</header>" + summary + "<main>";
     for (size_t i = 0; i < tabs.size(); ++i) {
         const auto& t = tabs[i];
         h += "<div class=\"tabpanel\" role=\"tabpanel\" id=\"" + t.id + "\" aria-labelledby=\"" + t.id +
