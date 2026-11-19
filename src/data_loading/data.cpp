@@ -2,6 +2,7 @@
 #include "baysor/data_loading/atera.h"
 #include "baysor/data_loading/prior_segmentation.h"
 #include "baysor/utils/general.h"
+#include "baysor/utils/docs_links.h"
 
 #include <arrow/api.h>
 #include <arrow/compute/api.h>
@@ -35,6 +36,13 @@ namespace baysor {
 // ============================================================================
 
 namespace {
+
+/// Molecule IDs, assignments and component ids are 32-bit ints. Stop at load
+/// time (before the expensive stages allocate per-molecule buffers) instead of
+/// overflowing a size cast hours later.
+void check_molecule_limit(std::size_t n) {
+    check_molecule_count(static_cast<std::int64_t>(n));
+}
 
 /// Get file extension, lowercased
 std::string file_extension(const std::string& path) {
@@ -1191,6 +1199,20 @@ Pass1Summary scan_parquet_pass1(
 // MoleculeData methods
 // ============================================================================
 
+std::string molecule_limit_message(std::int64_t n, std::int64_t limit) {
+    return "Baysor supports at most " + std::to_string(limit) +
+           " molecules per run (molecule IDs are 32-bit); this input has " +
+           std::to_string(n) +
+           " molecules after filtering. Split the slide into spatial subsets "
+           "(for example by FOV/region, or with --crop) and run the parts "
+           "separately. See " + docs_url("resources") + ".";
+}
+
+void check_molecule_count(std::int64_t n, std::int64_t limit) {
+    if (n <= limit) return;
+    throw InputValidationError(molecule_limit_message(n, limit));
+}
+
 Eigen::MatrixXd MoleculeData::position_matrix() const {
     int n = n_molecules();
     int d = n_dims();
@@ -1815,9 +1837,9 @@ MoleculeData load_atera(const std::string& path, const MoleculeInputOptions& opt
             data.gene_names.push_back(names[g]); kept += counts[g];
         }
     }
-    // The segmentation algorithms currently use int molecule indices. Crops
-    // of billion-row stores are supported; do not overflow on a full load.
-    if (kept > std::uint64_t(INT_MAX)) throw std::runtime_error("Atera: more than INT_MAX retained molecules; use a crop");
+    // Crops of billion-row stores are supported; a full load above the
+    // molecule limit stops here with the shared message.
+    check_molecule_limit(static_cast<std::size_t>(kept));
     std::sort(data.gene_names.begin(), data.gene_names.end());
     std::vector<int> gene_ids(names.size(), 0);
     for (std::size_t g = 0; g < names.size(); ++g) {
@@ -1890,6 +1912,7 @@ MoleculeData load_molecules(
         auto pass1 = scan_parquet_pass1(
             path, opts, load_prior_column ? prior_column_name : "", load_prior_column);
         handle_input_problems(pass1.validator, opts.ignore_input_errors);
+        check_molecule_limit(static_cast<std::size_t>(pass1.kept_rows));
         data.gene_names = pass1.gene_names;
 
         auto reader = open_parquet_reader(path);
@@ -2065,7 +2088,7 @@ MoleculeData load_molecules(
             data.prior_segmentation = encode_prior_labels(
                 prior_raw, prior_opts.unassigned_label, prior_opts.min_molecules_per_segment);
         }
-
+        check_molecule_limit(data.x.size());
         return data;
     }
 
@@ -2204,6 +2227,7 @@ MoleculeData load_molecules(
         }
     }
     handle_input_problems(validator, opts.ignore_input_errors);
+    check_molecule_limit(data.x.size());
     // CSV historically collapses z before gene filtering. Control-only z
     // variation must therefore still keep a 3D vector after excluding it.
     if (!static_z_varies) data.z.clear();
@@ -2225,6 +2249,7 @@ MoleculeData load_molecules(
         spdlog::info("Parsed {} prior segments ({} unassigned molecules)", labels.size(), unassigned);
     }
     filter_genes_by_count(data, opts.min_molecules_per_gene);
+    check_molecule_limit(data.x.size());
     return data;
 }
 

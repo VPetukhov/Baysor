@@ -2,7 +2,10 @@
 #include "baysor/utils/thread_pool.h"
 
 #include <algorithm>
+#include <limits>
 #include <numeric>
+#include <stdexcept>
+#include <string>
 
 namespace baysor {
 
@@ -124,6 +127,19 @@ Eigen::SparseMatrix<float, Eigen::RowMajor> expected_count_matrix(
             }
         }
     });
+
+    // The count matrix uses Eigen's default int indices: at most 2^31 - 1
+    // non-zeros. Expected counts can have several entries per molecule (soft
+    // assignment over the history window), so whole slides can reach it.
+    std::int64_t n_entries = 0;
+    for (const auto& be : block_entries) n_entries += static_cast<std::int64_t>(be.size());
+    if (n_entries > static_cast<std::int64_t>(std::numeric_limits<int>::max())) {
+        throw std::length_error(
+            "expected counts need " + std::to_string(n_entries) +
+            " non-zeros, more than the 2,147,483,647 (2^31 - 1) the count-matrix "
+            "storage supports. Run with --no-expected-counts or split the slide "
+            "into spatial subsets.");
+    }
 
     // Pass 2: bucket by cell (counting sort), then sum per (cell, gene)
     std::vector<std::int64_t> offsets(static_cast<size_t>(n_cells) + 1, 0);

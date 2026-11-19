@@ -2,6 +2,9 @@
 
 #include <cassert>
 #include <cmath>
+#include <limits>
+#include <stdexcept>
+#include <string>
 
 namespace baysor {
 
@@ -10,6 +13,20 @@ Xoshiro256pp& global_rng_storage() {
     static Xoshiro256pp rng(1);
     return rng;
 }
+}
+
+// --- Checked buffer sizes ---
+
+std::size_t image_pixel_count(std::uint32_t width, std::uint32_t height) {
+    return checked_mul(static_cast<std::size_t>(width),
+                       static_cast<std::size_t>(height), "image pixels");
+}
+
+std::size_t checked_mul(std::size_t a, std::size_t b, const char* what) {
+    if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) {
+        throw std::length_error(std::string("size overflow computing ") + what);
+    }
+    return a * b;
 }
 
 // --- Counting ---

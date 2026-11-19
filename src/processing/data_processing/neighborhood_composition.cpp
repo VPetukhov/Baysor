@@ -8,6 +8,8 @@
 #include <cmath>
 #include <limits>
 #include <numeric>
+#include <stdexcept>
+#include <string>
 #include <random>
 
 namespace baysor {
@@ -474,6 +476,12 @@ Eigen::SparseMatrix<float> neighborhood_count_matrix_subset(
                 std::copy(rows.begin(), rows.end(), result.innerIndexPtr() + nnz);
                 std::copy(vals.begin(), vals.end(), result.valuePtr() + nnz);
                 nnz += static_cast<Eigen::Index>(rows.size());
+                if (nnz > static_cast<Eigen::Index>(std::numeric_limits<int>::max())) {
+                    throw std::length_error(
+                        "neighborhood count matrix needs more than 2,147,483,647 "
+                        "(2^31 - 1) non-zeros, the limit of its 32-bit sparse "
+                        "indices; use --crop to run on a window");
+                }
                 outer[query_idx + 1] = static_cast<Eigen::SparseMatrix<float>::StorageIndex>(nnz);
             }
         });

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <limits>
 #include <string>
 #include <vector>
 #include <cstdint>
@@ -9,6 +10,21 @@
 #include "baysor/utils/options.h"
 
 namespace baysor {
+
+/// Molecules per run are indexed with 32-bit ints throughout the algorithms
+/// (molecule IDs, component ids, assignment vectors). Loading stops with a
+/// clear error above this count; 2^31 - 1 molecules is the hard limit.
+inline constexpr std::int64_t kMaxMolecules =
+    static_cast<std::int64_t>(std::numeric_limits<int>::max());
+
+/// User-facing error text for an input with `n` molecules, above `limit`
+/// (names the limit and suggests splitting the slide).
+std::string molecule_limit_message(std::int64_t n, std::int64_t limit = kMaxMolecules);
+
+/// Throws InputValidationError when `n > limit`. The loader calls it with
+/// kMaxMolecules before and after the per-molecule buffers are allocated;
+/// the explicit limit makes the guard testable without a 2^31-row file.
+void check_molecule_count(std::int64_t n, std::int64_t limit = kMaxMolecules);
 
 /// Core molecule-level data. Struct-of-arrays layout for cache efficiency.
 /// Replaces Julia's df_spatial DataFrame.

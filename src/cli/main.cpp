@@ -1344,6 +1344,10 @@ static int dry_run(
         apply_auto_crop(coordinates, args.crop, opts);
     }
     const DatasetSummary summary = summarize_dataset(coordinates, opts.molecules);
+    if (summary.n_molecules > kMaxMolecules) {
+        std::cerr << "error: " << molecule_limit_message(summary.n_molecules) << "\n";
+        return 1;
+    }
     const ResourceEstimate estimate = estimate_for_run(
         summary.n_molecules, summary.n_genes, summary.has_z ? 3 : 2,
         n_threads, !args.skip_ncv_color, args.plot, opts.segmentation);

@@ -619,7 +619,7 @@ static std::vector<uint8_t> read_tiff_mask_uint8_window(
 
     uint32_t w = window.width();
     uint32_t h = window.height();
-    size_t total = static_cast<size_t>(h) * w;
+    size_t total = image_pixel_count(w, h);
     std::vector<uint8_t> mask(total, 0);
 
     tmsize_t scanline_size = TIFFScanlineSize(tif);
@@ -867,6 +867,12 @@ ImageSegResult load_prior_from_image(
                 const uint32_t* src = reinterpret_cast<const uint32_t*>(row_buf.data());
                 for (uint32_t c = window.col0; c <= window.col1; ++c) {
                     uint32_t val = src[c];
+                    if (val > static_cast<uint32_t>(std::numeric_limits<int>::max())) {
+                        TIFFClose(tif);
+                        throw std::runtime_error(
+                            "Prior image label " + std::to_string(val) +
+                            " exceeds the 32-bit prior-label limit (2147483647)");
+                    }
                     if (val > 0) pixel_areas_by_label[val]++;
                 }
             }

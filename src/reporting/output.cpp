@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdint>
 #include <fstream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -327,10 +328,24 @@ static void write_doubles(hid_t grp, const char* name,
     H5Sclose(space);
 }
 
+// Eigen sparse matrices use int indices: silently truncating at >2^31 - 1
+// non-zeros would corrupt the pointer arrays. Count matrices of a hard
+// assignment have at most one entry per molecule; the soft expected-count
+// layer is checked when it is built. This guards every writer anyway.
+static void check_sparse_matrix_nnz(Eigen::Index nnz, const char* what) {
+    if (nnz > static_cast<Eigen::Index>(std::numeric_limits<int>::max())) {
+        throw std::length_error(
+            std::string(what) + " has " + std::to_string(nnz) +
+            " non-zeros, more than the 2,147,483,647 (2^31 - 1) supported by "
+            "the count-matrix storage; split the slide into spatial subsets.");
+    }
+}
+
 // Write a cells x genes matrix as a Loom genes x cells float32 dataset
 // (chunked, shuffle + deflate-3).
 static void write_loom_matrix(hid_t loc, const char* name,
                               const Eigen::SparseMatrix<float, Eigen::RowMajor>& matrix) {
+    check_sparse_matrix_nnz(matrix.nonZeros(), "the count matrix");
     const int n_cells = static_cast<int>(matrix.rows());
     const int n_genes = static_cast<int>(matrix.cols());
     {
@@ -399,6 +414,7 @@ static void write_loom_file(
 ) {
     int n_cells = static_cast<int>(matrix.rows());
     int n_genes = static_cast<int>(matrix.cols());
+    check_sparse_matrix_nnz(matrix.nonZeros(), "the count matrix");
 
     if (static_cast<int>(gene_names.size()) != n_genes)
         throw std::runtime_error("save_matrix_to_loom: gene_names length mismatch");
@@ -508,6 +524,7 @@ static void write_10x_h5_file(
 ) {
     const int n_cells = static_cast<int>(matrix.rows());
     const int n_genes = static_cast<int>(matrix.cols());
+    check_sparse_matrix_nnz(matrix.nonZeros(), "the count matrix");
 
     Eigen::SparseMatrix<float> feature_by_cell = matrix.transpose(); // n_genes x n_cells
     feature_by_cell.makeCompressed();
@@ -852,6 +869,7 @@ static void write_matrix_tsv(const Eigen::SparseMatrix<double>& matrix,
 
     const int n_cells = static_cast<int>(matrix.rows());
     const int n_genes = static_cast<int>(matrix.cols());
+    check_sparse_matrix_nnz(matrix.nonZeros(), "the count matrix");
     if (static_cast<int>(gene_names.size()) != n_genes)
         throw std::runtime_error("save_matrix_to_tsv: gene_names length mismatch");
     if (static_cast<int>(cell_names.size()) != n_cells)
