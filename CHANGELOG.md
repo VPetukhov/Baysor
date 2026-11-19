@@ -7,16 +7,18 @@ All notable changes to the C++ line of Baysor are documented here.
 ### Atera input
 
 - `run`, `preview` and `segfree` accept `--atera` bundles, manifests or native
-  `transcripts.zarr.zip` stores without conversion. Chunked zarr v2, STORED
-  ZIP/ZIP64 and c-blosc codecs are read in bounded memory. Transcript IDs match
-  10x's pinned converter (grid-key order; stored IDs only when all tiles have
-  them) and survive every filter unchanged. The preset uses gene-category
-  control filtering and lossless packed 64-bit cell priors; no default quality
-  cutoff is assumed. Adds c-blosc to conda, vcpkg/release and Docker dependencies.
-- Decode numcodecs Delta-filtered integer arrays, including the `<u8` stored
-  transcript IDs / `<i8` deltas used by 10x's converter tests. Chunk-local
-  modular integer accumulation preserves descending IDs and the full uint64
-  range; unknown filters or filter chains still fail explicitly.
+  `transcripts.zarr.zip` stores without conversion. Chunked zarr v2 in a STORED
+  ZIP/ZIP64 is read in bounded memory with c-blosc2. Transcript IDs match 10x's
+  pinned converter (grid-key order; stored IDs only when all tiles have them)
+  and survive every filter unchanged. The preset uses gene-category control
+  filtering and lossless packed 64-bit cell priors; no default quality cutoff is
+  assumed. Uses c-blosc2 for transcript chunks in the conda, vcpkg/release
+  and Docker dependencies.
+- Decode the numcodecs Delta filter that 10x writes on stored transcript IDs
+  (`<u8` values, `<i8` deltas). Chunk-local modular integer accumulation
+  preserves descending IDs and the full uint64 range; other filters or filter
+  chains fail explicitly. The legacy import CSV keeps Baysor's usual
+  six-significant-digit coordinates: the transcript ID is the join key.
 
 ### Changed default outputs
 

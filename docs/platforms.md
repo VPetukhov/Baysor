@@ -184,74 +184,60 @@ baysor segfree --atera atera_outs/transcripts.zarr.zip -o ncv.loom
 ```
 
 The directory, its `experiment.spatial` manifest, or its transcript ZIP are
-accepted. Manifest transcript paths are honoured. The current reader supports
-Atera 1.0 transcript stores (major version 6), zarr v2 in a STORED ZIP or
-ZIP64 archive. Coordinates are already micrometres: neither manifest pixel
-size nor z-step size is applied. `--force-2d`, coordinate bounds, `--crop auto`,
-`--dry-run`, gene maps and explicit coordinate scaling work as for tables.
-Native fields cannot be remapped to arbitrary CSV column names.
+accepted; a manifest transcript path is honoured. Supported stores are Atera
+1.0 transcripts (major version 6): zarr v2 in a STORED ZIP or ZIP64 archive,
+decoded with c-blosc2. Coordinates are already micrometres, so the manifest
+pixel size and z-step size are not applied. `--force-2d`, coordinate bounds,
+`--crop auto`, `--dry-run`, gene maps and explicit coordinate scaling work as
+for tables; native fields cannot be remapped to CSV column names.
 
-The preset sets `-m 50`, `--min-molecules-per-gene 10` and a `:cell_id`
-prior with confidence 0.5. Both packed 32-bit words are retained before
-encoding distinct cell labels; the all-ones pair is unassigned, while zero
-is a valid cell. A positional `none` disables the prior. Cell/nucleus masks
-and polygons are not read, and no morphology image is attached automatically.
+The preset sets `-m 50`, `--min-molecules-per-gene 10` and a `:cell_id` prior
+with confidence 0.5. Both packed 32-bit cell words are kept before distinct
+labels are encoded; the all-ones pair is unassigned, zero is a valid cell. A
+positional `none` disables the prior. Masks, polygons and morphology images are
+not read.
 
-Controls are excluded using the `is_gene` column of `gene_category`, not
-name patterns; the log lists excluded feature names. This native exclusion
-is always active; `--exclude-genes` adds further filters. There is **no default
-quality cutoff**: in 10x's tiny bundle every score is at least 26.75 and the
-1,011 gene transcripts equal the manifest's high-quality count, which does
-not establish a threshold for other bundles. `--min-qv 20` explicitly filters
-native quality scores if wanted. Config values and CLI flags override preset
-parameters. The equivalent-arguments log explains that there is no CSV-column
-equivalent for native zarr input rather than printing an invalid command.
+Controls are excluded by the `is_gene` column of `gene_category`, not by name;
+the log lists them and `--exclude-genes` adds filters. There is **no default
+quality cutoff** (`--min-qv` filters native scores explicitly). Config and CLI
+flags override the preset, and the equivalent-arguments log states that native
+input has no CSV-column equivalent.
 
 ### Transcript identity and 10x import
 
 IDs follow 10x's `spatialdata-io` converter, pinned at
 [`9d24f381752a0f9315e3f8efcf96968f73721365`](https://github.com/10XGenomics/spatialdata-io/blob/9d24f381752a0f9315e3f8efcf96968f73721365/src/spatialdata_io/converters/atera_to_parquet.py):
 
-- Tiles follow the stored grid-key list, **not** sorted group names; rows
-  retain their stored order within each tile, including rows of controls.
-- Stored unsigned 64-bit IDs are used only if **every tile**, including empty
-  tiles, has an ID array. Otherwise all rows are numbered consecutively from
-  zero across the entire store. Stored and generated IDs never mix.
-- IDs precede every filter. Cropping, quality/control filters and gene-count
-  filtering remove rows but **never renumber** surviving transcripts.
+- Tiles follow the stored grid-key list, **not** sorted group names; rows keep
+  their stored order within each tile, including rows of controls.
+- Stored IDs are used only if **every tile**, including empty tiles, has an ID
+  array; otherwise all rows are numbered consecutively from zero across the
+  store. Stored and generated IDs never mix.
+- IDs precede every filter and are **never renumbered** by cropping, quality or
+  control filters, or gene-count filtering.
 
-The legacy `segmentation.csv` retains these exact `transcript_id` values and
-uses Baysor's existing [Xenium Ranger import format](xenium.md). The planned
-10x Spatial Reanalysis Pipeline import has not yet been tested with that
-unreleased software. Do not use the sorted point-reader order to reconstruct
-IDs. Transcript gene names are checked against their index map and feature
-count (also against the neighbouring cell-feature matrix count when present).
-The tiny bundle's entire feature alphabet has been compared with the converter.
+The legacy `segmentation.csv` keeps these exact `transcript_id` values and uses
+Baysor's existing [Xenium Ranger import format](xenium.md). As for Xenium, the
+ID is the join key, so the legacy six-significant-digit coordinates suffice.
+The 10x Spatial Reanalysis Pipeline import is untested with that unreleased
+software. Upstream, numcodecs' Delta decoder rounds some uint64 IDs at or above
+2^63 (reproduced on NumPy 1.26 and 2.x); Baysor decodes them exactly, so compare
+such IDs with an integer-aware converter.
 
-### Large bundles and supported encodings
+### Supported encodings and limits
 
-The ZIP directory is indexed, then entries are read with 64-bit random seeks.
-Only a few chunks and per-gene/per-cell dictionaries are decoded at a time;
-no whole ZIP or spatial tile is materialised. Loading uses two passes so
-memory scales with **retained** molecules, chunk buffers and metadata. Scans
-and crops still visit all rows. Current segmentation uses signed 32-bit
-molecule indices: loading more than 2,147,483,647 retained rows fails clearly;
-use a crop instead. A billion input rows are within the reader's index range,
-not a promise that whole-slide segmentation fits RAM.
-
-C- and Fortran-order arrays, multiple chunks in either dimension, padded edge
-chunks, float16 quality scores, uncompressed arrays, and c-blosc with zstd,
-lz4, lz4hc, zlib or blosclz (none/shuffle/bitshuffle) are supported. Integer
-arrays also support a single numcodecs Delta filter, including stored-ID
-arrays with unsigned 64-bit logical values and signed 64-bit encoded deltas.
-The cumulative sum resets per chunk, uses modular integer arithmetic and
-preserves values above 2^63 without floating-point conversion. Encoded integer
-widths of 1, 2, 4 or 8 bytes are supported; other filters/chains remain errors.
-Unsupported versions, units, dtypes, ZIP compression and inconsistent shapes or
-gene offsets fail with an Atera-specific error. Individual decoded chunks
-are limited to 256 MiB. Missing chunks with an undefined (null) fill value
-are errors, not invented zero transcripts. Real whole-transcriptome bundles
-have not yet been tested; validation so far covers tiny and synthetic data.
+The ZIP index is retained and entries are read with 64-bit seeks, so memory is
+bounded by metadata and one decoded chunk per array. C/F order, row chunking
+with padded edges, float16 scores, uncompressed chunks and c-blosc2
+(zstd/lz4/lz4hc/zlib/blosclz, none/shuffle/bitshuffle) are supported. Integer
+IDs may carry numcodecs' `Delta(dtype="<u8", astype="<i8")`. Column chunking,
+non-zero fill values, other filters, unsupported versions/units/dtypes/orders
+and ZIP compression fail with an Atera-specific error; a missing chunk reads its
+fill value, which must be zero, and decoded chunks are capped at 256 MiB. Scans
+visit every row but loading allocates only retained molecules; more than
+2,147,483,647 retained rows fails (32-bit molecule indices), so use a crop.
+Validation covers the 10x tiny bundle and synthetic stores, not yet a real
+whole-transcriptome bundle.
 
 ## Other platforms
 
