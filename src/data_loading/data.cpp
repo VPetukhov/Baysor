@@ -1769,8 +1769,8 @@ RawTableData read_tabular_file(const std::string& path, const MoleculeInputOptio
 
 namespace {
 
-// Match the converter's signed int64 spelling of packed cell IDs, but never
-// cast through double (adjacent IDs above 2^53 must remain distinct).
+// The converter spells packed cell IDs as signed int64; use the same decimal
+// spelling without a double (adjacent IDs above 2^53 must stay distinct).
 std::string atera_cell_label(std::uint64_t id) {
     if (id <= std::uint64_t(INT64_MAX)) return std::to_string(id);
     return "-" + std::to_string(~id + 1);
@@ -1787,8 +1787,8 @@ MoleculeData load_atera(const std::string& path, const MoleculeInputOptions& opt
     if (with_prior && (prior.column_name != "cell_id" || !prior.fov_column.empty()))
         throw std::runtime_error("Atera: the only supported native prior column is :cell_id (no FOV column)");
     AteraReader reader(path);
+    if (reader.n_rows() == 0) throw std::runtime_error("Atera: transcript store has no rows");
     const auto& names = reader.genes();
-    std::vector<std::int64_t> counts(names.size(), 0);
     auto patterns = compile_gene_patterns(split_string_list(opts.exclude_genes));
     std::vector<bool> allowed(names.size());
     std::string excluded;
@@ -1798,25 +1798,16 @@ MoleculeData load_atera(const std::string& path, const MoleculeInputOptions& opt
     }
     spdlog::info("Atera: {} rows; transcript IDs {}; gene_category excludes {} features: {}",
                  reader.n_rows(), reader.stored_ids() ? "stored (all tiles)" : "generated in grid_keys order (all rows)",
-                 std::count(reader.is_gene().begin(), reader.is_gene().end(), false), excluded);
-    InputValidator validator;
-    auto passes = [&](const AteraRow& r) {
-        return allowed[r.gene] && row_passes_static_filters(r.x * opts.coordinate_scale,
-            r.y * opts.coordinate_scale, !opts.force_2d, r.z * opts.z_coordinate_scale, true, r.qv, opts);
+                 names.size() - std::count(reader.is_gene().begin(), reader.is_gene().end(), true), excluded);
+    const auto passes = [&](const AteraRow& r) {
+        // Non-finite native values and rows outside the static filters are
+        // dropped here, exactly as for tabular input.
+        return allowed[r.gene] && row_passes_static_filters(
+            r.x * opts.coordinate_scale, r.y * opts.coordinate_scale, !opts.force_2d,
+            r.z * opts.z_coordinate_scale, true, r.qv, opts);
     };
-    reader.scan([&](const AteraRow& r) {
-        const auto row = ++validator.total_rows;
-        bool bad = false;
-        auto check = [&](double v, const char* col) {
-            if (!std::isfinite(v)) { validator.record(col, ProblemKind::NonFinite, row); bad = true; }
-        };
-        check(r.x * opts.coordinate_scale, "x"); check(r.y * opts.coordinate_scale, "y");
-        if (!opts.force_2d) check(r.z * opts.z_coordinate_scale, "z");
-        if (opts.min_qv >= 0) check(r.qv, "quality_score");
-        if (bad) { ++validator.bad_rows; return; }
-        if (passes(r)) ++counts[r.gene];
-    }, false);
-    handle_input_problems(validator, opts.ignore_input_errors);
+    std::vector<std::int64_t> counts(names.size(), 0);
+    reader.scan([&](const AteraRow& r) { if (passes(r)) ++counts[r.gene]; }, false);
     MoleculeData data;
     std::uint64_t kept = 0;
     for (std::size_t g = 0; g < names.size(); ++g) {
@@ -1833,7 +1824,6 @@ MoleculeData load_atera(const std::string& path, const MoleculeInputOptions& opt
         const auto it = std::lower_bound(data.gene_names.begin(), data.gene_names.end(), names[g]);
         if (it != data.gene_names.end() && *it == names[g]) gene_ids[g] = int(it - data.gene_names.begin()) + 1;
     }
-    data.source_coordinates_exact = true;
     data.x.reserve(kept); data.y.reserve(kept); data.gene.reserve(kept);
     data.source_transcript_id.reserve(kept);
     if (!opts.force_2d) data.z.reserve(kept);

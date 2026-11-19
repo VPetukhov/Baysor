@@ -14,8 +14,6 @@
 #include <cmath>
 #include <cstdint>
 #include <fstream>
-#include <iomanip>
-#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -686,10 +684,8 @@ static void write_segmented_df_csv(const MoleculeData& data,
                                 ? gene_names[g - 1] : std::to_string(g);
 
         if (has_tid) f << data.source_transcript_id[i] << ',';
-        if (data.source_coordinates_exact) f << std::setprecision(std::numeric_limits<double>::max_digits10);
         f << cell_name << ',' << gene_name << ',' << data.x[i] << ',' << data.y[i];
         if (has_z)    f << ',' << data.z[i];
-        if (data.source_coordinates_exact) f << std::setprecision(6);
         if (has_conf) f << ',' << data.confidence[i];
         if (has_cl)   f << ',' << (*cluster)[i];
         if (has_col)  f << ',' << (*ncv_color)[i];

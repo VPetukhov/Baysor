@@ -19,7 +19,7 @@ struct AteraRow {
 };
 
 /// Zarr v2 in a STORED ZIP/ZIP64 archive. Memory is bounded by the ZIP index,
-/// gene/tile metadata and a few decoded chunks, never by tile or archive size.
+/// gene/tile metadata and one decoded chunk per array, never by tile size.
 /// Every scan visits ALL rows in grid_keys order, including controls.
 class AteraReader {
 public:

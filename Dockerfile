@@ -25,7 +25,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
        nlohmann-json3-dev \
        libtiff-dev \
        libopenjp2-7-dev \
-       libblosc-dev \
+       libblosc2-dev \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
@@ -56,7 +56,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
        nlohmann-json3-dev \
        libtiff-dev \
        libopenjp2-7 \
-       libblosc1 \
+       libblosc2-2t64 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /src/build/baysor /usr/local/bin/baysor

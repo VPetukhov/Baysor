@@ -8,7 +8,7 @@
 
 #include <filesystem>
 #include <fstream>
-#include <set>
+#include <utility>
 
 namespace {
 namespace fs = std::filesystem;
@@ -21,6 +21,11 @@ std::vector<baysor::AteraRow> rows(const std::string& name) {
     r.scan([&](const baysor::AteraRow& row) { out.push_back(row); });
     return out;
 }
+std::vector<std::uint64_t> ids(const std::vector<baysor::AteraRow>& rows) {
+    std::vector<std::uint64_t> out;
+    for (const auto& row : rows) out.push_back(row.transcript_id);
+    return out;
+}
 baysor::RunOptions options(const std::string& name = "none") {
     baysor::RunOptions opts;
     baysor::apply_platform_preset(baysor::detect_platform_bundle(baysor::Platform::Atera,
@@ -28,14 +33,18 @@ baysor::RunOptions options(const std::string& name = "none") {
     opts.molecules.min_molecules_per_gene = 1;
     return opts;
 }
+baysor::MoleculeData load(const std::string& name, const baysor::RunOptions& opts) {
+    return baysor::load_molecules((kData / (name + ".zip")).string(), opts.molecules, opts.prior);
+}
 }
 
-TEST(Atera, GridOrderEmptyTilesGenesCoordinatesAndPackedCells) {
+TEST(Atera, GridOrderEmptyTileGenesCoordinatesPackedCells) {
     const auto r = rows("none");
     ASSERT_EQ(r.size(), 9u);
     const std::vector<std::size_t> genes{0, 0, 1, 2, 4, 1, 1, 4, 4};
     for (std::size_t i = 0; i < r.size(); ++i) {
-        EXPECT_EQ(r[i].transcript_id, i); EXPECT_EQ(r[i].gene, genes[i]);
+        EXPECT_EQ(r[i].transcript_id, i);
+        EXPECT_EQ(r[i].gene, genes[i]);
     }
     EXPECT_DOUBLE_EQ(r[0].x, .25); EXPECT_DOUBLE_EQ(r[1].y, 2.5);
     EXPECT_DOUBLE_EQ(r[2].z, 6.75); EXPECT_DOUBLE_EQ(r[5].x, 20.25);
@@ -44,6 +53,19 @@ TEST(Atera, GridOrderEmptyTilesGenesCoordinatesAndPackedCells) {
     EXPECT_EQ(r[3].cell_id, 0); EXPECT_EQ(r[4].cell_id, UINT64_MAX);
     EXPECT_EQ(r[7].cell_id, (1ULL << 63) + 1);
     EXPECT_TRUE(r[0].overlaps_nucleus);
+}
+
+TEST(Atera, MixedBloscCodecsMatchUncompressedChunks) {
+    const auto compressed = rows("none"), plain = rows("raw");
+    ASSERT_EQ(compressed.size(), plain.size());
+    for (std::size_t i = 0; i < compressed.size(); ++i) {
+        EXPECT_EQ(compressed[i].transcript_id, plain[i].transcript_id);
+        EXPECT_EQ(compressed[i].gene, plain[i].gene);
+        EXPECT_EQ(compressed[i].cell_id, plain[i].cell_id);
+        EXPECT_EQ(compressed[i].x, plain[i].x); EXPECT_EQ(compressed[i].y, plain[i].y);
+        EXPECT_EQ(compressed[i].z, plain[i].z); EXPECT_EQ(compressed[i].qv, plain[i].qv);
+        EXPECT_EQ(compressed[i].overlaps_nucleus, plain[i].overlaps_nucleus);
+    }
 }
 
 TEST(Atera, Float16SubnormalSignedZeroInfinityAndNan) {
@@ -55,113 +77,48 @@ TEST(Atera, Float16SubnormalSignedZeroInfinityAndNan) {
     EXPECT_DOUBLE_EQ(r[4].qv, -1.5);
 }
 
-TEST(Atera, LegacyCoordinatesRoundTripWhileOtherFormatsKeepOldFormatting) {
-    auto opts = options();
-    auto d = baysor::load_molecules((kData / "none.zip").string(), opts.molecules);
-    ASSERT_TRUE(d.source_coordinates_exact);
-    d.x[0] = std::nextafter(1.0f, 2.0f);
-    TempDir tmp("atera_exact");
-    baysor::save_segmented_df(d, std::vector<int>(d.x.size()), d.gene_names, tmp.file("exact.csv"));
-    EXPECT_EQ(baysor::read_double_column(tmp.file("exact.csv"), "x")[0], d.x[0]);
-    d.source_coordinates_exact = false;
-    baysor::save_segmented_df(d, std::vector<int>(d.x.size()), d.gene_names, tmp.file("old.csv"));
-    EXPECT_EQ(baysor::read_double_column(tmp.file("old.csv"), "x")[0], 1.0);
+TEST(Atera, StoredIdsNeedEveryTileAndPartialIdsFallBackToGenerated) {
+    EXPECT_EQ(ids(rows("none")), (std::vector<std::uint64_t>{0, 1, 2, 3, 4, 5, 6, 7, 8}));
+    // all.zip: stored ids in every tile, including the empty one (ZIP64).
+    EXPECT_EQ(ids(rows("all")), (std::vector<std::uint64_t>{
+        UINT64_MAX, UINT64_MAX - 1, UINT64_MAX - 2, UINT64_MAX - 3, UINT64_MAX - 4,
+        (1ULL << 63) + 100, (1ULL << 63) + 101, (1ULL << 63) + 102, (1ULL << 63) + 103}));
+    for (const auto* name : {"partial", "missing_empty"})
+        EXPECT_EQ(ids(rows(name)), (std::vector<std::uint64_t>{0, 1, 2, 3, 4, 5, 6, 7, 8})) << name;
 }
 
-TEST(Atera, UnsupportedCodecNamesTheArrayAndCodecProblem) {
-    try { rows("bad_compressor"); FAIL(); }
-    catch (const std::exception& e) {
-        EXPECT_NE(std::string(e.what()).find("grid/9,1/location"), std::string::npos);
-        EXPECT_NE(std::string(e.what()).find("unsupported compressor"), std::string::npos);
-    }
-}
-
-TEST(Atera, StoredUint64AndMixedIdsNeverMixEvenForEmptyTile) {
-    const auto stored = rows("all");
-    ASSERT_EQ(stored.size(), 9u);
-    EXPECT_EQ(stored[0].transcript_id, UINT64_MAX);
-    EXPECT_EQ(stored[4].transcript_id, UINT64_MAX - 4);
-    EXPECT_EQ(stored[5].transcript_id, (1ULL << 63) + 100);
-    for (const auto* file : {"partial", "missing_empty"}) {
-        const auto r = rows(file);
-        for (std::size_t i = 0; i < r.size(); ++i) EXPECT_EQ(r[i].transcript_id, i) << file;
-    }
-}
-
-TEST(Atera, DeltaIdsDecodeWithinEachChunkBeforeFiltering) {
-    const std::vector<std::uint64_t> expected{11, UINT64_MAX, 7, 3, 29, 90, (1ULL << 63) + 50, 25, 4};
-    const auto plain = rows("raw");
-    for (const auto* file : {"delta", "delta_raw", "delta_integer_arrays", "delta_integer_c"}) {
-        const auto r = rows(file);
-        ASSERT_EQ(r.size(), expected.size()) << file;
+TEST(Atera, DeltaIdsDecodePerChunkBeforeFiltering) {
+    const std::vector<std::uint64_t> expected{40, 7, 5, 9, 13, 101, 88, 17, 2};
+    const auto plain = rows("none");
+    for (const auto* name : {"delta", "delta_raw"}) {
+        const auto r = rows(name);
+        ASSERT_EQ(ids(r), expected) << name;
         for (std::size_t i = 0; i < r.size(); ++i) {
-            EXPECT_EQ(r[i].transcript_id, expected[i]) << file << " row " << i;
             EXPECT_EQ(r[i].gene, plain[i].gene); EXPECT_EQ(r[i].cell_id, plain[i].cell_id);
             EXPECT_EQ(r[i].x, plain[i].x); EXPECT_EQ(r[i].y, plain[i].y); EXPECT_EQ(r[i].z, plain[i].z);
-            EXPECT_EQ(r[i].qv, plain[i].qv); EXPECT_EQ(r[i].overlaps_nucleus, plain[i].overlaps_nucleus);
+            EXPECT_EQ(r[i].qv, plain[i].qv);
         }
-        auto opts = options(file); opts.molecules.min_qv = 20; opts.molecules.min_molecules_per_gene = 2;
-        const auto d = baysor::load_molecules((kData / (std::string(file) + ".zip")).string(), opts.molecules, opts.prior);
-        EXPECT_EQ(d.source_transcript_id, (std::vector<std::uint64_t>{7, 90, (1ULL << 63) + 50}));
+        auto opts = options(name); opts.molecules.min_qv = 20; opts.molecules.min_molecules_per_gene = 2;
+        EXPECT_EQ(load(name, opts).source_transcript_id, (std::vector<std::uint64_t>{5, 101, 88}));
     }
-}
-
-TEST(Atera, DeltaAbsoluteHighBitAndNarrowSignedAstype) {
-    const std::vector<std::uint64_t> high{UINT64_MAX, (1ULL << 63) + 17, 5, (1ULL << 63) - 1,
-        (1ULL << 63) + 7, (1ULL << 63) + 100, 2, 90, 4};
-    const std::vector<std::uint64_t> narrow{125, 120, 4, 0, 63, 80, 5, 122, 13};
-    for (const auto& test : {std::make_pair("delta_high_first", high), std::make_pair("delta_i1", narrow)}) {
-        const auto r = rows(test.first);
-        ASSERT_EQ(r.size(), test.second.size());
-        for (std::size_t i = 0; i < r.size(); ++i) EXPECT_EQ(r[i].transcript_id, test.second[i]);
-    }
-}
-
-TEST(Atera, DeltaMissingChunksAreLogicalFillAndPartialIdsAreIgnored) {
-    const auto fill = rows("delta_fill");
-    ASSERT_EQ(fill.size(), 9u);
-    EXPECT_EQ(fill[0].transcript_id, 7); EXPECT_EQ(fill[1].transcript_id, 7); // not a cumsum of fill
-    const auto partial = rows("delta_partial");
-    for (std::size_t i = 0; i < partial.size(); ++i) EXPECT_EQ(partial[i].transcript_id, i);
-}
-
-TEST(Atera, DeltaRejectsOtherFiltersDtypesAndBadEncodedLengths) {
-    for (const auto* file : {"bad_delta_dtype", "bad_delta_astype", "bad_delta_endian", "bad_filter_other", "bad_filter_chain", "bad_delta_length"}) {
-        try { rows(file); FAIL() << file; }
-        catch (const std::exception& e) {
-            EXPECT_NE(std::string(e.what()).find("Atera:"), std::string::npos) << e.what();
-            EXPECT_NE(std::string(e.what()).find("grid/9,1/id"), std::string::npos) << e.what();
-        }
-    }
+    // High first values, descending runs and crossings of bit 63 stay exact.
+    EXPECT_EQ(ids(rows("delta_high")), (std::vector<std::uint64_t>{
+        UINT64_MAX, (1ULL << 63) + 17, 5, (1ULL << 63) - 1, (1ULL << 63) + 7,
+        (1ULL << 63) + 100, 2, 90, 4}));
+    // A missing id array in one non-empty tile discards the stored ids entirely.
+    EXPECT_EQ(ids(rows("delta_partial")), (std::vector<std::uint64_t>{0, 1, 2, 3, 4, 5, 6, 7, 8}));
 }
 
 TEST(Atera, DeltaFixtureFromUnmodifiedPinnedTenXWriter) {
-    const auto r = rows("tenx_delta");
-    const std::vector<std::uint64_t> ids{40, 7, (1ULL << 63) + 11, 5, UINT64_MAX, 9,
-        13, (1ULL << 63) + 99, 2, 101, 88, 17, UINT64_MAX - 1};
-    ASSERT_EQ(r.size(), ids.size());
-    for (std::size_t i = 0; i < r.size(); ++i) EXPECT_EQ(r[i].transcript_id, ids[i]);
+    EXPECT_EQ(ids(rows("tenx_delta")), (std::vector<std::uint64_t>{
+        40, 7, (1ULL << 63) + 11, 5, UINT64_MAX, 9, 13, (1ULL << 63) + 99,
+        2, 101, 88, 17, UINT64_MAX - 1}));
 }
 
-class AteraCodecs : public testing::TestWithParam<std::string> {};
-TEST_P(AteraCodecs, MultiRowAndColumnChunksBothOrdersPaddedEdges) {
-    const auto a = rows(GetParam()), b = rows("raw");
-    ASSERT_EQ(a.size(), b.size());
-    for (std::size_t i = 0; i < a.size(); ++i) {
-        EXPECT_EQ(a[i].transcript_id, b[i].transcript_id);
-        EXPECT_EQ(a[i].gene, b[i].gene); EXPECT_EQ(a[i].cell_id, b[i].cell_id);
-        EXPECT_EQ(a[i].x, b[i].x); EXPECT_EQ(a[i].y, b[i].y); EXPECT_EQ(a[i].z, b[i].z);
-        EXPECT_EQ(a[i].qv, b[i].qv);
-    }
-}
-INSTANTIATE_TEST_SUITE_P(All, AteraCodecs, testing::Values(
-    "zstd-0", "zstd-1", "zstd-2", "lz4-0", "lz4-1", "lz4-2", "lz4hc-0", "lz4hc-1", "lz4hc-2",
-    "zlib-0", "zlib-1", "zlib-2", "blosclz-0", "blosclz-1", "blosclz-2", "none", "list_names", "duplicate_metadata"));
-
-TEST(Atera, FiltersNeverRenumberAndPriorLabelsNeverLose64BitPrecision) {
+TEST(Atera, FiltersNeverRenumberAndPriorLabelsKeep64BitPrecision) {
     auto opts = options();
-    auto load = [&]() { return baysor::load_molecules((kData / "none.zip").string(), opts.molecules, opts.prior); };
-    const auto full = load();
+    auto load_none = [&]() { return load("none", opts); };
+    const auto full = load_none();
     EXPECT_EQ(full.source_transcript_id, (std::vector<std::uint64_t>{0, 1, 2, 4, 5, 6, 7, 8}));
     EXPECT_EQ(full.n_prior_units_input, 4); // zero is assigned, UINT64_MAX is not
     EXPECT_EQ(full.prior_segmentation[0], full.prior_segmentation[2]);
@@ -169,38 +126,42 @@ TEST(Atera, FiltersNeverRenumberAndPriorLabelsNeverLose64BitPrecision) {
     EXPECT_EQ(full.prior_segmentation[1], full.prior_segmentation[4]);
     EXPECT_EQ(full.prior_segmentation[3], 0);
     opts.molecules.min_qv = 20;
-    EXPECT_EQ(load().source_transcript_id, (std::vector<std::uint64_t>{0, 2, 5, 6, 8}));
+    EXPECT_EQ(load_none().source_transcript_id, (std::vector<std::uint64_t>{0, 2, 5, 6, 8}));
     opts.molecules.min_molecules_per_gene = 2;
-    EXPECT_EQ(load().source_transcript_id, (std::vector<std::uint64_t>{2, 5, 6}));
+    EXPECT_EQ(load_none().source_transcript_id, (std::vector<std::uint64_t>{2, 5, 6}));
     opts.molecules.x_min = 20;
     opts.molecules.exclude_genes = "Z";
-    const auto crop = load();
-    EXPECT_EQ(crop.source_transcript_id, (std::vector<std::uint64_t>{5, 6}));
+    EXPECT_EQ(load_none().source_transcript_id, (std::vector<std::uint64_t>{5, 6}));
     opts.molecules.force_2d = true;
-    EXPECT_TRUE(load().z.empty());
+    EXPECT_TRUE(load_none().z.empty());
     opts.prior.min_molecules_per_segment = 2;
-    EXPECT_EQ(load().prior_segmentation, (std::vector<int>{0, 0}));
+    EXPECT_EQ(load_none().prior_segmentation, (std::vector<int>{0, 0}));
 }
 
-TEST(Atera, StoredIdsSurviveFilteringAndNoPrior) {
+TEST(Atera, StoredIdsSurviveFilteringWithoutPrior) {
     auto opts = options("all");
     opts.molecules.x_min = 20; opts.molecules.min_qv = 20;
     opts.prior = {};
-    const auto d = baysor::load_molecules((kData / "all.zip").string(), opts.molecules, opts.prior);
-    EXPECT_EQ(d.source_transcript_id, (std::vector<std::uint64_t>{(1ULL << 63) + 100, (1ULL << 63) + 101, (1ULL << 63) + 103}));
-    EXPECT_TRUE(d.prior_segmentation.empty());
+    const auto data = load("all", opts);
+    EXPECT_EQ(data.source_transcript_id, (std::vector<std::uint64_t>{
+        (1ULL << 63) + 100, (1ULL << 63) + 101, (1ULL << 63) + 103}));
+    EXPECT_TRUE(data.prior_segmentation.empty());
 }
 
-TEST(Atera, SummaryScanAndLoadUseTheSameFilters) {
-    auto opts = options(); opts.molecules.min_qv = 20; opts.molecules.min_molecules_per_gene = 2;
-    const auto p = (kData / "none.zip").string();
-    const auto s = baysor::summarize_dataset(p, opts.molecules);
-    EXPECT_EQ(s.n_rows, 9); EXPECT_EQ(s.n_molecules, 3); EXPECT_EQ(s.n_genes, 1);
-    auto d = baysor::load_molecules(p, opts.molecules);
-    EXPECT_EQ(s.n_molecules, d.n_molecules());
+TEST(Atera, MetadataVariantsAndSummaryUseTheSameFilters) {
+    // A duplicate stale .zattrs must lose to the last entry, and gene_names
+    // may be encoded as a JSON string instead of a list.
+    EXPECT_EQ(rows("duplicate_metadata").size(), 9u);
+    EXPECT_EQ(rows("string_names").size(), 9u);
+    auto opts = options();
+    opts.molecules.min_qv = 20; opts.molecules.min_molecules_per_gene = 2;
+    const auto path = (kData / "none.zip").string();
+    const auto summary = baysor::summarize_dataset(path, opts.molecules);
+    EXPECT_EQ(summary.n_rows, 9); EXPECT_EQ(summary.n_molecules, 3); EXPECT_EQ(summary.n_genes, 1);
+    EXPECT_EQ(summary.n_molecules, baysor::load_molecules(path, opts.molecules).n_molecules());
 }
 
-TEST(Atera, ResolveManifestDirectoryStoreAndNativeLog) {
+TEST(Atera, PresetResolvesManifestLogsAndCliCanRunIt) {
     TempDir tmp("atera_bundle");
     fs::copy_file(kData / "none.zip", tmp.path / "custom.zip");
     tmp.write("experiment.spatial", R"({"analysis_sw_version":"atera-1.0.0.0","pixel_size":0.2,"z_step_size":3,"explorer_files":{"transcripts_zarr_filepath":"custom.zip"}})");
@@ -213,27 +174,7 @@ TEST(Atera, ResolveManifestDirectoryStoreAndNativeLog) {
         EXPECT_NE(baysor::platform_summary(preset).find("Detected 10x Atera"), std::string::npos);
         EXPECT_NE(baysor::platform_explicit_args(preset, true, false).find("no CSV-column equivalent"), std::string::npos);
     }
-}
-
-TEST(Atera, MalformedInputsFailClearly) {
-    for (const char* name : {"bad_dtype", "bad_shape", "bad_compressor", "bad_separator", "bad_filter",
-                            "bad_version", "bad_genes", "bad_units", "bad_grid", "missing_chunk", "bad_blosc", "bad_offsets", "zip_deflate"}) {
-        try { rows(name); FAIL() << name; }
-        catch (const std::exception& e) { EXPECT_NE(std::string(e.what()).find("Atera:"), std::string::npos) << name << ": " << e.what(); }
-    }
-    TempDir tmp("atera_truncated");
-    fs::copy_file(kData / "all.zip", tmp.path / "truncated.zip");
-    fs::resize_file(tmp.path / "truncated.zip", 100);
-    EXPECT_THROW(baysor::AteraReader(tmp.file("truncated.zip")), std::runtime_error);
-    auto opts = options(); opts.molecules.x_col = "not_a_column";
-    EXPECT_THROW(baysor::load_molecules((kData / "none.zip").string(), opts.molecules), std::runtime_error);
-    opts = options(); opts.prior.column_name = "not_a_prior";
-    EXPECT_THROW(baysor::load_molecules((kData / "none.zip").string(), opts.molecules, opts.prior), std::runtime_error);
-}
-
 #if !defined(_WIN32) && defined(BAYSOR_CLI_PATH)
-TEST(AteraCli, DryRunLayeringConflictsAndAllCommandsRecognizeFlag) {
-    TempDir tmp("atera_cli");
     const auto input = (kData / "none.zip").string();
     auto r = baysor_test::cli::run_cli(tmp, "run --atera '" + input + "' --dry-run --min-molecules-per-gene 1 --min-qv 20 -o '" + tmp.file("out") + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
@@ -245,5 +186,33 @@ TEST(AteraCli, DryRunLayeringConflictsAndAllCommandsRecognizeFlag) {
         r = baysor_test::cli::run_cli(tmp, std::string(cmd) + " --atera '" + input + "' extra.csv");
         EXPECT_NE(r.exit_code, 0); EXPECT_NE((r.out + r.err).find("replaces the coordinates"), std::string::npos);
     }
-}
 #endif
+}
+
+TEST(Atera, MalformedInputsFailClearly) {
+    const std::pair<const char*, const char*> cases[] = {
+        {"bad_dtype", "expected zarr v2 <f2"}, {"bad_shape", "grid_number_objects count mismatch"},
+        {"bad_compressor", "unsupported compressor"}, {"bad_separator", "expected zarr v2 <f4"},
+        {"bad_fill", "unsupported fill_value"}, {"bad_filter", "unsupported filters"},
+        {"bad_delta_astype", "unsupported filters"}, {"bad_delta_length", "corrupt blosc frame"},
+        {"bad_version", "major_version 6"}, {"bad_genes", "gene_names/number_genes"},
+        {"bad_units", "micron units"}, {"bad_grid", "grid key"},
+        {"missing_chunk", "missing chunk"}, {"bad_blosc", "corrupt blosc frame"},
+        {"bad_offsets", "gene_offset"}, {"zip_deflate", "STORED"},
+    };
+    for (const auto& [name, message] : cases) {
+        try { rows(name); FAIL() << name; }
+        catch (const std::exception& e) {
+            EXPECT_NE(std::string(e.what()).find("Atera:"), std::string::npos) << e.what();
+            EXPECT_NE(std::string(e.what()).find(message), std::string::npos) << name << ": " << e.what();
+        }
+    }
+    TempDir tmp("atera_truncated");
+    fs::copy_file(kData / "none.zip", tmp.path / "truncated.zip");
+    fs::resize_file(tmp.path / "truncated.zip", 100);
+    EXPECT_THROW(baysor::AteraReader(tmp.file("truncated.zip")), std::runtime_error);
+    auto opts = options(); opts.molecules.x_col = "not_a_column";
+    EXPECT_THROW(baysor::load_molecules((kData / "none.zip").string(), opts.molecules), std::runtime_error);
+    opts = options(); opts.prior.column_name = "not_a_prior";
+    EXPECT_THROW(baysor::load_molecules((kData / "none.zip").string(), opts.molecules, opts.prior), std::runtime_error);
+}

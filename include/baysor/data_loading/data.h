@@ -30,9 +30,6 @@ struct MoleculeData {
 
     // --- Source-side transcript metadata (preserved when present, e.g. Xenium) ---
     std::vector<std::uint64_t> source_transcript_id;
-    /// Native Atera coordinates must round-trip exactly in the legacy import
-    /// CSV. Other formats retain their historical six-digit formatting.
-    bool source_coordinates_exact = false;
 
     // --- Extra string columns from input (preserved for output) ---
     // Column name -> values. Only populated if the input had extra columns we want to keep.

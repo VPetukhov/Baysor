@@ -25,7 +25,7 @@
     "nlohmann-json",
     "tiff",
     "openjpeg",
-    "blosc",
+    "blosc2",
     "zlib"
   ],
   "features": {
