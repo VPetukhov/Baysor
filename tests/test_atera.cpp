@@ -8,6 +8,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <utility>
 
 namespace {
@@ -120,7 +121,9 @@ TEST(Atera, FiltersNeverRenumberAndPriorLabelsKeep64BitPrecision) {
     auto load_none = [&]() { return load("none", opts); };
     const auto full = load_none();
     EXPECT_EQ(full.source_transcript_id, (std::vector<std::uint64_t>{0, 1, 2, 4, 5, 6, 7, 8}));
-    EXPECT_EQ(full.n_prior_units_input, 4); // zero is assigned, UINT64_MAX is not
+    std::set<int> units(full.prior_segmentation.begin(), full.prior_segmentation.end());
+    units.erase(0);
+    EXPECT_EQ(units.size(), 4u); // zero is assigned, UINT64_MAX is not
     EXPECT_EQ(full.prior_segmentation[0], full.prior_segmentation[2]);
     EXPECT_NE(full.prior_segmentation[0], full.prior_segmentation[1]);
     EXPECT_EQ(full.prior_segmentation[1], full.prior_segmentation[4]);

@@ -1859,9 +1859,8 @@ MoleculeData load_atera(const std::string& path, const MoleculeInputOptions& opt
         std::sort(order.begin(), order.end(), [&](auto a, auto b) { return prior_names[a] < prior_names[b]; });
         std::vector<int> remap(order.size());
         for (std::size_t i = 0; i < order.size(); ++i) remap[order[i]] = int(i) + 1;
-        data.n_prior_units_input = static_cast<int>(order.size());
         for (auto& label : data.prior_segmentation) if (label) label = remap[label - 1];
-        spdlog::info("Parsed {} prior segments ({} unassigned molecules)", data.n_prior_units_input,
+        spdlog::info("Parsed {} prior segments ({} unassigned molecules)", order.size(),
                      std::count(data.prior_segmentation.begin(), data.prior_segmentation.end(), 0));
         filter_segmentation_labels(data.prior_segmentation, prior.min_molecules_per_segment);
     }
@@ -1876,11 +1875,7 @@ MoleculeData load_molecules(
     const MoleculeInputOptions& opts,
     const PriorInputOptions& prior_opts
 ) {
-    if (is_atera_transcripts(path)) {
-        auto data = load_atera(path, opts, prior_opts);
-        apply_requested_gene_map(data, opts);
-        return data;
-    }
+    if (is_atera_transcripts(path)) return load_atera(path, opts, prior_opts);
     MoleculeData data;
     const bool load_prior_column = prior_opts.type == PriorInputType::Column && !prior_opts.column_name.empty();
     const std::string& prior_column_name = prior_opts.column_name;
