@@ -60,14 +60,14 @@ ClusteringResult cluster_molecules_on_mrf(
     //   adj_weights_conf[i][j] = original_weight[i][j] * confidence[neighbor[j]]
     // Stored as a flat mirror of adj_list (same indptr).
     // ------------------------------------------------------------------
-    std::vector<double> adj_w_conf(adj_list.nnz());
+    std::vector<double> adj_w_conf(static_cast<std::size_t>(adj_list.nnz()));
     for (int i = 0; i < n_mols; ++i) {
-        int start = adj_list.indptr[i];
-        int end   = adj_list.indptr[i + 1];
+        const AdjList::Offset start = adj_list.indptr[i];
+        const AdjList::Offset end   = adj_list.indptr[i + 1];
         const int32_t* nb  = adj_list.indices.data() + start;
         const double*  wt  = adj_list.weights.data()  + start;
         double*        out = adj_w_conf.data()         + start;
-        for (int j = 0; j < end - start; ++j) {
+        for (AdjList::Offset j = 0; j < end - start; ++j) {
             out[j] = wt[j] * confidence[nb[j]];
         }
     }
@@ -198,17 +198,17 @@ ClusteringResult cluster_molecules_on_mrf(
             int chunk_changed = 0;
             for (int i = static_cast<int>(chunk_begin); i < static_cast<int>(chunk_end); ++i) {
                 int  g0    = genes[i] - 1;  // 0-based gene (< 0 if missing)
-                int  start = adj_list.indptr[i];
-                int  end   = adj_list.indptr[i + 1];
+                const AdjList::Offset start = adj_list.indptr[i];
+                const AdjList::Offset end   = adj_list.indptr[i + 1];
                 const int32_t* nb_ids = adj_list.indices.data() + start;
                 const double*  nb_wt  = adj_w_conf.data()        + start;
-                int  n_nb  = end - start;
+                const AdjList::Offset n_nb = end - start;
 
                 double col_sum = 0.0;
                 for (int k = 0; k < n_clusters; ++k) {
                     // MRF term: weighted sum of neighbor probabilities for cluster k
                     double c_d = 0.0;
-                    for (int j = 0; j < n_nb; ++j) {
+                    for (AdjList::Offset j = 0; j < n_nb; ++j) {
                         double a_p = prev_probs(k, nb_ids[j]);
                         if (a_p > 1e-5) c_d += nb_wt[j] * a_p;
                     }

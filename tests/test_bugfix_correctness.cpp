@@ -9,6 +9,7 @@
 #include "baysor/processing/utils/convex_hull.h"
 #include "baysor/utils/options.h"
 
+#include <cstdint>
 #include <fstream>
 #include <limits>
 #include <stdexcept>
@@ -45,7 +46,7 @@ std::string config_error(const std::string& content) {
 // from_edge_list must throw E naming `arg` on the arguments alone, before
 // allocating or touching the (null) edge arrays.
 template<class E>
-void expect_guard_throws(int n_edges, int n_verts, const char* arg) {
+void expect_guard_throws(std::int64_t n_edges, std::int64_t n_verts, const char* arg) {
     try {
         baysor::AdjList::from_edge_list(nullptr, nullptr, nullptr, n_edges, n_verts);
         FAIL() << "expected throw for n_edges=" << n_edges << ", n_verts=" << n_verts;
@@ -72,10 +73,13 @@ double signed_area(const Eigen::MatrixXd& poly) {
 // ============================================================================
 
 TEST(Bug3_AdjListGuards, OversizedOrNegativeCountsThrow) {
-    // n_verts + 1 overflows int at INT_MAX, 2 * n_edges at 2^30 edges, and
-    // negative counts are invalid.
-    expect_guard_throws<std::length_error>(0, std::numeric_limits<int>::max(), "n_verts");
-    expect_guard_throws<std::length_error>(1 << 30, 1, "n_edges");
+    // The molecule count is limited to 32-bit IDs (2^31 - 1 molecules), and
+    // the directed edge count must fit int64; negative counts are invalid.
+    // Edge counts above 2^31 are valid now, so only the wider limits throw.
+    expect_guard_throws<std::length_error>(
+        0, static_cast<std::int64_t>(std::numeric_limits<int>::max()) + 1, "n_verts");
+    expect_guard_throws<std::length_error>(
+        std::numeric_limits<std::int64_t>::max() / 2 + 1, 1, "int64");
     expect_guard_throws<std::invalid_argument>(0, -1, "n_verts");
     expect_guard_throws<std::invalid_argument>(-1, 4, "n_edges");
 }

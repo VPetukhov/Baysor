@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <numeric>
 #include <random>
 
@@ -60,12 +61,12 @@ Eigen::MatrixXd normalize_points(const Eigen::MatrixXd& points, int* rng_draws) 
 // ============================================================================
 
 void filter_long_edges(AdjacencyResult& result, double n_mads) {
-    int n = static_cast<int>(result.edge_dists.size());
+    const std::int64_t n = static_cast<std::int64_t>(result.edge_dists.size());
     if (n == 0) return;
 
     // Compute log10 distances
-    std::vector<double> log_dists(n);
-    for (int i = 0; i < n; ++i) {
+    std::vector<double> log_dists(static_cast<std::size_t>(n));
+    for (std::int64_t i = 0; i < n; ++i) {
         log_dists[i] = std::log10(std::max(result.edge_dists[i], 1e-30));
     }
 
@@ -80,8 +81,8 @@ void filter_long_edges(AdjacencyResult& result, double n_mads) {
     }
 
     // MAD (median absolute deviation), normalized
-    std::vector<double> abs_devs(n);
-    for (int i = 0; i < n; ++i) {
+    std::vector<double> abs_devs(static_cast<std::size_t>(n));
+    for (std::int64_t i = 0; i < n; ++i) {
         abs_devs[i] = std::abs(log_dists[i] - median);
     }
     std::sort(abs_devs.begin(), abs_devs.end());
@@ -95,17 +96,21 @@ void filter_long_edges(AdjacencyResult& result, double n_mads) {
 
     double threshold = median + n_mads * mad;
 
-    // Filter
-    AdjacencyResult filtered;
-    for (int i = 0; i < n; ++i) {
+    // Compact in place: the filtered edges keep the input order, so the
+    // result is the same as building a second copy, but a >2^31-edge graph
+    // does not need the extra 16 bytes per edge for the copy.
+    std::int64_t kept = 0;
+    for (std::int64_t i = 0; i < n; ++i) {
         if (log_dists[i] < threshold) {
-            filtered.edge_src.push_back(result.edge_src[i]);
-            filtered.edge_dst.push_back(result.edge_dst[i]);
-            filtered.edge_dists.push_back(result.edge_dists[i]);
+            result.edge_src[kept] = result.edge_src[i];
+            result.edge_dst[kept] = result.edge_dst[i];
+            result.edge_dists[kept] = result.edge_dists[i];
+            ++kept;
         }
     }
-    filtered.normalize_rng_draws = result.normalize_rng_draws;
-    result = std::move(filtered);
+    result.edge_src.resize(static_cast<std::size_t>(kept));
+    result.edge_dst.resize(static_cast<std::size_t>(kept));
+    result.edge_dists.resize(static_cast<std::size_t>(kept));
 }
 
 // ============================================================================
