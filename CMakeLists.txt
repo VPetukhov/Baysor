@@ -151,9 +151,12 @@ baysor_find_package(nlohmann_json
     INSTALL_HINT "Ubuntu: sudo apt-get install nlohmann-json3-dev\nmacOS: brew install nlohmann-json\nvcpkg: vcpkg install nlohmann-json"
 )
 baysor_find_package(Blosc2
-    TARGET Blosc2::blosc2
     INSTALL_HINT "Ubuntu: sudo apt-get install libblosc2-dev\nmacOS: brew install c-blosc2\nvcpkg: vcpkg install blosc2\nconda-forge: c-blosc2"
 )
+# Newer c-blosc2 packages export Blosc2::blosc2; older distro packages only
+# export the shared/static targets.
+baysor_select_target(BAYSOR_BLOSC2_TARGET Blosc2::blosc2 Blosc2::blosc2_shared Blosc2::blosc2_static)
+message(STATUS "Using Blosc2 target: ${BAYSOR_BLOSC2_TARGET}")
 # zlib: PNG encoding of the report images.
 baysor_find_package(ZLIB
     TARGET ZLIB::ZLIB
@@ -316,7 +319,7 @@ target_link_libraries(baysor_lib PUBLIC
     TIFF::TIFF
     openjp2
     ZLIB::ZLIB
-    Blosc2::blosc2
+    ${BAYSOR_BLOSC2_TARGET}
     baysor_umap_wrappers
 )
 
