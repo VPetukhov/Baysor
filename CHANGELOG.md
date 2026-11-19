@@ -62,6 +62,20 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Added
 
+- **Interactive convergence charts in the reports.** The three Convergence
+  charts in Segmentation Statistics (cells above each size threshold, the relative change
+  per 3-iteration window, the molecule-clustering convergence) now have a
+  crosshair tooltip — hover with a mouse or tap on a phone — that shows the
+  iteration and the value of every series, formatted like the axis. Drag a
+  horizontal range, scroll or pinch with two fingers (or use the +/− buttons)
+  to zoom the x axis; the y axis rescales to the data in the range, so the
+  small late-iteration changes become readable, and the ticks are redrawn for
+  the new range. `reset` (also double-click / double-tap) restores the full
+  range; each chart zooms on its own and tooltips keep working while zoomed.
+  The x and y molecule-density profiles under Artifacts are interactive too. The interaction lives in the generic `svg_line_chart` renderer: the
+  plotted points are embedded as JSON per chart and one inline script adds the
+  tooltip and the zoom, so the static SVG still renders with JavaScript off and
+  nothing is loaded from the network. All charts share one script in `report.html`.
 - Platform presets v2: CosMx z-slice indices are converted with 0.8 µm per
   slice and MERSCOPE plane indices with 1.5 µm per plane. This deliberately
   changes 3D preset results; ordinary inputs and Xenium coordinates are
@@ -214,33 +228,33 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Changed
 
-- In the segmentation QC report, Distributions now come before the Gallery
-  (section order: Summary, QC maps, Distributions, Gallery, Convergence, NCV
-  manifold) and are split again into *Cell statistics* and *Confidence*, as in
-  the 0.9 diagnostic report.
+- **One offline `report.html` for `run --plot`, with three visible tabs:**
+  *Segmentation Statistics* (Distributions → Cell statistics / Confidence,
+  Convergence, Artifacts), *Dataset Report* (Overview with its stain/outline
+  Insets, Molecule clusters, Genes and Gene maps, NCV manifold), and *QC maps*
+  (chips, thumbnails and outlines, no insets). The merged Summary above the
+  tabs is folded and combines all warnings without repeated rows. All other
+  sections/subsections are independently foldable and open by default. Tabs
+  stay visible on phones; opening a tab or fold re-fits its viewers. Section
+  deep links select the tab, open its folds and scroll after the first paint.
+  Identical PNG/JPEG payloads are embedded once; QC Gallery, its numbered spot
+  boxes and their planning/rendering code are removed. On the pancreas full
+  crop with two stains, 50.96 MB across two files becomes 40.58 MB (−20.4%).
+  Preview keeps its `-o` filename and the same layout with only populated tabs.
 - **Each report figure appears once, and every figure says how to read it.** All
-  figures of both reports (and of the `preview` dataset report) are now figure
+  figures of the run report (and of `preview`) are now figure
   blocks with the same order and form: a three-sentence *How to read* paragraph
   (what one mark, pixel, line or bar is; what a good result looks like; what a
   bad pattern means and what to check), then a smaller grey note with the facts
   of that figure (definitions, bandwidths, thresholds, the numbers of the run,
   how its windows were chosen), then a one-line *Controls* hint where the figure
   is interactive. No fact is repeated in a second note. Concretely:
-  - The reduced *locator* overview above the QC Gallery is gone. It repeated the
-    dataset report's overview at a lower resolution (1.63 vs 0.82 µm/px on the
-    pancreas crop) with fewer layers, and its only extra — marking the gallery
-    spots — the QC map viewer already shows. The spot boxes on the QC map viewer
-    are now numbered like the gallery insets and their whole area is clickable
-    (also on touch), so a box jumps to its inset; the gallery text points there
-    for the location. The boxes are clipped to the viewer stage, and an inset
-    window centred near the data edge is shifted inward so that it stays inside
-    the molecule bounding box instead of running past the map and into the text
-    below.
-  - The noise-model chart and the molecule-confidence histogram were drawn in
-    both reports. In a `run --plot` output they now appear only in the
-    *Confidence* subsection of the QC report, and the dataset report links to
-    `segmentation_report.html#qc-conf` in their place. `baysor preview` has no
-    QC report and keeps both in its dataset report.
+  - The reduced QC locator and QC Gallery are gone; dataset Overview and its
+    composition-selected Insets remain, with numbered boxes linking to them.
+    Edge windows shift inward to stay inside the molecule bounding box.
+  - The noise-model chart and molecule-confidence histogram appear only in
+    *Confidence* of Segmentation Statistics (`report.html#qc-conf`), including
+    in preview. They are not repeated under Artifacts.
   - The control rows of the viewers stick to the top only while their own
     figure is on screen (the figure block is their sticky container) and are
     hidden once it has scrolled past, so they no longer cover later sections
@@ -294,17 +308,15 @@ All notable changes to the C++ line of Baysor are documented here.
 - New HTML reports, offline and self-contained (no CDN; charts are inline SVG),
   with sizes bounded by fixed pixel budgets instead of the number of molecules
   (see "HTML reports" in the docs):
-  - `run --plot` writes `dataset_report.html` and `segmentation_report.html`
-    instead of `segmentation_plot.html` and `diagnostic_report.html`;
-    `preview` writes the dataset report.
-  - Dataset report: pan/zoom whole-dataset overview coloured by NCV (and by
-    cluster, density, confidence, mean z), zoomed insets of the different
-    tissue regions with cell outlines, density profiles with tile-seam
-    detection, z distribution, noise model, per-gene and per-cluster maps.
-  - Segmentation QC report: summary with automatic warnings, spatial QC maps
-    (noise, assignment confidence, purity, molecules per cell, cell density,
-    area, prior agreement, dominant cluster), a gallery of the worst and
-    random spots, distributions and convergence.
+  - `run --plot` writes one `report.html` instead of the old separate files;
+    `preview` keeps its chosen filename (default `preview.html`).
+  - Dataset Report tab: whole-dataset NCV/cluster/density/confidence/mean-z
+    overview, tissue insets with cell outlines and stains, per-gene and
+    per-cluster maps, gene frequencies/structure and NCV manifold.
+  - Segmentation Statistics tab: cell and confidence distributions, noise
+    model, convergence, density profiles with tile-seam detection and z counts.
+  - QC maps tab: noise, assignment/molecule confidence, purity, molecules per
+    cell, cell density, area, prior agreement and dominant cluster; no Gallery.
   - Spatial maps are Gaussian kernel estimates on a fine raster (pixel = h/2,
     h = cell scale for molecule maps, ~10 cells in the kernel for cell maps)
     with tap/hover read-out of the value and its support, instead of hard bins.
@@ -357,8 +369,8 @@ All notable changes to the C++ line of Baysor are documented here.
   the stderr sink both carried `warn` and above. The stdout sink now stops at
   `info`, so each message is shown once (stderr keeps warnings and errors for
   pipelines, the log file keeps everything).
-- Opening a report with a section hash (`dataset_report.html#ds-insets`, also
-  `#ds-artifacts`, `#ds-genes`, `#ds-structure` and the QC report's sections)
+- Opening a report with a section hash (`report.html#ds-insets`, also
+  `#ds-artifacts`, `#ds-genes`, `#ds-structure` and the statistics/QC sections)
   rendered a blank page: the browser scrolled to the fragment before the big
   report had painted that region. The page now takes the fragment out of the
   URL before any section exists, paints, and then scrolls to the section below
