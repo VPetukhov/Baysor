@@ -179,6 +179,24 @@ Remedies, in the order that usually helps most:
 - drop `-p` / `--plot` for very large runs (the HTML report keeps extra copies
   of the molecule table).
 
+## Molecule and edge limits
+
+The molecule graph is stored with 64-bit offsets, so whole slides with more
+than 2^31 Delaunay edges (about 360 million molecules, several billion
+directed edges) are supported. Molecules are still indexed with 32-bit ints:
+a run accepts at most **2,147,483,647 (2^31 - 1) molecules**. A larger input
+stops while loading, before the expensive stages, with an error that names the
+limit; `--dry-run` prints the same message. Split such a slide into spatial
+subsets (by FOV/region or with `--crop`) and run the parts separately.
+
+The count matrix uses 32-bit sparse indices. Hard cell x gene counts have at
+most one entry per molecule, so they fit below the molecule limit. The
+`expected` layer can have several entries per molecule; if it would exceed
+2^31 - 1 non-zeros the run stops with a clear error, and
+`--no-expected-counts` or a smaller crop avoids it. `baysor preview` builds a
+full neighbourhood-composition matrix and has the same 2^31 - 1 non-zero
+limit; use its default automatic crop.
+
 ## Automatic crop: `--crop auto`
 
 ```bash

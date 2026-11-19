@@ -4,6 +4,25 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ## [Unreleased]
 
+### Large slides (issue #187)
+
+- The molecule graph (CSR adjacency list) uses 64-bit offsets and 64-bit
+  edge counts. Whole slides with more than 2^31 Delaunay edges (roughly 360
+  million molecules) no longer fail with `n_edges is too large for 32-bit
+  indices`, and the confidence step no longer throws `cannot create
+  std::vector larger than max_size()` on the same data. Results on data that
+  already worked are byte-for-byte unchanged.
+- The Delaunay edge list is filtered in place and its 30th-percentile length
+  is selected with a partial sort, so a whole-slide graph does not need a
+  second copy of the edge list.
+- Inputs above 2,147,483,647 molecules (2^31 - 1, the limit of the 32-bit
+  molecule IDs) stop at load time with an error that names the limit and
+  suggests splitting the slide; `--dry-run` reports the same. The expected-count
+  layer (soft assignments can create several entries per molecule) and the
+  `preview` NCV matrix report an explicit error instead of overflowing their
+  32-bit sparse indices. Counts and segmentations on supported sizes are
+  unchanged.
+
 ### Atera input
 
 - `run`, `preview` and `segfree` accept `--atera` bundles, manifests or native
