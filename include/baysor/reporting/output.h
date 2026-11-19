@@ -36,8 +36,7 @@ struct OutputPaths {
     std::string segmented_df;
     std::string cell_stats;
     std::string counts;
-    std::string segmentation_report;  ///< segmentation QC report (run --plot)
-    std::string dataset_report;       ///< dataset report (run --plot)
+    std::string report;              ///< unified HTML report (run --plot)
     std::string counts_expected;      ///< expected-count matrix file ("" = a layer of `counts`)
     std::string polygons_2d;
     std::string polygons_3d;

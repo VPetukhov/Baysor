@@ -994,7 +994,7 @@ TEST(CliCheckpoints, ResumeAfterAnOutputOnlyChange) {
     EXPECT_NE(polygons.find("\"GeometryCollection\""), std::string::npos);
     // The optional stages after the segmentation ran again (with -p).
     EXPECT_NE(resumed.out.find("Computing neighborhood composition colors"), std::string::npos) << resumed.out;
-    EXPECT_NE(resumed.out.find("HTML reports generated"), std::string::npos) << resumed.out;
+    EXPECT_NE(resumed.out.find("HTML report generated"), std::string::npos) << resumed.out;
     // The resumed run consumed the checkpoint unless it is kept.
     EXPECT_FALSE(fs::exists(out / "checkpoint"));
 
@@ -1097,7 +1097,7 @@ TEST(CliCheckpoints, OptionalStageFailuresKeepTheCoreOutputs) {
         {"ncv", "Error during neighborhood composition colors: simulated failure", ""},
         {"ncv:oom", "Out of memory during neighborhood composition colors", ""},
         {"polygons", "Error during cell polygons: simulated failure", "segmentation_polygons_2d.json"},
-        {"report", "Error during the HTML reports: simulated failure", "segmentation_report.html"},
+        {"report", "Error during the HTML report: simulated failure", "report.html"},
     };
     int i = 0;
     for (const auto& f : failures) {

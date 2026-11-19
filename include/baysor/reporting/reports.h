@@ -3,13 +3,10 @@
 // Offline, self-contained HTML reports of `baysor preview` and
 // `baysor run --plot`:
 //
-// - the dataset report: a pan/zoom overview of the whole dataset coloured by
-//   neighbourhood composition (NCV), zoomed insets with optional stain
-//   overlays (and segmentation polygons after `run`), and views that reveal
-//   artifacts (density, tile seams, z, per-gene maps, noise);
-// - the segmentation QC report (run only): a summary with automatic
-//   warnings, spatial QC heatmaps, a gallery of insets at random and worst
-//   spots, distributions and convergence.
+// One page with a merged Summary and tabs: Segmentation Statistics
+// (distributions, convergence, artifacts), Dataset Report (overview and its
+// stain/outline insets, cluster and gene maps, NCV manifold), and QC maps
+// (run only, no insets). Preview omits views that need a segmentation.
 //
 // All images are rendered here and inlined as PNG data URIs; charts are
 // inline SVG; the small viewer script is inlined too. Report sizes are
@@ -33,8 +30,7 @@
 
 namespace baysor {
 
-/// Pixel budgets of the reports. The defaults bound each report to roughly
-/// 30 MB on any slide size (the Reports page).
+/// Pixel budgets of the report (the Reports page).
 struct ReportSettings {
     double overview_min_um_per_px = 0.5;  ///< finest overview resolution
     double overview_max_mpx = 6.0;        ///< overview pixel budget (megapixels)
@@ -42,7 +38,6 @@ struct ReportSettings {
     int overview_tile = 1024;             ///< overview tile size, pixels
     double stain_overview_max_mpx = 4.0;  ///< per stain overview budget (JPEG)
     int n_dataset_insets = 9;
-    int n_random_qc_insets = 4;
     int inset_px = 640;                   ///< inset side, pixels
     double inset_target_molecules = 25000;///< sets the inset side from the tissue density
     double inset_min_um = 40, inset_max_um = 250;
@@ -88,15 +83,14 @@ struct ReportInputs {
 };
 
 struct ReportOutputs {
-    std::string dataset_html;
-    std::string segmentation_html;  ///< empty unless requested
+    std::string html;               ///< one self-contained page
     double stain_seconds = 0.0;     ///< time spent reading stain images
     double total_seconds = 0.0;
 };
 
-/// Build the dataset report and, if `with_segmentation_report` (requires
-/// the run fields), the segmentation QC report. Stain images are read once
-/// for both. Throws std::invalid_argument without molecule data and
+/// Build one tabbed report, with segmentation views when
+/// `with_segmentation_report` and the run fields are present. Stain images
+/// are read once. Throws std::invalid_argument without molecule data and
 /// std::runtime_error when a stain image cannot be read.
 ReportOutputs generate_reports(const ReportInputs& inputs, bool with_segmentation_report);
 

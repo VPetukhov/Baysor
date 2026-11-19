@@ -204,7 +204,8 @@ std::string noise_model_chart(const Context& c) {
     return svg_histogram(b, o, {sig, noi});
 }
 
-std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
+ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& insets) {
+    ReportSections out;
     const MoleculeData& d = c.d;
     const int n = d.n_molecules();
     const int G = d.n_genes();
@@ -347,16 +348,10 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
     }
     modes.push_back({"none", "none"});
 
-    // ---- page ----------------------------------------------------------------
-    const std::string title = std::string(c.run ? "Baysor dataset report (run)" : "Baysor dataset report");
-    std::string h = page_head(title);
-    std::vector<std::pair<std::string, std::string>> nav_items = {
-        {"ds-summary", "Summary"}, {"ds-overview", "Overview"}, {"ds-insets", "Insets"},
-        {"ds-artifacts", "Artifacts"}, {"ds-genes", "Gene maps"}, {"ds-structure", "Genes"}};
-    h += "<header class=\"top\"><b>" + esc(title) + "</b>" + nav(nav_items) + "</header><main>";
-
-    // Summary.
-    std::vector<std::pair<std::string, std::string>> rows;
+    // Summary rows and warnings are merged with the segmentation statistics.
+    auto& rows = out.rows;
+    out.warnings = std::move(warns);
+    std::string h;
     if (!c.in.input_path.empty()) rows.push_back({"Input", esc(c.in.input_path)});
     rows.push_back({"Molecules", format_number(n) + " (" + std::to_string(n) + ")"});
     rows.push_back({"Genes", std::to_string(G)});
@@ -378,17 +373,12 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
                                                          "% of molecules; confidence < 0.01: " +
                                                          fmt("%.1f", 100.0 * n_min_noise / std::max(1, n)) + "%"});
     if (c.has_assignment) {
-        int n_noise = 0;
-        for (int a : *c.in.assignment) n_noise += a == 0;
         const int m = std::max(1, c.in.min_molecules_per_cell);
         int n_cells = 0;
         for (int i = 0; i < c.cells.size(); ++i) n_cells += c.cells.n[i] >= m;
         const int n_rows = c.cells.size();
-        rows.push_back({"Segmentation", count_text(n_cells) + " cells with ≥ " + std::to_string(m) +
-                                            " molecules (the cells of the QC maps and distributions); noise " +
-                                            fmt("%.1f", 100.0 * n_noise / std::max(1, n)) +
-                                            "% of molecules. See <a href=\"segmentation_report.html\">the QC "
-                                            "report</a>."});
+        rows.push_back({"Cells", count_text(n_cells) + " cells with ≥ " + std::to_string(m) +
+                                      " molecules (the cells of the warnings, QC maps and distributions)"});
         rows.push_back({"Cell statistics", count_text(n_rows) + " rows in <code>segmentation_cell_stats.csv</code>, " +
                                               "one per final cell: the " + count_text(n_rows - n_cells) +
                                               " smaller fragments with fewer than " + std::to_string(m) +
@@ -416,11 +406,9 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
                                                     ") µm; covers " + fmt("%.0f", 100 * s.coverage) + "% of the data"});
     }
     if (!c.in.command.empty()) rows.push_back({"Command", "<code>" + esc(c.in.command) + "</code>"});
-    h += folded_summary("ds-summary", kv_table(rows), warns);
-
     // Overview: one figure block, so that its control row sticks only while the
     // overview is on screen (see the .fig rule of the report CSS).
-    h += "<h2 id=\"ds-overview\">Overview</h2>";
+    h += section_start("ds-overview", "Overview");
     std::string overview_fig;
     {
         std::string ctl = "<div class=\"ctl\" data-scope=\"#ds-ov, #ds-ov-leg\"><div class=\"grp\"><span>Layer:</span>";
@@ -464,7 +452,7 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
         "red box to jump to its inset.");
 
     // Insets.
-    h += "<h2 id=\"ds-insets\">Insets</h2>";
+    h += section_start("ds-insets", "Insets", true);
     {
         std::vector<std::pair<std::string, std::string>> mm;
         if (c.has_ncv) mm.push_back({"ncv", "NCV colour"});
@@ -493,8 +481,10 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
             "click an inset to open it in a zoomable view; the row above switches molecules and stains.");
     }
 
-    // Artifacts. Each set of charts answers one question and gets one block.
-    h += "<h2 id=\"ds-artifacts\">Artifacts</h2>";
+    h += "</details></details>";  // Insets, Overview
+    out.overview = std::move(h);
+    h = section_start("ds-artifacts", "Artifacts");
+    // Each set of charts answers one question and gets one block.
     {
         std::string prof = "<div class=\"grid\" style=\"--min:460px\">";
         for (const Profile* p : {&px, &py}) {
@@ -549,13 +539,10 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
             zfig,
             "All 2D views of the reports project the molecules onto x/y.");
     }
-    if (c.run) {
-        // The noise model and the molecule confidence histogram have one home:
-        // the Confidence subsection of the QC report of this run.
-        h += "<p class=\"note\">The noise model and the molecule-confidence histogram are in the QC report, "
-             "so they are shown once: <a href=\"segmentation_report.html#qc-conf\">Confidence in the QC "
-             "report</a>.</p>";
-    } else {
+    h += "</details>";
+    out.artifacts = std::move(h);
+    h.clear();
+    if (!c.run) {
         const std::string nc = noise_model_chart(c);
         if (!nc.empty()) {
             h += figure_block(
@@ -584,8 +571,10 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
             "Confidence is the noise-model probability of the intracellular component.");
     }
 
+    out.confidence = std::move(h);
+    h.clear();
+
     // Gene maps.
-    h += "<h2 id=\"ds-genes\">Gene maps</h2>";
     {
         const double bin = std::max(4.0, std::sqrt(area / 40000.0));
         const Grid g = make_grid(c.box, bin);
@@ -688,15 +677,17 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
             "Each map is the smoothed density of one gene, switched by the chips or the thumbnails. A good map "
             "follows the tissue architecture and agrees with the overview. Dots or empty holes mean the gene is too "
             "sparse for this bandwidth; straight edges mean tiles or bins.",
-            map_viewer("ds-genev", gw, glayers, {}, {}, "", c.st.map_tile, &c.polys),
+            map_viewer("ds-genev", gw, glayers, {}, c.st.map_tile, &c.polys),
             "Genes are ranked by the chi-square of their counts in ≥ 16 µm bins against the total molecule "
             "density, minus its Poisson expectation; genes whose map correlates above 0.85 with one already shown "
             "are skipped. Gaussian kernel density, h = " + fmt("%.2f", hg) + " µm, " + fmt("%.2f", pg) +
                 " µm/px; colour 0 to the 99.5th percentile in tissue, transparent outside tissue.",
             "tap a thumbnail to switch the gene; tap or hover the map for the density.");
 
+        out.genes = std::move(h);
+        h.clear();
         if (c.has_clusters) {
-            h += "<h3>Molecule clusters</h3>";
+            h += section_start("ds-clusters", "Molecule clusters");
             std::vector<double> ccount(c.n_clusters + 1, 0.0);
             std::vector<uint8_t> assigned(n, 1);
             for (int i = 0; i < n; ++i) {
@@ -731,16 +722,19 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
                 "Each map is the share of one molecule cluster among the assigned molecules, yellow where that "
                 "cluster dominates. Clusters should form contiguous regions about a cell wide or larger. A speckled "
                 "mix means noisy clustering; a cluster that follows only tissue edges is an artifact.",
-                map_viewer("ds-clusterv", gw, clayers, {}, {}, "", c.st.map_tile, &c.polys),
+                map_viewer("ds-clusterv", gw, clayers, {}, c.st.map_tile, &c.polys),
                 "Kernel share, h = " + fmt("%.2f", hc) + " µm; grey means fewer than " +
-                    fmt("%.0f", kMinMolNeff) + " assigned molecules in the kernel. The QC report's Dominant cluster "
-                    "map shows the winning cluster at each spot instead.",
+                    fmt("%.0f", kMinMolNeff) + " assigned molecules in the kernel. The <a href=\"#qc-maps\">QC maps</a> "
+                    "tab's Dominant cluster map shows the winning cluster at each spot instead.",
                 "tap a thumbnail to switch the cluster; tap or hover the map for the share.");
         }
     }
 
+    if (!h.empty()) h += "</details>";
+    out.clusters = std::move(h);
+    // Keep the old Genes anchor inside the combined section.
+    h = section_start("ds-genes", "Genes and Gene maps") + "<div id=\"ds-structure\">";
     // Gene structure: each card answers its own question and gets its own block.
-    h += "<h2 id=\"ds-structure\">Genes</h2><div class=\"grid\" style=\"--min:520px\">";
     {
         std::vector<std::string> cats;
         BarStack real{"confidence ≥ 0.5", "#4e79a7", {}}, noise{"confidence < 0.5", "#f28e2b", {}};
@@ -773,6 +767,7 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
             "The 60 most frequent genes are shown; confidence ≥ 0.5 is the noise-model probability of the "
             "intracellular component.");
     }
+    h += out.genes;
     if (c.in.gene_structure && !c.in.gene_structure->x.empty()) {
         const auto& gs = *c.in.gene_structure;
         ChartOptions o;
@@ -786,9 +781,9 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
             "carries a spatial signal of its own.",
             "<div class=\"card\">" + svg_labeled_scatter(gs.x, gs.y, gs.marker_sizes, gs.gene_names, o) + "</div>");
     }
-    h += "</div>";
-    h += "</main>" + page_tail();
-    return h;
+    h += "</div></details>";
+    out.genes = std::move(h);
+    return out;
 }
 
 } // namespace baysor::report

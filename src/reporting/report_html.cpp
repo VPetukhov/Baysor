@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cstdio>
 #include <sstream>
+#include <string_view>
+#include <unordered_map>
 
 namespace baysor::report {
 
@@ -20,6 +22,15 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Ar
 header.top{position:sticky;top:0;z-index:20;background:#fff;border-bottom:1px solid var(--line);padding:8px 20px;display:flex;gap:6px 18px;align-items:baseline;flex-wrap:wrap}
 header.top b{font-size:16px}
 header.top a{color:var(--accent);text-decoration:none;font-size:13px}
+header.top{display:block}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+header.top .tab{display:flex;align-items:center;justify-content:center;min-height:44px;padding:7px 14px;border:2px solid var(--accent);border-radius:6px;font-size:15px;font-weight:650;text-align:center}
+header.top .tab[aria-selected="true"]{color:#fff;background:var(--accent)}
+[hidden]{display:none!important}
+.tabpanel{min-width:0}
+.section-links{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:6px}
+.section-links a{min-height:30px;align-content:center}
+.summary-wrap{padding:0 20px;max-width:1500px}
 main{padding:10px 20px 40px;max-width:1500px}
 h2{border-bottom:2px solid var(--fg);padding-bottom:3px;margin-top:34px}
 h3{margin:18px 0 6px}
@@ -47,12 +58,13 @@ table.kv td:first-child{color:var(--muted);width:14em}
 .warn.ok{background:#e9f6ec;border:1px solid #a8d8b3}
 details.fold>summary{cursor:pointer;list-style:none;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;border-bottom:2px solid var(--fg);padding-bottom:3px;margin-top:34px}
 details.fold>summary::-webkit-details-marker{display:none}
-details.fold>summary h2{display:inline;border:0;margin:0;padding:0}
-details.fold>summary h2::before{content:"\25B8\00A0";font-size:.8em}
-details.fold[open]>summary h2::before{content:"\25BE\00A0"}
+details.fold>summary h2,details.fold>summary h3{display:inline;border:0;margin:0;padding:0}
+details.fold>summary :is(h2,h3)::before{content:"\25B8\00A0";font-size:.8em}
+details.fold[open]>summary :is(h2,h3)::before{content:"\25BE\00A0"}
+details.fold.sub>summary{border-bottom:1px solid var(--line);margin-top:18px}
 details.fold>summary .cap{font-size:13px}
 details.fold[open]>summary{margin-bottom:8px}
-.ctl{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:4px 8px;margin:8px 0;font-size:13px;position:sticky;top:42px;z-index:10}
+.ctl{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:4px 8px;margin:8px 0;font-size:13px;position:sticky;top:var(--header-height,120px);z-index:10}
 .ctl .grp{display:flex;flex-wrap:wrap;gap:2px 6px;align-items:center}
 .ctl .grp>span{color:var(--muted)}
 .ctl label{white-space:nowrap;cursor:pointer;display:inline-flex;align-items:center;gap:4px;min-height:30px;padding:0 4px;border-radius:15px}
@@ -82,7 +94,7 @@ svg.poly path{fill:none;stroke:#111;stroke-width:1;vector-effect:non-scaling-str
 .dark svg.poly path,.layers.dark svg.poly path{stroke:#fff}
 img.poly{opacity:.85}
 .dark img.poly,.layers.dark img.poly{filter:invert(1)}
-h2[id],details.fold[id],figure.inset[id]{scroll-margin-top:92px}
+[id]{scroll-margin-top:calc(var(--header-height,120px) + 12px)}
 figure.inset{margin:0}
 figure.inset figcaption{font-size:12.5px;margin-top:4px;overflow-wrap:anywhere}
 figure.inset figcaption b{color:var(--accent)}
@@ -115,7 +127,9 @@ figure.inset figcaption b{color:var(--accent)}
 #ctip .v{text-align:right;font-variant-numeric:tabular-nums}
 img.plain{max-width:100%;border:1px solid var(--line)}
 @media (max-width:700px){
- header.top{position:static;padding:6px 10px}
+ header.top{padding:6px 10px}
+ header.top .tab{font-size:13px;padding:6px 8px;flex:1 1 100px}
+ .summary-wrap{padding:0 10px}
  main{padding:6px 10px 30px}
  h2{font-size:1.25em;margin-top:26px}
  .ctl{position:static}
@@ -147,7 +161,9 @@ var deepLink=window.__baysorDeepLink||'';
 var userMoved=false;
 function openFolds(el){ for(var d=el.closest&&el.closest('details');d;d=d.parentElement&&d.parentElement.closest('details')) d.open=true; }
 function goTo(id,updateUrl){ if(!id) return; var el=document.getElementById(id); if(!el) return;
-  openFolds(el); el.scrollIntoView({block:'start'});
+  if(id==='qc-summary') el=document.getElementById('ds-summary');
+  var panel=el.closest('.tabpanel'); if(panel) selectTab(panel.id,false);
+  openFolds(el); relayout(); el.scrollIntoView({block:'start'});
   if(updateUrl) history.replaceState(null,'',location.pathname+location.search+'#'+encodeURIComponent(id)); }
 // Fonts and lazy images can move the target after the first scroll: correct
 // the position once, unless the reader has already panned or scrolled.
@@ -163,8 +179,30 @@ if(deepLink) addEventListener('load',function(){
 ['wheel','pointerdown','keydown','touchstart'].forEach(function(t){
   addEventListener(t,function(){ userMoved=true; },{passive:true,once:true}); });
 // ---- lazy images: <img data-src> gets its src when shown; big hidden layers drop it again
-function load(el){ if(el.tagName==='IMG' && el.dataset.src && !el.getAttribute('src')) el.setAttribute('src', el.dataset.src); }
-function show(el,on){ el.style.display=on?'':'none'; if(on) load(el); else if(el.classList.contains('big') && el.dataset.src) el.removeAttribute('src'); }
+function load(el){ if(el.tagName!=='IMG'||el.getAttribute('src')) return;
+  var source=el.dataset.imageRef?document.querySelector('[data-image-id="'+el.dataset.imageRef+'"]'):el;
+  var uri=source&&(source.dataset.src||source.getAttribute('src')); if(uri) el.setAttribute('src',uri); }
+function visible(el){ return !!el.getClientRects().length; }
+function show(el,on){ el.style.display=on?'':'none'; if(on&&visible(el)) load(el);
+  else if(!on&&el.classList.contains('big')&&(el.dataset.src||el.dataset.imageRef)) el.removeAttribute('src'); }
+// Size-dependent work runs after a tab/section is shown, never against a zero
+// rectangle. SVG charts use viewBox coordinates and measure on each gesture.
+function relayout(){
+  var top=document.querySelector('header.top');
+  document.documentElement.style.setProperty('--header-height',(top?top.offsetHeight:0)+'px');
+  document.querySelectorAll('main .viewer').forEach(function(v){ if(visible(v)) initViewer(v); });
+  document.querySelectorAll('img[data-src],img[data-image-ref]').forEach(function(img){ if(visible(img)) load(img); });
+  stickies();
+}
+function selectTab(id,updateUrl){
+  var panel=document.getElementById(id); if(!panel||!panel.classList.contains('tabpanel')) return;
+  document.querySelectorAll('.tabpanel').forEach(function(p){ p.hidden=p!==panel; });
+  document.querySelectorAll('header [data-tab]').forEach(function(n){ n.hidden=n.dataset.tab!==id; });
+  document.querySelectorAll('.tab').forEach(function(t){ t.setAttribute('aria-selected',String(t.getAttribute('aria-controls')===id)); });
+  hideTip(); var ct=document.getElementById('ctip'); if(ct) ct.style.display='none';
+  relayout();
+  if(updateUrl) history.replaceState(null,'',location.pathname+location.search+'#'+id);
+}
 // ---- tooltips for SVG <title> elements and read-outs (tap on phones, hover on desktop)
 var tip;
 function showTip(text,x,y){ if(!tip){tip=document.createElement('div'); tip.id='tip'; document.body.appendChild(tip);} tip.textContent=text; tip.style.display='block';
@@ -218,7 +256,7 @@ function initViewer(v){
   function apply(){ st.style.transform='translate('+tx+'px,'+ty+'px) scale('+s+')'; v.classList.toggle('px',s>=2);
     labels.forEach(function(t){ t.setAttribute('font-size',(15/s).toFixed(2)); t.setAttribute('stroke-width',(3/s).toFixed(2)); });
     rects.forEach(function(r){ r.style.strokeWidth=(2/s).toFixed(3); }); }
-  function fit(){ var r=v.getBoundingClientRect(); if(!r.width) return; s=Math.min(r.width/W(),r.height/H()); tx=(r.width-W()*s)/2; ty=(r.height-H()*s)/2; apply(); }
+  function fit(){ var r=v.getBoundingClientRect(); if(!r.width||!r.height) return; s=Math.min(r.width/W(),r.height/H()); tx=(r.width-W()*s)/2; ty=(r.height-H()*s)/2; apply(); }
   function zoomAt(f,cx,cy){ var ns=Math.min(Math.max(s*f,0.02),64); tx=cx-(cx-tx)*ns/s; ty=cy-(cy-ty)*ns/s; s=ns; apply(); }
   function rel(e){ var r=v.getBoundingClientRect(); return {x:e.clientX-r.left,y:e.clientY-r.top}; }
   function start(){ var p=Array.from(ptrs.values());
@@ -291,13 +329,18 @@ function stickies(){
     c.style.visibility=(p.bottom<top+c.offsetHeight+2)?'hidden':'';
   });
 }
-function openFold(){ var id=decodeURIComponent(location.hash.slice(1)); var d=id&&document.getElementById(id); if(d) openFolds(d); }
+function openFold(){ var id=decodeURIComponent(location.hash.slice(1));
+  if(id==='qc-summary'){ var d=document.getElementById('ds-summary'); if(d) d.open=true; }
+  var el=id&&document.getElementById(id); if(el) openFolds(el); }
 addEventListener('hashchange',function(){ openFold(); goTo(decodeURIComponent(location.hash.slice(1)),false); });
 document.addEventListener('DOMContentLoaded',function(){
   document.querySelectorAll('header.top a[href^="#"]').forEach(function(a){ a.addEventListener('click',function(e){
-    e.preventDefault(); goTo(a.getAttribute('href').slice(1),true); }); });
+    e.preventDefault(); var id=a.getAttribute('href').slice(1);
+    if(a.classList.contains('tab')){ selectTab(id,true); scrollTo(0,0); }
+    else goTo(id,true); }); });
+  document.querySelectorAll('details.fold').forEach(function(d){ d.addEventListener('toggle',function(){ if(d.open) relayout(); }); });
   document.querySelectorAll('.ctl').forEach(function(ctl){ applyCtl(ctl); ctl.addEventListener('change',function(){ applyCtl(ctl); }); ctl.addEventListener('input',function(e){ if(e.target.type==='range') applyCtl(ctl); }); });
-  document.querySelectorAll('main .viewer').forEach(initViewer);
+  relayout();
   document.querySelectorAll('figure.inset .layers').forEach(function(l){ l.addEventListener('click',function(){ openBox(l); }); });
   document.querySelectorAll('.thumb[data-view]').forEach(function(t){ t.addEventListener('click',function(){
     var r=document.querySelector('input[name="'+t.dataset.view+'-map"][value="'+t.dataset.k+'"]'); if(!r) return;
@@ -309,7 +352,7 @@ document.addEventListener('DOMContentLoaded',function(){
   document.addEventListener('click',function(e){ var t=e.target.closest&&e.target.closest('svg.chart rect,svg.chart circle,svg.chart polyline');
     var ti=t&&t.querySelector('title'); if(ti) showTip(ti.textContent,e.clientX,e.clientY); else if(!e.target.closest('.viewer')) hideTip(); });
   document.addEventListener('scroll',hideTip,{passive:true});
-  addEventListener('resize',function(){ document.querySelectorAll('.viewer').forEach(function(v){ if(v._fit) v._fit(); }); stickies(); });
+  addEventListener('resize',function(){ relayout(); var v=document.querySelector('#lightbox .viewer'); if(v&&visible(v)&&v._fit) v._fit(); });
   document.addEventListener('scroll',stickies,{passive:true});
   stickies();
 });
@@ -610,10 +653,40 @@ std::string page_tail() {
     return t;
 }
 
-std::string nav(const std::vector<std::pair<std::string, std::string>>& items) {
-    std::string s;
-    for (const auto& [id, label] : items) s += "<a href=\"#" + id + "\">" + esc(label) + "</a>";
-    return s;
+std::string section_start(const std::string& id, const std::string& title, bool subsection) {
+    const std::string tag = subsection ? "h3" : "h2";
+    return "<details class=\"fold" + std::string(subsection ? " sub" : "") + "\" id=\"" + esc(id) +
+           "\" open><summary><" + tag + ">" + esc(title) + "</" + tag + "></summary>";
+}
+
+std::string share_images(const std::string& html) {
+    // Identical rasters (notably outlines of gene/cluster maps, and molecule
+    // support in the overview/QC maps) keep one payload. References resolve to
+    // the first image's immutable data-src, even when that layer is hidden.
+    std::unordered_map<std::string_view, size_t> images;
+    std::string out;
+    out.reserve(html.size());
+    size_t from = 0, pos = 0;
+    while ((pos = html.find("<img ", pos)) != std::string::npos) {
+        const size_t end = html.find('>', pos);
+        size_t attr = html.find("data-src=\"data:image/", pos);
+        if (attr > end) attr = html.find("src=\"data:image/", pos);
+        if (attr > end) { pos = end + 1; continue; }
+        const size_t start = html.find('"', attr) + 1, stop = html.find('"', start);
+        const std::string_view uri(html.data() + start, stop - start);
+        const auto [it, first] = images.emplace(uri, images.size() + 1);
+        out.append(html, from, attr - from);
+        if (first) {
+            out += "data-image-id=\"" + std::to_string(it->second) + "\" ";
+            out.append(html, attr, stop + 1 - attr);
+        } else {
+            out += "data-image-ref=\"" + std::to_string(it->second) + "\"";
+        }
+        from = stop + 1;
+        pos = end + 1;
+    }
+    out.append(html, from, html.size() - from);
+    return out;
 }
 
 std::string kv_table(const std::vector<std::pair<std::string, std::string>>& rows) {
@@ -925,8 +998,7 @@ std::string map_uri(const MapLayer& L, const Image8& img) {
 }
 
 std::string map_viewer(const std::string& id, const RasterWindow& win, const std::vector<MapLayer>& layers,
-                       const std::vector<SupportLayer>& supports, const std::vector<Inset>& insets,
-                       const std::string& inset_id_prefix, int tile_px, const PolygonSet* polys) {
+                       const std::vector<SupportLayer>& supports, int tile_px, const PolygonSet* polys) {
     if (layers.empty()) return "";
     const int T = std::max(64, tile_px);
     struct Tile { int x, y, w, h; };
@@ -968,7 +1040,6 @@ std::string map_viewer(const std::string& id, const RasterWindow& win, const std
     bool outlines_on = false;
     const bool show_outlines = polys && outline_layer_state(*polys, win, outlines_on);
     if (show_outlines) s += outline_toggle(outlines_on);
-    if (!insets.empty()) s += "<div class=\"grp\"><label><input type=\"checkbox\" data-g=\"boxes\" checked> gallery boxes</label></div>";
     s += "</div>";
     const int vh = std::clamp(static_cast<int>(1000.0 * win.height / std::max(1, win.width)), 360, 760);
     s += "<div class=\"viewer mapview\" id=\"" + id + "\" style=\"height:min(80vh," + std::to_string(vh) +
@@ -993,25 +1064,6 @@ std::string map_viewer(const std::string& id, const RasterWindow& win, const std
              std::to_string(win.width) + "\" data-h=\"" + std::to_string(win.height) + "\" style=\"left:0;top:0;width:" +
              std::to_string(win.width) + "px;height:" + std::to_string(win.height) + "px" +
              (outlines_on ? "" : ";display:none") + "\" data-src=\"" + outline_uri(ol) + "\">";
-    }
-    if (!insets.empty()) {
-        const std::string clip = "boxclip-" + id;
-        s += "<svg class=\"boxes\" data-g=\"boxes\" data-k=\"on\" width=\"" + std::to_string(win.width) + "\" height=\"" +
-             std::to_string(win.height) + "\" viewBox=\"0 0 " + std::to_string(win.width) + " " +
-             std::to_string(win.height) + "\" style=\"left:0;top:0\"><defs><clipPath id=\"" + clip +
-             "\"><rect width=\"" + std::to_string(win.width) + "\" height=\"" +
-             std::to_string(win.height) + "\"/></clipPath></defs><g clip-path=\"url(#" + clip + ")\">";
-        for (size_t q = 0; q < insets.size(); ++q) {
-            const RasterWindow& w = insets[q].win;
-            const double l = (w.x0 - win.x0) / win.um_per_px, t = (w.y0 - win.y0) / win.um_per_px;
-            const double ww = w.width * w.um_per_px / win.um_per_px;
-            s += "<a class=\"spot\" href=\"#" + inset_id_prefix + std::to_string(q + 1) +
-                 "\" pointer-events=\"all\"><title>#" + std::to_string(q + 1) + " " +
-                 esc(insets[q].title) + "</title><rect x=\"" + px(l) + "\" y=\"" + px(t) + "\" width=\"" + px(ww) +
-                 "\" height=\"" + px(ww) + "\"/><text x=\"" + px(l) + "\" y=\"" + px(t) +
-                 "\" dx=\"0.25em\" dy=\"1em\" font-size=\"15\">" + std::to_string(q + 1) + "</text></a>";
-        }
-        s += "</g></svg>";
     }
     s += "</div><div class=\"vctl\"><button data-zoom=\"1.5\" title=\"zoom in\">+</button><button data-zoom=\"0.667\" "
          "title=\"zoom out\">&minus;</button><button data-zoom=\"fit\" title=\"fit\">fit</button></div>";

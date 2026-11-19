@@ -404,9 +404,13 @@ TEST(Cov5CliRun, ParquetStyleWithPlotAndIgnoredFormatWarnings) {
     EXPECT_NE(r.out.find("Generating HTML run report"), std::string::npos);
 
     expect_files(out, {"molecules.parquet", "cells.parquet", "cell_boundaries.parquet", "feature_matrix.h5",
-                       "dataset_report.html", "segmentation_report.html", "run_params.toml", "run.log"});
-    EXPECT_NE(read_text_file(out / "dataset_report.html").find("html"), std::string::npos);
-    EXPECT_NE(read_text_file(out / "segmentation_report.html").find("html"), std::string::npos);
+                       "report.html", "run_params.toml", "run.log"});
+    EXPECT_NE(read_text_file(out / "report.html").find("id=\"tab-stats\""), std::string::npos);
+    EXPECT_FALSE(fs::exists(out / "dataset_report.html"));
+    EXPECT_FALSE(fs::exists(out / "segmentation_report.html"));
+    int html_files = 0;
+    for (const auto& f : fs::directory_iterator(out)) html_files += f.path().extension() == ".html";
+    EXPECT_EQ(html_files, 1);
     EXPECT_FALSE(fs::exists(out / "segmentation.csv"));
     EXPECT_FALSE(fs::exists(out / "segmentation_counts.loom"));
 }
@@ -458,8 +462,7 @@ TEST(Cov5CliRun, PlotHtmlWriteFailuresAreReported) {
     TempDir tmp("run_plot_fail");
     auto csv = write_wide_csv(tmp, 20);
     const fs::path out = tmp.path / "seg";
-    fs::create_directories(out / "dataset_report.html");
-    fs::create_directories(out / "segmentation_report.html");
+    fs::create_directories(out / "report.html");
 
     auto r = run_cli(tmp, "run '" + csv.string() + "' -m 10 -s 2.5 --iters 10 -p"
                           " --cluster-method none --skip-ncv-color -o '" + out.string() + "'");
@@ -468,13 +471,12 @@ TEST(Cov5CliRun, PlotHtmlWriteFailuresAreReported) {
     EXPECT_EQ(r.exit_code, 3) << r.out << r.err;
     // Errors go to stderr, and exactly once: the console shows them through a
     // single sink (the double print was the reason for max_level_sink).
-    const std::string dataset_error = "Error during the dataset report: Could not write '" +
-                                      (out / "dataset_report.html").string() + "'";
+    const std::string dataset_error = "Error during the HTML report: Could not write '" +
+                                      (out / "report.html").string() + "'";
     EXPECT_NE(r.err.find(dataset_error), std::string::npos) << r.err;
     EXPECT_EQ(r.err.find(dataset_error, r.err.find(dataset_error) + 1), std::string::npos) << r.err;
     EXPECT_EQ(r.out.find(dataset_error), std::string::npos) << r.out;
-    EXPECT_NE(r.err.find("Error during the segmentation report: Could not write '" +
-                         (out / "segmentation_report.html").string() + "'"), std::string::npos) << r.err;
+    EXPECT_NE(r.err.find("report.html is not written."), std::string::npos) << r.err;
     EXPECT_NE(r.err.find("completed with errors"), std::string::npos) << r.err;
     expect_files(out, {"segmentation.csv", "segmentation_cell_stats.csv", "segmentation_counts.loom",
                        "segmentation_params.dump.toml"});
@@ -489,7 +491,7 @@ TEST(Cov5CliRun, ResumeAfterReportFailureWritesTheReportsWithNewImages) {
     auto csv = write_wide_csv(tmp, 20);
     auto tif = write_mask_tiff(tmp.path / "stain.tif", make_clumped_table(10, false, 0));
     const fs::path out = tmp.path / "seg";
-    fs::create_directories(out / "dataset_report.html");
+    fs::create_directories(out / "report.html");
     const std::string base = "run '" + csv.string() + "' -m 10 -s 2.5 --iters 10 -p"
                              " --cluster-method none --skip-ncv-color -o '" + out.string() + "'";
 
@@ -498,12 +500,13 @@ TEST(Cov5CliRun, ResumeAfterReportFailureWritesTheReportsWithNewImages) {
     EXPECT_TRUE(fs::exists(out / "checkpoint" / "checkpoint.bin"));
     EXPECT_NE(failed.out.find("--resume"), std::string::npos) << failed.out;
 
-    fs::remove(out / "dataset_report.html");
+    fs::remove(out / "report.html");
     auto resumed = run_cli(tmp, base + " --resume --image 'dapi=" + tif.string() + "' --image-pixel-size 1");
     ASSERT_TRUE(cli_success(resumed));
     EXPECT_NE(resumed.out.find("Segmentation restored from the checkpoint"), std::string::npos) << resumed.out;
-    EXPECT_NE(read_text_file(out / "dataset_report.html").find("data-k=\"dapi all\""), std::string::npos);
-    EXPECT_TRUE(fs::exists(out / "segmentation_report.html"));
+    EXPECT_NE(read_text_file(out / "report.html").find("data-k=\"dapi all\""), std::string::npos);
+    EXPECT_FALSE(fs::exists(out / "dataset_report.html"));
+    EXPECT_FALSE(fs::exists(out / "segmentation_report.html"));
     EXPECT_FALSE(fs::exists(out / "checkpoint"));
 }
 

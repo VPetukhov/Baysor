@@ -1272,22 +1272,17 @@ int cmd_run(
             ri.min_molecules_per_cell = min_mols;
             ri.qc_flags = &qc_summary;
             ri.stains = stain_specs;
-            // The reports are optional outputs: a failure (e.g. an unreadable
-            // image or a failed write) is reported and the run exits with 3.
+            // The report is optional: keep the segmentation and checkpoint on
+            // an unreadable image or a failed write, and exit with code 3.
             std::optional<ReportOutputs> reports;
-            optional_stage("report", "the HTML reports", "The HTML reports are not written.", [&]() {
+            optional_stage("report", "the HTML report", "report.html is not written.", [&]() {
                 reports = generate_reports(ri, /*with_segmentation_report=*/true);
-                spdlog::info("HTML reports generated in {:.1f} s (stain images {:.1f} s)",
+                spdlog::info("HTML report generated in {:.1f} s (stain images {:.1f} s)",
                              reports->total_seconds, reports->stain_seconds);
             });
             if (reports) {
-                optional_stage("report:write", "the dataset report", "The dataset report is not written.", [&]() {
-                    write_report_file(out_paths.dataset_report, reports->dataset_html, "dataset report");
-                });
-                optional_stage("report:write", "the segmentation report", "The segmentation report is not written.",
-                               [&]() {
-                    write_report_file(out_paths.segmentation_report, reports->segmentation_html,
-                                      "segmentation report");
+                optional_stage("report:write", "the HTML report", "report.html is not written.", [&]() {
+                    write_report_file(out_paths.report, reports->html, "HTML report");
                 });
             }
         }
@@ -1534,7 +1529,7 @@ int cmd_preview(
         spdlog::error("Could not write to '{}'", output);
         return 1;
     }
-    out_file << reports.dataset_html;
+    out_file << reports.html;
     out_file.close();
 
     spdlog::info("Preview saved to '{}'", output);
@@ -1853,7 +1848,7 @@ int main(int argc, char* argv[]) {
     run->add_option("--count-matrix-format", run_count_format,
         "Count matrix format: loom or tsv (default: loom)");
     run->add_flag("-p,--plot", run_plot,
-        "Write the HTML reports dataset_report.html and segmentation_report.html");
+        "Write the offline HTML report report.html (statistics, dataset and QC tabs)");
     run->add_flag("--no-expected-counts", run_no_expected_counts,
         "Do not write the expected-count matrix (Loom layer `expected`, "
         "feature_matrix_expected.h5 or segmentation_counts_expected.tsv)");

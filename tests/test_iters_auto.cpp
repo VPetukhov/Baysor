@@ -318,7 +318,7 @@ TEST(ItersAutoCli, ReportNamesTheStop) {
     ASSERT_EQ(a.exit_code, 0) << a.out;
     const int t = plateau_iteration(a.out);
     ASSERT_GT(t, 0) << a.out;
-    const std::string html = read_file(tmp.path / "auto" / "segmentation_report.html");
+    const std::string html = read_file(tmp.path / "auto" / "report.html");
     const std::string stop = "--iters auto: plateau reached at iteration " + std::to_string(t);
     size_t n = 0;
     for (size_t pos = html.find(stop); pos != std::string::npos; pos = html.find(stop, pos + 1)) ++n;
@@ -326,7 +326,7 @@ TEST(ItersAutoCli, ReportNamesTheStop) {
 
     const auto f = run_cli(tmp, args("fixed", "120"));
     ASSERT_EQ(f.exit_code, 0) << f.out;
-    EXPECT_EQ(read_file(tmp.path / "fixed" / "segmentation_report.html").find("--iters auto"), std::string::npos);
+    EXPECT_EQ(read_file(tmp.path / "fixed" / "report.html").find("--iters auto"), std::string::npos);
 }
 
 #endif

@@ -614,8 +614,7 @@ OutputPaths get_output_paths(const std::string& base_path,
     if (style == OutputStyle::Parquet) {
         p.segmented_df       = base + "/molecules.parquet";
         p.cell_stats         = base + "/cells.parquet";
-        p.segmentation_report = base + "/segmentation_report.html";
-        p.dataset_report     = base + "/dataset_report.html";
+        p.report            = base + "/report.html";
         p.polygons_2d        = base + "/cell_boundaries.parquet";
         p.polygons_3d        = base + "/cell_boundaries_3d.parquet";
         p.params_dump        = base + "/run_params.toml";
@@ -627,8 +626,7 @@ OutputPaths get_output_paths(const std::string& base_path,
     }
     p.segmented_df       = base + "/segmentation.csv";
     p.cell_stats         = base + "/segmentation_cell_stats.csv";
-    p.segmentation_report = base + "/segmentation_report.html";
-    p.dataset_report     = base + "/dataset_report.html";
+    p.report            = base + "/report.html";
     p.polygons_2d        = base + "/segmentation_polygons_2d.json";
     p.polygons_3d        = base + "/segmentation_polygons_3d.json";
     p.params_dump        = base + "/segmentation_params.dump.toml";

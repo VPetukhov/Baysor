@@ -139,7 +139,11 @@ std::string window_composition_note(const Context& c, const RasterWindow& w);
 
 std::string page_head(const std::string& title);
 std::string page_tail();
-std::string nav(const std::vector<std::pair<std::string, std::string>>& items);  // id, label
+/// Open-by-default section (or subsection); caller appends </details>.
+std::string section_start(const std::string& id, const std::string& title, bool subsection = false);
+
+/// Intern identical image payloads in the assembled page, without changing renderers.
+std::string share_images(const std::string& html);
 std::string esc(const std::string& s);
 
 /// Integer with thousands separators ("17,648"), for the cell counts of the
@@ -223,8 +227,7 @@ std::string overview_viewer(const Context& c, const std::string& id, const Raste
 /// image), radio chips to switch layers, and a grid of tappable thumbnails.
 /// `polys` (optional) adds the cell outlines as one raster layer.
 std::string map_viewer(const std::string& id, const RasterWindow& win, const std::vector<MapLayer>& layers,
-                       const std::vector<SupportLayer>& supports, const std::vector<Inset>& insets,
-                       const std::string& inset_id_prefix, int tile_px, const PolygonSet* polys = nullptr);
+                       const std::vector<SupportLayer>& supports, int tile_px, const PolygonSet* polys = nullptr);
 
 /// Read-out helpers shared by the overview and the map viewer.
 std::string map_palettes_script();
@@ -240,7 +243,14 @@ std::vector<std::pair<RasterWindow, std::string>> render_overview_tiles(const Co
 
 // --- dataset_report.cpp / segmentation_report.cpp ---------------------------
 
-std::string dataset_report_html(Context& c, const std::vector<Inset>& insets);
+/// Rendered sections, assembled into a single page by generate_reports().
+struct ReportSections {
+    std::vector<std::pair<std::string, std::string>> rows;
+    std::vector<Warning> warnings;
+    std::string overview, artifacts, confidence, clusters, genes;
+    std::string maps, distributions, convergence, manifold;
+};
+ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& insets);
 
 /// SVG of the noise-model histogram with the fitted components ("" without data).
 std::string noise_model_chart(const Context& c);
@@ -252,16 +262,14 @@ struct QcMap {
     bool cell_level = false;
     std::vector<float> value;
     std::vector<uint8_t> state;  ///< MapState per pixel
-    std::vector<float> n_eff;    ///< own support when it differs from the shared one
     double lo = 0.0, hi = 1.0;
 };
 struct QcPlan {
     std::vector<QcMap> maps;
     std::vector<float> cell_n_eff;    ///< all cells used for the cell maps
     std::vector<int> dominant;        ///< dominant cluster per pixel (-1 none), empty without clusters
-    std::vector<Inset> insets;
 };
 QcPlan plan_segmentation_report(const Context& c);
-std::string segmentation_report_html(Context& c, const QcPlan& plan);
+ReportSections segmentation_report_sections(Context& c, const QcPlan& plan);
 
 } // namespace baysor::report

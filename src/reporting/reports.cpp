@@ -589,7 +589,6 @@ ReportOutputs generate_reports(const ReportInputs& inputs, bool with_segmentatio
 
     if (!inputs.stains.empty()) {
         for (auto& in : insets) in.stain_window = c.add_stain_window(in.win);
-        for (auto& in : plan.insets) in.stain_window = c.add_stain_window(in.win);
         const auto ts = clock::now();
         report::load_stains(c);
         out.stain_seconds = std::chrono::duration<double>(clock::now() - ts).count();
@@ -600,8 +599,62 @@ ReportOutputs generate_reports(const ReportInputs& inputs, bool with_segmentatio
         }
     }
 
-    out.dataset_html = report::dataset_report_html(c, insets);
-    if (qc) out.segmentation_html = report::segmentation_report_html(c, plan);
+    auto ds = report::dataset_report_sections(c, insets);
+    report::ReportSections seg;
+    if (qc) seg = report::segmentation_report_sections(c, plan);
+    ds.rows.insert(ds.rows.end(), seg.rows.begin(), seg.rows.end());
+    ds.warnings.insert(ds.warnings.end(), seg.warnings.begin(), seg.warnings.end());
+
+    struct Tab {
+        std::string id, label, content;
+        std::vector<std::pair<std::string, std::string>> links;
+    };
+    std::string stats = seg.distributions;
+    std::vector<std::pair<std::string, std::string>> stats_links;
+    if (!stats.empty()) stats_links.push_back({"qc-dist", "Distributions"});
+    else if (!ds.confidence.empty()) {
+        stats = report::section_start("qc-dist", "Distributions") +
+                report::section_start("qc-conf", "Confidence", true) + ds.confidence + "</details></details>";
+        stats_links.push_back({"qc-dist", "Distributions"});
+    }
+    if (!seg.convergence.empty()) stats_links.push_back({"qc-conv", "Convergence"});
+    stats += seg.convergence + ds.artifacts;
+    stats_links.push_back({"ds-artifacts", "Artifacts"});
+    std::vector<Tab> tabs = {{"tab-stats", "Segmentation Statistics", stats, stats_links}};
+    Tab dataset{"tab-dataset", "Dataset Report", ds.overview + ds.clusters + ds.genes + seg.manifold,
+                {{"ds-overview", "Overview"}}};
+    if (!ds.clusters.empty()) dataset.links.push_back({"ds-clusters", "Molecule clusters"});
+    dataset.links.push_back({"ds-genes", "Genes and Gene maps"});
+    if (!seg.manifold.empty()) dataset.links.push_back({"qc-manifold", "NCV manifold"});
+    tabs.push_back(std::move(dataset));
+    if (!seg.maps.empty()) tabs.push_back({"tab-qc", "QC maps", seg.maps, {{"qc-maps", "QC maps"}}});
+
+    std::string h = report::page_head(c.run ? "Baysor run report" : "Baysor preview");
+    // Both old summary anchors still resolve to the one merged Summary.
+    h += "<div class=\"summary-wrap\"><span id=\"qc-summary\"></span>" +
+         report::folded_summary("ds-summary", report::kv_table(ds.rows), ds.warnings) + "</div>";
+    h += "<header class=\"top\"><b>Baysor " + std::string(c.run ? "run report" : "preview") +
+         "</b> &middot; <a href=\"#ds-summary\">Summary</a><nav class=\"tabs\" role=\"tablist\" aria-label=\"Report tabs\">";
+    for (size_t i = 0; i < tabs.size(); ++i) {
+        const auto& t = tabs[i];
+        h += "<a class=\"tab\" role=\"tab\" id=\"" + t.id + "-link\" href=\"#" + t.id +
+             "\" aria-controls=\"" + t.id + "\" aria-selected=\"" + (i == 0 ? "true" : "false") + "\">" + t.label + "</a>";
+    }
+    h += "</nav>";
+    for (size_t i = 0; i < tabs.size(); ++i) {
+        const auto& t = tabs[i];
+        h += "<nav class=\"section-links\" aria-label=\"Sections\" data-tab=\"" + t.id + "\"" + (i ? " hidden" : "") + ">";
+        for (const auto& [id, label] : t.links) h += "<a href=\"#" + id + "\">" + label + "</a>";
+        h += "</nav>";
+    }
+    h += "</header><main>";
+    for (size_t i = 0; i < tabs.size(); ++i) {
+        const auto& t = tabs[i];
+        h += "<div class=\"tabpanel\" role=\"tabpanel\" id=\"" + t.id + "\" aria-labelledby=\"" + t.id +
+             "-link\"" + (i ? " hidden" : "") + ">" + t.content + "</div>";
+    }
+    h += "</main>" + report::page_tail();
+    out.html = report::share_images(h);
     out.total_seconds = std::chrono::duration<double>(clock::now() - t0).count();
     return out;
 }

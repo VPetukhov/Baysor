@@ -439,6 +439,14 @@ std::string report_main(const std::string& html) {
     return html.substr(a + 6, b - a - 6);
 }
 
+std::string report_tab(const std::string& html, const std::string& id) {
+    const std::string main = report_main(html);
+    const size_t pos = main.find("id=\"" + id + "\"");
+    if (pos == std::string::npos) return {};
+    const size_t end = main.find("<div class=\"tabpanel\"", pos);
+    return main.substr(pos, end == std::string::npos ? end : end - pos);
+}
+
 // Move every figure block (<div class="fig" ...> ... </div>, nested divs
 // included) out of `body` and return them in page order.
 std::vector<std::string> take_fig_blocks(std::string& body) {
@@ -1070,6 +1078,57 @@ TEST(ReportOptions, ConfigImagesAndDump) {
 // Report generation
 // ===========================================================================
 
+TEST(Reports, TabInventoryFoldsAndMergedSummary) {
+    Synthetic s = make_synthetic();
+    std::fill(s.data.confidence.begin(), s.data.confidence.end(), 0.1);
+    auto in = run_inputs(s);
+    in.scale = 1;
+    baysor::NcvReportEmbedding nr;
+    nr.sample_ids = {0, 1, 2};
+    nr.sample_umap_x = {0, 1, 2};
+    nr.sample_umap_y = {1, 0, 1};
+    in.ncv_report = &nr;
+    const auto out = baysor::generate_reports(in, true);
+    const std::string& h = out.html;
+    EXPECT_LT(h.find(">Segmentation Statistics</a>"), h.find(">Dataset Report</a>"));
+    EXPECT_LT(h.find(">Dataset Report</a>"), h.find(">QC maps</a>"));
+    EXPECT_NE(h.find("aria-controls=\"tab-stats\" aria-selected=\"true\""), std::string::npos);
+    EXPECT_NE(h.find("id=\"tab-dataset\" aria-labelledby=\"tab-dataset-link\" hidden"), std::string::npos);
+    EXPECT_NE(h.find("id=\"tab-qc\" aria-labelledby=\"tab-qc-link\" hidden"), std::string::npos);
+    const std::string stats = report_tab(h, "tab-stats"), ds = report_tab(h, "tab-dataset"), qc = report_tab(h, "tab-qc");
+    auto ordered = [](const std::string& tab, const std::vector<std::string>& ids) {
+        size_t last = 0;
+        for (const auto& id : ids) {
+            const size_t at = tab.find("id=\"" + id + "\"");
+            EXPECT_NE(at, std::string::npos) << id;
+            EXPECT_GT(at, last) << id;
+            last = at;
+        }
+    };
+    ordered(stats, {"qc-dist", "qc-cells", "qc-conf", "qc-conv", "ds-artifacts"});
+    ordered(ds, {"ds-overview", "ds-insets", "ds-clusters", "ds-genes", "ds-structure", "qc-manifold"});
+    // The legacy Genes anchor has a real content box: zero-width inline
+    // aliases can scroll to the wrong line on narrow screens.
+    EXPECT_NE(ds.find("<div id=\"ds-structure\">"), std::string::npos);
+    ordered(qc, {"qc-maps"});
+    EXPECT_EQ(occurrences(stats, "<details "), 5u);
+    EXPECT_EQ(occurrences(ds, "<details "), 5u);
+    EXPECT_EQ(occurrences(qc, "<details "), 1u);
+    for (const char* id : {"ds-overview", "qc-manifold", "ds-genes"}) EXPECT_EQ(stats.find("id=\"" + std::string(id) + "\""), std::string::npos);
+    EXPECT_LT(h.find("id=\"ds-summary\""), h.find("<header"));
+    EXPECT_EQ(occurrences(h, "><h2>Summary</h2>"), 1u);
+    EXPECT_NE(h.find("id=\"ds-summary\"><summary>"), std::string::npos);
+    for (size_t p = h.find("<details "); p != std::string::npos; p = h.find("<details ", p + 1)) {
+        const std::string tag = h.substr(p, h.find('>', p) - p);
+        EXPECT_EQ(tag.find(" open") == std::string::npos, tag.find("ds-summary") != std::string::npos) << tag;
+    }
+    EXPECT_NE(h.find("Expected noise level is 90%"), std::string::npos);
+    EXPECT_NE(h.find("scale may be off"), std::string::npos);
+    EXPECT_EQ(occurrences(h, "<table class=\"kv\">"), 1u);
+    const size_t warnings = occurrences(h, "<div class=\"warn l1\">");
+    EXPECT_NE(h.find(std::to_string(warnings) + " warnings"), std::string::npos);
+}
+
 TEST(Reports, PreviewReportIsOfflineAndHasTheViews) {
     const Synthetic s = make_synthetic();
     baysor::ReportInputs in;
@@ -1087,8 +1146,8 @@ TEST(Reports, PreviewReportIsOfflineAndHasTheViews) {
     in.settings.inset_px = 128;
     in.settings.n_dataset_insets = 4;
     const auto out = baysor::generate_reports(in, /*with_segmentation_report=*/true);
-    EXPECT_TRUE(out.segmentation_html.empty());  // no assignment: no QC report
-    const std::string& h = out.dataset_html;
+    EXPECT_EQ(out.html.find("id=\"tab-qc\""), std::string::npos); // no assignment: no QC tab
+    const std::string& h = out.html;
     EXPECT_FALSE(loads_from_network(h));
     for (const char* text : {"id=\"ds-overview\"", "class=\"viewer\"", "data-k=\"ncv\"", "data-k=\"density\"",
                              "data-k=\"confidence\"", "data-k=\"z\"", "figure class=\"inset\"", "Gene structure",
@@ -1100,23 +1159,22 @@ TEST(Reports, PreviewReportIsOfflineAndHasTheViews) {
     for (const auto& uri : data_uris(h)) EXPECT_NO_THROW(decode_uri(uri));
 }
 
-TEST(Reports, RunReportsHaveQcMapsGalleryAndWarnings) {
-    // Large enough for the worst-spot insets and the random spots.
+TEST(Reports, RunReportHasQcMapsAndMergedWarnings) {
+    // A larger tissue field exercises the map raster and dataset insets.
     const Synthetic s = make_synthetic(true, 7, 400, 300);
     const auto in = run_inputs(s);
     const auto out = baysor::generate_reports(in, true);
-    ASSERT_FALSE(out.segmentation_html.empty());
-    EXPECT_FALSE(loads_from_network(out.dataset_html));
-    EXPECT_FALSE(loads_from_network(out.segmentation_html));
-    EXPECT_NE(out.dataset_html.find("svg class=\"poly\""), std::string::npos);
-    EXPECT_NE(out.dataset_html.find("data-k=\"cluster\""), std::string::npos);
-    EXPECT_NE(out.dataset_html.find("Molecule clusters"), std::string::npos);
-    const std::string& q = out.segmentation_html;
+    ASSERT_FALSE(out.html.empty());
+    EXPECT_FALSE(loads_from_network(out.html));
+    EXPECT_NE(out.html.find("svg class=\"poly\""), std::string::npos);
+    EXPECT_NE(out.html.find("data-k=\"cluster\""), std::string::npos);
+    EXPECT_NE(out.html.find("Molecule clusters"), std::string::npos);
+    const std::string& q = out.html;
     for (const char* text : {"mapmeta\" hidden data-k=\"noise\"", "data-k=\"assign_conf\"", "data-k=\"purity\"",
                              "data-k=\"n_mols\"", "data-k=\"cell_density\"", "data-k=\"area\"", "data-k=\"prior\"",
                              "data-k=\"dominant\"", "Dominant cluster", "class=\"supmeta\" hidden data-sup=\"cell\"",
                              "h = 4.00 µm for molecule maps", "class=\"thumb",
-                             "qc-inset-1", "Random tissue spot", "Number of cells", "Cell area", "π·scale²",
+                             "id=\"tab-qc\"", "Number of cells", "Cell area", "π·scale²",
                              "synthetic &lt;data&gt;.csv"}) {
         EXPECT_NE(q.find(text), std::string::npos) << text;
     }
@@ -1130,8 +1188,8 @@ TEST(Reports, RunReportsHaveQcMapsGalleryAndWarnings) {
     auto in2 = in;
     in2.scale = 1.0;
     const auto out2 = baysor::generate_reports(in2, true);
-    EXPECT_NE(out2.segmentation_html.find("scale may be off"), std::string::npos);
-    EXPECT_NE(out2.segmentation_html.find("larger than 4× the expected area"), std::string::npos);
+    EXPECT_NE(out2.html.find("scale may be off"), std::string::npos);
+    EXPECT_NE(out2.html.find("larger than 4× the expected area"), std::string::npos);
 }
 
 // The whole-tissue views draw the cell outlines as one raster layer (not one
@@ -1145,21 +1203,21 @@ TEST(Reports, OverviewAndMapViewsDrawCellOutlines) {
         for (size_t pos = h.find(needle); pos != std::string::npos; pos = h.find(needle, pos + 1)) ++n;
         return n;
     };
-    // Dataset report: whole overview, gene maps and the cluster map.
-    EXPECT_GE(count(out.dataset_html, "<img class=\"poly big\""), 3u);
-    EXPECT_GE(count(out.dataset_html, "data-g=\"poly\" data-k=\"on\""), 3u);
-    // Segmentation report: the QC maps. The gallery has no overview of its own
-    // (its spots are located on the QC map viewer), so exactly one view.
-    EXPECT_EQ(count(out.segmentation_html, "<img class=\"poly big\""), 1u);
-    EXPECT_EQ(out.segmentation_html.find("qc-loc"), std::string::npos);
-    for (const std::string* h : {&out.dataset_html, &out.segmentation_html}) {
+    // Whole overview, gene maps, cluster maps and the QC map viewer.
+    EXPECT_EQ(count(out.html, "<img class=\"poly big\""), 4u);
+    EXPECT_EQ(count(out.html, "data-g=\"poly\" data-k=\"on\""), 4u);
+    EXPECT_EQ(out.html.find("qc-loc"), std::string::npos);
+    for (const std::string* h : {&out.html}) {
         EXPECT_NE(h->find("<label><input type=\"checkbox\" data-g=\"poly\"> cell outlines</label>"),
                   std::string::npos);
         // The layer is one PNG data URI, not an SVG path per cell.
         const size_t img = h->find("<img class=\"poly big\"");
         ASSERT_NE(img, std::string::npos);
-        EXPECT_NE(h->find("data-src=\"data:image/png;base64,", img), std::string::npos);
-        EXPECT_LT(h->find("data-src=\"data:image/png;base64,", img) - img, 400u);
+        // A shared payload reference is also a raster, not per-cell SVG.
+        const size_t end = h->find('>', img);
+        const std::string tag = h->substr(img, end - img);
+        EXPECT_TRUE(tag.find("data-src=\"data:image/png;base64,") != std::string::npos ||
+                    tag.find("data-image-ref=") != std::string::npos);
     }
 
     // Without polygons (preview) there are no outlines and no toggle.
@@ -1168,8 +1226,8 @@ TEST(Reports, OverviewAndMapViewsDrawCellOutlines) {
     prev.data = &p.data;
     prev.ncv_color = &p.ncv;
     const auto out3 = baysor::generate_reports(prev, false);
-    EXPECT_EQ(out3.dataset_html.find("<img class=\"poly big\""), std::string::npos);
-    EXPECT_EQ(out3.dataset_html.find("data-g=\"poly\""), std::string::npos);
+    EXPECT_EQ(out3.html.find("<img class=\"poly big\""), std::string::npos);
+    EXPECT_EQ(out3.html.find("data-g=\"poly\""), std::string::npos);
 }
 
 // The Summary states the two cell counts and what each counts: the cells with
@@ -1190,23 +1248,21 @@ TEST(Reports, SummaryStatesBothCellCounts) {
     const auto out = baysor::generate_reports(in, true);
     const std::string all = "1,050", ge = "1,047", frag = "3";
     ASSERT_EQ(std::to_string(n_all), "1050");
-    EXPECT_NE(out.dataset_html.find(ge + " cells with ≥ " + std::to_string(min_n) + " molecules"),
+    EXPECT_NE(out.html.find(ge + " cells with ≥ " + std::to_string(min_n) + " molecules"),
               std::string::npos);
-    EXPECT_NE(out.dataset_html.find(all + " rows in <code>segmentation_cell_stats.csv</code>"),
+    EXPECT_NE(out.html.find(all + " rows in <code>segmentation_cell_stats.csv</code>"),
               std::string::npos);
-    EXPECT_NE(out.dataset_html.find(frag + " smaller fragments with fewer than " + std::to_string(min_n) +
+    EXPECT_NE(out.html.find(frag + " smaller fragments with fewer than " + std::to_string(min_n) +
                                     " molecules"),
               std::string::npos);
-    EXPECT_NE(out.dataset_html.find("The count matrix and the loom hold the same " + all + " cells"),
+    EXPECT_NE(out.html.find("The count matrix and the loom hold the same " + all + " cells"),
               std::string::npos);
-    // Same two numbers in the QC report.
-    EXPECT_NE(out.segmentation_html.find(ge + " with ≥ " + std::to_string(min_n) + " molecules"),
-              std::string::npos);
-    EXPECT_NE(out.segmentation_html.find(all + " rows in <code>segmentation_cell_stats.csv</code>"),
-              std::string::npos);
-    EXPECT_NE(out.segmentation_html.find("including " + frag + " smaller fragments with fewer than " +
-                                         std::to_string(min_n) + " molecules"),
-              std::string::npos);
+    // One merged Summary: no repeated cell counts or global rows.
+    EXPECT_EQ(occurrences(out.html, all + " rows in <code>segmentation_cell_stats.csv</code>"), 1u);
+    for (const char* key : {"Cells", "Molecules", "Genes", "Input", "Command", "Maps"})
+        EXPECT_EQ(occurrences(out.html, "<td>" + std::string(key) + "</td>"), 1u);
+    EXPECT_NE(out.html.find("Noise (not assigned to cells)"), std::string::npos);
+    EXPECT_NE(out.html.find("Noise (molecule confidence model)"), std::string::npos);
 }
 
 // Every figure, or set of figures drawn together, is a <div class="fig">
@@ -1226,9 +1282,9 @@ TEST(Reports, EveryFigureHasHowToReadText) {
     prev.noise = &p.noise;
     prev.confidence_nn_id = 5;
     const auto preview = baysor::generate_reports(prev, false);
-    ASSERT_TRUE(preview.segmentation_html.empty());
+    EXPECT_EQ(preview.html.find("id=\"tab-qc\""), std::string::npos);
 
-    for (const std::string* h : {&run.dataset_html, &run.segmentation_html, &preview.dataset_html}) {
+    for (const std::string* h : {&run.html, &preview.html}) {
         std::string body = report_main(*h);
         ASSERT_FALSE(body.empty());
         const auto figs = take_fig_blocks(body);
@@ -1275,38 +1331,33 @@ TEST(Reports, EveryFigureHasHowToReadText) {
     }
 }
 
-// The noise model and the molecule-confidence histogram have one home: the
-// Confidence subsection of the QC report of a run. The dataset report links
-// there, and `baysor preview` (which has no QC report) keeps the charts.
-TEST(Reports, FiguresAreNotDuplicatedBetweenTheReports) {
+// Each figure has exactly one home in the tabbed page.
+TEST(Reports, FiguresAreNotDuplicatedBetweenTabs) {
     const Synthetic s = make_synthetic(true, 7, 400, 300);
     const auto out = baysor::generate_reports(run_inputs(s), true);
-    const std::string ds = report_main(out.dataset_html), qc = report_main(out.segmentation_html);
-
-    // One noise-model chart and one molecule-confidence histogram, in the QC
-    // report only, under Confidence.
-    EXPECT_EQ(occurrences(ds, "data-fig=\"ds-noise-model\""), 0u);
-    EXPECT_EQ(occurrences(ds, "data-fig=\"ds-mol-conf-hist\""), 0u);
-    EXPECT_EQ(occurrences(ds + qc, "data-fig=\"ds-noise-model\"") +
-              occurrences(ds + qc, "data-fig=\"qc-conf\""), 1u);
-    EXPECT_EQ(occurrences(ds, "Noise model") + occurrences(qc, "Noise model"), 1u);
-    const size_t conf = qc.find("data-fig=\"qc-conf\"");
-    ASSERT_NE(conf, std::string::npos);
-    EXPECT_LT(qc.find("id=\"qc-conf\""), conf);
-    // The dataset report points at the one copy instead of repeating it.
-    EXPECT_EQ(occurrences(ds, "data-fig=\"ds-mol-conf-hist\""), 0u);
-    EXPECT_NE(ds.find("<a href=\"segmentation_report.html#qc-conf\">Confidence in the QC report</a>"),
-              std::string::npos);
-
-    // The gallery has no reduced overview of its own; the QC map viewer marks
-    // the spots instead.
-    EXPECT_EQ(qc.find("qc-loc"), std::string::npos);
-    EXPECT_EQ(occurrences(report_main(out.segmentation_html), "class=\"viewer"), 1u);
-    // Dataset report: the overview, the gene maps and the cluster maps, each
-    // answering a different question.
+    const std::string stats = report_tab(out.html, "tab-stats");
+    const std::string ds = report_tab(out.html, "tab-dataset"), qc = report_tab(out.html, "tab-qc");
+    EXPECT_EQ(occurrences(out.html, "data-fig=\"ds-noise-model\""), 0u);
+    EXPECT_EQ(occurrences(out.html, "data-fig=\"ds-mol-conf-hist\""), 0u);
+    EXPECT_EQ(occurrences(out.html, "data-fig=\"qc-conf\""), 1u);
+    EXPECT_EQ(occurrences(out.html, "Noise model"), 1u);
+    EXPECT_LT(stats.find("id=\"qc-conf\""), stats.find("data-fig=\"qc-conf\""));
+    EXPECT_EQ(occurrences(qc, "class=\"viewer"), 1u);
     EXPECT_EQ(occurrences(ds, "class=\"viewer"), 3u);
+    EXPECT_EQ(occurrences(stats, "class=\"viewer"), 0u);
+    std::string body = report_main(out.html);
+    const auto figs = take_fig_blocks(body);
+    std::set<std::string> ids;
+    for (const auto& f : figs) {
+        const size_t a = f.find("data-fig=\"") + 10, b = f.find('"', a);
+        EXPECT_TRUE(ids.insert(f.substr(a, b - a)).second);
+    }
+    // Every PNG payload is embedded once; repeated layers reference it.
+    std::set<std::string> images;
+    for (const auto& uri : data_uris(out.html)) EXPECT_TRUE(images.insert(uri).second);
+    EXPECT_NE(out.html.find("data-image-ref=\""), std::string::npos);
 
-    // `baysor preview` has no QC report, so its dataset report keeps both.
+    // Preview keeps its noise-model charts in Statistics too.
     const Synthetic p = make_synthetic();
     baysor::ReportInputs prev;
     prev.data = &p.data;
@@ -1315,35 +1366,25 @@ TEST(Reports, FiguresAreNotDuplicatedBetweenTheReports) {
     prev.noise = &p.noise;
     prev.confidence_nn_id = 5;
     const auto preview = baysor::generate_reports(prev, false);
-    EXPECT_EQ(occurrences(preview.dataset_html, "data-fig=\"ds-noise-model\""), 1u);
-    EXPECT_EQ(occurrences(preview.dataset_html, "data-fig=\"ds-mol-conf-hist\""), 1u);
-    EXPECT_EQ(preview.dataset_html.find("segmentation_report.html"), std::string::npos);
+    EXPECT_EQ(occurrences(preview.html, "data-fig=\"ds-noise-model\""), 1u);
+    EXPECT_EQ(occurrences(preview.html, "data-fig=\"ds-mol-conf-hist\""), 1u);
+    EXPECT_EQ(preview.html.find("segmentation_report.html"), std::string::npos);
 }
 
-// The numbered boxes of the QC map viewer mark the gallery insets and link to
-// them, so the gallery needs no locator.
-TEST(Reports, QcMapViewerNumbersTheGallerySpotsAndLinksToThem) {
+TEST(Reports, QcHasNoInsetsButDatasetOverviewKeepsLinkedInsets) {
     const Synthetic s = make_synthetic(true, 7, 400, 300);
     const auto out = baysor::generate_reports(run_inputs(s), true);
-    const std::string qc = out.segmentation_html;
-    const size_t spots = occurrences(qc, "<a class=\"spot\" href=\"#qc-inset-");
-    const size_t insets = occurrences(qc, "<figure class=\"inset\" id=\"qc-inset-");
-    ASSERT_GE(insets, 5u);
+    const std::string qc = report_tab(out.html, "tab-qc"), ds = report_tab(out.html, "tab-dataset");
+    for (const char* removed : {"qc-gallery", "qc-inset-", "gallery boxes", "Random tissue spot"})
+        EXPECT_EQ(out.html.find(removed), std::string::npos) << removed;
+    EXPECT_EQ(qc.find("class=\"boxes\""), std::string::npos);
+    EXPECT_EQ(qc.find("figure class=\"inset\""), std::string::npos);
+    const size_t spots = occurrences(ds, "<a class=\"spot\" href=\"#ds-inset-");
+    const size_t insets = occurrences(ds, "<figure class=\"inset\" id=\"ds-inset-");
+    ASSERT_GT(insets, 0u);
     EXPECT_EQ(spots, insets);
-    for (size_t q = 1; q <= insets; ++q) {
-        const std::string n = std::to_string(q);
-        EXPECT_NE(qc.find("<a class=\"spot\" href=\"#qc-inset-" + n + "\" pointer-events=\"all\">"),
-                  std::string::npos) << q;
-        EXPECT_NE(qc.find(">#" + n + " "), std::string::npos) << q;             // tooltip
-        EXPECT_NE(qc.find("</title><rect"), std::string::npos);
-        EXPECT_NE(qc.find("dy=\"1em\" font-size=\"15\">" + n + "</text>"), std::string::npos) << q;
-        EXPECT_NE(qc.find("<figure class=\"inset\" id=\"qc-inset-" + n + "\">"), std::string::npos) << q;
-        EXPECT_NE(qc.find("<figcaption><b>#" + n + "</b>"), std::string::npos) << q;
-    }
-    // The boxes are on the QC map viewer, whose gallery text sends the reader
-    // there for the location.
-    EXPECT_LT(qc.find("id=\"qc-mapv\""), qc.find("id=\"qc-gallery\""));
-    EXPECT_NE(qc.find("The numbered red boxes on the QC maps mark these spots"), std::string::npos);
+    EXPECT_LT(ds.find("id=\"ds-overview\""), ds.find("id=\"ds-insets\""));
+    EXPECT_LT(ds.find("id=\"ds-insets\""), ds.find("id=\"ds-clusters\""));
 }
 
 // Report text links the documentation instead of printing a raw URL.
@@ -1359,12 +1400,12 @@ TEST(Reports, DocumentationLinksAreHyperlinksNotRawUrls) {
     stab.cell_drift = 0.084;
     in.stability = &stab;
     const auto out = baysor::generate_reports(in, true);
-    const std::string qc = out.segmentation_html;
+    const std::string qc = out.html;
     EXPECT_NE(qc.find("<a href=\"https://kharchenkolab.github.io/Baysor/latest/run/#choosing-iters\" "
                       "target=\"_blank\" rel=\"noopener\">choosing the number of iterations</a>"),
               std::string::npos);
     EXPECT_EQ(qc.find("(see https://"), std::string::npos);
-    for (const std::string* h : {&out.dataset_html, &out.segmentation_html}) {
+    for (const std::string* h : {&out.html}) {
         EXPECT_EQ(bare_urls(*h).size(), 0u) << bare_urls(*h).front();
     }
 }
@@ -1375,7 +1416,7 @@ TEST(Reports, DocumentationLinksAreHyperlinksNotRawUrls) {
 TEST(Reports, DeepLinksScrollAfterTheFirstPaint) {
     const Synthetic s = make_synthetic();
     const auto out = baysor::generate_reports(run_inputs(s), true);
-    for (const std::string* h : {&out.dataset_html, &out.segmentation_html}) {
+    for (const std::string* h : {&out.html}) {
         const size_t boot = h->find("window.__baysorDeepLink");
         ASSERT_NE(boot, std::string::npos);
         // Before the first section id: the parser has not seen the target yet.
@@ -1384,7 +1425,9 @@ TEST(Reports, DeepLinksScrollAfterTheFirstPaint) {
         EXPECT_LT(boot, h->find("<header"));
         // The scroll happens after load, keeps the sticky header in mind and
         // puts the hash back into the address.
-        EXPECT_NE(h->find("scroll-margin-top:92px"), std::string::npos);
+        EXPECT_NE(h->find("scroll-margin-top:calc(var(--header-height,120px) + 12px)"), std::string::npos);
+        EXPECT_NE(h->find("if(panel) selectTab(panel.id,false)"), std::string::npos);
+        EXPECT_NE(h->find("if(d.open) relayout()"), std::string::npos);
         EXPECT_NE(h->find("addEventListener('load'"), std::string::npos);
         // Late enough that a snapshot taken right after load shows the page.
         EXPECT_NE(h->find("},600); });"), std::string::npos) << *h;
@@ -1400,12 +1443,12 @@ TEST(Reports, IdenticalForAnyThreadCount) {
     {
         baysor_test::PoolSizeGuard g(1);
         const auto o = baysor::generate_reports(in, true);
-        one = o.dataset_html + o.segmentation_html;
+        one = o.html;
     }
     {
         baysor_test::PoolSizeGuard g(4);
         const auto o = baysor::generate_reports(in, true);
-        four = o.dataset_html + o.segmentation_html;
+        four = o.html;
     }
     EXPECT_EQ(one, four);
 }
@@ -1420,15 +1463,15 @@ TEST(Reports, StainLayersAndCoverageWarning) {
     // 2 um pixels: the image covers the whole 200 x 150 um field.
     in.stains = {{"dapi", tmp.file("dapi.tif"), 2.0, 0.0, 0.0}, {"half", tmp.file("dapi.tif"), 1.0, 0.0, 0.0}};
     const auto out = baysor::generate_reports(in, true);
-    for (const std::string* h : {&out.dataset_html, &out.segmentation_html}) {
+    for (const std::string* h : {&out.html}) {
         EXPECT_NE(h->find("img class=\"stain s0\" data-g=\"bg\" data-k=\"dapi all\""), std::string::npos);
-        EXPECT_NE(h->find("src=\"data:image/jpeg;base64,"), std::string::npos);
+        EXPECT_NE(h->find("data:image/jpeg;base64,"), std::string::npos);
         EXPECT_NE(h->find("value=\"all\""), std::string::npos);
         EXPECT_FALSE(loads_from_network(*h));
     }
     // The second registration covers only a quarter of the data.
-    EXPECT_NE(out.dataset_html.find("Stain <b>half</b> covers only"), std::string::npos);
-    EXPECT_EQ(out.dataset_html.find("Stain <b>dapi</b> covers only"), std::string::npos);
+    EXPECT_NE(out.html.find("Stain <b>half</b> covers only"), std::string::npos);
+    EXPECT_EQ(out.html.find("Stain <b>dapi</b> covers only"), std::string::npos);
     EXPECT_GE(out.stain_seconds, 0.0);
 
     in.stains = {{"bad", tmp.file("missing.tif"), 1.0, 0.0, 0.0}};
@@ -1454,17 +1497,17 @@ TEST(Reports, SizeIsBoundedByPixelBudgets) {
     in.settings.inset_px = 96;
     in.settings.overview_max_mpx = 1.0;
     const auto out = baysor::generate_reports(in, false);
-    EXPECT_FALSE(loads_from_network(out.dataset_html));
+    EXPECT_FALSE(loads_from_network(out.html));
     // Without NCV colours the overview still has density and confidence layers.
-    EXPECT_NE(out.dataset_html.find("data-k=\"density\""), std::string::npos);
+    EXPECT_NE(out.html.find("data-k=\"density\""), std::string::npos);
     size_t px = 0;
-    for (const auto& uri : data_uris(out.dataset_html)) {
+    for (const auto& uri : data_uris(out.html)) {
         const Png p = decode_uri(uri);
         px += static_cast<size_t>(p.width) * p.height;
     }
     // Overview layers (<= 1 Mpx each) + insets + small maps.
     EXPECT_LT(px, 6'000'000u);
-    EXPECT_LT(out.dataset_html.size(), 8'000'000u);
+    EXPECT_LT(out.html.size(), 8'000'000u);
 }
 
 // ===========================================================================
@@ -1599,7 +1642,7 @@ TEST(KernelMaps, IndexedPngRoundTrip) {
 TEST(Reports, MobileFriendlyAndLazyMarkup) {
     const Synthetic s = make_synthetic(true, 7, 400, 300);
     const auto out = baysor::generate_reports(run_inputs(s), true);
-    for (const std::string* h : {&out.dataset_html, &out.segmentation_html}) {
+    for (const std::string* h : {&out.html}) {
         EXPECT_NE(h->find("name=\"viewport\" content=\"width=device-width"), std::string::npos);
         EXPECT_NE(h->find("@media (max-width:700px)"), std::string::npos);
         EXPECT_NE(h->find("@media (pointer:coarse)"), std::string::npos);
@@ -1616,5 +1659,5 @@ TEST(Reports, MobileFriendlyAndLazyMarkup) {
         EXPECT_EQ(eager, 0u);
     }
     // The QC raster resolves h/2: pixel = 2 um for scale 4.
-    EXPECT_NE(out.segmentation_html.find("2.00 µm/px"), std::string::npos);
+    EXPECT_NE(out.html.find("2.00 µm/px"), std::string::npos);
 }
