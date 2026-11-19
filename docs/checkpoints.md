@@ -91,7 +91,7 @@ Some options cannot change the segmentation: they only shape what is written
 after it. A change in them does not refuse the resume. The run logs the
 difference, keeps the restored segmentation and writes the outputs again:
 NCV colours, the molecule table, cell statistics, polygons, the count matrix
-and the HTML reports. From a checkpoint after the segmentation this is a few
+and the HTML report (`report.html`). From a checkpoint after the segmentation this is a few
 seconds even on a big slide. From a mid-iteration checkpoint, the remaining
 iterations also run, as usual.
 
@@ -131,9 +131,9 @@ and then replaced by the new run.
 
 A resumed run appends to the log of the interrupted one.
 
-The HTML reports are written after the segmentation from the restored state,
+The HTML report is written after the segmentation from the restored state,
 so `-p` and the stain images may be added, changed or dropped when resuming:
-a resumed `run -p --image …` writes both reports again, also when the
+a resumed `run -p --image …` writes the single `report.html` again, also when the
 segmentation was already complete (for example after a report failure,
 exit code 3). The same holds for every [output-only key](#output-only-changes),
 including `[plotting] polygon_style`.

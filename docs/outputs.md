@@ -36,13 +36,12 @@ names likely fragments (`fragment_*`) and merged or admixed cells
 (`merged_prior`, `admixed`) — see [QC flags](output_files.md#qc-flags). See
 [Output file formats](output_files.md) for columns and storage layouts.
 
-Add `-p` / `--plot` for two self-contained, offline browser reports in either
-style (see [HTML reports](reports.md)):
-
-- `dataset_report.html` — the whole dataset: pan/zoom NCV overview, insets
-  with cell outlines and optional stain images, artifact views, gene maps
-- `segmentation_report.html` — segmentation QC: summary with warnings, spatial
-  QC maps, gallery of worst and random spots, distributions, convergence
+Add `-p` / `--plot` for one self-contained, offline **`report.html`** in either
+style (see [HTML report](reports.md)). Its tabs are **Segmentation Statistics**
+(distributions, convergence, artifacts), **Dataset Report** (overview with
+stain/outline insets, molecule clusters, genes/maps and NCV manifold), and
+**QC maps** (no insets). A merged Summary above the tabs is folded by default;
+all other sections are foldable and initially open.
 
 ## Expected counts
 

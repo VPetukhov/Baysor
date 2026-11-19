@@ -249,15 +249,12 @@ lines, so the log stays short. Set `BAYSOR_LOG_LEVEL=debug` to also write one
 `Iter k/N: …` line per iteration (to the console and the log); set
 `BAYSOR_NO_PROGRESS=1` to disable the bar.
 
-### `dataset_report.html`
+### `report.html`
 
-Self-contained, offline HTML [dataset report](reports.md#dataset-report),
-written only with `--plot`.
-
-### `segmentation_report.html`
-
-Self-contained, offline HTML [segmentation QC report](reports.md#segmentation-qc-report),
-written only with `--plot`.
+One self-contained, offline [HTML report](reports.md), written only with
+`--plot`. Tabs: Segmentation Statistics, Dataset Report and QC maps (without
+insets). One merged Summary is folded; the other sections are foldable and
+open by default. Dataset Overview keeps its stain/outline Insets.
 
 ## Parquet bundle
 
@@ -335,6 +332,6 @@ Same provenance record as in legacy output (see
 
 Text log for Parquet output.
 
-### `dataset_report.html` / `segmentation_report.html`
+### `report.html` (Parquet bundle)
 
-Same reports as in legacy output; written only with `--plot`.
+Same single tabbed report as in legacy output; written only with `--plot`.

@@ -6,11 +6,12 @@ Check the data before choosing parameters for a full segmentation:
 baysor preview -m 30 -o preview.html molecules.csv
 ```
 
-Open `preview.html` in a browser. It is the [dataset report](reports.md#dataset-report):
-a pan/zoom overview of the whole dataset coloured by local gene composition
-(NCV colours), zoomed insets of the different tissue regions, density,
-confidence and z views that reveal artifacts such as tile seams, gene maps,
-the noise model and gene structure — without assigning molecules to cells.
+Open `preview.html` in a browser. It uses the same [tabbed report](reports.md)
+as `run -p`, showing only tabs with content: **Segmentation Statistics**
+(noise-model/confidence distributions and artifact profiles) and **Dataset
+Report** (pan/zoom NCV overview with tissue insets, gene frequencies, maps and
+gene structure). There is no QC maps tab without a segmentation. The shared
+Summary is folded; all other sections start open and can be folded.
 `-m` must be positive (CLI or config); no scale or prior is needed. The file is
 self-contained and works offline.
 
