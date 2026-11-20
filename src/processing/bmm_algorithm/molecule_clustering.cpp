@@ -16,6 +16,25 @@
 
 namespace baysor {
 
+namespace detail {
+
+bool mrf_quantile_stop_reached(const std::vector<std::int64_t>& above_tol_counts,
+                               std::int64_t n_mols, int window) {
+    if (n_mols <= 0 || window <= 0 ||
+        above_tol_counts.size() < static_cast<size_t>(window)) {
+        return false;
+    }
+    // Count <= 0.1 % of the molecules, compared as integers: floor(n / 1000).
+    const std::int64_t max_count = n_mols / 1000;
+    const size_t begin = above_tol_counts.size() - static_cast<size_t>(window);
+    for (size_t t = begin; t < above_tol_counts.size(); ++t) {
+        if (above_tol_counts[t] > max_count) return false;
+    }
+    return true;
+}
+
+} // namespace detail
+
 // ============================================================================
 // cluster_molecules_on_mrf — categorical variant
 // ============================================================================
@@ -54,7 +73,10 @@ ClusteringResult cluster_molecules_on_mrf(
     if (max_iters <= 0)
         max_iters = static_cast<int>(std::max<std::int64_t>(10000, n_mols / 200));
 
-    constexpr int n_iters_without_update = 20;
+    // The quantile stop counts the molecules whose confidence-weighted
+    // probability change is >= tolerance and stops after this many consecutive
+    // iterations with at most 0.1 % of them.
+    constexpr int stop_window = 21;
 
     // ------------------------------------------------------------------
     // Step 0: Pre-multiply adj weights by neighbor confidence
@@ -169,8 +191,12 @@ ClusteringResult cluster_molecules_on_mrf(
 
     std::vector<double> max_diffs;
     std::vector<double> change_fracs;
+    std::vector<double> above_tol_fracs;
+    std::vector<std::int64_t> above_tol_counts;
     max_diffs.reserve(max_iters);
     change_fracs.reserve(max_iters);
+    above_tol_fracs.reserve(max_iters);
+    above_tol_counts.reserve(max_iters);
 
     // Convergence statistics per E-step chunk: the boundaries are fixed and
     // the reductions (a maximum and a count) exact, so they do not depend on
@@ -179,6 +205,7 @@ ClusteringResult cluster_molecules_on_mrf(
     const std::int64_t n_chunks = (n_mols + mol_chunk - 1) / mol_chunk;
     std::vector<double> chunk_max_diff(static_cast<size_t>(n_chunks));
     std::vector<int> chunk_n_changed(static_cast<size_t>(n_chunks));
+    std::vector<int> chunk_n_above_tol(static_cast<size_t>(n_chunks));
 
     // Interactive progress bar for the EM loop (verbose + stderr is a TTY).
     std::unique_ptr<progress::Bar> progress_bar;
@@ -188,6 +215,7 @@ ClusteringResult cluster_molecules_on_mrf(
     // Step 2: EM loop
     // ------------------------------------------------------------------
     int n_iters_done = 0;
+    bool converged = false;
     for (int iter = 0; iter < max_iters; ++iter) {
         n_iters_done = iter + 1;
         probs.swap(prev_probs);  // the E-step overwrites every entry of probs
@@ -197,6 +225,7 @@ ClusteringResult cluster_molecules_on_mrf(
                             [&](std::int64_t chunk_begin, std::int64_t chunk_end, int) {
             double chunk_max = 0.0;
             int chunk_changed = 0;
+            int chunk_above_tol = 0;
             for (std::int64_t i = chunk_begin; i < chunk_end; ++i) {
                 int  g0    = genes[static_cast<std::size_t>(i)] - 1;  // 0-based gene (< 0 if missing)
                 const typename AdjList<IdxT>::Offset start = adj_list.indptr[i];
@@ -237,10 +266,12 @@ ClusteringResult cluster_molecules_on_mrf(
                 }
                 if (mol_max > chunk_max) chunk_max = mol_max;
                 if (mol_max > 1e-7) ++chunk_changed;
+                if (mol_max >= tolerance) ++chunk_above_tol;
             }
             const size_t chunk = static_cast<size_t>(chunk_begin / mol_chunk);
             chunk_max_diff[chunk] = chunk_max;
             chunk_n_changed[chunk] = chunk_changed;
+            chunk_n_above_tol[chunk] = chunk_above_tol;
         });
 
         // ---- M-step with pseudocount ----
@@ -255,39 +286,40 @@ ClusteringResult cluster_molecules_on_mrf(
 
         // ---- Convergence check ----
         double max_diff = 0.0;
-        int n_changed = 0;
+        std::int64_t n_changed = 0;
+        std::int64_t n_above_tol = 0;
         for (std::int64_t c = 0; c < n_chunks; ++c) {
             if (chunk_max_diff[c] > max_diff) max_diff = chunk_max_diff[c];
             n_changed += chunk_n_changed[c];
+            n_above_tol += chunk_n_above_tol[c];
         }
         max_diffs.push_back(max_diff);
         change_fracs.push_back(static_cast<double>(n_changed) / static_cast<double>(n_mols));
+        above_tol_counts.push_back(n_above_tol);
+        above_tol_fracs.push_back(static_cast<double>(n_above_tol) / static_cast<double>(n_mols));
 
         if (verbose) {
             if (progress_bar) {
                 progress_bar->set_values(fmt::format(
-                    "max_diff={:.4f} change_frac={:.4f}", max_diff, change_fracs.back()));
+                    "max_diff={:.4f} share_above_tol={:.2e} change_frac={:.4f}",
+                    max_diff, above_tol_fracs.back(), change_fracs.back()));
                 progress_bar->update(iter + 1);
             }
-            if ((iter % 100 == 0 || iter < 5) &&
+            if (iter % 100 == 0 &&
                 spdlog::default_logger_raw()->should_log(spdlog::level::debug)) {
-                spdlog::debug("  Clustering iter {:4d}: max_diff={:.4f}, change_frac={:.4f}", iter + 1, max_diff, change_fracs.back());
+                spdlog::debug("  Clustering iter {:4d}: max_diff={:.4f}, share_above_tol={:.2e}, change_frac={:.4f}",
+                              iter + 1, max_diff, above_tol_fracs.back(), change_fracs.back());
             }
         }
 
-        // Stop if last n_iters_without_update all below tolerance
-        if (iter + 1 > n_iters_without_update) {
-            int look_back = std::min(n_iters_without_update + 1,
-                                     static_cast<int>(max_diffs.size()));
-            double worst = 0.0;
-            for (int t = static_cast<int>(max_diffs.size()) - look_back;
-                 t < static_cast<int>(max_diffs.size()); ++t) {
-                if (max_diffs[t] > worst) worst = max_diffs[t];
-            }
-            if (worst < tolerance) {
-                if (verbose) spdlog::info("Clustering converged after {} iterations. Max diff: {:.4f}", iter + 1, max_diff);
-                break;
-            }
+        // Stop after stop_window consecutive iterations in which at most 0.1 %
+        // of the molecules changed by >= tolerance (the max may stay above it).
+        if (detail::mrf_quantile_stop_reached(above_tol_counts, n_mols, stop_window)) {
+            converged = true;
+            if (verbose)
+                spdlog::info("Clustering converged after {} iterations. Max diff: {:.4f}. Share changed by >= {}: {:.2e}",
+                             iter + 1, max_diff, tolerance, above_tol_fracs.back());
+            break;
         }
     }
 
@@ -295,13 +327,15 @@ ClusteringResult cluster_molecules_on_mrf(
         progress_bar->finish(n_iters_done,
             max_diffs.empty()
                 ? std::string()
-                : fmt::format("max_diff={:.4f} change_frac={:.4f}",
-                              max_diffs.back(), change_fracs.back()));
+                : fmt::format("max_diff={:.4f} share_above_tol={:.2e} change_frac={:.4f}",
+                              max_diffs.back(), above_tol_fracs.back(), change_fracs.back()));
     }
 
     if (verbose && !max_diffs.empty()) {
-        spdlog::info("Clustering stopped after {} iterations. Max diff: {:.4f}. Converged: {}",
-                     n_iters_done, max_diffs.back(), max_diffs.back() < tolerance ? "true" : "false");
+        spdlog::info("Clustering stopped after {} iterations. Max diff: {:.4f}. "
+                     "Share changed by >= {}: {:.2e}. Converged: {}",
+                     n_iters_done, max_diffs.back(), tolerance,
+                     above_tol_fracs.back(), converged ? "true" : "false");
     }
 
     // ---- Final M-step without pseudocount ----
@@ -322,13 +356,15 @@ ClusteringResult cluster_molecules_on_mrf(
         assignment[i] = best_k + 1;  // 1-based
     }
 
-    return ClusteringResult{
+    ClusteringResult result{
         std::move(exprs),
         std::move(assignment),
         std::move(probs),
         std::move(max_diffs),
         std::move(change_fracs)
     };
+    result.above_tol_fracs = std::move(above_tol_fracs);
+    return result;
 }
 
 template ClusteringResult cluster_molecules_on_mrf<NarrowMoleculeIndex>(

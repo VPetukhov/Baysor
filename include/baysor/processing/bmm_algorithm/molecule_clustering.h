@@ -5,6 +5,7 @@
 #include "baysor/utils/options.h"
 #include <Eigen/Dense>
 #include <Eigen/Sparse>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -18,6 +19,9 @@ struct ClusteringResult {
     std::vector<double> diffs;           // max_diff convergence trace
     std::vector<double> change_fracs;    // fraction-changed convergence trace
     std::shared_ptr<NcvProjectedModel> ncv_projected_model;
+    // MRF EM only, per iteration: share of molecules whose confidence-weighted
+    // probability change is >= tol (the quantile stop's statistic).
+    std::vector<double> above_tol_fracs;
 };
 
 struct GraphClusteringSummary {
@@ -84,6 +88,15 @@ std::vector<int> graph_partition_to_target(
     int max_passes = 100,
     GraphClusteringSummary* summary = nullptr
 );
+
+namespace detail {
+
+/// True when each of the last `window` entries of `above_tol_counts` is at
+/// most 0.1 % of `n_mols` (the quantile stop of the MRF EM).
+bool mrf_quantile_stop_reached(const std::vector<std::int64_t>& above_tol_counts,
+                               std::int64_t n_mols, int window);
+
+} // namespace detail
 
 /// Core MRF-based categorical EM for molecule clustering.
 /// exprs_init: optional pre-computed n_clusters × n_genes expression profiles

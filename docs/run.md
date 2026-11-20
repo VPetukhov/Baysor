@@ -111,6 +111,12 @@ For very large, high-gene-panel runs, try `--cluster-method louvain
 merging communities; for `mrf` it is the fitted count. See the
 [CLI reference](cli.md#clustering) for advanced controls.
 
+The MRF EM stops after 21 consecutive iterations in which at most 0.1 % of the
+molecules change their confidence-weighted cluster probabilities by 0.01 or
+more. It reads a share rather than the single slowest molecule, so its
+iteration count does not grow with the number of molecules; the maximum change
+may stay above 0.01. `louvain` and `leiden` are unaffected.
+
 Compartment segmentation (`--nuclei-genes` / `--cyto-genes`) is not implemented
 in C++; setting either option makes `run` exit with an error.
 

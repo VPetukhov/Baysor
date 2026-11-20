@@ -55,6 +55,17 @@ All notable changes to the C++ line of Baysor are documented here.
   chains fail explicitly. The legacy import CSV keeps Baysor's usual
   six-significant-digit coordinates: the transcript ID is the join key.
 
+### Molecule clustering
+
+- The MRF molecule-clustering EM now stops after 21 consecutive iterations in
+  which at most 0.1 % of the molecules change their confidence-weighted
+  probabilities by at least the tolerance (0.01). The old rule waited for the
+  largest change to stay below it, so its iteration count grew with the number
+  of molecules. The count is reduced per fixed chunk, so the result does not
+  depend on the thread count. The end-of-run log and the per-iteration debug
+  line report the share and the maximum change. Louvain, Leiden and all
+  non-clustering code paths are unchanged.
+
 ### Changed default outputs
 
 - **`--iters auto` is now the default**, capped at **500** iterations. The

@@ -11,6 +11,7 @@
 
 #include <Eigen/Dense>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <random>
@@ -138,6 +139,7 @@ void expect_bitwise_equal(const baysor::ClusteringResult& a, const baysor::Clust
     ASSERT_EQ(a.assignment, b.assignment);
     ASSERT_EQ(a.diffs, b.diffs);
     ASSERT_EQ(a.change_fracs, b.change_fracs);
+    ASSERT_EQ(a.above_tol_fracs, b.above_tol_fracs);
     ASSERT_EQ(a.assignment_probs.rows(), b.assignment_probs.rows());
     ASSERT_EQ(a.assignment_probs.cols(), b.assignment_probs.cols());
     for (Eigen::Index i = 0; i < a.assignment_probs.size(); ++i)
@@ -266,20 +268,91 @@ TEST(MrfClusteringParallel, ConvergenceTraceIsConsistent) {
     PoolSizeGuard pool(4);
     auto res = baysor::cluster_molecules_on_mrf(in.genes, in.adj, in.confidence, 2, 0.01, 1.0, 500, false);
     ASSERT_FALSE(res.diffs.empty());
+    ASSERT_EQ(res.above_tol_fracs.size(), res.diffs.size());
     for (size_t t = 0; t < res.diffs.size(); ++t) {
         EXPECT_GE(res.diffs[t], 0.0);
         EXPECT_LE(res.diffs[t], 1.0);
         EXPECT_GE(res.change_fracs[t], 0.0);
         EXPECT_LE(res.change_fracs[t], 1.0);
+        EXPECT_GE(res.above_tol_fracs[t], 0.0);
+        EXPECT_LE(res.above_tol_fracs[t], res.change_fracs[t]);
+        // The share is zero exactly when no molecule reached the tolerance.
+        EXPECT_EQ(res.above_tol_fracs[t] == 0.0, res.diffs[t] < 0.01);
         // A molecule counts as changed only above 1e-7, so no change at all
         // means the maximum is at most 1e-7.
         if (res.change_fracs[t] == 0.0) EXPECT_LE(res.diffs[t], 1e-7);
     }
-    // Converged: the last 21 maxima are all below tol.
+    // Converged: the last 21 shares are all at most 0.1 %.
     if (static_cast<int>(res.diffs.size()) < 500) {
         for (size_t t = res.diffs.size() - 21; t < res.diffs.size(); ++t)
-            EXPECT_LT(res.diffs[t], 0.01);
+            EXPECT_LE(res.above_tol_fracs[t], 0.001);
     }
+}
+
+// The quantile stop reads the share of molecules changing by >= tolerance.
+// A trajectory whose maximum stays above the tolerance still stops once at
+// most 0.1 % of the molecules change (1 of 1000); 0.2 % (2 of 1000) does not.
+TEST(MrfQuantileStop, CountsMoleculesAtOrAboveTolerance) {
+    using Counts = std::vector<std::int64_t>;
+    const Counts one_of_1000(21, 1);
+    const Counts two_of_1000(21, 2);
+    EXPECT_TRUE(baysor::detail::mrf_quantile_stop_reached(one_of_1000, 1000, 21));
+    EXPECT_FALSE(baysor::detail::mrf_quantile_stop_reached(two_of_1000, 1000, 21));
+    // The boundary is exact: floor(0.1 % of n) molecules are allowed.
+    EXPECT_TRUE(baysor::detail::mrf_quantile_stop_reached(Counts(21, 1), 1001, 21));
+    EXPECT_FALSE(baysor::detail::mrf_quantile_stop_reached(Counts(21, 2), 1001, 21));
+    EXPECT_TRUE(baysor::detail::mrf_quantile_stop_reached(Counts(21, 0), 999, 21));
+    EXPECT_FALSE(baysor::detail::mrf_quantile_stop_reached(Counts(21, 1), 999, 21));
+    // Wide mode: counts and the molecule number beyond 2^31.
+    const std::int64_t n_wide = 3'000'000'000LL;
+    EXPECT_TRUE(baysor::detail::mrf_quantile_stop_reached(Counts(21, n_wide / 1000), n_wide, 21));
+    EXPECT_FALSE(baysor::detail::mrf_quantile_stop_reached(Counts(21, n_wide / 1000 + 1), n_wide, 21));
+}
+
+// The rule requires stop_window consecutive low-share iterations: a high
+// iteration inside the window resets it.
+TEST(MrfQuantileStop, RequiresTwentyOneConsecutiveIterations) {
+    using baysor::detail::mrf_quantile_stop_reached;
+    using Counts = std::vector<std::int64_t>;
+    EXPECT_FALSE(mrf_quantile_stop_reached(Counts(20, 0), 1000, 21));
+    EXPECT_TRUE(mrf_quantile_stop_reached(Counts(21, 0), 1000, 21));
+
+    Counts twenty_low_then_high(21, 0);
+    twenty_low_then_high.back() = 2;
+    EXPECT_FALSE(mrf_quantile_stop_reached(twenty_low_then_high, 1000, 21));
+
+    // One high iteration followed by 21 low ones stops; a high one at the end
+    // of an otherwise low run does not.
+    Counts low_after_high(22, 0);
+    low_after_high.front() = 2;
+    EXPECT_TRUE(mrf_quantile_stop_reached(low_after_high, 1000, 21));
+    Counts high_at_end(22, 0);
+    high_at_end.back() = 2;
+    EXPECT_FALSE(mrf_quantile_stop_reached(high_at_end, 1000, 21));
+}
+
+// The EM stops exactly when its own trace first ends a 21-iteration window of
+// shares <= 0.1 %, and cutting it there does not change the earlier trace.
+TEST(MrfQuantileStop, EmStopsAtTheFirstConvergedWindow) {
+    const GridInput in = make_mrf_grid(80, 40, 31);
+    PoolSizeGuard pool(4);
+    auto res = baysor::cluster_molecules_on_mrf(in.genes, in.adj, in.confidence, 3, 0.01, 1.0, 3000, false);
+    ASSERT_LT(res.diffs.size(), 3000u);
+    ASSERT_EQ(res.above_tol_fracs.size(), res.diffs.size());
+
+    int expected = 0;
+    for (size_t t = 20; t < res.above_tol_fracs.size(); ++t) {
+        bool all_low = true;
+        for (size_t u = t - 20; u <= t; ++u)
+            if (res.above_tol_fracs[u] > 0.001) { all_low = false; break; }
+        if (all_low) { expected = static_cast<int>(t) + 1; break; }
+    }
+    ASSERT_GT(expected, 0);
+    EXPECT_EQ(res.diffs.size(), static_cast<size_t>(expected));
+
+    auto cut = baysor::cluster_molecules_on_mrf(
+        in.genes, in.adj, in.confidence, 3, 0.01, 1.0, expected, false);
+    expect_bitwise_equal(res, cut);
 }
 
 // The final expression profiles are the M-step without pseudocount over the
