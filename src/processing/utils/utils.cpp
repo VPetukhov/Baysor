@@ -1,4 +1,5 @@
 #include "baysor/processing/utils/utils.h"
+#include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
 #include <third_party/nanoflann.hpp>
 #include <algorithm>
@@ -133,8 +134,10 @@ KnnResult knn_parallel(
     KnnResult result;
     result.n = n_query;
     result.k = k;
-    result.indices.resize(static_cast<std::size_t>(n_query) * k);
-    result.distances.resize(static_cast<std::size_t>(n_query) * k);
+    const std::size_t result_size = checked_mul(
+        static_cast<std::size_t>(n_query), static_cast<std::size_t>(k), "KNN result");
+    result.indices.resize(result_size);
+    result.distances.resize(result_size);
 
     // Build KD-tree
     EigenColMajorAdaptor adaptor(tree_points);
@@ -183,8 +186,10 @@ std::vector<double> knn_kth_distances(
     KDTree tree(static_cast<int>(points.rows()), adaptor, nanoflann::KDTreeSingleIndexAdaptorParams(/* max_leaf = */ 10));
 
     const int block = std::min(knn_block_size(k), n);
-    std::vector<int> scratch_indices(static_cast<std::size_t>(block) * k);
-    std::vector<double> scratch_distances(static_cast<std::size_t>(block) * k);
+    const std::size_t scratch_size = checked_mul(
+        static_cast<std::size_t>(block), static_cast<std::size_t>(k), "KNN scratch");
+    std::vector<int> scratch_indices(scratch_size);
+    std::vector<double> scratch_distances(scratch_size);
     std::vector<double> out(n);
 
     for (int block_begin = 0; block_begin < n; block_begin += block) {

@@ -23,6 +23,19 @@ inline float fmin(float a, float b) { return a < b ? a : b; }
 inline int imax(int a, int b) { return a > b ? a : b; }
 inline int imin(int a, int b) { return a < b ? a : b; }
 
+// --- Checked buffer sizes ---
+
+/// `width * height` pixels of an image window as std::size_t, without the
+/// 32-bit overflow of `width * height` (a 100000 x 100000 mask is 10^10
+/// pixels, four times the uint32 range). Throws std::length_error when the
+/// product does not fit std::size_t (32-bit builds).
+std::size_t image_pixel_count(std::uint32_t width, std::uint32_t height);
+
+/// `a * b` for buffer element counts. Throws std::length_error naming `what`
+/// when it does not fit std::size_t; callers can use the result for vector
+/// sizes without narrowing.
+std::size_t checked_mul(std::size_t a, std::size_t b, const char* what);
+
 // --- Counting / histogramming ---
 
 /// Count occurrences of each value in [1..max_value]. Index 0 of result = count of value 1.

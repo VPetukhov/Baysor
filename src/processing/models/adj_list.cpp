@@ -1,72 +1,56 @@
 #include "baysor/processing/models/adj_list.h"
-#include <algorithm>
+
+#include <cstdlib>
 #include <limits>
-#include <numeric>
 #include <stdexcept>
 
 namespace baysor {
 
+namespace {
+
+// Hidden switch (tests, benchmarking): force the 64-bit write-position
+// builder even when the edge count fits 32 bits. It does not change results;
+// it only exercises the wide arithmetic path at small scale.
+bool force_wide_indices() {
+    const char* value = std::getenv("BAYSOR_FORCE_WIDE_INDICES");
+    if (value == nullptr || *value == '\0') return false;
+    return !(value[0] == '0' && value[1] == '\0');
+}
+
+} // namespace
+
+std::int64_t csr_directed_edges(std::int64_t n_edges) {
+    if (n_edges < 0)
+        throw std::invalid_argument("csr_directed_edges: n_edges must be non-negative");
+    if (n_edges > std::numeric_limits<std::int64_t>::max() / 2)
+        throw std::length_error("csr_directed_edges: directed edge count overflows int64");
+    return 2 * n_edges;
+}
+
 AdjList AdjList::from_edge_list(
-    const int* edges_src, const int* edges_dst,
-    const double* edge_weights, int n_edges, int n_verts
+    const int32_t* edges_src, const int32_t* edges_dst,
+    const double* edge_weights, std::int64_t n_edges, std::int64_t n_verts
 ) {
-    // indptr has n_verts + 1 entries and there are 2 * n_edges directed
-    // edges, all indexed with int
-    constexpr int kMax = std::numeric_limits<int>::max();
     if (n_verts < 0)
         throw std::invalid_argument("AdjList::from_edge_list: n_verts must be non-negative");
     if (n_edges < 0)
         throw std::invalid_argument("AdjList::from_edge_list: n_edges must be non-negative");
-    if (n_verts == kMax)
-        throw std::length_error("AdjList::from_edge_list: n_verts is too large for 32-bit indices");
-    if (n_edges > kMax / 2)
-        throw std::length_error("AdjList::from_edge_list: n_edges is too large for 32-bit indices");
+    if (n_verts > std::numeric_limits<std::int32_t>::max())
+        throw std::length_error(
+            "AdjList::from_edge_list: n_verts exceeds the 32-bit molecule ID limit");
+    // Size guards first: they must fire before any (possibly null) edge
+    // buffer is touched.
+    const std::int64_t n_directed = csr_directed_edges(n_edges);
+    if (n_edges > 0 && n_verts > 0 &&
+        (edges_src == nullptr || edges_dst == nullptr || edge_weights == nullptr))
+        throw std::invalid_argument("AdjList::from_edge_list: null edge buffer");
 
-    if (n_edges == 0 || n_verts == 0) {
-        AdjList adj; // GCOVR_EXCL_LINE: exception-cleanup block for this declaration is only reachable if `indptr.assign` throws inside this frame (allocation failure); no portable test input can induce that
-        adj.indptr.assign(n_verts + 1, 0);
-        return adj;
+    if (!force_wide_indices() && csr_offsets_fit_int32(n_directed)) {
+        return from_edge_list_with_offset<std::int32_t>(
+            edges_src, edges_dst, edge_weights, n_edges, n_verts);
     }
-
-    // Match Julia's convert_edge_list_to_adj_list ordering:
-    // for each vertex, first edges where it is in edge_src (in input order),
-    // then edges where it is in edge_dst (also in input order).
-    AdjList adj;
-    adj.indptr.assign(n_verts + 1, 0);
-    for (int i = 0; i < n_edges; ++i) {
-        adj.indptr[edges_src[i] + 1]++;
-        adj.indptr[edges_dst[i] + 1]++;
-    }
-
-    for (int i = 1; i <= n_verts; ++i) {
-        adj.indptr[i] += adj.indptr[i - 1];
-    }
-
-    const int n_directed = n_edges * 2;
-    adj.indices.resize(n_directed);
-    adj.weights.resize(n_directed);
-
-    std::vector<int32_t> write_pos = adj.indptr;
-
-    for (int i = 0; i < n_edges; ++i) {
-        const int src = edges_src[i];
-        const int dst = edges_dst[i];
-        const double w = edge_weights[i];
-        const int pos = write_pos[src]++;
-        adj.indices[pos] = dst;
-        adj.weights[pos] = w;
-    }
-
-    for (int i = 0; i < n_edges; ++i) {
-        const int src = edges_dst[i];
-        const int dst = edges_src[i];
-        const double w = edge_weights[i];
-        const int pos = write_pos[src]++;
-        adj.indices[pos] = dst;
-        adj.weights[pos] = w;
-    }
-
-    return adj;
+    return from_edge_list_with_offset<std::int64_t>(
+        edges_src, edges_dst, edge_weights, n_edges, n_verts);
 }
 
 } // namespace baysor
