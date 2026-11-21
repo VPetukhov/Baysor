@@ -14,6 +14,7 @@
 #include <memory>
 #include <memory_resource>
 #include <optional>
+#include <stdexcept>
 #include <cmath>
 #include <numeric>
 #include <unordered_map>
@@ -78,28 +79,6 @@ static void prepare_workspace(BmmData<N, IdxT>& data) {
     ws.seg_op_offsets.resize(nc + 1);
 }
 
-// Counting-sort prefix sums: the per-block counts hist[blk * nc + c] become
-// the first output position of block blk in group c, groups in component
-// order and blocks in index order; offsets (nc + 1 entries) get the group
-// starts. HistT is the molecule-ID type for the per-block counters (they stay
-// 32-bit below 2^31 molecules) or int64 for the 2 x n_changed write
-// positions of the prior-segmentation pass.
-template<class HistT>
-static void block_counts_to_offsets(HistT* hist, int n_blocks, int nc,
-                                    std::int64_t* offsets) {
-    std::int64_t pos = 0;
-    for (int c = 0; c < nc; ++c) {
-        offsets[c] = pos;
-        for (int blk = 0; blk < n_blocks; ++blk) {
-            const std::int64_t count = static_cast<std::int64_t>(
-                hist[static_cast<size_t>(blk) * nc + c]);
-            hist[static_cast<size_t>(blk) * nc + c] = static_cast<HistT>(pos);
-            pos += count;
-        }
-    }
-    offsets[nc] = pos;
-}
-
 // Group molecule ids by component into workspace.ids_by_comp (ids ascending
 // inside each group, i.e. the same groups as split_ids(assignment, nc,
 // drop_zero=true)) instead of nc freshly allocated vectors per call.
@@ -128,7 +107,7 @@ static void group_phase(ParallelRegion& region, BmmData<N, IdxT>& data,
     });
     region.single([&]() {
         out.offsets.resize(static_cast<std::size_t>(nc) + 1);
-        block_counts_to_offsets<IdxT>(hist, ws.n_blocks, nc, out.offsets.data());
+        counting_sort_offsets<IdxT>(hist, ws.n_blocks, nc, out.offsets.data());
         out.ids.resize(static_cast<std::size_t>(out.offsets[nc]));
         if (after_prefix) after_prefix();
     });
@@ -137,7 +116,12 @@ static void group_phase(ParallelRegion& region, BmmData<N, IdxT>& data,
         const std::int64_t e = std::min(n, (blk + 1) * len);
         for (std::int64_t i = blk * len; i < e; ++i) {
             const int f = assignment[i];
-            if (f > 0 && f <= nc) out.ids[static_cast<std::size_t>(h[f - 1]++)] = static_cast<IdxT>(i);
+            if (f > 0 && f <= nc) {
+                // hist cell: this block's write position inside the group,
+                // relative to out.offsets[f - 1]
+                out.ids[static_cast<std::size_t>(out.offsets[f - 1] + h[f - 1]++)] =
+                    static_cast<IdxT>(i);
+            }
         }
     });
 }
@@ -545,26 +529,18 @@ static std::int64_t apply_phase(ParallelRegion& region, BmmData<N, IdxT>& data) 
     // operations by component (counting sort, stable), then replay every
     // component's operations in parallel.
     const int nc = data.n_components();
-    // The cells of this histogram hold write positions into seg_ops, which has
-    // up to 2 x n_changed entries. In narrow mode that exceeds the 32-bit
-    // histogram only above 2^30 molecules; the int64 buffer is allocated only
-    // then (and is the only buffer in wide mode).
-    const bool wide_positions =
-        std::is_same<IdxT, NarrowMoleculeIndex>::value &&
-        n > static_cast<std::int64_t>(std::numeric_limits<IdxT>::max()) / 2;
-    if (wide_positions) ws.seg_op_hist.resize(ws.group_hist.size());
-    IdxT* hist_narrow = wide_positions ? nullptr : ws.group_hist.data();
-    std::int64_t* hist_wide = wide_positions ? ws.seg_op_hist.data() : nullptr;
+    // The histogram cells hold write positions into seg_ops *relative to the
+    // component's start* (counting_sort_offsets), so a cell only has to hold
+    // the operations of its own component: at most one per changed molecule of
+    // that component, i.e. its size, which Component::maximize_indexed already
+    // rejects above INT32_MAX. The molecule-ID type is therefore enough, and
+    // no second histogram is allocated.
+    IdxT* hist = ws.group_hist.data();
     region.for_each(0, n_blocks, 1, [&](std::int64_t blk) {
         auto& out = ws.changed[static_cast<std::size_t>(blk)].ids;
+        IdxT* h = hist + static_cast<size_t>(blk) * nc;
         out.clear();
-        if (hist_wide) {
-            std::fill(hist_wide + static_cast<size_t>(blk) * nc,
-                      hist_wide + static_cast<size_t>(blk) * nc + nc, 0);
-        } else {
-            std::fill(hist_narrow + static_cast<size_t>(blk) * nc,
-                      hist_narrow + static_cast<size_t>(blk) * nc + nc, IdxT{0});
-        }
+        std::fill(h, h + nc, IdxT{0});
         const std::int64_t e = std::min(n, (blk + 1) * len);
         for (std::int64_t i = blk * len; i < e; ++i) {
             const int old_c = data.assignment[i];
@@ -572,22 +548,26 @@ static std::int64_t apply_phase(ParallelRegion& region, BmmData<N, IdxT>& data) 
             if (old_c == new_c) continue;
             out.push_back(static_cast<IdxT>(i));
             if (data.segment_per_molecule[i] <= 0) continue;
-            if (hist_wide) {
-                if (new_c > 0) hist_wide[static_cast<size_t>(blk) * nc + new_c - 1]++;
-                if (old_c > 0) hist_wide[static_cast<size_t>(blk) * nc + old_c - 1]++;
-            } else {
-                if (new_c > 0) hist_narrow[static_cast<size_t>(blk) * nc + new_c - 1]++;
-                if (old_c > 0) hist_narrow[static_cast<size_t>(blk) * nc + old_c - 1]++;
-            }
+            if (new_c > 0) h[new_c - 1]++;
+            if (old_c > 0) h[old_c - 1]++;
         }
     });
     region.single([&]() {
-        if (hist_wide) {
-            block_counts_to_offsets<std::int64_t>(hist_wide, n_blocks, nc,
-                                                  ws.seg_op_offsets.data());
-        } else {
-            block_counts_to_offsets<IdxT>(hist_narrow, n_blocks, nc,
-                                          ws.seg_op_offsets.data());
+        ws.seg_op_offsets.resize(static_cast<std::size_t>(nc) + 1);
+        counting_sort_offsets<IdxT>(hist, n_blocks, nc, ws.seg_op_offsets.data());
+        // Explicit bound: a component's operation segment must fit IdxT. It is
+        // bounded by the component's size, which Component::maximize_indexed
+        // caps at INT32_MAX molecules; make the bound a check, not an
+        // assumption.
+        for (int c = 0; c < nc; ++c) {
+            const std::int64_t ops = ws.seg_op_offsets[c + 1] - ws.seg_op_offsets[c];
+            if (!counting_sort_group_fits<IdxT>(ops)) {
+                throw std::length_error(
+                    "a cell component has " + std::to_string(ops) +
+                    " prior-segmentation bookkeeping operations, more than the "
+                    "32-bit per-cell counters support; increase "
+                    "--min-molecules-per-cell or split the slide.");
+            }
         }
         ws.seg_ops.resize(static_cast<std::size_t>(ws.seg_op_offsets[nc]));
         ws.n_changed = 0;
@@ -595,18 +575,20 @@ static std::int64_t apply_phase(ParallelRegion& region, BmmData<N, IdxT>& data) 
     });
     // Operation code: mol + 1 for ++ (molecule enters), -(mol + 1) for --.
     region.for_each(0, n_blocks, 1, [&](std::int64_t blk) {
-        IdxT* h_narrow = hist_narrow ? hist_narrow + static_cast<size_t>(blk) * nc : nullptr;
-        std::int64_t* h_wide = hist_wide ? hist_wide + static_cast<size_t>(blk) * nc : nullptr;
+        IdxT* h = hist + static_cast<size_t>(blk) * nc;
         for (IdxT mol : ws.changed[static_cast<std::size_t>(blk)].ids) {
             const int old_c = data.assignment[static_cast<std::size_t>(mol)];
             const int new_c = ws.new_assignment[static_cast<std::size_t>(mol)];
             if (data.segment_per_molecule[static_cast<std::size_t>(mol)] > 0) {
-                if (h_wide) {
-                    if (new_c > 0) ws.seg_ops[static_cast<std::size_t>(h_wide[new_c - 1]++)] = mol + 1;
-                    if (old_c > 0) ws.seg_ops[static_cast<std::size_t>(h_wide[old_c - 1]++)] = -(mol + 1);
-                } else {
-                    if (new_c > 0) ws.seg_ops[static_cast<std::size_t>(h_narrow[new_c - 1]++)] = mol + 1;
-                    if (old_c > 0) ws.seg_ops[static_cast<std::size_t>(h_narrow[old_c - 1]++)] = -(mol + 1);
+                // h: this block's write position inside the component,
+                // relative to seg_op_offsets[c]
+                if (new_c > 0) {
+                    ws.seg_ops[static_cast<std::size_t>(ws.seg_op_offsets[new_c - 1] +
+                                                        h[new_c - 1]++)] = mol + 1;
+                }
+                if (old_c > 0) {
+                    ws.seg_ops[static_cast<std::size_t>(ws.seg_op_offsets[old_c - 1] +
+                                                        h[old_c - 1]++)] = -(mol + 1);
                 }
             }
             data.assignment[static_cast<std::size_t>(mol)] = new_c;

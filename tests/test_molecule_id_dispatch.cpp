@@ -12,6 +12,7 @@
 #include "baysor/processing/bmm_algorithm/checkpoint.h"
 #include "baysor/processing/models/adj_list.h"
 #include "baysor/processing/models/bmm_data.h"
+#include "baysor/processing/models/bmm_workspace.h"
 #include "baysor/processing/models/expected_counts.h"
 #include "baysor/processing/models/molecule_index.h"
 #include "baysor/processing/utils/utils.h"
@@ -329,3 +330,82 @@ TEST(MoleculeIdDispatch, CountMatrixUsesSixtyFourBitIndices) {
     EXPECT_EQ(m.nonZeros(), 2);
     EXPECT_EQ(static_cast<std::int64_t>(m.innerIndexPtr()[1]), 2);
 }
+
+// ============================================================================
+// Counting sort with narrow histograms (relative write positions)
+// ============================================================================
+
+TEST(MoleculeIdDispatch, RelativeCountingSortFitsNarrowHistogram) {
+    // 40 blocks x 3 groups, 1000 elements per block: 40000 elements in total
+    // (above INT16_MAX) while every group stays far below it. The absolute
+    // write positions do not fit an int16 histogram; the relative positions of
+    // counting_sort_offsets do, which is what lets the BMM loop keep its
+    // per-block histogram 32-bit at whole-slide scale (and int64 in the dense
+    // prior-segmentation pass without a second buffer).
+    constexpr int n_blocks = 40;
+    constexpr int n_groups = 3;
+    constexpr int per_block = 1000;
+
+    // Elements per block and their groups; the element id encodes the block.
+    std::vector<std::vector<int>> elems(n_blocks);
+    std::vector<std::vector<int>> group_of(n_blocks);
+    for (int blk = 0; blk < n_blocks; ++blk) {
+        for (int k = 0; k < per_block; ++k) {
+            elems[blk].push_back(blk * per_block + k);
+            group_of[blk].push_back((blk + k) % n_groups);
+        }
+    }
+
+    // Reference: per group, the elements of blocks in index order, then of the
+    // block in insertion order (a stable counting sort).
+    std::vector<std::vector<int>> reference(n_groups);
+    for (int blk = 0; blk < n_blocks; ++blk) {
+        for (int k = 0; k < per_block; ++k) {
+            reference[group_of[blk][k]].push_back(elems[blk][k]);
+        }
+    }
+
+    // Runs the production offset computation and the scatter convention
+    // `out[offsets[c] + hist[blk * n_groups + c]++] = element` with hist type H.
+    auto sort_with = [&](auto hist_type_tag) {
+        using H = typename decltype(hist_type_tag)::type;
+        std::vector<H> hist(static_cast<std::size_t>(n_blocks) * n_groups, H{0});
+        for (int blk = 0; blk < n_blocks; ++blk) {
+            for (int k = 0; k < per_block; ++k) {
+                hist[static_cast<std::size_t>(blk) * n_groups + group_of[blk][k]]++;
+            }
+        }
+        std::vector<std::int64_t> offsets(n_groups + 1);
+        baysor::counting_sort_offsets<H>(hist.data(), n_blocks, n_groups, offsets.data());
+        std::vector<int> out(static_cast<std::size_t>(offsets[n_groups]), -1);
+        for (int blk = 0; blk < n_blocks; ++blk) {
+            for (int k = 0; k < per_block; ++k) {
+                const int c = group_of[blk][k];
+                const std::size_t pos = static_cast<std::size_t>(
+                    offsets[c] + hist[static_cast<std::size_t>(blk) * n_groups + c]++);
+                out[pos] = elems[blk][k];
+            }
+        }
+        return out;
+    };
+
+    const std::vector<int> narrow =
+        sort_with(baysor::MoleculeIndexTag<std::int16_t>{});
+    const std::vector<int> wide =
+        sort_with(baysor::MoleculeIndexTag<std::int64_t>{});
+    ASSERT_EQ(narrow.size(), static_cast<std::size_t>(n_blocks * per_block));
+    ASSERT_EQ(wide.size(), narrow.size());
+
+    std::vector<int> flat_reference;
+    for (const auto& g : reference) flat_reference.insert(flat_reference.end(), g.begin(), g.end());
+    EXPECT_EQ(wide, flat_reference);
+    EXPECT_EQ(narrow, flat_reference);   // int16 histogram gives the same order
+
+    // The bound is explicit: a group of 32768 elements does not fit int16, and
+    // a group that does fit is accepted.
+    EXPECT_TRUE(baysor::counting_sort_group_fits<std::int16_t>(32767));
+    EXPECT_FALSE(baysor::counting_sort_group_fits<std::int16_t>(32768));
+    EXPECT_TRUE(baysor::counting_sort_group_fits<NarrowMoleculeIndex>(2147483647LL));
+    EXPECT_FALSE(baysor::counting_sort_group_fits<NarrowMoleculeIndex>(2147483648LL));
+}
+
