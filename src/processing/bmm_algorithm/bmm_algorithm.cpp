@@ -930,7 +930,8 @@ void bmm(BmmData<N, IdxT>& data,
          int assignment_history_depth, bool verbose,
          int component_split_step, bool refine,
          bool freeze_composition, bool freeze_position, bool freeze_components,
-         int min_molecules_display, BmmLoopControl* control)
+         int min_molecules_display, BmmLoopControl* control,
+         BmmHistorySummary* history_summary)
 {
     // Display threshold: matches Julia's min_molecules_per_cell for the progress bar.
     // Drop threshold: matches Julia's hardcoded min_n_samples=2 in drop_unused_components!
@@ -1185,6 +1186,31 @@ void bmm(BmmData<N, IdxT>& data,
         enforce_prior_consistency(data);
         maximize(data);
 
+        // Everything the caller needs from the assignment history and the
+        // loop scratch is derived here, so that they can be released before
+        // the run continues into the result stage (they are the largest
+        // per-molecule arrays alive at the end of the segmentation).
+        if (history_summary != nullptr) {
+            history_summary->from_history = !data.assignment_history.empty();
+            if (history_summary->from_history) {
+                history_summary->stability = estimate_stability(
+                    data.assignment_history, data.n_components_trace, disp_thresh);
+                const auto lifespans = estimate_component_lifespan(data.assignment_history);
+                if (!lifespans.empty()) {
+                    history_summary->cell_lifespan.resize(data.n_components(), -1);
+                    for (int ci = 0; ci < data.n_components(); ++ci) {
+                        const auto it = lifespans.find(data.components[ci].guid);
+                        if (it != lifespans.end()) history_summary->cell_lifespan[ci] = it->second;
+                    }
+                }
+            }
+            // The history is the largest array alive at the end of the loop;
+            // nothing below reads it. The loop scratch stays for the
+            // diagnostics (they read the M-step grouping) and is released
+            // after them.
+            data.assignment_history = decltype(data.assignment_history)();
+        }
+
         if (verbose) {
             spdlog::info("Post-refine: {}", format_diag(compute_diag()));
         }
@@ -1197,6 +1223,11 @@ void bmm(BmmData<N, IdxT>& data,
         progress_bar->finish(iters_done,
             fmt::format("cells={} noise={:.1f}%", final_diag.ndisp, final_diag.noise_pct));
     }
+
+    // Release the BMM loop scratch, which no caller reads (bmm() computed the
+    // history summary above; the E-step buffers, the grouping and the split
+    // scratch were only needed inside the loop).
+    if (history_summary != nullptr) data.workspace = decltype(data.workspace)();
 }
 
 // Explicit instantiations: dimensionality (2, 3) x molecule-ID type
@@ -1204,9 +1235,9 @@ void bmm(BmmData<N, IdxT>& data,
 // molecules uses; nothing in it changed except the 64-bit counters.
 #define BAYSOR_INSTANTIATE_BMM(IDXT)                                                     \
     template void bmm<2, IDXT>(BmmData<2, IDXT>&, int, int, int, bool, int, bool, bool,  \
-                               bool, bool, int, BmmLoopControl*);                        \
+                               bool, bool, int, BmmLoopControl*, BmmHistorySummary*);    \
     template void bmm<3, IDXT>(BmmData<3, IDXT>&, int, int, int, bool, int, bool, bool,  \
-                               bool, bool, int, BmmLoopControl*);                        \
+                               bool, bool, int, BmmLoopControl*, BmmHistorySummary*);    \
     template EstepStats expect_dirichlet_spatial<2, IDXT>(BmmData<2, IDXT>&, bool,        \
                                                          std::uint64_t);                 \
     template EstepStats expect_dirichlet_spatial<3, IDXT>(BmmData<3, IDXT>&, bool,        \

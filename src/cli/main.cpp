@@ -772,6 +772,12 @@ int cmd_run(
         }
         if (run_control::stop_requested()) throw RunInterrupted{run_control::stop_signal()};
 
+        // The soft assignment matrix (n_clusters x n_molecules) is only read by
+        // the clustering itself; the labels and the convergence traces are what
+        // the segmentation, the checkpoints and the reports use. Release it before
+        // the segmentation so that it does not sit in the later stages.
+        if (clustering_result) clustering_result->assignment_probs = Eigen::MatrixXf();
+
         // Molecule clusters of the cell stats (an input `cluster` column without clustering)
         const std::vector<int>& cluster_per_molecule = mol_clusters.empty() ? data.cluster : mol_clusters;
 
@@ -795,6 +801,15 @@ int cmd_run(
             if (!mol_clusters.empty()) {
                 bm_data.cluster_per_molecule = mol_clusters;
             }
+
+            // initialize_bmm_data gives the loop its own copy of the per-molecule
+            // confidence and prior labels. Keep only one copy alive through the
+            // segmentation: hand the caller's copy over now and take bm_data's
+            // copy back after the loop (the outputs and the reports read it).
+            const bool data_had_confidence = !data.confidence.empty();
+            const bool data_had_prior = !data.prior_segmentation.empty();
+            if (data_had_confidence) std::vector<double>().swap(data.confidence);
+            if (data_had_prior) std::vector<int>().swap(data.prior_segmentation);
 
             // Vote window: fixed 50 iterations (or `n_iters` if smaller),
             // independent of --iters above 50. Explicit --iters 500 keeps
@@ -862,6 +877,10 @@ int cmd_run(
             run_control::set_deferrable(checkpoints_on && control.start_iter <= last_checkpoint_iter());
             // Julia hardcodes min_n_samples=2 in drop_unused_components! — match that exactly.
             // min_mols = min_molecules_per_cell = display threshold only.
+            // The history summary lets bmm() release the assignment history and
+            // the loop scratch before it returns (the result stage would
+            // otherwise start on top of ~50 bytes per molecule).
+            BmmHistorySummary history_summary;
             bmm(bm_data, /*min_molecules_drop=*/2, n_iters,
                 history_depth,
                 /*verbose=*/true,
@@ -871,15 +890,18 @@ int cmd_run(
                 /*freeze_position=*/false,
                 /*freeze_components=*/false,
                 /*min_molecules_display=*/min_mols,
-                &control);
+                &control, &history_summary);
             run_control::set_deferrable(false);
             run_control::test_fail_point("bmm");
+
+            // Give the per-molecule arrays back to MoleculeData (see above).
+            if (data_had_confidence) data.confidence = std::move(bm_data.confidence);
+            if (data_had_prior) data.prior_segmentation = std::move(bm_data.segment_per_molecule);
 
             // End-of-run stability: change fraction over the vote window
             // (averaged over whole 3-iteration split periods) and the
             // cell-count drift over the last 100 iterations. Diagnostics only.
-            stability = estimate_stability(bm_data.assignment_history,
-                                           bm_data.n_components_trace, min_mols);
+            stability = history_summary.stability;
             if (iters_auto) {
                 stability.plateau_iter = control.plateau_iter;
                 stability.n_iters_run = control.end_iter;
@@ -897,8 +919,20 @@ int cmd_run(
                 spdlog::info("{}", line);
             }
 
-            seg = make_segmentation_result(bm_data);
+            seg = make_segmentation_result(bm_data, &history_summary.cell_lifespan);
             seg.stability = stability;
+
+            // The BMM state is not read again after the result is copied out.
+            // Release the per-molecule arrays the result stage does not use
+            // (the MRF graph, the position matrix, the assignment history and
+            // the loop scratch) before the expected-count matrix is built, so
+            // that they do not sit under the result stage peak.
+            bm_data.assignment_history = decltype(bm_data.assignment_history)();
+            bm_data.workspace = decltype(bm_data.workspace)();
+            bm_data.adj_list = AdjList<IdxT>();
+            bm_data.position_data = Eigen::MatrixXd();
+            std::vector<double>().swap(bm_data.confidence);
+            std::vector<int>().swap(bm_data.cluster_per_molecule);
 
             // Expected-count matrix (layer `expected`), built now so that the
             // accumulator is released before the output stage. It is part of
@@ -907,12 +941,16 @@ int cmd_run(
                 std::unordered_map<int, int> guid_to_cell;
                 for (int c = 0; c < seg.n_cells; ++c) guid_to_cell[bm_data.components[c].guid] = c + 1;
                 ExpectedCountsParams ec_params;
+                // The prior labels were handed back to MoleculeData after the
+                // loop; bmm() never modifies them, so this is the loop's copy.
+                const std::vector<int>& prior_labels =
+                    data_had_prior ? data.prior_segmentation : bm_data.segment_per_molecule;
                 ec_params.hard_prior = bm_data.prior_seg_confidence >= 1.0
-                                       && !bm_data.segment_per_molecule.empty();
+                                       && !prior_labels.empty();
                 const size_t acc_mb = expected_acc->memory_bytes() >> 20;
                 seg.expected_counts = expected_count_matrix(
                     *expected_acc, guid_to_cell, bm_data.assignment, bm_data.composition_data,
-                    bm_data.segment_per_molecule, seg.n_cells, data.n_genes(), ec_params);
+                    prior_labels, seg.n_cells, data.n_genes(), ec_params);
                 bm_data.expected_counts = nullptr;
                 expected_acc.reset();
                 spdlog::info("Expected counts: {} non-zeros (accumulator {} MB).",

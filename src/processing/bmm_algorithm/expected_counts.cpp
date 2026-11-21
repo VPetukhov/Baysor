@@ -151,39 +151,45 @@ AnyCountMatrix expected_count_matrix(
             for (const auto& en : be) by_cell[pos[en.cell]++] = {en.gene, en.w};
             std::vector<Entry>().swap(be);
         }
+        std::vector<std::int64_t>().swap(pos);
     }
 
-    std::vector<std::vector<std::pair<std::int32_t, float>>> rows(n_cells);
+    // Sum each cell's run of equal genes and compact the sums into the front
+    // of the cell's own range, so no second per-nonzero array is allocated.
+    // A cell's non-zeros are bounded by the gene count, so 32 bits suffice.
+    std::vector<std::int32_t> nnz(static_cast<size_t>(n_cells), 0);
     parallel_for(0, n_cells, 64, [&](std::int64_t c) {
         auto first = by_cell.begin() + offsets[c];
         auto last = by_cell.begin() + offsets[c + 1];
         std::sort(first, last, [](const auto& x, const auto& y) { return x.first < y.first; });
-        auto& row = rows[c];
+        std::size_t out = 0;
         for (auto it = first; it != last;) {
             const std::int32_t g = it->first;
             double s = 0.0;
             for (; it != last && it->first == g; ++it) s += it->second;
-            row.emplace_back(g, static_cast<float>(s));
+            *(first + static_cast<std::ptrdiff_t>(out)) = {g, static_cast<float>(s)};
+            ++out;
         }
+        nnz[static_cast<std::size_t>(c)] = static_cast<std::int32_t>(out);
     });
 
+    auto fill = [&](auto& mat) {
+        mat.reserve(nnz);
+        for (int c = 0; c < n_cells; ++c) {
+            const auto* row = by_cell.data() + offsets[c];
+            for (std::int32_t k = 0; k < nnz[static_cast<std::size_t>(c)]; ++k) {
+                mat.insert(c, row[k].first) = row[k].second;
+            }
+        }
+        mat.makeCompressed();
+    };
     if (narrow) {
         CountMatrix32 mat(n_cells, n_genes);
-        std::vector<std::int32_t> nnz(static_cast<std::size_t>(n_cells));
-        for (int c = 0; c < n_cells; ++c) nnz[c] = static_cast<std::int32_t>(rows[c].size());
-        mat.reserve(nnz);
-        for (int c = 0; c < n_cells; ++c)
-            for (const auto& [g, v] : rows[c]) mat.insert(c, g) = v;
-        mat.makeCompressed();
+        fill(mat);
         return mat;
     }
     CountMatrix mat(n_cells, n_genes);
-    std::vector<std::int64_t> nnz(static_cast<std::size_t>(n_cells));
-    for (int c = 0; c < n_cells; ++c) nnz[c] = static_cast<std::int64_t>(rows[c].size());
-    mat.reserve(nnz);
-    for (int c = 0; c < n_cells; ++c)
-        for (const auto& [g, v] : rows[c]) mat.insert(c, g) = v;
-    mat.makeCompressed();
+    fill(mat);
     return mat;
 }
 

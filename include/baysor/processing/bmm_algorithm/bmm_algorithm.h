@@ -34,6 +34,19 @@ struct BmmLoopControl {
     int end_iter = 0;
 };
 
+/// History-derived diagnostics of a finished bmm() run. Computing them from
+/// the assignment history is the only reason the caller needs the history
+/// after the loop, so bmm() fills them (when asked) and can then release it.
+struct BmmHistorySummary {
+    /// The stability line (change fraction over the vote window, cell drift).
+    BmmStabilityStats stability;
+    /// Lifespan in iterations per component (GUID lookup, see
+    /// estimate_component_lifespan); empty when it is unknown.
+    std::vector<int> cell_lifespan;
+    /// False when the run had no assignment history (no refinement/vote).
+    bool from_history = false;
+};
+
 /// Run the main BMM segmentation algorithm (EM loop).
 /// This is the core of Baysor: iterates E-step (molecule assignment) and
 /// M-step (component parameter estimation) for n_iters iterations.
@@ -53,7 +66,11 @@ void bmm(BmmData<N, IdxT>& data,
          bool freeze_position = false,
          bool freeze_components = false,
          int min_molecules_display = 0,  ///< display threshold (0 = same as min_molecules_drop)
-         BmmLoopControl* control = nullptr);
+         BmmLoopControl* control = nullptr,
+         /// When given, filled with the history diagnostics before bmm()
+         /// releases the assignment history and the loop scratch. Without it
+         /// the history is left in place for the caller.
+         BmmHistorySummary* history_summary = nullptr);
 
 /// E-step: reassign molecules to components based on spatial + expression density.
 /// `rng_salt` keys the multi-threaded per-chunk RNG streams (pass the iteration

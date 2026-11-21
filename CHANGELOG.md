@@ -100,6 +100,21 @@ All notable changes to the C++ line of Baysor are documented here.
   counts. Checkpoint format **v5** reflects the changed stored parameters;
   older checkpoints must be resumed with their original binary or restarted.
 
+### Performance
+
+- Lower peak resident memory on large runs, with byte-identical results. The
+  molecule-graph stage no longer holds the confidence-stage edge list, a second
+  position matrix, the growth step of the edge vector, two sorted per-edge
+  copies in `filter_long_edges()` and an edge-weight array (93-116 bytes per
+  molecule less on the Atera kidney crops). The confidence posterior and hard
+  calls are released after the scale check, the clustering soft assignment is
+  released after clustering, and the assignment history, the BMM loop
+  scratch, the MRF graph and the position matrix are released as soon as the
+  segmentation result is copied out (the result stage drops by 56-133 bytes
+  per molecule). The expected-count matrix no longer materializes a per-cell
+  copy of its non-zeros. No algorithm, precision or default changed; outputs
+  are byte-identical.
+
 ### Added
 
 - Platform presets v2: CosMx z-slice indices are converted with 0.8 µm per
