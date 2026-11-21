@@ -294,12 +294,13 @@ static void fill_colors_from_projected_vectors(
     stream_projected_neighborhood_vectors(
         pos_data, genes, k_neighbors, gene_emb_t, n_genes, nullptr, nullptr,
         true, true, dist_floor, true, 32768,
-        [&](int, const std::vector<int>& block_query_ids, const Eigen::MatrixXf& block_vecs) {
+        [&](int, const std::vector<std::int64_t>& block_query_ids,
+            const Eigen::MatrixXf& block_vecs) {
             Eigen::MatrixXd block_emb = interpolate_ncv_embedding(sample_model, block_vecs);
             apply_lab_normalization_params(block_emb, lab_params);
             auto block_colors = embedding_to_hex(block_emb);
             for (size_t i = 0; i < block_query_ids.size(); ++i) {
-                result.colors[block_query_ids[i]] = block_colors[i];
+                result.colors[static_cast<std::size_t>(block_query_ids[i])] = block_colors[i];
             }
         }
     );

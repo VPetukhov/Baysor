@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <vector>
 #include <functional>
 #include <Eigen/Dense>
@@ -72,14 +73,17 @@ void stream_projected_neighborhood_vectors(
     int k,
     const Eigen::MatrixXf& gene_emb_t,
     int n_genes = -1,
-    const std::vector<int>* query_ids = nullptr,
+    /// Query molecules; nullptr = all molecules. 64-bit because the
+    /// all-molecules case is the whole slide.
+    const std::vector<std::int64_t>* query_ids = nullptr,
     const std::vector<double>* confidences = nullptr,
     bool normalize_by_dist = true,
     bool normalize = true,
     double distance_floor = -1.0,
     bool log_transform = false,
     int block_size = 32768,
-    const std::function<void(int, const std::vector<int>&, const Eigen::MatrixXf&)>& callback = nullptr
+    const std::function<void(int, const std::vector<std::int64_t>&,
+                             const Eigen::MatrixXf&)>& callback = nullptr
 );
 
 } // namespace baysor
