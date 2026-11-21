@@ -46,9 +46,13 @@ struct ResourceModelConstants {
     double rss_per_molecule_z_bytes = 8.0;  ///< extra per molecule for a z coordinate in 3D
     /// Extra per molecule in wide mode (64-bit molecule IDs, i.e. above
     /// 2^31 - 1 molecules or with BAYSOR_FORCE_WIDE_INDICES=1): the molecule-ID
-    /// arrays (Delaunay edge list, CSR neighbour IDs, per-cell groupings)
-    /// double from 4 to 8 bytes per element. Measured on the Atera crop ladder.
-    double rss_per_molecule_wide_bytes = 56.0;
+    /// arrays (kNN/Delaunay edge list, CSR neighbour IDs, per-cell groupings)
+    /// double from 4 to 8 bytes per element. Measured on the Atera kidney crop
+    /// ladder: +65 B/molecule on the 13.4 M-molecule crop, +73 B/molecule at
+    /// the 1.08e9-molecule extrapolation (notes/size-limits/molecule-ids-64.md).
+    /// 2D Xenium slides, with 3 instead of 6 edges per molecule, need about
+    /// half of that.
+    double rss_per_molecule_wide_bytes = 68.0;
     /// Dense gene x gene ICA co-occurrence matrices (3 copies), only below
     /// `dense_ica_max_genes`; above it the sparse truncated solver is used.
     double dense_ica_bytes_per_gene_squared = 24.0;
