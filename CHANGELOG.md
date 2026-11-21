@@ -112,7 +112,11 @@ All notable changes to the C++ line of Baysor are documented here.
   scratch, the MRF graph and the position matrix are released as soon as the
   segmentation result is copied out (the result stage drops by 56-133 bytes
   per molecule). The expected-count matrix no longer materializes a per-cell
-  copy of its non-zeros. No algorithm, precision or default changed; outputs
+  copy of its non-zeros, and freed pages are returned to the OS after the
+  graph, clustering and segmentation stages (glibc). Inferred for a whole
+  Atera kidney slide (1.08 x 10^9 molecules), the peak falls from 389 to 305
+  GiB with default settings and from 344 to 289 GiB with `--cluster-method
+  none --skip-ncv-color`. No algorithm, precision or default changed; outputs
   are byte-identical.
 
 ### Added

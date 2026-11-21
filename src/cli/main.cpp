@@ -1,4 +1,7 @@
 #include <third_party/CLI11.hpp>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #include "baysor/utils/docs_links.h"
 #include <spdlog/spdlog.h>
 #include <spdlog/sinks/basic_file_sink.h>
@@ -64,6 +67,16 @@ using namespace baysor;
 #ifndef BAYSOR_GIT_COMMIT
 #define BAYSOR_GIT_COMMIT "unknown"
 #endif
+
+/// Return freed heap pages to the OS. The pipeline frees large per-molecule
+/// arrays at stage boundaries; the allocator otherwise keeps their pages
+/// resident and every later stage runs that much higher. A no-op where the
+/// allocator has no such call.
+static void release_free_heap() {
+#if defined(__GLIBC__)
+    malloc_trim(0);
+#endif
+}
 
 // Thread-pool size: --threads (or config `threads`), else OMP_NUM_THREADS
 // (kept for existing scripts), else the physical cores.
@@ -704,6 +717,10 @@ int cmd_run(
                 data, /*filter=*/true, /*use_local_gene_similarities=*/false,
                 AdjacencyType::Auto, /*composition_neighborhood=*/0, /*n_gene_pcs=*/0,
                 std::move(conf_details.adjacency));
+            // The graph build frees a second adjacency, a position matrix and the
+            // edge temporaries of the filter; hand those pages back before the
+            // segmentation allocates its own.
+            release_free_heap();
         }
 
         int min_mols     = opts.molecules.min_molecules_per_cell;
@@ -777,6 +794,7 @@ int cmd_run(
         // the segmentation, the checkpoints and the reports use. Release it before
         // the segmentation so that it does not sit in the later stages.
         if (clustering_result) clustering_result->assignment_probs = Eigen::MatrixXf();
+        release_free_heap();
 
         // Molecule clusters of the cell stats (an input `cluster` column without clustering)
         const std::vector<int>& cluster_per_molecule = mol_clusters.empty() ? data.cluster : mol_clusters;
@@ -897,6 +915,7 @@ int cmd_run(
             // Give the per-molecule arrays back to MoleculeData (see above).
             if (data_had_confidence) data.confidence = std::move(bm_data.confidence);
             if (data_had_prior) data.prior_segmentation = std::move(bm_data.segment_per_molecule);
+            release_free_heap();
 
             // End-of-run stability: change fraction over the vote window
             // (averaged over whole 3-iteration split periods) and the
