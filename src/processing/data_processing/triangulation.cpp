@@ -39,38 +39,42 @@ void jitter_duplicate_points(Eigen::MatrixXd& out, int dims, std::int64_t n,
 
 } // namespace
 
-Eigen::MatrixXd normalize_points(const Eigen::MatrixXd& points, int* rng_draws) {
+Eigen::MatrixXd& normalize_points_inplace(Eigen::MatrixXd& points, int* rng_draws) {
     const int dims = static_cast<int>(points.rows());
     const std::int64_t n = static_cast<std::int64_t>(points.cols());
     if (rng_draws != nullptr) *rng_draws = 0;
     if (n == 0) return points;
 
-    Eigen::MatrixXd out = points;
-
     // Shift: subtract per-row minimum
     for (int d = 0; d < dims; ++d) {
-        double mn = out.row(d).minCoeff();
-        out.row(d).array() -= mn;
+        double mn = points.row(d).minCoeff();
+        points.row(d).array() -= mn;
     }
 
     // Scale: divide by global max * 1.1, then shift to [1.01, ~1.9]
-    double mx = out.maxCoeff();
+    double mx = points.maxCoeff();
     if (mx > 0) {
-        out /= mx * 1.1;
+        points /= mx * 1.1;
     }
-    out.array() += 1.01;
+    points.array() += 1.01;
 
     // Jitter duplicate points (KNN with distance=0 creates self-loops)
     if (n > 1) {
         // One dispatch per run (BAYSOR_FORCE_WIDE_INDICES also selects the
         // wide path): the index type only has to hold n - 1.
         if (!use_wide_molecule_ids(n)) {
-            jitter_duplicate_points<NarrowMoleculeIndex>(out, dims, n, rng_draws);
+            jitter_duplicate_points<NarrowMoleculeIndex>(points, dims, n, rng_draws);
         } else {
-            jitter_duplicate_points<WideMoleculeIndex>(out, dims, n, rng_draws);
+            jitter_duplicate_points<WideMoleculeIndex>(points, dims, n, rng_draws);
         }
     }
 
+    return points;
+}
+
+Eigen::MatrixXd normalize_points(const Eigen::MatrixXd& points, int* rng_draws) {
+    Eigen::MatrixXd out = points;
+    normalize_points_inplace(out, rng_draws);
     return out;
 }
 
@@ -83,44 +87,45 @@ void filter_long_edges(AdjacencyResult<IdxT>& result, double n_mads) {
     const std::int64_t n = static_cast<std::int64_t>(result.edge_dists.size());
     if (n == 0) return;
 
-    // Compute log10 distances
-    std::vector<double> log_dists(static_cast<std::size_t>(n));
+    // log10 of the edge lengths, as stored by the historical implementation.
+    auto log_dist = [](double d) { return std::log10(std::max(d, 1e-30)); };
+
+    // Median and MAD from one scratch copy. nth_element permutes it, which is
+    // harmless: both statistics are order-free. The filter below recomputes
+    // log10 per edge instead of keeping a second n-element array alive.
+    std::vector<double> scratch(static_cast<std::size_t>(n));
     for (std::int64_t i = 0; i < n; ++i) {
-        log_dists[i] = std::log10(std::max(result.edge_dists[i], 1e-30));
+        scratch[static_cast<std::size_t>(i)] = log_dist(result.edge_dists[static_cast<std::size_t>(i)]);
     }
 
-    // Median
-    std::vector<double> sorted_log = log_dists;
-    std::sort(sorted_log.begin(), sorted_log.end());
-    double median;
-    if (n % 2 == 0) {
-        median = (sorted_log[n / 2 - 1] + sorted_log[n / 2]) / 2.0;
-    } else {
-        median = sorted_log[n / 2];
-    }
+    auto median_of_scratch = [n](std::vector<double>& v) {
+        const auto mid = static_cast<std::ptrdiff_t>(n / 2);
+        std::nth_element(v.begin(), v.begin() + mid, v.end());
+        const double upper = v[static_cast<std::size_t>(mid)];
+        if (n % 2 == 0) {
+            const double lower = *std::max_element(v.begin(), v.begin() + mid);
+            return (lower + upper) / 2.0;
+        }
+        return upper;
+    };
 
-    // MAD (median absolute deviation), normalized
-    std::vector<double> abs_devs(static_cast<std::size_t>(n));
-    for (std::int64_t i = 0; i < n; ++i) {
-        abs_devs[i] = std::abs(log_dists[i] - median);
+    const double median = median_of_scratch(scratch);
+    for (double& v : scratch) {
+        v = std::abs(v - median);
     }
-    std::sort(abs_devs.begin(), abs_devs.end());
-    double mad;
-    if (n % 2 == 0) {
-        mad = (abs_devs[n / 2 - 1] + abs_devs[n / 2]) / 2.0;
-    } else {
-        mad = abs_devs[n / 2];
-    }
+    double mad = median_of_scratch(scratch);
     mad *= 1.4826; // normalize=true (consistent estimator of std)
+    // The scratch copy is not needed for the compaction.
+    std::vector<double>().swap(scratch);
 
-    double threshold = median + n_mads * mad;
+    const double threshold = median + n_mads * mad;
 
     // Compact in place: the filtered edges keep the input order, so the
     // result is the same as building a second copy, but a >2^31-edge graph
     // does not need the extra 16 bytes per edge for the copy.
     std::int64_t kept = 0;
     for (std::int64_t i = 0; i < n; ++i) {
-        if (log_dists[i] < threshold) {
+        if (log_dist(result.edge_dists[static_cast<std::size_t>(i)]) < threshold) {
             result.edge_src[kept] = result.edge_src[i];
             result.edge_dst[kept] = result.edge_dst[i];
             result.edge_dists[kept] = result.edge_dists[i];
@@ -138,7 +143,7 @@ void filter_long_edges(AdjacencyResult<IdxT>& result, double n_mads) {
 
 template<class IdxT>
 AdjacencyResult<IdxT> adjacency_list(
-    const Eigen::MatrixXd& points,
+    Eigen::MatrixXd points,
     bool filter,
     double n_mads,
     int k_adj,
@@ -158,15 +163,29 @@ AdjacencyResult<IdxT> adjacency_list(
     }
 
     int normalize_draws = 0;
-    Eigen::MatrixXd norm_pts = normalize_points(points, &normalize_draws);
+    // The caller hands over the positions, so they are normalized in place:
+    // no second dims x n matrix is held next to it (that copy was part of the
+    // graph and confidence peaks).
+    Eigen::MatrixXd& norm_pts = normalize_points_inplace(points, &normalize_draws);
 
     // Undirected edges as (lo, hi) molecule-ID pairs, built directly in the
     // vector that is sorted below: whole-slide graphs have ~3 edges per
-    // molecule, and a second copy of the pair array is >20 GB at 2e9.
+    // molecule, and a second copy of the pair array is >20 GB at 2e9. The
+    // reserve for the known bound removes the push_back growth step (up to 2x
+    // on the last reallocation).
+    const bool has_tri = dims == 2 &&
+        (type == AdjacencyType::Triangulation || type == AdjacencyType::Both);
+    const bool has_knn = type == AdjacencyType::Knn || type == AdjacencyType::Both;
+    std::size_t expected_edges = 0;
+    if (has_tri) expected_edges += static_cast<std::size_t>(n) * 3;  // Delaunay: <= 3n - 6
+    if (has_knn) {
+        expected_edges += static_cast<std::size_t>(n) * static_cast<std::size_t>(std::max(k_adj, 0));
+    }
     std::vector<std::pair<IdxT, IdxT>> edges;
+    edges.reserve(expected_edges);
 
     // --- Triangulation (2D only, using CGAL with vertex info) ---
-    if (dims == 2 && (type == AdjacencyType::Triangulation || type == AdjacencyType::Both)) {
+    if (has_tri) {
         // We'll use CGAL with vertex info to store our original index
         using K = CGAL::Exact_predicates_inexact_constructions_kernel;
 
@@ -202,7 +221,7 @@ AdjacencyResult<IdxT> adjacency_list(
     }
 
     // --- KNN ---
-    if (type == AdjacencyType::Knn || type == AdjacencyType::Both) {
+    if (has_knn) {
         auto knn = knn_parallel<IdxT>(norm_pts, norm_pts, k_adj + 1, true);
         for (std::int64_t i = 0; i < n; ++i) {
             // Skip self (index 0 is the point itself when sorted)
@@ -244,9 +263,9 @@ AdjacencyResult<IdxT> adjacency_list(
 }
 
 template AdjacencyResult<NarrowMoleculeIndex> adjacency_list<NarrowMoleculeIndex>(
-    const Eigen::MatrixXd&, bool, double, int, AdjacencyType);
+    Eigen::MatrixXd, bool, double, int, AdjacencyType);
 template AdjacencyResult<WideMoleculeIndex> adjacency_list<WideMoleculeIndex>(
-    const Eigen::MatrixXd&, bool, double, int, AdjacencyType);
+    Eigen::MatrixXd, bool, double, int, AdjacencyType);
 template void filter_long_edges<NarrowMoleculeIndex>(
     AdjacencyResult<NarrowMoleculeIndex>&, double);
 template void filter_long_edges<WideMoleculeIndex>(

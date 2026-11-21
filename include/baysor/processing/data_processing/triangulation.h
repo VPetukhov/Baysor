@@ -29,9 +29,11 @@ enum class AdjacencyType { Auto, Triangulation, Knn, Both };
 
 /// Compute adjacency list from point positions using Delaunay triangulation and/or KNN.
 /// For 3D data, only KNN is supported.
+/// The positions are taken by value and normalized in place: pass a temporary
+/// (or std::move()) to avoid holding two dims x n_points matrices at once.
 template<class IdxT = NarrowMoleculeIndex>
 AdjacencyResult<IdxT> adjacency_list(
-    const Eigen::MatrixXd& points,    // dims x n_points
+    Eigen::MatrixXd points,           // dims x n_points
     bool filter = true,
     double n_mads = 2.0,
     int k_adj = 5,
@@ -43,14 +45,17 @@ AdjacencyResult<IdxT> adjacency_list(
 /// duplicate-point jitter.
 Eigen::MatrixXd normalize_points(const Eigen::MatrixXd& points, int* rng_draws = nullptr);
 
+/// normalize_points() in place: no copy of the matrix is made.
+Eigen::MatrixXd& normalize_points_inplace(Eigen::MatrixXd& points, int* rng_draws = nullptr);
+
 /// Filter edges longer than median + n_mads * MAD in log-distance
 template<class IdxT = NarrowMoleculeIndex>
 void filter_long_edges(AdjacencyResult<IdxT>& result, double n_mads = 2.0);
 
 extern template AdjacencyResult<NarrowMoleculeIndex> adjacency_list<NarrowMoleculeIndex>(
-    const Eigen::MatrixXd&, bool, double, int, AdjacencyType);
+    Eigen::MatrixXd, bool, double, int, AdjacencyType);
 extern template AdjacencyResult<WideMoleculeIndex> adjacency_list<WideMoleculeIndex>(
-    const Eigen::MatrixXd&, bool, double, int, AdjacencyType);
+    Eigen::MatrixXd, bool, double, int, AdjacencyType);
 extern template void filter_long_edges<NarrowMoleculeIndex>(
     AdjacencyResult<NarrowMoleculeIndex>&, double);
 extern template void filter_long_edges<WideMoleculeIndex>(

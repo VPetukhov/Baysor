@@ -688,6 +688,12 @@ int cmd_run(
             }
         }
 
+        // The per-molecule arrays of the confidence fit (posterior, hard call) are
+        // not read again; the reports use the edge lengths and the fitted
+        // parameters. Release them before the graph stage.
+        conf_details.fit_result.assignment_probs = Eigen::MatrixXd();
+        std::vector<int>().swap(conf_details.fit_result.assignment);
+
         // Build molecule adjacency graph (MRF), reusing the Delaunay edges of the
         // confidence step. Not needed when the segmentation is restored.
         AdjList<IdxT> adj_list;

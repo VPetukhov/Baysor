@@ -69,6 +69,16 @@ struct AdjList {
         const double* edge_weights, std::int64_t n_edges, std::int64_t n_verts
     );
 
+    /// Build from an undirected edge list with the weight implied by the edge
+    /// length: w = min_edge_length / max(edge_dists[i], min_edge_length).
+    /// Same result as from_edge_list() with those weights, without the
+    /// n_edges x 8 byte weight array at the graph build peak.
+    static AdjList from_edge_list_with_distances(
+        const IdxT* edges_src, const IdxT* edges_dst,
+        const double* edge_dists, double min_edge_length,
+        std::int64_t n_edges, std::int64_t n_verts
+    );
+
     /// from_edge_list() with an explicit write-position type. Exposed so tests
     /// can exercise the narrow and wide builders at small scale (uint16_t,
     /// int32_t, int64_t) without allocating a >2^31-edge graph.
@@ -77,6 +87,20 @@ struct AdjList {
     static AdjList from_edge_list_with_offset(
         const IdxT* edges_src, const IdxT* edges_dst,
         const double* edge_weights, std::int64_t n_edges, std::int64_t n_verts
+    ) {
+        return from_edge_list_weighted<OffsetT>(
+            edges_src, edges_dst,
+            [edge_weights](std::int64_t i) { return edge_weights[i]; },
+            n_edges, n_verts);
+    }
+
+    /// Shared body of the builders: `weight_of(i)` is the weight of edge i.
+    /// The weight is read twice (once per direction), so the callable must be
+    /// pure.
+    template<class OffsetT, class WeightOf>
+    static AdjList from_edge_list_weighted(
+        const IdxT* edges_src, const IdxT* edges_dst,
+        const WeightOf& weight_of, std::int64_t n_edges, std::int64_t n_verts
     ) {
         static_assert(std::is_integral<OffsetT>::value,
                       "the write-position type must be an integer");
@@ -122,7 +146,7 @@ struct AdjList {
         for (std::int64_t i = 0; i < n_edges; ++i) {
             const IdxT src = edges_src[i];
             const IdxT dst = edges_dst[i];
-            const double w = edge_weights[i];
+            const double w = weight_of(i);
             const OffsetT pos = write_pos[src]++;
             adj.indices[pos] = dst;
             adj.weights[pos] = w;
@@ -131,7 +155,7 @@ struct AdjList {
         for (std::int64_t i = 0; i < n_edges; ++i) {
             const IdxT src = edges_dst[i];
             const IdxT dst = edges_src[i];
-            const double w = edge_weights[i];
+            const double w = weight_of(i);
             const OffsetT pos = write_pos[src]++;
             adj.indices[pos] = dst;
             adj.weights[pos] = w;

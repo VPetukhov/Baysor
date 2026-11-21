@@ -110,9 +110,8 @@ static std::vector<IdxT> select_ids_uniformly(
 
 template<class IdxT>
 AdjacencyResult<IdxT> compute_molecule_adjacency(const MoleculeData& data) {
-    Eigen::MatrixXd pos = data.position_matrix();
-    return adjacency_list<IdxT>(pos, /*filter=*/false, /*n_mads=*/2.0, /*k_adj=*/5,
-                                AdjacencyType::Auto);
+    return adjacency_list<IdxT>(data.position_matrix(), /*filter=*/false, /*n_mads=*/2.0,
+                                /*k_adj=*/5, AdjacencyType::Auto);
 }
 
 template<class IdxT>
@@ -122,19 +121,17 @@ AdjList<IdxT> build_molecule_graph_from_edges(const AdjacencyResult<IdxT>& adj_r
     // Delaunay edges. Casting it to int made the weights vector length
     // negative and threw "cannot create std::vector larger than max_size()".
     const std::int64_t n_edges = static_cast<std::int64_t>(adj_result.edge_src.size());
-    double min_edge_length = quantile_vec(adj_result.edge_dists, 0.3);
+    // quantile_vec() works on its own copy of the lengths, which is released
+    // when it returns, before the adjacency list (the graph stage peak) is built.
+    const double min_edge_length = quantile_vec(adj_result.edge_dists, 0.3);
 
-    std::vector<double> edge_weights(static_cast<std::size_t>(n_edges));
-    for (std::int64_t i = 0; i < n_edges; ++i) {
-        edge_weights[static_cast<std::size_t>(i)] =
-            min_edge_length / std::max(adj_result.edge_dists[static_cast<std::size_t>(i)],
-                                       min_edge_length);
-    }
-
-    return AdjList<IdxT>::from_edge_list(
+    // The weight is derived from the edge length on the fly instead of being
+    // materialized as another n_edges x 8 byte array.
+    return AdjList<IdxT>::from_edge_list_with_distances(
         adj_result.edge_src.data(),
         adj_result.edge_dst.data(),
-        edge_weights.data(),
+        adj_result.edge_dists.data(),
+        min_edge_length,
         n_edges,
         n
     );
@@ -161,11 +158,13 @@ AdjList<IdxT> build_molecule_graph(
         return build_molecule_graph_from_edges<IdxT>(*precomputed_edges, data.n_molecules());
     }
 
-    Eigen::MatrixXd pos = data.position_matrix();
-    const std::int64_t n = static_cast<std::int64_t>(pos.cols());
+    // The precomputed list is unusable here; drop it before the second
+    // adjacency is built so that it does not sit in the peak.
+    precomputed_edges.reset();
 
-    auto adj_result = adjacency_list<IdxT>(pos, filter, /*n_mads=*/2.0, /*k_adj=*/5, type);
-    return build_molecule_graph_from_edges<IdxT>(adj_result, n);
+    return build_molecule_graph_from_edges<IdxT>(
+        adjacency_list<IdxT>(data.position_matrix(), filter, /*n_mads=*/2.0, /*k_adj=*/5, type),
+        data.n_molecules());
 }
 
 // ============================================================================
