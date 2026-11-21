@@ -172,9 +172,9 @@ double wmean(const double* values, const double* weights, int n) {
     return ws > 0.0 ? s / ws : 0.0;
 }
 
-std::pair<double, double> wmean_std(const double* values, const double* weights, int n) {
+std::pair<double, double> wmean_std(const double* values, const double* weights, std::int64_t n) {
     double w = 0.0, wx = 0.0, wxx = 0.0;
-    for (int i = 0; i < n; ++i) {
+    for (std::int64_t i = 0; i < n; ++i) {
         double wi = weights[i];
         double xi = values[i];
         w += wi;

@@ -81,7 +81,7 @@ baysor::BmmData<2> make_overlapping_blobs(int n_per_blob) {
         data.components.push_back(c);
     }
     const std::vector<double> wt(src.size(), 1.0);
-    data.adj_list = baysor::AdjList::from_edge_list(src.data(), dst.data(), wt.data(),
+    data.adj_list = baysor::AdjList<>::from_edge_list(src.data(), dst.data(), wt.data(),
                                                     static_cast<int>(src.size()), n);
     data.max_component_guid = 3;
     data.noise_density = 1e-3;
@@ -309,8 +309,7 @@ TEST(ExpectedCounts, LoomLayerAndFloat10xH5) {
                  std::runtime_error);
 
     const std::string h5 = (dir.path / "expected.h5").string();
-    Eigen::SparseMatrix<float> exp_cm(exp);
-    baysor::save_matrix_to_10x_h5(exp_cm, genes, cells, h5, /*integer_values=*/false);
+    baysor::save_matrix_to_10x_h5(exp, genes, cells, h5, /*integer_values=*/false);
     hid_t f = H5Fopen(h5.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
     ASSERT_GE(f, 0);
     hid_t ds = H5Dopen2(f, "/matrix/data", H5P_DEFAULT);

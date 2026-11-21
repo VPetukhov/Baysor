@@ -1,5 +1,7 @@
 #pragma once
 
+#include "baysor/processing/models/molecule_index.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -27,29 +29,33 @@ inline bool csr_offsets_fit_int32(std::int64_t nnz) {
 /// with corresponding weights[indptr[i]..indptr[i+1]).
 ///
 /// Whole slides have more than 2^31 directed edges, so the offsets are
-/// 64-bit; the neighbour IDs are 32-bit molecule indices (molecule counts are
-/// checked at load time against the same limit). The undirected edge count and
-/// the number of directed edges are 64-bit as well. For data that fits, the
-/// layout is byte-for-byte the layout the 32-bit offsets produced.
+/// 64-bit; on top of that the neighbour IDs are the molecule-ID element type
+/// IdxT: std::int32_t for up to 2^31 - 1 molecules, std::int64_t above
+/// (chosen once per run, see molecule_index.h). The narrow instantiation is
+/// byte-for-byte the layout the 32-bit offsets produced before.
 ///
 /// This layout is directly usable as a sparse matrix for GPU SpMM operations.
+template<class IdxT = NarrowMoleculeIndex>
 struct AdjList {
+    static_assert(std::is_integral<IdxT>::value && std::is_signed<IdxT>::value,
+                  "IdxT must be a signed integer type");
+    using MolIdx = IdxT;
     using Offset = std::int64_t;
 
-    std::vector<Offset> indptr;     // size n_molecules + 1
-    std::vector<int32_t> indices;   // size nnz (neighbor molecule IDs)
-    std::vector<double> weights;    // size nnz (edge weights)
+    std::vector<Offset> indptr;   // size n_molecules + 1
+    std::vector<IdxT> indices;    // size nnz (neighbor molecule IDs)
+    std::vector<double> weights;  // size nnz (edge weights)
 
-    int n_molecules() const {
-        return indptr.empty() ? 0 : static_cast<int>(indptr.size() - 1);
+    std::int64_t n_molecules() const {
+        return indptr.empty() ? 0 : static_cast<std::int64_t>(indptr.size()) - 1;
     }
     Offset nnz() const { return static_cast<Offset>(indices.size()); }
 
-    // Access neighbors of molecule i. A molecule's degree is bounded by the
-    // molecule count (2^31 - 1), so it always fits an int.
-    int neighbor_count(int i) const { return static_cast<int>(indptr[i + 1] - indptr[i]); }
-    const int32_t* neighbor_ids(int i) const { return indices.data() + indptr[i]; }
-    const double* neighbor_weights(int i) const { return weights.data() + indptr[i]; }
+    /// Number of neighbours of molecule i. A molecule's degree is bounded by
+    /// the molecule count, so it is 64-bit like the count itself.
+    std::int64_t neighbor_count(std::int64_t i) const { return indptr[i + 1] - indptr[i]; }
+    const IdxT* neighbor_ids(std::int64_t i) const { return indices.data() + indptr[i]; }
+    const double* neighbor_weights(std::int64_t i) const { return weights.data() + indptr[i]; }
 
     /// Build from an undirected edge list (2 x n_edges) and edge weights.
     ///
@@ -59,7 +65,7 @@ struct AdjList {
     /// BAYSOR_FORCE_WIDE_INDICES ("1": force the int64 write positions) only
     /// changes which builder handles the edge list, not the result.
     static AdjList from_edge_list(
-        const int32_t* edges_src, const int32_t* edges_dst,
+        const IdxT* edges_src, const IdxT* edges_dst,
         const double* edge_weights, std::int64_t n_edges, std::int64_t n_verts
     );
 
@@ -69,7 +75,7 @@ struct AdjList {
     /// OffsetT must be an integer type able to hold 2 * n_edges.
     template<class OffsetT>
     static AdjList from_edge_list_with_offset(
-        const int32_t* edges_src, const int32_t* edges_dst,
+        const IdxT* edges_src, const IdxT* edges_dst,
         const double* edge_weights, std::int64_t n_edges, std::int64_t n_verts
     ) {
         static_assert(std::is_integral<OffsetT>::value,
@@ -79,9 +85,9 @@ struct AdjList {
             throw std::invalid_argument("AdjList::from_edge_list: n_verts must be non-negative");
         if (n_edges < 0)
             throw std::invalid_argument("AdjList::from_edge_list: n_edges must be non-negative");
-        if (n_verts > std::numeric_limits<std::int32_t>::max())
+        if (n_verts > static_cast<std::int64_t>(std::numeric_limits<IdxT>::max()))
             throw std::length_error(
-                "AdjList::from_edge_list: n_verts exceeds the 32-bit molecule ID limit");
+                "AdjList::from_edge_list: n_verts exceeds the molecule ID limit");
         const std::int64_t n_directed = csr_directed_edges(n_edges);
         if (n_directed > static_cast<std::int64_t>(std::numeric_limits<OffsetT>::max()))
             throw std::length_error(
@@ -114,8 +120,8 @@ struct AdjList {
         }
 
         for (std::int64_t i = 0; i < n_edges; ++i) {
-            const int32_t src = edges_src[i];
-            const int32_t dst = edges_dst[i];
+            const IdxT src = edges_src[i];
+            const IdxT dst = edges_dst[i];
             const double w = edge_weights[i];
             const OffsetT pos = write_pos[src]++;
             adj.indices[pos] = dst;
@@ -123,8 +129,8 @@ struct AdjList {
         }
 
         for (std::int64_t i = 0; i < n_edges; ++i) {
-            const int32_t src = edges_dst[i];
-            const int32_t dst = edges_src[i];
+            const IdxT src = edges_dst[i];
+            const IdxT dst = edges_src[i];
             const double w = edge_weights[i];
             const OffsetT pos = write_pos[src]++;
             adj.indices[pos] = dst;
@@ -134,5 +140,8 @@ struct AdjList {
         return adj;
     }
 };
+
+extern template struct AdjList<NarrowMoleculeIndex>;
+extern template struct AdjList<WideMoleculeIndex>;
 
 } // namespace baysor

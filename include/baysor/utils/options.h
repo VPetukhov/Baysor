@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 #include <string>
 #include <stdexcept>
 #include <limits>
@@ -150,8 +152,11 @@ double parse_scale_std(const std::string& scale_std, double scale);
 
 /// Fill in default parameter values derived from min_molecules_per_cell.
 /// Throws if required info not available.
+/// `n_molecules` is 64-bit: derived counts are computed in 64 bits and
+/// clamped to int where the option itself is 32-bit (cell counts; a run cannot
+/// have more than 2^31 cells).
 int default_param_value(const std::string& param, int min_molecules_per_cell,
-                        int n_molecules = -1, int n_genes = -1);
+                        std::int64_t n_molecules = -1, int n_genes = -1);
 
 /// Fill in zero-valued derived options from min_molecules_per_cell
 void fill_and_check_molecule_input_options(MoleculeInputOptions& opts);

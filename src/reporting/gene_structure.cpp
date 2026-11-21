@@ -9,29 +9,30 @@
 
 namespace baysor {
 
+template<class IdxT>
 Eigen::MatrixXd pairwise_gene_spatial_cor(
     const std::vector<int>& genes,
     const std::vector<double>& confidence,
-    const AdjList& adj_list,
+    const AdjList<IdxT>& adj_list,
     double confidence_threshold
 ) {
-    int n = static_cast<int>(genes.size());
-    int n_genes = *std::max_element(genes.begin(), genes.end());  // 1-based max
+    const std::int64_t n = static_cast<std::int64_t>(genes.size());
+    const int n_genes = *std::max_element(genes.begin(), genes.end());  // 1-based max
 
     Eigen::MatrixXd cor_mat = Eigen::MatrixXd::Zero(n_genes, n_genes);
     std::vector<int> counts_per_gene(n_genes, 0);
-    for (int gi = 0; gi < n; ++gi) {
-        if (confidence[gi] < confidence_threshold) continue;
-        const int g = genes[gi] - 1;
+    for (std::int64_t gi = 0; gi < n; ++gi) {
+        if (confidence[static_cast<std::size_t>(gi)] < confidence_threshold) continue;
+        const int g = genes[static_cast<std::size_t>(gi)] - 1;
         if (g >= 0 && g < n_genes) counts_per_gene[g]++;
     }
 
-    std::vector<std::vector<int>> mols_by_gene(n_genes);
+    std::vector<std::vector<IdxT>> mols_by_gene(n_genes);
     for (int g = 0; g < n_genes; ++g) mols_by_gene[g].reserve(counts_per_gene[g]);
-    for (int gi = 0; gi < n; ++gi) {
-        if (confidence[gi] < confidence_threshold) continue;
-        const int g = genes[gi] - 1;
-        if (g >= 0 && g < n_genes) mols_by_gene[g].push_back(gi);
+    for (std::int64_t gi = 0; gi < n; ++gi) {
+        if (confidence[static_cast<std::size_t>(gi)] < confidence_threshold) continue;
+        const int g = genes[static_cast<std::size_t>(gi)] - 1;
+        if (g >= 0 && g < n_genes) mols_by_gene[g].push_back(static_cast<IdxT>(gi));
     }
 
     // Build the correlation matrix row-by-row. This avoids keeping one dense
@@ -40,13 +41,13 @@ Eigen::MatrixXd pairwise_gene_spatial_cor(
     parallel_for(0, n_genes, 1, [&](int g2, int ti) {
         auto& row = row_buf[ti];
         row.setZero();
-        for (int gi : mols_by_gene[g2]) {
-            const int nc = adj_list.neighbor_count(gi);
-            const int32_t* nb_ids = adj_list.neighbor_ids(gi);
+        for (IdxT gi : mols_by_gene[g2]) {
+            const std::int64_t nc = adj_list.neighbor_count(gi);
+            const IdxT* nb_ids = adj_list.neighbor_ids(gi);
             const double* nb_wts = adj_list.neighbor_weights(gi);
 
-            for (int ai = 0; ai < nc; ++ai) {
-                const int nb = nb_ids[ai];
+            for (std::int64_t ai = 0; ai < nc; ++ai) {
+                const std::size_t nb = static_cast<std::size_t>(nb_ids[ai]);
                 if (confidence[nb] < confidence_threshold) continue;
                 const int g1 = genes[nb] - 1;
                 if (g1 < 0 || g1 >= n_genes) continue;
@@ -71,16 +72,17 @@ Eigen::MatrixXd pairwise_gene_spatial_cor(
     return cor_mat;
 }
 
+template<class IdxT>
 GeneStructureEmbedding estimate_gene_structure_embedding(
     const std::vector<int>& genes,
     const std::vector<std::string>& gene_names,
     const std::vector<double>& confidence,
-    const AdjList& adj_list,
+    const AdjList<IdxT>& adj_list,
     int seed
 ) {
     int n_genes = static_cast<int>(gene_names.size());
 
-    Eigen::MatrixXd cor_mat = pairwise_gene_spatial_cor(genes, confidence, adj_list);
+    Eigen::MatrixXd cor_mat = pairwise_gene_spatial_cor<IdxT>(genes, confidence, adj_list);
 
     // Convert correlation to distance, matching Julia:
     //   p_dists = 1 - clamp(cor, min_cor, max_cor) / max_cor
@@ -129,5 +131,18 @@ GeneStructureEmbedding estimate_gene_structure_embedding(
     }
     return result;
 }
+
+template Eigen::MatrixXd pairwise_gene_spatial_cor<NarrowMoleculeIndex>(
+    const std::vector<int>&, const std::vector<double>&, const AdjList<NarrowMoleculeIndex>&,
+    double);
+template Eigen::MatrixXd pairwise_gene_spatial_cor<WideMoleculeIndex>(
+    const std::vector<int>&, const std::vector<double>&, const AdjList<WideMoleculeIndex>&,
+    double);
+template GeneStructureEmbedding estimate_gene_structure_embedding<NarrowMoleculeIndex>(
+    const std::vector<int>&, const std::vector<std::string>&, const std::vector<double>&,
+    const AdjList<NarrowMoleculeIndex>&, int);
+template GeneStructureEmbedding estimate_gene_structure_embedding<WideMoleculeIndex>(
+    const std::vector<int>&, const std::vector<std::string>&, const std::vector<double>&,
+    const AdjList<WideMoleculeIndex>&, int);
 
 } // namespace baysor

@@ -17,7 +17,7 @@ std::pair<Eigen::MatrixXd, std::vector<bool>> init_nuclei_cyto_compartments(
 CompartmentResult segment_molecule_compartments(
     Eigen::MatrixXd& assignment_probs,
     const std::vector<bool>& is_locked,
-    const AdjList& adj_list,
+    const AdjList<NarrowMoleculeIndex>& adj_list,
     const std::vector<double>& confidence,
     double weight_mult,
     double tolerance,
@@ -29,7 +29,7 @@ CompartmentResult segment_molecule_compartments(
 }
 
 void adjust_mrf_with_compartments(
-    AdjList& adj_list,
+    AdjList<NarrowMoleculeIndex>& adj_list,
     const std::vector<double>& nuclei_probs,
     const std::vector<double>& cyto_probs,
     double min_nuc_prob,

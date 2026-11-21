@@ -75,7 +75,7 @@ inline int fsample(const int* arr, const double* weights, int n, Xoshiro256pp& r
 
 // --- Weighted statistics ---
 double wmean(const double* values, const double* weights, int n);
-std::pair<double, double> wmean_std(const double* values, const double* weights, int n);
+std::pair<double, double> wmean_std(const double* values, const double* weights, std::int64_t n);
 
 // --- Convergence ---
 struct ConvergenceResult {

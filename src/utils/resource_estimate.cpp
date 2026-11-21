@@ -1,4 +1,5 @@
 #include "baysor/utils/resource_estimate.h"
+#include "baysor/processing/models/molecule_index.h"
 #include "baysor/utils/docs_links.h"
 
 #include <algorithm>
@@ -69,7 +70,9 @@ ResourceEstimate estimate_resources(const ResourceEstimateInputs& inputs) {
     // --- Peak RSS ---------------------------------------------------------
     double rss = c.rss_base_bytes
                + n * (c.rss_per_molecule_bytes
-                      + (inputs.n_dims >= 3 ? c.rss_per_molecule_z_bytes : 0.0));
+                      + (inputs.n_dims >= 3 ? c.rss_per_molecule_z_bytes : 0.0)
+                      + (use_wide_molecule_ids(inputs.n_molecules)
+                             ? c.rss_per_molecule_wide_bytes : 0.0));
     // Gene x gene matrices of the ICA initialisation: dense below the
     // threshold (three n_genes x n_genes doubles), sparse above it.
     if (inputs.n_genes > 0) {
@@ -270,6 +273,8 @@ std::string format_estimate_report(const ResourceEstimate& e) {
 
     os << "  Model: RSS = " << format_bytes(c.rss_base_bytes) << " + molecules x "
        << c.rss_per_molecule_bytes << " B"
+       << (use_wide_molecule_ids(in.n_molecules)
+               ? " (+ " + format_bytes(c.rss_per_molecule_wide_bytes) + " in wide mode)" : "")
        << (in.n_dims >= 3 ? " (+8 B for z)" : "")
        << " + gene term";
     if (in.expected_counts) os << " + molecules x " << expected_counts_bytes_per_molecule(in) << " B expected counts";

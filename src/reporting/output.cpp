@@ -328,32 +328,20 @@ static void write_doubles(hid_t grp, const char* name,
     H5Sclose(space);
 }
 
-// Eigen sparse matrices use int indices: silently truncating at >2^31 - 1
-// non-zeros would corrupt the pointer arrays. Count matrices of a hard
-// assignment have at most one entry per molecule; the soft expected-count
-// layer is checked when it is built. This guards every writer anyway.
-static void check_sparse_matrix_nnz(Eigen::Index nnz, const char* what) {
-    if (nnz > static_cast<Eigen::Index>(std::numeric_limits<int>::max())) {
-        throw std::length_error(
-            std::string(what) + " has " + std::to_string(nnz) +
-            " non-zeros, more than the 2,147,483,647 (2^31 - 1) supported by "
-            "the count-matrix storage; split the slide into spatial subsets.");
-    }
-}
-
 // Write a cells x genes matrix as a Loom genes x cells float32 dataset
-// (chunked, shuffle + deflate-3).
+// (chunked, shuffle + deflate-3). The non-zero count has no limit: HDF5
+// dimensions are 64-bit and the writer streams cell blocks.
+template<class StorageIndex>
 static void write_loom_matrix(hid_t loc, const char* name,
-                              const Eigen::SparseMatrix<float, Eigen::RowMajor>& matrix) {
-    check_sparse_matrix_nnz(matrix.nonZeros(), "the count matrix");
-    const int n_cells = static_cast<int>(matrix.rows());
+                              const Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>& matrix) {
+    const std::int64_t n_cells = static_cast<std::int64_t>(matrix.rows());
     const int n_genes = static_cast<int>(matrix.cols());
     {
         hsize_t dims[2]  = { static_cast<hsize_t>(n_genes),
                              static_cast<hsize_t>(n_cells) };
         constexpr int cell_block = 128;
         hsize_t chunk[2] = { static_cast<hsize_t>(std::min(n_genes, 256)),
-                             static_cast<hsize_t>(std::min(n_cells, cell_block)) };
+                             static_cast<hsize_t>(std::min<std::int64_t>(n_cells, cell_block)) };
 
         hid_t space  = H5Screate_simple(2, dims, nullptr);
         hid_t plist  = H5Pcreate(H5P_DATASET_CREATE);
@@ -370,13 +358,14 @@ static void write_loom_matrix(hid_t loc, const char* name,
         std::vector<float> block_buf(static_cast<size_t>(n_genes) * static_cast<size_t>(cell_block), 0.0f);
         hsize_t block_offset[2] = {0, 0};
 
-        for (int block_start = 0; block_start < n_cells; block_start += cell_block) {
-            int n_block_cols = std::min(cell_block, n_cells - block_start);
+        for (std::int64_t block_start = 0; block_start < n_cells; block_start += cell_block) {
+            int n_block_cols = static_cast<int>(std::min<std::int64_t>(cell_block, n_cells - block_start));
             std::fill(block_buf.begin(), block_buf.begin() + static_cast<size_t>(n_genes) * static_cast<size_t>(n_block_cols), 0.0f);
             for (int local_col = 0; local_col < n_block_cols; ++local_col) {
-                int cell = block_start + local_col;
-                for (Eigen::SparseMatrix<float, Eigen::RowMajor>::InnerIterator it(matrix, cell); it; ++it) {
-                    int gene = it.col();
+                std::int64_t cell = block_start + local_col;
+                for (typename Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>::InnerIterator it(matrix, cell); it; ++it) {
+                    // gene IDs are 32-bit by design (a panel has far fewer than 2^31 genes)
+                    const int gene = static_cast<int>(it.col());
                     block_buf[static_cast<size_t>(gene) * static_cast<size_t>(n_block_cols) + static_cast<size_t>(local_col)] = it.value();
                 }
             }
@@ -404,17 +393,17 @@ static void write_loom_matrix(hid_t loc, const char* name,
 
 }
 
+template<class StorageIndex>
 static void write_loom_file(
-    const Eigen::SparseMatrix<float, Eigen::RowMajor>& matrix,   // n_cells × n_genes
+    const Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>& matrix,  // n_cells × n_genes
     const std::vector<std::string>& gene_names,
     const std::vector<std::string>& cell_names,
     const std::string& path,
     const LoomColAttrs& col_attrs,
-    const LoomLayers& layers
+    const LoomLayersT<StorageIndex>& layers
 ) {
     int n_cells = static_cast<int>(matrix.rows());
     int n_genes = static_cast<int>(matrix.cols());
-    check_sparse_matrix_nnz(matrix.nonZeros(), "the count matrix");
 
     if (static_cast<int>(gene_names.size()) != n_genes)
         throw std::runtime_error("save_matrix_to_loom: gene_names length mismatch");
@@ -491,18 +480,28 @@ static void write_loom_file(
     check(H5Fclose(fid), "H5Fclose (flushing the file)");
 }
 
+template<class StorageIndex>
 void save_matrix_to_loom(
-    const Eigen::SparseMatrix<float, Eigen::RowMajor>& matrix,
+    const Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>& matrix,
     const std::vector<std::string>& gene_names,
     const std::vector<std::string>& cell_names,
     const std::string& path,
     const LoomColAttrs& col_attrs,
-    const LoomLayers& layers
+    const LoomLayersT<StorageIndex>& layers
 ) {
     write_file_atomically(path, [&](const std::string& tmp) {
         write_loom_file(matrix, gene_names, cell_names, tmp, col_attrs, layers);
     });
 }
+
+template void save_matrix_to_loom<int>(
+    const Eigen::SparseMatrix<float, Eigen::RowMajor, int>&, const std::vector<std::string>&,
+    const std::vector<std::string>&, const std::string&, const LoomColAttrs&,
+    const LoomLayersT<int>&);
+template void save_matrix_to_loom<std::int64_t>(
+    const Eigen::SparseMatrix<float, Eigen::RowMajor, std::int64_t>&,
+    const std::vector<std::string>&, const std::vector<std::string>&, const std::string&,
+    const LoomColAttrs&, const LoomLayersT<std::int64_t>&);
 
 void save_matrix_to_loom(
     const Eigen::SparseMatrix<float>& matrix,
@@ -515,8 +514,9 @@ void save_matrix_to_loom(
     save_matrix_to_loom(row_major, gene_names, cell_names, path, col_attrs);
 }
 
+template<class StorageIndex>
 static void write_10x_h5_file(
-    const Eigen::SparseMatrix<float>& matrix,   // n_cells x n_genes
+    const Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>& matrix,  // n_cells x n_genes
     const std::vector<std::string>& gene_names,
     const std::vector<std::string>& cell_names,
     const std::string& path,
@@ -524,16 +524,19 @@ static void write_10x_h5_file(
 ) {
     const int n_cells = static_cast<int>(matrix.rows());
     const int n_genes = static_cast<int>(matrix.cols());
-    check_sparse_matrix_nnz(matrix.nonZeros(), "the count matrix");
 
-    Eigen::SparseMatrix<float> feature_by_cell = matrix.transpose(); // n_genes x n_cells
+    // 10x stores genes x cells with the offsets over cells: a column-major
+    // genes x cells matrix has outerIndexPtr over cells and innerIndexPtr
+    // over genes (which fit int32). The non-zero count is 64-bit.
+    Eigen::SparseMatrix<float, Eigen::ColMajor, StorageIndex> feature_by_cell(matrix.transpose());
     feature_by_cell.makeCompressed();
 
-    std::vector<int32_t> data(integer_values ? feature_by_cell.nonZeros() : 0);
-    std::vector<float> data_float(integer_values ? 0 : feature_by_cell.nonZeros());
-    std::vector<int32_t> indices(feature_by_cell.nonZeros());
-    std::vector<int64_t> indptr(n_cells + 1);
-    for (int k = 0; k < feature_by_cell.nonZeros(); ++k) {
+    const std::int64_t nnz = static_cast<std::int64_t>(feature_by_cell.nonZeros());
+    std::vector<int32_t> data(integer_values ? static_cast<std::size_t>(nnz) : 0);
+    std::vector<float> data_float(integer_values ? 0 : static_cast<std::size_t>(nnz));
+    std::vector<int32_t> indices(static_cast<std::size_t>(nnz));
+    std::vector<int64_t> indptr(static_cast<std::size_t>(n_cells) + 1);
+    for (std::int64_t k = 0; k < nnz; ++k) {
         if (integer_values) {
             data[k] = static_cast<int32_t>(std::lround(feature_by_cell.valuePtr()[k]));
         } else {
@@ -542,7 +545,8 @@ static void write_10x_h5_file(
         indices[k] = static_cast<int32_t>(feature_by_cell.innerIndexPtr()[k]);
     }
     for (int k = 0; k < n_cells + 1; ++k) {
-        indptr[k] = static_cast<int64_t>(feature_by_cell.outerIndexPtr()[k]);
+        indptr[static_cast<std::size_t>(k)] =
+            static_cast<int64_t>(feature_by_cell.outerIndexPtr()[k]);
     }
     std::vector<int64_t> shape = {
         static_cast<int64_t>(n_genes), static_cast<int64_t>(n_cells)
@@ -604,8 +608,9 @@ static void write_10x_h5_file(
     check(H5Fclose(fid), "H5Fclose (flushing the file)");
 }
 
+template<class StorageIndex>
 void save_matrix_to_10x_h5(
-    const Eigen::SparseMatrix<float>& matrix,
+    const Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>& matrix,
     const std::vector<std::string>& gene_names,
     const std::vector<std::string>& cell_names,
     const std::string& path,
@@ -615,6 +620,13 @@ void save_matrix_to_10x_h5(
         write_10x_h5_file(matrix, gene_names, cell_names, tmp, integer_values);
     });
 }
+
+template void save_matrix_to_10x_h5<int>(
+    const Eigen::SparseMatrix<float, Eigen::RowMajor, int>&, const std::vector<std::string>&,
+    const std::vector<std::string>&, const std::string&, bool);
+template void save_matrix_to_10x_h5<std::int64_t>(
+    const Eigen::SparseMatrix<float, Eigen::RowMajor, std::int64_t>&,
+    const std::vector<std::string>&, const std::vector<std::string>&, const std::string&, bool);
 
 // ============================================================================
 // get_output_paths
@@ -692,8 +704,8 @@ static void write_segmented_df_csv(const MoleculeData& data,
     if (has_ac)   f << ",assignment_confidence";
     f << ",is_noise\n";
 
-    int n = data.n_molecules();
-    for (int i = 0; i < n; ++i) {
+    const std::int64_t n = data.n_molecules();
+    for (std::int64_t i = 0; i < n; ++i) {
         int cell = assignment[i];
         std::string cell_name = (cell > 0) ? ("cell_" + std::to_string(cell)) : "0";
         int g = data.gene[i];
@@ -740,12 +752,12 @@ void save_segmented_df_parquet(const MoleculeData& data,
     const bool has_col = ncv_color && !ncv_color->empty();
     const bool has_ac = assignment_confidence && !assignment_confidence->empty();
     const bool has_cl = cluster && !cluster->empty();
-    const int n = data.n_molecules();
+    const std::int64_t n = data.n_molecules();
 
-    std::vector<std::string> cells(n);
-    std::vector<std::string> genes(n);
-    std::vector<bool> is_noise(n);
-    for (int i = 0; i < n; ++i) {
+    std::vector<std::string> cells(static_cast<std::size_t>(n));
+    std::vector<std::string> genes(static_cast<std::size_t>(n));
+    std::vector<bool> is_noise(static_cast<std::size_t>(n));
+    for (std::int64_t i = 0; i < n; ++i) {
         int cell = assignment[i];
         cells[i] = (cell > 0) ? ("cell_" + std::to_string(cell)) : "0";
         int g = data.gene[i];
@@ -860,16 +872,17 @@ void save_cell_stat_df_parquet(const Eigen::MatrixXd& stats,
 // save_matrix_to_tsv
 // ============================================================================
 
-static void write_matrix_tsv(const Eigen::SparseMatrix<double>& matrix,
-                         const std::vector<std::string>& gene_names,
-                         const std::vector<std::string>& cell_names,
-                         const std::string& path) {
+template<class StorageIndex>
+static void write_matrix_tsv(
+    const Eigen::SparseMatrix<double, Eigen::RowMajor, StorageIndex>& matrix,
+    const std::vector<std::string>& gene_names,
+    const std::vector<std::string>& cell_names,
+    const std::string& path) {
     std::ofstream f(path);
     if (!f) throw std::runtime_error("save_matrix_to_tsv: cannot open " + path);
 
     const int n_cells = static_cast<int>(matrix.rows());
     const int n_genes = static_cast<int>(matrix.cols());
-    check_sparse_matrix_nnz(matrix.nonZeros(), "the count matrix");
     if (static_cast<int>(gene_names.size()) != n_genes)
         throw std::runtime_error("save_matrix_to_tsv: gene_names length mismatch");
     if (static_cast<int>(cell_names.size()) != n_cells)
@@ -882,12 +895,13 @@ static void write_matrix_tsv(const Eigen::SparseMatrix<double>& matrix,
 
     // Write one row per gene. Internally counts are stored as n_cells x n_genes,
     // so transpose first to get a gene x cell sparse matrix with cheap row access.
-    Eigen::SparseMatrix<double, Eigen::RowMajor> rm(matrix.transpose());
+    Eigen::SparseMatrix<double, Eigen::RowMajor, StorageIndex> rm(matrix.transpose());
     for (int gi = 0; gi < n_genes; ++gi) {
         f << gene_names[gi];
         // Dense row output (sparse matrix — iterate nonzeros + fill zeros).
         std::vector<double> row(cell_names.size(), 0.0);
-        for (Eigen::SparseMatrix<double, Eigen::RowMajor>::InnerIterator it(rm, gi); it; ++it) {
+        for (typename Eigen::SparseMatrix<double, Eigen::RowMajor, StorageIndex>::InnerIterator
+                 it(rm, gi); it; ++it) {
             row[it.col()] = it.value();
         }
         for (double v : row) f << '\t' << v;
@@ -896,12 +910,32 @@ static void write_matrix_tsv(const Eigen::SparseMatrix<double>& matrix,
     close_checked(f, path);
 }
 
+template<class StorageIndex>
+void save_matrix_to_tsv(
+    const Eigen::SparseMatrix<double, Eigen::RowMajor, StorageIndex>& matrix,
+    const std::vector<std::string>& gene_names,
+    const std::vector<std::string>& cell_names,
+    const std::string& path) {
+    write_file_atomically(path, [&](const std::string& tmp) {
+        write_matrix_tsv(matrix, gene_names, cell_names, tmp);
+    });
+}
+
+template void save_matrix_to_tsv<int>(
+    const Eigen::SparseMatrix<double, Eigen::RowMajor, int>&, const std::vector<std::string>&,
+    const std::vector<std::string>&, const std::string&);
+template void save_matrix_to_tsv<std::int64_t>(
+    const Eigen::SparseMatrix<double, Eigen::RowMajor, std::int64_t>&,
+    const std::vector<std::string>&, const std::vector<std::string>&, const std::string&);
+
+// Column-major int32 input (tests, small matrices): transpose once.
 void save_matrix_to_tsv(const Eigen::SparseMatrix<double>& matrix,
                         const std::vector<std::string>& gene_names,
                         const std::vector<std::string>& cell_names,
                         const std::string& path) {
     write_file_atomically(path, [&](const std::string& tmp) {
-        write_matrix_tsv(matrix, gene_names, cell_names, tmp);
+        Eigen::SparseMatrix<double, Eigen::RowMajor, int> rm(matrix);
+        write_matrix_tsv(rm, gene_names, cell_names, tmp);
     });
 }
 

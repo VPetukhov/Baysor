@@ -6,19 +6,6 @@
 
 namespace baysor {
 
-namespace {
-
-// Hidden switch (tests, benchmarking): force the 64-bit write-position
-// builder even when the edge count fits 32 bits. It does not change results;
-// it only exercises the wide arithmetic path at small scale.
-bool force_wide_indices() {
-    const char* value = std::getenv("BAYSOR_FORCE_WIDE_INDICES");
-    if (value == nullptr || *value == '\0') return false;
-    return !(value[0] == '0' && value[1] == '\0');
-}
-
-} // namespace
-
 std::int64_t csr_directed_edges(std::int64_t n_edges) {
     if (n_edges < 0)
         throw std::invalid_argument("csr_directed_edges: n_edges must be non-negative");
@@ -27,17 +14,18 @@ std::int64_t csr_directed_edges(std::int64_t n_edges) {
     return 2 * n_edges;
 }
 
-AdjList AdjList::from_edge_list(
-    const int32_t* edges_src, const int32_t* edges_dst,
+template<class IdxT>
+AdjList<IdxT> AdjList<IdxT>::from_edge_list(
+    const IdxT* edges_src, const IdxT* edges_dst,
     const double* edge_weights, std::int64_t n_edges, std::int64_t n_verts
 ) {
     if (n_verts < 0)
         throw std::invalid_argument("AdjList::from_edge_list: n_verts must be non-negative");
     if (n_edges < 0)
         throw std::invalid_argument("AdjList::from_edge_list: n_edges must be non-negative");
-    if (n_verts > std::numeric_limits<std::int32_t>::max())
+    if (n_verts > static_cast<std::int64_t>(std::numeric_limits<IdxT>::max()))
         throw std::length_error(
-            "AdjList::from_edge_list: n_verts exceeds the 32-bit molecule ID limit");
+            "AdjList::from_edge_list: n_verts exceeds the molecule ID limit");
     // Size guards first: they must fire before any (possibly null) edge
     // buffer is touched.
     const std::int64_t n_directed = csr_directed_edges(n_edges);
@@ -52,5 +40,8 @@ AdjList AdjList::from_edge_list(
     return from_edge_list_with_offset<std::int64_t>(
         edges_src, edges_dst, edge_weights, n_edges, n_verts);
 }
+
+template struct AdjList<NarrowMoleculeIndex>;
+template struct AdjList<WideMoleculeIndex>;
 
 } // namespace baysor

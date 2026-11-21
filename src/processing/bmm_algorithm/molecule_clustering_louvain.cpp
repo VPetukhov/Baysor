@@ -19,16 +19,16 @@ namespace baysor {
 namespace {
 
 struct LouvainGraph {
-    AdjList adj;
+    AdjList<NarrowMoleculeIndex> adj;
     std::vector<double> degree;
     double total_weight_twice = 0.0;
 };
 
 struct GraphStats {
-    int n_nodes = 0;
+    std::int64_t n_nodes = 0;
     int n_isolated = 0;
     int n_components = 0;
-    int largest_component = 0;
+    std::int64_t largest_component = 0;
 };
 
 struct PartitionAttempt {
@@ -38,22 +38,22 @@ struct PartitionAttempt {
     int n_clusters = 0;
 };
 
-static LouvainGraph make_louvain_graph(const AdjList& graph) {
+static LouvainGraph make_louvain_graph(const AdjList<NarrowMoleculeIndex>& graph) {
     LouvainGraph out;
     out.adj = graph;
     out.degree.resize(graph.n_molecules(), 0.0);
     for (int i = 0; i < graph.n_molecules(); ++i) {
         double deg = 0.0;
-        const int nc = graph.neighbor_count(i);
+        const std::int64_t nc = graph.neighbor_count(i);
         const double* wt = graph.neighbor_weights(i);
-        for (int j = 0; j < nc; ++j) deg += wt[j];
+        for (std::int64_t j = 0; j < nc; ++j) deg += wt[j];
         out.degree[i] = deg;
         out.total_weight_twice += deg;
     }
     return out;
 }
 
-static GraphStats compute_graph_stats(const AdjList& graph) {
+static GraphStats compute_graph_stats(const AdjList<NarrowMoleculeIndex>& graph) {
     GraphStats stats;
     stats.n_nodes = graph.n_molecules();
     if (stats.n_nodes == 0) return stats;
@@ -62,14 +62,14 @@ static GraphStats compute_graph_stats(const AdjList& graph) {
     std::vector<int> stack;
     stack.reserve(1024);
 
-    for (int i = 0; i < stats.n_nodes; ++i) {
-        const int degree = graph.neighbor_count(i);
+    for (std::int64_t i = 0; i < stats.n_nodes; ++i) {
+        const std::int64_t degree = graph.neighbor_count(i);
         if (degree == 0) {
             ++stats.n_isolated;
             if (!seen[i]) {
                 seen[i] = 1;
                 ++stats.n_components;
-                stats.largest_component = std::max(stats.largest_component, 1);
+                stats.largest_component = std::max<std::int64_t>(stats.largest_component, 1);
             }
             continue;
         }
@@ -78,13 +78,15 @@ static GraphStats compute_graph_stats(const AdjList& graph) {
         int comp_size = 0;
         ++stats.n_components;
         stack.clear();
-        stack.push_back(i);
+        // Community-graph node index: this graph has at most as many nodes as
+        // the basis-anchor sample (--cluster-basis-sample-size, 100k default).
+        stack.push_back(static_cast<int>(i));
         seen[i] = 1;
         while (!stack.empty()) {
             const int cur = stack.back();
             stack.pop_back();
             ++comp_size;
-            const int nc = graph.neighbor_count(cur);
+            const std::int64_t nc = graph.neighbor_count(cur);
             const int32_t* nb_ids = graph.neighbor_ids(cur);
             for (int j = 0; j < nc; ++j) {
                 const int nb = nb_ids[j];
@@ -94,7 +96,7 @@ static GraphStats compute_graph_stats(const AdjList& graph) {
                 }
             }
         }
-        stats.largest_component = std::max(stats.largest_component, comp_size);
+        stats.largest_component = std::max<std::int64_t>(stats.largest_component, comp_size);
     }
 
     return stats;
@@ -136,7 +138,7 @@ static bool louvain_one_level(
     std::vector<double>* move_fracs = nullptr,
     int max_passes = 100
 ) {
-    const int n = graph.adj.n_molecules();
+    const std::int64_t n = graph.adj.n_molecules();
     if (n == 0) return false;
 
     int n_comms = 0;
@@ -154,7 +156,7 @@ static bool louvain_one_level(
 
         for (int node = 0; node < n; ++node) {
             const int cur_comm = membership[node];
-            const int nc = graph.adj.neighbor_count(node);
+            const std::int64_t nc = graph.adj.neighbor_count(node);
             const int32_t* nb_ids = graph.adj.neighbor_ids(node);
             const double* nb_wts = graph.adj.neighbor_weights(node);
 
@@ -191,7 +193,7 @@ static bool louvain_one_level(
             for (int comm : touched) neigh_w[comm] = 0.0;
         }
 
-        if (move_fracs) move_fracs->push_back(static_cast<double>(moved) / std::max(n, 1));
+        if (move_fracs) move_fracs->push_back(static_cast<double>(moved) / static_cast<double>(std::max<std::int64_t>(n, 1)));
         if (moved == 0) break;
     }
 
@@ -199,10 +201,10 @@ static bool louvain_one_level(
 }
 
 static std::vector<int> split_disconnected_communities_zero_based(
-    const AdjList& graph,
+    const AdjList<NarrowMoleculeIndex>& graph,
     const std::vector<int>& membership
 ) {
-    const int n = graph.n_molecules();
+    const std::int64_t n = graph.n_molecules();
     if (n == 0) return {};
 
     std::vector<int> refined(n, -1);
@@ -216,12 +218,14 @@ static std::vector<int> split_disconnected_communities_zero_based(
         const int orig_comm = membership[i];
         seen[i] = 1;
         stack.clear();
-        stack.push_back(i);
+        // Community-graph node index: this graph has at most as many nodes as
+        // the basis-anchor sample (--cluster-basis-sample-size, 100k default).
+        stack.push_back(static_cast<int>(i));
         while (!stack.empty()) {
             const int cur = stack.back();
             stack.pop_back();
             refined[cur] = next_comm;
-            const int nc = graph.neighbor_count(cur);
+            const std::int64_t nc = graph.neighbor_count(cur);
             const int32_t* nb_ids = graph.neighbor_ids(cur);
             for (int j = 0; j < nc; ++j) {
                 const int nb = nb_ids[j];
@@ -236,7 +240,7 @@ static std::vector<int> split_disconnected_communities_zero_based(
     return refined;
 }
 
-static AdjList aggregate_graph(
+static AdjList<NarrowMoleculeIndex> aggregate_graph(
     const LouvainGraph& graph,
     const std::vector<int>& membership,
     int n_comms
@@ -251,7 +255,7 @@ static AdjList aggregate_graph(
 
     for (int i = 0; i < graph.adj.n_molecules(); ++i) {
         const int ci = membership[i];
-        const int nc = graph.adj.neighbor_count(i);
+        const std::int64_t nc = graph.adj.neighbor_count(i);
         const int32_t* nb_ids = graph.adj.neighbor_ids(i);
         const double* nb_wts = graph.adj.neighbor_weights(i);
 
@@ -273,10 +277,10 @@ static AdjList aggregate_graph(
         }
     }
 
-    AdjList agg;
+    AdjList<NarrowMoleculeIndex> agg;
     agg.indptr.assign(n_comms + 1, 0);
 
-    AdjList::Offset nnz = 0;
+    AdjList<NarrowMoleculeIndex>::Offset nnz = 0;
     for (const auto& kv : edge_weight) {
         int a = static_cast<int>(kv.first >> 32);
         int b = static_cast<int>(kv.first & 0xffffffffu);
@@ -294,12 +298,12 @@ static AdjList aggregate_graph(
     agg.indices.resize(static_cast<std::size_t>(nnz));
     agg.weights.resize(static_cast<std::size_t>(nnz));
 
-    std::vector<AdjList::Offset> write_pos = agg.indptr;
+    std::vector<AdjList<NarrowMoleculeIndex>::Offset> write_pos = agg.indptr;
     for (const auto& kv : edge_weight) {
         int a = static_cast<int>(kv.first >> 32);
         int b = static_cast<int>(kv.first & 0xffffffffu);
         double w = kv.second;
-        AdjList::Offset pos = write_pos[a]++;
+        AdjList<NarrowMoleculeIndex>::Offset pos = write_pos[a]++;
         agg.indices[pos] = b;
         agg.weights[pos] = w;
         if (a != b) {
@@ -313,14 +317,14 @@ static AdjList aggregate_graph(
 }
 
 static std::vector<int> run_louvain_zero_based(
-    const AdjList& input_graph,
+    const AdjList<NarrowMoleculeIndex>& input_graph,
     double resolution,
     int max_passes,
     std::vector<double>* move_fracs = nullptr
 ) {
     LouvainGraph graph = make_louvain_graph(input_graph);
-    const int n0 = graph.adj.n_molecules();
-    std::vector<int> membership(n0);
+    const std::int64_t n0 = graph.adj.n_molecules();
+    std::vector<int> membership(static_cast<std::size_t>(n0));
     std::iota(membership.begin(), membership.end(), 0);
     std::vector<int> finest_to_current = membership;
 
@@ -347,14 +351,14 @@ static std::vector<int> run_louvain_zero_based(
 }
 
 static std::vector<int> run_leiden_zero_based(
-    const AdjList& input_graph,
+    const AdjList<NarrowMoleculeIndex>& input_graph,
     double resolution,
     int max_passes,
     std::vector<double>* move_fracs = nullptr
 ) {
     LouvainGraph graph = make_louvain_graph(input_graph);
-    const int n0 = graph.adj.n_molecules();
-    std::vector<int> membership(n0);
+    const std::int64_t n0 = graph.adj.n_molecules();
+    std::vector<int> membership(static_cast<std::size_t>(n0));
     std::iota(membership.begin(), membership.end(), 0);
     std::vector<int> finest_to_current = membership;
 
@@ -423,13 +427,13 @@ static Eigen::MatrixXd normalize_columns_l2(const Eigen::MatrixXf& mol_vecs) {
 
 } // namespace
 
-AdjList build_knn_similarity_graph(
+AdjList<NarrowMoleculeIndex> build_knn_similarity_graph(
     const Eigen::MatrixXf& mol_vecs,
     const std::vector<double>& confidence,
     int k
 ) {
     const int n = static_cast<int>(mol_vecs.cols());
-    AdjList out;
+    AdjList<NarrowMoleculeIndex> out;
     out.indptr.assign(n + 1, 0);
     if (n <= 1 || k <= 0) {
         return out;
@@ -494,7 +498,7 @@ AdjList build_knn_similarity_graph(
     const auto& [src, dst, wt] = all;
 
     if (src.empty()) return out;
-    return AdjList::from_edge_list(src.data(), dst.data(), wt.data(),
+    return AdjList<NarrowMoleculeIndex>::from_edge_list(src.data(), dst.data(), wt.data(),
                                    static_cast<std::int64_t>(src.size()), n);
 }
 
@@ -505,8 +509,8 @@ static std::vector<int> transfer_labels_from_anchor_vectors_exact(
     int k
 ) {
     const int n_anchors = static_cast<int>(anchor_vecs.cols());
-    const int n = static_cast<int>(mol_vecs.cols());
-    std::vector<int> out(n, 1);
+    const std::int64_t n = static_cast<std::int64_t>(mol_vecs.cols());
+    std::vector<int> out(static_cast<std::size_t>(n), 1);
     if (n_anchors == 0 || n == 0 || static_cast<int>(anchor_labels.size()) != n_anchors) return out;
 
     const int max_label = *std::max_element(anchor_labels.begin(), anchor_labels.end());
@@ -527,7 +531,7 @@ static std::vector<int> transfer_labels_from_anchor_vectors_exact(
         std::vector<int> touched;
         touched.reserve(query_k);
 
-        for (int i = static_cast<int>(b); i < static_cast<int>(e); ++i) {
+        for (std::int64_t i = b; i < e; ++i) {
             double norm_sq = 0.0;
             for (int d = 0; d < mol_vecs.rows(); ++d) {
                 const double v = static_cast<double>(mol_vecs(d, i));
@@ -561,7 +565,7 @@ static std::vector<int> transfer_labels_from_anchor_vectors_exact(
                     best_label = label;
                 }
             }
-            out[i] = best_label;
+            out[static_cast<std::size_t>(i)] = best_label;
             for (int label : touched) label_w[label] = 0.0;
         }
     });
@@ -570,7 +574,7 @@ static std::vector<int> transfer_labels_from_anchor_vectors_exact(
 }
 
 static PartitionAttempt run_graph_partition_once(
-    const AdjList& graph,
+    const AdjList<NarrowMoleculeIndex>& graph,
     ClusterMethod method,
     double resolution,
     int max_passes
@@ -670,7 +674,7 @@ static std::vector<int> merge_microclusters_to_target_zero_based(
 }
 
 std::vector<int> graph_partition_to_target(
-    const AdjList& graph,
+    const AdjList<NarrowMoleculeIndex>& graph,
     const Eigen::MatrixXf& mol_vecs,
     const std::vector<double>& confidence,
     ClusterMethod method,
@@ -755,7 +759,7 @@ std::vector<int> graph_partition_to_target(
 }
 
 std::vector<int> louvain_partition(
-    const AdjList& graph,
+    const AdjList<NarrowMoleculeIndex>& graph,
     double resolution,
     int max_passes
 ) {
@@ -765,7 +769,7 @@ std::vector<int> louvain_partition(
 }
 
 std::vector<int> leiden_partition(
-    const AdjList& graph,
+    const AdjList<NarrowMoleculeIndex>& graph,
     double resolution,
     int max_passes
 ) {
@@ -819,7 +823,7 @@ static ClusteringResult cluster_molecules_graph_backend(
                      label, cluster_anchor_ids.size(), effective_spatial_k, graph_k);
     }
     const auto& anchor_vecs = ncv_model->basis.basis_vecs;
-    AdjList weighted_graph = build_knn_similarity_graph(anchor_vecs, cluster_anchor_confidence, graph_k);
+    AdjList<NarrowMoleculeIndex> weighted_graph = build_knn_similarity_graph(anchor_vecs, cluster_anchor_confidence, graph_k);
     const GraphStats graph_stats = compute_graph_stats(weighted_graph);
 
     GraphClusteringSummary summary;
@@ -857,7 +861,7 @@ static ClusteringResult cluster_molecules_graph_backend(
 ClusteringResult cluster_molecules_louvain(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
-    const AdjList&,
+    const AdjList<NarrowMoleculeIndex>&,
     const std::vector<double>& confidence,
     double resolution,
     int graph_k,
@@ -876,7 +880,7 @@ ClusteringResult cluster_molecules_louvain(
 ClusteringResult cluster_molecules_leiden(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
-    const AdjList&,
+    const AdjList<NarrowMoleculeIndex>&,
     const std::vector<double>& confidence,
     double resolution,
     int graph_k,
@@ -892,10 +896,11 @@ ClusteringResult cluster_molecules_leiden(
     );
 }
 
+template<class IdxT>
 ClusteringResult cluster_molecules(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
-    const AdjList& adj_list,
+    const AdjList<IdxT>& adj_list,
     const std::vector<double>& confidence,
     const ClusteringOptions& options,
     bool verbose
@@ -905,25 +910,34 @@ ClusteringResult cluster_molecules(
             return {};
         case ClusterMethod::Mrf:
             if (options.n_clusters <= 1) return {};
-            return cluster_molecules_ica(
+            return cluster_molecules_ica<IdxT>(
                 genes, adj_list, confidence,
                 options.n_clusters, options.tolerance, options.mrf_weight,
                 options.max_iters, verbose
             );
         case ClusterMethod::Louvain:
+            // Graph clustering runs on the NCV basis anchors, not on the
+            // molecule graph, so it takes no molecule-ID-typed input.
             return cluster_molecules_louvain(
-                pos_data, genes, adj_list, confidence,
+                pos_data, genes, AdjList<NarrowMoleculeIndex>{}, confidence,
                 options.resolution, options.graph_k, options.spatial_k, options.n_clusters,
                 options.n_dims, options.basis_sample_size, verbose
             );
         case ClusterMethod::Leiden:
             return cluster_molecules_leiden(
-                pos_data, genes, adj_list, confidence,
+                pos_data, genes, AdjList<NarrowMoleculeIndex>{}, confidence,
                 options.resolution, options.graph_k, options.spatial_k, options.n_clusters,
                 options.n_dims, options.basis_sample_size, verbose
             );
     }
     return {};
 }
+
+template ClusteringResult cluster_molecules<NarrowMoleculeIndex>(
+    const Eigen::MatrixXd&, const std::vector<int>&, const AdjList<NarrowMoleculeIndex>&,
+    const std::vector<double>&, const ClusteringOptions&, bool);
+template ClusteringResult cluster_molecules<WideMoleculeIndex>(
+    const Eigen::MatrixXd&, const std::vector<int>&, const AdjList<WideMoleculeIndex>&,
+    const std::vector<double>&, const ClusteringOptions&, bool);
 
 } // namespace baysor

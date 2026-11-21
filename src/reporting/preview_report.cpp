@@ -698,10 +698,10 @@ std::string generate_preview_html(
     auto freq_spec = vega_gene_frequency(data.gene, data.confidence, data.gene_names);
 
     // Compute noise statistics
-    int n = data.n_molecules();
+    const std::int64_t n = data.n_molecules();
     int n_minimal_noise = 0;
     double noise_sum = 0.0;
-    for (int i = 0; i < n; ++i) {
+    for (std::int64_t i = 0; i < n; ++i) {
         if (data.confidence[i] < 0.01) n_minimal_noise++;
         noise_sum += (1.0 - data.confidence[i]);
     }

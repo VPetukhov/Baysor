@@ -18,9 +18,30 @@ namespace baysor {
 // normalize_points
 // ============================================================================
 
+namespace {
+
+/// Jitter of duplicate points, with the kNN index type of the run: the KD-tree
+/// stores one index per point, so a >2^31-point cloud needs a 64-bit index.
+template<class IdxT>
+void jitter_duplicate_points(Eigen::MatrixXd& out, int dims, std::int64_t n,
+                             int* rng_draws) {
+    auto knn = knn_parallel<IdxT>(out, out, 2, true);
+    auto& rng = global_xoshiro_rng();
+    for (std::int64_t i = 0; i < n; ++i) {
+        if (knn.k >= 2 && knn.dist_row(i)[1] < 1e-6) {
+            for (int d = 0; d < dims; ++d) {
+                out(d, i) += (rng.rand_float64() - 0.5) * 2e-5;
+            }
+            if (rng_draws != nullptr) *rng_draws += dims;
+        }
+    }
+}
+
+} // namespace
+
 Eigen::MatrixXd normalize_points(const Eigen::MatrixXd& points, int* rng_draws) {
     const int dims = static_cast<int>(points.rows());
-    const int n = static_cast<int>(points.cols());
+    const std::int64_t n = static_cast<std::int64_t>(points.cols());
     if (rng_draws != nullptr) *rng_draws = 0;
     if (n == 0) return points;
 
@@ -41,15 +62,11 @@ Eigen::MatrixXd normalize_points(const Eigen::MatrixXd& points, int* rng_draws) 
 
     // Jitter duplicate points (KNN with distance=0 creates self-loops)
     if (n > 1) {
-        auto knn = knn_parallel(out, out, 2, true);
-        auto& rng = global_xoshiro_rng();
-        for (int i = 0; i < n; ++i) {
-            if (knn.k >= 2 && knn.dist_row(i)[1] < 1e-6) {
-                for (int d = 0; d < dims; ++d) {
-                    out(d, i) += (rng.rand_float64() - 0.5) * 2e-5;
-                }
-                if (rng_draws != nullptr) *rng_draws += dims;
-            }
+        // One dispatch per run: the index type only has to hold n - 1.
+        if (n <= kMaxNarrowMolecules) {
+            jitter_duplicate_points<NarrowMoleculeIndex>(out, dims, n, rng_draws);
+        } else {
+            jitter_duplicate_points<WideMoleculeIndex>(out, dims, n, rng_draws);
         }
     }
 
@@ -60,7 +77,8 @@ Eigen::MatrixXd normalize_points(const Eigen::MatrixXd& points, int* rng_draws) 
 // filter_long_edges
 // ============================================================================
 
-void filter_long_edges(AdjacencyResult& result, double n_mads) {
+template<class IdxT>
+void filter_long_edges(AdjacencyResult<IdxT>& result, double n_mads) {
     const std::int64_t n = static_cast<std::int64_t>(result.edge_dists.size());
     if (n == 0) return;
 
@@ -117,7 +135,8 @@ void filter_long_edges(AdjacencyResult& result, double n_mads) {
 // adjacency_list
 // ============================================================================
 
-AdjacencyResult adjacency_list(
+template<class IdxT>
+AdjacencyResult<IdxT> adjacency_list(
     const Eigen::MatrixXd& points,
     bool filter,
     double n_mads,
@@ -125,7 +144,7 @@ AdjacencyResult adjacency_list(
     AdjacencyType type
 ) {
     const int dims = static_cast<int>(points.rows());
-    const int n = static_cast<int>(points.cols());
+    const std::int64_t n = static_cast<std::int64_t>(points.cols());
 
     if (n <= 1) return {};
 
@@ -140,8 +159,10 @@ AdjacencyResult adjacency_list(
     int normalize_draws = 0;
     Eigen::MatrixXd norm_pts = normalize_points(points, &normalize_draws);
 
-    std::vector<std::pair<int, int>> tri_edges;
-    std::vector<std::pair<int, int>> knn_edges;
+    // Undirected edges as (lo, hi) molecule-ID pairs, built directly in the
+    // vector that is sorted below: whole-slide graphs have ~3 edges per
+    // molecule, and a second copy of the pair array is >20 GB at 2e9.
+    std::vector<std::pair<IdxT, IdxT>> edges;
 
     // --- Triangulation (2D only, using CGAL with vertex info) ---
     if (dims == 2 && (type == AdjacencyType::Triangulation || type == AdjacencyType::Both)) {
@@ -149,16 +170,17 @@ AdjacencyResult adjacency_list(
         using K = CGAL::Exact_predicates_inexact_constructions_kernel;
 
         // Use Triangulation_vertex_base_with_info to store the original index
-        using Vb = CGAL::Triangulation_vertex_base_with_info_2<int, K>;
+        using Vb = CGAL::Triangulation_vertex_base_with_info_2<IdxT, K>;
         using Fb = CGAL::Triangulation_face_base_2<K>;
         using Tds = CGAL::Triangulation_data_structure_2<Vb, Fb>;
         using DT = CGAL::Delaunay_triangulation_2<K, Tds>;
         using Point = K::Point_2;
-        using PointWithInfo = std::pair<Point, int>;
+        using PointWithInfo = std::pair<Point, IdxT>;
 
-        std::vector<PointWithInfo> indexed_pts(n);
-        for (int i = 0; i < n; ++i) {
-            indexed_pts[i] = {Point(norm_pts(0, i), norm_pts(1, i)), i};
+        std::vector<PointWithInfo> indexed_pts(static_cast<std::size_t>(n));
+        for (std::int64_t i = 0; i < n; ++i) {
+            indexed_pts[static_cast<std::size_t>(i)] = {
+                Point(norm_pts(0, i), norm_pts(1, i)), static_cast<IdxT>(i)};
         }
 
         DT dt;
@@ -170,25 +192,25 @@ AdjacencyResult adjacency_list(
             int idx = eit->second;
             auto v1 = face->vertex((idx + 1) % 3);
             auto v2 = face->vertex((idx + 2) % 3);
-            int i1 = v1->info();
-            int i2 = v2->info();
-            int lo = std::min(i1, i2);
-            int hi = std::max(i1, i2);
-            tri_edges.push_back({lo, hi});
+            IdxT i1 = v1->info();
+            IdxT i2 = v2->info();
+            IdxT lo = std::min(i1, i2);
+            IdxT hi = std::max(i1, i2);
+            edges.emplace_back(lo, hi);
         }
     }
 
     // --- KNN ---
     if (type == AdjacencyType::Knn || type == AdjacencyType::Both) {
-        auto knn = knn_parallel(norm_pts, norm_pts, k_adj + 1, true);
-        for (int i = 0; i < n; ++i) {
+        auto knn = knn_parallel<IdxT>(norm_pts, norm_pts, k_adj + 1, true);
+        for (std::int64_t i = 0; i < n; ++i) {
             // Skip self (index 0 is the point itself when sorted)
-            const int* row = knn.idx_row(i);
+            const IdxT* row = knn.idx_row(i);
             for (int j = 1; j < knn.k; ++j) {
-                int nb = row[j];
-                int lo = std::min(i, nb);
-                int hi = std::max(i, nb);
-                knn_edges.push_back({lo, hi});
+                IdxT nb = row[j];
+                IdxT lo = std::min(static_cast<IdxT>(i), nb);
+                IdxT hi = std::max(static_cast<IdxT>(i), nb);
+                edges.emplace_back(lo, hi);
             }
         }
     }
@@ -196,12 +218,10 @@ AdjacencyResult adjacency_list(
     // Sorted so that the graph is a function of the edge set: CGAL emits edges
     // in an order that depends on the heap addresses of its faces, and the
     // edge order sets the summation order of the MRF E-step.
-    std::vector<std::pair<int, int>> edges = std::move(knn_edges);
-    edges.insert(edges.end(), tri_edges.begin(), tri_edges.end());
     std::sort(edges.begin(), edges.end());
     edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
 
-    AdjacencyResult result;
+    AdjacencyResult<IdxT> result;
     result.normalize_rng_draws = normalize_draws;
     result.edge_src.reserve(edges.size());
     result.edge_dst.reserve(edges.size());
@@ -211,6 +231,7 @@ AdjacencyResult adjacency_list(
         result.edge_dst.push_back(hi);
         result.edge_dists.push_back((norm_pts.col(lo) - norm_pts.col(hi)).norm());
     }
+    std::vector<std::pair<IdxT, IdxT>>().swap(edges);
 
     if (filter) {
         filter_long_edges(result, n_mads);
@@ -218,5 +239,14 @@ AdjacencyResult adjacency_list(
 
     return result;
 }
+
+template AdjacencyResult<NarrowMoleculeIndex> adjacency_list<NarrowMoleculeIndex>(
+    const Eigen::MatrixXd&, bool, double, int, AdjacencyType);
+template AdjacencyResult<WideMoleculeIndex> adjacency_list<WideMoleculeIndex>(
+    const Eigen::MatrixXd&, bool, double, int, AdjacencyType);
+template void filter_long_edges<NarrowMoleculeIndex>(
+    AdjacencyResult<NarrowMoleculeIndex>&, double);
+template void filter_long_edges<WideMoleculeIndex>(
+    AdjacencyResult<WideMoleculeIndex>&, double);
 
 } // namespace baysor

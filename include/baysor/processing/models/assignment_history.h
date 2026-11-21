@@ -1,5 +1,6 @@
 #pragma once
 
+#include "baysor/processing/models/molecule_index.h"
 #include "baysor/utils/thread_pool.h"
 
 #include <cstddef>
@@ -16,10 +17,16 @@ namespace baysor {
 /// whose value differs, with their value in entry t, in ascending molecule
 /// order. In the BMM loop about 15 % of the molecules change per iteration,
 /// so this takes about a third of the memory of full copies.
+///
+/// The values are component GUIDs (32-bit: a run has far fewer cells than
+/// molecules); the molecule positions are molecule IDs, so they use IdxT
+/// (32- or 64-bit by data size, see molecule_index.h).
+template<class IdxT = NarrowMoleculeIndex>
 class AssignmentHistory {
 public:
+    using MolIdx = IdxT;
     struct Change {
-        std::int32_t mol;
+        IdxT mol;
         std::int32_t value;  // value in the older of the two entries
     };
 
@@ -47,9 +54,9 @@ public:
     /// most `max_size` remain after the push), push_rows (work-shared; every
     /// participant must call it), end_push (serial). The result does not
     /// depend on the number of threads.
-    void begin_push(int n, std::size_t max_size);
+    void begin_push(std::int64_t n, std::size_t max_size);
     template <class F>
-    void push_rows(ParallelRegion& region, int n, F&& value_of);
+    void push_rows(ParallelRegion& region, std::int64_t n, F&& value_of);
     void end_push();
 
     /// Drop the oldest entry.
@@ -65,25 +72,28 @@ private:
     static constexpr std::int64_t kPushBlock = 16384;
 };
 
-inline void AssignmentHistory::begin_push(int n, std::size_t max_size) {
-    if (has_newest_ && n != static_cast<int>(newest_.size())) {
+template<class IdxT>
+inline void AssignmentHistory<IdxT>::begin_push(std::int64_t n, std::size_t max_size) {
+    if (has_newest_ && n != static_cast<std::int64_t>(newest_.size())) {
         throw std::invalid_argument("AssignmentHistory: all entries must have the same length");
     }
     while (!empty() && size() >= max_size) pop_front();
     first_push_ = !has_newest_;
     if (first_push_) {
-        newest_.resize(n);
+        newest_.resize(static_cast<std::size_t>(n));
     } else {
-        const std::size_t n_blocks = (static_cast<std::size_t>(n) + kPushBlock - 1) / kPushBlock;
+        const std::size_t n_blocks =
+            (static_cast<std::size_t>(n) + kPushBlock - 1) / kPushBlock;
         if (block_changes_.size() < n_blocks) block_changes_.resize(n_blocks);
     }
 }
 
+template<class IdxT>
 template <class F>
-void AssignmentHistory::push_rows(ParallelRegion& region, int n, F&& value_of) {
+void AssignmentHistory<IdxT>::push_rows(ParallelRegion& region, std::int64_t n, F&& value_of) {
     if (first_push_) {
         region.for_each(0, n, kPushBlock, [&](std::int64_t i) {
-            newest_[static_cast<std::size_t>(i)] = value_of(static_cast<int>(i));
+            newest_[static_cast<std::size_t>(i)] = value_of(i);
         });
         return;
     }
@@ -92,17 +102,18 @@ void AssignmentHistory::push_rows(ParallelRegion& region, int n, F&& value_of) {
         auto& out = block_changes_[static_cast<std::size_t>(b / kPushBlock)];
         out.clear();
         for (std::int64_t i = b; i < e; ++i) {
-            const int v = value_of(static_cast<int>(i));
+            const int v = value_of(i);
             int& cur = newest_[static_cast<std::size_t>(i)];
             if (v != cur) {
-                out.push_back({static_cast<std::int32_t>(i), cur});
+                out.push_back({static_cast<IdxT>(i), cur});
                 cur = v;
             }
         }
     });
 }
 
-inline void AssignmentHistory::end_push() {
+template<class IdxT>
+inline void AssignmentHistory<IdxT>::end_push() {
     if (first_push_) {
         has_newest_ = true;
         return;
@@ -119,27 +130,30 @@ inline void AssignmentHistory::end_push() {
     deltas_.push_back(std::move(delta));
 }
 
-inline void AssignmentHistory::push_back(const std::vector<int>& row) {
-    const int n = static_cast<int>(row.size());
+template<class IdxT>
+inline void AssignmentHistory<IdxT>::push_back(const std::vector<int>& row) {
+    const std::int64_t n = static_cast<std::int64_t>(row.size());
     begin_push(n, static_cast<std::size_t>(-1));
     parallel_region([&](ParallelRegion& region) {
-        push_rows(region, n, [&row](int i) { return row[i]; });
+        push_rows(region, n, [&row](std::int64_t i) { return row[static_cast<std::size_t>(i)]; });
     });
     end_push();
 }
 
-inline std::vector<std::vector<int>> AssignmentHistory::rows() const {
+template<class IdxT>
+inline std::vector<std::vector<int>> AssignmentHistory<IdxT>::rows() const {
     std::vector<std::vector<int>> out(size());
     if (out.empty()) return out;
     out.back() = newest_;
     for (std::size_t k = deltas_.size(); k-- > 0;) {
         out[k] = out[k + 1];
-        for (const Change& c : deltas_[k]) out[k][c.mol] = c.value;
+        for (const Change& c : deltas_[k]) out[k][static_cast<std::size_t>(c.mol)] = c.value;
     }
     return out;
 }
 
-inline void AssignmentHistory::pop_front() {
+template<class IdxT>
+inline void AssignmentHistory<IdxT>::pop_front() {
     if (deltas_.empty()) {
         newest_.clear();
         has_newest_ = false;
@@ -148,5 +162,8 @@ inline void AssignmentHistory::pop_front() {
     spare_ = std::move(deltas_.front());
     deltas_.pop_front();
 }
+
+extern template class AssignmentHistory<NarrowMoleculeIndex>;
+extern template class AssignmentHistory<WideMoleculeIndex>;
 
 } // namespace baysor

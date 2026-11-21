@@ -206,7 +206,7 @@ std::string noise_model_chart(const Context& c) {
 
 std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
     const MoleculeData& d = c.d;
-    const int n = d.n_molecules();
+    const std::int64_t n = d.n_molecules();
     const int G = d.n_genes();
     const double area = c.box.width() * c.box.height();
     const TissueMask tm = tissue_mask(c);
@@ -376,7 +376,7 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
     }
     rows.push_back({"Noise (molecule confidence model)", "expected " + fmt("%.1f", 100 * expected_noise) +
                                                          "% of molecules; confidence < 0.01: " +
-                                                         fmt("%.1f", 100.0 * n_min_noise / std::max(1, n)) + "%"});
+                                                         fmt("%.1f", 100.0 * n_min_noise / std::max<std::int64_t>(1, n)) + "%"});
     if (c.has_assignment) {
         int n_noise = 0;
         for (int a : *c.in.assignment) n_noise += a == 0;
@@ -384,7 +384,7 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
         for (int i = 0; i < c.cells.size(); ++i) n_cells += c.cells.n[i] >= std::max(1, c.in.min_molecules_per_cell);
         rows.push_back({"Segmentation", std::to_string(n_cells) + " cells with ≥ " +
                                             std::to_string(c.in.min_molecules_per_cell) + " molecules; noise " +
-                                            fmt("%.1f", 100.0 * n_noise / std::max(1, n)) +
+                                            fmt("%.1f", 100.0 * n_noise / std::max<std::int64_t>(1, n)) +
                                             "% of molecules. See <code>segmentation_report.html</code>."});
     }
     rows.push_back({"Overview", fmt("%.2f", c.overview.um_per_px) + " µm/px (" + std::to_string(c.overview.width) + " × " +

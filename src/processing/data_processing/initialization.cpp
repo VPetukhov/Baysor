@@ -44,7 +44,7 @@ static double quantile_vec(std::vector<double> v, double p) {
 
 // select_ids_uniformly: evenly-spaced sample from molecules sorted by coordinate-sum.
 // confidence_threshold=0.25 for initialization (much lower than for colors).
-static std::vector<int> select_ids_uniformly(
+static std::vector<std::int64_t> select_ids_uniformly(
     const Eigen::MatrixXd& pos_data,
     int n,
     const std::vector<double>* confidences,
@@ -55,21 +55,25 @@ static std::vector<int> select_ids_uniformly(
         throw std::runtime_error("n must be > 1");
     }
 
-    int total = static_cast<int>(pos_data.cols());
+    const std::int64_t total = static_cast<std::int64_t>(pos_data.cols());
 
-    // Collect high-confidence molecule indices
-    std::vector<int> high_conf_ids;
-    high_conf_ids.reserve(total);
+    // Collect high-confidence molecule indices. The selection runs before the
+    // run's molecule-ID type is chosen, so it uses 64-bit ids (4 bytes more
+    // per molecule transiently for a whole slide).
+    std::vector<std::int64_t> high_conf_ids;
+    high_conf_ids.reserve(static_cast<std::size_t>(total));
     if (confidences != nullptr && !confidences->empty()) {
-        for (int i = 0; i < total; ++i) {
-            if ((*confidences)[i] >= confidence_threshold) high_conf_ids.push_back(i);
+        for (std::int64_t i = 0; i < total; ++i) {
+            if ((*confidences)[static_cast<std::size_t>(i)] >= confidence_threshold) {
+                high_conf_ids.push_back(i);
+            }
         }
     } else {
-        high_conf_ids.resize(total);
-        std::iota(high_conf_ids.begin(), high_conf_ids.end(), 0);
+        high_conf_ids.resize(static_cast<std::size_t>(total));
+        std::iota(high_conf_ids.begin(), high_conf_ids.end(), std::int64_t{0});
     }
 
-    if (static_cast<int>(high_conf_ids.size()) < n) {
+    if (static_cast<std::int64_t>(high_conf_ids.size()) < n) {
         spdlog::warn("n={} > high_conf molecules ({}). Using all high-conf molecules.", // GCOVR_EXCL_LINE: dead GCC block; the call executes and is counted on the following line(s)
                      n, high_conf_ids.size());
         n = static_cast<int>(high_conf_ids.size());
@@ -79,19 +83,22 @@ static std::vector<int> select_ids_uniformly(
     if (n == 1) return {high_conf_ids[0]};  // a single high-confidence molecule
 
     // Sort high_conf_ids by sum of coordinates
-    std::vector<std::pair<double,int>> sum_ids(high_conf_ids.size());
-    for (int k = 0; k < static_cast<int>(high_conf_ids.size()); ++k) {
+    std::vector<std::pair<double, std::int64_t>> sum_ids(high_conf_ids.size());
+    for (std::size_t k = 0; k < high_conf_ids.size(); ++k) {
         sum_ids[k] = {pos_data.col(high_conf_ids[k]).sum(), high_conf_ids[k]};
     }
     std::sort(sum_ids.begin(), sum_ids.end());
 
-    int hc = static_cast<int>(sum_ids.size());
+    const std::int64_t hc = static_cast<std::int64_t>(sum_ids.size());
     // Pick n evenly-spaced indices (matches Julia's unique(round.(range(1, len, length=n))))
-    std::vector<int> result;
-    result.reserve(n);
+    std::vector<std::int64_t> result;
+    result.reserve(static_cast<std::size_t>(n));
     for (int i = 0; i < n; ++i) {
-        int idx = static_cast<int>(std::round(static_cast<double>(i) * (hc - 1) / (n - 1)));
-        result.push_back(sum_ids[idx].second);
+        const std::int64_t idx =
+            static_cast<std::int64_t>(std::round(static_cast<double>(i) *
+                                                static_cast<double>(hc - 1) /
+                                                static_cast<double>(n - 1)));
+        result.push_back(sum_ids[static_cast<std::size_t>(idx)].second);
     }
     return result;
 }
@@ -100,13 +107,16 @@ static std::vector<int> select_ids_uniformly(
 // build_molecule_graph
 // ============================================================================
 
-AdjacencyResult compute_molecule_adjacency(const MoleculeData& data) {
+template<class IdxT>
+AdjacencyResult<IdxT> compute_molecule_adjacency(const MoleculeData& data) {
     Eigen::MatrixXd pos = data.position_matrix();
-    return adjacency_list(pos, /*filter=*/false, /*n_mads=*/2.0, /*k_adj=*/5,
-                          AdjacencyType::Auto);
+    return adjacency_list<IdxT>(pos, /*filter=*/false, /*n_mads=*/2.0, /*k_adj=*/5,
+                                AdjacencyType::Auto);
 }
 
-AdjList build_molecule_graph_from_edges(const AdjacencyResult& adj_result, int n) {
+template<class IdxT>
+AdjList<IdxT> build_molecule_graph_from_edges(const AdjacencyResult<IdxT>& adj_result,
+                                              std::int64_t n) {
     // The edge count is 64-bit: a whole slide has more than 2^31 undirected
     // Delaunay edges. Casting it to int made the weights vector length
     // negative and threw "cannot create std::vector larger than max_size()".
@@ -120,7 +130,7 @@ AdjList build_molecule_graph_from_edges(const AdjacencyResult& adj_result, int n
                                        min_edge_length);
     }
 
-    return AdjList::from_edge_list(
+    return AdjList<IdxT>::from_edge_list(
         adj_result.edge_src.data(),
         adj_result.edge_dst.data(),
         edge_weights.data(),
@@ -129,14 +139,15 @@ AdjList build_molecule_graph_from_edges(const AdjacencyResult& adj_result, int n
     );
 }
 
-AdjList build_molecule_graph(
+template<class IdxT>
+AdjList<IdxT> build_molecule_graph(
     const MoleculeData& data,
     bool filter,
     bool use_local_gene_similarities,
     AdjacencyType type,
     int composition_neighborhood,
     int n_gene_pcs,
-    std::optional<AdjacencyResult> precomputed_edges
+    std::optional<AdjacencyResult<IdxT>> precomputed_edges
 ) {
     // Without duplicate coordinates the triangulation is a pure function of
     // the positions and draws no RNG, so the precomputed edges equal a
@@ -146,14 +157,14 @@ AdjList build_molecule_graph(
         if (filter) {
             filter_long_edges(*precomputed_edges, /*n_mads=*/2.0);
         }
-        return build_molecule_graph_from_edges(*precomputed_edges, data.n_molecules());
+        return build_molecule_graph_from_edges<IdxT>(*precomputed_edges, data.n_molecules());
     }
 
     Eigen::MatrixXd pos = data.position_matrix();
-    int n = static_cast<int>(pos.cols());
+    const std::int64_t n = static_cast<std::int64_t>(pos.cols());
 
-    auto adj_result = adjacency_list(pos, filter, /*n_mads=*/2.0, /*k_adj=*/5, type);
-    return build_molecule_graph_from_edges(adj_result, n);
+    auto adj_result = adjacency_list<IdxT>(pos, filter, /*n_mads=*/2.0, /*k_adj=*/5, type);
+    return build_molecule_graph_from_edges<IdxT>(adj_result, n);
 }
 
 // ============================================================================
@@ -169,8 +180,8 @@ InitialParams<N> cell_centers_uniformly(
 ) {
     using Mat = Eigen::Matrix<double, N, N>;
 
-    int n_mols = static_cast<int>(pos_data.cols());
-    n_clusters = std::min(n_clusters, n_mols);
+    const std::int64_t n_mols = static_cast<std::int64_t>(pos_data.cols());
+    n_clusters = static_cast<int>(std::min<std::int64_t>(n_clusters, n_mols));
 
     // Select n_clusters initial centers evenly-spaced in coordinate-sum order
     auto center_ids = select_ids_uniformly(pos_data, n_clusters, confidences);
@@ -179,7 +190,7 @@ InitialParams<N> cell_centers_uniformly(
         // Degenerate: return empty
         InitialParams<N> result; // GCOVR_EXCL_LINE: dead GCC block; statement counted on the following line
         result.centers = Eigen::MatrixXd::Zero(0, N);
-        result.assignment.assign(n_mols, 1);
+        result.assignment.assign(static_cast<std::size_t>(n_mols), 1);
         return result;
     }
 
@@ -189,11 +200,14 @@ InitialParams<N> cell_centers_uniformly(
         center_mat.col(k) = pos_data.col(center_ids[k]);
     }
 
-    // Assign each molecule to nearest center via KNN (k=1)
-    auto knn = knn_parallel(center_mat, pos_data, 1, /*sorted=*/false);
-    std::vector<int> cluster_labels(n_mols);
-    for (int i = 0; i < n_mols; ++i) {
-        cluster_labels[i] = knn.idx_row(i)[0] + 1;  // 1-based
+    // Assign each molecule to nearest center via KNN (k=1). The neighbour ids
+    // are center indices (small), so the narrow index type suffices even for a
+    // whole slide: this KNN is query = molecules, tree = centers.
+    auto knn = knn_parallel<NarrowMoleculeIndex>(center_mat, pos_data, 1, /*sorted=*/false);
+    std::vector<int> cluster_labels(static_cast<std::size_t>(n_mols));
+    for (std::int64_t i = 0; i < n_mols; ++i) {
+        cluster_labels[static_cast<std::size_t>(i)] =
+            static_cast<int>(knn.idx_row(i)[0]) + 1;  // 1-based
     }
 
     // Build covariances
@@ -211,7 +225,7 @@ InitialParams<N> cell_centers_uniformly(
         std::vector<bool> valid(n_clusters, false);
         for (int ci = 0; ci < n_clusters; ++ci) {
             const auto& ids = ids_by_cluster[ci];
-            int np = static_cast<int>(ids.size());
+            const int np = static_cast<int>(ids.size());
             if (np <= N) continue;
 
             // Mean
@@ -265,10 +279,10 @@ InitialParams<N> cell_centers_uniformly(
 // initialize_bmm_data<N>
 // ============================================================================
 
-template<int N>
-BmmData<N> initialize_bmm_data(
+template<int N, class IdxT>
+BmmData<N, IdxT> initialize_bmm_data(
     const MoleculeData& mol_data,
-    AdjList adj_list,
+    AdjList<IdxT> adj_list,
     int n_cells_init,
     double scale,
     const std::string& scale_std_str,
@@ -276,8 +290,8 @@ BmmData<N> initialize_bmm_data(
     int min_molecules_per_cell,
     bool verbose
 ) {
-    int n_mols  = mol_data.n_molecules();
-    int n_genes = mol_data.n_genes();
+    const std::int64_t n_mols = mol_data.n_molecules();
+    const int n_genes = mol_data.n_genes();
 
     // Parse scale_std
     double scale_std = parse_scale_std(scale_std_str, scale);
@@ -337,7 +351,7 @@ BmmData<N> initialize_bmm_data(
     }
 
     // Build BmmData
-    BmmData<N> bm_data;
+    BmmData<N, IdxT> bm_data;
     bm_data.position_data = mol_data.position_matrix();
     bm_data.composition_data = mol_data.gene;  // 1-based gene IDs → pass as 0-based below
 
@@ -348,7 +362,7 @@ BmmData<N> initialize_bmm_data(
     }
 
     bm_data.confidence           = mol_data.confidence.empty()
-                                    ? std::vector<double>(n_mols, 0.95)
+                                    ? std::vector<double>(static_cast<std::size_t>(n_mols), 0.95)
                                     : mol_data.confidence;
     bm_data.cluster_per_molecule = mol_data.cluster;
     bm_data.nuclei_prob_per_molecule = mol_data.nuclei_probs;
@@ -387,11 +401,24 @@ template InitialParams<2> cell_centers_uniformly<2>(
     const Eigen::MatrixXd&, int, const std::vector<double>*, double);
 template InitialParams<3> cell_centers_uniformly<3>(
     const Eigen::MatrixXd&, int, const std::vector<double>*, double);
-template BmmData<2> initialize_bmm_data<2>(
-    const MoleculeData&, AdjList, int, double,
-    const std::string&, double, int, bool);
-template BmmData<3> initialize_bmm_data<3>(
-    const MoleculeData&, AdjList, int, double,
-    const std::string&, double, int, bool);
+
+#define BAYSOR_INSTANTIATE_GRAPH(IDXT)                                                    \
+    template AdjacencyResult<IDXT> compute_molecule_adjacency<IDXT>(const MoleculeData&);  \
+    template AdjList<IDXT> build_molecule_graph_from_edges<IDXT>(                          \
+        const AdjacencyResult<IDXT>&, std::int64_t);                                       \
+    template AdjList<IDXT> build_molecule_graph<IDXT>(                                     \
+        const MoleculeData&, bool, bool, AdjacencyType, int, int,                          \
+        std::optional<AdjacencyResult<IDXT>>);                                             \
+    template BmmData<2, IDXT> initialize_bmm_data<2, IDXT>(                                \
+        const MoleculeData&, AdjList<IDXT>, int, double, const std::string&, double, int,   \
+        bool);                                                                             \
+    template BmmData<3, IDXT> initialize_bmm_data<3, IDXT>(                                \
+        const MoleculeData&, AdjList<IDXT>, int, double, const std::string&, double, int,   \
+        bool);
+
+BAYSOR_INSTANTIATE_GRAPH(NarrowMoleculeIndex)
+BAYSOR_INSTANTIATE_GRAPH(WideMoleculeIndex)
+
+#undef BAYSOR_INSTANTIATE_GRAPH
 
 } // namespace baysor

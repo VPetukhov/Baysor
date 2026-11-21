@@ -49,28 +49,54 @@ struct SegmentationResult {
     BmmStabilityStats stability;
     /// Expected cell x gene matrix (n_cells x n_genes); empty with
     /// --no-expected-counts. Set by the caller, not by make_segmentation_result.
-    std::optional<Eigen::SparseMatrix<float, Eigen::RowMajor>> expected_counts;
+    std::optional<CountMatrix> expected_counts;
 };
 
-template<int N>
-SegmentationResult make_segmentation_result(BmmData<N>& data);
+template<int N, class IdxT = NarrowMoleculeIndex>
+SegmentationResult make_segmentation_result(BmmData<N, IdxT>& data);
 
 void write_segmentation_result(CompressedWriter& w, const SegmentationResult& r);
-SegmentationResult read_segmentation_result(CompressedReader& r, int n_molecules);
+SegmentationResult read_segmentation_result(CompressedReader& r, std::int64_t n_molecules);
 
 /// The molecule-clustering result (an empty optional: no clustering ran).
 /// The NCV model of graph clustering is not stored (see main.cpp).
 void write_clustering_section(CompressedWriter& w, const std::optional<ClusteringResult>& clustering);
-std::optional<ClusteringResult> read_clustering_section(CompressedReader& r, int n_molecules);
+std::optional<ClusteringResult> read_clustering_section(CompressedReader& r,
+                                                       std::int64_t n_molecules);
 
 /// BMM loop state at an iteration boundary (outside the history window):
 /// assignment, components, noise model, prior bookkeeping, the trace and
 /// the global RNG state. read_bmm_state needs `data` initialized by
 /// initialize_bmm_data with the same input (the static data).
-template<int N>
-void write_bmm_state(CompressedWriter& w, const BmmData<N>& data);
-template<int N>
-void read_bmm_state(CompressedReader& r, BmmData<N>& data);
+template<int N, class IdxT = NarrowMoleculeIndex>
+void write_bmm_state(CompressedWriter& w, const BmmData<N, IdxT>& data);
+template<int N, class IdxT = NarrowMoleculeIndex>
+void read_bmm_state(CompressedReader& r, BmmData<N, IdxT>& data);
+
+extern template SegmentationResult make_segmentation_result<2, NarrowMoleculeIndex>(
+    BmmData<2, NarrowMoleculeIndex>&);
+extern template SegmentationResult make_segmentation_result<3, NarrowMoleculeIndex>(
+    BmmData<3, NarrowMoleculeIndex>&);
+extern template SegmentationResult make_segmentation_result<2, WideMoleculeIndex>(
+    BmmData<2, WideMoleculeIndex>&);
+extern template SegmentationResult make_segmentation_result<3, WideMoleculeIndex>(
+    BmmData<3, WideMoleculeIndex>&);
+extern template void write_bmm_state<2, NarrowMoleculeIndex>(
+    CompressedWriter&, const BmmData<2, NarrowMoleculeIndex>&);
+extern template void write_bmm_state<3, NarrowMoleculeIndex>(
+    CompressedWriter&, const BmmData<3, NarrowMoleculeIndex>&);
+extern template void write_bmm_state<2, WideMoleculeIndex>(
+    CompressedWriter&, const BmmData<2, WideMoleculeIndex>&);
+extern template void write_bmm_state<3, WideMoleculeIndex>(
+    CompressedWriter&, const BmmData<3, WideMoleculeIndex>&);
+extern template void read_bmm_state<2, NarrowMoleculeIndex>(
+    CompressedReader&, BmmData<2, NarrowMoleculeIndex>&);
+extern template void read_bmm_state<3, NarrowMoleculeIndex>(
+    CompressedReader&, BmmData<3, NarrowMoleculeIndex>&);
+extern template void read_bmm_state<2, WideMoleculeIndex>(
+    CompressedReader&, BmmData<2, WideMoleculeIndex>&);
+extern template void read_bmm_state<3, WideMoleculeIndex>(
+    CompressedReader&, BmmData<3, WideMoleculeIndex>&);
 
 /// Fingerprint of the loaded molecules (positions, genes, prior labels...).
 std::uint64_t molecule_data_fingerprint(const MoleculeData& data);
@@ -162,7 +188,7 @@ private:
     std::string version_;
     std::string params_text_;
     std::uint64_t data_hash_ = 0;
-    int n_molecules_ = 0;
+    std::int64_t n_molecules_ = 0;
     int n_genes_ = 0;
     int dim_ = 0;
     int n_threads_ = 0;

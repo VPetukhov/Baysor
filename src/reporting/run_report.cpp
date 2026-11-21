@@ -152,8 +152,8 @@ nlohmann::json vega_clustering_convergence(
     const std::string& title
 ) {
     nlohmann::json vals = nlohmann::json::array();
-    int n = std::min(diffs.size(), change_fracs.size());
-    for (int i = 0; i < n; ++i) {
+    const std::int64_t n = static_cast<std::int64_t>(std::min(diffs.size(), change_fracs.size()));
+    for (std::int64_t i = 0; i < n; ++i) {
         vals.push_back({{"iteration", i + 1}, {"value", 100.0 * diffs[i]}, {"metric", "Max prob. difference"}});
         vals.push_back({{"iteration", i + 1}, {"value", 100.0 * change_fracs[i]}, {"metric", "Molecules changed"}});
     }
@@ -368,7 +368,7 @@ a { color: #1f77b4; }
     html << "Genes: " << data.n_genes() << "<br>\n";
     html << "Final cells: " << *std::max_element(assignment.begin(), assignment.end()) << "<br>\n";
     html << "Noise molecules: " << n_noise << " (" << std::fixed << std::setprecision(1)
-         << (100.0 * n_noise / std::max<int>(1, data.n_molecules())) << "%)<br>\n";
+         << (100.0 * n_noise / std::max<std::int64_t>(1, data.n_molecules())) << "%)<br>\n";
     html << "Prior type: " << html_escape(prior_type_name(prior_opts.type)) << "<br>\n";
     if (prior_opts.type == PriorInputType::Column) {
         html << "Prior column: " << html_escape(prior_opts.column_name) << "<br>\n";
@@ -378,7 +378,7 @@ a { color: #1f77b4; }
     if (!data.prior_segmentation.empty()) {
         html << "Molecules with prior label: " << n_with_prior << " / " << data.n_molecules()
              << " (" << std::fixed << std::setprecision(1)
-             << (100.0 * n_with_prior / std::max<int>(1, data.n_molecules())) << "%)<br>\n";
+             << (100.0 * n_with_prior / std::max<std::int64_t>(1, data.n_molecules())) << "%)<br>\n";
         html << "Prior segments represented: " << max_prior_seg << "<br>\n";
     }
     html << "Scale: " << std::fixed << std::setprecision(2) << scale

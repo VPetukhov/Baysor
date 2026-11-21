@@ -20,19 +20,21 @@ struct NoiseFitResult {
 
 /// Full details of confidence estimation, including per-molecule distances
 /// used by the noise model and the fitted posterior.
+template<class IdxT = NarrowMoleculeIndex>
 struct ConfidenceEstimationDetails {
     std::vector<double> edge_lengths;
     NoiseFitResult fit_result;
     int nn_id = 0;
     /// Unfiltered molecule-graph edges of the noise-model MRF, for reuse by
     /// build_molecule_graph()
-    AdjacencyResult adjacency;
+    AdjacencyResult<IdxT> adjacency;
 };
 
 /// Fit two-component mixture (signal vs noise) on KNN distances using MRF-regularized EM
+template<class IdxT = NarrowMoleculeIndex>
 NoiseFitResult fit_noise_probabilities(
     const std::vector<double>& edge_lengths,
-    const AdjList& adj_list,
+    const AdjList<IdxT>& adj_list,
     const std::vector<double>* min_confidence = nullptr,
     int max_iters = 10000,
     double tolerance = 0.005,
@@ -40,6 +42,7 @@ NoiseFitResult fit_noise_probabilities(
 );
 
 /// Estimate per-molecule confidence scores and append to MoleculeData
+template<class IdxT = NarrowMoleculeIndex>
 void append_confidence(
     MoleculeData& data,
     int nn_id,
@@ -47,10 +50,24 @@ void append_confidence(
 );
 
 /// Estimate confidence and return the full noise-model diagnostics.
-ConfidenceEstimationDetails estimate_confidence_details(
+template<class IdxT = NarrowMoleculeIndex>
+ConfidenceEstimationDetails<IdxT> estimate_confidence_details(
     const MoleculeData& data,
     int nn_id,
     double prior_confidence = 0.5
 );
+
+extern template NoiseFitResult fit_noise_probabilities<NarrowMoleculeIndex>(
+    const std::vector<double>&, const AdjList<NarrowMoleculeIndex>&,
+    const std::vector<double>*, int, double, bool);
+extern template NoiseFitResult fit_noise_probabilities<WideMoleculeIndex>(
+    const std::vector<double>&, const AdjList<WideMoleculeIndex>&,
+    const std::vector<double>*, int, double, bool);
+extern template ConfidenceEstimationDetails<NarrowMoleculeIndex>
+estimate_confidence_details<NarrowMoleculeIndex>(const MoleculeData&, int, double);
+extern template ConfidenceEstimationDetails<WideMoleculeIndex>
+estimate_confidence_details<WideMoleculeIndex>(const MoleculeData&, int, double);
+extern template void append_confidence<NarrowMoleculeIndex>(MoleculeData&, int, double);
+extern template void append_confidence<WideMoleculeIndex>(MoleculeData&, int, double);
 
 } // namespace baysor

@@ -30,7 +30,7 @@ int column_index(const std::vector<std::string>* names, const std::string& targe
 } // namespace
 
 Context::Context(const ReportInputs& inputs) : in(inputs), d(*inputs.data), st(inputs.settings) {
-    const int n = d.n_molecules();
+    const std::int64_t n = d.n_molecules();
     run = inputs.assignment != nullptr;
     box = points_bbox(d.x, d.y);
     if (box.width() <= 0) box.xmax = box.xmin + 1.0;
@@ -151,7 +151,7 @@ int Context::add_stain_window(const RasterWindow& w) {
 
 std::vector<Inset> plan_dataset_insets(const Context& c, int n_insets) {
     std::vector<Inset> out;
-    const int n = c.d.n_molecules();
+    const std::int64_t n = c.d.n_molecules();
     if (n == 0 || n_insets <= 0) return out;
     const double side = c.inset_side;
     const double f = side / 4.0;
@@ -427,7 +427,7 @@ void load_stains(Context& c) {
 MapRaster build_map_raster(const Context& c) {
     constexpr double kPi = 3.14159265358979323846;
     MapRaster m;
-    const int n = c.d.n_molecules();
+    const std::int64_t n = c.d.n_molecules();
     const double min_n = std::max(1, c.in.min_molecules_per_cell);
 
     // Molecule-level bandwidth: one cell radius; nothing smaller can be

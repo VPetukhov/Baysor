@@ -33,14 +33,18 @@ InitialParams<N> cell_centers_uniformly(
 /// Compute the molecule-graph edge list once (normalized points, Delaunay
 /// triangulation / kNN, canonical dedup), unfiltered. The result can be passed
 /// to build_molecule_graph() to avoid recomputing the triangulation.
-AdjacencyResult compute_molecule_adjacency(const MoleculeData& data);
+template<class IdxT = NarrowMoleculeIndex>
+AdjacencyResult<IdxT> compute_molecule_adjacency(const MoleculeData& data);
 
 /// Build the weighted molecule graph (CSR AdjList) from edges produced by
 /// compute_molecule_adjacency() or adjacency_list().
-AdjList build_molecule_graph_from_edges(const AdjacencyResult& edges, int n_molecules);
+template<class IdxT = NarrowMoleculeIndex>
+AdjList<IdxT> build_molecule_graph_from_edges(const AdjacencyResult<IdxT>& edges,
+                                              std::int64_t n_molecules);
 
 /// Build the molecule adjacency graph (MRF)
-AdjList build_molecule_graph(
+template<class IdxT = NarrowMoleculeIndex>
+AdjList<IdxT> build_molecule_graph(
     const MoleculeData& data,
     bool filter = true,
     bool use_local_gene_similarities = false,
@@ -49,14 +53,14 @@ AdjList build_molecule_graph(
     int n_gene_pcs = 0,
     /// Unfiltered edges from compute_molecule_adjacency() to reuse (then
     /// filtered here); ignored when the data has duplicate coordinates.
-    std::optional<AdjacencyResult> precomputed_edges = std::nullopt
+    std::optional<AdjacencyResult<IdxT>> precomputed_edges = std::nullopt
 );
 
 /// Full initialization of BmmData from molecule data (adj_list is moved in)
-template<int N>
-BmmData<N> initialize_bmm_data(
+template<int N, class IdxT>
+BmmData<N, IdxT> initialize_bmm_data(
     const MoleculeData& mol_data,
-    AdjList adj_list,
+    AdjList<IdxT> adj_list,
     int n_cells_init,
     double scale,
     const std::string& scale_std = "25%",
@@ -64,5 +68,20 @@ BmmData<N> initialize_bmm_data(
     int min_molecules_per_cell = 3,
     bool verbose = true
 );
+
+extern template AdjacencyResult<NarrowMoleculeIndex>
+compute_molecule_adjacency<NarrowMoleculeIndex>(const MoleculeData&);
+extern template AdjacencyResult<WideMoleculeIndex>
+compute_molecule_adjacency<WideMoleculeIndex>(const MoleculeData&);
+extern template AdjList<NarrowMoleculeIndex> build_molecule_graph_from_edges<NarrowMoleculeIndex>(
+    const AdjacencyResult<NarrowMoleculeIndex>&, std::int64_t);
+extern template AdjList<WideMoleculeIndex> build_molecule_graph_from_edges<WideMoleculeIndex>(
+    const AdjacencyResult<WideMoleculeIndex>&, std::int64_t);
+extern template AdjList<NarrowMoleculeIndex> build_molecule_graph<NarrowMoleculeIndex>(
+    const MoleculeData&, bool, bool, AdjacencyType, int, int,
+    std::optional<AdjacencyResult<NarrowMoleculeIndex>>);
+extern template AdjList<WideMoleculeIndex> build_molecule_graph<WideMoleculeIndex>(
+    const MoleculeData&, bool, bool, AdjacencyType, int, int,
+    std::optional<AdjacencyResult<WideMoleculeIndex>>);
 
 } // namespace baysor

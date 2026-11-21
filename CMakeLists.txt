@@ -38,6 +38,12 @@ option(BAYSOR_WITH_CUDA "Enable CUDA/GPU support" OFF)
 option(BAYSOR_WITH_TESTS "Build tests" OFF)
 option(BAYSOR_WITH_REPORTING "Build reporting/visualization support" ON)
 option(BAYSOR_WITH_COVERAGE "Instrument Baysor targets for gcov coverage" OFF)
+# Size/narrowing audit: -Wconversion -Wsign-conversion on Baysor's own sources
+# (third-party headers are included as system headers, so they stay quiet).
+# Build in its own directory, e.g.
+#   ./configure.sh --deps=conda --deps-dir=<deps> --with-tests --build \
+#       --build-dir=build-audit -DBAYSOR_NARROWING_WARNINGS=ON
+option(BAYSOR_NARROWING_WARNINGS "Warn about implicit size/index narrowing in Baysor sources" OFF)
 
 # Dependencies managed by vcpkg or find_package
 # Core (always required)
@@ -248,6 +254,7 @@ add_library(baysor_lib
     src/processing/models/adj_list.cpp
     src/processing/models/component.cpp
     src/processing/models/bmm_data.cpp
+    src/processing/models/molecule_index.cpp
 
     # Processing - data_processing
     src/processing/data_processing/triangulation.cpp
@@ -327,6 +334,14 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_compile_options(baysor_lib PRIVATE -Wno-stringop-overflow)
 endif()
 
+if(BAYSOR_NARROWING_WARNINGS AND NOT MSVC)
+    # Implicit narrowing of a molecule count, offset or ID is a correctness bug
+    # above 2^31; every warning here must be resolved or listed as intentional
+    # in notes/size-limits/molecule-ids-64.md.
+    target_compile_options(baysor_lib PRIVATE -Wconversion -Wsign-conversion)
+    target_compile_options(baysor_umap_wrappers PRIVATE -Wconversion -Wsign-conversion)
+endif()
+
 if(BAYSOR_WITH_CUDA)
     target_link_libraries(baysor_lib PUBLIC
         CUDA::cudart
@@ -341,6 +356,9 @@ add_executable(baysor
 
 target_link_libraries(baysor PRIVATE baysor_lib)
 target_compile_definitions(baysor PRIVATE BAYSOR_VERSION="${PROJECT_VERSION}")
+if(BAYSOR_NARROWING_WARNINGS AND NOT MSVC)
+    target_compile_options(baysor PRIVATE -Wconversion -Wsign-conversion)
+endif()
 
 # Provenance: the git commit is recorded in run_info.json and the log.
 # "unknown" in a source tarball without a git checkout.

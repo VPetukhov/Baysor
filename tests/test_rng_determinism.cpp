@@ -53,7 +53,7 @@ void finish_fixture(baysor::BmmData<2>& data, const std::vector<std::pair<int, i
         dst.push_back(d);
     }
     const std::vector<double> wt(edges.size(), 1.0);
-    data.adj_list = baysor::AdjList::from_edge_list(
+    data.adj_list = baysor::AdjList<>::from_edge_list(
         src.data(), dst.data(), wt.data(), static_cast<int>(edges.size()), n);
     data.max_component_guid = static_cast<int>(data.components.size());
     data.cluster_penalty_mult = 0.25;

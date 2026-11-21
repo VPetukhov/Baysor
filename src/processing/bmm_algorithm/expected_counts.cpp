@@ -9,13 +9,13 @@
 
 namespace baysor {
 
-void ExpectedCountsAccumulator::reset(int n) {
+void ExpectedCountsAccumulator::reset(std::int64_t n) {
     guid_.assign(static_cast<size_t>(n) * kSlots, 0);
     sum_.assign(static_cast<size_t>(n) * kSlots, 0.0f);
     noise_.assign(static_cast<size_t>(n), 0.0f);
 }
 
-void ExpectedCountsAccumulator::add_component(int mol, std::int32_t guid, float p) {
+void ExpectedCountsAccumulator::add_component(std::int64_t mol, std::int32_t guid, float p) {
     std::int32_t* g = guid_.data() + static_cast<size_t>(mol) * kSlots;
     float* s = sum_.data() + static_cast<size_t>(mol) * kSlots;
     int free_slot = -1, min_slot = 0;
@@ -37,9 +37,9 @@ void ExpectedCountsAccumulator::add_component(int mol, std::int32_t guid, float 
 }
 
 void ExpectedCountsAccumulator::merge(const ExpectedCountsAccumulator& other) {
-    const int n = size();
+    const std::int64_t n = size();
     parallel_for(0, n, 4096, [&](std::int64_t i) {
-        const int mol = static_cast<int>(i);
+        const std::int64_t mol = i;
         noise_[mol] += other.noise_[mol];
         for (int k = 0; k < kSlots; ++k) {
             const std::int32_t g = other.slot_guid(mol, k);
@@ -48,7 +48,7 @@ void ExpectedCountsAccumulator::merge(const ExpectedCountsAccumulator& other) {
     });
 }
 
-void expected_molecule_weights(const ExpectedCountsAccumulator& acc, int mol,
+void expected_molecule_weights(const ExpectedCountsAccumulator& acc, std::int64_t mol,
                                const std::unordered_map<int, int>& guid_to_cell,
                                int hard_cell, bool has_prior_segment,
                                const ExpectedCountsParams& params,
@@ -99,25 +99,25 @@ void expected_molecule_weights(const ExpectedCountsAccumulator& acc, int mol,
     for (auto& e : out) e.second = static_cast<float>(e.second / kept);
 }
 
-Eigen::SparseMatrix<float, Eigen::RowMajor> expected_count_matrix(
+CountMatrix expected_count_matrix(
     const ExpectedCountsAccumulator& acc,
     const std::unordered_map<int, int>& guid_to_cell,
     const std::vector<int>& assignment, const std::vector<int>& genes,
     const std::vector<int>& segment, int n_cells, int n_genes,
     const ExpectedCountsParams& params) {
-    const int n = acc.size();
+    const std::int64_t n = acc.size();
     constexpr std::int64_t kBlock = 16384;
     const int n_blocks = static_cast<int>((n + kBlock - 1) / kBlock);
 
     // Pass 1: final weights per molecule into per-block (cell, gene, w) lists
     struct Entry { std::int32_t cell; std::int32_t gene; float w; };
-    std::vector<std::vector<Entry>> block_entries(n_blocks);
+    std::vector<std::vector<Entry>> block_entries(static_cast<std::size_t>(n_blocks));
     parallel_for(0, n_blocks, 1, [&](std::int64_t blk) {
         std::vector<std::pair<int, float>> wts;
-        auto& out = block_entries[blk];
-        const int b = static_cast<int>(blk * kBlock);
-        const int e = static_cast<int>(std::min<std::int64_t>(n, b + kBlock));
-        for (int i = b; i < e; ++i) {
+        auto& out = block_entries[static_cast<std::size_t>(blk)];
+        const std::int64_t b = blk * kBlock;
+        const std::int64_t e = std::min<std::int64_t>(n, b + kBlock);
+        for (std::int64_t i = b; i < e; ++i) {
             const int g = genes[i];
             if (g < 0 || g >= n_genes) continue;
             const bool has_seg = !segment.empty() && segment[i] > 0;
@@ -128,17 +128,12 @@ Eigen::SparseMatrix<float, Eigen::RowMajor> expected_count_matrix(
         }
     });
 
-    // The count matrix uses Eigen's default int indices: at most 2^31 - 1
-    // non-zeros. Expected counts can have several entries per molecule (soft
-    // assignment over the history window), so whole slides can reach it.
+    // The count matrix uses 64-bit sparse indices (CountMatrix), so the
+    // number of non-zeros is limited by memory, not by 2^31.
     std::int64_t n_entries = 0;
     for (const auto& be : block_entries) n_entries += static_cast<std::int64_t>(be.size());
-    if (n_entries > static_cast<std::int64_t>(std::numeric_limits<int>::max())) {
-        throw std::length_error(
-            "expected counts need " + std::to_string(n_entries) +
-            " non-zeros, more than the 2,147,483,647 (2^31 - 1) the count-matrix "
-            "storage supports. Run with --no-expected-counts or split the slide "
-            "into spatial subsets.");
+    if (n_entries > static_cast<std::int64_t>(std::numeric_limits<std::int64_t>::max())) {
+        throw std::length_error("expected counts exceed the 64-bit entry count");
     }
 
     // Pass 2: bucket by cell (counting sort), then sum per (cell, gene)
@@ -169,9 +164,9 @@ Eigen::SparseMatrix<float, Eigen::RowMajor> expected_count_matrix(
         }
     });
 
-    Eigen::SparseMatrix<float, Eigen::RowMajor> mat(n_cells, n_genes);
-    std::vector<int> nnz(n_cells);
-    for (int c = 0; c < n_cells; ++c) nnz[c] = static_cast<int>(rows[c].size());
+    CountMatrix mat(n_cells, n_genes);
+    std::vector<std::int64_t> nnz(static_cast<std::size_t>(n_cells));
+    for (int c = 0; c < n_cells; ++c) nnz[c] = static_cast<std::int64_t>(rows[c].size());
     mat.reserve(nnz);
     for (int c = 0; c < n_cells; ++c)
         for (const auto& [g, v] : rows[c]) mat.insert(c, g) = v;

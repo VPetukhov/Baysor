@@ -369,7 +369,9 @@ PolygonCollection build_polygons_for_cells(
     const int n = static_cast<int>(pos_data.cols());
     if (n < 3) return {};
 
-    const int max_label = count_array(cell_labels, -1, /*drop_zero=*/true).size();
+    // Cell labels are 32-bit by design; a slide has far fewer cells than 2^31.
+    const int max_label =
+        static_cast<int>(count_array(cell_labels, -1, /*drop_zero=*/true).size());
     if (max_label <= 0) return {};
 
     const Eigen::MatrixXd pos2d = pos_data.topRows(2);

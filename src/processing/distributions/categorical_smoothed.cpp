@@ -24,7 +24,7 @@ thread_local SparseCountScratch g_sparse_count_scratch;
 template <typename GeneAccessor, typename WeightAccessor>
 void rebuild_sparse_counts(
     CategoricalSmoothed& params,
-    int n_points,
+    std::int64_t n_points,
     GeneAccessor gene_at,
     WeightAccessor weight_at
 ) {
@@ -37,7 +37,7 @@ void rebuild_sparse_counts(
     params.sum_counts = 0.0;
     params.n_genes = 0;
 
-    for (int i = 0; i < n_points; ++i) {
+    for (std::int64_t i = 0; i < n_points; ++i) {
         const int g = gene_at(i);
         if (g < 0 || g >= params.total_genes) continue;
 
@@ -142,18 +142,25 @@ double CategoricalSmoothed::pdf(int gene_id, bool use_smoothing) const {
 
 void CategoricalSmoothed::maximize(const int* gene_ids, int n, const double* confidences) {
     rebuild_sparse_counts(
-        *this, n,
-        [&](int i) { return gene_ids[i]; },
-        [&](int i) { return (confidences != nullptr) ? confidences[i] : 1.0; }
+        *this, static_cast<std::int64_t>(n),
+        [&](std::int64_t i) { return gene_ids[static_cast<std::size_t>(i)]; },
+        [&](std::int64_t i) {
+            return (confidences != nullptr) ? confidences[static_cast<std::size_t>(i)] : 1.0;
+        }
     );
 }
 
-void CategoricalSmoothed::maximize_indexed(const std::vector<int>& gene_ids, const int* ids, int n,
+template<class IdxT>
+void CategoricalSmoothed::maximize_indexed(const std::vector<int>& gene_ids, const IdxT* ids,
+                                           std::int64_t n,
                                            const std::vector<double>* confidences) {
     rebuild_sparse_counts(
         *this, n,
-        [&](int i) { return gene_ids[ids[i]]; },
-        [&](int i) { return (confidences != nullptr) ? (*confidences)[ids[i]] : 1.0; }
+        [&](std::int64_t i) { return gene_ids[static_cast<std::size_t>(ids[i])]; },
+        [&](std::int64_t i) {
+            return (confidences != nullptr)
+                       ? (*confidences)[static_cast<std::size_t>(ids[i])] : 1.0;
+        }
     );
 }
 
@@ -164,5 +171,11 @@ void CategoricalSmoothed::reset() {
     sum_counts = 0.0;
     n_genes = 0;
 }
+
+// Explicit instantiations of the molecule-ID-typed M-step
+template void CategoricalSmoothed::maximize_indexed<std::int32_t>(
+    const std::vector<int>&, const std::int32_t*, std::int64_t, const std::vector<double>*);
+template void CategoricalSmoothed::maximize_indexed<std::int64_t>(
+    const std::vector<int>&, const std::int64_t*, std::int64_t, const std::vector<double>*);
 
 } // namespace baysor

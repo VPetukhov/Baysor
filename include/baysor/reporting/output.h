@@ -99,28 +99,46 @@ void save_matrix_to_loom(const Eigen::SparseMatrix<float>& matrix,
                          const LoomColAttrs& col_attrs = {});
 
 /// Extra Loom layers (/layers/<name>), each n_cells x n_genes like `matrix`.
-using LoomLayers = std::vector<std::pair<std::string, const Eigen::SparseMatrix<float, Eigen::RowMajor>*>>;
+/// The StorageIndex of the layers matches the main matrix: 32-bit for the
+/// NCV/preview matrices, 64-bit for whole-slide count matrices.
+template<class StorageIndex>
+using LoomLayersT = std::vector<
+    std::pair<std::string, const Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>*>>;
+using LoomLayers = LoomLayersT<int>;
 
 /// `layers`: optional /layers/<name> datasets with the same layout as /matrix
 /// (the group is written only when there are layers).
-void save_matrix_to_loom(const Eigen::SparseMatrix<float, Eigen::RowMajor>& matrix,
+///
+/// The count-matrix entry type is the sparse StorageIndex: Eigen's default
+/// int32 cannot hold more than 2^31 - 1 non-zeros, which whole slides with
+/// ~5,000 transcripts per cell can exceed. `run` builds 64-bit count matrices
+/// (12 bytes per cell, 4 more per non-zero than int32); results are identical.
+template<class StorageIndex>
+void save_matrix_to_loom(const Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>& matrix,
                          const std::vector<std::string>& gene_names,
                          const std::vector<std::string>& cell_names,
                          const std::string& path,
                          const LoomColAttrs& col_attrs = {},
-                         const LoomLayers& layers = {});
+                         const LoomLayersT<StorageIndex>& layers = {});
 
 /// Save a count matrix in the 10x Genomics HDF5 layout. With
 /// `integer_values` (default) /matrix/data is int32 (values rounded); otherwise
 /// float32 (used for fractional matrices such as expected counts).
-void save_matrix_to_10x_h5(const Eigen::SparseMatrix<float>& matrix,
-                           const std::vector<std::string>& gene_names,
-                           const std::vector<std::string>& cell_names,
-                           const std::string& path,
-                           bool integer_values = true);
+template<class StorageIndex>
+void save_matrix_to_10x_h5(
+    const Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>& matrix,
+    const std::vector<std::string>& gene_names,
+    const std::vector<std::string>& cell_names,
+    const std::string& path,
+    bool integer_values = true);
 
 /// Save count matrix to TSV as a dense gene x cell table.
 /// Input matrix is n_cells x n_genes, matching the other count-matrix writers.
+template<class StorageIndex>
+void save_matrix_to_tsv(const Eigen::SparseMatrix<double, Eigen::RowMajor, StorageIndex>& matrix,
+                        const std::vector<std::string>& gene_names,
+                        const std::vector<std::string>& cell_names,
+                        const std::string& path);
 void save_matrix_to_tsv(const Eigen::SparseMatrix<double>& matrix,
                         const std::vector<std::string>& gene_names,
                         const std::vector<std::string>& cell_names,

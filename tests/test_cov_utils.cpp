@@ -574,7 +574,7 @@ TEST(Cov1Utils_JuliaIntDict, GrowAndCollisionProbing) {
 TEST(Cov1Utils_JuliaIntDict, EStep3DCoversBmmInstance) {
     // The 3-D E-step instantiates JuliaIntDoubleDict::for_each inside
     // expect_dirichlet_spatial<3>; exercise it through the public template.
-    using baysor::AdjList;
+    using AdjList = baysor::AdjList<>;
     using baysor::BmmData;
     using baysor::CategoricalSmoothed;
     using baysor::Component;

@@ -28,8 +28,8 @@ namespace baysor {
 
 // noise_composition_density: mean of 1/n_genes over components with non-trivial
 // composition mass, matching Julia's noise_composition_density.
-template<int N>
-static double noise_composition_density(const BmmData<N>& data) {
+template<int N, class IdxT>
+static double noise_composition_density(const BmmData<N, IdxT>& data) {
     if (data.components.empty()) return 0.0;
     double acc = 0.0;
     double n_comps = 0.0;
@@ -44,14 +44,14 @@ static double noise_composition_density(const BmmData<N>& data) {
 // Sizes the workspace for the current data and thread count, so that the
 // region phases below need no set-up barriers. Serial; call before entering
 // a region that runs them.
-template<int N>
-static void prepare_workspace(BmmData<N>& data) {
-    BmmWorkspace& ws = data.workspace;
-    const int n = data.n_molecules();
+template<int N, class IdxT>
+static void prepare_workspace(BmmData<N, IdxT>& data) {
+    BmmWorkspace<IdxT>& ws = data.workspace;
+    const std::int64_t n = data.n_molecules();
     const int nc = data.n_components();
     const int n_threads = thread_pool_size();
 
-    ws.new_assignment.resize(n);  // every molecule is written by the E-step
+    ws.new_assignment.resize(static_cast<std::size_t>(n));  // every molecule is written by the E-step
     ws.estep.resize(n_threads);
     // Fresh 16-slot dictionaries per E-step call: the table size persists
     // after a grow() and determines the slot order, so it must not leak from
@@ -62,13 +62,13 @@ static void prepare_workspace(BmmData<N>& data) {
         ws.cluster_mode_arena.assign(n_threads, std::vector<std::byte>(16384));
     }
     ws.split_scratch.resize(n_threads);
-    ws.mol_pos.resize(n);
+    ws.mol_pos.resize(static_cast<std::size_t>(n));
 
     // O(n) loops run over fixed molecule blocks claimed dynamically (a
     // preempted worker then delays a barrier by one small block at most).
     // The block layout depends on the thread count, the results do not.
     const std::int64_t n_blocks = std::clamp<std::int64_t>(
-        (static_cast<std::int64_t>(n) + 4095) / 4096, 1, 4LL * n_threads);
+        (n + 4095) / 4096, 1, 4LL * n_threads);
     ws.n_blocks = static_cast<int>(n_blocks);
     ws.block_len = std::max<std::int64_t>(1, (n + n_blocks - 1) / n_blocks);
     ws.group_hist.resize(static_cast<size_t>(n_blocks) * nc);  // nc only shrinks until the next call
@@ -81,8 +81,9 @@ static void prepare_workspace(BmmData<N>& data) {
 // the first output position of block blk in group c, groups in component
 // order and blocks in index order; offsets (nc + 1 entries) get the group
 // starts.
-static void block_counts_to_offsets(int* hist, int n_blocks, int nc, int* offsets) {
-    int pos = 0;
+static void block_counts_to_offsets(std::int64_t* hist, int n_blocks, int nc,
+                                    std::int64_t* offsets) {
+    std::int64_t pos = 0;
     for (int c = 0; c < nc; ++c) {
         offsets[c] = pos;
         for (int blk = 0; blk < n_blocks; ++blk) {
@@ -99,18 +100,18 @@ static void block_counts_to_offsets(int* hist, int n_blocks, int nc, int* offset
 // scatters its molecules in ascending order, so the result does not depend
 // on the number of workers. `after_prefix` runs in the single block of the
 // prefix sums (the group sizes are final there). Work-shared.
-template<int N>
-static void group_phase(ParallelRegion& region, BmmData<N>& data,
+template<int N, class IdxT>
+static void group_phase(ParallelRegion& region, BmmData<N, IdxT>& data,
                         const std::function<void()>& after_prefix = nullptr) {
-    BmmWorkspace& ws = data.workspace;
-    IdsByComponent& out = ws.ids_by_comp;
+    BmmWorkspace<IdxT>& ws = data.workspace;
+    IdsByComponent<IdxT>& out = ws.ids_by_comp;
     const std::vector<int>& assignment = data.assignment;
     const std::int64_t n = static_cast<std::int64_t>(assignment.size());
     const int nc = data.n_components();
     const std::int64_t len = ws.block_len;
-    int* hist = ws.group_hist.data();
-    region.for_each(0, ws.n_blocks, 1, [&](int blk) {
-        int* h = hist + static_cast<size_t>(blk) * nc;
+    std::int64_t* hist = ws.group_hist.data();
+    region.for_each(0, ws.n_blocks, 1, [&](std::int64_t blk) {
+        std::int64_t* h = hist + static_cast<size_t>(blk) * nc;
         std::fill(h, h + nc, 0);
         const std::int64_t e = std::min(n, (blk + 1) * len);
         for (std::int64_t i = blk * len; i < e; ++i) {
@@ -119,17 +120,17 @@ static void group_phase(ParallelRegion& region, BmmData<N>& data,
         }
     });
     region.single([&]() {
-        out.offsets.resize(nc + 1);
+        out.offsets.resize(static_cast<std::size_t>(nc) + 1);
         block_counts_to_offsets(hist, ws.n_blocks, nc, out.offsets.data());
-        out.ids.resize(out.offsets[nc]);
+        out.ids.resize(static_cast<std::size_t>(out.offsets[nc]));
         if (after_prefix) after_prefix();
     });
-    region.for_each(0, ws.n_blocks, 1, [&](int blk) {
-        int* h = hist + static_cast<size_t>(blk) * nc;
+    region.for_each(0, ws.n_blocks, 1, [&](std::int64_t blk) {
+        std::int64_t* h = hist + static_cast<size_t>(blk) * nc;
         const std::int64_t e = std::min(n, (blk + 1) * len);
         for (std::int64_t i = blk * len; i < e; ++i) {
             const int f = assignment[i];
-            if (f > 0 && f <= nc) out.ids[h[f - 1]++] = static_cast<int>(i);
+            if (f > 0 && f <= nc) out.ids[h[f - 1]++] = static_cast<IdxT>(i);
         }
     });
 }
@@ -139,8 +140,8 @@ static void group_phase(ParallelRegion& region, BmmData<N>& data,
 // ============================================================================
 
 // After an M-step. Serial.
-template<int N>
-static void update_noise_density(BmmData<N>& data) {
+template<int N, class IdxT>
+static void update_noise_density(BmmData<N, IdxT>& data) {
     data.noise_density = data.noise_position_density * noise_composition_density(data);
     if (std::isinf(data.noise_density) || std::isnan(data.noise_density)) {
         spdlog::warn("Unexpected noise density: {}", data.noise_density);
@@ -151,18 +152,18 @@ static void update_noise_density(BmmData<N>& data) {
 // M-step from workspace.ids_by_comp, the grouping of the current assignment;
 // cluster_per_cell must have one entry per component when molecule clusters
 // are used, and update_noise_density() must follow. Work-shared.
-template<int N>
-static void maximize_phase(ParallelRegion& region, BmmData<N>& data,
+template<int N, class IdxT>
+static void maximize_phase(ParallelRegion& region, BmmData<N, IdxT>& data,
                            bool freeze_composition, bool freeze_position) {
-    BmmWorkspace& ws = data.workspace;
+    BmmWorkspace<IdxT>& ws = data.workspace;
     const std::vector<double>* nuc_probs =
         data.nuclei_prob_per_molecule.empty() ? nullptr : &data.nuclei_prob_per_molecule;
 
     // Small chunks of a few cells: per-cell work varies widely with the cell
     // size, and preemption on shared hosts is the dominant source of imbalance.
     region.for_each(0, data.n_components(), 2, [&](int ci, int w) {
-        const int* mol_ids = ws.ids_by_comp.begin(ci);
-        int np = ws.ids_by_comp.size(ci);
+        const IdxT* mol_ids = ws.ids_by_comp.begin(ci);
+        const std::int64_t np = ws.ids_by_comp.size(ci);
 
         data.components[ci].maximize_indexed(
             data.position_data,
@@ -183,7 +184,7 @@ static void maximize_phase(ParallelRegion& region, BmmData<N>& data,
             auto& arena = ws.cluster_mode_arena[w];
             std::pmr::monotonic_buffer_resource res(arena.data(), arena.size());
             std::pmr::unordered_map<int, int> cnt(&res);
-            for (int k = 0; k < np; ++k) {
+            for (std::int64_t k = 0; k < np; ++k) {
                 cnt[data.cluster_per_molecule[mol_ids[k]]]++;
             }
             int best = 0, best_cnt = 0;
@@ -195,8 +196,8 @@ static void maximize_phase(ParallelRegion& region, BmmData<N>& data,
     });
 }
 
-template<int N>
-void maximize(BmmData<N>& data, bool freeze_composition, bool freeze_position) {
+template<int N, class IdxT>
+void maximize(BmmData<N, IdxT>& data, bool freeze_composition, bool freeze_position) {
     prepare_workspace(data);
     if (!data.cluster_per_molecule.empty()) {
         data.cluster_per_cell.resize(data.n_components());
@@ -213,13 +214,13 @@ void maximize(BmmData<N>& data, bool freeze_composition, bool freeze_position) {
 // Port of Julia lines 81-102 in bmm_algorithm.jl
 // ============================================================================
 
-template<int N>
+template<int N, class IdxT>
 static void adjust_densities_by_prior_segmentation(
     std::vector<double>& denses,
     const std::vector<int>& adj_classes,
     int segment_id,
     int largest_cell_id,      // 1-based component ID
-    const BmmData<N>& data,
+    const BmmData<N, IdxT>& data,
     double seg_prior_pow,     // psc * exp(3 psc), loop-invariant
     double sqrt_one_m_psc     // pow(1 - psc, 0.5), loop-invariant
 ) {
@@ -292,8 +293,8 @@ static constexpr std::int64_t kEstepChunkSize = 256;
 // Add the normalised E-step probabilities of one molecule to the expected
 // counts. `classes` are 1-based components (0 = noise); a molecule with no
 // candidate or a vanishing total counts as noise. Reads the scores only.
-template<int N>
-static void add_expected_counts(const BmmData<N>& data, int mol_id,
+template<int N, class IdxT>
+static void add_expected_counts(const BmmData<N, IdxT>& data, std::int64_t mol_id,
                                 const std::vector<int>& classes,
                                 const std::vector<double>& denses, double sum_d) {
     ExpectedCountsAccumulator& acc = *data.expected_counts;
@@ -311,17 +312,17 @@ static void add_expected_counts(const BmmData<N>& data, int mol_id,
 
 // E-step over all molecules into workspace.new_assignment. Work-shared:
 // every participant of the region must call it.
-template<int N>
-static void estep_phase(ParallelRegion& region, BmmData<N>& data, bool stochastic,
+template<int N, class IdxT>
+static void estep_phase(ParallelRegion& region, BmmData<N, IdxT>& data, bool stochastic,
                         std::uint64_t rng_salt) {
-    int n = data.n_molecules();
+    const std::int64_t n = data.n_molecules();
     bool has_segments = !data.segment_per_molecule.empty();
     bool has_clusters  = !data.cluster_per_molecule.empty();
 
     // Jacobi update: data.assignment is not written during the parallel
     // phase (results go to new_assignment), so it is read in place.
     const std::vector<int>& old_assignment = data.assignment;
-    BmmWorkspace& ws = data.workspace;
+    BmmWorkspace<IdxT>& ws = data.workspace;
     std::vector<int>& new_assignment = ws.new_assignment;
 
     // Loop-invariant factors of adjust_densities_by_prior_segmentation
@@ -343,7 +344,7 @@ static void estep_phase(ParallelRegion& region, BmmData<N>& data, bool stochasti
         auto& adj_weights  = ws.estep[ti].adj_weights;
         auto& denses       = ws.estep[ti].denses;
 
-        for (int mol_id = static_cast<int>(chunk_begin); mol_id < static_cast<int>(chunk_end); ++mol_id) {
+        for (std::int64_t mol_id = chunk_begin; mol_id < chunk_end; ++mol_id) {
             // ---- aggregate_adjacent_component_weights ----
             // Sum the neighbour weights per class in first-seen order (linear
             // search; typically 1-3 classes). The Julia Dict slot order
@@ -353,13 +354,13 @@ static void estep_phase(ParallelRegion& region, BmmData<N>& data, bool stochasti
             adj_classes.clear();
             adj_weights.clear();
 
-            int  nc_adj = data.adj_list.neighbor_count(mol_id);
-            const int32_t* nb_ids  = data.adj_list.neighbor_ids(mol_id);
+            const std::int64_t nc_adj = data.adj_list.neighbor_count(mol_id);
+            const IdxT* nb_ids  = data.adj_list.neighbor_ids(mol_id);
             const double*  nb_wts  = data.adj_list.neighbor_weights(mol_id);
 
             double bg_comp_weight = 0.0;
-            for (int ai = 0; ai < nc_adj; ++ai) {
-                int nb   = nb_ids[ai];
+            for (std::int64_t ai = 0; ai < nc_adj; ++ai) {
+                const std::int64_t nb = nb_ids[ai];
                 int c_id = old_assignment[nb];
                 double cw = nb_wts[ai];
                 if (c_id == 0) {
@@ -389,7 +390,7 @@ static void estep_phase(ParallelRegion& region, BmmData<N>& data, bool stochasti
                 });
             }
 
-            int n_adj = static_cast<int>(adj_classes.size());
+            const int n_adj = static_cast<int>(adj_classes.size());
             if (n_adj == 0 && data.confidence[mol_id] >= 1.0) {
                 // No adjacent cells and high confidence → stays noise
                 new_assignment[mol_id] = 0;
@@ -462,7 +463,7 @@ static void estep_phase(ParallelRegion& region, BmmData<N>& data, bool stochasti
 
             // Prior segmentation adjustment
             if (has_segments && segment_id > 0 && largest_cell_id > 0) {
-                adjust_densities_by_prior_segmentation<N>(
+                adjust_densities_by_prior_segmentation<N, IdxT>(
                     denses, adj_classes, segment_id, largest_cell_id, data,
                     seg_prior_pow, sqrt_one_m_psc);
             }
@@ -482,7 +483,7 @@ static void estep_phase(ParallelRegion& region, BmmData<N>& data, bool stochasti
             for (double d : denses) sum_d += d;
 
             if (data.expected_counts_active) {
-                add_expected_counts<N>(data, mol_id, adj_classes, denses, sum_d);
+                add_expected_counts<N, IdxT>(data, mol_id, adj_classes, denses, sum_d);
             }
 
             if (sum_d < 1e-100) {
@@ -503,9 +504,9 @@ static void estep_phase(ParallelRegion& region, BmmData<N>& data, bool stochasti
 
 // Apply workspace.new_assignment; returns the number of changed molecules
 // (the same value on every participant). Work-shared.
-template<int N>
-static std::int64_t apply_phase(ParallelRegion& region, BmmData<N>& data) {
-    BmmWorkspace& ws = data.workspace;
+template<int N, class IdxT>
+static std::int64_t apply_phase(ParallelRegion& region, BmmData<N, IdxT>& data) {
+    BmmWorkspace<IdxT>& ws = data.workspace;
     const std::int64_t n = data.n_molecules();
     const int n_blocks = ws.n_blocks;
     const std::int64_t len = ws.block_len;
@@ -513,7 +514,7 @@ static std::int64_t apply_phase(ParallelRegion& region, BmmData<N>& data) {
     if (data.segment_per_molecule.empty()) {
         // Without prior segments assign() only stores the value: count the
         // changes in parallel and swap the vectors.
-        region.for_each(0, n_blocks, 1, [&](int blk) {
+        region.for_each(0, n_blocks, 1, [&](std::int64_t blk) {
             std::int64_t cnt = 0;
             const std::int64_t e = std::min(n, (blk + 1) * len);
             for (std::int64_t i = blk * len; i < e; ++i) {
@@ -537,10 +538,10 @@ static std::int64_t apply_phase(ParallelRegion& region, BmmData<N>& data) {
     // operations by component (counting sort, stable), then replay every
     // component's operations in parallel.
     const int nc = data.n_components();
-    int* hist = ws.group_hist.data();
-    region.for_each(0, n_blocks, 1, [&](int blk) {
-        auto& out = ws.changed[blk].ids;
-        int* h = hist + static_cast<size_t>(blk) * nc;
+    std::int64_t* hist = ws.group_hist.data();
+    region.for_each(0, n_blocks, 1, [&](std::int64_t blk) {
+        auto& out = ws.changed[static_cast<std::size_t>(blk)].ids;
+        std::int64_t* h = hist + static_cast<size_t>(blk) * nc;
         out.clear();
         std::fill(h, h + nc, 0);
         const std::int64_t e = std::min(n, (blk + 1) * len);
@@ -548,7 +549,7 @@ static std::int64_t apply_phase(ParallelRegion& region, BmmData<N>& data) {
             const int old_c = data.assignment[i];
             const int new_c = ws.new_assignment[i];
             if (old_c == new_c) continue;
-            out.push_back(static_cast<int>(i));
+            out.push_back(static_cast<IdxT>(i));
             if (data.segment_per_molecule[i] <= 0) continue;
             if (new_c > 0) h[new_c - 1]++;
             if (old_c > 0) h[old_c - 1]++;
@@ -556,28 +557,29 @@ static std::int64_t apply_phase(ParallelRegion& region, BmmData<N>& data) {
     });
     region.single([&]() {
         block_counts_to_offsets(hist, n_blocks, nc, ws.seg_op_offsets.data());
-        ws.seg_ops.resize(ws.seg_op_offsets[nc]);
+        ws.seg_ops.resize(static_cast<std::size_t>(ws.seg_op_offsets[nc]));
         ws.n_changed = 0;
         for (const auto& c : ws.changed) ws.n_changed += static_cast<std::int64_t>(c.ids.size());
     });
     // Operation code: mol + 1 for ++ (molecule enters), -(mol + 1) for --.
-    region.for_each(0, n_blocks, 1, [&](int blk) {
-        int* h = hist + static_cast<size_t>(blk) * nc;
-        for (int mol : ws.changed[blk].ids) {
-            const int old_c = data.assignment[mol];
-            const int new_c = ws.new_assignment[mol];
-            if (data.segment_per_molecule[mol] > 0) {
+    region.for_each(0, n_blocks, 1, [&](std::int64_t blk) {
+        std::int64_t* h = hist + static_cast<size_t>(blk) * nc;
+        for (IdxT mol : ws.changed[static_cast<std::size_t>(blk)].ids) {
+            const int old_c = data.assignment[static_cast<std::size_t>(mol)];
+            const int new_c = ws.new_assignment[static_cast<std::size_t>(mol)];
+            if (data.segment_per_molecule[static_cast<std::size_t>(mol)] > 0) {
                 if (new_c > 0) ws.seg_ops[h[new_c - 1]++] = mol + 1;
                 if (old_c > 0) ws.seg_ops[h[old_c - 1]++] = -(mol + 1);
             }
-            data.assignment[mol] = new_c;
+            data.assignment[static_cast<std::size_t>(mol)] = new_c;
         }
     });
     region.for_each(0, nc, 4, [&](int c) {
         auto& seg_map = data.components[c].n_molecules_per_segment;
-        for (int k = ws.seg_op_offsets[c]; k < ws.seg_op_offsets[c + 1]; ++k) {
-            const int op = ws.seg_ops[k];
-            const int seg_id = data.segment_per_molecule[(op > 0 ? op : -op) - 1];
+        for (std::int64_t k = ws.seg_op_offsets[c]; k < ws.seg_op_offsets[c + 1]; ++k) {
+            const IdxT op = ws.seg_ops[static_cast<std::size_t>(k)];
+            const std::int64_t mol = (op > 0 ? op : -op) - 1;
+            const int seg_id = data.segment_per_molecule[static_cast<std::size_t>(mol)];
             if (op > 0) {
                 seg_map[seg_id]++;
             } else {
@@ -592,8 +594,9 @@ static std::int64_t apply_phase(ParallelRegion& region, BmmData<N>& data) {
     return ws.n_changed;
 }
 
-template<int N>
-EstepStats expect_dirichlet_spatial(BmmData<N>& data, bool stochastic, std::uint64_t rng_salt) {
+template<int N, class IdxT>
+EstepStats expect_dirichlet_spatial(BmmData<N, IdxT>& data, bool stochastic,
+                                    std::uint64_t rng_salt) {
     std::int64_t n_changed = 0;
     prepare_workspace(data);
     parallel_region([&](ParallelRegion& region) {
@@ -612,9 +615,9 @@ EstepStats expect_dirichlet_spatial(BmmData<N>& data, bool stochastic, std::uint
 // workspace.ids_by_comp, the grouping of the current assignment): fills
 // workspace.id_map (old 1-based → new 1-based, 0 = dropped) and returns true
 // when anything is dropped. Serial.
-template<int N>
-static bool drop_decide(BmmData<N>& data, int min_n_samples) {
-    BmmWorkspace& ws = data.workspace;
+template<int N, class IdxT>
+static bool drop_decide(BmmData<N, IdxT>& data, int min_n_samples) {
+    BmmWorkspace<IdxT>& ws = data.workspace;
     const int nc = data.n_components();
     ws.id_map.assign(nc, 0);
     int new_idx = 0;
@@ -630,16 +633,16 @@ static bool drop_decide(BmmData<N>& data, int min_n_samples) {
 // remap the assignment, compact the components and regroup, so that on
 // return workspace.ids_by_comp is again the grouping of the current
 // assignment. Work-shared.
-template<int N>
-static void drop_apply_phase(ParallelRegion& region, BmmData<N>& data) {
-    BmmWorkspace& ws = data.workspace;
+template<int N, class IdxT>
+static void drop_apply_phase(ParallelRegion& region, BmmData<N, IdxT>& data) {
+    BmmWorkspace<IdxT>& ws = data.workspace;
     if (!ws.dropping) return;
     const int nc = data.n_components();
     const std::int64_t n = data.n_molecules();
     const std::int64_t len = ws.block_len;
 
     // Remap assignment
-    region.for_each(0, ws.n_blocks, 1, [&](int blk) {
+    region.for_each(0, ws.n_blocks, 1, [&](std::int64_t blk) {
         const std::int64_t e = std::min(n, (blk + 1) * len);
         for (std::int64_t i = blk * len; i < e; ++i) {
             int& a = data.assignment[i];
@@ -670,8 +673,8 @@ static void drop_apply_phase(ParallelRegion& region, BmmData<N>& data) {
     group_phase(region, data);
 }
 
-template<int N>
-void drop_unused_components(BmmData<N>& data, int min_n_samples) {
+template<int N, class IdxT>
+void drop_unused_components(BmmData<N, IdxT>& data, int min_n_samples) {
     prepare_workspace(data);
     parallel_region([&](ParallelRegion& region) {
         group_phase(region, data, [&]() {
@@ -688,16 +691,16 @@ void drop_unused_components(BmmData<N>& data, int min_n_samples) {
 // Reassign all but the largest connected component of every cell to noise.
 // workspace.ids_by_comp must be the grouping of the current assignment; on
 // return it is stale. Work-shared.
-template<int N>
-static void split_phase(ParallelRegion& region, BmmData<N>& data) {
-    BmmWorkspace& ws = data.workspace;
+template<int N, class IdxT>
+static void split_phase(ParallelRegion& region, BmmData<N, IdxT>& data) {
+    BmmWorkspace<IdxT>& ws = data.workspace;
 
     // Position of each molecule inside its cell's id list. Every molecule
     // belongs to one cell, so the writes of different cells are disjoint and
     // one shared array replaces a per-cell hash map. A neighbour passes the
     // assignment check below only if it is in the same cell, i.e. in
     // mol_ids, so the lookup always hits.
-    std::vector<int>& mol_pos = ws.mol_pos;  // sized by prepare_workspace
+    std::vector<IdxT>& mol_pos = ws.mol_pos;  // sized by prepare_workspace
 
     // At confidence 1 molecules with a prior label are never detached here:
     // enforce_prior_consistency() keeps their segment in one piece.
@@ -712,38 +715,38 @@ static void split_phase(ParallelRegion& region, BmmData<N>& data) {
         auto& queue = scratch.queue;
         auto& cc_size = scratch.cc_size;
 
-        const int* mol_ids = ws.ids_by_comp.begin(cell_id_0);
-        const int nm = ws.ids_by_comp.size(cell_id_0);
+        const IdxT* mol_ids = ws.ids_by_comp.begin(cell_id_0);
+        const std::int64_t nm = ws.ids_by_comp.size(cell_id_0);
         if (nm <= 1) return;
 
         int cell_id_1 = cell_id_0 + 1;  // 1-based
 
         // Fast lookup: mol_id → position in mol_ids
-        for (int k = 0; k < nm; ++k) {
-            mol_pos[mol_ids[k]] = k;
+        for (std::int64_t k = 0; k < nm; ++k) {
+            mol_pos[static_cast<std::size_t>(mol_ids[k])] = static_cast<IdxT>(k);
         }
 
         // BFS to find connected components among mol_ids
-        label.assign(nm, -1);
+        label.assign(static_cast<std::size_t>(nm), -1);
         int n_cc = 0;
 
-        for (int start = 0; start < nm; ++start) {
+        for (std::int64_t start = 0; start < nm; ++start) {
             if (label[start] >= 0) continue;
             label[start] = n_cc;
             queue.clear();
-            queue.push_back(start);
+            queue.push_back(static_cast<IdxT>(start));  // a cell holds at most nm <= n molecules
 
-            for (size_t head = 0; head < queue.size(); ++head) {
-                int k = queue[head];
-                int mol = mol_ids[k];
-                int nc_adj = data.adj_list.neighbor_count(mol);
-                const int32_t* nb_ids = data.adj_list.neighbor_ids(mol);
-                for (int ai = 0; ai < nc_adj; ++ai) {
-                    int nb = nb_ids[ai];
-                    if (data.assignment[nb] != cell_id_1) continue;
-                    int nk = mol_pos[nb];
-                    if (label[nk] >= 0) continue;
-                    label[nk] = n_cc;
+            for (std::size_t head = 0; head < queue.size(); ++head) {
+                const IdxT k = queue[head];
+                const std::int64_t mol = mol_ids[k];
+                const std::int64_t nc_adj = data.adj_list.neighbor_count(mol);
+                const IdxT* nb_ids = data.adj_list.neighbor_ids(mol);
+                for (std::int64_t ai = 0; ai < nc_adj; ++ai) {
+                    const std::int64_t nb = nb_ids[ai];
+                    if (data.assignment[static_cast<std::size_t>(nb)] != cell_id_1) continue;
+                    const IdxT nk = mol_pos[static_cast<std::size_t>(nb)];
+                    if (label[static_cast<std::size_t>(nk)] >= 0) continue;
+                    label[static_cast<std::size_t>(nk)] = static_cast<IdxT>(n_cc);
                     queue.push_back(nk);
                 }
             }
@@ -753,15 +756,16 @@ static void split_phase(ParallelRegion& region, BmmData<N>& data) {
         if (n_cc <= 1) return;
 
         // Find largest connected component
-        cc_size.assign(n_cc, 0);
-        for (int l : label) cc_size[l]++;
-        int largest_cc = static_cast<int>(
+        cc_size.assign(static_cast<std::size_t>(n_cc), 0);
+        for (IdxT l : label) cc_size[static_cast<std::size_t>(l)]++;
+        const IdxT largest_cc = static_cast<IdxT>(
             std::max_element(cc_size.begin(), cc_size.end()) - cc_size.begin());
 
         // Reassign non-largest CC molecules to noise
-        for (int k = 0; k < nm; ++k) {
-            if (label[k] != largest_cc) {
-                if (keep_prior && data.segment_per_molecule[mol_ids[k]] > 0) continue;
+        for (std::int64_t k = 0; k < nm; ++k) {
+            if (label[static_cast<std::size_t>(k)] != largest_cc) {
+                if (keep_prior &&
+                    data.segment_per_molecule[static_cast<std::size_t>(mol_ids[k])] > 0) continue;
                 scratch.dropped.push_back(mol_ids[k]);
             }
         }
@@ -769,13 +773,13 @@ static void split_phase(ParallelRegion& region, BmmData<N>& data) {
 
     region.for_each(0, region.n_workers(), 1, [&](int w) {
         auto& dropped = ws.split_scratch[w].dropped;
-        for (int mol : dropped) data.assignment[mol] = 0;
+        for (IdxT mol : dropped) data.assignment[static_cast<std::size_t>(mol)] = 0;
         dropped.clear();
     });
 }
 
-template<int N>
-void split_cells_by_connected_components(BmmData<N>& data) {
+template<int N, class IdxT>
+void split_cells_by_connected_components(BmmData<N, IdxT>& data) {
     if (data.n_components() == 0) return;
     prepare_workspace(data);
     parallel_region([&](ParallelRegion& region) {
@@ -796,8 +800,8 @@ void split_cells_by_connected_components(BmmData<N>& data) {
 // segment with no molecule in any component goes to noise. Serial, so the
 // result does not depend on the thread count. No-op at psc < 1 or without a
 // prior.
-template<int N>
-static void enforce_prior_consistency(BmmData<N>& data) {
+template<int N, class IdxT>
+static void enforce_prior_consistency(BmmData<N, IdxT>& data) {
     if (data.prior_seg_confidence < 1.0 || data.segment_per_molecule.empty()) return;
 
     std::unordered_map<int, std::pair<int, int>> best;  // seg -> (component, count)
@@ -810,8 +814,9 @@ static void enforce_prior_consistency(BmmData<N>& data) {
         }
     }
 
-    for (int i = 0; i < data.n_molecules(); ++i) {
-        const int seg = data.segment_per_molecule[i];
+    const std::int64_t n_mols = data.n_molecules();
+    for (std::int64_t i = 0; i < n_mols; ++i) {
+        const int seg = data.segment_per_molecule[static_cast<std::size_t>(i)];
         if (seg <= 0) continue;
         auto it = best.find(seg);
         data.assign(i, (it == best.end()) ? 0 : it->second.first);
@@ -822,14 +827,14 @@ static void enforce_prior_consistency(BmmData<N>& data) {
 // estimate_assignment_by_history
 // ============================================================================
 
-template<int N>
+template<int N, class IdxT>
 std::pair<std::vector<int>, std::vector<double>>
-estimate_assignment_by_history(const BmmData<N>& data) {
-    int n = data.n_molecules();
+estimate_assignment_by_history(const BmmData<N, IdxT>& data) {
+    const std::int64_t n = data.n_molecules();
 
     if (data.assignment_history.empty()) {
         // Fallback: return current assignment with 0.5 confidence
-        std::vector<double> conf(n, 0.5);
+        std::vector<double> conf(static_cast<std::size_t>(n), 0.5);
         return {data.assignment, conf};
     }
 
@@ -839,11 +844,11 @@ estimate_assignment_by_history(const BmmData<N>& data) {
         guid_map[data.components[i].guid] = i + 1;
     }
 
-    const AssignmentHistory& history = data.assignment_history;
+    const AssignmentHistory<IdxT>& history = data.assignment_history;
     const int n_hist = static_cast<int>(history.size());
 
-    std::vector<int> reassignment(n, 0);
-    std::vector<double> match_frac(n, 0.0);
+    std::vector<int> reassignment(static_cast<std::size_t>(n), 0);
+    std::vector<double> match_frac(static_cast<std::size_t>(n), 0.0);
 
     // Parallel over fixed blocks of molecules. Each block reconstructs its
     // molecules' rows from the newest entry and the backward deltas (sorted
@@ -852,25 +857,26 @@ estimate_assignment_by_history(const BmmData<N>& data) {
     // (libstdc++'s iteration order, hence the tie-break, does not depend on
     // the allocator).
     constexpr std::int64_t kBlock = 4096;
-    parallel_for(0, (static_cast<std::int64_t>(n) + kBlock - 1) / kBlock, 1, [&](std::int64_t blk) {
-        const int b = static_cast<int>(blk * kBlock);
-        const int e = static_cast<int>(std::min<std::int64_t>(n, b + kBlock));
+    parallel_for(0, (n + kBlock - 1) / kBlock, 1, [&](std::int64_t blk) {
+        const std::int64_t b = blk * kBlock;
+        const std::int64_t e = std::min<std::int64_t>(n, b + kBlock);
 
         std::vector<size_t> cursor(std::max(n_hist - 1, 0));
         for (int t = 0; t + 1 < n_hist; ++t) {
             const auto& d = history.changes_after(t);
             cursor[t] = static_cast<size_t>(std::lower_bound(d.begin(), d.end(), b,
-                [](const AssignmentHistory::Change& c, int mol) { return c.mol < mol; }) - d.begin());
+                [](const typename AssignmentHistory<IdxT>::Change& c, std::int64_t mol) {
+                    return c.mol < mol; }) - d.begin());
         }
         std::vector<int> row(n_hist);
         std::vector<std::byte> arena(4096);
 
-        for (int i = b; i < e; ++i) {
+        for (std::int64_t i = b; i < e; ++i) {
             row[n_hist - 1] = history.back()[i];
             for (int t = n_hist - 2; t >= 0; --t) {
                 const auto& d = history.changes_after(t);
                 size_t& c = cursor[t];
-                if (c < d.size() && d[c].mol == i) {
+                if (c < d.size() && static_cast<std::int64_t>(d[c].mol) == i) {
                     row[t] = d[c].value;
                     ++c;
                 } else {
@@ -897,8 +903,9 @@ estimate_assignment_by_history(const BmmData<N>& data) {
             }
 
             auto it = guid_map.find(best_guid);
-            reassignment[i] = (it != guid_map.end()) ? it->second : 0;
-            match_frac[i] = (valid > 0) ? static_cast<double>(best_cnt) / valid : 0.0;
+            reassignment[static_cast<std::size_t>(i)] = (it != guid_map.end()) ? it->second : 0;
+            match_frac[static_cast<std::size_t>(i)] =
+                (valid > 0) ? static_cast<double>(best_cnt) / valid : 0.0;
         }
     });
 
@@ -909,8 +916,8 @@ estimate_assignment_by_history(const BmmData<N>& data) {
 // bmm — main EM loop
 // ============================================================================
 
-template<int N>
-void bmm(BmmData<N>& data,
+template<int N, class IdxT>
+void bmm(BmmData<N, IdxT>& data,
          int min_molecules_drop, int n_iters,
          int assignment_history_depth, bool verbose,
          int component_split_step, bool refine,
@@ -927,7 +934,7 @@ void bmm(BmmData<N>& data,
     // Simplified: report at >=1, >=drop_thresh, >=disp_thresh (omit duplicates).
     // This gives comparable output to Julia's tracer thresholds.
     // Called right after an M-step: the per-cell counts come from its grouping.
-    BmmWorkspace& ws = data.workspace;
+    BmmWorkspace<IdxT>& ws = data.workspace;
 
     // Per-iteration diagnostics. The values are shared by the debug log line
     // and the progress bar; `format_diag` keeps the historical text format.
@@ -940,13 +947,15 @@ void bmm(BmmData<N>& data,
     auto compute_diag = [&]() -> DiagStats {
         DiagStats st;
         for (int c = 0; c < data.n_components(); ++c) {
-            const int m = ws.ids_by_comp.size(c);
+            const std::int64_t m = ws.ids_by_comp.size(c);
             if (m >= 1)                   ++st.n1;
             if (m >= min_molecules_drop)  ++st.nd;
             if (m >= disp_thresh)         ++st.ndisp;
         }
-        const int n_noise = data.n_molecules() - static_cast<int>(ws.ids_by_comp.ids.size());
-        st.noise_pct = 100.0 * n_noise / std::max(data.n_molecules(), 1);
+        const std::int64_t n_noise =
+            data.n_molecules() - static_cast<std::int64_t>(ws.ids_by_comp.ids.size());
+        st.noise_pct = 100.0 * static_cast<double>(n_noise) /
+                      static_cast<double>(std::max<std::int64_t>(data.n_molecules(), 1));
         return st;
     };
     auto format_diag = [&](const DiagStats& st) -> std::string {
@@ -1008,7 +1017,7 @@ void bmm(BmmData<N>& data,
     ExpectedCountsAccumulator* const expected = data.expected_counts;
     if (expected) expected->reset(data.n_molecules());
 
-    auto guid_of = [&](int i) {
+    auto guid_of = [&](std::int64_t i) {
         const int a = data.assignment[i];
         return (a > 0) ? data.components[a - 1].guid : 0;
     };
@@ -1119,7 +1128,8 @@ void bmm(BmmData<N>& data,
         trace_n_components(data, disp_thresh, ws.ids_by_comp);
 
         // Fraction of changed assignments (plateau rule)
-        change_fracs.push_back(static_cast<double>(n_changed) / std::max(data.n_molecules(), 1));
+        change_fracs.push_back(static_cast<double>(n_changed) /
+                                static_cast<double>(std::max<std::int64_t>(data.n_molecules(), 1)));
         check_plateau(iter);
 
         if (verbose) {
@@ -1181,18 +1191,32 @@ void bmm(BmmData<N>& data,
     }
 }
 
-// Explicit instantiations
-template void bmm<2>(BmmData<2>&, int, int, int, bool, int, bool, bool, bool, bool, int, BmmLoopControl*);
-template void bmm<3>(BmmData<3>&, int, int, int, bool, int, bool, bool, bool, bool, int, BmmLoopControl*);
-template EstepStats expect_dirichlet_spatial<2>(BmmData<2>&, bool, std::uint64_t);
-template EstepStats expect_dirichlet_spatial<3>(BmmData<3>&, bool, std::uint64_t);
-template void maximize<2>(BmmData<2>&, bool, bool);
-template void maximize<3>(BmmData<3>&, bool, bool);
-template void drop_unused_components<2>(BmmData<2>&, int);
-template void drop_unused_components<3>(BmmData<3>&, int);
-template void split_cells_by_connected_components<2>(BmmData<2>&);
-template void split_cells_by_connected_components<3>(BmmData<3>&);
-template std::pair<std::vector<int>, std::vector<double>> estimate_assignment_by_history<2>(const BmmData<2>&);
-template std::pair<std::vector<int>, std::vector<double>> estimate_assignment_by_history<3>(const BmmData<3>&);
+// Explicit instantiations: dimensionality (2, 3) x molecule-ID type
+// (narrow, wide). The narrow instantiation is the one every run below 2^31
+// molecules uses; nothing in it changed except the 64-bit counters.
+#define BAYSOR_INSTANTIATE_BMM(IDXT)                                                     \
+    template void bmm<2, IDXT>(BmmData<2, IDXT>&, int, int, int, bool, int, bool, bool,  \
+                               bool, bool, int, BmmLoopControl*);                        \
+    template void bmm<3, IDXT>(BmmData<3, IDXT>&, int, int, int, bool, int, bool, bool,  \
+                               bool, bool, int, BmmLoopControl*);                        \
+    template EstepStats expect_dirichlet_spatial<2, IDXT>(BmmData<2, IDXT>&, bool,        \
+                                                         std::uint64_t);                 \
+    template EstepStats expect_dirichlet_spatial<3, IDXT>(BmmData<3, IDXT>&, bool,        \
+                                                         std::uint64_t);                 \
+    template void maximize<2, IDXT>(BmmData<2, IDXT>&, bool, bool);                       \
+    template void maximize<3, IDXT>(BmmData<3, IDXT>&, bool, bool);                       \
+    template void drop_unused_components<2, IDXT>(BmmData<2, IDXT>&, int);                \
+    template void drop_unused_components<3, IDXT>(BmmData<3, IDXT>&, int);                \
+    template void split_cells_by_connected_components<2, IDXT>(BmmData<2, IDXT>&);        \
+    template void split_cells_by_connected_components<3, IDXT>(BmmData<3, IDXT>&);        \
+    template std::pair<std::vector<int>, std::vector<double>>                             \
+    estimate_assignment_by_history<2, IDXT>(const BmmData<2, IDXT>&);                     \
+    template std::pair<std::vector<int>, std::vector<double>>                             \
+    estimate_assignment_by_history<3, IDXT>(const BmmData<3, IDXT>&);
+
+BAYSOR_INSTANTIATE_BMM(NarrowMoleculeIndex)
+BAYSOR_INSTANTIATE_BMM(WideMoleculeIndex)
+
+#undef BAYSOR_INSTANTIATE_BMM
 
 } // namespace baysor

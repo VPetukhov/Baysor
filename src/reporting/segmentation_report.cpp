@@ -34,7 +34,7 @@ struct PriorStats {
 PriorStats prior_stats(const Context& c) {
     PriorStats ps;
     const auto& pr = c.d.prior_segmentation;
-    const int n = c.d.n_molecules();
+    const std::int64_t n = c.d.n_molecules();
     if (static_cast<int>(pr.size()) != n || !c.has_assignment) return ps;
     const auto& a = *c.in.assignment;
     std::unordered_map<long long, int> pair_cnt;
@@ -82,7 +82,7 @@ QcPlan plan_segmentation_report(const Context& c) {
     QcPlan q;
     const MapRaster& mr = *c.mr;
     const MoleculeData& d = c.d;
-    const int n = d.n_molecules();
+    const std::int64_t n = d.n_molecules();
     const auto& a = *c.in.assignment;
     const size_t NP = static_cast<size_t>(mr.size());
 
@@ -292,7 +292,7 @@ QcPlan plan_segmentation_report(const Context& c) {
 
 std::string segmentation_report_html(Context& c, const QcPlan& plan) {
     const MoleculeData& d = c.d;
-    const int n = d.n_molecules();
+    const std::int64_t n = d.n_molecules();
     const auto& a = *c.in.assignment;
     const CellTable& ct = c.cells;
     const double min_n = std::max(1, c.in.min_molecules_per_cell);
@@ -301,7 +301,7 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
     // ---- summary numbers ------------------------------------------------
     int n_noise = 0;
     for (int v : a) n_noise += v == 0;
-    const double noise_frac = static_cast<double>(n_noise) / std::max(1, n);
+    const double noise_frac = static_cast<double>(n_noise) / static_cast<double>(std::max<std::int64_t>(1, n));
     std::vector<double> nmol, areas, elong, dens, pur, cac;
     int n_cells_all = ct.size(), n_cells = 0;
     for (int i = 0; i < ct.size(); ++i) {

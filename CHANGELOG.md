@@ -15,13 +15,27 @@ All notable changes to the C++ line of Baysor are documented here.
 - The Delaunay edge list is filtered in place and its 30th-percentile length
   is selected with a partial sort, so a whole-slide graph does not need a
   second copy of the edge list.
-- Inputs above 2,147,483,647 molecules (2^31 - 1, the limit of the 32-bit
-  molecule IDs) stop at load time with an error that names the limit and
-  suggests splitting the slide; `--dry-run` reports the same. The expected-count
-  layer (soft assignments can create several entries per molecule) and the
-  `preview` NCV matrix report an explicit error instead of overflowing their
-  32-bit sparse indices. Counts and segmentations on supported sizes are
-  unchanged.
+- The 2,147,483,647-molecule limit is gone: inputs above it (a 10x Atera
+  slide has 3.2 x 10^9 transcripts) run instead of stopping at load time.
+  Counters, sizes, offsets and loop indices that address molecules are 64-bit
+  everywhere, and the arrays whose elements are molecule IDs (adjacency lists,
+  Delaunay edges, per-cell molecule groupings) use a type chosen once per run
+  from the data size: 32-bit up to 2^31 - 1 molecules, 64-bit above. Data
+  below the old limit keeps the 32-bit layout, so its results, memory and
+  speed are unchanged; the wide path costs about 30-60 bytes per molecule.
+  The hidden `BAYSOR_FORCE_WIDE_INDICES=1` switch now also forces the 64-bit
+  molecule-ID instantiation, so the wide path is tested by every identity and
+  benchmark run.
+- Count matrices (hard counts and the `expected` layer) use 64-bit sparse
+  indices, so more than 2^31 non-zeros are supported (4 more bytes per
+  non-zero than the int32 layout). Checkpoints store either layout and old
+  checkpoints still load. `preview` and `segfree` build a full
+  neighbourhood-composition matrix and stop with a clear message above 2^31
+  non-zeros.
+- The load-time guard is now an int64 arithmetic bound far above any real
+  machine; `--dry-run` reports it. Only per-cell counters (component size,
+  segment size, cell labels) stay 32-bit, with an explicit error if a single
+  cell were ever to exceed them.
 
 ### Atera input
 

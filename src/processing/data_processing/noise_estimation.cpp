@@ -46,22 +46,25 @@ static double quantile_vec(const std::vector<double>& v, double p) {
 // E-step: MRF-regularized expectation
 // ============================================================================
 
+template<class IdxT>
 static void expect_noise_probabilities(
     Eigen::MatrixXd& assignment_probs,       // n x 2
     double mu1, double sigma1,
     double mu2, double sigma2,
     const std::vector<double>& edge_lengths,
-    const AdjList& adj_list,
+    const AdjList<IdxT>& adj_list,
     const std::vector<int>& updating_ids,
     const std::vector<double>* min_confidence
 ) {
-    int n = static_cast<int>(edge_lengths.size());
+    const std::int64_t n = static_cast<std::int64_t>(edge_lengths.size());
 
     // Precompute component densities in parallel.
-    std::vector<double> pdf1(n), pdf2(n);
-    parallel_for_static(0, n, [&](int i) {
-        pdf1[i] = normal_pdf(edge_lengths[i], mu1, sigma1);
-        pdf2[i] = normal_pdf(edge_lengths[i], mu2, sigma2);
+    std::vector<double> pdf1(static_cast<std::size_t>(n)), pdf2(static_cast<std::size_t>(n));
+    parallel_for_static(0, n, [&](std::int64_t i) {
+        pdf1[static_cast<std::size_t>(i)] =
+            normal_pdf(edge_lengths[static_cast<std::size_t>(i)], mu1, sigma1);
+        pdf2[static_cast<std::size_t>(i)] =
+            normal_pdf(edge_lengths[static_cast<std::size_t>(i)], mu2, sigma2);
     });
 
     // Component sizes (deterministic, see parallel_reduce)
@@ -70,17 +73,17 @@ static void expect_noise_probabilities(
             for (std::int64_t i = b; i < e; ++i) acc += assignment_probs(i, 0);
         },
         std::plus<double>());
-    double n2 = n - n1;
+    double n2 = static_cast<double>(n) - n1;
 
     int m = static_cast<int>(updating_ids.size());
     for (int ui = 0; ui < m; ++ui) {
         int i = updating_ids[ui];
         double c_d1 = 0.0, c_d2 = 0.0;
-        int nc = adj_list.neighbor_count(i);
-        const int32_t* nb_ids = adj_list.neighbor_ids(i);
+        const std::int64_t nc = adj_list.neighbor_count(i);
+        const IdxT* nb_ids = adj_list.neighbor_ids(i);
         const double* nb_wts = adj_list.neighbor_weights(i);
 
-        for (int j = 0; j < nc; ++j) {
+        for (std::int64_t j = 0; j < nc; ++j) {
             // TODO(parity): This mirrors Julia's in-place sweep semantics exactly.
             // Later molecules in the same pass see already-updated neighbors.
             // Revisit after parity work: a Jacobi-style or otherwise explicit
@@ -108,15 +111,16 @@ static void expect_noise_probabilities(
 // fit_noise_probabilities
 // ============================================================================
 
+template<class IdxT>
 NoiseFitResult fit_noise_probabilities(
     const std::vector<double>& edge_lengths,
-    const AdjList& adj_list,
+    const AdjList<IdxT>& adj_list,
     const std::vector<double>* min_confidence,
     int max_iters,
     double tolerance,
     bool verbose
 ) {
-    int n = static_cast<int>(edge_lengths.size());
+    const std::int64_t n = static_cast<std::int64_t>(edge_lengths.size());
 
     // Initialization: two-component Gaussian from quantiles
     double q10 = quantile_vec(edge_lengths, 0.1);
@@ -128,28 +132,28 @@ NoiseFitResult fit_noise_probabilities(
 
     // Initial assignment probs from PDFs
     Eigen::MatrixXd assignment_probs(n, 2);
-    for (int i = 0; i < n; ++i) {
-        assignment_probs(i, 0) = normal_pdf(edge_lengths[i], mu1, sigma1);
-        assignment_probs(i, 1) = normal_pdf(edge_lengths[i], mu2, sigma2);
+    for (std::int64_t i = 0; i < n; ++i) {
+        assignment_probs(i, 0) = normal_pdf(edge_lengths[static_cast<std::size_t>(i)], mu1, sigma1);
+        assignment_probs(i, 1) = normal_pdf(edge_lengths[static_cast<std::size_t>(i)], mu2, sigma2);
     }
 
     // Hard-assign outliers to noise
     double outlier_threshold = q90 + 3.0 * init_std;
-    std::vector<bool> outlier(n, false);
+    std::vector<bool> outlier(static_cast<std::size_t>(n), false);
     std::vector<int> updating_ids;
-    updating_ids.reserve(n);
-    for (int i = 0; i < n; ++i) {
-        if (edge_lengths[i] > outlier_threshold) {
-            outlier[i] = true;
+    updating_ids.reserve(static_cast<std::size_t>(n));
+    for (std::int64_t i = 0; i < n; ++i) {
+        if (edge_lengths[static_cast<std::size_t>(i)] > outlier_threshold) {
+            outlier[static_cast<std::size_t>(i)] = true;
             assignment_probs(i, 0) = 0.0;
             assignment_probs(i, 1) = 1.0;
         } else {
-            updating_ids.push_back(i);
+            updating_ids.push_back(static_cast<int>(i));
         }
     }
 
     // Normalize rows
-    for (int i = 0; i < n; ++i) {
+    for (std::int64_t i = 0; i < n; ++i) {
         double row_sum = assignment_probs(i, 0) + assignment_probs(i, 1);
         if (row_sum > 0.0) {
             assignment_probs(i, 0) /= row_sum;
@@ -169,10 +173,10 @@ NoiseFitResult fit_noise_probabilities(
         );
 
         // M-step: refit Normals from weighted data
-        std::vector<double> w1(n), w2(n);
-        for (int i = 0; i < n; ++i) {
-            w1[i] = assignment_probs(i, 0);
-            w2[i] = assignment_probs(i, 1);
+        std::vector<double> w1(static_cast<std::size_t>(n)), w2(static_cast<std::size_t>(n));
+        for (std::int64_t i = 0; i < n; ++i) {
+            w1[static_cast<std::size_t>(i)] = assignment_probs(i, 0);
+            w2[static_cast<std::size_t>(i)] = assignment_probs(i, 1);
         }
 
         auto [new_mu1, new_sigma1] = wmean_std(edge_lengths.data(), w1.data(), n);
@@ -213,21 +217,23 @@ NoiseFitResult fit_noise_probabilities(
 
     // Final posterior computation
     double n1 = 0.0;
-    for (int i = 0; i < n; ++i) n1 += assignment_probs(i, 0);
-    double n2 = n - n1;
+    for (std::int64_t i = 0; i < n; ++i) n1 += assignment_probs(i, 0);
+    double n2 = static_cast<double>(n) - n1;
 
-    for (int i = 0; i < n; ++i) {
-        assignment_probs(i, 0) = n1 * normal_pdf(edge_lengths[i], mu1, sigma1);
-        assignment_probs(i, 1) = n2 * normal_pdf(edge_lengths[i], mu2, sigma2);
+    for (std::int64_t i = 0; i < n; ++i) {
+        assignment_probs(i, 0) =
+            n1 * normal_pdf(edge_lengths[static_cast<std::size_t>(i)], mu1, sigma1);
+        assignment_probs(i, 1) =
+            n2 * normal_pdf(edge_lengths[static_cast<std::size_t>(i)], mu2, sigma2);
     }
     // Re-apply outlier hard assignment
-    for (int i = 0; i < n; ++i) {
-        if (outlier[i]) {
+    for (std::int64_t i = 0; i < n; ++i) {
+        if (outlier[static_cast<std::size_t>(i)]) {
             assignment_probs(i, 1) = 1.0;
         }
     }
     // Normalize rows
-    for (int i = 0; i < n; ++i) {
+    for (std::int64_t i = 0; i < n; ++i) {
         double row_sum = assignment_probs(i, 0) + assignment_probs(i, 1);
         if (row_sum > 0.0) {
             assignment_probs(i, 0) /= row_sum;
@@ -237,16 +243,16 @@ NoiseFitResult fit_noise_probabilities(
 
     // Apply min_confidence floor
     if (min_confidence) {
-        for (int i = 0; i < n; ++i) {
-            assignment_probs(i, 0) = (*min_confidence)[i] +
-                assignment_probs(i, 0) * (1.0 - (*min_confidence)[i]);
+        for (std::int64_t i = 0; i < n; ++i) {
+            assignment_probs(i, 0) = (*min_confidence)[static_cast<std::size_t>(i)] +
+                assignment_probs(i, 0) * (1.0 - (*min_confidence)[static_cast<std::size_t>(i)]);
             assignment_probs(i, 1) = 1.0 - assignment_probs(i, 0);
         }
     }
 
     // Assignment: 1 = signal, 2 = noise
-    std::vector<int> assignment(n);
-    for (int i = 0; i < n; ++i) {
+    std::vector<int> assignment(static_cast<std::size_t>(n));
+    for (std::int64_t i = 0; i < n; ++i) {
         assignment[i] = (assignment_probs(i, 1) > 0.5) ? 2 : 1;
     }
 
@@ -265,10 +271,11 @@ NoiseFitResult fit_noise_probabilities(
 // append_confidence
 // ============================================================================
 
-ConfidenceEstimationDetails estimate_confidence_details(
+template<class IdxT>
+ConfidenceEstimationDetails<IdxT> estimate_confidence_details(
     const MoleculeData& data, int nn_id, double prior_confidence
 ) {
-    int n = data.n_molecules();
+    const std::int64_t n = data.n_molecules();
     if (n == 0) return {};
 
     // Default nn_id
@@ -279,21 +286,22 @@ ConfidenceEstimationDetails estimate_confidence_details(
     Eigen::MatrixXd pos = data.position_matrix();
 
     // KNN distance to the (nn_id+1)-th neighbor (first is self)
-    std::vector<double> mean_dists = knn_kth_distances(pos, nn_id + 1, nn_id);
+    std::vector<double> mean_dists = knn_kth_distances<IdxT>(pos, nn_id + 1, nn_id);
 
     // Build molecule graph (unfiltered, matching Julia); the edges are
     // returned for reuse by the segmentation graph
-    auto adj_edges = compute_molecule_adjacency(data);
-    auto adj_list = build_molecule_graph_from_edges(adj_edges, n);
+    auto adj_edges = compute_molecule_adjacency<IdxT>(data);
+    auto adj_list = build_molecule_graph_from_edges<IdxT>(adj_edges, n);
 
     // Compute min_confidence from prior segmentation if available
     std::vector<double> min_conf;
     const std::vector<double>* min_conf_ptr = nullptr;
     if (!data.prior_segmentation.empty()) {
-        min_conf.resize(n);
+        min_conf.resize(static_cast<std::size_t>(n));
         double pc2 = prior_confidence * prior_confidence;
-        for (int i = 0; i < n; ++i) {
-            min_conf[i] = (data.prior_segmentation[i] > 0) ? pc2 : 0.0;
+        for (std::int64_t i = 0; i < n; ++i) {
+            min_conf[static_cast<std::size_t>(i)] =
+                (data.prior_segmentation[static_cast<std::size_t>(i)] > 0) ? pc2 : 0.0;
         }
         min_conf_ptr = &min_conf;
     }
@@ -305,7 +313,7 @@ ConfidenceEstimationDetails estimate_confidence_details(
     spdlog::info("Noise estimation: signal mu={:.4g}, sigma={:.4g}; noise mu={:.4g}, sigma={:.4g}",
                  result.signal_mu, result.signal_sigma, result.noise_mu, result.noise_sigma);
 
-    ConfidenceEstimationDetails details;
+    ConfidenceEstimationDetails<IdxT> details;
     details.edge_lengths = std::move(mean_dists);
     details.fit_result = std::move(result);
     details.nn_id = nn_id;
@@ -313,13 +321,28 @@ ConfidenceEstimationDetails estimate_confidence_details(
     return details;
 }
 
+template<class IdxT>
 void append_confidence(MoleculeData& data, int nn_id, double prior_confidence) {
-    auto details = estimate_confidence_details(data, nn_id, prior_confidence);
-    int n = data.n_molecules();
-    data.confidence.resize(n);
-    for (int i = 0; i < n; ++i) {
-        data.confidence[i] = details.fit_result.assignment_probs(i, 0);
+    auto details = estimate_confidence_details<IdxT>(data, nn_id, prior_confidence);
+    const std::int64_t n = data.n_molecules();
+    data.confidence.resize(static_cast<std::size_t>(n));
+    for (std::int64_t i = 0; i < n; ++i) {
+        data.confidence[static_cast<std::size_t>(i)] =
+            details.fit_result.assignment_probs(i, 0);
     }
 }
+
+#define BAYSOR_INSTANTIATE_NOISE(IDXT)                                                  \
+    template NoiseFitResult fit_noise_probabilities<IDXT>(                              \
+        const std::vector<double>&, const AdjList<IDXT>&, const std::vector<double>*,    \
+        int, double, bool);                                                              \
+    template ConfidenceEstimationDetails<IDXT> estimate_confidence_details<IDXT>(        \
+        const MoleculeData&, int, double);                                               \
+    template void append_confidence<IDXT>(MoleculeData&, int, double);
+
+BAYSOR_INSTANTIATE_NOISE(NarrowMoleculeIndex)
+BAYSOR_INSTANTIATE_NOISE(WideMoleculeIndex)
+
+#undef BAYSOR_INSTANTIATE_NOISE
 
 } // namespace baysor

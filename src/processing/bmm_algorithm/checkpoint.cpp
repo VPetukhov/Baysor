@@ -162,8 +162,8 @@ std::string to_string(CheckpointStage stage) {
 // Sections
 // ============================================================================
 
-template<int N>
-SegmentationResult make_segmentation_result(BmmData<N>& data) {
+template<int N, class IdxT>
+SegmentationResult make_segmentation_result(BmmData<N, IdxT>& data) {
     SegmentationResult r;
     r.n_cells = data.n_components();
     r.assignment = data.assignment;
@@ -199,27 +199,42 @@ void write_segmentation_result(CompressedWriter& w, const SegmentationResult& r)
     w.pod(static_cast<std::int32_t>(r.stability.plateau_iter));
     w.pod(static_cast<std::int32_t>(r.stability.n_iters_run));
     w.pod(static_cast<std::int32_t>(r.stability.iters_cap));
-    const std::uint8_t has_expected = r.expected_counts.has_value() ? 1 : 0;
-    w.pod(has_expected);
-    if (has_expected) {
-        Eigen::SparseMatrix<float, Eigen::RowMajor> m = *r.expected_counts;
-        m.makeCompressed();
+    // Expected counts: 0 = absent, 1 = int32 sparse indices (the format of
+    // Baysor <= 0.9.x), 2 = int64 sparse indices (count matrices beyond
+    // 2^31 - 1 non-zeros). A reader of this version accepts 0, 1 and 2; a
+    // run can only be resumed by the same version, so the new value cannot
+    // reach an older reader.
+    if (!r.expected_counts.has_value()) {
+        w.pod(std::uint8_t{0});
+    } else {
+        const CountMatrix& m = *r.expected_counts;
+        const auto nnz = static_cast<std::size_t>(m.nonZeros());
+        const bool wide = nnz > static_cast<std::size_t>(std::numeric_limits<int>::max());
+        w.pod(static_cast<std::uint8_t>(wide ? 2 : 1));
         w.pod(static_cast<std::int64_t>(m.rows()));
         w.pod(static_cast<std::int64_t>(m.cols()));
-        const auto nnz = static_cast<std::size_t>(m.nonZeros());
-        w.vec(std::vector<int>(m.outerIndexPtr(), m.outerIndexPtr() + m.rows() + 1));
-        w.vec(std::vector<int>(m.innerIndexPtr(), m.innerIndexPtr() + nnz));
+        if (wide) {
+            w.vec(std::vector<std::int64_t>(m.outerIndexPtr(), m.outerIndexPtr() + m.rows() + 1));
+            w.vec(std::vector<std::int64_t>(m.innerIndexPtr(), m.innerIndexPtr() + nnz));
+        } else {
+            w.vec(std::vector<int>(m.outerIndexPtr(), m.outerIndexPtr() + m.rows() + 1));
+            w.vec(std::vector<int>(m.innerIndexPtr(), m.innerIndexPtr() + nnz));
+        }
         w.vec(std::vector<float>(m.valuePtr(), m.valuePtr() + nnz));
     }
     write_end_marker(w);
 }
 
-SegmentationResult read_segmentation_result(CompressedReader& r, int n_molecules) {
+SegmentationResult read_segmentation_result(CompressedReader& r, std::int64_t n_molecules) {
     SegmentationResult s;
     s.n_cells = r.pod<std::int32_t>();
-    r.vec(s.assignment);
+    // Per-molecule vectors: the molecule count is the size guard. The format
+    // stores the size as uint64, so >2^31 molecules reads back unchanged.
+    const std::uint64_t max_mols =
+        n_molecules > 0 ? static_cast<std::uint64_t>(n_molecules) : 0;
+    r.vec(s.assignment, max_mols);
     check_size(s.assignment.size(), static_cast<std::size_t>(n_molecules), "number of molecules");
-    r.vec(s.assignment_confidence);
+    r.vec(s.assignment_confidence, max_mols);
     if (!s.assignment_confidence.empty()) {
         check_size(s.assignment_confidence.size(), static_cast<std::size_t>(n_molecules), "assignment confidence");
     }
@@ -235,28 +250,42 @@ SegmentationResult read_segmentation_result(CompressedReader& r, int n_molecules
     s.stability.plateau_iter = r.pod<std::int32_t>();
     s.stability.n_iters_run = r.pod<std::int32_t>();
     s.stability.iters_cap = r.pod<std::int32_t>();
-    if (r.pod<std::uint8_t>()) {
+    const std::uint8_t expected_format = r.pod<std::uint8_t>();
+    if (expected_format != 0) {
+        if (expected_format != 1 && expected_format != 2) {
+            throw CheckpointFormatError("checkpoint is corrupted (expected counts)");
+        }
         const auto rows = r.pod<std::int64_t>();
         const auto cols = r.pod<std::int64_t>();
-        std::vector<int> outer, inner;
+        std::vector<std::int64_t> outer, inner;
         std::vector<float> values;
-        r.vec(outer);
-        r.vec(inner);
+        const std::uint64_t max_entries = expected_format == 1
+            ? static_cast<std::uint64_t>(std::numeric_limits<int>::max())
+            : std::numeric_limits<std::uint64_t>::max();
+        if (expected_format == 1) {
+            std::vector<int> outer32, inner32;
+            r.vec(outer32);
+            r.vec(inner32);
+            outer.assign(outer32.begin(), outer32.end());
+            inner.assign(inner32.begin(), inner32.end());
+        } else {
+            r.vec(outer, max_entries + 1);
+            r.vec(inner, max_entries);
+        }
         r.vec(values);
         if (rows != s.n_cells || cols < 0 || cols > std::numeric_limits<int>::max() ||
             outer.size() != static_cast<std::size_t>(rows) + 1 || inner.size() != values.size() ||
-            outer.front() != 0 || outer.back() != static_cast<int>(inner.size()) ||
+            outer.front() != 0 || outer.back() != static_cast<std::int64_t>(inner.size()) ||
             !std::is_sorted(outer.begin(), outer.end()) ||
-            std::any_of(inner.begin(), inner.end(), [&](int g) { return g < 0 || g >= cols; })) {
+            std::any_of(inner.begin(), inner.end(), [&](std::int64_t g) { return g < 0 || g >= cols; })) {
             throw CheckpointFormatError("checkpoint is corrupted (expected counts)");
         }
-        Eigen::SparseMatrix<float, Eigen::RowMajor> m(static_cast<Eigen::Index>(rows),
-                                                      static_cast<Eigen::Index>(cols));
-        std::vector<int> nnz(static_cast<std::size_t>(rows));
+        CountMatrix m(static_cast<Eigen::Index>(rows), static_cast<Eigen::Index>(cols));
+        std::vector<std::int64_t> nnz(static_cast<std::size_t>(rows));
         for (std::int64_t c = 0; c < rows; ++c) nnz[c] = outer[c + 1] - outer[c];
         m.reserve(nnz);
         for (std::int64_t c = 0; c < rows; ++c) {
-            for (int k = outer[c]; k < outer[c + 1]; ++k) m.insert(c, inner[k]) = values[k];
+            for (std::int64_t k = outer[c]; k < outer[c + 1]; ++k) m.insert(c, inner[k]) = values[k];
         }
         m.makeCompressed();
         s.expected_counts = std::move(m);
@@ -280,12 +309,12 @@ void write_clustering_section(CompressedWriter& w, const std::optional<Clusterin
     write_end_marker(w);
 }
 
-std::optional<ClusteringResult> read_clustering_section(CompressedReader& r, int n_molecules) {
+std::optional<ClusteringResult> read_clustering_section(CompressedReader& r, std::int64_t n_molecules) {
     global_xoshiro_rng().set_state(r.pod<std::array<std::uint64_t, 4>>());
     std::optional<ClusteringResult> out;
     if (r.pod<std::uint8_t>()) {
         ClusteringResult c;
-        r.vec(c.assignment);
+        r.vec(c.assignment, n_molecules > 0 ? static_cast<std::uint64_t>(n_molecules) : 0);
         if (!c.assignment.empty()) {
             check_size(c.assignment.size(), static_cast<std::size_t>(n_molecules), "molecule clusters");
         }
@@ -297,8 +326,8 @@ std::optional<ClusteringResult> read_clustering_section(CompressedReader& r, int
     return out;
 }
 
-template<int N>
-void write_bmm_state(CompressedWriter& w, const BmmData<N>& d) {
+template<int N, class IdxT>
+void write_bmm_state(CompressedWriter& w, const BmmData<N, IdxT>& d) {
     if (!d.assignment_history.empty()) {
         throw std::logic_error("BMM checkpoints inside the assignment-history window are not supported");
     }
@@ -351,11 +380,12 @@ void write_bmm_state(CompressedWriter& w, const BmmData<N>& d) {
     write_end_marker(w);
 }
 
-template<int N>
-void read_bmm_state(CompressedReader& r, BmmData<N>& d) {
+template<int N, class IdxT>
+void read_bmm_state(CompressedReader& r, BmmData<N, IdxT>& d) {
     if (r.pod<std::int32_t>() != N) throw CheckpointFormatError("checkpoint has a different dimension");
     const auto rng = r.pod<std::array<std::uint64_t, 4>>();
-    r.vec(d.assignment);
+    const std::uint64_t max_mols = static_cast<std::uint64_t>(d.n_molecules());
+    r.vec(d.assignment, max_mols);
     check_size(d.assignment.size(), static_cast<std::size_t>(d.n_molecules()), "number of molecules");
     r.pod(d.max_component_guid);
     r.pod(d.noise_position_density);
@@ -413,7 +443,7 @@ void read_bmm_state(CompressedReader& r, BmmData<N>& d) {
     for (int a : d.assignment) {
         if (a < 0 || a > d.n_components()) throw CheckpointFormatError("checkpoint is corrupted (assignment)");
     }
-    d.assignment_history = AssignmentHistory();
+    d.assignment_history = AssignmentHistory<IdxT>();
     d.assignment_confidence.clear();
     global_xoshiro_rng().set_state(rng);
 }
@@ -574,7 +604,7 @@ void RunCheckpoints::start(const MoleculeData& data, const std::string& params_t
     }
 
     // Input data
-    const int ck_n = m.value("n_molecules", -1);
+    const std::int64_t ck_n = m.value("n_molecules", std::int64_t{-1});
     const int ck_g = m.value("n_genes", -1);
     const int ck_d = m.value("dim", -1);
     if (ck_n != n_molecules_ || ck_g != n_genes_ || ck_d != dim_) {
@@ -747,11 +777,17 @@ void RunCheckpoints::finish(bool keep) {
     update_exit_hint();
 }
 
-template SegmentationResult make_segmentation_result<2>(BmmData<2>&);
-template SegmentationResult make_segmentation_result<3>(BmmData<3>&);
-template void write_bmm_state<2>(CompressedWriter&, const BmmData<2>&);
-template void write_bmm_state<3>(CompressedWriter&, const BmmData<3>&);
-template void read_bmm_state<2>(CompressedReader&, BmmData<2>&);
-template void read_bmm_state<3>(CompressedReader&, BmmData<3>&);
+#define BAYSOR_INSTANTIATE_CHECKPOINT(IDXT)                                          \
+    template SegmentationResult make_segmentation_result<2, IDXT>(BmmData<2, IDXT>&); \
+    template SegmentationResult make_segmentation_result<3, IDXT>(BmmData<3, IDXT>&); \
+    template void write_bmm_state<2, IDXT>(CompressedWriter&, const BmmData<2, IDXT>&); \
+    template void write_bmm_state<3, IDXT>(CompressedWriter&, const BmmData<3, IDXT>&); \
+    template void read_bmm_state<2, IDXT>(CompressedReader&, BmmData<2, IDXT>&);       \
+    template void read_bmm_state<3, IDXT>(CompressedReader&, BmmData<3, IDXT>&);
+
+BAYSOR_INSTANTIATE_CHECKPOINT(NarrowMoleculeIndex)
+BAYSOR_INSTANTIATE_CHECKPOINT(WideMoleculeIndex)
+
+#undef BAYSOR_INSTANTIATE_CHECKPOINT
 
 } // namespace baysor

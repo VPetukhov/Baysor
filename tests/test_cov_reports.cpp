@@ -56,7 +56,7 @@ baysor::NoiseFitResult noise_fit() {
     return nr;
 }
 
-baysor::AdjList chain_adj_list(int n_molecules) {
+baysor::AdjList<> chain_adj_list(int n_molecules) {
     std::vector<int> src, dst;
     std::vector<double> wts;
     for (int i = 0; i < n_molecules - 1; ++i) {
@@ -64,7 +64,7 @@ baysor::AdjList chain_adj_list(int n_molecules) {
         dst.push_back(i + 1);
         wts.push_back(1.0);
     }
-    return baysor::AdjList::from_edge_list(src.data(), dst.data(), wts.data(),
+    return baysor::AdjList<>::from_edge_list(src.data(), dst.data(), wts.data(),
                                            static_cast<int>(src.size()), n_molecules);
 }
 

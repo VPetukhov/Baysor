@@ -1,14 +1,23 @@
 #pragma once
 
+#include "baysor/processing/models/molecule_index.h"
+
+#include <cstdint>
 #include <vector>
 #include <Eigen/Dense>
 
 namespace baysor {
 
-/// Result of adjacency computation
+/// Result of adjacency computation. The edge endpoints are molecule IDs, so
+/// their element type is the molecule-ID type of the run (see
+/// molecule_index.h): int32_t up to 2^31 - 1 molecules, int64_t above.
+/// A 2D slide has about 3 edges per molecule, so this is the largest
+/// per-molecule ID array after the CSR graph.
+template<class IdxT = NarrowMoleculeIndex>
 struct AdjacencyResult {
-    std::vector<int> edge_src;
-    std::vector<int> edge_dst;
+    using MolIdx = IdxT;
+    std::vector<IdxT> edge_src;
+    std::vector<IdxT> edge_dst;
     std::vector<double> edge_dists;
 
     /// Global-RNG draws normalize_points() spent jittering duplicate points.
@@ -20,7 +29,8 @@ enum class AdjacencyType { Auto, Triangulation, Knn, Both };
 
 /// Compute adjacency list from point positions using Delaunay triangulation and/or KNN.
 /// For 3D data, only KNN is supported.
-AdjacencyResult adjacency_list(
+template<class IdxT = NarrowMoleculeIndex>
+AdjacencyResult<IdxT> adjacency_list(
     const Eigen::MatrixXd& points,    // dims x n_points
     bool filter = true,
     double n_mads = 2.0,
@@ -34,6 +44,16 @@ AdjacencyResult adjacency_list(
 Eigen::MatrixXd normalize_points(const Eigen::MatrixXd& points, int* rng_draws = nullptr);
 
 /// Filter edges longer than median + n_mads * MAD in log-distance
-void filter_long_edges(AdjacencyResult& result, double n_mads = 2.0);
+template<class IdxT = NarrowMoleculeIndex>
+void filter_long_edges(AdjacencyResult<IdxT>& result, double n_mads = 2.0);
+
+extern template AdjacencyResult<NarrowMoleculeIndex> adjacency_list<NarrowMoleculeIndex>(
+    const Eigen::MatrixXd&, bool, double, int, AdjacencyType);
+extern template AdjacencyResult<WideMoleculeIndex> adjacency_list<WideMoleculeIndex>(
+    const Eigen::MatrixXd&, bool, double, int, AdjacencyType);
+extern template void filter_long_edges<NarrowMoleculeIndex>(
+    AdjacencyResult<NarrowMoleculeIndex>&, double);
+extern template void filter_long_edges<WideMoleculeIndex>(
+    AdjacencyResult<WideMoleculeIndex>&, double);
 
 } // namespace baysor

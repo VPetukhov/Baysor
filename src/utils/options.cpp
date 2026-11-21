@@ -1,4 +1,6 @@
 #include "baysor/utils/options.h"
+
+#include <limits>
 #include "baysor/utils/general.h"
 #include "baysor/utils/checkpoint_io.h"
 #include "baysor/utils/docs_links.h"
@@ -111,7 +113,7 @@ double parse_scale_std(const std::string& scale_std_raw, double scale) {
 }
 
 int default_param_value(const std::string& param, int min_molecules_per_cell,
-                        int n_molecules, int n_genes) {
+                        std::int64_t n_molecules, int n_genes) {
     if (min_molecules_per_cell <= 0) {
         throw std::runtime_error("Either '" + param + "' or 'min_molecules_per_cell' must be provided");
     }
@@ -135,7 +137,11 @@ int default_param_value(const std::string& param, int min_molecules_per_cell,
     }
     if (param == "n_cells_init") {
         if (n_molecules <= 0) throw std::runtime_error("Either 'n_cells_init' or 'n_molecules' must be provided");
-        return (n_molecules / min_molecules_per_cell) * 2;
+        // 64-bit product; the option itself is 32-bit (a run cannot hold more
+        // than 2^31 cell components in memory).
+        const std::int64_t cells = (n_molecules / min_molecules_per_cell) * 2;
+        return static_cast<int>(std::min<std::int64_t>(
+            cells, std::numeric_limits<int>::max()));
     }
     throw std::runtime_error("Unknown parameter: " + param);
 }
