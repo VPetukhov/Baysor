@@ -26,10 +26,11 @@ All notable changes to the C++ line of Baysor are documented here.
   The hidden `BAYSOR_FORCE_WIDE_INDICES=1` switch now also forces the 64-bit
   molecule-ID instantiation, so the wide path is tested by every identity and
   benchmark run.
-- Count matrices (hard counts and the `expected` layer) use 64-bit sparse
-  indices, so more than 2^31 non-zeros are supported (4 more bytes per
-  non-zero than the int32 layout). Checkpoints store either layout and old
-  checkpoints still load. `preview` and `segfree` build a full
+- Count matrices (hard counts and the `expected` layer) choose their sparse
+  index width from the number of non-zeros: 32-bit below 2^31 non-zeros (the
+  layout of earlier versions) and 64-bit above, so whole-slide count matrices
+  are supported while smaller runs pay nothing. Checkpoints store either
+  width and old checkpoints still load. `preview` and `segfree` build a full
   neighbourhood-composition matrix and stop with a clear message above 2^31
   non-zeros.
 - The load-time guard is now an int64 arithmetic bound far above any real

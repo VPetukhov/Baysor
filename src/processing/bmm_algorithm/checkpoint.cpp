@@ -207,20 +207,22 @@ void write_segmentation_result(CompressedWriter& w, const SegmentationResult& r)
     if (!r.expected_counts.has_value()) {
         w.pod(std::uint8_t{0});
     } else {
-        const CountMatrix& m = *r.expected_counts;
-        const auto nnz = static_cast<std::size_t>(m.nonZeros());
-        const bool wide = nnz > static_cast<std::size_t>(std::numeric_limits<int>::max());
-        w.pod(static_cast<std::uint8_t>(wide ? 2 : 1));
-        w.pod(static_cast<std::int64_t>(m.rows()));
-        w.pod(static_cast<std::int64_t>(m.cols()));
-        if (wide) {
-            w.vec(std::vector<std::int64_t>(m.outerIndexPtr(), m.outerIndexPtr() + m.rows() + 1));
-            w.vec(std::vector<std::int64_t>(m.innerIndexPtr(), m.innerIndexPtr() + nnz));
-        } else {
-            w.vec(std::vector<int>(m.outerIndexPtr(), m.outerIndexPtr() + m.rows() + 1));
-            w.vec(std::vector<int>(m.innerIndexPtr(), m.innerIndexPtr() + nnz));
-        }
-        w.vec(std::vector<float>(m.valuePtr(), m.valuePtr() + nnz));
+        std::visit([&](const auto& m) {
+            using M = std::decay_t<decltype(m)>;
+            const auto nnz = static_cast<std::size_t>(m.nonZeros());
+            constexpr bool wide = std::is_same_v<M, CountMatrix>;
+            w.pod(static_cast<std::uint8_t>(wide ? 2 : 1));
+            w.pod(static_cast<std::int64_t>(m.rows()));
+            w.pod(static_cast<std::int64_t>(m.cols()));
+            if (wide) {
+                w.vec(std::vector<std::int64_t>(m.outerIndexPtr(), m.outerIndexPtr() + m.rows() + 1));
+                w.vec(std::vector<std::int64_t>(m.innerIndexPtr(), m.innerIndexPtr() + nnz));
+            } else {
+                w.vec(std::vector<int>(m.outerIndexPtr(), m.outerIndexPtr() + m.rows() + 1));
+                w.vec(std::vector<int>(m.innerIndexPtr(), m.innerIndexPtr() + nnz));
+            }
+            w.vec(std::vector<float>(m.valuePtr(), m.valuePtr() + nnz));
+        }, *r.expected_counts);
     }
     write_end_marker(w);
 }
@@ -280,15 +282,34 @@ SegmentationResult read_segmentation_result(CompressedReader& r, std::int64_t n_
             std::any_of(inner.begin(), inner.end(), [&](std::int64_t g) { return g < 0 || g >= cols; })) {
             throw CheckpointFormatError("checkpoint is corrupted (expected counts)");
         }
-        CountMatrix m(static_cast<Eigen::Index>(rows), static_cast<Eigen::Index>(cols));
-        std::vector<std::int64_t> nnz(static_cast<std::size_t>(rows));
-        for (std::int64_t c = 0; c < rows; ++c) nnz[c] = outer[c + 1] - outer[c];
-        m.reserve(nnz);
-        for (std::int64_t c = 0; c < rows; ++c) {
-            for (std::int64_t k = outer[c]; k < outer[c + 1]; ++k) m.insert(c, inner[k]) = values[k];
+        if (expected_format == 1) {
+            // 32-bit layout of earlier versions, kept in the narrow type.
+            CountMatrix32 m(static_cast<Eigen::Index>(rows), static_cast<Eigen::Index>(cols));
+            std::vector<std::int32_t> nnz(static_cast<std::size_t>(rows));
+            for (std::int64_t c = 0; c < rows; ++c) {
+                nnz[c] = static_cast<std::int32_t>(outer[c + 1] - outer[c]);
+            }
+            m.reserve(nnz);
+            for (std::int64_t c = 0; c < rows; ++c) {
+                for (std::int64_t k = outer[c]; k < outer[c + 1]; ++k) {
+                    m.insert(c, inner[k]) = values[k];
+                }
+            }
+            m.makeCompressed();
+            s.expected_counts = AnyCountMatrix(std::move(m));
+        } else {
+            CountMatrix m(static_cast<Eigen::Index>(rows), static_cast<Eigen::Index>(cols));
+            std::vector<std::int64_t> nnz(static_cast<std::size_t>(rows));
+            for (std::int64_t c = 0; c < rows; ++c) nnz[c] = outer[c + 1] - outer[c];
+            m.reserve(nnz);
+            for (std::int64_t c = 0; c < rows; ++c) {
+                for (std::int64_t k = outer[c]; k < outer[c + 1]; ++k) {
+                    m.insert(c, inner[k]) = values[k];
+                }
+            }
+            m.makeCompressed();
+            s.expected_counts = AnyCountMatrix(std::move(m));
         }
-        m.makeCompressed();
-        s.expected_counts = std::move(m);
     }
     read_end_marker(r);
     for (int a : s.assignment) {

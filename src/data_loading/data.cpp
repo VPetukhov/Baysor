@@ -1258,6 +1258,60 @@ void encode_genes(MoleculeData& data, const std::vector<std::string>& gene_strin
 // Gene filtering
 // ============================================================================
 
+namespace {
+
+/// Keeps the molecules whose `keep(i)` is true, in place: element i moves to
+/// the running write position, so no per-molecule index array is materialised
+/// (that array would be 4-8 bytes per molecule before the run's molecule-ID
+/// type is known). Returns the number of kept molecules.
+std::int64_t compact_molecules(MoleculeData& data,
+                               const std::function<bool(std::int64_t)>& keep) {
+    const std::int64_t n = data.n_molecules();
+    std::int64_t kept = 0;
+    for (std::int64_t i = 0; i < n; ++i) {
+        if (!keep(i)) continue;
+        if (kept != i) {
+            data.x[static_cast<std::size_t>(kept)] = data.x[static_cast<std::size_t>(i)];
+            data.y[static_cast<std::size_t>(kept)] = data.y[static_cast<std::size_t>(i)];
+            if (!data.z.empty()) {
+                data.z[static_cast<std::size_t>(kept)] = data.z[static_cast<std::size_t>(i)];
+            }
+            if (!data.confidence.empty()) {
+                data.confidence[static_cast<std::size_t>(kept)] =
+                    data.confidence[static_cast<std::size_t>(i)];
+            }
+            if (!data.cluster.empty()) {
+                data.cluster[static_cast<std::size_t>(kept)] =
+                    data.cluster[static_cast<std::size_t>(i)];
+            }
+            if (!data.prior_segmentation.empty()) {
+                data.prior_segmentation[static_cast<std::size_t>(kept)] =
+                    data.prior_segmentation[static_cast<std::size_t>(i)];
+            }
+            if (!data.nuclei_probs.empty()) {
+                data.nuclei_probs[static_cast<std::size_t>(kept)] =
+                    data.nuclei_probs[static_cast<std::size_t>(i)];
+            }
+            if (!data.source_transcript_id.empty()) {
+                data.source_transcript_id[static_cast<std::size_t>(kept)] =
+                    data.source_transcript_id[static_cast<std::size_t>(i)];
+            }
+            data.gene[static_cast<std::size_t>(kept)] = data.gene[static_cast<std::size_t>(i)];
+        }
+        ++kept;
+    }
+    const auto shrink = [kept](auto& vec) {
+        vec.resize(static_cast<std::size_t>(kept));
+    };
+    shrink(data.x); shrink(data.y); shrink(data.z);
+    shrink(data.confidence); shrink(data.cluster); shrink(data.prior_segmentation);
+    shrink(data.nuclei_probs); shrink(data.source_transcript_id);
+    shrink(data.gene);
+    return kept;
+}
+
+} // namespace
+
 void filter_genes_by_count(MoleculeData& data, int min_molecules_per_gene) {
     if (min_molecules_per_gene <= 1) return; // nothing to filter
 
@@ -1281,44 +1335,17 @@ void filter_genes_by_count(MoleculeData& data, int min_molecules_per_gene) {
 
     if (static_cast<int>(passing_genes.size()) == n_genes) return; // all pass
 
-    // Filter molecules: keep only those with passing genes. Molecule IDs are
-    // 64-bit here: the loader runs before the run's molecule-ID type is chosen.
-    std::vector<std::int64_t> keep_indices;
-    keep_indices.reserve(static_cast<std::size_t>(n));
-    for (std::int64_t i = 0; i < n; ++i) {
-        if (passing_genes.count(data.gene[i])) {
-            keep_indices.push_back(i);
-        }
-    }
-
-    // Compact data
-    auto compact = [&](auto& vec) {
-        if (vec.empty()) return;
-        using T = typename std::decay<decltype(vec)>::type;
-        T new_vec;
-        new_vec.reserve(keep_indices.size());
-        for (std::int64_t idx : keep_indices) {
-            new_vec.push_back(std::move(vec[static_cast<std::size_t>(idx)]));
-        }
-        vec = std::move(new_vec);
-    };
-
-    compact(data.x);
-    compact(data.y);
-    compact(data.z);
-    compact(data.confidence);
-    compact(data.cluster);
-    compact(data.prior_segmentation);
-    compact(data.nuclei_probs);
-    compact(data.source_transcript_id);
-
-    // Re-encode genes: collect raw strings for kept molecules, then re-encode
+    // Re-encode genes: the names of the kept molecules in order, collected
+    // while compacting in place (no per-molecule index array, in either mode).
     std::vector<std::string> kept_gene_strings;
-    kept_gene_strings.reserve(keep_indices.size());
-    for (std::int64_t idx : keep_indices) {
-        int g = data.gene[idx];
-        kept_gene_strings.push_back(data.gene_names[g - 1]);
-    }
+    kept_gene_strings.reserve(static_cast<std::size_t>(n));
+    const std::int64_t kept = compact_molecules(data, [&](std::int64_t i) {
+        const int g = data.gene[static_cast<std::size_t>(i)];
+        if (!passing_genes.count(g)) return false;
+        kept_gene_strings.push_back(data.gene_names[static_cast<std::size_t>(g - 1)]);
+        return true;
+    });
+    (void)kept;
 
     // Clear old gene data and re-encode
     data.gene.clear();
@@ -1378,43 +1405,16 @@ void filter_genes_by_pattern(MoleculeData& data, const std::vector<std::string>&
 
     if (excluded_genes.empty()) return;
 
-    // Filter molecules: keep those NOT matching excluded genes
-    std::vector<std::int64_t> keep_indices;
-    keep_indices.reserve(static_cast<std::size_t>(n));
-    for (std::int64_t i = 0; i < n; ++i) {
-        if (!excluded_genes.count(data.gene[i])) {
-            keep_indices.push_back(i);
-        }
-    }
-
-    // Compact (same pattern as filter_genes_by_count)
-    auto compact = [&](auto& vec) {
-        if (vec.empty()) return;
-        using T = typename std::decay<decltype(vec)>::type;
-        T new_vec;
-        new_vec.reserve(keep_indices.size());
-        for (std::int64_t idx : keep_indices) {
-            new_vec.push_back(std::move(vec[static_cast<std::size_t>(idx)]));
-        }
-        vec = std::move(new_vec);
-    };
-
-    compact(data.x);
-    compact(data.y);
-    compact(data.z);
-    compact(data.confidence);
-    compact(data.cluster);
-    compact(data.prior_segmentation);
-    compact(data.nuclei_probs);
-    compact(data.source_transcript_id);
-
-    // Re-encode
+    // Filter molecules in place: keep those NOT matching excluded genes
+    // (see compact_molecules: no per-molecule index array in either mode).
     std::vector<std::string> kept_gene_strings;
-    kept_gene_strings.reserve(keep_indices.size());
-    for (std::int64_t idx : keep_indices) {
-        int g = data.gene[idx];
-        kept_gene_strings.push_back(data.gene_names[g - 1]);
-    }
+    kept_gene_strings.reserve(static_cast<std::size_t>(n));
+    compact_molecules(data, [&](std::int64_t i) {
+        const int g = data.gene[static_cast<std::size_t>(i)];
+        if (excluded_genes.count(g)) return false;
+        kept_gene_strings.push_back(data.gene_names[static_cast<std::size_t>(g - 1)]);
+        return true;
+    });
 
     data.gene.clear();
     data.gene_names.clear();

@@ -204,12 +204,14 @@ the bound.
 
 Molecule IDs above 2^31 affect two further structures, which are also sized by
 the data: the checkpoint format (unchanged, its sizes were already 64-bit) and
-the count matrices, which use 64-bit sparse indices (4 more bytes per non-zero
-than int32). Hard cell x gene counts and the `expected` layer can therefore
-have more than 2^31 non-zeros, as a 3 x 10^9-molecule slide does. `baysor
-preview` and `baysor segfree` build a full neighbourhood-composition matrix
-per molecule and stop with a clear message above 2^31 non-zeros; use their
-default automatic crop.
+the count matrix index width. Hard cell x gene counts and the `expected` layer
+use 32-bit sparse indices while they have at most 2^31 - 1 non-zeros and
+64-bit indices above that (4 more bytes per non-zero), so a 3 x 10^9-molecule
+slide's count matrix is supported and a smaller run pays nothing. Checkpoints
+store either width and old checkpoints still load. `baysor preview` and
+`baysor segfree` build a full neighbourhood-composition matrix per molecule and
+stop with a clear message above 2^31 non-zeros; use their default automatic
+crop.
 
 Wide mode can be forced on small data with the hidden environment variable
 `BAYSOR_FORCE_WIDE_INDICES=1` (tests and benchmarking; it does not change

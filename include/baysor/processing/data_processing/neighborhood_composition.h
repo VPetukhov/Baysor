@@ -73,9 +73,10 @@ void stream_projected_neighborhood_vectors(
     int k,
     const Eigen::MatrixXf& gene_emb_t,
     int n_genes = -1,
-    /// Query molecules; nullptr = all molecules. 64-bit because the
-    /// all-molecules case is the whole slide.
-    const std::vector<std::int64_t>* query_ids = nullptr,
+    /// Query molecules (basis/anchor subsets, at most
+    /// --cluster-basis-sample-size entries); nullptr = all molecules, which is
+    /// generated block by block and not materialised.
+    const std::vector<int>* query_ids = nullptr,
     const std::vector<double>* confidences = nullptr,
     bool normalize_by_dist = true,
     bool normalize = true,

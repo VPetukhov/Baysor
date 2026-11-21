@@ -909,7 +909,7 @@ int cmd_run(
                 bm_data.expected_counts = nullptr;
                 expected_acc.reset();
                 spdlog::info("Expected counts: {} non-zeros (accumulator {} MB).",
-                             seg.expected_counts->nonZeros(), acc_mb);
+                             count_matrix_nnz(*seg.expected_counts), acc_mb);
             }
 
             checkpoints.save(CheckpointStage::BmmFinal, n_iters, n_iters, [&](CompressedWriter& w) {
@@ -1226,32 +1226,59 @@ int cmd_run(
             // The expected-count file of the Parquet and TSV styles is written
             // before the count matrix, which stays the last core output.
             const auto& expected_matrix = seg.expected_counts;
-            if (output_style == OutputStyle::Parquet) {
-                if (expected_matrix) {
-                    save_matrix_to_10x_h5(*expected_matrix, data.gene_names, cell_names_cm,
-                                          out_paths.counts_expected, /*integer_values=*/false);
-                }
-                CountMatrix cm(n_cells_final, ng);
+            // Both matrices use the same sparse index width: 32-bit unless
+            // one of them has more than 2^31 - 1 non-zeros (a whole-slide
+            // soft assignment). Below that, data pays nothing for the wide
+            // case. When they differ, the smaller one is promoted (a copy).
+            const std::int64_t expected_nnz =
+                expected_matrix ? count_matrix_nnz(*expected_matrix) : 0;
+            const std::int64_t hard_nnz = static_cast<std::int64_t>(trips.size());
+            const bool wide_counts = !count_matrix_index_fits_int32(hard_nnz) ||
+                                     !count_matrix_index_fits_int32(expected_nnz);
+            auto emit_counts = [&](auto si_tag) {
+                using SI = typename decltype(si_tag)::type;
+                using CM = Eigen::SparseMatrix<float, Eigen::RowMajor, SI>;
+                CM cm(n_cells_final, ng);
                 cm.setFromTriplets(trips.begin(), trips.end());
-                save_matrix_to_10x_h5(cm, data.gene_names, cell_names_cm, out_paths.counts);
-            } else if (count_matrix_format == "tsv") {
+                const CM* expected = nullptr;
+                std::optional<CM> promoted;   // only when the widths differ
                 if (expected_matrix) {
-                    Eigen::SparseMatrix<double, Eigen::RowMajor, std::int64_t> em_d =
-                        expected_matrix->cast<double>();
-                    save_matrix_to_tsv(em_d, data.gene_names, cell_names_cm, out_paths.counts_expected);
+                    if (const auto* same = std::get_if<CM>(&*expected_matrix)) {
+                        expected = same;
+                    } else {
+                        promoted = as_count_matrix<SI>(*expected_matrix);
+                        expected = &*promoted;
+                    }
                 }
-                CountMatrix cm(n_cells_final, ng);
-                cm.setFromTriplets(trips.begin(), trips.end());
-                Eigen::SparseMatrix<double, Eigen::RowMajor, std::int64_t> cm_d = cm.cast<double>();
-                save_matrix_to_tsv(cm_d, data.gene_names, cell_names_cm, out_paths.counts);
+                if (output_style == OutputStyle::Parquet) {
+                    if (expected) {
+                        save_matrix_to_10x_h5(*expected, data.gene_names, cell_names_cm,
+                                              out_paths.counts_expected, /*integer_values=*/false);
+                    }
+                    save_matrix_to_10x_h5(cm, data.gene_names, cell_names_cm, out_paths.counts);
+                } else if (count_matrix_format == "tsv") {
+                    if (expected) {
+                        Eigen::SparseMatrix<double, Eigen::RowMajor, SI> em_d =
+                            expected->template cast<double>();
+                        save_matrix_to_tsv(em_d, data.gene_names, cell_names_cm,
+                                           out_paths.counts_expected);
+                    }
+                    Eigen::SparseMatrix<double, Eigen::RowMajor, SI> cm_d =
+                        cm.template cast<double>();
+                    save_matrix_to_tsv(cm_d, data.gene_names, cell_names_cm, out_paths.counts);
+                } else {
+                    LoomColAttrs col_attrs;
+                    col_attrs["qc_flags"] = qc_flags;
+                    LoomLayersT<SI> layers;
+                    if (expected) layers.emplace_back("expected", expected);
+                    save_matrix_to_loom(cm, data.gene_names, cell_names_cm, out_paths.counts,
+                                        col_attrs, layers);
+                }
+            };
+            if (wide_counts) {
+                emit_counts(MoleculeIndexTag<std::int64_t>{});
             } else {
-                CountMatrix cm(n_cells_final, ng);
-                cm.setFromTriplets(trips.begin(), trips.end());
-                LoomColAttrs col_attrs;
-                col_attrs["qc_flags"] = qc_flags;
-                LoomLayersT<std::int64_t> layers;
-                if (expected_matrix) layers.emplace_back("expected", &*expected_matrix);
-                save_matrix_to_loom(cm, data.gene_names, cell_names_cm, out_paths.counts, col_attrs, layers);
+                emit_counts(MoleculeIndexTag<std::int32_t>{});
             }
         }
 

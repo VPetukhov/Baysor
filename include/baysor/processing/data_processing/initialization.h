@@ -21,8 +21,9 @@ struct InitialParams {
     std::vector<int> assignment;          // per-molecule initial cell ID
 };
 
-/// Place initial cell centers uniformly in space
-template<int N>
+/// Place initial cell centers uniformly in space. IdxT is the molecule-ID type
+/// of the run (the candidate list holds one ID per molecule).
+template<int N, class IdxT = NarrowMoleculeIndex>
 InitialParams<N> cell_centers_uniformly(
     const Eigen::MatrixXd& pos_data,
     int n_clusters,

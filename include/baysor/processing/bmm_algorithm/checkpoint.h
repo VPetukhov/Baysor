@@ -49,7 +49,7 @@ struct SegmentationResult {
     BmmStabilityStats stability;
     /// Expected cell x gene matrix (n_cells x n_genes); empty with
     /// --no-expected-counts. Set by the caller, not by make_segmentation_result.
-    std::optional<CountMatrix> expected_counts;
+    std::optional<AnyCountMatrix> expected_counts;
 };
 
 template<int N, class IdxT = NarrowMoleculeIndex>

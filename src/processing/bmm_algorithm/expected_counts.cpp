@@ -99,7 +99,7 @@ void expected_molecule_weights(const ExpectedCountsAccumulator& acc, std::int64_
     for (auto& e : out) e.second = static_cast<float>(e.second / kept);
 }
 
-CountMatrix expected_count_matrix(
+AnyCountMatrix expected_count_matrix(
     const ExpectedCountsAccumulator& acc,
     const std::unordered_map<int, int>& guid_to_cell,
     const std::vector<int>& assignment, const std::vector<int>& genes,
@@ -128,13 +128,12 @@ CountMatrix expected_count_matrix(
         }
     });
 
-    // The count matrix uses 64-bit sparse indices (CountMatrix), so the
-    // number of non-zeros is limited by memory, not by 2^31.
+    // The sparse index width follows the number of non-zeros, which is known
+    // here: 32-bit below 2^31 non-zeros (data that worked before pays nothing)
+    // and 64-bit above.
     std::int64_t n_entries = 0;
     for (const auto& be : block_entries) n_entries += static_cast<std::int64_t>(be.size());
-    if (n_entries > static_cast<std::int64_t>(std::numeric_limits<std::int64_t>::max())) {
-        throw std::length_error("expected counts exceed the 64-bit entry count");
-    }
+    const bool narrow = count_matrix_index_fits_int32(n_entries);
 
     // Pass 2: bucket by cell (counting sort), then sum per (cell, gene)
     std::vector<std::int64_t> offsets(static_cast<size_t>(n_cells) + 1, 0);
@@ -164,6 +163,16 @@ CountMatrix expected_count_matrix(
         }
     });
 
+    if (narrow) {
+        CountMatrix32 mat(n_cells, n_genes);
+        std::vector<std::int32_t> nnz(static_cast<std::size_t>(n_cells));
+        for (int c = 0; c < n_cells; ++c) nnz[c] = static_cast<std::int32_t>(rows[c].size());
+        mat.reserve(nnz);
+        for (int c = 0; c < n_cells; ++c)
+            for (const auto& [g, v] : rows[c]) mat.insert(c, g) = v;
+        mat.makeCompressed();
+        return mat;
+    }
     CountMatrix mat(n_cells, n_genes);
     std::vector<std::int64_t> nnz(static_cast<std::size_t>(n_cells));
     for (int c = 0; c < n_cells; ++c) nnz[c] = static_cast<std::int64_t>(rows[c].size());

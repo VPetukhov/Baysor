@@ -692,14 +692,17 @@ TEST(BmmCheckpoint, SegmentationResultStoresTheExpectedCounts) {
     const auto w2 = baysor::read_segmentation_result(r, 5);
     r.expect_end();
     ASSERT_TRUE(s2.expected_counts.has_value());
-    const auto& m2 = *s2.expected_counts;
-    ASSERT_EQ(m2.rows(), 2);
-    ASSERT_EQ(m2.cols(), 4);
-    ASSERT_EQ(m2.nonZeros(), 3);
-    EXPECT_EQ(m2.coeff(0, 1), 0.25f);
-    EXPECT_EQ(m2.coeff(0, 3), 1.75f);
-    EXPECT_EQ(m2.coeff(1, 0), 2.0f / 3.0f);
-    EXPECT_EQ(m2.coeff(1, 2), 0.0f);
+    // The index width follows the non-zero count: this small matrix comes
+    // back in the 32-bit layout (the format of the block is marker 1).
+    const auto* m2 = std::get_if<baysor::CountMatrix32>(&*s2.expected_counts);
+    ASSERT_NE(m2, nullptr);
+    EXPECT_EQ(m2->rows(), 2);
+    EXPECT_EQ(m2->cols(), 4);
+    EXPECT_EQ(m2->nonZeros(), 3);
+    EXPECT_EQ(m2->coeff(0, 1), 0.25f);
+    EXPECT_EQ(m2->coeff(0, 3), 1.75f);
+    EXPECT_EQ(m2->coeff(1, 0), 2.0f / 3.0f);
+    EXPECT_EQ(m2->coeff(1, 2), 0.0f);
     EXPECT_FALSE(w2.expected_counts.has_value());
     EXPECT_EQ(w2.assignment, s.assignment);
 }

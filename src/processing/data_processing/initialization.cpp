@@ -44,7 +44,10 @@ static double quantile_vec(std::vector<double> v, double p) {
 
 // select_ids_uniformly: evenly-spaced sample from molecules sorted by coordinate-sum.
 // confidence_threshold=0.25 for initialization (much lower than for colors).
-static std::vector<std::int64_t> select_ids_uniformly(
+// IdxT is the run's molecule-ID type: the candidate list holds one ID per
+// molecule, so it stays 32-bit below 2^31 molecules.
+template<class IdxT>
+static std::vector<IdxT> select_ids_uniformly(
     const Eigen::MatrixXd& pos_data,
     int n,
     const std::vector<double>* confidences,
@@ -57,20 +60,18 @@ static std::vector<std::int64_t> select_ids_uniformly(
 
     const std::int64_t total = static_cast<std::int64_t>(pos_data.cols());
 
-    // Collect high-confidence molecule indices. The selection runs before the
-    // run's molecule-ID type is chosen, so it uses 64-bit ids (4 bytes more
-    // per molecule transiently for a whole slide).
-    std::vector<std::int64_t> high_conf_ids;
+    // Collect high-confidence molecule indices.
+    std::vector<IdxT> high_conf_ids;
     high_conf_ids.reserve(static_cast<std::size_t>(total));
     if (confidences != nullptr && !confidences->empty()) {
         for (std::int64_t i = 0; i < total; ++i) {
             if ((*confidences)[static_cast<std::size_t>(i)] >= confidence_threshold) {
-                high_conf_ids.push_back(i);
+                high_conf_ids.push_back(static_cast<IdxT>(i));
             }
         }
     } else {
         high_conf_ids.resize(static_cast<std::size_t>(total));
-        std::iota(high_conf_ids.begin(), high_conf_ids.end(), std::int64_t{0});
+        std::iota(high_conf_ids.begin(), high_conf_ids.end(), IdxT{0});
     }
 
     if (static_cast<std::int64_t>(high_conf_ids.size()) < n) {
@@ -83,7 +84,7 @@ static std::vector<std::int64_t> select_ids_uniformly(
     if (n == 1) return {high_conf_ids[0]};  // a single high-confidence molecule
 
     // Sort high_conf_ids by sum of coordinates
-    std::vector<std::pair<double, std::int64_t>> sum_ids(high_conf_ids.size());
+    std::vector<std::pair<double, IdxT>> sum_ids(high_conf_ids.size());
     for (std::size_t k = 0; k < high_conf_ids.size(); ++k) {
         sum_ids[k] = {pos_data.col(high_conf_ids[k]).sum(), high_conf_ids[k]};
     }
@@ -91,7 +92,7 @@ static std::vector<std::int64_t> select_ids_uniformly(
 
     const std::int64_t hc = static_cast<std::int64_t>(sum_ids.size());
     // Pick n evenly-spaced indices (matches Julia's unique(round.(range(1, len, length=n))))
-    std::vector<std::int64_t> result;
+    std::vector<IdxT> result;
     result.reserve(static_cast<std::size_t>(n));
     for (int i = 0; i < n; ++i) {
         const std::int64_t idx =
@@ -171,7 +172,7 @@ AdjList<IdxT> build_molecule_graph(
 // cell_centers_uniformly<N>
 // ============================================================================
 
-template<int N>
+template<int N, class IdxT>
 InitialParams<N> cell_centers_uniformly(
     const Eigen::MatrixXd& pos_data,
     int n_clusters,
@@ -184,7 +185,7 @@ InitialParams<N> cell_centers_uniformly(
     n_clusters = static_cast<int>(std::min<std::int64_t>(n_clusters, n_mols));
 
     // Select n_clusters initial centers evenly-spaced in coordinate-sum order
-    auto center_ids = select_ids_uniformly(pos_data, n_clusters, confidences);
+    auto center_ids = select_ids_uniformly<IdxT>(pos_data, n_clusters, confidences);
     n_clusters = static_cast<int>(center_ids.size());
     if (n_clusters == 0) {
         // Degenerate: return empty
@@ -316,7 +317,7 @@ BmmData<N, IdxT> initialize_bmm_data(
 
     // Initial cell placement
     Eigen::MatrixXd pos = mol_data.position_matrix();  // N x n_mols
-    auto init = cell_centers_uniformly<N>(pos, n_cells_init, conf_ptr, scale);
+    auto init = cell_centers_uniformly<N, IdxT>(pos, n_cells_init, conf_ptr, scale);
 
     int actual_n_cells = static_cast<int>(init.covs.size());
 
@@ -397,9 +398,13 @@ BmmData<N, IdxT> initialize_bmm_data(
 }
 
 // Explicit instantiations
-template InitialParams<2> cell_centers_uniformly<2>(
+template InitialParams<2> cell_centers_uniformly<2, NarrowMoleculeIndex>(
     const Eigen::MatrixXd&, int, const std::vector<double>*, double);
-template InitialParams<3> cell_centers_uniformly<3>(
+template InitialParams<3> cell_centers_uniformly<3, NarrowMoleculeIndex>(
+    const Eigen::MatrixXd&, int, const std::vector<double>*, double);
+template InitialParams<2> cell_centers_uniformly<2, WideMoleculeIndex>(
+    const Eigen::MatrixXd&, int, const std::vector<double>*, double);
+template InitialParams<3> cell_centers_uniformly<3, WideMoleculeIndex>(
     const Eigen::MatrixXd&, int, const std::vector<double>*, double);
 
 #define BAYSOR_INSTANTIATE_GRAPH(IDXT)                                                    \

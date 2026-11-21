@@ -56,7 +56,16 @@ struct BmmWorkspace {
     // grouping of the current assignment, which stays valid until the next
     // E-step changes the assignment.
     IdsByComponent<IdxT> ids_by_comp;
-    std::vector<std::int64_t> group_hist;  // per-block histograms of the counting sort
+    /// Per-block histograms of the counting sort, n_blocks x n_components.
+    /// The cells hold counters of at most block_len molecules (n_blocks is at
+    /// most 4 x threads), so the molecule-ID type is exact: int32 costs 4 bytes
+    /// per cell below 2^31 molecules and is what earlier versions used.
+    std::vector<IdxT> group_hist;
+    /// Same histogram for the prior-segmentation bookkeeping, whose cells hold
+    /// write positions into an array of up to 2 x n_changed entries. Only
+    /// allocated (and only used) when those positions do not fit IdxT, i.e. in
+    /// narrow mode above 2^30 molecules; otherwise `group_hist` is reused.
+    std::vector<std::int64_t> seg_op_hist;
 
     // O(n) loops run over n_blocks fixed molecule blocks of block_len
     // (set by prepare_workspace in bmm_algorithm.cpp).
