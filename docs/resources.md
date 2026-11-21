@@ -191,8 +191,10 @@ adjacency lists, the Delaunay edge list, the per-cell molecule groupings)
 use one type for the whole run: 32-bit up to 2^31 - 1 molecules and 64-bit
 above. The narrow layout is byte-for-byte the one earlier versions produced,
 so data below 2^31 molecules keeps its results, memory and speed. The wide
-path costs roughly 30-60 extra bytes per molecule (twice the size of the
-molecule-ID arrays); the [resource estimate](#the-model) includes it.
+path costs 30-75 extra bytes per molecule (twice the size of the molecule-ID
+arrays: ~31 B on a 2D Xenium slide with 3 Delaunay edges per molecule, ~68 B
+on a 3D Atera slide with 6 kNN neighbours); the
+[resource estimate](#the-model) includes it.
 
 The molecule graph is stored with 64-bit offsets, so whole slides with more
 than 2^31 Delaunay edges (several billion directed edges) are supported.
