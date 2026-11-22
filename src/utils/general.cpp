@@ -80,7 +80,8 @@ std::vector<double> count_array_weighted(const std::vector<int>& values,
 
 // --- Group-by / split ---
 
-std::vector<std::vector<int>> split_ids(const std::vector<int>& factor,
+template<class IdxT>
+std::vector<std::vector<IdxT>> split_ids(const std::vector<int>& factor,
                                          int max_factor, bool drop_zero) {
     if (factor.empty()) return {};
 
@@ -89,32 +90,40 @@ std::vector<std::vector<int>> split_ids(const std::vector<int>& factor,
     }
     if (max_factor <= 0) return {};
 
-    // First pass: count elements per group
-    std::vector<int> counts(max_factor, 0);
+    // First pass: count elements per group (per group, not per molecule)
+    std::vector<std::int64_t> counts(static_cast<std::size_t>(max_factor), 0);
     for (int f : factor) {
         if (f == 0 && drop_zero) continue;
         if (f > 0 && f <= max_factor) {
-            counts[f - 1]++;
+            counts[static_cast<std::size_t>(f - 1)]++;
         }
     }
 
     // Allocate
-    std::vector<std::vector<int>> result(max_factor);
+    std::vector<std::vector<IdxT>> result(static_cast<std::size_t>(max_factor));
     for (int k = 0; k < max_factor; ++k) {
-        result[k].reserve(counts[k]);
+        result[static_cast<std::size_t>(k)].reserve(static_cast<std::size_t>(counts[static_cast<std::size_t>(k)]));
     }
 
-    // Second pass: fill
-    for (int i = 0; i < static_cast<int>(factor.size()); ++i) {
-        int f = factor[i];
+    // Second pass: fill. The loop bound is the number of molecules, so it is
+    // 64-bit: an int bound silently kept only the first int(n) molecules above
+    // 2^31 and made every group empty when the cast was negative.
+    const std::int64_t n = static_cast<std::int64_t>(factor.size());
+    for (std::int64_t i = 0; i < n; ++i) {
+        int f = factor[static_cast<std::size_t>(i)];
         if (f == 0 && drop_zero) continue;
         if (f > 0 && f <= max_factor) {
-            result[f - 1].push_back(i);
+            result[static_cast<std::size_t>(f - 1)].push_back(static_cast<IdxT>(i));
         }
     }
 
     return result;
 }
+
+template std::vector<std::vector<std::int32_t>> split_ids<std::int32_t>(
+    const std::vector<int>&, int, bool);
+template std::vector<std::vector<std::int64_t>> split_ids<std::int64_t>(
+    const std::vector<int>&, int, bool);
 
 // --- Weighted sampling ---
 
@@ -172,9 +181,9 @@ double wmean(const double* values, const double* weights, int n) {
     return ws > 0.0 ? s / ws : 0.0;
 }
 
-std::pair<double, double> wmean_std(const double* values, const double* weights, int n) {
+std::pair<double, double> wmean_std(const double* values, const double* weights, std::int64_t n) {
     double w = 0.0, wx = 0.0, wxx = 0.0;
-    for (int i = 0; i < n; ++i) {
+    for (std::int64_t i = 0; i < n; ++i) {
         double wi = weights[i];
         double xi = values[i];
         w += wi;

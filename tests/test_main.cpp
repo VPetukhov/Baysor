@@ -145,7 +145,7 @@ static std::string write_temp_tiff_mask_u8(
 }
 
 static baysor::BmmData<2> make_disconnected_bmm_data() {
-    using baysor::AdjList;
+    using AdjList = baysor::AdjList<>;
     using baysor::BmmData;
     using baysor::CategoricalSmoothed;
     using baysor::Component;
@@ -202,7 +202,7 @@ static baysor::BmmData<2> make_disconnected_bmm_data() {
     return data;
 }
 
-static baysor::AdjList make_chain_adj_list(int n_molecules) {
+static baysor::AdjList<> make_chain_adj_list(int n_molecules) {
     std::vector<int> src;
     std::vector<int> dst;
     std::vector<double> wts;
@@ -216,7 +216,7 @@ static baysor::AdjList make_chain_adj_list(int n_molecules) {
         wts.push_back(1.0 + 0.2 * (i % 3));
     }
 
-    return baysor::AdjList::from_edge_list(
+    return baysor::AdjList<>::from_edge_list(
         src.data(), dst.data(), wts.data(),
         static_cast<int>(src.size()), n_molecules);
 }
@@ -401,7 +401,7 @@ static baysor::BmmData<2> make_two_component_competition_data() {
     const int edge_src[] = {0, 0};
     const int edge_dst[] = {1, 4};
     const double edge_wt[] = {1.0, 1.0};
-    data.adj_list = baysor::AdjList::from_edge_list(edge_src, edge_dst, edge_wt, 2, 6);
+    data.adj_list = baysor::AdjList<>::from_edge_list(edge_src, edge_dst, edge_wt, 2, 6);
 
     data.components.push_back(make_one_gene_component(
         /*center_x=*/0.0, /*center_y=*/0.0, /*variance=*/0.04,
@@ -434,7 +434,7 @@ static baysor::BmmData<2> make_last_component_competition_data() {
     const int edge_src[] = {0, 0};
     const int edge_dst[] = {1, 4};
     const double edge_wt[] = {1.0, 1.0};
-    data.adj_list = baysor::AdjList::from_edge_list(edge_src, edge_dst, edge_wt, 2, 6);
+    data.adj_list = baysor::AdjList<>::from_edge_list(edge_src, edge_dst, edge_wt, 2, 6);
 
     data.components.push_back(make_one_gene_component(
         /*center_x=*/0.0, /*center_y=*/0.0, /*variance=*/0.04,
@@ -467,7 +467,7 @@ static baysor::BmmData<2> make_noise_competition_data() {
     const int edge_src[] = {0};
     const int edge_dst[] = {1};
     const double edge_wt[] = {1.0};
-    data.adj_list = baysor::AdjList::from_edge_list(edge_src, edge_dst, edge_wt, 1, 2);
+    data.adj_list = baysor::AdjList<>::from_edge_list(edge_src, edge_dst, edge_wt, 1, 2);
 
     data.components.push_back(make_one_gene_component(
         /*center_x=*/0.15, /*center_y=*/0.0, /*variance=*/0.04,
@@ -1988,7 +1988,7 @@ TEST(Output, SavePolygonsGeoParquetWritesGeometryMetadata) {
 }
 
 TEST(Output, SaveMatrixTo10xH5WritesExpectedStructure) {
-    Eigen::SparseMatrix<float> matrix(2, 3);  // cells x genes
+    Eigen::SparseMatrix<float, Eigen::RowMajor> matrix(2, 3);  // cells x genes
     std::vector<Eigen::Triplet<float>> trips = {
         {0, 0, 2.0f},
         {0, 2, 5.0f},
@@ -2163,7 +2163,7 @@ TEST(AdjList, FromEdgeList) {
     int dst[] = {1, 2};
     double wts[] = {0.5, 0.8};
 
-    auto adj = baysor::AdjList::from_edge_list(src, dst, wts, 2, 3);
+    auto adj = baysor::AdjList<>::from_edge_list(src, dst, wts, 2, 3);
 
     EXPECT_EQ(adj.n_molecules(), 3);
 
@@ -2176,7 +2176,7 @@ TEST(AdjList, FromEdgeList) {
 }
 
 TEST(AdjList, EmptyGraph) {
-    auto adj = baysor::AdjList::from_edge_list(nullptr, nullptr, nullptr, 0, 5);
+    auto adj = baysor::AdjList<>::from_edge_list(nullptr, nullptr, nullptr, 0, 5);
 
     EXPECT_EQ(adj.n_molecules(), 5);
     for (int i = 0; i < 5; ++i) {
@@ -2242,7 +2242,7 @@ TEST(NoiseEstimation, FitBimodal) {
             wts.push_back(1.0);
         }
     }
-    auto adj = baysor::AdjList::from_edge_list(src.data(), dst.data(), wts.data(),
+    auto adj = baysor::AdjList<>::from_edge_list(src.data(), dst.data(), wts.data(),
                                                 static_cast<int>(src.size()), n);
 
     auto result = baysor::fit_noise_probabilities(edge_lengths, adj, nullptr, 100, 0.005, false);
@@ -2385,7 +2385,7 @@ TEST(MoleculeClustering, JuliaParityOnMrfWithExplicitInit) {
     const int edge_src[] = {0, 1, 2, 3, 4, 5, 6};
     const int edge_dst[] = {1, 2, 3, 4, 5, 6, 7};
     const double edge_wt[] = {1.0, 1.2, 0.8, 1.0, 0.8, 1.1, 1.0};
-    auto adj = baysor::AdjList::from_edge_list(edge_src, edge_dst, edge_wt, 7, 8);
+    auto adj = baysor::AdjList<>::from_edge_list(edge_src, edge_dst, edge_wt, 7, 8);
 
     Eigen::MatrixXd exprs_init(2, 3);
     exprs_init <<
@@ -2453,7 +2453,7 @@ TEST(MoleculeClustering, IcaWrapperMatchesJuliaPartition) {
     const int edge_src[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
     const int edge_dst[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
     const double edge_wt[] = {1.0, 1.3, 1.6, 1.9, 1.0, 1.3, 1.6, 1.9, 1.0, 1.3, 1.6};
-    auto adj = baysor::AdjList::from_edge_list(edge_src, edge_dst, edge_wt, 11, 12);
+    auto adj = baysor::AdjList<>::from_edge_list(edge_src, edge_dst, edge_wt, 11, 12);
 
     const std::vector<int> expected_assignment = {2, 2, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2};
 
@@ -2471,7 +2471,7 @@ TEST(MoleculeClustering, LouvainPartitionSeparatesWeaklyConnectedCliques) {
     const int edge_src[] = {0, 1, 0, 3, 4, 3, 2};
     const int edge_dst[] = {1, 2, 2, 4, 5, 5, 3};
     const double edge_wt[] = {3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 0.05};
-    auto adj = baysor::AdjList::from_edge_list(edge_src, edge_dst, edge_wt, 7, 6);
+    auto adj = baysor::AdjList<>::from_edge_list(edge_src, edge_dst, edge_wt, 7, 6);
 
     auto membership = baysor::louvain_partition(adj, /*resolution=*/1.0, /*max_passes=*/100);
 
@@ -2495,7 +2495,7 @@ TEST(MoleculeClustering, LouvainPartitionKeepsCompleteGraphTogether) {
         }
     }
 
-    auto adj = baysor::AdjList::from_edge_list(
+    auto adj = baysor::AdjList<>::from_edge_list(
         src.data(), dst.data(), wts.data(), static_cast<int>(src.size()), n);
     auto membership = baysor::louvain_partition(adj, /*resolution=*/1.0, /*max_passes=*/100);
 
@@ -2531,7 +2531,7 @@ TEST(MoleculeClustering, LouvainPartitionFindsThreeDenseBlocks) {
         wts.push_back(0.02);
     }
 
-    auto adj = baysor::AdjList::from_edge_list(
+    auto adj = baysor::AdjList<>::from_edge_list(
         src.data(), dst.data(), wts.data(), static_cast<int>(src.size()), n);
     auto membership = baysor::louvain_partition(adj, /*resolution=*/1.0, /*max_passes=*/100);
 
@@ -2589,7 +2589,7 @@ TEST(MoleculeClustering, LouvainResolutionSplitsHierarchicalBlocks) {
         wts.push_back(0.01);
     }
 
-    auto adj = baysor::AdjList::from_edge_list(
+    auto adj = baysor::AdjList<>::from_edge_list(
         src.data(), dst.data(), wts.data(), static_cast<int>(src.size()), n);
     auto low_res = baysor::louvain_partition(adj, /*resolution=*/0.25, /*max_passes=*/100);
     auto high_res = baysor::louvain_partition(adj, /*resolution=*/2.0, /*max_passes=*/100);
@@ -2629,7 +2629,7 @@ TEST(MoleculeClustering, LouvainOnLocalGraphTracksLocalPatchesNotRepeatedLatentT
         wts.push_back(0.02);
     }
 
-    auto adj = baysor::AdjList::from_edge_list(
+    auto adj = baysor::AdjList<>::from_edge_list(
         src.data(), dst.data(), wts.data(), static_cast<int>(src.size()), n);
     auto membership = baysor::louvain_partition(adj, /*resolution=*/1.0, /*max_passes=*/100);
 
@@ -2775,7 +2775,7 @@ TEST(MoleculeClustering, DispatcherReturnsEmptyForNoneMethod) {
     const int edge_src[] = {0};
     const int edge_dst[] = {1};
     const double edge_wt[] = {1.0};
-    auto adj = baysor::AdjList::from_edge_list(edge_src, edge_dst, edge_wt, 1, 2);
+    auto adj = baysor::AdjList<>::from_edge_list(edge_src, edge_dst, edge_wt, 1, 2);
 
     baysor::ClusteringOptions opts;
     opts.method = baysor::ClusterMethod::None;
@@ -2859,7 +2859,7 @@ TEST(NeighborhoodComposition, ProjectNeighborhoodVectorsMatchesLoggedCountMatrix
         pos(1, i) = static_cast<double>(i % 2);
     }
     std::vector<int> genes = {1, 2, 3, 1, 2, 3, 1, 2};
-    std::vector<int> query_ids = {1, 3, 4, 6};
+    std::vector<std::int64_t> query_ids = {1, 3, 4, 6};
 
     const int k_neighbors = 4;
     const int n_genes = 3;

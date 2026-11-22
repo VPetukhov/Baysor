@@ -49,16 +49,19 @@ public:
     SpatialIndex() = default;
     SpatialIndex(const std::vector<double>& x, const std::vector<double>& y, double cell_um);
 
-    /// Ids of the points inside [xmin, xmax] x [ymin, ymax], ascending.
-    std::vector<int> query(double xmin, double ymin, double xmax, double ymax) const;
+    /// Ids of the points inside [xmin, xmax] x [ymin, ymax], ascending. Point
+    /// (molecule) IDs and the CSR offsets (cumulative over all points) are
+    /// 64-bit.
+    using Offset = std::int64_t;
+    std::vector<std::int64_t> query(double xmin, double ymin, double xmax, double ymax) const;
 
 private:
     const std::vector<double>* x_ = nullptr;
     const std::vector<double>* y_ = nullptr;
     double x0_ = 0, y0_ = 0, cell_ = 1;
     int nx_ = 0, ny_ = 0;
-    std::vector<int> start_;  // CSR offsets per grid cell
-    std::vector<int> ids_;
+    std::vector<Offset> start_;      // CSR offsets per grid cell (cumulative over points)
+    std::vector<std::int64_t> ids_;  // point (molecule) IDs
 };
 
 /// Packed 0xRRGGBB colour.
@@ -75,7 +78,7 @@ Image8 render_molecules(const RasterWindow& win,
                         const std::vector<double>& x,
                         const std::vector<double>& y,
                         const std::vector<uint32_t>& rgb,
-                        const std::vector<int>& ids,
+                        const std::vector<std::int64_t>& ids,
                         int radius_px);
 
 /// Regular grid of square bins over a box; bin (0, 0) holds (xmin, ymin).

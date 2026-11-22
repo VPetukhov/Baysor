@@ -48,7 +48,7 @@ std::string config_error(const std::string& content) {
 template<class E>
 void expect_guard_throws(std::int64_t n_edges, std::int64_t n_verts, const char* arg) {
     try {
-        baysor::AdjList::from_edge_list(nullptr, nullptr, nullptr, n_edges, n_verts);
+        baysor::AdjList<>::from_edge_list(nullptr, nullptr, nullptr, n_edges, n_verts);
         FAIL() << "expected throw for n_edges=" << n_edges << ", n_verts=" << n_verts;
     } catch (const E& e) {
         EXPECT_NE(std::string(e.what()).find(arg), std::string::npos) << e.what();

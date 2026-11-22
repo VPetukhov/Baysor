@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 #include "baysor/processing/distributions/mv_normal.h"
 #include "baysor/processing/distributions/categorical_smoothed.h"
 #include <optional>
@@ -43,9 +45,14 @@ struct Component {
                   double min_nuclei_frac = 0.1,
                   bool freeze_position = false,
                   bool freeze_composition = false);
+    /// M-step from the molecules `mol_ids` (molecule-ID element type IdxT:
+    /// 32- or 64-bit by data size, see molecule_index.h). n_points is the
+    /// number of molecules of this component; a component with more than
+    /// 2^31 - 1 molecules is rejected (its per-cell bookkeeping is 32-bit).
+    template<class IdxT>
     void maximize_indexed(const Eigen::MatrixXd& pos_data,
                           const std::vector<int>& gene_ids,
-                          const int* mol_ids, int n_points,
+                          const IdxT* mol_ids, std::int64_t n_points,
                           const std::vector<double>* nuclei_probs = nullptr,
                           double min_nuclei_frac = 0.1,
                           bool freeze_position = false,

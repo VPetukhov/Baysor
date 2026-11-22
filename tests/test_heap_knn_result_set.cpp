@@ -2,6 +2,7 @@
 // returns, ordered by (distance, index), also with many tied distances.
 
 #include <gtest/gtest.h>
+#include <cstdint>
 
 #include "baysor/processing/data_processing/heap_knn_result_set.h"
 
@@ -16,8 +17,8 @@
 
 namespace {
 
-using baysor::HeapKnnEntry;
-using baysor::HeapKnnResultSet;
+using HeapKnnEntry = baysor::HeapKnnEntry<std::int32_t>;
+using HeapKnnResultSet = baysor::HeapKnnResultSet<std::int32_t>;
 
 struct ColMajorAdaptor {
     const Eigen::MatrixXd& mat;

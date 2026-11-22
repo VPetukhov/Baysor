@@ -34,12 +34,12 @@ struct PriorStats {
 PriorStats prior_stats(const Context& c) {
     PriorStats ps;
     const auto& pr = c.d.prior_segmentation;
-    const int n = c.d.n_molecules();
-    if (static_cast<int>(pr.size()) != n || !c.has_assignment) return ps;
+    const std::int64_t n = c.d.n_molecules();
+    if (static_cast<std::int64_t>(pr.size()) != n || !c.has_assignment) return ps;
     const auto& a = *c.in.assignment;
     std::unordered_map<long long, int> pair_cnt;
     std::unordered_map<int, int> prior_total, cell_total;
-    for (int i = 0; i < n; ++i) {
+    for (std::int64_t i = 0; i < n; ++i) {
         if (pr[i] <= 0) continue;
         prior_total[pr[i]]++;
         if (a[i] > 0) {
@@ -64,7 +64,7 @@ PriorStats prior_stats(const Context& c) {
     ps.mol_agree.assign(n, NAN);
     double s = 0;
     int m = 0;
-    for (int i = 0; i < n; ++i) {
+    for (std::int64_t i = 0; i < n; ++i) {
         if (pr[i] <= 0) continue;
         auto it = main_cell.find(pr[i]);
         const bool ok = it != main_cell.end() && a[i] > 0 && a[i] == it->second.first;
@@ -82,7 +82,7 @@ QcPlan plan_segmentation_report(const Context& c) {
     QcPlan q;
     const MapRaster& mr = *c.mr;
     const MoleculeData& d = c.d;
-    const int n = d.n_molecules();
+    const std::int64_t n = d.n_molecules();
     const auto& a = *c.in.assignment;
     const size_t NP = static_cast<size_t>(mr.size());
 
@@ -117,19 +117,20 @@ QcPlan plan_segmentation_report(const Context& c) {
     };
 
     std::vector<float> w(n);
-    for (int i = 0; i < n; ++i) w[i] = a[i] == 0 ? 1.0f : 0.0f;
+    for (std::int64_t i = 0; i < n; ++i) w[i] = a[i] == 0 ? 1.0f : 0.0f;
     mol_map("noise", "Noise fraction", "Share of molecules not assigned to any cell. High in sparse tissue and at "
             "edges; high inside dense tissue suggests too small a scale or a poor noise model.",
             w, nullptr, false, {0.0, 0.3});
     std::vector<uint8_t> assigned(n);
-    for (int i = 0; i < n; ++i) assigned[i] = a[i] > 0;
-    if (c.in.assignment_confidence && static_cast<int>(c.in.assignment_confidence->size()) == n) {
-        for (int i = 0; i < n; ++i) w[i] = static_cast<float>((*c.in.assignment_confidence)[i]);
+    for (std::int64_t i = 0; i < n; ++i) assigned[i] = a[i] > 0;
+    if (c.in.assignment_confidence &&
+        static_cast<std::int64_t>(c.in.assignment_confidence->size()) == n) {
+        for (std::int64_t i = 0; i < n; ++i) w[i] = static_cast<float>((*c.in.assignment_confidence)[i]);
         mol_map("assign_conf", "Assignment confidence", "Mean over assigned molecules of the share of the last "
                 "iterations that agree with the final cell. Low values mark unstable boundaries.",
                 w, &assigned, true, {0.6, 1.0});
     }
-    for (int i = 0; i < n; ++i) w[i] = static_cast<float>(d.confidence[i]);
+    for (std::int64_t i = 0; i < n; ++i) w[i] = static_cast<float>(d.confidence[i]);
     mol_map("mol_conf", "Molecule confidence", "Mean molecule confidence of the noise model (before segmentation).",
             w, nullptr, true, {0.5, 1.0});
 
@@ -177,7 +178,7 @@ QcPlan plan_segmentation_report(const Context& c) {
     const PriorStats ps = prior_stats(c);
     if (ps.present) {
         std::vector<uint8_t> labelled(n);
-        for (int i = 0; i < n; ++i) {
+        for (std::int64_t i = 0; i < n; ++i) {
             labelled[i] = std::isfinite(ps.mol_agree[i]);
             w[i] = labelled[i] ? static_cast<float>(ps.mol_agree[i]) : 0.0f;
         }
@@ -189,7 +190,7 @@ QcPlan plan_segmentation_report(const Context& c) {
         std::vector<float> best(NP, -1.0f);
         q.dominant.assign(NP, -1);
         for (int k = 1; k <= c.n_clusters; ++k) {
-            for (int i = 0; i < n; ++i) w[i] = (*c.in.molecule_clusters)[i] == k ? 1.0f : 0.0f;
+            for (std::int64_t i = 0; i < n; ++i) w[i] = (*c.in.molecule_clusters)[i] == k ? 1.0f : 0.0f;
             KernelEstimate e = kernel_estimate(mr.win, d.x, d.y, &w, &assigned, mr.h_mol, false);
             for (size_t px = 0; px < NP; ++px) {
                 if (std::isfinite(e.value[px]) && e.value[px] > best[px]) { best[px] = e.value[px]; q.dominant[px] = k - 1; }
@@ -292,16 +293,16 @@ QcPlan plan_segmentation_report(const Context& c) {
 
 std::string segmentation_report_html(Context& c, const QcPlan& plan) {
     const MoleculeData& d = c.d;
-    const int n = d.n_molecules();
+    const std::int64_t n = d.n_molecules();
     const auto& a = *c.in.assignment;
     const CellTable& ct = c.cells;
     const double min_n = std::max(1, c.in.min_molecules_per_cell);
     const double expected_area = c.in.scale > 0 ? kPi * c.in.scale * c.in.scale : NAN;
 
     // ---- summary numbers ------------------------------------------------
-    int n_noise = 0;
+    std::int64_t n_noise = 0;
     for (int v : a) n_noise += v == 0;
-    const double noise_frac = static_cast<double>(n_noise) / std::max(1, n);
+    const double noise_frac = static_cast<double>(n_noise) / static_cast<double>(std::max<std::int64_t>(1, n));
     std::vector<double> nmol, areas, elong, dens, pur, cac;
     int n_cells_all = ct.size(), n_cells = 0;
     for (int i = 0; i < ct.size(); ++i) {
@@ -316,7 +317,7 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
     }
     std::vector<double> mol_ac;
     if (c.in.assignment_confidence && static_cast<int>(c.in.assignment_confidence->size()) == n) {
-        for (int i = 0; i < n; ++i) if (a[i] > 0) mol_ac.push_back((*c.in.assignment_confidence)[i]);
+        for (std::int64_t i = 0; i < n; ++i) if (a[i] > 0) mol_ac.push_back((*c.in.assignment_confidence)[i]);
     }
     const double med_n = finite_quantile(nmol, 0.5), med_area = finite_quantile(areas, 0.5);
     const double med_pur = finite_quantile(pur, 0.5), med_ac = finite_quantile(mol_ac, 0.5);
@@ -592,7 +593,7 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
         }
         if (c.has_clusters) {
             std::vector<uint8_t> inc(n, 1);
-            for (int i = 0; i < n; ++i) inc[i] = a[i] != 0;
+            for (std::int64_t i = 0; i < n; ++i) inc[i] = a[i] != 0;
             layers.push_back({"mol", "cluster", "", render_overview_tiles(c, c.cluster_rgb, &inc, loc, radius), {}, "mol"});
             modes.push_back({"cluster", "cluster"});
         }
@@ -752,11 +753,11 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
         const double s = std::max(ub.width(), ub.height());
         BBox sq{ub.xmin - 0.02 * s, ub.ymin - 0.02 * s, ub.xmin + 1.02 * s, ub.ymin + 1.02 * s};
         const RasterWindow w = window_for_bbox(sq, sq.width() / 900.0);
-        std::vector<int> ids(ux.size());
-        std::iota(ids.begin(), ids.end(), 0);
+        std::vector<std::int64_t> ids(ux.size());
+        std::iota(ids.begin(), ids.end(), std::int64_t{0});
         std::vector<uint32_t> ncv(ux.size()), clu(ux.size());
-        for (size_t i = 0; i < ux.size(); ++i) {
-            const int m = nr.sample_ids[i];
+        for (std::size_t i = 0; i < ux.size(); ++i) {
+            const std::size_t m = static_cast<std::size_t>(nr.sample_ids[i]);
             ncv[i] = c.has_ncv ? c.ncv_rgb[m] : 0x4e79a7;
             clu[i] = c.has_clusters ? c.cluster_rgb[m] : 0x4e79a7;
         }

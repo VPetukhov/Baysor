@@ -48,23 +48,26 @@ SpatialIndex::SpatialIndex(const std::vector<double>& x, const std::vector<doubl
     y0_ = b.ymin;
     nx_ = std::max(1, static_cast<int>(b.width() / cell_) + 1);
     ny_ = std::max(1, static_cast<int>(b.height() / cell_) + 1);
-    const int n = static_cast<int>(x.size());
-    std::vector<int> cell_of(n);
-    start_.assign(static_cast<size_t>(nx_) * ny_ + 1, 0);
-    for (int i = 0; i < n; ++i) {
+    const std::int64_t n = static_cast<std::int64_t>(x.size());
+    std::vector<int> cell_of(static_cast<std::size_t>(n));
+    start_.assign(static_cast<std::size_t>(nx_) * static_cast<std::size_t>(ny_) + 1, 0);
+    for (std::int64_t i = 0; i < n; ++i) {
         const int cx = std::clamp(static_cast<int>((x[i] - x0_) / cell_), 0, nx_ - 1);
         const int cy = std::clamp(static_cast<int>((y[i] - y0_) / cell_), 0, ny_ - 1);
-        cell_of[i] = cy * nx_ + cx;
-        start_[cell_of[i] + 1]++;
+        cell_of[static_cast<std::size_t>(i)] = cy * nx_ + cx;
+        start_[static_cast<std::size_t>(cell_of[static_cast<std::size_t>(i)]) + 1]++;
     }
     std::partial_sum(start_.begin(), start_.end(), start_.begin());
-    ids_.resize(n);
-    std::vector<int> pos(start_.begin(), start_.end() - 1);
-    for (int i = 0; i < n; ++i) ids_[pos[cell_of[i]]++] = i;  // ascending within a cell
+    ids_.resize(static_cast<std::size_t>(n));
+    std::vector<Offset> pos(start_.begin(), start_.end() - 1);
+    for (std::int64_t i = 0; i < n; ++i) {
+        ids_[static_cast<std::size_t>(pos[cell_of[static_cast<std::size_t>(i)]]++)] = i;
+    }  // ascending within a cell
 }
 
-std::vector<int> SpatialIndex::query(double xmin, double ymin, double xmax, double ymax) const {
-    std::vector<int> out;
+std::vector<std::int64_t> SpatialIndex::query(double xmin, double ymin, double xmax,
+                                             double ymax) const {
+    std::vector<std::int64_t> out;
     if (!x_ || ids_.empty() || xmax < xmin || ymax < ymin) return out;
     const int cx0 = std::clamp(static_cast<int>(std::floor((xmin - x0_) / cell_)), 0, nx_ - 1);
     const int cx1 = std::clamp(static_cast<int>(std::floor((xmax - x0_) / cell_)), 0, nx_ - 1);
@@ -74,10 +77,14 @@ std::vector<int> SpatialIndex::query(double xmin, double ymin, double xmax, doub
     const auto& y = *y_;
     for (int cy = cy0; cy <= cy1; ++cy) {
         for (int cx = cx0; cx <= cx1; ++cx) {
-            const int c = cy * nx_ + cx;
-            for (int k = start_[c]; k < start_[c + 1]; ++k) {
-                const int i = ids_[k];
-                if (x[i] >= xmin && x[i] <= xmax && y[i] >= ymin && y[i] <= ymax) out.push_back(i);
+            const std::size_t c = static_cast<std::size_t>(cy) * static_cast<std::size_t>(nx_) +
+                                  static_cast<std::size_t>(cx);
+            for (Offset k = start_[c]; k < start_[c + 1]; ++k) {
+                const std::int64_t i = ids_[static_cast<std::size_t>(k)];
+                if (x[static_cast<std::size_t>(i)] >= xmin && x[static_cast<std::size_t>(i)] <= xmax &&
+                    y[static_cast<std::size_t>(i)] >= ymin && y[static_cast<std::size_t>(i)] <= ymax) {
+                    out.push_back(i);
+                }
             }
         }
     }
@@ -93,18 +100,19 @@ Image8 render_molecules(const RasterWindow& win,
                         const std::vector<double>& x,
                         const std::vector<double>& y,
                         const std::vector<uint32_t>& rgb,
-                        const std::vector<int>& ids,
+                        const std::vector<std::int64_t>& ids,
                         int radius_px) {
     Image8 img(win.width, win.height, 4, 0);
     const size_t n_px = static_cast<size_t>(win.width) * win.height;
     std::vector<uint32_t> sr(n_px, 0), sg(n_px, 0), sb(n_px, 0), cnt(n_px, 0);
     const int r = std::max(0, radius_px);
     const int r2 = r * r + r;  // slightly rounder discs than r*r for small radii
-    for (int i : ids) {
-        const int px = static_cast<int>(std::floor((x[i] - win.x0) / win.um_per_px));
-        const int py = static_cast<int>(std::floor((y[i] - win.y0) / win.um_per_px));
+    for (std::int64_t i : ids) {
+        const std::size_t iu = static_cast<std::size_t>(i);
+        const int px = static_cast<int>(std::floor((x[iu] - win.x0) / win.um_per_px));
+        const int py = static_cast<int>(std::floor((y[iu] - win.y0) / win.um_per_px));
         if (px < -r || py < -r || px >= win.width + r || py >= win.height + r) continue;
-        const uint32_t c = rgb[i];
+        const uint32_t c = rgb[iu];
         const uint32_t cr = (c >> 16) & 255, cg = (c >> 8) & 255, cb = c & 255;
         for (int dy = -r; dy <= r; ++dy) {
             const int yy = py + dy;
@@ -206,12 +214,22 @@ PolygonCollection projected_polygons_2d(const std::vector<double>& x,
                                         const std::vector<double>& y,
                                         const std::vector<int>& assignment,
                                         const std::vector<std::string>* cell_names) {
-    const size_t n = x.size();
+    const std::size_t n = x.size();
     if (n == 0 || y.size() != n || assignment.size() != n) return {};
-    Eigen::MatrixXd pos(2, static_cast<int>(n));
-    for (size_t i = 0; i < n; ++i) {
-        pos(0, static_cast<int>(i)) = x[i];
-        pos(1, static_cast<int>(i)) = y[i];
+    if (n > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        // The polygon stage keeps per-molecule buffers indexed by 32-bit
+        // per-cell bookkeeping (see Component::maximize_indexed). Report it as
+        // the report limit it is, not as a bare length error.
+        throw std::length_error(
+            "the HTML report's cell outlines are not produced for more than "
+            "2,147,483,647 molecules (the polygon stage's per-cell bookkeeping "
+            "is 32-bit); the segmentation outputs themselves are complete. Use "
+            "--no-plot or split the slide.");
+    }
+    Eigen::MatrixXd pos(2, static_cast<Eigen::Index>(n));
+    for (std::size_t i = 0; i < n; ++i) {
+        pos(0, static_cast<Eigen::Index>(i)) = x[i];
+        pos(1, static_cast<Eigen::Index>(i)) = y[i];
     }
     return boundary_polygons(pos, assignment, cell_names);
 }
@@ -245,7 +263,7 @@ PolygonSet make_polygon_set(const PolygonCollection& polygons) {
         c.reserve(2 * n);
         BBox b{std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity(),
                -std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity()};
-        for (int i = 0; i < n; ++i) {
+        for (std::int64_t i = 0; i < n; ++i) {
             const double x = cols ? p(0, i) : p(i, 0);
             const double y = cols ? p(1, i) : p(i, 1);
             c.push_back(x);

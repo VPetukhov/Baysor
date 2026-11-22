@@ -31,7 +31,7 @@
 
 namespace {
 
-using baysor::AdjList;
+using AdjList = baysor::AdjList<>;
 using baysor::AdjacencyType;
 
 // ---------------------------------------------------------------------------
@@ -76,7 +76,7 @@ std::vector<std::pair<int, int>> cov3_sorted_edges(
 }
 
 // Undirected edge set of an adjacency result.
-std::set<std::pair<int, int>> edge_set(const baysor::AdjacencyResult& r) {
+std::set<std::pair<int, int>> edge_set(const baysor::AdjacencyResult<>& r) {
     std::set<std::pair<int, int>> out;
     for (size_t i = 0; i < r.edge_src.size(); ++i) out.insert(std::minmax(r.edge_src[i], r.edge_dst[i]));
     return out;
@@ -1218,7 +1218,7 @@ baysor::MoleculeData make_reuse_duplicates() {
     return data;
 }
 
-void expect_same_csr(const baysor::AdjList& a, const baysor::AdjList& b) {
+void expect_same_csr(const baysor::AdjList<>& a, const baysor::AdjList<>& b) {
     EXPECT_EQ(a.indptr, b.indptr);
     EXPECT_EQ(a.indices, b.indices);
     ASSERT_EQ(a.weights.size(), b.weights.size());
@@ -1239,7 +1239,7 @@ TEST(Cov3Data_GraphReuse, PrecomputedEdgesMatchDirectBuild) {
     const auto reused = baysor::build_molecule_graph(
         data, /*filter=*/true, /*use_local_gene_similarities=*/false,
         baysor::AdjacencyType::Auto, /*composition_neighborhood=*/0, /*n_gene_pcs=*/0,
-        std::move(edges));
+        std::optional<baysor::AdjacencyResult<>>(std::move(edges)));
 
     ASSERT_GT(direct.nnz(), 0);
     expect_same_csr(reused, direct);
@@ -1251,7 +1251,7 @@ TEST(Cov3Data_GraphReuse, PrecomputedEdgesMatchDirectBuild) {
     const auto reused_unfiltered = baysor::build_molecule_graph(
         data, /*filter=*/false, /*use_local_gene_similarities=*/false,
         baysor::AdjacencyType::Auto, /*composition_neighborhood=*/0, /*n_gene_pcs=*/0,
-        std::move(edges2));
+        std::optional<baysor::AdjacencyResult<>>(std::move(edges2)));
     ASSERT_GT(direct_unfiltered.nnz(), 0);
     expect_same_csr(reused_unfiltered, direct_unfiltered);
 }
@@ -1264,7 +1264,7 @@ TEST(Cov3Data_GraphReuse, PrecomputedEdgesPreserveGlobalRngStream) {
     // then segmentation build).
     baysor_test::GlobalRngGuard rng_guard;
     const auto data = make_reuse_duplicates();
-    const int n = data.n_molecules();
+    const std::int64_t n = data.n_molecules();
 
     // Direct flow: two recomputes (confidence build, then segmentation build).
     baysor::reset_global_xoshiro_rng();
@@ -1281,7 +1281,7 @@ TEST(Cov3Data_GraphReuse, PrecomputedEdgesPreserveGlobalRngStream) {
     const auto reused_segmentation = baysor::build_molecule_graph(
         data, /*filter=*/true, /*use_local_gene_similarities=*/false,
         baysor::AdjacencyType::Auto, /*composition_neighborhood=*/0, /*n_gene_pcs=*/0,
-        std::move(edges));
+        std::optional<baysor::AdjacencyResult<>>(std::move(edges)));
     const double after_reuse = baysor::global_xoshiro_rng().rand_float64();
 
     ASSERT_EQ(after_direct, after_reuse);
@@ -1306,7 +1306,7 @@ TEST(Cov3Data_GraphReuse, ConfidenceDetailsAdjacencyBuildsSameGraph) {
     const auto reused = baysor::build_molecule_graph(
         data, /*filter=*/true, /*use_local_gene_similarities=*/false,
         baysor::AdjacencyType::Auto, /*composition_neighborhood=*/0, /*n_gene_pcs=*/0,
-        std::move(details.adjacency));
+        std::optional<baysor::AdjacencyResult<>>(std::move(details.adjacency)));
     ASSERT_GT(direct.nnz(), 0);
     expect_same_csr(reused, direct);
 }

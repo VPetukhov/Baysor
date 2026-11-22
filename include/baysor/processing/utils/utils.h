@@ -1,6 +1,9 @@
 #pragma once
 
+#include "baysor/processing/models/molecule_index.h"
+
 #include <Eigen/Sparse>
+#include <cstdint>
 #include <vector>
 
 namespace baysor {
@@ -14,17 +17,28 @@ Eigen::SparseVector<float> count_array_sparse(
 
 /// Parallel KNN query: for each column of query_points, find k nearest neighbors in tree_points.
 /// Row i of the result lives at [i*k, (i+1)*k) of `indices` / `distances`.
+///
+/// The neighbour indices are molecule IDs, so their element type is IdxT (see
+/// molecule_index.h): the KD-tree and the result arrays hold one index per
+/// query row times k. `k` itself stays a 32-bit neighbour count.
+template<class IdxT = NarrowMoleculeIndex>
 struct KnnResult {
-    std::vector<int> indices;       // n * k
+    using MolIdx = IdxT;
+    std::vector<IdxT> indices;      // n * k
     std::vector<double> distances;  // n * k, Euclidean distances
-    int n = 0;                      // query rows (0 for an empty tree or query, or k <= 0)
+    std::int64_t n = 0;             // query rows (0 for an empty tree or query, or k <= 0)
     int k = 0;                      // neighbors per row, clamped to the number of tree points
 
-    const int* idx_row(int i) const { return indices.data() + static_cast<std::size_t>(i) * k; }
-    const double* dist_row(int i) const { return distances.data() + static_cast<std::size_t>(i) * k; }
+    const IdxT* idx_row(std::int64_t i) const {
+        return indices.data() + static_cast<std::size_t>(i) * static_cast<std::size_t>(k);
+    }
+    const double* dist_row(std::int64_t i) const {
+        return distances.data() + static_cast<std::size_t>(i) * static_cast<std::size_t>(k);
+    }
 };
 
-KnnResult knn_parallel(
+template<class IdxT = NarrowMoleculeIndex>
+KnnResult<IdxT> knn_parallel(
     const Eigen::MatrixXd& tree_points,
     const Eigen::MatrixXd& query_points,
     int k,
@@ -35,6 +49,8 @@ KnnResult knn_parallel(
 /// itself (the point is neighbor 0), as in knn_parallel(points, points, k,
 /// true), but computed in blocks without the n x k result. k is clamped to
 /// the number of points, kth to k - 1; returns {} for no points or k <= 0.
+/// The index type only sizes the KD-tree's own index array.
+template<class IdxT = NarrowMoleculeIndex>
 std::vector<double> knn_kth_distances(
     const Eigen::MatrixXd& points,
     int k,
@@ -43,10 +59,29 @@ std::vector<double> knn_kth_distances(
 
 /// Queries per k-NN block, bounding the block's neighbor indices and
 /// distances to about 32 MiB so that memory does not grow with k.
+template<class IdxT = NarrowMoleculeIndex>
 int knn_block_size(int k);
 
 /// Orders a k-NN row that is sorted by distance (as nanoflann returns it) by
 /// (distance, index): only the indices inside runs of equal distances move.
-void sort_tied_runs_by_index(int* indices, const double* distances, int k);
+template<class IdxT>
+void sort_tied_runs_by_index(IdxT* indices, const double* distances, int k);
+
+extern template struct KnnResult<NarrowMoleculeIndex>;
+extern template struct KnnResult<WideMoleculeIndex>;
+extern template KnnResult<NarrowMoleculeIndex> knn_parallel<NarrowMoleculeIndex>(
+    const Eigen::MatrixXd&, const Eigen::MatrixXd&, int, bool);
+extern template KnnResult<WideMoleculeIndex> knn_parallel<WideMoleculeIndex>(
+    const Eigen::MatrixXd&, const Eigen::MatrixXd&, int, bool);
+extern template std::vector<double> knn_kth_distances<NarrowMoleculeIndex>(
+    const Eigen::MatrixXd&, int, int);
+extern template std::vector<double> knn_kth_distances<WideMoleculeIndex>(
+    const Eigen::MatrixXd&, int, int);
+extern template int knn_block_size<NarrowMoleculeIndex>(int);
+extern template int knn_block_size<WideMoleculeIndex>(int);
+extern template void sort_tied_runs_by_index<NarrowMoleculeIndex>(
+    NarrowMoleculeIndex*, const double*, int);
+extern template void sort_tied_runs_by_index<WideMoleculeIndex>(
+    WideMoleculeIndex*, const double*, int);
 
 } // namespace baysor

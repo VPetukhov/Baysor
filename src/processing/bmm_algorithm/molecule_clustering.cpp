@@ -31,9 +31,10 @@ namespace baysor {
 // Optional exprs_init: pre-computed n_clusters × n_genes expression profiles
 // (e.g. from ICA). When nullptr, falls back to deterministic hash perturbation.
 
+template<class IdxT>
 ClusteringResult cluster_molecules_on_mrf(
     const std::vector<int>& genes,   // 1-based gene IDs
-    const AdjList& adj_list,
+    const AdjList<IdxT>& adj_list,
     const std::vector<double>& confidence,
     int n_clusters,
     double tolerance,
@@ -42,7 +43,7 @@ ClusteringResult cluster_molecules_on_mrf(
     bool verbose,
     const Eigen::MatrixXd* exprs_init
 ) {
-    int n_mols  = static_cast<int>(genes.size());
+    const std::int64_t n_mols = static_cast<std::int64_t>(genes.size());
     if (n_mols == 0 || n_clusters <= 1) return {};
 
     // Infer n_genes from max gene ID (genes are 1-based)
@@ -51,7 +52,7 @@ ClusteringResult cluster_molecules_on_mrf(
     if (n_genes == 0) return {};
 
     if (max_iters <= 0)
-        max_iters = std::max(10000, n_mols / 200);
+        max_iters = static_cast<int>(std::max<std::int64_t>(10000, n_mols / 200));
 
     constexpr int n_iters_without_update = 20;
 
@@ -61,14 +62,14 @@ ClusteringResult cluster_molecules_on_mrf(
     // Stored as a flat mirror of adj_list (same indptr).
     // ------------------------------------------------------------------
     std::vector<double> adj_w_conf(static_cast<std::size_t>(adj_list.nnz()));
-    for (int i = 0; i < n_mols; ++i) {
-        const AdjList::Offset start = adj_list.indptr[i];
-        const AdjList::Offset end   = adj_list.indptr[i + 1];
-        const int32_t* nb  = adj_list.indices.data() + start;
+    for (std::int64_t i = 0; i < n_mols; ++i) {
+        const typename AdjList<IdxT>::Offset start = adj_list.indptr[i];
+        const typename AdjList<IdxT>::Offset end   = adj_list.indptr[i + 1];
+        const IdxT*    nb  = adj_list.indices.data() + start;
         const double*  wt  = adj_list.weights.data()  + start;
         double*        out = adj_w_conf.data()         + start;
-        for (AdjList::Offset j = 0; j < end - start; ++j) {
-            out[j] = wt[j] * confidence[nb[j]];
+        for (typename AdjList<IdxT>::Offset j = 0; j < end - start; ++j) {
+            out[j] = wt[j] * confidence[static_cast<std::size_t>(nb[j])];
         }
     }
 
@@ -121,7 +122,7 @@ ClusteringResult cluster_molecules_on_mrf(
     // assignment_probs[k][i] = exprs[k][gene[i]], then column-normalize
     // (matches Julia's init_assignment_probs_inner)
     Eigen::MatrixXd probs(n_clusters, n_mols);
-    for (int i = 0; i < n_mols; ++i) {
+    for (std::int64_t i = 0; i < n_mols; ++i) {
         int g0 = genes[i] - 1;
         double col_sum = 0.0;
         for (int k = 0; k < n_clusters; ++k) {
@@ -137,25 +138,25 @@ ClusteringResult cluster_molecules_on_mrf(
 
     // Molecules grouped by gene in increasing molecule order (CSR), so that the
     // M-step runs in parallel over genes with the sums of a sequential pass.
-    std::vector<int> gene_mol_offsets(static_cast<size_t>(n_genes) + 1, 0);
+    std::vector<std::int64_t> gene_mol_offsets(static_cast<size_t>(n_genes) + 1, 0);
     for (int g1b : genes) {
         if (g1b >= 1) ++gene_mol_offsets[static_cast<size_t>(g1b)];
     }
     std::partial_sum(gene_mol_offsets.begin(), gene_mol_offsets.end(), gene_mol_offsets.begin());
-    std::vector<int> gene_mols(static_cast<size_t>(gene_mol_offsets.back()));
+    std::vector<IdxT> gene_mols(static_cast<size_t>(gene_mol_offsets.back()));
     {
-        std::vector<int> next(gene_mol_offsets.begin(), gene_mol_offsets.end() - 1);
-        for (int i = 0; i < n_mols; ++i) {
-            const int g0 = genes[i] - 1;
-            if (g0 >= 0) gene_mols[static_cast<size_t>(next[g0]++)] = i;
+        std::vector<std::int64_t> next(gene_mol_offsets.begin(), gene_mol_offsets.end() - 1);
+        for (std::int64_t i = 0; i < n_mols; ++i) {
+            const int g0 = genes[static_cast<std::size_t>(i)] - 1;
+            if (g0 >= 0) gene_mols[static_cast<size_t>(next[g0]++)] = static_cast<IdxT>(i);
         }
     }
     // exprs(k, g) = sum over the molecules of gene g of confidence * probs(k, i)
     auto accumulate_exprs = [&]() {
         parallel_for(0, n_genes, 16, [&](int g) {
             for (int k = 0; k < n_clusters; ++k) exprs(k, g) = 0.0;
-            for (int j = gene_mol_offsets[g]; j < gene_mol_offsets[g + 1]; ++j) {
-                const int i = gene_mols[static_cast<size_t>(j)];
+            for (std::int64_t j = gene_mol_offsets[g]; j < gene_mol_offsets[g + 1]; ++j) {
+                const std::size_t i = static_cast<std::size_t>(gene_mols[static_cast<size_t>(j)]);
                 const double conf = confidence[i];
                 for (int k = 0; k < n_clusters; ++k) {
                     exprs(k, g) += conf * probs(k, i);
@@ -196,19 +197,19 @@ ClusteringResult cluster_molecules_on_mrf(
                             [&](std::int64_t chunk_begin, std::int64_t chunk_end, int) {
             double chunk_max = 0.0;
             int chunk_changed = 0;
-            for (int i = static_cast<int>(chunk_begin); i < static_cast<int>(chunk_end); ++i) {
-                int  g0    = genes[i] - 1;  // 0-based gene (< 0 if missing)
-                const AdjList::Offset start = adj_list.indptr[i];
-                const AdjList::Offset end   = adj_list.indptr[i + 1];
-                const int32_t* nb_ids = adj_list.indices.data() + start;
+            for (std::int64_t i = chunk_begin; i < chunk_end; ++i) {
+                int  g0    = genes[static_cast<std::size_t>(i)] - 1;  // 0-based gene (< 0 if missing)
+                const typename AdjList<IdxT>::Offset start = adj_list.indptr[i];
+                const typename AdjList<IdxT>::Offset end   = adj_list.indptr[i + 1];
+                const IdxT*    nb_ids = adj_list.indices.data() + start;
                 const double*  nb_wt  = adj_w_conf.data()        + start;
-                const AdjList::Offset n_nb = end - start;
+                const typename AdjList<IdxT>::Offset n_nb = end - start;
 
                 double col_sum = 0.0;
                 for (int k = 0; k < n_clusters; ++k) {
                     // MRF term: weighted sum of neighbor probabilities for cluster k
                     double c_d = 0.0;
-                    for (AdjList::Offset j = 0; j < n_nb; ++j) {
+                    for (typename AdjList<IdxT>::Offset j = 0; j < n_nb; ++j) {
                         double a_p = prev_probs(k, nb_ids[j]);
                         if (a_p > 1e-5) c_d += nb_wt[j] * a_p;
                     }
@@ -228,7 +229,7 @@ ClusteringResult cluster_molecules_on_mrf(
                 }
 
                 // Largest confidence-weighted probability change of this molecule
-                double conf = confidence[i];
+                double conf = confidence[static_cast<std::size_t>(i)];
                 double mol_max = 0.0;
                 for (int k = 0; k < n_clusters; ++k) {
                     double d = std::abs(probs(k, i) - prev_probs(k, i)) * conf;
@@ -260,7 +261,7 @@ ClusteringResult cluster_molecules_on_mrf(
             n_changed += chunk_n_changed[c];
         }
         max_diffs.push_back(max_diff);
-        change_fracs.push_back(static_cast<double>(n_changed) / n_mols);
+        change_fracs.push_back(static_cast<double>(n_changed) / static_cast<double>(n_mols));
 
         if (verbose) {
             if (progress_bar) {
@@ -311,8 +312,8 @@ ClusteringResult cluster_molecules_on_mrf(
     }
 
     // ---- Hard assignment: 1-based cluster IDs ----
-    std::vector<int> assignment(n_mols);
-    for (int i = 0; i < n_mols; ++i) {
+    std::vector<int> assignment(static_cast<std::size_t>(n_mols));
+    for (std::int64_t i = 0; i < n_mols; ++i) {
         int best_k = 0;
         double best_p = probs(0, i);
         for (int k = 1; k < n_clusters; ++k) {
@@ -329,5 +330,12 @@ ClusteringResult cluster_molecules_on_mrf(
         std::move(change_fracs)
     };
 }
+
+template ClusteringResult cluster_molecules_on_mrf<NarrowMoleculeIndex>(
+    const std::vector<int>&, const AdjList<NarrowMoleculeIndex>&, const std::vector<double>&,
+    int, double, double, int, bool, const Eigen::MatrixXd*);
+template ClusteringResult cluster_molecules_on_mrf<WideMoleculeIndex>(
+    const std::vector<int>&, const AdjList<WideMoleculeIndex>&, const std::vector<double>&,
+    int, double, double, int, bool, const Eigen::MatrixXd*);
 
 } // namespace baysor

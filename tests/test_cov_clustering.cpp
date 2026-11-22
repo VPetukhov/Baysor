@@ -20,7 +20,7 @@
 
 namespace {
 
-using baysor::AdjList;
+using AdjList = baysor::AdjList<>;
 using baysor::ClusterMethod;
 using baysor::ClusteringOptions;
 using baysor_test::CapturingSink;

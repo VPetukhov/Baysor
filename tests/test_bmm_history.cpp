@@ -18,7 +18,7 @@
 
 namespace {
 
-using baysor::AssignmentHistory;
+using AssignmentHistory = baysor::AssignmentHistory<>;
 using baysor::BmmData;
 
 class PoolSizeGuard {

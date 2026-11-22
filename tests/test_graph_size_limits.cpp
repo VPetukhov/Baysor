@@ -36,7 +36,7 @@ TestEdges sample_edges() {
     };
 }
 
-void expect_same_adj(const baysor::AdjList& a, const baysor::AdjList& b) {
+void expect_same_adj(const baysor::AdjList<>& a, const baysor::AdjList<>& b) {
     EXPECT_EQ(a.indptr, b.indptr);
     EXPECT_EQ(a.indices, b.indices);
     EXPECT_EQ(a.weights, b.weights);
@@ -93,16 +93,16 @@ TEST(SizeLimits, CsrOffsetTypeDispatchBoundary) {
 
 TEST(SizeLimits, NarrowAndWideCsrWritersAgree) {
     const TestEdges e = sample_edges();
-    const auto normal = baysor::AdjList::from_edge_list(
+    const auto normal = baysor::AdjList<>::from_edge_list(
         e.src.data(), e.dst.data(), e.weights.data(),
         static_cast<std::int64_t>(e.src.size()), 4);
-    const auto narrow = baysor::AdjList::from_edge_list_with_offset<std::int32_t>(
+    const auto narrow = baysor::AdjList<>::from_edge_list_with_offset<std::int32_t>(
         e.src.data(), e.dst.data(), e.weights.data(),
         static_cast<std::int64_t>(e.src.size()), 4);
-    const auto wide = baysor::AdjList::from_edge_list_with_offset<std::int64_t>(
+    const auto wide = baysor::AdjList<>::from_edge_list_with_offset<std::int64_t>(
         e.src.data(), e.dst.data(), e.weights.data(),
         static_cast<std::int64_t>(e.src.size()), 4);
-    const auto smallest = baysor::AdjList::from_edge_list_with_offset<std::uint16_t>(
+    const auto smallest = baysor::AdjList<>::from_edge_list_with_offset<std::uint16_t>(
         e.src.data(), e.dst.data(), e.weights.data(),
         static_cast<std::int64_t>(e.src.size()), 4);
     expect_same_adj(normal, narrow);
@@ -115,13 +115,13 @@ TEST(SizeLimits, NarrowAndWideCsrWritersAgree) {
 
 TEST(SizeLimits, ForceWideIndicesSwitchKeepsResult) {
     const TestEdges e = sample_edges();
-    const auto normal = baysor::AdjList::from_edge_list(
+    const auto normal = baysor::AdjList<>::from_edge_list(
         e.src.data(), e.dst.data(), e.weights.data(),
         static_cast<std::int64_t>(e.src.size()), 4);
     {
         EnvGuard guard("BAYSOR_FORCE_WIDE_INDICES");
         ::setenv("BAYSOR_FORCE_WIDE_INDICES", "1", 1);
-        const auto forced = baysor::AdjList::from_edge_list(
+        const auto forced = baysor::AdjList<>::from_edge_list(
             e.src.data(), e.dst.data(), e.weights.data(),
             static_cast<std::int64_t>(e.src.size()), 4);
         expect_same_adj(normal, forced);
@@ -133,24 +133,24 @@ TEST(SizeLimits, CsrOffsetTypeRejectsTooManyDirectedEdges) {
     // The check runs before any edge buffer is read.
     constexpr std::size_t n_edges = 40000;
     EXPECT_THROW(
-        baysor::AdjList::from_edge_list_with_offset<std::uint16_t>(
+        baysor::AdjList<>::from_edge_list_with_offset<std::uint16_t>(
             nullptr, nullptr, nullptr, static_cast<std::int64_t>(n_edges), 2),
         std::length_error);
 }
 
 TEST(SizeLimits, AdjListRejectsVerticesAboveMoleculeIdLimit) {
     EXPECT_THROW(
-        baysor::AdjList::from_edge_list(
+        baysor::AdjList<>::from_edge_list(
             nullptr, nullptr, nullptr, 0,
             static_cast<std::int64_t>(std::numeric_limits<std::int32_t>::max()) + 1),
         std::length_error);
 }
 
 TEST(SizeLimits, AdjListOffsetsAndNnzAre64Bit) {
-    static_assert(std::is_same<decltype(baysor::AdjList::indptr)::value_type,
+    static_assert(std::is_same<decltype(baysor::AdjList<>::indptr)::value_type,
                                std::int64_t>::value,
                   "CSR offsets must be 64-bit");
-    static_assert(std::is_same<decltype(std::declval<baysor::AdjList>().nnz()),
+    static_assert(std::is_same<decltype(std::declval<baysor::AdjList<>>().nnz()),
                                std::int64_t>::value,
                   "nnz must be 64-bit");
 }

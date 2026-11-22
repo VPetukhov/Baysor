@@ -24,15 +24,20 @@ static constexpr const char* NCV_FALLBACK_COLOR = "#808080";
 // Quantile helper (for internal use)
 // ============================================================================
 
+/// Quantile of a sorted copy; the vector can be per molecule (a colour
+/// statistic), so the index is 64-bit.
 static double quantile_vec(const std::vector<double>& v, double p) {
     if (v.empty()) return 0.0;
     std::vector<double> s = v;
     std::sort(s.begin(), s.end());
-    double idx = p * (s.size() - 1);
-    int lo = static_cast<int>(std::floor(idx));
-    int hi = std::min(lo + 1, static_cast<int>(s.size()) - 1);
-    double frac = idx - lo;
-    return s[lo] * (1.0 - frac) + s[hi] * frac;
+    const std::int64_t n = static_cast<std::int64_t>(s.size());
+    const double idx = p * static_cast<double>(n - 1);
+    const std::int64_t lo = std::clamp<std::int64_t>(
+        static_cast<std::int64_t>(std::floor(idx)), 0, n - 1);
+    const std::int64_t hi = std::min(lo + 1, n - 1);
+    const double frac = idx - static_cast<double>(lo);
+    return s[static_cast<std::size_t>(lo)] * (1.0 - frac) +
+           s[static_cast<std::size_t>(hi)] * frac;
 }
 
 // ============================================================================
@@ -170,7 +175,7 @@ std::vector<std::string> embedding_to_hex(const Eigen::MatrixXd& lab_embedding) 
 namespace {
 
 struct NcvSampleSelection {
-    std::vector<int> sample_ids;
+    std::vector<std::int64_t> sample_ids;
     double chosen_threshold = 0.95;
     int anchor_count = 0;
 };
@@ -224,7 +229,7 @@ Eigen::MatrixXd interpolate_ncv_embedding(
 static void fill_colors_from_projected_vectors(
     NcvReportEmbedding& result,
     const Eigen::MatrixXf& basis_vecs,
-    const std::vector<int>& basis_ids,
+    const std::vector<std::int64_t>& basis_ids,
     const std::vector<double>& basis_conf,
     const Eigen::MatrixXf* all_mol_vecs,
     const Eigen::MatrixXd& pos_data,
@@ -277,15 +282,19 @@ static void fill_colors_from_projected_vectors(
     LabNormalizationParams lab_params = fit_lab_normalization_params(basis_emb, 10.0, 90.0, 0.0125);
 
     if (all_mol_vecs) {
-        constexpr int block_size = 32768;
-        for (int block_start = 0; block_start < all_mol_vecs->cols(); block_start += block_size) {
-            int block_n = std::min(block_size, static_cast<int>(all_mol_vecs->cols()) - block_start);
+        // Column positions and counts are molecule counts: 64-bit.
+        constexpr std::int64_t block_size = 32768;
+        const std::int64_t n_cols = static_cast<std::int64_t>(all_mol_vecs->cols());
+        for (std::int64_t block_start = 0; block_start < n_cols; block_start += block_size) {
+            const int block_n = static_cast<int>(
+                std::min<std::int64_t>(block_size, n_cols - block_start));
             Eigen::MatrixXf block_vecs = all_mol_vecs->middleCols(block_start, block_n);
             Eigen::MatrixXd block_emb = interpolate_ncv_embedding(sample_model, block_vecs);
             apply_lab_normalization_params(block_emb, lab_params);
             auto block_colors = embedding_to_hex(block_emb);
             for (int i = 0; i < block_n; ++i) {
-                result.colors[static_cast<size_t>(block_start + i)] = block_colors[static_cast<size_t>(i)];
+                result.colors[static_cast<std::size_t>(block_start + i)] =
+                    block_colors[static_cast<std::size_t>(i)];
             }
         }
         return;
@@ -294,12 +303,13 @@ static void fill_colors_from_projected_vectors(
     stream_projected_neighborhood_vectors(
         pos_data, genes, k_neighbors, gene_emb_t, n_genes, nullptr, nullptr,
         true, true, dist_floor, true, 32768,
-        [&](int, const std::vector<int>& block_query_ids, const Eigen::MatrixXf& block_vecs) {
+        [&](std::int64_t, const std::vector<std::int64_t>& block_query_ids,
+            const Eigen::MatrixXf& block_vecs) {
             Eigen::MatrixXd block_emb = interpolate_ncv_embedding(sample_model, block_vecs);
             apply_lab_normalization_params(block_emb, lab_params);
             auto block_colors = embedding_to_hex(block_emb);
             for (size_t i = 0; i < block_query_ids.size(); ++i) {
-                result.colors[block_query_ids[i]] = block_colors[i];
+                result.colors[static_cast<std::size_t>(block_query_ids[i])] = block_colors[i];
             }
         }
     );
@@ -310,27 +320,25 @@ NcvSampleSelection select_ncv_sample_ids(
     const std::vector<double>& confidence,
     int sample_size
 ) {
-    const int n_mols = static_cast<int>(mol_vecs.cols());
-    sample_size = std::min(sample_size, n_mols);
-
-    const int min_anchor_count = std::min(sample_size, n_mols);
+    const std::int64_t n_mols = static_cast<std::int64_t>(mol_vecs.cols());
+    const int min_anchor_count = static_cast<int>(std::min<std::int64_t>(sample_size, n_mols));
     const std::array<double, 8> threshold_ladder = {0.95, 0.90, 0.85, 0.80, 0.75, 0.70, 0.60, 0.50};
 
-    std::vector<int> high_conf_ids;
+    std::vector<std::int64_t> high_conf_ids;
     double chosen_threshold = threshold_ladder.front();
     for (double thr : threshold_ladder) {
         high_conf_ids.clear();
-        high_conf_ids.reserve(n_mols);
-        for (int i = 0; i < n_mols; ++i) {
-            if (confidence[i] >= thr) high_conf_ids.push_back(i);
+        high_conf_ids.reserve(static_cast<std::size_t>(n_mols));
+        for (std::int64_t i = 0; i < n_mols; ++i) {
+            if (confidence[static_cast<std::size_t>(i)] >= thr) high_conf_ids.push_back(i);
         }
         chosen_threshold = thr;
-        if (static_cast<int>(high_conf_ids.size()) >= min_anchor_count) {
+        if (static_cast<std::int64_t>(high_conf_ids.size()) >= min_anchor_count) {
             break;
         }
     }
 
-    if (static_cast<int>(high_conf_ids.size()) < sample_size) {
+    if (static_cast<std::int64_t>(high_conf_ids.size()) < sample_size) {
         sample_size = static_cast<int>(high_conf_ids.size());
     }
 
@@ -339,19 +347,23 @@ NcvSampleSelection select_ncv_sample_ids(
     result.anchor_count = static_cast<int>(high_conf_ids.size());
     if (sample_size <= 1) return result;
 
-    int hc = static_cast<int>(high_conf_ids.size());
-    std::vector<std::pair<float, int>> sum_ids(hc);
-    for (int i = 0; i < hc; ++i) {
-        float s = mol_vecs.col(high_conf_ids[i]).sum();
-        sum_ids[i] = {s, high_conf_ids[i]};
+    const std::int64_t hc = static_cast<std::int64_t>(high_conf_ids.size());
+    std::vector<std::pair<float, std::int64_t>> sum_ids(static_cast<std::size_t>(hc));
+    for (std::int64_t i = 0; i < hc; ++i) {
+        float s = mol_vecs.col(high_conf_ids[static_cast<std::size_t>(i)]).sum();
+        sum_ids[static_cast<std::size_t>(i)] = {s, high_conf_ids[static_cast<std::size_t>(i)]};
     }
     std::sort(sum_ids.begin(), sum_ids.end());
-    for (int i = 0; i < hc; ++i) high_conf_ids[i] = sum_ids[i].second;
+    for (std::int64_t i = 0; i < hc; ++i) {
+        high_conf_ids[static_cast<std::size_t>(i)] = sum_ids[static_cast<std::size_t>(i)].second;
+    }
 
-    result.sample_ids.reserve(sample_size);
+    result.sample_ids.reserve(static_cast<std::size_t>(sample_size));
     for (int i = 0; i < sample_size; ++i) {
-        int idx = static_cast<int>(std::round(static_cast<double>(i) * (hc - 1) / (sample_size - 1)));
-        result.sample_ids.push_back(high_conf_ids[idx]);
+        const std::int64_t idx = static_cast<std::int64_t>(
+            std::round(static_cast<double>(i) * static_cast<double>(hc - 1) /
+                       static_cast<double>(sample_size - 1)));
+        result.sample_ids.push_back(high_conf_ids[static_cast<std::size_t>(idx)]);
     }
     return result;
 }
@@ -366,10 +378,10 @@ NcvReportEmbedding compute_ncv_embedding(
     bool include_report_umap
 ) {
     const int n_components = static_cast<int>(mol_vecs.rows());
-    const int n_mols = static_cast<int>(mol_vecs.cols());
+    const std::int64_t n_mols = static_cast<std::int64_t>(mol_vecs.cols());
 
     NcvReportEmbedding result;
-    result.colors.assign(n_mols, NCV_FALLBACK_COLOR);
+    result.colors.assign(static_cast<std::size_t>(n_mols), NCV_FALLBACK_COLOR);
 
     if (n_mols == 0 || n_components < 3) {
         return result;
@@ -458,7 +470,7 @@ NcvReportEmbedding compute_ncv_embedding(
     Eigen::MatrixXd emb(3, n_mols);
     constexpr double dist_offset = 1e-10;
 
-    parallel_for_static(0, n_mols, [&](int i) {
+    parallel_for_static(0, static_cast<std::int64_t>(n_mols), [&](std::int64_t i) {
         double w_sum = 0.0;
         Eigen::Vector3d weighted = Eigen::Vector3d::Zero();
         const int* nn_indices = knn.idx_row(i);
@@ -531,31 +543,41 @@ void apply_lab_normalization_params(Eigen::MatrixXd& embedding, const LabNormali
     embedding.row(2) *= 200.0;
 }
 
-std::vector<int> select_basis_anchor_ids(
+/// Picks the basis anchors. The candidate list holds one molecule ID per
+/// high-confidence molecule, so it uses the run's molecule-ID type; the
+/// returned list (at most basis_sample_size entries) is always 64-bit.
+template<class IdxT>
+std::vector<std::int64_t> select_basis_anchor_ids(
     const Eigen::MatrixXd& pos_data,
     const std::vector<double>& confidence,
     int basis_sample_size
 ) {
-    const int n = static_cast<int>(confidence.size());
-    basis_sample_size = std::min(basis_sample_size, n);
+    const std::int64_t n = static_cast<std::int64_t>(confidence.size());
+    basis_sample_size = static_cast<int>(std::min<std::int64_t>(basis_sample_size, n));
     const std::array<double, 8> threshold_ladder = {0.95, 0.90, 0.85, 0.80, 0.75, 0.70, 0.60, 0.50};
-    std::vector<int> candidates;
+    std::vector<IdxT> candidates;
     double chosen_threshold = threshold_ladder.front();
     for (double thr : threshold_ladder) {
         candidates.clear();
-        candidates.reserve(n);
-        for (int i = 0; i < n; ++i) if (confidence[i] >= thr) candidates.push_back(i);
+        candidates.reserve(static_cast<std::size_t>(n));
+        for (std::int64_t i = 0; i < n; ++i) {
+            if (confidence[static_cast<std::size_t>(i)] >= thr) {
+                candidates.push_back(static_cast<IdxT>(i));
+            }
+        }
         chosen_threshold = thr;
-        if (static_cast<int>(candidates.size()) >= basis_sample_size) break;
+        if (static_cast<std::int64_t>(candidates.size()) >= basis_sample_size) break;
     }
     (void)chosen_threshold;
-    if (static_cast<int>(candidates.size()) <= basis_sample_size) return candidates;
+    if (static_cast<std::int64_t>(candidates.size()) <= basis_sample_size) {
+        return std::vector<std::int64_t>(candidates.begin(), candidates.end());
+    }
 
     double xmin = std::numeric_limits<double>::infinity();
     double xmax = -std::numeric_limits<double>::infinity();
     double ymin = std::numeric_limits<double>::infinity();
     double ymax = -std::numeric_limits<double>::infinity();
-    for (int idx : candidates) {
+    for (IdxT idx : candidates) {
         xmin = std::min(xmin, pos_data(0, idx));
         xmax = std::max(xmax, pos_data(0, idx));
         ymin = std::min(ymin, pos_data(1, idx));
@@ -565,34 +587,39 @@ std::vector<int> select_basis_anchor_ids(
     const double height = std::max(ymax - ymin, 1.0);
     int nx = std::max(1, static_cast<int>(std::round(std::sqrt(basis_sample_size * width / height))));
     int ny = std::max(1, static_cast<int>(std::ceil(static_cast<double>(basis_sample_size) / nx)));
-    std::vector<std::vector<int>> bins(static_cast<size_t>(nx * ny));
-    for (int idx : candidates) {
+    std::vector<std::vector<IdxT>> bins(static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny));
+    for (IdxT idx : candidates) {
         int bx = std::min(nx - 1, std::max(0, static_cast<int>(((pos_data(0, idx) - xmin) / width) * nx)));
         int by = std::min(ny - 1, std::max(0, static_cast<int>(((pos_data(1, idx) - ymin) / height) * ny)));
-        bins[static_cast<size_t>(by) * static_cast<size_t>(nx) + static_cast<size_t>(bx)].push_back(idx);
+        bins[static_cast<std::size_t>(by) * static_cast<std::size_t>(nx) + static_cast<std::size_t>(bx)]
+            .push_back(idx);
     }
     int occupied = 0;
     for (const auto& bin : bins) if (!bin.empty()) occupied++;
     int per_bin = std::max(1, static_cast<int>(std::ceil(static_cast<double>(basis_sample_size) / std::max(1, occupied))));
-    std::vector<int> selected;
-    selected.reserve(basis_sample_size + per_bin);
+    std::vector<IdxT> selected;
+    selected.reserve(static_cast<std::size_t>(basis_sample_size + per_bin));
     for (const auto& bin : bins) {
         if (bin.empty()) continue;
         if (static_cast<int>(bin.size()) <= per_bin) {
             selected.insert(selected.end(), bin.begin(), bin.end());
         } else {
             for (int i = 0; i < per_bin; ++i) {
-                int idx = static_cast<int>(std::round(static_cast<double>(i) * (bin.size() - 1) / std::max(1, per_bin - 1)));
-                selected.push_back(bin[idx]);
+                int idx = static_cast<int>(std::round(
+                    static_cast<double>(i) * (bin.size() - 1) / std::max(1, per_bin - 1)));
+                selected.push_back(bin[static_cast<std::size_t>(idx)]);
             }
         }
     }
-    if (static_cast<int>(selected.size()) <= basis_sample_size) return selected;
-    std::vector<int> downsampled;
-    downsampled.reserve(basis_sample_size);
+    if (static_cast<std::int64_t>(selected.size()) <= basis_sample_size) {
+        return std::vector<std::int64_t>(selected.begin(), selected.end());
+    }
+    std::vector<std::int64_t> downsampled;
+    downsampled.reserve(static_cast<std::size_t>(basis_sample_size));
     for (int i = 0; i < basis_sample_size; ++i) {
-        int idx = static_cast<int>(std::round(static_cast<double>(i) * (selected.size() - 1) / std::max(1, basis_sample_size - 1)));
-        downsampled.push_back(selected[idx]);
+        int idx = static_cast<int>(std::round(
+            static_cast<double>(i) * (selected.size() - 1) / std::max(1, basis_sample_size - 1)));
+        downsampled.push_back(static_cast<std::int64_t>(selected[static_cast<std::size_t>(idx)]));
     }
     return downsampled;
 }
@@ -631,7 +658,7 @@ Eigen::MatrixXd interpolate_ncv_embedding(
     auto knn = knn_parallel(model.anchor_pca, query_pca, k_interp);
     Eigen::MatrixXd emb(3, n_query);
     constexpr double dist_offset = 1e-10;
-    parallel_for_static(0, n_query, [&](int i) {
+    parallel_for_static(0, static_cast<std::int64_t>(n_query), [&](std::int64_t i) {
         double w_sum = 0.0;
         Eigen::Vector3d weighted = Eigen::Vector3d::Zero();
         const int* nn_indices = knn.idx_row(i);
@@ -660,9 +687,9 @@ NcvReportEmbedding compute_ncv_embedding_streaming(
     bool include_report_umap,
     const NcvProjectedModel* precomputed_model
 ) {
-    const int n_mols = static_cast<int>(genes.size());
+    const std::int64_t n_mols = static_cast<std::int64_t>(genes.size());
     NcvReportEmbedding result;
-    result.colors.assign(n_mols, NCV_FALLBACK_COLOR);
+    result.colors.assign(static_cast<std::size_t>(n_mols), NCV_FALLBACK_COLOR);
     if (n_mols == 0 || n_genes <= 0) return result;
 
     if (precomputed_model &&
@@ -766,8 +793,15 @@ NcvBasisModel fit_ncv_basis_model(
 ) {
     NcvBasisModel model;
     model.spatial_k = k_neighbors;
-    model.basis_ids = select_basis_anchor_ids(pos_data, confidence, basis_sample_size);
-    if (static_cast<int>(model.basis_ids.size()) <= 1) return model;
+    // One dispatch on the molecule-ID type (the candidate list is O(n)).
+    if (use_wide_molecule_ids(static_cast<std::int64_t>(confidence.size()))) {
+        model.basis_ids = select_basis_anchor_ids<WideMoleculeIndex>(
+            pos_data, confidence, basis_sample_size);
+    } else {
+        model.basis_ids = select_basis_anchor_ids<NarrowMoleculeIndex>(
+            pos_data, confidence, basis_sample_size);
+    }
+    if (static_cast<std::int64_t>(model.basis_ids.size()) <= 1) return model;
 
     spdlog::info("NCV basis anchors: selected {} molecules for basis learning.", model.basis_ids.size());
     model.distance_floor = neighborhood_distance_floor(pos_data);

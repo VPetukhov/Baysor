@@ -453,7 +453,7 @@ std::vector<std::pair<RasterWindow, std::string>> render_overview_tiles(const Co
         const double pad = (radius + 1) * t.um_per_px;
         auto ids = c.index.query(t.x0 - pad, t.y0 - pad, t.x1() + pad, t.y1() + pad);
         if (include) {
-            ids.erase(std::remove_if(ids.begin(), ids.end(), [&](int i) { return !(*include)[i]; }), ids.end());
+            ids.erase(std::remove_if(ids.begin(), ids.end(), [&](std::int64_t i) { return !(*include)[static_cast<std::size_t>(i)]; }), ids.end());
         }
         imgs[static_cast<size_t>(k)] = render_molecules(t, c.d.x, c.d.y, rgb, ids, radius);
     });

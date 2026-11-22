@@ -152,8 +152,8 @@ nlohmann::json vega_clustering_convergence(
     const std::string& title
 ) {
     nlohmann::json vals = nlohmann::json::array();
-    int n = std::min(diffs.size(), change_fracs.size());
-    for (int i = 0; i < n; ++i) {
+    const std::int64_t n = static_cast<std::int64_t>(std::min(diffs.size(), change_fracs.size()));
+    for (std::int64_t i = 0; i < n; ++i) {
         vals.push_back({{"iteration", i + 1}, {"value", 100.0 * diffs[i]}, {"metric", "Max prob. difference"}});
         vals.push_back({{"iteration", i + 1}, {"value", 100.0 * change_fracs[i]}, {"metric", "Molecules changed"}});
     }
@@ -180,8 +180,9 @@ std::vector<std::string> assignment_colors(const std::vector<int>& assignment) {
     };
 
     std::vector<std::string> colors(assignment.size(), "#000000");
-    for (int i = 0; i < static_cast<int>(assignment.size()); ++i) {
-        int a = assignment[i];
+    const std::int64_t n = static_cast<std::int64_t>(assignment.size());
+    for (std::int64_t i = 0; i < n; ++i) {
+        int a = assignment[static_cast<std::size_t>(i)];
         if (a <= 0) {
             colors[i] = "#000000";
         } else {
@@ -198,8 +199,9 @@ std::vector<std::string> cluster_colors(const std::vector<int>& clusters) {
     };
 
     std::vector<std::string> colors(clusters.size(), "#000000");
-    for (int i = 0; i < static_cast<int>(clusters.size()); ++i) {
-        int c = clusters[i];
+    const std::int64_t n = static_cast<std::int64_t>(clusters.size());
+    for (std::int64_t i = 0; i < n; ++i) {
+        int c = clusters[static_cast<std::size_t>(i)];
         colors[i] = (c > 0) ? palette[(c - 1) % palette.size()] : "#000000";
     }
     return colors;
@@ -207,21 +209,21 @@ std::vector<std::string> cluster_colors(const std::vector<int>& clusters) {
 
 std::vector<std::string> subset_colors(
     const std::vector<std::string>& colors,
-    const std::vector<int>& ids
+    const std::vector<std::int64_t>& ids
 ) {
     std::vector<std::string> out;
     out.reserve(ids.size());
-    for (int idx : ids) out.push_back(colors[idx]);
+    for (std::int64_t idx : ids) out.push_back(colors[static_cast<std::size_t>(idx)]);
     return out;
 }
 
 std::vector<int> subset_ints(
     const std::vector<int>& vals,
-    const std::vector<int>& ids
+    const std::vector<std::int64_t>& ids
 ) {
     std::vector<int> out;
     out.reserve(ids.size());
-    for (int idx : ids) out.push_back(vals[idx]);
+    for (std::int64_t idx : ids) out.push_back(vals[static_cast<std::size_t>(idx)]);
     return out;
 }
 
@@ -319,9 +321,9 @@ std::string generate_run_diagnostic_html(
         cluster_umap_png = std::move(pngs[1]);
     }
 
-    int n_noise = 0;
+    std::int64_t n_noise = 0;
     for (int a : assignment) n_noise += (a == 0);
-    int n_with_prior = 0;
+    std::int64_t n_with_prior = 0;
     for (int s : data.prior_segmentation) n_with_prior += (s > 0);
     int max_prior_seg = 0;
     for (int s : data.prior_segmentation) max_prior_seg = std::max(max_prior_seg, s);
@@ -368,7 +370,7 @@ a { color: #1f77b4; }
     html << "Genes: " << data.n_genes() << "<br>\n";
     html << "Final cells: " << *std::max_element(assignment.begin(), assignment.end()) << "<br>\n";
     html << "Noise molecules: " << n_noise << " (" << std::fixed << std::setprecision(1)
-         << (100.0 * n_noise / std::max<int>(1, data.n_molecules())) << "%)<br>\n";
+         << (100.0 * n_noise / std::max<std::int64_t>(1, data.n_molecules())) << "%)<br>\n";
     html << "Prior type: " << html_escape(prior_type_name(prior_opts.type)) << "<br>\n";
     if (prior_opts.type == PriorInputType::Column) {
         html << "Prior column: " << html_escape(prior_opts.column_name) << "<br>\n";
@@ -378,7 +380,7 @@ a { color: #1f77b4; }
     if (!data.prior_segmentation.empty()) {
         html << "Molecules with prior label: " << n_with_prior << " / " << data.n_molecules()
              << " (" << std::fixed << std::setprecision(1)
-             << (100.0 * n_with_prior / std::max<int>(1, data.n_molecules())) << "%)<br>\n";
+             << (100.0 * n_with_prior / std::max<std::int64_t>(1, data.n_molecules())) << "%)<br>\n";
         html << "Prior segments represented: " << max_prior_seg << "<br>\n";
     }
     html << "Scale: " << std::fixed << std::setprecision(2) << scale

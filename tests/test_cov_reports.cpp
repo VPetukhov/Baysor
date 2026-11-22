@@ -56,7 +56,7 @@ baysor::NoiseFitResult noise_fit() {
     return nr;
 }
 
-baysor::AdjList chain_adj_list(int n_molecules) {
+baysor::AdjList<> chain_adj_list(int n_molecules) {
     std::vector<int> src, dst;
     std::vector<double> wts;
     for (int i = 0; i < n_molecules - 1; ++i) {
@@ -64,7 +64,7 @@ baysor::AdjList chain_adj_list(int n_molecules) {
         dst.push_back(i + 1);
         wts.push_back(1.0);
     }
-    return baysor::AdjList::from_edge_list(src.data(), dst.data(), wts.data(),
+    return baysor::AdjList<>::from_edge_list(src.data(), dst.data(), wts.data(),
                                            static_cast<int>(src.size()), n_molecules);
 }
 
@@ -524,7 +524,7 @@ TEST(Cov4ColorUtils, ReportEmbeddingReturnsAnchorDiagnostics) {
     ASSERT_EQ(res.sample_umap_y.size(), res.sample_ids.size());
     EXPECT_EQ(res.anchor_count, 60);
     EXPECT_DOUBLE_EQ(res.chosen_threshold, 0.95);
-    for (int id : res.sample_ids) {
+    for (std::int64_t id : res.sample_ids) {
         EXPECT_GE(id, 0);
         EXPECT_LT(id, 60);
     }
@@ -644,7 +644,7 @@ TEST(Cov4ColorUtils, FitNcvBasisModelDownsamplesSpatialGridSelection) {
     EXPECT_EQ(model.spatial_k, 2);
     EXPECT_GT(model.distance_floor, 0.0);
     EXPECT_GT(model.gene_emb_t.size(), 0);
-    std::set<int> unique(model.basis_ids.begin(), model.basis_ids.end());
+    std::set<std::int64_t> unique(model.basis_ids.begin(), model.basis_ids.end());
     EXPECT_EQ(unique.size(), model.basis_ids.size());  // no duplicates
 }
 

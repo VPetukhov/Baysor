@@ -229,27 +229,33 @@ IcaWhitening ica_whitening_truncated(const SpMat& X, int k) {
     return out;
 }
 
+template<class IdxT>
 SpMat sparse_gene_spatial_cor(
     const std::vector<int>& genes,
     const std::vector<double>& confidence,
-    const AdjList& adj_list,
+    const AdjList<IdxT>& adj_list,
     double confidence_threshold
 ) {
-    const int n = static_cast<int>(genes.size());
+    const std::int64_t n = static_cast<std::int64_t>(genes.size());
     const int n_genes = *std::max_element(genes.begin(), genes.end());
 
     // Molecules above the confidence threshold, grouped by gene in molecule order.
-    auto skipped = [&](int i) { return confidence[i] < confidence_threshold || genes[i] <= 0; };
-    std::vector<int> gene_offsets(n_genes + 1, 0);
-    for (int gi = 0; gi < n; ++gi) {
-        if (!skipped(gi)) ++gene_offsets[genes[gi]];
+    auto skipped = [&](std::int64_t i) {
+        return confidence[static_cast<std::size_t>(i)] < confidence_threshold ||
+               genes[static_cast<std::size_t>(i)] <= 0;
+    };
+    std::vector<std::int64_t> gene_offsets(static_cast<std::size_t>(n_genes) + 1, 0);
+    for (std::int64_t gi = 0; gi < n; ++gi) {
+        if (!skipped(gi)) ++gene_offsets[static_cast<std::size_t>(genes[gi])];
     }
     std::partial_sum(gene_offsets.begin(), gene_offsets.end(), gene_offsets.begin());
-    std::vector<int> mols_by_gene(gene_offsets.back());
+    std::vector<IdxT> mols_by_gene(static_cast<std::size_t>(gene_offsets.back()));
     {
-        std::vector<int> next(gene_offsets.begin(), gene_offsets.end() - 1);
-        for (int gi = 0; gi < n; ++gi) {
-            if (!skipped(gi)) mols_by_gene[next[genes[gi] - 1]++] = gi;
+        std::vector<std::int64_t> next(gene_offsets.begin(), gene_offsets.end() - 1);
+        for (std::int64_t gi = 0; gi < n; ++gi) {
+            if (!skipped(gi)) {
+                mols_by_gene[static_cast<std::size_t>(next[genes[gi] - 1]++)] = static_cast<IdxT>(gi);
+            }
         }
     }
 
@@ -268,15 +274,15 @@ SpMat sparse_gene_spatial_cor(
             mark.assign(n_genes, -1);
         }
         auto& touched = row_genes[g2];
-        for (int j = gene_offsets[g2]; j < gene_offsets[g2 + 1]; ++j) {
-            const int gi = mols_by_gene[j];
-            const int nc = adj_list.neighbor_count(gi);
-            const int32_t* nb_ids = adj_list.neighbor_ids(gi);
+        for (std::int64_t j = gene_offsets[g2]; j < gene_offsets[g2 + 1]; ++j) {
+            const std::int64_t gi = mols_by_gene[static_cast<std::size_t>(j)];
+            const std::int64_t nc = adj_list.neighbor_count(gi);
+            const IdxT* nb_ids = adj_list.neighbor_ids(gi);
             const double* nb_wts = adj_list.neighbor_weights(gi);
-            for (int ai = 0; ai < nc; ++ai) {
-                const int nb = nb_ids[ai];
+            for (std::int64_t ai = 0; ai < nc; ++ai) {
+                const std::int64_t nb = nb_ids[ai];
                 if (skipped(nb)) continue;
-                const int g1 = genes[nb] - 1;
+                const int g1 = genes[static_cast<std::size_t>(nb)] - 1;
                 if (mark[g1] != g2) {
                     mark[g1] = g2;
                     row[g1] = 0.0;
@@ -364,9 +370,10 @@ Eigen::MatrixXd fast_ica(const SpMat& X, int k) {
 // Port of Julia's DataFrame-based wrapper for cluster_molecules_on_mrf:
 // FastICA of the gene co-occurrence matrix initialises the EM, with the hash
 // initialisation as fallback if ICA throws.
+template<class IdxT>
 ClusteringResult cluster_molecules_ica(
     const std::vector<int>& genes,
-    const AdjList& adj_list,
+    const AdjList<IdxT>& adj_list,
     const std::vector<double>& confidence,
     int n_clusters,
     double tolerance,
@@ -389,12 +396,12 @@ ClusteringResult cluster_molecules_ica(
     Eigen::MatrixXd cor_mat;
     SpMat sparse_cor_mat;
     if (truncated) {
-        sparse_cor_mat = detail::sparse_gene_spatial_cor(genes, confidence, adj_list);
+        sparse_cor_mat = detail::sparse_gene_spatial_cor<IdxT>(genes, confidence, adj_list);
         if (verbose)
             spdlog::info("ICA whitening: truncated eigen-decomposition ({} genes > {}, {} non-zero co-occurrences).",
                          n_genes, dense_whitening_max_genes, sparse_cor_mat.nonZeros());
     } else {
-        cor_mat = pairwise_gene_spatial_cor(genes, confidence, adj_list);
+        cor_mat = pairwise_gene_spatial_cor<IdxT>(genes, confidence, adj_list);
     }
 
     std::unique_ptr<Eigen::MatrixXd> exprs_init_ptr;
@@ -423,5 +430,21 @@ ClusteringResult cluster_molecules_ica(
         exprs_init_ptr.get()
     );
 }
+
+namespace detail {
+template SpMat sparse_gene_spatial_cor<NarrowMoleculeIndex>(
+    const std::vector<int>&, const std::vector<double>&, const AdjList<NarrowMoleculeIndex>&,
+    double);
+template SpMat sparse_gene_spatial_cor<WideMoleculeIndex>(
+    const std::vector<int>&, const std::vector<double>&, const AdjList<WideMoleculeIndex>&,
+    double);
+} // namespace detail
+
+template ClusteringResult cluster_molecules_ica<NarrowMoleculeIndex>(
+    const std::vector<int>&, const AdjList<NarrowMoleculeIndex>&, const std::vector<double>&,
+    int, double, double, int, bool, int);
+template ClusteringResult cluster_molecules_ica<WideMoleculeIndex>(
+    const std::vector<int>&, const AdjList<WideMoleculeIndex>&, const std::vector<double>&,
+    int, double, double, int, bool, int);
 
 } // namespace baysor

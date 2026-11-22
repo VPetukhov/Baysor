@@ -17,8 +17,15 @@ namespace baysor {
 /// Holds all molecule data, components (cells), and algorithm state.
 ///
 /// Template parameter N = spatial dimensionality (2 or 3).
-template<int N>
+/// Template parameter IdxT = molecule-ID element type of the per-edge and
+/// per-neighbour ID arrays: int32_t up to 2^31 - 1 molecules, int64_t above
+/// (chosen once per run, see molecule_index.h). Everything that stores a
+/// *cell*, *cluster* or *gene* value keeps its 32-bit element type: a run has
+/// far fewer cells than molecules.
+template<int N, class IdxT = NarrowMoleculeIndex>
 struct BmmData {
+    using MolIdx = IdxT;
+
     // --- Static molecule data ---
     Eigen::MatrixXd position_data;                  // N x n_molecules
     std::vector<int> composition_data;              // gene IDs per molecule (or -1 for missing)
@@ -28,7 +35,7 @@ struct BmmData {
     std::vector<double> nuclei_prob_per_molecule;    // nuclei probability (empty if unused)
 
     // --- MRF graph ---
-    AdjList adj_list;
+    AdjList<IdxT> adj_list;
 
     // --- Components (cells) ---
     std::vector<Component<N>> components;
@@ -55,7 +62,7 @@ struct BmmData {
     double real_edge_weight = 1.0;
 
     // --- Tracing ---
-    AssignmentHistory assignment_history;   // global GUIDs per molecule, delta-encoded
+    AssignmentHistory<IdxT> assignment_history;   // global GUIDs per molecule, delta-encoded
     std::vector<std::unordered_map<int, int>> n_components_trace;
     /// Per BMM iteration (index iter - 1): fraction of molecules whose E-step
     /// assignment changed. Read by the plateau rule.
@@ -71,15 +78,17 @@ struct BmmData {
     bool expected_counts_active = false;   ///< set by bmm() for window iterations
 
     // --- Scratch buffers of the BMM loop (no algorithm state) ---
-    BmmWorkspace workspace;
+    BmmWorkspace<IdxT> workspace;
 
     // --- Accessors ---
-    int n_molecules() const { return static_cast<int>(position_data.cols()); }
+    std::int64_t n_molecules() const {
+        return static_cast<std::int64_t>(position_data.cols());
+    }
     int n_components() const { return static_cast<int>(components.size()); }
     int n_genes() const { return components.empty() ? 0 : components[0].composition_params.size(); }
 
     /// Assign molecule to component, updating segment bookkeeping
-    void assign(int mol_id, int component_id);
+    void assign(std::int64_t mol_id, int component_id);
 
     /// Update n_molecules_per_segment and main_segment_per_cell
     void update_n_mols_per_segment();
@@ -89,10 +98,12 @@ struct BmmData {
     /// map (contents and iteration order) as the serial molecule loop.
     /// main_segment_per_cell must already have n_components() entries;
     /// different components may be updated concurrently.
-    void update_n_mols_per_segment_of(int ci, const IdsByComponent& ids_by_comp);
+    void update_n_mols_per_segment_of(int ci, const IdsByComponent<IdxT>& ids_by_comp);
 };
 
-extern template struct BmmData<2>;
-extern template struct BmmData<3>;
+extern template struct BmmData<2, NarrowMoleculeIndex>;
+extern template struct BmmData<3, NarrowMoleculeIndex>;
+extern template struct BmmData<2, WideMoleculeIndex>;
+extern template struct BmmData<3, WideMoleculeIndex>;
 
 } // namespace baysor

@@ -20,7 +20,7 @@
 
 namespace {
 
-using baysor::AdjList;
+using AdjList = baysor::AdjList<>;
 using baysor::BmmData;
 using baysor::CategoricalSmoothed;
 using baysor::MvNormal;
@@ -299,7 +299,7 @@ TEST(Cov2Bmm, EstimateAssignmentByHistoryMajorityVote) {
     data.components[0].guid = 10;
     data.components[1].guid = 20;
 
-    data.assignment_history = baysor::AssignmentHistory({
+    data.assignment_history = baysor::AssignmentHistory<>({
         {10, 10,  0, 99, 99},
         {10, 20,  0, 99, 99},
         {10, 10,  0, 20, 99},
@@ -466,7 +466,7 @@ TEST(Cov2Trace, EstimateComponentLifespanHandlesUnbrokenAndBrokenStreaks) {
 
     // Unbroken streaks: guid 1 present in all three snapshots, guid 3 only in
     // the last two (it disappears going backward).
-    const baysor::AssignmentHistory unbroken({
+    const baysor::AssignmentHistory<> unbroken({
         {1, 1, 2, 0},
         {1, 1, 3, 0},
         {1, 1, 3, 0},
@@ -478,7 +478,7 @@ TEST(Cov2Trace, EstimateComponentLifespanHandlesUnbrokenAndBrokenStreaks) {
 
     // Broken streaks: guid 2 vanishes in the oldest snapshot while guid 1 is
     // absent from the middle one, so neither survives the full history.
-    const baysor::AssignmentHistory broken({
+    const baysor::AssignmentHistory<> broken({
         {1, 0, 0, 0},
         {2, 0, 0, 0},
         {1, 1, 2, 0},

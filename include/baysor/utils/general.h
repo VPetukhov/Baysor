@@ -53,9 +53,19 @@ std::vector<double> count_array_weighted(const std::vector<int>& values,
 /// Group indices 0..N-1 by factor[i], returning vector-of-vectors.
 /// Result[k] = indices where factor[i] == k+1 (1-based factor values).
 /// If drop_zero, factor values of 0 are skipped.
-std::vector<std::vector<int>> split_ids(const std::vector<int>& factor,
+/// Group the positions [0, factor.size()) by their `factor` value (1-based;
+/// 0 / out-of-range are dropped with drop_zero). The positions are molecule
+/// IDs, so the element type is a template parameter: std::int32_t (default)
+/// below 2^31 molecules, std::int64_t above. `max_factor` bounds the groups.
+template<class IdxT = std::int32_t>
+std::vector<std::vector<IdxT>> split_ids(const std::vector<int>& factor,
                                          int max_factor = -1,
                                          bool drop_zero = false);
+
+extern template std::vector<std::vector<std::int32_t>> split_ids<std::int32_t>(
+    const std::vector<int>&, int, bool);
+extern template std::vector<std::vector<std::int64_t>> split_ids<std::int64_t>(
+    const std::vector<int>&, int, bool);
 
 // --- Weighted sampling ---
 
@@ -75,7 +85,7 @@ inline int fsample(const int* arr, const double* weights, int n, Xoshiro256pp& r
 
 // --- Weighted statistics ---
 double wmean(const double* values, const double* weights, int n);
-std::pair<double, double> wmean_std(const double* values, const double* weights, int n);
+std::pair<double, double> wmean_std(const double* values, const double* weights, std::int64_t n);
 
 // --- Convergence ---
 struct ConvergenceResult {

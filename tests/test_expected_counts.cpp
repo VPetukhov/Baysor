@@ -81,7 +81,7 @@ baysor::BmmData<2> make_overlapping_blobs(int n_per_blob) {
         data.components.push_back(c);
     }
     const std::vector<double> wt(src.size(), 1.0);
-    data.adj_list = baysor::AdjList::from_edge_list(src.data(), dst.data(), wt.data(),
+    data.adj_list = baysor::AdjList<>::from_edge_list(src.data(), dst.data(), wt.data(),
                                                     static_cast<int>(src.size()), n);
     data.max_component_guid = 3;
     data.noise_density = 1e-3;
@@ -216,15 +216,18 @@ TEST(ExpectedCounts, MatrixSumsCellWeightsPerGeneAndSkipsNoise) {
     const std::unordered_map<int, int> g2c = {{1, 1}, {2, 2}};
     const std::vector<int> assignment = {1, 1, 0, 2};
     const std::vector<int> genes = {0, 1, 0, -1};
-    const auto m = baysor::expected_count_matrix(acc, g2c, assignment, genes, {}, 2, 2,
-                                                 ExpectedCountsParams{});
-    ASSERT_EQ(m.rows(), 2);
-    ASSERT_EQ(m.cols(), 2);
-    EXPECT_NEAR(m.coeff(0, 0), 0.7, 1e-6);
-    EXPECT_NEAR(m.coeff(0, 1), 1.0, 1e-6);
-    EXPECT_NEAR(m.coeff(1, 0), 0.3, 1e-6);
-    EXPECT_NEAR(m.coeff(1, 1), 0.0, 1e-6);
-    EXPECT_NEAR(m.sum(), 2.0, 1e-6);
+    const auto any = baysor::expected_count_matrix(acc, g2c, assignment, genes, {}, 2, 2,
+                                                   ExpectedCountsParams{});
+    // A handful of non-zeros: the 32-bit layout, i.e. no cost below 2^31.
+    const auto* m = std::get_if<baysor::CountMatrix32>(&any);
+    ASSERT_NE(m, nullptr);
+    ASSERT_EQ(m->rows(), 2);
+    ASSERT_EQ(m->cols(), 2);
+    EXPECT_NEAR(m->coeff(0, 0), 0.7, 1e-6);
+    EXPECT_NEAR(m->coeff(0, 1), 1.0, 1e-6);
+    EXPECT_NEAR(m->coeff(1, 0), 0.3, 1e-6);
+    EXPECT_NEAR(m->coeff(1, 1), 0.0, 1e-6);
+    EXPECT_NEAR(m->sum(), 2.0, 1e-6);
 }
 
 TEST(ExpectedCounts, BmmAccumulationDoesNotChangeTheSegmentation) {
@@ -260,13 +263,14 @@ TEST(ExpectedCounts, BmmAccumulationDoesNotChangeTheSegmentation) {
 
         std::unordered_map<int, int> g2c;
         for (int c = 0; c < with.n_components(); ++c) g2c[with.components[c].guid] = c + 1;
-        const auto m = baysor::expected_count_matrix(acc, g2c, with.assignment, with.composition_data,
-                                                     {}, with.n_components(), 2, ExpectedCountsParams{});
+        const auto any = baysor::expected_count_matrix(acc, g2c, with.assignment, with.composition_data,
+                                                       {}, with.n_components(), 2, ExpectedCountsParams{});
         // Expected cell mass is close to the hard cell mass
         int n_hard = 0;
         for (int a : with.assignment) n_hard += a > 0;
-        EXPECT_GT(m.sum(), 0.8 * n_hard);
-        EXPECT_LT(m.sum(), 1.2 * n_hard);
+        const double sum = std::visit([](const auto& m) { return m.sum(); }, any);
+        EXPECT_GT(sum, 0.8 * n_hard);
+        EXPECT_LT(sum, 1.2 * n_hard);
     }
 }
 
@@ -309,8 +313,7 @@ TEST(ExpectedCounts, LoomLayerAndFloat10xH5) {
                  std::runtime_error);
 
     const std::string h5 = (dir.path / "expected.h5").string();
-    Eigen::SparseMatrix<float> exp_cm(exp);
-    baysor::save_matrix_to_10x_h5(exp_cm, genes, cells, h5, /*integer_values=*/false);
+    baysor::save_matrix_to_10x_h5(exp, genes, cells, h5, /*integer_values=*/false);
     hid_t f = H5Fopen(h5.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
     ASSERT_GE(f, 0);
     hid_t ds = H5Dopen2(f, "/matrix/data", H5P_DEFAULT);

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 #include "baysor/utils/general.h"
 
 #include <Eigen/Dense>
@@ -44,10 +46,14 @@ struct MvNormal {
                   const double* center_probs = nullptr,
                   const ShapePrior<N>* shape_prior = nullptr,
                   int n_samples = -1);
-    void maximize_indexed(const Eigen::MatrixXd& pos_data, const int* ids, int n_points,
+    /// M-step from the molecules `ids` (molecule-ID element type IdxT: 32- or
+    /// 64-bit by data size, see molecule_index.h).
+    template<class IdxT>
+    void maximize_indexed(const Eigen::MatrixXd& pos_data, const IdxT* ids,
+                          std::int64_t n_points,
                           const std::vector<double>* center_probs = nullptr,
                           const ShapePrior<N>* shape_prior = nullptr,
-                          int n_samples = -1);
+                          std::int64_t n_samples = -1);
 };
 
 // Explicit instantiations declared (defined in .cpp)
@@ -60,6 +66,7 @@ void adjust_cov_matrix(Eigen::Matrix<double, N, N>& sigma, double cov_modifier =
 
 /// Adjust covariance by shape prior (shrinkage toward expected cell size)
 template<int N>
-void adjust_cov_by_prior(Eigen::Matrix<double, N, N>& sigma, const ShapePrior<N>& prior, int n_samples);
+void adjust_cov_by_prior(Eigen::Matrix<double, N, N>& sigma, const ShapePrior<N>& prior,
+                         std::int64_t n_samples);
 
 } // namespace baysor

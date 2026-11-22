@@ -32,7 +32,7 @@ Predicted peak RSS   1.24 GiB   (band 764 MiB - 1.86 GiB)
 Predicted CPU time   19.0 min   (band 10.4 min - 34.2 min)
 Predicted wall time  2.80 min at 12 threads   (band 84.0 s - 5.60 min)
 
-  Model: RSS = 115 MiB + molecules x 517 B + gene term + molecules x 36 B expected counts; CPU = 20 s + per-molecule terms + NCV colour embedding. Fitted to cpp-0.9.0 measurements; see https://kharchenkolab.github.io/Baysor/latest/resources/
+  Model: RSS = 115 MiB + molecules x (517 B + wide-mode term) + gene term + molecules x 36 B expected counts; CPU = 20 s + per-molecule terms + NCV colour embedding. Fitted to cpp-0.9.0 measurements; see https://kharchenkolab.github.io/Baysor/latest/resources/
 
 Memory available     39.3 GiB   (MemAvailable 39.3 GiB)
 Verdict              fits.
@@ -83,6 +83,10 @@ datasets, 0.08 M to 10.6 M molecules, 35 to 18,935 genes). The constants are in
 ```
 RSS = 115 MiB
     + molecules x 517 B           (+ 8 B per molecule in 3D)
+    + molecules x 36 B            (2D) or x 68 B (3D): only above 2^31
+                                   molecules or with BAYSOR_FORCE_WIDE_INDICES=1
+                                   (64-bit molecule-ID arrays; the cost follows
+                                   the edges per molecule)
     + 24 B x genes^2              (when genes <= 3000: dense ICA matrices)
     + 0.012 B x genes^2           (when genes > 3000: sparse truncated solver)
     + 2.5 B x genes^2             (gene-by-gene tables)
@@ -181,21 +185,41 @@ Remedies, in the order that usually helps most:
 
 ## Molecule and edge limits
 
-The molecule graph is stored with 64-bit offsets, so whole slides with more
-than 2^31 Delaunay edges (about 360 million molecules, several billion
-directed edges) are supported. Molecules are still indexed with 32-bit ints:
-a run accepts at most **2,147,483,647 (2^31 - 1) molecules**. A larger input
-stops while loading, before the expensive stages, with an error that names the
-limit; `--dry-run` prints the same message. Split such a slide into spatial
-subsets (by FOV/region or with `--crop`) and run the parts separately.
+There is no fixed molecule limit: a run accepts as many molecules as the
+machine's memory allows. Every counter, size, offset and loop index that
+addresses molecules is 64-bit. Arrays whose *elements* are molecule IDs (the
+adjacency lists, the Delaunay edge list, the per-cell molecule groupings)
+use one type for the whole run: 32-bit up to 2^31 - 1 molecules and 64-bit
+above. The narrow layout is byte-for-byte the one earlier versions produced,
+so data below 2^31 molecules keeps its results, memory and speed. The wide
+path costs 30-75 extra bytes per molecule (twice the size of the molecule-ID
+arrays: ~32 B on a 2D Xenium slide with 3 Delaunay edges per molecule, ~62-74 B
+on a 3D Atera slide with 6 kNN neighbours); the
+[resource estimate](#the-model) charges 36 B/molecule for 2D and 68 B for 3D.
+The prediction does not include the per-molecule NCV colour strings of
+`--plot`/report runs (about 32 B/molecule), which are not part of the ladder
+measurements.
 
-The count matrix uses 32-bit sparse indices. Hard cell x gene counts have at
-most one entry per molecule, so they fit below the molecule limit. The
-`expected` layer can have several entries per molecule; if it would exceed
-2^31 - 1 non-zeros the run stops with a clear error, and
-`--no-expected-counts` or a smaller crop avoids it. `baysor preview` builds a
-full neighbourhood-composition matrix and has the same 2^31 - 1 non-zero
-limit; use its default automatic crop.
+The molecule graph is stored with 64-bit offsets, so whole slides with more
+than 2^31 Delaunay edges (several billion directed edges) are supported.
+Only an int64 arithmetic bound remains above any real machine (about 2e15
+molecules); an input above it stops while loading with an error that names
+the bound.
+
+Molecule IDs above 2^31 affect two further structures, which are also sized by
+the data: the checkpoint format (unchanged, its sizes were already 64-bit) and
+the count matrix index width. Hard cell x gene counts and the `expected` layer
+use 32-bit sparse indices while they have at most 2^31 - 1 non-zeros and
+64-bit indices above that (4 more bytes per non-zero), so a 3 x 10^9-molecule
+slide's count matrix is supported and a smaller run pays nothing. Checkpoints
+store either width and old checkpoints still load. `baysor preview` and
+`baysor segfree` build a full neighbourhood-composition matrix per molecule and
+stop with a clear message above 2^31 non-zeros; use their default automatic
+crop.
+
+Wide mode can be forced on small data with the hidden environment variable
+`BAYSOR_FORCE_WIDE_INDICES=1` (tests and benchmarking; it does not change
+results).
 
 ## Automatic crop: `--crop auto`
 

@@ -355,7 +355,7 @@ Synthetic make_synthetic(bool with_z = true, unsigned seed = 7, double W = 200, 
         s.clusters.push_back(1 + static_cast<int>(rng() % 2));
         s.data.prior_segmentation.push_back(0);
     }
-    const int n = s.data.n_molecules();
+    const std::int64_t n = s.data.n_molecules();
     for (int i = 0; i < n; ++i) {
         s.data.confidence.push_back(s.assignment[i] > 0 ? 0.97 : 0.2);
         s.assign_conf.push_back(s.assignment[i] > 0 ? 0.9 : 0.4);
@@ -568,6 +568,25 @@ TEST(ReportImage, HexColoursAndColourMaps) {
 // report_raster
 // ===========================================================================
 
+TEST(ReportRaster, SpatialIndexOffsetsAreSixtyFourBit) {
+    // The CSR offsets are cumulative over all molecules: int32 would overflow
+    // above 2^31. Checked as a type (the values need 2^31 points) and through a
+    // query that spans several grid cells.
+    static_assert(sizeof(baysor::SpatialIndex::Offset) == 8,
+                  "SpatialIndex offsets are 64-bit");
+    static_assert(std::is_same<baysor::SpatialIndex::Offset, std::int64_t>::value,
+                  "SpatialIndex offsets are int64");
+    std::vector<double> x, y;
+    for (int i = 0; i < 100; ++i) {
+        x.push_back(i * 3.0);
+        y.push_back(i % 10);
+    }
+    const baysor::SpatialIndex idx(x, y, 5.0);
+    const auto hits = idx.query(0.0, -1.0, 300.0, 12.0);
+    EXPECT_EQ(hits.size(), x.size());
+    for (std::size_t k = 1; k < hits.size(); ++k) EXPECT_LT(hits[k - 1], hits[k]);
+}
+
 TEST(ReportRaster, SpatialIndexMatchesBruteForce) {
     std::mt19937 rng(11);
     std::uniform_real_distribution<double> u(-50, 150);
@@ -578,8 +597,8 @@ TEST(ReportRaster, SpatialIndexMatchesBruteForce) {
         double a = u(rng), b = u(rng), c = u(rng) * 0.5, d = u(rng) * 0.5;
         if (a > b) std::swap(a, b);
         if (c > d) std::swap(c, d);
-        std::vector<int> expected;
-        for (int i = 0; i < static_cast<int>(x.size()); ++i)
+        std::vector<std::int64_t> expected;
+        for (std::int64_t i = 0; i < static_cast<std::int64_t>(x.size()); ++i)
             if (x[i] >= a && x[i] <= b && y[i] >= c && y[i] <= d) expected.push_back(i);
         EXPECT_EQ(idx.query(a, c, b, d), expected);
     }

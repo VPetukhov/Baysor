@@ -18,6 +18,7 @@
 #include "baysor/processing/utils/utils.h"
 #include "baysor/processing/utils/convex_hull.h"
 #include "baysor/processing/bmm_algorithm/tracing.h"
+#include "baysor/processing/models/cell_stats.h"
 #include "baysor/processing/models/expected_counts.h"
 #include "baysor/reporting/color_utils.h"
 #include "baysor/reporting/output.h"
@@ -578,166 +579,6 @@ int cmd_run(
 
     double psc = opts.segmentation.prior_segmentation_confidence;
 
-    set_stage("confidence estimation");
-    spdlog::info("Estimating confidence...");
-    auto conf_details = estimate_confidence_details(data, opts.molecules.confidence_nn_id, psc);
-    data.confidence.resize(data.n_molecules());
-    for (int i = 0; i < data.n_molecules(); ++i) {
-        data.confidence[i] = conf_details.fit_result.assignment_probs(i, 0);
-    }
-
-    // Scale/unit sanity (pain-points item 3). The signal nearest-neighbour
-    // distance is in coordinate units, so its ratio to `scale` exposes a
-    // pixel/micron mix-up; the implied molecules per cell catches a scale that
-    // is orders of magnitude away from `-m`.
-    {
-        std::vector<double> signal_dists;
-        const int n_fit = static_cast<int>(conf_details.fit_result.assignment.size());
-        for (int i = 0; i < n_fit; ++i) {
-            if (conf_details.fit_result.assignment[i] == 1) {
-                signal_dists.push_back(conf_details.edge_lengths[i]);
-            }
-        }
-        double median_signal_nn = 0.0;
-        if (!signal_dists.empty()) {
-            const std::size_t mid = signal_dists.size() / 2;
-            std::nth_element(signal_dists.begin(), signal_dists.begin() + mid, signal_dists.end());
-            median_signal_nn = signal_dists[mid];
-            if (signal_dists.size() % 2 == 0) {
-                const double upper = median_signal_nn;
-                std::nth_element(signal_dists.begin(), signal_dists.begin() + mid - 1,
-                                 signal_dists.begin() + mid);
-                median_signal_nn = 0.5 * (upper + signal_dists[mid - 1]);
-            }
-        } else if (conf_details.fit_result.signal_mu > 0) {
-            median_signal_nn = conf_details.fit_result.signal_mu;
-        }
-
-        const double scale = opts.segmentation.scale;
-        if (median_signal_nn > 0 && scale > 0) {
-            const double ratio = scale / median_signal_nn;
-            if (ratio < 0.3 || ratio > 30.0) {
-                spdlog::warn(
-                    "Scale/unit check: scale={:.4g} is {:.4g}x the median signal nearest-neighbour "
-                    "distance ({:.4g}). A ratio outside 0.3-30 usually means the scale and the "
-                    "coordinates use different units (um vs pixels) or the prior is misaligned. "
-                    "Check --scale and the coordinate units.",
-                    scale, ratio, median_signal_nn);
-            }
-        }
-
-        if (scale > 0 && !data.x.empty()) {
-            const auto [min_x, max_x] = std::minmax_element(data.x.begin(), data.x.end());
-            const auto [min_y, max_y] = std::minmax_element(data.y.begin(), data.y.end());
-            const double dx = *max_x - *min_x;
-            const double dy = *max_y - *min_y;
-            double cell_volume = 0.0, bbox_volume = 0.0;
-            if (data.z.empty()) {
-                cell_volume = kPi * scale * scale;
-                bbox_volume = dx * dy;
-            } else {
-                const auto [min_z, max_z] = std::minmax_element(data.z.begin(), data.z.end());
-                cell_volume = (4.0 / 3.0) * kPi * scale * scale * scale;
-                bbox_volume = dx * dy * (*max_z - *min_z);
-            }
-            if (bbox_volume > 0) {
-                const double expected =
-                    static_cast<double>(data.n_molecules()) * cell_volume / bbox_volume;
-                const double m = static_cast<double>(opts.molecules.min_molecules_per_cell);
-                if (expected < 0.5 * m || expected > 20.0 * m) {
-                    spdlog::warn(
-                        "Scale/parameter check: scale={:.4g} and the molecule density imply about "
-                        "{:.4g} molecules per cell, while -m is {}. {}",
-                        scale, expected, opts.molecules.min_molecules_per_cell,
-                        expected < 0.5 * m
-                            ? "Cells will often fall below -m; the scale may be too small."
-                            : "The scale may be too large (cells merge) or -m too low.");
-                }
-            }
-        }
-    }
-
-    // Build molecule adjacency graph (MRF), reusing the Delaunay edges of the
-    // confidence step. Not needed when the segmentation is restored.
-    AdjList adj_list;
-    if (resume_stage != CheckpointStage::BmmFinal) {
-        set_stage("building the molecule graph");
-        spdlog::info("Building molecule graph...");
-        adj_list = build_molecule_graph(
-            data, /*filter=*/true, /*use_local_gene_similarities=*/false,
-            AdjacencyType::Auto, /*composition_neighborhood=*/0, /*n_gene_pcs=*/0,
-            std::move(conf_details.adjacency));
-    }
-
-    int min_mols     = opts.molecules.min_molecules_per_cell;
-    int n_iters   = opts.segmentation.iters;
-    double scale  = opts.segmentation.scale;
-    int n_cells   = opts.segmentation.n_cells_init;
-    const std::string& scale_std = opts.segmentation.scale_std;
-
-    // Optional molecule clustering (pre-segmentation cell type assignment).
-    // Produces a coarse compatibility prior for segmentation; the default
-    // ICA/MRF path matches Julia, while alternative methods plug into the
-    // same dispatcher and downstream contract.
-    std::vector<int> mol_clusters;
-    std::optional<ClusteringResult> clustering_result;
-    ClusteringOptions clustering_opts;
-    clustering_opts.method = opts.segmentation.cluster_method;
-    clustering_opts.n_clusters = opts.segmentation.n_clusters;
-    clustering_opts.resolution = opts.segmentation.cluster_resolution;
-    clustering_opts.graph_k = opts.segmentation.cluster_graph_k;
-    clustering_opts.spatial_k = opts.plotting.gene_composition_neighborhood;
-    clustering_opts.n_dims = opts.segmentation.cluster_n_dims;
-    clustering_opts.basis_sample_size = opts.segmentation.cluster_basis_sample_size;
-    const bool graph_clustering =
-        clustering_opts.method == ClusterMethod::Louvain ||
-        clustering_opts.method == ClusterMethod::Leiden;
-
-    if (resume_stage != CheckpointStage::None) {
-        clustering_result = read_clustering_section(checkpoints.reader(), data.n_molecules());
-        if (clustering_result && !clustering_result->assignment.empty()) {
-            mol_clusters = clustering_result->assignment;
-            spdlog::info("Molecule clusters restored from the checkpoint.");
-        }
-    } else {
-        const bool run_clustering =
-            graph_clustering ||
-            (clustering_opts.method == ClusterMethod::Mrf && clustering_opts.n_clusters > 1);
-
-        if (run_clustering) {
-            set_stage("molecule clustering");
-            if (clustering_opts.method == ClusterMethod::Mrf) {
-                spdlog::info("Clustering molecules into {} types (ICA init)...",
-                             clustering_opts.n_clusters);
-            } else if (clustering_opts.method == ClusterMethod::Louvain) {
-                spdlog::info("Clustering molecules with Louvain on NCV kNN graph (k={})...",
-                             clustering_opts.graph_k);
-            } else {
-                spdlog::info("Clustering molecules with Leiden on NCV kNN graph (k={})...",
-                             clustering_opts.graph_k);
-            }
-
-            clustering_result = cluster_molecules(
-                graph_clustering ? data.position_matrix() : Eigen::MatrixXd(),
-                data.gene, adj_list, data.confidence,
-                clustering_opts, /*verbose=*/true
-            );
-            if (clustering_result && !clustering_result->assignment.empty()) {
-                mol_clusters = clustering_result->assignment;  // 1-based cluster IDs
-                spdlog::info("Molecule clustering complete.");
-            }
-            run_control::test_fail_point("clustering");
-            checkpoints.save(CheckpointStage::Clustering, 0, n_iters, [&](CompressedWriter& w) {
-                write_clustering_section(w, clustering_result);
-            });
-            run_control::test_interrupt_point("clustering");
-        }
-    }
-    if (run_control::stop_requested()) throw RunInterrupted{run_control::stop_signal()};
-
-    // Molecule clusters of the cell stats (an input `cluster` column without clustering)
-    const std::vector<int>& cluster_per_molecule = mol_clusters.empty() ? data.cluster : mol_clusters;
-
     // Optional stages: a failure is logged and the run goes on with the core outputs.
     int n_optional_failures = 0;
     auto optional_stage = [&](const char* key, const char* stage, const std::string& consequence,
@@ -756,9 +597,178 @@ int cmd_run(
         return false;
     };
 
-    // Dispatch on dimensionality
-    auto run_segmentation = [&](auto tag) {
+    // One dispatch on the dimensionality and on the molecule-ID type: 32-bit
+    // molecule IDs for up to 2^31 - 1 molecules (the layout, memory and speed
+    // of every run that worked before) and 64-bit molecule IDs above, or with
+    // BAYSOR_FORCE_WIDE_INDICES=1 (hidden test/benchmark switch). The type is a
+    // template parameter of the whole pipeline, so the inner loops have no
+    // per-molecule branch. See notes/size-limits/molecule-ids-64.md.
+    auto run_pipeline = [&](auto tag, auto idx_tag) {
         constexpr int N = decltype(tag)::value;
+        using IdxT = typename decltype(idx_tag)::type;
+
+        set_stage("confidence estimation");
+        spdlog::info("Estimating confidence...");
+        auto conf_details = estimate_confidence_details<IdxT>(data, opts.molecules.confidence_nn_id, psc);
+        data.confidence.resize(static_cast<std::size_t>(data.n_molecules()));
+        for (std::int64_t i = 0; i < data.n_molecules(); ++i) {
+            data.confidence[static_cast<std::size_t>(i)] =
+                conf_details.fit_result.assignment_probs(i, 0);
+        }
+
+        // Scale/unit sanity (pain-points item 3). The signal nearest-neighbour
+        // distance is in coordinate units, so its ratio to `scale` exposes a
+        // pixel/micron mix-up; the implied molecules per cell catches a scale that
+        // is orders of magnitude away from `-m`.
+        {
+            std::vector<double> signal_dists;
+            const std::int64_t n_fit =
+                static_cast<std::int64_t>(conf_details.fit_result.assignment.size());
+            for (std::int64_t i = 0; i < n_fit; ++i) {
+                if (conf_details.fit_result.assignment[static_cast<std::size_t>(i)] == 1) {
+                    signal_dists.push_back(conf_details.edge_lengths[static_cast<std::size_t>(i)]);
+                }
+            }
+            double median_signal_nn = 0.0;
+            if (!signal_dists.empty()) {
+                const std::size_t mid = signal_dists.size() / 2;
+                std::nth_element(signal_dists.begin(), signal_dists.begin() + mid, signal_dists.end());
+                median_signal_nn = signal_dists[mid];
+                if (signal_dists.size() % 2 == 0) {
+                    const double upper = median_signal_nn;
+                    std::nth_element(signal_dists.begin(), signal_dists.begin() + mid - 1,
+                                     signal_dists.begin() + mid);
+                    median_signal_nn = 0.5 * (upper + signal_dists[mid - 1]);
+                }
+            } else if (conf_details.fit_result.signal_mu > 0) {
+                median_signal_nn = conf_details.fit_result.signal_mu;
+            }
+
+            const double scale = opts.segmentation.scale;
+            if (median_signal_nn > 0 && scale > 0) {
+                const double ratio = scale / median_signal_nn;
+                if (ratio < 0.3 || ratio > 30.0) {
+                    spdlog::warn(
+                        "Scale/unit check: scale={:.4g} is {:.4g}x the median signal nearest-neighbour "
+                        "distance ({:.4g}). A ratio outside 0.3-30 usually means the scale and the "
+                        "coordinates use different units (um vs pixels) or the prior is misaligned. "
+                        "Check --scale and the coordinate units.",
+                        scale, ratio, median_signal_nn);
+                }
+            }
+
+            if (scale > 0 && !data.x.empty()) {
+                const auto [min_x, max_x] = std::minmax_element(data.x.begin(), data.x.end());
+                const auto [min_y, max_y] = std::minmax_element(data.y.begin(), data.y.end());
+                const double dx = *max_x - *min_x;
+                const double dy = *max_y - *min_y;
+                double cell_volume = 0.0, bbox_volume = 0.0;
+                if (data.z.empty()) {
+                    cell_volume = kPi * scale * scale;
+                    bbox_volume = dx * dy;
+                } else {
+                    const auto [min_z, max_z] = std::minmax_element(data.z.begin(), data.z.end());
+                    cell_volume = (4.0 / 3.0) * kPi * scale * scale * scale;
+                    bbox_volume = dx * dy * (*max_z - *min_z);
+                }
+                if (bbox_volume > 0) {
+                    const double expected =
+                        static_cast<double>(data.n_molecules()) * cell_volume / bbox_volume;
+                    const double m = static_cast<double>(opts.molecules.min_molecules_per_cell);
+                    if (expected < 0.5 * m || expected > 20.0 * m) {
+                        spdlog::warn(
+                            "Scale/parameter check: scale={:.4g} and the molecule density imply about "
+                            "{:.4g} molecules per cell, while -m is {}. {}",
+                            scale, expected, opts.molecules.min_molecules_per_cell,
+                            expected < 0.5 * m
+                                ? "Cells will often fall below -m; the scale may be too small."
+                                : "The scale may be too large (cells merge) or -m too low.");
+                    }
+                }
+            }
+        }
+
+        // Build molecule adjacency graph (MRF), reusing the Delaunay edges of the
+        // confidence step. Not needed when the segmentation is restored.
+        AdjList<IdxT> adj_list;
+        if (resume_stage != CheckpointStage::BmmFinal) {
+            set_stage("building the molecule graph");
+            spdlog::info("Building molecule graph...");
+            adj_list = build_molecule_graph<IdxT>(
+                data, /*filter=*/true, /*use_local_gene_similarities=*/false,
+                AdjacencyType::Auto, /*composition_neighborhood=*/0, /*n_gene_pcs=*/0,
+                std::move(conf_details.adjacency));
+        }
+
+        int min_mols     = opts.molecules.min_molecules_per_cell;
+        int n_iters   = opts.segmentation.iters;
+        double scale  = opts.segmentation.scale;
+        int n_cells   = opts.segmentation.n_cells_init;
+        const std::string& scale_std = opts.segmentation.scale_std;
+
+        // Optional molecule clustering (pre-segmentation cell type assignment).
+        // Produces a coarse compatibility prior for segmentation; the default
+        // ICA/MRF path matches Julia, while alternative methods plug into the
+        // same dispatcher and downstream contract.
+        std::vector<int> mol_clusters;
+        std::optional<ClusteringResult> clustering_result;
+        ClusteringOptions clustering_opts;
+        clustering_opts.method = opts.segmentation.cluster_method;
+        clustering_opts.n_clusters = opts.segmentation.n_clusters;
+        clustering_opts.resolution = opts.segmentation.cluster_resolution;
+        clustering_opts.graph_k = opts.segmentation.cluster_graph_k;
+        clustering_opts.spatial_k = opts.plotting.gene_composition_neighborhood;
+        clustering_opts.n_dims = opts.segmentation.cluster_n_dims;
+        clustering_opts.basis_sample_size = opts.segmentation.cluster_basis_sample_size;
+        const bool graph_clustering =
+            clustering_opts.method == ClusterMethod::Louvain ||
+            clustering_opts.method == ClusterMethod::Leiden;
+
+        if (resume_stage != CheckpointStage::None) {
+            clustering_result = read_clustering_section(checkpoints.reader(), data.n_molecules());
+            if (clustering_result && !clustering_result->assignment.empty()) {
+                mol_clusters = clustering_result->assignment;
+                spdlog::info("Molecule clusters restored from the checkpoint.");
+            }
+        } else {
+            const bool run_clustering =
+                graph_clustering ||
+                (clustering_opts.method == ClusterMethod::Mrf && clustering_opts.n_clusters > 1);
+
+            if (run_clustering) {
+                set_stage("molecule clustering");
+                if (clustering_opts.method == ClusterMethod::Mrf) {
+                    spdlog::info("Clustering molecules into {} types (ICA init)...",
+                                 clustering_opts.n_clusters);
+                } else if (clustering_opts.method == ClusterMethod::Louvain) {
+                    spdlog::info("Clustering molecules with Louvain on NCV kNN graph (k={})...",
+                                 clustering_opts.graph_k);
+                } else {
+                    spdlog::info("Clustering molecules with Leiden on NCV kNN graph (k={})...",
+                                 clustering_opts.graph_k);
+                }
+
+                clustering_result = cluster_molecules(
+                    graph_clustering ? data.position_matrix() : Eigen::MatrixXd(),
+                    data.gene, adj_list, data.confidence,
+                    clustering_opts, /*verbose=*/true
+                );
+                if (clustering_result && !clustering_result->assignment.empty()) {
+                    mol_clusters = clustering_result->assignment;  // 1-based cluster IDs
+                    spdlog::info("Molecule clustering complete.");
+                }
+                run_control::test_fail_point("clustering");
+                checkpoints.save(CheckpointStage::Clustering, 0, n_iters, [&](CompressedWriter& w) {
+                    write_clustering_section(w, clustering_result);
+                });
+                run_control::test_interrupt_point("clustering");
+            }
+        }
+        if (run_control::stop_requested()) throw RunInterrupted{run_control::stop_signal()};
+
+        // Molecule clusters of the cell stats (an input `cluster` column without clustering)
+        const std::vector<int>& cluster_per_molecule = mol_clusters.empty() ? data.cluster : mol_clusters;
+
 
         SegmentationResult seg;
         // End-of-run stability diagnostics (log + report). Computed from the
@@ -772,7 +782,7 @@ int cmd_run(
             set_stage("segmentation");
             spdlog::info("Initializing BmmData ({}D)...", N);
             // adj_list is not needed afterwards: move it instead of keeping two copies.
-            auto bm_data = initialize_bmm_data<N>(
+            auto bm_data = initialize_bmm_data<N, IdxT>(
                 data, std::move(adj_list), n_cells, scale, scale_std, psc, min_mols, /*verbose=*/true);
 
             // Wire molecule clusters into BmmData
@@ -900,7 +910,7 @@ int cmd_run(
                 bm_data.expected_counts = nullptr;
                 expected_acc.reset();
                 spdlog::info("Expected counts: {} non-zeros (accumulator {} MB).",
-                             seg.expected_counts->nonZeros(), acc_mb);
+                             count_matrix_nnz(*seg.expected_counts), acc_mb);
             }
 
             checkpoints.save(CheckpointStage::BmmFinal, n_iters, n_iters, [&](CompressedWriter& w) {
@@ -1006,7 +1016,9 @@ int cmd_run(
             cell_names[i] = "cell_" + std::to_string(i + 1);
         }
         {
-            auto ids_by_cell = split_ids(seg.assignment, n_cells_final, true);
+            auto ids_by_cell = split_ids<IdxT>(seg.assignment, n_cells_final, true);
+            const std::vector<double>* ac_for_stats =
+                seg.assignment_confidence.empty() ? nullptr : &seg.assignment_confidence;
 
             // Column names — order matches Julia:
             // cell, x, y, [z,] [cluster,] n_transcripts, density, elongation, area,
@@ -1050,22 +1062,16 @@ int cmd_run(
 
                 QcCellStats& qc = qc_cells[ci];
                 qc.n_transcripts = np;
-                std::unordered_map<int, int> prior_counts_local;
 
-                // --- Position means ---
-                double sx = 0, sy = 0, sz = 0;
-                double sum_conf = 0.0, sum_ac = 0.0;
-                for (int mol : ids) {
-                    sx += data.x[mol]; sy += data.y[mol];
-                    if (N == 3 && !data.z.empty()) sz += data.z[mol];
-                    sum_conf += data.confidence[mol];
-                    if (has_ac) sum_ac += seg.assignment_confidence[mol];
-                    if (mol < static_cast<int>(data.prior_segmentation.size())) {
-                        const int lab = data.prior_segmentation[mol];
-                        if (lab > 0) prior_counts_local[lab]++;
-                    }
-                }
-                for (const auto& [lab, cnt] : prior_counts_local) {
+                // --- Position means and per-cell sums ---
+                // The molecule IDs are the run's ID type (IdxT): an int loop
+                // variable truncated them above 2^31 molecules.
+                const CellMoleculeSums sums = cell_molecule_sums<IdxT>(
+                    data, ac_for_stats, ids.data(), static_cast<std::int64_t>(ids.size()));
+                const double sx = sums.sum_x, sy = sums.sum_y, sz = sums.sum_z;
+                const double sum_conf = sums.sum_confidence;
+                const double sum_ac = sums.sum_assignment_confidence;
+                for (const auto& [lab, cnt] : sums.prior_counts) {
                     qc.prior_counts.emplace_back(lab, cnt);
                 }
                 double denom = np > 0 ? np : 1.0;
@@ -1110,15 +1116,10 @@ int cmd_run(
 
                 // max_cluster_frac (and the second cluster's share for QC)
                 if (has_clmol && np > 0) {
-                    std::unordered_map<int,int> cl_cnt;
-                    for (int mol : ids) cl_cnt[cluster_per_molecule[mol]]++;
-                    int mc = 0, mc2 = 0;
-                    for (auto& [k, v] : cl_cnt) {
-                        if (v > mc) { mc2 = mc; mc = v; }
-                        else if (v > mc2) mc2 = v;
-                    }
+                    const auto [mc, mc2] = cell_cluster_modes<IdxT>(
+                        cluster_per_molecule, ids.data(), static_cast<std::int64_t>(ids.size()));
                     cell_stats_mat(ci, ci_map["max_cluster_frac"]) = static_cast<double>(mc) / np;
-                    qc.second_cluster_count = mc2;
+                    qc.second_cluster_count = static_cast<int>(mc2);
                 }
 
                 // lifespan
@@ -1157,7 +1158,7 @@ int cmd_run(
             const bool ok = optional_stage("polygons", "cell polygons",
                 "The polygon files are not written.", [&]() {
                 auto pos = data.position_matrix();
-                auto polys = boundary_polygons_auto(
+                auto polys = boundary_polygons_auto<IdxT>(
                     pos, seg.assignment, /*estimate_per_z=*/(N == 3), &cell_names, /*verbose=*/true,
                     opts.plotting.max_z_slices);
                 poly_joined = std::move(polys.first);
@@ -1199,49 +1200,83 @@ int cmd_run(
             for (int i = 0; i < n_cells_final; ++i)
                 cell_names_cm[i] = "cell_" + std::to_string(i + 1);
 
-            // Build sparse count matrix: n_cells x n_genes
-            // Using 0-based gene ids
-            std::vector<Eigen::Triplet<float>> trips;
-            auto ids_by_cell_cm = split_ids(seg.assignment, n_cells_final, true);
-            for (int ci = 0; ci < n_cells_final; ++ci) {
-                std::unordered_map<int,float> cnt;
-                for (int mol : ids_by_cell_cm[ci]) {
-                    int g = data.gene[mol] > 0 ? data.gene[mol] - 1 : -1;  // 0-based
-                    if (g >= 0 && g < ng) cnt[g] += 1.0f;
-                }
-                for (auto& [g, v] : cnt) {
-                    trips.emplace_back(ci, g, v);
-                }
-            }
             // The expected-count file of the Parquet and TSV styles is written
             // before the count matrix, which stays the last core output.
             const auto& expected_matrix = seg.expected_counts;
-            if (output_style == OutputStyle::Parquet) {
-                if (expected_matrix) {
-                    Eigen::SparseMatrix<float> em(*expected_matrix);
-                    save_matrix_to_10x_h5(em, data.gene_names, cell_names_cm,
-                                          out_paths.counts_expected, /*integer_values=*/false);
+            // Both matrices use the same sparse index width: 32-bit unless
+            // one of them needs more than 2^31 - 1 non-zeros (a whole-slide
+            // soft assignment) or there are more than 2^31 molecules. Below
+            // that, data pays nothing for the wide case (the base's 12-byte
+            // triplets and 4-byte sparse index), including the triplet list.
+            // When the two matrices differ in width, the smaller one is
+            // promoted (a copy).
+            const std::int64_t expected_nnz =
+                expected_matrix ? count_matrix_nnz(*expected_matrix) : 0;
+            const bool wide_counts =
+                !count_matrix_index_fits_int32(expected_nnz) ||
+                !count_matrix_index_fits_int32(data.n_molecules()) ||
+                force_wide_indices();
+            auto emit_counts = [&](auto si_tag) {
+                using SI = typename decltype(si_tag)::type;
+                using CM = Eigen::SparseMatrix<float, Eigen::RowMajor, SI>;
+                // Build the sparse count matrix (n_cells x n_genes, 0-based
+                // genes) with the molecule-ID type of the run: the per-cell ID
+                // lists are one entry per molecule.
+                std::vector<Eigen::Triplet<float, SI>> trips;
+                auto ids_by_cell_cm = split_ids<IdxT>(seg.assignment, n_cells_final, true);
+                for (std::int64_t ci = 0; ci < n_cells_final; ++ci) {
+                    std::unordered_map<int, float> cnt;
+                    for (IdxT mol : ids_by_cell_cm[static_cast<std::size_t>(ci)]) {
+                        const int g = data.gene[static_cast<std::size_t>(mol)] > 0
+                                          ? data.gene[static_cast<std::size_t>(mol)] - 1
+                                          : -1;  // 0-based
+                        if (g >= 0 && g < ng) cnt[g] += 1.0f;
+                    }
+                    for (auto& [g, v] : cnt) {
+                        trips.emplace_back(static_cast<SI>(ci), static_cast<SI>(g), v);
+                    }
                 }
-                Eigen::SparseMatrix<float> cm(n_cells_final, ng);
+                CM cm(n_cells_final, ng);
                 cm.setFromTriplets(trips.begin(), trips.end());
-                save_matrix_to_10x_h5(cm, data.gene_names, cell_names_cm, out_paths.counts);
-            } else if (count_matrix_format == "tsv") {
+                const CM* expected = nullptr;
+                std::optional<CM> promoted;   // only when the widths differ
                 if (expected_matrix) {
-                    Eigen::SparseMatrix<double> em_d = expected_matrix->cast<double>();
-                    save_matrix_to_tsv(em_d, data.gene_names, cell_names_cm, out_paths.counts_expected);
+                    if (const auto* same = std::get_if<CM>(&*expected_matrix)) {
+                        expected = same;
+                    } else {
+                        promoted = as_count_matrix<SI>(*expected_matrix);
+                        expected = &*promoted;
+                    }
                 }
-                Eigen::SparseMatrix<float> cm(n_cells_final, ng);
-                cm.setFromTriplets(trips.begin(), trips.end());
-                Eigen::SparseMatrix<double> cm_d = cm.cast<double>();
-                save_matrix_to_tsv(cm_d, data.gene_names, cell_names_cm, out_paths.counts);
+                if (output_style == OutputStyle::Parquet) {
+                    if (expected) {
+                        save_matrix_to_10x_h5(*expected, data.gene_names, cell_names_cm,
+                                              out_paths.counts_expected, /*integer_values=*/false);
+                    }
+                    save_matrix_to_10x_h5(cm, data.gene_names, cell_names_cm, out_paths.counts);
+                } else if (count_matrix_format == "tsv") {
+                    if (expected) {
+                        Eigen::SparseMatrix<double, Eigen::RowMajor, SI> em_d =
+                            expected->template cast<double>();
+                        save_matrix_to_tsv(em_d, data.gene_names, cell_names_cm,
+                                           out_paths.counts_expected);
+                    }
+                    Eigen::SparseMatrix<double, Eigen::RowMajor, SI> cm_d =
+                        cm.template cast<double>();
+                    save_matrix_to_tsv(cm_d, data.gene_names, cell_names_cm, out_paths.counts);
+                } else {
+                    LoomColAttrs col_attrs;
+                    col_attrs["qc_flags"] = qc_flags;
+                    LoomLayersT<SI> layers;
+                    if (expected) layers.emplace_back("expected", expected);
+                    save_matrix_to_loom(cm, data.gene_names, cell_names_cm, out_paths.counts,
+                                        col_attrs, layers);
+                }
+            };
+            if (wide_counts) {
+                emit_counts(TypeTag<std::int64_t>{});
             } else {
-                Eigen::SparseMatrix<float, Eigen::RowMajor> cm(n_cells_final, ng);
-                cm.setFromTriplets(trips.begin(), trips.end());
-                LoomColAttrs col_attrs;
-                col_attrs["qc_flags"] = qc_flags;
-                LoomLayers layers;
-                if (expected_matrix) layers.emplace_back("expected", &*expected_matrix);
-                save_matrix_to_loom(cm, data.gene_names, cell_names_cm, out_paths.counts, col_attrs, layers);
+                emit_counts(TypeTag<std::int32_t>{});
             }
         }
 
@@ -1294,10 +1329,17 @@ int cmd_run(
         spdlog::info("Results saved to '{}' in {} style", output, to_string(output_style));
     };
 
-    if (data.is_3d()) {
-        run_segmentation(std::integral_constant<int, 3>{});
+    auto dispatch_dims = [&](auto idx_tag) {
+        if (data.is_3d()) {
+            run_pipeline(std::integral_constant<int, 3>{}, idx_tag);
+        } else {
+            run_pipeline(std::integral_constant<int, 2>{}, idx_tag);
+        }
+    };
+    if (use_wide_molecule_ids(data.n_molecules())) {
+        dispatch_dims(MoleculeIndexTag<WideMoleculeIndex>{});
     } else {
-        run_segmentation(std::integral_constant<int, 2>{});
+        dispatch_dims(MoleculeIndexTag<NarrowMoleculeIndex>{});
     }
 
     set_stage("finishing");
@@ -1485,32 +1527,50 @@ int cmd_preview(
     if (nn_id <= 0) nn_id = std::max(data.n_genes() / 10, 10);
 
     auto pos = data.position_matrix();
-    std::vector<double> edge_lengths = knn_kth_distances(pos, nn_id + 1, nn_id);
 
-    auto adj_list    = build_molecule_graph(data, false);
-    auto noise_result = fit_noise_probabilities(edge_lengths, adj_list, nullptr, 100, 0.005, true);
+    // Same molecule-ID dispatch as `baysor run`: the graph and the gene
+    // structure embedding store molecule IDs.
+    std::optional<NoiseFitResult> noise_result;
+    GeneStructureEmbedding gene_structure;
+    std::vector<std::string> gene_colors;
+    std::vector<double> edge_lengths_out;
+    auto preview_with_ids = [&](auto idx_tag) {
+        using IdxT = typename decltype(idx_tag)::type;
+        std::vector<double> edge_lengths = knn_kth_distances<IdxT>(pos, nn_id + 1, nn_id);
 
-    data.confidence.resize(data.n_molecules());
-    for (int i = 0; i < data.n_molecules(); ++i)
-        data.confidence[i] = noise_result.assignment_probs(i, 0);
+        auto adj_list    = build_molecule_graph<IdxT>(data, false);
+        noise_result = fit_noise_probabilities<IdxT>(edge_lengths, adj_list, nullptr, 100, 0.005, true);
 
-    spdlog::info("Done. Noise estimation complete.");
+        data.confidence.resize(static_cast<std::size_t>(data.n_molecules()));
+        for (std::int64_t i = 0; i < data.n_molecules(); ++i)
+            data.confidence[static_cast<std::size_t>(i)] = noise_result->assignment_probs(i, 0);
 
-    // Gene composition colors
-    spdlog::info("Estimating local colors...");
-    int ncv_spatial_k = opts.plotting.gene_composition_neighborhood;
-    int ncv_graph_k = opts.segmentation.cluster_graph_k;
-    auto gene_colors = gene_composition_color_embedding_streaming(
-        pos, data.gene, data.n_genes(), data.confidence, ncv_spatial_k,
-        100000, 20000, 42, 10, ncv_graph_k
-    );
-    spdlog::info("Done.");
+        spdlog::info("Done. Noise estimation complete.");
 
-    // Gene structure embedding (reuses adj_list already built above)
-    spdlog::info("Estimating gene structure...");
-    auto gene_structure = estimate_gene_structure_embedding(
-        data.gene, data.gene_names, data.confidence, adj_list);
-    spdlog::info("Done.");
+        // Gene composition colors
+        spdlog::info("Estimating local colors...");
+        int ncv_spatial_k = opts.plotting.gene_composition_neighborhood;
+        int ncv_graph_k = opts.segmentation.cluster_graph_k;
+        gene_colors = gene_composition_color_embedding_streaming(
+            pos, data.gene, data.n_genes(), data.confidence, ncv_spatial_k,
+            100000, 20000, 42, 10, ncv_graph_k
+        );
+        spdlog::info("Done.");
+
+        // Gene structure embedding (reuses adj_list already built above)
+        spdlog::info("Estimating gene structure...");
+        gene_structure = estimate_gene_structure_embedding<IdxT>(
+            data.gene, data.gene_names, data.confidence, adj_list);
+        spdlog::info("Done.");
+
+        edge_lengths_out = std::move(edge_lengths);
+    };
+    if (use_wide_molecule_ids(data.n_molecules())) {
+        preview_with_ids(MoleculeIndexTag<WideMoleculeIndex>{});
+    } else {
+        preview_with_ids(MoleculeIndexTag<NarrowMoleculeIndex>{});
+    }
+    const std::vector<double>& edge_lengths = edge_lengths_out;
 
     // Generate HTML report
     spdlog::info("Generating HTML report...");
@@ -1518,7 +1578,7 @@ int cmd_preview(
     ri.data = &data;
     ri.ncv_color = &gene_colors;
     ri.edge_lengths = &edge_lengths;
-    ri.noise = &noise_result;
+    ri.noise = &*noise_result;
     ri.confidence_nn_id = nn_id;
     ri.gene_structure = &gene_structure;
     ri.input_path = coordinates;
@@ -1555,6 +1615,23 @@ int cmd_segfree(
 
     fill_and_check_molecule_input_options(opts.molecules);
 
+    // segfree builds a genes x molecules matrix with 32-bit sparse indices:
+    // check the molecule count on the cheap scan, before the molecule table is
+    // loaded (a whole slide would otherwise spend the load peak first).
+    {
+        const DatasetSummary summary = summarize_dataset(coordinates, opts.molecules);
+        if (summary.n_molecules > kMaxNarrowMolecules) {
+            throw InputValidationError(
+                "baysor segfree builds a genes x molecules neighbourhood count matrix "
+                "with 32-bit sparse indices, so it supports at most " +
+                std::to_string(kMaxNarrowMolecules) + " molecules; this input has " +
+                std::to_string(summary.n_molecules) +
+                " molecules. Use `baysor run --skip-ncv-color` (its NCV step streams "
+                "blocks) or split the slide into spatial subsets. See " +
+                docs_url("resources") + ".");
+        }
+    }
+
     auto data = load_molecules(coordinates, opts.molecules);
     spdlog::info("Loaded {} transcripts, {} genes.", data.n_molecules(), data.n_genes());
 
@@ -1578,7 +1655,7 @@ int cmd_segfree(
 
     // Per-molecule confidence (noise model)
     spdlog::info("Estimating molecule confidences...");
-    append_confidence(data, opts.molecules.confidence_nn_id);
+    append_confidence<NarrowMoleculeIndex>(data, opts.molecules.confidence_nn_id);
 
     // Gene vectors via randomized indexing, then UMAP color embedding
     spdlog::info("Estimating gene colors...");
@@ -1586,9 +1663,11 @@ int cmd_segfree(
     auto gene_colors = gene_composition_color_embedding(mol_vecs, data.confidence);
 
     // Cell/NCV names: "V{i}" (1-based), matching Julia's get_cell_name(:ncv)
-    int n = data.n_molecules();
-    std::vector<std::string> ncv_names(n);
-    for (int i = 0; i < n; ++i) ncv_names[i] = "V" + std::to_string(i + 1);
+    const std::int64_t n = data.n_molecules();
+    std::vector<std::string> ncv_names(static_cast<std::size_t>(n));
+    for (std::int64_t i = 0; i < n; ++i) {
+        ncv_names[static_cast<std::size_t>(i)] = "V" + std::to_string(i + 1);
+    }
 
     // Save Loom file.
     // Julia stores neighb_cm transposed: n_mols × n_genes (rows = cells, cols = genes).
