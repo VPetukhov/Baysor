@@ -321,9 +321,9 @@ std::string generate_run_diagnostic_html(
         cluster_umap_png = std::move(pngs[1]);
     }
 
-    int n_noise = 0;
+    std::int64_t n_noise = 0;
     for (int a : assignment) n_noise += (a == 0);
-    int n_with_prior = 0;
+    std::int64_t n_with_prior = 0;
     for (int s : data.prior_segmentation) n_with_prior += (s > 0);
     int max_prior_seg = 0;
     for (int s : data.prior_segmentation) max_prior_seg = std::max(max_prior_seg, s);

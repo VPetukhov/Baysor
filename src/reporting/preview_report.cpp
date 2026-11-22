@@ -207,7 +207,7 @@ static inline std::pair<int, int> map_to_pixel(double x, double y, const RasterV
     return {px, py};
 }
 
-static int auto_point_radius_px(const RasterViewport& vp, int n_points) {
+static int auto_point_radius_px(const RasterViewport& vp, std::int64_t n_points) {
     if (n_points <= 0) return 1;
     double area_per_point = static_cast<double>(vp.width_px) * vp.height_px / static_cast<double>(n_points);
     double radius = 0.23 * std::sqrt(area_per_point / PI);
@@ -295,11 +295,11 @@ static void overlay_polygons(
 static ScatterRaster rasterize_impl(
     const std::vector<double>& x,
     const std::vector<double>& y,
-    int n,
+    std::int64_t n,
     int width_px,
     const PolygonCollection* polygons,
     int point_radius_px,
-    std::function<void(int, uint8_t&, uint8_t&, uint8_t&)> color_fn
+    std::function<void(std::int64_t, uint8_t&, uint8_t&, uint8_t&)> color_fn
 ) {
     if (n == 0) return {};
 
@@ -314,22 +314,22 @@ static ScatterRaster rasterize_impl(
     // serial "last molecule drawn wins" order — through atomic max-CAS. The
     // second pass paints the pixels each molecule owns; those writes are
     // disjoint, so the result does not depend on scheduling or thread count.
-    std::vector<std::atomic<std::int32_t>> owner(
-        static_cast<size_t>(vp.width_px) * vp.height_px);
+    std::vector<std::atomic<std::int64_t>> owner(
+        static_cast<std::size_t>(vp.width_px) * vp.height_px);
     for (auto& o : owner) o.store(-1, std::memory_order_relaxed);
 
-    parallel_for_static(0, n, [&](int i) {
+    parallel_for_static(0, n, [&](std::int64_t i) {
         auto [px, py] = map_to_pixel(x[i], y[i], vp);
         for_each_disc_pixel(vp.width_px, vp.height_px, px, py, point_radius, [&](int off) {
             auto& cell = owner[off];
-            std::int32_t cur = cell.load(std::memory_order_relaxed);
+            std::int64_t cur = cell.load(std::memory_order_relaxed);
             while (i > cur &&
                    !cell.compare_exchange_weak(cur, i, std::memory_order_relaxed)) {
             }
         });
     });
 
-    parallel_for_static(0, n, [&](int i) {
+    parallel_for_static(0, n, [&](std::int64_t i) {
         auto [px, py] = map_to_pixel(x[i], y[i], vp);
         uint8_t r, g, b;
         color_fn(i, r, g, b);
@@ -357,14 +357,17 @@ ScatterRaster rasterize_scatter(
     int width_px,
     int point_radius_px
 ) {
-    int n = static_cast<int>(x.size());
+    const std::int64_t n = static_cast<std::int64_t>(x.size());
     // Pre-parse hex colors to avoid repeated string parsing in the hot loop.
-    std::vector<uint8_t> cr(n), cg(n), cb(n);
+    std::vector<uint8_t> cr(static_cast<std::size_t>(n)), cg(static_cast<std::size_t>(n)),
+        cb(static_cast<std::size_t>(n));
     for (std::int64_t i = 0; i < n; ++i) hex_to_rgb(colors[i], cr[i], cg[i], cb[i]);
 
     return rasterize_impl(x, y, n, width_px, polygons, point_radius_px,
-        [&](int i, uint8_t& r, uint8_t& g, uint8_t& b) {
-            r = cr[i]; g = cg[i]; b = cb[i];
+        [&](std::int64_t i, uint8_t& r, uint8_t& g, uint8_t& b) {
+            r = cr[static_cast<std::size_t>(i)];
+            g = cg[static_cast<std::size_t>(i)];
+            b = cb[static_cast<std::size_t>(i)];
         });
 }
 
@@ -406,9 +409,9 @@ ScatterRaster rasterize_confidence(
     int width_px,
     int point_radius_px
 ) {
-    int n = static_cast<int>(x.size());
+    const std::int64_t n = static_cast<std::int64_t>(x.size());
     return rasterize_impl(x, y, n, width_px, nullptr, point_radius_px,
-        [&](int i, uint8_t& r, uint8_t& g, uint8_t& b) {
+        [&](std::int64_t i, uint8_t& r, uint8_t& g, uint8_t& b) {
             blueorange_color(confidence[i], r, g, b);
         });
 }
@@ -548,8 +551,8 @@ nlohmann::json vega_gene_frequency(
     const std::vector<double>& confidence,
     const std::vector<std::string>& gene_names
 ) {
-    int n_genes = static_cast<int>(gene_names.size());
-    int n = static_cast<int>(genes.size());
+    const int n_genes = static_cast<int>(gene_names.size());
+    const std::int64_t n = static_cast<std::int64_t>(genes.size());
 
     // Count real vs noise per gene
     std::vector<int> real_counts(n_genes, 0);
@@ -565,7 +568,7 @@ nlohmann::json vega_gene_frequency(
     }
 
     // Filter to genes with >1% of total
-    int total = n;
+    const std::int64_t total = n;
     double threshold = 0.01 * total;
 
     // Sort genes alphabetically
@@ -608,7 +611,7 @@ nlohmann::json vega_gene_frequency(
 // ============================================================================
 
 nlohmann::json vega_gene_structure(const GeneStructureEmbedding& emb) {
-    int n = static_cast<int>(emb.x.size());
+    const std::int64_t n = static_cast<std::int64_t>(emb.x.size());
     nlohmann::json values = nlohmann::json::array();
     for (std::int64_t i = 0; i < n; ++i) {
         values.push_back({
@@ -700,7 +703,7 @@ std::string generate_preview_html(
 
     // Compute noise statistics
     const std::int64_t n = data.n_molecules();
-    int n_minimal_noise = 0;
+    std::int64_t n_minimal_noise = 0;
     double noise_sum = 0.0;
     for (std::int64_t i = 0; i < n; ++i) {
         if (data.confidence[i] < 0.01) n_minimal_noise++;

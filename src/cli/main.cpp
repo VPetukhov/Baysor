@@ -18,6 +18,7 @@
 #include "baysor/processing/utils/utils.h"
 #include "baysor/processing/utils/convex_hull.h"
 #include "baysor/processing/bmm_algorithm/tracing.h"
+#include "baysor/processing/models/cell_stats.h"
 #include "baysor/processing/models/expected_counts.h"
 #include "baysor/reporting/color_utils.h"
 #include "baysor/reporting/output.h"
@@ -1016,6 +1017,8 @@ int cmd_run(
         }
         {
             auto ids_by_cell = split_ids<IdxT>(seg.assignment, n_cells_final, true);
+            const std::vector<double>* ac_for_stats =
+                seg.assignment_confidence.empty() ? nullptr : &seg.assignment_confidence;
 
             // Column names — order matches Julia:
             // cell, x, y, [z,] [cluster,] n_transcripts, density, elongation, area,
@@ -1059,22 +1062,16 @@ int cmd_run(
 
                 QcCellStats& qc = qc_cells[ci];
                 qc.n_transcripts = np;
-                std::unordered_map<int, int> prior_counts_local;
 
-                // --- Position means ---
-                double sx = 0, sy = 0, sz = 0;
-                double sum_conf = 0.0, sum_ac = 0.0;
-                for (int mol : ids) {
-                    sx += data.x[mol]; sy += data.y[mol];
-                    if (N == 3 && !data.z.empty()) sz += data.z[mol];
-                    sum_conf += data.confidence[mol];
-                    if (has_ac) sum_ac += seg.assignment_confidence[mol];
-                    if (mol < static_cast<int>(data.prior_segmentation.size())) {
-                        const int lab = data.prior_segmentation[mol];
-                        if (lab > 0) prior_counts_local[lab]++;
-                    }
-                }
-                for (const auto& [lab, cnt] : prior_counts_local) {
+                // --- Position means and per-cell sums ---
+                // The molecule IDs are the run's ID type (IdxT): an int loop
+                // variable truncated them above 2^31 molecules.
+                const CellMoleculeSums sums = cell_molecule_sums<IdxT>(
+                    data, ac_for_stats, ids.data(), static_cast<std::int64_t>(ids.size()));
+                const double sx = sums.sum_x, sy = sums.sum_y, sz = sums.sum_z;
+                const double sum_conf = sums.sum_confidence;
+                const double sum_ac = sums.sum_assignment_confidence;
+                for (const auto& [lab, cnt] : sums.prior_counts) {
                     qc.prior_counts.emplace_back(lab, cnt);
                 }
                 double denom = np > 0 ? np : 1.0;
@@ -1119,15 +1116,10 @@ int cmd_run(
 
                 // max_cluster_frac (and the second cluster's share for QC)
                 if (has_clmol && np > 0) {
-                    std::unordered_map<int,int> cl_cnt;
-                    for (int mol : ids) cl_cnt[cluster_per_molecule[mol]]++;
-                    int mc = 0, mc2 = 0;
-                    for (auto& [k, v] : cl_cnt) {
-                        if (v > mc) { mc2 = mc; mc = v; }
-                        else if (v > mc2) mc2 = v;
-                    }
+                    const auto [mc, mc2] = cell_cluster_modes<IdxT>(
+                        cluster_per_molecule, ids.data(), static_cast<std::int64_t>(ids.size()));
                     cell_stats_mat(ci, ci_map["max_cluster_frac"]) = static_cast<double>(mc) / np;
-                    qc.second_cluster_count = mc2;
+                    qc.second_cluster_count = static_cast<int>(mc2);
                 }
 
                 // lifespan

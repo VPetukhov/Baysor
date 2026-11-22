@@ -278,17 +278,18 @@ void filter_segmentation_labels(std::vector<int>& labels, int min_molecules_per_
     int max_label = *std::max_element(labels.begin(), labels.end());
     if (max_label <= 0) return;
 
-    // Count molecules per segment (1-based labels, index 0 -> label 1)
-    std::vector<int> counts(max_label, 0);
+    // Count molecules per segment (1-based labels, index 0 -> label 1). The
+    // counters are molecule counts, so they are 64-bit.
+    std::vector<std::int64_t> counts(static_cast<std::size_t>(max_label), 0);
     for (int lab : labels) {
         if (lab > 0 && lab <= max_label) {
-            counts[lab - 1]++;
+            counts[static_cast<std::size_t>(lab - 1)]++;
         }
     }
 
     // Zero out labels for small segments
     for (int& lab : labels) {
-        if (lab > 0 && counts[lab - 1] < min_molecules_per_segment) {
+        if (lab > 0 && counts[static_cast<std::size_t>(lab - 1)] < min_molecules_per_segment) {
             lab = 0;
         }
     }
@@ -320,17 +321,19 @@ std::vector<int> encode_prior_labels(
         label_map[sorted_labels[i]] = i + 1;  // 1-based
     }
 
-    // Map raw values to integer labels (0 = unassigned)
-    std::vector<int> result(n, 0);
-    int n_unassigned = 0;
-    for (int i = 0; i < n; ++i) {
-        if (is_unassigned_prior_value(raw_values[i], unassigned_label)) {
+    // Map raw values to integer labels (0 = unassigned). `n` and the loop
+    // index are molecule counts (int64): an int bound ran past INT_MAX.
+    std::vector<int> result(static_cast<std::size_t>(n), 0);
+    std::int64_t n_unassigned = 0;
+    for (std::int64_t i = 0; i < n; ++i) {
+        const std::size_t iu = static_cast<std::size_t>(i);
+        if (is_unassigned_prior_value(raw_values[iu], unassigned_label)) {
             n_unassigned++;
             continue;
         }
-        auto it = label_map.find(raw_values[i]);
+        auto it = label_map.find(raw_values[iu]);
         if (it != label_map.end()) {
-            result[i] = it->second;
+            result[iu] = it->second;
         }
     }
 
@@ -490,14 +493,14 @@ static void filter_component_pixel_areas_by_molecules(
 ) {
     if (min_molecules_per_segment <= 0 || component_pixel_areas.empty()) return;
 
-    std::vector<int> molecule_counts(component_pixel_areas.size(), 0);
+    std::vector<std::int64_t> molecule_counts(component_pixel_areas.size(), 0);
     for (int label : segment_per_molecule) {
         if (label > 0 && label <= static_cast<int>(molecule_counts.size())) {
-            molecule_counts[label - 1]++;
+            molecule_counts[static_cast<std::size_t>(label - 1)]++;
         }
     }
 
-    for (size_t i = 0; i < component_pixel_areas.size(); ++i) {
+    for (std::size_t i = 0; i < component_pixel_areas.size(); ++i) {
         if (molecule_counts[i] < min_molecules_per_segment) {
             component_pixel_areas[i] = 0;
         }
@@ -719,11 +722,14 @@ ImageSegResult load_prior_from_image(
         image_path, window, bps, has_multiple_nonzero_values);
 
     // Compute pixel indices for each molecule in the local window
-    auto mol_col = [&](int i) {
-        return static_cast<int>(std::round(mol_x[i])) - 1 - static_cast<int>(window.col0);
+    // `i` is a molecule index (int64); the result is a pixel column/row.
+    auto mol_col = [&](std::int64_t i) {
+        return static_cast<int>(std::round(mol_x[static_cast<std::size_t>(i)])) - 1 -
+               static_cast<int>(window.col0);
     };
-    auto mol_row = [&](int i) {
-        return static_cast<int>(std::round(mol_y[i])) - 1 - static_cast<int>(window.row0);
+    auto mol_row = [&](std::int64_t i) {
+        return static_cast<int>(std::round(mol_y[static_cast<std::size_t>(i)])) - 1 -
+               static_cast<int>(window.row0);
     };
     auto in_bounds = [&](int r, int c) {
         return r >= 0 && r < static_cast<int>(height) &&
@@ -789,7 +795,9 @@ ImageSegResult load_prior_from_image(
                 // Label any molecules at this pixel
                 auto it = pixel_to_mols.find(px);
                 if (it != pixel_to_mols.end()) {
-                    for (int mi : it->second) segment_per_molecule[mi] = cur_label;
+                    for (std::int64_t mi : it->second) {
+                        segment_per_molecule[static_cast<std::size_t>(mi)] = cur_label;
+                    }
                 }
 
                 // 4-connected neighbours

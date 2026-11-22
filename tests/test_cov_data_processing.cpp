@@ -1264,7 +1264,7 @@ TEST(Cov3Data_GraphReuse, PrecomputedEdgesPreserveGlobalRngStream) {
     // then segmentation build).
     baysor_test::GlobalRngGuard rng_guard;
     const auto data = make_reuse_duplicates();
-    const int n = data.n_molecules();
+    const std::int64_t n = data.n_molecules();
 
     // Direct flow: two recomputes (confidence build, then segmentation build).
     baysor::reset_global_xoshiro_rng();

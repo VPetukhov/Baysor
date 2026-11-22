@@ -50,16 +50,16 @@ SpatialIndex::SpatialIndex(const std::vector<double>& x, const std::vector<doubl
     ny_ = std::max(1, static_cast<int>(b.height() / cell_) + 1);
     const std::int64_t n = static_cast<std::int64_t>(x.size());
     std::vector<int> cell_of(static_cast<std::size_t>(n));
-    start_.assign(static_cast<size_t>(nx_) * ny_ + 1, 0);
+    start_.assign(static_cast<std::size_t>(nx_) * static_cast<std::size_t>(ny_) + 1, 0);
     for (std::int64_t i = 0; i < n; ++i) {
         const int cx = std::clamp(static_cast<int>((x[i] - x0_) / cell_), 0, nx_ - 1);
         const int cy = std::clamp(static_cast<int>((y[i] - y0_) / cell_), 0, ny_ - 1);
-        cell_of[i] = cy * nx_ + cx;
-        start_[cell_of[i] + 1]++;
+        cell_of[static_cast<std::size_t>(i)] = cy * nx_ + cx;
+        start_[static_cast<std::size_t>(cell_of[static_cast<std::size_t>(i)]) + 1]++;
     }
     std::partial_sum(start_.begin(), start_.end(), start_.begin());
-    ids_.resize(n);
-    std::vector<int> pos(start_.begin(), start_.end() - 1);
+    ids_.resize(static_cast<std::size_t>(n));
+    std::vector<Offset> pos(start_.begin(), start_.end() - 1);
     for (std::int64_t i = 0; i < n; ++i) {
         ids_[static_cast<std::size_t>(pos[cell_of[static_cast<std::size_t>(i)]]++)] = i;
     }  // ascending within a cell
@@ -77,8 +77,9 @@ std::vector<std::int64_t> SpatialIndex::query(double xmin, double ymin, double x
     const auto& y = *y_;
     for (int cy = cy0; cy <= cy1; ++cy) {
         for (int cx = cx0; cx <= cx1; ++cx) {
-            const int c = cy * nx_ + cx;
-            for (int k = start_[c]; k < start_[c + 1]; ++k) {
+            const std::size_t c = static_cast<std::size_t>(cy) * static_cast<std::size_t>(nx_) +
+                                  static_cast<std::size_t>(cx);
+            for (Offset k = start_[c]; k < start_[c + 1]; ++k) {
                 const std::int64_t i = ids_[static_cast<std::size_t>(k)];
                 if (x[static_cast<std::size_t>(i)] >= xmin && x[static_cast<std::size_t>(i)] <= xmax &&
                     y[static_cast<std::size_t>(i)] >= ymin && y[static_cast<std::size_t>(i)] <= ymax) {
@@ -216,11 +217,14 @@ PolygonCollection projected_polygons_2d(const std::vector<double>& x,
     const std::size_t n = x.size();
     if (n == 0 || y.size() != n || assignment.size() != n) return {};
     if (n > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
-        // The polygon stage's own per-molecule buffers are bounded by the
-        // 32-bit per-cell bookkeeping (see Component::maximize_indexed); a
-        // report of a run that large is not produced.
-        throw std::length_error("projected_polygons_2d: more molecules than the "
-                                "32-bit polygon bookkeeping supports");
+        // The polygon stage keeps per-molecule buffers indexed by 32-bit
+        // per-cell bookkeeping (see Component::maximize_indexed). Report it as
+        // the report limit it is, not as a bare length error.
+        throw std::length_error(
+            "the HTML report's cell outlines are not produced for more than "
+            "2,147,483,647 molecules (the polygon stage's per-cell bookkeeping "
+            "is 32-bit); the segmentation outputs themselves are complete. Use "
+            "--no-plot or split the slide.");
     }
     Eigen::MatrixXd pos(2, static_cast<Eigen::Index>(n));
     for (std::size_t i = 0; i < n; ++i) {

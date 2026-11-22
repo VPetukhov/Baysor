@@ -254,6 +254,7 @@ add_library(baysor_lib
     src/processing/models/adj_list.cpp
     src/processing/models/component.cpp
     src/processing/models/bmm_data.cpp
+    src/processing/models/cell_stats.cpp
     src/processing/models/molecule_index.cpp
 
     # Processing - data_processing
@@ -340,7 +341,6 @@ if(BAYSOR_NARROWING_WARNINGS AND NOT MSVC)
     # in notes/size-limits/molecule-ids-64.md.
     target_compile_options(baysor_lib PRIVATE -Wconversion -Wsign-conversion)
     target_compile_options(baysor_umap_wrappers PRIVATE -Wconversion -Wsign-conversion)
-    target_compile_options(baysor_tests PRIVATE -Wconversion -Wsign-conversion)
 endif()
 
 if(BAYSOR_WITH_CUDA)
@@ -407,6 +407,9 @@ if(BAYSOR_WITH_TESTS)
     )
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         target_compile_options(baysor_tests PRIVATE -Wno-stringop-overflow)
+    endif()
+    if(BAYSOR_NARROWING_WARNINGS AND NOT MSVC)
+        target_compile_options(baysor_tests PRIVATE -Wconversion -Wsign-conversion)
     endif()
     add_test(NAME baysor_tests COMMAND baysor_tests)
     set_tests_properties(baysor_tests PROPERTIES TIMEOUT 900)

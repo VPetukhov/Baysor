@@ -397,7 +397,7 @@ PolygonCollection build_polygons_for_cells(
     const double offset = mean_nn_dist * offset_rel;
 
     // Free-form polygon of one cell; empty if the estimation fails.
-    auto cell_polygon = [&](int cid) -> Eigen::MatrixXd {
+    auto cell_polygon = [&](std::int64_t cid) -> Eigen::MatrixXd {
         const auto& cell_ids = mids_per_cell[cid - 1];
         if (cell_ids.size() == 1) {
             const Eigen::Vector2d p = pos2d.col(cell_ids[0]);
@@ -468,7 +468,7 @@ PolygonCollection build_polygons_for_cells(
     // Bounding box of the cell's molecules, padded by the offset: every cell
     // with a molecule needs a polygon, or the segmentation CSV and the
     // polygons disagree and Xenium Ranger rejects the import.
-    auto bbox_polygon = [&](int cid) {
+    auto bbox_polygon = [&](std::int64_t cid) {
         const Eigen::MatrixXd pts =
             subset_columns<IdxT>(pos2d, mids_per_cell[static_cast<std::size_t>(cid - 1)]);
         const double pad = std::max(offset, 1e-6);
@@ -480,11 +480,12 @@ PolygonCollection build_polygons_for_cells(
         return poly;
     };
 
-    std::vector<Eigen::MatrixXd> polygons_by_cell(max_label);
+    std::vector<Eigen::MatrixXd> polygons_by_cell(static_cast<std::size_t>(max_label));
     parallel_for(1, max_label + 1, 32, [&](std::int64_t cid) {
         if (mids_per_cell[static_cast<std::size_t>(cid - 1)].empty()) return;
         Eigen::MatrixXd poly = cell_polygon(cid);
-        polygons_by_cell[cid - 1] = poly.cols() >= 3 ? std::move(poly) : bbox_polygon(cid);
+        polygons_by_cell[static_cast<std::size_t>(cid - 1)] =
+            poly.cols() >= 3 ? std::move(poly) : bbox_polygon(cid);
     });
 
     PolygonCollection polygons;

@@ -218,7 +218,7 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
 
     // ---- statistics -------------------------------------------------------
     double noise_sum = 0;
-    int n_min_noise = 0;
+    std::int64_t n_min_noise = 0;
     for (double v : d.confidence) { noise_sum += 1.0 - v; n_min_noise += v < 0.01; }
     const double expected_noise = n > 0 ? noise_sum / n : 0.0;
     std::vector<double> gene_cnt(G, 0.0);
@@ -383,7 +383,7 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
                                                          "% of molecules; confidence < 0.01: " +
                                                          fmt("%.1f", 100.0 * n_min_noise / std::max<std::int64_t>(1, n)) + "%"});
     if (c.has_assignment) {
-        int n_noise = 0;
+        std::int64_t n_noise = 0;
         for (int a : *c.in.assignment) n_noise += a == 0;
         int n_cells = 0;
         for (int i = 0; i < c.cells.size(); ++i) n_cells += c.cells.n[i] >= std::max(1, c.in.min_molecules_per_cell);

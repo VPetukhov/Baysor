@@ -345,10 +345,10 @@ std::string window_composition_note(const Context& c, const RasterWindow& w) {
     const int G = c.d.n_genes();
     std::vector<double> gw(G, 0.0), gg(G, 0.0);
     for (int gi : c.d.gene) if (gi >= 1 && gi <= G) gg[gi - 1] += 1;
-    int n_noise = 0;
-    std::vector<int> cl_cnt(c.n_clusters + 1, 0);
-    for (int i : ids) {
-        const int gi = c.d.gene[i];
+    std::int64_t n_noise = 0;
+    std::vector<std::int64_t> cl_cnt(static_cast<std::size_t>(c.n_clusters) + 1, 0);
+    for (std::int64_t i : ids) {
+        const std::int64_t gi = c.d.gene[static_cast<std::size_t>(i)];
         if (gi >= 1 && gi <= G) gw[gi - 1] += 1;
         if (c.has_assignment && (*c.in.assignment)[i] == 0) n_noise++;
         if (c.has_clusters) {

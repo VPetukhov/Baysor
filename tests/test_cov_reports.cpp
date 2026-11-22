@@ -524,7 +524,7 @@ TEST(Cov4ColorUtils, ReportEmbeddingReturnsAnchorDiagnostics) {
     ASSERT_EQ(res.sample_umap_y.size(), res.sample_ids.size());
     EXPECT_EQ(res.anchor_count, 60);
     EXPECT_DOUBLE_EQ(res.chosen_threshold, 0.95);
-    for (int id : res.sample_ids) {
+    for (std::int64_t id : res.sample_ids) {
         EXPECT_GE(id, 0);
         EXPECT_LT(id, 60);
     }

@@ -35,7 +35,7 @@ PriorStats prior_stats(const Context& c) {
     PriorStats ps;
     const auto& pr = c.d.prior_segmentation;
     const std::int64_t n = c.d.n_molecules();
-    if (static_cast<int>(pr.size()) != n || !c.has_assignment) return ps;
+    if (static_cast<std::int64_t>(pr.size()) != n || !c.has_assignment) return ps;
     const auto& a = *c.in.assignment;
     std::unordered_map<long long, int> pair_cnt;
     std::unordered_map<int, int> prior_total, cell_total;
@@ -300,7 +300,7 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
     const double expected_area = c.in.scale > 0 ? kPi * c.in.scale * c.in.scale : NAN;
 
     // ---- summary numbers ------------------------------------------------
-    int n_noise = 0;
+    std::int64_t n_noise = 0;
     for (int v : a) n_noise += v == 0;
     const double noise_frac = static_cast<double>(n_noise) / static_cast<double>(std::max<std::int64_t>(1, n));
     std::vector<double> nmol, areas, elong, dens, pur, cac;

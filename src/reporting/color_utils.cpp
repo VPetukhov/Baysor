@@ -470,7 +470,7 @@ NcvReportEmbedding compute_ncv_embedding(
     Eigen::MatrixXd emb(3, n_mols);
     constexpr double dist_offset = 1e-10;
 
-    parallel_for_static(0, n_mols, [&](int i) {
+    parallel_for_static(0, static_cast<std::int64_t>(n_mols), [&](std::int64_t i) {
         double w_sum = 0.0;
         Eigen::Vector3d weighted = Eigen::Vector3d::Zero();
         const int* nn_indices = knn.idx_row(i);
@@ -658,7 +658,7 @@ Eigen::MatrixXd interpolate_ncv_embedding(
     auto knn = knn_parallel(model.anchor_pca, query_pca, k_interp);
     Eigen::MatrixXd emb(3, n_query);
     constexpr double dist_offset = 1e-10;
-    parallel_for_static(0, n_query, [&](int i) {
+    parallel_for_static(0, static_cast<std::int64_t>(n_query), [&](std::int64_t i) {
         double w_sum = 0.0;
         Eigen::Vector3d weighted = Eigen::Vector3d::Zero();
         const int* nn_indices = knn.idx_row(i);

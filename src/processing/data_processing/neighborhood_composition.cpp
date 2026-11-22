@@ -195,7 +195,7 @@ std::vector<double> exact_closest_nonzero_distances(
             &unresolved_query_ids, static_cast<std::int64_t>(unresolved.size())};
 
         searcher.for_each_index_block(pos_data, unresolved_view, current_k, block_size,
-            [&](int block_start, int block_n, int block_k,
+            [&](std::int64_t block_start, int block_n, int block_k,
                 const std::vector<IndexT>& indices,
                 const std::vector<double>& distances) {
                 // Unresolved queries are flagged in parallel and collected in
@@ -269,7 +269,7 @@ void for_each_neighborhood_block_with_searcher(
     }
 
     searcher.for_each_index_block(pos_data, query_ids, k, block_size,
-        [&](int block_start, int block_n, int block_k,
+        [&](std::int64_t block_start, int block_n, int block_k,
             const std::vector<IndexT>& indices,
             const std::vector<double>& distances) {
             using StorageIndex = Eigen::SparseMatrix<float>::StorageIndex;
@@ -446,15 +446,18 @@ void compute_diag_and_total_var(
     Eigen::VectorXf& total_var
 ) {
     const int n_genes = static_cast<int>(count_matrix.rows());
-    const int n_mols = static_cast<int>(count_matrix.cols());
+    // The matrix is 32-bit-indexed (its builders reject >2^31 molecules or
+    // non-zeros), but the column loop counter is a molecule count: 64-bit.
+    const std::int64_t n_mols = static_cast<std::int64_t>(count_matrix.cols());
 
-    std::vector<float> col_sums(n_mols, 0.0f);
-    parallel_for(0, n_mols, 256, [&](int col) {
+    std::vector<float> col_sums(static_cast<std::size_t>(n_mols), 0.0f);
+    parallel_for(0, n_mols, 256, [&](std::int64_t col) {
         float sum = 0.0f;
-        for (Eigen::SparseMatrix<float>::InnerIterator it(count_matrix, col); it; ++it) {
+        for (Eigen::SparseMatrix<float>::InnerIterator it(count_matrix, static_cast<int>(col));
+             it; ++it) {
             sum += it.value();
         }
-        col_sums[col] = sum;
+        col_sums[static_cast<std::size_t>(col)] = sum;
     });
 
     // Deterministic chunked reduction, as in dense_times_sparse_transpose.
@@ -520,7 +523,7 @@ Eigen::SparseMatrix<float> neighborhood_count_matrix_impl(
     for_each_neighborhood_block(
         pos_data, genes, query_ids, k, n_genes, confidences,
         normalize_by_dist, normalize, distance_floor,
-        [&](int block_start, const auto& block_rows, const auto& block_vals) {
+        [&](std::int64_t block_start, const auto& block_rows, const auto& block_vals) {
             size_t block_nnz = 0;
             for (const auto& rows : block_rows) block_nnz += rows.size();
             result.data().resize(nnz + static_cast<Eigen::Index>(block_nnz), /* reserveSizeFactor = */ 1.0);
@@ -719,7 +722,7 @@ Eigen::MatrixXf project_neighborhood_vectors(
     stream_projected_neighborhood_vectors(
         pos_data, genes, k, gene_emb_t, n_genes, query_ids, confidences,
         normalize_by_dist, normalize, distance_floor, log_transform, knn_block_size(k),
-        [&](int block_start, const std::vector<std::int64_t>&,
+        [&](std::int64_t block_start, const std::vector<std::int64_t>&,
             const Eigen::MatrixXf& block_vecs) {
             out.middleCols(block_start, block_vecs.cols()) = block_vecs;
         }
@@ -749,7 +752,7 @@ void stream_projected_typed(
     KnnBlockSearcher<IndexT> searcher(pos_data);
 
     searcher.for_each_index_block(pos_data, ids, k, block_size,
-        [&](int block_start, int block_n, int block_k,
+        [&](std::int64_t block_start, int block_n, int block_k,
             const std::vector<IndexT>& indices,
             const std::vector<double>& distances) {
             Eigen::MatrixXf block_vecs = Eigen::MatrixXf::Zero(gene_emb_t.rows(), block_n);

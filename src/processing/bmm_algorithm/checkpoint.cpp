@@ -273,19 +273,21 @@ SegmentationResult read_segmentation_result(CompressedReader& r, std::int64_t n_
             throw CheckpointFormatError("checkpoint is corrupted (expected counts)");
         }
         // Vector lengths are validated against `rows` and against each other
-        // below. The outer array has exactly rows + 1 entries, so its cap is
-        // exact; inner and values carry their own length (as in every other
-        // section of the format) and are capped at the 64-bit range.
-        constexpr std::uint64_t kMaxVec = std::numeric_limits<std::uint64_t>::max();
+        // below, and each is capped before it is allocated: the outer array has
+        // exactly rows + 1 entries, and a sparse rows x cols matrix has at most
+        // rows * cols non-zeros, which bounds both inner and values. A corrupt
+        // length therefore cannot request an unbounded allocation.
         const std::uint64_t outer_cap = static_cast<std::uint64_t>(rows) + 1;
+        const std::uint64_t max_entries = static_cast<std::uint64_t>(rows) *
+                                          static_cast<std::uint64_t>(cols);
         if (expected_format == 1) {
             // 32-bit layout of earlier versions: read and build the narrow
             // matrix directly, without an int64 copy of the index arrays.
             std::vector<std::int32_t> outer, inner;
             std::vector<float> values;
             r.vec(outer, outer_cap);
-            r.vec(inner, kMaxVec);
-            r.vec(values, kMaxVec);
+            r.vec(inner, max_entries);
+            r.vec(values, max_entries);
             if (outer.size() != static_cast<std::size_t>(rows) + 1 ||
                 inner.size() != values.size() || outer.front() != 0 ||
                 outer.back() != static_cast<std::int32_t>(inner.size()) ||
@@ -315,8 +317,8 @@ SegmentationResult read_segmentation_result(CompressedReader& r, std::int64_t n_
             std::vector<std::int64_t> outer, inner;
             std::vector<float> values;
             r.vec(outer, outer_cap);
-            r.vec(inner, kMaxVec);
-            r.vec(values, kMaxVec);
+            r.vec(inner, max_entries);
+            r.vec(values, max_entries);
             if (outer.size() != static_cast<std::size_t>(rows) + 1 ||
                 inner.size() != values.size() || outer.front() != 0 ||
                 outer.back() != static_cast<std::int64_t>(inner.size()) ||
