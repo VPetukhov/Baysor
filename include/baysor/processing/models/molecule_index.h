@@ -47,12 +47,18 @@ inline bool use_wide_molecule_ids(std::int64_t n) {
     return n > kMaxNarrowMolecules || force_wide_indices();
 }
 
-/// Value tag for dispatching a template on the molecule-ID type:
-///     dispatch(TypeTag<std::int32_t>{});
+/// Value tag for dispatching a template on a type (the molecule-ID type of the
+/// pipeline, and also the sparse StorageIndex of the count matrices, which is
+/// chosen with the same switch):
+///     dispatch(MoleculeIndexTag<std::int32_t>{});
 template<class T>
 struct MoleculeIndexTag {
     using type = T;
 };
+
+/// Neutral name for the same tag where it is not a molecule-ID type.
+template<class T>
+using TypeTag = MoleculeIndexTag<T>;
 
 static_assert(std::is_signed<NarrowMoleculeIndex>::value &&
                   std::is_signed<WideMoleculeIndex>::value,

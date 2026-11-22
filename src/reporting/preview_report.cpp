@@ -360,7 +360,7 @@ ScatterRaster rasterize_scatter(
     int n = static_cast<int>(x.size());
     // Pre-parse hex colors to avoid repeated string parsing in the hot loop.
     std::vector<uint8_t> cr(n), cg(n), cb(n);
-    for (int i = 0; i < n; ++i) hex_to_rgb(colors[i], cr[i], cg[i], cb[i]);
+    for (std::int64_t i = 0; i < n; ++i) hex_to_rgb(colors[i], cr[i], cg[i], cb[i]);
 
     return rasterize_impl(x, y, n, width_px, polygons, point_radius_px,
         [&](int i, uint8_t& r, uint8_t& g, uint8_t& b) {
@@ -425,13 +425,14 @@ nlohmann::json vega_noise_histogram(
     int nn_id,
     int n_bins
 ) {
-    int n = static_cast<int>(edge_lengths.size());
+    const std::int64_t n = static_cast<std::int64_t>(edge_lengths.size());
     if (n == 0) return {};
 
     // Compute 99th percentile as x_max
     std::vector<double> sorted_el = edge_lengths;
     std::sort(sorted_el.begin(), sorted_el.end());
-    double x_max = sorted_el[static_cast<int>(0.99 * (n - 1))];
+    const std::int64_t idx99 = static_cast<std::int64_t>(0.99 * static_cast<double>(n - 1));
+    double x_max = sorted_el[static_cast<std::size_t>(idx99)];
 
     // Component weights
     double n1 = 0.0;
@@ -553,7 +554,7 @@ nlohmann::json vega_gene_frequency(
     // Count real vs noise per gene
     std::vector<int> real_counts(n_genes, 0);
     std::vector<int> noise_counts(n_genes, 0);
-    for (int i = 0; i < n; ++i) {
+    for (std::int64_t i = 0; i < n; ++i) {
         int g = genes[i] - 1; // 1-based to 0-based
         if (g < 0 || g >= n_genes) continue;
         if (confidence[i] >= 0.5) {
@@ -609,7 +610,7 @@ nlohmann::json vega_gene_frequency(
 nlohmann::json vega_gene_structure(const GeneStructureEmbedding& emb) {
     int n = static_cast<int>(emb.x.size());
     nlohmann::json values = nlohmann::json::array();
-    for (int i = 0; i < n; ++i) {
+    for (std::int64_t i = 0; i < n; ++i) {
         values.push_back({
             {"x", emb.x[i]},
             {"y", emb.y[i]},

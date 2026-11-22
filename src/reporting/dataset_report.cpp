@@ -34,9 +34,11 @@ TissueMask tissue_mask(const Context& c) {
     TissueMask m;
     m.grid = make_grid(c.box, 20.0);
     std::vector<double> cnt(m.grid.size(), 0.0);
-    for (int i = 0; i < c.d.n_molecules(); ++i) {
-        const int k = m.grid.cell(c.d.x[i], c.d.y[i]);
-        if (k >= 0) cnt[k] += 1;
+    const std::int64_t n_mols = c.d.n_molecules();
+    for (std::int64_t i = 0; i < n_mols; ++i) {
+        const int k = m.grid.cell(c.d.x[static_cast<std::size_t>(i)],
+                                  c.d.y[static_cast<std::size_t>(i)]);
+        if (k >= 0) cnt[static_cast<std::size_t>(k)] += 1;
     }
     std::vector<double> nz;
     for (double v : cnt) if (v > 0) nz.push_back(v);
@@ -60,11 +62,14 @@ Profile density_profile(const Context& c, const TissueMask& m, bool along_x) {
     const double len = along_x ? c.box.width() : c.box.height();
     const int nb = std::max(1, static_cast<int>(len / bin) + 1);
     std::vector<double> cnt(nb, 0.0), area(nb, 0.0);
-    for (int i = 0; i < c.d.n_molecules(); ++i) {
-        const int k = m.grid.cell(c.d.x[i], c.d.y[i]);
-        if (k < 0 || !m.tissue[k]) continue;
-        const int b = std::clamp(static_cast<int>(((along_x ? c.d.x[i] : c.d.y[i]) - lo) / bin), 0, nb - 1);
-        cnt[b] += 1;
+    const std::int64_t n_mols = c.d.n_molecules();
+    for (std::int64_t i = 0; i < n_mols; ++i) {
+        const std::size_t iu = static_cast<std::size_t>(i);
+        const int k = m.grid.cell(c.d.x[iu], c.d.y[iu]);
+        if (k < 0 || !m.tissue[static_cast<std::size_t>(k)]) continue;
+        const int b = std::clamp(
+            static_cast<int>(((along_x ? c.d.x[iu] : c.d.y[iu]) - lo) / bin), 0, nb - 1);
+        cnt[static_cast<std::size_t>(b)] += 1;
     }
     // Tissue extent across the profile for every coarse row/column.
     const int ncoarse = along_x ? m.grid.nx : m.grid.ny;
@@ -266,7 +271,7 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
     }
     if (c.has_clusters) {
         std::vector<uint8_t> inc(n, 1);
-        if (c.has_assignment) for (int i = 0; i < n; ++i) inc[i] = (*c.in.assignment)[i] != 0;
+        if (c.has_assignment) for (std::int64_t i = 0; i < n; ++i) inc[i] = (*c.in.assignment)[i] != 0;
         OverviewLayer L{"mol", "cluster", "", render_overview_tiles(c, c.cluster_rgb, &inc, c.overview, c.overview_radius), {}, "mol"};
         layers.push_back(std::move(L));
         modes.push_back({"cluster", "cluster"});
@@ -325,13 +330,13 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
         legends += "<div class=\"legend\" data-g=\"mol\" data-k=\"density\"><span class=\"cap\">Molecule density, per µm² "
                    "(Gaussian kernel h = " + fmt("%.2f", mr.h_mol) + " µm):</span>" + svg_colorbar(0.0, dhi, false) + "</div>";
         std::vector<float> w(n);
-        for (int i = 0; i < n; ++i) w[i] = static_cast<float>(d.confidence[i]);
+        for (std::int64_t i = 0; i < n; ++i) w[i] = static_cast<float>(d.confidence[i]);
         const KernelEstimate ce = kernel_estimate(mr.win, d.x, d.y, &w, nullptr, mr.h_mol, false);
         add_map("confidence", "confidence", "Molecule confidence", ce.value, state, 0.0, 1.0, 'r', "");
         legends += "<div class=\"legend\" data-g=\"mol\" data-k=\"confidence\"><span class=\"cap\">Mean molecule confidence "
                    "(h = " + fmt("%.2f", mr.h_mol) + " µm; yellow = likely noise):</span>" + svg_colorbar(0.0, 1.0, true) + "</div>";
         if (d.is_3d()) {
-            for (int i = 0; i < n; ++i) w[i] = static_cast<float>(d.z[i]);
+            for (std::int64_t i = 0; i < n; ++i) w[i] = static_cast<float>(d.z[i]);
             const KernelEstimate ze = kernel_estimate(mr.win, d.x, d.y, &w, nullptr, mr.h_mol, false);
             const auto r = map_range(ze.value, state, {NAN, NAN});
             add_map("z", "mean z", "Mean z", ze.value, state, r.first, r.second, 'v', "");
@@ -520,10 +525,10 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
         const Grid g = make_grid(c.box, bin);
         const auto cells_of = grid_cells(g, d.x, d.y);
         std::vector<double> total(g.size(), 0.0);
-        for (int i = 0; i < n; ++i) if (cells_of[i] >= 0) total[cells_of[i]] += 1;
+        for (std::int64_t i = 0; i < n; ++i) if (cells_of[i] >= 0) total[cells_of[i]] += 1;
         std::vector<std::vector<float>> counts(G);
         for (int gi = 0; gi < G; ++gi) if (gene_cnt[gi] >= 100) counts[gi].assign(g.size(), 0.0f);
-        for (int i = 0; i < n; ++i) {
+        for (std::int64_t i = 0; i < n; ++i) {
             const int gi = d.gene[i] - 1;
             if (gi >= 0 && gi < G && !counts[gi].empty() && cells_of[i] >= 0) counts[gi][cells_of[i]] += 1;
         }
@@ -590,7 +595,7 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
         parallel_for(0, static_cast<std::int64_t>(chosen.size()), 1, [&](std::int64_t qi) {
             const int gi = chosen[static_cast<size_t>(qi)];
             std::vector<uint8_t> inc(n);
-            for (int i = 0; i < n; ++i) inc[i] = d.gene[i] - 1 == gi;
+            for (std::int64_t i = 0; i < n; ++i) inc[i] = d.gene[i] - 1 == gi;
             const KernelEstimate e = kernel_estimate(gw, d.x, d.y, nullptr, &inc, hg, false);
             std::vector<uint8_t> st(e.density.size(), kMapOk);
             std::vector<double> vals;
@@ -622,7 +627,7 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
                  " assigned molecules in the kernel.</p>";
             std::vector<double> ccount(c.n_clusters + 1, 0.0);
             std::vector<uint8_t> assigned(n, 1);
-            for (int i = 0; i < n; ++i) {
+            for (std::int64_t i = 0; i < n; ++i) {
                 const int k = (*c.in.molecule_clusters)[i];
                 if (k >= 1 && k <= c.n_clusters) ccount[k] += 1;
                 if (c.has_assignment) assigned[i] = (*c.in.assignment)[i] != 0;
@@ -631,7 +636,7 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
             parallel_for(0, c.n_clusters, 1, [&](std::int64_t ki) {
                 const int k = static_cast<int>(ki) + 1;
                 std::vector<float> w(n);
-                for (int i = 0; i < n; ++i) w[i] = (*c.in.molecule_clusters)[i] == k ? 1.0f : 0.0f;
+                for (std::int64_t i = 0; i < n; ++i) w[i] = (*c.in.molecule_clusters)[i] == k ? 1.0f : 0.0f;
                 const KernelEstimate e = kernel_estimate(gw, d.x, d.y, &w, &assigned, hc, true);
                 std::vector<uint8_t> st(e.value.size(), kMapOk);
                 for (size_t px = 0; px < st.size(); ++px) {
@@ -659,7 +664,7 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
         std::vector<std::string> cats;
         BarStack real{"confidence ≥ 0.5", "#4e79a7", {}}, noise{"confidence < 0.5", "#f28e2b", {}};
         std::vector<double> rc(G, 0.0), nc(G, 0.0);
-        for (int i = 0; i < n; ++i) {
+        for (std::int64_t i = 0; i < n; ++i) {
             const int gi = d.gene[i] - 1;
             if (gi < 0 || gi >= G) continue;
             (d.confidence[i] >= 0.5 ? rc : nc)[gi] += 1;

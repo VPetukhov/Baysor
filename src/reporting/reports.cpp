@@ -39,17 +39,20 @@ Context::Context(const ReportInputs& inputs) : in(inputs), d(*inputs.data), st(i
 
     index = SpatialIndex(d.x, d.y, std::clamp(std::sqrt(area / 40000.0), 5.0, 200.0));
 
-    has_ncv = inputs.ncv_color && static_cast<int>(inputs.ncv_color->size()) == n && n > 0;
+    has_ncv = inputs.ncv_color &&
+              static_cast<std::int64_t>(inputs.ncv_color->size()) == n && n > 0;
     if (has_ncv) {
         ncv_rgb.resize(n);
-        for (int i = 0; i < n; ++i) {
+        for (std::int64_t i = 0; i < n; ++i) {
             Rgb c{150, 150, 150};
             parse_hex_color((*inputs.ncv_color)[i], c);
             ncv_rgb[i] = pack_rgb(c);
         }
     }
-    has_assignment = inputs.assignment && static_cast<int>(inputs.assignment->size()) == n;
-    has_clusters = inputs.molecule_clusters && static_cast<int>(inputs.molecule_clusters->size()) == n && n > 0;
+    has_assignment = inputs.assignment &&
+                     static_cast<std::int64_t>(inputs.assignment->size()) == n;
+    has_clusters = inputs.molecule_clusters &&
+                   static_cast<std::int64_t>(inputs.molecule_clusters->size()) == n && n > 0;
     if (has_clusters) {
         for (int k : *inputs.molecule_clusters) n_clusters = std::max(n_clusters, k);
         has_clusters = n_clusters > 0;
@@ -57,7 +60,7 @@ Context::Context(const ReportInputs& inputs) : in(inputs), d(*inputs.data), st(i
     if (has_clusters) {
         cluster_rgb.resize(n);
         const uint32_t grey = pack_rgb(Rgb{160, 160, 160});
-        for (int i = 0; i < n; ++i) {
+        for (std::int64_t i = 0; i < n; ++i) {
             const int k = (*inputs.molecule_clusters)[i];
             const bool noise = has_assignment && (*inputs.assignment)[i] == 0;
             cluster_rgb[i] = (noise || k <= 0) ? grey : pack_rgb(categorical_color(k - 1));
@@ -102,7 +105,7 @@ Context::Context(const ReportInputs& inputs) : in(inputs), d(*inputs.data), st(i
     // Tissue density from 20 um bins.
     const Grid g = make_grid(box, 20.0);
     std::vector<double> counts(g.size(), 0.0);
-    for (int i = 0; i < n; ++i) {
+    for (std::int64_t i = 0; i < n; ++i) {
         const int k = g.cell(d.x[i], d.y[i]);
         if (k >= 0) counts[k] += 1.0;
     }
@@ -162,13 +165,13 @@ std::vector<Inset> plan_dataset_insets(const Context& c, int n_insets) {
     std::vector<int> cls(n, 0);
     if (c.has_ncv) {
         K = 64;
-        for (int i = 0; i < n; ++i) {
+        for (std::int64_t i = 0; i < n; ++i) {
             const uint32_t v = c.ncv_rgb[i];
             cls[i] = static_cast<int>((((v >> 16) & 255) >> 6) * 16 + (((v >> 8) & 255) >> 6) * 4 + ((v & 255) >> 6));
         }
     } else if (c.has_clusters) {
         K = c.n_clusters + 1;
-        for (int i = 0; i < n; ++i) cls[i] = std::max(0, (*c.in.molecule_clusters)[i]);
+        for (std::int64_t i = 0; i < n; ++i) cls[i] = std::max(0, (*c.in.molecule_clusters)[i]);
     } else {
         const int G = c.d.n_genes();
         std::vector<int> cnt(G, 0);
@@ -180,14 +183,14 @@ std::vector<Inset> plan_dataset_insets(const Context& c, int n_insets) {
         std::vector<int> rank(G, top);
         for (int r = 0; r < top; ++r) rank[order[r]] = r;
         K = top + 1;
-        for (int i = 0; i < n; ++i) {
+        for (std::int64_t i = 0; i < n; ++i) {
             const int gi = c.d.gene[i] - 1;
             cls[i] = (gi >= 0 && gi < G) ? rank[gi] : top;
         }
     }
 
     std::vector<float> hist(static_cast<size_t>(g.size()) * K, 0.0f);
-    for (int i = 0; i < n; ++i) {
+    for (std::int64_t i = 0; i < n; ++i) {
         const int b = g.cell(c.d.x[i], c.d.y[i]);
         if (b >= 0) hist[static_cast<size_t>(b) * K + cls[i]] += 1.0f;
     }

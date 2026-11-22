@@ -811,11 +811,13 @@ static ClusteringResult cluster_molecules_graph_backend(
     auto ncv_model = fit_graph_clustering_ncv_model(
         pos_data, genes, confidence, spatial_k, n_dims, basis_sample_size);
     const int effective_spatial_k = ncv_model->basis.spatial_k;
-    const std::vector<int>& cluster_anchor_ids = ncv_model->basis.basis_ids;
+    const std::vector<std::int64_t>& cluster_anchor_ids = ncv_model->basis.basis_ids;
     std::vector<double> cluster_anchor_confidence;
     cluster_anchor_confidence.reserve(cluster_anchor_ids.size());
-    for (int id : cluster_anchor_ids) {
-        cluster_anchor_confidence.push_back(confidence.empty() ? 1.0 : confidence[id]);
+    for (std::int64_t id : cluster_anchor_ids) {
+        cluster_anchor_confidence.push_back(confidence.empty()
+                                                ? 1.0
+                                                : confidence[static_cast<std::size_t>(id)]);
     }
     const char* label = method == ClusterMethod::Leiden ? "Leiden" : "Louvain";
     if (verbose) {

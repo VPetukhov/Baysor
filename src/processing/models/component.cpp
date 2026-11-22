@@ -76,8 +76,9 @@ void Component<N>::maximize_indexed(const Eigen::MatrixXd& pos_data,
     if (n_points > std::numeric_limits<int>::max()) {
         throw std::length_error(
             "a cell component has more than 2,147,483,647 molecules; the "
-            "per-cell bookkeeping is 32-bit. Increase --min-molecules-per-cell "
-            "or split the slide.");
+            "per-cell bookkeeping (n_samples, the per-segment counts) is "
+            "32-bit. Split the slide into spatial subsets (for example by "
+            "FOV/region, or with --crop).");
     }
     n_samples = static_cast<int>(n_points);
 

@@ -23,7 +23,7 @@ Eigen::SparseMatrix<float> neighborhood_count_matrix(
 Eigen::SparseMatrix<float> neighborhood_count_matrix_subset(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
-    const std::vector<int>& query_ids,
+    const std::vector<std::int64_t>& query_ids,
     int k,
     int n_genes = -1,
     const std::vector<double>* confidences = nullptr,
@@ -34,7 +34,8 @@ Eigen::SparseMatrix<float> neighborhood_count_matrix_subset(
 
 double neighborhood_distance_floor(
     const Eigen::MatrixXd& pos_data,
-    const std::vector<int>* query_ids = nullptr
+    /// Query molecules (molecule IDs, 64-bit); nullptr = all molecules.
+    const std::vector<std::int64_t>* query_ids = nullptr
 );
 
 /// Estimate gene vectors via randomized indexing.
@@ -59,7 +60,7 @@ Eigen::MatrixXf project_neighborhood_vectors(
     int k,
     const Eigen::MatrixXf& gene_emb_t,
     int n_genes = -1,
-    const std::vector<int>* query_ids = nullptr,
+    const std::vector<std::int64_t>* query_ids = nullptr,
     const std::vector<double>* confidences = nullptr,
     bool normalize_by_dist = true,
     bool normalize = true,
@@ -75,15 +76,16 @@ void stream_projected_neighborhood_vectors(
     int n_genes = -1,
     /// Query molecules (basis/anchor subsets, at most
     /// --cluster-basis-sample-size entries); nullptr = all molecules, which is
-    /// generated block by block and not materialised.
-    const std::vector<int>* query_ids = nullptr,
+    /// generated block by block and not materialised. 64-bit: a query ID is a
+    /// molecule ID.
+    const std::vector<std::int64_t>* query_ids = nullptr,
     const std::vector<double>* confidences = nullptr,
     bool normalize_by_dist = true,
     bool normalize = true,
     double distance_floor = -1.0,
     bool log_transform = false,
     int block_size = 32768,
-    const std::function<void(int, const std::vector<std::int64_t>&,
+    const std::function<void(std::int64_t, const std::vector<std::int64_t>&,
                              const Eigen::MatrixXf&)>& callback = nullptr
 );
 

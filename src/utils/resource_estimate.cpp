@@ -53,6 +53,11 @@ const ResourceModelConstants& resource_model_constants() {
 // The model
 // ============================================================================
 
+double wide_per_molecule_bytes(int n_dims) {
+    const ResourceModelConstants& c = resource_model_constants();
+    return n_dims >= 3 ? c.rss_per_molecule_wide_3d_bytes : c.rss_per_molecule_wide_2d_bytes;
+}
+
 double expected_counts_bytes_per_molecule(const ResourceEstimateInputs& inputs) {
     if (!inputs.expected_counts) return 0.0;
     return resource_model_constants().rss_expected_counts_bytes_per_molecule;
@@ -72,7 +77,7 @@ ResourceEstimate estimate_resources(const ResourceEstimateInputs& inputs) {
                + n * (c.rss_per_molecule_bytes
                       + (inputs.n_dims >= 3 ? c.rss_per_molecule_z_bytes : 0.0)
                       + (use_wide_molecule_ids(inputs.n_molecules)
-                             ? c.rss_per_molecule_wide_bytes : 0.0));
+                             ? wide_per_molecule_bytes(inputs.n_dims) : 0.0));
     // Gene x gene matrices of the ICA initialisation: dense below the
     // threshold (three n_genes x n_genes doubles), sparse above it.
     if (inputs.n_genes > 0) {
@@ -274,7 +279,8 @@ std::string format_estimate_report(const ResourceEstimate& e) {
     os << "  Model: RSS = " << format_bytes(c.rss_base_bytes) << " + molecules x "
        << c.rss_per_molecule_bytes << " B"
        << (use_wide_molecule_ids(in.n_molecules)
-               ? " (+ " + format_bytes(c.rss_per_molecule_wide_bytes) + " in wide mode)" : "")
+               ? " (+ " + format_bytes(wide_per_molecule_bytes(in.n_dims)) + " in wide mode)"
+               : "")
        << (in.n_dims >= 3 ? " (+8 B for z)" : "")
        << " + gene term";
     if (in.expected_counts) os << " + molecules x " << expected_counts_bytes_per_molecule(in) << " B expected counts";

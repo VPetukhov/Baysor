@@ -530,11 +530,13 @@ static std::int64_t apply_phase(ParallelRegion& region, BmmData<N, IdxT>& data) 
     // component's operations in parallel.
     const int nc = data.n_components();
     // The histogram cells hold write positions into seg_ops *relative to the
-    // component's start* (counting_sort_offsets), so a cell only has to hold
-    // the operations of its own component: at most one per changed molecule of
-    // that component, i.e. its size, which Component::maximize_indexed already
-    // rejects above INT32_MAX. The molecule-ID type is therefore enough, and
-    // no second histogram is allocated.
+    // component's start* (counting_sort_offsets). A molecule whose assignment
+    // changes contributes at most one operation to a given component (++ when
+    // it enters it, -- when it leaves it, never both, since old != new), so a
+    // component's operation count is at most the number of molecules, n. In
+    // narrow mode n <= INT32_MAX by definition, so the relative positions fit
+    // the IdxT (int32) histogram; in wide mode IdxT is int64. No second
+    // buffer is needed in either mode.
     IdxT* hist = ws.group_hist.data();
     region.for_each(0, n_blocks, 1, [&](std::int64_t blk) {
         auto& out = ws.changed[static_cast<std::size_t>(blk)].ids;
@@ -555,20 +557,6 @@ static std::int64_t apply_phase(ParallelRegion& region, BmmData<N, IdxT>& data) 
     region.single([&]() {
         ws.seg_op_offsets.resize(static_cast<std::size_t>(nc) + 1);
         counting_sort_offsets<IdxT>(hist, n_blocks, nc, ws.seg_op_offsets.data());
-        // Explicit bound: a component's operation segment must fit IdxT. It is
-        // bounded by the component's size, which Component::maximize_indexed
-        // caps at INT32_MAX molecules; make the bound a check, not an
-        // assumption.
-        for (int c = 0; c < nc; ++c) {
-            const std::int64_t ops = ws.seg_op_offsets[c + 1] - ws.seg_op_offsets[c];
-            if (!counting_sort_group_fits<IdxT>(ops)) {
-                throw std::length_error(
-                    "a cell component has " + std::to_string(ops) +
-                    " prior-segmentation bookkeeping operations, more than the "
-                    "32-bit per-cell counters support; increase "
-                    "--min-molecules-per-cell or split the slide.");
-            }
-        }
         ws.seg_ops.resize(static_cast<std::size_t>(ws.seg_op_offsets[nc]));
         ws.n_changed = 0;
         for (const auto& c : ws.changed) ws.n_changed += static_cast<std::int64_t>(c.ids.size());

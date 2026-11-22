@@ -83,9 +83,10 @@ datasets, 0.08 M to 10.6 M molecules, 35 to 18,935 genes). The constants are in
 ```
 RSS = 115 MiB
     + molecules x 517 B           (+ 8 B per molecule in 3D)
-    + molecules x 36 B            (above 2^31 molecules or with
-                                   BAYSOR_FORCE_WIDE_INDICES=1: 64-bit
-                                   molecule-ID arrays)
+    + molecules x 36 B            (2D) or x 68 B (3D): only above 2^31
+                                   molecules or with BAYSOR_FORCE_WIDE_INDICES=1
+                                   (64-bit molecule-ID arrays; the cost follows
+                                   the edges per molecule)
     + 24 B x genes^2              (when genes <= 3000: dense ICA matrices)
     + 0.012 B x genes^2           (when genes > 3000: sparse truncated solver)
     + 2.5 B x genes^2             (gene-by-gene tables)
@@ -192,9 +193,12 @@ use one type for the whole run: 32-bit up to 2^31 - 1 molecules and 64-bit
 above. The narrow layout is byte-for-byte the one earlier versions produced,
 so data below 2^31 molecules keeps its results, memory and speed. The wide
 path costs 30-75 extra bytes per molecule (twice the size of the molecule-ID
-arrays: ~31 B on a 2D Xenium slide with 3 Delaunay edges per molecule, ~68 B
+arrays: ~32 B on a 2D Xenium slide with 3 Delaunay edges per molecule, ~62-74 B
 on a 3D Atera slide with 6 kNN neighbours); the
-[resource estimate](#the-model) includes it.
+[resource estimate](#the-model) charges 36 B/molecule for 2D and 68 B for 3D.
+The prediction does not include the per-molecule NCV colour strings of
+`--plot`/report runs (about 32 B/molecule), which are not part of the ladder
+measurements.
 
 The molecule graph is stored with 64-bit offsets, so whole slides with more
 than 2^31 Delaunay edges (several billion directed edges) are supported.

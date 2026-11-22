@@ -2859,7 +2859,7 @@ TEST(NeighborhoodComposition, ProjectNeighborhoodVectorsMatchesLoggedCountMatrix
         pos(1, i) = static_cast<double>(i % 2);
     }
     std::vector<int> genes = {1, 2, 3, 1, 2, 3, 1, 2};
-    std::vector<int> query_ids = {1, 3, 4, 6};
+    std::vector<std::int64_t> query_ids = {1, 3, 4, 6};
 
     const int k_neighbors = 4;
     const int n_genes = 3;

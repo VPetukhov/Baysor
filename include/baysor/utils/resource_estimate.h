@@ -46,13 +46,15 @@ struct ResourceModelConstants {
     double rss_per_molecule_z_bytes = 8.0;  ///< extra per molecule for a z coordinate in 3D
     /// Extra per molecule in wide mode (64-bit molecule IDs, i.e. above
     /// 2^31 - 1 molecules or with BAYSOR_FORCE_WIDE_INDICES=1): the molecule-ID
-    /// arrays (kNN/Delaunay edge list, CSR neighbour IDs, per-cell groupings)
-    /// double from 4 to 8 bytes per element. Measured on the Atera kidney crop
-    /// ladder: +65 B/molecule on the 13.4 M-molecule crop, +73 B/molecule at
-    /// the 1.08e9-molecule extrapolation (notes/size-limits/molecule-ids-64.md).
-    /// 2D Xenium slides, with 3 instead of 6 edges per molecule, need about
-    /// half of that.
-    double rss_per_molecule_wide_bytes = 68.0;
+    /// arrays (kNN/Delaunay edge list, CSR neighbour IDs, per-cell groupings,
+    /// the all-molecule NCV query list) double from 4 to 8 bytes per element.
+    /// The cost is proportional to the edges per molecule: a 2D Delaunay graph
+    /// has ~3, a 3D Atera kNN graph 6. Measured: +32 B/molecule on a 2D Xenium
+    /// slide, +62 B on a 13.4 M 3D Atera crop, +74 B at 1.08e9 (the Atera
+    /// ladder, notes/size-limits/molecule-ids-64.md). 3D keeps the larger
+    /// term (an upper bound for 2D, whose Delaunay graph has half the edges).
+    double rss_per_molecule_wide_2d_bytes = 36.0;
+    double rss_per_molecule_wide_3d_bytes = 68.0;
     /// Dense gene x gene ICA co-occurrence matrices (3 copies), only below
     /// `dense_ica_max_genes`; above it the sparse truncated solver is used.
     double dense_ica_bytes_per_gene_squared = 24.0;
@@ -84,6 +86,10 @@ const ResourceModelConstants& resource_model_constants();
 
 /// Expected-count accumulator bytes per molecule (0 when the layer is off).
 double expected_counts_bytes_per_molecule(const ResourceEstimateInputs& inputs);
+
+/// Extra bytes per molecule of the wide (64-bit molecule-ID) instantiation for
+/// `n_dims` spatial dimensions (see the two constants below).
+double wide_per_molecule_bytes(int n_dims);
 
 /// Predict peak RSS, CPU time and wall time for the given inputs.
 ResourceEstimate estimate_resources(const ResourceEstimateInputs& inputs);

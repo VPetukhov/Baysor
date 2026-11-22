@@ -7,6 +7,9 @@
 
 #include "baysor/data_loading/data.h"
 #include "baysor/utils/general.h"
+#include "baysor/processing/data_processing/noise_estimation.h"
+#include "baysor/processing/models/expected_counts.h"
+#include "baysor/processing/models/bmm_workspace.h"
 
 #include <cstdint>
 #include <limits>
@@ -61,4 +64,68 @@ TEST(SizeLimits, LoadLimitGuardThrowsBeforeAllocating) {
         EXPECT_NE(what.find("101"), std::string::npos);
         EXPECT_NE(what.find("Split the slide"), std::string::npos);
     }
+}
+
+TEST(SizeLimits, SplitIdsAcrossIdTypes) {
+    // split_ids stores molecule IDs. The 64-bit path must give exactly the
+    // 32-bit grouping (same groups, same order) and must not truncate the
+    // molecule count.
+    std::vector<int> factor = {1, 2, 1, 0, 2, 1};
+    const auto g32 = baysor::split_ids<std::int32_t>(factor, 2, /*drop_zero=*/true);
+    const auto g64 = baysor::split_ids<std::int64_t>(factor, 2, /*drop_zero=*/true);
+    ASSERT_EQ(g32.size(), g64.size());
+    for (std::size_t k = 0; k < g32.size(); ++k) {
+        ASSERT_EQ(g32[k].size(), g64[k].size());
+        for (std::size_t i = 0; i < g32[k].size(); ++i) {
+            EXPECT_EQ(static_cast<std::int64_t>(g32[k][i]), g64[k][i]);
+        }
+    }
+    // Group 0 = molecules 0, 2, 5; group 1 = molecules 1, 4 (0 is noise).
+    EXPECT_EQ(g64[0], (std::vector<std::int64_t>{0, 2, 5}));
+    EXPECT_EQ(g64[1], (std::vector<std::int64_t>{1, 4}));
+    // The default is the narrow type.
+    const auto g_default = baysor::split_ids(factor, 2, true);
+    EXPECT_EQ(g_default.size(), g32.size());
+}
+
+TEST(SizeLimits, NoiseQuantileIndexAboveInt32) {
+    // The confidence fit takes quantiles of one value per molecule. The index
+    // arithmetic is 64-bit: above 2^31 molecules an int index went negative
+    // and read outside the vector. Checked without allocating.
+    constexpr std::int64_t n = 3220000000LL;
+    // q0.9 = 2.898e9, above INT32_MAX: an int index was negative there.
+    const auto q = baysor::quantile_interpolation(n, 0.9);
+    EXPECT_GE(q.lo, 0);
+    EXPECT_LT(q.lo, n);
+    EXPECT_EQ(q.hi, q.lo + 1);
+    EXPECT_GE(q.frac, 0.0);
+    EXPECT_LE(q.frac, 1.0);
+    EXPECT_GT(q.lo, static_cast<std::int64_t>(std::numeric_limits<std::int32_t>::max()));
+    // Same rule as before, just in 64 bits: lo = floor(p (n - 1)).
+    EXPECT_EQ(q.lo, static_cast<std::int64_t>(std::floor(0.9 * static_cast<double>(n - 1))));
+    const auto q10 = baysor::quantile_interpolation(n, 0.1);
+    EXPECT_EQ(q10.lo, static_cast<std::int64_t>(std::floor(0.1 * static_cast<double>(n - 1))));
+    const auto edges = baysor::quantile_interpolation(n, 0.0);
+    EXPECT_EQ(edges.lo, 0);
+    EXPECT_EQ(edges.frac, 0.0);   // takes vals[0]
+    EXPECT_EQ(edges.hi, 1);       // interpolation weight 0 on the next value
+    const auto top = baysor::quantile_interpolation(n, 1.0);
+    EXPECT_EQ(top.lo, n - 1);
+    EXPECT_EQ(top.hi, n - 1);
+    EXPECT_EQ(baysor::quantile_interpolation(0, 0.5).lo, 0);
+    EXPECT_EQ(baysor::quantile_interpolation(1, 0.5).lo, 0);
+    EXPECT_EQ(baysor::quantile_interpolation(1, 0.5).hi, 0);
+}
+
+TEST(SizeLimits, CountMatrixAndCountingSortBounds) {
+    // The count-matrix index width switches at 2^31 non-zeros; the counting
+    // sort histogram at the type's range (2^31 for the narrow ID type).
+    EXPECT_TRUE(baysor::count_matrix_index_fits_int32(2147483647LL));
+    EXPECT_FALSE(baysor::count_matrix_index_fits_int32(2147483648LL));
+    EXPECT_TRUE(baysor::counting_sort_group_fits<baysor::NarrowMoleculeIndex>(2147483647LL));
+    EXPECT_FALSE(baysor::counting_sort_group_fits<baysor::NarrowMoleculeIndex>(2147483648LL));
+    EXPECT_TRUE(baysor::counting_sort_group_fits<baysor::WideMoleculeIndex>(
+        4294967296LL));  // above 2^32
+    EXPECT_TRUE(baysor::counting_sort_group_fits<std::int16_t>(32767));
+    EXPECT_FALSE(baysor::counting_sort_group_fits<std::int16_t>(32768));
 }

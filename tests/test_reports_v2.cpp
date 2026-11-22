@@ -578,8 +578,8 @@ TEST(ReportRaster, SpatialIndexMatchesBruteForce) {
         double a = u(rng), b = u(rng), c = u(rng) * 0.5, d = u(rng) * 0.5;
         if (a > b) std::swap(a, b);
         if (c > d) std::swap(c, d);
-        std::vector<int> expected;
-        for (int i = 0; i < static_cast<int>(x.size()); ++i)
+        std::vector<std::int64_t> expected;
+        for (std::int64_t i = 0; i < static_cast<std::int64_t>(x.size()); ++i)
             if (x[i] >= a && x[i] <= b && y[i] >= c && y[i] <= d) expected.push_back(i);
         EXPECT_EQ(idx.query(a, c, b, d), expected);
     }

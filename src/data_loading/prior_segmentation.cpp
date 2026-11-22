@@ -193,7 +193,8 @@ std::vector<int> assign_molecules_to_boundaries(
     }
 
     std::vector<int> labels(mol_x.size(), 0);
-    for (int i = 0; i < static_cast<int>(mol_x.size()); ++i) {
+    const std::int64_t n_molecules = static_cast<std::int64_t>(mol_x.size());
+    for (std::int64_t i = 0; i < n_molecules; ++i) {
         int gx = static_cast<int>(std::floor(mol_x[i] / grid));
         int gy = static_cast<int>(std::floor(mol_y[i] / grid));
         auto it = grid_index.find(boundary_grid_key(gx, gy));
@@ -302,7 +303,7 @@ std::vector<int> encode_prior_labels(
     const std::string& unassigned_label,
     int min_molecules_per_segment
 ) {
-    int n = static_cast<int>(raw_values.size());
+    const std::int64_t n = static_cast<std::int64_t>(raw_values.size());
 
     // Encode labels: collect unique non-unassigned values, sort, assign 1-based IDs
     std::set<std::string> unique_labels;
@@ -372,8 +373,9 @@ std::pair<double, double> estimate_scale_from_assignment(
         throw std::runtime_error("No assigned molecules found for scale estimation");
     }
 
-    // Group molecule indices by assignment
-    auto groups = split_ids(assignment, max_label, /*drop_zero=*/true);
+    // Group molecule indices by assignment. The loader runs before the run's
+    // molecule-ID type is chosen, so the IDs are 64-bit here.
+    auto groups = split_ids<std::int64_t>(assignment, max_label, /*drop_zero=*/true);
 
     // Compute centers for groups that pass the size threshold
     int n_dims = static_cast<int>(pos_data.rows());
@@ -381,10 +383,10 @@ std::pair<double, double> estimate_scale_from_assignment(
     centers.reserve(groups.size());
 
     for (const auto& ids : groups) {
-        if (static_cast<int>(ids.size()) < min_molecules_per_cell) continue;
+        if (static_cast<std::int64_t>(ids.size()) < min_molecules_per_cell) continue;
 
         Eigen::VectorXd center = Eigen::VectorXd::Zero(n_dims);
-        for (int idx : ids) {
+        for (std::int64_t idx : ids) {
             center += pos_data.col(idx);
         }
         center /= static_cast<double>(ids.size());
@@ -706,8 +708,8 @@ ImageSegResult load_prior_from_image(
         mol_x, mol_y, full_width, full_height);
     uint32_t width = window.width(), height = window.height(); uint16_t bps = meta_bps;
     bool has_multiple_nonzero_values = false;
-    int n_mols = static_cast<int>(mol_x.size());
-    std::vector<int> segment_per_molecule(n_mols, 0);
+    const std::int64_t n_mols = static_cast<std::int64_t>(mol_x.size());
+    std::vector<int> segment_per_molecule(static_cast<std::size_t>(n_mols), 0);
     if (window.is_empty()) {
         return {segment_per_molecule, {}};
     }
@@ -745,9 +747,9 @@ ImageSegResult load_prior_from_image(
         spdlog::info("Binary TIFF mask detected; running connected-component labelling...");
 
         // Build pixel-index → molecule-list map (only for molecules inside the mask)
-        std::unordered_map<size_t, std::vector<int>> pixel_to_mols;
-        int n_in_mask = 0;
-        for (int i = 0; i < n_mols; ++i) {
+        std::unordered_map<size_t, std::vector<std::int64_t>> pixel_to_mols;
+        std::int64_t n_in_mask = 0;
+        for (std::int64_t i = 0; i < n_mols; ++i) {
             int c = mol_col(i), r = mol_row(i);
             if (!in_bounds(r, c)) continue;
             if (mask[static_cast<size_t>(r) * width + c] == 0) continue;
@@ -762,7 +764,7 @@ ImageSegResult load_prior_from_image(
         int next_label = 1;
         // pixel_areas (foreground pixel count per CC label, 1-based) declared at function scope
 
-        for (int i = 0; i < n_mols; ++i) {
+        for (std::int64_t i = 0; i < n_mols; ++i) {
             if (segment_per_molecule[i] != 0) continue;  // already labelled by a previous BFS
 
             int c0 = mol_col(i), r0 = mol_row(i);
@@ -832,9 +834,9 @@ ImageSegResult load_prior_from_image(
         std::vector<uint8_t> row_buf(scanline_size);
 
         // Build sorted molecule list by local row for efficient scanline matching
-        std::vector<std::pair<int,int>> mol_by_row;  // (row, mol_idx)
-        mol_by_row.reserve(n_mols);
-        for (int i = 0; i < n_mols; ++i) {
+        std::vector<std::pair<int, std::int64_t>> mol_by_row;  // (row, molecule id)
+        mol_by_row.reserve(static_cast<std::size_t>(n_mols));
+        for (std::int64_t i = 0; i < n_mols; ++i) {
             int local_row_i = mol_row(i);
             int local_col_i = mol_col(i);
             if (in_bounds(local_row_i, local_col_i)) {
@@ -844,7 +846,7 @@ ImageSegResult load_prior_from_image(
         std::sort(mol_by_row.begin(), mol_by_row.end());
 
         std::unordered_map<uint32_t, size_t> pixel_areas_by_label;
-        int mol_ptr = 0;
+        std::int64_t mol_ptr = 0;
         for (uint32_t row = window.row0; row <= window.row1; ++row) {
             if (TIFFReadScanline(tif, row_buf.data(), row, 0) < 0) {
                 TIFFClose(tif); // GCOVR_EXCL_LINE: unreachable
@@ -877,9 +879,9 @@ ImageSegResult load_prior_from_image(
                 }
             }
 
-            while (mol_ptr < static_cast<int>(mol_by_row.size()) &&
-                   mol_by_row[mol_ptr].first == local_row) {
-                int mi = mol_by_row[mol_ptr].second;
+            while (mol_ptr < static_cast<std::int64_t>(mol_by_row.size()) &&
+                   mol_by_row[static_cast<std::size_t>(mol_ptr)].first == local_row) {
+                const std::int64_t mi = mol_by_row[static_cast<std::size_t>(mol_ptr)].second;
                 int c  = mol_col(mi);
                 if (in_bounds(local_row, c)) {
                     uint32_t val = 0;
@@ -894,7 +896,7 @@ ImageSegResult load_prior_from_image(
         }
         TIFFClose(tif);
 
-        int n_assigned = 0;
+        std::int64_t n_assigned = 0;
         for (int v : segment_per_molecule) if (v > 0) ++n_assigned;
         spdlog::info("{}/{} molecules overlap a prior segment", n_assigned, n_mols);
 

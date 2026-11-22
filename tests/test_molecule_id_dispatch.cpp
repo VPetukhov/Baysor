@@ -13,6 +13,10 @@
 #include "baysor/processing/models/adj_list.h"
 #include "baysor/processing/models/bmm_data.h"
 #include "baysor/processing/models/bmm_workspace.h"
+#include "baysor/reporting/output.h"
+#include "baysor/processing/data_processing/neighborhood_composition.h"
+#include "baysor/reporting/color_utils.h"
+#include "test_cov_helpers.h"
 #include "baysor/processing/models/expected_counts.h"
 #include "baysor/processing/models/molecule_index.h"
 #include "baysor/processing/utils/utils.h"
@@ -20,6 +24,7 @@
 #include "baysor/processing/data_processing/triangulation.h"
 
 #include <Eigen/Dense>
+#include <hdf5.h>
 
 #include <cstdlib>
 #include <type_traits>
@@ -30,6 +35,7 @@
 namespace {
 
 using baysor::NarrowMoleculeIndex;
+using baysor::TypeTag;
 using baysor::WideMoleculeIndex;
 
 /// Sets BAYSOR_FORCE_WIDE_INDICES for the lifetime of the object.
@@ -407,5 +413,128 @@ TEST(MoleculeIdDispatch, RelativeCountingSortFitsNarrowHistogram) {
     EXPECT_FALSE(baysor::counting_sort_group_fits<std::int16_t>(32768));
     EXPECT_TRUE(baysor::counting_sort_group_fits<NarrowMoleculeIndex>(2147483647LL));
     EXPECT_FALSE(baysor::counting_sort_group_fits<NarrowMoleculeIndex>(2147483648LL));
+}
+
+// ============================================================================
+// Count-matrix writers and the NCV path: both index widths agree
+// ============================================================================
+
+namespace {
+
+/// Reads a float dataset from an HDF5 file, or {} when it does not exist.
+std::vector<float> read_h5_floats(const std::string& path, const char* name) {
+    hid_t f = H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+    if (f < 0) return {};
+    std::vector<float> out;
+    if (H5Lexists(f, name, H5P_DEFAULT) > 0) {
+        hid_t ds = H5Dopen2(f, name, H5P_DEFAULT);
+        if (ds >= 0) {
+            hid_t space = H5Dget_space(ds);
+            const hsize_t n = static_cast<hsize_t>(H5Sget_simple_extent_npoints(space));
+            out.assign(static_cast<std::size_t>(n), 0.0f);
+            H5Dread(ds, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, out.data());
+            H5Sclose(space);
+            H5Dclose(ds);
+        }
+    }
+    H5Fclose(f);
+    return out;
+}
+
+} // namespace
+
+TEST(MoleculeIdDispatch, Int64CountMatrixWritersMatchInt32) {
+    baysor_test::TempDir dir("count_matrix_widths");
+    const std::vector<std::string> genes = {"G1", "G2", "G3"};
+    const std::vector<std::string> cells = {"cell_1", "cell_2"};
+
+    auto fill = [&](auto si_tag) {
+        using SI = typename decltype(si_tag)::type;
+        Eigen::SparseMatrix<float, Eigen::RowMajor, SI> m(2, 3);
+        m.insert(0, 0) = 2.0f;
+        m.insert(0, 2) = 5.0f;
+        m.insert(1, 1) = 7.0f;
+        m.makeCompressed();
+        return m;
+    };
+    const auto m32 = fill(TypeTag<std::int32_t>{});
+    const auto m64 = fill(TypeTag<std::int64_t>{});
+
+    // Loom (+ an expected layer), 10x HDF5 and TSV: same values, same order.
+    baysor::LoomLayersT<std::int32_t> layers32;
+    layers32.emplace_back("expected", &m32);
+    baysor::LoomLayersT<std::int64_t> layers64;
+    layers64.emplace_back("expected", &m64);
+    const std::string loom32 = dir.file("a.loom"), loom64 = dir.file("b.loom");
+    baysor::save_matrix_to_loom(m32, genes, cells, loom32, {}, layers32);
+    baysor::save_matrix_to_loom(m64, genes, cells, loom64, {}, layers64);
+    EXPECT_EQ(read_h5_floats(loom32, "/matrix"), read_h5_floats(loom64, "/matrix"));
+    EXPECT_EQ(read_h5_floats(loom32, "/layers/expected"),
+              read_h5_floats(loom64, "/layers/expected"));
+    EXPECT_FALSE(read_h5_floats(loom64, "/matrix").empty());
+
+    const std::string h5_32 = dir.file("a.h5"), h5_64 = dir.file("b.h5");
+    baysor::save_matrix_to_10x_h5(m32, genes, cells, h5_32, /*integer_values=*/false);
+    baysor::save_matrix_to_10x_h5(m64, genes, cells, h5_64, /*integer_values=*/false);
+    EXPECT_EQ(read_h5_floats(h5_32, "/matrix/data"), read_h5_floats(h5_64, "/matrix/data"));
+
+    const std::string tsv32 = dir.file("a.tsv"), tsv64 = dir.file("b.tsv");
+    baysor::save_matrix_to_tsv(m32.cast<double>(), genes, cells, tsv32);
+    baysor::save_matrix_to_tsv(m64.cast<double>(), genes, cells, tsv64);
+    const auto read_text = [](const std::string& p) {
+        std::ifstream in(p);
+        return std::string(std::istreambuf_iterator<char>(in),
+                           std::istreambuf_iterator<char>());
+    };
+    EXPECT_EQ(read_text(tsv32), read_text(tsv64));
+
+    // as_count_matrix: promoting the narrow matrix keeps every entry.
+    baysor::AnyCountMatrix any = m32;
+    const auto promoted = baysor::as_count_matrix<std::int64_t>(any);
+    ASSERT_EQ(promoted.nonZeros(), m32.nonZeros());
+    for (int r = 0; r < m32.rows(); ++r) {
+        for (int c = 0; c < m32.cols(); ++c) {
+            EXPECT_EQ(promoted.coeff(r, c), m32.coeff(r, c)) << r << "," << c;
+        }
+    }
+}
+
+TEST(MoleculeIdDispatch, WideNcvMatchesNarrow) {
+    // The NCV colour step is part of every default run. Its forced-wide
+    // instantiation must give the same neighbours and colours.
+    const Eigen::MatrixXd pts = grid_points(12);
+    const std::vector<int> genes = [] {
+        std::vector<int> g(144);
+        for (int i = 0; i < 144; ++i) g[static_cast<std::size_t>(i)] = (i % 5) + 1;
+        return g;
+    }();
+    const std::vector<double> conf(144, 0.99);
+
+    const auto narrow_cm = baysor::neighborhood_count_matrix_subset(
+        pts, genes, std::vector<std::int64_t>{0, 5, 130}, 6, 5, &conf, true, true, -1.0);
+    const auto narrow_floor = baysor::neighborhood_distance_floor(pts);
+    const auto narrow_vecs = baysor::project_neighborhood_vectors(
+        pts, genes, 6, Eigen::MatrixXf::Constant(3, 5, 0.5f), 5, nullptr, &conf);
+
+    ForceWideGuard guard("1");
+    const auto wide_cm = baysor::neighborhood_count_matrix_subset(
+        pts, genes, std::vector<std::int64_t>{0, 5, 130}, 6, 5, &conf, true, true, -1.0);
+    const auto wide_floor = baysor::neighborhood_distance_floor(pts);
+    const auto wide_vecs = baysor::project_neighborhood_vectors(
+        pts, genes, 6, Eigen::MatrixXf::Constant(3, 5, 0.5f), 5, nullptr, &conf);
+
+    ASSERT_EQ(narrow_cm.rows(), wide_cm.rows());
+    ASSERT_EQ(narrow_cm.cols(), wide_cm.cols());
+    for (int c = 0; c < narrow_cm.cols(); ++c) {
+        for (int r = 0; r < narrow_cm.rows(); ++r) {
+            EXPECT_EQ(narrow_cm.coeff(r, c), wide_cm.coeff(r, c)) << r << "," << c;
+        }
+    }
+    EXPECT_EQ(narrow_floor, wide_floor);
+    ASSERT_EQ(narrow_vecs.rows(), wide_vecs.rows());
+    ASSERT_EQ(narrow_vecs.cols(), wide_vecs.cols());
+    for (int i = 0; i < narrow_vecs.size(); ++i) {
+        EXPECT_EQ(narrow_vecs.data()[i], wide_vecs.data()[i]) << i;
+    }
 }
 

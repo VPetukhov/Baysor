@@ -1263,8 +1263,8 @@ namespace {
 /// Keeps the molecules whose `keep(i)` is true, in place: element i moves to
 /// the running write position, so no per-molecule index array is materialised
 /// (that array would be 4-8 bytes per molecule before the run's molecule-ID
-/// type is known). Returns the number of kept molecules.
-std::int64_t compact_molecules(MoleculeData& data,
+/// type is known).
+void compact_molecules(MoleculeData& data,
                                const std::function<bool(std::int64_t)>& keep) {
     const std::int64_t n = data.n_molecules();
     std::int64_t kept = 0;
@@ -1307,7 +1307,6 @@ std::int64_t compact_molecules(MoleculeData& data,
     shrink(data.confidence); shrink(data.cluster); shrink(data.prior_segmentation);
     shrink(data.nuclei_probs); shrink(data.source_transcript_id);
     shrink(data.gene);
-    return kept;
 }
 
 } // namespace
@@ -1339,13 +1338,12 @@ void filter_genes_by_count(MoleculeData& data, int min_molecules_per_gene) {
     // while compacting in place (no per-molecule index array, in either mode).
     std::vector<std::string> kept_gene_strings;
     kept_gene_strings.reserve(static_cast<std::size_t>(n));
-    const std::int64_t kept = compact_molecules(data, [&](std::int64_t i) {
+    compact_molecules(data, [&](std::int64_t i) {
         const int g = data.gene[static_cast<std::size_t>(i)];
         if (!passing_genes.count(g)) return false;
         kept_gene_strings.push_back(data.gene_names[static_cast<std::size_t>(g - 1)]);
         return true;
     });
-    (void)kept;
 
     // Clear old gene data and re-encode
     data.gene.clear();

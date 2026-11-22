@@ -65,27 +65,34 @@ double quantile_vec(std::vector<double> vals, double p) {
     if (vals.empty()) return 0.0;
     std::sort(vals.begin(), vals.end());
     const double idx = p * static_cast<double>(vals.size() - 1);
-    const int lo = static_cast<int>(std::floor(idx));
-    const int hi = static_cast<int>(std::ceil(idx));
-    if (lo == hi) return vals[lo];
-    const double frac = idx - lo;
-    return vals[lo] * (1.0 - frac) + vals[hi] * frac;
+    const std::int64_t n = static_cast<std::int64_t>(vals.size());
+    const std::int64_t lo = std::clamp<std::int64_t>(
+        static_cast<std::int64_t>(std::floor(idx)), 0, n - 1);
+    const std::int64_t hi = std::min(lo + 1, n - 1);
+    if (lo == hi) return vals[static_cast<std::size_t>(lo)];
+    const double frac = idx - static_cast<double>(lo);
+    return vals[static_cast<std::size_t>(lo)] * (1.0 - frac) +
+           vals[static_cast<std::size_t>(hi)] * frac;
 }
 
-Eigen::MatrixXd subset_columns(const Eigen::MatrixXd& mat, const std::vector<int>& ids) {
-    Eigen::MatrixXd out(mat.rows(), static_cast<int>(ids.size()));
-    for (int i = 0; i < static_cast<int>(ids.size()); ++i) {
-        out.col(i) = mat.col(ids[i]);
+/// Columns `ids` of `mat`; the IDs are molecule IDs (template on the run's type).
+template<class IdxT>
+Eigen::MatrixXd subset_columns(const Eigen::MatrixXd& mat, const std::vector<IdxT>& ids) {
+    Eigen::MatrixXd out(mat.rows(), static_cast<Eigen::Index>(ids.size()));
+    const std::int64_t n = static_cast<std::int64_t>(ids.size());
+    for (std::int64_t i = 0; i < n; ++i) {
+        out.col(i) = mat.col(ids[static_cast<std::size_t>(i)]);
     }
     return out;
 }
 
+template<class IdxT>
 std::vector<BBox> get_boundary_box_per_cell(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& assignment,
     int max_label
 ) {
-    auto ids_per_cell = split_ids(assignment, max_label, /*drop_zero=*/true);
+    auto ids_per_cell = split_ids<IdxT>(assignment, max_label, /*drop_zero=*/true);
     std::vector<BBox> bboxes(max_label, {
         std::numeric_limits<double>::infinity(),
         -std::numeric_limits<double>::infinity(),
@@ -94,9 +101,9 @@ std::vector<BBox> get_boundary_box_per_cell(
     });
 
     for (int cid = 0; cid < max_label; ++cid) {
-        const auto& ids = ids_per_cell[cid];
+        const auto& ids = ids_per_cell[static_cast<std::size_t>(cid)];
         if (ids.empty()) continue;
-        for (int idx : ids) {
+        for (IdxT idx : ids) {
             const double x = pos_data(0, idx);
             const double y = pos_data(1, idx);
             bboxes[cid][0] = std::min(bboxes[cid][0], x);
@@ -109,33 +116,34 @@ std::vector<BBox> get_boundary_box_per_cell(
     return bboxes;
 }
 
-std::vector<std::vector<int>> extract_ids_per_bbox(
+template<class IdxT>
+std::vector<std::vector<IdxT>> extract_ids_per_bbox(
     const Eigen::VectorXd& xvals,
     const Eigen::VectorXd& yvals,
     const std::vector<BBox>& bboxes
 ) {
-    const int n = static_cast<int>(xvals.size());
-    std::vector<int> order(n);
-    std::iota(order.begin(), order.end(), 0);
-    std::sort(order.begin(), order.end(), [&](int a, int b) {
+    const std::int64_t n = static_cast<std::int64_t>(xvals.size());
+    std::vector<IdxT> order(static_cast<std::size_t>(n));
+    std::iota(order.begin(), order.end(), IdxT{0});
+    std::sort(order.begin(), order.end(), [&](IdxT a, IdxT b) {
         return xvals[a] < xvals[b];
     });
 
-    std::vector<std::vector<int>> ids_per_cell(bboxes.size());
+    std::vector<std::vector<IdxT>> ids_per_cell(bboxes.size());
     for (int cid = 0; cid < static_cast<int>(bboxes.size()); ++cid) {
         const auto& bb = bboxes[cid];
         if (!std::isfinite(bb[0])) continue;
 
-        const auto it = std::lower_bound(order.begin(), order.end(), bb[0], [&](int idx, double x) {
+        const auto it = std::lower_bound(order.begin(), order.end(), bb[0], [&](IdxT idx, double x) {
             return xvals[idx] < x;
         });
         for (auto jt = it; jt != order.end(); ++jt) {
-            const int idx = *jt;
+            const IdxT idx = *jt;
             const double x = xvals[idx];
             if (x > bb[1]) break;
             const double y = yvals[idx];
             if (y >= bb[2] && y <= bb[3]) {
-                ids_per_cell[cid].push_back(idx);
+                ids_per_cell[static_cast<std::size_t>(cid)].push_back(idx);
             }
         }
     }
@@ -360,13 +368,14 @@ std::vector<int> border_edges_to_poly(const std::vector<Edge>& border_edges, int
 
 namespace {
 
+template<class IdxT>
 PolygonCollection build_polygons_for_cells(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& cell_labels,
     const std::vector<std::string>* cell_names,
     double offset_rel
 ) {
-    const int n = static_cast<int>(pos_data.cols());
+    const std::int64_t n = static_cast<std::int64_t>(pos_data.cols());
     if (n < 3) return {};
 
     // Cell labels are 32-bit by design; a slide has far fewer cells than 2^31.
@@ -377,12 +386,14 @@ PolygonCollection build_polygons_for_cells(
     const Eigen::MatrixXd pos2d = pos_data.topRows(2);
     const Eigen::MatrixXd norm_pts = normalize_points(pos2d);
 
-    auto bboxes = get_boundary_box_per_cell(pos2d, cell_labels, max_label);
-    auto ids_per_bbox = extract_ids_per_bbox(pos2d.row(0).transpose(), pos2d.row(1).transpose(), bboxes);
-    auto mids_per_cell = split_ids(cell_labels, max_label, /*drop_zero=*/true);
+    auto bboxes = get_boundary_box_per_cell<IdxT>(pos2d, cell_labels, max_label);
+    auto ids_per_bbox = extract_ids_per_bbox<IdxT>(
+        pos2d.row(0).transpose(), pos2d.row(1).transpose(), bboxes);
+    auto mids_per_cell = split_ids<IdxT>(cell_labels, max_label, /*drop_zero=*/true);
 
-    const std::vector<double> nn_dists = knn_kth_distances(pos2d, 2, 1);
-    const double mean_nn_dist = std::accumulate(nn_dists.begin(), nn_dists.end(), 0.0) / n;
+    const std::vector<double> nn_dists = knn_kth_distances<IdxT>(pos2d, 2, 1);
+    const double mean_nn_dist =
+        std::accumulate(nn_dists.begin(), nn_dists.end(), 0.0) / static_cast<double>(n);
     const double offset = mean_nn_dist * offset_rel;
 
     // Free-form polygon of one cell; empty if the estimation fails.
@@ -409,30 +420,34 @@ PolygonCollection build_polygons_for_cells(
             return poly;
         }
 
-        const auto& mids = ids_per_bbox[cid - 1];
+        const auto& mids = ids_per_bbox[static_cast<std::size_t>(cid - 1)];
         if (mids.empty()) return {};
 
-        const Eigen::MatrixXd bbox_pos = subset_columns(pos2d, mids);
-        const Eigen::MatrixXd bbox_norm = subset_columns(norm_pts, mids);
+        const Eigen::MatrixXd bbox_pos = subset_columns<IdxT>(pos2d, mids);
+        const Eigen::MatrixXd bbox_norm = subset_columns<IdxT>(norm_pts, mids);
 
-        std::vector<int> bbox_labels(mids.size());
-        int n_cell_pts = 0;
-        for (int i = 0; i < static_cast<int>(mids.size()); ++i) {
-            bbox_labels[i] = cell_labels[mids[i]];
-            n_cell_pts += (bbox_labels[i] == cid);
+        // Local (bbox) positions: bounded by the cell's bounding box.
+        const std::int64_t n_bbox = static_cast<std::int64_t>(mids.size());
+        std::vector<int> bbox_labels(static_cast<std::size_t>(n_bbox));
+        std::int64_t n_cell_pts = 0;
+        for (std::int64_t i = 0; i < n_bbox; ++i) {
+            bbox_labels[static_cast<std::size_t>(i)] =
+                cell_labels[static_cast<std::size_t>(mids[static_cast<std::size_t>(i)])];
+            n_cell_pts += (bbox_labels[static_cast<std::size_t>(i)] == cid);
         }
         if (n_cell_pts < 3) return {};
 
         std::vector<CgalPointWithInfo> cell_points;
-        cell_points.reserve(n_cell_pts);
+        cell_points.reserve(static_cast<std::size_t>(n_cell_pts));
         std::vector<int> non_cell_ids;
-        non_cell_ids.reserve(mids.size() - n_cell_pts);
+        non_cell_ids.reserve(static_cast<std::size_t>(n_bbox - n_cell_pts));
 
-        for (int i = 0; i < static_cast<int>(mids.size()); ++i) {
-            if (bbox_labels[i] == cid) {
-                cell_points.push_back({CgalPoint(bbox_norm(0, i), bbox_norm(1, i)), i});
+        for (std::int64_t i = 0; i < n_bbox; ++i) {
+            if (bbox_labels[static_cast<std::size_t>(i)] == cid) {
+                cell_points.push_back({CgalPoint(bbox_norm(0, i), bbox_norm(1, i)),
+                                       static_cast<int>(i)});
             } else {
-                non_cell_ids.push_back(i);
+                non_cell_ids.push_back(static_cast<int>(i));
             }
         }
 
@@ -441,20 +456,21 @@ PolygonCollection build_polygons_for_cells(
         auto triangles = extract_triangle_verts(dt);
         if (triangles.empty()) return {};
 
-        Eigen::MatrixXd non_cell_pos(2, static_cast<int>(non_cell_ids.size()));
-        for (int i = 0; i < static_cast<int>(non_cell_ids.size()); ++i) {
-            non_cell_pos.col(i) = bbox_pos.col(non_cell_ids[i]);
+        Eigen::MatrixXd non_cell_pos(2, static_cast<Eigen::Index>(non_cell_ids.size()));
+        for (std::int64_t i = 0; i < static_cast<std::int64_t>(non_cell_ids.size()); ++i) {
+            non_cell_pos.col(i) = bbox_pos.col(non_cell_ids[static_cast<std::size_t>(i)]);
         }
 
         auto border_edges = internal::find_border_without_admixture(triangles, bbox_pos, non_cell_pos);
-        return subset_columns(bbox_pos, internal::border_edges_to_poly(border_edges));
+        return subset_columns<int>(bbox_pos, internal::border_edges_to_poly(border_edges));
     };
 
     // Bounding box of the cell's molecules, padded by the offset: every cell
     // with a molecule needs a polygon, or the segmentation CSV and the
     // polygons disagree and Xenium Ranger rejects the import.
     auto bbox_polygon = [&](int cid) {
-        const Eigen::MatrixXd pts = subset_columns(pos2d, mids_per_cell[cid - 1]);
+        const Eigen::MatrixXd pts =
+            subset_columns<IdxT>(pos2d, mids_per_cell[static_cast<std::size_t>(cid - 1)]);
         const double pad = std::max(offset, 1e-6);
         const Eigen::Vector2d lo = pts.rowwise().minCoeff().array() - pad;
         const Eigen::Vector2d hi = pts.rowwise().maxCoeff().array() + pad;
@@ -465,8 +481,8 @@ PolygonCollection build_polygons_for_cells(
     };
 
     std::vector<Eigen::MatrixXd> polygons_by_cell(max_label);
-    parallel_for(1, max_label + 1, 32, [&](int cid) {
-        if (mids_per_cell[cid - 1].empty()) return;
+    parallel_for(1, max_label + 1, 32, [&](std::int64_t cid) {
+        if (mids_per_cell[static_cast<std::size_t>(cid - 1)].empty()) return;
         Eigen::MatrixXd poly = cell_polygon(cid);
         polygons_by_cell[cid - 1] = poly.cols() >= 3 ? std::move(poly) : bbox_polygon(cid);
     });
@@ -520,6 +536,7 @@ std::vector<std::vector<Eigen::Vector2d>> grid_borders_per_label(
 
 } // namespace
 
+template<class IdxT>
 PolygonCollection boundary_polygons(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& cell_labels,
@@ -527,13 +544,13 @@ PolygonCollection boundary_polygons(
     double offset_rel
 ) {
     if (pos_data.rows() == 3) {
-        return build_polygons_for_cells(pos_data, cell_labels, cell_names, offset_rel);
+        return build_polygons_for_cells<IdxT>(pos_data, cell_labels, cell_names, offset_rel);
     }
     if (pos_data.rows() != 2) {
         spdlog::error("Only 2D and 3D data are supported for boundary estimation");
         return {};
     }
-    return build_polygons_for_cells(pos_data, cell_labels, cell_names, offset_rel);
+    return build_polygons_for_cells<IdxT>(pos_data, cell_labels, cell_names, offset_rel);
 }
 
 std::vector<Eigen::MatrixXd> boundary_polygons_from_grid(
@@ -578,6 +595,7 @@ std::vector<Eigen::MatrixXd> boundary_polygons_from_grid(
     return polys;
 }
 
+template<class IdxT>
 std::pair<PolygonCollection, PolygonStack> boundary_polygons_auto(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& assignment,
@@ -590,7 +608,7 @@ std::pair<PolygonCollection, PolygonStack> boundary_polygons_auto(
         spdlog::info("Estimating boundary polygons...");
     }
 
-    PolygonCollection poly_joined = boundary_polygons(pos_data, assignment, cell_names);
+    PolygonCollection poly_joined = boundary_polygons<IdxT>(pos_data, assignment, cell_names);
     PolygonStack poly_stack;
     poly_stack.push_back({"2d", poly_joined});
 
@@ -598,14 +616,17 @@ std::pair<PolygonCollection, PolygonStack> boundary_polygons_auto(
         return {poly_joined, poly_stack};
     }
 
-    std::vector<double> z_vals(pos_data.cols());
-    for (int i = 0; i < pos_data.cols(); ++i) z_vals[i] = pos_data(2, i);
+    const std::int64_t n_mols = static_cast<std::int64_t>(pos_data.cols());
+    std::vector<double> z_vals(static_cast<std::size_t>(n_mols));
+    for (std::int64_t i = 0; i < n_mols; ++i) {
+        z_vals[static_cast<std::size_t>(i)] = pos_data(2, i);
+    }
 
     std::vector<double> unique_z = z_vals;
     std::sort(unique_z.begin(), unique_z.end());
     unique_z.erase(std::unique(unique_z.begin(), unique_z.end()), unique_z.end());
 
-    std::vector<int> z_bins(z_vals.size(), 0);
+    std::vector<int> z_bins(static_cast<std::size_t>(n_mols), 0);
     std::vector<std::string> layer_names;
 
     if (static_cast<int>(unique_z.size()) > max_z_slices) {
@@ -629,38 +650,57 @@ std::pair<PolygonCollection, PolygonStack> boundary_polygons_auto(
             layer_names[i] = "[" + format_double(breaks[i]) + "," + format_double(breaks[i + 1]) + "]";
         }
 
-        for (int i = 0; i < static_cast<int>(z_vals.size()); ++i) {
-            int bin = static_cast<int>(std::upper_bound(breaks.begin() + 1, breaks.end() - 1, z_vals[i]) - (breaks.begin() + 1));
+        for (std::int64_t i = 0; i < n_mols; ++i) {
+            const double z = z_vals[static_cast<std::size_t>(i)];
+            int bin = static_cast<int>(
+                std::upper_bound(breaks.begin() + 1, breaks.end() - 1, z) - (breaks.begin() + 1));
             bin = std::max(0, std::min(max_z_slices - 1, bin));
-            z_bins[i] = bin;
+            z_bins[static_cast<std::size_t>(i)] = bin;
         }
     } else {
         layer_names.resize(unique_z.size());
         for (int i = 0; i < static_cast<int>(unique_z.size()); ++i) {
             layer_names[i] = format_double(unique_z[i]);
         }
-        for (int i = 0; i < static_cast<int>(z_vals.size()); ++i) {
-            z_bins[i] = static_cast<int>(std::lower_bound(unique_z.begin(), unique_z.end(), z_vals[i]) - unique_z.begin());
+        for (std::int64_t i = 0; i < n_mols; ++i) {
+            const double z = z_vals[static_cast<std::size_t>(i)];
+            z_bins[static_cast<std::size_t>(i)] = static_cast<int>(
+                std::lower_bound(unique_z.begin(), unique_z.end(), z) - unique_z.begin());
         }
     }
 
     for (int layer = 0; layer < static_cast<int>(layer_names.size()); ++layer) {
-        std::vector<int> ids;
-        ids.reserve(z_bins.size());
-        for (int i = 0; i < static_cast<int>(z_bins.size()); ++i) {
-            if (z_bins[i] == layer) ids.push_back(i);
+        std::vector<IdxT> ids;
+        ids.reserve(static_cast<std::size_t>(n_mols));
+        for (std::int64_t i = 0; i < n_mols; ++i) {
+            if (z_bins[static_cast<std::size_t>(i)] == layer) ids.push_back(static_cast<IdxT>(i));
         }
         if (ids.empty()) continue;
 
-        Eigen::MatrixXd pos_layer = subset_columns(pos_data, ids);
+        Eigen::MatrixXd pos_layer = subset_columns<IdxT>(pos_data, ids);
         std::vector<int> ass_layer(ids.size());
-        for (int i = 0; i < static_cast<int>(ids.size()); ++i) {
-            ass_layer[i] = assignment[ids[i]];
+        for (std::size_t i = 0; i < ids.size(); ++i) {
+            ass_layer[i] = assignment[static_cast<std::size_t>(ids[i])];
         }
-        poly_stack.push_back({layer_names[layer], boundary_polygons(pos_layer, ass_layer, cell_names)});
+        poly_stack.push_back(
+            {layer_names[static_cast<std::size_t>(layer)],
+             boundary_polygons<IdxT>(pos_layer, ass_layer, cell_names)});
     }
 
     return {poly_joined, poly_stack};
 }
+
+template PolygonCollection boundary_polygons<NarrowMoleculeIndex>(
+    const Eigen::MatrixXd&, const std::vector<int>&, const std::vector<std::string>*, double);
+template PolygonCollection boundary_polygons<WideMoleculeIndex>(
+    const Eigen::MatrixXd&, const std::vector<int>&, const std::vector<std::string>*, double);
+template std::pair<PolygonCollection, PolygonStack>
+boundary_polygons_auto<NarrowMoleculeIndex>(
+    const Eigen::MatrixXd&, const std::vector<int>&, bool, const std::vector<std::string>*, bool,
+    int);
+template std::pair<PolygonCollection, PolygonStack>
+boundary_polygons_auto<WideMoleculeIndex>(
+    const Eigen::MatrixXd&, const std::vector<int>&, bool, const std::vector<std::string>*, bool,
+    int);
 
 } // namespace baysor

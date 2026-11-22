@@ -62,8 +62,9 @@ Eigen::MatrixXd normalize_points(const Eigen::MatrixXd& points, int* rng_draws) 
 
     // Jitter duplicate points (KNN with distance=0 creates self-loops)
     if (n > 1) {
-        // One dispatch per run: the index type only has to hold n - 1.
-        if (n <= kMaxNarrowMolecules) {
+        // One dispatch per run (BAYSOR_FORCE_WIDE_INDICES also selects the
+        // wide path): the index type only has to hold n - 1.
+        if (!use_wide_molecule_ids(n)) {
             jitter_duplicate_points<NarrowMoleculeIndex>(out, dims, n, rng_draws);
         } else {
             jitter_duplicate_points<WideMoleculeIndex>(out, dims, n, rng_draws);
@@ -231,7 +232,9 @@ AdjacencyResult<IdxT> adjacency_list(
         result.edge_dst.push_back(hi);
         result.edge_dists.push_back((norm_pts.col(lo) - norm_pts.col(hi)).norm());
     }
-    std::vector<std::pair<IdxT, IdxT>>().swap(edges);
+    // Release the pair array before the result vectors are built.
+    edges.clear();
+    edges.shrink_to_fit();
 
     if (filter) {
         filter_long_edges(result, n_mads);

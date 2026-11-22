@@ -644,7 +644,7 @@ TEST(Cov4ColorUtils, FitNcvBasisModelDownsamplesSpatialGridSelection) {
     EXPECT_EQ(model.spatial_k, 2);
     EXPECT_GT(model.distance_floor, 0.0);
     EXPECT_GT(model.gene_emb_t.size(), 0);
-    std::set<int> unique(model.basis_ids.begin(), model.basis_ids.end());
+    std::set<std::int64_t> unique(model.basis_ids.begin(), model.basis_ids.end());
     EXPECT_EQ(unique.size(), model.basis_ids.size());  // no duplicates
 }
 

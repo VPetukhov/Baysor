@@ -3,6 +3,7 @@
 #include "baysor/processing/models/adj_list.h"
 
 #include <Eigen/Dense>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -10,7 +11,9 @@
 namespace baysor {
 
 struct NcvBasisModel {
-    std::vector<int> basis_ids;
+    /// Molecule IDs of the basis anchors (at most --cluster-basis-sample-size
+    /// entries, but the IDs themselves are molecule IDs: 64-bit).
+    std::vector<std::int64_t> basis_ids;
     int spatial_k = 0;
     double distance_floor = -1.0;
     Eigen::MatrixXf gene_emb_t;
@@ -56,7 +59,7 @@ std::vector<std::string> gene_composition_color_embedding(
 /// sample_umap_* stores a 2D UMAP of those same anchors for report visualization.
 struct NcvReportEmbedding {
     std::vector<std::string> colors;
-    std::vector<int> sample_ids;
+    std::vector<std::int64_t> sample_ids;
     std::vector<double> sample_umap_x;
     std::vector<double> sample_umap_y;
     double chosen_threshold = 0.95;

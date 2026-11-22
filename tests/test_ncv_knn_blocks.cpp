@@ -44,7 +44,7 @@ NcvInput make_input(int n, int n_genes, unsigned seed) {
 TEST(NcvKnnBlocks, CountMatrixOverSeveralBlocksMatchesPerQueryResults) {
     const NcvInput in = make_input(5000, 300, 5);
     const double floor = baysor::neighborhood_distance_floor(in.pos);
-    std::vector<int> all_ids(in.pos.cols());
+    std::vector<std::int64_t> all_ids(static_cast<std::size_t>(in.pos.cols()));
     for (int i = 0; i < in.pos.cols(); ++i) all_ids[i] = i;
 
     for (int k : {20, 600, 2000}) {  // one block / two blocks / three blocks
@@ -54,7 +54,7 @@ TEST(NcvKnnBlocks, CountMatrixOverSeveralBlocksMatchesPerQueryResults) {
         ASSERT_TRUE(full.isCompressed());
         for (int q : {0, 1, 2047, 2048, 2049, 4095, 4096, 4659, 4660, 4999}) {
             Eigen::SparseMatrix<float> one = baysor::neighborhood_count_matrix_subset(
-                in.pos, in.genes, std::vector<int>{q}, k, in.n_genes, nullptr, true, true, floor);
+                in.pos, in.genes, std::vector<std::int64_t>{q}, k, in.n_genes, nullptr, true, true, floor);
             std::vector<std::pair<int, float>> a, b;
             for (Eigen::SparseMatrix<float>::InnerIterator it(full, q); it; ++it) a.emplace_back(it.row(), it.value());
             for (Eigen::SparseMatrix<float>::InnerIterator it(one, 0); it; ++it) b.emplace_back(it.row(), it.value());
@@ -78,7 +78,7 @@ TEST(NcvKnnBlocks, ProjectedVectorsOverSeveralBlocksMatchPerQueryResults) {
             in.pos, in.genes, k, gene_emb_t, in.n_genes, nullptr, nullptr, true, true, floor, true);
         ASSERT_EQ(full.cols(), in.pos.cols());
         for (int q : {0, 2047, 2048, 4096, 4660, 4999}) {
-            std::vector<int> ids{q};
+            std::vector<std::int64_t> ids{q};
             Eigen::MatrixXf one = baysor::project_neighborhood_vectors(
                 in.pos, in.genes, k, gene_emb_t, in.n_genes, &ids, nullptr, true, true, floor, true);
             for (int d = 0; d < gene_emb_t.rows(); ++d)

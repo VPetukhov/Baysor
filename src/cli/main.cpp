@@ -1015,7 +1015,7 @@ int cmd_run(
             cell_names[i] = "cell_" + std::to_string(i + 1);
         }
         {
-            auto ids_by_cell = split_ids(seg.assignment, n_cells_final, true);
+            auto ids_by_cell = split_ids<IdxT>(seg.assignment, n_cells_final, true);
 
             // Column names — order matches Julia:
             // cell, x, y, [z,] [cluster,] n_transcripts, density, elongation, area,
@@ -1166,7 +1166,7 @@ int cmd_run(
             const bool ok = optional_stage("polygons", "cell polygons",
                 "The polygon files are not written.", [&]() {
                 auto pos = data.position_matrix();
-                auto polys = boundary_polygons_auto(
+                auto polys = boundary_polygons_auto<IdxT>(
                     pos, seg.assignment, /*estimate_per_z=*/(N == 3), &cell_names, /*verbose=*/true,
                     opts.plotting.max_z_slices);
                 poly_joined = std::move(polys.first);
@@ -1208,36 +1208,42 @@ int cmd_run(
             for (int i = 0; i < n_cells_final; ++i)
                 cell_names_cm[i] = "cell_" + std::to_string(i + 1);
 
-            // Build sparse count matrix: n_cells x n_genes
-            // Using 0-based gene ids. 64-bit sparse indices: a whole slide has
-            // more non-zeros than the 2^31 - 1 an int32 index can address.
-            std::vector<Eigen::Triplet<float, std::int64_t>> trips;
-            auto ids_by_cell_cm = split_ids(seg.assignment, n_cells_final, true);
-            for (int ci = 0; ci < n_cells_final; ++ci) {
-                std::unordered_map<int,float> cnt;
-                for (int mol : ids_by_cell_cm[ci]) {
-                    int g = data.gene[mol] > 0 ? data.gene[mol] - 1 : -1;  // 0-based
-                    if (g >= 0 && g < ng) cnt[g] += 1.0f;
-                }
-                for (auto& [g, v] : cnt) {
-                    trips.emplace_back(ci, g, v);
-                }
-            }
             // The expected-count file of the Parquet and TSV styles is written
             // before the count matrix, which stays the last core output.
             const auto& expected_matrix = seg.expected_counts;
             // Both matrices use the same sparse index width: 32-bit unless
-            // one of them has more than 2^31 - 1 non-zeros (a whole-slide
-            // soft assignment). Below that, data pays nothing for the wide
-            // case. When they differ, the smaller one is promoted (a copy).
+            // one of them needs more than 2^31 - 1 non-zeros (a whole-slide
+            // soft assignment) or there are more than 2^31 molecules. Below
+            // that, data pays nothing for the wide case (the base's 12-byte
+            // triplets and 4-byte sparse index), including the triplet list.
+            // When the two matrices differ in width, the smaller one is
+            // promoted (a copy).
             const std::int64_t expected_nnz =
                 expected_matrix ? count_matrix_nnz(*expected_matrix) : 0;
-            const std::int64_t hard_nnz = static_cast<std::int64_t>(trips.size());
-            const bool wide_counts = !count_matrix_index_fits_int32(hard_nnz) ||
-                                     !count_matrix_index_fits_int32(expected_nnz);
+            const bool wide_counts =
+                !count_matrix_index_fits_int32(expected_nnz) ||
+                !count_matrix_index_fits_int32(data.n_molecules()) ||
+                force_wide_indices();
             auto emit_counts = [&](auto si_tag) {
                 using SI = typename decltype(si_tag)::type;
                 using CM = Eigen::SparseMatrix<float, Eigen::RowMajor, SI>;
+                // Build the sparse count matrix (n_cells x n_genes, 0-based
+                // genes) with the molecule-ID type of the run: the per-cell ID
+                // lists are one entry per molecule.
+                std::vector<Eigen::Triplet<float, SI>> trips;
+                auto ids_by_cell_cm = split_ids<IdxT>(seg.assignment, n_cells_final, true);
+                for (std::int64_t ci = 0; ci < n_cells_final; ++ci) {
+                    std::unordered_map<int, float> cnt;
+                    for (IdxT mol : ids_by_cell_cm[static_cast<std::size_t>(ci)]) {
+                        const int g = data.gene[static_cast<std::size_t>(mol)] > 0
+                                          ? data.gene[static_cast<std::size_t>(mol)] - 1
+                                          : -1;  // 0-based
+                        if (g >= 0 && g < ng) cnt[g] += 1.0f;
+                    }
+                    for (auto& [g, v] : cnt) {
+                        trips.emplace_back(static_cast<SI>(ci), static_cast<SI>(g), v);
+                    }
+                }
                 CM cm(n_cells_final, ng);
                 cm.setFromTriplets(trips.begin(), trips.end());
                 const CM* expected = nullptr;
@@ -1276,9 +1282,9 @@ int cmd_run(
                 }
             };
             if (wide_counts) {
-                emit_counts(MoleculeIndexTag<std::int64_t>{});
+                emit_counts(TypeTag<std::int64_t>{});
             } else {
-                emit_counts(MoleculeIndexTag<std::int32_t>{});
+                emit_counts(TypeTag<std::int32_t>{});
             }
         }
 
@@ -1617,18 +1623,25 @@ int cmd_segfree(
 
     fill_and_check_molecule_input_options(opts.molecules);
 
+    // segfree builds a genes x molecules matrix with 32-bit sparse indices:
+    // check the molecule count on the cheap scan, before the molecule table is
+    // loaded (a whole slide would otherwise spend the load peak first).
+    {
+        const DatasetSummary summary = summarize_dataset(coordinates, opts.molecules);
+        if (summary.n_molecules > kMaxNarrowMolecules) {
+            throw InputValidationError(
+                "baysor segfree builds a genes x molecules neighbourhood count matrix "
+                "with 32-bit sparse indices, so it supports at most " +
+                std::to_string(kMaxNarrowMolecules) + " molecules; this input has " +
+                std::to_string(summary.n_molecules) +
+                " molecules. Use `baysor run --skip-ncv-color` (its NCV step streams "
+                "blocks) or split the slide into spatial subsets. See " +
+                docs_url("resources") + ".");
+        }
+    }
+
     auto data = load_molecules(coordinates, opts.molecules);
     spdlog::info("Loaded {} transcripts, {} genes.", data.n_molecules(), data.n_genes());
-    if (data.n_molecules() > kMaxNarrowMolecules) {
-        throw InputValidationError(
-            "baysor segfree builds a genes x molecules neighbourhood count matrix "
-            "with 32-bit sparse indices, so it supports at most " +
-            std::to_string(kMaxNarrowMolecules) + " molecules; this input has " +
-            std::to_string(data.n_molecules()) +
-            " molecules. Use `baysor run --skip-ncv-color` (its NCV step streams "
-            "blocks) or split the slide into spatial subsets. See " +
-            docs_url("resources") + ".");
-    }
 
     if (k_neighbors <= 0) {
         k_neighbors = default_param_value(

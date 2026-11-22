@@ -24,6 +24,13 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr std::uint64_t kSectionEnd = 0x444e45534b435942ULL;  // "BYCKSEND"
+/// Layout version of the payload. 1: the format of Baysor <= 0.9.x (int32
+/// expected-count arrays, marked 0/1); 2: the same sections, plus the
+/// expected-count block's marker 2 for a 64-bit index array. A reader accepts
+/// its own version and (for 2) the older one; a newer format is refused with a
+/// clear message instead of being misread, which matters because the version
+/// string alone does not change between builds.
+constexpr int kCheckpointFormat = 2;
 constexpr const char* kFileName = "checkpoint.bin";
 
 void write_end_marker(CompressedWriter& w) { w.pod(kSectionEnd); }
@@ -201,9 +208,11 @@ void write_segmentation_result(CompressedWriter& w, const SegmentationResult& r)
     w.pod(static_cast<std::int32_t>(r.stability.iters_cap));
     // Expected counts: 0 = absent, 1 = int32 sparse indices (the format of
     // Baysor <= 0.9.x), 2 = int64 sparse indices (count matrices beyond
-    // 2^31 - 1 non-zeros). A reader of this version accepts 0, 1 and 2; a
-    // run can only be resumed by the same version, so the new value cannot
-    // reach an older reader.
+    // 2^31 - 1 non-zeros, or a forced-wide run). A reader of this version
+    // accepts 0, 1 and 2. Marker 2 is protected by the header's
+    // `checkpoint_format` field: a build that does not know format 2 refuses
+    // the file instead of reading the int64 arrays as the old int32 layout
+    // (the version string alone does not distinguish such builds).
     if (!r.expected_counts.has_value()) {
         w.pod(std::uint8_t{0});
     } else {
@@ -259,52 +268,72 @@ SegmentationResult read_segmentation_result(CompressedReader& r, std::int64_t n_
         }
         const auto rows = r.pod<std::int64_t>();
         const auto cols = r.pod<std::int64_t>();
-        std::vector<std::int64_t> outer, inner;
-        std::vector<float> values;
-        const std::uint64_t max_entries = expected_format == 1
-            ? static_cast<std::uint64_t>(std::numeric_limits<int>::max())
-            : std::numeric_limits<std::uint64_t>::max();
-        if (expected_format == 1) {
-            std::vector<int> outer32, inner32;
-            r.vec(outer32);
-            r.vec(inner32);
-            outer.assign(outer32.begin(), outer32.end());
-            inner.assign(inner32.begin(), inner32.end());
-        } else {
-            r.vec(outer, max_entries + 1);
-            r.vec(inner, max_entries);
-        }
-        r.vec(values);
-        if (rows != s.n_cells || cols < 0 || cols > std::numeric_limits<int>::max() ||
-            outer.size() != static_cast<std::size_t>(rows) + 1 || inner.size() != values.size() ||
-            outer.front() != 0 || outer.back() != static_cast<std::int64_t>(inner.size()) ||
-            !std::is_sorted(outer.begin(), outer.end()) ||
-            std::any_of(inner.begin(), inner.end(), [&](std::int64_t g) { return g < 0 || g >= cols; })) {
+        if (rows < 0 || cols < 0 || cols > std::numeric_limits<int>::max() ||
+            rows != s.n_cells) {
             throw CheckpointFormatError("checkpoint is corrupted (expected counts)");
         }
+        // Vector lengths are validated against `rows` and against each other
+        // below. The outer array has exactly rows + 1 entries, so its cap is
+        // exact; inner and values carry their own length (as in every other
+        // section of the format) and are capped at the 64-bit range.
+        constexpr std::uint64_t kMaxVec = std::numeric_limits<std::uint64_t>::max();
+        const std::uint64_t outer_cap = static_cast<std::uint64_t>(rows) + 1;
         if (expected_format == 1) {
-            // 32-bit layout of earlier versions, kept in the narrow type.
+            // 32-bit layout of earlier versions: read and build the narrow
+            // matrix directly, without an int64 copy of the index arrays.
+            std::vector<std::int32_t> outer, inner;
+            std::vector<float> values;
+            r.vec(outer, outer_cap);
+            r.vec(inner, kMaxVec);
+            r.vec(values, kMaxVec);
+            if (outer.size() != static_cast<std::size_t>(rows) + 1 ||
+                inner.size() != values.size() || outer.front() != 0 ||
+                outer.back() != static_cast<std::int32_t>(inner.size()) ||
+                !std::is_sorted(outer.begin(), outer.end()) ||
+                std::any_of(inner.begin(), inner.end(), [&](std::int32_t g) {
+                    return g < 0 || g >= cols;
+                })) {
+                throw CheckpointFormatError("checkpoint is corrupted (expected counts)");
+            }
             CountMatrix32 m(static_cast<Eigen::Index>(rows), static_cast<Eigen::Index>(cols));
             std::vector<std::int32_t> nnz(static_cast<std::size_t>(rows));
             for (std::int64_t c = 0; c < rows; ++c) {
-                nnz[c] = static_cast<std::int32_t>(outer[c + 1] - outer[c]);
+                nnz[static_cast<std::size_t>(c)] =
+                    outer[static_cast<std::size_t>(c) + 1] - outer[static_cast<std::size_t>(c)];
             }
             m.reserve(nnz);
             for (std::int64_t c = 0; c < rows; ++c) {
-                for (std::int64_t k = outer[c]; k < outer[c + 1]; ++k) {
-                    m.insert(c, inner[k]) = values[k];
+                for (std::int32_t k = outer[static_cast<std::size_t>(c)];
+                     k < outer[static_cast<std::size_t>(c) + 1]; ++k) {
+                    m.insert(c, inner[static_cast<std::size_t>(k)]) =
+                        values[static_cast<std::size_t>(k)];
                 }
             }
             m.makeCompressed();
             s.expected_counts = AnyCountMatrix(std::move(m));
         } else {
+            std::vector<std::int64_t> outer, inner;
+            std::vector<float> values;
+            r.vec(outer, outer_cap);
+            r.vec(inner, kMaxVec);
+            r.vec(values, kMaxVec);
+            if (outer.size() != static_cast<std::size_t>(rows) + 1 ||
+                inner.size() != values.size() || outer.front() != 0 ||
+                outer.back() != static_cast<std::int64_t>(inner.size()) ||
+                !std::is_sorted(outer.begin(), outer.end()) ||
+                std::any_of(inner.begin(), inner.end(), [&](std::int64_t g) {
+                    return g < 0 || g >= cols;
+                })) {
+                throw CheckpointFormatError("checkpoint is corrupted (expected counts)");
+            }
             CountMatrix m(static_cast<Eigen::Index>(rows), static_cast<Eigen::Index>(cols));
             std::vector<std::int64_t> nnz(static_cast<std::size_t>(rows));
-            for (std::int64_t c = 0; c < rows; ++c) nnz[c] = outer[c + 1] - outer[c];
+            for (std::int64_t c = 0; c < rows; ++c) nnz[static_cast<std::size_t>(c)] = outer[static_cast<std::size_t>(c) + 1] - outer[static_cast<std::size_t>(c)];
             m.reserve(nnz);
             for (std::int64_t c = 0; c < rows; ++c) {
-                for (std::int64_t k = outer[c]; k < outer[c + 1]; ++k) {
-                    m.insert(c, inner[k]) = values[k];
+                for (std::int64_t k = outer[static_cast<std::size_t>(c)];
+                     k < outer[static_cast<std::size_t>(c) + 1]; ++k) {
+                    m.insert(c, inner[static_cast<std::size_t>(k)]) = values[static_cast<std::size_t>(k)];
                 }
             }
             m.makeCompressed();
@@ -600,6 +629,11 @@ void RunCheckpoints::start(const MoleculeData& data, const std::string& params_t
         throw refuse("its header is corrupted.");
     }
 
+    const int ckpt_format = m.value("checkpoint_format", 1);
+    if (ckpt_format > kCheckpointFormat) {
+        throw refuse("it was written with checkpoint format " + std::to_string(ckpt_format) +
+                     ", newer than this build supports (" + std::to_string(kCheckpointFormat) + ").");
+    }
     const std::string ckpt_version = m.value("baysor_version", std::string("?"));
     if (ckpt_version != version_) {
         throw refuse("it was written by Baysor " + ckpt_version + ", this is Baysor " + version_ +
@@ -670,6 +704,7 @@ bool RunCheckpoints::save(CheckpointStage stage, int iteration, int n_iters,
 
     nlohmann::json m;
     m["baysor_version"] = version_;
+    m["checkpoint_format"] = kCheckpointFormat;
     m["created"] = iso_time_now();
     m["stage"] = to_string(stage);
     m["iteration"] = iteration;

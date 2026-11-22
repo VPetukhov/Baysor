@@ -94,9 +94,11 @@ struct BmmWorkspace {
     // E-step changes the assignment.
     IdsByComponent<IdxT> ids_by_comp;
     /// Per-block histograms of the counting sort, n_blocks x n_components.
-    /// The cells hold counters of at most block_len molecules (n_blocks is at
-    /// most 4 x threads), so the molecule-ID type is exact: int32 costs 4 bytes
-    /// per cell below 2^31 molecules and is what earlier versions used.
+    /// The cells first hold counters of one block (at most block_len
+    /// molecules), then a write position relative to the group's start (at
+    /// most the group's size, i.e. n for ids_by_comp and n for the
+    /// prior-segmentation operations), so the molecule-ID type is exact: int32
+    /// costs 4 bytes per cell below 2^31 molecules, as in earlier versions.
     std::vector<IdxT> group_hist;
 
 

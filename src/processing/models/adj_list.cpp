@@ -1,6 +1,5 @@
 #include "baysor/processing/models/adj_list.h"
 
-#include <cstdlib>
 #include <limits>
 #include <stdexcept>
 
@@ -33,6 +32,9 @@ AdjList<IdxT> AdjList<IdxT>::from_edge_list(
         (edges_src == nullptr || edges_dst == nullptr || edge_weights == nullptr))
         throw std::invalid_argument("AdjList::from_edge_list: null edge buffer");
 
+    // The same hidden switch selects the 64-bit write-position type: it is the
+    // temporary mirror of the offsets, so forcing it exercises the wide
+    // arithmetic of the builder even when the edge count would fit 32 bits.
     if (!force_wide_indices() && csr_offsets_fit_int32(n_directed)) {
         return from_edge_list_with_offset<std::int32_t>(
             edges_src, edges_dst, edge_weights, n_edges, n_verts);

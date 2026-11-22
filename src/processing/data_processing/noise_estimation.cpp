@@ -25,15 +25,32 @@ static inline double normal_pdf(double x, double mu, double sigma) {
     return std::exp(-0.5 * z * z) / (sigma * std::sqrt(2.0 * PI));
 }
 
+QuantileInterpolation quantile_interpolation(std::int64_t n, double p) {
+    QuantileInterpolation out;
+    if (n <= 0) return out;
+    if (n == 1) {
+        out.lo = 0;
+        out.hi = 0;
+        return out;
+    }
+    const double idx = p * static_cast<double>(n - 1);
+    out.lo = std::clamp<std::int64_t>(static_cast<std::int64_t>(std::floor(idx)), 0, n - 1);
+    out.hi = std::min(out.lo + 1, n - 1);
+    out.frac = idx - static_cast<double>(out.lo);
+    return out;
+}
+
+/// Quantile of a sorted vector. `sorted_v` has one entry per molecule (the
+/// edge lengths), so the size, the index and its neighbours are 64-bit: an
+/// `int` cast made the index negative above 2^31 molecules and read outside
+/// the buffer.
 static double quantile_sorted(const std::vector<double>& sorted_v, double p) {
-    int n = static_cast<int>(sorted_v.size());
+    const std::int64_t n = static_cast<std::int64_t>(sorted_v.size());
     if (n == 0) return 0.0;
-    if (n == 1) return sorted_v[0];
-    double idx = p * (n - 1);
-    int lo = static_cast<int>(std::floor(idx));
-    int hi = std::min(lo + 1, n - 1);
-    double frac = idx - lo;
-    return sorted_v[lo] * (1.0 - frac) + sorted_v[hi] * frac;
+    const QuantileInterpolation q = quantile_interpolation(n, p);
+    if (q.lo == q.hi) return sorted_v[static_cast<std::size_t>(q.lo)];
+    return sorted_v[static_cast<std::size_t>(q.lo)] * (1.0 - q.frac) +
+           sorted_v[static_cast<std::size_t>(q.hi)] * q.frac;
 }
 
 static double quantile_vec(const std::vector<double>& v, double p) {
@@ -53,7 +70,7 @@ static void expect_noise_probabilities(
     double mu2, double sigma2,
     const std::vector<double>& edge_lengths,
     const AdjList<IdxT>& adj_list,
-    const std::vector<int>& updating_ids,
+    const std::vector<IdxT>& updating_ids,
     const std::vector<double>* min_confidence
 ) {
     const std::int64_t n = static_cast<std::int64_t>(edge_lengths.size());
@@ -75,9 +92,9 @@ static void expect_noise_probabilities(
         std::plus<double>());
     double n2 = static_cast<double>(n) - n1;
 
-    int m = static_cast<int>(updating_ids.size());
-    for (int ui = 0; ui < m; ++ui) {
-        int i = updating_ids[ui];
+    const std::int64_t m = static_cast<std::int64_t>(updating_ids.size());
+    for (std::int64_t ui = 0; ui < m; ++ui) {
+        const std::int64_t i = updating_ids[static_cast<std::size_t>(ui)];
         double c_d1 = 0.0, c_d2 = 0.0;
         const std::int64_t nc = adj_list.neighbor_count(i);
         const IdxT* nb_ids = adj_list.neighbor_ids(i);
@@ -93,8 +110,8 @@ static void expect_noise_probabilities(
             c_d2 += nb_wts[j] * (1.0 - ap);
         }
 
-        double d1_val = n1 * std::exp(c_d1) * pdf1[i];
-        double d2_val = n2 * std::exp(c_d2) * pdf2[i];
+        double d1_val = n1 * std::exp(c_d1) * pdf1[static_cast<std::size_t>(i)];
+        double d2_val = n2 * std::exp(c_d2) * pdf2[static_cast<std::size_t>(i)];
         double denom = std::max(d1_val + d2_val, 1e-20);
         double p1 = d1_val / denom;
 
@@ -137,10 +154,11 @@ NoiseFitResult fit_noise_probabilities(
         assignment_probs(i, 1) = normal_pdf(edge_lengths[static_cast<std::size_t>(i)], mu2, sigma2);
     }
 
-    // Hard-assign outliers to noise
+    // Hard-assign outliers to noise. `updating_ids` is a list of molecule
+    // IDs, so it uses the run's molecule-ID type.
     double outlier_threshold = q90 + 3.0 * init_std;
     std::vector<bool> outlier(static_cast<std::size_t>(n), false);
-    std::vector<int> updating_ids;
+    std::vector<IdxT> updating_ids;
     updating_ids.reserve(static_cast<std::size_t>(n));
     for (std::int64_t i = 0; i < n; ++i) {
         if (edge_lengths[static_cast<std::size_t>(i)] > outlier_threshold) {
@@ -148,7 +166,7 @@ NoiseFitResult fit_noise_probabilities(
             assignment_probs(i, 0) = 0.0;
             assignment_probs(i, 1) = 1.0;
         } else {
-            updating_ids.push_back(static_cast<int>(i));
+            updating_ids.push_back(static_cast<IdxT>(i));
         }
     }
 

@@ -2,6 +2,7 @@
 
 #include "baysor/processing/models/adj_list.h"
 #include "baysor/processing/data_processing/triangulation.h"
+#include <cstdint>
 #include <vector>
 #include <Eigen/Dense>
 
@@ -29,6 +30,17 @@ struct ConfidenceEstimationDetails {
     /// build_molecule_graph()
     AdjacencyResult<IdxT> adjacency;
 };
+
+/// Linear-interpolation indices of the p-quantile of a sorted vector with `n`
+/// entries: the value is vals[lo] * (1 - frac) + vals[hi] * frac. 64-bit, so a
+/// per-molecule vector (the edge lengths) works above 2^31 entries; tested
+/// without allocating (see SizeLimits.NoiseQuantileIndexAboveInt32).
+struct QuantileInterpolation {
+    std::int64_t lo = 0;
+    std::int64_t hi = 0;
+    double frac = 0.0;
+};
+QuantileInterpolation quantile_interpolation(std::int64_t n, double p);
 
 /// Fit two-component mixture (signal vs noise) on KNN distances using MRF-regularized EM
 template<class IdxT = NarrowMoleculeIndex>

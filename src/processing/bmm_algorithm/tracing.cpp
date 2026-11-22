@@ -105,7 +105,7 @@ double mean_change_frac_period3(const AssignmentHistory<IdxT>& history) {
     if (history.size() < 2) return NAN;
     const std::size_t steps = history.size() - 1;
     const std::size_t use = (steps / 3) * 3;
-    const int n = static_cast<int>(history.back().size());
+    const std::int64_t n = static_cast<std::int64_t>(history.back().size());
     if (use == 0 || n <= 0) return NAN;
 
     // The connected-component split runs every 3rd iteration, so the

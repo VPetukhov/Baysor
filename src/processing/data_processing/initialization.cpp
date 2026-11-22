@@ -220,23 +220,23 @@ InitialParams<N> cell_centers_uniformly(
         for (auto& c : covs) c = cov;
     } else {
         // Compute sample covariance per cluster
-        auto ids_by_cluster = split_ids(cluster_labels, n_clusters, /*drop_zero=*/true);
+        auto ids_by_cluster = split_ids<IdxT>(cluster_labels, n_clusters, /*drop_zero=*/true);
 
         // First pass: compute per-cluster sample covariances
         std::vector<bool> valid(n_clusters, false);
         for (int ci = 0; ci < n_clusters; ++ci) {
-            const auto& ids = ids_by_cluster[ci];
-            const int np = static_cast<int>(ids.size());
+            const auto& ids = ids_by_cluster[static_cast<std::size_t>(ci)];
+            const std::int64_t np = static_cast<std::int64_t>(ids.size());
             if (np <= N) continue;
 
             // Mean
             Eigen::Matrix<double, N, 1> mu = Eigen::Matrix<double, N, 1>::Zero();
-            for (int i : ids) mu += pos_data.col(i).template head<N>();
+            for (IdxT i : ids) mu += pos_data.col(i).template head<N>();
             mu /= np;
 
             // Covariance
             covs[ci].setZero();
-            for (int i : ids) {
+            for (IdxT i : ids) {
                 auto dx = (pos_data.col(i).template head<N>() - mu).eval();
                 covs[ci] += dx * dx.transpose();
             }

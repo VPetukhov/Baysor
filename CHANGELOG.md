@@ -22,7 +22,8 @@ All notable changes to the C++ line of Baysor are documented here.
   Delaunay edges, per-cell molecule groupings) use a type chosen once per run
   from the data size: 32-bit up to 2^31 - 1 molecules, 64-bit above. Data
   below the old limit keeps the 32-bit layout, so its results, memory and
-  speed are unchanged; the wide path costs about 30-60 bytes per molecule.
+  speed are unchanged; the wide path costs about 30-75 bytes per molecule (the
+  edges per molecule: ~32 B in 2D, ~68 B in 3D).
   The hidden `BAYSOR_FORCE_WIDE_INDICES=1` switch now also forces the 64-bit
   molecule-ID instantiation, so the wide path is tested by every identity and
   benchmark run.

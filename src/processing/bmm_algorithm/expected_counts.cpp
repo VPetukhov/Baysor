@@ -1,4 +1,5 @@
 #include "baysor/processing/models/expected_counts.h"
+#include "baysor/processing/models/molecule_index.h"
 #include "baysor/utils/thread_pool.h"
 
 #include <algorithm>
@@ -133,7 +134,10 @@ AnyCountMatrix expected_count_matrix(
     // and 64-bit above.
     std::int64_t n_entries = 0;
     for (const auto& be : block_entries) n_entries += static_cast<std::int64_t>(be.size());
-    const bool narrow = count_matrix_index_fits_int32(n_entries);
+    // Data-size choice; the hidden force switch selects the 64-bit layout so
+    // that forced-wide runs exercise the marker-2 checkpoint path and the
+    // 64-bit writers end to end.
+    const bool narrow = count_matrix_index_fits_int32(n_entries) && !force_wide_indices();
 
     // Pass 2: bucket by cell (counting sort), then sum per (cell, gene)
     std::vector<std::int64_t> offsets(static_cast<size_t>(n_cells) + 1, 0);

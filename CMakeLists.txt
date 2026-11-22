@@ -340,6 +340,7 @@ if(BAYSOR_NARROWING_WARNINGS AND NOT MSVC)
     # in notes/size-limits/molecule-ids-64.md.
     target_compile_options(baysor_lib PRIVATE -Wconversion -Wsign-conversion)
     target_compile_options(baysor_umap_wrappers PRIVATE -Wconversion -Wsign-conversion)
+    target_compile_options(baysor_tests PRIVATE -Wconversion -Wsign-conversion)
 endif()
 
 if(BAYSOR_WITH_CUDA)

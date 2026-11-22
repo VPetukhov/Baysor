@@ -180,8 +180,9 @@ std::vector<std::string> assignment_colors(const std::vector<int>& assignment) {
     };
 
     std::vector<std::string> colors(assignment.size(), "#000000");
-    for (int i = 0; i < static_cast<int>(assignment.size()); ++i) {
-        int a = assignment[i];
+    const std::int64_t n = static_cast<std::int64_t>(assignment.size());
+    for (std::int64_t i = 0; i < n; ++i) {
+        int a = assignment[static_cast<std::size_t>(i)];
         if (a <= 0) {
             colors[i] = "#000000";
         } else {
@@ -198,8 +199,9 @@ std::vector<std::string> cluster_colors(const std::vector<int>& clusters) {
     };
 
     std::vector<std::string> colors(clusters.size(), "#000000");
-    for (int i = 0; i < static_cast<int>(clusters.size()); ++i) {
-        int c = clusters[i];
+    const std::int64_t n = static_cast<std::int64_t>(clusters.size());
+    for (std::int64_t i = 0; i < n; ++i) {
+        int c = clusters[static_cast<std::size_t>(i)];
         colors[i] = (c > 0) ? palette[(c - 1) % palette.size()] : "#000000";
     }
     return colors;
@@ -207,21 +209,21 @@ std::vector<std::string> cluster_colors(const std::vector<int>& clusters) {
 
 std::vector<std::string> subset_colors(
     const std::vector<std::string>& colors,
-    const std::vector<int>& ids
+    const std::vector<std::int64_t>& ids
 ) {
     std::vector<std::string> out;
     out.reserve(ids.size());
-    for (int idx : ids) out.push_back(colors[idx]);
+    for (std::int64_t idx : ids) out.push_back(colors[static_cast<std::size_t>(idx)]);
     return out;
 }
 
 std::vector<int> subset_ints(
     const std::vector<int>& vals,
-    const std::vector<int>& ids
+    const std::vector<std::int64_t>& ids
 ) {
     std::vector<int> out;
     out.reserve(ids.size());
-    for (int idx : ids) out.push_back(vals[idx]);
+    for (std::int64_t idx : ids) out.push_back(vals[static_cast<std::size_t>(idx)]);
     return out;
 }
 
