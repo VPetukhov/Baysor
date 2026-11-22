@@ -116,6 +116,10 @@ molecules change their confidence-weighted cluster probabilities by 0.01 or
 more. It reads a share rather than the single slowest molecule, so its
 iteration count does not grow with the number of molecules; the maximum change
 may stay above 0.01. `louvain` and `leiden` are unaffected.
+Each EM iteration updates every molecule from its neighbours' values of the
+previous iteration, so the result is the same at any `--threads`. The previous
+values are kept as a 16-bit copy and the probabilities as 32-bit floats; the
+neighbour sums, normalisation and accumulators use double.
 
 Compartment segmentation (`--nuclei-genes` / `--cyto-genes`) is not implemented
 in C++; setting either option makes `run` exit with an error.

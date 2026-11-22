@@ -65,6 +65,16 @@ All notable changes to the C++ line of Baysor are documented here.
   depend on the thread count. The end-of-run log and the per-iteration debug
   line report the share and the maximum change. Louvain, Leiden and all
   non-clustering code paths are unchanged.
+- The MRF clustering EM keeps 24 instead of 64 bytes per molecule at the
+  default four clusters. The probability array is stored as 32-bit float, and
+  the E-step reads the neighbours' probabilities of the previous iteration
+  from a 16-bit copy (level round(65535 p)) instead of a second double array.
+  The update stays synchronous; neighbour sums, `exp`, normalisation, the
+  expression profiles and all convergence statistics stay in double. Iteration
+  counts and hard labels are those of the double EM up to the rounding of the
+  copy (1.5e-5, the size of the existing 1e-5 cut-off of the neighbour sum),
+  and the result is identical at every thread count. The soft assignments in
+  `ClusteringResult` are float.
 
 ### Changed default outputs
 

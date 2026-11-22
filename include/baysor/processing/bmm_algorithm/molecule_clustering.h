@@ -15,7 +15,7 @@ namespace baysor {
 struct ClusteringResult {
     Eigen::MatrixXd exprs;              // n_clusters × n_genes expression profiles
     std::vector<int> assignment;         // per-molecule cluster ID (1-based)
-    Eigen::MatrixXd assignment_probs;    // n_clusters × n_molecules soft assignments
+    Eigen::MatrixXf assignment_probs;    // n_clusters × n_molecules soft assignments
     std::vector<double> diffs;           // max_diff convergence trace
     std::vector<double> change_fracs;    // fraction-changed convergence trace
     std::shared_ptr<NcvProjectedModel> ncv_projected_model;
@@ -95,6 +95,12 @@ namespace detail {
 /// most 0.1 % of `n_mols` (the quantile stop of the MRF EM).
 bool mrf_quantile_stop_reached(const std::vector<std::int64_t>& above_tol_counts,
                                std::int64_t n_mols, int window);
+
+/// Level of probability `p` in the 16-bit copy from which the E-step reads the
+/// neighbours' probabilities of the previous iteration: round(65535 p),
+/// clamped to [0, 65535]; NaN maps to 0. Level 0 is the only one below the
+/// 1e-5 cut-off of the neighbour sum (level 1 is 1.53e-5).
+std::uint16_t mrf_quantise(float p);
 
 } // namespace detail
 

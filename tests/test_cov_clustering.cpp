@@ -10,9 +10,11 @@
 #include "test_cov_helpers.h"
 
 #include <Eigen/Dense>
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <random>
 #include <set>
@@ -150,6 +152,176 @@ void expect_bitwise_equal(const baysor::ClusteringResult& a, const baysor::Clust
         ASSERT_EQ(a.exprs.data()[i], b.exprs.data()[i]) << "expr " << i;
 }
 
+// Level of `p` in the 16-bit neighbour copy; a double is rounded the same way
+// as the float the EM stores.
+template <class Scalar>
+std::uint16_t reference_level(Scalar p) {
+    if (!(p > 0)) return 0;
+    if (p >= 1) return 65535;
+    return static_cast<std::uint16_t>(static_cast<double>(p) * 65535.0 + 0.5);
+}
+
+// Serial reference for the MRF EM: every molecule is updated from its
+// neighbours' values of the previous iteration, read from a 16-bit copy, with
+// the same double arithmetic and the same per-gene M-step accumulation order,
+// and the probabilities stored as `Scalar`. It checks that the parallel E-step
+// does not change any value and that float storage keeps the hard labels of
+// the double run.
+template <class Scalar>
+struct MrfReference {
+    Eigen::Matrix<Scalar, Eigen::Dynamic, Eigen::Dynamic> probs;
+    Eigen::MatrixXd exprs;
+    std::vector<int> assignment;
+    std::vector<double> diffs;
+    std::vector<double> change_fracs;
+    std::vector<double> above_tol_fracs;
+};
+
+template <class Scalar>
+MrfReference<Scalar> mrf_reference(
+    const std::vector<int>& genes, const AdjList& adj_list,
+    const std::vector<double>& confidence, int n_clusters, double tolerance,
+    double mrf_weight, int max_iters, const Eigen::MatrixXd& exprs_init) {
+    const int n_mols = static_cast<int>(genes.size());
+    int n_genes = 0;
+    for (int g : genes) n_genes = std::max(n_genes, g);
+
+    std::vector<double> adj_w_conf(static_cast<size_t>(adj_list.nnz()));
+    for (int i = 0; i < n_mols; ++i) {
+        for (std::int64_t p = adj_list.indptr[i]; p < adj_list.indptr[i + 1]; ++p) {
+            adj_w_conf[static_cast<size_t>(p)] =
+                adj_list.weights[static_cast<size_t>(p)] *
+                confidence[static_cast<size_t>(adj_list.indices[static_cast<size_t>(p)])];
+        }
+    }
+
+    Eigen::MatrixXd exprs = exprs_init;
+    Eigen::Matrix<Scalar, Eigen::Dynamic, Eigen::Dynamic> probs(n_clusters, n_mols);
+    for (int i = 0; i < n_mols; ++i) {
+        const int g0 = genes[i] - 1;
+        double col_sum = 0.0;
+        for (int k = 0; k < n_clusters; ++k) {
+            const double p = (g0 >= 0) ? exprs(k, g0) : (1.0 / n_clusters);
+            probs(k, i) = static_cast<Scalar>(p);
+            col_sum += p;
+        }
+        if (col_sum > 1e-100) {
+            for (int k = 0; k < n_clusters; ++k)
+                probs(k, i) = static_cast<Scalar>(probs(k, i) / col_sum);
+        } else {
+            for (int k = 0; k < n_clusters; ++k)
+                probs(k, i) = static_cast<Scalar>(1.0 / n_clusters);
+        }
+    }
+
+    Eigen::Matrix<std::uint16_t, Eigen::Dynamic, Eigen::Dynamic> levels(n_clusters, n_mols);
+    std::vector<double> p_new(static_cast<size_t>(n_clusters));
+    MrfReference<Scalar> out;
+    std::vector<std::int64_t> above_tol_counts;
+    for (int iter = 0; iter < max_iters; ++iter) {
+        double max_diff = 0.0;
+        int n_changed = 0;
+        int n_above_tol = 0;
+        for (int i = 0; i < n_mols; ++i)
+            for (int k = 0; k < n_clusters; ++k)
+                levels(k, i) = reference_level(probs(k, i));
+        for (int i = 0; i < n_mols; ++i) {
+            const int g0 = genes[i] - 1;
+            const std::int64_t start = adj_list.indptr[i];
+            const std::int64_t end = adj_list.indptr[i + 1];
+            double col_sum = 0.0;
+            for (int k = 0; k < n_clusters; ++k) {
+                double c_d = 0.0;
+                for (std::int64_t p = start; p < end; ++p) {
+                    const int j = adj_list.indices[static_cast<size_t>(p)];
+                    c_d += adj_w_conf[static_cast<size_t>(p)] * levels(k, j);
+                }
+                c_d /= 65535.0;
+                const double expr_ll = (g0 >= 0) ? exprs(k, g0) : 1.0;
+                p_new[static_cast<size_t>(k)] =
+                    expr_ll * std::exp(mrf_weight * c_d);
+                col_sum += p_new[static_cast<size_t>(k)];
+            }
+            if (col_sum > 1e-100) {
+                for (int k = 0; k < n_clusters; ++k)
+                    p_new[static_cast<size_t>(k)] /= col_sum;
+            } else {
+                for (int k = 0; k < n_clusters; ++k)
+                    p_new[static_cast<size_t>(k)] = 1.0 / n_clusters;
+            }
+            double mol_max = 0.0;
+            for (int k = 0; k < n_clusters; ++k) {
+                const double d =
+                    std::abs(p_new[static_cast<size_t>(k)] - probs(k, i)) * confidence[i];
+                if (d > mol_max) mol_max = d;
+                probs(k, i) = static_cast<Scalar>(p_new[static_cast<size_t>(k)]);
+            }
+            if (mol_max > max_diff) max_diff = mol_max;
+            if (mol_max > 1e-7) ++n_changed;
+            if (mol_max >= tolerance) ++n_above_tol;
+        }
+
+        exprs.setZero();
+        for (int i = 0; i < n_mols; ++i) {
+            const int g0 = genes[i] - 1;
+            if (g0 < 0) continue;
+            for (int k = 0; k < n_clusters; ++k)
+                exprs(k, g0) += confidence[i] * probs(k, i);
+        }
+        for (int k = 0; k < n_clusters; ++k) {
+            const double norm = exprs.row(k).sum() + 1.0;
+            for (int g = 0; g < n_genes; ++g)
+                exprs(k, g) = (exprs(k, g) + 1.0) / norm;
+        }
+        out.diffs.push_back(max_diff);
+        out.change_fracs.push_back(static_cast<double>(n_changed) / n_mols);
+        above_tol_counts.push_back(n_above_tol);
+        out.above_tol_fracs.push_back(static_cast<double>(n_above_tol) / n_mols);
+        if (baysor::detail::mrf_quantile_stop_reached(above_tol_counts, n_mols, 21)) break;
+    }
+
+    exprs.setZero();
+    for (int i = 0; i < n_mols; ++i) {
+        const int g0 = genes[i] - 1;
+        if (g0 < 0) continue;
+        for (int k = 0; k < n_clusters; ++k)
+            exprs(k, g0) += confidence[i] * probs(k, i);
+    }
+    for (int k = 0; k < n_clusters; ++k) {
+        const double row_sum = exprs.row(k).sum();
+        if (row_sum > 0) exprs.row(k) /= row_sum;
+    }
+
+    out.exprs = std::move(exprs);
+    out.probs = std::move(probs);
+    out.assignment.resize(static_cast<size_t>(n_mols));
+    for (int i = 0; i < n_mols; ++i) {
+        int best_k = 0;
+        for (int k = 1; k < n_clusters; ++k)
+            if (out.probs(k, i) > out.probs(best_k, i)) best_k = k;
+        out.assignment[static_cast<size_t>(i)] = best_k + 1;
+    }
+    return out;
+}
+
+template <class Scalar>
+void expect_reference_matches(const MrfReference<Scalar>& ref,
+                              const baysor::ClusteringResult& res) {
+    ASSERT_EQ(ref.assignment, res.assignment);
+    ASSERT_EQ(ref.diffs, res.diffs);
+    ASSERT_EQ(ref.change_fracs, res.change_fracs);
+    ASSERT_EQ(ref.above_tol_fracs, res.above_tol_fracs);
+    ASSERT_EQ(ref.probs.rows(), res.assignment_probs.rows());
+    ASSERT_EQ(ref.probs.cols(), res.assignment_probs.cols());
+    for (Eigen::Index i = 0; i < ref.probs.size(); ++i)
+        ASSERT_EQ(static_cast<float>(ref.probs.data()[i]), res.assignment_probs.data()[i])
+            << "prob " << i;
+    ASSERT_EQ(ref.exprs.rows(), res.exprs.rows());
+    ASSERT_EQ(ref.exprs.cols(), res.exprs.cols());
+    for (Eigen::Index i = 0; i < ref.exprs.size(); ++i)
+        ASSERT_EQ(ref.exprs.data()[i], res.exprs.data()[i]) << "expr " << i;
+}
+
 // Non-negative, mostly sparse "co-occurrence-like" matrix with a few dominant,
 // well separated directions.
 Eigen::MatrixXd structured_matrix(int n, unsigned seed) {
@@ -243,6 +415,91 @@ TEST(Cov2Clust, MrfZeroInitGeneColumnProducesUniformProbabilities) {
     EXPECT_NEAR(result.assignment_probs(1, 0), 0.5, 1e-12);
 }
 
+// Storing the probabilities as float must not change the hard labels of a
+// small fixture relative to the same algorithm with double storage.
+TEST(MrfNeighbourCopy, FloatProbabilitiesKeepDoubleHardLabels) {
+    for (unsigned seed : {3u, 77u, 2026u}) {
+        const GridInput in = make_mrf_grid(20, 10, seed);
+        const int n_clusters = 4;
+        Eigen::MatrixXd init(n_clusters, 10);
+        for (int k = 0; k < n_clusters; ++k)
+            for (int g = 0; g < 10; ++g)
+                init(k, g) = 0.02 + 0.03 * (1 + (k * 10 + g) % 13);
+
+        const auto double_ref = mrf_reference<double>(
+            in.genes, in.adj, in.confidence, n_clusters, 0.01, 1.0, 30, init);
+        const auto float_ref = mrf_reference<float>(
+            in.genes, in.adj, in.confidence, n_clusters, 0.01, 1.0, 30, init);
+        PoolSizeGuard pool(4);
+        const auto result = baysor::cluster_molecules_on_mrf(
+            in.genes, in.adj, in.confidence, n_clusters, 0.01, 1.0, 30,
+            /*verbose=*/false, &init);
+
+        SCOPED_TRACE(seed);
+        EXPECT_EQ(double_ref.assignment, float_ref.assignment);
+        EXPECT_EQ(result.assignment, double_ref.assignment);
+        expect_reference_matches(float_ref, result);
+    }
+}
+
+TEST(MrfNeighbourCopy, QuantiseRoundsToNearestLevel) {
+    using baysor::detail::mrf_quantise;
+    EXPECT_EQ(mrf_quantise(0.0f), 0);
+    EXPECT_EQ(mrf_quantise(1.0f), 65535);
+    EXPECT_EQ(mrf_quantise(0.5f), 32768);
+    EXPECT_EQ(mrf_quantise(7.6e-6f), 0);
+    EXPECT_EQ(mrf_quantise(7.7e-6f), 1);
+    EXPECT_EQ(mrf_quantise(1.0000001f), 65535);
+    EXPECT_EQ(mrf_quantise(-1e-9f), 0);
+    EXPECT_EQ(mrf_quantise(std::numeric_limits<float>::quiet_NaN()), 0);
+    // Level 1 is the smallest non-zero neighbour value and lies above the 1e-5
+    // cut-off the double neighbour values had.
+    EXPECT_GT(1.0 / 65535.0, 1e-5);
+}
+
+// The wide molecule-ID instantiation (64-bit neighbour IDs, chosen above 2^31
+// molecules) indexes the 16-bit neighbour copy with 64-bit offsets and must
+// give the narrow result bit for bit.
+TEST(MrfNeighbourCopy, WideMoleculeIdsMatchNarrow) {
+    const GridInput in = make_mrf_grid(40, 12, 5);
+    baysor::AdjList<baysor::WideMoleculeIndex> wide;
+    wide.indptr = in.adj.indptr;
+    wide.indices.assign(in.adj.indices.begin(), in.adj.indices.end());
+    wide.weights = in.adj.weights;
+    for (int threads : {1, 4, 6}) {
+        PoolSizeGuard pool(threads);
+        const auto narrow_res = baysor::cluster_molecules_on_mrf(
+            in.genes, in.adj, in.confidence, 4, 0.01, 1.0, 60, false);
+        const auto wide_res = baysor::cluster_molecules_on_mrf<baysor::WideMoleculeIndex>(
+            in.genes, wide, in.confidence, 4, 0.01, 1.0, 60, false);
+        SCOPED_TRACE(threads);
+        expect_bitwise_equal(narrow_res, wide_res);
+    }
+}
+
+// The parallel E-step equals the serial reference bit for bit at 1, 4 and 6
+// threads.
+TEST(MrfNeighbourCopy, MatchesSerialReference) {
+    const GridInput in = make_mrf_grid(24, 6, 77);
+    const int n_clusters = 3;
+    Eigen::MatrixXd init(n_clusters, 6);
+    for (int k = 0; k < n_clusters; ++k)
+        for (int g = 0; g < 6; ++g)
+            init(k, g) = 0.03 + 0.05 * (1 + (k * 6 + g) % 11);
+
+    const auto reference = mrf_reference<float>(
+        in.genes, in.adj, in.confidence, n_clusters, 0.01, 1.3, 30, init);
+    ASSERT_EQ(reference.diffs.size(), 30u);
+    for (int threads : {1, 4, 6}) {
+        PoolSizeGuard pool(threads);
+        const auto result = baysor::cluster_molecules_on_mrf(
+            in.genes, in.adj, in.confidence, n_clusters, 0.01, 1.3, 30,
+            /*verbose=*/false, &init);
+        SCOPED_TRACE(threads);
+        expect_reference_matches(reference, result);
+    }
+}
+
 // The E-step, the convergence statistics and the M-step run in parallel and
 // must give bitwise identical results at any thread count.
 TEST(MrfClusteringParallel, ResultsDoNotDependOnThreadCount) {
@@ -255,7 +512,7 @@ TEST(MrfClusteringParallel, ResultsDoNotDependOnThreadCount) {
     }
     ASSERT_FALSE(ref.diffs.empty());
     ASSERT_EQ(ref.diffs.size(), ref.change_fracs.size());
-    for (int threads : {2, 3, 8}) {
+    for (int threads : {2, 3, 4, 6, 8}) {
         PoolSizeGuard pool(threads);
         auto res = baysor::cluster_molecules_on_mrf(in.genes, in.adj, in.confidence, 3, 0.01, 1.0, 300, false);
         SCOPED_TRACE(threads);

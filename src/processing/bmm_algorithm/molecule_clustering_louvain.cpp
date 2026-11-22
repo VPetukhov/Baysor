@@ -853,7 +853,7 @@ static ClusteringResult cluster_molecules_graph_backend(
     return ClusteringResult{
         Eigen::MatrixXd(),
         std::move(membership),
-        Eigen::MatrixXd(),
+        Eigen::MatrixXf(),
         std::move(summary.move_fracs),
         {},
         std::move(ncv_model)

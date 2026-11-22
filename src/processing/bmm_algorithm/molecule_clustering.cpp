@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <numeric>
 #include <vector>
@@ -31,6 +32,13 @@ bool mrf_quantile_stop_reached(const std::vector<std::int64_t>& above_tol_counts
         if (above_tol_counts[t] > max_count) return false;
     }
     return true;
+}
+
+std::uint16_t mrf_quantise(float p) {
+    constexpr std::uint16_t max_level = std::numeric_limits<std::uint16_t>::max();
+    if (!(p > 0.0f)) return 0;  // also NaN
+    if (p >= 1.0f) return max_level;
+    return static_cast<std::uint16_t>(static_cast<double>(p) * max_level + 0.5);
 }
 
 } // namespace detail
@@ -143,7 +151,7 @@ ClusteringResult cluster_molecules_on_mrf(
 
     // assignment_probs[k][i] = exprs[k][gene[i]], then column-normalize
     // (matches Julia's init_assignment_probs_inner)
-    Eigen::MatrixXd probs(n_clusters, n_mols);
+    Eigen::MatrixXf probs(n_clusters, n_mols);
     for (std::int64_t i = 0; i < n_mols; ++i) {
         int g0 = genes[i] - 1;
         double col_sum = 0.0;
@@ -187,7 +195,11 @@ ClusteringResult cluster_molecules_on_mrf(
         });
     };
 
-    Eigen::MatrixXd prev_probs(n_clusters, n_mols);
+    // The E-step reads the neighbours' probabilities of the previous iteration
+    // from a 16-bit copy (level = round(65535 p), cluster index fastest)
+    // instead of a second probability array.
+    constexpr double copy_levels = std::numeric_limits<std::uint16_t>::max();
+    std::vector<std::uint16_t> nbr_probs(static_cast<size_t>(n_clusters) * static_cast<size_t>(n_mols));
 
     std::vector<double> max_diffs;
     std::vector<double> change_fracs;
@@ -207,6 +219,11 @@ ClusteringResult cluster_molecules_on_mrf(
     std::vector<int> chunk_n_changed(static_cast<size_t>(n_chunks));
     std::vector<int> chunk_n_above_tol(static_cast<size_t>(n_chunks));
 
+    // Per-worker scratch for one molecule's new probabilities.
+    std::vector<std::vector<double>> new_probs(
+        static_cast<size_t>(thread_pool_size()),
+        std::vector<double>(static_cast<size_t>(n_clusters)));
+
     // Interactive progress bar for the EM loop (verbose + stderr is a TTY).
     std::unique_ptr<progress::Bar> progress_bar;
     if (verbose) progress_bar = std::make_unique<progress::Bar>("Molecule clustering", max_iters);
@@ -218,14 +235,20 @@ ClusteringResult cluster_molecules_on_mrf(
     bool converged = false;
     for (int iter = 0; iter < max_iters; ++iter) {
         n_iters_done = iter + 1;
-        probs.swap(prev_probs);  // the E-step overwrites every entry of probs
+        parallel_for_static(0, n_mols, [&](std::int64_t i) {
+            std::uint16_t* out =
+                nbr_probs.data() + static_cast<size_t>(i) * static_cast<size_t>(n_clusters);
+            for (int k = 0; k < n_clusters; ++k)
+                out[k] = detail::mrf_quantise(probs(k, i));
+        });
 
         // ---- E-step and convergence statistics (parallel over molecules) ----
         run_parallel_chunks(0, n_mols, mol_chunk, Scheduling::Dynamic,
-                            [&](std::int64_t chunk_begin, std::int64_t chunk_end, int) {
+                            [&](std::int64_t chunk_begin, std::int64_t chunk_end, int worker) {
             double chunk_max = 0.0;
             int chunk_changed = 0;
             int chunk_above_tol = 0;
+            std::vector<double>& p_new = new_probs[static_cast<size_t>(worker)];
             for (std::int64_t i = chunk_begin; i < chunk_end; ++i) {
                 int  g0    = genes[static_cast<std::size_t>(i)] - 1;  // 0-based gene (< 0 if missing)
                 const typename AdjList<IdxT>::Offset start = adj_list.indptr[i];
@@ -236,33 +259,40 @@ ClusteringResult cluster_molecules_on_mrf(
 
                 double col_sum = 0.0;
                 for (int k = 0; k < n_clusters; ++k) {
-                    // MRF term: weighted sum of neighbor probabilities for cluster k
+                    // MRF term: weighted sum of the neighbours' previous
+                    // probabilities. Level 0 adds nothing, which replaces the
+                    // 1e-5 cut-off of the double values.
                     double c_d = 0.0;
                     for (typename AdjList<IdxT>::Offset j = 0; j < n_nb; ++j) {
-                        double a_p = prev_probs(k, nb_ids[j]);
-                        if (a_p > 1e-5) c_d += nb_wt[j] * a_p;
+                        const std::uint16_t level = nbr_probs[
+                            static_cast<size_t>(nb_ids[j]) * static_cast<size_t>(n_clusters) +
+                            static_cast<size_t>(k)];
+                        c_d += nb_wt[j] * level;
                     }
-                    double mrf_prior = std::exp(mrf_weight * c_d);
+                    double mrf_prior = std::exp(mrf_weight * (c_d / copy_levels));
 
                     // Expression likelihood (skip if gene unknown)
                     double expr_ll = (g0 >= 0) ? exprs(k, g0) : 1.0;
-                    probs(k, i) = expr_ll * mrf_prior;
-                    col_sum    += probs(k, i);
+                    p_new[static_cast<size_t>(k)] = expr_ll * mrf_prior;
+                    col_sum += p_new[static_cast<size_t>(k)];
                 }
 
                 // Normalize column
                 if (col_sum > 1e-100) {
-                    for (int k = 0; k < n_clusters; ++k) probs(k, i) /= col_sum;
+                    for (int k = 0; k < n_clusters; ++k) p_new[static_cast<size_t>(k)] /= col_sum;
                 } else {
-                    for (int k = 0; k < n_clusters; ++k) probs(k, i) = 1.0 / n_clusters;
+                    for (int k = 0; k < n_clusters; ++k) p_new[static_cast<size_t>(k)] = 1.0 / n_clusters;
                 }
 
-                // Largest confidence-weighted probability change of this molecule
+                // Largest confidence-weighted probability change of this
+                // molecule; probs still holds its previous value.
                 double conf = confidence[static_cast<std::size_t>(i)];
                 double mol_max = 0.0;
                 for (int k = 0; k < n_clusters; ++k) {
-                    double d = std::abs(probs(k, i) - prev_probs(k, i)) * conf;
+                    const double new_p = p_new[static_cast<size_t>(k)];
+                    double d = std::abs(new_p - probs(k, i)) * conf;
                     if (d > mol_max) mol_max = d;
+                    probs(k, i) = static_cast<float>(new_p);
                 }
                 if (mol_max > chunk_max) chunk_max = mol_max;
                 if (mol_max > 1e-7) ++chunk_changed;
