@@ -150,6 +150,12 @@ struct RunOptions {
 /// Parse scale_std: "25%" relative to scale, or absolute number like "5.0"
 double parse_scale_std(const std::string& scale_std, double scale);
 
+/// Upper bound on the genes-driven part of the automatic NCV neighbourhood
+/// (`n_genes / 10`). Panels above 4,000 genes therefore default to k = 400;
+/// a larger `min_molecules_per_cell` still wins, and an explicit k is never
+/// capped.
+inline constexpr int kNcvMaxAutoNeighbors = 400;
+
 /// Fill in default parameter values derived from min_molecules_per_cell.
 /// Throws if required info not available.
 /// `n_molecules` is 64-bit: derived counts are computed in 64 bits and

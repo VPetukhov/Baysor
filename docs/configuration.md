@@ -126,7 +126,7 @@ the compatibility forms above; explicit CLI flags override both.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `gene_composition_neighborhood` | int | `0` | Spatial neighbors for NCVs; auto = `max(n_genes / 10, m, 3)`. |
+| `gene_composition_neighborhood` | int | `0` | Spatial neighbors for NCVs; auto = `max(min(n_genes / 10, 400), m, 3)`, so panels above 4,000 genes use k = 400. |
 | `gene_composition_neigborhood` | int | — | Julia-era misspelling, still accepted; the correctly spelled key takes precedence. |
 | `min_pixels_per_cell` | int | `15` | Accepted for compatibility; unused by the C++ pipeline. |
 | `max_plot_size` | int | `3000` | Accepted for compatibility; unused since the reports have fixed [pixel budgets](reports.md#size-bound-and-cost). |
