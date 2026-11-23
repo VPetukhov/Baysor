@@ -118,6 +118,23 @@ All notable changes to the C++ line of Baysor are documented here.
   GiB with default settings and from 344 to 289 GiB with `--cluster-method
   none --skip-ncv-color`. No algorithm, precision or default changed; outputs
   are byte-identical.
+- Lower peak memory in the segmentation, confidence, graph and clustering
+  stages, with byte-identical results. The history vote builds its result
+  without a copy and runs after the loop scratch, the replaced assignment
+  and the assignment history are released; the segmentation keeps one
+  position matrix and lends it the input coordinates for the loop (restored
+  bit for bit afterwards); one copy of the molecule-cluster labels instead
+  of three; the confidence step's nearest-neighbour distances are released
+  after the scale check unless `--plot` needs them. The confidence step
+  hands its position matrix to the graph build and drops its edge list when
+  the segmentation graph has to recompute it (jittered duplicates), the
+  graph build frees its position matrix before the CSR build, and the MRF
+  clustering computes the confidence-weighted neighbour weights per visit
+  instead of keeping a per-edge mirror and frees the gene co-occurrence
+  matrices before the EM. Inferred for a whole Atera kidney slide, the peak
+  falls from 289 to 232 GiB with `--cluster-method none --skip-ncv-color` and
+  from 305 to 237 GiB with default settings (-20 % and -22 %); the MRF
+  clustering takes about 5 % more CPU per EM iteration.
 
 ### Added
 

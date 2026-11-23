@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -498,6 +499,98 @@ TEST(MrfNeighbourCopy, MatchesSerialReference) {
         SCOPED_TRACE(threads);
         expect_reference_matches(reference, result);
     }
+}
+
+// FNV-1a digest of everything a clustering run returns (labels, float
+// probabilities, profiles, traces). Recorded as a test property so that two
+// builds can be compared on the same fixtures.
+std::string clustering_digest(const baysor::ClusteringResult& r) {
+    std::uint64_t h = 1469598103934665603ull;
+    auto mix = [&h](const void* data, std::size_t n) {
+        const auto* b = static_cast<const unsigned char*>(data);
+        for (std::size_t i = 0; i < n; ++i) { h ^= b[i]; h *= 1099511628211ull; }
+    };
+    mix(r.assignment.data(), r.assignment.size() * sizeof(int));
+    mix(r.assignment_probs.data(), static_cast<std::size_t>(r.assignment_probs.size()) * sizeof(float));
+    mix(r.exprs.data(), static_cast<std::size_t>(r.exprs.size()) * sizeof(double));
+    mix(r.diffs.data(), r.diffs.size() * sizeof(double));
+    mix(r.change_fracs.data(), r.change_fracs.size() * sizeof(double));
+    mix(r.above_tol_fracs.data(), r.above_tol_fracs.size() * sizeof(double));
+    char buf[17];
+    std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(h));
+    return buf;
+}
+
+baysor::AdjList<baysor::WideMoleculeIndex> widen(const AdjList& adj) {
+    baysor::AdjList<baysor::WideMoleculeIndex> wide;
+    wide.indptr = adj.indptr;
+    wide.indices.assign(adj.indices.begin(), adj.indices.end());
+    wide.weights = adj.weights;
+    return wide;
+}
+
+// The E-step computes edge weight x neighbour confidence per visit instead of
+// reading a per-edge mirror of the adjacency list. Run to convergence, the
+// EM must equal the serial reference (which keeps the mirror, the arithmetic
+// of earlier versions) bit for bit at 1, 2 and 6 threads, with narrow and
+// wide molecule IDs; the hash-initialised and the ICA-initialised runs
+// (whose gene-pair matrices are now released before the EM) must not depend
+// on the thread count or the ID type either.
+TEST(MrfClusteringIdentity, NeighbourWeightsOnTheFlyMatchTheMirrorReference) {
+    struct Case { int side, n_genes; unsigned seed; int n_clusters; double mrf_weight; };
+    const Case cases[] = {{80, 40, 17, 3, 1.0}, {40, 12, 5, 4, 1.3}};
+    for (const auto& c : cases) {
+        const GridInput in = make_mrf_grid(c.side, c.n_genes, c.seed);
+        const auto wide_adj = widen(in.adj);
+        Eigen::MatrixXd init(c.n_clusters, c.n_genes);
+        for (int k = 0; k < c.n_clusters; ++k)
+            for (int g = 0; g < c.n_genes; ++g)
+                init(k, g) = 0.03 + 0.05 * (1 + (k * c.n_genes + g) % 11);
+        const auto reference = mrf_reference<float>(
+            in.genes, in.adj, in.confidence, c.n_clusters, 0.01, c.mrf_weight, 400, init);
+        ASSERT_LT(reference.diffs.size(), 400u);  // converged by the quantile stop
+        std::string hash_digest;
+        for (int threads : {1, 2, 6}) {
+            PoolSizeGuard pool(threads);
+            SCOPED_TRACE("side " + std::to_string(c.side) + ", threads " + std::to_string(threads));
+            const auto narrow = baysor::cluster_molecules_on_mrf(
+                in.genes, in.adj, in.confidence, c.n_clusters, 0.01, c.mrf_weight, 400, false, &init);
+            expect_reference_matches(reference, narrow);
+            const auto wide = baysor::cluster_molecules_on_mrf<baysor::WideMoleculeIndex>(
+                in.genes, wide_adj, in.confidence, c.n_clusters, 0.01, c.mrf_weight, 400, false, &init);
+            expect_bitwise_equal(narrow, wide);
+
+            const auto hash_narrow = baysor::cluster_molecules_on_mrf(
+                in.genes, in.adj, in.confidence, c.n_clusters, 0.01, c.mrf_weight, 400, false);
+            const auto hash_wide = baysor::cluster_molecules_on_mrf<baysor::WideMoleculeIndex>(
+                in.genes, wide_adj, in.confidence, c.n_clusters, 0.01, c.mrf_weight, 400, false);
+            expect_bitwise_equal(hash_narrow, hash_wide);
+            if (hash_digest.empty()) hash_digest = clustering_digest(hash_narrow);
+            EXPECT_EQ(clustering_digest(hash_narrow), hash_digest);
+            if (threads == 1) {
+                const std::string key = "side" + std::to_string(c.side);
+                ::testing::Test::RecordProperty(key + "_init", clustering_digest(narrow));
+                ::testing::Test::RecordProperty(key + "_hash", hash_digest);
+            }
+        }
+    }
+
+    const GridInput ica = make_ica_domains(40, 16, 3);
+    const auto ica_wide_adj = widen(ica.adj);
+    std::string ica_digest;
+    for (int threads : {1, 2, 6}) {
+        PoolSizeGuard pool(threads);
+        SCOPED_TRACE("ICA, threads " + std::to_string(threads));
+        const auto narrow = baysor::cluster_molecules_ica(
+            ica.genes, ica.adj, ica.confidence, 4, 0.01, 1.0, 400, false);
+        const auto wide = baysor::cluster_molecules_ica<baysor::WideMoleculeIndex>(
+            ica.genes, ica_wide_adj, ica.confidence, 4, 0.01, 1.0, 400, false);
+        expect_bitwise_equal(narrow, wide);
+        if (ica_digest.empty()) ica_digest = clustering_digest(narrow);
+        EXPECT_EQ(clustering_digest(narrow), ica_digest);
+        EXPECT_GT(assert_labels_in_range(narrow.assignment, 1, 4), 1);
+    }
+    ::testing::Test::RecordProperty("ica", ica_digest);
 }
 
 // The E-step, the convergence statistics and the M-step run in parallel and

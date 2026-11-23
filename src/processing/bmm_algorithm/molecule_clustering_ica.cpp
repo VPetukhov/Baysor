@@ -5,6 +5,7 @@
 
 #include "baysor/processing/bmm_algorithm/molecule_clustering.h"
 #include "baysor/reporting/color_utils.h"
+#include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
 
 #include <Eigen/Dense>
@@ -422,6 +423,12 @@ ClusteringResult cluster_molecules_ica(
     } catch (...) {
         spdlog::warn("ICA failed, falling back to hash initialization."); // GCOVR_EXCL_LINE: nothing throws non-std exceptions
     }
+
+    // The gene-pair matrices are not read by the EM: release them (and return
+    // the pages of their construction to the OS) before its arrays exist.
+    cor_mat = Eigen::MatrixXd();
+    SpMat().swap(sparse_cor_mat);
+    release_free_heap();
 
     // Core EM with ICA init (or nullptr → hash fallback)
     return cluster_molecules_on_mrf(

@@ -1331,6 +1331,76 @@ TEST(Cov3Data_GraphReuse, PrecomputedEdgesPreserveGlobalRngStream) {
     expect_same_csr(reused_segmentation, direct_segmentation);
 }
 
+// estimate_confidence_details hands its position matrix to the graph build
+// and, when the duplicates were jittered (the segmentation graph then
+// recomputes its edges), releases the edge list before the noise fit. The
+// confidence, the kNN distances, the draw count and the global RNG stream
+// must be those of the step-by-step computation it replaces; the returned
+// edges are empty with duplicates and complete without (narrow and wide).
+template<class IdxT>
+void check_confidence_details_against_steps(const baysor::MoleculeData& data, bool with_prior) {
+    baysor_test::GlobalRngGuard rng_guard;
+    const int nn_id = 3;
+    baysor::reset_global_xoshiro_rng(5);
+    const Eigen::MatrixXd pos = data.position_matrix();
+    const auto ref_dists = baysor::knn_kth_distances<IdxT>(pos, nn_id + 1, nn_id);
+    const auto ref_edges = baysor::compute_molecule_adjacency<IdxT>(data);
+    const auto ref_adj = baysor::build_molecule_graph_from_edges<IdxT>(ref_edges, data.n_molecules());
+    std::vector<double> min_conf;
+    if (with_prior) {
+        for (int s : data.prior_segmentation) min_conf.push_back(s > 0 ? 0.25 : 0.0);
+    }
+    const auto ref_fit = baysor::fit_noise_probabilities<IdxT>(
+        ref_dists, ref_adj, with_prior ? &min_conf : nullptr, 10000, 0.005, false);
+    const double ref_next = baysor::global_xoshiro_rng().rand_float64();
+
+    baysor::reset_global_xoshiro_rng(5);
+    auto details = baysor::estimate_confidence_details<IdxT>(data, nn_id, /*prior_confidence=*/0.5);
+    const double next = baysor::global_xoshiro_rng().rand_float64();
+
+    EXPECT_EQ(next, ref_next);
+    EXPECT_EQ(details.edge_lengths, ref_dists);
+    EXPECT_EQ(details.nn_id, nn_id);
+    EXPECT_EQ(details.adjacency.normalize_rng_draws, ref_edges.normalize_rng_draws);
+    ASSERT_EQ(details.fit_result.assignment_probs.rows(), ref_fit.assignment_probs.rows());
+    ASSERT_EQ(details.fit_result.assignment_probs.cols(), ref_fit.assignment_probs.cols());
+    for (Eigen::Index i = 0; i < ref_fit.assignment_probs.size(); ++i) {
+        ASSERT_EQ(details.fit_result.assignment_probs.data()[i], ref_fit.assignment_probs.data()[i]) << i;
+    }
+    EXPECT_EQ(details.fit_result.assignment, ref_fit.assignment);
+    EXPECT_EQ(details.fit_result.signal_mu, ref_fit.signal_mu);
+    EXPECT_EQ(details.fit_result.noise_mu, ref_fit.noise_mu);
+    if (ref_edges.normalize_rng_draws != 0) {
+        EXPECT_TRUE(details.adjacency.edge_src.empty());
+        EXPECT_TRUE(details.adjacency.edge_dst.empty());
+        EXPECT_TRUE(details.adjacency.edge_dists.empty());
+    } else {
+        EXPECT_EQ(details.adjacency.edge_src, ref_edges.edge_src);
+        EXPECT_EQ(details.adjacency.edge_dst, ref_edges.edge_dst);
+        EXPECT_EQ(details.adjacency.edge_dists, ref_edges.edge_dists);
+    }
+}
+
+TEST(Cov3Data_GraphReuse, ConfidenceDetailsMatchTheStepByStepComputation) {
+    const auto dups = make_reuse_duplicates();
+    auto dups_prior = dups;
+    for (int i = 0; i < dups.n_molecules(); ++i) dups_prior.prior_segmentation.push_back(i % 3);
+    {
+        baysor_test::GlobalRngGuard rng_guard;
+        baysor::reset_global_xoshiro_rng(5);
+        ASSERT_GT(baysor::compute_molecule_adjacency(dups).normalize_rng_draws, 0);
+    }
+    for (int threads : {1, 4}) {
+        baysor_test::PoolSizeGuard pool(threads);
+        SCOPED_TRACE("threads " + std::to_string(threads));
+        check_confidence_details_against_steps<baysor::NarrowMoleculeIndex>(dups, false);
+        check_confidence_details_against_steps<baysor::WideMoleculeIndex>(dups, false);
+        check_confidence_details_against_steps<baysor::NarrowMoleculeIndex>(dups_prior, true);
+        check_confidence_details_against_steps<baysor::NarrowMoleculeIndex>(make_reuse_grid(), false);
+        check_confidence_details_against_steps<baysor::WideMoleculeIndex>(make_reuse_grid(), false);
+    }
+}
+
 TEST(Cov3Data_GraphReuse, ConfidenceDetailsAdjacencyBuildsSameGraph) {
     // The confidence step returns the edges it computed; the segmentation
     // graph built from them equals the graph built directly.

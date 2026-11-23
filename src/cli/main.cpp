@@ -1,7 +1,4 @@
 #include <third_party/CLI11.hpp>
-#if defined(__GLIBC__)
-#include <malloc.h>
-#endif
 #include "baysor/utils/docs_links.h"
 #include <spdlog/spdlog.h>
 #include <spdlog/sinks/basic_file_sink.h>
@@ -67,16 +64,6 @@ using namespace baysor;
 #ifndef BAYSOR_GIT_COMMIT
 #define BAYSOR_GIT_COMMIT "unknown"
 #endif
-
-/// Return freed heap pages to the OS. The pipeline frees large per-molecule
-/// arrays at stage boundaries; the allocator otherwise keeps their pages
-/// resident and every later stage runs that much higher. A no-op where the
-/// allocator has no such call.
-static void release_free_heap() {
-#if defined(__GLIBC__)
-    malloc_trim(0);
-#endif
-}
 
 // Thread-pool size: --threads (or config `threads`), else OMP_NUM_THREADS
 // (kept for existing scripts), else the physical cores.

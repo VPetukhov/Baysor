@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -85,23 +86,6 @@ ClusteringResult cluster_molecules_on_mrf(
     // probability change is >= tolerance and stops after this many consecutive
     // iterations with at most 0.1 % of them.
     constexpr int stop_window = 21;
-
-    // ------------------------------------------------------------------
-    // Step 0: Pre-multiply adj weights by neighbor confidence
-    //   adj_weights_conf[i][j] = original_weight[i][j] * confidence[neighbor[j]]
-    // Stored as a flat mirror of adj_list (same indptr).
-    // ------------------------------------------------------------------
-    std::vector<double> adj_w_conf(static_cast<std::size_t>(adj_list.nnz()));
-    for (std::int64_t i = 0; i < n_mols; ++i) {
-        const typename AdjList<IdxT>::Offset start = adj_list.indptr[i];
-        const typename AdjList<IdxT>::Offset end   = adj_list.indptr[i + 1];
-        const IdxT*    nb  = adj_list.indices.data() + start;
-        const double*  wt  = adj_list.weights.data()  + start;
-        double*        out = adj_w_conf.data()         + start;
-        for (typename AdjList<IdxT>::Offset j = 0; j < end - start; ++j) {
-            out[j] = wt[j] * confidence[static_cast<std::size_t>(nb[j])];
-        }
-    }
 
     // ------------------------------------------------------------------
     // Step 1: Initialize expression profiles
@@ -197,9 +181,21 @@ ClusteringResult cluster_molecules_on_mrf(
 
     // The E-step reads the neighbours' probabilities of the previous iteration
     // from a 16-bit copy (level = round(65535 p), cluster index fastest)
-    // instead of a second probability array.
+    // instead of a second probability array. Each molecule's record starts
+    // with its confidence (a double, written once), so the E-step reads a
+    // neighbour's confidence and levels from one cache line; the neighbour
+    // weight (edge weight x neighbour confidence) is then computed per visit
+    // instead of being kept in a per-edge mirror of the adjacency list.
+    // Records are 8-byte aligned: 4 slots of confidence, then the levels
+    // padded to a multiple of 4 slots.
     constexpr double copy_levels = std::numeric_limits<std::uint16_t>::max();
-    std::vector<std::uint16_t> nbr_probs(static_cast<size_t>(n_clusters) * static_cast<size_t>(n_mols));
+    constexpr size_t conf_slots = sizeof(double) / sizeof(std::uint16_t);
+    const size_t rec_len = conf_slots + (static_cast<size_t>(n_clusters) + conf_slots - 1) / conf_slots * conf_slots;
+    std::vector<std::uint16_t> nbr_recs(rec_len * static_cast<size_t>(n_mols));
+    parallel_for_static(0, n_mols, [&](std::int64_t i) {
+        std::memcpy(nbr_recs.data() + static_cast<size_t>(i) * rec_len,
+                    &confidence[static_cast<std::size_t>(i)], sizeof(double));
+    });
 
     std::vector<double> max_diffs;
     std::vector<double> change_fracs;
@@ -223,6 +219,9 @@ ClusteringResult cluster_molecules_on_mrf(
     std::vector<std::vector<double>> new_probs(
         static_cast<size_t>(thread_pool_size()),
         std::vector<double>(static_cast<size_t>(n_clusters)));
+    // Per-worker scratch for one molecule's neighbour weights: edge weight x
+    // neighbour confidence, the same double product the per-edge mirror held.
+    std::vector<std::vector<double>> nb_weights(static_cast<size_t>(thread_pool_size()));
 
     // Interactive progress bar for the EM loop (verbose + stderr is a TTY).
     std::unique_ptr<progress::Bar> progress_bar;
@@ -236,8 +235,7 @@ ClusteringResult cluster_molecules_on_mrf(
     for (int iter = 0; iter < max_iters; ++iter) {
         n_iters_done = iter + 1;
         parallel_for_static(0, n_mols, [&](std::int64_t i) {
-            std::uint16_t* out =
-                nbr_probs.data() + static_cast<size_t>(i) * static_cast<size_t>(n_clusters);
+            std::uint16_t* out = nbr_recs.data() + static_cast<size_t>(i) * rec_len + conf_slots;
             for (int k = 0; k < n_clusters; ++k)
                 out[k] = detail::mrf_quantise(probs(k, i));
         });
@@ -249,13 +247,22 @@ ClusteringResult cluster_molecules_on_mrf(
             int chunk_changed = 0;
             int chunk_above_tol = 0;
             std::vector<double>& p_new = new_probs[static_cast<size_t>(worker)];
+            std::vector<double>& nb_wt_buf = nb_weights[static_cast<size_t>(worker)];
             for (std::int64_t i = chunk_begin; i < chunk_end; ++i) {
                 int  g0    = genes[static_cast<std::size_t>(i)] - 1;  // 0-based gene (< 0 if missing)
                 const typename AdjList<IdxT>::Offset start = adj_list.indptr[i];
                 const typename AdjList<IdxT>::Offset end   = adj_list.indptr[i + 1];
                 const IdxT*    nb_ids = adj_list.indices.data() + start;
-                const double*  nb_wt  = adj_w_conf.data()        + start;
+                const double*  wt     = adj_list.weights.data() + start;
                 const typename AdjList<IdxT>::Offset n_nb = end - start;
+                if (nb_wt_buf.size() < static_cast<size_t>(n_nb)) nb_wt_buf.resize(static_cast<size_t>(n_nb));
+                double* const nb_wt = nb_wt_buf.data();
+                for (typename AdjList<IdxT>::Offset j = 0; j < n_nb; ++j) {
+                    double nb_conf;
+                    std::memcpy(&nb_conf, nbr_recs.data() + static_cast<size_t>(nb_ids[j]) * rec_len,
+                                sizeof(double));
+                    nb_wt[j] = wt[j] * nb_conf;
+                }
 
                 double col_sum = 0.0;
                 for (int k = 0; k < n_clusters; ++k) {
@@ -264,9 +271,8 @@ ClusteringResult cluster_molecules_on_mrf(
                     // 1e-5 cut-off of the double values.
                     double c_d = 0.0;
                     for (typename AdjList<IdxT>::Offset j = 0; j < n_nb; ++j) {
-                        const std::uint16_t level = nbr_probs[
-                            static_cast<size_t>(nb_ids[j]) * static_cast<size_t>(n_clusters) +
-                            static_cast<size_t>(k)];
+                        const std::uint16_t level = nbr_recs[
+                            static_cast<size_t>(nb_ids[j]) * rec_len + conf_slots + static_cast<size_t>(k)];
                         c_d += nb_wt[j] * level;
                     }
                     double mrf_prior = std::exp(mrf_weight * (c_d / copy_levels));

@@ -1,5 +1,9 @@
 #include "baysor/utils/general.h"
 
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
+
 #include <cassert>
 #include <cmath>
 #include <limits>
@@ -7,6 +11,12 @@
 #include <string>
 
 namespace baysor {
+
+void release_free_heap() {
+#if defined(__GLIBC__)
+    malloc_trim(0);
+#endif
+}
 
 namespace {
 Xoshiro256pp& global_rng_storage() {

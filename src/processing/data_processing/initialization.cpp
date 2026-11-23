@@ -162,9 +162,12 @@ AdjList<IdxT> build_molecule_graph(
     // adjacency is built so that it does not sit in the peak.
     precomputed_edges.reset();
 
-    return build_molecule_graph_from_edges<IdxT>(
-        adjacency_list<IdxT>(data.position_matrix(), filter, /*n_mads=*/2.0, /*k_adj=*/5, type),
-        data.n_molecules());
+    // Two statements, not a nested call: the by-value position matrix of
+    // adjacency_list() lives until the end of the full expression, so in a
+    // nested call it would still be alive while the CSR is built.
+    const AdjacencyResult<IdxT> edges =
+        adjacency_list<IdxT>(data.position_matrix(), filter, /*n_mads=*/2.0, /*k_adj=*/5, type);
+    return build_molecule_graph_from_edges<IdxT>(edges, data.n_molecules());
 }
 
 // ============================================================================

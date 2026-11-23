@@ -1,5 +1,6 @@
 #include "baysor/processing/data_processing/noise_estimation.h"
 #include "baysor/processing/data_processing/initialization.h"
+#include "baysor/processing/data_processing/triangulation.h"
 #include "baysor/processing/utils/utils.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/utils/general.h"
@@ -307,9 +308,20 @@ ConfidenceEstimationDetails<IdxT> estimate_confidence_details(
     std::vector<double> mean_dists = knn_kth_distances<IdxT>(pos, nn_id + 1, nn_id);
 
     // Build molecule graph (unfiltered, matching Julia); the edges are
-    // returned for reuse by the segmentation graph
-    auto adj_edges = compute_molecule_adjacency<IdxT>(data);
+    // returned for reuse by the segmentation graph. This is
+    // compute_molecule_adjacency() on the matrix above, which is not read
+    // again: hand it over instead of building a second one.
+    auto adj_edges = adjacency_list<IdxT>(std::move(pos), /*filter=*/false, /*n_mads=*/2.0,
+                                          /*k_adj=*/5, AdjacencyType::Auto);
     auto adj_list = build_molecule_graph_from_edges<IdxT>(adj_edges, n);
+    // With jittered duplicates the segmentation graph recomputes its edges
+    // (build_molecule_graph() looks at the draw count only), so the edge
+    // list is dead from here on: release it before the noise-model fit.
+    if (adj_edges.normalize_rng_draws != 0) {
+        std::vector<IdxT>().swap(adj_edges.edge_src);
+        std::vector<IdxT>().swap(adj_edges.edge_dst);
+        std::vector<double>().swap(adj_edges.edge_dists);
+    }
 
     // Compute min_confidence from prior segmentation if available
     std::vector<double> min_conf;

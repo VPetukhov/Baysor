@@ -23,6 +23,14 @@ inline float fmin(float a, float b) { return a < b ? a : b; }
 inline int imax(int a, int b) { return a > b ? a : b; }
 inline int imin(int a, int b) { return a < b ? a : b; }
 
+// --- Memory ---
+
+/// Return freed heap pages to the OS. The pipeline frees large per-molecule
+/// arrays at stage boundaries; the allocator otherwise keeps their pages
+/// resident and every later stage runs that much higher. A no-op where the
+/// allocator has no such call (outside glibc).
+void release_free_heap();
+
 // --- Checked buffer sizes ---
 
 /// `width * height` pixels of an image window as std::size_t, without the
