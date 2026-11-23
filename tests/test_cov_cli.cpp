@@ -15,7 +15,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -23,6 +25,7 @@
 #include <string>
 #include <vector>
 
+#include "baysor/data_loading/data.h"
 #include "baysor/utils/thread_pool.h"
 #include "test_cov_helpers.h"
 
@@ -700,6 +703,60 @@ TEST(Cov5CliRun, ExpectedCountsParquetAndTsvFiles) {
                      " --skip-ncv-color --no-expected-counts -o '" + off.string() + "'");
     ASSERT_TRUE(cli_success(r));
     EXPECT_FALSE(fs::exists(off / "feature_matrix_expected.h5"));
+}
+
+// cmd_run releases MoleculeData's coordinates for the segmentation loop and
+// restores them from the loop's position matrix afterwards. The molecule
+// table must carry the input coordinates bit for bit (2D and 3D; with MRF
+// clustering and a checkpoint every iteration, whose payload swaps the
+// cluster labels).
+TEST(Cov5CliRun, CoordinatesAreRestoredBitForBitAfterTheSegmentation) {
+    for (bool with_z : {false, true}) {
+        SCOPED_TRACE(with_z ? "3D" : "2D");
+        TempDir tmp(with_z ? "run_coords3d" : "run_coords2d");
+        std::mt19937 rng(5);
+        std::uniform_real_distribution<double> jit(-2.0, 2.0);
+        std::vector<std::string> xs, ys, zs;
+        auto text = [](double v) {
+            char buf[40];
+            std::snprintf(buf, sizeof(buf), "%.17g", v);
+            return std::string(buf);
+        };
+        std::ofstream f(tmp.path / "mols.csv");
+        f << "x,y,gene" << (with_z ? ",z" : "") << "\n";
+        static const char* kGenes[] = {"GeneA", "GeneB", "GeneC", "GeneD"};
+        for (int c = 0; c < 4; ++c) {
+            for (int i = 0; i < 50; ++i) {
+                xs.push_back(text(10.0 + 20.0 * (c % 2) + jit(rng) / 3.0));
+                ys.push_back(text(10.0 + 20.0 * (c / 2) + jit(rng) / 7.0));
+                if (with_z) zs.push_back(text(1.0 + jit(rng) / 11.0));
+                f << xs.back() << "," << ys.back() << "," << kGenes[(c + i % 2) % 4];
+                if (with_z) f << "," << zs.back();
+                f << "\n";
+            }
+        }
+        f.close();
+        const fs::path out = tmp.path / "seg";
+        const auto r = run_cli(tmp, "run '" + (tmp.path / "mols.csv").string() +
+                                        "' -m 10 -s 2.5 --iters 55 --n-clusters 2 --output-style parquet"
+                                        " --skip-ncv-color --checkpoint-interval 0.001s -t 2 -o '" +
+                                        out.string() + "'");
+        ASSERT_TRUE(cli_success(r));
+        EXPECT_NE(r.out.find("Checkpoint saved after segmentation iteration"), std::string::npos) << r.out;
+
+        auto expect_column = [&](const std::string& name, const std::vector<std::string>& values) {
+            const auto got = baysor::read_double_column((out / "molecules.parquet").string(), name);
+            ASSERT_EQ(got.size(), values.size()) << name;
+            for (std::size_t i = 0; i < values.size(); ++i) {
+                const double want = std::strtod(values[i].c_str(), nullptr);
+                ASSERT_EQ(std::memcmp(&got[i], &want, sizeof(double)), 0)
+                    << name << "[" << i << "]: " << text(got[i]) << " vs " << values[i];
+            }
+        };
+        expect_column("x", xs);
+        expect_column("y", ys);
+        if (with_z) expect_column("z", zs);
+    }
 }
 
 // ============================================================================

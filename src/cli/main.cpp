@@ -706,6 +706,9 @@ int cmd_run(
         // parameters. Release them before the graph stage.
         conf_details.fit_result.assignment_probs = Eigen::MatrixXd();
         std::vector<int>().swap(conf_details.fit_result.assignment);
+        // The nearest-neighbour distances were read by the check above; only
+        // the HTML report reads them again.
+        if (!plot) std::vector<double>().swap(conf_details.edge_lengths);
 
         // Build molecule adjacency graph (MRF), reusing the Delaunay edges of the
         // confidence step. Not needed when the segmentation is restored.
@@ -733,7 +736,6 @@ int cmd_run(
         // Produces a coarse compatibility prior for segmentation; the default
         // ICA/MRF path matches Julia, while alternative methods plug into the
         // same dispatcher and downstream contract.
-        std::vector<int> mol_clusters;
         std::optional<ClusteringResult> clustering_result;
         ClusteringOptions clustering_opts;
         clustering_opts.method = opts.segmentation.cluster_method;
@@ -750,7 +752,6 @@ int cmd_run(
         if (resume_stage != CheckpointStage::None) {
             clustering_result = read_clustering_section(checkpoints.reader(), data.n_molecules());
             if (clustering_result && !clustering_result->assignment.empty()) {
-                mol_clusters = clustering_result->assignment;
                 spdlog::info("Molecule clusters restored from the checkpoint.");
             }
         } else {
@@ -777,7 +778,6 @@ int cmd_run(
                     clustering_opts, /*verbose=*/true
                 );
                 if (clustering_result && !clustering_result->assignment.empty()) {
-                    mol_clusters = clustering_result->assignment;  // 1-based cluster IDs
                     spdlog::info("Molecule clustering complete.");
                 }
                 run_control::test_fail_point("clustering");
@@ -796,6 +796,13 @@ int cmd_run(
         if (clustering_result) clustering_result->assignment_probs = Eigen::MatrixXf();
         release_free_heap();
 
+        // Molecule clusters (1-based cluster IDs): the clustering result's own
+        // labels, not a copy. During the segmentation they are lent to the BMM
+        // state (see below), so nothing may read them while bmm() runs.
+        static const std::vector<int> kNoClusters;
+        const std::vector<int>& mol_clusters =
+            (clustering_result && !clustering_result->assignment.empty()) ? clustering_result->assignment
+                                                                         : kNoClusters;
         // Molecule clusters of the cell stats (an input `cluster` column without clustering)
         const std::vector<int>& cluster_per_molecule = mol_clusters.empty() ? data.cluster : mol_clusters;
 
@@ -815,9 +822,16 @@ int cmd_run(
             auto bm_data = initialize_bmm_data<N, IdxT>(
                 data, std::move(adj_list), n_cells, scale, scale_std, psc, min_mols, /*verbose=*/true);
 
-            // Wire molecule clusters into BmmData
-            if (!mol_clusters.empty()) {
-                bm_data.cluster_per_molecule = mol_clusters;
+            // Wire molecule clusters into BmmData: the labels are swapped in for
+            // the loop and back right after it (and around the checkpoint
+            // write), so that only one copy exists.
+            const bool lend_clusters = !mol_clusters.empty();
+            auto swap_clusters = [&]() {
+                clustering_result->assignment.swap(bm_data.cluster_per_molecule);
+            };
+            if (lend_clusters) {
+                std::vector<int>().swap(bm_data.cluster_per_molecule);
+                swap_clusters();
             }
 
             // initialize_bmm_data gives the loop its own copy of the per-molecule
@@ -876,8 +890,18 @@ int cmd_run(
                     const bool due = interval > 0 &&
                         (since >= interval || (iter == last_ckpt && since >= interval / 10));
                     if (stop || due) {
+                        // save() runs the payload synchronously, before its commit
+                        // thread starts: the labels are back in the clustering
+                        // result for the write only.
                         checkpoints.save(CheckpointStage::Bmm, iter, n_iters, [&](CompressedWriter& w) {
-                            write_clustering_section(w, clustering_result);
+                            if (lend_clusters) swap_clusters();
+                            try {
+                                write_clustering_section(w, clustering_result);
+                            } catch (...) {
+                                if (lend_clusters) swap_clusters();
+                                throw;
+                            }
+                            if (lend_clusters) swap_clusters();
                             write_bmm_state(w, bm_data);
                         });
                     }
@@ -899,6 +923,20 @@ int cmd_run(
             // the loop scratch before it returns (the result stage would
             // otherwise start on top of ~50 bytes per molecule).
             BmmHistorySummary history_summary;
+            // The loop reads its own position matrix; MoleculeData's
+            // coordinates are the same values and are not read until bmm()
+            // returns (the checkpoints use bm_data and the counts stored at
+            // their start). Release them for the loop and restore them from
+            // the matrix afterwards. Nothing in between may call
+            // data.n_molecules().
+            const bool lend_xyz = bm_data.position_data.rows() == data.n_dims() &&
+                                  bm_data.position_data.cols() == data.n_molecules();
+            if (lend_xyz) {
+                std::vector<double>().swap(data.x);
+                std::vector<double>().swap(data.y);
+                if (N == 3) std::vector<double>().swap(data.z);
+                release_free_heap();
+            }
             bmm(bm_data, /*min_molecules_drop=*/2, n_iters,
                 history_depth,
                 /*verbose=*/true,
@@ -909,6 +947,23 @@ int cmd_run(
                 /*freeze_components=*/false,
                 /*min_molecules_display=*/min_mols,
                 &control, &history_summary);
+            if (lend_clusters) swap_clusters();
+            // Nothing reads the MRF graph after the loop.
+            bm_data.adj_list = AdjList<IdxT>();
+            if (lend_xyz) {
+                const Eigen::MatrixXd& pos = bm_data.position_data;
+                const std::size_t n_pos = static_cast<std::size_t>(pos.cols());
+                data.x.resize(n_pos);
+                data.y.resize(n_pos);
+                if (N == 3) data.z.resize(n_pos);
+                for (std::size_t i = 0; i < n_pos; ++i) {
+                    const auto c = static_cast<Eigen::Index>(i);
+                    data.x[i] = pos(0, c);
+                    data.y[i] = pos(1, c);
+                    if constexpr (N == 3) data.z[i] = pos(2, c);
+                }
+                bm_data.position_data = Eigen::MatrixXd();
+            }
             run_control::set_deferrable(false);
             run_control::test_fail_point("bmm");
 

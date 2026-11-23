@@ -843,7 +843,7 @@ estimate_assignment_by_history(const BmmData<N, IdxT>& data) {
     if (data.assignment_history.empty()) {
         // Fallback: return current assignment with 0.5 confidence
         std::vector<double> conf(static_cast<std::size_t>(n), 0.5);
-        return {data.assignment, conf};
+        return {data.assignment, std::move(conf)};
     }
 
     // Build guid → local 1-based ID map
@@ -917,7 +917,9 @@ estimate_assignment_by_history(const BmmData<N, IdxT>& data) {
         }
     });
 
-    return {reassignment, match_frac};
+    // Moved, not copied: a braced return of two named vectors copy-constructs
+    // the pair, and at the vote both copies would be alive at once.
+    return {std::move(reassignment), std::move(match_frac)};
 }
 
 // ============================================================================
@@ -1169,10 +1171,32 @@ void bmm(BmmData<N, IdxT>& data,
 
     // Refinement phase
     if (refine) {
+        // GUID -> lifespan of the history summary; the per-component vector is
+        // filled after the last maximize(), when the component list is final.
+        std::unordered_map<int, int> lifespans;
+        if (history_summary != nullptr) history_summary->from_history = !data.assignment_history.empty();
         if (!data.assignment_history.empty()) {
+            // The vote reads the history, the components and the molecule
+            // count only. Release the loop scratch (maximize() below sizes it
+            // again and regroups) and the assignment it replaces first, so
+            // that they are not alive next to the history and the vote result.
+            data.workspace = decltype(data.workspace)();
+            std::vector<int>().swap(data.assignment);
             auto [new_assign, conf] = estimate_assignment_by_history(data);
             data.assignment = std::move(new_assign);
             data.assignment_confidence = std::move(conf);
+
+            // Everything the caller needs from the assignment history is
+            // derived here, so that the history can be released before the run
+            // continues (it is the largest per-molecule array alive at the end
+            // of the loop; nothing below reads it).
+            if (history_summary != nullptr) {
+                history_summary->stability = estimate_stability(
+                    data.assignment_history, data.n_components_trace, disp_thresh);
+                lifespans = estimate_component_lifespan(data.assignment_history);
+                data.assignment_history = decltype(data.assignment_history)();
+            }
+
             // Prior bookkeeping of the new assignment, for the enforcement below
             data.update_n_mols_per_segment();
             maximize(data);
@@ -1186,29 +1210,12 @@ void bmm(BmmData<N, IdxT>& data,
         enforce_prior_consistency(data);
         maximize(data);
 
-        // Everything the caller needs from the assignment history and the
-        // loop scratch is derived here, so that they can be released before
-        // the run continues into the result stage (they are the largest
-        // per-molecule arrays alive at the end of the segmentation).
-        if (history_summary != nullptr) {
-            history_summary->from_history = !data.assignment_history.empty();
-            if (history_summary->from_history) {
-                history_summary->stability = estimate_stability(
-                    data.assignment_history, data.n_components_trace, disp_thresh);
-                const auto lifespans = estimate_component_lifespan(data.assignment_history);
-                if (!lifespans.empty()) {
-                    history_summary->cell_lifespan.resize(data.n_components(), -1);
-                    for (int ci = 0; ci < data.n_components(); ++ci) {
-                        const auto it = lifespans.find(data.components[ci].guid);
-                        if (it != lifespans.end()) history_summary->cell_lifespan[ci] = it->second;
-                    }
-                }
+        if (history_summary != nullptr && !lifespans.empty()) {
+            history_summary->cell_lifespan.resize(data.n_components(), -1);
+            for (int ci = 0; ci < data.n_components(); ++ci) {
+                const auto it = lifespans.find(data.components[ci].guid);
+                if (it != lifespans.end()) history_summary->cell_lifespan[ci] = it->second;
             }
-            // The history is the largest array alive at the end of the loop;
-            // nothing below reads it. The loop scratch stays for the
-            // diagnostics (they read the M-step grouping) and is released
-            // after them.
-            data.assignment_history = decltype(data.assignment_history)();
         }
 
         if (verbose) {

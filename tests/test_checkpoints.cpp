@@ -13,6 +13,7 @@
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/bmm_algorithm/bmm_algorithm.h"
 #include "baysor/processing/bmm_algorithm/checkpoint.h"
+#include "baysor/processing/bmm_algorithm/tracing.h"
 #include "baysor/processing/data_processing/initialization.h"
 #include "baysor/utils/checkpoint_io.h"
 #include "baysor/utils/general.h"
@@ -383,6 +384,59 @@ TEST(BmmCheckpoint, NoCheckpointInsideTheHistoryWindow) {
     run_bmm(data, &control);
     ASSERT_FALSE(checkpointable.empty());
     EXPECT_EQ(checkpointable.back(), kIters - kDepth);
+}
+
+// With a history summary bmm() derives the stability line and the cell
+// lifespans right after the vote and releases the history there. The result
+// and the summary must equal a run that keeps the history and derives both
+// from it afterwards.
+TEST(BmmHistorySummary, MatchesTheRetainedHistory) {
+    GlobalRngGuard rng_guard;
+    for (int threads : {1, 4}) {
+        for (bool prior : {false, true}) {
+            SCOPED_TRACE("threads " + std::to_string(threads) + ", prior " + std::to_string(prior));
+            PoolSizeGuard pool(threads);
+            const auto mols = make_molecules(60, prior);
+
+            baysor::reset_global_xoshiro_rng(11);
+            auto kept = init_bmm(mols, 0.5);
+            run_bmm(kept, nullptr);
+            ASSERT_FALSE(kept.assignment_history.empty());
+            const auto ref_stability = baysor::estimate_stability(
+                kept.assignment_history, kept.n_components_trace, /*min_molecules_display=*/10);
+            const BmmOutcome ref = outcome_of(kept);
+            ASSERT_FALSE(ref.result.cell_lifespan.empty());
+
+            baysor::reset_global_xoshiro_rng(11);
+            auto data = init_bmm(mols, 0.5);
+            baysor::BmmHistorySummary summary;
+            baysor::bmm(data, /*min_molecules_drop=*/2, kIters, kDepth, /*verbose=*/false,
+                        /*component_split_step=*/3, /*refine=*/true, false, false, false,
+                        /*min_molecules_display=*/10, nullptr, &summary);
+            EXPECT_TRUE(data.assignment_history.empty());
+            EXPECT_TRUE(summary.from_history);
+
+            BmmOutcome got;
+            got.result = baysor::make_segmentation_result(data, &summary.cell_lifespan);
+            for (const auto& c : data.components) {
+                got.guids.push_back(c.guid);
+                got.mu_x.push_back(c.position_params.mu(0));
+                got.n_samples.push_back(c.n_samples);
+            }
+            expect_same(ref, got);
+
+            const auto& s = summary.stability;
+            EXPECT_EQ(s.history_window, ref_stability.history_window);
+            EXPECT_EQ(s.change_iters, ref_stability.change_iters);
+            EXPECT_EQ(s.drift_iters, ref_stability.drift_iters);
+            EXPECT_EQ(s.n_cells_end, ref_stability.n_cells_end);
+            EXPECT_TRUE(s.change_frac == ref_stability.change_frac ||
+                        (std::isnan(s.change_frac) && std::isnan(ref_stability.change_frac)));
+            EXPECT_TRUE(s.cell_drift == ref_stability.cell_drift ||
+                        (std::isnan(s.cell_drift) && std::isnan(ref_stability.cell_drift)));
+            EXPECT_TRUE(s.has_change());
+        }
+    }
 }
 
 // Negative control: with 1 thread the E-step draws from the global RNG, so a

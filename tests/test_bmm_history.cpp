@@ -88,8 +88,9 @@ std::unordered_map<int, int> reference_lifespan(const std::vector<std::vector<in
     return life;
 }
 
-BmmData<2> data_with_components(int n, const std::vector<int>& guids) {
-    BmmData<2> data;
+template<class IdxT = baysor::NarrowMoleculeIndex>
+BmmData<2, IdxT> data_with_components(int n, const std::vector<int>& guids) {
+    BmmData<2, IdxT> data;
     data.position_data = Eigen::MatrixXd::Zero(2, n);
     data.composition_data.assign(n, 0);
     data.confidence.assign(n, 1.0);
@@ -175,6 +176,46 @@ TEST(AssignmentHistory, HistoryVoteMatchesRowBasedComputation) {
             EXPECT_EQ(frac, ref_frac) << "threads " << n_threads << " seed " << seed;
         }
     }
+}
+
+// bmm() releases the loop scratch and the assignment before the vote; the
+// vote must not depend on either (narrow and wide molecule IDs).
+template<class IdxT>
+void check_vote_without_assignment_and_workspace() {
+    const std::vector<int> current = {1, 3, 4, 6};
+    for (int n_threads : {1, 4}) {
+        PoolSizeGuard guard(n_threads);
+        for (unsigned seed : {21u, 22u}) {
+            SCOPED_TRACE("threads " + std::to_string(n_threads) + " seed " + std::to_string(seed));
+            const int n = 20000;
+            auto rows = random_rows(10, n, 7, seed);
+            auto data = data_with_components<IdxT>(n, current);
+            data.assignment_history = baysor::AssignmentHistory<IdxT>(rows);
+            // A current assignment and filled loop scratch, as at the end of the loop.
+            data.assignment = rows.back();
+            data.workspace.new_assignment.assign(n, 3);
+            data.workspace.mol_pos.assign(n, IdxT{7});
+            data.workspace.ids_by_comp.offsets = {0, n};
+            data.workspace.ids_by_comp.ids.assign(n, IdxT{1});
+
+            const auto [full_reassign, full_frac] = baysor::estimate_assignment_by_history(data);
+
+            data.workspace = decltype(data.workspace)();
+            std::vector<int>().swap(data.assignment);
+            const auto [reassign, frac] = baysor::estimate_assignment_by_history(data);
+            EXPECT_EQ(reassign, full_reassign);
+            EXPECT_EQ(frac, full_frac);
+
+            const auto [ref_reassign, ref_frac] = reference_vote(rows, current);
+            EXPECT_EQ(reassign, ref_reassign);
+            EXPECT_EQ(frac, ref_frac);
+        }
+    }
+}
+
+TEST(AssignmentHistory, HistoryVoteIgnoresAssignmentAndWorkspace) {
+    check_vote_without_assignment_and_workspace<baysor::NarrowMoleculeIndex>();
+    check_vote_without_assignment_and_workspace<baysor::WideMoleculeIndex>();
 }
 
 // ============================================================================

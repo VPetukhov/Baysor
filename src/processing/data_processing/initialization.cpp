@@ -352,7 +352,9 @@ BmmData<N, IdxT> initialize_bmm_data(
 
     // Build BmmData
     BmmData<N, IdxT> bm_data;
-    bm_data.position_data = mol_data.position_matrix();
+    // The matrix of the initial placement is the same matrix; hand it over
+    // instead of building a second copy of the coordinates.
+    bm_data.position_data = std::move(pos);
     bm_data.composition_data = mol_data.gene;  // 1-based gene IDs → pass as 0-based below
 
     // Convert gene IDs from 1-based to 0-based for internal use
@@ -369,7 +371,7 @@ BmmData<N, IdxT> initialize_bmm_data(
 
     bm_data.adj_list   = std::move(adj_list);
     bm_data.components = std::move(components);
-    bm_data.assignment = init.assignment;
+    bm_data.assignment = std::move(init.assignment);
     bm_data.max_component_guid = actual_n_cells;
 
     bm_data.noise_position_density = noise_position_density;

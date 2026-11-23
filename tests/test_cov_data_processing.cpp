@@ -23,7 +23,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <functional>
+#include <random>
 #include <set>
 #include <string>
 #include <utility>
@@ -845,6 +847,45 @@ TEST(Cov3Data_Initialization, InitializeBmmData3DWithPriorSegmentationAndConfide
         ASSERT_EQ(counts.size(), 3u);
         for (float c : counts) EXPECT_FLOAT_EQ(c, 1.0f);
     }
+}
+
+// initialize_bmm_data hands its placement matrix and the initial assignment
+// over instead of copying them: the loop's position matrix must still be
+// MoleculeData's coordinates, value for value, and the assignment that of
+// the initial placement (2D/3D, narrow and wide molecule IDs).
+template<int N, class IdxT>
+void check_initialize_bmm_data_hand_over() {
+    std::mt19937 rng(17);
+    std::uniform_real_distribution<double> u(0.0, 50.0);
+    baysor::MoleculeData data;
+    for (int i = 0; i < 400; ++i) {
+        data.x.push_back(u(rng));
+        data.y.push_back(u(rng));
+        if (N == 3) data.z.push_back(u(rng) / 10.0);
+        data.gene.push_back(1 + i % 4);
+        data.confidence.push_back(0.5 + u(rng) / 100.0);
+    }
+    data.gene_names = {"A", "B", "C", "D"};
+    const Eigen::MatrixXd pos = data.position_matrix();
+    const auto ref = baysor::cell_centers_uniformly<N, IdxT>(pos, /*n_clusters=*/25, &data.confidence, 4.0);
+
+    auto adj = baysor::build_molecule_graph<IdxT>(data);
+    auto bm = baysor::initialize_bmm_data<N, IdxT>(
+        data, std::move(adj), /*n_cells_init=*/25, /*scale=*/4.0, /*scale_std=*/"25%",
+        /*prior_seg_confidence=*/0.2, /*min_molecules_per_cell=*/5, /*verbose=*/false);
+
+    ASSERT_EQ(bm.position_data.rows(), N);
+    ASSERT_EQ(bm.position_data.cols(), pos.cols());
+    EXPECT_EQ(std::memcmp(bm.position_data.data(), pos.data(), sizeof(double) * pos.size()), 0);
+    EXPECT_EQ(bm.assignment, ref.assignment);
+    EXPECT_EQ(bm.n_components(), static_cast<int>(ref.covs.size()));
+}
+
+TEST(Cov3Data_Initialization, InitializeBmmDataHandsOverPositionsAndAssignment) {
+    check_initialize_bmm_data_hand_over<2, baysor::NarrowMoleculeIndex>();
+    check_initialize_bmm_data_hand_over<3, baysor::NarrowMoleculeIndex>();
+    check_initialize_bmm_data_hand_over<2, baysor::WideMoleculeIndex>();
+    check_initialize_bmm_data_hand_over<3, baysor::WideMoleculeIndex>();
 }
 
 // ============================================================================
