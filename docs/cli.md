@@ -73,6 +73,12 @@ flag it is the only positional argument.
 These flags are `run`-only. The corresponding [config keys](configuration.md#molecules-data)
 also apply to `preview` and `segfree`.
 
+### Molecule order
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--molecule-order` | `spatial` | Order in which the molecules are processed: `spatial` (Morton order of a grid of x/y cells, so molecules close in space are close in memory) or `input` (the row order of the input table; reproduces earlier versions byte for byte). Per-molecule outputs are written in the input row order either way. See [Molecule order](run.md#molecule-order). |
+
 ### Scale and convergence
 
 | Option | Default | Meaning |

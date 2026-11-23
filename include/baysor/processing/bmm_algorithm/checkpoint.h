@@ -125,9 +125,13 @@ struct CheckpointMismatch : std::runtime_error {
 class RunCheckpoints {
 public:
     /// `resume_command`: the command line that resumes this run; `version`:
-    /// the Baysor version (a checkpoint is resumed only by the same version).
+    /// the Baysor version (a checkpoint is resumed only by the same version);
+    /// `molecule_order`: the order in which the molecules are processed
+    /// (`spatial` or `input`). It is stored in the checkpoint, and a resume
+    /// across modes is refused: the per-molecule arrays of the checkpoint are
+    /// in the interrupted run's order, and Baysor cannot convert them.
     RunCheckpoints(CheckpointOptions options, std::string resume_command, std::string input_path,
-                   std::string version);
+                   std::string version, std::string molecule_order);
     ~RunCheckpoints();
 
     const CheckpointOptions& options() const { return opts_; }
@@ -191,6 +195,7 @@ private:
     std::string input_path_;
     std::string version_;
     std::string params_text_;
+    std::string molecule_order_;   ///< "spatial" or "input"; stored and checked on resume
     std::uint64_t data_hash_ = 0;
     std::int64_t n_molecules_ = 0;
     int n_genes_ = 0;

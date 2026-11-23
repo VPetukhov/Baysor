@@ -26,11 +26,15 @@ namespace {
 constexpr std::uint64_t kSectionEnd = 0x444e45534b435942ULL;  // "BYCKSEND"
 /// Layout version of the payload. 1: the format of Baysor <= 0.9.x (int32
 /// expected-count arrays, marked 0/1); 2: the same sections, plus the
-/// expected-count block's marker 2 for a 64-bit index array. A reader accepts
-/// its own version and (for 2) the older one; a newer format is refused with a
-/// clear message instead of being misread, which matters because the version
-/// string alone does not change between builds.
-constexpr int kCheckpointFormat = 2;
+/// expected-count block's marker 2 for a 64-bit index array; 3: the same
+/// sections, and the manifest records the molecule order the run processed
+/// (`spatial` or `input`). A reader accepts its own version and (for 2) the
+/// older one; a newer format is refused with a clear message instead of being
+/// misread, which matters because the version string alone does not change
+/// between builds. A format-1 or -2 checkpoint has no molecule-order field;
+/// it is treated as `input`, the only order those builds used, and a spatial
+/// run refuses to resume it.
+constexpr int kCheckpointFormat = 3;
 constexpr const char* kFileName = "checkpoint.bin";
 
 void write_end_marker(CompressedWriter& w) { w.pod(kSectionEnd); }
@@ -525,9 +529,11 @@ std::uint64_t molecule_data_fingerprint(const MoleculeData& data) {
 // ============================================================================
 
 RunCheckpoints::RunCheckpoints(CheckpointOptions options, std::string resume_command,
-                               std::string input_path, std::string version)
+                               std::string input_path, std::string version,
+                               std::string molecule_order)
     : opts_(std::move(options)), resume_command_(std::move(resume_command)),
       input_path_(std::move(input_path)), version_(std::move(version)),
+      molecule_order_(std::move(molecule_order)),
       run_start_(std::chrono::steady_clock::now()), last_save_(run_start_) {
     // An exit on a signal waits for a checkpoint being flushed to disk.
     run_control::set_before_exit([this]() { wait_for_pending_commit(); });
@@ -647,6 +653,22 @@ void RunCheckpoints::start(const MoleculeData& data, const std::string& params_t
     }
 
     // Parameters that affect the results
+    const std::string ck_order = m.value("molecule_order", std::string("input"));
+    if (ck_order != molecule_order_) {
+        // The per-molecule arrays of the payload are in the order the
+        // interrupted run processed them. The input arrays could be reordered,
+        // but not the BMM state that refers to them, so a resume across the two
+        // modes is refused. Checked before the parameter diff: the mode also
+        // appears in the parameter dump when it is `input`, and this message
+        // says what to do. A checkpoint without the field predates the spatial
+        // order, so its arrays are in input order.
+        throw refuse("it was written with the molecules processed in '" + ck_order +
+                     "' order, while this run processes them in '" + molecule_order_ +
+                     "' order. The molecule order changes the result and the state in the "
+                     "checkpoint is stored in the interrupted run's order; rerun with "
+                     "--molecule-order " + ck_order + " (or the matching config key), or start "
+                     "without --resume.");
+    }
     const auto saved = parse_params(m.value("params", std::string()));
     const auto now = parse_params(params_text_);
     std::vector<std::string> diffs;
@@ -721,6 +743,7 @@ bool RunCheckpoints::save(CheckpointStage stage, int iteration, int n_iters,
     m["threads"] = n_threads_;
     m["data_hash"] = hex64(data_hash_);
     m["input"] = input_path_;
+    m["molecule_order"] = molecule_order_;
     m["command"] = resume_command_;
     m["run_seconds"] = std::chrono::duration<double>(t0 - run_start_).count();
     m["params"] = params_text_;

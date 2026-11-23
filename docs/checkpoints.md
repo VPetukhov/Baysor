@@ -86,7 +86,11 @@ belongs to this run:
   are part of the check, and a resumed `--crop auto` run reuses them instead
   of choosing the window again;
 - the same input after loading and filtering: number of molecules and genes
-  and a fingerprint of the positions, genes and prior labels.
+  and a fingerprint of the positions, genes and prior labels;
+- the same [molecule order](run.md#molecule-order): the saved per-molecule
+  state is in the order the interrupted run processed the molecules, so a
+  resume under the other `--molecule-order` is refused with a message that
+  names both orders.
 
 If anything differs, the run stops with an error that names the difference,
 for example `segmentation.scale = 3.91 in the checkpoint, 4 now`. Run with the

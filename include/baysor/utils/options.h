@@ -24,6 +24,24 @@ enum class ClusterMethod {
     Leiden
 };
 
+/// The order in which `baysor run` processes the molecules (`--molecule-order`,
+/// config `molecule_order`). It never changes the order of the outputs: every
+/// per-molecule output is written in the input row order.
+enum class MoleculeOrder {
+    /// Morton order of a grid of x/y cells (default): spatially close molecules
+    /// become close in memory, which makes every stage faster on inputs that
+    /// are not stored in a spatial order (e.g. Atera's gene-sorted tiles).
+    Spatial,
+    /// The row order of the input table (the order of all versions before the
+    /// spatial order was introduced; byte-identical results).
+    Input
+};
+
+/// `--molecule-order` / config `molecule_order`: "spatial" or "input"
+/// (case-insensitive). Throws std::runtime_error on any other value.
+MoleculeOrder parse_molecule_order(const std::string& value);
+std::string molecule_order_to_string(MoleculeOrder order);
+
 struct MoleculeInputOptions {
     std::string x_col = "x";
     std::string y_col = "y";
@@ -51,6 +69,10 @@ struct MoleculeInputOptions {
     /// Drop invalid input rows and continue instead of stopping when too many
     /// rows are broken (`--ignore-input-errors`, config `ignore_input_errors`).
     bool ignore_input_errors = false;
+    /// Order in which the pipeline processes the loaded molecules
+    /// (`--molecule-order`, config `molecule_order`). Outputs stay in the
+    /// input row order either way.
+    MoleculeOrder molecule_order = MoleculeOrder::Spatial;
 };
 
 struct PriorInputOptions {

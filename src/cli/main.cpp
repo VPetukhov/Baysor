@@ -12,6 +12,7 @@
 #include "baysor/processing/data_processing/noise_estimation.h"
 #include "baysor/processing/data_processing/neighborhood_composition.h"
 #include "baysor/processing/data_processing/initialization.h"
+#include "baysor/processing/data_processing/molecule_order.h"
 #include "baysor/processing/bmm_algorithm/bmm_algorithm.h"
 #include "baysor/processing/bmm_algorithm/checkpoint.h"
 #include "baysor/processing/bmm_algorithm/molecule_clustering.h"
@@ -607,6 +608,32 @@ int cmd_run(
         constexpr int N = decltype(tag)::value;
         using IdxT = typename decltype(idx_tag)::type;
 
+        // Spatial processing order (--molecule-order spatial, the default).
+        // A deterministic permutation of the loaded molecules: Morton order of
+        // a grid of x/y cells, input row order within a cell. It makes the
+        // neighbours of every molecule close in memory, which is what the
+        // confidence, graph, E-step, NCV and polygon stages read; the outputs
+        // are restored to the input row order below. The order is a function
+        // of the loaded molecules only, so a resumed run recomputes exactly
+        // the same one. Empty (identity) in input mode or for degenerate data.
+        std::vector<IdxT> processing_order;
+        if (opts.molecules.molecule_order == MoleculeOrder::Spatial) {
+            set_stage("ordering the molecules");
+            const double cell_size = molecule_order_cell_size(data);
+            processing_order = spatial_molecule_order<IdxT>(data);
+            if (!processing_order.empty()) {
+                permute_molecules(data, processing_order);
+                spdlog::info("Processing molecules in spatial (Morton) order: cells of {:.4g} "
+                             "coordinate units, about {} molecules per cell.",
+                             cell_size, static_cast<std::int64_t>(kMoleculesPerMortonCell));
+            } else {
+                spdlog::info("Processing molecules in input order (fewer than 2 molecules, or all "
+                             "at one point).");
+            }
+        } else {
+            spdlog::info("Processing molecules in input order (--molecule-order input).");
+        }
+
         set_stage("confidence estimation");
         spdlog::info("Estimating confidence...");
         auto conf_details = estimate_confidence_details<IdxT>(data, opts.molecules.confidence_nn_id, psc);
@@ -1028,7 +1055,6 @@ int cmd_run(
 
         const int n_cells_final = seg.n_cells;
         spdlog::info("Segmentation complete: {} cells.", n_cells_final);
-
         // Guard against the downstream HDF5 crash and partial outputs when the
         // scale does not match the coordinate units (pain-points A3).
         // Resuming cannot help, so the checkpoint is removed.
@@ -1083,6 +1109,32 @@ int cmd_run(
                 ncv_color.clear();
                 ncv_report.reset();
             }
+        }
+
+        // Every per-molecule output is written in the input row order: restore
+        // the loaded arrays, the per-molecule results of the segmentation and
+        // the clustering, and the NCV colours (computed in processing order
+        // above, together with the model of the clustering). The restore costs
+        // a temporary of one array at a time, below the segmentation peak; the
+        // permutation itself (one index per molecule) is released here.
+        if (!processing_order.empty()) {
+            restore_molecule_order(data, processing_order);
+            permute_to_input_order(seg.assignment, processing_order);
+            permute_to_input_order(seg.assignment_confidence, processing_order);
+            if (clustering_result) {
+                permute_to_input_order(clustering_result->assignment, processing_order);
+            }
+            permute_to_input_order(ncv_color, processing_order);
+            if (ncv_report) {
+                permute_to_input_order(ncv_report->colors, processing_order);
+                // The sampled anchors are indices into the per-molecule arrays.
+                for (std::int64_t& id : ncv_report->sample_ids) {
+                    id = static_cast<std::int64_t>(
+                        processing_order[static_cast<std::size_t>(id)]);
+                }
+            }
+            std::vector<IdxT>().swap(processing_order);
+            spdlog::info("Restored the input row order for the outputs.");
         }
 
         // Save per-molecule segmentation table
@@ -1561,7 +1613,8 @@ static int run_command(
     }
     for (const auto& note : args.notes) spdlog::info("{}", note);
 
-    RunCheckpoints checkpoints(checkpoint_opts, resume_cmd, coordinates, BAYSOR_VERSION);
+    RunCheckpoints checkpoints(checkpoint_opts, resume_cmd, coordinates, BAYSOR_VERSION,
+                               molecule_order_to_string(opts.molecules.molecule_order));
     auto log_hint = [&]() {
         checkpoints.sync();
         const std::string hint = checkpoints.resume_hint();
@@ -2047,6 +2100,21 @@ int main(int argc, char* argv[]) {
         "Skip neighborhood composition color embedding to speed up development runs");
     run->add_flag("--force-2d", opts.molecules.force_2d,
         "Ignore z-column in the data");
+    run->add_option_function<std::string>("--molecule-order",
+        [&opts](const std::string& v) { opts.molecules.molecule_order = parse_molecule_order(v); },
+        "Order in which the molecules are processed: 'spatial' (Morton order of a grid of "
+        "x/y cells, the default: molecules that are close in space land close in memory) or "
+        "'input' (the row order of the input table). Per-molecule outputs are written in the "
+        "input row order either way")
+        ->type_name("spatial|input")
+        ->check([](const std::string& v) {
+            try {
+                (void)parse_molecule_order(v);
+                return std::string();
+            } catch (const std::exception& e) {
+                return std::string(e.what());
+            }
+        });
     run->add_option_function<std::string>("--iters",
         [&opts](const std::string& v) { parse_iters_spec(v, opts.segmentation); },
         "Segmentation iterations: 'auto' (default) stops at a plateau, capped at 500; "

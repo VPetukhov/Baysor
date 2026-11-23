@@ -260,6 +260,7 @@ add_library(baysor_lib
     # Processing - data_processing
     src/processing/data_processing/triangulation.cpp
     src/processing/data_processing/initialization.cpp
+    src/processing/data_processing/molecule_order.cpp
     src/processing/data_processing/neighborhood_composition.cpp
     src/processing/data_processing/noise_estimation.cpp
     src/processing/data_processing/boundary_estimation.cpp

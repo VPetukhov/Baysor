@@ -4,6 +4,33 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ## [Unreleased]
 
+### Spatial (Morton) molecule processing order
+
+- `baysor run` now processes the molecules in a spatial order: a Morton
+  (Z-order) sort of a grid of x/y cells. The cell size is chosen from the
+  data's density (about 64 molecules per cell), so it works in any coordinate
+  unit; molecules of one cell keep the input row order and 3D data is ordered
+  by its x/y footprint. Nothing in the pipeline had spatial locality in memory
+  before: Atera stores each 2 mm tile sorted by gene, so the neighbours of a
+  molecule were millions of rows apart, and every stage paid for it. On kidney
+  crops the CPU time per stage roughly halves (confidence, graph, the
+  segmentation iterations and the polygons each). The result changes like it
+  does for any other row order of the input (the assignment step draws from
+  random streams keyed by the molecule index); hard MRF labels change in well
+  under 0.1 % of the molecules.
+- Every per-molecule output is written in the input row order in both modes:
+  the molecule tables of all output styles, the clusters, the NCV colours and
+  the per-molecule HTML report data. Per-cell outputs are unaffected.
+- `--molecule-order input` (config `molecule_order = "input"`) keeps the row
+  order of the input table and reproduces earlier versions byte for byte.
+  The permutation costs one index per molecule (4 B in the narrow mode, 8 B
+  with 64-bit molecule IDs) and does not depend on the thread count or on the
+  ID width.
+- Checkpoints record the molecule order (format 3; older checkpoints count as
+  `input`). A resume under the other mode is refused with a message that
+  names both orders, because the saved per-molecule state is in the
+  interrupted run's order.
+
 ### Large slides (issue #187)
 
 - The molecule graph (CSR adjacency list) uses 64-bit offsets and 64-bit
