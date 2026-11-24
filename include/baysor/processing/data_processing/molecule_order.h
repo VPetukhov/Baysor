@@ -1,7 +1,7 @@
 #pragma once
 
-// Spatial processing order of the molecules (`--molecule-order spatial`, the
-// default).
+// Spatial processing order of the molecules: the permutation itself and the
+// output contract around it.
 //
 // Nothing in the pipeline has spatial locality in memory when the molecules
 // keep the row order of the input: Atera stores each 2 mm tile sorted by gene,

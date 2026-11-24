@@ -1,13 +1,14 @@
 // Spatial (Morton) processing order of the molecules: the permutation itself
 // (stable, deterministic, thread- and ID-width-independent) and the end-to-end
-// contract of `--molecule-order`: per-molecule outputs stay in the input row
-// order in both modes, `input` keeps the historical order, and a checkpoint
-// cannot be resumed under the other mode.
+// contract around it: per-molecule outputs stay in the input row order, and a
+// checkpoint written before the spatial order (or with the removed input
+// order) is refused on resume.
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <map>
@@ -63,37 +64,20 @@ baysor::MoleculeData make_molecules() {
 } // namespace
 
 // ============================================================================
-// The option and the config key
+// The removed option and config key
 // ============================================================================
 
-TEST(MoleculeOrder, ParseAndFormat) {
-    EXPECT_EQ(baysor::parse_molecule_order("spatial"), baysor::MoleculeOrder::Spatial);
-    EXPECT_EQ(baysor::parse_molecule_order("SPATIAL"), baysor::MoleculeOrder::Spatial);
-    EXPECT_EQ(baysor::parse_molecule_order(" Input "), baysor::MoleculeOrder::Input);
-    EXPECT_EQ(baysor::molecule_order_to_string(baysor::MoleculeOrder::Spatial), "spatial");
-    EXPECT_EQ(baysor::molecule_order_to_string(baysor::MoleculeOrder::Input), "input");
-    EXPECT_THROW_MSG(baysor::parse_molecule_order("morton"), std::runtime_error,
-                     "molecule_order must be 'spatial'");
-    EXPECT_THROW_MSG(baysor::parse_molecule_order(""), std::runtime_error, "molecule_order");
-}
-
-TEST(MoleculeOrder, ConfigKeyAndParameterDump) {
+TEST(MoleculeOrder, RemovedConfigKeyIsAnUnknownKey) {
     TempDir tmp("morder_cfg");
+    // A config that still has the removed key takes the generic unknown-key
+    // path: a warning, or an error with --strict-config.
     const std::string config = tmp.write("c.toml", "[molecules]\nmolecule_order = \"input\"\n");
-    const auto loaded = baysor::load_config(config, /*strict=*/true);
-    EXPECT_EQ(loaded.molecules.molecule_order, baysor::MoleculeOrder::Input);
-    // The default dump stays historical; the non-default order is recorded.
+    EXPECT_THROW_MSG(baysor::load_config(config, /*strict=*/true), std::runtime_error,
+                     "Unknown config key 'molecule_order' in [molecules]");
+    EXPECT_NO_THROW(baysor::load_config(config));
+    // And the parameter dump never mentions the order.
     baysor::RunOptions defaults;
     EXPECT_EQ(baysor::params_toml_string(defaults, "").find("molecule_order"), std::string::npos);
-    EXPECT_NE(baysor::params_toml_string(loaded, "").find("molecule_order = \"input\""),
-              std::string::npos);
-    const std::string bad = tmp.write("bad.toml", "[molecules]\nmolecule_order = \"morton\"\n");
-    EXPECT_THROW_MSG(baysor::load_config(bad), std::runtime_error,
-                     "Invalid value 'morton' for config key 'molecule_order'");
-    // The same key under the [data] alias is accepted as well.
-    const std::string alias = tmp.write("d.toml", "[data]\nmolecule_order = \"spatial\"\n");
-    EXPECT_EQ(baysor::load_config(alias, /*strict=*/true).molecules.molecule_order,
-              baysor::MoleculeOrder::Spatial);
 }
 
 // ============================================================================
@@ -432,6 +416,30 @@ std::string toy_run_args(const std::string& csv, const fs::path& out, const std:
            std::to_string(threads) + " -o '" + out.string() + "'" + extra;
 }
 
+// A checkpoint header as an older build wrote it: magic, payload format, byte
+// order, the JSON manifest and a newline. `order` is the molecule order
+// recorded in the manifest (empty: none, as before the spatial order). The
+// payload is left empty: a resume refuses the order right after the header.
+void write_checkpoint_header(const fs::path& path, int format, const std::string& order) {
+    std::string json = std::string("{\"baysor_version\":\"") + BAYSOR_VERSION +
+                       "\",\"checkpoint_format\":" + std::to_string(format) +
+                       ",\"stage\":\"clustering\"";
+    if (!order.empty()) json += ",\"molecule_order\":\"" + order + "\"";
+    json += "}";
+
+    fs::create_directories(path.parent_path());
+    std::ofstream f(path, std::ios::binary);
+    const char magic[8] = {'B', 'A', 'Y', 'S', 'C', 'K', 'P', 'T'};
+    const std::uint32_t payload_format = 5, byte_order_mark = 0x01020304U;
+    const std::uint64_t len = json.size();
+    f.write(magic, sizeof(magic));
+    f.write(reinterpret_cast<const char*>(&payload_format), sizeof(payload_format));
+    f.write(reinterpret_cast<const char*>(&byte_order_mark), sizeof(byte_order_mark));
+    f.write(reinterpret_cast<const char*>(&len), sizeof(len));
+    f.write(json.data(), static_cast<std::streamsize>(json.size()));
+    f.put('\n');
+}
+
 } // namespace
 
 TEST(MoleculeOrderCli, PerMoleculeOutputsAreInInputRowOrder) {
@@ -454,30 +462,18 @@ TEST(MoleculeOrderCli, PerMoleculeOutputsAreInInputRowOrder) {
         return rows;
     }();
 
-    const std::pair<std::string, std::string> cases[] = {
-        {"default", ""},
-        {"spatial", " --molecule-order spatial"},
-        {"input", " --molecule-order input"},
-    };
-    for (const auto& [name, extra] : cases) {
-        SCOPED_TRACE(name);
-        const fs::path out = tmp.path / ("out_" + name);
-        const auto r = run_cli(tmp, toy_run_args(csv, out, extra + " --no-checkpoints"));
-        ASSERT_EQ(r.exit_code, 0) << r.out;
-        if (name != "input") {
-            EXPECT_NE(r.out.find("Processing molecules in spatial (Morton) order"),
-                      std::string::npos) << r.out;
-        } else {
-            EXPECT_NE(r.out.find("Processing molecules in input order"), std::string::npos) << r.out;
-        }
-        // segmentation.csv: cell,gene,x,y,... in the input row order.
-        const auto genes = csv_column(out / "segmentation.csv", "gene");
-        const auto xs = csv_column(out / "segmentation.csv", "x");
-        const auto ys = csv_column(out / "segmentation.csv", "y");
-        ASSERT_EQ(genes.size(), input_rows.size());
-        for (std::size_t i = 0; i < genes.size(); ++i) {
-            EXPECT_EQ(genes[i] + "," + xs[i] + "," + ys[i], input_rows[i]) << "row " << i;
-        }
+    const fs::path out = tmp.path / "out";
+    const auto r = run_cli(tmp, toy_run_args(csv, out, " --no-checkpoints"));
+    ASSERT_EQ(r.exit_code, 0) << r.out;
+    EXPECT_NE(r.out.find("Processing molecules in spatial (Morton) order"),
+              std::string::npos) << r.out;
+    // segmentation.csv: cell,gene,x,y,... in the input row order.
+    const auto genes = csv_column(out / "segmentation.csv", "gene");
+    const auto xs = csv_column(out / "segmentation.csv", "x");
+    const auto ys = csv_column(out / "segmentation.csv", "y");
+    ASSERT_EQ(genes.size(), input_rows.size());
+    for (std::size_t i = 0; i < genes.size(); ++i) {
+        EXPECT_EQ(genes[i] + "," + xs[i] + "," + ys[i], input_rows[i]) << "row " << i;
     }
 }
 
@@ -501,43 +497,66 @@ TEST(MoleculeOrderCli, RunsAreDeterministicAndWidthIndependent) {
     }
 }
 
-TEST(MoleculeOrderCli, ResumeAcrossMoleculeOrdersIsRefused) {
+TEST(MoleculeOrderCli, ResumeOfASpatialCheckpointMatchesTheUninterruptedRun) {
     TempDir tmp("morder_resume");
     const std::string csv = write_gene_sorted_csv(tmp, 24);
 
-    // Interrupted in input order; resumed in the default spatial order.
+    const fs::path full = tmp.path / "full";
+    ASSERT_EQ(run_cli(tmp, toy_run_args(csv, full, " --no-checkpoints")).exit_code, 0);
+
+    // Interrupted after the clustering, resumed in the (only) spatial order.
     const fs::path out = tmp.path / "run";
-    const auto first = run_with_env(tmp, toy_run_args(csv, out, " --molecule-order input"),
+    const auto first = run_with_env(tmp, toy_run_args(csv, out, ""),
                                     "BAYSOR_TEST_INTERRUPT_AT=clustering");
     ASSERT_EQ(first.exit_code, 143) << first.out;
-    const auto wrong = run_cli(tmp, toy_run_args(csv, out, "") + " --resume");
-    EXPECT_EQ(wrong.exit_code, 1) << wrong.out;
-    EXPECT_NE(wrong.out.find("processed in 'input' order, while this run processes them in "
-                             "'spatial' order"),
-              std::string::npos) << wrong.out;
-    // The matching mode still resumes.
-    const auto right = run_cli(tmp, toy_run_args(csv, out, " --molecule-order input") + " --resume");
-    EXPECT_EQ(right.exit_code, 0) << right.out;
-
-    // And the other way round.
-    const fs::path out2 = tmp.path / "run2";
-    const auto first2 = run_with_env(tmp, toy_run_args(csv, out2, ""),
-                                     "BAYSOR_TEST_INTERRUPT_AT=clustering");
-    ASSERT_EQ(first2.exit_code, 143) << first2.out;
-    const auto wrong2 = run_cli(tmp, toy_run_args(csv, out2, " --molecule-order input") + " --resume");
-    EXPECT_EQ(wrong2.exit_code, 1) << wrong2.out;
-    EXPECT_NE(wrong2.out.find("processed in 'spatial' order"), std::string::npos) << wrong2.out;
-    const auto right2 = run_cli(tmp, toy_run_args(csv, out2, "") + " --resume");
-    EXPECT_EQ(right2.exit_code, 0) << right2.out;
+    const auto resumed = run_cli(tmp, toy_run_args(csv, out, "") + " --resume");
+    ASSERT_EQ(resumed.exit_code, 0) << resumed.out;
+    for (const char* name : {"segmentation.csv", "segmentation_cell_stats.csv",
+                             "segmentation_polygons_2d.json"}) {
+        const std::string expected = read_text_file(full / name);
+        EXPECT_FALSE(expected.empty()) << name;
+        EXPECT_EQ(expected, read_text_file(out / name)) << name;
+    }
 }
 
-TEST(MoleculeOrderCli, InvalidValueIsRejected) {
-    TempDir tmp("morder_invalid");
+TEST(MoleculeOrderCli, InputOrderCheckpointIsRefused) {
+    TempDir tmp("morder_ckpt");
+    const std::string csv = write_gene_sorted_csv(tmp, 24);
+
+    // A checkpoint of a build that kept the input row order: format 3 with the
+    // removed input order recorded, and format 2, which predates the order
+    // field. The payload is empty: the order is checked right after the
+    // header, before any of it is read.
+    struct Case {
+        int format;
+        std::string order;
+        std::string expected;
+    };
+    const Case cases[] = {
+        {3, "input", "input molecule order that this build removed"},
+        {2, "", "checkpoint format 2"},
+    };
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.format);
+        const fs::path out = tmp.path / ("out" + std::to_string(c.format));
+        write_checkpoint_header(out / "checkpoint" / "checkpoint.bin", c.format, c.order);
+        const auto r = run_cli(tmp, toy_run_args(csv, out, "") + " --resume");
+        const std::string all = r.out + r.err;
+        EXPECT_EQ(r.exit_code, 1) << all;
+        EXPECT_NE(all.find("processed the molecules in the input row order"),
+                  std::string::npos) << all;
+        EXPECT_NE(all.find(c.expected), std::string::npos) << all;
+        EXPECT_NE(all.find("without --resume"), std::string::npos) << all;
+    }
+}
+
+TEST(MoleculeOrderCli, RemovedOptionIsRejected) {
+    TempDir tmp("morder_removed");
     const std::string csv = write_gene_sorted_csv(tmp, 4);
-    const auto r = run_cli(tmp, toy_run_args(csv, tmp.path / "out", " --molecule-order morton"));
+    const auto r = run_cli(tmp, toy_run_args(csv, tmp.path / "out", " --molecule-order input"));
     EXPECT_NE(r.exit_code, 0);
     const std::string all = r.out + r.err;
-    EXPECT_NE(all.find("molecule_order must be 'spatial'"), std::string::npos) << all;
+    EXPECT_NE(all.find("--molecule-order"), std::string::npos) << all;
 }
 
 #endif // !defined(BAYSOR_CLI_PATH) || defined(_WIN32)

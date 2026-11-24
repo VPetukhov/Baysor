@@ -88,9 +88,11 @@ belongs to this run:
 - the same input after loading and filtering: number of molecules and genes
   and a fingerprint of the positions, genes and prior labels;
 - the same [molecule order](run.md#molecule-order): the saved per-molecule
-  state is in the order the interrupted run processed the molecules, so a
-  resume under the other `--molecule-order` is refused with a message that
-  names both orders.
+  state is in the spatial order of the interrupted run. Checkpoints written
+  before the spatial order existed (format 1 or 2), or written with the
+  removed input order, keep their state in the input row order, which this
+  build cannot convert, so resuming them is refused with a message that tells
+  you to run without `--resume`.
 
 If anything differs, the run stops with an error that names the difference,
 for example `segmentation.scale = 3.91 in the checkpoint, 4 now`. Run with the

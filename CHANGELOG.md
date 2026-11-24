@@ -18,18 +18,18 @@ All notable changes to the C++ line of Baysor are documented here.
   does for any other row order of the input (the assignment step draws from
   random streams keyed by the molecule index); hard MRF labels change in well
   under 0.1 % of the molecules.
-- Every per-molecule output is written in the input row order in both modes:
-  the molecule tables of all output styles, the clusters, the NCV colours and
-  the per-molecule HTML report data. Per-cell outputs are unaffected.
-- `--molecule-order input` (config `molecule_order = "input"`) keeps the row
-  order of the input table and reproduces earlier versions byte for byte.
-  The permutation costs one index per molecule (4 B in the narrow mode, 8 B
-  with 64-bit molecule IDs) and does not depend on the thread count or on the
-  ID width.
-- Checkpoints record the molecule order (format 3; older checkpoints count as
-  `input`). A resume under the other mode is refused with a message that
-  names both orders, because the saved per-molecule state is in the
-  interrupted run's order.
+- Every per-molecule output is written in the input row order: the molecule
+  tables of all output styles, the clusters, the NCV colours and the
+  per-molecule HTML report data. Per-cell outputs are unaffected.
+- The spatial order is the only order: there is no option to keep the input
+  row order of the table. The permutation costs one index per molecule (4 B in
+  the narrow mode, 8 B with 64-bit molecule IDs) and does not depend on the
+  thread count or on the ID width.
+- Checkpoints keep format 3 and store their per-molecule state in the spatial
+  order. A checkpoint of an earlier build that kept the input row order
+  (format 1 or 2, or format 3 of a build with the removed input order) is
+  refused with a message that says to run without `--resume`, because its
+  state cannot be converted.
 
 ### Large slides (issue #187)
 

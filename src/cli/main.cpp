@@ -608,30 +608,25 @@ int cmd_run(
         constexpr int N = decltype(tag)::value;
         using IdxT = typename decltype(idx_tag)::type;
 
-        // Spatial processing order (--molecule-order spatial, the default).
-        // A deterministic permutation of the loaded molecules: Morton order of
-        // a grid of x/y cells, input row order within a cell. It makes the
-        // neighbours of every molecule close in memory, which is what the
-        // confidence, graph, E-step, NCV and polygon stages read; the outputs
-        // are restored to the input row order below. The order is a function
-        // of the loaded molecules only, so a resumed run recomputes exactly
-        // the same one. Empty (identity) in input mode or for degenerate data.
-        std::vector<IdxT> processing_order;
-        if (opts.molecules.molecule_order == MoleculeOrder::Spatial) {
-            set_stage("ordering the molecules");
-            const double cell_size = molecule_order_cell_size(data);
-            processing_order = spatial_molecule_order<IdxT>(data);
-            if (!processing_order.empty()) {
-                permute_molecules(data, processing_order);
-                spdlog::info("Processing molecules in spatial (Morton) order: cells of {:.4g} "
-                             "coordinate units, about {} molecules per cell.",
-                             cell_size, static_cast<std::int64_t>(kMoleculesPerMortonCell));
-            } else {
-                spdlog::info("Processing molecules in input order (fewer than 2 molecules, or all "
-                             "at one point).");
-            }
+        // Spatial processing order. A deterministic permutation of the loaded
+        // molecules: Morton order of a grid of x/y cells, input row order
+        // within a cell. It makes the neighbours of every molecule close in
+        // memory, which is what the confidence, graph, E-step, NCV and polygon
+        // stages read; the outputs are restored to the input row order below.
+        // The order is a function of the loaded molecules only, so a resumed
+        // run recomputes exactly the same one. Empty (identity) for degenerate
+        // data.
+        set_stage("ordering the molecules");
+        const double cell_size = molecule_order_cell_size(data);
+        std::vector<IdxT> processing_order = spatial_molecule_order<IdxT>(data);
+        if (!processing_order.empty()) {
+            permute_molecules(data, processing_order);
+            spdlog::info("Processing molecules in spatial (Morton) order: cells of {:.4g} "
+                         "coordinate units, about {} molecules per cell.",
+                         cell_size, static_cast<std::int64_t>(kMoleculesPerMortonCell));
         } else {
-            spdlog::info("Processing molecules in input order (--molecule-order input).");
+            spdlog::info("Processing molecules in input order (fewer than 2 molecules, or all "
+                         "at one point).");
         }
 
         set_stage("confidence estimation");
@@ -1613,8 +1608,7 @@ static int run_command(
     }
     for (const auto& note : args.notes) spdlog::info("{}", note);
 
-    RunCheckpoints checkpoints(checkpoint_opts, resume_cmd, coordinates, BAYSOR_VERSION,
-                               molecule_order_to_string(opts.molecules.molecule_order));
+    RunCheckpoints checkpoints(checkpoint_opts, resume_cmd, coordinates, BAYSOR_VERSION);
     auto log_hint = [&]() {
         checkpoints.sync();
         const std::string hint = checkpoints.resume_hint();
@@ -2100,21 +2094,6 @@ int main(int argc, char* argv[]) {
         "Skip neighborhood composition color embedding to speed up development runs");
     run->add_flag("--force-2d", opts.molecules.force_2d,
         "Ignore z-column in the data");
-    run->add_option_function<std::string>("--molecule-order",
-        [&opts](const std::string& v) { opts.molecules.molecule_order = parse_molecule_order(v); },
-        "Order in which the molecules are processed: 'spatial' (Morton order of a grid of "
-        "x/y cells, the default: molecules that are close in space land close in memory) or "
-        "'input' (the row order of the input table). Per-molecule outputs are written in the "
-        "input row order either way")
-        ->type_name("spatial|input")
-        ->check([](const std::string& v) {
-            try {
-                (void)parse_molecule_order(v);
-                return std::string();
-            } catch (const std::exception& e) {
-                return std::string(e.what());
-            }
-        });
     run->add_option_function<std::string>("--iters",
         [&opts](const std::string& v) { parse_iters_spec(v, opts.segmentation); },
         "Segmentation iterations: 'auto' (default) stops at a plateau, capped at 500; "

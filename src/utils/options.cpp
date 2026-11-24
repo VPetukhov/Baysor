@@ -88,24 +88,6 @@ std::string cluster_method_to_string(ClusterMethod method) {
     return "mrf"; // GCOVR_EXCL_LINE: unreachable
 }
 
-MoleculeOrder parse_molecule_order(const std::string& value_raw) {
-    std::string value = strip(value_raw);
-    std::transform(value.begin(), value.end(), value.begin(), ::tolower);
-    if (value == "spatial") return MoleculeOrder::Spatial;
-    if (value == "input") return MoleculeOrder::Input;
-    throw std::runtime_error(
-        "molecule_order must be 'spatial' (Morton order of a grid of x/y cells, the "
-        "default) or 'input' (the row order of the input table), got '" + value_raw + "'");
-}
-
-std::string molecule_order_to_string(MoleculeOrder order) {
-    switch (order) {
-        case MoleculeOrder::Spatial: return "spatial";
-        case MoleculeOrder::Input: return "input";
-    }
-    return "spatial"; // GCOVR_EXCL_LINE: unreachable
-}
-
 int default_cluster_count(ClusterMethod method) {
     switch (method) {
         case ClusterMethod::Louvain:
@@ -355,7 +337,6 @@ const std::unordered_map<std::string, std::unordered_set<std::string>>& known_co
             "confidence_nn_id", "min_qv", "ignore_input_errors",
             "x_min", "x_max", "y_min", "y_max", "z_min", "z_max",
             "min_molecules_per_segment", "coordinate_scale", "z_coordinate_scale",
-            "molecule_order",
         }},
         {"data", {}},  // filled from [molecules] below
         {"segmentation", {
@@ -520,15 +501,6 @@ RunOptions load_config(const std::string& path, bool strict, const RunOptions& b
             sec, "coordinate_scale", opts.molecules.coordinate_scale);
         opts.molecules.z_coordinate_scale = toml_get_double(
             sec, "z_coordinate_scale", opts.molecules.z_coordinate_scale);
-        {
-            const std::string raw = toml_get(sec, "molecule_order",
-                                            molecule_order_to_string(opts.molecules.molecule_order));
-            try {
-                opts.molecules.molecule_order = parse_molecule_order(raw);
-            } catch (const std::runtime_error&) {
-                throw_invalid_value(raw, "molecule_order", "'spatial' or 'input'");
-            }
-        }
         opts.prior.min_molecules_per_segment = toml_get_int(
             sec, "min_molecules_per_segment", opts.prior.min_molecules_per_segment);
     };
@@ -737,14 +709,6 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
     if (opts.molecules.z_coordinate_scale != 1.0) {
         f << "z_coordinate_scale = " << format_bound(opts.molecules.z_coordinate_scale) << "\n";
     }
-    // Written only when it is not the default, so that runs that process the
-    // molecules in the default spatial order keep the historical dump
-    // byte-for-byte.
-    if (opts.molecules.molecule_order != MoleculeOrder::Spatial) {
-        f << "molecule_order = \"" << molecule_order_to_string(opts.molecules.molecule_order)
-          << "\"\n";
-    }
-
     f << "\n[prior]\n";
     const char* prior_type = "none";
     switch (opts.prior.type) {

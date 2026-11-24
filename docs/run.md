@@ -299,12 +299,12 @@ single-threaded run can differ.
 
 ## Molecule order {#molecule-order}
 
-`run` loads the molecules and then processes them in a spatial order by
-default: they are sorted along a Morton (Z-order) curve of a grid of x/y
-cells, so molecules that are close in space are close in memory. The cell
-size is chosen from the density of the data (about 64 molecules per cell), so
-no coordinate unit is assumed, and 3D data is ordered by its x/y footprint.
-Molecules that fall into one cell keep their input row order.
+`run` loads the molecules and then always processes them in a spatial order:
+they are sorted along a Morton (Z-order) curve of a grid of x/y cells, so
+molecules that are close in space are close in memory. The cell size is chosen
+from the density of the data (about 64 molecules per cell), so no coordinate
+unit is assumed, and 3D data is ordered by its x/y footprint. Molecules that
+fall into one cell keep their input row order.
 
 This matters for speed when the input is not stored in a spatial order (Atera
 stores each tile sorted by gene): every stage walks the neighbours of every
@@ -313,12 +313,6 @@ changes like it does for any other row order of the input, because the random
 streams of the assignment step are keyed by the molecule index. **Every
 per-molecule output is written in the input row order**, and per-cell outputs
 are unaffected.
-
-`--molecule-order input` (config `molecule_order = "input"`) keeps the row
-order of the input table; it reproduces earlier Baysor versions byte for
-byte. A checkpoint records the mode and a resume across the two modes is
-refused, because the saved per-molecule state is in the interrupted run's
-order.
 
 ## Large datasets and resources
 
