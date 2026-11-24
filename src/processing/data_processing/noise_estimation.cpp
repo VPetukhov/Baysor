@@ -70,11 +70,15 @@ static void expect_noise_probabilities(
     double mu1, double sigma1,
     double mu2, double sigma2,
     const std::vector<double>& edge_lengths,
-    const AdjList<IdxT>& adj_list,
+    const MoleculeGraph<IdxT>& adj_list,
     const std::vector<IdxT>& updating_ids,
     const std::vector<double>* min_confidence
 ) {
     const std::int64_t n = static_cast<std::int64_t>(edge_lengths.size());
+    const bool compact = adj_list.is_compact();
+    typename MoleculeGraph<IdxT>::Cursor graph_cursor;
+    std::int64_t cursor_row = 0;
+    if (compact && adj_list.n_molecules() > 0) graph_cursor = adj_list.cursor(0);
 
     // Precompute component densities in parallel.
     std::vector<double> pdf1(static_cast<std::size_t>(n)), pdf2(static_cast<std::size_t>(n));
@@ -97,18 +101,29 @@ static void expect_noise_probabilities(
     for (std::int64_t ui = 0; ui < m; ++ui) {
         const std::int64_t i = updating_ids[static_cast<std::size_t>(ui)];
         double c_d1 = 0.0, c_d2 = 0.0;
-        const std::int64_t nc = adj_list.neighbor_count(i);
-        const IdxT* nb_ids = adj_list.neighbor_ids(i);
-        const double* nb_wts = adj_list.neighbor_weights(i);
-
-        for (std::int64_t j = 0; j < nc; ++j) {
+        auto on_neighbor = [&](std::int64_t nb, double w) {
             // TODO(parity): This mirrors Julia's in-place sweep semantics exactly.
             // Later molecules in the same pass see already-updated neighbors.
             // Revisit after parity work: a Jacobi-style or otherwise explicit
             // EM update would be easier to reason about for stability.
-            double ap = assignment_probs(nb_ids[j], 0);
-            c_d1 += nb_wts[j] * ap;
-            c_d2 += nb_wts[j] * (1.0 - ap);
+            double ap = assignment_probs(nb, 0);
+            c_d1 += w * ap;
+            c_d2 += w * (1.0 - ap);
+        };
+        if (compact) {
+            // updating_ids is ascending: advance the running cursor over the
+            // rows that are not updated.
+            while (cursor_row < i) {
+                adj_list.advance(graph_cursor, cursor_row);
+                ++cursor_row;
+            }
+            adj_list.for_each_neighbor(i, graph_cursor, on_neighbor);
+        } else {
+            const AdjList<IdxT>& plain = adj_list.plain_list();
+            const std::int64_t nc = plain.neighbor_count(i);
+            const IdxT* nb_ids = plain.neighbor_ids(i);
+            const double* nb_wts = plain.neighbor_weights(i);
+            for (std::int64_t j = 0; j < nc; ++j) on_neighbor(nb_ids[j], nb_wts[j]);
         }
 
         double d1_val = n1 * std::exp(c_d1) * pdf1[static_cast<std::size_t>(i)];
@@ -132,7 +147,7 @@ static void expect_noise_probabilities(
 template<class IdxT>
 NoiseFitResult fit_noise_probabilities(
     const std::vector<double>& edge_lengths,
-    const AdjList<IdxT>& adj_list,
+    const MoleculeGraph<IdxT>& adj_list,
     const std::vector<double>* min_confidence,
     int max_iters,
     double tolerance,
@@ -313,7 +328,7 @@ ConfidenceEstimationDetails<IdxT> estimate_confidence_details(
     // again: hand it over instead of building a second one.
     auto adj_edges = adjacency_list<IdxT>(std::move(pos), /*filter=*/false, /*n_mads=*/2.0,
                                           /*k_adj=*/5, AdjacencyType::Auto);
-    auto adj_list = build_molecule_graph_from_edges<IdxT>(adj_edges, n);
+    auto adj_list = build_molecule_graph_compact_from_edges<IdxT>(adj_edges, n);
     // With jittered duplicates the segmentation graph recomputes its edges
     // (build_molecule_graph() looks at the draw count only), so the edge
     // list is dead from here on: release it before the noise-model fit.
@@ -364,8 +379,8 @@ void append_confidence(MoleculeData& data, int nn_id, double prior_confidence) {
 
 #define BAYSOR_INSTANTIATE_NOISE(IDXT)                                                  \
     template NoiseFitResult fit_noise_probabilities<IDXT>(                              \
-        const std::vector<double>&, const AdjList<IDXT>&, const std::vector<double>*,    \
-        int, double, bool);                                                              \
+        const std::vector<double>&, const MoleculeGraph<IDXT>&,                          \
+        const std::vector<double>*, int, double, bool);                                  \
     template ConfidenceEstimationDetails<IDXT> estimate_confidence_details<IDXT>(        \
         const MoleculeData&, int, double);                                               \
     template void append_confidence<IDXT>(MoleculeData&, int, double);

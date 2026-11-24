@@ -62,7 +62,7 @@ std::uint16_t mrf_quantise(float p) {
 template<class IdxT>
 ClusteringResult cluster_molecules_on_mrf(
     const std::vector<int>& genes,   // 1-based gene IDs
-    const AdjList<IdxT>& adj_list,
+    const MoleculeGraph<IdxT>& adj_list,
     const std::vector<double>& confidence,
     int n_clusters,
     double tolerance,
@@ -219,9 +219,12 @@ ClusteringResult cluster_molecules_on_mrf(
     std::vector<std::vector<double>> new_probs(
         static_cast<size_t>(thread_pool_size()),
         std::vector<double>(static_cast<size_t>(n_clusters)));
-    // Per-worker scratch for one molecule's neighbour weights: edge weight x
-    // neighbour confidence, the same double product the per-edge mirror held.
+    // Per-worker scratch for one molecule's neighbours: edge weight x
+    // neighbour confidence, the same double product the per-edge mirror held,
+    // and (compact graph) the decoded neighbour IDs.
     std::vector<std::vector<double>> nb_weights(static_cast<size_t>(thread_pool_size()));
+    std::vector<std::vector<IdxT>> nb_ids_scratch(static_cast<size_t>(thread_pool_size()));
+    const bool compact_graph = adj_list.is_compact();
 
     // Interactive progress bar for the EM loop (verbose + stderr is a TTY).
     std::unique_ptr<progress::Bar> progress_bar;
@@ -248,20 +251,47 @@ ClusteringResult cluster_molecules_on_mrf(
             int chunk_above_tol = 0;
             std::vector<double>& p_new = new_probs[static_cast<size_t>(worker)];
             std::vector<double>& nb_wt_buf = nb_weights[static_cast<size_t>(worker)];
+            std::vector<IdxT>& nb_id_buf = nb_ids_scratch[static_cast<size_t>(worker)];
+            typename MoleculeGraph<IdxT>::Cursor graph_cursor;
+            if (compact_graph) {
+                graph_cursor = adj_list.cursor(chunk_begin);
+                const auto need = static_cast<std::size_t>(adj_list.max_degree());
+                if (nb_wt_buf.size() < need) nb_wt_buf.resize(need);
+                if (nb_id_buf.size() < need) nb_id_buf.resize(need);
+            }
             for (std::int64_t i = chunk_begin; i < chunk_end; ++i) {
                 int  g0    = genes[static_cast<std::size_t>(i)] - 1;  // 0-based gene (< 0 if missing)
-                const typename AdjList<IdxT>::Offset start = adj_list.indptr[i];
-                const typename AdjList<IdxT>::Offset end   = adj_list.indptr[i + 1];
-                const IdxT*    nb_ids = adj_list.indices.data() + start;
-                const double*  wt     = adj_list.weights.data() + start;
-                const typename AdjList<IdxT>::Offset n_nb = end - start;
-                if (nb_wt_buf.size() < static_cast<size_t>(n_nb)) nb_wt_buf.resize(static_cast<size_t>(n_nb));
-                double* const nb_wt = nb_wt_buf.data();
-                for (typename AdjList<IdxT>::Offset j = 0; j < n_nb; ++j) {
-                    double nb_conf;
-                    std::memcpy(&nb_conf, nbr_recs.data() + static_cast<size_t>(nb_ids[j]) * rec_len,
-                                sizeof(double));
-                    nb_wt[j] = wt[j] * nb_conf;
+                const IdxT* nb_ids = nullptr;
+                double* nb_wt = nullptr;
+                std::int64_t n_nb = 0;
+                if (compact_graph) {
+                    nb_wt = nb_wt_buf.data();
+                    IdxT* ids = nb_id_buf.data();
+                    adj_list.for_each_neighbor(i, graph_cursor, [&](IdxT nb, double w) {
+                        double nb_conf;
+                        std::memcpy(&nb_conf, nbr_recs.data() + static_cast<size_t>(nb) * rec_len,
+                                    sizeof(double));
+                        ids[n_nb] = nb;
+                        nb_wt[n_nb] = w * nb_conf;
+                        ++n_nb;
+                    });
+                    adj_list.advance(graph_cursor, i);
+                    nb_ids = ids;
+                } else {
+                    const AdjList<IdxT>& plain = adj_list.plain_list();
+                    const std::int64_t start = plain.indptr[i];
+                    const std::int64_t end   = plain.indptr[i + 1];
+                    nb_ids = plain.indices.data() + start;
+                    const double* wt = plain.weights.data() + start;
+                    n_nb = end - start;
+                    if (nb_wt_buf.size() < static_cast<size_t>(n_nb)) nb_wt_buf.resize(static_cast<size_t>(n_nb));
+                    nb_wt = nb_wt_buf.data();
+                    for (std::int64_t j = 0; j < n_nb; ++j) {
+                        double nb_conf;
+                        std::memcpy(&nb_conf, nbr_recs.data() + static_cast<size_t>(nb_ids[j]) * rec_len,
+                                    sizeof(double));
+                        nb_wt[j] = wt[j] * nb_conf;
+                    }
                 }
 
                 double col_sum = 0.0;
@@ -270,7 +300,7 @@ ClusteringResult cluster_molecules_on_mrf(
                     // probabilities. Level 0 adds nothing, which replaces the
                     // 1e-5 cut-off of the double values.
                     double c_d = 0.0;
-                    for (typename AdjList<IdxT>::Offset j = 0; j < n_nb; ++j) {
+                    for (std::int64_t j = 0; j < n_nb; ++j) {
                         const std::uint16_t level = nbr_recs[
                             static_cast<size_t>(nb_ids[j]) * rec_len + conf_slots + static_cast<size_t>(k)];
                         c_d += nb_wt[j] * level;
@@ -404,10 +434,10 @@ ClusteringResult cluster_molecules_on_mrf(
 }
 
 template ClusteringResult cluster_molecules_on_mrf<NarrowMoleculeIndex>(
-    const std::vector<int>&, const AdjList<NarrowMoleculeIndex>&, const std::vector<double>&,
-    int, double, double, int, bool, const Eigen::MatrixXd*);
+    const std::vector<int>&, const MoleculeGraph<NarrowMoleculeIndex>&,
+    const std::vector<double>&, int, double, double, int, bool, const Eigen::MatrixXd*);
 template ClusteringResult cluster_molecules_on_mrf<WideMoleculeIndex>(
-    const std::vector<int>&, const AdjList<WideMoleculeIndex>&, const std::vector<double>&,
-    int, double, double, int, bool, const Eigen::MatrixXd*);
+    const std::vector<int>&, const MoleculeGraph<WideMoleculeIndex>&,
+    const std::vector<double>&, int, double, double, int, bool, const Eigen::MatrixXd*);
 
 } // namespace baysor

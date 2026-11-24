@@ -1,6 +1,7 @@
 #pragma once
 
 #include "baysor/processing/models/adj_list.h"
+#include "baysor/processing/models/molecule_graph.h"
 #include "baysor/reporting/color_utils.h"
 #include "baysor/utils/options.h"
 #include <Eigen/Dense>
@@ -52,11 +53,25 @@ template<class IdxT = NarrowMoleculeIndex>
 ClusteringResult cluster_molecules(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
-    const AdjList<IdxT>& adj_list,
+    const MoleculeGraph<IdxT>& adj_list,
     const std::vector<double>& confidence,
     const ClusteringOptions& options,
     bool verbose = true
 );
+
+/// Plain-form overload kept for the existing tests and callers.
+template<class IdxT = NarrowMoleculeIndex>
+ClusteringResult cluster_molecules(
+    const Eigen::MatrixXd& pos_data,
+    const std::vector<int>& genes,
+    const AdjList<IdxT>& adj_list,
+    const std::vector<double>& confidence,
+    const ClusteringOptions& options,
+    bool verbose = true
+) {
+    return cluster_molecules<IdxT>(pos_data, genes, MoleculeGraph<IdxT>::view(adj_list),
+                                   confidence, options, verbose);
+}
 
 /// Louvain partition of the basis-anchor similarity graph (indices are
 /// anchors, bounded by --cluster-basis-sample-size, so 32-bit).
@@ -110,7 +125,7 @@ std::uint16_t mrf_quantise(float p);
 template<class IdxT = NarrowMoleculeIndex>
 ClusteringResult cluster_molecules_on_mrf(
     const std::vector<int>& genes,      // 1-based gene IDs
-    const AdjList<IdxT>& adj_list,
+    const MoleculeGraph<IdxT>& adj_list,
     const std::vector<double>& confidence,
     int n_clusters,
     double tolerance = 0.01,
@@ -119,6 +134,24 @@ ClusteringResult cluster_molecules_on_mrf(
     bool verbose     = true,
     const Eigen::MatrixXd* exprs_init = nullptr  // nullptr → hash-based fallback
 );
+
+/// Plain-form overload kept for the existing tests and callers.
+template<class IdxT = NarrowMoleculeIndex>
+ClusteringResult cluster_molecules_on_mrf(
+    const std::vector<int>& genes,
+    const AdjList<IdxT>& adj_list,
+    const std::vector<double>& confidence,
+    int n_clusters,
+    double tolerance = 0.01,
+    double mrf_weight = 1.0,
+    int max_iters = -1,
+    bool verbose = true,
+    const Eigen::MatrixXd* exprs_init = nullptr
+) {
+    return cluster_molecules_on_mrf<IdxT>(
+        genes, MoleculeGraph<IdxT>::view(adj_list), confidence, n_clusters,
+        tolerance, mrf_weight, max_iters, verbose, exprs_init);
+}
 
 /// Gene panels up to this size whiten the ICA input with the dense covariance
 /// eigen-decomposition (Julia's algorithm, O(genes^3)); larger panels use the
@@ -133,7 +166,7 @@ constexpr int ica_dense_whitening_max_genes = 3000;
 template<class IdxT = NarrowMoleculeIndex>
 ClusteringResult cluster_molecules_ica(
     const std::vector<int>& genes,
-    const AdjList<IdxT>& adj_list,
+    const MoleculeGraph<IdxT>& adj_list,
     const std::vector<double>& confidence,
     int n_clusters,
     double tolerance = 0.01,
@@ -142,6 +175,24 @@ ClusteringResult cluster_molecules_ica(
     bool verbose     = true,
     int dense_whitening_max_genes = ica_dense_whitening_max_genes
 );
+
+/// Plain-form overload kept for the existing tests and callers.
+template<class IdxT = NarrowMoleculeIndex>
+ClusteringResult cluster_molecules_ica(
+    const std::vector<int>& genes,
+    const AdjList<IdxT>& adj_list,
+    const std::vector<double>& confidence,
+    int n_clusters,
+    double tolerance = 0.01,
+    double mrf_weight = 1.0,
+    int max_iters = -1,
+    bool verbose = true,
+    int dense_whitening_max_genes = ica_dense_whitening_max_genes
+) {
+    return cluster_molecules_ica<IdxT>(
+        genes, MoleculeGraph<IdxT>::view(adj_list), confidence, n_clusters,
+        tolerance, mrf_weight, max_iters, verbose, dense_whitening_max_genes);
+}
 
 namespace detail {
 
@@ -167,16 +218,27 @@ template<class IdxT = NarrowMoleculeIndex>
 Eigen::SparseMatrix<double> sparse_gene_spatial_cor(
     const std::vector<int>& genes,
     const std::vector<double>& confidence,
-    const AdjList<IdxT>& adj_list,
+    const MoleculeGraph<IdxT>& adj_list,
     double confidence_threshold = 0.95
 );
 
+template<class IdxT = NarrowMoleculeIndex>
+Eigen::SparseMatrix<double> sparse_gene_spatial_cor(
+    const std::vector<int>& genes,
+    const std::vector<double>& confidence,
+    const AdjList<IdxT>& adj_list,
+    double confidence_threshold = 0.95
+) {
+    return sparse_gene_spatial_cor<IdxT>(
+        genes, confidence, MoleculeGraph<IdxT>::view(adj_list), confidence_threshold);
+}
+
 extern template Eigen::SparseMatrix<double> sparse_gene_spatial_cor<NarrowMoleculeIndex>(
-    const std::vector<int>&, const std::vector<double>&, const AdjList<NarrowMoleculeIndex>&,
-    double);
+    const std::vector<int>&, const std::vector<double>&,
+    const MoleculeGraph<NarrowMoleculeIndex>&, double);
 extern template Eigen::SparseMatrix<double> sparse_gene_spatial_cor<WideMoleculeIndex>(
-    const std::vector<int>&, const std::vector<double>&, const AdjList<WideMoleculeIndex>&,
-    double);
+    const std::vector<int>&, const std::vector<double>&,
+    const MoleculeGraph<WideMoleculeIndex>&, double);
 
 } // namespace detail
 
@@ -221,22 +283,22 @@ ClusteringResult cluster_molecules_leiden(
 );
 
 extern template ClusteringResult cluster_molecules<NarrowMoleculeIndex>(
-    const Eigen::MatrixXd&, const std::vector<int>&, const AdjList<NarrowMoleculeIndex>&,
+    const Eigen::MatrixXd&, const std::vector<int>&, const MoleculeGraph<NarrowMoleculeIndex>&,
     const std::vector<double>&, const ClusteringOptions&, bool);
 extern template ClusteringResult cluster_molecules<WideMoleculeIndex>(
-    const Eigen::MatrixXd&, const std::vector<int>&, const AdjList<WideMoleculeIndex>&,
+    const Eigen::MatrixXd&, const std::vector<int>&, const MoleculeGraph<WideMoleculeIndex>&,
     const std::vector<double>&, const ClusteringOptions&, bool);
 extern template ClusteringResult cluster_molecules_on_mrf<NarrowMoleculeIndex>(
-    const std::vector<int>&, const AdjList<NarrowMoleculeIndex>&, const std::vector<double>&,
-    int, double, double, int, bool, const Eigen::MatrixXd*);
+    const std::vector<int>&, const MoleculeGraph<NarrowMoleculeIndex>&,
+    const std::vector<double>&, int, double, double, int, bool, const Eigen::MatrixXd*);
 extern template ClusteringResult cluster_molecules_on_mrf<WideMoleculeIndex>(
-    const std::vector<int>&, const AdjList<WideMoleculeIndex>&, const std::vector<double>&,
-    int, double, double, int, bool, const Eigen::MatrixXd*);
+    const std::vector<int>&, const MoleculeGraph<WideMoleculeIndex>&,
+    const std::vector<double>&, int, double, double, int, bool, const Eigen::MatrixXd*);
 extern template ClusteringResult cluster_molecules_ica<NarrowMoleculeIndex>(
-    const std::vector<int>&, const AdjList<NarrowMoleculeIndex>&, const std::vector<double>&,
-    int, double, double, int, bool, int);
+    const std::vector<int>&, const MoleculeGraph<NarrowMoleculeIndex>&,
+    const std::vector<double>&, int, double, double, int, bool, int);
 extern template ClusteringResult cluster_molecules_ica<WideMoleculeIndex>(
-    const std::vector<int>&, const AdjList<WideMoleculeIndex>&, const std::vector<double>&,
-    int, double, double, int, bool, int);
+    const std::vector<int>&, const MoleculeGraph<WideMoleculeIndex>&,
+    const std::vector<double>&, int, double, double, int, bool, int);
 
 } // namespace baysor

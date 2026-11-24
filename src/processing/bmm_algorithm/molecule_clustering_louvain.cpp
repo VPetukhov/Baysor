@@ -902,7 +902,7 @@ template<class IdxT>
 ClusteringResult cluster_molecules(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
-    const AdjList<IdxT>& adj_list,
+    const MoleculeGraph<IdxT>& adj_list,
     const std::vector<double>& confidence,
     const ClusteringOptions& options,
     bool verbose
@@ -936,10 +936,10 @@ ClusteringResult cluster_molecules(
 }
 
 template ClusteringResult cluster_molecules<NarrowMoleculeIndex>(
-    const Eigen::MatrixXd&, const std::vector<int>&, const AdjList<NarrowMoleculeIndex>&,
+    const Eigen::MatrixXd&, const std::vector<int>&, const MoleculeGraph<NarrowMoleculeIndex>&,
     const std::vector<double>&, const ClusteringOptions&, bool);
 template ClusteringResult cluster_molecules<WideMoleculeIndex>(
-    const Eigen::MatrixXd&, const std::vector<int>&, const AdjList<WideMoleculeIndex>&,
+    const Eigen::MatrixXd&, const std::vector<int>&, const MoleculeGraph<WideMoleculeIndex>&,
     const std::vector<double>&, const ClusteringOptions&, bool);
 
 } // namespace baysor

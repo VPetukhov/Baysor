@@ -2,10 +2,12 @@
 
 #include "baysor/processing/models/bmm_data.h"
 #include "baysor/processing/models/adj_list.h"
+#include "baysor/processing/models/molecule_graph.h"
 #include "baysor/processing/distributions/mv_normal.h"
 #include "baysor/processing/data_processing/triangulation.h"
 #include <Eigen/Dense>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace baysor {
@@ -57,7 +59,38 @@ AdjList<IdxT> build_molecule_graph(
     std::optional<AdjacencyResult<IdxT>> precomputed_edges = std::nullopt
 );
 
+/// Compact form of build_molecule_graph_from_edges(): same quantile, same
+/// weight expression, same edge order.
+template<class IdxT = NarrowMoleculeIndex>
+MoleculeGraph<IdxT> build_molecule_graph_compact_from_edges(
+    const AdjacencyResult<IdxT>& edges, std::int64_t n_molecules);
+
+/// Compact form of build_molecule_graph(): same edges, filter and reuse rule.
+template<class IdxT = NarrowMoleculeIndex>
+MoleculeGraph<IdxT> build_molecule_graph_compact(
+    const MoleculeData& data,
+    bool filter = true,
+    bool use_local_gene_similarities = false,
+    AdjacencyType type = AdjacencyType::Auto,
+    int composition_neighborhood = 0,
+    int n_gene_pcs = 0,
+    std::optional<AdjacencyResult<IdxT>> precomputed_edges = std::nullopt
+);
+
 /// Full initialization of BmmData from molecule data (adj_list is moved in)
+template<int N, class IdxT>
+BmmData<N, IdxT> initialize_bmm_data(
+    const MoleculeData& mol_data,
+    MoleculeGraph<IdxT> adj_list,
+    int n_cells_init,
+    double scale,
+    const std::string& scale_std = "25%",
+    double prior_seg_confidence = 0.5,
+    int min_molecules_per_cell = 3,
+    bool verbose = true
+);
+
+/// Plain-form overload kept for the existing tests and callers.
 template<int N, class IdxT>
 BmmData<N, IdxT> initialize_bmm_data(
     const MoleculeData& mol_data,
@@ -68,7 +101,11 @@ BmmData<N, IdxT> initialize_bmm_data(
     double prior_seg_confidence = 0.5,
     int min_molecules_per_cell = 3,
     bool verbose = true
-);
+) {
+    return initialize_bmm_data<N, IdxT>(
+        mol_data, MoleculeGraph<IdxT>(std::move(adj_list)), n_cells_init, scale,
+        scale_std, prior_seg_confidence, min_molecules_per_cell, verbose);
+}
 
 extern template AdjacencyResult<NarrowMoleculeIndex>
 compute_molecule_adjacency<NarrowMoleculeIndex>(const MoleculeData&);
@@ -84,5 +121,29 @@ extern template AdjList<NarrowMoleculeIndex> build_molecule_graph<NarrowMolecule
 extern template AdjList<WideMoleculeIndex> build_molecule_graph<WideMoleculeIndex>(
     const MoleculeData&, bool, bool, AdjacencyType, int, int,
     std::optional<AdjacencyResult<WideMoleculeIndex>>);
+extern template MoleculeGraph<NarrowMoleculeIndex>
+build_molecule_graph_compact_from_edges<NarrowMoleculeIndex>(
+    const AdjacencyResult<NarrowMoleculeIndex>&, std::int64_t);
+extern template MoleculeGraph<WideMoleculeIndex>
+build_molecule_graph_compact_from_edges<WideMoleculeIndex>(
+    const AdjacencyResult<WideMoleculeIndex>&, std::int64_t);
+extern template MoleculeGraph<NarrowMoleculeIndex> build_molecule_graph_compact<NarrowMoleculeIndex>(
+    const MoleculeData&, bool, bool, AdjacencyType, int, int,
+    std::optional<AdjacencyResult<NarrowMoleculeIndex>>);
+extern template MoleculeGraph<WideMoleculeIndex> build_molecule_graph_compact<WideMoleculeIndex>(
+    const MoleculeData&, bool, bool, AdjacencyType, int, int,
+    std::optional<AdjacencyResult<WideMoleculeIndex>>);
+extern template BmmData<2, NarrowMoleculeIndex> initialize_bmm_data<2, NarrowMoleculeIndex>(
+    const MoleculeData&, MoleculeGraph<NarrowMoleculeIndex>, int, double,
+    const std::string&, double, int, bool);
+extern template BmmData<3, NarrowMoleculeIndex> initialize_bmm_data<3, NarrowMoleculeIndex>(
+    const MoleculeData&, MoleculeGraph<NarrowMoleculeIndex>, int, double,
+    const std::string&, double, int, bool);
+extern template BmmData<2, WideMoleculeIndex> initialize_bmm_data<2, WideMoleculeIndex>(
+    const MoleculeData&, MoleculeGraph<WideMoleculeIndex>, int, double,
+    const std::string&, double, int, bool);
+extern template BmmData<3, WideMoleculeIndex> initialize_bmm_data<3, WideMoleculeIndex>(
+    const MoleculeData&, MoleculeGraph<WideMoleculeIndex>, int, double,
+    const std::string&, double, int, bool);
 
 } // namespace baysor
