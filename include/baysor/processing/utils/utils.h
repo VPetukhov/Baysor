@@ -4,6 +4,7 @@
 
 #include <Eigen/Sparse>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace baysor {
@@ -57,6 +58,16 @@ std::vector<double> knn_kth_distances(
     int kth
 );
 
+/// Appends the (lo, hi) pairs of every point with its k - 1 nearest
+/// neighbours (entry 0 of each row is the point itself) to `edges`, without
+/// building the n x k neighbour table. Queries run in blocks of
+/// knn_block_size<IdxT>(k) with the same tree, tie rule and sort as
+/// knn_parallel(points, points, k, true); the pairs are appended in query
+/// order within a block, so callers that need the canonical edge list sort it.
+template<class IdxT = NarrowMoleculeIndex>
+void knn_append_edge_pairs(const Eigen::MatrixXd& points, int k,
+                           std::vector<std::pair<IdxT, IdxT>>& edges);
+
 /// Queries per k-NN block, bounding the block's neighbor indices and
 /// distances to about 32 MiB so that memory does not grow with k.
 template<class IdxT = NarrowMoleculeIndex>
@@ -77,6 +88,10 @@ extern template std::vector<double> knn_kth_distances<NarrowMoleculeIndex>(
     const Eigen::MatrixXd&, int, int);
 extern template std::vector<double> knn_kth_distances<WideMoleculeIndex>(
     const Eigen::MatrixXd&, int, int);
+extern template void knn_append_edge_pairs<NarrowMoleculeIndex>(
+    const Eigen::MatrixXd&, int, std::vector<std::pair<NarrowMoleculeIndex, NarrowMoleculeIndex>>&);
+extern template void knn_append_edge_pairs<WideMoleculeIndex>(
+    const Eigen::MatrixXd&, int, std::vector<std::pair<WideMoleculeIndex, WideMoleculeIndex>>&);
 extern template int knn_block_size<NarrowMoleculeIndex>(int);
 extern template int knn_block_size<WideMoleculeIndex>(int);
 extern template void sort_tied_runs_by_index<NarrowMoleculeIndex>(
