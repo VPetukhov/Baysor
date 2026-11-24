@@ -1149,6 +1149,15 @@ int cmd_run(
                 &ncv_color, ac_ptr, mol_clusters.empty() ? nullptr : &mol_clusters
             );
         }
+        // Item 7: the molecule table is the last reader of the NCV colour
+        // strings and the transcript IDs without --plot (the reports read
+        // both). Release them before the polygon estimation, whose transient
+        // is the outputs-stage peak.
+        if (!plot) {
+            std::vector<std::string>().swap(ncv_color);
+            std::vector<std::uint64_t>().swap(data.source_transcript_id);
+            release_free_heap();
+        }
 
         // Save per-cell stats CSV
         set_stage("writing the cell stats");

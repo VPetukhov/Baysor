@@ -872,4 +872,37 @@ TEST(Cov5CliSegfree, ExplicitKWithXeniumManifestInput) {
     expect_files(tmp.path, {"ncvs.loom"});
 }
 
+// Item 7 of memory plan step 4: the NCV colour strings and the transcript IDs
+// are released after the molecule table when --plot is off. A run with NCV
+// colours and polygons must still write the table with both columns.
+TEST(Cov5CliRun, NcvColorsAndTranscriptIdsAreWrittenBeforeRelease) {
+    TempDir tmp("ncv_release");
+    const MoleculeTable table = make_clumped_table(50, /*with_z=*/false, 0);
+    const fs::path csv = tmp.path / "mols.csv";
+    {
+        std::ofstream f(csv);
+        f << "x,y,gene,cell_id,transcript_id\n";
+        for (int i = 0; i < table.size(); ++i) {
+            f << table.x[i] << "," << table.y[i] << "," << table.gene[i] << ","
+              << table.cell[i] << "," << (900000 + i) << "\n";
+        }
+    }
+    const fs::path out = tmp.path / "seg";
+    auto r = run_cli(tmp, "run '" + csv.string() + "' :cell_id -m 5 -s 2.5 --iters 5"
+                          " --cluster-method none --polygon-format GeometryCollection"
+                          " -o '" + out.string() + "'");
+    ASSERT_TRUE(cli_success(r));
+    expect_files(out, {"segmentation.csv", "segmentation_cell_stats.csv",
+                       "segmentation_polygons_2d.json"});
+
+    const auto tids = csv_column(out / "segmentation.csv", "transcript_id");
+    const auto colors = csv_column(out / "segmentation.csv", "ncv_color");
+    ASSERT_EQ(tids.size(), static_cast<std::size_t>(table.size()));
+    ASSERT_EQ(colors.size(), static_cast<std::size_t>(table.size()));
+    for (int i = 0; i < table.size(); ++i) {
+        EXPECT_EQ(tids[static_cast<std::size_t>(i)], std::to_string(900000 + i));
+        EXPECT_FALSE(colors[static_cast<std::size_t>(i)].empty());
+    }
+}
+
 #endif  // BAYSOR_CLI_PATH && !defined(_WIN32)
