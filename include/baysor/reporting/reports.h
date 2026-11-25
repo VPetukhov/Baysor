@@ -27,6 +27,7 @@
 #include "baysor/utils/options.h"
 
 #include <Eigen/Dense>
+#include <cstdint>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -98,6 +99,35 @@ struct ReportOutputs {
 /// for both. Throws std::invalid_argument without molecule data and
 /// std::runtime_error when a stain image cannot be read.
 ReportOutputs generate_reports(const ReportInputs& inputs, bool with_segmentation_report);
+
+/// One component of a split run, for its row in the overview report.
+struct ComponentReportRow {
+    int id = 0;
+    std::int64_t n_molecules = 0;
+    int n_genes = 0;
+    int n_cells = 0;
+    std::int64_t first_cell = 0;  ///< cell numbers of the merged outputs
+    std::int64_t last_cell = 0;
+    double scale = 0;
+    int n_iters = 0;
+    double seconds = 0;
+    std::string status;
+    std::string segmentation_report;  ///< links relative to the report ("": none)
+    std::string dataset_report;
+};
+
+struct ComponentsReportInputs {
+    std::string schematic_png_uri;  ///< the component map (png_data_uri)
+    std::vector<ComponentReportRow> rows;
+    std::vector<std::string> notes;  ///< shown as warnings
+    std::string input_path;
+    std::string command;
+};
+
+/// Top-level report of a run split into tissue pieces: the map of the
+/// components with their ids, a table of the components and links to their
+/// own reports. Needs no molecule data.
+std::string components_report_html(const ComponentsReportInputs& inputs);
 
 /// Stain image specs from the plotting options (`--image`, `[plotting]`
 /// image keys). Throws std::invalid_argument when images are given without a

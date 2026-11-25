@@ -285,6 +285,7 @@ add_library(baysor_lib
     src/reporting/color_utils.cpp
     src/reporting/gene_structure.cpp
     src/reporting/output.cpp
+    src/reporting/component_merge.cpp
     src/reporting/qc_flags.cpp
     src/reporting/preview_report.cpp
     src/reporting/run_report.cpp
@@ -294,6 +295,7 @@ add_library(baysor_lib
     src/reporting/stain_image.cpp
     src/reporting/svg_charts.cpp
     src/reporting/report_html.cpp
+    src/reporting/components_report.cpp
     src/reporting/reports.cpp
     src/reporting/dataset_report.cpp
     src/reporting/segmentation_report.cpp

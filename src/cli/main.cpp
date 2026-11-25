@@ -23,9 +23,11 @@
 #include "baysor/processing/models/cell_stats.h"
 #include "baysor/processing/models/expected_counts.h"
 #include "baysor/reporting/color_utils.h"
+#include "baysor/reporting/component_merge.h"
 #include "baysor/reporting/output.h"
 #include "baysor/reporting/qc_flags.h"
 #include "baysor/reporting/preview_report.h"
+#include "baysor/reporting/report_image.h"
 #include "baysor/reporting/reports.h"
 #include "baysor/reporting/run_report.h"
 
@@ -107,7 +109,8 @@ static void write_report_file(const std::string& path, const std::string& html, 
 /// out of the parameter dump so that default dumps stay byte-identical.
 static void write_run_info(const std::string& path, const std::string& cli_cmd,
                            int n_threads, const std::string& input_path,
-                           const PriorInputOptions& prior) {
+                           const PriorInputOptions& prior,
+                           const nlohmann::json& extra = nlohmann::json()) {
     nlohmann::json info;
     info["baysor_version"] = BAYSOR_VERSION;
     info["git_commit"] = BAYSOR_GIT_COMMIT;
@@ -124,6 +127,9 @@ static void write_run_info(const std::string& path, const std::string& cli_cmd,
     info["input"] = describe_file(input_path);
     if (prior.type == PriorInputType::Image || prior.type == PriorInputType::Boundary) {
         info["prior"] = describe_file(prior.path);
+    }
+    if (extra.is_object()) {
+        for (const auto& [key, value] : extra.items()) info[key] = value;
     }
     write_text_file_atomically(path, info.dump(2) + "\n");
 }
@@ -269,11 +275,17 @@ static ComponentPeaks component_peaks(
     return peaks;
 }
 
+/// The tissue pieces of a run and the predicted peak memory of each.
+struct TissueComponents {
+    ComponentDetection det;
+    ComponentPeaks peaks;
+};
+
 /// `baysor run`: find the disconnected tissue pieces with one streaming pass
 /// over the input, log the table and write components.png / components.json
-/// into the output directory. The segmentation does not use the result; a
-/// failure is logged and the run goes on.
-static void report_tissue_components(
+/// into the output directory. With two or more components the run is split
+/// (run_split); a failure is logged and the run goes on as one run.
+static std::optional<TissueComponents> report_tissue_components(
     const std::string& coordinates,
     const RunOptions& opts,
     const std::string& output,
@@ -302,11 +314,13 @@ static void report_tissue_components(
         write_text_file_atomically((dir / "components.png").string(),
                                    std::string(png.begin(), png.end()));
         spdlog::info("Tissue pieces: components.png and components.json written ({:.1f} s).", seconds);
+        return TissueComponents{det, peaks};
     } catch (const std::bad_alloc&) {
         spdlog::error("Out of memory while finding the tissue pieces; the run goes on without them.");
     } catch (const std::exception& e) {
         spdlog::error("Finding the tissue pieces failed: {}. The run goes on without them.", e.what());
     }
+    return std::nullopt;
 }
 
 /// Apply `--crop auto[:N]` to the molecule input options.
@@ -429,14 +443,35 @@ struct RunArgs {
     std::vector<std::string> notes;
 };
 
-int cmd_run(
+/// What one segmentation produced: the numbers of a split run's merge,
+/// run_info.json and overview report.
+struct SegmentationSummary {
+    std::int64_t n_molecules = 0;
+    int n_genes = 0;
+    int n_dims = 2;
+    int n_cells = 0;
+    int max_cell_label = 0;   ///< largest cell number in the outputs (at least n_cells)
+    double scale = 0;
+    std::string scale_std;
+    int n_cells_init = 0;
+    int n_iters = 0;          ///< iterations run (the cap or the fixed number)
+    double seconds = 0;
+};
+
+/// Load the molecules of `coordinates` (with the row filters of
+/// opts.molecules), segment them and write all outputs into out_paths: the
+/// whole run when the dataset is one piece, one component of a split run
+/// otherwise. `summary` (optional) receives the numbers of the run.
+static int segment_dataset(
     const std::string& coordinates,
     RunOptions& opts,
     const RunArgs& args,
     const OutputPaths& out_paths,
     const std::string& cli_cmd,
     RunCheckpoints& checkpoints,
-    int n_threads
+    int n_threads,
+    const std::vector<StainImageSpec>& stain_specs,
+    SegmentationSummary* summary
 ) {
     using run_control::set_stage;
     const OutputStyle output_style = args.output_style;
@@ -444,29 +479,6 @@ int cmd_run(
     const std::string& polygon_format = args.polygon_format;
     const std::string& count_matrix_format = args.count_matrix_format;
     const std::string& output = args.output;
-
-    // Written first, so that a failed run keeps a record of its parameters;
-    // rewritten below with the effective values.
-    save_params_toml(opts, cli_cmd, out_paths.params_dump);
-    write_run_info(out_paths.run_info, cli_cmd, n_threads, coordinates, opts.prior);
-
-    // Option checks first, then the automatic crop, then loading (with the
-    // validation of the input rows), as in --dry-run and preview.
-    fill_and_check_molecule_input_options(opts.molecules);
-    fill_and_check_prior_input_options(opts.prior, opts.molecules.min_molecules_per_cell);
-    const auto stain_specs = checked_stain_specs(opts.plotting, plot);
-
-    if (!args.crop.empty()) {
-        set_stage("choosing the automatic crop");
-        apply_run_crop(coordinates, args.crop, opts, checkpoints);
-        save_params_toml(opts, cli_cmd, out_paths.params_dump);
-    }
-
-    if (opts.components.detect) {
-        set_stage("finding the tissue pieces");
-        report_tissue_components(coordinates, opts, args.output, !args.skip_ncv_color, args.plot,
-                                 n_threads);
-    }
 
     set_stage("loading data");
     std::error_code input_ec;
@@ -1561,6 +1573,19 @@ int cmd_run(
             }
         }
 
+        if (summary) {
+            summary->n_molecules = data.n_molecules();
+            summary->n_genes = data.n_genes();
+            summary->n_dims = N;
+            summary->n_cells = n_cells_final;
+            summary->max_cell_label = n_cell_names;
+            summary->scale = opts.segmentation.scale;
+            summary->scale_std = opts.segmentation.scale_std;
+            summary->n_cells_init = opts.segmentation.n_cells_init;
+            summary->n_iters = seg.stability.n_iters_run > 0 ? seg.stability.n_iters_run
+                                                             : opts.segmentation.iters;
+        }
+
         spdlog::info("Results saved to '{}' in {} style", output, to_string(output_style));
     };
 
@@ -1590,6 +1615,430 @@ int cmd_run(
     }
     checkpoints.finish(/*keep=*/false);
     return 0;
+}
+
+// ============================================================================
+// Split run: one segmentation per tissue piece
+// ============================================================================
+
+/// Written into a component's directory when its outputs are complete; read
+/// by --resume to skip the component.
+constexpr const char* kComponentDoneFile = "component.json";
+
+/// Set when a split run has logged how to resume it (run_command then does
+/// not report a missing checkpoint).
+static bool g_split_resume_hint_logged = false;
+
+/// One component of a split run.
+struct ComponentRun {
+    int id = 0;
+    std::string dir;              ///< <output>/components/<id>
+    OutputPaths paths;
+    SegmentationSummary summary;
+    std::int64_t cell_offset = 0; ///< added to its cell numbers in the merged outputs
+    int exit_code = 0;
+    bool kept = false;            ///< finished by an earlier run (--resume)
+};
+
+static nlohmann::json summary_to_json(const SegmentationSummary& s) {
+    return {{"molecules", s.n_molecules}, {"genes", s.n_genes}, {"dims", s.n_dims},
+            {"cells", s.n_cells}, {"max_cell_label", s.max_cell_label}, {"scale", s.scale},
+            {"scale_std", s.scale_std}, {"n_cells_init", s.n_cells_init}, {"iterations", s.n_iters},
+            {"seconds", s.seconds}};
+}
+
+static SegmentationSummary summary_from_json(const nlohmann::json& j) {
+    SegmentationSummary s;
+    s.n_molecules = j.at("molecules").get<std::int64_t>();
+    s.n_genes = j.at("genes").get<int>();
+    s.n_dims = j.at("dims").get<int>();
+    s.n_cells = j.at("cells").get<int>();
+    s.max_cell_label = j.at("max_cell_label").get<int>();
+    s.scale = j.at("scale").get<double>();
+    s.scale_std = j.at("scale_std").get<std::string>();
+    s.n_cells_init = j.at("n_cells_init").get<int>();
+    s.n_iters = j.at("iterations").get<int>();
+    s.seconds = j.at("seconds").get<double>();
+    return s;
+}
+
+/// A logger that also writes to one component's log file, for the lifetime
+/// of the object (the run's console, stderr and log file keep every line).
+class ComponentLogScope {
+public:
+    ComponentLogScope(const std::string& path, bool append) : previous_(spdlog::default_logger()) {
+        auto sinks = previous_->sinks();
+        sinks.push_back(std::make_shared<spdlog::sinks::basic_file_sink_mt>(path, /*truncate=*/!append));
+        auto logger = std::make_shared<spdlog::logger>("baysor", sinks.begin(), sinks.end());
+        logger->set_level(previous_->level());
+        logger->flush_on(previous_->flush_level());
+        spdlog::set_default_logger(logger);
+    }
+    ~ComponentLogScope() { spdlog::set_default_logger(previous_); }
+    ComponentLogScope(const ComponentLogScope&) = delete;
+    ComponentLogScope& operator=(const ComponentLogScope&) = delete;
+
+private:
+    std::shared_ptr<spdlog::logger> previous_;
+};
+
+/// Run path relative to `base` for the links of the overview report.
+static std::string relative_link(const std::string& path, const std::string& base) {
+    std::error_code ec;
+    const auto rel = std::filesystem::relative(path, base, ec);
+    return ec ? path : rel.generic_string();
+}
+
+/// Merge the per-component files of one kind into `out`; components without
+/// the file are skipped (and named in a warning when `expected`). Returns
+/// false when no component has it.
+static bool merge_component_files(
+    const std::vector<ComponentRun>& runs,
+    std::string OutputPaths::*member,
+    const std::string& out,
+    const std::string& what,
+    bool expected,
+    const std::function<void(const std::vector<ComponentFile>&, const std::string&)>& merge
+) {
+    std::vector<ComponentFile> files;
+    std::string missing;
+    for (const auto& run : runs) {
+        const std::string& path = run.paths.*member;
+        if (!path.empty() && std::filesystem::exists(path)) {
+            files.push_back({path, run.id, run.cell_offset});
+        } else {
+            missing += (missing.empty() ? "" : ", ") + std::to_string(run.id);
+        }
+    }
+    if (files.empty()) return false;
+    if (expected && !missing.empty()) {
+        spdlog::warn("The merged {} has no entries of component(s) {}: their file is missing.", what, missing);
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    merge(files, out);
+    spdlog::info("Merged the {} of {} components into '{}' ({:.1f} s).", what, files.size(), out,
+                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    return true;
+}
+
+/// A dataset with several tissue pieces: segment each on its own, as a
+/// separate `baysor run` on its molecules would (its own gene filter, scale,
+/// initial cells, noise model, graph, clusters and NCV), one at a time into
+/// <output>/components/<id>/, then merge the outputs into the top-level
+/// files. The peak memory is that of the largest component.
+static int run_split(
+    const std::string& coordinates,
+    const RunOptions& opts,
+    const RunArgs& args,
+    const OutputPaths& out_paths,
+    const std::string& cli_cmd,
+    RunCheckpoints& checkpoints,
+    int n_threads,
+    const std::vector<StainImageSpec>& stain_specs,
+    const TissueComponents& tissue
+) {
+    using run_control::set_stage;
+    namespace fs = std::filesystem;
+    const ComponentDetection& det = tissue.det;
+    const int n_components = static_cast<int>(det.components.size());
+    const auto map = std::make_shared<const ComponentMap>(det.map);
+    const bool resume = checkpoints.options().resume;
+    // A finished component is kept by --resume only for the same parameters
+    // and the same partition.
+    const std::string params_text = params_toml_string(opts, "");
+    Hasher64 map_hasher;
+    map_hasher.update_string(det.map.to_json());
+    char map_hash[17];
+    std::snprintf(map_hash, sizeof map_hash, "%016llx", static_cast<unsigned long long>(map_hasher.digest()));
+    const bool default_checkpoint_dir =
+        fs::path(checkpoints.options().dir) == fs::path(args.output) / "checkpoint";
+
+    double largest_peak = 0;
+    for (double p : tissue.peaks.per_component) largest_peak = std::max(largest_peak, p);
+    spdlog::info("The run is split into {} components: each is segmented on its own, one at a time, into "
+                 "'{}', then the outputs are merged. Predicted peak memory: {} (the largest component; "
+                 "{} for the whole dataset at once).", n_components,
+                 (fs::path(args.output) / "components").string(), format_bytes(largest_peak),
+                 format_bytes(tissue.peaks.whole));
+
+    std::vector<ComponentRun> runs(static_cast<std::size_t>(n_components));
+    int n_with_errors = 0;
+    for (int c = 1; c <= n_components; ++c) {
+        ComponentRun& run = runs[static_cast<std::size_t>(c - 1)];
+        const ComponentInfo& info = det.components[static_cast<std::size_t>(c - 1)];
+        run.id = c;
+        run.dir = (fs::path(args.output) / "components" / std::to_string(c)).string();
+        run.paths = get_output_paths(run.dir, args.output_style, args.count_matrix_format);
+        const fs::path marker = fs::path(run.dir) / kComponentDoneFile;
+
+        if (resume && fs::exists(marker)) {
+            nlohmann::json done;
+            try {
+                std::ifstream f(marker);
+                done = nlohmann::json::parse(f);
+                run.summary = summary_from_json(done.at("summary"));
+            } catch (const std::exception& e) {
+                throw CheckpointMismatch("cannot read '" + marker.string() + "': " + e.what() +
+                                         ". Remove it to segment component " + std::to_string(c) + " again.");
+            }
+            if (done.value("params", "") != params_text || done.value("map", "") != map_hash) {
+                throw CheckpointMismatch(
+                    "component " + std::to_string(c) + " in '" + run.dir + "' was segmented with other "
+                    "parameters or another partition into tissue pieces; run without --resume to start "
+                    "again.");
+            }
+            run.kept = true;
+            spdlog::info("Component {}/{}: finished by an earlier run ({} molecules, {} cells), kept.", c,
+                         n_components, format_count(run.summary.n_molecules), format_count(run.summary.n_cells));
+            continue;
+        }
+
+        std::error_code ec;
+        fs::remove(marker, ec);
+        fs::create_directories(run.dir, ec);
+        if (ec) throw std::runtime_error("cannot create '" + run.dir + "': " + ec.message());
+        spdlog::info("==================== component {}/{}: {} molecules, predicted peak {} ====================",
+                     c, n_components, format_count(info.n_molecules),
+                     format_bytes(tissue.peaks.per_component[static_cast<std::size_t>(c - 1)]));
+
+        RunOptions comp_opts = opts;
+        comp_opts.molecules.keep_xy = [map, c](double x, double y) { return map->component_of(x, y) == c; };
+        RunArgs comp_args = args;
+        comp_args.output = run.dir;
+        CheckpointOptions comp_ckpt_opts = checkpoints.options();
+        comp_ckpt_opts.dir = default_checkpoint_dir
+            ? (fs::path(run.dir) / "checkpoint").string()
+            : (fs::path(checkpoints.options().dir) / ("component_" + std::to_string(c))).string();
+
+        const auto t0 = std::chrono::steady_clock::now();
+        {
+            ComponentLogScope log_scope(run.paths.log_file, resume);
+            spdlog::info("Baysor {} (git {}): {}", BAYSOR_VERSION, BAYSOR_GIT_COMMIT, cli_cmd);
+            spdlog::info("Component {} of {} (tissue piece {}): only the molecules of this component, "
+                         "segmented on their own.", c, n_components, c);
+            save_params_toml(comp_opts, cli_cmd, run.paths.params_dump);
+            write_run_info(run.paths.run_info, cli_cmd, n_threads, coordinates, opts.prior,
+                           {{"component", c}, {"components", n_components}});
+            // Every component starts from the same state as a separate run:
+            // the global random stream (duplicate-point jitter, the
+            // single-threaded E-step) is reseeded.
+            reset_global_xoshiro_rng();
+            RunCheckpoints comp_checkpoints(comp_ckpt_opts, checkpoints.resume_command(), coordinates,
+                                            BAYSOR_VERSION);
+            try {
+                run.exit_code = segment_dataset(coordinates, comp_opts, comp_args, run.paths, cli_cmd,
+                                                comp_checkpoints, n_threads, stain_specs, &run.summary);
+            } catch (const RunInterrupted&) {
+                comp_checkpoints.sync();
+                spdlog::error("Interrupted during component {}/{} ({}).", c, n_components, run_control::stage());
+                spdlog::error("Components 1-{} are complete{}. To continue, run: {}", c - 1,
+                              comp_checkpoints.has_checkpoint() ? " and this one has a checkpoint" : "",
+                              checkpoints.resume_command());
+                g_split_resume_hint_logged = true;
+                throw;
+            } catch (const CheckpointMismatch&) {
+                throw;
+            } catch (...) {
+                comp_checkpoints.sync();
+                spdlog::error("Component {}/{} failed during {}.", c, n_components, run_control::stage());
+                if (comp_checkpoints.has_checkpoint() || c > 1) {
+                    spdlog::error("The finished components are kept; to continue after fixing the problem, "
+                                  "run: {}", checkpoints.resume_command());
+                    g_split_resume_hint_logged = true;
+                }
+                throw;
+            }
+        }
+        run.summary.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        release_free_heap();
+        if (run.exit_code == kExitCompletedWithErrors) {
+            ++n_with_errors;
+        } else if (run.exit_code != 0) {
+            spdlog::error("Component {}/{} failed (see '{}'); the outputs are not merged.", c, n_components,
+                          run.paths.log_file);
+            return run.exit_code;
+        } else {
+            nlohmann::json done = {{"component", c}, {"params", params_text}, {"map", map_hash},
+                                   {"summary", summary_to_json(run.summary)}};
+            write_text_file_atomically(marker.string(), done.dump(2) + "\n");
+        }
+        spdlog::info("Component {}/{} done: {} molecules, {} genes, {} cells, scale {:.2f} ({:.0f} s).", c,
+                     n_components, format_count(run.summary.n_molecules), run.summary.n_genes,
+                     format_count(run.summary.n_cells), run.summary.scale, run.summary.seconds);
+    }
+
+    // Cells of component c are numbered after those of components 1..c-1.
+    std::int64_t offset = 0;
+    for (auto& run : runs) {
+        run.cell_offset = offset;
+        offset += run.summary.max_cell_label;
+    }
+
+    set_stage("merging the component outputs");
+    spdlog::info("Merging the outputs of {} components (molecules grouped by component, in input order "
+                 "within each)...", n_components);
+    const bool parquet = args.output_style == OutputStyle::Parquet;
+    int n_merge_failures = 0;
+    auto optional_merge = [&](const std::string& what, const std::function<void()>& fn) {
+        try {
+            fn();
+        } catch (const std::exception& e) {
+            spdlog::error("Merging the {} failed: {}. The per-component files are complete.", what, e.what());
+            ++n_merge_failures;
+        }
+    };
+    auto table_merge = [&](const std::vector<ComponentFile>& files, const std::string& out) {
+        if (parquet) merge_parquet_tables(files, out); else merge_csv_tables(files, out);
+    };
+    merge_component_files(runs, &OutputPaths::segmented_df, out_paths.segmented_df, "molecule table", true,
+                          table_merge);
+    merge_component_files(runs, &OutputPaths::cell_stats, out_paths.cell_stats, "cell stats", true,
+                          table_merge);
+    if (parquet) {
+        optional_merge("polygons", [&]() {
+            merge_component_files(runs, &OutputPaths::polygons_2d, out_paths.polygons_2d, "polygons", true,
+                                  table_merge);
+            merge_component_files(runs, &OutputPaths::polygons_3d, out_paths.polygons_3d, "3D polygons", false,
+                                  table_merge);
+        });
+    } else if (args.polygon_format != "none") {
+        optional_merge("polygons", [&]() {
+            merge_component_files(runs, &OutputPaths::polygons_2d, out_paths.polygons_2d, "polygons", true,
+                [&](const auto& files, const auto& out) {
+                    merge_geojson_polygons(files, out, args.polygon_format, /*stack=*/false);
+                });
+            merge_component_files(runs, &OutputPaths::polygons_3d, out_paths.polygons_3d, "3D polygons", false,
+                [&](const auto& files, const auto& out) {
+                    merge_geojson_polygons(files, out, args.polygon_format, /*stack=*/true);
+                });
+        });
+    }
+    // The count matrix last, as in a single run.
+    if (parquet) {
+        merge_component_files(runs, &OutputPaths::counts_expected, out_paths.counts_expected,
+                              "expected-count matrix", true, merge_10x_h5_files);
+        merge_component_files(runs, &OutputPaths::counts, out_paths.counts, "count matrix", true,
+                              merge_10x_h5_files);
+    } else if (args.count_matrix_format == "tsv") {
+        merge_component_files(runs, &OutputPaths::counts_expected, out_paths.counts_expected,
+                              "expected-count matrix", true, merge_tsv_count_matrices);
+        merge_component_files(runs, &OutputPaths::counts, out_paths.counts, "count matrix", true,
+                              merge_tsv_count_matrices);
+    } else {
+        merge_component_files(runs, &OutputPaths::counts, out_paths.counts, "count matrix", true,
+                              merge_loom_files);
+    }
+
+    // run_info.json: the components block.
+    nlohmann::json list = nlohmann::json::array();
+    for (const auto& run : runs) {
+        nlohmann::json item = summary_to_json(run.summary);
+        item["id"] = run.id;
+        item["directory"] = relative_link(run.dir, args.output);
+        item["cell_offset"] = run.cell_offset;
+        item["status"] = run.kept ? "kept from an earlier run"
+                       : run.exit_code == 0 ? "complete" : "completed with errors";
+        list.push_back(item);
+    }
+    write_run_info(out_paths.run_info, cli_cmd, n_threads, coordinates, opts.prior,
+                   {{"components", {{"count", n_components},
+                                    {"molecule_order", "grouped by component, input order within each"},
+                                    {"list", list}}}});
+
+    if (args.plot) {
+        optional_merge("overview report", [&]() {
+            ComponentsReportInputs report;
+            ComponentSchematicOptions schematic;
+            schematic.density = &det.grid;
+            schematic.tissue = &det.tissue;
+            for (const auto& c : det.components) schematic.label_positions.emplace_back(c.label_x, c.label_y);
+            report.schematic_png_uri = png_data_uri(component_schematic(det.map, schematic));
+            report.input_path = coordinates;
+            report.command = cli_cmd;
+            for (const auto& run : runs) {
+                ComponentReportRow row;
+                row.id = run.id;
+                row.n_molecules = run.summary.n_molecules;
+                row.n_genes = run.summary.n_genes;
+                row.n_cells = run.summary.n_cells;
+                row.first_cell = run.cell_offset + 1;
+                row.last_cell = run.cell_offset + run.summary.n_cells;
+                row.scale = run.summary.scale;
+                row.n_iters = run.summary.n_iters;
+                row.seconds = run.summary.seconds;
+                row.status = run.kept ? "kept from an earlier run"
+                           : run.exit_code == 0 ? "complete" : "completed with errors";
+                if (fs::exists(run.paths.segmentation_report)) {
+                    row.segmentation_report = relative_link(run.paths.segmentation_report, args.output);
+                }
+                if (fs::exists(run.paths.dataset_report)) {
+                    row.dataset_report = relative_link(run.paths.dataset_report, args.output);
+                }
+                report.rows.push_back(row);
+            }
+            for (const auto& m : component_messages(det, tissue.peaks, -1.0)) report.notes.push_back(m.text);
+            write_report_file(out_paths.segmentation_report, components_report_html(report),
+                              "overview report of the components");
+        });
+    }
+
+    spdlog::info("Results of {} components saved to '{}' in {} style ({} cells).", n_components, args.output,
+                 to_string(args.output_style), format_count(offset));
+    set_stage("finishing");
+    if (n_with_errors > 0 || n_merge_failures > 0) {
+        spdlog::error("The run completed with errors: {} component(s) with failed optional steps, {} failed "
+                      "merge(s) (see above). The molecule table, cell stats and count matrix are complete.",
+                      n_with_errors, n_merge_failures);
+        if (n_with_errors > 0) {
+            spdlog::error("To redo the failed steps without repeating the segmentation, run: {}",
+                          checkpoints.resume_command());
+        }
+        return kExitCompletedWithErrors;
+    }
+    return 0;
+}
+
+int cmd_run(
+    const std::string& coordinates,
+    RunOptions& opts,
+    const RunArgs& args,
+    const OutputPaths& out_paths,
+    const std::string& cli_cmd,
+    RunCheckpoints& checkpoints,
+    int n_threads
+) {
+    using run_control::set_stage;
+    const bool plot = args.plot;
+
+    // Written first, so that a failed run keeps a record of its parameters;
+    // rewritten below with the effective values.
+    save_params_toml(opts, cli_cmd, out_paths.params_dump);
+    write_run_info(out_paths.run_info, cli_cmd, n_threads, coordinates, opts.prior);
+
+    // Option checks first, then the automatic crop, then loading (with the
+    // validation of the input rows), as in --dry-run and preview.
+    fill_and_check_molecule_input_options(opts.molecules);
+    fill_and_check_prior_input_options(opts.prior, opts.molecules.min_molecules_per_cell);
+    const auto stain_specs = checked_stain_specs(opts.plotting, plot);
+
+    if (!args.crop.empty()) {
+        set_stage("choosing the automatic crop");
+        apply_run_crop(coordinates, args.crop, opts, checkpoints);
+        save_params_toml(opts, cli_cmd, out_paths.params_dump);
+    }
+
+    std::optional<TissueComponents> components;
+    if (opts.components.detect) {
+        set_stage("finding the tissue pieces");
+        components = report_tissue_components(coordinates, opts, args.output, !args.skip_ncv_color, args.plot,
+                                              n_threads);
+    }
+    if (components && components->det.components.size() >= 2) {
+        return run_split(coordinates, opts, args, out_paths, cli_cmd, checkpoints, n_threads, stain_specs,
+                         *components);
+    }
+    return segment_dataset(coordinates, opts, args, out_paths, cli_cmd, checkpoints, n_threads, stain_specs,
+                           nullptr);
 }
 
 // Quotes `arg` for a POSIX shell if needed.
@@ -1635,8 +2084,30 @@ static int dry_run(
         std::cerr << "error: " << molecule_limit_message(summary.n_molecules) << "\n";
         return 1;
     }
+    const int n_dims = summary.has_z ? 3 : 2;
+    const bool split = components && components->components.size() >= 2;
+    if (split) {
+        // A split run's peak is that of its largest component (component 1,
+        // the one with the most molecules); its time is the sum over the
+        // components.
+        double cpu = 0, wall = 0;
+        for (const auto& c : components->components) {
+            const ResourceEstimate e = estimate_for_run(c.n_molecules, summary.n_genes, n_dims, n_threads,
+                                                        !args.skip_ncv_color, args.plot, opts.segmentation);
+            cpu += e.cpu_seconds;
+            wall += e.wall_seconds;
+        }
+        const auto& largest = components->components.front();
+        std::cout << "The dataset has " << components->components.size() << " tissue pieces (components, "
+                  << format_count(summary.n_molecules) << " molecules): `baysor run` segments them one at a "
+                  << "time, each on its own (--no-components: one run).\nThe estimate below is for the "
+                  << "largest component (component " << largest.id << ", " << format_count(largest.n_molecules)
+                  << " molecules), which sets the peak memory. The whole run takes about the sum over the "
+                  << "components: CPU " << format_duration(cpu) << ", wall " << format_duration(wall)
+                  << " at " << n_threads << " thread" << (n_threads == 1 ? "" : "s") << ".\n\n";
+    }
     const ResourceEstimate estimate = estimate_for_run(
-        summary.n_molecules, summary.n_genes, summary.has_z ? 3 : 2,
+        split ? components->components.front().n_molecules : summary.n_molecules, summary.n_genes, n_dims,
         n_threads, !args.skip_ncv_color, args.plot, opts.segmentation);
     std::cout << format_estimate_report(estimate);
     if (components) {
@@ -1725,7 +2196,7 @@ static int run_command(
         spdlog::error("Interrupted by {} during {}.", run_control::signal_name(e.signal), run_control::stage());
         if (checkpoints.has_checkpoint()) {
             log_hint();
-        } else {
+        } else if (!g_split_resume_hint_logged) {
             spdlog::error("No checkpoint was written: the run has to start from the beginning.");
         }
         return e.exit_code();

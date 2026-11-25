@@ -934,6 +934,7 @@ bool row_passes_static_filters(
     if (has_qv && opts.min_qv >= 0.0) {
         if (!std::isfinite(qv) || qv < opts.min_qv) return false;
     }
+    if (opts.keep_xy && !opts.keep_xy(x, y)) return false;
     return true;
 }
 

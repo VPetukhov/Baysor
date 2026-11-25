@@ -2,6 +2,7 @@
 
 #include <cstdint>
 
+#include <functional>
 #include <string>
 #include <stdexcept>
 #include <limits>
@@ -51,6 +52,11 @@ struct MoleculeInputOptions {
     /// Drop invalid input rows and continue instead of stopping when too many
     /// rows are broken (`--ignore-input-errors`, config `ignore_input_errors`).
     bool ignore_input_errors = false;
+    /// Extra row filter on the (scaled) x and y, applied with the coordinate
+    /// bounds by every reader: a row is kept only when it returns true. Set by
+    /// a split run to load one tissue piece (component); empty = keep all.
+    /// Not a parameter: it is not written to the parameter dump.
+    std::function<bool(double x, double y)> keep_xy;
 };
 
 struct PriorInputOptions {
