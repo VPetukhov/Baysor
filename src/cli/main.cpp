@@ -1685,6 +1685,13 @@ private:
     std::shared_ptr<spdlog::logger> previous_;
 };
 
+/// "Component 1 of 4 is complete and kept." / "Components 1-3 of 4 are ...".
+static std::string finished_components(int n_done, int n_components) {
+    const std::string of = " of " + std::to_string(n_components);
+    return n_done == 1 ? "Component 1" + of + " is complete and kept."
+                       : "Components 1-" + std::to_string(n_done) + of + " are complete and kept.";
+}
+
 /// Run path relative to `base` for the links of the overview report.
 static std::string relative_link(const std::string& path, const std::string& base) {
     std::error_code ec;
@@ -1820,9 +1827,8 @@ static int run_split(
         // A stop before this component's first checkpoint: say that the
         // finished ones are kept.
         run_control::set_exit_note(
-            c > 1 ? "Components 1-" + std::to_string(c - 1) + " of " + std::to_string(n_components) +
-                        " are complete and kept; --resume continues with component " + std::to_string(c) +
-                        ": " + checkpoints.resume_command()
+            c > 1 ? finished_components(c - 1, n_components) + " --resume continues with component " +
+                        std::to_string(c) + ": " + checkpoints.resume_command()
                   : "");
         const auto t0 = std::chrono::steady_clock::now();
         {
@@ -1846,8 +1852,7 @@ static int run_split(
                 comp_checkpoints.sync();
                 spdlog::error("Interrupted during component {}/{} ({}).", c, n_components, run_control::stage());
                 if (c > 1 || comp_checkpoints.has_checkpoint()) {
-                    const std::string kept =
-                        c > 1 ? "Components 1-" + std::to_string(c - 1) + " are complete and kept. " : "";
+                    const std::string kept = c > 1 ? finished_components(c - 1, n_components) + " " : "";
                     spdlog::error("{}To continue, run: {}", kept, checkpoints.resume_command());
                     g_split_resume_hint_logged = true;
                 }
