@@ -162,6 +162,12 @@ DatasetSummary summarize_dataset(const std::string& path, const MoleculeInputOpt
 /// wildcards): true for the genes `load_molecules` drops.
 std::function<bool(const std::string&)> gene_exclusion_predicate(const std::string& exclude_genes);
 
+/// Hand the memory the input readers freed back to the system: Arrow's
+/// default pool (jemalloc) keeps freed reader buffers, about 0.5 GB after a
+/// pass over a 32 M-molecule Parquet file, and a split run reads its input
+/// once per component before segmenting it.
+void release_reader_memory();
+
 /// Read a numeric column from a CSV or Parquet file by name.
 std::vector<double> read_double_column(const std::string& path, const std::string& col_name);
 

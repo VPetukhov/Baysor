@@ -304,8 +304,8 @@ their values cannot be compared across components.
   "molecule_order": "grouped by component, input order within each",
   "list": [
     {"id": 1, "directory": "components/1", "status": "complete", "molecules": 11384343,
-     "genes": 5001, "dims": 3, "cells": 31204, "max_cell_label": 31204, "cell_offset": 0,
-     "scale": 3.48, "scale_std": "25%", "n_cells_init": 568211, "iterations": 231, "seconds": 2810.4},
+     "genes": 17776, "dims": 3, "cells": 43334, "max_cell_label": 43334, "cell_offset": 0,
+     "scale": 4.0, "scale_std": "25%", "n_cells_init": 455372, "iterations": 100, "seconds": 939.3},
     {"id": 2, "...": "..."}
   ]
 }

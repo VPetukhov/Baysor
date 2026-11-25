@@ -418,10 +418,10 @@ With two or more components, `baysor run` segments each component on its own,
 one after the other, and then merges the outputs:
 
 ```
-[info] The run is split into 2 components: each is segmented on its own, one at a time, into 'out/components', then the outputs are merged. Predicted peak memory: 7.9 GiB (the largest component; 13.8 GiB for the whole dataset at once).
-[info] ==================== component 1/2: 11,384,343 molecules, predicted peak 7.9 GiB ====================
+[info] The run is split into 2 components: each is segmented on its own, one at a time, into 'out/components', then the outputs are merged. Predicted peak memory: 7.39 GiB (the largest component; 13.8 GiB for the whole dataset at once).
+[info] ==================== component 1/2: 11,384,343 molecules, predicted peak 7.39 GiB ====================
 ...
-[info] Component 1/2 done: 11,384,343 molecules, 5,001 genes, 31,204 cells, scale 3.48 (2810 s).
+[info] Component 1/2 done: 11,384,343 molecules, 17776 genes, 43,334 cells, scale 4.00 (939 s).
 ```
 
 **Each component is a separate run.** Its results are those of a separate

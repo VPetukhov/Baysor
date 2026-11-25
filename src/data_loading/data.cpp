@@ -1726,6 +1726,10 @@ void scan_dataset(
     if (rows_out) *rows_out = rows;
 }
 
+void release_reader_memory() {
+    arrow::default_memory_pool()->ReleaseUnused();
+}
+
 std::function<bool(const std::string&)> gene_exclusion_predicate(const std::string& exclude_genes) {
     auto patterns = compile_gene_patterns(split_string_list(exclude_genes));
     return [patterns = std::move(patterns)](const std::string& gene) {

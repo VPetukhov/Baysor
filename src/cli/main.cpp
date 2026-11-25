@@ -490,6 +490,9 @@ static int segment_dataset(
     auto data = load_molecules(
         coordinates, opts.molecules, opts.prior);
     spdlog::info("Loaded {} transcripts, {} genes.", data.n_molecules(), data.n_genes());
+    // A component of a split run read the whole input to load its rows:
+    // release the reader's buffers before the segmentation.
+    if (opts.molecules.keep_xy) release_reader_memory();
 
     fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell, data.n_genes());
 
@@ -1801,6 +1804,10 @@ static int run_split(
                      c, n_components, format_count(info.n_molecules),
                      format_bytes(tissue.peaks.per_component[static_cast<std::size_t>(c - 1)]));
 
+        // The readers of the detection pass and of the previous component
+        // leave freed buffers in Arrow's pool.
+        release_reader_memory();
+        release_free_heap();
         RunOptions comp_opts = opts;
         comp_opts.molecules.keep_xy = [map, c](double x, double y) { return map->component_of(x, y) == c; };
         RunArgs comp_args = args;
