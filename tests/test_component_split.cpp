@@ -113,9 +113,16 @@ TEST(ComponentMerge, CsvTablesRenameCellsAndUniteColumns) {
     const auto out = tmp.file("m.csv");
     EXPECT_EQ(merge_csv_tables({{a, 1, 0}, {b, 2, 2}}, out), 4);
     EXPECT_EQ(read_text_file(out),
-              "transcript_id,cell,gene,x,y,z,is_noise,component\n"
-              "11,cell_1,G1,1.5,2,,false,1\n12,0,G2,3,4,,true,1\n13,cell_2,G1,5,6,,false,1\n"
-              ",cell_3,G3,7,8,9,0,2\n");
+              "transcript_id,cell,gene,x,y,z,component,is_noise\n"
+              "11,cell_1,G1,1.5,2,,1,false\n12,0,G2,3,4,,1,true\n13,cell_2,G1,5,6,,1,false\n"
+              ",cell_3,G3,7,8,9,2,0\n");
+    // Identical headers with is_noise last (the fast path): the component
+    // goes before it, is_noise stays last.
+    EXPECT_EQ(merge_csv_tables({{a, 1, 0}, {a, 2, 5}}, out), 6);
+    EXPECT_EQ(read_text_file(out),
+              "transcript_id,cell,gene,x,y,component,is_noise\n"
+              "11,cell_1,G1,1.5,2,1,false\n12,0,G2,3,4,1,true\n13,cell_2,G1,5,6,1,false\n"
+              "11,cell_6,G1,1.5,2,2,false\n12,0,G2,3,4,2,true\n13,cell_7,G1,5,6,2,false\n");
 
     // Identical headers: only the cell field changes.
     const auto c = tmp.write("c.csv", "cell,x,qc_flags\ncell_1,1,admixed;merged_prior\ncell_2,2,\n");
@@ -147,7 +154,7 @@ TEST(ComponentMerge, ParquetTables) {
     std::vector<std::string> names;
     for (const auto& c : cols) names.push_back(c.name);
     EXPECT_EQ(names, (std::vector<std::string>{"cell", "gene", "x", "y", "confidence",
-                                               "assignment_confidence", "is_noise", "component"}));
+                                               "assignment_confidence", "component", "is_noise"}));
     const auto cells = read_string_column(out, "cell");
     EXPECT_EQ(cells, (std::vector<std::string>{"cell_1", "0", "cell_2", "cell_7", "cell_7", "0"}));
     const auto comp = read_double_column(out, "component");
@@ -489,7 +496,7 @@ TEST(ComponentSplitCli, SplitRunEqualsSeparateRunsAndMerges) {
     const auto mol = lines_of(read_text_file(o / "segmentation.csv"));
     ASSERT_FALSE(mol.empty());
     EXPECT_EQ(mol[0], "transcript_id,cell,gene,x,y,confidence,cluster,ncv_color,assignment_confidence,"
-                      "is_noise,component");
+                      "component,is_noise");
     std::map<std::string, int> cell_component;
     std::size_t n_rows = 0;
     for (std::size_t k = 1; k < mol.size(); ++k) {
@@ -498,7 +505,8 @@ TEST(ComponentSplitCli, SplitRunEqualsSeparateRunsAndMerges) {
         std::string field;
         while (std::getline(row, field, ',')) fields.push_back(field);
         ASSERT_EQ(fields.size(), 11u);
-        const int c = std::stoi(fields[10]);
+        EXPECT_TRUE(fields[10] == "true" || fields[10] == "false") << mol[k];
+        const int c = std::stoi(fields[9]);
         EXPECT_EQ(map.component_of(std::stod(fields[3]), std::stod(fields[4])), c);
         if (fields[1] != "0") {
             auto [it, inserted] = cell_component.emplace(fields[1], c);

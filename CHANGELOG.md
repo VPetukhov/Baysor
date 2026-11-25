@@ -36,8 +36,9 @@ All notable changes to the C++ line of Baysor are documented here.
   (its own gene filter, scale, initial cells, noise model, graph, clusters,
   NCV and iteration stop), one at a time, so the peak memory is that of the
   largest component. The outputs are then merged by streaming into the usual
-  top-level files: a `component` column in the molecule table and the cell
-  statistics (`component` column attribute in the Loom file), cells renumbered
+  top-level files: a `component` column in the molecule table (right before
+  `is_noise`, which stays last) and the cell statistics (last; a `component`
+  column attribute in the Loom file), cells renumbered
   to be unique (`cell_<n>` of component *c* becomes `cell_<n + offset>`; the
   offsets are in `run_info.json`, whose new `components` block summarises each
   component), count matrices over the union of the genes, molecules grouped by

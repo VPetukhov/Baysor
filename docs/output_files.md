@@ -20,7 +20,7 @@ Reference for the files written by `baysor run`. For choosing a bundle, see
 One row per retained molecule (`N` rows). Column order:
 
 ```text
-[transcript_id,] cell, gene, x, y [,z] [,confidence] [,cluster] [,ncv_color] [,assignment_confidence], is_noise
+[transcript_id,] cell, gene, x, y [,z] [,confidence] [,cluster] [,ncv_color] [,assignment_confidence] [,component], is_noise
 ```
 
 | Column | Meaning |
@@ -33,6 +33,7 @@ One row per retained molecule (`N` rows). Column order:
 | `cluster` | Integer molecule-cluster label. |
 | `ncv_color` | NCV color as hex RGB, e.g. `#4F9BD5`. |
 | `assignment_confidence` | Assignment stability estimated from recent iteration history. |
+| `component` | Only in a [split run](#split-runs): the id of the molecule's tissue piece. |
 | `is_noise` | Always last; `true` / `false` when source transcript IDs are retained, `1` / `0` otherwise. |
 
 ### `segmentation_cell_stats.csv`
@@ -285,8 +286,8 @@ segmented one piece at a time. The output directory then holds:
 
 | File | Difference |
 | --- | --- |
-| molecule table (`segmentation.csv`, `molecules.parquet`) | A last column `component` (int). Rows are grouped by component (1 first), in input order within each. |
-| cell statistics (`segmentation_cell_stats.csv`, `cells.parquet`) | A last column `component`. |
+| molecule table (`segmentation.csv`, `molecules.parquet`) | A column `component` (int) right before `is_noise`, which stays the last column. Rows are grouped by component (1 first), in input order within each. |
+| cell statistics (`segmentation_cell_stats.csv`, `cells.parquet`) | A last column `component` (after `qc_flags`). |
 | all files with cells | Cells of component *c* are numbered after those of components 1 to *c* - 1: `cell_<n>` of `components/<c>/` is `cell_<n + cell_offset>` (`cell_offset` in `run_info.json`); `0` stays noise. `GeometryCollectionLegacy` ids are shifted the same way. |
 | `segmentation_counts.loom` | `/row_attrs/Name` is the sorted union of the components' genes, with 0 counts for a gene a component does not have; `/col_attrs/component` (float64) is added; `CellID` is `1` … `C` over the merged cells; `/layers/expected` when every component has it. |
 | `feature_matrix*.h5`, `segmentation_counts*.tsv` | The union of the genes, as for Loom. |
@@ -327,7 +328,7 @@ run` (`--resume`).
 | --- | --- |
 | `cell`, `gene`, `ncv_color` | UTF-8 string |
 | `x`, `y`, `z`, `confidence`, `assignment_confidence` | float64 |
-| `cluster` | int32 |
+| `cluster`, `component` (split runs, before `is_noise`) | int32 |
 | `is_noise` | boolean |
 
 The same conditional-column rules apply. Use legacy output for Xenium

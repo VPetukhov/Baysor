@@ -77,6 +77,12 @@ std::vector<std::string> union_columns(const std::vector<std::vector<std::string
     return cols;
 }
 
+/// Where the `component` column goes: right before `is_noise`, which the
+/// molecule table keeps as its last column, otherwise last.
+std::size_t component_position(const std::vector<std::string>& cols) {
+    return static_cast<std::size_t>(std::find(cols.begin(), cols.end(), "is_noise") - cols.begin());
+}
+
 /// Index of each output column in `header` (-1 if absent).
 std::vector<int> column_positions(const std::vector<std::string>& cols,
                                   const std::vector<std::string>& header) {
@@ -370,21 +376,27 @@ std::int64_t merge_csv_tables(const std::vector<ComponentFile>& inputs, const st
         }
     }
     const std::vector<std::string> cols = union_columns(headers);
+    const std::size_t component_at = component_position(cols);
 
     std::int64_t n_rows = 0;
     write_file_atomically(out_path, [&](const std::string& tmp) {
         std::ofstream out(tmp, std::ios::binary);
         if (!out) throw std::runtime_error("cannot open '" + tmp + "'");
-        for (std::size_t c = 0; c < cols.size(); ++c) out << (c ? "," : "") << cols[c];
-        out << ",component\n";
+        for (std::size_t c = 0; c <= cols.size(); ++c) {
+            if (c == component_at) out << (c ? "," : "") << "component";
+            if (c < cols.size()) out << (c || component_at == 0 ? "," : "") << cols[c];
+        }
+        out << '\n';
         for (std::size_t i = 0; i < inputs.size(); ++i) {
             const auto& in = inputs[i];
             const auto& header = headers[i];
-            const bool same = header == cols;
+            // The fast path rewrites the cell field and adds the component
+            // before the last field (is_noise) or after it.
+            const bool same = header == cols && component_at + 1 >= cols.size();
             const auto pos = column_positions(cols, header);
             const std::size_t cell_col = static_cast<std::size_t>(
                 std::find(header.begin(), header.end(), "cell") - header.begin());
-            const std::string suffix = "," + std::to_string(in.component) + "\n";
+            const std::string component = std::to_string(in.component);
 
             std::ifstream f(in.path, std::ios::binary);
             std::string line;
@@ -407,7 +419,19 @@ std::int64_t merge_csv_tables(const std::vector<ComponentFile>& inputs, const st
                     if (end == std::string::npos) end = line.size();
                     out.write(line.data(), static_cast<std::streamsize>(begin));
                     out << offset_cell_name(line.substr(begin, end - begin), in.cell_offset);
-                    out.write(line.data() + end, static_cast<std::streamsize>(line.size() - end));
+                    if (component_at == cols.size()) {
+                        out.write(line.data() + end, static_cast<std::streamsize>(line.size() - end));
+                        out << ',' << component;
+                    } else {
+                        // Before the last field; the cell field is not the last one.
+                        const std::size_t last = line.rfind(',');
+                        if (last == std::string::npos || last < end) {
+                            throw std::runtime_error("malformed row in '" + in.path + "'");
+                        }
+                        out.write(line.data() + end, static_cast<std::streamsize>(last - end));
+                        out << ',' << component;
+                        out.write(line.data() + last, static_cast<std::streamsize>(line.size() - last));
+                    }
                 } else {
                     auto fields = split_fields(line, ',');
                     if (fields.size() != header.size()) {
@@ -416,12 +440,14 @@ std::int64_t merge_csv_tables(const std::vector<ComponentFile>& inputs, const st
                                                  std::to_string(header.size()) + " in '" + in.path + "'");
                     }
                     fields[cell_col] = offset_cell_name(fields[cell_col], in.cell_offset);
-                    for (std::size_t c = 0; c < cols.size(); ++c) {
-                        if (c) out << ',';
+                    for (std::size_t c = 0; c <= cols.size(); ++c) {
+                        if (c == component_at) out << (c ? "," : "") << component;
+                        if (c == cols.size()) break;
+                        if (c || component_at == 0) out << ',';
                         if (pos[c] >= 0) out << fields[static_cast<std::size_t>(pos[c])];
                     }
                 }
-                out << suffix;
+                out << '\n';
                 ++n_rows;
             }
             if (f.bad()) throw std::runtime_error("cannot read '" + in.path + "'");
@@ -498,7 +524,8 @@ std::int64_t merge_parquet_tables(const std::vector<ComponentFile>& inputs, cons
         }
         fields.push_back(field->WithNullable(true));
     }
-    fields.push_back(arrow::field("component", arrow::int32()));
+    const std::size_t component_at = component_position(cols);
+    fields.insert(fields.begin() + static_cast<std::ptrdiff_t>(component_at), arrow::field("component", arrow::int32()));
     const auto metadata = schemas.front()->metadata();
     const auto schema = arrow::schema(fields, metadata);
 
@@ -522,8 +549,9 @@ std::int64_t merge_parquet_tables(const std::vector<ComponentFile>& inputs, cons
                 std::vector<std::shared_ptr<arrow::Array>> columns;
                 for (std::size_t c = 0; c < cols.size(); ++c) {
                     const int idx = batch->schema()->GetFieldIndex(cols[c]);
+                    const auto& field = fields[c < component_at ? c : c + 1];
                     if (idx < 0) {
-                        columns.push_back(arrow_unwrap(arrow::MakeArrayOfNull(fields[c]->type(), n), "null column"));
+                        columns.push_back(arrow_unwrap(arrow::MakeArrayOfNull(field->type(), n), "null column"));
                     } else if (cols[c] == "cell") {
                         columns.push_back(offset_cell_array(batch->column(idx), in.cell_offset));
                     } else {
@@ -533,7 +561,8 @@ std::int64_t merge_parquet_tables(const std::vector<ComponentFile>& inputs, cons
                 arrow::Int32Builder component;
                 arrow_check(component.AppendValues(std::vector<std::int32_t>(static_cast<std::size_t>(n), in.component)),
                             "component column");
-                columns.push_back(arrow_unwrap(component.Finish(), "component column"));
+                columns.insert(columns.begin() + static_cast<std::ptrdiff_t>(component_at),
+                               arrow_unwrap(component.Finish(), "component column"));
                 const auto out_batch = arrow::RecordBatch::Make(schema, n, columns);
                 arrow_check(writer->WriteRecordBatch(*out_batch), "write parquet batch");
                 n_rows += n;

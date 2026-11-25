@@ -9,8 +9,10 @@
 // cells or genes, or by one record batch, never by the whole dataset. Rows
 // are written component by component (in the order of `inputs`), each
 // component's rows in their own order. Every row gets the component id (a
-// `component` column, or a column attribute of the count matrices), and the
-// cells of each component are renumbered: `cell_<n>` becomes
+// `component` column: right before `is_noise` in the molecule table, which
+// keeps `is_noise` last, and last in the other tables; a column attribute of
+// the count matrices), and the cells of each component are renumbered:
+// `cell_<n>` becomes
 // `cell_<n + cell_offset>`, so that the names are unique over the dataset and
 // stay integers (GeometryCollectionLegacy). Noise (`0`) stays `0`.
 
@@ -36,7 +38,8 @@ std::vector<std::string> union_gene_names(const std::vector<std::vector<std::str
 
 /// CSV tables with a `cell` column (segmentation.csv,
 /// segmentation_cell_stats.csv): one header, the union of the columns (empty
-/// for a column a component does not have) and a last column `component`.
+/// for a column a component does not have) and a column `component`, before
+/// `is_noise` when the table has it (the molecule table), otherwise last.
 /// Returns the number of data rows written.
 std::int64_t merge_csv_tables(const std::vector<ComponentFile>& inputs, const std::string& out_path);
 

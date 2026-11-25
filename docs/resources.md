@@ -446,8 +446,10 @@ of rows or cells at a time, never the whole dataset):
 - the molecule table, cell statistics, polygons (2D and 3D) and count
   matrices (with the expected counts) of the whole dataset, in the usual
   names and formats;
-- every molecule and every cell has the id of its component in a last column
-  `component`, and the Loom count matrix in the column attribute `component`;
+- every molecule and every cell has the id of its component in a column
+  `component` (in the molecule table right before `is_noise`, which stays
+  last; the last column of the cell statistics), and the Loom count matrix in
+  the column attribute `component`;
 - the molecules are grouped by component (component 1 first), in input order
   within each component;
 - cells are renamed so that they are unique over the dataset and stay
