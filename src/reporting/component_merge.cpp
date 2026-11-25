@@ -14,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -550,39 +551,49 @@ std::int64_t merge_parquet_tables(const std::vector<ComponentFile>& inputs, cons
 
 namespace {
 
-nlohmann::json read_json_file(const std::string& path) {
-    std::ifstream f(path);
-    if (!f) throw std::runtime_error("cannot open '" + path + "'");
-    return nlohmann::json::parse(f);
+/// Renames the cell of one member of a FeatureCollection (a feature with
+/// `id` and `properties.cell`) or a GeometryCollection (a geometry with a
+/// string or integer `cell`).
+void rename_member(nlohmann::json& m, std::int64_t offset) {
+    if (m.contains("id") && m["id"].is_string()) m["id"] = offset_cell_name(m["id"].get<std::string>(), offset);
+    if (m.contains("properties") && m["properties"].contains("cell") && m["properties"]["cell"].is_string()) {
+        m["properties"]["cell"] = offset_cell_name(m["properties"]["cell"].get<std::string>(), offset);
+    }
+    if (m.contains("cell")) {
+        if (m["cell"].is_number_integer()) {
+            m["cell"] = m["cell"].get<std::int64_t>() + offset;
+        } else if (m["cell"].is_string()) {
+            m["cell"] = offset_cell_name(m["cell"].get<std::string>(), offset);
+        }
+    }
 }
 
-/// Renames the cells of a FeatureCollection / GeometryCollection in place and
-/// returns its member array ("features" or "geometries").
-nlohmann::json& renamed_members(nlohmann::json& coll, std::int64_t offset) {
-    if (coll.contains("features")) {
-        for (auto& f : coll["features"]) {
-            if (f.contains("id") && f["id"].is_string()) {
-                f["id"] = offset_cell_name(f["id"].get<std::string>(), offset);
-            }
-            if (f.contains("properties") && f["properties"].contains("cell") &&
-                    f["properties"]["cell"].is_string()) {
-                f["properties"]["cell"] = offset_cell_name(f["properties"]["cell"].get<std::string>(), offset);
-            }
+/// Streams the members (features or geometries) of a GeoJSON polygon file
+/// without building the whole document: `on_member(layer, member)` for each
+/// one ("" as the layer of a 2D file), `on_layer(layer)` for each layer of a
+/// 3D file ({layer: collection}).
+void for_each_polygon(const std::string& path, bool stack,
+                      const std::function<void(const std::string&)>& on_layer,
+                      const std::function<void(const std::string&, nlohmann::json&)>& on_member) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) throw std::runtime_error("cannot open '" + path + "'");
+    using Event = nlohmann::json::parse_event_t;
+    const int member_depth = stack ? 3 : 2;
+    std::string layer;
+    auto callback = [&](int depth, Event event, nlohmann::json& parsed) {
+        if (stack && depth == 1 && event == Event::key) {
+            layer = parsed.get<std::string>();
+            on_layer(layer);
         }
-        return coll["features"];
-    }
-    if (coll.contains("geometries")) {
-        for (auto& g : coll["geometries"]) {
-            if (!g.contains("cell")) continue;
-            if (g["cell"].is_number_integer()) {
-                g["cell"] = g["cell"].get<std::int64_t>() + offset;
-            } else if (g["cell"].is_string()) {
-                g["cell"] = offset_cell_name(g["cell"].get<std::string>(), offset);
-            }
+        if (depth == member_depth && event == Event::object_end) {
+            on_member(layer, parsed);
+            return false;  // not kept in the document
         }
-        return coll["geometries"];
-    }
-    throw std::runtime_error("not a GeoJSON FeatureCollection or GeometryCollection");
+        return true;
+    };
+    // What is left of the document: the collection(s) without members.
+    const nlohmann::json rest = nlohmann::json::parse(f, callback);
+    (void)rest;
 }
 
 } // namespace
@@ -603,11 +614,12 @@ void merge_geojson_polygons(const std::vector<ComponentFile>& inputs, const std:
             out << head;
             bool first = true;
             for (const auto& in : inputs) {
-                auto coll = read_json_file(in.path);
-                for (const auto& m : renamed_members(coll, in.cell_offset)) {
+                for_each_polygon(in.path, false, [](const std::string&) {},
+                                 [&](const std::string&, nlohmann::json& m) {
+                    rename_member(m, in.cell_offset);
                     out << (first ? "" : ",") << m.dump();
                     first = false;
-                }
+                });
             }
             out << tail;
             close_checked(out, tmp);
@@ -628,22 +640,28 @@ void merge_geojson_polygons(const std::vector<ComponentFile>& inputs, const std:
     };
     try {
         for (const auto& in : inputs) {
-            auto layers = read_json_file(in.path);
-            for (auto& [layer, coll] : layers.items()) {
+            std::string current;
+            std::ofstream part;
+            auto open_layer = [&](const std::string& layer) {
+                if (part.is_open()) close_checked(part, layer_files[current]);
                 auto it = layer_files.find(layer);
                 if (it == layer_files.end()) {
                     const std::string path = out_path + ".layer" + std::to_string(layer_files.size()) + ".tmp";
                     it = layer_files.emplace(layer, path).first;
                     layer_empty[layer] = true;
-                    std::ofstream(path, std::ios::binary | std::ios::trunc);
+                    part.open(path, std::ios::binary | std::ios::trunc);
+                } else {
+                    part.open(it->second, std::ios::binary | std::ios::app);
                 }
-                std::ofstream part(it->second, std::ios::binary | std::ios::app);
-                for (const auto& m : renamed_members(coll, in.cell_offset)) {
-                    part << (layer_empty[layer] ? "" : ",") << m.dump();
-                    layer_empty[layer] = false;
-                }
-                close_checked(part, it->second);
-            }
+                if (!part) throw std::runtime_error("cannot open '" + it->second + "'");
+                current = layer;
+            };
+            for_each_polygon(in.path, true, open_layer, [&](const std::string& layer, nlohmann::json& m) {
+                rename_member(m, in.cell_offset);
+                part << (layer_empty[layer] ? "" : ",") << m.dump();
+                layer_empty[layer] = false;
+            });
+            if (part.is_open()) close_checked(part, layer_files[current]);
         }
         write_file_atomically(out_path, [&](const std::string& tmp) {
             std::ofstream out(tmp, std::ios::binary);
@@ -653,7 +671,7 @@ void merge_geojson_polygons(const std::vector<ComponentFile>& inputs, const std:
             for (const auto& [layer, path] : layer_files) {
                 out << (first ? "" : ",") << nlohmann::json(layer).dump() << ':' << head;
                 std::ifstream part(path, std::ios::binary);
-                out << part.rdbuf();
+                if (part.peek() != std::ifstream::traits_type::eof()) out << part.rdbuf();
                 out << tail;
                 first = false;
             }

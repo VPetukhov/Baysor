@@ -460,9 +460,10 @@ of rows or cells at a time, never the whole dataset):
   cells;
 - `run_info.json` has a `components` block (each component's molecules,
   genes, cells, cell offset, scale, iterations and time);
-- with `-p`, the top-level `segmentation_report.html` is an overview: the map
-  of the components with their ids, a table of the components and links to
-  their own reports (it does not load the molecules).
+- with `-p`, the top-level `segmentation_report.html` and
+  `dataset_report.html` are one overview: the map of the components with their
+  ids, a table of the components and links to their own reports (it does not
+  load the molecules).
 
 Molecule clusters (`cluster`) and NCV colours (`ncv_color`) are computed per
 component: cluster 2 of one component has nothing to do with cluster 2 of

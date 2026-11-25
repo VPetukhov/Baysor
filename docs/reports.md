@@ -9,7 +9,8 @@ Baysor writes two browser reports:
 
 When a run is [split into tissue pieces](resources.md#split-runs), each
 component gets both reports in `components/<id>/`, and the top-level
-`segmentation_report.html` is a small overview instead: the map of the
+`segmentation_report.html` and `dataset_report.html` are the same small
+overview instead: the map of the
 components with their ids (as `components.png`), a table of the components
 (molecules, genes, cells, the range of their merged cell names, scale,
 iterations, time) and links to each component's reports. It does not load the

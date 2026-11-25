@@ -293,7 +293,7 @@ segmented one piece at a time. The output directory then holds:
 | `segmentation_polygons_3d.json` | The union of the components' layers; a layer holds the polygons of the components that have it (the z-bins of each component come from its own z range). |
 | `run_info.json` | A `components` block (below). |
 | `segmentation_params.dump.toml` / `run_params.toml` | The parameters as given; the effective ones (estimated scale, initial cells) are in each component's dump. |
-| `segmentation_report.html` (`--plot`) | An overview: the map of the components with their ids, a table of the components and links to `components/<id>/segmentation_report.html` and `dataset_report.html`. No top-level `dataset_report.html`. |
+| `segmentation_report.html`, `dataset_report.html` (`--plot`) | Both are the same overview: the map of the components with their ids, a table of the components and links to `components/<id>/segmentation_report.html` and `dataset_report.html`. |
 
 `cluster`, `max_cluster_frac` and `ncv_color` are computed per component:
 their values cannot be compared across components.

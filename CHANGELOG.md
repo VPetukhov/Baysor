@@ -42,7 +42,7 @@ All notable changes to the C++ line of Baysor are documented here.
   offsets are in `run_info.json`, whose new `components` block summarises each
   component), count matrices over the union of the genes, molecules grouped by
   component. `cluster` and `ncv_color` are per component. With `-p`, the
-  top-level `segmentation_report.html` is an overview with the map of the
+  top-level `segmentation_report.html` and `dataset_report.html` are an overview with the map of the
   components and links to their own reports. `--resume` keeps finished
   components; `--dry-run` reports the split and predicts the largest
   component's peak. A dataset with one component, or a run with

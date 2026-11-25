@@ -1995,8 +1995,11 @@ static int run_split(
                 report.rows.push_back(row);
             }
             for (const auto& m : component_messages(det, tissue.peaks, -1.0)) report.notes.push_back(m.text);
-            write_report_file(out_paths.segmentation_report, components_report_html(report),
-                              "overview report of the components");
+            // Under both report names, so that `--plot` keeps writing both
+            // files; neither loads the molecules of the whole dataset.
+            const std::string html = components_report_html(report);
+            write_report_file(out_paths.segmentation_report, html, "overview report of the components");
+            write_report_file(out_paths.dataset_report, html, "overview report of the components");
         });
     }
 
