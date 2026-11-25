@@ -359,11 +359,13 @@ How the pieces are found:
   molecules, reaches at most 79 µm on the benchmark data), so molecules of two
   components never share a neighbourhood;
 - a tissue piece is a component of its own only when it holds at least 1 %
-  of the molecules and covers at least 0.1 mm² (10⁵ square coordinate units),
-  or 10 % of the largest piece's area when that is smaller; the piece with the
-  most molecules always is one. Smaller pieces are debris: on the local
-  slides, the fragments at the edges of sections hold 0.1-0.3 % of the
-  molecules, while separate sections hold tens of per cent. Debris and the
+  of the molecules or 50,000 molecules, whichever is smaller, and covers at
+  least 0.2 mm² (2 × 10⁵ square coordinate units), or 10 % of the largest
+  piece's area when that is smaller; the piece with the most molecules always
+  is one. Smaller pieces are debris: specks of ambient RNA, dust and slivers
+  (on the local slides up to 79,000 molecules and 0.13 mm²), while the
+  smallest core of a tissue microarray slide holds 96,000 molecules on
+  0.44 mm². Debris and the
   molecules outside tissue are never dropped: every bin, and so every
   molecule, belongs to the component of the nearest tissue of a significant
   piece, and the map shows them in that component's colour;

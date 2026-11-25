@@ -475,7 +475,8 @@ TissuePieces find_tissue_pieces(const DensityGrid& grid, const ComponentParams& 
     tp.largest_bins = tp.bins.empty() ? 0 : *std::max_element(tp.bins.begin(), tp.bins.end());
     const double min_area = std::min(params.min_component_area,
                                      params.min_component_area_fraction * static_cast<double>(tp.largest_bins) * bin * bin);
-    const double min_molecules = params.min_component_molecule_fraction * static_cast<double>(grid.n_molecules());
+    const double min_molecules = std::min(params.min_component_molecule_fraction * static_cast<double>(grid.n_molecules()),
+                                          static_cast<double>(params.min_component_molecules));
     tp.significant.resize(tp.bins.size());
     for (std::size_t p = 0; p < tp.bins.size(); ++p) {
         tp.significant[p] = static_cast<double>(tp.bins[p]) * bin * bin >= min_area &&
@@ -876,6 +877,7 @@ std::string components_json(const ComponentDetection& det, const ComponentPeaks&
             {"tissue_min_count", det.params.tissue_min_count},
             {"dense_factor", det.params.dense_factor},
             {"min_component_molecule_fraction", det.params.min_component_molecule_fraction},
+            {"min_component_molecules", det.params.min_component_molecules},
             {"min_component_area", det.params.min_component_area},
             {"min_component_area_fraction", det.params.min_component_area_fraction},
         }},

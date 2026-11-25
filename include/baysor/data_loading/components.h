@@ -42,14 +42,16 @@ struct ComponentParams {
     /// threshold is reported as dense pieces joined by sparse tissue.
     double dense_factor = 4.0;
     /// A tissue piece is a component of its own only when it holds at least
-    /// this fraction of all molecules ...
+    /// the smaller of this fraction of all molecules and this many molecules
+    /// (a small core of a tissue microarray holds 0.2 % of its slide) ...
     double min_component_molecule_fraction = 0.01;
+    std::int64_t min_component_molecules = 50000;
     /// ... and its tissue area is at least the smaller of an absolute area
-    /// (coordinate units^2; 0.1 mm^2 for µm) and a fraction of the largest
+    /// (coordinate units^2; 0.2 mm^2 for µm) and a fraction of the largest
     /// piece's area (so that a small crop keeps its pieces). Smaller pieces
     /// are debris, attached to the nearest component. The piece with the most
     /// molecules is always a component.
-    double min_component_area = 1e5;
+    double min_component_area = 2e5;
     double min_component_area_fraction = 0.1;
 };
 

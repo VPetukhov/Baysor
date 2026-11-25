@@ -247,9 +247,9 @@ TEST(Components, DebrisIsAttachedToTheNearestComponent) {
 }
 
 TEST(Components, DebrisIsDecidedByTissueArea) {
-    // Next to a 1 mm^2 piece, a 330 x 330 µm piece (0.109 mm^2, 2 % of the
+    // Next to a 1 mm^2 piece, a 330 x 330 µm piece (0.109 mm^2, 5 % of the
     // molecules) is a component of its own and a 200 x 200 µm piece
-    // (0.04 mm^2) is debris: the limit is min(0.1 mm^2, 10 % of the largest).
+    // (0.04 mm^2) is debris: the limit is min(0.2 mm^2, 10 % of the largest).
     std::mt19937 rng(21);
     Points pts;
     add_rect(pts, rng, 0, 0, 1000, 1000, 0.2, 1);
@@ -269,8 +269,9 @@ TEST(Components, DebrisIsDecidedByTissueArea) {
 }
 
 TEST(Components, TinyPiecesByMoleculesAreDebris) {
-    // A far piece of 0.109 mm^2 (enough area) with 0.87 % of the molecules
-    // is attached to the large piece: a component needs 1 % of the molecules.
+    // A far piece of 0.109 mm^2 (enough area: 10 % of the largest) with
+    // 0.87 % of the molecules is attached to the large piece: a component
+    // needs 1 % of the molecules (or 50,000).
     std::mt19937 rng(23);
     Points pts;
     add_rect(pts, rng, 0, 0, 1000, 1000, kDensity, 1);
@@ -283,6 +284,10 @@ TEST(Components, TinyPiecesByMoleculesAreDebris) {
     ComponentParams params;
     params.min_component_molecule_fraction = 0.005;
     EXPECT_EQ(detect(pts, params).map.n_components, 2);
+    // The absolute floor applies when it is the smaller one (large slides).
+    ComponentParams floor;
+    floor.min_component_molecules = 3000;
+    EXPECT_EQ(detect(pts, floor).map.n_components, 2);
     // Pieces that are all below the share (many small cores): the largest
     // one is still a component, the others join it.
     ComponentParams strict;

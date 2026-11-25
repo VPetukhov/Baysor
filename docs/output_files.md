@@ -216,7 +216,7 @@ styles:
  "n_components": 2,
  "parameters": {"gap": 150.0, "base_bin": 16.0, "max_bins": 4194304, "tissue_fraction": 0.025,
                 "tissue_min_count": 4, "dense_factor": 4.0, "min_component_molecule_fraction": 0.01,
-                "min_component_area": 100000.0, "min_component_area_fraction": 0.1},
+                "min_component_molecules": 50000, "min_component_area": 200000.0, "min_component_area_fraction": 0.1},
  "reference_count": 902.0,
  "tissue_threshold": 22.55,
  "dense_threshold": 90.2,
