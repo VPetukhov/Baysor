@@ -11,6 +11,7 @@
 #include <arrow/io/api.h>
 #include <hdf5.h>
 #include <parquet/arrow/writer.h>
+#include <tiffio.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -540,6 +541,80 @@ TEST(ComponentSplitCli, SplitRunEqualsSeparateRunsAndMerges) {
     EXPECT_FALSE(fs::exists(fs::path(single) / "components"));
     EXPECT_EQ(lines_of(read_text_file(fs::path(single) / "segmentation.csv"))[0].find("component"),
               std::string::npos);
+}
+
+/// Separate runs of `args` on tables of each component's rows (filtered with
+/// the split run's components.json) give the same molecule table and cell
+/// stats as the split run's component directories.
+void expect_components_equal_separate_runs(const TempDir& tmp, const std::string& input,
+                                           const std::string& args, const fs::path& split_out) {
+    const ComponentMap map = ComponentMap::from_json(read_text_file(split_out / "components.json"));
+    const auto in_lines = lines_of(read_text_file(input));
+    for (int c = 1; c <= map.n_components; ++c) {
+        const std::string part = tmp.file("part" + std::to_string(c) + ".csv");
+        std::ofstream p(part);
+        p << in_lines[0] << "\n";
+        for (std::size_t k = 1; k < in_lines.size(); ++k) {
+            std::istringstream row(in_lines[k]);
+            double x, y;
+            char comma;
+            row >> x >> comma >> y;
+            if (map.component_of(x, y) == c) p << in_lines[k] << "\n";
+        }
+        p.close();
+        const std::string sep = tmp.file("sep" + std::to_string(c));
+        const auto r = run_cli(tmp, "run '" + part + "' " + args + " -o '" + sep + "'");
+        ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+        for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv"}) {
+            EXPECT_EQ(read_text_file(split_out / "components" / std::to_string(c) / file),
+                      read_text_file(fs::path(sep) / file)) << "component " << c << " " << file;
+        }
+    }
+}
+
+/// 16-bit labelled TIFF: a disc of radius 4 px around the centre of every
+/// 12 px lattice cell (1 px = 1 µm, origin 0).
+void write_label_tiff(const std::string& path, std::uint32_t width, std::uint32_t height) {
+    std::vector<std::uint16_t> px(static_cast<std::size_t>(width) * height, 0);
+    const int nx = static_cast<int>(width) / 12;
+    for (std::uint32_t r = 0; r < height; ++r) {
+        for (std::uint32_t c = 0; c < width; ++c) {
+            const int i = static_cast<int>(c) / 12, j = static_cast<int>(r) / 12;
+            const double dx = c - (i * 12 + 6.0), dy = r - (j * 12 + 6.0);
+            if (dx * dx + dy * dy <= 16) px[r * width + c] = static_cast<std::uint16_t>(j * nx + i + 1);
+        }
+    }
+    TIFF* tif = TIFFOpen(path.c_str(), "w");
+    ASSERT_NE(tif, nullptr);
+    TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, width);
+    TIFFSetField(tif, TIFFTAG_IMAGELENGTH, height);
+    TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, 1);
+    TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, 16);
+    TIFFSetField(tif, TIFFTAG_ORIENTATION, ORIENTATION_TOPLEFT);
+    TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
+    TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_MINISBLACK);
+    TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, height);
+    for (std::uint32_t r = 0; r < height; ++r) TIFFWriteScanline(tif, px.data() + r * width, r, 0);
+    TIFFClose(tif);
+}
+
+TEST(ComponentSplitCli, ImagePriorWithEstimatedScale) {
+    TempDir tmp("split_cli_image");
+    const std::string f = write_two_pieces(tmp, "m.csv");
+    const std::string mask = tmp.file("mask.tif");
+    write_label_tiff(mask, 720, 160);
+    // No --scale: each component estimates it from its own part of the mask.
+    const std::string args = "-m 10 --iters 15 -t 1 --n-clusters 2 --skip-ncv-color";
+    const std::string out = tmp.file("out");
+    const auto r = run_cli(tmp, "run '" + f + "' '" + mask + "' " + args + " -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    ASSERT_TRUE(fs::exists(fs::path(out) / "components" / "2" / "component.json"));
+    for (const char* c : {"1", "2"}) {
+        const std::string log = read_text_file(fs::path(out) / "components" / c / "segmentation_log.log");
+        EXPECT_NE(log.find("Estimated scale from prior segmentation"), std::string::npos) << log;
+        EXPECT_NE(log.find("Prior diagnostics: type=image"), std::string::npos) << log;
+    }
+    expect_components_equal_separate_runs(tmp, f, "'" + mask + "' " + args, out);
 }
 
 TEST(ComponentSplitCli, ParquetStyleTsvAndReport) {
