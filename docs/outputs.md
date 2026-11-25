@@ -20,6 +20,7 @@ baysor run -m 30 -s 8 --output-style parquet -o out molecules.csv
 | Config values and invocation | `segmentation_params.dump.toml` | `run_params.toml` |
 | Provenance record | `run_info.json` | `run_info.json` |
 | Log | `segmentation_log.log` | `run.log` |
+| [Tissue pieces](resources.md#tissue-pieces): map and table | `components.png`, `components.json` | `components.png`, `components.json` |
 
 While a run is in progress, the directory also holds the run's checkpoint in
 `checkpoint/` (removed after a successful run, see

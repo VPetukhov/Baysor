@@ -428,9 +428,29 @@ ComponentDetection detect_components(const DensityGrid& grid, const ComponentPar
     }
     det.tissue_threshold = std::max(params.tissue_fraction * det.reference_count,
                                     static_cast<double>(params.tissue_min_count));
+    // A tissue bin reaches the threshold itself and on average over its 3 x 3
+    // neighbourhood (bins outside the grid count as empty): a glass bin that
+    // reaches it by chance has empty neighbours, and the edge of a piece does
+    // not grow onto the glass.
     std::vector<std::uint8_t> tissue(n, 0);
-    for (std::size_t b = 0; b < n; ++b) {
-        tissue[b] = static_cast<double>(counts[b]) >= det.tissue_threshold ? 1 : 0;
+    {
+        std::vector<std::int64_t> row_sum(n, 0);  // sum of the bin and its x neighbours
+        for (std::int64_t j = 0; j < ny; ++j) {
+            for (std::int64_t i = 0; i < nx; ++i) {
+                const std::size_t b = static_cast<std::size_t>(j * nx + i);
+                row_sum[b] = counts[b] + (i > 0 ? counts[b - 1] : 0) + (i + 1 < nx ? counts[b + 1] : 0);
+            }
+        }
+        const double box_threshold = 9.0 * det.tissue_threshold;
+        for (std::int64_t j = 0; j < ny; ++j) {
+            for (std::int64_t i = 0; i < nx; ++i) {
+                const std::size_t b = static_cast<std::size_t>(j * nx + i);
+                if (static_cast<double>(counts[b]) < det.tissue_threshold) continue;
+                const std::int64_t box = row_sum[b] + (j > 0 ? row_sum[b - static_cast<std::size_t>(nx)] : 0) +
+                                         (j + 1 < ny ? row_sum[b + static_cast<std::size_t>(nx)] : 0);
+                tissue[b] = static_cast<double>(box) >= box_threshold ? 1 : 0;
+            }
+        }
     }
 
     // Link tissue bins whose centres are at most `gap` apart (always the 8
@@ -461,26 +481,29 @@ ComponentDetection detect_components(const DensityGrid& grid, const ComponentPar
     // Tissue pieces, numbered in raster order of their first bin.
     std::vector<std::int32_t> piece(n, -1);
     std::vector<std::int32_t> root_piece(n, -1);
-    std::vector<std::int64_t> piece_molecules;
+    std::vector<std::int64_t> piece_molecules, piece_bins;
     for (std::size_t b = 0; b < n; ++b) {
         if (!tissue[b]) continue;
         const std::int32_t root = uf.find(static_cast<std::int32_t>(b));
         if (root_piece[static_cast<std::size_t>(root)] < 0) {
             root_piece[static_cast<std::size_t>(root)] = static_cast<std::int32_t>(piece_molecules.size());
             piece_molecules.push_back(0);
+            piece_bins.push_back(0);
         }
         piece[b] = root_piece[static_cast<std::size_t>(root)];
         piece_molecules[static_cast<std::size_t>(piece[b])] += counts[b];
+        ++piece_bins[static_cast<std::size_t>(piece[b])];
     }
     std::vector<std::int32_t>().swap(root_piece);
     std::vector<std::int32_t>().swap(uf.parent);
 
-    const std::int64_t largest = piece_molecules.empty()
-        ? 0 : *std::max_element(piece_molecules.begin(), piece_molecules.end());
+    const std::int64_t largest = piece_bins.empty()
+        ? 0 : *std::max_element(piece_bins.begin(), piece_bins.end());
+    const double min_area = std::min(params.min_component_area,
+                                     params.min_component_area_fraction * static_cast<double>(largest) * bin * bin);
     std::vector<std::uint8_t> significant(piece_molecules.size(), 0);
     for (std::size_t p = 0; p < piece_molecules.size(); ++p) {
-        significant[p] = static_cast<double>(piece_molecules[p]) >=
-                         params.min_component_fraction * static_cast<double>(largest) ? 1 : 0;
+        significant[p] = static_cast<double>(piece_bins[p]) * bin * bin >= min_area ? 1 : 0;
         if (!significant[p]) {
             ++det.n_debris;
             det.debris_molecules += piece_molecules[p];
@@ -714,37 +737,44 @@ std::vector<std::string> format_component_table(const ComponentDetection& det,
     return lines;
 }
 
-std::vector<std::string> component_warnings(const ComponentDetection& det,
-                                            const ComponentPeaks& peaks, double available_bytes) {
-    std::vector<std::string> out;
+std::vector<ComponentMessage> component_messages(const ComponentDetection& det,
+                                                 const ComponentPeaks& peaks, double available_bytes) {
+    std::vector<ComponentMessage> out;
     const double bin = det.grid.bin_size();
+    const double total = static_cast<double>(std::max<std::int64_t>(det.n_molecules(), 1));
     if (det.n_molecules() > 0 && bin > det.params.gap / 2) {
-        out.push_back("Tissue pieces: the density bins (" + fmt_double("%g", bin) +
+        out.push_back({true, "Tissue pieces: the density bins (" + fmt_double("%g", bin) +
                       ") are coarse for the gap threshold (" + fmt_double("%g", det.params.gap) +
                       "): the extent of the data forced larger bins, so pieces are joined or "
-                      "separated only at that resolution.");
+                      "separated only at that resolution."});
     }
     for (const auto& p : det.close_pairs) {
-        out.push_back("Tissue pieces: components " + std::to_string(p.a) + " and " + std::to_string(p.b) +
-                      " are only " + fmt_coord(p.distance) + " apart (gap threshold " +
-                      fmt_double("%g", det.params.gap) + "): borderline, check components.png; "
-                      "--component-gap joins or separates them.");
+        out.push_back({true, "Tissue pieces: components " + std::to_string(p.a) + " and " +
+                      std::to_string(p.b) + " are only " + fmt_coord(p.distance) +
+                      " apart (gap threshold " + fmt_double("%g", det.params.gap) +
+                      "): borderline, check components.png; --component-gap joins or separates them."});
     }
-    if (det.n_debris > 0 || det.background_molecules > 0) {
-        const double total = static_cast<double>(std::max<std::int64_t>(det.n_molecules(), 1));
-        out.push_back("Tissue pieces: " + std::to_string(det.n_debris) + " small piece(s) of debris (" +
-                      format_count(det.debris_molecules) + " molecules, " +
-                      fmt_double("%.2f", 100.0 * static_cast<double>(det.debris_molecules) / total) +
-                      "%) and " + format_count(det.background_molecules) + " molecules outside tissue (" +
-                      fmt_double("%.2f", 100.0 * static_cast<double>(det.background_molecules) / total) +
-                      "%) are attached to the nearest component.");
+    const std::int64_t attached = det.debris_molecules + det.background_molecules;
+    if (det.components.size() > 1 && attached > 0) {
+        std::string text = "Tissue pieces: attached to the nearest component: ";
+        if (det.n_debris > 0) {
+            text += std::to_string(det.n_debris) + " small piece" + (det.n_debris > 1 ? "s" : "") +
+                    " of debris (" + format_count(det.debris_molecules) + " molecules, " +
+                    fmt_double("%.2f", 100.0 * static_cast<double>(det.debris_molecules) / total) + "%)";
+            if (det.background_molecules > 0) text += " and ";
+        }
+        if (det.background_molecules > 0) {
+            text += format_count(det.background_molecules) + " molecules outside tissue (" +
+                    fmt_double("%.2f", 100.0 * static_cast<double>(det.background_molecules) / total) + "%)";
+        }
+        out.push_back({static_cast<double>(attached) >= 0.01 * total, text + "."});
     }
     if (det.components.size() > 1 && available_bytes >= 0 && !peaks.per_component.empty() &&
         peaks.per_component[0] > available_bytes) {
-        out.push_back("Tissue pieces: the largest component alone is predicted to need " +
+        out.push_back({true, "Tissue pieces: the largest component alone is predicted to need " +
                       format_bytes(peaks.per_component[0]) + ", more than the available " +
                       format_bytes(available_bytes) +
-                      ": processing the pieces one at a time will not be enough.");
+                      ": processing the pieces one at a time will not be enough."});
     }
     return out;
 }
@@ -782,7 +812,8 @@ std::string components_json(const ComponentDetection& det, const ComponentPeaks&
             {"max_bins", det.params.max_bins},
             {"tissue_fraction", det.params.tissue_fraction},
             {"tissue_min_count", det.params.tissue_min_count},
-            {"min_component_fraction", det.params.min_component_fraction},
+            {"min_component_area", det.params.min_component_area},
+            {"min_component_area_fraction", det.params.min_component_area_fraction},
         }},
         {"reference_count", det.reference_count},
         {"tissue_threshold", det.tissue_threshold},

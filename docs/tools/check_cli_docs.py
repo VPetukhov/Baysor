@@ -75,6 +75,8 @@ KNOWN_IDENTIFIERS = {
     "is_noise", "ncv_color", "assignment_confidence", "max_cluster_frac",
     "avg_confidence", "avg_assignment_confidence", "n_transcripts",
     "n_vertices",
+    # fields of components.json (output_files.md)
+    "tissue_bbox", "molecule_bbox", "close_pairs",
     # vendor column, manifest and file names of the platform presets (platforms.md)
     "x_global_px", "y_global_px", "x_global_mm", "y_global_mm",
     "global_x", "global_y", "global_z", "global_z_um", "z_um", "analysis_sw_version", "xenium_ranger",

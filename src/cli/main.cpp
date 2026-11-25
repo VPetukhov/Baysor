@@ -299,8 +299,8 @@ static void report_tissue_components(
         const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         for (const auto& line : format_component_table(det, peaks)) spdlog::info("{}", line);
         const MemoryBudget budget = query_memory_budget();
-        for (const auto& w : component_warnings(det, peaks, budget.known ? budget.available_bytes : -1.0)) {
-            spdlog::warn("{}", w);
+        for (const auto& m : component_messages(det, peaks, budget.known ? budget.available_bytes : -1.0)) {
+            if (m.warning) spdlog::warn("{}", m.text); else spdlog::info("{}", m.text);
         }
         const std::filesystem::path dir(output);
         write_text_file_atomically((dir / "components.json").string(), components_json(det, peaks));
@@ -1653,9 +1653,9 @@ static int dry_run(
         std::cout << "\n";
         for (const auto& line : format_component_table(*components, peaks)) std::cout << line << "\n";
         const MemoryBudget budget = query_memory_budget();
-        for (const auto& w : component_warnings(*components, peaks,
+        for (const auto& m : component_messages(*components, peaks,
                                                 budget.known ? budget.available_bytes : -1.0)) {
-            spdlog::warn("{}", w);
+            if (m.warning) spdlog::warn("{}", m.text); else std::cout << m.text << "\n";
         }
     }
     return 0;
@@ -2177,7 +2177,7 @@ int main(int argc, char* argv[]) {
         "Do not look for disconnected tissue pieces before loading (no components.png / "
         "components.json)");
     run->add_option("--component-gap", opts.components.gap,
-        "Tissue pieces closer than this (coordinate units, default 100) are one component");
+        "Tissue pieces closer than this (coordinate units, default 150) are one component");
     run->add_flag("--dry-run", run_dry_run,
         "Predict peak memory and CPU/wall time for these inputs, then exit "
         "without segmenting");

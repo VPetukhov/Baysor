@@ -23,7 +23,7 @@ namespace baysor {
 struct ComponentParams {
     /// Two tissue bins whose centres are at most this far apart belong to one
     /// component (coordinate units, µm for every documented platform).
-    double gap = 100.0;
+    double gap = 150.0;
     /// Side of the finest density bin. The grid is coarsened by powers of two
     /// while its bounding box holds more than `max_bins` bins.
     double base_bin = 16.0;
@@ -33,9 +33,12 @@ struct ComponentParams {
     double tissue_fraction = 0.1;
     /// ... and at least this many molecules.
     std::int64_t tissue_min_count = 4;
-    /// Tissue pieces with fewer molecules than this fraction of the largest
-    /// piece are debris: attached to the nearest significant component.
-    double min_component_fraction = 0.01;
+    /// Tissue pieces whose tissue area is below the smaller of these two are
+    /// debris, attached to the nearest significant component: an absolute
+    /// area (coordinate units^2; 0.1 mm^2 for µm) and a fraction of the
+    /// largest piece's area (so that a small crop keeps its pieces).
+    double min_component_area = 1e5;
+    double min_component_area_fraction = 0.1;
 };
 
 /// Counts of kept molecules on a regular grid of square bins. Bin (i, j) holds
@@ -162,10 +165,19 @@ struct ComponentPeaks {
 /// Log/stdout lines: one line for a single component, otherwise a table.
 std::vector<std::string> format_component_table(const ComponentDetection& det,
                                                 const ComponentPeaks& peaks);
-/// Warnings: borderline pairs, attached debris, a largest component above the
-/// available memory (`available_bytes` < 0: unknown).
-std::vector<std::string> component_warnings(const ComponentDetection& det,
-                                            const ComponentPeaks& peaks, double available_bytes);
+/// A diagnostic line; `warning` lines go to the log as warnings.
+struct ComponentMessage {
+    bool warning = false;
+    std::string text;
+};
+
+/// Diagnostics after the table: borderline pairs and a largest component above
+/// the available memory (`available_bytes` < 0: unknown) as warnings; a
+/// summary of the attached debris and background molecules when there are
+/// several components (a warning when they are at least 1 % of the molecules);
+/// coarse bins.
+std::vector<ComponentMessage> component_messages(const ComponentDetection& det,
+                                                 const ComponentPeaks& peaks, double available_bytes);
 
 /// components.json: the table, the parameters and the map.
 std::string components_json(const ComponentDetection& det, const ComponentPeaks& peaks);

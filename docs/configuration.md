@@ -166,6 +166,19 @@ A run records config values and its invocation in
 (or `run_params.toml` for Parquet output). Keep your original config as well:
 the dump does not serialize every setting.
 
+## `[components]`
+
+[Detection of disconnected tissue pieces](resources.md#tissue-pieces) before
+loading. It never changes the segmentation.
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `detect` | bool | `true` | Find the pieces, log the table and write `components.png` and `components.json`; `--no-components` sets `false`. |
+| `gap` | float | `150` | Pieces whose tissue comes closer than this (coordinate units) are one component; `--component-gap`. |
+
+Like `[qc]`, the section is written to the params dump only when a key differs
+from its default.
+
 ## Unknown sections and keys
 
 A config that names a section or key Baysor does not know is reported on
@@ -178,6 +191,7 @@ Unknown config key 'min-molecules-per-cell' in [data]; did you mean 'min_molecul
 
 Dashed Julia-era keys are matched after replacing `-` with `_`, and an unknown
 section is matched against the known sections (`[data]`, `[molecules]`,
-`[segmentation]`, `[prior]`, `[plotting]`, `[plotting.images]`, `[qc]`). Pass
+`[segmentation]`, `[prior]`, `[plotting]`, `[plotting.images]`, `[qc]`,
+`[components]`). Pass
 `--strict-config` to make an unknown section or key an error instead. The
 `[plotting.images]` keys are free-form image names and are never checked.

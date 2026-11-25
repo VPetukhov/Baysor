@@ -88,6 +88,8 @@ also apply to `preview` and `segfree`.
 | --- | --- | --- |
 | `--crop` | off | `auto` or `auto:N` (N target molecules, default `150000`): choose a dense, representative window and record it in the params dump. `run` and `preview`. |
 | `--dry-run` | off | Predict peak memory, CPU and wall time for these inputs and exit without segmenting. `run` only. |
+| `--component-gap` | `150` | Tissue pieces whose tissue comes closer than this (coordinate units) are one [component](resources.md#tissue-pieces). `run` only. |
+| `--no-components` | off | Do not look for [disconnected tissue pieces](resources.md#tissue-pieces) before loading; no `components.png` / `components.json`. `run` only. |
 
 See [Large datasets and resources](resources.md).
 

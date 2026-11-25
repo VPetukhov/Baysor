@@ -201,6 +201,51 @@ lines, so the log stays short. Set `BAYSOR_LOG_LEVEL=debug` to also write one
 `Iter k/N: …` line per iteration (to the console and the log); set
 `BAYSOR_NO_PROGRESS=1` to disable the bar.
 
+### `components.json`
+
+The [disconnected tissue pieces](resources.md#tissue-pieces) found before
+loading; written by every run unless `--no-components` is given, in both output
+styles:
+
+```json
+{
+ "format": "baysor-components", "version": 1,
+ "n_molecules": 1179804, "n_components": 2,
+ "parameters": {"gap": 100.0, "base_bin": 16.0, "max_bins": 4194304, "tissue_fraction": 0.1,
+                "tissue_min_count": 4, "min_component_fraction": 0.01},
+ "reference_count": 351.0, "tissue_threshold": 35.1,
+ "debris_pieces": 1, "debris_molecules": 1995, "background_molecules": 30603,
+ "predicted_peak_bytes_whole": 2.2e9,
+ "components": [
+  {"id": 1, "molecules": 638596, "fraction": 0.541, "tissue_molecules": 637067,
+   "tissue_area": 126976.0, "tissue_bbox": [0, 2896, 352, 3248],
+   "molecule_bbox": [0, 2880, 368, 3264], "nearest": 2, "nearest_distance": 496.0,
+   "predicted_peak_bytes": 1.27e9}
+ ],
+ "close_pairs": [],
+ "map": {"base_bin": 16.0, "level": 0, "bin": 16.0, "origin": [-31, 179], "shape": [129, 74],
+         "n_components": 2, "labels_rle": [1, 37, 2, 92, ...]}
+}
+```
+
+Coordinates, distances and areas are in the input's coordinate units (after
+`--coordinate-scale`). Bounding boxes are `[x_min, y_min, x_max, y_max]` at
+bin resolution; `tissue_bbox` covers the component's tissue bins,
+`molecule_bbox` every bin with molecules assigned to it. `close_pairs` lists the
+components closer than twice the gap threshold.
+
+`map` is the partition: a grid of `shape[0] × shape[1]` bins of size
+`bin = base_bin × 2^level`, stored row by row (x fastest) as pairs
+`[component, run length]`. The component of a molecule at `(x, y)` is the value
+of bin `i = (floor(x / base_bin) >> level) - origin[0]`,
+`j = (floor(y / base_bin) >> level) - origin[1]`, both clamped to the grid.
+
+### `components.png`
+
+Map of the tissue pieces: the molecule density of each 16-unit bin in the
+colour of its component, molecules outside tissue in grey, the component ids
+and a scale bar.
+
 ### `dataset_report.html`
 
 Self-contained, offline HTML [dataset report](reports.md#dataset-report),
@@ -285,6 +330,10 @@ Same provenance record as in legacy output (see
 ### `run.log`
 
 Text log for Parquet output.
+
+### `components.json` / `components.png`
+
+Same files as in legacy output (see [`components.json`](#componentsjson)).
 
 ### `dataset_report.html` / `segmentation_report.html`
 

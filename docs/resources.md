@@ -302,6 +302,82 @@ works on exactly the molecules of the interrupted run. A checkpoint of a run
 with `--crop auto` is refused by a resume without it (the coordinate bounds
 differ).
 
+## Disconnected tissue pieces {#tissue-pieces}
+
+Slides often carry several separate sections. Before it loads the molecules,
+`baysor run` finds these disconnected tissue pieces (*components*) with one
+streaming pass over the input and reports them. The segmentation does not use
+the result: every other output is the same as without it.
+
+When the data is one piece, the log has one line:
+
+```
+[info] Tissue pieces: one component (10,605,483 molecules; gap threshold 100, bins of 16).
+```
+
+Otherwise it has a table: the molecules of each component, its share of the
+dataset, the bounding box of its tissue, the tissue area (mm² when the
+coordinates are in µm), the nearest other component and the distance to it, and
+the peak memory the [resource estimate](#the-model) predicts if this component
+ran alone, next to the prediction for the whole dataset:
+
+```
+[info] Tissue pieces: 2 components (gap threshold 100, bins of 16; coordinates and distances in input units, area in mm² for µm):
+[info]    id  molecules     %  x range      y range      area  nearest   peak alone
+[info]     1    638,596  54.1  0..352       2896..3248   0.13  #2 at 496    1.18 GiB
+[info]     2    541,208  45.9  848..1552    2896..3808   0.50  #1 at 496    1.02 GiB
+[info]   all  1,179,804 100.0                                               2.06 GiB
+```
+
+How the pieces are found:
+
+- the kept molecules (after `--min-qv`, the coordinate bounds,
+  `--exclude-genes` and `--min-molecules-per-gene`) are counted in square bins
+  of 16 coordinate units in x and y; z is not split. Bins become larger by
+  powers of two only when the bounding box of the data would need more than
+  4 M bins;
+- a bin is *tissue* when it holds at least 10 % of the reference density, the
+  bin count of the median molecule, and at least 4 molecules. Sparse molecules
+  on the glass between the pieces stay below it;
+- tissue bins whose centres are at most the gap threshold apart
+  (`--component-gap`, default 150) belong to one component. Holes and tears
+  narrower than the gap do not split a piece; the threshold is applied at the
+  resolution of the bins (±1.4 bins);
+- tissue pieces with fewer than 1 % of the molecules of the largest one are
+  debris. Debris and the molecules outside tissue are never dropped: every
+  bin, and so every molecule, belongs to the component of the nearest tissue
+  of a significant piece.
+
+The component of a molecule is a function of its x and y only: it does not
+depend on the row order of the input or on the number of threads.
+
+Warnings name two components closer than twice the gap threshold (borderline:
+check the map, and join or separate them with `--component-gap`), the debris
+and background molecules that were attached, and a largest component whose
+predicted peak exceeds the available memory (then processing the pieces one at
+a time would not be enough either).
+
+Two files go into the output directory:
+
+- `components.png`: the molecule density in the colour of each component,
+  molecules outside tissue in grey, the id of each component and a scale bar
+  (y grows downwards, as in the [HTML reports](reports.md));
+- `components.json`: the table, the parameters and the partition itself (the
+  bin grid and the component of every bin, run-length encoded), from which the
+  component of any coordinate can be looked up; see
+  [Output file formats](output_files.md#componentsjson).
+
+`--dry-run` prints the same table after the resource estimate; it computes
+the density map in the pass that counts the molecules, so the dry run takes
+no longer, and it writes no files, as always. In a run the detection is one
+extra pass over the input before loading: on a 1.08 × 10⁹-molecule Atera slide
+it takes as long as reading the coordinate and gene columns once, a few
+minutes, and its memory is the bin grid (at most 32 MiB) plus the gene list.
+
+`--no-components` (or `[components] detect = false` in the config) turns the
+detection off. A failure of the detection is logged as an error and the run
+goes on.
+
 ## Sizing a cluster job
 
 For a first estimate of the `memory` and `time` a pipeline step needs, run

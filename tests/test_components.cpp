@@ -104,9 +104,9 @@ TEST(Components, OneBlobIsOneComponent) {
 TEST(Components, TwoBlobsAroundTheGapThreshold) {
     // The threshold is applied to bin centres: pieces closer than
     // gap - sqrt(2) bins are always joined, farther than gap + sqrt(2) bins
-    // always separated (16 µm bins, gap 100: 77 and 123).
+    // always separated (16 µm bins, gap 150: 127 and 173).
     for (const auto& [gap, joined] : std::vector<std::pair<double, bool>>{
-             {20, true}, {60, true}, {70, true}, {130, false}, {150, false}, {300, false}}) {
+             {20, true}, {80, true}, {120, true}, {180, false}, {220, false}, {400, false}}) {
         std::mt19937 rng(2);
         Points pts;
         add_rect(pts, rng, 0, 0, 300, 300, kDensity, 1);
@@ -121,7 +121,7 @@ TEST(Components, TwoBlobsAroundTheGapThreshold) {
             // pairs (closer than 2 x gap) are reported.
             EXPECT_NEAR(det.components[0].nearest_distance, gap, 2 * 16.0) << "gap " << gap;
             EXPECT_EQ(det.components[0].nearest, det.components[0].id == 1 ? 2 : 1);
-            EXPECT_EQ(det.close_pairs.size(), gap < 200 ? 1u : 0u) << "gap " << gap;
+            EXPECT_EQ(det.close_pairs.size(), gap < 300 ? 1u : 0u) << "gap " << gap;
         }
     }
 }
@@ -129,11 +129,11 @@ TEST(Components, TwoBlobsAroundTheGapThreshold) {
 TEST(Components, ThreeBlobsWithDifferentGaps) {
     std::mt19937 rng(3);
     Points pts;
-    // 1 -- 30 µm -- 2 -- 300 µm -- 3, then 4 at 100 µm + 2 bins above 3.
+    // 1 -- 30 µm -- 2 -- 300 µm -- 3, then 4 at 150 µm + 2 bins above 3.
     add_rect(pts, rng, 0, 0, 300, 300, kDensity, 1);
     add_rect(pts, rng, 330, 0, 630, 300, kDensity, 2);
     add_rect(pts, rng, 930, 0, 1130, 200, kDensity, 3);
-    add_rect(pts, rng, 930, 332, 1130, 532, kDensity, 4);
+    add_rect(pts, rng, 930, 382, 1130, 582, kDensity, 4);
     const auto det = detect(pts);
     const auto comps = piece_components(det, pts);
     ASSERT_EQ(comps.size(), 4u);
@@ -151,7 +151,7 @@ TEST(Components, ThreeBlobsWithDifferentGaps) {
     EXPECT_NE(cs.at(1), cs.at(2));
     EXPECT_EQ(det_small.map.n_components, 4);
     ComponentParams large;
-    large.gap = 200;
+    large.gap = 250;
     const auto cl = piece_components(detect(pts, large), pts);
     EXPECT_EQ(cl.at(3), cl.at(4));
     EXPECT_NE(cl.at(2), cl.at(3));
@@ -216,6 +216,28 @@ TEST(Components, DebrisIsAttachedToTheNearestComponent) {
     EXPECT_NE(comps.at(1), comps.at(2));
 }
 
+TEST(Components, DebrisIsDecidedByTissueArea) {
+    // Next to a 1 mm^2 piece, a 330 x 330 µm piece (0.109 mm^2, 2 % of the
+    // molecules) is a component of its own and a 200 x 200 µm piece
+    // (0.04 mm^2) is debris: the limit is min(0.1 mm^2, 10 % of the largest).
+    std::mt19937 rng(21);
+    Points pts;
+    add_rect(pts, rng, 0, 0, 1000, 1000, 0.2, 1);
+    add_rect(pts, rng, 1400, 0, 1730, 330, 0.1, 2);
+    add_rect(pts, rng, 0, 1400, 200, 1600, 0.2, 3);
+    const auto det = detect(pts);
+    const auto comps = piece_components(det, pts);
+    ASSERT_EQ(comps.size(), 3u);
+    EXPECT_EQ(det.map.n_components, 2);
+    EXPECT_NE(comps.at(2), comps.at(1));
+    EXPECT_EQ(comps.at(3), comps.at(1));
+    EXPECT_EQ(det.n_debris, 1);
+    // A smaller absolute limit keeps the 0.04 mm^2 piece.
+    ComponentParams params;
+    params.min_component_area = 3e4;
+    EXPECT_EQ(detect(pts, params).map.n_components, 3);
+}
+
 TEST(Components, HolesInsideAPieceDoNotMatter) {
     std::mt19937 rng(7);
     for (double hole : {60.0, 250.0}) {
@@ -234,7 +256,7 @@ TEST(Components, HolesInsideAPieceDoNotMatter) {
 
 TEST(Components, CShapeAroundAnotherPieceGivesTwoComponents) {
     // A C-shaped piece (an annulus with an opening) whose bounding box holds
-    // a disc that does not touch it: the gap between them is 150 µm.
+    // a disc that does not touch it: the gap between them is 200 µm.
     std::mt19937 rng(8);
     Points pts;
     const double cx = 600, cy = 600;
@@ -244,7 +266,7 @@ TEST(Components, CShapeAroundAnotherPieceGivesTwoComponents) {
         return r >= 400 && r <= 600 && !opening;
     });
     add_region(pts, rng, 350, 350, 850, 850, kDensity, 2, [&](double x, double y) {
-        return std::hypot(x - cx, y - cy) <= 250;
+        return std::hypot(x - cx, y - cy) <= 200;
     });
     const auto det = detect(pts);
     const auto comps = piece_components(det, pts);
@@ -417,17 +439,44 @@ TEST(Components, ImageAndTable) {
     ASSERT_EQ(lines.size(), 2u + det.components.size() + 1u);  // title, header, rows, total
     EXPECT_NE(lines[0].find("4 components"), std::string::npos);
     EXPECT_NE(lines.back().find("all"), std::string::npos);
-    const auto warnings = component_warnings(det, peaks, 0.5e9);
+    const auto messages = component_messages(det, peaks, 0.5e9);
     bool memory = false, debris = false;
-    for (const auto& w : warnings) {
-        if (w.find("one at a time will not be enough") != std::string::npos) memory = true;
-        if (w.find("attached to the nearest component") != std::string::npos) debris = true;
+    for (const auto& m : messages) {
+        if (m.text.find("one at a time will not be enough") != std::string::npos) {
+            memory = true;
+            EXPECT_TRUE(m.warning);
+        }
+        if (m.text.find("attached to the nearest component") != std::string::npos) {
+            debris = true;
+            // A warning: the background is 3.75 % of the molecules.
+            EXPECT_EQ(m.warning, det.background_molecules + det.debris_molecules >=
+                                     det.n_molecules() / 100) << m.text;
+        }
     }
     EXPECT_TRUE(memory);
     EXPECT_TRUE(debris);
-    for (const auto& w : component_warnings(det, peaks, 4e9)) {
-        EXPECT_EQ(w.find("one at a time"), std::string::npos);
+    for (const auto& m : component_messages(det, peaks, 4e9)) {
+        EXPECT_EQ(m.text.find("one at a time"), std::string::npos);
     }
+    // One component: no summary of attached molecules, no memory warning.
+    Points one;
+    std::mt19937 rng(20);
+    add_rect(one, rng, 0, 0, 300, 300, kDensity, 1);
+    add_rect(one, rng, -300, -300, 600, 600, 0.002, 0);
+    const auto det1 = detect(one);
+    ASSERT_EQ(det1.map.n_components, 1);
+    EXPECT_GT(det1.background_molecules, 0);
+    EXPECT_TRUE(component_messages(det1, {{1e12}, 1e12}, 1e9).empty());
+    // Borderline pairs are warnings.
+    Points pair;
+    add_rect(pair, rng, 0, 0, 300, 300, kDensity, 1);
+    add_rect(pair, rng, 500, 0, 800, 300, kDensity, 2);
+    const auto det2 = detect(pair);
+    ASSERT_EQ(det2.close_pairs.size(), 1u);
+    const auto m2 = component_messages(det2, {}, -1);
+    ASSERT_EQ(m2.size(), 1u);
+    EXPECT_TRUE(m2[0].warning);
+    EXPECT_NE(m2[0].text.find("components 1 and 2 are only"), std::string::npos) << m2[0].text;
 }
 
 // ---------------------------------------------------------------------------
