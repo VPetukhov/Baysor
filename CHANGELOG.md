@@ -13,9 +13,12 @@ All notable changes to the C++ line of Baysor are documented here.
   (alone and over their 3 × 3 neighbourhood) are tissue, tissue closer than
   `--component-gap` (default 150 µm) is one component, and debris and the
   molecules on the glass go to the nearest component, so every molecule has
-  exactly one. The split is conservative: dense tissue joined only by sparse
-  tissue stays one component and is reported, since a split through tissue
-  would change the segmentation of the cells there. The component of a molecule
+  exactly one. Pieces below the smaller of 1 % of the molecules and 50,000
+  molecules, or below 0.2 mm² of tissue, are debris (specks, slivers) and join
+  the nearest component; components are numbered by decreasing molecules. The
+  split is conservative: dense tissue joined only by sparse tissue stays one
+  component and is reported, since a split through tissue would change the
+  segmentation of the cells there. The component of a molecule
   depends on its x and y only, not on the row order or the thread count.
 - The log shows one line for a single piece, otherwise a table (molecules,
   share, bounding box, area, nearest other component, the predicted peak
@@ -27,8 +30,7 @@ All notable changes to the C++ line of Baysor are documented here.
 - `--no-components` / `[components] detect = false` turns it off; the
   segmentation and every other output are unchanged. The pass costs about as
   much as reading the coordinate and gene columns once: 0.5 s on a 2.25 M
-  crop, 4.4 min on the 1.19 × 10⁹-molecule Atera kidney slide, with
-  below 70 MB of memory.
+  crop, 4 min on the 1.19 × 10⁹-molecule Atera kidney slide (66 MiB peak).
 
 ### Performance
 
