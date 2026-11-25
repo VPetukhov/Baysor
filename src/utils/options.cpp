@@ -129,7 +129,8 @@ int default_param_value(const std::string& param, int min_molecules_per_cell,
     }
     if (param == "composition_neighborhood") {
         if (n_genes <= 0) return imax(min_molecules_per_cell, 3);
-        return imax(imax(n_genes / 10, min_molecules_per_cell), 3);
+        const int gene_driven = imin(n_genes / 10, kNcvMaxAutoNeighbors);
+        return imax(imax(gene_driven, min_molecules_per_cell), 3);
     }
     if (param == "n_gene_pcs") {
         if (n_genes <= 0) throw std::runtime_error("Either 'n_gene_pcs' or 'n_genes' must be provided");

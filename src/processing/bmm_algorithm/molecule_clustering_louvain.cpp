@@ -1,5 +1,6 @@
 #include "baysor/processing/bmm_algorithm/molecule_clustering.h"
 #include "baysor/processing/data_processing/neighborhood_composition.h"
+#include "baysor/utils/options.h"
 #include "baysor/utils/thread_pool.h"
 
 #include <spdlog/spdlog.h>
@@ -787,7 +788,9 @@ std::shared_ptr<NcvProjectedModel> fit_graph_clustering_ncv_model(
     int basis_sample_size
 ) {
     const int n_genes = *std::max_element(genes.begin(), genes.end());
-    const int effective_spatial_k = spatial_k > 0 ? spatial_k : std::max(3, n_genes / 10);
+    const int effective_spatial_k = spatial_k > 0
+                                        ? spatial_k
+                                        : std::max(3, std::min(n_genes / 10, kNcvMaxAutoNeighbors));
     return std::make_shared<NcvProjectedModel>(fit_ncv_projected_model(
         pos_data, genes, n_genes, confidence, effective_spatial_k, basis_sample_size, n_dims, true
     ));

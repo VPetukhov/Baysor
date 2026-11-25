@@ -129,6 +129,15 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Performance
 
+- The automatic NCV neighbourhood size is capped at 400: `k = max(min(n_genes / 10,
+  400), min_molecules_per_cell, 3)` (integer division). Whole-transcriptome
+  panels above 4,000 genes no longer use k = genes / 10 (1,515 on a 15,150-gene
+  sample, where NCV colours took 2-3 times longer than the segmentation). A
+  larger `min_molecules_per_cell` still wins, an explicit
+  `gene_composition_neighborhood` or `segfree -k` is never capped, and panels
+  with at most 4,000 genes keep exactly the same k. Segmentation results are
+  unchanged; NCV colours, Louvain/Leiden clustering (`spatial_k`) and `segfree`
+  output differ for larger panels.
 - Lower peak resident memory on large runs, with byte-identical results. The
   molecule-graph stage no longer holds the confidence-stage edge list, a second
   position matrix, the growth step of the edge vector, two sorted per-edge

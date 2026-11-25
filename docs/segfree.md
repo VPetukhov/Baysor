@@ -9,7 +9,8 @@ baysor segfree -m 30 -k 100 -o ncvs.loom molecules.csv
 Baysor computes one neighborhood composition vector (NCV) per molecule from
 its nearest neighbors, then log-transforms it. `-k` / `--k-neighbors` sets the
 neighborhood size: larger values emphasize broader spatial patterns. If
-omitted, it is `max(n_genes / 10, min_molecules_per_cell, 3)` (integer division).
+omitted, it is `max(min(n_genes / 10, 400), min_molecules_per_cell, 3)`
+(integer division): panels above 4,000 genes use k = 400.
 
 `-m` is required (CLI or config) for noise-estimation defaults even when `-k`
 is set. No scale or prior is needed. CSV, Parquet and Xenium manifests are

@@ -160,5 +160,5 @@ In addition to the [shared options](#input-and-threads-all-subcommands):
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `-k, --k-neighbors` | auto | Neighbors per NCV; `max(n_genes / 10, min_molecules_per_cell, 3)` with integer division. |
+| `-k, --k-neighbors` | auto | Neighbors per NCV; `max(min(n_genes / 10, 400), min_molecules_per_cell, 3)` with integer division. |
 | `-o, --output` | `ncvs.loom` | Output Loom file, not a directory. |

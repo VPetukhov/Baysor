@@ -192,9 +192,16 @@ TEST(Cov1Utils_Options, DefaultParamValueErrors) {
 TEST(Cov1Utils_Options, DefaultParamValueGeneDrivenBranches) {
     // composition_neighborhood without genes falls back to min_molecules_per_cell.
     EXPECT_EQ(baysor::default_param_value("composition_neighborhood", 10, -1, 0), 10);
-    // ... and with genes takes max(n_genes/10, min_molecules_per_cell, 3).
+    // ... and with genes takes max(min(n_genes/10, 400), min_molecules_per_cell, 3).
     EXPECT_EQ(baysor::default_param_value("composition_neighborhood", 10, -1, 250), 25);
     EXPECT_EQ(baysor::default_param_value("composition_neighborhood", 30, -1, 50), 30);
+    // The genes/10 term is capped at 400 for whole-transcriptome panels.
+    EXPECT_EQ(baysor::default_param_value("composition_neighborhood", 10, -1, 15150), 400);
+    EXPECT_EQ(baysor::default_param_value("composition_neighborhood", 10, -1, 3000), 300);
+    // A larger min_molecules_per_cell still wins over the cap.
+    EXPECT_EQ(baysor::default_param_value("composition_neighborhood", 500, -1, 15150), 500);
+    // No genes: the min_molecules_per_cell fallback is unchanged.
+    EXPECT_EQ(baysor::default_param_value("composition_neighborhood", 500, -1, 0), 500);
 
     // n_gene_pcs value path: clamp(n_genes/3, 30..100, n_genes).
     EXPECT_EQ(baysor::default_param_value("n_gene_pcs", 10, -1, 90), 30);
