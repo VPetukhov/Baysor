@@ -2637,8 +2637,8 @@ int main(int argc, char* argv[]) {
         "(N target molecules, default 150000). Writes the chosen bounds into the "
         "params dump; combine with --x-min/... to crop inside a region");
     run->add_flag("--no-components", run_no_components,
-        "Do not look for disconnected tissue pieces before loading (no components.png / "
-        "components.json)");
+        "Do not look for disconnected tissue pieces: segment the whole dataset in one run "
+        "(no components.png / components.json)");
     run->add_option("--component-gap", opts.components.gap,
         "Tissue pieces closer than this (coordinate units, default 150) are one component");
     run->add_flag("--dry-run", run_dry_run,
