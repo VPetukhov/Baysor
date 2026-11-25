@@ -269,12 +269,6 @@ static ComponentPeaks component_peaks(
     return peaks;
 }
 
-static void check_component_options(const ComponentOptions& opts) {
-    if (!std::isfinite(opts.gap) || opts.gap <= 0) {
-        throw std::runtime_error("--component-gap (config [components] gap) must be a positive number");
-    }
-}
-
 /// `baysor run`: find the disconnected tissue pieces with one streaming pass
 /// over the input, log the table and write components.png / components.json
 /// into the output directory. The segmentation does not use the result; a
@@ -469,7 +463,6 @@ int cmd_run(
     }
 
     if (opts.components.detect) {
-        check_component_options(opts.components);
         set_stage("finding the tissue pieces");
         report_tissue_components(coordinates, opts, args.output, !args.skip_ncv_color, args.plot,
                                  n_threads);
@@ -1632,7 +1625,6 @@ static int dry_run(
     DatasetSummary summary;
     std::optional<ComponentDetection> components;
     if (opts.components.detect) {
-        check_component_options(opts.components);
         const ComponentParams params = component_params(opts.components);
         components = detect_components(
             scan_density_grid(coordinates, opts.molecules, params, &summary), params);
@@ -2509,6 +2501,11 @@ int main(int argc, char* argv[]) {
             }
             if (run_no_components) {
                 opts.components.detect = false;
+            }
+            if (opts.components.detect &&
+                (!std::isfinite(opts.components.gap) || opts.components.gap <= 0)) {
+                spdlog::error("--component-gap (config [components] gap) must be a positive number.");
+                return 1;
             }
             if (!run_prior_seg.empty()) {
                 apply_prior_input_spec(opts.prior, run_prior_seg);
