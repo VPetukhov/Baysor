@@ -31,6 +31,7 @@ std::atomic<int> g_stop_signal{0};
 std::mutex g_text_mutex;
 std::string g_stage = "start-up";
 std::string g_exit_hint;
+std::string g_exit_note;
 std::function<void()> g_before_exit;
 
 const char* env(const char* name) {
@@ -110,6 +111,12 @@ void exit_now(int signal) {
     spdlog::error("Interrupted by {} during {}.", signal_name(signal), stage());
     const std::string hint = exit_hint();
     if (!hint.empty()) spdlog::error("{}", hint);
+    std::string note;
+    {
+        std::lock_guard<std::mutex> lock(g_text_mutex);
+        note = g_exit_note;
+    }
+    if (!note.empty()) spdlog::error("{}", note);
     spdlog::default_logger()->flush();
     std::_Exit(128 + signal);
 }
@@ -132,6 +139,11 @@ void set_before_exit(std::function<void()> fn) {
 void set_exit_hint(const std::string& hint) {
     std::lock_guard<std::mutex> lock(g_text_mutex);
     g_exit_hint = hint;
+}
+
+void set_exit_note(const std::string& note) {
+    std::lock_guard<std::mutex> lock(g_text_mutex);
+    g_exit_note = note;
 }
 
 std::string exit_hint() {

@@ -1810,6 +1810,13 @@ static int run_split(
             ? (fs::path(run.dir) / "checkpoint").string()
             : (fs::path(checkpoints.options().dir) / ("component_" + std::to_string(c))).string();
 
+        // A stop before this component's first checkpoint: say that the
+        // finished ones are kept.
+        run_control::set_exit_note(
+            c > 1 ? "Components 1-" + std::to_string(c - 1) + " of " + std::to_string(n_components) +
+                        " are complete and kept; --resume continues with component " + std::to_string(c) +
+                        ": " + checkpoints.resume_command()
+                  : "");
         const auto t0 = std::chrono::steady_clock::now();
         {
             ComponentLogScope log_scope(run.paths.log_file, resume);
@@ -1831,10 +1838,12 @@ static int run_split(
             } catch (const RunInterrupted&) {
                 comp_checkpoints.sync();
                 spdlog::error("Interrupted during component {}/{} ({}).", c, n_components, run_control::stage());
-                spdlog::error("Components 1-{} are complete{}. To continue, run: {}", c - 1,
-                              comp_checkpoints.has_checkpoint() ? " and this one has a checkpoint" : "",
-                              checkpoints.resume_command());
-                g_split_resume_hint_logged = true;
+                if (c > 1 || comp_checkpoints.has_checkpoint()) {
+                    const std::string kept =
+                        c > 1 ? "Components 1-" + std::to_string(c - 1) + " are complete and kept. " : "";
+                    spdlog::error("{}To continue, run: {}", kept, checkpoints.resume_command());
+                    g_split_resume_hint_logged = true;
+                }
                 throw;
             } catch (const CheckpointMismatch&) {
                 throw;
@@ -1874,6 +1883,8 @@ static int run_split(
         offset += run.summary.max_cell_label;
     }
 
+    run_control::set_exit_note("All components are complete and kept; --resume merges them: " +
+                               checkpoints.resume_command());
     set_stage("merging the component outputs");
     spdlog::info("Merging the outputs of {} components (molecules grouped by component, in input order "
                  "within each)...", n_components);
