@@ -1,0 +1,637 @@
+#pragma once
+
+// Compact molecule graph (memory plan step 4, layout U).
+//
+// The graph is a function of the sorted, unique edge list: every row holds its
+// neighbours in the canonical order (larger neighbours ascending, then smaller
+// ones ascending), and a row is stored as one 16-bit entry word per neighbour.
+// The low bit of an entry word says that the edge weight is exactly 1.0; the
+// other 15 bits are the signed neighbour delta (neighbour - row index) and
+// -16384 escapes to an int64 delta in the four following words.
+//
+// Rows are grouped in blocks of 16. A block record holds the word and weight
+// bases of the block, then per row the number of words, the number of entries
+// (with a long-row flag) and the number of weight slots. Weights different from
+// 1.0 are appended row by row; slot 0 holds 1.0, so a unit weight has no slot.
+// Small graphs (or graphs whose rows do not fit the byte counts) use 32-bit
+// counts in a 208-byte record instead of the 64-byte one.
+//
+// AdjList remains the plain form and the reference: MoleculeGraph owns one, or
+// views a caller's list, when it is not compact. BAYSOR_PLAIN_GRAPH=1 makes
+// every builder return the plain form (identity and CPU reference).
+
+#include "baysor/processing/models/adj_list.h"
+#include "baysor/processing/models/molecule_index.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+
+namespace baysor {
+
+/// True when the hidden BAYSOR_PLAIN_GRAPH switch asks for the plain form.
+/// Read once, like force_wide_indices().
+bool plain_graph_requested();
+
+namespace detail {
+
+/// One byte per row that promotes itself to 32 bits when a count outgrows the
+/// byte. The builder's five counters therefore cost 5 B/molecule on ordinary
+/// graphs (the rows of a 3D kNN or 2D Delaunay graph are far below 255).
+class RowCounter {
+public:
+    explicit RowCounter(std::int64_t n) : bytes_(static_cast<std::size_t>(n), 0) {}
+
+    bool wide() const { return !words_.empty(); }
+    std::uint64_t get(std::int64_t i) const {
+        return wide() ? words_[static_cast<std::size_t>(i)]
+                      : bytes_[static_cast<std::size_t>(i)];
+    }
+    void set(std::int64_t i, std::uint64_t v) {
+        if (wide()) {
+            if (v > std::numeric_limits<std::uint32_t>::max())
+                throw std::length_error("MoleculeGraph: per-row count does not fit 32 bits");
+            words_[static_cast<std::size_t>(i)] = static_cast<std::uint32_t>(v);
+        } else if (v <= 255) {
+            bytes_[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(v);
+        } else {
+            promote();
+            set(i, v);
+        }
+    }
+    void inc(std::int64_t i, std::uint64_t by = 1) {
+        if (__builtin_expect(!wide(), 1)) {
+            const std::uint64_t next = bytes_[static_cast<std::size_t>(i)] + by;
+            if (__builtin_expect(next <= 255, 1)) {
+                bytes_[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(next);
+                return;
+            }
+            promote();
+            words_[static_cast<std::size_t>(i)] = static_cast<std::uint32_t>(next);
+            return;
+        }
+        const std::uint64_t next = words_[static_cast<std::size_t>(i)] + by;
+        if (__builtin_expect(next <= std::numeric_limits<std::uint32_t>::max(), 1)) {
+            words_[static_cast<std::size_t>(i)] = static_cast<std::uint32_t>(next);
+            return;
+        }
+        throw std::length_error("MoleculeGraph: per-row count does not fit 32 bits");
+    }
+    void promote() {
+        if (wide()) return;
+        words_.assign(bytes_.begin(), bytes_.end());
+        std::vector<std::uint8_t>().swap(bytes_);
+    }
+    void reset(std::int64_t n) {
+        if (wide()) std::fill(words_.begin(), words_.end(), 0u);
+        else std::fill(bytes_.begin(), bytes_.end(), std::uint8_t{0});
+        (void)n;
+    }
+
+private:
+    std::vector<std::uint8_t> bytes_;
+    std::vector<std::uint32_t> words_;
+};
+
+} // namespace detail
+
+template<class IdxT = NarrowMoleculeIndex>
+class MoleculeGraph {
+public:
+    static_assert(std::is_integral<IdxT>::value && std::is_signed<IdxT>::value,
+                  "IdxT must be a signed integer type");
+
+    struct Cursor {
+        std::uint64_t word = 0;
+        std::uint64_t slot = 0;
+    };
+
+    MoleculeGraph() = default;
+
+    /// Plain form, owning the list.
+    MoleculeGraph(AdjList<IdxT> list) : plain_(std::move(list)) {}
+
+    /// Plain form, not owning: for the AdjList overloads of the readers.
+    static MoleculeGraph view(const AdjList<IdxT>& list) {
+        MoleculeGraph g;
+        g.plain_view_ = &list;
+        return g;
+    }
+
+    /// Build from an undirected edge list (src < dst, sorted by (src, dst),
+    /// no duplicates). `weight_of(i)` is the weight of edge i; it is called
+    /// once per direction and must be pure. Falls back to the plain form when
+    /// the compact form would not be smaller.
+    template<class WeightOf>
+    static MoleculeGraph from_sorted_edges(const IdxT* src, const IdxT* dst,
+                                           const WeightOf& weight_of,
+                                           std::int64_t n_edges, std::int64_t n_verts) {
+        validate_arguments(src, dst, n_edges, n_verts);
+        if (n_edges > 0 && n_verts > 0 && (src == nullptr || dst == nullptr))
+            throw std::invalid_argument("MoleculeGraph::from_sorted_edges: null edge buffer");
+
+        if (plain_graph_requested()) return plain_from_edges(src, dst, weight_of, n_edges, n_verts);
+
+        detail::RowCounter up(n_verts), low(n_verts);
+        detail::RowCounter up_slots(n_verts), low_slots(n_verts);
+        detail::RowCounter far(n_verts), far_src(n_verts);
+
+        IdxT prev_s = 0, prev_d = 0;
+        for (std::int64_t e = 0; e < n_edges; ++e) {
+            const std::int64_t s = src[e];
+            const std::int64_t d = dst[e];
+            if (s < 0 || d < 0 || d >= n_verts)
+                throw std::invalid_argument("MoleculeGraph::from_sorted_edges: edge endpoint out of range");
+            if (s >= d)
+                throw std::invalid_argument("MoleculeGraph::from_sorted_edges: edges must have src < dst");
+            if (e > 0 && !(prev_s < src[e] || (prev_s == src[e] && prev_d < dst[e])))
+                throw std::invalid_argument("MoleculeGraph::from_sorted_edges: edges must be sorted and unique");
+            prev_s = src[e];
+            prev_d = dst[e];
+
+            const bool unit = weight_of(e) == 1.0;
+            up.inc(s);
+            low.inc(d);
+            if (!unit) {
+                up_slots.inc(s);
+                low_slots.inc(d);
+            }
+            if (d - s > kDeltaMax) {
+                far.inc(s);
+                far.inc(d);
+                far_src.inc(s);
+            }
+        }
+
+        bool wide_counts = force_wide_indices();
+        std::int64_t max_degree = 0;
+        for (std::int64_t i = 0; i < n_verts; ++i) {
+            const std::uint64_t entries = up.get(i) + low.get(i);
+            const std::uint64_t words = entries + 4 * far.get(i);
+            const std::uint64_t slots = up_slots.get(i) + low_slots.get(i);
+            max_degree = std::max<std::int64_t>(max_degree, static_cast<std::int64_t>(entries));
+            if (entries > 127 || words > 255 || slots > 255)
+                wide_counts = true;
+        }
+        if (wide_counts) {
+            up.promote(); low.promote(); up_slots.promote(); low_slots.promote();
+            far.promote(); far_src.promote();
+        }
+
+        std::int64_t n_blocks = (n_verts + kBlockRows - 1) / kBlockRows;
+        const std::int64_t record_size = wide_counts ? kWideRecordSize : kByteRecordSize;
+        std::int64_t total_words = 0, total_slots = 0;
+        for (std::int64_t i = 0; i < n_verts; ++i) {
+            const std::uint64_t entries = up.get(i) + low.get(i);
+            const std::uint64_t words = entries + 4 * far.get(i);
+            const std::uint64_t slots = up_slots.get(i) + low_slots.get(i);
+            total_words = checked_add(total_words, static_cast<std::int64_t>(words), "words");
+            total_slots = checked_add(total_slots, static_cast<std::int64_t>(slots), "slots");
+        }
+
+        // Plain size of the same graph, so that a graph that is not smaller
+        // (molecules not in spatial order, a handful of huge rows) stays the
+        // reference layout.
+        const std::int64_t nnz = csr_directed_edges(n_edges);
+        const std::int64_t plain_bytes =
+            checked_mul(static_cast<std::int64_t>(sizeof(std::int64_t)),
+                        n_verts + 1, "plain offsets") +
+            checked_mul(static_cast<std::int64_t>(sizeof(IdxT) + sizeof(double)),
+                        nnz, "plain entries");
+        const std::int64_t compact_bytes =
+            checked_mul(record_size, n_blocks, "records") +
+            checked_mul(static_cast<std::int64_t>(2), total_words + 8, "words") +
+            checked_mul(static_cast<std::int64_t>(sizeof(double)), total_slots + 2, "weights");
+        if (compact_bytes >= plain_bytes)
+            return plain_from_edges(src, dst, weight_of, n_edges, n_verts);
+
+        MoleculeGraph g;
+        g.n_ = n_verts;
+        g.nnz_ = nnz;
+        g.max_degree_ = max_degree;
+        g.wide_counts_ = wide_counts;
+        g.records_.assign(static_cast<std::size_t>(checked_mul(n_blocks, record_size, "records")), 0);
+        g.words_.assign(static_cast<std::size_t>(total_words + 8), 0);
+        g.weights_.assign(static_cast<std::size_t>(total_slots + 2), 0.0);
+        g.weights_[0] = 1.0;
+
+        std::uint64_t word_pos = 0, slot_pos = 1;
+        for (std::int64_t i = 0; i < n_verts; ++i) {
+            const std::int64_t block = i >> kBlockShift;
+            std::uint8_t* rec = g.record(block);
+            if ((i & kBlockMask) == 0) {
+                store_u64(rec, 0, word_pos);
+                store_u64(rec, 8, slot_pos);
+            }
+            const std::uint64_t entries = up.get(i) + low.get(i);
+            const std::uint64_t words = entries + 4 * far.get(i);
+            const std::uint64_t slots = up_slots.get(i) + low_slots.get(i);
+            const bool long_row = far.get(i) > 0 || entries > 127;
+            g.store_count(rec, static_cast<unsigned>(i & kBlockMask), 0,
+                          static_cast<std::uint64_t>(words));
+            g.store_count(rec, static_cast<unsigned>(i & kBlockMask), 1,
+                          entries | (long_row ? g.long_flag() : 0));
+            g.store_count(rec, static_cast<unsigned>(i & kBlockMask), 2, slots);
+            word_pos += words;
+            slot_pos += slots;
+        }
+
+        // Second pass, one loop over the edges: the larger-neighbour part of
+        // a row is written while its src is current (the edge list is sorted
+        // by src, dst ascending); the smaller-neighbour part of row d starts
+        // after the source words of d (precomputed here) and grows with the
+        // global src order, which is ascending src. That keeps the canonical
+        // row order and calls weight_of() once per edge.
+        low_slots.reset(n_verts);
+        for (std::int64_t i = 0; i < n_verts; ++i)
+            far.set(i, up.get(i) + 4 * far_src.get(i));
+        std::int64_t cur_src = -1;
+        Cursor cs;
+        std::uint64_t src_word = 0, src_slot = 0;
+        for (std::int64_t e = 0; e < n_edges; ++e) {
+            const std::int64_t s = src[e];
+            const std::int64_t d = dst[e];
+            const double w = weight_of(e);
+            const bool unit = w == 1.0;
+            if (s != cur_src) {
+                cur_src = s;
+                cs = g.cursor(s);
+                src_word = 0;
+                src_slot = 0;
+            }
+            const bool esc = d - s > kDeltaMax;
+            const std::uint64_t words = esc ? 5 : 1;
+            g.write_entry(cs.word + src_word, d - s, unit);
+            src_word += words;
+            if (!unit) g.weights_[static_cast<std::size_t>(cs.slot + src_slot++)] = w;
+
+            const Cursor cd = g.cursor(d);
+            g.write_entry(cd.word + far.get(d), s - d, unit);
+            far.inc(d, words);
+            if (!unit) {
+                const std::uint64_t spos = cd.slot + up_slots.get(d) + low_slots.get(d);
+                low_slots.inc(d);
+                g.weights_[static_cast<std::size_t>(spos)] = w;
+            }
+        }
+        return g;
+    }
+
+    static MoleculeGraph from_sorted_edges_with_distances(
+        const IdxT* src, const IdxT* dst, const double* edge_dists,
+        double min_edge_length, std::int64_t n_edges, std::int64_t n_verts) {
+        if (n_edges > 0 && n_verts > 0 && edge_dists == nullptr)
+            throw std::invalid_argument("MoleculeGraph::from_sorted_edges: null distance buffer");
+        auto weight_of = [edge_dists, min_edge_length](std::int64_t i) {
+            return min_edge_length / std::max(edge_dists[i], min_edge_length);
+        };
+        return from_sorted_edges(src, dst, weight_of, n_edges, n_verts);
+    }
+
+    bool is_compact() const { return compact(); }
+
+    /// The plain list of a plain-form graph (the tests and the fallback).
+    const AdjList<IdxT>& plain_list() const {
+        if (compact()) throw std::logic_error("MoleculeGraph::plain_list: the graph is compact");
+        return const_plain();
+    }
+
+    std::int64_t n_molecules() const {
+        return compact() ? n_ : const_plain().n_molecules();
+    }
+    std::int64_t nnz() const {
+        return compact() ? nnz_ : const_plain().nnz();
+    }
+    std::int64_t max_degree() const {
+        return compact() ? max_degree_ : max_plain_degree();
+    }
+    std::int64_t neighbor_count(std::int64_t i) const {
+        if (!compact()) return const_plain().neighbor_count(i);
+        return static_cast<std::int64_t>(entry_count_raw(i));
+    }
+
+    Cursor cursor(std::int64_t i) const {
+        Cursor c;
+        if (!compact()) return c;
+        const std::int64_t block = i >> kBlockShift;
+        const std::uint8_t* rec = record(block);
+        c.word = load_u64(rec, 0);
+        c.slot = load_u64(rec, 8);
+        const unsigned row = static_cast<unsigned>(i & kBlockMask);
+        if (wide_counts_) {
+            c.word += prefix_counts(rec + 16, row);
+            c.slot += prefix_counts(rec + 16 + 128, row);
+        } else {
+            c.word += prefix_bytes(rec + 16, row);
+            c.slot += prefix_bytes(rec + 48, row);
+        }
+        return c;
+    }
+
+    void advance(Cursor& c, std::int64_t i) const {
+        if (!compact()) return;
+        c.word += count_at(i, 0);
+        c.slot += count_at(i, 2);
+    }
+
+    template<class F>
+    void for_each_neighbor(std::int64_t i, const Cursor& c, F&& f) const {
+        if (!compact()) {
+            const std::int64_t n = const_plain().neighbor_count(i);
+            const IdxT* ids = const_plain().neighbor_ids(i);
+            const double* w = const_plain().neighbor_weights(i);
+            for (std::int64_t k = 0; k < n; ++k) f(ids[k], w[k]);
+            return;
+        }
+        const std::uint64_t raw = entry_count_raw(i);
+        if (row_is_long(i)) {
+            for_each_neighbor_slow(i, c, f);
+            return;
+        }
+        const unsigned n = static_cast<unsigned>(raw);
+        const std::uint16_t* p = words_.data() + c.word;
+        const double* const wall = weights_.data();
+        std::uint64_t slot = c.slot;
+        for (unsigned k = 0; k < n; ++k) {
+            const std::int64_t v = static_cast<std::int16_t>(p[k]);
+            const std::uint64_t has_slot = (static_cast<std::uint64_t>(v) ^ 1u) & 1u;
+            const std::uint64_t idx = slot & (0 - has_slot);
+            slot += has_slot;
+            f(static_cast<IdxT>(i + (v >> 1)), wall[idx]);
+        }
+    }
+
+    template<class F>
+    void for_each_neighbor_id(std::int64_t i, const Cursor& c, F&& f) const {
+        if (!compact()) {
+            const std::int64_t n = const_plain().neighbor_count(i);
+            const IdxT* ids = const_plain().neighbor_ids(i);
+            for (std::int64_t k = 0; k < n; ++k) f(ids[k]);
+            return;
+        }
+        if (row_is_long(i)) {
+            for_each_neighbor_id_slow(i, c, f);
+            return;
+        }
+        const unsigned n = static_cast<unsigned>(entry_count_raw(i));
+        const std::uint16_t* p = words_.data() + c.word;
+        for (unsigned k = 0; k < n; ++k) {
+            f(static_cast<IdxT>(i + (static_cast<std::int16_t>(p[k]) >> 1)));
+        }
+    }
+
+    AdjList<IdxT> to_adj_list() const {
+        if (!compact()) return const_plain();
+        AdjList<IdxT> out;
+        out.indptr.resize(static_cast<std::size_t>(n_ + 1));
+        out.indices.reserve(static_cast<std::size_t>(nnz()));
+        out.weights.reserve(static_cast<std::size_t>(nnz()));
+        Cursor c = n_ > 0 ? cursor(0) : Cursor{};
+        for (std::int64_t i = 0; i < n_; ++i) {
+            out.indptr[static_cast<std::size_t>(i)] = static_cast<std::int64_t>(out.indices.size());
+            for_each_neighbor(i, c, [&](IdxT nb, double w) {
+                out.indices.push_back(nb);
+                out.weights.push_back(w);
+            });
+            advance(c, i);
+        }
+        out.indptr[static_cast<std::size_t>(n_)] = static_cast<std::int64_t>(out.indices.size());
+        return out;
+    }
+
+    std::size_t memory_bytes() const {
+        if (!compact()) {
+            const AdjList<IdxT>& a = const_plain();
+            return a.indptr.capacity() * sizeof(typename AdjList<IdxT>::Offset) +
+                   a.indices.capacity() * sizeof(IdxT) +
+                   a.weights.capacity() * sizeof(double);
+        }
+        return records_.capacity() + words_.capacity() * sizeof(std::uint16_t) +
+               weights_.capacity() * sizeof(double);
+    }
+
+    /// True when the builder chose the 32-bit count record (tests and logs).
+    bool wide_counts() const { return compact() && wide_counts_; }
+
+    static constexpr std::int64_t kDeltaMax = 16383;
+    static constexpr std::int64_t kDeltaEsc = -16384;
+    static constexpr std::int64_t kByteRecordSize = 64;
+    static constexpr std::int64_t kWideRecordSize = 208;
+    static constexpr std::uint64_t kLongFlag = 0x80;
+
+    /// Entry codec, exposed for the long-delta unit test. Writes 1 word for a
+    /// short delta or 5 for an escape and returns the number of words.
+    static std::size_t encode_entry(std::uint16_t* out, std::int64_t delta, bool unit) {
+        const bool esc = delta > kDeltaMax || delta < -kDeltaMax;
+        const std::int64_t field = esc ? kDeltaEsc : delta;
+        out[0] = static_cast<std::uint16_t>(
+            static_cast<std::int16_t>(field * 2 + (unit ? 1 : 0)));
+        if (!esc) return 1;
+        const std::uint64_t raw = static_cast<std::uint64_t>(delta);
+        for (int k = 0; k < 4; ++k)
+            out[1 + static_cast<std::size_t>(k)] = static_cast<std::uint16_t>(raw >> (16 * k));
+        return 5;
+    }
+
+    /// Reads one entry written by encode_entry(); returns the words consumed.
+    static std::size_t decode_entry(const std::uint16_t* in, std::int64_t& delta, bool& unit) {
+        const std::int16_t v = static_cast<std::int16_t>(in[0]);
+        delta = v >> 1;
+        unit = (v & 1) != 0;
+        if (delta != kDeltaEsc) return 1;
+        std::uint64_t raw = 0;
+        for (int k = 0; k < 4; ++k)
+            raw |= static_cast<std::uint64_t>(in[1 + static_cast<std::size_t>(k)]) << (16 * k);
+        std::memcpy(&delta, &raw, sizeof(delta));
+        return 5;
+    }
+
+private:
+    static constexpr int kBlockShift = 4;
+    static constexpr std::int64_t kBlockRows = 1 << kBlockShift;
+    static constexpr std::int64_t kBlockMask = kBlockRows - 1;
+
+    AdjList<IdxT> plain_;
+    const AdjList<IdxT>* plain_view_ = nullptr;
+
+    std::vector<std::uint8_t> records_;
+    std::vector<std::uint16_t> words_;
+    std::vector<double> weights_;
+    std::int64_t n_ = 0;
+    std::int64_t nnz_ = 0;
+    std::int64_t max_degree_ = 0;
+    bool wide_counts_ = false;
+
+    bool compact() const { return !records_.empty(); }
+    const AdjList<IdxT>& const_plain() const {
+        return plain_view_ != nullptr ? *plain_view_ : plain_;
+    }
+    std::int64_t max_plain_degree() const {
+        const AdjList<IdxT>& a = const_plain();
+        std::int64_t m = 0;
+        for (std::int64_t i = 0; i < a.n_molecules(); ++i)
+            m = std::max(m, a.neighbor_count(i));
+        return m;
+    }
+
+    static void validate_arguments(const IdxT*, const IdxT*, std::int64_t n_edges,
+                                   std::int64_t n_verts) {
+        if (n_verts < 0)
+            throw std::invalid_argument("MoleculeGraph::from_sorted_edges: n_verts must be non-negative");
+        if (n_edges < 0)
+            throw std::invalid_argument("MoleculeGraph::from_sorted_edges: n_edges must be non-negative");
+        if (n_verts > static_cast<std::int64_t>(std::numeric_limits<IdxT>::max()))
+            throw std::length_error("MoleculeGraph::from_sorted_edges: n_verts exceeds the molecule ID limit");
+        (void)csr_directed_edges(n_edges);
+    }
+
+    static std::int64_t checked_add(std::int64_t a, std::int64_t b, const char* what) {
+        if (b < 0 || a > std::numeric_limits<std::int64_t>::max() - b)
+            throw std::length_error(std::string("MoleculeGraph: ") + what + " overflow");
+        return a + b;
+    }
+    static std::int64_t checked_mul(std::int64_t a, std::int64_t b, const char* what) {
+        if (a < 0 || b < 0 || (a != 0 && b > std::numeric_limits<std::int64_t>::max() / a))
+            throw std::length_error(std::string("MoleculeGraph: ") + what + " overflow");
+        return a * b;
+    }
+
+    template<class WeightOf>
+    static MoleculeGraph plain_from_edges(const IdxT* src, const IdxT* dst,
+                                          const WeightOf& weight_of,
+                                          std::int64_t n_edges, std::int64_t n_verts) {
+        return MoleculeGraph(AdjList<IdxT>::template from_edge_list_weighted<std::int64_t>(
+            src, dst, weight_of, n_edges, n_verts));
+    }
+
+    static void store_u64(std::uint8_t* p, std::size_t off, std::uint64_t v) {
+        std::memcpy(p + off, &v, sizeof(v));
+    }
+    static std::uint64_t load_u64(const std::uint8_t* p, std::size_t off) {
+        std::uint64_t v = 0;
+        std::memcpy(&v, p + off, sizeof(v));
+        return v;
+    }
+    std::size_t record_size() const { return wide_counts_ ? kWideRecordSize : kByteRecordSize; }
+    std::uint8_t* record(std::int64_t block) {
+        return records_.data() + static_cast<std::size_t>(block) * record_size();
+    }
+    const std::uint8_t* record(std::int64_t block) const {
+        return records_.data() + static_cast<std::size_t>(block) * record_size();
+    }
+
+    static std::uint64_t prefix_bytes(const std::uint8_t* p, unsigned r) {
+#if defined(__SSE2__)
+        alignas(16) static const std::uint8_t mask[32] = {
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+        const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+        const __m128i m = _mm_loadu_si128(reinterpret_cast<const __m128i*>(mask + 16 - r));
+        const __m128i sad = _mm_sad_epu8(_mm_and_si128(v, m), _mm_setzero_si128());
+        return static_cast<std::uint64_t>(_mm_cvtsi128_si64(sad)) +
+               static_cast<std::uint64_t>(_mm_cvtsi128_si64(_mm_srli_si128(sad, 8)));
+#else
+        std::uint64_t s = 0;
+        for (unsigned k = 0; k < r; ++k) s += p[k];
+        return s;
+#endif
+    }
+
+    static std::uint64_t prefix_counts(const std::uint8_t* p, unsigned r) {
+        std::uint64_t s = 0;
+        for (unsigned k = 0; k < kBlockRows; ++k) {
+            if (k < r) {
+                std::uint32_t v = 0;
+                std::memcpy(&v, p + 4 * k, sizeof(v));
+                s += v;
+            }
+        }
+        return s;
+    }
+
+    std::uint64_t load_count(const std::uint8_t* rec, unsigned row, int which) const {
+        if (wide_counts_) {
+            const std::size_t off = 16 + static_cast<std::size_t>(which) * 64 +
+                                    4 * static_cast<std::size_t>(row);
+            std::uint32_t v = 0;
+            std::memcpy(&v, rec + off, sizeof(v));
+            return v;
+        }
+        return rec[16 + static_cast<std::size_t>(which) * 16 + row];
+    }
+    void store_count(std::uint8_t* rec, unsigned row, int which, std::uint64_t v) const {
+        if (wide_counts_) {
+            const std::size_t off = 16 + static_cast<std::size_t>(which) * 64 +
+                                    4 * static_cast<std::size_t>(row);
+            const std::uint32_t v32 = static_cast<std::uint32_t>(v);
+            std::memcpy(rec + off, &v32, sizeof(v32));
+        } else {
+            rec[16 + static_cast<std::size_t>(which) * 16 + row] = static_cast<std::uint8_t>(v);
+        }
+    }
+    std::uint64_t count_at(std::int64_t i, int which) const {
+        return load_count(record(i >> kBlockShift), static_cast<unsigned>(i & kBlockMask), which);
+    }
+    std::uint64_t entry_count_raw(std::int64_t i) const {
+        const std::uint64_t raw = count_at(i, 1);
+        return wide_counts_ ? (raw & ~static_cast<std::uint64_t>(0x80000000u)) : (raw & 0x7fu);
+    }
+    bool row_is_long(std::int64_t i) const {
+        const std::uint64_t raw = count_at(i, 1);
+        return wide_counts_ ? (raw & 0x80000000u) != 0 : (raw & 0x80u) != 0;
+    }
+    std::uint64_t long_flag() const { return wide_counts_ ? 0x80000000u : kLongFlag; }
+
+    void write_entry(std::uint64_t word_pos, std::int64_t delta, bool unit) {
+        encode_entry(words_.data() + word_pos, delta, unit);
+    }
+
+    template<class F>
+#if defined(__GNUC__)
+    __attribute__((noinline))
+#endif
+    void for_each_neighbor_slow(std::int64_t i, const Cursor& c, F&& f) const {
+        const std::uint16_t* p = words_.data() + c.word;
+        const std::uint16_t* const end = p + count_at(i, 0);
+        std::uint64_t slot = c.slot;
+        while (p < end) {
+            std::int64_t d = 0;
+            bool unit = false;
+            p += decode_entry(p, d, unit);
+            f(static_cast<IdxT>(i + d), unit ? 1.0 : weights_[static_cast<std::size_t>(slot)]);
+            slot += unit ? 0 : 1;
+        }
+    }
+
+    template<class F>
+#if defined(__GNUC__)
+    __attribute__((noinline))
+#endif
+    void for_each_neighbor_id_slow(std::int64_t i, const Cursor& c, F&& f) const {
+        const std::uint16_t* p = words_.data() + c.word;
+        const std::uint16_t* const end = p + count_at(i, 0);
+        while (p < end) {
+            std::int64_t d = 0;
+            bool unit = false;
+            p += decode_entry(p, d, unit);
+            f(static_cast<IdxT>(i + d));
+        }
+    }
+};
+
+extern template class MoleculeGraph<NarrowMoleculeIndex>;
+extern template class MoleculeGraph<WideMoleculeIndex>;
+
+} // namespace baysor

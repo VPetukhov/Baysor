@@ -4,6 +4,18 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ## [Unreleased]
 
+### Performance
+
+- The molecule graph is stored compactly: each neighbour is one 16-bit
+  delta from its row's molecule (an int64 escape for the 1 % of far
+  neighbours), rows are grouped in 16-row records, and an edge weight of
+  exactly 1.0 (about 30 % of them) takes no weight slot. The compact graph
+  is 49.4 B/molecule instead of 78.9 in the narrow mode (102.5 in the
+  wide mode); the whole-kidney peak is estimated at 204 GiB fast and 209 GiB
+  default instead of 234 and 239 GiB. The graph is built straight from the
+  sorted edge list, the k-NN neighbour table no longer exists, and outputs are
+  byte-identical. `BAYSOR_PLAIN_GRAPH=1` keeps the old layout as a reference.
+
 ### Spatial (Morton) molecule processing order
 
 - `baysor run` now processes the molecules in a spatial order: a Morton

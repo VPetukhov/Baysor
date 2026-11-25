@@ -1,6 +1,7 @@
 #pragma once
 
 #include "baysor/processing/models/adj_list.h"
+#include "baysor/processing/models/molecule_graph.h"
 #include "baysor/processing/data_processing/triangulation.h"
 #include <cstdint>
 #include <vector>
@@ -46,12 +47,27 @@ QuantileInterpolation quantile_interpolation(std::int64_t n, double p);
 template<class IdxT = NarrowMoleculeIndex>
 NoiseFitResult fit_noise_probabilities(
     const std::vector<double>& edge_lengths,
-    const AdjList<IdxT>& adj_list,
+    const MoleculeGraph<IdxT>& adj_list,
     const std::vector<double>* min_confidence = nullptr,
     int max_iters = 10000,
     double tolerance = 0.005,
     bool verbose = false
 );
+
+/// Plain-form overload kept for the existing tests and callers.
+template<class IdxT = NarrowMoleculeIndex>
+NoiseFitResult fit_noise_probabilities(
+    const std::vector<double>& edge_lengths,
+    const AdjList<IdxT>& adj_list,
+    const std::vector<double>* min_confidence = nullptr,
+    int max_iters = 10000,
+    double tolerance = 0.005,
+    bool verbose = false
+) {
+    return fit_noise_probabilities<IdxT>(
+        edge_lengths, MoleculeGraph<IdxT>::view(adj_list), min_confidence,
+        max_iters, tolerance, verbose);
+}
 
 /// Estimate per-molecule confidence scores and append to MoleculeData
 template<class IdxT = NarrowMoleculeIndex>
@@ -70,10 +86,10 @@ ConfidenceEstimationDetails<IdxT> estimate_confidence_details(
 );
 
 extern template NoiseFitResult fit_noise_probabilities<NarrowMoleculeIndex>(
-    const std::vector<double>&, const AdjList<NarrowMoleculeIndex>&,
+    const std::vector<double>&, const MoleculeGraph<NarrowMoleculeIndex>&,
     const std::vector<double>*, int, double, bool);
 extern template NoiseFitResult fit_noise_probabilities<WideMoleculeIndex>(
-    const std::vector<double>&, const AdjList<WideMoleculeIndex>&,
+    const std::vector<double>&, const MoleculeGraph<WideMoleculeIndex>&,
     const std::vector<double>*, int, double, bool);
 extern template ConfidenceEstimationDetails<NarrowMoleculeIndex>
 estimate_confidence_details<NarrowMoleculeIndex>(const MoleculeData&, int, double);

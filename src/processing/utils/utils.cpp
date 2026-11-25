@@ -222,6 +222,54 @@ std::vector<double> knn_kth_distances(
     return out;
 }
 
+// Item 10 of the memory plan (step 4): the (lo, hi) pairs of every point with
+// its k - 1 nearest neighbours, without the n x k neighbour table. The tree,
+// the per-block scratch, the tie rule and the sort are those of knn_parallel;
+// only the loop that turns a block's rows into pairs is serial, and the pairs
+// are sorted by the caller anyway.
+template<class IdxT>
+void knn_append_edge_pairs(const Eigen::MatrixXd& points, int k,
+                           std::vector<std::pair<IdxT, IdxT>>& edges) {
+    const std::int64_t n = static_cast<std::int64_t>(points.cols());
+    if (n == 0 || k <= 0) return;
+    k = static_cast<int>(std::min<std::int64_t>(k, n));
+
+    EigenColMajorAdaptor adaptor(points);
+    KDTree<IdxT> tree(static_cast<int>(points.rows()), adaptor,
+                      nanoflann::KDTreeSingleIndexAdaptorParams(/* max_leaf = */ 10));
+
+    const int block = static_cast<int>(std::min<std::int64_t>(knn_block_size<IdxT>(k), n));
+    const std::size_t scratch_size = checked_mul(
+        static_cast<std::size_t>(block), static_cast<std::size_t>(k), "KNN scratch");
+    std::vector<IdxT> scratch_indices(scratch_size);
+    std::vector<double> scratch_distances(scratch_size);
+
+    for (std::int64_t block_begin = 0; block_begin < n; block_begin += block) {
+        const std::int64_t block_end = std::min<std::int64_t>(block_begin + block, n);
+        parallel_for(block_begin, block_end, 256, [&](std::int64_t i) {
+            const std::size_t offset = static_cast<std::size_t>(i - block_begin) * k;
+            nanoflann::KNNResultSet<double, IdxT> resultSet(k);
+            resultSet.init(scratch_indices.data() + offset, scratch_distances.data() + offset);
+            tree.findNeighbors(
+                resultSet,
+                points.col(i).data(),
+                nanoflann::SearchParameters(/*eps=*/0.0f, /*sorted=*/true)
+            );
+            sort_tied_runs_by_index(scratch_indices.data() + offset,
+                                    scratch_distances.data() + offset, k);
+        });
+        for (std::int64_t i = block_begin; i < block_end; ++i) {
+            const IdxT* row = scratch_indices.data() +
+                              static_cast<std::size_t>(i - block_begin) * static_cast<std::size_t>(k);
+            for (int j = 1; j < k; ++j) {
+                const IdxT nb = row[j];
+                edges.emplace_back(std::min(static_cast<IdxT>(i), nb),
+                                   std::max(static_cast<IdxT>(i), nb));
+            }
+        }
+    }
+}
+
 template struct KnnResult<NarrowMoleculeIndex>;
 template struct KnnResult<WideMoleculeIndex>;
 template KnnResult<NarrowMoleculeIndex> knn_parallel<NarrowMoleculeIndex>(
@@ -232,6 +280,10 @@ template std::vector<double> knn_kth_distances<NarrowMoleculeIndex>(
     const Eigen::MatrixXd&, int, int);
 template std::vector<double> knn_kth_distances<WideMoleculeIndex>(
     const Eigen::MatrixXd&, int, int);
+template void knn_append_edge_pairs<NarrowMoleculeIndex>(
+    const Eigen::MatrixXd&, int, std::vector<std::pair<NarrowMoleculeIndex, NarrowMoleculeIndex>>&);
+template void knn_append_edge_pairs<WideMoleculeIndex>(
+    const Eigen::MatrixXd&, int, std::vector<std::pair<WideMoleculeIndex, WideMoleculeIndex>>&);
 template int knn_block_size<NarrowMoleculeIndex>(int);
 template int knn_block_size<WideMoleculeIndex>(int);
 template void sort_tied_runs_by_index<NarrowMoleculeIndex>(

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "baysor/processing/models/adj_list.h"
+#include "baysor/processing/models/molecule_graph.h"
 
 #include <Eigen/Dense>
 #include <cstdint>
@@ -133,9 +134,20 @@ template<class IdxT = NarrowMoleculeIndex>
 Eigen::MatrixXd pairwise_gene_spatial_cor(
     const std::vector<int>& genes,
     const std::vector<double>& confidence,
-    const AdjList<IdxT>& adj_list,
+    const MoleculeGraph<IdxT>& adj_list,
     double confidence_threshold = 0.95
 );
+
+template<class IdxT = NarrowMoleculeIndex>
+Eigen::MatrixXd pairwise_gene_spatial_cor(
+    const std::vector<int>& genes,
+    const std::vector<double>& confidence,
+    const AdjList<IdxT>& adj_list,
+    double confidence_threshold = 0.95
+) {
+    return pairwise_gene_spatial_cor<IdxT>(
+        genes, confidence, MoleculeGraph<IdxT>::view(adj_list), confidence_threshold);
+}
 
 /// 2D UMAP embedding of genes based on spatial co-occurrence.
 struct GeneStructureEmbedding {
@@ -150,21 +162,33 @@ GeneStructureEmbedding estimate_gene_structure_embedding(
     const std::vector<int>& genes,
     const std::vector<std::string>& gene_names,
     const std::vector<double>& confidence,
-    const AdjList<IdxT>& adj_list,
+    const MoleculeGraph<IdxT>& adj_list,
     int seed = 42
 );
 
+template<class IdxT = NarrowMoleculeIndex>
+GeneStructureEmbedding estimate_gene_structure_embedding(
+    const std::vector<int>& genes,
+    const std::vector<std::string>& gene_names,
+    const std::vector<double>& confidence,
+    const AdjList<IdxT>& adj_list,
+    int seed = 42
+) {
+    return estimate_gene_structure_embedding<IdxT>(
+        genes, gene_names, confidence, MoleculeGraph<IdxT>::view(adj_list), seed);
+}
+
 extern template Eigen::MatrixXd pairwise_gene_spatial_cor<NarrowMoleculeIndex>(
-    const std::vector<int>&, const std::vector<double>&, const AdjList<NarrowMoleculeIndex>&,
-    double);
+    const std::vector<int>&, const std::vector<double>&,
+    const MoleculeGraph<NarrowMoleculeIndex>&, double);
 extern template Eigen::MatrixXd pairwise_gene_spatial_cor<WideMoleculeIndex>(
-    const std::vector<int>&, const std::vector<double>&, const AdjList<WideMoleculeIndex>&,
-    double);
+    const std::vector<int>&, const std::vector<double>&,
+    const MoleculeGraph<WideMoleculeIndex>&, double);
 extern template GeneStructureEmbedding estimate_gene_structure_embedding<NarrowMoleculeIndex>(
     const std::vector<int>&, const std::vector<std::string>&, const std::vector<double>&,
-    const AdjList<NarrowMoleculeIndex>&, int);
+    const MoleculeGraph<NarrowMoleculeIndex>&, int);
 extern template GeneStructureEmbedding estimate_gene_structure_embedding<WideMoleculeIndex>(
     const std::vector<int>&, const std::vector<std::string>&, const std::vector<double>&,
-    const AdjList<WideMoleculeIndex>&, int);
+    const MoleculeGraph<WideMoleculeIndex>&, int);
 
 } // namespace baysor

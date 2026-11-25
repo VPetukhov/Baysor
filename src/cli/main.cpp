@@ -721,11 +721,11 @@ int cmd_run(
 
         // Build molecule adjacency graph (MRF), reusing the Delaunay edges of the
         // confidence step. Not needed when the segmentation is restored.
-        AdjList<IdxT> adj_list;
+        MoleculeGraph<IdxT> adj_list;
         if (resume_stage != CheckpointStage::BmmFinal) {
             set_stage("building the molecule graph");
             spdlog::info("Building molecule graph...");
-            adj_list = build_molecule_graph<IdxT>(
+            adj_list = build_molecule_graph_compact<IdxT>(
                 data, /*filter=*/true, /*use_local_gene_similarities=*/false,
                 AdjacencyType::Auto, /*composition_neighborhood=*/0, /*n_gene_pcs=*/0,
                 std::move(conf_details.adjacency));
@@ -958,7 +958,7 @@ int cmd_run(
                 &control, &history_summary);
             if (lend_clusters) swap_clusters();
             // Nothing reads the MRF graph after the loop.
-            bm_data.adj_list = AdjList<IdxT>();
+            bm_data.adj_list = MoleculeGraph<IdxT>();
             if (lend_xyz) {
                 const Eigen::MatrixXd& pos = bm_data.position_data;
                 const std::size_t n_pos = static_cast<std::size_t>(pos.cols());
@@ -1012,7 +1012,7 @@ int cmd_run(
             // that they do not sit under the result stage peak.
             bm_data.assignment_history = decltype(bm_data.assignment_history)();
             bm_data.workspace = decltype(bm_data.workspace)();
-            bm_data.adj_list = AdjList<IdxT>();
+            bm_data.adj_list = MoleculeGraph<IdxT>();
             bm_data.position_data = Eigen::MatrixXd();
             std::vector<double>().swap(bm_data.confidence);
             std::vector<int>().swap(bm_data.cluster_per_molecule);
@@ -1148,6 +1148,15 @@ int cmd_run(
                 data, seg.assignment, data.gene_names, out_paths.segmented_df,
                 &ncv_color, ac_ptr, mol_clusters.empty() ? nullptr : &mol_clusters
             );
+        }
+        // Item 7: the molecule table is the last reader of the NCV colour
+        // strings and the transcript IDs without --plot (the reports read
+        // both). Release them before the polygon estimation, whose transient
+        // is the outputs-stage peak.
+        if (!plot) {
+            std::vector<std::string>().swap(ncv_color);
+            std::vector<std::uint64_t>().swap(data.source_transcript_id);
+            release_free_heap();
         }
 
         // Save per-cell stats CSV
@@ -1690,7 +1699,7 @@ int cmd_preview(
         using IdxT = typename decltype(idx_tag)::type;
         std::vector<double> edge_lengths = knn_kth_distances<IdxT>(pos, nn_id + 1, nn_id);
 
-        auto adj_list    = build_molecule_graph<IdxT>(data, false);
+        auto adj_list    = build_molecule_graph_compact<IdxT>(data, false);
         noise_result = fit_noise_probabilities<IdxT>(edge_lengths, adj_list, nullptr, 100, 0.005, true);
 
         data.confidence.resize(static_cast<std::size_t>(data.n_molecules()));

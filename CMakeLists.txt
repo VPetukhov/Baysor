@@ -252,6 +252,7 @@ add_library(baysor_lib
 
     # Processing - models
     src/processing/models/adj_list.cpp
+    src/processing/models/molecule_graph.cpp
     src/processing/models/component.cpp
     src/processing/models/bmm_data.cpp
     src/processing/models/cell_stats.cpp

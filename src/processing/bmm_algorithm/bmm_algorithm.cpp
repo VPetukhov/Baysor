@@ -334,6 +334,9 @@ static void estep_phase(ParallelRegion& region, BmmData<N, IdxT>& data, bool sto
         auto& adj_classes  = ws.estep[ti].adj_classes;
         auto& adj_weights  = ws.estep[ti].adj_weights;
         auto& denses       = ws.estep[ti].denses;
+        const bool compact_graph = data.adj_list.is_compact();
+        typename MoleculeGraph<IdxT>::Cursor graph_cursor;
+        if (compact_graph) graph_cursor = data.adj_list.cursor(chunk_begin);
 
         for (std::int64_t mol_id = chunk_begin; mol_id < chunk_end; ++mol_id) {
             // ---- aggregate_adjacent_component_weights ----
@@ -345,15 +348,9 @@ static void estep_phase(ParallelRegion& region, BmmData<N, IdxT>& data, bool sto
             adj_classes.clear();
             adj_weights.clear();
 
-            const std::int64_t nc_adj = data.adj_list.neighbor_count(mol_id);
-            const IdxT* nb_ids  = data.adj_list.neighbor_ids(mol_id);
-            const double*  nb_wts  = data.adj_list.neighbor_weights(mol_id);
-
             double bg_comp_weight = 0.0;
-            for (std::int64_t ai = 0; ai < nc_adj; ++ai) {
-                const std::int64_t nb = nb_ids[ai];
-                int c_id = old_assignment[nb];
-                double cw = nb_wts[ai];
+            auto on_neighbor = [&](std::int64_t nb, double cw) {
+                int c_id = old_assignment[static_cast<std::size_t>(nb)];
                 if (c_id == 0) {
                     bg_comp_weight += cw;
                 } else {
@@ -364,10 +361,12 @@ static void estep_phase(ParallelRegion& region, BmmData<N, IdxT>& data, bool sto
                         adj_classes.push_back(c_id);
                         adj_weights.push_back(cw);
                     } else {
-                        adj_weights[j] += cw;
+                        adj_weights[static_cast<std::size_t>(j)] += cw;
                     }
                 }
-            }
+            };
+            data.adj_list.for_each_neighbor(mol_id, graph_cursor, on_neighbor);
+            if (compact_graph) data.adj_list.advance(graph_cursor, mol_id);
             if (adj_classes.size() > 1) {
                 comp_weights.clear();
                 for (size_t j = 0; j < adj_classes.size(); ++j) {
@@ -726,6 +725,7 @@ static void split_phase(ParallelRegion& region, BmmData<N, IdxT>& data) {
         const IdxT* mol_ids = ws.ids_by_comp.begin(cell_id_0);
         const std::int64_t nm = ws.ids_by_comp.size(cell_id_0);
         if (nm <= 1) return;
+        const bool compact_graph = data.adj_list.is_compact();
 
         int cell_id_1 = cell_id_0 + 1;  // 1-based
 
@@ -747,15 +747,18 @@ static void split_phase(ParallelRegion& region, BmmData<N, IdxT>& data) {
             for (std::size_t head = 0; head < queue.size(); ++head) {
                 const IdxT k = queue[head];
                 const std::int64_t mol = mol_ids[k];
-                const std::int64_t nc_adj = data.adj_list.neighbor_count(mol);
-                const IdxT* nb_ids = data.adj_list.neighbor_ids(mol);
-                for (std::int64_t ai = 0; ai < nc_adj; ++ai) {
-                    const std::int64_t nb = nb_ids[ai];
-                    if (data.assignment[static_cast<std::size_t>(nb)] != cell_id_1) continue;
+                auto on_neighbor = [&](IdxT nb) {
+                    if (data.assignment[static_cast<std::size_t>(nb)] != cell_id_1) return;
                     const IdxT nk = mol_pos[static_cast<std::size_t>(nb)];
-                    if (label[static_cast<std::size_t>(nk)] >= 0) continue;
+                    if (label[static_cast<std::size_t>(nk)] >= 0) return;
                     label[static_cast<std::size_t>(nk)] = static_cast<IdxT>(n_cc);
                     queue.push_back(nk);
+                };
+                if (compact_graph) {
+                    data.adj_list.for_each_neighbor_id(mol, data.adj_list.cursor(mol), on_neighbor);
+                } else {
+                    data.adj_list.for_each_neighbor_id(mol, typename MoleculeGraph<IdxT>::Cursor{},
+                                                       on_neighbor);
                 }
             }
             ++n_cc;

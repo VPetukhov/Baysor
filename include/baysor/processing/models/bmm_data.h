@@ -2,6 +2,7 @@
 
 #include "baysor/processing/models/component.h"
 #include "baysor/processing/models/adj_list.h"
+#include "baysor/processing/models/molecule_graph.h"
 #include "baysor/processing/models/assignment_history.h"
 #include "baysor/processing/models/bmm_workspace.h"
 #include "baysor/processing/models/expected_counts.h"
@@ -35,7 +36,7 @@ struct BmmData {
     std::vector<double> nuclei_prob_per_molecule;    // nuclei probability (empty if unused)
 
     // --- MRF graph ---
-    AdjList<IdxT> adj_list;
+    MoleculeGraph<IdxT> adj_list;
 
     // --- Components (cells) ---
     std::vector<Component<N>> components;

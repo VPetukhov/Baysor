@@ -234,7 +234,7 @@ template<class IdxT>
 SpMat sparse_gene_spatial_cor(
     const std::vector<int>& genes,
     const std::vector<double>& confidence,
-    const AdjList<IdxT>& adj_list,
+    const MoleculeGraph<IdxT>& adj_list,
     double confidence_threshold
 ) {
     const std::int64_t n = static_cast<std::int64_t>(genes.size());
@@ -277,19 +277,20 @@ SpMat sparse_gene_spatial_cor(
         auto& touched = row_genes[g2];
         for (std::int64_t j = gene_offsets[g2]; j < gene_offsets[g2 + 1]; ++j) {
             const std::int64_t gi = mols_by_gene[static_cast<std::size_t>(j)];
-            const std::int64_t nc = adj_list.neighbor_count(gi);
-            const IdxT* nb_ids = adj_list.neighbor_ids(gi);
-            const double* nb_wts = adj_list.neighbor_weights(gi);
-            for (std::int64_t ai = 0; ai < nc; ++ai) {
-                const std::int64_t nb = nb_ids[ai];
-                if (skipped(nb)) continue;
+            auto on_neighbor = [&](std::int64_t nb, double w) {
+                if (skipped(nb)) return;
                 const int g1 = genes[static_cast<std::size_t>(nb)] - 1;
                 if (mark[g1] != g2) {
                     mark[g1] = g2;
                     row[g1] = 0.0;
                     touched.push_back(g1);
                 }
-                row[g1] += nb_wts[ai];
+                row[g1] += w;
+            };
+            if (adj_list.is_compact()) {
+                adj_list.for_each_neighbor(gi, adj_list.cursor(gi), on_neighbor);
+            } else {
+                adj_list.for_each_neighbor(gi, typename MoleculeGraph<IdxT>::Cursor{}, on_neighbor);
             }
         }
         std::sort(touched.begin(), touched.end());
@@ -374,7 +375,7 @@ Eigen::MatrixXd fast_ica(const SpMat& X, int k) {
 template<class IdxT>
 ClusteringResult cluster_molecules_ica(
     const std::vector<int>& genes,
-    const AdjList<IdxT>& adj_list,
+    const MoleculeGraph<IdxT>& adj_list,
     const std::vector<double>& confidence,
     int n_clusters,
     double tolerance,
@@ -440,18 +441,18 @@ ClusteringResult cluster_molecules_ica(
 
 namespace detail {
 template SpMat sparse_gene_spatial_cor<NarrowMoleculeIndex>(
-    const std::vector<int>&, const std::vector<double>&, const AdjList<NarrowMoleculeIndex>&,
+    const std::vector<int>&, const std::vector<double>&, const MoleculeGraph<NarrowMoleculeIndex>&,
     double);
 template SpMat sparse_gene_spatial_cor<WideMoleculeIndex>(
-    const std::vector<int>&, const std::vector<double>&, const AdjList<WideMoleculeIndex>&,
+    const std::vector<int>&, const std::vector<double>&, const MoleculeGraph<WideMoleculeIndex>&,
     double);
 } // namespace detail
 
 template ClusteringResult cluster_molecules_ica<NarrowMoleculeIndex>(
-    const std::vector<int>&, const AdjList<NarrowMoleculeIndex>&, const std::vector<double>&,
-    int, double, double, int, bool, int);
+    const std::vector<int>&, const MoleculeGraph<NarrowMoleculeIndex>&,
+    const std::vector<double>&, int, double, double, int, bool, int);
 template ClusteringResult cluster_molecules_ica<WideMoleculeIndex>(
-    const std::vector<int>&, const AdjList<WideMoleculeIndex>&, const std::vector<double>&,
-    int, double, double, int, bool, int);
+    const std::vector<int>&, const MoleculeGraph<WideMoleculeIndex>&,
+    const std::vector<double>&, int, double, double, int, bool, int);
 
 } // namespace baysor

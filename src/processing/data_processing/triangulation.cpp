@@ -222,17 +222,10 @@ AdjacencyResult<IdxT> adjacency_list(
 
     // --- KNN ---
     if (has_knn) {
-        auto knn = knn_parallel<IdxT>(norm_pts, norm_pts, k_adj + 1, true);
-        for (std::int64_t i = 0; i < n; ++i) {
-            // Skip self (index 0 is the point itself when sorted)
-            const IdxT* row = knn.idx_row(i);
-            for (int j = 1; j < knn.k; ++j) {
-                IdxT nb = row[j];
-                IdxT lo = std::min(static_cast<IdxT>(i), nb);
-                IdxT hi = std::max(static_cast<IdxT>(i), nb);
-                edges.emplace_back(lo, hi);
-            }
-        }
+        // Item 10: the pairs of a block of queries are appended right after
+        // that block's parallel queries, so the n x k neighbour table (72
+        // B/molecule narrow, 96 wide) never exists.
+        knn_append_edge_pairs<IdxT>(norm_pts, k_adj + 1, edges);
     }
 
     // Sorted so that the graph is a function of the edge set: CGAL emits edges
@@ -243,15 +236,21 @@ AdjacencyResult<IdxT> adjacency_list(
 
     AdjacencyResult<IdxT> result;
     result.normalize_rng_draws = normalize_draws;
+    // 10b: the lengths first, then release the points (norm_pts is a
+    // reference to `points`), then the two ID vectors. Building all three
+    // next to the points costs the graph stage ~24 B/molecule more.
+    result.edge_dists.reserve(edges.size());
+    for (const auto& [lo, hi] : edges) {
+        result.edge_dists.push_back((norm_pts.col(lo) - norm_pts.col(hi)).norm());
+    }
+    points = Eigen::MatrixXd();
     result.edge_src.reserve(edges.size());
     result.edge_dst.reserve(edges.size());
-    result.edge_dists.reserve(edges.size());
     for (const auto& [lo, hi] : edges) {
         result.edge_src.push_back(lo);
         result.edge_dst.push_back(hi);
-        result.edge_dists.push_back((norm_pts.col(lo) - norm_pts.col(hi)).norm());
     }
-    // Release the pair array before the result vectors are built.
+    // Release the pair array.
     edges.clear();
     edges.shrink_to_fit();
 
