@@ -364,8 +364,8 @@ How the pieces are found:
   piece's area when that is smaller; the piece with the most molecules always
   is one. Smaller pieces are debris: specks of ambient RNA, dust and slivers
   (on the local slides up to 79,000 molecules and 0.13 mm²), while the
-  smallest core of a tissue microarray slide holds 96,000 molecules on
-  0.44 mm². Debris and the
+  smallest cores of a tissue microarray slide hold 97,000 molecules or
+  cover 0.44 mm². Debris and the
   molecules outside tissue are never dropped: every bin, and so every
   molecule, belongs to the component of the nearest tissue of a significant
   piece, and the map shows them in that component's colour;
