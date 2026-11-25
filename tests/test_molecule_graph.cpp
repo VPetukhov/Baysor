@@ -1,4 +1,4 @@
-// Compact molecule graph (memory plan step 4, layout U): the builder from the
+// Compact molecule graph (memory plan step 4, layout B): the builder from the
 // sorted edge list, both count widths, the fallbacks, every reader on both
 // forms, and the memory ratio against the plain list.
 
@@ -64,7 +64,7 @@ AdjList<IdxT> plain_from(const Edges& edges, const std::vector<double>& weights,
 
 template<class IdxT>
 MoleculeGraph<IdxT> graph_from(const Edges& edges, const std::vector<double>& weights,
-                               std::int64_t n) {
+                               std::int64_t n, bool force_wide = false) {
     std::vector<IdxT> src, dst;
     src.reserve(edges.size());
     dst.reserve(edges.size());
@@ -72,10 +72,13 @@ MoleculeGraph<IdxT> graph_from(const Edges& edges, const std::vector<double>& we
         src.push_back(static_cast<IdxT>(e.first));
         dst.push_back(static_cast<IdxT>(e.second));
     }
+    if (force_wide) setenv("BAYSOR_FORCE_WIDE_INDICES", "1", 1);
     auto weight_of = [&weights](std::int64_t i) { return weights[static_cast<std::size_t>(i)]; };
-    return MoleculeGraph<IdxT>::from_sorted_edges(
+    auto graph = MoleculeGraph<IdxT>::from_sorted_edges(
         src.empty() ? nullptr : src.data(), src.empty() ? nullptr : dst.data(),
         weight_of, static_cast<std::int64_t>(edges.size()), n);
+    if (force_wide) unsetenv("BAYSOR_FORCE_WIDE_INDICES");
+    return graph;
 }
 
 void expect_same_rows(const AdjList<NarrowMoleculeIndex>& a,
@@ -98,9 +101,9 @@ void expect_same_rows(const AdjList<WideMoleculeIndex>& a,
 
 template<class IdxT>
 void check_round_trip(const Edges& edges, const std::vector<double>& weights,
-                      std::int64_t n, bool expect_compact) {
+                      std::int64_t n, bool expect_compact, bool force_wide = false) {
     const auto plain = plain_from<IdxT>(edges, weights, n);
-    const auto graph = graph_from<IdxT>(edges, weights, n);
+    const auto graph = graph_from<IdxT>(edges, weights, n, force_wide);
     EXPECT_EQ(graph.is_compact(), expect_compact);
     const auto back = graph.to_adj_list();
     expect_same_rows(plain, back);
@@ -334,6 +337,38 @@ TEST(MoleculeGraph, LongEntryCodecCarriesA40BitDelta) {
     std::uint16_t words[5] = {};
     ASSERT_EQ(MoleculeGraph<NarrowMoleculeIndex>::encode_entry(words, 16383, true), 1u);
     ASSERT_EQ(MoleculeGraph<NarrowMoleculeIndex>::encode_entry(words, -16383, false), 1u);
+}
+
+TEST(MoleculeGraph, BackOffsetCodecCarriesAFarSlot) {
+    for (std::uint64_t q : {std::uint64_t{0}, std::uint64_t{1}, std::uint64_t{65534},
+                            std::uint64_t{65535}, (std::uint64_t{1} << 40) + 7}) {
+        std::uint16_t words[5] = {};
+        const std::size_t written =
+            MoleculeGraph<NarrowMoleculeIndex>::encode_back_offset(words, q);
+        ASSERT_EQ(written, q < 65535 ? 1u : 5u);
+        std::uint64_t back = 0;
+        ASSERT_EQ(MoleculeGraph<WideMoleculeIndex>::decode_back_offset(words, back), written);
+        EXPECT_EQ(back, q);
+    }
+}
+
+TEST(MoleculeGraph, FarBackOffsetsAndLongRows) {
+    // Rows 1..1100 carry 63 non-unit edges each, so row 1101 has a
+    // back-offset 1 + 1100 * 63 = 69301 to the slot of edge (0, 1101). That
+    // row is long through the q escape only; its delta is 1101 (no delta
+    // escape). The graph stays inside the byte counts: rows have at most 127
+    // entries, 255 words and 63 slots, so the forced-wide run covers the same
+    // rows with the 32-bit record.
+    const std::int64_t n = 1200;
+    Edges e;
+    e.emplace_back(0, 1101);
+    for (std::int64_t r = 1; r <= 1100; ++r)
+        for (std::int64_t d = r + 1; d <= r + 63; ++d) e.emplace_back(r, d);
+    const std::vector<double> weights(e.size(), 0.65);
+    check_round_trip<NarrowMoleculeIndex>(e, weights, n, true);
+    check_round_trip<WideMoleculeIndex>(e, weights, n, true);
+    check_round_trip<NarrowMoleculeIndex>(e, weights, n, true, true);
+    check_round_trip<WideMoleculeIndex>(e, weights, n, true, true);
 }
 
 // ============================================================================
