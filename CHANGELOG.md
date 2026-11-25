@@ -27,10 +27,26 @@ All notable changes to the C++ line of Baysor are documented here.
   `components.png` (map) and `components.json` (table and the partition, from
   which the component of any coordinate can be looked up). `--dry-run` prints
   the table from the pass that counts the molecules and writes nothing.
-- `--no-components` / `[components] detect = false` turns it off; the
-  segmentation and every other output are unchanged. The pass costs about as
-  much as reading the coordinate and gene columns once: 0.5 s on a 2.25 M
-  crop, 4 min on the 1.19 × 10⁹-molecule Atera kidney slide (66 MiB peak).
+- The pass costs about as much as reading the coordinate and gene columns
+  once: 0.5 s on a 2.25 M crop, 4 min on the 1.19 × 10⁹-molecule Atera kidney
+  slide (66 MiB peak).
+- With two or more components the run is split: each component is loaded
+  alone (the component map is a row filter of the loader) and segmented on its
+  own into `<output>/components/<id>/`, exactly as a separate run on its rows
+  (its own gene filter, scale, initial cells, noise model, graph, clusters,
+  NCV and iteration stop), one at a time, so the peak memory is that of the
+  largest component. The outputs are then merged by streaming into the usual
+  top-level files: a `component` column in the molecule table and the cell
+  statistics (`component` column attribute in the Loom file), cells renumbered
+  to be unique (`cell_<n>` of component *c* becomes `cell_<n + offset>`; the
+  offsets are in `run_info.json`, whose new `components` block summarises each
+  component), count matrices over the union of the genes, molecules grouped by
+  component. `cluster` and `ncv_color` are per component. With `-p`, the
+  top-level `segmentation_report.html` is an overview with the map of the
+  components and links to their own reports. `--resume` keeps finished
+  components; `--dry-run` reports the split and predicts the largest
+  component's peak. A dataset with one component, or a run with
+  `--no-components` / `[components] detect = false`, is unchanged.
 
 ### Performance
 

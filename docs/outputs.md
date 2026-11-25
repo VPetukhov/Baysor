@@ -21,12 +21,20 @@ baysor run -m 30 -s 8 --output-style parquet -o out molecules.csv
 | Provenance record | `run_info.json` | `run_info.json` |
 | Log | `segmentation_log.log` | `run.log` |
 | [Tissue pieces](resources.md#tissue-pieces): map and table | `components.png`, `components.json` | `components.png`, `components.json` |
+| Per-component outputs of a [split run](resources.md#split-runs) | `components/<id>/` | `components/<id>/` |
 
 While a run is in progress, the directory also holds the run's checkpoint in
 `checkpoint/` (removed after a successful run, see
 [Checkpoints and resume](checkpoints.md)), and files being written carry a
 `.tmp` suffix until they are complete. Of the molecule table, cell statistics
 and count matrix, the count matrix is written last.
+
+When the dataset has several disconnected tissue pieces, each is segmented on
+its own into `components/<id>/` and the top-level files are merged from them:
+molecules and cells get a `component` column, cells are renumbered to be
+unique over the dataset, and `cluster` / `ncv_color` are per component (see
+[Split runs](resources.md#split-runs) and
+[the formats](output_files.md#split-runs)).
 
 For 3D data, joined polygons pool each cell's molecules across the z-stack.
 In molecule tables, cell `0` means noise / unassigned; other cells are named

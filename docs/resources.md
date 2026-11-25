@@ -304,10 +304,13 @@ differ).
 
 ## Disconnected tissue pieces {#tissue-pieces}
 
-Slides often carry several separate sections. Before it loads the molecules,
-`baysor run` finds these disconnected tissue pieces (*components*) with one
-streaming pass over the input and reports them. The segmentation does not use
-the result: every other output is the same as without it.
+Slides often carry several separate sections, and a tissue microarray carries
+dozens of cores. Before it loads the molecules, `baysor run` finds these
+disconnected tissue pieces (*components*) with one streaming pass over the
+input. When there are two or more, it segments them one at a time, each on its
+own, so the peak memory is that of the largest piece instead of the whole
+slide (see [Split runs](#split-runs) below). A dataset with one piece runs
+exactly as before.
 
 When the data is one piece, the log has one line:
 
@@ -405,8 +408,90 @@ bin cap) and the gene list; the reader's decoded batches come on top, as in
 `--dry-run`.
 
 `--no-components` (or `[components] detect = false` in the config) turns the
-detection off. A failure of the detection is logged as an error and the run
-goes on.
+detection off: the whole dataset is segmented in one run, as before this
+feature. A failure of the detection is logged as an error and the run goes on
+as one run.
+
+### Split runs {#split-runs}
+
+With two or more components, `baysor run` segments each component on its own,
+one after the other, and then merges the outputs:
+
+```
+[info] The run is split into 2 components: each is segmented on its own, one at a time, into 'out/components', then the outputs are merged. Predicted peak memory: 7.9 GiB (the largest component; 13.8 GiB for the whole dataset at once).
+[info] ==================== component 1/2: 11,384,343 molecules, predicted peak 7.9 GiB ====================
+...
+[info] Component 1/2 done: 11,384,343 molecules, 5,001 genes, 31,204 cells, scale 3.48 (2810 s).
+```
+
+**Each component is a separate run.** Its results are those of a separate
+`baysor run` with the same options on a table that holds only the
+component's rows, in input order: the run loads only those rows (one pass
+over the input per component, with the component map as a row filter) and
+estimates everything on them, i.e. its own gene list and
+`--min-molecules-per-gene` filter, scale (from the prior, unless `--scale` is
+given), initial cell count, noise model, molecule graph, molecule clusters,
+NCV colours and iteration stop. No parameter is shared between components.
+This is what makes the split safe: the components are farther apart than every
+neighbourhood Baysor uses (see the gap above), so the segmentation of a
+component does not depend on the others.
+
+**Outputs.** Each component's complete outputs, in the selected output style
+and usable on their own (a TMA core, for example), are written to
+`<output>/components/<id>/`, with its own log, parameter dump (the effective
+parameters of that component) and, with `-p`, its own HTML reports. Then the
+top-level files are merged from them by streaming (the merge holds one block
+of rows or cells at a time, never the whole dataset):
+
+- the molecule table, cell statistics, polygons (2D and 3D) and count
+  matrices (with the expected counts) of the whole dataset, in the usual
+  names and formats;
+- every molecule and every cell has the id of its component in a last column
+  `component`, and the Loom count matrix in the column attribute `component`;
+- the molecules are grouped by component (component 1 first), in input order
+  within each component;
+- cells are renamed so that they are unique over the dataset and stay
+  integers (`GeometryCollectionLegacy`): the cells of component *c* are
+  numbered after those of components 1 to *c* - 1, i.e. `cell_<n>` of
+  `components/<c>/` is `cell_<n + offset>` at the top level, with the offsets
+  in `run_info.json`;
+- the count matrices have the union of the components' gene lists, in the
+  usual (sorted) order; a gene a component does not have counts 0 in its
+  cells;
+- `run_info.json` has a `components` block (each component's molecules,
+  genes, cells, cell offset, scale, iterations and time);
+- with `-p`, the top-level `segmentation_report.html` is an overview: the map
+  of the components with their ids, a table of the components and links to
+  their own reports (it does not load the molecules).
+
+Molecule clusters (`cluster`) and NCV colours (`ncv_color`) are computed per
+component: cluster 2 of one component has nothing to do with cluster 2 of
+another, and the colours of two components cannot be compared.
+
+The per-component directories are kept: they are the components' own results,
+the source of the merge and the unit of `--resume`. They take as much disk
+space as the merged files (the outputs are stored twice); delete
+`components/` after the run if the merged files are all you need.
+
+**Memory and time.** The memory check before loading uses the largest
+component, and so does `--dry-run`: it says that the run will be split, prints
+the estimate of the largest component and the time summed over all
+components. Each component's own estimate is logged when it starts. Loading
+a component reads the input once more (the pass costs about as much as the
+detection pass above), and the merge reads and writes the outputs once.
+
+**Resume.** `--resume` keeps every component that finished (a
+`components/<id>/component.json` marker, written after its outputs) if the
+parameters and the partition are unchanged, continues the interrupted
+component from its checkpoint (in `components/<id>/checkpoint/`, or
+`<checkpoint-dir>/component_<id>/` with `--checkpoint-dir`) and runs the
+remaining ones, then merges. With other parameters a finished component is
+refused, as a checkpoint is.
+
+The split works with every input (CSV, Parquet, Atera, the platform flags),
+2D and 3D data, priors from a column, an image mask or boundaries, a given or
+estimated `--scale`, `--crop` (the pieces are found inside the crop), both
+output styles, every polygon and count-matrix format and checkpoints.
 
 ## Sizing a cluster job
 

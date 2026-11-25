@@ -7,6 +7,14 @@ Baysor writes two browser reports:
 | Dataset report | `baysor preview` (`-o`, default `preview.html`); `baysor run --plot` (`dataset_report.html`) | Look at the dataset: what is in it, how the tissue looks, where the artifacts are. After `run` it also shows the cell outlines. |
 | Segmentation QC report | `baysor run --plot` (`segmentation_report.html`) | Check the segmentation by eye and see where and why it is good or bad. |
 
+When a run is [split into tissue pieces](resources.md#split-runs), each
+component gets both reports in `components/<id>/`, and the top-level
+`segmentation_report.html` is a small overview instead: the map of the
+components with their ids (as `components.png`), a table of the components
+(molecules, genes, cells, the range of their merged cell names, scale,
+iterations, time) and links to each component's reports. It does not load the
+molecules, so it costs nothing on a whole slide.
+
 Each report is **one self-contained HTML file**. Images are inlined as PNG
 (molecules, maps) or JPEG (stain images), charts are inline SVG, and a small
 inline script provides pan/zoom and layer switches. Nothing is loaded from the

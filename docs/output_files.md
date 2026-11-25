@@ -271,6 +271,51 @@ written only with `--plot`.
 Self-contained, offline HTML [segmentation QC report](reports.md#segmentation-qc-report),
 written only with `--plot`.
 
+## Split runs
+
+A dataset with two or more [tissue pieces](resources.md#split-runs) is
+segmented one piece at a time. The output directory then holds:
+
+- `components/<id>/`: the complete outputs of component `<id>` in the selected
+  style (as from a separate run on its molecules), with its own log,
+  parameter dump, `run_info.json` (with `component`), reports with `--plot`,
+  and `component.json`, the marker `--resume` uses;
+- the top-level files, merged from them, in the formats above with these
+  differences:
+
+| File | Difference |
+| --- | --- |
+| molecule table (`segmentation.csv`, `molecules.parquet`) | A last column `component` (int). Rows are grouped by component (1 first), in input order within each. |
+| cell statistics (`segmentation_cell_stats.csv`, `cells.parquet`) | A last column `component`. |
+| all files with cells | Cells of component *c* are numbered after those of components 1 to *c* - 1: `cell_<n>` of `components/<c>/` is `cell_<n + cell_offset>` (`cell_offset` in `run_info.json`); `0` stays noise. `GeometryCollectionLegacy` ids are shifted the same way. |
+| `segmentation_counts.loom` | `/row_attrs/Name` is the sorted union of the components' genes, with 0 counts for a gene a component does not have; `/col_attrs/component` (float64) is added; `CellID` is `1` … `C` over the merged cells; `/layers/expected` when every component has it. |
+| `feature_matrix*.h5`, `segmentation_counts*.tsv` | The union of the genes, as for Loom. |
+| `segmentation_polygons_3d.json` | The union of the components' layers; a layer holds the polygons of the components that have it (the z-bins of each component come from its own z range). |
+| `run_info.json` | A `components` block (below). |
+| `segmentation_params.dump.toml` / `run_params.toml` | The parameters as given; the effective ones (estimated scale, initial cells) are in each component's dump. |
+| `segmentation_report.html` (`--plot`) | An overview: the map of the components with their ids, a table of the components and links to `components/<id>/segmentation_report.html` and `dataset_report.html`. No top-level `dataset_report.html`. |
+
+`cluster`, `max_cluster_frac` and `ncv_color` are computed per component:
+their values cannot be compared across components.
+
+```json
+"components": {
+  "count": 2,
+  "molecule_order": "grouped by component, input order within each",
+  "list": [
+    {"id": 1, "directory": "components/1", "status": "complete", "molecules": 11384343,
+     "genes": 5001, "dims": 3, "cells": 31204, "max_cell_label": 31204, "cell_offset": 0,
+     "scale": 3.48, "scale_std": "25%", "n_cells_init": 568211, "iterations": 231, "seconds": 2810.4},
+    {"id": 2, "...": "..."}
+  ]
+}
+```
+
+`max_cell_label` is the largest cell number of the component (the next
+component's cells start after it); `status` is `complete`, `completed with
+errors` (an optional step failed, as for exit code 3) or `kept from an earlier
+run` (`--resume`).
+
 ## Parquet bundle
 
 ### `molecules.parquet`

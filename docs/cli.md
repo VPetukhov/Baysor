@@ -87,9 +87,9 @@ also apply to `preview` and `segfree`.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--crop` | off | `auto` or `auto:N` (N target molecules, default `150000`): choose a dense, representative window and record it in the params dump. `run` and `preview`. |
-| `--dry-run` | off | Predict peak memory, CPU and wall time for these inputs and exit without segmenting. `run` only. |
+| `--dry-run` | off | Predict peak memory, CPU and wall time for these inputs and exit without segmenting; for a dataset with several tissue pieces, the peak of the largest one. `run` only. |
 | `--component-gap` | `150` | Tissue pieces whose tissue comes closer than this (coordinate units) are one [component](resources.md#tissue-pieces). `run` only. |
-| `--no-components` | off | Do not look for [disconnected tissue pieces](resources.md#tissue-pieces) before loading; no `components.png` / `components.json`. `run` only. |
+| `--no-components` | off | Do not look for [disconnected tissue pieces](resources.md#tissue-pieces): segment the whole dataset in one run (no [split](resources.md#split-runs)), no `components.png` / `components.json`. `run` only. |
 
 See [Large datasets and resources](resources.md).
 

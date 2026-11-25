@@ -173,7 +173,7 @@ loading. It never changes the segmentation.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `detect` | bool | `true` | Find the pieces, log the table and write `components.png` and `components.json`; `--no-components` sets `false`. |
+| `detect` | bool | `true` | Find the pieces, log the table, write `components.png` and `components.json`, and with two or more pieces [segment them one at a time](resources.md#split-runs); `--no-components` sets `false` (one run). |
 | `gap` | float | `150` | Pieces whose tissue comes closer than this (coordinate units) are one component; `--component-gap`. |
 
 Like `[qc]`, the section is written to the params dump only when a key differs

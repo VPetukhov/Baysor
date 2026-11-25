@@ -7,7 +7,10 @@
 #include <gtest/gtest.h>
 
 #include <Eigen/Sparse>
+#include <arrow/api.h>
+#include <arrow/io/api.h>
 #include <hdf5.h>
+#include <parquet/arrow/writer.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -23,6 +26,7 @@
 
 #include "baysor/data_loading/components.h"
 #include "baysor/data_loading/data.h"
+#include "baysor/data_loading/platform.h"
 #include "baysor/reporting/component_merge.h"
 #include "baysor/reporting/output.h"
 #include "test_cov_helpers.h"
@@ -337,6 +341,80 @@ TEST(ComponentSplit, RowFilterEqualsAFilteredTable) {
     EXPECT_EQ(a.gene, b.gene);
     EXPECT_EQ(a.gene_names, b.gene_names);
     EXPECT_EQ(std::count(a.gene_names.begin(), a.gene_names.end(), "Only"), 0);
+}
+
+void write_xy_gene_parquet(const std::string& path, const std::vector<double>& x, const std::vector<double>& y,
+                           const std::vector<std::string>& gene) {
+    arrow::DoubleBuilder bx, by;
+    arrow::StringBuilder bg;
+    ASSERT_TRUE(bx.AppendValues(x).ok());
+    ASSERT_TRUE(by.AppendValues(y).ok());
+    ASSERT_TRUE(bg.AppendValues(gene).ok());
+    auto table = arrow::Table::Make(
+        arrow::schema({arrow::field("x", arrow::float64()), arrow::field("y", arrow::float64()),
+                       arrow::field("gene", arrow::utf8())}),
+        {bx.Finish().ValueOrDie(), by.Finish().ValueOrDie(), bg.Finish().ValueOrDie()});
+    auto sink = arrow::io::FileOutputStream::Open(path).ValueOrDie();
+    // Small row groups and batches: the filter must hold across them.
+    ASSERT_TRUE(parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), sink, 300).ok());
+    ASSERT_TRUE(sink->Close().ok());
+}
+
+TEST(ComponentSplit, RowFilterParquetAndAtera) {
+    TempDir tmp("split_filter_pq");
+    std::mt19937 rng(4);
+    std::uniform_real_distribution<double> u(0, 100);
+    std::vector<double> x, y, px, py;
+    std::vector<std::string> g, pg;
+    for (int k = 0; k < 3000; ++k) {
+        x.push_back(u(rng));
+        y.push_back(u(rng));
+        g.push_back(x.back() >= 50 && k % 5 == 0 ? "Only" : (k % 3 ? "A" : "B"));
+        if (x.back() < 50) {
+            px.push_back(x.back());
+            py.push_back(y.back());
+            pg.push_back(g.back());
+        }
+    }
+    write_xy_gene_parquet(tmp.file("all.parquet"), x, y, g);
+    write_xy_gene_parquet(tmp.file("part.parquet"), px, py, pg);
+    MoleculeInputOptions opts;
+    MoleculeInputOptions filtered = opts;
+    filtered.keep_xy = [](double vx, double) { return vx < 50; };
+    const MoleculeData a = load_molecules(tmp.file("all.parquet"), filtered);
+    const MoleculeData b = load_molecules(tmp.file("part.parquet"), opts);
+    EXPECT_EQ(a.x, b.x);
+    EXPECT_EQ(a.y, b.y);
+    EXPECT_EQ(a.gene, b.gene);
+    EXPECT_EQ(a.gene_names, (std::vector<std::string>{"A", "B"}));
+    // The detection pass (scan) applies the same filter.
+    std::int64_t n_scanned = 0;
+    scan_dataset(tmp.file("all.parquet"), filtered, [&](const ScannedRow&) { ++n_scanned; });
+    EXPECT_EQ(n_scanned, static_cast<std::int64_t>(px.size()));
+
+    // Atera: the filtered load is the subset of the full load in its order,
+    // with the genes of that subset only.
+    const std::string atera = (fs::path(BAYSOR_TEST_DATA_DIR) / "atera" / "none.zip").string();
+    RunOptions ropts;
+    apply_platform_preset(detect_platform_bundle(Platform::Atera, atera), ropts);
+    ropts.molecules.min_molecules_per_gene = 1;
+    const MoleculeData full = load_molecules(atera, ropts.molecules);
+    ASSERT_GT(full.n_molecules(), 2);
+    std::vector<double> xs = full.x;
+    std::sort(xs.begin(), xs.end());
+    const double cut = xs[xs.size() / 2];
+    RunOptions fopts = ropts;
+    fopts.molecules.keep_xy = [cut](double vx, double) { return vx < cut; };
+    const MoleculeData part = load_molecules(atera, fopts.molecules);
+    std::vector<std::uint64_t> ids;
+    std::set<std::string> genes;
+    for (std::int64_t i = 0; i < full.n_molecules(); ++i) {
+        if (full.x[static_cast<std::size_t>(i)] >= cut) continue;
+        ids.push_back(full.source_transcript_id[static_cast<std::size_t>(i)]);
+        genes.insert(full.gene_names[static_cast<std::size_t>(full.gene[static_cast<std::size_t>(i)] - 1)]);
+    }
+    EXPECT_EQ(part.source_transcript_id, ids);
+    EXPECT_EQ(part.gene_names, std::vector<std::string>(genes.begin(), genes.end()));
 }
 
 #if !defined(_WIN32) && defined(BAYSOR_CLI_PATH)
