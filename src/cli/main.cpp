@@ -6,6 +6,7 @@
 
 #include "baysor/utils/options.h"
 #include "baysor/utils/resource_estimate.h"
+#include "baysor/data_loading/components.h"
 #include "baysor/data_loading/crop.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/data_loading/prior_segmentation.h"
@@ -241,6 +242,79 @@ static void warn_if_estimate_exceeds_memory(
         remedies);
 }
 
+// ============================================================================
+// Tissue pieces (components) before loading
+// ============================================================================
+
+/// Predicted peak memory of each component run alone and of the whole dataset.
+/// A component's gene count is not known before loading; the dataset's is an
+/// upper bound.
+static ComponentPeaks component_peaks(
+    const ComponentDetection& det,
+    const DatasetSummary& summary,
+    int n_threads,
+    bool ncv_colors,
+    bool plot,
+    const SegmentationOptions& seg_opts
+) {
+    ComponentPeaks peaks;
+    const int n_dims = summary.has_z ? 3 : 2;
+    for (const auto& c : det.components) {
+        peaks.per_component.push_back(estimate_for_run(
+            c.n_molecules, summary.n_genes, n_dims, n_threads, ncv_colors, plot, seg_opts)
+            .peak_rss_bytes);
+    }
+    peaks.whole = estimate_for_run(summary.n_molecules, summary.n_genes, n_dims, n_threads,
+                                   ncv_colors, plot, seg_opts).peak_rss_bytes;
+    return peaks;
+}
+
+static void check_component_options(const ComponentOptions& opts) {
+    if (!std::isfinite(opts.gap) || opts.gap <= 0) {
+        throw std::runtime_error("--component-gap (config [components] gap) must be a positive number");
+    }
+}
+
+/// `baysor run`: find the disconnected tissue pieces with one streaming pass
+/// over the input, log the table and write components.png / components.json
+/// into the output directory. The segmentation does not use the result; a
+/// failure is logged and the run goes on.
+static void report_tissue_components(
+    const std::string& coordinates,
+    const RunOptions& opts,
+    const std::string& output,
+    bool ncv_colors,
+    bool plot,
+    int n_threads
+) {
+    try {
+        const auto t0 = std::chrono::steady_clock::now();
+        spdlog::info("Finding the tissue pieces (one pass over the input)...");
+        DatasetSummary summary;
+        const ComponentParams params = component_params(opts.components);
+        const DensityGrid grid = scan_density_grid(coordinates, opts.molecules, params, &summary);
+        const ComponentDetection det = detect_components(grid, params);
+        const ComponentPeaks peaks = component_peaks(det, summary, n_threads, ncv_colors, plot,
+                                                     opts.segmentation);
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        for (const auto& line : format_component_table(det, peaks)) spdlog::info("{}", line);
+        const MemoryBudget budget = query_memory_budget();
+        for (const auto& w : component_warnings(det, peaks, budget.known ? budget.available_bytes : -1.0)) {
+            spdlog::warn("{}", w);
+        }
+        const std::filesystem::path dir(output);
+        write_text_file_atomically((dir / "components.json").string(), components_json(det, peaks));
+        const std::vector<std::uint8_t> png = components_png(det);
+        write_text_file_atomically((dir / "components.png").string(),
+                                   std::string(png.begin(), png.end()));
+        spdlog::info("Tissue pieces: components.png and components.json written ({:.1f} s).", seconds);
+    } catch (const std::bad_alloc&) {
+        spdlog::error("Out of memory while finding the tissue pieces; the run goes on without them.");
+    } catch (const std::exception& e) {
+        spdlog::error("Finding the tissue pieces failed: {}. The run goes on without them.", e.what());
+    }
+}
+
 /// Apply `--crop auto[:N]` to the molecule input options.
 ///
 /// The chosen window is written into the coordinate bounds, so loading, the
@@ -392,6 +466,13 @@ int cmd_run(
         set_stage("choosing the automatic crop");
         apply_run_crop(coordinates, args.crop, opts, checkpoints);
         save_params_toml(opts, cli_cmd, out_paths.params_dump);
+    }
+
+    if (opts.components.detect) {
+        check_component_options(opts.components);
+        set_stage("finding the tissue pieces");
+        report_tissue_components(coordinates, opts, args.output, !args.skip_ncv_color, args.plot,
+                                 n_threads);
     }
 
     set_stage("loading data");
@@ -1546,7 +1627,18 @@ static int dry_run(
     if (!args.crop.empty()) {
         apply_auto_crop(coordinates, args.crop, opts);
     }
-    const DatasetSummary summary = summarize_dataset(coordinates, opts.molecules);
+    // With the tissue-piece detection on, its density grid comes from the
+    // same pass as the molecule and gene counts.
+    DatasetSummary summary;
+    std::optional<ComponentDetection> components;
+    if (opts.components.detect) {
+        check_component_options(opts.components);
+        const ComponentParams params = component_params(opts.components);
+        components = detect_components(
+            scan_density_grid(coordinates, opts.molecules, params, &summary), params);
+    } else {
+        summary = summarize_dataset(coordinates, opts.molecules);
+    }
     if (summary.n_molecules > kMaxMolecules) {
         std::cerr << "error: " << molecule_limit_message(summary.n_molecules) << "\n";
         return 1;
@@ -1555,6 +1647,17 @@ static int dry_run(
         summary.n_molecules, summary.n_genes, summary.has_z ? 3 : 2,
         n_threads, !args.skip_ncv_color, args.plot, opts.segmentation);
     std::cout << format_estimate_report(estimate);
+    if (components) {
+        const ComponentPeaks peaks = component_peaks(*components, summary, n_threads,
+                                                     !args.skip_ncv_color, args.plot, opts.segmentation);
+        std::cout << "\n";
+        for (const auto& line : format_component_table(*components, peaks)) std::cout << line << "\n";
+        const MemoryBudget budget = query_memory_budget();
+        for (const auto& w : component_warnings(*components, peaks,
+                                                budget.known ? budget.available_bytes : -1.0)) {
+            spdlog::warn("{}", w);
+        }
+    }
     return 0;
 }
 
@@ -2002,6 +2105,7 @@ int main(int argc, char* argv[]) {
     bool run_plot = false;
     bool run_skip_ncv_color = false;
     bool run_dry_run = false;
+    bool run_no_components = false;
     std::string run_crop;
 
     run->add_option("coordinates", run_coordinates,
@@ -2069,6 +2173,11 @@ int main(int argc, char* argv[]) {
         "Pick a representative window automatically: 'auto' or 'auto:N' "
         "(N target molecules, default 150000). Writes the chosen bounds into the "
         "params dump; combine with --x-min/... to crop inside a region");
+    run->add_flag("--no-components", run_no_components,
+        "Do not look for disconnected tissue pieces before loading (no components.png / "
+        "components.json)");
+    run->add_option("--component-gap", opts.components.gap,
+        "Tissue pieces closer than this (coordinate units, default 100) are one component");
     run->add_flag("--dry-run", run_dry_run,
         "Predict peak memory and CPU/wall time for these inputs, then exit "
         "without segmenting");
@@ -2397,6 +2506,9 @@ int main(int argc, char* argv[]) {
             if (has_platform) platform_setup(true, run_plot);
             if (run_no_expected_counts) {
                 opts.segmentation.expected_counts = false;
+            }
+            if (run_no_components) {
+                opts.components.detect = false;
             }
             if (!run_prior_seg.empty()) {
                 apply_prior_input_spec(opts.prior, run_prior_seg);

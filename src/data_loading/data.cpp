@@ -1725,6 +1725,13 @@ void scan_dataset(
     if (rows_out) *rows_out = rows;
 }
 
+std::function<bool(const std::string&)> gene_exclusion_predicate(const std::string& exclude_genes) {
+    auto patterns = compile_gene_patterns(split_string_list(exclude_genes));
+    return [patterns = std::move(patterns)](const std::string& gene) {
+        return matches_any_gene_pattern(gene, patterns);
+    };
+}
+
 DatasetSummary summarize_dataset(const std::string& path, const MoleculeInputOptions& opts) {
     DatasetSummary summary;
     std::unordered_map<std::string, std::int64_t> gene_counts;

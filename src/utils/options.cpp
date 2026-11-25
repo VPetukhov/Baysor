@@ -363,6 +363,7 @@ const std::unordered_map<std::string, std::unordered_set<std::string>>& known_co
             "prior_merge_frac", "admixed_cluster_frac", "admixed_min_molecules",
             "separator",
         }},
+        {"components", {"detect", "gap"}},
     };
     return schema;
 }
@@ -645,6 +646,13 @@ RunOptions load_config(const std::string& path, bool strict, const RunOptions& b
         opts.qc.separator = toml_get(sec, "separator", opts.qc.separator);
     }
 
+    // [components]
+    if (doc.count("components")) {
+        auto& sec = doc["components"];
+        opts.components.detect = toml_get_bool(sec, "detect", opts.components.detect);
+        opts.components.gap = toml_get_double(sec, "gap", opts.components.gap);
+    }
+
     return opts;
 }
 
@@ -783,7 +791,20 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
         f << "admixed_min_molecules = " << opts.qc.admixed_min_molecules << "\n";
         f << "separator = \"" << opts.qc.separator << "\"\n";
     }
+
+    // The same for the tissue-piece detection, which does not change the
+    // segmentation.
+    if (!component_options_are_default(opts.components)) {
+        f << "\n[components]\n";
+        f << "detect = " << (opts.components.detect ? "true" : "false") << "\n";
+        f << "gap = " << opts.components.gap << "\n";
+    }
     return f.str();
+}
+
+bool component_options_are_default(const ComponentOptions& opts) {
+    const ComponentOptions def;
+    return opts.detect == def.detect && opts.gap == def.gap;
 }
 
 void save_params_toml(const RunOptions& opts, const std::string& cli_cmd,

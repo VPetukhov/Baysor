@@ -241,6 +241,7 @@ add_library(baysor_lib
 
     # Data loading
     src/data_loading/atera.cpp
+    src/data_loading/components.cpp
     src/data_loading/crop.cpp
     src/data_loading/data.cpp
     src/data_loading/platform.cpp

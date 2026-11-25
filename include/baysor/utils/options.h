@@ -138,12 +138,24 @@ struct QcOptions {
 /// not configure QC keep byte-identical output.
 bool qc_options_are_default(const QcOptions& opts);
 
+/// Detection of disconnected tissue pieces before loading (`[components]` in
+/// the config; see data_loading/components.h).
+struct ComponentOptions {
+    bool detect = true;    ///< `--no-components` / `detect = false` turns it off
+    double gap = 100.0;    ///< `--component-gap`: pieces closer than this are one component
+};
+
+/// True when every `[components]` option is still at its default value (the
+/// params dump writes the section only otherwise).
+bool component_options_are_default(const ComponentOptions& opts);
+
 struct RunOptions {
     MoleculeInputOptions molecules;
     PriorInputOptions prior;
     SegmentationOptions segmentation;
     PlottingOptions plotting;
     QcOptions qc;
+    ComponentOptions components;
     int threads = 0;  ///< thread-pool size; 0 = OMP_NUM_THREADS or physical cores
 };
 

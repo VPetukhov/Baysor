@@ -158,6 +158,10 @@ struct DatasetSummary {
 /// footer and only the columns needed for the active filters are decoded.
 DatasetSummary summarize_dataset(const std::string& path, const MoleculeInputOptions& opts);
 
+/// Predicate for --exclude-genes (comma-separated names with * and ?
+/// wildcards): true for the genes `load_molecules` drops.
+std::function<bool(const std::string&)> gene_exclusion_predicate(const std::string& exclude_genes);
+
 /// Read a numeric column from a CSV or Parquet file by name.
 std::vector<double> read_double_column(const std::string& path, const std::string& col_name);
 
