@@ -18,6 +18,19 @@ All notable changes to the C++ line of Baysor are documented here.
   before the compact graph. The graph is built straight from the sorted edge
   list, the k-NN neighbour table no longer exists, and outputs are
   byte-identical. `BAYSOR_PLAIN_GRAPH=1` keeps the old layout as a reference.
+- The 50-iteration vote window keeps a per-molecule vote table instead of
+  the delta-encoded assignment history: each distinct cell a molecule was
+  assigned to, with its count, in first-seen order, plus the per-step change
+  counts and the cell lifespans, kept as the window runs. On kidney and brain
+  crops a molecule takes 1.55-1.75 distinct values against 3.4-3.9 changes, so
+  the table is about 16 B/molecule against 31-35 for the history (which is
+  twice that with 64-bit molecule IDs; the table stores no molecule IDs). The
+  loop scratch that held the changed molecules of the first iterations is
+  also released when the window starts. The segmentation peak falls by 12-20
+  B/molecule (heap profile: 21.5): whole kidney about 191 → 175 GiB with fast
+  settings; with default settings segmentation falls 199 → 181 GiB and the
+  clustering stage (197 GiB by the straight-line estimate) becomes the peak.
+  Outputs are byte-identical.
 
 ### Spatial (Morton) molecule processing order
 

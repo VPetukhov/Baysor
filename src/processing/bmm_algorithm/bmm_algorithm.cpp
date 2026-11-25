@@ -1048,9 +1048,15 @@ void bmm(BmmData<N, IdxT>& data,
 
         if (record_history && !window_started) {
             // Start of the vote window. The table records exactly the window
-            // (it cannot drop entries of an earlier run).
+            // (it cannot drop entries of an earlier run). The scratch that
+            // holds changed molecules keeps the capacity of the first
+            // iterations, when far more molecules change: let it regrow to
+            // what the window needs.
             window_started = true;
             data.assignment_history = AssignmentVoteTable();
+            ws.changed.clear();
+            std::vector<IdxT>().swap(ws.seg_ops);
+            ws.split_scratch.clear();
         }
 
         // Serial set-up, so that the region needs no set-up barriers.
