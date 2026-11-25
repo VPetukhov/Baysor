@@ -855,58 +855,36 @@ estimate_assignment_by_history(const BmmData<N, IdxT>& data) {
         guid_map[data.components[i].guid] = i + 1;
     }
 
-    const AssignmentHistory<IdxT>& history = data.assignment_history;
-    const int n_hist = static_cast<int>(history.size());
+    const AssignmentVoteTable& votes = data.assignment_history;
 
     std::vector<int> reassignment(static_cast<std::size_t>(n), 0);
     std::vector<double> match_frac(static_cast<std::size_t>(n), 0.0);
 
-    // Parallel over fixed blocks of molecules. Each block reconstructs its
-    // molecules' rows from the newest entry and the backward deltas (sorted
-    // by molecule, so one cursor per delta advances monotonically). The vote
-    // counts in a hash map fed in history order, on a per-block arena
-    // (libstdc++'s iteration order, hence the tie-break, does not depend on
-    // the allocator).
+    // Parallel over fixed blocks of molecules. The vote counts go into a hash
+    // map that receives each valid GUID once, in the order in which the
+    // history first showed it, with its final count: the same keys inserted
+    // in the same order as counting entry by entry, so the map, its iteration
+    // order and hence the tie-break are the same. The map lives on a
+    // per-block arena (libstdc++'s iteration order does not depend on the
+    // allocator).
     constexpr std::int64_t kBlock = 4096;
     parallel_for(0, (n + kBlock - 1) / kBlock, 1, [&](std::int64_t blk) {
         const std::int64_t b = blk * kBlock;
         const std::int64_t e = std::min<std::int64_t>(n, b + kBlock);
-
-        std::vector<size_t> cursor(std::max(n_hist - 1, 0));
-        for (int t = 0; t + 1 < n_hist; ++t) {
-            const auto& d = history.changes_after(t);
-            cursor[t] = static_cast<size_t>(std::lower_bound(d.begin(), d.end(), b,
-                [](const typename AssignmentHistory<IdxT>::Change& c, std::int64_t mol) {
-                    return c.mol < mol; }) - d.begin());
-        }
-        std::vector<int> row(n_hist);
         std::vector<std::byte> arena(4096);
 
         for (std::int64_t i = b; i < e; ++i) {
-            row[n_hist - 1] = history.back()[i];
-            for (int t = n_hist - 2; t >= 0; --t) {
-                const auto& d = history.changes_after(t);
-                size_t& c = cursor[t];
-                if (c < d.size() && static_cast<std::int64_t>(d[c].mol) == i) {
-                    row[t] = d[c].value;
-                    ++c;
-                } else {
-                    row[t] = row[t + 1];
-                }
-            }
-
             // Count frequency of each GUID across history (restricted to the
             // current components and noise)
             std::pmr::monotonic_buffer_resource res(arena.data(), arena.size());
             std::pmr::unordered_map<int, int> freq(&res);
             int valid = 0;
-            for (int t = 0; t < n_hist; ++t) {
-                int g = row[t];
+            votes.for_each_value(i, [&](int g, int count) {
                 if (g == 0 || guid_map.count(g)) {
-                    freq[g]++;
-                    valid++;
+                    freq[g] = count;
+                    valid += count;
                 }
-            }
+            });
 
             int best_guid = 0, best_cnt = 0;
             for (auto& [g, c] : freq) {
@@ -1060,12 +1038,20 @@ void bmm(BmmData<N, IdxT>& data,
     };
 
     int iters_done = start_iter - 1;
+    bool window_started = false;
     for (int iter = start_iter; iter <= end_iter; ++iter) {
         iters_done = iter;
         const bool split_now = (iter % component_split_step == 0) || (iter == end_iter);
         // Only the last assignment_history_depth entries feed the vote.
         const bool record_history = iter > end_iter - assignment_history_depth;
         std::int64_t n_changed = 0;
+
+        if (record_history && !window_started) {
+            // Start of the vote window. The table records exactly the window
+            // (it cannot drop entries of an earlier run).
+            window_started = true;
+            data.assignment_history = AssignmentVoteTable();
+        }
 
         // Serial set-up, so that the region needs no set-up barriers.
         prepare_workspace(data);

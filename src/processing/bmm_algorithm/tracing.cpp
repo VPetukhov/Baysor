@@ -39,73 +39,19 @@ void trace_n_components(BmmData<N, IdxT>& data, int min_molecules_per_cell,
     data.n_components_trace.push_back(std::move(entry));
 }
 
-template<int N, class IdxT>
-void trace_assignment_history(BmmData<N, IdxT>& data, int assignment_history_depth) {
-    if (assignment_history_depth <= 0) return;
-
-    // Global assignment: local 1-based IDs replaced with component GUIDs,
-    // pushed after trimming the history to depth - 1 entries
-    const std::int64_t n = data.n_molecules();
-    auto& history = data.assignment_history;
-    history.begin_push(n, static_cast<size_t>(assignment_history_depth));
-    parallel_region([&](ParallelRegion& region) {
-        history.push_rows(region, n, [&](std::int64_t i) {
-            const int a = data.assignment[i];
-            return (a > 0) ? data.components[a - 1].guid : 0;
-        });
-    });
-    history.end_push();
-}
-
-template<class IdxT>
-std::unordered_map<int, int> estimate_component_lifespan(
-    const AssignmentHistory<IdxT>& history
-) {
-    std::unordered_map<int, int> lifespans;
-    if (history.empty()) return lifespans;
-
-    // Walk the entries backward from the newest one, keeping the current row
-    // and the number of molecules per guid up to date with the deltas.
-    std::vector<int> cur = history.back();
-    int max_guid = 0;
-    for (int g : cur) max_guid = std::max(max_guid, g);
-    for (std::size_t t = 0; t + 1 < history.size(); ++t) {
-        for (const auto& c : history.changes_after(t)) max_guid = std::max(max_guid, c.value);
-    }
-    std::vector<int> count(static_cast<size_t>(max_guid) + 1, 0);
-    std::vector<int> tracking;  // guids whose streak is still unbroken
-    for (int guid : cur) {
-        if (count[guid]++ == 0 && guid > 0) {
-            lifespans[guid] = 1;
-            tracking.push_back(guid);
-        }
-    }
-
-    // Extend the lifespan only while the consecutive streak is unbroken
-    for (int t = static_cast<int>(history.size()) - 2; t >= 0 && !tracking.empty(); --t) {
-        for (const auto& c : history.changes_after(t)) {
-            --count[cur[c.mol]];
-            ++count[c.value];
-            cur[c.mol] = c.value;
-        }
-        tracking.erase(std::remove_if(tracking.begin(), tracking.end(),
-                                      [&](int guid) { return count[guid] == 0; }),
-                       tracking.end());
-        for (int guid : tracking) lifespans[guid]++;
-    }
-    return lifespans;
+std::unordered_map<int, int> estimate_component_lifespan(const AssignmentVoteTable& history) {
+    return history.lifespans();
 }
 
 // ============================================================================
 // End-of-run stability diagnostics
 // ============================================================================
 
-template<class IdxT>
-double mean_change_frac_period3(const AssignmentHistory<IdxT>& history) {
+double mean_change_frac_period3(const AssignmentVoteTable& history) {
     if (history.size() < 2) return NAN;
     const std::size_t steps = history.size() - 1;
     const std::size_t use = (steps / 3) * 3;
-    const std::int64_t n = static_cast<std::int64_t>(history.back().size());
+    const std::int64_t n = history.n_molecules();
     if (use == 0 || n <= 0) return NAN;
 
     // The connected-component split runs every 3rd iteration, so the
@@ -113,7 +59,7 @@ double mean_change_frac_period3(const AssignmentHistory<IdxT>& history) {
     // a whole number of periods removes the phase bias.
     std::int64_t changed = 0;
     for (std::size_t t = steps - use; t < steps; ++t) {
-        changed += static_cast<std::int64_t>(history.changes_after(t).size());
+        changed += history.n_changed_after(t);
     }
     return static_cast<double>(changed) / (static_cast<double>(use) * static_cast<double>(n));
 }
@@ -168,13 +114,12 @@ bool plateau_reached(const std::vector<double>& change_fracs,
     return std::isfinite(drift) && drift <= rule.cell_tol;
 }
 
-template<class IdxT>
-BmmStabilityStats estimate_stability(const AssignmentHistory<IdxT>& history,
+BmmStabilityStats estimate_stability(const AssignmentVoteTable& history,
                                      const std::vector<std::unordered_map<int, int>>& trace,
                                      int min_molecules_display, int drift_lookback) {
     BmmStabilityStats s;
     s.history_window = static_cast<int>(history.size());
-    s.change_frac = mean_change_frac_period3<IdxT>(history);
+    s.change_frac = mean_change_frac_period3(history);
     if (std::isfinite(s.change_frac)) {
         s.change_iters = static_cast<int>(((history.size() - 1) / 3) * 3);
     }
@@ -222,28 +167,5 @@ template void trace_n_components<2, WideMoleculeIndex>(
     BmmData<2, WideMoleculeIndex>&, int, const IdsByComponent<WideMoleculeIndex>&);
 template void trace_n_components<3, WideMoleculeIndex>(
     BmmData<3, WideMoleculeIndex>&, int, const IdsByComponent<WideMoleculeIndex>&);
-template void trace_assignment_history<2, NarrowMoleculeIndex>(
-    BmmData<2, NarrowMoleculeIndex>&, int);
-template void trace_assignment_history<3, NarrowMoleculeIndex>(
-    BmmData<3, NarrowMoleculeIndex>&, int);
-template void trace_assignment_history<2, WideMoleculeIndex>(
-    BmmData<2, WideMoleculeIndex>&, int);
-template void trace_assignment_history<3, WideMoleculeIndex>(
-    BmmData<3, WideMoleculeIndex>&, int);
-
-template std::unordered_map<int, int> estimate_component_lifespan<NarrowMoleculeIndex>(
-    const AssignmentHistory<NarrowMoleculeIndex>&);
-template std::unordered_map<int, int> estimate_component_lifespan<WideMoleculeIndex>(
-    const AssignmentHistory<WideMoleculeIndex>&);
-template double mean_change_frac_period3<NarrowMoleculeIndex>(
-    const AssignmentHistory<NarrowMoleculeIndex>&);
-template double mean_change_frac_period3<WideMoleculeIndex>(
-    const AssignmentHistory<WideMoleculeIndex>&);
-template BmmStabilityStats estimate_stability<NarrowMoleculeIndex>(
-    const AssignmentHistory<NarrowMoleculeIndex>&,
-    const std::vector<std::unordered_map<int, int>>&, int, int);
-template BmmStabilityStats estimate_stability<WideMoleculeIndex>(
-    const AssignmentHistory<WideMoleculeIndex>&,
-    const std::vector<std::unordered_map<int, int>>&, int, int);
 
 } // namespace baysor

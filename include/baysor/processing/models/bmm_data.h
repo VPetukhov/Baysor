@@ -3,7 +3,7 @@
 #include "baysor/processing/models/component.h"
 #include "baysor/processing/models/adj_list.h"
 #include "baysor/processing/models/molecule_graph.h"
-#include "baysor/processing/models/assignment_history.h"
+#include "baysor/processing/models/assignment_vote_table.h"
 #include "baysor/processing/models/bmm_workspace.h"
 #include "baysor/processing/models/expected_counts.h"
 #include <vector>
@@ -63,7 +63,7 @@ struct BmmData {
     double real_edge_weight = 1.0;
 
     // --- Tracing ---
-    AssignmentHistory<IdxT> assignment_history;   // global GUIDs per molecule, delta-encoded
+    AssignmentVoteTable assignment_history;      // votes of the history window (global GUIDs)
     std::vector<std::unordered_map<int, int>> n_components_trace;
     /// Per BMM iteration (index iter - 1): fraction of molecules whose E-step
     /// assignment changed. Read by the plateau rule.

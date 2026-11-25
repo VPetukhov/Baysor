@@ -504,7 +504,7 @@ void read_bmm_state(CompressedReader& r, BmmData<N, IdxT>& d) {
     for (int a : d.assignment) {
         if (a < 0 || a > d.n_components()) throw CheckpointFormatError("checkpoint is corrupted (assignment)");
     }
-    d.assignment_history = AssignmentHistory<IdxT>();
+    d.assignment_history = AssignmentVoteTable();
     d.assignment_confidence.clear();
     global_xoshiro_rng().set_state(rng);
 }

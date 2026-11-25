@@ -13,6 +13,7 @@
 #include <Eigen/Dense>
 #include <cmath>
 #include <limits>
+#include <stdexcept>
 #include <memory>
 #include <string>
 #include <utility>
@@ -299,7 +300,7 @@ TEST(Cov2Bmm, EstimateAssignmentByHistoryMajorityVote) {
     data.components[0].guid = 10;
     data.components[1].guid = 20;
 
-    data.assignment_history = baysor::AssignmentHistory<>({
+    data.assignment_history = baysor::AssignmentVoteTable({
         {10, 10,  0, 99, 99},
         {10, 20,  0, 99, 99},
         {10, 10,  0, 20, 99},
@@ -426,11 +427,14 @@ TEST(Cov2Bmm, ThreeDimensionalLoopWithSegmentsAndRefineStaysStable) {
         EXPECT_DOUBLE_EQ(c, 1.0);
     }
     // History stores global GUIDs only (plus 0 for noise).
-    for (const auto& row : data.assignment_history.rows()) {
-        ASSERT_EQ(row.size(), 12u);
-        for (int guid : row) {
+    ASSERT_EQ(data.assignment_history.n_molecules(), 12);
+    for (int i = 0; i < 12; ++i) {
+        int entries = 0;
+        data.assignment_history.for_each_value(i, [&](int guid, int count) {
             EXPECT_TRUE(guid == 0 || guid == 1 || guid == 2);
-        }
+            entries += count;
+        });
+        EXPECT_EQ(entries, 2);
     }
     // Prior-segmentation bookkeeping was refreshed during the loop.
     ASSERT_EQ(data.main_segment_per_cell.size(), 2u);
@@ -442,23 +446,34 @@ TEST(Cov2Bmm, ThreeDimensionalLoopWithSegmentsAndRefineStaysStable) {
 // tracing
 // ============================================================================
 
-TEST(Cov2Trace, AssignmentHistoryTrimsOldestEntriesBeyondDepth) {
+TEST(Cov2Trace, AssignmentHistoryRecordsOnlyTheVoteWindow) {
+    // The loop records exactly the vote window; a further entry is refused
+    // (the vote table cannot drop its oldest entry).
     auto data = cov2_make_disconnected_data();
     data.assignment = {1, 2, 3, 0, 1, 2, 3, 1};
-
-    baysor::trace_assignment_history(data, /*assignment_history_depth=*/2);
-    baysor::trace_assignment_history(data, /*assignment_history_depth=*/2);
-    EXPECT_EQ(data.assignment_history.size(), 2u);
-
-    baysor::trace_assignment_history(data, /*assignment_history_depth=*/1);
-    // Both stale entries are erased, only the newest snapshot remains.
-    ASSERT_EQ(data.assignment_history.size(), 1u);
-    EXPECT_EQ(data.assignment_history.back(),
-              (std::vector<int>{1, 2, 3, 0, 1, 2, 3, 1}));
-
-    // Non-positive depth records nothing.
-    baysor::trace_assignment_history(data, /*assignment_history_depth=*/0);
-    EXPECT_EQ(data.assignment_history.size(), 1u);
+    baysor::AssignmentVoteTable& history = data.assignment_history;
+    for (int t = 0; t < 2; ++t) {
+        history.begin_push(data.n_molecules(), /*max_size=*/2);
+        baysor::parallel_region([&](baysor::ParallelRegion& region) {
+            history.push_rows(region, data.n_molecules(), [&](std::int64_t i) {
+                const int a = data.assignment[i];
+                return a > 0 ? data.components[a - 1].guid : 0;
+            });
+        });
+        history.end_push();
+    }
+    EXPECT_EQ(history.size(), 2u);
+    EXPECT_THROW(history.begin_push(data.n_molecules(), /*max_size=*/2), std::logic_error);
+    for (int i = 0; i < 8; ++i) {
+        const int a = data.assignment[i];
+        int n_values = 0;
+        history.for_each_value(i, [&](int guid, int count) {
+            EXPECT_EQ(guid, a > 0 ? data.components[a - 1].guid : 0);
+            EXPECT_EQ(count, 2);
+            ++n_values;
+        });
+        EXPECT_EQ(n_values, 1);
+    }
 }
 
 TEST(Cov2Trace, EstimateComponentLifespanHandlesUnbrokenAndBrokenStreaks) {
@@ -466,7 +481,7 @@ TEST(Cov2Trace, EstimateComponentLifespanHandlesUnbrokenAndBrokenStreaks) {
 
     // Unbroken streaks: guid 1 present in all three snapshots, guid 3 only in
     // the last two (it disappears going backward).
-    const baysor::AssignmentHistory<> unbroken({
+    const baysor::AssignmentVoteTable unbroken({
         {1, 1, 2, 0},
         {1, 1, 3, 0},
         {1, 1, 3, 0},
@@ -478,7 +493,7 @@ TEST(Cov2Trace, EstimateComponentLifespanHandlesUnbrokenAndBrokenStreaks) {
 
     // Broken streaks: guid 2 vanishes in the oldest snapshot while guid 1 is
     // absent from the middle one, so neither survives the full history.
-    const baysor::AssignmentHistory<> broken({
+    const baysor::AssignmentVoteTable broken({
         {1, 0, 0, 0},
         {2, 0, 0, 0},
         {1, 1, 2, 0},

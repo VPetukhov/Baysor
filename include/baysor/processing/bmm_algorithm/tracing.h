@@ -19,14 +19,11 @@ template<int N, class IdxT = NarrowMoleculeIndex>
 void trace_n_components(BmmData<N, IdxT>& data, int min_molecules_per_cell,
                         const IdsByComponent<IdxT>& ids_by_comp);
 
-/// Record current assignment (global GUIDs) into history ring buffer
-template<int N, class IdxT = NarrowMoleculeIndex>
-void trace_assignment_history(BmmData<N, IdxT>& data, int assignment_history_depth);
-
-/// Estimate how long each component has existed in the assignment history
-template<class IdxT = NarrowMoleculeIndex>
+/// Estimate how long each component has existed in the assignment history:
+/// GUID -> number of newest entries in a row that contain it, for the GUIDs of
+/// the newest entry.
 std::unordered_map<int, int> estimate_component_lifespan(
-    const AssignmentHistory<IdxT>& assignment_history
+    const AssignmentVoteTable& assignment_history
 );
 
 /// Plateau stopping rule of `--iters auto` (rule B of the iteration study).
@@ -80,8 +77,7 @@ struct BmmStabilityStats {
 /// multiple of 3 because the connected-component split runs every 3rd
 /// iteration, which biases shorter (or phase-misaligned) windows. NAN without
 /// history.
-template<class IdxT = NarrowMoleculeIndex>
-double mean_change_frac_period3(const AssignmentHistory<IdxT>& history);
+double mean_change_frac_period3(const AssignmentVoteTable& history);
 
 /// Relative change of the cell count above `min_molecules_display` over the
 /// last `lookback` entries of `trace` (`|last - first| / max(1, last)`). The
@@ -91,9 +87,8 @@ double cell_count_drift(const std::vector<std::unordered_map<int, int>>& trace,
                         int min_molecules_display, int lookback, int* n_cells_end);
 
 /// Combine the change fraction and the cell-count drift of a finished loop.
-template<class IdxT = NarrowMoleculeIndex>
 BmmStabilityStats estimate_stability(
-    const AssignmentHistory<IdxT>& history,
+    const AssignmentVoteTable& history,
     const std::vector<std::unordered_map<int, int>>& trace,
     int min_molecules_display,
     int drift_lookback = 100
