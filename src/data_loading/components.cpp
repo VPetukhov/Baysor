@@ -237,8 +237,8 @@ int ComponentMap::component_of(double x, double y) const {
 
 namespace {
 
-nlohmann::json map_json(const ComponentMap& m) {
-    nlohmann::json rle = nlohmann::json::array();
+nlohmann::ordered_json map_json(const ComponentMap& m) {
+    nlohmann::ordered_json rle = nlohmann::ordered_json::array();
     for (std::size_t k = 0; k < m.labels.size();) {
         std::size_t e = k;
         while (e < m.labels.size() && m.labels[e] == m.labels[k]) ++e;
@@ -246,7 +246,7 @@ nlohmann::json map_json(const ComponentMap& m) {
         rle.push_back(e - k);
         k = e;
     }
-    return nlohmann::json{
+    return nlohmann::ordered_json{
         {"base_bin", m.base_bin},
         {"level", m.level},
         {"bin", m.bin_size()},
@@ -389,6 +389,99 @@ std::vector<std::int32_t> nearest_source(const std::vector<std::uint8_t>& source
     return result;
 }
 
+/// Tissue bins of a grid at a density threshold, joined into pieces.
+struct TissuePieces {
+    std::vector<std::int32_t> piece;        ///< per bin: piece (raster order of its first bin), -1 not tissue
+    std::vector<std::int64_t> molecules;    ///< per piece
+    std::vector<std::int64_t> bins;         ///< per piece
+    std::vector<std::uint8_t> significant;  ///< per piece: not debris
+    std::int64_t largest_bins = 0;
+};
+
+TissuePieces find_tissue_pieces(const DensityGrid& grid, const ComponentParams& params, double threshold) {
+    const std::int64_t nx = grid.nx, ny = grid.ny;
+    const std::size_t n = static_cast<std::size_t>(nx * ny);
+    const double bin = grid.bin_size();
+    const auto& counts = grid.counts;
+
+    // A tissue bin reaches the threshold itself and on average over its 3 x 3
+    // neighbourhood (bins outside the grid count as empty): a glass bin that
+    // reaches it by chance has empty neighbours, and the edge of a piece does
+    // not grow onto the glass.
+    std::vector<std::uint8_t> tissue(n, 0);
+    {
+        std::vector<std::int64_t> row_sum(n, 0);  // sum of the bin and its x neighbours
+        for (std::int64_t j = 0; j < ny; ++j) {
+            for (std::int64_t i = 0; i < nx; ++i) {
+                const std::size_t b = static_cast<std::size_t>(j * nx + i);
+                row_sum[b] = counts[b] + (i > 0 ? counts[b - 1] : 0) + (i + 1 < nx ? counts[b + 1] : 0);
+            }
+        }
+        const double box_threshold = 9.0 * threshold;
+        for (std::int64_t j = 0; j < ny; ++j) {
+            for (std::int64_t i = 0; i < nx; ++i) {
+                const std::size_t b = static_cast<std::size_t>(j * nx + i);
+                if (static_cast<double>(counts[b]) < threshold) continue;
+                const std::int64_t box = row_sum[b] + (j > 0 ? row_sum[b - static_cast<std::size_t>(nx)] : 0) +
+                                         (j + 1 < ny ? row_sum[b + static_cast<std::size_t>(nx)] : 0);
+                tissue[b] = static_cast<double>(box) >= box_threshold ? 1 : 0;
+            }
+        }
+    }
+
+    // Link tissue bins whose centres are at most `gap` apart (always the 8
+    // neighbours): forward half of the disc, union-find.
+    const double r = std::max(params.gap / bin, std::sqrt(2.0));
+    const std::int64_t ri = static_cast<std::int64_t>(std::floor(r));
+    std::vector<std::pair<std::int64_t, std::int64_t>> offsets;
+    for (std::int64_t dy = 0; dy <= ri; ++dy) {
+        for (std::int64_t dx = -ri; dx <= ri; ++dx) {
+            if (dy == 0 && dx <= 0) continue;
+            if (static_cast<double>(dx * dx + dy * dy) <= r * r + 1e-9) offsets.emplace_back(dx, dy);
+        }
+    }
+    UnionFind uf(n);
+    for (std::int64_t j = 0; j < ny; ++j) {
+        for (std::int64_t i = 0; i < nx; ++i) {
+            const std::size_t b = static_cast<std::size_t>(j * nx + i);
+            if (!tissue[b]) continue;
+            for (const auto& [dx, dy] : offsets) {
+                const std::int64_t i2 = i + dx, j2 = j + dy;
+                if (i2 < 0 || i2 >= nx || j2 >= ny) continue;
+                const std::size_t b2 = static_cast<std::size_t>(j2 * nx + i2);
+                if (tissue[b2]) uf.unite(static_cast<std::int32_t>(b), static_cast<std::int32_t>(b2));
+            }
+        }
+    }
+
+    TissuePieces tp;
+    tp.piece.assign(n, -1);
+    {
+        std::vector<std::int32_t> root_piece(n, -1);
+        for (std::size_t b = 0; b < n; ++b) {
+            if (!tissue[b]) continue;
+            const std::int32_t root = uf.find(static_cast<std::int32_t>(b));
+            if (root_piece[static_cast<std::size_t>(root)] < 0) {
+                root_piece[static_cast<std::size_t>(root)] = static_cast<std::int32_t>(tp.molecules.size());
+                tp.molecules.push_back(0);
+                tp.bins.push_back(0);
+            }
+            const std::int32_t p = root_piece[static_cast<std::size_t>(root)];
+            tp.piece[b] = p;
+            tp.molecules[static_cast<std::size_t>(p)] += counts[b];
+            ++tp.bins[static_cast<std::size_t>(p)];
+        }
+    }
+    tp.largest_bins = tp.bins.empty() ? 0 : *std::max_element(tp.bins.begin(), tp.bins.end());
+    const double min_area = std::min(params.min_component_area,
+                                     params.min_component_area_fraction * static_cast<double>(tp.largest_bins) * bin * bin);
+    tp.significant.resize(tp.bins.size());
+    for (std::size_t p = 0; p < tp.bins.size(); ++p) {
+        tp.significant[p] = static_cast<double>(tp.bins[p]) * bin * bin >= min_area ? 1 : 0;
+    }
+    return tp;
+}
+
 } // namespace
 
 ComponentDetection detect_components(const DensityGrid& grid, const ComponentParams& params) {
@@ -428,82 +521,12 @@ ComponentDetection detect_components(const DensityGrid& grid, const ComponentPar
     }
     det.tissue_threshold = std::max(params.tissue_fraction * det.reference_count,
                                     static_cast<double>(params.tissue_min_count));
-    // A tissue bin reaches the threshold itself and on average over its 3 x 3
-    // neighbourhood (bins outside the grid count as empty): a glass bin that
-    // reaches it by chance has empty neighbours, and the edge of a piece does
-    // not grow onto the glass.
-    std::vector<std::uint8_t> tissue(n, 0);
-    {
-        std::vector<std::int64_t> row_sum(n, 0);  // sum of the bin and its x neighbours
-        for (std::int64_t j = 0; j < ny; ++j) {
-            for (std::int64_t i = 0; i < nx; ++i) {
-                const std::size_t b = static_cast<std::size_t>(j * nx + i);
-                row_sum[b] = counts[b] + (i > 0 ? counts[b - 1] : 0) + (i + 1 < nx ? counts[b + 1] : 0);
-            }
-        }
-        const double box_threshold = 9.0 * det.tissue_threshold;
-        for (std::int64_t j = 0; j < ny; ++j) {
-            for (std::int64_t i = 0; i < nx; ++i) {
-                const std::size_t b = static_cast<std::size_t>(j * nx + i);
-                if (static_cast<double>(counts[b]) < det.tissue_threshold) continue;
-                const std::int64_t box = row_sum[b] + (j > 0 ? row_sum[b - static_cast<std::size_t>(nx)] : 0) +
-                                         (j + 1 < ny ? row_sum[b + static_cast<std::size_t>(nx)] : 0);
-                tissue[b] = static_cast<double>(box) >= box_threshold ? 1 : 0;
-            }
-        }
-    }
-
-    // Link tissue bins whose centres are at most `gap` apart (always the 8
-    // neighbours): forward half of the disc, union-find.
-    const double r = std::max(params.gap / bin, std::sqrt(2.0));
-    const std::int64_t ri = static_cast<std::int64_t>(std::floor(r));
-    std::vector<std::pair<std::int64_t, std::int64_t>> offsets;
-    for (std::int64_t dy = 0; dy <= ri; ++dy) {
-        for (std::int64_t dx = -ri; dx <= ri; ++dx) {
-            if (dy == 0 && dx <= 0) continue;
-            if (static_cast<double>(dx * dx + dy * dy) <= r * r + 1e-9) offsets.emplace_back(dx, dy);
-        }
-    }
-    UnionFind uf(n);
-    for (std::int64_t j = 0; j < ny; ++j) {
-        for (std::int64_t i = 0; i < nx; ++i) {
-            const std::size_t b = static_cast<std::size_t>(j * nx + i);
-            if (!tissue[b]) continue;
-            for (const auto& [dx, dy] : offsets) {
-                const std::int64_t i2 = i + dx, j2 = j + dy;
-                if (i2 < 0 || i2 >= nx || j2 >= ny) continue;
-                const std::size_t b2 = static_cast<std::size_t>(j2 * nx + i2);
-                if (tissue[b2]) uf.unite(static_cast<std::int32_t>(b), static_cast<std::int32_t>(b2));
-            }
-        }
-    }
-
-    // Tissue pieces, numbered in raster order of their first bin.
-    std::vector<std::int32_t> piece(n, -1);
-    std::vector<std::int32_t> root_piece(n, -1);
-    std::vector<std::int64_t> piece_molecules, piece_bins;
-    for (std::size_t b = 0; b < n; ++b) {
-        if (!tissue[b]) continue;
-        const std::int32_t root = uf.find(static_cast<std::int32_t>(b));
-        if (root_piece[static_cast<std::size_t>(root)] < 0) {
-            root_piece[static_cast<std::size_t>(root)] = static_cast<std::int32_t>(piece_molecules.size());
-            piece_molecules.push_back(0);
-            piece_bins.push_back(0);
-        }
-        piece[b] = root_piece[static_cast<std::size_t>(root)];
-        piece_molecules[static_cast<std::size_t>(piece[b])] += counts[b];
-        ++piece_bins[static_cast<std::size_t>(piece[b])];
-    }
-    std::vector<std::int32_t>().swap(root_piece);
-    std::vector<std::int32_t>().swap(uf.parent);
-
-    const std::int64_t largest = piece_bins.empty()
-        ? 0 : *std::max_element(piece_bins.begin(), piece_bins.end());
-    const double min_area = std::min(params.min_component_area,
-                                     params.min_component_area_fraction * static_cast<double>(largest) * bin * bin);
-    std::vector<std::uint8_t> significant(piece_molecules.size(), 0);
+    const TissuePieces tp = find_tissue_pieces(grid, params, det.tissue_threshold);
+    const std::vector<std::int32_t>& piece = tp.piece;
+    const std::vector<std::int64_t>& piece_molecules = tp.molecules;
+    const std::vector<std::uint8_t>& significant = tp.significant;
+    const std::int64_t largest = tp.largest_bins;
     for (std::size_t p = 0; p < piece_molecules.size(); ++p) {
-        significant[p] = static_cast<double>(piece_bins[p]) * bin * bin >= min_area ? 1 : 0;
         if (!significant[p]) {
             ++det.n_debris;
             det.debris_molecules += piece_molecules[p];
@@ -606,6 +629,23 @@ ComponentDetection detect_components(const DensityGrid& grid, const ComponentPar
             ++n_bins[k];
         }
     }
+    // Stability: the pieces at a higher density threshold. Several of them in
+    // one component are dense tissue joined by sparse tissue, which is not
+    // split (a split through tissue would change the segmentation of the
+    // cells there); they are reported instead.
+    det.dense_threshold = std::max(params.dense_factor * params.tissue_fraction * det.reference_count,
+                                   static_cast<double>(params.tissue_min_count));
+    {
+        const TissuePieces dense = find_tissue_pieces(grid, params, det.dense_threshold);
+        std::vector<char> counted(dense.bins.size(), 0);
+        for (std::size_t b = 0; b < n; ++b) {
+            const std::int32_t p = dense.piece[b];
+            if (p < 0 || !dense.significant[static_cast<std::size_t>(p)] || counted[static_cast<std::size_t>(p)]) continue;
+            counted[static_cast<std::size_t>(p)] = 1;  // the piece's first bin in raster order
+            ++det.components[static_cast<std::size_t>(det.map.labels[b] - 1)].dense_pieces;
+        }
+    }
+
     // Label position: the component's tissue bin nearest to its centroid.
     {
         std::vector<double> best(static_cast<std::size_t>(n_comp), std::numeric_limits<double>::infinity());
@@ -754,6 +794,14 @@ std::vector<ComponentMessage> component_messages(const ComponentDetection& det,
                       " apart (gap threshold " + fmt_double("%g", det.params.gap) +
                       "): borderline, check components.png; --component-gap joins or separates them."});
     }
+    for (const auto& c : det.components) {
+        if (c.dense_pieces < 2) continue;
+        out.push_back({false, "Tissue pieces: component " + std::to_string(c.id) + " holds " +
+                      std::to_string(c.dense_pieces) + " pieces of denser tissue joined only by sparse tissue "
+                      "(below " + fmt_double("%g", 100.0 * det.params.dense_factor * det.params.tissue_fraction) +
+                      " % of the reference density); they are kept together, since a split through tissue "
+                      "would cut the cells there."});
+    }
     const std::int64_t attached = det.debris_molecules + det.background_molecules;
     if (det.components.size() > 1 && attached > 0) {
         std::string text = "Tissue pieces: attached to the nearest component: ";
@@ -764,8 +812,9 @@ std::vector<ComponentMessage> component_messages(const ComponentDetection& det,
             if (det.background_molecules > 0) text += " and ";
         }
         if (det.background_molecules > 0) {
-            text += format_count(det.background_molecules) + " molecules outside tissue (" +
-                    fmt_double("%.2f", 100.0 * static_cast<double>(det.background_molecules) / total) + "%)";
+            text += format_count(det.background_molecules) + " molecules in bins below the tissue density (" +
+                    fmt_double("%.2f", 100.0 * static_cast<double>(det.background_molecules) / total) +
+                    "%: glass and sparse tissue)";
         }
         out.push_back({static_cast<double>(attached) >= 0.01 * total, text + "."});
     }
@@ -780,10 +829,11 @@ std::vector<ComponentMessage> component_messages(const ComponentDetection& det,
 }
 
 std::string components_json(const ComponentDetection& det, const ComponentPeaks& peaks) {
-    nlohmann::json comps = nlohmann::json::array();
+    using ojson = nlohmann::ordered_json;
+    ojson comps = ojson::array();
     for (std::size_t k = 0; k < det.components.size(); ++k) {
         const ComponentInfo& c = det.components[k];
-        nlohmann::json j = {
+        ojson j = {
             {"id", c.id},
             {"molecules", c.n_molecules},
             {"fraction", det.n_molecules() > 0
@@ -792,15 +842,16 @@ std::string components_json(const ComponentDetection& det, const ComponentPeaks&
             {"tissue_area", c.tissue_area},
             {"tissue_bbox", {c.x_min, c.y_min, c.x_max, c.y_max}},
             {"molecule_bbox", {c.mol_x_min, c.mol_y_min, c.mol_x_max, c.mol_y_max}},
-            {"nearest", c.nearest > 0 ? nlohmann::json(c.nearest) : nlohmann::json(nullptr)},
-            {"nearest_distance", c.nearest > 0 ? nlohmann::json(c.nearest_distance) : nlohmann::json(nullptr)},
+            {"dense_pieces", c.dense_pieces},
+            {"nearest", c.nearest > 0 ? ojson(c.nearest) : ojson(nullptr)},
+            {"nearest_distance", c.nearest > 0 ? ojson(c.nearest_distance) : ojson(nullptr)},
         };
-        if (k < peaks.per_component.size()) j["predicted_peak_bytes"] = peaks.per_component[k];
+        if (k < peaks.per_component.size()) j["predicted_peak_bytes"] = std::round(peaks.per_component[k]);
         comps.push_back(j);
     }
-    nlohmann::json close = nlohmann::json::array();
+    ojson close = ojson::array();
     for (const auto& p : det.close_pairs) close.push_back({{"a", p.a}, {"b", p.b}, {"distance", p.distance}});
-    nlohmann::json doc = {
+    ojson doc = {
         {"format", "baysor-components"},
         {"version", 1},
         {"units", "input coordinate units after --coordinate-scale (micrometres on every documented platform)"},
@@ -812,20 +863,24 @@ std::string components_json(const ComponentDetection& det, const ComponentPeaks&
             {"max_bins", det.params.max_bins},
             {"tissue_fraction", det.params.tissue_fraction},
             {"tissue_min_count", det.params.tissue_min_count},
+            {"dense_factor", det.params.dense_factor},
             {"min_component_area", det.params.min_component_area},
             {"min_component_area_fraction", det.params.min_component_area_fraction},
         }},
         {"reference_count", det.reference_count},
         {"tissue_threshold", det.tissue_threshold},
+        {"dense_threshold", det.dense_threshold},
         {"debris_pieces", det.n_debris},
         {"debris_molecules", det.debris_molecules},
         {"background_molecules", det.background_molecules},
-        {"predicted_peak_bytes_whole", peaks.whole},
+        {"predicted_peak_bytes_whole", std::round(peaks.whole)},
         {"components", comps},
         {"close_pairs", close},
-        {"map", map_json(det.map)},
     };
-    return doc.dump(1) + "\n";
+    // Indented, except the map, whose run-length list is one line.
+    std::string text = doc.dump(1);
+    text.resize(text.size() - 2);  // "\n}"
+    return text + ",\n \"map\": " + map_json(det.map).dump() + "\n}\n";
 }
 
 // ============================================================================
@@ -908,8 +963,9 @@ std::vector<std::uint8_t> components_png(const ComponentDetection& det) {
         return encode_png_image(img);
     }
     const std::int64_t nx = g.nx, ny = g.ny, longest = std::max(nx, ny);
-    // Upscale small grids to about 600 px, downscale large ones to at most 2000.
-    const int up = longest < 600 ? static_cast<int>(std::min<std::int64_t>(8, std::max<std::int64_t>(1, 600 / longest))) : 1;
+    // Upscale small grids to at least 1000 px (at most 8 px per bin),
+    // downscale large ones to at most 2000.
+    const int up = static_cast<int>(std::clamp<std::int64_t>((1000 + longest - 1) / longest, 1, 8));
     const int down = longest > 2000 ? static_cast<int>((longest + 1999) / 2000) : 1;
     const int width = static_cast<int>((nx * up + down - 1) / down);
     const int height = static_cast<int>((ny * up + down - 1) / down);
@@ -958,8 +1014,11 @@ std::vector<std::uint8_t> components_png(const ComponentDetection& det) {
     const Rgb black{0, 0, 0};
     for (const auto& c : det.components) {
         const std::string s = std::to_string(c.id);
-        const int px = static_cast<int>(std::lround((c.label_x - x0) * px_per_unit)) - text_width(s, text_scale) / 2;
-        const int py = static_cast<int>(std::lround((c.label_y - y0) * px_per_unit)) - 7 * text_scale / 2;
+        const int tw = text_width(s, text_scale), th = 7 * text_scale;
+        const int px = std::clamp(static_cast<int>(std::lround((c.label_x - x0) * px_per_unit)) - tw / 2,
+                                  text_scale, std::max(text_scale, width - tw - text_scale));
+        const int py = std::clamp(static_cast<int>(std::lround((c.label_y - y0) * px_per_unit)) - th / 2,
+                                  text_scale, std::max(text_scale, height - th - text_scale));
         draw_text(img, s, px, py, text_scale, black, white);
     }
 

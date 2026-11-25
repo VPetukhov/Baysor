@@ -187,16 +187,44 @@ TEST(Components, BackgroundNoiseDoesNotConnectPieces) {
 }
 
 TEST(Components, DenseGlassNoiseStaysBackground) {
-    // 5 % of the tissue density on the glass: still below the tissue
-    // threshold (10 %), so the pieces stay apart.
+    // Glass at half the tissue threshold (1.25 % of the tissue density, the
+    // threshold is 2.5 %; 1.6 molecules per bin against 4): single glass bins
+    // reach the threshold by chance, but not with their neighbours, so the
+    // pieces stay apart.
     std::mt19937 rng(5);
     Points pts;
     add_rect(pts, rng, 0, 0, 400, 400, kDensity, 1);
     add_rect(pts, rng, 600, 0, 1000, 400, kDensity, 2);
-    add_rect(pts, rng, -200, -200, 1200, 600, 0.05 * kDensity, 0);
+    add_rect(pts, rng, -200, -200, 1200, 600, 0.0125 * kDensity, 0);
     const auto comps = piece_components(detect(pts), pts);
     ASSERT_EQ(comps.size(), 2u);
     EXPECT_NE(comps.at(1), comps.at(2));
+}
+
+TEST(Components, DensePiecesJoinedBySparseTissueAreNotSplit) {
+    // Two dense pieces 300 µm apart, with sparse tissue (5 % of their
+    // density) between them: one component, reported as two dense pieces.
+    // The same gap filled with glass-level density (1 %) separates them.
+    for (const auto& [between, joined] : std::vector<std::pair<double, bool>>{{0.05, true}, {0.01, false}}) {
+        std::mt19937 rng(22);
+        Points pts;
+        add_rect(pts, rng, 0, 0, 400, 400, kDensity, 1);
+        add_rect(pts, rng, 700, 0, 1100, 400, kDensity, 2);
+        add_rect(pts, rng, 400, 0, 700, 400, between * kDensity, 0);
+        const auto det = detect(pts);
+        const auto comps = piece_components(det, pts);
+        ASSERT_EQ(comps.size(), 2u);
+        EXPECT_EQ(comps.at(1) == comps.at(2), joined) << between;
+        ASSERT_EQ(det.map.n_components, joined ? 1 : 2);
+        EXPECT_EQ(det.components[0].dense_pieces, joined ? 2 : 1);
+        bool reported = false;
+        for (const auto& m : component_messages(det, {}, -1)) {
+            if (m.text.find("pieces of denser tissue joined only by sparse tissue") != std::string::npos) reported = true;
+        }
+        EXPECT_EQ(reported, joined);
+        EXPECT_NE(components_json(det, {}).find("\"dense_pieces\": " + std::string(joined ? "2" : "1")),
+                  std::string::npos);
+    }
 }
 
 TEST(Components, DebrisIsAttachedToTheNearestComponent) {

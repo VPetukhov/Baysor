@@ -30,9 +30,14 @@ struct ComponentParams {
     std::int64_t max_bins = std::int64_t{1} << 22;
     /// A bin is tissue when it holds at least this fraction of the reference
     /// density (the bin count seen by the median molecule) ...
-    double tissue_fraction = 0.1;
+    double tissue_fraction = 0.025;
     /// ... and at least this many molecules.
     std::int64_t tissue_min_count = 4;
+    /// The partition must hold over a range of density thresholds: tissue is
+    /// linked at the lowest one (`tissue_fraction`, the coarsest partition),
+    /// and a component that holds several pieces at `dense_factor` times that
+    /// threshold is reported as dense pieces joined by sparse tissue.
+    double dense_factor = 4.0;
     /// Tissue pieces whose tissue area is below the smaller of these two are
     /// debris, attached to the nearest significant component: an absolute
     /// area (coordinate units^2; 0.1 mm^2 for µm) and a fraction of the
@@ -115,6 +120,7 @@ struct ComponentInfo {
     double tissue_area = 0;              ///< coordinate units^2 (tissue bins)
     double x_min = 0, x_max = 0, y_min = 0, y_max = 0;  ///< bounding box of its tissue bins
     double mol_x_min = 0, mol_x_max = 0, mol_y_min = 0, mol_y_max = 0;  ///< of its occupied bins
+    int dense_pieces = 0;                ///< significant pieces at the dense threshold inside it
     int nearest = 0;                     ///< nearest other component (0: none)
     double nearest_distance = -1;        ///< centre distance of the closest tissue bins
     double label_x = 0, label_y = 0;     ///< where its id is drawn
@@ -128,6 +134,7 @@ struct ComponentDetection {
     std::vector<std::uint8_t> tissue;    ///< per bin: 1 tissue of a component, 2 debris, 0 background
     double reference_count = 0;          ///< bin count of the median molecule
     double tissue_threshold = 0;         ///< bins with at least this many molecules are tissue
+    double dense_threshold = 0;          ///< the higher threshold of the stability check
     int n_debris = 0;                    ///< tissue pieces attached as debris
     std::int64_t debris_molecules = 0;
     std::int64_t background_molecules = 0;  ///< molecules in non-tissue bins
