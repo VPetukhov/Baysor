@@ -215,8 +215,8 @@ styles:
  "n_molecules": 1179804,
  "n_components": 2,
  "parameters": {"gap": 150.0, "base_bin": 16.0, "max_bins": 4194304, "tissue_fraction": 0.025,
-                "tissue_min_count": 4, "dense_factor": 4.0, "min_component_area": 100000.0,
-                "min_component_area_fraction": 0.1},
+                "tissue_min_count": 4, "dense_factor": 4.0, "min_component_molecule_fraction": 0.01,
+                "min_component_area": 100000.0, "min_component_area_fraction": 0.1},
  "reference_count": 902.0,
  "tissue_threshold": 22.55,
  "dense_threshold": 90.2,
@@ -227,7 +227,7 @@ styles:
  "components": [
   {"id": 1, "molecules": 638600, "fraction": 0.541, "tissue_molecules": 637266,
    "tissue_area": 118784.0, "tissue_bbox": [0.0, 0.0, 352.0, 352.0],
-   "molecule_bbox": [0.0, 0.0, 592.0, 912.0], "dense_pieces": 1, "nearest": 2,
+   "molecule_bbox": [0.0, 0.0, 592.0, 912.0], "dense_pieces": 1, "label_position": [184.0, 168.0], "nearest": 2,
    "nearest_distance": 496.0, "predicted_peak_bytes": 590778031.0},
   {"id": 2, "...": "..."}
  ],
@@ -236,7 +236,9 @@ styles:
 }
 ```
 
-Coordinates, distances and areas are in the input's coordinate units (after
+Components are numbered 1, 2, ... by decreasing number of molecules (ties:
+the component whose tissue starts first in row-major order). Coordinates,
+distances and areas are in the input's coordinate units (after
 `--coordinate-scale`). Bounding boxes are `[x_min, y_min, x_max, y_max]` at
 bin resolution; `tissue_bbox` covers the component's tissue bins,
 `molecule_bbox` every bin with molecules assigned to it. `dense_pieces` counts
@@ -255,8 +257,9 @@ of bin `i = (floor(x / base_bin) >> level) - origin[0]`,
 ### `components.png`
 
 Map of the tissue pieces: the molecule density of each 16-unit bin in the
-colour of its component, molecules outside tissue in grey, the component ids
-and a scale bar.
+colour of its component (debris in the colour of the component it joined),
+molecules below the tissue density in grey, the component ids at their
+`label_position` and a scale bar.
 
 ### `dataset_report.html`
 

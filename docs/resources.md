@@ -358,11 +358,18 @@ How the pieces are found:
   neighbourhood Baysor uses (the widest, the NCV neighbourhood of up to 400
   molecules, reaches at most 79 µm on the benchmark data), so molecules of two
   components never share a neighbourhood;
-- tissue pieces smaller than 0.1 mm² (10⁵ square coordinate units), or than
-  10 % of the largest piece when that is smaller, are debris. Debris and the
+- a tissue piece is a component of its own only when it holds at least 1 %
+  of the molecules and covers at least 0.1 mm² (10⁵ square coordinate units),
+  or 10 % of the largest piece's area when that is smaller; the piece with the
+  most molecules always is one. Smaller pieces are debris: on the local
+  slides, the fragments at the edges of sections hold 0.1-0.3 % of the
+  molecules, while separate sections hold tens of per cent. Debris and the
   molecules outside tissue are never dropped: every bin, and so every
   molecule, belongs to the component of the nearest tissue of a significant
-  piece.
+  piece, and the map shows them in that component's colour;
+- components are numbered 1, 2, ... by decreasing number of molecules; ties go
+  to the component whose tissue starts first in row-major order (smaller y,
+  then smaller x).
 
 The component of a molecule is a function of its x and y only: it does not
 depend on the row order of the input or on the number of threads.
@@ -378,8 +385,8 @@ an info line.
 Two files go into the output directory:
 
 - `components.png`: the molecule density in the colour of each component,
-  molecules outside tissue in grey, the id of each component and a scale bar
-  (y grows downwards, as in the [HTML reports](reports.md));
+  molecules below the tissue density in grey, the id of each component and a
+  scale bar (y grows downwards, as in the [HTML reports](reports.md));
 - `components.json`: the table, the parameters and the partition itself (the
   bin grid and the component of every bin, run-length encoded), from which the
   component of any coordinate can be looked up; see
@@ -388,9 +395,12 @@ Two files go into the output directory:
 `--dry-run` prints the same table after the resource estimate; it computes
 the density map in the pass that counts the molecules, so the dry run takes
 no longer, and it writes no files, as always. In a run the detection is one
-extra pass over the input before loading: on a 1.08 × 10⁹-molecule Atera slide
-it takes as long as reading the coordinate and gene columns once, a few
-minutes, and its memory is the bin grid (at most 32 MiB) plus the gene list.
+extra pass over the input before loading, as long as reading the coordinate
+and gene columns once: 0.5 s for 2 M molecules, about 4 minutes for the
+1.2 × 10⁹ molecules of an Atera kidney slide. Its own memory is the bin grid
+(8 bytes per bin: 2.6 MiB for the kidney's 330,000 bins, 32 MiB at the 4 M
+bin cap) and the gene list; the reader's decoded batches come on top, as in
+`--dry-run`.
 
 `--no-components` (or `[components] detect = false` in the config) turns the
 detection off. A failure of the detection is logged as an error and the run

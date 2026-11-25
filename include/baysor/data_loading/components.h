@@ -13,7 +13,10 @@
 #include <string>
 #include <vector>
 
+#include <utility>
+
 #include "baysor/data_loading/data.h"
+#include "baysor/reporting/report_image.h"
 #include "baysor/utils/options.h"
 
 namespace baysor {
@@ -38,10 +41,14 @@ struct ComponentParams {
     /// and a component that holds several pieces at `dense_factor` times that
     /// threshold is reported as dense pieces joined by sparse tissue.
     double dense_factor = 4.0;
-    /// Tissue pieces whose tissue area is below the smaller of these two are
-    /// debris, attached to the nearest significant component: an absolute
-    /// area (coordinate units^2; 0.1 mm^2 for µm) and a fraction of the
-    /// largest piece's area (so that a small crop keeps its pieces).
+    /// A tissue piece is a component of its own only when it holds at least
+    /// this fraction of all molecules ...
+    double min_component_molecule_fraction = 0.01;
+    /// ... and its tissue area is at least the smaller of an absolute area
+    /// (coordinate units^2; 0.1 mm^2 for µm) and a fraction of the largest
+    /// piece's area (so that a small crop keeps its pieces). Smaller pieces
+    /// are debris, attached to the nearest component. The piece with the most
+    /// molecules is always a component.
     double min_component_area = 1e5;
     double min_component_area_fraction = 0.1;
 };
@@ -112,7 +119,10 @@ public:
     bool operator==(const ComponentMap& other) const;
 };
 
-/// One component of the detection.
+/// One component of the detection. Components are numbered 1, 2, ... by
+/// decreasing number of molecules (all molecules component_of assigns to
+/// them); ties go to the component whose first tissue bin comes first in the
+/// grid's row-major order (smaller y, then smaller x).
 struct ComponentInfo {
     int id = 0;                          ///< 1 = most molecules
     std::int64_t n_molecules = 0;        ///< all molecules component_of assigns to it
@@ -188,8 +198,31 @@ std::vector<ComponentMessage> component_messages(const ComponentDetection& det,
 
 /// components.json: the table, the parameters and the map.
 std::string components_json(const ComponentDetection& det, const ComponentPeaks& peaks);
-/// components.png: density in the colour of each component, background grey,
-/// ids and a scale bar.
+/// Options of component_schematic.
+struct ComponentSchematicOptions {
+    /// Molecule counts on the map's grid: occupied bins are shaded by density
+    /// (without it, every bin is drawn in a light tint of its component).
+    const DensityGrid* density = nullptr;
+    /// Per bin, 0 for bins below the tissue density, drawn grey (with `density`).
+    const std::vector<std::uint8_t>* tissue = nullptr;
+    /// Where each component's id is drawn (coordinates); empty: the bin of the
+    /// component nearest to the centroid of its bins.
+    std::vector<std::pair<double, double>> label_positions;
+    int min_size = 1000;  ///< pixels of the longer side (upscaled up to 8 px per bin)
+    int max_size = 2000;  ///< larger grids are averaged down to this
+};
+
+/// Schematic of the component locations: every bin of the map in the colour
+/// of its component (debris and background in the colour of the component
+/// they joined), the id of each component and a scale bar; y grows downwards,
+/// as in the HTML reports. Reusable by the reports (png_data_uri).
+Image8 component_schematic(const ComponentMap& map, const ComponentSchematicOptions& opts = {});
+
+/// Default label positions of component_schematic.
+std::vector<std::pair<double, double>> component_label_positions(const ComponentMap& map);
+
+/// components.png: the schematic with the molecule density, molecules below
+/// the tissue density in grey and the ids on the tissue.
 std::vector<std::uint8_t> components_png(const ComponentDetection& det);
 
 } // namespace baysor

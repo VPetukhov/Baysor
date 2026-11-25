@@ -84,6 +84,8 @@ std::map<int, int> piece_components(const ComponentDetection& det, const Points&
 
 constexpr double kDensity = 0.5;  // molecules per µm^2, typical tissue
 
+Points four_pieces(std::uint32_t seed);
+
 // ---------------------------------------------------------------------------
 // Blobs and gaps
 // ---------------------------------------------------------------------------
@@ -266,6 +268,78 @@ TEST(Components, DebrisIsDecidedByTissueArea) {
     EXPECT_EQ(detect(pts, params).map.n_components, 3);
 }
 
+TEST(Components, TinyPiecesByMoleculesAreDebris) {
+    // A far piece of 0.109 mm^2 (enough area) with 0.87 % of the molecules
+    // is attached to the large piece: a component needs 1 % of the molecules.
+    std::mt19937 rng(23);
+    Points pts;
+    add_rect(pts, rng, 0, 0, 1000, 1000, kDensity, 1);
+    add_rect(pts, rng, 1500, 0, 1830, 330, 0.04, 2);
+    const auto det = detect(pts);
+    const auto comps = piece_components(det, pts);
+    EXPECT_EQ(det.map.n_components, 1);
+    EXPECT_EQ(comps.at(2), comps.at(1));
+    EXPECT_EQ(det.n_debris, 1);
+    ComponentParams params;
+    params.min_component_molecule_fraction = 0.005;
+    EXPECT_EQ(detect(pts, params).map.n_components, 2);
+    // Pieces that are all below the share (many small cores): the largest
+    // one is still a component, the others join it.
+    ComponentParams strict;
+    strict.min_component_molecule_fraction = 0.99;
+    const auto one = detect(pts, strict);
+    EXPECT_EQ(one.map.n_components, 1);
+    EXPECT_EQ(piece_components(one, pts).size(), 2u);
+}
+
+TEST(Components, NumberedByDecreasingMolecules) {
+    const Points pts = [] {
+        std::mt19937 rng(24);
+        Points p;
+        add_rect(p, rng, 0, 0, 200, 200, kDensity, 1);      // smallest, first in raster order
+        add_rect(p, rng, 600, 0, 1000, 400, kDensity, 2);   // largest
+        add_rect(p, rng, 0, 700, 300, 1000, kDensity, 3);   // middle
+        return p;
+    }();
+    const auto det = detect(pts);
+    const auto comps = piece_components(det, pts);
+    ASSERT_EQ(det.map.n_components, 3);
+    EXPECT_EQ(comps.at(2), 1);
+    EXPECT_EQ(comps.at(3), 2);
+    EXPECT_EQ(comps.at(1), 3);
+    for (std::size_t k = 1; k < det.components.size(); ++k) {
+        EXPECT_GE(det.components[k - 1].n_molecules, det.components[k].n_molecules);
+    }
+}
+
+TEST(Components, SchematicFromTheMapAlone) {
+    const Points pts = four_pieces(25);
+    const auto det = detect(pts);
+    // From the map only (what a report can rebuild from components.json).
+    const Image8 img = component_schematic(det.map);
+    EXPECT_EQ(img.channels, 3);
+    const std::int64_t longest = std::max(det.map.nx, det.map.ny);
+    EXPECT_GE(std::max(img.width, img.height), std::min<std::int64_t>(1000, 8 * longest));
+    EXPECT_LE(std::max(img.width, img.height), 8 * longest);
+    // Deterministic, and the same from the JSON round trip.
+    const Image8 again = component_schematic(ComponentMap::from_json(components_json(det, {})));
+    EXPECT_EQ(img.pixels, again.pixels);
+    // One label position per component, inside the component.
+    const auto pos = component_label_positions(det.map);
+    ASSERT_EQ(pos.size(), 4u);
+    for (int k = 0; k < 4; ++k) {
+        EXPECT_EQ(det.map.component_of(pos[static_cast<std::size_t>(k)].first,
+                                       pos[static_cast<std::size_t>(k)].second), k + 1);
+    }
+    // Size limits are honoured.
+    ComponentSchematicOptions small;
+    small.min_size = 10;
+    small.max_size = 20;
+    const Image8 s = component_schematic(det.map, small);
+    EXPECT_LE(std::max(s.width, s.height), 20);
+    EXPECT_FALSE(component_schematic(ComponentMap{}).empty());
+}
+
 TEST(Components, HolesInsideAPieceDoNotMatter) {
     std::mt19937 rng(7);
     for (double hole : {60.0, 250.0}) {
@@ -330,6 +404,7 @@ TEST(Components, EmptyAndTinyInputs) {
     EXPECT_EQ(empty.map.component_of(1, 2), 0);
     EXPECT_FALSE(components_png(empty).empty());
     EXPECT_EQ(ComponentMap::from_json(empty.map.to_json()), empty.map);
+    EXPECT_EQ(format_component_table(empty, ComponentPeaks{}).at(0), "Tissue pieces: no molecules.");
 
     // A few molecules (no bin reaches the tissue threshold): one component.
     Points few;
