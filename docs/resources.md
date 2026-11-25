@@ -312,7 +312,7 @@ the result: every other output is the same as without it.
 When the data is one piece, the log has one line:
 
 ```
-[info] Tissue pieces: one component (10,605,483 molecules; gap threshold 100, bins of 16).
+[info] Tissue pieces: one component (10,605,483 molecules; gap threshold 150, bins of 16).
 ```
 
 Otherwise it has a table: the molecules of each component, its share of the
@@ -322,12 +322,16 @@ the peak memory the [resource estimate](#the-model) predicts if this component
 ran alone, next to the prediction for the whole dataset:
 
 ```
-[info] Tissue pieces: 2 components (gap threshold 100, bins of 16; coordinates and distances in input units, area in mm² for µm):
-[info]    id  molecules     %  x range      y range      area  nearest   peak alone
-[info]     1    638,596  54.1  0..352       2896..3248   0.13  #2 at 496    1.18 GiB
-[info]     2    541,208  45.9  848..1552    2896..3808   0.50  #1 at 496    1.02 GiB
-[info]   all  1,179,804 100.0                                               2.06 GiB
+[info] Tissue pieces: 2 components (gap threshold 150, bins of 16; coordinates and distances in input units, area in mm² for µm):
+[info]     id  molecules      %  x range    y range  area  nearest    peak alone
+[info]      1    638,600   54.1  0..352     0..352   0.12  #2 at 496     563 MiB
+[info]      2    541,204   45.9  832..1552  0..912   0.56  #1 at 496     507 MiB
+[info]    all  1,179,804  100.0                                          877 MiB
+[info] Tissue pieces: attached to the nearest component: 1 small piece of debris (1,955 molecules, 0.17%) and 3,897 molecules in bins below the tissue density (0.33%: glass and sparse tissue).
 ```
+
+A component's prediction uses the gene count of the whole dataset, an upper
+bound (the genes of one piece are not known before loading).
 
 How the pieces are found:
 
@@ -336,26 +340,40 @@ How the pieces are found:
   of 16 coordinate units in x and y; z is not split. Bins become larger by
   powers of two only when the bounding box of the data would need more than
   4 M bins;
-- a bin is *tissue* when it holds at least 10 % of the reference density, the
-  bin count of the median molecule, and at least 4 molecules. Sparse molecules
-  on the glass between the pieces stay below it;
+- a bin is *tissue* when it holds at least 2.5 % of the reference density
+  (the bin count of the median molecule) and at least 4 molecules, and so
+  does the mean of its 3 × 3 neighbourhood. Sparse molecules on the glass
+  between the pieces stay below it, and so does a glass bin that reaches it by
+  chance. The threshold is deliberately low: tissue is split only where the
+  pieces are separate over a range of thresholds, because a split through
+  tissue would change the segmentation of the cells there, while a missed
+  split only costs memory. A component that falls apart into several pieces
+  at four times the threshold (10 %), i.e. dense tissue joined only by sparse
+  tissue, is kept together and reported in the log;
 - tissue bins whose centres are at most the gap threshold apart
   (`--component-gap`, default 150) belong to one component. Holes and tears
-  narrower than the gap do not split a piece; the threshold is applied at the
-  resolution of the bins (±1.4 bins);
-- tissue pieces with fewer than 1 % of the molecules of the largest one are
-  debris. Debris and the molecules outside tissue are never dropped: every
-  bin, and so every molecule, belongs to the component of the nearest tissue
-  of a significant piece.
+  narrower than the gap do not split a piece. The threshold is applied at the
+  resolution of the bins: with 16 µm bins, pieces closer than 127 µm are
+  always joined and pieces farther than 173 µm always separated. The default exceeds the reach of every
+  neighbourhood Baysor uses (the widest, the NCV neighbourhood of up to 400
+  molecules, reaches at most 79 µm on the benchmark data), so molecules of two
+  components never share a neighbourhood;
+- tissue pieces smaller than 0.1 mm² (10⁵ square coordinate units), or than
+  10 % of the largest piece when that is smaller, are debris. Debris and the
+  molecules outside tissue are never dropped: every bin, and so every
+  molecule, belongs to the component of the nearest tissue of a significant
+  piece.
 
 The component of a molecule is a function of its x and y only: it does not
 depend on the row order of the input or on the number of threads.
 
 Warnings name two components closer than twice the gap threshold (borderline:
 check the map, and join or separate them with `--component-gap`), the debris
-and background molecules that were attached, and a largest component whose
-predicted peak exceeds the available memory (then processing the pieces one at
-a time would not be enough either).
+and background molecules that were attached (a warning when they are at least
+1 % of the molecules), and a largest component whose predicted peak exceeds the
+available memory (then processing the pieces one at a time would not be enough
+either). A component that holds several pieces of denser tissue is reported on
+an info line.
 
 Two files go into the output directory:
 

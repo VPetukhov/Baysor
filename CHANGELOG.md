@@ -4,6 +4,32 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ## [Unreleased]
 
+### Disconnected tissue pieces
+
+- `baysor run` finds the disconnected tissue pieces of a slide (several
+  sections on one slide) before it loads the molecules, with one streaming pass
+  over the input (CSV, Parquet and Atera). The kept molecules are counted in
+  16 µm bins; bins with at least 2.5 % of the median molecule's bin count
+  (alone and over their 3 × 3 neighbourhood) are tissue, tissue closer than
+  `--component-gap` (default 150 µm) is one component, and debris and the
+  molecules on the glass go to the nearest component, so every molecule has
+  exactly one. The split is conservative: dense tissue joined only by sparse
+  tissue stays one component and is reported, since a split through tissue
+  would change the segmentation of the cells there. The component of a molecule
+  depends on its x and y only, not on the row order or the thread count.
+- The log shows one line for a single piece, otherwise a table (molecules,
+  share, bounding box, area, nearest other component, the predicted peak
+  memory of each component run alone), with warnings for borderline pairs and
+  for a largest component that would not fit into memory. The run writes
+  `components.png` (map) and `components.json` (table and the partition, from
+  which the component of any coordinate can be looked up). `--dry-run` prints
+  the table from the pass that counts the molecules and writes nothing.
+- `--no-components` / `[components] detect = false` turns it off; the
+  segmentation and every other output are unchanged. The pass costs about as
+  much as reading the coordinate and gene columns once: 0.5 s on a 2.25 M
+  crop, 4.4 min on the 1.19 × 10⁹-molecule Atera kidney slide, with
+  below 70 MB of memory.
+
 ### Performance
 
 - The molecule graph is stored compactly: each neighbour is one 16-bit
