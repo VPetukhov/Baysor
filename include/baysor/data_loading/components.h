@@ -53,6 +53,27 @@ struct ComponentParams {
     /// molecules is always a component.
     double min_component_area = 2e5;
     double min_component_area_fraction = 0.1;
+
+    // Grid-only tissue mask (REPORT-2 §3): the sparse molecules of an ambient
+    // cloud are removed from the tissue map before the pieces are linked, so
+    // that a cloud on the glass does not join separate pieces.
+    /// Apply the mask at all (`--no-component-mask` turns it off).
+    bool mask = true;
+    /// Side of the fine count grid the mask is fitted on (coordinate units).
+    double mask_bin = 2.0;
+    /// The fine grid is coarsened by powers of two while its bounding box
+    /// holds more than this many bins.
+    std::int64_t mask_max_bins = std::int64_t{1} << 26;
+    /// Side of the local-count window, in fine cells (3 = 3 x 3 cells).
+    int mask_window = 3;
+    /// k of the equivalent k-NN distance d_eq = sqrt(k A / (pi L)); the cut is
+    /// at mask_cut_factor x the signal component's mean of d_eq.
+    double mask_nn_k = 20.0;
+    double mask_cut_factor = 4.0;
+    /// A piece is a component only when its tissue at the dense-check threshold
+    /// (10 % of the reference) covers the size rule's minimum area: a clump of
+    /// ambient RNA that passes the size rule is debris, not a piece.
+    bool mask_require_dense_tissue = true;
 };
 
 /// Counts of kept molecules on a regular grid of square bins. Bin (i, j) holds
@@ -77,6 +98,8 @@ class DensityGridBuilder {
 public:
     DensityGridBuilder(double base_bin, std::int64_t max_bins);
     void add(double x, double y);
+    /// Add a molecule by its base-cell indices (floor(x / base_bin)).
+    void add_binned(std::int64_t i0, std::int64_t j0);
     /// Add a molecule that is kept only if its gene reaches the
     /// --min-molecules-per-gene threshold: it is held back (8 bytes) until the
     /// gene has `min_count` molecules, and dropped by finish() otherwise.
@@ -99,6 +122,73 @@ private:
     std::vector<std::int64_t> cap_counts_;
     std::vector<std::vector<Key>> pending_;  // per gene, until it reaches the threshold
 };
+
+/// Counts of kept molecules on the fine grid of the mask (2 µm cells), 4 bytes
+/// per bin. Geometry as DensityGrid.
+struct FineGrid {
+    double base_bin = 2.0;
+    int level = 0;
+    std::int64_t origin_x = 0;
+    std::int64_t origin_y = 0;
+    std::int64_t nx = 0;
+    std::int64_t ny = 0;
+    std::vector<std::uint32_t> counts;  ///< row-major, x fastest; nx * ny
+
+    double bin_size() const;
+    std::int64_t n_molecules() const;
+};
+
+/// Streaming builder of a FineGrid, with the same order-independent
+/// coarsening as DensityGridBuilder (2 x 2 merges above `max_bins` bins).
+class FineGridBuilder {
+public:
+    FineGridBuilder(double base_bin, std::int64_t max_bins);
+    void add(double x, double y);
+    /// Add a molecule by its base-cell indices (floor(x / base_bin)).
+    void add_binned(std::int64_t i0, std::int64_t j0);
+    std::int64_t base_index(double v) const;
+    FineGrid finish() const;
+
+private:
+    void add_base(std::int64_t i0, std::int64_t j0);
+    void coarsen();
+    void grow(std::int64_t i, std::int64_t j);
+
+    double base_bin_;
+    std::int64_t max_bins_;
+    int level_ = 0;
+    bool any_ = false;
+    std::int64_t min_i0_ = 0, max_i0_ = 0, min_j0_ = 0, max_j0_ = 0;
+    std::int64_t cap_ox_ = 0, cap_oy_ = 0, cap_w_ = 0, cap_h_ = 0;
+    std::vector<std::uint32_t> cap_counts_;
+};
+
+/// The cut of the tissue mask: keep a fine cell (and its molecules) in the
+/// tissue map iff its local count reaches `local_cut`.
+struct MaskCut {
+    bool computed = false;           ///< the fine grid was fitted (mask option on)
+    bool applied = false;            ///< false when the fit degenerates (no mask)
+    std::int64_t local_cut = 0;      ///< keep a cell iff its local count >= this
+    double rho_cut = 0.0;            ///< local_cut / (window * fine bin)^2
+    double signal_mean_um = 0.0;     ///< mean d_eq of the fitted signal component
+    double factor = 4.0;             ///< the cut is at factor x signal_mean_um
+    double bin_um = 2.0;             ///< effective fine bin (coarsened above the cap)
+    int window = 3;
+    std::int64_t dropped_molecules = 0;  ///< not in the masked tissue map
+    double dropped_fraction = 0.0;
+};
+
+/// Fit the two-normal model to the molecule-weighted distribution of the
+/// equivalent k-NN distance of every occupied fine cell and cut at
+/// `factor` x the signal mean. Applied only when the fit gives two distinct
+/// components and a cut of at least one molecule per window.
+MaskCut mask_cut(const FineGrid& fine, const ComponentParams& params);
+
+/// The 16 µm tissue map of the fine cells with a local count >=
+/// `cut.local_cut`, on the geometry of `all_molecules` (same bins, so the two
+/// are comparable). All-zero when the cut was not applied.
+DensityGrid masked_grid(const DensityGrid& all_molecules, const FineGrid& fine,
+                        const MaskCut& cut);
 
 /// The partition: one component id (1..n_components) per grid bin. Every
 /// coordinate maps to a bin (outside the grid: the nearest edge bin).
@@ -150,6 +240,9 @@ struct ComponentDetection {
     int n_debris = 0;                    ///< tissue pieces attached as debris
     std::int64_t debris_molecules = 0;
     std::int64_t background_molecules = 0;  ///< molecules in non-tissue bins
+    MaskCut mask;                        ///< the tissue-mask cut (applied or not)
+    int demoted_pieces = 0;              ///< significant pieces without dense tissue
+    std::int64_t demoted_molecules = 0;  ///< molecules of those pieces
     /// Pairs of components closer than 2 x gap: (a, b, distance), a < b.
     struct ClosePair { int a = 0, b = 0; double distance = 0; };
     std::vector<ClosePair> close_pairs;
@@ -160,6 +253,13 @@ struct ComponentDetection {
 /// Detect the components of a density grid.
 ComponentDetection detect_components(const DensityGrid& grid, const ComponentParams& params);
 
+/// The same, with the grid-only tissue mask: `grid` holds all molecules (the
+/// size rule and every molecule count), `fine` the 2 µm cells the mask is
+/// fitted on and applied to. With `fine == nullptr` or `!params.mask` the
+/// result equals detect_components(grid, params) exactly.
+ComponentDetection detect_components(const DensityGrid& grid, const FineGrid* fine,
+                                     const ComponentParams& params);
+
 /// Density grid of a point set (tests and in-memory data).
 DensityGrid density_grid_from_points(const std::vector<double>& x, const std::vector<double>& y,
                                      const ComponentParams& params);
@@ -168,8 +268,10 @@ DensityGrid density_grid_from_points(const std::vector<double>& x, const std::ve
 /// molecules `load_molecules` keeps (row filters, gene exclusion patterns and
 /// --min-molecules-per-gene) and, in the same pass, the dataset summary that
 /// `summarize_dataset` gives.
+/// With `fine` non-null, the same pass also fills the mask's fine grid.
 DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOptions& opts,
-                              const ComponentParams& params, DatasetSummary* summary = nullptr);
+                              const ComponentParams& params, DatasetSummary* summary = nullptr,
+                              FineGrid* fine = nullptr);
 
 /// Detection parameters from the user options.
 ComponentParams component_params(const ComponentOptions& opts);

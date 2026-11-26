@@ -298,8 +298,10 @@ static std::optional<TissueComponents> report_tissue_components(
         spdlog::info("Finding the tissue pieces (one pass over the input)...");
         DatasetSummary summary;
         const ComponentParams params = component_params(opts.components);
-        const DensityGrid grid = scan_density_grid(coordinates, opts.molecules, params, &summary);
-        const ComponentDetection det = detect_components(grid, params);
+        FineGrid fine;
+        const DensityGrid grid = scan_density_grid(
+            coordinates, opts.molecules, params, &summary, params.mask ? &fine : nullptr);
+        const ComponentDetection det = detect_components(grid, params.mask ? &fine : nullptr, params);
         const ComponentPeaks peaks = component_peaks(det, summary, n_threads, ncv_colors, plot,
                                                      opts.segmentation);
         const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -2595,6 +2597,7 @@ int main(int argc, char* argv[]) {
     bool run_skip_ncv_color = false;
     bool run_dry_run = false;
     bool run_no_components = false;
+    bool run_no_component_mask = false;
     std::string run_crop;
 
     run->add_option("coordinates", run_coordinates,
@@ -2665,6 +2668,9 @@ int main(int argc, char* argv[]) {
     run->add_flag("--no-components", run_no_components,
         "Do not look for disconnected tissue pieces: segment the whole dataset in one run "
         "(no components.png / components.json)");
+    run->add_flag("--no-component-mask", run_no_component_mask,
+        "Do not remove the sparse molecules of ambient RNA from the tissue map before the "
+        "pieces are linked (the mask is on by default)");
     run->add_option("--component-gap", opts.components.gap,
         "Tissue pieces closer than this (coordinate units, default 150) are one component");
     run->add_flag("--dry-run", run_dry_run,
@@ -2998,6 +3004,9 @@ int main(int argc, char* argv[]) {
             }
             if (run_no_components) {
                 opts.components.detect = false;
+            }
+            if (run_no_component_mask) {
+                opts.components.mask = false;
             }
             if (opts.components.detect &&
                 (!std::isfinite(opts.components.gap) || opts.components.gap <= 0)) {

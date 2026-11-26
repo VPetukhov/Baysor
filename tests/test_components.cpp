@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <numeric>
 #include <tuple>
@@ -652,19 +653,346 @@ TEST(Components, OptionsConfigAndDump) {
     const std::string dump = params_toml_string(def, "");
     EXPECT_EQ(dump.find("[components]"), std::string::npos);
 
+    // The tissue mask is on by default, so the default dump stays unchanged.
+    EXPECT_TRUE(def.components.mask);
+    EXPECT_TRUE(component_params(def.components).mask);
+
     TempDir tmp("components_cfg");
-    const std::string cfg = tmp.write("c.toml", "[components]\ndetect = false\ngap = 250\n");
+    const std::string cfg = tmp.write("c.toml", "[components]\ndetect = false\ngap = 250\nmask = false\n");
     const RunOptions opts = load_config(cfg, /*strict=*/true);
     EXPECT_FALSE(opts.components.detect);
     EXPECT_DOUBLE_EQ(opts.components.gap, 250.0);
+    EXPECT_FALSE(opts.components.mask);
     const std::string dump2 = params_toml_string(opts, "");
-    EXPECT_NE(dump2.find("[components]\ndetect = false\ngap = 250\n"), std::string::npos);
+    EXPECT_NE(dump2.find("[components]\ndetect = false\ngap = 250\nmask = false\n"), std::string::npos);
     // The dump reads back.
     const RunOptions again = load_config(tmp.write("d.toml", dump2), true);
     EXPECT_FALSE(again.components.detect);
     EXPECT_DOUBLE_EQ(again.components.gap, 250.0);
+    EXPECT_FALSE(again.components.mask);
     EXPECT_DOUBLE_EQ(component_params(opts.components).gap, 250.0);
+    EXPECT_FALSE(component_params(opts.components).mask);
+    // The mask alone is not a default either.
+    const RunOptions mask_off = load_config(tmp.write("e.toml", "[components]\nmask = false\n"), true);
+    EXPECT_FALSE(component_options_are_default(mask_off.components));
 }
+
+// ---------------------------------------------------------------------------
+// Grid-only tissue mask (REPORT-2 §3)
+// ---------------------------------------------------------------------------
+
+/// The 16 µm grid and the mask's 2 µm grid of the same molecules, from the same
+/// pass (the buffers scan_density_grid fills).
+struct BothGrids {
+    DensityGrid coarse;
+    FineGrid fine;
+};
+
+BothGrids grids_from_points(const Points& pts, const ComponentParams& params) {
+    DensityGridBuilder coarse(params.base_bin, params.max_bins);
+    FineGridBuilder fine(params.mask_bin, params.mask_max_bins);
+    for (std::size_t k = 0; k < pts.x.size(); ++k) {
+        coarse.add(pts.x[k], pts.y[k]);
+        fine.add(pts.x[k], pts.y[k]);
+    }
+    return BothGrids{coarse.finish(), fine.finish()};
+}
+
+ComponentDetection detect_masked(const Points& pts, const ComponentParams& params = ComponentParams{}) {
+    const BothGrids g = grids_from_points(pts, params);
+    return detect_components(g.coarse, &g.fine, params);
+}
+
+/// A 2 µm grid of `nx` x `ny` cells with `value(x / cell, y / cell)` molecules
+/// per cell.
+FineGrid fine_grid(std::int64_t nx, std::int64_t ny,
+                   const std::function<std::uint32_t(std::int64_t, std::int64_t)>& value) {
+    FineGrid g;
+    g.base_bin = 2.0;
+    g.nx = nx;
+    g.ny = ny;
+    g.counts.resize(static_cast<std::size_t>(nx * ny));
+    for (std::int64_t j = 0; j < ny; ++j) {
+        for (std::int64_t i = 0; i < nx; ++i) {
+            g.counts[static_cast<std::size_t>(j * nx + i)] = value(i, j);
+        }
+    }
+    return g;
+}
+
+/// A 16 µm grid of `nx` x `ny` bins with the given counts per bin.
+DensityGrid coarse_grid(std::int64_t nx, std::int64_t ny,
+                        const std::function<std::int64_t(std::int64_t, std::int64_t)>& value) {
+    DensityGrid g;
+    g.base_bin = 16.0;
+    g.nx = nx;
+    g.ny = ny;
+    g.counts.resize(static_cast<std::size_t>(nx * ny));
+    for (std::int64_t j = 0; j < ny; ++j) {
+        for (std::int64_t i = 0; i < nx; ++i) {
+            g.counts[static_cast<std::size_t>(j * nx + i)] = value(i, j);
+        }
+    }
+    return g;
+}
+
+TEST(ComponentsMask, CutLandsBetweenTwoModes) {
+    // Two modes: 7 molecules per 2 µm cell in a 200 x 200-cell block, and 1 in
+    // every third cell outside it. The dense mode's local count is 63, so the
+    // cut is ceil(63 / f^2) = 4 and the fitted signal mean is the dense mode's
+    // equivalent k-NN distance sqrt(k A / (pi * 63)).
+    const FineGrid fine = fine_grid(600, 600, [](std::int64_t i, std::int64_t j) {
+        if (i < 200 && j < 200) return std::uint32_t{7};
+        return (i + j) % 3 == 0 ? std::uint32_t{1} : std::uint32_t{0};
+    });
+    const ComponentParams params;
+    const MaskCut cut = mask_cut(fine, params);
+    ASSERT_TRUE(cut.applied);
+    const double d_dense = std::sqrt(params.mask_nn_k * 36.0 / (kPi * 63.0));
+    EXPECT_NEAR(cut.signal_mean_um, d_dense, 0.05 * d_dense);
+    EXPECT_EQ(cut.local_cut, 4);
+    EXPECT_NEAR(cut.rho_cut * 36.0, static_cast<double>(cut.local_cut), 1e-9);
+    EXPECT_DOUBLE_EQ(cut.factor, 4.0);
+    EXPECT_DOUBLE_EQ(cut.bin_um, 2.0);
+    // The sparse cells are dropped, the dense ones kept: the 16 µm grid of the
+    // dense block keeps 8 x 8 cells of 7 molecules, the sparse region keeps a
+    // fraction of its cells.
+    const DensityGrid all = coarse_grid(75, 75, [](std::int64_t, std::int64_t) { return 64; });
+    const DensityGrid masked = masked_grid(all, fine, cut);
+    EXPECT_EQ(masked.counts[0], 8 * 8 * 7);
+    // The sparse region (local count 3) is dropped entirely.
+    const std::size_t far = static_cast<std::size_t>(74 * 75 + 74);
+    EXPECT_EQ(masked.counts[far], 0u);
+}
+
+TEST(ComponentsMask, SingleModeIsNotApplied) {
+    // One local count everywhere: the fit returns a single component, so no
+    // mask is applied and the partition equals the unmasked one.
+    const FineGrid fine = fine_grid(160, 160, [](std::int64_t, std::int64_t) { return std::uint32_t{1}; });
+    const ComponentParams params;
+    const MaskCut cut = mask_cut(fine, params);
+    EXPECT_FALSE(cut.applied);
+    EXPECT_EQ(cut.local_cut, 0);
+    // A block of tissue with coarsened bins (the 16 µm grid is 20 x 20).
+    const DensityGrid coarse = coarse_grid(20, 20, [](std::int64_t i, std::int64_t j) {
+        return (i < 5 || i >= 15 || j < 5 || j >= 15) ? 0 : 300;
+    });
+    const ComponentDetection masked = detect_components(coarse, &fine, params);
+    const ComponentDetection plain = detect_components(coarse, params);
+    EXPECT_TRUE(masked.mask.computed);
+    EXPECT_FALSE(masked.mask.applied);
+    EXPECT_EQ(masked.map, plain.map);
+    EXPECT_EQ(masked.components.size(), plain.components.size());
+    for (std::size_t k = 0; k < masked.components.size(); ++k) {
+        EXPECT_EQ(masked.components[k].n_molecules, plain.components[k].n_molecules);
+        EXPECT_DOUBLE_EQ(masked.components[k].tissue_area, plain.components[k].tissue_area);
+    }
+    // The JSON gains the mask block (with "applied": false) and nothing else.
+    const std::string masked_json = components_json(masked, {});
+    EXPECT_NE(masked_json.find("\"mask\""), std::string::npos);
+    EXPECT_NE(masked_json.find("\"applied\": false"), std::string::npos);
+    EXPECT_EQ(components_json(plain, {}).find("\"mask\""), std::string::npos);
+}
+
+TEST(ComponentsMask, CloudOnTheGlassDoesNotJoinPieces) {
+    // Two discs of dense tissue 800 µm apart, in a cloud of 3 % of their
+    // density: one component without the mask, two with it (the cloud stays in
+    // the data but leaves the tissue map).
+    std::mt19937 rng(31);
+    Points pts;
+    add_rect(pts, rng, 0, 0, 600, 600, 2.0, 1);
+    add_rect(pts, rng, 800, 0, 1400, 600, 2.0, 2);
+    add_rect(pts, rng, -300, -300, 1700, 900, 0.06, 0);
+    const ComponentParams params;
+    const auto g = grids_from_points(pts, params);
+    const ComponentDetection plain = detect_components(g.coarse, nullptr, params);
+    const ComponentDetection masked = detect_components(g.coarse, &g.fine, params);
+    ASSERT_TRUE(masked.mask.applied);
+    EXPECT_EQ(plain.map.n_components, 1);
+    EXPECT_EQ(masked.map.n_components, 2);
+    const auto comps = piece_components(masked, pts);
+    ASSERT_EQ(comps.size(), 2u);
+    EXPECT_NE(comps.at(1), comps.at(2));
+    // The cloud is not removed from the data: a fraction of its cells leaves
+    // the tissue map, the rest is attached to the nearer disc.
+    EXPECT_GT(masked.mask.dropped_fraction, 0.0);
+    EXPECT_LT(masked.mask.dropped_fraction, 0.5);
+    EXPECT_EQ(masked.n_molecules(), static_cast<std::int64_t>(pts.x.size()));
+}
+
+/// The slide both rules are tested on: a dense reference blob (7 ± 3 molecules
+/// per 2 µm cell), a moderate second mode of the mask fit (3 molecules in every
+/// other cell) and a sparse piece or clump whose 16 µm bins sit between the
+/// mask cut and the dense threshold. `piece_molecules` is per 2 µm cell.
+struct RuleSlide {
+    static constexpr std::int64_t kNx = 240, kNy = 180;  // 16 µm bins
+
+    static bool in_blob(std::int64_t i, std::int64_t j) { return i >= 10 && i < 130 && j >= 10 && j < 130; }
+    static bool in_moderate(std::int64_t i, std::int64_t j) { return i >= 160 && i < 240 && j >= 10 && j < 110; }
+    static bool in_wide(std::int64_t i, std::int64_t j) { return i >= 160 && i < 204 && j >= 130 && j < 174; }
+    static bool in_small(std::int64_t i, std::int64_t j) { return i >= 160 && i < 196 && j >= 130 && j < 166; }
+
+    /// `wide`: the 44 x 44-bin clump of the dense-tissue rule; otherwise the
+    /// 36 x 36-bin piece of the size-rule test.
+    explicit RuleSlide(bool wide) : wide_(wide) {}
+
+    FineGrid fine() const {
+        return fine_grid(kNx * 8, kNy * 8, [this](std::int64_t i, std::int64_t j) {
+            const std::int64_t bi = i / 8, bj = j / 8, ci = i % 8, cj = j % 8;
+            if (in_blob(bi, bj)) return static_cast<std::uint32_t>(3 + (bi * 7 + bj * 11) % 6);
+            if (in_moderate(bi, bj)) return (ci + cj) % 2 == 0 ? std::uint32_t{3} : std::uint32_t{0};
+            const bool inside = wide_ ? in_wide(bi, bj) : in_small(bi, bj);
+            if (inside) {
+                // 30 molecules per 16 µm bin in clusters whose local count is
+                // above the cut, and isolated molecules the mask drops.
+                if ((ci < 3 && cj < 3) || (ci == 5 && cj == 5)) return std::uint32_t{3};
+                return (ci == 7 && cj == 0) ? std::uint32_t{3} : std::uint32_t{0};
+            }
+            return (i + j) % 6 == 0 ? std::uint32_t{1} : std::uint32_t{0};
+        });
+    }
+
+    /// The all-molecule grid: 352 molecules per blob bin, 96 per moderate bin
+    /// and 45 per bin of the piece (more than the 2 µm grid keeps).
+    DensityGrid coarse() const {
+        return coarse_grid(kNx, kNy, [this](std::int64_t i, std::int64_t j) -> std::int64_t {
+            if (in_blob(i, j)) return 352;
+            if (in_moderate(i, j)) return 96;
+            const bool inside = wide_ ? in_wide(i, j) : in_small(i, j);
+            return inside ? 45 : 0;
+        });
+    }
+
+  private:
+    bool wide_;
+};
+
+TEST(ComponentsMask, SizeRuleCountsAllMolecules) {
+    // A piece whose masked tissue holds 38 K molecules and whose all-molecule
+    // count is 58 K: the size rule reads the all-molecule grid, so the piece is
+    // a component; counting the masked molecules only makes it debris.
+    ComponentParams params;
+    params.mask_require_dense_tissue = false;  // this test isolates the size rule
+    const RuleSlide slide(/*wide=*/false);
+    const FineGrid fine = slide.fine();
+    const DensityGrid all = slide.coarse();
+    const MaskCut cut = mask_cut(fine, params);
+    ASSERT_TRUE(cut.applied);
+    const DensityGrid masked = masked_grid(all, fine, cut);
+    const ComponentDetection det = detect_components(all, &fine, params);
+    EXPECT_EQ(det.components.size(), 3u);  // the blob, the moderate region, the piece
+    std::int64_t piece_all = 0, piece_masked = 0, piece_tissue_bins = 0;
+    for (std::int64_t j = 0; j < RuleSlide::kNy; ++j) for (std::int64_t i = 0; i < RuleSlide::kNx; ++i) {
+        if (!RuleSlide::in_small(i, j)) continue;
+        const std::size_t b = static_cast<std::size_t>(j * RuleSlide::kNx + i);
+        piece_all += all.counts[b];
+        piece_masked += masked.counts[b];
+        if (masked.counts[b] >= det.tissue_threshold) ++piece_tissue_bins;
+    }
+    EXPECT_LT(piece_masked, 50000);
+    EXPECT_GT(piece_all, 50000);
+    EXPECT_EQ(piece_tissue_bins, 36 * 36);
+    // The same detection with the masked molecules as the size-rule source: the
+    // piece falls under the floor and becomes debris.
+    const ComponentDetection masked_only = detect_components(masked, &fine, params);
+    EXPECT_EQ(masked_only.components.size(), 2u);
+}
+
+TEST(ComponentsMask, PieceWithoutDenseTissueIsDebris) {
+    // A 44 x 44-bin clump of 30 molecules per bin (58 K molecules, 0.32 mm^2)
+    // passes the size rule but holds no tissue at the dense threshold: with the
+    // dense-tissue rule it joins the nearest component, without it, it is a
+    // component of its own.
+    const RuleSlide slide(/*wide=*/true);
+    const FineGrid fine = slide.fine();
+    const DensityGrid all = slide.coarse();
+    const ComponentParams params;
+    const ComponentDetection det = detect_components(all, &fine, params);
+    ASSERT_TRUE(det.mask.applied);
+    EXPECT_EQ(det.demoted_pieces, 1);
+    EXPECT_EQ(det.map.n_components, 2);
+    ComponentParams no_rule = params;
+    no_rule.mask_require_dense_tissue = false;
+    const ComponentDetection three = detect_components(all, &fine, no_rule);
+    EXPECT_EQ(three.demoted_pieces, 0);
+    EXPECT_EQ(three.map.n_components, 3);
+    EXPECT_GT(det.demoted_molecules, 50000);
+    EXPECT_LT(det.demoted_molecules, 3 * 50000);
+    // The demoted piece is reported in the log.
+    bool reported = false;
+    for (const auto& m : component_messages(det, {}, -1)) {
+        if (m.text.find("without the size rule's area of tissue at the dense threshold") != std::string::npos) {
+            reported = true;
+        }
+    }
+    EXPECT_TRUE(reported);
+}
+
+TEST(ComponentsMask, GridCapAndDeterminism) {
+    // The fine grid never exceeds the cap; a coarsened grid still gives a cut in
+    // coordinate units, and the mask does not depend on the row order.
+    const Points pts = four_pieces(33);
+    std::vector<std::size_t> perm(pts.x.size());
+    std::iota(perm.begin(), perm.end(), 0);
+    std::shuffle(perm.begin(), perm.end(), std::mt19937(34));
+    Points shuffled;
+    for (auto k : perm) shuffled.add(pts.x[k], pts.y[k], pts.piece[k]);
+    for (std::int64_t max_bins : {std::int64_t{1} << 26, std::int64_t{300}, std::int64_t{40}}) {
+        ComponentParams params;
+        params.mask_max_bins = max_bins;
+        const auto g = grids_from_points(pts, params);
+        const auto gs = grids_from_points(shuffled, params);
+        EXPECT_EQ(g.fine.counts, gs.fine.counts);
+        EXPECT_LE(g.fine.nx * g.fine.ny, max_bins);
+        EXPECT_EQ(g.fine.n_molecules(), static_cast<std::int64_t>(pts.x.size()));
+        const MaskCut cut = mask_cut(g.fine, params);
+        const MaskCut cut_shuffled = mask_cut(gs.fine, params);
+        EXPECT_EQ(cut.applied, cut_shuffled.applied);
+        EXPECT_EQ(cut.local_cut, cut_shuffled.local_cut);
+        EXPECT_DOUBLE_EQ(cut.signal_mean_um, cut_shuffled.signal_mean_um);
+        // The effective bin follows the coarsening level.
+        EXPECT_DOUBLE_EQ(cut.bin_um, params.mask_bin * std::ldexp(1.0, g.fine.level));
+        const DensityGrid m1 = masked_grid(g.coarse, g.fine, cut);
+        const DensityGrid m2 = masked_grid(gs.coarse, gs.fine, cut_shuffled);
+        EXPECT_EQ(m1.counts, m2.counts);
+        EXPECT_EQ(m1.nx, g.coarse.nx);
+        EXPECT_EQ(m1.ny, g.coarse.ny);
+        const ComponentDetection d1 = detect_components(g.coarse, &g.fine, params);
+        const ComponentDetection d2 = detect_components(gs.coarse, &gs.fine, params);
+        EXPECT_EQ(d1.map, d2.map);
+        EXPECT_EQ(components_json(d1, {}), components_json(d2, {}));
+        EXPECT_EQ(d1.demoted_pieces, d2.demoted_pieces);
+    }
+}
+
+TEST(ComponentsMask, JsonAndMessages) {
+    const Points pts = four_pieces(35);
+    ComponentParams params;
+    params.mask_require_dense_tissue = false;
+    const BothGrids g = grids_from_points(pts, params);
+    const ComponentDetection det = detect_components(g.coarse, &g.fine, params);
+    ASSERT_TRUE(det.mask.computed);
+    const std::string json = components_json(det, {});
+    EXPECT_NE(json.find("\"local_count_cut\""), std::string::npos);
+    EXPECT_NE(json.find("\"signal_mean_um\""), std::string::npos);
+    EXPECT_NE(json.find("\"dropped_fraction\""), std::string::npos);
+    bool mask_line = false;
+    for (const auto& m : component_messages(det, {}, -1)) {
+        if (m.text.find("Tissue mask: ") != std::string::npos &&
+            m.text.find("local count") != std::string::npos) {
+            mask_line = true;
+            EXPECT_FALSE(m.warning);
+        }
+    }
+    EXPECT_TRUE(mask_line);
+    // The mask option off: no mask block, and the plain detection's JSON.
+    ComponentParams off = params;
+    off.mask = false;
+    const ComponentDetection plain = detect_components(g.coarse, &g.fine, off);
+    EXPECT_FALSE(plain.mask.computed);
+    EXPECT_EQ(components_json(plain, {}).find("\"mask\""), std::string::npos);
+}
+
 
 #if !defined(_WIN32) && defined(BAYSOR_CLI_PATH)
 
@@ -695,6 +1023,52 @@ TEST(ComponentsCli, RunWritesMapAndTableIndependentOfThreads) {
     EXPECT_EQ(json[0], json[1]);
     const ComponentMap m = ComponentMap::from_json(json[0]);
     EXPECT_EQ(m.n_components, 4);
+}
+
+TEST(ComponentsCli, NoComponentMaskTurnsTheMaskOff) {
+    TempDir tmp("components_mask_cli");
+    const Points pts = four_pieces(20);
+    const std::string f = write_csv(tmp, "m.csv", pts, false);
+    const std::string on = tmp.file("on"), off = tmp.file("off");
+    setenv("BAYSOR_TEST_FAIL_AT", "load", 1);
+    auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 -o '" + on + "'");
+    EXPECT_NE(r.exit_code, 0);
+    r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --no-component-mask -o '" + off + "'");
+    unsetenv("BAYSOR_TEST_FAIL_AT");
+    EXPECT_NE(r.exit_code, 0);
+    const std::string json_on = read_text_file(std::filesystem::path(on) / "components.json");
+    const std::string json_off = read_text_file(std::filesystem::path(off) / "components.json");
+    ASSERT_FALSE(json_on.empty());
+    ASSERT_FALSE(json_off.empty());
+    EXPECT_NE(json_on.find("\"local_count_cut\""), std::string::npos) << json_on;
+    EXPECT_EQ(json_off.find("\"mask\""), std::string::npos) << json_off;
+    const std::string log_on = read_text_file(std::filesystem::path(on) / "segmentation_log.log");
+    const std::string log_off = read_text_file(std::filesystem::path(off) / "segmentation_log.log");
+    EXPECT_NE(log_on.find("Tissue mask: "), std::string::npos) << log_on;
+    EXPECT_EQ(log_off.find("Tissue mask: "), std::string::npos) << log_off;
+    EXPECT_EQ(ComponentMap::from_json(json_on).n_components,
+              ComponentMap::from_json(json_off).n_components);
+}
+
+TEST(ComponentsCli, ResumeReproducesTheMap) {
+    // The mask is a function of the kept molecules and the parameters, so a
+    // resumed run finds the same cut and writes the same components.json.
+    TempDir tmp("components_resume");
+    const Points pts = four_pieces(21);
+    const std::string f = write_csv(tmp, "m.csv", pts, false);
+    const std::string out = tmp.file("out");
+    std::string json[2];
+    for (int run = 0; run < 2; ++run) {
+        setenv("BAYSOR_TEST_FAIL_AT", "load", 1);
+        const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 -o '" + out + "'" +
+                                    (run == 0 ? "" : " --resume"));
+        unsetenv("BAYSOR_TEST_FAIL_AT");
+        EXPECT_NE(r.exit_code, 0);
+        json[run] = read_text_file(std::filesystem::path(out) / "components.json");
+        ASSERT_FALSE(json[run].empty()) << r.out << r.err;
+    }
+    EXPECT_EQ(json[0], json[1]);
+    EXPECT_NE(json[0].find("\"local_count_cut\""), std::string::npos);
 }
 
 TEST(ComponentsCli, DryRunPrintsTableAndWritesNothing) {

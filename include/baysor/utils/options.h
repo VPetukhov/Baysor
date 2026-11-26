@@ -149,6 +149,7 @@ bool qc_options_are_default(const QcOptions& opts);
 struct ComponentOptions {
     bool detect = true;    ///< `--no-components` / `detect = false` turns it off
     double gap = 150.0;    ///< `--component-gap`: pieces closer than this are one component
+    bool mask = true;      ///< `--no-component-mask` / `mask = false` turns the tissue mask off
 };
 
 /// True when every `[components]` option is still at its default value (the

@@ -6,6 +6,7 @@
 #include <limits>
 #include <map>
 #include <numeric>
+#include <optional>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -31,6 +32,12 @@ std::int64_t base_bin_index(double v, double base_bin) {
 
 // Floor division by 2^level (arithmetic shift).
 std::int64_t shift_down(std::int64_t v, int level) { return v >> level; }
+
+// Floor division by a positive divisor (C++ division truncates towards zero).
+std::int64_t floor_div(std::int64_t v, std::int64_t d) {
+    const std::int64_t q = v / d;
+    return (v % d != 0 && ((v < 0) != (d < 0))) ? q - 1 : q;
+}
 
 std::int64_t bbox_bins(std::int64_t min_i, std::int64_t max_i, std::int64_t min_j,
                        std::int64_t max_j, int level) {
@@ -60,6 +67,8 @@ DensityGridBuilder::DensityGridBuilder(double base_bin, std::int64_t max_bins)
 std::int64_t DensityGridBuilder::base_index(double v) const { return base_bin_index(v, base_bin_); }
 
 void DensityGridBuilder::add(double x, double y) { add_base(base_index(x), base_index(y)); }
+
+void DensityGridBuilder::add_binned(std::int64_t i0, std::int64_t j0) { add_base(i0, j0); }
 
 void DensityGridBuilder::add_pending(double x, double y, int gene, std::int64_t gene_count,
                                      std::int64_t min_count) {
@@ -173,15 +182,382 @@ DensityGrid density_grid_from_points(const std::vector<double>& x, const std::ve
     return builder.finish();
 }
 
+// ============================================================================
+// Fine grid (the mask)
+// ============================================================================
+
+double FineGrid::bin_size() const { return base_bin * std::ldexp(1.0, level); }
+
+std::int64_t FineGrid::n_molecules() const {
+    return std::accumulate(counts.begin(), counts.end(), std::int64_t{0},
+                           [](std::int64_t a, std::uint32_t c) { return a + c; });
+}
+
+FineGridBuilder::FineGridBuilder(double base_bin, std::int64_t max_bins)
+    : base_bin_(base_bin), max_bins_(std::max<std::int64_t>(max_bins, 1)) {
+    if (!(base_bin > 0) || !std::isfinite(base_bin)) {
+        throw std::invalid_argument("component detection: the mask bin size must be positive");
+    }
+}
+
+std::int64_t FineGridBuilder::base_index(double v) const { return base_bin_index(v, base_bin_); }
+
+void FineGridBuilder::add(double x, double y) { add_base(base_index(x), base_index(y)); }
+
+void FineGridBuilder::add_binned(std::int64_t i0, std::int64_t j0) { add_base(i0, j0); }
+
+void FineGridBuilder::add_base(std::int64_t i0, std::int64_t j0) {
+    if (!any_) {
+        any_ = true;
+        min_i0_ = max_i0_ = i0;
+        min_j0_ = max_j0_ = j0;
+    } else if (i0 < min_i0_ || i0 > max_i0_ || j0 < min_j0_ || j0 > max_j0_) {
+        min_i0_ = std::min(min_i0_, i0);
+        max_i0_ = std::max(max_i0_, i0);
+        min_j0_ = std::min(min_j0_, j0);
+        max_j0_ = std::max(max_j0_, j0);
+        while (bbox_bins(min_i0_, max_i0_, min_j0_, max_j0_, level_) > max_bins_) coarsen();
+    }
+    const std::int64_t i = shift_down(i0, level_), j = shift_down(j0, level_);
+    if (i < cap_ox_ || i >= cap_ox_ + cap_w_ || j < cap_oy_ || j >= cap_oy_ + cap_h_) grow(i, j);
+    auto& c = cap_counts_[static_cast<std::size_t>((j - cap_oy_) * cap_w_ + (i - cap_ox_))];
+    c = c == std::numeric_limits<std::uint32_t>::max() ? c : c + 1;  // saturate
+}
+
+void FineGridBuilder::coarsen() {
+    ++level_;
+    if (cap_w_ == 0) return;
+    const std::int64_t ox = shift_down(cap_ox_, 1), oy = shift_down(cap_oy_, 1);
+    const std::int64_t w = shift_down(cap_ox_ + cap_w_ - 1, 1) - ox + 1;
+    const std::int64_t h = shift_down(cap_oy_ + cap_h_ - 1, 1) - oy + 1;
+    std::vector<std::uint32_t> counts(static_cast<std::size_t>(w * h), 0);
+    for (std::int64_t j = 0; j < cap_h_; ++j) {
+        for (std::int64_t i = 0; i < cap_w_; ++i) {
+            const std::uint32_t c = cap_counts_[static_cast<std::size_t>(j * cap_w_ + i)];
+            if (c == 0) continue;
+            const std::int64_t ni = shift_down(cap_ox_ + i, 1) - ox;
+            const std::int64_t nj = shift_down(cap_oy_ + j, 1) - oy;
+            auto& t = counts[static_cast<std::size_t>(nj * w + ni)];
+            const std::uint64_t sum = static_cast<std::uint64_t>(t) + c;
+            t = sum > std::numeric_limits<std::uint32_t>::max()
+                    ? std::numeric_limits<std::uint32_t>::max() : static_cast<std::uint32_t>(sum);
+        }
+    }
+    cap_ox_ = ox; cap_oy_ = oy; cap_w_ = w; cap_h_ = h;
+    cap_counts_.swap(counts);
+}
+
+void FineGridBuilder::grow(std::int64_t i, std::int64_t j) {
+    std::int64_t x0, x1, y0, y1;
+    if (cap_w_ == 0) {
+        x0 = i - 32; x1 = i + 32; y0 = j - 32; y1 = j + 32;
+    } else {
+        x0 = cap_ox_; x1 = cap_ox_ + cap_w_ - 1; y0 = cap_oy_; y1 = cap_oy_ + cap_h_ - 1;
+        const std::int64_t sx = std::max<std::int64_t>(32, cap_w_ / 2);
+        const std::int64_t sy = std::max<std::int64_t>(32, cap_h_ / 2);
+        if (i < x0) x0 = i - sx;
+        if (i > x1) x1 = i + sx;
+        if (j < y0) y0 = j - sy;
+        if (j > y1) y1 = j + sy;
+    }
+    if ((x1 - x0 + 1) * (y1 - y0 + 1) > 2 * max_bins_ + 4096) {
+        x0 = std::min(cap_w_ ? cap_ox_ : i, i);
+        x1 = std::max(cap_w_ ? cap_ox_ + cap_w_ - 1 : i, i);
+        y0 = std::min(cap_h_ ? cap_oy_ : j, j);
+        y1 = std::max(cap_h_ ? cap_oy_ + cap_h_ - 1 : j, j);
+    }
+    const std::int64_t w = x1 - x0 + 1, h = y1 - y0 + 1;
+    std::vector<std::uint32_t> counts(static_cast<std::size_t>(w * h), 0);
+    for (std::int64_t r = 0; r < cap_h_; ++r) {
+        std::copy_n(cap_counts_.begin() + r * cap_w_, cap_w_,
+                    counts.begin() + (cap_oy_ + r - y0) * w + (cap_ox_ - x0));
+    }
+    cap_ox_ = x0; cap_oy_ = y0; cap_w_ = w; cap_h_ = h;
+    cap_counts_.swap(counts);
+}
+
+FineGrid FineGridBuilder::finish() const {
+    FineGrid g;
+    g.base_bin = base_bin_;
+    g.level = level_;
+    if (!any_) return g;
+    g.origin_x = shift_down(min_i0_, level_);
+    g.origin_y = shift_down(min_j0_, level_);
+    g.nx = shift_down(max_i0_, level_) - g.origin_x + 1;
+    g.ny = shift_down(max_j0_, level_) - g.origin_y + 1;
+    g.counts.assign(static_cast<std::size_t>(g.nx * g.ny), 0);
+    for (std::int64_t j = 0; j < g.ny; ++j) {
+        std::copy_n(cap_counts_.begin() + (g.origin_y + j - cap_oy_) * cap_w_ + (g.origin_x - cap_ox_),
+                    g.nx, g.counts.begin() + j * g.nx);
+    }
+    return g;
+}
+
+// ============================================================================
+// Tissue mask: the cut
+// ============================================================================
+
+namespace {
+
+/// Local (window x window) sums of the fine grid, edge cells repeated outside
+/// the grid, as in the prototype of REPORT-2 §2.5. One array of the grid size
+/// plus a scratch column; the sums saturate at the count type's maximum.
+std::vector<std::uint32_t> local_count_sums(const FineGrid& fine, int window) {
+    const int r = std::max(window, 1) / 2;
+    const int w = 2 * r + 1;
+    const std::int64_t nx = fine.nx, ny = fine.ny;
+    const std::size_t n = static_cast<std::size_t>(nx * ny);
+    const double umax = static_cast<double>(std::numeric_limits<std::uint32_t>::max());
+    auto saturate = [umax](std::uint64_t s) {
+        return s > static_cast<std::uint64_t>(umax) ? std::numeric_limits<std::uint32_t>::max()
+                                                    : static_cast<std::uint32_t>(s);
+    };
+    std::vector<std::uint32_t> local(n, 0);
+    if (n == 0) return local;
+    // Rows, then columns; both passes repeat the edge cell.
+    for (std::int64_t j = 0; j < ny; ++j) {
+        const std::uint32_t* row = fine.counts.data() + static_cast<std::size_t>(j * nx);
+        std::uint32_t* out = local.data() + static_cast<std::size_t>(j * nx);
+        for (std::int64_t i = 0; i < nx; ++i) {
+            std::uint64_t s = 0;
+            for (int d = -r; d <= r; ++d) {
+                s += row[std::clamp<std::int64_t>(i + d, 0, nx - 1)];
+            }
+            out[i] = saturate(s);
+        }
+    }
+    if (r > 0) {
+        std::vector<std::uint32_t> col(static_cast<std::size_t>(ny)), sum(static_cast<std::size_t>(ny));
+        for (std::int64_t i = 0; i < nx; ++i) {
+            for (std::int64_t j = 0; j < ny; ++j) col[static_cast<std::size_t>(j)] = local[static_cast<std::size_t>(j * nx + i)];
+            for (std::int64_t j = 0; j < ny; ++j) {
+                std::uint64_t s = 0;
+                for (int d = -r; d <= r; ++d) {
+                    s += col[static_cast<std::size_t>(std::clamp<std::int64_t>(j + d, 0, ny - 1))];
+                }
+                sum[static_cast<std::size_t>(j)] = saturate(s);
+            }
+            for (std::int64_t j = 0; j < ny; ++j) local[static_cast<std::size_t>(j * nx + i)] = sum[static_cast<std::size_t>(j)];
+        }
+    }
+    return local;
+}
+
+/// Two-normal mixture fitted to a weighted histogram of values (the plain EM
+/// of conf_core.fit_two_component, the prototype of REPORT-2 §2.5: Baysor's
+/// q10/q90 initialisation, sigma = (q90 - q10) / 4, values above q90 + 3 sigma
+/// dropped as outliers, convergence on the means at 1e-4, at most 1000
+/// iterations). `values` are (x, weight) pairs; the signal is the component
+/// with the smaller mean.
+struct WeightedTwoNormal {
+    bool two_components = false;  ///< false: one mode (or a failed fit)
+    double mu_signal = 0.0;
+    double mu_noise = 0.0;
+};
+
+WeightedTwoNormal fit_two_normals(std::vector<std::pair<double, double>> values) {
+    WeightedTwoNormal result;
+    std::sort(values.begin(), values.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    double total = 0.0;
+    std::size_t distinct = 0;
+    double previous = 0.0;
+    for (const auto& [x, w] : values) {
+        total += w;
+        if (distinct == 0 || x != previous) {
+            ++distinct;
+            previous = x;
+        }
+    }
+    if (!(total > 0.0) || distinct < 2) return result;
+    auto quantile = [&](double p) {
+        const double target = p * total;
+        double acc = 0.0;
+        for (const auto& [x, w] : values) {
+            acc += w;
+            if (acc >= target) return x;
+        }
+        return values.back().first;
+    };
+    const double q10 = quantile(0.10), q90 = quantile(0.90);
+    const double init_std = std::max((q90 - q10) / 4.0, 1e-12);
+    const double outlier_threshold = q90 + 3.0 * init_std;
+    std::vector<std::pair<double, double>> kept;
+    kept.reserve(values.size());
+    for (const auto& v : values) {
+        if (v.first <= outlier_threshold) kept.push_back(v);
+    }
+    if (kept.empty()) return result;
+    double mu[2] = {q10, q90}, sigma[2] = {init_std, init_std}, pi[2] = {0.5, 0.5};
+    auto normal_pdf = [](double x, double m, double s) {
+        const double d = x - m;
+        return std::exp(-0.5 * d * d / (s * s)) / (s * std::sqrt(2.0 * 3.14159265358979323846));
+    };
+    for (int iter = 0; iter < 1000; ++iter) {
+        double new_pi[2] = {0.0, 0.0}, new_mu[2] = {0.0, 0.0}, new_var[2] = {0.0, 0.0};
+        double n[2] = {0.0, 0.0};
+        for (const auto& [x, w] : kept) {
+            const double p0 = pi[0] * normal_pdf(x, mu[0], sigma[0]);
+            const double p1 = pi[1] * normal_pdf(x, mu[1], sigma[1]);
+            const double s = p0 + p1;
+            const double a0 = s > 0.0 ? p0 / s : 0.5, a1 = s > 0.0 ? p1 / s : 0.5;
+            n[0] += a0 * w;
+            n[1] += a1 * w;
+            new_mu[0] += a0 * w * x;
+            new_mu[1] += a1 * w * x;
+        }
+        for (int c = 0; c < 2; ++c) {
+            new_mu[c] = n[c] > 0.0 ? new_mu[c] / n[c] : 0.0;
+            new_pi[c] = n[c] / std::max(n[0] + n[1], 1e-30);
+        }
+        for (const auto& [x, w] : kept) {
+            const double p0 = pi[0] * normal_pdf(x, mu[0], sigma[0]);
+            const double p1 = pi[1] * normal_pdf(x, mu[1], sigma[1]);
+            const double s = p0 + p1;
+            const double a0 = s > 0.0 ? p0 / s : 0.5, a1 = s > 0.0 ? p1 / s : 0.5;
+            new_var[0] += a0 * w * (x - new_mu[0]) * (x - new_mu[0]);
+            new_var[1] += a1 * w * (x - new_mu[1]) * (x - new_mu[1]);
+        }
+        double new_sigma[2];
+        for (int c = 0; c < 2; ++c) {
+            const double var = n[c] > 0.0 ? new_var[c] / n[c] : 0.0;
+            new_sigma[c] = std::max(std::sqrt(std::max(var, 0.0)), 1e-12);
+        }
+        const double diff = std::max(
+            std::abs(new_mu[0] - mu[0]) / std::max(std::abs(mu[0]), 1e-20),
+            std::abs(new_mu[1] - mu[1]) / std::max(std::abs(mu[1]), 1e-20));
+        for (int c = 0; c < 2; ++c) {
+            mu[c] = new_mu[c];
+            sigma[c] = new_sigma[c];
+            pi[c] = new_pi[c];
+        }
+        if (diff < 1e-4) break;
+    }
+    if (mu[0] > mu[1]) {  // signal = the shorter distance (denser cells)
+        std::swap(mu[0], mu[1]);
+        std::swap(sigma[0], sigma[1]);
+    }
+    if (!(std::isfinite(mu[0]) && std::isfinite(mu[1])) || !(mu[0] > 0.0) ||
+        !(mu[1] > mu[0])) {
+        return result;  // degenerate: no two distinct components
+    }
+    result.two_components = true;
+    result.mu_signal = mu[0];
+    result.mu_noise = mu[1];
+    return result;
+}
+
+} // namespace
+
+MaskCut mask_cut(const FineGrid& fine, const ComponentParams& params) {
+    MaskCut cut;
+    cut.factor = params.mask_cut_factor;
+    cut.window = std::max(params.mask_window, 1) | 1;
+    cut.bin_um = fine.bin_size();
+    if (fine.counts.empty() || fine.n_molecules() == 0) return cut;
+    const std::vector<std::uint32_t> local = local_count_sums(fine, cut.window);
+    // The molecule-weighted distribution of the local counts: every molecule
+    // contributes its cell's local count.
+    std::vector<std::pair<std::uint32_t, std::uint64_t>> hist;
+    std::uint32_t max_local = 0;
+    for (const auto& c : local) max_local = std::max(max_local, c);
+    if (max_local <= (std::uint32_t{1} << 20)) {
+        std::vector<std::uint64_t> weight(static_cast<std::size_t>(max_local) + 1, 0);
+        for (std::size_t b = 0; b < local.size(); ++b) {
+            if (fine.counts[b] == 0) continue;
+            weight[local[b]] += fine.counts[b];
+        }
+        for (std::uint32_t l = 0; l <= max_local; ++l) {
+            if (weight[l] > 0) hist.emplace_back(l, weight[l]);
+        }
+    } else {  // a very dense slide: only the distinct counts
+        std::map<std::uint32_t, std::uint64_t> sparse;
+        for (std::size_t b = 0; b < local.size(); ++b) {
+            if (fine.counts[b] == 0) continue;
+            sparse[local[b]] += fine.counts[b];
+        }
+        for (const auto& [l, w] : sparse) hist.emplace_back(l, w);
+    }
+    if (hist.size() < 2) return cut;  // one local count: a single mode
+    const double area = static_cast<double>(cut.window) * cut.bin_um *
+                        static_cast<double>(cut.window) * cut.bin_um;
+    std::vector<std::pair<double, double>> values;
+    values.reserve(hist.size());
+    for (const auto& [l, w] : hist) {
+        values.emplace_back(std::sqrt(params.mask_nn_k * area /
+                                      (3.14159265358979323846 * static_cast<double>(l))),
+                            static_cast<double>(w));
+    }
+    const WeightedTwoNormal fit = fit_two_normals(std::move(values));
+    if (!fit.two_components) return cut;
+    const double d_cut = fit.mu_signal * std::max(cut.factor, 1e-9);
+    const double rho = params.mask_nn_k / (3.14159265358979323846 * d_cut * d_cut);
+    if (!(rho > 0.0) || !std::isfinite(rho)) return cut;
+    const std::int64_t l_cut = static_cast<std::int64_t>(std::ceil(rho * area - 1e-9));
+    if (l_cut < 1) return cut;
+    cut.applied = true;
+    cut.local_cut = l_cut;
+    cut.rho_cut = static_cast<double>(l_cut) / area;
+    cut.signal_mean_um = fit.mu_signal;
+    return cut;
+}
+
+DensityGrid masked_grid(const DensityGrid& all_molecules, const FineGrid& fine,
+                        const MaskCut& cut) {
+    DensityGrid g = all_molecules;
+    g.counts.assign(all_molecules.counts.size(), 0);
+    if (!cut.applied || cut.local_cut < 1 || fine.counts.empty()) return g;
+    const std::vector<std::uint32_t> local = local_count_sums(fine, cut.window);
+    const double fine_bin = fine.bin_size(), coarse_bin = all_molecules.bin_size();
+    const std::int64_t cells_per_coarse = static_cast<std::int64_t>(
+        std::llround(coarse_bin / fine_bin));
+    for (std::int64_t j = 0; j < fine.ny; ++j) {
+        for (std::int64_t i = 0; i < fine.nx; ++i) {
+            const std::size_t b = static_cast<std::size_t>(j * fine.nx + i);
+            if (local[b] < static_cast<std::uint32_t>(std::min<std::int64_t>(
+                                   cut.local_cut, std::numeric_limits<std::uint32_t>::max()))) {
+                continue;
+            }
+            // The fine cell lies inside one coarse bin (the fine cell divides
+            // the coarse one; see scan_density_grid).
+            const std::int64_t ci = floor_div(fine.origin_x + i, std::max<std::int64_t>(cells_per_coarse, 1)) -
+                                    all_molecules.origin_x;
+            const std::int64_t cj = floor_div(fine.origin_y + j, std::max<std::int64_t>(cells_per_coarse, 1)) -
+                                    all_molecules.origin_y;
+            if (ci < 0 || ci >= all_molecules.nx || cj < 0 || cj >= all_molecules.ny) continue;
+            g.counts[static_cast<std::size_t>(cj * all_molecules.nx + ci)] += fine.counts[b];
+        }
+    }
+    return g;
+}
+
 DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOptions& opts,
-                              const ComponentParams& params, DatasetSummary* summary) {
+                              const ComponentParams& params, DatasetSummary* summary, FineGrid* fine) {
     DensityGridBuilder builder(params.base_bin, params.max_bins);
+    std::optional<FineGridBuilder> fine_builder;
+    // The fine grid's base cells divide the density grid's base cells.
+    const double ratio = params.base_bin / params.mask_bin;
+    const std::int64_t cells_per_bin = static_cast<std::int64_t>(std::llround(ratio));
+    if (fine) {
+        if (cells_per_bin < 1 || std::abs(ratio - static_cast<double>(cells_per_bin)) > 1e-9) {
+            throw std::invalid_argument("component detection: the mask bin must divide the density bin");
+        }
+        fine_builder.emplace(params.mask_bin, params.mask_max_bins);
+    }
     const auto excluded = gene_exclusion_predicate(opts.exclude_genes);
     struct GeneState { int id; bool excluded; std::int64_t count; };
     std::unordered_map<std::string, GeneState> genes;
     const std::int64_t min_count = std::max(opts.min_molecules_per_gene, 1);
     bool has_z = false;
     std::int64_t n_rows = 0;
+    // Molecules of a gene that has not reached --min-molecules-per-gene yet,
+    // held by their fine base-cell indices (8 bytes per molecule); the same
+    // cell index gives both grids' cells, so nothing is stored twice.
+    const bool hold = fine_builder.has_value();
+    std::vector<std::vector<std::pair<std::int64_t, std::int64_t>>> pending;
+    auto add_fine = [&](std::int64_t i0, std::int64_t j0) {
+        builder.add_binned(floor_div(i0, cells_per_bin), floor_div(j0, cells_per_bin));
+        if (fine_builder) fine_builder->add_binned(i0, j0);
+    };
 
     // Same rows and gene filters as summarize_dataset / load_molecules: empty
     // gene names are skipped, excluded genes are counted but not kept, and a
@@ -198,7 +574,24 @@ DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOption
         GeneState& g = it->second;
         ++g.count;
         if (g.excluded) return;
-        builder.add_pending(row.x, row.y, g.id, g.count, min_count);
+        if (!hold) {
+            builder.add_pending(row.x, row.y, g.id, g.count, min_count);
+            return;
+        }
+        if (g.count < min_count) {
+            if (static_cast<std::size_t>(g.id) >= pending.size()) {
+                pending.resize(static_cast<std::size_t>(g.id) + 1);
+            }
+            pending[static_cast<std::size_t>(g.id)].emplace_back(
+                fine_builder->base_index(row.x), fine_builder->base_index(row.y));
+            return;
+        }
+        if (g.count == min_count && static_cast<std::size_t>(g.id) < pending.size()) {
+            for (const auto& [pi, pj] : pending[static_cast<std::size_t>(g.id)]) add_fine(pi, pj);
+            std::vector<std::pair<std::int64_t, std::int64_t>>().swap(
+                pending[static_cast<std::size_t>(g.id)]);
+        }
+        add_fine(fine_builder->base_index(row.x), fine_builder->base_index(row.y));
     }, &n_rows);
 
     if (summary) {
@@ -211,12 +604,14 @@ DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOption
             summary->n_molecules += g.count;
         }
     }
+    if (fine_builder) *fine = fine_builder->finish();
     return builder.finish();
 }
 
 ComponentParams component_params(const ComponentOptions& opts) {
     ComponentParams p;
     p.gap = opts.gap;
+    p.mask = opts.mask;
     return p;
 }
 
@@ -396,13 +791,18 @@ struct TissuePieces {
     std::vector<std::int64_t> bins;         ///< per piece
     std::vector<std::uint8_t> significant;  ///< per piece: not debris
     std::int64_t largest_bins = 0;
+    double min_area = 0;                    ///< the area floor of this partition
 };
 
-TissuePieces find_tissue_pieces(const DensityGrid& grid, const ComponentParams& params, double threshold) {
+TissuePieces find_tissue_pieces(const DensityGrid& grid, const ComponentParams& params, double threshold,
+                                const std::vector<std::int64_t>* molcounts = nullptr) {
     const std::int64_t nx = grid.nx, ny = grid.ny;
     const std::size_t n = static_cast<std::size_t>(nx * ny);
     const double bin = grid.bin_size();
     const auto& counts = grid.counts;
+    // Molecules per piece: from the all-molecule grid when given (the mask only
+    // shapes the tissue map; no molecule is removed from the data).
+    const std::vector<std::int64_t>& molc = molcounts ? *molcounts : counts;
 
     // A tissue bin reaches the threshold itself and on average over its 3 x 3
     // neighbourhood (bins outside the grid count as empty): a glass bin that
@@ -468,13 +868,14 @@ TissuePieces find_tissue_pieces(const DensityGrid& grid, const ComponentParams& 
             }
             const std::int32_t p = root_piece[static_cast<std::size_t>(root)];
             tp.piece[b] = p;
-            tp.molecules[static_cast<std::size_t>(p)] += counts[b];
+            tp.molecules[static_cast<std::size_t>(p)] += molc[b];
             ++tp.bins[static_cast<std::size_t>(p)];
         }
     }
     tp.largest_bins = tp.bins.empty() ? 0 : *std::max_element(tp.bins.begin(), tp.bins.end());
     const double min_area = std::min(params.min_component_area,
                                      params.min_component_area_fraction * static_cast<double>(tp.largest_bins) * bin * bin);
+    tp.min_area = min_area;
     const double min_molecules = std::min(params.min_component_molecule_fraction * static_cast<double>(grid.n_molecules()),
                                           static_cast<double>(params.min_component_molecules));
     tp.significant.resize(tp.bins.size());
@@ -492,34 +893,60 @@ TissuePieces find_tissue_pieces(const DensityGrid& grid, const ComponentParams& 
 } // namespace
 
 ComponentDetection detect_components(const DensityGrid& grid, const ComponentParams& params) {
+    return detect_components(grid, nullptr, params);
+}
+
+ComponentDetection detect_components(const DensityGrid& grid_all, const FineGrid* fine,
+                                     const ComponentParams& params) {
     ComponentDetection det;
     det.params = params;
-    det.grid = grid;
-    det.map.base_bin = grid.base_bin;
-    det.map.level = grid.level;
-    det.map.origin_x = grid.origin_x;
-    det.map.origin_y = grid.origin_y;
-    det.map.nx = grid.nx;
-    det.map.ny = grid.ny;
-    const std::int64_t nx = grid.nx, ny = grid.ny;
+    det.grid = grid_all;
+    det.map.base_bin = grid_all.base_bin;
+    det.map.level = grid_all.level;
+    det.map.origin_x = grid_all.origin_x;
+    det.map.origin_y = grid_all.origin_y;
+    det.map.nx = grid_all.nx;
+    det.map.ny = grid_all.ny;
+    const std::int64_t nx = grid_all.nx, ny = grid_all.ny;
     const std::size_t n = static_cast<std::size_t>(nx * ny);
-    if (n == 0 || grid.n_molecules() == 0) {
+    if (n == 0 || grid_all.n_molecules() == 0) {
         det.map.nx = det.map.ny = 0;
         return det;
     }
     if (n > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
         throw std::invalid_argument("component detection: grid too large");
     }
-    const double bin = grid.bin_size();
-    const auto& counts = grid.counts;
+    const double bin = grid_all.bin_size();
+    // All molecules: every molecule count and the size rule read this grid.
+    const auto& counts = grid_all.counts;
+    // The tissue map: the all-molecule grid, or the grid-only mask of it. The
+    // masked grid has the same bins, so the two are comparable.
+    DensityGrid masked;
+    const DensityGrid* signal = &grid_all;
+    if (fine != nullptr && params.mask && !fine->counts.empty()) {
+        det.mask = mask_cut(*fine, params);
+        det.mask.computed = true;
+        if (det.mask.applied) {
+            masked = masked_grid(grid_all, *fine, det.mask);
+            if (masked.counts.size() == counts.size()) {
+                signal = &masked;
+                det.mask.dropped_molecules = grid_all.n_molecules() - masked.n_molecules();
+                det.mask.dropped_fraction = static_cast<double>(det.mask.dropped_molecules) /
+                                            static_cast<double>(grid_all.n_molecules());
+            } else {
+                det.mask.applied = false;
+            }
+        }
+    }
+    const std::vector<std::int64_t>& sig_counts = signal->counts;
 
     // Reference density: the bin count of the median molecule. Robust to any
     // amount of empty glass, as long as most molecules are in tissue.
     {
         std::vector<std::int64_t> occupied;
-        for (auto c : counts) if (c > 0) occupied.push_back(c);
+        for (auto c : sig_counts) if (c > 0) occupied.push_back(c);
         std::sort(occupied.begin(), occupied.end());
-        const std::int64_t total = grid.n_molecules();
+        const std::int64_t total = signal->n_molecules();
         std::int64_t acc = 0;
         for (auto c : occupied) {
             acc += c;
@@ -528,11 +955,37 @@ ComponentDetection detect_components(const DensityGrid& grid, const ComponentPar
     }
     det.tissue_threshold = std::max(params.tissue_fraction * det.reference_count,
                                     static_cast<double>(params.tissue_min_count));
-    const TissuePieces tp = find_tissue_pieces(grid, params, det.tissue_threshold);
+    const TissuePieces tp = find_tissue_pieces(*signal, params, det.tissue_threshold, &counts);
     const std::vector<std::int32_t>& piece = tp.piece;
     const std::vector<std::int64_t>& piece_molecules = tp.molecules;
-    const std::vector<std::uint8_t>& significant = tp.significant;
-    const std::int64_t largest = tp.largest_bins;
+    std::vector<std::uint8_t> significant = tp.significant;
+    det.dense_threshold = std::max(params.dense_factor * params.tissue_fraction * det.reference_count,
+                                   static_cast<double>(params.tissue_min_count));
+    const TissuePieces dense = find_tissue_pieces(*signal, params, det.dense_threshold);
+    // No component without dense tissue: a piece must hold at least the size
+    // rule's minimum area of tissue at the dense-check threshold (10 % of the
+    // reference); a clump of ambient RNA (or dust) that passes the size rule
+    // at the low threshold is debris, not a piece. The molecule floor of the
+    // size rule is not applied here: the sparse cores of a TMA keep only part
+    // of their molecules above the dense threshold.
+    if (det.mask.applied && params.mask_require_dense_tissue) {
+        std::vector<std::int64_t> dense_bins(significant.size(), 0);
+        for (std::size_t b = 0; b < n; ++b) {
+            const std::int32_t p = piece[b];
+            if (p >= 0 && dense.piece[b] >= 0) ++dense_bins[static_cast<std::size_t>(p)];
+        }
+        for (std::size_t p = 0; p < significant.size(); ++p) {
+            if (!significant[p]) continue;
+            if (static_cast<double>(dense_bins[p]) * bin * bin >= tp.min_area) continue;
+            significant[p] = 0;
+            ++det.demoted_pieces;
+            det.demoted_molecules += piece_molecules[p];
+        }
+    }
+    std::int64_t largest = tp.largest_bins;
+    bool any_significant = false;
+    for (std::size_t p = 0; p < significant.size(); ++p) any_significant |= significant[p] != 0;
+    if (!any_significant) largest = 0;
     for (std::size_t p = 0; p < piece_molecules.size(); ++p) {
         if (!significant[p]) {
             ++det.n_debris;
@@ -553,18 +1006,19 @@ ComponentDetection detect_components(const DensityGrid& grid, const ComponentPar
         }
     }
 
-    // No tissue at all (e.g. a handful of molecules): one component.
+    // No tissue at all (e.g. a handful of molecules, or every piece demoted):
+    // one component.
     if (largest == 0) {
         det.map.n_components = 1;
         det.map.labels.assign(n, 1);
         ComponentInfo c;
         c.id = 1;
-        c.n_molecules = grid.n_molecules();
+        c.n_molecules = grid_all.n_molecules();
         bool first = true;
         for (std::int64_t j = 0; j < ny; ++j) for (std::int64_t i = 0; i < nx; ++i) {
             if (counts[static_cast<std::size_t>(j * nx + i)] == 0) continue;
-            const double x0 = static_cast<double>(grid.origin_x + i) * bin;
-            const double y0 = static_cast<double>(grid.origin_y + j) * bin;
+            const double x0 = static_cast<double>(grid_all.origin_x + i) * bin;
+            const double y0 = static_cast<double>(grid_all.origin_y + j) * bin;
             if (first) { c.mol_x_min = x0; c.mol_x_max = x0 + bin; c.mol_y_min = y0; c.mol_y_max = y0 + bin; first = false; }
             c.mol_x_min = std::min(c.mol_x_min, x0); c.mol_x_max = std::max(c.mol_x_max, x0 + bin);
             c.mol_y_min = std::min(c.mol_y_min, y0); c.mol_y_max = std::max(c.mol_y_max, y0 + bin);
@@ -611,8 +1065,8 @@ ComponentDetection detect_components(const DensityGrid& grid, const ComponentPar
             const std::size_t b = static_cast<std::size_t>(j * nx + i);
             const std::size_t k = static_cast<std::size_t>(det.map.labels[b] - 1);
             ComponentInfo& c = det.components[k];
-            const double x0 = static_cast<double>(grid.origin_x + i) * bin;
-            const double y0 = static_cast<double>(grid.origin_y + j) * bin;
+            const double x0 = static_cast<double>(grid_all.origin_x + i) * bin;
+            const double y0 = static_cast<double>(grid_all.origin_y + j) * bin;
             c.n_molecules += counts[b];
             if (counts[b] > 0) {
                 if (!has_mol[k]) {
@@ -640,10 +1094,7 @@ ComponentDetection detect_components(const DensityGrid& grid, const ComponentPar
     // one component are dense tissue joined by sparse tissue, which is not
     // split (a split through tissue would change the segmentation of the
     // cells there); they are reported instead.
-    det.dense_threshold = std::max(params.dense_factor * params.tissue_fraction * det.reference_count,
-                                   static_cast<double>(params.tissue_min_count));
     {
-        const TissuePieces dense = find_tissue_pieces(grid, params, det.dense_threshold);
         std::vector<char> counted(dense.bins.size(), 0);
         for (std::size_t b = 0; b < n; ++b) {
             const std::int32_t p = dense.piece[b];
@@ -667,8 +1118,8 @@ ComponentDetection detect_components(const DensityGrid& grid, const ComponentPar
                                  (static_cast<double>(j) - cj) * (static_cast<double>(j) - cj);
                 if (d < best[k]) {
                     best[k] = d;
-                    det.components[k].label_x = (static_cast<double>(grid.origin_x + i) + 0.5) * bin;
-                    det.components[k].label_y = (static_cast<double>(grid.origin_y + j) + 0.5) * bin;
+                    det.components[k].label_x = (static_cast<double>(grid_all.origin_x + i) + 0.5) * bin;
+                    det.components[k].label_y = (static_cast<double>(grid_all.origin_y + j) + 0.5) * bin;
                 }
             }
         }
@@ -711,7 +1162,7 @@ ComponentDetection detect_components(const DensityGrid& grid, const ComponentPar
         }
         if (d < 2.0 * params.gap) det.close_pairs.push_back({key.first, key.second, d});
     }
-    det.grid = grid;
+    det.grid = grid_all;
     return det;
 }
 
@@ -793,6 +1244,35 @@ std::vector<ComponentMessage> component_messages(const ComponentDetection& det,
     std::vector<ComponentMessage> out;
     const double bin = det.grid.bin_size();
     const double total = static_cast<double>(std::max<std::int64_t>(det.n_molecules(), 1));
+    if (det.mask.computed) {
+        std::string line = "Tissue mask: ";
+        if (det.mask.applied) {
+            line += std::to_string(det.mask.window) + "x" + std::to_string(det.mask.window) +
+                    " local count >= " + std::to_string(det.mask.local_cut) + " (" +
+                    fmt_double("%.3g", det.mask.rho_cut) + " molecules/um^2, equivalent distance " +
+                    fmt_double("%.2f", det.mask.factor * det.mask.signal_mean_um) + " um, signal mean " +
+                    fmt_double("%.2f", det.mask.signal_mean_um) + " um, f = " +
+                    fmt_double("%g", det.mask.factor) + "), " +
+                    fmt_double("%.1f", 100.0 * det.mask.dropped_fraction) +
+                    "% of the molecules dropped from the tissue map.";
+            if (det.mask.bin_um > det.params.mask_bin * (1.0 + 1e-9)) {
+                line += " The slide is too large for " + fmt_double("%g", det.params.mask_bin) +
+                        " um cells: the mask was fitted on " + fmt_double("%g", det.mask.bin_um) +
+                        " um cells.";
+            }
+        } else {
+            line += "not applied (the local-density fit has one component); the tissue map is "
+                    "the all-molecule one.";
+        }
+        out.push_back({false, line});
+        if (det.demoted_pieces > 0) {
+            out.push_back({false, "Tissue mask: " + std::to_string(det.demoted_pieces) +
+                           " piece(s) without the size rule's area of tissue at the dense threshold (" +
+                           fmt_double("%g", 100.0 * det.params.dense_factor * det.params.tissue_fraction) +
+                           "% of the reference density) joined the nearest component (" +
+                           format_count(det.demoted_molecules) + " molecules): debris, not a piece."});
+        }
+    }
     if (det.n_molecules() > 0 && bin > det.params.gap / 2) {
         out.push_back({true, "Tissue pieces: the density bins (" + fmt_double("%g", bin) +
                       ") are coarse for the gap threshold (" + fmt_double("%g", det.params.gap) +
@@ -891,6 +1371,20 @@ std::string components_json(const ComponentDetection& det, const ComponentPeaks&
         {"components", comps},
         {"close_pairs", close},
     };
+    if (det.mask.computed) {
+        doc["mask"] = {
+            {"applied", det.mask.applied},
+            {"local_count_cut", det.mask.local_cut},
+            {"rho_cut", det.mask.rho_cut},
+            {"signal_mean_um", det.mask.signal_mean_um},
+            {"factor", det.mask.factor},
+            {"bin", det.mask.bin_um},
+            {"window", det.mask.window},
+            {"dropped_fraction", det.mask.dropped_fraction},
+            {"demoted_pieces", det.demoted_pieces},
+            {"demoted_molecules", det.demoted_molecules},
+        };
+    }
     // Indented, except the map, whose run-length list is one line.
     std::string text = doc.dump(1);
     text.resize(text.size() - 2);  // "\n}"
