@@ -1079,6 +1079,22 @@ TEST(ComponentsCli, DryRunPrintsTableAndWritesNothing) {
     auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 -o '" + out + "' --dry-run");
     EXPECT_EQ(r.exit_code, 0) << r.err;
     EXPECT_NE(r.out.find("Tissue pieces: 4 components"), std::string::npos) << r.out;
+    // The dry run sees the same pieces as the run: the same table title and the
+    // same tissue-mask line (the mask is fitted in the counting pass).
+    {
+        const std::string run_out = tmp.file("run");
+        setenv("BAYSOR_TEST_FAIL_AT", "load", 1);
+        const auto rr = run_cli(tmp, "run '" + f + "' -m 5 -s 5 -o '" + run_out + "'");
+        unsetenv("BAYSOR_TEST_FAIL_AT");
+        EXPECT_NE(rr.exit_code, 0);
+        const std::string log = read_text_file(std::filesystem::path(run_out) / "segmentation_log.log");
+        const std::string title = log.substr(log.find("Tissue pieces: "),
+                                            log.find('\n', log.find("Tissue pieces: ")) - log.find("Tissue pieces: "));
+        EXPECT_NE(r.out.find(title), std::string::npos) << r.out << "\n--- log ---\n" << log;
+        EXPECT_EQ(r.out.find("Tissue mask: ") != std::string::npos,
+                  log.find("Tissue mask: ") != std::string::npos)
+            << r.out << "\n--- log ---\n" << log;
+    }
     EXPECT_FALSE(std::filesystem::exists(out));
     r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --dry-run --no-components");
     EXPECT_EQ(r.exit_code, 0) << r.err;

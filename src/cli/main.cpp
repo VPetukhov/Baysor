@@ -2103,8 +2103,10 @@ static int dry_run(
     std::optional<ComponentDetection> components;
     if (opts.components.detect) {
         const ComponentParams params = component_params(opts.components);
-        components = detect_components(
-            scan_density_grid(coordinates, opts.molecules, params, &summary), params);
+        FineGrid fine;
+        const DensityGrid grid = scan_density_grid(
+            coordinates, opts.molecules, params, &summary, params.mask ? &fine : nullptr);
+        components = detect_components(grid, params.mask ? &fine : nullptr, params);
     } else {
         summary = summarize_dataset(coordinates, opts.molecules);
     }
