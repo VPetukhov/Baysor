@@ -78,6 +78,9 @@ KNOWN_IDENTIFIERS = {
     # fields of components.json (output_files.md)
     "tissue_bbox", "molecule_bbox", "close_pairs", "dense_pieces", "dense_threshold",
     "reference_count", "tissue_threshold", "label_position",
+    # the mask block of components.json
+    "local_count_cut", "rho_cut", "signal_mean_um", "dropped_fraction",
+    "demoted_pieces", "demoted_molecules",
     # fields of the components block of run_info.json (split runs)
     "cell_offset", "max_cell_label",
     # vendor column, manifest and file names of the platform presets (platforms.md)

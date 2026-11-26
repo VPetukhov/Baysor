@@ -232,6 +232,9 @@ styles:
    "nearest_distance": 496.0, "predicted_peak_bytes": 590778031.0},
   {"id": 2, "...": "..."}
  ],
+ "mask": {"applied": true, "local_count_cut": 13, "rho_cut": 0.361, "signal_mean_um": 4.20,
+          "factor": 4.0, "bin": 2.0, "window": 3, "dropped_fraction": 0.018,
+          "demoted_pieces": 0, "demoted_molecules": 0},
  "close_pairs": [],
  "map": {"base_bin":16.0,"level":0,"bin":16.0,"origin":[0,0],"shape":[112,57],"n_components":2,"labels_rle":[1,37,2,75,1,37,"..."]}
 }
@@ -248,6 +251,17 @@ dense tissue joined only by sparse tissue, kept together). `close_pairs` lists
 the components closer than twice the gap threshold. `reference_count` is the
 bin count of the median molecule; bins with at least `tissue_threshold`
 molecules (alone and on average over their 3 × 3 neighbourhood) are tissue.
+
+`mask` is the [ambient-RNA mask](resources.md#tissue-pieces) and is absent when
+the mask is off (`--no-component-mask`). `local_count_cut` keeps the 2 µm cells
+whose local count (over `window` × `window` cells of `bin` units) reaches it,
+`rho_cut` is that count as molecules per square unit, `signal_mean_um` the mean
+equivalent neighbour distance of the fitted signal component (the cut is at
+`factor` times it), `dropped_fraction` the share of molecules it removes from
+the tissue map, and `demoted_pieces` / `demoted_molecules` the pieces that
+passed the size rule but held no dense tissue and joined the nearest component.
+`applied` is false when the fit found a single density mode; the partition is
+then the unmasked one.
 
 `map` is the partition: a grid of `shape[0] × shape[1]` bins of size
 `bin = base_bin × 2^level`, stored row by row (x fastest) as pairs

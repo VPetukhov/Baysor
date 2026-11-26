@@ -90,6 +90,7 @@ also apply to `preview` and `segfree`.
 | `--dry-run` | off | Predict peak memory, CPU and wall time for these inputs and exit without segmenting; for a dataset with several tissue pieces, the peak of the largest one. `run` only. |
 | `--component-gap` | `150` | Tissue pieces whose tissue comes closer than this (coordinate units) are one [component](resources.md#tissue-pieces). `run` only. |
 | `--no-components` | off | Do not look for [disconnected tissue pieces](resources.md#tissue-pieces): segment the whole dataset in one run (no [split](resources.md#split-runs)), no `components.png` / `components.json`. `run` only. |
+| `--no-component-mask` | off | Keep the mask off: the sparse molecules of an ambient-RNA cloud are not removed from the tissue map before the pieces are linked, so a cloud on the glass may join separate pieces (see [tissue pieces](resources.md#tissue-pieces)). `run` only. |
 
 See [Large datasets and resources](resources.md).
 

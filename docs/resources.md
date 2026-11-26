@@ -376,6 +376,39 @@ How the pieces are found:
   to the component whose tissue starts first in row-major order (smaller y,
   then smaller x).
 
+**The ambient-RNA mask** (`[components] mask`, on by default; `--no-component-mask`
+keeps it off) removes sparse molecules from the tissue map before the pieces are
+linked, so that a cloud of ambient RNA on the glass does not join pieces that are
+otherwise apart. It is fitted on a 2-unit count grid that the same streaming pass
+fills, and it uses nothing else:
+
+- every 2-unit cell gets its local count, the sum over its 3 × 3 neighbourhood
+  (36 square units);
+- the local count becomes an equivalent nearest-neighbour distance
+  `d = sqrt(k · 36 / (π · local count))` with `k = 20`;
+- Baysor's two-normal model is fitted to the distribution of `d` over the
+  molecules (each molecule counts with its cell's value), and the mask keeps the
+  cells whose local count is at least the one at **four times the mean `d` of the
+  signal component** — i.e. roughly the cells denser than a sixteenth of the
+  tissue density;
+- the tissue map is the sum of the kept cells, so the reference density, the
+  tissue threshold, the linking and the dense check all run on it. The size rule
+  still counts *all* molecules of a piece's tissue bins: no molecule is removed
+  from the data, only from the map;
+- a piece must also hold at least the size rule's area of tissue at the
+  dense-check threshold (10 % of the reference); a clump of ambient RNA that
+  passes the size rule is debris and joins the nearest component;
+- if the fit gives a single component (a slide with one density mode), the mask
+  is not applied and the partition is the unmasked one; the log says so.
+
+On the benchmark slides the mask leaves one piece on the Xenium Prime ovarian,
+breast and lung sections and on all four whole Atera slides (only the sparse
+fringe is trimmed), keeps the two cores that a strand of tissue joins as one
+piece, and separates the five cores that an ambient cloud joins on the
+glioblastoma tissue microarray. Its cost is the 4-byte-per-cell fine grid
+(121 MB on the largest Atera slide, 170 MB on the tissue microarray) and two
+passes over it after the input pass; the input pass itself is unchanged.
+
 The component of a molecule is a function of its x and y only: it does not
 depend on the row order of the input or on the number of threads.
 
@@ -404,7 +437,9 @@ extra pass over the input before loading, as long as reading the coordinate
 and gene columns once: 0.5 s for 2 M molecules, about 4 minutes for the
 1.2 × 10⁹ molecules of an Atera kidney slide. Its own memory is the bin grid
 (8 bytes per bin: 2.6 MiB for the kidney's 330,000 bins, 32 MiB at the 4 M
-bin cap) and the gene list; the reader's decoded batches come on top, as in
+bin cap) and the gene list, plus the mask's 2-unit grid (4 bytes per cell, up
+to 268 MB at its 67 M-cell cap: 170 MB on the tissue microarray, 121 MB on the
+largest Atera slide); the reader's decoded batches come on top, as in
 `--dry-run`.
 
 `--no-components` (or `[components] detect = false` in the config) turns the

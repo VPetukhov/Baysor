@@ -48,6 +48,17 @@ All notable changes to the C++ line of Baysor are documented here.
   components; `--dry-run` reports the split and predicts the largest
   component's peak. A dataset with one component, or a run with
   `--no-components` / `[components] detect = false`, is unchanged.
+- An ambient-RNA cloud on the glass no longer joins tissue pieces. The same
+  streaming pass also fills a 2 µm count grid; the two-normal fit of Baysor's
+  noise model on the equivalent k-NN distance of every cell's 3 × 3 local count
+  gives a cut at four times the signal mean, and the tissue map is rebuilt from
+  the cells above it, so only the sparse molecules leave the map (the size rule
+  still counts all molecules, and no molecule is removed from the data). A
+  piece must also hold the size rule's area of tissue at the dense-check
+  threshold, so a clump of ambient RNA is debris. On by default; the log names
+  the cut, `[components] mask = false` / `--no-component-mask` turns it off
+  (then the partition is exactly the previous one), and a slide with a single
+  density mode is unchanged. `components.json` gains the `mask` block.
 
 ### Performance
 
