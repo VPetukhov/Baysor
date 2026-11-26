@@ -430,9 +430,10 @@ Two files go into the output directory:
   component of any coordinate can be looked up; see
   [Output file formats](output_files.md#componentsjson).
 
-`--dry-run` prints the same table after the resource estimate; it computes
-the density map in the pass that counts the molecules, so the dry run takes
-no longer, and it writes no files, as always. In a run the detection is one
+`--dry-run` prints the same table (and the same mask line) after the resource
+estimate; it computes the density map and the mask's fine grid in the pass that
+counts the molecules, so the dry run costs what the run's detection costs, and
+it writes no files, as always. In a run the detection is one
 extra pass over the input before loading, as long as reading the coordinate
 and gene columns once: 0.5 s for 2 M molecules, about 4 minutes for the
 1.2 × 10⁹ molecules of an Atera kidney slide. Its own memory is the bin grid
