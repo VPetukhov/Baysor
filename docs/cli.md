@@ -22,8 +22,10 @@ Xenium `experiment.xenium` manifest, or one platform flag instead. See
 | `--xenium` | — | Xenium output bundle (directory with `experiment.xenium`, or its transcript file): columns, `qv >= 20`, control filters, `-m 50`, prior `:cell_id`. Replaces the coordinates argument; for `run` the only positional argument is then the prior (`none`: no prior). |
 | `--cosmx` | — | CosMx flat-file directory or `*_tx_file.csv[.gz]`: columns, pixel size, control filters, prior `:cell_ID` per FOV. |
 | `--merscope` | — | MERSCOPE region directory or `detected_transcripts.csv`: columns, `Blank-*` filter, prior `:cell_id`. |
-| `--coordinate-scale` | `1` | Micrometres per x/y unit of the input (e.g. pixel size); coordinate bounds and the scale are in micrometres. |
-| `--z-coordinate-scale` | `1` (or preset spacing) | Multiplier for z only, before bounds/crop; CosMx 0.8 µm and MERSCOPE 1.5 µm per plane. Use `1` for already-micron z. |
+
+The coordinate scales are config keys only: set `[molecules] coordinate_scale`
+and `z_coordinate_scale` in a config file. The platform flags set them to the
+vendor values; see [z coordinates](platforms.md#z-coordinates-in-micrometres).
 
 | Option | Default | Meaning |
 | --- | --- | --- |

@@ -469,11 +469,15 @@ TEST(PlatformSummary, LogLineAndExplicitArguments) {
     EXPECT_TRUE(contains(line, "Detected CosMx flat-file export (pre-AtoMx); using Lung5_Rep1_tx_file.csv")) << line;
     EXPECT_TRUE(contains(line, "prior :cell_ID (unassigned '0', ids per fov")) << line;
     const auto args = baysor::platform_explicit_args(p, true, false);
-    for (const char* part : {":cell_ID -x x_global_px -y y_global_px -z z -g target", "--coordinate-scale 0.18",
+    for (const char* part : {":cell_ID -x x_global_px -y y_global_px -z z -g target",
+                             "Scales are config keys, not CLI flags: [molecules] coordinate_scale = 0.18, z_coordinate_scale = 0.8",
                              "--exclude-genes 'NegPrb*,Negative*,SystemControl*,FalseCode*'",
                              "--unassigned-prior-label=0", "--prior-fov-column fov"}) {
         EXPECT_TRUE(contains(args, part)) << args;
     }
+    // The coordinate scales have no CLI flags.
+    EXPECT_FALSE(contains(args, "--coordinate-scale")) << args;
+    EXPECT_FALSE(contains(args, "--z-coordinate-scale")) << args;
     EXPECT_FALSE(contains(baysor::platform_explicit_args(p, false, false), "cell_ID"));
 }
 
@@ -512,6 +516,20 @@ TEST(PlatformCli, FlagConflictsAndPositionals) {
     EXPECT_FALSE(fs::exists(tmp.path / "out"));
 }
 
+// The coordinate scales are config keys only: their CLI flags are gone.
+TEST(PlatformCli, RemovedScaleFlagsAreRejected) {
+    TempDir tmp("platform_scales_gone");
+    const std::string cosmx = "'" + (kData / "cosmx_legacy").string() + "'";
+    for (const char* sub : {"run", "preview", "segfree"}) {
+        for (const char* flag : {"--coordinate-scale=2", "--z-coordinate-scale 2"}) {
+            const auto r = run_cli(tmp, std::string(sub) + " --cosmx " + cosmx + " " + flag);
+            EXPECT_NE(r.exit_code, 0) << sub << " " << flag;
+            EXPECT_TRUE(contains(r.out + r.err, "was not expected"))
+                << sub << " " << flag << "\n" << r.out << r.err;
+        }
+    }
+}
+
 TEST(PlatformCli, DryRunLogsDetectionAndEquivalentArguments) {
     TempDir tmp("platform_dry");
     const auto r = run_cli(tmp, "run --cosmx='" + (kData / "cosmx_atomx").string() + "' --dry-run -o '" +
@@ -519,7 +537,7 @@ TEST(PlatformCli, DryRunLogsDetectionAndEquivalentArguments) {
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     EXPECT_TRUE(contains(r.out, "Detected CosMx AtoMx flat-file export")) << r.out;
     EXPECT_TRUE(contains(r.out, "Equivalent explicit arguments:")) << r.out;
-    EXPECT_TRUE(contains(r.out, "--coordinate-scale 0.12028")) << r.out;
+    EXPECT_TRUE(contains(r.out, "coordinate_scale = 0.12028")) << r.out;
 }
 
 TEST(PlatformCli, PresetRunEqualsExplicitRun) {
@@ -528,8 +546,13 @@ TEST(PlatformCli, PresetRunEqualsExplicitRun) {
     const std::string common = " -m 5 --min-molecules-per-gene 1 --iters 20 --no-checkpoints -t 1";
     const auto a = run_cli(tmp, "run --cosmx '" + tx.string() + "'" + common + " -o '" + tmp.file("preset") + "'");
     ASSERT_EQ(a.exit_code, 0) << a.out << a.err;
+    // The scales are config keys only, so the explicit equivalent passes them
+    // in a config file.
+    const auto units = tmp.write("units.toml",
+                                 "[molecules]\ncoordinate_scale = 0.18\nz_coordinate_scale = 0.8\n");
     const auto b = run_cli(tmp, "run '" + tx.string() + "' :cell_ID -x x_global_px -y y_global_px -z z -g target "
-                                "--coordinate-scale 0.18 --z-coordinate-scale 0.8 --exclude-genes 'NegPrb*,Negative*,SystemControl*,FalseCode*' "
+                                "-c '" + units + "' "
+                                "--exclude-genes 'NegPrb*,Negative*,SystemControl*,FalseCode*' "
                                 "--prior-segmentation-confidence 0.5 --unassigned-prior-label 0 "
                                 "--prior-fov-column fov" + common + " -o '" + tmp.file("explicit") + "'");
     ASSERT_EQ(b.exit_code, 0) << b.out << b.err;

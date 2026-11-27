@@ -1927,7 +1927,9 @@ int main(int argc, char* argv[]) {
             "Number of worker threads (default: OMP_NUM_THREADS, "
             "then the number of physical CPU cores)");
     };
-    // --xenium/--merscope/--cosmx PATH and --coordinate-scale.
+    // --xenium/--merscope/--cosmx PATH. The coordinate scales are config
+    // keys only (`[molecules] coordinate_scale`, `z_coordinate_scale`): the
+    // presets set them and a config file overrides them.
     std::string platform_path_arg;  // the value is used through the pre-scan
     auto add_platform_options = [&](CLI::App* sub) {
         auto* xenium = sub->add_option("--xenium", platform_path_arg,
@@ -1947,12 +1949,6 @@ int main(int argc, char* argv[]) {
             "Replaces the coordinates argument");
         for (auto* a : {xenium, merscope, cosmx, atera})
             for (auto* b : {xenium, merscope, cosmx, atera}) if (a != b) a->excludes(b);
-        sub->add_option("--coordinate-scale", opts.molecules.coordinate_scale,
-            "Micrometres per x/y coordinate unit of the input, e.g. the pixel size "
-            "(default: 1; coordinate bounds are in micrometres)")->check(CLI::PositiveNumber);
-        sub->add_option("--z-coordinate-scale", opts.molecules.z_coordinate_scale,
-            "Micrometres per z coordinate unit (default: 1, or platform plane spacing; "
-            "use 1 for already-micron z)")->check(CLI::PositiveNumber);
     };
 
     // Stain images for the HTML reports (run --plot, preview).

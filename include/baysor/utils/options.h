@@ -43,10 +43,11 @@ struct MoleculeInputOptions {
     double z_min = -std::numeric_limits<double>::infinity();
     double z_max =  std::numeric_limits<double>::infinity();
     /// Micrometres per input coordinate unit, applied to x and y on loading
-    /// (`--coordinate-scale`, config `coordinate_scale`; CosMx pixel exports).
-    /// Coordinate bounds (`--x-min`, ...) are in the scaled units.
+    /// (config `[molecules] coordinate_scale` only, no CLI flag; CosMx pixel
+    /// exports). Coordinate bounds (`--x-min`, ...) are in the scaled units.
     double coordinate_scale = 1.0;
-    /// Multiplier for z only (e.g. micrometres per vendor z-plane index).
+    /// Multiplier for z only (e.g. micrometres per vendor z-plane index);
+    /// config `[molecules] z_coordinate_scale` only, no CLI flag.
     double z_coordinate_scale = 1.0;
     /// Drop invalid input rows and continue instead of stopping when too many
     /// rows are broken (`--ignore-input-errors`, config `ignore_input_errors`).

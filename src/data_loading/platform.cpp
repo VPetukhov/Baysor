@@ -168,8 +168,9 @@ bool tiff_decodable(const fs::path& path, std::string& why) {
 /// Explicit unit-bearing columns beat legacy index names. A fractional value
 /// in the first decoded batch is also evidence of a converted table: vendor
 /// plane indices are integers (even when stored as float). Integer-only crops
-/// are ambiguous; the log states the assumption and --z-coordinate-scale 1
-/// overrides it. Do not assume x/y in microns implies z is too.
+/// are ambiguous; the log states the assumption and `[molecules]
+/// z_coordinate_scale = 1` overrides it. Do not assume x/y in microns implies
+/// z is too.
 void set_z_units(PlatformPreset& p, const std::vector<TableColumn>& columns,
                  const std::string& index_column, double step) {
     for (const auto& name : {index_column + "_um", std::string("z_um")}) {
@@ -186,7 +187,8 @@ void set_z_units(PlatformPreset& p, const std::vector<TableColumn>& columns,
     } else {
         p.z_coordinate_scale = step;
         p.z_coordinate_note = "plane index x " + format_number(step) +
-            " um (vendor spacing; override with --z-coordinate-scale, use 1 for already-micron z)";
+            " um (vendor spacing; override with [molecules] z_coordinate_scale, "
+            "use 1 for already-micron z)";
     }
 }
 
@@ -700,12 +702,6 @@ std::string platform_explicit_args(const PlatformPreset& preset, bool with_prior
     if (preset.min_qv >= 0.0) {
         a.insert(a.end(), {"--qv-column", preset.qv_col, "--min-qv", format_number(preset.min_qv)});
     }
-    if (preset.coordinate_scale != 1.0) {
-        a.insert(a.end(), {"--coordinate-scale", format_number(preset.coordinate_scale)});
-    }
-    if (preset.z_coordinate_scale != 1.0) {
-        a.insert(a.end(), {"--z-coordinate-scale", format_number(preset.z_coordinate_scale)});
-    }
     a.insert(a.end(), {"--exclude-genes", shell_word(preset.exclude_genes),
                        "--min-molecules-per-gene", std::to_string(preset.min_molecules_per_gene),
                        "-m", std::to_string(preset.min_molecules_per_cell)});
@@ -726,6 +722,16 @@ std::string platform_explicit_args(const PlatformPreset& preset, bool with_prior
     }
     std::string out;
     for (const auto& w : a) out += (out.empty() ? "" : " ") + w;
+    // The coordinate scales have no CLI flags: they are config keys only.
+    std::string scales;
+    if (preset.coordinate_scale != 1.0) {
+        scales = "coordinate_scale = " + format_number(preset.coordinate_scale);
+    }
+    if (preset.z_coordinate_scale != 1.0) {
+        if (!scales.empty()) scales += ", ";
+        scales += "z_coordinate_scale = " + format_number(preset.z_coordinate_scale);
+    }
+    if (!scales.empty()) out += ". Scales are config keys, not CLI flags: [molecules] " + scales;
     return out;
 }
 
