@@ -70,11 +70,10 @@ baysor::MoleculeData make_molecules() {
 TEST(MoleculeOrder, RemovedConfigKeyIsAnUnknownKey) {
     TempDir tmp("morder_cfg");
     // A config that still has the removed key takes the generic unknown-key
-    // path: a warning, or an error with --strict-config.
+    // path: an error.
     const std::string config = tmp.write("c.toml", "[molecules]\nmolecule_order = \"input\"\n");
-    EXPECT_THROW_MSG(baysor::load_config(config, /*strict=*/true), std::runtime_error,
+    EXPECT_THROW_MSG(baysor::load_config(config), std::runtime_error,
                      "Unknown config key 'molecule_order' in [molecules]");
-    EXPECT_NO_THROW(baysor::load_config(config));
     // And the parameter dump never mentions the order.
     baysor::RunOptions defaults;
     EXPECT_EQ(baysor::params_toml_string(defaults, "").find("molecule_order"), std::string::npos);

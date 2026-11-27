@@ -47,10 +47,10 @@ for a template listing every key with its default.
 Missing keys keep their defaults. Use `key = value` lines in the sections
 below; quote strings and use `true` / `false` for booleans. `#` starts a
 comment. Invalid numeric or boolean values cause an error. Unknown sections
-and keys are reported with a warning and a did-you-mean suggestion (dashed
-Julia-era keys such as `min-molecules-per-cell` are matched against
-`min_molecules_per_cell`); pass `--strict-config` to turn the warning into an
-error. See [Unknown sections and keys](#unknown-sections-and-keys).
+and keys are an error with a did-you-mean suggestion (dashed Julia-era keys
+such as `min-molecules-per-cell` are matched against
+`min_molecules_per_cell`). See
+[Unknown sections and keys](#unknown-sections-and-keys).
 
 Derived defaults use integer division and `m = max(min_molecules_per_cell, 3)`.
 
@@ -168,9 +168,9 @@ the dump does not serialize every setting.
 
 ## Unknown sections and keys
 
-A config that names a section or key Baysor does not know is reported on
-`stderr` and in the log with a did-you-mean suggestion, so a migrated or
-misspelled key cannot be dropped silently:
+A config that names a section or key Baysor does not know stops the run with
+an error that names the section or key and suggests the closest known name, so
+a migrated or misspelled key cannot be dropped silently:
 
 ```text
 Unknown config key 'min-molecules-per-cell' in [data]; did you mean 'min_molecules_per_cell'?
@@ -178,6 +178,5 @@ Unknown config key 'min-molecules-per-cell' in [data]; did you mean 'min_molecul
 
 Dashed Julia-era keys are matched after replacing `-` with `_`, and an unknown
 section is matched against the known sections (`[data]`, `[molecules]`,
-`[segmentation]`, `[prior]`, `[plotting]`, `[plotting.images]`, `[qc]`). Pass
-`--strict-config` to make an unknown section or key an error instead. The
+`[segmentation]`, `[prior]`, `[plotting]`, `[plotting.images]`, `[qc]`). The
 `[plotting.images]` keys are free-form image names and are never checked.

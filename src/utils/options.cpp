@@ -327,8 +327,8 @@ bool toml_get_bool(const TomlSection& sec, const std::string& key, bool def) {
 
 /// Every section and key the parser understands. `[data]` is an alias of
 /// `[molecules]`; `[plotting.images]` keys are user-chosen image names and are
-/// not checked. Used to warn (or, with --strict-config, fail) on keys that a
-/// migrated or misspelled config silently drops.
+/// not checked. Used to reject keys that a migrated or misspelled config
+/// would silently drop.
 const std::unordered_map<std::string, std::unordered_set<std::string>>& known_config_schema() {
     static const std::unordered_map<std::string, std::unordered_set<std::string>> schema = {
         {"", {"threads"}},
@@ -396,10 +396,10 @@ std::string closest_name(const std::string& name,
     return best_dist <= limit ? best : std::string();
 }
 
-/// Warn about (or reject, with strict) unknown sections and keys. A dashed key
-/// (`min-molecules-per-cell`) is normalised before matching, so Julia-era
-/// configs get a usable suggestion.
-void check_config_schema(const TomlDoc& doc, bool strict) {
+/// Reject unknown sections and keys. A dashed key (`min-molecules-per-cell`)
+/// is normalised before matching, so Julia-era configs get a usable
+/// suggestion.
+void check_config_schema(const TomlDoc& doc) {
     const auto& schema = known_config_schema();
     std::unordered_set<std::string> section_names;
     for (const auto& [section, keys] : schema) {
@@ -445,30 +445,27 @@ void check_config_schema(const TomlDoc& doc, bool strict) {
     }
 
     if (problems.empty()) return;
-    if (strict) {
-        std::string msg = "--strict-config: ";
-        for (std::size_t i = 0; i < problems.size(); ++i) {
-            if (i) msg += " ";
-            msg += problems[i] + ".";
-        }
-        throw std::runtime_error(msg);
+    std::string msg;
+    for (std::size_t i = 0; i < problems.size(); ++i) {
+        if (i) msg += " ";
+        msg += problems[i] + ".";
     }
-    for (const auto& p : problems) spdlog::warn("{}", p);
+    throw std::runtime_error(msg);
 }
 
 } // anonymous namespace
 
-RunOptions load_config(const std::string& path, bool strict) {
-    return load_config(path, strict, RunOptions{});
+RunOptions load_config(const std::string& path) {
+    return load_config(path, RunOptions{});
 }
 
-RunOptions load_config(const std::string& path, bool strict, const RunOptions& base) {
+RunOptions load_config(const std::string& path, const RunOptions& base) {
     RunOptions opts = base;
 
     if (path.empty()) return opts;
 
     auto doc = parse_toml_simple(path);
-    check_config_schema(doc, strict);
+    check_config_schema(doc);
 
     // Top-level keys (before any [section])
     if (doc.count("")) {

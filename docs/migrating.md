@@ -63,8 +63,8 @@ To get the previous default segmentation, add **`--iters 500`**, or set
 
 `--tol` has been removed: use `--iters auto` instead. There is no exact
 replacement for its old tolerance-dependent stop. Remove the `tol` key from
-old configs; it now produces an unknown-key warning with a migration hint, or
-an error with `--strict-config`. Checkpoint format v5 rejects older checkpoints;
+old configs; it now stops the run with an unknown-key error and a migration
+hint. Checkpoint format v5 rejects older checkpoints;
 resume those with their original binary or start a fresh run.
 
 ## Config files
@@ -73,9 +73,8 @@ Most existing configs can be reused, but check the
 [C++ key reference](configuration.md#config-key-reference) for behavior:
 
 - `[data]` is an alias for `[molecules]`.
-- Unknown sections and keys are reported with a did-you-mean suggestion
-  (dashed keys are matched after replacing `-` with `_`); `--strict-config`
-  turns the warning into an error. See
+- Unknown sections and keys are an error with a did-you-mean suggestion
+  (dashed keys are matched after replacing `-` with `_`). See
   [Unknown sections and keys](configuration.md#unknown-sections-and-keys).
 - Prefer `[prior]` for prior settings. The old
   `[segmentation].unassigned_prior_label` and

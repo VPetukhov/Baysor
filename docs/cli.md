@@ -28,7 +28,6 @@ Xenium `experiment.xenium` manifest, or one platform flag instead. See
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `-c, --config` | — | TOML file; use the space-separated form `-c config.toml`. |
-| `--strict-config` | off | Treat unknown config sections and keys as an error instead of a warning (see [Configuration](configuration.md#unknown-sections-and-keys)). |
 | `-m, --min-molecules-per-cell` | — | Minimum molecules expected in a real cell. Must be positive (CLI or config); drives derived defaults. |
 | `-x, --x-column` | `x` | x-coordinate column. |
 | `-y, --y-column` | `y` | y-coordinate column. |

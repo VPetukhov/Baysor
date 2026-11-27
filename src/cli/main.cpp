@@ -1874,7 +1874,6 @@ int main(int argc, char* argv[]) {
     // option defaults. This way config values serve as defaults and explicit CLI
     // flags override them (proper config-then-CLI precedence).
     std::string config_path;
-    bool strict_config = false;
     // Platform flags (--xenium/--merscope/--cosmx PATH) are pre-scanned too:
     // the preset is the lowest layer, under the config and the explicit flags.
     std::vector<std::pair<Platform, std::string>> platform_args;
@@ -1882,8 +1881,6 @@ int main(int argc, char* argv[]) {
         std::string arg = argv[i];
         if ((arg == "-c" || arg == "--config") && i + 1 < argc) {
             config_path = argv[i + 1];
-        } else if (arg == "--strict-config") {
-            strict_config = true;
         }
         for (Platform platform : {Platform::Xenium, Platform::Merscope, Platform::Cosmx, Platform::Atera}) {
             const std::string flag = platform_flag(platform);
@@ -1910,7 +1907,7 @@ int main(int argc, char* argv[]) {
     }
     if (!config_path.empty()) {
         try {
-            opts = load_config(config_path, strict_config, opts);
+            opts = load_config(config_path, opts);
             spdlog::info("Loaded config from '{}'", config_path);
         } catch (const std::exception& e) {
             spdlog::error("Failed to load config '{}': {}", config_path, e.what());
@@ -2015,8 +2012,6 @@ int main(int argc, char* argv[]) {
 
     run->add_option("-c,--config", config_path,
         "TOML file with configuration");
-    run->add_flag("--strict-config", strict_config,
-        "Treat unknown config sections and keys as an error (default: warn)");
     run->add_option("-x,--x-column", opts.molecules.x_col,
         "Name of x column (default: x)");
     run->add_option("-y,--y-column", opts.molecules.y_col,
@@ -2161,8 +2156,6 @@ int main(int argc, char* argv[]) {
     add_platform_options(preview);
     preview->add_option("-c,--config", config_path,
         "TOML file with configuration");
-    preview->add_flag("--strict-config", strict_config,
-        "Treat unknown config sections and keys as an error (default: warn)");
     preview->add_option("-x,--x-column", opts.molecules.x_col,
         "Name of x column (default: x)");
     preview->add_option("-y,--y-column", opts.molecules.y_col,
@@ -2214,8 +2207,6 @@ int main(int argc, char* argv[]) {
     add_platform_options(segfree);
     segfree->add_option("-c,--config", config_path,
         "TOML file with configuration");
-    segfree->add_flag("--strict-config", strict_config,
-        "Treat unknown config sections and keys as an error (default: warn)");
     segfree->add_option("-x,--x-column", opts.molecules.x_col,
         "Name of x column (default: x)");
     segfree->add_option("-y,--y-column", opts.molecules.y_col,

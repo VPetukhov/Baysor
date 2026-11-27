@@ -242,19 +242,16 @@ TEST(ItersAutoCli, DefaultAndConfigPrecedence) {
     EXPECT_FALSE(fs::exists(tmp.path / "dry"));
 }
 
-TEST(ItersAutoCli, RemovedConfigKeyWarnsOrFailsStrictly) {
+TEST(ItersAutoCli, RemovedConfigKeyIsAnError) {
     TempDir tmp("iters_removed_config");
     const auto csv = write_csv(tmp);
     const auto cfg = tmp.write("old.toml", "[segmentation]\ntol = 0.1\n");
     const std::string base = "run '" + csv + "' -s 3 -m 10 -t 2 --dry-run -c '" + cfg + "'";
-    const auto warning = run_cli(tmp, base);
-    ASSERT_EQ(warning.exit_code, 0) << warning.out;
-    EXPECT_NE(warning.out.find("Unknown config key 'tol' in [segmentation]; this key was removed"),
-              std::string::npos) << warning.out;
-    EXPECT_NE(warning.out.find("iters = \"auto\""), std::string::npos) << warning.out;
-    const auto strict = run_cli(tmp, base + " --strict-config");
-    EXPECT_EQ(strict.exit_code, 1) << strict.out;
-    EXPECT_NE(strict.out.find("this key was removed"), std::string::npos) << strict.out;
+    const auto rejected = run_cli(tmp, base);
+    EXPECT_EQ(rejected.exit_code, 1) << rejected.out;
+    EXPECT_NE(rejected.out.find("Unknown config key 'tol' in [segmentation]; this key was removed"),
+              std::string::npos) << rejected.out;
+    EXPECT_NE(rejected.out.find("iters = \"auto\""), std::string::npos) << rejected.out;
 }
 
 // The automatic stop at t + 50 equals a fixed run of that many iterations,

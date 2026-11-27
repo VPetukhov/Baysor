@@ -430,7 +430,7 @@ TEST(PlatformLayering, ConfigOnTopOfPreset) {
     baysor::apply_platform_preset(p, base);
     // A [prior] section without `type` keeps the preset prior.
     const auto cfg = tmp.write("c.toml", "[molecules]\nmin_qv = 30\n\n[prior]\nunassigned_label = \"X\"\n");
-    const auto opts = baysor::load_config(cfg, false, base);
+    const auto opts = baysor::load_config(cfg, base);
     EXPECT_EQ(opts.molecules.min_qv, 30.0);
     EXPECT_EQ(opts.molecules.x_col, "x_location");
     EXPECT_EQ(opts.molecules.min_molecules_per_cell, 50);
@@ -441,13 +441,13 @@ TEST(PlatformLayering, ConfigOnTopOfPreset) {
     EXPECT_EQ(baysor::load_config(cfg).prior.type, baysor::PriorInputType::None);
     // `type = "none"` drops the preset prior.
     const auto none = tmp.write("n.toml", "[prior]\ntype = \"none\"\n");
-    EXPECT_EQ(baysor::load_config(none, false, base).prior.type, baysor::PriorInputType::None);
+    EXPECT_EQ(baysor::load_config(none, base).prior.type, baysor::PriorInputType::None);
 }
 
 TEST(PlatformLayering, CoordinateScaleAndFovColumnInConfigAndDump) {
     TempDir tmp("platform_dump");
     const auto cfg = tmp.write("c.toml", "[molecules]\ncoordinate_scale = 0.12028\n\n[prior]\nfov_column = \"fov\"\n");
-    const auto opts = baysor::load_config(cfg, true);
+    const auto opts = baysor::load_config(cfg);
     EXPECT_DOUBLE_EQ(opts.molecules.coordinate_scale, 0.12028);
     EXPECT_EQ(opts.prior.fov_column, "fov");
     const std::string dump = baysor::params_toml_string(opts, "cmd");
@@ -458,7 +458,7 @@ TEST(PlatformLayering, CoordinateScaleAndFovColumnInConfigAndDump) {
     EXPECT_FALSE(contains(plain, "coordinate_scale"));
     EXPECT_FALSE(contains(plain, "fov_column"));
     // The dump reads back.
-    const auto again = baysor::load_config(tmp.write("dump.toml", dump), true);
+    const auto again = baysor::load_config(tmp.write("dump.toml", dump));
     EXPECT_DOUBLE_EQ(again.molecules.coordinate_scale, 0.12028);
     EXPECT_EQ(again.prior.fov_column, "fov");
 }

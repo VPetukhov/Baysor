@@ -172,12 +172,12 @@ void fill_and_check_prior_input_options(PriorInputOptions& opts, int min_molecul
 void fill_and_check_plotting_options(PlottingOptions& opts, int min_molecules_per_cell,
                                      int n_genes = -1);
 
-/// Load RunOptions from a TOML file. Missing keys retain defaults.
-/// Unknown sections/keys are warned about; with `strict` they are an error.
-RunOptions load_config(const std::string& path, bool strict = false);
+/// Load RunOptions from a TOML file. Missing keys retain defaults. Unknown
+/// sections and keys are an error (with a did-you-mean suggestion).
+RunOptions load_config(const std::string& path);
 /// The same, starting from `base` instead of the defaults: keys missing from
 /// the file keep the values of `base` (platform presets, see platform.h).
-RunOptions load_config(const std::string& path, bool strict, const RunOptions& base);
+RunOptions load_config(const std::string& path, const RunOptions& base);
 
 /// The TOML dump of RunOptions written by save_params_toml.
 std::string params_toml_string(const RunOptions& opts, const std::string& cli_cmd);

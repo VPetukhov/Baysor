@@ -44,7 +44,7 @@ TEST(PlatformZUnits, SpacingFractionalAndExplicitMicronColumns) {
     EXPECT_DOUBLE_EQ(baysor::detect_platform_bundle(baysor::Platform::Cosmx, cos).z_coordinate_scale, 0.8);
     const auto micron = tmp.write("micron.csv", "x,y,z,target\n1,1,0,A\n2,2,0.8,A\n3,3,1.6,A\n");
     EXPECT_DOUBLE_EQ(baysor::detect_platform_bundle(baysor::Platform::Cosmx, micron).z_coordinate_scale, 1);
-    auto opts = baysor::load_config(tmp.write("c.toml", "[molecules]\nz_coordinate_scale = 0.8\n"), true);
+    auto opts = baysor::load_config(tmp.write("c.toml", "[molecules]\nz_coordinate_scale = 0.8\n"));
     EXPECT_DOUBLE_EQ(opts.molecules.z_coordinate_scale, 0.8);
     EXPECT_NE(baysor::params_toml_string(opts, "cmd").find("z_coordinate_scale = 0.8\n"), std::string::npos);
 }
