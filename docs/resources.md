@@ -463,21 +463,39 @@ independent.
 - **Geometry.** The piece is recursively cut across its longer side. The shape
   plan puts `round(sqrt(K · aspect))` strips across it (`K` is the number of
   chunks the piece still needs and `aspect` its occupied bounding box's), each
-  strip gets its share of the chunks, and the cuts are straight bin boundaries
-  at cumulative-mass quantiles, at least 4 halo widths from either end of the
-  piece. Each strip is cut the same way, so a 3:1 piece becomes roughly square
-  chunks. The cut step is an interface: the connectivity-aware seam planner
-  will replace the straight cut in a later step without changing ownership,
-  the store or the diagnostics.
+  strip gets its share of the chunks, and the cuts are at cumulative-mass
+  quantiles, at least 4 halo widths from either end of the piece. Each strip is
+  cut the same way, so a 3:1 piece becomes roughly square chunks.
+- **Seams** (the default, `--chunk-planner seam`; the straight
+  `--chunk-planner shape` is the alternative and is what the first chunk
+  release shipped). A cut is the cheapest monotone staircase through the
+  ambient-mask signal of §2.5 (the edge cost is the lower of the two bins'
+  3×3-smoothed masked counts, so a diagonal pays for every bin edge it
+  crosses), searched in a band of `±10 %` of the strip's side with steps of up
+  to 3 bins per row and balanced by a Lagrangian per-row penalty. A seam is
+  only admissible when it keeps the strip's chunk count, and a leaf-sized side
+  may not become a sliver (occupied-bbox aspect ≤ 2.5), else the straight cut
+  is used. `notes/limited-memory/chunks/REPORT.md` §7 has the specification.
+- **Exact balance.** With 16-unit bins a cut cannot sit on the molecule
+  quantile exactly: one bin column of the Atera kidney holds ~2.9 M molecules.
+  Every cut therefore places its target mass within one row of bins — a
+  straight cut gets one jog (`c` above a row, `c + 1` below) and a seam gets
+  the same adjustment — and a piece is cut into exactly
+  `ceil(mass / --chunk-size)` chunks unless the aspect guard forbids a cut (the
+  plan's `notes` and the log say so). This removes the chunk inflation of the
+  straight planner (78 chunks instead of 68 on the kidney, 10 instead of 8 on
+  the ovarian at T = 16 M).
 - **Ownership.** Every 16-unit bin of a chunked piece has one chunk label
   (`chunk_of(x, y)`, like `component_of`). Empty bins inside a piece get the
   label of the nearest occupied bin of the same piece, so every molecule
-  belongs to exactly one chunk core. The halo of a chunk is every bin of the
-  same piece within `ceil(h / 16) + 1` bins of its territory (Chebyshev), with
-  `h = 6 × scale` (21 µm on a scale of 3.5). The conservative dilation is at
-  most one bin wider than the exact halo, so a molecule within `h` of the
-  territory is never missed; molecules of the piece in those bins are the
-  chunk's halo rows. `--chunk-halo` sets `h` explicitly.
+  belongs to exactly one chunk core. The halo of a chunk is every molecule of
+  the piece whose Euclidean distance to the chunk's territory — the union of
+  the rectangles of its 16-unit bins — is at most `h = 6 × scale` (21 µm on a
+  scale of 3.5): the candidate bins are found with the exact rectangle
+  distance, and a molecule in a candidate bin is written only when its own
+  distance is within `h`. A molecule within `h` of the territory is therefore
+  never missed, and whole bins beyond `h` are not copied. `--chunk-halo` sets
+  `h` explicitly.
 - **Scale.** `h` needs the scale before the molecules are loaded. An explicit
   `--scale`, or a scale in a `--global-params` file, is used as is. Otherwise
   the scale is estimated from a **column prior**: the segment centroids of the
@@ -510,7 +528,8 @@ independent.
   log has a row per chunk.
 - **Memory.** The plan and the store need no per-molecule memory: the peak of
   the whole Atera kidney (1.084 × 10⁹ molecules, T = 16 M, `--min-qv 20`) was
-  333 MB under a 2 GB cap; the store was 78 chunks, 60.5 GiB, in 42 minutes.
+  333 MB under a 2 GB cap; the first store (straight cuts) was 78 chunks and
+  60.5 GiB in 42 minutes.
   The per-chunk peak of the later segmentation is predicted with the resource
   model and warned about when it exceeds the available memory; `--dry-run`
   prints the plan, the predicted peak and the scratch space without writing

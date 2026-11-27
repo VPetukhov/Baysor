@@ -45,8 +45,8 @@ std::int64_t base_bin_index(double v, double bin) {
 /// The bin boundary at the cumulative mass closest to `target`, at least
 /// `margin` bins from either end of the extent (S2 of the geometry report).
 /// Returns -1 when the extent is too short.
-std::int64_t boundary_at(const std::vector<std::int64_t>& axis_mass, double target,
-                         int margin) {
+template <typename T>
+std::int64_t boundary_at(const std::vector<T>& axis_mass, double target, int margin) {
     const std::int64_t n = static_cast<std::int64_t>(axis_mass.size());
     if (n < 2) return -1;
     const std::int64_t m = std::min<std::int64_t>(margin, std::max<std::int64_t>(0, (n - 2) / 2));
@@ -282,59 +282,1050 @@ bool ChunkMap::operator==(const ChunkMap& o) const {
 }
 
 // ============================================================================
-// The cut step: S2, shape-planned straight cuts
+// The cut step: shape plan, seam DP, exact balance
 // ============================================================================
 
-std::vector<ChunkCut> ShapeChunkCutter::plan_region(const ChunkRegionView& region,
-                                                    std::int64_t leaves) const {
-    if (leaves < 2 || region.width < 2 || region.height < 2) return {};
-    const bool x_axis = region.width >= region.height;
-    const std::int64_t n = x_axis ? region.width : region.height;
-    if (n < 2) return {};
-    // Shape plan: kx strips across the long axis, as even as possible.
-    const double long_side = static_cast<double>(std::max(region.width, region.height));
+namespace {
+
+/// (axis, leaves per strip) of the shape plan of REPORT.md §7.2.
+struct StripPlan {
+    char axis = 'x';
+    std::vector<std::int64_t> leaves;
+};
+
+/// A region holding `leaves` chunks is cut ACROSS its longer side into
+/// `round(sqrt(leaves * aspect))` strips (at least 2), each with its share of
+/// the leaves as even as possible.
+StripPlan make_strip_plan(std::int64_t leaves, std::int64_t width, std::int64_t height) {
+    StripPlan plan;
+    plan.axis = width >= height ? 'x' : 'y';
+    const double long_side = static_cast<double>(std::max(width, height));
     const double short_side = static_cast<double>(std::max<std::int64_t>(
-        std::min(region.width, region.height), 1));
+        std::min(width, height), 1));
     const double aspect = long_side / short_side;
     std::int64_t kx = static_cast<std::int64_t>(
         std::nearbyint(std::sqrt(static_cast<double>(leaves) * aspect)));
     kx = std::clamp<std::int64_t>(kx, 1, leaves);
     if (kx < 2) kx = 2;
-    std::vector<std::int64_t> axis_mass(static_cast<std::size_t>(n), 0);
-    if (x_axis) {
-        for (std::int64_t j = 0; j < region.height; ++j) {
-            for (std::int64_t i = 0; i < region.width; ++i) {
-                axis_mass[static_cast<std::size_t>(i)] +=
-                    region.mass[static_cast<std::size_t>(j * region.width + i)];
-            }
-        }
-    } else {
-        for (std::int64_t j = 0; j < region.height; ++j) {
-            for (std::int64_t i = 0; i < region.width; ++i) {
-                axis_mass[static_cast<std::size_t>(j)] +=
-                    region.mass[static_cast<std::size_t>(j * region.width + i)];
-            }
-        }
-    }
     const std::int64_t base = leaves / kx;
     const std::int64_t rem = leaves % kx;
-    std::int64_t cumulative = 0;
-    std::int64_t previous = 0;
+    plan.leaves.reserve(static_cast<std::size_t>(kx));
+    for (std::int64_t s = 0; s < kx; ++s) plan.leaves.push_back(base + (s < rem ? 1 : 0));
+    return plan;
+}
+
+/// 3x3 mean with edge replication of the region-local signal (§7.4): the same
+/// separable convention as the prototype's uniform_filter (axis 0 first, each
+/// tap added in order, then divided by 3).
+std::vector<double> smooth3x3(const std::vector<double>& src, std::int64_t w,
+                              std::int64_t h) {
+    std::vector<double> tmp(src.size());
+    std::vector<double> out(src.size());
+    for (std::int64_t i = 0; i < w; ++i) {
+        for (std::int64_t j = 0; j < h; ++j) {
+            const double a = src[static_cast<std::size_t>((j > 0 ? j - 1 : 0) * w + i)];
+            const double b = src[static_cast<std::size_t>(j * w + i)];
+            const double c = src[static_cast<std::size_t>((j + 1 < h ? j + 1 : h - 1) * w + i)];
+            tmp[static_cast<std::size_t>(j * w + i)] = (a + b + c) / 3.0;
+        }
+    }
+    for (std::int64_t j = 0; j < h; ++j) {
+        for (std::int64_t i = 0; i < w; ++i) {
+            const double a = tmp[static_cast<std::size_t>(j * w + (i > 0 ? i - 1 : 0))];
+            const double b = tmp[static_cast<std::size_t>(j * w + i)];
+            const double c = tmp[static_cast<std::size_t>(j * w + (i + 1 < w ? i + 1 : w - 1))];
+            out[static_cast<std::size_t>(j * w + i)] = (a + b + c) / 3.0;
+        }
+    }
+    return out;
+}
+
+/// One region in the frame of a cut: rows are the perpendicular axis, columns
+/// the cut axis. `mass` and the 3x3-smoothed `signal` are row-major (H, W);
+/// `pre` holds the row prefix sums of the mass (H, W + 1) and `hp` the prefix
+/// sums of the horizontal edge weights ((H - 1), W), i.e. the cost of stepping
+/// between two columns (§7.4).
+struct CutFrame {
+    std::int64_t H = 0;
+    std::int64_t W = 0;
+    std::vector<double> mass;
+    std::vector<double> signal;
+    std::vector<double> pre;
+    std::vector<double> hp;
+    double total = 0;
+    std::int64_t total_mass = 0;
+};
+
+CutFrame make_cut_frame(const ChunkRegionView& region, char axis) {
+    CutFrame f;
+    const bool x_axis = axis == 'x';
+    f.W = x_axis ? region.width : region.height;
+    f.H = x_axis ? region.height : region.width;
+    const std::size_t n = static_cast<std::size_t>(f.W * f.H);
+    f.mass.assign(n, 0);
+    f.signal.assign(n, 0);
+    for (std::int64_t j = 0; j < f.H; ++j) {
+        for (std::int64_t i = 0; i < f.W; ++i) {
+            const std::size_t local = static_cast<std::size_t>(j * f.W + i);
+            // The region is row-major (rows are y, columns x); in the cut frame
+            // of axis 'y' the frame row is x and the frame column is y.
+            const std::size_t global = x_axis
+                ? static_cast<std::size_t>(j * region.width + i)
+                : static_cast<std::size_t>(i * region.width + j);
+            f.mass[local] = static_cast<double>(region.mass[global]);
+            f.total_mass += region.mass[global];
+            f.signal[local] = region.signal ? static_cast<double>(region.signal[global]) : 0.0;
+        }
+    }
+    f.total = std::accumulate(f.mass.begin(), f.mass.end(), 0.0);
+    f.signal = smooth3x3(f.signal, f.W, f.H);
+    f.pre.assign(static_cast<std::size_t>(f.H * (f.W + 1)), 0.0);
+    for (std::int64_t j = 0; j < f.H; ++j) {
+        const std::size_t row = static_cast<std::size_t>(j * (f.W + 1));
+        for (std::int64_t c = 0; c < f.W; ++c) {
+            f.pre[row + static_cast<std::size_t>(c) + 1] =
+                f.pre[row + static_cast<std::size_t>(c)] +
+                f.mass[static_cast<std::size_t>(j * f.W + c)];
+        }
+    }
+    if (f.H > 1) {
+        f.hp.assign(static_cast<std::size_t>((f.H - 1) * f.W), 0.0);
+        for (std::int64_t j = 0; j + 1 < f.H; ++j) {
+            for (std::int64_t c = 1; c < f.W; ++c) {
+                const std::size_t at = static_cast<std::size_t>(j * f.W + c);
+                const double edge = std::min(
+                    f.signal[at - 1], f.signal[at - 1 + static_cast<std::size_t>(f.W)]);
+                f.hp[at] = f.hp[at - 1] + edge;
+            }
+        }
+    }
+    return f;
+}
+
+/// The weight of the vertical bin edge crossed in row `j` at boundary column
+/// `c` (the edge between bins c - 1 and c).
+double vertical_edge(const CutFrame& f, std::int64_t j, std::int64_t c) {
+    const std::size_t at = static_cast<std::size_t>(j * f.W + c);
+    return std::min(f.signal[at - 1], f.signal[at]);
+}
+
+/// One candidate cut: its boundary (region-local columns, one per row), the
+/// cut weight of the bin edges it crosses, the cumulative left mass and the
+/// leaf counts of the two sides.
+struct CutPath {
+    std::vector<std::int64_t> c;
+    double left = 0;
+    double weight = 0;
+    int edges = 0;
+    int k_left = 0;
+    int k_right = 0;
+    double fill = 0;
+    std::string mode = "seam";
+    bool in_window = false;
+};
+
+CutPath evaluate_path(const CutFrame& f, const std::vector<std::int64_t>& c,
+                      std::int64_t budget) {
+    CutPath p;
+    p.c = c;
+    const std::int64_t H = f.H, W = f.W;
+    double weight = 0;
+    for (std::int64_t j = 0; j < H; ++j) weight += vertical_edge(f, j, c[static_cast<std::size_t>(j)]);
+    for (std::int64_t j = 0; j + 1 < H; ++j) {
+        const double a = f.hp[static_cast<std::size_t>(j * W + c[static_cast<std::size_t>(j)])];
+        const double b = f.hp[static_cast<std::size_t>(j * W + c[static_cast<std::size_t>(j + 1)])];
+        weight += std::abs(a - b);
+    }
+    p.weight = weight;
+    double left = 0;
+    for (std::int64_t j = 0; j < H; ++j) {
+        left += f.pre[static_cast<std::size_t>(j * (W + 1) + c[static_cast<std::size_t>(j)])];
+    }
+    p.left = left;
+    int edges = static_cast<int>(H);
+    for (std::int64_t j = 0; j + 1 < H; ++j) {
+        edges += static_cast<int>(std::abs(c[static_cast<std::size_t>(j + 1)] -
+                                           c[static_cast<std::size_t>(j)]));
+    }
+    p.edges = edges;
+    const double right = f.total - left;
+    if (budget > 0) {
+        p.k_left = std::max(1, static_cast<int>(std::ceil(left / static_cast<double>(budget))));
+        p.k_right = std::max(1, static_cast<int>(std::ceil(right / static_cast<double>(budget))));
+        const double denom_l = static_cast<double>(p.k_left) * static_cast<double>(budget);
+        const double denom_r = static_cast<double>(p.k_right) * static_cast<double>(budget);
+        p.fill = std::min(left / denom_l, right / denom_r);
+    }
+    return p;
+}
+
+/// The exact-count window of a cut with `cum` of the region's `k_total` leaves
+/// that takes `k_i` leaves itself:
+///   * the strip just cut off holds (left - prev_mass) in ((k_i - 1) T, k_i T],
+///   * the remainder holds (mass - left) in ((k - cum - 1) T, (k - cum) T].
+/// The strip bound is what keeps the *middle* strips exact: constraining only
+/// the cumulative mass lets a strip between two cuts take an extra leaf, which
+/// is how the prototype reached 10 chunks instead of 8 on the ovarian.
+struct CountWindow {
+    double lo = 0;
+    double hi = 0;
+};
+
+CountWindow count_window(std::int64_t mass, std::int64_t k_total, std::int64_t cum,
+                         std::int64_t k_i, double prev_mass, std::int64_t budget) {
+    CountWindow w;
+    const std::int64_t lo_a = k_i == 0 ? 1 : static_cast<std::int64_t>(prev_mass) +
+                                              (k_i - 1) * budget + 1;  // strip > (k_i - 1) T
+    const std::int64_t lo_b = mass - (k_total - cum) * budget;       // right <= (k - cum) T
+    const std::int64_t hi_a = static_cast<std::int64_t>(prev_mass) + k_i * budget;
+    const std::int64_t hi_b = mass - (k_total - cum - 1) * budget;   // right > (k - cum - 1) T
+    w.lo = static_cast<double>(std::max(lo_a, lo_b));
+    w.hi = static_cast<double>(std::min(hi_a, hi_b));
+    return w;
+}
+
+/// The straight bin boundary closest to `target` whose left mass is in
+/// [lo_mass, hi_mass] and whose index is at least `min_b` (the prototype's
+/// `_boundary_bounded`). Returns -1 when there is no boundary at all.
+std::int64_t boundary_bounded(const std::vector<double>& axis_mass, double target,
+                              int margin, std::int64_t min_b, double lo_mass,
+                              double hi_mass, std::int64_t* left_out) {
+    const std::int64_t n = static_cast<std::int64_t>(axis_mass.size());
+    if (n < 2) return -1;
+    const std::int64_t m = std::min<std::int64_t>(margin, std::max<std::int64_t>(0, (n - 2) / 2));
+    std::int64_t first = std::max<std::int64_t>(1 + m, min_b);
+    std::int64_t last = std::max<std::int64_t>(1, n - m);
+    if (first > last) { first = 1; last = n - 1; }
+    if (first > last) return -1;
+    std::vector<double> cum(static_cast<std::size_t>(n), 0.0);
+    for (std::int64_t c = 1; c < n; ++c) {
+        cum[static_cast<std::size_t>(c)] = cum[static_cast<std::size_t>(c - 1)] +
+                                           axis_mass[static_cast<std::size_t>(c - 1)];
+    }
+    std::int64_t best_ok = -1, best_any = -1;
+    double best_ok_dev = std::numeric_limits<double>::infinity();
+    double best_any_dev = std::numeric_limits<double>::infinity();
+    for (std::int64_t c = first; c <= last; ++c) {
+        const double left = cum[static_cast<std::size_t>(c)];
+        const double dev = std::abs(left - target);
+        if (dev < best_any_dev) { best_any_dev = dev; best_any = c; }
+        if (left >= lo_mass && left <= hi_mass && dev < best_ok_dev) {
+            best_ok_dev = dev;
+            best_ok = c;
+        }
+    }
+    const std::int64_t best = best_ok >= 0 ? best_ok : best_any;
+    if (best < 0) return -1;
+    if (left_out) *left_out = static_cast<std::int64_t>(cum[static_cast<std::size_t>(best)]);
+    return best;
+}
+
+/// The last column whose left mass is at most `target`
+/// (max c with sum_{i<c} axis_mass[i] <= target), clamped to [cmin, cmax].
+/// The straight cut there, with one +1 jog of a suffix of its rows, adds the
+/// bins between that column and the next, so the target is hit within one row
+/// of bins. (The *upper* bracket - the first column above the target - cannot
+/// be jogged down: the -1 jog would empty the strip on the previous cut.)
+std::int64_t boundary_bracket(const std::vector<double>& axis_mass, double target,
+                              std::int64_t cmin, std::int64_t cmax) {
+    const std::int64_t n = static_cast<std::int64_t>(axis_mass.size());
+    if (n < 2 || cmin > cmax) return -1;
+    cmin = std::max<std::int64_t>(1, cmin);
+    cmax = std::min<std::int64_t>(n - 1, cmax);
+    if (cmin > cmax) return -1;
+    double cum = 0;
+    std::int64_t floor_column = cmin;
+    for (std::int64_t c = 1; c < n; ++c) {
+        cum += axis_mass[static_cast<std::size_t>(c - 1)];
+        if (cum <= target) floor_column = c;
+        else break;
+    }
+    return std::clamp<std::int64_t>(floor_column, cmin, cmax);
+}
+
+/// The occupied-bbox aspect of the bins (row j, column i) with
+/// `lo[j] <= i < hi[j]` and mass > 0, or 1 when there are none.
+double occupied_aspect(const CutFrame& f, const std::vector<std::int64_t>& lo,
+                       const std::vector<std::int64_t>& hi) {
+    std::int64_t i0 = f.W, i1 = 0, j0 = f.H, j1 = 0;
+    for (std::int64_t j = 0; j < f.H; ++j) {
+        for (std::int64_t i = std::max<std::int64_t>(lo[static_cast<std::size_t>(j)], 0);
+             i < std::min<std::int64_t>(hi[static_cast<std::size_t>(j)], f.W); ++i) {
+            if (!(f.mass[static_cast<std::size_t>(j * f.W + i)] > 0)) continue;
+            i0 = std::min(i0, i);
+            i1 = std::max(i1, i + 1);
+            j0 = std::min(j0, j);
+            j1 = std::max(j1, j + 1);
+        }
+    }
+    if (i1 <= i0 || j1 <= j0) return 1.0;
+    const double w = static_cast<double>(i1 - i0);
+    const double h = static_cast<double>(j1 - j0);
+    return std::max(w, h) / std::max(std::min(w, h), 1.0);
+}
+
+/// The axis mass of a frame (sum over rows of every column).
+std::vector<double> column_mass(const CutFrame& f) {
+    std::vector<double> m(static_cast<std::size_t>(f.W), 0.0);
+    for (std::int64_t j = 0; j < f.H; ++j) {
+        for (std::int64_t i = 0; i < f.W; ++i) {
+            m[static_cast<std::size_t>(i)] += f.mass[static_cast<std::size_t>(j * f.W + i)];
+        }
+    }
+    return m;
+}
+
+/// One jog of a boundary: `c[j] += dir` for a prefix or a suffix run of rows,
+/// chosen to put the left mass as close to `target` as possible while staying
+/// inside the exact-count window [lo, hi]. The jog is what makes the balance
+/// exact with 16 µm bins: one row of bins is a fine enough adjustment.
+/// A staircase that follows a corridor can sit a whole column off the
+/// quantile: translate the whole boundary (it keeps the shape and the cost) to
+/// the position closest to the target, then `jog_boundary` supplies the last
+/// bin of accuracy.
+void translate_boundary(const CutFrame& f, const std::vector<std::int64_t>& prev_left,
+                        double target, const CountWindow& window, CutPath* path) {
+    const std::int64_t H = f.H, W = f.W;
+    std::vector<std::int64_t>& c = path->c;
+    struct Shift {
+        double left;
+        int d;
+    };
+    std::vector<Shift> shifts;
+    for (int d = -6; d <= 6; ++d) {
+        bool ok = true;
+        for (std::int64_t j = 0; j < H && ok; ++j) {
+            const std::int64_t shifted = c[static_cast<std::size_t>(j)] + d;
+            if (shifted < 1 || shifted > W - 1 ||
+                shifted <= prev_left[static_cast<std::size_t>(j)]) {
+                ok = false;
+            }
+        }
+        if (!ok) continue;
+        double left = 0;
+        for (std::int64_t j = 0; j < H; ++j) {
+            left += f.pre[static_cast<std::size_t>(
+                j * (W + 1) + c[static_cast<std::size_t>(j)] + d)];
+        }
+        shifts.push_back({left, d});
+    }
+    const Shift* best = nullptr;
+    for (const auto& sh : shifts) {
+        const bool in = sh.left >= window.lo && sh.left <= window.hi;
+        const bool best_in = best && best->left >= window.lo && best->left <= window.hi;
+        const bool better = !best || (in && !best_in) ||
+            (in == best_in && std::abs(sh.left - target) < std::abs(best->left - target));
+        if (better) best = &sh;
+    }
+    if (best && best->d != 0) {
+        for (std::int64_t j = 0; j < H; ++j) c[static_cast<std::size_t>(j)] += best->d;
+        path->left = best->left;
+        const CutPath after = evaluate_path(f, path->c, 0);
+        path->weight = after.weight;
+        path->edges = after.edges;
+    }
+}
+
+void jog_boundary(const CutFrame& f, const std::vector<std::int64_t>& prev_left,
+                  double target, const CountWindow& window, CutPath* path) {
+    const std::int64_t H = f.H, W = f.W;
+    std::vector<std::int64_t>& c = path->c;
+    translate_boundary(f, prev_left, target, window, path);
+    const double base = path->left;
+    struct Candidate {
+        double left;
+        int dir;
+        std::int64_t first;
+        std::int64_t last;
+    };
+    std::vector<Candidate> candidates;
+    candidates.push_back({base, 0, 0, 0});
+    for (int dir : {1, -1}) {
+        std::vector<double> delta(static_cast<std::size_t>(H), 0.0);
+        std::vector<char> ok(static_cast<std::size_t>(H), 0);
+        for (std::int64_t j = 0; j < H; ++j) {
+            const std::size_t jj = static_cast<std::size_t>(j);
+            if (dir > 0) {
+                if (c[jj] + 1 <= W - 1) {
+                    ok[jj] = 1;
+                    delta[jj] = f.mass[static_cast<std::size_t>(j * W + c[jj])];
+                }
+            } else if (c[jj] - 1 > prev_left[jj]) {
+                ok[jj] = 1;
+                delta[jj] = -f.mass[static_cast<std::size_t>(j * W + c[jj] - 1)];
+            }
+        }
+        double sum = 0;
+        for (std::int64_t r = 0; r < H; ++r) {
+            if (!ok[static_cast<std::size_t>(r)]) break;
+            sum += delta[static_cast<std::size_t>(r)];
+            candidates.push_back({base + sum, dir, 0, r + 1});
+        }
+        sum = 0;
+        for (std::int64_t r = H; r >= 1; --r) {
+            if (!ok[static_cast<std::size_t>(r - 1)]) break;
+            sum += delta[static_cast<std::size_t>(r - 1)];
+            candidates.push_back({base + sum, dir, r - 1, H});
+        }
+    }
+    const Candidate* best = nullptr;
+    std::tuple<int, double, std::int64_t, int, std::int64_t> best_key;
+    for (const auto& cand : candidates) {
+        const bool in_window = cand.left >= window.lo && cand.left <= window.hi;
+        const auto key = std::make_tuple(in_window ? 0 : 1, std::abs(cand.left - target),
+                                         cand.last - cand.first, cand.dir < 0 ? 1 : 0,
+                                         cand.first);
+        if (!best || key < best_key) {
+            best = &cand;
+            best_key = key;
+        }
+    }
+    if (!best || best->dir == 0) return;
+    for (std::int64_t j = best->first; j < best->last; ++j) {
+        c[static_cast<std::size_t>(j)] += best->dir;
+    }
+    const CutPath after = evaluate_path(f, c, 0);
+    path->left = after.left;
+    path->weight = after.weight;
+    path->edges = after.edges;
+}
+
+/// The minimum-weight monotone staircase of §7.4 (the prototype's `_dp_seam`).
+/// `vcost[j][k]` is the vertical edge crossed in row j at band position k,
+/// `hpref[j - 1][k]` the horizontal-edge prefix at the band column and
+/// `penalty[j][k]` the per-row balance penalty. A step from band position k' to
+/// k crosses every horizontal edge between the two columns, so diagonals are
+/// charged what they cross; ties go to the shorter step (then to the negative
+/// step), exactly as the prototype's eps tie-break.
+void dp_seam(const std::vector<double>& vcost, const std::vector<double>& hpref,
+             const std::vector<double>& penalty, std::int64_t H, std::int64_t B,
+             double lam, int step, std::vector<int>* band_index) {
+    const double eps = 1e-9;
+    std::vector<double> dp(static_cast<std::size_t>(B));
+    std::vector<double> best(static_cast<std::size_t>(B));
+    std::vector<double> cand(static_cast<std::size_t>(B));
+    std::vector<int> stepd(static_cast<std::size_t>(B), 0);
+    std::vector<int> parent(static_cast<std::size_t>(H * B), 0);
+    for (std::int64_t k = 0; k < B; ++k) {
+        const std::size_t kk = static_cast<std::size_t>(k);
+        dp[kk] = vcost[kk] + lam * penalty[kk];
+    }
+    for (std::int64_t j = 1; j < H; ++j) {
+        const std::size_t row = static_cast<std::size_t>(j * B);
+        const std::size_t prow = static_cast<std::size_t>((j - 1) * B);
+        best = dp;
+        std::fill(stepd.begin(), stepd.end(), 0);
+        for (int d = 1; d <= step; ++d) {
+            for (std::int64_t k = d; k < B; ++k) {
+                const std::size_t kk = static_cast<std::size_t>(k);
+                cand[kk] = dp[kk - static_cast<std::size_t>(d)] +
+                           std::abs(hpref[prow + kk] - hpref[prow + kk - static_cast<std::size_t>(d)]) +
+                           eps * d;
+            }
+            for (std::int64_t k = d; k < B; ++k) {
+                const std::size_t kk = static_cast<std::size_t>(k);
+                if (cand[kk] < best[kk]) {
+                    best[kk] = cand[kk];
+                    stepd[kk] = -d;
+                }
+            }
+            for (std::int64_t k = 0; k + d < B; ++k) {
+                const std::size_t kk = static_cast<std::size_t>(k);
+                cand[kk] = dp[kk + static_cast<std::size_t>(d)] +
+                           std::abs(hpref[prow + kk] - hpref[prow + kk + static_cast<std::size_t>(d)]) +
+                           eps * d;
+            }
+            for (std::int64_t k = 0; k + d < B; ++k) {
+                const std::size_t kk = static_cast<std::size_t>(k);
+                if (cand[kk] < best[kk]) {
+                    best[kk] = cand[kk];
+                    stepd[kk] = d;
+                }
+            }
+        }
+        for (std::int64_t k = 0; k < B; ++k) {
+            const std::size_t kk = static_cast<std::size_t>(k);
+            dp[kk] = (best[kk] + vcost[row + kk]) + lam * penalty[row + kk];
+            parent[row + kk] = stepd[kk];
+        }
+    }
+    std::int64_t k = 0;
+    for (std::int64_t i = 1; i < B; ++i) {
+        if (dp[static_cast<std::size_t>(i)] < dp[static_cast<std::size_t>(k)]) k = i;
+    }
+    band_index->assign(static_cast<std::size_t>(H), 0);
+    (*band_index)[static_cast<std::size_t>(H - 1)] = static_cast<int>(k);
+    for (std::int64_t j = H - 1; j > 0; --j) {
+        k += parent[static_cast<std::size_t>(j * B + k)];
+        (*band_index)[static_cast<std::size_t>(j - 1)] = static_cast<int>(k);
+    }
+}
+
+/// The per-cut search: seam, straight fallbacks, the aspect guard and the exact
+/// balance. Mirrors `_cut_one`/`_monotone_cut` of the prototype.
+CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t k_total,
+                   std::int64_t k_i, std::int64_t cum, double target,
+                   const std::vector<std::int64_t>& prev_left, double prev_mass,
+                   double next_target, std::vector<std::string>* notes) {
+    const std::int64_t H = f.H, W = f.W;
+    const double total = f.total;
+    const std::int64_t budget = opts.molecule_budget;
+    const bool exact = opts.exact_balance && budget > 0;
+    CutPath none;
+    if (W < 2 || H < 1) return none;
+    const std::int64_t prev_min = *std::min_element(prev_left.begin(), prev_left.end());
+    const std::int64_t prev_max = *std::max_element(prev_left.begin(), prev_left.end());
+    const std::vector<double> axis_mass = column_mass(f);
+    const std::int64_t c0 = boundary_at(axis_mass, target, opts.margin_bins);
+    if (c0 < 0) return none;
+
+    CountWindow window;
+    if (exact) {
+        window = count_window(f.total_mass, k_total, cum, k_i, prev_mass, budget);
+    }
+
+    // The prototype's hard mass bounds (exact balance off) and its loose
+    // `extra_chunk` variant; with exact balance the count window replaces both.
+    double hard_lo = 0, hard_hi = total;
+    if (!exact && budget > 0) {
+        if (opts.seam_extra_chunk == 0) {
+            hard_lo = prev_mass + std::max(
+                (static_cast<double>(k_i) - 1) * static_cast<double>(budget) * 1.005, 1.0);
+            hard_lo = std::max(hard_lo, total - static_cast<double>(k_total - cum) *
+                                                     static_cast<double>(budget));
+            hard_hi = total - std::max(
+                (static_cast<double>(k_total - cum) - 1) * static_cast<double>(budget) * 1.005,
+                0.0);
+            hard_hi = std::min(hard_hi, prev_mass + static_cast<double>(k_i) *
+                                                      static_cast<double>(budget));
+            hard_hi = std::min(std::max(hard_hi, hard_lo + 1.0), total - 1.0);
+        } else {
+            hard_lo = prev_mass + std::max(
+                0.4 * static_cast<double>(budget) * static_cast<double>(k_i), 1.0);
+            hard_hi = total - 0.4 * static_cast<double>(budget) *
+                                  static_cast<double>(k_total - cum);
+            hard_hi = std::min(std::max(hard_hi, hard_lo + 1.0), total - 1.0);
+        }
+    }
+    // The straight cut: the prototype's `_boundary_bounded` fallback (parity)
+    // or the bracket column of the exact balance with one jog.
+    auto straight_path = [&](const char* mode) -> CutPath {
+        CutPath p;
+        if (exact) {
+            const std::int64_t m = std::min<std::int64_t>(
+                opts.margin_bins, std::max<std::int64_t>(0, (W - 2) / 2));
+            const std::int64_t cmin = std::max<std::int64_t>(1 + m, prev_max + 1);
+            const std::int64_t cmax = std::max<std::int64_t>(cmin, W - 1 - m);
+            const std::int64_t b = boundary_bracket(axis_mass, target, cmin, cmax);
+            if (b < 0 || b > W - 1) return p;
+            p.c.assign(static_cast<std::size_t>(H), b);
+            p = evaluate_path(f, p.c, budget);
+            p.mode = mode;
+            return p;
+        }
+        std::int64_t left = 0;
+        const std::int64_t b = boundary_bounded(axis_mass, target, opts.margin_bins,
+                                                prev_min + 1, hard_lo, hard_hi, &left);
+        if (b < 0 || b > W - 1) return p;
+        p.c.assign(static_cast<std::size_t>(H), b);
+        p = evaluate_path(f, p.c, budget);
+        p.left = static_cast<double>(left);
+        p.mode = mode;
+        return p;
+    };
+
+    // ---- the seam band and the DP -----------------------------------------
+    std::vector<std::int64_t> band_columns;
+    std::vector<double> vcost, hpref, penalty;
+    bool band_ok = false;
+    {
+        const std::int64_t band = std::max<std::int64_t>(
+            1, static_cast<std::int64_t>(std::nearbyint(
+                   opts.seam_band * static_cast<double>(W))));
+        const std::int64_t m = std::min<std::int64_t>(
+            opts.margin_bins, std::max<std::int64_t>(0, (W - 2) / 2));
+        std::int64_t c_lo = std::max<std::int64_t>(1 + m, c0 - band);
+        std::int64_t c_hi = std::min<std::int64_t>(W - 1 - m, c0 + band);
+        c_lo = std::max(c_lo, prev_min + 1);
+        c_hi = std::max(c_hi, *std::max_element(prev_left.begin(), prev_left.end()) + 1);
+        c_hi = std::min<std::int64_t>(c_hi, W - 1);
+        if (c_lo <= c_hi) {
+            const std::int64_t B = c_hi - c_lo + 1;
+            band_columns.resize(static_cast<std::size_t>(B));
+            for (std::int64_t k = 0; k < B; ++k) band_columns[static_cast<std::size_t>(k)] = c_lo + k;
+            vcost.assign(static_cast<std::size_t>(H * B), 0.0);
+            penalty.assign(static_cast<std::size_t>(H * B), 0.0);
+            bool any_row_without = false;
+            for (std::int64_t j = 0; j < H; ++j) {
+                const double row_mass = f.pre[static_cast<std::size_t>(j * (W + 1) + W)];
+                const double tgt = target * row_mass / std::max(total, 1e-12);
+                bool legal = false;
+                for (std::int64_t k = 0; k < B; ++k) {
+                    const std::size_t at = static_cast<std::size_t>(j * B + k);
+                    const std::int64_t c = band_columns[static_cast<std::size_t>(k)];
+                    if (c < prev_left[static_cast<std::size_t>(j)]) {
+                        vcost[at] = std::numeric_limits<double>::infinity();
+                        penalty[at] = 0.0;
+                    } else {
+                        legal = true;
+                        vcost[at] = vertical_edge(f, j, c);
+                        penalty[at] = std::abs(
+                            f.pre[static_cast<std::size_t>(j * (W + 1) + c)] - tgt);
+                    }
+                }
+                if (!legal) any_row_without = true;
+            }
+            if (!any_row_without) {
+                hpref.assign(static_cast<std::size_t>((H - 1) * B), 0.0);
+                for (std::int64_t j = 0; j + 1 < H; ++j) {
+                    for (std::int64_t k = 0; k < B; ++k) {
+                        hpref[static_cast<std::size_t>(j * B + k)] =
+                            f.hp[static_cast<std::size_t>(
+                                j * W + band_columns[static_cast<std::size_t>(k)])];
+                    }
+                }
+                band_ok = true;
+            }
+        }
+    }
+
+    CutPath straight;
+    bool has_straight = false;
+    {
+        std::vector<std::int64_t> c(static_cast<std::size_t>(H), c0);
+        bool ok = true;
+        for (std::int64_t j = 0; j < H; ++j) {
+            c[static_cast<std::size_t>(j)] =
+                std::max(c[static_cast<std::size_t>(j)], prev_left[static_cast<std::size_t>(j)] + 1);
+            if (c[static_cast<std::size_t>(j)] > W - 1) ok = false;
+        }
+        if (ok) {
+            straight = evaluate_path(f, c, budget);
+            straight.mode = "straight";
+            has_straight = true;
+        }
+    }
+
+    CutPath chosen;
+    bool have = false;
+    if (band_ok) {
+        const std::int64_t B = static_cast<std::int64_t>(band_columns.size());
+        double vmax = 1.0;
+        for (double v : vcost) {
+            if (std::isfinite(v)) vmax = std::max(vmax, v);
+        }
+        const double lam_scale = vmax / std::max(total, 1e-12);
+        std::vector<std::pair<double, CutPath>> lam_cache;
+        auto solve = [&](double lam) -> CutPath {
+            for (const auto& entry : lam_cache) {
+                if (entry.first == lam) return entry.second;
+            }
+            std::vector<int> band_index;
+            dp_seam(vcost, hpref, penalty, H, B, lam, opts.seam_step, &band_index);
+            std::vector<std::int64_t> c(static_cast<std::size_t>(H));
+            for (std::int64_t j = 0; j < H; ++j) {
+                c[static_cast<std::size_t>(j)] =
+                    band_columns[static_cast<std::size_t>(band_index[static_cast<std::size_t>(j)])];
+            }
+            CutPath p = evaluate_path(f, c, budget);
+            p.mode = "seam";
+            if (exact) {
+                // Refine every candidate, not only the winner: the balance of a
+                // staircase is what decides whether it fits the exact-count
+                // window, so the selection has to see the jogged mass.
+                jog_boundary(f, prev_left, target, window, &p);
+                const CutPath after = evaluate_path(f, p.c, budget);
+                const std::string mode = p.mode;
+                p = after;
+                p.mode = mode;
+                p.in_window = p.left >= window.lo && p.left <= window.hi;
+            }
+            lam_cache.emplace_back(lam, p);
+            return p;
+        };
+        if (!exact) {
+            // The prototype's schedule (parity).
+            solve(0.0);
+            double lo = 0.0, hi = lam_scale;
+            CutPath r = solve(hi);
+            int expansions = 0;
+            while (r.left < target && hi < 1e6 * lam_scale && expansions < 60) {
+                lo = hi;
+                hi *= 4.0;
+                r = solve(hi);
+                ++expansions;
+            }
+            for (int it = 0; it < 40; ++it) {
+                const double mid = 0.5 * (lo + hi);
+                r = solve(mid);
+                if (r.left < target) lo = mid;
+                else hi = mid;
+                if (std::abs(hi - lo) <=
+                    1e-3 * std::max(std::max(std::abs(lo), std::abs(hi)), 1e-300)) {
+                    break;
+                }
+            }
+        } else {
+            // Exact balance: L(lam) is a step function that can start on either
+            // side of the target, and the prototype's one-sided expansion then
+            // never reaches the crossing (its first cut of the ovarian at
+            // T = 16 M sits 1 M above the quantile for that reason). Sweep lam
+            // in both directions, then bisect the bracketing interval.
+            solve(0.0);
+            std::vector<std::pair<double, double>> samples;  // lam, left
+            samples.emplace_back(0.0, solve(0.0).left);
+            for (int k = -14; k <= 14; ++k) {
+                const double lam = lam_scale * std::pow(4.0, k);
+                samples.emplace_back(lam, solve(lam).left);
+            }
+            std::size_t bracket = samples.size();
+            for (std::size_t i = 0; i + 1 < samples.size(); ++i) {
+                const double a = samples[i].second - target;
+                const double b = samples[i + 1].second - target;
+                if ((a < 0 && b > 0) || (a > 0 && b < 0)) {
+                    bracket = i;
+                    break;
+                }
+            }
+            if (bracket < samples.size()) {
+                double lo = samples[bracket].first, hi = samples[bracket + 1].first;
+                double flo = samples[bracket].second - target;
+                for (int it = 0; it < 40; ++it) {
+                    const double mid = 0.5 * (lo + hi);
+                    const CutPath p = solve(mid);
+                    const double fm = p.left - target;
+                    if (fm == 0) break;
+                    if ((fm < 0) == (flo < 0)) {
+                        lo = mid;
+                        flo = fm;
+                    } else {
+                        hi = mid;
+                    }
+                    if (std::abs(hi - lo) <=
+                        1e-6 * std::max(std::max(std::abs(lo), std::abs(hi)), 1e-300)) {
+                        break;
+                    }
+                }
+            }
+        }
+        std::vector<const CutPath*> candidates;
+        if (has_straight) candidates.push_back(&straight);
+        for (const auto& entry : lam_cache) candidates.push_back(&entry.second);
+        std::vector<const CutPath*> adm;
+        if (exact) {
+            for (const CutPath* p : candidates) {
+                if (!(p->left > 0 && p->left < total)) continue;
+                if (p->left < window.lo || p->left > window.hi) continue;
+                adm.push_back(p);
+            }
+            // Exact balance: a cut may sit within one "slack leaf" of its
+            // planned quantile (T - mass / K is what is left of the budget per
+            // chunk); the cheapest cut in that band wins, so the seams keep
+            // their connectivity advantage. A bigger deviation would eat the
+            // room the later strips need and squeeze the last ones.
+            const double slack_leaf = budget > 0
+                ? std::max(1.0, static_cast<double>(budget) -
+                                 f.total / static_cast<double>(k_total))
+                : 1.0;
+            const CutPath* best = nullptr;
+            double best_dev = 0;
+            bool best_in_band = false;
+            for (const CutPath* p : adm) {
+                const double dev = std::abs(p->left - target);
+                const bool in_band = dev <= slack_leaf;
+                bool better = !best;
+                if (!better) {
+                    if (in_band != best_in_band) better = in_band;
+                    else if (in_band) {
+                        better = p->weight < best->weight ||
+                            (p->weight == best->weight && dev < best_dev) ||
+                            (p->weight == best->weight && dev == best_dev &&
+                             p->fill > best->fill) ||
+                            (p->weight == best->weight && dev == best_dev &&
+                             p->fill == best->fill && p->edges < best->edges);
+                    } else {
+                        better = dev < best_dev ||
+                            (dev == best_dev && p->weight < best->weight) ||
+                            (dev == best_dev && p->weight == best->weight &&
+                             p->fill > best->fill) ||
+                            (dev == best_dev && p->weight == best->weight &&
+                             p->fill == best->fill && p->edges < best->edges);
+                    }
+                }
+                if (better) {
+                    best = p;
+                    best_dev = dev;
+                    best_in_band = in_band;
+                }
+            }
+            if (best) {
+                chosen = *best;
+                have = true;
+            }
+        } else {
+            for (const CutPath* p : candidates) {
+                if (!(p->left > 0 && p->left < total)) continue;
+                const double right = total - p->left;
+                const bool ksum_ok = opts.seam_extra_chunk == 0
+                    ? (p->k_left + p->k_right == k_total)
+                    : (p->k_left + p->k_right <= k_total + opts.seam_extra_chunk);
+                const bool fill_ok = p->fill >= (opts.seam_extra_chunk == 0 ? 0.5 : 0.75);
+                if (fill_ok && ksum_ok && p->left >= hard_lo && right >= total - hard_hi) {
+                    adm.push_back(p);
+                }
+            }
+            if (adm.empty() && has_straight && straight.fill >= 0.375 &&
+                straight.left >= hard_lo && total - straight.left >= total - hard_hi) {
+                adm.push_back(&straight);
+            }
+            const CutPath* best = nullptr;
+            int best_ksum = 0, best_dev = 0;
+            for (const CutPath* p : adm) {
+                const int ksum = p->k_left + p->k_right;
+                const int dev = std::abs(p->k_left - static_cast<int>(cum));
+                const bool better = !best || p->weight < best->weight ||
+                    (p->weight == best->weight && ksum < best_ksum) ||
+                    (p->weight == best->weight && ksum == best_ksum && dev < best_dev) ||
+                    (p->weight == best->weight && ksum == best_ksum && dev == best_dev &&
+                     p->fill > best->fill) ||
+                    (p->weight == best->weight && ksum == best_ksum && dev == best_dev &&
+                     p->fill == best->fill && p->edges < best->edges);
+                if (better) {
+                    best = p;
+                    best_ksum = ksum;
+                    best_dev = dev;
+                }
+            }
+            if (best) {
+                chosen = *best;
+                have = true;
+            }
+        }
+    }
+    if (!have) {
+        chosen = straight_path("straight_fallback");
+        if (chosen.c.empty()) return none;
+        have = true;
+    }
+
+    // Exact balance: the prototype clamps a cut to the previous one after the
+    // shape guard; with exact balance the clamp precedes the guard and the jog,
+    // so the balance is computed on the boundary that is really used.
+    if (have && exact) {
+        for (std::int64_t j = 0; j < H; ++j) {
+            chosen.c[static_cast<std::size_t>(j)] =
+                std::max(chosen.c[static_cast<std::size_t>(j)],
+                         prev_left[static_cast<std::size_t>(j)] + 1);
+            if (chosen.c[static_cast<std::size_t>(j)] > W - 1) return none;
+        }
+        const std::string mode = chosen.mode;
+        chosen = evaluate_path(f, chosen.c, budget);
+        chosen.mode = mode;
+    }
+
+    // A seam whose rightmost bin reaches the next cut's quantile column would
+    // push that cut right (every row of the next straight cut must stay right
+    // of this boundary), and with 16 µm bins that can overshoot a narrow
+    // exact-count window. Such a seam is replaced by the straight cut, which
+    // stays at the floor column and always leaves the next one free.
+    if (have && exact && next_target > 0 && W > 0) {
+        const std::int64_t m = std::min<std::int64_t>(
+            opts.margin_bins, std::max<std::int64_t>(0, (W - 2) / 2));
+        const std::int64_t next_floor = boundary_bracket(
+            axis_mass, next_target, std::max<std::int64_t>(1 + m, prev_max + 1), W - 1);
+        if (next_floor > 0) {
+            const auto it = std::max_element(chosen.c.begin(), chosen.c.end());
+            if (chosen.mode != "straight" && *it >= next_floor) {
+                const CutPath fallback = straight_path("straight_blocked");
+                if (!fallback.c.empty()) chosen = fallback;
+            }
+        }
+    }
+
+    // ---- the aspect guard of §7.2 ----------------------------------------
+    if (have && opts.seam_max_aspect > 0) {
+        bool guard = false;
+        if (k_i == 1) guard = occupied_aspect(f, prev_left, chosen.c) > opts.seam_max_aspect;
+        if (!guard && k_total - cum == 1) {
+            const std::vector<std::int64_t> full(static_cast<std::size_t>(H), W);
+            guard = occupied_aspect(f, chosen.c, full) > opts.seam_max_aspect;
+        }
+        if (guard) {
+            const CutPath fallback = straight_path("straight_shape_guard");
+            if (!fallback.c.empty()) {
+                chosen = fallback;
+                if (exact) {
+                    for (std::int64_t j = 0; j < H; ++j) {
+                        chosen.c[static_cast<std::size_t>(j)] =
+                            std::max(chosen.c[static_cast<std::size_t>(j)],
+                                     prev_left[static_cast<std::size_t>(j)] + 1);
+                        if (chosen.c[static_cast<std::size_t>(j)] > W - 1) return none;
+                    }
+                    const std::string mode = chosen.mode;
+                    chosen = evaluate_path(f, chosen.c, budget);
+                    chosen.mode = mode;
+                }
+            }
+        }
+    }
+
+    // ---- the exact balance: one jog of a suffix (or prefix) --------------
+    if (exact) {
+        CutPath before = chosen;
+        jog_boundary(f, prev_left, target, window, &chosen);
+        const CutPath after = evaluate_path(f, chosen.c, budget);
+        chosen.left = after.left;
+        chosen.weight = after.weight;
+        chosen.edges = after.edges;
+        chosen.fill = after.fill;
+        chosen.k_left = after.k_left;
+        chosen.k_right = after.k_right;
+        chosen.in_window = chosen.left >= window.lo && chosen.left <= window.hi;
+        const bool was_in = before.left >= window.lo && before.left <= window.hi;
+        if (!chosen.in_window && notes) {
+            notes->push_back(
+                "cut " + std::to_string(cum) + " of " + std::to_string(k_total) +
+                ": the left mass " +
+                std::to_string(static_cast<std::int64_t>(std::llround(chosen.left))) +
+                " is outside the exact-count window [" +
+                std::to_string(static_cast<std::int64_t>(window.lo)) + ", " +
+                std::to_string(static_cast<std::int64_t>(window.hi)) + "]");
+        } else if (chosen.in_window && !was_in) {
+            chosen.mode += "+jog";
+        }
+    }
+    return chosen;
+}
+
+} // namespace
+
+// ============================================================================
+// The two planners
+// ============================================================================
+
+namespace {
+
+/// The cuts of one region: the shape plan's strips, cut one after the other.
+/// Both planners share the frame, the exact balance and the bookkeeping; only
+/// the choice of the boundary differs.
+std::vector<ChunkCut> plan_region_cuts(const ChunkRegionView& region, std::int64_t leaves,
+                                       const ChunkCutOptions& opts, bool seam,
+                                       std::vector<std::string>* notes) {
     std::vector<ChunkCut> out;
-    for (std::int64_t s = 0; s + 1 < kx; ++s) {
-        cumulative += base + (s < rem ? 1 : 0);
+    if (leaves < 2 || region.width < 2 || region.height < 2) return out;
+    const StripPlan plan = make_strip_plan(leaves, region.width, region.height);
+    if (plan.leaves.size() < 2) return out;
+    const CutFrame f = make_cut_frame(region, plan.axis);
+    if (f.W < 2 || f.H < 2) return out;
+    const bool exact = opts.exact_balance && opts.molecule_budget > 0;
+    const std::vector<double> axis_mass = column_mass(f);
+    std::vector<std::int64_t> prev_left(static_cast<std::size_t>(f.H), 0);
+    double prev_mass = 0;
+    std::int64_t cum = 0;
+    for (std::size_t s = 0; s + 1 < plan.leaves.size(); ++s) {
+        const std::int64_t k_i = plan.leaves[s];
+        cum += k_i;
+        // Every cut targets the cumulative quantile of the plan: a cut that
+        // landed a little off is corrected by the next one instead of
+        // accumulating a drift.
         const double target =
-            static_cast<double>(region.total_mass) * static_cast<double>(cumulative) /
-            static_cast<double>(leaves);
-        const std::int64_t b = boundary_at(axis_mass, target, margin_bins_);
-        if (b <= previous || b >= n) return {};
-        previous = b;
+            f.total * static_cast<double>(cum) / static_cast<double>(leaves);
+        const double next_target = (s + 2 < plan.leaves.size())
+            ? f.total * static_cast<double>(cum + plan.leaves[s + 1]) /
+                  static_cast<double>(leaves)
+            : -1.0;
+        CutPath path;
+        if (seam) {
+            path = search_cut(f, opts, leaves, k_i, cum, target, prev_left, prev_mass,
+                              next_target, notes);
+            if (path.c.empty()) {
+                if (notes) {
+                    notes->push_back("a region of " + std::to_string(leaves) +
+                                     " leaves has no boundary for cut " +
+                                     std::to_string(s + 1));
+                }
+                return {};
+            }
+        } else if (exact) {
+            const CountWindow window = count_window(f.total_mass, leaves, cum, k_i,
+                                                   prev_mass, opts.molecule_budget);
+            const std::int64_t m = std::min<std::int64_t>(
+                opts.margin_bins, std::max<std::int64_t>(0, (f.W - 2) / 2));
+            const std::int64_t cmin = 1 + m;
+            const std::int64_t cmax = std::max<std::int64_t>(cmin, f.W - 1 - m);
+            const std::int64_t b = boundary_bracket(axis_mass, target, cmin, cmax);
+            if (b < 0) return {};
+            path.c.assign(static_cast<std::size_t>(f.H), b);
+            path = evaluate_path(f, path.c, opts.molecule_budget);
+            path.mode = "straight";
+            for (std::int64_t j = 0; j < f.H; ++j) {
+                path.c[static_cast<std::size_t>(j)] =
+                    std::max(path.c[static_cast<std::size_t>(j)],
+                             prev_left[static_cast<std::size_t>(j)] + 1);
+                if (path.c[static_cast<std::size_t>(j)] > f.W - 1) return {};
+            }
+            path = evaluate_path(f, path.c, opts.molecule_budget);
+            jog_boundary(f, prev_left, target, window, &path);
+            path.mode = "straight";  // evaluate_path defaults to the seam mode
+            path = evaluate_path(f, path.c, opts.molecule_budget);
+            path.in_window = path.left >= window.lo && path.left <= window.hi;
+            if (!path.in_window && notes) {
+                notes->push_back(
+                    "cut " + std::to_string(cum) + " of " + std::to_string(leaves) +
+                    ": the left mass " +
+                    std::to_string(static_cast<std::int64_t>(std::llround(path.left))) +
+                    " is outside the exact-count window [" +
+                    std::to_string(static_cast<std::int64_t>(window.lo)) + ", " +
+                    std::to_string(static_cast<std::int64_t>(window.hi)) + "]");
+            }
+        } else {
+            const std::int64_t b = boundary_at(axis_mass, target, opts.margin_bins);
+            if (b < 0) return {};
+            path.c.assign(static_cast<std::size_t>(f.H), b);
+            path = evaluate_path(f, path.c, opts.molecule_budget);
+            path.mode = "straight";
+        }
+        // The prototype clamps every cut to the previous one after the planner
+        // has chosen it (a row whose boundary would touch the previous cut is
+        // pushed one bin right). With exact balance this already happened
+        // inside the search, so the clamp is a no-op there.
+        for (std::int64_t j = 0; j < f.H; ++j) {
+            path.c[static_cast<std::size_t>(j)] =
+                std::max(path.c[static_cast<std::size_t>(j)],
+                         prev_left[static_cast<std::size_t>(j)] + 1);
+            if (path.c[static_cast<std::size_t>(j)] > f.W - 1) return {};
+        }
+        prev_left = path.c;
+        prev_mass = path.left;
         ChunkCut cut;
-        cut.axis = x_axis ? 'x' : 'y';
-        cut.boundary.assign(static_cast<std::size_t>(x_axis ? region.height : region.width),
-                            static_cast<std::int64_t>(b));
+        cut.axis = plan.axis;
+        cut.boundary = path.c;
         out.push_back(std::move(cut));
     }
+    return out;
+}
+
+} // namespace
+
+std::vector<ChunkCut> ShapeChunkCutter::plan_region(const ChunkRegionView& region,
+                                                    std::int64_t leaves) const {
+    return plan_region_cuts(region, leaves, opts_, /*seam=*/false, &notes_);
+}
+
+std::vector<std::string> ShapeChunkCutter::take_notes() const {
+    std::vector<std::string> out;
+    out.swap(notes_);
+    return out;
+}
+
+std::vector<ChunkCut> SeamChunkCutter::plan_region(const ChunkRegionView& region,
+                                                   std::int64_t leaves) const {
+    return plan_region_cuts(region, leaves, opts_, /*seam=*/true, &notes_);
+}
+
+std::vector<std::string> SeamChunkCutter::take_notes() const {
+    std::vector<std::string> out;
+    out.swap(notes_);
     return out;
 }
 
@@ -405,8 +1396,20 @@ ChunkPlan plan_chunks(const ChunkGrid& grid, const ChunkParams& params, double s
         ? static_cast<int>(std::ceil(plan.halo_um / params.bin_um)) + 1 : 0;
     plan.margin_bins = plan.halo_um > 0
         ? static_cast<int>(std::ceil(4.0 * plan.halo_um / params.bin_um)) : 0;
-    ShapeChunkCutter default_planner(plan.margin_bins);
-    const ChunkCutPlanner& cutter = planner ? *planner : default_planner;
+    ChunkCutOptions cut_opts;
+    cut_opts.molecule_budget = params.molecule_budget;
+    cut_opts.margin_bins = plan.margin_bins;
+    cut_opts.exact_balance = params.exact_balance;
+    cut_opts.seam_band = params.seam_band;
+    cut_opts.seam_step = params.seam_step;
+    cut_opts.seam_extra_chunk = params.seam_extra_chunk;
+    cut_opts.seam_max_aspect = params.seam_max_aspect;
+    ShapeChunkCutter shape_planner(cut_opts);
+    SeamChunkCutter seam_planner(cut_opts);
+    const ChunkCutPlanner& cutter = planner
+        ? *planner
+        : (params.seam ? static_cast<const ChunkCutPlanner&>(seam_planner)
+                       : static_cast<const ChunkCutPlanner&>(shape_planner));
 
     std::int32_t max_component = 0;
     for (std::int32_t c : grid.component) max_component = std::max(max_component, c);
@@ -570,6 +1573,19 @@ ChunkPlan plan_chunks(const ChunkGrid& grid, const ChunkParams& params, double s
                 }
             }
         }
+        // Diagnostics of the planner and the exact-chunk-count check.
+        for (const auto& note : cutter.take_notes()) {
+            plan.notes.push_back("component " + std::to_string(c) + ": " + note);
+        }
+        const std::int64_t wanted = (component_mass[static_cast<std::size_t>(c)] +
+                                     params.molecule_budget - 1) / params.molecule_budget;
+        const std::int64_t got = static_cast<std::int64_t>(plan.n_chunks_of_component(c));
+        if (got != wanted) {
+            plan.notes.push_back(
+                "component " + std::to_string(c) + ": " + std::to_string(got) +
+                " chunks for ceil(mass / T) = " + std::to_string(wanted) +
+                " (a cut was forbidden by the shape guard or the exact-balance window)");
+        }
     }
     plan.map.n_chunks = static_cast<int>(plan.chunks.size());
     if (plan.chunks.empty()) return plan;
@@ -646,13 +1662,17 @@ ChunkPlan plan_chunks(const ChunkGrid& grid, const ChunkParams& params, double s
         }
     }
 
-    // The halo of every chunk: a conservative Chebyshev dilation of its
-    // territory by halo_bins, restricted to the chunk's component.
+    // The halo of every chunk: the bins of the same component whose rectangle
+    // comes within halo_um of the chunk's territory (the union of the
+    // rectangles of its bins). This is the exact bin-level condition of the
+    // molecule test; the old Chebyshev dilation of ceil(h / 16) + 1 bins is the
+    // candidate search radius only.
     std::vector<std::vector<std::int32_t>> halos(plan.chunks.size() + 1);
     const std::int64_t nbins = grid.n_bins();
-    if (plan.halo_bins > 0) {
-        std::vector<std::int32_t> mark(static_cast<std::size_t>(nbins), 0);
+    if (plan.halo_bins > 0 && plan.halo_um > 0) {
         const int r = plan.halo_bins;
+        const double h2 = plan.halo_um * plan.halo_um;
+        const double bin2 = grid.bin_um * grid.bin_um;
         for (std::size_t k = 1; k <= plan.chunks.size(); ++k) {
             const ChunkInfo& info = plan.chunks[k - 1];
             if (bins_of[k].empty()) continue;
@@ -662,33 +1682,68 @@ ChunkPlan plan_chunks(const ChunkGrid& grid, const ChunkParams& params, double s
                 bi0 = std::min(bi0, i); bi1 = std::max(bi1, i + 1);
                 bj0 = std::min(bj0, j); bj1 = std::max(bj1, j + 1);
             }
-            for (std::int32_t b : bins_of[k]) {
-                const std::int64_t i = b % grid.nx, j = b / grid.nx;
-                for (std::int64_t dj = -r; dj <= r; ++dj) {
-                    const std::int64_t jj = j + dj;
-                    if (jj < 0 || jj >= grid.ny) continue;
-                    for (std::int64_t di = -r; di <= r; ++di) {
-                        const std::int64_t ii = i + di;
-                        if (ii < 0 || ii >= grid.nx) continue;
-                        const std::size_t nb = static_cast<std::size_t>(jj * grid.nx + ii);
-                        if (grid.component[nb] != info.component) continue;
-                        mark[nb] = static_cast<std::int32_t>(k);
-                    }
-                }
-            }
             const std::int64_t ei0 = std::max<std::int64_t>(0, bi0 - r);
             const std::int64_t ei1 = std::min<std::int64_t>(grid.nx, bi1 + r);
             const std::int64_t ej0 = std::max<std::int64_t>(0, bj0 - r);
             const std::int64_t ej1 = std::min<std::int64_t>(grid.ny, bj1 + r);
-            for (std::int64_t j = ej0; j < ej1; ++j) {
-                for (std::int64_t i = ei0; i < ei1; ++i) {
-                    const std::size_t b = static_cast<std::size_t>(j * grid.nx + i);
-                    if (mark[b] != static_cast<std::int32_t>(k)) continue;
-                    mark[b] = 0;
-                    if (plan.map.labels[b] == static_cast<std::int32_t>(k)) continue;
-                    halos[k].push_back(static_cast<std::int32_t>(b));
+            const std::int64_t bw = ei1 - ei0, bh = ej1 - ej0;
+            if (bw <= 0 || bh <= 0) continue;
+            // fx[j][i]: squared horizontal gap, in bins, to the nearest
+            // territory bin of the same row (g(k) = max(0, k - 1), because the
+            // rectangles of adjacent bins touch).
+            std::vector<std::uint8_t> core(static_cast<std::size_t>(bw * bh), 0);
+            for (std::int32_t b : bins_of[k]) {
+                const std::int64_t i = b % grid.nx - ei0, j = b / grid.nx - ej0;
+                core[static_cast<std::size_t>(j * bw + i)] = 1;
+            }
+            std::vector<double> fx(static_cast<std::size_t>(bw * bh),
+                                   std::numeric_limits<double>::infinity());
+            for (std::int64_t j = 0; j < bh; ++j) {
+                for (std::int64_t i = 0; i < bw; ++i) {
+                    const std::size_t at = static_cast<std::size_t>(j * bw + i);
+                    if (core[at]) fx[at] = 0.0;
+                }
+            }
+            for (std::int64_t j = 0; j < bh; ++j) {
+                double last = -std::numeric_limits<double>::infinity();
+                for (std::int64_t i = 0; i < bw; ++i) {
+                    const std::size_t at = static_cast<std::size_t>(j * bw + i);
+                    if (core[at]) { last = static_cast<double>(i); continue; }
+                    if (last > -std::numeric_limits<double>::infinity()) {
+                        const double g = std::max(0.0, static_cast<double>(i) - last - 1.0);
+                        fx[at] = g * g;
+                    }
+                }
+                double next = std::numeric_limits<double>::infinity();
+                for (std::int64_t i = bw - 1; i >= 0; --i) {
+                    const std::size_t at = static_cast<std::size_t>(j * bw + i);
+                    if (core[at]) { next = static_cast<double>(i); continue; }
+                    if (next < std::numeric_limits<double>::infinity()) {
+                        const double g = std::max(0.0, next - static_cast<double>(i) - 1.0);
+                        fx[at] = std::min(fx[at], g * g);
+                    }
+                }
+            }
+            for (std::int64_t j = 0; j < bh; ++j) {
+                const std::int64_t jlo = std::max<std::int64_t>(0, j - r - 1);
+                const std::int64_t jhi = std::min<std::int64_t>(bh - 1, j + r + 1);
+                for (std::int64_t i = 0; i < bw; ++i) {
+                    const std::size_t at = static_cast<std::size_t>(j * bw + i);
+                    if (core[at]) continue;  // the chunk's own territory
+                    double best = std::numeric_limits<double>::infinity();
+                    for (std::int64_t jj = jlo; jj <= jhi; ++jj) {
+                        const double g = std::max(
+                            0.0, std::abs(static_cast<double>(j - jj)) - 1.0);
+                        const double cand = g * g + fx[static_cast<std::size_t>(jj * bw + i)];
+                        best = std::min(best, cand);
+                    }
+                    if (best * bin2 > h2 + 1e-9) continue;
+                    const std::int64_t gi = ei0 + i, gj = ej0 + j;
+                    const std::size_t gb = static_cast<std::size_t>(gj * grid.nx + gi);
+                    if (grid.component[gb] != info.component) continue;
+                    halos[k].push_back(static_cast<std::int32_t>(gb));
                     plan.chunks[k - 1].halo_bins++;
-                    plan.chunks[k - 1].halo_molecules += grid.mass[b];
+                    plan.chunks[k - 1].halo_molecules += grid.mass[gb];
                 }
             }
         }
@@ -738,6 +1793,68 @@ ChunkPlan plan_chunks(const ChunkGrid& grid, const ChunkParams& params, double s
                              " molecules of the chunked components");
     }
     return plan;
+}
+
+// ============================================================================
+// The exact halo test
+// ============================================================================
+
+ChunkHaloProbe::ChunkHaloProbe(const ChunkPlan& plan) : plan_(&plan), radius_(plan.halo_bins) {
+    const double bin = plan.grid.bin_um;
+    const double h = plan.halo_um;
+    if (!(h > 0) || radius_ <= 0) return;
+    const double h2 = h * h;
+    for (int dj = -radius_; dj <= radius_; ++dj) {
+        for (int di = -radius_; di <= radius_; ++di) {
+            // The rectangle distance of the source bin from the molecule's bin
+            // is a lower bound of the molecule's distance, so a source farther
+            // than h away can never be the one that matters.
+            const double gx = static_cast<double>(std::max(0, std::abs(di) - 1)) * bin;
+            const double gy = static_cast<double>(std::max(0, std::abs(dj) - 1)) * bin;
+            if (gx * gx + gy * gy > h2 + 1e-9) continue;
+            offsets_.push_back({di, dj});
+        }
+    }
+    // Cheapest first (the nearest ring first), then a fixed order.
+    std::sort(offsets_.begin(), offsets_.end(), [](const std::array<int, 2>& a,
+                                                   const std::array<int, 2>& b) {
+        const int ra = std::max(std::abs(a[0]), std::abs(a[1]));
+        const int rb = std::max(std::abs(b[0]), std::abs(b[1]));
+        if (ra != rb) return ra < rb;
+        const int da = std::abs(a[0]) + std::abs(a[1]);
+        const int db = std::abs(b[0]) + std::abs(b[1]);
+        if (da != db) return da < db;
+        if (a[0] != b[0]) return a[0] < b[0];
+        return a[1] < b[1];
+    });
+}
+
+bool ChunkHaloProbe::contains(int chunk, double x, double y) const {
+    if (!plan_ || offsets_.empty() || !(plan_->halo_um > 0)) return false;
+    const ChunkPlan& plan = *plan_;
+    const double bin = plan.grid.bin_um;
+    const double h2 = plan.halo_um * plan.halo_um;
+    const std::int64_t ci =
+        static_cast<std::int64_t>(std::floor(x / bin)) - plan.grid.origin_x;
+    const std::int64_t cj =
+        static_cast<std::int64_t>(std::floor(y / bin)) - plan.grid.origin_y;
+    for (const auto& off : offsets_) {
+        const std::int64_t i = ci + off[0];
+        const std::int64_t j = cj + off[1];
+        if (i < 0 || i >= plan.map.nx || j < 0 || j >= plan.map.ny) continue;
+        if (plan.map.labels[static_cast<std::size_t>(j * plan.map.nx + i)] != chunk) continue;
+        const double x0 = static_cast<double>(plan.grid.origin_x + i) * bin;
+        const double y0 = static_cast<double>(plan.grid.origin_y + j) * bin;
+        const double dx = x < x0 ? x0 - x : (x > x0 + bin ? x - x0 - bin : 0.0);
+        const double dy = y < y0 ? y0 - y : (y > y0 + bin ? y - y0 - bin : 0.0);
+        if (dx * dx + dy * dy <= h2 + 1e-9) return true;
+    }
+    return false;
+}
+
+bool chunk_halo_contains(const ChunkPlan& plan, int chunk, double x, double y) {
+    const ChunkHaloProbe probe(plan);
+    return probe.contains(chunk, x, y);
 }
 
 // ============================================================================
@@ -1409,6 +2526,9 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
 
     std::int64_t n_input_rows = 0;
     std::int64_t unique_molecules = 0;
+    // The exact halo: a candidate bin of the CSR is written only when the
+    // molecule itself is within halo_um of the chunk's territory.
+    const ChunkHaloProbe halo_probe(plan);
     scan_dataset(spec.input, spec.molecules, [&](const ScannedRow& row) {
         const int c = spec.components.component_of(row.x, row.y);
         if (c <= 0 || c > max_component) return;
@@ -1477,6 +2597,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
              h < plan.halo_offsets[static_cast<std::size_t>(bin) + 1]; ++h) {
             const int halo_chunk = plan.halo_chunks[static_cast<std::size_t>(h)];
             if (halo_chunk == core) continue;
+            if (!halo_probe.contains(halo_chunk, row.x, row.y)) continue;
             write_row(halo_chunk, true);
         }
     }, &n_input_rows, scan_cols);
@@ -1568,7 +2689,9 @@ nlohmann::ordered_json store_json(const ChunkStoreMeta& m) {
                     {"bin_um", m.params.bin_um},
                     {"halo_factor", m.params.halo_factor},
                     {"halo_um", m.params.halo_um},
-                    {"shared_parameters", m.params.shared_parameters}}},
+                    {"shared_parameters", m.params.shared_parameters},
+                    {"planner", m.params.seam ? "seam" : "shape"},
+                    {"exact_balance", m.params.exact_balance}}},
         {"halo_um", m.halo_um},
         {"halo_bins", m.halo_bins},
         {"margin_bins", m.margin_bins},
@@ -1602,6 +2725,8 @@ ChunkStoreMeta read_store_json(const nlohmann::json& j) {
     m.params.halo_factor = p.value("halo_factor", 6.0);
     m.params.halo_um = p.value("halo_um", -1.0);
     m.params.shared_parameters = p.value("shared_parameters", true);
+    m.params.seam = p.value("planner", std::string("seam")) != "shape";
+    m.params.exact_balance = p.value("exact_balance", true);
     m.halo_um = j.value("halo_um", 0.0);
     m.halo_bins = j.value("halo_bins", 0);
     m.margin_bins = j.value("margin_bins", 0);
@@ -1845,6 +2970,8 @@ nlohmann::ordered_json chunk_block_json(const ChunkPlan& plan, const ChunkStoreM
         {"halo_bins", plan.halo_bins},
         {"margin_bins", plan.margin_bins},
         {"shared_parameters", plan.params.shared_parameters},
+        {"planner", plan.params.seam ? "seam" : "shape"},
+        {"exact_balance", plan.params.exact_balance},
         {"n_chunks", plan.chunks.size()},
         {"largest_chunk_molecules", plan.largest_chunk_molecules()},
         {"map", nlohmann::json::parse(plan.map.to_json())},

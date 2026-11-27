@@ -310,7 +310,9 @@ top-level `chunks` block before `map`:
 ```
 
 `core_molecules` and `halo_molecules` are the 16-unit grid counts of the
-chunk's territory and halo (the halo is conservative: whole bins), `box` is
+chunk's territory and its halo candidate bins (a molecule is only written when
+its own distance to the territory is within the halo width, so `halo_molecules`
+is an upper bound), `box` is
 `[x_min, y_min, x_max, y_max]` of the territory, `predicted_peak_bytes` the
 resource model's peak of the chunk run alone, and `notes` lists run-time check
 failures (for example a chunk above the budget). The `map` block has the same

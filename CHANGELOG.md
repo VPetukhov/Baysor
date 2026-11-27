@@ -8,12 +8,23 @@ All notable changes to the C++ line of Baysor are documented here.
 
 - A tissue piece above `--chunk-size` molecules (default 16,000,000) is now
   planned as chunks from the 16 µm mass and ambient-mask grids of the
-  detection pass (shape-planned straight cuts of
-  `notes/limited-memory/chunks/REPORT.md` §7; the cut step is a replaceable
-  interface for the seam planner). Ownership is a 16 µm chunk label grid
-  (`chunk_of(x, y)`), empty bins join the nearest occupied bin of the piece,
-  and a chunk's halo is the conservative `ceil(h / 16) + 1` bin dilation of
-  its territory with `h = 6 × scale` (`--chunk-halo`). A run writes the core
+  detection pass. The default cut is the edge-weight seam planner of
+  `notes/limited-memory/chunks/REPORT.md` §7 ("M2-noinf"): shape-planned
+  strips, each cut the cheapest monotone staircase through the ambient mask,
+  admissible only when it keeps the strip's chunk count; the straight
+  shape-planned cut is `--chunk-planner shape`. Every cut places its target
+  mass within one row of bins (a straight cut gets one jog, a seam the same
+  adjustment), so a piece is cut into exactly `ceil(mass / T)` chunks unless
+  the aspect guard forbids a cut — 68 chunks on the Atera kidney instead of
+  78, 8 instead of 10 on the ovarian at T = 16 M, 235 instead of 291 on the
+  Atera breast. Ownership is a 16 µm chunk label grid (`chunk_of(x, y)`), and
+  empty bins join the nearest occupied bin of the piece.
+- A chunk's halo now holds only the molecules within `h = 6 × scale` of its
+  territory (the union of its 16 µm bin rectangles, `--chunk-halo`): the
+  candidate bins are the ones whose rectangle comes within `h`, and a molecule
+  in a candidate bin is written only when its own Euclidean distance is within
+  `h`. Before, the whole `ceil(h / 16) + 1` bin dilation was copied, which on
+  the kidney meant a 22.3 % halo instead of 9.3 %. A run writes the core
   and halo rows of every chunk in one streaming pass to a scratch store
   (`--chunk-scratch`, default `<output>/chunks`): coordinates, the piece's
   global gene ids, prior labels, input row numbers, core/halo flags,
@@ -31,9 +42,9 @@ All notable changes to the C++ line of Baysor are documented here.
   whole dataset anyway. The memory budget now reads the process's own cgroup v2
   limit (a `systemd-run --scope -p MemoryMax=...` scope included), so the
   largest-chunk warning compares against the cap the run really has. Config: `[chunks] enabled, molecules, scratch,
-  keep_scratch, halo, shared_parameters, run_monolith`; CLI:
-  `--chunk-size`, `--chunk-scratch`, `--chunk-halo`, `--no-chunks`,
-  `--chunks-independent-parameters`, `--keep-scratch`,
+  keep_scratch, halo, planner, shared_parameters, run_monolith`; CLI:
+  `--chunk-size`, `--chunk-scratch`, `--chunk-halo`, `--chunk-planner`,
+  `--no-chunks`, `--chunks-independent-parameters`, `--keep-scratch`,
   `--chunks-run-monolith`.
 ### Global parameters as a file
 
