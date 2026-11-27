@@ -263,6 +263,53 @@ TEST(ChunksPlanner, ExactBalanceOnRandomGrids) {
     }
 }
 
+// The balance of a cut is within one row of bins: for a two-chunk piece the
+// cut puts the left mass within one bin of half the piece (the straight cut's
+// one-bin jog), on grids whose bin masses do not divide the quantile.
+TEST(ChunksPlanner, EveryCutPlacesTheMassWithinOneRowOfBins) {
+    std::mt19937 rng(31);
+    double worst = 0;
+    for (int trial = 0; trial < 10; ++trial) {
+        const std::int64_t nx = 30 + static_cast<std::int64_t>(rng() % 50);
+        const std::int64_t ny = 25 + static_cast<std::int64_t>(rng() % 40);
+        ChunkGrid g;
+        g.bin_um = 16;
+        g.nx = nx;
+        g.ny = ny;
+        g.mass.assign(static_cast<std::size_t>(nx * ny), 0);
+        g.signal.assign(static_cast<std::size_t>(nx * ny), 0);
+        g.component.assign(static_cast<std::size_t>(nx * ny), 1);
+        std::int64_t mass = 0, max_bin = 0;
+        for (std::size_t b = 0; b < g.mass.size(); ++b) {
+            const std::int64_t m = 100 + static_cast<std::int64_t>(rng() % 2000);
+            g.mass[b] = m;
+            g.signal[b] = m / 3;
+            mass += m;
+            max_bin = std::max(max_bin, m);
+        }
+        // K = 2 with a comfortable slack (the window is not a single point).
+        ChunkParams params;
+        params.molecule_budget = static_cast<std::int64_t>(
+            static_cast<double>(mass) * 1.01 / 2.0) + 1;
+        params.bin_um = 16;
+        params.halo_um = 8;
+        const ChunkPlan plan = plan_chunks(g, params, -1.0);
+        ASSERT_EQ(plan.chunks.size(), 2u) << "trial " << trial;
+        const double half = static_cast<double>(mass) / 2.0;
+        for (const auto& c : plan.chunks) {
+            const double residual = std::abs(static_cast<double>(c.core_molecules) - half);
+            worst = std::max(worst, residual);
+            EXPECT_LE(residual, static_cast<double>(max_bin)) << "trial " << trial;
+        }
+        for (const auto& note : plan.notes) {
+            EXPECT_EQ(note.find("outside the exact-count window"), std::string::npos)
+                << "trial " << trial << ": " << note;
+        }
+    }
+    std::fprintf(stderr, "MASSRESIDUAL worst %.1f molecules (largest generated bin 2099)\n", worst);
+    EXPECT_LE(worst, 2000.0);  // the largest bin of the generator
+}
+
 // The exact halo rule: a bin is a candidate of chunk k iff its rectangle comes
 // within h of k's territory, and the molecule test accepts a point iff its
 // Euclidean distance to the territory is at most h. Points inside h are never
