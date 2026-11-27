@@ -28,7 +28,9 @@ All notable changes to the C++ line of Baysor are documented here.
   plan, the predicted peak and the scratch space. Until chunk execution is
   implemented, a run above the budget stops after writing the store with a
   clear message; `--chunks-run-monolith` writes the store and segments the
-  whole dataset anyway. Config: `[chunks] enabled, molecules, scratch,
+  whole dataset anyway. The memory budget now reads the process's own cgroup v2
+  limit (a `systemd-run --scope -p MemoryMax=...` scope included), so the
+  largest-chunk warning compares against the cap the run really has. Config: `[chunks] enabled, molecules, scratch,
   keep_scratch, halo, shared_parameters, run_monolith`; CLI:
   `--chunk-size`, `--chunk-scratch`, `--chunk-halo`, `--no-chunks`,
   `--chunks-independent-parameters`, `--keep-scratch`,

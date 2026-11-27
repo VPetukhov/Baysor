@@ -203,8 +203,26 @@ MemoryBudget query_memory_budget(const std::string& meminfo_path,
 }
 
 MemoryBudget query_memory_budget() {
-    return query_memory_budget("/proc/meminfo", "/sys/fs/cgroup/memory.max",
-                               "/sys/fs/cgroup/memory.current");
+    // The process's own cgroup v2, not the mount root: in a systemd user
+    // scope (or a container with nested cgroups) the limit lives below
+    // /sys/fs/cgroup, and reading the root would miss it.
+    std::string max_path = "/sys/fs/cgroup/memory.max";
+    std::string current_path = "/sys/fs/cgroup/memory.current";
+    std::ifstream cgroup_file("/proc/self/cgroup");
+    std::string line;
+    while (std::getline(cgroup_file, line)) {
+        if (line.rfind("0::", 0) != 0) continue;
+        std::string relative = line.substr(3);
+        if (relative.empty() || relative == "/") break;
+        const std::string base = "/sys/fs/cgroup" + relative;
+        std::ifstream probe(base + "/memory.max");
+        if (probe) {
+            max_path = base + "/memory.max";
+            current_path = base + "/memory.current";
+        }
+        break;
+    }
+    return query_memory_budget("/proc/meminfo", max_path, current_path);
 }
 
 // ============================================================================
