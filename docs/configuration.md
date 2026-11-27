@@ -135,12 +135,6 @@ the compatibility forms above; explicit CLI flags override both.
 | `image_pixel_size` | float | `0` | Pixel size of the [stain images](reports.md#stain-images), µm; required with images. |
 | `image_origin_x`, `image_origin_y` | float | `0` | Molecule coordinates of the stain-image corner (pixel 0,0). |
 
-## `[plotting.images]`
-
-Stain images for the HTML reports, one `name = "path"` line per image (shown
-in name order); see [Stain images](reports.md#stain-images). `--image` on the
-command line replaces this list.
-
 ## `[qc]`
 
 Thresholds for the per-cell `qc_flags` column (see
@@ -178,5 +172,7 @@ Unknown config key 'min-molecules-per-cell' in [data]; did you mean 'min_molecul
 
 Dashed Julia-era keys are matched after replacing `-` with `_`, and an unknown
 section is matched against the known sections (`[data]`, `[molecules]`,
-`[segmentation]`, `[prior]`, `[plotting]`, `[plotting.images]`, `[qc]`). The
-`[plotting.images]` keys are free-form image names and are never checked.
+`[segmentation]`, `[prior]`, `[plotting]`, `[qc]`). Stain images are not a
+config section: pass them with `--image` (see
+[Stain images](reports.md#stain-images)), so a `[plotting.images]` section is
+an unknown section and stops the run.

@@ -51,7 +51,7 @@ Images shown in the [HTML reports](reports.md#stain-images) (`run --plot`,
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--image` | — | `NAME=PATH` of a TIFF stain image; repeat for several images. Multi-page stacks are max-projected. Replaces the images of the config. |
+| `--image` | — | `NAME=PATH` of a TIFF stain image; repeat for several images. Multi-page stacks are max-projected. Images are CLI-only: there is no config section for them. |
 | `--image-pixel-size` | — | Image pixel size in micrometres; required with images. |
 | `--image-origin` | `0,0` | Molecule coordinates `X,Y` of the image corner (pixel 0,0). Use `--image-origin=-1,-2` for negative values. |
 

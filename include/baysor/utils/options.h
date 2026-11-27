@@ -103,7 +103,7 @@ struct PlottingOptions {
     int max_z_slices = 10;  ///< z-layers for 3D polygons; larger z-stacks are binned
     std::string ncv_method = "ri";
     /// Stain images shown in the HTML reports: (name, TIFF path) pairs from
-    /// `--image NAME=PATH` or the [plotting.images] config section.
+    /// `--image NAME=PATH` (CLI only, no config section).
     std::vector<std::pair<std::string, std::string>> images;
     double image_pixel_size = 0.0;  ///< micrometres per image pixel (required with images)
     double image_origin_x = 0.0;    ///< x of the image corner (pixel (0, 0)), micrometres

@@ -69,12 +69,11 @@ TEST(RobustnessConfig, UnknownKeyAndSectionAreErrors) {
     EXPECT_THROW_MSG(baysor::load_config(bad_section), std::runtime_error,
                      "Unknown config section [segmentationx]");
 
-    // A valid config, including the free-form [plotting.images], passes.
+    // A valid config passes.
     const std::string valid = dir.write("valid.toml",
         "threads = 2\n"
         "[molecules]\nmin_molecules_per_cell = 20\n"
-        "[segmentation]\nscale = 4\n"
-        "[plotting.images]\ndapi = \"x.tiff\"\n");
+        "[segmentation]\nscale = 4\n");
     auto valid_sink = std::make_shared<baysor_test::CapturingSink>();
     {
         baysor_test::LoggerGuard guard(valid_sink);

@@ -1965,13 +1965,11 @@ int main(int argc, char* argv[]) {
         sub->add_option("--image-origin", image_origin,
             "Molecule coordinates X,Y of the image corner (pixel 0,0), micrometres (default: 0,0)");
     };
-    // --image replaces the images of the config; --image-origin overrides its origin.
+    // Images come only from --image (there is no [plotting.images] config
+    // section); --image-origin overrides their origin.
     auto apply_image_cli = [&]() {
         try {
-            if (!image_args.empty()) {
-                opts.plotting.images.clear();
-                for (const auto& a : image_args) opts.plotting.images.push_back(parse_image_arg(a));
-            }
+            for (const auto& a : image_args) opts.plotting.images.push_back(parse_image_arg(a));
             if (!image_origin.empty()) {
                 std::tie(opts.plotting.image_origin_x, opts.plotting.image_origin_y) = parse_image_origin(image_origin);
             }
