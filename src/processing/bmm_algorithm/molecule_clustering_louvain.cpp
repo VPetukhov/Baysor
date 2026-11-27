@@ -915,10 +915,22 @@ ClusteringResult cluster_molecules(
             return {};
         case ClusterMethod::Mrf:
             if (options.n_clusters <= 1) return {};
+            if (options.fixed_trajectory != nullptr) {
+                // A recorded trajectory replaces the whole fit: today's
+                // E-steps from its first profiles, no ICA, no M-step, no
+                // stopping rule.
+                return cluster_molecules_on_mrf<IdxT>(
+                    genes, adj_list, confidence,
+                    options.n_clusters, options.tolerance, options.mrf_weight,
+                    options.max_iters, verbose, /*exprs_init=*/nullptr,
+                    options.fixed_trajectory, options.recorded_trajectory
+                );
+            }
             return cluster_molecules_ica<IdxT>(
                 genes, adj_list, confidence,
                 options.n_clusters, options.tolerance, options.mrf_weight,
-                options.max_iters, verbose
+                options.max_iters, verbose, ica_dense_whitening_max_genes,
+                options.recorded_trajectory
             );
         case ClusterMethod::Louvain:
             // Graph clustering runs on the NCV basis anchors, not on the

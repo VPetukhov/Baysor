@@ -11,6 +11,7 @@
 #include "baysor/data_loading/data.h"
 #include "baysor/data_loading/prior_segmentation.h"
 #include "baysor/processing/data_processing/noise_estimation.h"
+#include "baysor/processing/global_params.h"
 #include "baysor/processing/data_processing/neighborhood_composition.h"
 #include "baysor/processing/data_processing/initialization.h"
 #include "baysor/processing/data_processing/molecule_order.h"
@@ -460,6 +461,56 @@ struct SegmentationSummary {
     double seconds = 0;
 };
 
+/// Reorder a recorded profile trajectory from the source run's gene names to
+/// this run's gene ids. A gene that the source file does not contain gets a
+/// uniform profile column, so a chunk with a smaller gene list can still use
+/// the tissue piece's parameters.
+static std::vector<Eigen::MatrixXd> remap_profile_trajectory(
+    const ProfileTrajectory& trajectory,
+    const std::vector<std::string>& run_gene_names,
+    int n_clusters
+) {
+    if (trajectory.steps.empty())
+        throw std::invalid_argument("global params: the cluster-profile trajectory is empty");
+    std::unordered_map<std::string, int> source_index;
+    source_index.reserve(trajectory.gene_names.size());
+    for (int i = 0; i < static_cast<int>(trajectory.gene_names.size()); ++i)
+        source_index.emplace(trajectory.gene_names[static_cast<std::size_t>(i)], i);
+
+    const int n_genes = static_cast<int>(run_gene_names.size());
+    const double fallback = 1.0 / std::max(1, n_genes);
+    std::vector<int> source_column(static_cast<std::size_t>(n_genes), -1);
+    for (int g = 0; g < n_genes; ++g) {
+        const auto it = source_index.find(run_gene_names[static_cast<std::size_t>(g)]);
+        if (it != source_index.end()) source_column[static_cast<std::size_t>(g)] = it->second;
+    }
+
+    std::vector<Eigen::MatrixXd> mapped;
+    mapped.reserve(trajectory.steps.size());
+    for (const auto& step : trajectory.steps) {
+        if (step.rows() != n_clusters) {
+            throw std::invalid_argument(
+                "global params: the cluster-profile trajectory has " +
+                std::to_string(step.rows()) + " clusters, this run uses " +
+                std::to_string(n_clusters) + " (--n-clusters)");
+        }
+        if (step.cols() != static_cast<Eigen::Index>(trajectory.gene_names.size())) {
+            throw std::invalid_argument(
+                "global params: a cluster-profile step has " + std::to_string(step.cols()) +
+                " genes, the file lists " + std::to_string(trajectory.gene_names.size()));
+        }
+        Eigen::MatrixXd out(n_clusters, n_genes);
+        for (int g = 0; g < n_genes; ++g) {
+            const int src = source_column[static_cast<std::size_t>(g)];
+            for (int k = 0; k < n_clusters; ++k) {
+                out(k, g) = src >= 0 ? step(k, src) : fallback;
+            }
+        }
+        mapped.push_back(std::move(out));
+    }
+    return mapped;
+}
+
 /// Load the molecules of `coordinates` (with the row filters of
 /// opts.molecules), segment them and write all outputs into out_paths: the
 /// whole run when the dataset is one piece, one component of a split run
@@ -497,6 +548,20 @@ static int segment_dataset(
     if (opts.molecules.keep_xy) release_reader_memory();
 
     fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell, data.n_genes());
+
+    std::optional<GlobalParams> injected_global_params;
+    if (!opts.segmentation.global_params.empty()) {
+        injected_global_params = read_global_params(opts.segmentation.global_params);
+        const GlobalParams& gp = *injected_global_params;
+        spdlog::info("Read global parameters from '{}' (format version {}): {} genes, scale={}, "
+                     "n_cells_init={} for {} molecules, noise model: {}, graph thresholds: {}, "
+                     "cluster profiles: {} E-step(s).",
+                     opts.segmentation.global_params, gp.version, gp.genes.size(), gp.scale,
+                     gp.n_cells_init, gp.molecule_count,
+                     gp.noise ? "yes" : "no", gp.graph ? "yes" : "no",
+                     gp.cluster_profiles ? gp.cluster_profiles->steps.size() : 0);
+    }
+    const bool have_global_params = injected_global_params.has_value();
 
     const bool infer_n_cells_init = opts.segmentation.n_cells_init <= 0;
 
@@ -588,7 +653,34 @@ static int segment_dataset(
         }
     }
 
-    if (infer_n_cells_init) {
+    if (have_global_params) {
+        const GlobalParams& gp = *injected_global_params;
+        if (gp.scale > 0) {
+            opts.segmentation.scale = gp.scale;
+            opts.segmentation.scale_std = gp.scale_std;
+        }
+        if (gp.n_cells_init > 0 && gp.molecule_count > 0) {
+            const long double scaled =
+                static_cast<long double>(gp.n_cells_init) *
+                static_cast<long double>(data.n_molecules()) /
+                static_cast<long double>(gp.molecule_count);
+            opts.segmentation.n_cells_init =
+                std::max(1, static_cast<int>(std::llround(scaled)));
+        } else if (gp.n_cells_init > 0) {
+            opts.segmentation.n_cells_init = gp.n_cells_init;
+        }
+        spdlog::info("Injecting global parameters: gene list ({} genes, min_molecules_per_gene={}), "
+                     "scale={}, scale_std={}, n_cells_init={} (file: {} for {} molecules; this run: {} "
+                     "molecules), noise model={}, graph thresholds={}, MRF profile trajectory={}.",
+                     gp.genes.size(), gp.min_molecules_per_gene, opts.segmentation.scale,
+                     opts.segmentation.scale_std, opts.segmentation.n_cells_init,
+                     gp.n_cells_init, gp.molecule_count, data.n_molecules(),
+                     gp.noise ? "injected" : "estimated",
+                     gp.graph ? "injected" : "estimated",
+                     gp.cluster_profiles ? "injected" : "estimated");
+    }
+
+    if (infer_n_cells_init && opts.segmentation.n_cells_init <= 0) {
         int inferred_n_cells_init = default_param_value(
             "n_cells_init", opts.molecules.min_molecules_per_cell, data.n_molecules());
 
@@ -721,8 +813,16 @@ static int segment_dataset(
         }
 
         set_stage("confidence estimation");
-        spdlog::info("Estimating confidence...");
-        auto conf_details = estimate_confidence_details<IdxT>(data, opts.molecules.confidence_nn_id, psc);
+        const NoiseParams* fixed_noise =
+            (have_global_params && injected_global_params->noise)
+                ? &*injected_global_params->noise : nullptr;
+        if (fixed_noise) {
+            spdlog::info("Estimating confidence with the injected noise model...");
+        } else {
+            spdlog::info("Estimating confidence...");
+        }
+        auto conf_details = estimate_confidence_details<IdxT>(
+            data, opts.molecules.confidence_nn_id, psc, fixed_noise);
         data.confidence.resize(static_cast<std::size_t>(data.n_molecules()));
         for (std::int64_t i = 0; i < data.n_molecules(); ++i) {
             data.confidence[static_cast<std::size_t>(i)] =
@@ -813,13 +913,52 @@ static int segment_dataset(
         // Build molecule adjacency graph (MRF), reusing the Delaunay edges of the
         // confidence step. Not needed when the segmentation is restored.
         MoleculeGraph<IdxT> adj_list;
+        GraphParams graph_params;  // the thresholds this run used (for --save-global-params)
+        bool have_graph_params = false;
         if (resume_stage != CheckpointStage::BmmFinal) {
             set_stage("building the molecule graph");
-            spdlog::info("Building molecule graph...");
-            adj_list = build_molecule_graph_compact<IdxT>(
-                data, /*filter=*/true, /*use_local_gene_similarities=*/false,
-                AdjacencyType::Auto, /*composition_neighborhood=*/0, /*n_gene_pcs=*/0,
-                std::move(conf_details.adjacency));
+            const GraphParams* fixed_graph =
+                (have_global_params && injected_global_params->graph)
+                    ? &*injected_global_params->graph : nullptr;
+            if (fixed_graph) {
+                spdlog::info("Building molecule graph with the injected thresholds...");
+                if (fixed_noise) {
+                    // The confidence stage did not build its unfiltered
+                    // adjacency, so consume the duplicate-point jitter draws
+                    // it would have made: a dataset with duplicate
+                    // coordinates then gets exactly the graph of the run that
+                    // wrote the parameters.
+                    replay_confidence_jitter_rng(data.position_matrix());
+                    adj_list = build_molecule_graph_compact<IdxT>(
+                        data, /*filter=*/true, /*use_local_gene_similarities=*/false,
+                        AdjacencyType::Auto, /*composition_neighborhood=*/0, /*n_gene_pcs=*/0,
+                        std::nullopt, fixed_graph, &graph_params);
+                } else {
+                    // The confidence stage already built (and paid for) the
+                    // adjacency; filter it with the injected thresholds.
+                    adj_list = build_molecule_graph_compact<IdxT>(
+                        data, /*filter=*/true, /*use_local_gene_similarities=*/false,
+                        AdjacencyType::Auto, /*composition_neighborhood=*/0, /*n_gene_pcs=*/0,
+                        std::move(conf_details.adjacency), fixed_graph, &graph_params);
+                }
+            } else if (fixed_noise) {
+                // Injected noise but no graph thresholds in the file: build
+                // the graph from this run's coordinates, after the RNG draws
+                // the skipped confidence adjacency would have made.
+                spdlog::info("Building molecule graph...");
+                replay_confidence_jitter_rng(data.position_matrix());
+                adj_list = build_molecule_graph_compact<IdxT>(
+                    data, /*filter=*/true, /*use_local_gene_similarities=*/false,
+                    AdjacencyType::Auto, /*composition_neighborhood=*/0, /*n_gene_pcs=*/0,
+                    std::nullopt, nullptr, &graph_params);
+            } else {
+                spdlog::info("Building molecule graph...");
+                adj_list = build_molecule_graph_compact<IdxT>(
+                    data, /*filter=*/true, /*use_local_gene_similarities=*/false,
+                    AdjacencyType::Auto, /*composition_neighborhood=*/0, /*n_gene_pcs=*/0,
+                    std::move(conf_details.adjacency), nullptr, &graph_params);
+            }
+            have_graph_params = true;
             // The graph build frees a second adjacency, a position matrix and the
             // edge temporaries of the filter; hand those pages back before the
             // segmentation allocates its own.
@@ -848,6 +987,24 @@ static int segment_dataset(
         const bool graph_clustering =
             clustering_opts.method == ClusterMethod::Louvain ||
             clustering_opts.method == ClusterMethod::Leiden;
+
+        // A recorded MRF trajectory is replayed exactly; without one the EM
+        // estimates its own profiles. The trajectory is recorded only when a
+        // parameters file is written.
+        std::vector<Eigen::MatrixXd> injected_trajectory;
+        std::vector<Eigen::MatrixXd> recorded_trajectory;
+        if (!graph_clustering &&
+            clustering_opts.method == ClusterMethod::Mrf &&
+            have_global_params && injected_global_params->cluster_profiles) {
+            injected_trajectory = remap_profile_trajectory(
+                *injected_global_params->cluster_profiles, data.gene_names,
+                clustering_opts.n_clusters);
+            clustering_opts.fixed_trajectory = &injected_trajectory;
+        }
+        if (!opts.segmentation.save_global_params.empty() &&
+            !graph_clustering && clustering_opts.method == ClusterMethod::Mrf) {
+            clustering_opts.recorded_trajectory = &recorded_trajectory;
+        }
 
         if (resume_stage != CheckpointStage::None) {
             clustering_result = read_clustering_section(checkpoints.reader(), data.n_molecules());
@@ -888,6 +1045,49 @@ static int segment_dataset(
             }
         }
         if (run_control::stop_requested()) throw RunInterrupted{run_control::stop_signal()};
+
+        // Write the global parameters before the segmentation: everything a
+        // later run needs is known here, and a failed segmentation keeps the
+        // file of the parameters that were actually used.
+        if (!opts.segmentation.save_global_params.empty()) {
+            GlobalParams out;
+            out.version = kGlobalParamsVersion;
+            out.genes = data.gene_names;
+            out.gene_counts.assign(static_cast<std::size_t>(data.n_genes()), 0);
+            for (int g : data.gene) {
+                if (g >= 1) ++out.gene_counts[static_cast<std::size_t>(g - 1)];
+            }
+            out.min_molecules_per_gene = opts.molecules.min_molecules_per_gene;
+            out.scale = opts.segmentation.scale;
+            out.scale_std = opts.segmentation.scale_std;
+            out.n_cells_init = opts.segmentation.n_cells_init;
+            out.molecule_count = data.n_molecules();
+            if (conf_details.fit_result.molecule_count > 0)
+                out.noise = conf_details.fit_result.noise_params();
+            if (have_graph_params) {
+                out.graph = graph_params;
+            } else if (have_global_params && injected_global_params->graph) {
+                out.graph = injected_global_params->graph;
+            }
+            if (!recorded_trajectory.empty()) {
+                out.cluster_profiles = ProfileTrajectory{data.gene_names, recorded_trajectory};
+            } else if (have_global_params && injected_global_params->cluster_profiles) {
+                out.cluster_profiles = injected_global_params->cluster_profiles;
+            }
+            write_global_params(opts.segmentation.save_global_params, out);
+            spdlog::info("Saved global parameters to '{}'{} ({} genes, noise model: {}, graph: {}, "
+                         "MRF profile steps: {}).",
+                         opts.segmentation.save_global_params,
+                         out.cluster_profiles ? " and '" +
+                             global_params_trajectory_path(opts.segmentation.save_global_params) + "'" : "",
+                         out.genes.size(), out.noise ? "yes" : "no", out.graph ? "yes" : "no",
+                         out.cluster_profiles ? out.cluster_profiles->steps.size() : 0);
+            if (!out.noise || !out.graph ||
+                (!out.cluster_profiles && clustering_opts.method == ClusterMethod::Mrf)) {
+                spdlog::warn("Some global parameters were not available in this run (restored from a "
+                             "checkpoint or a stage that did not run); the file omits them.");
+            }
+        }
 
         // The soft assignment matrix (n_clusters x n_molecules) is only read by
         // the clustering itself; the labels and the convergence traces are what
@@ -2726,6 +2926,12 @@ int main(int argc, char* argv[]) {
         });
     run->add_option("--n-cells-init", opts.segmentation.n_cells_init,
         "Initial number of cells (default: auto)");
+    run->add_option("--global-params", opts.segmentation.global_params,
+        "Use the global parameters written by --save-global-params instead of estimating them "
+        "(scale, n_cells_init, noise model, graph thresholds and the MRF profile trajectory)");
+    run->add_option("--save-global-params", opts.segmentation.save_global_params,
+        "Write the estimated (or injected) global parameters to this JSON file, plus "
+        "<name>.profiles.bin for the MRF profile trajectory");
     auto* unassigned_label_opt = run->add_option("--unassigned-prior-label", opts.prior.unassigned_label,
         "Label for unassigned cells in prior segmentation (default: 0)");
     auto* prior_fov_opt = run->add_option("--prior-fov-column", opts.prior.fov_column,

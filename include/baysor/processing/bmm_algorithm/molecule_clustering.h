@@ -43,6 +43,11 @@ struct ClusteringOptions {
     double tolerance = 0.01;
     double mrf_weight = 1.0;
     int max_iters = -1;
+    /// MRF only: replay these profiles as the E-steps of the EM (no ICA, no
+    /// M-step, no stop rule). Not owned.
+    const std::vector<Eigen::MatrixXd>* fixed_trajectory = nullptr;
+    /// MRF only: receive the profile of every E-step (including a replay).
+    std::vector<Eigen::MatrixXd>* recorded_trajectory = nullptr;
 };
 
 /// Dispatcher of the molecule-clustering methods. Only the MRF method uses
@@ -132,7 +137,11 @@ ClusteringResult cluster_molecules_on_mrf(
     double mrf_weight = 1.0,
     int max_iters    = -1,              // -1 = auto (max(10000, n_mols/200))
     bool verbose     = true,
-    const Eigen::MatrixXd* exprs_init = nullptr  // nullptr → hash-based fallback
+    const Eigen::MatrixXd* exprs_init = nullptr,  // nullptr → hash-based fallback
+    /// When non-null, run exactly these E-step profiles and no M-step.
+    const std::vector<Eigen::MatrixXd>* fixed_trajectory = nullptr,
+    /// When non-null, receive the profile of every E-step.
+    std::vector<Eigen::MatrixXd>* recorded_trajectory = nullptr
 );
 
 /// Plain-form overload kept for the existing tests and callers.
@@ -146,11 +155,14 @@ ClusteringResult cluster_molecules_on_mrf(
     double mrf_weight = 1.0,
     int max_iters = -1,
     bool verbose = true,
-    const Eigen::MatrixXd* exprs_init = nullptr
+    const Eigen::MatrixXd* exprs_init = nullptr,
+    const std::vector<Eigen::MatrixXd>* fixed_trajectory = nullptr,
+    std::vector<Eigen::MatrixXd>* recorded_trajectory = nullptr
 ) {
     return cluster_molecules_on_mrf<IdxT>(
         genes, MoleculeGraph<IdxT>::view(adj_list), confidence, n_clusters,
-        tolerance, mrf_weight, max_iters, verbose, exprs_init);
+        tolerance, mrf_weight, max_iters, verbose, exprs_init,
+        fixed_trajectory, recorded_trajectory);
 }
 
 /// Gene panels up to this size whiten the ICA input with the dense covariance
@@ -173,7 +185,8 @@ ClusteringResult cluster_molecules_ica(
     double mrf_weight = 1.0,
     int max_iters    = -1,
     bool verbose     = true,
-    int dense_whitening_max_genes = ica_dense_whitening_max_genes
+    int dense_whitening_max_genes = ica_dense_whitening_max_genes,
+    std::vector<Eigen::MatrixXd>* recorded_trajectory = nullptr
 );
 
 /// Plain-form overload kept for the existing tests and callers.
@@ -187,11 +200,13 @@ ClusteringResult cluster_molecules_ica(
     double mrf_weight = 1.0,
     int max_iters = -1,
     bool verbose = true,
-    int dense_whitening_max_genes = ica_dense_whitening_max_genes
+    int dense_whitening_max_genes = ica_dense_whitening_max_genes,
+    std::vector<Eigen::MatrixXd>* recorded_trajectory = nullptr
 ) {
     return cluster_molecules_ica<IdxT>(
         genes, MoleculeGraph<IdxT>::view(adj_list), confidence, n_clusters,
-        tolerance, mrf_weight, max_iters, verbose, dense_whitening_max_genes);
+        tolerance, mrf_weight, max_iters, verbose, dense_whitening_max_genes,
+        recorded_trajectory);
 }
 
 namespace detail {
@@ -290,15 +305,19 @@ extern template ClusteringResult cluster_molecules<WideMoleculeIndex>(
     const std::vector<double>&, const ClusteringOptions&, bool);
 extern template ClusteringResult cluster_molecules_on_mrf<NarrowMoleculeIndex>(
     const std::vector<int>&, const MoleculeGraph<NarrowMoleculeIndex>&,
-    const std::vector<double>&, int, double, double, int, bool, const Eigen::MatrixXd*);
+    const std::vector<double>&, int, double, double, int, bool, const Eigen::MatrixXd*,
+    const std::vector<Eigen::MatrixXd>*, std::vector<Eigen::MatrixXd>*);
 extern template ClusteringResult cluster_molecules_on_mrf<WideMoleculeIndex>(
     const std::vector<int>&, const MoleculeGraph<WideMoleculeIndex>&,
-    const std::vector<double>&, int, double, double, int, bool, const Eigen::MatrixXd*);
+    const std::vector<double>&, int, double, double, int, bool, const Eigen::MatrixXd*,
+    const std::vector<Eigen::MatrixXd>*, std::vector<Eigen::MatrixXd>*);
 extern template ClusteringResult cluster_molecules_ica<NarrowMoleculeIndex>(
     const std::vector<int>&, const MoleculeGraph<NarrowMoleculeIndex>&,
-    const std::vector<double>&, int, double, double, int, bool, int);
+    const std::vector<double>&, int, double, double, int, bool, int,
+    std::vector<Eigen::MatrixXd>*);
 extern template ClusteringResult cluster_molecules_ica<WideMoleculeIndex>(
     const std::vector<int>&, const MoleculeGraph<WideMoleculeIndex>&,
-    const std::vector<double>&, int, double, double, int, bool, int);
+    const std::vector<double>&, int, double, double, int, bool, int,
+    std::vector<Eigen::MatrixXd>*);
 
 } // namespace baysor

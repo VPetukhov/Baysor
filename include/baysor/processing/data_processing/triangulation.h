@@ -1,6 +1,7 @@
 #pragma once
 
 #include "baysor/processing/models/molecule_index.h"
+#include "baysor/processing/global_params.h"
 
 #include <cstdint>
 #include <vector>
@@ -23,6 +24,10 @@ struct AdjacencyResult {
     /// Global-RNG draws normalize_points() spent jittering duplicate points.
     /// Only with 0 would a recomputation reproduce these exact edges.
     int normalize_rng_draws = 0;
+
+    /// Divisor normalize_points_inplace() applied to the coordinates. The
+    /// graph thresholds are stored in these normalised units.
+    double normalization_factor = 1.0;
 };
 
 enum class AdjacencyType { Auto, Triangulation, Knn, Both };
@@ -42,23 +47,39 @@ AdjacencyResult<IdxT> adjacency_list(
 
 /// Normalize points to [1+eps, 2-eps] range for Delaunay tessellation.
 /// rng_draws, if given, receives the number of global-RNG draws of the
-/// duplicate-point jitter.
-Eigen::MatrixXd normalize_points(const Eigen::MatrixXd& points, int* rng_draws = nullptr);
+/// duplicate-point jitter; normalization_factor receives the divisor the
+/// coordinates were divided by (1.0 when they were not scaled).
+Eigen::MatrixXd normalize_points(const Eigen::MatrixXd& points, int* rng_draws = nullptr,
+                                 double* normalization_factor = nullptr);
 
 /// normalize_points() in place: no copy of the matrix is made.
-Eigen::MatrixXd& normalize_points_inplace(Eigen::MatrixXd& points, int* rng_draws = nullptr);
+Eigen::MatrixXd& normalize_points_inplace(Eigen::MatrixXd& points, int* rng_draws = nullptr,
+                                          double* normalization_factor = nullptr);
 
-/// Filter edges longer than median + n_mads * MAD in log-distance
+/// Filter edges longer than median + n_mads * MAD in log-distance. With
+/// `fixed`, the stored threshold is scaled by (fixed factor / this run's
+/// factor) instead of being estimated; `recorded` (optional) receives the
+/// threshold and the run's normalization factor.
 template<class IdxT = NarrowMoleculeIndex>
-void filter_long_edges(AdjacencyResult<IdxT>& result, double n_mads = 2.0);
+void filter_long_edges(AdjacencyResult<IdxT>& result, double n_mads = 2.0,
+                       const GraphParams* fixed = nullptr,
+                       double run_normalization_factor = 1.0,
+                       GraphParams* recorded = nullptr);
+
+/// Consume the global-RNG draws the confidence stage's unfiltered adjacency
+/// would make (the duplicate-point jitter), without building the adjacency.
+/// A run with injected graph parameters calls this before its own graph build
+/// so that a dataset with duplicate coordinates gets exactly the graph of the
+/// run that produced the parameters.
+void replay_confidence_jitter_rng(const Eigen::MatrixXd& points);
 
 extern template AdjacencyResult<NarrowMoleculeIndex> adjacency_list<NarrowMoleculeIndex>(
     Eigen::MatrixXd, bool, double, int, AdjacencyType);
 extern template AdjacencyResult<WideMoleculeIndex> adjacency_list<WideMoleculeIndex>(
     Eigen::MatrixXd, bool, double, int, AdjacencyType);
 extern template void filter_long_edges<NarrowMoleculeIndex>(
-    AdjacencyResult<NarrowMoleculeIndex>&, double);
+    AdjacencyResult<NarrowMoleculeIndex>&, double, const GraphParams*, double, GraphParams*);
 extern template void filter_long_edges<WideMoleculeIndex>(
-    AdjacencyResult<WideMoleculeIndex>&, double);
+    AdjacencyResult<WideMoleculeIndex>&, double, const GraphParams*, double, GraphParams*);
 
 } // namespace baysor

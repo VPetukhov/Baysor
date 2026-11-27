@@ -39,10 +39,12 @@ void jitter_duplicate_points(Eigen::MatrixXd& out, int dims, std::int64_t n,
 
 } // namespace
 
-Eigen::MatrixXd& normalize_points_inplace(Eigen::MatrixXd& points, int* rng_draws) {
+Eigen::MatrixXd& normalize_points_inplace(Eigen::MatrixXd& points, int* rng_draws,
+                                          double* normalization_factor) {
     const int dims = static_cast<int>(points.rows());
     const std::int64_t n = static_cast<std::int64_t>(points.cols());
     if (rng_draws != nullptr) *rng_draws = 0;
+    if (normalization_factor != nullptr) *normalization_factor = 1.0;
     if (n == 0) return points;
 
     // Shift: subtract per-row minimum
@@ -53,9 +55,11 @@ Eigen::MatrixXd& normalize_points_inplace(Eigen::MatrixXd& points, int* rng_draw
 
     // Scale: divide by global max * 1.1, then shift to [1.01, ~1.9]
     double mx = points.maxCoeff();
+    const double factor = mx > 0 ? mx * 1.1 : 1.0;
     if (mx > 0) {
-        points /= mx * 1.1;
+        points /= factor;
     }
+    if (normalization_factor != nullptr) *normalization_factor = factor;
     points.array() += 1.01;
 
     // Jitter duplicate points (KNN with distance=0 creates self-loops)
@@ -72,9 +76,10 @@ Eigen::MatrixXd& normalize_points_inplace(Eigen::MatrixXd& points, int* rng_draw
     return points;
 }
 
-Eigen::MatrixXd normalize_points(const Eigen::MatrixXd& points, int* rng_draws) {
+Eigen::MatrixXd normalize_points(const Eigen::MatrixXd& points, int* rng_draws,
+                                 double* normalization_factor) {
     Eigen::MatrixXd out = points;
-    normalize_points_inplace(out, rng_draws);
+    normalize_points_inplace(out, rng_draws, normalization_factor);
     return out;
 }
 
@@ -83,42 +88,60 @@ Eigen::MatrixXd normalize_points(const Eigen::MatrixXd& points, int* rng_draws) 
 // ============================================================================
 
 template<class IdxT>
-void filter_long_edges(AdjacencyResult<IdxT>& result, double n_mads) {
+void filter_long_edges(AdjacencyResult<IdxT>& result, double n_mads,
+                       const GraphParams* fixed, double run_normalization_factor,
+                       GraphParams* recorded) {
     const std::int64_t n = static_cast<std::int64_t>(result.edge_dists.size());
-    if (n == 0) return;
 
     // log10 of the edge lengths, as stored by the historical implementation.
     auto log_dist = [](double d) { return std::log10(std::max(d, 1e-30)); };
 
-    // Median and MAD from one scratch copy. nth_element permutes it, which is
-    // harmless: both statistics are order-free. The filter below recomputes
-    // log10 per edge instead of keeping a second n-element array alive.
-    std::vector<double> scratch(static_cast<std::size_t>(n));
-    for (std::int64_t i = 0; i < n; ++i) {
-        scratch[static_cast<std::size_t>(i)] = log_dist(result.edge_dists[static_cast<std::size_t>(i)]);
-    }
-
-    auto median_of_scratch = [n](std::vector<double>& v) {
-        const auto mid = static_cast<std::ptrdiff_t>(n / 2);
-        std::nth_element(v.begin(), v.begin() + mid, v.end());
-        const double upper = v[static_cast<std::size_t>(mid)];
-        if (n % 2 == 0) {
-            const double lower = *std::max_element(v.begin(), v.begin() + mid);
-            return (lower + upper) / 2.0;
+    double threshold = 0.0;
+    if (fixed) {
+        // The stored threshold is in the normalised units of the run that
+        // produced it. Ratio 1 in that same run keeps the value bit for bit;
+        // a chunk gets the same length in micrometres.
+        double ratio = 1.0;
+        if (fixed->normalization_factor > 0 && run_normalization_factor > 0)
+            ratio = fixed->normalization_factor / run_normalization_factor;
+        threshold = fixed->long_edge_threshold_log + std::log10(ratio);
+    } else if (n > 0) {
+        // Median and MAD from one scratch copy. nth_element permutes it, which
+        // is harmless: both statistics are order-free. The filter below
+        // recomputes log10 per edge instead of keeping a second array alive.
+        std::vector<double> scratch(static_cast<std::size_t>(n));
+        for (std::int64_t i = 0; i < n; ++i) {
+            scratch[static_cast<std::size_t>(i)] =
+                log_dist(result.edge_dists[static_cast<std::size_t>(i)]);
         }
-        return upper;
-    };
 
-    const double median = median_of_scratch(scratch);
-    for (double& v : scratch) {
-        v = std::abs(v - median);
+        auto median_of_scratch = [n](std::vector<double>& v) {
+            const auto mid = static_cast<std::ptrdiff_t>(n / 2);
+            std::nth_element(v.begin(), v.begin() + mid, v.end());
+            const double upper = v[static_cast<std::size_t>(mid)];
+            if (n % 2 == 0) {
+                const double lower = *std::max_element(v.begin(), v.begin() + mid);
+                return (lower + upper) / 2.0;
+            }
+            return upper;
+        };
+
+        const double median = median_of_scratch(scratch);
+        for (double& v : scratch) {
+            v = std::abs(v - median);
+        }
+        double mad = median_of_scratch(scratch);
+        mad *= 1.4826; // normalize=true (consistent estimator of std)
+        // The scratch copy is not needed for the compaction.
+        std::vector<double>().swap(scratch);
+        threshold = median + n_mads * mad;
     }
-    double mad = median_of_scratch(scratch);
-    mad *= 1.4826; // normalize=true (consistent estimator of std)
-    // The scratch copy is not needed for the compaction.
-    std::vector<double>().swap(scratch);
 
-    const double threshold = median + n_mads * mad;
+    if (recorded != nullptr) {
+        recorded->long_edge_threshold_log = threshold;
+        recorded->normalization_factor = run_normalization_factor;
+    }
+    if (n == 0) return;
 
     // Compact in place: the filtered edges keep the input order, so the
     // result is the same as building a second copy, but a >2^31-edge graph
@@ -163,10 +186,12 @@ AdjacencyResult<IdxT> adjacency_list(
     }
 
     int normalize_draws = 0;
+    double normalization_factor = 1.0;
     // The caller hands over the positions, so they are normalized in place:
     // no second dims x n matrix is held next to it (that copy was part of the
     // graph and confidence peaks).
-    Eigen::MatrixXd& norm_pts = normalize_points_inplace(points, &normalize_draws);
+    Eigen::MatrixXd& norm_pts =
+        normalize_points_inplace(points, &normalize_draws, &normalization_factor);
 
     // Undirected edges as (lo, hi) molecule-ID pairs, built directly in the
     // vector that is sorted below: whole-slide graphs have ~3 edges per
@@ -236,6 +261,7 @@ AdjacencyResult<IdxT> adjacency_list(
 
     AdjacencyResult<IdxT> result;
     result.normalize_rng_draws = normalize_draws;
+    result.normalization_factor = normalization_factor;
     // 10b: the lengths first, then release the points (norm_pts is a
     // reference to `points`), then the two ID vectors. Building all three
     // next to the points costs the graph stage ~24 B/molecule more.
@@ -261,13 +287,22 @@ AdjacencyResult<IdxT> adjacency_list(
     return result;
 }
 
+void replay_confidence_jitter_rng(const Eigen::MatrixXd& points) {
+    if (points.cols() <= 1) return;
+    // normalize_points_inplace() is exactly the RNG part of the confidence
+    // stage's adjacency_list(filter=false): it jitters every duplicate point
+    // in ascending molecule order. The normalized copy is discarded.
+    Eigen::MatrixXd copy = points;
+    normalize_points_inplace(copy);
+}
+
 template AdjacencyResult<NarrowMoleculeIndex> adjacency_list<NarrowMoleculeIndex>(
     Eigen::MatrixXd, bool, double, int, AdjacencyType);
 template AdjacencyResult<WideMoleculeIndex> adjacency_list<WideMoleculeIndex>(
     Eigen::MatrixXd, bool, double, int, AdjacencyType);
 template void filter_long_edges<NarrowMoleculeIndex>(
-    AdjacencyResult<NarrowMoleculeIndex>&, double);
+    AdjacencyResult<NarrowMoleculeIndex>&, double, const GraphParams*, double, GraphParams*);
 template void filter_long_edges<WideMoleculeIndex>(
-    AdjacencyResult<WideMoleculeIndex>&, double);
+    AdjacencyResult<WideMoleculeIndex>&, double, const GraphParams*, double, GraphParams*);
 
 } // namespace baysor

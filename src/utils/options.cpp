@@ -345,6 +345,7 @@ const std::unordered_map<std::string, std::unordered_set<std::string>>& known_co
             "cluster_resolution", "cluster_graph_k", "cluster_n_dims",
             "cluster_basis_sample_size", "prior_segmentation_confidence",
             "iters", "n_cells_init", "expected_counts",
+            "global_params", "save_global_params",
             "nuclei_genes", "cyto_genes",
             "estimate_scale_from_centers", "unassigned_prior_label",
         }},
@@ -556,6 +557,10 @@ RunOptions load_config(const std::string& path, bool strict, const RunOptions& b
         opts.segmentation.n_cells_init = toml_get_int(sec, "n_cells_init", opts.segmentation.n_cells_init);
         opts.segmentation.expected_counts = toml_get_bool(
             sec, "expected_counts", opts.segmentation.expected_counts);
+        opts.segmentation.global_params = toml_get(
+            sec, "global_params", opts.segmentation.global_params);
+        opts.segmentation.save_global_params = toml_get(
+            sec, "save_global_params", opts.segmentation.save_global_params);
         opts.segmentation.nuclei_genes = toml_get(sec, "nuclei_genes", opts.segmentation.nuclei_genes);
         opts.segmentation.cyto_genes = toml_get(sec, "cyto_genes", opts.segmentation.cyto_genes);
         // Backward-compatible prior keys formerly stored under [segmentation]
@@ -756,6 +761,12 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
     f << "n_cells_init = " << opts.segmentation.n_cells_init << "\n";
     // Written only when disabled, so that default dumps stay unchanged
     if (!opts.segmentation.expected_counts) f << "expected_counts = false\n";
+    if (!opts.segmentation.global_params.empty()) {
+        f << "global_params = \"" << opts.segmentation.global_params << "\"\n";
+    }
+    if (!opts.segmentation.save_global_params.empty()) {
+        f << "save_global_params = \"" << opts.segmentation.save_global_params << "\"\n";
+    }
     f << "nuclei_genes = \"" << opts.segmentation.nuclei_genes << "\"\n";
     f << "cyto_genes = \"" << opts.segmentation.cyto_genes << "\"\n";
 

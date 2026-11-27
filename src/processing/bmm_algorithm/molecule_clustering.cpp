@@ -69,7 +69,9 @@ ClusteringResult cluster_molecules_on_mrf(
     double mrf_weight,
     int max_iters,
     bool verbose,
-    const Eigen::MatrixXd* exprs_init
+    const Eigen::MatrixXd* exprs_init,
+    const std::vector<Eigen::MatrixXd>* fixed_trajectory,
+    std::vector<Eigen::MatrixXd>* recorded_trajectory
 ) {
     const std::int64_t n_mols = static_cast<std::int64_t>(genes.size());
     if (n_mols == 0 || n_clusters <= 1) return {};
@@ -81,6 +83,21 @@ ClusteringResult cluster_molecules_on_mrf(
 
     if (max_iters <= 0)
         max_iters = static_cast<int>(std::max<std::int64_t>(10000, n_mols / 200));
+
+    const bool replay = fixed_trajectory != nullptr;
+    if (replay) {
+        if (fixed_trajectory->empty())
+            throw std::invalid_argument("cluster_molecules_on_mrf: the fixed profile trajectory is empty");
+        for (const auto& profile : *fixed_trajectory) {
+            if (profile.rows() != n_clusters || profile.cols() != n_genes)
+                throw std::invalid_argument(
+                    "cluster_molecules_on_mrf: a fixed profile is " +
+                    std::to_string(profile.rows()) + "x" + std::to_string(profile.cols()) +
+                    ", expected " + std::to_string(n_clusters) + "x" + std::to_string(n_genes));
+        }
+    }
+    const int planned_iters = replay
+        ? static_cast<int>(fixed_trajectory->size()) : max_iters;
 
     // The quantile stop counts the molecules whose confidence-weighted
     // probability change is >= tolerance and stops after this many consecutive
@@ -132,6 +149,10 @@ ClusteringResult cluster_molecules_on_mrf(
                 exprs(k, g) = (exprs(k, g) + 1.0) / norm;
         }
     }
+
+    // A fixed trajectory starts from its first profiles, exactly as the run
+    // that wrote it started its first E-step.
+    if (replay) exprs = fixed_trajectory->front();
 
     // assignment_probs[k][i] = exprs[k][gene[i]], then column-normalize
     // (matches Julia's init_assignment_probs_inner)
@@ -201,10 +222,10 @@ ClusteringResult cluster_molecules_on_mrf(
     std::vector<double> change_fracs;
     std::vector<double> above_tol_fracs;
     std::vector<std::int64_t> above_tol_counts;
-    max_diffs.reserve(max_iters);
-    change_fracs.reserve(max_iters);
-    above_tol_fracs.reserve(max_iters);
-    above_tol_counts.reserve(max_iters);
+    max_diffs.reserve(static_cast<std::size_t>(planned_iters));
+    change_fracs.reserve(static_cast<std::size_t>(planned_iters));
+    above_tol_fracs.reserve(static_cast<std::size_t>(planned_iters));
+    above_tol_counts.reserve(static_cast<std::size_t>(planned_iters));
 
     // Convergence statistics per E-step chunk: the boundaries are fixed and
     // the reductions (a maximum and a count) exact, so they do not depend on
@@ -228,15 +249,23 @@ ClusteringResult cluster_molecules_on_mrf(
 
     // Interactive progress bar for the EM loop (verbose + stderr is a TTY).
     std::unique_ptr<progress::Bar> progress_bar;
-    if (verbose) progress_bar = std::make_unique<progress::Bar>("Molecule clustering", max_iters);
+    if (verbose) progress_bar = std::make_unique<progress::Bar>("Molecule clustering", planned_iters);
+
+    if (replay && verbose) {
+        spdlog::info("Clustering with an injected profile trajectory: {} E-steps, no ICA, no M-step, "
+                     "no stopping rule.", planned_iters);
+    }
 
     // ------------------------------------------------------------------
-    // Step 2: EM loop
+    // Step 2: EM loop (E-step and statistics here, M-step below)
     // ------------------------------------------------------------------
     int n_iters_done = 0;
     bool converged = false;
-    for (int iter = 0; iter < max_iters; ++iter) {
+    for (int iter = 0; iter < planned_iters; ++iter) {
         n_iters_done = iter + 1;
+        if (replay) exprs = (*fixed_trajectory)[static_cast<std::size_t>(iter)];
+        if (recorded_trajectory != nullptr)
+            recorded_trajectory->push_back(exprs);
         parallel_for_static(0, n_mols, [&](std::int64_t i) {
             std::uint16_t* out = nbr_recs.data() + static_cast<size_t>(i) * rec_len + conf_slots;
             for (int k = 0; k < n_clusters; ++k)
@@ -340,13 +369,15 @@ ClusteringResult cluster_molecules_on_mrf(
             chunk_n_above_tol[chunk] = chunk_above_tol;
         });
 
-        // ---- M-step with pseudocount ----
-        accumulate_exprs();
-        for (int k = 0; k < n_clusters; ++k) {
-            double row_sum = exprs.row(k).sum();
-            double norm = row_sum + 1.0;
-            for (int g = 0; g < n_genes; ++g) {
-                exprs(k, g) = (exprs(k, g) + 1.0) / norm;
+        // ---- M-step with pseudocount (not on a replay) ----
+        if (!replay) {
+            accumulate_exprs();
+            for (int k = 0; k < n_clusters; ++k) {
+                double row_sum = exprs.row(k).sum();
+                double norm = row_sum + 1.0;
+                for (int g = 0; g < n_genes; ++g) {
+                    exprs(k, g) = (exprs(k, g) + 1.0) / norm;
+                }
             }
         }
 
@@ -380,7 +411,8 @@ ClusteringResult cluster_molecules_on_mrf(
 
         // Stop after stop_window consecutive iterations in which at most 0.1 %
         // of the molecules changed by >= tolerance (the max may stay above it).
-        if (detail::mrf_quantile_stop_reached(above_tol_counts, n_mols, stop_window)) {
+        // A fixed trajectory runs exactly its recorded E-steps.
+        if (!replay && detail::mrf_quantile_stop_reached(above_tol_counts, n_mols, stop_window)) {
             converged = true;
             if (verbose)
                 spdlog::info("Clustering converged after {} iterations. Max diff: {:.4f}. Share changed by >= {}: {:.2e}",
@@ -404,11 +436,13 @@ ClusteringResult cluster_molecules_on_mrf(
                      above_tol_fracs.back(), converged ? "true" : "false");
     }
 
-    // ---- Final M-step without pseudocount ----
-    accumulate_exprs();
-    for (int k = 0; k < n_clusters; ++k) {
-        double row_sum = exprs.row(k).sum();
-        if (row_sum > 0) exprs.row(k) /= row_sum;
+    // ---- Final M-step without pseudocount (not on a replay) ----
+    if (!replay) {
+        accumulate_exprs();
+        for (int k = 0; k < n_clusters; ++k) {
+            double row_sum = exprs.row(k).sum();
+            if (row_sum > 0) exprs.row(k) /= row_sum;
+        }
     }
 
     // ---- Hard assignment: 1-based cluster IDs ----
@@ -435,9 +469,11 @@ ClusteringResult cluster_molecules_on_mrf(
 
 template ClusteringResult cluster_molecules_on_mrf<NarrowMoleculeIndex>(
     const std::vector<int>&, const MoleculeGraph<NarrowMoleculeIndex>&,
-    const std::vector<double>&, int, double, double, int, bool, const Eigen::MatrixXd*);
+    const std::vector<double>&, int, double, double, int, bool, const Eigen::MatrixXd*,
+    const std::vector<Eigen::MatrixXd>*, std::vector<Eigen::MatrixXd>*);
 template ClusteringResult cluster_molecules_on_mrf<WideMoleculeIndex>(
     const std::vector<int>&, const MoleculeGraph<WideMoleculeIndex>&,
-    const std::vector<double>&, int, double, double, int, bool, const Eigen::MatrixXd*);
+    const std::vector<double>&, int, double, double, int, bool, const Eigen::MatrixXd*,
+    const std::vector<Eigen::MatrixXd>*, std::vector<Eigen::MatrixXd>*);
 
 } // namespace baysor

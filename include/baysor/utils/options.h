@@ -86,6 +86,12 @@ struct SegmentationOptions {
     bool iters_auto = true;  ///< default: stop at a plateau of the loop (at most `iters`)
     int n_cells_init = 0;
     bool expected_counts = true;  ///< also write the expected-count matrix (layer `expected`)
+    /// Global parameters to inject instead of estimating them (`--global-params`,
+    /// [segmentation] global_params). Empty = estimate everything.
+    std::string global_params;
+    /// Write the estimated (or injected) global parameters here
+    /// (`--save-global-params`, [segmentation] save_global_params). Empty = no file.
+    std::string save_global_params;
     std::string nuclei_genes;
     std::string cyto_genes;
 };

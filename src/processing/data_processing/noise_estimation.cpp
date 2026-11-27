@@ -141,6 +141,49 @@ static void expect_noise_probabilities(
 }
 
 // ============================================================================
+// noise_posterior
+// ============================================================================
+
+Eigen::MatrixXd noise_posterior(
+    const std::vector<double>& distances,
+    const NoiseParams& params,
+    const std::vector<double>* min_confidence
+) {
+    const std::int64_t n = static_cast<std::int64_t>(distances.size());
+    Eigen::MatrixXd probs(n, 2);
+    if (n == 0) return probs;
+
+    const double init_std = (params.q90 - params.q10) / 4.0;
+    const double outlier_threshold = params.q90 + 3.0 * init_std;
+    const double n2 = params.molecule_count - params.signal_count;
+
+    for (std::int64_t i = 0; i < n; ++i) {
+        const double d = distances[static_cast<std::size_t>(i)];
+        probs(i, 0) = params.signal_count * normal_pdf(d, params.signal_mu, params.signal_sigma);
+        probs(i, 1) = n2 * normal_pdf(d, params.noise_mu, params.noise_sigma);
+        // Re-apply the fit's outlier hard assignment.
+        if (d > outlier_threshold) probs(i, 1) = 1.0;
+    }
+    // Normalize rows
+    for (std::int64_t i = 0; i < n; ++i) {
+        const double row_sum = probs(i, 0) + probs(i, 1);
+        if (row_sum > 0.0) {
+            probs(i, 0) /= row_sum;
+            probs(i, 1) /= row_sum;
+        }
+    }
+    // Apply the prior-confidence floor
+    if (min_confidence) {
+        for (std::int64_t i = 0; i < n; ++i) {
+            probs(i, 0) = (*min_confidence)[static_cast<std::size_t>(i)] +
+                probs(i, 0) * (1.0 - (*min_confidence)[static_cast<std::size_t>(i)]);
+            probs(i, 1) = 1.0 - probs(i, 0);
+        }
+    }
+    return probs;
+}
+
+// ============================================================================
 // fit_noise_probabilities
 // ============================================================================
 
@@ -249,40 +292,13 @@ NoiseFitResult fit_noise_probabilities(
         std::swap(sigma1, sigma2);
     }
 
-    // Final posterior computation
+    // Final posterior computation. The mixture weights are the fitted signal
+    // count and the molecule count, exactly what a GlobalParams file stores.
     double n1 = 0.0;
     for (std::int64_t i = 0; i < n; ++i) n1 += assignment_probs(i, 0);
-    double n2 = static_cast<double>(n) - n1;
-
-    for (std::int64_t i = 0; i < n; ++i) {
-        assignment_probs(i, 0) =
-            n1 * normal_pdf(edge_lengths[static_cast<std::size_t>(i)], mu1, sigma1);
-        assignment_probs(i, 1) =
-            n2 * normal_pdf(edge_lengths[static_cast<std::size_t>(i)], mu2, sigma2);
-    }
-    // Re-apply outlier hard assignment
-    for (std::int64_t i = 0; i < n; ++i) {
-        if (outlier[static_cast<std::size_t>(i)]) {
-            assignment_probs(i, 1) = 1.0;
-        }
-    }
-    // Normalize rows
-    for (std::int64_t i = 0; i < n; ++i) {
-        double row_sum = assignment_probs(i, 0) + assignment_probs(i, 1);
-        if (row_sum > 0.0) {
-            assignment_probs(i, 0) /= row_sum;
-            assignment_probs(i, 1) /= row_sum;
-        }
-    }
-
-    // Apply min_confidence floor
-    if (min_confidence) {
-        for (std::int64_t i = 0; i < n; ++i) {
-            assignment_probs(i, 0) = (*min_confidence)[static_cast<std::size_t>(i)] +
-                assignment_probs(i, 0) * (1.0 - (*min_confidence)[static_cast<std::size_t>(i)]);
-            assignment_probs(i, 1) = 1.0 - assignment_probs(i, 0);
-        }
-    }
+    const NoiseParams noise_params{mu1, sigma1, mu2, sigma2, n1,
+                                   static_cast<double>(n), q10, q90};
+    assignment_probs = noise_posterior(edge_lengths, noise_params, min_confidence);
 
     // Assignment: 1 = signal, 2 = noise
     std::vector<int> assignment(static_cast<std::size_t>(n));
@@ -293,10 +309,14 @@ NoiseFitResult fit_noise_probabilities(
     NoiseFitResult result;
     result.assignment_probs = std::move(assignment_probs);
     result.assignment = std::move(assignment);
-    result.signal_mu = mu1;
-    result.signal_sigma = sigma1;
-    result.noise_mu = mu2;
-    result.noise_sigma = sigma2;
+    result.signal_mu = noise_params.signal_mu;
+    result.signal_sigma = noise_params.signal_sigma;
+    result.noise_mu = noise_params.noise_mu;
+    result.noise_sigma = noise_params.noise_sigma;
+    result.q10 = q10;
+    result.q90 = q90;
+    result.signal_count = n1;
+    result.molecule_count = static_cast<double>(n);
     result.diffs = std::move(diffs);
     return result;
 }
@@ -307,7 +327,8 @@ NoiseFitResult fit_noise_probabilities(
 
 template<class IdxT>
 ConfidenceEstimationDetails<IdxT> estimate_confidence_details(
-    const MoleculeData& data, int nn_id, double prior_confidence
+    const MoleculeData& data, int nn_id, double prior_confidence,
+    const NoiseParams* fixed_noise
 ) {
     const std::int64_t n = data.n_molecules();
     if (n == 0) return {};
@@ -321,6 +342,48 @@ ConfidenceEstimationDetails<IdxT> estimate_confidence_details(
 
     // KNN distance to the (nn_id+1)-th neighbor (first is self)
     std::vector<double> mean_dists = knn_kth_distances<IdxT>(pos, nn_id + 1, nn_id);
+
+    // Compute min_confidence from prior segmentation if available
+    std::vector<double> min_conf;
+    const std::vector<double>* min_conf_ptr = nullptr;
+    if (!data.prior_segmentation.empty()) {
+        min_conf.resize(static_cast<std::size_t>(n));
+        double pc2 = prior_confidence * prior_confidence;
+        for (std::int64_t i = 0; i < n; ++i) {
+            min_conf[static_cast<std::size_t>(i)] =
+                (data.prior_segmentation[static_cast<std::size_t>(i)] > 0) ? pc2 : 0.0;
+        }
+        min_conf_ptr = &min_conf;
+    }
+
+    if (fixed_noise) {
+        // Injected model: the closed-form posterior of the stored distances.
+        // No adjacency and no EM; the graph stage builds its own edges.
+        NoiseFitResult result;
+        result.assignment_probs = noise_posterior(mean_dists, *fixed_noise, min_conf_ptr);
+        result.assignment.resize(static_cast<std::size_t>(n));
+        for (std::int64_t i = 0; i < n; ++i) {
+            result.assignment[static_cast<std::size_t>(i)] =
+                (result.assignment_probs(i, 1) > 0.5) ? 2 : 1;
+        }
+        result.signal_mu = fixed_noise->signal_mu;
+        result.signal_sigma = fixed_noise->signal_sigma;
+        result.noise_mu = fixed_noise->noise_mu;
+        result.noise_sigma = fixed_noise->noise_sigma;
+        result.q10 = fixed_noise->q10;
+        result.q90 = fixed_noise->q90;
+        result.signal_count = fixed_noise->signal_count;
+        result.molecule_count = fixed_noise->molecule_count;
+        spdlog::info("Noise estimation: using the injected model; signal mu={:.4g}, sigma={:.4g}; "
+                     "noise mu={:.4g}, sigma={:.4g}",
+                     result.signal_mu, result.signal_sigma, result.noise_mu, result.noise_sigma);
+
+        ConfidenceEstimationDetails<IdxT> details;
+        details.edge_lengths = std::move(mean_dists);
+        details.fit_result = std::move(result);
+        details.nn_id = nn_id;
+        return details;
+    }
 
     // Build molecule graph (unfiltered, matching Julia); the edges are
     // returned for reuse by the segmentation graph. This is
@@ -336,19 +399,6 @@ ConfidenceEstimationDetails<IdxT> estimate_confidence_details(
         std::vector<IdxT>().swap(adj_edges.edge_src);
         std::vector<IdxT>().swap(adj_edges.edge_dst);
         std::vector<double>().swap(adj_edges.edge_dists);
-    }
-
-    // Compute min_confidence from prior segmentation if available
-    std::vector<double> min_conf;
-    const std::vector<double>* min_conf_ptr = nullptr;
-    if (!data.prior_segmentation.empty()) {
-        min_conf.resize(static_cast<std::size_t>(n));
-        double pc2 = prior_confidence * prior_confidence;
-        for (std::int64_t i = 0; i < n; ++i) {
-            min_conf[static_cast<std::size_t>(i)] =
-                (data.prior_segmentation[static_cast<std::size_t>(i)] > 0) ? pc2 : 0.0;
-        }
-        min_conf_ptr = &min_conf;
     }
 
     // Fit noise model
@@ -382,7 +432,7 @@ void append_confidence(MoleculeData& data, int nn_id, double prior_confidence) {
         const std::vector<double>&, const MoleculeGraph<IDXT>&,                          \
         const std::vector<double>*, int, double, bool);                                  \
     template ConfidenceEstimationDetails<IDXT> estimate_confidence_details<IDXT>(        \
-        const MoleculeData&, int, double);                                               \
+        const MoleculeData&, int, double, const NoiseParams*);                           \
     template void append_confidence<IDXT>(MoleculeData&, int, double);
 
 BAYSOR_INSTANTIATE_NOISE(NarrowMoleculeIndex)

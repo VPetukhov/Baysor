@@ -83,6 +83,9 @@ KNOWN_IDENTIFIERS = {
     "demoted_pieces", "demoted_molecules",
     # fields of the components block of run_info.json (split runs)
     "cell_offset", "max_cell_label",
+    # fields of the global-params JSON (output_files.md)
+    "min_edge_length", "long_edge_threshold_log", "normalization_factor",
+    "signal_count", "molecule_count", "scale_std", "n_cells_init",
     # vendor column, manifest and file names of the platform presets (platforms.md)
     "x_global_px", "y_global_px", "x_global_mm", "y_global_mm",
     "global_x", "global_y", "global_z", "global_z_um", "z_um", "analysis_sw_version", "xenium_ranger",

@@ -382,7 +382,8 @@ ClusteringResult cluster_molecules_ica(
     double mrf_weight,
     int max_iters,
     bool verbose,
-    int dense_whitening_max_genes
+    int dense_whitening_max_genes,
+    std::vector<Eigen::MatrixXd>* recorded_trajectory
 ) {
     if (n_clusters <= 1) return {};
 
@@ -435,7 +436,7 @@ ClusteringResult cluster_molecules_ica(
     return cluster_molecules_on_mrf(
         genes, adj_list, confidence,
         n_clusters, tolerance, mrf_weight, max_iters, verbose,
-        exprs_init_ptr.get()
+        exprs_init_ptr.get(), /*fixed_trajectory=*/nullptr, recorded_trajectory
     );
 }
 
@@ -450,9 +451,11 @@ template SpMat sparse_gene_spatial_cor<WideMoleculeIndex>(
 
 template ClusteringResult cluster_molecules_ica<NarrowMoleculeIndex>(
     const std::vector<int>&, const MoleculeGraph<NarrowMoleculeIndex>&,
-    const std::vector<double>&, int, double, double, int, bool, int);
+    const std::vector<double>&, int, double, double, int, bool, int,
+    std::vector<Eigen::MatrixXd>*);
 template ClusteringResult cluster_molecules_ica<WideMoleculeIndex>(
     const std::vector<int>&, const MoleculeGraph<WideMoleculeIndex>&,
-    const std::vector<double>&, int, double, double, int, bool, int);
+    const std::vector<double>&, int, double, double, int, bool, int,
+    std::vector<Eigen::MatrixXd>*);
 
 } // namespace baysor

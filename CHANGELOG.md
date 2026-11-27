@@ -4,6 +4,28 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ## [Unreleased]
 
+### Global parameters as a file
+
+- `baysor run --save-global-params FILE` writes the parameters the run
+  estimates from all its molecules to JSON plus a binary profile trajectory
+  (`<name>.profiles.bin`): the gene list and per-gene counts,
+  `min_molecules_per_gene`, `scale`, `scale_std`, `n_cells_init` with the
+  molecule count it refers to, the noise model, the graph's long-edge threshold
+  and `min_edge_length` with their normalisation factor, and the MRF cluster
+  profiles of every E-step. `--global-params FILE` injects them into another
+  run: it uses the stored scale, scales `n_cells_init` by its own molecule
+  count, skips the noise EM and the graph statistics, and replays the recorded
+  E-steps without ICA, M-step or stopping rule. The log lists the injected
+  parameters. A run with its own file reproduces every output byte for byte;
+  without the two options nothing is written and every output is unchanged.
+  The corresponding config keys are `[segmentation] global_params` and
+  `save_global_params`.
+- The confidence fit is split so that its final posterior is
+  `noise_posterior(distances, params, min_confidence)`, reusable with a stored
+  model; `normalize_points_inplace` reports its factor, and the graph builders
+  accept fixed thresholds. `cluster_molecules_on_mrf` records its E-step
+  profiles and can replay a recorded trajectory.
+
 ### Disconnected tissue pieces
 
 - `baysor run` finds the disconnected tissue pieces of a slide (several
