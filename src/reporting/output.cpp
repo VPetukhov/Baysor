@@ -693,6 +693,10 @@ static void write_segmented_df_csv(const MoleculeData& data,
     bool has_ac   = assignment_confidence && !assignment_confidence->empty();
     bool has_cl   = cluster && !cluster->empty();
     bool has_tid  = data.source_transcript_id.size() == static_cast<size_t>(data.n_molecules());
+    // The prior label every molecule was loaded with, as the segmentation used
+    // it (0 = no prior label). Present whenever the run had a prior.
+    bool has_pr   = !data.prior_segmentation.empty() &&
+                    data.prior_segmentation.size() == static_cast<size_t>(data.n_molecules());
 
     // Header
     if (has_tid) f << "transcript_id,";
@@ -702,6 +706,7 @@ static void write_segmented_df_csv(const MoleculeData& data,
     if (has_cl)   f << ",cluster";
     if (has_col)  f << ",ncv_color";
     if (has_ac)   f << ",assignment_confidence";
+    if (has_pr)   f << ",prior_segmentation";
     f << ",is_noise\n";
 
     const std::int64_t n = data.n_molecules();
@@ -719,6 +724,7 @@ static void write_segmented_df_csv(const MoleculeData& data,
         if (has_cl)   f << ',' << (*cluster)[i];
         if (has_col)  f << ',' << (*ncv_color)[i];
         if (has_ac)   f << ',' << (*assignment_confidence)[i];
+        if (has_pr)   f << ',' << data.prior_segmentation[i];
         if (has_tid) {
             f << ',' << (cell == 0 ? "true" : "false") << '\n';
         } else {
@@ -753,6 +759,8 @@ void save_segmented_df_parquet(const MoleculeData& data,
     const bool has_ac = assignment_confidence && !assignment_confidence->empty();
     const bool has_cl = cluster && !cluster->empty();
     const std::int64_t n = data.n_molecules();
+    const bool has_pr = !data.prior_segmentation.empty() &&
+                        data.prior_segmentation.size() == static_cast<size_t>(n);
 
     std::vector<std::string> cells(static_cast<std::size_t>(n));
     std::vector<std::string> genes(static_cast<std::size_t>(n));
@@ -797,6 +805,10 @@ void save_segmented_df_parquet(const MoleculeData& data,
     if (has_ac) {
         fields.push_back(arrow::field("assignment_confidence", arrow::float64()));
         arrays.push_back(build_double_array(*assignment_confidence));
+    }
+    if (has_pr) {
+        fields.push_back(arrow::field("prior_segmentation", arrow::int32()));
+        arrays.push_back(build_int32_array(data.prior_segmentation));
     }
     fields.push_back(arrow::field("is_noise", arrow::boolean()));
     arrays.push_back(build_bool_array(is_noise));

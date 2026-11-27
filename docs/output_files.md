@@ -20,7 +20,7 @@ Reference for the files written by `baysor run`. For choosing a bundle, see
 One row per retained molecule (`N` rows). Column order:
 
 ```text
-[transcript_id,] cell, gene, x, y [,z] [,confidence] [,cluster] [,ncv_color] [,assignment_confidence], is_noise
+[transcript_id,] cell, gene, x, y [,z] [,confidence] [,cluster] [,ncv_color] [,assignment_confidence] [,prior_segmentation], is_noise
 ```
 
 | Column | Meaning |
@@ -33,6 +33,7 @@ One row per retained molecule (`N` rows). Column order:
 | `cluster` | Integer molecule-cluster label. |
 | `ncv_color` | NCV color as hex RGB, e.g. `#4F9BD5`. |
 | `assignment_confidence` | Assignment stability estimated from recent iteration history. |
+| `prior_segmentation` | Integer prior label the molecule was loaded with, as used by the segmentation; `0` means no prior label. Present whenever the run had a prior (`:column`, image or mask, or a platform preset's vendor cells). The value is the label from the input, not the BMM state. |
 | `is_noise` | Always last; `true` / `false` when source transcript IDs are retained, `1` / `0` otherwise. |
 
 ### `segmentation_cell_stats.csv`
@@ -222,7 +223,7 @@ written only with `--plot`.
 | --- | --- |
 | `cell`, `gene`, `ncv_color` | UTF-8 string |
 | `x`, `y`, `z`, `confidence`, `assignment_confidence` | float64 |
-| `cluster` | int32 |
+| `cluster`, `prior_segmentation` | int32 |
 | `is_noise` | boolean |
 
 The same conditional-column rules apply. Use legacy output for Xenium

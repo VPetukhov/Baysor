@@ -99,6 +99,10 @@ prefix. Other changes:
 - In `segmentation.csv`, noise has cell name `0`, not an empty string.
   `is_noise` is `true` / `false` when transcript IDs are retained, and `1` / `0`
   otherwise.
+- The molecule table again has the `prior_segmentation` column, as in Julia:
+  the prior label each molecule was loaded with (`0` = no prior label). It is
+  written just before `is_noise` in every output style whenever the run had a
+  prior.
 - Loom count matrices use genes × cells orientation.
 - `--output-style parquet` writes Parquet / GeoParquet tables and a 10x-style
   HDF5 matrix. Use legacy output for [Xenium Ranger](xenium.md).

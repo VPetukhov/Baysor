@@ -415,6 +415,20 @@ std::string toy_run_args(const std::string& csv, const fs::path& out, const std:
            std::to_string(threads) + " -o '" + out.string() + "'" + extra;
 }
 
+// The `cell_id` column of write_gene_sorted_csv, in input row order: the prior
+// labels the run must write back unchanged.
+std::vector<std::string> input_prior_labels(const std::string& csv) {
+    std::vector<std::string> labels;
+    std::ifstream f(csv);
+    std::string line;
+    std::getline(f, line);
+    while (std::getline(f, line)) {
+        const auto last = line.rfind(',');
+        labels.push_back(line.substr(last + 1));
+    }
+    return labels;
+}
+
 // A checkpoint header as an older build wrote it: magic, payload format, byte
 // order, the JSON manifest and a newline. `order` is the molecule order
 // recorded in the manifest (empty: none, as before the spatial order). The
@@ -473,6 +487,29 @@ TEST(MoleculeOrderCli, PerMoleculeOutputsAreInInputRowOrder) {
     ASSERT_EQ(genes.size(), input_rows.size());
     for (std::size_t i = 0; i < genes.size(); ++i) {
         EXPECT_EQ(genes[i] + "," + xs[i] + "," + ys[i], input_rows[i]) << "row " << i;
+    }
+    // The prior label (the input `cell_id`) is restored with the other columns.
+    const auto prior = csv_column(out / "segmentation.csv", "prior_segmentation");
+    const auto expected_prior = input_prior_labels(csv);
+    ASSERT_EQ(prior.size(), expected_prior.size());
+    for (std::size_t i = 0; i < prior.size(); ++i) {
+        EXPECT_EQ(prior[i], expected_prior[i]) << "row " << i;
+    }
+}
+
+TEST(MoleculeOrderCli, ParquetPriorSegmentationIsInInputRowOrder) {
+    TempDir tmp("morder_prior_pq");
+    const std::string csv = write_gene_sorted_csv(tmp, 24);
+    const auto expected_prior = input_prior_labels(csv);
+    const fs::path out = tmp.path / "out";
+    const auto r = run_cli(tmp, toy_run_args(csv, out,
+                                             " --no-checkpoints --output-style parquet", 1));
+    ASSERT_EQ(r.exit_code, 0) << r.out;
+    const auto prior = baysor::read_double_column((out / "molecules.parquet").string(),
+                                                  "prior_segmentation");
+    ASSERT_EQ(prior.size(), expected_prior.size());
+    for (std::size_t i = 0; i < prior.size(); ++i) {
+        EXPECT_EQ(prior[i], std::stod(expected_prior[i])) << "row " << i;
     }
 }
 
