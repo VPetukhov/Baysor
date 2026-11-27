@@ -43,10 +43,11 @@ struct MoleculeInputOptions {
     double z_min = -std::numeric_limits<double>::infinity();
     double z_max =  std::numeric_limits<double>::infinity();
     /// Micrometres per input coordinate unit, applied to x and y on loading
-    /// (`--coordinate-scale`, config `coordinate_scale`; CosMx pixel exports).
-    /// Coordinate bounds (`--x-min`, ...) are in the scaled units.
+    /// (config `[molecules] coordinate_scale` only, no CLI flag; CosMx pixel
+    /// exports). Coordinate bounds (`--x-min`, ...) are in the scaled units.
     double coordinate_scale = 1.0;
-    /// Multiplier for z only (e.g. micrometres per vendor z-plane index).
+    /// Multiplier for z only (e.g. micrometres per vendor z-plane index);
+    /// config `[molecules] z_coordinate_scale` only, no CLI flag.
     double z_coordinate_scale = 1.0;
     /// Drop invalid input rows and continue instead of stopping when too many
     /// rows are broken (`--ignore-input-errors`, config `ignore_input_errors`).
@@ -102,7 +103,7 @@ struct PlottingOptions {
     int max_z_slices = 10;  ///< z-layers for 3D polygons; larger z-stacks are binned
     std::string ncv_method = "ri";
     /// Stain images shown in the HTML reports: (name, TIFF path) pairs from
-    /// `--image NAME=PATH` or the [plotting.images] config section.
+    /// `--image NAME=PATH` (CLI only, no config section).
     std::vector<std::pair<std::string, std::string>> images;
     double image_pixel_size = 0.0;  ///< micrometres per image pixel (required with images)
     double image_origin_x = 0.0;    ///< x of the image corner (pixel (0, 0)), micrometres
@@ -172,12 +173,12 @@ void fill_and_check_prior_input_options(PriorInputOptions& opts, int min_molecul
 void fill_and_check_plotting_options(PlottingOptions& opts, int min_molecules_per_cell,
                                      int n_genes = -1);
 
-/// Load RunOptions from a TOML file. Missing keys retain defaults.
-/// Unknown sections/keys are warned about; with `strict` they are an error.
-RunOptions load_config(const std::string& path, bool strict = false);
+/// Load RunOptions from a TOML file. Missing keys retain defaults. Unknown
+/// sections and keys are an error (with a did-you-mean suggestion).
+RunOptions load_config(const std::string& path);
 /// The same, starting from `base` instead of the defaults: keys missing from
 /// the file keep the values of `base` (platform presets, see platform.h).
-RunOptions load_config(const std::string& path, bool strict, const RunOptions& base);
+RunOptions load_config(const std::string& path, const RunOptions& base);
 
 /// The TOML dump of RunOptions written by save_params_toml.
 std::string params_toml_string(const RunOptions& opts, const std::string& cli_cmd);

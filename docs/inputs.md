@@ -51,9 +51,10 @@ the other settings. The [Xenium workflow](xenium.md) covers priors and the
 Xenium Ranger handoff.
 
 Coordinates in other units than micrometres (CosMx pixels) are converted with
-`--coordinate-scale` (micrometres per unit), applied to x and y on loading.
-Use `--z-coordinate-scale` separately for z-plane spacing; the CosMx and
-MERSCOPE presets use 0.8 and 1.5 µm, respectively. See
+the `[molecules] coordinate_scale` config key (micrometres per unit), applied
+to x and y on loading. Use `z_coordinate_scale` in the same section for
+z-plane spacing; the CosMx and MERSCOPE presets use 0.8 and 1.5 µm,
+respectively. Both are config keys only, with no CLI flags. See
 [z units and already-converted tables](platforms.md#z-coordinates-in-micrometres).
 
 ## Filtering and crops

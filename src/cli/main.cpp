@@ -1874,7 +1874,6 @@ int main(int argc, char* argv[]) {
     // option defaults. This way config values serve as defaults and explicit CLI
     // flags override them (proper config-then-CLI precedence).
     std::string config_path;
-    bool strict_config = false;
     // Platform flags (--xenium/--merscope/--cosmx PATH) are pre-scanned too:
     // the preset is the lowest layer, under the config and the explicit flags.
     std::vector<std::pair<Platform, std::string>> platform_args;
@@ -1882,8 +1881,6 @@ int main(int argc, char* argv[]) {
         std::string arg = argv[i];
         if ((arg == "-c" || arg == "--config") && i + 1 < argc) {
             config_path = argv[i + 1];
-        } else if (arg == "--strict-config") {
-            strict_config = true;
         }
         for (Platform platform : {Platform::Xenium, Platform::Merscope, Platform::Cosmx, Platform::Atera}) {
             const std::string flag = platform_flag(platform);
@@ -1910,7 +1907,7 @@ int main(int argc, char* argv[]) {
     }
     if (!config_path.empty()) {
         try {
-            opts = load_config(config_path, strict_config, opts);
+            opts = load_config(config_path, opts);
             spdlog::info("Loaded config from '{}'", config_path);
         } catch (const std::exception& e) {
             spdlog::error("Failed to load config '{}': {}", config_path, e.what());
@@ -1930,7 +1927,9 @@ int main(int argc, char* argv[]) {
             "Number of worker threads (default: OMP_NUM_THREADS, "
             "then the number of physical CPU cores)");
     };
-    // --xenium/--merscope/--cosmx PATH and --coordinate-scale.
+    // --xenium/--merscope/--cosmx PATH. The coordinate scales are config
+    // keys only (`[molecules] coordinate_scale`, `z_coordinate_scale`): the
+    // presets set them and a config file overrides them.
     std::string platform_path_arg;  // the value is used through the pre-scan
     auto add_platform_options = [&](CLI::App* sub) {
         auto* xenium = sub->add_option("--xenium", platform_path_arg,
@@ -1950,12 +1949,6 @@ int main(int argc, char* argv[]) {
             "Replaces the coordinates argument");
         for (auto* a : {xenium, merscope, cosmx, atera})
             for (auto* b : {xenium, merscope, cosmx, atera}) if (a != b) a->excludes(b);
-        sub->add_option("--coordinate-scale", opts.molecules.coordinate_scale,
-            "Micrometres per x/y coordinate unit of the input, e.g. the pixel size "
-            "(default: 1; coordinate bounds are in micrometres)")->check(CLI::PositiveNumber);
-        sub->add_option("--z-coordinate-scale", opts.molecules.z_coordinate_scale,
-            "Micrometres per z coordinate unit (default: 1, or platform plane spacing; "
-            "use 1 for already-micron z)")->check(CLI::PositiveNumber);
     };
 
     // Stain images for the HTML reports (run --plot, preview).
@@ -1972,13 +1965,11 @@ int main(int argc, char* argv[]) {
         sub->add_option("--image-origin", image_origin,
             "Molecule coordinates X,Y of the image corner (pixel 0,0), micrometres (default: 0,0)");
     };
-    // --image replaces the images of the config; --image-origin overrides its origin.
+    // Images come only from --image (there is no [plotting.images] config
+    // section); --image-origin overrides their origin.
     auto apply_image_cli = [&]() {
         try {
-            if (!image_args.empty()) {
-                opts.plotting.images.clear();
-                for (const auto& a : image_args) opts.plotting.images.push_back(parse_image_arg(a));
-            }
+            for (const auto& a : image_args) opts.plotting.images.push_back(parse_image_arg(a));
             if (!image_origin.empty()) {
                 std::tie(opts.plotting.image_origin_x, opts.plotting.image_origin_y) = parse_image_origin(image_origin);
             }
@@ -2015,8 +2006,6 @@ int main(int argc, char* argv[]) {
 
     run->add_option("-c,--config", config_path,
         "TOML file with configuration");
-    run->add_flag("--strict-config", strict_config,
-        "Treat unknown config sections and keys as an error (default: warn)");
     run->add_option("-x,--x-column", opts.molecules.x_col,
         "Name of x column (default: x)");
     run->add_option("-y,--y-column", opts.molecules.y_col,
@@ -2161,8 +2150,6 @@ int main(int argc, char* argv[]) {
     add_platform_options(preview);
     preview->add_option("-c,--config", config_path,
         "TOML file with configuration");
-    preview->add_flag("--strict-config", strict_config,
-        "Treat unknown config sections and keys as an error (default: warn)");
     preview->add_option("-x,--x-column", opts.molecules.x_col,
         "Name of x column (default: x)");
     preview->add_option("-y,--y-column", opts.molecules.y_col,
@@ -2214,8 +2201,6 @@ int main(int argc, char* argv[]) {
     add_platform_options(segfree);
     segfree->add_option("-c,--config", config_path,
         "TOML file with configuration");
-    segfree->add_flag("--strict-config", strict_config,
-        "Treat unknown config sections and keys as an error (default: warn)");
     segfree->add_option("-x,--x-column", opts.molecules.x_col,
         "Name of x column (default: x)");
     segfree->add_option("-y,--y-column", opts.molecules.y_col,

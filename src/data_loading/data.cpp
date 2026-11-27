@@ -900,7 +900,8 @@ bool has_numeric_column(const std::shared_ptr<arrow::Schema>& schema, const std:
     return arrow::is_integer(field->type()->id()) || arrow::is_floating(field->type()->id());
 }
 
-/// `--coordinate-scale`: input units to micrometres, x and y only.
+/// `[molecules] coordinate_scale` (config only): input units to
+/// micrometres, x and y only.
 void scale_coordinates(std::vector<double>& x, std::vector<double>& y, double scale) {
     if (scale == 1.0) return;
     for (auto& v : x) v *= scale;

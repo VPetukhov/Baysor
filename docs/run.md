@@ -39,8 +39,9 @@ representative crop for you, and `--dry-run` predicts the resources it needs.
 CSV (including gzip/zstd) and Parquet apply crops and static filters while
 reading bounded batches; the whole table is not held in memory. Known
 coordinate bounds avoid the extra auto-crop scan. Platform presets use
-micrometres for all three axes; `--z-coordinate-scale` overrides z-plane
-spacing independently of the x/y `--coordinate-scale`.
+micrometres for all three axes; the `[molecules] z_coordinate_scale` and
+`coordinate_scale` config keys override the z-plane spacing and the x/y scale
+independently (see [z coordinates](platforms.md#z-coordinates-in-micrometres)).
 
 Baysor validates the input columns before segmentation. A few broken rows are
 dropped with a warning; many broken rows stop the run with an error that names

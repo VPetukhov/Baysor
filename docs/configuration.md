@@ -47,10 +47,10 @@ for a template listing every key with its default.
 Missing keys keep their defaults. Use `key = value` lines in the sections
 below; quote strings and use `true` / `false` for booleans. `#` starts a
 comment. Invalid numeric or boolean values cause an error. Unknown sections
-and keys are reported with a warning and a did-you-mean suggestion (dashed
-Julia-era keys such as `min-molecules-per-cell` are matched against
-`min_molecules_per_cell`); pass `--strict-config` to turn the warning into an
-error. See [Unknown sections and keys](#unknown-sections-and-keys).
+and keys are an error with a did-you-mean suggestion (dashed Julia-era keys
+such as `min-molecules-per-cell` are matched against
+`min_molecules_per_cell`). See
+[Unknown sections and keys](#unknown-sections-and-keys).
 
 Derived defaults use integer division and `m = max(min_molecules_per_cell, 3)`.
 
@@ -82,8 +82,8 @@ Use `[molecules]` in new configs. `[data]` is an alias; if both are present,
 | `y_min`, `y_max` | float | −∞, +∞ | Crop in y. |
 | `z_min`, `z_max` | float | −∞, +∞ | Crop in z. |
 | `min_molecules_per_segment` | int | `0` | Prior segment threshold; `0` = `max(m / 4, 2)`. Prefer this key in `[prior]`. |
-| `coordinate_scale` | float | `1` | Micrometres per x/y unit of the input, applied on loading (e.g. the CosMx pixel size); `--coordinate-scale`. Coordinate bounds and the scale are in micrometres. Written to the params dump only when not `1`. |
-| `z_coordinate_scale` | float | `1` | Multiplier for z only, before bounds/crop; `--z-coordinate-scale`. Presets use CosMx 0.8 µm and MERSCOPE 1.5 µm per plane. Set `1` for already-micron z. Written only when not `1`. |
+| `coordinate_scale` | float | `1` | Micrometres per x/y unit of the input, applied on loading (e.g. the CosMx pixel size). Config only: there is no CLI flag. Coordinate bounds and the scale are in micrometres. Written to the params dump only when not `1`. |
+| `z_coordinate_scale` | float | `1` | Multiplier for z only, before bounds/crop. Config only: there is no CLI flag; the presets set CosMx 0.8 µm and MERSCOPE 1.5 µm per plane. Set `1` for already-micron z. Written only when not `1`. |
 
 ## `[segmentation]`
 
@@ -135,12 +135,6 @@ the compatibility forms above; explicit CLI flags override both.
 | `image_pixel_size` | float | `0` | Pixel size of the [stain images](reports.md#stain-images), µm; required with images. |
 | `image_origin_x`, `image_origin_y` | float | `0` | Molecule coordinates of the stain-image corner (pixel 0,0). |
 
-## `[plotting.images]`
-
-Stain images for the HTML reports, one `name = "path"` line per image (shown
-in name order); see [Stain images](reports.md#stain-images). `--image` on the
-command line replaces this list.
-
 ## `[qc]`
 
 Thresholds for the per-cell `qc_flags` column (see
@@ -168,9 +162,9 @@ the dump does not serialize every setting.
 
 ## Unknown sections and keys
 
-A config that names a section or key Baysor does not know is reported on
-`stderr` and in the log with a did-you-mean suggestion, so a migrated or
-misspelled key cannot be dropped silently:
+A config that names a section or key Baysor does not know stops the run with
+an error that names the section or key and suggests the closest known name, so
+a migrated or misspelled key cannot be dropped silently:
 
 ```text
 Unknown config key 'min-molecules-per-cell' in [data]; did you mean 'min_molecules_per_cell'?
@@ -178,6 +172,7 @@ Unknown config key 'min-molecules-per-cell' in [data]; did you mean 'min_molecul
 
 Dashed Julia-era keys are matched after replacing `-` with `_`, and an unknown
 section is matched against the known sections (`[data]`, `[molecules]`,
-`[segmentation]`, `[prior]`, `[plotting]`, `[plotting.images]`, `[qc]`). Pass
-`--strict-config` to make an unknown section or key an error instead. The
-`[plotting.images]` keys are free-form image names and are never checked.
+`[segmentation]`, `[prior]`, `[plotting]`, `[qc]`). Stain images are not a
+config section: pass them with `--image` (see
+[Stain images](reports.md#stain-images)), so a `[plotting.images]` section is
+an unknown section and stops the run.
