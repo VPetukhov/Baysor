@@ -182,6 +182,26 @@ loading. It never changes the segmentation.
 Like `[qc]`, the section is written to the params dump only when a key differs
 from its default.
 
+## `[chunks]`
+
+[Chunks of a tissue piece](resources.md#chunks) that is larger than the
+molecule budget. The store is infrastructure: a run above the budget stops
+after writing it until chunk execution is implemented, unless
+`--chunks-run-monolith` is given.
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | Plan chunks and write the store; `--no-chunks` sets `false`. |
+| `molecules` | int | `16000000` | Molecules in a chunk core (T); `--chunk-size`. |
+| `scratch` | string | `<output>/chunks` | Scratch directory of the store; `--chunk-scratch`. |
+| `keep_scratch` | bool | `false` | Keep the store when it is no longer needed; `--keep-scratch`. |
+| `halo` | float | `-1` | Halo size; negative means `6 x scale`; `--chunk-halo`. |
+| `shared_parameters` | bool | `true` | Chunks of one piece share their fitted parameters; `--chunks-independent-parameters` sets `false`. |
+| `run_monolith` | bool | `false` | Developer option: write the store and segment the whole dataset anyway; `--chunks-run-monolith`. |
+
+Like `[components]`, the section is written to the params dump only when a key
+differs from its default.
+
 ## Unknown sections and keys
 
 A config that names a section or key Baysor does not know is reported on

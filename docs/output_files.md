@@ -294,10 +294,49 @@ then the unmasked one.
 of bin `i = (floor(x / base_bin) >> level) - origin[0]`,
 `j = (floor(y / base_bin) >> level) - origin[1]`, both clamped to the grid.
 
+When a [tissue piece is chunked](resources.md#chunks), `components.json` gets a
+top-level `chunks` block before `map`:
+
+```json
+"chunks": {"enabled":true, "molecule_budget":16000000, "bin_um":16.0, "halo_um":20.3,
+  "halo_bins":3, "margin_bins":6, "shared_parameters":true, "n_chunks":78,
+  "largest_chunk_molecules":20309056,
+  "map":{"base_bin":16.0,"bin":16.0,"origin":[416,2],"shape":[442,754],
+         "n_chunks":78,"labels_rle":[1,123,"..."]},
+  "components":[{"id":1,"chunks":[{"id":1,"local_id":1,"core_molecules":15989566,
+    "core_bins":412,"halo_molecules":3301164,"halo_bins":129,
+    "predicted_peak_bytes":12884901888,"box":[6664.0,32.0,6784.0,392.0]}]}],
+  "notes":[]}
+```
+
+`core_molecules` and `halo_molecules` are the 16-unit grid counts of the
+chunk's territory and halo (the halo is conservative: whole bins), `box` is
+`[x_min, y_min, x_max, y_max]` of the territory, `predicted_peak_bytes` the
+resource model's peak of the chunk run alone, and `notes` lists run-time check
+failures (for example a chunk above the budget). The `map` block has the same
+run-length encoding as the component map.
+
+### Chunk store
+
+A run above `--chunk-size` writes `chunks.json` and one `chunk-<id>.mol` per
+chunk into `<output>/chunks` (or `--chunk-scratch`). `chunks.json` is the
+store's metadata: format and version, the record layout and flags, the halo and
+budget parameters, the 16-unit grid and the chunk label map, per piece the
+whole piece's gene list and counts, and per chunk its component, local id and
+core/halo row counts. Each `chunk-<id>.mol` starts with a 128-byte header
+(magic, version, record size, component, chunk and local ids, flags, row
+counts, the input's row count) followed by fixed-size records in input row
+order: `x, y` (and `z` when the input has it) as doubles, the global gene id,
+the prior label, the input row, the core/halo flag and, when present, the
+transcript id, confidence, cluster and nuclei probabilities. The files are not
+compressed: the store is scratch, and the later steps read it sequentially.
+
 ### `components.png`
 
 Map of the tissue pieces: the molecule density of each 16-unit bin in the
-colour of its component (debris in the colour of the component it joined),
+colour of its component (debris in the colour of the component it joined);
+when a piece is [chunked](resources.md#chunks) the chunk borders are drawn dark
+and every chunk id is printed at the chunk's centre,
 molecules below the tissue density in grey, the component ids at their
 `label_position` and a scale bar.
 

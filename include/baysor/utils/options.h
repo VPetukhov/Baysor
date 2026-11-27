@@ -52,6 +52,10 @@ struct MoleculeInputOptions {
     /// Drop invalid input rows and continue instead of stopping when too many
     /// rows are broken (`--ignore-input-errors`, config `ignore_input_errors`).
     bool ignore_input_errors = false;
+    /// Record the 1-based input row of every kept molecule in
+    /// MoleculeData::input_row (tests and the chunk store; not an option of
+    /// the parameter dump).
+    bool record_input_rows = false;
     /// Extra row filter on the (scaled) x and y, applied with the coordinate
     /// bounds by every reader: a row is kept only when it returns true. Set by
     /// a split run to load one tissue piece (component); empty = keep all.
@@ -162,6 +166,27 @@ struct ComponentOptions {
 /// params dump writes the section only otherwise).
 bool component_options_are_default(const ComponentOptions& opts);
 
+/// Chunks of a tissue piece that is larger than the molecule budget
+/// (`[chunks]` in the config; see data_loading/chunks.h).
+struct ChunkOptions {
+    bool enabled = true;              ///< `--no-chunks` / `enabled = false`
+    /// Molecules in a chunk core (T); a piece above it is chunked.
+    std::int64_t molecules = 16'000'000;
+    /// Scratch directory of the store; empty = <output>/chunks.
+    std::string scratch;
+    bool keep_scratch = false;        ///< `--keep-scratch`
+    /// Halo size h in coordinate units; <= 0 = 6 x scale.
+    double halo = -1.0;
+    /// Chunks of one piece share their fitted parameters (recorded in the
+    /// store; the fits are a later task).
+    bool shared_parameters = true;
+    /// Developer switch: write the store and continue the monolith run.
+    bool run_monolith = false;
+};
+
+/// True when every `[chunks]` option is still at its default value.
+bool chunk_options_are_default(const ChunkOptions& opts);
+
 struct RunOptions {
     MoleculeInputOptions molecules;
     PriorInputOptions prior;
@@ -169,6 +194,7 @@ struct RunOptions {
     PlottingOptions plotting;
     QcOptions qc;
     ComponentOptions components;
+    ChunkOptions chunks;
     int threads = 0;  ///< thread-pool size; 0 = OMP_NUM_THREADS or physical cores
 };
 

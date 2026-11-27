@@ -4,6 +4,35 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ## [Unreleased]
 
+### Chunks of a large tissue piece
+
+- A tissue piece above `--chunk-size` molecules (default 16,000,000) is now
+  planned as chunks from the 16 µm mass and ambient-mask grids of the
+  detection pass (shape-planned straight cuts of
+  `notes/limited-memory/chunks/REPORT.md` §7; the cut step is a replaceable
+  interface for the seam planner). Ownership is a 16 µm chunk label grid
+  (`chunk_of(x, y)`), empty bins join the nearest occupied bin of the piece,
+  and a chunk's halo is the conservative `ceil(h / 16) + 1` bin dilation of
+  its territory with `h = 6 × scale` (`--chunk-halo`). A run writes the core
+  and halo rows of every chunk in one streaming pass to a scratch store
+  (`--chunk-scratch`, default `<output>/chunks`): coordinates, the piece's
+  global gene ids, prior labels, input row numbers, core/halo flags,
+  transcript ids and the preserved extra columns, with the gene and prior
+  tables built exactly as the monolith loader builds them. Loading a chunk
+  gives a `MoleculeData` equal to the monolith loader restricted to its rows.
+  The plan is independent of row order and threads; a piece below the budget
+  runs exactly as before and no file is written.
+- The diagnostics show the layout: `components.png` draws the chunk borders
+  and ids, `components.json` gets a `chunks` block, the log has a row per
+  chunk (core/halo molecules, predicted peak), and `--dry-run` prints the
+  plan, the predicted peak and the scratch space. Until chunk execution is
+  implemented, a run above the budget stops after writing the store with a
+  clear message; `--chunks-run-monolith` writes the store and segments the
+  whole dataset anyway. Config: `[chunks] enabled, molecules, scratch,
+  keep_scratch, halo, shared_parameters, run_monolith`; CLI:
+  `--chunk-size`, `--chunk-scratch`, `--chunk-halo`, `--no-chunks`,
+  `--chunks-independent-parameters`, `--keep-scratch`,
+  `--chunks-run-monolith`.
 ### Global parameters as a file
 
 - `baysor run --save-global-params FILE` writes the parameters the run

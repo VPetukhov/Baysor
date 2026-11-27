@@ -63,6 +63,20 @@ double expected_counts_bytes_per_molecule(const ResourceEstimateInputs& inputs) 
     return resource_model_constants().rss_expected_counts_bytes_per_molecule;
 }
 
+ResourceEstimate estimate_for_run(std::int64_t n_molecules, int n_genes, int n_dims,
+                                  int n_threads, bool ncv_colors, bool plot,
+                                  const SegmentationOptions& seg_opts) {
+    ResourceEstimateInputs inputs;
+    inputs.n_molecules = n_molecules;
+    inputs.n_genes = n_genes;
+    inputs.n_dims = n_dims;
+    inputs.threads = n_threads;
+    inputs.ncv_colors = ncv_colors;
+    inputs.plot = plot;
+    inputs.expected_counts = seg_opts.expected_counts;
+    return estimate_resources(inputs);
+}
+
 ResourceEstimate estimate_resources(const ResourceEstimateInputs& inputs) {
     const ResourceModelConstants& c = resource_model_constants();
     ResourceEstimate e;

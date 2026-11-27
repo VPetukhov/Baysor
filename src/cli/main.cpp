@@ -7,6 +7,7 @@
 #include "baysor/utils/options.h"
 #include "baysor/utils/resource_estimate.h"
 #include "baysor/data_loading/components.h"
+#include "baysor/data_loading/chunks.h"
 #include "baysor/data_loading/crop.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/data_loading/prior_segmentation.h"
@@ -206,28 +207,6 @@ static spdlog::level::level_enum resolve_log_level() {
 // Resource estimate / auto crop helpers
 // ============================================================================
 
-/// Resource estimate of a run with the given options, logged by every run and
-/// used for the early out-of-memory warning.
-static ResourceEstimate estimate_for_run(
-    std::int64_t n_molecules,
-    int n_genes,
-    int n_dims,
-    int n_threads,
-    bool ncv_colors,
-    bool plot,
-    const SegmentationOptions& seg_opts
-) {
-    ResourceEstimateInputs inputs;
-    inputs.n_molecules = n_molecules;
-    inputs.n_genes = n_genes;
-    inputs.n_dims = n_dims;
-    inputs.threads = n_threads;
-    inputs.ncv_colors = ncv_colors;
-    inputs.plot = plot;
-    inputs.expected_counts = seg_opts.expected_counts;
-    return estimate_resources(inputs);
-}
-
 /// Warn when the predicted peak does not fit into the memory this process may
 /// still allocate. `stage` names the check for the log.
 static void warn_if_estimate_exceeds_memory(
@@ -280,6 +259,11 @@ static ComponentPeaks component_peaks(
 struct TissueComponents {
     ComponentDetection det;
     ComponentPeaks peaks;
+    /// The chunk plan's 16 µm mass/signal grid of the detection pass; empty
+    /// when chunking is off.
+    ChunkGrid plan_grid;
+    int n_dims = 2;
+    int n_genes = 0;
 };
 
 /// `baysor run`: find the disconnected tissue pieces with one streaming pass
@@ -300,8 +284,10 @@ static std::optional<TissueComponents> report_tissue_components(
         DatasetSummary summary;
         const ComponentParams params = component_params(opts.components);
         FineGrid fine;
+        DensityGrid density16;
         const DensityGrid grid = scan_density_grid(
-            coordinates, opts.molecules, params, &summary, params.mask ? &fine : nullptr);
+            coordinates, opts.molecules, params, &summary, params.mask ? &fine : nullptr,
+            opts.chunks.enabled ? &density16 : nullptr);
         const ComponentDetection det = detect_components(grid, params.mask ? &fine : nullptr, params);
         const ComponentPeaks peaks = component_peaks(det, summary, n_threads, ncv_colors, plot,
                                                      opts.segmentation);
@@ -317,13 +303,251 @@ static std::optional<TissueComponents> report_tissue_components(
         write_text_file_atomically((dir / "components.png").string(),
                                    std::string(png.begin(), png.end()));
         spdlog::info("Tissue pieces: components.png and components.json written ({:.1f} s).", seconds);
-        return TissueComponents{det, peaks};
+        ChunkGrid plan_grid;
+        if (opts.chunks.enabled) {
+            plan_grid = chunk_grid_from_detection(density16, fine, det);
+        }
+        return TissueComponents{det, peaks, std::move(plan_grid), summary.has_z ? 3 : 2,
+                                summary.n_genes};
     } catch (const std::bad_alloc&) {
         spdlog::error("Out of memory while finding the tissue pieces; the run goes on without them.");
     } catch (const std::exception& e) {
         spdlog::error("Finding the tissue pieces failed: {}. The run goes on without them.", e.what());
     }
     return std::nullopt;
+}
+
+// ============================================================================
+// Chunks of a tissue piece above the molecule budget
+// ============================================================================
+
+/// The scale a chunk plan can use before the molecules are loaded: --scale,
+/// the scale of --global-params, or -1 (it must then be estimated from a
+/// column prior).
+static double chunk_scale_from_options(const RunOptions& opts) {
+    if (opts.segmentation.scale > 0) return opts.segmentation.scale;
+    if (!opts.segmentation.global_params.empty()) {
+        const GlobalParams gp = read_global_params(opts.segmentation.global_params);
+        if (gp.scale > 0) return gp.scale;
+    }
+    return -1.0;
+}
+
+/// The components whose molecule count is above the chunk budget.
+static std::vector<int> components_above_budget(const ChunkGrid& grid, std::int64_t budget) {
+    std::vector<std::int64_t> totals;
+    for (std::size_t b = 0; b < grid.mass.size(); ++b) {
+        const std::int32_t c = grid.component[b];
+        if (c <= 0 || grid.mass[b] <= 0) continue;
+        if (static_cast<std::size_t>(c) >= totals.size()) {
+            totals.resize(static_cast<std::size_t>(c) + 1, 0);
+        }
+        totals[static_cast<std::size_t>(c)] += grid.mass[b];
+    }
+    std::vector<int> out;
+    for (std::size_t c = 1; c < totals.size(); ++c) {
+        if (totals[c] > budget) out.push_back(static_cast<int>(c));
+    }
+    return out;
+}
+
+/// Everything a chunked run needs before the store:
+struct ChunkPreparation {
+    ChunkPlan plan;
+    std::vector<ChunkComponentTable> tables;
+    ChunkTableResult table_info;
+    bool has_tables = false;
+    bool needed = false;
+};
+
+/// Plan the chunks of the pieces above the budget. For a store (`need_tables`)
+/// the gene and prior tables and, when the halo needs it, the scale are
+/// computed in streaming passes over the input. For --dry-run the tables are
+/// read only when the scale cannot be resolved from the options. Throws when
+/// the halo cannot be built (no scale, unsupported prior) or a pass fails.
+static ChunkPreparation prepare_chunks(
+    const TissueComponents& tissue,
+    const std::string& coordinates,
+    RunOptions& opts,
+    int n_threads,
+    bool need_tables,
+    bool ncv_colors,
+    bool plot,
+    bool log_table = true
+) {
+    ChunkPreparation out;
+    const std::vector<int> above = components_above_budget(tissue.plan_grid, opts.chunks.molecules);
+    if (above.empty()) return out;
+    out.needed = true;
+    if (opts.prior.type == PriorInputType::Image || opts.prior.type == PriorInputType::Boundary) {
+        throw std::runtime_error(
+            "chunked pieces need a column prior or none: the image and boundary priors are "
+            "loaded with the molecules, after the chunk store. Pass --no-chunks to segment the "
+            "whole dataset in one run, or use a column prior.");
+    }
+    const bool halo_from_scale = opts.chunks.halo <= 0;
+    double scale = chunk_scale_from_options(opts);
+    const bool prior_column = opts.prior.type == PriorInputType::Column &&
+                              !opts.prior.column_name.empty();
+    const bool need_scan = need_tables || (halo_from_scale && scale <= 0 && prior_column);
+    if (need_scan) {
+        ChunkScanSpec spec;
+        spec.input = coordinates;
+        spec.molecules = opts.molecules;
+        spec.prior = opts.prior;
+        spec.components = tissue.det.map;
+        spec.chunked_components = above;
+        spec.min_molecules_per_segment = opts.prior.min_molecules_per_segment;
+        spec.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
+        spec.estimate_scale_from_prior = opts.prior.estimate_scale_from_prior &&
+                                         opts.prior.type == PriorInputType::Column &&
+                                         opts.segmentation.scale <= 0;
+        spec.table_scale = opts.segmentation.scale;
+        spec.need_prior_counts = prior_column;
+        const auto t0 = std::chrono::steady_clock::now();
+        spdlog::info("Chunk tables: one pass over the input for the genes and the prior labels of "
+                     "{} piece(s) above the budget...", above.size());
+        out.table_info = scan_chunk_tables(spec);
+        out.tables = std::move(out.table_info.components);
+        out.has_tables = true;
+        const double seconds = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - t0).count();
+        spdlog::info("Chunk tables read ({} rows, {:.1f} s).", format_count(out.table_info.n_rows),
+                     seconds);
+        if (scale <= 0) {
+            std::vector<double> scales;
+            for (const auto& t : out.tables) {
+                if (t.scale > 0) scales.push_back(t.scale);
+            }
+            if (!scales.empty()) {
+                std::sort(scales.begin(), scales.end());
+                scale = scales[scales.size() / 2];
+                spdlog::info("Estimated the chunk halo scale from the prior segments: {:.3f} "
+                             "(h = 6 x scale = {:.2f}).", scale, 6.0 * scale);
+            }
+        }
+    }
+    if (halo_from_scale && scale <= 0) {
+        throw std::runtime_error(
+            "the chunk halo is h = 6 x scale, but the scale is not known before loading: pass "
+            "--scale, a --global-params file with a scale, or a column prior (the scale is then "
+            "estimated from the prior segments).");
+    }
+    ChunkParams params;
+    params.molecule_budget = opts.chunks.molecules;
+    params.bin_um = 16.0;
+    params.halo_um = opts.chunks.halo > 0 ? opts.chunks.halo : -1.0;
+    params.shared_parameters = opts.chunks.shared_parameters;
+    out.plan = plan_chunks(tissue.plan_grid, params, scale);
+    // Molecule counts and boxes of the piece, for the store and diagnostics.
+    std::vector<std::int64_t> masses(
+        static_cast<std::size_t>(std::max<int>(tissue.det.map.n_components, 1)) + 1, 0);
+    for (std::size_t b = 0; b < tissue.plan_grid.mass.size(); ++b) {
+        const std::int32_t c = tissue.plan_grid.component[b];
+        if (c > 0 && static_cast<std::size_t>(c) < masses.size()) {
+            masses[static_cast<std::size_t>(c)] += tissue.plan_grid.mass[b];
+        }
+    }
+    for (auto& t : out.tables) {
+        if (static_cast<std::size_t>(t.component) < masses.size()) {
+            t.n_molecules = masses[static_cast<std::size_t>(t.component)];
+        }
+        if (t.scale <= 0) t.scale = scale;
+        std::int64_t i0 = tissue.plan_grid.nx, j0 = tissue.plan_grid.ny, i1 = 0, j1 = 0;
+        for (std::int64_t j = 0; j < tissue.plan_grid.ny; ++j) {
+            for (std::int64_t i = 0; i < tissue.plan_grid.nx; ++i) {
+                const std::size_t b = static_cast<std::size_t>(j * tissue.plan_grid.nx + i);
+                if (tissue.plan_grid.component[b] != t.component ||
+                    tissue.plan_grid.mass[b] <= 0) continue;
+                i0 = std::min(i0, i); i1 = std::max(i1, i + 1);
+                j0 = std::min(j0, j); j1 = std::max(j1, j + 1);
+            }
+        }
+        t.x_min = (static_cast<double>(tissue.plan_grid.origin_x + i0)) * tissue.plan_grid.bin_um;
+        t.x_max = (static_cast<double>(tissue.plan_grid.origin_x + i1)) * tissue.plan_grid.bin_um;
+        t.y_min = (static_cast<double>(tissue.plan_grid.origin_y + j0)) * tissue.plan_grid.bin_um;
+        t.y_max = (static_cast<double>(tissue.plan_grid.origin_y + j1)) * tissue.plan_grid.bin_um;
+    }
+    // The peak of every chunk: its own core and halo and the piece's genes.
+    for (auto& chunk : out.plan.chunks) {
+        int genes = tissue.n_genes;
+        for (const auto& t : out.tables) {
+            if (t.component == chunk.component) genes = static_cast<int>(t.gene_names.size());
+        }
+        const std::int64_t molecules = std::max<std::int64_t>(
+            1, chunk.core_molecules + chunk.halo_molecules);
+        chunk.predicted_peak_bytes = static_cast<std::int64_t>(std::llround(
+            estimate_for_run(molecules, genes, tissue.n_dims, n_threads, ncv_colors, plot,
+                             opts.segmentation).peak_rss_bytes));
+    }
+    if (log_table) {
+        spdlog::info("{}", chunk_summary(out.plan));
+        for (const auto& line : format_chunk_table(out.plan)) spdlog::info("{}", line);
+    }
+    for (const auto& note : out.plan.notes) spdlog::warn("Chunk plan: {}", note);
+    const MemoryBudget budget = query_memory_budget();
+    if (budget.known) {
+        const std::int64_t largest = out.plan.chunks.empty() ? 0
+            : std::max_element(out.plan.chunks.begin(), out.plan.chunks.end(),
+                [](const ChunkInfo& a, const ChunkInfo& b) {
+                    return a.predicted_peak_bytes < b.predicted_peak_bytes;
+                })->predicted_peak_bytes;
+        if (largest > 0 && static_cast<double>(largest) > budget.available_bytes) {
+            spdlog::warn("Chunk plan: the largest chunk is predicted to peak at {} against {} "
+                         "available; use a smaller --chunk-size.",
+                         format_bytes(static_cast<double>(largest)),
+                         format_bytes(budget.available_bytes));
+        }
+    }
+    return out;
+}
+
+/// Write the store of a prepared plan and refresh components.json / .png with
+/// the chunk layout. Returns the store metadata.
+static ChunkStoreMeta store_chunks(
+    const TissueComponents& tissue,
+    const ChunkPreparation& chunks,
+    const std::string& coordinates,
+    RunOptions& opts,
+    const std::string& output
+) {
+    ChunkScanSpec spec;
+    spec.input = coordinates;
+    spec.molecules = opts.molecules;
+    spec.prior = opts.prior;
+    spec.components = tissue.det.map;
+    for (const auto& c : chunks.plan.chunks) {
+        if (std::find(spec.chunked_components.begin(), spec.chunked_components.end(),
+                      c.component) == spec.chunked_components.end()) {
+            spec.chunked_components.push_back(c.component);
+        }
+    }
+    spec.min_molecules_per_segment = opts.prior.min_molecules_per_segment;
+    spec.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
+    spec.need_prior_counts = opts.prior.type == PriorInputType::Column;
+    const std::string dir = opts.chunks.scratch.empty()
+        ? (std::filesystem::path(output) / "chunks").string()
+        : opts.chunks.scratch;
+    const auto t0 = std::chrono::steady_clock::now();
+    spdlog::info("Chunk store: writing the core and halo rows of {} chunk(s) into '{}'...",
+                 chunks.plan.chunks.size(), dir);
+    ChunkStoreMeta meta = write_chunk_store(chunks.plan, spec, chunks.tables, chunks.table_info,
+                                            dir);
+    const double seconds = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - t0).count();
+    spdlog::info("Chunk store written: {} rows ({} core, {} halo), {}, {:.1f} s.",
+                 format_count(meta.n_molecules),
+                 format_count(std::accumulate(meta.chunks.begin(), meta.chunks.end(), std::int64_t{0},
+                     [](std::int64_t s, const ChunkStoreChunk& c) { return s + c.core_rows; })),
+                 format_count(std::accumulate(meta.chunks.begin(), meta.chunks.end(), std::int64_t{0},
+                     [](std::int64_t s, const ChunkStoreChunk& c) { return s + c.halo_rows; })),
+                 format_bytes(static_cast<double>(meta.scratch_bytes)), seconds);
+    write_text_file_atomically((std::filesystem::path(output) / "components.json").string(),
+                               components_json(tissue.det, tissue.peaks, &chunks.plan));
+    const std::vector<std::uint8_t> png = chunks_png(tissue.det, chunks.plan);
+    write_text_file_atomically((std::filesystem::path(output) / "components.png").string(),
+                               std::string(png.begin(), png.end()));
+    return meta;
 }
 
 /// Apply `--crop auto[:N]` to the molecule input options.
@@ -2261,6 +2485,37 @@ int cmd_run(
         components = report_tissue_components(coordinates, opts, args.output, !args.skip_ncv_color, args.plot,
                                               n_threads);
     }
+    std::optional<ChunkPreparation> chunk_work;
+    if (components && opts.chunks.enabled &&
+            chunking_needed(components->plan_grid, opts.chunks.molecules)) {
+        set_stage("planning the chunks");
+        chunk_work = prepare_chunks(*components, coordinates, opts, n_threads,
+                                     /*need_tables=*/true, !args.skip_ncv_color, args.plot);
+    }
+    if (chunk_work && chunk_work->needed) {
+        set_stage("writing the chunk store");
+        const ChunkStoreMeta store = store_chunks(*components, *chunk_work, coordinates, opts,
+                                                   args.output);
+        const std::string scratch_dir = opts.chunks.scratch.empty()
+            ? (std::filesystem::path(args.output) / "chunks").string()
+            : opts.chunks.scratch;
+        if (!opts.chunks.run_monolith) {
+            spdlog::warn(
+                "Chunk execution is not implemented yet: the plan and the store of {} chunk(s) are "
+                "in '{}' ({}), components.json and components.png show the chunk layout. The run "
+                "stops here; re-run with --no-chunks to segment the whole dataset in one run "
+                "(needs the whole-data memory) or --chunks-run-monolith to write the store and "
+                "then segment anyway.", store.chunks.size(), scratch_dir,
+                format_bytes(static_cast<double>(store.scratch_bytes)));
+            return 0;
+        }
+        spdlog::warn("--chunks-run-monolith: the store is written and the whole dataset is "
+                     "segmented in one run after it (the store uses disk, not the memory budget).");
+        const int rc = segment_dataset(coordinates, opts, args, out_paths, cli_cmd, checkpoints,
+                                       n_threads, stain_specs, nullptr);
+        if (!opts.chunks.keep_scratch) remove_chunk_store(scratch_dir);
+        return rc;
+    }
     if (components && components->det.components.size() >= 2) {
         return run_split(coordinates, opts, args, out_paths, cli_cmd, checkpoints, n_threads, stain_specs,
                          *components);
@@ -2301,12 +2556,18 @@ static int dry_run(
     // same pass as the molecule and gene counts.
     DatasetSummary summary;
     std::optional<ComponentDetection> components;
+    ChunkGrid plan_grid;
     if (opts.components.detect) {
         const ComponentParams params = component_params(opts.components);
         FineGrid fine;
+        DensityGrid density16;
         const DensityGrid grid = scan_density_grid(
-            coordinates, opts.molecules, params, &summary, params.mask ? &fine : nullptr);
+            coordinates, opts.molecules, params, &summary, params.mask ? &fine : nullptr,
+            opts.chunks.enabled ? &density16 : nullptr);
         components = detect_components(grid, params.mask ? &fine : nullptr, params);
+        if (opts.chunks.enabled) {
+            plan_grid = chunk_grid_from_detection(density16, fine, *components);
+        }
     } else {
         summary = summarize_dataset(coordinates, opts.molecules);
     }
@@ -2349,6 +2610,40 @@ static int dry_run(
         for (const auto& m : component_messages(*components, peaks,
                                                 budget.known ? budget.available_bytes : -1.0)) {
             if (m.warning) spdlog::warn("{}", m.text); else std::cout << m.text << "\n";
+        }
+    }
+    if (components && opts.chunks.enabled &&
+            chunking_needed(plan_grid, opts.chunks.molecules)) {
+        try {
+            TissueComponents tissue;
+            tissue.det = *components;
+            tissue.peaks = component_peaks(*components, summary, n_threads,
+                                           !args.skip_ncv_color, args.plot, opts.segmentation);
+            tissue.plan_grid = plan_grid;
+            tissue.n_dims = n_dims;
+            tissue.n_genes = summary.n_genes;
+            const ChunkPreparation chunks = prepare_chunks(
+                tissue, coordinates, opts, n_threads, /*need_tables=*/false,
+                !args.skip_ncv_color, args.plot, /*log_table=*/false);
+            if (chunks.needed) {
+                std::cout << "\nChunk plan (dry run, written nowhere): "
+                          << chunk_summary(chunks.plan) << "\n";
+                for (const auto& line : format_chunk_table(chunks.plan)) std::cout << line << "\n";
+                std::cout << "Chunk scratch: about "
+                          << format_bytes(static_cast<double>(
+                                 estimated_scratch_bytes(chunks.plan, 72)))
+                          << " for " << chunks.plan.chunks.size() << " chunk file(s); "
+                          << "the largest chunk is predicted to peak at "
+                          << format_bytes(static_cast<double>(chunks.plan.chunks.empty() ? 0
+                                 : std::max_element(chunks.plan.chunks.begin(), chunks.plan.chunks.end(),
+                                       [](const ChunkInfo& a, const ChunkInfo& b) {
+                                           return a.predicted_peak_bytes < b.predicted_peak_bytes;
+                                       })->predicted_peak_bytes))
+                          << ".\nA run above --chunk-size stops after writing the store until "
+                             "chunk execution is implemented.\n";
+            }
+        } catch (const std::exception& e) {
+            std::cerr << "warning: the chunk plan is not available: " << e.what() << "\n";
         }
     }
     return 0;
@@ -2800,6 +3095,11 @@ int main(int argc, char* argv[]) {
     bool run_dry_run = false;
     bool run_no_components = false;
     bool run_no_component_mask = false;
+    bool run_no_chunks = false;
+    bool run_keep_scratch = false;
+    bool run_chunks_run_monolith = false;
+    bool run_chunks_independent = false;
+    std::string run_chunk_scratch;
     std::string run_crop;
 
     run->add_option("coordinates", run_coordinates,
@@ -2875,6 +3175,22 @@ int main(int argc, char* argv[]) {
         "pieces are linked (the mask is on by default)");
     run->add_option("--component-gap", opts.components.gap,
         "Tissue pieces closer than this (coordinate units, default 150) are one component");
+    run->add_flag("--no-chunks", run_no_chunks,
+        "Do not plan chunks inside a tissue piece: segment a piece above the chunk size in one "
+        "run (needs its whole memory)");
+    run->add_option("--chunk-size", opts.chunks.molecules,
+        "Molecules in a chunk core (T, default 16,000,000): a tissue piece above it is cut into "
+        "chunks whose cores and halos are written to a scratch store");
+    run->add_option("--chunk-scratch", run_chunk_scratch,
+        "Scratch directory of the chunk store (default: <output>/chunks)");
+    run->add_flag("--keep-scratch", run_keep_scratch,
+        "Keep the chunk store after a run that no longer needs it");
+    run->add_option("--chunk-halo", opts.chunks.halo,
+        "Halo of a chunk in coordinate units (default: 6 x scale)");
+    run->add_flag("--chunks-run-monolith", run_chunks_run_monolith,
+        "Developer option: write the chunk store and then segment the whole dataset in one run");
+    run->add_flag("--chunks-independent-parameters", run_chunks_independent,
+        "Chunks of one tissue piece fit their parameters separately (default: they share them)");
     run->add_flag("--dry-run", run_dry_run,
         "Predict peak memory and CPU/wall time for these inputs, then exit "
         "without segmenting");
@@ -3219,6 +3535,20 @@ int main(int argc, char* argv[]) {
             if (opts.components.detect &&
                 (!std::isfinite(opts.components.gap) || opts.components.gap <= 0)) {
                 spdlog::error("--component-gap (config [components] gap) must be a positive number.");
+                return 1;
+            }
+            if (run_no_chunks) opts.chunks.enabled = false;
+            if (run_keep_scratch) opts.chunks.keep_scratch = true;
+            if (run_chunks_run_monolith) opts.chunks.run_monolith = true;
+            if (run_chunks_independent) opts.chunks.shared_parameters = false;
+            if (!run_chunk_scratch.empty()) opts.chunks.scratch = run_chunk_scratch;
+            if (opts.chunks.enabled && opts.chunks.molecules <= 0) {
+                spdlog::error("--chunk-size (config [chunks] molecules) must be a positive number.");
+                return 1;
+            }
+            if (opts.chunks.enabled && opts.chunks.halo == 0) {
+                spdlog::error("--chunk-halo (config [chunks] halo) must be positive, or unset for "
+                              "6 x scale.");
                 return 1;
             }
             if (!run_prior_seg.empty()) {

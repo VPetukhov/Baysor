@@ -21,6 +21,9 @@
 
 namespace baysor {
 
+class ChunkMap;
+struct ChunkPlan;
+
 /// Internal parameters of the detection. The user-facing switches (on/off and
 /// the gap) are in ComponentOptions (options.h).
 struct ComponentParams {
@@ -268,10 +271,12 @@ DensityGrid density_grid_from_points(const std::vector<double>& x, const std::ve
 /// molecules `load_molecules` keeps (row filters, gene exclusion patterns and
 /// --min-molecules-per-gene) and, in the same pass, the dataset summary that
 /// `summarize_dataset` gives.
-/// With `fine` non-null, the same pass also fills the mask's fine grid.
+/// With `fine` non-null, the same pass also fills the mask's fine grid. With
+/// `density16` non-null it fills a second grid of 16 µm bins (the chunk plan's
+/// mass grid); both grids get exactly the rows `load_molecules` keeps.
 DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOptions& opts,
                               const ComponentParams& params, DatasetSummary* summary = nullptr,
-                              FineGrid* fine = nullptr);
+                              FineGrid* fine = nullptr, DensityGrid* density16 = nullptr);
 
 /// Detection parameters from the user options.
 ComponentParams component_params(const ComponentOptions& opts);
@@ -301,7 +306,8 @@ std::vector<ComponentMessage> component_messages(const ComponentDetection& det,
                                                  const ComponentPeaks& peaks, double available_bytes);
 
 /// components.json: the table, the parameters and the map.
-std::string components_json(const ComponentDetection& det, const ComponentPeaks& peaks);
+std::string components_json(const ComponentDetection& det, const ComponentPeaks& peaks,
+                            const ChunkPlan* chunks = nullptr);
 /// Options of component_schematic.
 struct ComponentSchematicOptions {
     /// Molecule counts on the map's grid: occupied bins are shaded by density
@@ -312,6 +318,8 @@ struct ComponentSchematicOptions {
     /// Where each component's id is drawn (coordinates); empty: the bin of the
     /// component nearest to the centroid of its bins.
     std::vector<std::pair<double, double>> label_positions;
+    /// Chunk labels of the same grid: draws the chunk borders and ids.
+    const ChunkMap* chunks = nullptr;
     int min_size = 1000;  ///< pixels of the longer side (upscaled up to 8 px per bin)
     int max_size = 2000;  ///< larger grids are averaged down to this
 };
@@ -327,6 +335,7 @@ std::vector<std::pair<double, double>> component_label_positions(const Component
 
 /// components.png: the schematic with the molecule density, molecules below
 /// the tissue density in grey and the ids on the tissue.
-std::vector<std::uint8_t> components_png(const ComponentDetection& det);
+std::vector<std::uint8_t> components_png(const ComponentDetection& det,
+                                         const ChunkMap* chunks = nullptr);
 
 } // namespace baysor

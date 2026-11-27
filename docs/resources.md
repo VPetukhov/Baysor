@@ -448,6 +448,74 @@ detection off: the whole dataset is segmented in one run, as before this
 feature. A failure of the detection is logged as an error and the run goes on
 as one run.
 
+### Chunks of a large tissue piece {#chunks}
+
+A tissue piece that holds more than `--chunk-size` molecules (T, default
+16,000,000) is cut into chunks, so that later steps can segment it in bounded
+memory. Chunks are planned from two 16-unit grids of the piece that the
+detection pass already fills — the counts of all kept molecules (the mass the
+budget counts) and the counts of the ambient-RNA mask (the cut cost) — and the
+plan is a pure function of these grids and T: it does not depend on the input
+row order, the number of threads or the machine. A piece below T is left
+alone, and the whole run behaves exactly as before; separate pieces stay
+independent.
+
+- **Geometry.** The piece is recursively cut across its longer side. The shape
+  plan puts `round(sqrt(K · aspect))` strips across it (`K` is the number of
+  chunks the piece still needs and `aspect` its occupied bounding box's), each
+  strip gets its share of the chunks, and the cuts are straight bin boundaries
+  at cumulative-mass quantiles, at least 4 halo widths from either end of the
+  piece. Each strip is cut the same way, so a 3:1 piece becomes roughly square
+  chunks. The cut step is an interface: the connectivity-aware seam planner
+  will replace the straight cut in a later step without changing ownership,
+  the store or the diagnostics.
+- **Ownership.** Every 16-unit bin of a chunked piece has one chunk label
+  (`chunk_of(x, y)`, like `component_of`). Empty bins inside a piece get the
+  label of the nearest occupied bin of the same piece, so every molecule
+  belongs to exactly one chunk core. The halo of a chunk is every bin of the
+  same piece within `ceil(h / 16) + 1` bins of its territory (Chebyshev), with
+  `h = 6 × scale` (21 µm on a scale of 3.5). The conservative dilation is at
+  most one bin wider than the exact halo, so a molecule within `h` of the
+  territory is never missed; molecules of the piece in those bins are the
+  chunk's halo rows. `--chunk-halo` sets `h` explicitly.
+- **Scale.** `h` needs the scale before the molecules are loaded. An explicit
+  `--scale`, or a scale in a `--global-params` file, is used as is. Otherwise
+  the scale is estimated from a **column prior**: the segment centroids of the
+  piece's molecules are accumulated in a streaming pass, and the median half
+  distance to the nearest centroid (the same rule as the prior scale estimate)
+  gives the scale. Image and boundary priors are loaded together with the
+  molecules after the store, so a chunked run with them stops with a clear
+  message; `--no-chunks` segments such a piece in one run.
+- **Store.** One pass over the input writes, per chunk, its core and halo rows
+  to `chunk-<id>.mol`: coordinates, the global gene id of the piece's gene
+  list, the prior label, the 1-based input row, a core/halo flag, the
+  transcript id and the `confidence`, `cluster` and `nuclei_probs` columns
+  when the input has them. The gene and prior tables are built per piece
+  exactly as the monolith loader builds them (`--min-molecules-per-gene`,
+  `--exclude-genes`, `min_molecules_per_segment`, the CSV/Parquet/Atera
+  prior numbering), so loading a chunk gives a `MoleculeData` equal to the
+  monolith loader restricted to its rows. Per-chunk write buffers are bounded
+  (4096 rows each, 1,000,000 rows in total); the free space is checked before
+  the first byte is written. The store goes to `--chunk-scratch` (default
+  `<output>/chunks`) and is kept: chunk execution is a later step. A run that
+  no longer needs it removes it unless `--keep-scratch` is given.
+- **What a run does now.** Until the later steps exist, a run whose piece is
+  above T plans the chunks, writes the store and stops with a warning that
+  names the store directory and the alternatives (`--no-chunks`, or the
+  developer option `--chunks-run-monolith` which writes the store and then
+  segments the whole dataset in one run). The diagnostics are written before
+  the run stops: `components.png` draws the chunk borders and ids inside the
+  piece, `components.json` gets a `chunks` block with the parameters, the
+  label grid and every chunk's core/halo molecules and predicted peak, and the
+  log has a row per chunk.
+- **Memory.** The plan and the store need no per-molecule memory: the peak of
+  the whole Atera kidney (1.084 × 10⁹ molecules, T = 16 M, `--min-qv 20`) was
+  333 MB under a 2 GB cap; the store was 78 chunks, 60.5 GiB, in 42 minutes.
+  The per-chunk peak of the later segmentation is predicted with the resource
+  model and warned about when it exceeds the available memory; `--dry-run`
+  prints the plan, the predicted peak and the scratch space without writing
+  anything.
+
 ### Split runs {#split-runs}
 
 With two or more components, `baysor run` segments each component on its own,

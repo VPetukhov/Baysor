@@ -1,4 +1,5 @@
 #include "baysor/data_loading/components.h"
+#include "baysor/data_loading/chunks.h"
 
 #include <algorithm>
 #include <cmath>
@@ -531,8 +532,11 @@ DensityGrid masked_grid(const DensityGrid& all_molecules, const FineGrid& fine,
 }
 
 DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOptions& opts,
-                              const ComponentParams& params, DatasetSummary* summary, FineGrid* fine) {
+                              const ComponentParams& params, DatasetSummary* summary, FineGrid* fine,
+                              DensityGrid* density16) {
     DensityGridBuilder builder(params.base_bin, params.max_bins);
+    std::optional<DensityGridBuilder> density16_builder;
+    if (density16) density16_builder.emplace(16.0, params.max_bins);
     std::optional<FineGridBuilder> fine_builder;
     // The fine grid's base cells divide the density grid's base cells.
     const double ratio = params.base_bin / params.mask_bin;
@@ -556,6 +560,10 @@ DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOption
     std::vector<std::vector<std::pair<std::int64_t, std::int64_t>>> pending;
     auto add_fine = [&](std::int64_t i0, std::int64_t j0) {
         builder.add_binned(floor_div(i0, cells_per_bin), floor_div(j0, cells_per_bin));
+        if (density16_builder) {
+            density16_builder->add_binned(floor_div(i0, cells_per_bin),
+                                          floor_div(j0, cells_per_bin));
+        }
         if (fine_builder) fine_builder->add_binned(i0, j0);
     };
 
@@ -576,6 +584,7 @@ DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOption
         if (g.excluded) return;
         if (!hold) {
             builder.add_pending(row.x, row.y, g.id, g.count, min_count);
+            if (density16_builder) density16_builder->add_pending(row.x, row.y, g.id, g.count, min_count);
             return;
         }
         if (g.count < min_count) {
@@ -604,6 +613,7 @@ DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOption
             summary->n_molecules += g.count;
         }
     }
+    if (density16_builder) *density16 = density16_builder->finish();
     if (fine_builder) *fine = fine_builder->finish();
     return builder.finish();
 }
@@ -1319,7 +1329,8 @@ std::vector<ComponentMessage> component_messages(const ComponentDetection& det,
     return out;
 }
 
-std::string components_json(const ComponentDetection& det, const ComponentPeaks& peaks) {
+std::string components_json(const ComponentDetection& det, const ComponentPeaks& peaks,
+                            const ChunkPlan* chunks) {
     using ojson = nlohmann::ordered_json;
     ojson comps = ojson::array();
     for (std::size_t k = 0; k < det.components.size(); ++k) {
@@ -1388,7 +1399,13 @@ std::string components_json(const ComponentDetection& det, const ComponentPeaks&
     // Indented, except the map, whose run-length list is one line.
     std::string text = doc.dump(1);
     text.resize(text.size() - 2);  // "\n}"
-    return text + ",\n \"map\": " + map_json(det.map).dump() + "\n}\n";
+    // The chunk block is written only when a piece is chunked, so runs below
+    // the budget keep byte-identical components.json files.
+    std::string chunk_text;
+    if (chunks && !chunks->chunks.empty()) {
+        chunk_text = ",\n \"chunks\": " + chunks_json(*chunks);
+    }
+    return text + chunk_text + ",\n \"map\": " + map_json(det.map).dump() + "\n}\n";
 }
 
 // ============================================================================
@@ -1558,6 +1575,67 @@ Image8 component_schematic(const ComponentMap& map, const ComponentSchematicOpti
     const double bin = map.bin_size();
     const double px_per_unit = static_cast<double>(up) / (static_cast<double>(down) * bin);
     const double x0 = static_cast<double>(map.origin_x) * bin, y0 = static_cast<double>(map.origin_y) * bin;
+
+    // Chunk borders and ids, when the piece is chunked. A border is drawn where
+    // two neighbouring bins of the grid carry different nonzero chunk labels.
+    if (opts.chunks && opts.chunks->labels.size() == n && opts.chunks->n_chunks > 0) {
+        const ChunkMap& chunks = *opts.chunks;
+        const Rgb border{40, 40, 40};
+        const auto bin_px_x = [&](std::int64_t i) {
+            return std::clamp(static_cast<int>((i * up + down - 1) / down), 0, width - 1);
+        };
+        const auto bin_px_y = [&](std::int64_t j) {
+            return std::clamp(static_cast<int>((j * up + down - 1) / down), 0, height - 1);
+        };
+        const auto bin_px_x_end = [&](std::int64_t i) {
+            return std::clamp(static_cast<int>(((i + 1) * up) / down), 1, width);
+        };
+        const auto bin_px_y_end = [&](std::int64_t j) {
+            return std::clamp(static_cast<int>(((j + 1) * up) / down), 1, height);
+        };
+        for (std::int64_t j = 0; j < ny; ++j) {
+            for (std::int64_t i = 0; i < nx; ++i) {
+                const std::int32_t id = chunks.labels[static_cast<std::size_t>(j * nx + i)];
+                if (id <= 0) continue;
+                if (i + 1 < nx && chunks.labels[static_cast<std::size_t>(j * nx + i + 1)] != id) {
+                    const int px = bin_px_x(i + 1);
+                    for (int py = bin_px_y(j); py < bin_px_y_end(j); ++py) put_pixel(img, px, py, border);
+                }
+                if (j + 1 < ny && chunks.labels[static_cast<std::size_t>((j + 1) * nx + i)] != id) {
+                    const int py = bin_px_y(j + 1);
+                    for (int px = bin_px_x(i); px < bin_px_x_end(i); ++px) put_pixel(img, px, py, border);
+                }
+            }
+        }
+        std::vector<double> si(static_cast<std::size_t>(chunks.n_chunks), 0);
+        std::vector<double> sj(static_cast<std::size_t>(chunks.n_chunks), 0);
+        std::vector<std::int64_t> nb(static_cast<std::size_t>(chunks.n_chunks), 0);
+        for (std::int64_t j = 0; j < ny; ++j) {
+            for (std::int64_t i = 0; i < nx; ++i) {
+                const std::int32_t id = chunks.labels[static_cast<std::size_t>(j * nx + i)];
+                if (id <= 0) continue;
+                si[static_cast<std::size_t>(id - 1)] += static_cast<double>(i);
+                sj[static_cast<std::size_t>(id - 1)] += static_cast<double>(j);
+                ++nb[static_cast<std::size_t>(id - 1)];
+            }
+        }
+        const int chunk_scale = std::clamp(std::max(width, height) / 900, 1, 3);
+        for (int k = 0; k < chunks.n_chunks; ++k) {
+            if (nb[static_cast<std::size_t>(k)] == 0) continue;
+            const double lx = (static_cast<double>(map.origin_x) +
+                               si[static_cast<std::size_t>(k)] / static_cast<double>(nb[static_cast<std::size_t>(k)]) + 0.5) * bin;
+            const double ly = (static_cast<double>(map.origin_y) +
+                               sj[static_cast<std::size_t>(k)] / static_cast<double>(nb[static_cast<std::size_t>(k)]) + 0.5) * bin;
+            const std::string s = std::to_string(k + 1);
+            const int tw = text_width(s, chunk_scale), th = 7 * chunk_scale;
+            const int px = std::clamp(static_cast<int>(std::lround((lx - x0) * px_per_unit)) - tw / 2,
+                                      chunk_scale, std::max(chunk_scale, width - tw - chunk_scale));
+            const int py = std::clamp(static_cast<int>(std::lround((ly - y0) * px_per_unit)) - th / 2,
+                                      chunk_scale, std::max(chunk_scale, height - th - chunk_scale));
+            draw_text(img, s, px, py, chunk_scale, border, white);
+        }
+    }
+
     const int text_scale = std::clamp(std::max(width, height) / 300, 2, 6);
     const Rgb black{0, 0, 0};
     const auto positions = opts.label_positions.size() == static_cast<std::size_t>(map.n_components)
@@ -1592,10 +1670,11 @@ Image8 component_schematic(const ComponentMap& map, const ComponentSchematicOpti
     return img;
 }
 
-std::vector<std::uint8_t> components_png(const ComponentDetection& det) {
+std::vector<std::uint8_t> components_png(const ComponentDetection& det, const ChunkMap* chunks) {
     ComponentSchematicOptions opts;
     opts.density = &det.grid;
     opts.tissue = &det.tissue;
+    opts.chunks = chunks;
     for (const auto& c : det.components) opts.label_positions.emplace_back(c.label_x, c.label_y);
     return encode_png_image(component_schematic(det.map, opts));
 }

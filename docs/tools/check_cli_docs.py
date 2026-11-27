@@ -86,6 +86,13 @@ KNOWN_IDENTIFIERS = {
     # fields of the global-params JSON (output_files.md)
     "min_edge_length", "long_edge_threshold_log", "normalization_factor",
     "signal_count", "molecule_count", "scale_std", "n_cells_init",
+    # chunk plan / store fields and functions (resources.md, output_files.md)
+    "component_of", "chunk_of", "core_molecules", "halo_molecules", "core_bins",
+    "halo_bins", "predicted_peak_bytes", "largest_chunk_molecules",
+    "molecule_budget", "shared_parameters", "halo_um", "margin_bins", "n_chunks",
+    "labels_rle", "local_id", "core_rows", "halo_rows", "scratch_bytes",
+    "record_bytes", "has_z_column", "is_3d", "gene_counts", "n_prior_labels",
+    "n_input_rows", "stored_molecules", "input_rows", "nuclei_probs",
     # vendor column, manifest and file names of the platform presets (platforms.md)
     "x_global_px", "y_global_px", "x_global_mm", "y_global_mm",
     "global_x", "global_y", "global_z", "global_z_um", "z_um", "analysis_sw_version", "xenium_ranger",

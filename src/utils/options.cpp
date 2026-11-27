@@ -303,6 +303,18 @@ int toml_get_int(const TomlSection& sec, const std::string& key, int def) {
     return static_cast<int>(*value);
 }
 
+std::int64_t toml_get_int64(const TomlSection& sec, const std::string& key,
+                            std::int64_t def) {
+    auto it = sec.find(key);
+    if (it == sec.end()) return def;
+    const auto value = parse_number(it->second.raw);
+    if (!value || *value != std::trunc(*value) ||
+        std::abs(*value) > 9.0e18) {
+        throw_invalid_value(it->second.raw, key, "an integer");
+    }
+    return static_cast<std::int64_t>(*value);
+}
+
 double toml_get_double(const TomlSection& sec, const std::string& key, double def) {
     auto it = sec.find(key);
     if (it == sec.end()) return def;
@@ -365,6 +377,8 @@ const std::unordered_map<std::string, std::unordered_set<std::string>>& known_co
             "separator",
         }},
         {"components", {"detect", "gap", "mask"}},
+        {"chunks", {"enabled", "molecules", "scratch", "keep_scratch", "halo",
+                    "shared_parameters", "run_monolith"}},
     };
     return schema;
 }
@@ -659,6 +673,19 @@ RunOptions load_config(const std::string& path, bool strict, const RunOptions& b
         opts.components.mask = toml_get_bool(sec, "mask", opts.components.mask);
     }
 
+    // [chunks]
+    if (doc.count("chunks")) {
+        auto& sec = doc["chunks"];
+        opts.chunks.enabled = toml_get_bool(sec, "enabled", opts.chunks.enabled);
+        opts.chunks.molecules = toml_get_int64(sec, "molecules", opts.chunks.molecules);
+        opts.chunks.scratch = toml_get(sec, "scratch", opts.chunks.scratch);
+        opts.chunks.keep_scratch = toml_get_bool(sec, "keep_scratch", opts.chunks.keep_scratch);
+        opts.chunks.halo = toml_get_double(sec, "halo", opts.chunks.halo);
+        opts.chunks.shared_parameters = toml_get_bool(
+            sec, "shared_parameters", opts.chunks.shared_parameters);
+        opts.chunks.run_monolith = toml_get_bool(sec, "run_monolith", opts.chunks.run_monolith);
+    }
+
     return opts;
 }
 
@@ -812,12 +839,32 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
         f << "gap = " << opts.components.gap << "\n";
         f << "mask = " << (opts.components.mask ? "true" : "false") << "\n";
     }
+    if (!chunk_options_are_default(opts.chunks)) {
+        f << "\n[chunks]\n";
+        f << "enabled = " << (opts.chunks.enabled ? "true" : "false") << "\n";
+        f << "molecules = " << opts.chunks.molecules << "\n";
+        if (!opts.chunks.scratch.empty()) {
+            f << "scratch = \"" << opts.chunks.scratch << "\"\n";
+        }
+        f << "keep_scratch = " << (opts.chunks.keep_scratch ? "true" : "false") << "\n";
+        f << "halo = " << opts.chunks.halo << "\n";
+        f << "shared_parameters = " << (opts.chunks.shared_parameters ? "true" : "false") << "\n";
+        f << "run_monolith = " << (opts.chunks.run_monolith ? "true" : "false") << "\n";
+    }
     return f.str();
 }
 
 bool component_options_are_default(const ComponentOptions& opts) {
     const ComponentOptions def;
     return opts.detect == def.detect && opts.gap == def.gap && opts.mask == def.mask;
+}
+
+bool chunk_options_are_default(const ChunkOptions& opts) {
+    const ChunkOptions def;
+    return opts.enabled == def.enabled && opts.molecules == def.molecules &&
+           opts.scratch == def.scratch && opts.keep_scratch == def.keep_scratch &&
+           opts.halo == def.halo && opts.shared_parameters == def.shared_parameters &&
+           opts.run_monolith == def.run_monolith;
 }
 
 void save_params_toml(const RunOptions& opts, const std::string& cli_cmd,

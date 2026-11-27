@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <string>
 
+#include "baysor/utils/options.h"
+
 namespace baysor {
 
 /// Inputs of the resource model. All counts are post-filter values, i.e. what
@@ -93,6 +95,12 @@ double wide_per_molecule_bytes(int n_dims);
 
 /// Predict peak RSS, CPU time and wall time for the given inputs.
 ResourceEstimate estimate_resources(const ResourceEstimateInputs& inputs);
+
+/// The resource estimate of a run with these options: the single place that
+/// fills ResourceEstimateInputs from the segmentation options.
+ResourceEstimate estimate_for_run(std::int64_t n_molecules, int n_genes, int n_dims,
+                                  int n_threads, bool ncv_colors, bool plot,
+                                  const SegmentationOptions& seg_opts);
 
 /// Parse `/proc/meminfo` text; returns MemAvailable in bytes or -1 if absent.
 double parse_meminfo_mem_available(const std::string& text);

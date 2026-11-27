@@ -1297,6 +1297,10 @@ void compact_molecules(MoleculeData& data,
                 data.source_transcript_id[static_cast<std::size_t>(kept)] =
                     data.source_transcript_id[static_cast<std::size_t>(i)];
             }
+            if (!data.input_row.empty()) {
+                data.input_row[static_cast<std::size_t>(kept)] =
+                    data.input_row[static_cast<std::size_t>(i)];
+            }
             data.gene[static_cast<std::size_t>(kept)] = data.gene[static_cast<std::size_t>(i)];
         }
         ++kept;
@@ -1307,6 +1311,7 @@ void compact_molecules(MoleculeData& data,
     shrink(data.x); shrink(data.y); shrink(data.z);
     shrink(data.confidence); shrink(data.cluster); shrink(data.prior_segmentation);
     shrink(data.nuclei_probs); shrink(data.source_transcript_id);
+    shrink(data.input_row);
     shrink(data.gene);
 }
 
@@ -1529,11 +1534,19 @@ struct ScanProjection {
     int z = -1;
     int gene = -1;
     int qv = -1;
+    int prior = -1;
+    int prior_fov = -1;
+    int transcript_id = -1;
+    int confidence = -1;
+    int cluster = -1;
+    int nuclei_probs = -1;
+    std::string prior_unassigned_label = "0";
 };
 
 ScanProjection make_scan_projection(
     const std::shared_ptr<arrow::Schema>& schema,
-    const MoleculeInputOptions& opts
+    const MoleculeInputOptions& opts,
+    const ScanColumns& columns
 ) {
     ScanProjection p;
     p.x = find_column_index(schema, opts.x_col);
@@ -1545,6 +1558,25 @@ ScanProjection make_scan_projection(
     if (opts.min_qv >= 0.0 && has_column(schema, opts.qv_col)) {
         p.qv = find_column_index(schema, opts.qv_col);
     }
+    if (columns.prior && !columns.prior_column.empty()) {
+        p.prior = find_column_index(schema, columns.prior_column);
+        p.prior_unassigned_label = columns.prior_unassigned_label;
+        if (!columns.prior_fov_column.empty()) {
+            p.prior_fov = find_column_index(schema, columns.prior_fov_column);
+        }
+    }
+    if (columns.transcript_id && has_column(schema, "transcript_id")) {
+        p.transcript_id = find_column_index(schema, "transcript_id");
+    }
+    if (columns.confidence && has_column(schema, "confidence")) {
+        p.confidence = find_column_index(schema, "confidence");
+    }
+    if (columns.cluster && has_column(schema, "cluster")) {
+        p.cluster = find_column_index(schema, "cluster");
+    }
+    if (columns.nuclei_probs && has_column(schema, "nuclei_probs")) {
+        p.nuclei_probs = find_column_index(schema, "nuclei_probs");
+    }
     return p;
 }
 
@@ -1554,7 +1586,8 @@ void scan_batch(
     const std::shared_ptr<arrow::RecordBatch>& batch,
     const ScanProjection& p,
     const MoleculeInputOptions& opts,
-    const std::function<void(const ScannedRow&)>& callback
+    const std::function<void(const ScannedRow&)>& callback,
+    std::int64_t first_row
 ) {
     auto x_arr = batch->column(p.x);
     auto y_arr = batch->column(p.y);
@@ -1563,6 +1596,18 @@ void scan_batch(
     auto gene_arr = batch->column(p.gene);
     std::shared_ptr<arrow::Array> qv_arr;
     if (p.qv >= 0) qv_arr = batch->column(p.qv);
+    std::shared_ptr<arrow::Array> prior_arr;
+    if (p.prior >= 0) prior_arr = batch->column(p.prior);
+    std::shared_ptr<arrow::Array> prior_fov_arr;
+    if (p.prior_fov >= 0) prior_fov_arr = batch->column(p.prior_fov);
+    std::shared_ptr<arrow::Array> transcript_id_arr;
+    if (p.transcript_id >= 0) transcript_id_arr = batch->column(p.transcript_id);
+    std::shared_ptr<arrow::Array> confidence_arr;
+    if (p.confidence >= 0) confidence_arr = batch->column(p.confidence);
+    std::shared_ptr<arrow::Array> cluster_arr;
+    if (p.cluster >= 0) cluster_arr = batch->column(p.cluster);
+    std::shared_ptr<arrow::Array> nuclei_probs_arr;
+    if (p.nuclei_probs >= 0) nuclei_probs_arr = batch->column(p.nuclei_probs);
 
     const bool has_z = p.z >= 0;
     const bool has_qv = p.qv >= 0;
@@ -1570,24 +1615,54 @@ void scan_batch(
     NumericArrayView y_view(y_arr);
     NumericArrayView z_view(z_arr);
     NumericArrayView qv_view(qv_arr);
+    NumericArrayView transcript_id_view(transcript_id_arr);
+    NumericArrayView confidence_view(confidence_arr);
+    NumericArrayView cluster_view(cluster_arr);
+    NumericArrayView nuclei_probs_view(nuclei_probs_arr);
     StringArrayView gene_view(gene_arr);
+    StringArrayView prior_view(prior_arr);
+    StringArrayView prior_fov_view(prior_fov_arr);
 
     const bool scale_xy = opts.coordinate_scale != 1.0;
     ScannedRow row;
     row.has_z = has_z;
     row.has_qv = has_qv;
+    row.has_prior = p.prior >= 0;
+    row.has_transcript_id = p.transcript_id >= 0;
+    row.has_confidence = p.confidence >= 0;
+    row.has_cluster = p.cluster >= 0;
+    row.has_nuclei_probs = p.nuclei_probs >= 0;
     for (int64_t i = 0; i < batch->num_rows(); ++i) {
+        const std::int64_t input_row = first_row + i;
         double x = x_view.value(i);
         double y = y_view.value(i);
         if (scale_xy) { x *= opts.coordinate_scale; y *= opts.coordinate_scale; }
         double z = has_z ? z_view.value(i) * opts.z_coordinate_scale : 0.0;
         double qv = has_qv ? qv_view.value(i) : 0.0;
         if (!row_passes_static_filters(x, y, has_z, z, has_qv, qv, opts)) continue;
+        row.row = input_row;
         row.x = x;
         row.y = y;
         row.z = z;
         row.qv = qv;
         row.gene = gene_view.value(i);
+        if (row.has_prior) {
+            row.prior = p.prior_fov >= 0
+                ? fov_prior_label(prior_fov_view.value(i), prior_view.value(i),
+                                  p.prior_unassigned_label)
+                : prior_view.value(i);
+        }
+        if (row.has_transcript_id) {
+            try {
+                row.transcript_id =
+                    static_cast<std::uint64_t>(transcript_id_view.int64_value(i));
+            } catch (const std::exception&) {
+                row.has_transcript_id = false;
+            }
+        }
+        if (row.has_confidence) row.confidence = confidence_view.value(i);
+        if (row.has_cluster) row.cluster = static_cast<int>(std::llround(cluster_view.value(i)));
+        if (row.has_nuclei_probs) row.nuclei_probs = nuclei_probs_view.value(i);
         callback(row);
     }
 }
@@ -1595,18 +1670,47 @@ void scan_batch(
 /// Create a streaming CSV reader restricted to the columns the scan needs.
 /// Falls back to fewer columns when an optional one is absent from the file.
 std::shared_ptr<arrow::RecordBatchReader> make_csv_stream(
-    const std::string& path, const MoleculeInputOptions& opts
+    const std::string& path, const MoleculeInputOptions& opts, const ScanColumns& columns
 ) {
     auto read_options = arrow::csv::ReadOptions::Defaults();
     read_options.block_size = 1 << 23;   // fewer, larger batches
     auto parse_options = arrow::csv::ParseOptions::Defaults();
 
-    std::vector<std::vector<std::string>> attempts = {
-        {opts.x_col, opts.y_col, opts.z_col, opts.gene_col, opts.qv_col},
-        {opts.x_col, opts.y_col, opts.gene_col, opts.qv_col},
-        {opts.x_col, opts.y_col, opts.z_col, opts.gene_col},
-        {opts.x_col, opts.y_col, opts.gene_col},
-    };
+    // Mandatory columns plus the optional groups of the scan. A column that is
+    // absent from the file makes the reader fail, so the attempts fall back to
+    // fewer optional columns, as the original z/qv fallbacks did.
+    std::vector<std::vector<std::string>> attempts;
+    const bool has_z = !opts.force_2d;
+    const bool has_qv = opts.min_qv >= 0.0;
+    const bool has_prior = columns.prior && !columns.prior_column.empty();
+    const bool has_fov = has_prior && !columns.prior_fov_column.empty();
+    const bool has_tid = columns.transcript_id;
+    const bool has_extra = columns.confidence || columns.cluster || columns.nuclei_probs;
+    for (int drop = 0; drop < 32; ++drop) {
+        std::vector<std::string> cols = {opts.x_col, opts.y_col};
+        if (has_z && !(drop & 1)) cols.push_back(opts.z_col);
+        cols.push_back(opts.gene_col);
+        if (has_qv && !(drop & 2)) cols.push_back(opts.qv_col);
+        if (has_prior && !(drop & 4)) {
+            cols.push_back(columns.prior_column);
+            if (has_fov) cols.push_back(columns.prior_fov_column);
+        }
+        if (has_tid && !(drop & 8)) cols.push_back("transcript_id");
+        if (has_extra && !(drop & 16)) {
+            if (columns.confidence) cols.push_back("confidence");
+            if (columns.cluster) cols.push_back("cluster");
+            if (columns.nuclei_probs) cols.push_back("nuclei_probs");
+        }
+        attempts.push_back(std::move(cols));
+        // Once no optional group is left to drop, the rest are duplicates.
+        if (drop == 0 && !has_z && !has_qv && !has_prior && !has_tid && !has_extra) break;
+    }
+    // Deduplicate while keeping the order: the full projection is tried first.
+    std::vector<std::vector<std::string>> unique;
+    for (auto& a : attempts) {
+        if (std::find(unique.begin(), unique.end(), a) == unique.end()) unique.push_back(std::move(a));
+    }
+    attempts = std::move(unique);
     std::string last_error;
     const InputCompression compression = input_format(path).compression;
     for (auto& columns : attempts) {
@@ -1649,17 +1753,32 @@ void scan_dataset(
     const std::string& path,
     const MoleculeInputOptions& opts,
     const std::function<void(const ScannedRow&)>& callback,
-    std::int64_t* rows_out
+    std::int64_t* rows_out,
+    const ScanColumns& columns
 ) {
     if (is_atera_transcripts(path)) {
         AteraReader reader(path);
+        std::int64_t row = 0;
         reader.scan([&](const AteraRow& r) {
+            ++row;
             const double x = r.x * opts.coordinate_scale, y = r.y * opts.coordinate_scale;
             const double z = r.z * opts.z_coordinate_scale;
             if (!reader.is_gene()[r.gene] || !row_passes_static_filters(
                     x, y, !opts.force_2d, z, true, r.qv, opts)) return;
-            callback(ScannedRow{x, y, z, r.qv, !opts.force_2d, true, reader.genes()[r.gene]});
-        }, false);
+            ScannedRow row_data;
+            row_data.x = x; row_data.y = y; row_data.z = z; row_data.qv = r.qv;
+            row_data.has_z = !opts.force_2d;
+            row_data.has_qv = true;
+            row_data.gene = reader.genes()[r.gene];
+            row_data.row = row;
+            row_data.has_transcript_id = true;
+            row_data.transcript_id = r.transcript_id;
+            if (columns.prior) {
+                row_data.has_prior_id = true;
+                row_data.prior_id = r.cell_id;
+            }
+            callback(row_data);
+        }, columns.prior);
         if (rows_out) *rows_out = static_cast<std::int64_t>(reader.n_rows());
         return;
     }
@@ -1674,7 +1793,7 @@ void scan_dataset(
     if (fmt.extension == "parquet" || fmt.extension == "pq") {
         auto reader = open_parquet_reader(path);
         auto schema = get_parquet_schema(reader);
-        auto file_projection = make_scan_projection(schema, opts);
+        auto file_projection = make_scan_projection(schema, opts, columns);
 
         // The projected batch contains exactly the requested columns, in this order.
         std::vector<int> projected = {file_projection.x, file_projection.y};
@@ -1692,17 +1811,44 @@ void scan_dataset(
             projected.push_back(file_projection.qv);
             batch_projection.qv = next++;
         }
+        if (file_projection.prior >= 0) {
+            projected.push_back(file_projection.prior);
+            batch_projection.prior = next++;
+        }
+        if (file_projection.prior_fov >= 0) {
+            projected.push_back(file_projection.prior_fov);
+            batch_projection.prior_fov = next++;
+        }
+        if (file_projection.transcript_id >= 0) {
+            projected.push_back(file_projection.transcript_id);
+            batch_projection.transcript_id = next++;
+        }
+        if (file_projection.confidence >= 0) {
+            projected.push_back(file_projection.confidence);
+            batch_projection.confidence = next++;
+        }
+        if (file_projection.cluster >= 0) {
+            projected.push_back(file_projection.cluster);
+            batch_projection.cluster = next++;
+        }
+        if (file_projection.nuclei_probs >= 0) {
+            projected.push_back(file_projection.nuclei_probs);
+            batch_projection.nuclei_probs = next++;
+        }
+        batch_projection.prior_unassigned_label = file_projection.prior_unassigned_label;
 
         rows = reader->parquet_reader()->metadata()->num_rows();
         auto batch_reader = arrow_unwrap(reader->GetRecordBatchReader(all_row_groups(reader), projected));
         std::shared_ptr<arrow::RecordBatch> batch;
+        std::int64_t row_index = 1;
         while (true) {
             ARROW_CHECK_OK(batch_reader->ReadNext(&batch));
             if (!batch) break;
-            scan_batch(batch, batch_projection, opts, callback);
+            scan_batch(batch, batch_projection, opts, callback, row_index);
+            row_index += batch->num_rows();
         }
     } else if (fmt.extension == "csv" || fmt.extension == "tsv") {
-        auto stream = make_csv_stream(path, opts);
+        auto stream = make_csv_stream(path, opts, columns);
         auto schema = stream->schema();
         ScanProjection projection;
         projection.x = find_column_index(schema, opts.x_col);
@@ -1710,13 +1856,24 @@ void scan_dataset(
         projection.gene = find_column_index(schema, opts.gene_col);
         if (!opts.force_2d) projection.z = schema->GetFieldIndex(opts.z_col);
         if (opts.min_qv >= 0.0) projection.qv = schema->GetFieldIndex(opts.qv_col);
+        if (columns.prior && !columns.prior_column.empty()) {
+            projection.prior = schema->GetFieldIndex(columns.prior_column);
+            projection.prior_unassigned_label = columns.prior_unassigned_label;
+            if (!columns.prior_fov_column.empty()) {
+                projection.prior_fov = schema->GetFieldIndex(columns.prior_fov_column);
+            }
+        }
+        if (columns.transcript_id) projection.transcript_id = schema->GetFieldIndex("transcript_id");
+        if (columns.confidence) projection.confidence = schema->GetFieldIndex("confidence");
+        if (columns.cluster) projection.cluster = schema->GetFieldIndex("cluster");
+        if (columns.nuclei_probs) projection.nuclei_probs = schema->GetFieldIndex("nuclei_probs");
 
         std::shared_ptr<arrow::RecordBatch> batch;
         while (true) {
             ARROW_CHECK_OK(stream->ReadNext(&batch));
             if (!batch) break;
+            scan_batch(batch, projection, opts, callback, rows + 1);
             rows += batch->num_rows();
-            scan_batch(batch, projection, opts, callback);
         }
     } else {
         throw std::runtime_error("Unsupported file format: ." + fmt.extension +
@@ -1803,13 +1960,6 @@ RawTableData read_tabular_file(const std::string& path, const MoleculeInputOptio
 
 namespace {
 
-// The converter spells packed cell IDs as signed int64; use the same decimal
-// spelling without a double (adjacent IDs above 2^53 must stay distinct).
-std::string atera_cell_label(std::uint64_t id) {
-    if (id <= std::uint64_t(INT64_MAX)) return std::to_string(id);
-    return "-" + std::to_string(~id + 1);
-}
-
 MoleculeData load_atera(const std::string& path, const MoleculeInputOptions& opts,
                         const PriorInputOptions& prior) {
     if (opts.x_col != "x_location" || opts.y_col != "y_location" ||
@@ -1864,9 +2014,12 @@ MoleculeData load_atera(const std::string& path, const MoleculeInputOptions& opt
     if (with_prior) data.prior_segmentation.reserve(kept);
     std::unordered_map<std::uint64_t, int> prior_ids;
     std::vector<std::string> prior_names;
+    std::int64_t atera_row = 0;
     reader.scan([&](const AteraRow& r) {
+        ++atera_row;
         if (!gene_ids[r.gene] || !passes(r)) return;
         data.x.push_back(r.x * opts.coordinate_scale); data.y.push_back(r.y * opts.coordinate_scale);
+        if (opts.record_input_rows) data.input_row.push_back(atera_row);
         if (!opts.force_2d) data.z.push_back(r.z * opts.z_coordinate_scale);
         data.gene.push_back(gene_ids[r.gene]);
         data.source_transcript_id.push_back(r.transcript_id);
@@ -1903,6 +2056,13 @@ MoleculeData load_atera(const std::string& path, const MoleculeInputOptions& opt
     return data;
 }
 } // namespace
+
+// The converter spells packed cell IDs as signed int64; use the same decimal
+// spelling without a double (adjacent IDs above 2^53 must stay distinct).
+std::string atera_cell_label(std::uint64_t id) {
+    if (id <= std::uint64_t(INT64_MAX)) return std::to_string(id);
+    return "-" + std::to_string(~id + 1);
+}
 
 MoleculeData load_molecules(
     const std::string& path,
@@ -1954,6 +2114,7 @@ MoleculeData load_molecules(
         if (plan.confidence >= 0) data.confidence.resize(pass1.kept_rows);
         if (plan.cluster >= 0) data.cluster.resize(pass1.kept_rows);
         if (plan.nuclei_probs >= 0) data.nuclei_probs.resize(pass1.kept_rows);
+        if (opts.record_input_rows) data.input_row.resize(pass1.kept_rows);
 
         std::vector<std::string> prior_raw;
         if (plan.prior >= 0) prior_raw.resize(pass1.kept_rows);
@@ -2045,6 +2206,7 @@ MoleculeData load_molecules(
                 data.y[out_idx] = y;
                 if (has_z) data.z[out_idx] = z;
                 data.gene[out_idx] = gene_id;
+                if (!data.input_row.empty()) data.input_row[out_idx] = row;
                 if (plan.transcript_id >= 0 && transcript_ids_numeric) {
                     try {
                         data.source_transcript_id[out_idx] =
@@ -2085,6 +2247,7 @@ MoleculeData load_molecules(
         if (!data.confidence.empty()) data.confidence.resize(out_idx);
         if (!data.cluster.empty()) data.cluster.resize(out_idx);
         if (!data.nuclei_probs.empty()) data.nuclei_probs.resize(out_idx);
+        if (!data.input_row.empty()) data.input_row.resize(out_idx);
 
         if (!data.z.empty()) {
             bool all_same = true;
@@ -2172,6 +2335,7 @@ MoleculeData load_molecules(
         ARROW_CHECK_OK(stream->ReadNext(&batch));
         if (!batch) break;
         auto table = arrow_unwrap(arrow::Table::FromRecordBatches({batch}));
+        const std::int64_t row_base = validator.total_rows;
         std::vector<uint8_t> bad;
         validate_csv_columns(table, specs, validator, bad);
         auto x = extract_double_column(table, opts.x_col);
@@ -2231,6 +2395,7 @@ MoleculeData load_molecules(
             data.y.push_back(y[i]);
             if (has_z) data.z.push_back(z[i]);
             gene_strings.push_back(std::move(genes[i]));
+            if (opts.record_input_rows) data.input_row.push_back(row_base + static_cast<std::int64_t>(i) + 1);
             if (has_ids) data.source_transcript_id.push_back(static_cast<std::uint64_t>(std::llround(ids[i])));
             if (has_confidence) data.confidence.push_back(confidence[i]);
             if (has_cluster) data.cluster.push_back(static_cast<int>(std::round(cluster[i])));
