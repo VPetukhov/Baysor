@@ -112,39 +112,30 @@ struct PlottingOptions {
 
 /// Thresholds for the per-cell `qc_flags` output column. All flags are
 /// computed from statistics Baysor already produces, so they never change
-/// segmentation. `[qc]` in the config file overrides any of these.
-struct QcOptions {
-    /// `fragment_prior`: the cell's dominant prior label must supply at least
-    /// this share of the cell's molecules ...
-    double prior_dominant_frac = 0.5;
-    /// ... and the cell must hold less than this share of that label's
-    /// molecules.
-    double prior_split_share = 0.5;
-    /// `fragment_unstable`: avg_assignment_confidence below this value.
-    double unstable_confidence = 0.7;
-    /// `merged_prior`: two or more prior labels each supply at least this
-    /// share of the cell's molecules.
-    double prior_merge_frac = 0.2;
-    /// `admixed`: the second most frequent molecule cluster holds at least
-    /// this share of the cell's molecules ...
-    double admixed_cluster_frac = 0.3;
-    /// ... and at least this many molecules.
-    int admixed_min_molecules = 10;
-    /// Separator used to join flag names in the `qc_flags` column.
-    std::string separator = ";";
-};
-
-/// True when every `[qc]` option is still at its default value. The params
-/// dump only writes the `[qc]` section for non-default options so runs that do
-/// not configure QC keep byte-identical output.
-bool qc_options_are_default(const QcOptions& opts);
+/// segmentation. The values are fixed: the flags are computed after the run
+/// from the molecule table and the cell statistics, so a different threshold
+/// is a post-processing recipe (see docs/output_files.md) rather than an
+/// option.
+inline constexpr double kQcPriorDominantFrac = 0.5;
+inline constexpr double kQcPriorSplitShare = 0.5;
+/// `fragment_unstable`: avg_assignment_confidence below this value.
+inline constexpr double kQcUnstableConfidence = 0.7;
+/// `merged_prior`: two or more prior labels each supply at least this
+/// share of the cell's molecules.
+inline constexpr double kQcPriorMergeFrac = 0.2;
+/// `admixed`: the second most frequent molecule cluster holds at least
+/// this share of the cell's molecules ...
+inline constexpr double kQcAdmixedClusterFrac = 0.3;
+/// ... and at least this many molecules.
+inline constexpr int kQcAdmixedMinMolecules = 10;
+/// Separator used to join flag names in the `qc_flags` column.
+inline constexpr const char* kQcSeparator = ";";
 
 struct RunOptions {
     MoleculeInputOptions molecules;
     PriorInputOptions prior;
     SegmentationOptions segmentation;
     PlottingOptions plotting;
-    QcOptions qc;
     int threads = 0;  ///< thread-pool size; 0 = OMP_NUM_THREADS or physical cores
 };
 

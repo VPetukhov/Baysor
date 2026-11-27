@@ -80,10 +80,9 @@ belongs to this run:
 - the same Baysor version;
 - the same parameters that affect the results: the CLI options and config
   values of the parameter dump, except `threads`, the output options, the
-  path of the prior, the stain images of the HTML reports (`--image`,
-  `--image-pixel-size`, `--image-origin` and the `[plotting]` image keys) and the
-  [`[qc]`](configuration.md#qc) thresholds, whose `qc_flags` column is
-  computed after the segmentation; `--no-expected-counts` /
+  path of the prior and the stain images of the HTML reports (`--image`,
+  `--image-pixel-size`, `--image-origin` and the `[plotting]` image keys);
+  `--no-expected-counts` /
   `[segmentation] expected_counts` is part of the check, because the
   expected counts are summed during the final vote window, where
   there are no checkpoints, so a checkpoint written without them cannot

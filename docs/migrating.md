@@ -83,6 +83,10 @@ Most existing configs can be reused, but check the
   C++ pipeline. `max_plot_size` is accepted but unused: the HTML reports have
   fixed pixel budgets.
 - `max_z_slices` (default `10`) controls the layer count for 3D polygons.
+- There is no `[qc]` section: the `qc_flags` thresholds are fixed, and a config
+  with `[qc]` is rejected as an unknown section. To use other thresholds,
+  recompute the flags from the outputs with the recipe in
+  [QC flags](output_files.md#qc-flags).
 
 CLI flags still override config values. Output-directory and format choices
 are CLI-only, not config keys.
@@ -99,6 +103,10 @@ prefix. Other changes:
 - In `segmentation.csv`, noise has cell name `0`, not an empty string.
   `is_noise` is `true` / `false` when transcript IDs are retained, and `1` / `0`
   otherwise.
+- The molecule table again has the `prior_segmentation` column, as in Julia:
+  the prior label each molecule was loaded with (`0` = no prior label). It is
+  written just before `is_noise` in every output style whenever the run had a
+  prior.
 - Loom count matrices use genes × cells orientation.
 - `--output-style parquet` writes Parquet / GeoParquet tables and a 10x-style
   HDF5 matrix. Use legacy output for [Xenium Ranger](xenium.md).

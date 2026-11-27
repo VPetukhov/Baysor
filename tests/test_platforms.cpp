@@ -516,6 +516,51 @@ TEST(PlatformCli, FlagConflictsAndPositionals) {
     EXPECT_FALSE(fs::exists(tmp.path / "out"));
 }
 
+// The Xenium preset's vendor cells are a prior: every molecule table row
+// carries the loaded label (not the final cell) in input row order, next to
+// the other columns and before `is_noise`.
+TEST(PlatformCli, XeniumPresetMoleculeTableCarriesLoadedPriorLabels) {
+    TempDir tmp("platform_prior_column");
+    const std::string bundle = (kData / "xenium_1.0.2").string();
+
+    // Expected labels, as the preset + `-m 5` load them.
+    const auto preset = baysor::detect_platform_bundle(baysor::Platform::Xenium, bundle);
+    ASSERT_FALSE(preset.prior_column.empty());
+    baysor::RunOptions opts;
+    baysor::apply_platform_preset(preset, opts);
+    opts.molecules.min_molecules_per_gene = 1;
+    opts.molecules.min_molecules_per_cell = 5;
+    baysor::fill_and_check_molecule_input_options(opts.molecules);
+    baysor::fill_and_check_prior_input_options(opts.prior, opts.molecules.min_molecules_per_cell);
+    const auto data = baysor::load_molecules(preset.transcripts_path, opts.molecules, opts.prior);
+    ASSERT_FALSE(data.prior_segmentation.empty());
+
+    const std::string common = "run --xenium '" + bundle +
+        "' -m 5 --min-molecules-per-gene 1 --iters 20 --no-checkpoints -t 1 -o '";
+
+    const fs::path legacy = tmp.path / "legacy";
+    const auto r = run_cli(tmp, common + legacy.string() + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const std::string text = baysor_test::read_text_file(legacy / "segmentation.csv");
+    EXPECT_NE(text.find(",prior_segmentation,is_noise\n"), std::string::npos)
+        << text.substr(0, text.find('\n'));
+    const auto csv_prior = baysor_test::csv_column(legacy / "segmentation.csv", "prior_segmentation");
+    ASSERT_EQ(csv_prior.size(), data.prior_segmentation.size());
+    for (std::size_t i = 0; i < csv_prior.size(); ++i) {
+        EXPECT_EQ(csv_prior[i], std::to_string(data.prior_segmentation[i])) << "row " << i;
+    }
+
+    const fs::path parquet = tmp.path / "parquet";
+    const auto pq = run_cli(tmp, common + parquet.string() + "' --output-style parquet");
+    ASSERT_EQ(pq.exit_code, 0) << pq.out << pq.err;
+    const auto pq_prior = baysor::read_double_column((parquet / "molecules.parquet").string(),
+                                                     "prior_segmentation");
+    ASSERT_EQ(pq_prior.size(), data.prior_segmentation.size());
+    for (std::size_t i = 0; i < pq_prior.size(); ++i) {
+        EXPECT_DOUBLE_EQ(pq_prior[i], data.prior_segmentation[i]) << "row " << i;
+    }
+}
+
 // The coordinate scales are config keys only: their CLI flags are gone.
 TEST(PlatformCli, RemovedScaleFlagsAreRejected) {
     TempDir tmp("platform_scales_gone");

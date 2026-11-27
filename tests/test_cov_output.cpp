@@ -296,6 +296,33 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDf3DWithAllOptionalColumns) {
               "102,0,A,2,3,20,0.4,0,#00ff00,0.75,true\n");
 }
 
+// The prior label each molecule was loaded with: written next to the other
+// per-molecule columns, before `is_noise`, and absent without a prior.
+TEST_F(Cov4OutputFiles, SaveSegmentedDfWritesPriorSegmentation) {
+    baysor::MoleculeData data;
+    data.x = {1.0, 2.0, 3.0};
+    data.y = {4.0, 5.0, 6.0};
+    data.gene = {1, 1, 2};
+    data.gene_names = {"A", "B"};
+    data.prior_segmentation = {2, 0, 1};
+
+    std::vector<int> assignment = {1, 0, 2};
+    std::vector<std::string> ncv_color = {"#ff0000", "#00ff00", "#0000ff"};
+    std::vector<double> assign_conf = {0.9, 0.75, 0.8};
+    std::vector<int> cluster = {3, 0, 3};
+
+    const std::string out = path("seg_prior.csv");
+    baysor::save_segmented_df(data, assignment, data.gene_names, out,
+                              &ncv_color, &assign_conf, &cluster);
+
+    EXPECT_EQ(read_text_file(out),
+              "cell,gene,x,y,cluster,ncv_color,assignment_confidence,"
+              "prior_segmentation,is_noise\n"
+              "cell_1,A,1,4,3,#ff0000,0.9,2,0\n"
+              "0,A,2,5,0,#00ff00,0.75,0,1\n"
+              "cell_2,B,3,6,3,#0000ff,0.8,1,0\n");
+}
+
 // ============================================================================
 // save_segmented_df_parquet
 // ============================================================================
@@ -359,6 +386,35 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDfParquetMinimal2D) {
     EXPECT_EQ(string_column(*table, "gene"), (std::vector<std::string>{"0", "5"}));
     EXPECT_EQ(string_column(*table, "cell"), (std::vector<std::string>{"0", "cell_2"}));
     EXPECT_EQ(bool_column(*table, "is_noise"), (std::vector<bool>{true, false}));
+}
+
+// The Parquet molecule table gets the same column, and `is_noise` stays last.
+TEST_F(Cov4OutputFiles, SaveSegmentedDfParquetWritesPriorSegmentation) {
+    baysor::MoleculeData data;
+    data.x = {1.0, 2.0, 3.0};
+    data.y = {4.0, 5.0, 6.0};
+    data.gene = {1, 1, 2};
+    data.gene_names = {"A", "B"};
+    data.prior_segmentation = {2, 0, 1};
+
+    std::vector<int> assignment = {1, 0, 2};
+    std::vector<std::string> ncv_color = {"#ff0000", "#00ff00", "#0000ff"};
+    std::vector<double> assign_conf = {0.9, 0.75, 0.8};
+    std::vector<int> cluster = {3, 0, 3};
+
+    const std::string out = path("molecules_prior.parquet");
+    baysor::save_segmented_df_parquet(data, assignment, data.gene_names, out,
+                                      &ncv_color, &assign_conf, &cluster);
+
+    auto table = read_parquet(out);
+    ASSERT_NE(table, nullptr);
+    EXPECT_EQ(field_names(*table),
+              (std::vector<std::string>{"cell", "gene", "x", "y", "cluster",
+                                        "ncv_color", "assignment_confidence",
+                                        "prior_segmentation", "is_noise"}));
+    EXPECT_EQ(int32_column(*table, "prior_segmentation"),
+              (std::vector<int32_t>{2, 0, 1}));
+    EXPECT_EQ(bool_column(*table, "is_noise"), (std::vector<bool>{false, true, false}));
 }
 
 // ============================================================================
