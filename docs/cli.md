@@ -87,10 +87,10 @@ also apply to `preview` and `segfree`.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--crop` | off | `auto` or `auto:N` (N target molecules, default `150000`): choose a dense, representative window and record it in the params dump. `run` and `preview`. |
+| `--crop` | off | `auto` or `auto:N` (approximate target, default `150000`): choose a window for `run` or `preview`; `run` records the bounds in the params dump. See [crop selection and limits](resources.md#choosing-a-crop-automatically-crop-auto). |
 | `--dry-run` | off | Predict peak memory, CPU and wall time for these inputs and exit without segmenting. `run` only. |
 
-See [Large datasets and resources](resources.md).
+See [Large datasets and resources](resources.md), including [how automatic crop selection works](resources.md#choosing-a-crop-automatically-crop-auto).
 
 ### Clustering
 
@@ -152,7 +152,7 @@ In addition to the [shared options](#input-and-threads-all-subcommands):
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--crop` | off | `auto` or `auto:N`: preview a representative window instead of the whole dataset. |
+| `--crop` | off | `auto` or `auto:N` (approximate target, default `150000`): preview the selected window instead of the whole dataset. See [crop selection](resources.md#choosing-a-crop-automatically-crop-auto). |
 | `-o, --output` | `preview.html` | Output HTML file, not a directory. |
 
 ## Segmentation-free analysis (`segfree`)

@@ -174,8 +174,9 @@ error and prints the same advice instead of a bare abort.
 
 Remedies, in the order that usually helps most:
 
-- run on a representative window with [`--crop auto`](#automatic-crop-crop-auto),
-  and then on tiles or per-sample subsets for production;
+- use [`--crop auto`](#choosing-a-crop-automatically-crop-auto) to tune parameters on a
+  representative window, then run the full dataset with the chosen parameters
+  and without `--crop`; cropping is not a substitute for checking every region;
 - `--skip-ncv-color` saves the NCV colour embedding (roughly +9 % memory and,
   on small crops, most of the CPU time);
 - fewer threads do not lower peak memory much, but they make an over-committed
@@ -212,7 +213,8 @@ the count matrix index width. Hard cell x gene counts and the `expected` layer
 use 32-bit sparse indices while they have at most 2^31 - 1 non-zeros and
 64-bit indices above that (4 more bytes per non-zero), so a 3 x 10^9-molecule
 slide's count matrix is supported and a smaller run pays nothing. Checkpoints
-store either width and old checkpoints still load. `baysor preview` and
+can store either width, subject to the compatibility checks in
+[Checkpoints and resume](checkpoints.md#resume). `baysor preview` and
 `baysor segfree` build a full neighbourhood-composition matrix per molecule and
 stop with a clear message above 2^31 non-zeros; use their default automatic
 crop.
@@ -221,23 +223,77 @@ Wide mode can be forced on small data with the hidden environment variable
 `BAYSOR_FORCE_WIDE_INDICES=1` (tests and benchmarking; it does not change
 results).
 
-## Automatic crop: `--crop auto`
+## Choosing a crop automatically: `--crop auto`
+
+An automatic crop makes parameter tuning practical when a full dataset takes
+hours to process. Use it to compare values for scale (`-s`), minimum molecules
+(`-m`), prior confidence or clustering on a representative window in minutes;
+then rerun the **full input without `--crop`** using the settings you chose.
+A crop helps you iterate quickly, but does not establish that those settings
+fit every region of the dataset.
 
 ```bash
-# a representative window of about 150,000 molecules
-baysor run -m 50 -s 4.3 --crop auto molecules.parquet :prior
+# Inspect the default window in an HTML preview
+baysor preview -m 50 --crop auto molecules.parquet -o crop.html
 
-# about 40,000 molecules
-baysor preview -m 30 --crop auto:40000 molecules.parquet -o preview.html
+# Test settings on the default target of about 150,000 molecules
+baysor run -m 50 -s 4.3 --prior-segmentation-confidence 0.5 \
+  --crop auto -p molecules.parquet :prior
+
+# Ask for a smaller target
+baysor run -m 50 -s 4.3 --crop auto:40000 molecules.parquet :prior
+
+# After checking the crop, run the whole input with the chosen settings
+baysor run -m 50 -s 4.3 --prior-segmentation-confidence 0.5 \
+  molecules.parquet :prior
 ```
 
-`--crop auto` (default target: 150,000 molecules) and `--crop auto:N` choose a
-window that is dense, inside tissue, and whose gene composition is close to the
-whole dataset. The choice is deterministic: the same input and options always
-give the same window, independent of the thread count.
+`--crop auto` targets 150,000 molecules; `--crop auto:N` sets another positive
+integer target. The target is approximate, not a strict limit. If the filtered
+input already has at most the target, Baysor does not crop it. Otherwise the
+selected window may contain fewer or more than the target, depending on the
+available candidate windows.
 
-The chosen window is logged and written into the parameter dump, so a run can
-be reproduced with explicit bounds:
+### How the window is chosen
+
+The search is deterministic for the same input and options, independent of
+thread count. It scans the rows passing the input's static filters (including
+`--min-qv` and any explicit coordinate bounds) to find the bounding box,
+molecule count and whole-input gene frequencies. A second scan builds a fixed
+histogram grid with molecule counts and frequencies for the 32 most frequent
+genes plus a pooled `other` channel. The grid starts at about 16 bins across
+the estimated window in 2D (8 in 3D); it is coarsened as needed to stay within
+131,072 bins.
+
+The initial window size is estimated from the overall molecule density. For up
+to 16 rounds, Baysor places a window of that size at the densest position and
+refits its side length toward the target count. Dimensions that reach the data
+frame's edge are clamped, so in a thin z-stack the search can continue growing
+in x and y. At the final size, it considers the densest window and up to eight
+spatially separated alternatives, each with at least 85% of the densest
+window's molecule count.
+
+If any candidates contain between half and one-and-a-half times the target
+molecules, Baysor chooses among those; otherwise it considers all candidates.
+It selects the candidate whose gene-frequency vector (the 32 most frequent
+genes plus `other`) has the highest Pearson correlation with the whole input.
+Correlation ties go to the count closest to the target; any remaining tie keeps
+the deterministic candidate order (densest first, then alternatives by count
+and raster order). This composition comparison is a summary of the panel, not
+a guarantee that every gene or region is represented equally.
+
+There is no tissue mask or minimum-occupancy rule: density is used as a proxy
+for tissue. The logged `tissue occupancy` is only a diagnostic—the fraction of
+histogram bins in the selected window that contain molecules—and does not
+change which candidate wins. Sparse areas, tissue edges, or regions with a
+different gene mix can therefore be poorly represented. Always inspect the
+crop and validate chosen parameters on the full dataset.
+
+### Reuse the selected window
+
+When `run --crop auto[:N]` selects a crop, it logs the bounds and writes them
+to `segmentation_params.dump.toml`. Copy the `Auto crop bounds` flags from the log
+to use the same coordinate window in another command or dataset:
 
 ```
 [info] auto crop: x [5890, 6350], y [910, 1370] -> 147,972 molecules (target 150,000, 1,999,991 in the input), gene-composition r = 0.988772, tissue occupancy 1 (9 candidates)
@@ -245,62 +301,34 @@ be reproduced with explicit bounds:
 ```
 
 ```bash
-baysor run -m 50 -s 4.3 --x-min 5890 --x-max 6350 --y-min 910 --y-max 1370 molecules.parquet :prior
+baysor run -m 50 -s 4.3 --x-min 5890 --x-max 6350 \
+  --y-min 910 --y-max 1370 molecules.parquet :prior
 ```
 
-`--crop auto` composes with the input filters: `--min-qv`, `--min-molecules-per-gene`
-and `--exclude-genes` apply first, and explicit `--x-min/...` bounds define the
-region the window is chosen from (so you can crop inside a tissue region). A
-prior segmentation is cropped consistently, because the window is applied as
-the same explicit coordinate bounds the run would otherwise get; image priors
-are read at the cropped molecule positions.
+The log and dump use the input's coordinate units. For a 3D crop, the log also
+includes `--z-min` and `--z-max`; include those flags to reproduce the complete
+box. In a thin z-stack the selected box can span the full z extent; a true 3D
+input is cropped in x, y and z. `--force-2d` makes the crop search use x and y
+only.
 
-**How the window is chosen.** Two streaming passes over the coordinate and gene
-columns:
+### Preview, dry runs, filters and priors
 
-1. The bounding box, the molecule count and the gene frequencies of the whole
-   (filtered) dataset.
-2. A fixed histogram grid over the bounding box, with per-bin molecule counts
-   and per-bin counts of the 32 most frequent genes. The grid resolution starts
-   at about 16 bins across the expected window and is coarsened until the grid
-   fits a fixed memory budget, so memory stays at a few MiB regardless of the
-   input size.
-
-The window side starts from the average density (`sqrt(target/density)` in 2D,
-`cube root` in 3D) and is refitted for at most 16 rounds by moving to the
-densest window of the current size and scaling the side by
-`(target/count)^(1/free dimensions)`, damped to a factor of 2 per round. In a
-thin z-stack the z extent is clamped and the refit continues in x/y. Up to 8
-near-dense alternative positions are then compared and the one whose gene
-frequency vector (the 32 most frequent genes plus a pooled "other" channel) has
-the highest Pearson correlation with the whole dataset wins; ties go to the
-window closest to the target size, then to raster order. "Inside tissue" is
-implicit: the search maximises molecule counts, and the printed occupancy (the
-fraction of occupied grid bins in the window) shows how solid the window is —
-a window in empty space or across a tissue edge has a low occupancy.
-
-Examples on the benchmark datasets (target 50,000 molecules unless noted):
-
-| dataset | dimensions, genes | chosen window | molecules in it | gene-composition r | occupancy |
-| --- | --- | --- | ---: | ---: | ---: |
-| Xenium lung cancer (130k) | 2D, 377 | x [8900, 9180], y [1280, 1560] | 55,234 | 0.999 | 1.00 |
-| Xenium Prime 5K ovarian (130k) | 2D, 4,603 | x [2880, 3090], y [5350, 5560] | 51,648 | 1.000 | 1.00 |
-| CosMx WTx colon (150k) | 2D, 17,533 | x [1122, 1160], y [11172, 11210] | 55,514 | 1.000 | 1.00 |
-| MERFISH ileum (149k) | 3D, 239 | x [-2860, -2730], y [-650, -520], z [0, 20] | 41,500 | 0.968 | 1.00 |
-| ISS hippocampus (82k) | 2D, 84, image prior | x [7510, 8550], y [4810, 5850] | 31,724 | 0.946 | 0.68 |
-| Xenium pancreas (2.0M, target 150k) | 2D, 377 | x [5890, 6350], y [910, 1370] | 147,972 | 0.989 | 1.00 |
-
-The crop keeps the whole z range when the data is a thin z-stack (MERFISH
-above); in a true 3D volume the window is a box in coordinate units. The
-molecule count inside the window is reported before the gene filters; the run's
-own `Loaded N transcripts` line shows the final count (it is lower when
-`--min-molecules-per-gene` drops genes that are rare inside the crop).
-
-With [`--resume`](checkpoints.md#resume), `--crop auto` does not choose the
-window again: the resumed run uses the bounds recorded in the checkpoint, so it
-works on exactly the molecules of the interrupted run. A checkpoint of a run
-with `--crop auto` is refused by a resume without it (the coordinate bounds
-differ).
+- `baysor preview --crop auto[:N] ...` generates the HTML preview for the
+  selected window without segmenting it. See [Dataset preview](preview.md).
+- `baysor run --dry-run --crop auto[:N] ...` still selects and logs the window,
+  then estimates resources for that window; it exits without segmentation or
+  output files. See [Predict resources before a run](#predict-resources-before-a-run-dry-run).
+- The crop search honors static input filters such as `--min-qv` and explicit
+  coordinate bounds; those bounds restrict the region in which it searches.
+  Gene-level filters such as `--min-molecules-per-gene` and `--exclude-genes`
+  do not shape the search. They are applied when `run` loads the selected
+  window, so its final `Loaded N transcripts` count can be lower than the
+  molecule count reported by the crop search.
+- For `run`, the selected coordinate bounds are also applied to the prior; an
+  image prior is sampled at the cropped molecule positions.
+- With [`--resume`](checkpoints.md#resume), include `--crop auto[:N]` again:
+  Baysor reuses the bounds saved with the checkpoint instead of selecting a
+  new window. Resuming without the crop option does not restore those bounds.
 
 ## Sizing a cluster job
 

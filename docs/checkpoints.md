@@ -65,9 +65,14 @@ ileum); it is absent with `--no-expected-counts`.
 
 ## Resume
 
-Checkpoint format **v5** reflects the changed iteration default and stored
-parameters. Older checkpoints (including v4) are refused with a format-version
-message; start a new run or resume with the binary that wrote them.
+Resume with the same Baysor version and the original input and result-affecting
+settings. Baysor refuses a checkpoint written by a different Baysor version, a
+checkpoint whose internal layout is newer than the running build supports, or
+one whose per-molecule state was saved in input row order. The current build
+processes molecules in spatial order and cannot convert saved input-order state.
+If possible, use the Baysor build that wrote the checkpoint; otherwise run
+without `--resume` to start again from the beginning (this replaces the
+checkpoint).
 
 Rerun the same command with `--resume`. Baysor checks that the checkpoint
 belongs to this run:
@@ -82,17 +87,15 @@ belongs to this run:
   `[segmentation] expected_counts` is part of the check, because the
   expected counts are summed during the final vote window, where
   there are no checkpoints, so a checkpoint written without them cannot
-  provide them; the coordinate bounds of `--crop auto`
+  provide them; the coordinate bounds of [`--crop auto`](resources.md#choosing-a-crop-automatically-crop-auto)
   are part of the check, and a resumed `--crop auto` run reuses them instead
   of choosing the window again;
 - the same input after loading and filtering: number of molecules and genes
   and a fingerprint of the positions, genes and prior labels;
 - the same [molecule order](run.md#molecule-order): the saved per-molecule
-  state is in the spatial order of the interrupted run. Checkpoints written
-  before the spatial order existed (format 1 or 2), or written with the
-  removed input order, keep their state in the input row order, which this
-  build cannot convert, so resuming them is refused with a message that tells
-  you to run without `--resume`.
+  state must be in the spatial order used by the current build. Checkpoints
+  whose state is in input row order cannot be converted and are refused; run
+  without `--resume` to start from the beginning.
 
 If anything differs, the run stops with an error that names the difference,
 for example `segmentation.scale = 3.91 in the checkpoint, 4 now`. Run with the
