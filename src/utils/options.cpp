@@ -356,11 +356,6 @@ const std::unordered_map<std::string, std::unordered_set<std::string>>& known_co
             "min_pixels_per_cell", "max_plot_size", "max_z_slices", "ncv_method",
             "image_pixel_size", "image_origin_x", "image_origin_y",
         }},
-        {"qc", {
-            "prior_dominant_frac", "prior_split_share", "unstable_confidence",
-            "prior_merge_frac", "admixed_cluster_frac", "admixed_min_molecules",
-            "separator",
-        }},
     };
     return schema;
 }
@@ -607,24 +602,6 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
         opts.plotting.image_origin_y = toml_get_double(sec, "image_origin_y", opts.plotting.image_origin_y);
     }
 
-    // [qc]
-    if (doc.count("qc")) {
-        auto& sec = doc["qc"];
-        opts.qc.prior_dominant_frac = toml_get_double(
-            sec, "prior_dominant_frac", opts.qc.prior_dominant_frac);
-        opts.qc.prior_split_share = toml_get_double(
-            sec, "prior_split_share", opts.qc.prior_split_share);
-        opts.qc.unstable_confidence = toml_get_double(
-            sec, "unstable_confidence", opts.qc.unstable_confidence);
-        opts.qc.prior_merge_frac = toml_get_double(
-            sec, "prior_merge_frac", opts.qc.prior_merge_frac);
-        opts.qc.admixed_cluster_frac = toml_get_double(
-            sec, "admixed_cluster_frac", opts.qc.admixed_cluster_frac);
-        opts.qc.admixed_min_molecules = toml_get_int(
-            sec, "admixed_min_molecules", opts.qc.admixed_min_molecules);
-        opts.qc.separator = toml_get(sec, "separator", opts.qc.separator);
-    }
-
     return opts;
 }
 
@@ -747,19 +724,6 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
         f << "image_origin_x = " << opts.plotting.image_origin_x << "\n";
         f << "image_origin_y = " << opts.plotting.image_origin_y << "\n";
         f.precision(old_precision);
-    }
-
-    // Only dump non-default QC thresholds so runs that do not configure QC
-    // keep byte-identical params dumps with previous releases.
-    if (!qc_options_are_default(opts.qc)) {
-        f << "\n[qc]\n";
-        f << "prior_dominant_frac = " << opts.qc.prior_dominant_frac << "\n";
-        f << "prior_split_share = " << opts.qc.prior_split_share << "\n";
-        f << "unstable_confidence = " << opts.qc.unstable_confidence << "\n";
-        f << "prior_merge_frac = " << opts.qc.prior_merge_frac << "\n";
-        f << "admixed_cluster_frac = " << opts.qc.admixed_cluster_frac << "\n";
-        f << "admixed_min_molecules = " << opts.qc.admixed_min_molecules << "\n";
-        f << "separator = \"" << opts.qc.separator << "\"\n";
     }
     return f.str();
 }

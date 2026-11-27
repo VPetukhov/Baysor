@@ -135,25 +135,12 @@ the compatibility forms above; explicit CLI flags override both.
 | `image_pixel_size` | float | `0` | Pixel size of the [stain images](reports.md#stain-images), µm; required with images. |
 | `image_origin_x`, `image_origin_y` | float | `0` | Molecule coordinates of the stain-image corner (pixel 0,0). |
 
-## `[qc]`
+## QC flags
 
-Thresholds for the per-cell `qc_flags` column (see
-[QC flags](output_files.md#qc-flags)). The flags never change segmentation.
-
-| Key | Type | Default | Meaning |
-| --- | --- | --- | --- |
-| `prior_dominant_frac` | float | `0.5` | `fragment_prior`: minimum share of the cell's molecules from its dominant prior label. |
-| `prior_split_share` | float | `0.5` | `fragment_prior`: fires when the cell holds less than this share of that label's molecules. |
-| `unstable_confidence` | float | `0.7` | `fragment_unstable`: fires when `avg_assignment_confidence` is below this. |
-| `prior_merge_frac` | float | `0.2` | `merged_prior`: a prior label counts at this per-cell share; two or more labels fire the flag. |
-| `admixed_cluster_frac` | float | `0.3` | `admixed`: minimum share of the cell's molecules in its second most frequent molecule cluster. |
-| `admixed_min_molecules` | int | `10` | `admixed`: minimum number of molecules in that second cluster. |
-| `separator` | string | `";"` | Separator joining flag names in `qc_flags`. |
-
-These keys are only written to the params dump when at least one differs from
-its default, so runs that leave `[qc]` untouched keep byte-identical dumps. They
-are not part of the [`--resume`](checkpoints.md#resume) parameter check: a
-resumed run may change them.
+There is no `[qc]` config section. The per-cell `qc_flags` thresholds are fixed
+(see [QC flags](output_files.md#qc-flags) for the rules and a pandas recipe that
+recomputes all four flags from the outputs at other thresholds). A config that
+still has a `[qc]` section is rejected as an unknown section.
 
 A run records config values and its invocation in
 [`segmentation_params.dump.toml`](output_files.md#segmentation_paramsdumptoml)
@@ -172,7 +159,7 @@ Unknown config key 'min-molecules-per-cell' in [data]; did you mean 'min_molecul
 
 Dashed Julia-era keys are matched after replacing `-` with `_`, and an unknown
 section is matched against the known sections (`[data]`, `[molecules]`,
-`[segmentation]`, `[prior]`, `[plotting]`, `[qc]`). Stain images are not a
-config section: pass them with `--image` (see
-[Stain images](reports.md#stain-images)), so a `[plotting.images]` section is
-an unknown section and stops the run.
+`[segmentation]`, `[prior]`, `[plotting]`). Removed sections are not accepted:
+a `[qc]` section (QC thresholds are fixed, see above) and a
+`[plotting.images]` section (stain images are passed with `--image`, see
+[Stain images](reports.md#stain-images)) both stop the run as unknown sections.

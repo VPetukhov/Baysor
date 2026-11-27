@@ -1292,7 +1292,7 @@ int cmd_run(
                     cell_stats_mat(ci, ci_map["avg_assignment_confidence"]);
             }
 
-            qc_flags = compute_qc_flags(qc_cells, opts.qc, prior_totals, &qc_summary);
+            qc_flags = compute_qc_flags(qc_cells, prior_totals, &qc_summary);
             spdlog::info("QC flags: {}/{} cells flagged", // GCOVR_EXCL_LINE: gcov artifact
                          qc_summary.n_flagged_cells, qc_summary.n_cells);
             for (const auto& [flag_name, flag_count] : qc_summary.per_flag) {

@@ -83,6 +83,10 @@ Most existing configs can be reused, but check the
   C++ pipeline. `max_plot_size` is accepted but unused: the HTML reports have
   fixed pixel budgets.
 - `max_z_slices` (default `10`) controls the layer count for 3D polygons.
+- There is no `[qc]` section: the `qc_flags` thresholds are fixed, and a config
+  with `[qc]` is rejected as an unknown section. To use other thresholds,
+  recompute the flags from the outputs with the recipe in
+  [QC flags](output_files.md#qc-flags).
 
 CLI flags still override config values. Output-directory and format choices
 are CLI-only, not config keys.

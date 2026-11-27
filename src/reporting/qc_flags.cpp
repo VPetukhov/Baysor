@@ -5,20 +5,8 @@
 
 namespace baysor {
 
-bool qc_options_are_default(const QcOptions& opts) {
-    const QcOptions def;
-    return opts.prior_dominant_frac == def.prior_dominant_frac &&
-           opts.prior_split_share == def.prior_split_share &&
-           opts.unstable_confidence == def.unstable_confidence &&
-           opts.prior_merge_frac == def.prior_merge_frac &&
-           opts.admixed_cluster_frac == def.admixed_cluster_frac &&
-           opts.admixed_min_molecules == def.admixed_min_molecules &&
-           opts.separator == def.separator;
-}
-
 std::vector<std::string> compute_qc_flags(
     const std::vector<QcCellStats>& cells,
-    const QcOptions& opts,
     const std::map<int, long long>& prior_totals,
     QcFlagSummary* summary
 ) {
@@ -58,7 +46,7 @@ std::vector<std::string> compute_qc_flags(
                     dominant_label = label;
                 }
                 if (static_cast<double>(count) / static_cast<double>(cell.n_transcripts) >=
-                    opts.prior_merge_frac) {
+                    kQcPriorMergeFrac) {
                     ++merged_labels;
                 }
             }
@@ -67,18 +55,18 @@ std::vector<std::string> compute_qc_flags(
         // --- fragment-type flags ---
         if (dominant_label > 0 &&
             static_cast<double>(dominant_count) / static_cast<double>(cell.n_transcripts) >=
-                opts.prior_dominant_frac) {
+                kQcPriorDominantFrac) {
             const auto total_it = totals.find(dominant_label);
             const long long label_total = (total_it == totals.end()) ? 0 : total_it->second;
             if (label_total > 0 &&
                 static_cast<double>(dominant_count) / static_cast<double>(label_total) <
-                    opts.prior_split_share) {
+                    kQcPriorSplitShare) {
                 cell_flags.push_back(QC_FLAG_FRAGMENT_PRIOR);
             }
         }
 
         if (std::isfinite(cell.avg_assignment_confidence) &&
-            cell.avg_assignment_confidence < opts.unstable_confidence) {
+            cell.avg_assignment_confidence < kQcUnstableConfidence) {
             cell_flags.push_back(QC_FLAG_FRAGMENT_UNSTABLE);
         }
 
@@ -88,16 +76,16 @@ std::vector<std::string> compute_qc_flags(
         }
 
         if (cell.second_cluster_count >= 0 && cell.n_transcripts > 0 &&
-            cell.second_cluster_count >= opts.admixed_min_molecules &&
+            cell.second_cluster_count >= kQcAdmixedMinMolecules &&
             static_cast<double>(cell.second_cluster_count) /
-                    static_cast<double>(cell.n_transcripts) >= opts.admixed_cluster_frac) {
+                    static_cast<double>(cell.n_transcripts) >= kQcAdmixedClusterFrac) {
             cell_flags.push_back(QC_FLAG_ADMIXED);
         }
 
         if (!cell_flags.empty()) {
             std::ostringstream joined;
             for (size_t f = 0; f < cell_flags.size(); ++f) {
-                if (f > 0) joined << opts.separator;
+                if (f > 0) joined << kQcSeparator;
                 joined << cell_flags[f];
             }
             flags[i] = joined.str();
