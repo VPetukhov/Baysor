@@ -457,10 +457,10 @@ ChunkParamsInput read_chunk_params(const std::string& dir, const ChunkStoreChunk
 }
 
 /// Hash the contents of a file (a rewritten but identical file keeps its
-/// fingerprint, which is what a re-run of the fits gives). A missing file
-/// hashes as -1.
+/// fingerprint, which is what a re-run of the fits gives). The path is not
+/// hashed: a store copied to another directory keeps its chunks' fingerprints.
+/// A missing file hashes as -1.
 void hash_file_contents(Hasher64& h, const std::string& path) {
-    h.update_string(path);
     std::ifstream in(path, std::ios::binary);
     if (!in) {
         const std::int64_t missing = -1;
