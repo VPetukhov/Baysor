@@ -1416,20 +1416,27 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         const auto lit = lookups.find(c);
         if (lit != lookups.end()) lookup = &lit->second;
         if (!lookup) return;
-        const std::int64_t bin = plan.grid.index_of(row.x, row.y);
-        if (bin < 0) return;
-        const int core = plan.map.labels[static_cast<std::size_t>(bin)];
-        if (core <= 0) {
-            throw std::runtime_error("chunk store: molecule at (" + std::to_string(row.x) + ", " +
-                                     std::to_string(row.y) + ") is in no chunk");
-        }
         note_z(static_z[static_cast<std::size_t>(c)], row.z);
+        // A molecule of a gene the piece does not keep is not stored: the
+        // density grid counted only kept genes, so its 16-unit bin may hold no
+        // molecule of the plan at all (and belong to no chunk). The gene check
+        // therefore comes before the chunk lookup.
         int gene = 0;
         if (!row.gene.empty()) {
             const auto it = lookup->genes.find(row.gene);
             if (it != lookup->genes.end()) gene = it->second;
         }
         if (gene <= 0) return;
+        const std::int64_t bin = plan.grid.index_of(row.x, row.y);
+        if (bin < 0) {
+            throw std::runtime_error("chunk store: molecule at (" + std::to_string(row.x) + ", " +
+                                     std::to_string(row.y) + ") is outside the chunk plan grid");
+        }
+        const int core = plan.map.labels[static_cast<std::size_t>(bin)];
+        if (core <= 0) {
+            throw std::runtime_error("chunk store: molecule at (" + std::to_string(row.x) + ", " +
+                                     std::to_string(row.y) + ") is in no chunk");
+        }
         int prior = 0;
         if (lookup->has_prior) {
             if (lookup->by_id) {
