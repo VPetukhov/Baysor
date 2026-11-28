@@ -378,6 +378,51 @@ assignment confidence is the vote share of the segmentation's history window.
 A single-chunk run (`--chunks-force`) reproduces the monolith's labels,
 confidences, cell statistics and expected counts bit for bit.
 
+### Stitched chunks and the piece's outputs {#chunk-stitched-outputs}
+
+After the chunks are segmented, the run stitches their cell versions
+([chunks](resources.md#chunks)) and finalises every chunk:
+
+- `chunk-<id>.fin` — one `int32` per store row: the final cell id of the
+  molecule that row is (the same id in every chunk that processed it), 0 for
+  noise. A 32-byte header (magic, version, row count, a 64-bit fingerprint of
+  the stitch) and the values.
+- `chunk-<id>.map` — one `int32` per local cell of the chunk's run: the final
+  cell id when this chunk keeps the version, else 0. Same header.
+- `stitch.json` — per piece: the fingerprint of its inputs and options, the
+  chunk count, the cell count and the stitch diagnostics (versions, matched
+  pairs, translated, rescued and orphaned molecules, unmatched versions, and
+  the molecules whose kept cell belongs to a chunk that did not process them).
+- `<store>/final/final-<id>.cells`, `.counts`, `.expected` and the polygon
+  files — the chunk's finalised contributions for the cells it keeps (the
+  cell-stats row and QC inputs, the gene counts, the expected-count rows of
+  its versions and its polygons), with a `final-<id>.json` marker that
+  `--resume` checks.
+
+The piece's top-level files are then the usual ones
+([molecule table](#segmentationcsv), [cell stats](#segmentation_cell_statscsv),
+[polygons](#segmentation_polygons_2djson), [count matrix](#segmentation_countsloom)):
+every molecule of the piece appears once, in input row order within the piece,
+with unique cell names; a cell that crosses a seam is one cell, with its
+statistics computed from all of its molecules. The particle counts of a cell's
+`n_transcripts` and its count-matrix row are the molecules of the chunk that
+keeps it. The `run_info.json` of a chunked piece gets a `chunks` block (below).
+Polygon files, `run_info.json` and the log are not byte-identical to a
+monolith run, which has no chunks; the data files are.
+
+### `run_info.json` chunks block {#run-info-chunks}
+
+A chunked run adds a `chunks` block to `run_info.json`: the budget, the halo
+and, per piece, its chunks with the measured core and halo rows and the
+predicted peak (the same content as the `chunks` block of `components.json`,
+with the store's measured rows):
+
+```json
+"chunks": {"enabled":true, "molecule_budget":16000000, "bin_um":16.0,
+  "halo_um":20.3, "components":[{"id":1,"chunks":[{"id":1,"local_id":1,
+  "core_molecules":15989566,"halo_molecules":3301164,...}]}], "notes":[]}
+```
+
 ### `components.png`
 
 Map of the tissue pieces: the molecule density of each 16-unit bin in the

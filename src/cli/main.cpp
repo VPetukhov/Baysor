@@ -2465,7 +2465,8 @@ static int run_chunked_run(
         "The pieces are complete and kept; --resume finishes the run: " +
         checkpoints.resume_command());
 
-    const nlohmann::json chunks = nlohmann::json::parse(chunks_json(chunk_work.plan, &store));
+    const nlohmann::json chunks =
+        nlohmann::json::parse(chunks_run_info_json(chunk_work.plan, &store));
     int rc = 0;
     if (split) {
         rc = merge_split_runs(coordinates, opts, args, out_paths, cli_cmd, n_threads, tissue, runs,

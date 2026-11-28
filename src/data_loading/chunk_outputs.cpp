@@ -786,22 +786,26 @@ public:
         }
     }
 
-    /// The next core row; false at the end.
+    /// The next core row; false at the end. `row()`/`seg()` are its values
+    /// (the stream advances behind them).
     bool next() {
         if (heap_.empty()) return false;
         const int c = heap_.top().stream;
         heap_.pop();
-        current_ = &streams_[static_cast<std::size_t>(c)];
-        current_cell_ = current_->cell;
-        const bool more = advance(*current_);
-        if (more) heap_.push(HeapItem{current_->rows->row().input_row, c});
+        Stream& s = streams_[static_cast<std::size_t>(c)];
+        current_row_ = s.rows->row();
+        current_seg_ = s.seg->row();
+        current_cell_ = s.cell;
+        current_chunk_ = s.chunk_id;
+        const bool more = advance(s);
+        if (more) heap_.push(HeapItem{s.rows->row().input_row, c});
         return true;
     }
 
-    const ChunkStoreRow& row() const { return current_->rows->row(); }
-    const ChunkSegMolecule& seg() const { return current_->seg->row(); }
+    const ChunkStoreRow& row() const { return current_row_; }
+    const ChunkSegMolecule& seg() const { return current_seg_; }
     std::int32_t cell() const { return current_cell_; }
-    int chunk_id() const { return current_->chunk_id; }
+    int chunk_id() const { return current_chunk_; }
 
 private:
     struct Stream {
@@ -828,8 +832,10 @@ private:
 
     std::vector<Stream> streams_;
     std::priority_queue<HeapItem, std::vector<HeapItem>, std::greater<HeapItem>> heap_;
-    Stream* current_ = nullptr;
+    ChunkStoreRow current_row_;
+    ChunkSegMolecule current_seg_;
     std::int32_t current_cell_ = 0;
+    int current_chunk_ = 0;
 };
 
 /// A streaming molecule-table writer (CSV or Parquet).

@@ -46,6 +46,38 @@ All notable changes to the C++ line of Baysor are documented here.
   `--chunk-size`, `--chunk-scratch`, `--chunk-halo`, `--chunk-planner`,
   `--no-chunks`, `--chunks-independent-parameters`, `--keep-scratch`,
   `--chunks-run-monolith`.
+- The chunks of a piece are now stitched and finalised, and a chunked run
+  writes the piece's usual outputs. Every cell of a chunk's run is a version;
+  two versions of neighbouring chunks match when each is the other's best
+  partner by Jaccard index on the molecules both runs processed (at least 0.5),
+  matches close transitively, and the version from the home chunk of the
+  group's mean centroid is kept (the largest without one). Every molecule
+  takes the kept version of its own run's cell; a molecule of an unmatched
+  version takes the kept cell another run gave it (the largest if several), and
+  the rest stay noise. The stitcher streams the store's rows in input row order
+  and writes one label per store row (`chunk-<id>.fin`) and the kept cell of
+  every local cell (`chunk-<id>.map`) plus `stitch.json` with the diagnostics.
+  Each chunk is finalised once more with the final labels: today's cell
+  statistics, QC inputs, polygons, count rows and expected-count rows for the
+  cells it keeps (fragments in `<store>/final/`), and the piece's files are
+  assembled from the fragments — the molecule table streams the chunks in
+  input row order, the count rows follow the cells, a cell's expected rows are
+  summed over its versions and the polygons are merged. A piece of one chunk
+  (`--chunks-force`) writes today's output stage directly and is byte-identical
+  to the monolith (molecule table, cell stats, polygons and the count matrix).
+  Datasets of several pieces write each piece into `components/<id>/` and merge
+  them like split runs; a piece below the budget in a partly chunked dataset
+  goes through the same path as a single chunk. `run_info.json` gets a chunks
+  block. The NCV colour column is still not computed for chunked pieces (they
+  behave as `--skip-ncv-color`), and `--plot` is still refused.
+- `--resume` keeps a matching stitch and the finalisation fragments of every
+  chunk as well as the finished `.seg` files; a completed run removes the
+  chunk scratch unless `--keep-scratch` is given.
+- A chunk's halo no longer holds molecules of another tissue piece: every
+  piece is segmented on its own rows, exactly like a separate run.
+- `--chunk-size` on a dataset with one large and one small piece now plans the
+  small pieces as single chunks too, so all of the dataset's outputs are
+  written by the chunked path.
 - A molecule of a gene a piece does not keep (`--exclude-genes`,
   `--min-molecules-per-gene`) no longer aborts the store with "molecule ... is
   in no chunk": the gene check now comes before the chunk lookup, so the

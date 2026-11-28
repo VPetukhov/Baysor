@@ -575,16 +575,39 @@ independent.
   and the chunk's local cells,
   assignment confidences, confidences, clusters, cell-stats row and
   expected-count matrix are written to `chunk-<id>.seg` (the format is in
-  [output files](output_files.md#chunk-segmentation-results)). The run stops after the last
-  chunk: stitching the chunks and writing the merged outputs are the next
-  steps of the chunked path. A chunked run does not compute the shared NCV
-  colour embedding yet, so its results carry no `ncv_color` (as with
+  [output files](output_files.md#chunk-segmentation-results)).
+- **Stitching and finalising.** The chunks' cell versions are then joined
+  across the seams: two versions of neighbouring runs match when each is the
+  other's best partner by Jaccard index on the molecules both runs processed
+  and the index reaches 0.5, matches are closed transitively, and the version
+  from the home chunk of the group's mean centroid is kept (the largest
+  without one). Every molecule takes the kept version of its own run's cell,
+  or, when that cell has no kept version, the kept cell another run gave it;
+  the rare molecule left without any stays noise. The result is one label per
+  store row (`chunk-<id>.fin`) and the kept cell of every local cell
+  (`chunk-<id>.map`). Each chunk is then finalised once more: it loads its
+  core and halo rows with the final labels and computes today's cell
+  statistics, QC inputs, polygons, count rows and expected-count rows for the
+  cells it keeps; the piece's outputs are assembled from those fragments (the
+  molecule table streams the chunks in input row order, the count rows follow
+  the cells, the expected rows of a cell's versions are summed, the polygons
+  are merged). A piece of one chunk takes today's output stage directly and is
+  byte-identical to a one-run monolith. A dataset of several pieces writes
+  each piece into `components/<id>/` and merges them as
+  [split runs](resources.md#split-runs) do; a small piece of a partly chunked
+  dataset goes through the same path as a single chunk.
+- **What the output cannot say yet.** A chunked run does not compute the
+  shared NCV colour embedding yet, so its results carry no `ncv_color` (as with
   `--skip-ncv-color`); `--plot` is refused with a message before the store is
-  written, because the HTML reports need the whole-piece molecule table. With
-  `--resume`, a chunk whose `chunk-<id>.seg` is complete and was written with
-  the same inputs and options is kept; the store and the fits are still
-  recomputed (their own resume is a later step), and a `.seg` of another run
-  is reported instead of being reused.
+  written, because the HTML reports need the whole-piece molecule table (the
+  single report for all chunks is a later step).
+- **Resume.** With `--resume`, a chunk whose `chunk-<id>.seg` is complete and
+  was written with the same inputs and options is kept, a matching stitch is
+  kept, and a chunk whose finalisation fragments match is not finalised again;
+  the piece's files are always assembled again from the fragments (they are
+  quick to write). The store and the fits are still recomputed (their own
+  resume is a later step), and a `.seg`, `.fin` or fragment of another run is
+  reported instead of being reused.
 - **Memory of a chunk run.** One chunk is in memory: its rows (`chunk-<id>.mol`),
   its confidence and cluster labels, the filtered graph (one CSR) and today's
   segmentation state. The resource model predicts the peak of the largest

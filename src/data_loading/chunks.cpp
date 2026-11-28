@@ -3069,6 +3069,10 @@ std::string chunks_json(const ChunkPlan& plan, const ChunkStoreMeta* store) {
     return chunk_block_json(plan, nullptr).dump();
 }
 
+std::string chunks_run_info_json(const ChunkPlan& plan, const ChunkStoreMeta* store) {
+    return chunk_block_json(plan, store).dump(1);
+}
+
 std::vector<std::uint8_t> chunks_png(const ComponentDetection& det, const ChunkPlan& plan) {
     return components_png(det, &plan.map);
 }

@@ -531,6 +531,10 @@ std::vector<std::string> format_chunk_table(const ChunkPlan& plan);
 std::string chunk_summary(const ChunkPlan& plan);
 /// The chunk block of components.json (empty when the plan has no chunks).
 std::string chunks_json(const ChunkPlan& plan, const ChunkStoreMeta* store = nullptr);
+
+/// The chunks block of run_info.json: the budget, the halo and, per piece, the
+/// chunks (with the store's measured rows when `store` is given).
+std::string chunks_run_info_json(const ChunkPlan& plan, const ChunkStoreMeta* store = nullptr);
 /// components.png with the chunk borders and ids (the same image as
 /// components_png without a plan).
 std::vector<std::uint8_t> chunks_png(const ComponentDetection& det, const ChunkPlan& plan);
