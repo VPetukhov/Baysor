@@ -90,6 +90,7 @@
 // kept cells into the merged output.
 
 #include <cstdint>
+#include <fstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -195,6 +196,38 @@ struct ChunkSegMeta {
 /// Read and validate the header and trailer of a `.seg` file (a few hundred
 /// bytes). Throws std::runtime_error on a missing, truncated or foreign file.
 ChunkSegMeta read_chunk_seg_meta(const std::string& path);
+
+/// Read the cell table of a `.seg` file (and, when `meta` is not null, its
+/// header and trailer) without loading the molecule and expected sections.
+/// Throws std::runtime_error on a missing, truncated or foreign file.
+void read_chunk_seg_cells(const std::string& path, ChunkSegMeta* meta,
+                          std::vector<ChunkSegCell>* cells);
+
+/// A streaming reader of the molecule section of a `.seg` file (25 bytes per
+/// row, the store's row order): the stitching and the finalisation read the
+/// per-row labels without loading the cell and expected sections.
+class ChunkSegMoleculeStream {
+public:
+    explicit ChunkSegMoleculeStream(const std::string& path,
+                                    std::int64_t block_records = 65536);
+    bool next();                                   ///< false after the last row
+    const ChunkSegMolecule& row() const { return row_; }
+    std::int64_t rows() const { return rows_total_; }
+    const ChunkSegMeta& meta() const { return meta_; }
+
+private:
+    std::ifstream file_;
+    std::string path_;
+    ChunkSegMeta meta_;
+    std::int64_t molecule_offset_ = 0;
+    std::int64_t rows_total_ = 0;
+    std::int64_t block_records_ = 0;
+    std::int64_t block_rows_ = 0;
+    std::int64_t block_pos_ = 0;
+    std::int64_t loaded_ = 0;
+    std::vector<char> block_;
+    ChunkSegMolecule row_;
+};
 
 /// Read and validate a `.seg` file. Throws std::runtime_error with the path in
 /// the message on a missing, truncated, foreign or inconsistent file.

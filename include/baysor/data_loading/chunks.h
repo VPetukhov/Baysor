@@ -35,6 +35,7 @@
 
 #include <array>
 #include <cstdint>
+#include <fstream>
 #include <functional>
 #include <string>
 #include <vector>
@@ -454,6 +455,62 @@ public:
 private:
     std::string dir_;
     ChunkStoreMeta meta_;
+};
+
+/// One row of a `chunk-<id>.mol` file (the fields the stitching and the
+/// finalisation read; unused columns are left at their defaults).
+struct ChunkStoreRow {
+    double x = 0.0;
+    double y = 0.0;
+    double z = 0.0;
+    std::int32_t gene = 0;
+    std::int32_t prior = 0;
+    std::int64_t input_row = 0;
+    bool core = false;
+    std::uint64_t transcript_id = 0;
+    double confidence = 0.0;
+    std::int32_t cluster = 0;
+    double nuclei_probs = 0.0;
+};
+
+/// A streaming reader of one `chunk-<id>.mol` file: the records are in the
+/// store's row order (input row order within the piece), the memory is one
+/// block of records (about 1 MiB).
+class ChunkRowStream {
+public:
+    explicit ChunkRowStream(const std::string& path, std::int64_t block_records = 16384);
+    bool next();                        ///< false after the last row
+    const ChunkStoreRow& row() const { return row_; }
+    std::int64_t rows() const { return rows_total_; }    ///< from the header
+    std::int64_t core_rows() const { return core_total_; }
+    int chunk_id() const { return chunk_id_; }
+    int component() const { return component_; }
+    int local_id() const { return local_id_; }
+    bool has_z() const { return (flags_ & kChunkHasZ) != 0; }
+    bool has_prior() const { return (flags_ & kChunkHasPrior) != 0; }
+    bool has_transcript_id() const { return (flags_ & kChunkHasTranscriptId) != 0; }
+    bool has_confidence() const { return (flags_ & kChunkHasConfidence) != 0; }
+    bool has_cluster() const { return (flags_ & kChunkHasCluster) != 0; }
+    bool has_nuclei_probs() const { return (flags_ & kChunkHasNucleiProbs) != 0; }
+
+private:
+    void fill();
+
+    std::ifstream file_;
+    std::string path_;
+    std::int32_t record_bytes_ = 0;
+    std::int32_t flags_ = 0;
+    std::int64_t rows_total_ = 0;
+    std::int64_t core_total_ = 0;
+    int chunk_id_ = 0;
+    int component_ = 0;
+    int local_id_ = 0;
+    std::int64_t block_records_ = 0;
+    std::int64_t block_rows_ = 0;      ///< records in the block
+    std::int64_t block_pos_ = 0;       ///< next record of the block
+    std::int64_t loaded_ = 0;          ///< records read so far
+    std::vector<char> block_;
+    ChunkStoreRow row_;
 };
 
 /// Remove the store files of `dir` (the chunks.json marker and the

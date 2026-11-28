@@ -2895,6 +2895,64 @@ MoleculeData ChunkStore::load_chunk(int chunk_id) const {
 }
 
 // ============================================================================
+// Streaming row reader (the stitching and finalisation passes)
+// ============================================================================
+
+ChunkRowStream::ChunkRowStream(const std::string& path, std::int64_t block_records)
+    : path_(path), block_records_(std::max<std::int64_t>(1, block_records)) {
+    file_.open(path, std::ios::binary);
+    if (!file_) throw std::runtime_error("chunk store: missing file '" + path + "'");
+    const ChunkFileHeader h = read_header(file_);
+    record_bytes_ = h.record_bytes;
+    flags_ = h.flags;
+    rows_total_ = h.n_rows;
+    core_total_ = h.n_core;
+    chunk_id_ = h.chunk_id;
+    component_ = h.component;
+    local_id_ = h.local_id;
+    block_.resize(static_cast<std::size_t>(block_records_ * record_bytes_));
+}
+
+void ChunkRowStream::fill() {
+    block_rows_ = 0;
+    block_pos_ = 0;
+    if (loaded_ >= rows_total_) return;
+    const std::int64_t want = std::min(block_records_, rows_total_ - loaded_);
+    file_.read(block_.data(), static_cast<std::streamsize>(want * record_bytes_));
+    if (!file_ || file_.gcount() != want * record_bytes_) {
+        throw std::runtime_error("chunk store: '" + path_ + "' is truncated");
+    }
+    block_rows_ = want;
+    loaded_ += want;
+}
+
+bool ChunkRowStream::next() {
+    if (block_pos_ >= block_rows_) {
+        fill();
+        if (block_rows_ == 0) return false;
+    }
+    const char* rec = block_.data() + block_pos_ * record_bytes_;
+    ++block_pos_;
+    std::size_t off = 0;
+    auto get = [&](void* p, std::size_t n) { std::memcpy(p, rec + off, n); off += n; };
+    row_ = ChunkStoreRow{};
+    get(&row_.x, sizeof(row_.x));
+    get(&row_.y, sizeof(row_.y));
+    if (flags_ & kChunkHasZ) get(&row_.z, sizeof(row_.z));
+    get(&row_.gene, sizeof(row_.gene));
+    if (flags_ & kChunkHasPrior) get(&row_.prior, sizeof(row_.prior));
+    get(&row_.input_row, sizeof(row_.input_row));
+    std::uint8_t flag = 0;
+    get(&flag, sizeof(flag));
+    row_.core = flag == 0;
+    if (flags_ & kChunkHasTranscriptId) get(&row_.transcript_id, sizeof(row_.transcript_id));
+    if (flags_ & kChunkHasConfidence) get(&row_.confidence, sizeof(row_.confidence));
+    if (flags_ & kChunkHasCluster) get(&row_.cluster, sizeof(row_.cluster));
+    if (flags_ & kChunkHasNucleiProbs) get(&row_.nuclei_probs, sizeof(row_.nuclei_probs));
+    return true;
+}
+
+// ============================================================================
 // Diagnostics
 // ============================================================================
 
