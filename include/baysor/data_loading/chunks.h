@@ -4,20 +4,26 @@
 //
 // The plan is a pure function of two 16 µm grids of the piece -- the counts of
 // all kept molecules (the mass the budget counts) and the counts of the
-// ambient-RNA mask (the signal, used by the seam planner of a later task) --
-// and of the budget. It does not depend on the input row order, the thread
-// count or the machine. The shape-planned straight cut (S2 of
-// notes/limited-memory/chunks/REPORT.md) is the current cut; the cut step is a
-// virtual interface so that the edge-weight seam planner can replace it.
+// ambient-RNA mask (the signal of the cut weight) -- and of the budget. It does
+// not depend on the input row order, the thread count or the machine. The
+// default cut is the seam planner (M2-noinf of notes/limited-memory/chunks/
+// REPORT.md §7): shape-planned strips, each cut the cheapest monotone staircase
+// through the least connected tissue, admissible only when it keeps the planned
+// chunk count. The shape-planned straight cut (S2) is the alternative; the cut
+// step is a virtual interface.
 //
 // Ownership is by 16 µm bin of the chunk label grid (`chunk_of`), like
 // `ComponentMap::component_of`. Bins of a component without molecules get the
 // label of the nearest occupied bin of the same component (the chunk
 // "territory"), so every molecule of the component belongs to exactly one
-// chunk. The halo of a chunk is every bin of the same component within the
-// Chebyshev dilation radius of its territory (computed conservatively as
-// ceil(h / 16) + 1 bins), so a molecule within h of the territory is never
-// missed.
+// chunk. A molecule is in the halo of another chunk only when its Euclidean
+// distance to that chunk's territory (a union of bin rectangles) is at most h;
+// the candidate bins are found with the exact rectangle distance, so a molecule
+// within h is never missed and whole bins beyond h are not included.
+//
+// Every cut places its target mass within one row of bins (a straight cut gets
+// one jog of a suffix of its rows, a seam the same adjustment), so a piece is
+// cut into exactly ceil(mass / T) chunks unless the shape guard forbids a cut.
 //
 // The store writes, in one streaming pass over the input, one columnar row per
 // core and per halo molecule of every chunk: coordinates, the global gene id of
@@ -27,6 +33,7 @@
 // rows: the same gene ids (the whole piece's gene list), prior labels, row
 // filters and coordinates.
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -51,6 +58,22 @@ struct ChunkParams {
     /// Chunks of one piece share their fitted parameters unless this is false
     /// (recorded in the store; the fits are a later task).
     bool shared_parameters = true;
+    /// The seam planner ("M2-noinf" of notes/limited-memory/chunks/REPORT.md
+    /// §7) is the default; false selects the shape-planned straight cut (S2).
+    bool seam = true;
+    /// Exact balance: every cut places its target mass within one row of bins
+    /// and the piece gets exactly ceil(mass / T) chunks unless the shape guard
+    /// forbids it. Off reproduces the prototype of the geometry study
+    /// (parity fixtures) and is meant for tests only.
+    bool exact_balance = true;
+    /// The seam parameters of the geometry report §7.4.
+    double seam_band = 0.10;  ///< band half-width, fraction of the side
+    int seam_step = 3;        ///< maximum staircase step, bins per row
+    /// 0: a cut may not raise the chunk count (the default); 1: one extra
+    /// chunk is allowed (the prototype's `extra_chunk`, exact balance off).
+    int seam_extra_chunk = 0;
+    /// A leaf-sized side keeps an occupied-bbox aspect at most this.
+    double seam_max_aspect = 2.5;
 };
 
 /// 16 µm mass and signal grids and the component of every bin. Row-major, x
@@ -97,29 +120,67 @@ struct ChunkCut {
     std::vector<std::int64_t> boundary;
 };
 
+/// The parameters of the cut step, shared by both planners.
+struct ChunkCutOptions {
+    /// The molecule budget T (required by the exact balance; 0 disables it).
+    std::int64_t molecule_budget = 0;
+    /// Cuts are at least this many bins from either end of the region.
+    int margin_bins = 0;
+    /// Exact balance (see ChunkParams::exact_balance).
+    bool exact_balance = true;
+    double seam_band = 0.10;
+    int seam_step = 3;
+    int seam_extra_chunk = 0;
+    double seam_max_aspect = 2.5;
+};
+
 /// The replaceable cut step of the planner. `plan_region` returns the cuts that
 /// split a region holding `leaves = ceil(mass / T)` leaves into its strips, in
-/// order; a cut takes everything before its boundary. The S2 straight cut is
-/// `ShapeChunkCutter`; the edge-weight seam planner of the geometry report
-/// plugs in as another implementation.
+/// order; a cut takes everything before its boundary. The seam planner
+/// (`SeamChunkCutter`, the default) and the shape-planned straight cut
+/// (`ShapeChunkCutter`, S2) implement it.
 class ChunkCutPlanner {
 public:
     virtual ~ChunkCutPlanner() = default;
     virtual std::vector<ChunkCut> plan_region(const ChunkRegionView& region,
                                               std::int64_t leaves) const = 0;
+    /// Diagnostics of the cuts planned since the last call (a guard fallback, a
+    /// cut whose exact balance was unreachable). Drained by `plan_chunks`.
+    virtual std::vector<std::string> take_notes() const { return {}; }
 };
 
 /// S2 of notes/limited-memory/chunks/REPORT.md: an aspect-planned guillotine
 /// with straight cuts, at least `margin_bins` bins from either end of the
-/// region's occupied bounding box.
+/// region's occupied bounding box. With exact balance a cut gets one jog of a
+/// suffix of its rows so that the target mass is hit within one row of bins.
 class ShapeChunkCutter : public ChunkCutPlanner {
 public:
-    explicit ShapeChunkCutter(int margin_bins) : margin_bins_(margin_bins) {}
+    explicit ShapeChunkCutter(ChunkCutOptions opts = {}) : opts_(opts) {}
     std::vector<ChunkCut> plan_region(const ChunkRegionView& region,
                                       std::int64_t leaves) const override;
+    std::vector<std::string> take_notes() const override;
 
 private:
-    int margin_bins_;
+    ChunkCutOptions opts_;
+    mutable std::vector<std::string> notes_;
+};
+
+/// The recommended planner: the shape plan of §7.2 with the edge-weight seam
+/// DP of §7.4 (the cheapest monotone staircase whose cut weight is the sum of
+/// the bin edges it crosses; λ-bisected per-row balance), the no-inflation
+/// admissibility rule and the aspect guard of §7.2. With exact balance the
+/// chosen staircase gets one jog of a suffix of its rows and the region keeps
+/// exactly ceil(mass / T) chunks.
+class SeamChunkCutter : public ChunkCutPlanner {
+public:
+    explicit SeamChunkCutter(ChunkCutOptions opts = {}) : opts_(opts) {}
+    std::vector<ChunkCut> plan_region(const ChunkRegionView& region,
+                                      std::int64_t leaves) const override;
+    std::vector<std::string> take_notes() const override;
+
+private:
+    ChunkCutOptions opts_;
+    mutable std::vector<std::string> notes_;
 };
 
 /// One chunk of the plan.
@@ -156,19 +217,21 @@ public:
     bool operator==(const ChunkMap& other) const;
 };
 
-/// A chunk plan: the grids, the labels, the chunks and the halo of every bin
-/// (a chunk id may appear in the halo of several bins; a bin is in the halo of
-/// at most one chunk per chunk, i.e. no duplicates).
+/// A chunk plan: the grids, the labels, the chunks and the candidate halo bins
+/// of every bin (a chunk id may appear in the halo of several bins; a bin is in
+/// the halo of at most one chunk per chunk, i.e. no duplicates).
 struct ChunkPlan {
     ChunkParams params;
     double halo_um = 0;
-    int halo_bins = 0;    ///< dilation radius, ceil(halo_um / bin_um) + 1
+    int halo_bins = 0;    ///< candidate search radius, ceil(halo_um / bin_um) + 1
     int margin_bins = 0;  ///< ceil(4 * halo_um / bin_um)
     ChunkGrid grid;
     ChunkMap map;
     std::vector<ChunkInfo> chunks;
-    /// CSR over the grid bins: the chunks whose halo covers the bin (excluding
-    /// the bin's own chunk).
+    /// CSR over the grid bins: the chunks whose territory comes within
+    /// `halo_um` of the bin's rectangle (excluding the bin's own chunk). A row
+    /// is written only when the molecule itself is within `halo_um` of the
+    /// territory (`chunk_halo_contains`).
     std::vector<std::int32_t> halo_offsets;  ///< n_bins + 1
     std::vector<std::int32_t> halo_chunks;
     std::vector<std::string> notes;  ///< unsplittable regions and checks
@@ -181,12 +244,34 @@ struct ChunkPlan {
 
 /// Plan the chunks of every component that holds more than
 /// `params.molecule_budget` molecules. `grid.component` must assign every bin
-/// to a component (0 only outside the detection). With `planner == nullptr`
-/// the shape-planned straight cut (S2) is used. The halo needs a scale: pass
-/// `params.halo_um > 0` or set `params`' `halo_factor` and the resolved scale
-/// in `scale`.
+/// to a component (0 only outside the detection). With `planner == nullptr` the
+/// planner selected by `params` is used: the seam planner (default) or S2. The
+/// halo needs a scale: pass `params.halo_um > 0` or set `params`' `halo_factor`
+/// and the resolved scale in `scale`.
 ChunkPlan plan_chunks(const ChunkGrid& grid, const ChunkParams& params, double scale,
                       const ChunkCutPlanner* planner = nullptr);
+
+/// True when the point (x, y) is within `halo_um` of the territory of `chunk`:
+/// the union of the rectangles of the chunk's 16 µm bins in `plan.map`. This is
+/// the exact halo test of the store (a bin-level candidate search, then the
+/// molecule's own distance); it scans the `halo_bins` neighbourhood of the
+/// molecule's bin and returns false when no bin of the chunk is within reach.
+bool chunk_halo_contains(const ChunkPlan& plan, int chunk, double x, double y);
+
+/// The same test for many points: precomputes the offset list of the halo
+/// neighbourhood and is what `write_chunk_store` uses.
+class ChunkHaloProbe {
+public:
+    explicit ChunkHaloProbe(const ChunkPlan& plan);
+    bool contains(int chunk, double x, double y) const;
+
+private:
+    const ChunkPlan* plan_ = nullptr;
+    /// (di, dj) of the bins that can hold a source within halo_um of a point of
+    /// the centre bin, cheapest first.
+    std::vector<std::array<int, 2>> offsets_;
+    int radius_ = 0;
+};
 
 /// True when at least one component of the grid holds more than the budget.
 bool chunking_needed(const ChunkGrid& grid, std::int64_t molecule_budget);

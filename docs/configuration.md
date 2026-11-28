@@ -196,6 +196,7 @@ implemented, unless `--chunks-run-monolith` is given.
 | `scratch` | string | `<output>/chunks` | Scratch directory of the store; `--chunk-scratch`. |
 | `keep_scratch` | bool | `false` | Keep the store when it is no longer needed; `--keep-scratch`. |
 | `halo` | float | `-1` | Halo size; negative means `6 x scale`; `--chunk-halo`. |
+| `planner` | string | `"seam"` | Cut geometry: `seam` (the default) or `shape` (straight shape-planned cuts); `--chunk-planner`. |
 | `shared_parameters` | bool | `true` | Chunks of one piece share their fitted parameters; `--chunks-independent-parameters` sets `false`. |
 | `run_monolith` | bool | `false` | Developer option: write the store and segment the whole dataset anyway; `--chunks-run-monolith`. |
 | `force_single` | bool | `false` | Developer option: plan one chunk per piece whatever `molecules` says, so the chunk machinery runs on a single block; `--chunks-force`. |

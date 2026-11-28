@@ -177,6 +177,9 @@ struct ChunkOptions {
     bool keep_scratch = false;        ///< `--keep-scratch`
     /// Halo size h in coordinate units; <= 0 = 6 x scale.
     double halo = -1.0;
+    /// The cut step: "seam" (the default, the edge-weight seam planner) or
+    /// "shape" (the straight shape-planned cut, S2).
+    std::string planner = "seam";
     /// Chunks of one piece share their fitted parameters (recorded in the
     /// store; the fits are a later task).
     bool shared_parameters = true;

@@ -378,7 +378,7 @@ const std::unordered_map<std::string, std::unordered_set<std::string>>& known_co
         }},
         {"components", {"detect", "gap", "mask"}},
         {"chunks", {"enabled", "molecules", "scratch", "keep_scratch", "halo",
-                    "shared_parameters", "run_monolith", "force_single"}},
+                    "planner", "shared_parameters", "run_monolith", "force_single"}},
     };
     return schema;
 }
@@ -681,6 +681,7 @@ RunOptions load_config(const std::string& path, bool strict, const RunOptions& b
         opts.chunks.scratch = toml_get(sec, "scratch", opts.chunks.scratch);
         opts.chunks.keep_scratch = toml_get_bool(sec, "keep_scratch", opts.chunks.keep_scratch);
         opts.chunks.halo = toml_get_double(sec, "halo", opts.chunks.halo);
+        opts.chunks.planner = toml_get(sec, "planner", opts.chunks.planner);
         opts.chunks.shared_parameters = toml_get_bool(
             sec, "shared_parameters", opts.chunks.shared_parameters);
         opts.chunks.run_monolith = toml_get_bool(sec, "run_monolith", opts.chunks.run_monolith);
@@ -849,6 +850,7 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
         }
         f << "keep_scratch = " << (opts.chunks.keep_scratch ? "true" : "false") << "\n";
         f << "halo = " << opts.chunks.halo << "\n";
+        f << "planner = \"" << opts.chunks.planner << "\"\n";
         f << "shared_parameters = " << (opts.chunks.shared_parameters ? "true" : "false") << "\n";
         f << "run_monolith = " << (opts.chunks.run_monolith ? "true" : "false") << "\n";
         f << "force_single = " << (opts.chunks.force_single ? "true" : "false") << "\n";
@@ -865,7 +867,8 @@ bool chunk_options_are_default(const ChunkOptions& opts) {
     const ChunkOptions def;
     return opts.enabled == def.enabled && opts.molecules == def.molecules &&
            opts.scratch == def.scratch && opts.keep_scratch == def.keep_scratch &&
-           opts.halo == def.halo && opts.shared_parameters == def.shared_parameters &&
+           opts.halo == def.halo && opts.planner == def.planner &&
+           opts.shared_parameters == def.shared_parameters &&
            opts.run_monolith == def.run_monolith && opts.force_single == def.force_single;
 }
 

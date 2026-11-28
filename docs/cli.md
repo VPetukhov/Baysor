@@ -96,6 +96,7 @@ also apply to `preview` and `segfree`.
 | `--chunk-size` | `16000000` | Molecules in a chunk core: a [tissue piece](resources.md#chunks) above it is cut into chunks, whose core and halo rows are written to a scratch store, and their shared parameters are fitted from all chunks together. `run` only. |
 | `--chunk-scratch` | `<output>/chunks` | Scratch directory of the chunk store. `run` only. |
 | `--chunk-halo` | `6 x scale` | Halo of a chunk in coordinate units; by default six times the scale (estimated from a column prior when it is not given). `run` only. |
+| `--chunk-planner` | `seam` | Cut geometry of the chunks: `seam` cuts through the least connected tissue along the ambient mask, `shape` uses straight shape-planned cuts (see [chunks](resources.md#chunks)). `run` only. |
 | `--no-chunks` | off | Do not plan chunks: a piece above `--chunk-size` is segmented in one run, which needs its whole memory. `run` only. |
 | `--chunks-independent-parameters` | off | Chunks of one tissue piece fit their parameters separately, each as a run on its core and halo, instead of sharing the piece's. `run` only. |
 | `--keep-scratch` | off | Keep the chunk store when a run no longer needs it. `run` only. |

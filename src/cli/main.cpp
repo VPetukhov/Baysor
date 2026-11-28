@@ -478,6 +478,7 @@ static ChunkPreparation prepare_chunks(
     params.bin_um = 16.0;
     params.halo_um = opts.chunks.halo > 0 ? opts.chunks.halo : -1.0;
     params.shared_parameters = opts.chunks.shared_parameters;
+    params.seam = opts.chunks.planner != "shape";
     out.plan = plan_chunks(tissue.plan_grid, params, scale, planner);
     if (opts.chunks.force_single) {
         out.plan.notes.push_back(
@@ -3196,6 +3197,7 @@ int main(int argc, char* argv[]) {
     bool run_chunks_independent = false;
     bool run_chunks_force = false;
     std::string run_chunk_scratch;
+    std::string run_chunk_planner;
     std::string run_crop;
 
     run->add_option("coordinates", run_coordinates,
@@ -3283,6 +3285,9 @@ int main(int argc, char* argv[]) {
         "Keep the chunk store after a run that no longer needs it");
     run->add_option("--chunk-halo", opts.chunks.halo,
         "Halo of a chunk in coordinate units (default: 6 x scale)");
+    run->add_option("--chunk-planner", run_chunk_planner,
+        "Cut geometry of the chunks: 'seam' (default, the edge-weight seam planner) or 'shape' "
+        "(the straight shape-planned cut)")->check(CLI::IsMember({"seam", "shape"}));
     run->add_flag("--chunks-run-monolith", run_chunks_run_monolith,
         "Developer option: write the chunk store and then segment the whole dataset in one run");
     run->add_flag("--chunks-independent-parameters", run_chunks_independent,
@@ -3642,6 +3647,7 @@ int main(int argc, char* argv[]) {
             if (run_chunks_independent) opts.chunks.shared_parameters = false;
             if (run_chunks_force) opts.chunks.force_single = true;
             if (!run_chunk_scratch.empty()) opts.chunks.scratch = run_chunk_scratch;
+            if (!run_chunk_planner.empty()) opts.chunks.planner = run_chunk_planner;
             if (opts.chunks.enabled && opts.chunks.molecules <= 0) {
                 spdlog::error("--chunk-size (config [chunks] molecules) must be a positive number.");
                 return 1;
