@@ -141,6 +141,11 @@ void set_exit_hint(const std::string& hint) {
     g_exit_hint = hint;
 }
 
+std::string exit_note() {
+    std::lock_guard<std::mutex> lock(g_text_mutex);
+    return g_exit_note;
+}
+
 void set_exit_note(const std::string& note) {
     std::lock_guard<std::mutex> lock(g_text_mutex);
     g_exit_note = note;

@@ -2587,7 +2587,14 @@ int cmd_run(
             seg_opts.resume = checkpoints.options().resume;
             const std::string fitted_total = std::to_string(fits.size()) + " piece" +
                 (fits.size() == 1 ? "" : "s");
+            // An interruption keeps the finished chunks' .seg files; say so
+            // instead of the checkpoint hint of the monolith (run_command
+            // prints the note when the run stops without a checkpoint).
+            run_control::set_exit_note(
+                "The finished chunks are kept: re-run with --resume to segment the remaining "
+                "chunks.");
             const std::vector<ChunkSegResult> segments = segment_chunks(scratch_dir, seg_opts);
+            run_control::set_exit_note("");
             std::int64_t cells = 0, skipped = 0;
             for (const auto& segment : segments) {
                 cells += segment.n_cells;
@@ -2821,7 +2828,10 @@ static int run_command(
         if (checkpoints.has_checkpoint()) {
             log_hint();
         } else if (!g_split_resume_hint_logged) {
-            spdlog::error("No checkpoint was written: the run has to start from the beginning.");
+            const std::string note = run_control::exit_note();
+            spdlog::error("{}", note.empty()
+                ? "No checkpoint was written: the run has to start from the beginning."
+                : note);
         }
         return e.exit_code();
     } catch (const CheckpointMismatch& e) {

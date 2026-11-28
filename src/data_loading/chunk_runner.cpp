@@ -35,6 +35,7 @@
 #include <map>
 #include <sstream>
 #include <stdexcept>
+#include <type_traits>
 
 namespace baysor {
 
@@ -60,6 +61,16 @@ std::int64_t process_peak_rss_bytes() {
         if (!values.fail() && kb > 0) return kb * 1024;
     }
     return 0;
+}
+
+/// `BAYSOR_CHUNK_MEM_TRACE=1`: log the process peak RSS after each stage of a
+/// chunk (the runner's memory report; VmHWM, so a value that does not grow
+/// means the peak was earlier).
+void memory_trace(const char* what, int chunk_id) {
+    static const bool enabled = std::getenv("BAYSOR_CHUNK_MEM_TRACE") != nullptr;
+    if (!enabled) return;
+    spdlog::info("Chunk {} memory after {}: peak RSS {}.", chunk_id, what,
+                 format_bytes(static_cast<double>(process_peak_rss_bytes())));
 }
 
 // ============================================================================
@@ -542,11 +553,12 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     result.local_id = chunk.local_id;
     result.fingerprint = fingerprint;
 
+    // The previous chunk's pages belong to the allocator, not to this chunk:
+    // hand them back before the next one allocates (a chunk is the peak).
+    release_free_heap();
     const auto t_load = clock_type::now();
     ChunkStore store(dir);
     MoleculeData data = store.load_chunk(chunk.id);
-    std::vector<std::uint8_t> core;
-    store.load_flags(chunk.id, &core);
     const std::int64_t n = data.n_molecules();
     if (n != chunk.core_rows + chunk.halo_rows || n <= 0) {
         throw std::runtime_error("chunk runner: chunk " + std::to_string(chunk.id) +
@@ -557,8 +569,21 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
                                  " is too large for the phase-1 files");
     }
     result.rows = n;
+
+    // The phase-1 graph: the core flags and the unfiltered edges, in the
+    // chunk's processing order. The edge arrays are moved (not copied), so a
+    // 3D chunk's three edges per molecule exist once while the graph is built.
+    ChunkEdgeFile edge_file = load_chunk_edge_file(dir, chunk.id);
+    if (edge_file.n_rows != n || edge_file.n_core != chunk.core_rows) {
+        throw std::runtime_error("chunk runner: the .nbr file of chunk " +
+                                 std::to_string(chunk.id) + " does not match the store");
+    }
+    std::vector<std::uint8_t> core = std::move(edge_file.core);
     result.core_rows = static_cast<std::int64_t>(std::count_if(
         core.begin(), core.end(), [](std::uint8_t c) { return c != 0; }));
+    // The input row of every molecule is not read by phase 2: the .seg is
+    // written in the store's row order and nothing maps back to the input.
+    std::vector<std::int64_t>().swap(data.input_row);
 
     // The fitted confidence and the piece's final MRF labels, both in the
     // store's row order. A piece without molecule clustering has no .labels.
@@ -572,25 +597,23 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
 
     // The chunk's processing order, the order phase 1 used: the .nbr graph and
     // the .seg's per-molecule arrays are indexed in it, and the monolith's
-    // segmentation sees its molecules in it. .input_row stays in store order.
+    // segmentation sees its molecules in it. The core flags of the .nbr are
+    // already in it.
     const std::vector<IdxT> order = spatial_molecule_order<IdxT>(data);
-    if (!order.empty()) {
-        permute_molecules(data, order);
-        permute_to_order(core, order);
-    }
+    if (!order.empty()) permute_molecules(data, order);
 
     // The graph: the unfiltered phase-1 edges, filtered and weighted with the
     // piece's thresholds in the chunk's normalised units (ratio 1 for a piece
     // that fits one chunk, so that case is the monolith's graph bitwise).
-    const ChunkEdgeFile edge_file = load_chunk_edge_file(dir, chunk.id);
-    if (edge_file.n_rows != n) {
-        throw std::runtime_error("chunk runner: the .nbr file of chunk " +
-                                 std::to_string(chunk.id) + " does not match the store");
-    }
     AdjacencyResult<IdxT> edges;
-    edges.edge_src.assign(edge_file.src.begin(), edge_file.src.end());
-    edges.edge_dst.assign(edge_file.dst.begin(), edge_file.dst.end());
-    edges.edge_dists = edge_file.lengths;
+    if constexpr (std::is_same_v<IdxT, std::int32_t>) {
+        edges.edge_src = std::move(edge_file.src);
+        edges.edge_dst = std::move(edge_file.dst);
+    } else {
+        edges.edge_src.assign(edge_file.src.begin(), edge_file.src.end());
+        edges.edge_dst.assign(edge_file.dst.begin(), edge_file.dst.end());
+    }
+    edges.edge_dists = std::move(edge_file.lengths);
     edges.normalization_factor = edge_file.normalization_factor;
     filter_long_edges(edges, /*n_mads=*/2.0, &*params.params.graph,
                       edges.normalization_factor, nullptr);
@@ -600,6 +623,7 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     std::vector<IdxT>().swap(edges.edge_dst);
     std::vector<double>().swap(edges.edge_dists);
     result.load_seconds = seconds_since(t_load);
+    memory_trace("the inputs and the graph", chunk.id);
 
     // Today's segmentation stage, exactly the calls of the monolith after its
     // graph stage. The parameters the piece fitted replace the estimates.
@@ -610,28 +634,51 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
         data, std::move(graph), params.n_cells, params.scale, params.scale_std,
         options.prior_confidence, options.min_molecules_per_cell, /*verbose=*/options.verbose);
 
-    BmmLoopControl control;
-    if (options.iters_auto) control.plateau = PlateauRule{};
-    control.after_iteration = [&](int, bool) {
-        if (run_control::stop_requested()) throw RunInterrupted{run_control::stop_signal()};
-    };
-    std::optional<ExpectedCountsAccumulator> expected_acc;
-    if (options.expected_counts) {
-        expected_acc.emplace();
-        bm_data.expected_counts = &*expected_acc;
+    // The BMM state owns the per-molecule inputs from here on (initialize_bmm_data
+    // copied them): release the chunk's copies so that only one of each is alive
+    // through the loop, exactly as the monolith lends its arrays to BmmData.
+    const bool lend_xyz = bm_data.position_data.rows() == N &&
+                          bm_data.position_data.cols() == static_cast<Eigen::Index>(n);
+    if (lend_xyz) {
+        std::vector<double>().swap(data.x);
+        std::vector<double>().swap(data.y);
+        if constexpr (N == 3) std::vector<double>().swap(data.z);
     }
+    std::vector<double>().swap(data.confidence);
+    std::vector<int>().swap(data.cluster);
+    std::vector<int>().swap(data.prior_segmentation);
+    std::vector<int>().swap(data.gene);
+    std::vector<double>().swap(data.nuclei_probs);
+    std::vector<std::uint64_t>().swap(data.source_transcript_id);
+    release_free_heap();
+    memory_trace("the BMM state owns the inputs", chunk.id);
 
     // The monolith's single-threaded E-step continues the global random
     // stream; every chunk starts from the stream a separate run starts from,
     // so a chunk's result does not depend on the ones before it (a resumed
     // run skips them). With duplicate coordinates the monolith's stream has
     // passed the duplicate-point jitter of its confidence and graph stages;
-    // replay those two passes.
+    // replay those two passes on the BMM state's position matrix (the same
+    // values, and it does not sit under another copy of them).
     reset_global_xoshiro_rng();
     if (edge_file.second_graph) {
-        replay_confidence_jitter_rng(data.position_matrix());
-        replay_confidence_jitter_rng(data.position_matrix());
+        replay_confidence_jitter_rng(bm_data.position_data);
+        replay_confidence_jitter_rng(bm_data.position_data);
     }
+
+    BmmLoopControl control;
+    if (options.iters_auto) control.plateau = PlateauRule{};
+    control.after_iteration = [&](int, bool) {
+        if (run_control::stop_requested()) throw RunInterrupted{run_control::stop_signal()};
+    };
+    // The expected-count accumulator (36 B per molecule) is allocated after
+    // the replay's position copy is gone, so the two do not overlap.
+    std::optional<ExpectedCountsAccumulator> expected_acc;
+    if (options.expected_counts) {
+        expected_acc.emplace();
+        bm_data.expected_counts = &*expected_acc;
+    }
+    memory_trace("the expected-count accumulator", chunk.id);
 
     BmmHistorySummary history_summary;
     bmm(bm_data, /*min_molecules_drop=*/2, n_iters, history_depth,
@@ -640,12 +687,44 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
         /*freeze_components=*/false, /*min_molecules_display=*/options.min_molecules_per_cell,
         &control, &history_summary);
 
+    memory_trace("the segmentation loop", chunk.id);
+
+    // Take the per-molecule inputs back from the BMM state (the monolith does
+    // the same), so that the cell stats and the .seg see the run's arrays in
+    // the processing order and the restore below can permute them.
+    if (lend_xyz) {
+        const Eigen::MatrixXd& pos = bm_data.position_data;
+        const std::size_t n_pos = static_cast<std::size_t>(pos.cols());
+        data.x.resize(n_pos);
+        data.y.resize(n_pos);
+        if constexpr (N == 3) data.z.resize(n_pos);
+        for (std::size_t i = 0; i < n_pos; ++i) {
+            const auto c = static_cast<Eigen::Index>(i);
+            data.x[i] = pos(0, c);
+            data.y[i] = pos(1, c);
+            if constexpr (N == 3) data.z[i] = pos(2, c);
+        }
+        bm_data.position_data = Eigen::MatrixXd();
+    }
+    data.confidence = std::move(bm_data.confidence);
+    data.cluster = std::move(bm_data.cluster_per_molecule);
+    data.prior_segmentation = std::move(bm_data.segment_per_molecule);
+    bm_data.nuclei_prob_per_molecule.clear();
+
     SegmentationResult seg = make_segmentation_result(bm_data, &history_summary.cell_lifespan);
     result.n_cells = seg.n_cells;
     if (seg.n_cells <= 0) {
         throw std::runtime_error("chunk runner: chunk " + std::to_string(chunk.id) +
                                  " finished with 0 cells");
     }
+
+    // The BMM state is not read again after the result is copied out; release
+    // it before the expected-count matrix is built, exactly as the monolith
+    // does, so that the matrix does not sit under the loop's peak.
+    bm_data.workspace = decltype(bm_data.workspace)();
+    bm_data.adj_list = MoleculeGraph<IdxT>();
+    release_free_heap();
+    memory_trace("the BMM state is released", chunk.id);
 
     // Expected counts, in the processing order the monolith computes them in.
     if (expected_acc) {
@@ -660,14 +739,7 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
         bm_data.expected_counts = nullptr;
         expected_acc.reset();
     }
-
-    // The BMM state is not read again after the result is copied out.
-    bm_data.workspace = decltype(bm_data.workspace)();
-    bm_data.adj_list = MoleculeGraph<IdxT>();
-    bm_data.position_data = Eigen::MatrixXd();
-    std::vector<double>().swap(bm_data.confidence);
-    std::vector<int>().swap(bm_data.cluster_per_molecule);
-    release_free_heap();
+    memory_trace("the expected-count matrix", chunk.id);
     result.segmentation_seconds = seconds_since(t_seg);
 
     // Back to the store's row order: the .seg is written in it and the cell
@@ -985,6 +1057,7 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
                 }
             }
 
+            release_free_heap();
             if (options.log) {
                 spdlog::info("Chunk {}/{} (piece {}, {} rows: {} core + {} halo): segmenting with "
                              "the piece's parameters ({} initial cells, {}).",
@@ -1017,6 +1090,7 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
                                  format_bytes(static_cast<double>(peak)) : "");
             }
             results.push_back(result);
+            release_free_heap();
             run_control::test_interrupt_point("chunk:" + std::to_string(chunk.id));
         }
     } catch (...) {
