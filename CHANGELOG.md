@@ -35,6 +35,10 @@ All notable changes to the C++ line of Baysor are documented here.
   `--chunk-size`, `--chunk-scratch`, `--chunk-halo`, `--no-chunks`,
   `--chunks-independent-parameters`, `--keep-scratch`,
   `--chunks-run-monolith`.
+- A molecule of a gene a piece does not keep (`--exclude-genes`,
+  `--min-molecules-per-gene`) no longer aborts the store with "molecule ... is
+  in no chunk": the gene check now comes before the chunk lookup, so the
+  platform presets that exclude control probes work with chunked pieces.
 - The chunks of a piece now share the parameters the monolith estimates from
   the whole piece. Phase 1 runs today's confidence stage per chunk (the k-th
   neighbour distances and the unfiltered graph with its edge lengths) and
