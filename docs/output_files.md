@@ -338,13 +338,18 @@ The fits of a [chunked piece](resources.md#chunks) add, next to them:
 | File | What |
 | --- | --- |
 | `chunk-<id>.nbr` | Phase 1 of the chunk, in the chunk's processing (spatial) order: the k-th neighbour distance of every row, the core/halo flag, the prior label and the store row of every row, then the unfiltered graph's edges (`src`, `dst` as 32-bit ids, the length as a double, a counted flag per edge), the chunk's normalisation factor and its bounding box. |
+| `chunk-<id>.mgraph` | The graph stage's second unfiltered adjacency, written only when duplicate coordinates were jittered; it is the graph the clustering sees (otherwise `.nbr` holds it). |
+| `chunk-<id>.mrf` | The MRF fit's per-row inputs in processing order: the global gene id and the fitted confidence. |
+| `chunk-<id>.mrfprobs` | The MRF probabilities of every row (one float per cluster) when they do not fit in memory; removed after the labels are written unless `--keep-scratch` is given. |
+| `chunk-<id>.labels` | The final 1-based MRF cluster label of every row, in the store's row order (scratch for the next step; kept with `--keep-scratch`). |
 | `chunk-<id>.conf` | The final confidence of every row (today's `confidence` column) after the noise fit, in the store's row order. |
-| `global-params-<piece>.json` | The piece's parameters in the injected-file format (gene list and counts, `scale`, `scale_std`, `n_cells_init`, the molecule count, the noise model and the graph thresholds). With `--chunks-independent-parameters` there is one `chunk-<id>.params.json` per chunk instead. |
-| `fits.json` | Per piece the molecule and cell counts, the quantiles, the fitted model and the timings of the three phases; per chunk the core/halo rows, `n_cells_init`, the iteration count and the normalisation factor. |
+| `global-params-<piece>.json` | The piece's parameters in the injected-file format (gene list and counts, `scale`, `scale_std`, `n_cells_init`, the molecule count, the noise model, the graph thresholds and the MRF profile trajectory of every E-step). With `--chunks-independent-parameters` there is one `chunk-<id>.params.json` per chunk instead, with that chunk's own trajectory. |
+| `fits.json` | Per piece the molecule and cell counts, the quantiles, the fitted model, the MRF iterations, the profile probabilities' location and I/O, and the phase timings; per chunk the core/halo rows, `n_cells_init`, the iteration counts and the normalisation factor. |
 
 The `.nbr` files are scratch for the later steps (the graph, the confidence
-and the segmentation read them) and the `.probs` files of the EM are removed
-after the fit unless `--keep-scratch` is given.
+and the segmentation read them), the noise `.probs` and MRF `.mrfprobs` files
+of the EM are removed after the fit unless `--keep-scratch` is given, and the
+`.mrf`/`.mgraph`/`.labels` files are the MRF fit's scratch for the next step.
 
 ### `components.png`
 

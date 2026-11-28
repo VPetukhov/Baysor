@@ -532,7 +532,11 @@ independent.
   the 30 % quantile of the kept lengths (`min_edge_length`) and of the
   unfiltered lengths (the noise model's graph weights). An edge of the piece is
   counted by the chunk that owns its smaller input row, so every edge is
-  counted once and no edge between two chunks twice.
+  counted once and no edge between two chunks twice. When the input has
+  duplicate coordinates the graph stage jitters them a second time after the
+  confidence stage; that second (clustering) adjacency is written to
+  `chunk-<id>.mgraph`, so a piece that fits one chunk gets exactly the graph
+  the monolith clusters on.
 - **The noise model over the chunks.** The two-component EM of the confidence
   stage is one pass over the chunks per iteration: a chunk loads its `.nbr`
   and its probabilities, sweeps its core and halo in place with the current
@@ -543,6 +547,22 @@ independent.
   accumulated chunk by chunk in a fixed order) nor on the input row order.
   A piece that fits one chunk reproduces the monolith's `global_params.json`
   byte for byte (`--chunks-force` plans exactly that single chunk).
+- **The cluster profiles over the chunks.** With MRF clustering the piece's
+  gene-pair matrix of the ICA start is summed over the core molecules of all
+  chunks (dense up to 3000 genes, today's sparse form above), the ICA runs once
+  on that sum, and every EM iteration is one pass over the chunks: a chunk
+  loads its graph, genes, confidences and probabilities, runs today's
+  synchronous E-step with the piece's profiles, adds its core molecules to the
+  profile sums and the stop-rule counts, and writes its probabilities back.
+  The global M-step and the quantile stop rule then give the next profile. The
+  probabilities stay in memory when they fit next to one chunk and otherwise
+  live in one `chunk-<id>.mrfprobs` file per chunk; both paths give the same
+  result, and neither the thread count nor the chunk order changes it. The
+  fitted profiles of every E-step are written as the piece's trajectory in
+  `global-params-<piece>.json` for the chunk runs to replay; a piece that fits
+  one chunk reproduces the monolith's trajectory and labels bitwise. With
+  `--chunks-independent-parameters` every chunk fits its own MRF on its core
+  and halo and stores its own trajectory in `chunk-<id>.params.json`.
 - **What a run does now.** Until the later steps exist, a run whose piece is
   above T plans the chunks, writes the store, fits the shared parameters and
   stops with a warning that names the store directory and the alternatives
@@ -550,9 +570,10 @@ independent.
   the store and then segments the whole dataset in one run). The fits write
   the piece's parameters to `global-params-<piece>.json` (the
   [global-parameter file](output_files.md#global-parameter-files) another run
-  can inject), the final confidence of every row to `chunk-<id>.conf`, and a
-  `fits.json` with the per-chunk counts, `n_cells_init`, the fitted model and
-  the phase timings; `--chunks-independent-parameters` instead gives every
+  can inject), with the full MRF profile trajectory of the piece when
+  clustering runs, the final confidence of every row to `chunk-<id>.conf`, and
+  a `fits.json` with the per-chunk counts, `n_cells_init`, the fitted model,
+  the MRF iteration count and the phase timings; `--chunks-independent-parameters` instead gives every
   chunk its own `chunk-<id>.params.json`, the parameters of a run on that
   chunk's core and halo. The diagnostics are written before the run stops:
   `components.png` draws the chunk borders and ids inside the piece,
@@ -562,9 +583,13 @@ independent.
 - **Memory of the fits.** Phase 1, the quantile passes and the noise fit hold
   one chunk at a time: the confidence stage of a chunk (its k-d tree and
   neighbour search) in phase 1, and one `.nbr` block's distances, edges and
-  graph in the EM. The probabilities of all chunks are 16 bytes per stored row; they are
+  graph in the EM. The noise probabilities of all chunks are 16 bytes per
+  stored row; the MRF probabilities are one float per cluster and row. They are
   read from and written to files instead when the memory budget cannot hold
-  them next to one chunk.
+  them next to one chunk. The gene-pair matrix of the ICA start is the piece's
+  matrix in the memory of the monolith (dense up to 3000 genes, sparse above);
+  the trajectory of the EM is four clusters x genes per E-step (tens of
+  megabytes on the validation slides).
 - **Memory.** The plan and the store need no per-molecule memory: the peak of
   the whole Atera kidney (1.084 × 10⁹ molecules, T = 16 M, `--min-qv 20`) was
   333 MB under a 2 GB cap; the first store (straight cuts) was 78 chunks and

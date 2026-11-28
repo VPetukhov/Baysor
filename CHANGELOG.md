@@ -69,6 +69,19 @@ All notable changes to the C++ line of Baysor are documented here.
   `--chunks-independent-parameters` fits every chunk on its own core and halo
   instead and writes `chunk-<id>.params.json` per chunk. Config:
   `[chunks] force_single` (developer control); CLI: `--chunks-force`.
+- MRF molecule clustering is now fitted once for the whole chunked piece by
+  the monolith's synchronous EM: the gene-pair matrix of the ICA start is
+  summed over the chunks' core molecules, every iteration is one pass over the
+  chunks (today's E-step on the chunk's graph, genes, confidences and stored
+  probabilities, core-only profile sums and stop counts), and the global
+  M-step plus quantile stop rule give the next profiles. The probabilities
+  stay in memory or in one `chunk-<id>.mrfprobs` file per chunk with the same
+  result, independent of the thread count. The trajectory of every E-step is
+  written into the piece's `global-params-<piece>.json` for the chunk runs to
+  replay; `--chunks-independent-parameters` fits every chunk's own MRF on its
+  core and halo. A piece that fits one chunk reproduces the monolith's
+  trajectory and labels bitwise; the second adjacency the graph stage builds
+  after duplicate-point jitter is stored in `chunk-<id>.mgraph` for that.
 ### Global parameters as a file
 
 - `baysor run --save-global-params FILE` writes the parameters the run

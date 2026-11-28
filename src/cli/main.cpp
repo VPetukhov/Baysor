@@ -2576,6 +2576,10 @@ int cmd_run(
                 fit_opts.scale_std = opts.segmentation.scale_std;
                 fit_opts.keep_probabilities = opts.chunks.keep_scratch;
                 fit_opts.probabilities_in_memory = -1;
+                fit_opts.profile_probabilities_in_memory = -1;
+                fit_opts.cluster_method = opts.segmentation.cluster_method;
+                fit_opts.n_clusters = opts.segmentation.n_clusters;
+                fit_opts.dense_whitening_max_genes = ica_dense_whitening_max_genes;
                 // One chunk's phase-1 and fit state (~150 B per molecule) plus
                 // a gigabyte of headroom stay free while the probabilities are
                 // kept in memory.

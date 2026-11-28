@@ -6,6 +6,8 @@
 #include "baysor/processing/data_processing/noise_blocks.h"
 #include "baysor/processing/data_processing/noise_estimation.h"
 #include "baysor/processing/data_processing/triangulation.h"
+#include "baysor/processing/bmm_algorithm/gene_pair_matrix.h"
+#include "baysor/processing/bmm_algorithm/molecule_clustering.h"
 #include "baysor/processing/models/molecule_index.h"
 #include "baysor/processing/utils/utils.h"
 #include "baysor/utils/checkpoint_io.h"
@@ -13,6 +15,7 @@
 #include "baysor/utils/xoshiro.h"
 #include "baysor/utils/options.h"
 #include "baysor/utils/resource_estimate.h"
+#include "baysor/utils/thread_pool.h"
 
 #include <nlohmann/json.hpp>
 
@@ -181,6 +184,12 @@ private:
     std::ifstream in_;
     NbrHeader header_;
 };
+
+// Defined with the MRF graph loader below; phase 1 writes the second
+// (clustering) adjacency through it.
+void write_mrf_graph(const std::string& dir, int chunk_id, std::int64_t n_rows,
+                     double normalization_factor, const std::vector<std::int32_t>& src,
+                     const std::vector<std::int32_t>& dst, const std::vector<double>& lengths);
 
 std::int64_t count_ones(const std::vector<std::uint8_t>& flags) {
     return static_cast<std::int64_t>(
@@ -584,6 +593,8 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     AdjacencyResult<IdxT> edges =
         adjacency_list<IdxT>(std::move(pos), /*filter=*/false, /*n_mads=*/2.0,
                              /*k_adj=*/5, AdjacencyType::Auto);
+    const std::array<std::uint64_t, 4> after_confidence_adjacency =
+        global_xoshiro_rng().state();
     global_xoshiro_rng().set_state(saved_rng_state);
 
     // The exact bounding box of the chunk: the union over the chunks is the
@@ -693,6 +704,37 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     write_section(store_row.data(), n * static_cast<std::int64_t>(sizeof(std::int32_t)));
     out.flush();
     if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
+
+    // The graph stage rebuilds the adjacency after the confidence stage when
+    // duplicate points were jittered; that second draw is the graph the
+    // clustering sees. Write it next to the confidence graph so the MRF fit
+    // gets the monolith's graph. Without duplicate points the two graphs are
+    // equal and `.nbr` stays the only edge list.
+    std::vector<double>().swap(edges.edge_dists);
+    const std::string graph_path = chunk_mrf_graph_path(dir, chunk_id);
+    {
+        std::error_code ec;
+        fs::remove(graph_path, ec);
+    }
+    if (edges.normalize_rng_draws != 0) {
+        global_xoshiro_rng().set_state(after_confidence_adjacency);
+        AdjacencyResult<IdxT> clustering_edges =
+            adjacency_list<IdxT>(data.position_matrix(), /*filter=*/false, /*n_mads=*/2.0,
+                                 /*k_adj=*/5, AdjacencyType::Auto);
+        global_xoshiro_rng().set_state(saved_rng_state);
+        const std::int64_t n_clustering_edges =
+            static_cast<std::int64_t>(clustering_edges.edge_src.size());
+        std::vector<std::int32_t> clustering_src(static_cast<std::size_t>(n_clustering_edges));
+        std::vector<std::int32_t> clustering_dst(static_cast<std::size_t>(n_clustering_edges));
+        for (std::int64_t e = 0; e < n_clustering_edges; ++e) {
+            clustering_src[static_cast<std::size_t>(e)] =
+                static_cast<std::int32_t>(clustering_edges.edge_src[static_cast<std::size_t>(e)]);
+            clustering_dst[static_cast<std::size_t>(e)] =
+                static_cast<std::int32_t>(clustering_edges.edge_dst[static_cast<std::size_t>(e)]);
+        }
+        write_mrf_graph(dir, chunk_id, n, clustering_edges.normalization_factor,
+                        clustering_src, clustering_dst, clustering_edges.edge_dists);
+    }
 
     info.seconds = seconds_since(t0);
     return info;
@@ -901,6 +943,830 @@ bool decide_probabilities_in_memory(int mode, std::int64_t bytes, std::int64_t r
     return static_cast<double>(bytes + reserve) <= 0.5 * budget.available_bytes;
 }
 
+
+// ============================================================================
+// The synchronous MRF cluster-profile fit over the chunks
+// ============================================================================
+
+constexpr char kMrfInputMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'M', 'R', 'F', '\0', '\0', '\0'};
+constexpr std::int64_t kMrfInputHeaderBytes = 64;
+constexpr std::int32_t kMrfInputVersion = 1;
+
+/// The per-row inputs of the MRF fit, in the chunk's processing order: the
+/// gene id and the confidence phase 1/fit gave the molecule. The graph, the
+/// core flags and the store-row map come from `.nbr`.
+struct MrfInputHeader {
+    std::int32_t version = kMrfInputVersion;
+    std::int32_t chunk_id = 0;
+    std::int64_t n_rows = 0;
+    std::int64_t gene_offset = kMrfInputHeaderBytes;
+    std::int64_t confidence_offset = 0;
+};
+
+struct MrfInput {
+    std::int64_t n_rows = 0;
+    std::vector<std::int32_t> genes;
+    std::vector<double> confidence;
+};
+
+void write_mrf_input_header(std::ofstream& out, const MrfInputHeader& h) {
+    std::array<char, kMrfInputHeaderBytes> bytes{};
+    std::memcpy(bytes.data(), kMrfInputMagic, sizeof(kMrfInputMagic));
+    std::size_t off = sizeof(kMrfInputMagic);
+    auto put = [&](const void* p, std::size_t n) {
+        std::memcpy(bytes.data() + off, p, n);
+        off += n;
+    };
+    put(&h.version, sizeof(h.version));
+    put(&h.chunk_id, sizeof(h.chunk_id));
+    put(&h.n_rows, sizeof(h.n_rows));
+    put(&h.gene_offset, sizeof(h.gene_offset));
+    put(&h.confidence_offset, sizeof(h.confidence_offset));
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+}
+
+MrfInputHeader read_mrf_input_header(std::ifstream& in, const std::string& path) {
+    std::array<char, kMrfInputHeaderBytes> bytes{};
+    in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    if (!in || std::memcmp(bytes.data(), kMrfInputMagic, sizeof(kMrfInputMagic)) != 0) {
+        throw std::runtime_error("chunk fits: '" + path + "' is not an MRF input file");
+    }
+    MrfInputHeader h;
+    std::size_t off = sizeof(kMrfInputMagic);
+    auto get = [&](void* p, std::size_t n) {
+        std::memcpy(p, bytes.data() + off, n);
+        off += n;
+    };
+    get(&h.version, sizeof(h.version));
+    get(&h.chunk_id, sizeof(h.chunk_id));
+    get(&h.n_rows, sizeof(h.n_rows));
+    get(&h.gene_offset, sizeof(h.gene_offset));
+    get(&h.confidence_offset, sizeof(h.confidence_offset));
+    if (h.version != kMrfInputVersion || h.n_rows < 0)
+        throw std::runtime_error("chunk fits: '" + path + "' has an invalid header");
+    return h;
+}
+
+std::int64_t mrf_input_bytes(std::int64_t n_rows) {
+    return kMrfInputHeaderBytes + n_rows * (static_cast<std::int64_t>(sizeof(std::int32_t)) +
+                                            static_cast<std::int64_t>(sizeof(double)));
+}
+
+/// Write the gene/confidence input of one chunk from the store and the fitted
+/// confidence (`chunk-<id>.conf`, store row order).
+void write_mrf_input(const std::string& dir, int chunk_id) {
+    NbrFile nbr(chunk_nbr_path(dir, chunk_id));
+    const NbrHeader& h = nbr.header();
+    std::vector<std::int32_t> store_row;
+    nbr.read(h.row_offset, 0, h.n_rows, &store_row);
+
+    ChunkStore store(dir);
+    const MoleculeData data = store.load_chunk(chunk_id);
+    if (data.n_molecules() != h.n_rows)
+        throw std::runtime_error("chunk fits: the store row count of chunk " +
+                                 std::to_string(chunk_id) + " does not match its .nbr file");
+    std::ifstream conf_in(chunk_confidence_path(dir, chunk_id), std::ios::binary);
+    if (!conf_in)
+        throw std::runtime_error("chunk fits: the confidence of chunk " + std::to_string(chunk_id) +
+                                 " is not written yet");
+    std::vector<double> confidence(static_cast<std::size_t>(h.n_rows));
+    conf_in.read(reinterpret_cast<char*>(confidence.data()),
+                 static_cast<std::streamsize>(confidence.size() * sizeof(double)));
+    if (!conf_in)
+        throw std::runtime_error("chunk fits: truncated confidence of chunk " +
+                                 std::to_string(chunk_id));
+
+    std::vector<std::int32_t> genes(static_cast<std::size_t>(h.n_rows));
+    std::vector<double> ordered(static_cast<std::size_t>(h.n_rows));
+    for (std::int64_t j = 0; j < h.n_rows; ++j) {
+        const std::int64_t row = store_row[static_cast<std::size_t>(j)];
+        if (row < 0 || row >= h.n_rows)
+            throw std::runtime_error("chunk fits: a bad store row in chunk " +
+                                     std::to_string(chunk_id));
+        genes[static_cast<std::size_t>(j)] = data.gene[static_cast<std::size_t>(row)];
+        ordered[static_cast<std::size_t>(j)] = confidence[static_cast<std::size_t>(row)];
+    }
+
+    MrfInputHeader header;
+    header.chunk_id = chunk_id;
+    header.n_rows = h.n_rows;
+    header.confidence_offset = header.gene_offset +
+        h.n_rows * static_cast<std::int64_t>(sizeof(std::int32_t));
+    const std::string path = chunk_mrf_input_path(dir, chunk_id);
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
+    write_mrf_input_header(out, header);
+    out.write(reinterpret_cast<const char*>(genes.data()),
+              static_cast<std::streamsize>(genes.size() * sizeof(std::int32_t)));
+    out.write(reinterpret_cast<const char*>(ordered.data()),
+              static_cast<std::streamsize>(ordered.size() * sizeof(double)));
+    out.flush();
+    if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
+}
+
+/// Create the input file when it is missing or belongs to another store state.
+void ensure_mrf_input(const std::string& dir, int chunk_id, std::int64_t n_rows) {
+    const std::string path = chunk_mrf_input_path(dir, chunk_id);
+    std::error_code ec;
+    const auto size = fs::file_size(path, ec);
+    if (!ec && static_cast<std::int64_t>(size) == mrf_input_bytes(n_rows)) {
+        std::ifstream in(path, std::ios::binary);
+        const MrfInputHeader h = read_mrf_input_header(in, path);
+        if (h.chunk_id == chunk_id && h.n_rows == n_rows) return;
+    }
+    write_mrf_input(dir, chunk_id);
+}
+
+MrfInput read_mrf_input(const std::string& dir, int chunk_id, std::int64_t n_rows) {
+    const std::string path = chunk_mrf_input_path(dir, chunk_id);
+    std::ifstream in(path, std::ios::binary);
+    if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
+    const MrfInputHeader h = read_mrf_input_header(in, path);
+    if (h.chunk_id != chunk_id || h.n_rows != n_rows)
+        throw std::runtime_error("chunk fits: '" + path + "' does not match the chunk");
+    MrfInput input;
+    input.n_rows = n_rows;
+    input.genes.resize(static_cast<std::size_t>(n_rows));
+    input.confidence.resize(static_cast<std::size_t>(n_rows));
+    in.seekg(h.gene_offset);
+    in.read(reinterpret_cast<char*>(input.genes.data()),
+            static_cast<std::streamsize>(input.genes.size() * sizeof(std::int32_t)));
+    in.seekg(h.confidence_offset);
+    in.read(reinterpret_cast<char*>(input.confidence.data()),
+            static_cast<std::streamsize>(input.confidence.size() * sizeof(double)));
+    if (!in) throw std::runtime_error("chunk fits: truncated MRF input '" + path + "'");
+    return input;
+}
+
+constexpr char kMrfGraphMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'M', 'G', 'R', 'A', 'P', 'H'};
+constexpr std::int64_t kMrfGraphHeaderBytes = 64;
+constexpr std::int32_t kMrfGraphVersion = 1;
+
+/// The second unfiltered adjacency of phase 1: today's graph stage rebuilds
+/// the graph after the confidence stage's duplicate-point jitter when the
+/// input has duplicate coordinates, and that second draw is the graph the
+/// clustering actually sees. The file is written only then; without duplicate
+/// points the first adjacency is the second one and `.nbr` is used.
+struct MrfGraphHeader {
+    std::int32_t version = kMrfGraphVersion;
+    std::int32_t chunk_id = 0;
+    std::int64_t n_rows = 0;
+    std::int64_t n_edges = 0;
+    double normalization_factor = 1.0;
+};
+
+void write_mrf_graph(const std::string& dir, int chunk_id, std::int64_t n_rows,
+                     double normalization_factor, const std::vector<std::int32_t>& src,
+                     const std::vector<std::int32_t>& dst, const std::vector<double>& lengths) {
+    if (src.size() != dst.size() || src.size() != lengths.size())
+        throw std::runtime_error("chunk fits: the MRF graph edge arrays differ in size");
+    std::array<char, kMrfGraphHeaderBytes> bytes{};
+    std::memcpy(bytes.data(), kMrfGraphMagic, sizeof(kMrfGraphMagic));
+    MrfGraphHeader header;
+    header.chunk_id = chunk_id;
+    header.n_rows = n_rows;
+    header.n_edges = static_cast<std::int64_t>(src.size());
+    header.normalization_factor = normalization_factor;
+    std::size_t off = sizeof(kMrfGraphMagic);
+    auto put = [&](const void* p, std::size_t n) {
+        std::memcpy(bytes.data() + off, p, n);
+        off += n;
+    };
+    put(&header.version, sizeof(header.version));
+    put(&header.chunk_id, sizeof(header.chunk_id));
+    put(&header.n_rows, sizeof(header.n_rows));
+    put(&header.n_edges, sizeof(header.n_edges));
+    put(&header.normalization_factor, sizeof(header.normalization_factor));
+
+    const std::string path = chunk_mrf_graph_path(dir, chunk_id);
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    if (!src.empty()) {
+        out.write(reinterpret_cast<const char*>(src.data()),
+                  static_cast<std::streamsize>(src.size() * sizeof(std::int32_t)));
+        out.write(reinterpret_cast<const char*>(dst.data()),
+                  static_cast<std::streamsize>(dst.size() * sizeof(std::int32_t)));
+        out.write(reinterpret_cast<const char*>(lengths.data()),
+                  static_cast<std::streamsize>(lengths.size() * sizeof(double)));
+    }
+    out.flush();
+    if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
+}
+
+/// True when the phase-1 second graph is present.
+bool has_mrf_graph(const std::string& dir, int chunk_id) {
+    std::error_code ec;
+    return fs::is_regular_file(chunk_mrf_graph_path(dir, chunk_id), ec);
+}
+
+/// The filtered MRF graph of one chunk and its core flags.
+template <class IdxT>
+struct MrfChunkGraph {
+    std::int64_t n_rows = 0;
+    std::int64_t n_edges = 0;
+    std::vector<std::uint8_t> core;
+    MoleculeGraph<IdxT> graph;
+};
+
+/// Load the unfiltered phase-1 graph, apply the piece's long-edge threshold in
+/// the chunk's normalised units and build the weighted graph today's graph
+/// stage hands to the clustering.
+template <class IdxT>
+MrfChunkGraph<IdxT> load_mrf_graph(const std::string& dir, const ChunkPhase1Info& info,
+                                   const ChunkQuantiles& quantiles,
+                                   bool prefer_second_graph = true) {
+    NbrFile file(chunk_nbr_path(dir, info.chunk_id));
+    const NbrHeader& h = file.header();
+    MrfChunkGraph<IdxT> out;
+    out.n_rows = h.n_rows;
+    file.read(h.core_offset, 0, h.n_rows, &out.core);
+    std::vector<std::int32_t> src, dst;
+    std::vector<double> lengths;
+    std::int64_t n_edges = h.n_edges;
+    if (prefer_second_graph && has_mrf_graph(dir, info.chunk_id)) {
+        const std::string path = chunk_mrf_graph_path(dir, info.chunk_id);
+        std::ifstream in(path, std::ios::binary);
+        if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
+        std::array<char, kMrfGraphHeaderBytes> bytes{};
+        in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        if (!in || std::memcmp(bytes.data(), kMrfGraphMagic, sizeof(kMrfGraphMagic)) != 0)
+            throw std::runtime_error("chunk fits: '" + path + "' is not an MRF graph file");
+        MrfGraphHeader gh;
+        std::size_t off = sizeof(kMrfGraphMagic);
+        auto get = [&](void* p, std::size_t n) {
+            std::memcpy(p, bytes.data() + off, n);
+            off += n;
+        };
+        get(&gh.version, sizeof(gh.version));
+        get(&gh.chunk_id, sizeof(gh.chunk_id));
+        get(&gh.n_rows, sizeof(gh.n_rows));
+        get(&gh.n_edges, sizeof(gh.n_edges));
+        get(&gh.normalization_factor, sizeof(gh.normalization_factor));
+        if (gh.version != kMrfGraphVersion || gh.chunk_id != info.chunk_id ||
+            gh.n_rows != h.n_rows || gh.n_edges < 0)
+            throw std::runtime_error("chunk fits: '" + path + "' does not match the chunk");
+        n_edges = gh.n_edges;
+        src.resize(static_cast<std::size_t>(n_edges));
+        dst.resize(static_cast<std::size_t>(n_edges));
+        lengths.resize(static_cast<std::size_t>(n_edges));
+        in.read(reinterpret_cast<char*>(src.data()),
+                static_cast<std::streamsize>(src.size() * sizeof(std::int32_t)));
+        in.read(reinterpret_cast<char*>(dst.data()),
+                static_cast<std::streamsize>(dst.size() * sizeof(std::int32_t)));
+        in.read(reinterpret_cast<char*>(lengths.data()),
+                static_cast<std::streamsize>(lengths.size() * sizeof(double)));
+        if (!in) throw std::runtime_error("chunk fits: truncated MRF graph '" + path + "'");
+    } else {
+        file.read(h.src_offset, 0, h.n_edges, &src);
+        file.read(h.dst_offset, 0, h.n_edges, &dst);
+        file.read(h.length_offset, 0, h.n_edges, &lengths);
+    }
+
+    const double ratio = quantiles.normalization_factor / info.normalization_factor;
+    const double threshold = quantiles.long_edge_threshold_log + std::log10(ratio);
+    const double min_edge_length = quantiles.min_edge_length * ratio;
+    std::int64_t kept = 0;
+    auto log_dist = [](double d) { return std::log10(std::max(d, 1e-30)); };
+    for (std::int64_t e = 0; e < n_edges; ++e) {
+        if (log_dist(lengths[static_cast<std::size_t>(e)]) < threshold) {
+            src[static_cast<std::size_t>(kept)] = src[static_cast<std::size_t>(e)];
+            dst[static_cast<std::size_t>(kept)] = dst[static_cast<std::size_t>(e)];
+            lengths[static_cast<std::size_t>(kept)] = lengths[static_cast<std::size_t>(e)];
+            ++kept;
+        }
+    }
+    src.resize(static_cast<std::size_t>(kept));
+    dst.resize(static_cast<std::size_t>(kept));
+    lengths.resize(static_cast<std::size_t>(kept));
+    out.n_edges = kept;
+    if (kept > 0) {
+        if constexpr (std::is_same<IdxT, std::int32_t>::value) {
+            out.graph = MoleculeGraph<IdxT>::from_sorted_edges_with_distances(
+                src.data(), dst.data(), lengths.data(), min_edge_length, kept, h.n_rows);
+        } else {
+            std::vector<IdxT> wide_src(src.begin(), src.end());
+            std::vector<IdxT> wide_dst(dst.begin(), dst.end());
+            out.graph = MoleculeGraph<IdxT>::from_sorted_edges_with_distances(
+                wide_src.data(), wide_dst.data(), lengths.data(), min_edge_length, kept, h.n_rows);
+        }
+    }
+    return out;
+}
+
+/// The new probabilities from the current profiles exactly as
+/// cluster_molecules_on_mrf() computes them (same order, same 16-bit neighbour
+/// copy), for one chunk's rows. `probs` is n_clusters x n_rows, cluster fastest.
+template <class IdxT>
+struct MrfEpochStats {
+    double max_diff = 0.0;
+    std::int64_t changed = 0;
+    std::int64_t above_tol = 0;
+};
+
+template <class IdxT>
+MrfEpochStats<IdxT> mrf_e_step(const MrfInput& input, const MrfChunkGraph<IdxT>& chunk,
+                               const Eigen::MatrixXd& exprs, int n_clusters,
+                               double mrf_weight, double tolerance, float* probs) {
+    const std::int64_t n_mols = input.n_rows;
+    MrfEpochStats<IdxT> stats;
+    if (n_mols == 0) return stats;
+
+    constexpr double copy_levels = std::numeric_limits<std::uint16_t>::max();
+    constexpr size_t conf_slots = sizeof(double) / sizeof(std::uint16_t);
+    const size_t rec_len = conf_slots +
+        (static_cast<size_t>(n_clusters) + conf_slots - 1) / conf_slots * conf_slots;
+    std::vector<std::uint16_t> nbr_recs(rec_len * static_cast<size_t>(n_mols));
+    parallel_for_static(0, n_mols, [&](std::int64_t i) {
+        std::memcpy(nbr_recs.data() + static_cast<size_t>(i) * rec_len,
+                    &input.confidence[static_cast<std::size_t>(i)], sizeof(double));
+        std::uint16_t* out = nbr_recs.data() + static_cast<size_t>(i) * rec_len + conf_slots;
+        for (int k = 0; k < n_clusters; ++k)
+            out[k] = detail::mrf_quantise(probs[static_cast<std::size_t>(i) * n_clusters + k]);
+    });
+
+    constexpr std::int64_t mol_chunk = 512;
+    const std::int64_t n_chunks = (n_mols + mol_chunk - 1) / mol_chunk;
+    std::vector<double> chunk_max_diff(static_cast<size_t>(n_chunks), 0.0);
+    std::vector<std::int64_t> chunk_changed(static_cast<size_t>(n_chunks), 0);
+    std::vector<std::int64_t> chunk_above_tol(static_cast<size_t>(n_chunks), 0);
+    std::vector<std::vector<double>> new_probs(
+        static_cast<size_t>(thread_pool_size()), std::vector<double>(static_cast<size_t>(n_clusters)));
+    std::vector<std::vector<double>> nb_weights(static_cast<size_t>(thread_pool_size()));
+    std::vector<std::vector<IdxT>> nb_ids_scratch(static_cast<size_t>(thread_pool_size()));
+    const bool compact_graph = chunk.graph.is_compact();
+
+    run_parallel_chunks(0, n_mols, mol_chunk, Scheduling::Dynamic,
+                        [&](std::int64_t begin, std::int64_t end, int worker) {
+        double chunk_max = 0.0;
+        std::int64_t chunk_n_changed = 0;
+        std::int64_t chunk_n_above = 0;
+        std::vector<double>& p_new = new_probs[static_cast<size_t>(worker)];
+        std::vector<double>& nb_wt_buf = nb_weights[static_cast<size_t>(worker)];
+        std::vector<IdxT>& nb_id_buf = nb_ids_scratch[static_cast<size_t>(worker)];
+        typename MoleculeGraph<IdxT>::Cursor graph_cursor;
+        if (compact_graph) {
+            graph_cursor = chunk.graph.cursor(begin);
+            const auto need = static_cast<std::size_t>(chunk.graph.max_degree());
+            if (nb_wt_buf.size() < need) nb_wt_buf.resize(need);
+            if (nb_id_buf.size() < need) nb_id_buf.resize(need);
+        }
+        for (std::int64_t i = begin; i < end; ++i) {
+            const int g0 = input.genes[static_cast<std::size_t>(i)] - 1;
+            const IdxT* nb_ids = nullptr;
+            double* nb_wt = nullptr;
+            std::int64_t n_nb = 0;
+            if (compact_graph) {
+                nb_wt = nb_wt_buf.data();
+                IdxT* ids = nb_id_buf.data();
+                chunk.graph.for_each_neighbor(i, graph_cursor, [&](IdxT nb, double w) {
+                    double nb_conf;
+                    std::memcpy(&nb_conf, nbr_recs.data() + static_cast<size_t>(nb) * rec_len,
+                                sizeof(double));
+                    ids[n_nb] = nb;
+                    nb_wt[n_nb] = w * nb_conf;
+                    ++n_nb;
+                });
+                chunk.graph.advance(graph_cursor, i);
+                nb_ids = ids;
+            } else {
+                const AdjList<IdxT>& plain = chunk.graph.plain_list();
+                const std::int64_t start = plain.indptr[i];
+                const std::int64_t finish = plain.indptr[i + 1];
+                nb_ids = plain.indices.data() + start;
+                const double* wt = plain.weights.data() + start;
+                n_nb = finish - start;
+                if (nb_wt_buf.size() < static_cast<std::size_t>(n_nb))
+                    nb_wt_buf.resize(static_cast<std::size_t>(n_nb));
+                nb_wt = nb_wt_buf.data();
+                for (std::int64_t j = 0; j < n_nb; ++j) {
+                    double nb_conf;
+                    std::memcpy(&nb_conf,
+                                nbr_recs.data() + static_cast<size_t>(nb_ids[j]) * rec_len,
+                                sizeof(double));
+                    nb_wt[j] = wt[j] * nb_conf;
+                }
+            }
+
+            double col_sum = 0.0;
+            for (int k = 0; k < n_clusters; ++k) {
+                double c_d = 0.0;
+                for (std::int64_t j = 0; j < n_nb; ++j) {
+                    const std::uint16_t level = nbr_recs[
+                        static_cast<size_t>(nb_ids[j]) * rec_len + conf_slots +
+                        static_cast<size_t>(k)];
+                    c_d += nb_wt[j] * level;
+                }
+                const double mrf_prior = std::exp(mrf_weight * (c_d / copy_levels));
+                const double expr_ll = (g0 >= 0) ? exprs(k, g0) : 1.0;
+                p_new[static_cast<size_t>(k)] = expr_ll * mrf_prior;
+                col_sum += p_new[static_cast<size_t>(k)];
+            }
+            if (col_sum > 1e-100) {
+                for (int k = 0; k < n_clusters; ++k)
+                    p_new[static_cast<size_t>(k)] /= col_sum;
+            } else {
+                for (int k = 0; k < n_clusters; ++k)
+                    p_new[static_cast<size_t>(k)] = 1.0 / n_clusters;
+            }
+
+            const double conf = input.confidence[static_cast<std::size_t>(i)];
+            double mol_max = 0.0;
+            for (int k = 0; k < n_clusters; ++k) {
+                const double new_p = p_new[static_cast<size_t>(k)];
+                const double old_p = probs[static_cast<std::size_t>(i) * n_clusters + k];
+                const double d = std::abs(new_p - old_p) * conf;
+                if (d > mol_max) mol_max = d;
+                probs[static_cast<std::size_t>(i) * n_clusters + k] = static_cast<float>(new_p);
+            }
+            if (mol_max > chunk_max) chunk_max = mol_max;
+            if (mol_max > 1e-7) ++chunk_n_changed;
+            if (mol_max >= tolerance) ++chunk_n_above;
+        }
+        const size_t chunk = static_cast<size_t>(begin / mol_chunk);
+        chunk_max_diff[chunk] = chunk_max;
+        chunk_changed[chunk] = chunk_n_changed;
+        chunk_above_tol[chunk] = chunk_n_above;
+    });
+
+    for (std::int64_t c = 0; c < n_chunks; ++c) {
+        stats.max_diff = std::max(stats.max_diff, chunk_max_diff[static_cast<size_t>(c)]);
+        stats.changed += chunk_changed[static_cast<size_t>(c)];
+        stats.above_tol += chunk_above_tol[static_cast<size_t>(c)];
+    }
+    return stats;
+}
+
+/// Initialize n_clusters x n_rows probabilities from the profiles, exactly like
+/// cluster_molecules_on_mrf()'s init_assignment_probs_inner.
+void initialize_mrf_probs(const MrfInput& input, const Eigen::MatrixXd& exprs,
+                          int n_clusters, float* probs) {
+    for (std::int64_t i = 0; i < input.n_rows; ++i) {
+        const int g0 = input.genes[static_cast<std::size_t>(i)] - 1;
+        double col_sum = 0.0;
+        for (int k = 0; k < n_clusters; ++k) {
+            const double p = (g0 >= 0) ? exprs(k, g0) : (1.0 / n_clusters);
+            probs[static_cast<std::size_t>(i) * n_clusters + k] = static_cast<float>(p);
+            col_sum += p;
+        }
+        if (col_sum > 1e-100)
+            for (int k = 0; k < n_clusters; ++k)
+                probs[static_cast<std::size_t>(i) * n_clusters + k] /= col_sum;
+        else
+            for (int k = 0; k < n_clusters; ++k)
+                probs[static_cast<std::size_t>(i) * n_clusters + k] = 1.0 / n_clusters;
+    }
+}
+
+/// Add the core molecules' confidence-weighted probabilities to the profile
+/// sums, in molecule order (the order of the monolith's gene-wise M-step).
+void accumulate_profile_sums(const MrfInput& input, const std::vector<std::uint8_t>* core,
+                             const float* probs, int n_clusters, Eigen::MatrixXd* sums) {
+    for (std::int64_t i = 0; i < input.n_rows; ++i) {
+        if (core != nullptr && !(*core)[static_cast<std::size_t>(i)]) continue;
+        const int g0 = input.genes[static_cast<std::size_t>(i)] - 1;
+        if (g0 < 0) continue;
+        const double conf = input.confidence[static_cast<std::size_t>(i)];
+        for (int k = 0; k < n_clusters; ++k)
+            (*sums)(k, g0) += conf * probs[static_cast<std::size_t>(i) * n_clusters + k];
+    }
+}
+
+/// The M-step of cluster_molecules_on_mrf(): pseudocount smoothing during the
+/// iterations, plain row normalisation for the final profiles.
+void mrf_m_step(Eigen::MatrixXd* exprs, const Eigen::MatrixXd& sums, bool pseudocount) {
+    *exprs = sums;
+    for (int k = 0; k < exprs->rows(); ++k) {
+        const double row_sum = exprs->row(k).sum();
+        const double norm = pseudocount ? row_sum + 1.0 : row_sum;
+        if (!pseudocount && !(row_sum > 0)) continue;
+        for (int g = 0; g < exprs->cols(); ++g) {
+            (*exprs)(k, g) = pseudocount ? ((*exprs)(k, g) + 1.0) / norm
+                                         : (*exprs)(k, g) / norm;
+        }
+    }
+}
+
+void write_chunk_labels(const std::string& dir, int chunk_id, const MrfInput& input,
+                        const std::vector<std::int32_t>& store_row, const float* probs,
+                        int n_clusters) {
+    std::vector<std::int32_t> labels(static_cast<std::size_t>(input.n_rows));
+    for (std::int64_t i = 0; i < input.n_rows; ++i) {
+        int best_k = 0;
+        float best_p = probs[static_cast<std::size_t>(i) * n_clusters];
+        for (int k = 1; k < n_clusters; ++k) {
+            const float p = probs[static_cast<std::size_t>(i) * n_clusters + k];
+            if (p > best_p) { best_p = p; best_k = k; }
+        }
+        labels[static_cast<std::size_t>(store_row[static_cast<std::size_t>(i)])] = best_k + 1;
+    }
+    const std::string path = chunk_labels_path(dir, chunk_id);
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
+    out.write(reinterpret_cast<const char*>(labels.data()),
+              static_cast<std::streamsize>(labels.size() * sizeof(std::int32_t)));
+    out.flush();
+    if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
+}
+
+std::vector<int> gene_names_to_ids(const std::vector<std::string>& gene_names);
+
+/// Result of one profile fit over a list of chunks (shared piece or one chunk).
+struct ProfileFitResult {
+    std::vector<Eigen::MatrixXd> trajectory;
+    int iterations = 0;
+    bool probabilities_in_memory = true;
+    std::int64_t bytes_per_iteration = 0;
+    std::int64_t bytes_read = 0;
+    std::int64_t bytes_written = 0;
+};
+
+/// The synchronous EM over `chunks`. `quantiles` are the piece's when the
+/// chunks share parameters, the chunk's own in the independent mode, where
+/// `all_rows_core` also makes the halo rows part of the fit.
+template <class IdxT>
+ProfileFitResult fit_profile_chunks(const std::string& dir,
+                                    const std::vector<ChunkPhase1Info>& chunks,
+                                    const ChunkQuantiles& quantiles,
+                                    const std::vector<std::string>& gene_names,
+                                    const ChunkFitOptions& options,
+                                    bool all_rows_core) {
+    ProfileFitResult result;
+    const int n_clusters = options.n_clusters;
+    const int n_genes = static_cast<int>(gene_names.size());
+    if (n_clusters <= 1 || n_genes <= 0 || chunks.empty()) return result;
+    const int dense_max = options.dense_whitening_max_genes > 0
+        ? options.dense_whitening_max_genes : ica_dense_whitening_max_genes;
+    const bool dense = n_genes <= dense_max;
+    // A piece that is one chunk sees the graph stage's second (post-jitter)
+    // adjacency; a piece cut into several chunks uses the confidence graph of
+    // `.nbr`, which is the graph the shared thresholds were measured on.
+    const bool second_graph = all_rows_core || chunks.size() == 1;
+
+    std::int64_t total_rows = 0;
+    std::int64_t n_core = 0;
+    for (const auto& info : chunks) {
+        total_rows += info.rows;
+        n_core += all_rows_core ? info.rows : info.core_rows;
+        ensure_mrf_input(dir, info.chunk_id, info.rows);
+    }
+    const std::int64_t probs_bytes = total_rows * n_clusters *
+                                     static_cast<std::int64_t>(sizeof(float));
+    const bool in_memory = decide_probabilities_in_memory(
+        options.profile_probabilities_in_memory, probs_bytes, options.memory_reserve_bytes);
+    result.probabilities_in_memory = in_memory;
+
+    // ---------------------------------------------------- the gene-pair start
+    Eigen::MatrixXd dense_matrix;
+    Eigen::SparseMatrix<double> sparse_matrix;
+    bool first_part = true;
+    for (const auto& info : chunks) {
+        MrfInput input = read_mrf_input(dir, info.chunk_id, info.rows);
+        MrfChunkGraph<IdxT> chunk = load_mrf_graph<IdxT>(dir, info, quantiles, second_graph);
+        const std::vector<std::uint8_t>* core = all_rows_core ? nullptr : &chunk.core;
+        if (dense) {
+            Eigen::MatrixXd part = detail::dense_gene_pair_weights<IdxT>(
+                input.genes, input.confidence, chunk.graph, core, 0.95, n_genes);
+            if (first_part) dense_matrix = std::move(part);
+            else dense_matrix += part;
+        } else {
+            Eigen::SparseMatrix<double> part = detail::sparse_gene_pair_weights<IdxT>(
+                input.genes, input.confidence, chunk.graph, core, 0.95, n_genes);
+            if (first_part) sparse_matrix = std::move(part);
+            else sparse_matrix += part;
+        }
+        first_part = false;
+    }
+    Eigen::MatrixXd exprs;
+    if (dense) {
+        detail::normalize_gene_pair_weights(&dense_matrix);
+        exprs = detail::ica_initial_profiles(dense_matrix, gene_names_to_ids(gene_names),
+                                             n_clusters, options.verbose);
+        dense_matrix = Eigen::MatrixXd();
+    } else {
+        const std::vector<double> sum_weight = detail::sparse_gene_pair_sum_weight(sparse_matrix);
+        detail::normalize_gene_pair_weights(&sparse_matrix, sum_weight);
+        exprs = detail::ica_initial_profiles(sparse_matrix, gene_names_to_ids(gene_names),
+                                             n_clusters, options.verbose);
+        Eigen::SparseMatrix<double>().swap(sparse_matrix);
+    }
+    release_free_heap();
+    if (exprs.size() == 0)
+        exprs = detail::hash_initial_profiles(gene_names_to_ids(gene_names), n_clusters);
+
+    // ------------------------------------------------ initial probabilities
+    std::vector<std::vector<float>> memory_probs;
+    if (in_memory) memory_probs.resize(chunks.size());
+    std::vector<float> file_probs;
+    for (std::size_t c = 0; c < chunks.size(); ++c) {
+        const ChunkPhase1Info& info = chunks[c];
+        MrfInput input = read_mrf_input(dir, info.chunk_id, info.rows);
+        std::vector<float>* probs = in_memory ? &memory_probs[c] : &file_probs;
+        probs->resize(static_cast<std::size_t>(info.rows) * n_clusters);
+        initialize_mrf_probs(input, exprs, n_clusters, probs->data());
+        if (!in_memory) {
+            const std::string path = chunk_mrf_probabilities_path(dir, info.chunk_id);
+            std::ofstream out(path, std::ios::binary | std::ios::trunc);
+            if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
+            out.write(reinterpret_cast<const char*>(probs->data()),
+                      static_cast<std::streamsize>(probs->size() * sizeof(float)));
+            out.flush();
+            if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
+        }
+    }
+
+    constexpr int stop_window = 21;
+    const int max_iters = options.cluster_max_iters > 0
+        ? options.cluster_max_iters
+        : static_cast<int>(std::max<std::int64_t>(10000, n_core / 200));
+    std::vector<std::int64_t> above_tol_counts;
+    above_tol_counts.reserve(static_cast<std::size_t>(max_iters));
+    Eigen::MatrixXd sums = Eigen::MatrixXd::Zero(n_clusters, n_genes);
+    bool converged = false;
+
+    for (int iter = 0; iter < max_iters; ++iter) {
+        result.trajectory.push_back(exprs);
+        sums.setZero();
+        MrfEpochStats<IdxT> total;
+        for (std::size_t c = 0; c < chunks.size(); ++c) {
+            const ChunkPhase1Info& info = chunks[c];
+            MrfInput input = read_mrf_input(dir, info.chunk_id, info.rows);
+            MrfChunkGraph<IdxT> chunk = load_mrf_graph<IdxT>(dir, info, quantiles, second_graph);
+            std::vector<float> file_probs;
+            float* probs = nullptr;
+            if (in_memory) {
+                probs = memory_probs[c].data();
+            } else {
+                const std::string path = chunk_mrf_probabilities_path(dir, info.chunk_id);
+                file_probs.resize(static_cast<std::size_t>(info.rows) * n_clusters);
+                std::ifstream in(path, std::ios::binary);
+                if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
+                in.read(reinterpret_cast<char*>(file_probs.data()),
+                        static_cast<std::streamsize>(file_probs.size() * sizeof(float)));
+                if (!in) throw std::runtime_error("chunk fits: truncated '" + path + "'");
+                probs = file_probs.data();
+            }
+            const MrfEpochStats<IdxT> stats = mrf_e_step<IdxT>(
+                input, chunk, exprs, n_clusters, options.cluster_mrf_weight,
+                options.cluster_tolerance, probs);
+            total.max_diff = std::max(total.max_diff, stats.max_diff);
+            total.changed += stats.changed;
+            total.above_tol += stats.above_tol;
+            const std::vector<std::uint8_t>* core = all_rows_core ? nullptr : &chunk.core;
+            accumulate_profile_sums(input, core, probs, n_clusters, &sums);
+            if (!in_memory) {
+                const std::string path = chunk_mrf_probabilities_path(dir, info.chunk_id);
+                std::ofstream out(path, std::ios::binary | std::ios::trunc);
+                if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
+                out.write(reinterpret_cast<const char*>(probs),
+                          static_cast<std::streamsize>(file_probs.size() * sizeof(float)));
+                out.flush();
+                if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
+            }
+        }
+        mrf_m_step(&exprs, sums, /*pseudocount=*/true);
+        result.iterations = iter + 1;
+        above_tol_counts.push_back(total.above_tol);
+        if (options.verbose) {
+            spdlog::info("Profile iteration {}: max_diff={:.4f}, share_above_tol={:.2e}, "
+                         "change_frac={:.4f}.", iter + 1, total.max_diff,
+                         static_cast<double>(total.above_tol) / static_cast<double>(n_core),
+                         static_cast<double>(total.changed) / static_cast<double>(n_core));
+        }
+        if (detail::mrf_quantile_stop_reached(above_tol_counts, n_core, stop_window)) {
+            converged = true;
+            if (options.log)
+                spdlog::info("Chunk profile fit converged after {} iterations. Max diff: {:.4f}. "
+                             "Share changed by >= {}: {:.2e}.", result.iterations, total.max_diff,
+                             options.cluster_tolerance,
+                             static_cast<double>(total.above_tol) / static_cast<double>(n_core));
+            break;
+        }
+    }
+    if (!converged && options.log)
+        spdlog::info("Chunk profile fit stopped at the iteration cap ({}). Share changed by >= {}: "
+                     "{:.2e}.", result.iterations, options.cluster_tolerance,
+                     above_tol_counts.empty() ? 0.0 :
+                     static_cast<double>(above_tol_counts.back()) / static_cast<double>(n_core));
+    // The final profiles without the pseudocount, exactly as the monolith.
+    mrf_m_step(&exprs, sums, /*pseudocount=*/false);
+
+    // --------------------------------------------------- labels and I/O stats
+    std::int64_t read_per_iter = 0;
+    std::int64_t write_per_iter = 0;
+    for (const auto& info : chunks) {
+        std::error_code ec;
+        read_per_iter += static_cast<std::int64_t>(fs::file_size(
+            chunk_nbr_path(dir, info.chunk_id), ec));
+        read_per_iter += static_cast<std::int64_t>(fs::file_size(
+            chunk_mrf_input_path(dir, info.chunk_id), ec));
+        if (second_graph && has_mrf_graph(dir, info.chunk_id)) {
+            read_per_iter += static_cast<std::int64_t>(fs::file_size(
+                chunk_mrf_graph_path(dir, info.chunk_id), ec));
+        }
+        if (!in_memory) {
+            const auto size = static_cast<std::int64_t>(fs::file_size(
+                chunk_mrf_probabilities_path(dir, info.chunk_id), ec));
+            read_per_iter += size;
+            write_per_iter += size;
+        }
+    }
+    result.bytes_per_iteration = read_per_iter + write_per_iter;
+    result.bytes_read = read_per_iter * result.iterations;
+    result.bytes_written = write_per_iter * result.iterations;
+
+    for (std::size_t c = 0; c < chunks.size(); ++c) {
+        const ChunkPhase1Info& info = chunks[c];
+        MrfInput input = read_mrf_input(dir, info.chunk_id, info.rows);
+        NbrFile nbr(chunk_nbr_path(dir, info.chunk_id));
+        std::vector<std::int32_t> store_row;
+        nbr.read(nbr.header().row_offset, 0, nbr.header().n_rows, &store_row);
+        std::vector<float> file_probs;
+        float* probs = nullptr;
+        if (in_memory) {
+            probs = memory_probs[c].data();
+        } else {
+            const std::string path = chunk_mrf_probabilities_path(dir, info.chunk_id);
+            file_probs.resize(static_cast<std::size_t>(info.rows) * n_clusters);
+            std::ifstream in(path, std::ios::binary);
+            if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
+            in.read(reinterpret_cast<char*>(file_probs.data()),
+                    static_cast<std::streamsize>(file_probs.size() * sizeof(float)));
+            if (!in) throw std::runtime_error("chunk fits: truncated '" + path + "'");
+            probs = file_probs.data();
+        }
+        write_chunk_labels(dir, info.chunk_id, input, store_row, probs, n_clusters);
+        if (!options.keep_probabilities) {
+            std::error_code ec;
+            fs::remove(chunk_mrf_probabilities_path(dir, info.chunk_id), ec);
+            fs::remove(chunk_labels_path(dir, info.chunk_id), ec);
+        }
+    }
+    return result;
+}
+
+std::vector<int> gene_names_to_ids(const std::vector<std::string>& gene_names) {
+    std::vector<int> ids(gene_names.size());
+    for (std::size_t i = 0; i < ids.size(); ++i) ids[i] = static_cast<int>(i) + 1;
+    return ids;
+}
+
+/// The piece's dense gene-pair matrix, for the single-chunk control.
+template <class IdxT>
+Eigen::MatrixXd chunk_gene_pair_matrix_dense_impl(
+    const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
+    const ChunkQuantiles& quantiles, int dense_whitening_max_genes) {
+    if (chunks.empty()) return {};
+    for (const auto& info : chunks) ensure_mrf_input(dir, info.chunk_id, info.rows);
+    int n_genes = 0;
+    for (const auto& info : chunks) {
+        const MrfInput input = read_mrf_input(dir, info.chunk_id, info.rows);
+        for (int g : input.genes) n_genes = std::max(n_genes, g);
+    }
+    if (n_genes > dense_whitening_max_genes)
+        throw std::invalid_argument("chunk fits: the gene-pair matrix is too large to be dense");
+    Eigen::MatrixXd matrix;
+    bool first_part = true;
+    for (const auto& info : chunks) {
+        MrfInput input = read_mrf_input(dir, info.chunk_id, info.rows);
+        MrfChunkGraph<IdxT> chunk = load_mrf_graph<IdxT>(dir, info, quantiles);
+        Eigen::MatrixXd part = detail::dense_gene_pair_weights<IdxT>(
+            input.genes, input.confidence, chunk.graph, &chunk.core, 0.95, n_genes);
+        if (first_part) matrix = std::move(part);
+        else matrix += part;
+        first_part = false;
+    }
+    detail::normalize_gene_pair_weights(&matrix);
+    return matrix;
+}
+
+template <class IdxT>
+Eigen::SparseMatrix<double> chunk_gene_pair_matrix_sparse_impl(
+    const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
+    const ChunkQuantiles& quantiles) {
+    if (chunks.empty()) return {};
+    for (const auto& info : chunks) ensure_mrf_input(dir, info.chunk_id, info.rows);
+    int n_genes = 0;
+    for (const auto& info : chunks) {
+        const MrfInput input = read_mrf_input(dir, info.chunk_id, info.rows);
+        for (int g : input.genes) n_genes = std::max(n_genes, g);
+    }
+    Eigen::SparseMatrix<double> matrix;
+    bool first_part = true;
+    for (const auto& info : chunks) {
+        MrfInput input = read_mrf_input(dir, info.chunk_id, info.rows);
+        MrfChunkGraph<IdxT> chunk = load_mrf_graph<IdxT>(dir, info, quantiles);
+        Eigen::SparseMatrix<double> part = detail::sparse_gene_pair_weights<IdxT>(
+            input.genes, input.confidence, chunk.graph, &chunk.core, 0.95, n_genes);
+        if (first_part) matrix = std::move(part);
+        else matrix += part;
+        first_part = false;
+    }
+    const std::vector<double> sum_weight = detail::sparse_gene_pair_sum_weight(matrix);
+    detail::normalize_gene_pair_weights(&matrix, sum_weight);
+    return matrix;
+}
+
 int round_share(std::int64_t part, std::int64_t whole, int total) {
     if (whole <= 0 || total <= 0) return std::max(total, 1);
     const long double scaled = static_cast<long double>(total) *
@@ -1080,12 +1946,52 @@ std::string chunk_probabilities_path(const std::string& dir, int chunk_id) {
     return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".probs")).string();
 }
 
+std::string chunk_mrf_input_path(const std::string& dir, int chunk_id) {
+    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".mrf")).string();
+}
+
+std::string chunk_mrf_graph_path(const std::string& dir, int chunk_id) {
+    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".mgraph")).string();
+}
+
+std::string chunk_mrf_probabilities_path(const std::string& dir, int chunk_id) {
+    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".mrfprobs")).string();
+}
+
+std::string chunk_labels_path(const std::string& dir, int chunk_id) {
+    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".labels")).string();
+}
+
 std::string chunk_component_params_path(const std::string& dir, int component) {
     return (fs::path(dir) / ("global-params-" + std::to_string(component) + ".json")).string();
 }
 
 std::string chunk_params_path(const std::string& dir, int chunk_id) {
     return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".params.json")).string();
+}
+
+Eigen::MatrixXd chunk_gene_pair_matrix_dense(
+    const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
+    const ChunkQuantiles& quantiles, int dense_whitening_max_genes) {
+    if (chunks.empty()) return {};
+    if (use_wide_molecule_ids(chunks.front().rows)) {
+        return chunk_gene_pair_matrix_dense_impl<WideMoleculeIndex>(
+            dir, chunks, quantiles, dense_whitening_max_genes);
+    }
+    return chunk_gene_pair_matrix_dense_impl<NarrowMoleculeIndex>(
+        dir, chunks, quantiles, dense_whitening_max_genes);
+}
+
+Eigen::SparseMatrix<double> chunk_gene_pair_matrix_sparse(
+    const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
+    const ChunkQuantiles& quantiles) {
+    if (chunks.empty()) return {};
+    if (use_wide_molecule_ids(chunks.front().rows)) {
+        return chunk_gene_pair_matrix_sparse_impl<WideMoleculeIndex>(
+            dir, chunks, quantiles);
+    }
+    return chunk_gene_pair_matrix_sparse_impl<NarrowMoleculeIndex>(
+        dir, chunks, quantiles);
 }
 
 int piece_n_cells_init(std::int64_t n_molecules,
@@ -1324,15 +2230,49 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
                                         out.quantiles);
         out.chunks = std::move(chunks);
         for (auto& chunk : out.chunks) chunk.noise = fit.params;
+        const auto tc = clock_type::now();
+        for (const auto& chunk : out.chunks) {
+            write_chunk_confidence(dir, chunk.chunk_id, chunk.noise, inputs.has_prior,
+                                   opts.prior_confidence);
+            write_mrf_input(dir, chunk.chunk_id);
+            if (!opts.keep_probabilities) {
+                remove_if_exists(chunk_probabilities_path(dir, chunk.chunk_id));
+            }
+        }
+        out.fit_seconds += seconds_since(tc);
+        if (opts.cluster_method == ClusterMethod::Mrf && opts.n_clusters > 1) {
+            const auto tp = clock_type::now();
+            ProfileFitResult profile;
+            if (use_wide_molecule_ids(phase1.front().rows)) {
+                profile = fit_profile_chunks<WideMoleculeIndex>(
+                    dir, phase1, out.quantiles, inputs.gene_names, opts, /*all_rows_core=*/false);
+            } else {
+                profile = fit_profile_chunks<NarrowMoleculeIndex>(
+                    dir, phase1, out.quantiles, inputs.gene_names, opts, /*all_rows_core=*/false);
+            }
+            out.profile_seconds = seconds_since(tp);
+            out.profile_iterations = profile.iterations;
+            out.profile_probabilities_in_memory = profile.probabilities_in_memory;
+            out.profile_bytes_per_iteration = profile.bytes_per_iteration;
+            out.profile_bytes_read = profile.bytes_read;
+            out.profile_bytes_written = profile.bytes_written;
+            for (auto& chunk : out.chunks) chunk.profile_iterations = profile.iterations;
+            if (!profile.trajectory.empty()) {
+                out.params.cluster_profiles = ProfileTrajectory{
+                    inputs.gene_names, std::move(profile.trajectory)};
+            }
+        }
         out.params_path = chunk_component_params_path(dir, component);
         write_piece_params(out.params_path, out.params);
         if (opts.log) {
             log_noise("Noise model of piece " + std::to_string(component) + ":",
                       fit.params, fit.n_iters);
             spdlog::info("Piece {}: {} molecules in {} chunk(s), n_cells_init={} "
-                         "({} prior label(s)), parameters written to '{}'.", component,
-                         format_count(n_core), static_cast<int>(phase1.size()), piece_cells,
+                         "({} prior label(s)), {} MRF profile step(s), parameters written to '{}'.",
+                         component, format_count(n_core), static_cast<int>(phase1.size()),
+                         piece_cells,
                          prior_counts.size() > 1 ? static_cast<int>(prior_counts.size()) - 1 : 0,
+                         out.params.cluster_profiles ? out.params.cluster_profiles->steps.size() : 0,
                          out.params_path);
         }
     } else {
@@ -1380,14 +2320,46 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
             }
             fit_seconds += seconds_since(t3);
             chunk.noise = fit.params;
-            const GlobalParams params =
+            GlobalParams params =
                 piece_global_params(inputs, opts, info.rows, cells, fit.params, quantiles);
+            const auto tc = clock_type::now();
+            write_chunk_confidence(dir, info.chunk_id, chunk.noise, inputs.has_prior,
+                                   opts.prior_confidence);
+            write_mrf_input(dir, info.chunk_id);
+            if (!opts.keep_probabilities) {
+                remove_if_exists(chunk_probabilities_path(dir, info.chunk_id));
+            }
+            fit_seconds += seconds_since(tc);
+            if (opts.cluster_method == ClusterMethod::Mrf && opts.n_clusters > 1) {
+                const auto tp = clock_type::now();
+                ProfileFitResult profile;
+                if (use_wide_molecule_ids(info.rows)) {
+                    profile = fit_profile_chunks<WideMoleculeIndex>(
+                        dir, {info}, quantiles, inputs.gene_names, opts, /*all_rows_core=*/true);
+                } else {
+                    profile = fit_profile_chunks<NarrowMoleculeIndex>(
+                        dir, {info}, quantiles, inputs.gene_names, opts, /*all_rows_core=*/true);
+                }
+                out.profile_seconds += seconds_since(tp);
+                out.profile_iterations += profile.iterations;
+                out.profile_probabilities_in_memory = profile.probabilities_in_memory;
+                out.profile_bytes_per_iteration += profile.bytes_per_iteration;
+                out.profile_bytes_read += profile.bytes_read;
+                out.profile_bytes_written += profile.bytes_written;
+                chunk.profile_iterations = profile.iterations;
+                if (!profile.trajectory.empty()) {
+                    params.cluster_profiles = ProfileTrajectory{
+                        inputs.gene_names, std::move(profile.trajectory)};
+                }
+            }
             write_piece_params(chunk_params_path(dir, info.chunk_id), params);
             if (opts.log) {
                 log_noise("Noise model of chunk " + std::to_string(info.chunk_id) + ":",
                           fit.params, fit.n_iters);
-                spdlog::info("Chunk {}: {} molecules, n_cells_init={}, parameters written to "
-                             "'{}'.", info.chunk_id, format_count(info.rows), cells,
+                spdlog::info("Chunk {}: {} molecules, n_cells_init={}, {} MRF profile step(s), "
+                             "parameters written to '{}'.", info.chunk_id,
+                             format_count(info.rows), cells,
+                             params.cluster_profiles ? params.cluster_profiles->steps.size() : 0,
                              chunk_params_path(dir, info.chunk_id));
             }
             out.chunks.push_back(std::move(chunk));
@@ -1396,17 +2368,6 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         out.fit_seconds = fit_seconds;
     }
 
-    // The final confidence of every row (today's `data.confidence`, in the
-    // store's row order) and the E-step scratch.
-    const auto t4 = clock_type::now();
-    for (const auto& chunk : out.chunks) {
-        write_chunk_confidence(dir, chunk.chunk_id, chunk.noise, inputs.has_prior,
-                               opts.prior_confidence);
-        if (!opts.keep_probabilities) {
-            remove_if_exists(chunk_probabilities_path(dir, chunk.chunk_id));
-        }
-    }
-    out.fit_seconds += seconds_since(t4);
     return out;
 }
 
@@ -1418,7 +2379,8 @@ void remove_chunk_fit_files(const std::string& dir) {
         const std::string name = entry.path().filename().string();
         const std::string ext = entry.path().extension().string();
         const bool chunk_file = name.rfind("chunk-", 0) == 0 &&
-            (ext == ".nbr" || ext == ".probs" || ext == ".conf");
+            (ext == ".nbr" || ext == ".probs" || ext == ".conf" || ext == ".mrf" || ext == ".mgraph" ||
+             ext == ".mrfprobs" || ext == ".labels");
         const bool chunk_params = name.rfind("chunk-", 0) == 0 &&
             (name.find(".params.") != std::string::npos);
         const bool piece_params = name.rfind("global-params-", 0) == 0;
@@ -1439,6 +2401,7 @@ void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkCompon
                 {"halo_molecules", chunk.rows - chunk.core_rows},
                 {"n_cells_init", chunk.n_cells_init},
                 {"iterations", chunk.iterations},
+                {"profile_iterations", chunk.profile_iterations},
                 {"normalization_factor", chunk.normalization_factor},
                 {"noise", {
                     {"signal_mu", chunk.noise.signal_mu},
@@ -1480,6 +2443,12 @@ void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkCompon
             {"phase1_seconds", fit.phase1_seconds},
             {"quantiles_seconds", fit.quantiles_seconds},
             {"fit_seconds", fit.fit_seconds},
+            {"profile_seconds", fit.profile_seconds},
+            {"profile_iterations", fit.profile_iterations},
+            {"profile_probabilities_in_memory", fit.profile_probabilities_in_memory},
+            {"profile_bytes_per_iteration", fit.profile_bytes_per_iteration},
+            {"profile_bytes_read", fit.profile_bytes_read},
+            {"profile_bytes_written", fit.profile_bytes_written},
             {"quantiles", {
                 {"q10", fit.quantiles.q10},
                 {"q90", fit.quantiles.q90},

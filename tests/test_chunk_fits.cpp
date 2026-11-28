@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <iomanip>
+#include <iostream>
 #include <memory>
 #include <random>
 #include <string>
@@ -23,6 +25,8 @@
 #include "baysor/processing/data_processing/molecule_order.h"
 #include "baysor/processing/data_processing/noise_blocks.h"
 #include "baysor/processing/data_processing/noise_estimation.h"
+#include "baysor/processing/bmm_algorithm/gene_pair_matrix.h"
+#include "baysor/processing/bmm_algorithm/molecule_clustering.h"
 #include "baysor/processing/data_processing/triangulation.h"
 #include "baysor/processing/global_params.h"
 #include "baysor/processing/utils/utils.h"
@@ -108,17 +112,20 @@ BlockData make_block(std::int64_t n, unsigned seed, int nn_id) {
 
 /// A CSV of cells on a jittered lattice plus a little uniform background.
 std::string write_tissue(const TempDir& dir, int n_side, double step, double jitter,
-                         int molecules_per_cell, unsigned seed) {
+                         int molecules_per_cell, unsigned seed, int n_gene_names = 7) {
     std::mt19937 rng(seed);
     std::normal_distribution<double> offset(0.0, jitter);
     std::uniform_real_distribution<double> unif(0.0, 1.0);
-    const char* genes[] = {"ACTB", "GAPDH", "MALAT1", "CD3E", "COL1A1", "PTPRC", "EPCAM"};
+    std::vector<std::string> genes;
+    for (int g = 0; g < n_gene_names; ++g) {
+        genes.push_back("G" + std::to_string(g + 1));
+    }
     std::vector<std::string> lines;
     lines.push_back("x,y,gene,prior");
     auto add = [&](double x, double y, int prior) {
         char buffer[160];
         std::snprintf(buffer, sizeof(buffer), "%.17g,%.17g,%s,%d", x, y,
-                      genes[static_cast<std::size_t>(rng() % 7)], prior);
+                      genes[static_cast<std::size_t>(rng() % genes.size())].c_str(), prior);
         lines.push_back(buffer);
     };
     for (int cj = 0; cj < n_side; ++cj) {
@@ -151,9 +158,10 @@ struct StoreFixture {
 /// uses a planner that never cuts (the piece stays one chunk). `halo_um`
 /// larger than the piece makes every halo cover the whole piece.
 StoreFixture build_store(const TempDir& dir, int n_side, double step, bool single_chunk,
-                         double halo_um, std::int64_t budget, int min_molecules_per_gene = 1) {
+                         double halo_um, std::int64_t budget, int min_molecules_per_gene = 1,
+                         int n_gene_names = 7) {
     StoreFixture fixture;
-    fixture.csv = write_tissue(dir, n_side, step, 1.2, 12, 7u);
+    fixture.csv = write_tissue(dir, n_side, step, 1.2, 12, 7u, n_gene_names);
     fixture.budget = budget;
     fixture.halo_um = halo_um;
     MoleculeInputOptions mol;
@@ -206,6 +214,8 @@ struct MonolithRun {
     GraphParams graph;
     std::vector<NarrowMoleculeIndex> order;
     MoleculeData data;
+    /// The filtered graph today's clustering receives.
+    MoleculeGraph<NarrowMoleculeIndex> molecule_graph;
     /// The unfiltered graph's edge lengths (the noise model's graph scale is
     /// their 30 % quantile).
     std::vector<double> unfiltered_lengths;
@@ -214,7 +224,12 @@ struct MonolithRun {
 MonolithRun run_monolith(MoleculeData data, int nn_id, double prior_confidence) {
     MonolithRun out;
     out.order = spatial_molecule_order<NarrowMoleculeIndex>(data);
-    if (!out.order.empty()) permute_molecules(data, out.order);
+    if (!out.order.empty()) {
+        permute_molecules(data, out.order);
+        // Phase 1 moves the input row with the molecule; the monolith's data
+        // keeps it for the output table.
+        permute_to_order(data.input_row, out.order);
+    }
     auto details = estimate_confidence_details<NarrowMoleculeIndex>(
         data, nn_id, prior_confidence);
     out.unfiltered_lengths = details.adjacency.edge_dists;
@@ -224,8 +239,12 @@ MonolithRun run_monolith(MoleculeData data, int nn_id, double prior_confidence) 
         data, /*filter=*/true, /*use_local_gene_similarities=*/false, AdjacencyType::Auto,
         /*composition_neighborhood=*/0, /*n_gene_pcs=*/0, std::move(details.adjacency),
         nullptr, &graph);
-    (void)adj;
     out.graph = graph;
+    out.molecule_graph = std::move(adj);
+    // What cmd_run() hands to the clustering: the posterior of the fit.
+    data.confidence.resize(static_cast<std::size_t>(out.fit.molecule_count));
+    for (std::int64_t i = 0; i < out.fit.molecule_count; ++i)
+        data.confidence[static_cast<std::size_t>(i)] = out.fit.assignment_probs(i, 0);
     out.data = std::move(data);
     return out;
 }
@@ -250,6 +269,57 @@ std::vector<double> read_conf(const std::string& path, std::size_t n) {
             static_cast<std::streamsize>(sizeof(double) * n));
     EXPECT_TRUE(in.good()) << path;
     return out;
+}
+
+std::vector<std::int32_t> read_labels(const std::string& path, std::size_t n) {
+    std::vector<std::int32_t> out(n);
+    std::ifstream in(path, std::ios::binary);
+    in.read(reinterpret_cast<char*>(out.data()),
+            static_cast<std::streamsize>(sizeof(std::int32_t) * n));
+    EXPECT_TRUE(in.good()) << path;
+    return out;
+}
+
+void expect_trajectory_bitwise(const std::vector<Eigen::MatrixXd>& a,
+                               const std::vector<Eigen::MatrixXd>& b, const char* what) {
+    ASSERT_EQ(a.size(), b.size()) << what;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        ASSERT_EQ(a[i].rows(), b[i].rows()) << what << " step " << i;
+        ASSERT_EQ(a[i].cols(), b[i].cols()) << what << " step " << i;
+        EXPECT_EQ(std::memcmp(a[i].data(), b[i].data(),
+                              static_cast<std::size_t>(a[i].size()) * sizeof(double)), 0)
+            << what << " step " << i;
+    }
+}
+
+/// Compare the fit's labels (store order) with the monolith's assignment
+/// (processing order) by input row number.
+void expect_labels_match(const std::string& dir, int chunk_id, const MoleculeData& monolith,
+                         const std::vector<int>& assignment) {
+    ChunkStore store(dir);
+    const MoleculeData stored = store.load_chunk(chunk_id);
+    const std::vector<std::int32_t> labels =
+        read_labels(chunk_labels_path(dir, chunk_id), static_cast<std::size_t>(stored.n_molecules()));
+    std::int64_t max_row = 0;
+    for (std::int64_t row : stored.input_row) max_row = std::max(max_row, row);
+    for (std::int64_t row : monolith.input_row) max_row = std::max(max_row, row);
+    std::vector<std::int32_t> by_row(static_cast<std::size_t>(max_row) + 1, -1);
+    for (std::int64_t i = 0; i < stored.n_molecules(); ++i)
+        by_row[static_cast<std::size_t>(stored.input_row[static_cast<std::size_t>(i)])] =
+            labels[static_cast<std::size_t>(i)];
+    for (std::int64_t i = 0; i < monolith.n_molecules(); ++i) {
+        ASSERT_EQ(assignment[static_cast<std::size_t>(i)],
+                  by_row[static_cast<std::size_t>(monolith.input_row[static_cast<std::size_t>(i)])])
+            << "molecule " << i;
+    }
+}
+
+ChunkFitOptions mrf_fit_options(bool shared, bool keep = true) {
+    ChunkFitOptions opts = fit_options(10, shared);
+    opts.keep_probabilities = keep;
+    opts.n_clusters = 4;
+    opts.cluster_method = ClusterMethod::Mrf;
+    return opts;
 }
 
 }  // namespace
@@ -534,5 +604,178 @@ TEST(ChunkFits, IndependentModeMatchesASeparateRunOnTheChunk) {
         EXPECT_EQ(std::memcmp(&params.graph->normalization_factor,
                               &mono.graph.normalization_factor, sizeof(double)), 0);
         EXPECT_EQ(params.molecule_count, chunk.rows);
+    }
+}
+
+// ===========================================================================
+// The synchronous MRF profile fit over the chunks
+// ===========================================================================
+
+TEST(MrfChunks, SingleChunkMatchesMonolithTrajectoryLabelsAndMatrix) {
+    TempDir dir("mrf_single");
+    const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
+                                             /*halo_um=*/100.0, /*budget=*/1);
+    MoleculeInputOptions mol;
+    mol.record_input_rows = true;
+    PriorInputOptions prior;
+    prior.type = PriorInputType::Column;
+    prior.column_name = "prior";
+    prior.min_molecules_per_segment = 3;
+    MoleculeData all = load_molecules(fixture.csv, mol, prior);
+    const MonolithRun mono = run_monolith(std::move(all), /*nn_id=*/10, 0.2);
+
+    ClusteringOptions clustering;
+    clustering.method = ClusterMethod::Mrf;
+    clustering.n_clusters = 4;
+    std::vector<Eigen::MatrixXd> monolith_trajectory;
+    clustering.recorded_trajectory = &monolith_trajectory;
+    const ClusteringResult expected = cluster_molecules(
+        Eigen::MatrixXd(), mono.data.gene, mono.molecule_graph, mono.data.confidence, clustering,
+        /*verbose=*/false);
+    ASSERT_FALSE(expected.assignment.empty());
+
+    const ChunkFitOptions opts = mrf_fit_options(/*shared=*/true);
+    const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
+    ASSERT_EQ(fit.chunks.size(), 1u);
+
+    const GlobalParams params = read_global_params(chunk_component_params_path(fixture.store, 1));
+    ASSERT_TRUE(params.cluster_profiles.has_value());
+    expect_trajectory_bitwise(params.cluster_profiles->steps, monolith_trajectory,
+                              "single chunk trajectory");
+    EXPECT_EQ(fit.profile_iterations, static_cast<int>(monolith_trajectory.size()));
+    expect_labels_match(fixture.store, fit.chunks.front().chunk_id, mono.data,
+                        expected.assignment);
+
+    // The summed gene-pair matrix of the single chunk is the monolith's own.
+    ChunkStore store(fixture.store);
+    std::vector<int> ids;
+    for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
+    const std::vector<ChunkPhase1Info> phase1 = write_chunk_phase1(fixture.store, ids, 10);
+    const double piece_factor = piece_normalization_factor(phase1);
+    const ChunkQuantiles quantiles = compute_chunk_quantiles(
+        fixture.store, phase1, piece_factor, /*all_rows_core=*/false);
+    const Eigen::MatrixXd chunk_matrix = chunk_gene_pair_matrix_dense(
+        fixture.store, phase1, quantiles);
+    const Eigen::MatrixXd monolith_matrix = pairwise_gene_spatial_cor(
+        mono.data.gene, mono.data.confidence, mono.molecule_graph);
+    ASSERT_EQ(chunk_matrix.rows(), monolith_matrix.rows());
+    ASSERT_EQ(chunk_matrix.cols(), monolith_matrix.cols());
+    EXPECT_EQ(std::memcmp(chunk_matrix.data(), monolith_matrix.data(),
+                          static_cast<std::size_t>(chunk_matrix.size()) * sizeof(double)), 0);
+}
+
+TEST(MrfChunks, SeveralChunksDoNotDependOnThreadsOrProbabilityStorage) {
+    TempDir dir("mrf_threads");
+    const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
+                                             /*halo_um=*/40.0, /*budget=*/300);
+    ChunkStore store(fixture.store);
+    std::vector<int> ids;
+    for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
+    ASSERT_GE(ids.size(), 2u);
+
+    auto run = [&](int threads, int in_memory) {
+        PoolSizeGuard guard(threads);
+        ChunkFitOptions opts = mrf_fit_options(/*shared=*/true);
+        opts.profile_probabilities_in_memory = in_memory;
+        const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
+        const GlobalParams params =
+            read_global_params(chunk_component_params_path(fixture.store, 1));
+        EXPECT_TRUE(params.cluster_profiles.has_value());
+        std::vector<std::int32_t> labels;
+        for (int id : ids) {
+            const MoleculeData data = store.load_chunk(id);
+            const std::vector<std::int32_t> part =
+                read_labels(chunk_labels_path(fixture.store, id),
+                            static_cast<std::size_t>(data.n_molecules()));
+            labels.insert(labels.end(), part.begin(), part.end());
+        }
+        return std::make_pair(
+            params.cluster_profiles ? params.cluster_profiles->steps
+                                    : std::vector<Eigen::MatrixXd>{},
+            labels);
+    };
+
+    const auto first = run(1, 1);
+    ASSERT_FALSE(first.first.empty());
+    for (const auto& [threads, in_memory] :
+         std::vector<std::pair<int, int>>{{2, 1}, {6, 1}, {1, 0}, {6, 0}}) {
+        const auto other = run(threads, in_memory);
+        expect_trajectory_bitwise(other.first, first.first, "several chunks");
+        EXPECT_EQ(other.second, first.second)
+            << "threads=" << threads << " memory=" << in_memory;
+    }
+}
+
+TEST(MrfChunks, IndependentModeMatchesARunOnEveryChunk) {
+    TempDir dir("mrf_independent");
+    const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
+                                             /*halo_um=*/40.0, /*budget=*/300);
+    const ChunkFitOptions opts = mrf_fit_options(/*shared=*/false);
+    const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
+    ASSERT_GE(fit.chunks.size(), 2u);
+    ChunkStore store(fixture.store);
+    for (const auto& chunk : fit.chunks) {
+        MoleculeData data = store.load_chunk(chunk.chunk_id);
+        const MonolithRun mono = run_monolith(std::move(data), /*nn_id=*/10, 0.2);
+        ClusteringOptions clustering;
+        clustering.method = ClusterMethod::Mrf;
+        clustering.n_clusters = 4;
+        std::vector<Eigen::MatrixXd> trajectory;
+        clustering.recorded_trajectory = &trajectory;
+        const ClusteringResult expected = cluster_molecules(
+            Eigen::MatrixXd(), mono.data.gene, mono.molecule_graph, mono.data.confidence, clustering,
+            /*verbose=*/false);
+
+        const GlobalParams params =
+            read_global_params(chunk_params_path(fixture.store, chunk.chunk_id));
+        ASSERT_TRUE(params.cluster_profiles.has_value());
+        expect_trajectory_bitwise(params.cluster_profiles->steps, trajectory,
+                                  "independent chunk trajectory");
+        expect_labels_match(fixture.store, chunk.chunk_id, mono.data, expected.assignment);
+    }
+}
+
+TEST(MrfChunks, SingleChunkSparseMatrixMatchesMonolith) {
+    TempDir dir("mrf_sparse");
+    const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
+                                             /*halo_um=*/100.0, /*budget=*/1,
+                                             /*min_molecules_per_gene=*/1,
+                                             /*n_gene_names=*/3500);
+    MoleculeInputOptions mol;
+    mol.record_input_rows = true;
+    PriorInputOptions prior;
+    prior.type = PriorInputType::Column;
+    prior.column_name = "prior";
+    prior.min_molecules_per_segment = 3;
+    MoleculeData all = load_molecules(fixture.csv, mol, prior);
+    const MonolithRun mono = run_monolith(std::move(all), /*nn_id=*/10, 0.2);
+    const ChunkFitOptions opts = mrf_fit_options(/*shared=*/true);
+    const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
+    ASSERT_EQ(fit.chunks.size(), 1u);
+
+    ChunkStore store(fixture.store);
+    std::vector<int> ids;
+    for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
+    const std::vector<ChunkPhase1Info> phase1 = write_chunk_phase1(fixture.store, ids, 10);
+    const double piece_factor = piece_normalization_factor(phase1);
+    const ChunkQuantiles quantiles = compute_chunk_quantiles(
+        fixture.store, phase1, piece_factor, /*all_rows_core=*/false);
+    const Eigen::SparseMatrix<double> chunk_matrix =
+        chunk_gene_pair_matrix_sparse(fixture.store, phase1, quantiles);
+    const Eigen::SparseMatrix<double> monolith_matrix = detail::sparse_gene_spatial_cor(
+        mono.data.gene, mono.data.confidence, mono.molecule_graph);
+    ASSERT_EQ(chunk_matrix.rows(), monolith_matrix.rows());
+    ASSERT_EQ(chunk_matrix.cols(), monolith_matrix.cols());
+    ASSERT_EQ(chunk_matrix.nonZeros(), monolith_matrix.nonZeros());
+    for (int c = 0; c < chunk_matrix.cols(); ++c) {
+        Eigen::SparseMatrix<double>::InnerIterator a(chunk_matrix, c);
+        Eigen::SparseMatrix<double>::InnerIterator b(monolith_matrix, c);
+        for (; a; ++a, ++b) {
+            ASSERT_TRUE(static_cast<bool>(b)) << "missing entry in column " << c;
+            ASSERT_EQ(a.row(), b.row());
+            EXPECT_EQ(std::memcmp(&a.value(), &b.value(), sizeof(double)), 0)
+                << "entry " << a.row() << "," << c;
+        }
+        EXPECT_FALSE(static_cast<bool>(b)) << "extra entry in column " << c;
     }
 }

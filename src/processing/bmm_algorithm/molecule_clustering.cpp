@@ -42,6 +42,38 @@ std::uint16_t mrf_quantise(float p) {
     return static_cast<std::uint16_t>(static_cast<double>(p) * max_level + 0.5);
 }
 
+Eigen::MatrixXd hash_initial_profiles(const std::vector<int>& genes, int n_clusters) {
+    int n_genes = 0;
+    for (int g : genes) if (g > n_genes) n_genes = g;
+    std::vector<double> gene_freq(n_genes, 0.0);
+    int n_valid = 0;
+    for (int g1b : genes) {
+        int g0 = g1b - 1;
+        if (g0 >= 0 && g0 < n_genes) { gene_freq[g0] += 1.0; ++n_valid; }
+    }
+    if (n_valid > 0) for (double& f : gene_freq) f /= n_valid;
+
+    Eigen::MatrixXd exprs(n_clusters, n_genes);
+    // Julia's init_cell_type_exprs (init_mod=10000 path).
+    constexpr int init_mod = 10000;
+    for (int k = 0; k < n_clusters; ++k) {
+        double row_sum = 0.0;
+        for (int g = 0; g < n_genes; ++g) {
+            std::size_t h = std::hash<long long>{}(
+                static_cast<long long>(g + 1) *
+                static_cast<long long>((k + 1) * (k + 1)));
+            double noise = static_cast<double>(h % init_mod) / 100000.0;
+            exprs(k, g) = gene_freq[g] * (0.95 + noise);
+            row_sum += exprs(k, g);
+        }
+        // Pseudocount smoothing matching Julia: (x + 1) / (sum(x) + 1)
+        double norm = row_sum + 1.0;
+        for (int g = 0; g < n_genes; ++g)
+            exprs(k, g) = (exprs(k, g) + 1.0) / norm;
+    }
+    return exprs;
+}
+
 } // namespace detail
 
 // ============================================================================
@@ -113,15 +145,6 @@ ClusteringResult cluster_molecules_on_mrf(
     // (init_cell_type_exprs with init_mod=10000).
     // ------------------------------------------------------------------
 
-    // Global gene frequency (0-based genes) — needed for fallback init
-    std::vector<double> gene_freq(n_genes, 0.0);
-    int n_valid = 0;
-    for (int g1b : genes) {
-        int g0 = g1b - 1;
-        if (g0 >= 0 && g0 < n_genes) { gene_freq[g0] += 1.0; ++n_valid; }
-    }
-    if (n_valid > 0) for (double& f : gene_freq) f /= n_valid;
-
     Eigen::MatrixXd exprs(n_clusters, n_genes);
 
     if (exprs_init && exprs_init->rows() == n_clusters
@@ -132,22 +155,7 @@ ClusteringResult cluster_molecules_on_mrf(
     } else {
         // Fallback: deterministic hash perturbation of global gene frequency
         // Mirrors Julia's init_cell_type_exprs (init_mod=10000 path)
-        constexpr int init_mod = 10000;
-        for (int k = 0; k < n_clusters; ++k) {
-            double row_sum = 0.0;
-            for (int g = 0; g < n_genes; ++g) {
-                std::size_t h = std::hash<long long>{}(
-                    static_cast<long long>(g + 1) *
-                    static_cast<long long>((k + 1) * (k + 1)));
-                double noise = static_cast<double>(h % init_mod) / 100000.0;
-                exprs(k, g) = gene_freq[g] * (0.95 + noise);
-                row_sum += exprs(k, g);
-            }
-            // Pseudocount smoothing matching Julia: (x + 1) / (sum(x) + 1)
-            double norm = row_sum + 1.0;
-            for (int g = 0; g < n_genes; ++g)
-                exprs(k, g) = (exprs(k, g) + 1.0) / norm;
-        }
+        exprs = detail::hash_initial_profiles(genes, n_clusters);
     }
 
     // A fixed trajectory starts from its first profiles, exactly as the run

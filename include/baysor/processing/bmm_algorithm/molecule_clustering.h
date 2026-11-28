@@ -111,6 +111,21 @@ std::vector<int> graph_partition_to_target(
 
 namespace detail {
 
+/// The MRF EM's initial expression profiles from an already normalised
+/// gene-pair matrix: FastICA, or an empty matrix when ICA fails (the caller
+/// then uses hash_initial_profiles()). The dense overload is today's dense
+/// whitening; the sparse overload uses the truncated eigenpairs.
+Eigen::MatrixXd ica_initial_profiles(const Eigen::MatrixXd& cor_mat,
+                                    const std::vector<int>& genes, int n_clusters,
+                                    bool verbose = true);
+Eigen::MatrixXd ica_initial_profiles(const Eigen::SparseMatrix<double>& cor_mat,
+                                    const std::vector<int>& genes, int n_clusters,
+                                    bool verbose = true);
+
+/// The deterministic hash-perturbed gene-frequency initialisation of
+/// cluster_molecules_on_mrf() when no ICA start is available.
+Eigen::MatrixXd hash_initial_profiles(const std::vector<int>& genes, int n_clusters);
+
 /// True when each of the last `window` entries of `above_tol_counts` is at
 /// most 0.1 % of `n_mols` (the quantile stop of the MRF EM).
 bool mrf_quantile_stop_reached(const std::vector<std::int64_t>& above_tol_counts,

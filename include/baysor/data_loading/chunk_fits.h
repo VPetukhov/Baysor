@@ -31,6 +31,8 @@
 #include "baysor/data_loading/chunks.h"
 #include "baysor/processing/global_params.h"
 
+#include <Eigen/Sparse>
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -61,6 +63,13 @@ struct ChunkPhase1Info {
 std::string chunk_nbr_path(const std::string& dir, int chunk_id);
 std::string chunk_confidence_path(const std::string& dir, int chunk_id);
 std::string chunk_probabilities_path(const std::string& dir, int chunk_id);
+/// The MRF cluster fit's scratch: the per-row gene/confidence input, the
+/// probabilities of an iteration (never the noise fit's `.probs`) and the
+/// final cluster label of every row in the store's row order.
+std::string chunk_mrf_input_path(const std::string& dir, int chunk_id);
+std::string chunk_mrf_graph_path(const std::string& dir, int chunk_id);
+std::string chunk_mrf_probabilities_path(const std::string& dir, int chunk_id);
+std::string chunk_labels_path(const std::string& dir, int chunk_id);
 /// `<store>/global-params-<component>.json` (the piece's parameters).
 std::string chunk_component_params_path(const std::string& dir, int component);
 /// `<store>/chunk-<id>.params.json` (a chunk's own parameters, independent mode).
@@ -120,6 +129,7 @@ struct ChunkFitChunk {
     std::int64_t edges = 0;
     int n_cells_init = 0;
     int iterations = 0;
+    int profile_iterations = 0;  ///< MRF EM iterations of the piece/chunk
     double normalization_factor = 1.0;
     NoiseParams noise;
 };
@@ -135,9 +145,21 @@ struct ChunkFitOptions {
     std::string scale_std;             ///< the run's scale_std spelling
     int n_cells_init = 0;              ///< --n-cells-init; 0 = infer per piece
     bool shared = true;                ///< shared parameters over the piece
+    /// The MRF cluster fit: today's method, cluster count and EM controls. A
+    /// method other than MRF, or n_clusters <= 1, fits no profiles.
+    ClusterMethod cluster_method = ClusterMethod::Mrf;
+    int n_clusters = 4;
+    double cluster_tolerance = 0.01;
+    double cluster_mrf_weight = 1.0;
+    int cluster_max_iters = -1;
+    /// Today's ICA switch: dense gene-pair matrix and dense whitening up to
+    /// this many genes, the sparse matrix and truncated whitening above.
+    int dense_whitening_max_genes = 3000;
     /// -1: keep the probabilities in memory when the budget allows, else one
     /// file per chunk; 0: always files; 1: always memory.
     int probabilities_in_memory = -1;
+    /// The same decision for the MRF probabilities.
+    int profile_probabilities_in_memory = -1;
     /// Bytes that must stay free for the rest of the fit when deciding.
     std::int64_t memory_reserve_bytes = 0;
     /// Keep the E-step probability files after the fit (they are scratch).
@@ -160,8 +182,33 @@ struct ChunkComponentFit {
     double phase1_seconds = 0.0;
     double quantiles_seconds = 0.0;
     double fit_seconds = 0.0;
+    double profile_seconds = 0.0;
+    bool profile_probabilities_in_memory = true;
+    int profile_iterations = 0;
+    /// The MRF fit's I/O: bytes read and written in one pass over the chunks
+    /// (the graph, the inputs and the probabilities), and the totals.
+    std::int64_t profile_bytes_per_iteration = 0;
+    std::int64_t profile_bytes_read = 0;
+    std::int64_t profile_bytes_written = 0;
     std::string params_path;
 };
+
+/// The dense gene-pair matrix of the ICA start, summed over the core
+/// molecules of `chunks` and normalised exactly as today's
+/// pairwise_gene_spatial_cor() does. Throws when the piece has more genes than
+/// `dense_whitening_max_genes` (use the sparse path of the fit instead). This
+/// is the small-gene path of the fit and the single-chunk control's handle on
+/// the summed matrix.
+Eigen::MatrixXd chunk_gene_pair_matrix_dense(
+    const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
+    const ChunkQuantiles& quantiles, int dense_whitening_max_genes = 3000);
+
+/// The same matrix in today's sparse form (the path for more than
+/// `dense_whitening_max_genes` genes), normalised bitwise like
+/// sparse_gene_spatial_cor(). Used by the single-chunk control.
+Eigen::SparseMatrix<double> chunk_gene_pair_matrix_sparse(
+    const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
+    const ChunkQuantiles& quantiles);
 
 /// Phase 1, the exact quantiles, the noise EM and the parameters of one
 /// chunked component. Writes `global-params-<component>.json` (shared mode) or
