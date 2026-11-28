@@ -188,6 +188,26 @@ TEST(ChunkCli, SeveralChunksWriteOneSetOfOutputsAndResume) {
     }
     std::int64_t assigned = 0;
     for (const auto& kv : cell_rows) assigned += kv.second;
+    // The Loom matrix holds exactly those molecules (a bug once left it
+    // empty: the fragment merge filled the sparse matrix with the low-level
+    // API of the wrong storage mode).
+    {
+        hid_t f = H5Fopen((o / "segmentation_counts.loom").c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+        ASSERT_GE(f, 0);
+        hid_t ds = H5Dopen2(f, "matrix", H5P_DEFAULT);
+        hid_t space = H5Dget_space(ds);
+        std::vector<hsize_t> dims(H5Sget_simple_extent_ndims(space));
+        H5Sget_simple_extent_dims(space, dims.data(), nullptr);
+        const auto n = static_cast<std::size_t>(H5Sget_simple_extent_npoints(space));
+        std::vector<float> values(n);
+        H5Dread(ds, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, values.data());
+        double sum = 0;
+        for (float v : values) sum += v;
+        EXPECT_DOUBLE_EQ(sum, static_cast<double>(assigned));
+        H5Sclose(space);
+        H5Dclose(ds);
+        H5Fclose(f);
+    }
     // The cell stats count the cells' molecules; a molecule whose kept cell is
     // in another chunk (the design's halo assumption) is not in the stats.
     EXPECT_LE(counted, assigned);

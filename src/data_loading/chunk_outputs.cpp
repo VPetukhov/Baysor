@@ -1189,13 +1189,12 @@ void write_count_matrices(const std::string& dir, const ChunkStoreComponent& com
                                     fingerprints[ci]);
             while (fragment.next()) {
                 const Eigen::Index cell = fragment.cell() - 1;
-                counts.startVec(cell);
                 for (std::size_t i = 0; i < fragment.genes().size(); ++i) {
-                    counts.insertBack(cell, fragment.genes()[i]) = fragment.values()[i];
+                    counts.insertBackUncompressed(cell, fragment.genes()[i]) =
+                        fragment.values()[i];
                 }
             }
         }
-        counts.finalize();
         counts.makeCompressed();
     }
     std::optional<CountMatrix> expected;
@@ -1242,12 +1241,11 @@ void write_count_matrices(const std::string& dir, const ChunkStoreComponent& com
                     valid[r] = readers[r]->next() ? 1 : 0;
                     if (valid[r]) current[r] = readers[r]->cell();
                 }
-                matrix.startVec(static_cast<Eigen::Index>(cell - 1));
                 for (const auto& [gene, value] : sums) {
-                    matrix.insertBack(static_cast<Eigen::Index>(cell - 1), gene) = value;
+                    matrix.insertBackUncompressed(static_cast<Eigen::Index>(cell - 1), gene) =
+                        value;
                 }
             }
-            matrix.finalize();
             matrix.makeCompressed();
             expected = std::move(matrix);
         }

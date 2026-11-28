@@ -2270,6 +2270,20 @@ static int run_split(
 /// pieces are written per piece into components/<id>/ and merged like a split
 /// run. `--resume` restarts at the last completed step (finished chunks are
 /// not segmented again, a finished stitch and finalisation are kept).
+/// The process's high-water RSS (`VmHWM`), 0 when it cannot be read.
+static std::int64_t vm_hwm_bytes() {
+    std::ifstream in("/proc/self/status");
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.rfind("VmHWM:", 0) != 0) continue;
+        std::istringstream values(line.substr(6));
+        std::int64_t kb = 0;
+        values >> kb;
+        return kb * 1024;
+    }
+    return 0;
+}
+
 static int run_chunked_run(
     const std::string& coordinates,
     RunOptions& opts,
@@ -2445,6 +2459,8 @@ static int run_chunked_run(
         run.kept = false;
         run.exit_code = fin.n_optional_failures > 0 ? kExitCompletedWithErrors : 0;
         total_cells += fin.n_cells;
+        spdlog::info("Piece {}/{}: stitch and finalisation process peak RSS {}.", c, n_components,
+                     format_bytes(static_cast<double>(vm_hwm_bytes())));
         spdlog::info("Piece {}/{}: {} molecules, {} cells ({} noise), stitch: {} cells from {} "
                      "versions ({} matched pairs, {} translated, {} rescued, {} unassigned); "
                      "{}s.", c, n_components, format_count(fin.molecules),
