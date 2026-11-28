@@ -8,6 +8,7 @@
 #include "baysor/utils/resource_estimate.h"
 #include "baysor/data_loading/components.h"
 #include "baysor/data_loading/chunk_fits.h"
+#include "baysor/data_loading/chunk_runner.h"
 #include "baysor/data_loading/chunks.h"
 #include "baysor/data_loading/crop.h"
 #include "baysor/data_loading/data.h"
@@ -1777,79 +1778,43 @@ static int segment_dataset(
             }
             std::vector<QcCellStats> qc_cells(n_cells_final);
 
+            // The per-cell numbers are the cell-stats stage's own arithmetic,
+            // factored out so that the chunk runner computes the same rows.
+            const std::vector<CellStatsRow> stat_rows = compute_cell_stats_rows<IdxT>(
+                data, ids_by_cell, ac_for_stats, cluster_per_molecule, seg.cluster_per_cell,
+                seg.cell_lifespan);
             for (int ci = 0; ci < n_cells_final; ++ci) {
-                const auto& ids = ids_by_cell[ci];
-                int np = static_cast<int>(ids.size());
+                const CellStatsRow& row = stat_rows[static_cast<std::size_t>(ci)];
 
                 QcCellStats& qc = qc_cells[ci];
-                qc.n_transcripts = np;
+                qc.n_transcripts = static_cast<int>(row.n_transcripts);
+                qc.prior_counts = row.prior_counts;
+                qc.second_cluster_count = row.second_cluster_count;
 
-                // --- Position means and per-cell sums ---
-                // The molecule IDs are the run's ID type (IdxT): an int loop
-                // variable truncated them above 2^31 molecules.
-                const CellMoleculeSums sums = cell_molecule_sums<IdxT>(
-                    data, ac_for_stats, ids.data(), static_cast<std::int64_t>(ids.size()));
-                const double sx = sums.sum_x, sy = sums.sum_y, sz = sums.sum_z;
-                const double sum_conf = sums.sum_confidence;
-                const double sum_ac = sums.sum_assignment_confidence;
-                for (const auto& [lab, cnt] : sums.prior_counts) {
-                    qc.prior_counts.emplace_back(lab, cnt);
-                }
-                double denom = np > 0 ? np : 1.0;
+                cell_stats_mat(ci, ci_map["x"]) = row.x;
+                cell_stats_mat(ci, ci_map["y"]) = row.y;
+                if (N == 3) cell_stats_mat(ci, ci_map["z"]) = row.z;
 
-                cell_stats_mat(ci, ci_map["x"]) = sx / denom;
-                cell_stats_mat(ci, ci_map["y"]) = sy / denom;
-                if (N == 3) cell_stats_mat(ci, ci_map["z"]) = sz / denom;
+                cell_stats_mat(ci, ci_map["n_transcripts"]) = row.n_transcripts;
+                cell_stats_mat(ci, ci_map["avg_confidence"]) = row.avg_confidence;
+                if (has_ac)      cell_stats_mat(ci, ci_map["avg_assignment_confidence"]) =
+                    row.avg_assignment_confidence;
+                if (has_cluster) cell_stats_mat(ci, ci_map["cluster"]) = row.cluster;
+                if (has_lspan)   cell_stats_mat(ci, ci_map["lifespan"]) = row.lifespan;
 
-                cell_stats_mat(ci, ci_map["n_transcripts"]) = np;
-                cell_stats_mat(ci, ci_map["avg_confidence"]) = sum_conf / denom;
-                if (has_ac)    cell_stats_mat(ci, ci_map["avg_assignment_confidence"]) = sum_ac / denom;
-                if (has_cluster) cell_stats_mat(ci, ci_map["cluster"]) = seg.cluster_per_cell[ci];
-
-                // --- Convex hull metrics (only for cells with > 2 molecules) ---
-                if (np > 2) {
-                    Eigen::MatrixXd pos2d(2, np);
-                    for (int j = 0; j < np; ++j) {
-                        pos2d(0, j) = data.x[ids[j]];
-                        pos2d(1, j) = data.y[ids[j]];
-                    }
-                    auto hull = convex_hull(pos2d);
-                    double area = polygon_area(hull);
-                    cell_stats_mat(ci, ci_map["area"])    = area;
-                    cell_stats_mat(ci, ci_map["density"]) = (area > 0) ? (np / area)
-                                                               : std::numeric_limits<double>::quiet_NaN();
-
-                    // Elongation: eigenvalue ratio of 2D sample covariance
-                    Eigen::Matrix2d cov = Eigen::Matrix2d::Zero();
-                    double mx = sx / denom, my = sy / denom;
-                    for (int j = 0; j < np; ++j) {
-                        double dx = data.x[ids[j]] - mx;
-                        double dy = data.y[ids[j]] - my;
-                        cov(0,0) += dx*dx; cov(0,1) += dx*dy;
-                        cov(1,0) += dx*dy; cov(1,1) += dy*dy;
-                    }
-                    cov /= np;
-                    Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> eig(cov);
-                    auto ev = eig.eigenvalues();  // ascending order
-                    cell_stats_mat(ci, ci_map["elongation"]) = (ev(0) > 1e-10)
-                        ? (ev(1) / ev(0)) : std::numeric_limits<double>::quiet_NaN();
+                // The matrix is pre-filled with NaN; keep the same cells NaN
+                // by copying the hull metrics only where they were computed.
+                if (row.n_transcripts > 2) {
+                    cell_stats_mat(ci, ci_map["area"]) = row.area;
+                    cell_stats_mat(ci, ci_map["density"]) = row.density;
+                    cell_stats_mat(ci, ci_map["elongation"]) = row.elongation;
                 }
 
-                // max_cluster_frac (and the second cluster's share for QC)
-                if (has_clmol && np > 0) {
-                    const auto [mc, mc2] = cell_cluster_modes<IdxT>(
-                        cluster_per_molecule, ids.data(), static_cast<std::int64_t>(ids.size()));
-                    cell_stats_mat(ci, ci_map["max_cluster_frac"]) = static_cast<double>(mc) / np;
-                    qc.second_cluster_count = static_cast<int>(mc2);
+                if (has_clmol && row.n_transcripts > 0) {
+                    cell_stats_mat(ci, ci_map["max_cluster_frac"]) = row.max_cluster_frac;
                 }
 
-                // lifespan
-                if (has_lspan) {
-                    cell_stats_mat(ci, ci_map["lifespan"]) = seg.cell_lifespan[ci];
-                }
-
-                if (has_ac) qc.avg_assignment_confidence =
-                    cell_stats_mat(ci, ci_map["avg_assignment_confidence"]);
+                if (has_ac) qc.avg_assignment_confidence = row.avg_assignment_confidence;
             }
 
             qc_flags = compute_qc_flags(qc_cells, opts.qc, prior_totals, &qc_summary);
@@ -2539,6 +2504,15 @@ int cmd_run(
                                      /*need_tables=*/true, !args.skip_ncv_color, args.plot);
     }
     if (chunk_work && chunk_work->needed) {
+        if (args.plot && !opts.chunks.run_monolith) {
+            spdlog::error(
+                "--plot is not supported for a tissue piece that is cut into chunks yet: the "
+                "HTML reports need the whole-piece molecule table, which a chunked run does not "
+                "build (the stitching and the merged outputs are a later step). Run with "
+                "--no-chunks --plot to segment the whole dataset in one run (needs the whole-data "
+                "memory), or drop --plot.");
+            return 1;
+        }
         set_stage("writing the chunk store");
         const ChunkStoreMeta store = store_chunks(*components, *chunk_work, coordinates, opts,
                                                    args.output);
@@ -2547,9 +2521,9 @@ int cmd_run(
             : opts.chunks.scratch;
         if (!opts.chunks.run_monolith) {
             // The shared (or per chunk) parameters of every chunked piece:
-            // phase 1, the exact graph thresholds and the noise model. The
-            // segmentation of the chunks is a later step; the run stops after
-            // the fits and keeps the store.
+            // phase 1, the exact graph thresholds, the noise model and the
+            // MRF profile trajectory. Phase 2 then segments every chunk with
+            // them and stops before the stitching step.
             set_stage("fitting the chunk parameters");
             std::vector<int> fitted_components;
             for (const auto& chunk : chunk_work->plan.chunks) {
@@ -2597,12 +2571,36 @@ int cmd_run(
                 fits.push_back(fit_chunk_component(scratch_dir, component, fit_opts));
             }
             write_chunk_fits_json(scratch_dir, fits);
-            spdlog::warn(
-                "The chunk parameters are fitted and written to '{}'; the segmentation of the "
-                "chunks is not implemented yet, so the run stops here. Re-run with --no-chunks "
-                "to segment the whole dataset in one run (needs the whole-data memory) or "
-                "--chunks-run-monolith to write the store and then segment anyway.",
-                scratch_dir);
+
+            // Phase 2: today's segmentation of every chunk in memory, one at a
+            // time, with the parameters just fitted. The results are the
+            // per-chunk .seg files the stitching step reads.
+            ChunkSegOptions seg_opts;
+            seg_opts.scale = opts.segmentation.scale;
+            seg_opts.scale_std = opts.segmentation.scale_std;
+            seg_opts.prior_confidence = opts.segmentation.prior_segmentation_confidence;
+            seg_opts.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
+            seg_opts.iters = opts.segmentation.iters;
+            seg_opts.iters_auto = opts.segmentation.iters_auto;
+            seg_opts.expected_counts = opts.segmentation.expected_counts;
+            seg_opts.ncv = !args.skip_ncv_color;
+            seg_opts.resume = checkpoints.options().resume;
+            const std::string fitted_total = std::to_string(fits.size()) + " piece" +
+                (fits.size() == 1 ? "" : "s");
+            const std::vector<ChunkSegResult> segments = segment_chunks(scratch_dir, seg_opts);
+            std::int64_t cells = 0, skipped = 0;
+            for (const auto& segment : segments) {
+                cells += segment.n_cells;
+                skipped += segment.skipped ? 1 : 0;
+            }
+            spdlog::info("All {} chunk(s) of {} are segmented ({} local cells{}); the per-chunk "
+                         "results are the .seg files in '{}'. The run stops here: stitching the "
+                         "chunks and writing the merged outputs are the next steps of the "
+                         "chunked path.",
+                         segments.size(), fitted_total, format_count(cells),
+                         skipped > 0 ? ", " + std::to_string(skipped) + " kept from a previous run"
+                                     : "",
+                         scratch_dir);
             return 0;
         }
         spdlog::warn("--chunks-run-monolith: the store is written and the whole dataset is "
@@ -2610,6 +2608,7 @@ int cmd_run(
         const int rc = segment_dataset(coordinates, opts, args, out_paths, cli_cmd, checkpoints,
                                        n_threads, stain_specs, nullptr);
         if (!opts.chunks.keep_scratch) {
+            remove_chunk_segments(scratch_dir);
             remove_chunk_fit_files(scratch_dir);
             remove_chunk_store(scratch_dir);
         }

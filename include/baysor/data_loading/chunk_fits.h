@@ -75,6 +75,28 @@ std::string chunk_component_params_path(const std::string& dir, int component);
 /// `<store>/chunk-<id>.params.json` (a chunk's own parameters, independent mode).
 std::string chunk_params_path(const std::string& dir, int chunk_id);
 
+/// The chunk's unfiltered graph as phase 1 wrote it, in the chunk's processing
+/// order: the second (clustering) adjacency when phase 1 wrote one (the input
+/// has duplicate coordinates), the confidence adjacency otherwise. The lengths
+/// are in the chunk's normalised units and `normalization_factor` is the
+/// divisor they refer to, so a reader applies the piece's `GraphParams` with
+/// the same ratio the fits use.
+struct ChunkEdgeFile {
+    std::int64_t n_rows = 0;
+    std::int64_t n_core = 0;
+    std::int64_t n_edges = 0;
+    double normalization_factor = 1.0;
+    bool second_graph = false;            ///< `.mgraph` was used
+    std::vector<std::uint8_t> core;       ///< 1 = core, processing order
+    std::vector<std::int32_t> src;        ///< edge endpoints, processing order
+    std::vector<std::int32_t> dst;
+    std::vector<double> lengths;          ///< chunk-normalised edge lengths
+};
+
+/// Read `load_chunk_edge_file`'s inputs from `chunk-<id>.nbr` and, when it
+/// exists, `chunk-<id>.mgraph`. Throws on a missing or inconsistent file.
+ChunkEdgeFile load_chunk_edge_file(const std::string& dir, int chunk_id);
+
 /// Phase 1 for `chunk_ids`: write `chunk-<id>.nbr` for every chunk and return
 /// what was measured. `nn_id` is the confidence-stage neighbour count
 /// (`--confidence-nn-id`); the chunks are processed one at a time, so the peak

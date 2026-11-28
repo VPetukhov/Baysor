@@ -36,10 +36,10 @@ All notable changes to the C++ line of Baysor are documented here.
 - The diagnostics show the layout: `components.png` draws the chunk borders
   and ids, `components.json` gets a `chunks` block, the log has a row per
   chunk (core/halo molecules, predicted peak), and `--dry-run` prints the
-  plan, the predicted peak and the scratch space. Until chunk execution is
-  implemented, a run above the budget stops after writing the store with a
-  clear message; `--chunks-run-monolith` writes the store and segments the
-  whole dataset anyway. The memory budget now reads the process's own cgroup v2
+  plan, the predicted peak and the scratch space. A run above the budget
+  writes the store, fits the piece's parameters, segments every chunk and
+  stops before the stitching step (see below); `--chunks-run-monolith` writes
+  the store and segments the whole dataset anyway. The memory budget now reads the process's own cgroup v2
   limit (a `systemd-run --scope -p MemoryMax=...` scope included), so the
   largest-chunk warning compares against the cap the run really has. Config: `[chunks] enabled, molecules, scratch,
   keep_scratch, halo, planner, shared_parameters, run_monolith`; CLI:
@@ -65,9 +65,8 @@ All notable changes to the C++ line of Baysor are documented here.
   byte, including the per-molecule confidences.
 - A chunked run writes the piece's `global-params-<piece>.json` (the injection
   format of `--global-params`) and a `fits.json` with the fitted values and the
-  phase timings, and stops there until chunk execution is implemented.
-  `--chunks-independent-parameters` fits every chunk on its own core and halo
-  instead and writes `chunk-<id>.params.json` per chunk. Config:
+  phase timings. `--chunks-independent-parameters` fits every chunk on its own
+  core and halo instead and writes `chunk-<id>.params.json` per chunk. Config:
   `[chunks] force_single` (developer control); CLI: `--chunks-force`.
 - MRF molecule clustering is now fitted once for the whole chunked piece by
   the monolith's synchronous EM: the gene-pair matrix of the ICA start is
@@ -82,6 +81,24 @@ All notable changes to the C++ line of Baysor are documented here.
   core and halo. A piece that fits one chunk reproduces the monolith's
   trajectory and labels bitwise; the second adjacency the graph stage builds
   after duplicate-point jitter is stored in `chunk-<id>.mgraph` for that.
+- A chunked run now segments every chunk in memory, one at a time, with the
+  piece's parameters: the confidence is the stored noise posterior (no
+  neighbour search, no EM), the graph is the stored phase-1 graph filtered
+  with the piece's thresholds, the molecule clusters are the piece's final MRF
+  labels (no ICA, no EM), and `n_cells_init` is the chunk's share of the
+  piece's count. Today's segmentation and result stage then run unchanged,
+  and the chunk's local cells, assignment confidences, confidences, clusters,
+  cell-stats row and expected-count matrix are written to `chunk-<id>.seg`
+  (versioned, documented in `docs/output_files.md`). The run stops after the
+  last chunk; stitching the chunks and the merged outputs are the next step.
+  A piece that fits one chunk reproduces the monolith's labels, confidences,
+  cell statistics and expected counts bit for bit (tested on the two quick
+  identity datasets at 1 and 6 threads and by a unit test). With `--resume`, a
+  finished `chunk-<id>.seg` whose inputs and options match is kept (a `.seg`
+  of another run is reported, a truncated one is segmented again). Chunked
+  runs do not compute the shared NCV colour embedding yet, so their results
+  have no `ncv_color` (as with `--skip-ncv-color`), and `--plot` is refused
+  before the store is written.
 ### Global parameters as a file
 
 - `baysor run --save-global-params FILE` writes the parameters the run

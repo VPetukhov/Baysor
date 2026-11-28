@@ -1169,23 +1169,29 @@ struct MrfChunkGraph {
     MoleculeGraph<IdxT> graph;
 };
 
-/// Load the unfiltered phase-1 graph, apply the piece's long-edge threshold in
-/// the chunk's normalised units and build the weighted graph today's graph
-/// stage hands to the clustering.
-template <class IdxT>
-MrfChunkGraph<IdxT> load_mrf_graph(const std::string& dir, const ChunkPhase1Info& info,
-                                   const ChunkQuantiles& quantiles,
-                                   bool prefer_second_graph = true) {
-    NbrFile file(chunk_nbr_path(dir, info.chunk_id));
-    const NbrHeader& h = file.header();
-    MrfChunkGraph<IdxT> out;
-    out.n_rows = h.n_rows;
-    file.read(h.core_offset, 0, h.n_rows, &out.core);
-    std::vector<std::int32_t> src, dst;
+/// The unfiltered phase-1 graph of one chunk: the second (clustering)
+/// adjacency when phase 1 wrote one, the confidence adjacency otherwise. The
+/// endpoints are processing-order row indices and the lengths are in the
+/// chunk's normalised units.
+struct UnfilteredEdges {
+    std::int64_t n_rows = 0;
+    std::int64_t n_edges = 0;
+    double normalization_factor = 1.0;
+    bool second_graph = false;
+    std::vector<std::int32_t> src;
+    std::vector<std::int32_t> dst;
     std::vector<double> lengths;
-    std::int64_t n_edges = h.n_edges;
-    if (prefer_second_graph && has_mrf_graph(dir, info.chunk_id)) {
-        const std::string path = chunk_mrf_graph_path(dir, info.chunk_id);
+};
+
+UnfilteredEdges read_unfiltered_edges(const std::string& dir, int chunk_id) {
+    NbrFile file(chunk_nbr_path(dir, chunk_id));
+    const NbrHeader& h = file.header();
+    UnfilteredEdges out;
+    out.n_rows = h.n_rows;
+    out.n_edges = h.n_edges;
+    out.normalization_factor = h.normalization_factor;
+    if (has_mrf_graph(dir, chunk_id)) {
+        const std::string path = chunk_mrf_graph_path(dir, chunk_id);
         std::ifstream in(path, std::ios::binary);
         if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
         std::array<char, kMrfGraphHeaderBytes> bytes{};
@@ -1203,25 +1209,55 @@ MrfChunkGraph<IdxT> load_mrf_graph(const std::string& dir, const ChunkPhase1Info
         get(&gh.n_rows, sizeof(gh.n_rows));
         get(&gh.n_edges, sizeof(gh.n_edges));
         get(&gh.normalization_factor, sizeof(gh.normalization_factor));
-        if (gh.version != kMrfGraphVersion || gh.chunk_id != info.chunk_id ||
+        if (gh.version != kMrfGraphVersion || gh.chunk_id != chunk_id ||
             gh.n_rows != h.n_rows || gh.n_edges < 0)
             throw std::runtime_error("chunk fits: '" + path + "' does not match the chunk");
-        n_edges = gh.n_edges;
-        src.resize(static_cast<std::size_t>(n_edges));
-        dst.resize(static_cast<std::size_t>(n_edges));
-        lengths.resize(static_cast<std::size_t>(n_edges));
-        in.read(reinterpret_cast<char*>(src.data()),
-                static_cast<std::streamsize>(src.size() * sizeof(std::int32_t)));
-        in.read(reinterpret_cast<char*>(dst.data()),
-                static_cast<std::streamsize>(dst.size() * sizeof(std::int32_t)));
-        in.read(reinterpret_cast<char*>(lengths.data()),
-                static_cast<std::streamsize>(lengths.size() * sizeof(double)));
+        out.n_edges = gh.n_edges;
+        out.normalization_factor = gh.normalization_factor;
+        out.second_graph = true;
+        out.src.resize(static_cast<std::size_t>(out.n_edges));
+        out.dst.resize(static_cast<std::size_t>(out.n_edges));
+        out.lengths.resize(static_cast<std::size_t>(out.n_edges));
+        in.read(reinterpret_cast<char*>(out.src.data()),
+                static_cast<std::streamsize>(out.src.size() * sizeof(std::int32_t)));
+        in.read(reinterpret_cast<char*>(out.dst.data()),
+                static_cast<std::streamsize>(out.dst.size() * sizeof(std::int32_t)));
+        in.read(reinterpret_cast<char*>(out.lengths.data()),
+                static_cast<std::streamsize>(out.lengths.size() * sizeof(double)));
         if (!in) throw std::runtime_error("chunk fits: truncated MRF graph '" + path + "'");
     } else {
-        file.read(h.src_offset, 0, h.n_edges, &src);
-        file.read(h.dst_offset, 0, h.n_edges, &dst);
-        file.read(h.length_offset, 0, h.n_edges, &lengths);
+        file.read(h.src_offset, 0, h.n_edges, &out.src);
+        file.read(h.dst_offset, 0, h.n_edges, &out.dst);
+        file.read(h.length_offset, 0, h.n_edges, &out.lengths);
     }
+    return out;
+}
+
+/// Load the unfiltered phase-1 graph, apply the piece's long-edge threshold in
+/// the chunk's normalised units and build the weighted graph today's graph
+/// stage hands to the clustering.
+template <class IdxT>
+MrfChunkGraph<IdxT> load_mrf_graph(const std::string& dir, const ChunkPhase1Info& info,
+                                   const ChunkQuantiles& quantiles,
+                                   bool prefer_second_graph = true) {
+    NbrFile file(chunk_nbr_path(dir, info.chunk_id));
+    const NbrHeader& h = file.header();
+    MrfChunkGraph<IdxT> out;
+    out.n_rows = h.n_rows;
+    file.read(h.core_offset, 0, h.n_rows, &out.core);
+    UnfilteredEdges edges = read_unfiltered_edges(dir, info.chunk_id);
+    if (!prefer_second_graph) {
+        edges.second_graph = false;
+        file.read(h.src_offset, 0, h.n_edges, &edges.src);
+        file.read(h.dst_offset, 0, h.n_edges, &edges.dst);
+        file.read(h.length_offset, 0, h.n_edges, &edges.lengths);
+        edges.n_edges = h.n_edges;
+        edges.normalization_factor = h.normalization_factor;
+    }
+    std::vector<std::int32_t>& src = edges.src;
+    std::vector<std::int32_t>& dst = edges.dst;
+    std::vector<double>& lengths = edges.lengths;
+    const std::int64_t n_edges = edges.n_edges;
 
     const double ratio = quantiles.normalization_factor / info.normalization_factor;
     const double threshold = quantiles.long_edge_threshold_log + std::log10(ratio);
@@ -1698,8 +1734,10 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         write_chunk_labels(dir, info.chunk_id, input, store_row, probs, n_clusters);
         if (!options.keep_probabilities) {
             std::error_code ec;
+            // The probabilities are EM scratch; the labels are the piece's
+            // clustering result, which the chunk segmentation replays, so they
+            // stay next to the store.
             fs::remove(chunk_mrf_probabilities_path(dir, info.chunk_id), ec);
-            fs::remove(chunk_labels_path(dir, info.chunk_id), ec);
         }
     }
     return result;
@@ -1968,6 +2006,23 @@ std::string chunk_component_params_path(const std::string& dir, int component) {
 
 std::string chunk_params_path(const std::string& dir, int chunk_id) {
     return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".params.json")).string();
+}
+
+ChunkEdgeFile load_chunk_edge_file(const std::string& dir, int chunk_id) {
+    NbrFile nbr(chunk_nbr_path(dir, chunk_id));
+    const NbrHeader& h = nbr.header();
+    ChunkEdgeFile out;
+    out.n_rows = h.n_rows;
+    out.n_core = h.n_core;
+    nbr.read(h.core_offset, 0, h.n_rows, &out.core);
+    UnfilteredEdges edges = read_unfiltered_edges(dir, chunk_id);
+    out.n_edges = edges.n_edges;
+    out.normalization_factor = edges.normalization_factor;
+    out.second_graph = edges.second_graph;
+    out.src = std::move(edges.src);
+    out.dst = std::move(edges.dst);
+    out.lengths = std::move(edges.lengths);
+    return out;
 }
 
 Eigen::MatrixXd chunk_gene_pair_matrix_dense(

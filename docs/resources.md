@@ -515,8 +515,9 @@ independent.
   monolith loader restricted to its rows. Per-chunk write buffers are bounded
   (4096 rows each, 1,000,000 rows in total); the free space is checked before
   the first byte is written. The store goes to `--chunk-scratch` (default
-  `<output>/chunks`) and is kept: chunk execution is a later step. A run that
-  no longer needs it removes it unless `--keep-scratch` is given.
+  `<output>/chunks`) and is kept: the chunk segmentation reads it, and it is
+  the input of the stitching step. `--chunks-run-monolith` removes it (and the
+  fit scratch) after the monolith run unless `--keep-scratch` is given.
 - **Phase 1.** Chunks of a piece share the parameters that today's monolith
   estimates from the whole piece, and the estimates stay exact. The first per
   chunk pass is today's confidence stage up to its fit: the k-th neighbour
@@ -563,23 +564,34 @@ independent.
   one chunk reproduces the monolith's trajectory and labels bitwise. With
   `--chunks-independent-parameters` every chunk fits its own MRF on its core
   and halo and stores its own trajectory in `chunk-<id>.params.json`.
-- **What a run does now.** Until the later steps exist, a run whose piece is
-  above T plans the chunks, writes the store, fits the shared parameters and
-  stops with a warning that names the store directory and the alternatives
-  (`--no-chunks`, or the developer option `--chunks-run-monolith` which writes
-  the store and then segments the whole dataset in one run). The fits write
-  the piece's parameters to `global-params-<piece>.json` (the
-  [global-parameter file](output_files.md#global-parameter-files) another run
-  can inject), with the full MRF profile trajectory of the piece when
-  clustering runs, the final confidence of every row to `chunk-<id>.conf`, and
-  a `fits.json` with the per-chunk counts, `n_cells_init`, the fitted model,
-  the MRF iteration count and the phase timings; `--chunks-independent-parameters` instead gives every
-  chunk its own `chunk-<id>.params.json`, the parameters of a run on that
-  chunk's core and halo. The diagnostics are written before the run stops:
-  `components.png` draws the chunk borders and ids inside the piece,
-  `components.json` gets a `chunks` block with the parameters, the label grid
-  and every chunk's core/halo molecules and predicted peak, and the log has a
-  row per chunk and the fitted values of every piece.
+- **What a run does now.** A run whose piece is above T plans the chunks,
+  writes the store, fits the shared parameters and then segments every chunk,
+  one at a time, in memory: the confidence of every row is the fitted
+  posterior (`chunk-<id>.conf`), the graph is the stored phase-1 graph filtered
+  with the piece's thresholds, the molecule clusters are the piece's final MRF
+  labels (`chunk-<id>.labels`), and `n_cells_init` is the chunk's share of the
+  piece's count. Then today's segmentation and result stage run unchanged with
+  the chunk's `n_cells_init` share, the piece's `scale` and the run's `-m`,
+  and the chunk's local cells,
+  assignment confidences, confidences, clusters, cell-stats row and
+  expected-count matrix are written to `chunk-<id>.seg` (the format is in
+  [output files](output_files.md#chunk-segmentation-results)). The run stops after the last
+  chunk: stitching the chunks and writing the merged outputs are the next
+  steps of the chunked path. A chunked run does not compute the shared NCV
+  colour embedding yet, so its results carry no `ncv_color` (as with
+  `--skip-ncv-color`); `--plot` is refused with a message before the store is
+  written, because the HTML reports need the whole-piece molecule table. With
+  `--resume`, a chunk whose `chunk-<id>.seg` is complete and was written with
+  the same inputs and options is kept; the store and the fits are still
+  recomputed (their own resume is a later step), and a `.seg` of another run
+  is reported instead of being reused.
+- **Memory of a chunk run.** One chunk is in memory: its rows (`chunk-<id>.mol`),
+  its confidence and cluster labels, the filtered graph (one CSR) and today's
+  segmentation state. The resource model predicts the peak of the largest
+  chunk from its core and halo molecules; the runner logs the peak RSS of the
+  process next to every chunk's time, so a wrapper that resets `VmHWM` at the
+  chunk start sees the chunk's own peak. Nothing of the other chunks is kept
+  besides their `.seg` files.
 - **Memory of the fits.** Phase 1, the quantile passes and the noise fit hold
   one chunk at a time: the confidence stage of a chunk (its k-d tree and
   neighbour search) in phase 1, and one `.nbr` block's distances, edges and
@@ -594,7 +606,7 @@ independent.
   the whole Atera kidney (1.084 × 10⁹ molecules, T = 16 M, `--min-qv 20`) was
   333 MB under a 2 GB cap; the first store (straight cuts) was 78 chunks and
   60.5 GiB in 42 minutes.
-  The per-chunk peak of the later segmentation is predicted with the resource
+  The per-chunk peak of the segmentation is predicted with the resource
   model and warned about when it exceeds the available memory; `--dry-run`
   prints the plan, the predicted peak and the scratch space without writing
   anything.

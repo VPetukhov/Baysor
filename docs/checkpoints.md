@@ -25,6 +25,18 @@ that was never interrupted, byte for byte.
 Loading, confidence estimation and the molecule graph are not saved: they
 take about 5 % of a run and are recomputed on resume.
 
+## Chunked tissue pieces
+
+A [piece cut into chunks](resources.md#chunks) is segmented chunk by chunk, and
+each finished chunk is a result file of its own (`chunk-<id>.seg`, see
+[output files](output_files.md#chunk-segmentation-results)). `--resume` keeps every chunk whose
+`.seg` is complete and was written with the same store, parameters and options,
+and segments only the others. A `.seg` written by another run (another store,
+other parameters or options) is reported as a mismatch instead of being reused,
+and a truncated file is segmented again. The store and the shared fits are
+recomputed by a resumed run for now (they are deterministic and identical);
+their own resume is a later step.
+
 There are no checkpoints during the final vote window (50 iterations, or all
 iterations for shorter runs), whose assignments feed the final vote. A run
 interrupted there resumes from the checkpoint before it. With the default
