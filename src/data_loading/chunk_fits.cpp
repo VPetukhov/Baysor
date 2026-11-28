@@ -2234,7 +2234,9 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         for (const auto& chunk : out.chunks) {
             write_chunk_confidence(dir, chunk.chunk_id, chunk.noise, inputs.has_prior,
                                    opts.prior_confidence);
-            write_mrf_input(dir, chunk.chunk_id);
+            if (opts.cluster_method == ClusterMethod::Mrf && opts.n_clusters > 1) {
+                write_mrf_input(dir, chunk.chunk_id);
+            }
             if (!opts.keep_probabilities) {
                 remove_if_exists(chunk_probabilities_path(dir, chunk.chunk_id));
             }
@@ -2325,7 +2327,9 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
             const auto tc = clock_type::now();
             write_chunk_confidence(dir, info.chunk_id, chunk.noise, inputs.has_prior,
                                    opts.prior_confidence);
-            write_mrf_input(dir, info.chunk_id);
+            if (opts.cluster_method == ClusterMethod::Mrf && opts.n_clusters > 1) {
+                write_mrf_input(dir, info.chunk_id);
+            }
             if (!opts.keep_probabilities) {
                 remove_if_exists(chunk_probabilities_path(dir, info.chunk_id));
             }
