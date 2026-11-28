@@ -7,6 +7,7 @@
 #include "baysor/utils/options.h"
 #include "baysor/utils/resource_estimate.h"
 #include "baysor/data_loading/components.h"
+#include "baysor/data_loading/chunk_fits.h"
 #include "baysor/data_loading/chunks.h"
 #include "baysor/data_loading/crop.h"
 #include "baysor/data_loading/data.h"
@@ -333,6 +334,34 @@ static double chunk_scale_from_options(const RunOptions& opts) {
     return -1.0;
 }
 
+/// The planner of --chunks-force: every region stays one chunk, whatever its
+/// mass, so that the chunk machinery runs on a single block per piece.
+class SingleChunkPlanner : public ChunkCutPlanner {
+public:
+    std::vector<ChunkCut> plan_region(const ChunkRegionView&, std::int64_t) const override {
+        return {};
+    }
+};
+
+/// The smallest mass of a non-empty component of the grid.
+static std::int64_t smallest_component_mass(const ChunkGrid& grid) {
+    std::vector<std::int64_t> totals;
+    for (std::size_t b = 0; b < grid.mass.size(); ++b) {
+        const std::int32_t c = grid.component[b];
+        if (c <= 0 || grid.mass[b] <= 0) continue;
+        if (static_cast<std::size_t>(c) >= totals.size()) {
+            totals.resize(static_cast<std::size_t>(c) + 1, 0);
+        }
+        totals[static_cast<std::size_t>(c)] += grid.mass[b];
+    }
+    std::int64_t smallest = 0;
+    for (std::size_t c = 1; c < totals.size(); ++c) {
+        if (totals[c] <= 0) continue;
+        smallest = smallest == 0 ? totals[c] : std::min(smallest, totals[c]);
+    }
+    return smallest;
+}
+
 /// The components whose molecule count is above the chunk budget.
 static std::vector<int> components_above_budget(const ChunkGrid& grid, std::int64_t budget) {
     std::vector<std::int64_t> totals;
@@ -376,7 +405,18 @@ static ChunkPreparation prepare_chunks(
     bool log_table = true
 ) {
     ChunkPreparation out;
-    const std::vector<int> above = components_above_budget(tissue.plan_grid, opts.chunks.molecules);
+    // --chunks-force: one chunk per piece. The budget only has to be below
+    // every piece's mass for plan_chunks() to plan it; the planner returns no
+    // cut, so the piece stays a single chunk.
+    SingleChunkPlanner single_chunk_planner;
+    std::int64_t plan_budget = opts.chunks.molecules;
+    const ChunkCutPlanner* planner = nullptr;
+    if (opts.chunks.force_single) {
+        const std::int64_t smallest = smallest_component_mass(tissue.plan_grid);
+        plan_budget = std::max<std::int64_t>(1, smallest - 1);
+        planner = &single_chunk_planner;
+    }
+    const std::vector<int> above = components_above_budget(tissue.plan_grid, plan_budget);
     if (above.empty()) return out;
     out.needed = true;
     if (opts.prior.type == PriorInputType::Image || opts.prior.type == PriorInputType::Boundary) {
@@ -434,11 +474,15 @@ static ChunkPreparation prepare_chunks(
             "estimated from the prior segments).");
     }
     ChunkParams params;
-    params.molecule_budget = opts.chunks.molecules;
+    params.molecule_budget = plan_budget;
     params.bin_um = 16.0;
     params.halo_um = opts.chunks.halo > 0 ? opts.chunks.halo : -1.0;
     params.shared_parameters = opts.chunks.shared_parameters;
-    out.plan = plan_chunks(tissue.plan_grid, params, scale);
+    out.plan = plan_chunks(tissue.plan_grid, params, scale, planner);
+    if (opts.chunks.force_single) {
+        out.plan.notes.push_back(
+            "forced single chunk per piece (--chunks-force): the budget is not applied");
+    }
     // Molecule counts and boxes of the piece, for the store and diagnostics.
     std::vector<std::int64_t> masses(
         static_cast<std::size_t>(std::max<int>(tissue.det.map.n_components, 1)) + 1, 0);
@@ -2487,7 +2531,8 @@ int cmd_run(
     }
     std::optional<ChunkPreparation> chunk_work;
     if (components && opts.chunks.enabled &&
-            chunking_needed(components->plan_grid, opts.chunks.molecules)) {
+            (opts.chunks.force_single ||
+             chunking_needed(components->plan_grid, opts.chunks.molecules))) {
         set_stage("planning the chunks");
         chunk_work = prepare_chunks(*components, coordinates, opts, n_threads,
                                      /*need_tables=*/true, !args.skip_ncv_color, args.plot);
@@ -2500,20 +2545,69 @@ int cmd_run(
             ? (std::filesystem::path(args.output) / "chunks").string()
             : opts.chunks.scratch;
         if (!opts.chunks.run_monolith) {
+            // The shared (or per chunk) parameters of every chunked piece:
+            // phase 1, the exact graph thresholds and the noise model. The
+            // segmentation of the chunks is a later step; the run stops after
+            // the fits and keeps the store.
+            set_stage("fitting the chunk parameters");
+            std::vector<int> fitted_components;
+            for (const auto& chunk : chunk_work->plan.chunks) {
+                if (std::find(fitted_components.begin(), fitted_components.end(),
+                              chunk.component) == fitted_components.end()) {
+                    fitted_components.push_back(chunk.component);
+                }
+            }
+            std::vector<ChunkComponentFit> fits;
+            fits.reserve(fitted_components.size());
+            std::int64_t largest_chunk = 0;
+            for (const auto& chunk : store.chunks) {
+                largest_chunk = std::max(largest_chunk, chunk.core_rows + chunk.halo_rows);
+            }
+            for (int component : fitted_components) {
+                ChunkFitOptions fit_opts;
+                fit_opts.nn_id = opts.molecules.confidence_nn_id;
+                fit_opts.prior_confidence = opts.segmentation.prior_segmentation_confidence;
+                fit_opts.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
+                fit_opts.min_molecules_per_gene = opts.molecules.min_molecules_per_gene;
+                fit_opts.n_cells_init = opts.segmentation.n_cells_init;
+                fit_opts.shared = opts.chunks.shared_parameters;
+                fit_opts.scale = opts.segmentation.scale;
+                fit_opts.scale_std = opts.segmentation.scale_std;
+                fit_opts.keep_probabilities = opts.chunks.keep_scratch;
+                fit_opts.probabilities_in_memory = -1;
+                // One chunk's phase-1 and fit state (~150 B per molecule) plus
+                // a gigabyte of headroom stay free while the probabilities are
+                // kept in memory.
+                fit_opts.memory_reserve_bytes = (std::int64_t{1} << 30) + 150 * largest_chunk;
+                for (const auto& table : chunk_work->tables) {
+                    if (table.component != component) continue;
+                    if (fit_opts.scale <= 0 && table.scale > 0) {
+                        fit_opts.scale = table.scale;
+                        if (table.scale_std > 0) {
+                            fit_opts.scale_std = std::to_string(table.scale_std);
+                        }
+                    }
+                }
+                if (fit_opts.scale > 0) opts.segmentation.scale = fit_opts.scale;
+                fits.push_back(fit_chunk_component(scratch_dir, component, fit_opts));
+            }
+            write_chunk_fits_json(scratch_dir, fits);
             spdlog::warn(
-                "Chunk execution is not implemented yet: the plan and the store of {} chunk(s) are "
-                "in '{}' ({}), components.json and components.png show the chunk layout. The run "
-                "stops here; re-run with --no-chunks to segment the whole dataset in one run "
-                "(needs the whole-data memory) or --chunks-run-monolith to write the store and "
-                "then segment anyway.", store.chunks.size(), scratch_dir,
-                format_bytes(static_cast<double>(store.scratch_bytes)));
+                "The chunk parameters are fitted and written to '{}'; the segmentation of the "
+                "chunks is not implemented yet, so the run stops here. Re-run with --no-chunks "
+                "to segment the whole dataset in one run (needs the whole-data memory) or "
+                "--chunks-run-monolith to write the store and then segment anyway.",
+                scratch_dir);
             return 0;
         }
         spdlog::warn("--chunks-run-monolith: the store is written and the whole dataset is "
                      "segmented in one run after it (the store uses disk, not the memory budget).");
         const int rc = segment_dataset(coordinates, opts, args, out_paths, cli_cmd, checkpoints,
                                        n_threads, stain_specs, nullptr);
-        if (!opts.chunks.keep_scratch) remove_chunk_store(scratch_dir);
+        if (!opts.chunks.keep_scratch) {
+            remove_chunk_fit_files(scratch_dir);
+            remove_chunk_store(scratch_dir);
+        }
         return rc;
     }
     if (components && components->det.components.size() >= 2) {
@@ -2613,7 +2707,8 @@ static int dry_run(
         }
     }
     if (components && opts.chunks.enabled &&
-            chunking_needed(plan_grid, opts.chunks.molecules)) {
+            (opts.chunks.force_single ||
+             chunking_needed(plan_grid, opts.chunks.molecules))) {
         try {
             TissueComponents tissue;
             tissue.det = *components;
@@ -3099,6 +3194,7 @@ int main(int argc, char* argv[]) {
     bool run_keep_scratch = false;
     bool run_chunks_run_monolith = false;
     bool run_chunks_independent = false;
+    bool run_chunks_force = false;
     std::string run_chunk_scratch;
     std::string run_crop;
 
@@ -3191,6 +3287,9 @@ int main(int argc, char* argv[]) {
         "Developer option: write the chunk store and then segment the whole dataset in one run");
     run->add_flag("--chunks-independent-parameters", run_chunks_independent,
         "Chunks of one tissue piece fit their parameters separately (default: they share them)");
+    run->add_flag("--chunks-force", run_chunks_force,
+        "Developer option: plan one chunk per tissue piece whatever --chunk-size says, so the "
+        "chunk machinery runs on a single block (it must reproduce the monolith's parameters)");
     run->add_flag("--dry-run", run_dry_run,
         "Predict peak memory and CPU/wall time for these inputs, then exit "
         "without segmenting");
@@ -3541,6 +3640,7 @@ int main(int argc, char* argv[]) {
             if (run_keep_scratch) opts.chunks.keep_scratch = true;
             if (run_chunks_run_monolith) opts.chunks.run_monolith = true;
             if (run_chunks_independent) opts.chunks.shared_parameters = false;
+            if (run_chunks_force) opts.chunks.force_single = true;
             if (!run_chunk_scratch.empty()) opts.chunks.scratch = run_chunk_scratch;
             if (opts.chunks.enabled && opts.chunks.molecules <= 0) {
                 spdlog::error("--chunk-size (config [chunks] molecules) must be a positive number.");

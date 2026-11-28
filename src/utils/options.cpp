@@ -378,7 +378,7 @@ const std::unordered_map<std::string, std::unordered_set<std::string>>& known_co
         }},
         {"components", {"detect", "gap", "mask"}},
         {"chunks", {"enabled", "molecules", "scratch", "keep_scratch", "halo",
-                    "shared_parameters", "run_monolith"}},
+                    "shared_parameters", "run_monolith", "force_single"}},
     };
     return schema;
 }
@@ -684,6 +684,7 @@ RunOptions load_config(const std::string& path, bool strict, const RunOptions& b
         opts.chunks.shared_parameters = toml_get_bool(
             sec, "shared_parameters", opts.chunks.shared_parameters);
         opts.chunks.run_monolith = toml_get_bool(sec, "run_monolith", opts.chunks.run_monolith);
+        opts.chunks.force_single = toml_get_bool(sec, "force_single", opts.chunks.force_single);
     }
 
     return opts;
@@ -850,6 +851,7 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
         f << "halo = " << opts.chunks.halo << "\n";
         f << "shared_parameters = " << (opts.chunks.shared_parameters ? "true" : "false") << "\n";
         f << "run_monolith = " << (opts.chunks.run_monolith ? "true" : "false") << "\n";
+        f << "force_single = " << (opts.chunks.force_single ? "true" : "false") << "\n";
     }
     return f.str();
 }
@@ -864,7 +866,7 @@ bool chunk_options_are_default(const ChunkOptions& opts) {
     return opts.enabled == def.enabled && opts.molecules == def.molecules &&
            opts.scratch == def.scratch && opts.keep_scratch == def.keep_scratch &&
            opts.halo == def.halo && opts.shared_parameters == def.shared_parameters &&
-           opts.run_monolith == def.run_monolith;
+           opts.run_monolith == def.run_monolith && opts.force_single == def.force_single;
 }
 
 void save_params_toml(const RunOptions& opts, const std::string& cli_cmd,

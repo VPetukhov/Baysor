@@ -241,6 +241,7 @@ add_library(baysor_lib
 
     # Data loading
     src/data_loading/atera.cpp
+    src/data_loading/chunk_fits.cpp
     src/data_loading/chunks.cpp
     src/data_loading/components.cpp
     src/data_loading/crop.cpp
@@ -266,6 +267,7 @@ add_library(baysor_lib
     src/processing/data_processing/global_params.cpp
     src/processing/data_processing/molecule_order.cpp
     src/processing/data_processing/neighborhood_composition.cpp
+    src/processing/data_processing/noise_blocks.cpp
     src/processing/data_processing/noise_estimation.cpp
     src/processing/data_processing/boundary_estimation.cpp
     # Processing - bmm_algorithm

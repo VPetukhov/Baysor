@@ -1,0 +1,166 @@
+#pragma once
+
+// The noise model's EM over a list of blocks.
+//
+// `fit_noise_probabilities()` is the one-block case: a tissue piece whose
+// molecules are in memory. A chunked piece fits the same model over its
+// chunks (notes/limited-memory/design.md §3.4): one EM iteration loads a
+// chunk's distances, its unfiltered neighbour graph and its probabilities,
+// sweeps the chunk in place with the current parameters and the global class
+// sizes, saves the probabilities, and adds the core molecules' weighted sums
+// to one global M-step. A chunk's core and halo are both swept, so its core
+// sees the same up-to-date neighbours as in a monolith's sweep; halo molecules
+// repeat the sweep without contributing to the M-step.
+//
+// The fit calls NoiseFitBlock::load() before it touches a block and
+// release() after it, so only one block is resident, whatever the piece. The
+// probabilities of every block live in memory when they fit next to one block
+// and otherwise in one file per block, written after an E-step and read at the
+// start of the next one. The result does not depend on which of the two.
+//
+// It also does not depend on the thread count: the class sizes and the
+// M-step sums are accumulated block by block, row by row, in a fixed order.
+// The one exception is the one-block fit that `fit_noise_probabilities()`
+// runs, which sums the class sizes with the historical `parallel_reduce` so
+// that today's in-memory fit keeps its bytes (that sum is the one place where
+// the historical result depends on the thread count).
+
+#include "baysor/processing/global_params.h"
+#include "baysor/processing/models/molecule_graph.h"
+
+#include <Eigen/Dense>
+
+#include <cmath>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace baysor {
+
+/// One block of the noise fit: one chunk's molecules, or the whole piece in
+/// the one-block case.
+template<class IdxT = NarrowMoleculeIndex>
+class NoiseFitBlock {
+public:
+    virtual ~NoiseFitBlock() = default;
+
+    /// Molecules of the block (the size of `distances()`); valid before load().
+    virtual std::int64_t n_molecules() const = 0;
+
+    /// Make the arrays below valid. Called once per E-step (and once for the
+    /// initialisation); throws std::runtime_error on read errors.
+    virtual void load() = 0;
+    /// Release what load() allocated. The fit holds no pointer afterwards.
+    virtual void release() = 0;
+
+    /// k-th neighbour distance of every molecule, valid after load().
+    virtual const std::vector<double>& distances() const = 0;
+    /// The unfiltered neighbour graph over the block's molecules.
+    virtual const MoleculeGraph<IdxT>& graph() const = 0;
+    /// Prior-confidence floor per molecule, or nullptr (no prior).
+    virtual const std::vector<double>* min_confidence() const = 0;
+    /// 1 for a core molecule, 0 for a halo molecule; nullptr means every
+    /// molecule is core (the one-block case).
+    virtual const std::vector<std::uint8_t>* core() const = 0;
+    /// Where the block's probabilities live between E-steps. Empty keeps them
+    /// in memory (only sensible when the block stays resident); otherwise the
+    /// file is written after an E-step and read at the start of the next one.
+    virtual const std::string& probabilities_path() const = 0;
+};
+
+/// The block of `fit_noise_probabilities()`: arrays the caller keeps resident.
+template<class IdxT = NarrowMoleculeIndex>
+class InMemoryNoiseBlock : public NoiseFitBlock<IdxT> {
+public:
+    InMemoryNoiseBlock(const std::vector<double>& distances,
+                       const MoleculeGraph<IdxT>& graph,
+                       const std::vector<double>* min_confidence)
+        : distances_(&distances), graph_(&graph), min_confidence_(min_confidence) {}
+
+    std::int64_t n_molecules() const override {
+        return static_cast<std::int64_t>(distances_->size());
+    }
+    void load() override {}
+    void release() override {}
+    const std::vector<double>& distances() const override { return *distances_; }
+    const MoleculeGraph<IdxT>& graph() const override { return *graph_; }
+    const std::vector<double>* min_confidence() const override { return min_confidence_; }
+    const std::vector<std::uint8_t>* core() const override { return nullptr; }
+    const std::string& probabilities_path() const override { return probabilities_path_; }
+
+private:
+    const std::vector<double>* distances_;
+    const MoleculeGraph<IdxT>* graph_;
+    const std::vector<double>* min_confidence_;
+    std::string probabilities_path_;
+};
+
+struct BlockNoiseFitOptions {
+    int max_iters = 10000;
+    double tolerance = 0.005;
+    bool verbose = false;
+    /// The exact 10 % and 90 % quantiles of the distances of the whole fit
+    /// (the piece's histogram refinement). `fit_noise_probabilities()` passes
+    /// its own; a block list has no other way to know them.
+    double q10 = 0.0;
+    double q90 = 0.0;
+};
+
+struct BlockNoiseFitResult {
+    /// The fitted model. `signal_count` and `molecule_count` are the sums over
+    /// the fit's molecules (every molecule once: the core molecules of all
+    /// blocks), as the monolith's fit has them.
+    NoiseParams params;
+    double q10 = 0.0;
+    double q90 = 0.0;
+    /// The convergence trace: the largest relative parameter change of every
+    /// iteration that ran.
+    std::vector<double> diffs;
+    int n_iters = 0;
+    /// Distances in the fit (the core molecules).
+    std::int64_t n_molecules = 0;
+};
+
+/// Run the two-component EM over `blocks`. `probs_in_memory` keeps one n x 2
+/// matrix per block alive; otherwise they are read from and written to
+/// `NoiseFitBlock::probabilities_path()`. Both paths produce the same model.
+///
+/// One block whose `core()` is nullptr (what `fit_noise_probabilities()`
+/// builds) reproduces the historical in-memory fit bitwise, at any thread
+/// count.
+template<class IdxT = NarrowMoleculeIndex>
+BlockNoiseFitResult fit_noise_probabilities_blocks(
+    const std::vector<NoiseFitBlock<IdxT>*>& blocks,
+    bool probs_in_memory,
+    const BlockNoiseFitOptions& options
+);
+
+/// Bytes of the per-block probability matrices (n x 2 doubles).
+std::int64_t noise_probability_bytes(const std::vector<std::int64_t>& block_sizes);
+
+/// Length of the probability file of a block with `n` molecules.
+std::int64_t noise_probability_file_bytes(std::int64_t n);
+
+/// Write / read one block's n x 2 probability matrix. The file carries a
+/// header so that a stale or truncated file is an error, not a silent mix of
+/// two fits. Both are exposed for the tests.
+void write_noise_probabilities(const std::string& path, const Eigen::MatrixXd& probs);
+void read_noise_probabilities(const std::string& path, std::int64_t n,
+                              Eigen::MatrixXd* probs);
+
+/// The standard normal density of the noise model. Shared by the posterior
+/// (`noise_posterior`) and the EM so that both compute the same numbers.
+inline double noise_normal_pdf(double x, double mu, double sigma) {
+    if (sigma <= 0.0) return 0.0;
+    const double z = (x - mu) / sigma;
+    return std::exp(-0.5 * z * z) / (sigma * std::sqrt(2.0 * 3.14159265358979323846));
+}
+
+extern template BlockNoiseFitResult fit_noise_probabilities_blocks<NarrowMoleculeIndex>(
+    const std::vector<NoiseFitBlock<NarrowMoleculeIndex>*>&, bool,
+    const BlockNoiseFitOptions&);
+extern template BlockNoiseFitResult fit_noise_probabilities_blocks<WideMoleculeIndex>(
+    const std::vector<NoiseFitBlock<WideMoleculeIndex>*>&, bool,
+    const BlockNoiseFitOptions&);
+
+} // namespace baysor

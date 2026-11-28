@@ -35,6 +35,25 @@ All notable changes to the C++ line of Baysor are documented here.
   `--chunk-size`, `--chunk-scratch`, `--chunk-halo`, `--no-chunks`,
   `--chunks-independent-parameters`, `--keep-scratch`,
   `--chunks-run-monolith`.
+- The chunks of a piece now share the parameters the monolith estimates from
+  the whole piece. Phase 1 runs today's confidence stage per chunk (the k-th
+  neighbour distances and the unfiltered graph with its edge lengths) and
+  writes it to `chunk-<id>.nbr`; refined histograms of the core molecules'
+  distances and of the piece's canonical edges give the exact start quantiles
+  of the noise fit, the long-edge threshold and both `min_edge_length`
+  values. The noise model is fitted by today's two-component EM over the chunk
+  list: one pass over the chunks per iteration, core molecules only in the
+  global M-step, the chunk's core and halo swept in place, the probabilities in
+  memory or in one file per chunk. The fit does not depend on the thread count
+  or on where the probabilities live; a piece that fits one chunk
+  (`--chunks-force`) reproduces the monolith's `global_params.json` byte for
+  byte, including the per-molecule confidences.
+- A chunked run writes the piece's `global-params-<piece>.json` (the injection
+  format of `--global-params`) and a `fits.json` with the fitted values and the
+  phase timings, and stops there until chunk execution is implemented.
+  `--chunks-independent-parameters` fits every chunk on its own core and halo
+  instead and writes `chunk-<id>.params.json` per chunk. Config:
+  `[chunks] force_single` (developer control); CLI: `--chunks-force`.
 ### Global parameters as a file
 
 - `baysor run --save-global-params FILE` writes the parameters the run

@@ -93,13 +93,14 @@ also apply to `preview` and `segfree`.
 | `--component-gap` | `150` | Tissue pieces whose tissue comes closer than this (coordinate units) are one [component](resources.md#tissue-pieces). `run` only. |
 | `--no-components` | off | Do not look for [disconnected tissue pieces](resources.md#tissue-pieces): segment the whole dataset in one run (no [split](resources.md#split-runs)), no `components.png` / `components.json`. `run` only. |
 | `--no-component-mask` | off | Keep the mask off: the sparse molecules of an ambient-RNA cloud are not removed from the tissue map before the pieces are linked, so a cloud on the glass may join separate pieces (see [tissue pieces](resources.md#tissue-pieces)). `run` only. |
-| `--chunk-size` | `16000000` | Molecules in a chunk core: a [tissue piece](resources.md#chunks) above it is cut into chunks whose core and halo rows are written to a scratch store. `run` only. |
+| `--chunk-size` | `16000000` | Molecules in a chunk core: a [tissue piece](resources.md#chunks) above it is cut into chunks, whose core and halo rows are written to a scratch store, and their shared parameters are fitted from all chunks together. `run` only. |
 | `--chunk-scratch` | `<output>/chunks` | Scratch directory of the chunk store. `run` only. |
 | `--chunk-halo` | `6 x scale` | Halo of a chunk in coordinate units; by default six times the scale (estimated from a column prior when it is not given). `run` only. |
 | `--no-chunks` | off | Do not plan chunks: a piece above `--chunk-size` is segmented in one run, which needs its whole memory. `run` only. |
-| `--chunks-independent-parameters` | off | Chunks of one tissue piece fit their parameters separately instead of sharing them (recorded in the store; the fits are a later step). `run` only. |
+| `--chunks-independent-parameters` | off | Chunks of one tissue piece fit their parameters separately, each as a run on its core and halo, instead of sharing the piece's. `run` only. |
 | `--keep-scratch` | off | Keep the chunk store when a run no longer needs it. `run` only. |
 | `--chunks-run-monolith` | off | Developer option: write the chunk store and then segment the whole dataset in one run anyway. `run` only. |
+| `--chunks-force` | off | Developer option: plan one chunk per tissue piece whatever `--chunk-size` says, so the chunk machinery runs on a single block; it must reproduce the monolith's parameters bitwise. `run` only. |
 
 See [Large datasets and resources](resources.md).
 

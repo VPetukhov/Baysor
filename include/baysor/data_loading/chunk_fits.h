@@ -1,0 +1,191 @@
+#pragma once
+
+// Phase 1 of a chunked piece and the shared fits (notes/limited-memory/
+// design.md §3.4): the k-th neighbour distances and the unfiltered graph of
+// every chunk, the exact global quantiles from their histograms, the
+// synchronous noise EM over the chunks, and the piece's GlobalParams.
+//
+// Phase 1 is today's confidence stage up to the fit: for every chunk, the
+// k-th neighbour distance of every molecule and the unfiltered neighbour graph
+// with its edge lengths, in the chunk's processing (spatial) order, written to
+// `chunk-<id>.nbr` next to the chunk so that the EM passes -- and later the
+// segmentation -- do not recompute it. The lengths are in the chunk's
+// normalised coordinates (the divisor `normalize_points_inplace` applied),
+// i.e. bitwise what the monolith's graph has, together with the factor itself
+// so that a reader can put the piece's chunks on one scale.
+//
+// The graph thresholds and the noise model's start quantiles are exact: the
+// histograms over the core molecules' distances and the canonical edges' log
+// lengths (each undirected edge of the piece once: the edge is counted by the
+// chunk that owns its smaller input row) are refined to full precision by a
+// second look at the bins that hold the quantiles.
+//
+// The noise model is today's two-component EM over a list of blocks
+// (noise_blocks.h): one pass over the chunks per iteration, one global
+// M-step. The graph thresholds of the GlobalParams file are the monolith's:
+// the long-edge threshold (median + 2 MAD of the log lengths) and the 30 %
+// quantile of the kept lengths, in the normalised units of the piece's
+// `normalization_factor`, so that an injecting run gets the same length in
+// micrometres (see global_params.h).
+
+#include "baysor/data_loading/chunks.h"
+#include "baysor/processing/global_params.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace baysor {
+
+/// What phase 1 measured for one chunk.
+struct ChunkPhase1Info {
+    int chunk_id = 0;
+    int component = 0;
+    int local_id = 0;
+    std::int64_t rows = 0;        ///< core + halo molecules in the file
+    std::int64_t core_rows = 0;
+    std::int64_t edges = 0;       ///< unfiltered undirected edges
+    std::int64_t counted_edges = 0;  ///< canonical edges (smaller input row is core)
+    int nn_id = 0;
+    double normalization_factor = 1.0;  ///< divisor normalize_points_inplace applied
+    double x_min = 0, x_max = 0, y_min = 0, y_max = 0;
+    double z_min = 0, z_max = 0;
+    bool has_z = false;
+    /// Core molecules per prior label (index = label, 0 = unassigned), for the
+    /// piece's prior-aware n_cells_init.
+    std::vector<std::int64_t> prior_counts;
+    double seconds = 0;
+};
+
+/// Paths of the files a chunked run leaves in the store.
+std::string chunk_nbr_path(const std::string& dir, int chunk_id);
+std::string chunk_confidence_path(const std::string& dir, int chunk_id);
+std::string chunk_probabilities_path(const std::string& dir, int chunk_id);
+/// `<store>/global-params-<component>.json` (the piece's parameters).
+std::string chunk_component_params_path(const std::string& dir, int component);
+/// `<store>/chunk-<id>.params.json` (a chunk's own parameters, independent mode).
+std::string chunk_params_path(const std::string& dir, int chunk_id);
+
+/// Phase 1 for `chunk_ids`: write `chunk-<id>.nbr` for every chunk and return
+/// what was measured. `nn_id` is the confidence-stage neighbour count
+/// (`--confidence-nn-id`); the chunks are processed one at a time, so the peak
+/// is one chunk's confidence stage. Throws on store or I/O errors.
+std::vector<ChunkPhase1Info> write_chunk_phase1(const std::string& dir,
+                                                const std::vector<int>& chunk_ids,
+                                                int nn_id);
+
+/// The piece's normalisation factor from the chunks' bounding boxes: the
+/// divisor the monolith's `normalize_points_inplace` would apply to the whole
+/// piece (`1.1 x` the largest side of its bounding box, 1.0 for a point).
+double piece_normalization_factor(const std::vector<ChunkPhase1Info>& chunks);
+
+/// The exact global quantiles the fits need.
+struct ChunkQuantiles {
+    double q10 = 0.0;  ///< 10 % of the core molecules' k-th neighbour distances
+    double q90 = 0.0;
+    /// Long-edge filter threshold (log10 of the piece-normalised length).
+    double long_edge_threshold_log = 0.0;
+    /// 30 % quantile of the kept edges (piece-normalised), the segmentation
+    /// graph's min_edge_length.
+    double min_edge_length = 0.0;
+    /// 30 % quantile of the unfiltered edges (piece-normalised), the noise
+    /// model's graph weight scale.
+    double noise_min_edge_length = 0.0;
+    double normalization_factor = 1.0;  ///< the piece's
+    std::int64_t n_distances = 0;
+    std::int64_t n_edges = 0;
+    std::int64_t n_kept_edges = 0;
+    int passes = 0;  ///< reads of the stored values (histogram + refinements)
+    double seconds = 0;
+};
+
+/// Build the histograms of the phase-1 files and refine every quantile to full
+/// precision. With `all_rows_core` (the independent mode) every molecule and
+/// every edge of every chunk counts; otherwise only the core molecules'
+/// distances and the canonical edges (each piece edge once). `piece_factor`
+/// is the normalisation factor the quantiles are expressed in; the chunk
+/// values are multiplied by (chunk factor / piece factor), which is exactly
+/// 1.0 for a piece that fits one chunk.
+ChunkQuantiles compute_chunk_quantiles(const std::string& dir,
+                                       const std::vector<ChunkPhase1Info>& chunks,
+                                       double piece_factor, bool all_rows_core);
+
+/// The fitted parameters of one chunk.
+struct ChunkFitChunk {
+    int chunk_id = 0;
+    int component = 0;
+    int local_id = 0;
+    std::int64_t rows = 0;
+    std::int64_t core_rows = 0;
+    std::int64_t edges = 0;
+    int n_cells_init = 0;
+    int iterations = 0;
+    double normalization_factor = 1.0;
+    NoiseParams noise;
+};
+
+struct ChunkFitOptions {
+    int nn_id = 0;                     ///< confidence-stage neighbour count
+    double prior_confidence = 0.0;     ///< the prior-confidence floor (psc)
+    int max_iters = 10000;
+    double tolerance = 0.005;
+    int min_molecules_per_cell = 50;   ///< for n_cells_init
+    int min_molecules_per_gene = 1;    ///< recorded in the parameters
+    double scale = -1.0;               ///< the piece's scale (store / options)
+    std::string scale_std;             ///< the run's scale_std spelling
+    int n_cells_init = 0;              ///< --n-cells-init; 0 = infer per piece
+    bool shared = true;                ///< shared parameters over the piece
+    /// -1: keep the probabilities in memory when the budget allows, else one
+    /// file per chunk; 0: always files; 1: always memory.
+    int probabilities_in_memory = -1;
+    /// Bytes that must stay free for the rest of the fit when deciding.
+    std::int64_t memory_reserve_bytes = 0;
+    /// Keep the E-step probability files after the fit (they are scratch).
+    bool keep_probabilities = false;
+    bool verbose = false;
+    bool log = true;
+};
+
+struct ChunkComponentFit {
+    int component = 0;
+    bool shared = true;
+    bool probabilities_in_memory = true;
+    std::int64_t n_molecules = 0;  ///< core molecules of the piece
+    int n_cells_init = 0;          ///< the piece's
+    /// The piece's parameters in the shared mode; empty in the independent
+    /// mode (every chunk has its own, see `chunks`).
+    GlobalParams params;
+    ChunkQuantiles quantiles;
+    std::vector<ChunkFitChunk> chunks;
+    double phase1_seconds = 0.0;
+    double quantiles_seconds = 0.0;
+    double fit_seconds = 0.0;
+    std::string params_path;
+};
+
+/// Phase 1, the exact quantiles, the noise EM and the parameters of one
+/// chunked component. Writes `global-params-<component>.json` (shared mode) or
+/// `chunk-<id>.params.json` per chunk (independent mode) into `dir`, and the
+/// final confidence of every row to `chunk-<id>.conf`.
+ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
+                                      const ChunkFitOptions& options);
+
+/// `<store>/fits.json`: every piece and chunk the fits measured (the fitted
+/// model, the quantiles, n_cells_init, the per-chunk core/halo counts and the
+/// phase timings).
+void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkComponentFit>& fits);
+
+/// Remove the fit scratch (`chunk-*.nbr`, `chunk-*.probs`) and the fitted
+/// parameters of a store; the store's own `chunk-*.mol` and `chunks.json` are
+/// left to remove_chunk_store(). Used when a run discards its scratch.
+void remove_chunk_fit_files(const std::string& dir);
+
+/// The n_cells_init a run computes for a piece: the default from the molecule
+/// count, then the prior-aware cap of the monolith (2.25 x active prior
+/// segments + 2 x unassigned / -m, never below the active segments). Exposed
+/// so that a single-chunk control can be compared with the monolith exactly.
+int piece_n_cells_init(std::int64_t n_molecules,
+                       const std::vector<std::int64_t>& prior_counts,
+                       int min_molecules_per_cell);
+
+} // namespace baysor

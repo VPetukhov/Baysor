@@ -182,6 +182,10 @@ struct ChunkOptions {
     bool shared_parameters = true;
     /// Developer switch: write the store and continue the monolith run.
     bool run_monolith = false;
+    /// Developer switch: one chunk per tissue piece, whatever the budget says
+    /// (the chunk machinery on a single block, which must reproduce the
+    /// monolith's parameters bitwise).
+    bool force_single = false;
 };
 
 /// True when every `[chunks]` option is still at its default value.

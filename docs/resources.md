@@ -499,15 +499,54 @@ independent.
   the first byte is written. The store goes to `--chunk-scratch` (default
   `<output>/chunks`) and is kept: chunk execution is a later step. A run that
   no longer needs it removes it unless `--keep-scratch` is given.
+- **Phase 1.** Chunks of a piece share the parameters that today's monolith
+  estimates from the whole piece, and the estimates stay exact. The first per
+  chunk pass is today's confidence stage up to its fit: the k-th neighbour
+  distance of every molecule and the unfiltered neighbour graph with its edge
+  lengths, in the chunk's spatial processing order, written to
+  `chunk-<id>.nbr` next to the chunk. The edge lengths are in the chunk's
+  normalised coordinates, the units the graph code uses, with the
+  normalisation factor in the file. Histograms of the core molecules'
+  distances and of the canonical edges' log lengths are then refined to full
+  precision by a second look at the bins that hold the quantiles, which gives
+  the start quantiles of the noise fit (10 % and 90 % of the k-th neighbour
+  distance), the long-edge threshold (median plus two MAD of the log lengths),
+  the 30 % quantile of the kept lengths (`min_edge_length`) and of the
+  unfiltered lengths (the noise model's graph weights). An edge of the piece is
+  counted by the chunk that owns its smaller input row, so every edge is
+  counted once and no edge between two chunks twice.
+- **The noise model over the chunks.** The two-component EM of the confidence
+  stage is one pass over the chunks per iteration: a chunk loads its `.nbr`
+  and its probabilities, sweeps its core and halo in place with the current
+  parameters and the global class sizes, and adds its core molecules' weighted
+  sums to one global M-step. The probabilities live in memory when they fit
+  next to one chunk and otherwise in one file per chunk, and the result is the
+  same either way: the fit does not depend on the thread count (the sums are
+  accumulated chunk by chunk in a fixed order) nor on the input row order.
+  A piece that fits one chunk reproduces the monolith's `global_params.json`
+  byte for byte (`--chunks-force` plans exactly that single chunk).
 - **What a run does now.** Until the later steps exist, a run whose piece is
-  above T plans the chunks, writes the store and stops with a warning that
-  names the store directory and the alternatives (`--no-chunks`, or the
-  developer option `--chunks-run-monolith` which writes the store and then
-  segments the whole dataset in one run). The diagnostics are written before
-  the run stops: `components.png` draws the chunk borders and ids inside the
-  piece, `components.json` gets a `chunks` block with the parameters, the
-  label grid and every chunk's core/halo molecules and predicted peak, and the
-  log has a row per chunk.
+  above T plans the chunks, writes the store, fits the shared parameters and
+  stops with a warning that names the store directory and the alternatives
+  (`--no-chunks`, or the developer option `--chunks-run-monolith` which writes
+  the store and then segments the whole dataset in one run). The fits write
+  the piece's parameters to `global-params-<piece>.json` (the
+  [global-parameter file](output_files.md#global-parameter-files) another run
+  can inject), the final confidence of every row to `chunk-<id>.conf`, and a
+  `fits.json` with the per-chunk counts, `n_cells_init`, the fitted model and
+  the phase timings; `--chunks-independent-parameters` instead gives every
+  chunk its own `chunk-<id>.params.json`, the parameters of a run on that
+  chunk's core and halo. The diagnostics are written before the run stops:
+  `components.png` draws the chunk borders and ids inside the piece,
+  `components.json` gets a `chunks` block with the parameters, the label grid
+  and every chunk's core/halo molecules and predicted peak, and the log has a
+  row per chunk and the fitted values of every piece.
+- **Memory of the fits.** Phase 1, the quantile passes and the noise fit hold
+  one chunk at a time: the confidence stage of a chunk (its k-d tree and
+  neighbour search) in phase 1, and one `.nbr` block's distances, edges and
+  graph in the EM. The probabilities of all chunks are 16 bytes per stored row; they are
+  read from and written to files instead when the memory budget cannot hold
+  them next to one chunk.
 - **Memory.** The plan and the store need no per-molecule memory: the peak of
   the whole Atera kidney (1.084 × 10⁹ molecules, T = 16 M, `--min-qv 20`) was
   333 MB under a 2 GB cap; the store was 78 chunks, 60.5 GiB, in 42 minutes.

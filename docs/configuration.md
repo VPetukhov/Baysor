@@ -185,9 +185,9 @@ from its default.
 ## `[chunks]`
 
 [Chunks of a tissue piece](resources.md#chunks) that is larger than the
-molecule budget. The store is infrastructure: a run above the budget stops
-after writing it until chunk execution is implemented, unless
-`--chunks-run-monolith` is given.
+molecule budget. A run above the budget plans the chunks, writes the store,
+fits the parameters the chunks share, and stops there until chunk execution is
+implemented, unless `--chunks-run-monolith` is given.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -198,6 +198,7 @@ after writing it until chunk execution is implemented, unless
 | `halo` | float | `-1` | Halo size; negative means `6 x scale`; `--chunk-halo`. |
 | `shared_parameters` | bool | `true` | Chunks of one piece share their fitted parameters; `--chunks-independent-parameters` sets `false`. |
 | `run_monolith` | bool | `false` | Developer option: write the store and segment the whole dataset anyway; `--chunks-run-monolith`. |
+| `force_single` | bool | `false` | Developer option: plan one chunk per piece whatever `molecules` says, so the chunk machinery runs on a single block; `--chunks-force`. |
 
 Like `[components]`, the section is written to the params dump only when a key
 differs from its default.
