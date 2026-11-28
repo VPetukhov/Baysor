@@ -352,7 +352,8 @@ nlohmann::json stitch_record_json(const ChunkStitchResult& r) {
                          {"noise_molecules", d.noise_molecules},
                          {"translated_molecules", d.translated_molecules},
                          {"orphaned_molecules", d.orphaned_molecules},
-                         {"rescued_molecules", d.rescued_molecules}}},
+                         {"rescued_molecules", d.rescued_molecules},
+                         {"far_molecules", d.far_molecules}}},
     };
 }
 
@@ -390,6 +391,7 @@ ChunkStitchResult result_from_json(int component, const nlohmann::json& j) {
         r.diag.translated_molecules = d.value("translated_molecules", std::int64_t{0});
         r.diag.orphaned_molecules = d.value("orphaned_molecules", std::int64_t{0});
         r.diag.rescued_molecules = d.value("rescued_molecules", std::int64_t{0});
+        r.diag.far_molecules = d.value("far_molecules", std::int64_t{0});
     }
     return r;
 }
@@ -413,6 +415,7 @@ StitchLabeling stitch_labeling(
     out.version_rep.assign(static_cast<std::size_t>(total), -1);
     out.version_size.assign(static_cast<std::size_t>(total), 0);
     out.global_size.assign(static_cast<std::size_t>(total), 0);
+    out.global_chunk.assign(static_cast<std::size_t>(total), -1);
     out.diag.versions = total;
 
     // Version index -> chunk, local cell, home and size. The index is
@@ -634,11 +637,13 @@ StitchLabeling stitch_labeling(
 
     // Ids: chunk order, then local order (the version index is chunk-major).
     out.global_size.clear();
+    out.global_chunk.clear();
     std::int32_t next_id = 0;
     for (std::int64_t i = 0; i < total; ++i) {
         if (!keep[static_cast<std::size_t>(i)]) continue;
         out.version_global[static_cast<std::size_t>(i)] = ++next_id;
         out.global_size.push_back(size[static_cast<std::size_t>(i)]);
+        out.global_chunk.push_back(chunk_of_version[static_cast<std::size_t>(i)]);
     }
     out.n_cells = next_id;
     out.diag.kept_cells = next_id;
@@ -912,6 +917,7 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int component,
         MoleculeGroup group;
         StitchMolecule molecule;
         std::int64_t n_noise = 0, n_translated = 0, n_orphaned = 0, n_rescued = 0;
+        std::int64_t n_far = 0;
         while (merger.next(&group)) {
             molecule.key = group.key;
             molecule.owner = group.owner;
@@ -934,6 +940,17 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int component,
                 }
             }
             if (label == 0) ++n_noise;
+            if (label > 0) {
+                const int keeper = labeling.global_chunk[static_cast<std::size_t>(label - 1)];
+                bool present = false;
+                for (int i = 0; i < group.n; ++i) {
+                    if (group.members[static_cast<std::size_t>(i)].first == keeper) {
+                        present = true;
+                        break;
+                    }
+                }
+                if (!present) ++n_far;
+            }
             for (int i = 0; i < group.n; ++i) {
                 fin_writers[static_cast<std::size_t>(group.members[static_cast<std::size_t>(i)].first)]
                     ->append(label);
@@ -957,6 +974,7 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int component,
         result.diag.translated_molecules = n_translated;
         result.diag.orphaned_molecules = n_orphaned;
         result.diag.rescued_molecules = n_rescued;
+        result.diag.far_molecules = n_far;
     }
     result.write_seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t_write).count();
@@ -974,6 +992,20 @@ int stitched_cell_count(const std::string& dir, int component) {
     const std::string key = std::to_string(component);
     if (!j["pieces"].contains(key)) return 0;
     return j["pieces"][key].value("n_cells", 0);
+}
+
+std::uint64_t stitched_fingerprint(const std::string& dir, int component) {
+    const nlohmann::json j = read_stitch_json(dir);
+    const std::string key = std::to_string(component);
+    if (!j["pieces"].contains(key)) return 0;
+    return j["pieces"][key].value("fingerprint", std::uint64_t{0});
+}
+
+StitchDiagnostics stitched_diagnostics(const std::string& dir, int component) {
+    const nlohmann::json j = read_stitch_json(dir);
+    const std::string key = std::to_string(component);
+    if (!j["pieces"].contains(key)) return {};
+    return result_from_json(component, j["pieces"][key]).diag;
 }
 
 void remove_chunk_stitch(const std::string& dir) {

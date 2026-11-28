@@ -1,0 +1,1421 @@
+#include "baysor/data_loading/chunk_outputs.h"
+
+#include "baysor/data_loading/chunk_runner.h"
+#include "baysor/data_loading/chunk_stitch.h"
+#include "baysor/data_loading/chunks.h"
+#include "baysor/data_loading/data.h"
+#include "baysor/processing/models/cell_stats.h"
+#include "baysor/processing/models/expected_counts.h"
+#include "baysor/processing/models/molecule_index.h"
+#include "baysor/reporting/component_merge.h"
+#include "baysor/reporting/output.h"
+#include "baysor/reporting/output_stage.h"
+#include "baysor/reporting/qc_flags.h"
+#include "baysor/utils/checkpoint_io.h"
+#include "baysor/utils/general.h"
+#include "baysor/utils/resource_estimate.h"
+#include "baysor/utils/run_control.h"
+
+#include <arrow/api.h>
+#include <arrow/io/api.h>
+#include <parquet/arrow/writer.h>
+#include <nlohmann/json.hpp>
+#include <spdlog/spdlog.h>
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <map>
+#include <memory>
+#include <optional>
+#include <queue>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+namespace baysor {
+
+namespace {
+
+namespace fs = std::filesystem;
+
+constexpr std::int32_t kFinalVersion = 1;
+
+// ============================================================================
+// Binary fragment files
+// ============================================================================
+
+constexpr char kCellsMagic[16] = {'B', 'A', 'Y', 'S', 'O', 'R', 'F', 'C',
+                                  'E', 'L', 'L', 'S', '\0', '\0', '\0', '\0'};
+constexpr char kCountsMagic[16] = {'B', 'A', 'Y', 'S', 'O', 'R', 'F', 'C',
+                                   'N', 'T', '\0', '\0', '\0', '\0', '\0', '\0'};
+constexpr char kExpectedMagic[16] = {'B', 'A', 'Y', 'S', 'O', 'R', 'F',
+                                     'E', 'X', 'P', '\0', '\0', '\0', '\0', '\0', '\0'};
+constexpr std::int64_t kFragmentHeaderBytes = 48;
+
+struct FragmentHeader {
+    std::int32_t version = kFinalVersion;
+    std::int32_t n_cells = 0;
+    std::int32_t n_genes = 0;
+    std::int32_t flags = 0;
+    std::int64_t entries = 0;
+    std::uint64_t fingerprint = 0;
+};
+
+std::array<char, kFragmentHeaderBytes> serialise_fragment_header(const char* magic,
+                                                                 const FragmentHeader& h) {
+    std::array<char, kFragmentHeaderBytes> bytes{};
+    std::memcpy(bytes.data(), magic, 16);
+    std::size_t off = 16;
+    std::memcpy(bytes.data() + off, &h.version, sizeof(h.version)); off += 4;
+    std::memcpy(bytes.data() + off, &h.n_cells, sizeof(h.n_cells)); off += 4;
+    std::memcpy(bytes.data() + off, &h.n_genes, sizeof(h.n_genes)); off += 4;
+    std::memcpy(bytes.data() + off, &h.flags, sizeof(h.flags)); off += 4;
+    std::memcpy(bytes.data() + off, &h.entries, sizeof(h.entries)); off += 8;
+    std::memcpy(bytes.data() + off, &h.fingerprint, sizeof(h.fingerprint)); off += 8;
+    return bytes;
+}
+
+FragmentHeader parse_fragment_header(std::ifstream& in, const char* magic, const std::string& path) {
+    std::array<char, kFragmentHeaderBytes> bytes{};
+    in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    if (!in || std::memcmp(bytes.data(), magic, 16) != 0) {
+        throw std::runtime_error("chunk finalize: '" + path + "' is not a fragment file");
+    }
+    FragmentHeader h;
+    std::size_t off = 16;
+    std::memcpy(&h.version, bytes.data() + off, sizeof(h.version)); off += 4;
+    std::memcpy(&h.n_cells, bytes.data() + off, sizeof(h.n_cells)); off += 4;
+    std::memcpy(&h.n_genes, bytes.data() + off, sizeof(h.n_genes)); off += 4;
+    std::memcpy(&h.flags, bytes.data() + off, sizeof(h.flags)); off += 4;
+    std::memcpy(&h.entries, bytes.data() + off, sizeof(h.entries)); off += 8;
+    std::memcpy(&h.fingerprint, bytes.data() + off, sizeof(h.fingerprint)); off += 8;
+    if (h.version != kFinalVersion) {
+        throw std::runtime_error("chunk finalize: '" + path + "' is of another format version");
+    }
+    return h;
+}
+
+/// A buffered binary writer of a fragment body.
+class BinWriter {
+public:
+    BinWriter(const std::string& path, const char* magic, const FragmentHeader& header)
+        : path_(path), tmp_(path + ".tmp") {
+        out_.open(tmp_, std::ios::binary | std::ios::trunc);
+        if (!out_) throw std::runtime_error("chunk finalize: cannot write '" + tmp_ + "'");
+        const auto bytes = serialise_fragment_header(magic, header);
+        out_.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        buffer_.reserve(1 << 20);
+    }
+
+    template<class T>
+    void pod(const T& v) {
+        const char* p = reinterpret_cast<const char*>(&v);
+        buffer_.insert(buffer_.end(), p, p + sizeof(T));
+    }
+
+    void finish() {
+        flush();
+        out_.flush();
+        if (!out_) throw std::runtime_error("chunk finalize: cannot write '" + tmp_ + "'");
+        out_.close();
+        std::error_code ec;
+        fs::rename(tmp_, path_, ec);
+        if (ec) {
+            fs::remove(tmp_, ec);
+            throw std::runtime_error("chunk finalize: cannot rename '" + tmp_ + "' to '" + path_ +
+                                     "': " + ec.message());
+        }
+    }
+
+private:
+    void flush() {
+        if (buffer_.empty()) return;
+        out_.write(buffer_.data(), static_cast<std::streamsize>(buffer_.size()));
+        buffer_.clear();
+        if (!out_) throw std::runtime_error("chunk finalize: cannot write '" + tmp_ + "'");
+    }
+
+    std::string path_;
+    std::string tmp_;
+    std::ofstream out_;
+    std::vector<char> buffer_;
+};
+
+/// One cell of a `final-<id>.cells` fragment: the cell-stats row plus the QC
+/// inputs. `global` is the piece's cell id (1-based).
+struct FinalCell {
+    std::int32_t global = 0;
+    double x = 0, y = 0, z = 0;
+    std::int64_t n_transcripts = 0;
+    double area = 0, density = 0, elongation = 0;
+    double avg_confidence = 0, avg_assignment_confidence = 0;
+    double max_cluster_frac = 0, lifespan = 0;
+    std::int32_t cluster = 0;
+    std::int32_t second_cluster_count = -1;
+    std::vector<std::pair<std::int32_t, std::int32_t>> prior_counts;
+};
+
+void write_cells_fragment(const std::string& path, const std::vector<FinalCell>& cells,
+                          int n_genes, std::uint64_t fingerprint) {
+    FragmentHeader header;
+    header.n_cells = static_cast<std::int32_t>(cells.size());
+    header.n_genes = n_genes;
+    header.entries = static_cast<std::int64_t>(cells.size());
+    header.fingerprint = fingerprint;
+    BinWriter w(path, kCellsMagic, header);
+    for (const auto& c : cells) {
+        w.pod(c.global);
+        w.pod(c.x);
+        w.pod(c.y);
+        w.pod(c.z);
+        w.pod(c.n_transcripts);
+        w.pod(c.area);
+        w.pod(c.density);
+        w.pod(c.elongation);
+        w.pod(c.avg_confidence);
+        w.pod(c.avg_assignment_confidence);
+        w.pod(c.max_cluster_frac);
+        w.pod(c.lifespan);
+        w.pod(c.cluster);
+        w.pod(c.second_cluster_count);
+        const std::int32_t n_prior = static_cast<std::int32_t>(c.prior_counts.size());
+        w.pod(n_prior);
+        for (const auto& [label, count] : c.prior_counts) {
+            w.pod(label);
+            w.pod(count);
+        }
+    }
+    w.finish();
+}
+
+std::vector<FinalCell> read_cells_fragment(const std::string& path, std::uint64_t fingerprint) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) throw std::runtime_error("chunk finalize: no '" + path + "'");
+    const FragmentHeader header = parse_fragment_header(in, kCellsMagic, path);
+    if (header.fingerprint != fingerprint) {
+        throw std::runtime_error("chunk finalize: '" + path + "' belongs to another stitch");
+    }
+    std::vector<FinalCell> cells(static_cast<std::size_t>(header.n_cells));
+    for (auto& c : cells) {
+        auto get = [&](void* p, std::size_t n) {
+            in.read(static_cast<char*>(p), static_cast<std::streamsize>(n));
+            if (!in) throw std::runtime_error("chunk finalize: '" + path + "' is truncated");
+        };
+        get(&c.global, sizeof(c.global));
+        get(&c.x, sizeof(c.x));
+        get(&c.y, sizeof(c.y));
+        get(&c.z, sizeof(c.z));
+        get(&c.n_transcripts, sizeof(c.n_transcripts));
+        get(&c.area, sizeof(c.area));
+        get(&c.density, sizeof(c.density));
+        get(&c.elongation, sizeof(c.elongation));
+        get(&c.avg_confidence, sizeof(c.avg_confidence));
+        get(&c.avg_assignment_confidence, sizeof(c.avg_assignment_confidence));
+        get(&c.max_cluster_frac, sizeof(c.max_cluster_frac));
+        get(&c.lifespan, sizeof(c.lifespan));
+        get(&c.cluster, sizeof(c.cluster));
+        get(&c.second_cluster_count, sizeof(c.second_cluster_count));
+        std::int32_t n_prior = 0;
+        get(&n_prior, sizeof(n_prior));
+        if (n_prior < 0 || n_prior > (1 << 20)) {
+            throw std::runtime_error("chunk finalize: '" + path + "' has a bad cell record");
+        }
+        c.prior_counts.resize(static_cast<std::size_t>(n_prior));
+        for (auto& [label, count] : c.prior_counts) {
+            get(&label, sizeof(label));
+            get(&count, sizeof(count));
+        }
+    }
+    return cells;
+}
+
+using MatrixRow = std::pair<std::int32_t, std::vector<std::pair<std::int32_t, float>>>;
+
+void write_matrix_fragment(const std::string& path, const char* magic,
+                           const std::vector<MatrixRow>& rows, std::int64_t entries, int n_genes,
+                           std::uint64_t fingerprint) {
+    FragmentHeader header;
+    header.n_cells = static_cast<std::int32_t>(rows.size());
+    header.n_genes = n_genes;
+    header.entries = entries;
+    header.fingerprint = fingerprint;
+    BinWriter w(path, magic, header);
+    for (const auto& [cell, row] : rows) {
+        w.pod(cell);
+        const std::int32_t n = static_cast<std::int32_t>(row.size());
+        w.pod(n);
+        for (const auto& [gene, value] : row) {
+            w.pod(gene);
+            w.pod(value);
+        }
+    }
+    w.finish();
+}
+
+/// Reads one matrix fragment record at a time (cell-major order).
+class MatrixFragment {
+public:
+    MatrixFragment(const std::string& path, const char* magic, std::uint64_t fingerprint) {
+        in_.open(path, std::ios::binary);
+        if (!in_) throw std::runtime_error("chunk finalize: no '" + path + "'");
+        header_ = parse_fragment_header(in_, magic, path);
+        if (header_.fingerprint != fingerprint) {
+            throw std::runtime_error("chunk finalize: '" + path + "' belongs to another stitch");
+        }
+    }
+
+    bool next() {
+        if (rows_read_ >= header_.n_cells) return false;
+        in_.read(reinterpret_cast<char*>(&cell_), sizeof(cell_));
+        std::int32_t n = 0;
+        in_.read(reinterpret_cast<char*>(&n), sizeof(n));
+        if (!in_ || n < 0 || n > header_.n_genes) {
+            throw std::runtime_error("chunk finalize: a matrix fragment is truncated");
+        }
+        genes_.resize(static_cast<std::size_t>(n));
+        values_.resize(static_cast<std::size_t>(n));
+        for (std::int32_t i = 0; i < n; ++i) {
+            in_.read(reinterpret_cast<char*>(&genes_[static_cast<std::size_t>(i)]),
+                     sizeof(std::int32_t));
+            in_.read(reinterpret_cast<char*>(&values_[static_cast<std::size_t>(i)]), sizeof(float));
+        }
+        if (!in_) throw std::runtime_error("chunk finalize: a matrix fragment is truncated");
+        ++rows_read_;
+        return true;
+    }
+
+    std::int32_t cell() const { return cell_; }
+    const std::vector<std::int32_t>& genes() const { return genes_; }
+    const std::vector<float>& values() const { return values_; }
+    std::int32_t n_cells() const { return header_.n_cells; }
+
+private:
+    std::ifstream in_;
+    FragmentHeader header_;
+    std::int32_t cell_ = 0;
+    std::int32_t rows_read_ = 0;
+    std::vector<std::int32_t> genes_;
+    std::vector<float> values_;
+};
+
+// ============================================================================
+// Paths
+// ============================================================================
+
+std::string cell_name(std::int32_t cell) {
+    return cell > 0 ? "cell_" + std::to_string(cell) : "0";
+}
+
+std::string polygon_fragment_path(const std::string& dir, int chunk_id, bool stack, bool parquet) {
+    return (fs::path(chunk_final_dir(dir)) /
+            ("final-" + std::to_string(chunk_id) + (stack ? ".polygons3d." : ".polygons2d.") +
+             (parquet ? "parquet" : "json"))).string();
+}
+
+// ============================================================================
+// The run output stage for a one-chunk piece
+// ============================================================================
+
+template<int N, class IdxT>
+int run_output_stage(const ChunkFinalizeOptions& options, MoleculeData& data,
+                     const std::vector<int>& assignment, const std::vector<double>& ac,
+                     const std::vector<int>& cluster_per_molecule,
+                     const std::vector<int>& cluster_per_cell,
+                     const std::vector<int>& lifespan,
+                     const std::optional<AnyCountMatrix>& expected, int n_cells,
+                     const std::map<int, long long>& prior_totals) {
+    OutputStageInputs in;
+    in.data = &data;
+    in.assignment = &assignment;
+    in.assignment_confidence = &ac;
+    in.cluster_per_molecule = &cluster_per_molecule;
+    in.cluster_per_cell = &cluster_per_cell;
+    in.cell_lifespan = &lifespan;
+    in.expected_counts = &expected;
+    in.n_cells = n_cells;
+    in.n_cell_names = n_cells;
+    in.prior_totals = &prior_totals;
+    in.qc = options.qc;
+    in.output_style = options.output_style;
+    in.polygon_format = options.polygon_format;
+    in.count_matrix_format = options.count_matrix_format;
+    in.paths = &options.paths;
+    in.max_z_slices = options.max_z_slices;
+    in.plot = options.plot;
+    const OutputStageResult stage = write_output_stage<N, IdxT>(in);
+    return stage.n_optional_failures;
+}
+
+int run_output_stage_dispatch(const ChunkFinalizeOptions& options, MoleculeData& data,
+                              const std::vector<int>& assignment, const std::vector<double>& ac,
+                              const std::vector<int>& cluster_per_molecule,
+                              const std::vector<int>& cluster_per_cell,
+                              const std::vector<int>& lifespan,
+                              const std::optional<AnyCountMatrix>& expected, int n_cells,
+                              const std::map<int, long long>& prior_totals) {
+    if (data.is_3d()) {
+        return run_output_stage<3, NarrowMoleculeIndex>(options, data, assignment, ac,
+                                                        cluster_per_molecule, cluster_per_cell,
+                                                        lifespan, expected, n_cells, prior_totals);
+    }
+    return run_output_stage<2, NarrowMoleculeIndex>(options, data, assignment, ac,
+                                                    cluster_per_molecule, cluster_per_cell,
+                                                    lifespan, expected, n_cells, prior_totals);
+}
+
+/// A piece of one chunk: write today's outputs from the chunk's stored
+/// molecules. Returns false when the stitch's map is not the identity (the
+/// fragment path then handles the piece).
+bool finalize_direct(const std::string& dir, const ChunkStoreChunk& chunk,
+                     std::uint64_t stitch_fingerprint, const ChunkFinalizeOptions& options,
+                     ChunkFinalizeResult* result) {
+    for (int ci = 0; ci < chunk.local_id; ++ci) (void)ci;
+    MoleculeData data = ChunkStore(dir).load_chunk(chunk.id);
+    const ChunkSegFile seg = read_chunk_seg(chunk_seg_path(dir, chunk.id));
+    const std::vector<std::int32_t> fin =
+        read_chunk_fin(dir, chunk.id, seg.n_rows, stitch_fingerprint);
+    const std::vector<std::int32_t> map =
+        read_chunk_map(dir, chunk.id, seg.n_cells, stitch_fingerprint);
+    if (static_cast<std::int64_t>(fin.size()) != data.n_molecules()) return false;
+    for (int ci = 0; ci < seg.n_cells; ++ci) {
+        if (map[static_cast<std::size_t>(ci)] != ci + 1) return false;
+    }
+    for (const auto& mol : seg.molecules) {
+        if (mol.core == 0) return false;
+    }
+    std::vector<int> assignment(fin.begin(), fin.end());
+    std::vector<double> ac(fin.size(), 0.0);
+    for (std::size_t i = 0; i < ac.size(); ++i) ac[i] = seg.molecules[i].assignment_confidence;
+    std::vector<int> mol_cluster;
+    if (seg.has_cluster()) {
+        mol_cluster.resize(fin.size());
+        for (std::size_t i = 0; i < fin.size(); ++i) mol_cluster[i] = seg.molecules[i].cluster;
+    } else {
+        mol_cluster = data.cluster;
+    }
+    std::vector<int> cluster_per_cell;
+    if (seg.has_cell_cluster()) {
+        cluster_per_cell.resize(static_cast<std::size_t>(seg.n_cells));
+        for (int ci = 0; ci < seg.n_cells; ++ci) {
+            cluster_per_cell[static_cast<std::size_t>(ci)] =
+                seg.cells[static_cast<std::size_t>(ci)].cluster;
+        }
+    }
+    std::vector<int> lifespan;
+    if ((seg.flags & kSegHasLifespan) != 0) {
+        lifespan.resize(static_cast<std::size_t>(seg.n_cells));
+        for (int ci = 0; ci < seg.n_cells; ++ci) {
+            lifespan[static_cast<std::size_t>(ci)] = static_cast<int>(
+                std::llround(seg.cells[static_cast<std::size_t>(ci)].lifespan));
+        }
+    }
+    // The molecule table's confidence is the noise posterior, which the .seg
+    // stores (the store's own confidence column is the input's).
+    data.confidence.resize(fin.size());
+    for (std::size_t i = 0; i < fin.size(); ++i) data.confidence[i] = seg.molecules[i].confidence;
+    std::optional<AnyCountMatrix> expected;
+    if (seg.has_expected_counts()) {
+        std::vector<Eigen::Triplet<float, std::int64_t>> triplets;
+        triplets.reserve(seg.expected.size());
+        for (const auto& e : seg.expected) triplets.emplace_back(e.cell - 1, e.gene, e.weight);
+        CountMatrix matrix(seg.n_cells, seg.n_genes);
+        matrix.setFromTriplets(triplets.begin(), triplets.end());
+        expected = AnyCountMatrix(matrix);
+    }
+    std::map<int, long long> prior_totals;
+    for (std::size_t i = 0; i < data.prior_segmentation.size(); ++i) {
+        if (seg.molecules[i].core && data.prior_segmentation[i] > 0) {
+            prior_totals[data.prior_segmentation[i]]++;
+        }
+    }
+    spdlog::info("Piece {}: one chunk, {} molecules, {} cells; writing today's outputs.",
+                 chunk.component, format_count(static_cast<std::int64_t>(data.n_molecules())),
+                 seg.n_cells);
+    result->n_optional_failures = run_output_stage_dispatch(
+        options, data, assignment, ac, mol_cluster, cluster_per_cell, lifespan, expected,
+        seg.n_cells, prior_totals);
+    result->n_cells = seg.n_cells;
+    result->molecules = data.n_molecules();
+    result->noise_molecules = static_cast<std::int64_t>(
+        std::count(fin.begin(), fin.end(), std::int32_t{0}));
+    result->direct = true;
+    return true;
+}
+
+// ============================================================================
+// One chunk of a multi-chunk piece: the fragments
+// ============================================================================
+
+/// The fingerprint shared by every chunk of a piece's finalisation (the
+/// stitch and the output options): a merge refuses fragments of another run.
+std::uint64_t piece_final_fingerprint(std::uint64_t stitch_fingerprint,
+                                      const ChunkFinalizeOptions& options) {
+    Hasher64 hasher;
+    hasher.update_string("baysor-chunk-final");
+    hasher.update(&kFinalVersion, sizeof(kFinalVersion));
+    hasher.update(&stitch_fingerprint, sizeof(stitch_fingerprint));
+    const std::int32_t style = static_cast<std::int32_t>(options.output_style);
+    hasher.update(&style, sizeof(style));
+    hasher.update_string(options.polygon_format);
+    const std::int32_t slices = options.max_z_slices;
+    hasher.update(&slices, sizeof(slices));
+    return hasher.digest();
+}
+
+std::uint64_t final_fingerprint(std::uint64_t stitch_fingerprint, const ChunkSegMeta& seg,
+                                int chunk_id, const ChunkFinalizeOptions& options) {
+    Hasher64 hasher;
+    hasher.update_string("baysor-chunk-fragment");
+    const std::uint64_t piece = piece_final_fingerprint(stitch_fingerprint, options);
+    hasher.update(&piece, sizeof(piece));
+    hasher.update(&seg.fingerprint, sizeof(seg.fingerprint));
+    hasher.update(&chunk_id, sizeof(chunk_id));
+    return hasher.digest();
+}
+
+struct FinalChunkStats {
+    std::int64_t assigned_rows = 0;
+    std::int64_t noise_rows = 0;
+    std::map<int, long long> prior_totals;
+};
+
+FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk& chunk,
+                                   int n_genes, int n_chunks, std::uint64_t stitch_fingerprint,
+                                   const ChunkFinalizeOptions& options,
+                                   ChunkFinalizeChunk* out) {
+    const auto t0 = std::chrono::steady_clock::now();
+    const ChunkSegMeta seg_meta = read_chunk_seg_meta(chunk_seg_path(dir, chunk.id));
+    const std::uint64_t fingerprint =
+        final_fingerprint(stitch_fingerprint, seg_meta, chunk.id, options);
+    out->chunk_id = chunk.id;
+    out->rows = seg_meta.n_rows;
+    out->local_cells = seg_meta.n_cells;
+    const std::string marker = chunk_final_marker_path(dir, chunk.id);
+    if (options.resume && fs::exists(marker)) {
+        try {
+            std::ifstream f(marker);
+            const nlohmann::json j = nlohmann::json::parse(f);
+            if (j.value("fingerprint", std::uint64_t{0}) == fingerprint &&
+                fs::exists(chunk_final_cells_path(dir, chunk.id)) &&
+                fs::exists(chunk_final_counts_path(dir, chunk.id)) &&
+                fs::exists(chunk_final_expected_path(dir, chunk.id))) {
+                out->skipped = true;
+                if (options.log) {
+                    spdlog::info("Chunk {}/{}: finalised by an earlier run ({} cells), kept.",
+                                 chunk.local_id, n_chunks, j.value("n_kept", 0));
+                }
+                out->n_kept = j.value("n_kept", 0);
+                out->counts = j.value("counts", std::int64_t{0});
+                out->expected = j.value("expected", std::int64_t{0});
+                FinalChunkStats stats;
+                stats.assigned_rows = j.value("assigned_rows", std::int64_t{0});
+                stats.noise_rows = j.value("noise_rows", std::int64_t{0});
+                for (const auto& [key, value] : j.value("prior_totals", nlohmann::json::object()).items()) {
+                    stats.prior_totals[std::stoi(key)] = value.get<long long>();
+                }
+                return stats;
+            }
+        } catch (const std::exception&) {
+            // A broken marker: finalise again.
+        }
+    }
+    if (options.log) {
+        spdlog::info("Chunk {}/{} of piece {}: finalising {} rows ({} cells)...", chunk.local_id,
+                     n_chunks, chunk.component, format_count(seg_meta.n_rows), seg_meta.n_cells);
+    }
+    MoleculeData data = ChunkStore(dir).load_chunk(chunk.id);
+    const ChunkSegFile seg = read_chunk_seg(chunk_seg_path(dir, chunk.id));
+    const std::vector<std::int32_t> fin =
+        read_chunk_fin(dir, chunk.id, seg.n_rows, stitch_fingerprint);
+    const std::vector<std::int32_t> map =
+        read_chunk_map(dir, chunk.id, seg.n_cells, stitch_fingerprint);
+    // The cell stats read the noise posterior of every molecule; the store's
+    // own confidence column is the input's.
+    data.confidence.resize(fin.size());
+    for (std::size_t i = 0; i < fin.size(); ++i) data.confidence[i] = seg.molecules[i].confidence;
+
+    // The cells this chunk keeps: the kept versions that are its local cells.
+    // Their global ids are consecutive.
+    std::vector<int> kept_local;
+    int g_first = 0;
+    for (int ci = 0; ci < seg.n_cells; ++ci) {
+        const std::int32_t g = map[static_cast<std::size_t>(ci)];
+        if (g <= 0) continue;
+        if (kept_local.empty()) g_first = g;
+        else if (g != g_first + static_cast<int>(kept_local.size())) {
+            throw std::runtime_error("chunk finalize: the kept cells of chunk " +
+                                     std::to_string(chunk.id) + " are not consecutive");
+        }
+        kept_local.push_back(ci + 1);
+    }
+    const int m = static_cast<int>(kept_local.size());
+    out->n_kept = m;
+    if (m == 0) {
+        throw std::runtime_error("chunk finalize: chunk " + std::to_string(chunk.id) +
+                                 " keeps no cell");
+    }
+    const std::int32_t g_last = g_first + m - 1;
+
+    std::vector<std::vector<NarrowMoleculeIndex>> ids_by_cell(static_cast<std::size_t>(m));
+    std::vector<double> ac(fin.size(), 0.0);
+    std::vector<int> mol_cluster(fin.size(), 0);
+    const bool has_mol_cluster = seg.has_cluster();
+    for (std::size_t i = 0; i < fin.size(); ++i) {
+        ac[i] = seg.molecules[i].assignment_confidence;
+        mol_cluster[i] = has_mol_cluster ? seg.molecules[i].cluster : 0;
+        const std::int32_t g = fin[i];
+        if (g >= g_first && g <= g_last) {
+            ids_by_cell[static_cast<std::size_t>(g - g_first)].push_back(
+                static_cast<NarrowMoleculeIndex>(i));
+        }
+    }
+    if (!has_mol_cluster && !data.cluster.empty()) mol_cluster = data.cluster;
+    std::vector<int> cluster_per_cell(static_cast<std::size_t>(m), 0);
+    std::vector<int> lifespan(static_cast<std::size_t>(m), 0);
+    const bool has_lifespan = (seg.flags & kSegHasLifespan) != 0;
+    const bool has_cell_cluster = seg.has_cell_cluster();
+    for (int i = 0; i < m; ++i) {
+        const ChunkSegCell& cell =
+            seg.cells[static_cast<std::size_t>(kept_local[static_cast<std::size_t>(i)] - 1)];
+        cluster_per_cell[static_cast<std::size_t>(i)] = has_cell_cluster ? cell.cluster : 0;
+        lifespan[static_cast<std::size_t>(i)] =
+            has_lifespan ? static_cast<int>(std::llround(cell.lifespan)) : 0;
+    }
+    const std::vector<CellStatsRow> rows = compute_cell_stats_rows<NarrowMoleculeIndex>(
+        data, ids_by_cell, &ac, mol_cluster,
+        has_cell_cluster ? cluster_per_cell : std::vector<int>(),
+        has_lifespan ? lifespan : std::vector<int>());
+
+    // The cell fragment.
+    std::vector<FinalCell> cells(static_cast<std::size_t>(m));
+    for (int i = 0; i < m; ++i) {
+        const CellStatsRow& row = rows[static_cast<std::size_t>(i)];
+        FinalCell& cell = cells[static_cast<std::size_t>(i)];
+        cell.global = g_first + i;
+        cell.x = row.x;
+        cell.y = row.y;
+        cell.z = row.z;
+        cell.n_transcripts = row.n_transcripts;
+        cell.area = row.area;
+        cell.density = row.density;
+        cell.elongation = row.elongation;
+        cell.avg_confidence = row.avg_confidence;
+        cell.avg_assignment_confidence = row.avg_assignment_confidence;
+        cell.max_cluster_frac = row.max_cluster_frac;
+        cell.lifespan = row.lifespan;
+        cell.cluster = has_cell_cluster
+            ? seg.cells[static_cast<std::size_t>(kept_local[static_cast<std::size_t>(i)] - 1)].cluster
+            : 0;
+        cell.second_cluster_count = row.second_cluster_count;
+        for (const auto& [label, count] : row.prior_counts) {
+            cell.prior_counts.emplace_back(static_cast<std::int32_t>(label),
+                                           static_cast<std::int32_t>(count));
+        }
+        std::sort(cell.prior_counts.begin(), cell.prior_counts.end());
+    }
+    write_cells_fragment(chunk_final_cells_path(dir, chunk.id), cells, n_genes, fingerprint);
+
+    // The count rows of the cells this chunk keeps.
+    std::vector<MatrixRow> count_rows;
+    std::int64_t count_entries = 0;
+    count_rows.reserve(static_cast<std::size_t>(m));
+    for (int i = 0; i < m; ++i) {
+        std::unordered_map<std::int32_t, float> counts;
+        for (const NarrowMoleculeIndex mol : ids_by_cell[static_cast<std::size_t>(i)]) {
+            const int g = data.gene[static_cast<std::size_t>(mol)];
+            if (g > 0 && g <= n_genes) counts[g - 1] += 1.0f;
+        }
+        std::vector<std::pair<std::int32_t, float>> row;
+        row.reserve(counts.size());
+        for (const auto& [gene, value] : counts) row.emplace_back(gene, value);
+        std::sort(row.begin(), row.end());
+        count_entries += static_cast<std::int64_t>(row.size());
+        count_rows.emplace_back(g_first + i, std::move(row));
+    }
+    write_matrix_fragment(chunk_final_counts_path(dir, chunk.id), kCountsMagic, count_rows,
+                          count_entries, n_genes, fingerprint);
+    out->counts = count_entries;
+
+    // The expected rows of every version of this chunk (a non-kept version's
+    // mass is summed into the kept cell by the merge).
+    std::vector<MatrixRow> expected_rows;
+    std::int64_t expected_entries = 0;
+    if (seg.has_expected_counts()) {
+        expected_rows.reserve(static_cast<std::size_t>(seg.n_cells));
+        std::size_t at = 0;
+        for (int ci = 0; ci < seg.n_cells; ++ci) {
+            std::vector<std::pair<std::int32_t, float>> row;
+            while (at < seg.expected.size() &&
+                   seg.expected[at].cell == static_cast<std::int32_t>(ci + 1)) {
+                row.emplace_back(seg.expected[at].gene, seg.expected[at].weight);
+                ++at;
+            }
+            const std::int32_t g = map[static_cast<std::size_t>(ci)];
+            if (g <= 0) continue;
+            expected_entries += static_cast<std::int64_t>(row.size());
+            expected_rows.emplace_back(g, std::move(row));
+        }
+    }
+    write_matrix_fragment(chunk_final_expected_path(dir, chunk.id), kExpectedMagic, expected_rows,
+                          expected_entries, n_genes, fingerprint);
+    out->expected = expected_entries;
+
+    // The polygons of the cells this chunk keeps. Molecules with another
+    // chunk's kept cell are left out of the hulls here.
+    std::vector<int> poly_assign(fin.size(), 0);
+    for (std::size_t i = 0; i < fin.size(); ++i) {
+        if (fin[i] >= g_first && fin[i] <= g_last) poly_assign[i] = fin[i];
+    }
+    const bool parquet = options.output_style == OutputStyle::Parquet;
+    if (parquet || options.polygon_format != "none") {
+        std::vector<std::string> cell_names(static_cast<std::size_t>(g_last));
+        for (int g = 1; g <= g_last; ++g) {
+            cell_names[static_cast<std::size_t>(g - 1)] = "cell_" + std::to_string(g);
+        }
+        const auto pos = data.position_matrix();
+        auto polys = boundary_polygons_auto<NarrowMoleculeIndex>(
+            pos, poly_assign, /*estimate_per_z=*/data.is_3d(), &cell_names, /*verbose=*/false,
+            options.max_z_slices);
+        OutputPaths frag;
+        frag.polygons_2d = polygon_fragment_path(dir, chunk.id, /*stack=*/false, parquet);
+        frag.polygons_3d = polygon_fragment_path(dir, chunk.id, /*stack=*/true, parquet);
+        if (parquet) {
+            if (data.is_3d()) save_polygon_stack_geoparquet(polys.second, frag);
+            else save_polygons_geoparquet(polys.first, frag.polygons_2d);
+        } else if (data.is_3d()) {
+            save_polygon_stack_geojson(polys.second, frag, options.polygon_format);
+        } else {
+            save_polygons_geojson(polys.first, frag.polygons_2d, options.polygon_format);
+        }
+    }
+
+    FinalChunkStats stats;
+    for (std::size_t i = 0; i < fin.size(); ++i) {
+        if (!seg.molecules[i].core) continue;
+        if (fin[i] > 0) ++stats.assigned_rows;
+        else ++stats.noise_rows;
+        if (data.prior_segmentation.size() > i && data.prior_segmentation[i] > 0) {
+            stats.prior_totals[data.prior_segmentation[i]]++;
+        }
+    }
+    nlohmann::json marker_json = {
+        {"fingerprint", fingerprint},
+        {"piece_fingerprint", piece_final_fingerprint(stitch_fingerprint, options)},
+        {"chunk", chunk.id},
+        {"local_id", chunk.local_id},
+        {"n_kept", m},
+        {"first_cell", g_first},
+        {"last_cell", g_last},
+        {"counts", out->counts},
+        {"expected", out->expected},
+        {"assigned_rows", stats.assigned_rows},
+        {"noise_rows", stats.noise_rows},
+        {"seconds", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count()},
+        {"prior_totals", nlohmann::json::object()},
+    };
+    for (const auto& [label, count] : stats.prior_totals) {
+        marker_json["prior_totals"][std::to_string(label)] = count;
+    }
+    write_text_file_atomically(marker, marker_json.dump(2) + "\n");
+    if (options.log) {
+        spdlog::info("Chunk {}/{}: kept {} cells, {} count entries, {} expected entries ({:.1f} s).",
+                     chunk.local_id, n_chunks, m, format_count(out->counts),
+                     format_count(out->expected),
+                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    }
+    return stats;
+}
+
+// ============================================================================
+// The piece's files from the fragments
+// ============================================================================
+
+/// A buffered stream of the int32 stitch labels of one chunk.
+class FinStream {
+public:
+    explicit FinStream(const std::string& path) {
+        in_.open(path, std::ios::binary);
+        if (!in_) throw std::runtime_error("chunk finalize: no '" + path + "'");
+        in_.seekg(32);  // the label header (see chunk_stitch.cpp)
+        if (!in_) throw std::runtime_error("chunk finalize: '" + path + "' is truncated");
+        buffer_.resize(kBlock);
+    }
+    std::int32_t next() {
+        if (at_ >= size_) fill();
+        return buffer_[at_++];
+    }
+
+private:
+    void fill() {
+        in_.read(reinterpret_cast<char*>(buffer_.data()),
+                 static_cast<std::streamsize>(buffer_.size() * sizeof(std::int32_t)));
+        size_ = static_cast<std::size_t>(in_.gcount()) / sizeof(std::int32_t);
+        at_ = 0;
+        if (size_ == 0) throw std::runtime_error("chunk finalize: a .fin file is truncated");
+    }
+
+    static constexpr std::size_t kBlock = 1 << 18;
+    std::ifstream in_;
+    std::vector<std::int32_t> buffer_;
+    std::size_t at_ = 0;
+    std::size_t size_ = 0;
+};
+
+/// The core rows of every chunk of a piece in input row order.
+class MoleculeTableStream {
+public:
+    MoleculeTableStream(const std::string& dir, const std::vector<int>& chunk_ids) {
+        for (int id : chunk_ids) {
+            Stream s;
+            s.chunk_id = id;
+            s.rows = std::make_unique<ChunkRowStream>(
+                (fs::path(dir) / ("chunk-" + std::to_string(id) + ".mol")).string());
+            s.seg = std::make_unique<ChunkSegMoleculeStream>(chunk_seg_path(dir, id));
+            s.fin = std::make_unique<FinStream>(chunk_fin_path(dir, id));
+            if (!advance(s)) continue;
+            heap_.push(HeapItem{s.rows->row().input_row, static_cast<int>(streams_.size())});
+            streams_.push_back(std::move(s));
+        }
+    }
+
+    /// The next core row; false at the end.
+    bool next() {
+        if (heap_.empty()) return false;
+        const int c = heap_.top().stream;
+        heap_.pop();
+        current_ = &streams_[static_cast<std::size_t>(c)];
+        current_cell_ = current_->cell;
+        const bool more = advance(*current_);
+        if (more) heap_.push(HeapItem{current_->rows->row().input_row, c});
+        return true;
+    }
+
+    const ChunkStoreRow& row() const { return current_->rows->row(); }
+    const ChunkSegMolecule& seg() const { return current_->seg->row(); }
+    std::int32_t cell() const { return current_cell_; }
+    int chunk_id() const { return current_->chunk_id; }
+
+private:
+    struct Stream {
+        int chunk_id = 0;
+        std::unique_ptr<ChunkRowStream> rows;
+        std::unique_ptr<ChunkSegMoleculeStream> seg;
+        std::unique_ptr<FinStream> fin;
+        std::int32_t cell = 0;
+    };
+    struct HeapItem {
+        std::int64_t key = 0;
+        int stream = 0;
+        bool operator>(const HeapItem& o) const { return key > o.key; }
+    };
+
+    static bool advance(Stream& s) {
+        while (s.rows->next()) {
+            if (!s.seg->next()) throw std::runtime_error("chunk finalize: a .seg file is truncated");
+            s.cell = s.fin->next();
+            if (s.rows->row().core) return true;
+        }
+        return false;
+    }
+
+    std::vector<Stream> streams_;
+    std::priority_queue<HeapItem, std::vector<HeapItem>, std::greater<HeapItem>> heap_;
+    Stream* current_ = nullptr;
+    std::int32_t current_cell_ = 0;
+};
+
+/// A streaming molecule-table writer (CSV or Parquet).
+class MoleculeTableWriter {
+public:
+    virtual ~MoleculeTableWriter() = default;
+    virtual void add(std::int32_t cell, int gene, double x, double y, double z, double confidence,
+                     int cluster, double ac, std::uint64_t transcript_id) = 0;
+    virtual void finish() = 0;
+};
+
+bool table_has_tid(const ChunkStoreMeta& meta, const ChunkStoreComponent& component) {
+    (void)component;
+    return (meta.flags & kChunkHasTranscriptId) != 0;
+}
+
+class CsvMoleculeWriter : public MoleculeTableWriter {
+public:
+    CsvMoleculeWriter(const std::string& path, const std::vector<std::string>& genes, bool has_z,
+                      bool has_cluster, bool has_ac, bool has_tid)
+        : path_(path), genes_(genes), has_z_(has_z), has_cluster_(has_cluster), has_ac_(has_ac),
+          has_tid_(has_tid) {
+        tmp_ = path + ".tmp";
+        out_.open(tmp_, std::ios::binary);
+        if (!out_) throw std::runtime_error("chunk finalize: cannot write '" + tmp_ + "'");
+        if (has_tid_) out_ << "transcript_id,";
+        out_ << "cell,gene,x,y";
+        if (has_z_) out_ << ",z";
+        out_ << ",confidence";
+        if (has_cluster_) out_ << ",cluster";
+        if (has_ac_) out_ << ",assignment_confidence";
+        out_ << ",is_noise\n";
+    }
+
+    void add(std::int32_t cell, int gene, double x, double y, double z, double confidence,
+             int cluster, double ac, std::uint64_t transcript_id) override {
+        const std::string name = (gene > 0 && gene <= static_cast<int>(genes_.size()))
+                                     ? genes_[static_cast<std::size_t>(gene - 1)]
+                                     : std::to_string(gene);
+        if (has_tid_) out_ << transcript_id << ',';
+        out_ << cell_name(cell) << ',' << name << ',' << x << ',' << y;
+        if (has_z_) out_ << ',' << z;
+        out_ << ',' << confidence;
+        if (has_cluster_) out_ << ',' << cluster;
+        if (has_ac_) out_ << ',' << ac;
+        if (has_tid_) out_ << ',' << (cell == 0 ? "true" : "false") << '\n';
+        else out_ << ',' << (cell == 0 ? 1 : 0) << '\n';
+    }
+
+    void finish() override {
+        out_.flush();
+        if (!out_) throw std::runtime_error("chunk finalize: cannot write '" + tmp_ + "'");
+        out_.close();
+        std::error_code ec;
+        fs::rename(tmp_, path_, ec);
+        if (ec) throw std::runtime_error("chunk finalize: cannot rename '" + tmp_ + "'");
+    }
+
+private:
+    std::string path_;
+    std::string tmp_;
+    const std::vector<std::string>& genes_;
+    bool has_z_ = false;
+    bool has_cluster_ = false;
+    bool has_ac_ = false;
+    bool has_tid_ = false;
+    std::ofstream out_;
+};
+
+class ParquetMoleculeWriter : public MoleculeTableWriter {
+public:
+    ParquetMoleculeWriter(const std::string& path, const std::vector<std::string>& genes, bool has_z,
+                          bool has_cluster, bool has_ac, bool has_tid)
+        : path_(path), genes_(genes), has_z_(has_z), has_cluster_(has_cluster), has_ac_(has_ac),
+          has_tid_(has_tid) {
+        std::vector<std::shared_ptr<arrow::Field>> fields;
+        if (has_tid_) fields.push_back(arrow::field("transcript_id", arrow::uint64()));
+        fields.push_back(arrow::field("cell", arrow::utf8()));
+        fields.push_back(arrow::field("gene", arrow::utf8()));
+        fields.push_back(arrow::field("x", arrow::float64()));
+        fields.push_back(arrow::field("y", arrow::float64()));
+        if (has_z_) fields.push_back(arrow::field("z", arrow::float64()));
+        fields.push_back(arrow::field("confidence", arrow::float64()));
+        if (has_cluster_) fields.push_back(arrow::field("cluster", arrow::int32()));
+        if (has_ac_) fields.push_back(arrow::field("assignment_confidence", arrow::float64()));
+        fields.push_back(arrow::field("is_noise", arrow::boolean()));
+        schema_ = std::make_shared<arrow::Schema>(fields);
+        tmp_ = path + ".tmp";
+        auto sink = arrow::io::FileOutputStream::Open(tmp_);
+        if (!sink.ok()) throw std::runtime_error("chunk finalize: cannot write '" + tmp_ + "'");
+        sink_ = *sink;
+        auto writer = parquet::arrow::FileWriter::Open(*schema_, arrow::default_memory_pool(), sink_);
+        if (!writer.ok()) throw std::runtime_error("chunk finalize: cannot write '" + tmp_ + "'");
+        writer_ = std::move(*writer);
+        clear();
+    }
+
+    void add(std::int32_t cell, int gene, double x, double y, double z, double confidence,
+             int cluster, double ac, std::uint64_t transcript_id) override {
+        const std::string name = (gene > 0 && gene <= static_cast<int>(genes_.size()))
+                                     ? genes_[static_cast<std::size_t>(gene - 1)]
+                                     : std::to_string(gene);
+        if (has_tid_) check(tid_.Append(transcript_id));
+        check(cell_builder_.Append(cell_name(cell)));
+        check(gene_builder_.Append(name));
+        check(x_.Append(x));
+        check(y_.Append(y));
+        if (has_z_) check(z_.Append(z));
+        check(confidence_.Append(confidence));
+        if (has_cluster_) check(cluster_.Append(cluster));
+        if (has_ac_) check(ac_.Append(ac));
+        check(noise_.Append(cell == 0));
+        if (++buffered_ >= 65536) flush();
+    }
+
+    void finish() override {
+        flush();
+        check(writer_->Close());
+        check(sink_->Close());
+        std::error_code ec;
+        fs::rename(tmp_, path_, ec);
+        if (ec) throw std::runtime_error("chunk finalize: cannot rename '" + tmp_ + "'");
+    }
+
+private:
+    static void check(const arrow::Status& s) {
+        if (!s.ok()) throw std::runtime_error("chunk finalize: " + s.ToString());
+    }
+
+    void clear() {
+        buffered_ = 0;
+        cell_builder_.Reset();
+        gene_builder_.Reset();
+        x_.Reset();
+        y_.Reset();
+        z_.Reset();
+        confidence_.Reset();
+        cluster_.Reset();
+        ac_.Reset();
+        noise_.Reset();
+        tid_.Reset();
+    }
+
+    void flush() {
+        if (buffered_ == 0) return;
+        std::vector<std::shared_ptr<arrow::Array>> arrays;
+        if (has_tid_) arrays.push_back(*tid_.Finish());
+        arrays.push_back(*cell_builder_.Finish());
+        arrays.push_back(*gene_builder_.Finish());
+        arrays.push_back(*x_.Finish());
+        arrays.push_back(*y_.Finish());
+        if (has_z_) arrays.push_back(*z_.Finish());
+        arrays.push_back(*confidence_.Finish());
+        if (has_cluster_) arrays.push_back(*cluster_.Finish());
+        if (has_ac_) arrays.push_back(*ac_.Finish());
+        arrays.push_back(*noise_.Finish());
+        auto batch = arrow::RecordBatch::Make(schema_, buffered_, arrays);
+        check(writer_->WriteRecordBatch(*batch));
+        clear();
+    }
+
+    std::string path_;
+    std::string tmp_;
+    const std::vector<std::string>& genes_;
+    bool has_z_ = false;
+    bool has_cluster_ = false;
+    bool has_ac_ = false;
+    bool has_tid_ = false;
+    std::shared_ptr<arrow::Schema> schema_;
+    std::shared_ptr<arrow::io::FileOutputStream> sink_;
+    std::unique_ptr<parquet::arrow::FileWriter> writer_;
+    arrow::StringBuilder cell_builder_, gene_builder_;
+    arrow::DoubleBuilder x_, y_, z_, confidence_, ac_;
+    arrow::Int32Builder cluster_;
+    arrow::BooleanBuilder noise_;
+    arrow::UInt64Builder tid_;
+    std::int64_t buffered_ = 0;
+};
+
+/// The piece's molecule table: the chunks' core rows merged by input row.
+void write_molecule_table(const std::string& dir, const ChunkStoreMeta& meta,
+                          const ChunkStoreComponent& component, const std::vector<int>& chunk_ids,
+                          const ChunkFinalizeOptions& options) {
+    const bool parquet = options.output_style == OutputStyle::Parquet;
+    const bool has_z = component.is_3d;
+    const bool has_tid = (meta.flags & kChunkHasTranscriptId) != 0;
+    // The molecule table's `cluster` column is the molecule clustering's, as in
+    // a run without --plot (the input cluster column is not printed).
+    const ChunkSegMeta first =
+        read_chunk_seg_meta(chunk_seg_path(dir, chunk_ids.front()));
+    const bool has_cluster = (first.flags & kSegHasCluster) != 0;
+    const bool has_ac = (first.flags & kSegHasAssignmentConfidence) != 0;
+    std::unique_ptr<MoleculeTableWriter> writer;
+    if (parquet) {
+        writer = std::make_unique<ParquetMoleculeWriter>(options.paths.segmented_df,
+                                                         component.gene_names, has_z, has_cluster,
+                                                         has_ac, has_tid);
+    } else {
+        writer = std::make_unique<CsvMoleculeWriter>(options.paths.segmented_df,
+                                                     component.gene_names, has_z, has_cluster,
+                                                     has_ac, has_tid);
+    }
+    MoleculeTableStream stream(dir, chunk_ids);
+    std::int64_t rows = 0;
+    while (stream.next()) {
+        const ChunkStoreRow& row = stream.row();
+        const ChunkSegMolecule& mol = stream.seg();
+        writer->add(stream.cell(), row.gene, row.x, row.y, has_z ? row.z : 0.0, mol.confidence,
+                    has_cluster ? mol.cluster : 0, has_ac ? mol.assignment_confidence : 0.0,
+                    has_tid ? row.transcript_id : 0);
+        ++rows;
+    }
+    writer->finish();
+    spdlog::info("Merged the molecule table of {} chunks: {} rows.", chunk_ids.size(),
+                 format_count(rows));
+}
+
+/// The piece's cell stats: the chunks' cell rows in cell order, the QC flags
+/// with the piece's prior totals.
+std::vector<std::string> write_cell_stats(const std::string& dir,
+                                          const ChunkStoreMeta& meta,
+                                          const ChunkStoreComponent& component,
+                                          const std::vector<int>& chunk_ids,
+                                          const std::map<int, long long>& prior_totals,
+                                          const ChunkFinalizeOptions& options,
+                                          int n_cells) {
+    const ChunkSegMeta first = read_chunk_seg_meta(chunk_seg_path(dir, chunk_ids.front()));
+    const bool has_z = component.is_3d;
+    const bool has_cluster = (first.flags & kSegHasCellCluster) != 0;
+    const bool has_ac = (first.flags & kSegHasAssignmentConfidence) != 0;
+    const bool has_clmol = (first.flags & kSegHasCluster) != 0 ||
+                           (meta.flags & kChunkHasCluster) != 0;
+    const bool has_lspan = (first.flags & kSegHasLifespan) != 0;
+    std::vector<std::string> col_names = {"x", "y"};
+    if (has_z) col_names.push_back("z");
+    if (has_cluster) col_names.push_back("cluster");
+    col_names.push_back("n_transcripts");
+    col_names.push_back("density");
+    col_names.push_back("elongation");
+    col_names.push_back("area");
+    col_names.push_back("avg_confidence");
+    if (has_ac) col_names.push_back("avg_assignment_confidence");
+    if (has_clmol) col_names.push_back("max_cluster_frac");
+    if (has_lspan) col_names.push_back("lifespan");
+    std::unordered_map<std::string, int> at;
+    for (int i = 0; i < static_cast<int>(col_names.size()); ++i) at[col_names[i]] = i;
+
+    Eigen::MatrixXd stats(n_cells, static_cast<int>(col_names.size()));
+    stats.fill(std::numeric_limits<double>::quiet_NaN());
+    std::vector<QcCellStats> qc_cells(static_cast<std::size_t>(n_cells));
+    std::vector<char> seen(static_cast<std::size_t>(n_cells), 0);
+    const std::uint64_t piece_fingerprint =
+        piece_final_fingerprint(stitched_fingerprint(dir, component.id), options);
+    for (int id : chunk_ids) {
+        std::ifstream marker_in(chunk_final_marker_path(dir, id));
+        nlohmann::json marker;
+        marker_in >> marker;
+        if (marker.value("piece_fingerprint", std::uint64_t{0}) != piece_fingerprint) {
+            throw std::runtime_error("chunk finalize: the fragments of chunk " +
+                                     std::to_string(id) + " are of another run");
+        }
+        const std::uint64_t chunk_fingerprint = marker.value("fingerprint", std::uint64_t{0});
+        for (const FinalCell& cell : read_cells_fragment(chunk_final_cells_path(dir, id),
+                                                         chunk_fingerprint)) {
+            if (cell.global < 1 || cell.global > n_cells) {
+                throw std::runtime_error("chunk finalize: a cell id is out of range");
+            }
+            const int ci = cell.global - 1;
+            if (seen[static_cast<std::size_t>(ci)]) {
+                throw std::runtime_error("chunk finalize: cell " + std::to_string(cell.global) +
+                                         " appears twice");
+            }
+            seen[static_cast<std::size_t>(ci)] = 1;
+            stats(ci, at["x"]) = cell.x;
+            stats(ci, at["y"]) = cell.y;
+            if (has_z) stats(ci, at["z"]) = cell.z;
+            if (has_cluster) stats(ci, at["cluster"]) = cell.cluster;
+            stats(ci, at["n_transcripts"]) = static_cast<double>(cell.n_transcripts);
+            stats(ci, at["avg_confidence"]) = cell.avg_confidence;
+            if (has_ac) stats(ci, at["avg_assignment_confidence"]) = cell.avg_assignment_confidence;
+            if (has_lspan) stats(ci, at["lifespan"]) = cell.lifespan;
+            if (cell.n_transcripts > 2) {
+                stats(ci, at["area"]) = cell.area;
+                stats(ci, at["density"]) = cell.density;
+                stats(ci, at["elongation"]) = cell.elongation;
+            }
+            if (has_clmol) stats(ci, at["max_cluster_frac"]) = cell.max_cluster_frac;
+            QcCellStats& qc = qc_cells[static_cast<std::size_t>(ci)];
+            qc.n_transcripts = static_cast<int>(cell.n_transcripts);
+            qc.second_cluster_count = cell.second_cluster_count;
+            if (has_ac) qc.avg_assignment_confidence = cell.avg_assignment_confidence;
+            for (const auto& [label, count] : cell.prior_counts) {
+                qc.prior_counts.emplace_back(label, count);
+            }
+        }
+    }
+    const int missing = static_cast<int>(std::count(seen.begin(), seen.end(), 0));
+    if (missing > 0) {
+        throw std::runtime_error("chunk finalize: " + std::to_string(missing) +
+                                 " cells have no fragment; the stitch and the finalisation are "
+                                 "out of step");
+    }
+    QcFlagSummary qc_summary;
+    const std::vector<std::string> qc_flags =
+        compute_qc_flags(qc_cells, options.qc, prior_totals, &qc_summary);
+    spdlog::info("QC flags: {}/{} cells flagged", qc_summary.n_flagged_cells, qc_summary.n_cells);
+    std::vector<std::string> names(static_cast<std::size_t>(n_cells));
+    for (int i = 0; i < n_cells; ++i) names[static_cast<std::size_t>(i)] = "cell_" + std::to_string(i + 1);
+    if (options.output_style == OutputStyle::Parquet) {
+        save_cell_stat_df_parquet(stats, names, col_names, options.paths.cell_stats, &qc_flags);
+    } else {
+        save_cell_stat_df(stats, names, col_names, options.paths.cell_stats, &qc_flags);
+    }
+    return qc_flags;
+}
+
+/// The piece's count matrix and expected layer from the chunks' fragments.
+void write_count_matrices(const std::string& dir, const ChunkStoreComponent& component,
+                          const std::vector<int>& chunk_ids, const std::vector<std::string>& qc_flags,
+                          const ChunkFinalizeOptions& options, int n_cells) {
+    const int n_genes = static_cast<int>(component.gene_names.size());
+    const std::uint64_t piece_fingerprint =
+        piece_final_fingerprint(stitched_fingerprint(dir, component.id), options);
+    std::vector<std::uint64_t> fingerprints;
+    fingerprints.reserve(chunk_ids.size());
+    for (int id : chunk_ids) {
+        std::ifstream marker_in(chunk_final_marker_path(dir, id));
+        nlohmann::json marker;
+        marker_in >> marker;
+        if (marker.value("piece_fingerprint", std::uint64_t{0}) != piece_fingerprint) {
+            throw std::runtime_error("chunk finalize: the fragments of chunk " +
+                                     std::to_string(id) + " are of another run");
+        }
+        fingerprints.push_back(marker.value("fingerprint", std::uint64_t{0}));
+    }
+    // The counts: one row per cell, from the chunk that keeps it.
+    CountMatrix counts(n_cells, n_genes);
+    {
+        Eigen::VectorXi sizes = Eigen::VectorXi::Zero(n_cells);
+        for (std::size_t ci = 0; ci < chunk_ids.size(); ++ci) {
+            MatrixFragment fragment(chunk_final_counts_path(dir, chunk_ids[ci]), kCountsMagic,
+                                    fingerprints[ci]);
+            while (fragment.next()) {
+                sizes[static_cast<Eigen::Index>(fragment.cell() - 1)] +=
+                    static_cast<int>(fragment.genes().size());
+            }
+        }
+        counts.reserve(sizes);
+        for (std::size_t ci = 0; ci < chunk_ids.size(); ++ci) {
+            MatrixFragment fragment(chunk_final_counts_path(dir, chunk_ids[ci]), kCountsMagic,
+                                    fingerprints[ci]);
+            while (fragment.next()) {
+                const Eigen::Index cell = fragment.cell() - 1;
+                counts.startVec(cell);
+                for (std::size_t i = 0; i < fragment.genes().size(); ++i) {
+                    counts.insertBack(cell, fragment.genes()[i]) = fragment.values()[i];
+                }
+            }
+        }
+        counts.finalize();
+        counts.makeCompressed();
+    }
+    std::optional<CountMatrix> expected;
+    if (!chunk_ids.empty()) {
+        const ChunkSegMeta first = read_chunk_seg_meta(chunk_seg_path(dir, chunk_ids.front()));
+        if ((first.flags & kSegHasExpectedCounts) != 0) {
+            Eigen::VectorXi sizes = Eigen::VectorXi::Zero(n_cells);
+            for (std::size_t ci = 0; ci < chunk_ids.size(); ++ci) {
+                MatrixFragment fragment(chunk_final_expected_path(dir, chunk_ids[ci]),
+                                        kExpectedMagic, fingerprints[ci]);
+                while (fragment.next()) {
+                    sizes[static_cast<Eigen::Index>(fragment.cell() - 1)] +=
+                        static_cast<int>(fragment.genes().size());
+                }
+            }
+            CountMatrix matrix(n_cells, n_genes);
+            matrix.reserve(sizes);
+            // A k-way merge by cell: several versions of a cell contribute.
+            std::vector<std::unique_ptr<MatrixFragment>> readers;
+            for (std::size_t ci = 0; ci < chunk_ids.size(); ++ci) {
+                readers.push_back(std::make_unique<MatrixFragment>(
+                    chunk_final_expected_path(dir, chunk_ids[ci]), kExpectedMagic,
+                    fingerprints[ci]));
+            }
+            std::vector<int> current(static_cast<std::size_t>(chunk_ids.size()), 0);
+            std::vector<char> valid(static_cast<std::size_t>(chunk_ids.size()), 0);
+            for (std::size_t r = 0; r < readers.size(); ++r) {
+                valid[r] = readers[r]->next() ? 1 : 0;
+                if (valid[r]) current[r] = readers[r]->cell();
+            }
+            while (true) {
+                std::int32_t cell = std::numeric_limits<std::int32_t>::max();
+                for (std::size_t r = 0; r < readers.size(); ++r) {
+                    if (valid[r]) cell = std::min(cell, current[r]);
+                }
+                if (cell == std::numeric_limits<std::int32_t>::max()) break;
+                // Sum the rows of this cell (gene ascending).
+                std::map<std::int32_t, float> sums;
+                for (std::size_t r = 0; r < readers.size(); ++r) {
+                    if (!valid[r] || current[r] != cell) continue;
+                    const auto& genes = readers[r]->genes();
+                    const auto& values = readers[r]->values();
+                    for (std::size_t i = 0; i < genes.size(); ++i) sums[genes[i]] += values[i];
+                    valid[r] = readers[r]->next() ? 1 : 0;
+                    if (valid[r]) current[r] = readers[r]->cell();
+                }
+                matrix.startVec(static_cast<Eigen::Index>(cell - 1));
+                for (const auto& [gene, value] : sums) {
+                    matrix.insertBack(static_cast<Eigen::Index>(cell - 1), gene) = value;
+                }
+            }
+            matrix.finalize();
+            matrix.makeCompressed();
+            expected = std::move(matrix);
+        }
+    }
+    std::vector<std::string> names(static_cast<std::size_t>(n_cells));
+    for (int i = 0; i < n_cells; ++i) names[static_cast<std::size_t>(i)] = "cell_" + std::to_string(i + 1);
+    if (options.output_style == OutputStyle::Parquet) {
+        if (expected) {
+            save_matrix_to_10x_h5(*expected, component.gene_names, names,
+                                  options.paths.counts_expected, /*integer_values=*/false);
+        }
+        save_matrix_to_10x_h5(counts, component.gene_names, names, options.paths.counts);
+    } else if (options.count_matrix_format == "tsv") {
+        if (expected) {
+            Eigen::SparseMatrix<double, Eigen::RowMajor, std::int64_t> m =
+                expected->cast<double>();
+            save_matrix_to_tsv(m, component.gene_names, names, options.paths.counts_expected);
+        }
+        Eigen::SparseMatrix<double, Eigen::RowMajor, std::int64_t> m = counts.cast<double>();
+        save_matrix_to_tsv(m, component.gene_names, names, options.paths.counts);
+    } else {
+        LoomColAttrs col_attrs;
+        col_attrs["qc_flags"] = qc_flags;
+        LoomLayersT<std::int64_t> layers;
+        if (expected) layers.emplace_back("expected", &*expected);
+        save_matrix_to_loom(counts, component.gene_names, names, options.paths.counts, col_attrs,
+                            layers);
+    }
+}
+
+void merge_polygons(const std::string& dir, const std::vector<int>& chunk_ids, bool is_3d,
+                    const ChunkFinalizeOptions& options) {
+    const bool parquet = options.output_style == OutputStyle::Parquet;
+    if (!parquet && options.polygon_format == "none") return;
+    std::vector<ComponentFile> files_2d, files_3d;
+    for (int id : chunk_ids) {
+        const std::string p2 = polygon_fragment_path(dir, id, /*stack=*/false, parquet);
+        if (fs::exists(p2)) files_2d.push_back({p2, 1, 0});
+        if (is_3d) {
+            const std::string p3 = polygon_fragment_path(dir, id, /*stack=*/true, parquet);
+            if (fs::exists(p3)) files_3d.push_back({p3, 1, 0});
+        }
+    }
+    if (files_2d.empty()) {
+        spdlog::warn("Chunk finalize: no chunk wrote polygons; the polygon files are not written.");
+        return;
+    }
+    if (parquet) {
+        merge_parquet_tables(files_2d, options.paths.polygons_2d);
+        if (!files_3d.empty()) merge_parquet_tables(files_3d, options.paths.polygons_3d);
+    } else {
+        merge_geojson_polygons(files_2d, options.paths.polygons_2d, options.polygon_format,
+                               /*stack=*/false);
+        if (!files_3d.empty()) {
+            merge_geojson_polygons(files_3d, options.paths.polygons_3d, options.polygon_format,
+                                   /*stack=*/true);
+        }
+    }
+    spdlog::info("Merged the polygons of {} chunks into '{}'.", files_2d.size(),
+                 options.paths.polygons_2d);
+}
+
+}  // namespace
+
+// ============================================================================
+// Public entry points
+// ============================================================================
+
+std::string chunk_final_dir(const std::string& dir) {
+    return (fs::path(dir) / "final").string();
+}
+std::string chunk_final_cells_path(const std::string& dir, int chunk_id) {
+    return (fs::path(chunk_final_dir(dir)) / ("final-" + std::to_string(chunk_id) + ".cells"))
+        .string();
+}
+std::string chunk_final_counts_path(const std::string& dir, int chunk_id) {
+    return (fs::path(chunk_final_dir(dir)) / ("final-" + std::to_string(chunk_id) + ".counts"))
+        .string();
+}
+std::string chunk_final_expected_path(const std::string& dir, int chunk_id) {
+    return (fs::path(chunk_final_dir(dir)) / ("final-" + std::to_string(chunk_id) + ".expected"))
+        .string();
+}
+std::string chunk_final_marker_path(const std::string& dir, int chunk_id) {
+    return (fs::path(chunk_final_dir(dir)) / ("final-" + std::to_string(chunk_id) + ".json"))
+        .string();
+}
+
+void remove_chunk_final(const std::string& dir) {
+    std::error_code ec;
+    fs::remove_all(chunk_final_dir(dir), ec);
+}
+
+ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
+                                    const ChunkFinalizeOptions& options) {
+    const auto t0 = std::chrono::steady_clock::now();
+    ChunkStore store(dir);
+    const ChunkStoreMeta& meta = store.meta();
+    std::vector<ChunkStoreChunk> chunks;
+    for (const auto& c : meta.chunks) {
+        if (c.component == component) chunks.push_back(c);
+    }
+    if (chunks.empty()) {
+        throw std::runtime_error("chunk finalize: the store has no chunk of tissue piece " +
+                                 std::to_string(component));
+    }
+    std::sort(chunks.begin(), chunks.end(),
+              [](const ChunkStoreChunk& a, const ChunkStoreChunk& b) { return a.id < b.id; });
+    const ChunkStoreComponent* piece = nullptr;
+    for (const auto& c : meta.components) {
+        if (c.id == component) piece = &c;
+    }
+    if (!piece) throw std::runtime_error("chunk finalize: no gene table of the piece");
+    const std::uint64_t stitch_fingerprint = stitched_fingerprint(dir, component);
+    if (stitch_fingerprint == 0) {
+        throw std::runtime_error("chunk finalize: the chunks of piece " + std::to_string(component) +
+                                 " are not stitched yet");
+    }
+    const int n_cells = stitched_cell_count(dir, component);
+    const StitchDiagnostics stitch_diag = stitched_diagnostics(dir, component);
+
+    ChunkFinalizeResult result;
+    result.component = component;
+    result.n_chunks = static_cast<int>(chunks.size());
+    result.n_cells = n_cells;
+    result.far_molecules = stitch_diag.far_molecules;
+    fs::create_directories(chunk_final_dir(dir));
+    if (chunks.size() == 1) {
+        if (finalize_direct(dir, chunks.front(), stitch_fingerprint, options, &result)) {
+            result.seconds = std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - t0).count();
+            return result;
+        }
+        // Defensive: a one-chunk piece whose map is not the identity (a store
+        // written by another tool) goes through the fragment path.
+    }
+    std::vector<int> chunk_ids;
+    std::map<int, long long> prior_totals;
+    std::int64_t assigned = 0, noise = 0, molecules = 0;
+    for (const auto& chunk : chunks) {
+        ChunkFinalizeChunk info;
+        const FinalChunkStats stats =
+            finalize_one_chunk(dir, chunk, static_cast<int>(piece->gene_names.size()),
+                               static_cast<int>(chunks.size()), stitch_fingerprint, options, &info);
+        chunk_ids.push_back(chunk.id);
+        result.chunks.push_back(info);
+        for (const auto& [label, count] : stats.prior_totals) prior_totals[label] += count;
+        assigned += stats.assigned_rows;
+        noise += stats.noise_rows;
+        molecules += chunk.core_rows;
+    }
+    const int kept = 0;
+    (void)kept;
+    int total_kept = 0;
+    for (const auto& c : result.chunks) total_kept += c.n_kept;
+    if (total_kept != n_cells) {
+        throw std::runtime_error("chunk finalize: the chunks keep " + std::to_string(total_kept) +
+                                 " cells but the stitch numbered " + std::to_string(n_cells));
+    }
+    run_control::set_stage("writing the piece outputs");
+    const std::vector<std::string> qc_flags =
+        write_cell_stats(dir, meta, *piece, chunk_ids, prior_totals, options, n_cells);
+    write_count_matrices(dir, *piece, chunk_ids, qc_flags, options, n_cells);
+    write_molecule_table(dir, meta, *piece, chunk_ids, options);
+    merge_polygons(dir, chunk_ids, piece->is_3d, options);
+    result.molecules = molecules;
+    result.noise_molecules = noise;
+    result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    if (options.log) {
+        spdlog::info("Piece {}: {} cells, {} molecules ({} noise) written to '{}' ({:.1f} s).",
+                     component, n_cells, format_count(molecules), format_count(noise),
+                     options.paths.segmented_df, result.seconds);
+    }
+    return result;
+}
+
+}  // namespace baysor

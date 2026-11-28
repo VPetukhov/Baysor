@@ -244,6 +244,7 @@ add_library(baysor_lib
     src/data_loading/chunk_fits.cpp
     src/data_loading/chunk_runner.cpp
     src/data_loading/chunk_stitch.cpp
+    src/data_loading/chunk_outputs.cpp
     src/data_loading/chunks.cpp
     src/data_loading/components.cpp
     src/data_loading/crop.cpp
@@ -291,6 +292,7 @@ add_library(baysor_lib
     src/reporting/color_utils.cpp
     src/reporting/gene_structure.cpp
     src/reporting/output.cpp
+    src/reporting/output_stage.cpp
     src/reporting/component_merge.cpp
     src/reporting/qc_flags.cpp
     src/reporting/preview_report.cpp

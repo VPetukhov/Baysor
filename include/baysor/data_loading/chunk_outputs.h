@@ -1,0 +1,96 @@
+#pragma once
+
+// Finalising the stitched chunks of a tissue piece and writing its outputs
+// (notes/limited-memory/design.md §3.6; C5b in impl-stitch.md).
+//
+// A piece of one chunk goes through the run's own output stage
+// (reporting/output_stage.h) on the chunk's stored molecules, so its files are
+// the monolith's byte for byte. A piece of several chunks is finalised chunk by
+// chunk:
+//
+// - the chunk loads its core and halo rows with the final labels of the stitch
+//   (`chunk-<id>.fin`) and computes today's per-cell numbers for the cells it
+//   keeps (the kept versions that are its own cells): the cell stats, the QC
+//   inputs, the gene counts, the expected-count rows of its versions and the
+//   polygons;
+// - the piece's files are then assembled from the chunks' fragments: the
+//   molecule table streams the chunks in input row order, the cell stats are
+//   ordered by cell, the count matrix rows are the chunks' rows and the
+//   expected rows are summed over the versions of a cell, the polygons are
+//   merged.
+//
+// The fragments live in `<store>/final/`: `final-<id>.cells`,
+// `final-<id>.counts`, `final-<id>.expected`, the polygon files and a
+// `final-<id>.json` marker for --resume.
+
+#include "baysor/reporting/output.h"
+#include "baysor/reporting/qc_flags.h"
+#include "baysor/utils/options.h"
+
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace baysor {
+
+struct ChunkFinalizeOptions {
+    OutputStyle output_style = OutputStyle::Legacy;
+    std::string polygon_format = "FeatureCollection";
+    std::string count_matrix_format;
+    QcOptions qc;
+    int max_z_slices = 10;
+    bool plot = false;
+    /// `--resume`: keep the fragments and the stitch of an earlier run whose
+    /// fingerprint matches.
+    bool resume = false;
+    bool verbose = true;
+    bool log = true;
+    /// Where the piece's output files go (the top-level files for a run of one
+    /// piece, `components/<id>/` for a split run).
+    OutputPaths paths;
+};
+
+struct ChunkFinalizeChunk {
+    int chunk_id = 0;
+    std::int64_t rows = 0;
+    int local_cells = 0;
+    int n_kept = 0;
+    std::int64_t counts = 0;
+    std::int64_t expected = 0;
+    bool skipped = false;      ///< its fragments were kept (--resume)
+    double seconds = 0.0;
+};
+
+struct ChunkFinalizeResult {
+    int component = 0;
+    int n_chunks = 0;
+    int n_cells = 0;
+    std::int64_t molecules = 0;        ///< core molecules of the piece
+    std::int64_t noise_molecules = 0;
+    std::int64_t far_molecules = 0;    ///< final cell not among the chunks that hold the molecule
+    bool direct = false;               ///< one chunk: written through the run's output stage
+    double seconds = 0.0;
+    std::vector<ChunkFinalizeChunk> chunks;
+    int n_optional_failures = 0;
+    QcFlagSummary qc_summary;
+};
+
+/// Finalise and write the outputs of the stitched piece `component` of the
+/// store in `dir`. The piece must have been stitched (`chunk_stitch.h`).
+/// Throws std::runtime_error on a missing stitch, a missing `.seg` or an
+/// inconsistent fragment.
+ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
+                                    const ChunkFinalizeOptions& options);
+
+/// Where the fragments of a chunk live.
+std::string chunk_final_dir(const std::string& dir);
+std::string chunk_final_cells_path(const std::string& dir, int chunk_id);
+std::string chunk_final_counts_path(const std::string& dir, int chunk_id);
+std::string chunk_final_expected_path(const std::string& dir, int chunk_id);
+std::string chunk_final_marker_path(const std::string& dir, int chunk_id);
+
+/// Remove the finalisation fragments and their markers.
+void remove_chunk_final(const std::string& dir);
+
+}  // namespace baysor

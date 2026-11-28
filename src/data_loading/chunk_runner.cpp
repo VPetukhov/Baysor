@@ -1084,6 +1084,7 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
     try {
         for (std::size_t ci = 0; ci < meta.chunks.size(); ++ci) {
             const ChunkStoreChunk& chunk = meta.chunks[ci];
+            if (options.component > 0 && chunk.component != options.component) continue;
             if (run_control::stop_requested()) throw RunInterrupted{run_control::stop_signal()};
             const auto fit_it = fits.find(chunk.component);
             if (fit_it == fits.end()) {

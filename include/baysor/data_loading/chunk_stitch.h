@@ -78,6 +78,9 @@ struct StitchDiagnostics {
     std::int64_t orphaned_molecules = 0; ///< assigned by their own run, noise after the stitch
     std::int64_t rescued_molecules = 0;  ///< rescued by another run's kept cell
     std::int64_t unmatched_versions = 0; ///< groups of one version that were not kept
+    /// Molecules whose final cell is kept by a chunk that did not process them
+    /// (the per-cell outputs of the keeper cannot see them).
+    std::int64_t far_molecules = 0;
 };
 
 /// The result of `stitch_labeling()` over one piece.
@@ -97,6 +100,8 @@ struct StitchLabeling {
     std::vector<std::int64_t> version_size;
     /// Per kept cell (global id - 1): the kept version's molecule count.
     std::vector<std::int64_t> global_size;
+    /// Per kept cell (global id - 1): the chunk that keeps it.
+    std::vector<std::int32_t> global_chunk;
     /// The version index of a local cell of a chunk (size n_chunks + 1).
     std::vector<std::int64_t> version_offsets;
     StitchDiagnostics diag;
@@ -190,6 +195,13 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int component,
 /// The global cell count of a stitched piece from `stitch.json` (0 when the
 /// piece has not been stitched).
 int stitched_cell_count(const std::string& dir, int component);
+
+/// The stitch fingerprint of a piece from `stitch.json` (0 when the piece has
+/// not been stitched).
+std::uint64_t stitched_fingerprint(const std::string& dir, int component);
+
+/// The stitch diagnostics of a piece from `stitch.json`.
+StitchDiagnostics stitched_diagnostics(const std::string& dir, int component);
 
 /// Remove the stitch results (`chunk-*.fin`, `chunk-*.map`, `stitch.json`).
 void remove_chunk_stitch(const std::string& dir);

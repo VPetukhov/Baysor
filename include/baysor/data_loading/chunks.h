@@ -62,6 +62,10 @@ struct ChunkParams {
     /// The seam planner ("M2-noinf" of notes/limited-memory/chunks/REPORT.md
     /// §7) is the default; false selects the shape-planned straight cut (S2).
     bool seam = true;
+    /// Plan every component of the piece, whatever its mass: a component at or
+    /// below the budget becomes one chunk. A run that chunked a dataset uses
+    /// this so that its small pieces are written by the same path.
+    bool chunk_every_component = false;
     /// Exact balance: every cut places its target mass within one row of bins
     /// and the piece gets exactly ceil(mass / T) chunks unless the shape guard
     /// forbids it. Off reproduces the prototype of the geometry study

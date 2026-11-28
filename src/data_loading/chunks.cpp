@@ -1427,7 +1427,10 @@ ChunkPlan plan_chunks(const ChunkGrid& grid, const ChunkParams& params, double s
     plan.map.labels.assign(static_cast<std::size_t>(grid.n_bins()), 0);
 
     for (std::int32_t c = 1; c <= max_component; ++c) {
-        if (component_mass[static_cast<std::size_t>(c)] <= params.molecule_budget) continue;
+        if (component_mass[static_cast<std::size_t>(c)] <= params.molecule_budget &&
+            !params.chunk_every_component) {
+            continue;
+        }
         // Occupied bounding box of the component.
         std::int64_t i0 = grid.nx, j0 = grid.ny, i1 = 0, j1 = 0;
         for (std::int64_t j = 0; j < grid.ny; ++j) {
@@ -2604,6 +2607,9 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
              h < plan.halo_offsets[static_cast<std::size_t>(bin) + 1]; ++h) {
             const int halo_chunk = plan.halo_chunks[static_cast<std::size_t>(h)];
             if (halo_chunk == core) continue;
+            // A chunk's halo is inside its own tissue piece: another piece's
+            // molecules are segmented with that piece, never as a halo.
+            if (meta.chunks[static_cast<std::size_t>(halo_chunk - 1)].component != c) continue;
             if (!halo_probe.contains(halo_chunk, row.x, row.y)) continue;
             write_row(halo_chunk, true);
         }
@@ -2698,6 +2704,7 @@ nlohmann::ordered_json store_json(const ChunkStoreMeta& m) {
                     {"halo_um", m.params.halo_um},
                     {"shared_parameters", m.params.shared_parameters},
                     {"planner", m.params.seam ? "seam" : "shape"},
+                    {"chunk_every_component", m.params.chunk_every_component},
                     {"exact_balance", m.params.exact_balance}}},
         {"halo_um", m.halo_um},
         {"halo_bins", m.halo_bins},
@@ -2733,6 +2740,7 @@ ChunkStoreMeta read_store_json(const nlohmann::json& j) {
     m.params.halo_um = p.value("halo_um", -1.0);
     m.params.shared_parameters = p.value("shared_parameters", true);
     m.params.seam = p.value("planner", std::string("seam")) != "shape";
+    m.params.chunk_every_component = p.value("chunk_every_component", false);
     m.params.exact_balance = p.value("exact_balance", true);
     m.halo_um = j.value("halo_um", 0.0);
     m.halo_bins = j.value("halo_bins", 0);
