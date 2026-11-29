@@ -134,10 +134,14 @@ All notable changes to the C++ line of Baysor are documented here.
   `--plot` is refused before the store is written.
 - **The chunk cap now comes from a memory limit.** `--memory-limit` (default
   `6G`, a fixed value so that a plan does not depend on the machine) is the
-  primary control: a chunk is predicted to run within it by
-  `0.1 GiB + 380 B × (core + halo)` rows, the largest per-chunk stage measured
-  on this base. The row cap (16,671,254 rows for 6 GiB) is divided by a 20 %
-  halo reserve to give the core cap (13,892,711 molecules), and `--chunk-size`
+  primary control: every stage that holds one chunk at a time (phase 1, the
+  noise, MRF and NCV fits, the segmentation, the NCV projection, the `.seg`
+  write and the finalisation) has its own model, `base + bytes × (core +
+  halo)` rows, measured with `BAYSOR_CHUNK_MEM_TRACE=1` on the ovarian slide
+  and the 3D Atera kidney with default settings, and a chunk must fit every
+  one of them. The finalisation binds (0.45 GiB + 330 B per row): the row cap
+  (18,058,385 rows for 6 GiB) is divided by a 20 % halo reserve to give the
+  core cap (15,048,654 molecules), and `--chunk-size`
   still overrides the core cap without lifting the cap on core + halo. The
   run warns when the machine has less memory available than the limit. The
   plan defaults to a **soft target** of `--chunk-target` (default 0.9) × the
@@ -163,6 +167,14 @@ All notable changes to the C++ line of Baysor are documented here.
   The stitched molecule table of a cut piece carries every core molecule's
   colour in `ncv_color`. Louvain/Leiden clustering is refused for a chunked
   piece (MRF, none or `--no-chunks`).
+- A default chunked run (MRF clustering and NCV colours on) stays within the
+  memory limit in every stage: the chunk projects its NCV colours a block of
+  molecules at a time (7 bytes per row instead of the vectors and strings of
+  the whole chunk), the store pass hands Arrow's reader buffers back before
+  the fits (2 GiB on the ovarian slide), the finalisation returns freed pages
+  after every chunk, and the fits keep their probabilities in memory only when
+  they fit within `--memory-limit` next to the noise stage's peak.
+  `BAYSOR_CHUNK_MEM_TRACE=1` logs the peak RSS of every stage of a chunked run.
 
 ### Global parameters as a file
 

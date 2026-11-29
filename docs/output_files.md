@@ -299,7 +299,7 @@ top-level `chunks` block before `map`:
 
 ```json
 "chunks": {"enabled":true, "molecule_budget":16000000, "target_molecules":14400000,
-  "row_budget":16671254, "split_chunks":0, "split_rounds":0,
+  "row_budget":18058385, "split_chunks":0, "split_rounds":0,
   "bin_um":16.0, "halo_um":20.3,
   "halo_bins":3, "margin_bins":6, "shared_parameters":true, "n_chunks":78,
   "largest_chunk_molecules":15200000,
@@ -316,7 +316,8 @@ chunk's territory and its halo candidate bins (a molecule is only written when
 its own distance to the territory is within the halo width, so `halo_molecules`
 is an upper bound), `box` is
 `[x_min, y_min, x_max, y_max]` of the territory and `predicted_peak_bytes` the
-chunk model's peak of the chunk run alone (`0.1 GiB + 380 B × core + halo
+chunk model's peak of the chunk run alone (the largest of the per-chunk
+stage models of [chunks](resources.md#chunks), `base + bytes × core + halo
 rows`). `molecule_budget` is the hard core cap, `target_molecules` the soft
 target the plan aimed at (`0` with `--chunk-exact-balance`), `row_budget` the
 memory limit's cap on core + halo (0 when the check is off), and

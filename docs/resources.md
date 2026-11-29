@@ -452,17 +452,42 @@ as one run.
 
 A tissue piece that holds more than the chunk cap is cut into chunks, so that
 later steps can segment it in bounded memory. **The primary control is
-`--memory-limit` (default 6 GiB)**, not a molecule count: a chunk is predicted
-to run within the limit by the model `0.1 GiB + 380 B × (core + halo) rows`,
-the largest per-chunk stage measured on this base (phase 2 peaks at
-327–382 B/row; phase 1 and the fits stay below ~310 B/row). 6 GiB is
-**16,670,760 rows**; the core cap keeps a 20 % halo reserve
-(`16,671,254 / 1.20 = 13,892,711` molecules), and a chunk whose actual halo
-pushes it over the row cap is split again after the plan. The default is a
-fixed number so that two machines produce the same plan, and it leaves a
-16 GB laptop about 9 GiB for the rest of the process; `baysor run` warns when
-the machine has less memory available than the limit. `--chunk-size` still
-overrides the core cap (the memory limit's cap on core + halo stays in force).
+`--memory-limit` (default 6 GiB)**, not a molecule count: every stage of a
+chunked run that holds one chunk at a time is predicted to run within the
+limit by its own model, `base + bytes per (core + halo) row`, and the chunk cap
+is the smallest of the stages' caps. The stages were measured with
+`BAYSOR_CHUNK_MEM_TRACE=1` (below) on the Xenium Prime ovarian slide and on a
+3D Atera kidney section, default settings:
+
+| stage | base | per core + halo row |
+|---|---:|---:|
+| phase 1 (k-d tree, neighbour search, adjacency) | 0.40 GiB | 210 B |
+| noise fit (probabilities in files) | 0.50 GiB | 150 B |
+| MRF profile fit | 0.70 GiB | 300 B |
+| NCV colour fit (anchor vectors) | 0.70 GiB | 200 B |
+| segmentation | 0.50 GiB | 240 B |
+| NCV projection | 0.50 GiB | 230 B |
+| `.seg` write | 0.50 GiB | 230 B |
+| finalisation (cell stats, counts, polygons of one chunk) | 0.45 GiB | 330 B |
+
+The finalisation binds: 6 GiB is **18,058,385 rows**; the core cap keeps a
+20 % halo reserve (`18,058,385 / 1.20 = 15,048,654` molecules), and a chunk
+whose actual halo pushes it over the row cap is split again after the plan.
+The stages that hold the whole piece instead of a chunk — the input passes and
+the store, the quantiles, the stitch and the merge of the piece's files — are
+bounded by the input reader and the piece's cells and stay well below the
+chunk stages on the measured slides (the ovarian merge assembles 0.5 M cells'
+count matrices). The default limit is a fixed number so that two machines
+produce the same plan, and it leaves a 16 GB laptop about 9 GiB for the rest of
+the system; `baysor run` warns when the machine has less memory available than
+the limit. `--chunk-size` still overrides the core cap (the memory limit's cap
+on core + halo stays in force).
+
+`BAYSOR_CHUNK_MEM_TRACE=1` makes a chunked run log the peak RSS of every stage
+(`Memory stage '<stage>' (piece, chunk, rows): peak RSS ...`): each stage
+resets the process's high-water mark when it starts. It is a measuring aid;
+with it, the process's own maximum RSS (`/usr/bin/time`) is the peak since the
+last stage started, and the run's peak is the largest stage.
 
 Chunks are planned from two 16-unit grids of the piece that the detection pass
 already fills — the counts of all kept molecules (the mass the budget counts)
@@ -645,18 +670,19 @@ stay independent.
   reported instead of being reused.
 - **Memory of a chunk run.** One chunk is in memory: its rows (`chunk-<id>.mol`),
   its confidence and cluster labels, the filtered graph (one CSR) and today's
-  segmentation state. The resource model predicts the peak of the largest
-  chunk from its core and halo molecules; the runner logs the peak RSS of the
-  process next to every chunk's time, so a wrapper that resets `VmHWM` at the
-  chunk start sees the chunk's own peak. Nothing of the other chunks is kept
-  besides their `.seg` files.
+  segmentation state; its NCV colours are projected a block of molecules at a
+  time and kept as 7 bytes per row. The stage models above predict the peak
+  of the largest chunk from its core and halo molecules; the runner logs the
+  peak RSS of the process next to every chunk's time. Nothing of the other
+  chunks is kept besides their `.seg` files.
 - **Memory of the fits.** Phase 1, the quantile passes and the noise fit hold
   one chunk at a time: the confidence stage of a chunk (its k-d tree and
   neighbour search) in phase 1, and one `.nbr` block's distances, edges and
   graph in the EM. The noise probabilities of all chunks are 16 bytes per
   stored row; the MRF probabilities are one float per cluster and row. They are
-  read from and written to files instead when the memory budget cannot hold
-  them next to one chunk. The gene-pair matrix of the ICA start is the piece's
+  read from and written to files instead when they do not fit next to the
+  noise stage's peak on the largest chunk within `--memory-limit`, or within
+  half of the memory the machine has available. The gene-pair matrix of the ICA start is the piece's
   matrix in the memory of the monolith (dense up to 3000 genes, sparse above);
   the trajectory of the EM is four clusters x genes per E-step (tens of
   megabytes on the validation slides).
@@ -664,8 +690,8 @@ stay independent.
   the whole Atera kidney (1.084 × 10⁹ molecules, T = 16 M, `--min-qv 20`) was
   333 MB under a 2 GB cap; the first store (straight cuts) was 78 chunks and
   60.5 GiB in 42 minutes.
-  The per-chunk peak of the segmentation is predicted with the chunk model
-  (`0.1 GiB + 380 B × core + halo rows`, not the whole-run model) and warned
+  The per-chunk peak is predicted with the stage models above (not the
+  whole-run model) and warned
   about when it exceeds the available memory or the memory limit; `--dry-run`
   prints the plan, the predicted peak and the scratch space without writing
   anything.
