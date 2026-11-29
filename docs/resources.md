@@ -494,8 +494,9 @@ independent.
   scale of 3.5): the candidate bins are found with the exact rectangle
   distance, and a molecule in a candidate bin is written only when its own
   distance is within `h`. A molecule within `h` of the territory is therefore
-  never missed, and whole bins beyond `h` are not copied. `--chunk-halo` sets
-  `h` explicitly.
+  never missed, and whole bins beyond `h` are not copied. A chunk's halo stays
+  inside its own tissue piece: a molecule of another piece is segmented with
+  that piece, never as a halo. `--chunk-halo` sets `h` explicitly.
 - **Scale.** `h` needs the scale before the molecules are loaded. An explicit
   `--scale`, or a scale in a `--global-params` file, is used as is. Otherwise
   the scale is estimated from a **column prior**: the segment centroids of the

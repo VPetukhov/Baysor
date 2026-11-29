@@ -377,7 +377,6 @@ int run_output_stage_dispatch(const ChunkFinalizeOptions& options, MoleculeData&
 bool finalize_direct(const std::string& dir, const ChunkStoreChunk& chunk,
                      std::uint64_t stitch_fingerprint, const ChunkFinalizeOptions& options,
                      ChunkFinalizeResult* result) {
-    for (int ci = 0; ci < chunk.local_id; ++ci) (void)ci;
     MoleculeData data = ChunkStore(dir).load_chunk(chunk.id);
     const ChunkSegFile seg = read_chunk_seg(chunk_seg_path(dir, chunk.id));
     const std::vector<std::int32_t> fin =
@@ -851,11 +850,6 @@ public:
                      int cluster, double ac, std::uint64_t transcript_id) = 0;
     virtual void finish() = 0;
 };
-
-bool table_has_tid(const ChunkStoreMeta& meta, const ChunkStoreComponent& component) {
-    (void)component;
-    return (meta.flags & kChunkHasTranscriptId) != 0;
-}
 
 class CsvMoleculeWriter : public MoleculeTableWriter {
 public:
@@ -1402,8 +1396,6 @@ ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
         noise += stats.noise_rows;
         molecules += chunk.core_rows;
     }
-    const int kept = 0;
-    (void)kept;
     int total_kept = 0;
     for (const auto& c : result.chunks) total_kept += c.n_kept;
     if (total_kept != n_cells) {
