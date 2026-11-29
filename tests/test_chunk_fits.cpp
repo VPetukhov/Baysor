@@ -116,7 +116,7 @@ BlockData make_block(std::int64_t n, unsigned seed, int nn_id) {
 /// A CSV of cells on a jittered lattice plus a little uniform background.
 std::string write_tissue(const TempDir& dir, int n_side, double step, double jitter,
                          int molecules_per_cell, unsigned seed, int n_gene_names = 7,
-                         double quantum = 0.0) {
+                         double quantum = 0.0, int n_isolated = 0) {
     std::mt19937 rng(seed);
     std::normal_distribution<double> offset(0.0, jitter);
     std::uniform_real_distribution<double> unif(0.0, 1.0);
@@ -151,6 +151,13 @@ std::string write_tissue(const TempDir& dir, int n_side, double step, double jit
         add(unif(rng) * step * static_cast<double>(n_side),
             unif(rng) * step * static_cast<double>(n_side), 0);
     }
+    // Isolated molecules beside the tissue (glass): their neighbourhoods are
+    // wider than a chunk's halo.
+    for (int i = 0; i < n_isolated; ++i) {
+        add(-45.0 - 9.0 * static_cast<double>(i % 3),
+            step * static_cast<double>(n_side) * (static_cast<double>(i) + 0.5) /
+                static_cast<double>(n_isolated), 0);
+    }
     std::string text;
     for (const auto& line : lines) text += line + "\n";
     return dir.write("molecules.csv", text);
@@ -168,9 +175,9 @@ struct StoreFixture {
 /// larger than the piece makes every halo cover the whole piece.
 StoreFixture build_store(const TempDir& dir, int n_side, double step, bool single_chunk,
                          double halo_um, std::int64_t budget, int min_molecules_per_gene = 1,
-                         int n_gene_names = 7, double quantum = 0.0) {
+                         int n_gene_names = 7, double quantum = 0.0, int n_isolated = 0) {
     StoreFixture fixture;
-    fixture.csv = write_tissue(dir, n_side, step, 1.2, 12, 7u, n_gene_names, quantum);
+    fixture.csv = write_tissue(dir, n_side, step, 1.2, 12, 7u, n_gene_names, quantum, n_isolated);
     fixture.budget = budget;
     fixture.halo_um = halo_um;
     MoleculeInputOptions mol;
@@ -706,6 +713,54 @@ TEST(ChunkFits, ASingleChunkSelectsItsOwnInitialCells) {
     EXPECT_EQ(fit.centres, 0);
     EXPECT_FALSE(std::filesystem::exists(chunk_component_centres_path(fixture.store, 1)));
     EXPECT_EQ(fit.chunks[0].n_cells_init, fit.n_cells_init);
+}
+
+TEST(ChunkFits, IsolatedMoleculesGetTheMonolithsDistance) {
+    TempDir dir("chunk_far");
+    const StoreFixture fixture = build_store(dir, 4, 60.0, /*single_chunk=*/false,
+                                             /*halo_um=*/12.0, /*budget=*/300,
+                                             /*min_molecules_per_gene=*/1, /*n_gene_names=*/7,
+                                             /*quantum=*/0.0, /*n_isolated=*/12);
+    MoleculeInputOptions mol;
+    mol.record_input_rows = true;
+    PriorInputOptions prior;
+    prior.type = PriorInputType::Column;
+    prior.column_name = "prior";
+    prior.min_molecules_per_segment = 3;
+    const MoleculeData all = load_molecules(fixture.csv, mol, prior);
+    const int nn_id = 10;
+    // The monolith's k-th neighbour distance of every molecule, by input row.
+    const std::vector<double> mono = knn_kth_distances<NarrowMoleculeIndex>(
+        all.position_matrix(), nn_id + 1, nn_id);
+    std::map<std::int64_t, double> mono_by_row;
+    for (std::int64_t i = 0; i < all.n_molecules(); ++i)
+        mono_by_row[all.input_row[static_cast<std::size_t>(i)]] = mono[static_cast<std::size_t>(i)];
+
+    const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, fit_options(nn_id, true));
+    ASSERT_GE(fit.chunks.size(), 2u);
+    EXPECT_GT(fit.far_distances, 0);
+    // Every core distance of every chunk is the monolith's, bit for bit.
+    ChunkStore store(fixture.store);
+    std::int64_t checked = 0;
+    for (const auto& chunk : fit.chunks) {
+        const ChunkEdgeFile edges = load_chunk_edge_file(fixture.store, chunk.chunk_id);
+        const MoleculeData data = store.load_chunk(chunk.chunk_id);
+        // The .nbr distances, in the chunk's processing order.
+        const std::vector<NarrowMoleculeIndex> order = spatial_molecule_order<NarrowMoleculeIndex>(data);
+        std::vector<std::int64_t> rows = data.input_row;
+        if (!order.empty()) permute_to_order(rows, order);
+        const std::vector<double> distances = chunk_phase1_distances(fixture.store, chunk.chunk_id);
+        ASSERT_EQ(distances.size(), rows.size());
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            if (!edges.core[i]) continue;
+            const double expected = mono_by_row.at(rows[i]);
+            EXPECT_EQ(std::memcmp(&distances[i], &expected, sizeof(double)), 0)
+                << "chunk " << chunk.chunk_id << " row " << rows[i] << ": " << distances[i]
+                << " vs " << expected;
+            ++checked;
+        }
+    }
+    EXPECT_EQ(checked, fit.n_molecules);
 }
 
 TEST(ChunkFits, IndependentModeMatchesASeparateRunOnTheChunk) {

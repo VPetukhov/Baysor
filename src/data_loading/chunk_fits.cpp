@@ -1970,6 +1970,159 @@ void log_noise(const std::string& prefix, const NoiseParams& noise, int iteratio
                  iterations > 0 ? ", " + std::to_string(iterations) + " iteration(s)" : "");
 }
 
+std::string chunk_mol_path(const std::string& dir, int chunk_id) {
+    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".mol")).string();
+}
+
+// ============================================================================
+// Exact distances of the isolated core molecules (several chunks)
+// ============================================================================
+
+/// Phase 1 computes a molecule's k-th neighbour distance among its chunk's
+/// core and halo rows. The halo holds every molecule of the piece within `h`
+/// (in x/y) of the chunk's territory, so a core molecule whose distance is at
+/// most `h` has its exact distance. A larger one (an isolated molecule, e.g.
+/// on the glass, whose neighbourhood reaches beyond the halo) may be too
+/// large: its neighbours beyond the halo are missing. These molecules are
+/// few, but their distances are the far tail of the noise component, and the
+/// noise fit's M-step sums d²: on the ovarian slide 146 of 120 M molecules
+/// moved the noise sigma by 1 %. Their exact distance is the k-th smallest
+/// over the core rows of every chunk of the piece (the piece's molecules,
+/// each once); it replaces the phase-1 value in every `.nbr` that holds the
+/// molecule (its own chunk and the halos that repeat it). Returns their
+/// number.
+std::int64_t exact_far_distances(const std::string& dir, const std::vector<ChunkPhase1Info>& phase1,
+                                 int nn_id, double halo) {
+    if (phase1.size() < 2 || !(halo > 0.0)) return 0;
+    // The core rows whose distance exceeds the halo, by input row.
+    struct Far {
+        std::int64_t input_row;
+        double x, y, z;
+    };
+    std::vector<Far> far;
+    for (const auto& info : phase1) {
+        NbrFile file(chunk_nbr_path(dir, info.chunk_id));
+        const NbrHeader& h = file.header();
+        std::vector<double> distances;
+        std::vector<std::uint8_t> core;
+        std::vector<std::int32_t> store_row;
+        file.read(h.distance_offset, 0, h.n_rows, &distances);
+        file.read(h.core_offset, 0, h.n_rows, &core);
+        file.read(h.row_offset, 0, h.n_rows, &store_row);
+        std::vector<std::int32_t> wanted;
+        for (std::int64_t i = 0; i < h.n_rows; ++i) {
+            if (core[static_cast<std::size_t>(i)] && distances[static_cast<std::size_t>(i)] > halo)
+                wanted.push_back(store_row[static_cast<std::size_t>(i)]);
+        }
+        if (wanted.empty()) continue;
+        std::sort(wanted.begin(), wanted.end());
+        ChunkRowStream rows(chunk_mol_path(dir, info.chunk_id));
+        std::int32_t row = 0;
+        std::size_t w = 0;
+        while (w < wanted.size() && rows.next()) {
+            if (row == wanted[w]) {
+                const ChunkStoreRow& r = rows.row();
+                far.push_back({r.input_row, r.x, r.y, r.z});
+                ++w;
+            }
+            ++row;
+        }
+    }
+    if (far.empty()) return 0;
+    std::sort(far.begin(), far.end(),
+              [](const Far& a, const Far& b) { return a.input_row < b.input_row; });
+    const bool has_z = std::any_of(phase1.begin(), phase1.end(),
+                                   [](const ChunkPhase1Info& c) { return c.has_z; });
+    const int dims = has_z ? 3 : 2;
+    Eigen::MatrixXd queries(dims, static_cast<Eigen::Index>(far.size()));
+    for (std::size_t u = 0; u < far.size(); ++u) {
+        queries(0, static_cast<Eigen::Index>(u)) = far[u].x;
+        queries(1, static_cast<Eigen::Index>(u)) = far[u].y;
+        if (has_z) queries(2, static_cast<Eigen::Index>(u)) = far[u].z;
+    }
+
+    // The k smallest distances of every far molecule over all chunks' cores
+    // (the molecule itself, at 0, is neighbour 0, as in the monolith).
+    const int k = nn_id + 1;
+    std::vector<std::vector<double>> best(far.size());
+    std::vector<std::vector<std::pair<int, std::int32_t>>> copies(far.size());  // (chunk index, row)
+    ChunkStore store(dir);
+    for (std::size_t c = 0; c < phase1.size(); ++c) {
+        const ChunkPhase1Info& info = phase1[c];
+        MoleculeData data = store.load_chunk(info.chunk_id);
+        std::vector<std::uint8_t> core;
+        store.load_flags(info.chunk_id, &core);
+        // Where the far molecules sit in this chunk (core or halo), in its
+        // processing order.
+        {
+            NbrFile file(chunk_nbr_path(dir, info.chunk_id));
+            std::vector<std::int32_t> store_row;
+            file.read(file.header().row_offset, 0, file.header().n_rows, &store_row);
+            for (std::size_t i = 0; i < store_row.size(); ++i) {
+                const std::int64_t input_row =
+                    data.input_row[static_cast<std::size_t>(store_row[i])];
+                const auto it = std::lower_bound(
+                    far.begin(), far.end(), input_row,
+                    [](const Far& f, std::int64_t r) { return f.input_row < r; });
+                if (it != far.end() && it->input_row == input_row) {
+                    copies[static_cast<std::size_t>(it - far.begin())].emplace_back(
+                        static_cast<int>(c), static_cast<std::int32_t>(i));
+                }
+            }
+        }
+        const std::int64_t n_core = count_ones(core);
+        if (n_core == 0) continue;
+        Eigen::MatrixXd tree(dims, static_cast<Eigen::Index>(n_core));
+        std::int64_t col = 0;
+        for (std::int64_t i = 0; i < data.n_molecules(); ++i) {
+            if (!core[static_cast<std::size_t>(i)]) continue;
+            tree(0, static_cast<Eigen::Index>(col)) = data.x[static_cast<std::size_t>(i)];
+            tree(1, static_cast<Eigen::Index>(col)) = data.y[static_cast<std::size_t>(i)];
+            if (has_z) tree(2, static_cast<Eigen::Index>(col)) = data.z[static_cast<std::size_t>(i)];
+            ++col;
+        }
+        data = MoleculeData();
+        const KnnResult<NarrowMoleculeIndex> knn =
+            knn_parallel<NarrowMoleculeIndex>(tree, queries, k, /*sorted=*/true);
+        for (std::size_t u = 0; u < far.size(); ++u) {
+            const double* d = knn.dist_row(static_cast<std::int64_t>(u));
+            std::vector<double> merged;
+            merged.reserve(best[u].size() + static_cast<std::size_t>(knn.k));
+            std::merge(best[u].begin(), best[u].end(), d, d + knn.k, std::back_inserter(merged));
+            if (merged.size() > static_cast<std::size_t>(k)) merged.resize(static_cast<std::size_t>(k));
+            best[u] = std::move(merged);
+        }
+    }
+
+    // Replace the distance in every chunk that holds the molecule.
+    std::vector<std::vector<std::pair<std::int32_t, double>>> patches(phase1.size());
+    for (std::size_t u = 0; u < far.size(); ++u) {
+        if (best[u].empty()) continue;
+        const std::size_t kth = std::min(static_cast<std::size_t>(nn_id), best[u].size() - 1);
+        for (const auto& [c, row] : copies[u]) {
+            patches[static_cast<std::size_t>(c)].emplace_back(row, best[u][kth]);
+        }
+    }
+    for (std::size_t c = 0; c < phase1.size(); ++c) {
+        if (patches[c].empty()) continue;
+        const std::string path = chunk_nbr_path(dir, phase1[c].chunk_id);
+        std::int64_t offset = 0;
+        {
+            NbrFile file(path);
+            offset = file.header().distance_offset;
+        }
+        std::fstream f(path, std::ios::binary | std::ios::in | std::ios::out);
+        if (!f) throw std::runtime_error("chunk fits: cannot update '" + path + "'");
+        for (const auto& [row, d] : patches[c]) {
+            f.seekp(offset + static_cast<std::int64_t>(row) * static_cast<std::int64_t>(sizeof(double)));
+            f.write(reinterpret_cast<const char*>(&d), sizeof(d));
+        }
+        f.flush();
+        if (!f) throw std::runtime_error("chunk fits: cannot update '" + path + "'");
+    }
+    return static_cast<std::int64_t>(far.size());
+}
+
 // ============================================================================
 // The piece's initial cell centres (several chunks, shared parameters)
 // ============================================================================
@@ -2023,10 +2176,6 @@ PieceOrderGrid piece_order_grid(const std::vector<ChunkPhase1Info>& phase1) {
 
 std::string chunk_centre_keys_path(const std::string& dir, int chunk_id) {
     return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".centre-keys")).string();
-}
-
-std::string chunk_mol_path(const std::string& dir, int chunk_id) {
-    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".mol")).string();
 }
 
 /// The candidate centres of one chunk (its core rows with a confidence of at
@@ -2245,6 +2394,13 @@ std::string chunk_labels_path(const std::string& dir, int chunk_id) {
 
 std::string chunk_component_params_path(const std::string& dir, int component) {
     return (fs::path(dir) / ("global-params-" + std::to_string(component) + ".json")).string();
+}
+
+std::vector<double> chunk_phase1_distances(const std::string& dir, int chunk_id) {
+    NbrFile file(chunk_nbr_path(dir, chunk_id));
+    std::vector<double> distances;
+    file.read(file.header().distance_offset, 0, file.header().n_rows, &distances);
+    return distances;
 }
 
 std::string chunk_component_centres_path(const std::string& dir, int component) {
@@ -2498,6 +2654,20 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
                          format_count(info.rows - info.core_rows), format_count(info.edges),
                          format_count(info.counted_edges), info.normalization_factor,
                          info.seconds);
+        }
+    }
+
+    // The exact distances of the isolated core molecules whose neighbourhood
+    // reaches beyond their chunk's halo (several chunks, shared fit).
+    if (options.shared && phase1.size() > 1) {
+        const auto tf = clock_type::now();
+        out.far_distances = exact_far_distances(dir, phase1, opts.nn_id, store.meta().halo_um);
+        out.far_seconds = seconds_since(tf);
+        if (opts.log && out.far_distances > 0) {
+            spdlog::info("Piece {}: {} core molecule(s) have a neighbourhood beyond their chunk's "
+                         "halo; their k-th neighbour distances were recomputed over the piece "
+                         "({:.1f} s).", component, format_count(out.far_distances),
+                         out.far_seconds);
         }
     }
 
@@ -2792,6 +2962,8 @@ void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkCompon
             {"probabilities_in_memory", fit.probabilities_in_memory},
             {"n_molecules", fit.n_molecules},
             {"n_cells_init", fit.n_cells_init},
+            {"far_distances", fit.far_distances},
+            {"far_seconds", fit.far_seconds},
             {"initial_centres", fit.centres},
             {"centre_candidates", fit.centre_candidates},
             {"centres_seconds", fit.centres_seconds},

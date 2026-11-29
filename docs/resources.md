@@ -538,7 +538,14 @@ independent.
   duplicate coordinates the graph stage jitters them a second time after the
   confidence stage; that second (clustering) adjacency is written to
   `chunk-<id>.mgraph`, so a piece that fits one chunk gets exactly the graph
-  the monolith clusters on.
+  the monolith clusters on. A chunk's halo holds every molecule within `h` of
+  its territory, so a core molecule's k-th neighbour distance of at most `h`
+  is exact. An isolated molecule (on the glass, say) can have a neighbourhood
+  wider than the halo; those few core molecules get their distance
+  recomputed over the core rows of all of the piece's chunks before the
+  quantiles, so every core distance is the monolith's. They matter more than
+  their number: they are the far tail of the noise component, and 146 of them
+  moved the noise sigma of the Xenium Prime ovarian slide by 1 %.
 - **The noise model over the chunks.** The two-component EM of the confidence
   stage is one pass over the chunks per iteration: a chunk loads its `.nbr`
   and its probabilities, sweeps its core and halo in place with the current

@@ -102,6 +102,11 @@ struct ChunkEdgeFile {
 /// exists, `chunk-<id>.mgraph`. Throws on a missing or inconsistent file.
 ChunkEdgeFile load_chunk_edge_file(const std::string& dir, int chunk_id);
 
+/// The k-th neighbour distance of every row of `chunk-<id>.nbr`, in the
+/// chunk's processing order (after the fits' correction of the isolated core
+/// molecules).
+std::vector<double> chunk_phase1_distances(const std::string& dir, int chunk_id);
+
 /// Phase 1 for `chunk_ids`: write `chunk-<id>.nbr` for every chunk and return
 /// what was measured. `nn_id` is the confidence-stage neighbour count
 /// (`--confidence-nn-id`); the chunks are processed one at a time, so the peak
@@ -234,6 +239,10 @@ struct ChunkComponentFit {
     std::int64_t centres = 0;
     std::int64_t centre_candidates = 0;
     double centres_seconds = 0.0;
+    /// Core molecules whose k-th neighbour distance was beyond their chunk's
+    /// halo and was recomputed over the piece, and the time it took.
+    std::int64_t far_distances = 0;
+    double far_seconds = 0.0;
 };
 
 /// The dense gene-pair matrix of the ICA start, summed over the core
