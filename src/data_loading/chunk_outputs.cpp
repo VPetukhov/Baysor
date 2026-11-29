@@ -518,13 +518,18 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
                 FinalChunkStats stats;
                 stats.assigned_rows = j.value("assigned_rows", std::int64_t{0});
                 stats.noise_rows = j.value("noise_rows", std::int64_t{0});
-                for (const auto& [key, value] : j.value("prior_totals", nlohmann::json::object()).items()) {
+                // The object must outlive its items() view.
+                const nlohmann::json prior = j.value("prior_totals", nlohmann::json::object());
+                for (const auto& [key, value] : prior.items()) {
                     stats.prior_totals[std::stoi(key)] = value.get<long long>();
                 }
                 return stats;
             }
-        } catch (const std::exception&) {
-            // A broken marker: finalise again.
+        } catch (const std::exception& e) {
+            if (options.log) {
+                spdlog::warn("Chunk {}/{}: the finalisation marker cannot be kept ({}); the chunk "
+                             "is finalised again.", chunk.local_id, n_chunks, e.what());
+            }
         }
     }
     if (options.log) {
