@@ -73,6 +73,30 @@ All notable changes to the C++ line of Baysor are documented here.
   goes through the same path as a single chunk. `run_info.json` gets a chunks
   block. The NCV colour column is still not computed for chunked pieces (they
   behave as `--skip-ncv-color`), and `--plot` is still refused.
+- The chunks of a piece now start from the monolith's initial cells. The fits
+  select the piece's initial cell centres exactly as `cell_centers_uniformly()`
+  does on the whole piece — the molecules with confidence ≥ 0.25 sorted by
+  their coordinate sum, ties in the monolith's processing order (the piece's
+  Morton key, then the input row), `n_cells_init` evenly spaced ranks — by
+  merging the chunks' sorted candidates (`centres-<piece>.bin`), and each chunk
+  starts from the centres among its core and halo rows, in the monolith's
+  order. Before, a chunk picked its own centres and got a share of the piece's
+  count for its core rows only: other initial cells than the monolith's and
+  ~12 % fewer per molecule on `medium`, which made the stitched segmentation
+  match 2.4 (medium) to 4 (ovarian) points fewer monolith cells than a
+  permuted monolith replicate everywhere, not only at the seams. A piece of one
+  chunk is unchanged (it selects the monolith's centres itself).
+- The shared noise fit of a piece of several chunks now uses the exact k-th
+  neighbour distance of every core molecule. A chunk's halo holds every
+  molecule within `h` of its territory, so a distance of at most `h` is exact;
+  an isolated molecule whose neighbourhood reaches beyond the halo (e.g. on the
+  glass) got a distance that was too large. Such molecules are few — 146 of
+  120 M on the Xenium Prime ovarian slide — but they are the far tail of the
+  noise component, and they moved its sigma by 1 %, every molecule's
+  confidence by up to 4e-3 and the noise status of 1 % of the molecules in
+  the segmentation. Their distance is now recomputed over the core rows of all
+  chunks of the piece and replaces the phase-1 value before the quantiles and
+  the fit; `fits.json` records their number (`far_distances`).
 - `--resume` keeps a matching stitch and the finalisation fragments of every
   chunk as well as the finished `.seg` files; a completed run removes the
   chunk scratch unless `--keep-scratch` is given.

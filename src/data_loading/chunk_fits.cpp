@@ -1,6 +1,7 @@
 #include "baysor/data_loading/chunk_fits.h"
 
 #include "baysor/data_loading/chunk_ncv.h"
+#include "baysor/data_loading/chunks.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/data_processing/initialization.h"
 #include "baysor/processing/data_processing/molecule_order.h"
@@ -30,6 +31,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <memory>
 #include <numeric>
 #include <optional>
@@ -1857,7 +1859,9 @@ std::vector<ChunkFitChunk> shared_chunks(const std::vector<ChunkPhase1Info>& pha
     std::vector<ChunkFitChunk> out;
     out.reserve(phase1.size());
     for (const auto& info : phase1) {
-        out.push_back(shared_chunk_entry(info, round_share(info.core_rows, n_core, piece_cells),
+        // The piece's density of initial cells over everything the chunk
+        // runs (core and halo).
+        out.push_back(shared_chunk_entry(info, round_share(info.rows, n_core, piece_cells),
                                          noise));
     }
     return out;
@@ -1971,6 +1975,394 @@ void log_noise(const std::string& prefix, const NoiseParams& noise, int iteratio
                  iterations > 0 ? ", " + std::to_string(iterations) + " iteration(s)" : "");
 }
 
+std::string chunk_mol_path(const std::string& dir, int chunk_id) {
+    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".mol")).string();
+}
+
+// ============================================================================
+// Exact distances of the isolated core molecules (several chunks)
+// ============================================================================
+
+/// Phase 1 computes a molecule's k-th neighbour distance among its chunk's
+/// core and halo rows. The halo holds every molecule of the piece within `h`
+/// (in x/y) of the chunk's territory, so a core molecule whose distance is at
+/// most `h` has its exact distance. A larger one (an isolated molecule, e.g.
+/// on the glass, whose neighbourhood reaches beyond the halo) may be too
+/// large: its neighbours beyond the halo are missing. These molecules are
+/// few, but their distances are the far tail of the noise component, and the
+/// noise fit's M-step sums d²: on the ovarian slide 146 of 120 M molecules
+/// moved the noise sigma by 1 %. Their exact distance is the k-th smallest
+/// over the core rows of every chunk of the piece (the piece's molecules,
+/// each once); it replaces the phase-1 value in every `.nbr` that holds the
+/// molecule (its own chunk and the halos that repeat it). Returns their
+/// number.
+std::int64_t exact_far_distances(const std::string& dir, const std::vector<ChunkPhase1Info>& phase1,
+                                 int nn_id, double halo) {
+    if (phase1.size() < 2 || !(halo > 0.0)) return 0;
+    // The core rows whose distance exceeds the halo, by input row.
+    struct Far {
+        std::int64_t input_row;
+        double x, y, z;
+    };
+    std::vector<Far> far;
+    for (const auto& info : phase1) {
+        NbrFile file(chunk_nbr_path(dir, info.chunk_id));
+        const NbrHeader& h = file.header();
+        std::vector<double> distances;
+        std::vector<std::uint8_t> core;
+        std::vector<std::int32_t> store_row;
+        file.read(h.distance_offset, 0, h.n_rows, &distances);
+        file.read(h.core_offset, 0, h.n_rows, &core);
+        file.read(h.row_offset, 0, h.n_rows, &store_row);
+        std::vector<std::int32_t> wanted;
+        for (std::int64_t i = 0; i < h.n_rows; ++i) {
+            if (core[static_cast<std::size_t>(i)] && distances[static_cast<std::size_t>(i)] > halo)
+                wanted.push_back(store_row[static_cast<std::size_t>(i)]);
+        }
+        if (wanted.empty()) continue;
+        std::sort(wanted.begin(), wanted.end());
+        ChunkRowStream rows(chunk_mol_path(dir, info.chunk_id));
+        std::int32_t row = 0;
+        std::size_t w = 0;
+        while (w < wanted.size() && rows.next()) {
+            if (row == wanted[w]) {
+                const ChunkStoreRow& r = rows.row();
+                far.push_back({r.input_row, r.x, r.y, r.z});
+                ++w;
+            }
+            ++row;
+        }
+    }
+    if (far.empty()) return 0;
+    std::sort(far.begin(), far.end(),
+              [](const Far& a, const Far& b) { return a.input_row < b.input_row; });
+    const bool has_z = std::any_of(phase1.begin(), phase1.end(),
+                                   [](const ChunkPhase1Info& c) { return c.has_z; });
+    const int dims = has_z ? 3 : 2;
+    Eigen::MatrixXd queries(dims, static_cast<Eigen::Index>(far.size()));
+    for (std::size_t u = 0; u < far.size(); ++u) {
+        queries(0, static_cast<Eigen::Index>(u)) = far[u].x;
+        queries(1, static_cast<Eigen::Index>(u)) = far[u].y;
+        if (has_z) queries(2, static_cast<Eigen::Index>(u)) = far[u].z;
+    }
+
+    // The k smallest distances of every far molecule over all chunks' cores
+    // (the molecule itself, at 0, is neighbour 0, as in the monolith).
+    const int k = nn_id + 1;
+    std::vector<std::vector<double>> best(far.size());
+    std::vector<std::vector<std::pair<int, std::int32_t>>> copies(far.size());  // (chunk index, row)
+    ChunkStore store(dir);
+    for (std::size_t c = 0; c < phase1.size(); ++c) {
+        const ChunkPhase1Info& info = phase1[c];
+        MoleculeData data = store.load_chunk(info.chunk_id);
+        std::vector<std::uint8_t> core;
+        store.load_flags(info.chunk_id, &core);
+        // Where the far molecules sit in this chunk (core or halo), in its
+        // processing order.
+        {
+            NbrFile file(chunk_nbr_path(dir, info.chunk_id));
+            std::vector<std::int32_t> store_row;
+            file.read(file.header().row_offset, 0, file.header().n_rows, &store_row);
+            for (std::size_t i = 0; i < store_row.size(); ++i) {
+                const std::int64_t input_row =
+                    data.input_row[static_cast<std::size_t>(store_row[i])];
+                const auto it = std::lower_bound(
+                    far.begin(), far.end(), input_row,
+                    [](const Far& f, std::int64_t r) { return f.input_row < r; });
+                if (it != far.end() && it->input_row == input_row) {
+                    copies[static_cast<std::size_t>(it - far.begin())].emplace_back(
+                        static_cast<int>(c), static_cast<std::int32_t>(i));
+                }
+            }
+        }
+        const std::int64_t n_core = count_ones(core);
+        if (n_core == 0) continue;
+        Eigen::MatrixXd tree(dims, static_cast<Eigen::Index>(n_core));
+        std::int64_t col = 0;
+        for (std::int64_t i = 0; i < data.n_molecules(); ++i) {
+            if (!core[static_cast<std::size_t>(i)]) continue;
+            tree(0, static_cast<Eigen::Index>(col)) = data.x[static_cast<std::size_t>(i)];
+            tree(1, static_cast<Eigen::Index>(col)) = data.y[static_cast<std::size_t>(i)];
+            if (has_z) tree(2, static_cast<Eigen::Index>(col)) = data.z[static_cast<std::size_t>(i)];
+            ++col;
+        }
+        data = MoleculeData();
+        const KnnResult<NarrowMoleculeIndex> knn =
+            knn_parallel<NarrowMoleculeIndex>(tree, queries, k, /*sorted=*/true);
+        for (std::size_t u = 0; u < far.size(); ++u) {
+            const double* d = knn.dist_row(static_cast<std::int64_t>(u));
+            std::vector<double> merged;
+            merged.reserve(best[u].size() + static_cast<std::size_t>(knn.k));
+            std::merge(best[u].begin(), best[u].end(), d, d + knn.k, std::back_inserter(merged));
+            if (merged.size() > static_cast<std::size_t>(k)) merged.resize(static_cast<std::size_t>(k));
+            best[u] = std::move(merged);
+        }
+    }
+
+    // Replace the distance in every chunk that holds the molecule.
+    std::vector<std::vector<std::pair<std::int32_t, double>>> patches(phase1.size());
+    for (std::size_t u = 0; u < far.size(); ++u) {
+        if (best[u].empty()) continue;
+        const std::size_t kth = std::min(static_cast<std::size_t>(nn_id), best[u].size() - 1);
+        for (const auto& [c, row] : copies[u]) {
+            patches[static_cast<std::size_t>(c)].emplace_back(row, best[u][kth]);
+        }
+    }
+    for (std::size_t c = 0; c < phase1.size(); ++c) {
+        if (patches[c].empty()) continue;
+        const std::string path = chunk_nbr_path(dir, phase1[c].chunk_id);
+        std::int64_t offset = 0;
+        {
+            NbrFile file(path);
+            offset = file.header().distance_offset;
+        }
+        std::fstream f(path, std::ios::binary | std::ios::in | std::ios::out);
+        if (!f) throw std::runtime_error("chunk fits: cannot update '" + path + "'");
+        for (const auto& [row, d] : patches[c]) {
+            f.seekp(offset + static_cast<std::int64_t>(row) * static_cast<std::int64_t>(sizeof(double)));
+            f.write(reinterpret_cast<const char*>(&d), sizeof(d));
+        }
+        f.flush();
+        if (!f) throw std::runtime_error("chunk fits: cannot update '" + path + "'");
+    }
+    return static_cast<std::int64_t>(far.size());
+}
+
+// ============================================================================
+// The piece's initial cell centres (several chunks, shared parameters)
+// ============================================================================
+
+/// The confidence a molecule needs to be a candidate centre: the threshold of
+/// cell_centers_uniformly()'s selection (select_ids_uniformly).
+constexpr double kCentreConfidence = 0.25;
+
+/// The sort key of the monolith's selection: the coordinate sum, then the
+/// position in the monolith's processing order (the piece's Morton key, then
+/// the input row). Every molecule's key is unique (the input row).
+struct CentreKey {
+    double sum = 0.0;
+    std::uint64_t morton = 0;
+    std::int64_t input_row = 0;
+    bool operator<(const CentreKey& o) const {
+        if (sum != o.sum) return sum < o.sum;
+        if (morton != o.morton) return morton < o.morton;
+        return input_row < o.input_row;
+    }
+};
+
+/// The piece's processing-order grid: the monolith's spatial_molecule_order()
+/// on the piece (its bounding box is the union of the chunks' boxes, its
+/// molecules the chunks' core rows).
+struct PieceOrderGrid {
+    double x_min = 0.0;
+    double y_min = 0.0;
+    double cell = 0.0;  ///< 0: the input order (no Morton key)
+    bool has_z = false;
+};
+
+PieceOrderGrid piece_order_grid(const std::vector<ChunkPhase1Info>& phase1) {
+    PieceOrderGrid grid;
+    if (phase1.empty()) return grid;
+    double x_max = phase1[0].x_max, y_max = phase1[0].y_max;
+    grid.x_min = phase1[0].x_min;
+    grid.y_min = phase1[0].y_min;
+    std::int64_t n = 0;
+    for (const auto& c : phase1) {
+        grid.x_min = std::min(grid.x_min, c.x_min);
+        grid.y_min = std::min(grid.y_min, c.y_min);
+        x_max = std::max(x_max, c.x_max);
+        y_max = std::max(y_max, c.y_max);
+        grid.has_z = grid.has_z || c.has_z;
+        n += c.core_rows;
+    }
+    grid.cell = molecule_order_cell_size(x_max - grid.x_min, y_max - grid.y_min, n);
+    return grid;
+}
+
+std::string chunk_centre_keys_path(const std::string& dir, int chunk_id) {
+    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".centre-keys")).string();
+}
+
+/// The candidate centres of one chunk (its core rows with a confidence of at
+/// least 0.25), sorted by their key, into `chunk-<id>.centre-keys`. Returns
+/// their number.
+std::int64_t write_chunk_centre_keys(const std::string& dir, const ChunkPhase1Info& info,
+                                     const PieceOrderGrid& grid) {
+    const std::vector<double> confidence = [&] {
+        std::vector<double> out(static_cast<std::size_t>(info.rows));
+        std::ifstream in(chunk_confidence_path(dir, info.chunk_id), std::ios::binary);
+        in.read(reinterpret_cast<char*>(out.data()),
+                static_cast<std::streamsize>(sizeof(double) * out.size()));
+        if (!in) {
+            throw std::runtime_error("chunk fits: cannot read '" +
+                                     chunk_confidence_path(dir, info.chunk_id) + "'");
+        }
+        return out;
+    }();
+    std::vector<CentreKey> keys;
+    keys.reserve(static_cast<std::size_t>(info.core_rows));
+    ChunkRowStream rows(chunk_mol_path(dir, info.chunk_id));
+    std::size_t i = 0;
+    while (rows.next()) {
+        const ChunkStoreRow& r = rows.row();
+        const double conf = confidence[i++];
+        if (!r.core || !(conf >= kCentreConfidence)) continue;
+        CentreKey key;
+        // The monolith sums the molecule's column of the position matrix.
+        key.sum = grid.has_z ? (r.x + r.y) + r.z : r.x + r.y;
+        key.morton = grid.cell > 0.0
+            ? molecule_order_key(r.x, r.y, grid.x_min, grid.y_min, grid.cell) : 0;
+        key.input_row = r.input_row;
+        keys.push_back(key);
+    }
+    if (static_cast<std::int64_t>(i) != info.rows) {
+        throw std::runtime_error("chunk fits: chunk " + std::to_string(info.chunk_id) +
+                                 " does not match its confidence file");
+    }
+    std::sort(keys.begin(), keys.end());
+    const std::string path = chunk_centre_keys_path(dir, info.chunk_id);
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
+    for (const CentreKey& k : keys) {
+        out.write(reinterpret_cast<const char*>(&k.sum), sizeof(k.sum));
+        out.write(reinterpret_cast<const char*>(&k.morton), sizeof(k.morton));
+        out.write(reinterpret_cast<const char*>(&k.input_row), sizeof(k.input_row));
+    }
+    out.flush();
+    if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
+    return static_cast<std::int64_t>(keys.size());
+}
+
+/// A buffered reader of a `.centre-keys` file.
+class CentreKeyStream {
+public:
+    explicit CentreKeyStream(const std::string& path) : in_(path, std::ios::binary) {
+        if (!in_) throw std::runtime_error("chunk fits: cannot read '" + path + "'");
+    }
+    bool next() {
+        if (pos_ == buffer_.size()) {
+            buffer_.resize(kBlock * kRecord);
+            in_.read(buffer_.data(), static_cast<std::streamsize>(buffer_.size()));
+            buffer_.resize(static_cast<std::size_t>(in_.gcount()));
+            pos_ = 0;
+            if (buffer_.empty()) return false;
+        }
+        std::memcpy(&key_.sum, buffer_.data() + pos_, sizeof(key_.sum));
+        std::memcpy(&key_.morton, buffer_.data() + pos_ + 8, sizeof(key_.morton));
+        std::memcpy(&key_.input_row, buffer_.data() + pos_ + 16, sizeof(key_.input_row));
+        pos_ += kRecord;
+        return true;
+    }
+    const CentreKey& key() const { return key_; }
+
+private:
+    static constexpr std::size_t kRecord = 24;
+    static constexpr std::size_t kBlock = 1 << 15;
+    std::ifstream in_;
+    std::vector<char> buffer_;
+    std::size_t pos_ = 0;
+    CentreKey key_;
+};
+
+constexpr char kCentresMagic[8] = {'B', 'Y', 'C', 'E', 'N', 'T', 'R', '1'};
+
+/// The piece's initial cell centres, exactly the ones a monolith run of the
+/// piece places: cell_centers_uniformly() takes the molecules with a
+/// confidence of at least 0.25, sorts them by the sum of their coordinates
+/// (ties: the processing order) and picks `n_cells_init` evenly spaced ranks.
+/// The chunks' sorted candidates are merged, so no chunk holds another one's.
+/// Writes `centres-<component>.bin` and returns, per chunk, the centres among
+/// its rows (core and halo): the chunk's n_cells_init.
+std::map<int, int> write_piece_centres(const std::string& dir, int component,
+                                       const std::vector<ChunkPhase1Info>& phase1,
+                                       int n_cells_init, std::int64_t* n_candidates) {
+    const PieceOrderGrid grid = piece_order_grid(phase1);
+    std::int64_t hc = 0;
+    for (const auto& info : phase1) hc += write_chunk_centre_keys(dir, info, grid);
+    if (n_candidates) *n_candidates = hc;
+
+    // The ranks of select_ids_uniformly(): round(i (hc - 1) / (n - 1)).
+    std::int64_t n = n_cells_init;
+    if (hc < n) {
+        spdlog::warn("Piece {}: n_cells_init={} is larger than the {} molecules with confidence "
+                     ">= {}; all of them are initial centres.", component, n_cells_init, hc,
+                     kCentreConfidence);
+        n = hc;
+    }
+    std::vector<std::pair<std::int64_t, std::int64_t>> centres;  // (input row, rank)
+    centres.reserve(static_cast<std::size_t>(std::max<std::int64_t>(n, 0)));
+    if (n > 0) {
+        std::vector<std::unique_ptr<CentreKeyStream>> streams;
+        using Head = std::pair<CentreKey, std::size_t>;
+        auto later = [](const Head& a, const Head& b) { return b.first < a.first; };
+        std::vector<Head> heap;
+        for (const auto& info : phase1) {
+            streams.push_back(std::make_unique<CentreKeyStream>(
+                chunk_centre_keys_path(dir, info.chunk_id)));
+            if (streams.back()->next()) heap.emplace_back(streams.back()->key(), streams.size() - 1);
+        }
+        std::make_heap(heap.begin(), heap.end(), later);
+        std::int64_t rank = 0;
+        std::int64_t i = 0;
+        auto target = [&](std::int64_t k) -> std::int64_t {
+            if (n == 1) return 0;
+            return static_cast<std::int64_t>(std::round(
+                static_cast<double>(k) * static_cast<double>(hc - 1) / static_cast<double>(n - 1)));
+        };
+        std::int64_t next_target = target(0);
+        while (!heap.empty() && i < n) {
+            std::pop_heap(heap.begin(), heap.end(), later);
+            const Head head = heap.back();
+            heap.pop_back();
+            if (rank == next_target) {
+                centres.emplace_back(head.first.input_row, i);
+                ++i;
+                if (i < n) next_target = target(i);
+            }
+            ++rank;
+            if (streams[head.second]->next()) {
+                heap.emplace_back(streams[head.second]->key(), head.second);
+                std::push_heap(heap.begin(), heap.end(), later);
+            }
+        }
+    }
+    for (const auto& info : phase1) remove_if_exists(chunk_centre_keys_path(dir, info.chunk_id));
+    std::sort(centres.begin(), centres.end());
+
+    const std::string path = chunk_component_centres_path(dir, component);
+    const std::string tmp = path + ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) throw std::runtime_error("chunk fits: cannot write '" + tmp + "'");
+        const std::int64_t count = static_cast<std::int64_t>(centres.size());
+        out.write(kCentresMagic, sizeof(kCentresMagic));
+        out.write(reinterpret_cast<const char*>(&count), sizeof(count));
+        for (const auto& [row, rank] : centres) {
+            out.write(reinterpret_cast<const char*>(&row), sizeof(row));
+            out.write(reinterpret_cast<const char*>(&rank), sizeof(rank));
+        }
+        out.flush();
+        if (!out) throw std::runtime_error("chunk fits: cannot write '" + tmp + "'");
+    }
+    fs::rename(tmp, path);
+
+    // Each chunk's share: the centres among its core and halo rows, which is
+    // the monolith's density of initial cells over everything the chunk runs.
+    std::map<int, int> per_chunk;
+    for (const auto& info : phase1) {
+        ChunkRowStream rows(chunk_mol_path(dir, info.chunk_id));
+        int count = 0;
+        while (rows.next()) {
+            const auto it = std::lower_bound(
+                centres.begin(), centres.end(), std::make_pair(rows.row().input_row,
+                                                               std::int64_t{0}));
+            if (it != centres.end() && it->first == rows.row().input_row) ++count;
+        }
+        per_chunk[info.chunk_id] = count;
+    }
+    return per_chunk;
+}
+
 }  // namespace
 
 // ============================================================================
@@ -2007,6 +2399,36 @@ std::string chunk_labels_path(const std::string& dir, int chunk_id) {
 
 std::string chunk_component_params_path(const std::string& dir, int component) {
     return (fs::path(dir) / ("global-params-" + std::to_string(component) + ".json")).string();
+}
+
+std::vector<double> chunk_phase1_distances(const std::string& dir, int chunk_id) {
+    NbrFile file(chunk_nbr_path(dir, chunk_id));
+    std::vector<double> distances;
+    file.read(file.header().distance_offset, 0, file.header().n_rows, &distances);
+    return distances;
+}
+
+std::string chunk_component_centres_path(const std::string& dir, int component) {
+    return (fs::path(dir) / ("centres-" + std::to_string(component) + ".bin")).string();
+}
+
+std::vector<PieceCentre> read_piece_centres(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) throw std::runtime_error("chunk fits: cannot read '" + path + "'");
+    char magic[sizeof(kCentresMagic)] = {};
+    std::int64_t count = 0;
+    in.read(magic, sizeof(magic));
+    in.read(reinterpret_cast<char*>(&count), sizeof(count));
+    if (!in || std::memcmp(magic, kCentresMagic, sizeof(magic)) != 0 || count < 0) {
+        throw std::runtime_error("chunk fits: '" + path + "' is not a centres file");
+    }
+    std::vector<PieceCentre> out(static_cast<std::size_t>(count));
+    for (auto& c : out) {
+        in.read(reinterpret_cast<char*>(&c.input_row), sizeof(c.input_row));
+        in.read(reinterpret_cast<char*>(&c.rank), sizeof(c.rank));
+    }
+    if (!in) throw std::runtime_error("chunk fits: '" + path + "' is truncated");
+    return out;
 }
 
 std::string chunk_params_path(const std::string& dir, int chunk_id) {
@@ -2245,6 +2667,23 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         }
     }
 
+    // The exact distances of the isolated core molecules whose neighbourhood
+    // reaches beyond their chunk's halo (several chunks, shared fit).
+    if (options.shared && phase1.size() > 1) {
+        const auto tf = clock_type::now();
+        std::int64_t largest = 0;
+        for (const auto& info : phase1) largest = std::max(largest, info.rows);
+        const MemoryStage far_stage("far distances", component, 0, largest);
+        out.far_distances = exact_far_distances(dir, phase1, opts.nn_id, store.meta().halo_um);
+        out.far_seconds = seconds_since(tf);
+        if (opts.log && out.far_distances > 0) {
+            spdlog::info("Piece {}: {} core molecule(s) have a neighbourhood beyond their chunk's "
+                         "halo; their k-th neighbour distances were recomputed over the piece "
+                         "({:.1f} s).", component, format_count(out.far_distances),
+                         out.far_seconds);
+        }
+    }
+
     std::int64_t n_core = 0;
     for (const auto& info : phase1) n_core += info.core_rows;
     out.n_molecules = n_core;
@@ -2321,6 +2760,31 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         }
         out.fit_seconds += seconds_since(tc);
         stage.reset();
+        // Several chunks start from the monolith's initial cells: the piece's
+        // selection, each chunk the centres among its rows. One chunk selects
+        // them itself, exactly as the monolith does.
+        if (phase1.size() > 1 && piece_cells > 1) {
+            const auto tcen = clock_type::now();
+            const MemoryStage centre_stage("initial cells", component, 0, largest_rows);
+            const std::map<int, int> per_chunk = write_piece_centres(
+                dir, component, phase1, piece_cells, &out.centre_candidates);
+            for (auto& chunk : out.chunks) {
+                const auto it = per_chunk.find(chunk.chunk_id);
+                // A chunk without a centre (no confident molecule) starts
+                // from one cell of its own.
+                if (it != per_chunk.end()) chunk.n_cells_init = std::max(it->second, 1);
+            }
+            out.centres = std::min<std::int64_t>(piece_cells, out.centre_candidates);
+            out.centres_seconds = seconds_since(tcen);
+            if (opts.log) {
+                spdlog::info("Initial cells of piece {}: the monolith's {} centres among {} "
+                             "molecules with confidence >= {}; {:.1f} s.", component,
+                             format_count(out.centres), format_count(out.centre_candidates),
+                             kCentreConfidence, out.centres_seconds);
+            }
+        } else {
+            remove_if_exists(chunk_component_centres_path(dir, component));
+        }
         if (opts.cluster_method == ClusterMethod::Mrf && opts.n_clusters > 1) {
             const auto tp = clock_type::now();
             const MemoryStage mrf_stage("mrf fit", component, 0, largest_rows);
@@ -2509,7 +2973,10 @@ void remove_chunk_fit_files(const std::string& dir) {
         const bool chunk_params = name.rfind("chunk-", 0) == 0 &&
             (name.find(".params.") != std::string::npos);
         const bool piece_params = name.rfind("global-params-", 0) == 0;
-        if (chunk_file || chunk_params || piece_params) fs::remove(entry.path(), ec);
+        const bool piece_centres = name.rfind("centres-", 0) == 0 && ext == ".bin";
+        const bool centre_keys = name.rfind("chunk-", 0) == 0 && ext == ".centre-keys";
+        if (chunk_file || chunk_params || piece_params || piece_centres || centre_keys)
+            fs::remove(entry.path(), ec);
     }
     remove_if_exists((fs::path(dir) / "fits.json").string());
 }
@@ -2565,6 +3032,11 @@ void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkCompon
             {"probabilities_in_memory", fit.probabilities_in_memory},
             {"n_molecules", fit.n_molecules},
             {"n_cells_init", fit.n_cells_init},
+            {"far_distances", fit.far_distances},
+            {"far_seconds", fit.far_seconds},
+            {"initial_centres", fit.centres},
+            {"centre_candidates", fit.centre_candidates},
+            {"centres_seconds", fit.centres_seconds},
             {"phase1_seconds", fit.phase1_seconds},
             {"quantiles_seconds", fit.quantiles_seconds},
             {"fit_seconds", fit.fit_seconds},

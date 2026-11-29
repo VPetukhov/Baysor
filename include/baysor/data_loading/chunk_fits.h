@@ -70,6 +70,11 @@ std::string chunk_mrf_input_path(const std::string& dir, int chunk_id);
 std::string chunk_mrf_graph_path(const std::string& dir, int chunk_id);
 std::string chunk_mrf_probabilities_path(const std::string& dir, int chunk_id);
 std::string chunk_labels_path(const std::string& dir, int chunk_id);
+/// `centres-<component>.bin` of a shared piece with several chunks: the
+/// initial cell centres a monolith run of the piece places (see
+/// `PieceCentre`). A piece of one chunk has none (it selects them itself, as
+/// the monolith does).
+std::string chunk_component_centres_path(const std::string& dir, int component);
 /// `<store>/global-params-<component>.json` (the piece's parameters).
 std::string chunk_component_params_path(const std::string& dir, int component);
 /// `<store>/chunk-<id>.params.json` (a chunk's own parameters, independent mode).
@@ -96,6 +101,11 @@ struct ChunkEdgeFile {
 /// Read `load_chunk_edge_file`'s inputs from `chunk-<id>.nbr` and, when it
 /// exists, `chunk-<id>.mgraph`. Throws on a missing or inconsistent file.
 ChunkEdgeFile load_chunk_edge_file(const std::string& dir, int chunk_id);
+
+/// The k-th neighbour distance of every row of `chunk-<id>.nbr`, in the
+/// chunk's processing order (after the fits' correction of the isolated core
+/// molecules).
+std::vector<double> chunk_phase1_distances(const std::string& dir, int chunk_id);
 
 /// Phase 1 for `chunk_ids`: write `chunk-<id>.nbr` for every chunk and return
 /// what was measured. `nn_id` is the confidence-stage neighbour count
@@ -202,6 +212,16 @@ struct ChunkFitOptions {
     bool log = true;
 };
 
+/// One initial cell centre of a piece: the molecule's input row and its
+/// rank in the monolith's selection (the order of the initial cells).
+struct PieceCentre {
+    std::int64_t input_row = 0;
+    std::int64_t rank = 0;
+};
+
+/// The centres of `centres-<component>.bin`, sorted by input row.
+std::vector<PieceCentre> read_piece_centres(const std::string& path);
+
 struct ChunkComponentFit {
     int component = 0;
     bool shared = true;
@@ -233,6 +253,16 @@ struct ChunkComponentFit {
     std::int64_t profile_bytes_read = 0;
     std::int64_t profile_bytes_written = 0;
     std::string params_path;
+    /// The piece's initial cell centres (several chunks, shared mode): their
+    /// number, the candidates (core molecules with confidence >= 0.25) and the
+    /// time of the selection; 0 centres when the chunks select their own.
+    std::int64_t centres = 0;
+    std::int64_t centre_candidates = 0;
+    double centres_seconds = 0.0;
+    /// Core molecules whose k-th neighbour distance was beyond their chunk's
+    /// halo and was recomputed over the piece, and the time it took.
+    std::int64_t far_distances = 0;
+    double far_seconds = 0.0;
 };
 
 /// The dense gene-pair matrix of the ICA start, summed over the core

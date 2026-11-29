@@ -460,6 +460,11 @@ ChunkParamsInput read_chunk_params(const std::string& dir, const ChunkStoreChunk
     return out;
 }
 
+bool has_file(const std::string& path) {
+    std::error_code ec;
+    return fs::is_regular_file(path, ec);
+}
+
 /// Hash the contents of a file (a rewritten but identical file keeps its
 /// fingerprint, which is what a re-run of the fits gives). The path is not
 /// hashed: a store copied to another directory keeps its chunks' fingerprints.
@@ -505,6 +510,11 @@ std::uint64_t chunk_seg_fingerprint(const std::string& dir, const ChunkStoreMeta
     hash_file_contents(h, global_params_ncv_path(chunk_component_params_path(dir, chunk.component)));
     hash_file_contents(h, chunk_params_path(dir, chunk.id));
     hash_file_contents(h, global_params_ncv_path(chunk_params_path(dir, chunk.id)));
+    // The piece's initial cells (several chunks only; a one-chunk piece
+    // selects them itself and keeps its fingerprint).
+    if (has_file(chunk_component_centres_path(dir, chunk.component))) {
+        hash_file_contents(h, chunk_component_centres_path(dir, chunk.component));
+    }
 
     const std::int64_t n_genes = static_cast<std::int64_t>(params.params.genes.size());
     h.update(&n_genes, sizeof(n_genes));
@@ -543,11 +553,6 @@ std::vector<T> read_pod_file(const std::string& path, std::int64_t n, const char
     if (!in) throw std::runtime_error("chunk runner: truncated " + std::string(what) + " '" +
                                       path + "'");
     return out;
-}
-
-bool has_file(const std::string& path) {
-    std::error_code ec;
-    return fs::is_regular_file(path, ec);
 }
 
 template <int N, class IdxT>
@@ -591,6 +596,24 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     std::vector<std::uint8_t> core = std::move(edge_file.core);
     result.core_rows = static_cast<std::int64_t>(std::count_if(
         core.begin(), core.end(), [](std::uint8_t c) { return c != 0; }));
+    // The piece's initial cells (a piece of several chunks): the chunk's rows
+    // that are centres of the monolith's selection, by input row, with their
+    // rank (the order of the monolith's initial cells).
+    std::vector<std::int64_t> centre_rank;
+    const std::string centres_path = chunk_component_centres_path(dir, chunk.component);
+    if (has_file(centres_path)) {
+        const std::vector<PieceCentre> centres = read_piece_centres(centres_path);
+        centre_rank.assign(static_cast<std::size_t>(n), -1);
+        for (std::int64_t i = 0; i < n; ++i) {
+            const std::int64_t row = data.input_row[static_cast<std::size_t>(i)];
+            const auto it = std::lower_bound(
+                centres.begin(), centres.end(), row,
+                [](const PieceCentre& c, std::int64_t r) { return c.input_row < r; });
+            if (it != centres.end() && it->input_row == row) {
+                centre_rank[static_cast<std::size_t>(i)] = it->rank;
+            }
+        }
+    }
     // The input row of every molecule is not read by phase 2: the .seg is
     // written in the store's row order and nothing maps back to the input.
     std::vector<std::int64_t>().swap(data.input_row);
@@ -611,6 +634,26 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     // already in it.
     const std::vector<IdxT> order = spatial_molecule_order<IdxT>(data);
     if (!order.empty()) permute_molecules(data, order);
+    std::vector<IdxT> centre_ids;
+    if (!centre_rank.empty()) {
+        std::vector<std::pair<std::int64_t, IdxT>> ranked;
+        for (std::int64_t k = 0; k < n; ++k) {
+            const std::size_t row = order.empty() ? static_cast<std::size_t>(k)
+                : static_cast<std::size_t>(order[static_cast<std::size_t>(k)]);
+            if (centre_rank[row] >= 0) ranked.emplace_back(centre_rank[row], static_cast<IdxT>(k));
+        }
+        std::sort(ranked.begin(), ranked.end());
+        centre_ids.reserve(ranked.size());
+        for (const auto& [rank, k] : ranked) centre_ids.push_back(k);
+        std::vector<std::int64_t>().swap(centre_rank);
+        if (!centre_ids.empty() && static_cast<int>(centre_ids.size()) != params.n_cells) {
+            throw std::runtime_error(
+                "chunk runner: chunk " + std::to_string(chunk.id) + " has " +
+                std::to_string(centre_ids.size()) + " of the piece's initial cells, fits.json " +
+                std::to_string(params.n_cells) + "; the store's fits are stale (run without "
+                "--resume)");
+        }
+    }
 
     // The graph: the unfiltered phase-1 edges, filtered and weighted with the
     // piece's thresholds in the chunk's normalised units (ratio 1 for a piece
@@ -642,7 +685,8 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     const int history_depth = vote_window_depth(n_iters);
     auto bm_data = initialize_bmm_data<N, IdxT>(
         data, std::move(graph), params.n_cells, params.scale, params.scale_std,
-        options.prior_confidence, options.min_molecules_per_cell, /*verbose=*/options.verbose);
+        options.prior_confidence, options.min_molecules_per_cell, /*verbose=*/options.verbose,
+        centre_ids.empty() ? nullptr : &centre_ids);
 
     // The BMM state owns the per-molecule inputs from here on (initialize_bmm_data
     // copied them): release the chunk's copies so that only one of each is alive
