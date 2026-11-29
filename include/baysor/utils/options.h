@@ -170,8 +170,25 @@ bool component_options_are_default(const ComponentOptions& opts);
 /// (`[chunks]` in the config; see data_loading/chunks.h).
 struct ChunkOptions {
     bool enabled = true;              ///< `--no-chunks` / `enabled = false`
-    /// Molecules in a chunk core (T); a piece above it is chunked.
-    std::int64_t molecules = 16'000'000;
+    /// The primary control: the memory limit of one chunk in bytes
+    /// (`--memory-limit`, `[chunks] memory_limit`). The chunk row cap and the
+    /// core cap are derived from it; 6 GiB by default, a fixed plan that fits a
+    /// 16 GB machine with headroom.
+    std::int64_t memory_limit = std::int64_t{6} * 1024 * 1024 * 1024;
+    /// Molecules in a chunk core (T); 0 = derived from `memory_limit`
+    /// (`chunk_core_cap()`). An explicit `--chunk-size` overrides the derived
+    /// core cap, but never the memory limit's cap on core + halo.
+    std::int64_t molecules = 0;
+    /// The soft target size of a chunk core as a fraction of the core cap
+    /// (`--chunk-target`, `[chunks] target`): the plan aims below the cap so
+    /// the seams can move mass up to the cap. 0.9 by default; 1.0 targets the
+    /// cap and gives the minimal chunk count.
+    double target = 0.9;
+    /// Plan the minimal number of chunks with the exact balance of C3b
+    /// (`--chunk-exact-balance`): every chunk core is at most the derived core
+    /// cap and the piece gets ceil(mass / core_cap) chunks. A chunk whose
+    /// actual halo still exceeds the memory cap is split anyway.
+    bool exact_balance = false;
     /// Scratch directory of the store; empty = <output>/chunks.
     std::string scratch;
     bool keep_scratch = false;        ///< `--keep-scratch`
@@ -204,6 +221,15 @@ struct RunOptions {
     ChunkOptions chunks;
     int threads = 0;  ///< thread-pool size; 0 = OMP_NUM_THREADS or physical cores
 };
+
+/// Parse a memory size: a plain number is GiB (e.g. "6"), and the suffixes
+/// B, K/KiB, M/MiB, G/GiB, T/TiB scale a decimal number (e.g. "6G", "512MiB").
+/// Throws std::invalid_argument on a malformed or non-positive value.
+std::int64_t parse_memory_size(const std::string& text, const std::string& option);
+
+/// The resolved core cap of the chunk plan: `--chunk-size` when given,
+/// otherwise the memory limit's row cap divided by the halo reserve.
+std::int64_t chunk_core_cap_from_options(const ChunkOptions& opts);
 
 /// Parse scale_std: "25%" relative to scale, or absolute number like "5.0"
 double parse_scale_std(const std::string& scale_std, double scale);

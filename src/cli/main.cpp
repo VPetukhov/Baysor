@@ -410,11 +410,23 @@ static ChunkPreparation prepare_chunks(
     // every piece's mass for plan_chunks() to plan it; the planner returns no
     // cut, so the piece stays a single chunk.
     SingleChunkPlanner single_chunk_planner;
-    std::int64_t plan_budget = opts.chunks.molecules;
+    const std::int64_t core_cap = chunk_core_cap_from_options(opts.chunks);
+    const std::int64_t row_cap = chunk_row_cap(static_cast<double>(opts.chunks.memory_limit));
+    const bool exact_balance = opts.chunks.exact_balance || opts.chunks.target >= 1.0;
+    const std::int64_t target = exact_balance
+        ? 0
+        : std::max<std::int64_t>(
+              1, static_cast<std::int64_t>(std::llround(
+                     opts.chunks.target * static_cast<double>(core_cap))));
+    std::int64_t plan_budget = core_cap;
+    std::int64_t plan_target = target;
+    std::int64_t plan_row_cap = row_cap;
     const ChunkCutPlanner* planner = nullptr;
     if (opts.chunks.force_single) {
         const std::int64_t smallest = smallest_component_mass(tissue.plan_grid);
         plan_budget = std::max<std::int64_t>(1, smallest - 1);
+        plan_target = 0;
+        plan_row_cap = 0;
         planner = &single_chunk_planner;
     }
     const std::vector<int> above = components_above_budget(tissue.plan_grid, plan_budget);
@@ -476,10 +488,23 @@ static ChunkPreparation prepare_chunks(
     }
     ChunkParams params;
     params.molecule_budget = plan_budget;
+    params.target_molecules = plan_target;
+    params.row_budget = plan_row_cap;
+    params.exact_balance = exact_balance;
     params.bin_um = 16.0;
     params.halo_um = opts.chunks.halo > 0 ? opts.chunks.halo : -1.0;
     params.shared_parameters = opts.chunks.shared_parameters;
     params.seam = opts.chunks.planner != "shape";
+    if (!opts.chunks.force_single) {
+        spdlog::info(
+            "Chunk cap: memory limit {} -> {} rows of a chunk (0.1 GiB + 380 B per row), "
+            "core cap {} ({}% halo reserve){}.",
+            format_bytes(static_cast<double>(opts.chunks.memory_limit)),
+            format_count(row_cap), format_count(core_cap),
+            static_cast<int>(std::llround(100.0 * kChunkHaloReserve)),
+            exact_balance ? ", exact balance (minimal chunk count)"
+                          : ", soft target " + format_count(plan_target) + " molecules");
+    }
     out.plan = plan_chunks(tissue.plan_grid, params, scale, planner);
     if (opts.chunks.force_single) {
         out.plan.notes.push_back(
@@ -514,17 +539,10 @@ static ChunkPreparation prepare_chunks(
         t.y_min = (static_cast<double>(tissue.plan_grid.origin_y + j0)) * tissue.plan_grid.bin_um;
         t.y_max = (static_cast<double>(tissue.plan_grid.origin_y + j1)) * tissue.plan_grid.bin_um;
     }
-    // The peak of every chunk: its own core and halo and the piece's genes.
+    // The peak of every chunk by the chunk model (core + halo rows).
     for (auto& chunk : out.plan.chunks) {
-        int genes = tissue.n_genes;
-        for (const auto& t : out.tables) {
-            if (t.component == chunk.component) genes = static_cast<int>(t.gene_names.size());
-        }
-        const std::int64_t molecules = std::max<std::int64_t>(
-            1, chunk.core_molecules + chunk.halo_molecules);
-        chunk.predicted_peak_bytes = static_cast<std::int64_t>(std::llround(
-            estimate_for_run(molecules, genes, tissue.n_dims, n_threads, ncv_colors, plot,
-                             opts.segmentation).peak_rss_bytes));
+        chunk.predicted_peak_bytes = chunk_peak_bytes(std::max<std::int64_t>(
+            1, chunk.core_molecules + chunk.halo_molecules));
     }
     if (log_table) {
         spdlog::info("{}", chunk_summary(out.plan));
@@ -532,18 +550,29 @@ static ChunkPreparation prepare_chunks(
     }
     for (const auto& note : out.plan.notes) spdlog::warn("Chunk plan: {}", note);
     const MemoryBudget budget = query_memory_budget();
-    if (budget.known) {
-        const std::int64_t largest = out.plan.chunks.empty() ? 0
-            : std::max_element(out.plan.chunks.begin(), out.plan.chunks.end(),
-                [](const ChunkInfo& a, const ChunkInfo& b) {
-                    return a.predicted_peak_bytes < b.predicted_peak_bytes;
-                })->predicted_peak_bytes;
-        if (largest > 0 && static_cast<double>(largest) > budget.available_bytes) {
-            spdlog::warn("Chunk plan: the largest chunk is predicted to peak at {} against {} "
-                         "available; use a smaller --chunk-size.",
-                         format_bytes(static_cast<double>(largest)),
-                         format_bytes(budget.available_bytes));
-        }
+    const std::int64_t largest = out.plan.chunks.empty() ? 0
+        : std::max_element(out.plan.chunks.begin(), out.plan.chunks.end(),
+            [](const ChunkInfo& a, const ChunkInfo& b) {
+                return a.predicted_peak_bytes < b.predicted_peak_bytes;
+            })->predicted_peak_bytes;
+    if (!opts.chunks.force_single &&
+        static_cast<double>(opts.chunks.memory_limit) > budget.available_bytes) {
+        spdlog::warn("Chunk plan: --memory-limit is {} but the machine has {} available; a chunk "
+                     "that reaches the limit may not fit.",
+                     format_bytes(static_cast<double>(opts.chunks.memory_limit)),
+                     format_bytes(budget.available_bytes));
+    }
+    if (largest > 0 && static_cast<double>(largest) > budget.available_bytes) {
+        spdlog::warn("Chunk plan: the largest chunk is predicted to peak at {} against {} "
+                     "available; use a smaller --memory-limit or --chunk-size.",
+                     format_bytes(static_cast<double>(largest)),
+                     format_bytes(budget.available_bytes));
+    }
+    if (largest > 0 && static_cast<double>(largest) > static_cast<double>(opts.chunks.memory_limit)) {
+        spdlog::warn("Chunk plan: the largest chunk is predicted to peak at {} above the memory "
+                     "limit of {}; it is split again.",
+                     format_bytes(static_cast<double>(largest)),
+                     format_bytes(static_cast<double>(opts.chunks.memory_limit)));
     }
     return out;
 }
@@ -2498,7 +2527,8 @@ int cmd_run(
     std::optional<ChunkPreparation> chunk_work;
     if (components && opts.chunks.enabled &&
             (opts.chunks.force_single ||
-             chunking_needed(components->plan_grid, opts.chunks.molecules))) {
+             chunking_needed(components->plan_grid,
+                             chunk_core_cap_from_options(opts.chunks)))) {
         set_stage("planning the chunks");
         chunk_work = prepare_chunks(*components, coordinates, opts, n_threads,
                                      /*need_tables=*/true, !args.skip_ncv_color, args.plot);
@@ -2719,7 +2749,7 @@ static int dry_run(
     }
     if (components && opts.chunks.enabled &&
             (opts.chunks.force_single ||
-             chunking_needed(plan_grid, opts.chunks.molecules))) {
+             chunking_needed(plan_grid, chunk_core_cap_from_options(opts.chunks)))) {
         try {
             TissueComponents tissue;
             tissue.det = *components;
@@ -2745,8 +2775,9 @@ static int dry_run(
                                        [](const ChunkInfo& a, const ChunkInfo& b) {
                                            return a.predicted_peak_bytes < b.predicted_peak_bytes;
                                        })->predicted_peak_bytes))
-                          << ".\nA run above --chunk-size stops after writing the store until "
-                             "chunk execution is implemented.\n";
+                          << ".\nA run above the chunk cap writes the store, fits the shared "
+                             "parameters and segments every chunk; stitching the chunks and the "
+                             "merged outputs are the next steps.\n";
             }
         } catch (const std::exception& e) {
             std::cerr << "warning: the chunk plan is not available: " << e.what() << "\n";
@@ -3211,6 +3242,8 @@ int main(int argc, char* argv[]) {
     bool run_chunks_force = false;
     std::string run_chunk_scratch;
     std::string run_chunk_planner;
+    bool run_chunk_exact_balance = false;
+    std::string run_memory_limit;
     std::string run_crop;
 
     run->add_option("coordinates", run_coordinates,
@@ -3289,9 +3322,20 @@ int main(int argc, char* argv[]) {
     run->add_flag("--no-chunks", run_no_chunks,
         "Do not plan chunks inside a tissue piece: segment a piece above the chunk size in one "
         "run (needs its whole memory)");
+    run->add_option("--memory-limit", run_memory_limit,
+        "Memory limit of one chunk (default 6G, a fixed plan for a 16 GB machine): a chunk's "
+        "core + halo is predicted to run within it (0.1 GiB + 380 B per row), and the chunk "
+        "cap is derived from it; the run warns when the machine has less memory available");
     run->add_option("--chunk-size", opts.chunks.molecules,
-        "Molecules in a chunk core (T, default 16,000,000): a tissue piece above it is cut into "
-        "chunks whose cores and halos are written to a scratch store");
+        "Molecules in a chunk core (T): a tissue piece above it is cut into chunks whose cores "
+        "and halos are written to a scratch store (default: derived from --memory-limit)");
+    run->add_option("--chunk-target", opts.chunks.target,
+        "Target size of a chunk core as a fraction of the memory limit's core cap (default "
+        "0.9): the plan aims below the cap so the seams can move mass up to the cap");
+    run->add_flag("--chunk-exact-balance", run_chunk_exact_balance,
+        "Plan the minimal number of chunks with the exact balance of C3b (every core at most "
+        "the core cap) instead of the soft target; a chunk whose halo still exceeds the "
+        "memory limit is split anyway");
     run->add_option("--chunk-scratch", run_chunk_scratch,
         "Scratch directory of the chunk store (default: <output>/chunks)");
     run->add_flag("--keep-scratch", run_keep_scratch,
@@ -3659,10 +3703,29 @@ int main(int argc, char* argv[]) {
             if (run_chunks_run_monolith) opts.chunks.run_monolith = true;
             if (run_chunks_independent) opts.chunks.shared_parameters = false;
             if (run_chunks_force) opts.chunks.force_single = true;
+            if (run_chunk_exact_balance) opts.chunks.exact_balance = true;
             if (!run_chunk_scratch.empty()) opts.chunks.scratch = run_chunk_scratch;
             if (!run_chunk_planner.empty()) opts.chunks.planner = run_chunk_planner;
-            if (opts.chunks.enabled && opts.chunks.molecules <= 0) {
-                spdlog::error("--chunk-size (config [chunks] molecules) must be a positive number.");
+            if (!run_memory_limit.empty()) {
+                try {
+                    opts.chunks.memory_limit = parse_memory_size(run_memory_limit, "--memory-limit");
+                } catch (const std::invalid_argument& e) {
+                    spdlog::error("{}", e.what());
+                    return 1;
+                }
+            }
+            if (opts.chunks.enabled && opts.chunks.memory_limit <= 0) {
+                spdlog::error("--memory-limit (config [chunks] memory_limit) must be a positive "
+                              "memory size.");
+                return 1;
+            }
+            if (opts.chunks.enabled && !(opts.chunks.target > 0 && opts.chunks.target <= 1)) {
+                spdlog::error("--chunk-target (config [chunks] target) must be in (0, 1].");
+                return 1;
+            }
+            if (opts.chunks.enabled && opts.chunks.molecules < 0) {
+                spdlog::error("--chunk-size (config [chunks] molecules) must be a positive number "
+                              "or 0 to derive it from --memory-limit.");
                 return 1;
             }
             if (opts.chunks.enabled && opts.chunks.halo == 0) {

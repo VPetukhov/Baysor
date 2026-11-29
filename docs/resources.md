@@ -450,15 +450,27 @@ as one run.
 
 ### Chunks of a large tissue piece {#chunks}
 
-A tissue piece that holds more than `--chunk-size` molecules (T, default
-16,000,000) is cut into chunks, so that later steps can segment it in bounded
-memory. Chunks are planned from two 16-unit grids of the piece that the
-detection pass already fills — the counts of all kept molecules (the mass the
-budget counts) and the counts of the ambient-RNA mask (the cut cost) — and the
-plan is a pure function of these grids and T: it does not depend on the input
-row order, the number of threads or the machine. A piece below T is left
-alone, and the whole run behaves exactly as before; separate pieces stay
-independent.
+A tissue piece that holds more than the chunk cap is cut into chunks, so that
+later steps can segment it in bounded memory. **The primary control is
+`--memory-limit` (default 6 GiB)**, not a molecule count: a chunk is predicted
+to run within the limit by the model `0.1 GiB + 380 B × (core + halo) rows`,
+the largest per-chunk stage measured on this base (phase 2 peaks at
+327–382 B/row; phase 1 and the fits stay below ~310 B/row). 6 GiB is
+**16,670,760 rows**; the core cap keeps a 20 % halo reserve
+(`16,671,254 / 1.20 = 13,892,711` molecules), and a chunk whose actual halo
+pushes it over the row cap is split again after the plan. The default is a
+fixed number so that two machines produce the same plan, and it leaves a
+16 GB laptop about 9 GiB for the rest of the process; `baysor run` warns when
+the machine has less memory available than the limit. `--chunk-size` still
+overrides the core cap (the memory limit's cap on core + halo stays in force).
+
+Chunks are planned from two 16-unit grids of the piece that the detection pass
+already fills — the counts of all kept molecules (the mass the budget counts)
+and the counts of the ambient-RNA mask (the cut cost) — and the plan is a pure
+function of these grids, the caps and the target: it does not depend on the
+input row order, the number of threads or the machine. A piece below the cap
+is left alone, and the whole run behaves exactly as before; separate pieces
+stay independent.
 
 - **Geometry.** The piece is recursively cut across its longer side. The shape
   plan puts `round(sqrt(K · aspect))` strips across it (`K` is the number of
@@ -476,15 +488,24 @@ independent.
   only admissible when it keeps the strip's chunk count, and a leaf-sized side
   may not become a sliver (occupied-bbox aspect ≤ 2.5), else the straight cut
   is used. `notes/limited-memory/chunks/REPORT.md` §7 has the specification.
-- **Exact balance.** With 16-unit bins a cut cannot sit on the molecule
-  quantile exactly: one bin column of the Atera kidney holds ~2.9 M molecules.
-  Every cut therefore places its target mass within one row of bins — a
-  straight cut gets one jog (`c` above a row, `c + 1` below) and a seam gets
-  the same adjustment — and a piece is cut into exactly
-  `ceil(mass / --chunk-size)` chunks unless the aspect guard forbids a cut (the
-  plan's `notes` and the log say so). This removes the chunk inflation of the
-  straight planner (78 chunks instead of 68 on the kidney, 10 instead of 8 on
-  the ovarian at T = 16 M).
+- **Soft target and exact balance.** The default plans a **soft target**: the
+  number of chunks comes from `--chunk-target` (default 0.9) × the core cap,
+  and the seams may move mass between chunks as long as every chunk core stays
+  within the cap and every chunk keeps at least 40 % of its target (the
+  prototype's starvation guard). This is what lets a seam follow sparse tissue
+  instead of staying on the mass quantile: the geometry study measured −5 …
+  −33 % cells cut for about 15 % more chunks. With 16-unit bins a cut still
+  cannot sit on a target exactly: the balance step translates the chosen
+  boundary and jogs one row of bins, so a cut lands within one row of the
+  target. `--chunk-target 1` (or `--chunk-exact-balance`) is the **exact
+  balance** of C3b: every chunk core is at most the core cap and the piece has
+  exactly `ceil(mass / core cap)` chunks unless the aspect guard forbids a cut
+  (the plan's `notes` and the log say so); this is the minimal chunk count.
+  - **The cap wins.** After the exact halo, a chunk whose core + halo exceeds
+    the memory limit's row cap is split again (with the target of the current
+    mode), and the halo is rebuilt; the plan records `split_chunks` and
+    `split_rounds` in `components.json`. With the defaults on the geometry
+    slides this fires on the few chunks whose halo share is above ~30 %.
 - **Ownership.** Every 16-unit bin of a chunked piece has one chunk label
   (`chunk_of(x, y)`, like `component_of`). Empty bins inside a piece get the
   label of the nearest occupied bin of the same piece, so every molecule
@@ -606,8 +627,9 @@ independent.
   the whole Atera kidney (1.084 × 10⁹ molecules, T = 16 M, `--min-qv 20`) was
   333 MB under a 2 GB cap; the first store (straight cuts) was 78 chunks and
   60.5 GiB in 42 minutes.
-  The per-chunk peak of the segmentation is predicted with the resource
-  model and warned about when it exceeds the available memory; `--dry-run`
+  The per-chunk peak of the segmentation is predicted with the chunk model
+  (`0.1 GiB + 380 B × core + halo rows`, not the whole-run model) and warned
+  about when it exceeds the available memory or the memory limit; `--dry-run`
   prints the plan, the predicted peak and the scratch space without writing
   anything.
 

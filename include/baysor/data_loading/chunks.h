@@ -21,9 +21,13 @@
 // the candidate bins are found with the exact rectangle distance, so a molecule
 // within h is never missed and whole bins beyond h are not included.
 //
-// Every cut places its target mass within one row of bins (a straight cut gets
-// one jog of a suffix of its rows, a seam the same adjustment), so a piece is
-// cut into exactly ceil(mass / T) chunks unless the shape guard forbids a cut.
+// With the exact balance (the default of this low-level interface, and
+// --chunk-exact-balance of the run) every cut places its target mass within one
+// row of bins, so a piece is cut into exactly ceil(mass / T) chunks unless the
+// shape guard forbids a cut. With a soft target below T (the run's default)
+// the piece is cut into ceil(mass / target) chunks and the seams may move mass
+// between them as long as every core stays within T; after the exact halo a
+// chunk whose core + halo exceeds the memory limit's row cap is split again.
 //
 // The store writes, in one streaming pass over the input, one columnar row per
 // core and per halo molecule of every chunk: coordinates, the global gene id of
@@ -45,11 +49,46 @@
 
 namespace baysor {
 
+/// The peak of a chunk's phase-2 segmentation: 0.1 GiB + 380 B per (core +
+/// halo) row. The per-row term is the largest of the per-chunk stages measured
+/// on the C5a base (phase 2: 327-382 B/row; phase 1 and the fits: at most
+/// ~310 B/row); the base is the process and small fixed state. See
+/// notes/limited-memory/chunks/impl-memory-slack.md.
+inline constexpr double kChunkPeakBaseBytes = 0.1 * 1024.0 * 1024.0 * 1024.0;
+inline constexpr double kChunkPeakBytesPerRow = 380.0;
+/// The halo reserve of the core cap: the planner aims a chunk's core at
+/// `row_cap / (1 + kChunkHaloReserve)`. 0.20 covers the largest bin-level halo
+/// measured on the study slides (28 %) at the default target 0.9
+/// (0.9 x 1.28 = 1.15 < 1.20), so the default plan does not rely on the
+/// post-halo split; a chunk whose actual core + halo still exceeds the cap is
+/// split again after the plan (plan_chunks).
+inline constexpr double kChunkHaloReserve = 0.20;
+
+/// The predicted peak of one chunk with `rows` core + halo rows.
+std::int64_t chunk_peak_bytes(std::int64_t rows);
+/// The largest number of (core + halo) rows a chunk may hold within
+/// `memory_limit_bytes` by the model above (at least 1).
+std::int64_t chunk_row_cap(double memory_limit_bytes);
+/// The core cap a plan starts from: `chunk_row_cap() / (1 + halo_reserve)`.
+std::int64_t chunk_core_cap(double memory_limit_bytes,
+                            double halo_reserve = kChunkHaloReserve);
+
 /// The budgets and geometry of the chunk plan.
 struct ChunkParams {
-    /// Molecules in a chunk core (T). A component with more molecules is
-    /// chunked; a component with at most T runs as today.
+    /// Molecules in a chunk core (T): the hard cap of a chunk core. A
+    /// component with more molecules is chunked; a component with at most T
+    /// runs as today.
     std::int64_t molecule_budget = 16'000'000;
+    /// The soft target size of a chunk core in molecules: the plan aims at
+    /// `ceil(mass / target_molecules)` chunks and lets the seams move mass up
+    /// to `molecule_budget` per chunk (the target is a fraction of the cap
+    /// set by the memory limit). 0 keeps the exact balance at
+    /// `molecule_budget` (minimal chunk count) and reproduces C3b.
+    std::int64_t target_molecules = 0;
+    /// The memory limit's cap on a chunk's rows (core + halo): after the exact
+    /// halo, a chunk whose core + halo exceeds it is split again. 0 disables
+    /// the check (the raw planner of the tests and C3b).
+    std::int64_t row_budget = 0;
     /// The plan's grid (design §3.3).
     double bin_um = 16.0;
     /// The halo is h = halo_factor x scale; an explicit `halo_um > 0` wins.
@@ -63,8 +102,9 @@ struct ChunkParams {
     bool seam = true;
     /// Exact balance: every cut places its target mass within one row of bins
     /// and the piece gets exactly ceil(mass / T) chunks unless the shape guard
-    /// forbids it. Off reproduces the prototype of the geometry study
-    /// (parity fixtures) and is meant for tests only.
+    /// forbids it. With `target_molecules` below the budget it is the soft
+    /// target instead; with both off it reproduces the prototype of the
+    /// geometry study (parity fixtures).
     bool exact_balance = true;
     /// The seam parameters of the geometry report §7.4.
     double seam_band = 0.10;  ///< band half-width, fraction of the side
@@ -122,11 +162,15 @@ struct ChunkCut {
 
 /// The parameters of the cut step, shared by both planners.
 struct ChunkCutOptions {
-    /// The molecule budget T (required by the exact balance; 0 disables it).
+    /// The molecule budget T (the hard cap of a chunk core; 0 disables the
+    /// exact/soft balance).
     std::int64_t molecule_budget = 0;
+    /// The soft target of a chunk core; 0 = the exact balance at the budget.
+    std::int64_t target_molecules = 0;
     /// Cuts are at least this many bins from either end of the region.
     int margin_bins = 0;
-    /// Exact balance (see ChunkParams::exact_balance).
+    /// Exact balance (see ChunkParams::exact_balance); false with a target
+    /// below the budget selects the soft target.
     bool exact_balance = true;
     double seam_band = 0.10;
     int seam_step = 3;
@@ -235,6 +279,10 @@ struct ChunkPlan {
     std::vector<std::int32_t> halo_offsets;  ///< n_bins + 1
     std::vector<std::int32_t> halo_chunks;
     std::vector<std::string> notes;  ///< unsplittable regions and checks
+    /// The post-halo cap check: how many chunks were split again because their
+    /// core + halo exceeded `params.row_budget`, and the number of rounds.
+    int split_chunks = 0;
+    int split_rounds = 0;
 
     std::int64_t total_molecules() const;            ///< all components of the grid
     std::int64_t chunked_molecules() const;          ///< the chunked components
@@ -276,8 +324,9 @@ private:
 /// True when at least one component of the grid holds more than the budget.
 bool chunking_needed(const ChunkGrid& grid, std::int64_t molecule_budget);
 
-/// Fill `predicted_peak_bytes` of every chunk with the resource model's peak of
-/// that chunk run alone (core + halo molecules).
+/// Fill `predicted_peak_bytes` of every chunk with the chunk model's peak of
+/// that chunk run alone (0.1 GiB + 380 B per core + halo row). The arguments
+/// are kept for the callers of the earlier whole-run model and are unused.
 void predict_chunk_peaks(ChunkPlan& plan, int n_genes, int n_dims, int n_threads,
                          bool ncv_colors, bool plot, const SegmentationOptions& seg_opts);
 

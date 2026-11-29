@@ -1,5 +1,7 @@
 #include "baysor/utils/options.h"
 
+#include "baysor/data_loading/chunks.h"
+
 #include <limits>
 #include "baysor/utils/general.h"
 #include "baysor/utils/checkpoint_io.h"
@@ -110,6 +112,74 @@ double parse_scale_std(const std::string& scale_std_raw, double scale) {
         return pct * scale / 100.0;
     }
     return std::stod(s);
+}
+
+std::int64_t parse_memory_size(const std::string& text_raw, const std::string& option) {
+    const std::string text = strip(text_raw);
+    if (text.empty()) {
+        throw std::invalid_argument(option + ": expected a memory size such as 6G, got an empty value");
+    }
+    std::size_t pos = 0;
+    double value = 0;
+    try {
+        value = std::stod(text, &pos);
+    } catch (const std::exception&) {
+        pos = 0;
+    }
+    if (pos == 0 || !std::isfinite(value) || value <= 0) {
+        throw std::invalid_argument(option + ": expected a positive memory size such as 6G, got '" +
+                                    text_raw + "'");
+    }
+    std::string suffix = text.substr(pos);
+    std::transform(suffix.begin(), suffix.end(), suffix.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    // A plain number is GiB; the suffixes are binary (KiB, MiB, ...).
+    double unit = 1024.0 * 1024.0 * 1024.0;
+    if (!suffix.empty()) {
+        std::string letter = suffix;
+        if (letter.size() >= 2 && letter.compare(letter.size() - 2, 2, "ib") == 0) {
+            letter.resize(letter.size() - 2);
+        } else if (letter.size() >= 2 && letter.back() == 'b') {
+            letter.pop_back();
+        }
+        if (letter.empty() || letter == "b") unit = 1.0;
+        else if (letter == "k" || letter == "ki") unit = 1024.0;
+        else if (letter == "m" || letter == "mi") unit = 1024.0 * 1024.0;
+        else if (letter == "g" || letter == "gi") unit = 1024.0 * 1024.0 * 1024.0;
+        else if (letter == "t" || letter == "ti") unit = 1024.0 * 1024.0 * 1024.0 * 1024.0;
+        else {
+            throw std::invalid_argument(
+                option + ": unknown memory size suffix '" + suffix + "' (use B, K, M, G or T)");
+        }
+    }
+    const double bytes = value * unit;
+    if (bytes > static_cast<double>(std::numeric_limits<std::int64_t>::max())) {
+        throw std::invalid_argument(option + ": the memory size '" + text_raw + "' is too large");
+    }
+    return static_cast<std::int64_t>(std::llround(bytes));
+}
+
+std::int64_t chunk_core_cap_from_options(const ChunkOptions& opts) {
+    if (opts.molecules > 0) return opts.molecules;
+    return chunk_core_cap(static_cast<double>(opts.memory_limit));
+}
+
+/// The config dump's spelling of a memory size: "6G", "6.5G", "512M".
+std::string format_memory_size(std::int64_t bytes) {
+    constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+    if (bytes >= static_cast<std::int64_t>(kGiB) && bytes % static_cast<std::int64_t>(kGiB) == 0) {
+        return std::to_string(bytes / static_cast<std::int64_t>(kGiB)) + "G";
+    }
+    std::ostringstream out;
+    out.precision(3);
+    out << std::fixed << (static_cast<double>(bytes) / kGiB) << "G";
+    std::string text = out.str();
+    const auto dot = text.find('.');
+    if (dot != std::string::npos) {
+        while (!text.empty() && text.back() == '0') text.pop_back();
+        if (!text.empty() && text.back() == '.') text.pop_back();
+    }
+    return text;
 }
 
 int default_param_value(const std::string& param, int min_molecules_per_cell,
@@ -377,8 +447,9 @@ const std::unordered_map<std::string, std::unordered_set<std::string>>& known_co
             "separator",
         }},
         {"components", {"detect", "gap", "mask"}},
-        {"chunks", {"enabled", "molecules", "scratch", "keep_scratch", "halo",
-                    "planner", "shared_parameters", "run_monolith", "force_single"}},
+        {"chunks", {"enabled", "memory_limit", "molecules", "target", "exact_balance",
+                    "scratch", "keep_scratch", "halo", "planner", "shared_parameters",
+                    "run_monolith", "force_single"}},
     };
     return schema;
 }
@@ -677,7 +748,19 @@ RunOptions load_config(const std::string& path, bool strict, const RunOptions& b
     if (doc.count("chunks")) {
         auto& sec = doc["chunks"];
         opts.chunks.enabled = toml_get_bool(sec, "enabled", opts.chunks.enabled);
+        const std::string memory_limit_raw = toml_get(sec, "memory_limit", "");
+        if (!memory_limit_raw.empty()) {
+            try {
+                opts.chunks.memory_limit = parse_memory_size(memory_limit_raw, "memory_limit");
+            } catch (const std::invalid_argument& e) {
+                throw_invalid_value(memory_limit_raw, "memory_limit",
+                                    "a memory size such as \"6G\" or \"512MiB\"");
+            }
+        }
         opts.chunks.molecules = toml_get_int64(sec, "molecules", opts.chunks.molecules);
+        opts.chunks.target = toml_get_double(sec, "target", opts.chunks.target);
+        opts.chunks.exact_balance = toml_get_bool(
+            sec, "exact_balance", opts.chunks.exact_balance);
         opts.chunks.scratch = toml_get(sec, "scratch", opts.chunks.scratch);
         opts.chunks.keep_scratch = toml_get_bool(sec, "keep_scratch", opts.chunks.keep_scratch);
         opts.chunks.halo = toml_get_double(sec, "halo", opts.chunks.halo);
@@ -844,7 +927,11 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
     if (!chunk_options_are_default(opts.chunks)) {
         f << "\n[chunks]\n";
         f << "enabled = " << (opts.chunks.enabled ? "true" : "false") << "\n";
+        f << "memory_limit = \"" << format_memory_size(opts.chunks.memory_limit)
+          << "\"\n";
         f << "molecules = " << opts.chunks.molecules << "\n";
+        f << "target = " << opts.chunks.target << "\n";
+        f << "exact_balance = " << (opts.chunks.exact_balance ? "true" : "false") << "\n";
         if (!opts.chunks.scratch.empty()) {
             f << "scratch = \"" << opts.chunks.scratch << "\"\n";
         }
@@ -865,9 +952,11 @@ bool component_options_are_default(const ComponentOptions& opts) {
 
 bool chunk_options_are_default(const ChunkOptions& opts) {
     const ChunkOptions def;
-    return opts.enabled == def.enabled && opts.molecules == def.molecules &&
-           opts.scratch == def.scratch && opts.keep_scratch == def.keep_scratch &&
-           opts.halo == def.halo && opts.planner == def.planner &&
+    return opts.enabled == def.enabled && opts.memory_limit == def.memory_limit &&
+           opts.molecules == def.molecules && opts.target == def.target &&
+           opts.exact_balance == def.exact_balance && opts.scratch == def.scratch &&
+           opts.keep_scratch == def.keep_scratch && opts.halo == def.halo &&
+           opts.planner == def.planner &&
            opts.shared_parameters == def.shared_parameters &&
            opts.run_monolith == def.run_monolith && opts.force_single == def.force_single;
 }

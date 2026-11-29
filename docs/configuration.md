@@ -184,15 +184,18 @@ from its default.
 
 ## `[chunks]`
 
-[Chunks of a tissue piece](resources.md#chunks) that is larger than the
-molecule budget. A run above the budget plans the chunks, writes the store,
-fits the parameters the chunks share, and stops there until chunk execution is
-implemented, unless `--chunks-run-monolith` is given.
+[Chunks of a tissue piece](resources.md#chunks) that is larger than the chunk
+cap. A run above the cap plans the chunks, writes the store, fits the
+parameters the chunks share and segments every chunk; stitching the chunks and
+writing the merged outputs are the next steps of the chunked path.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `enabled` | bool | `true` | Plan chunks and write the store; `--no-chunks` sets `false`. |
-| `molecules` | int | `16000000` | Molecules in a chunk core (T); `--chunk-size`. |
+| `memory_limit` | string | `"6G"` | Memory limit of one chunk; a plain number is GiB, `B`/`K`/`M`/`G`/`T` suffixes are accepted; `--memory-limit`. |
+| `molecules` | int | `0` | Molecules in a chunk core (T), the hard core cap; `0` derives it from `memory_limit`, an explicit value overrides it (`--chunk-size`) without lifting the cap on core + halo. |
+| `target` | float | `0.9` | Target core as a fraction of the derived core cap; the seams may move mass up to the cap; `1` gives the minimal chunk count (`--chunk-target`). |
+| `exact_balance` | bool | `false` | Plan the minimal count with the exact balance of C3b instead of the soft target; `--chunk-exact-balance`. |
 | `scratch` | string | `<output>/chunks` | Scratch directory of the store; `--chunk-scratch`. |
 | `keep_scratch` | bool | `false` | Keep the store when it is no longer needed; `--keep-scratch`. |
 | `halo` | float | `-1` | Halo size; negative means `6 x scale`; `--chunk-halo`. |
