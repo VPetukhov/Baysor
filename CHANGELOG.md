@@ -70,6 +70,19 @@ All notable changes to the C++ line of Baysor are documented here.
   goes through the same path as a single chunk. `run_info.json` gets a chunks
   block. The NCV colour column is still not computed for chunked pieces (they
   behave as `--skip-ncv-color`), and `--plot` is still refused.
+- The chunks of a piece now start from the monolith's initial cells. The fits
+  select the piece's initial cell centres exactly as `cell_centers_uniformly()`
+  does on the whole piece — the molecules with confidence ≥ 0.25 sorted by
+  their coordinate sum, ties in the monolith's processing order (the piece's
+  Morton key, then the input row), `n_cells_init` evenly spaced ranks — by
+  merging the chunks' sorted candidates (`centres-<piece>.bin`), and each chunk
+  starts from the centres among its core and halo rows, in the monolith's
+  order. Before, a chunk picked its own centres and got a share of the piece's
+  count for its core rows only: other initial cells than the monolith's and
+  ~12 % fewer per molecule on `medium`, which made the stitched segmentation
+  match 2.4 (medium) to 4 (ovarian) points fewer monolith cells than a
+  permuted monolith replicate everywhere, not only at the seams. A piece of one
+  chunk is unchanged (it selects the monolith's centres itself).
 - `--resume` keeps a matching stitch and the finalisation fragments of every
   chunk as well as the finished `.seg` files; a completed run removes the
   chunk scratch unless `--keep-scratch` is given.

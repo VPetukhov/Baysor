@@ -570,9 +570,18 @@ independent.
   one at a time, in memory: the confidence of every row is the fitted
   posterior (`chunk-<id>.conf`), the graph is the stored phase-1 graph filtered
   with the piece's thresholds, the molecule clusters are the piece's final MRF
-  labels (`chunk-<id>.labels`), and `n_cells_init` is the chunk's share of the
-  piece's count. Then today's segmentation and result stage run unchanged with
-  the chunk's `n_cells_init` share, the piece's `scale` and the run's `-m`,
+  labels (`chunk-<id>.labels`), and the initial cells are the monolith's: the
+  fits select the piece's initial cell centres exactly as a monolith run of
+  the piece does (the molecules with confidence ≥ 0.25 in the order of their
+  coordinate sum, ties in the monolith's processing order, `n_cells_init`
+  evenly spaced ranks) by merging the chunks' sorted candidates, and every
+  chunk starts from the centres among its core and halo rows
+  (`centres-<piece>.bin`; a piece of one chunk selects them itself). A chunk
+  that picked its own centres would start from other cells than the monolith
+  (and, with a share of the piece's count for its core only, from fewer per
+  molecule than the monolith), which costs more agreement with the monolith
+  than any later step. Then today's segmentation and result stage run
+  unchanged with these initial cells, the piece's `scale` and the run's `-m`,
   and the chunk's local cells,
   assignment confidences, confidences, clusters, cell-stats row and
   expected-count matrix are written to `chunk-<id>.seg` (the format is in

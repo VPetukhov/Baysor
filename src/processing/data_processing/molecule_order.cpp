@@ -44,21 +44,8 @@ std::uint64_t morton_key(std::uint32_t ix, std::uint32_t iy) {
 
 } // namespace
 
-double molecule_order_cell_size(const MoleculeData& data) {
-    const std::int64_t n = data.n_molecules();
+double molecule_order_cell_size(double dx, double dy, std::int64_t n) {
     if (n < 2) return 0.0;
-
-    // One pass for both axes (the loader drops non-finite coordinates).
-    double min_x = data.x[0], max_x = data.x[0];
-    double min_y = data.y[0], max_y = data.y[0];
-    for (std::size_t i = 1; i < static_cast<std::size_t>(n); ++i) {
-        min_x = std::min(min_x, data.x[i]);
-        max_x = std::max(max_x, data.x[i]);
-        min_y = std::min(min_y, data.y[i]);
-        max_y = std::max(max_y, data.y[i]);
-    }
-    const double dx = max_x - min_x;
-    const double dy = max_y - min_y;
 
     // About kMoleculesPerMortonCell molecules per cell. The formula is in the
     // coordinate unit of the data, so it works for micrometres, pixels or any
@@ -84,6 +71,26 @@ double molecule_order_cell_size(const MoleculeData& data) {
     return cell;
 }
 
+double molecule_order_cell_size(const MoleculeData& data) {
+    const std::int64_t n = data.n_molecules();
+    if (n < 2) return 0.0;
+
+    // One pass for both axes (the loader drops non-finite coordinates).
+    double min_x = data.x[0], max_x = data.x[0];
+    double min_y = data.y[0], max_y = data.y[0];
+    for (std::size_t i = 1; i < static_cast<std::size_t>(n); ++i) {
+        min_x = std::min(min_x, data.x[i]);
+        max_x = std::max(max_x, data.x[i]);
+        min_y = std::min(min_y, data.y[i]);
+        max_y = std::max(max_y, data.y[i]);
+    }
+    return molecule_order_cell_size(max_x - min_x, max_y - min_y, n);
+}
+
+std::uint64_t molecule_order_key(double x, double y, double min_x, double min_y, double cell) {
+    return morton_key(cell_index(x, min_x, cell), cell_index(y, min_y, cell));
+}
+
 template<class IdxT>
 std::vector<IdxT> spatial_molecule_order(const MoleculeData& data) {
     const std::int64_t n = data.n_molecules();
@@ -103,9 +110,10 @@ std::vector<IdxT> spatial_molecule_order(const MoleculeData& data) {
     // does not depend on the sort's stability (a total order).
     std::vector<std::pair<std::uint64_t, IdxT>> keyed(static_cast<std::size_t>(n));
     for (std::int64_t i = 0; i < n; ++i) {
-        const auto ix = cell_index(data.x[static_cast<std::size_t>(i)], min_x, cell);
-        const auto iy = cell_index(data.y[static_cast<std::size_t>(i)], min_y, cell);
-        keyed[static_cast<std::size_t>(i)] = {morton_key(ix, iy), static_cast<IdxT>(i)};
+        keyed[static_cast<std::size_t>(i)] = {
+            molecule_order_key(data.x[static_cast<std::size_t>(i)],
+                               data.y[static_cast<std::size_t>(i)], min_x, min_y, cell),
+            static_cast<IdxT>(i)};
     }
     std::sort(keyed.begin(), keyed.end());
 

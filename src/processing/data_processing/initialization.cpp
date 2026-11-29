@@ -266,15 +266,20 @@ InitialParams<N> cell_centers_uniformly(
     const Eigen::MatrixXd& pos_data,
     int n_clusters,
     const std::vector<double>* confidences,
-    double scale
+    double scale,
+    const std::vector<IdxT>* fixed_center_ids
 ) {
     using Mat = Eigen::Matrix<double, N, N>;
 
     const std::int64_t n_mols = static_cast<std::int64_t>(pos_data.cols());
     n_clusters = static_cast<int>(std::min<std::int64_t>(n_clusters, n_mols));
 
-    // Select n_clusters initial centers evenly-spaced in coordinate-sum order
-    auto center_ids = select_ids_uniformly<IdxT>(pos_data, n_clusters, confidences);
+    // Select n_clusters initial centers evenly-spaced in coordinate-sum order,
+    // unless the caller gives the centers (a chunk of a piece takes the
+    // piece's own selection).
+    auto center_ids = fixed_center_ids != nullptr
+        ? *fixed_center_ids
+        : select_ids_uniformly<IdxT>(pos_data, n_clusters, confidences);
     n_clusters = static_cast<int>(center_ids.size());
     if (n_clusters == 0) {
         // Degenerate: return empty
@@ -378,7 +383,8 @@ BmmData<N, IdxT> initialize_bmm_data(
     const std::string& scale_std_str,
     double prior_seg_confidence,
     int min_molecules_per_cell,
-    bool verbose
+    bool verbose,
+    const std::vector<IdxT>* initial_center_ids
 ) {
     const std::int64_t n_mols = mol_data.n_molecules();
     const int n_genes = mol_data.n_genes();
@@ -406,7 +412,8 @@ BmmData<N, IdxT> initialize_bmm_data(
 
     // Initial cell placement
     Eigen::MatrixXd pos = mol_data.position_matrix();  // N x n_mols
-    auto init = cell_centers_uniformly<N, IdxT>(pos, n_cells_init, conf_ptr, scale);
+    auto init = cell_centers_uniformly<N, IdxT>(pos, n_cells_init, conf_ptr, scale,
+                                               initial_center_ids);
 
     int actual_n_cells = static_cast<int>(init.covs.size());
 
@@ -490,13 +497,17 @@ BmmData<N, IdxT> initialize_bmm_data(
 
 // Explicit instantiations
 template InitialParams<2> cell_centers_uniformly<2, NarrowMoleculeIndex>(
-    const Eigen::MatrixXd&, int, const std::vector<double>*, double);
+    const Eigen::MatrixXd&, int, const std::vector<double>*, double,
+    const std::vector<NarrowMoleculeIndex>*);
 template InitialParams<3> cell_centers_uniformly<3, NarrowMoleculeIndex>(
-    const Eigen::MatrixXd&, int, const std::vector<double>*, double);
+    const Eigen::MatrixXd&, int, const std::vector<double>*, double,
+    const std::vector<NarrowMoleculeIndex>*);
 template InitialParams<2> cell_centers_uniformly<2, WideMoleculeIndex>(
-    const Eigen::MatrixXd&, int, const std::vector<double>*, double);
+    const Eigen::MatrixXd&, int, const std::vector<double>*, double,
+    const std::vector<WideMoleculeIndex>*);
 template InitialParams<3> cell_centers_uniformly<3, WideMoleculeIndex>(
-    const Eigen::MatrixXd&, int, const std::vector<double>*, double);
+    const Eigen::MatrixXd&, int, const std::vector<double>*, double,
+    const std::vector<WideMoleculeIndex>*);
 
 #define BAYSOR_INSTANTIATE_GRAPH(IDXT)                                                    \
     template AdjacencyResult<IDXT> compute_molecule_adjacency<IDXT>(const MoleculeData&);  \
@@ -512,10 +523,10 @@ template InitialParams<3> cell_centers_uniformly<3, WideMoleculeIndex>(
         std::optional<AdjacencyResult<IDXT>>, const GraphParams*, GraphParams*);           \
     template BmmData<2, IDXT> initialize_bmm_data<2, IDXT>(                                \
         const MoleculeData&, MoleculeGraph<IDXT>, int, double, const std::string&, double,  \
-        int, bool);                                                                        \
+        int, bool, const std::vector<IDXT>*);                                              \
     template BmmData<3, IDXT> initialize_bmm_data<3, IDXT>(                                \
         const MoleculeData&, MoleculeGraph<IDXT>, int, double, const std::string&, double,  \
-        int, bool);
+        int, bool, const std::vector<IDXT>*);
 
 BAYSOR_INSTANTIATE_GRAPH(NarrowMoleculeIndex)
 BAYSOR_INSTANTIATE_GRAPH(WideMoleculeIndex)

@@ -48,6 +48,16 @@ inline constexpr double kMoleculesPerMortonCell = 64.0;
 /// one point.
 double molecule_order_cell_size(const MoleculeData& data);
 
+/// The same rule for `n` molecules in a bounding box of `dx` x `dy`: a chunked
+/// piece computes its monolith's grid from the chunks' boxes without loading
+/// the piece.
+double molecule_order_cell_size(double dx, double dy, std::int64_t n);
+
+/// The Morton key of a molecule at (`x`, `y`) in the grid of edge `cell` that
+/// starts at (`min_x`, `min_y`): spatial_molecule_order() sorts by this key,
+/// then by the input row.
+std::uint64_t molecule_order_key(double x, double y, double min_x, double min_y, double cell);
+
 /// The spatial processing order: `order[j]` is the input row of the molecule
 /// processed at position `j`. Morton (Z-curve) order of 32-bit cell
 /// coordinates of x and y, input row order within a cell; z is ignored, so 3D

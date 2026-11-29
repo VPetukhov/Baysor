@@ -30,7 +30,8 @@ InitialParams<N> cell_centers_uniformly(
     const Eigen::MatrixXd& pos_data,
     int n_clusters,
     const std::vector<double>* confidences = nullptr,
-    double scale = -1.0
+    double scale = -1.0,
+    const std::vector<IdxT>* fixed_center_ids = nullptr
 );
 
 /// Compute the molecule-graph edge list once (normalized points, Delaunay
@@ -96,7 +97,8 @@ BmmData<N, IdxT> initialize_bmm_data(
     const std::string& scale_std = "25%",
     double prior_seg_confidence = 0.5,
     int min_molecules_per_cell = 3,
-    bool verbose = true
+    bool verbose = true,
+    const std::vector<IdxT>* initial_center_ids = nullptr
 );
 
 /// Plain-form overload kept for the existing tests and callers.
@@ -144,15 +146,15 @@ extern template MoleculeGraph<WideMoleculeIndex> build_molecule_graph_compact<Wi
     std::optional<AdjacencyResult<WideMoleculeIndex>>, const GraphParams*, GraphParams*);
 extern template BmmData<2, NarrowMoleculeIndex> initialize_bmm_data<2, NarrowMoleculeIndex>(
     const MoleculeData&, MoleculeGraph<NarrowMoleculeIndex>, int, double,
-    const std::string&, double, int, bool);
+    const std::string&, double, int, bool, const std::vector<NarrowMoleculeIndex>*);
 extern template BmmData<3, NarrowMoleculeIndex> initialize_bmm_data<3, NarrowMoleculeIndex>(
     const MoleculeData&, MoleculeGraph<NarrowMoleculeIndex>, int, double,
-    const std::string&, double, int, bool);
+    const std::string&, double, int, bool, const std::vector<NarrowMoleculeIndex>*);
 extern template BmmData<2, WideMoleculeIndex> initialize_bmm_data<2, WideMoleculeIndex>(
     const MoleculeData&, MoleculeGraph<WideMoleculeIndex>, int, double,
-    const std::string&, double, int, bool);
+    const std::string&, double, int, bool, const std::vector<WideMoleculeIndex>*);
 extern template BmmData<3, WideMoleculeIndex> initialize_bmm_data<3, WideMoleculeIndex>(
     const MoleculeData&, MoleculeGraph<WideMoleculeIndex>, int, double,
-    const std::string&, double, int, bool);
+    const std::string&, double, int, bool, const std::vector<WideMoleculeIndex>*);
 
 } // namespace baysor
