@@ -6,18 +6,19 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Chunks of a large tissue piece
 
-- A tissue piece above `--chunk-size` molecules (default 16,000,000) is now
-  planned as chunks from the 16 µm mass and ambient-mask grids of the
-  detection pass. The default cut is the edge-weight seam planner of
+- A tissue piece above the chunk cap is now planned as chunks from the 16 µm
+  mass and ambient-mask grids of the detection pass. The default cut is the edge-weight seam planner of
   `notes/limited-memory/chunks/REPORT.md` §7 ("M2-noinf"): shape-planned
   strips, each cut the cheapest monotone staircase through the ambient mask,
   admissible only when it keeps the strip's chunk count; the straight
-  shape-planned cut is `--chunk-planner shape`. Every cut places its target
-  mass within one row of bins (a straight cut gets one jog, a seam the same
+  shape-planned cut is `--chunk-planner shape`. With the exact balance
+  (`--chunk-exact-balance`, C3b's mode) every cut places its target mass
+  within one row of bins (a straight cut gets one jog, a seam the same
   adjustment), so a piece is cut into exactly `ceil(mass / T)` chunks unless
   the aspect guard forbids a cut — 68 chunks on the Atera kidney instead of
   78, 8 instead of 10 on the ovarian at T = 16 M, 235 instead of 291 on the
-  Atera breast. Ownership is a 16 µm chunk label grid (`chunk_of(x, y)`), and
+  Atera breast. The run's default is the soft target and the memory limit
+  described below. Ownership is a 16 µm chunk label grid (`chunk_of(x, y)`), and
   empty bins join the nearest occupied bin of the piece.
 - A chunk's halo now holds only the molecules within `h = 6 × scale` of its
   territory (the union of its 16 µm bin rectangles, `--chunk-halo`): the
@@ -41,11 +42,13 @@ All notable changes to the C++ line of Baysor are documented here.
   stops before the stitching step (see below); `--chunks-run-monolith` writes
   the store and segments the whole dataset anyway. The memory budget now reads the process's own cgroup v2
   limit (a `systemd-run --scope -p MemoryMax=...` scope included), so the
-  largest-chunk warning compares against the cap the run really has. Config: `[chunks] enabled, molecules, scratch,
+  largest-chunk warning compares against the cap the run really has. Config:
+  `[chunks] enabled, memory_limit, molecules, target, exact_balance, scratch,
   keep_scratch, halo, planner, shared_parameters, run_monolith`; CLI:
-  `--chunk-size`, `--chunk-scratch`, `--chunk-halo`, `--chunk-planner`,
-  `--no-chunks`, `--chunks-independent-parameters`, `--keep-scratch`,
-  `--chunks-run-monolith`.
+  `--memory-limit`, `--chunk-size`, `--chunk-target`,
+  `--chunk-exact-balance`, `--chunk-scratch`, `--chunk-halo`,
+  `--chunk-planner`, `--no-chunks`, `--chunks-independent-parameters`,
+  `--keep-scratch`, `--chunks-run-monolith`.
 - The chunks of a piece are now stitched and finalised, and a chunked run
   writes the piece's usual outputs. Every cell of a chunk's run is a version;
   two versions of neighbouring chunks match when each is the other's best
@@ -131,6 +134,25 @@ All notable changes to the C++ line of Baysor are documented here.
   runs do not compute the shared NCV colour embedding yet, so their results
   have no `ncv_color` (as with `--skip-ncv-color`), and `--plot` is refused
   before the store is written.
+- **The chunk cap now comes from a memory limit.** `--memory-limit` (default
+  `6G`, a fixed value so that a plan does not depend on the machine) is the
+  primary control: a chunk is predicted to run within it by
+  `0.1 GiB + 380 B × (core + halo)` rows, the largest per-chunk stage measured
+  on this base. The row cap (16,671,254 rows for 6 GiB) is divided by a 20 %
+  halo reserve to give the core cap (13,892,711 molecules), and `--chunk-size`
+  still overrides the core cap without lifting the cap on core + halo. The
+  run warns when the machine has less memory available than the limit. The
+  plan defaults to a **soft target** of `--chunk-target` (default 0.9) × the
+  core cap: the chunk count comes from the target, and the seams may move mass
+  between chunks as long as every core stays within the cap and keeps at
+  least 40 % of its target. This is what buys the geometry study's fewer cut
+  cells for about 15 % more chunks. `--chunk-exact-balance` (or
+  `--chunk-target 1`) keeps C3b's exact balance and the minimal chunk count.
+  After the exact halo, a chunk whose core + halo exceeds the row cap is split
+  again and the halo is rebuilt; `components.json` records `split_chunks` and
+  `split_rounds`. The predicted peak of a chunk is now the chunk model, not
+  the whole-run resource model.
+
 ### Global parameters as a file
 
 - `baysor run --save-global-params FILE` writes the parameters the run

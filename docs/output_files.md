@@ -298,14 +298,16 @@ When a [tissue piece is chunked](resources.md#chunks), `components.json` gets a
 top-level `chunks` block before `map`:
 
 ```json
-"chunks": {"enabled":true, "molecule_budget":16000000, "bin_um":16.0, "halo_um":20.3,
+"chunks": {"enabled":true, "molecule_budget":16000000, "target_molecules":14400000,
+  "row_budget":16671254, "split_chunks":0, "split_rounds":0,
+  "bin_um":16.0, "halo_um":20.3,
   "halo_bins":3, "margin_bins":6, "shared_parameters":true, "n_chunks":78,
-  "largest_chunk_molecules":20309056,
+  "largest_chunk_molecules":15200000,
   "map":{"base_bin":16.0,"bin":16.0,"origin":[416,2],"shape":[442,754],
          "n_chunks":78,"labels_rle":[1,123,"..."]},
-  "components":[{"id":1,"chunks":[{"id":1,"local_id":1,"core_molecules":15989566,
-    "core_bins":412,"halo_molecules":3301164,"halo_bins":129,
-    "predicted_peak_bytes":12884901888,"box":[6664.0,32.0,6784.0,392.0]}]}],
+  "components":[{"id":1,"chunks":[{"id":1,"local_id":1,"core_molecules":13900000,
+    "core_bins":380,"halo_molecules":900000,"halo_bins":60,
+    "predicted_peak_bytes":5883000000,"box":[6664.0,32.0,6784.0,392.0]}]}],
   "notes":[]}
 ```
 
@@ -313,10 +315,15 @@ top-level `chunks` block before `map`:
 chunk's territory and its halo candidate bins (a molecule is only written when
 its own distance to the territory is within the halo width, so `halo_molecules`
 is an upper bound), `box` is
-`[x_min, y_min, x_max, y_max]` of the territory, `predicted_peak_bytes` the
-resource model's peak of the chunk run alone, and `notes` lists run-time check
-failures (for example a chunk above the budget). The `map` block has the same
-run-length encoding as the component map.
+`[x_min, y_min, x_max, y_max]` of the territory and `predicted_peak_bytes` the
+chunk model's peak of the chunk run alone (`0.1 GiB + 380 B × core + halo
+rows`). `molecule_budget` is the hard core cap, `target_molecules` the soft
+target the plan aimed at (`0` with `--chunk-exact-balance`), `row_budget` the
+memory limit's cap on core + halo (0 when the check is off), and
+`split_chunks` / `split_rounds` count the chunks that were split again after
+the exact halo because the first plan exceeded the row cap. `notes` lists
+run-time check failures (for example a chunk above the budget). The `map` block
+has the same run-length encoding as the component map.
 
 ### Chunk store
 
