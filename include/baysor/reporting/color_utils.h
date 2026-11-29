@@ -6,6 +6,7 @@
 
 #include <Eigen/Dense>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -41,6 +42,23 @@ NcvColorModel finalize_ncv_color_model(
     int n_pca_dims = 10,
     int graph_k = 15,
     bool include_report_umap = true
+);
+
+/// The colours of a block of query molecules: `first` is the position of the
+/// block's first molecule in the query list.
+using NcvColorSink =
+    std::function<void(std::int64_t first, const std::vector<std::string>& colors)>;
+
+/// project_ncv_colors() a block of query molecules at a time: the memory is
+/// one block's vectors and colours, not the whole query set's. The blocks
+/// arrive in query order and hold the same colours as project_ncv_colors().
+void project_ncv_colors_streaming(
+    const NcvColorModel& model,
+    const Eigen::MatrixXd& pos_data,
+    const std::vector<int>& genes,
+    int n_genes,
+    const std::vector<std::int64_t>& query_ids,
+    const NcvColorSink& sink
 );
 
 /// Project the NCV colours of `query_ids` with a fitted model. The vectors use

@@ -2333,7 +2333,10 @@ static int run_chunked_run(
     (void)stain_specs;
 
     set_stage("writing the chunk store");
+    std::optional<MemoryStage> store_stage;
+    store_stage.emplace("store", 0, 0, 0);
     const ChunkStoreMeta store = store_chunks(tissue, chunk_work, coordinates, opts, args.output);
+    store_stage.reset();
     const std::string scratch_dir = opts.chunks.scratch.empty()
         ? (fs::path(args.output) / "chunks").string()
         : opts.chunks.scratch;
@@ -2395,6 +2398,7 @@ static int run_chunked_run(
         fit_opts.ncv_spatial_k = opts.plotting.gene_composition_neighborhood;
         fit_opts.ncv_graph_k = opts.segmentation.cluster_graph_k;
         fit_opts.memory_reserve_bytes = (std::int64_t{1} << 30) + 150 * largest_chunk;
+        fit_opts.memory_limit_bytes = opts.chunks.memory_limit;
         for (const auto& table : chunk_work.tables) {
             if (table.component != component) continue;
             if (fit_opts.scale <= 0 && table.scale > 0) {
@@ -2467,7 +2471,10 @@ static int run_chunked_run(
         ChunkStitchOptions stitch_opts;
         stitch_opts.resume = resume;
         set_stage("stitching the chunks of piece " + std::to_string(c));
+        std::optional<MemoryStage> stitch_stage;
+        stitch_stage.emplace("stitch", c, 0, piece->n_molecules);
         const ChunkStitchResult stitch = stitch_chunks(scratch_dir, c, stitch_opts);
+        stitch_stage.reset();
         // The piece's outputs.
         set_stage("writing the outputs of piece " + std::to_string(c));
         ChunkFinalizeOptions fin_opts;
@@ -2521,6 +2528,7 @@ static int run_chunked_run(
         nlohmann::json::parse(chunks_run_info_json(chunk_work.plan, &store));
     int rc = 0;
     if (split) {
+        const MemoryStage merge_stage("merge: pieces", 0, 0, 0);
         rc = merge_split_runs(coordinates, opts, args, out_paths, cli_cmd, n_threads, tissue, runs,
                               checkpoints, chunks);
     } else {

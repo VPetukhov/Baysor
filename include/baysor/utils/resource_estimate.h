@@ -127,6 +127,38 @@ MemoryBudget query_memory_budget(const std::string& meminfo_path,
                                  const std::string& cgroup_max_path,
                                  const std::string& cgroup_current_path);
 
+/// The process's high-water RSS (`VmHWM` of /proc/self/status) in bytes, 0
+/// when it cannot be read.
+std::int64_t process_high_water_rss_bytes();
+
+/// The stage memory trace of a chunked run (`BAYSOR_CHUNK_MEM_TRACE=1`): a
+/// stage resets the process's high-water RSS when it starts
+/// (`/proc/self/clear_refs`) and logs it when it ends, so every stage of the
+/// run gets its own peak:
+///
+///     Memory stage '<name>' (piece <p>, chunk <c>, <rows> rows): peak RSS <bytes> B
+///
+/// The stages are sequential (a stage ends before the next starts). Without
+/// the variable this does nothing; with it, a VmHWM read elsewhere is the peak
+/// since the last stage started.
+class MemoryStage {
+public:
+    MemoryStage(std::string name, int piece, int chunk, std::int64_t rows);
+    ~MemoryStage();
+    MemoryStage(const MemoryStage&) = delete;
+    MemoryStage& operator=(const MemoryStage&) = delete;
+    /// Log the stage now (the destructor then does nothing).
+    void end();
+    static bool enabled();
+
+private:
+    std::string name_;
+    int piece_ = 0;
+    int chunk_ = 0;
+    std::int64_t rows_ = 0;
+    bool open_ = false;
+};
+
 /// "1,299,709" (thousands separators for readability).
 std::string format_count(std::int64_t n);
 /// "517 B", "1.2 MiB", "1.06 GiB".

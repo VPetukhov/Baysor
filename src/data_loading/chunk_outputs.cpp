@@ -35,6 +35,7 @@
 #include <queue>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -331,7 +332,8 @@ int run_output_stage(const ChunkFinalizeOptions& options, MoleculeData& data,
                      const std::vector<int>& cluster_per_cell,
                      const std::vector<int>& lifespan,
                      const std::optional<AnyCountMatrix>& expected, int n_cells,
-                     const std::map<int, long long>& prior_totals) {
+                     const std::map<int, long long>& prior_totals,
+                     std::vector<std::string>& ncv_color) {
     OutputStageInputs in;
     in.data = &data;
     in.assignment = &assignment;
@@ -339,6 +341,7 @@ int run_output_stage(const ChunkFinalizeOptions& options, MoleculeData& data,
     in.cluster_per_molecule = &cluster_per_molecule;
     in.cluster_per_cell = &cluster_per_cell;
     in.cell_lifespan = &lifespan;
+    in.ncv_color = &ncv_color;
     in.expected_counts = &expected;
     in.n_cells = n_cells;
     in.n_cell_names = n_cells;
@@ -360,15 +363,18 @@ int run_output_stage_dispatch(const ChunkFinalizeOptions& options, MoleculeData&
                               const std::vector<int>& cluster_per_cell,
                               const std::vector<int>& lifespan,
                               const std::optional<AnyCountMatrix>& expected, int n_cells,
-                              const std::map<int, long long>& prior_totals) {
+                              const std::map<int, long long>& prior_totals,
+                              std::vector<std::string>& ncv_color) {
     if (data.is_3d()) {
         return run_output_stage<3, NarrowMoleculeIndex>(options, data, assignment, ac,
                                                         cluster_per_molecule, cluster_per_cell,
-                                                        lifespan, expected, n_cells, prior_totals);
+                                                        lifespan, expected, n_cells, prior_totals,
+                                                        ncv_color);
     }
     return run_output_stage<2, NarrowMoleculeIndex>(options, data, assignment, ac,
                                                     cluster_per_molecule, cluster_per_cell,
-                                                    lifespan, expected, n_cells, prior_totals);
+                                                    lifespan, expected, n_cells, prior_totals,
+                                                    ncv_color);
 }
 
 /// A piece of one chunk: write today's outputs from the chunk's stored
@@ -435,12 +441,21 @@ bool finalize_direct(const std::string& dir, const ChunkStoreChunk& chunk,
             prior_totals[data.prior_segmentation[i]]++;
         }
     }
+    // The NCV colours the chunk projected with the piece's model (the
+    // monolith's colours for a one-chunk piece); none without a model.
+    std::vector<std::string> ncv_color;
+    if ((seg.flags & kSegHasNcv) != 0) {
+        ncv_color.reserve(seg.molecules.size());
+        for (const auto& mol : seg.molecules) {
+            ncv_color.emplace_back(mol.ncv_color.data(), mol.ncv_color.size());
+        }
+    }
     spdlog::info("Piece {}: one chunk, {} molecules, {} cells; writing today's outputs.",
                  chunk.component, format_count(static_cast<std::int64_t>(data.n_molecules())),
                  seg.n_cells);
     result->n_optional_failures = run_output_stage_dispatch(
         options, data, assignment, ac, mol_cluster, cluster_per_cell, lifespan, expected,
-        seg.n_cells, prior_totals);
+        seg.n_cells, prior_totals, ncv_color);
     result->n_cells = seg.n_cells;
     result->molecules = data.n_molecules();
     result->noise_molecules = static_cast<std::int64_t>(
@@ -847,16 +862,17 @@ class MoleculeTableWriter {
 public:
     virtual ~MoleculeTableWriter() = default;
     virtual void add(std::int32_t cell, int gene, double x, double y, double z, double confidence,
-                     int cluster, double ac, std::uint64_t transcript_id) = 0;
+                     int cluster, const std::array<char, 7>& color, double ac,
+                     std::uint64_t transcript_id) = 0;
     virtual void finish() = 0;
 };
 
 class CsvMoleculeWriter : public MoleculeTableWriter {
 public:
     CsvMoleculeWriter(const std::string& path, const std::vector<std::string>& genes, bool has_z,
-                      bool has_cluster, bool has_ac, bool has_tid)
-        : path_(path), genes_(genes), has_z_(has_z), has_cluster_(has_cluster), has_ac_(has_ac),
-          has_tid_(has_tid) {
+                      bool has_cluster, bool has_color, bool has_ac, bool has_tid)
+        : path_(path), genes_(genes), has_z_(has_z), has_cluster_(has_cluster),
+          has_color_(has_color), has_ac_(has_ac), has_tid_(has_tid) {
         tmp_ = path + ".tmp";
         out_.open(tmp_, std::ios::binary);
         if (!out_) throw std::runtime_error("chunk finalize: cannot write '" + tmp_ + "'");
@@ -865,12 +881,14 @@ public:
         if (has_z_) out_ << ",z";
         out_ << ",confidence";
         if (has_cluster_) out_ << ",cluster";
+        if (has_color_) out_ << ",ncv_color";
         if (has_ac_) out_ << ",assignment_confidence";
         out_ << ",is_noise\n";
     }
 
     void add(std::int32_t cell, int gene, double x, double y, double z, double confidence,
-             int cluster, double ac, std::uint64_t transcript_id) override {
+             int cluster, const std::array<char, 7>& color, double ac,
+             std::uint64_t transcript_id) override {
         const std::string name = (gene > 0 && gene <= static_cast<int>(genes_.size()))
                                      ? genes_[static_cast<std::size_t>(gene - 1)]
                                      : std::to_string(gene);
@@ -879,6 +897,7 @@ public:
         if (has_z_) out_ << ',' << z;
         out_ << ',' << confidence;
         if (has_cluster_) out_ << ',' << cluster;
+        if (has_color_) out_ << ',' << std::string_view(color.data(), color.size());
         if (has_ac_) out_ << ',' << ac;
         if (has_tid_) out_ << ',' << (cell == 0 ? "true" : "false") << '\n';
         else out_ << ',' << (cell == 0 ? 1 : 0) << '\n';
@@ -899,6 +918,7 @@ private:
     const std::vector<std::string>& genes_;
     bool has_z_ = false;
     bool has_cluster_ = false;
+    bool has_color_ = false;
     bool has_ac_ = false;
     bool has_tid_ = false;
     std::ofstream out_;
@@ -907,9 +927,9 @@ private:
 class ParquetMoleculeWriter : public MoleculeTableWriter {
 public:
     ParquetMoleculeWriter(const std::string& path, const std::vector<std::string>& genes, bool has_z,
-                          bool has_cluster, bool has_ac, bool has_tid)
-        : path_(path), genes_(genes), has_z_(has_z), has_cluster_(has_cluster), has_ac_(has_ac),
-          has_tid_(has_tid) {
+                          bool has_cluster, bool has_color, bool has_ac, bool has_tid)
+        : path_(path), genes_(genes), has_z_(has_z), has_cluster_(has_cluster),
+          has_color_(has_color), has_ac_(has_ac), has_tid_(has_tid) {
         std::vector<std::shared_ptr<arrow::Field>> fields;
         if (has_tid_) fields.push_back(arrow::field("transcript_id", arrow::uint64()));
         fields.push_back(arrow::field("cell", arrow::utf8()));
@@ -919,6 +939,7 @@ public:
         if (has_z_) fields.push_back(arrow::field("z", arrow::float64()));
         fields.push_back(arrow::field("confidence", arrow::float64()));
         if (has_cluster_) fields.push_back(arrow::field("cluster", arrow::int32()));
+        if (has_color_) fields.push_back(arrow::field("ncv_color", arrow::utf8()));
         if (has_ac_) fields.push_back(arrow::field("assignment_confidence", arrow::float64()));
         fields.push_back(arrow::field("is_noise", arrow::boolean()));
         schema_ = std::make_shared<arrow::Schema>(fields);
@@ -933,7 +954,8 @@ public:
     }
 
     void add(std::int32_t cell, int gene, double x, double y, double z, double confidence,
-             int cluster, double ac, std::uint64_t transcript_id) override {
+             int cluster, const std::array<char, 7>& color, double ac,
+             std::uint64_t transcript_id) override {
         const std::string name = (gene > 0 && gene <= static_cast<int>(genes_.size()))
                                      ? genes_[static_cast<std::size_t>(gene - 1)]
                                      : std::to_string(gene);
@@ -945,6 +967,7 @@ public:
         if (has_z_) check(z_.Append(z));
         check(confidence_.Append(confidence));
         if (has_cluster_) check(cluster_.Append(cluster));
+        if (has_color_) check(color_.Append(color.data(), static_cast<std::int32_t>(color.size())));
         if (has_ac_) check(ac_.Append(ac));
         check(noise_.Append(cell == 0));
         if (++buffered_ >= 65536) flush();
@@ -973,6 +996,7 @@ private:
         z_.Reset();
         confidence_.Reset();
         cluster_.Reset();
+        color_.Reset();
         ac_.Reset();
         noise_.Reset();
         tid_.Reset();
@@ -989,6 +1013,7 @@ private:
         if (has_z_) arrays.push_back(*z_.Finish());
         arrays.push_back(*confidence_.Finish());
         if (has_cluster_) arrays.push_back(*cluster_.Finish());
+        if (has_color_) arrays.push_back(*color_.Finish());
         if (has_ac_) arrays.push_back(*ac_.Finish());
         arrays.push_back(*noise_.Finish());
         auto batch = arrow::RecordBatch::Make(schema_, buffered_, arrays);
@@ -1001,12 +1026,13 @@ private:
     const std::vector<std::string>& genes_;
     bool has_z_ = false;
     bool has_cluster_ = false;
+    bool has_color_ = false;
     bool has_ac_ = false;
     bool has_tid_ = false;
     std::shared_ptr<arrow::Schema> schema_;
     std::shared_ptr<arrow::io::FileOutputStream> sink_;
     std::unique_ptr<parquet::arrow::FileWriter> writer_;
-    arrow::StringBuilder cell_builder_, gene_builder_;
+    arrow::StringBuilder cell_builder_, gene_builder_, color_;
     arrow::DoubleBuilder x_, y_, z_, confidence_, ac_;
     arrow::Int32Builder cluster_;
     arrow::BooleanBuilder noise_;
@@ -1027,15 +1053,17 @@ void write_molecule_table(const std::string& dir, const ChunkStoreMeta& meta,
         read_chunk_seg_meta(chunk_seg_path(dir, chunk_ids.front()));
     const bool has_cluster = (first.flags & kSegHasCluster) != 0;
     const bool has_ac = (first.flags & kSegHasAssignmentConfidence) != 0;
+    // The NCV colour of the piece's shared model, projected by each chunk.
+    const bool has_color = (first.flags & kSegHasNcv) != 0;
     std::unique_ptr<MoleculeTableWriter> writer;
     if (parquet) {
         writer = std::make_unique<ParquetMoleculeWriter>(options.paths.segmented_df,
                                                          component.gene_names, has_z, has_cluster,
-                                                         has_ac, has_tid);
+                                                         has_color, has_ac, has_tid);
     } else {
         writer = std::make_unique<CsvMoleculeWriter>(options.paths.segmented_df,
                                                      component.gene_names, has_z, has_cluster,
-                                                     has_ac, has_tid);
+                                                     has_color, has_ac, has_tid);
     }
     MoleculeTableStream stream(dir, chunk_ids);
     std::int64_t rows = 0;
@@ -1043,7 +1071,8 @@ void write_molecule_table(const std::string& dir, const ChunkStoreMeta& meta,
         const ChunkStoreRow& row = stream.row();
         const ChunkSegMolecule& mol = stream.seg();
         writer->add(stream.cell(), row.gene, row.x, row.y, has_z ? row.z : 0.0, mol.confidence,
-                    has_cluster ? mol.cluster : 0, has_ac ? mol.assignment_confidence : 0.0,
+                    has_cluster ? mol.cluster : 0, mol.ncv_color,
+                    has_ac ? mol.assignment_confidence : 0.0,
                     has_tid ? row.transcript_id : 0);
         ++rows;
     }
@@ -1373,7 +1402,10 @@ ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
     result.far_molecules = stitch_diag.far_molecules;
     fs::create_directories(chunk_final_dir(dir));
     if (chunks.size() == 1) {
-        if (finalize_direct(dir, chunks.front(), stitch_fingerprint, options, &result)) {
+        const ChunkStoreChunk& only = chunks.front();
+        const MemoryStage stage("finalisation (one chunk)", component, only.id,
+                                only.core_rows + only.halo_rows);
+        if (finalize_direct(dir, only, stitch_fingerprint, options, &result)) {
             result.seconds = std::chrono::duration<double>(
                 std::chrono::steady_clock::now() - t0).count();
             return result;
@@ -1386,6 +1418,8 @@ ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
     std::int64_t assigned = 0, noise = 0, molecules = 0;
     for (const auto& chunk : chunks) {
         ChunkFinalizeChunk info;
+        const MemoryStage stage("finalisation", component, chunk.id,
+                                chunk.core_rows + chunk.halo_rows);
         const FinalChunkStats stats =
             finalize_one_chunk(dir, chunk, static_cast<int>(piece->gene_names.size()),
                                static_cast<int>(chunks.size()), stitch_fingerprint, options, &info);
@@ -1403,11 +1437,19 @@ ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
                                  " cells but the stitch numbered " + std::to_string(n_cells));
     }
     run_control::set_stage("writing the piece outputs");
+    // The merge stages hold the piece's cells, not a chunk's rows: the trace
+    // labels them with the piece's molecules.
+    std::optional<MemoryStage> stage;
+    stage.emplace("merge: cell stats", component, 0, molecules);
     const std::vector<std::string> qc_flags =
         write_cell_stats(dir, meta, *piece, chunk_ids, prior_totals, options, n_cells);
+    stage.emplace("merge: count matrices", component, 0, molecules);
     write_count_matrices(dir, *piece, chunk_ids, qc_flags, options, n_cells);
+    stage.emplace("merge: molecule table", component, 0, molecules);
     write_molecule_table(dir, meta, *piece, chunk_ids, options);
+    stage.emplace("merge: polygons", component, 0, molecules);
     merge_polygons(dir, chunk_ids, piece->is_3d, options);
+    stage.reset();
     result.molecules = molecules;
     result.noise_molecules = noise;
     result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();

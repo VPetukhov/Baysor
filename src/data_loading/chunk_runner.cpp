@@ -35,6 +35,7 @@
 #include <fstream>
 #include <limits>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <type_traits>
@@ -562,6 +563,9 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     // The previous chunk's pages belong to the allocator, not to this chunk:
     // hand them back before the next one allocates (a chunk is the peak).
     release_free_heap();
+    std::optional<MemoryStage> stage;
+    stage.emplace("segmentation", chunk.component, chunk.id,
+                  chunk.core_rows + chunk.halo_rows);
     const auto t_load = clock_type::now();
     ChunkStore store(dir);
     MoleculeData data = store.load_chunk(chunk.id);
@@ -756,22 +760,32 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     // the same reason as in the monolith: the loop owns the position matrix
     // and hands it back there, and today's NCV stage runs after that. The
     // projection needs the positions and genes only when a model is present.
-    std::vector<std::string> ncv_colors;
+    // The colours are streamed a block of molecules at a time and kept as the
+    // .seg's seven bytes per row.
+    using NcvHex = std::array<char, 7>;
+    std::vector<NcvHex> ncv_colors;
     if (options.ncv && params.params.ncv && params.params.ncv->usable()) {
+        stage.emplace("ncv projection", chunk.component, chunk.id, n);
         const auto t_ncv = clock_type::now();
         std::vector<std::int64_t> core_ids;
         core_ids.reserve(static_cast<std::size_t>(result.core_rows));
         for (std::int64_t i = 0; i < n; ++i) {
             if (core[static_cast<std::size_t>(i)]) core_ids.push_back(i);
         }
+        NcvHex halo_color{};
+        std::memcpy(halo_color.data(), "#808080", halo_color.size());
+        ncv_colors.assign(static_cast<std::size_t>(n), halo_color);
         const Eigen::MatrixXd pos = data.position_matrix();
-        const std::vector<std::string> core_colors = project_ncv_colors(
-            *params.params.ncv, pos, data.gene,
-            static_cast<int>(data.gene_names.size()), core_ids);
-        ncv_colors.assign(static_cast<std::size_t>(n), std::string("#808080"));
-        for (std::size_t j = 0; j < core_ids.size(); ++j) {
-            ncv_colors[static_cast<std::size_t>(core_ids[j])] = core_colors[j];
-        }
+        project_ncv_colors_streaming(
+            *params.params.ncv, pos, data.gene, static_cast<int>(data.gene_names.size()),
+            core_ids, [&](std::int64_t first, const std::vector<std::string>& block) {
+                for (std::size_t j = 0; j < block.size(); ++j) {
+                    const std::int64_t row = core_ids[static_cast<std::size_t>(first) + j];
+                    NcvHex& hex = ncv_colors[static_cast<std::size_t>(row)];
+                    hex.fill('\0');
+                    std::memcpy(hex.data(), block[j].data(), std::min(block[j].size(), hex.size()));
+                }
+            });
         result.ncv_seconds = seconds_since(t_ncv);
         memory_trace("the NCV colours", chunk.id);
     }
@@ -789,6 +803,7 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
         permute_to_input_order(ncv_colors, order);
     }
 
+    stage.emplace("seg write", chunk.component, chunk.id, n);
     const auto t_write = clock_type::now();
     const std::vector<std::vector<IdxT>> ids_by_cell =
         split_ids<IdxT>(seg.assignment, seg.n_cells, /*drop_zero=*/true);
@@ -813,11 +828,7 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
         mol.confidence = data.confidence[static_cast<std::size_t>(i)];
         mol.cluster = has_labels ? data.cluster[static_cast<std::size_t>(i)] : 0;
         mol.core = core[static_cast<std::size_t>(i)] ? 1 : 0;
-        if (!ncv_colors.empty()) {
-            const std::string& color = ncv_colors[static_cast<std::size_t>(i)];
-            std::memcpy(mol.ncv_color.data(), color.data(),
-                        std::min(color.size(), mol.ncv_color.size()));
-        }
+        if (!ncv_colors.empty()) mol.ncv_color = ncv_colors[static_cast<std::size_t>(i)];
     }
 
     std::vector<ChunkSegCell> cells(static_cast<std::size_t>(seg.n_cells));

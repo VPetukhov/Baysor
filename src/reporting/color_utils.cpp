@@ -829,15 +829,16 @@ NcvColorModel finalize_ncv_color_model(
     return model;
 }
 
-std::vector<std::string> project_ncv_colors(
+void project_ncv_colors_streaming(
     const NcvColorModel& model,
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
     int n_genes,
-    const std::vector<std::int64_t>& query_ids
+    const std::vector<std::int64_t>& query_ids,
+    const NcvColorSink& sink
 ) {
-    std::vector<std::string> colors(query_ids.size(), NCV_FALLBACK_COLOR);
-    if (query_ids.empty()) return colors;
+    const std::int64_t n_query = static_cast<std::int64_t>(query_ids.size());
+    if (n_query == 0) return;
     if (!model.usable() || n_genes <= 0 || model.gene_emb_t.cols() != n_genes) {
         if (!model.usable()) {
             spdlog::warn("NCV color projection: the piece has no usable NCV colour model.");
@@ -845,7 +846,13 @@ std::vector<std::string> project_ncv_colors(
             spdlog::warn("NCV color projection: the model has {} genes, this chunk has {}.",
                          model.gene_emb_t.cols(), n_genes);
         }
-        return colors;
+        constexpr std::int64_t block = 32768;
+        for (std::int64_t start = 0; start < n_query; start += block) {
+            const std::vector<std::string> fallback(
+                static_cast<std::size_t>(std::min(block, n_query - start)), NCV_FALLBACK_COLOR);
+            sink(start, fallback);
+        }
+        return;
     }
 
     NcvInterpolationModel interp;
@@ -862,14 +869,37 @@ std::vector<std::string> project_ncv_colors(
     lab.row_q_lo = model.lab.row_q_lo;
     lab.max_val = model.lab.max_val;
 
-    Eigen::MatrixXf vecs = project_neighborhood_vectors(
+    // One block of query molecules at a time: the vectors, the embedding and
+    // the colours of a molecule depend only on its own neighbourhood and the
+    // fixed model, so the blocks give the colours of a whole-chunk projection.
+    stream_projected_neighborhood_vectors(
         pos_data, genes, model.spatial_k, model.gene_emb_t, n_genes, &query_ids,
         nullptr, /*normalize_by_dist=*/true, /*normalize=*/true,
-        model.distance_floor, /*log_transform=*/true
+        model.distance_floor, /*log_transform=*/true, knn_block_size(model.spatial_k),
+        [&](std::int64_t block_start, const std::vector<std::int64_t>&,
+            const Eigen::MatrixXf& block_vecs) {
+            Eigen::MatrixXd emb = interpolate_ncv_embedding(interp, block_vecs);
+            apply_lab_normalization_params(emb, lab);
+            sink(block_start, embedding_to_hex(emb));
+        }
     );
-    Eigen::MatrixXd emb = interpolate_ncv_embedding(interp, vecs);
-    apply_lab_normalization_params(emb, lab);
-    return embedding_to_hex(emb);
+}
+
+std::vector<std::string> project_ncv_colors(
+    const NcvColorModel& model,
+    const Eigen::MatrixXd& pos_data,
+    const std::vector<int>& genes,
+    int n_genes,
+    const std::vector<std::int64_t>& query_ids
+) {
+    std::vector<std::string> colors(query_ids.size(), NCV_FALLBACK_COLOR);
+    project_ncv_colors_streaming(
+        model, pos_data, genes, n_genes, query_ids,
+        [&](std::int64_t first, const std::vector<std::string>& block) {
+            std::copy(block.begin(), block.end(),
+                      colors.begin() + static_cast<std::ptrdiff_t>(first));
+        });
+    return colors;
 }
 
 std::vector<std::string> gene_composition_color_embedding(

@@ -184,6 +184,10 @@ struct ChunkFitOptions {
     int profile_probabilities_in_memory = -1;
     /// Bytes that must stay free for the rest of the fit when deciding.
     std::int64_t memory_reserve_bytes = 0;
+    /// The run's `--memory-limit` (0 = none): the probabilities are kept in
+    /// memory only when they and the reserve fit within it as well as within
+    /// half of the memory the machine has available.
+    std::int64_t memory_limit_bytes = 0;
     /// Keep the E-step probability files after the fit (they are scratch).
     bool keep_probabilities = false;
     /// Fit and store the piece's shared NCV colour model (the run did not ask

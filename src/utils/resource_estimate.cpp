@@ -2,9 +2,12 @@
 #include "baysor/processing/models/molecule_index.h"
 #include "baysor/utils/docs_links.h"
 
+#include <spdlog/spdlog.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 
@@ -345,6 +348,43 @@ std::string format_estimate_report(const ResourceEstimate& e) {
         os << "Memory available     unknown (no /proc/meminfo or cgroup limit).\n";
     }
     return os.str();
+}
+
+std::int64_t process_high_water_rss_bytes() {
+    std::ifstream in("/proc/self/status");
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.rfind("VmHWM:", 0) != 0) continue;
+        std::istringstream values(line.substr(6));
+        std::int64_t kb = 0;
+        values >> kb;
+        if (!values.fail() && kb > 0) return kb * 1024;
+    }
+    return 0;
+}
+
+bool MemoryStage::enabled() {
+    static const bool on = std::getenv("BAYSOR_CHUNK_MEM_TRACE") != nullptr;
+    return on;
+}
+
+MemoryStage::MemoryStage(std::string name, int piece, int chunk, std::int64_t rows)
+    : name_(std::move(name)), piece_(piece), chunk_(chunk), rows_(rows) {
+    if (!enabled()) return;
+    open_ = true;
+    // "5" resets the high-water RSS to the current RSS (Linux >= 4.0).
+    std::ofstream clear("/proc/self/clear_refs");
+    if (clear) clear << "5";
+}
+
+MemoryStage::~MemoryStage() { end(); }
+
+void MemoryStage::end() {
+    if (!open_) return;
+    open_ = false;
+    const std::int64_t peak = process_high_water_rss_bytes();
+    spdlog::info("Memory stage '{}' (piece {}, chunk {}, {} rows): peak RSS {} B ({}).", name_,
+                 piece_, chunk_, rows_, peak, format_bytes(static_cast<double>(peak)));
 }
 
 } // namespace baysor

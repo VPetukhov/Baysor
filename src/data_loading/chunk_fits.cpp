@@ -32,6 +32,7 @@
 #include <limits>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -936,9 +937,11 @@ std::vector<std::int64_t> sum_prior_counts(const std::vector<ChunkPhase1Info>& p
     return counts;
 }
 
-bool decide_probabilities_in_memory(int mode, std::int64_t bytes, std::int64_t reserve) {
+bool decide_probabilities_in_memory(int mode, std::int64_t bytes, std::int64_t reserve,
+                                    std::int64_t memory_limit) {
     if (mode == 1) return true;
     if (mode == 0) return false;
+    if (memory_limit > 0 && bytes + reserve > memory_limit) return false;
     const MemoryBudget budget = query_memory_budget();
     if (!budget.known) return bytes <= (std::int64_t{2} << 30);
     return static_cast<double>(bytes + reserve) <= 0.5 * budget.available_bytes;
@@ -1550,7 +1553,8 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
     const std::int64_t probs_bytes = total_rows * n_clusters *
                                      static_cast<std::int64_t>(sizeof(float));
     const bool in_memory = decide_probabilities_in_memory(
-        options.profile_probabilities_in_memory, probs_bytes, options.memory_reserve_bytes);
+        options.profile_probabilities_in_memory, probs_bytes, options.memory_reserve_bytes,
+        options.memory_limit_bytes);
     result.probabilities_in_memory = in_memory;
 
     // ---------------------------------------------------- the gene-pair start
@@ -2079,12 +2083,17 @@ std::vector<ChunkPhase1Info> write_chunk_phase1(const std::string& dir,
     out.reserve(chunk_ids.size());
     for (int chunk_id : chunk_ids) {
         std::int64_t rows = 0;
+        int piece = 0;
         for (const auto& c : store.meta().chunks) {
-            if (c.id == chunk_id) rows = c.core_rows + c.halo_rows;
+            if (c.id == chunk_id) {
+                rows = c.core_rows + c.halo_rows;
+                piece = c.component;
+            }
         }
         if (rows <= 0) {
             throw std::runtime_error("chunk fits: the store has no chunk " + std::to_string(chunk_id));
         }
+        const MemoryStage stage("phase 1", piece, chunk_id, rows);
         if (use_wide_molecule_ids(rows)) {
             out.push_back(phase1_one<WideMoleculeIndex>(dir, store, chunk_id, nn_id));
         } else {
@@ -2245,12 +2254,20 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         : piece_n_cells_init(n_core, prior_counts, opts.min_molecules_per_cell);
     out.n_cells_init = piece_cells;
 
+    // The piece-wide stages walk the chunks one at a time: the memory trace
+    // labels them with the largest chunk.
+    std::int64_t largest_rows = 0;
+    for (const auto& info : phase1) largest_rows = std::max(largest_rows, info.rows);
+    std::optional<MemoryStage> stage;
+
     if (options.shared) {
         // -------------------------------------------------- the piece's fits
         const double piece_factor = piece_normalization_factor(phase1);
         const auto t2 = clock_type::now();
+        stage.emplace("quantiles", component, 0, largest_rows);
         out.quantiles = compute_chunk_quantiles(dir, phase1, piece_factor,
                                                 /*all_rows_core=*/false);
+        stage.reset();
         out.quantiles_seconds = seconds_since(t2);
         if (opts.log) log_quantiles(out.quantiles);
 
@@ -2259,7 +2276,8 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         for (const auto& info : phase1) sizes.push_back(info.rows);
         const std::int64_t probs_bytes = noise_probability_bytes(sizes);
         const bool in_memory = decide_probabilities_in_memory(
-            opts.probabilities_in_memory, probs_bytes, opts.memory_reserve_bytes);
+            opts.probabilities_in_memory, probs_bytes, opts.memory_reserve_bytes,
+            opts.memory_limit_bytes);
         out.probabilities_in_memory = in_memory;
         if (opts.log) {
             spdlog::info("Noise fit of piece {}: {} chunk(s), {} of probabilities, kept {}.",
@@ -2271,6 +2289,8 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         std::vector<ChunkFitChunk> chunks =
             shared_chunks(phase1, n_core, piece_cells, NoiseParams{});
         const auto t3 = clock_type::now();
+        stage.emplace(in_memory ? "noise fit (probabilities in memory)" : "noise fit",
+                      component, 0, largest_rows);
         BlockNoiseFitResult fit;
         if (use_wide_molecule_ids(phase1.front().rows)) {
             fit = fit_shared_blocks<WideMoleculeIndex>(dir, phase1, out.quantiles, piece_factor,
@@ -2282,11 +2302,13 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
                                                          inputs.has_prior, &chunks);
         }
         out.fit_seconds = seconds_since(t3);
+        stage.reset();
         out.params = piece_global_params(inputs, opts, n_core, piece_cells, fit.params,
                                         out.quantiles);
         out.chunks = std::move(chunks);
         for (auto& chunk : out.chunks) chunk.noise = fit.params;
         const auto tc = clock_type::now();
+        stage.emplace("confidence", component, 0, largest_rows);
         for (const auto& chunk : out.chunks) {
             write_chunk_confidence(dir, chunk.chunk_id, chunk.noise, inputs.has_prior,
                                    opts.prior_confidence);
@@ -2298,8 +2320,10 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
             }
         }
         out.fit_seconds += seconds_since(tc);
+        stage.reset();
         if (opts.cluster_method == ClusterMethod::Mrf && opts.n_clusters > 1) {
             const auto tp = clock_type::now();
+            const MemoryStage mrf_stage("mrf fit", component, 0, largest_rows);
             ProfileFitResult profile;
             if (use_wide_molecule_ids(phase1.front().rows)) {
                 profile = fit_profile_chunks<WideMoleculeIndex>(
@@ -2329,6 +2353,7 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
             ncv_opts.graph_k = opts.ncv_graph_k;
             ncv_opts.n_components = opts.ncv_n_components;
             ncv_opts.log = opts.log;
+            const MemoryStage ncv_stage("ncv fit", component, 0, largest_rows);
             ChunkNcvFitResult ncv = fit_chunk_ncv_model(dir, component, phase1,
                                                        inputs.gene_names, ncv_opts);
             out.ncv_seconds = ncv.seconds;
@@ -2373,7 +2398,7 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
             std::vector<std::int64_t> sizes{info.rows};
             const bool in_memory = decide_probabilities_in_memory(
                 opts.probabilities_in_memory, noise_probability_bytes(sizes),
-                opts.memory_reserve_bytes);
+                opts.memory_reserve_bytes, opts.memory_limit_bytes);
             out.probabilities_in_memory = in_memory;
 
             ChunkFitChunk chunk;

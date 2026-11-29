@@ -231,4 +231,41 @@ TEST(ChunkCli, SeveralChunksWriteOneSetOfOutputsAndResume) {
     EXPECT_EQ(mol[0].find("chunk"), std::string::npos);
 }
 
+TEST(ChunkCli, SeveralChunksCarryTheSharedNcvColours) {
+    // The default run (NCV on): every chunk projects its core molecules with
+    // the piece's model and the merged table carries the colour of every
+    // molecule, in the monolith's column position.
+    TempDir tmp("chunk_ncv");
+    const std::string f = write_field(tmp, "field.csv", 13);
+    const std::string out = tmp.file("out");
+    auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 20 -t 1 --n-clusters 2 "
+                          "--chunk-size 8000 -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const fs::path o(out);
+    const auto info = nlohmann::json::parse(read_text_file(o / "run_info.json"));
+    ASSERT_TRUE(info.contains("chunks"));
+    EXPECT_GE(info["chunks"]["components"][0]["chunks"].size(), 2u);
+    const auto mol = lines_of(read_text_file(o / "segmentation.csv"));
+    ASSERT_GT(mol.size(), 1u);
+    EXPECT_EQ(mol[0], "cell,gene,x,y,confidence,cluster,ncv_color,assignment_confidence,is_noise");
+    EXPECT_EQ(mol.size() - 1, lines_of(read_text_file(f)).size() - 1);
+    std::set<std::string> colours;
+    for (std::size_t k = 1; k < mol.size(); ++k) {
+        std::vector<std::string> fields;
+        std::istringstream row(mol[k]);
+        std::string field;
+        while (std::getline(row, field, ',')) fields.push_back(field);
+        ASSERT_EQ(fields.size(), 9u) << mol[k];
+        const std::string& colour = fields[6];
+        ASSERT_EQ(colour.size(), 7u) << mol[k];
+        EXPECT_EQ(colour[0], '#') << mol[k];
+        EXPECT_EQ(colour.find_first_not_of("0123456789ABCDEFabcdef", 1), std::string::npos)
+            << mol[k];
+        colours.insert(colour);
+    }
+    // The halo's placeholder never reaches the table, and the colours vary.
+    EXPECT_EQ(colours.count("#808080"), 0u);
+    EXPECT_GT(colours.size(), 10u);
+}
+
 }  // namespace
