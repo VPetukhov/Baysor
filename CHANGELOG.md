@@ -95,10 +95,20 @@ All notable changes to the C++ line of Baysor are documented here.
   cell statistics and expected counts bit for bit (tested on the two quick
   identity datasets at 1 and 6 threads and by a unit test). With `--resume`, a
   finished `chunk-<id>.seg` whose inputs and options match is kept (a `.seg`
-  of another run is reported, a truncated one is segmented again). Chunked
-  runs do not compute the shared NCV colour embedding yet, so their results
-  have no `ncv_color` (as with `--skip-ncv-color`), and `--plot` is refused
-  before the store is written.
+  of another run is reported, a truncated one is segmented again), and
+  `--plot` is refused before the store is written.
+- Chunked pieces get comparable NCV colours again: the shared fit samples
+  anchor molecules deterministically over the whole piece by input row number,
+  every chunk computes the neighbourhood vectors of the anchors it owns from
+  its core and halo, and today's colour fit runs once. The model (anchors, gene
+  embedding, UMAP sample and its report coordinates, interpolation and LAB
+  ranges) is stored next to the piece's parameters in
+  `global-params-<piece>.ncv.bin`; every chunk projects its core molecules with
+  it and writes the `#RRGGBB` colour into `chunk-<id>.seg` (format version 2).
+  A piece that fits one chunk reproduces the monolith's colours bit for bit;
+  in a cut piece only neighbourhoods crossing a seam see a truncated halo.
+  Louvain/Leiden clustering is refused for a chunked piece (MRF, none or
+  `--no-chunks`).
 ### Global parameters as a file
 
 - `baysor run --save-global-params FILE` writes the parameters the run

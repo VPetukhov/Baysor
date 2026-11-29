@@ -1,0 +1,168 @@
+// The shared NCV colour model: the finalisation/projection used by a chunked
+// piece, and its storage in the piece's GlobalParams.
+
+#include <gtest/gtest.h>
+
+#include "baysor/processing/global_params.h"
+#include "baysor/processing/ncv_model.h"
+#include "baysor/reporting/color_utils.h"
+#include "baysor/utils/thread_pool.h"
+
+#include "test_cov_helpers.h"
+
+#include <Eigen/Dense>
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace {
+
+using baysor_test::PoolSizeGuard;
+using baysor_test::TempDir;
+
+struct ThreeGroups {
+    Eigen::MatrixXd pos;
+    std::vector<int> genes;
+    std::vector<double> confidence;
+};
+
+ThreeGroups three_groups() {
+    constexpr int groups = 3;
+    constexpr int per_group = 32;
+    constexpr int n = groups * per_group;
+    ThreeGroups data;
+    data.pos = Eigen::MatrixXd(2, n);
+    data.genes.resize(static_cast<std::size_t>(n));
+    data.confidence.assign(static_cast<std::size_t>(n), 0.99);
+    for (int g = 0; g < groups; ++g) {
+        for (int i = 0; i < per_group; ++i) {
+            const int idx = g * per_group + i;
+            data.pos(0, idx) = 30.0 * g + 0.5 * i;
+            data.pos(1, idx) = 5.0 * (i % 6);
+            data.genes[static_cast<std::size_t>(idx)] = 1 + g;
+        }
+    }
+    return data;
+}
+
+}  // namespace
+
+TEST(ChunkNcv, FinalizedModelProjectsTheMonolithColors) {
+    PoolSizeGuard pool(1);
+    const ThreeGroups data = three_groups();
+    const auto basis = baysor::fit_ncv_basis_model(
+        data.pos, data.genes, /*n_genes=*/3, data.confidence,
+        /*k_neighbors=*/8, /*basis_sample_size=*/100000, /*n_components=*/20);
+    ASSERT_GT(basis.basis_ids.size(), 1u);
+
+    std::vector<double> basis_confidence(basis.basis_ids.size());
+    for (std::size_t i = 0; i < basis.basis_ids.size(); ++i) {
+        basis_confidence[i] = data.confidence[static_cast<std::size_t>(basis.basis_ids[i])];
+    }
+    baysor::NcvColorModel model = baysor::finalize_ncv_color_model(
+        basis.basis_ids, basis_confidence, basis.basis_vecs,
+        /*sample_size=*/24, /*seed=*/7, /*n_pca_dims=*/3, /*graph_k=*/15,
+        /*include_report_umap=*/true);
+    model.spatial_k = basis.spatial_k;
+    model.n_components = static_cast<int>(basis.gene_emb_t.rows());
+    model.distance_floor = basis.distance_floor;
+    model.gene_emb_t = basis.gene_emb_t;
+    ASSERT_TRUE(model.usable());
+    EXPECT_EQ(model.sample_ids.size(), model.sample_umap_x.size());
+    EXPECT_EQ(model.sample_ids.size(), model.sample_umap_y.size());
+    EXPECT_GT(model.sample_ids.size(), 0u);
+
+    std::vector<std::int64_t> query_ids(static_cast<std::size_t>(data.genes.size()));
+    for (std::size_t i = 0; i < query_ids.size(); ++i) query_ids[i] = static_cast<std::int64_t>(i);
+    const std::vector<std::string> ours = baysor::project_ncv_colors(
+        model, data.pos, data.genes, /*n_genes=*/3, query_ids);
+
+    baysor::NcvProjectedModel precomputed;
+    precomputed.basis = basis;
+    const std::vector<std::string> reference = baysor::gene_composition_color_embedding_streaming(
+        data.pos, data.genes, /*n_genes=*/3, data.confidence,
+        /*k_neighbors=*/8, /*basis_sample_size=*/100000, /*sample_size=*/24, /*seed=*/7,
+        /*n_pca_dims=*/3, /*graph_k=*/15, &precomputed);
+    EXPECT_EQ(ours, reference);
+
+    // The report data is the sample of the model, in the basis' global ids.
+    for (std::int64_t id : model.sample_ids) EXPECT_LT(id, static_cast<std::int64_t>(data.genes.size()));
+    for (double x : model.sample_umap_x) EXPECT_TRUE(std::isfinite(x));
+    for (double y : model.sample_umap_y) EXPECT_TRUE(std::isfinite(y));
+}
+
+TEST(ChunkNcv, ModelRoundTripsThroughGlobalParams) {
+    baysor::GlobalParams params;
+    params.genes = {"A", "B", "C"};
+    params.gene_counts = {3, 2, 1};
+    baysor::NcvColorModel model;
+    model.spatial_k = 7;
+    model.n_components = 2;
+    model.distance_floor = 0.25;
+    model.anchor_ids = {10, 20, 30};
+    model.anchor_confidence = {0.99, 0.9, 0.8};
+    model.gene_emb_t = Eigen::MatrixXf(2, 3);
+    model.gene_emb_t << 1.0f, 2.0f, 3.0f,
+                        4.0f, 5.0f, 6.0f;
+    model.basis_vecs = Eigen::MatrixXf(2, 3);
+    model.basis_vecs << 7.0f, 8.0f, 9.0f,
+                        10.0f, 11.0f, 12.0f;
+    model.sample_ids = {10, 30};
+    model.sample_umap_x = {0.1, 0.2};
+    model.sample_umap_y = {-0.1, -0.2};
+    model.interp_k = 2;
+    model.interp_sample_mean = Eigen::VectorXf(2);
+    model.interp_sample_mean << 0.3f, 0.4f;
+    model.interp_pca_basis = Eigen::MatrixXf(2, 2);
+    model.interp_pca_basis << 1.0f, 0.0f,
+                              0.0f, 1.0f;
+    model.interp_anchor_pca = Eigen::MatrixXd(2, 2);
+    model.interp_anchor_pca << 0.5, 0.6,
+                               0.7, 0.8;
+    model.interp_anchor_emb = Eigen::MatrixXd(3, 2);
+    model.interp_anchor_emb << 1.5, 2.5,
+                               3.5, 4.5,
+                               5.5, 6.5;
+    model.lab.l_min = 11.0;
+    model.lab.l_max = 89.0;
+    model.lab.trim_frac = 0.02;
+    model.lab.row_q_lo = {0.1, 0.2, 0.3};
+    model.lab.max_val = 1.25;
+    params.ncv = model;
+
+    TempDir tmp("chunk_ncv_params");
+    const std::string path = tmp.file("params.json");
+    baysor::write_global_params(path, params);
+    EXPECT_TRUE(std::filesystem::exists(baysor::global_params_ncv_path(path)));
+    const baysor::GlobalParams read = baysor::read_global_params(path);
+
+    ASSERT_TRUE(read.ncv.has_value());
+    const baysor::NcvColorModel& got = *read.ncv;
+    EXPECT_EQ(got.spatial_k, model.spatial_k);
+    EXPECT_EQ(got.n_components, model.n_components);
+    EXPECT_DOUBLE_EQ(got.distance_floor, model.distance_floor);
+    EXPECT_EQ(got.anchor_ids, model.anchor_ids);
+    EXPECT_EQ(got.anchor_confidence, model.anchor_confidence);
+    EXPECT_EQ(std::memcmp(got.gene_emb_t.data(), model.gene_emb_t.data(),
+                          static_cast<std::size_t>(model.gene_emb_t.size()) * sizeof(float)), 0);
+    EXPECT_EQ(std::memcmp(got.basis_vecs.data(), model.basis_vecs.data(),
+                          static_cast<std::size_t>(model.basis_vecs.size()) * sizeof(float)), 0);
+    EXPECT_EQ(got.sample_ids, model.sample_ids);
+    EXPECT_EQ(got.sample_umap_x, model.sample_umap_x);
+    EXPECT_EQ(got.sample_umap_y, model.sample_umap_y);
+    EXPECT_EQ(std::memcmp(got.interp_sample_mean.data(), model.interp_sample_mean.data(),
+                          static_cast<std::size_t>(model.interp_sample_mean.size()) * sizeof(float)), 0);
+    EXPECT_EQ(std::memcmp(got.interp_pca_basis.data(), model.interp_pca_basis.data(),
+                          static_cast<std::size_t>(model.interp_pca_basis.size()) * sizeof(float)), 0);
+    EXPECT_EQ(std::memcmp(got.interp_anchor_pca.data(), model.interp_anchor_pca.data(),
+                          static_cast<std::size_t>(model.interp_anchor_pca.size()) * sizeof(double)), 0);
+    EXPECT_EQ(std::memcmp(got.interp_anchor_emb.data(), model.interp_anchor_emb.data(),
+                          static_cast<std::size_t>(model.interp_anchor_emb.size()) * sizeof(double)), 0);
+    EXPECT_DOUBLE_EQ(got.lab.l_min, model.lab.l_min);
+    EXPECT_DOUBLE_EQ(got.lab.max_val, model.lab.max_val);
+    EXPECT_EQ(got.lab.row_q_lo, model.lab.row_q_lo);
+}

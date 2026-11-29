@@ -577,14 +577,25 @@ independent.
   expected-count matrix are written to `chunk-<id>.seg` (the format is in
   [output files](output_files.md#chunk-segmentation-results)). The run stops after the last
   chunk: stitching the chunks and writing the merged outputs are the next
-  steps of the chunked path. A chunked run does not compute the shared NCV
-  colour embedding yet, so its results carry no `ncv_color` (as with
-  `--skip-ncv-color`); `--plot` is refused with a message before the store is
-  written, because the HTML reports need the whole-piece molecule table. With
+  steps of the chunked path. The piece's NCV colour model is fitted once in
+  the shared fit: anchors are sampled deterministically over the whole piece
+  by input row number (the confidence ladder of the monolith, then either all
+  candidates or a spatial-bin sample), every chunk computes the vectors of the
+  anchors it owns from its core and halo, and the chunks project their core
+  molecules with the resulting model. The model, including the anchors' 2D
+  UMAP for the later HTML report, is stored next to the piece's parameters
+  (`global-params-<piece>.ncv.bin`); the colours go into `chunk-<id>.seg`. A
+  single-chunk piece reproduces the monolith's colours bit for bit; in a cut
+  piece a neighbourhood that crosses a seam sees only the chunk's halo, which
+  is the remaining approximation. `--plot` is still refused before the store
+  is written, because the HTML reports need the whole-piece molecule table
+  (the stored model already has the anchors and their embedding). With
   `--resume`, a chunk whose `chunk-<id>.seg` is complete and was written with
   the same inputs and options is kept; the store and the fits are still
   recomputed (their own resume is a later step), and a `.seg` of another run
-  is reported instead of being reused.
+  is reported instead of being reused. Louvain and Leiden clustering are not
+  fitted for a chunked piece: the run refuses them and asks for `mrf`, `none`
+  or `--no-chunks`.
 - **Memory of a chunk run.** One chunk is in memory: its rows (`chunk-<id>.mol`),
   its confidence and cluster labels, the filtered graph (one CSR) and today's
   segmentation state. The resource model predicts the peak of the largest

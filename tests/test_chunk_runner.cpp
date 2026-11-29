@@ -31,6 +31,7 @@
 #include "baysor/processing/data_processing/triangulation.h"
 #include "baysor/processing/models/cell_stats.h"
 #include "baysor/processing/models/expected_counts.h"
+#include "baysor/reporting/color_utils.h"
 #include "baysor/processing/global_params.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/options.h"
@@ -156,6 +157,7 @@ ChunkFitOptions mrf_fit_options() {
     opts.cluster_method = ClusterMethod::Mrf;
     opts.cluster_tolerance = 0.01;
     opts.cluster_mrf_weight = 1.0;
+    opts.ncv = false;  // the NCV test below enables the shared colour model explicitly
     opts.log = false;
     return opts;
 }
@@ -374,6 +376,96 @@ TEST(ChunkRunner, SingleChunkSegmentationMatchesTheMonolith) {
         EXPECT_EQ(std::memcmp(&seg.expected[i].weight, &std::get<2>(reference[i]),
                               sizeof(float)), 0) << i;
     }
+}
+
+// ===========================================================================
+// NCV colours
+// ===========================================================================
+
+template <class T>
+std::vector<T> read_binary_file(const std::string& path, std::int64_t n) {
+    std::vector<T> out(static_cast<std::size_t>(n));
+    std::ifstream in(path, std::ios::binary);
+    EXPECT_TRUE(in.good()) << path;
+    in.read(reinterpret_cast<char*>(out.data()),
+            static_cast<std::streamsize>(out.size() * sizeof(T)));
+    EXPECT_TRUE(in.good()) << path;
+    return out;
+}
+
+TEST(ChunkRunner, SingleChunkNcvColorsMatchTheMonolith) {
+    PoolSizeGuard guard(1);
+    TempDir dir("chunk_runner_ncv_single");
+    const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
+                                             /*halo_um=*/100.0, /*budget=*/1);
+    ChunkFitOptions fit_opts = mrf_fit_options();
+    fit_opts.ncv = true;
+    fit_opts.ncv_sample_size = 64;
+    const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, fit_opts);
+    ASSERT_TRUE(fit.params.ncv.has_value());
+    ASSERT_TRUE(fit.params.ncv->usable());
+    write_chunk_fits_json(fixture.store, {fit});
+
+    ChunkSegOptions opts = seg_options();
+    opts.ncv = true;
+    const std::vector<ChunkSegResult> results = segment_chunks(fixture.store, opts);
+    ASSERT_EQ(results.size(), 1u);
+    const ChunkSegFile seg = read_chunk_seg(chunk_seg_path(fixture.store, 1));
+    ASSERT_TRUE(seg.has_ncv());
+
+    // The reference: the same fitted confidence and today's full NCV fit on
+    // the whole piece in its processing order, then back to the input order.
+    ChunkStore store(fixture.store);
+    MoleculeData data = store.load_chunk(1);
+    const std::int64_t n = data.n_molecules();
+    data.confidence = read_binary_file<double>(chunk_confidence_path(fixture.store, 1), n);
+    std::vector<NarrowMoleculeIndex> order = spatial_molecule_order<NarrowMoleculeIndex>(data);
+    if (!order.empty()) permute_molecules(data, order);
+    const int k = default_param_value("composition_neighborhood",
+                                      fit_opts.min_molecules_per_cell, -1, data.n_genes());
+    std::vector<std::string> reference = gene_composition_color_embedding_streaming(
+        data.position_matrix(), data.gene, data.n_genes(), data.confidence, k,
+        /*basis_sample_size=*/100000, /*sample_size=*/64, /*seed=*/42,
+        /*n_pca_dims=*/10, /*graph_k=*/15);
+    if (!order.empty()) permute_to_input_order(reference, order);
+
+    ASSERT_EQ(reference.size(), seg.molecules.size());
+    std::int64_t different = 0;
+    for (std::size_t i = 0; i < reference.size(); ++i) {
+        const std::string got(seg.molecules[i].ncv_color.data(), seg.molecules[i].ncv_color.size());
+        if (got != reference[i]) ++different;
+    }
+    EXPECT_EQ(different, 0);
+}
+
+TEST(ChunkRunner, NcvAnchorsDoNotDependOnTheChunking) {
+    PoolSizeGuard guard(1);
+    TempDir dir1("chunk_runner_ncv_anchors_1");
+    TempDir dir2("chunk_runner_ncv_anchors_2");
+    const StoreFixture first = build_store(dir1, 3, 60.0, /*single_chunk=*/false,
+                                           /*halo_um=*/1000.0, /*budget=*/200);
+    const StoreFixture second = build_store(dir2, 3, 60.0, /*single_chunk=*/false,
+                                            /*halo_um=*/1000.0, /*budget=*/300);
+    ASSERT_NE(ChunkStore(first.store).meta().chunks.size(),
+              ChunkStore(second.store).meta().chunks.size());
+
+    ChunkFitOptions fit_opts = mrf_fit_options();
+    fit_opts.cluster_method = ClusterMethod::None;
+    fit_opts.n_clusters = 1;
+    fit_opts.ncv = true;
+    fit_opts.ncv_basis_sample_size = 200;
+    fit_opts.ncv_sample_size = 64;
+    fit_opts.ncv_n_components = 6;
+    const ChunkComponentFit a = fit_chunk_component(first.store, 1, fit_opts);
+    const ChunkComponentFit b = fit_chunk_component(second.store, 1, fit_opts);
+    ASSERT_TRUE(a.params.ncv.has_value());
+    ASSERT_TRUE(b.params.ncv.has_value());
+    std::vector<std::int64_t> anchors_a = a.params.ncv->anchor_ids;
+    std::vector<std::int64_t> anchors_b = b.params.ncv->anchor_ids;
+    std::sort(anchors_a.begin(), anchors_a.end());
+    std::sort(anchors_b.begin(), anchors_b.end());
+    EXPECT_EQ(anchors_a, anchors_b);
+    EXPECT_EQ(a.params.ncv->spatial_k, b.params.ncv->spatial_k);
 }
 
 // ===========================================================================

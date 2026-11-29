@@ -57,8 +57,11 @@ double molecule_order_cell_size(const MoleculeData& data) {
         min_y = std::min(min_y, data.y[i]);
         max_y = std::max(max_y, data.y[i]);
     }
-    const double dx = max_x - min_x;
-    const double dy = max_y - min_y;
+    return molecule_order_cell_size(max_x - min_x, max_y - min_y, n);
+}
+
+double molecule_order_cell_size(double dx, double dy, std::int64_t n) {
+    if (n < 2) return 0.0;
 
     // About kMoleculesPerMortonCell molecules per cell. The formula is in the
     // coordinate unit of the data, so it works for micrometres, pixels or any
@@ -82,6 +85,12 @@ double molecule_order_cell_size(const MoleculeData& data) {
     if (!(cell > min_cell)) cell = min_cell;
     if (!std::isfinite(cell) || !(cell > 0.0)) return 0.0;
     return cell;
+}
+
+std::uint64_t molecule_order_key(double x, double y, double min_x, double min_y,
+                                 double cell_size) {
+    if (!(cell_size > 0.0)) return 0;
+    return morton_key(cell_index(x, min_x, cell_size), cell_index(y, min_y, cell_size));
 }
 
 template<class IdxT>

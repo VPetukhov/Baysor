@@ -16,6 +16,7 @@
 #include "baysor/processing/global_params.h"
 #include "baysor/processing/models/cell_stats.h"
 #include "baysor/processing/models/expected_counts.h"
+#include "baysor/reporting/color_utils.h"
 #include "baysor/utils/checkpoint_io.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/resource_estimate.h"
@@ -28,6 +29,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -82,7 +84,7 @@ constexpr std::int64_t kSegHeaderBytes = 256;
 constexpr char kSegEndMagic[16] = {'B', 'A', 'Y', 'S', 'O', 'R', 'S', 'E', 'G', 'E', 'N', 'D',
                                    '\0', '\0', '\0', '\0'};
 constexpr std::int64_t kSegTrailerBytes = 40;
-constexpr std::int64_t kSegMoleculeBytes = 25;
+constexpr std::int64_t kSegMoleculeBytes = 32;
 constexpr std::int64_t kSegCellFixedBytes = 108;
 
 /// Serialised header of one `.seg` file.
@@ -267,7 +269,8 @@ void write_seg_file(const std::string& dir, const SegHeader& header,
                         sizeof(mol.assignment_confidence)); off += 8;
             std::memcpy(rec.data() + off, &mol.confidence, sizeof(mol.confidence)); off += 8;
             std::memcpy(rec.data() + off, &mol.cluster, sizeof(mol.cluster)); off += 4;
-            rec[off] = static_cast<char>(mol.core);
+            rec[off] = static_cast<char>(mol.core); off += 1;
+            std::memcpy(rec.data() + off, mol.ncv_color.data(), mol.ncv_color.size());
             w.write(rec.data(), rec.size());
         }
 
@@ -498,7 +501,9 @@ std::uint64_t chunk_seg_fingerprint(const std::string& dir, const ChunkStoreMeta
     hash_file_contents(h, chunk_labels_path(dir, chunk.id));
     hash_file_contents(h, chunk_mrf_graph_path(dir, chunk.id));
     hash_file_contents(h, chunk_component_params_path(dir, chunk.component));
+    hash_file_contents(h, global_params_ncv_path(chunk_component_params_path(dir, chunk.component)));
     hash_file_contents(h, chunk_params_path(dir, chunk.id));
+    hash_file_contents(h, global_params_ncv_path(chunk_params_path(dir, chunk.id)));
 
     const std::int64_t n_genes = static_cast<std::int64_t>(params.params.genes.size());
     h.update(&n_genes, sizeof(n_genes));
@@ -518,6 +523,7 @@ std::uint64_t chunk_seg_fingerprint(const std::string& dir, const ChunkStoreMeta
     h.update(&options.iters, sizeof(options.iters));
     h.update(&options.iters_auto, sizeof(options.iters_auto));
     h.update(&options.expected_counts, sizeof(options.expected_counts));
+    h.update(&options.ncv, sizeof(options.ncv));
     return h.digest();
 }
 
@@ -647,7 +653,11 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     std::vector<double>().swap(data.confidence);
     std::vector<int>().swap(data.cluster);
     std::vector<int>().swap(data.prior_segmentation);
-    std::vector<int>().swap(data.gene);
+    // The NCV projection after the loop needs the gene ids; without a model
+    // they are released with the rest of the inputs.
+    if (!(options.ncv && params.params.ncv && params.params.ncv->usable())) {
+        std::vector<int>().swap(data.gene);
+    }
     std::vector<double>().swap(data.nuclei_probs);
     std::vector<std::uint64_t>().swap(data.source_transcript_id);
     release_free_heap();
@@ -740,7 +750,33 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
         expected_acc.reset();
     }
     memory_trace("the expected-count matrix", chunk.id);
-    result.segmentation_seconds = seconds_since(t_seg);
+
+    // The shared NCV colour of the piece, projected for this chunk's core
+    // molecules with the piece's fixed model. This runs after the BMM loop for
+    // the same reason as in the monolith: the loop owns the position matrix
+    // and hands it back there, and today's NCV stage runs after that. The
+    // projection needs the positions and genes only when a model is present.
+    std::vector<std::string> ncv_colors;
+    if (options.ncv && params.params.ncv && params.params.ncv->usable()) {
+        const auto t_ncv = clock_type::now();
+        std::vector<std::int64_t> core_ids;
+        core_ids.reserve(static_cast<std::size_t>(result.core_rows));
+        for (std::int64_t i = 0; i < n; ++i) {
+            if (core[static_cast<std::size_t>(i)]) core_ids.push_back(i);
+        }
+        const Eigen::MatrixXd pos = data.position_matrix();
+        const std::vector<std::string> core_colors = project_ncv_colors(
+            *params.params.ncv, pos, data.gene,
+            static_cast<int>(data.gene_names.size()), core_ids);
+        ncv_colors.assign(static_cast<std::size_t>(n), std::string("#808080"));
+        for (std::size_t j = 0; j < core_ids.size(); ++j) {
+            ncv_colors[static_cast<std::size_t>(core_ids[j])] = core_colors[j];
+        }
+        result.ncv_seconds = seconds_since(t_ncv);
+        memory_trace("the NCV colours", chunk.id);
+    }
+    std::vector<int>().swap(data.gene);
+    result.segmentation_seconds = seconds_since(t_seg) - result.ncv_seconds;
 
     // Back to the store's row order: the .seg is written in it and the cell
     // stats are today's arithmetic over ascending store rows (the monolith
@@ -750,6 +786,7 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
         permute_to_input_order(seg.assignment, order);
         permute_to_input_order(seg.assignment_confidence, order);
         permute_to_input_order(core, order);
+        permute_to_input_order(ncv_colors, order);
     }
 
     const auto t_write = clock_type::now();
@@ -776,6 +813,11 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
         mol.confidence = data.confidence[static_cast<std::size_t>(i)];
         mol.cluster = has_labels ? data.cluster[static_cast<std::size_t>(i)] : 0;
         mol.core = core[static_cast<std::size_t>(i)] ? 1 : 0;
+        if (!ncv_colors.empty()) {
+            const std::string& color = ncv_colors[static_cast<std::size_t>(i)];
+            std::memcpy(mol.ncv_color.data(), color.data(),
+                        std::min(color.size(), mol.ncv_color.size()));
+        }
     }
 
     std::vector<ChunkSegCell> cells(static_cast<std::size_t>(seg.n_cells));
@@ -830,11 +872,13 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     header.component = chunk.component;
     header.local_id = chunk.local_id;
     header.fingerprint = fingerprint;
+    const bool has_ncv = !ncv_colors.empty();
     header.flags = (has_z ? kSegHasZ : 0) | (has_labels ? kSegHasCluster : 0) |
                    (seg.expected_counts ? kSegHasExpectedCounts : 0) |
                    (has_lifespan ? kSegHasLifespan : 0) |
                    (has_ac ? kSegHasAssignmentConfidence : 0) |
                    (has_prior ? kSegHasPriorCounts : 0) |
+                   (has_ncv ? kSegHasNcv : 0) |
                    (has_cell_cluster ? kSegHasCellCluster : 0);
     header.n_core = result.core_rows;
     header.n_genes = data.n_genes();
@@ -924,7 +968,8 @@ ChunkSegFile read_chunk_seg(const std::string& path) {
                     sizeof(mol.assignment_confidence)); off += 8;
         std::memcpy(&mol.confidence, rec.data() + off, sizeof(mol.confidence)); off += 8;
         std::memcpy(&mol.cluster, rec.data() + off, sizeof(mol.cluster)); off += 4;
-        mol.core = static_cast<std::uint8_t>(rec[off]);
+        mol.core = static_cast<std::uint8_t>(rec[off]); off += 1;
+        std::memcpy(mol.ncv_color.data(), rec.data() + off, mol.ncv_color.size());
     }
 
     in.seekg(h.cell_offset);
@@ -983,10 +1028,8 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
     const auto fits = read_piece_fits(dir);
     if (!options.resume) remove_chunk_segments(dir);
     if (options.ncv) {
-        spdlog::warn(
-            "Neighborhood composition colors (NCV): a chunked run does not compute the shared NCV "
-            "embedding yet, so the chunk results carry no ncv_color; the merged outputs will be "
-            "written as with --skip-ncv-color.");
+        spdlog::info("Neighborhood composition colors (NCV): projecting every chunk's core "
+                     "molecules with the piece's shared colour model.");
     }
     if (!meta.chunks.empty()) {
         spdlog::info("Segmenting {} chunk(s) of {} piece(s) in the store '{}', one at a time.",
@@ -997,6 +1040,7 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
     run_control::set_deferrable(true);
     std::vector<ChunkSegResult> results;
     results.reserve(meta.chunks.size());
+    bool warned_no_ncv = false;
     try {
         for (std::size_t ci = 0; ci < meta.chunks.size(); ++ci) {
             const ChunkStoreChunk& chunk = meta.chunks[ci];
@@ -1007,6 +1051,14 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
                                          std::to_string(chunk.component));
             }
             const ChunkParamsInput params = read_chunk_params(dir, chunk, fit_it->second, options);
+            if (options.ncv && (!params.params.ncv || !params.params.ncv->usable()) &&
+                !warned_no_ncv) {
+                spdlog::warn(
+                    "Chunk NCV: the parameters of piece {} carry no usable NCV colour model "
+                    "(were the fits run with --skip-ncv-color?); the .seg files get no "
+                    "ncv_color.", chunk.component);
+                warned_no_ncv = true;
+            }
             const std::uint64_t fingerprint =
                 chunk_seg_fingerprint(dir, meta, chunk, params, options);
             const bool has_labels = has_file(chunk_labels_path(dir, chunk.id));
@@ -1081,10 +1133,10 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
             if (options.log) {
                 const std::int64_t peak = process_peak_rss_bytes();
                 spdlog::info("Chunk {}/{}: {} cells, {} expected-count entries; {:.1f} s "
-                             "(load {:.1f}, segment {:.1f}, write {:.1f}); .seg {}{}.",
+                             "(load {:.1f}, NCV {:.1f}, segment {:.1f}, write {:.1f}); .seg {}{}.",
                              chunk.id, meta.chunks.size(), result.n_cells, result.n_expected,
-                             result.seconds, result.load_seconds, result.segmentation_seconds,
-                             result.write_seconds,
+                             result.seconds, result.load_seconds, result.ncv_seconds,
+                             result.segmentation_seconds, result.write_seconds,
                              format_bytes(static_cast<double>(result.seg_bytes)),
                              peak > 0 ? ", process peak RSS " +
                                  format_bytes(static_cast<double>(peak)) : "");

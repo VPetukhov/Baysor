@@ -2,6 +2,7 @@
 
 #include "baysor/processing/models/adj_list.h"
 #include "baysor/processing/models/molecule_graph.h"
+#include "baysor/processing/ncv_model.h"
 
 #include <Eigen/Dense>
 #include <cstdint>
@@ -25,6 +26,34 @@ struct NcvProjectedModel {
     NcvBasisModel basis;
     Eigen::MatrixXf mol_vecs;
 };
+
+/// Fit the colour part of the NCV model (today's UMAP fit) on already
+/// computed anchor vectors. This is the piece-wide model a chunked run stores:
+/// the basis is fitted once from anchors of the whole piece, then this turns
+/// its vectors into the projection every chunk applies to its core molecules.
+/// `anchor_ids` are input row numbers (the report's anchor identity).
+NcvColorModel finalize_ncv_color_model(
+    const std::vector<std::int64_t>& anchor_ids,
+    const std::vector<double>& anchor_confidence,
+    const Eigen::MatrixXf& anchor_vecs,
+    int sample_size = 20000,
+    int seed = 42,
+    int n_pca_dims = 10,
+    int graph_k = 15,
+    bool include_report_umap = true
+);
+
+/// Project the NCV colours of `query_ids` with a fitted model. The vectors use
+/// the model's spatial k, gene embedding and distance floor; the colours use
+/// its interpolation and LAB ranges. Returns one hex colour per query id, in
+/// query order, and the fallback colour when the model is not usable.
+std::vector<std::string> project_ncv_colors(
+    const NcvColorModel& model,
+    const Eigen::MatrixXd& pos_data,
+    const std::vector<int>& genes,
+    int n_genes,
+    const std::vector<std::int64_t>& query_ids
+);
 
 /// Normalize a 3 x N embedding to LAB color range.
 /// Matches Julia's normalize_embedding_to_lab_range!
