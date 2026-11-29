@@ -50,13 +50,36 @@
 
 namespace baysor {
 
-/// The peak of a chunk's phase-2 segmentation: 0.1 GiB + 380 B per (core +
-/// halo) row. The per-row term is the largest of the per-chunk stages measured
-/// on the C5a base (phase 2: 327-382 B/row; phase 1 and the fits: at most
-/// ~310 B/row); the base is the process and small fixed state. See
-/// notes/limited-memory/chunks/impl-memory-slack.md.
-inline constexpr double kChunkPeakBaseBytes = 0.1 * 1024.0 * 1024.0 * 1024.0;
-inline constexpr double kChunkPeakBytesPerRow = 380.0;
+/// The peak of one per-chunk stage of a chunked run: `base_bytes` plus
+/// `bytes_per_row` per (core + halo) row of the chunk. The stages are the ones
+/// that hold one chunk at a time (the piece-wide passes walk the chunks one by
+/// one and peak on the largest); the table is the upper envelope of the stage
+/// peaks measured with `BAYSOR_CHUNK_MEM_TRACE` on the ovarian slide (default
+/// settings) and on `medium` (`--chunk-size 4M`), see
+/// notes/limited-memory/chunks/impl-integrate.md.
+struct ChunkStageModel {
+    const char* stage;
+    double base_bytes;
+    double bytes_per_row;
+};
+inline constexpr double kChunkModelGiB = 1024.0 * 1024.0 * 1024.0;
+inline constexpr std::array<ChunkStageModel, 8> kChunkStageModels = {{
+    {"phase 1", 0.40 * kChunkModelGiB, 210.0},
+    {"noise fit", 0.50 * kChunkModelGiB, 150.0},
+    {"MRF fit", 0.70 * kChunkModelGiB, 300.0},
+    {"NCV fit", 0.70 * kChunkModelGiB, 200.0},
+    {"segmentation", 0.50 * kChunkModelGiB, 240.0},
+    {"NCV projection", 0.50 * kChunkModelGiB, 230.0},
+    {".seg write", 0.50 * kChunkModelGiB, 230.0},
+    {"finalisation", 0.45 * kChunkModelGiB, 330.0},
+}};
+
+/// The predicted peak of one stage for a chunk of `rows` core + halo rows.
+std::int64_t chunk_stage_peak_bytes(const ChunkStageModel& stage, std::int64_t rows);
+/// The model of the named stage (std::invalid_argument for an unknown name).
+const ChunkStageModel& chunk_stage_model(const std::string& stage);
+/// The stage with the largest predicted peak for a chunk of `rows` rows.
+const ChunkStageModel& chunk_peak_stage(std::int64_t rows);
 /// The halo reserve of the core cap: the planner aims a chunk's core at
 /// `row_cap / (1 + kChunkHaloReserve)`. 0.20 covers the largest bin-level halo
 /// measured on the study slides (28 %) at the default target 0.9
@@ -65,10 +88,11 @@ inline constexpr double kChunkPeakBytesPerRow = 380.0;
 /// split again after the plan (plan_chunks).
 inline constexpr double kChunkHaloReserve = 0.20;
 
-/// The predicted peak of one chunk with `rows` core + halo rows.
+/// The predicted peak of one chunk with `rows` core + halo rows: the largest
+/// of its stages.
 std::int64_t chunk_peak_bytes(std::int64_t rows);
 /// The largest number of (core + halo) rows a chunk may hold within
-/// `memory_limit_bytes` by the model above (at least 1).
+/// `memory_limit_bytes` by every stage of the model above (at least 1).
 std::int64_t chunk_row_cap(double memory_limit_bytes);
 /// The core cap a plan starts from: `chunk_row_cap() / (1 + halo_reserve)`.
 std::int64_t chunk_core_cap(double memory_limit_bytes,
@@ -330,7 +354,7 @@ private:
 bool chunking_needed(const ChunkGrid& grid, std::int64_t molecule_budget);
 
 /// Fill `predicted_peak_bytes` of every chunk with the chunk model's peak of
-/// that chunk run alone (0.1 GiB + 380 B per core + halo row). The arguments
+/// that chunk run alone (the largest stage of kChunkStageModels). The arguments
 /// are kept for the callers of the earlier whole-run model and are unused.
 void predict_chunk_peaks(ChunkPlan& plan, int n_genes, int n_dims, int n_threads,
                          bool ncv_colors, bool plot, const SegmentationOptions& seg_opts);

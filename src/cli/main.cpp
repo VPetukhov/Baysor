@@ -504,11 +504,13 @@ static ChunkPreparation prepare_chunks(
     params.shared_parameters = opts.chunks.shared_parameters;
     params.seam = opts.chunks.planner != "shape";
     if (!opts.chunks.force_single) {
+        const ChunkStageModel& binding = chunk_peak_stage(row_cap);
         spdlog::info(
-            "Chunk cap: memory limit {} -> {} rows of a chunk (0.1 GiB + 380 B per row), "
-            "core cap {} ({}% halo reserve){}.",
+            "Chunk cap: memory limit {} -> {} rows of a chunk (the {} stage: {} + {:.0f} B per "
+            "row, the largest per-chunk stage), core cap {} ({}% halo reserve){}.",
             format_bytes(static_cast<double>(opts.chunks.memory_limit)),
-            format_count(row_cap), format_count(core_cap),
+            format_count(row_cap), binding.stage, format_bytes(binding.base_bytes),
+            binding.bytes_per_row, format_count(core_cap),
             static_cast<int>(std::llround(100.0 * kChunkHaloReserve)),
             exact_balance ? ", exact balance (minimal chunk count)"
                           : ", soft target " + format_count(plan_target) + " molecules");
@@ -2401,7 +2403,10 @@ static int run_chunked_run(
         fit_opts.ncv = !args.skip_ncv_color;
         fit_opts.ncv_spatial_k = opts.plotting.gene_composition_neighborhood;
         fit_opts.ncv_graph_k = opts.segmentation.cluster_graph_k;
-        fit_opts.memory_reserve_bytes = (std::int64_t{1} << 30) + 150 * largest_chunk;
+        // The noise fit's own peak on the largest chunk stays free next to the
+        // probabilities of the whole piece.
+        fit_opts.memory_reserve_bytes = chunk_stage_peak_bytes(chunk_stage_model("noise fit"),
+                                                             largest_chunk);
         fit_opts.memory_limit_bytes = opts.chunks.memory_limit;
         for (const auto& table : chunk_work.tables) {
             if (table.component != component) continue;
@@ -3314,7 +3319,7 @@ int main(int argc, char* argv[]) {
         "run (needs its whole memory)");
     run->add_option("--memory-limit", run_memory_limit,
         "Memory limit of one chunk (default 6G, a fixed plan for a 16 GB machine): a chunk's "
-        "core + halo is predicted to run within it (0.1 GiB + 380 B per row), and the chunk "
+        "core + halo is predicted to run within it in every per-chunk stage, and the chunk "
         "cap is derived from it; the run warns when the machine has less memory available");
     run->add_option("--chunk-size", opts.chunks.molecules,
         "Molecules in a chunk core (T): a tissue piece above it is cut into chunks whose cores "

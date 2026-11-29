@@ -1168,6 +1168,26 @@ TEST(ChunksPlanner, MemoryLimitDerivesTheRowAndCoreCaps) {
     }
 }
 
+// The model is the largest of the per-chunk stages: a chunk of the row cap
+// fits the limit in every stage, and the stage that binds is the one whose
+// peak at the cap is the largest.
+TEST(ChunksPlanner, RowCapFitsEveryStageOfTheModel) {
+    constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+    for (double limit : {2.0 * kGiB, 6.0 * kGiB, 12.0 * kGiB}) {
+        const std::int64_t rows = chunk_row_cap(limit);
+        std::int64_t largest = 0;
+        for (const auto& stage : kChunkStageModels) {
+            EXPECT_LE(static_cast<double>(chunk_stage_peak_bytes(stage, rows)), limit + 1.0)
+                << stage.stage << " at " << limit;
+            largest = std::max(largest, chunk_stage_peak_bytes(stage, rows));
+        }
+        EXPECT_EQ(chunk_peak_bytes(rows), largest) << limit;
+        EXPECT_EQ(chunk_stage_peak_bytes(chunk_peak_stage(rows), rows), largest) << limit;
+    }
+    EXPECT_STREQ(chunk_stage_model("noise fit").stage, "noise fit");
+    EXPECT_THROW(chunk_stage_model("no such stage"), std::invalid_argument);
+}
+
 // The soft target: the plan aims below the cap, every chunk stays within it,
 // the count comes from the target and is larger than the exact (minimal) one.
 TEST(ChunksPlanner, SoftTargetKeepsEveryChunkWithinTheCap) {

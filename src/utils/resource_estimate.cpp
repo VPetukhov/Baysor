@@ -372,6 +372,9 @@ MemoryStage::MemoryStage(std::string name, int piece, int chunk, std::int64_t ro
     : name_(std::move(name)), piece_(piece), chunk_(chunk), rows_(rows) {
     if (!enabled()) return;
     open_ = true;
+    // The peak since the previous stage ended (or since the start): the gaps
+    // between stages are part of the run's peak too.
+    gap_peak_ = process_high_water_rss_bytes();
     // "5" resets the high-water RSS to the current RSS (Linux >= 4.0).
     std::ofstream clear("/proc/self/clear_refs");
     if (clear) clear << "5";
@@ -386,8 +389,8 @@ void MemoryStage::end() {
     open_ = false;
     const std::int64_t peak = process_high_water_rss_bytes();
     spdlog::info("Memory stage '{}' (piece {}, chunk {}, {} rows): peak RSS {} B ({}), "
-                 "start RSS {} B.", name_, piece_, chunk_, rows_, peak,
-                 format_bytes(static_cast<double>(peak)), start_rss_);
+                 "start RSS {} B, peak before the stage {} B.", name_, piece_, chunk_, rows_, peak,
+                 format_bytes(static_cast<double>(peak)), start_rss_, gap_peak_);
 }
 
 } // namespace baysor

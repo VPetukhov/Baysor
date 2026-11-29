@@ -137,10 +137,12 @@ std::int64_t process_high_water_rss_bytes();
 /// run gets its own peak:
 ///
 ///     Memory stage '<name>' (piece <p>, chunk <c>, <rows> rows): peak RSS <bytes> B
-///     (...), start RSS <bytes> B
+///     (...), start RSS <bytes> B, peak before the stage <bytes> B
 ///
 /// (the start RSS is the high-water mark right after the reset, i.e. the RSS
-/// the stage starts from).
+/// the stage starts from; the peak before the stage is the high-water mark the
+/// reset cleared, so the work between two stages is not lost from the run's
+/// peak).
 /// The stages are sequential (a stage ends before the next starts). Without
 /// the variable this does nothing; with it, a VmHWM read elsewhere is the peak
 /// since the last stage started.
@@ -160,6 +162,7 @@ private:
     int chunk_ = 0;
     std::int64_t rows_ = 0;
     std::int64_t start_rss_ = 0;
+    std::int64_t gap_peak_ = 0;
     bool open_ = false;
 };
 

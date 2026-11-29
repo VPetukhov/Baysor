@@ -1429,6 +1429,9 @@ ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
         assigned += stats.assigned_rows;
         noise += stats.noise_rows;
         molecules += chunk.core_rows;
+        // The next chunk (and the merge) should not sit on this chunk's freed
+        // pages.
+        release_free_heap();
     }
     int total_kept = 0;
     for (const auto& c : result.chunks) total_kept += c.n_kept;

@@ -2231,15 +2231,37 @@ ChunkGrid chunk_grid_from_detection(const DensityGrid& density16, const FineGrid
     return g;
 }
 
-std::int64_t chunk_peak_bytes(std::int64_t rows) {
+std::int64_t chunk_stage_peak_bytes(const ChunkStageModel& stage, std::int64_t rows) {
     if (rows < 0) rows = 0;
     return static_cast<std::int64_t>(
-        std::llround(kChunkPeakBaseBytes + kChunkPeakBytesPerRow * static_cast<double>(rows)));
+        std::llround(stage.base_bytes + stage.bytes_per_row * static_cast<double>(rows)));
+}
+
+const ChunkStageModel& chunk_stage_model(const std::string& stage) {
+    for (const auto& model : kChunkStageModels) {
+        if (stage == model.stage) return model;
+    }
+    throw std::invalid_argument("chunk memory model: no stage '" + stage + "'");
+}
+
+const ChunkStageModel& chunk_peak_stage(std::int64_t rows) {
+    const ChunkStageModel* top = &kChunkStageModels.front();
+    for (const auto& stage : kChunkStageModels) {
+        if (chunk_stage_peak_bytes(stage, rows) > chunk_stage_peak_bytes(*top, rows)) top = &stage;
+    }
+    return *top;
+}
+
+std::int64_t chunk_peak_bytes(std::int64_t rows) {
+    return chunk_stage_peak_bytes(chunk_peak_stage(rows), rows);
 }
 
 std::int64_t chunk_row_cap(double memory_limit_bytes) {
-    if (!(memory_limit_bytes > kChunkPeakBaseBytes)) return 1;
-    const double rows = (memory_limit_bytes - kChunkPeakBaseBytes) / kChunkPeakBytesPerRow;
+    double rows = std::numeric_limits<double>::infinity();
+    for (const auto& stage : kChunkStageModels) {
+        if (!(memory_limit_bytes > stage.base_bytes)) return 1;
+        rows = std::min(rows, (memory_limit_bytes - stage.base_bytes) / stage.bytes_per_row);
+    }
     return std::max<std::int64_t>(1, static_cast<std::int64_t>(std::floor(rows)));
 }
 
