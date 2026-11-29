@@ -2462,13 +2462,15 @@ static int run_chunked_run(
         spdlog::info("Piece {}/{}: stitch and finalisation process peak RSS {}.", c, n_components,
                      format_bytes(static_cast<double>(vm_hwm_bytes())));
         spdlog::info("Piece {}/{}: {} molecules, {} cells ({} noise), stitch: {} cells from {} "
-                     "versions ({} matched pairs, {} translated, {} rescued, {} unassigned); "
-                     "{}s.", c, n_components, format_count(fin.molecules),
+                     "versions ({} matched pairs, {} translated, {} orphaned of which {} rescued, "
+                     "{} left unassigned); {}s.", c, n_components, format_count(fin.molecules),
                      format_count(fin.n_cells), format_count(fin.noise_molecules), stitch.n_cells,
                      format_count(stitch.diag.versions), stitch.diag.matched_pairs,
                      format_count(stitch.diag.translated_molecules),
+                     format_count(stitch.diag.orphaned_molecules),
                      format_count(stitch.diag.rescued_molecules),
-                     format_count(stitch.diag.orphaned_molecules), run.summary.seconds);
+                     format_count(stitch.diag.orphaned_molecules - stitch.diag.rescued_molecules),
+                     run.summary.seconds);
         if (stitch.diag.far_molecules > 0) {
             spdlog::warn("Piece {}: {} molecules take a cell of a chunk that did not process them; "
                          "their cell's numbers are those of the chunk that keeps it (the design's "
