@@ -242,6 +242,7 @@ add_library(baysor_lib
     # Data loading
     src/data_loading/atera.cpp
     src/data_loading/chunk_fits.cpp
+    src/data_loading/chunk_ncv.cpp
     src/data_loading/chunk_runner.cpp
     src/data_loading/chunk_stitch.cpp
     src/data_loading/chunk_outputs.cpp

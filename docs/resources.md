@@ -618,11 +618,24 @@ stay independent.
   each piece into `components/<id>/` and merges them as
   [split runs](resources.md#split-runs) do; a small piece of a partly chunked
   dataset goes through the same path as a single chunk.
-- **What the output cannot say yet.** A chunked run does not compute the
-  shared NCV colour embedding yet, so its results carry no `ncv_color` (as with
-  `--skip-ncv-color`); `--plot` is refused with a message before the store is
-  written, because the HTML reports need the whole-piece molecule table (the
-  single report for all chunks is a later step).
+- **NCV colours.** The piece's NCV colour model is fitted once in the shared
+  fit: anchors are sampled deterministically over the whole piece by input row
+  number (the confidence ladder of the monolith, then either all candidates or
+  a spatial-bin sample), every chunk computes the vectors of the anchors it
+  owns from its core and halo, and the chunks project their core molecules with
+  the resulting model, a block of molecules at a time. The model, including the
+  anchors' 2D UMAP for the later HTML report, is stored next to the piece's
+  parameters (`global-params-<piece>.ncv.bin`); the colours go into
+  `chunk-<id>.seg` and from there into the merged molecule table's `ncv_color`.
+  A single-chunk piece reproduces the monolith's colours bit for bit; in a cut
+  piece a neighbourhood that crosses a seam sees only the chunk's halo, which
+  is the remaining approximation. Louvain and Leiden clustering are not fitted
+  for a chunked piece: the run refuses them and asks for `mrf`, `none` or
+  `--no-chunks`.
+- **What the output cannot say yet.** `--plot` is refused with a message
+  before the store is written, because the HTML reports need the whole-piece
+  molecule table (the single report for all chunks is a later step; the stored
+  NCV model already has the anchors and their embedding).
 - **Resume.** With `--resume`, a chunk whose `chunk-<id>.seg` is complete and
   was written with the same inputs and options is kept, a matching stitch is
   kept, and a chunk whose finalisation fragments match is not finalised again;

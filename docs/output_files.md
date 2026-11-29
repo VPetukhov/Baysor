@@ -350,8 +350,9 @@ The fits of a [chunked piece](resources.md#chunks) add, next to them:
 | `chunk-<id>.mrfprobs` | The MRF probabilities of every row (one float per cluster) when they do not fit in memory; removed after the labels are written unless `--keep-scratch` is given. |
 | `chunk-<id>.labels` | The final 1-based MRF cluster label of every row, in the store's row order. The chunk segmentation replays these labels, so the file stays with the `.nbr` and `.conf` files. |
 | `chunk-<id>.conf` | The final confidence of every row (today's `confidence` column) after the noise fit, in the store's row order. |
-| `global-params-<piece>.json` | The piece's parameters in the injected-file format (gene list and counts, `scale`, `scale_std`, `n_cells_init`, the molecule count, the noise model, the graph thresholds and the MRF profile trajectory of every E-step). With `--chunks-independent-parameters` there is one `chunk-<id>.params.json` per chunk instead, with that chunk's own trajectory. |
-| `chunk-<id>.seg` | The chunk's segmentation: the local cell, assignment confidence, confidence, MRF cluster and core flag of every row in the store's row order, the local cells' cell-stats row (centroid, size, core size, area, density, elongation, average confidences, cluster fraction, lifespan and the prior-label counts), and the expected-count matrix. See below. |
+| `global-params-<piece>.json` | The piece's parameters in the injected-file format (gene list and counts, `scale`, `scale_std`, `n_cells_init`, the molecule count, the noise model, the graph thresholds, the MRF profile trajectory of every E-step and the shared NCV colour model). With `--chunks-independent-parameters` there is one `chunk-<id>.params.json` per chunk instead, with that chunk's own trajectory and colour model. |
+| `global-params-<piece>.ncv.bin` | The shared NCV colour model next to the JSON: the anchor ids and confidences, the gene embedding, the anchor vectors, the UMAP sample and its report coordinates, the interpolation and the LAB ranges. `chunk-<id>.params.ncv.bin` is the independent mode's per-chunk file. |
+| `chunk-<id>.seg` | The chunk's segmentation: the local cell, assignment confidence, confidence, MRF cluster, core flag and NCV colour of every row in the store's row order, the local cells' cell-stats row (centroid, size, core size, area, density, elongation, average confidences, cluster fraction, lifespan and the prior-label counts), and the expected-count matrix. See below. |
 | `fits.json` | Per piece the molecule and cell counts, the quantiles, the fitted model, the MRF iterations, the profile probabilities' location and I/O, and the phase timings; per chunk the core/halo rows, `n_cells_init`, the iteration counts and the normalisation factor. |
 
 The `.nbr`, `.conf` and `.labels` files are the chunk segmentation's inputs
@@ -372,8 +373,8 @@ does not agree is treated as incomplete (`--resume` segments that chunk again).
 
 | Section | Record |
 | --- | --- |
-| header | magic, version 1, chunk id, piece id, local id, flags (z, MRF clusters, expected counts, lifespan, assignment confidence, prior counts, cell cluster), a 64-bit fingerprint of the chunk's inputs and options, row/core/cell/gene/entry counts and the section offsets |
-| molecule | `int32` local cell (1-based, 0 = noise), `double` assignment confidence, `double` confidence, `int32` MRF cluster (0 without molecule clustering), `uint8` core flag (1 = a core molecule of this chunk); 25 bytes |
+| header | magic, version 2, chunk id, piece id, local id, flags (z, MRF clusters, expected counts, lifespan, assignment confidence, prior counts, NCV colours, cell cluster), a 64-bit fingerprint of the chunk's inputs and options, row/core/cell/gene/entry counts and the section offsets |
+| molecule | `int32` local cell (1-based, 0 = noise), `double` assignment confidence, `double` confidence, `int32` MRF cluster (0 without molecule clustering), `uint8` core flag (1 = a core molecule of this chunk), seven bytes of the `#RRGGBB` NCV colour; 32 bytes |
 | cell | `double` x, y, z (NaN in 2D), `int64` molecules and core molecules, seven `double`s of today's cell-stats row (area, density, elongation, average confidence, average assignment confidence, max cluster fraction, lifespan), `int32` cell cluster, `int32` second-cluster count (the QC input, -1 without clustering), `int32` number of prior pairs followed by `int32` prior label + `int32` count per pair |
 | expected counts | `int32` local cell (1-based), `int32` gene (0-based in the piece's gene list), `float` weight; cell-major, genes ascending |
 
@@ -382,8 +383,11 @@ stitching step maps it to the merged cells. The confidence is the stored
 noise posterior, the cluster is the piece's final MRF label, and the cell row
 and expected counts are today's output stage computed on the chunk; the
 assignment confidence is the vote share of the segmentation's history window.
-A single-chunk run (`--chunks-force`) reproduces the monolith's labels,
-confidences, cell statistics and expected counts bit for bit.
+The NCV colour is the projection of the piece's shared model for a core row;
+a halo row carries the fallback `#808080` (the stitch keeps core rows), and a
+run with `--skip-ncv-color` leaves the flag unset. A single-chunk run
+(`--chunks-force`) reproduces the monolith's labels, confidences, cell
+statistics, expected counts and NCV colours bit for bit.
 
 ### Stitched chunks and the piece's outputs {#chunk-stitched-outputs}
 

@@ -8,6 +8,8 @@
 // --global-params FILE. The file is not an output of an ordinary run: without
 // the options nothing is written and no output changes.
 
+#include "baysor/processing/ncv_model.h"
+
 #include <Eigen/Dense>
 
 #include <cstdint>
@@ -78,6 +80,8 @@ struct GlobalParams {
     std::optional<NoiseParams> noise;
     std::optional<GraphParams> graph;
     std::optional<ProfileTrajectory> cluster_profiles;
+    /// The NCV colour model of the piece (absent with --skip-ncv-color).
+    std::optional<NcvColorModel> ncv;
 };
 
 /// Write the JSON file at `path` and, when cluster profiles are present, the
@@ -93,5 +97,9 @@ GlobalParams read_global_params(const std::string& path);
 /// Path of the binary trajectory written next to `json_path`:
 /// `foo.json` -> `foo.profiles.bin`, `foo` -> `foo.profiles.bin`.
 std::string global_params_trajectory_path(const std::string& json_path);
+
+/// Path of the NCV model binary written next to `json_path`:
+/// `foo.json` -> `foo.ncv.bin`, `foo` -> `foo.ncv.bin`.
+std::string global_params_ncv_path(const std::string& json_path);
 
 }  // namespace baysor

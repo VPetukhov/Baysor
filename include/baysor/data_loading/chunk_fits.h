@@ -186,6 +186,14 @@ struct ChunkFitOptions {
     std::int64_t memory_reserve_bytes = 0;
     /// Keep the E-step probability files after the fit (they are scratch).
     bool keep_probabilities = false;
+    /// Fit and store the piece's shared NCV colour model (the run did not ask
+    /// for --skip-ncv-color).
+    bool ncv = true;
+    int ncv_spatial_k = 0;          ///< 0 = today's automatic k
+    int ncv_basis_sample_size = 100000;
+    int ncv_sample_size = 20000;
+    int ncv_graph_k = 15;
+    int ncv_n_components = 20;
     bool verbose = false;
     bool log = true;
 };
@@ -207,6 +215,14 @@ struct ChunkComponentFit {
     double profile_seconds = 0.0;
     bool profile_probabilities_in_memory = true;
     int profile_iterations = 0;
+    /// The piece's NCV colour fit (0 when the run skipped it).
+    double ncv_seconds = 0.0;
+    double ncv_anchor_seconds = 0.0;
+    double ncv_basis_seconds = 0.0;
+    double ncv_colour_seconds = 0.0;
+    int ncv_anchors = 0;
+    int ncv_candidates = 0;
+    bool ncv_fitted = false;
     /// The MRF fit's I/O: bytes read and written in one pass over the chunks
     /// (the graph, the inputs and the probabilities), and the totals.
     std::int64_t profile_bytes_per_iteration = 0;

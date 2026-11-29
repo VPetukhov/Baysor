@@ -102,6 +102,202 @@ ProfileTrajectory read_trajectory(const std::string& path,
     return trajectory;
 }
 
+constexpr char kNcvMagic[8] = {'B', 'N', 'C', 'V', 'M', 'O', 'D', '\0'};
+
+std::string ncv_file_name(const std::string& json_path) {
+    fs::path p(json_path);
+    p.replace_extension();
+    return p.filename().string() + ".ncv.bin";
+}
+
+template<class T>
+void write_vector(std::ostream& out, const std::vector<T>& values) {
+    if (!values.empty()) {
+        out.write(reinterpret_cast<const char*>(values.data()),
+                  static_cast<std::streamsize>(values.size() * sizeof(T)));
+    }
+}
+
+template<class T>
+void read_vector(std::istream& in, std::vector<T>& values, std::int64_t n,
+                 const std::string& path, const char* what) {
+    if (n < 0 || (n > 0 && static_cast<std::uint64_t>(n) >
+                          std::numeric_limits<std::size_t>::max() / sizeof(T))) {
+        throw std::runtime_error("global params: invalid " + std::string(what) +
+                                 " size in '" + path + "'");
+    }
+    values.resize(static_cast<std::size_t>(n));
+    if (!values.empty()) {
+        in.read(reinterpret_cast<char*>(values.data()),
+                static_cast<std::streamsize>(values.size() * sizeof(T)));
+        if (!in) throw std::runtime_error("global params: truncated " + std::string(what) +
+                                          " in '" + path + "'");
+    }
+}
+
+template<class MatrixT>
+void write_eigen_matrix(std::ostream& out, const MatrixT& matrix) {
+    const std::int64_t rows = matrix.rows();
+    const std::int64_t cols = matrix.cols();
+    write_pod(out, rows);
+    write_pod(out, cols);
+    if (matrix.size() > 0) {
+        out.write(reinterpret_cast<const char*>(matrix.data()),
+                  static_cast<std::streamsize>(matrix.size() * sizeof(typename MatrixT::Scalar)));
+    }
+}
+
+template<class MatrixT>
+MatrixT read_eigen_matrix(std::istream& in, const std::string& path, const char* what) {
+    const std::int64_t rows = read_pod<std::int64_t>(in, path);
+    const std::int64_t cols = read_pod<std::int64_t>(in, path);
+    if (rows < 0 || cols < 0 ||
+        (rows > 0 && cols > 0 &&
+         static_cast<std::uint64_t>(rows) >
+             std::numeric_limits<std::size_t>::max() /
+                 (static_cast<std::uint64_t>(cols) * sizeof(typename MatrixT::Scalar)))) {
+        throw std::runtime_error("global params: invalid " + std::string(what) +
+                                 " size in '" + path + "'");
+    }
+    MatrixT matrix(static_cast<Eigen::Index>(rows), static_cast<Eigen::Index>(cols));
+    if (matrix.size() > 0) {
+        in.read(reinterpret_cast<char*>(matrix.data()),
+                static_cast<std::streamsize>(matrix.size() * sizeof(typename MatrixT::Scalar)));
+        if (!in) throw std::runtime_error("global params: truncated " + std::string(what) +
+                                          " in '" + path + "'");
+    }
+    return matrix;
+}
+
+void write_float_vector(std::ostream& out, const Eigen::VectorXf& values) {
+    const std::int64_t n = values.size();
+    write_pod(out, n);
+    if (n > 0) {
+        out.write(reinterpret_cast<const char*>(values.data()),
+                  static_cast<std::streamsize>(n * sizeof(float)));
+    }
+}
+
+Eigen::VectorXf read_float_vector(std::istream& in, const std::string& path, const char* what) {
+    const std::int64_t n = read_pod<std::int64_t>(in, path);
+    if (n < 0 || static_cast<std::uint64_t>(n) >
+                    std::numeric_limits<std::size_t>::max() / sizeof(float)) {
+        throw std::runtime_error("global params: invalid " + std::string(what) +
+                                 " size in '" + path + "'");
+    }
+    Eigen::VectorXf values(static_cast<Eigen::Index>(n));
+    if (n > 0) {
+        in.read(reinterpret_cast<char*>(values.data()),
+                static_cast<std::streamsize>(n * sizeof(float)));
+        if (!in) throw std::runtime_error("global params: truncated " + std::string(what) +
+                                          " in '" + path + "'");
+    }
+    return values;
+}
+
+void write_ncv_model(const std::string& path, const NcvColorModel& model) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) throw std::runtime_error("global params: cannot open NCV model file '" + path + "'");
+    out.write(kNcvMagic, sizeof(kNcvMagic));
+    write_pod(out, static_cast<std::uint32_t>(model.version));
+    write_pod(out, static_cast<std::uint32_t>(0));  // reserved
+    write_pod(out, model.spatial_k);
+    write_pod(out, model.n_components);
+    write_pod(out, model.sample_size);
+    write_pod(out, model.seed);
+    write_pod(out, model.n_pca_dims);
+    write_pod(out, model.graph_k);
+    write_pod(out, model.anchor_count);
+    write_pod(out, model.interp_k);
+    write_pod(out, model.distance_floor);
+    write_pod(out, model.chosen_threshold);
+
+    write_pod(out, model.lab.l_min);
+    write_pod(out, model.lab.l_max);
+    write_pod(out, model.lab.trim_frac);
+    write_pod(out, model.lab.max_val);
+    write_pod(out, model.lab.q05);
+    write_pod(out, static_cast<std::uint32_t>(model.lab.log_colors ? 1 : 0));
+    write_pod(out, static_cast<std::uint32_t>(0));  // reserved
+    for (double v : model.lab.row_q_lo) write_pod(out, v);
+    for (double v : model.lab.log_row_min) write_pod(out, v);
+    for (double v : model.lab.log_row_scale) write_pod(out, v);
+
+    write_pod(out, static_cast<std::int64_t>(model.anchor_ids.size()));
+    write_vector(out, model.anchor_ids);
+    write_vector(out, model.anchor_confidence);
+    write_eigen_matrix(out, model.gene_emb_t);
+    write_eigen_matrix(out, model.basis_vecs);
+
+    write_pod(out, static_cast<std::int64_t>(model.sample_ids.size()));
+    write_vector(out, model.sample_ids);
+    write_vector(out, model.sample_umap_x);
+    write_vector(out, model.sample_umap_y);
+    write_float_vector(out, model.interp_sample_mean);
+    write_eigen_matrix(out, model.interp_pca_basis);
+    write_eigen_matrix(out, model.interp_anchor_pca);
+    write_eigen_matrix(out, model.interp_anchor_emb);
+    out.flush();
+    if (!out) throw std::runtime_error("global params: cannot write NCV model file '" + path + "'");
+}
+
+NcvColorModel read_ncv_model(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) throw std::runtime_error("global params: cannot open NCV model file '" + path + "'");
+    char magic[sizeof(kNcvMagic)]{};
+    in.read(magic, sizeof(magic));
+    if (!in || std::memcmp(magic, kNcvMagic, sizeof(magic)) != 0) {
+        throw std::runtime_error("global params: '" + path + "' is not a Baysor NCV model");
+    }
+    const auto version = read_pod<std::uint32_t>(in, path);
+    if (version > static_cast<std::uint32_t>(kNcvModelVersion)) {
+        throw std::runtime_error("global params: NCV model file '" + path + "' has version " +
+                                 std::to_string(version) + ", newer than this Baysor (" +
+                                 std::to_string(kNcvModelVersion) + ")");
+    }
+    (void)read_pod<std::uint32_t>(in, path);  // reserved
+    NcvColorModel model;
+    model.version = static_cast<int>(version);
+    model.spatial_k = read_pod<std::int32_t>(in, path);
+    model.n_components = read_pod<std::int32_t>(in, path);
+    model.sample_size = read_pod<std::int32_t>(in, path);
+    model.seed = read_pod<std::int32_t>(in, path);
+    model.n_pca_dims = read_pod<std::int32_t>(in, path);
+    model.graph_k = read_pod<std::int32_t>(in, path);
+    model.anchor_count = read_pod<std::int32_t>(in, path);
+    model.interp_k = read_pod<std::int32_t>(in, path);
+    model.distance_floor = read_pod<double>(in, path);
+    model.chosen_threshold = read_pod<double>(in, path);
+
+    model.lab.l_min = read_pod<double>(in, path);
+    model.lab.l_max = read_pod<double>(in, path);
+    model.lab.trim_frac = read_pod<double>(in, path);
+    model.lab.max_val = read_pod<double>(in, path);
+    model.lab.q05 = read_pod<double>(in, path);
+    const auto log_colors = read_pod<std::uint32_t>(in, path);
+    (void)read_pod<std::uint32_t>(in, path);  // reserved
+    model.lab.log_colors = log_colors != 0;
+    for (double& v : model.lab.row_q_lo) v = read_pod<double>(in, path);
+    for (double& v : model.lab.log_row_min) v = read_pod<double>(in, path);
+    for (double& v : model.lab.log_row_scale) v = read_pod<double>(in, path);
+
+    const std::int64_t n_anchors = read_pod<std::int64_t>(in, path);
+    read_vector(in, model.anchor_ids, n_anchors, path, "NCV anchor ids");
+    read_vector(in, model.anchor_confidence, n_anchors, path, "NCV anchor confidences");
+    model.gene_emb_t = read_eigen_matrix<Eigen::MatrixXf>(in, path, "NCV gene embedding");
+    model.basis_vecs = read_eigen_matrix<Eigen::MatrixXf>(in, path, "NCV anchor vectors");
+
+    const std::int64_t n_samples = read_pod<std::int64_t>(in, path);
+    read_vector(in, model.sample_ids, n_samples, path, "NCV sample ids");
+    read_vector(in, model.sample_umap_x, n_samples, path, "NCV sample UMAP x");
+    read_vector(in, model.sample_umap_y, n_samples, path, "NCV sample UMAP y");
+    model.interp_sample_mean = read_float_vector(in, path, "NCV interpolation mean");
+    model.interp_pca_basis = read_eigen_matrix<Eigen::MatrixXf>(in, path, "NCV PCA basis");
+    model.interp_anchor_pca = read_eigen_matrix<Eigen::MatrixXd>(in, path, "NCV anchor PCA");
+    model.interp_anchor_emb = read_eigen_matrix<Eigen::MatrixXd>(in, path, "NCV anchor UMAP");
+    return model;
+}
+
 ojson noise_json(const NoiseParams& noise) {
     return ojson{
         {"signal_mu", noise.signal_mu},
@@ -155,6 +351,12 @@ std::string global_params_trajectory_path(const std::string& json_path) {
     return (p.parent_path() / (p.filename().string() + ".profiles.bin")).string();
 }
 
+std::string global_params_ncv_path(const std::string& json_path) {
+    fs::path p(json_path);
+    p.replace_extension();
+    return (p.parent_path() / (p.filename().string() + ".ncv.bin")).string();
+}
+
 void write_global_params(const std::string& path, const GlobalParams& params) {
     ojson j;
     j["format"] = "baysor-global-params";
@@ -184,6 +386,31 @@ void write_global_params(const std::string& path, const GlobalParams& params) {
         };
     } else {
         j["cluster_profiles"] = nullptr;
+    }
+
+    if (params.ncv) {
+        const std::string file_name = ncv_file_name(path);
+        const std::string model_path = (fs::path(path).parent_path() / file_name).string();
+        write_ncv_model(model_path, *params.ncv);
+        j["ncv"] = {
+            {"version", params.ncv->version},
+            {"spatial_k", params.ncv->spatial_k},
+            {"n_components", params.ncv->n_components},
+            {"distance_floor", params.ncv->distance_floor},
+            {"anchors", static_cast<std::int64_t>(params.ncv->anchor_ids.size())},
+            {"anchor_count", params.ncv->anchor_count},
+            {"chosen_threshold", params.ncv->chosen_threshold},
+            {"sample_size", params.ncv->sample_size},
+            {"seed", params.ncv->seed},
+            {"n_pca_dims", params.ncv->n_pca_dims},
+            {"graph_k", params.ncv->graph_k},
+            {"samples", static_cast<std::int64_t>(params.ncv->sample_ids.size())},
+            {"model_file", file_name},
+        };
+    } else {
+        j["ncv"] = nullptr;
+        std::error_code ec;
+        fs::remove(global_params_ncv_path(path), ec);
     }
 
     const std::string text = j.dump(2) + "\n";
@@ -222,6 +449,21 @@ GlobalParams read_global_params(const std::string& path) {
 
         if (j.contains("noise") && !j["noise"].is_null()) params.noise = read_noise(j["noise"]);
         if (j.contains("graph") && !j["graph"].is_null()) params.graph = read_graph(j["graph"]);
+
+        if (j.contains("ncv") && !j["ncv"].is_null()) {
+            const auto& ncv = j["ncv"];
+            const std::string file_name = ncv.at("model_file").get<std::string>();
+            const fs::path model_path = fs::path(path).parent_path() / file_name;
+            NcvColorModel model = read_ncv_model(model_path.string());
+            if (!params.genes.empty() && model.gene_emb_t.size() > 0 &&
+                model.gene_emb_t.cols() != static_cast<Eigen::Index>(params.genes.size())) {
+                throw std::runtime_error("NCV model has " +
+                                         std::to_string(model.gene_emb_t.cols()) +
+                                         " genes, the JSON lists " +
+                                         std::to_string(params.genes.size()));
+            }
+            params.ncv = std::move(model);
+        }
 
         if (j.contains("cluster_profiles") && !j["cluster_profiles"].is_null()) {
             const auto& cp = j["cluster_profiles"];

@@ -1,5 +1,6 @@
 #include "baysor/data_loading/chunk_fits.h"
 
+#include "baysor/data_loading/chunk_ncv.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/data_processing/initialization.h"
 #include "baysor/processing/data_processing/molecule_order.h"
@@ -2319,6 +2320,26 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
                     inputs.gene_names, std::move(profile.trajectory)};
             }
         }
+        if (opts.ncv) {
+            ChunkNcvOptions ncv_opts;
+            ncv_opts.spatial_k = opts.ncv_spatial_k;
+            ncv_opts.min_molecules_per_cell = opts.min_molecules_per_cell;
+            ncv_opts.basis_sample_size = opts.ncv_basis_sample_size;
+            ncv_opts.sample_size = opts.ncv_sample_size;
+            ncv_opts.graph_k = opts.ncv_graph_k;
+            ncv_opts.n_components = opts.ncv_n_components;
+            ncv_opts.log = opts.log;
+            ChunkNcvFitResult ncv = fit_chunk_ncv_model(dir, component, phase1,
+                                                       inputs.gene_names, ncv_opts);
+            out.ncv_seconds = ncv.seconds;
+            out.ncv_anchor_seconds = ncv.anchors_seconds;
+            out.ncv_basis_seconds = ncv.basis_seconds;
+            out.ncv_colour_seconds = ncv.colour_seconds;
+            out.ncv_anchors = ncv.n_anchors;
+            out.ncv_candidates = ncv.n_candidates;
+            out.ncv_fitted = ncv.usable;
+            if (ncv.usable) out.params.ncv = std::move(ncv.model);
+        }
         out.params_path = chunk_component_params_path(dir, component);
         write_piece_params(out.params_path, out.params);
         if (opts.log) {
@@ -2410,6 +2431,26 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
                     params.cluster_profiles = ProfileTrajectory{
                         inputs.gene_names, std::move(profile.trajectory)};
                 }
+            }
+            if (opts.ncv) {
+                ChunkNcvOptions ncv_opts;
+                ncv_opts.spatial_k = opts.ncv_spatial_k;
+                ncv_opts.min_molecules_per_cell = opts.min_molecules_per_cell;
+                ncv_opts.basis_sample_size = opts.ncv_basis_sample_size;
+                ncv_opts.sample_size = opts.ncv_sample_size;
+                ncv_opts.graph_k = opts.ncv_graph_k;
+                ncv_opts.n_components = opts.ncv_n_components;
+                ncv_opts.log = opts.log;
+                ChunkNcvFitResult ncv = fit_chunk_ncv_model(dir, component, {info},
+                                                           inputs.gene_names, ncv_opts);
+                out.ncv_seconds += ncv.seconds;
+                out.ncv_anchor_seconds += ncv.anchors_seconds;
+                out.ncv_basis_seconds += ncv.basis_seconds;
+                out.ncv_colour_seconds += ncv.colour_seconds;
+                out.ncv_anchors += ncv.n_anchors;
+                out.ncv_candidates += ncv.n_candidates;
+                out.ncv_fitted = out.ncv_fitted || ncv.usable;
+                if (ncv.usable) params.ncv = std::move(ncv.model);
             }
             write_piece_params(chunk_params_path(dir, info.chunk_id), params);
             if (opts.log) {
@@ -2508,6 +2549,13 @@ void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkCompon
             {"profile_bytes_per_iteration", fit.profile_bytes_per_iteration},
             {"profile_bytes_read", fit.profile_bytes_read},
             {"profile_bytes_written", fit.profile_bytes_written},
+            {"ncv_seconds", fit.ncv_seconds},
+            {"ncv_anchor_seconds", fit.ncv_anchor_seconds},
+            {"ncv_basis_seconds", fit.ncv_basis_seconds},
+            {"ncv_colour_seconds", fit.ncv_colour_seconds},
+            {"ncv_anchors", fit.ncv_anchors},
+            {"ncv_candidates", fit.ncv_candidates},
+            {"ncv_fitted", fit.ncv_fitted},
             {"quantiles", {
                 {"q10", fit.quantiles.q10},
                 {"q90", fit.quantiles.q90},

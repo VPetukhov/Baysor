@@ -24,7 +24,7 @@
 // the cell-stats arithmetic of the output stage. The result is written to
 // `chunk-<id>.seg`; the stitching step (next) reads it and merges the outputs.
 //
-// ## `chunk-<id>.seg`, format version 1
+// ## `chunk-<id>.seg`, format version 2
 //
 // A 256-byte header, then the three sections described below, then a 40-byte
 // trailer. All values are little-endian native (the store's convention for
@@ -33,7 +33,7 @@
 //
 // Header (offsets in bytes):
 //   0   12  magic "BAYSORSEG\0\0\0"
-//   12   4  version (int32) = 1
+//   12   4  version (int32) = 2
 //   16   4  chunk id (int32)
 //   20   4  component (int32)
 //   24   4  local id of the chunk in its piece (int32)
@@ -48,17 +48,21 @@
 //   80   8  cell section offset (int64)
 //   88   8  expected-count section offset (int64)
 //   96   8  end offset of the sections (int64; the trailer follows)
-//  104   8  molecule record bytes (25)
+//  104   8  molecule record bytes (32)
 //  112   8  cell fixed record bytes (defined below)
 //  ...
 //  248   8  reserved (0)
 //
-// Molecule record (25 bytes, in store row order): int32 local cell (1-based,
+// Molecule record (32 bytes, in store row order): int32 local cell (1-based,
 // 0 = noise), double assignment confidence, double confidence, int32 MRF
 // cluster (0 when the piece has no molecule clustering), uint8 core flag
-// (1 = the row is a core molecule of this chunk). The confidence is the noise
-// fit's posterior and the cluster the arg-max of the last MRF E-step, i.e.
-// today's `confidence` column and the molecule clusters.
+// (1 = the row is a core molecule of this chunk), char ncv_color[7] (the
+// `#RRGGBB` colour of the piece's shared NCV model; `#808080` for a halo row
+// and for a piece without a colour model). The confidence is the noise fit's
+// posterior and the cluster the arg-max of the last MRF E-step, i.e. today's
+// `confidence` column and the molecule clusters. `kSegHasNcv` says whether a
+// model was applied; halo colours are informational only (the stitch keeps
+// core molecules).
 //
 // Cell record (fixed part, then `n_prior` pairs of int32 label + int32 count):
 //   double x, y, z (z = NaN in 2D; the cell's centroid, today's cell-stats x/y/z)
@@ -89,6 +93,7 @@
 // local id is what the molecule records carry; the stitching step renumbers the
 // kept cells into the merged output.
 
+#include <array>
 #include <cstdint>
 #include <fstream>
 #include <string>
@@ -98,7 +103,7 @@
 namespace baysor {
 
 /// `chunk-<id>.seg` format version.
-inline constexpr std::int32_t kChunkSegVersion = 1;
+inline constexpr std::int32_t kChunkSegVersion = 2;
 
 /// Bit flags of the `.seg` header.
 enum ChunkSegFlags : std::int32_t {
@@ -108,7 +113,7 @@ enum ChunkSegFlags : std::int32_t {
     kSegHasLifespan = 1 << 3,
     kSegHasAssignmentConfidence = 1 << 4,
     kSegHasPriorCounts = 1 << 5,            ///< cells carry prior-count pairs
-    kSegHasNcv = 1 << 6,                    ///< never set in version 1
+    kSegHasNcv = 1 << 6,                    ///< ncv_color is the shared model's
     kSegHasCellCluster = 1 << 7,            ///< per-cell cluster (cell stats' column)
 };
 
@@ -124,6 +129,8 @@ struct ChunkSegMolecule {
     double confidence = 0.0;
     std::int32_t cluster = 0;
     std::uint8_t core = 0;
+    /// Seven bytes of `#RRGGBB` (no terminator); zero when no model ran.
+    std::array<char, 7> ncv_color{};
 };
 
 /// One local cell of the `.seg` file (today's cell-stats row plus the chunk
@@ -174,6 +181,7 @@ struct ChunkSegFile {
     bool has_cluster() const { return (flags & kSegHasCluster) != 0; }
     bool has_cell_cluster() const { return (flags & kSegHasCellCluster) != 0; }
     bool has_expected_counts() const { return (flags & kSegHasExpectedCounts) != 0; }
+    bool has_ncv() const { return (flags & kSegHasNcv) != 0; }
 };
 
 /// Header and trailer of a `.seg` file, without its sections: what `--resume`
@@ -203,7 +211,7 @@ ChunkSegMeta read_chunk_seg_meta(const std::string& path);
 void read_chunk_seg_cells(const std::string& path, ChunkSegMeta* meta,
                           std::vector<ChunkSegCell>* cells);
 
-/// A streaming reader of the molecule section of a `.seg` file (25 bytes per
+/// A streaming reader of the molecule section of a `.seg` file (32 bytes per
 /// row, the store's row order): the stitching and the finalisation read the
 /// per-row labels without loading the cell and expected sections.
 class ChunkSegMoleculeStream {
@@ -271,6 +279,7 @@ struct ChunkSegResult {
     double seconds = 0.0;
     double load_seconds = 0.0;
     double segmentation_seconds = 0.0;
+    double ncv_seconds = 0.0;
     double write_seconds = 0.0;
     std::int64_t seg_bytes = 0;
     std::uint64_t fingerprint = 0;

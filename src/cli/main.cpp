@@ -2389,6 +2389,11 @@ static int run_chunked_run(
         fit_opts.cluster_method = opts.segmentation.cluster_method;
         fit_opts.n_clusters = opts.segmentation.n_clusters;
         fit_opts.dense_whitening_max_genes = ica_dense_whitening_max_genes;
+        // The piece's shared NCV colour model: anchors over the whole piece,
+        // fitted once, then projected by every chunk.
+        fit_opts.ncv = !args.skip_ncv_color;
+        fit_opts.ncv_spatial_k = opts.plotting.gene_composition_neighborhood;
+        fit_opts.ncv_graph_k = opts.segmentation.cluster_graph_k;
         fit_opts.memory_reserve_bytes = (std::int64_t{1} << 30) + 150 * largest_chunk;
         for (const auto& table : chunk_work.tables) {
             if (table.component != component) continue;
@@ -2591,6 +2596,16 @@ int cmd_run(
                 "build (the single report for all chunks is a later step). Run with "
                 "--no-chunks --plot to segment the whole dataset in one run (needs the whole-data "
                 "memory), or drop --plot.");
+            return 1;
+        }
+        if (!opts.chunks.run_monolith &&
+            opts.segmentation.cluster_method != ClusterMethod::None &&
+            opts.segmentation.cluster_method != ClusterMethod::Mrf) {
+            spdlog::error(
+                "{} clustering is not supported for a tissue piece that is cut into chunks: the "
+                "shared molecule clusters of a chunked piece are fitted with the MRF method. Use "
+                "--cluster-method mrf or none, or --no-chunks to cluster the whole dataset in "
+                "one run.", cluster_method_to_string(opts.segmentation.cluster_method));
             return 1;
         }
         if (!opts.chunks.run_monolith) {
