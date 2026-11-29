@@ -63,15 +63,17 @@ struct ChunkStageModel {
     double bytes_per_row;
 };
 inline constexpr double kChunkModelGiB = 1024.0 * 1024.0 * 1024.0;
-inline constexpr std::array<ChunkStageModel, 8> kChunkStageModels = {{
+inline constexpr std::array<ChunkStageModel, 10> kChunkStageModels = {{
     {"phase 1", 0.40 * kChunkModelGiB, 210.0},
+    {"far distances", 0.50 * kChunkModelGiB, 80.0},
     {"noise fit", 0.50 * kChunkModelGiB, 150.0},
-    {"MRF fit", 0.70 * kChunkModelGiB, 300.0},
-    {"NCV fit", 0.70 * kChunkModelGiB, 200.0},
-    {"segmentation", 0.50 * kChunkModelGiB, 240.0},
+    {"initial cells", 0.60 * kChunkModelGiB, 40.0},
+    {"MRF fit", 0.50 * kChunkModelGiB, 300.0},
+    {"NCV fit", 0.55 * kChunkModelGiB, 200.0},
+    {"segmentation", 0.60 * kChunkModelGiB, 250.0},
     {"NCV projection", 0.50 * kChunkModelGiB, 230.0},
     {".seg write", 0.50 * kChunkModelGiB, 230.0},
-    {"finalisation", 0.45 * kChunkModelGiB, 330.0},
+    {"finalisation", 0.75 * kChunkModelGiB, 200.0},
 }};
 
 /// The predicted peak of one stage for a chunk of `rows` core + halo rows.

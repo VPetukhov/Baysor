@@ -1071,8 +1071,8 @@ TEST(ChunksPlanner, SlackTargetsOnTheStudySlides) {
     }
 }
 
-// The default memory limit on the study slides: 6 GiB gives an 18,058,385-row
-// cap, a 15,048,654-molecule core cap and a 13,543,789-molecule target; every
+// The default memory limit on the study slides: 6 GiB gives a 19,685,266-row
+// cap, a 16,404,388-molecule core cap and a 14,763,949-molecule target; every
 // chunk of every piece that needs chunks is within the row cap, including the
 // chunks the post-halo check split again.
 TEST(ChunksPlanner, DefaultMemoryLimitOnTheStudySlides) {

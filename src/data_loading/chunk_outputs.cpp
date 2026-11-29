@@ -551,7 +551,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
                      n_chunks, chunk.component, format_count(seg_meta.n_rows), seg_meta.n_cells);
     }
     MoleculeData data = ChunkStore(dir).load_chunk(chunk.id);
-    const ChunkSegFile seg = read_chunk_seg(chunk_seg_path(dir, chunk.id));
+    ChunkSegFile seg = read_chunk_seg(chunk_seg_path(dir, chunk.id));
     const std::vector<std::int32_t> fin =
         read_chunk_fin(dir, chunk.id, seg.n_rows, stitch_fingerprint);
     const std::vector<std::int32_t> map =
@@ -608,7 +608,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         lifespan[static_cast<std::size_t>(i)] =
             has_lifespan ? static_cast<int>(std::llround(cell.lifespan)) : 0;
     }
-    const std::vector<CellStatsRow> rows = compute_cell_stats_rows<NarrowMoleculeIndex>(
+    std::vector<CellStatsRow> rows = compute_cell_stats_rows<NarrowMoleculeIndex>(
         data, ids_by_cell, &ac, mol_cluster,
         has_cell_cluster ? cluster_per_cell : std::vector<int>(),
         has_lifespan ? lifespan : std::vector<int>());
@@ -687,6 +687,31 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
                           expected_entries, n_genes, fingerprint);
     out->expected = expected_entries;
 
+    FinalChunkStats stats;
+    for (std::size_t i = 0; i < fin.size(); ++i) {
+        if (!seg.molecules[i].core) continue;
+        if (fin[i] > 0) ++stats.assigned_rows;
+        else ++stats.noise_rows;
+        if (data.prior_segmentation.size() > i && data.prior_segmentation[i] > 0) {
+            stats.prior_totals[data.prior_segmentation[i]]++;
+        }
+    }
+
+    // The polygons need only the positions and the final labels: release the
+    // rest of the chunk first (the polygon tracing is the stage's peak).
+    const bool is_3d = data.is_3d();
+    const Eigen::MatrixXd pos = data.position_matrix();
+    data = MoleculeData();
+    seg = ChunkSegFile();
+    std::vector<std::vector<NarrowMoleculeIndex>>().swap(ids_by_cell);
+    std::vector<double>().swap(ac);
+    std::vector<int>().swap(mol_cluster);
+    std::vector<CellStatsRow>().swap(rows);
+    std::vector<FinalCell>().swap(cells);
+    std::vector<MatrixRow>().swap(count_rows);
+    std::vector<MatrixRow>().swap(expected_rows);
+    release_free_heap();
+
     // The polygons of the cells this chunk keeps. Molecules with another
     // chunk's kept cell are left out of the hulls here.
     std::vector<int> poly_assign(fin.size(), 0);
@@ -699,32 +724,22 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         for (int g = 1; g <= g_last; ++g) {
             cell_names[static_cast<std::size_t>(g - 1)] = "cell_" + std::to_string(g);
         }
-        const auto pos = data.position_matrix();
         auto polys = boundary_polygons_auto<NarrowMoleculeIndex>(
-            pos, poly_assign, /*estimate_per_z=*/data.is_3d(), &cell_names, /*verbose=*/false,
+            pos, poly_assign, /*estimate_per_z=*/is_3d, &cell_names, /*verbose=*/false,
             options.max_z_slices);
         OutputPaths frag;
         frag.polygons_2d = polygon_fragment_path(dir, chunk.id, /*stack=*/false, parquet);
         frag.polygons_3d = polygon_fragment_path(dir, chunk.id, /*stack=*/true, parquet);
         if (parquet) {
-            if (data.is_3d()) save_polygon_stack_geoparquet(polys.second, frag);
+            if (is_3d) save_polygon_stack_geoparquet(polys.second, frag);
             else save_polygons_geoparquet(polys.first, frag.polygons_2d);
-        } else if (data.is_3d()) {
+        } else if (is_3d) {
             save_polygon_stack_geojson(polys.second, frag, options.polygon_format);
         } else {
             save_polygons_geojson(polys.first, frag.polygons_2d, options.polygon_format);
         }
     }
 
-    FinalChunkStats stats;
-    for (std::size_t i = 0; i < fin.size(); ++i) {
-        if (!seg.molecules[i].core) continue;
-        if (fin[i] > 0) ++stats.assigned_rows;
-        else ++stats.noise_rows;
-        if (data.prior_segmentation.size() > i && data.prior_segmentation[i] > 0) {
-            stats.prior_totals[data.prior_segmentation[i]]++;
-        }
-    }
     nlohmann::json marker_json = {
         {"fingerprint", fingerprint},
         {"piece_fingerprint", piece_final_fingerprint(stitch_fingerprint, options)},

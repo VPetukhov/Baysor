@@ -462,22 +462,27 @@ is the smallest of the stages' caps. The stages were measured with
 | stage | base | per core + halo row |
 |---|---:|---:|
 | phase 1 (k-d tree, neighbour search, adjacency) | 0.40 GiB | 210 B |
+| exact far distances (k-d tree over a chunk's core rows) | 0.50 GiB | 80 B |
 | noise fit (probabilities in files) | 0.50 GiB | 150 B |
-| MRF profile fit | 0.70 GiB | 300 B |
-| NCV colour fit (anchor vectors) | 0.70 GiB | 200 B |
-| segmentation | 0.50 GiB | 240 B |
+| initial cells (the chunk's sorted candidates) | 0.60 GiB | 40 B |
+| MRF profile fit | 0.50 GiB | 300 B |
+| NCV colour fit (anchor vectors) | 0.55 GiB | 200 B |
+| segmentation | 0.60 GiB | 250 B |
 | NCV projection | 0.50 GiB | 230 B |
 | `.seg` write | 0.50 GiB | 230 B |
-| finalisation (cell stats, counts, polygons of one chunk) | 0.45 GiB | 330 B |
+| finalisation (cell stats, counts, polygons of one chunk) | 0.75 GiB | 200 B |
 
-The finalisation binds: 6 GiB is **18,058,385 rows**; the core cap keeps a
-20 % halo reserve (`18,058,385 / 1.20 = 15,048,654` molecules), and a chunk
+The MRF fit binds (its per-row term is the 3D kidney's; the 2D ovarian slide
+needs about 125 B per row): 6 GiB is **19,685,266 rows**; the core cap keeps a
+20 % halo reserve (`19,685,266 / 1.20 = 16,404,388` molecules), and a chunk
 whose actual halo pushes it over the row cap is split again after the plan.
 The stages that hold the whole piece instead of a chunk — the input passes and
-the store, the quantiles, the stitch and the merge of the piece's files — are
-bounded by the input reader and the piece's cells and stay well below the
-chunk stages on the measured slides (the ovarian merge assembles 0.5 M cells'
-count matrices). The default limit is a fixed number so that two machines
+the store (2.1 GiB on the ovarian slide, the Parquet reader's buffers), the
+quantiles, the stitch and the merge of the piece's files (3.1 GiB for the
+ovarian's 0.53 M cells' count matrices) — do not grow with the chunk and stay
+below the chunk stages on the measured slides; a much larger piece (a whole
+kidney's 10⁹ molecules and ~5 M cells) would need a block-wise matrix writer
+first. The default limit is a fixed number so that two machines
 produce the same plan, and it leaves a 16 GB laptop about 9 GiB for the rest of
 the system; `baysor run` warns when the machine has less memory available than
 the limit. `--chunk-size` still overrides the core cap (the memory limit's cap

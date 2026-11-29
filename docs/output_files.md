@@ -299,7 +299,7 @@ top-level `chunks` block before `map`:
 
 ```json
 "chunks": {"enabled":true, "molecule_budget":16000000, "target_molecules":14400000,
-  "row_budget":18058385, "split_chunks":0, "split_rounds":0,
+  "row_budget":19685266, "split_chunks":0, "split_rounds":0,
   "bin_um":16.0, "halo_um":20.3,
   "halo_bins":3, "margin_bins":6, "shared_parameters":true, "n_chunks":78,
   "largest_chunk_molecules":15200000,
