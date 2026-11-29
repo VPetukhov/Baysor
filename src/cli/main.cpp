@@ -2336,6 +2336,10 @@ static int run_chunked_run(
     std::optional<MemoryStage> store_stage;
     store_stage.emplace("store", 0, 0, 0);
     const ChunkStoreMeta store = store_chunks(tissue, chunk_work, coordinates, opts, args.output);
+    // The input passes leave their reader buffers in Arrow's pool (2 GiB after
+    // the ovarian slide's store pass); every later stage would sit on them.
+    release_reader_memory();
+    release_free_heap();
     store_stage.reset();
     const std::string scratch_dir = opts.chunks.scratch.empty()
         ? (fs::path(args.output) / "chunks").string()

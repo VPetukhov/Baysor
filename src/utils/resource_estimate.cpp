@@ -375,6 +375,8 @@ MemoryStage::MemoryStage(std::string name, int piece, int chunk, std::int64_t ro
     // "5" resets the high-water RSS to the current RSS (Linux >= 4.0).
     std::ofstream clear("/proc/self/clear_refs");
     if (clear) clear << "5";
+    clear.close();
+    start_rss_ = process_high_water_rss_bytes();
 }
 
 MemoryStage::~MemoryStage() { end(); }
@@ -383,8 +385,9 @@ void MemoryStage::end() {
     if (!open_) return;
     open_ = false;
     const std::int64_t peak = process_high_water_rss_bytes();
-    spdlog::info("Memory stage '{}' (piece {}, chunk {}, {} rows): peak RSS {} B ({}).", name_,
-                 piece_, chunk_, rows_, peak, format_bytes(static_cast<double>(peak)));
+    spdlog::info("Memory stage '{}' (piece {}, chunk {}, {} rows): peak RSS {} B ({}), "
+                 "start RSS {} B.", name_, piece_, chunk_, rows_, peak,
+                 format_bytes(static_cast<double>(peak)), start_rss_);
 }
 
 } // namespace baysor
