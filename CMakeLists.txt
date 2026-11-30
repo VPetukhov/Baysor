@@ -305,6 +305,7 @@ add_library(baysor_lib
     src/reporting/svg_charts.cpp
     src/reporting/report_html.cpp
     src/reporting/components_report.cpp
+    src/reporting/chunk_report.cpp
     src/reporting/reports.cpp
     src/reporting/dataset_report.cpp
     src/reporting/segmentation_report.cpp

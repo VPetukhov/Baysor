@@ -83,6 +83,7 @@ QcPlan plan_segmentation_report(const Context& c) {
     const MapRaster& mr = *c.mr;
     const MoleculeData& d = c.d;
     const std::int64_t n = d.n_molecules();
+    const std::int64_t total_n = c.total_molecules > 0 ? c.total_molecules : n;
     const auto& a = *c.in.assignment;
     const size_t NP = static_cast<size_t>(mr.size());
 
@@ -294,6 +295,7 @@ QcPlan plan_segmentation_report(const Context& c) {
 std::string segmentation_report_html(Context& c, const QcPlan& plan) {
     const MoleculeData& d = c.d;
     const std::int64_t n = d.n_molecules();
+    const std::int64_t total_n = c.total_molecules > 0 ? c.total_molecules : n;
     const auto& a = *c.in.assignment;
     const CellTable& ct = c.cells;
     const double min_n = std::max(1, c.in.min_molecules_per_cell);
@@ -449,7 +451,11 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
 
     std::vector<std::pair<std::string, std::string>> rows;
     if (!c.in.input_path.empty()) rows.push_back({"Input", esc(c.in.input_path)});
-    rows.push_back({"Molecules / genes", format_number(n) + " / " + std::to_string(d.n_genes())});
+    rows.push_back({"Molecules / genes", format_number(total_n) + " / " + std::to_string(d.n_genes())});
+    if (c.molecule_weight > 1.0) {
+        rows.push_back({"Report sample", format_number(n) + " molecules, weighted to the full run ("
+                                              + fmt("%.2f", c.molecule_weight) + " real molecules per row)"});
+    }
     rows.push_back({"Cells", std::to_string(n_cells) + " with ≥ " + fmt("%.0f", min_n) + " molecules (" +
                                  std::to_string(n_cells_all - n_cells) + " smaller cells are in the outputs too)"});
     rows.push_back({"Noise", fmt("%.1f", 100 * noise_frac) + "% of molecules"});

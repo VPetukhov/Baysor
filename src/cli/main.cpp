@@ -12,6 +12,7 @@
 #include "baysor/data_loading/chunk_runner.h"
 #include "baysor/data_loading/chunk_stitch.h"
 #include "baysor/data_loading/chunks.h"
+#include "baysor/reporting/chunk_report.h"
 #include "baysor/data_loading/crop.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/data_loading/prior_segmentation.h"
@@ -2079,7 +2080,7 @@ static int merge_split_runs(
                                     {"molecule_order", "grouped by component, input order within each"},
                                     {"list", list}}}});
 
-    if (args.plot) {
+    if (args.plot && chunks_block.empty()) {
         optional_merge("overview report", [&]() {
             ComponentsReportInputs report;
             ComponentSchematicOptions schematic;
@@ -2421,6 +2422,17 @@ static int run_chunked_run(
     }
     write_chunk_fits_json(scratch_dir, fits);
 
+    // The report sample: a one-chunk run keeps every molecule (the reports
+    // must equal the monolith's); a larger chunked run keeps one in K, bounded
+    // by the report's memory budget.
+    constexpr std::int64_t kReportSampleCap = 6'000'000;
+    std::int64_t total_core_molecules = 0;
+    for (const auto& chunk : store.chunks) total_core_molecules += chunk.core_rows;
+    const std::int64_t report_sample_stride =
+        store.chunks.size() <= 1 || total_core_molecules <= kReportSampleCap
+            ? 1
+            : (total_core_molecules + kReportSampleCap - 1) / kReportSampleCap;
+
     // Every piece: segment its chunks, stitch them, finalise and write its
     // outputs.
     run_control::set_exit_note(
@@ -2493,6 +2505,8 @@ static int run_chunked_run(
         fin_opts.qc = opts.qc;
         fin_opts.max_z_slices = opts.plotting.max_z_slices;
         fin_opts.resume = resume;
+        fin_opts.plot = args.plot;
+        fin_opts.report_sample_stride = report_sample_stride;
         fin_opts.paths = run.paths;
         const ChunkFinalizeResult fin = finalize_chunks(scratch_dir, c, fin_opts);
         run.summary.n_molecules = fin.molecules;
@@ -2533,9 +2547,75 @@ static int run_chunked_run(
         "The pieces are complete and kept; --resume finishes the run: " +
         checkpoints.resume_command());
 
+    // A report summary of every chunk (a resumed run may have kept the chunk
+    // results without one).
+    if (args.plot) {
+        for (const auto& chunk : store.chunks) {
+            const ChunkStoreComponent* piece = nullptr;
+            for (const auto& component : store.components) {
+                if (component.id == chunk.component) piece = &component;
+            }
+            if (!piece) continue;
+            std::error_code ec;
+            const std::string summary = chunk_report_summary_path(scratch_dir, chunk.id);
+            if (fs::exists(summary, ec)) continue;
+            try {
+                write_chunk_report_summary_from_files(
+                    scratch_dir, store, chunk, *piece,
+                    store.chunks.size() <= 1 ? 1 : report_sample_stride);
+            } catch (const std::exception& e) {
+                spdlog::warn("Chunk {}: cannot write the report summary: {}", chunk.id, e.what());
+            }
+        }
+    }
+
     const nlohmann::json chunks =
         nlohmann::json::parse(chunks_run_info_json(chunk_work.plan, &store));
     int rc = 0;
+    bool report_failed = false;
+    if (args.plot) {
+        const auto t_report = std::chrono::steady_clock::now();
+        try {
+            ChunkedReportInputs ri;
+            ri.scratch_dir = scratch_dir;
+            ri.output_dir = args.output;
+            ri.fits = fits;
+            ri.input_path = coordinates;
+            ri.command = cli_cmd;
+            ri.stains = stain_specs;
+            ri.scale = opts.segmentation.scale;
+            ri.scale_std = opts.segmentation.scale_std;
+            ri.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
+            ri.confidence_nn_id = opts.molecules.confidence_nn_id;
+            ri.qc = opts.qc;
+            ri.shared_parameters = opts.chunks.shared_parameters;
+            ri.memory_limit = opts.chunks.memory_limit;
+            ri.sample_stride = report_sample_stride;
+            ri.notes = chunk_work.plan.notes;
+            for (const auto& note : store.notes) ri.notes.push_back(note);
+            std::int64_t offset = 0;
+            for (const auto& run : runs) {
+                ChunkReportComponentOutputs c;
+                c.component = run.id;
+                c.cell_offset = offset;
+                c.cell_stats = run.paths.cell_stats;
+                c.polygons_2d = run.paths.polygons_2d;
+                ri.components.push_back(std::move(c));
+                offset += run.summary.max_cell_label;
+            }
+            const ChunkedReportOutputs reports = generate_chunked_reports(ri);
+            write_report_file(out_paths.dataset_report, reports.dataset_html, "dataset report");
+            write_report_file(out_paths.segmentation_report, reports.segmentation_html,
+                              "segmentation report");
+            spdlog::info("HTML reports generated in {:.1f} s ({} of {} molecules in the report "
+                         "sample).", reports.seconds, format_count(static_cast<std::int64_t>(
+                             reports.sample_rows)), format_count(reports.total_molecules));
+            spdlog::info("Piece report stage peak RSS {}.", format_bytes(static_cast<double>(vm_hwm_bytes())));
+        } catch (const std::exception& e) {
+            report_failed = true;
+            spdlog::error("The HTML reports are not written: {}", e.what());
+        }
+    }
     if (split) {
         const MemoryStage merge_stage("merge: pieces", 0, 0, 0);
         rc = merge_split_runs(coordinates, opts, args, out_paths, cli_cmd, n_threads, tissue, runs,
@@ -2558,6 +2638,7 @@ static int run_chunked_run(
         spdlog::info("The chunk scratch (store, fits, .seg, stitch and finalisation files) is kept "
                      "in '{}' (--keep-scratch).", scratch_dir);
     }
+    if (report_failed) return kExitCompletedWithErrors;
     return rc;
 }
 
@@ -2606,15 +2687,6 @@ int cmd_run(
                                      /*need_tables=*/true, !args.skip_ncv_color, args.plot);
     }
     if (chunk_work && chunk_work->needed) {
-        if (args.plot && !opts.chunks.run_monolith) {
-            spdlog::error(
-                "--plot is not supported for a tissue piece that is cut into chunks yet: the "
-                "HTML reports need the whole-piece molecule table, which a chunked run does not "
-                "build (the single report for all chunks is a later step). Run with "
-                "--no-chunks --plot to segment the whole dataset in one run (needs the whole-data "
-                "memory), or drop --plot.");
-            return 1;
-        }
         if (!opts.chunks.run_monolith &&
             opts.segmentation.cluster_method != ClusterMethod::None &&
             opts.segmentation.cluster_method != ClusterMethod::Mrf) {

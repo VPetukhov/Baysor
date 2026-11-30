@@ -1521,6 +1521,8 @@ struct ProfileFitResult {
     std::int64_t bytes_per_iteration = 0;
     std::int64_t bytes_read = 0;
     std::int64_t bytes_written = 0;
+    std::vector<double> max_diffs;
+    std::vector<double> change_fracs;
 };
 
 /// The synchronous EM over `chunks`. `quantiles` are the piece's when the
@@ -1669,6 +1671,9 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         }
         mrf_m_step(&exprs, sums, /*pseudocount=*/true);
         result.iterations = iter + 1;
+        result.max_diffs.push_back(total.max_diff);
+        result.change_fracs.push_back(static_cast<double>(total.changed) /
+                                      static_cast<double>(std::max<std::int64_t>(1, n_core)));
         above_tol_counts.push_back(total.above_tol);
         if (options.verbose) {
             spdlog::info("Profile iteration {}: max_diff={:.4f}, share_above_tol={:.2e}, "
@@ -2802,6 +2807,8 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
             out.profile_bytes_per_iteration = profile.bytes_per_iteration;
             out.profile_bytes_read = profile.bytes_read;
             out.profile_bytes_written = profile.bytes_written;
+            out.profile_max_diffs = profile.max_diffs;
+            out.profile_change_fracs = profile.change_fracs;
             for (auto& chunk : out.chunks) chunk.profile_iterations = profile.iterations;
             if (!profile.trajectory.empty()) {
                 out.params.cluster_profiles = ProfileTrajectory{
@@ -2915,6 +2922,10 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
                 out.profile_bytes_per_iteration += profile.bytes_per_iteration;
                 out.profile_bytes_read += profile.bytes_read;
                 out.profile_bytes_written += profile.bytes_written;
+                if (out.profile_max_diffs.empty()) {
+                    out.profile_max_diffs = profile.max_diffs;
+                    out.profile_change_fracs = profile.change_fracs;
+                }
                 chunk.profile_iterations = profile.iterations;
                 if (!profile.trajectory.empty()) {
                     params.cluster_profiles = ProfileTrajectory{

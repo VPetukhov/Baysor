@@ -239,6 +239,10 @@ struct ChunkComponentFit {
     double profile_seconds = 0.0;
     bool profile_probabilities_in_memory = true;
     int profile_iterations = 0;
+    /// The MRF EM's convergence trace (max probability difference and the
+    /// fraction of molecules changed per iteration), for the HTML report.
+    std::vector<double> profile_max_diffs;
+    std::vector<double> profile_change_fracs;
     /// The piece's NCV colour fit (0 when the run skipped it).
     double ncv_seconds = 0.0;
     double ncv_anchor_seconds = 0.0;

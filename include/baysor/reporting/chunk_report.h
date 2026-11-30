@@ -1,0 +1,181 @@
+#pragma once
+
+// One pair of HTML reports for a run whose tissue pieces are cut into chunks.
+//
+// The report stage never loads a whole piece. Every chunk leaves a small
+// report summary next to its scratch results (`chunk-<id>.report`): the core
+// molecules of a deterministic sample (all of them for a one-chunk piece),
+// exact counters, and, for a one-chunk piece, the final cells and their
+// polygons. The summaries are merged into the regular ReportInputs of
+// reports.h, with `molecule_weight` telling the report how many real molecules
+// one sampled row stands for. The convergence traces are per chunk, stored in
+// `chunk-<id>.conv`; the report sums them into the run's trace and documents
+// that choice.
+//
+// The report also carries the schematic of the tissue pieces and chunks
+// (`components.png`) and a short summary of the split: pieces, chunks, shared
+// or independent parameters, the memory limit and the report sample.
+
+#include "baysor/data_loading/chunk_fits.h"
+#include "baysor/data_loading/chunk_runner.h"
+#include "baysor/data_loading/chunks.h"
+#include "baysor/processing/bmm_algorithm/tracing.h"
+#include "baysor/reporting/qc_flags.h"
+#include "baysor/reporting/reports.h"
+
+#include <Eigen/Dense>
+
+#include <cstdint>
+#include <map>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace baysor {
+
+/// One sampled core molecule of a chunk's report summary.
+struct ChunkReportMolecule {
+    double x = 0, y = 0, z = 0;
+    std::int32_t gene = 0;
+    float confidence = 0;
+    std::int32_t cluster = 0;
+    float assignment_confidence = 0;
+    std::int32_t prior = 0;
+    std::int32_t cell = 0;  ///< final cell id in the piece (0 = noise)
+    std::uint32_t ncv_rgb = 0;  ///< packed 0xRRGGBB, 0 = no colour
+    std::int64_t input_row = 0;
+};
+
+/// One kept final cell of a one-chunk piece.
+struct ChunkReportCell {
+    std::int32_t id = 0;
+    double x = 0, y = 0, z = 0;
+    double n = 0, area = 0, elongation = 0, density = 0;
+    double purity = 0, assign_conf = 0, avg_confidence = 0, lifespan = 0;
+    std::int32_t cluster = 0;
+    std::int32_t second_cluster_count = -1;
+    std::vector<std::pair<std::int32_t, std::int32_t>> prior_counts;
+};
+
+/// One polygon of a kept final cell (x0, y0, x1, y1, ...).
+struct ChunkReportPolygon {
+    std::int32_t cell = 0;
+    std::vector<double> xy;
+};
+
+/// A chunk's convergence trace and end-of-run stability.
+struct ChunkReportTrace {
+    std::vector<std::unordered_map<int, int>> n_components;
+    BmmStabilityStats stability;
+};
+
+/// A chunk's report summary, written during its finalisation.
+struct ChunkReportSummary {
+    std::int32_t version = 1;
+    std::int32_t chunk_id = 0;
+    std::int32_t component = 0;
+    std::int32_t local_id = 0;
+    std::int32_t flags = 0;
+    std::int32_t n_genes = 0;
+    bool is_3d = false;
+    std::int64_t n_rows = 0;
+    std::int64_t n_core = 0;
+    double x_min = 0, x_max = 0, y_min = 0, y_max = 0;
+    std::int64_t sample_stride = 1;
+
+    std::vector<std::int64_t> gene_counts;  ///< all core rows
+    std::vector<ChunkReportMolecule> molecules;  ///< sample (all for one chunk)
+    std::vector<double> distances;  ///< sampled k-th neighbour distances
+    double confidence_sum = 0;
+    std::int64_t n_min_noise = 0;
+    std::int64_t n_noise = 0;
+    std::map<int, long long> prior_totals;
+
+    std::vector<ChunkReportCell> cells;       ///< one-chunk pieces only
+    std::vector<ChunkReportPolygon> polygons; ///< one-chunk pieces only
+    QcFlagSummary qc;                         ///< one-chunk pieces only
+    bool has_qc = false;
+
+    ChunkReportTrace trace;
+    bool has_trace = false;
+
+    bool has_cells() const { return (flags & 1) != 0; }
+    bool has_polygons() const { return (flags & 2) != 0; }
+};
+
+/// `<store>/chunk-<id>.report` and `<store>/chunk-<id>.conv`.
+std::string chunk_report_summary_path(const std::string& dir, int chunk_id);
+std::string chunk_convergence_path(const std::string& dir, int chunk_id);
+
+/// Write/read one chunk summary (`*.report`). The writer is atomic.
+void write_chunk_report_summary(const std::string& path, const ChunkReportSummary& summary);
+ChunkReportSummary read_chunk_report_summary(const std::string& path);
+
+/// Write/read the convergence sidecar of one chunk (`*.conv`).
+void write_chunk_convergence(const std::string& path, const ChunkReportTrace& trace);
+bool read_chunk_convergence(const std::string& path, ChunkReportTrace* trace);
+
+/// Write a chunk summary from the chunk's files (`.mol`, `.seg`, `.fin`,
+/// `.nbr`, `.conv`): the sample is every `sample_stride`-th core row. Used for
+/// every multi-chunk piece (one chunk is in memory at a time).
+void write_chunk_report_summary_from_files(const std::string& dir, const ChunkStoreMeta& meta,
+                                           const ChunkStoreChunk& chunk,
+                                           const ChunkStoreComponent& component,
+                                           std::int64_t sample_stride);
+
+/// Write the summary of a one-chunk piece from the data the finalisation
+/// already has; the sample is all core molecules and the cells and polygons
+/// are the finalisation's own values.
+void write_chunk_report_summary_direct(const std::string& path, int chunk_id, int component,
+                                       int local_id, const ChunkStoreComponent& component_meta,
+                                       const MoleculeData& data, const ChunkSegFile& seg,
+                                       const std::vector<std::int32_t>& fin,
+                                       const Eigen::MatrixXd& cell_stats,
+                                       const std::vector<std::string>& cell_stat_names,
+                                       const PolygonCollection& polygons,
+                                       const QcFlagSummary& qc_summary,
+                                       const std::vector<double>& distances);
+
+/// One piece's merged output files, used by the report builder when the
+/// summaries do not carry cells (a multi-chunk piece).
+struct ChunkReportComponentOutputs {
+    int component = 0;
+    std::int64_t cell_offset = 0;
+    std::string cell_stats;
+    std::string polygons_2d;
+};
+
+struct ChunkedReportInputs {
+    std::string scratch_dir;
+    std::string output_dir;  ///< where components.png lives
+    std::vector<ChunkReportComponentOutputs> components;
+    std::vector<ChunkComponentFit> fits;  ///< noise model, NCV model, clustering trace
+    std::string input_path;
+    std::string command;
+    std::vector<StainImageSpec> stains;
+    double scale = -1.0;
+    std::string scale_std;
+    int min_molecules_per_cell = 3;
+    int confidence_nn_id = 0;
+    QcOptions qc;
+    bool shared_parameters = true;
+    std::int64_t memory_limit = 0;
+    std::int64_t sample_stride = 1;
+    std::vector<std::string> notes;
+    ReportSettings settings;
+};
+
+struct ChunkedReportOutputs {
+    std::string dataset_html;
+    std::string segmentation_html;
+    double seconds = 0.0;
+    std::size_t sample_rows = 0;
+    std::int64_t total_molecules = 0;
+    double molecule_weight = 1.0;
+};
+
+/// Build the two whole-run reports from the per-chunk summaries.
+ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs);
+
+}  // namespace baysor

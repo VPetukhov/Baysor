@@ -41,6 +41,9 @@ struct ChunkFinalizeOptions {
     QcOptions qc;
     int max_z_slices = 10;
     bool plot = false;
+    /// `--plot` writes a report summary per chunk: every this-many-th core row
+    /// is kept in the report sample (1 for a one-chunk piece).
+    std::int64_t report_sample_stride = 1;
     /// `--resume`: keep the fragments and the stitch of an earlier run whose
     /// fingerprint matches.
     bool resume = false;

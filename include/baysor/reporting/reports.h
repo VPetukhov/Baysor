@@ -85,6 +85,20 @@ struct ReportInputs {
 
     std::vector<StainImageSpec> stains;
     ReportSettings settings;
+
+    /// Chunked/split reports are built from a sample of the molecules, one
+    /// chunk at a time. `molecule_weight` is the number of real molecules one
+    /// report row stands for (1 for a monolith or a one-chunk report), and
+    /// `total_molecules` is the run's exact core-molecule count (0: the rows
+    /// of `data`). Densities and displayed counts are scaled by the weight.
+    double molecule_weight = 1.0;
+    std::int64_t total_molecules = 0;
+    /// Extra HTML (the split-run schematic and summary) inserted before the
+    /// end of the main element of both reports.
+    std::string extra_sections_html;
+    /// Draw `polygons` for 3D data instead of recomputing the projected
+    /// outlines from the (sampled) molecules.
+    bool prefer_polygons = false;
 };
 
 struct ReportOutputs {

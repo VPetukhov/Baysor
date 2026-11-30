@@ -31,6 +31,8 @@ int column_index(const std::vector<std::string>* names, const std::string& targe
 
 Context::Context(const ReportInputs& inputs) : in(inputs), d(*inputs.data), st(inputs.settings) {
     const std::int64_t n = d.n_molecules();
+    molecule_weight = inputs.molecule_weight > 0 ? inputs.molecule_weight : 1.0;
+    total_molecules = inputs.total_molecules > 0 ? inputs.total_molecules : n;
     run = inputs.assignment != nullptr;
     box = points_bbox(d.x, d.y);
     if (box.width() <= 0) box.xmax = box.xmin + 1.0;
@@ -66,7 +68,7 @@ Context::Context(const ReportInputs& inputs) : in(inputs), d(*inputs.data), st(i
             cluster_rgb[i] = (noise || k <= 0) ? grey : pack_rgb(categorical_color(k - 1));
         }
     }
-    if (d.is_3d() && has_assignment) {
+    if (d.is_3d() && has_assignment && !inputs.prefer_polygons) {
         // 3D runs store one outline per cell joined over z and one polygon per
         // z layer; draw the xy projection the way a 2D run would instead.
         const PolygonCollection projected =
@@ -107,7 +109,7 @@ Context::Context(const ReportInputs& inputs) : in(inputs), d(*inputs.data), st(i
     std::vector<double> counts(g.size(), 0.0);
     for (std::int64_t i = 0; i < n; ++i) {
         const int k = g.cell(d.x[i], d.y[i]);
-        if (k >= 0) counts[k] += 1.0;
+        if (k >= 0) counts[k] += molecule_weight;
     }
     std::vector<double> nonzero;
     for (double v : counts) if (v > 0) nonzero.push_back(v);
@@ -357,6 +359,7 @@ std::string window_composition_note(const Context& c, const RasterWindow& w) {
         }
     }
     const double nw = static_cast<double>(ids.size()), ng = static_cast<double>(c.d.n_molecules());
+    const double nw_real = nw * (c.molecule_weight > 0 ? c.molecule_weight : 1.0);
     std::vector<std::pair<double, int>> enr;
     for (int k = 0; k < G; ++k) {
         if (gw[k] < 10) continue;
@@ -366,7 +369,7 @@ std::string window_composition_note(const Context& c, const RasterWindow& w) {
     std::sort(enr.begin(), enr.end());
     std::string s;
     char buf[200];
-    std::snprintf(buf, sizeof buf, "%s molecules", format_number(nw).c_str());
+    std::snprintf(buf, sizeof buf, "%s molecules", format_number(nw_real).c_str());
     s += buf;
     if (c.has_assignment && nw > 0) {
         std::snprintf(buf, sizeof buf, " · noise %.0f%%", 100.0 * n_noise / nw);
@@ -480,6 +483,10 @@ MapRaster build_map_raster(const Context& c) {
     KernelEstimate e = kernel_estimate(m.win, c.d.x, c.d.y, nullptr, nullptr, h, true);
     m.mol_density = std::move(e.density);
     m.mol_n_eff = std::move(e.n_eff);
+    if (c.molecule_weight != 1.0) {
+        for (float& v : m.mol_density) v = static_cast<float>(v * c.molecule_weight);
+        for (float& v : m.mol_n_eff) v = static_cast<float>(v * c.molecule_weight);
+    }
     (void)n;
 
     // Tissue: molecule density of at least 10% of its 90th percentile (over
@@ -592,6 +599,16 @@ ReportOutputs generate_reports(const ReportInputs& inputs, bool with_segmentatio
 
     out.dataset_html = report::dataset_report_html(c, insets);
     if (qc) out.segmentation_html = report::segmentation_report_html(c, plan);
+    if (!inputs.extra_sections_html.empty()) {
+        auto append_extra = [&](std::string& html) {
+            const std::string close = "</main>";
+            const std::size_t at = html.rfind(close);
+            if (at == std::string::npos) html += inputs.extra_sections_html;
+            else html.insert(at, inputs.extra_sections_html);
+        };
+        append_extra(out.dataset_html);
+        if (qc) append_extra(out.segmentation_html);
+    }
     out.total_seconds = std::chrono::duration<double>(clock::now() - t0).count();
     return out;
 }

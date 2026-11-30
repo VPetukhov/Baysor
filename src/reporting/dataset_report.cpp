@@ -84,7 +84,7 @@ Profile density_profile(const Context& c, const TissueMask& m, bool along_x) {
     }
     std::vector<double> dens(nb, std::numeric_limits<double>::quiet_NaN());
     for (int b = 0; b < nb; ++b) {
-        if (area[b] > 0) dens[b] = cnt[b] / area[b];
+        if (area[b] > 0) dens[b] = c.molecule_weight * cnt[b] / area[b];
         p.pos.push_back(lo + (b + 0.5) * bin);
     }
     p.density = dens;
@@ -167,7 +167,9 @@ std::vector<uint8_t> tissue_on(const Context& c, const RasterWindow& win, double
     const KernelEstimate e = kernel_estimate(win, c.d.x, c.d.y, nullptr, nullptr, h, true);
     std::vector<uint8_t> t(e.density.size());
     for (size_t k = 0; k < t.size(); ++k) {
-        t[k] = e.density[k] >= c.mr->tissue_threshold && e.density[k] > 0 && e.n_eff[k] >= kMinMolNeff;
+        const double d = e.density[k] * c.molecule_weight;
+        const double ne = e.n_eff[k] * c.molecule_weight;
+        t[k] = d >= c.mr->tissue_threshold && d > 0 && ne >= kMinMolNeff;
     }
     return t;
 }
@@ -212,6 +214,8 @@ std::string noise_model_chart(const Context& c) {
 std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
     const MoleculeData& d = c.d;
     const std::int64_t n = d.n_molecules();
+    const std::int64_t total_n = c.total_molecules > 0 ? c.total_molecules : n;
+    const double weight = c.molecule_weight > 0 ? c.molecule_weight : 1.0;
     const int G = d.n_genes();
     const double area = c.box.width() * c.box.height();
     const TissueMask tm = tissue_mask(c);
@@ -363,7 +367,12 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
     // Summary.
     std::vector<std::pair<std::string, std::string>> rows;
     if (!c.in.input_path.empty()) rows.push_back({"Input", esc(c.in.input_path)});
-    rows.push_back({"Molecules", format_number(n) + " (" + std::to_string(n) + ")"});
+    rows.push_back({"Molecules", format_number(total_n) + " (" + std::to_string(total_n) + ")"});
+    if (weight != 1.0) {
+        rows.push_back({"Report sample", format_number(n) + " molecules, weighted to the full run ("
+                                              + fmt("%.2f", weight) + " real molecules per row); the "
+                                              "spatial views below show this sample"});
+    }
     rows.push_back({"Genes", std::to_string(G)});
     rows.push_back({"Extent", fmt("%.0f", c.box.width()) + " × " + fmt("%.0f", c.box.height()) + " µm (x " +
                                   fmt("%.1f", c.box.xmin) + "…" + fmt("%.1f", c.box.xmax) + ", y " +
@@ -596,7 +605,8 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
             const int gi = chosen[static_cast<size_t>(qi)];
             std::vector<uint8_t> inc(n);
             for (std::int64_t i = 0; i < n; ++i) inc[i] = d.gene[i] - 1 == gi;
-            const KernelEstimate e = kernel_estimate(gw, d.x, d.y, nullptr, &inc, hg, false);
+            KernelEstimate e = kernel_estimate(gw, d.x, d.y, nullptr, &inc, hg, false);
+            if (weight != 1.0) for (float& v : e.density) v = static_cast<float>(v * weight);
             std::vector<uint8_t> st(e.density.size(), kMapOk);
             std::vector<double> vals;
             for (size_t k = 0; k < st.size(); ++k) {
@@ -608,7 +618,8 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
             MapLayer& L = glayers[static_cast<size_t>(qi)];
             L.key = "g" + std::to_string(qi);
             L.title = d.gene_names[gi];
-            L.caption = format_number(gene_cnt[gi]) + " molecules (" + fmt("%.1f", 100.0 * gene_cnt[gi] / n) +
+            L.caption = format_number(gene_cnt[gi] * weight) + " molecules (" +
+                        fmt("%.1f", 100.0 * gene_cnt[gi] / n) +
                         "% of all); colour 0 to the 99.5th percentile in tissue.";
             L.index = map_index_image(e.density, st, gw.width, gw.height, 0.0, hi);
             L.palette = 'v';
@@ -675,8 +686,8 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
         const int shown = std::min(G, 60);
         for (int r = 0; r < shown; ++r) {
             cats.push_back(d.gene_names[order[r]]);
-            real.values.push_back(rc[order[r]]);
-            noise.values.push_back(nc[order[r]]);
+            real.values.push_back(rc[order[r]] * weight);
+            noise.values.push_back(nc[order[r]] * weight);
         }
         ChartOptions o;
         o.width = 760;

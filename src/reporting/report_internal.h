@@ -61,6 +61,11 @@ struct Context {
     double inset_side = 100.0;    ///< um
     int inset_radius = 1;         ///< molecule disc radius in insets, px
 
+    /// A chunked report holds a sample: one row stands for this many real
+    /// molecules. 1 for a monolith or a one-chunk piece.
+    double molecule_weight = 1.0;
+    std::int64_t total_molecules = 0;  ///< exact core molecules of the run
+
     RasterWindow overview;
     int overview_radius = 1;
 

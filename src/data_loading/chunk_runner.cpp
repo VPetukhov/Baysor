@@ -16,6 +16,7 @@
 #include "baysor/processing/global_params.h"
 #include "baysor/processing/models/cell_stats.h"
 #include "baysor/processing/models/expected_counts.h"
+#include "baysor/reporting/chunk_report.h"
 #include "baysor/reporting/color_utils.h"
 #include "baysor/utils/checkpoint_io.h"
 #include "baysor/utils/general.h"
@@ -775,6 +776,16 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
         throw std::runtime_error("chunk runner: chunk " + std::to_string(chunk.id) +
                                  " finished with 0 cells");
     }
+    // The per-chunk convergence trace of the HTML report (the report sums the
+    // chunks' traces; a one-chunk piece gets the monolith's trace exactly).
+    try {
+        ChunkReportTrace trace;
+        trace.n_components = seg.n_components_trace;
+        trace.stability = seg.stability;
+        write_chunk_convergence(chunk_convergence_path(dir, chunk.id), trace);
+    } catch (const std::exception& e) {
+        spdlog::warn("Chunk {}: cannot write the report convergence trace: {}", chunk.id, e.what());
+    }
 
     // The BMM state is not read again after the result is copied out; release
     // it before the expected-count matrix is built, exactly as the monolith
@@ -966,7 +977,9 @@ void remove_chunk_segments(const std::string& dir) {
         const std::string name = entry.path().filename().string();
         if (name.rfind("chunk-", 0) != 0) continue;
         const std::string ext = entry.path().extension().string();
-        if (ext == ".seg" || ext == ".tmp") fs::remove(entry.path(), ec);
+        if (ext == ".seg" || ext == ".tmp" || ext == ".conv" || ext == ".report") {
+            fs::remove(entry.path(), ec);
+        }
     }
 }
 
