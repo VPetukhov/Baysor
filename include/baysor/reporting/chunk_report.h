@@ -47,7 +47,8 @@ struct ChunkReportMolecule {
     std::int64_t input_row = 0;
 };
 
-/// One kept final cell of a one-chunk piece.
+/// One kept final cell of a one-chunk piece (a fallback when the piece's cell
+/// table cannot be read).
 struct ChunkReportCell {
     std::int32_t id = 0;
     double x = 0, y = 0, z = 0;
@@ -92,8 +93,9 @@ struct ChunkReportSummary {
     std::int64_t n_noise = 0;
     std::map<int, long long> prior_totals;
 
+    std::vector<std::string> cell_stat_names; ///< column names of `cells`
     std::vector<ChunkReportCell> cells;       ///< one-chunk pieces only
-    std::vector<ChunkReportPolygon> polygons; ///< one-chunk pieces only
+    std::vector<ChunkReportPolygon> polygons; ///< the chunk's kept cells
     QcFlagSummary qc;                         ///< one-chunk pieces only
     bool has_qc = false;
 
@@ -107,6 +109,17 @@ struct ChunkReportSummary {
 /// `<store>/chunk-<id>.report` and `<store>/chunk-<id>.conv`.
 std::string chunk_report_summary_path(const std::string& dir, int chunk_id);
 std::string chunk_convergence_path(const std::string& dir, int chunk_id);
+
+/// `<store>/final/final-<id>.outline`: the chunk's kept-cell outlines, a small
+/// binary sidecar written by the finalisation for the report summary (the
+/// report never parses a whole piece's GeoJSON).
+std::string chunk_outline_path(const std::string& dir, int chunk_id);
+void write_chunk_outlines(const std::string& path, const PolygonCollection& polygons);
+std::vector<ChunkReportPolygon> read_chunk_outlines(const std::string& path);
+
+/// Remove the report summaries and convergence traces (`chunk-*.report`,
+/// `chunk-*.conv`) of a fresh run.
+void remove_chunk_report_files(const std::string& dir);
 
 /// Write/read one chunk summary (`*.report`). The writer is atomic.
 void write_chunk_report_summary(const std::string& path, const ChunkReportSummary& summary);
@@ -143,7 +156,8 @@ struct ChunkReportComponentOutputs {
     int component = 0;
     std::int64_t cell_offset = 0;
     std::string cell_stats;
-    std::string polygons_2d;
+    std::string polygons_2d;  ///< fallback when the chunk summaries carry no outlines
+    QcFlagSummary qc;         ///< the piece's QC summary (exact)
 };
 
 struct ChunkedReportInputs {

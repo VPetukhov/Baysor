@@ -75,17 +75,20 @@ All notable changes to the C++ line of Baysor are documented here.
 - `run --plot` now writes one pair of HTML reports for the whole chunked run.
   Every chunk leaves a report summary next to its scratch results (a
   deterministic sample of its core molecules, exact counters and its
-  convergence trace); the report stage merges the summaries one chunk at a
-  time and reads the merged cell table, so it never loads a piece. The reports
-  have the monolith's sections plus a *Split run* section with the schematic
+  convergence trace); the report stage merges the summaries (the sampled rows,
+  the merged cell tables and the chunks' outlines as compact sidecars), so it
+  never loads a whole piece. The reports have the
+  monolith's sections plus a *Split run* section with the schematic
   of the tissue pieces and chunks, the pieces/chunks table, the shared or
   independent parameters, the memory limit and the report sample. A one-chunk
   piece keeps every molecule and its reports equal the monolith's apart from
-  that section, the report-sample line and the command; a cut piece keeps at
+  that section and the command; a cut piece keeps at
   most about 6 million molecules in the sample and weights the maps and
   displayed counts to the full run. The convergence chart sums the per-chunk
-  traces and the NCV manifold uses the shared anchors' embedding. The pixel
-  budgets, the size bound and the mobile layout are unchanged.
+  traces, the stability numbers are core-weighted averages, and the NCV
+  manifold uses the shared anchors' embedding. The report stage's own peak
+  RSS is logged. The pixel budgets, the size bound and the mobile layout are
+  unchanged.
 - The chunks of a piece now start from the monolith's initial cells. The fits
   select the piece's initial cell centres exactly as `cell_centers_uniformly()`
   does on the whole piece — the molecules with confidence ≥ 0.25 sorted by

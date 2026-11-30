@@ -15,6 +15,8 @@
 #include "baysor/reporting/chunk_report.h"
 #include "test_cov_helpers.h"
 
+#include <nlohmann/json.hpp>
+
 namespace {
 
 using namespace baysor;
@@ -58,6 +60,29 @@ std::string report_body(std::string html) {
     return html;
 }
 
+
+/// Two tissue blobs far enough apart for two pieces (`--component-gap 50`).
+std::string write_two_blobs(const TempDir& tmp, const std::string& name) {
+    std::mt19937 rng(7);
+    std::normal_distribution<double> jitter(0.0, 2.5);
+    std::ofstream f(tmp.path / name);
+    f.precision(10);
+    f << "x,y,gene\n";
+    for (int blob = 0; blob < 2; ++blob) {
+        const double x0 = 240.0 * blob;
+        for (int cj = 0; cj < 10; ++cj) {
+            for (int ci = 0; ci < 10; ++ci) {
+                const int g0 = (ci + cj) % 2 == 0 ? 1 : 3;
+                for (int m = 0; m < 40; ++m) {
+                    f << x0 + ci * 12.0 + 6.0 + jitter(rng) << ','
+                      << cj * 12.0 + 6.0 + jitter(rng) << ",G" << g0 << "\n";
+                }
+            }
+        }
+    }
+    return tmp.file(name);
+}
+
 TEST(ChunkReport, SummaryRoundTrip) {
     TempDir tmp("chunk_report_summary");
     ChunkReportSummary s;
@@ -86,6 +111,7 @@ TEST(ChunkReport, SummaryRoundTrip) {
     c.second_cluster_count = 1;
     c.prior_counts = {{9, 3}};
     s.cells.push_back(c);
+    s.cell_stat_names = {"x", "y", "n_transcripts", "density", "elongation", "area"};
     s.polygons.push_back({4, {0, 0, 1, 0, 1, 1, 0, 0}});
     s.qc.n_cells = 1;
     s.qc.n_flagged_cells = 1;
@@ -110,6 +136,7 @@ TEST(ChunkReport, SummaryRoundTrip) {
     EXPECT_EQ(r.molecules[0].ncv_rgb, 0x112233u);
     ASSERT_EQ(r.cells.size(), 1u);
     EXPECT_DOUBLE_EQ(r.cells[0].purity, 0.9);
+    EXPECT_EQ(r.cell_stat_names, s.cell_stat_names);
     ASSERT_EQ(r.polygons.size(), 1u);
     EXPECT_EQ(r.polygons[0].xy.size(), 8u);
     EXPECT_EQ(r.qc.per_flag.at("fragment_prior"), 1);
@@ -167,12 +194,71 @@ TEST(ChunkReportCli, SeveralChunksWriteOneReportWithTheSchematic) {
                                 "qc-manifold"}) {
         EXPECT_NE(seg.find(std::string("id=\"") + section + "\""), std::string::npos) << section;
     }
-    // The summaries of every chunk were left next to the scratch results.
+    // The outlines come from the chunks' sidecars, not a whole-piece GeoJSON.
+    EXPECT_NE(dataset.find("<path d="), std::string::npos);
+    EXPECT_EQ(seg.find("no data"), std::string::npos);
+    // The summaries and traces of every chunk were left next to the scratch
+    // results, and the report's molecule total is the run's exact total.
+    const nlohmann::json chunks =
+        nlohmann::json::parse(read_text_file(fs::path(scratch) / "chunks.json"));
+    const auto& list = chunks.at("chunks");
+    ASSERT_GE(list.size(), 2u);
+    std::int64_t total_core = 0;
+    for (const auto& c : list) total_core += c.at("core_rows").get<std::int64_t>();
+    int reports = 0, traces = 0, outlines = 0;
+    for (const auto& entry : fs::directory_iterator(scratch)) {
+        if (entry.path().extension() == ".report") ++reports;
+        if (entry.path().extension() == ".conv") ++traces;
+    }
+    for (const auto& entry : fs::directory_iterator(fs::path(scratch) / "final")) {
+        if (entry.path().extension() == ".outline") ++outlines;
+    }
+    EXPECT_EQ(reports, static_cast<int>(list.size()));
+    EXPECT_EQ(traces, static_cast<int>(list.size()));
+    EXPECT_EQ(outlines, static_cast<int>(list.size()));
+    EXPECT_NE(dataset.find(" (" + std::to_string(total_core) + ")<"), std::string::npos);
+}
+
+TEST(ChunkReportCli, TwoPiecesWriteOneReportForTheWholeRun) {
+    TempDir tmp("chunk_report_two_pieces");
+    const std::string f = write_two_blobs(tmp, "two.csv");
+    const std::string opts =
+        " -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 --chunk-size 3000 --component-gap 50 -p";
+    const std::string out = tmp.file("out");
+    const std::string scratch = tmp.file("scratch");
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " --chunk-scratch '" + scratch +
+                               "' --keep-scratch -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const fs::path o(out);
+    for (int component = 1; component <= 2; ++component) {
+        EXPECT_TRUE(fs::exists(o / "components" / std::to_string(component) /
+                               "segmentation_cell_stats.csv"));
+    }
+    const std::string dataset = read_text_file(o / "dataset_report.html");
+    const std::string seg = read_text_file(o / "segmentation_report.html");
+    // One pair of reports, each covering both pieces and their chunks.
+    const std::size_t split = dataset.find("id=\"split\"");
+    ASSERT_NE(split, std::string::npos);
+    EXPECT_NE(dataset.find("<td><b>1</b></td>", split), std::string::npos);
+    EXPECT_NE(dataset.find("<td><b>2</b></td>", split), std::string::npos);
+    EXPECT_NE(dataset.find("Tissue pieces and chunks"), std::string::npos);
+    EXPECT_NE(seg.find("Tissue pieces and chunks"), std::string::npos);
+    // Every chunk of both pieces left a summary and a trace, and the report's
+    // total is the whole run's core-molecule count.
+    const nlohmann::json chunks =
+        nlohmann::json::parse(read_text_file(fs::path(scratch) / "chunks.json"));
+    const auto& list = chunks.at("chunks");
+    ASSERT_GE(list.size(), 4u);
+    std::int64_t total_core = 0;
+    for (const auto& c : list) total_core += c.at("core_rows").get<std::int64_t>();
     int reports = 0;
     for (const auto& entry : fs::directory_iterator(scratch)) {
         if (entry.path().extension() == ".report") ++reports;
     }
-    EXPECT_GE(reports, 2);
+    EXPECT_EQ(reports, static_cast<int>(list.size()));
+    EXPECT_NE(dataset.find(" (" + std::to_string(total_core) + ")<"), std::string::npos);
+    // The cell table holds both pieces' cells (their ids are offset).
+    EXPECT_NE(dataset.find("Segmentation</td><td>"), std::string::npos);
 }
 
 }  // namespace

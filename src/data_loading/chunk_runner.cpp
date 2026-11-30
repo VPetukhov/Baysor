@@ -566,6 +566,12 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     result.local_id = chunk.local_id;
     result.fingerprint = fingerprint;
 
+    // A new segmentation invalidates the chunk's report summary and trace
+    // (before the trace of this run is written).
+    std::error_code stale;
+    fs::remove(chunk_report_summary_path(dir, chunk.id), stale);
+    fs::remove(chunk_convergence_path(dir, chunk.id), stale);
+
     // The previous chunk's pages belong to the allocator, not to this chunk:
     // hand them back before the next one allocates (a chunk is the peak).
     release_free_heap();
@@ -984,9 +990,7 @@ void remove_chunk_segments(const std::string& dir) {
         const std::string name = entry.path().filename().string();
         if (name.rfind("chunk-", 0) != 0) continue;
         const std::string ext = entry.path().extension().string();
-        if (ext == ".seg" || ext == ".tmp" || ext == ".conv" || ext == ".report") {
-            fs::remove(entry.path(), ec);
-        }
+        if (ext == ".seg" || ext == ".tmp") fs::remove(entry.path(), ec);
     }
 }
 

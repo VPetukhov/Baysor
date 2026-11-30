@@ -556,6 +556,7 @@ bool finalize_direct(const std::string& dir, const ChunkStoreMeta& meta,
     result->molecules = data.n_molecules();
     result->noise_molecules = static_cast<std::int64_t>(
         std::count(fin.begin(), fin.end(), std::int32_t{0}));
+    result->qc_summary = stage.qc_summary;
     result->direct = true;
     return true;
 }
@@ -833,6 +834,16 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
             save_polygon_stack_geojson(polys.second, frag, options.polygon_format);
         } else {
             save_polygons_geojson(polys.first, frag.polygons_2d, options.polygon_format);
+        }
+        // The report's outlines: a compact per-chunk sidecar, so that the
+        // report stage merges chunk outlines instead of parsing a whole
+        // piece's GeoJSON (and it does not depend on the output style).
+        if (options.plot) {
+            try {
+                write_chunk_outlines(chunk_outline_path(dir, chunk.id), polys.first);
+            } catch (const std::exception& e) {
+                spdlog::warn("Chunk {}: cannot write the report outlines: {}", chunk.id, e.what());
+            }
         }
     }
 
@@ -1212,7 +1223,8 @@ std::vector<std::string> write_cell_stats(const std::string& dir,
                                           const std::vector<int>& chunk_ids,
                                           const std::map<int, long long>& prior_totals,
                                           const ChunkFinalizeOptions& options,
-                                          int n_cells) {
+                                          int n_cells,
+                                          QcFlagSummary* qc_out = nullptr) {
     const ChunkSegMeta first = read_chunk_seg_meta(chunk_seg_path(dir, chunk_ids.front()));
     const bool has_z = component.is_3d;
     const bool has_cluster = (first.flags & kSegHasCellCluster) != 0;
@@ -1292,6 +1304,7 @@ std::vector<std::string> write_cell_stats(const std::string& dir,
     QcFlagSummary qc_summary;
     const std::vector<std::string> qc_flags =
         compute_qc_flags(qc_cells, prior_totals, &qc_summary);
+    if (qc_out) *qc_out = qc_summary;
     spdlog::info("QC flags: {}/{} cells flagged", qc_summary.n_flagged_cells, qc_summary.n_cells);
     std::vector<std::string> names(static_cast<std::size_t>(n_cells));
     for (int i = 0; i < n_cells; ++i) names[static_cast<std::size_t>(i)] = "cell_" + std::to_string(i + 1);
@@ -1533,7 +1546,8 @@ ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
     std::optional<MemoryStage> stage;
     stage.emplace("merge: cell stats", component, 0, molecules);
     const std::vector<std::string> qc_flags =
-        write_cell_stats(dir, meta, *piece, chunk_ids, prior_totals, options, n_cells);
+        write_cell_stats(dir, meta, *piece, chunk_ids, prior_totals, options, n_cells,
+                         &result.qc_summary);
     stage.emplace("merge: count matrices", component, 0, molecules);
     write_count_matrices(dir, *piece, chunk_ids, qc_flags, options, n_cells);
     stage.emplace("merge: molecule table", component, 0, molecules);

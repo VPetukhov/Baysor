@@ -1886,6 +1886,7 @@ struct ComponentRun {
     std::int64_t cell_offset = 0; ///< added to its cell numbers in the merged outputs
     int exit_code = 0;
     bool kept = false;            ///< finished by an earlier run (--resume)
+    QcFlagSummary qc;             ///< the piece's QC summary, for the run report
 };
 
 static nlohmann::json summary_to_json(const SegmentationSummary& s) {
@@ -2315,6 +2316,15 @@ static std::int64_t vm_hwm_bytes() {
     return 0;
 }
 
+/// Reset the kernel's high-water RSS to the current RSS (Linux >= 4.0), so
+/// that `vm_hwm_bytes()` measures one stage.
+static bool reset_high_water_rss() {
+    std::ofstream clear("/proc/self/clear_refs");
+    if (!clear) return false;
+    clear << "5";
+    return static_cast<bool>(clear);
+}
+
 static int run_chunked_run(
     const std::string& coordinates,
     RunOptions& opts,
@@ -2349,6 +2359,7 @@ static int run_chunked_run(
     if (!resume) {
         // A fresh run replaces the results of an earlier one.
         remove_chunk_segments(scratch_dir);
+        remove_chunk_report_files(scratch_dir);
         remove_chunk_stitch(scratch_dir);
         remove_chunk_final(scratch_dir);
     }
@@ -2421,16 +2432,24 @@ static int run_chunked_run(
     }
     write_chunk_fits_json(scratch_dir, fits);
 
-    // The report sample: a one-chunk run keeps every molecule (the reports
-    // must equal the monolith's); a larger chunked run keeps one in K, bounded
-    // by the report's memory budget.
+    // The report sample: a chunked run keeps one in K core rows, bounded by
+    // the report's memory budget (a sample row costs about 400 B through the
+    // report stage: the summary, the molecule table, the assignments and the
+    // colours). A one-chunk piece writes every molecule through its
+    // finalisation, so its report is the monolith's exactly.
     constexpr std::int64_t kReportSampleCap = 6'000'000;
     std::int64_t total_core_molecules = 0;
     for (const auto& chunk : store.chunks) total_core_molecules += chunk.core_rows;
+    const std::int64_t report_sample_budget =
+        opts.chunks.memory_limit > (512LL << 20)
+            ? (opts.chunks.memory_limit - (512LL << 20)) / 400
+            : 1'000'000;
+    const std::int64_t report_sample_cap =
+        std::max<std::int64_t>(500'000, std::min(kReportSampleCap, report_sample_budget));
     const std::int64_t report_sample_stride =
-        store.chunks.size() <= 1 || total_core_molecules <= kReportSampleCap
+        total_core_molecules <= report_sample_cap
             ? 1
-            : (total_core_molecules + kReportSampleCap - 1) / kReportSampleCap;
+            : (total_core_molecules + report_sample_cap - 1) / report_sample_cap;
 
     // Every piece: segment its chunks, stitch them, finalise and write its
     // outputs.
@@ -2512,6 +2531,7 @@ static int run_chunked_run(
         run.summary.n_dims = piece->is_3d ? 3 : 2;
         run.summary.n_cells = fin.n_cells;
         run.summary.max_cell_label = fin.n_cells;
+        run.qc = fin.qc_summary;
         run.summary.scale = opts.segmentation.scale;
         run.summary.scale_std = opts.segmentation.scale_std;
         run.summary.n_cells_init = fit ? fit->n_cells_init : opts.segmentation.n_cells_init;
@@ -2545,34 +2565,17 @@ static int run_chunked_run(
         "The pieces are complete and kept; --resume finishes the run: " +
         checkpoints.resume_command());
 
-    // A report summary of every chunk (a resumed run may have kept the chunk
-    // results without one).
-    if (args.plot) {
-        for (const auto& chunk : store.chunks) {
-            const ChunkStoreComponent* piece = nullptr;
-            for (const auto& component : store.components) {
-                if (component.id == chunk.component) piece = &component;
-            }
-            if (!piece) continue;
-            std::error_code ec;
-            const std::string summary = chunk_report_summary_path(scratch_dir, chunk.id);
-            if (fs::exists(summary, ec)) continue;
-            try {
-                write_chunk_report_summary_from_files(
-                    scratch_dir, store, chunk, *piece,
-                    store.chunks.size() <= 1 ? 1 : report_sample_stride);
-            } catch (const std::exception& e) {
-                spdlog::warn("Chunk {}: cannot write the report summary: {}", chunk.id, e.what());
-            }
-        }
-    }
-
     const nlohmann::json chunks =
         nlohmann::json::parse(chunks_run_info_json(chunk_work.plan, &store));
     int rc = 0;
     bool report_failed = false;
     if (args.plot) {
         const auto t_report = std::chrono::steady_clock::now();
+        // The report stage's own peak, not the run's high-water mark. The
+        // finalisation's freed pages are returned first, so the stage does
+        // not inherit its peak.
+        release_free_heap();
+        reset_high_water_rss();
         MemoryStage report_stage("report", 0, 0, total_core_molecules);
         try {
             ChunkedReportInputs ri;
@@ -2598,6 +2601,7 @@ static int run_chunked_run(
                 c.cell_offset = offset;
                 c.cell_stats = run.paths.cell_stats;
                 c.polygons_2d = run.paths.polygons_2d;
+                c.qc = run.qc;
                 ri.components.push_back(std::move(c));
                 offset += run.summary.max_cell_label;
             }
@@ -2609,7 +2613,7 @@ static int run_chunked_run(
                          "sample).", reports.seconds, format_count(static_cast<std::int64_t>(
                              reports.sample_rows)), format_count(reports.total_molecules));
             report_stage.end();
-            spdlog::info("Piece report stage peak RSS {}.", format_bytes(static_cast<double>(vm_hwm_bytes())));
+            spdlog::info("Report stage peak RSS {}.", format_bytes(static_cast<double>(vm_hwm_bytes())));
         } catch (const std::exception& e) {
             report_failed = true;
             spdlog::error("The HTML reports are not written: {}", e.what());
@@ -2629,6 +2633,7 @@ static int run_chunked_run(
     set_stage("finishing");
     if (!opts.chunks.keep_scratch) {
         remove_chunk_segments(scratch_dir);
+        remove_chunk_report_files(scratch_dir);
         remove_chunk_stitch(scratch_dir);
         remove_chunk_final(scratch_dir);
         remove_chunk_fit_files(scratch_dir);

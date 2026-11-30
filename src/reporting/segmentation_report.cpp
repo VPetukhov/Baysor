@@ -109,6 +109,11 @@ QcPlan plan_segmentation_report(const Context& c) {
         KernelEstimate e = kernel_estimate(mr.win, d.x, d.y, &w, include, mr.h_mol, include != nullptr);
         m.value = std::move(e.value);
         if (include) {
+            // The report holds a sample: n_eff is in sample rows, the state
+            // and the read-out in real molecules.
+            if (c.molecule_weight != 1.0) {
+                for (float& v : e.n_eff) v = static_cast<float>(v * c.molecule_weight);
+            }
             m.state = state_of(&e.n_eff, kMinMolNeff);
             m.n_eff = std::move(e.n_eff);
         } else {
