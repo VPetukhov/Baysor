@@ -54,38 +54,30 @@ std::string clumped_csv(int per_clump) {
 // Strict config parsing
 // ============================================================================
 
-TEST(RobustnessConfig, UnknownKeyWarnsAndStrictErrors) {
+TEST(RobustnessConfig, UnknownKeyAndSectionAreErrors) {
     TempDir dir("robust_cfg");
-    // Julia-era dashed key: by default only a warning with a did-you-mean.
+    // Julia-era dashed key: an error with a did-you-mean.
     const std::string dashed = dir.write("dashed.toml",
         "[Data]\nmin-molecules-per-cell = 20\nscale = 4\n");
-    auto sink = std::make_shared<baysor_test::CapturingSink>();
-    {
-        baysor_test::LoggerGuard guard(sink);
-        EXPECT_NO_THROW(baysor::load_config(dashed));
-        EXPECT_NE(sink->data().find("Unknown config key 'min-molecules-per-cell'"),
-                  std::string::npos) << sink->data();
-        EXPECT_NE(sink->data().find("did you mean 'min_molecules_per_cell'"),
-                  std::string::npos) << sink->data();
-    }
-    EXPECT_THROW_MSG(baysor::load_config(dashed, true), std::runtime_error,
+    EXPECT_THROW_MSG(baysor::load_config(dashed), std::runtime_error,
                      "Unknown config key 'min-molecules-per-cell'");
+    EXPECT_THROW_MSG(baysor::load_config(dashed), std::runtime_error,
+                     "did you mean 'min_molecules_per_cell'");
 
     // Unknown section names the closest known one.
     const std::string bad_section = dir.write("badsec.toml", "[segmentationx]\nscale = 4\n");
-    EXPECT_THROW_MSG(baysor::load_config(bad_section, true), std::runtime_error,
+    EXPECT_THROW_MSG(baysor::load_config(bad_section), std::runtime_error,
                      "Unknown config section [segmentationx]");
 
-    // Valid configs, including the free-form [plotting.images], pass strict.
+    // A valid config passes.
     const std::string valid = dir.write("valid.toml",
         "threads = 2\n"
         "[molecules]\nmin_molecules_per_cell = 20\n"
-        "[segmentation]\nscale = 4\n"
-        "[plotting.images]\ndapi = \"x.tiff\"\n");
+        "[segmentation]\nscale = 4\n");
     auto valid_sink = std::make_shared<baysor_test::CapturingSink>();
     {
         baysor_test::LoggerGuard guard(valid_sink);
-        EXPECT_NO_THROW(baysor::load_config(valid, true));
+        EXPECT_NO_THROW(baysor::load_config(valid));
         EXPECT_EQ(valid_sink->data(), "") << valid_sink->data();
     }
 }

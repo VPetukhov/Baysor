@@ -20,7 +20,7 @@ Reference for the files written by `baysor run`. For choosing a bundle, see
 One row per retained molecule (`N` rows). Column order:
 
 ```text
-[transcript_id,] cell, gene, x, y [,z] [,confidence] [,cluster] [,ncv_color] [,assignment_confidence] [,component], is_noise
+[transcript_id,] cell, gene, x, y [,z] [,confidence] [,cluster] [,ncv_color] [,assignment_confidence] [,prior_segmentation] [,component], is_noise
 ```
 
 | Column | Meaning |
@@ -33,6 +33,7 @@ One row per retained molecule (`N` rows). Column order:
 | `cluster` | Integer molecule-cluster label. |
 | `ncv_color` | NCV color as hex RGB, e.g. `#4F9BD5`. |
 | `assignment_confidence` | Assignment stability estimated from recent iteration history. |
+| `prior_segmentation` | Integer prior label the molecule was loaded with, as used by the segmentation; `0` means no prior label. Present whenever the run had a prior (`:column`, image or mask, or a platform preset's vendor cells). The value is the label from the input, not the BMM state. |
 | `component` | Only in a [split run](#split-runs): the id of the molecule's tissue piece. |
 | `is_noise` | Always last; `true` / `false` when source transcript IDs are retained, `1` / `0` otherwise. |
 
@@ -66,8 +67,8 @@ counts are stored as floating-point values).
 
 `qc_flags` names the kind of segmentation error a cell probably has. Flags
 never change the segmentation, and an empty value only means that no rule
-fired, not that the cell is correct. Flag names are joined with
-`[qc] separator` (default `;`) and always appear in the order below.
+fired, not that the cell is correct. Flag names are joined with `;` and always
+appear in the order below.
 
 Cell size is deliberately not a flag: most fragments are small, and
 `n_transcripts` (or `area`) already lets you drop small cells at a threshold
@@ -78,23 +79,28 @@ stability and molecule clusters.
 cell). Dropping them removes incomplete cells; the counts of the remaining
 cells do not change.
 
-| Flag | Fires when (default) | Needs |
+| Flag | Fires when | Needs |
 | --- | --- | --- |
-| `fragment_prior` | One prior label supplies at least `prior_dominant_frac` (`0.5`) of the cell, but the cell holds less than `prior_split_share` (`0.5`) of that label's molecules: the prior cell was split and this is the smaller piece. | a prior segmentation |
-| `fragment_unstable` | `avg_assignment_confidence < unstable_confidence` (`0.7`): the cell's molecules kept switching between cells in the last iterations. | stored assignment history |
+| `fragment_prior` | One prior label supplies at least `0.5` of the cell, but the cell holds less than `0.5` of that label's molecules: the prior cell was split and this is the smaller piece. | a prior segmentation |
+| `fragment_unstable` | `avg_assignment_confidence < 0.7`: the cell's molecules kept switching between cells in the last iterations. | stored assignment history |
 
 **Merge / contamination-type flags** (the cell holds molecules of more than
 one cell). Removing these cells makes the count matrix purer.
 
-| Flag | Fires when (default) | Needs |
+| Flag | Fires when | Needs |
 | --- | --- | --- |
-| `merged_prior` | Two or more prior labels each supply at least `prior_merge_frac` (`0.2`) of the cell: two prior cells were joined. | a prior segmentation |
-| `admixed` | The second most frequent molecule cluster supplies at least `admixed_cluster_frac` (`0.3`) and at least `admixed_min_molecules` (`10`) of the cell's molecules: the cell's expression mixes two cell types (a heterotypic merge or contamination from a neighbour). | molecule clustering |
+| `merged_prior` | Two or more prior labels each supply at least `0.2` of the cell: two prior cells were joined. | a prior segmentation |
+| `admixed` | The second most frequent molecule cluster supplies at least `0.3` of the cell's molecules and at least `10` molecules: the cell's expression mixes two cell types (a heterotypic merge or contamination from a neighbour). | molecule clustering |
 
 A flag whose input is missing never fires (for example, no prior means no
-`fragment_prior` / `merged_prior`). All thresholds are configurable in
-[`[qc]`](configuration.md#qc); the run log prints the number of cells for
-each flag.
+`fragment_prior` / `merged_prior`). The thresholds are fixed: there is no
+`[qc]` config section (a config that still has one is rejected; see
+[Migrating from Julia](migrating.md#outputs)). The run log prints the number of
+cells for each flag.
+
+The "total of a prior label" in `fragment_prior` is that label's molecule
+count over the whole molecule table, noise molecules included, not just the
+molecules assigned to cells.
 
 What to expect, from a validation on benchmark simulations with ground truth
 and on five Xenium crops:
@@ -112,10 +118,61 @@ and on five Xenium crops:
   with small cells can lose a third of its cells; check per-type flag rates
   before filtering.
 
-In pandas, `flags = df["qc_flags"].fillna("")` (empty CSV fields read as NaN);
-then `df[~flags.str.contains("merged_prior|admixed")]` drops merge-type cells
+For filtering, `flags = df["qc_flags"].fillna("")` (empty CSV fields read as
+NaN); `df[~flags.str.contains("merged_prior|admixed")]` drops merge-type cells
 and `df[flags == ""]` keeps only cells without any flag. In R use
 `grepl("merged_prior|admixed", df$qc_flags)`.
+
+To use a different threshold, recompute the flags from the outputs; the
+molecule table and the cell statistics have everything the rules use. This
+pandas recipe reproduces `qc_flags` exactly with the default thresholds:
+
+```python
+import pandas as pd
+
+mols = pd.read_csv("segmentation/segmentation.csv", dtype={"cell": str})
+cells = pd.read_csv("segmentation/segmentation_cell_stats.csv",
+                    dtype={"cell": str}).set_index("cell")
+
+m = mols[mols["cell"] != "0"]            # the flags use assigned molecules
+n = m.groupby("cell").size()             # n_transcripts
+
+# Prior labels: per-cell counts and each label's total over the whole table
+# (noise included).
+p = m[m["prior_segmentation"] > 0]
+pc = (p.groupby(["cell", "prior_segmentation"]).size().rename("count")
+       .reset_index().sort_values(["cell", "prior_segmentation"]))
+totals = mols["prior_segmentation"].value_counts()
+share = pc["count"] / pc["cell"].map(n)
+
+# The dominant label (the smallest label on a tie, as the run breaks them).
+dominant = pc.loc[pc.groupby("cell")["count"].idxmax()].set_index("cell")
+fragment_prior = ((dominant["count"] / n.reindex(dominant.index) >= 0.5) &
+                  (dominant["count"] /
+                   dominant["prior_segmentation"].map(totals) < 0.5))
+merged_prior = share.ge(0.2).groupby(pc["cell"]).sum() >= 2
+
+# The second most frequent molecule cluster of each cell (0 when the cell
+# has a single cluster).
+cc = m.groupby(["cell", "cluster"]).size().rename("count").reset_index()
+cc["rank"] = cc.groupby("cell")["count"].rank(method="first", ascending=False)
+second = cc[cc["rank"] == 2].set_index("cell")["count"].reindex(n.index, fill_value=0)
+admixed = (second >= 10) & (second / n >= 0.3)
+
+qc_flags = pd.DataFrame({
+    "fragment_prior": fragment_prior.reindex(cells.index, fill_value=False),
+    "fragment_unstable": (cells["avg_assignment_confidence"] < 0.7),
+    "merged_prior": merged_prior.reindex(cells.index, fill_value=False),
+    "admixed": admixed.reindex(cells.index, fill_value=False),
+}).astype(bool)
+qc_flags = qc_flags.apply(lambda row: ";".join(qc_flags.columns[row.values]), axis=1)
+```
+
+Change the numbers in the thresholds to your own. Without a prior there is no
+`prior_segmentation` column (and no `fragment_prior` / `merged_prior`); without
+molecule clustering (`--cluster-method none`) there is no `cluster` column
+(and no `admixed`). `avg_assignment_confidence` is missing when the run stores
+no assignment history.
 
 ### `segmentation_polygons_2d.json`
 
@@ -237,7 +294,7 @@ styles:
 {
  "format": "baysor-components",
  "version": 1,
- "units": "input coordinate units after --coordinate-scale (micrometres on every documented platform)",
+ "units": "input coordinate units after coordinate_scale (micrometres on every documented platform)",
  "n_molecules": 1179804,
  "n_components": 2,
  "parameters": {"gap": 150.0, "base_bin": 16.0, "max_bins": 4194304, "tissue_fraction": 0.025,
@@ -268,7 +325,7 @@ styles:
 Components are numbered 1, 2, ... by decreasing number of molecules (ties:
 the component whose tissue starts first in row-major order). Coordinates,
 distances and areas are in the input's coordinate units (after
-`--coordinate-scale`). Bounding boxes are `[x_min, y_min, x_max, y_max]` at
+`[molecules] coordinate_scale`). Bounding boxes are `[x_min, y_min, x_max, y_max]` at
 bin resolution; `tissue_bbox` covers the component's tissue bins,
 `molecule_bbox` every bin with molecules assigned to it. `dense_pieces` counts
 the pieces the component falls apart into at `dense_threshold` (more than one:
@@ -511,7 +568,7 @@ run` (`--resume`).
 | --- | --- |
 | `cell`, `gene`, `ncv_color` | UTF-8 string |
 | `x`, `y`, `z`, `confidence`, `assignment_confidence` | float64 |
-| `cluster`, `component` (split runs, before `is_noise`) | int32 |
+| `cluster`, `prior_segmentation`, `component` (split runs, before `is_noise`) | int32 |
 | `is_noise` | boolean |
 
 The same conditional-column rules apply. Use legacy output for Xenium

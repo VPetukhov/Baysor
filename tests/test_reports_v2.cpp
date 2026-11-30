@@ -843,28 +843,34 @@ TEST(SvgCharts, HistogramBinsAndCharts) {
 }
 
 // ===========================================================================
-// Options: --image and [plotting.images]
+// Options: --image (the images are CLI-only; there is no config section)
 // ===========================================================================
 
-TEST(ReportOptions, ConfigImagesAndDump) {
+TEST(ReportOptions, ImageOptionsAndDump) {
     TempDir tmp("report_opts");
+    // [plotting] keeps the registration values; the images themselves have no
+    // config key and are given with --image only.
     const auto cfg = tmp.write("c.toml",
-                               "[plotting]\nimage_pixel_size = 0.25\nimage_origin_x = -10.5\nimage_origin_y = 3\n"
-                               "[plotting.images]\nmembrane = \"/a/m.tif\"\ndapi = \"/a/d.tif\"\n");
+                               "[plotting]\nimage_pixel_size = 0.25\nimage_origin_x = -10.5\nimage_origin_y = 3\n");
     auto opts = baysor::load_config(cfg);
-    ASSERT_EQ(opts.plotting.images.size(), 2u);
-    EXPECT_EQ(opts.plotting.images[0], (std::pair<std::string, std::string>{"dapi", "/a/d.tif"}));
+    EXPECT_TRUE(opts.plotting.images.empty());
     EXPECT_DOUBLE_EQ(opts.plotting.image_pixel_size, 0.25);
+    opts.plotting.images = {{"dapi", "/a/d.tif"}, {"membrane", "/a/m.tif"}};
     const auto specs = baysor::stain_specs_from_options(opts.plotting);
     ASSERT_EQ(specs.size(), 2u);
     EXPECT_EQ(specs[1].name, "membrane");
     EXPECT_DOUBLE_EQ(specs[1].origin_x_um, -10.5);
     EXPECT_DOUBLE_EQ(specs[1].origin_y_um, 3.0);
 
-    // The dump round-trips the images; without images it has no image keys.
+    // The dump records the registration, not the images; without images it
+    // has no image keys.
     baysor::save_params_toml(opts, "cmd", tmp.file("dump.toml"));
+    const std::string dump = baysor_test::read_text_file(tmp.file("dump.toml"));
+    EXPECT_NE(dump.find("image_pixel_size = 0.25\n"), std::string::npos) << dump;
+    EXPECT_EQ(dump.find("[plotting.images]"), std::string::npos) << dump;
+    // And the dump reads back: [plotting.images] is not a config section.
     const auto back = baysor::load_config(tmp.file("dump.toml"));
-    EXPECT_EQ(back.plotting.images, opts.plotting.images);
+    EXPECT_TRUE(back.plotting.images.empty());
     EXPECT_DOUBLE_EQ(back.plotting.image_origin_x, -10.5);
     // Registration values keep full precision in the dump.
     opts.plotting.image_origin_x = -3108.923657188209;
@@ -878,8 +884,10 @@ TEST(ReportOptions, ConfigImagesAndDump) {
     no_px.images = {{"dapi", "/a/d.tif"}};
     EXPECT_THROW(baysor::stain_specs_from_options(no_px), std::invalid_argument);
     EXPECT_TRUE(baysor::stain_specs_from_options(baysor::PlottingOptions{}).empty());
-    const auto bad = tmp.write("bad.toml", "[plotting.images]\ndapi = \"\"\n");
-    EXPECT_THROW(baysor::load_config(bad), std::runtime_error);
+    // [plotting.images] is an unknown section.
+    const auto bad = tmp.write("bad.toml", "[plotting.images]\ndapi = \"/a/d.tif\"\n");
+    EXPECT_THROW_MSG(baysor::load_config(bad), std::runtime_error,
+                     "Unknown config section [plotting.images]");
 }
 
 // ===========================================================================

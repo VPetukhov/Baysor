@@ -307,6 +307,83 @@ private:
     std::vector<float> values_;
 };
 
+/// The rows of one piece's count (or expected-count) fragments, merged in cell
+/// order. `sum` combines the rows of several versions of a cell (expected
+/// counts); without it the last row wins, as the dense merge did. One row per
+/// source is held at a time, so the merge costs a few gene rows, not a piece's
+/// matrix.
+class FragmentCountMatrixRows : public CountMatrixRowSource {
+public:
+    FragmentCountMatrixRows(const std::string& dir, const std::vector<int>& chunk_ids,
+                       const char* magic, const std::vector<std::uint64_t>& fingerprints,
+                       bool sum) : sum_(sum) {
+        readers_.reserve(chunk_ids.size());
+        for (std::size_t i = 0; i < chunk_ids.size(); ++i) {
+            readers_.push_back(std::make_unique<MatrixFragment>(
+                std::string(magic) == std::string(kCountsMagic)
+                    ? chunk_final_counts_path(dir, chunk_ids[i])
+                    : chunk_final_expected_path(dir, chunk_ids[i]),
+                magic, fingerprints[i]));
+            if (readers_.back()->next()) {
+                heap_.push(Item{readers_.back()->cell(), static_cast<int>(i)});
+            }
+        }
+    }
+
+    bool next() override {
+        if (heap_.empty()) return false;
+        const std::int32_t cell = heap_.top().cell;
+        struct Active {
+            int reader = 0;
+            std::vector<std::int32_t> genes;
+            std::vector<float> values;
+        };
+        std::vector<Active> active;
+        while (!heap_.empty() && heap_.top().cell == cell) {
+            const int r = heap_.top().reader;
+            heap_.pop();
+            MatrixFragment& fragment = *readers_[static_cast<std::size_t>(r)];
+            active.push_back(Active{r, fragment.genes(), fragment.values()});
+            if (fragment.next()) heap_.push(Item{fragment.cell(), r});
+        }
+        std::sort(active.begin(), active.end(),
+                  [](const Active& a, const Active& b) { return a.reader < b.reader; });
+        std::map<std::int32_t, float> merged;
+        for (const auto& fragment : active) {
+            for (std::size_t i = 0; i < fragment.genes.size(); ++i) {
+                if (sum_) {
+                    merged[fragment.genes[i]] += fragment.values[i];
+                } else {
+                    merged[fragment.genes[i]] = fragment.values[i];
+                }
+            }
+        }
+        row_.cell = cell;
+        row_.genes.clear();
+        row_.values.clear();
+        row_.genes.reserve(merged.size());
+        row_.values.reserve(merged.size());
+        for (const auto& [gene, value] : merged) {
+            row_.genes.push_back(gene);
+            row_.values.push_back(value);
+        }
+        return true;
+    }
+
+    const CountMatrixRow& row() const override { return row_; }
+
+private:
+    struct Item {
+        std::int32_t cell = 0;
+        int reader = 0;
+        bool operator>(const Item& other) const { return cell > other.cell; }
+    };
+    bool sum_ = false;
+    std::vector<std::unique_ptr<MatrixFragment>> readers_;
+    std::priority_queue<Item, std::vector<Item>, std::greater<Item>> heap_;
+    CountMatrixRow row_;
+};
+
 // ============================================================================
 // Paths
 // ============================================================================
@@ -346,7 +423,6 @@ int run_output_stage(const ChunkFinalizeOptions& options, MoleculeData& data,
     in.n_cells = n_cells;
     in.n_cell_names = n_cells;
     in.prior_totals = &prior_totals;
-    in.qc = options.qc;
     in.output_style = options.output_style;
     in.polygon_format = options.polygon_format;
     in.count_matrix_format = options.count_matrix_format;
@@ -878,16 +954,17 @@ public:
     virtual ~MoleculeTableWriter() = default;
     virtual void add(std::int32_t cell, int gene, double x, double y, double z, double confidence,
                      int cluster, const std::array<char, 7>& color, double ac,
-                     std::uint64_t transcript_id) = 0;
+                     std::uint64_t transcript_id, std::int32_t prior) = 0;
     virtual void finish() = 0;
 };
 
 class CsvMoleculeWriter : public MoleculeTableWriter {
 public:
     CsvMoleculeWriter(const std::string& path, const std::vector<std::string>& genes, bool has_z,
-                      bool has_cluster, bool has_color, bool has_ac, bool has_tid)
+                      bool has_cluster, bool has_color, bool has_ac, bool has_tid,
+                      bool has_prior)
         : path_(path), genes_(genes), has_z_(has_z), has_cluster_(has_cluster),
-          has_color_(has_color), has_ac_(has_ac), has_tid_(has_tid) {
+          has_color_(has_color), has_ac_(has_ac), has_tid_(has_tid), has_prior_(has_prior) {
         tmp_ = path + ".tmp";
         out_.open(tmp_, std::ios::binary);
         if (!out_) throw std::runtime_error("chunk finalize: cannot write '" + tmp_ + "'");
@@ -898,12 +975,13 @@ public:
         if (has_cluster_) out_ << ",cluster";
         if (has_color_) out_ << ",ncv_color";
         if (has_ac_) out_ << ",assignment_confidence";
+        if (has_prior_) out_ << ",prior_segmentation";
         out_ << ",is_noise\n";
     }
 
     void add(std::int32_t cell, int gene, double x, double y, double z, double confidence,
              int cluster, const std::array<char, 7>& color, double ac,
-             std::uint64_t transcript_id) override {
+             std::uint64_t transcript_id, std::int32_t prior) override {
         const std::string name = (gene > 0 && gene <= static_cast<int>(genes_.size()))
                                      ? genes_[static_cast<std::size_t>(gene - 1)]
                                      : std::to_string(gene);
@@ -914,6 +992,7 @@ public:
         if (has_cluster_) out_ << ',' << cluster;
         if (has_color_) out_ << ',' << std::string_view(color.data(), color.size());
         if (has_ac_) out_ << ',' << ac;
+        if (has_prior_) out_ << ',' << prior;
         if (has_tid_) out_ << ',' << (cell == 0 ? "true" : "false") << '\n';
         else out_ << ',' << (cell == 0 ? 1 : 0) << '\n';
     }
@@ -936,15 +1015,17 @@ private:
     bool has_color_ = false;
     bool has_ac_ = false;
     bool has_tid_ = false;
+    bool has_prior_ = false;
     std::ofstream out_;
 };
 
 class ParquetMoleculeWriter : public MoleculeTableWriter {
 public:
     ParquetMoleculeWriter(const std::string& path, const std::vector<std::string>& genes, bool has_z,
-                          bool has_cluster, bool has_color, bool has_ac, bool has_tid)
+                          bool has_cluster, bool has_color, bool has_ac, bool has_tid,
+                          bool has_prior)
         : path_(path), genes_(genes), has_z_(has_z), has_cluster_(has_cluster),
-          has_color_(has_color), has_ac_(has_ac), has_tid_(has_tid) {
+          has_color_(has_color), has_ac_(has_ac), has_tid_(has_tid), has_prior_(has_prior) {
         std::vector<std::shared_ptr<arrow::Field>> fields;
         if (has_tid_) fields.push_back(arrow::field("transcript_id", arrow::uint64()));
         fields.push_back(arrow::field("cell", arrow::utf8()));
@@ -956,6 +1037,7 @@ public:
         if (has_cluster_) fields.push_back(arrow::field("cluster", arrow::int32()));
         if (has_color_) fields.push_back(arrow::field("ncv_color", arrow::utf8()));
         if (has_ac_) fields.push_back(arrow::field("assignment_confidence", arrow::float64()));
+        if (has_prior_) fields.push_back(arrow::field("prior_segmentation", arrow::int32()));
         fields.push_back(arrow::field("is_noise", arrow::boolean()));
         schema_ = std::make_shared<arrow::Schema>(fields);
         tmp_ = path + ".tmp";
@@ -970,7 +1052,7 @@ public:
 
     void add(std::int32_t cell, int gene, double x, double y, double z, double confidence,
              int cluster, const std::array<char, 7>& color, double ac,
-             std::uint64_t transcript_id) override {
+             std::uint64_t transcript_id, std::int32_t prior) override {
         const std::string name = (gene > 0 && gene <= static_cast<int>(genes_.size()))
                                      ? genes_[static_cast<std::size_t>(gene - 1)]
                                      : std::to_string(gene);
@@ -984,6 +1066,7 @@ public:
         if (has_cluster_) check(cluster_.Append(cluster));
         if (has_color_) check(color_.Append(color.data(), static_cast<std::int32_t>(color.size())));
         if (has_ac_) check(ac_.Append(ac));
+        if (has_prior_) check(prior_.Append(prior));
         check(noise_.Append(cell == 0));
         if (++buffered_ >= 65536) flush();
     }
@@ -1013,6 +1096,7 @@ private:
         cluster_.Reset();
         color_.Reset();
         ac_.Reset();
+        prior_.Reset();
         noise_.Reset();
         tid_.Reset();
     }
@@ -1030,6 +1114,7 @@ private:
         if (has_cluster_) arrays.push_back(*cluster_.Finish());
         if (has_color_) arrays.push_back(*color_.Finish());
         if (has_ac_) arrays.push_back(*ac_.Finish());
+        if (has_prior_) arrays.push_back(*prior_.Finish());
         arrays.push_back(*noise_.Finish());
         auto batch = arrow::RecordBatch::Make(schema_, buffered_, arrays);
         check(writer_->WriteRecordBatch(*batch));
@@ -1044,12 +1129,13 @@ private:
     bool has_color_ = false;
     bool has_ac_ = false;
     bool has_tid_ = false;
+    bool has_prior_ = false;
     std::shared_ptr<arrow::Schema> schema_;
     std::shared_ptr<arrow::io::FileOutputStream> sink_;
     std::unique_ptr<parquet::arrow::FileWriter> writer_;
     arrow::StringBuilder cell_builder_, gene_builder_, color_;
     arrow::DoubleBuilder x_, y_, z_, confidence_, ac_;
-    arrow::Int32Builder cluster_;
+    arrow::Int32Builder cluster_, prior_;
     arrow::BooleanBuilder noise_;
     arrow::UInt64Builder tid_;
     std::int64_t buffered_ = 0;
@@ -1062,6 +1148,7 @@ void write_molecule_table(const std::string& dir, const ChunkStoreMeta& meta,
     const bool parquet = options.output_style == OutputStyle::Parquet;
     const bool has_z = component.is_3d;
     const bool has_tid = (meta.flags & kChunkHasTranscriptId) != 0;
+    const bool has_prior = (meta.flags & kChunkHasPrior) != 0;
     // The molecule table's `cluster` column is the molecule clustering's, as in
     // a run without --plot (the input cluster column is not printed).
     const ChunkSegMeta first =
@@ -1074,11 +1161,11 @@ void write_molecule_table(const std::string& dir, const ChunkStoreMeta& meta,
     if (parquet) {
         writer = std::make_unique<ParquetMoleculeWriter>(options.paths.segmented_df,
                                                          component.gene_names, has_z, has_cluster,
-                                                         has_color, has_ac, has_tid);
+                                                         has_color, has_ac, has_tid, has_prior);
     } else {
         writer = std::make_unique<CsvMoleculeWriter>(options.paths.segmented_df,
                                                      component.gene_names, has_z, has_cluster,
-                                                     has_color, has_ac, has_tid);
+                                                     has_color, has_ac, has_tid, has_prior);
     }
     MoleculeTableStream stream(dir, chunk_ids);
     std::int64_t rows = 0;
@@ -1088,7 +1175,8 @@ void write_molecule_table(const std::string& dir, const ChunkStoreMeta& meta,
         writer->add(stream.cell(), row.gene, row.x, row.y, has_z ? row.z : 0.0, mol.confidence,
                     has_cluster ? mol.cluster : 0, mol.ncv_color,
                     has_ac ? mol.assignment_confidence : 0.0,
-                    has_tid ? row.transcript_id : 0);
+                    has_tid ? row.transcript_id : 0,
+                    has_prior ? row.prior : 0);
         ++rows;
     }
     writer->finish();
@@ -1183,7 +1271,7 @@ std::vector<std::string> write_cell_stats(const std::string& dir,
     }
     QcFlagSummary qc_summary;
     const std::vector<std::string> qc_flags =
-        compute_qc_flags(qc_cells, options.qc, prior_totals, &qc_summary);
+        compute_qc_flags(qc_cells, prior_totals, &qc_summary);
     spdlog::info("QC flags: {}/{} cells flagged", qc_summary.n_flagged_cells, qc_summary.n_cells);
     std::vector<std::string> names(static_cast<std::size_t>(n_cells));
     for (int i = 0; i < n_cells; ++i) names[static_cast<std::size_t>(i)] = "cell_" + std::to_string(i + 1);
@@ -1214,108 +1302,60 @@ void write_count_matrices(const std::string& dir, const ChunkStoreComponent& com
         }
         fingerprints.push_back(marker.value("fingerprint", std::uint64_t{0}));
     }
-    // The counts: one row per cell, from the chunk that keeps it.
-    CountMatrix counts(n_cells, n_genes);
-    {
-        Eigen::VectorXi sizes = Eigen::VectorXi::Zero(n_cells);
-        for (std::size_t ci = 0; ci < chunk_ids.size(); ++ci) {
-            MatrixFragment fragment(chunk_final_counts_path(dir, chunk_ids[ci]), kCountsMagic,
-                                    fingerprints[ci]);
-            while (fragment.next()) {
-                sizes[static_cast<Eigen::Index>(fragment.cell() - 1)] +=
-                    static_cast<int>(fragment.genes().size());
-            }
-        }
-        counts.reserve(sizes);
-        for (std::size_t ci = 0; ci < chunk_ids.size(); ++ci) {
-            MatrixFragment fragment(chunk_final_counts_path(dir, chunk_ids[ci]), kCountsMagic,
-                                    fingerprints[ci]);
-            while (fragment.next()) {
-                const Eigen::Index cell = fragment.cell() - 1;
-                for (std::size_t i = 0; i < fragment.genes().size(); ++i) {
-                    counts.insertBackUncompressed(cell, fragment.genes()[i]) =
-                        fragment.values()[i];
-                }
-            }
-        }
-        counts.makeCompressed();
-    }
-    std::optional<CountMatrix> expected;
+    bool has_expected = false;
     if (!chunk_ids.empty()) {
         const ChunkSegMeta first = read_chunk_seg_meta(chunk_seg_path(dir, chunk_ids.front()));
-        if ((first.flags & kSegHasExpectedCounts) != 0) {
-            Eigen::VectorXi sizes = Eigen::VectorXi::Zero(n_cells);
-            for (std::size_t ci = 0; ci < chunk_ids.size(); ++ci) {
-                MatrixFragment fragment(chunk_final_expected_path(dir, chunk_ids[ci]),
-                                        kExpectedMagic, fingerprints[ci]);
-                while (fragment.next()) {
-                    sizes[static_cast<Eigen::Index>(fragment.cell() - 1)] +=
-                        static_cast<int>(fragment.genes().size());
-                }
-            }
-            CountMatrix matrix(n_cells, n_genes);
-            matrix.reserve(sizes);
-            // A k-way merge by cell: several versions of a cell contribute.
-            std::vector<std::unique_ptr<MatrixFragment>> readers;
-            for (std::size_t ci = 0; ci < chunk_ids.size(); ++ci) {
-                readers.push_back(std::make_unique<MatrixFragment>(
-                    chunk_final_expected_path(dir, chunk_ids[ci]), kExpectedMagic,
-                    fingerprints[ci]));
-            }
-            std::vector<int> current(static_cast<std::size_t>(chunk_ids.size()), 0);
-            std::vector<char> valid(static_cast<std::size_t>(chunk_ids.size()), 0);
-            for (std::size_t r = 0; r < readers.size(); ++r) {
-                valid[r] = readers[r]->next() ? 1 : 0;
-                if (valid[r]) current[r] = readers[r]->cell();
-            }
-            while (true) {
-                std::int32_t cell = std::numeric_limits<std::int32_t>::max();
-                for (std::size_t r = 0; r < readers.size(); ++r) {
-                    if (valid[r]) cell = std::min(cell, current[r]);
-                }
-                if (cell == std::numeric_limits<std::int32_t>::max()) break;
-                // Sum the rows of this cell (gene ascending).
-                std::map<std::int32_t, float> sums;
-                for (std::size_t r = 0; r < readers.size(); ++r) {
-                    if (!valid[r] || current[r] != cell) continue;
-                    const auto& genes = readers[r]->genes();
-                    const auto& values = readers[r]->values();
-                    for (std::size_t i = 0; i < genes.size(); ++i) sums[genes[i]] += values[i];
-                    valid[r] = readers[r]->next() ? 1 : 0;
-                    if (valid[r]) current[r] = readers[r]->cell();
-                }
-                for (const auto& [gene, value] : sums) {
-                    matrix.insertBackUncompressed(static_cast<Eigen::Index>(cell - 1), gene) =
-                        value;
-                }
-            }
-            matrix.makeCompressed();
-            expected = std::move(matrix);
-        }
+        has_expected = (first.flags & kSegHasExpectedCounts) != 0;
     }
+    auto counts_rows = [&]() {
+        return std::make_unique<FragmentCountMatrixRows>(dir, chunk_ids, kCountsMagic, fingerprints,
+                                                    /*sum=*/false);
+    };
+    auto expected_rows = [&]() {
+        return std::make_unique<FragmentCountMatrixRows>(dir, chunk_ids, kExpectedMagic, fingerprints,
+                                                    /*sum=*/true);
+    };
+    auto count_nnz = [](CountMatrixRowSource& rows) {
+        std::int64_t nnz = 0;
+        while (rows.next()) nnz += static_cast<std::int64_t>(rows.row().genes.size());
+        return nnz;
+    };
     std::vector<std::string> names(static_cast<std::size_t>(n_cells));
-    for (int i = 0; i < n_cells; ++i) names[static_cast<std::size_t>(i)] = "cell_" + std::to_string(i + 1);
+    for (int i = 0; i < n_cells; ++i) {
+        names[static_cast<std::size_t>(i)] = "cell_" + std::to_string(i + 1);
+    }
     if (options.output_style == OutputStyle::Parquet) {
-        if (expected) {
-            save_matrix_to_10x_h5(*expected, component.gene_names, names,
-                                  options.paths.counts_expected, /*integer_values=*/false);
+        if (has_expected) {
+            auto expected = expected_rows();
+            const std::int64_t nnz = count_nnz(*expected);
+            auto expected_again = expected_rows();
+            save_matrix_rows_to_10x_h5(*expected_again, nnz, n_cells, n_genes,
+                                       component.gene_names, names,
+                                       options.paths.counts_expected,
+                                       /*integer_values=*/false);
         }
-        save_matrix_to_10x_h5(counts, component.gene_names, names, options.paths.counts);
+        auto counts = counts_rows();
+        const std::int64_t nnz = count_nnz(*counts);
+        auto counts_again = counts_rows();
+        save_matrix_rows_to_10x_h5(*counts_again, nnz, n_cells, n_genes, component.gene_names,
+                                   names, options.paths.counts);
     } else if (options.count_matrix_format == "tsv") {
-        if (expected) {
-            Eigen::SparseMatrix<double, Eigen::RowMajor, std::int64_t> m =
-                expected->cast<double>();
-            save_matrix_to_tsv(m, component.gene_names, names, options.paths.counts_expected);
+        if (has_expected) {
+            auto expected = expected_rows();
+            save_matrix_rows_to_tsv(*expected, n_cells, n_genes, component.gene_names, names,
+                                    options.paths.counts_expected);
         }
-        Eigen::SparseMatrix<double, Eigen::RowMajor, std::int64_t> m = counts.cast<double>();
-        save_matrix_to_tsv(m, component.gene_names, names, options.paths.counts);
+        auto counts = counts_rows();
+        save_matrix_rows_to_tsv(*counts, n_cells, n_genes, component.gene_names, names,
+                                options.paths.counts);
     } else {
         LoomColAttrs col_attrs;
         col_attrs["qc_flags"] = qc_flags;
-        LoomLayersT<std::int64_t> layers;
-        if (expected) layers.emplace_back("expected", &*expected);
-        save_matrix_to_loom(counts, component.gene_names, names, options.paths.counts, col_attrs,
-                            layers);
+        auto counts = counts_rows();
+        std::unique_ptr<FragmentCountMatrixRows> expected;
+        if (has_expected) expected = expected_rows();
+        save_matrix_rows_to_loom(*counts, expected.get(), n_cells, n_genes,
+                                 component.gene_names, names, options.paths.counts, col_attrs);
     }
 }
 

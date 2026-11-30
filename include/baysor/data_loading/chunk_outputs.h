@@ -38,7 +38,6 @@ struct ChunkFinalizeOptions {
     OutputStyle output_style = OutputStyle::Legacy;
     std::string polygon_format = "FeatureCollection";
     std::string count_matrix_format;
-    QcOptions qc;
     int max_z_slices = 10;
     bool plot = false;
     /// `--resume`: keep the fragments and the stitch of an earlier run whose

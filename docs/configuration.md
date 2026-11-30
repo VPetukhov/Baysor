@@ -47,10 +47,10 @@ for a template listing every key with its default.
 Missing keys keep their defaults. Use `key = value` lines in the sections
 below; quote strings and use `true` / `false` for booleans. `#` starts a
 comment. Invalid numeric or boolean values cause an error. Unknown sections
-and keys are reported with a warning and a did-you-mean suggestion (dashed
-Julia-era keys such as `min-molecules-per-cell` are matched against
-`min_molecules_per_cell`); pass `--strict-config` to turn the warning into an
-error. See [Unknown sections and keys](#unknown-sections-and-keys).
+and keys are an error with a did-you-mean suggestion (dashed Julia-era keys
+such as `min-molecules-per-cell` are matched against
+`min_molecules_per_cell`). See
+[Unknown sections and keys](#unknown-sections-and-keys).
 
 Derived defaults use integer division and `m = max(min_molecules_per_cell, 3)`.
 
@@ -82,8 +82,8 @@ Use `[molecules]` in new configs. `[data]` is an alias; if both are present,
 | `y_min`, `y_max` | float | −∞, +∞ | Crop in y. |
 | `z_min`, `z_max` | float | −∞, +∞ | Crop in z. |
 | `min_molecules_per_segment` | int | `0` | Prior segment threshold; `0` = `max(m / 4, 2)`. Prefer this key in `[prior]`. |
-| `coordinate_scale` | float | `1` | Micrometres per x/y unit of the input, applied on loading (e.g. the CosMx pixel size); `--coordinate-scale`. Coordinate bounds and the scale are in micrometres. Written to the params dump only when not `1`. |
-| `z_coordinate_scale` | float | `1` | Multiplier for z only, before bounds/crop; `--z-coordinate-scale`. Presets use CosMx 0.8 µm and MERSCOPE 1.5 µm per plane. Set `1` for already-micron z. Written only when not `1`. |
+| `coordinate_scale` | float | `1` | Micrometres per x/y unit of the input, applied on loading (e.g. the CosMx pixel size). Config only: there is no CLI flag. Coordinate bounds and the scale are in micrometres. Written to the params dump only when not `1`. |
+| `z_coordinate_scale` | float | `1` | Multiplier for z only, before bounds/crop. Config only: there is no CLI flag; the presets set CosMx 0.8 µm and MERSCOPE 1.5 µm per plane. Set `1` for already-micron z. Written only when not `1`. |
 
 ## `[segmentation]`
 
@@ -137,31 +137,12 @@ the compatibility forms above; explicit CLI flags override both.
 | `image_pixel_size` | float | `0` | Pixel size of the [stain images](reports.md#stain-images), µm; required with images. |
 | `image_origin_x`, `image_origin_y` | float | `0` | Molecule coordinates of the stain-image corner (pixel 0,0). |
 
-## `[plotting.images]`
+## QC flags
 
-Stain images for the HTML reports, one `name = "path"` line per image (shown
-in name order); see [Stain images](reports.md#stain-images). `--image` on the
-command line replaces this list.
-
-## `[qc]`
-
-Thresholds for the per-cell `qc_flags` column (see
-[QC flags](output_files.md#qc-flags)). The flags never change segmentation.
-
-| Key | Type | Default | Meaning |
-| --- | --- | --- | --- |
-| `prior_dominant_frac` | float | `0.5` | `fragment_prior`: minimum share of the cell's molecules from its dominant prior label. |
-| `prior_split_share` | float | `0.5` | `fragment_prior`: fires when the cell holds less than this share of that label's molecules. |
-| `unstable_confidence` | float | `0.7` | `fragment_unstable`: fires when `avg_assignment_confidence` is below this. |
-| `prior_merge_frac` | float | `0.2` | `merged_prior`: a prior label counts at this per-cell share; two or more labels fire the flag. |
-| `admixed_cluster_frac` | float | `0.3` | `admixed`: minimum share of the cell's molecules in its second most frequent molecule cluster. |
-| `admixed_min_molecules` | int | `10` | `admixed`: minimum number of molecules in that second cluster. |
-| `separator` | string | `";"` | Separator joining flag names in `qc_flags`. |
-
-These keys are only written to the params dump when at least one differs from
-its default, so runs that leave `[qc]` untouched keep byte-identical dumps. They
-are not part of the [`--resume`](checkpoints.md#resume) parameter check: a
-resumed run may change them.
+There is no `[qc]` config section. The per-cell `qc_flags` thresholds are fixed
+(see [QC flags](output_files.md#qc-flags) for the rules and a pandas recipe that
+recomputes all four flags from the outputs at other thresholds). A config that
+still has a `[qc]` section is rejected as an unknown section.
 
 A run records config values and its invocation in
 [`segmentation_params.dump.toml`](output_files.md#segmentation_paramsdumptoml)
@@ -179,15 +160,15 @@ loading. It never changes the segmentation.
 | `gap` | float | `150` | Pieces whose tissue comes closer than this (coordinate units) are one component; `--component-gap`. |
 | `mask` | bool | `true` | Remove the sparse molecules of an ambient-RNA cloud from the tissue map before the pieces are linked, and ignore pieces without dense tissue (see [tissue pieces](resources.md#tissue-pieces)); `--no-component-mask` sets `false`. |
 
-Like `[qc]`, the section is written to the params dump only when a key differs
-from its default.
+The section is written to the params dump only when a key differs from its
+default.
 
 ## `[chunks]`
 
 [Chunks of a tissue piece](resources.md#chunks) that is larger than the chunk
 cap. A run above the cap plans the chunks, writes the store, fits the
-parameters the chunks share and segments every chunk; stitching the chunks and
-writing the merged outputs are the next steps of the chunked path.
+parameters the chunks share, segments every chunk, stitches the cells that
+cross a seam and writes the piece's merged outputs.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -209,9 +190,9 @@ differs from its default.
 
 ## Unknown sections and keys
 
-A config that names a section or key Baysor does not know is reported on
-`stderr` and in the log with a did-you-mean suggestion, so a migrated or
-misspelled key cannot be dropped silently:
+A config that names a section or key Baysor does not know stops the run with
+an error that names the section or key and suggests the closest known name, so
+a migrated or misspelled key cannot be dropped silently:
 
 ```text
 Unknown config key 'min-molecules-per-cell' in [data]; did you mean 'min_molecules_per_cell'?
@@ -219,7 +200,8 @@ Unknown config key 'min-molecules-per-cell' in [data]; did you mean 'min_molecul
 
 Dashed Julia-era keys are matched after replacing `-` with `_`, and an unknown
 section is matched against the known sections (`[data]`, `[molecules]`,
-`[segmentation]`, `[prior]`, `[plotting]`, `[plotting.images]`, `[qc]`,
-`[components]`). Pass
-`--strict-config` to make an unknown section or key an error instead. The
-`[plotting.images]` keys are free-form image names and are never checked.
+`[segmentation]`, `[prior]`, `[plotting]`, `[components]`, `[chunks]`).
+Removed sections are not accepted: a `[qc]` section (QC thresholds are
+fixed, see above) and a `[plotting.images]` section (stain images are
+passed with `--image`, see [Stain images](reports.md#stain-images)) both
+stop the run as unknown sections.

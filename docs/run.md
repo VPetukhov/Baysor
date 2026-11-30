@@ -34,13 +34,14 @@ absolute value.
 
 A run needs a positive `-m` and either an explicit scale or a usable prior.
 Use a [preview](preview.md) or a small crop to check the data and parameters
-before a full run; [`--crop auto`](#large-datasets-and-resources) picks a
-representative crop for you, and `--dry-run` predicts the resources it needs.
+before a full run; [`--crop auto`](resources.md#choosing-a-crop-automatically-crop-auto)
+picks a representative window, and `--dry-run` predicts the resources it needs.
 CSV (including gzip/zstd) and Parquet apply crops and static filters while
 reading bounded batches; the whole table is not held in memory. Known
 coordinate bounds avoid the extra auto-crop scan. Platform presets use
-micrometres for all three axes; `--z-coordinate-scale` overrides z-plane
-spacing independently of the x/y `--coordinate-scale`.
+micrometres for all three axes; the `[molecules] z_coordinate_scale` and
+`coordinate_scale` config keys override the z-plane spacing and the x/y scale
+independently (see [z coordinates](platforms.md#z-coordinates-in-micrometres)).
 
 Baysor validates the input columns before segmentation. A few broken rows are
 dropped with a warning; many broken rows stop the run with an error that names
@@ -330,21 +331,19 @@ segmenting anything. Every real run logs the same estimate after loading, and
 warns (with remedies) when the prediction does not fit into the available
 memory or the cgroup limit.
 
-To try parameters before a full run, crop automatically to a representative
-window that is dense, inside tissue and has a gene composition close to the
-whole dataset:
+To compare scale, minimum-molecule, prior-confidence or clustering settings
+before a full run, segment a representative crop:
 
 ```bash
-baysor run -m 50 -s 4.3 --crop auto molecules.parquet :prior      # ~150,000 molecules
-baysor run -m 50 -s 4.3 --crop auto:40000 molecules.parquet :prior
+baysor run -m 50 -s 4.3 --prior-segmentation-confidence 0.5 \
+  --crop auto molecules.parquet :prior
 ```
 
-The chosen bounds are logged and written into `segmentation_params.dump.toml`,
-so the same run can be reproduced with explicit `--x-min/--x-max/--y-min/--y-max`
-flags. `--crop auto` works in 2D and 3D, respects the input filters and crops a
-prior consistently; a resumed run (`--resume`) reuses the window of its
-checkpoint. See [Large datasets and resources](resources.md) for the
-model, its accuracy, the crop algorithm and examples.
+Inspect the crop, choose the parameters, then run the full input **without
+`--crop`**. `--crop auto:N` requests another approximate target size. The
+selected bounds are logged and saved in the parameter dump; `--resume` reuses
+the checkpoint's bounds. See [Choosing a crop automatically](resources.md#choosing-a-crop-automatically-crop-auto)
+for how the selection works, how to reuse its bounds, and its limitations.
 
 For all options and defaults, see the [CLI reference](cli.md) or run
 `baysor run --help`.

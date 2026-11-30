@@ -430,7 +430,7 @@ TEST(PlatformLayering, ConfigOnTopOfPreset) {
     baysor::apply_platform_preset(p, base);
     // A [prior] section without `type` keeps the preset prior.
     const auto cfg = tmp.write("c.toml", "[molecules]\nmin_qv = 30\n\n[prior]\nunassigned_label = \"X\"\n");
-    const auto opts = baysor::load_config(cfg, false, base);
+    const auto opts = baysor::load_config(cfg, base);
     EXPECT_EQ(opts.molecules.min_qv, 30.0);
     EXPECT_EQ(opts.molecules.x_col, "x_location");
     EXPECT_EQ(opts.molecules.min_molecules_per_cell, 50);
@@ -441,13 +441,13 @@ TEST(PlatformLayering, ConfigOnTopOfPreset) {
     EXPECT_EQ(baysor::load_config(cfg).prior.type, baysor::PriorInputType::None);
     // `type = "none"` drops the preset prior.
     const auto none = tmp.write("n.toml", "[prior]\ntype = \"none\"\n");
-    EXPECT_EQ(baysor::load_config(none, false, base).prior.type, baysor::PriorInputType::None);
+    EXPECT_EQ(baysor::load_config(none, base).prior.type, baysor::PriorInputType::None);
 }
 
 TEST(PlatformLayering, CoordinateScaleAndFovColumnInConfigAndDump) {
     TempDir tmp("platform_dump");
     const auto cfg = tmp.write("c.toml", "[molecules]\ncoordinate_scale = 0.12028\n\n[prior]\nfov_column = \"fov\"\n");
-    const auto opts = baysor::load_config(cfg, true);
+    const auto opts = baysor::load_config(cfg);
     EXPECT_DOUBLE_EQ(opts.molecules.coordinate_scale, 0.12028);
     EXPECT_EQ(opts.prior.fov_column, "fov");
     const std::string dump = baysor::params_toml_string(opts, "cmd");
@@ -458,7 +458,7 @@ TEST(PlatformLayering, CoordinateScaleAndFovColumnInConfigAndDump) {
     EXPECT_FALSE(contains(plain, "coordinate_scale"));
     EXPECT_FALSE(contains(plain, "fov_column"));
     // The dump reads back.
-    const auto again = baysor::load_config(tmp.write("dump.toml", dump), true);
+    const auto again = baysor::load_config(tmp.write("dump.toml", dump));
     EXPECT_DOUBLE_EQ(again.molecules.coordinate_scale, 0.12028);
     EXPECT_EQ(again.prior.fov_column, "fov");
 }
@@ -469,11 +469,15 @@ TEST(PlatformSummary, LogLineAndExplicitArguments) {
     EXPECT_TRUE(contains(line, "Detected CosMx flat-file export (pre-AtoMx); using Lung5_Rep1_tx_file.csv")) << line;
     EXPECT_TRUE(contains(line, "prior :cell_ID (unassigned '0', ids per fov")) << line;
     const auto args = baysor::platform_explicit_args(p, true, false);
-    for (const char* part : {":cell_ID -x x_global_px -y y_global_px -z z -g target", "--coordinate-scale 0.18",
+    for (const char* part : {":cell_ID -x x_global_px -y y_global_px -z z -g target",
+                             "Scales are config keys, not CLI flags: [molecules] coordinate_scale = 0.18, z_coordinate_scale = 0.8",
                              "--exclude-genes 'NegPrb*,Negative*,SystemControl*,FalseCode*'",
                              "--unassigned-prior-label=0", "--prior-fov-column fov"}) {
         EXPECT_TRUE(contains(args, part)) << args;
     }
+    // The coordinate scales have no CLI flags.
+    EXPECT_FALSE(contains(args, "--coordinate-scale")) << args;
+    EXPECT_FALSE(contains(args, "--z-coordinate-scale")) << args;
     EXPECT_FALSE(contains(baysor::platform_explicit_args(p, false, false), "cell_ID"));
 }
 
@@ -512,6 +516,65 @@ TEST(PlatformCli, FlagConflictsAndPositionals) {
     EXPECT_FALSE(fs::exists(tmp.path / "out"));
 }
 
+// The Xenium preset's vendor cells are a prior: every molecule table row
+// carries the loaded label (not the final cell) in input row order, next to
+// the other columns and before `is_noise`.
+TEST(PlatformCli, XeniumPresetMoleculeTableCarriesLoadedPriorLabels) {
+    TempDir tmp("platform_prior_column");
+    const std::string bundle = (kData / "xenium_1.0.2").string();
+
+    // Expected labels, as the preset + `-m 5` load them.
+    const auto preset = baysor::detect_platform_bundle(baysor::Platform::Xenium, bundle);
+    ASSERT_FALSE(preset.prior_column.empty());
+    baysor::RunOptions opts;
+    baysor::apply_platform_preset(preset, opts);
+    opts.molecules.min_molecules_per_gene = 1;
+    opts.molecules.min_molecules_per_cell = 5;
+    baysor::fill_and_check_molecule_input_options(opts.molecules);
+    baysor::fill_and_check_prior_input_options(opts.prior, opts.molecules.min_molecules_per_cell);
+    const auto data = baysor::load_molecules(preset.transcripts_path, opts.molecules, opts.prior);
+    ASSERT_FALSE(data.prior_segmentation.empty());
+
+    const std::string common = "run --xenium '" + bundle +
+        "' -m 5 --min-molecules-per-gene 1 --iters 20 --no-checkpoints -t 1 -o '";
+
+    const fs::path legacy = tmp.path / "legacy";
+    const auto r = run_cli(tmp, common + legacy.string() + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const std::string text = baysor_test::read_text_file(legacy / "segmentation.csv");
+    EXPECT_NE(text.find(",prior_segmentation,is_noise\n"), std::string::npos)
+        << text.substr(0, text.find('\n'));
+    const auto csv_prior = baysor_test::csv_column(legacy / "segmentation.csv", "prior_segmentation");
+    ASSERT_EQ(csv_prior.size(), data.prior_segmentation.size());
+    for (std::size_t i = 0; i < csv_prior.size(); ++i) {
+        EXPECT_EQ(csv_prior[i], std::to_string(data.prior_segmentation[i])) << "row " << i;
+    }
+
+    const fs::path parquet = tmp.path / "parquet";
+    const auto pq = run_cli(tmp, common + parquet.string() + "' --output-style parquet");
+    ASSERT_EQ(pq.exit_code, 0) << pq.out << pq.err;
+    const auto pq_prior = baysor::read_double_column((parquet / "molecules.parquet").string(),
+                                                     "prior_segmentation");
+    ASSERT_EQ(pq_prior.size(), data.prior_segmentation.size());
+    for (std::size_t i = 0; i < pq_prior.size(); ++i) {
+        EXPECT_DOUBLE_EQ(pq_prior[i], data.prior_segmentation[i]) << "row " << i;
+    }
+}
+
+// The coordinate scales are config keys only: their CLI flags are gone.
+TEST(PlatformCli, RemovedScaleFlagsAreRejected) {
+    TempDir tmp("platform_scales_gone");
+    const std::string cosmx = "'" + (kData / "cosmx_legacy").string() + "'";
+    for (const char* sub : {"run", "preview", "segfree"}) {
+        for (const char* flag : {"--coordinate-scale=2", "--z-coordinate-scale 2"}) {
+            const auto r = run_cli(tmp, std::string(sub) + " --cosmx " + cosmx + " " + flag);
+            EXPECT_NE(r.exit_code, 0) << sub << " " << flag;
+            EXPECT_TRUE(contains(r.out + r.err, "was not expected"))
+                << sub << " " << flag << "\n" << r.out << r.err;
+        }
+    }
+}
+
 TEST(PlatformCli, DryRunLogsDetectionAndEquivalentArguments) {
     TempDir tmp("platform_dry");
     const auto r = run_cli(tmp, "run --cosmx='" + (kData / "cosmx_atomx").string() + "' --dry-run -o '" +
@@ -519,7 +582,7 @@ TEST(PlatformCli, DryRunLogsDetectionAndEquivalentArguments) {
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     EXPECT_TRUE(contains(r.out, "Detected CosMx AtoMx flat-file export")) << r.out;
     EXPECT_TRUE(contains(r.out, "Equivalent explicit arguments:")) << r.out;
-    EXPECT_TRUE(contains(r.out, "--coordinate-scale 0.12028")) << r.out;
+    EXPECT_TRUE(contains(r.out, "coordinate_scale = 0.12028")) << r.out;
 }
 
 TEST(PlatformCli, PresetRunEqualsExplicitRun) {
@@ -528,8 +591,13 @@ TEST(PlatformCli, PresetRunEqualsExplicitRun) {
     const std::string common = " -m 5 --min-molecules-per-gene 1 --iters 20 --no-checkpoints -t 1";
     const auto a = run_cli(tmp, "run --cosmx '" + tx.string() + "'" + common + " -o '" + tmp.file("preset") + "'");
     ASSERT_EQ(a.exit_code, 0) << a.out << a.err;
+    // The scales are config keys only, so the explicit equivalent passes them
+    // in a config file.
+    const auto units = tmp.write("units.toml",
+                                 "[molecules]\ncoordinate_scale = 0.18\nz_coordinate_scale = 0.8\n");
     const auto b = run_cli(tmp, "run '" + tx.string() + "' :cell_ID -x x_global_px -y y_global_px -z z -g target "
-                                "--coordinate-scale 0.18 --z-coordinate-scale 0.8 --exclude-genes 'NegPrb*,Negative*,SystemControl*,FalseCode*' "
+                                "-c '" + units + "' "
+                                "--exclude-genes 'NegPrb*,Negative*,SystemControl*,FalseCode*' "
                                 "--prior-segmentation-confidence 0.5 --unassigned-prior-label 0 "
                                 "--prior-fov-column fov" + common + " -o '" + tmp.file("explicit") + "'");
     ASSERT_EQ(b.exit_code, 0) << b.out << b.err;

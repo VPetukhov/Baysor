@@ -22,13 +22,14 @@ Xenium `experiment.xenium` manifest, or one platform flag instead. See
 | `--xenium` | — | Xenium output bundle (directory with `experiment.xenium`, or its transcript file): columns, `qv >= 20`, control filters, `-m 50`, prior `:cell_id`. Replaces the coordinates argument; for `run` the only positional argument is then the prior (`none`: no prior). |
 | `--cosmx` | — | CosMx flat-file directory or `*_tx_file.csv[.gz]`: columns, pixel size, control filters, prior `:cell_ID` per FOV. |
 | `--merscope` | — | MERSCOPE region directory or `detected_transcripts.csv`: columns, `Blank-*` filter, prior `:cell_id`. |
-| `--coordinate-scale` | `1` | Micrometres per x/y unit of the input (e.g. pixel size); coordinate bounds and the scale are in micrometres. |
-| `--z-coordinate-scale` | `1` (or preset spacing) | Multiplier for z only, before bounds/crop; CosMx 0.8 µm and MERSCOPE 1.5 µm per plane. Use `1` for already-micron z. |
+
+The coordinate scales are config keys only: set `[molecules] coordinate_scale`
+and `z_coordinate_scale` in a config file. The platform flags set them to the
+vendor values; see [z coordinates](platforms.md#z-coordinates-in-micrometres).
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `-c, --config` | — | TOML file; use the space-separated form `-c config.toml`. |
-| `--strict-config` | off | Treat unknown config sections and keys as an error instead of a warning (see [Configuration](configuration.md#unknown-sections-and-keys)). |
 | `-m, --min-molecules-per-cell` | — | Minimum molecules expected in a real cell. Must be positive (CLI or config); drives derived defaults. |
 | `-x, --x-column` | `x` | x-coordinate column. |
 | `-y, --y-column` | `y` | y-coordinate column. |
@@ -50,7 +51,7 @@ Images shown in the [HTML reports](reports.md#stain-images) (`run --plot`,
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--image` | — | `NAME=PATH` of a TIFF stain image; repeat for several images. Multi-page stacks are max-projected. Replaces the images of the config. |
+| `--image` | — | `NAME=PATH` of a TIFF stain image; repeat for several images. Multi-page stacks are max-projected. Images are CLI-only: there is no config section for them. |
 | `--image-pixel-size` | — | Image pixel size in micrometres; required with images. |
 | `--image-origin` | `0,0` | Molecule coordinates `X,Y` of the image corner (pixel 0,0). Use `--image-origin=-1,-2` for negative values. |
 
@@ -88,7 +89,7 @@ also apply to `preview` and `segfree`.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--crop` | off | `auto` or `auto:N` (N target molecules, default `150000`): choose a dense, representative window and record it in the params dump. `run` and `preview`. |
+| `--crop` | off | `auto` or `auto:N` (approximate target, default `150000`): choose a window for `run` or `preview`; `run` records the bounds in the params dump. See [crop selection and limits](resources.md#choosing-a-crop-automatically-crop-auto). |
 | `--dry-run` | off | Predict peak memory, CPU and wall time for these inputs and exit without segmenting; for a dataset with several tissue pieces, the peak of the largest one. When a piece is above the chunk cap, also print the [chunk plan](resources.md#chunks), the predicted peak of the largest chunk (the largest of the per-chunk stage models) and the scratch space (nothing is written). `run` only. |
 | `--component-gap` | `150` | Tissue pieces whose tissue comes closer than this (coordinate units) are one [component](resources.md#tissue-pieces). `run` only. |
 | `--no-components` | off | Do not look for [disconnected tissue pieces](resources.md#tissue-pieces): segment the whole dataset in one run (no [split](resources.md#split-runs)), no `components.png` / `components.json`. `run` only. |
@@ -106,7 +107,7 @@ also apply to `preview` and `segfree`.
 | `--chunks-run-monolith` | off | Developer option: write the chunk store and then segment the whole dataset in one run anyway. `run` only. |
 | `--chunks-force` | off | Developer option: plan one chunk per tissue piece whatever `--chunk-size` says, so the chunk machinery runs on a single block; it must reproduce the monolith's parameters bitwise. `run` only. |
 
-See [Large datasets and resources](resources.md).
+See [Large datasets and resources](resources.md), including [how automatic crop selection works](resources.md#choosing-a-crop-automatically-crop-auto).
 
 ### Clustering
 
@@ -168,7 +169,7 @@ In addition to the [shared options](#input-and-threads-all-subcommands):
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--crop` | off | `auto` or `auto:N`: preview a representative window instead of the whole dataset. |
+| `--crop` | off | `auto` or `auto:N` (approximate target, default `150000`): preview the selected window instead of the whole dataset. See [crop selection](resources.md#choosing-a-crop-automatically-crop-auto). |
 | `-o, --output` | `preview.html` | Output HTML file, not a directory. |
 
 ## Segmentation-free analysis (`segfree`)

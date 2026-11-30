@@ -19,7 +19,6 @@ namespace {
 
 using baysor::QcCellStats;
 using baysor::QcFlagSummary;
-using baysor::QcOptions;
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 
@@ -37,9 +36,8 @@ bool has_flag(const std::string& flags, const std::string& name) {
 }
 
 std::vector<std::string> run(const std::vector<QcCellStats>& cells,
-                             const QcOptions& opts = QcOptions{},
                              const std::map<int, long long>& prior_totals = {}) {
-    return baysor::compute_qc_flags(cells, opts, prior_totals);
+    return baysor::compute_qc_flags(cells, prior_totals);
 }
 
 TEST(QcFlags, CleanCellHasNoFlags) {
@@ -48,16 +46,15 @@ TEST(QcFlags, CleanCellHasNoFlags) {
     EXPECT_TRUE(flags[0].empty());
 }
 
-TEST(QcFlags, DefaultThresholds) {
-    const QcOptions opts;
-    EXPECT_DOUBLE_EQ(opts.prior_dominant_frac, 0.5);
-    EXPECT_DOUBLE_EQ(opts.prior_split_share, 0.5);
-    EXPECT_DOUBLE_EQ(opts.unstable_confidence, 0.7);
-    EXPECT_DOUBLE_EQ(opts.prior_merge_frac, 0.2);
-    EXPECT_DOUBLE_EQ(opts.admixed_cluster_frac, 0.3);
-    EXPECT_EQ(opts.admixed_min_molecules, 10);
-    EXPECT_EQ(opts.separator, ";");
-    EXPECT_TRUE(baysor::qc_options_are_default(opts));
+TEST(QcFlags, FixedThresholds) {
+    // The thresholds are compile-time constants: there is no [qc] section.
+    EXPECT_DOUBLE_EQ(baysor::kQcPriorDominantFrac, 0.5);
+    EXPECT_DOUBLE_EQ(baysor::kQcPriorSplitShare, 0.5);
+    EXPECT_DOUBLE_EQ(baysor::kQcUnstableConfidence, 0.7);
+    EXPECT_DOUBLE_EQ(baysor::kQcPriorMergeFrac, 0.2);
+    EXPECT_DOUBLE_EQ(baysor::kQcAdmixedClusterFrac, 0.3);
+    EXPECT_EQ(baysor::kQcAdmixedMinMolecules, 10);
+    EXPECT_STREQ(baysor::kQcSeparator, ";");
 }
 
 // --- fragment_unstable ------------------------------------------------------
@@ -116,10 +113,6 @@ TEST(QcFlags, AdmixedRequiresMinMolecules) {
     auto flags = run({small, at_min});
     EXPECT_FALSE(has_flag(flags[0], "admixed"));
     EXPECT_TRUE(has_flag(flags[1], "admixed"));
-
-    QcOptions opts;
-    opts.admixed_min_molecules = 0;
-    EXPECT_TRUE(has_flag(run({small}, opts)[0], "admixed"));
 }
 
 TEST(QcFlags, AdmixedSkippedWithoutClustering) {
@@ -138,7 +131,7 @@ TEST(QcFlags, FragmentPrior) {
     auto owner = make_cell(60);
     owner.prior_counts = {{7, 60}};     // 60% of prior 7 -> not a fragment
 
-    auto flags = run({fragment, owner}, QcOptions{}, totals);
+    auto flags = run({fragment, owner}, totals);
     EXPECT_EQ(flags[0], "fragment_prior");
     EXPECT_FALSE(has_flag(flags[1], "fragment_prior"));
 }
@@ -148,7 +141,7 @@ TEST(QcFlags, FragmentPriorRequiresDominantShare) {
     auto cell = make_cell(100);
     // Prior 8 is dominant but supplies only 45% of the cell (< 0.5).
     cell.prior_counts = {{7, 10}, {8, 45}};
-    auto flags = run({cell}, QcOptions{}, totals);
+    auto flags = run({cell}, totals);
     EXPECT_FALSE(has_flag(flags[0], "fragment_prior"));
 }
 
@@ -169,7 +162,7 @@ TEST(QcFlags, MergedPrior) {
     auto merged = make_cell(100);
     merged.prior_counts = {{1, 50}, {2, 50}};
     std::map<int, long long> totals{{1, 100}, {2, 100}};
-    auto flags = run({merged}, QcOptions{}, totals);
+    auto flags = run({merged}, totals);
     EXPECT_EQ(flags[0], "merged_prior");
 }
 
@@ -179,7 +172,7 @@ TEST(QcFlags, MergedPriorBoundary) {
     at.prior_counts = {{1, 80}, {2, 20}};  // second label at exactly 20%
     auto below = make_cell(100);
     below.prior_counts = {{1, 80}, {3, 19}};
-    auto flags = run({at, below}, QcOptions{}, totals);
+    auto flags = run({at, below}, totals);
     EXPECT_TRUE(has_flag(flags[0], "merged_prior"));
     EXPECT_FALSE(has_flag(flags[1], "merged_prior"));
 }
@@ -190,27 +183,7 @@ TEST(QcFlags, NoPriorFlagsWithoutPrior) {
     EXPECT_FALSE(has_flag(flags[0], "merged_prior"));
 }
 
-// --- options, ordering, summary ---------------------------------------------
-
-TEST(QcFlags, CustomThresholds) {
-    QcOptions opts;
-    opts.unstable_confidence = 0.95;
-    opts.admixed_cluster_frac = 0.04;
-    opts.admixed_min_molecules = 5;
-    auto flags = run({make_cell()}, opts);
-    EXPECT_EQ(flags[0], "fragment_unstable;admixed");
-    EXPECT_FALSE(baysor::qc_options_are_default(opts));
-}
-
-TEST(QcFlags, CustomSeparator) {
-    QcOptions opts;
-    opts.separator = "|";
-    auto cell = make_cell();
-    cell.avg_assignment_confidence = 0.1;
-    cell.second_cluster_count = 40;
-    auto flags = run({cell}, opts);
-    EXPECT_EQ(flags[0], "fragment_unstable|admixed");
-}
+// --- ordering, summary ------------------------------------------------------
 
 TEST(QcFlags, FragmentFlagsPrecedeMergeFlags) {
     // A cell can carry both kinds; fragment-type flags are listed first.
@@ -219,7 +192,7 @@ TEST(QcFlags, FragmentFlagsPrecedeMergeFlags) {
     cell.second_cluster_count = 40;
     cell.prior_counts = {{1, 60}, {2, 30}};
     std::map<int, long long> totals{{1, 1000}, {2, 30}};
-    auto flags = run({cell}, QcOptions{}, totals);
+    auto flags = run({cell}, totals);
     EXPECT_EQ(flags[0], "fragment_prior;fragment_unstable;merged_prior;admixed");
 }
 
@@ -231,7 +204,7 @@ TEST(QcFlags, SummaryCounts) {
     mixed.avg_assignment_confidence = 0.1;
     auto clean = make_cell();
     QcFlagSummary summary;
-    baysor::compute_qc_flags({low, mixed, clean}, QcOptions{}, {}, &summary);
+    baysor::compute_qc_flags({low, mixed, clean}, {}, &summary);
     EXPECT_EQ(summary.n_cells, 3);
     EXPECT_EQ(summary.n_flagged_cells, 2);
     EXPECT_EQ(summary.per_flag.at("fragment_unstable"), 2);
@@ -239,35 +212,16 @@ TEST(QcFlags, SummaryCounts) {
     EXPECT_EQ(summary.per_flag.count("merged_prior"), 0u);
 }
 
-TEST(QcFlags, ConfigSectionAndParamsDump) {
+TEST(QcFlags, ConfigSectionIsRejectedAsUnknown) {
+    // The thresholds are fixed, so an old config with [qc] must not be
+    // silently accepted: it is an unknown section.
     baysor_test::TempDir tmp{"qc_flags_cfg"};
     const auto cfg = tmp.write("cfg.toml",
         "[qc]\n"
-        "unstable_confidence = 0.6\n"
-        "admixed_cluster_frac = 0.35\n"
-        "admixed_min_molecules = 4\n"
-        "prior_merge_frac = 0.3\n"
-        "prior_dominant_frac = 0.55\n"
-        "prior_split_share = 0.4\n"
-        "separator = \"|\"\n");
-    const auto opts = baysor::load_config(cfg);
-    EXPECT_DOUBLE_EQ(opts.qc.unstable_confidence, 0.6);
-    EXPECT_DOUBLE_EQ(opts.qc.admixed_cluster_frac, 0.35);
-    EXPECT_EQ(opts.qc.admixed_min_molecules, 4);
-    EXPECT_DOUBLE_EQ(opts.qc.prior_merge_frac, 0.3);
-    EXPECT_DOUBLE_EQ(opts.qc.prior_dominant_frac, 0.55);
-    EXPECT_DOUBLE_EQ(opts.qc.prior_split_share, 0.4);
-    EXPECT_EQ(opts.qc.separator, "|");
+        "unstable_confidence = 0.6\n");
+    EXPECT_THROW_MSG(baysor::load_config(cfg), std::runtime_error, "Unknown config section [qc]");
 
-    baysor::save_params_toml(opts, "cmd", tmp.file("custom.toml"));
-    const auto dump = baysor_test::read_text_file(tmp.file("custom.toml"));
-    EXPECT_NE(dump.find("[qc]\n"), std::string::npos);
-    EXPECT_NE(dump.find("unstable_confidence = 0.6\n"), std::string::npos);
-    EXPECT_NE(dump.find("admixed_cluster_frac = 0.35\n"), std::string::npos);
-    EXPECT_NE(dump.find("admixed_min_molecules = 4\n"), std::string::npos);
-    EXPECT_NE(dump.find("separator = \"|\"\n"), std::string::npos);
-
-    // Default QC options leave the params dump unchanged.
+    // The params dump never writes a [qc] section.
     baysor::save_params_toml(baysor::RunOptions{}, "cmd", tmp.file("default.toml"));
     const auto def = baysor_test::read_text_file(tmp.file("default.toml"));
     EXPECT_EQ(def.find("[qc]"), std::string::npos);

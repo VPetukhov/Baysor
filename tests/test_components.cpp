@@ -659,21 +659,21 @@ TEST(Components, OptionsConfigAndDump) {
 
     TempDir tmp("components_cfg");
     const std::string cfg = tmp.write("c.toml", "[components]\ndetect = false\ngap = 250\nmask = false\n");
-    const RunOptions opts = load_config(cfg, /*strict=*/true);
+    const RunOptions opts = load_config(cfg);
     EXPECT_FALSE(opts.components.detect);
     EXPECT_DOUBLE_EQ(opts.components.gap, 250.0);
     EXPECT_FALSE(opts.components.mask);
     const std::string dump2 = params_toml_string(opts, "");
     EXPECT_NE(dump2.find("[components]\ndetect = false\ngap = 250\nmask = false\n"), std::string::npos);
     // The dump reads back.
-    const RunOptions again = load_config(tmp.write("d.toml", dump2), true);
+    const RunOptions again = load_config(tmp.write("d.toml", dump2));
     EXPECT_FALSE(again.components.detect);
     EXPECT_DOUBLE_EQ(again.components.gap, 250.0);
     EXPECT_FALSE(again.components.mask);
     EXPECT_DOUBLE_EQ(component_params(opts.components).gap, 250.0);
     EXPECT_FALSE(component_params(opts.components).mask);
     // The mask alone is not a default either.
-    const RunOptions mask_off = load_config(tmp.write("e.toml", "[components]\nmask = false\n"), true);
+    const RunOptions mask_off = load_config(tmp.write("e.toml", "[components]\nmask = false\n"));
     EXPECT_FALSE(component_options_are_default(mask_off.components));
 }
 
