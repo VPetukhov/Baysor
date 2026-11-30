@@ -44,15 +44,15 @@ struct QcFlagSummary {
 };
 
 /// Compute the `qc_flags` string for each cell (empty when the cell is clean).
+/// The thresholds are the fixed `kQc*` constants in `options.h`, so the
+/// documented pandas recipe can reproduce this function exactly.
 ///
 /// \param cells            one entry per final cell, in output order
-/// \param opts             `[qc]` thresholds
 /// \param prior_totals     global molecule count per prior label (labels > 0);
 ///                         when empty, totals are summed from `cells` instead
 /// \param summary          optional; receives per-flag counts
 std::vector<std::string> compute_qc_flags(
     const std::vector<QcCellStats>& cells,
-    const QcOptions& opts,
     const std::map<int, long long>& prior_totals,
     QcFlagSummary* summary = nullptr);
 

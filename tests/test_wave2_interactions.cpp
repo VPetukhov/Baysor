@@ -1,5 +1,4 @@
 // Interactions of the wave-2 features with checkpoints, reports and each other:
-//  - --resume does not check the [qc] thresholds (the flags are recomputed);
 //  - --crop auto with --resume reuses the bounds of the checkpoint;
 //  - --dry-run writes nothing, also with --resume and a checkpoint directory;
 //  - qc_flags in every output style and the QC flag counts in the
@@ -163,34 +162,6 @@ TEST(Wave2Cli, CropAutoWithResumeReusesTheCheckpointBounds) {
     EXPECT_EQ(bad.exit_code, 1);
     EXPECT_NE(bad.out.find("Invalid --crop value"), std::string::npos) << bad.out;
     EXPECT_FALSE(fs::exists(tmp.path / "bad"));
-}
-
-TEST(Wave2Cli, ResumeAcceptsOtherQcThresholds) {
-    TempDir tmp("wave2_resume_qc");
-    const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);
-    {
-        std::ofstream f(tmp.path / "qc.toml");
-        f << "[qc]\nunstable_confidence = 0.9\nseparator = \"|\"\n";
-    }
-    const std::string qc = " -c '" + (tmp.path / "qc.toml").string() + "'";
-    const fs::path out = tmp.path / "out";
-    const auto first = baysor_cli(tmp, run_args(csv, out), "BAYSOR_TEST_INTERRUPT_AT=bmm:10");
-    ASSERT_EQ(first.exit_code, 143) << first.out;
-
-    // The flags are computed after the segmentation: other [qc] thresholds
-    // do not invalidate the checkpoint, while a result-affecting option does.
-    const auto other = baysor_cli(tmp, run_args(csv, out, qc + " --n-cells-init 50 --resume"));
-    EXPECT_EQ(other.exit_code, 1) << other.out;
-    EXPECT_NE(other.out.find("segmentation.n_cells_init = "), std::string::npos) << other.out;
-    EXPECT_EQ(other.out.find("qc.unstable_confidence"), std::string::npos) << other.out;
-    const auto resumed = baysor_cli(tmp, run_args(csv, out, qc + " --resume"));
-    ASSERT_EQ(resumed.exit_code, 0) << resumed.out;
-    EXPECT_NE(resumed.out.find("continuing with iteration 11"), std::string::npos) << resumed.out;
-
-    const auto ref = baysor_cli(tmp, run_args(csv, tmp.path / "ref", qc));
-    ASSERT_EQ(ref.exit_code, 0) << ref.out;
-    expect_same_outputs(tmp.path / "ref", out);
-    EXPECT_NE(read_text_file(out / "segmentation_params.dump.toml").find("\n[qc]\n"), std::string::npos);
 }
 
 TEST(Wave2Cli, DryRunWritesNothing) {

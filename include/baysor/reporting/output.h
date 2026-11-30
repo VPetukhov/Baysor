@@ -106,6 +106,46 @@ using LoomLayersT = std::vector<
     std::pair<std::string, const Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>*>>;
 using LoomLayers = LoomLayersT<int>;
 
+/// One row of a count matrix from a streaming source: a 1-based cell id, genes
+/// ascending, 0-based. The streaming writers below take rows in increasing
+/// cell order, so a whole-slide matrix never has to be materialised.
+struct CountMatrixRow {
+    std::int32_t cell = 0;
+    std::vector<std::int32_t> genes;
+    std::vector<float> values;
+};
+
+class CountMatrixRowSource {
+public:
+    virtual ~CountMatrixRowSource() = default;
+    /// Advance to the next row; false after the last one.
+    virtual bool next() = 0;
+    virtual const CountMatrixRow& row() const = 0;
+};
+
+/// The streaming counterparts of the writers above. `matrix` and, when given,
+/// `expected` are consumed to the end; `nnz` is the number of non-zeros of the
+/// matrix (the 10x layout needs it before the stream starts). The bytes are the
+/// same as `save_matrix_to_*` for the same values.
+void save_matrix_rows_to_loom(CountMatrixRowSource& matrix, CountMatrixRowSource* expected,
+                              std::int64_t n_cells, int n_genes,
+                              const std::vector<std::string>& gene_names,
+                              const std::vector<std::string>& cell_names,
+                              const std::string& path,
+                              const LoomColAttrs& col_attrs = {});
+
+void save_matrix_rows_to_10x_h5(CountMatrixRowSource& matrix, std::int64_t nnz,
+                                std::int64_t n_cells, int n_genes,
+                                const std::vector<std::string>& gene_names,
+                                const std::vector<std::string>& cell_names,
+                                const std::string& path,
+                                bool integer_values = true);
+
+void save_matrix_rows_to_tsv(CountMatrixRowSource& matrix, std::int64_t n_cells, int n_genes,
+                             const std::vector<std::string>& gene_names,
+                             const std::vector<std::string>& cell_names,
+                             const std::string& path);
+
 /// `layers`: optional /layers/<name> datasets with the same layout as /matrix
 /// (the group is written only when there are layers).
 ///

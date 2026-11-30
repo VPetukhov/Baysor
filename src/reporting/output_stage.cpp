@@ -43,7 +43,6 @@ OutputStageResult write_output_stage(const OutputStageInputs& in) {
     std::vector<std::string>& ncv_color = in.ncv_color ? *in.ncv_color : kUnusedColor;
     const std::optional<AnyCountMatrix>& expected_counts =
         in.expected_counts ? *in.expected_counts : kNoExpected;
-    const QcOptions& qc_options = in.qc;
     const int n_cells = in.n_cells;
     const OutputPaths& paths = *in.paths;
 
@@ -188,7 +187,7 @@ for (int i = 0; i < n_cell_names; ++i) {
         if (has_ac) qc.avg_assignment_confidence = row.avg_assignment_confidence;
     }
 
-    qc_flags = compute_qc_flags(qc_cells, qc_options, prior_totals, &qc_summary);
+    qc_flags = compute_qc_flags(qc_cells, prior_totals, &qc_summary);
     spdlog::info("QC flags: {}/{} cells flagged", // GCOVR_EXCL_LINE: gcov artifact
                  qc_summary.n_flagged_cells, qc_summary.n_cells);
     for (const auto& [flag_name, flag_count] : qc_summary.per_flag) {

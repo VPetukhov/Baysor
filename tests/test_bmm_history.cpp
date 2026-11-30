@@ -1,11 +1,12 @@
-// Delta-encoded assignment history (AssignmentHistory) and its readers:
-// row reconstruction, trimming, component lifespans and the history vote
-// must match row-based reference implementations exactly.
+// Vote table of the assignment history window (AssignmentVoteTable) and its
+// readers: the per-molecule values, the change counts, the component
+// lifespans and the history vote must match row-based reference
+// implementations of the full history exactly.
 #include <gtest/gtest.h>
 
 #include "baysor/processing/bmm_algorithm/bmm_algorithm.h"
 #include "baysor/processing/bmm_algorithm/tracing.h"
-#include "baysor/processing/models/assignment_history.h"
+#include "baysor/processing/models/assignment_vote_table.h"
 #include "baysor/utils/thread_pool.h"
 
 #include <Eigen/Dense>
@@ -18,7 +19,7 @@
 
 namespace {
 
-using AssignmentHistory = baysor::AssignmentHistory<>;
+using AssignmentVoteTable = baysor::AssignmentVoteTable;
 using baysor::BmmData;
 
 class PoolSizeGuard {
@@ -45,7 +46,9 @@ std::vector<std::vector<int>> random_rows(int n_rows, int n, int n_guids, unsign
     return rows;
 }
 
-// Row-based reference implementations of the delta-encoded readers.
+// Row-based reference implementations of the history readers: the vote of
+// the delta-encoded history (counting entry by entry into a hash map), the
+// lifespans and the stability line.
 std::pair<std::vector<int>, std::vector<double>> reference_vote(
     const std::vector<std::vector<int>>& rows, const std::vector<int>& component_guids
 ) {
@@ -88,6 +91,73 @@ std::unordered_map<int, int> reference_lifespan(const std::vector<std::vector<in
     return life;
 }
 
+// Mean change fraction over the last multiple-of-3 steps (NAN below 2 rows).
+double reference_change_frac(const std::vector<std::vector<int>>& rows) {
+    if (rows.size() < 2) return NAN;
+    const std::size_t steps = rows.size() - 1;
+    const std::size_t use = (steps / 3) * 3;
+    const std::size_t n = rows.back().size();
+    if (use == 0 || n == 0) return NAN;
+    std::int64_t changed = 0;
+    for (std::size_t t = steps - use; t < steps; ++t) {
+        for (std::size_t i = 0; i < n; ++i) changed += rows[t][i] != rows[t + 1][i];
+    }
+    return static_cast<double>(changed) / (static_cast<double>(use) * static_cast<double>(n));
+}
+
+// Rows in which every molecule takes k distinct guids (k divides n_rows),
+// each in n_rows / k entries, in random order: every vote over all values is
+// a k-way tie, and with some guids not current, ties among the valid ones.
+// Guids come from a wide range so that hash order differs from insertion
+// order, and k = n_rows makes the vote map rehash. A tenth of the molecules
+// follow random_rows-style changes instead.
+std::vector<std::vector<int>> rows_with_ties(int n_rows, int n, int max_guid, unsigned seed) {
+    std::mt19937 rng(seed);
+    std::vector<int> ks;
+    for (int k = 1; k <= n_rows; ++k) {
+        if (n_rows % k == 0) ks.push_back(k);
+    }
+    std::uniform_int_distribution<int> pick_k(0, static_cast<int>(ks.size()) - 1);
+    std::uniform_int_distribution<int> guid(0, max_guid);
+    std::bernoulli_distribution free_molecule(0.1), change(0.3);
+    std::vector<std::vector<int>> rows(n_rows, std::vector<int>(n));
+    std::vector<int> column(n_rows);
+    for (int i = 0; i < n; ++i) {
+        if (free_molecule(rng)) {
+            column[0] = guid(rng);
+            for (int t = 1; t < n_rows; ++t) column[t] = change(rng) ? guid(rng) : column[t - 1];
+        } else {
+            const int k = ks[pick_k(rng)];
+            std::vector<int> values;
+            while (static_cast<int>(values.size()) < k) {
+                const int g = guid(rng);
+                if (std::find(values.begin(), values.end(), g) == values.end()) values.push_back(g);
+            }
+            for (int t = 0; t < n_rows; ++t) column[t] = values[t % k];
+            std::shuffle(column.begin(), column.end(), rng);
+        }
+        for (int t = 0; t < n_rows; ++t) rows[t][i] = column[t];
+    }
+    return rows;
+}
+
+// Distinct values of molecule i in first-seen order, with their counts.
+std::vector<std::pair<int, int>> reference_values(const std::vector<std::vector<int>>& rows, int i) {
+    std::vector<std::pair<int, int>> out;
+    for (const auto& row : rows) {
+        auto it = std::find_if(out.begin(), out.end(), [&](const auto& p) { return p.first == row[i]; });
+        if (it == out.end()) out.push_back({row[i], 1});
+        else ++it->second;
+    }
+    return out;
+}
+
+std::vector<std::pair<int, int>> table_values(const AssignmentVoteTable& table, int i) {
+    std::vector<std::pair<int, int>> out;
+    table.for_each_value(i, [&](int g, int c) { out.push_back({g, c}); });
+    return out;
+}
+
 template<class IdxT = baysor::NarrowMoleculeIndex>
 BmmData<2, IdxT> data_with_components(int n, const std::vector<int>& guids) {
     BmmData<2, IdxT> data;
@@ -105,60 +175,75 @@ BmmData<2, IdxT> data_with_components(int n, const std::vector<int>& guids) {
 
 } // namespace
 
-TEST(AssignmentHistory, RoundTripsRowsAndTrimsOldestEntries) {
+TEST(AssignmentVoteTable, HoldsFirstSeenValuesWithCountsAndChanges) {
     for (int n_threads : {1, 4}) {
         PoolSizeGuard guard(n_threads);
-        const auto rows = random_rows(12, 50000, 9, 7u);
-        AssignmentHistory h(rows);
-        ASSERT_EQ(h.size(), rows.size());
-        EXPECT_EQ(h.rows(), rows);
-        EXPECT_EQ(h.back(), rows.back());
-
-        // Deltas hold exactly the changed molecules, ascending, older values.
-        for (size_t t = 0; t + 1 < rows.size(); ++t) {
-            const auto& d = h.changes_after(t);
-            size_t k = 0;
-            for (int i = 0; i < 50000; ++i) {
-                if (rows[t][i] == rows[t + 1][i]) continue;
-                ASSERT_LT(k, d.size());
-                EXPECT_EQ(d[k].mol, i);
-                EXPECT_EQ(d[k].value, rows[t][i]);
-                ++k;
-            }
-            EXPECT_EQ(k, d.size());
+        // Three blocks of the table, the last one partial.
+        const int n = 2 * static_cast<int>(AssignmentVoteTable::kBlock) + 1234;
+        const auto rows = random_rows(12, n, 9, 7u);
+        AssignmentVoteTable table(rows);
+        ASSERT_EQ(table.size(), rows.size());
+        ASSERT_EQ(table.n_molecules(), n);
+        for (int i = 0; i < n; ++i) {
+            ASSERT_EQ(table_values(table, i), reference_values(rows, i)) << "molecule " << i;
         }
-
-        h.pop_front();
-        h.pop_front();
-        std::vector<std::vector<int>> rest(rows.begin() + 2, rows.end());
-        EXPECT_EQ(h.rows(), rest);
-        // Pushing after a pop reuses the evicted buffer and stays exact.
-        h.push_back(rows[0]);
-        rest.push_back(rows[0]);
-        EXPECT_EQ(h.rows(), rest);
-
-        while (!h.empty()) h.pop_front();
-        EXPECT_TRUE(h.rows().empty());
+        for (size_t t = 0; t + 1 < rows.size(); ++t) {
+            std::int64_t changed = 0;
+            for (int i = 0; i < n; ++i) changed += rows[t][i] != rows[t + 1][i];
+            EXPECT_EQ(table.n_changed_after(t), changed) << "step " << t;
+        }
     }
 }
 
-TEST(AssignmentHistory, RejectsRowsOfDifferentLength) {
-    AssignmentHistory h;
+TEST(AssignmentVoteTable, CountsUpToTheMaximumNumberOfEntries) {
+    // The counts and slot ordinals are 8-bit: 255 entries with a constant
+    // molecule (count 255) and one that takes a new value in every entry.
+    const int n_rows = static_cast<int>(AssignmentVoteTable::kMaxEntries);
+    std::vector<std::vector<int>> rows(n_rows, std::vector<int>(3, 0));
+    for (int t = 0; t < n_rows; ++t) {
+        rows[t][0] = 5;
+        rows[t][1] = 1000 + t;
+        rows[t][2] = t % 2 ? 7 : 0;
+    }
+    AssignmentVoteTable table(rows);
+    for (int i = 0; i < 3; ++i) EXPECT_EQ(table_values(table, i), reference_values(rows, i)) << i;
+    EXPECT_EQ(table.n_changed_after(0), 2);
+    EXPECT_THROW(table.push_back(rows[0]), std::logic_error);
+}
+
+TEST(AssignmentVoteTable, RejectsMoreEntriesThanTheWindow) {
+    // The table cannot drop its oldest entry, so it refuses an entry beyond
+    // the window instead of trimming.
+    AssignmentVoteTable table;
+    for (int t = 0; t < 2; ++t) {
+        table.begin_push(3, /*max_size=*/2);
+        baysor::parallel_region([&](baysor::ParallelRegion& region) {
+            table.push_rows(region, 3, [&](std::int64_t i) { return static_cast<int>(i) + t; });
+        });
+        table.end_push();
+    }
+    EXPECT_EQ(table.size(), 2u);
+    EXPECT_THROW(table.begin_push(3, /*max_size=*/2), std::logic_error);
+    EXPECT_EQ(table_values(table, 2), (std::vector<std::pair<int, int>>{{2, 1}, {3, 1}}));
+}
+
+TEST(AssignmentVoteTable, RejectsRowsOfDifferentLength) {
+    AssignmentVoteTable h;
     h.push_back({1, 2, 3});
     EXPECT_THROW(h.push_back({1, 2}), std::invalid_argument);
 }
 
-TEST(AssignmentHistory, LifespanMatchesRowBasedComputation) {
+TEST(AssignmentVoteTable, LifespanMatchesRowBasedComputation) {
     for (unsigned seed : {1u, 2u, 3u}) {
         // Few guids that come and go, so streaks break at different depths.
         auto rows = random_rows(20, 300, 30, seed);
-        EXPECT_EQ(baysor::estimate_component_lifespan(AssignmentHistory(rows)),
+        EXPECT_EQ(baysor::estimate_component_lifespan(AssignmentVoteTable(rows)),
                   reference_lifespan(rows)) << "seed " << seed;
     }
-    EXPECT_TRUE(baysor::estimate_component_lifespan(AssignmentHistory()).empty());
+    EXPECT_TRUE(baysor::estimate_component_lifespan(AssignmentVoteTable()).empty());
 }
 
-TEST(AssignmentHistory, HistoryVoteMatchesRowBasedComputation) {
+TEST(AssignmentVoteTable, HistoryVoteMatchesRowBasedComputation) {
     // Guid 0..6 occur in the history; guids 2 and 5 are not current, so they
     // are ignored; many ties exercise the hash-map iteration-order tie-break.
     const std::vector<int> current = {1, 3, 4, 6};
@@ -168,7 +253,7 @@ TEST(AssignmentHistory, HistoryVoteMatchesRowBasedComputation) {
             const int n = 20000;
             auto rows = random_rows(10, n, 7, seed);
             auto data = data_with_components(n, current);
-            data.assignment_history = AssignmentHistory(rows);
+            data.assignment_history = AssignmentVoteTable(rows);
 
             auto [reassign, frac] = baysor::estimate_assignment_by_history(data);
             auto [ref_reassign, ref_frac] = reference_vote(rows, current);
@@ -190,7 +275,7 @@ void check_vote_without_assignment_and_workspace() {
             const int n = 20000;
             auto rows = random_rows(10, n, 7, seed);
             auto data = data_with_components<IdxT>(n, current);
-            data.assignment_history = baysor::AssignmentHistory<IdxT>(rows);
+            data.assignment_history = AssignmentVoteTable(rows);
             // A current assignment and filled loop scratch, as at the end of the loop.
             data.assignment = rows.back();
             data.workspace.new_assignment.assign(n, 3);
@@ -213,9 +298,55 @@ void check_vote_without_assignment_and_workspace() {
     }
 }
 
-TEST(AssignmentHistory, HistoryVoteIgnoresAssignmentAndWorkspace) {
+TEST(AssignmentVoteTable, HistoryVoteIgnoresAssignmentAndWorkspace) {
     check_vote_without_assignment_and_workspace<baysor::NarrowMoleculeIndex>();
     check_vote_without_assignment_and_workspace<baysor::WideMoleculeIndex>();
+}
+
+// The table against the reference history readers on random histories with
+// forced ties: the vote (narrow and wide BmmData), the stability line and
+// the lifespans must be equal.
+template<class IdxT>
+void check_table_against_reference_history() {
+    for (int n_threads : {1, 4}) {
+        PoolSizeGuard guard(n_threads);
+        for (int n_rows : {12, 24, 50}) {
+            for (unsigned seed : {31u, 32u}) {
+                SCOPED_TRACE("threads " + std::to_string(n_threads) + " rows " + std::to_string(n_rows) +
+                             " seed " + std::to_string(seed));
+                const int n = 40000;
+                const int max_guid = 400;
+                const auto rows = rows_with_ties(n_rows, n, max_guid, seed);
+                // Current components: every third guid (in a shuffled order,
+                // so local ids differ from guid order); the others are gone.
+                std::vector<int> current;
+                for (int g = 1; g <= max_guid; g += 3) current.push_back(g);
+                std::shuffle(current.begin(), current.end(), std::mt19937(seed));
+
+                auto data = data_with_components<IdxT>(n, current);
+                data.assignment_history = AssignmentVoteTable(rows);
+                const auto [reassign, frac] = baysor::estimate_assignment_by_history(data);
+                const auto [ref_reassign, ref_frac] = reference_vote(rows, current);
+                EXPECT_EQ(reassign, ref_reassign);
+                EXPECT_EQ(frac, ref_frac);
+
+                std::vector<std::unordered_map<int, int>> trace(30, {{2, 10}});
+                const auto s = baysor::estimate_stability(data.assignment_history, trace,
+                                                          /*min_molecules_display=*/2);
+                EXPECT_EQ(s.history_window, n_rows);
+                EXPECT_EQ(s.change_iters, (n_rows - 1) / 3 * 3);
+                EXPECT_EQ(s.change_frac, reference_change_frac(rows));
+
+                EXPECT_EQ(baysor::estimate_component_lifespan(data.assignment_history),
+                          reference_lifespan(rows));
+            }
+        }
+    }
+}
+
+TEST(AssignmentVoteTable, MatchesReferenceHistoryWithForcedTies) {
+    check_table_against_reference_history<baysor::NarrowMoleculeIndex>();
+    check_table_against_reference_history<baysor::WideMoleculeIndex>();
 }
 
 // ============================================================================
@@ -241,7 +372,7 @@ TEST(BmmStability, ChangeFractionAveragesWholeSplitPeriods) {
     const int n = 100;
     std::vector<std::vector<int>> rows(8, std::vector<int>(n, 0));
     for (int t = 1; t < 8; ++t) rows[t].assign(n, 1);
-    EXPECT_DOUBLE_EQ(baysor::mean_change_frac_period3(AssignmentHistory(rows)), 0.0);
+    EXPECT_DOUBLE_EQ(baysor::mean_change_frac_period3(AssignmentVoteTable(rows)), 0.0);
 
     // Every step changes a quarter of the molecules; 8 rows -> 7 steps, the
     // last 6 of which are averaged. Every whole period changes 3 * 25.
@@ -249,11 +380,11 @@ TEST(BmmStability, ChangeFractionAveragesWholeSplitPeriods) {
     for (int t = 1; t < 8; ++t) {
         for (int i = 0; i < 25; ++i) toggling[t][i] = t % 2;
     }
-    EXPECT_DOUBLE_EQ(baysor::mean_change_frac_period3(AssignmentHistory(toggling)), 0.25);
+    EXPECT_DOUBLE_EQ(baysor::mean_change_frac_period3(AssignmentVoteTable(toggling)), 0.25);
 
     // Fewer than two entries: no change statistic.
-    EXPECT_TRUE(std::isnan(baysor::mean_change_frac_period3(AssignmentHistory())));
-    AssignmentHistory one;
+    EXPECT_TRUE(std::isnan(baysor::mean_change_frac_period3(AssignmentVoteTable())));
+    AssignmentVoteTable one;
     one.push_back({1, 0, 0});
     EXPECT_TRUE(std::isnan(baysor::mean_change_frac_period3(one)));
 }
@@ -277,7 +408,7 @@ TEST(BmmStability, EstimateCombinesHistoryAndTrace) {
     std::vector<std::vector<int>> rows(11, std::vector<int>(40, 0));
     std::vector<std::unordered_map<int, int>> trace;
     for (int i = 0; i < 60; ++i) trace.push_back({{2, 10 + i}});
-    const auto s = baysor::estimate_stability(AssignmentHistory(rows), trace, /*min_molecules_display=*/2,
+    const auto s = baysor::estimate_stability(AssignmentVoteTable(rows), trace, /*min_molecules_display=*/2,
                                               /*drift_lookback=*/100);
     EXPECT_EQ(s.history_window, 11);
     EXPECT_EQ(s.change_iters, 9);  // (11 - 1) / 3 * 3

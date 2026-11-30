@@ -132,8 +132,8 @@ CheckpointStage parse_stage(const std::string& s) {
 
 // "section.key" -> value of a parameter dump; the CLI comment, `threads`,
 // the prior path (the prior labels are in the data fingerprint) and the stain
-// images of the HTML reports (`plotting.image_*`, `[plotting.images]`) are
-// skipped: they do not affect the results.
+// images of the HTML reports (`plotting.image_*`) are skipped: they do not
+// affect the results.
 std::map<std::string, std::string> parse_params(const std::string& text) {
     std::map<std::string, std::string> out;
     std::istringstream in(text);
@@ -147,11 +147,10 @@ std::map<std::string, std::string> parse_params(const std::string& text) {
         const auto eq = line.find(" = ");
         if (eq == std::string::npos) continue;
         const std::string key = (section.empty() ? "" : section + ".") + line.substr(0, eq);
-        // Not result-affecting: the thread count, the prior path, the stain
-        // images of the reports and the [qc] thresholds (the qc_flags column
-        // is computed after the restored segmentation).
-        if (key == "threads" || key == "prior.path" || key.rfind("plotting.image", 0) == 0 ||
-            key.rfind("qc.", 0) == 0) {
+        // Not result-affecting: the thread count, the prior path and the stain
+        // images of the reports. (The qc_flags column is computed after the
+        // restored segmentation and has no config keys.)
+        if (key == "threads" || key == "prior.path" || key.rfind("plotting.image", 0) == 0) {
             continue;
         }
         out[key] = line.substr(eq + 3);
@@ -504,7 +503,7 @@ void read_bmm_state(CompressedReader& r, BmmData<N, IdxT>& d) {
     for (int a : d.assignment) {
         if (a < 0 || a > d.n_components()) throw CheckpointFormatError("checkpoint is corrupted (assignment)");
     }
-    d.assignment_history = AssignmentHistory<IdxT>();
+    d.assignment_history = AssignmentVoteTable();
     d.assignment_confidence.clear();
     global_xoshiro_rng().set_state(rng);
 }

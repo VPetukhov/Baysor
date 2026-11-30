@@ -56,7 +56,8 @@ namespace baysor {
 /// one and peak on the largest); the table is the upper envelope of the stage
 /// peaks measured with `BAYSOR_CHUNK_MEM_TRACE` on the ovarian slide (default
 /// settings) and on `medium` (`--chunk-size 4M`), see
-/// notes/limited-memory/chunks/impl-integrate.md.
+/// notes/limited-memory/chunks/impl-integrate.md; the segmentation row was
+/// refitted after the dev vote table (notes/limited-memory/chunks/impl-dev-matrix.md).
 struct ChunkStageModel {
     const char* stage;
     double base_bytes;
@@ -70,7 +71,7 @@ inline constexpr std::array<ChunkStageModel, 10> kChunkStageModels = {{
     {"initial cells", 0.60 * kChunkModelGiB, 40.0},
     {"MRF fit", 0.50 * kChunkModelGiB, 300.0},
     {"NCV fit", 0.55 * kChunkModelGiB, 200.0},
-    {"segmentation", 0.60 * kChunkModelGiB, 250.0},
+    {"segmentation", 0.55 * kChunkModelGiB, 170.0},
     {"NCV projection", 0.50 * kChunkModelGiB, 230.0},
     {".seg write", 0.50 * kChunkModelGiB, 230.0},
     {"finalisation", 0.75 * kChunkModelGiB, 200.0},

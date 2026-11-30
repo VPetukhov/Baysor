@@ -79,11 +79,24 @@ baysor run --xenium xenium_outs/ xenium_outs/nucleus_boundaries.parquet -o out
 # No prior
 baysor run --cosmx cosmx_flat_files/ none -s 6 -o out
 
-# Another CosMx pixel size or z spacing
-baysor run --cosmx cosmx_flat_files/ --coordinate-scale 0.1681 --z-coordinate-scale 0.8 -o out
+# Another CosMx pixel size or z spacing: config keys, no CLI flags
+baysor run --cosmx cosmx_flat_files/ -c cosmx_units.toml -o out
 
 # z was already converted to micrometres (including integer-only crops)
-baysor run --merscope merscope_output/region_0/ --z-coordinate-scale 1 -o out
+baysor run --merscope merscope_output/region_0/ -c z_um.toml -o out
+```
+
+```toml
+# cosmx_units.toml
+[molecules]
+coordinate_scale = 0.1681
+z_coordinate_scale = 0.8
+```
+
+```toml
+# z_um.toml
+[molecules]
+z_coordinate_scale = 1
 ```
 
 With a platform flag the only positional argument is the prior: a
@@ -120,16 +133,15 @@ A unit-bearing `z_um` column (or `global_z_um` for MERSCOPE) is preferred
 to the index column and is not scaled. Otherwise, a fractional z value in
 the **first decoded batch** is treated as evidence that z was already
 converted to micrometres. Integer-only micron tables cannot be distinguished
-from plane indices from values alone: explicitly set `--z-coordinate-scale 1`
-for those. Do not infer z units from x/y units or a floating-point storage
+from plane indices from values alone: set `[molecules] z_coordinate_scale = 1`
+in a config file for those. Do not infer z units from x/y units or a floating-point storage
 type: vendor indices can be stored as floats. The detection and assumption
 are printed in the log.
 
-`--z-coordinate-scale` (config `[molecules] z_coordinate_scale`) overrides
-the multiplier; use your acquisition's spacing for a nonstandard protocol.
-It applies before `--z-min` / `--z-max`, the dry-run scan and auto-crop.
-`--force-2d` ignores z entirely. `--coordinate-scale` continues to affect
-x/y only.
+`[molecules] z_coordinate_scale` overrides the multiplier; use your
+acquisition's spacing for a nonstandard protocol. It applies before
+`--z-min` / `--z-max`, the dry-run scan and auto-crop. `--force-2d` ignores z
+entirely. `[molecules] coordinate_scale` continues to affect x/y only.
 
 ## Whole-slide transcript tables
 

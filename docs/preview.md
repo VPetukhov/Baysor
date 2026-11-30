@@ -29,10 +29,10 @@ baysor preview -m 30 --crop auto molecules.csv -o preview.html  # ~150,000 molec
 baysor preview -m 30 --crop auto:40000 molecules.csv -o preview.html
 ```
 
-`--crop auto[:N]` picks a dense window inside tissue whose gene composition is
-close to the whole dataset, and logs the chosen bounds; see
-[Large datasets and resources](resources.md#automatic-crop-crop-auto). Explicit
-bounds work too, in input coordinate units:
+`--crop auto[:N]` previews the automatically selected window; it does not run
+segmentation. For the selection method, reproducing the bounds and the limits
+of a crop, see [Choosing a crop automatically](resources.md#choosing-a-crop-automatically-crop-auto).
+Explicit bounds work too, in input coordinate units:
 
 ```bash
 baysor preview -m 30 --x-min 0 --x-max 2000 --y-min 0 --y-max 2000 \

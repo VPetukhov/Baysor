@@ -408,9 +408,8 @@ bool toml_get_bool(const TomlSection& sec, const std::string& key, bool def) {
 // ============================================================================
 
 /// Every section and key the parser understands. `[data]` is an alias of
-/// `[molecules]`; `[plotting.images]` keys are user-chosen image names and are
-/// not checked. Used to warn (or, with --strict-config, fail) on keys that a
-/// migrated or misspelled config silently drops.
+/// `[molecules]`. Used to reject keys that a migrated or misspelled config
+/// would silently drop.
 const std::unordered_map<std::string, std::unordered_set<std::string>>& known_config_schema() {
     static const std::unordered_map<std::string, std::unordered_set<std::string>> schema = {
         {"", {"threads"}},
@@ -439,12 +438,6 @@ const std::unordered_map<std::string, std::unordered_set<std::string>>& known_co
             "gene_composition_neigborhood", "gene_composition_neighborhood",
             "min_pixels_per_cell", "max_plot_size", "max_z_slices", "ncv_method",
             "image_pixel_size", "image_origin_x", "image_origin_y",
-        }},
-        {"plotting.images", {}},
-        {"qc", {
-            "prior_dominant_frac", "prior_split_share", "unstable_confidence",
-            "prior_merge_frac", "admixed_cluster_frac", "admixed_min_molecules",
-            "separator",
         }},
         {"components", {"detect", "gap", "mask"}},
         {"chunks", {"enabled", "memory_limit", "molecules", "target", "exact_balance",
@@ -483,10 +476,10 @@ std::string closest_name(const std::string& name,
     return best_dist <= limit ? best : std::string();
 }
 
-/// Warn about (or reject, with strict) unknown sections and keys. A dashed key
-/// (`min-molecules-per-cell`) is normalised before matching, so Julia-era
-/// configs get a usable suggestion.
-void check_config_schema(const TomlDoc& doc, bool strict) {
+/// Reject unknown sections and keys. A dashed key (`min-molecules-per-cell`)
+/// is normalised before matching, so Julia-era configs get a usable
+/// suggestion.
+void check_config_schema(const TomlDoc& doc) {
     const auto& schema = known_config_schema();
     std::unordered_set<std::string> section_names;
     for (const auto& [section, keys] : schema) {
@@ -504,7 +497,6 @@ void check_config_schema(const TomlDoc& doc, bool strict) {
             problems.push_back(std::move(msg));
             continue;  // do not check keys against an unknown section
         }
-        if (section == "plotting.images") continue;  // free-form image names
         // [data] is an alias of [molecules] and accepts the same keys.
         const std::unordered_set<std::string>& known_keys =
             (section == "data") ? schema.at("molecules") : sec_it->second;
@@ -532,30 +524,27 @@ void check_config_schema(const TomlDoc& doc, bool strict) {
     }
 
     if (problems.empty()) return;
-    if (strict) {
-        std::string msg = "--strict-config: ";
-        for (std::size_t i = 0; i < problems.size(); ++i) {
-            if (i) msg += " ";
-            msg += problems[i] + ".";
-        }
-        throw std::runtime_error(msg);
+    std::string msg;
+    for (std::size_t i = 0; i < problems.size(); ++i) {
+        if (i) msg += " ";
+        msg += problems[i] + ".";
     }
-    for (const auto& p : problems) spdlog::warn("{}", p);
+    throw std::runtime_error(msg);
 }
 
 } // anonymous namespace
 
-RunOptions load_config(const std::string& path, bool strict) {
-    return load_config(path, strict, RunOptions{});
+RunOptions load_config(const std::string& path) {
+    return load_config(path, RunOptions{});
 }
 
-RunOptions load_config(const std::string& path, bool strict, const RunOptions& base) {
+RunOptions load_config(const std::string& path, const RunOptions& base) {
     RunOptions opts = base;
 
     if (path.empty()) return opts;
 
     auto doc = parse_toml_simple(path);
-    check_config_schema(doc, strict);
+    check_config_schema(doc);
 
     // Top-level keys (before any [section])
     if (doc.count("")) {
@@ -702,38 +691,6 @@ RunOptions load_config(const std::string& path, bool strict, const RunOptions& b
         opts.plotting.image_pixel_size = toml_get_double(sec, "image_pixel_size", opts.plotting.image_pixel_size);
         opts.plotting.image_origin_x = toml_get_double(sec, "image_origin_x", opts.plotting.image_origin_x);
         opts.plotting.image_origin_y = toml_get_double(sec, "image_origin_y", opts.plotting.image_origin_y);
-    }
-
-    // [plotting.images]: one `name = "path"` per stain image, in name order
-    // (the TOML reader does not keep the file order).
-    if (doc.count("plotting.images")) {
-        std::vector<std::pair<std::string, std::string>> images;
-        for (const auto& [name, value] : doc["plotting.images"]) {
-            if (strip(name).empty() || strip(value.raw).empty()) {
-                throw_invalid_value(value.raw, name, "a non-empty image path");
-            }
-            images.emplace_back(strip(name), strip(value.raw));
-        }
-        std::sort(images.begin(), images.end());
-        opts.plotting.images = std::move(images);
-    }
-
-    // [qc]
-    if (doc.count("qc")) {
-        auto& sec = doc["qc"];
-        opts.qc.prior_dominant_frac = toml_get_double(
-            sec, "prior_dominant_frac", opts.qc.prior_dominant_frac);
-        opts.qc.prior_split_share = toml_get_double(
-            sec, "prior_split_share", opts.qc.prior_split_share);
-        opts.qc.unstable_confidence = toml_get_double(
-            sec, "unstable_confidence", opts.qc.unstable_confidence);
-        opts.qc.prior_merge_frac = toml_get_double(
-            sec, "prior_merge_frac", opts.qc.prior_merge_frac);
-        opts.qc.admixed_cluster_frac = toml_get_double(
-            sec, "admixed_cluster_frac", opts.qc.admixed_cluster_frac);
-        opts.qc.admixed_min_molecules = toml_get_int(
-            sec, "admixed_min_molecules", opts.qc.admixed_min_molecules);
-        opts.qc.separator = toml_get(sec, "separator", opts.qc.separator);
     }
 
     // [components]
@@ -888,8 +845,10 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
     f << "max_plot_size = " << opts.plotting.max_plot_size << "\n";
     f << "max_z_slices = " << opts.plotting.max_z_slices << "\n";
     f << "ncv_method = \"" << opts.plotting.ncv_method << "\"\n";
-    // Stain images only affect the HTML reports; they are written only when
-    // given, so dumps of runs without images are unchanged.
+    // Stain images (`--image`) only affect the HTML reports; their
+    // registration is written only when images are given, so dumps of runs
+    // without images are unchanged. The images themselves are CLI-only: there
+    // is no [plotting.images] config section.
     if (!opts.plotting.images.empty()) {
         // Full precision: the registration must reproduce the run exactly.
         const auto old_precision = f.precision(17);
@@ -897,23 +856,6 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
         f << "image_origin_x = " << opts.plotting.image_origin_x << "\n";
         f << "image_origin_y = " << opts.plotting.image_origin_y << "\n";
         f.precision(old_precision);
-        f << "\n[plotting.images]\n";
-        for (const auto& [name, path] : opts.plotting.images) {
-            f << name << " = \"" << path << "\"\n";
-        }
-    }
-
-    // Only dump non-default QC thresholds so runs that do not configure QC
-    // keep byte-identical params dumps with previous releases.
-    if (!qc_options_are_default(opts.qc)) {
-        f << "\n[qc]\n";
-        f << "prior_dominant_frac = " << opts.qc.prior_dominant_frac << "\n";
-        f << "prior_split_share = " << opts.qc.prior_split_share << "\n";
-        f << "unstable_confidence = " << opts.qc.unstable_confidence << "\n";
-        f << "prior_merge_frac = " << opts.qc.prior_merge_frac << "\n";
-        f << "admixed_cluster_frac = " << opts.qc.admixed_cluster_frac << "\n";
-        f << "admixed_min_molecules = " << opts.qc.admixed_min_molecules << "\n";
-        f << "separator = \"" << opts.qc.separator << "\"\n";
     }
 
     // The same for the tissue-piece detection, which does not change the

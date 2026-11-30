@@ -101,7 +101,5 @@ template struct IdsByComponent<NarrowMoleculeIndex>;
 template struct IdsByComponent<WideMoleculeIndex>;
 template struct BmmWorkspace<NarrowMoleculeIndex>;
 template struct BmmWorkspace<WideMoleculeIndex>;
-template class AssignmentHistory<NarrowMoleculeIndex>;
-template class AssignmentHistory<WideMoleculeIndex>;
 
 } // namespace baysor

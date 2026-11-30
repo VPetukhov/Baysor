@@ -127,6 +127,8 @@ TEST(ChunkCli, OneChunkPieceWritesTheMonolithsOutputs) {
     ASSERT_TRUE(info.contains("chunks"));
     EXPECT_EQ(info["chunks"]["components"].size(), 1u);
     EXPECT_EQ(info["chunks"]["components"][0]["chunks"].size(), 1u);
+    // The default scratch directory is removed when it is empty.
+    EXPECT_FALSE(fs::exists(fs::path(chunk) / "chunks"));
 }
 
 TEST(ChunkCli, SeveralChunksWriteOneSetOfOutputsAndResume) {
@@ -206,6 +208,22 @@ TEST(ChunkCli, SeveralChunksWriteOneSetOfOutputsAndResume) {
         EXPECT_DOUBLE_EQ(sum, static_cast<double>(assigned));
         H5Sclose(space);
         H5Dclose(ds);
+        // The expected layer is streamed by the same block-wise merge.
+        hid_t layer = H5Dopen2(f, "layers/expected", H5P_DEFAULT);
+        ASSERT_GE(layer, 0);
+        hid_t layer_space = H5Dget_space(layer);
+        std::vector<hsize_t> layer_dims(H5Sget_simple_extent_ndims(layer_space));
+        H5Sget_simple_extent_dims(layer_space, layer_dims.data(), nullptr);
+        EXPECT_EQ(layer_dims, dims);
+        const auto layer_n =
+            static_cast<std::size_t>(H5Sget_simple_extent_npoints(layer_space));
+        std::vector<float> layer_values(layer_n);
+        H5Dread(layer, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, layer_values.data());
+        double layer_sum = 0;
+        for (float v : layer_values) layer_sum += v;
+        EXPECT_GT(layer_sum, 0.0);
+        H5Sclose(layer_space);
+        H5Dclose(layer);
         H5Fclose(f);
     }
     // The cell stats count the cells' molecules; a molecule whose kept cell is
@@ -266,6 +284,57 @@ TEST(ChunkCli, SeveralChunksCarryTheSharedNcvColours) {
     // The halo's placeholder never reaches the table, and the colours vary.
     EXPECT_EQ(colours.count("#808080"), 0u);
     EXPECT_GT(colours.size(), 10u);
+}
+
+TEST(ChunkCli, SeveralChunksWriteTsvAndParquetCountMatrices) {
+    TempDir tmp("chunk_formats");
+    const std::string f = write_field(tmp, "field.csv", 14);
+    const std::string opts = " -m 5 -s 4 --iters 20 -t 1 --skip-ncv-color --n-clusters 2 "
+                             "--chunk-size 8000";
+    const std::string tsv = tmp.file("tsv");
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " --count-matrix-format tsv -o '" + tsv + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const fs::path t(tsv);
+    const auto counts = lines_of(read_text_file(t / "segmentation_counts.tsv"));
+    const auto expected = lines_of(read_text_file(t / "segmentation_counts_expected.tsv"));
+    ASSERT_GT(counts.size(), 1u);
+    EXPECT_EQ(counts.size(), expected.size());
+    const auto n_cells = lines_of(read_text_file(t / "segmentation_cell_stats.csv")).size() - 1;
+    EXPECT_EQ(static_cast<std::int64_t>(std::count(counts[0].begin(), counts[0].end(), '\t')) + 1,
+              n_cells + 1);
+    std::int64_t assigned = 0;
+    for (const auto& line : lines_of(read_text_file(t / "segmentation.csv"))) {
+        if (line.empty() || line.rfind("cell,", 0) == 0) continue;
+        if (line.rfind("0,", 0) != 0) ++assigned;
+    }
+    double total = 0;
+    for (const auto& line : counts) {
+        if (line.rfind("gene\t", 0) == 0) continue;
+        std::istringstream row(line);
+        std::string field;
+        std::getline(row, field, '\t');  // gene name
+        while (std::getline(row, field, '\t')) {
+            if (!field.empty()) total += std::stod(field);
+        }
+    }
+    EXPECT_DOUBLE_EQ(total, static_cast<double>(assigned));
+
+    const std::string pq = tmp.file("pq");
+    r = run_cli(tmp, "run '" + f + "'" + opts + " --output-style parquet -o '" + pq + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const fs::path p(pq);
+    for (const char* file : {"feature_matrix.h5", "feature_matrix_expected.h5"}) {
+        hid_t h = H5Fopen((p / file).c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+        ASSERT_GE(h, 0) << file;
+        hid_t shape_ds = H5Dopen2(h, "matrix/shape", H5P_DEFAULT);
+        ASSERT_GE(shape_ds, 0) << file;
+        std::int64_t shape[2] = {0, 0};
+        H5Dread(shape_ds, H5T_NATIVE_INT64, H5S_ALL, H5S_ALL, H5P_DEFAULT, shape);
+        EXPECT_EQ(shape[0], 4);
+        EXPECT_EQ(shape[1], n_cells);
+        H5Dclose(shape_ds);
+        H5Fclose(h);
+    }
 }
 
 }  // namespace

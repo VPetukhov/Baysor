@@ -174,22 +174,22 @@ baysor run -p -m 30 -s 3.5 molecules.parquet \
   `Y + row · pixel_size`. Default `0,0`. Write `--image-origin=-1,-2` when X is
   negative.
 
-All images share the pixel size and the origin. In a config file:
+All images share the pixel size and the origin. Images are given only with
+`--image`: there is no config section for them. They are shown in the order of
+the `--image` flags. The registration values can also come from a config file:
 
 ```toml
 [plotting]
 image_pixel_size = 0.10895
 image_origin_x = -3108.92
 image_origin_y = -1357.02
-
-[plotting.images]
-dapi = "images/dapi.tif"
-membrane = "images/membrane.tif"
 ```
 
-`--image` replaces the images of the config; images in `[plotting.images]` are
-shown in name order. Paths are checked before the run starts; a missing pixel
-size or file is an error. A failure to read an image or to write a report
+The params dump records the same `[plotting]` keys when a run has images, so a
+resumed run keeps the registration.
+
+Paths are checked before the run starts; a missing pixel size or file is an
+error. A failure to read an image or to write a report
 after the run is logged as an error; the segmentation outputs are kept and
 `run` exits with code 3 (see [exit codes](checkpoints.md#exit-codes-and-partial-results)).
 The checkpoint is kept as well, so the same command with `--resume` writes

@@ -251,7 +251,18 @@ TEST(MoleculeIdDispatch, BmmMatchesNarrow) {
     EXPECT_EQ(narrow.assignment, wide.assignment);
     EXPECT_EQ(narrow.assignment_confidence, wide.assignment_confidence);
     EXPECT_EQ(narrow.n_components(), wide.n_components());
-    EXPECT_EQ(narrow.assignment_history.rows(), wide.assignment_history.rows());
+    ASSERT_EQ(narrow.assignment_history.size(), wide.assignment_history.size());
+    for (std::size_t t = 0; t + 1 < narrow.assignment_history.size(); ++t) {
+        EXPECT_EQ(narrow.assignment_history.n_changed_after(t), wide.assignment_history.n_changed_after(t));
+    }
+    auto values_of = [](const baysor::AssignmentVoteTable& h, std::int64_t i) {
+        std::vector<std::pair<int, int>> v;
+        h.for_each_value(i, [&](int g, int c) { v.push_back({g, c}); });
+        return v;
+    };
+    for (std::int64_t i = 0; i < narrow.n_molecules(); ++i) {
+        EXPECT_EQ(values_of(narrow.assignment_history, i), values_of(wide.assignment_history, i));
+    }
     EXPECT_EQ(narrow.change_frac_trace, wide.change_frac_trace);
     EXPECT_EQ(narrow.components[0].guid, wide.components[0].guid);
 
@@ -268,10 +279,9 @@ TEST(MoleculeIdDispatch, IdsByComponentAndWorkspaceAreTyped) {
                   "narrow grouping must stay 32-bit");
     static_assert(sizeof(typename baysor::IdsByComponent<WideMoleculeIndex>::MolIdx) == 8,
                   "wide grouping must be 64-bit");
-    static_assert(sizeof(typename baysor::AssignmentHistory<NarrowMoleculeIndex>::Change) == 8,
-                  "narrow history change stays 8 bytes (int32 id + int32 value)");
-    static_assert(sizeof(typename baysor::AssignmentHistory<WideMoleculeIndex>::Change) == 16,
-                  "wide history change holds a 64-bit molecule id");
+    static_assert(std::is_same_v<decltype(baysor::BmmData<2, NarrowMoleculeIndex>::assignment_history),
+                                 decltype(baysor::BmmData<2, WideMoleculeIndex>::assignment_history)>,
+                  "the assignment history (vote table) stores no molecule IDs");
 }
 
 // ============================================================================

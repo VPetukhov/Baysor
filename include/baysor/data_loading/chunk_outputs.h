@@ -38,7 +38,6 @@ struct ChunkFinalizeOptions {
     OutputStyle output_style = OutputStyle::Legacy;
     std::string polygon_format = "FeatureCollection";
     std::string count_matrix_format;
-    QcOptions qc;
     int max_z_slices = 10;
     bool plot = false;
     /// `--plot` writes a report summary per chunk: every this-many-th core row
