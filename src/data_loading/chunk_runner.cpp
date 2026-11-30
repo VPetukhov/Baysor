@@ -771,6 +771,13 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     bm_data.nuclei_prob_per_molecule.clear();
 
     SegmentationResult seg = make_segmentation_result(bm_data, &history_summary.cell_lifespan);
+    BmmStabilityStats stability = history_summary.stability;
+    if (options.iters_auto) {
+        stability.plateau_iter = control.plateau_iter;
+        stability.n_iters_run = control.end_iter;
+        stability.iters_cap = n_iters;
+    }
+    seg.stability = stability;
     result.n_cells = seg.n_cells;
     if (seg.n_cells <= 0) {
         throw std::runtime_error("chunk runner: chunk " + std::to_string(chunk.id) +

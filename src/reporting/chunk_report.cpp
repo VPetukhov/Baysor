@@ -978,9 +978,11 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     std::vector<CellRow> cell_rows;
     QcFlagSummary qc;
     bool qc_from_summaries = summary_cells;
+    bool qc_known = false;
     if (summary_cells) {
+        qc_known = true;
         for (const auto& s : summaries) {
-            if (!s.has_qc) qc_from_summaries = false;
+            if (!s.has_qc) { qc_from_summaries = false; qc_known = false; }
         }
     }
     if (summary_cells) {
@@ -1025,6 +1027,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
                 }
             }
             qc.n_cells += static_cast<int>(rows.size());
+            qc_known = true;
             cell_rows.insert(cell_rows.end(), rows.begin(), rows.end());
         }
     }
@@ -1177,7 +1180,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
         }
     }
 
-    if (!qc_from_summaries) {
+    if (!qc_from_summaries && !qc_known) {
         std::vector<QcCellStats> qc_cells(cell_rows.size());
         std::map<int, long long> prior_totals;
         for (std::size_t i = 0; i < cell_rows.size(); ++i) {
@@ -1190,7 +1193,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
                 prior_totals[label] += count;
             }
         }
-        compute_qc_flags(qc_cells, inputs.qc, prior_totals, &qc);
+        compute_qc_flags(qc_cells, prior_totals, &qc);
     }
 
     ChunkedReportOutputs out;

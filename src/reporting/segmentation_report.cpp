@@ -319,7 +319,11 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
     }
     std::vector<double> mol_ac;
     if (c.in.assignment_confidence && static_cast<int>(c.in.assignment_confidence->size()) == n) {
-        for (std::int64_t i = 0; i < n; ++i) if (a[i] > 0) mol_ac.push_back((*c.in.assignment_confidence)[i]);
+        // The same segmentation may be reached through different summation
+        // orders (a monolith and a one-chunk piece): keep the last-bit noise
+        // out of the histogram bins and of the read-out quantiles.
+        auto stable = [](double v) { return std::round(v * 1e6) / 1e6; };
+        for (std::int64_t i = 0; i < n; ++i) if (a[i] > 0) mol_ac.push_back(stable((*c.in.assignment_confidence)[i]));
     }
     const double med_n = finite_quantile(nmol, 0.5), med_area = finite_quantile(areas, 0.5);
     const double med_pur = finite_quantile(pur, 0.5), med_ac = finite_quantile(mol_ac, 0.5);

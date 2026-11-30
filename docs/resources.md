@@ -711,10 +711,13 @@ stay independent.
   is the remaining approximation. Louvain and Leiden clustering are not fitted
   for a chunked piece: the run refuses them and asks for `mrf`, `none` or
   `--no-chunks`.
-- **What the output cannot say yet.** `--plot` is refused with a message
-  before the store is written, because the HTML reports need the whole-piece
-  molecule table (the single report for all chunks is a later step; the stored
-  NCV model already has the anchors and their embedding).
+- **HTML reports.** With `-p`/`--plot`, each chunk writes a report summary next
+  to its segmentation (a deterministic sample of its core molecules, exact
+  counters and its convergence trace), and the report stage merges the
+  summaries into the run's two reports, one chunk in memory at a time. The
+  reports carry the split section with the schematic of the pieces and chunks;
+  see [HTML reports](reports.md#chunked-runs). A one-chunk piece keeps every
+  molecule and its reports are the monolith's apart from that section.
 - **Resume.** With `--resume`, a chunk whose `chunk-<id>.seg` is complete and
   was written with the same inputs and options is kept, a matching stitch is
   kept, and a chunk whose finalisation fragments match is not finalised again;
@@ -800,8 +803,10 @@ of rows or cells at a time, never the whole dataset):
   cells;
 - `run_info.json` has a `components` block (each component's molecules,
   genes, cells, cell offset, scale, iterations and time);
-- with `-p`, the top-level `segmentation_report.html` and
-  `dataset_report.html` are one overview: the map of the components with their
+- with `-p` and a chunked piece, the top-level `segmentation_report.html` and
+  `dataset_report.html` are the whole run's reports (the split section shows
+  the pieces and chunks; see [HTML reports](reports.md#chunked-runs)); without
+  a chunked piece they are one overview: the map of the components with their
   ids, a table of the components and links to their own reports (it does not
   load the molecules).
 

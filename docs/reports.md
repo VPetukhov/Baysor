@@ -8,13 +8,48 @@ Baysor writes two browser reports:
 | Segmentation QC report | `baysor run --plot` (`segmentation_report.html`) | Check the segmentation by eye and see where and why it is good or bad. |
 
 When a run is [split into tissue pieces](resources.md#split-runs), each
-component gets both reports in `components/<id>/`, and the top-level
-`segmentation_report.html` and `dataset_report.html` are the same small
-overview instead: the map of the
-components with their ids (as `components.png`), a table of the components
-(molecules, genes, cells, the range of their merged cell names, scale,
-iterations, time) and links to each component's reports. It does not load the
-molecules, so it costs nothing on a whole slide.
+component gets both reports in `components/<id>/`. The top-level pair covers
+the whole run:
+
+- **A piece cut into chunks.** The top-level `dataset_report.html` and
+  `segmentation_report.html` are the run's complete reports (the same sections
+  as a monolith's), built from the per-chunk summaries one chunk at a time.
+  They include a *Split run* section with the schematic of the tissue pieces
+  and chunks (also `components.png`), a table of the pieces and chunks, the
+  shared or independent parameters, the memory limit and the report sample.
+  The report stage holds one chunk's summary plus the merged cell table, never
+  a whole piece, so it stays within the run's memory limit.
+- **Pieces that are not chunked.** Each piece's own reports stay in
+  `components/<id>/`, and the top-level `segmentation_report.html` and
+  `dataset_report.html` are the same small overview: the map of the components
+  with their ids (as `components.png`), a table of the components (molecules,
+  genes, cells, the range of their merged cell names, scale, iterations, time)
+  and links to each component's reports. It does not load the molecules, so it
+  costs nothing on a whole slide.
+
+### Chunked runs {#chunked-runs}
+
+A chunked run writes one report summary per chunk (`chunk-<id>.report`) next
+to its scratch results: a deterministic sample of its core molecules, its
+exact counters, and, for a one-chunk piece, the final cells and polygons. The
+report stage merges the summaries. A one-chunk piece keeps every molecule, so
+its reports are the monolith's (apart from the split section, the report
+sample line and the command); a piece cut into several chunks keeps at most
+about 6 million molecules in the report sample (one in `ceil(molecules / 6M)`),
+and the maps and displayed molecule counts are weighted to the full run. The
+sample is a reporting device only: the outputs, the cell statistics, the QC
+maps over cells and every count are exact.
+
+The convergence charts show one trace per chunk; the *Number of cells* chart
+plots the sum of the chunks' cell counts at each iteration, and the
+per-iteration reassignment and cell drift use the end-of-run stability of the
+chunk runs. This is a summary of the chunks' independent loops, not a
+monolith trace. The NCV manifold uses the shared NCV anchors' embedding; the
+anchors that fall in the report sample are drawn.
+
+The pixel budgets of the [size bound](#size-bound-and-cost) and the mobile
+layout are unchanged: the chunk summaries add counters and a sample of rows,
+not another set of rasters.
 
 Each report is **one self-contained HTML file**. Images are inlined as PNG
 (molecules, maps) or JPEG (stain images), charts are inline SVG, and a small

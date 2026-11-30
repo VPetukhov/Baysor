@@ -2573,6 +2573,7 @@ static int run_chunked_run(
     bool report_failed = false;
     if (args.plot) {
         const auto t_report = std::chrono::steady_clock::now();
+        MemoryStage report_stage("report", 0, 0, total_core_molecules);
         try {
             ChunkedReportInputs ri;
             ri.scratch_dir = scratch_dir;
@@ -2585,7 +2586,6 @@ static int run_chunked_run(
             ri.scale_std = opts.segmentation.scale_std;
             ri.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
             ri.confidence_nn_id = opts.molecules.confidence_nn_id;
-            ri.qc = opts.qc;
             ri.shared_parameters = opts.chunks.shared_parameters;
             ri.memory_limit = opts.chunks.memory_limit;
             ri.sample_stride = report_sample_stride;
@@ -2608,6 +2608,7 @@ static int run_chunked_run(
             spdlog::info("HTML reports generated in {:.1f} s ({} of {} molecules in the report "
                          "sample).", reports.seconds, format_count(static_cast<std::int64_t>(
                              reports.sample_rows)), format_count(reports.total_molecules));
+            report_stage.end();
             spdlog::info("Piece report stage peak RSS {}.", format_bytes(static_cast<double>(vm_hwm_bytes())));
         } catch (const std::exception& e) {
             report_failed = true;

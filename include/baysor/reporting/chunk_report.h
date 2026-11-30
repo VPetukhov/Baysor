@@ -158,7 +158,6 @@ struct ChunkedReportInputs {
     std::string scale_std;
     int min_molecules_per_cell = 3;
     int confidence_nn_id = 0;
-    QcOptions qc;
     bool shared_parameters = true;
     std::int64_t memory_limit = 0;
     std::int64_t sample_stride = 1;
