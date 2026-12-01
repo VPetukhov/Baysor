@@ -274,7 +274,40 @@ std::string format_estimate_summary(const ResourceEstimate& e) {
     return os.str();
 }
 
-std::string format_estimate_report(const ResourceEstimate& e) {
+std::string format_estimate_verdict(double peak_rss_bytes, double chunk_peak_bytes) {
+    const MemoryBudget budget = query_memory_budget();
+    if (!budget.known) return "";
+    const bool chunked = chunk_peak_bytes >= 0.0;
+    const double peak = chunked ? chunk_peak_bytes : peak_rss_bytes;
+    const std::string label = chunked ? "Chunk verdict        " : "Verdict              ";
+    std::ostringstream os;
+    if (peak > budget.available_bytes) {
+        if (chunked) {
+            os << label << "does not fit: the largest chunk is predicted to peak at "
+               << format_bytes(peak) << ", above the available memory ("
+               << format_bytes(budget.available_bytes) << ").\n"
+               << "                     Lower --memory-limit (smaller chunks), use fewer "
+                  "threads (--threads), or skip the NCV colours (--skip-ncv-color).\n";
+        } else {
+            os << label << "does not fit: the predicted peak exceeds the "
+                  "available memory.\n"
+               << "                     Run on a crop (--crop auto), use fewer threads, "
+                  "or skip the NCV colours (--skip-ncv-color).\n";
+        }
+    } else if (peak > 0.9 * budget.available_bytes) {
+        os << label << "tight: the predicted peak uses more than 90 % of "
+              "the available memory.\n";
+    } else if (chunked) {
+        os << label << "fits: the largest chunk is predicted to peak at "
+           << format_bytes(peak) << ", within the available memory ("
+           << format_bytes(budget.available_bytes) << ").\n";
+    } else {
+        os << label << "fits.\n";
+    }
+    return os.str();
+}
+
+std::string format_estimate_report(const ResourceEstimate& e, bool verdict) {
     const ResourceEstimateInputs& in = e.inputs;
     const ResourceModelConstants& c = resource_model_constants();
     const MemoryBudget budget = query_memory_budget();
@@ -333,21 +366,24 @@ std::string format_estimate_report(const ResourceEstimate& e) {
                 os << ", in use " << format_bytes(budget.cgroup_used_bytes);
         }
         os << "\n";
-        if (e.peak_rss_bytes > budget.available_bytes) {
-            os << "Verdict              does not fit: the predicted peak exceeds the "
-                  "available memory.\n"
-                  "                     Run on a crop (--crop auto), use fewer threads, "
-                  "or skip the NCV colours (--skip-ncv-color).\n";
-        } else if (e.peak_rss_bytes > 0.9 * budget.available_bytes) {
-            os << "Verdict              tight: the predicted peak uses more than 90 % of "
-                  "the available memory.\n";
-        } else {
-            os << "Verdict              fits.\n";
-        }
+        if (verdict) os << format_estimate_verdict(e.peak_rss_bytes);
     } else {
         os << "Memory available     unknown (no /proc/meminfo or cgroup limit).\n";
     }
     return os.str();
+}
+
+std::int64_t chunk_scratch_bytes(std::int64_t rows, int n_chunks, std::int64_t record_bytes,
+                                 double edges_per_row, bool expected_counts) {
+    const std::int64_t edges = static_cast<std::int64_t>(
+        static_cast<double>(rows) * edges_per_row + 0.5);
+    std::int64_t bytes = rows * record_bytes;           // .mol store
+    bytes += (rows + edges) * 17;                       // .nbr: 17 B per row and per edge
+    bytes += edges * 16;                                // .mgraph: 16 B per edge
+    bytes += rows * 40;                                 // fits + segmentation intermediates
+    bytes += rows * (expected_counts ? 20 : 4);         // finalisation fragments
+    bytes += static_cast<std::int64_t>(n_chunks) * 512 + 1048576;  // file headers
+    return bytes;
 }
 
 std::int64_t process_high_water_rss_bytes() {

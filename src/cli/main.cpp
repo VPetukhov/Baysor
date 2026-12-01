@@ -15,6 +15,7 @@
 #include "baysor/reporting/chunk_report.h"
 #include "baysor/data_loading/crop.h"
 #include "baysor/data_loading/data.h"
+#include "baysor/data_loading/atera.h"
 #include "baysor/data_loading/prior_segmentation.h"
 #include "baysor/processing/data_processing/noise_estimation.h"
 #include "baysor/processing/global_params.h"
@@ -2754,6 +2755,50 @@ static std::string shell_quote(const std::string& arg) {
 
 // `baysor run --dry-run`: the same option checks and crop as a run, then the
 // resource estimate from a cheap pass over the input. Writes nothing to disk.
+
+/// The `.mol` record `write_chunk_store` will write for this input: the
+/// columns of chunks.cpp's `input_columns()` (a schema peek, no scan) through
+/// `record_bytes_of()`'s layout. 72, the previous fixed guess (an upper bound
+/// per record), when the schema cannot be read.
+static std::int64_t store_record_bytes(const std::string& input, const RunOptions& opts,
+                                       bool has_z) {
+    try {
+        const bool z = has_z && !opts.molecules.force_2d;
+        bool prior = opts.prior.type == PriorInputType::Column &&
+                     !opts.prior.column_name.empty();
+        bool transcript = false, confidence = false, cluster = false, nuclei_probs = false;
+        if (is_atera_transcripts(input)) {
+            transcript = true;
+        } else {
+            const std::vector<TableColumn> columns = peek_table_columns(input);
+            auto find = [&](const std::string& name) -> const TableColumn* {
+                for (const auto& c : columns) if (c.name == name) return &c;
+                return nullptr;
+            };
+            if (prior) prior = find(opts.prior.column_name) != nullptr;
+            if (const TableColumn* c = find("transcript_id")) {
+                transcript = c->kind == ColumnKind::Integer || c->kind == ColumnKind::Float;
+            }
+            confidence = find("confidence") != nullptr;
+            cluster = find("cluster") != nullptr;
+            nuclei_probs = find("nuclei_probs") != nullptr;
+        }
+        std::int64_t n = 16 + (z ? 8 : 0) + 4 + (prior ? 4 : 0) + 8 + 1;
+        if (transcript) n += 8;
+        if (confidence) n += 8;
+        if (cluster) n += 4;
+        if (nuclei_probs) n += 8;
+        return n;
+    } catch (const std::exception&) {
+        return 72;
+    }
+}
+
+/// Edges of the unfiltered graph per molecule for the scratch estimate:
+/// about 3 for the measured whole-slide graphs (2-D Delaunay and the
+/// measured 3-D Atera slide); a denser 3-D kNN graph can reach 6.
+constexpr double kScratchEdgesPerRow = 3.1;
+
 static int dry_run(
     const std::string& coordinates,
     RunOptions& opts,
@@ -2814,7 +2859,12 @@ static int dry_run(
     const ResourceEstimate estimate = estimate_for_run(
         split ? components->components.front().n_molecules : summary.n_molecules, summary.n_genes, n_dims,
         n_threads, !args.skip_ncv_color, args.plot, opts.segmentation);
-    std::cout << format_estimate_report(estimate);
+    // A run that will be chunked gets its verdict from the chunk plan below:
+    // the monolith peak (and its "crop" advice) says nothing about it.
+    const bool chunk_plan_attempt = components && opts.chunks.enabled &&
+        (opts.chunks.force_single ||
+         chunking_needed(plan_grid, chunk_core_cap_from_options(opts.chunks)));
+    std::cout << format_estimate_report(estimate, /*verdict=*/!chunk_plan_attempt);
     if (components) {
         const ComponentPeaks peaks = component_peaks(*components, summary, n_threads,
                                                      !args.skip_ncv_color, args.plot, opts.segmentation);
@@ -2826,9 +2876,7 @@ static int dry_run(
             if (m.warning) spdlog::warn("{}", m.text); else std::cout << m.text << "\n";
         }
     }
-    if (components && opts.chunks.enabled &&
-            (opts.chunks.force_single ||
-             chunking_needed(plan_grid, chunk_core_cap_from_options(opts.chunks)))) {
+    if (chunk_plan_attempt) {
         try {
             TissueComponents tissue;
             tissue.det = *components;
@@ -2844,22 +2892,43 @@ static int dry_run(
                 std::cout << "\nChunk plan (dry run, written nowhere): "
                           << chunk_summary(chunks.plan) << "\n";
                 for (const auto& line : format_chunk_table(chunks.plan)) std::cout << line << "\n";
-                std::cout << "Chunk scratch: about "
-                          << format_bytes(static_cast<double>(
-                                 estimated_scratch_bytes(chunks.plan, 72)))
-                          << " for " << chunks.plan.chunks.size() << " chunk file(s); "
-                          << "the largest chunk is predicted to peak at "
-                          << format_bytes(static_cast<double>(chunks.plan.chunks.empty() ? 0
-                                 : std::max_element(chunks.plan.chunks.begin(), chunks.plan.chunks.end(),
-                                       [](const ChunkInfo& a, const ChunkInfo& b) {
-                                           return a.predicted_peak_bytes < b.predicted_peak_bytes;
-                                       })->predicted_peak_bytes))
-                          << ".\nA run above the chunk cap writes the store, fits the shared "
-                             "parameters and segments every chunk; stitching the chunks and the "
-                             "merged outputs are the next steps.\n";
+                // Every scratch file a chunked run writes: the `.mol` store,
+                // the phase-1 `.nbr` and `.mgraph` files, the fits' and the
+                // segmentation's per-row intermediates and the finalisation
+                // fragments.
+                std::int64_t rows = 0;
+                for (const auto& c : chunks.plan.chunks) {
+                    rows += c.core_molecules + c.halo_molecules;
+                }
+                const std::int64_t record = store_record_bytes(coordinates, opts, summary.has_z);
+                const std::int64_t scratch = chunk_scratch_bytes(
+                    rows, static_cast<int>(chunks.plan.chunks.size()), record,
+                    kScratchEdgesPerRow, opts.segmentation.expected_counts);
+                const double chunk_peak = static_cast<double>(chunks.plan.chunks.empty() ? 0
+                    : std::max_element(chunks.plan.chunks.begin(), chunks.plan.chunks.end(),
+                          [](const ChunkInfo& a, const ChunkInfo& b) {
+                              return a.predicted_peak_bytes < b.predicted_peak_bytes;
+                          })->predicted_peak_bytes);
+                std::cout << "Chunk scratch: about " << format_bytes(static_cast<double>(scratch))
+                          << " for " << chunks.plan.chunks.size() << " chunk file(s): the .mol "
+                             "store, the phase-1 .nbr and .mgraph files, and the fits, "
+                             "segmentation and finalisation intermediates; "
+                             "the largest chunk is predicted to peak at "
+                          << format_bytes(chunk_peak) << ".\n"
+                          << "A run above the chunk cap writes the store under "
+                             "--chunk-scratch, fits the shared parameters from all chunks, "
+                             "segments every chunk with them, stitches the pieces into the "
+                             "merged outputs and report, and removes the scratch unless "
+                             "--keep-scratch.\n"
+                          << format_estimate_verdict(estimate.peak_rss_bytes, chunk_peak);
+            } else {
+                // The plan decided against chunking after all: the run's own
+                // verdict is the monolith's.
+                std::cout << format_estimate_verdict(estimate.peak_rss_bytes);
             }
         } catch (const std::exception& e) {
             std::cerr << "warning: the chunk plan is not available: " << e.what() << "\n";
+            std::cout << format_estimate_verdict(estimate.peak_rss_bytes);
         }
     }
     return 0;

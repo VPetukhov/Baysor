@@ -176,7 +176,28 @@ std::string format_duration(double seconds);
 /// One-line estimate, used by every normal run after loading.
 std::string format_estimate_summary(const ResourceEstimate& estimate);
 /// Multi-line report printed by `baysor run --dry-run` (verbosity adds the
-/// model breakdown and the memory budget verdict).
-std::string format_estimate_report(const ResourceEstimate& estimate);
+/// model breakdown and the memory budget verdict). `verdict` = false omits
+/// the verdict lines: a chunked dry run prints `format_estimate_verdict()`
+/// with the chunk peak after the chunk plan instead, so the monolith peak
+/// never gets a "crop" verdict for a run that will be chunked.
+std::string format_estimate_report(const ResourceEstimate& estimate, bool verdict = true);
+
+/// The "Verdict ..." lines of the dry-run report: `peak_rss_bytes` against
+/// the available memory. `chunk_peak_bytes` >= 0 judges the chunked plan's
+/// largest chunk instead ("Chunk verdict", no crop advice). Empty when the
+/// available memory is unknown.
+std::string format_estimate_verdict(double peak_rss_bytes, double chunk_peak_bytes = -1.0);
+
+/// Bytes a chunked run writes under `--chunk-scratch`: the `.mol` store
+/// (`rows` x `record_bytes`), the phase-1 `.nbr` files (17 B per row and per
+/// edge), the `.mgraph` clustering adjacencies (16 B per edge), the per-row
+/// intermediates of the fits and the segmentation (confidence, MRF input,
+/// probabilities, labels: 40 B per row) and the finalisation fragments
+/// (expected counts, counts, cells: 20 B per row with the expected counts
+/// on, a few bytes without). `edges_per_row` estimates the unfiltered
+/// adjacency: about 3 for the measured whole-slide graphs (a denser 3-D
+/// kNN graph can reach 6).
+std::int64_t chunk_scratch_bytes(std::int64_t rows, int n_chunks, std::int64_t record_bytes,
+                                 double edges_per_row, bool expected_counts);
 
 } // namespace baysor
