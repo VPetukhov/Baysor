@@ -210,6 +210,11 @@ constexpr double kLogHi = 30.0;
 /// A refinement bin larger than this narrows before collecting (a degenerate
 /// value set: all distances equal, ...).
 constexpr std::int64_t kCollectCap = 4'000'000;
+/// The active collect cap. Mutable only for the tests, which force narrow
+/// mode on a handful of values (`set_collect_cap_for_tests()`); production
+/// runs never change it.
+std::int64_t g_collect_cap = kCollectCap;
+std::int64_t collect_cap() { return g_collect_cap; }
 constexpr std::int64_t kReadBlock = 1 << 20;
 
 double clamp_log(double v) {
@@ -340,16 +345,27 @@ void walk_stream(const ValueStream& stream, Sink&& sink) {
     }
 }
 
+/// One narrowing step of a refinement: the parent range `sub_bin` was
+/// evaluated on (exactly the `lo`/`hi` the counting pass used) and the
+/// sub-bin the request followed into.
+struct RefineLevel {
+    double lo = 0.0;
+    double hi = 0.0;
+    std::int64_t bin = 0;
+};
+
 /// A rank of a stream that is being located: the value at `rank` lies in
-/// [lo, hi).
+/// the refinement bin the request walked into (see `request_selects`).
 struct RankRequest {
     std::int64_t rank = 0;
-    std::int64_t below = 0;   ///< values below [lo, hi)
-    double lo = kLogLo;
+    std::int64_t below = 0;   ///< values below the current bin
+    std::int64_t top_bin = 0; ///< the top-level histogram bin the rank fell into
+    std::vector<RefineLevel> path;  ///< the narrowings so far
+    double lo = kLogLo;       ///< the parent range of the next sub_bin() pass
     double hi = kLogHi;
     std::int64_t in_range = 0;
     bool exact = false;
-    bool collect = false;     ///< the next pass gathers the values of [lo, hi)
+    bool collect = false;     ///< the next pass gathers the values of the bin
     double log_value = 0.0;
     double raw_value = 0.0;
     std::vector<std::uint64_t> sub_counts;
@@ -366,10 +382,11 @@ RankRequest request_from_histogram(const std::vector<std::uint64_t>& counts,
         const std::int64_t count = static_cast<std::int64_t>(counts[static_cast<std::size_t>(bin)]);
         if (rank < below + count) {
             request.below = below;
+            request.top_bin = bin;
             request.lo = bin_log_lo(bin);
             request.hi = bin_log_hi(bin);
             request.in_range = count;
-            request.collect = count <= kCollectCap;
+            request.collect = count <= collect_cap();
             return request;
         }
         below += count;
@@ -377,11 +394,28 @@ RankRequest request_from_histogram(const std::vector<std::uint64_t>& counts,
     throw std::runtime_error("chunk fits: a quantile rank is outside its histogram");
 }
 
+/// Does `logv` belong to the request's current refinement bin?
+///
+/// Membership is decided by the very index functions that counted the bin
+/// (`histogram_bin` for the top level, `sub_bin` on the recorded parent range
+/// at every narrowing), so a value counted in a pass is collected in the next
+/// pass by construction. A range test against `bin_log_lo()`/`bin_log_hi()`
+/// (or against the recomputed sub-bin bounds) can disagree with the index
+/// functions by one rounding near a bin edge, which dropped or added a value
+/// and made `collected.size() != in_range` -- or, when the counts cancelled,
+/// silently selected a wrong rank.
+bool request_selects(const RankRequest& request, double logv) {
+    if (histogram_bin(logv) != request.top_bin) return false;
+    for (const auto& level : request.path) {
+        if (sub_bin(logv, level.lo, level.hi) != level.bin) return false;
+    }
+    return true;
+}
+
 /// Feed one value of a pass to a request.
 void feed_request(RankRequest& request, double logv, double value) {
     if (request.exact) return;
-    const double v = clamp_log(logv);
-    if (v < request.lo || !(v < request.hi)) return;
+    if (!request_selects(request, logv)) return;
     if (request.collect) {
         request.collected.emplace_back(logv, value);
     } else {
@@ -395,6 +429,9 @@ void feed_request(RankRequest& request, double logv, double value) {
 void finish_request(RankRequest& request) {
     if (request.exact) return;
     if (request.collect) {
+        // By construction the pass collected exactly the values the counts
+        // attribute to this bin (see request_selects()); keep the check as a
+        // tripwire against a future member that diverges from the counts.
         if (static_cast<std::int64_t>(request.collected.size()) != request.in_range) {
             throw std::runtime_error("chunk fits: a refinement bin changed between passes");
         }
@@ -418,13 +455,16 @@ void finish_request(RankRequest& request) {
         if (rel < below + count) {
             const double lo = request.lo;
             const double hi = request.hi;
+            // Record the parent range exactly as this pass's sub_bin() saw it:
+            // the next pass counts and collects with the same evaluation.
+            request.path.push_back({lo, hi, bin});
             request.below += below;
             request.lo = lo + (hi - lo) * static_cast<double>(bin) /
                                static_cast<double>(kHistogramBins);
             request.hi = lo + (hi - lo) * static_cast<double>(bin + 1) /
                                static_cast<double>(kHistogramBins);
             request.in_range = count;
-            request.collect = count <= kCollectCap;
+            request.collect = count <= collect_cap();
             if (request.collect) std::vector<std::uint64_t>().swap(request.sub_counts);
             else std::fill(request.sub_counts.begin(), request.sub_counts.end(), 0u);
             return;
@@ -2376,6 +2416,12 @@ std::map<int, int> write_piece_centres(const std::string& dir, int component,
 
 std::string chunk_nbr_path(const std::string& dir, int chunk_id) {
     return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".nbr")).string();
+}
+
+std::int64_t set_collect_cap_for_tests(std::int64_t cap) {
+    const std::int64_t previous = g_collect_cap;
+    g_collect_cap = cap > 0 ? cap : kCollectCap;
+    return previous;
 }
 
 std::string chunk_confidence_path(const std::string& dir, int chunk_id) {

@@ -151,6 +151,12 @@ ChunkQuantiles compute_chunk_quantiles(const std::string& dir,
                                        const std::vector<ChunkPhase1Info>& chunks,
                                        double piece_factor, bool all_rows_core);
 
+/// Test-only: set the refinement collect cap (a refinement bin with at most
+/// this many values is collected directly instead of narrowed) and return
+/// the previous cap. Pass 0 to restore the production cap. Forces narrow
+/// mode on small value sets in the quantile tests.
+std::int64_t set_collect_cap_for_tests(std::int64_t cap);
+
 /// The fitted parameters of one chunk.
 struct ChunkFitChunk {
     int chunk_id = 0;

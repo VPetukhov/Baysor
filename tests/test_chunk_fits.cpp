@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -13,6 +14,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <numeric>
@@ -962,5 +964,406 @@ TEST(MrfChunks, SingleChunkSparseMatrixMatchesMonolith) {
                 << "entry " << a.row() << "," << c;
         }
         EXPECT_FALSE(static_cast<bool>(b)) << "extra entry in column " << c;
+    }
+}
+
+// ===========================================================================
+// The exact quantiles at computed bin edges
+// ===========================================================================
+//
+// `chunk_fits.cpp` counts a stream value into a bin with one floating-point
+// expression (`histogram_bin` / `sub_bin`) and, in an earlier version,
+// collected the refinement pass with a range test built from another one
+// (`[bin_log_lo, bin_log_hi)`). Near a bin edge the two disagree by one
+// rounding: a value counted in one bin was collected from its neighbour,
+// which threw "a refinement bin changed between passes" on a whole-slide run
+// -- or, when the counts cancelled, silently picked a wrong rank. The tests
+// below put values exactly on the computed edges and their nextafter
+// neighbours and require the streamed quantiles to equal a full sort.
+
+/// The exact-quantile bin arithmetic of `data_loading/chunk_fits.cpp`,
+/// replicated: the implementation keeps it internal and the tests need the
+/// same edges to build the adversarial streams.
+constexpr std::int64_t kQBins = 1 << 20;
+constexpr double kQLogLo = -30.0;
+constexpr double kQLogHi = 30.0;
+
+double q_clamp_log(double v) {
+    if (!(v > kQLogLo)) return kQLogLo;
+    const double hi = std::nextafter(kQLogHi, kQLogLo);
+    return v < hi ? v : hi;
+}
+
+std::int64_t q_histogram_bin(double logv) {
+    const double x = (q_clamp_log(logv) - kQLogLo) / (kQLogHi - kQLogLo) *
+                     static_cast<double>(kQBins);
+    return std::clamp<std::int64_t>(static_cast<std::int64_t>(x), 0, kQBins - 1);
+}
+
+double q_bin_log_lo(std::int64_t bin) {
+    return kQLogLo + (kQLogHi - kQLogLo) * static_cast<double>(bin) /
+                     static_cast<double>(kQBins);
+}
+
+double q_bin_log_hi(std::int64_t bin) {
+    return kQLogLo + (kQLogHi - kQLogLo) * static_cast<double>(bin + 1) /
+                     static_cast<double>(kQBins);
+}
+
+std::int64_t q_sub_bin(double logv, double lo, double hi) {
+    const double v = q_clamp_log(logv);
+    if (!(v > lo)) return 0;
+    if (!(v < hi)) return kQBins - 1;
+    const double x = (v - lo) / (hi - lo) * static_cast<double>(kQBins);
+    return std::clamp<std::int64_t>(static_cast<std::int64_t>(x), 0, kQBins - 1);
+}
+
+/// A raw value whose `log10(max(v, 1e-30))` is exactly `target`, so the
+/// pipeline feeds exactly that log value to the quantile machinery. Not every
+/// double is in the image of `log10`; search a few ulps around `10^target`
+/// and return -1 when the target is unreachable.
+double raw_for_log(double target) {
+    constexpr double kInf = std::numeric_limits<double>::infinity();
+    double up = std::pow(10.0, target);
+    double down = up;
+    for (int i = 0; i <= 32; ++i) {
+        if (std::log10(up) == target) return up;
+        if (std::log10(down) == target) return down;
+        up = std::nextafter(up, kInf);
+        down = std::nextafter(down, -kInf);
+    }
+    return -1.0;
+}
+
+/// A synthetic `chunk-1.nbr` holding exactly these distances and edge
+/// lengths (every row core, every edge counted, normalisation factor 1), so
+/// a test can place values exactly where the quantile arithmetic looks.
+void write_nbr_quantiles(const std::string& dir, const std::vector<double>& distances,
+                         const std::vector<double>& lengths) {
+    const std::int64_t n = static_cast<std::int64_t>(distances.size());
+    const std::int64_t e = static_cast<std::int64_t>(lengths.size());
+    const std::string path = chunk_nbr_path(dir, 1);
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    ASSERT_TRUE(static_cast<bool>(out)) << "cannot write " << path;
+    std::array<char, 256> header{};
+    const char magic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'N', 'B', 'R', '\0', '\0', '\0'};
+    std::memcpy(header.data(), magic, sizeof(magic));
+    std::size_t off = sizeof(magic);
+    auto put = [&](const void* p, std::size_t bytes) {
+        std::memcpy(header.data() + off, p, bytes);
+        off += bytes;
+    };
+    const std::int32_t version = 1, chunk_id = 1, zero32 = 0, nn_id = 10;
+    put(&version, sizeof(version));
+    put(&chunk_id, sizeof(chunk_id));
+    put(&zero32, sizeof(zero32));          // component
+    put(&zero32, sizeof(zero32));          // local_id
+    put(&zero32, sizeof(zero32));          // flags (2-D)
+    put(&nn_id, sizeof(nn_id));
+    const std::int64_t n_core = n, n_counted = e;
+    put(&n, sizeof(n));
+    put(&n_core, sizeof(n_core));
+    put(&e, sizeof(e));
+    put(&n_counted, sizeof(n_counted));
+    const std::int64_t distance_offset = 256;
+    const std::int64_t core_offset = distance_offset + n * 8;
+    const std::int64_t prior_offset = core_offset + n;
+    const std::int64_t src_offset = prior_offset + n * 4;
+    const std::int64_t dst_offset = src_offset + e * 4;
+    const std::int64_t length_offset = dst_offset + e * 4;
+    const std::int64_t counted_offset = length_offset + e * 8;
+    const std::int64_t row_offset = counted_offset + e;
+    for (std::int64_t v : {distance_offset, core_offset, prior_offset, src_offset, dst_offset,
+                           length_offset, counted_offset, row_offset}) {
+        put(&v, sizeof(v));
+    }
+    const double normalization_factor = 1.0;
+    put(&normalization_factor, sizeof(normalization_factor));
+    const double bbox[6] = {0, 0, 0, 0, 0, 0};
+    put(bbox, sizeof(bbox));
+    out.write(header.data(), static_cast<std::streamsize>(header.size()));
+    auto write_section = [&](const void* data, std::int64_t bytes) {
+        out.write(static_cast<const char*>(data), static_cast<std::streamsize>(bytes));
+    };
+    write_section(distances.data(), n * 8);
+    std::vector<std::uint8_t> flags(static_cast<std::size_t>(n), 1);
+    write_section(flags.data(), n);
+    std::vector<std::int32_t> prior(static_cast<std::size_t>(n), 0);
+    write_section(prior.data(), n * 4);
+    std::vector<std::int32_t> endpoints(static_cast<std::size_t>(e), 0);
+    write_section(endpoints.data(), e * 4);   // src
+    write_section(endpoints.data(), e * 4);   // dst
+    write_section(lengths.data(), e * 8);
+    std::vector<std::uint8_t> counted(static_cast<std::size_t>(e), 1);
+    write_section(counted.data(), e);
+    std::vector<std::int32_t> store_row(static_cast<std::size_t>(n), 0);
+    write_section(store_row.data(), n * 4);
+    out.flush();
+    ASSERT_TRUE(static_cast<bool>(out)) << "cannot write " << path;
+}
+
+/// The streamed quantiles of these values (one synthetic chunk).
+ChunkQuantiles quantiles_of_values(const std::string& dir,
+                                   const std::vector<double>& distances,
+                                   const std::vector<double>& lengths) {
+    write_nbr_quantiles(dir, distances, lengths);
+    ChunkPhase1Info info;
+    info.chunk_id = 1;
+    return compute_chunk_quantiles(dir, {info}, 1.0, /*all_rows_core=*/true);
+}
+
+/// The same quantiles from a full `std::sort` of the values, with
+/// `quantile_interpolation()`'s ranks -- the definition the streamed result
+/// must equal.
+void reference_quantiles(const std::vector<double>& distances,
+                         const std::vector<double>& lengths, ChunkQuantiles* out) {
+    out->q10 = quantile_of(distances, 0.1);
+    out->q90 = quantile_of(distances, 0.9);
+    out->noise_min_edge_length = quantile_of(lengths, 0.3);
+    std::vector<double> logs(lengths.size());
+    for (std::size_t i = 0; i < lengths.size(); ++i) {
+        logs[i] = std::log10(std::max(lengths[i], 1e-30));
+    }
+    const double median_log = quantile_of(logs, 0.5);
+    std::vector<double> devs(logs.size());
+    for (std::size_t i = 0; i < logs.size(); ++i) {
+        devs[i] = std::abs(logs[i] - median_log);
+    }
+    const double mad = quantile_of(devs, 0.5) * 1.4826;
+    out->long_edge_threshold_log = median_log + 2.0 * mad;
+    std::vector<double> kept;
+    for (std::size_t i = 0; i < lengths.size(); ++i) {
+        if (logs[i] < out->long_edge_threshold_log) kept.push_back(lengths[i]);
+    }
+    out->min_edge_length = kept.empty()
+        ? out->noise_min_edge_length
+        : quantile_of(kept, 0.3);
+    out->n_distances = static_cast<std::int64_t>(distances.size());
+    out->n_edges = static_cast<std::int64_t>(lengths.size());
+    out->n_kept_edges = static_cast<std::int64_t>(kept.size());
+    out->normalization_factor = 1.0;
+}
+
+void expect_quantiles_equal(const ChunkQuantiles& got, const ChunkQuantiles& ref,
+                            const char* what) {
+    EXPECT_EQ(std::memcmp(&got.q10, &ref.q10, sizeof(double)), 0) << what << ": q10";
+    EXPECT_EQ(std::memcmp(&got.q90, &ref.q90, sizeof(double)), 0) << what << ": q90";
+    EXPECT_EQ(std::memcmp(&got.noise_min_edge_length, &ref.noise_min_edge_length,
+                          sizeof(double)), 0) << what << ": noise_min_edge_length";
+    EXPECT_EQ(std::memcmp(&got.long_edge_threshold_log, &ref.long_edge_threshold_log,
+                          sizeof(double)), 0) << what << ": long_edge_threshold_log";
+    EXPECT_EQ(std::memcmp(&got.min_edge_length, &ref.min_edge_length, sizeof(double)), 0)
+        << what << ": min_edge_length";
+    EXPECT_EQ(got.n_distances, ref.n_distances) << what;
+    EXPECT_EQ(got.n_edges, ref.n_edges) << what;
+    EXPECT_EQ(got.n_kept_edges, ref.n_kept_edges) << what;
+}
+
+/// RAII: restore the production collect cap even after a failed ASSERT.
+struct CollectCapGuard {
+    explicit CollectCapGuard(std::int64_t cap) { set_collect_cap_for_tests(cap); }
+    ~CollectCapGuard() { set_collect_cap_for_tests(0); }
+    CollectCapGuard(const CollectCapGuard&) = delete;
+    CollectCapGuard& operator=(const CollectCapGuard&) = delete;
+};
+
+// Values exactly on the computed top-level bin edges and their nextafter
+// neighbours. The default cap collects at the top level, where the old range
+// test disagreed with the counting index and threw "a refinement bin changed
+// between passes"; the fix defines membership by the counting index itself,
+// so the result is exactly the full sort.
+TEST(ChunkFits, ExactQuantilesAtComputedBinEdges) {
+    TempDir dir("chunk_quant_edges");
+    // log10 ≈ -14: pow/log10 round-trip exactly here (near 0 the ulps of the
+    // log are far finer than the gap between consecutive log10 outputs, so
+    // most edge values would be unreachable as a log10 of a double).
+    const std::int64_t bin = 279620;
+    std::vector<double> logs;
+    std::vector<std::int64_t> edge_bins;
+    int disagreeing = 0;
+    for (std::int64_t b : {bin - 1, bin, bin + 1}) {
+        for (double edge : {q_bin_log_lo(b), q_bin_log_hi(b)}) {
+            for (double t : {std::nextafter(edge, -std::numeric_limits<double>::infinity()),
+                             edge,
+                             std::nextafter(edge, std::numeric_limits<double>::infinity())}) {
+                const bool known =
+                    std::find(logs.begin(), logs.end(), t) != logs.end();
+                if (!known) {
+                    logs.push_back(t);
+                    edge_bins.push_back(b);
+                }
+            }
+        }
+    }
+    std::vector<double> distances;
+    for (std::size_t i = 0; i < logs.size(); ++i) {
+        const double raw = raw_for_log(logs[i]);
+        ASSERT_GE(raw, 0.0) << "log10 value " << std::setprecision(20) << logs[i]
+                            << " is not representable";
+        ASSERT_EQ(std::log10(std::max(raw, 1e-30)), logs[i]);
+        distances.push_back(raw);
+        // This construction must actually exercise the disagreement: the
+        // value is inside the edge's bin by the range form but counted into
+        // a different bin by the counting form (or vice versa).
+        const std::int64_t b = edge_bins[i];
+        const bool in_range = logs[i] >= q_bin_log_lo(b) && logs[i] < q_bin_log_hi(b);
+        if (in_range != (q_histogram_bin(logs[i]) == b)) ++disagreeing;
+    }
+    ASSERT_GT(disagreeing, 0) << "no edge value where the two index forms disagree";
+
+    const std::vector<double> lengths = {1e-3, 1e-2, 1e-1};
+    const ChunkQuantiles q = quantiles_of_values(dir.path.string(), distances, lengths);
+    ChunkQuantiles ref;
+    reference_quantiles(distances, lengths, &ref);
+    expect_quantiles_equal(q, ref, "bin edges");
+}
+
+// The same edge values with the collect cap forced down: the request has to
+// narrow through sub-bins, where the old code dropped a value counted in the
+// bin from the refinement pass and threw "a refinement rank is outside its
+// bin". The sub-bin edge values are included so the narrow arithmetic sees
+// values on `lo + (hi - lo) * k / N` as well.
+TEST(ChunkFits, ExactQuantilesAtComputedBinEdgesNarrowMode) {
+    TempDir dir("chunk_quant_edges_narrow");
+    std::vector<double> logs;
+    std::int64_t bin = 0;
+    constexpr double kInf = std::numeric_limits<double>::infinity();
+    for (std::int64_t b = 279621; b <= 279684 && logs.empty(); ++b) {
+        const double lo = q_bin_log_lo(b);
+        const double hi = q_bin_log_hi(b);
+        std::vector<double> cand;
+        for (double edge : {lo, hi}) {
+            for (double t : {std::nextafter(edge, -kInf), edge,
+                             std::nextafter(edge, kInf)}) {
+                if (q_histogram_bin(t) != b) continue;
+                if (std::find(cand.begin(), cand.end(), t) == cand.end()) {
+                    cand.push_back(t);
+                }
+            }
+        }
+        // Two values on a sub-bin edge inside the bin: they exercise the
+        // narrow-mode arithmetic and stay consistent for both versions.
+        const std::int64_t sub = kQBins / 2;
+        const double s = lo + (hi - lo) * static_cast<double>(sub) /
+                              static_cast<double>(kQBins);
+        for (double t : {s, std::nextafter(s, kInf)}) {
+            if (q_histogram_bin(t) == b && t >= lo && t < hi &&
+                std::find(cand.begin(), cand.end(), t) == cand.end()) {
+                cand.push_back(t);
+            }
+        }
+        std::int64_t missing = 0;
+        for (double t : cand) {
+            if (t < lo || !(t < hi)) ++missing;
+        }
+        // `missing` values are counted in bin b but lie outside the old
+        // range test's [lo, hi): the old narrow pass lost them, and with at
+        // most 11 values the q90 rank n-1 lands beyond what it counted.
+        if (missing >= 1 && cand.size() >= 4 && cand.size() <= 11) {
+            bin = b;
+            logs = cand;
+        }
+    }
+    ASSERT_GT(bin, 0) << "no bin with an edge value counted inside it from outside";
+    // The interior values sit on the sub-bin edge of sub = kQBins / 2, so the
+    // narrow pass sees values exactly on `lo + (hi - lo) * k / N` too.
+    {
+        const double lo = q_bin_log_lo(bin);
+        const double hi = q_bin_log_hi(bin);
+        const double sub_edge = lo + (hi - lo) * static_cast<double>(kQBins / 2) /
+                                    static_cast<double>(kQBins);
+        EXPECT_EQ(q_sub_bin(sub_edge, lo, hi), kQBins / 2);
+    }
+    std::vector<double> distances;
+    for (double t : logs) {
+        const double raw = raw_for_log(t);
+        ASSERT_GE(raw, 0.0) << "log10 value is not representable";
+        ASSERT_EQ(std::log10(std::max(raw, 1e-30)), t);
+        distances.push_back(raw);
+    }
+    ASSERT_GT(static_cast<std::int64_t>(distances.size()), 3);
+
+    const std::vector<double> lengths = {1e-3, 1e-2, 1e-1};
+    // Cap 3: the narrowed bin holds at most the three values of one edge
+    // group, so the fixed code collects at depth 1 (a sub-bin count above
+    // the cap would narrow forever -- the same for the old code), while the
+    // old code has already lost the `missing` value and the q90 rank falls
+    // outside what it counted.
+    const CollectCapGuard cap(3);   // forces the requests through narrow mode
+    const ChunkQuantiles q = quantiles_of_values(dir.path.string(), distances, lengths);
+    ChunkQuantiles ref;
+    reference_quantiles(distances, lengths, &ref);
+    expect_quantiles_equal(q, ref, "narrow bin edges");
+}
+
+// The streamed quantiles of random streams equal a full sort over many
+// seeds: heavy ties (a pool of magnitudes repeated five times) and values
+// clamped at kLogLo/kLogHi (0, 1e-300, 1e40, 1e300). Half the seeds run
+// with a collect cap of 16, under which the dense cluster of 70 distinct
+// values in one histogram bin forces the q90 requests through the narrow
+// path while every tie group (5 values) still collects directly -- a tie
+// group larger than the cap would narrow forever, the same for the old code.
+TEST(ChunkFits, StreamedQuantilesMatchFullSortOverSeeds) {
+    constexpr double kInf = std::numeric_limits<double>::infinity();
+    for (unsigned seed = 1; seed <= 12; ++seed) {
+        TempDir dir("chunk_quant_random");
+        std::mt19937 rng(seed);
+        std::uniform_real_distribution<double> magnitude(-30.0, 10.0);
+        std::vector<double> pool;
+        for (int i = 0; i < 12; ++i) pool.push_back(std::pow(10.0, magnitude(rng)));
+
+        std::vector<double> distances;
+        // Heavy ties: twelve magnitudes, five copies each, all below the
+        // cluster, plus ten fresh values and the clamped-at-kLogLo sentinels.
+        for (double v : pool) {
+            for (int copy = 0; copy < 5; ++copy) distances.push_back(v);
+        }
+        for (int i = 0; i < 10; ++i) distances.push_back(std::pow(10.0, magnitude(rng)));
+        for (double v : {0.0, 1e-30, 1e-300}) distances.push_back(v);
+        // A dense cluster: 70 distinct values inside one histogram bin
+        // (log10 in [15, 16), spread 4e-5 around the bin centre, spacing far
+        // above a sub-bin width so each value sits in its own sub-bin). The
+        // q90 ranks land in the cluster, so with the cap the requests must
+        // narrow; without it they collect at the top level.
+        const double u_c = 15.0 + static_cast<double>(rng() % 1000) / 1000.0;
+        const std::int64_t cluster_bin = q_histogram_bin(u_c);
+        const double centre = 0.5 * (q_bin_log_lo(cluster_bin) + q_bin_log_hi(cluster_bin));
+        const double spacing = 4e-5 / 69.0;
+        bool cluster_reachable = false;
+        std::vector<double> cluster;
+        for (int attempt = 0; attempt < 4 && !cluster_reachable; ++attempt) {
+            cluster.clear();
+            cluster_reachable = true;
+            for (int j = 0; j < 70; ++j) {
+                const double t = centre + (static_cast<double>(j) - 34.5) * spacing;
+                const double raw = raw_for_log(t);
+                if (raw < 0.0 || std::log10(std::max(raw, 1e-30)) != t ||
+                    q_histogram_bin(t) != cluster_bin) {
+                    cluster_reachable = false;
+                    break;
+                }
+                cluster.push_back(raw);
+            }
+        }
+        ASSERT_TRUE(cluster_reachable) << "cluster logs are not representable";
+        distances.insert(distances.end(), cluster.begin(), cluster.end());
+        // The clamped-at-kLogHi sentinels above the cluster.
+        for (double v : {1e30, 1e40, 1e300}) distances.push_back(v);
+        ASSERT_EQ(distances.size(), 146u);
+
+        std::vector<double> lengths;
+        for (double v : pool) {
+            for (int copy = 0; copy < 5; ++copy) lengths.push_back(v);
+        }
+        for (int i = 0; i < 40; ++i) lengths.push_back(std::pow(10.0, magnitude(rng)));
+        for (double v : {1e-30, 1e-300, 1e30, 1e40}) lengths.push_back(v);
+
+        // Odd seeds: cap 16 (the cluster's 70 values narrow, tie groups of
+        // 5 and every other bin collect); even seeds: the production cap.
+        const CollectCapGuard cap(seed % 2 == 1 ? 16 : 0);
+        const ChunkQuantiles q = quantiles_of_values(dir.path.string(), distances, lengths);
+        ChunkQuantiles ref;
+        reference_quantiles(distances, lengths, &ref);
+        expect_quantiles_equal(q, ref, ("seed " + std::to_string(seed)).c_str());
     }
 }
