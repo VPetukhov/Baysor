@@ -880,7 +880,9 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
         }
         f << "keep_scratch = " << (opts.chunks.keep_scratch ? "true" : "false") << "\n";
         f << "halo = " << opts.chunks.halo << "\n";
-        f << "prior_cells = " << (opts.chunks.prior_cells ? "true" : "false") << "\n";
+        // The default is true; omit it like the other default keys so that a
+        // no-prior run's params dump stays byte-identical.
+        if (!opts.chunks.prior_cells) f << "prior_cells = false\n";
         f << "planner = \"" << opts.chunks.planner << "\"\n";
         f << "shared_parameters = " << (opts.chunks.shared_parameters ? "true" : "false") << "\n";
         f << "run_monolith = " << (opts.chunks.run_monolith ? "true" : "false") << "\n";

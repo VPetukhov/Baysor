@@ -255,6 +255,20 @@ TEST(ChunkPriorCells, HaloCoversEverySnappedCore) {
     }
 }
 
+TEST(ChunkPriorCells, PostSnapRowsStayWithinTheCap) {
+    TempDir dir;
+    const CellTable t = make_cell_table();
+    Fixture f = make_fixture(dir, t);
+    ChunkParams params = cell_params(f.grid);
+    params.row_budget = 3000;
+    f.plan = plan_chunks(f.grid, params, -1.0, nullptr, &f.cells);
+    ASSERT_FALSE(f.plan.chunks.empty());
+    for (const auto& c : f.plan.chunks) {
+        EXPECT_LE(c.core_molecules + c.halo_molecules, params.row_budget)
+            << "chunk " << c.id << " after snapping";
+    }
+}
+
 TEST(ChunkPriorCells, EmptyPriorKeepsThePlanUnchanged) {
     TempDir dir;
     const CellTable t = make_cell_table();

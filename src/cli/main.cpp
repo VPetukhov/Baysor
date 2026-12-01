@@ -510,10 +510,6 @@ static ChunkPreparation prepare_chunks(
     params.shared_parameters = opts.chunks.shared_parameters;
     params.seam = opts.chunks.planner != "shape";
     params.prior_cells = opts.chunks.prior_cells;
-    if (const char* prior_weight = std::getenv("BAYSOR_CHUNK_PRIOR_WEIGHT")) {
-        params.prior_cell_weight = std::atof(prior_weight);
-    }
-    if (std::getenv("BAYSOR_CHUNK_NO_SPLIT") != nullptr) params.row_budget = 0;
     if (!opts.chunks.force_single) {
         const ChunkStageModel& binding = chunk_peak_stage(row_cap);
         spdlog::info(
@@ -532,6 +528,12 @@ static ChunkPreparation prepare_chunks(
     if (need_prior_cells && out.has_tables) {
         prior_input = collect_chunk_prior_cells(out.tables,
                                                 out.table_info.unassigned_prior_rows);
+        // The table geometry was only needed to build the planner input; the
+        // store reads the gene/prior tables and the plan's assignments.
+        for (auto& table : out.tables) {
+            table.prior_geometry = ChunkPriorGeometry{};
+            table.prior_geometry_set = false;
+        }
     }
     out.plan = plan_chunks(tissue.plan_grid, params, scale, planner,
                            prior_input.cells.empty() ? nullptr : &prior_input);

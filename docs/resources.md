@@ -569,6 +569,13 @@ stay independent.
     mode), and the halo is rebuilt; the plan records `split_chunks` and
     `split_rounds` in `components.json`. With the defaults on the geometry
     slides this fires on the few chunks whose halo share is above ~30 %.
+  - **Post-snap re-plan.** With a column prior, the snapped cells can make the
+    halo share much larger than the 20 % reserve. The run then re-plans once
+    with a core budget of `row cap / (1 + measured halo share)` and rebuilds
+    the halo, so a chunk that is just over the cap does not become two
+    half-full chunks with two extra seams; any chunk still over the cap is
+    split as above. The plan note in `components.json` gives the calibrated
+    budget and the measured share.
 - **Ownership.** Every 16-unit bin of a chunked piece has one chunk label
   (`chunk_of(x, y)`, like `component_of`). Empty bins inside a piece get the
   label of the nearest occupied bin of the same piece, so every molecule
