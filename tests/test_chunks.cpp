@@ -1168,6 +1168,22 @@ TEST(ChunksPlanner, MemoryLimitDerivesTheRowAndCoreCaps) {
     }
 }
 
+// A limit below every stage's base cannot hold a chunk. The smallest workable
+// limit is the binding stage's base plus one row, and the error names that
+// stage (the finalisation stage at the default model).
+TEST(ChunksPlanner, MinimumMemoryLimitIsTheBindingStagePlusOneRow) {
+    const ChunkMinMemoryLimit minimum = chunk_min_memory_limit();
+    ASSERT_NE(minimum.stage, nullptr);
+    EXPECT_EQ(minimum.rows, 1);
+    EXPECT_STREQ(minimum.stage->stage, "finalisation");
+    EXPECT_EQ(minimum.bytes, chunk_stage_peak_bytes(*minimum.stage, 1));
+    for (const auto& stage : kChunkStageModels) {
+        EXPECT_LE(chunk_stage_peak_bytes(stage, 1), minimum.bytes) << stage.stage;
+    }
+    EXPECT_LE(minimum.bytes, chunk_peak_bytes(1));
+    EXPECT_GT(chunk_min_memory_limit(2).bytes, minimum.bytes);
+}
+
 // The model is the largest of the per-chunk stages: a chunk of the row cap
 // fits the limit in every stage, and the stage that binds is the one whose
 // peak at the cap is the largest.

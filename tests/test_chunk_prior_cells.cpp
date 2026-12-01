@@ -257,6 +257,66 @@ TEST(ChunkPriorCells, HaloCoversEverySnappedCore) {
     }
 }
 
+// The halo source of a snapped cell is its own extent, not one of its bins and
+// not a point such as its centroid: a molecule next to the far end of the cell
+// must be in the halo of the cell's chunk.
+TEST(ChunkPriorCells, HaloSourceIsTheSnappedCellBoxNotItsCentroid) {
+    ChunkPlan plan;
+    plan.grid.bin_um = 16.0;
+    plan.grid.origin_x = 0;
+    plan.grid.origin_y = 0;
+    plan.grid.nx = 16;
+    plan.grid.ny = 12;
+    const std::size_t n_bins =
+        static_cast<std::size_t>(plan.grid.nx * plan.grid.ny);
+    plan.grid.mass.assign(n_bins, 1);
+    plan.grid.signal.assign(n_bins, 1);
+    plan.grid.component.assign(n_bins, 1);
+    plan.map.base_bin = plan.grid.bin_um;
+    plan.map.origin_x = plan.grid.origin_x;
+    plan.map.origin_y = plan.grid.origin_y;
+    plan.map.nx = plan.grid.nx;
+    plan.map.ny = plan.grid.ny;
+    plan.map.n_chunks = 1;
+    plan.map.labels.assign(n_bins, 0);  // no territory: the snapped box is the source
+    plan.halo_um = 5.0;
+    plan.halo_bins = static_cast<int>(std::ceil(plan.halo_um / plan.grid.bin_um)) + 1;
+    plan.margin_bins = static_cast<int>(std::ceil(4.0 * plan.halo_um / plan.grid.bin_um));
+    ChunkInfo info;
+    info.id = 1;
+    info.component = 1;
+    plan.chunks.push_back(info);
+    plan.halo_offsets.assign(n_bins + 1, 0);
+
+    // One cell spanning x 100..120, y 100..101: bins (6..7, 6).
+    ChunkHaloBox box;
+    box.chunk = 1;
+    box.x_min = 100.0;
+    box.x_max = 120.0;
+    box.y_min = 100.0;
+    box.y_max = 101.0;
+    plan.snapped_offsets.assign(n_bins + 1, 0);
+    for (std::int64_t j = 6; j <= 6; ++j) {
+        for (std::int64_t i = 6; i <= 7; ++i) {
+            plan.snapped_offsets[static_cast<std::size_t>(j * plan.grid.nx + i) + 1]++;
+        }
+    }
+    for (std::size_t b = 0; b < n_bins; ++b) {
+        plan.snapped_offsets[b + 1] += plan.snapped_offsets[b];
+    }
+    plan.snapped_chunks.assign(
+        static_cast<std::size_t>(plan.snapped_offsets.back()), 1);
+    plan.snapped_boxes.assign(
+        static_cast<std::size_t>(plan.snapped_offsets.back()), box);
+
+    // Next to the right end of the cell, within the halo.
+    EXPECT_TRUE(chunk_halo_contains(plan, 1, 119.5, 100.5));
+    EXPECT_TRUE(chunk_halo_contains(plan, 1, 119.5, 104.5));
+    // The centroid (110, 100.5) is 9.5 away: a source narrowed to it would
+    // report the first point missing.
+    EXPECT_FALSE(chunk_halo_contains(plan, 1, 119.5, 107.0));
+}
+
 TEST(ChunkPriorCells, PostSnapRowsStayWithinTheCap) {
     TempDir dir;
     const CellTable t = make_cell_table();
@@ -283,6 +343,8 @@ TEST(ChunkPriorCells, EmptyPriorKeepsThePlanUnchanged) {
     EXPECT_EQ(without.halo_offsets, with.halo_offsets);
     EXPECT_EQ(without.halo_chunks, with.halo_chunks);
     EXPECT_EQ(without.snapped_offsets, with.snapped_offsets);
+    EXPECT_EQ(without.snapped_chunks, with.snapped_chunks);
+    EXPECT_EQ(without.snapped_boxes.size(), with.snapped_boxes.size());
     ASSERT_EQ(without.chunks.size(), with.chunks.size());
     for (std::size_t i = 0; i < without.chunks.size(); ++i) {
         EXPECT_EQ(without.chunks[i].core_molecules, with.chunks[i].core_molecules);

@@ -3880,6 +3880,21 @@ int main(int argc, char* argv[]) {
                               "memory size.");
                 return 1;
             }
+            if (opts.chunks.enabled) {
+                const ChunkMinMemoryLimit minimum = chunk_min_memory_limit();
+                if (minimum.stage != nullptr && opts.chunks.memory_limit < minimum.bytes) {
+                    spdlog::error(
+                        "--memory-limit {} is below the smallest workable limit {} B: the {} "
+                        "stage needs {} base plus {} B per row, so even a {}-row chunk does not "
+                        "fit. Use --memory-limit {}B or more, or --no-chunks.",
+                        format_bytes(static_cast<double>(opts.chunks.memory_limit)),
+                        format_count(minimum.bytes), minimum.stage->stage,
+                        format_bytes(minimum.stage->base_bytes),
+                        static_cast<std::int64_t>(minimum.stage->bytes_per_row), minimum.rows,
+                        minimum.bytes);
+                    return 1;
+                }
+            }
             if (opts.chunks.enabled && !(opts.chunks.target > 0 && opts.chunks.target <= 1)) {
                 spdlog::error("--chunk-target (config [chunks] target) must be in (0, 1].");
                 return 1;

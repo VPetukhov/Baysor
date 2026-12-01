@@ -112,6 +112,16 @@ std::int64_t chunk_row_cap(double memory_limit_bytes);
 /// The core cap a plan starts from: `chunk_row_cap() / (1 + halo_reserve)`.
 std::int64_t chunk_core_cap(double memory_limit_bytes,
                             double halo_reserve = kChunkHaloReserve);
+/// The smallest memory limit that can hold a chunk of `min_rows` (core + halo)
+/// rows, and the stage that sets it. A limit below this cannot hold even the
+/// smallest chunk: it stops a run or a dry run with an error that names this
+/// value and the stage (`finalisation` for the default one-row chunk).
+struct ChunkMinMemoryLimit {
+    std::int64_t bytes = 0;
+    std::int64_t rows = 0;
+    const ChunkStageModel* stage = nullptr;
+};
+ChunkMinMemoryLimit chunk_min_memory_limit(std::int64_t min_rows = 1);
 
 /// The budgets and geometry of the chunk plan.
 struct ChunkParams {
@@ -403,6 +413,14 @@ public:
     bool operator==(const ChunkMap& other) const;
 };
 
+/// The extent of one snapped prior cell in coordinate units: the bounding box
+/// of its stored molecules. It is a halo source of the cell's chunk, so a
+/// molecule within `halo_um` of any molecule of the cell is in the halo.
+struct ChunkHaloBox {
+    int chunk = 0;
+    double x_min = 0, x_max = 0, y_min = 0, y_max = 0;
+};
+
 /// A chunk plan: the grids, the labels, the chunks and the candidate halo bins
 /// of every bin (a chunk id may appear in the halo of several bins; a bin is in
 /// the halo of at most one chunk per chunk, i.e. no duplicates).
@@ -420,12 +438,15 @@ struct ChunkPlan {
     /// territory (`chunk_halo_contains`).
     std::vector<std::int32_t> halo_offsets;  ///< n_bins + 1
     std::vector<std::int32_t> halo_chunks;
-    /// CSR over the grid bins of the core bins of snapped prior cells: a bin
-    /// can hold the core of a cell whose molecules are in a chunk other than
-    /// the bin's label. The exact halo test also measures the distance to these
-    /// bin rectangles, so the halo of a snapped cell is complete.
+    /// CSR over the grid bins: the snapped prior cells whose own bounding box
+    /// overlaps the bin (a cell box may be in several bins). The exact halo
+    /// test measures the distance to the cell's box, not to the whole bin, so
+    /// the halo around a snapped cell is its extent plus `halo_um` and not one
+    /// bin more. `snapped_chunks` and `snapped_boxes` are parallel to the CSR
+    /// entries.
     std::vector<std::int32_t> snapped_offsets;  ///< n_bins + 1
     std::vector<std::int32_t> snapped_chunks;
+    std::vector<ChunkHaloBox> snapped_boxes;
     std::vector<std::string> notes;  ///< unsplittable regions and checks
     /// The post-halo cap check: how many chunks were split again because their
     /// core + halo exceeded `params.row_budget`, and the number of rounds.
@@ -452,19 +473,25 @@ ChunkPlan plan_chunks(const ChunkGrid& grid, const ChunkParams& params, double s
                       const ChunkCutPlanner* planner = nullptr,
                       const ChunkPriorInput* prior_cells = nullptr);
 
-/// True when the point (x, y) is within `halo_um` of the territory of `chunk`:
-/// the union of the rectangles of the chunk's 16 µm bins in `plan.map`. This is
-/// the exact halo test of the store (a bin-level candidate search, then the
-/// molecule's own distance); it scans the `halo_bins` neighbourhood of the
-/// molecule's bin and returns false when no bin of the chunk is within reach.
+/// True when the point (x, y) is within `halo_um` of a core source of `chunk`:
+/// the union of the rectangles of the chunk's 16 µm bins in `plan.map` and the
+/// boxes of the prior cells snapped into it. This is the exact halo test of the
+/// store (a bin-level candidate search, then the molecule's own distance to the
+/// source); it scans the `halo_bins` neighbourhood of the molecule's bin and
+/// returns false when no source of the chunk is within reach.
 bool chunk_halo_contains(const ChunkPlan& plan, int chunk, double x, double y);
 
 /// The same test for many points: precomputes the offset list of the halo
-/// neighbourhood and is what `write_chunk_store` uses.
+/// neighbourhood and is what `write_chunk_store` uses. The sources are the
+/// chunk's territory bins and the boxes of its snapped prior cells.
 class ChunkHaloProbe {
 public:
     explicit ChunkHaloProbe(const ChunkPlan& plan);
     bool contains(int chunk, double x, double y) const;
+    /// Every chunk whose territory or snapped-cell box is within `halo_um` of
+    /// the point, without duplicates; `out` is cleared. This is the store's
+    /// halo lookup (the same sources as contains()).
+    void chunks_near(double x, double y, std::vector<int>& out) const;
 
 private:
     const ChunkPlan* plan_ = nullptr;

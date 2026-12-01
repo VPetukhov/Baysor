@@ -1821,13 +1821,43 @@ void emit_leaves(const ChunkGrid& grid, PlanItem root, std::int64_t leaves,
     }
 }
 
-/// Build the halo of every chunk and its CSR from the core source bins of the
-/// chunk: the bins of its territory and, with a prior segmentation, the bins of
-/// the cells snapped into it. A source bin is a rectangle, so every molecule
-/// within halo_um of a core molecule (which lies in one of these rectangles) is
-/// found by the exact rectangle distance; the halo stays inside the piece.
+/// The bins a snapped cell's box overlaps, clamped to the plan grid.
+struct ChunkBoxBins {
+    std::int64_t i0 = 0, i1 = 0, j0 = 0, j1 = 0;
+};
+
+ChunkBoxBins box_bins(const ChunkHaloBox& box, const ChunkGrid& grid) {
+    if (grid.nx <= 0 || grid.ny <= 0) return ChunkBoxBins{0, -1, 0, -1};
+    ChunkBoxBins out;
+    out.i0 = std::clamp<std::int64_t>(
+        base_bin_index(box.x_min, grid.bin_um) - grid.origin_x, 0, grid.nx - 1);
+    out.i1 = std::clamp<std::int64_t>(
+        base_bin_index(box.x_max, grid.bin_um) - grid.origin_x, 0, grid.nx - 1);
+    out.j0 = std::clamp<std::int64_t>(
+        base_bin_index(box.y_min, grid.bin_um) - grid.origin_y, 0, grid.ny - 1);
+    out.j1 = std::clamp<std::int64_t>(
+        base_bin_index(box.y_max, grid.bin_um) - grid.origin_y, 0, grid.ny - 1);
+    return out;
+}
+
+/// Squared distance from the rectangle [x0, x1] x [y0, y1] to the box.
+double box_distance_sq(const ChunkHaloBox& box, double x0, double y0, double x1, double y1) {
+    const double dx = x1 < box.x_min ? box.x_min - x1 : (x0 > box.x_max ? x0 - box.x_max : 0.0);
+    const double dy = y1 < box.y_min ? box.y_min - y1 : (y0 > box.y_max ? y0 - box.y_max : 0.0);
+    return dx * dx + dy * dy;
+}
+
+/// Build the halo of every chunk and its CSR from the core sources of the
+/// chunk: the bins of its territory and, with a prior segmentation, the boxes
+/// of the cells snapped into it. A territory bin is a rectangle, so every
+/// molecule within halo_um of a core molecule in it is found by the exact
+/// rectangle distance. A snapped cell's source is its own extent, not its
+/// whole bins: a bin of the cell outside the chunk's territory can reach up to
+/// one bin farther than the cell, so the box is what keeps the halo tight.
+/// The halo stays inside the piece.
 void build_halo(ChunkPlan& plan, const ChunkGrid& grid,
-                const std::vector<std::vector<std::int32_t>>& sources) {
+                const std::vector<std::vector<std::int32_t>>& sources,
+                const std::vector<std::vector<ChunkHaloBox>>* cell_boxes = nullptr) {
     const std::size_t n_chunks = plan.chunks.size();
     for (auto& c : plan.chunks) {
         c.halo_bins = 0;
@@ -1843,75 +1873,120 @@ void build_halo(ChunkPlan& plan, const ChunkGrid& grid,
         const double bin2 = grid.bin_um * grid.bin_um;
         for (std::size_t k = 1; k <= n_chunks; ++k) {
             const ChunkInfo& info = plan.chunks[k - 1];
-            if (sources[k].empty()) continue;
-            std::int64_t bi0 = grid.nx, bj0 = grid.ny, bi1 = 0, bj1 = 0;
-            for (std::int32_t b : sources[k]) {
-                const std::int64_t i = b % grid.nx, j = b / grid.nx;
-                bi0 = std::min(bi0, i); bi1 = std::max(bi1, i + 1);
-                bj0 = std::min(bj0, j); bj1 = std::max(bj1, j + 1);
-            }
-            const std::int64_t ei0 = std::max<std::int64_t>(0, bi0 - r);
-            const std::int64_t ei1 = std::min<std::int64_t>(grid.nx, bi1 + r);
-            const std::int64_t ej0 = std::max<std::int64_t>(0, bj0 - r);
-            const std::int64_t ej1 = std::min<std::int64_t>(grid.ny, bj1 + r);
-            const std::int64_t bw = ei1 - ei0, bh = ej1 - ej0;
-            if (bw <= 0 || bh <= 0) continue;
-            std::vector<std::uint8_t> core(static_cast<std::size_t>(bw * bh), 0);
-            for (std::int32_t b : sources[k]) {
-                const std::int64_t i = b % grid.nx - ei0, j = b / grid.nx - ej0;
-                core[static_cast<std::size_t>(j * bw + i)] = 1;
-            }
-            std::vector<double> fx(static_cast<std::size_t>(bw * bh),
-                                   std::numeric_limits<double>::infinity());
-            for (std::int64_t j = 0; j < bh; ++j) {
-                for (std::int64_t i = 0; i < bw; ++i) {
-                    const std::size_t at = static_cast<std::size_t>(j * bw + i);
-                    if (core[at]) fx[at] = 0.0;
+            // The territory: its own bins are sources and are not targets.
+            if (!sources[k].empty()) {
+                std::int64_t bi0 = grid.nx, bj0 = grid.ny, bi1 = 0, bj1 = 0;
+                for (std::int32_t b : sources[k]) {
+                    const std::int64_t i = b % grid.nx, j = b / grid.nx;
+                    bi0 = std::min(bi0, i); bi1 = std::max(bi1, i + 1);
+                    bj0 = std::min(bj0, j); bj1 = std::max(bj1, j + 1);
                 }
-            }
-            for (std::int64_t j = 0; j < bh; ++j) {
-                double last = -std::numeric_limits<double>::infinity();
-                for (std::int64_t i = 0; i < bw; ++i) {
-                    const std::size_t at = static_cast<std::size_t>(j * bw + i);
-                    if (core[at]) { last = static_cast<double>(i); continue; }
-                    if (last > -std::numeric_limits<double>::infinity()) {
-                        const double g = std::max(0.0, static_cast<double>(i) - last - 1.0);
-                        fx[at] = g * g;
+                const std::int64_t ei0 = std::max<std::int64_t>(0, bi0 - r);
+                const std::int64_t ei1 = std::min<std::int64_t>(grid.nx, bi1 + r);
+                const std::int64_t ej0 = std::max<std::int64_t>(0, bj0 - r);
+                const std::int64_t ej1 = std::min<std::int64_t>(grid.ny, bj1 + r);
+                const std::int64_t bw = ei1 - ei0, bh = ej1 - ej0;
+                if (bw > 0 && bh > 0) {
+                    std::vector<std::uint8_t> core(static_cast<std::size_t>(bw * bh), 0);
+                    for (std::int32_t b : sources[k]) {
+                        const std::int64_t i = b % grid.nx - ei0, j = b / grid.nx - ej0;
+                        core[static_cast<std::size_t>(j * bw + i)] = 1;
+                    }
+                    std::vector<double> fx(static_cast<std::size_t>(bw * bh),
+                                           std::numeric_limits<double>::infinity());
+                    for (std::int64_t j = 0; j < bh; ++j) {
+                        for (std::int64_t i = 0; i < bw; ++i) {
+                            const std::size_t at = static_cast<std::size_t>(j * bw + i);
+                            if (core[at]) fx[at] = 0.0;
+                        }
+                    }
+                    for (std::int64_t j = 0; j < bh; ++j) {
+                        double last = -std::numeric_limits<double>::infinity();
+                        for (std::int64_t i = 0; i < bw; ++i) {
+                            const std::size_t at = static_cast<std::size_t>(j * bw + i);
+                            if (core[at]) { last = static_cast<double>(i); continue; }
+                            if (last > -std::numeric_limits<double>::infinity()) {
+                                const double g = std::max(0.0, static_cast<double>(i) - last - 1.0);
+                                fx[at] = g * g;
+                            }
+                        }
+                        double next = std::numeric_limits<double>::infinity();
+                        for (std::int64_t i = bw - 1; i >= 0; --i) {
+                            const std::size_t at = static_cast<std::size_t>(j * bw + i);
+                            if (core[at]) { next = static_cast<double>(i); continue; }
+                            if (next < std::numeric_limits<double>::infinity()) {
+                                const double g = std::max(0.0, next - static_cast<double>(i) - 1.0);
+                                fx[at] = std::min(fx[at], g * g);
+                            }
+                        }
+                    }
+                    for (std::int64_t j = 0; j < bh; ++j) {
+                        const std::int64_t jlo = std::max<std::int64_t>(0, j - r - 1);
+                        const std::int64_t jhi = std::min<std::int64_t>(bh - 1, j + r + 1);
+                        for (std::int64_t i = 0; i < bw; ++i) {
+                            const std::size_t at = static_cast<std::size_t>(j * bw + i);
+                            if (core[at]) continue;  // the chunk's own territory
+                            double best = std::numeric_limits<double>::infinity();
+                            for (std::int64_t jj = jlo; jj <= jhi; ++jj) {
+                                const double g = std::max(
+                                    0.0, std::abs(static_cast<double>(j - jj)) - 1.0);
+                                const double cand =
+                                    g * g + fx[static_cast<std::size_t>(jj * bw + i)];
+                                best = std::min(best, cand);
+                            }
+                            if (best * bin2 > h2 + 1e-9) continue;
+                            const std::int64_t gi = ei0 + i, gj = ej0 + j;
+                            const std::size_t gb =
+                                static_cast<std::size_t>(gj * grid.nx + gi);
+                            if (grid.component[gb] != info.component) continue;
+                            halos[k].push_back(static_cast<std::int32_t>(gb));
+                        }
                     }
                 }
-                double next = std::numeric_limits<double>::infinity();
-                for (std::int64_t i = bw - 1; i >= 0; --i) {
-                    const std::size_t at = static_cast<std::size_t>(j * bw + i);
-                    if (core[at]) { next = static_cast<double>(i); continue; }
-                    if (next < std::numeric_limits<double>::infinity()) {
-                        const double g = std::max(0.0, next - static_cast<double>(i) - 1.0);
-                        fx[at] = std::min(fx[at], g * g);
-                    }
-                }
             }
-            for (std::int64_t j = 0; j < bh; ++j) {
-                const std::int64_t jlo = std::max<std::int64_t>(0, j - r - 1);
-                const std::int64_t jhi = std::min<std::int64_t>(bh - 1, j + r + 1);
-                for (std::int64_t i = 0; i < bw; ++i) {
-                    const std::size_t at = static_cast<std::size_t>(j * bw + i);
-                    if (core[at]) continue;  // the chunk's own territory
-                    double best = std::numeric_limits<double>::infinity();
-                    for (std::int64_t jj = jlo; jj <= jhi; ++jj) {
-                        const double g = std::max(
-                            0.0, std::abs(static_cast<double>(j - jj)) - 1.0);
-                        const double cand = g * g + fx[static_cast<std::size_t>(jj * bw + i)];
-                        best = std::min(best, cand);
+            // The cells snapped into the chunk: their own boxes, not their
+            // whole bins. A target bin of the chunk's own territory is core
+            // (or becomes halo through the snapped-away rows, accounted for by
+            // apply_prior_cells), so it is not counted here.
+            if (cell_boxes != nullptr && k < cell_boxes->size()) {
+                for (const ChunkHaloBox& box : (*cell_boxes)[k]) {
+                    const ChunkBoxBins b = box_bins(box, grid);
+                    const std::int64_t ei0 = std::max<std::int64_t>(0, b.i0 - r);
+                    const std::int64_t ei1 = std::min<std::int64_t>(grid.nx - 1, b.i1 + r);
+                    const std::int64_t ej0 = std::max<std::int64_t>(0, b.j0 - r);
+                    const std::int64_t ej1 = std::min<std::int64_t>(grid.ny - 1, b.j1 + r);
+                    for (std::int64_t j = ej0; j <= ej1; ++j) {
+                        const double y0 = static_cast<double>(grid.origin_y + j) * grid.bin_um;
+                        const double y1 = y0 + grid.bin_um;
+                        for (std::int64_t i = ei0; i <= ei1; ++i) {
+                            const std::size_t gb =
+                                static_cast<std::size_t>(j * grid.nx + i);
+                            if (grid.component[gb] != info.component) continue;
+                            if (plan.map.labels[gb] == static_cast<std::int32_t>(k)) continue;
+                            const double x0 =
+                                static_cast<double>(grid.origin_x + i) * grid.bin_um;
+                            const double x1 = x0 + grid.bin_um;
+                            if (box_distance_sq(box, x0, y0, x1, y1) > h2 + 1e-9) continue;
+                            halos[k].push_back(static_cast<std::int32_t>(gb));
+                        }
                     }
-                    if (best * bin2 > h2 + 1e-9) continue;
-                    const std::int64_t gi = ei0 + i, gj = ej0 + j;
-                    const std::size_t gb = static_cast<std::size_t>(gj * grid.nx + gi);
-                    if (grid.component[gb] != info.component) continue;
-                    halos[k].push_back(static_cast<std::int32_t>(gb));
-                    plan.chunks[k - 1].halo_bins++;
-                    plan.chunks[k - 1].halo_molecules += grid.mass[gb];
                 }
             }
         }
+    }
+    // The union of the territory and cell-box targets: a bin is one halo row
+    // of the chunk whatever number of sources reached it.
+    for (std::size_t k = 1; k <= n_chunks; ++k) {
+        auto& halo = halos[k];
+        std::sort(halo.begin(), halo.end());
+        halo.erase(std::unique(halo.begin(), halo.end()), halo.end());
+        std::int64_t mass = 0;
+        for (std::int32_t b : halo) {
+            if (b < 0 || b >= nbins) continue;
+            mass += grid.mass[static_cast<std::size_t>(b)];
+        }
+        plan.chunks[k - 1].halo_bins = static_cast<std::int64_t>(halo.size());
+        plan.chunks[k - 1].halo_molecules = mass;
     }
     plan.halo_offsets.assign(static_cast<std::size_t>(nbins) + 1, 0);
     for (std::size_t k = 1; k <= n_chunks; ++k) {
@@ -2145,7 +2220,7 @@ std::vector<std::vector<ChunkCellBox>> prior_cell_boxes(
 
 /// Snap every eligible cell whole into one chunk, recompute the actual core and
 /// halo counts of every chunk (the store's rows, not the bin territory) and
-/// rebuild the halo with the snapped cells' bins as extra core sources.
+/// rebuild the halo with the snapped cells' own boxes as extra core sources.
 ///
 /// The chunk is the one of the cell centroid's bin; when that bin is unlabelled
 /// or belongs to another piece, the chunk that holds most of the cell's own
@@ -2161,11 +2236,11 @@ void apply_prior_cells(ChunkPlan& plan, const ChunkGrid& grid,
     const int n_chunks = static_cast<int>(plan.chunks.size());
     std::vector<std::int64_t> removed(static_cast<std::size_t>(n_chunks) + 1, 0);
     std::vector<std::int64_t> removed_out(static_cast<std::size_t>(n_chunks) + 1, 0);
-    std::vector<std::int64_t> halo_extra(static_cast<std::size_t>(n_chunks) + 1, 0);
     std::vector<std::int64_t> added(static_cast<std::size_t>(n_chunks) + 1, 0);
     results->assign(in.cells.size(), ChunkPriorCellResult{});
     std::vector<std::vector<std::int32_t>> sources(static_cast<std::size_t>(n_chunks) + 1);
-    std::vector<std::vector<std::int32_t>> snapped_bins(static_cast<std::size_t>(n_chunks) + 1);
+    std::vector<std::vector<ChunkHaloBox>> cell_boxes(
+        static_cast<std::size_t>(n_chunks) + 1);
     for (std::int64_t j = 0; j < grid.ny; ++j) {
         for (std::int64_t i = 0; i < grid.nx; ++i) {
             const std::size_t b = static_cast<std::size_t>(j * grid.nx + i);
@@ -2252,13 +2327,15 @@ void apply_prior_cells(ChunkPlan& plan, const ChunkGrid& grid,
                 removed_out[static_cast<std::size_t>(label)] += count;
             }
         }
-        // The halo of the chunk must cover the bins of the snapped cell too.
-        for (std::int64_t b = cell.bin_begin; b < cell.bin_end; ++b) {
-            const std::int32_t bindex = in.bins[static_cast<std::size_t>(b)];
-            if (bindex < 0) continue;
-            sources[static_cast<std::size_t>(chunk)].push_back(bindex);
-            snapped_bins[static_cast<std::size_t>(chunk)].push_back(bindex);
-        }
+        // The halo of the chunk must cover the cell's own extent: its
+        // bounding box, not the whole bins it occupies.
+        ChunkHaloBox box;
+        box.chunk = chunk;
+        box.x_min = cell.x_min;
+        box.x_max = cell.x_max;
+        box.y_min = cell.y_min;
+        box.y_max = cell.y_max;
+        cell_boxes[static_cast<std::size_t>(chunk)].push_back(box);
     }
 
     for (int k = 1; k <= n_chunks; ++k) {
@@ -2267,47 +2344,56 @@ void apply_prior_cells(ChunkPlan& plan, const ChunkGrid& grid,
             removed[static_cast<std::size_t>(k)] + added[static_cast<std::size_t>(k)];
         info.core_molecules = std::max<std::int64_t>(0, actual);
     }
-    build_halo(plan, grid, sources);
-    // The source bins of snapped cells are halo of their geometric chunk and
-    // of the snapped chunk; build_halo does not count a source bin as its own
-    // target, so add an upper bound of those rows to the halo estimate.
+    build_halo(plan, grid, sources, &cell_boxes);
+    // The territory bins are not halo targets in build_halo (they are core),
+    // but a snapped cell assigned elsewhere can leave molecules in them: those
+    // rows are halo of the bin's chunk. Add their exact count; the cell-box
+    // targets above are whole bins, so they are an upper bound of their rows.
     for (int k = 1; k <= n_chunks; ++k) {
-        for (std::int32_t b : snapped_bins[static_cast<std::size_t>(k)]) {
-            if (b < 0 || b >= grid.n_bins()) continue;
-            const int label = plan.map.labels[static_cast<std::size_t>(b)];
-            if (label > 0 && label != k) {
-                halo_extra[static_cast<std::size_t>(k)] += grid.mass[static_cast<std::size_t>(b)];
-            }
-        }
         plan.chunks[static_cast<std::size_t>(k - 1)].halo_molecules +=
-            halo_extra[static_cast<std::size_t>(k)] +
             removed_out[static_cast<std::size_t>(k)];
     }
 
-    // The snapped cells' core bins as a bin -> chunks CSR, for the exact halo
-    // test of the store (a core molecule may lie in a bin labelled otherwise).
-    plan.snapped_offsets.assign(static_cast<std::size_t>(grid.n_bins()) + 1, 0);
+    // The snapped cells' own boxes as a bin -> entries CSR, for the exact halo
+    // test of the store: a molecule is in the halo of a snapped cell when it
+    // is within halo_um of the cell's box, not of the whole bin the box
+    // overlaps. The box can lie outside its chunk's territory.
+    const std::int64_t nbins = grid.n_bins();
+    plan.snapped_offsets.assign(static_cast<std::size_t>(nbins) + 1, 0);
     for (int k = 1; k <= n_chunks; ++k) {
-        auto& bins = snapped_bins[static_cast<std::size_t>(k)];
-        std::sort(bins.begin(), bins.end());
-        bins.erase(std::unique(bins.begin(), bins.end()), bins.end());
-        for (std::int32_t b : bins) {
-            if (b < 0 || b >= grid.n_bins()) continue;
-            plan.snapped_offsets[static_cast<std::size_t>(b) + 1]++;
+        for (const ChunkHaloBox& box : cell_boxes[static_cast<std::size_t>(k)]) {
+            const ChunkBoxBins b = box_bins(box, grid);
+            for (std::int64_t j = b.j0; j <= b.j1; ++j) {
+                for (std::int64_t i = b.i0; i <= b.i1; ++i) {
+                    if (i < 0 || i >= grid.nx || j < 0 || j >= grid.ny) continue;
+                    const std::size_t gb = static_cast<std::size_t>(j * grid.nx + i);
+                    plan.snapped_offsets[gb + 1]++;
+                }
+            }
         }
     }
-    for (std::int64_t b = 0; b < grid.n_bins(); ++b) {
+    for (std::int64_t b = 0; b < nbins; ++b) {
         plan.snapped_offsets[static_cast<std::size_t>(b) + 1] +=
             plan.snapped_offsets[static_cast<std::size_t>(b)];
     }
     plan.snapped_chunks.assign(static_cast<std::size_t>(plan.snapped_offsets.back()), 0);
+    plan.snapped_boxes.assign(static_cast<std::size_t>(plan.snapped_offsets.back()),
+                              ChunkHaloBox{});
     std::vector<std::int32_t> snapped_cursor(plan.snapped_offsets.begin(),
                                              plan.snapped_offsets.end() - 1);
     for (int k = 1; k <= n_chunks; ++k) {
-        for (std::int32_t b : snapped_bins[static_cast<std::size_t>(k)]) {
-            if (b < 0 || b >= grid.n_bins()) continue;
-            plan.snapped_chunks[static_cast<std::size_t>(
-                snapped_cursor[static_cast<std::size_t>(b)]++)] = k;
+        for (const ChunkHaloBox& box : cell_boxes[static_cast<std::size_t>(k)]) {
+            const ChunkBoxBins b = box_bins(box, grid);
+            for (std::int64_t j = b.j0; j <= b.j1; ++j) {
+                for (std::int64_t i = b.i0; i <= b.i1; ++i) {
+                    if (i < 0 || i >= grid.nx || j < 0 || j >= grid.ny) continue;
+                    const std::size_t gb = static_cast<std::size_t>(j * grid.nx + i);
+                    const std::size_t at = static_cast<std::size_t>(
+                        snapped_cursor[gb]++);
+                    plan.snapped_chunks[at] = k;
+                    plan.snapped_boxes[at] = box;
+                }
+            }
         }
     }
 
@@ -2694,24 +2780,61 @@ bool ChunkHaloProbe::contains(int chunk, double x, double y) const {
         const std::int64_t j = cj + off[1];
         if (i < 0 || i >= plan.map.nx || j < 0 || j >= plan.map.ny) continue;
         const std::size_t b = static_cast<std::size_t>(j * plan.map.nx + i);
-        bool candidate = plan.map.labels[b] == chunk;
-        if (!candidate && !plan.snapped_offsets.empty()) {
-            for (std::int32_t h = plan.snapped_offsets[b];
-                 h < plan.snapped_offsets[b + 1]; ++h) {
-                if (plan.snapped_chunks[static_cast<std::size_t>(h)] == chunk) {
-                    candidate = true;
-                    break;
-                }
-            }
+        if (plan.map.labels[b] == chunk) {
+            const double x0 = static_cast<double>(plan.grid.origin_x + i) * bin;
+            const double y0 = static_cast<double>(plan.grid.origin_y + j) * bin;
+            const double dx = x < x0 ? x0 - x : (x > x0 + bin ? x - x0 - bin : 0.0);
+            const double dy = y < y0 ? y0 - y : (y > y0 + bin ? y - y0 - bin : 0.0);
+            if (dx * dx + dy * dy <= h2 + 1e-9) return true;
         }
-        if (!candidate) continue;
-        const double x0 = static_cast<double>(plan.grid.origin_x + i) * bin;
-        const double y0 = static_cast<double>(plan.grid.origin_y + j) * bin;
-        const double dx = x < x0 ? x0 - x : (x > x0 + bin ? x - x0 - bin : 0.0);
-        const double dy = y < y0 ? y0 - y : (y > y0 + bin ? y - y0 - bin : 0.0);
-        if (dx * dx + dy * dy <= h2 + 1e-9) return true;
+        if (plan.snapped_offsets.empty()) continue;
+        for (std::int32_t h = plan.snapped_offsets[b];
+             h < plan.snapped_offsets[b + 1]; ++h) {
+            if (plan.snapped_chunks[static_cast<std::size_t>(h)] != chunk) continue;
+            if (static_cast<std::size_t>(h) >= plan.snapped_boxes.size()) continue;
+            const ChunkHaloBox& box = plan.snapped_boxes[static_cast<std::size_t>(h)];
+            if (box_distance_sq(box, x, y, x, y) <= h2 + 1e-9) return true;
+        }
     }
     return false;
+}
+
+void ChunkHaloProbe::chunks_near(double x, double y, std::vector<int>& out) const {
+    out.clear();
+    if (!plan_ || offsets_.empty() || !(plan_->halo_um > 0)) return;
+    const ChunkPlan& plan = *plan_;
+    const double bin = plan.grid.bin_um;
+    const double h2 = plan.halo_um * plan.halo_um;
+    const std::int64_t ci =
+        static_cast<std::int64_t>(std::floor(x / bin)) - plan.grid.origin_x;
+    const std::int64_t cj =
+        static_cast<std::int64_t>(std::floor(y / bin)) - plan.grid.origin_y;
+    auto seen = [&](int chunk) {
+        return std::find(out.begin(), out.end(), chunk) != out.end();
+    };
+    for (const auto& off : offsets_) {
+        const std::int64_t i = ci + off[0];
+        const std::int64_t j = cj + off[1];
+        if (i < 0 || i >= plan.map.nx || j < 0 || j >= plan.map.ny) continue;
+        const std::size_t b = static_cast<std::size_t>(j * plan.map.nx + i);
+        const int label = plan.map.labels[b];
+        if (label > 0 && !seen(label)) {
+            const double x0 = static_cast<double>(plan.grid.origin_x + i) * bin;
+            const double y0 = static_cast<double>(plan.grid.origin_y + j) * bin;
+            const double dx = x < x0 ? x0 - x : (x > x0 + bin ? x - x0 - bin : 0.0);
+            const double dy = y < y0 ? y0 - y : (y > y0 + bin ? y - y0 - bin : 0.0);
+            if (dx * dx + dy * dy <= h2 + 1e-9) out.push_back(label);
+        }
+        if (plan.snapped_offsets.empty()) continue;
+        for (std::int32_t h = plan.snapped_offsets[b];
+             h < plan.snapped_offsets[b + 1]; ++h) {
+            const int chunk = plan.snapped_chunks[static_cast<std::size_t>(h)];
+            if (chunk <= 0 || seen(chunk)) continue;
+            if (static_cast<std::size_t>(h) >= plan.snapped_boxes.size()) continue;
+            const ChunkHaloBox& box = plan.snapped_boxes[static_cast<std::size_t>(h)];
+            if (box_distance_sq(box, x, y, x, y) <= h2 + 1e-9) out.push_back(chunk);
+        }
+    }
 }
 
 bool chunk_halo_contains(const ChunkPlan& plan, int chunk, double x, double y) {
@@ -2786,6 +2909,21 @@ std::int64_t chunk_core_cap(double memory_limit_bytes, double halo_reserve) {
     const double rows = static_cast<double>(chunk_row_cap(memory_limit_bytes));
     return std::max<std::int64_t>(
         1, static_cast<std::int64_t>(std::floor(rows / (1.0 + halo_reserve))));
+}
+
+ChunkMinMemoryLimit chunk_min_memory_limit(std::int64_t min_rows) {
+    if (min_rows < 1) min_rows = 1;
+    ChunkMinMemoryLimit out;
+    out.rows = min_rows;
+    for (const auto& stage : kChunkStageModels) {
+        const double bytes = stage.base_bytes + stage.bytes_per_row * static_cast<double>(min_rows);
+        const std::int64_t need = static_cast<std::int64_t>(std::ceil(bytes));
+        if (out.stage == nullptr || need > out.bytes) {
+            out.bytes = need;
+            out.stage = &stage;
+        }
+    }
+    return out;
 }
 
 void predict_chunk_peaks(ChunkPlan& plan, int n_genes, int n_dims, int n_threads,
@@ -3614,10 +3752,12 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
 
     std::int64_t n_input_rows = 0;
     std::int64_t unique_molecules = 0;
-    // The exact halo: a candidate bin of the CSR is written only when the
-    // molecule itself is within halo_um of the chunk's territory.
+    // The exact halo: a chunk is written only when the molecule itself is
+    // within halo_um of the chunk's territory or of one of its snapped cells'
+    // own boxes.
     const ChunkHaloProbe halo_probe(plan);
     std::vector<int> halo_written;
+    std::vector<int> halo_candidates;
     scan_dataset(spec.input, spec.molecules, [&](const ScannedRow& row) {
         const int c = spec.components.component_of(row.x, row.y);
         if (c <= 0 || c > max_component) return;
@@ -3708,35 +3848,18 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
             write_row(chunk_id, true);
         };
         write_row(core, false);
-        for (std::int32_t h = plan.halo_offsets[static_cast<std::size_t>(bin)];
-             h < plan.halo_offsets[static_cast<std::size_t>(bin) + 1]; ++h) {
-            const int halo_chunk = plan.halo_chunks[static_cast<std::size_t>(h)];
+        // The territory bins and the snapped cells' boxes are both sources;
+        // the probe measures the molecule's own distance to each. A molecule
+        // in a snapped cell's bin but outside the cell's box is not its halo,
+        // which is what keeps the halo around a seam tight.
+        halo_probe.chunks_near(row.x, row.y, halo_candidates);
+        for (int halo_chunk : halo_candidates) {
             if (halo_chunk == core) continue;
+            if (halo_chunk <= 0 || halo_chunk > n_chunks) continue;
             // A chunk's halo is inside its own tissue piece: another piece's
             // molecules are segmented with that piece, never as a halo.
             if (meta.chunks[static_cast<std::size_t>(halo_chunk - 1)].component != c) continue;
-            if (!halo_probe.contains(halo_chunk, row.x, row.y)) continue;
             write_halo(halo_chunk);
-        }
-        // A molecule of a snapped cell that lies in the bins of another chunk
-        // becomes that chunk's halo (its bin is its territory, distance 0):
-        // the core is in the snapped chunk and in no other.
-        if (geometric > 0 && geometric <= n_chunks &&
-            meta.chunks[static_cast<std::size_t>(geometric - 1)].component == c) {
-            write_halo(geometric);
-        }
-        // The same for every chunk whose snapped cell has a core bin at this
-        // molecule's bin: the bin is one of its snapped sources, so a molecule
-        // of another core in it is within the halo (distance 0).
-        if (!plan.snapped_offsets.empty()) {
-            for (std::int32_t h = plan.snapped_offsets[static_cast<std::size_t>(bin)];
-                 h < plan.snapped_offsets[static_cast<std::size_t>(bin) + 1]; ++h) {
-                const int halo_chunk = plan.snapped_chunks[static_cast<std::size_t>(h)];
-                if (halo_chunk == core || halo_chunk == geometric) continue;
-                if (halo_chunk <= 0 || halo_chunk > n_chunks) continue;
-                if (meta.chunks[static_cast<std::size_t>(halo_chunk - 1)].component != c) continue;
-                write_halo(halo_chunk);
-            }
         }
     }, &n_input_rows, scan_cols);
     flush_all();

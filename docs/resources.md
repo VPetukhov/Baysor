@@ -519,7 +519,10 @@ cells, a whole kidney's ~5 M cells would stay near 3 GiB, not the old
 produce the same plan, and it leaves a 16 GB laptop about 9 GiB for the rest of
 the system; `baysor run` warns when the machine has less memory available than
 the limit. `--chunk-size` still overrides the core cap (the memory limit's cap
-on core + halo stays in force).
+on core + halo stays in force). A limit below the largest stage base plus one
+row — **805,306,568 B (768 MiB + 200 B)**, set by the finalisation stage — cannot
+hold even a one-row chunk: `baysor run` and `baysor run --dry-run` stop with an
+error that names the smallest workable limit and the stage that sets it.
 
 `BAYSOR_CHUNK_MEM_TRACE=1` makes a chunked run log the peak RSS of every stage
 (`Memory stage '<stage>' (piece, chunk, rows): peak RSS ...`): each stage
@@ -580,14 +583,18 @@ stay independent.
   (`chunk_of(x, y)`, like `component_of`). Empty bins inside a piece get the
   label of the nearest occupied bin of the same piece, so every molecule
   belongs to exactly one chunk core. The halo of a chunk is every molecule of
-  the piece whose Euclidean distance to the chunk's territory — the union of
-  the rectangles of its 16-unit bins — is at most `h = 6 × scale` (21 µm on a
-  scale of 3.5): the candidate bins are found with the exact rectangle
-  distance, and a molecule in a candidate bin is written only when its own
-  distance is within `h`. A molecule within `h` of the territory is therefore
-  never missed, and whole bins beyond `h` are not copied. A chunk's halo stays
-  inside its own tissue piece: a molecule of another piece is segmented with
-  that piece, never as a halo. `--chunk-halo` sets `h` explicitly.
+  the piece whose Euclidean distance to the chunk's core sources is at most
+  `h = 6 × scale` (21 µm on a scale of 3.5). The sources are the rectangles of
+  its 16-unit territory bins and, with a column prior, the **bounding box of
+  every prior cell snapped into it**; a snapped cell's source is its own
+  extent, not its whole bins, so the halo around a seam reaches `h` from the
+  cell and not one bin farther. The candidate bins are found with the exact
+  rectangle distance, and a molecule in a candidate bin is written only when
+  its own distance is within `h`. A molecule within `h` of a core molecule is
+  therefore never missed, and whole bins beyond `h` are not copied. A chunk's
+  halo stays inside its own tissue piece: a molecule of another piece is
+  segmented with that piece, never as a halo. `--chunk-halo` sets `h`
+  explicitly.
 - **Prior cells.** With a column prior, an eligible prior cell is never cut by
   a chunk seam: all its molecules are the core of one chunk and of no other.
   The cell goes to the chunk of its centroid's bin (when that bin has none, the
@@ -597,7 +604,8 @@ stay independent.
   chunk cap, and its label appears in one tissue piece; larger labels, labels
   that cross pieces and labels with no stored molecules keep the geometric
   rule. A molecule of a snapped cell that lies in another chunk's bins becomes
-  that chunk's halo. The log, `--dry-run` and `components.json` report the
+  that chunk's halo, and the snapped cell's halo source is its own bounding box,
+  not its whole bins. The log, `--dry-run` and `components.json` report the
   prior cells, how many the geometric seams cross, how many are snapped whole
   and how many are left with the geometric rule and why.
   `--no-chunk-prior-cells` turns the snapping off.
