@@ -197,6 +197,8 @@ TEST(ChunkPriorCells, HaloCoversEverySnappedCore) {
     Fixture f = make_fixture(dir, t);
     const ChunkParams params = cell_params(f.grid);
     f.plan = plan_chunks(f.grid, params, -1.0, nullptr, &f.cells);
+    ASSERT_GT(f.plan.prior_stats.snapped, 0);
+    ASSERT_GT(f.plan.prior_stats.crossed, 0);
     const std::string store_dir = dir.file("chunks");
     const ChunkStoreMeta meta = write_chunk_store(f.plan, f.spec, f.tables.components,
                                                   f.tables, store_dir);
