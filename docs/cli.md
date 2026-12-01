@@ -101,6 +101,7 @@ also apply to `preview` and `segfree`.
 | `--chunk-scratch` | `<output>/chunks` | Scratch directory of the chunk store. `run` only. |
 | `--chunk-halo` | `6 x scale` | Halo of a chunk in coordinate units; by default six times the scale (estimated from a column prior when it is not given). `run` only. |
 | `--chunk-planner` | `seam` | Cut geometry of the chunks: `seam` cuts through the least connected tissue along the ambient mask, `shape` uses straight shape-planned cuts (see [chunks](resources.md#chunks)). `run` only. |
+| `--no-chunk-prior-cells` | off | Do not snap whole prior cells into one chunk: with a column prior, every eligible cell is normally kept whole (all its molecules are core in one chunk) and the seams prefer not to cross cells; this flag restores the pure geometric rule. `run` only. |
 | `--no-chunks` | off | Do not plan chunks: a piece above the chunk cap is segmented in one run, which needs its whole memory. `run` only. |
 | `--chunks-independent-parameters` | off | Chunks of one tissue piece fit their parameters separately, each as a run on its core and halo, instead of sharing the piece's. `run` only. |
 | `--keep-scratch` | off | Keep the chunk store when a run no longer needs it. `run` only. |

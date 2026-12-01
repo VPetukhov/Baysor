@@ -447,7 +447,9 @@ static ChunkPreparation prepare_chunks(
     double scale = chunk_scale_from_options(opts);
     const bool prior_column = opts.prior.type == PriorInputType::Column &&
                               !opts.prior.column_name.empty();
-    const bool need_scan = need_tables || (halo_from_scale && scale <= 0 && prior_column);
+    const bool need_prior_cells = opts.chunks.prior_cells && prior_column;
+    const bool need_scan = need_tables || (halo_from_scale && scale <= 0 && prior_column) ||
+                           need_prior_cells;
     if (need_scan) {
         ChunkScanSpec spec;
         spec.input = coordinates;
@@ -463,6 +465,8 @@ static ChunkPreparation prepare_chunks(
                                          opts.segmentation.scale <= 0;
         spec.table_scale = opts.segmentation.scale;
         spec.need_prior_counts = prior_column;
+        spec.need_prior_cells = need_prior_cells;
+        spec.plan_grid = &tissue.plan_grid;
         const auto t0 = std::chrono::steady_clock::now();
         spdlog::info("Chunk tables: one pass over the input for the genes and the prior labels of "
                      "{} piece(s) above the budget...", above.size());
@@ -505,6 +509,11 @@ static ChunkPreparation prepare_chunks(
     params.halo_um = opts.chunks.halo > 0 ? opts.chunks.halo : -1.0;
     params.shared_parameters = opts.chunks.shared_parameters;
     params.seam = opts.chunks.planner != "shape";
+    params.prior_cells = opts.chunks.prior_cells;
+    if (const char* prior_weight = std::getenv("BAYSOR_CHUNK_PRIOR_WEIGHT")) {
+        params.prior_cell_weight = std::atof(prior_weight);
+    }
+    if (std::getenv("BAYSOR_CHUNK_NO_SPLIT") != nullptr) params.row_budget = 0;
     if (!opts.chunks.force_single) {
         const ChunkStageModel& binding = chunk_peak_stage(row_cap);
         spdlog::info(
@@ -517,7 +526,15 @@ static ChunkPreparation prepare_chunks(
             exact_balance ? ", exact balance (minimal chunk count)"
                           : ", soft target " + format_count(plan_target) + " molecules");
     }
-    out.plan = plan_chunks(tissue.plan_grid, params, scale, planner);
+    // The prior cells of the chunked pieces: the snapping and the seam cost
+    // read them from the table geometry of the same pass.
+    ChunkPriorInput prior_input;
+    if (need_prior_cells && out.has_tables) {
+        prior_input = collect_chunk_prior_cells(out.tables,
+                                                out.table_info.unassigned_prior_rows);
+    }
+    out.plan = plan_chunks(tissue.plan_grid, params, scale, planner,
+                           prior_input.cells.empty() ? nullptr : &prior_input);
     if (opts.chunks.force_single) {
         out.plan.notes.push_back(
             "forced single chunk per piece (--chunks-force): the budget is not applied");
@@ -558,6 +575,8 @@ static ChunkPreparation prepare_chunks(
     }
     if (log_table) {
         spdlog::info("{}", chunk_summary(out.plan));
+        const std::string prior_line = chunk_prior_cells_summary(out.plan);
+        if (!prior_line.empty()) spdlog::info("{}", prior_line);
         for (const auto& line : format_chunk_table(out.plan)) spdlog::info("{}", line);
     }
     for (const auto& note : out.plan.notes) spdlog::warn("Chunk plan: {}", note);
@@ -2891,6 +2910,8 @@ static int dry_run(
             if (chunks.needed) {
                 std::cout << "\nChunk plan (dry run, written nowhere): "
                           << chunk_summary(chunks.plan) << "\n";
+                const std::string prior_line = chunk_prior_cells_summary(chunks.plan);
+                if (!prior_line.empty()) std::cout << prior_line << "\n";
                 for (const auto& line : format_chunk_table(chunks.plan)) std::cout << line << "\n";
                 // Every scratch file a chunked run writes: the `.mol` store,
                 // the phase-1 `.nbr` and `.mgraph` files, the fits' and the
@@ -3375,6 +3396,7 @@ int main(int argc, char* argv[]) {
     bool run_no_components = false;
     bool run_no_component_mask = false;
     bool run_no_chunks = false;
+    bool run_no_chunk_prior_cells = false;
     bool run_keep_scratch = false;
     bool run_chunks_run_monolith = false;
     bool run_chunks_independent = false;
@@ -3479,6 +3501,9 @@ int main(int argc, char* argv[]) {
         "Keep the chunk store after a run that no longer needs it");
     run->add_option("--chunk-halo", opts.chunks.halo,
         "Halo of a chunk in coordinate units (default: 6 x scale)");
+    run->add_flag("--no-chunk-prior-cells", run_no_chunk_prior_cells,
+        "Do not snap whole prior cells into one chunk: a cell may be cut by the geometric "
+        "seams (the default keeps every eligible prior cell whole)");
     run->add_option("--chunk-planner", run_chunk_planner,
         "Cut geometry of the chunks: 'seam' (default, the edge-weight seam planner) or 'shape' "
         "(the straight shape-planned cut)")->check(CLI::IsMember({"seam", "shape"}));
@@ -3832,6 +3857,7 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             if (run_no_chunks) opts.chunks.enabled = false;
+            if (run_no_chunk_prior_cells) opts.chunks.prior_cells = false;
             if (run_keep_scratch) opts.chunks.keep_scratch = true;
             if (run_chunks_run_monolith) opts.chunks.run_monolith = true;
             if (run_chunks_independent) opts.chunks.shared_parameters = false;

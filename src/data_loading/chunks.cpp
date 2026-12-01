@@ -140,6 +140,9 @@ struct PlanItem {
     std::vector<std::int64_t> mass;
     std::vector<std::int64_t> signal;
     std::vector<std::uint8_t> occupied;
+    /// The eligible prior-cell boxes of the item's component (null without a
+    /// prior); every sub-item keeps the pointer.
+    const std::vector<ChunkCellBox>* cells = nullptr;
 };
 
 PlanItem extract_item(const ChunkGrid& g, std::int64_t i0, std::int64_t j0, std::int64_t i1,
@@ -167,9 +170,13 @@ ChunkRegionView region_view(const PlanItem& it) {
     ChunkRegionView v;
     v.width = it.i1 - it.i0;
     v.height = it.j1 - it.j0;
+    v.i0 = it.i0;
+    v.j0 = it.j0;
     v.mass = it.mass.data();
     v.signal = it.signal.empty() ? nullptr : it.signal.data();
     v.occupied = it.occupied.data();
+    v.cells = it.cells == nullptr ? nullptr : it.cells->data();
+    v.n_cells = it.cells == nullptr ? 0 : it.cells->size();
     v.total_mass = std::accumulate(it.mass.begin(), it.mass.end(), std::int64_t{0});
     return v;
 }
@@ -344,7 +351,11 @@ std::vector<double> smooth3x3(const std::vector<double>& src, std::int64_t w,
 /// the cut axis. `mass` and the 3x3-smoothed `signal` are row-major (H, W);
 /// `pre` holds the row prefix sums of the mass (H, W + 1) and `hp` the prefix
 /// sums of the horizontal edge weights ((H - 1), W), i.e. the cost of stepping
-/// between two columns (§7.4).
+/// between two columns (§7.4). `cell_v` and `cell_hp` are the same edge
+/// counts for the eligible prior cells: the vertical edge of row j at boundary
+/// c is spanned by `cell_v[j * W + c]` cells, and `cell_hp` prefixes the
+/// horizontal edges a step crosses. `cell_weight` is the signal-equivalent
+/// cost of one cell crossing.
 struct CutFrame {
     std::int64_t H = 0;
     std::int64_t W = 0;
@@ -352,11 +363,15 @@ struct CutFrame {
     std::vector<double> signal;
     std::vector<double> pre;
     std::vector<double> hp;
+    std::vector<double> cell_v;
+    std::vector<double> cell_hp;
+    double cell_weight = 0.0;
     double total = 0;
     std::int64_t total_mass = 0;
 };
 
-CutFrame make_cut_frame(const ChunkRegionView& region, char axis) {
+CutFrame make_cut_frame(const ChunkRegionView& region, char axis,
+                        double prior_cell_weight) {
     CutFrame f;
     const bool x_axis = axis == 'x';
     f.W = x_axis ? region.width : region.height;
@@ -399,6 +414,92 @@ CutFrame make_cut_frame(const ChunkRegionView& region, char axis) {
             }
         }
     }
+
+    // The eligible prior cells' edge counts, from their absolute boxes with
+    // two 2D difference arrays over the region (O(cells + bins)). A vertical
+    // edge between bins c - 1 and c of row j is spanned when the box holds
+    // both bins; a diagonal step is charged the horizontal edges it crosses.
+    if (region.cells != nullptr && region.n_cells > 0 &&
+        prior_cell_weight > 0 && f.W >= 2 && f.H >= 2) {
+        double signal_sum = 0;
+        std::int64_t occupied = 0;
+        for (std::size_t b = 0; b < f.mass.size(); ++b) {
+            if (!(f.mass[b] > 0)) continue;
+            signal_sum += f.signal[b];
+            ++occupied;
+        }
+        const double mean_signal = occupied > 0 ? signal_sum / static_cast<double>(occupied)
+                                                : 0.0;
+        f.cell_weight = prior_cell_weight * (mean_signal > 0 ? mean_signal : 1.0);
+        const std::int64_t dw = f.W + 1, dh = f.H + 1;
+        std::vector<double> dv(static_cast<std::size_t>(dw * dh), 0.0);
+        std::vector<double> dhm(static_cast<std::size_t>(dw * dh), 0.0);
+        const bool x_axis = axis == 'x';
+        for (std::size_t ci = 0; ci < region.n_cells; ++ci) {
+            const ChunkCellBox& box = region.cells[ci];
+            // Absolute -> region-local columns and rows of the cut frame.
+            const std::int64_t c0a = x_axis ? box.i0 : box.j0;
+            const std::int64_t c1a = x_axis ? box.i1 : box.j1;
+            const std::int64_t r0a = x_axis ? box.j0 : box.i0;
+            const std::int64_t r1a = x_axis ? box.j1 : box.i1;
+            const std::int64_t c0 = std::max<std::int64_t>(c0a, region.i0) - region.i0;
+            const std::int64_t c1 = std::min<std::int64_t>(c1a, region.i0 + f.W) - region.i0;
+            const std::int64_t r0 = std::max<std::int64_t>(r0a, region.j0) - region.j0;
+            const std::int64_t r1 = std::min<std::int64_t>(r1a, region.j0 + f.H) - region.j0;
+            if (c1 <= c0 || r1 <= r0) continue;
+            // Vertical edges: c in [c0 + 1, c1 - 1], rows [r0, r1 - 1].
+            const std::int64_t vc0 = c0 + 1, vc1 = c1;  // [vc0, vc1)
+            const std::int64_t vr0 = r0, vr1 = r1;
+            if (vc0 < vc1) {
+                auto& d = dv;
+                d[static_cast<std::size_t>(vr0 * dw + vc0)] += 1.0;
+                d[static_cast<std::size_t>(vr0 * dw + vc1)] -= 1.0;
+                d[static_cast<std::size_t>(vr1 * dw + vc0)] -= 1.0;
+                d[static_cast<std::size_t>(vr1 * dw + vc1)] += 1.0;
+            }
+            // Horizontal edges: rows [r0 + 1, r1 - 1], columns [c0, c1 - 1].
+            const std::int64_t hr0 = r0 + 1, hr1 = r1;  // [hr0, hr1)
+            const std::int64_t hc0 = c0, hc1 = c1;
+            if (hr0 < hr1) {
+                auto& d = dhm;
+                d[static_cast<std::size_t>(hr0 * dw + hc0)] += 1.0;
+                d[static_cast<std::size_t>(hr0 * dw + hc1)] -= 1.0;
+                d[static_cast<std::size_t>(hr1 * dw + hc0)] -= 1.0;
+                d[static_cast<std::size_t>(hr1 * dw + hc1)] += 1.0;
+            }
+        }
+        for (std::int64_t r = 1; r < dh; ++r) {
+            for (std::int64_t c = 0; c < dw; ++c) {
+                dv[static_cast<std::size_t>(r * dw + c)] +=
+                    dv[static_cast<std::size_t>((r - 1) * dw + c)];
+                dhm[static_cast<std::size_t>(r * dw + c)] +=
+                    dhm[static_cast<std::size_t>((r - 1) * dw + c)];
+            }
+        }
+        for (std::int64_t r = 0; r < dh; ++r) {
+            for (std::int64_t c = 1; c < dw; ++c) {
+                dv[static_cast<std::size_t>(r * dw + c)] +=
+                    dv[static_cast<std::size_t>(r * dw + c - 1)];
+                dhm[static_cast<std::size_t>(r * dw + c)] +=
+                    dhm[static_cast<std::size_t>(r * dw + c - 1)];
+            }
+        }
+        f.cell_v.assign(static_cast<std::size_t>(f.H * f.W), 0.0);
+        for (std::int64_t r = 0; r < f.H; ++r) {
+            for (std::int64_t c = 1; c < f.W; ++c) {
+                f.cell_v[static_cast<std::size_t>(r * f.W + c)] =
+                    dv[static_cast<std::size_t>(r * dw + c)];
+            }
+        }
+        f.cell_hp.assign(static_cast<std::size_t>((f.H - 1) * f.W), 0.0);
+        for (std::int64_t j = 0; j + 1 < f.H; ++j) {
+            for (std::int64_t c = 1; c < f.W; ++c) {
+                const std::size_t at = static_cast<std::size_t>(j * f.W + c);
+                f.cell_hp[at] = f.cell_hp[at - 1] +
+                    dhm[static_cast<std::size_t>((j + 1) * dw + c)];
+            }
+        }
+    }
     return f;
 }
 
@@ -415,7 +516,8 @@ double vertical_edge(const CutFrame& f, std::int64_t j, std::int64_t c) {
 struct CutPath {
     std::vector<std::int64_t> c;
     double left = 0;
-    double weight = 0;
+    double weight = 0;  ///< signal weight + cell_weight x cell edge crossings
+    double cells = 0;   ///< prior-cell edge crossings (diagnostics)
     int edges = 0;
     int k_left = 0;
     int k_right = 0;
@@ -436,6 +538,21 @@ CutPath evaluate_path(const CutFrame& f, const std::vector<std::int64_t>& c,
         const double b = f.hp[static_cast<std::size_t>(j * W + c[static_cast<std::size_t>(j + 1)])];
         weight += std::abs(a - b);
     }
+    double cells = 0;
+    if (!f.cell_v.empty()) {
+        for (std::int64_t j = 0; j < H; ++j) {
+            cells += f.cell_v[static_cast<std::size_t>(j * W + c[static_cast<std::size_t>(j)])];
+        }
+        for (std::int64_t j = 0; j + 1 < H; ++j) {
+            const double a =
+                f.cell_hp[static_cast<std::size_t>(j * W + c[static_cast<std::size_t>(j)])];
+            const double b =
+                f.cell_hp[static_cast<std::size_t>(j * W + c[static_cast<std::size_t>(j + 1)])];
+            cells += std::abs(a - b);
+        }
+        weight += f.cell_weight * cells;
+    }
+    p.cells = cells;
     p.weight = weight;
     double left = 0;
     for (std::int64_t j = 0; j < H; ++j) {
@@ -740,6 +857,7 @@ void jog_boundary(const CutFrame& f, const std::vector<std::int64_t>& prev_left,
 /// charged what they cross; ties go to the shorter step (then to the negative
 /// step), exactly as the prototype's eps tie-break.
 void dp_seam(const std::vector<double>& vcost, const std::vector<double>& hpref,
+             const std::vector<double>& hcell, double cell_weight,
              const std::vector<double>& penalty, std::int64_t H, std::int64_t B,
              double lam, int step, std::vector<int>* band_index) {
     const double eps = 1e-9;
@@ -762,6 +880,8 @@ void dp_seam(const std::vector<double>& vcost, const std::vector<double>& hpref,
                 const std::size_t kk = static_cast<std::size_t>(k);
                 cand[kk] = dp[kk - static_cast<std::size_t>(d)] +
                            std::abs(hpref[prow + kk] - hpref[prow + kk - static_cast<std::size_t>(d)]) +
+                           (hcell.empty() ? 0.0 : cell_weight * std::abs(
+                               hcell[prow + kk] - hcell[prow + kk - static_cast<std::size_t>(d)])) +
                            eps * d;
             }
             for (std::int64_t k = d; k < B; ++k) {
@@ -775,6 +895,8 @@ void dp_seam(const std::vector<double>& vcost, const std::vector<double>& hpref,
                 const std::size_t kk = static_cast<std::size_t>(k);
                 cand[kk] = dp[kk + static_cast<std::size_t>(d)] +
                            std::abs(hpref[prow + kk] - hpref[prow + kk + static_cast<std::size_t>(d)]) +
+                           (hcell.empty() ? 0.0 : cell_weight * std::abs(
+                               hcell[prow + kk] - hcell[prow + kk + static_cast<std::size_t>(d)])) +
                            eps * d;
             }
             for (std::int64_t k = 0; k + d < B; ++k) {
@@ -900,7 +1022,7 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
 
     // ---- the seam band and the DP -----------------------------------------
     std::vector<std::int64_t> band_columns;
-    std::vector<double> vcost, hpref, penalty;
+    std::vector<double> vcost, hpref, hcell, penalty;
     bool band_ok = false;
     {
         const std::int64_t band = std::max<std::int64_t>(
@@ -932,7 +1054,10 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
                         penalty[at] = 0.0;
                     } else {
                         legal = true;
-                        vcost[at] = vertical_edge(f, j, c);
+                        vcost[at] = vertical_edge(f, j, c) +
+                            (f.cell_v.empty() ? 0.0 :
+                             f.cell_weight *
+                                 f.cell_v[static_cast<std::size_t>(j * W + c)]);
                         penalty[at] = std::abs(
                             f.pre[static_cast<std::size_t>(j * (W + 1) + c)] - tgt);
                     }
@@ -941,11 +1066,16 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
             }
             if (!any_row_without) {
                 hpref.assign(static_cast<std::size_t>((H - 1) * B), 0.0);
+                if (!f.cell_hp.empty()) hcell.assign(static_cast<std::size_t>((H - 1) * B), 0.0);
                 for (std::int64_t j = 0; j + 1 < H; ++j) {
                     for (std::int64_t k = 0; k < B; ++k) {
+                        const std::int64_t c = band_columns[static_cast<std::size_t>(k)];
                         hpref[static_cast<std::size_t>(j * B + k)] =
-                            f.hp[static_cast<std::size_t>(
-                                j * W + band_columns[static_cast<std::size_t>(k)])];
+                            f.hp[static_cast<std::size_t>(j * W + c)];
+                        if (!hcell.empty()) {
+                            hcell[static_cast<std::size_t>(j * B + k)] =
+                                f.cell_hp[static_cast<std::size_t>(j * W + c)];
+                        }
                     }
                 }
                 band_ok = true;
@@ -985,7 +1115,8 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
                 if (entry.first == lam) return entry.second;
             }
             std::vector<int> band_index;
-            dp_seam(vcost, hpref, penalty, H, B, lam, opts.seam_step, &band_index);
+            dp_seam(vcost, hpref, hcell, f.cell_weight, penalty, H, B, lam,
+                    opts.seam_step, &band_index);
             std::vector<std::int64_t> c(static_cast<std::size_t>(H));
             for (std::int64_t j = 0; j < H; ++j) {
                 c[static_cast<std::size_t>(j)] =
@@ -1327,7 +1458,7 @@ std::vector<ChunkCut> plan_region_cuts(const ChunkRegionView& region, std::int64
     if (leaves < 2 || region.width < 2 || region.height < 2) return out;
     const StripPlan plan = make_strip_plan(leaves, region.width, region.height);
     if (plan.leaves.size() < 2) return out;
-    const CutFrame f = make_cut_frame(region, plan.axis);
+    const CutFrame f = make_cut_frame(region, plan.axis, opts.prior_cell_weight);
     if (f.W < 2 || f.H < 2) return out;
     const bool exact = opts.exact_balance && opts.molecule_budget > 0;
     const bool soft = !exact && opts.molecule_budget > 0 &&
@@ -1625,6 +1756,7 @@ void emit_leaves(const ChunkGrid& grid, PlanItem root, std::int64_t leaves,
                         if (!mask_bbox(mask, w, h, mi0, mj0, mi1, mj1)) continue;
                         PlanItem sub = extract_item(grid, it.i0 + mi0, it.j0 + mj0,
                                                     it.i0 + mi1, it.j0 + mj1);
+                        sub.cells = it.cells;
                         const std::int64_t sw = mi1 - mi0, sh = mj1 - mj0;
                         for (std::int64_t j = 0; j < sh; ++j) {
                             for (std::int64_t i = 0; i < sw; ++i) {
@@ -1685,6 +1817,118 @@ void emit_leaves(const ChunkGrid& grid, PlanItem root, std::int64_t leaves,
             for (std::size_t k = strips.size(); k-- > 0;) {
                 stack.push_back(Frame{std::move(strips[k]), strip_leaves[k]});
             }
+        }
+    }
+}
+
+/// Build the halo of every chunk and its CSR from the core source bins of the
+/// chunk: the bins of its territory and, with a prior segmentation, the bins of
+/// the cells snapped into it. A source bin is a rectangle, so every molecule
+/// within halo_um of a core molecule (which lies in one of these rectangles) is
+/// found by the exact rectangle distance; the halo stays inside the piece.
+void build_halo(ChunkPlan& plan, const ChunkGrid& grid,
+                const std::vector<std::vector<std::int32_t>>& sources) {
+    const std::size_t n_chunks = plan.chunks.size();
+    for (auto& c : plan.chunks) {
+        c.halo_bins = 0;
+        c.halo_molecules = 0;
+    }
+    plan.halo_offsets.clear();
+    plan.halo_chunks.clear();
+    std::vector<std::vector<std::int32_t>> halos(n_chunks + 1);
+    const std::int64_t nbins = grid.n_bins();
+    if (plan.halo_bins > 0 && plan.halo_um > 0) {
+        const int r = plan.halo_bins;
+        const double h2 = plan.halo_um * plan.halo_um;
+        const double bin2 = grid.bin_um * grid.bin_um;
+        for (std::size_t k = 1; k <= n_chunks; ++k) {
+            const ChunkInfo& info = plan.chunks[k - 1];
+            if (sources[k].empty()) continue;
+            std::int64_t bi0 = grid.nx, bj0 = grid.ny, bi1 = 0, bj1 = 0;
+            for (std::int32_t b : sources[k]) {
+                const std::int64_t i = b % grid.nx, j = b / grid.nx;
+                bi0 = std::min(bi0, i); bi1 = std::max(bi1, i + 1);
+                bj0 = std::min(bj0, j); bj1 = std::max(bj1, j + 1);
+            }
+            const std::int64_t ei0 = std::max<std::int64_t>(0, bi0 - r);
+            const std::int64_t ei1 = std::min<std::int64_t>(grid.nx, bi1 + r);
+            const std::int64_t ej0 = std::max<std::int64_t>(0, bj0 - r);
+            const std::int64_t ej1 = std::min<std::int64_t>(grid.ny, bj1 + r);
+            const std::int64_t bw = ei1 - ei0, bh = ej1 - ej0;
+            if (bw <= 0 || bh <= 0) continue;
+            std::vector<std::uint8_t> core(static_cast<std::size_t>(bw * bh), 0);
+            for (std::int32_t b : sources[k]) {
+                const std::int64_t i = b % grid.nx - ei0, j = b / grid.nx - ej0;
+                core[static_cast<std::size_t>(j * bw + i)] = 1;
+            }
+            std::vector<double> fx(static_cast<std::size_t>(bw * bh),
+                                   std::numeric_limits<double>::infinity());
+            for (std::int64_t j = 0; j < bh; ++j) {
+                for (std::int64_t i = 0; i < bw; ++i) {
+                    const std::size_t at = static_cast<std::size_t>(j * bw + i);
+                    if (core[at]) fx[at] = 0.0;
+                }
+            }
+            for (std::int64_t j = 0; j < bh; ++j) {
+                double last = -std::numeric_limits<double>::infinity();
+                for (std::int64_t i = 0; i < bw; ++i) {
+                    const std::size_t at = static_cast<std::size_t>(j * bw + i);
+                    if (core[at]) { last = static_cast<double>(i); continue; }
+                    if (last > -std::numeric_limits<double>::infinity()) {
+                        const double g = std::max(0.0, static_cast<double>(i) - last - 1.0);
+                        fx[at] = g * g;
+                    }
+                }
+                double next = std::numeric_limits<double>::infinity();
+                for (std::int64_t i = bw - 1; i >= 0; --i) {
+                    const std::size_t at = static_cast<std::size_t>(j * bw + i);
+                    if (core[at]) { next = static_cast<double>(i); continue; }
+                    if (next < std::numeric_limits<double>::infinity()) {
+                        const double g = std::max(0.0, next - static_cast<double>(i) - 1.0);
+                        fx[at] = std::min(fx[at], g * g);
+                    }
+                }
+            }
+            for (std::int64_t j = 0; j < bh; ++j) {
+                const std::int64_t jlo = std::max<std::int64_t>(0, j - r - 1);
+                const std::int64_t jhi = std::min<std::int64_t>(bh - 1, j + r + 1);
+                for (std::int64_t i = 0; i < bw; ++i) {
+                    const std::size_t at = static_cast<std::size_t>(j * bw + i);
+                    if (core[at]) continue;  // the chunk's own territory
+                    double best = std::numeric_limits<double>::infinity();
+                    for (std::int64_t jj = jlo; jj <= jhi; ++jj) {
+                        const double g = std::max(
+                            0.0, std::abs(static_cast<double>(j - jj)) - 1.0);
+                        const double cand = g * g + fx[static_cast<std::size_t>(jj * bw + i)];
+                        best = std::min(best, cand);
+                    }
+                    if (best * bin2 > h2 + 1e-9) continue;
+                    const std::int64_t gi = ei0 + i, gj = ej0 + j;
+                    const std::size_t gb = static_cast<std::size_t>(gj * grid.nx + gi);
+                    if (grid.component[gb] != info.component) continue;
+                    halos[k].push_back(static_cast<std::int32_t>(gb));
+                    plan.chunks[k - 1].halo_bins++;
+                    plan.chunks[k - 1].halo_molecules += grid.mass[gb];
+                }
+            }
+        }
+    }
+    plan.halo_offsets.assign(static_cast<std::size_t>(nbins) + 1, 0);
+    for (std::size_t k = 1; k <= n_chunks; ++k) {
+        for (std::int32_t b : halos[k]) {
+            plan.halo_offsets[static_cast<std::size_t>(b) + 1]++;
+        }
+    }
+    for (std::int64_t b = 0; b < nbins; ++b) {
+        plan.halo_offsets[static_cast<std::size_t>(b) + 1] +=
+            plan.halo_offsets[static_cast<std::size_t>(b)];
+    }
+    plan.halo_chunks.resize(static_cast<std::size_t>(plan.halo_offsets.back()));
+    std::vector<std::int32_t> cursor(plan.halo_offsets.begin(), plan.halo_offsets.end() - 1);
+    for (std::size_t k = 1; k <= n_chunks; ++k) {
+        for (std::int32_t b : halos[k]) {
+            plan.halo_chunks[static_cast<std::size_t>(cursor[static_cast<std::size_t>(b)]++)] =
+                static_cast<std::int32_t>(k);
         }
     }
 }
@@ -1799,107 +2043,8 @@ void finalize_plan(ChunkPlan& plan, const ChunkGrid& grid, const ChunkParams& pa
         if (c < local.size()) info.local_id = ++local[c];
     }
 
-    // The halo of every chunk: the bins of the same component whose rectangle
-    // comes within halo_um of the chunk's territory (the union of the
-    // rectangles of its bins). This is the exact bin-level condition of the
-    // molecule test; the old Chebyshev dilation of ceil(h / 16) + 1 bins is the
-    // candidate search radius only.
-    std::vector<std::vector<std::int32_t>> halos(plan.chunks.size() + 1);
-    const std::int64_t nbins = grid.n_bins();
-    if (plan.halo_bins > 0 && plan.halo_um > 0) {
-        const int r = plan.halo_bins;
-        const double h2 = plan.halo_um * plan.halo_um;
-        const double bin2 = grid.bin_um * grid.bin_um;
-        for (std::size_t k = 1; k <= plan.chunks.size(); ++k) {
-            const ChunkInfo& info = plan.chunks[k - 1];
-            if (bins_of[k].empty()) continue;
-            std::int64_t bi0 = grid.nx, bj0 = grid.ny, bi1 = 0, bj1 = 0;
-            for (std::int32_t b : bins_of[k]) {
-                const std::int64_t i = b % grid.nx, j = b / grid.nx;
-                bi0 = std::min(bi0, i); bi1 = std::max(bi1, i + 1);
-                bj0 = std::min(bj0, j); bj1 = std::max(bj1, j + 1);
-            }
-            const std::int64_t ei0 = std::max<std::int64_t>(0, bi0 - r);
-            const std::int64_t ei1 = std::min<std::int64_t>(grid.nx, bi1 + r);
-            const std::int64_t ej0 = std::max<std::int64_t>(0, bj0 - r);
-            const std::int64_t ej1 = std::min<std::int64_t>(grid.ny, bj1 + r);
-            const std::int64_t bw = ei1 - ei0, bh = ej1 - ej0;
-            if (bw <= 0 || bh <= 0) continue;
-            std::vector<std::uint8_t> core(static_cast<std::size_t>(bw * bh), 0);
-            for (std::int32_t b : bins_of[k]) {
-                const std::int64_t i = b % grid.nx - ei0, j = b / grid.nx - ej0;
-                core[static_cast<std::size_t>(j * bw + i)] = 1;
-            }
-            std::vector<double> fx(static_cast<std::size_t>(bw * bh),
-                                   std::numeric_limits<double>::infinity());
-            for (std::int64_t j = 0; j < bh; ++j) {
-                for (std::int64_t i = 0; i < bw; ++i) {
-                    const std::size_t at = static_cast<std::size_t>(j * bw + i);
-                    if (core[at]) fx[at] = 0.0;
-                }
-            }
-            for (std::int64_t j = 0; j < bh; ++j) {
-                double last = -std::numeric_limits<double>::infinity();
-                for (std::int64_t i = 0; i < bw; ++i) {
-                    const std::size_t at = static_cast<std::size_t>(j * bw + i);
-                    if (core[at]) { last = static_cast<double>(i); continue; }
-                    if (last > -std::numeric_limits<double>::infinity()) {
-                        const double g = std::max(0.0, static_cast<double>(i) - last - 1.0);
-                        fx[at] = g * g;
-                    }
-                }
-                double next = std::numeric_limits<double>::infinity();
-                for (std::int64_t i = bw - 1; i >= 0; --i) {
-                    const std::size_t at = static_cast<std::size_t>(j * bw + i);
-                    if (core[at]) { next = static_cast<double>(i); continue; }
-                    if (next < std::numeric_limits<double>::infinity()) {
-                        const double g = std::max(0.0, next - static_cast<double>(i) - 1.0);
-                        fx[at] = std::min(fx[at], g * g);
-                    }
-                }
-            }
-            for (std::int64_t j = 0; j < bh; ++j) {
-                const std::int64_t jlo = std::max<std::int64_t>(0, j - r - 1);
-                const std::int64_t jhi = std::min<std::int64_t>(bh - 1, j + r + 1);
-                for (std::int64_t i = 0; i < bw; ++i) {
-                    const std::size_t at = static_cast<std::size_t>(j * bw + i);
-                    if (core[at]) continue;  // the chunk's own territory
-                    double best = std::numeric_limits<double>::infinity();
-                    for (std::int64_t jj = jlo; jj <= jhi; ++jj) {
-                        const double g = std::max(
-                            0.0, std::abs(static_cast<double>(j - jj)) - 1.0);
-                        const double cand = g * g + fx[static_cast<std::size_t>(jj * bw + i)];
-                        best = std::min(best, cand);
-                    }
-                    if (best * bin2 > h2 + 1e-9) continue;
-                    const std::int64_t gi = ei0 + i, gj = ej0 + j;
-                    const std::size_t gb = static_cast<std::size_t>(gj * grid.nx + gi);
-                    if (grid.component[gb] != info.component) continue;
-                    halos[k].push_back(static_cast<std::int32_t>(gb));
-                    plan.chunks[k - 1].halo_bins++;
-                    plan.chunks[k - 1].halo_molecules += grid.mass[gb];
-                }
-            }
-        }
-    }
-    plan.halo_offsets.assign(static_cast<std::size_t>(nbins) + 1, 0);
-    for (std::size_t k = 1; k <= plan.chunks.size(); ++k) {
-        for (std::int32_t b : halos[k]) {
-            plan.halo_offsets[static_cast<std::size_t>(b) + 1]++;
-        }
-    }
-    for (std::int64_t b = 0; b < nbins; ++b) {
-        plan.halo_offsets[static_cast<std::size_t>(b) + 1] +=
-            plan.halo_offsets[static_cast<std::size_t>(b)];
-    }
-    plan.halo_chunks.resize(static_cast<std::size_t>(plan.halo_offsets.back()));
-    std::vector<std::int32_t> cursor(plan.halo_offsets.begin(), plan.halo_offsets.end() - 1);
-    for (std::size_t k = 1; k <= plan.chunks.size(); ++k) {
-        for (std::int32_t b : halos[k]) {
-            plan.halo_chunks[static_cast<std::size_t>(cursor[static_cast<std::size_t>(b)]++)] =
-                static_cast<std::int32_t>(k);
-        }
-    }
+    // The halo of every chunk from its territory (the union of its bins).
+    build_halo(plan, grid, bins_of);
 
     // Run-time checks of the geometry.
     for (const auto& info : plan.chunks) {
@@ -1929,10 +2074,298 @@ void finalize_plan(ChunkPlan& plan, const ChunkGrid& grid, const ChunkParams& pa
     }
 }
 
+/// The cap of a snap-eligible cell's bounding-box diagonal: the explicit
+/// ChunkParams::prior_cell_cap_um or the halo h (6 x scale by default). A cell
+/// larger than the smoothing scale cannot be moved without distorting a chunk.
+double prior_cell_cap(const ChunkParams& params, double halo_um, double bin_um) {
+    if (params.prior_cell_cap_um > 0) return params.prior_cell_cap_um;
+    if (halo_um > 0) return halo_um;
+    return 2.0 * bin_um;
+}
+
+/// Classify every prior cell once: real assigned labels, one tissue piece, a
+/// bounded box, a bounded molecule count and a complete bin list are eligible.
+/// The status is the reason a cell keeps the geometric rule otherwise.
+void classify_prior_cells(const ChunkPriorInput& in, const ChunkGrid& grid,
+                          const ChunkParams& params, double halo_um,
+                          std::vector<std::uint8_t>* eligible,
+                          std::vector<ChunkPriorStatus>* status) {
+    const double cap = prior_cell_cap(params, halo_um, grid.bin_um);
+    const std::int64_t mass_cap = std::max<std::int64_t>(
+        1, static_cast<std::int64_t>(std::floor(
+               kChunkPriorCellMassFraction * static_cast<double>(params.molecule_budget))));
+    eligible->assign(in.cells.size(), 0);
+    status->assign(in.cells.size(), ChunkPriorStatus::NotEvaluated);
+    for (std::size_t i = 0; i < in.cells.size(); ++i) {
+        const ChunkPriorCell& cell = in.cells[i];
+        ChunkPriorStatus why = ChunkPriorStatus::Snapped;
+        if (cell.molecules <= 0) {
+            why = ChunkPriorStatus::NoMolecules;
+        } else if (cell.crosses_pieces) {
+            why = ChunkPriorStatus::CrossingPieces;
+        } else if (cell.bin_overflow || cell.diagonal() > cap + 1e-9) {
+            why = ChunkPriorStatus::TooLarge;
+        } else if (cell.molecules > mass_cap) {
+            why = ChunkPriorStatus::TooManyMolecules;
+        }
+        (*status)[i] = why;
+        (*eligible)[i] = why == ChunkPriorStatus::Snapped ? 1 : 0;
+    }
+}
+
+/// The bounding boxes of the eligible cells of every component, in absolute
+/// plan bins (the extent of the bins the cell's stored rows occupy).
+std::vector<std::vector<ChunkCellBox>> prior_cell_boxes(
+    const ChunkPriorInput& in, const std::vector<std::uint8_t>& eligible,
+    int max_component, const ChunkGrid& grid) {
+    std::vector<std::vector<ChunkCellBox>> out(
+        static_cast<std::size_t>(std::max(max_component, 0)) + 1);
+    for (std::size_t i = 0; i < in.cells.size(); ++i) {
+        if (!eligible[i]) continue;
+        const ChunkPriorCell& cell = in.cells[i];
+        if (cell.component <= 0 || cell.component > max_component) continue;
+        std::int64_t i0 = grid.nx, i1 = 0, j0 = grid.ny, j1 = 0;
+        for (std::int64_t b = cell.bin_begin; b < cell.bin_end; ++b) {
+            const std::int32_t bin = in.bins[static_cast<std::size_t>(b)];
+            if (bin < 0) continue;
+            const std::int64_t bi = bin % grid.nx, bj = bin / grid.nx;
+            i0 = std::min(i0, bi); i1 = std::max(i1, bi + 1);
+            j0 = std::min(j0, bj); j1 = std::max(j1, bj + 1);
+        }
+        if (i1 <= i0 || j1 <= j0) continue;
+        ChunkCellBox box;
+        box.i0 = static_cast<std::int32_t>(i0);
+        box.i1 = static_cast<std::int32_t>(i1);
+        box.j0 = static_cast<std::int32_t>(j0);
+        box.j1 = static_cast<std::int32_t>(j1);
+        out[static_cast<std::size_t>(cell.component)].push_back(box);
+    }
+    return out;
+}
+
+/// Snap every eligible cell whole into one chunk, recompute the actual core and
+/// halo counts of every chunk (the store's rows, not the bin territory) and
+/// rebuild the halo with the snapped cells' bins as extra core sources.
+///
+/// The chunk is the one of the cell centroid's bin; when that bin is unlabelled
+/// or belongs to another piece, the chunk that holds most of the cell's own
+/// bins (ties to the smaller chunk id). All molecules of the cell are core in
+/// that chunk in the store, including those whose bins are labelled otherwise;
+/// those bins stay halo of their geometric chunk (the store adds the bin's own
+/// label to the halo owners of a snapped molecule).
+void apply_prior_cells(ChunkPlan& plan, const ChunkGrid& grid,
+                       const ChunkPriorInput& in,
+                       const std::vector<std::uint8_t>& eligible,
+                       const std::vector<ChunkPriorStatus>& status,
+                       std::vector<ChunkPriorCellResult>* results) {
+    const int n_chunks = static_cast<int>(plan.chunks.size());
+    std::vector<std::int64_t> removed(static_cast<std::size_t>(n_chunks) + 1, 0);
+    std::vector<std::int64_t> removed_out(static_cast<std::size_t>(n_chunks) + 1, 0);
+    std::vector<std::int64_t> halo_extra(static_cast<std::size_t>(n_chunks) + 1, 0);
+    std::vector<std::int64_t> added(static_cast<std::size_t>(n_chunks) + 1, 0);
+    results->assign(in.cells.size(), ChunkPriorCellResult{});
+    std::vector<std::vector<std::int32_t>> sources(static_cast<std::size_t>(n_chunks) + 1);
+    std::vector<std::vector<std::int32_t>> snapped_bins(static_cast<std::size_t>(n_chunks) + 1);
+    for (std::int64_t j = 0; j < grid.ny; ++j) {
+        for (std::int64_t i = 0; i < grid.nx; ++i) {
+            const std::size_t b = static_cast<std::size_t>(j * grid.nx + i);
+            const int label = plan.map.labels[b];
+            if (label > 0 && label <= n_chunks) {
+                sources[static_cast<std::size_t>(label)].push_back(static_cast<std::int32_t>(b));
+            }
+        }
+    }
+
+    for (std::size_t ci = 0; ci < in.cells.size(); ++ci) {
+        const ChunkPriorCell& cell = in.cells[ci];
+        ChunkPriorCellResult& r = (*results)[ci];
+        r.component = cell.component;
+        r.prior_index = cell.prior_index;
+        r.status = status[ci];
+        if (!eligible[ci]) continue;
+
+        // The cell centroid's bin, then the majority of the cell's own bins.
+        int chunk = 0;
+        const std::int64_t bin = grid.index_of(cell.cx, cell.cy);
+        if (bin >= 0) {
+            const int label = plan.map.labels[static_cast<std::size_t>(bin)];
+            if (label > 0 && label <= n_chunks &&
+                plan.chunks[static_cast<std::size_t>(label - 1)].component == cell.component) {
+                chunk = label;
+            }
+        }
+        if (chunk == 0) {
+            std::array<std::pair<std::int64_t, int>, 20> counts{};
+            std::size_t n = 0;
+            for (std::int64_t b = cell.bin_begin; b < cell.bin_end; ++b) {
+                const std::int32_t bindex = in.bins[static_cast<std::size_t>(b)];
+                if (bindex < 0) continue;
+                const int label = plan.map.labels[static_cast<std::size_t>(bindex)];
+                if (label <= 0 || label > n_chunks) continue;
+                if (plan.chunks[static_cast<std::size_t>(label - 1)].component !=
+                    cell.component) continue;
+                const std::int64_t count = in.bin_counts[static_cast<std::size_t>(b)];
+                std::size_t at = n;
+                for (std::size_t k = 0; k < n; ++k) {
+                    if (counts[k].second == label) { at = k; break; }
+                }
+                if (at == n) {
+                    if (n >= counts.size()) continue;
+                    counts[n++] = {0, label};
+                }
+                counts[at].first += count;
+            }
+            std::int64_t best = -1;
+            for (std::size_t k = 0; k < n; ++k) {
+                if (counts[k].first > best ||
+                    (counts[k].first == best && counts[k].second < chunk)) {
+                    best = counts[k].first;
+                    chunk = counts[k].second;
+                }
+            }
+        }
+        if (chunk <= 0 || chunk > n_chunks) {
+            r.status = ChunkPriorStatus::NoChunk;
+            continue;
+        }
+        r.status = ChunkPriorStatus::Snapped;
+        r.chunk = chunk;
+        added[static_cast<std::size_t>(chunk)] += cell.molecules;
+        // The chunk's box must cover its core rows, including a snapped cell
+        // that reaches outside the geometric territory (the fits and the NCV
+        // projection use the boxes for their order keys).
+        ChunkInfo& info = plan.chunks[static_cast<std::size_t>(chunk - 1)];
+        info.x_min = std::min(info.x_min, cell.x_min);
+        info.x_max = std::max(info.x_max, cell.x_max);
+        info.y_min = std::min(info.y_min, cell.y_min);
+        info.y_max = std::max(info.y_max, cell.y_max);
+        for (std::int64_t b = cell.bin_begin; b < cell.bin_end; ++b) {
+            const std::int32_t bindex = in.bins[static_cast<std::size_t>(b)];
+            if (bindex < 0) continue;
+            const int label = plan.map.labels[static_cast<std::size_t>(bindex)];
+            if (label <= 0 || label > n_chunks) continue;
+            const std::int64_t count = in.bin_counts[static_cast<std::size_t>(b)];
+            removed[static_cast<std::size_t>(label)] += count;
+            if (label != chunk) {
+                // The cell is core in `chunk` but sits in another chunk's bin:
+                // its molecules are halo of the bin's chunk.
+                removed_out[static_cast<std::size_t>(label)] += count;
+            }
+        }
+        // The halo of the chunk must cover the bins of the snapped cell too.
+        for (std::int64_t b = cell.bin_begin; b < cell.bin_end; ++b) {
+            const std::int32_t bindex = in.bins[static_cast<std::size_t>(b)];
+            if (bindex < 0) continue;
+            sources[static_cast<std::size_t>(chunk)].push_back(bindex);
+            snapped_bins[static_cast<std::size_t>(chunk)].push_back(bindex);
+        }
+    }
+
+    for (int k = 1; k <= n_chunks; ++k) {
+        ChunkInfo& info = plan.chunks[static_cast<std::size_t>(k - 1)];
+        const std::int64_t actual = info.core_molecules -
+            removed[static_cast<std::size_t>(k)] + added[static_cast<std::size_t>(k)];
+        info.core_molecules = std::max<std::int64_t>(0, actual);
+    }
+    build_halo(plan, grid, sources);
+    // The source bins of snapped cells are halo of their geometric chunk and
+    // of the snapped chunk; build_halo does not count a source bin as its own
+    // target, so add an upper bound of those rows to the halo estimate.
+    for (int k = 1; k <= n_chunks; ++k) {
+        for (std::int32_t b : snapped_bins[static_cast<std::size_t>(k)]) {
+            if (b < 0 || b >= grid.n_bins()) continue;
+            const int label = plan.map.labels[static_cast<std::size_t>(b)];
+            if (label > 0 && label != k) {
+                halo_extra[static_cast<std::size_t>(k)] += grid.mass[static_cast<std::size_t>(b)];
+            }
+        }
+        plan.chunks[static_cast<std::size_t>(k - 1)].halo_molecules +=
+            halo_extra[static_cast<std::size_t>(k)] +
+            removed_out[static_cast<std::size_t>(k)];
+    }
+
+    // The snapped cells' core bins as a bin -> chunks CSR, for the exact halo
+    // test of the store (a core molecule may lie in a bin labelled otherwise).
+    plan.snapped_offsets.assign(static_cast<std::size_t>(grid.n_bins()) + 1, 0);
+    for (int k = 1; k <= n_chunks; ++k) {
+        auto& bins = snapped_bins[static_cast<std::size_t>(k)];
+        std::sort(bins.begin(), bins.end());
+        bins.erase(std::unique(bins.begin(), bins.end()), bins.end());
+        for (std::int32_t b : bins) {
+            if (b < 0 || b >= grid.n_bins()) continue;
+            plan.snapped_offsets[static_cast<std::size_t>(b) + 1]++;
+        }
+    }
+    for (std::int64_t b = 0; b < grid.n_bins(); ++b) {
+        plan.snapped_offsets[static_cast<std::size_t>(b) + 1] +=
+            plan.snapped_offsets[static_cast<std::size_t>(b)];
+    }
+    plan.snapped_chunks.assign(static_cast<std::size_t>(plan.snapped_offsets.back()), 0);
+    std::vector<std::int32_t> snapped_cursor(plan.snapped_offsets.begin(),
+                                             plan.snapped_offsets.end() - 1);
+    for (int k = 1; k <= n_chunks; ++k) {
+        for (std::int32_t b : snapped_bins[static_cast<std::size_t>(k)]) {
+            if (b < 0 || b >= grid.n_bins()) continue;
+            plan.snapped_chunks[static_cast<std::size_t>(
+                snapped_cursor[static_cast<std::size_t>(b)]++)] = k;
+        }
+    }
+
+    // The counts of the log line, the dry run and the report; the cells the
+    // geometric seams cross are the eligible cells whose own bins carry more
+    // than one chunk label.
+    ChunkPriorStats stats;
+    stats.cells = static_cast<std::int64_t>(in.cells.size());
+    stats.unassigned_molecules = in.unassigned_molecules;
+    for (std::size_t ci = 0; ci < in.cells.size(); ++ci) {
+        ChunkPriorCellResult& r = (*results)[ci];
+        switch (r.status) {
+            case ChunkPriorStatus::Snapped: ++stats.snapped; break;
+            case ChunkPriorStatus::TooLarge: ++stats.left_too_large; break;
+            case ChunkPriorStatus::TooManyMolecules: ++stats.left_too_many_molecules; break;
+            case ChunkPriorStatus::CrossingPieces: ++stats.left_crossing_pieces; break;
+            case ChunkPriorStatus::NoMolecules: ++stats.left_no_molecules; break;
+            case ChunkPriorStatus::NoChunk: ++stats.left_no_chunk; break;
+            case ChunkPriorStatus::NotEvaluated: break;
+        }
+        if (!eligible[ci]) continue;
+        std::array<std::int32_t, 20> labels{};
+        std::size_t n = 0;
+        for (std::int64_t b = in.cells[ci].bin_begin; b < in.cells[ci].bin_end; ++b) {
+            const std::int32_t bindex = in.bins[static_cast<std::size_t>(b)];
+            if (bindex < 0) continue;
+            const int label = plan.map.labels[static_cast<std::size_t>(bindex)];
+            if (label <= 0) continue;
+            bool seen = false;
+            for (std::size_t k = 0; k < n; ++k) {
+                if (labels[k] == label) { seen = true; break; }
+            }
+            if (!seen && n < labels.size()) labels[n++] = label;
+        }
+        if (n > 1) {
+            r.crossed = true;
+            ++stats.crossed;
+        }
+    }
+    plan.prior_stats = stats;
+    plan.prior_results = *results;
+}
+
 } // namespace
 
+static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& params,
+                                  double scale, const ChunkCutPlanner* planner,
+                                  const ChunkPriorInput* prior_cells, bool calibrate);
+
 ChunkPlan plan_chunks(const ChunkGrid& grid, const ChunkParams& params, double scale,
-                      const ChunkCutPlanner* planner) {
+                      const ChunkCutPlanner* planner,
+                      const ChunkPriorInput* prior_cells) {
+    return plan_chunks_impl(grid, params, scale, planner, prior_cells, true);
+}
+
+static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& params,
+                                  double scale, const ChunkCutPlanner* planner,
+                                  const ChunkPriorInput* prior_cells, bool calibrate) {
     if (!(params.molecule_budget > 0)) {
         throw std::invalid_argument("chunk plan: the molecule budget must be positive");
     }
@@ -1964,6 +2397,7 @@ ChunkPlan plan_chunks(const ChunkGrid& grid, const ChunkParams& params, double s
     cut_opts.seam_step = params.seam_step;
     cut_opts.seam_extra_chunk = params.seam_extra_chunk;
     cut_opts.seam_max_aspect = params.seam_max_aspect;
+    cut_opts.prior_cell_weight = params.prior_cell_weight;
     ShapeChunkCutter shape_planner(cut_opts);
     SeamChunkCutter seam_planner(cut_opts);
     const ChunkCutPlanner& cutter = planner
@@ -1985,6 +2419,20 @@ ChunkPlan plan_chunks(const ChunkGrid& grid, const ChunkParams& params, double s
     for (std::size_t b = 0; b < grid.mass.size(); ++b) {
         const std::int32_t c = grid.component[b];
         if (c > 0) component_mass[static_cast<std::size_t>(c)] += grid.mass[b];
+    }
+
+    // The prior-cell geometry: classified once, then used by the seam cost and
+    // by the snapping after every plan (including the post-halo splits).
+    const bool snap_cells = params.prior_cells && prior_cells != nullptr &&
+                            !prior_cells->cells.empty();
+    std::vector<std::uint8_t> prior_eligible;
+    std::vector<ChunkPriorStatus> prior_status;
+    std::vector<std::vector<ChunkCellBox>> prior_boxes;
+    std::vector<ChunkPriorCellResult> prior_results;
+    if (snap_cells) {
+        classify_prior_cells(*prior_cells, grid, params, plan.halo_um, &prior_eligible,
+                             &prior_status);
+        prior_boxes = prior_cell_boxes(*prior_cells, prior_eligible, max_component, grid);
     }
 
     plan.map.base_bin = params.bin_um;
@@ -2016,6 +2464,7 @@ ChunkPlan plan_chunks(const ChunkGrid& grid, const ChunkParams& params, double s
             continue;
         }
         PlanItem root = extract_item(grid, i0, j0, i1, j1);
+        if (snap_cells) root.cells = &prior_boxes[static_cast<std::size_t>(c)];
         // The root mask keeps only the bins of this component.
         for (std::int64_t j = 0; j < j1 - j0; ++j) {
             for (std::int64_t i = 0; i < i1 - i0; ++i) {
@@ -2040,6 +2489,48 @@ ChunkPlan plan_chunks(const ChunkGrid& grid, const ChunkParams& params, double s
         }
     }
     finalize_plan(plan, grid, params, component_mass);
+    if (snap_cells) {
+        apply_prior_cells(plan, grid, *prior_cells, prior_eligible, prior_status,
+                          &prior_results);
+    }
+    // The snap moves molecules between cores, so the halo share of the first
+    // plan can be much larger than the 20 % reserve. Re-plan once with a core
+    // target that uses the measured halo share instead of splitting half-full
+    // chunks: a chunk that is just over the cap would otherwise become two
+    // chunks of about half the size, and every extra seam costs quality.
+    if (calibrate && snap_cells && params.row_budget > 0 && !plan.chunks.empty()) {
+        std::int64_t core_sum = 0, row_sum = 0;
+        for (const auto& c : plan.chunks) {
+            core_sum += c.core_molecules;
+            row_sum += c.core_molecules + c.halo_molecules;
+        }
+        if (core_sum > 0 && row_sum > core_sum) {
+            const double halo_share =
+                static_cast<double>(row_sum - core_sum) / static_cast<double>(core_sum);
+            const std::int64_t calibrated = std::max<std::int64_t>(
+                1, static_cast<std::int64_t>(std::floor(
+                       static_cast<double>(params.row_budget) / (1.0 + halo_share))));
+            if (calibrated < params.molecule_budget) {
+                ChunkParams replanned_params = params;
+                replanned_params.molecule_budget = calibrated;
+                if (replanned_params.target_molecules > 0) {
+                    replanned_params.target_molecules = std::max<std::int64_t>(
+                        1, std::min(replanned_params.target_molecules,
+                                    static_cast<std::int64_t>(std::floor(
+                                        0.9 * static_cast<double>(calibrated)))));
+                }
+                ChunkPlan replanned = plan_chunks_impl(
+                    grid, replanned_params, scale, planner, prior_cells, false);
+                replanned.params = params;
+                replanned.notes.push_back(
+                    "re-planned with a core budget of " + std::to_string(calibrated) +
+                    " molecules after the snapped plan measured a halo share of " +
+                    std::to_string(static_cast<int>(std::llround(100.0 * halo_share))) +
+                    "% (the row cap is " + std::to_string(params.row_budget) + ")");
+                return replanned;
+            }
+        }
+    }
     // The exact balance is the minimal count: every chunked piece must have
     // exactly ceil(mass / T) chunks unless the shape guard forbade a cut.
     if (params.exact_balance) {
@@ -2098,6 +2589,14 @@ ChunkPlan plan_chunks(const ChunkGrid& grid, const ChunkParams& params, double s
                                                   static_cast<std::int64_t>(bins.size()));
                 if (children < 2) continue;
                 PlanItem item = extract_item(grid, i0, j0, i1, j1);
+                if (snap_cells) {
+                    const int split_component =
+                        plan.chunks[static_cast<std::size_t>(id - 1)].component;
+                    if (split_component > 0 &&
+                        static_cast<std::size_t>(split_component) < prior_boxes.size()) {
+                        item.cells = &prior_boxes[static_cast<std::size_t>(split_component)];
+                    }
+                }
                 // Keep only this chunk's occupied bins.
                 for (std::int64_t j = 0; j < j1 - j0; ++j) {
                     for (std::int64_t i = 0; i < i1 - i0; ++i) {
@@ -2129,6 +2628,10 @@ ChunkPlan plan_chunks(const ChunkGrid& grid, const ChunkParams& params, double s
             plan.split_chunks += split;
             if (split == 0) break;
             finalize_plan(plan, grid, params, component_mass);
+            if (snap_cells) {
+                apply_prior_cells(plan, grid, *prior_cells, prior_eligible, prior_status,
+                                  &prior_results);
+            }
         }
         std::int64_t still = 0;
         for (const auto& info : plan.chunks) {
@@ -2190,7 +2693,18 @@ bool ChunkHaloProbe::contains(int chunk, double x, double y) const {
         const std::int64_t i = ci + off[0];
         const std::int64_t j = cj + off[1];
         if (i < 0 || i >= plan.map.nx || j < 0 || j >= plan.map.ny) continue;
-        if (plan.map.labels[static_cast<std::size_t>(j * plan.map.nx + i)] != chunk) continue;
+        const std::size_t b = static_cast<std::size_t>(j * plan.map.nx + i);
+        bool candidate = plan.map.labels[b] == chunk;
+        if (!candidate && !plan.snapped_offsets.empty()) {
+            for (std::int32_t h = plan.snapped_offsets[b];
+                 h < plan.snapped_offsets[b + 1]; ++h) {
+                if (plan.snapped_chunks[static_cast<std::size_t>(h)] == chunk) {
+                    candidate = true;
+                    break;
+                }
+            }
+        }
+        if (!candidate) continue;
         const double x0 = static_cast<double>(plan.grid.origin_x + i) * bin;
         const double y0 = static_cast<double>(plan.grid.origin_y + j) * bin;
         const double dx = x < x0 ? x0 - x : (x > x0 + bin ? x - x0 - bin : 0.0);
@@ -2325,9 +2839,52 @@ bool path_is_csv(const std::string& path) {
          (lower.size() >= 7 && lower.compare(lower.size() - 7, 7, ".csv.gz") == 0));
 }
 
-/// Per-label accumulators of one component during the table pass.
+/// One prior label's accumulator during the table pass: the coordinate sums
+/// for the scale estimate and centroid, the bounding box, and the plan-grid
+/// bins its stored rows occupy (a compact inline list; the cells that matter
+/// span at most a few 16-unit bins).
+struct CellBinCount {
+    std::int32_t bin = 0;
+    std::int32_t count = 0;
+};
+
 struct LabelSum {
     double x = 0, y = 0, z = 0;
+    double x_min = std::numeric_limits<double>::infinity();
+    double x_max = -std::numeric_limits<double>::infinity();
+    double y_min = std::numeric_limits<double>::infinity();
+    double y_max = -std::numeric_limits<double>::infinity();
+    std::int64_t n = 0;  ///< labelled rows used for the box/centroid
+    std::int64_t geometry_molecules = 0;  ///< stored rows of the scanned gene table
+    double gx = 0, gy = 0;                ///< centroid of the stored rows
+    double geom_x_min = std::numeric_limits<double>::infinity();
+    double geom_x_max = -std::numeric_limits<double>::infinity();
+    double geom_y_min = std::numeric_limits<double>::infinity();
+    double geom_y_max = -std::numeric_limits<double>::infinity();
+    std::array<CellBinCount, 20> bins{};
+    std::uint8_t n_bins = 0;
+    bool bin_overflow = false;
+
+    void note_point(double px, double py, double pz) {
+        x += px; y += py; z += pz;
+        x_min = std::min(x_min, px); x_max = std::max(x_max, px);
+        y_min = std::min(y_min, py); y_max = std::max(y_max, py);
+        ++n;
+    }
+    void note_geometry(double px, double py, std::int32_t bin) {
+        ++geometry_molecules;
+        gx += px; gy += py;
+        geom_x_min = std::min(geom_x_min, px); geom_x_max = std::max(geom_x_max, px);
+        geom_y_min = std::min(geom_y_min, py); geom_y_max = std::max(geom_y_max, py);
+        for (std::uint8_t i = 0; i < n_bins; ++i) {
+            if (bins[i].bin == bin) { ++bins[i].count; return; }
+        }
+        if (n_bins < bins.size()) {
+            bins[n_bins++] = CellBinCount{bin, 1};
+        } else {
+            bin_overflow = true;
+        }
+    }
 };
 
 struct ComponentAcc {
@@ -2337,6 +2894,7 @@ struct ComponentAcc {
     std::unordered_map<std::uint64_t, std::int64_t> prior_id_counts;
     std::unordered_map<std::string, LabelSum> prior_sums;
     std::unordered_map<std::uint64_t, LabelSum> prior_id_sums;
+    std::int64_t unassigned_prior_rows = 0;
     bool saw_z = false;
     double first_z = 0;
     bool z_varies = false;
@@ -2459,7 +3017,13 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     }
     const bool prior_column = cols.prior;
     const bool want_scale = spec.estimate_scale_from_prior && prior_column;
-    const bool need_prior = (spec.need_prior_counts || want_scale) && prior_column;
+    const bool need_prior_cells = spec.need_prior_cells && prior_column;
+    if (need_prior_cells && spec.plan_grid == nullptr) {
+        throw std::invalid_argument(
+            "chunk tables: prior-cell geometry needs the plan grid (ChunkScanSpec::plan_grid)");
+    }
+    const bool need_prior = (spec.need_prior_counts || want_scale || need_prior_cells) &&
+                            prior_column;
     const ChunkPriorCount rule = chunk_prior_count_rule(spec.input, spec.prior);
     const bool defer_prior = need_prior && rule == ChunkPriorCount::KeptGenes &&
                              spec.molecules.min_molecules_per_gene > 1;
@@ -2482,13 +3046,11 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     };
     auto add_centroid = [&](ComponentAcc& a, const ScannedRow& row, const std::string& name,
                             std::uint64_t key, bool by_id) {
-        if (!want_scale) return;
+        if (!want_scale && !need_prior_cells) return;
         if (by_id) {
-            auto& s = a.prior_id_sums[key];
-            s.x += row.x; s.y += row.y; s.z += row.z;
+            a.prior_id_sums[key].note_point(row.x, row.y, row.z);
         } else {
-            auto& s = a.prior_sums[name];
-            s.x += row.x; s.y += row.y; s.z += row.z;
+            a.prior_sums[name].note_point(row.x, row.y, row.z);
         }
     };
 
@@ -2501,12 +3063,13 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         if (keep_gene) ++a.genes[row.gene];
         if (cols.z) a.note_z(row.z);
         if (scan_cols.transcript_id && !row.has_transcript_id) transcript_failure = true;
-        if (!need_prior) return;
+        if (!need_prior && !need_prior_cells) return;
         std::string name;
         std::uint64_t key = 0;
         bool by_id = false;
         if (!prior_label(row, spec.prior, name, key, by_id)) return;
-        if (!defer_prior && (rule == ChunkPriorCount::AllStaticRows || keep_gene)) {
+        if (need_prior && !defer_prior &&
+            (rule == ChunkPriorCount::AllStaticRows || keep_gene)) {
             add_prior(a, name, key, by_id);
         }
         add_centroid(a, row, name, key, by_id);
@@ -2536,8 +3099,10 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         result.components.push_back(std::move(table));
     }
 
-    // The kept-gene prior rule needs the gene tables: count in a second pass.
-    if (defer_prior) {
+    // A second pass reads the rows of the final gene tables: the kept-gene
+    // prior rule counts them, and the prior-cell geometry (the exact stored
+    // rows, boxes and bins of every label) always needs them.
+    if (defer_prior || need_prior_cells) {
         std::vector<std::unordered_map<std::string, int>> gene_ids(
             static_cast<std::size_t>(max_component) + 1);
         for (const auto& table : result.components) {
@@ -2551,11 +3116,22 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
             if (c <= 0 || c > max_component || !acc[static_cast<std::size_t>(c)].active) return;
             const auto& ids = gene_ids[static_cast<std::size_t>(c)];
             if (row.gene.empty() || ids.find(row.gene) == ids.end()) return;
+            ComponentAcc& a = acc[static_cast<std::size_t>(c)];
             std::string name;
             std::uint64_t key = 0;
             bool by_id = false;
-            if (!prior_label(row, spec.prior, name, key, by_id)) return;
-            add_prior(acc[static_cast<std::size_t>(c)], name, key, by_id);
+            if (!prior_label(row, spec.prior, name, key, by_id)) {
+                if (need_prior_cells && (row.has_prior || row.has_prior_id)) {
+                    ++a.unassigned_prior_rows;
+                }
+                return;
+            }
+            if (defer_prior) add_prior(a, name, key, by_id);
+            if (!need_prior_cells) return;
+            const std::int64_t bin = spec.plan_grid->index_of(row.x, row.y);
+            if (bin < 0) return;
+            LabelSum& cell = by_id ? a.prior_id_sums[key] : a.prior_sums[name];
+            cell.note_geometry(row.x, row.y, static_cast<std::int32_t>(bin));
         }, nullptr, scan_cols);
     }
 
@@ -2599,6 +3175,48 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
             table.prior_ids.push_back(
                 labels[i].second >= spec.min_molecules_per_segment ? static_cast<int>(i) + 1 : 0);
         }
+        if (need_prior_cells) {
+            ChunkPriorGeometry& g = table.prior_geometry;
+            g.cx.resize(labels.size(), 0.0);
+            g.cy.resize(labels.size(), 0.0);
+            g.x_min.resize(labels.size(), 0.0);
+            g.x_max.resize(labels.size(), 0.0);
+            g.y_min.resize(labels.size(), 0.0);
+            g.y_max.resize(labels.size(), 0.0);
+            g.molecules.resize(labels.size(), 0);
+            g.bin_overflow.assign(labels.size(), 0);
+            g.bin_offsets.assign(labels.size() + 1, 0);
+            for (std::size_t i = 0; i < labels.size(); ++i) {
+                const LabelSum* cell = nullptr;
+                if (!table.prior_keys.empty()) {
+                    const auto it = a.prior_id_sums.find(table.prior_keys[i]);
+                    if (it != a.prior_id_sums.end()) cell = &it->second;
+                } else {
+                    const auto it = a.prior_sums.find(table.prior_names[i]);
+                    if (it != a.prior_sums.end()) cell = &it->second;
+                }
+                g.bin_offsets[i] = static_cast<std::int64_t>(g.bins.size());
+                if (cell == nullptr) continue;
+                if (cell->geometry_molecules > 0) {
+                    const double inv = 1.0 / static_cast<double>(cell->geometry_molecules);
+                    g.cx[i] = cell->gx * inv;
+                    g.cy[i] = cell->gy * inv;
+                    g.x_min[i] = cell->geom_x_min;
+                    g.x_max[i] = cell->geom_x_max;
+                    g.y_min[i] = cell->geom_y_min;
+                    g.y_max[i] = cell->geom_y_max;
+                }
+                g.molecules[i] = cell->geometry_molecules;
+                g.bin_overflow[i] = cell->bin_overflow ? 1 : 0;
+                for (std::uint8_t k = 0; k < cell->n_bins; ++k) {
+                    g.bins.push_back(cell->bins[k].bin);
+                    g.bin_counts.push_back(cell->bins[k].count);
+                }
+            }
+            g.bin_offsets[labels.size()] = static_cast<std::int64_t>(g.bins.size());
+            table.prior_geometry_set = true;
+            result.unassigned_prior_rows += a.unassigned_prior_rows;
+        }
 
         if (want_scale) {
             std::vector<std::array<double, 3>> centres;
@@ -2633,6 +3251,65 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     result.input_has_cluster = cols.cluster;
     result.input_has_nuclei_probs = cols.nuclei_probs;
     return result;
+}
+
+/// The prior cells of the chunked pieces from the table geometry, with the
+/// labels that appear in more than one tissue piece marked ineligible. The
+/// `prior_index` of every cell is its index in the component table's
+/// `prior_names`, which is how the store finds the snapped chunk of a row.
+ChunkPriorInput collect_chunk_prior_cells(std::vector<ChunkComponentTable>& tables,
+                                          std::int64_t unassigned_rows) {
+    struct Ref {
+        std::size_t table = 0;
+        std::size_t index = 0;
+    };
+    std::unordered_map<std::string, Ref> first;
+    for (std::size_t ti = 0; ti < tables.size(); ++ti) {
+        ChunkComponentTable& table = tables[ti];
+        const bool by_id = !table.prior_keys.empty();
+        table.prior_crosses_pieces.assign(table.prior_names.size(), 0);
+        for (std::size_t i = 0; i < table.prior_names.size(); ++i) {
+            const std::string key =
+                (by_id ? "i:" : "s:") + table.prior_names[i];
+            const auto [it, inserted] = first.emplace(key, Ref{ti, i});
+            if (inserted) continue;
+            ChunkComponentTable& other = tables[it->second.table];
+            if (other.component == table.component) continue;
+            other.prior_crosses_pieces[it->second.index] = 1;
+            table.prior_crosses_pieces[i] = 1;
+        }
+    }
+    ChunkPriorInput out;
+    out.unassigned_molecules = unassigned_rows;
+    for (const auto& table : tables) {
+        if (!table.prior_geometry_set) continue;
+        const ChunkPriorGeometry& g = table.prior_geometry;
+        for (std::size_t i = 0; i < table.prior_names.size(); ++i) {
+            ChunkPriorCell cell;
+            cell.component = table.component;
+            cell.prior_index = static_cast<int>(i);
+            cell.molecules = g.molecules[i];
+            cell.cx = g.cx[i];
+            cell.cy = g.cy[i];
+            cell.x_min = g.x_min[i];
+            cell.x_max = g.x_max[i];
+            cell.y_min = g.y_min[i];
+            cell.y_max = g.y_max[i];
+            cell.crosses_pieces = i < table.prior_crosses_pieces.size() &&
+                                  table.prior_crosses_pieces[i] != 0;
+            cell.bin_overflow = i < g.bin_overflow.size() && g.bin_overflow[i] != 0;
+            cell.bin_begin = static_cast<std::int64_t>(out.bins.size());
+            if (!g.bin_offsets.empty()) {
+                for (std::int64_t b = g.bin_offsets[i]; b < g.bin_offsets[i + 1]; ++b) {
+                    out.bins.push_back(g.bins[static_cast<std::size_t>(b)]);
+                    out.bin_counts.push_back(g.bin_counts[static_cast<std::size_t>(b)]);
+                }
+            }
+            cell.bin_end = static_cast<std::int64_t>(out.bins.size());
+            out.cells.push_back(cell);
+        }
+    }
+    return out;
 }
 
 // ============================================================================
@@ -2771,6 +3448,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     meta.halo_bins = plan.halo_bins;
     meta.margin_bins = plan.margin_bins;
     meta.has_z_column = table_info.input_has_z;
+    meta.prior_stats = plan.prior_stats;
     if (table_info.input_has_z) meta.flags |= kChunkHasZ;
     if (table_info.input_has_transcript_id) meta.flags |= kChunkHasTranscriptId;
     if (table_info.input_has_confidence) meta.flags |= kChunkHasConfidence;
@@ -2801,6 +3479,11 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         std::unordered_map<std::string, int> genes;
         std::unordered_map<std::string, int> prior_by_name;
         std::unordered_map<std::uint64_t, int> prior_by_id;
+        /// The snapped chunk of every prior label, parallel to prior_names
+        /// (0: the label keeps the geometric rule).
+        std::vector<std::int32_t> prior_chunk;
+        std::unordered_map<std::string, int> prior_index_by_name;
+        std::unordered_map<std::uint64_t, int> prior_index_by_id;
         bool has_prior = false;
         bool by_id = false;
         bool is_3d = false;
@@ -2812,15 +3495,26 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
             l.genes.emplace(t.gene_names[i], static_cast<int>(i) + 1);
         }
         l.has_prior = t.has_prior_column;
+        l.prior_chunk.assign(t.prior_names.size(), 0);
         if (!t.prior_keys.empty()) {
             l.by_id = true;
             for (std::size_t i = 0; i < t.prior_keys.size(); ++i) {
                 l.prior_by_id.emplace(t.prior_keys[i], t.prior_ids[i]);
+                l.prior_index_by_id.emplace(t.prior_keys[i], static_cast<int>(i));
             }
         } else {
             for (std::size_t i = 0; i < t.prior_names.size(); ++i) {
                 l.prior_by_name.emplace(t.prior_names[i], t.prior_ids[i]);
+                l.prior_index_by_name.emplace(t.prior_names[i], static_cast<int>(i));
             }
+        }
+        for (const auto& r : plan.prior_results) {
+            if (r.component != t.component || r.chunk <= 0) continue;
+            if (r.prior_index < 0 ||
+                static_cast<std::size_t>(r.prior_index) >= l.prior_chunk.size()) {
+                continue;
+            }
+            l.prior_chunk[static_cast<std::size_t>(r.prior_index)] = r.chunk;
         }
         lookups.emplace(t.component, std::move(l));
     }
@@ -2923,6 +3617,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     // The exact halo: a candidate bin of the CSR is written only when the
     // molecule itself is within halo_um of the chunk's territory.
     const ChunkHaloProbe halo_probe(plan);
+    std::vector<int> halo_written;
     scan_dataset(spec.input, spec.molecules, [&](const ScannedRow& row) {
         const int c = spec.components.component_of(row.x, row.y);
         if (c <= 0 || c > max_component) return;
@@ -2946,23 +3641,32 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
             throw std::runtime_error("chunk store: molecule at (" + std::to_string(row.x) + ", " +
                                      std::to_string(row.y) + ") is outside the chunk plan grid");
         }
-        const int core = plan.map.labels[static_cast<std::size_t>(bin)];
-        if (core <= 0) {
-            throw std::runtime_error("chunk store: molecule at (" + std::to_string(row.x) + ", " +
-                                     std::to_string(row.y) + ") is in no chunk");
-        }
+        const int geometric = plan.map.labels[static_cast<std::size_t>(bin)];
         int prior = 0;
+        int prior_index = -1;
         if (lookup->has_prior) {
             if (lookup->by_id) {
                 if (row.has_prior_id &&
                     row.prior_id != std::numeric_limits<std::uint64_t>::max()) {
                     const auto it = lookup->prior_by_id.find(row.prior_id);
                     if (it != lookup->prior_by_id.end()) prior = it->second;
+                    const auto ix = lookup->prior_index_by_id.find(row.prior_id);
+                    if (ix != lookup->prior_index_by_id.end()) prior_index = ix->second;
                 }
             } else if (row.has_prior) {
                 const auto it = lookup->prior_by_name.find(row.prior);
                 if (it != lookup->prior_by_name.end()) prior = it->second;
+                const auto ix = lookup->prior_index_by_name.find(row.prior);
+                if (ix != lookup->prior_index_by_name.end()) prior_index = ix->second;
             }
+        }
+        const int snapped = prior_index >= 0 &&
+            static_cast<std::size_t>(prior_index) < lookup->prior_chunk.size()
+                ? lookup->prior_chunk[static_cast<std::size_t>(prior_index)] : 0;
+        const int core = snapped > 0 ? snapped : geometric;
+        if (core <= 0) {
+            throw std::runtime_error("chunk store: molecule at (" + std::to_string(row.x) + ", " +
+                                     std::to_string(row.y) + ") is in no chunk");
         }
         note_z(kept_z[static_cast<std::size_t>(c)], row.z);
         unique_molecules++;
@@ -2993,6 +3697,16 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
             buffered_bytes += static_cast<std::int64_t>(o.buffer.size() - before);
             if (static_cast<std::int64_t>(o.buffer.size()) >= buffer_limit) flush(chunk_id);
         };
+        halo_written.clear();
+        auto write_halo = [&](int chunk_id) {
+            if (chunk_id <= 0 || chunk_id > n_chunks || chunk_id == core) return;
+            if (std::find(halo_written.begin(), halo_written.end(), chunk_id) !=
+                halo_written.end()) {
+                return;
+            }
+            halo_written.push_back(chunk_id);
+            write_row(chunk_id, true);
+        };
         write_row(core, false);
         for (std::int32_t h = plan.halo_offsets[static_cast<std::size_t>(bin)];
              h < plan.halo_offsets[static_cast<std::size_t>(bin) + 1]; ++h) {
@@ -3002,7 +3716,27 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
             // molecules are segmented with that piece, never as a halo.
             if (meta.chunks[static_cast<std::size_t>(halo_chunk - 1)].component != c) continue;
             if (!halo_probe.contains(halo_chunk, row.x, row.y)) continue;
-            write_row(halo_chunk, true);
+            write_halo(halo_chunk);
+        }
+        // A molecule of a snapped cell that lies in the bins of another chunk
+        // becomes that chunk's halo (its bin is its territory, distance 0):
+        // the core is in the snapped chunk and in no other.
+        if (geometric > 0 && geometric <= n_chunks &&
+            meta.chunks[static_cast<std::size_t>(geometric - 1)].component == c) {
+            write_halo(geometric);
+        }
+        // The same for every chunk whose snapped cell has a core bin at this
+        // molecule's bin: the bin is one of its snapped sources, so a molecule
+        // of another core in it is within the halo (distance 0).
+        if (!plan.snapped_offsets.empty()) {
+            for (std::int32_t h = plan.snapped_offsets[static_cast<std::size_t>(bin)];
+                 h < plan.snapped_offsets[static_cast<std::size_t>(bin) + 1]; ++h) {
+                const int halo_chunk = plan.snapped_chunks[static_cast<std::size_t>(h)];
+                if (halo_chunk == core || halo_chunk == geometric) continue;
+                if (halo_chunk <= 0 || halo_chunk > n_chunks) continue;
+                if (meta.chunks[static_cast<std::size_t>(halo_chunk - 1)].component != c) continue;
+                write_halo(halo_chunk);
+            }
         }
     }, &n_input_rows, scan_cols);
     flush_all();
@@ -3059,6 +3793,20 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
 
 namespace {
 
+nlohmann::ordered_json prior_stats_json(const ChunkPriorStats& s) {
+    return nlohmann::ordered_json{
+        {"total", s.cells},
+        {"crossed", s.crossed},
+        {"snapped", s.snapped},
+        {"left_too_large", s.left_too_large},
+        {"left_too_many_molecules", s.left_too_many_molecules},
+        {"left_crossing_pieces", s.left_crossing_pieces},
+        {"left_no_molecules", s.left_no_molecules},
+        {"left_no_chunk", s.left_no_chunk},
+        {"unassigned_molecules", s.unassigned_molecules},
+    };
+}
+
 nlohmann::ordered_json store_json(const ChunkStoreMeta& m) {
     nlohmann::ordered_json components = nlohmann::ordered_json::array();
     for (const auto& c : m.components) {
@@ -3082,7 +3830,7 @@ nlohmann::ordered_json store_json(const ChunkStoreMeta& m) {
         {"origin", {m.grid.origin_x, m.grid.origin_y}},
         {"shape", {m.grid.nx, m.grid.ny}},
     };
-    return nlohmann::ordered_json{
+    nlohmann::ordered_json out{
         {"format", "baysor-chunk-store"},
         {"version", m.format_version},
         {"record_bytes", m.record_bytes},
@@ -3109,6 +3857,10 @@ nlohmann::ordered_json store_json(const ChunkStoreMeta& m) {
         {"chunks", chunks},
         {"notes", m.notes},
     };
+    if (m.prior_stats.cells > 0 || m.prior_stats.unassigned_molecules > 0) {
+        out["prior_cells"] = prior_stats_json(m.prior_stats);
+    }
+    return out;
 }
 
 ChunkStoreMeta read_store_json(const nlohmann::json& j) {
@@ -3355,6 +4107,25 @@ bool ChunkRowStream::next() {
 // Diagnostics
 // ============================================================================
 
+std::string chunk_prior_cells_summary(const ChunkPlan& plan) {
+    const ChunkPriorStats& s = plan.prior_stats;
+    if (s.cells == 0 && s.unassigned_molecules == 0) return {};
+    std::ostringstream out;
+    out << "Prior cells: " << format_count(s.cells)
+        << "; geometric seams cross " << format_count(s.crossed)
+        << "; snapped whole " << format_count(s.snapped)
+        << "; left with the geometric rule: "
+        << format_count(s.left_too_large + s.left_too_many_molecules) << " too large ("
+        << format_count(s.left_too_large) << " box, "
+        << format_count(s.left_too_many_molecules) << " molecules), "
+        << format_count(s.left_crossing_pieces) << " crossing pieces, "
+        << format_count(s.left_no_molecules) << " no stored molecules, "
+        << format_count(s.left_no_chunk) << " no chunk; "
+        << format_count(s.unassigned_molecules) << " unassigned molecule"
+        << (s.unassigned_molecules == 1 ? "" : "s") << " keep the geometric rule.";
+    return out.str();
+}
+
 std::string chunk_summary(const ChunkPlan& plan) {
     if (plan.chunks.empty()) return "No chunk: every tissue piece fits the budget.";
     std::int64_t min_core = std::numeric_limits<std::int64_t>::max(), max_core = 0;
@@ -3451,6 +4222,9 @@ nlohmann::ordered_json chunk_block_json(const ChunkPlan& plan, const ChunkStoreM
         block["stored_molecules"] = store->n_molecules;
         block["input_rows"] = store->n_input_rows;
         block["record_bytes"] = store->record_bytes;
+    }
+    if (plan.prior_stats.cells > 0 || plan.prior_stats.unassigned_molecules > 0) {
+        block["prior_cells"] = prior_stats_json(plan.prior_stats);
     }
     return block;
 }

@@ -21,6 +21,16 @@
 // the candidate bins are found with the exact rectangle distance, so a molecule
 // within h is never missed and whole bins beyond h are not included.
 //
+// With a column prior segmentation every eligible prior cell is snapped whole
+// into one chunk (ChunkParams::prior_cells, on by default): all of its stored
+// molecules are core in the chunk of the cell centroid's bin (or, when that bin
+// has no chunk, the chunk holding most of the cell's molecules), and in no other
+// chunk. The geometric seams still choose the bin labels and stay cheap by
+// preferring not to cross prior cells; the cell-to-chunk map is what gives the
+// guarantee when a 16 µm seam cannot pass between 10 µm cells. The halo of a
+// chunk covers the union of its bins and the bins of the cells snapped into it,
+// so a core molecule of a snapped cell never loses a neighbour.
+//
 // With the exact balance (the default of this low-level interface, and
 // --chunk-exact-balance of the run) every cut places its target mass within one
 // row of bins, so a piece is cut into exactly ceil(mass / T) chunks unless the
@@ -38,6 +48,8 @@
 // filters and coordinates.
 
 #include <array>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <fstream>
 #include <functional>
@@ -146,7 +158,24 @@ struct ChunkParams {
     int seam_extra_chunk = 0;
     /// A leaf-sized side keeps an occupied-bbox aspect at most this.
     double seam_max_aspect = 2.5;
+    /// Snap every eligible prior cell whole into one chunk (on by default; the
+    /// run disables it with --no-chunk-prior-cells). Without a column prior
+    /// nothing is snapped and the plan is byte-identical.
+    bool prior_cells = true;
+    /// The cap on an eligible cell's bounding-box diagonal in coordinate
+    /// units; <= 0 means the halo h (6 x scale by default). A larger label is
+    /// not moved whole (it is reported as too large).
+    double prior_cell_cap_um = -1.0;
+    /// The seam cost of crossing one prior cell, in units of the region's mean
+    /// occupied-bin signal: a cell crossing costs this many average signal
+    /// edges. 20 is the measured default of impl-prior-cells.md.
+    double prior_cell_weight = 20.0;
 };
+
+/// The largest share of the chunk budget one prior cell may take to be snapped
+/// whole: a cell above it could push a chunk over the cap by itself and is
+/// reported as too many molecules.
+inline constexpr double kChunkPriorCellMassFraction = 0.05;
 
 /// 16 µm mass and signal grids and the component of every bin. Row-major, x
 /// fastest; bin (i, j) is floor(x / bin_um) = origin_x + i.
@@ -173,15 +202,26 @@ struct ChunkGrid {
     std::int64_t index_of(double x, double y) const;
 };
 
+/// The bounding box of one eligible prior cell in absolute plan bins
+/// (half-open), used by the seam cost of the cut planner.
+struct ChunkCellBox {
+    std::int32_t i0 = 0, i1 = 0, j0 = 0, j1 = 0;
+};
+
 /// A region of a component: its occupied bounding box (absolute bins) and its
 /// mass/signal/occupied mask, row-major over the box.
 struct ChunkRegionView {
     std::int64_t width = 0;   ///< bins along x
     std::int64_t height = 0;  ///< bins along y
+    /// Absolute grid bin of the region's local bin (0, 0).
+    std::int64_t i0 = 0, j0 = 0;
     const std::int64_t* mass = nullptr;
     const std::int64_t* signal = nullptr;  ///< null when nothing has a signal
     const std::uint8_t* occupied = nullptr;
     std::int64_t total_mass = 0;
+    /// Eligible prior-cell boxes of the component (null without a prior).
+    const ChunkCellBox* cells = nullptr;
+    std::size_t n_cells = 0;
 };
 
 /// One cut of a region. For axis 'x' the boundary has one entry per row of the
@@ -208,6 +248,9 @@ struct ChunkCutOptions {
     int seam_step = 3;
     int seam_extra_chunk = 0;
     double seam_max_aspect = 2.5;
+    /// The seam cost of crossing one prior cell, in units of the region's mean
+    /// occupied-bin signal (ChunkParams::prior_cell_weight).
+    double prior_cell_weight = 20.0;
 };
 
 /// The replaceable cut step of the planner. `plan_region` returns the cuts that
@@ -259,12 +302,79 @@ private:
     mutable std::vector<std::string> notes_;
 };
 
+/// One prior cell as the planner and the store see it: the exact rows of the
+/// cell after the gene filters (`molecules`), its bounding box and centroid,
+/// and the plan bins those rows occupy. The bins are a CSR into
+/// `ChunkPriorInput::bins` / `bin_counts`.
+struct ChunkPriorCell {
+    int component = 0;
+    int prior_index = 0;  ///< index into the component table's prior_names
+    std::int64_t molecules = 0;  ///< stored rows of the cell (gene filters on)
+    double x_min = 0, x_max = 0, y_min = 0, y_max = 0;  ///< coordinate units
+    double cx = 0, cy = 0;                              ///< centroid
+    bool crosses_pieces = false;  ///< its label appears in two tissue pieces
+    bool bin_overflow = false;    ///< more than the inline bin list of the scan
+    std::int64_t bin_begin = 0, bin_end = 0;
+
+    double diagonal() const {
+        const double dx = x_max - x_min;
+        const double dy = y_max - y_min;
+        return std::sqrt(dx * dx + dy * dy);
+    }
+};
+
+/// The prior cells of the chunked components, flattened.
+struct ChunkPriorInput {
+    std::vector<ChunkPriorCell> cells;
+    std::vector<std::int32_t> bins;       ///< plan grid bin indices
+    std::vector<std::int32_t> bin_counts;  ///< stored rows of the cell in the bin
+    /// Input rows with no assigned prior label (they keep the geometric rule).
+    std::int64_t unassigned_molecules = 0;
+};
+
+/// Why a prior cell was or was not snapped whole into one chunk.
+enum class ChunkPriorStatus : std::uint8_t {
+    Snapped = 0,
+    TooLarge = 1,           ///< bounding-box diagonal above the cap
+    TooManyMolecules = 2,   ///< above kChunkPriorCellMassFraction of the budget
+    CrossingPieces = 3,     ///< the label appears in more than one tissue piece
+    NoMolecules = 4,        ///< no stored molecule after the gene filters
+    NoChunk = 5,            ///< no chunk holds the centroid or most of its bins
+    NotEvaluated = 6,       ///< snapping is off
+};
+
+/// What the plan did with one prior cell.
+struct ChunkPriorCellResult {
+    int component = 0;
+    int prior_index = 0;
+    int chunk = 0;  ///< the snapped core chunk; 0 when it kept the geometric rule
+    ChunkPriorStatus status = ChunkPriorStatus::NotEvaluated;
+    bool crossed = false;  ///< the geometric seams cross the cell's bins
+};
+
+/// The prior-cell counts of a plan: the log line, the dry run and the report.
+struct ChunkPriorStats {
+    std::int64_t cells = 0;
+    std::int64_t crossed = 0;   ///< eligible cells whose bins span >1 geometric chunk
+    std::int64_t snapped = 0;   ///< cells moved whole into one core
+    std::int64_t left_too_large = 0;
+    std::int64_t left_too_many_molecules = 0;
+    std::int64_t left_crossing_pieces = 0;
+    std::int64_t left_no_molecules = 0;
+    std::int64_t left_no_chunk = 0;
+    /// Input rows with no assigned prior label (they keep the geometric rule).
+    std::int64_t unassigned_molecules = 0;
+};
+
 /// One chunk of the plan.
 struct ChunkInfo {
     int id = 0;            ///< global 1..n_chunks
     int component = 0;     ///< the tissue piece
     int local_id = 0;      ///< 1..n_chunks_of_component (depth-first)
-    std::int64_t core_molecules = 0;   ///< grid mass of the territory
+    /// Stored molecules of the core after snapping (the grid mass of the
+    /// territory when no prior cell is snapped); core_bins is the geometric
+    /// territory's bin count.
+    std::int64_t core_molecules = 0;
     std::int64_t core_bins = 0;
     std::int64_t halo_molecules = 0;   ///< grid mass of the halo bins (upper bound)
     std::int64_t halo_bins = 0;
@@ -310,11 +420,21 @@ struct ChunkPlan {
     /// territory (`chunk_halo_contains`).
     std::vector<std::int32_t> halo_offsets;  ///< n_bins + 1
     std::vector<std::int32_t> halo_chunks;
+    /// CSR over the grid bins of the core bins of snapped prior cells: a bin
+    /// can hold the core of a cell whose molecules are in a chunk other than
+    /// the bin's label. The exact halo test also measures the distance to these
+    /// bin rectangles, so the halo of a snapped cell is complete.
+    std::vector<std::int32_t> snapped_offsets;  ///< n_bins + 1
+    std::vector<std::int32_t> snapped_chunks;
     std::vector<std::string> notes;  ///< unsplittable regions and checks
     /// The post-halo cap check: how many chunks were split again because their
     /// core + halo exceeded `params.row_budget`, and the number of rounds.
     int split_chunks = 0;
     int split_rounds = 0;
+    /// The prior cells of the piece and their snapped chunks (empty without a
+    /// prior or with the snapping switched off).
+    std::vector<ChunkPriorCellResult> prior_results;
+    ChunkPriorStats prior_stats;
 
     std::int64_t total_molecules() const;            ///< all components of the grid
     std::int64_t chunked_molecules() const;          ///< the chunked components
@@ -329,7 +449,8 @@ struct ChunkPlan {
 /// halo needs a scale: pass `params.halo_um > 0` or set `params`' `halo_factor`
 /// and the resolved scale in `scale`.
 ChunkPlan plan_chunks(const ChunkGrid& grid, const ChunkParams& params, double scale,
-                      const ChunkCutPlanner* planner = nullptr);
+                      const ChunkCutPlanner* planner = nullptr,
+                      const ChunkPriorInput* prior_cells = nullptr);
 
 /// True when the point (x, y) is within `halo_um` of the territory of `chunk`:
 /// the union of the rectangles of the chunk's 16 µm bins in `plan.map`. This is
@@ -375,6 +496,19 @@ bool is_chunk_store(const std::string& dir);
 // Component tables of a chunked run
 // ============================================================================
 
+/// The prior-table geometry the tables pass accumulates for the snapping and
+/// the seam cost: the exact stored rows of every label (CSR into the plan
+/// grid), its box and centroid. Empty when the scan did not ask for it.
+struct ChunkPriorGeometry {
+    std::vector<double> cx, cy;
+    std::vector<double> x_min, x_max, y_min, y_max;
+    std::vector<std::int64_t> molecules;
+    std::vector<std::int64_t> bin_offsets;  ///< n + 1
+    std::vector<std::int32_t> bins;         ///< plan grid bin indices
+    std::vector<std::int32_t> bin_counts;
+    std::vector<std::uint8_t> bin_overflow;
+};
+
 /// The gene and prior tables of one chunked component, exactly as the
 /// monolith loader would build them from the component's rows.
 struct ChunkComponentTable {
@@ -389,6 +523,12 @@ struct ChunkComponentTable {
     std::vector<std::int64_t> prior_counts;
     /// 0 when the label is filtered out by --min-molecules-per-segment.
     std::vector<int> prior_ids;
+    /// Parallel to prior_names when `prior_geometry` is set; empty otherwise.
+    ChunkPriorGeometry prior_geometry;
+    bool prior_geometry_set = false;
+    /// Parallel to prior_names, filled by the run: 1 when the label appears in
+    /// two or more tissue pieces.
+    std::vector<std::uint8_t> prior_crosses_pieces;
     double scale = -1;
     double scale_std = -1;
     double x_min = 0, x_max = 0, y_min = 0, y_max = 0;
@@ -408,6 +548,9 @@ struct ChunkTableResult {
     bool input_has_cluster = false;
     bool input_has_nuclei_probs = false;
     std::int64_t n_rows = 0;  ///< data rows of the input
+    /// Rows of the chunked pieces with no assigned prior label (only counted
+    /// when the scan asks for the prior-cell geometry).
+    std::int64_t unassigned_prior_rows = 0;
 };
 
 /// The options of a streaming pass over the input for the chunk tables/store.
@@ -424,6 +567,10 @@ struct ChunkScanSpec {
     bool estimate_scale_from_prior = false;
     double table_scale = -1;  ///< an explicit scale (not estimated)
     bool need_prior_counts = true;
+    /// Accumulate the exact stored rows, boxes and bins of every prior cell
+    /// (`ChunkComponentTable::prior_geometry`); needs `plan_grid`.
+    bool need_prior_cells = false;
+    const ChunkGrid* plan_grid = nullptr;
 };
 
 /// One scan for the gene tables (and, when needed, the prior centroids) of the
@@ -436,6 +583,14 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec);
 /// tabular-native and Atera loaders only rows of kept genes).
 ChunkPriorCount chunk_prior_count_rule(const std::string& path,
                                        const PriorInputOptions& prior);
+
+/// Flatten the prior geometry of the scanned tables into the planner's input.
+/// A label that appears in more than one tissue piece is marked ineligible (its
+/// `prior_crosses_pieces` is set); the caller must have asked the scan for
+/// `need_prior_cells`. `unassigned_molecules` is the scan's count of rows with
+/// no assigned prior label.
+ChunkPriorInput collect_chunk_prior_cells(std::vector<ChunkComponentTable>& tables,
+                                          std::int64_t unassigned_molecules);
 
 // ============================================================================
 // Chunk store
@@ -503,6 +658,8 @@ struct ChunkStoreMeta {
     std::int64_t n_molecules = 0;   ///< stored rows (core + halo)
     std::int64_t n_input_rows = 0;  ///< rows of the input table
     std::int64_t scratch_bytes = 0;
+    /// The plan's prior-cell counts (empty/zero without a prior).
+    ChunkPriorStats prior_stats;
     ChunkGrid grid;
     ChunkMap map;
     std::vector<ChunkStoreComponent> components;
@@ -600,6 +757,10 @@ void remove_chunk_store(const std::string& dir);
 /// The estimated scratch bytes of a plan: every core and halo row of the
 /// conservative grid halo at `record_bytes`, plus a header per chunk.
 std::int64_t estimated_scratch_bytes(const ChunkPlan& plan, std::int64_t record_bytes);
+
+/// A readable one-line summary of the prior-cell counts of a plan, for the log,
+/// the dry run and the report; empty when the plan has no prior-cell data.
+std::string chunk_prior_cells_summary(const ChunkPlan& plan);
 
 /// A readable table of the plan for the log and --dry-run.
 std::vector<std::string> format_chunk_table(const ChunkPlan& plan);

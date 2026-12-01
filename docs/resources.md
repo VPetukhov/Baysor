@@ -581,6 +581,19 @@ stay independent.
   never missed, and whole bins beyond `h` are not copied. A chunk's halo stays
   inside its own tissue piece: a molecule of another piece is segmented with
   that piece, never as a halo. `--chunk-halo` sets `h` explicitly.
+- **Prior cells.** With a column prior, an eligible prior cell is never cut by
+  a chunk seam: all its molecules are the core of one chunk and of no other.
+  The cell goes to the chunk of its centroid's bin (when that bin has none, the
+  chunk holding most of the cell's molecules); the geometric seams still choose
+  the bin labels and also prefer paths that cross few cells. A cell is eligible
+  when its bounding-box diagonal is at most `h`, it holds at most 5 % of the
+  chunk cap, and its label appears in one tissue piece; larger labels, labels
+  that cross pieces and labels with no stored molecules keep the geometric
+  rule. A molecule of a snapped cell that lies in another chunk's bins becomes
+  that chunk's halo. The log, `--dry-run` and `components.json` report the
+  prior cells, how many the geometric seams cross, how many are snapped whole
+  and how many are left with the geometric rule and why.
+  `--no-chunk-prior-cells` turns the snapping off.
 - **Scale.** `h` needs the scale before the molecules are loaded. An explicit
   `--scale`, or a scale in a `--global-params` file, is used as is. Otherwise
   the scale is estimated from a **column prior**: the segment centroids of the

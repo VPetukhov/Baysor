@@ -381,7 +381,11 @@ memory limit's cap on core + halo (0 when the check is off), and
 `split_chunks` / `split_rounds` count the chunks that were split again after
 the exact halo because the first plan exceeded the row cap. `notes` lists
 run-time check failures (for example a chunk above the budget). The `map` block
-has the same run-length encoding as the component map.
+has the same run-length encoding as the component map. With a column prior,
+`core_molecules` and `box` cover the snapped cells' rows (the prior-cell
+snapping of [chunks](resources.md#chunks)), and a `prior_cells` block reports
+the prior cells, the cells the geometric seams cross, the cells snapped whole
+and the cells left with the geometric rule by reason.
 
 ### Chunk store
 
