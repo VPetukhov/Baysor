@@ -3883,15 +3883,19 @@ int main(int argc, char* argv[]) {
             if (opts.chunks.enabled) {
                 const ChunkMinMemoryLimit minimum = chunk_min_memory_limit();
                 if (minimum.stage != nullptr && opts.chunks.memory_limit < minimum.bytes) {
+                    // The suggestion is rounded up to whole MiB so that it can be typed.
+                    const std::int64_t mib = 1LL << 20;
+                    const std::int64_t suggest_mib = (minimum.bytes + mib - 1) / mib;
                     spdlog::error(
                         "--memory-limit {} is below the smallest workable limit {} B: the {} "
                         "stage needs {} base plus {} B per row, so even a {}-row chunk does not "
-                        "fit. Use --memory-limit {}B or more, or --no-chunks.",
+                        "fit. Use --memory-limit {}M or more (a larger limit gives larger and "
+                        "fewer chunks), or --no-chunks.",
                         format_bytes(static_cast<double>(opts.chunks.memory_limit)),
                         format_count(minimum.bytes), minimum.stage->stage,
                         format_bytes(minimum.stage->base_bytes),
                         static_cast<std::int64_t>(minimum.stage->bytes_per_row), minimum.rows,
-                        minimum.bytes);
+                        suggest_mib);
                     return 1;
                 }
             }
