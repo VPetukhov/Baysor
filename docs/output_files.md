@@ -409,6 +409,7 @@ The fits of a [chunked piece](resources.md#chunks) add, next to them:
 | `chunk-<id>.nbr` | Phase 1 of the chunk, in the chunk's processing (spatial) order: the k-th neighbour distance of every row, the core/halo flag, the prior label and the store row of every row, then the unfiltered graph's edges (`src`, `dst` as 32-bit ids, the length as a double, a counted flag per edge), the chunk's normalisation factor and its bounding box. |
 | `chunk-<id>.mgraph` | The graph stage's second unfiltered adjacency, written only when duplicate coordinates were jittered; it is the graph the clustering sees (otherwise `.nbr` holds it). |
 | `chunk-<id>.mrf` | The MRF fit's per-row inputs in processing order: the global gene id and the fitted confidence. |
+| `chunk-<id>.mrfg` | The MRF fit's filtered, weighted clustering graph: the phase-1 edges that pass the piece's long-edge threshold, as a compact CSR with the core flags. Written once after the quantiles are known; every EM iteration reads this file (or keeps it resident) instead of the `.nbr`/`.mgraph` edge lists. |
 | `chunk-<id>.mrfprobs` | The MRF probabilities of every row (one float per cluster) when they do not fit in memory; removed after the labels are written unless `--keep-scratch` is given. |
 | `chunk-<id>.labels` | The final 1-based MRF cluster label of every row, in the store's row order. The chunk segmentation replays these labels, so the file stays with the `.nbr` and `.conf` files. |
 | `chunk-<id>.conf` | The final confidence of every row (today's `confidence` column) after the noise fit, in the store's row order. |
@@ -416,12 +417,12 @@ The fits of a [chunked piece](resources.md#chunks) add, next to them:
 | `global-params-<piece>.ncv.bin` | The shared NCV colour model next to the JSON: the anchor ids and confidences, the gene embedding, the anchor vectors, the UMAP sample and its report coordinates, the interpolation and the LAB ranges. `chunk-<id>.params.ncv.bin` is the independent mode's per-chunk file. |
 | `centres-<piece>.bin` | A piece of several chunks: the initial cell centres a monolith run of the piece places, as the 8-byte magic `BYCENTR1`, the count (int64) and per centre its 1-based input row and its rank in the monolith's selection (two int64, sorted by input row). Each chunk starts from the centres among its rows, in rank order. |
 | `chunk-<id>.seg` | The chunk's segmentation: the local cell, assignment confidence, confidence, MRF cluster, core flag and NCV colour of every row in the store's row order, the local cells' cell-stats row (centroid, size, core size, area, density, elongation, average confidences, cluster fraction, lifespan and the prior-label counts), and the expected-count matrix. See below. |
-| `fits.json` | Per piece the molecule and cell counts, the quantiles, the fitted model, the MRF iterations, the profile probabilities' location and I/O, and the phase timings; per piece also the number of initial cell centres, their candidates and the selection's time, and the number of core molecules whose distance was recomputed over the piece; per chunk the core/halo rows, `n_cells_init` (the centres among the chunk's core and halo rows), the iteration counts and the normalisation factor. |
+| `fits.json` | Per piece the molecule and cell counts, the quantiles, the fitted model, the MRF iterations, the profile graphs' and probabilities' location and I/O, and the phase timings; per piece also the number of initial cell centres, their candidates and the selection's time, and the number of core molecules whose distance was recomputed over the piece; per chunk the core/halo rows, `n_cells_init` (the centres among the chunk's core and halo rows), the iteration counts and the normalisation factor. |
 
 The `.nbr`, `.conf` and `.labels` files are the chunk segmentation's inputs
-next to the store; the `.mrf`/`.mgraph` files are phase 1's and the MRF fit's
-inputs, and the noise `.probs` and MRF `.mrfprobs` files of the EM are removed
-after the fit unless `--keep-scratch` is given.
+next to the store; `.mgraph` is phase 1's second adjacency, while `.mrf` and
+`.mrfg` are the MRF fit's inputs, and the noise `.probs` and MRF `.mrfprobs`
+files of the EM are removed after the fit unless `--keep-scratch` is given.
 
 ### Chunk segmentation results {#chunk-segmentation-results}
 

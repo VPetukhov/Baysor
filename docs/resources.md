@@ -672,9 +672,13 @@ stay independent.
   gene-pair matrix of the ICA start is summed over the core molecules of all
   chunks (dense up to 3000 genes, today's sparse form above), the ICA runs once
   on that sum, and every EM iteration is one pass over the chunks: a chunk
-  loads its graph, genes, confidences and probabilities, runs today's
-  synchronous E-step with the piece's profiles, adds its core molecules to the
-  profile sums and the stop-rule counts, and writes its probabilities back.
+  loads its compact filtered graph (`chunk-<id>.mrfg`), genes, confidences
+  and probabilities, runs today's synchronous E-step with the piece's
+  profiles, adds its core molecules to the profile sums and the stop-rule
+  counts, and writes its probabilities back. The graph and input of every
+  chunk stay resident across the iterations when they fit next to the stage's
+  peak within `--memory-limit`; otherwise each iteration reads the `.mrfg` and
+  `.mrf` files once.
   The global M-step and the quantile stop rule then give the next profile. The
   probabilities stay in memory when they fit next to one chunk and otherwise
   live in one `chunk-<id>.mrfprobs` file per chunk; both paths give the same
@@ -767,7 +771,10 @@ stay independent.
   stored row; the MRF probabilities are one float per cluster and row. They are
   read from and written to files instead when they do not fit next to the
   noise stage's peak on the largest chunk within `--memory-limit`, or within
-  half of the memory the machine has available. The gene-pair matrix of the ICA start is the piece's
+  half of the memory the machine has available. The MRF fit makes the same
+  decision for the filtered graphs and inputs: resident when they fit next to
+  the stage's peak, otherwise one sequential read of each chunk's `.mrfg` and
+  `.mrf` per iteration. The gene-pair matrix of the ICA start is the piece's
   matrix in the memory of the monolith (dense up to 3000 genes, sparse above);
   the trajectory of the EM is four clusters x genes per E-step (tens of
   megabytes on the validation slides).
