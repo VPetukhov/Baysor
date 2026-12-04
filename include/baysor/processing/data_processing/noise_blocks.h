@@ -13,10 +13,12 @@
 // repeat the sweep without contributing to the M-step.
 //
 // The fit calls NoiseFitBlock::load() before it touches a block and
-// release() after it, so only one block is resident, whatever the piece. The
-// probabilities of every block live in memory when they fit next to one block
-// and otherwise in one file per block, written after an E-step and read at the
-// start of the next one. The result does not depend on which of the two.
+// release() after it, so only one block's arrays are live, whatever the piece.
+// The probabilities of every block live in memory when they fit next to one
+// block and otherwise in one file per block, written after an E-step and read
+// at the start of the next one. The result does not depend on which of the
+// two, nor on whether a block's graph and distances are resident (a block's
+// load() may read a compact cache or hand out resident arrays).
 //
 // It also does not depend on the thread count: the class sizes and the
 // M-step sums are accumulated block by block, row by row, in a fixed order.
@@ -52,6 +54,9 @@ public:
     virtual void load() = 0;
     /// Release what load() allocated. The fit holds no pointer afterwards.
     virtual void release() = 0;
+    /// Bytes load() reads from disk (0 when the block's graph and distances
+    /// are resident). The fit adds it to its per-iteration read count.
+    virtual std::int64_t load_bytes() const { return 0; }
 
     /// k-th neighbour distance of every molecule, valid after load().
     virtual const std::vector<double>& distances() const = 0;
@@ -122,6 +127,13 @@ struct BlockNoiseFitResult {
     int n_iters = 0;
     /// Distances in the fit (the core molecules).
     std::int64_t n_molecules = 0;
+    /// The E-step loop's I/O: the bytes read (the blocks' graphs and
+    /// distances when they are in files, plus the probability files) and
+    /// written (the probability files) in one pass over the blocks, and the
+    /// totals over the iterations.
+    std::int64_t bytes_per_iteration = 0;
+    std::int64_t bytes_read = 0;
+    std::int64_t bytes_written = 0;
 };
 
 /// Run the two-component EM over `blocks`. `probs_in_memory` keeps one n x 2

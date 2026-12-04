@@ -577,6 +577,71 @@ TEST(ChunkFits, SingleChunkReproducesTheMonolithParamsAndConfidences) {
     }
 }
 
+TEST(ChunkFits, NoiseCacheStorageModesAgreeAndReportTheirIo) {
+    TempDir dir("noise_cache_modes");
+    const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
+                                             /*halo_um=*/40.0, /*budget=*/300);
+    ChunkStore store(fixture.store);
+    std::vector<int> ids;
+    for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
+    ASSERT_GE(ids.size(), 2u);
+
+    auto run = [&](int graphs_in_memory, int probs_in_memory) {
+        ChunkFitOptions opts = fit_options(10, /*shared=*/true);
+        opts.noise_graphs_in_memory = graphs_in_memory;
+        opts.probabilities_in_memory = probs_in_memory;
+        const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
+        const GlobalParams params =
+            read_global_params(chunk_component_params_path(fixture.store, 1));
+        return std::make_pair(fit, params.noise);
+    };
+
+    // Resident graph and distances: the E-step does no I/O at all.
+    const auto [resident_fit, resident_noise] = run(1, 1);
+    // Files: one cache read per chunk per iteration, plus the probability
+    // read and write.
+    const auto [file_fit, file_noise] = run(0, 0);
+    ASSERT_TRUE(resident_noise.has_value());
+    ASSERT_TRUE(file_noise.has_value());
+    expect_noise_bitwise(*resident_noise, *file_noise, "noise cache storage");
+    EXPECT_EQ(resident_fit.chunks.front().iterations, file_fit.chunks.front().iterations);
+    EXPECT_TRUE(resident_fit.noise_graphs_in_memory);
+    EXPECT_FALSE(file_fit.noise_graphs_in_memory);
+    EXPECT_EQ(resident_fit.noise_bytes_per_iteration, 0);
+
+    std::int64_t rows = 0;
+    std::int64_t cache_bytes = 0;
+    std::int64_t probs_file_bytes = 0;
+    for (const auto& chunk : file_fit.chunks) {
+        rows += chunk.rows;
+        probs_file_bytes += noise_probability_file_bytes(chunk.rows);
+        std::error_code ec;
+        cache_bytes += static_cast<std::int64_t>(
+            std::filesystem::file_size(chunk_noise_cache_path(fixture.store, chunk.chunk_id), ec));
+    }
+    const std::int64_t iterations = file_fit.chunks.front().iterations;
+    EXPECT_EQ(file_fit.noise_bytes_per_iteration,
+              cache_bytes + 2 * probs_file_bytes)
+        << "rows=" << rows << " blocks=" << file_fit.chunks.size() << " iters=" << iterations;
+    EXPECT_EQ(file_fit.noise_bytes_read,
+              (cache_bytes + probs_file_bytes) * iterations);
+    EXPECT_EQ(file_fit.noise_bytes_written, probs_file_bytes * iterations);
+
+    // The cache is a half list: one neighbour per undirected edge, the
+    // distances and one prior bit per row, bounded well below the phase-1
+    // file the fit used to re-read per iteration.
+    ASSERT_GT(rows, 0);
+    const double bytes_per_row = static_cast<double>(cache_bytes) / static_cast<double>(rows);
+    EXPECT_LT(bytes_per_row, 50.0) << "cache bytes/row: " << bytes_per_row;
+    std::int64_t nbr_bytes = 0;
+    for (const auto& chunk : file_fit.chunks) {
+        std::error_code ec;
+        nbr_bytes += static_cast<std::int64_t>(
+            std::filesystem::file_size(chunk_nbr_path(fixture.store, chunk.chunk_id), ec));
+    }
+    EXPECT_LT(cache_bytes, nbr_bytes) << "cache " << cache_bytes << " vs nbr " << nbr_bytes;
+}
+
 TEST(ChunkFits, SharedPieceCellsAreSplitOverTheChunks) {
     TempDir dir("chunk_cells");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,

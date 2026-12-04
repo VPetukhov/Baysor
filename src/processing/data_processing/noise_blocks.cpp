@@ -313,15 +313,20 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
 
     // ------------------------------------------------------------- the EM
     int n_iters = options.max_iters;
+    std::int64_t total_read_bytes = 0;
+    std::int64_t total_write_bytes = 0;
     for (int iter = 0; iter < options.max_iters; ++iter) {
         const auto iter_t0 = std::chrono::steady_clock::now();
         std::int64_t iter_read_bytes = 0;
+        std::int64_t iter_write_bytes = 0;
+        std::int64_t loads_bytes = 0;
         double w1 = 0.0, wx1 = 0.0, wxx1 = 0.0;
         double w2 = 0.0, wx2 = 0.0, wxx2 = 0.0;
         double next_n1 = 0.0;
         for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
             NoiseFitBlock<IdxT>& block = *blocks[bi];
             block.load();
+            loads_bytes += block.load_bytes();
             const std::int64_t n = static_cast<std::int64_t>(block.n_molecules());
             const std::vector<double>& distances = block.distances();
             Eigen::MatrixXd* probs = nullptr;
@@ -374,9 +379,16 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
             if (historical_sums) next_n1 = whole_block_signal_sum(*probs, n);
             else next_n1 += core_signal_sum(*probs, core, n);
 
-            if (!probs_in_memory) write_noise_probabilities(block.probabilities_path(), *probs);
+            if (!probs_in_memory) {
+                write_noise_probabilities(block.probabilities_path(), *probs);
+                iter_write_bytes += noise_probability_file_bytes(n);
+            }
             block.release();
         }
+        iter_read_bytes += loads_bytes;
+        total_read_bytes += iter_read_bytes;
+        total_write_bytes += iter_write_bytes;
+        result.bytes_per_iteration = iter_read_bytes + iter_write_bytes;
 
         const auto [new_mu1, raw_sigma1] = mean_std_from_sums(w1, wx1, wxx1);
         const auto [new_mu2, raw_sigma2] = mean_std_from_sums(w2, wx2, wxx2);
@@ -399,7 +411,6 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
                          iter + 1, param_diff, iter_seconds,
                          static_cast<double>(iter_read_bytes) / 1e6);
         }
-
         mu1 = new_mu1;
         sigma1 = new_sigma1;
         mu2 = new_mu2;
@@ -412,6 +423,8 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
         n1 = next_n1;
     }
     result.n_iters = n_iters;
+    result.bytes_read = total_read_bytes;
+    result.bytes_written = total_write_bytes;
 
     if (options.verbose) {
         if (!result.diffs.empty()) {

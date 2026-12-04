@@ -71,6 +71,10 @@ std::string chunk_mrf_graph_path(const std::string& dir, int chunk_id);
 /// The filtered weighted clustering graph of the MRF fit, written once after
 /// the quantiles fix the thresholds (`chunk-<id>.mrfg`).
 std::string chunk_mrf_fit_graph_path(const std::string& dir, int chunk_id);
+/// The noise fit's graph and distances, written once when the fit starts
+/// (`chunk-<id>.nzg`): the distances, the core flags, one prior bit per row and
+/// the unfiltered graph as a half list.
+std::string chunk_noise_cache_path(const std::string& dir, int chunk_id);
 std::string chunk_mrf_probabilities_path(const std::string& dir, int chunk_id);
 std::string chunk_labels_path(const std::string& dir, int chunk_id);
 /// `centres-<component>.bin` of a shared piece with several chunks: the
@@ -212,6 +216,9 @@ struct ChunkFitOptions {
     /// The same decision for the MRF filtered graph and inputs: -1 automatic,
     /// 0 files, 1 resident across the EM iterations.
     int profile_graphs_in_memory = -1;
+    /// The same decision for the noise fit's graph and distances: -1
+    /// automatic, 0 files, 1 resident across the noise EM iterations.
+    int noise_graphs_in_memory = -1;
     /// Bytes that must stay free for the rest of the fit when deciding.
     std::int64_t memory_reserve_bytes = 0;
     /// The run's `--memory-limit` (0 = none): the probabilities are kept in
@@ -246,6 +253,9 @@ struct ChunkComponentFit {
     int component = 0;
     bool shared = true;
     bool probabilities_in_memory = true;
+    /// The noise fit's graph and distances stayed resident across its
+    /// iterations (otherwise one `.nzg` read per chunk per iteration).
+    bool noise_graphs_in_memory = true;
     std::int64_t n_molecules = 0;  ///< core molecules of the piece
     int n_cells_init = 0;          ///< the piece's
     /// The piece's parameters in the shared mode; empty in the independent
@@ -280,6 +290,11 @@ struct ChunkComponentFit {
     std::int64_t profile_bytes_per_iteration = 0;
     std::int64_t profile_bytes_read = 0;
     std::int64_t profile_bytes_written = 0;
+    /// The noise fit's I/O: the same, over its graph caches, distances and
+    /// probabilities.
+    std::int64_t noise_bytes_per_iteration = 0;
+    std::int64_t noise_bytes_read = 0;
+    std::int64_t noise_bytes_written = 0;
     std::string params_path;
     /// The piece's initial cell centres (several chunks, shared mode): their
     /// number, the candidates (core molecules with confidence >= 0.25) and the
