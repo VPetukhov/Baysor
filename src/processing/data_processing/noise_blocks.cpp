@@ -19,8 +19,10 @@ namespace baysor {
 namespace {
 
 constexpr char kProbsMagic[8] = {'B', 'N', 'P', 'R', 'O', 'B', 'S', '\0'};
-constexpr std::int32_t kProbsVersion = 1;
-/// magic + version + n + two reserved int64 words
+/// Version 2: one quantised signal probability per molecule (version 1 stored
+/// both posteriors as doubles).
+constexpr std::int32_t kProbsVersion = 2;
+/// magic + version + n + one reserved int32 + two reserved int64 words
 constexpr std::int64_t kProbsHeaderBytes = 8 + 4 + 4 + 8 + 8 + 8;
 
 /// The in-place E-step sweep of one block. This is the kernel of
@@ -30,7 +32,7 @@ constexpr std::int64_t kProbsHeaderBytes = 8 + 4 + 4 + 8 + 8 + 8;
 /// molecules of the same pass see the already-updated neighbours.
 template<class IdxT>
 void sweep_block(
-    Eigen::MatrixXd& assignment_probs,
+    NoisePosteriors& posteriors,
     const std::vector<double>& pdf1,
     const std::vector<double>& pdf2,
     const MoleculeGraph<IdxT>& adj_list,
@@ -51,7 +53,7 @@ void sweep_block(
             // Parity note (kept from the historical implementation): this is
             // Julia's in-place sweep; later molecules of the same pass see the
             // already-updated neighbours.
-            double ap = assignment_probs(nb, 0);
+            const double ap = posteriors.signal(nb);
             c_d1 += w * ap;
             c_d2 += w * (1.0 - ap);
         };
@@ -81,8 +83,7 @@ void sweep_block(
                  p1 * (1.0 - (*min_confidence)[static_cast<std::size_t>(i)]);
         }
 
-        assignment_probs(i, 0) = p1;
-        assignment_probs(i, 1) = 1.0 - p1;
+        posteriors.set_signal(i, p1);
     }
 }
 
@@ -95,17 +96,17 @@ std::int64_t count_core(const std::vector<std::uint8_t>& core) {
 /// The signal weight of a block: the sum of the signal probabilities over its
 /// core molecules, in ascending row order. One pass over the block, no
 /// parallel bucketing, so the total does not depend on the thread count.
-double core_signal_sum(const Eigen::MatrixXd& probs,
+double core_signal_sum(const NoisePosteriors& posteriors,
                        const std::vector<std::uint8_t>* core,
                        std::int64_t n) {
     if (core == nullptr) {
         double sum = 0.0;
-        for (std::int64_t i = 0; i < n; ++i) sum += probs(i, 0);
+        for (std::int64_t i = 0; i < n; ++i) sum += posteriors.signal(i);
         return sum;
     }
     double sum = 0.0;
     for (std::int64_t i = 0; i < n; ++i) {
-        if ((*core)[static_cast<std::size_t>(i)]) sum += probs(i, 0);
+        if ((*core)[static_cast<std::size_t>(i)]) sum += posteriors.signal(i);
     }
     return sum;
 }
@@ -113,10 +114,10 @@ double core_signal_sum(const Eigen::MatrixXd& probs,
 /// The signal weight of the one-block fit: the historical `parallel_reduce`
 /// over the whole block, so that `fit_noise_probabilities()` keeps its bytes
 /// at every thread count.
-double whole_block_signal_sum(const Eigen::MatrixXd& probs, std::int64_t n) {
+double whole_block_signal_sum(const NoisePosteriors& posteriors, std::int64_t n) {
     return parallel_reduce<double>(0, n, /*bucket_size=*/1024, 0.0,
         [&](std::int64_t b, std::int64_t e, double& acc) {
-            for (std::int64_t i = b; i < e; ++i) acc += probs(i, 0);
+            for (std::int64_t i = b; i < e; ++i) acc += posteriors.signal(i);
         },
         std::plus<double>());
 }
@@ -134,15 +135,18 @@ std::pair<double, double> mean_std_from_sums(double w, double wx, double wxx) {
 
 std::int64_t noise_probability_bytes(const std::vector<std::int64_t>& block_sizes) {
     std::int64_t total = 0;
-    for (std::int64_t n : block_sizes) total += 2 * static_cast<std::int64_t>(sizeof(double)) * n;
+    for (std::int64_t n : block_sizes) {
+        total += static_cast<std::int64_t>(sizeof(std::uint16_t)) * n;
+    }
     return total;
 }
 
 std::int64_t noise_probability_file_bytes(std::int64_t n) {
-    return kProbsHeaderBytes + 2 * static_cast<std::int64_t>(sizeof(double)) * n;
+    return kProbsHeaderBytes + static_cast<std::int64_t>(sizeof(std::uint16_t)) * n;
 }
 
-void write_noise_probabilities(const std::string& path, const Eigen::MatrixXd& probs) {
+void write_noise_probabilities(const std::string& path,
+                               const std::vector<std::uint16_t>& signal) {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (!out) throw std::runtime_error("noise fit: cannot write probabilities to '" + path + "'");
     char header[kProbsHeaderBytes] = {};
@@ -156,27 +160,22 @@ void write_noise_probabilities(const std::string& path, const Eigen::MatrixXd& p
     put(&version, sizeof(version));
     const std::int32_t reserved32 = 0;
     put(&reserved32, sizeof(reserved32));
-    const std::int64_t n = static_cast<std::int64_t>(probs.rows());
+    const std::int64_t n = static_cast<std::int64_t>(signal.size());
     put(&n, sizeof(n));
-    const std::int64_t cols = static_cast<std::int64_t>(probs.cols());
-    put(&cols, sizeof(cols));
-    const std::int64_t reserved64 = 0;
-    put(&reserved64, sizeof(reserved64));
+    const std::int64_t reserved64a = 0;
+    put(&reserved64a, sizeof(reserved64a));
+    const std::int64_t reserved64b = 0;
+    put(&reserved64b, sizeof(reserved64b));
     out.write(header, static_cast<std::streamsize>(sizeof(header)));
-    // Eigen matrices are column-major: write the two columns one after the
-    // other, which is also the layout read_noise_probabilities() expects.
-    for (Eigen::Index c = 0; c < probs.cols(); ++c) {
-        out.write(reinterpret_cast<const char*>(probs.col(c).data()),
-                  static_cast<std::streamsize>(sizeof(double) *
-                                               static_cast<std::size_t>(probs.rows())));
-    }
+    out.write(reinterpret_cast<const char*>(signal.data()),
+              static_cast<std::streamsize>(signal.size() * sizeof(std::uint16_t)));
     out.flush();
     if (!out) throw std::runtime_error("noise fit: cannot write probabilities to '" + path + "'");
 }
 
 void read_noise_probabilities(const std::string& path, std::int64_t n,
-                              Eigen::MatrixXd* probs) {
-    if (probs == nullptr) throw std::invalid_argument("noise fit: null probability matrix");
+                              std::vector<std::uint16_t>* signal) {
+    if (signal == nullptr) throw std::invalid_argument("noise fit: null posterior vector");
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("noise fit: cannot read probabilities from '" + path + "'");
     char header[kProbsHeaderBytes] = {};
@@ -193,23 +192,21 @@ void read_noise_probabilities(const std::string& path, std::int64_t n,
     get(&version, sizeof(version));
     std::int32_t reserved32 = 0;
     get(&reserved32, sizeof(reserved32));
-    std::int64_t stored_n = 0, stored_cols = 0, reserved64 = 0;
+    std::int64_t stored_n = 0, reserved64a = 0, reserved64b = 0;
     get(&stored_n, sizeof(stored_n));
-    get(&stored_cols, sizeof(stored_cols));
-    get(&reserved64, sizeof(reserved64));
-    if (version != kProbsVersion || stored_cols != 2) {
+    get(&reserved64a, sizeof(reserved64a));
+    get(&reserved64b, sizeof(reserved64b));
+    if (version != kProbsVersion) {
         throw std::runtime_error("noise fit: '" + path + "' has an unsupported format");
     }
     if (stored_n != n) {
         throw std::runtime_error("noise fit: '" + path + "' holds " + std::to_string(stored_n) +
                                  " molecules, the block has " + std::to_string(n));
     }
-    probs->resize(n, 2);
-    for (Eigen::Index c = 0; c < 2; ++c) {
-        in.read(reinterpret_cast<char*>(probs->col(c).data()),
-                static_cast<std::streamsize>(sizeof(double) * static_cast<std::size_t>(n)));
-        if (!in) throw std::runtime_error("noise fit: truncated probability file '" + path + "'");
-    }
+    signal->resize(static_cast<std::size_t>(n));
+    in.read(reinterpret_cast<char*>(signal->data()),
+            static_cast<std::streamsize>(signal->size() * sizeof(std::uint16_t)));
+    if (!in) throw std::runtime_error("noise fit: truncated probability file '" + path + "'");
 }
 
 template<class IdxT>
@@ -245,9 +242,9 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
     double mu2 = q90, sigma2 = init_std;
     const double outlier_threshold = q90 + 3.0 * init_std;
 
-    std::vector<Eigen::MatrixXd> memory;   // in-memory probabilities per block
+    std::vector<NoisePosteriors> memory;   // in-memory posteriors per block
     if (probs_in_memory) memory.resize(blocks.size());
-    Eigen::MatrixXd workspace;             // the current block in file mode
+    NoisePosteriors workspace;             // the current block in file mode
     std::vector<double> pdf1, pdf2;
     std::vector<IdxT> updating_ids;
 
@@ -277,35 +274,37 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
         n_core += (block.core() == nullptr) ? n : count_core(*block.core());
         if (bi == 0) historical_sums = blocks.size() == 1 && block.core() == nullptr;
 
-        Eigen::MatrixXd* probs = nullptr;
+        NoisePosteriors* probs = nullptr;
         if (probs_in_memory) {
-            memory[bi].resize(n, 2);
+            memory[bi].assign(n);
             probs = &memory[bi];
         } else {
-            workspace.resize(n, 2);
+            workspace.assign(n);
             probs = &workspace;
         }
+        std::vector<double> row1(static_cast<std::size_t>(n));
+        std::vector<double> row2(static_cast<std::size_t>(n));
         for (std::int64_t i = 0; i < n; ++i) {
             const double d = distances[static_cast<std::size_t>(i)];
-            (*probs)(i, 0) = noise_normal_pdf(d, mu1, sigma1);
-            (*probs)(i, 1) = noise_normal_pdf(d, mu2, sigma2);
+            row1[static_cast<std::size_t>(i)] = noise_normal_pdf(d, mu1, sigma1);
+            row2[static_cast<std::size_t>(i)] = noise_normal_pdf(d, mu2, sigma2);
         }
         for (std::int64_t i = 0; i < n; ++i) {
             if (distances[static_cast<std::size_t>(i)] > outlier_threshold) {
-                (*probs)(i, 0) = 0.0;
-                (*probs)(i, 1) = 1.0;
+                row1[static_cast<std::size_t>(i)] = 0.0;
+                row2[static_cast<std::size_t>(i)] = 1.0;
             }
         }
         for (std::int64_t i = 0; i < n; ++i) {
-            const double row_sum = (*probs)(i, 0) + (*probs)(i, 1);
-            if (row_sum > 0.0) {
-                (*probs)(i, 0) /= row_sum;
-                (*probs)(i, 1) /= row_sum;
-            }
+            const double p1 = row1[static_cast<std::size_t>(i)];
+            const double p2 = row2[static_cast<std::size_t>(i)];
+            const double row_sum = p1 + p2;
+            probs->set_signal(i, row_sum > 0.0 ? p1 / row_sum : p1);
         }
         if (historical_sums) n1 = whole_block_signal_sum(*probs, n);
         else n1 += core_signal_sum(*probs, block.core(), n);
-        if (!probs_in_memory) write_noise_probabilities(block.probabilities_path(), *probs);
+        if (!probs_in_memory)
+            write_noise_probabilities(block.probabilities_path(), probs->stored());
         block.release();
     }
 
@@ -329,11 +328,11 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
             loads_bytes += block.load_bytes();
             const std::int64_t n = static_cast<std::int64_t>(block.n_molecules());
             const std::vector<double>& distances = block.distances();
-            Eigen::MatrixXd* probs = nullptr;
+            NoisePosteriors* probs = nullptr;
             if (probs_in_memory) {
                 probs = &memory[bi];
             } else {
-                read_noise_probabilities(block.probabilities_path(), n, &workspace);
+                read_noise_probabilities(block.probabilities_path(), n, &workspace.stored());
                 iter_read_bytes += noise_probability_file_bytes(n);
                 probs = &workspace;
             }
@@ -364,8 +363,8 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
             for (std::int64_t i = 0; i < n; ++i) {
                 if (core != nullptr && !(*core)[static_cast<std::size_t>(i)]) continue;
                 const double d = distances[static_cast<std::size_t>(i)];
-                const double p1 = (*probs)(i, 0);
-                const double p2 = (*probs)(i, 1);
+                const double p1 = probs->signal(i);
+                const double p2 = probs->noise(i);
                 w1 += p1;
                 wx1 += p1 * d;
                 wxx1 += p1 * d * d;
@@ -380,7 +379,7 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
             else next_n1 += core_signal_sum(*probs, core, n);
 
             if (!probs_in_memory) {
-                write_noise_probabilities(block.probabilities_path(), *probs);
+                write_noise_probabilities(block.probabilities_path(), probs->stored());
                 iter_write_bytes += noise_probability_file_bytes(n);
             }
             block.release();
@@ -449,7 +448,7 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
         if (probs_in_memory) {
             signal_count += core_signal_sum(memory[bi], block.core(), n);
         } else {
-            read_noise_probabilities(block.probabilities_path(), n, &workspace);
+            read_noise_probabilities(block.probabilities_path(), n, &workspace.stored());
             signal_count += core_signal_sum(workspace, block.core(), n);
         }
         block.release();

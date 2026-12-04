@@ -150,18 +150,55 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
     const BlockNoiseFitOptions& options
 );
 
-/// Bytes of the per-block probability matrices (n x 2 doubles).
+/// The signal probability of every molecule of a block, quantised to 16 bits
+/// (the noise posterior is 1 - it, so one value per molecule is enough). The
+/// EM keeps a block's posteriors as these values: 2 B/row instead of the two
+/// doubles of the full matrix, which is what makes a whole slide's
+/// probabilities fit in memory.
+class NoisePosteriors {
+public:
+    static constexpr double kLevels = 65535.0;
+
+    void assign(std::int64_t n) {
+        signal_.assign(static_cast<std::size_t>(n), 0);
+    }
+    std::int64_t size() const { return static_cast<std::int64_t>(signal_.size()); }
+    std::vector<std::uint16_t>& stored() { return signal_; }
+    const std::vector<std::uint16_t>& stored() const { return signal_; }
+
+    /// The signal probability, within 1 / 131070 of the double it came from.
+    double signal(std::int64_t i) const {
+        return static_cast<double>(signal_[static_cast<std::size_t>(i)]) * (1.0 / kLevels);
+    }
+    double noise(std::int64_t i) const { return 1.0 - signal(i); }
+    void set_signal(std::int64_t i, double p) {
+        signal_[static_cast<std::size_t>(i)] = quantise(p);
+    }
+
+    /// Round to the nearest level in [0, 65535] (1.0 and above saturate).
+    static std::uint16_t quantise(double p) {
+        if (!(p > 0.0)) return 0;  // also NaN
+        if (p >= 1.0) return 65535;
+        return static_cast<std::uint16_t>(p * kLevels + 0.5);
+    }
+
+private:
+    std::vector<std::uint16_t> signal_;
+};
+
+/// Bytes of the per-block posteriors (n uint16 values).
 std::int64_t noise_probability_bytes(const std::vector<std::int64_t>& block_sizes);
 
 /// Length of the probability file of a block with `n` molecules.
 std::int64_t noise_probability_file_bytes(std::int64_t n);
 
-/// Write / read one block's n x 2 probability matrix. The file carries a
+/// Write / read one block's n quantised signal posteriors. The file carries a
 /// header so that a stale or truncated file is an error, not a silent mix of
 /// two fits. Both are exposed for the tests.
-void write_noise_probabilities(const std::string& path, const Eigen::MatrixXd& probs);
+void write_noise_probabilities(const std::string& path,
+                               const std::vector<std::uint16_t>& signal);
 void read_noise_probabilities(const std::string& path, std::int64_t n,
-                              Eigen::MatrixXd* probs);
+                              std::vector<std::uint16_t>* signal);
 
 /// The standard normal density of the noise model. Shared by the posterior
 /// (`noise_posterior`) and the EM so that both compute the same numbers.

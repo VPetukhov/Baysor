@@ -409,7 +409,8 @@ The fits of a [chunked piece](resources.md#chunks) add, next to them:
 | `chunk-<id>.nbr` | Phase 1 of the chunk, in the chunk's processing (spatial) order: the k-th neighbour distance of every row, the core/halo flag, the prior label and the store row of every row, then the unfiltered graph's edges (`src`, `dst` as 32-bit ids, the length as a double, a counted flag per edge), the chunk's normalisation factor and its bounding box. |
 | `chunk-<id>.mgraph` | The graph stage's second unfiltered adjacency, written only when duplicate coordinates were jittered; it is the graph the clustering sees (otherwise `.nbr` holds it). |
 | `chunk-<id>.mrf` | The MRF fit's per-row inputs in processing order: the global gene id and the fitted confidence. |
-| `chunk-<id>.mrfg` | The MRF fit's filtered, weighted clustering graph: the phase-1 edges that pass the piece's long-edge threshold, as a compact CSR with the core flags. Written once after the quantiles are known; every EM iteration reads this file (or keeps it resident) instead of the `.nbr`/`.mgraph` edge lists. |
+| `chunk-<id>.mrfg` | The MRF fit's filtered, weighted clustering graph: the phase-1 edges that pass the piece's long-edge threshold, as a half list (each undirected edge once: 32-bit upper-triangle offsets, the neighbour ids, a unit-weight bit per edge and the other weights as doubles) with the core flags. Written once after the quantiles are known; every EM iteration reads this file (or keeps the symmetric CSR it rebuilds in memory) instead of the `.nbr`/`.mgraph` edge lists. |
+| `chunk-<id>.nzg` | The noise fit's graph and distances, written once when the fit starts: the k-th neighbour distance of every row, the core/halo flag, one prior bit per row and the unfiltered graph as a half list. Every EM iteration reads this file (or keeps it resident) instead of the `.nbr`. |
 | `chunk-<id>.mrfprobs` | The MRF probabilities of every row (one float per cluster) when they do not fit in memory; removed after the labels are written unless `--keep-scratch` is given. |
 | `chunk-<id>.labels` | The final 1-based MRF cluster label of every row, in the store's row order. The chunk segmentation replays these labels, so the file stays with the `.nbr` and `.conf` files. |
 | `chunk-<id>.conf` | The final confidence of every row (today's `confidence` column) after the noise fit, in the store's row order. |
@@ -421,8 +422,9 @@ The fits of a [chunked piece](resources.md#chunks) add, next to them:
 
 The `.nbr`, `.conf` and `.labels` files are the chunk segmentation's inputs
 next to the store; `.mgraph` is phase 1's second adjacency, while `.mrf` and
-`.mrfg` are the MRF fit's inputs, and the noise `.probs` and MRF `.mrfprobs`
-files of the EM are removed after the fit unless `--keep-scratch` is given.
+`.mrfg` and `.nzg` are the fits' inputs, and the noise `.probs` (one 16-bit
+signal posterior per row) and the MRF `.mrfprobs` files of the EM are removed
+after the fit unless `--keep-scratch` is given.
 
 ### Chunk segmentation results {#chunk-segmentation-results}
 

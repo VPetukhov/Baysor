@@ -659,26 +659,39 @@ stay independent.
   their number: they are the far tail of the noise component, and 146 of them
   moved the noise sigma of the Xenium Prime ovarian slide by 1 %.
 - **The noise model over the chunks.** The two-component EM of the confidence
-  stage is one pass over the chunks per iteration: a chunk loads its `.nbr`
-  and its probabilities, sweeps its core and halo in place with the current
-  parameters and the global class sizes, and adds its core molecules' weighted
-  sums to one global M-step. The probabilities live in memory when they fit
-  next to one chunk and otherwise in one file per chunk, and the result is the
-  same either way: the fit does not depend on the thread count (the sums are
-  accumulated chunk by chunk in a fixed order) nor on the input row order.
-  A piece that fits one chunk reproduces the monolith's `global_params.json`
-  byte for byte (`--chunks-force` plans exactly that single chunk).
+  stage is one pass over the chunks per iteration: a chunk loads its graph,
+  distances and probabilities, sweeps its core and halo in place with the
+  current parameters and the global class sizes, and adds its core molecules'
+  weighted sums to one global M-step. The graph, distances, core flags and the
+  prior floor are written once, when the fit starts, to `chunk-<id>.nzg`: the
+  distances, one prior bit per row and the unfiltered graph as a half list
+  (each undirected edge once, ~44 B per row, against the 69 B the `.nbr`
+  holds). The fit reads that file, or keeps the caches resident for the whole
+  fit; the choice is the same decision as the probabilities', against
+  `--memory-limit` and half of the available memory. The probabilities are one
+  16-bit signal posterior per molecule (2 B per row; the noise posterior is
+  its complement), kept in memory when they fit next to one chunk and
+  otherwise in one file per chunk. The result is the same either way: the fit
+  does not depend on the thread count (the sums are accumulated chunk by chunk
+  in a fixed order) nor on the input row order, and the 16-bit posteriors move
+  the fitted parameters by less than 1e-4 relative. A piece that fits one
+  chunk reproduces the monolith's `global_params.json` byte for byte
+  (`--chunks-force` plans exactly that single chunk).
 - **The cluster profiles over the chunks.** With MRF clustering the piece's
   gene-pair matrix of the ICA start is summed over the core molecules of all
   chunks (dense up to 3000 genes, today's sparse form above), the ICA runs once
   on that sum, and every EM iteration is one pass over the chunks: a chunk
-  loads its compact filtered graph (`chunk-<id>.mrfg`), genes, confidences
-  and probabilities, runs today's synchronous E-step with the piece's
-  profiles, adds its core molecules to the profile sums and the stop-rule
-  counts, and writes its probabilities back. The graph and input of every
-  chunk stay resident across the iterations when they fit next to the stage's
-  peak within `--memory-limit`; otherwise each iteration reads the `.mrfg` and
-  `.mrf` files once.
+  loads its filtered graph (`chunk-<id>.mrfg`), genes, confidences and
+  probabilities, runs today's synchronous E-step with the piece's profiles,
+  adds its core molecules to the profile sums and the stop-rule counts, and
+  writes its probabilities back. The graph and input of every chunk stay
+  resident across the iterations when they fit next to the stage's peak within
+  `--memory-limit`; otherwise each iteration reads the `.mrfg` and `.mrf`
+  files once. The `.mrfg` file holds each undirected edge once, with 32-bit
+  offsets, one unit-weight bit per edge (a third of the edges weigh exactly
+  1.0) and a double for the others, ~34 B per row; the symmetric
+  neighbour lists are rebuilt in memory per chunk, in exactly the order the
+  standard graph builder produces, so every E-step sum keeps its bits.
   The global M-step and the quantile stop rule then give the next profile. The
   probabilities stay in memory when they fit next to one chunk and otherwise
   live in one `chunk-<id>.mrfprobs` file per chunk; both paths give the same
@@ -766,9 +779,10 @@ stay independent.
   chunks is kept besides their `.seg` files.
 - **Memory of the fits.** Phase 1, the quantile passes and the noise fit hold
   one chunk at a time: the confidence stage of a chunk (its k-d tree and
-  neighbour search) in phase 1, and one `.nbr` block's distances, edges and
-  graph in the EM. The noise probabilities of all chunks are 16 bytes per
-  stored row; the MRF probabilities are one float per cluster and row. They are
+  neighbour search) in phase 1, and one chunk's `.nzg` graph and distances in
+  the EM. The noise probabilities of all chunks are 2 bytes per stored row
+  (one 16-bit signal posterior); the MRF probabilities are one float per
+  cluster and row. They are
   read from and written to files instead when they do not fit next to the
   noise stage's peak on the largest chunk within `--memory-limit`, or within
   half of the memory the machine has available. The MRF fit makes the same
