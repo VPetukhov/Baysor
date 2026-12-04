@@ -103,10 +103,17 @@ cell statistics or assignment confidence.
 
 Three interactive charts: cell counts above each size threshold per iteration,
 relative count change between consecutive windows of 3 iterations (cells split
-every third iteration), and molecule-clustering convergence. The note gives
-end-of-run reassignment (sampling noise, averaged over whole split periods)
-and count drift over the last 100 iterations. The BMM loop is stochastic: a
-non-zero reassignment floor is expected and does not mean the result is wrong.
+every third iteration), and molecule-clustering convergence. The clustering
+chart plots the share of molecules whose confidence-weighted probability
+changed by at least the stop tolerance (0.01) on a logarithmic axis. The red
+line is the 0.1 % threshold, the shaded band is the last 21 iterations, and the
+caption says why the run stopped and when the quantile criterion was first met.
+The old "max probability difference" and "molecules changed above 1e-7" lines
+are gone: the first is dominated by a few molecules and the second sits near
+100 % from floating-point noise. The note gives end-of-run reassignment
+(sampling noise, averaged over whole split periods) and count drift over the
+last 100 iterations. The BMM loop is stochastic: a non-zero reassignment floor
+is expected and does not mean the result is wrong.
 
 Hover or tap for a crosshair and every series' value. Drag a horizontal range,
 scroll, pinch, or use `+` / `−` to zoom x; y rescales to that range and ticks
@@ -175,9 +182,20 @@ In order:
 
 ### NCV manifold
 
-UMAP of anchor molecules used by the NCV colour embedding, coloured by NCV
-colour and by molecule cluster where available. This figure lives here, not in
-QC maps.
+One dot per **gene**, placed in the same UMAP as the anchors of the NCV colour
+embedding. A gene's position is the kNN-weighted average of the anchor UMAP
+coordinates for the mean projected NCV vector of its molecules; its NCV colour
+comes from that mean through the same LAB normalization as the molecules. The
+second view colours the same dots by the cluster where the gene is most
+enriched (the largest MRF profile entry, or the gene's most frequent molecule
+cluster for graph clustering). Hover or tap a dot for the gene name, molecule
+count and cluster. The canvas zooms with the wheel or a pinch, pans by
+dragging, and has a reset button; it works offline and draws no external
+resources. Genes without molecules after the input filters are left out and
+counted in the caption. Dot radius is
+`clamp(60 / sqrt(number of genes), 0.75, 6.5)` screen pixels, so a few hundred
+genes get clearly visible dots and an 18 k panel stays compact; the radius does
+not change with zoom. This figure lives here, not in QC maps.
 
 ## QC maps
 

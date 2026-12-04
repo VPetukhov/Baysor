@@ -64,7 +64,7 @@ To get the previous default segmentation, add **`--iters 500`**, or set
 `--tol` has been removed: use `--iters auto` instead. There is no exact
 replacement for its old tolerance-dependent stop. Remove the `tol` key from
 old configs; it now produces an unknown-key warning with a migration hint, or
-an error with `--strict-config`. Checkpoint format v5 rejects older checkpoints;
+an error with `--strict-config`. Checkpoint format v6 rejects older checkpoints;
 resume those with their original binary or start a fresh run.
 
 ## Config files

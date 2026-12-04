@@ -17,7 +17,13 @@ struct ChartOptions {
     std::string x_label;
     std::string y_label;
     bool log_y = false;               ///< histograms: log10(1 + count) axis
+    bool log10_y = false;             ///< line charts: true log10 y axis (positive values)
+    double y_floor = std::numeric_limits<double>::quiet_NaN(); ///< log10_y: lower axis bound
     double y_max = std::numeric_limits<double>::quiet_NaN();  ///< line charts: cap of the y axis
+    /// Line charts: shade this x range (for example the stop window).
+    double x_band0 = std::numeric_limits<double>::quiet_NaN();
+    double x_band1 = std::numeric_limits<double>::quiet_NaN();
+    std::string x_band_label;
     /// Line charts: also write a JSON payload of the plotted series into the
     /// chart wrapper and wrap the SVG in a control box. The report script
     /// turns that into a crosshair tooltip and an x-axis zoom that rescales

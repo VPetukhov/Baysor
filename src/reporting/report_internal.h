@@ -255,6 +255,12 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
 /// SVG of the noise-model histogram with the fitted components ("" without data).
 std::string noise_model_chart(const Context& c);
 
+/// Interactive one-dot-per-gene manifold of the NCV embedding ("" without a
+/// report embedding). One canvas with NCV/cluster colouring, hover/tap
+/// tooltips, wheel/pinch zoom, drag-pan and reset; data stay in a compact
+/// inline JSON payload.
+std::string gene_manifold_figure(const Context& c);
+
 struct QcMap {
     std::string name, title, caption;
     bool high_good = false;

@@ -277,6 +277,7 @@ add_library(baysor_lib
     src/reporting/report_html.cpp
     src/reporting/reports.cpp
     src/reporting/dataset_report.cpp
+    src/reporting/gene_manifold.cpp
     src/reporting/segmentation_report.cpp
 )
 

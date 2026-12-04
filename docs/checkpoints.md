@@ -65,9 +65,11 @@ ileum); it is absent with `--no-expected-counts`.
 
 ## Resume
 
-Checkpoint format **v5** reflects the changed iteration default and stored
-parameters. Older checkpoints (including v4) are refused with a format-version
-message; start a new run or resume with the binary that wrote them.
+Checkpoint format **v6** stores the quantile-stop trace and the clustering
+profiles alongside the assignments, so a resumed run reproduces the report
+charts and the gene-cluster view. Older checkpoints are refused with a
+format-version message; start a new run or resume with the binary that wrote
+them.
 
 Rerun the same command with `--resume`. Baysor checks that the checkpoint
 belongs to this run:

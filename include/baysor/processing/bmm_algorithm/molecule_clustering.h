@@ -18,6 +18,16 @@ struct ClusteringResult {
     std::vector<double> diffs;           // max_diff convergence trace
     std::vector<double> change_fracs;    // fraction-changed convergence trace
     std::shared_ptr<NcvProjectedModel> ncv_projected_model;
+
+    // MRF EM only, per iteration: share of molecules whose confidence-weighted
+    // probability change is >= the stop tolerance. This is the statistic the
+    // report plots; it is tracked without changing the stop rule.
+    std::vector<double> above_tol_fracs;
+    double stop_tolerance = 0.01;
+    int stop_window = 21;                ///< consecutive iterations the rule requires
+    bool converged = false;              ///< the stop rule fired before max_iters
+    int stop_iteration = 0;              ///< iterations actually run
+    bool stopped_at_max_iters = false;   ///< no plateau before the cap
 };
 
 struct GraphClusteringSummary {

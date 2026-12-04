@@ -1032,6 +1032,24 @@ TEST(SvgCharts, InteractiveLineChart) {
     // a plain SVG.
     EXPECT_EQ(baysor::svg_histogram({{0, 1, 2}, {1, 2}}, o).find("cbox"), std::string::npos);
     EXPECT_EQ(baysor::svg_line_chart({}, o).find("cbox"), std::string::npos);
+
+    // A true log10 axis keeps small shares readable, and a stop window is
+    // shaded in both the static SVG and the interactive payload.
+    baysor::ChartOptions lg;
+    lg.interactive = true;
+    lg.log10_y = true;
+    lg.y_floor = 1e-4;
+    lg.x_band0 = 20;
+    lg.x_band1 = 40;
+    lg.x_band_label = "stop window";
+    const auto logchart = baysor::svg_line_chart(
+        {{"share", "#111111", {1, 40}, {100.0, 0.001}}}, lg);
+    EXPECT_NE(logchart.find("&quot;lg10&quot;:1"), std::string::npos);
+    EXPECT_NE(logchart.find("&quot;fl&quot;:0.0001"), std::string::npos);
+    EXPECT_NE(logchart.find("&quot;b&quot;:[20,40,&quot;stop window&quot;]"), std::string::npos);
+    EXPECT_NE(logchart.find(">0.0001</text>"), std::string::npos);
+    EXPECT_NE(logchart.find("fill-opacity=\"0.10\""), std::string::npos);
+    EXPECT_NE(logchart.find("stop window"), std::string::npos);
 }
 
 // ===========================================================================
@@ -1087,6 +1105,11 @@ TEST(Reports, TabInventoryFoldsAndMergedSummary) {
     nr.sample_ids = {0, 1, 2};
     nr.sample_umap_x = {0, 1, 2};
     nr.sample_umap_y = {1, 0, 1};
+    nr.gene_ids = {0, 1, 2};
+    nr.gene_molecules = {10, 20, 30};
+    nr.gene_umap_x = {0.0, 1.0, 2.0};
+    nr.gene_umap_y = {1.0, 0.0, 1.0};
+    nr.gene_colors = {"#ff0000", "#00ff00", "#0000ff"};
     in.ncv_report = &nr;
     const auto out = baysor::generate_reports(in, true);
     const std::string& h = out.html;
@@ -1129,6 +1152,87 @@ TEST(Reports, TabInventoryFoldsAndMergedSummary) {
     EXPECT_EQ(occurrences(h, "<table class=\"kv\">"), 1u);
     const size_t warnings = occurrences(h, "<div class=\"warn l1\">");
     EXPECT_NE(h.find(std::to_string(warnings) + " warnings"), std::string::npos);
+}
+
+TEST(Reports, GeneManifoldHasOnePointPerGeneAndBothViews) {
+    const Synthetic s = make_synthetic();
+    auto in = run_inputs(s);
+    baysor::NcvReportEmbedding nr;
+    nr.sample_ids = {0, 1, 2};
+    nr.sample_umap_x = {0.0, 1.0, 2.0};
+    nr.sample_umap_y = {1.0, 0.0, 1.0};
+    nr.gene_ids = {0, 1, 2};
+    nr.gene_molecules = {10, 20, 30};
+    nr.gene_umap_x = {0.5, 1.5, 2.5};
+    nr.gene_umap_y = {1.5, 0.5, 1.5};
+    nr.gene_colors = {"#ff0000", "#00ff00", "#0000ff"};
+    in.ncv_report = &nr;
+
+    baysor::ClusteringResult clustering;
+    clustering.exprs = Eigen::MatrixXd::Zero(2, 12);
+    clustering.exprs(0, 0) = 0.9; clustering.exprs(1, 0) = 0.1;
+    clustering.exprs(0, 1) = 0.2; clustering.exprs(1, 1) = 0.8;
+    clustering.exprs(0, 2) = 0.7; clustering.exprs(1, 2) = 0.3;
+    in.clustering = &clustering;
+
+    const auto out = baysor::generate_reports(in, true);
+    const std::string ds = report_tab(out.html, "tab-dataset");
+    EXPECT_NE(ds.find("data-fig=\"qc-manifold\""), std::string::npos);
+    EXPECT_NE(ds.find("class=\"gene-manifold\""), std::string::npos);
+    EXPECT_NE(ds.find("class=\"mf-canvas\""), std::string::npos);
+    EXPECT_NE(ds.find("class=\"mf-data\""), std::string::npos);
+    EXPECT_NE(ds.find("Molecule cluster"), std::string::npos);
+    EXPECT_NE(ds.find("\"g\":[\"G1\",\"G2\",\"G3\"]"), std::string::npos);
+    EXPECT_NE(ds.find("\"k\":[1,2,1]"), std::string::npos);
+    EXPECT_NE(ds.find("3 of 12 genes have molecules"), std::string::npos);
+    EXPECT_NE(ds.find("9 genes without molecules"), std::string::npos);
+    EXPECT_NE(ds.find("clamp(60 / √12, 0.75, 6.5)"), std::string::npos);
+    EXPECT_NE(ds.find("hover or tap a dot"), std::string::npos);
+    EXPECT_NE(ds.find("ResizeObserver"), std::string::npos);
+    EXPECT_FALSE(loads_from_network(out.html));
+}
+
+TEST(Reports, GeneManifoldFallbackUsesClusterShareNotRawCounts) {
+    Synthetic s = make_synthetic();
+    // Cluster 1 holds most molecules; G2 is the only gene enriched in cluster 2.
+    for (size_t i = 0; i < s.clusters.size(); ++i) s.clusters[i] = s.data.gene[i] == 2 ? 2 : 1;
+    auto in = run_inputs(s);
+    baysor::NcvReportEmbedding nr;
+    nr.gene_ids = {0, 1, 2};
+    nr.gene_molecules = {10, 20, 30};
+    nr.gene_umap_x = {0.0, 1.0, 2.0};
+    nr.gene_umap_y = {0.0, 1.0, 2.0};
+    nr.gene_colors = {"#ff0000", "#00ff00", "#0000ff"};
+    in.ncv_report = &nr;
+
+    const auto out = baysor::generate_reports(in, true);
+    const std::string ds = report_tab(out.html, "tab-dataset");
+    EXPECT_NE(ds.find("\"k\":[1,2,1]"), std::string::npos);
+    EXPECT_NE(ds.find("\"kn\":2"), std::string::npos);
+}
+
+TEST(Reports, ConvergenceChartUsesTheQuantileShareAndStopWindow) {
+    const Synthetic s = make_synthetic();
+    auto in = run_inputs(s);
+    baysor::ClusteringResult clustering;
+    clustering.above_tol_fracs = {0.8, 0.5, 0.2, 0.08, 0.04, 0.02, 0.001, 0.0005, 0.0};
+    clustering.stop_tolerance = 0.01;
+    clustering.stop_window = 3;
+    clustering.stop_iteration = 9;
+    clustering.converged = true;
+    in.clustering = &clustering;
+
+    const auto out = baysor::generate_reports(in, true);
+    const std::string stats = report_tab(out.html, "tab-stats");
+    EXPECT_NE(stats.find("Molecule clustering convergence"), std::string::npos);
+    EXPECT_NE(stats.find("changed by ≥ tolerance"), std::string::npos);
+    EXPECT_NE(stats.find("0.1 % threshold"), std::string::npos);
+    EXPECT_NE(stats.find("% molecules (log)"), std::string::npos);
+    EXPECT_NE(stats.find("stop window"), std::string::npos);
+    EXPECT_NE(stats.find("The run stopped after 9 iterations"), std::string::npos);
+    EXPECT_NE(stats.find("quantile criterion"), std::string::npos);
+    EXPECT_EQ(stats.find("max prob. difference"), std::string::npos);
+    EXPECT_EQ(stats.find("molecules changed"), std::string::npos);
 }
 
 TEST(Reports, PreviewReportIsOfflineAndHasTheViews) {

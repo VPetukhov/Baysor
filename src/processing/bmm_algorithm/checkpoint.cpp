@@ -282,6 +282,15 @@ void write_clustering_section(CompressedWriter& w, const std::optional<Clusterin
         w.vec(clustering->assignment);
         w.vec(clustering->diffs);
         w.vec(clustering->change_fracs);
+        w.pod(static_cast<std::uint64_t>(clustering->exprs.rows()));
+        w.pod(static_cast<std::uint64_t>(clustering->exprs.cols()));
+        if (clustering->exprs.size() > 0) write_matrix(w, clustering->exprs);
+        w.vec(clustering->above_tol_fracs);
+        w.pod(clustering->stop_tolerance);
+        w.pod(static_cast<std::int32_t>(clustering->stop_window));
+        w.pod(static_cast<std::uint8_t>(clustering->converged ? 1 : 0));
+        w.pod(static_cast<std::int32_t>(clustering->stop_iteration));
+        w.pod(static_cast<std::uint8_t>(clustering->stopped_at_max_iters ? 1 : 0));
     }
     write_end_marker(w);
 }
@@ -297,6 +306,28 @@ std::optional<ClusteringResult> read_clustering_section(CompressedReader& r, int
         }
         r.vec(c.diffs);
         r.vec(c.change_fracs);
+        std::uint64_t expr_rows = 0, expr_cols = 0;
+        r.pod(expr_rows);
+        r.pod(expr_cols);
+        if (expr_rows > (1U << 20) || expr_cols > (1U << 20)) {
+            throw CheckpointFormatError("checkpoint is corrupted (clustering profiles)");
+        }
+        c.exprs.resize(static_cast<Eigen::Index>(expr_rows), static_cast<Eigen::Index>(expr_cols));
+        if (c.exprs.size() > 0) read_matrix(r, c.exprs);
+        r.vec(c.above_tol_fracs);
+        r.pod(c.stop_tolerance);
+        std::int32_t stop_window = 0;
+        r.pod(stop_window);
+        c.stop_window = static_cast<int>(stop_window);
+        std::uint8_t converged = 0;
+        r.pod(converged);
+        c.converged = converged != 0;
+        std::int32_t stop_iteration = 0;
+        r.pod(stop_iteration);
+        c.stop_iteration = static_cast<int>(stop_iteration);
+        std::uint8_t stopped_at_max_iters = 0;
+        r.pod(stopped_at_max_iters);
+        c.stopped_at_max_iters = stopped_at_max_iters != 0;
         out = std::move(c);
     }
     read_end_marker(r);

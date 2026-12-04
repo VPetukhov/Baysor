@@ -168,8 +168,12 @@ ClusteringResult cluster_molecules_on_mrf(
 
     std::vector<double> max_diffs;
     std::vector<double> change_fracs;
+    std::vector<double> above_tol_fracs;
+    std::vector<std::int64_t> above_tol_counts;
     max_diffs.reserve(max_iters);
     change_fracs.reserve(max_iters);
+    above_tol_fracs.reserve(max_iters);
+    above_tol_counts.reserve(max_iters);
 
     // Convergence statistics per E-step chunk: the boundaries are fixed and
     // the reductions (a maximum and a count) exact, so they do not depend on
@@ -178,6 +182,7 @@ ClusteringResult cluster_molecules_on_mrf(
     const std::int64_t n_chunks = (n_mols + mol_chunk - 1) / mol_chunk;
     std::vector<double> chunk_max_diff(static_cast<size_t>(n_chunks));
     std::vector<int> chunk_n_changed(static_cast<size_t>(n_chunks));
+    std::vector<int> chunk_n_above_tol(static_cast<size_t>(n_chunks));
 
     // Interactive progress bar for the EM loop (verbose + stderr is a TTY).
     std::unique_ptr<progress::Bar> progress_bar;
@@ -187,6 +192,7 @@ ClusteringResult cluster_molecules_on_mrf(
     // Step 2: EM loop
     // ------------------------------------------------------------------
     int n_iters_done = 0;
+    bool converged = false;
     for (int iter = 0; iter < max_iters; ++iter) {
         n_iters_done = iter + 1;
         probs.swap(prev_probs);  // the E-step overwrites every entry of probs
@@ -196,6 +202,7 @@ ClusteringResult cluster_molecules_on_mrf(
                             [&](std::int64_t chunk_begin, std::int64_t chunk_end, int) {
             double chunk_max = 0.0;
             int chunk_changed = 0;
+            int chunk_above_tol = 0;
             for (int i = static_cast<int>(chunk_begin); i < static_cast<int>(chunk_end); ++i) {
                 int  g0    = genes[i] - 1;  // 0-based gene (< 0 if missing)
                 int  start = adj_list.indptr[i];
@@ -236,10 +243,12 @@ ClusteringResult cluster_molecules_on_mrf(
                 }
                 if (mol_max > chunk_max) chunk_max = mol_max;
                 if (mol_max > 1e-7) ++chunk_changed;
+                if (mol_max >= tolerance) ++chunk_above_tol;
             }
             const size_t chunk = static_cast<size_t>(chunk_begin / mol_chunk);
             chunk_max_diff[chunk] = chunk_max;
             chunk_n_changed[chunk] = chunk_changed;
+            chunk_n_above_tol[chunk] = chunk_above_tol;
         });
 
         // ---- M-step with pseudocount ----
@@ -255,12 +264,16 @@ ClusteringResult cluster_molecules_on_mrf(
         // ---- Convergence check ----
         double max_diff = 0.0;
         int n_changed = 0;
+        std::int64_t n_above_tol = 0;
         for (std::int64_t c = 0; c < n_chunks; ++c) {
             if (chunk_max_diff[c] > max_diff) max_diff = chunk_max_diff[c];
             n_changed += chunk_n_changed[c];
+            n_above_tol += chunk_n_above_tol[c];
         }
         max_diffs.push_back(max_diff);
         change_fracs.push_back(static_cast<double>(n_changed) / n_mols);
+        above_tol_counts.push_back(n_above_tol);
+        above_tol_fracs.push_back(static_cast<double>(n_above_tol) / n_mols);
 
         if (verbose) {
             if (progress_bar) {
@@ -284,6 +297,7 @@ ClusteringResult cluster_molecules_on_mrf(
                 if (max_diffs[t] > worst) worst = max_diffs[t];
             }
             if (worst < tolerance) {
+                converged = true;
                 if (verbose) spdlog::info("Clustering converged after {} iterations. Max diff: {:.4f}", iter + 1, max_diff);
                 break;
             }
@@ -321,13 +335,20 @@ ClusteringResult cluster_molecules_on_mrf(
         assignment[i] = best_k + 1;  // 1-based
     }
 
-    return ClusteringResult{
+    ClusteringResult result{
         std::move(exprs),
         std::move(assignment),
         std::move(probs),
         std::move(max_diffs),
         std::move(change_fracs)
     };
+    result.above_tol_fracs = std::move(above_tol_fracs);
+    result.stop_tolerance = tolerance;
+    result.stop_window = n_iters_without_update + 1;
+    result.converged = converged;
+    result.stop_iteration = n_iters_done;
+    result.stopped_at_max_iters = !converged && n_iters_done >= max_iters;
+    return result;
 }
 
 } // namespace baysor

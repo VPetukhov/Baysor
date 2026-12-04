@@ -126,6 +126,18 @@ figure.inset figcaption b{color:var(--accent)}
 #ctip .n{white-space:nowrap}
 #ctip .v{text-align:right;font-variant-numeric:tabular-nums}
 img.plain{max-width:100%;border:1px solid var(--line)}
+.gene-manifold .mf-bar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;justify-content:space-between;margin:2px 0 8px}
+.gene-manifold .mf-tabs{display:flex;flex-wrap:wrap;gap:2px 12px;align-items:center;font-size:13px}
+.gene-manifold .mf-tabs label{display:inline-flex;align-items:center;gap:4px;min-height:30px;cursor:pointer}
+.gene-manifold .mf-reset{font-size:13px;min-width:64px;min-height:30px;padding:2px 10px;border:1px solid #bbb;background:#fff;border-radius:4px;cursor:pointer}
+.gene-manifold .mf-reset:hover{background:#eef3f9}
+.gene-manifold .mf-wrap{position:relative;width:100%;height:clamp(340px,55vh,560px);border:1px solid var(--line);border-radius:6px;background:#fff;overflow:hidden}
+.gene-manifold .mf-canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none}
+.gene-manifold .mf-canvas:active{cursor:grabbing}
+.gene-manifold .mf-tip{position:absolute;z-index:6;display:none;max-width:80%;background:rgba(20,24,28,.94);color:#fff;font-size:12.5px;line-height:1.35;padding:5px 8px;border-radius:4px;pointer-events:none;white-space:pre-line}
+.gene-manifold .mf-tip.on{display:block}
+.gene-manifold .mf-legend{display:none;flex-wrap:wrap;gap:4px 12px;font-size:12.5px;margin-top:6px;align-items:center}
+.gene-manifold.cluster .mf-legend{display:flex}
 @media (max-width:700px){
  header.top{padding:6px 10px}
  header.top .tab{font-size:13px;padding:6px 8px;flex:1 1 100px}
@@ -137,6 +149,7 @@ img.plain{max-width:100%;border:1px solid var(--line)}
  table.kv td{padding-right:8px}
  .viewer{height:min(62vh,520px) !important}
  #lightbox .viewer{height:80vh !important}
+ .gene-manifold .mf-wrap{height:min(62vh,520px)}
 }
 @media (pointer:coarse){
  .ctl label{min-height:40px;padding:0 8px}
@@ -407,10 +420,10 @@ function initChart(box){
   var ml=+D.px[0], mt=+D.px[1], pw=+D.px[2], ph=+D.px[3];
   var vb=(svg.getAttribute('viewBox')||'').split(/[ ,]+/).map(Number);
   var VW=vb[2]>0?vb[2]:(ml+pw), VH=vb[3]>0?vb[3]:(mt+ph);
-  var LOG=!!D.lg, X0=+D.x0, X1=+D.x1, XS=(X1>X0?X1-X0:1);
+  var LOG=!!D.lg, L10=!!D.lg10, LF=+D.fl||1e-12, X0=+D.x0, X1=+D.x1, XS=(X1>X0?X1-X0:1);
   var full=[X0,X1], dom=[X0,X1], yt0=0, yt1=1;
-  function ty(v){ return LOG?Math.log10(1+Math.max(0,v)):v; }
-  function unty(t){ return LOG?Math.pow(10,t)-1:t; }
+  function ty(v){ if(L10) return Math.log10(Math.max(+v,LF)); return LOG?Math.log10(1+Math.max(0,v)):v; }
+  function unty(t){ if(L10) return Math.pow(10,t); return LOG?Math.pow(10,t)-1:t; }
   function resetY(){ yt0=ty(+D.y0); yt1=ty(+D.y1); if(!(yt1>yt0)){ yt0=Math.min(0,yt0); yt1=yt0+1; } }
   resetY();
   var ser=D.s.map(function(s){ return {x:(s.x||D.x||[]), y:s.y||[], c:s.c||'#2f6db5', n:s.n||D.yl||'value'}; });
@@ -425,6 +438,17 @@ function initChart(box){
   var clip=document.createElementNS(NS,'g');
   clip.setAttribute('clip-path','url(#'+uid+')');
   svg.insertBefore(clip,polys[0]);
+  var band=null, bandLabel=null;
+  if(D.b&&D.b.length>=2){
+    band=document.createElementNS(NS,'rect');
+    band.setAttribute('fill','#f28e2b'); band.setAttribute('fill-opacity','0.10');
+    band.setAttribute('stroke','#f28e2b'); band.setAttribute('stroke-opacity','0.35');
+    band.setAttribute('y',mt); band.setAttribute('height',ph); band.setAttribute('pointer-events','none');
+    clip.appendChild(band);
+    if(D.b[2]){ bandLabel=document.createElementNS(NS,'text'); bandLabel.setAttribute('text-anchor','middle');
+      bandLabel.setAttribute('font-size','10'); bandLabel.setAttribute('fill','#9a5b13');
+      bandLabel.setAttribute('pointer-events','none'); bandLabel.textContent=D.b[2]; clip.appendChild(bandLabel); }
+  }
   for(var i=0;i<polys.length;i++){ var ti=polys[i].querySelector('title'); if(ti) polys[i].removeChild(ti); clip.appendChild(polys[i]); }
   var sel=document.createElementNS(NS,'rect');
   sel.setAttribute('fill','#2f6db5'); sel.setAttribute('fill-opacity','0.12'); sel.setAttribute('stroke','#2f6db5');
@@ -443,7 +467,9 @@ function initChart(box){
   function valAt(u){ return dom[0]+(u-ml)/pw*(dom[1]-dom[0]); }
   function ux(clientX){ var r=svg.getBoundingClientRect(); return (clientX-r.left)*(VW/(r.width||VW)); }
   function uy(clientY){ var r=svg.getBoundingClientRect(); return (clientY-r.top)*(VH/(r.height||VH)); }
-  function yTicks(){ if(!LOG) return nice(yt0,yt1,5);
+  function yTicks(){ if(L10){ var t=[], e0=Math.ceil(yt0-1e-9), e1=Math.floor(yt1+1e-9);
+      for(var e=e0;e<=e1;e++) t.push(e); return t; }
+    if(!LOG) return nice(yt0,yt1,5);
     var t=[],p=1; for(;Math.log10(1+p)<=yt1+1e-9;p*=10) t.push(Math.log10(1+p));
     if(yt0<=1e-9) t.unshift(0); return t; }
   function points(s){
@@ -462,6 +488,14 @@ function initChart(box){
     for(i=0;i<xt.length;i++) l+='<text x="'+fx(sx(xt[i]))+'" y="'+fx(mt+ph+14)+'" text-anchor="middle">'+fnum(xt[i])+'</text>';
     for(i=0;i<yt.length;i++) l+='<text x="'+fx(ml-4)+'" y="'+fx(sy(yt[i])+4)+'" text-anchor="end">'+fnum(unty(yt[i]))+'</text>';
     grid.innerHTML=g; labs.innerHTML=l;
+    if(band){
+      var ba=Math.max(X0,D.b[0]), bb=Math.min(X1,D.b[1]);
+      if(bb>ba&&bb>=dom[0]&&ba<=dom[1]){
+        var bx0=sx(Math.max(ba,dom[0])), bx1=sx(Math.min(bb,dom[1]));
+        band.setAttribute('x',fx(bx0)); band.setAttribute('width',fx(Math.max(0,bx1-bx0))); band.style.display='';
+        if(bandLabel){ bandLabel.setAttribute('x',fx((bx0+bx1)/2)); bandLabel.setAttribute('y',fx(mt+11)); bandLabel.style.display=''; }
+      } else { band.style.display='none'; if(bandLabel) bandLabel.style.display='none'; }
+    }
     for(i=0;i<polys.length&&i<ser.length;i++) polys[i].setAttribute('points',points(ser[i]));
   }
   function label(){ var c=box.querySelector('.cx'); if(c) c.textContent=fnum(dom[0])+'–'+fnum(dom[1]); }

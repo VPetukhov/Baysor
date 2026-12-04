@@ -221,6 +221,16 @@ Eigen::MatrixXd interpolate_ncv_embedding(
     const Eigen::MatrixXf& query_vecs
 );
 
+static void fill_gene_points(
+    NcvReportEmbedding& result,
+    const NcvInterpolationModel& color_model,
+    const NcvInterpolationModel& position_model,
+    const LabNormalizationParams& lab_params,
+    const Eigen::MatrixXd& gene_sum,
+    const std::vector<int>& gene_molecules,
+    int n_genes
+);
+
 static void fill_colors_from_projected_vectors(
     NcvReportEmbedding& result,
     const Eigen::MatrixXf& basis_vecs,
@@ -257,9 +267,10 @@ static void fill_colors_from_projected_vectors(
     for (int i = 0; i < n_sample; ++i) sample_vecs.col(i) = basis_vecs.col(selection.sample_ids[i]);
     Eigen::MatrixXd sample_vecs_d = sample_vecs.cast<double>();
     Eigen::MatrixXd sample_emb = umap_embed(sample_vecs_d, 3, graph_k, 200, seed, 2.0);
+    Eigen::MatrixXd sample_umap2d;
 
     if (include_report_umap) {
-        Eigen::MatrixXd sample_umap2d = umap_embed(sample_vecs_d, 2, graph_k, 200, seed, 2.0);
+        sample_umap2d = umap_embed(sample_vecs_d, 2, graph_k, 200, seed, 2.0);
         result.sample_ids.resize(n_sample);
         result.sample_umap_x.resize(n_sample);
         result.sample_umap_y.resize(n_sample);
@@ -276,6 +287,37 @@ static void fill_colors_from_projected_vectors(
     Eigen::MatrixXd basis_emb = interpolate_ncv_embedding(sample_model, basis_vecs);
     LabNormalizationParams lab_params = fit_lab_normalization_params(basis_emb, 10.0, 90.0, 0.0125);
 
+    // Per-gene accumulation during the same pass that projects and colours
+    // every molecule. One mean vector per gene is cheap even for a whole
+    // transcriptome panel; the gene points are only built for reports.
+    Eigen::MatrixXd gene_sum;
+    std::vector<int> gene_molecules;
+    NcvInterpolationModel gene_position_model;
+    bool has_gene_position_model = false;
+    if (include_report_umap) {
+        gene_sum = Eigen::MatrixXd::Zero(basis_vecs.rows(), std::max(0, n_genes));
+        gene_molecules.assign(static_cast<size_t>(std::max(0, n_genes)), 0);
+        gene_position_model = sample_model;
+        gene_position_model.anchor_emb = sample_umap2d;
+        has_gene_position_model = true;
+    }
+    auto add_gene_vectors = [&](const std::vector<int>& ids, const Eigen::MatrixXf& vecs) {
+        if (!include_report_umap) return;
+        for (size_t j = 0; j < ids.size(); ++j) {
+            const int id = ids[j];
+            if (id < 0 || id >= static_cast<int>(genes.size())) continue;
+            const int g = genes[static_cast<size_t>(id)] - 1;
+            if (g < 0 || g >= n_genes) continue;
+            gene_sum.col(g) += vecs.col(static_cast<Eigen::Index>(j)).cast<double>();
+            ++gene_molecules[static_cast<size_t>(g)];
+        }
+    };
+    auto finish_genes = [&]() {
+        if (!include_report_umap || !has_gene_position_model) return;
+        fill_gene_points(result, sample_model, gene_position_model, lab_params,
+                         gene_sum, gene_molecules, n_genes);
+    };
+
     if (all_mol_vecs) {
         constexpr int block_size = 32768;
         for (int block_start = 0; block_start < all_mol_vecs->cols(); block_start += block_size) {
@@ -287,7 +329,13 @@ static void fill_colors_from_projected_vectors(
             for (int i = 0; i < block_n; ++i) {
                 result.colors[static_cast<size_t>(block_start + i)] = block_colors[static_cast<size_t>(i)];
             }
+            if (include_report_umap) {
+                std::vector<int> ids(static_cast<size_t>(block_n));
+                std::iota(ids.begin(), ids.end(), block_start);
+                add_gene_vectors(ids, block_vecs);
+            }
         }
+        finish_genes();
         return;
     }
 
@@ -301,8 +349,10 @@ static void fill_colors_from_projected_vectors(
             for (size_t i = 0; i < block_query_ids.size(); ++i) {
                 result.colors[block_query_ids[i]] = block_colors[i];
             }
+            add_gene_vectors(block_query_ids, block_vecs);
         }
     );
+    finish_genes();
 }
 
 NcvSampleSelection select_ncv_sample_ids(
@@ -623,17 +673,18 @@ Eigen::MatrixXd interpolate_ncv_embedding(
     const Eigen::MatrixXf& query_vecs
 ) {
     const int n_query = static_cast<int>(query_vecs.cols());
-    if (n_query == 0) return Eigen::MatrixXd(3, 0);
+    const int n_out = static_cast<int>(model.anchor_emb.rows());
+    if (n_query == 0 || n_out == 0) return Eigen::MatrixXd(n_out, 0);
     Eigen::MatrixXd query_pca =
         (model.pca_basis.transpose() * (query_vecs.colwise() - model.sample_mean)).cast<double>();
     int k_interp = std::min(model.interp_k, static_cast<int>(model.anchor_pca.cols()) - 1);
     if (k_interp < 1) k_interp = 1;
     auto knn = knn_parallel(model.anchor_pca, query_pca, k_interp);
-    Eigen::MatrixXd emb(3, n_query);
+    Eigen::MatrixXd emb(n_out, n_query);
     constexpr double dist_offset = 1e-10;
     parallel_for_static(0, n_query, [&](int i) {
         double w_sum = 0.0;
-        Eigen::Vector3d weighted = Eigen::Vector3d::Zero();
+        Eigen::VectorXd weighted = Eigen::VectorXd::Zero(n_out);
         const int* nn_indices = knn.idx_row(i);
         const double* nn_distances = knn.dist_row(i);
         for (int j = 0; j < knn.k; ++j) {
@@ -644,6 +695,49 @@ Eigen::MatrixXd interpolate_ncv_embedding(
         emb.col(i) = weighted / w_sum;
     });
     return emb;
+}
+
+// Place and colour one point per gene from the mean projected NCV vector.
+// Uses the same interpolation model and LAB normalization as the molecule
+// colours, so a gene dot has the colour its molecules get in that space.
+static void fill_gene_points(
+    NcvReportEmbedding& result,
+    const NcvInterpolationModel& color_model,
+    const NcvInterpolationModel& position_model,
+    const LabNormalizationParams& lab_params,
+    const Eigen::MatrixXd& gene_sum,
+    const std::vector<int>& gene_molecules,
+    int n_genes
+) {
+    std::vector<int> ids;
+    ids.reserve(static_cast<size_t>(std::max(0, n_genes)));
+    for (int g = 0; g < n_genes; ++g) {
+        if (gene_molecules[static_cast<size_t>(g)] > 0) ids.push_back(g);
+    }
+    if (ids.empty()) return;
+
+    Eigen::MatrixXf mean_vecs(gene_sum.rows(), static_cast<Eigen::Index>(ids.size()));
+    for (size_t j = 0; j < ids.size(); ++j) {
+        const int g = ids[j];
+        mean_vecs.col(static_cast<Eigen::Index>(j)) =
+            (gene_sum.col(g) / static_cast<double>(gene_molecules[static_cast<size_t>(g)])).cast<float>();
+    }
+
+    Eigen::MatrixXd gene_emb = interpolate_ncv_embedding(color_model, mean_vecs);
+    apply_lab_normalization_params(gene_emb, lab_params);
+    std::vector<std::string> gene_colors = embedding_to_hex(gene_emb);
+    Eigen::MatrixXd gene_xy = interpolate_ncv_embedding(position_model, mean_vecs);
+
+    result.gene_ids = std::move(ids);
+    result.gene_molecules.resize(result.gene_ids.size());
+    result.gene_umap_x.resize(result.gene_ids.size());
+    result.gene_umap_y.resize(result.gene_ids.size());
+    result.gene_colors = std::move(gene_colors);
+    for (size_t j = 0; j < result.gene_ids.size(); ++j) {
+        result.gene_molecules[j] = gene_molecules[static_cast<size_t>(result.gene_ids[j])];
+        result.gene_umap_x[j] = gene_xy(0, static_cast<Eigen::Index>(j));
+        result.gene_umap_y[j] = gene_xy(1, static_cast<Eigen::Index>(j));
+    }
 }
 
 NcvReportEmbedding compute_ncv_embedding_streaming(

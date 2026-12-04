@@ -207,6 +207,12 @@ TEST(Cov2Clust, MrfAutoIterationsHashInitConvergesVerbosely) {
     ASSERT_EQ(result.diffs.size(), 21u);       // converged at iteration 21
     EXPECT_LT(result.diffs.back(), 1.0);
     ASSERT_EQ(result.change_fracs.size(), 21u);
+    ASSERT_EQ(result.above_tol_fracs.size(), result.diffs.size());
+    EXPECT_EQ(result.stop_tolerance, 1.0);
+    EXPECT_EQ(result.stop_window, 21);
+    EXPECT_TRUE(result.converged);
+    EXPECT_FALSE(result.stopped_at_max_iters);
+    EXPECT_EQ(result.stop_iteration, 21);
     ASSERT_EQ(result.exprs.rows(), 2);
     ASSERT_EQ(result.exprs.cols(), 2);
     for (int k = 0; k < result.exprs.rows(); ++k) {
@@ -266,14 +272,21 @@ TEST(MrfClusteringParallel, ConvergenceTraceIsConsistent) {
     PoolSizeGuard pool(4);
     auto res = baysor::cluster_molecules_on_mrf(in.genes, in.adj, in.confidence, 2, 0.01, 1.0, 500, false);
     ASSERT_FALSE(res.diffs.empty());
+    ASSERT_EQ(res.above_tol_fracs.size(), res.diffs.size());
+    EXPECT_EQ(res.stop_iteration, static_cast<int>(res.diffs.size()));
+    EXPECT_EQ(res.stop_window, 21);
+    EXPECT_DOUBLE_EQ(res.stop_tolerance, 0.01);
     for (size_t t = 0; t < res.diffs.size(); ++t) {
         EXPECT_GE(res.diffs[t], 0.0);
         EXPECT_LE(res.diffs[t], 1.0);
         EXPECT_GE(res.change_fracs[t], 0.0);
         EXPECT_LE(res.change_fracs[t], 1.0);
+        EXPECT_GE(res.above_tol_fracs[t], 0.0);
+        EXPECT_LE(res.above_tol_fracs[t], 1.0);
         // A molecule counts as changed only above 1e-7, so no change at all
         // means the maximum is at most 1e-7.
         if (res.change_fracs[t] == 0.0) EXPECT_LE(res.diffs[t], 1e-7);
+        if (res.diffs[t] < res.stop_tolerance) EXPECT_DOUBLE_EQ(res.above_tol_fracs[t], 0.0);
     }
     // Converged: the last 21 maxima are all below tol.
     if (static_cast<int>(res.diffs.size()) < 500) {

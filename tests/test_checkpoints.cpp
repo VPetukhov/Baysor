@@ -117,7 +117,7 @@ TEST(CheckpointIo, TruncatedAndCorruptedFilesAreRejected) {
 }
 
 // The format version guards changes to the payload and stored parameters.
-// Version 5 removes the legacy stopping parameter. Older versions are refused with
+// Version 6 stores the quantile-stop trace. Older versions are refused with
 // the clear version message instead of a misread or an end-marker error.
 TEST(CheckpointIo, UnknownFormatVersionIsRefused) {
     TempDir tmp("ckpt_version");
@@ -130,8 +130,8 @@ TEST(CheckpointIo, UnknownFormatVersionIsRefused) {
     std::string bytes = read_text_file(path);
     ASSERT_GE(bytes.size(), 12u);
     // The version is a little-endian uint32 right after the 8-byte magic.
-    EXPECT_EQ(static_cast<unsigned char>(bytes[8]), 5u);
-    bytes[8] = static_cast<char>(4);
+    EXPECT_EQ(static_cast<unsigned char>(bytes[8]), 6u);
+    bytes[8] = static_cast<char>(5);
     bytes[9] = bytes[10] = bytes[11] = 0;
     const std::string older = tmp.file("older.bin");
     std::ofstream(older, std::ios::binary).write(bytes.data(), bytes.size());
@@ -139,7 +139,7 @@ TEST(CheckpointIo, UnknownFormatVersionIsRefused) {
         baysor::CompressedReader r(older);
         FAIL() << "expected a format-version refusal";
     } catch (const baysor::CheckpointFormatError& e) {
-        EXPECT_NE(std::string(e.what()).find("format version 4 is not supported"), std::string::npos)
+        EXPECT_NE(std::string(e.what()).find("format version 5 is not supported"), std::string::npos)
             << e.what();
     }
 }
@@ -577,8 +577,17 @@ TEST(BmmCheckpoint, SegmentationResultAndClusteringRoundTrip) {
     s.stability.iters_cap = 500;
     std::optional<baysor::ClusteringResult> cl = baysor::ClusteringResult{};
     cl->assignment = {1, 2, 1, 2, 2};
+    cl->exprs = Eigen::MatrixXd(2, 3);
+    cl->exprs << 0.7, 0.2, 0.1,
+                 0.1, 0.3, 0.6;
     cl->diffs = {0.5, 0.1};
     cl->change_fracs = {0.9, 0.2};
+    cl->above_tol_fracs = {0.08, 0.0004};
+    cl->stop_tolerance = 0.01;
+    cl->stop_window = 21;
+    cl->converged = true;
+    cl->stop_iteration = 2;
+    cl->stopped_at_max_iters = false;
     {
         baysor::CompressedWriter w(tmp.file("s.bin"), "{}");
         baysor::write_clustering_section(w, cl);
@@ -591,8 +600,17 @@ TEST(BmmCheckpoint, SegmentationResultAndClusteringRoundTrip) {
     r.expect_end();
     ASSERT_TRUE(cl2.has_value());
     EXPECT_EQ(cl2->assignment, cl->assignment);
+    ASSERT_EQ(cl2->exprs.rows(), cl->exprs.rows());
+    ASSERT_EQ(cl2->exprs.cols(), cl->exprs.cols());
+    EXPECT_TRUE(cl2->exprs.isApprox(cl->exprs));
     EXPECT_EQ(cl2->diffs, cl->diffs);
     EXPECT_EQ(cl2->change_fracs, cl->change_fracs);
+    EXPECT_EQ(cl2->above_tol_fracs, cl->above_tol_fracs);
+    EXPECT_DOUBLE_EQ(cl2->stop_tolerance, cl->stop_tolerance);
+    EXPECT_EQ(cl2->stop_window, cl->stop_window);
+    EXPECT_EQ(cl2->converged, cl->converged);
+    EXPECT_EQ(cl2->stop_iteration, cl->stop_iteration);
+    EXPECT_EQ(cl2->stopped_at_max_iters, cl->stopped_at_max_iters);
     EXPECT_EQ(s2.assignment, s.assignment);
     EXPECT_EQ(s2.assignment_confidence, s.assignment_confidence);
     EXPECT_EQ(s2.cluster_per_cell, s.cluster_per_cell);

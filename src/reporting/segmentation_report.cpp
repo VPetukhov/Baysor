@@ -607,62 +607,72 @@ ReportSections segmentation_report_sections(Context& c, const QcPlan& plan) {
              (conv_lines.empty() ? std::string("min_molecules_per_cell") : conv_lines[main_line].name) +
              "); the axis is cut above the early iterations.</p></div>";
     }
-    if (c.in.clustering && !c.in.clustering->diffs.empty() &&
-        c.in.clustering->diffs.size() == c.in.clustering->change_fracs.size()) {
+    if (c.in.clustering && !c.in.clustering->above_tol_fracs.empty()) {
         const auto& cr = *c.in.clustering;
-        ChartLine l1{"max prob. difference", "#4e79a7", {}, {}}, l2{"molecules changed", "#f28e2b", {}, {}};
-        for (size_t i = 0; i < cr.diffs.size(); ++i) {
-            l1.x.push_back(i + 1); l1.y.push_back(100 * cr.diffs[i]);
-            l2.x.push_back(i + 1); l2.y.push_back(100 * cr.change_fracs[i]);
+        const auto& fr = cr.above_tol_fracs;
+        const int n = static_cast<int>(fr.size());
+        ChartLine share{"changed by ≥ tolerance", "#4e79a7", {}, {}};
+        for (int i = 0; i < n; ++i) {
+            share.x.push_back(i + 1);
+            share.y.push_back(100.0 * fr[static_cast<size_t>(i)]);
         }
+        ChartLine threshold{"0.1 % threshold", "#d62728", {1.0, static_cast<double>(n)}, {0.1, 0.1}};
+        const int window = std::max(1, cr.stop_window);
+        int quantile_stop = 0;
+        for (int end = window; end <= n && quantile_stop == 0; ++end) {
+            bool all_below = true;
+            for (int t = end - window; t < end; ++t) {
+                if (fr[static_cast<size_t>(t)] > 0.001) { all_below = false; break; }
+            }
+            if (all_below) quantile_stop = end;
+        }
+        const int stop_iter = cr.stop_iteration > 0 ? cr.stop_iteration : n;
+        const int band_end = std::max(1, std::min(n, stop_iter));
+        const int band_start = std::max(1, band_end - window + 1);
         ChartOptions o;
         o.title = "Molecule clustering convergence";
         o.x_label = "iteration";
-        o.y_label = "%";
+        o.y_label = "% molecules (log)";
         o.interactive = true;
-        h += "<div class=\"card\">" + svg_line_chart({l1, l2}, o) + "</div>";
+        o.log10_y = true;
+        o.y_floor = 1e-4;
+        o.x_band0 = band_start;
+        o.x_band1 = band_end;
+        o.x_band_label = "stop window";
+        std::string cap = "<p class=\"cap\">Share of molecules whose confidence-weighted cluster probability "
+                          "changed by at least the stop tolerance " + fmt("%.3g", cr.stop_tolerance) +
+                          " (log axis; values below 0.0001 % sit on the axis floor). The red line is the 0.1 % "
+                          "threshold, the shaded band the last " + std::to_string(window) + " iterations. ";
+        if (cr.converged) {
+            cap += "The run stopped after " + std::to_string(stop_iter) + " iterations: the largest "
+                   "confidence-weighted change stayed below the tolerance for the last " +
+                   std::to_string(window) + " iterations (the stop rule of this build). ";
+        } else if (cr.stopped_at_max_iters) {
+            cap += "The run reached its iteration cap after " + std::to_string(stop_iter) + " iterations "
+                   "without the stop rule firing. ";
+        } else {
+            cap += "The run stopped after " + std::to_string(stop_iter) + " iterations. ";
+        }
+        if (quantile_stop > 0) {
+            cap += "The quantile criterion (at most 0.1 % changed for " + std::to_string(window) +
+                   " consecutive iterations) was first met at iteration " + std::to_string(quantile_stop) + ".";
+        } else {
+            cap += "The quantile criterion (at most 0.1 % changed for " + std::to_string(window) +
+                   " consecutive iterations) was not met in this run.";
+        }
+        cap += "</p>";
+        h += "<div class=\"card\">" + svg_line_chart({share, threshold}, o) + cap + "</div>";
     }
     h += "</div></div></details>";
     out.convergence = std::move(h);
     h.clear();
 
-    // NCV manifold.
-    if (c.in.ncv_report && !c.in.ncv_report->sample_ids.empty() &&
-        c.in.ncv_report->sample_ids.size() == c.in.ncv_report->sample_umap_x.size() &&
-        c.in.ncv_report->sample_ids.size() == c.in.ncv_report->sample_umap_y.size()) {
-        const auto& nr = *c.in.ncv_report;
-        std::vector<double> ux = nr.sample_umap_x, uy = nr.sample_umap_y;
-        const BBox ub = points_bbox(ux, uy);
-        const double s = std::max(ub.width(), ub.height());
-        BBox sq{ub.xmin - 0.02 * s, ub.ymin - 0.02 * s, ub.xmin + 1.02 * s, ub.ymin + 1.02 * s};
-        const RasterWindow w = window_for_bbox(sq, sq.width() / 900.0);
-        std::vector<int> ids(ux.size());
-        std::iota(ids.begin(), ids.end(), 0);
-        std::vector<uint32_t> ncv(ux.size()), clu(ux.size());
-        for (size_t i = 0; i < ux.size(); ++i) {
-            const int m = nr.sample_ids[i];
-            ncv[i] = c.has_ncv ? c.ncv_rgb[m] : 0x4e79a7;
-            clu[i] = c.has_clusters ? c.cluster_rgb[m] : 0x4e79a7;
-        }
-        h += section_start("qc-manifold", "NCV manifold");
-        std::string manif = "<div class=\"grid\" style=\"--min:420px\">";
-        manif += "<div class=\"card\"><h4>NCV colour</h4><img class=\"plain\" alt=\"\" src=\"" +
-                 png_data_uri(render_molecules(w, ux, uy, ncv, ids, 1)) + "\"></div>";
-        if (c.has_clusters) {
-            manif += "<div class=\"card\"><h4>Molecule cluster</h4><img class=\"plain\" alt=\"\" src=\"" +
-                     png_data_uri(render_molecules(w, ux, uy, clu, ids, 1)) + "\"></div>";
-        }
-        manif += "</div>";
-        h += figure_block(
-            "qc-manifold",
-            "Each dot is an anchor molecule of the colour embedding, placed by its neighbourhood composition. The "
-            "two cards colour the same dots by NCV colour and by molecule cluster. Colours that stay with the dots "
-            "mean the embedding and clustering agree; one cluster scattered everywhere means its boundary is "
-            "arbitrary.",
-            manif,
-            "UMAP of the anchor molecules used to fit the NCV colours.");
-        h += "</details>";
+    // NCV manifold: one point per gene in the colour-embedding UMAP.
+    if (!c.in.ncv_report || c.in.ncv_report->gene_ids.empty()) {
+        out.manifold.clear();
+        return out;
     }
+    h = gene_manifold_figure(c);
     out.manifold = std::move(h);
     return out;
 }

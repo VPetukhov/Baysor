@@ -57,8 +57,9 @@ All notable changes to the C++ line of Baysor are documented here.
   See the [migration guide](https://kharchenkolab.github.io/Baysor/latest/migrating/#iteration-default).
 - `--dry-run` keeps the 500-iteration calibration: it assumes the full default
   cap, not a typical plateau stop, and is not adjusted for other iteration
-  counts. Checkpoint format **v5** reflects the changed stored parameters;
-  older checkpoints must be resumed with their original binary or restarted.
+  counts. Checkpoint format **v6** stores the convergence trace and clustering
+  profiles needed by the report; older checkpoints must be resumed with their
+  original binary or restarted.
 
 ### Added
 
@@ -76,6 +77,15 @@ All notable changes to the C++ line of Baysor are documented here.
   plotted points are embedded as JSON per chart and one inline script adds the
   tooltip and the zoom, so the static SVG still renders with JavaScript off and
   nothing is loaded from the network. All charts share one script in `report.html`.
+  The molecule-clustering chart now plots the share of molecules changed by at
+  least the stop tolerance on a log axis, with the 0.1 % line and the 21-iteration
+  stop window; the old maximum-difference and 1e-7 noise lines are gone.
+- **One point per gene in the NCV manifold.** The Dataset Report now draws every
+  gene with molecules as a dot in the NCV UMAP, coloured by the gene's mean NCV
+  colour or by its most enriched molecule cluster. Hover/tap shows the gene,
+  molecule count and cluster; the canvas zooms, pans and resets, works offline,
+  and sizes dots by panel size (`clamp(60 / sqrt(genes), 0.75, 6.5)` screen
+  pixels). Genes without molecules are counted in the caption.
 - Platform presets v2: CosMx z-slice indices are converted with 0.8 µm per
   slice and MERSCOPE plane indices with 1.5 µm per plane. This deliberately
   changes 3D preset results; ordinary inputs and Xenium coordinates are

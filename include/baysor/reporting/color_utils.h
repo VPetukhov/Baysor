@@ -61,6 +61,17 @@ struct NcvReportEmbedding {
     std::vector<double> sample_umap_y;
     double chosen_threshold = 0.95;
     int anchor_count = 0;
+
+    // One point per gene with at least one molecule after the input filters.
+    // gene_ids are 0-based indices into the run's gene list. Each point is the
+    // mean projected NCV vector of the gene's molecules, placed in the same 2D
+    // UMAP as the report anchors (the model that colours non-sample molecules)
+    // and coloured through the same LAB normalization as those molecules.
+    std::vector<int> gene_ids;
+    std::vector<int> gene_molecules;
+    std::vector<double> gene_umap_x;
+    std::vector<double> gene_umap_y;
+    std::vector<std::string> gene_colors;
 };
 
 /// UMAP-based color embedding with extra diagnostics for `run --plot`.
