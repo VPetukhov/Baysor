@@ -160,6 +160,14 @@ ChunkQuantiles compute_chunk_quantiles(const std::string& dir,
 /// mode on small value sets in the quantile tests.
 std::int64_t set_collect_cap_for_tests(std::int64_t cap);
 
+/// Test-only: check a chunk's `.mrfg` half-list cache against the CSR the
+/// standard builder makes from the same filtered edge list. The rebuilt
+/// offsets, neighbour ids and weights must be bitwise equal; `detail` says
+/// what differed when the result is false.
+bool mrf_fit_graph_matches_reference(const std::string& dir, const ChunkPhase1Info& info,
+                                     const ChunkQuantiles& quantiles, bool second_graph,
+                                     std::string* detail = nullptr);
+
 /// The fitted parameters of one chunk.
 struct ChunkFitChunk {
     int chunk_id = 0;
