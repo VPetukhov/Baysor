@@ -192,10 +192,11 @@ cluster for graph clustering). Hover or tap a dot for the gene name, molecule
 count and cluster. The canvas zooms with the wheel or a pinch, pans by
 dragging, and has a reset button; it works offline and draws no external
 resources. Genes without molecules after the input filters are left out and
-counted in the caption. Dot radius is
-`clamp(60 / sqrt(number of genes), 0.75, 6.5)` screen pixels, so a few hundred
-genes get clearly visible dots and an 18 k panel stays compact; the radius does
-not change with zoom. This figure lives here, not in QC maps.
+counted in the caption. Dot radius is `r0 × sqrt(zoom)`, capped at 12 screen
+pixels, where `r0 = clamp(60 / sqrt(number of genes), 0.75, 6.5)` and `zoom` is
+relative to the fitted view. A few hundred genes therefore get clearly visible
+dots, an 18 k panel stays compact at the full view, and dots grow when zooming
+in without merging neighbouring genes. This figure lives here, not in QC maps.
 
 ## QC maps
 

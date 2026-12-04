@@ -209,7 +209,11 @@ function init(root){
   var ctx=canvas.getContext('2d');
   var dpr=1,W=0,H=0,pad=18,scale=1,tx=0,ty=0,fitS=1,fitX=0,fitY=0;
   var mode='ncv', hasCluster=(+D.kn>0);
-  var radius=Math.max(0.75,Math.min(6.5,60/Math.sqrt(Math.max(1,+D.n||n))));
+  var baseRadius=Math.max(0.75,Math.min(6.5,60/Math.sqrt(Math.max(1,+D.n||n))));
+  function dotRadius(){
+    var zoom=scale/fitS;
+    return Math.min(12,baseRadius*Math.sqrt(Math.max(0.01,zoom)));
+  }
   var ncvFill=cols.map(function(c){ var s=(c>>>0).toString(16); return '#'+('000000'+s).slice(-6); });
   var clusterFill={};
   for(var k=1;k<=+D.kn;k++){ var q=(D.kc&&D.kc[k-1])||0x4e79a7, s=(q>>>0).toString(16); clusterFill[k]='#'+('000000'+s).slice(-6); }
@@ -236,6 +240,7 @@ function init(root){
     if(W<=0||H<=0) return;
     ctx.clearRect(0,0,W,H); ctx.fillStyle='#fff'; ctx.fillRect(0,0,W,H);
     var useCluster=(mode==='cluster'&&hasCluster);
+    var radius=dotRadius();
     for(var i=0;i<n;i++){
       var sx=xs[i]*scale+tx, sy=ys[i]*scale+ty;
       if(sx<-8||sy<-8||sx>W+8||sy>H+8) continue;
@@ -273,7 +278,7 @@ function init(root){
   function pick(mx,my){
     if(!grid) return -1;
     var wx=(mx-tx)/scale, wy=(my-ty)/scale;
-    var hit=Math.max(6,radius+4), rw=hit/scale;
+    var hit=Math.max(2,dotRadius()+1), rw=hit/scale;
     var ix0=Math.max(0,Math.floor((wx-rw-gx0)/gcw)), ix1=Math.min(gnx-1,Math.floor((wx+rw-gx0)/gcw));
     var iy0=Math.max(0,Math.floor((wy-rw-gy0)/gch)), iy1=Math.min(gny-1,Math.floor((wy+rw-gy0)/gch));
     var best=-1, bd=hit*hit;
@@ -378,15 +383,16 @@ if(root) init(root);
             "projected NCV vectors; its position is the kNN-weighted average of the anchor UMAP coordinates (the "
             "same interpolation that colours non-sample molecules). The cluster view uses the largest MRF profile "
             "entry for the gene, or the gene's most frequent molecule cluster for graph clustering. Dot radius is "
-            "clamp(60 / √" + std::to_string(std::max(1, n_total)) + ", 0.75, 6.5) = " +
+            "r0 × √zoom, capped at 12 screen pixels, where r0 = clamp(60 / √" +
+            std::to_string(std::max(1, n_total)) + ", 0.75, 6.5) = " +
             [&] {
                 const double r = std::clamp(60.0 / std::sqrt(static_cast<double>(std::max(1, n_total))), 0.75, 6.5);
                 char b[32];
                 std::snprintf(b, sizeof b, "%.2f", r);
                 return std::string(b);
             }() +
-            " screen pixels; it does not change with zoom. Colours: " + std::to_string(max_cluster) +
-            " clusters in the cluster view.",
+            " and zoom is relative to the fitted view; dots grow on zoom while neighbouring genes stay separate. "
+            "Colours: " + std::to_string(max_cluster) + " clusters in the cluster view.",
         "hover or tap a dot for the gene, its molecule count and its cluster; drag to pan, wheel or pinch to zoom; "
         "reset restores the full view.");
     h += "</details>";

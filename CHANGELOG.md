@@ -84,8 +84,9 @@ All notable changes to the C++ line of Baysor are documented here.
   gene with molecules as a dot in the NCV UMAP, coloured by the gene's mean NCV
   colour or by its most enriched molecule cluster. Hover/tap shows the gene,
   molecule count and cluster; the canvas zooms, pans and resets, works offline,
-  and sizes dots by panel size (`clamp(60 / sqrt(genes), 0.75, 6.5)` screen
-  pixels). Genes without molecules are counted in the caption.
+  and sizes dots by panel size (`r0 = clamp(60 / sqrt(genes), 0.75, 6.5)`) and
+  zoom (`r0 × sqrt(zoom)`, capped at 12 screen pixels). Genes without molecules
+  are counted in the caption.
 - Platform presets v2: CosMx z-slice indices are converted with 0.8 µm per
   slice and MERSCOPE plane indices with 1.5 µm per plane. This deliberately
   changes 3D preset results; ordinary inputs and Xenium coordinates are

@@ -1186,7 +1186,10 @@ TEST(Reports, GeneManifoldHasOnePointPerGeneAndBothViews) {
     EXPECT_NE(ds.find("\"k\":[1,2,1]"), std::string::npos);
     EXPECT_NE(ds.find("3 of 12 genes have molecules"), std::string::npos);
     EXPECT_NE(ds.find("9 genes without molecules"), std::string::npos);
+    EXPECT_NE(ds.find("r0 × √zoom, capped at 12 screen pixels"), std::string::npos);
     EXPECT_NE(ds.find("clamp(60 / √12, 0.75, 6.5)"), std::string::npos);
+    EXPECT_NE(ds.find("baseRadius*Math.sqrt(Math.max(0.01,zoom))"), std::string::npos);
+    EXPECT_NE(ds.find("var hit=Math.max(2,dotRadius()+1)"), std::string::npos);
     EXPECT_NE(ds.find("hover or tap a dot"), std::string::npos);
     EXPECT_NE(ds.find("ResizeObserver"), std::string::npos);
     EXPECT_FALSE(loads_from_network(out.html));
