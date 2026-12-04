@@ -984,6 +984,10 @@ TEST(MrfChunks, ProfileAndNoiseLogEveryIterationWithoutVerbose) {
               static_cast<std::size_t>(fit.profile_iterations));
     EXPECT_EQ(fit.profile_above_tol_fracs.size(), fit.profile_max_diffs.size());
     EXPECT_EQ(fit.profile_above_tol_fracs.size(), fit.profile_change_fracs.size());
+    for (double frac : fit.profile_above_tol_fracs) {
+        EXPECT_GE(frac, 0.0);
+        EXPECT_LE(frac, 1.0);
+    }
     ASSERT_FALSE(fit.chunks.empty());
     ASSERT_GT(fit.chunks.front().iterations, 0);
     EXPECT_EQ(count("Profile iteration "), static_cast<std::size_t>(fit.profile_iterations));

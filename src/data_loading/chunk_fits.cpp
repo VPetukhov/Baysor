@@ -1603,12 +1603,15 @@ struct MrfEpochStats {
     double max_diff = 0.0;
     std::int64_t changed = 0;
     std::int64_t above_tol = 0;
+    /// The stop statistic's count over core rows only (the monolith's share).
+    std::int64_t above_tol_core = 0;
 };
 
 template <class IdxT>
 MrfEpochStats<IdxT> mrf_e_step(const MrfInput& input, const MrfChunkGraph<IdxT>& chunk,
                                const Eigen::MatrixXd& exprs, int n_clusters,
-                               double mrf_weight, double tolerance, float* probs) {
+                               double mrf_weight, double tolerance,
+                               bool all_rows_core, float* probs) {
     const std::int64_t n_mols = input.n_rows;
     MrfEpochStats<IdxT> stats;
     if (n_mols == 0) return stats;
@@ -1631,6 +1634,7 @@ MrfEpochStats<IdxT> mrf_e_step(const MrfInput& input, const MrfChunkGraph<IdxT>&
     std::vector<double> chunk_max_diff(static_cast<size_t>(n_chunks), 0.0);
     std::vector<std::int64_t> chunk_changed(static_cast<size_t>(n_chunks), 0);
     std::vector<std::int64_t> chunk_above_tol(static_cast<size_t>(n_chunks), 0);
+    std::vector<std::int64_t> chunk_above_tol_core(static_cast<size_t>(n_chunks), 0);
     std::vector<std::vector<double>> new_probs(
         static_cast<size_t>(thread_pool_size()), std::vector<double>(static_cast<size_t>(n_clusters)));
     std::vector<std::vector<double>> nb_weights(static_cast<size_t>(thread_pool_size()));
@@ -1642,6 +1646,7 @@ MrfEpochStats<IdxT> mrf_e_step(const MrfInput& input, const MrfChunkGraph<IdxT>&
         double chunk_max = 0.0;
         std::int64_t chunk_n_changed = 0;
         std::int64_t chunk_n_above = 0;
+        std::int64_t chunk_n_above_core = 0;
         std::vector<double>& p_new = new_probs[static_cast<size_t>(worker)];
         std::vector<double>& nb_wt_buf = nb_weights[static_cast<size_t>(worker)];
         std::vector<IdxT>& nb_id_buf = nb_ids_scratch[static_cast<size_t>(worker)];
@@ -1722,18 +1727,24 @@ MrfEpochStats<IdxT> mrf_e_step(const MrfInput& input, const MrfChunkGraph<IdxT>&
             }
             if (mol_max > chunk_max) chunk_max = mol_max;
             if (mol_max > 1e-7) ++chunk_n_changed;
-            if (mol_max >= tolerance) ++chunk_n_above;
+            if (mol_max >= tolerance) {
+                ++chunk_n_above;
+                if (all_rows_core || chunk.core[static_cast<std::size_t>(i)])
+                    ++chunk_n_above_core;
+            }
         }
         const size_t chunk = static_cast<size_t>(begin / mol_chunk);
         chunk_max_diff[chunk] = chunk_max;
         chunk_changed[chunk] = chunk_n_changed;
         chunk_above_tol[chunk] = chunk_n_above;
+        chunk_above_tol_core[chunk] = chunk_n_above_core;
     });
 
     for (std::int64_t c = 0; c < n_chunks; ++c) {
         stats.max_diff = std::max(stats.max_diff, chunk_max_diff[static_cast<size_t>(c)]);
         stats.changed += chunk_changed[static_cast<size_t>(c)];
         stats.above_tol += chunk_above_tol[static_cast<size_t>(c)];
+        stats.above_tol_core += chunk_above_tol_core[static_cast<size_t>(c)];
     }
     return stats;
 }
@@ -2045,10 +2056,11 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
             }
             const MrfEpochStats<IdxT> stats = mrf_e_step<IdxT>(
                 *input, *chunk, exprs, n_clusters, options.cluster_mrf_weight,
-                options.cluster_tolerance, probs);
+                options.cluster_tolerance, all_rows_core, probs);
             total.max_diff = std::max(total.max_diff, stats.max_diff);
             total.changed += stats.changed;
             total.above_tol += stats.above_tol;
+            total.above_tol_core += stats.above_tol_core;
             const std::vector<std::uint8_t>* core = all_rows_core ? nullptr : &chunk->core;
             accumulate_profile_sums(*input, core, probs, n_clusters, &sums);
             if (!in_memory) {
@@ -2066,15 +2078,15 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         result.max_diffs.push_back(total.max_diff);
         result.change_fracs.push_back(static_cast<double>(total.changed) /
                                       static_cast<double>(std::max<std::int64_t>(1, n_core)));
-        result.above_tol_fracs.push_back(static_cast<double>(total.above_tol) /
-                                         static_cast<double>(std::max<std::int64_t>(1, n_core)));
+        const double above_tol_frac = static_cast<double>(total.above_tol_core) /
+                                      static_cast<double>(std::max<std::int64_t>(1, n_core));
+        result.above_tol_fracs.push_back(above_tol_frac);
         above_tol_counts.push_back(total.above_tol);
         if (options.log) {
             const double iter_seconds = seconds_since(iter_t0);
             spdlog::info("Profile iteration {}: max_diff={:.4f}, share_above_tol={:.2e}, "
                          "change_frac={:.4f}, {:.1f} s, {:.3f} GB read{}.",
-                         iter + 1, total.max_diff,
-                         static_cast<double>(total.above_tol) / static_cast<double>(n_core),
+                         iter + 1, total.max_diff, above_tol_frac,
                          static_cast<double>(total.changed) / static_cast<double>(n_core),
                          iter_seconds, static_cast<double>(iter_read_bytes) / 1e9,
                          graphs_in_memory ? " (graphs and inputs resident)" : "");
