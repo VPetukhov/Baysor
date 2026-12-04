@@ -895,6 +895,104 @@ TEST(MrfChunks, SeveralChunksDoNotDependOnThreadsOrProbabilityStorage) {
     }
 }
 
+TEST(MrfChunks, GraphStorageModesMatchAndReportTheNewIo) {
+    TempDir dir("mrf_graph_modes");
+    const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
+                                             /*halo_um=*/40.0, /*budget=*/300);
+    ChunkStore store(fixture.store);
+    std::vector<int> ids;
+    for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
+    ASSERT_GE(ids.size(), 2u);
+
+    auto run = [&](int graphs_in_memory, int probs_in_memory) {
+        ChunkFitOptions opts = mrf_fit_options(/*shared=*/true);
+        opts.profile_graphs_in_memory = graphs_in_memory;
+        opts.profile_probabilities_in_memory = probs_in_memory;
+        const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
+        const GlobalParams params =
+            read_global_params(chunk_component_params_path(fixture.store, 1));
+        EXPECT_TRUE(params.cluster_profiles.has_value());
+        std::vector<std::int32_t> labels;
+        for (int id : ids) {
+            const MoleculeData data = store.load_chunk(id);
+            const std::vector<std::int32_t> part =
+                read_labels(chunk_labels_path(fixture.store, id),
+                            static_cast<std::size_t>(data.n_molecules()));
+            labels.insert(labels.end(), part.begin(), part.end());
+        }
+        return std::make_tuple(
+            params.cluster_profiles ? params.cluster_profiles->steps
+                                    : std::vector<Eigen::MatrixXd>{},
+            labels, fit);
+    };
+
+    const auto [resident_trajectory, resident_labels, resident_fit] = run(1, 1);
+    const auto [file_trajectory, file_labels, file_fit] = run(0, 0);
+    expect_trajectory_bitwise(file_trajectory, resident_trajectory, "graph storage");
+    EXPECT_EQ(file_labels, resident_labels);
+    EXPECT_TRUE(resident_fit.profile_graphs_in_memory);
+    EXPECT_FALSE(file_fit.profile_graphs_in_memory);
+
+    // The per-iteration read model of the fallback: the compact fit graph and
+    // the MRF input once, plus the probability file read and write. It does
+    // not contain the phase-1 `.nbr` or `.mgraph`.
+    std::int64_t rows = 0;
+    std::int64_t graph_bytes = 0;
+    std::int64_t input_bytes = 0;
+    std::error_code ec;
+    for (const auto& chunk : file_fit.chunks) {
+        rows += chunk.rows;
+        graph_bytes += static_cast<std::int64_t>(std::filesystem::file_size(
+            chunk_mrf_fit_graph_path(fixture.store, chunk.chunk_id), ec));
+        input_bytes += static_cast<std::int64_t>(std::filesystem::file_size(
+            chunk_mrf_input_path(fixture.store, chunk.chunk_id), ec));
+    }
+    const std::int64_t probs_bytes = rows * 4 * static_cast<std::int64_t>(sizeof(float));
+    EXPECT_EQ(file_fit.profile_bytes_per_iteration,
+              graph_bytes + input_bytes + 2 * probs_bytes);
+    // Both the graphs and the probabilities stay resident: no EM-loop I/O.
+    EXPECT_EQ(resident_fit.profile_bytes_per_iteration, 0);
+}
+
+TEST(MrfChunks, ProfileAndNoiseLogEveryIterationWithoutVerbose) {
+    TempDir dir("mrf_iteration_log");
+    const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
+                                             /*halo_um=*/40.0, /*budget=*/300);
+    ChunkFitOptions opts = mrf_fit_options(/*shared=*/true);
+    opts.verbose = false;
+    opts.log = true;
+    opts.profile_graphs_in_memory = 0;
+    opts.profile_probabilities_in_memory = 0;
+
+    auto sink = std::make_shared<baysor_test::CapturingSink>();
+    ChunkComponentFit fit;
+    {
+        baysor_test::LoggerGuard guard(sink);
+        fit = fit_chunk_component(fixture.store, 1, opts);
+    }
+    const std::string logs = sink->data();
+    auto count = [&](const std::string& needle) {
+        std::size_t n = 0;
+        for (std::size_t at = logs.find(needle); at != std::string::npos;
+             at = logs.find(needle, at + needle.size())) {
+            ++n;
+        }
+        return n;
+    };
+    ASSERT_GT(fit.profile_iterations, 0);
+    ASSERT_EQ(fit.profile_above_tol_fracs.size(),
+              static_cast<std::size_t>(fit.profile_iterations));
+    EXPECT_EQ(fit.profile_above_tol_fracs.size(), fit.profile_max_diffs.size());
+    EXPECT_EQ(fit.profile_above_tol_fracs.size(), fit.profile_change_fracs.size());
+    ASSERT_FALSE(fit.chunks.empty());
+    ASSERT_GT(fit.chunks.front().iterations, 0);
+    EXPECT_EQ(count("Profile iteration "), static_cast<std::size_t>(fit.profile_iterations));
+    EXPECT_EQ(count("Noise iteration "),
+              static_cast<std::size_t>(fit.chunks.front().iterations));
+    EXPECT_NE(logs.find("MB read"), std::string::npos) << logs;
+    EXPECT_NE(logs.find("GB read"), std::string::npos) << logs;
+}
+
 TEST(MrfChunks, IndependentModeMatchesARunOnEveryChunk) {
     TempDir dir("mrf_independent");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,

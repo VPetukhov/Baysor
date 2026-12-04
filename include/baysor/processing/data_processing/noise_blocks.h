@@ -99,6 +99,9 @@ struct BlockNoiseFitOptions {
     int max_iters = 10000;
     double tolerance = 0.005;
     bool verbose = false;
+    /// Log one info line per EM iteration (the chunked fit sets this from the
+    /// run; the one-block monolith path keeps its historical log).
+    bool log = false;
     /// The exact 10 % and 90 % quantiles of the distances of the whole fit
     /// (the piece's histogram refinement). `fit_noise_probabilities()` passes
     /// its own; a block list has no other way to know them.

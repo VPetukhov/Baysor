@@ -68,6 +68,9 @@ std::string chunk_probabilities_path(const std::string& dir, int chunk_id);
 /// final cluster label of every row in the store's row order.
 std::string chunk_mrf_input_path(const std::string& dir, int chunk_id);
 std::string chunk_mrf_graph_path(const std::string& dir, int chunk_id);
+/// The filtered weighted clustering graph of the MRF fit, written once after
+/// the quantiles fix the thresholds (`chunk-<id>.mrfg`).
+std::string chunk_mrf_fit_graph_path(const std::string& dir, int chunk_id);
 std::string chunk_mrf_probabilities_path(const std::string& dir, int chunk_id);
 std::string chunk_labels_path(const std::string& dir, int chunk_id);
 /// `centres-<component>.bin` of a shared piece with several chunks: the
@@ -198,6 +201,9 @@ struct ChunkFitOptions {
     int probabilities_in_memory = -1;
     /// The same decision for the MRF probabilities.
     int profile_probabilities_in_memory = -1;
+    /// The same decision for the MRF filtered graph and inputs: -1 automatic,
+    /// 0 files, 1 resident across the EM iterations.
+    int profile_graphs_in_memory = -1;
     /// Bytes that must stay free for the rest of the fit when deciding.
     std::int64_t memory_reserve_bytes = 0;
     /// The run's `--memory-limit` (0 = none): the probabilities are kept in
@@ -244,11 +250,15 @@ struct ChunkComponentFit {
     double fit_seconds = 0.0;
     double profile_seconds = 0.0;
     bool profile_probabilities_in_memory = true;
+    bool profile_graphs_in_memory = true;
     int profile_iterations = 0;
     /// The MRF EM's convergence trace (max probability difference and the
     /// fraction of molecules changed per iteration), for the HTML report.
     std::vector<double> profile_max_diffs;
     std::vector<double> profile_change_fracs;
+    /// Per MRF iteration: share of core molecules whose confidence-weighted
+    /// probability change reached `cluster_tolerance` (the stop statistic).
+    std::vector<double> profile_above_tol_fracs;
     /// The piece's NCV colour fit (0 when the run skipped it).
     double ncv_seconds = 0.0;
     double ncv_anchor_seconds = 0.0;

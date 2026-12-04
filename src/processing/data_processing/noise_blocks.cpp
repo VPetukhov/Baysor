@@ -6,6 +6,7 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -313,6 +314,8 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
     // ------------------------------------------------------------- the EM
     int n_iters = options.max_iters;
     for (int iter = 0; iter < options.max_iters; ++iter) {
+        const auto iter_t0 = std::chrono::steady_clock::now();
+        std::int64_t iter_read_bytes = 0;
         double w1 = 0.0, wx1 = 0.0, wxx1 = 0.0;
         double w2 = 0.0, wx2 = 0.0, wxx2 = 0.0;
         double next_n1 = 0.0;
@@ -326,6 +329,7 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
                 probs = &memory[bi];
             } else {
                 read_noise_probabilities(block.probabilities_path(), n, &workspace);
+                iter_read_bytes += noise_probability_file_bytes(n);
                 probs = &workspace;
             }
 
@@ -388,6 +392,13 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
             std::abs(new_sigma2 - sigma2) / std::max(std::abs(sigma2), 1e-20),
         });
         result.diffs.push_back(param_diff);
+        if (options.log) {
+            const double iter_seconds = std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - iter_t0).count();
+            spdlog::info("Noise iteration {}: max_rel_change={:.4g}, {:.1f} s, {:.1f} MB read.",
+                         iter + 1, param_diff, iter_seconds,
+                         static_cast<double>(iter_read_bytes) / 1e6);
+        }
 
         mu1 = new_mu1;
         sigma1 = new_sigma1;
