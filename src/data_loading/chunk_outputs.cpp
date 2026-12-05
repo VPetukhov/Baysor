@@ -752,14 +752,27 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
 // The piece's files from the fragments
 // ============================================================================
 
-/// A buffered stream of the int32 stitch labels of one chunk.
+/// A buffered stream of the int32 stitch labels of one chunk. `fingerprint`
+/// (when non-zero) must be the stitch the file was written by.
 class FinStream {
 public:
-    explicit FinStream(const std::string& path) {
+    explicit FinStream(const std::string& path, std::uint64_t fingerprint = 0) {
         in_.open(path, std::ios::binary);
         if (!in_) throw std::runtime_error("chunk finalize: no '" + path + "'");
-        in_.seekg(32);  // the label header (see chunk_stitch.cpp)
-        if (!in_) throw std::runtime_error("chunk finalize: '" + path + "' is truncated");
+        // The label header (see chunk_stitch.cpp): magic, version, count, the
+        // stitch fingerprint.
+        std::array<char, 32> header{};
+        in_.read(header.data(), static_cast<std::streamsize>(header.size()));
+        static constexpr char kMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'L',
+                                            'A', 'B', 'E', 'L', '\0'};
+        std::uint64_t file_fingerprint = 0;
+        std::memcpy(&file_fingerprint, header.data() + 24, sizeof(file_fingerprint));
+        if (!in_ || std::memcmp(header.data(), kMagic, sizeof(kMagic)) != 0) {
+            throw std::runtime_error("chunk finalize: '" + path + "' is not a label file");
+        }
+        if (fingerprint != 0 && file_fingerprint != fingerprint) {
+            throw std::runtime_error("chunk finalize: '" + path + "' belongs to another stitch");
+        }
         buffer_.resize(kBlock);
     }
     std::int32_t next() {
@@ -1333,8 +1346,9 @@ public:
     enum class Kind { Counts, Expected };
 
     ChunkStreamMatrixRows(const std::string& dir, std::vector<ChunkStreamCellRange> ranges,
-                          int n_genes, Kind kind)
-        : dir_(dir), ranges_(std::move(ranges)), n_genes_(n_genes), kind_(kind) {}
+                          int n_genes, Kind kind, std::uint64_t stitch_fingerprint)
+        : dir_(dir), ranges_(std::move(ranges)), n_genes_(n_genes), kind_(kind),
+          stitch_fingerprint_(stitch_fingerprint) {}
 
     bool next() override {
         while (row_at_ == rows_.size()) {
@@ -1356,7 +1370,7 @@ private:
         if (kind_ == Kind::Counts) {
             std::vector<std::unordered_map<std::int32_t, float>> counts(
                 static_cast<std::size_t>(range.n_cells));
-            FinStream fin(chunk_fin_path(dir_, range.chunk_id));
+            FinStream fin(chunk_fin_path(dir_, range.chunk_id), stitch_fingerprint_);
             ChunkRowStream store(
                 (fs::path(dir_) / ("chunk-" + std::to_string(range.chunk_id) + ".mol")).string());
             const std::int32_t first = range.first_cell;
@@ -1402,7 +1416,7 @@ private:
         std::vector<ChunkSegExpected> expected;
         read_chunk_seg_expected(chunk_seg_path(dir_, range.chunk_id), &seg_meta, &expected);
         const std::vector<std::int32_t> map =
-            read_chunk_map(dir_, range.chunk_id, seg_meta.n_cells);
+            read_chunk_map(dir_, range.chunk_id, seg_meta.n_cells, stitch_fingerprint_);
         std::size_t at = 0;
         std::map<std::int32_t, float> merged;
         for (int ci = 0; ci < seg_meta.n_cells; ++ci) {
@@ -1429,6 +1443,7 @@ private:
     std::vector<ChunkStreamCellRange> ranges_;
     int n_genes_ = 0;
     Kind kind_ = Kind::Counts;
+    std::uint64_t stitch_fingerprint_ = 0;
     std::size_t range_at_ = 0;
     std::size_t row_at_ = 0;
     std::vector<CountMatrixRow> rows_;
@@ -1441,6 +1456,7 @@ void write_count_matrices(const std::string& dir, const ChunkStoreComponent& com
                           const std::vector<std::string>& qc_flags,
                           const ChunkFinalizeOptions& options, int n_cells) {
     const int n_genes = static_cast<int>(component.gene_names.size());
+    const std::uint64_t stitch_fingerprint = stitched_fingerprint(dir, component.id);
     std::vector<ChunkStreamCellRange> ranges;
     std::int64_t counts_nnz = 0, expected_nnz = 0;
     for (const auto& chunk : chunks) {
@@ -1451,15 +1467,18 @@ void write_count_matrices(const std::string& dir, const ChunkStoreComponent& com
     }
     bool has_expected = false;
     if (!chunks.empty()) {
-        has_expected = chunks.front().expected > 0;
+        const ChunkSegMeta first = read_chunk_seg_meta(chunk_seg_path(dir, chunks.front().chunk_id));
+        has_expected = (first.flags & kSegHasExpectedCounts) != 0;
     }
     auto counts_rows = [&]() {
         return std::make_unique<ChunkStreamMatrixRows>(dir, ranges, n_genes,
-                                                       ChunkStreamMatrixRows::Kind::Counts);
+                                                       ChunkStreamMatrixRows::Kind::Counts,
+                                                       stitch_fingerprint);
     };
     auto expected_rows = [&]() {
         return std::make_unique<ChunkStreamMatrixRows>(dir, ranges, n_genes,
-                                                       ChunkStreamMatrixRows::Kind::Expected);
+                                                       ChunkStreamMatrixRows::Kind::Expected,
+                                                       stitch_fingerprint);
     };
     std::vector<std::string> names(static_cast<std::size_t>(n_cells));
     for (int i = 0; i < n_cells; ++i) {
