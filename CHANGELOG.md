@@ -61,13 +61,18 @@ All notable changes to the C++ line of Baysor are documented here.
   and writes one label per store row (`chunk-<id>.fin`) and the kept cell of
   every local cell (`chunk-<id>.map`) plus `stitch.json` with the diagnostics.
   Each chunk is finalised once more with the final labels: today's cell
-  statistics, QC inputs, polygons, count rows and expected-count rows for the
-  cells it keeps (fragments in `<store>/final/`), and the piece's files are
-  assembled from the fragments — the molecule table streams the chunks in
-  input row order, the count rows follow the cells, a cell's expected rows are
-  summed over its versions and the polygons are merged. A piece of one chunk
-  (`--chunks-force`) writes today's output stage directly and is byte-identical
-  to the monolith (molecule table, cell stats, polygons and the count matrix).
+  statistics, QC inputs, polygons and the non-zero counts of the cells it
+  keeps (the cell records and the polygons in `<store>/final/`). The piece's
+  files then follow from the chunk files directly — the molecule table streams
+  the chunks in input row order, the cell table streams the cell records in
+  cell order a block at a time, the count matrix and the expected layer are
+  rebuilt once from `chunk-<id>.fin` with the store's gene column and from the
+  `.seg` expected-count block (each cell's rows belong to exactly one chunk,
+  its keeper, and the finalisation records each chunk's non-zero count so the
+  10x layout is sized before the first row), and the polygons are merged. A
+  piece of one chunk (`--chunks-force`) writes today's output stage directly
+  and is byte-identical to the monolith (molecule table, cell stats, polygons
+  and the count matrix).
   Datasets of several pieces write each piece into `components/<id>/` and merge
   them like split runs; a piece below the budget in a partly chunked dataset
   goes through the same path as a single chunk. `run_info.json` gets a chunks
@@ -113,9 +118,23 @@ All notable changes to the C++ line of Baysor are documented here.
   the segmentation. Their distance is now recomputed over the core rows of all
   chunks of the piece and replaces the phase-1 value before the quantiles and
   the fit; `fits.json` records their number (`far_distances`).
-- `--resume` keeps a matching stitch and the finalisation fragments of every
+- `--resume` keeps a matching stitch and the finalised cell records of every
   chunk as well as the finished `.seg` files; a completed run removes the
   chunk scratch unless `--keep-scratch` is given.
+- A chunked run's finalisation spends nearly all of its time in the boundary
+  estimation, which runs once per chunk and once per z layer and sorts the
+  chunk's rows by x and builds two k-d trees over them in every call: at 6 M
+  rows it costs 7.7 µs/row against 3 µs at 0.8 M, because the arrays stop
+  fitting in cache. The per-call work it does not need is gone (the second
+  per-cell split, the two coordinate copies that fed the bounding-box scan,
+  an allocation of one int per cell label just to find the maximum, and the
+  admixture test that was repeated on every filtering iteration): −24 % of the
+  stage per row, and the finalisation of the audit crop falls from 4.5 to
+  3.6 µs/row. The cell table and the count matrices no longer go through
+  per-chunk fragments and a k-way merge (13–14 GB of extra writes on the whole
+  kidney), and the polygon and cell-table merges hold one block instead of a
+  piece: dissolving the parquet reader's pre-buffering and returning Arrow's
+  pool per file takes the kidney's 2.44 GiB polygon merge apart.
 - A chunk's halo no longer holds molecules of another tissue piece: every
   piece is segmented on its own rows, exactly like a separate run.
 - `--chunk-size` on a dataset with one large and one small piece now plans the

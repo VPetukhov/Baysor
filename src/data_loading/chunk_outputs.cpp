@@ -1368,7 +1368,11 @@ private:
         rows_.clear();
         rows_.reserve(static_cast<std::size_t>(range.n_cells));
         if (kind_ == Kind::Counts) {
-            std::vector<std::unordered_map<std::int32_t, float>> counts(
+            // One (gene, 1) pair per molecule of the cells this chunk keeps;
+            // the pairs are sorted and summed per cell afterwards. An 8-byte
+            // pair is what the matrix costs anyway, so the accumulator is the
+            // size of the chunk's non-zeros, not of a hash table over them.
+            std::vector<std::vector<std::pair<std::int32_t, float>>> counts(
                 static_cast<std::size_t>(range.n_cells));
             FinStream fin(chunk_fin_path(dir_, range.chunk_id), stitch_fingerprint_);
             ChunkRowStream store(
@@ -1380,19 +1384,20 @@ private:
                 if (cell < first || cell > last) continue;
                 const int gene = store.row().gene;
                 if (gene > 0 && gene <= n_genes_) {
-                    counts[static_cast<std::size_t>(cell - first)][gene - 1] += 1.0f;
+                    counts[static_cast<std::size_t>(cell - first)].emplace_back(gene - 1, 1.0f);
                 }
             }
-            std::vector<std::pair<std::int32_t, float>> entries;
             for (int i = 0; i < range.n_cells; ++i) {
-                const auto& genes = counts[static_cast<std::size_t>(i)];
-                entries.assign(genes.begin(), genes.end());
+                auto& entries = counts[static_cast<std::size_t>(i)];
                 std::sort(entries.begin(), entries.end());
                 CountMatrixRow row;
                 row.cell = first + i;
-                row.genes.reserve(entries.size());
-                row.values.reserve(entries.size());
-                for (const auto& [gene, value] : entries) {
+                for (std::size_t k = 0; k < entries.size();) {
+                    const std::int32_t gene = entries[k].first;
+                    float value = entries[k].second;
+                    for (++k; k < entries.size() && entries[k].first == gene; ++k) {
+                        value += entries[k].second;
+                    }
                     row.genes.push_back(gene);
                     row.values.push_back(value);
                 }
