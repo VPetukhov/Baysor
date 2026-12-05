@@ -26,6 +26,7 @@
 #include "baysor/data_loading/components.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/utils/options.h"
+#include "baysor/utils/resource_estimate.h"
 #include <arrow/api.h>
 #include <arrow/io/api.h>
 #include <parquet/arrow/writer.h>
@@ -997,6 +998,48 @@ TEST(ChunksStore, AteraRoundTripEqualsTheMonolithLoader) {
 // BAYSOR_CHUNK_SLACK_DIR set every plan is dumped for the report's table:
 // `slack_<slide>_T<T>M_f<f>.plan` (labels, cores, halo molecules) and a JSON
 // summary of the chunk counts and the largest predicted peak.
+// The free-space check of the chunk store: the full scratch estimate (the same
+// number the dry run prints), the error when the directory is too small, and
+// the terms this series added (the gene side file, the two fit caches, the
+// streamed finalisation outputs).
+TEST(ChunksStore, ScratchEstimateCoversTheWholeRun) {
+    TempDir dir;
+    const ChunkPlan plan = plan_from_table(dir, "estimate.csv", synthetic_table(true, true));
+    std::int64_t rows = 0;
+    for (const auto& c : plan.chunks) rows += c.core_molecules + c.halo_molecules;
+    ASSERT_GT(rows, 0);
+    const std::int64_t record = 41;
+    const std::int64_t chunks = static_cast<std::int64_t>(plan.chunks.size());
+    // The plan's estimate is the dry run's full component-wise estimate.
+    EXPECT_EQ(estimated_scratch_bytes(plan, record, /*expected_counts=*/false),
+              chunk_scratch_bytes(rows, static_cast<int>(chunks), record, kScratchEdgesPerRow,
+                                  /*expected_counts=*/false));
+    const std::int64_t store_only = rows * record;
+    const std::int64_t full = estimated_scratch_bytes(plan, record, false);
+    EXPECT_GT(full, store_only + rows * 4);              // the gene side file
+    EXPECT_GT(full, store_only + rows * (rows > 0 ? 1 : 0) * 0 + rows * 10 * 2);  // the caches
+    // The expected-count layer adds rows x 13 B.
+    EXPECT_EQ(estimated_scratch_bytes(plan, record, true) -
+              estimated_scratch_bytes(plan, record, false), rows * 13);
+    // The fit caches and the .seg records are the large per-row terms: the
+    // estimate is at least the store plus 100 B/row beyond the headers.
+    EXPECT_GT(full, rows * (record + 100));
+    // A directory with less free space than the estimate stops the store with
+    // the estimate and the free space in the message.
+    bool threw = false;
+    try {
+        ensure_scratch_space(dir.path.string(), full * 2, full * 2 - 1);
+    } catch (const std::runtime_error& e) {
+        threw = true;
+        const std::string text = e.what();
+        EXPECT_NE(text.find("the store needs about"), std::string::npos) << text;
+        EXPECT_NE(text.find("--chunk-scratch"), std::string::npos) << text;
+    }
+    EXPECT_TRUE(threw);
+    // Enough space passes.
+    EXPECT_NO_THROW(ensure_scratch_space(dir.path.string(), 1024, 4096));
+}
+
 TEST(ChunksPlanner, SlackTargetsOnTheStudySlides) {
     struct Cell {
         const char* fixture;

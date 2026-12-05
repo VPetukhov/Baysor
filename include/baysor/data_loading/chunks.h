@@ -610,6 +610,9 @@ struct ChunkScanSpec {
     /// Accumulate the exact stored rows, boxes and bins of every prior cell
     /// (`ChunkComponentTable::prior_geometry`); needs `plan_grid`.
     bool need_prior_cells = false;
+    /// The run writes the expected-count layer (the store's free-space check
+    /// counts the `.seg` expected block).
+    bool expected_counts = false;
     const ChunkGrid* plan_grid = nullptr;
 };
 
@@ -807,9 +810,24 @@ extern const char kChunkGeneMagic[12];
 constexpr std::int64_t kChunkGeneHeaderBytes = 24;
 constexpr std::int32_t kChunkGeneVersion = 1;
 
-/// The estimated scratch bytes of a plan: every core and halo row of the
-/// conservative grid halo at `record_bytes`, plus a header per chunk.
-std::int64_t estimated_scratch_bytes(const ChunkPlan& plan, std::int64_t record_bytes);
+/// Stop with a clear error when the scratch directory cannot hold
+/// `need_bytes`. `available_override` (test-only) replaces the free space the
+/// filesystem reports.
+void ensure_scratch_space(const std::string& dir, std::int64_t need_bytes,
+                          std::int64_t available_override = -1);
+
+/// The estimated scratch bytes of a plan: the full component-wise estimate of
+/// `chunk_scratch_bytes()` (the store, the phase-1 and fit files, the
+/// segmentation and the finalisation streams) for every core and halo row of
+/// the conservative grid halo. The free-space check before the store and the
+/// dry run therefore quote the same number.
+std::int64_t estimated_scratch_bytes(const ChunkPlan& plan, std::int64_t record_bytes,
+                                     bool expected_counts);
+
+/// Edges of the unfiltered graph per molecule for the scratch estimate: about
+/// 3 for the measured whole-slide graphs (2-D Delaunay and the measured 3-D
+/// Atera slide); a denser 3-D kNN graph can reach 6.
+constexpr double kScratchEdgesPerRow = 3.1;
 
 /// A readable one-line summary of the prior-cell counts of a plan, for the log,
 /// the dry run and the report; empty when the plan has no prior-cell data.

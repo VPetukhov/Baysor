@@ -377,12 +377,35 @@ std::int64_t chunk_scratch_bytes(std::int64_t rows, int n_chunks, std::int64_t r
                                  double edges_per_row, bool expected_counts) {
     const std::int64_t edges = static_cast<std::int64_t>(
         static_cast<double>(rows) * edges_per_row + 0.5);
-    std::int64_t bytes = rows * record_bytes;           // .mol store
-    bytes += (rows + edges) * 17;                       // .nbr: 17 B per row and per edge
-    bytes += edges * 16;                                // .mgraph: 16 B per edge
-    bytes += rows * 40;                                 // fits + segmentation intermediates
-    bytes += rows * (expected_counts ? 20 : 4);         // finalisation fragments
-    bytes += static_cast<std::int64_t>(n_chunks) * 512 + 1048576;  // file headers
+    const std::int64_t half_edges = 2 * edges;
+    // Every file a chunked run leaves in the scratch directory at its peak
+    // (the finalisation runs before the fit files and the store are removed):
+    // the store, the phase-1 distance/edge files, the two adjacency files, the
+    // fits' caches (the noise graph and the filtered MRF graph), the per-row
+    // intermediates of the fits and of the segmentation, and the streams the
+    // finalisation writes (the stitch labels and the cells/polygon fragments;
+    // the count matrices are written straight into the piece's output, not
+    // into the scratch). A file-mode fit's probability files are smaller than
+    // the caches and are released before the segmentation.
+    std::int64_t bytes = rows * (record_bytes + 4);   // .mol records + .gene side file
+    bytes += (rows + edges) * 17;                     // .nbr: 17 B per row and per edge
+    bytes += edges * 16;                              // .mgraph: the graph stage's adjacency
+    // The half lists of the two caches (.nzg, .mrfg): a 4 B id per half-edge,
+    // one unit-weight bit per 64 of them and a double for the quarter of the
+    // edges that do not weigh exactly 1.0 (the measured whole-slide Atera
+    // graphs: 6-9 %, so a quarter is the conservative case).
+    constexpr std::int64_t kHalfEdgeBytes = 4 + 8 / 8 + 8 / 4;
+    bytes += rows * 10 + half_edges * kHalfEdgeBytes;  // .nzg: distances, flags, half list
+    bytes += rows * 5 + half_edges * kHalfEdgeBytes;   // .mrfg: core, offsets, half list
+    bytes += rows * (8 + 12 + 4);                     // .conf, .mrf input, .labels
+    bytes += rows * 32;                               // .seg molecule records
+    if (expected_counts) bytes += rows * 13;          // .seg expected-count block
+    bytes += rows * 4;                                // .fin stitch labels
+    // The cell map and the finalisation's cells and polygon fragments: 2.2 kB
+    // per cell on the measured 25.1 M crop (42 k cells).
+    const std::int64_t cells = rows / 600 + static_cast<std::int64_t>(n_chunks);
+    bytes += cells * (4 + 2304);                      // .map, final/<chunk>.*
+    bytes += static_cast<std::int64_t>(n_chunks) * 4096 + 1048576;  // file headers
     return bytes;
 }
 

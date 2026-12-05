@@ -3608,11 +3608,14 @@ std::string chunk_file_name(int id) { return "chunk-" + std::to_string(id) + ".m
 const char kChunkGeneMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'G', 'E',
                                   'N', 'E', 'S', '\0'};
 
-std::int64_t estimated_scratch_bytes(const ChunkPlan& plan, std::int64_t record_bytes) {
+std::int64_t estimated_scratch_bytes(const ChunkPlan& plan, std::int64_t record_bytes,
+                                     bool expected_counts) {
     std::int64_t rows = 0;
     for (const auto& c : plan.chunks) rows += c.core_molecules + c.halo_molecules;
-    return rows * record_bytes + static_cast<std::int64_t>(plan.chunks.size()) * kChunkHeaderBytes +
-           1048576;
+    // The same full estimate the dry run prints (`chunk_scratch_bytes`): the
+    // store alone would pass a disk that the fits and the finalisation fill.
+    return chunk_scratch_bytes(rows, static_cast<int>(plan.chunks.size()), record_bytes,
+                               kScratchEdgesPerRow, expected_counts);
 }
 
 std::string chunk_gene_path(const std::string& dir, int chunk_id) {
@@ -3630,6 +3633,23 @@ void remove_chunk_store(const std::string& dir) {
             (entry.path().extension() == ".mol" || entry.path().extension() == ".gene")) {
             fs::remove(entry.path(), ec);
         }
+    }
+}
+
+void ensure_scratch_space(const std::string& dir, std::int64_t need_bytes,
+                          std::int64_t available_override) {
+    std::int64_t available = available_override;
+    if (available < 0) {
+        std::error_code ec;
+        const fs::space_info space = fs::space(dir, ec);
+        if (ec) return;
+        available = static_cast<std::int64_t>(space.available);
+    }
+    if (available < need_bytes) {
+        throw std::runtime_error(
+            "chunk store: the scratch directory '" + dir + "' has " +
+            format_bytes(static_cast<double>(available)) + " free, the store needs about " +
+            format_bytes(static_cast<double>(need_bytes)) + " (--chunk-scratch, --keep-scratch)");
     }
 }
 
@@ -3666,14 +3686,8 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     meta.grid.ny = plan.grid.ny;
     meta.map = plan.map;
 
-    const std::int64_t estimate = estimated_scratch_bytes(plan, meta.record_bytes);
-    const fs::space_info space = fs::space(dir, ec);
-    if (!ec && static_cast<std::int64_t>(space.available) < estimate) {
-        throw std::runtime_error(
-            "chunk store: the scratch directory '" + dir + "' has " +
-            format_bytes(static_cast<double>(space.available)) + " free, the store needs about " +
-            format_bytes(static_cast<double>(estimate)) + " (--chunk-scratch, --keep-scratch)");
-    }
+    ensure_scratch_space(dir, estimated_scratch_bytes(plan, meta.record_bytes,
+                                                      spec.expected_counts));
 
     // Gene/prior lookups of every chunked component.
     struct Lookup {

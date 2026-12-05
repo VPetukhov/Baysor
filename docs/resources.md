@@ -638,7 +638,11 @@ stay independent.
   prior numbering), so loading a chunk gives a `MoleculeData` equal to the
   monolith loader restricted to its rows. Per-chunk write buffers are bounded
   (4096 rows each, 1,000,000 rows in total); the free space is checked before
-  the first byte is written. The store goes to `--chunk-scratch` (default
+  the first byte is written. The check uses the same full scratch estimate as
+  the dry run (`chunk_scratch_bytes()`: the store with its gene column, the
+  phase-1 and fit files, the segmentation and the finalisation streams), so a
+  run stops with the estimate and the free space in the message instead of
+  filling the disk in the fits. The store goes to `--chunk-scratch` (default
   `<output>/chunks`) and is kept: the chunk segmentation reads it, and it is
   the input of the stitching step. `--chunks-run-monolith` removes it (and the
   fit scratch) after the monolith run unless `--keep-scratch` is given.

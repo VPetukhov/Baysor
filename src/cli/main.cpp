@@ -633,6 +633,7 @@ static ChunkStoreMeta store_chunks(
     spec.min_molecules_per_segment = opts.prior.min_molecules_per_segment;
     spec.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
     spec.need_prior_counts = opts.prior.type == PriorInputType::Column;
+    spec.expected_counts = opts.segmentation.expected_counts;
     const std::string dir = opts.chunks.scratch.empty()
         ? (std::filesystem::path(output) / "chunks").string()
         : opts.chunks.scratch;
@@ -2815,11 +2816,6 @@ static std::int64_t store_record_bytes(const std::string& input, const RunOption
     }
 }
 
-/// Edges of the unfiltered graph per molecule for the scratch estimate:
-/// about 3 for the measured whole-slide graphs (2-D Delaunay and the
-/// measured 3-D Atera slide); a denser 3-D kNN graph can reach 6.
-constexpr double kScratchEdgesPerRow = 3.1;
-
 static int dry_run(
     const std::string& coordinates,
     RunOptions& opts,
@@ -2915,10 +2911,10 @@ static int dry_run(
                 const std::string prior_line = chunk_prior_cells_summary(chunks.plan);
                 if (!prior_line.empty()) std::cout << prior_line << "\n";
                 for (const auto& line : format_chunk_table(chunks.plan)) std::cout << line << "\n";
-                // Every scratch file a chunked run writes: the `.mol` store,
-                // the phase-1 `.nbr` and `.mgraph` files, the fits' and the
-                // segmentation's per-row intermediates and the finalisation
-                // fragments.
+                // Every scratch file a chunked run writes (the store with its
+                // gene side file, the phase-1 and fit files, the segmentation
+                // and the finalisation streams): the same estimate the store's
+                // free-space check uses.
                 std::int64_t rows = 0;
                 for (const auto& c : chunks.plan.chunks) {
                     rows += c.core_molecules + c.halo_molecules;
@@ -2934,8 +2930,9 @@ static int dry_run(
                           })->predicted_peak_bytes);
                 std::cout << "Chunk scratch: about " << format_bytes(static_cast<double>(scratch))
                           << " for " << chunks.plan.chunks.size() << " chunk file(s): the .mol "
-                             "store, the phase-1 .nbr and .mgraph files, and the fits, "
-                             "segmentation and finalisation intermediates; "
+                             "store with its gene side file, the phase-1 .nbr, .mgraph and the "
+                             "fits' .nzg/.mrfg caches, the segmentation's .seg files and the "
+                             "finalisation's cells and polygon streams; "
                              "the largest chunk is predicted to peak at "
                           << format_bytes(chunk_peak) << ".\n"
                           << "A run above the chunk cap writes the store under "
