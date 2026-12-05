@@ -52,20 +52,8 @@ double seconds_since(const clock_type::time_point& t0) {
     return std::chrono::duration<double>(clock_type::now() - t0).count();
 }
 
-/// The process's high-water RSS (`VmHWM`), 0 when it cannot be read. A wrapper
-/// that resets VmHWM at every chunk start reads this as the chunk's peak.
-std::int64_t process_peak_rss_bytes() {
-    std::ifstream in("/proc/self/status");
-    std::string line;
-    while (std::getline(in, line)) {
-        if (line.rfind("VmHWM:", 0) != 0) continue;
-        std::istringstream values(line.substr(6));
-        std::int64_t kb = 0;
-        values >> kb;
-        if (!values.fail() && kb > 0) return kb * 1024;
-    }
-    return 0;
-}
+// The true process peak (`process_peak_rss_bytes`): the largest RSS so far,
+/// including the peaks the stage trace's VmHWM resets cleared.
 
 /// `BAYSOR_CHUNK_MEM_TRACE=1`: log the process peak RSS after each stage of a
 /// chunk (the runner's memory report; VmHWM, so a value that does not grow

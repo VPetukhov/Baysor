@@ -422,6 +422,26 @@ std::int64_t process_high_water_rss_bytes() {
     return 0;
 }
 
+namespace {
+/// The largest RSS the process reached, across every VmHWM reset of the stage
+/// trace: VmHWM alone forgets the peaks a reset cleared.
+std::int64_t g_true_peak_rss_bytes = 0;
+}  // namespace
+
+std::int64_t process_peak_rss_bytes() {
+    const std::int64_t current = process_high_water_rss_bytes();
+    g_true_peak_rss_bytes = std::max(g_true_peak_rss_bytes, current);
+    return g_true_peak_rss_bytes;
+}
+
+bool reset_process_high_water_rss() {
+    process_peak_rss_bytes();  // remember the peak the reset is about to clear
+    std::ofstream clear("/proc/self/clear_refs");
+    if (!clear) return false;
+    clear << "5";
+    return static_cast<bool>(clear);
+}
+
 bool MemoryStage::enabled() {
     static const bool on = std::getenv("BAYSOR_CHUNK_MEM_TRACE") != nullptr;
     return on;
@@ -432,8 +452,9 @@ MemoryStage::MemoryStage(std::string name, int piece, int chunk, std::int64_t ro
     if (!enabled()) return;
     open_ = true;
     // The peak since the previous stage ended (or since the start): the gaps
-    // between stages are part of the run's peak too.
-    gap_peak_ = process_high_water_rss_bytes();
+    // between stages are part of the run's peak too. `process_peak_rss_bytes`
+    // keeps the run's true peak over every reset.
+    gap_peak_ = process_peak_rss_bytes();
     // "5" resets the high-water RSS to the current RSS (Linux >= 4.0).
     std::ofstream clear("/proc/self/clear_refs");
     if (clear) clear << "5";
@@ -446,7 +467,7 @@ MemoryStage::~MemoryStage() { end(); }
 void MemoryStage::end() {
     if (!open_) return;
     open_ = false;
-    const std::int64_t peak = process_high_water_rss_bytes();
+    const std::int64_t peak = process_peak_rss_bytes();
     spdlog::info("Memory stage '{}' (piece {}, chunk {}, {} rows): peak RSS {} B ({}), "
                  "start RSS {} B, peak before the stage {} B.", name_, piece_, chunk_, rows_, peak,
                  format_bytes(static_cast<double>(peak)), start_rss_, gap_peak_);

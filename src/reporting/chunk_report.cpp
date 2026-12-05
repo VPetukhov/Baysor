@@ -935,6 +935,10 @@ std::string split_section_html(const ChunkStoreMeta& meta, const ChunkedReportIn
                                         "thresholds, MRF profiles and NCV model per piece)"
                                       : "fitted independently for every chunk"});
     if (inputs.memory_limit > 0) rows.push_back({"Memory limit", format_bytes(static_cast<double>(inputs.memory_limit))});
+    if (inputs.peak_rss_bytes > 0) {
+        rows.push_back({"Run peak RSS", format_bytes(static_cast<double>(inputs.peak_rss_bytes)) +
+                                              " (the whole process, report included)"});
+    }
     if (total_core > 0 && weight > 1.0 + 1e-9) {
         std::snprintf(buf, sizeof buf, "%s of %s molecules (one in %.2f, weighted in the maps)",
                       format_count(static_cast<std::int64_t>(sample_rows)).c_str(),

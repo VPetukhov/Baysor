@@ -174,6 +174,8 @@ struct ChunkedReportInputs {
     int confidence_nn_id = 0;
     bool shared_parameters = true;
     std::int64_t memory_limit = 0;
+    /// The run's true process peak (the report states it; 0 = unknown).
+    std::int64_t peak_rss_bytes = 0;
     std::int64_t sample_stride = 1;
     std::vector<std::string> notes;
     ReportSettings settings;

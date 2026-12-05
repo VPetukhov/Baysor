@@ -2684,7 +2684,7 @@ static int run_chunked_run(
         // finalisation's freed pages are returned first, so the stage does
         // not inherit its peak.
         release_free_heap();
-        reset_high_water_rss();
+        reset_process_high_water_rss();
         MemoryStage report_stage("report", 0, 0, total_core_molecules);
         try {
             ChunkedReportInputs ri;
@@ -2735,10 +2735,16 @@ static int run_chunked_run(
     } else {
         // One piece: its outputs are the top-level files.
         write_run_info(out_paths.run_info, cli_cmd, n_threads, coordinates, opts.prior,
-                       {{"chunks", chunks}});
+                       {{"chunks", chunks},
+                        {"peak_rss_bytes", run_peak_rss_bytes()}});
         spdlog::info("Results of the piece saved to '{}' in {} style ({} cells).", args.output,
                      to_string(args.output_style), format_count(total_cells));
     }
+    // The true peak of the whole process: every stage was measured with the
+    // trace's VmHWM resets, which forget the earlier peaks, so this line (and
+    // run_info.json) is the run's own answer, not a stage's.
+    spdlog::info("Run peak RSS {} (true process peak, report and merges included).",
+                 format_bytes(static_cast<double>(run_peak_rss_bytes())));
     set_stage("finishing");
     if (!opts.chunks.keep_scratch) {
         remove_chunk_segments(scratch_dir);
@@ -2995,6 +3001,16 @@ static int dry_run(
                 const std::string prior_line = chunk_prior_cells_summary(chunks.plan);
                 if (!prior_line.empty()) std::cout << prior_line << "\n";
                 for (const auto& line : format_chunk_table(chunks.plan)) std::cout << line << "\n";
+                {
+                    std::int64_t piece_cells = 0;
+                    for (const auto& c : chunks.plan.chunks) piece_cells += c.predicted_cells_init;
+                    const std::int64_t core = chunks.plan.chunked_molecules();
+                    const std::int64_t stride = report_sample_stride_for(
+                        static_cast<double>(opts.chunks.memory_limit), core, piece_cells);
+                    const std::int64_t sample = (core + stride - 1) / stride;
+                    std::cout << chunk_piece_wide_summary(core, piece_cells, sample)
+                              << "\n";
+                }
                 // Every scratch file a chunked run writes (the store with its
                 // gene side file, the phase-1 and fit files, the segmentation
                 // and the finalisation streams): the same estimate the store's
