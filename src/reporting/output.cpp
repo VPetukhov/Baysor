@@ -1308,6 +1308,73 @@ void save_cell_stat_df_parquet(const Eigen::MatrixXd& stats,
     write_parquet_table(make_table(fields, arrays), path);
 }
 
+void save_cell_stats_rows(CellStatsRowSource& rows, const std::vector<std::string>& col_names,
+                          OutputStyle style, const std::string& path) {
+    // The row-group layout of save_cell_stat_df_parquet: parquet's arrow writer
+    // splits a table into record batches of this many rows.
+    constexpr std::size_t kBatchRows = 65536;
+    write_file_atomically(path, [&](const std::string& tmp) {
+        if (style != OutputStyle::Parquet) {
+            std::ofstream f(tmp);
+            if (!f) throw std::runtime_error("save_cell_stat_df: cannot open " + tmp);
+            f << "cell";
+            for (const auto& c : col_names) f << ',' << c;
+            f << ",qc_flags\n";
+            std::vector<CellStatsTableRow> block;
+            while (rows.next(&block, kBatchRows)) {
+                for (const auto& row : block) {
+                    f << row.name;
+                    for (double v : row.values) f << ',' << v;
+                    f << ',' << row.qc_flags << '\n';
+                }
+            }
+            close_checked(f, tmp);
+            return;
+        }
+        std::vector<std::shared_ptr<arrow::Field>> fields;
+        fields.push_back(arrow::field("cell", arrow::utf8()));
+        for (const auto& name : col_names) fields.push_back(arrow::field(name, arrow::float64()));
+        fields.push_back(arrow::field("qc_flags", arrow::utf8()));
+        const auto schema = std::make_shared<arrow::Schema>(fields);
+        auto sink = arrow_unwrap(arrow::io::FileOutputStream::Open(tmp), "Open parquet output");
+        auto writer = arrow_unwrap(
+            parquet::arrow::FileWriter::Open(*schema, arrow::default_memory_pool(), sink),
+            "Open parquet writer");
+        std::vector<CellStatsTableRow> block;
+        while (rows.next(&block, kBatchRows)) {
+            std::vector<std::string> names;
+            std::vector<std::string> flags;
+            std::vector<std::vector<double>> columns(col_names.size());
+            names.reserve(block.size());
+            flags.reserve(block.size());
+            for (std::size_t c = 0; c < col_names.size(); ++c) {
+                columns[c].reserve(block.size());
+            }
+            for (const auto& row : block) {
+                if (row.values.size() != col_names.size()) {
+                    throw std::runtime_error("cell stats: a row has " +
+                                             std::to_string(row.values.size()) + " values for " +
+                                             std::to_string(col_names.size()) + " columns");
+                }
+                names.push_back(row.name);
+                flags.push_back(row.qc_flags);
+                for (std::size_t c = 0; c < col_names.size(); ++c) {
+                    columns[c].push_back(row.values[c]);
+                }
+            }
+            std::vector<std::shared_ptr<arrow::Array>> arrays;
+            arrays.push_back(build_string_array(names));
+            for (auto& column : columns) arrays.push_back(build_double_array(column));
+            arrays.push_back(build_string_array(flags));
+            const auto batch = arrow::RecordBatch::Make(
+                schema, static_cast<std::int64_t>(block.size()), arrays);
+            arrow_check(writer->WriteRecordBatch(*batch), "Write parquet table");
+        }
+        arrow_check(writer->Close(), "Close parquet writer");
+        arrow_check(sink->Close(), "Close parquet output");
+    });
+}
+
 // ============================================================================
 // save_matrix_to_tsv
 // ============================================================================

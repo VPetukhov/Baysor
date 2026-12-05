@@ -58,6 +58,12 @@ struct ChunkFinalizeChunk {
     std::int64_t rows = 0;
     int local_cells = 0;
     int n_kept = 0;
+    /// The first final cell this chunk keeps; its cells are `n_kept`
+    /// consecutive ids from here.
+    std::int32_t first_cell = 0;
+    /// The non-zeros of its cell-stats rows in the count matrix and in the
+    /// expected layer (the piece's totals must be known before the first row
+    /// of either matrix is written).
     std::int64_t counts = 0;
     std::int64_t expected = 0;
     bool skipped = false;      ///< its fragments were kept (--resume)
@@ -88,8 +94,6 @@ ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
 /// Where the fragments of a chunk live.
 std::string chunk_final_dir(const std::string& dir);
 std::string chunk_final_cells_path(const std::string& dir, int chunk_id);
-std::string chunk_final_counts_path(const std::string& dir, int chunk_id);
-std::string chunk_final_expected_path(const std::string& dir, int chunk_id);
 std::string chunk_final_marker_path(const std::string& dir, int chunk_id);
 
 /// Remove the finalisation fragments and their markers.

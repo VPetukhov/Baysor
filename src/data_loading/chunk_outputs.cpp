@@ -56,10 +56,6 @@ constexpr std::int32_t kFinalVersion = 1;
 
 constexpr char kCellsMagic[16] = {'B', 'A', 'Y', 'S', 'O', 'R', 'F', 'C',
                                   'E', 'L', 'L', 'S', '\0', '\0', '\0', '\0'};
-constexpr char kCountsMagic[16] = {'B', 'A', 'Y', 'S', 'O', 'R', 'F', 'C',
-                                   'N', 'T', '\0', '\0', '\0', '\0', '\0', '\0'};
-constexpr char kExpectedMagic[16] = {'B', 'A', 'Y', 'S', 'O', 'R', 'F',
-                                     'E', 'X', 'P', '\0', '\0', '\0', '\0', '\0', '\0'};
 constexpr std::int64_t kFragmentHeaderBytes = 48;
 
 struct FragmentHeader {
@@ -198,191 +194,60 @@ void write_cells_fragment(const std::string& path, const std::vector<FinalCell>&
     w.finish();
 }
 
-std::vector<FinalCell> read_cells_fragment(const std::string& path, std::uint64_t fingerprint) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) throw std::runtime_error("chunk finalize: no '" + path + "'");
-    const FragmentHeader header = parse_fragment_header(in, kCellsMagic, path);
-    if (header.fingerprint != fingerprint) {
-        throw std::runtime_error("chunk finalize: '" + path + "' belongs to another stitch");
-    }
-    std::vector<FinalCell> cells(static_cast<std::size_t>(header.n_cells));
-    for (auto& c : cells) {
-        auto get = [&](void* p, std::size_t n) {
-            in.read(static_cast<char*>(p), static_cast<std::streamsize>(n));
-            if (!in) throw std::runtime_error("chunk finalize: '" + path + "' is truncated");
-        };
-        get(&c.global, sizeof(c.global));
-        get(&c.x, sizeof(c.x));
-        get(&c.y, sizeof(c.y));
-        get(&c.z, sizeof(c.z));
-        get(&c.n_transcripts, sizeof(c.n_transcripts));
-        get(&c.area, sizeof(c.area));
-        get(&c.density, sizeof(c.density));
-        get(&c.elongation, sizeof(c.elongation));
-        get(&c.avg_confidence, sizeof(c.avg_confidence));
-        get(&c.avg_assignment_confidence, sizeof(c.avg_assignment_confidence));
-        get(&c.max_cluster_frac, sizeof(c.max_cluster_frac));
-        get(&c.lifespan, sizeof(c.lifespan));
-        get(&c.cluster, sizeof(c.cluster));
-        get(&c.second_cluster_count, sizeof(c.second_cluster_count));
-        std::int32_t n_prior = 0;
-        get(&n_prior, sizeof(n_prior));
-        if (n_prior < 0 || n_prior > (1 << 20)) {
-            throw std::runtime_error("chunk finalize: '" + path + "' has a bad cell record");
-        }
-        c.prior_counts.resize(static_cast<std::size_t>(n_prior));
-        for (auto& [label, count] : c.prior_counts) {
-            get(&label, sizeof(label));
-            get(&count, sizeof(count));
-        }
-    }
-    return cells;
-}
-
-using MatrixRow = std::pair<std::int32_t, std::vector<std::pair<std::int32_t, float>>>;
-
-void write_matrix_fragment(const std::string& path, const char* magic,
-                           const std::vector<MatrixRow>& rows, std::int64_t entries, int n_genes,
-                           std::uint64_t fingerprint) {
-    FragmentHeader header;
-    header.n_cells = static_cast<std::int32_t>(rows.size());
-    header.n_genes = n_genes;
-    header.entries = entries;
-    header.fingerprint = fingerprint;
-    BinWriter w(path, magic, header);
-    for (const auto& [cell, row] : rows) {
-        w.pod(cell);
-        const std::int32_t n = static_cast<std::int32_t>(row.size());
-        w.pod(n);
-        for (const auto& [gene, value] : row) {
-            w.pod(gene);
-            w.pod(value);
-        }
-    }
-    w.finish();
-}
-
-/// Reads one matrix fragment record at a time (cell-major order).
-class MatrixFragment {
+/// Reads the cell records of one `final-<id>.cells` fragment one at a time, so
+/// the piece's cell table is never held in memory.
+class CellFragmentReader {
 public:
-    MatrixFragment(const std::string& path, const char* magic, std::uint64_t fingerprint) {
+    CellFragmentReader(const std::string& path, std::uint64_t fingerprint) : path_(path) {
         in_.open(path, std::ios::binary);
         if (!in_) throw std::runtime_error("chunk finalize: no '" + path + "'");
-        header_ = parse_fragment_header(in_, magic, path);
+        header_ = parse_fragment_header(in_, kCellsMagic, path);
         if (header_.fingerprint != fingerprint) {
             throw std::runtime_error("chunk finalize: '" + path + "' belongs to another stitch");
         }
     }
 
-    bool next() {
+    bool next(FinalCell* cell) {
         if (rows_read_ >= header_.n_cells) return false;
-        in_.read(reinterpret_cast<char*>(&cell_), sizeof(cell_));
-        std::int32_t n = 0;
-        in_.read(reinterpret_cast<char*>(&n), sizeof(n));
-        if (!in_ || n < 0 || n > header_.n_genes) {
-            throw std::runtime_error("chunk finalize: a matrix fragment is truncated");
+        auto get = [&](void* p, std::size_t n) {
+            in_.read(static_cast<char*>(p), static_cast<std::streamsize>(n));
+            if (!in_) throw std::runtime_error("chunk finalize: '" + path_ + "' is truncated");
+        };
+        get(&cell->global, sizeof(cell->global));
+        get(&cell->x, sizeof(cell->x));
+        get(&cell->y, sizeof(cell->y));
+        get(&cell->z, sizeof(cell->z));
+        get(&cell->n_transcripts, sizeof(cell->n_transcripts));
+        get(&cell->area, sizeof(cell->area));
+        get(&cell->density, sizeof(cell->density));
+        get(&cell->elongation, sizeof(cell->elongation));
+        get(&cell->avg_confidence, sizeof(cell->avg_confidence));
+        get(&cell->avg_assignment_confidence, sizeof(cell->avg_assignment_confidence));
+        get(&cell->max_cluster_frac, sizeof(cell->max_cluster_frac));
+        get(&cell->lifespan, sizeof(cell->lifespan));
+        get(&cell->cluster, sizeof(cell->cluster));
+        get(&cell->second_cluster_count, sizeof(cell->second_cluster_count));
+        std::int32_t n_prior = 0;
+        get(&n_prior, sizeof(n_prior));
+        if (n_prior < 0 || n_prior > (1 << 20)) {
+            throw std::runtime_error("chunk finalize: '" + path_ + "' has a bad cell record");
         }
-        genes_.resize(static_cast<std::size_t>(n));
-        values_.resize(static_cast<std::size_t>(n));
-        for (std::int32_t i = 0; i < n; ++i) {
-            in_.read(reinterpret_cast<char*>(&genes_[static_cast<std::size_t>(i)]),
-                     sizeof(std::int32_t));
-            in_.read(reinterpret_cast<char*>(&values_[static_cast<std::size_t>(i)]), sizeof(float));
+        cell->prior_counts.resize(static_cast<std::size_t>(n_prior));
+        for (auto& [label, count] : cell->prior_counts) {
+            get(&label, sizeof(label));
+            get(&count, sizeof(count));
         }
-        if (!in_) throw std::runtime_error("chunk finalize: a matrix fragment is truncated");
         ++rows_read_;
         return true;
     }
 
-    std::int32_t cell() const { return cell_; }
-    const std::vector<std::int32_t>& genes() const { return genes_; }
-    const std::vector<float>& values() const { return values_; }
     std::int32_t n_cells() const { return header_.n_cells; }
 
 private:
+    std::string path_;
     std::ifstream in_;
     FragmentHeader header_;
-    std::int32_t cell_ = 0;
     std::int32_t rows_read_ = 0;
-    std::vector<std::int32_t> genes_;
-    std::vector<float> values_;
-};
-
-/// The rows of one piece's count (or expected-count) fragments, merged in cell
-/// order. `sum` combines the rows of several versions of a cell (expected
-/// counts); without it the last row wins, as the dense merge did. One row per
-/// source is held at a time, so the merge costs a few gene rows, not a piece's
-/// matrix.
-class FragmentCountMatrixRows : public CountMatrixRowSource {
-public:
-    FragmentCountMatrixRows(const std::string& dir, const std::vector<int>& chunk_ids,
-                       const char* magic, const std::vector<std::uint64_t>& fingerprints,
-                       bool sum) : sum_(sum) {
-        readers_.reserve(chunk_ids.size());
-        for (std::size_t i = 0; i < chunk_ids.size(); ++i) {
-            readers_.push_back(std::make_unique<MatrixFragment>(
-                std::string(magic) == std::string(kCountsMagic)
-                    ? chunk_final_counts_path(dir, chunk_ids[i])
-                    : chunk_final_expected_path(dir, chunk_ids[i]),
-                magic, fingerprints[i]));
-            if (readers_.back()->next()) {
-                heap_.push(Item{readers_.back()->cell(), static_cast<int>(i)});
-            }
-        }
-    }
-
-    bool next() override {
-        if (heap_.empty()) return false;
-        const std::int32_t cell = heap_.top().cell;
-        struct Active {
-            int reader = 0;
-            std::vector<std::int32_t> genes;
-            std::vector<float> values;
-        };
-        std::vector<Active> active;
-        while (!heap_.empty() && heap_.top().cell == cell) {
-            const int r = heap_.top().reader;
-            heap_.pop();
-            MatrixFragment& fragment = *readers_[static_cast<std::size_t>(r)];
-            active.push_back(Active{r, fragment.genes(), fragment.values()});
-            if (fragment.next()) heap_.push(Item{fragment.cell(), r});
-        }
-        std::sort(active.begin(), active.end(),
-                  [](const Active& a, const Active& b) { return a.reader < b.reader; });
-        std::map<std::int32_t, float> merged;
-        for (const auto& fragment : active) {
-            for (std::size_t i = 0; i < fragment.genes.size(); ++i) {
-                if (sum_) {
-                    merged[fragment.genes[i]] += fragment.values[i];
-                } else {
-                    merged[fragment.genes[i]] = fragment.values[i];
-                }
-            }
-        }
-        row_.cell = cell;
-        row_.genes.clear();
-        row_.values.clear();
-        row_.genes.reserve(merged.size());
-        row_.values.reserve(merged.size());
-        for (const auto& [gene, value] : merged) {
-            row_.genes.push_back(gene);
-            row_.values.push_back(value);
-        }
-        return true;
-    }
-
-    const CountMatrixRow& row() const override { return row_; }
-
-private:
-    struct Item {
-        std::int32_t cell = 0;
-        int reader = 0;
-        bool operator>(const Item& other) const { return cell > other.cell; }
-    };
-    bool sum_ = false;
-    std::vector<std::unique_ptr<MatrixFragment>> readers_;
-    std::priority_queue<Item, std::vector<Item>, std::greater<Item>> heap_;
-    CountMatrixRow row_;
 };
 
 // ============================================================================
@@ -615,15 +480,14 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
             std::ifstream f(marker);
             const nlohmann::json j = nlohmann::json::parse(f);
             if (j.value("fingerprint", std::uint64_t{0}) == fingerprint &&
-                fs::exists(chunk_final_cells_path(dir, chunk.id)) &&
-                fs::exists(chunk_final_counts_path(dir, chunk.id)) &&
-                fs::exists(chunk_final_expected_path(dir, chunk.id))) {
+                fs::exists(chunk_final_cells_path(dir, chunk.id))) {
                 out->skipped = true;
                 if (options.log) {
                     spdlog::info("Chunk {}/{}: finalised by an earlier run ({} cells), kept.",
                                  chunk.local_id, n_chunks, j.value("n_kept", 0));
                 }
                 out->n_kept = j.value("n_kept", 0);
+                out->first_cell = j.value("first_cell", std::int32_t{0});
                 out->counts = j.value("counts", std::int64_t{0});
                 out->expected = j.value("expected", std::int64_t{0});
                 FinalChunkStats stats;
@@ -739,50 +603,40 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
     }
     write_cells_fragment(chunk_final_cells_path(dir, chunk.id), cells, n_genes, fingerprint);
 
-    // The count rows of the cells this chunk keeps.
-    std::vector<MatrixRow> count_rows;
+    // The count matrix rows of the cells this chunk keeps: only their sizes are
+    // recorded here. The rows themselves are written once, straight from the
+    // chunk streams, after every chunk has told the piece how many non-zeros
+    // its matrix has (chunk_counts_rows below).
     std::int64_t count_entries = 0;
-    count_rows.reserve(static_cast<std::size_t>(m));
     for (int i = 0; i < m; ++i) {
         std::unordered_map<std::int32_t, float> counts;
         for (const NarrowMoleculeIndex mol : ids_by_cell[static_cast<std::size_t>(i)]) {
             const int g = data.gene[static_cast<std::size_t>(mol)];
             if (g > 0 && g <= n_genes) counts[g - 1] += 1.0f;
         }
-        std::vector<std::pair<std::int32_t, float>> row;
-        row.reserve(counts.size());
-        for (const auto& [gene, value] : counts) row.emplace_back(gene, value);
-        std::sort(row.begin(), row.end());
-        count_entries += static_cast<std::int64_t>(row.size());
-        count_rows.emplace_back(g_first + i, std::move(row));
+        count_entries += static_cast<std::int64_t>(counts.size());
     }
-    write_matrix_fragment(chunk_final_counts_path(dir, chunk.id), kCountsMagic, count_rows,
-                          count_entries, n_genes, fingerprint);
     out->counts = count_entries;
 
-    // The expected rows of every version of this chunk (a non-kept version's
-    // mass is summed into the kept cell by the merge).
-    std::vector<MatrixRow> expected_rows;
+    // The expected rows of the versions this chunk keeps, one gene row at a
+    // time (only their sizes are recorded).
     std::int64_t expected_entries = 0;
     if (seg.has_expected_counts()) {
-        expected_rows.reserve(static_cast<std::size_t>(seg.n_cells));
         std::size_t at = 0;
+        std::map<std::int32_t, float> merged;
         for (int ci = 0; ci < seg.n_cells; ++ci) {
-            std::vector<std::pair<std::int32_t, float>> row;
+            merged.clear();
             while (at < seg.expected.size() &&
                    seg.expected[at].cell == static_cast<std::int32_t>(ci + 1)) {
-                row.emplace_back(seg.expected[at].gene, seg.expected[at].weight);
+                merged[seg.expected[at].gene] += seg.expected[at].weight;
                 ++at;
             }
-            const std::int32_t g = map[static_cast<std::size_t>(ci)];
-            if (g <= 0) continue;
-            expected_entries += static_cast<std::int64_t>(row.size());
-            expected_rows.emplace_back(g, std::move(row));
+            if (map[static_cast<std::size_t>(ci)] <= 0) continue;
+            expected_entries += static_cast<std::int64_t>(merged.size());
         }
     }
-    write_matrix_fragment(chunk_final_expected_path(dir, chunk.id), kExpectedMagic, expected_rows,
-                          expected_entries, n_genes, fingerprint);
     out->expected = expected_entries;
+    out->first_cell = g_first;
 
     FinalChunkStats stats;
     for (std::size_t i = 0; i < fin.size(); ++i) {
@@ -805,8 +659,6 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
     std::vector<int>().swap(mol_cluster);
     std::vector<CellStatsRow>().swap(rows);
     std::vector<FinalCell>().swap(cells);
-    std::vector<MatrixRow>().swap(count_rows);
-    std::vector<MatrixRow>().swap(expected_rows);
     release_free_heap();
 
     // The polygons of the cells this chunk keeps. Molecules with another
@@ -1215,143 +1067,378 @@ void write_molecule_table(const std::string& dir, const ChunkStoreMeta& meta,
                  format_count(rows));
 }
 
-/// The piece's cell stats: the chunks' cell rows in cell order, the QC flags
-/// with the piece's prior totals.
-std::vector<std::string> write_cell_stats(const std::string& dir,
-                                          const ChunkStoreMeta& meta,
-                                          const ChunkStoreComponent& component,
-                                          const std::vector<int>& chunk_ids,
-                                          const std::map<int, long long>& prior_totals,
-                                          const ChunkFinalizeOptions& options,
-                                          int n_cells,
-                                          QcFlagSummary* qc_out = nullptr) {
-    const ChunkSegMeta first = read_chunk_seg_meta(chunk_seg_path(dir, chunk_ids.front()));
-    const bool has_z = component.is_3d;
-    const bool has_cluster = (first.flags & kSegHasCellCluster) != 0;
-    const bool has_ac = (first.flags & kSegHasAssignmentConfidence) != 0;
-    const bool has_clmol = (first.flags & kSegHasCluster) != 0 ||
-                           (meta.flags & kChunkHasCluster) != 0;
-    const bool has_lspan = (first.flags & kSegHasLifespan) != 0;
-    std::vector<std::string> col_names = {"x", "y"};
-    if (has_z) col_names.push_back("z");
-    if (has_cluster) col_names.push_back("cluster");
-    col_names.push_back("n_transcripts");
-    col_names.push_back("density");
-    col_names.push_back("elongation");
-    col_names.push_back("area");
-    col_names.push_back("avg_confidence");
-    if (has_ac) col_names.push_back("avg_assignment_confidence");
-    if (has_clmol) col_names.push_back("max_cluster_frac");
-    if (has_lspan) col_names.push_back("lifespan");
-    std::unordered_map<std::string, int> at;
-    for (int i = 0; i < static_cast<int>(col_names.size()); ++i) at[col_names[i]] = i;
+/// The piece's cell-stats columns: which of them the run has, in the order of
+/// the run's own table.
+struct CellStatColumns {
+    std::vector<std::string> names;
+    bool has_z = false;
+    bool has_cluster = false;
+    bool has_ac = false;
+    bool has_clmol = false;
+    bool has_lspan = false;
+};
 
-    Eigen::MatrixXd stats(n_cells, static_cast<int>(col_names.size()));
-    stats.fill(std::numeric_limits<double>::quiet_NaN());
-    std::vector<QcCellStats> qc_cells(static_cast<std::size_t>(n_cells));
-    std::vector<char> seen(static_cast<std::size_t>(n_cells), 0);
-    const std::uint64_t piece_fingerprint =
-        piece_final_fingerprint(stitched_fingerprint(dir, component.id), options);
-    for (int id : chunk_ids) {
-        std::ifstream marker_in(chunk_final_marker_path(dir, id));
-        nlohmann::json marker;
-        marker_in >> marker;
-        if (marker.value("piece_fingerprint", std::uint64_t{0}) != piece_fingerprint) {
-            throw std::runtime_error("chunk finalize: the fragments of chunk " +
-                                     std::to_string(id) + " are of another run");
-        }
-        const std::uint64_t chunk_fingerprint = marker.value("fingerprint", std::uint64_t{0});
-        for (const FinalCell& cell : read_cells_fragment(chunk_final_cells_path(dir, id),
-                                                         chunk_fingerprint)) {
-            if (cell.global < 1 || cell.global > n_cells) {
-                throw std::runtime_error("chunk finalize: a cell id is out of range");
-            }
-            const int ci = cell.global - 1;
-            if (seen[static_cast<std::size_t>(ci)]) {
-                throw std::runtime_error("chunk finalize: cell " + std::to_string(cell.global) +
-                                         " appears twice");
-            }
-            seen[static_cast<std::size_t>(ci)] = 1;
-            stats(ci, at["x"]) = cell.x;
-            stats(ci, at["y"]) = cell.y;
-            if (has_z) stats(ci, at["z"]) = cell.z;
-            if (has_cluster) stats(ci, at["cluster"]) = cell.cluster;
-            stats(ci, at["n_transcripts"]) = static_cast<double>(cell.n_transcripts);
-            stats(ci, at["avg_confidence"]) = cell.avg_confidence;
-            if (has_ac) stats(ci, at["avg_assignment_confidence"]) = cell.avg_assignment_confidence;
-            if (has_lspan) stats(ci, at["lifespan"]) = cell.lifespan;
-            if (cell.n_transcripts > 2) {
-                stats(ci, at["area"]) = cell.area;
-                stats(ci, at["density"]) = cell.density;
-                stats(ci, at["elongation"]) = cell.elongation;
-            }
-            if (has_clmol) stats(ci, at["max_cluster_frac"]) = cell.max_cluster_frac;
-            QcCellStats& qc = qc_cells[static_cast<std::size_t>(ci)];
-            qc.n_transcripts = static_cast<int>(cell.n_transcripts);
-            qc.second_cluster_count = cell.second_cluster_count;
-            if (has_ac) qc.avg_assignment_confidence = cell.avg_assignment_confidence;
-            for (const auto& [label, count] : cell.prior_counts) {
-                qc.prior_counts.emplace_back(label, count);
-            }
-        }
-    }
-    const int missing = static_cast<int>(std::count(seen.begin(), seen.end(), 0));
-    if (missing > 0) {
-        throw std::runtime_error("chunk finalize: " + std::to_string(missing) +
-                                 " cells have no fragment; the stitch and the finalisation are "
-                                 "out of step");
-    }
-    QcFlagSummary qc_summary;
-    const std::vector<std::string> qc_flags =
-        compute_qc_flags(qc_cells, prior_totals, &qc_summary);
-    if (qc_out) *qc_out = qc_summary;
-    spdlog::info("QC flags: {}/{} cells flagged", qc_summary.n_flagged_cells, qc_summary.n_cells);
-    std::vector<std::string> names(static_cast<std::size_t>(n_cells));
-    for (int i = 0; i < n_cells; ++i) names[static_cast<std::size_t>(i)] = "cell_" + std::to_string(i + 1);
-    if (options.output_style == OutputStyle::Parquet) {
-        save_cell_stat_df_parquet(stats, names, col_names, options.paths.cell_stats, &qc_flags);
-    } else {
-        save_cell_stat_df(stats, names, col_names, options.paths.cell_stats, &qc_flags);
-    }
-    return qc_flags;
+CellStatColumns cell_stat_columns(const ChunkSegMeta& first, const ChunkStoreMeta& meta,
+                                  bool is_3d) {
+    CellStatColumns out;
+    out.has_z = is_3d;
+    out.has_cluster = (first.flags & kSegHasCellCluster) != 0;
+    out.has_ac = (first.flags & kSegHasAssignmentConfidence) != 0;
+    out.has_clmol = (first.flags & kSegHasCluster) != 0 || (meta.flags & kChunkHasCluster) != 0;
+    out.has_lspan = (first.flags & kSegHasLifespan) != 0;
+    out.names = {"x", "y"};
+    if (out.has_z) out.names.push_back("z");
+    if (out.has_cluster) out.names.push_back("cluster");
+    out.names.push_back("n_transcripts");
+    out.names.push_back("density");
+    out.names.push_back("elongation");
+    out.names.push_back("area");
+    out.names.push_back("avg_confidence");
+    if (out.has_ac) out.names.push_back("avg_assignment_confidence");
+    if (out.has_clmol) out.names.push_back("max_cluster_frac");
+    if (out.has_lspan) out.names.push_back("lifespan");
+    return out;
 }
 
-/// The piece's count matrix and expected layer from the chunks' fragments.
-void write_count_matrices(const std::string& dir, const ChunkStoreComponent& component,
-                          const std::vector<int>& chunk_ids, const std::vector<std::string>& qc_flags,
-                          const ChunkFinalizeOptions& options, int n_cells) {
-    const int n_genes = static_cast<int>(component.gene_names.size());
+/// One pass over the chunks' `.cells` fragments, in cell order. Checks that
+/// every cell of the piece appears exactly once; collects the per-label
+/// molecule sums the QC rule's fallback needs when `collect_sums` is set.
+class ChunkCellRows {
+public:
+    ChunkCellRows(const std::string& dir, const std::vector<int>& chunk_ids,
+                  std::uint64_t piece_fingerprint, int n_cells, bool collect_sums)
+        : dir_(dir), chunk_ids_(chunk_ids), piece_fingerprint_(piece_fingerprint),
+          n_cells_(n_cells), collect_sums_(collect_sums) {}
+
+    /// The next cell, or false at the end (after `finish()`).
+    bool next(FinalCell* cell) {
+        while (true) {
+            if (reader_) {
+                if (reader_->next(cell)) {
+                    if (cell->global != expected_next_) {
+                        throw std::runtime_error(
+                            "chunk finalize: the fragments hold cell " +
+                            std::to_string(cell->global) + " where cell " +
+                            std::to_string(expected_next_) + " belongs");
+                    }
+                    ++expected_next_;
+                    if (collect_sums_) {
+                        for (const auto& [label, count] : cell->prior_counts) {
+                            if (label > 0 && count > 0) label_sums_[label] += count;
+                        }
+                    }
+                    return true;
+                }
+                reader_.reset();
+            }
+            if (chunk_at_ >= chunk_ids_.size()) return false;
+            const int id = chunk_ids_[chunk_at_++];
+            std::ifstream marker_in(chunk_final_marker_path(dir_, id));
+            nlohmann::json marker;
+            marker_in >> marker;
+            if (marker.value("piece_fingerprint", std::uint64_t{0}) != piece_fingerprint_) {
+                throw std::runtime_error("chunk finalize: the fragments of chunk " +
+                                         std::to_string(id) + " are of another run");
+            }
+            reader_ = std::make_unique<CellFragmentReader>(
+                chunk_final_cells_path(dir_, id), marker.value("fingerprint", std::uint64_t{0}));
+        }
+    }
+
+    /// Validates that the fragments covered every cell of the piece.
+    void finish() const {
+        if (expected_next_ != n_cells_ + 1) {
+            throw std::runtime_error("chunk finalize: " +
+                                     std::to_string(n_cells_ + 1 - expected_next_) +
+                                     " cells have no fragment; the stitch and the finalisation "
+                                     "are out of step");
+        }
+    }
+
+    const std::map<int, long long>& label_sums() const { return label_sums_; }
+
+private:
+    std::string dir_;
+    const std::vector<int>& chunk_ids_;
+    std::uint64_t piece_fingerprint_ = 0;
+    int n_cells_ = 0;
+    bool collect_sums_ = false;
+    std::size_t chunk_at_ = 0;
+    std::unique_ptr<CellFragmentReader> reader_;
+    std::int32_t expected_next_ = 1;
+    std::map<int, long long> label_sums_;
+};
+
+/// The piece's cell stats as a streaming row source: the rows are built from
+/// the `.cells` fragments one block at a time, so the merge holds a block of
+/// cells, not the piece's table.
+class ChunkCellStatsRows : public CellStatsRowSource {
+public:
+    ChunkCellStatsRows(const std::string& dir, const std::vector<int>& chunk_ids,
+                       std::uint64_t piece_fingerprint, int n_cells,
+                       const CellStatColumns& columns, const std::map<int, long long>& totals,
+                       const std::map<int, long long>& label_sums, QcFlagSummary* qc,
+                       std::vector<std::string>* flags)
+        : columns_(columns), totals_(totals), label_sums_(label_sums), qc_(qc), flags_(flags),
+          rows_(dir, chunk_ids, piece_fingerprint, n_cells, /*collect_sums=*/false) {
+        if (qc_) qc_->n_cells = n_cells;
+        if (flags_) flags_->reserve(static_cast<std::size_t>(n_cells));
+    }
+
+    bool next(std::vector<CellStatsTableRow>* out, std::size_t max_rows) override {
+        out->clear();
+        while (out->size() < max_rows) {
+            FinalCell cell;
+            if (!rows_.next(&cell)) {
+                rows_.finish();
+                return !out->empty();
+            }
+            out->push_back(make_row(cell));
+            if (qc_) count_flags(out->back().qc_flags);
+            if (flags_) flags_->push_back(out->back().qc_flags);
+        }
+        return true;
+    }
+
+private:
+    CellStatsTableRow make_row(const FinalCell& cell) const {
+        CellStatsTableRow row;
+        row.name = "cell_" + std::to_string(cell.global);
+        // Every column starts at NaN, as the run's matrix does; a cell with two
+        // molecules has no hull metrics.
+        row.values.assign(columns_.names.size(), std::numeric_limits<double>::quiet_NaN());
+        QcCellStats qc;
+        qc.n_transcripts = static_cast<int>(cell.n_transcripts);
+        qc.second_cluster_count = cell.second_cluster_count;
+        if (columns_.has_ac) qc.avg_assignment_confidence = cell.avg_assignment_confidence;
+        qc.prior_counts = cell.prior_counts;
+        std::size_t at = 0;
+        row.values[at++] = cell.x;
+        row.values[at++] = cell.y;
+        if (columns_.has_z) row.values[at++] = cell.z;
+        if (columns_.has_cluster) row.values[at++] = cell.cluster;
+        row.values[at++] = static_cast<double>(cell.n_transcripts);
+        if (cell.n_transcripts > 2) {
+            row.values[at++] = cell.density;
+            row.values[at++] = cell.elongation;
+            row.values[at++] = cell.area;
+        } else {
+            at += 3;
+        }
+        row.values[at++] = cell.avg_confidence;
+        if (columns_.has_ac) row.values[at++] = cell.avg_assignment_confidence;
+        if (columns_.has_clmol) row.values[at++] = cell.max_cluster_frac;
+        if (columns_.has_lspan) row.values[at++] = cell.lifespan;
+        row.qc_flags = qc_flag_string(qc_flags_of_cell(qc, totals_));
+        return row;
+    }
+
+    void count_flags(const std::string& flags) {
+        if (flags.empty()) return;
+        ++qc_->n_flagged_cells;
+        std::size_t from = 0;
+        while (from <= flags.size()) {
+            const std::size_t at = flags.find(kQcSeparator, from);
+            const std::string flag = flags.substr(
+                from, at == std::string::npos ? std::string::npos : at - from);
+            if (!flag.empty()) ++qc_->per_flag[flag];
+            if (at == std::string::npos) break;
+            from = at + 1;
+        }
+    }
+
+    const CellStatColumns& columns_;
+    const std::map<int, long long>& totals_;
+    const std::map<int, long long>& label_sums_;
+    QcFlagSummary* qc_ = nullptr;
+    std::vector<std::string>* flags_ = nullptr;
+    ChunkCellRows rows_;
+};
+
+/// The piece's cell stats: the chunks' cell rows in cell order, the QC flags
+/// with the piece's prior totals. The table is streamed: the fragments are
+/// walked twice (once for the QC rule's label fallback, once for the rows) and
+/// the writer holds one block of cells.
+void write_cell_stats(const std::string& dir, const ChunkStoreMeta& meta,
+                      const ChunkStoreComponent& component, const std::vector<int>& chunk_ids,
+                      const std::map<int, long long>& prior_totals,
+                      const ChunkFinalizeOptions& options, int n_cells, QcFlagSummary* qc_out,
+                      std::vector<std::string>* flags_out) {
+    const ChunkSegMeta first = read_chunk_seg_meta(chunk_seg_path(dir, chunk_ids.front()));
+    const CellStatColumns columns = cell_stat_columns(first, meta, component.is_3d);
     const std::uint64_t piece_fingerprint =
         piece_final_fingerprint(stitched_fingerprint(dir, component.id), options);
-    std::vector<std::uint64_t> fingerprints;
-    fingerprints.reserve(chunk_ids.size());
-    for (int id : chunk_ids) {
-        std::ifstream marker_in(chunk_final_marker_path(dir, id));
-        nlohmann::json marker;
-        marker_in >> marker;
-        if (marker.value("piece_fingerprint", std::uint64_t{0}) != piece_fingerprint) {
-            throw std::runtime_error("chunk finalize: the fragments of chunk " +
-                                     std::to_string(id) + " are of another run");
+
+    // The QC rule compares a cell's prior labels with the piece's label totals:
+    // collect the cells' own sums for the labels the core rows do not cover.
+    std::map<int, long long> label_sums;
+    {
+        ChunkCellRows cells(dir, chunk_ids, piece_fingerprint, n_cells, /*collect_sums=*/true);
+        FinalCell cell;
+        while (cells.next(&cell)) {
         }
-        fingerprints.push_back(marker.value("fingerprint", std::uint64_t{0}));
+        cells.finish();
+        label_sums = cells.label_sums();
+    }
+    const std::map<int, long long> totals = qc_prior_label_totals(label_sums, prior_totals);
+    QcFlagSummary qc_summary;
+    qc_summary.n_cells = n_cells;
+    ChunkCellStatsRows rows(dir, chunk_ids, piece_fingerprint, n_cells, columns, totals, label_sums,
+                            qc_out ? &qc_summary : nullptr, flags_out);
+    save_cell_stats_rows(rows, columns.names, options.output_style, options.paths.cell_stats);
+    if (qc_out) *qc_out = qc_summary;
+    spdlog::info("QC flags: {}/{} cells flagged", qc_summary.n_flagged_cells, n_cells);
+}
+
+// ============================================================================
+// The piece's count matrices, straight from the chunk streams
+// ============================================================================
+
+/// One chunk's kept cells: the range of final cell ids it owns (they are
+/// consecutive) and the number of non-zeros its rows have.
+struct ChunkStreamCellRange {
+    int chunk_id = 0;
+    std::int32_t first_cell = 0;
+    int n_cells = 0;
+};
+
+/// The rows of the piece's count (or expected-count) matrix, rebuilt from the
+/// chunk streams and written once: the finalisation records only how many
+/// non-zeros each of its cells has (the 10x layout needs the total before the
+/// first row), the rows themselves come from `chunk-<id>.fin` plus the store's
+/// gene column, or from the `.seg` expected-count block.
+class ChunkStreamMatrixRows : public CountMatrixRowSource {
+public:
+    enum class Kind { Counts, Expected };
+
+    ChunkStreamMatrixRows(const std::string& dir, std::vector<ChunkStreamCellRange> ranges,
+                          int n_genes, Kind kind)
+        : dir_(dir), ranges_(std::move(ranges)), n_genes_(n_genes), kind_(kind) {}
+
+    bool next() override {
+        while (row_at_ == rows_.size()) {
+            if (range_at_ >= ranges_.size()) return false;
+            load_range(ranges_[range_at_++]);
+            row_at_ = 0;
+            if (rows_.empty()) continue;
+        }
+        row_ = rows_[row_at_++];
+        return true;
+    }
+
+    const CountMatrixRow& row() const override { return row_; }
+
+private:
+    void load_range(const ChunkStreamCellRange& range) {
+        rows_.clear();
+        rows_.reserve(static_cast<std::size_t>(range.n_cells));
+        if (kind_ == Kind::Counts) {
+            std::vector<std::unordered_map<std::int32_t, float>> counts(
+                static_cast<std::size_t>(range.n_cells));
+            FinStream fin(chunk_fin_path(dir_, range.chunk_id));
+            ChunkRowStream store(
+                (fs::path(dir_) / ("chunk-" + std::to_string(range.chunk_id) + ".mol")).string());
+            const std::int32_t first = range.first_cell;
+            const std::int32_t last = range.first_cell + range.n_cells - 1;
+            while (store.next()) {
+                const std::int32_t cell = fin.next();
+                if (cell < first || cell > last) continue;
+                const int gene = store.row().gene;
+                if (gene > 0 && gene <= n_genes_) {
+                    counts[static_cast<std::size_t>(cell - first)][gene - 1] += 1.0f;
+                }
+            }
+            for (int i = 0; i < range.n_cells; ++i) {
+                CountMatrixRow row;
+                row.cell = first + i;
+                const auto& genes = counts[static_cast<std::size_t>(i)];
+                row.genes.reserve(genes.size());
+                row.values.reserve(genes.size());
+                for (const auto& [gene, value] : genes) {
+                    row.genes.push_back(gene);
+                    row.values.push_back(value);
+                }
+                std::vector<std::size_t> order(row.genes.size());
+                std::iota(order.begin(), order.end(), std::size_t{0});
+                std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+                    return row.genes[a] < row.genes[b];
+                });
+                CountMatrixRow sorted;
+                sorted.cell = row.cell;
+                sorted.genes.reserve(order.size());
+                sorted.values.reserve(order.size());
+                for (std::size_t k : order) {
+                    sorted.genes.push_back(row.genes[k]);
+                    sorted.values.push_back(row.values[k]);
+                }
+                rows_.push_back(std::move(sorted));
+            }
+            return;
+        }
+        // Expected counts: the `.seg` block of every version the chunk keeps,
+        // summed per gene exactly as the dense merge summed the fragments.
+        ChunkSegMeta seg_meta;
+        std::vector<ChunkSegExpected> expected;
+        read_chunk_seg_expected(chunk_seg_path(dir_, range.chunk_id), &seg_meta, &expected);
+        const std::vector<std::int32_t> map =
+            read_chunk_map(dir_, range.chunk_id, seg_meta.n_cells);
+        std::size_t at = 0;
+        std::map<std::int32_t, float> merged;
+        for (int ci = 0; ci < seg_meta.n_cells; ++ci) {
+            merged.clear();
+            while (at < expected.size() && expected[at].cell == ci + 1) {
+                merged[expected[at].gene] += expected[at].weight;
+                ++at;
+            }
+            const std::int32_t g = map[static_cast<std::size_t>(ci)];
+            if (g <= 0) continue;
+            CountMatrixRow row;
+            row.cell = g;
+            row.genes.reserve(merged.size());
+            row.values.reserve(merged.size());
+            for (const auto& [gene, value] : merged) {
+                row.genes.push_back(gene);
+                row.values.push_back(value);
+            }
+            rows_.push_back(std::move(row));
+        }
+    }
+
+    std::string dir_;
+    std::vector<ChunkStreamCellRange> ranges_;
+    int n_genes_ = 0;
+    Kind kind_ = Kind::Counts;
+    std::size_t range_at_ = 0;
+    std::size_t row_at_ = 0;
+    std::vector<CountMatrixRow> rows_;
+    CountMatrixRow row_;
+};
+
+/// The piece's count matrix and expected layer from the chunk streams.
+void write_count_matrices(const std::string& dir, const ChunkStoreComponent& component,
+                          const std::vector<ChunkFinalizeChunk>& chunks,
+                          const std::vector<std::string>& qc_flags,
+                          const ChunkFinalizeOptions& options, int n_cells) {
+    const int n_genes = static_cast<int>(component.gene_names.size());
+    std::vector<ChunkStreamCellRange> ranges;
+    std::int64_t counts_nnz = 0, expected_nnz = 0;
+    for (const auto& chunk : chunks) {
+        if (chunk.n_kept <= 0) continue;
+        ranges.push_back(ChunkStreamCellRange{chunk.chunk_id, chunk.first_cell, chunk.n_kept});
+        counts_nnz += chunk.counts;
+        expected_nnz += chunk.expected;
     }
     bool has_expected = false;
-    if (!chunk_ids.empty()) {
-        const ChunkSegMeta first = read_chunk_seg_meta(chunk_seg_path(dir, chunk_ids.front()));
-        has_expected = (first.flags & kSegHasExpectedCounts) != 0;
+    if (!chunks.empty()) {
+        has_expected = chunks.front().expected > 0;
     }
     auto counts_rows = [&]() {
-        return std::make_unique<FragmentCountMatrixRows>(dir, chunk_ids, kCountsMagic, fingerprints,
-                                                    /*sum=*/false);
+        return std::make_unique<ChunkStreamMatrixRows>(dir, ranges, n_genes,
+                                                       ChunkStreamMatrixRows::Kind::Counts);
     };
     auto expected_rows = [&]() {
-        return std::make_unique<FragmentCountMatrixRows>(dir, chunk_ids, kExpectedMagic, fingerprints,
-                                                    /*sum=*/true);
-    };
-    auto count_nnz = [](CountMatrixRowSource& rows) {
-        std::int64_t nnz = 0;
-        while (rows.next()) nnz += static_cast<std::int64_t>(rows.row().genes.size());
-        return nnz;
+        return std::make_unique<ChunkStreamMatrixRows>(dir, ranges, n_genes,
+                                                       ChunkStreamMatrixRows::Kind::Expected);
     };
     std::vector<std::string> names(static_cast<std::size_t>(n_cells));
     for (int i = 0; i < n_cells; ++i) {
@@ -1360,17 +1447,13 @@ void write_count_matrices(const std::string& dir, const ChunkStoreComponent& com
     if (options.output_style == OutputStyle::Parquet) {
         if (has_expected) {
             auto expected = expected_rows();
-            const std::int64_t nnz = count_nnz(*expected);
-            auto expected_again = expected_rows();
-            save_matrix_rows_to_10x_h5(*expected_again, nnz, n_cells, n_genes,
+            save_matrix_rows_to_10x_h5(*expected, expected_nnz, n_cells, n_genes,
                                        component.gene_names, names,
                                        options.paths.counts_expected,
                                        /*integer_values=*/false);
         }
         auto counts = counts_rows();
-        const std::int64_t nnz = count_nnz(*counts);
-        auto counts_again = counts_rows();
-        save_matrix_rows_to_10x_h5(*counts_again, nnz, n_cells, n_genes, component.gene_names,
+        save_matrix_rows_to_10x_h5(*counts, counts_nnz, n_cells, n_genes, component.gene_names,
                                    names, options.paths.counts);
     } else if (options.count_matrix_format == "tsv") {
         if (has_expected) {
@@ -1385,7 +1468,7 @@ void write_count_matrices(const std::string& dir, const ChunkStoreComponent& com
         LoomColAttrs col_attrs;
         col_attrs["qc_flags"] = qc_flags;
         auto counts = counts_rows();
-        std::unique_ptr<FragmentCountMatrixRows> expected;
+        std::unique_ptr<ChunkStreamMatrixRows> expected;
         if (has_expected) expected = expected_rows();
         save_matrix_rows_to_loom(*counts, expected.get(), n_cells, n_genes,
                                  component.gene_names, names, options.paths.counts, col_attrs);
@@ -1435,14 +1518,6 @@ std::string chunk_final_dir(const std::string& dir) {
 }
 std::string chunk_final_cells_path(const std::string& dir, int chunk_id) {
     return (fs::path(chunk_final_dir(dir)) / ("final-" + std::to_string(chunk_id) + ".cells"))
-        .string();
-}
-std::string chunk_final_counts_path(const std::string& dir, int chunk_id) {
-    return (fs::path(chunk_final_dir(dir)) / ("final-" + std::to_string(chunk_id) + ".counts"))
-        .string();
-}
-std::string chunk_final_expected_path(const std::string& dir, int chunk_id) {
-    return (fs::path(chunk_final_dir(dir)) / ("final-" + std::to_string(chunk_id) + ".expected"))
         .string();
 }
 std::string chunk_final_marker_path(const std::string& dir, int chunk_id) {
@@ -1544,15 +1619,17 @@ ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
     // The merge stages hold the piece's cells, not a chunk's rows: the trace
     // labels them with the piece's molecules.
     std::optional<MemoryStage> stage;
-    stage.emplace("merge: cell stats", component, 0, molecules);
-    const std::vector<std::string> qc_flags =
-        write_cell_stats(dir, meta, *piece, chunk_ids, prior_totals, options, n_cells,
-                         &result.qc_summary);
-    stage.emplace("merge: count matrices", component, 0, molecules);
-    write_count_matrices(dir, *piece, chunk_ids, qc_flags, options, n_cells);
-    stage.emplace("merge: molecule table", component, 0, molecules);
+    stage.emplace("cell stats", component, 0, molecules);
+    std::vector<std::string> qc_flags;
+    const bool loom_flags =
+        options.output_style != OutputStyle::Parquet && options.count_matrix_format != "tsv";
+    write_cell_stats(dir, meta, *piece, chunk_ids, prior_totals, options, n_cells,
+                     &result.qc_summary, loom_flags ? &qc_flags : nullptr);
+    stage.emplace("count matrices", component, 0, molecules);
+    write_count_matrices(dir, *piece, result.chunks, qc_flags, options, n_cells);
+    stage.emplace("molecule table", component, 0, molecules);
     write_molecule_table(dir, meta, *piece, chunk_ids, options);
-    stage.emplace("merge: polygons", component, 0, molecules);
+    stage.emplace("polygons", component, 0, molecules);
     merge_polygons(dir, chunk_ids, piece->is_3d, options);
     stage.reset();
     result.molecules = molecules;

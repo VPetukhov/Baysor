@@ -43,6 +43,30 @@ struct QcFlagSummary {
     std::map<std::string, int> per_flag;  ///< flag -> number of flagged cells
 };
 
+/// The dataset-wide prior label totals the flag rules compare against: the
+/// `prior_totals` given (the piece's core-row counts) plus, for every label a
+/// cell carries but `prior_totals` does not know, the sum over `cells` (the
+/// documented fallback).
+std::map<int, long long> qc_prior_label_totals(
+    const std::vector<QcCellStats>& cells,
+    const std::map<int, long long>& prior_totals);
+
+/// The same from the cells' label sums, which a streaming caller accumulates
+/// without holding the cells (a label already in `prior_totals` keeps its
+/// value).
+std::map<int, long long> qc_prior_label_totals(
+    const std::map<int, long long>& cell_sums,
+    const std::map<int, long long>& prior_totals);
+
+/// The flags of one cell against `totals` (a `qc_prior_label_totals()` map),
+/// in the order of the flag constants above.
+std::vector<const char*> qc_flags_of_cell(const QcCellStats& cell,
+                                          const std::map<int, long long>& totals);
+
+/// The `qc_flags` column value of one cell: the flags joined by `kQcSeparator`
+/// (empty for a clean cell).
+std::string qc_flag_string(const std::vector<const char*>& flags);
+
 /// Compute the `qc_flags` string for each cell (empty when the cell is clean).
 /// The thresholds are the fixed `kQc*` constants in `options.h`, so the
 /// documented pandas recipe can reproduce this function exactly.

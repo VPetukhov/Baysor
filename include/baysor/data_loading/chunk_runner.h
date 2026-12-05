@@ -211,6 +211,12 @@ ChunkSegMeta read_chunk_seg_meta(const std::string& path);
 void read_chunk_seg_cells(const std::string& path, ChunkSegMeta* meta,
                           std::vector<ChunkSegCell>* cells);
 
+/// Read the expected-count section of a `.seg` file (and, when `meta` is not
+/// null, its header and trailer) without loading the molecule and cell
+/// sections: the chunk finaliser writes the piece's expected layer from it.
+void read_chunk_seg_expected(const std::string& path, ChunkSegMeta* meta,
+                             std::vector<ChunkSegExpected>* expected);
+
 /// A streaming reader of the molecule section of a `.seg` file (32 bytes per
 /// row, the store's row order): the stitching and the finalisation read the
 /// per-row labels without loading the cell and expected sections.

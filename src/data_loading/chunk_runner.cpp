@@ -1077,6 +1077,40 @@ void read_chunk_seg_cells(const std::string& path, ChunkSegMeta* meta,
     if (cells) read_cell_section(in, h, path, cells);
 }
 
+void read_chunk_seg_expected(const std::string& path, ChunkSegMeta* meta,
+                             std::vector<ChunkSegExpected>* expected) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) throw std::runtime_error("chunk runner: cannot open '" + path + "'");
+    std::int64_t file_bytes = 0;
+    const SegHeader h = read_header_and_trailer(in, path, &file_bytes);
+    if (meta) {
+        meta->version = h.version;
+        meta->chunk_id = h.chunk_id;
+        meta->component = h.component;
+        meta->local_id = h.local_id;
+        meta->flags = h.flags;
+        meta->fingerprint = h.fingerprint;
+        meta->n_rows = h.n_rows;
+        meta->n_core = h.n_core;
+        meta->n_cells = h.n_cells;
+        meta->n_genes = h.n_genes;
+        meta->n_expected = h.n_expected;
+        meta->file_bytes = file_bytes;
+    }
+    if (!expected) return;
+    in.clear();
+    in.seekg(h.expected_offset);
+    expected->resize(static_cast<std::size_t>(h.n_expected));
+    for (auto& entry : *expected) {
+        in.read(reinterpret_cast<char*>(&entry), sizeof(entry));
+        if (!in) throw std::runtime_error("chunk runner: '" + path + "' is truncated");
+        if (entry.cell < 1 || entry.cell > h.n_cells || entry.gene < 0 || entry.gene >= h.n_genes) {
+            throw std::runtime_error("chunk runner: '" + path +
+                                     "' has a bad expected-count entry");
+        }
+    }
+}
+
 ChunkSegMoleculeStream::ChunkSegMoleculeStream(const std::string& path,
                                                std::int64_t block_records)
     : path_(path), block_records_(std::max<std::int64_t>(1, block_records)) {

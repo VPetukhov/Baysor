@@ -83,6 +83,30 @@ void save_cell_stat_df_parquet(const Eigen::MatrixXd& stats,
                                const std::string& path,
                                const std::vector<std::string>* qc_flags = nullptr);
 
+/// One cell of the streaming cell-stats writers: the `cell` name, the values
+/// of `col_names` in their order and the `qc_flags` string.
+struct CellStatsTableRow {
+    std::string name;
+    std::vector<double> values;
+    std::string qc_flags;
+};
+
+/// A forward-only source of cell rows in output order (cell_1, cell_2, ...).
+class CellStatsRowSource {
+public:
+    virtual ~CellStatsRowSource() = default;
+    /// Append at most `max_rows` rows to `rows`, which is cleared first;
+    /// false when the source is exhausted.
+    virtual bool next(std::vector<CellStatsTableRow>* rows, std::size_t max_rows) = 0;
+};
+
+/// The streaming counterparts of the two writers above: the same columns, the
+/// same row order and the same bytes, written block by block. The parquet row
+/// groups are those `save_cell_stat_df_parquet` produces for the same rows
+/// (the writer splits the table into 65536-row record batches).
+void save_cell_stats_rows(CellStatsRowSource& rows, const std::vector<std::string>& col_names,
+                          OutputStyle style, const std::string& path);
+
 /// Per-column attributes that can be written into a Loom col_attrs group.
 /// Each value is either a vector of strings or a vector of doubles.
 using LoomColAttrs = std::map<std::string,
