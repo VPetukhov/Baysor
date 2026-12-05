@@ -1383,30 +1383,20 @@ private:
                     counts[static_cast<std::size_t>(cell - first)][gene - 1] += 1.0f;
                 }
             }
+            std::vector<std::pair<std::int32_t, float>> entries;
             for (int i = 0; i < range.n_cells; ++i) {
+                const auto& genes = counts[static_cast<std::size_t>(i)];
+                entries.assign(genes.begin(), genes.end());
+                std::sort(entries.begin(), entries.end());
                 CountMatrixRow row;
                 row.cell = first + i;
-                const auto& genes = counts[static_cast<std::size_t>(i)];
-                row.genes.reserve(genes.size());
-                row.values.reserve(genes.size());
-                for (const auto& [gene, value] : genes) {
+                row.genes.reserve(entries.size());
+                row.values.reserve(entries.size());
+                for (const auto& [gene, value] : entries) {
                     row.genes.push_back(gene);
                     row.values.push_back(value);
                 }
-                std::vector<std::size_t> order(row.genes.size());
-                std::iota(order.begin(), order.end(), std::size_t{0});
-                std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-                    return row.genes[a] < row.genes[b];
-                });
-                CountMatrixRow sorted;
-                sorted.cell = row.cell;
-                sorted.genes.reserve(order.size());
-                sorted.values.reserve(order.size());
-                for (std::size_t k : order) {
-                    sorted.genes.push_back(row.genes[k]);
-                    sorted.values.push_back(row.values[k]);
-                }
-                rows_.push_back(std::move(sorted));
+                rows_.push_back(std::move(row));
             }
             return;
         }
