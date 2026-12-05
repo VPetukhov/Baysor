@@ -732,7 +732,11 @@ stay independent.
   from the home chunk of the group's mean centroid is kept (the largest
   without one). Every molecule takes the kept version of its own run's cell,
   or, when that cell has no kept version, the kept cell another run gave it;
-  the rare molecule left without any stays noise. The result is one label per
+  the rare molecule left without any stays noise. The versions are grouped in
+  one bucket pass (a version's group, its representative and its kept id),
+  and the independent groups are resolved in parallel; a whole-kidney piece's
+  1.9 M versions are grouped in seconds, not in the 53 minutes the quadratic
+  group scan took. The result is one label per
   store row (`chunk-<id>.fin`) and the kept cell of every local cell
   (`chunk-<id>.map`). Each chunk is then finalised once more: it loads its
   core and halo rows with the final labels and computes today's cell

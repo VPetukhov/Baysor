@@ -4,6 +4,7 @@
 #include "baysor/data_loading/chunks.h"
 #include "baysor/utils/checkpoint_io.h"
 #include "baysor/utils/general.h"
+#include "baysor/utils/thread_pool.h"
 
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
@@ -579,60 +580,97 @@ StitchLabeling stitch_labeling(
     out.diag.matched_pairs = unions;
 
     // --- Groups, the kept version and the global ids -------------------------
+    // The members of a group are its versions in ascending index order (the
+    // order the O(total x groups) collection used to produce), from one
+    // counting pass and one placement pass. The per-group work below then runs
+    // over independent groups in parallel; every group's result depends only
+    // on its own (ascending) members and the chunk map.
     std::vector<std::int32_t> root(static_cast<std::size_t>(total));
+    std::vector<std::int64_t> group_start(static_cast<std::size_t>(total) + 1, 0);
     for (std::int64_t i = 0; i < total; ++i) {
         root[static_cast<std::size_t>(i)] = find(static_cast<std::int32_t>(i));
+        ++group_start[static_cast<std::size_t>(root[static_cast<std::size_t>(i)]) + 1];
     }
-    std::vector<std::int64_t> group_count(static_cast<std::size_t>(total), 0);
     for (std::int64_t i = 0; i < total; ++i) {
-        ++group_count[static_cast<std::size_t>(root[static_cast<std::size_t>(i)])];
+        group_start[static_cast<std::size_t>(i) + 1] += group_start[static_cast<std::size_t>(i)];
     }
-    std::vector<std::int32_t> keep(static_cast<std::size_t>(total), 0);
-    std::int64_t n_groups = 0;
-    std::vector<std::int64_t> members;
-    for (std::int64_t r = 0; r < total; ++r) {
-        if (root[static_cast<std::size_t>(r)] != r) continue;
-        ++n_groups;
-        members.clear();
+    std::vector<std::int64_t> members(static_cast<std::size_t>(total));
+    {
+        std::vector<std::int64_t> write(group_start.begin(), group_start.end() - 1);
         for (std::int64_t i = 0; i < total; ++i) {
-            if (root[static_cast<std::size_t>(i)] == r) members.push_back(i);
+            members[static_cast<std::size_t>(write[static_cast<std::size_t>(
+                root[static_cast<std::size_t>(i)])]++)] = i;
         }
-        std::int64_t rep = -1;
-        if (members.size() == 1) {
-            if (home[static_cast<std::size_t>(r)] ==
-                chunk_of_version[static_cast<std::size_t>(r)]) {
-                rep = r;
-            } else {
-                ++out.diag.unmatched_versions;
-            }
-        } else {
-            out.diag.matched_versions += static_cast<std::int64_t>(members.size());
-            double mx = 0, my = 0;
-            for (std::int64_t m : members) {
-                mx += cx[static_cast<std::size_t>(m)];
-                my += cy[static_cast<std::size_t>(m)];
-            }
-            mx /= static_cast<double>(members.size());
-            my /= static_cast<double>(members.size());
-            const int g_home = chunk_of(mx, my);
-            for (std::int64_t m : members) {
-                if (chunk_of_version[static_cast<std::size_t>(m)] == g_home) { rep = m; break; }
-            }
-            if (rep < 0) {
-                std::int64_t best_size = -1;
-                for (std::int64_t m : members) {
-                    if (size[static_cast<std::size_t>(m)] > best_size) {
-                        best_size = size[static_cast<std::size_t>(m)];
-                        rep = m;
+    }
+    std::vector<std::int64_t> roots;
+    roots.reserve(static_cast<std::size_t>(total));
+    for (std::int64_t r = 0; r < total; ++r) {
+        if (root[static_cast<std::size_t>(r)] == r) roots.push_back(r);
+    }
+    const std::int64_t n_groups = static_cast<std::int64_t>(roots.size());
+    std::vector<std::int32_t> keep(static_cast<std::size_t>(total), 0);
+    struct GroupTally {
+        std::int64_t unmatched = 0;
+        std::int64_t matched = 0;
+    };
+    const GroupTally tally = parallel_reduce<GroupTally>(0, n_groups, 4096, GroupTally{},
+        [&](std::int64_t begin_g, std::int64_t end_g, GroupTally& acc) {
+            for (std::int64_t g = begin_g; g < end_g; ++g) {
+                const std::int64_t r = roots[static_cast<std::size_t>(g)];
+                const std::int64_t begin = group_start[static_cast<std::size_t>(r)];
+                const std::int64_t end = group_start[static_cast<std::size_t>(r) + 1];
+                const std::int64_t n = end - begin;
+                std::int64_t rep = -1;
+                if (n == 1) {
+                    if (home[static_cast<std::size_t>(r)] ==
+                        chunk_of_version[static_cast<std::size_t>(r)]) {
+                        rep = r;
+                    } else {
+                        ++acc.unmatched;
+                    }
+                } else {
+                    acc.matched += n;
+                    double mx = 0, my = 0;
+                    for (std::int64_t i = begin; i < end; ++i) {
+                        const std::int64_t m = members[static_cast<std::size_t>(i)];
+                        mx += cx[static_cast<std::size_t>(m)];
+                        my += cy[static_cast<std::size_t>(m)];
+                    }
+                    mx /= static_cast<double>(n);
+                    my /= static_cast<double>(n);
+                    const int g_home = chunk_of(mx, my);
+                    for (std::int64_t i = begin; i < end; ++i) {
+                        const std::int64_t m = members[static_cast<std::size_t>(i)];
+                        if (chunk_of_version[static_cast<std::size_t>(m)] == g_home) {
+                            rep = m;
+                            break;
+                        }
+                    }
+                    if (rep < 0) {
+                        std::int64_t best_size = -1;
+                        for (std::int64_t i = begin; i < end; ++i) {
+                            const std::int64_t m = members[static_cast<std::size_t>(i)];
+                            if (size[static_cast<std::size_t>(m)] > best_size) {
+                                best_size = size[static_cast<std::size_t>(m)];
+                                rep = m;
+                            }
+                        }
                     }
                 }
+                for (std::int64_t i = begin; i < end; ++i) {
+                    const std::int64_t m = members[static_cast<std::size_t>(i)];
+                    out.version_rep[static_cast<std::size_t>(m)] = static_cast<std::int32_t>(rep);
+                }
+                if (rep >= 0) keep[static_cast<std::size_t>(rep)] = 1;
             }
-        }
-        for (std::int64_t m : members) {
-            out.version_rep[static_cast<std::size_t>(m)] = static_cast<std::int32_t>(rep);
-        }
-        if (rep >= 0) keep[static_cast<std::size_t>(rep)] = 1;
-    }
+        },
+        [](GroupTally a, const GroupTally& b) {
+            a.unmatched += b.unmatched;
+            a.matched += b.matched;
+            return a;
+        });
+    out.diag.unmatched_versions = tally.unmatched;
+    out.diag.matched_versions = tally.matched;
     out.diag.groups = n_groups;
 
     // Ids: chunk order, then local order (the version index is chunk-major).

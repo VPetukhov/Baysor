@@ -8,6 +8,10 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <climits>
+#include <cstdlib>
+#include <iostream>
 #include <cstdint>
 #include <functional>
 #include <random>
@@ -18,6 +22,8 @@
 #include <vector>
 
 #include "baysor/data_loading/chunk_stitch.h"
+#include "baysor/utils/thread_pool.h"
+#include "test_cov_helpers.h"
 
 namespace {
 
@@ -493,4 +499,204 @@ TEST(ChunkStitch, AnUnmatchedVersionWhoseHomeIsItsOwnChunkIsKept) {
     for (int m = 20; m < 25; ++m) EXPECT_EQ(qlabels[static_cast<std::size_t>(m)], 1);
 }
 
+// The version groups of a large field: the group loop was O(versions x groups)
+// before (a 58-minute share of the whole-kidney stitch), it now walks one
+// bucket list and runs the per-group work in parallel. The result must not
+// depend on the thread count, and every version must end in its group's
+// representative.
+TEST(ChunkStitch, ManyVersionsGroupDeterministicallyAcrossThreadCounts) {
+    constexpr int kChunks = 8;
+    constexpr int kCells = 2500;
+    constexpr int kMatched = 250;   // matched cells per seam
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<double> jitter(-2.0, 2.0);
+    std::vector<StitchVersion> versions;
+    for (int c = 0; c < kChunks; ++c) {
+        for (int cell = 1; cell <= kCells; ++cell) {
+            StitchVersion v;
+            v.chunk = c;
+            v.cell = cell;
+            v.x = 50.0 * static_cast<double>(c) + 10.0 * static_cast<double>(cell % 5) + jitter(rng);
+            v.y = 20.0 + jitter(rng);
+            v.size = 100;
+            versions.push_back(v);
+        }
+    }
+    auto version_index = [](int chunk, int cell) {
+        return static_cast<std::size_t>(chunk) * kCells + static_cast<std::size_t>(cell - 1);
+    };
+    // Molecules: one core row per version, 60 shared by each matched pair of
+    // cells (Jaccard 0.6 against the 40 unshared each keeps) and 30 seen by
+    // four chunks at a corner.
+    std::vector<std::vector<std::pair<int, int>>> molecules;
+    molecules.reserve(versions.size() + 7 * kMatched * 60 + 30);
+    for (std::size_t i = 0; i < versions.size(); ++i) {
+        molecules.push_back({{versions[i].chunk, versions[i].cell}});
+    }
+    for (int c = 0; c + 1 < kChunks; ++c) {
+        for (int cell = 1; cell <= kMatched; ++cell) {
+            for (int m = 0; m < 60; ++m) molecules.push_back({{c, cell}, {c + 1, cell}});
+        }
+    }
+    for (int m = 0; m < 30; ++m) {
+        molecules.push_back({{0, 1}, {1, 1}, {2, 1}, {3, 1}});
+    }
+    const auto chunk_of = [](double x, double) {
+        return std::clamp(static_cast<int>(x / 50.0), 0, kChunks - 1);
+    };
+    const auto visit = [&molecules](const std::function<void(const StitchMolecule&)>& fn) {
+        StitchMolecule molecule;
+        for (std::size_t i = 0; i < molecules.size(); ++i) {
+            molecule.key = static_cast<std::int64_t>(i);
+            molecule.n = static_cast<int>(molecules[i].size());
+            molecule.members = molecules[i];
+            molecule.owner = molecules[i].front().first;
+            fn(molecule);
+        }
+    };
+    const StitchRules rules;
+    const StitchLabeling many = stitch_labeling(versions, visit, chunk_of, rules);
+    StitchLabeling single;
+    {
+        baysor_test::PoolSizeGuard guard(1);
+        single = stitch_labeling(versions, visit, chunk_of, rules);
+    }
+    EXPECT_EQ(many.n_cells, single.n_cells);
+    EXPECT_EQ(many.version_final, single.version_final);
+    EXPECT_EQ(many.version_global, single.version_global);
+    EXPECT_EQ(many.version_rep, single.version_rep);
+    EXPECT_EQ(many.global_size, single.global_size);
+    EXPECT_EQ(many.global_chunk, single.global_chunk);
+    EXPECT_EQ(many.diag.groups, single.diag.groups);
+    EXPECT_EQ(many.diag.matched_versions, single.diag.matched_versions);
+    EXPECT_EQ(many.diag.unmatched_versions, single.diag.unmatched_versions);
+
+    // The grouping's invariants: a version's final id is its representative's
+    // kept id (0 when the representative is dropped), the matched count is the
+    // number of versions in groups larger than one, and the kept ids are
+    // consecutive in version order.
+    const std::int64_t total = static_cast<std::int64_t>(versions.size());
+    // A group's representative is -1 when its only version did not survive
+    // (it matched nothing and its centroid is in another chunk); every such
+    // group is a singleton, and all of them share the -1 key.
+    std::map<std::int32_t, std::int64_t> group_sizes;
+    std::int64_t unmatched = 0;
+    for (std::int64_t i = 0; i < total; ++i) {
+        const std::int32_t rep = many.version_rep[static_cast<std::size_t>(i)];
+        if (rep < 0) {
+            ++unmatched;
+            continue;
+        }
+        ++group_sizes[rep];
+    }
+    std::int64_t matched_in_groups = 0;
+    for (const auto& [rep, size] : group_sizes) {
+        (void)rep;
+        if (size > 1) matched_in_groups += size;
+    }
+    EXPECT_EQ(matched_in_groups, many.diag.matched_versions);
+    EXPECT_EQ(unmatched, many.diag.unmatched_versions);
+    EXPECT_EQ(static_cast<std::int64_t>(group_sizes.size()) + unmatched, many.diag.groups);
+    std::int32_t expected_id = 0;
+    for (std::int64_t i = 0; i < total; ++i) {
+        const std::int32_t rep = many.version_rep[static_cast<std::size_t>(i)];
+        if (rep < 0) {
+            EXPECT_EQ(many.version_final[static_cast<std::size_t>(i)], 0) << i;
+            continue;
+        }
+        EXPECT_EQ(many.version_rep[static_cast<std::size_t>(rep)], rep) << i;
+        const std::int32_t global = many.version_global[static_cast<std::size_t>(rep)];
+        EXPECT_EQ(many.version_final[static_cast<std::size_t>(i)], global) << i;
+        if (global != 0 && static_cast<std::int64_t>(i) == rep) {
+            EXPECT_EQ(global, ++expected_id) << i;
+            EXPECT_EQ(many.global_size[static_cast<std::size_t>(global - 1)],
+                      many.version_size[static_cast<std::size_t>(rep)]);
+        }
+    }
+    EXPECT_EQ(expected_id, many.n_cells);
+}
+
 }  // namespace
+
+// A microbenchmark of the version grouping, only with BAYSOR_STITCH_BENCH set:
+// the old group collection (the O(versions x groups) scan the stitcher used)
+// on a small version set, whose per-iteration rate extrapolates to the
+// whole-kidney piece, and the current stitch on a kidney-sized set.
+TEST(ChunkStitch, BenchmarkGroupsAtKidneyScale) {
+    if (std::getenv("BAYSOR_STITCH_BENCH") == nullptr) GTEST_SKIP();
+    const auto build_roots = [](int chunks, int cells) {
+        const std::int64_t total = static_cast<std::int64_t>(chunks) * cells;
+        std::vector<std::int32_t> parent(static_cast<std::size_t>(total));
+        for (std::int64_t i = 0; i < total; ++i) {
+            parent[static_cast<std::size_t>(i)] = static_cast<std::int32_t>(i);
+        }
+        std::mt19937 rng(17);
+        std::uniform_int_distribution<std::int64_t> pick(0, total - 1);
+        auto find = [&](std::int32_t i) {
+            while (parent[static_cast<std::size_t>(i)] != i) {
+                parent[static_cast<std::size_t>(i)] =
+                    parent[static_cast<std::size_t>(parent[static_cast<std::size_t>(i)])];
+                i = parent[static_cast<std::size_t>(i)];
+            }
+            return i;
+        };
+        const int pairs = static_cast<int>(43196.0 * static_cast<double>(total) / 1902809.0);
+        for (int pair = 0; pair < pairs; ++pair) {
+            const std::int32_t a = find(static_cast<std::int32_t>(pick(rng)));
+            const std::int32_t b = find(static_cast<std::int32_t>(pick(rng)));
+            if (a != b) parent[static_cast<std::size_t>(a)] = b;
+        }
+        std::vector<std::int32_t> root(static_cast<std::size_t>(total));
+        for (std::int64_t i = 0; i < total; ++i) {
+            root[static_cast<std::size_t>(i)] = find(static_cast<std::int32_t>(i));
+        }
+        return root;
+    };
+    // The old group collection: every root scans all the versions.
+    const std::vector<std::int32_t> small = build_roots(4, 25000);
+    const auto t_old = std::chrono::steady_clock::now();
+    std::int64_t n_groups = 0;
+    std::vector<std::int64_t> members;
+    for (std::int64_t r = 0; r < static_cast<std::int64_t>(small.size()); ++r) {
+        if (small[static_cast<std::size_t>(r)] != r) continue;
+        ++n_groups;
+        members.clear();
+        for (std::int64_t i = 0; i < static_cast<std::int64_t>(small.size()); ++i) {
+            if (small[static_cast<std::size_t>(i)] == r) members.push_back(i);
+        }
+    }
+    const double old_seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - t_old).count();
+    const double old_ops = static_cast<double>(small.size()) * static_cast<double>(small.size());
+
+    // The current stitch on the kidney's 14 x 136 k versions.
+    constexpr int kChunks = 14;
+    constexpr int kCells = 136000;
+    std::mt19937 rng(19);
+    std::uniform_real_distribution<double> jitter(-2.0, 2.0);
+    std::vector<StitchVersion> versions;
+    const std::int64_t total = static_cast<std::int64_t>(kChunks) * kCells;
+    versions.reserve(static_cast<std::size_t>(total));
+    for (std::int64_t i = 0; i < total; ++i) {
+        StitchVersion v;
+        v.chunk = static_cast<int>(i / kCells);
+        v.cell = static_cast<int>(i % kCells) + 1;
+        v.x = 300.0 * static_cast<double>(v.chunk) + 10.0 * static_cast<double>(v.cell % 5) +
+              jitter(rng);
+        v.y = 20.0 + jitter(rng);
+        v.size = 100;
+        versions.push_back(v);
+    }
+    const auto chunk_of = [](double x, double) {
+        return std::clamp(static_cast<int>(x / 300.0), 0, kChunks - 1);
+    };
+    const auto visit = [](const std::function<void(const StitchMolecule&)>& fn) { (void)fn; };
+    const auto t_new = std::chrono::steady_clock::now();
+    const StitchLabeling labeling = stitch_labeling(versions, visit, chunk_of, StitchRules{});
+    const double new_seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - t_new).count();
+    std::cout << "STITCH BENCH: old scan " << small.size() << " versions " << old_seconds
+              << " s (" << (old_ops / old_seconds / 1e9) << " G-iterations/s, groups "
+              << n_groups << "); current stitch " << total << " versions " << new_seconds
+              << " s (" << labeling.n_cells << " cells)" << std::endl;
+}
