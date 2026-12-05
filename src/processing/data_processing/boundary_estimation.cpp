@@ -86,13 +86,14 @@ Eigen::MatrixXd subset_columns(const Eigen::MatrixXd& mat, const std::vector<Idx
     return out;
 }
 
+/// The bounding box of every cell from the cell's molecule ids (one pass over
+/// the rows, in cell order).
 template<class IdxT>
-std::vector<BBox> get_boundary_box_per_cell(
+std::vector<BBox> boundary_boxes_per_cell(
     const Eigen::MatrixXd& pos_data,
-    const std::vector<int>& assignment,
-    int max_label
+    const std::vector<std::vector<IdxT>>& ids_per_cell
 ) {
-    auto ids_per_cell = split_ids<IdxT>(assignment, max_label, /*drop_zero=*/true);
+    const int max_label = static_cast<int>(ids_per_cell.size());
     std::vector<BBox> bboxes(max_label, {
         std::numeric_limits<double>::infinity(),
         -std::numeric_limits<double>::infinity(),
@@ -116,37 +117,42 @@ std::vector<BBox> get_boundary_box_per_cell(
     return bboxes;
 }
 
+/// Every molecule in a cell's bounding box: the molecules are ordered by x, so
+/// a cell's candidates are one contiguous x range of that order. `coords` is
+/// the 2 x n position matrix of the rows (column j is row j).
 template<class IdxT>
 std::vector<std::vector<IdxT>> extract_ids_per_bbox(
-    const Eigen::VectorXd& xvals,
-    const Eigen::VectorXd& yvals,
+    const Eigen::MatrixXd& coords,
     const std::vector<BBox>& bboxes
 ) {
-    const std::int64_t n = static_cast<std::int64_t>(xvals.size());
+    const std::int64_t n = static_cast<std::int64_t>(coords.cols());
     std::vector<IdxT> order(static_cast<std::size_t>(n));
     std::iota(order.begin(), order.end(), IdxT{0});
     std::sort(order.begin(), order.end(), [&](IdxT a, IdxT b) {
-        return xvals[a] < xvals[b];
+        return coords(0, a) < coords(0, b);
     });
 
     std::vector<std::vector<IdxT>> ids_per_cell(bboxes.size());
-    for (int cid = 0; cid < static_cast<int>(bboxes.size()); ++cid) {
-        const auto& bb = bboxes[cid];
-        if (!std::isfinite(bb[0])) continue;
-
+    // One cell per task: a cell's list does not depend on any other cell's, so
+    // the scan of each cell's x range runs in parallel (the order inside the
+    // list is the x order either way).
+    parallel_for(0, static_cast<std::int64_t>(bboxes.size()), 1, [&](std::int64_t cid) {
+        const auto& bb = bboxes[static_cast<std::size_t>(cid)];
+        if (!std::isfinite(bb[0])) return;
+        auto& ids = ids_per_cell[static_cast<std::size_t>(cid)];
         const auto it = std::lower_bound(order.begin(), order.end(), bb[0], [&](IdxT idx, double x) {
-            return xvals[idx] < x;
+            return coords(0, idx) < x;
         });
         for (auto jt = it; jt != order.end(); ++jt) {
             const IdxT idx = *jt;
-            const double x = xvals[idx];
+            const double x = coords(0, idx);
             if (x > bb[1]) break;
-            const double y = yvals[idx];
+            const double y = coords(1, idx);
             if (y >= bb[2] && y <= bb[3]) {
-                ids_per_cell[static_cast<std::size_t>(cid)].push_back(idx);
+                ids.push_back(idx);
             }
         }
-    }
+    });
 
     return ids_per_cell;
 }
@@ -252,6 +258,9 @@ std::vector<Edge> find_border_without_admixture(
     }
 
     std::vector<char> excluded(triangles.size(), 0);
+    // The admixture test of a triangle depends only on the triangle's corners,
+    // which do not move between the iterations: compute it once per triangle.
+    std::vector<signed char> n_admix_per_tri(triangles.size(), -1);
     for (int iter = 0; iter < max_iters; ++iter) {
         bool converged = true;
         for (int i = 0; i < static_cast<int>(triangles.size()); ++i) {
@@ -264,12 +273,16 @@ std::vector<Edge> find_border_without_admixture(
             if (n_borders == 0) continue;
             if (n_borders > 1) continue;
 
-            Eigen::Matrix<double, 2, 3> tri_pts;
-            tri_pts.col(0) = pos_data.col(triangles[i][0]);
-            tri_pts.col(1) = pos_data.col(triangles[i][1]);
-            tri_pts.col(2) = pos_data.col(triangles[i][2]);
-            const int n_admix = get_n_points_in_triangle(non_cell_pos, tri_pts);
-            if (n_admix <= 0) continue;
+            if (n_admix_per_tri[static_cast<std::size_t>(i)] < 0) {
+                Eigen::Matrix<double, 2, 3> tri_pts;
+                tri_pts.col(0) = pos_data.col(triangles[i][0]);
+                tri_pts.col(1) = pos_data.col(triangles[i][1]);
+                tri_pts.col(2) = pos_data.col(triangles[i][2]);
+                const int n_admix = get_n_points_in_triangle(non_cell_pos, tri_pts);
+                n_admix_per_tri[static_cast<std::size_t>(i)] = static_cast<signed char>(
+                    std::min(n_admix, 127));
+            }
+            if (n_admix_per_tri[static_cast<std::size_t>(i)] <= 0) continue;
 
             bool skip = false;
             for (const auto& e : edges_per_tri[i]) {
@@ -379,17 +392,17 @@ PolygonCollection build_polygons_for_cells(
     if (n < 3) return {};
 
     // Cell labels are 32-bit by design; a slide has far fewer cells than 2^31.
-    const int max_label =
-        static_cast<int>(count_array(cell_labels, -1, /*drop_zero=*/true).size());
+    // The label space is the largest label, not the number of cells: the
+    // per-cell tables below are indexed by it.
+    const int max_label = *std::max_element(cell_labels.begin(), cell_labels.end());
     if (max_label <= 0) return {};
 
     const Eigen::MatrixXd pos2d = pos_data.topRows(2);
     const Eigen::MatrixXd norm_pts = normalize_points(pos2d);
 
-    auto bboxes = get_boundary_box_per_cell<IdxT>(pos2d, cell_labels, max_label);
-    auto ids_per_bbox = extract_ids_per_bbox<IdxT>(
-        pos2d.row(0).transpose(), pos2d.row(1).transpose(), bboxes);
     auto mids_per_cell = split_ids<IdxT>(cell_labels, max_label, /*drop_zero=*/true);
+    auto bboxes = boundary_boxes_per_cell<IdxT>(pos2d, mids_per_cell);
+    auto ids_per_bbox = extract_ids_per_bbox<IdxT>(pos2d, bboxes);
 
     const std::vector<double> nn_dists = knn_kth_distances<IdxT>(pos2d, 2, 1);
     const double mean_nn_dist =
@@ -489,6 +502,8 @@ PolygonCollection build_polygons_for_cells(
     });
 
     PolygonCollection polygons;
+    // The bucket count of this map decides the order the polygons are written
+    // in (an unordered_map's iteration order): keep it at the label space.
     polygons.reserve(max_label);
     for (int cid = 1; cid <= max_label; ++cid) {
         if (polygons_by_cell[cid - 1].cols() == 0) continue;

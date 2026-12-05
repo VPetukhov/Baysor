@@ -511,6 +511,13 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         spdlog::info("Chunk {}/{} of piece {}: finalising {} rows ({} cells)...", chunk.local_id,
                      n_chunks, chunk.component, format_count(seg_meta.n_rows), seg_meta.n_cells);
     }
+    // What the per-chunk finalisation cost, step by step: the log line below is
+    // the only place the split of a chunk's seconds is visible.
+    double t_load = 0, t_rows = 0, t_cells = 0, t_counts = 0, t_expected = 0, t_polygons = 0;
+    auto since = [](std::chrono::steady_clock::time_point from) {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count();
+    };
+    auto mark = std::chrono::steady_clock::now();
     MoleculeData data = ChunkStore(dir).load_chunk(chunk.id);
     ChunkSegFile seg = read_chunk_seg(chunk_seg_path(dir, chunk.id));
     const std::vector<std::int32_t> fin =
@@ -521,6 +528,8 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
     // own confidence column is the input's.
     data.confidence.resize(fin.size());
     for (std::size_t i = 0; i < fin.size(); ++i) data.confidence[i] = seg.molecules[i].confidence;
+    t_load = since(mark);
+    mark = std::chrono::steady_clock::now();
 
     // The cells this chunk keeps: the kept versions that are its local cells.
     // Their global ids are consecutive.
@@ -569,6 +578,8 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         lifespan[static_cast<std::size_t>(i)] =
             has_lifespan ? static_cast<int>(std::llround(cell.lifespan)) : 0;
     }
+    t_rows = since(mark);
+    mark = std::chrono::steady_clock::now();
     std::vector<CellStatsRow> rows = compute_cell_stats_rows<NarrowMoleculeIndex>(
         data, ids_by_cell, &ac, mol_cluster,
         has_cell_cluster ? cluster_per_cell : std::vector<int>(),
@@ -602,6 +613,8 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         std::sort(cell.prior_counts.begin(), cell.prior_counts.end());
     }
     write_cells_fragment(chunk_final_cells_path(dir, chunk.id), cells, n_genes, fingerprint);
+    t_cells = since(mark);
+    mark = std::chrono::steady_clock::now();
 
     // The count matrix rows of the cells this chunk keeps: only their sizes are
     // recorded here. The rows themselves are written once, straight from the
@@ -617,6 +630,8 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         count_entries += static_cast<std::int64_t>(counts.size());
     }
     out->counts = count_entries;
+    t_counts = since(mark);
+    mark = std::chrono::steady_clock::now();
 
     // The expected rows of the versions this chunk keeps, one gene row at a
     // time (only their sizes are recorded).
@@ -637,6 +652,8 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
     }
     out->expected = expected_entries;
     out->first_cell = g_first;
+    t_expected = since(mark);
+    mark = std::chrono::steady_clock::now();
 
     FinalChunkStats stats;
     for (std::size_t i = 0; i < fin.size(); ++i) {
@@ -699,6 +716,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         }
     }
 
+    t_polygons = since(mark);
     nlohmann::json marker_json = {
         {"fingerprint", fingerprint},
         {"piece_fingerprint", piece_final_fingerprint(stitch_fingerprint, options)},
@@ -719,10 +737,13 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
     }
     write_text_file_atomically(marker, marker_json.dump(2) + "\n");
     if (options.log) {
-        spdlog::info("Chunk {}/{}: kept {} cells, {} count entries, {} expected entries ({:.1f} s).",
+        spdlog::info("Chunk {}/{}: kept {} cells, {} count entries, {} expected entries ({:.1f} s: "
+                     "load {:.1f}, rows {:.1f}, cells {:.1f}, counts {:.1f}, expected {:.1f}, "
+                     "polygons {:.1f}).",
                      chunk.local_id, n_chunks, m, format_count(out->counts),
                      format_count(out->expected),
-                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
+                     t_load, t_rows, t_cells, t_counts, t_expected, t_polygons);
     }
     return stats;
 }
