@@ -480,58 +480,96 @@ as one run.
 
 A tissue piece that holds more than the chunk cap is cut into chunks, so that
 later steps can segment it in bounded memory. **The primary control is
-`--memory-limit` (default 6 GiB)**, not a molecule count: every stage of a
-chunked run that holds one chunk at a time is predicted to run within the
-limit by its own model, `base + bytes per (core + halo) row`, and the chunk cap
-is the smallest of the stages' caps. The stages were measured with
-`BAYSOR_CHUNK_MEM_TRACE=1` (below) on the Xenium Prime ovarian slide and on a
-3D Atera kidney section, default settings:
+`--memory-limit` (default 6 GiB)**, not a molecule count: every per-chunk stage
+of a chunked run is predicted to run within the limit by its own model,
 
-| stage | base | per core + halo row |
-|---|---:|---:|
-| phase 1 (k-d tree, neighbour search, adjacency) | 0.40 GiB | 210 B |
-| exact far distances (k-d tree over a chunk's core rows) | 0.50 GiB | 80 B |
-| noise fit (probabilities in files) | 0.50 GiB | 150 B |
-| initial cells (the chunk's sorted candidates) | 0.60 GiB | 40 B |
-| MRF profile fit | 0.50 GiB | 300 B |
-| NCV colour fit (anchor vectors) | 0.55 GiB | 200 B |
-| segmentation | 0.55 GiB | 170 B |
-| NCV projection | 0.50 GiB | 230 B |
-| `.seg` write | 0.50 GiB | 230 B |
-| finalisation (cell stats, counts, polygons of one chunk) | 0.75 GiB | 200 B |
+    peak = max(floor, base + bytes per (core + halo) row
+                          + bytes per initial cell x the chunk's initial cells)
 
-The segmentation row was refitted after the dev vote table (0.55 GiB + 170 B,
-was 0.60 GiB + 250 B; 1.16 GiB at 3.9 M rows on `medium`, 2.93 GiB at 15.9 M
-rows on the ovarian). The MRF fit binds (its per-row term is the 3D kidney's; the 2D ovarian slide
-needs about 125 B per row): 6 GiB is **19,685,266 rows**; the core cap keeps a
-20 % halo reserve (`19,685,266 / 1.20 = 16,404,388` molecules), and a chunk
-whose actual halo pushes it over the row cap is split again after the plan.
-The stages that hold the whole piece instead of a chunk — the input passes and
-the store (2.1 GiB on the ovarian slide, the Parquet reader's buffers), the
-quantiles, the stitch and the merge of the piece's files — do not grow with the
-chunk and stay below the chunk stages on the measured slides. The count
-matrices (hard counts and the `expected` layer, Loom, 10x HDF5 and TSV) are
-written block by block in cell order, straight from the chunk streams: they
-hold one chunk's cell rows and the writer's block, never a piece's matrix
-(the 25.1 M-row kidney crop's count pass peaks at 420 MiB for a 6.8 M-row
-chunk; the earlier merge was 0.38 GiB on the ovarian's 0.60 M cells against
-3.08 GiB for the dense matrix it replaced). The cell table is streamed the
-same way: one block of 65536 cells plus the label totals the QC rule compares
-against, where the merge used to hold a dense cells × columns matrix and every
-Arrow column of the piece (1.42 GiB on the kidney's 1.85 M cells). The default limit is a fixed number so that two machines
-produce the same plan, and it leaves a 16 GB laptop about 9 GiB for the rest of
-the system; `baysor run` warns when the machine has less memory available than
-the limit. `--chunk-size` still overrides the core cap (the memory limit's cap
-on core + halo stays in force). A limit below the largest stage base plus one
-row — **805,306,568 B (768 MiB + 200 B)**, set by the finalisation stage — cannot
-hold even a one-row chunk: `baysor run` and `baysor run --dry-run` stop with an
-error that names the smallest workable limit and the stage that sets it.
+and the chunk cap is the smallest of the stages' linear caps. The initial cells
+are the chunk's `n_cells_init` (the fit's count, scaled by the chunk's rows);
+the planner predicts them from the piece's prior labels before the store is
+written. The model was re-measured with `BAYSOR_CHUNK_MEM_TRACE=1` (below) on
+the audit's 3D kidney crop, `medium`, the 25.1 M-molecule kidney crop and the
+whole Xenium Prime ovarian slide, on the code after the step 1-5 chunk fixes:
+
+| stage | floor | base | per core + halo row | per initial cell |
+|---|---:|---:|---:|---:|
+| phase 1 (3D: k-d tree, neighbour search, adjacency) | – | 0.35 GiB | 200 B | – |
+| phase 1 (2D) | – | 0.20 GiB | 200 B | – |
+| exact far distances (k-d tree over the piece's core rows) | 1.10 GiB | 0.50 GiB | 75 B | – |
+| quantiles (histograms over the phase-1 files) | 1.10 GiB | 0.50 GiB | 9 B | – |
+| noise fit | 1.25 GiB | 0.40 GiB | 145 B | – |
+| confidence (the final posteriors) | 1.25 GiB | 0.30 GiB | 75 B | – |
+| initial cells (the piece's selected centres) | 1.10 GiB | 0.35 GiB | 33 B | – |
+| MRF profile fit | 2.30 GiB | 0.90 GiB | 145 B | – |
+| NCV colour fit (the anchor block) | 2.30 GiB | 1.15 GiB | 128 B | – |
+| segmentation (load, NCV projection, BMM, `.seg` write) | 2.45 GiB | 0.35 GiB | 100 B | 12.5 kB |
+| NCV projection (the chunk's own colour pass) | 2.45 GiB | 0.30 GiB | 60 B | 3.7 kB |
+| `.seg` write | 2.45 GiB | 0.30 GiB | 50 B | 6.3 kB |
+| finalisation (cell stats, counts, polygons of one chunk) | 2.45 GiB | 0.35 GiB | 100 B | 4.5 kB |
+
+A floor is a fixed block that a stage pays on a small piece (a fit's gene-pair
+or anchor matrix, or the resident high-water mark of an earlier stage that the
+trace reports). Floors only bind on small chunks; the cap of a large chunk is
+the linear part, so the floors never make a large plan conservative. Two rows
+were split after the fixes: the MRF fit no longer carries the 300 B per row of
+its unfiltered graph (it reads the compact `.mrfg` cache), and the
+segmentation now owns the NCV projection and the `.seg` write of its chunk (they
+used to be separate stages that inherited the segmentation's resident state, so
+their 230 B per row was really the segmentation's).
+
+The per-chunk stages are the ones that hold one chunk at a time. The piece-wide
+stages — the store, the piece's cell stats, count matrices, molecule table and
+polygons, the stitch, the merge of a split run and the HTML report — walk one
+chunk at a time too; they are modelled separately in
+`kPieceWideStageModels` and the dry run prints their predicted peak next to the
+chunk's. The count matrices are written block by block in cell order, straight
+from the chunk streams, and the cell table is streamed the same way: one block
+of 65536 cells plus the label totals the QC rule compares against. The report
+stage is bounded on its own: the molecule sample is
+`(limit - report base - report per-cell cost x cells) / report per-sample-row
+cost` rows (the measured 380 B per sample row and ~0.4 kB per cell of the
+streamed cell table and inset outlines), and the outlines are read only for the
+cells that fall into the report's inset windows — a piece with 1.85 M cells
+never materialises their polygons (that alone was 7.8 GiB of the kidney's
+9.87 GiB report). The report's NCV manifold always gets its 20 000 UMAP sample
+molecules: they are forced into the sample even when the one-in-K stride skips
+their row.
+
+The default limit is a fixed number so that two machines produce the same plan,
+and it leaves a 16 GB laptop about 9 GiB for the rest of the system;
+`baysor run` warns when the machine has less memory available than the limit.
+The automatic "keep the noise/MRF graph and the probabilities in memory or in
+files" decision follows the limit and this model alone when `--memory-limit` is
+set, so the same plan makes the same choice on every machine; only a run
+without a limit (`--chunk-size` alone) falls back to half of the machine's
+available memory. `--chunk-size` still overrides the core cap (the memory
+limit's cap on core + halo stays in force). A limit below the largest stage
+floor cannot hold even a one-row chunk: `baysor run` and `baysor run --dry-run`
+stop with an error that names the smallest workable limit and the stage that
+sets it (the NCV fit's 1.15 GiB floor at the default model).
 
 `BAYSOR_CHUNK_MEM_TRACE=1` makes a chunked run log the peak RSS of every stage
-(`Memory stage '<stage>' (piece, chunk, rows): peak RSS ...`): each stage
-resets the process's high-water mark when it starts. It is a measuring aid;
-with it, the process's own maximum RSS (`/usr/bin/time`) is the peak since the
-last stage started, and the run's peak is the largest stage.
+(`Memory stage '<stage>' (piece, chunk, rows): peak RSS ...`): each stage resets
+the process's high-water mark when it starts. It is a measuring aid; the resets
+make `/usr/bin/time`'s maximum RSS the peak since the last stage started, so a
+run with the trace logs its own true peak at the end (`Run peak RSS ...`, the
+largest RSS the process ever reached, kept across the resets) and writes it to
+`run_info.json`; the HTML report states it too. Without the trace
+`/usr/bin/time` is exact.
+
+A chunked dry run prints the plan with each chunk's predicted initial cells,
+its predicted peak and the stage that binds it, and the piece-wide stages'
+peaks:
+
+```
+chunk  component  core molecules  halo molecules  initial cells  predicted peak  binding stage
+ 1  1  586,471  313,175  4,849  1.26 GiB  NCV fit
+ 2  1  472,481  464,686  5,051  1.26 GiB  NCV fit
+...
+Piece-wide stages (chunk peak aside): store 313 MiB; report 1.08 GiB; ... 
+```
 
 Chunks are planned from two 16-unit grids of the piece that the detection pass
 already fills — the counts of all kept molecules (the mass the budget counts)
