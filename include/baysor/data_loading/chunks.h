@@ -105,19 +105,19 @@ struct ChunkStageModel {
 inline constexpr double kChunkModelGiB = 1024.0 * 1024.0 * 1024.0;
 inline constexpr std::array<ChunkStageModel, 13> kChunkStageModels = {{
     // stage, floor, base, per row, per initial cell, dims, per gene^2
-    {"phase 1 (3D)", 0.00 * kChunkModelGiB, 0.20 * kChunkModelGiB, 195.0, 0.0, 3, 8.2},
-    {"phase 1 (2D)", 0.00 * kChunkModelGiB, 0.20 * kChunkModelGiB, 200.0, 0.0, 2, 8.2},
-    {"far distances", 0.20 * kChunkModelGiB, 0.30 * kChunkModelGiB, 80.0, 0.0, 0, 8.2},
-    {"quantiles", 0.20 * kChunkModelGiB, 0.30 * kChunkModelGiB, 5.0, 0.0, 0, 8.2},
-    {"noise fit", 0.20 * kChunkModelGiB, 0.30 * kChunkModelGiB, 145.0, 0.0, 0, 8.2},
-    {"confidence", 0.20 * kChunkModelGiB, 0.30 * kChunkModelGiB, 80.0, 0.0, 0, 8.2},
-    {"initial cells", 0.20 * kChunkModelGiB, 0.30 * kChunkModelGiB, 33.0, 0.0, 0, 8.2},
-    {"MRF fit", 0.20 * kChunkModelGiB, 0.20 * kChunkModelGiB, 140.0, 0.0, 0, 8.2},
-    {"NCV fit", 0.20 * kChunkModelGiB, 0.50 * kChunkModelGiB, 120.0, 0.0, 0, 8.2},
-    {"segmentation", 0.20 * kChunkModelGiB, 0.35 * kChunkModelGiB, 100.0, 12.5e3, 0, 8.2},
-    {"NCV projection", 0.20 * kChunkModelGiB, 0.15 * kChunkModelGiB, 112.0, 6.5e3, 0, 8.2},
-    {".seg write", 0.20 * kChunkModelGiB, 0.15 * kChunkModelGiB, 84.0, 11.5e3, 0, 8.2},
-    {"finalisation", 0.20 * kChunkModelGiB, 0.15 * kChunkModelGiB, 128.0, 6.2e3, 0, 8.2},
+    {"phase 1 (3D)", 0.50 * kChunkModelGiB, 0.20 * kChunkModelGiB, 195.0, 0.0, 3, 0.0},
+    {"phase 1 (2D)", 0.50 * kChunkModelGiB, 0.25 * kChunkModelGiB, 215.0, 0.0, 2, 0.0},
+    {"far distances", 0.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 80.0},
+    {"quantiles", 0.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 5.0},
+    {"noise fit", 0.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 145.0},
+    {"confidence", 0.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 80.0},
+    {"initial cells", 0.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 33.0},
+    {"MRF fit", 2.00 * kChunkModelGiB, 0.20 * kChunkModelGiB, 145.0},
+    {"NCV fit", 1.15 * kChunkModelGiB, 0.50 * kChunkModelGiB, 120.0},
+    {"segmentation", 0.50 * kChunkModelGiB, 0.35 * kChunkModelGiB, 145.0, 9.0e3},
+    {"NCV projection", 0.50 * kChunkModelGiB, 0.15 * kChunkModelGiB, 149.0, 5.5e3},
+    {".seg write", 0.50 * kChunkModelGiB, 0.15 * kChunkModelGiB, 120.0, 8.3e3},
+    {"finalisation", 0.50 * kChunkModelGiB, 0.15 * kChunkModelGiB, 160.0, 4.0e3},
 }};
 
 /// The peak of the piece-wide output stages (they run once per piece; their
@@ -138,13 +138,13 @@ struct PieceWideStageModel {
 inline constexpr std::array<PieceWideStageModel, 8> kPieceWideStageModels = {{
     // stage, floor, base, per piece row, per cell, per gene^2
     {"store", 2.10 * kChunkModelGiB, 0.10 * kChunkModelGiB, 2.0, 0.0},
-    {"report", 0.35 * kChunkModelGiB, 0.15 * kChunkModelGiB, 380.0, 400.0},
-    {"stitch", 0.20 * kChunkModelGiB, 0.10 * kChunkModelGiB, 2.0, 300.0, 8.2},
-    {"cell stats", 0.20 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 900.0, 8.2},
-    {"count matrices", 0.20 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 700.0, 8.2},
-    {"molecule table", 0.20 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 700.0, 8.2},
-    {"polygons", 0.20 * kChunkModelGiB, 0.40 * kChunkModelGiB, 2.0, 1400.0, 8.2},
-    {"merge: pieces", 0.20 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 700.0, 8.2},
+    {"report", 0.00 * kChunkModelGiB, 0.15 * kChunkModelGiB, 380.0, 400.0},
+    {"stitch", 0.30 * kChunkModelGiB, 0.10 * kChunkModelGiB, 2.0, 300.0},
+    {"cell stats", 0.30 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 900.0},
+    {"count matrices", 0.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 700.0},
+    {"molecule table", 0.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 700.0},
+    {"polygons", 0.50 * kChunkModelGiB, 0.40 * kChunkModelGiB, 2.0, 1400.0},
+    {"merge: pieces", 0.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 700.0},
 }};
 
 /// The predicted peak of one stage for a chunk of `rows` core + halo rows and

@@ -1536,7 +1536,13 @@ bool decide_probabilities_in_memory(int mode, std::int64_t bytes, std::int64_t r
     // the same plan keeps the same mode on any machine. The host's free memory
     // at this moment only warns (the plan says so when the limit exceeds it),
     // it never flips the mode between two runs of the same plan.
-    if (memory_limit > 0) return bytes + reserve <= memory_limit;
+    if (memory_limit > 0) {
+        // A per-row intermediate kept resident may not take a big share of the
+        // limit: the per-chunk stages and the fit's own working set need the
+        // rest. Beyond a quarter of the limit it goes to files (re-read per
+        // iteration) even when it would fit.
+        return bytes + reserve <= memory_limit && bytes <= memory_limit / 4;
+    }
     // Without a limit (an explicit --chunk-size and no --memory-limit) there
     // is nothing to promise; use half of what the machine has.
     const MemoryBudget budget = budget_override ? *budget_override : query_memory_budget();

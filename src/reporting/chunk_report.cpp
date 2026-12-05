@@ -1525,6 +1525,12 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
                     : ncv_color[static_cast<std::size_t>(it->second)]);
             }
             has_manifold = !ncv_report.sample_ids.empty();
+            // The manifold panel draws these; a one-in-K report sample must
+            // not drop them (ChunkFinalizeOptions::report_extra_rows).
+            spdlog::info("NCV manifold: {} of {} UMAP sample molecules are in the report data.",
+                         format_count(static_cast<std::int64_t>(ncv_report.sample_ids.size())),
+                         format_count(static_cast<std::int64_t>(
+                             fit.params.ncv->sample_ids.size())));
         }
     }
 

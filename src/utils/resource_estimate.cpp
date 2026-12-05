@@ -467,7 +467,11 @@ MemoryStage::~MemoryStage() { end(); }
 void MemoryStage::end() {
     if (!open_) return;
     open_ = false;
-    const std::int64_t peak = process_peak_rss_bytes();
+    // The stage's own peak: VmHWM since this stage's reset. The run's true peak
+    // is kept separately (process_peak_rss_bytes) and must not be reported as
+    // the stage's.
+    const std::int64_t peak = process_high_water_rss_bytes();
+    process_peak_rss_bytes();  // fold it into the run's peak
     spdlog::info("Memory stage '{}' (piece {}, chunk {}, {} rows): peak RSS {} B ({}), "
                  "start RSS {} B, peak before the stage {} B.", name_, piece_, chunk_, rows_, peak,
                  format_bytes(static_cast<double>(peak)), start_rss_, gap_peak_);
