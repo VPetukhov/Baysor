@@ -665,7 +665,10 @@ stay independent.
   duplicate coordinates the graph stage jitters them a second time after the
   confidence stage; that second (clustering) adjacency is written to
   `chunk-<id>.mgraph`, so a piece that fits one chunk gets exactly the graph
-  the monolith clusters on. A chunk's halo holds every molecule within `h` of
+  the monolith clusters on. The normalization and the duplicate search are
+  done once per chunk: the second build jitters the recorded duplicate points
+  with the next draws of the global random stream (the order the monolith
+  draws them in) instead of searching for them again. A chunk's halo holds every molecule within `h` of
   its territory, so a core molecule's k-th neighbour distance of at most `h`
   is exact. An isolated molecule (on the glass, say) can have a neighbourhood
   wider than the halo; those few core molecules get their distance

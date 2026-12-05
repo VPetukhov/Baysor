@@ -20,6 +20,30 @@ namespace baysor {
 
 namespace {
 
+/// The jitter's half-width per dimension: a duplicate point moves by at most
+/// this, so a pair's distance changes by at most twice the vector's length.
+constexpr double kJitterAmplitude = 1e-5;
+
+/// The shift and the scale of the normalization, without the jitter: subtract
+/// the per-row minimum, divide by 1.1 x the largest coordinate and move the
+/// cloud to [1.01, ~1.9]. No RNG draws, so a second adjacency of the same
+/// cloud can reuse the result.
+void normalize_points_no_jitter(Eigen::MatrixXd& points, double* normalization_factor) {
+    const int dims = static_cast<int>(points.rows());
+    const std::int64_t n = static_cast<std::int64_t>(points.cols());
+    if (normalization_factor != nullptr) *normalization_factor = 1.0;
+    if (n == 0) return;
+    for (int d = 0; d < dims; ++d) {
+        const double mn = points.row(d).minCoeff();
+        points.row(d).array() -= mn;
+    }
+    const double mx = points.maxCoeff();
+    const double factor = mx > 0 ? mx * 1.1 : 1.0;
+    if (mx > 0) points /= factor;
+    if (normalization_factor != nullptr) *normalization_factor = factor;
+    points.array() += 1.01;
+}
+
 /// Jitter of duplicate points, with the kNN index type of the run: the KD-tree
 /// stores one index per point, so a >2^31-point cloud needs a 64-bit index.
 template<class IdxT>
@@ -44,24 +68,7 @@ Eigen::MatrixXd& normalize_points_inplace(Eigen::MatrixXd& points, int* rng_draw
     const int dims = static_cast<int>(points.rows());
     const std::int64_t n = static_cast<std::int64_t>(points.cols());
     if (rng_draws != nullptr) *rng_draws = 0;
-    if (normalization_factor != nullptr) *normalization_factor = 1.0;
-    if (n == 0) return points;
-
-    // Shift: subtract per-row minimum
-    for (int d = 0; d < dims; ++d) {
-        double mn = points.row(d).minCoeff();
-        points.row(d).array() -= mn;
-    }
-
-    // Scale: divide by global max * 1.1, then shift to [1.01, ~1.9]
-    double mx = points.maxCoeff();
-    const double factor = mx > 0 ? mx * 1.1 : 1.0;
-    if (mx > 0) {
-        points /= factor;
-    }
-    if (normalization_factor != nullptr) *normalization_factor = factor;
-    points.array() += 1.01;
-
+    normalize_points_no_jitter(points, normalization_factor);
     // Jitter duplicate points (KNN with distance=0 creates self-loops)
     if (n > 1) {
         // One dispatch per run (BAYSOR_FORCE_WIDE_INDICES also selects the
@@ -72,7 +79,6 @@ Eigen::MatrixXd& normalize_points_inplace(Eigen::MatrixXd& points, int* rng_draw
             jitter_duplicate_points<WideMoleculeIndex>(points, dims, n, rng_draws);
         }
     }
-
     return points;
 }
 
@@ -164,18 +170,18 @@ void filter_long_edges(AdjacencyResult<IdxT>& result, double n_mads,
 // adjacency_list
 // ============================================================================
 
+namespace {
+
+/// The edges and lengths of an already-normalized cloud (the type selection
+/// and everything after the normalization of `adjacency_list`). The jitter, if
+/// any, has been applied by the caller.
 template<class IdxT>
-AdjacencyResult<IdxT> adjacency_list(
-    Eigen::MatrixXd points,
-    bool filter,
-    double n_mads,
-    int k_adj,
-    AdjacencyType type
-) {
+AdjacencyResult<IdxT> adjacency_edges(Eigen::MatrixXd points, bool filter, double n_mads,
+                                      int k_adj, AdjacencyType type) {
     const int dims = static_cast<int>(points.rows());
     const std::int64_t n = static_cast<std::int64_t>(points.cols());
-
-    if (n <= 1) return {};
+    AdjacencyResult<IdxT> result;
+    if (n <= 1) return result;
 
     // Auto-select type
     if (type == AdjacencyType::Auto) {
@@ -185,13 +191,7 @@ AdjacencyResult<IdxT> adjacency_list(
         type = AdjacencyType::Knn; // 3D only supports KNN
     }
 
-    int normalize_draws = 0;
-    double normalization_factor = 1.0;
-    // The caller hands over the positions, so they are normalized in place:
-    // no second dims x n matrix is held next to it (that copy was part of the
-    // graph and confidence peaks).
-    Eigen::MatrixXd& norm_pts =
-        normalize_points_inplace(points, &normalize_draws, &normalization_factor);
+    Eigen::MatrixXd& norm_pts = points;
 
     // Undirected edges as (lo, hi) molecule-ID pairs, built directly in the
     // vector that is sorted below: whole-slide graphs have ~3 edges per
@@ -259,9 +259,6 @@ AdjacencyResult<IdxT> adjacency_list(
     std::sort(edges.begin(), edges.end());
     edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
 
-    AdjacencyResult<IdxT> result;
-    result.normalize_rng_draws = normalize_draws;
-    result.normalization_factor = normalization_factor;
     // 10b: the lengths first, then release the points (norm_pts is a
     // reference to `points`), then the two ID vectors. Building all three
     // next to the points costs the graph stage ~24 B/molecule more.
@@ -287,6 +284,8 @@ AdjacencyResult<IdxT> adjacency_list(
     return result;
 }
 
+} // namespace
+
 void replay_confidence_jitter_rng(const Eigen::MatrixXd& points) {
     if (points.cols() <= 1) return;
     // normalize_points_inplace() is exactly the RNG part of the confidence
@@ -296,10 +295,85 @@ void replay_confidence_jitter_rng(const Eigen::MatrixXd& points) {
     normalize_points_inplace(copy);
 }
 
+void normalize_points_only(Eigen::MatrixXd& points, double* normalization_factor) {
+    normalize_points_no_jitter(points, normalization_factor);
+}
+
+AdjacencyPreparation prepare_adjacency(const Eigen::MatrixXd& normalized_points) {
+    AdjacencyPreparation out;
+    const std::int64_t n = static_cast<std::int64_t>(normalized_points.cols());
+    if (n <= 1) return out;
+    // The duplicate search of jitter_duplicate_points(), kept as a list so that
+    // every later jitter of the same cloud draws in the same ascending order.
+    if (!use_wide_molecule_ids(n)) {
+        const auto knn = knn_parallel<NarrowMoleculeIndex>(normalized_points, normalized_points,
+                                                           2, true);
+        for (std::int64_t i = 0; i < n; ++i) {
+            if (knn.k >= 2 && knn.dist_row(i)[1] < 1e-6) out.duplicates.push_back(i);
+        }
+    } else {
+        const auto knn = knn_parallel<WideMoleculeIndex>(normalized_points, normalized_points,
+                                                         2, true);
+        for (std::int64_t i = 0; i < n; ++i) {
+            if (knn.k >= 2 && knn.dist_row(i)[1] < 1e-6) out.duplicates.push_back(i);
+        }
+    }
+    out.rng_draws = static_cast<int>(out.duplicates.size() *
+                                     static_cast<std::size_t>(normalized_points.rows()));
+    return out;
+}
+
+void jitter_points(Eigen::MatrixXd& points, const AdjacencyPreparation& preparation) {
+    const int dims = static_cast<int>(points.rows());
+    auto& rng = global_xoshiro_rng();
+    for (std::int64_t i : preparation.duplicates) {
+        for (int d = 0; d < dims; ++d) {
+            points(d, i) += (rng.rand_float64() - 0.5) * (2.0 * kJitterAmplitude);
+        }
+    }
+}
+
+template<class IdxT>
+AdjacencyResult<IdxT> adjacency_list_normalized(Eigen::MatrixXd points,
+                                                const AdjacencyPreparation& preparation,
+                                                bool filter, double n_mads, int k_adj,
+                                                AdjacencyType type, double normalization_factor) {
+    jitter_points(points, preparation);
+    AdjacencyResult<IdxT> result = adjacency_edges<IdxT>(std::move(points), filter, n_mads, k_adj,
+                                                         type);
+    result.normalize_rng_draws = preparation.rng_draws;
+    result.normalization_factor = normalization_factor;
+    return result;
+}
+
+template<class IdxT>
+AdjacencyResult<IdxT> adjacency_list(
+    Eigen::MatrixXd points,
+    bool filter,
+    double n_mads,
+    int k_adj,
+    AdjacencyType type
+) {
+    const std::int64_t n = static_cast<std::int64_t>(points.cols());
+    if (n <= 1) return {};
+
+    // One jitter pass: the duplicate points are found once and moved with the
+    // next global-RNG draws, exactly as normalize_points_inplace() did.
+    double normalization_factor = 1.0;
+    normalize_points_only(points, &normalization_factor);
+    const AdjacencyPreparation preparation = prepare_adjacency(points);
+    return adjacency_list_normalized<IdxT>(std::move(points), preparation, filter, n_mads, k_adj,
+                                           type, normalization_factor);
+}
+
 template AdjacencyResult<NarrowMoleculeIndex> adjacency_list<NarrowMoleculeIndex>(
     Eigen::MatrixXd, bool, double, int, AdjacencyType);
 template AdjacencyResult<WideMoleculeIndex> adjacency_list<WideMoleculeIndex>(
     Eigen::MatrixXd, bool, double, int, AdjacencyType);
+template AdjacencyResult<NarrowMoleculeIndex> adjacency_list_normalized<NarrowMoleculeIndex>(
+    Eigen::MatrixXd, const AdjacencyPreparation&, bool, double, int, AdjacencyType, double);
+template AdjacencyResult<WideMoleculeIndex> adjacency_list_normalized<WideMoleculeIndex>(
+    Eigen::MatrixXd, const AdjacencyPreparation&, bool, double, int, AdjacencyType, double);
 template void filter_long_edges<NarrowMoleculeIndex>(
     AdjacencyResult<NarrowMoleculeIndex>&, double, const GraphParams*, double, GraphParams*);
 template void filter_long_edges<WideMoleculeIndex>(

@@ -57,6 +57,14 @@ struct ChunkPhase1Info {
     /// piece's prior-aware n_cells_init.
     std::vector<std::int64_t> prior_counts;
     double seconds = 0;
+    /// Phase-1 sub-timers: the normalization and duplicate search shared by
+    /// the two adjacencies, the confidence stage's graph, the graph stage's
+    /// recomputation (0 when no point was jittered) and the number of jittered
+    /// points.
+    double prepare_seconds = 0;
+    double confidence_adjacency_seconds = 0;
+    double graph_adjacency_seconds = 0;
+    int jittered_points = 0;
 };
 
 /// Paths of the files a chunked run leaves in the store.

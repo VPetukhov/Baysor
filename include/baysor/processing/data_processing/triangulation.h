@@ -56,6 +56,44 @@ Eigen::MatrixXd normalize_points(const Eigen::MatrixXd& points, int* rng_draws =
 Eigen::MatrixXd& normalize_points_inplace(Eigen::MatrixXd& points, int* rng_draws = nullptr,
                                           double* normalization_factor = nullptr);
 
+/// The points `adjacency_list` moves before it builds the edges, found once:
+/// the duplicate points (second-neighbour distance < 1e-6 in normalized
+/// units), in ascending order, and the number of global-RNG draws a jitter of
+/// them spends (`dims` x theirs).
+struct AdjacencyPreparation {
+    std::vector<std::int64_t> duplicates;
+    int rng_draws = 0;
+};
+
+/// The shift and scale of `adjacency_list`, without the duplicate search and
+/// without RNG draws: a cloud normalized here can be jittered twice (the
+/// confidence stage's graph and the graph stage's recomputation) and built
+/// twice without normalizing or searching for the duplicates twice.
+void normalize_points_only(Eigen::MatrixXd& points, double* normalization_factor = nullptr);
+
+/// The duplicate points of a cloud normalized by `normalize_points_only()`.
+AdjacencyPreparation prepare_adjacency(const Eigen::MatrixXd& normalized_points);
+
+/// Jitter the prepared duplicate points with the next global-RNG draws, in
+/// ascending molecule order (what `normalize_points_inplace` does).
+void jitter_points(Eigen::MatrixXd& points, const AdjacencyPreparation& preparation);
+
+/// The adjacency of a cloud normalized by `normalize_points_only()`: the
+/// jitter draws come from the global RNG exactly as `adjacency_list` takes
+/// them, so a second call on the same cloud gives the graph stage's
+/// post-jitter adjacency (the monolith recomputes the graph after the
+/// confidence stage's jitter). `normalization_factor` is the divisor
+/// `normalize_points_only()` applied (the result records it, as the `.mgraph`
+/// header needs it); `normalize_rng_draws` is the jitter's draws.
+template<class IdxT = NarrowMoleculeIndex>
+AdjacencyResult<IdxT> adjacency_list_normalized(Eigen::MatrixXd normalized_points,
+                                                const AdjacencyPreparation& preparation,
+                                                bool filter = false,
+                                                double n_mads = 2.0,
+                                                int k_adj = 5,
+                                                AdjacencyType type = AdjacencyType::Auto,
+                                                double normalization_factor = 1.0);
+
 /// Filter edges longer than median + n_mads * MAD in log-distance. With
 /// `fixed`, the stored threshold is scaled by (fixed factor / this run's
 /// factor) instead of being estimated; `recorded` (optional) receives the
@@ -77,6 +115,12 @@ extern template AdjacencyResult<NarrowMoleculeIndex> adjacency_list<NarrowMolecu
     Eigen::MatrixXd, bool, double, int, AdjacencyType);
 extern template AdjacencyResult<WideMoleculeIndex> adjacency_list<WideMoleculeIndex>(
     Eigen::MatrixXd, bool, double, int, AdjacencyType);
+extern template AdjacencyResult<NarrowMoleculeIndex>
+adjacency_list_normalized<NarrowMoleculeIndex>(Eigen::MatrixXd, const AdjacencyPreparation&, bool,
+                                               double, int, AdjacencyType, double);
+extern template AdjacencyResult<WideMoleculeIndex>
+adjacency_list_normalized<WideMoleculeIndex>(Eigen::MatrixXd, const AdjacencyPreparation&, bool,
+                                             double, int, AdjacencyType, double);
 extern template void filter_long_edges<NarrowMoleculeIndex>(
     AdjacencyResult<NarrowMoleculeIndex>&, double, const GraphParams*, double, GraphParams*);
 extern template void filter_long_edges<WideMoleculeIndex>(

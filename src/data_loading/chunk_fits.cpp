@@ -858,11 +858,24 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     std::vector<double> distances = knn_kth_distances<IdxT>(pos, nn_id + 1, nn_id);
     const std::array<std::uint64_t, 4> saved_rng_state = global_xoshiro_rng().state();
     reset_global_xoshiro_rng();
-    AdjacencyResult<IdxT> edges =
-        adjacency_list<IdxT>(std::move(pos), /*filter=*/false, /*n_mads=*/2.0,
-                             /*k_adj=*/5, AdjacencyType::Auto);
+    // The normalization and the duplicate search of the confidence stage, once:
+    // the graph stage recomputes the same adjacency with fresh jitter draws
+    // (the monolith does), so the second build jitters the recorded duplicate
+    // points instead of searching for them again.
+    const auto t_adjacency = clock_type::now();
+    double normalization_factor = 1.0;
+    normalize_points_only(pos, &normalization_factor);
+    const AdjacencyPreparation preparation = prepare_adjacency(pos);
+    const double prepare_seconds = seconds_since(t_adjacency);
+    AdjacencyResult<IdxT> edges = adjacency_list_normalized<IdxT>(
+        pos, preparation, /*filter=*/false, /*n_mads=*/2.0, /*k_adj=*/5, AdjacencyType::Auto,
+        normalization_factor);
+    const double confidence_adjacency_seconds = seconds_since(t_adjacency) - prepare_seconds;
     const std::array<std::uint64_t, 4> after_confidence_adjacency =
         global_xoshiro_rng().state();
+    info.prepare_seconds = prepare_seconds;
+    info.confidence_adjacency_seconds = confidence_adjacency_seconds;
+    const int jittered_points = static_cast<int>(preparation.duplicates.size());
     global_xoshiro_rng().set_state(saved_rng_state);
 
     // The exact bounding box of the chunk: the union over the chunks is the
@@ -991,9 +1004,23 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     }
     if (edges.normalize_rng_draws != 0) {
         global_xoshiro_rng().set_state(after_confidence_adjacency);
-        AdjacencyResult<IdxT> clustering_edges =
-            adjacency_list<IdxT>(data.position_matrix(), /*filter=*/false, /*n_mads=*/2.0,
-                                 /*k_adj=*/5, AdjacencyType::Auto);
+        const auto t_graph = clock_type::now();
+        // The same cloud, normalized (the same divisor) and jittered with the
+        // next draws; the duplicate points are the ones the search found.
+        Eigen::MatrixXd graph_pos = data.position_matrix();
+        double graph_factor = 1.0;
+        normalize_points_only(graph_pos, &graph_factor);
+        if (graph_factor != normalization_factor) {
+            // The same cloud normalizes to the same divisor: a differing one
+            // would silently rescale the graph's lengths and thresholds.
+            throw std::runtime_error("chunk fits: chunk " + std::to_string(chunk_id) +
+                                     " changed its normalization factor between the two "
+                                     "adjacencies");
+        }
+        AdjacencyResult<IdxT> clustering_edges = adjacency_list_normalized<IdxT>(
+            std::move(graph_pos), preparation, /*filter=*/false, /*n_mads=*/2.0,
+            /*k_adj=*/5, AdjacencyType::Auto, graph_factor);
+        info.graph_adjacency_seconds = seconds_since(t_graph);
         global_xoshiro_rng().set_state(saved_rng_state);
         const std::int64_t n_clustering_edges =
             static_cast<std::int64_t>(clustering_edges.edge_src.size());
@@ -1010,6 +1037,7 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     }
 
     info.seconds = seconds_since(t0);
+    info.jittered_points = jittered_points;
     return info;
 }
 
@@ -3744,12 +3772,15 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
     if (opts.log) {
         for (const auto& info : phase1) {
             spdlog::info("Chunk {} of piece {} ({} of {}): {} molecules ({} core, {} halo), "
-                         "{} edges ({} counted), normalisation factor {:.6g}, {:.1f} s.",
+                         "{} edges ({} counted), normalisation factor {:.6g}, {:.1f} s "
+                         "(prepare {:.1f}, confidence graph {:.1f}, graph recomputation {:.1f}, "
+                         "{} jittered).",
                          info.chunk_id, component, info.local_id, static_cast<int>(phase1.size()),
                          format_count(info.rows), format_count(info.core_rows),
                          format_count(info.rows - info.core_rows), format_count(info.edges),
                          format_count(info.counted_edges), info.normalization_factor,
-                         info.seconds);
+                         info.seconds, info.prepare_seconds, info.confidence_adjacency_seconds,
+                         info.graph_adjacency_seconds, info.jittered_points);
         }
     }
 

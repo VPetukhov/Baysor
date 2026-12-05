@@ -1344,6 +1344,7 @@ void reference_quantiles(const std::vector<double>& distances,
     }
     const double mad = quantile_of(devs, 0.5) * 1.4826;
     out->long_edge_threshold_log = median_log + 2.0 * mad;
+
     std::vector<double> kept;
     for (std::size_t i = 0; i < lengths.size(); ++i) {
         if (logs[i] < out->long_edge_threshold_log) kept.push_back(lengths[i]);
@@ -1578,6 +1579,87 @@ TEST(ChunkFits, StreamedQuantilesMatchFullSortOverSeeds) {
         ChunkQuantiles ref;
         reference_quantiles(distances, lengths, &ref);
         expect_quantiles_equal(q, ref, ("seed " + std::to_string(seed)).c_str());
+    }
+}
+
+// The prepared adjacency: the normalize + duplicate search is shared by the
+// confidence stage's graph and the graph stage's recomputation, which the
+// monolith takes with fresh jitter draws. The result must stay bitwise the one
+// `adjacency_list` builds twice, and the draws must be the same.
+TEST(ChunkFits, PreparedAdjacencyMatchesTheFullBuild) {
+    for (const bool duplicates : {false, true}) {
+        for (const bool three_d : {false, true}) {
+            TempDir dir("chunk_adjacency");
+            std::mt19937 rng(duplicates ? 5 : 6);
+            std::uniform_real_distribution<double> coord(0.0, 100.0);
+            const int dims = three_d ? 3 : 2;
+            Eigen::MatrixXd points(dims, 2000);
+            for (int i = 0; i < points.cols(); ++i) {
+                for (int d = 0; d < dims; ++d) points(d, i) = coord(rng);
+            }
+            if (duplicates) {
+                // Duplicate points exactly: the jitter moves them.
+                for (int i = 0; i < 200; ++i) points.col(i) = points.col(2000 - 1 - i);
+            }
+            baysor_test::GlobalRngGuard guard;
+            const std::array<std::uint64_t, 4> saved = global_xoshiro_rng().state();
+
+            // The two builds as phase 1 makes them: the same draws, the same
+            // positions, the same edge order.
+            reset_global_xoshiro_rng();
+            AdjacencyResult<baysor::NarrowMoleculeIndex> first =
+                adjacency_list<baysor::NarrowMoleculeIndex>(points, /*filter=*/false);
+            const std::array<std::uint64_t, 4> after_first = global_xoshiro_rng().state();
+            AdjacencyResult<baysor::NarrowMoleculeIndex> second =
+                adjacency_list<baysor::NarrowMoleculeIndex>(points, /*filter=*/false);
+            global_xoshiro_rng().set_state(saved);
+
+            reset_global_xoshiro_rng();
+            Eigen::MatrixXd normalized = points;
+            double normalization_factor = 1.0;
+            normalize_points_only(normalized, &normalization_factor);
+            const AdjacencyPreparation preparation = prepare_adjacency(normalized);
+            Eigen::MatrixXd first_points = normalized;
+            AdjacencyResult<baysor::NarrowMoleculeIndex> prepared_first =
+                adjacency_list_normalized<baysor::NarrowMoleculeIndex>(
+                    std::move(first_points), preparation, /*filter=*/false,
+                    /*n_mads=*/2.0, /*k_adj=*/5, AdjacencyType::Auto, normalization_factor);
+            const std::array<std::uint64_t, 4> after_prepared_first =
+                global_xoshiro_rng().state();
+            Eigen::MatrixXd second_points = points;
+            normalize_points_only(second_points);
+            AdjacencyResult<baysor::NarrowMoleculeIndex> prepared_second =
+                adjacency_list_normalized<baysor::NarrowMoleculeIndex>(
+                    std::move(second_points), preparation, /*filter=*/false,
+                    /*n_mads=*/2.0, /*k_adj=*/5, AdjacencyType::Auto, normalization_factor);
+            global_xoshiro_rng().set_state(saved);
+
+            EXPECT_EQ(after_prepared_first, after_first);
+            EXPECT_DOUBLE_EQ(normalization_factor, first.normalization_factor);
+            // Both graphs record the same normalization factor (the `.mgraph`
+            // header and the segmentation's thresholds read it).
+            EXPECT_DOUBLE_EQ(prepared_first.normalization_factor, first.normalization_factor);
+            EXPECT_DOUBLE_EQ(prepared_second.normalization_factor, second.normalization_factor);
+            EXPECT_EQ(prepared_first.normalize_rng_draws, first.normalize_rng_draws);
+            EXPECT_EQ(preparation.rng_draws, first.normalize_rng_draws);
+            EXPECT_EQ(prepared_first.edge_src, first.edge_src);
+            EXPECT_EQ(prepared_first.edge_dst, first.edge_dst);
+            EXPECT_EQ(std::memcmp(prepared_first.edge_dists.data(), first.edge_dists.data(),
+                                  first.edge_dists.size() * sizeof(double)), 0);
+            EXPECT_EQ(prepared_second.edge_src, second.edge_src);
+            EXPECT_EQ(prepared_second.edge_dst, second.edge_dst);
+            EXPECT_EQ(std::memcmp(prepared_second.edge_dists.data(), second.edge_dists.data(),
+                                  second.edge_dists.size() * sizeof(double)), 0);
+            if (duplicates) {
+                EXPECT_GT(first.normalize_rng_draws, 0);
+                // The second build is a different graph (fresh draws).
+                EXPECT_GT(second.edge_src.size(), 0u);
+                EXPECT_FALSE(second.edge_src == first.edge_src &&
+                             second.edge_dists == first.edge_dists);
+            } else {
+                EXPECT_EQ(first.normalize_rng_draws, 0);
+            }
+        }
     }
 }
 
