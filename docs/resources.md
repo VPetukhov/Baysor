@@ -548,7 +548,7 @@ available memory. `--chunk-size` still overrides the core cap (the memory
 limit's cap on core + halo stays in force). A limit below the largest stage
 floor cannot hold even a one-row chunk: `baysor run` and `baysor run --dry-run`
 stop with an error that names the smallest workable limit and the stage that
-sets it (the NCV fit's 1.15 GiB floor at the default model).
+sets it (the NCV fit's 0.50 GiB base plus one row at the default model).
 
 `BAYSOR_CHUNK_MEM_TRACE=1` makes a chunked run log the peak RSS of every stage
 (`Memory stage '<stage>' (piece, chunk, rows): peak RSS ...`): each stage resets

@@ -597,7 +597,8 @@ static ChunkPreparation prepare_chunks(
     if (!opts.chunks.force_single) {
         const std::int64_t cap_cells = static_cast<std::int64_t>(
             std::ceil(cells_per_row * static_cast<double>(row_cap)));
-        const ChunkStageModel& binding = chunk_peak_stage(row_cap, cap_cells, tissue.n_dims);
+        const ChunkStageModel& binding =
+            chunk_peak_stage(row_cap, cap_cells, tissue.n_dims, tissue.n_genes);
         spdlog::info(
             "Chunk cap: memory limit {} -> {} rows of a chunk ({:.4f} initial cells per "
             "molecule; the {} stage: {} + {:.0f} B per row + {:.0f} B per initial cell, the "
@@ -2427,9 +2428,9 @@ constexpr std::int64_t kReportSampleFloor = 500'000;
 /// and its per-cell cost) against the memory limit. The stride is the number of
 /// rows one sample row stands for.
 static std::int64_t report_sample_stride_for(double memory_limit, std::int64_t core_molecules,
-                                             std::int64_t cells) {
+                                             std::int64_t cells, std::int64_t n_genes = 0) {
     const std::int64_t budget = memory_limit > 0
-        ? report_sample_row_budget(memory_limit, cells) : kReportSampleCap;
+        ? report_sample_row_budget(memory_limit, cells, n_genes) : kReportSampleCap;
     const std::int64_t cap = std::max<std::int64_t>(
         kReportSampleFloor, std::min(kReportSampleCap, budget > 0 ? budget : 0));
     return core_molecules <= cap ? 1 : (core_molecules + cap - 1) / cap;
@@ -2566,14 +2567,15 @@ static int run_chunked_run(
     std::int64_t planned_cells = 0;
     for (const auto& chunk : chunk_work.plan.chunks) planned_cells += chunk.predicted_cells_init;
     const std::int64_t report_sample_stride = report_sample_stride_for(
-        static_cast<double>(opts.chunks.memory_limit), total_core_molecules, planned_cells);
+        static_cast<double>(opts.chunks.memory_limit), total_core_molecules, planned_cells,
+        tissue.n_genes);
     if (report_sample_stride > 1) {
         spdlog::info("Report sample: one in {} core rows ({} initial cells predicted, report model "
                      "{}, limit {}).", report_sample_stride, format_count(planned_cells),
                      format_bytes(static_cast<double>(piece_wide_stage_peak_bytes(
                          piece_wide_stage_model("report"),
                          (total_core_molecules + report_sample_stride - 1) / report_sample_stride,
-                         planned_cells))),
+                         planned_cells, tissue.n_genes))),
                      format_bytes(static_cast<double>(opts.chunks.memory_limit)));
     }
 
@@ -3027,9 +3029,11 @@ static int dry_run(
                     for (const auto& c : chunks.plan.chunks) piece_cells += c.predicted_cells_init;
                     const std::int64_t core = chunks.plan.chunked_molecules();
                     const std::int64_t stride = report_sample_stride_for(
-                        static_cast<double>(opts.chunks.memory_limit), core, piece_cells);
+                        static_cast<double>(opts.chunks.memory_limit), core, piece_cells,
+                        summary.n_genes);
                     const std::int64_t sample = (core + stride - 1) / stride;
-                    std::cout << chunk_piece_wide_summary(core, piece_cells, sample)
+                    std::cout << chunk_piece_wide_summary(core, piece_cells, sample,
+                                                          summary.n_genes)
                               << "\n";
                 }
                 // Every scratch file a chunked run writes (the store with its

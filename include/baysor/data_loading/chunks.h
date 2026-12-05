@@ -96,22 +96,28 @@ struct ChunkStageModel {
     double bytes_per_row;
     double bytes_per_cell = 0.0;
     int dims = 0;  ///< 0: any, 2 or 3: the stage exists only in that dimension
+    /// Bytes per gene squared of the stage's fixed block: the gene x gene
+    /// matrices of the graph composition and the MRF start dominate the fixed
+    /// cost of a chunk (a 18 k-gene panel pays 2.0-2.6 GiB, a 5 k one 0.2 GiB).
+    /// The floor is max(floor_bytes, bytes_per_gene_squared x genes^2).
+    double bytes_per_gene_squared = 0.0;
 };
 inline constexpr double kChunkModelGiB = 1024.0 * 1024.0 * 1024.0;
 inline constexpr std::array<ChunkStageModel, 13> kChunkStageModels = {{
-    {"phase 1 (3D)", 0.00 * kChunkModelGiB, 0.35 * kChunkModelGiB, 200.0, 0.0, 3},
-    {"phase 1 (2D)", 0.00 * kChunkModelGiB, 0.20 * kChunkModelGiB, 200.0, 0.0, 2},
-    {"far distances", 1.10 * kChunkModelGiB, 0.50 * kChunkModelGiB, 75.0},
-    {"quantiles", 1.10 * kChunkModelGiB, 0.50 * kChunkModelGiB, 9.0},
-    {"noise fit", 1.25 * kChunkModelGiB, 0.40 * kChunkModelGiB, 145.0},
-    {"confidence", 1.25 * kChunkModelGiB, 0.30 * kChunkModelGiB, 75.0},
-    {"initial cells", 1.10 * kChunkModelGiB, 0.35 * kChunkModelGiB, 33.0},
-    {"MRF fit", 2.30 * kChunkModelGiB, 0.90 * kChunkModelGiB, 145.0},
-    {"NCV fit", 2.30 * kChunkModelGiB, 1.15 * kChunkModelGiB, 128.0},
-    {"segmentation", 2.45 * kChunkModelGiB, 0.35 * kChunkModelGiB, 100.0, 12.5e3},
-    {"NCV projection", 2.45 * kChunkModelGiB, 0.30 * kChunkModelGiB, 60.0, 3.7e3},
-    {".seg write", 2.45 * kChunkModelGiB, 0.30 * kChunkModelGiB, 50.0, 6.3e3},
-    {"finalisation", 2.45 * kChunkModelGiB, 0.35 * kChunkModelGiB, 100.0, 4.5e3},
+    // stage, floor, base, per row, per initial cell, dims, per gene^2
+    {"phase 1 (3D)", 0.00 * kChunkModelGiB, 0.20 * kChunkModelGiB, 195.0, 0.0, 3, 8.2},
+    {"phase 1 (2D)", 0.00 * kChunkModelGiB, 0.20 * kChunkModelGiB, 200.0, 0.0, 2, 8.2},
+    {"far distances", 0.20 * kChunkModelGiB, 0.30 * kChunkModelGiB, 80.0, 0.0, 0, 8.2},
+    {"quantiles", 0.20 * kChunkModelGiB, 0.30 * kChunkModelGiB, 5.0, 0.0, 0, 8.2},
+    {"noise fit", 0.20 * kChunkModelGiB, 0.30 * kChunkModelGiB, 145.0, 0.0, 0, 8.2},
+    {"confidence", 0.20 * kChunkModelGiB, 0.30 * kChunkModelGiB, 80.0, 0.0, 0, 8.2},
+    {"initial cells", 0.20 * kChunkModelGiB, 0.30 * kChunkModelGiB, 33.0, 0.0, 0, 8.2},
+    {"MRF fit", 0.20 * kChunkModelGiB, 0.20 * kChunkModelGiB, 140.0, 0.0, 0, 8.2},
+    {"NCV fit", 0.20 * kChunkModelGiB, 0.50 * kChunkModelGiB, 120.0, 0.0, 0, 8.2},
+    {"segmentation", 0.20 * kChunkModelGiB, 0.35 * kChunkModelGiB, 100.0, 12.5e3, 0, 8.2},
+    {"NCV projection", 0.20 * kChunkModelGiB, 0.15 * kChunkModelGiB, 112.0, 6.5e3, 0, 8.2},
+    {".seg write", 0.20 * kChunkModelGiB, 0.15 * kChunkModelGiB, 84.0, 11.5e3, 0, 8.2},
+    {"finalisation", 0.20 * kChunkModelGiB, 0.15 * kChunkModelGiB, 128.0, 6.2e3, 0, 8.2},
 }};
 
 /// The peak of the piece-wide output stages (they run once per piece; their
@@ -127,16 +133,18 @@ struct PieceWideStageModel {
     double base_bytes;
     double bytes_per_row;
     double bytes_per_cell;
+    double bytes_per_gene_squared = 0.0;
 };
 inline constexpr std::array<PieceWideStageModel, 8> kPieceWideStageModels = {{
-    {"store", 0.35 * kChunkModelGiB, 0.10 * kChunkModelGiB, 2.0, 0.0},
-    {"report", 0.35 * kChunkModelGiB, 0.15 * kChunkModelGiB, 360.0, 4500.0},
-    {"stitch", 0.80 * kChunkModelGiB, 0.10 * kChunkModelGiB, 2.0, 300.0},
-    {"cell stats", 2.45 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 900.0},
-    {"count matrices", 2.45 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 700.0},
-    {"molecule table", 2.45 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 700.0},
-    {"polygons", 2.45 * kChunkModelGiB, 0.40 * kChunkModelGiB, 2.0, 1400.0},
-    {"merge: pieces", 2.45 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 700.0},
+    // stage, floor, base, per piece row, per cell, per gene^2
+    {"store", 2.10 * kChunkModelGiB, 0.10 * kChunkModelGiB, 2.0, 0.0},
+    {"report", 0.35 * kChunkModelGiB, 0.15 * kChunkModelGiB, 380.0, 400.0},
+    {"stitch", 0.20 * kChunkModelGiB, 0.10 * kChunkModelGiB, 2.0, 300.0, 8.2},
+    {"cell stats", 0.20 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 900.0, 8.2},
+    {"count matrices", 0.20 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 700.0, 8.2},
+    {"molecule table", 0.20 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 700.0, 8.2},
+    {"polygons", 0.20 * kChunkModelGiB, 0.40 * kChunkModelGiB, 2.0, 1400.0, 8.2},
+    {"merge: pieces", 0.20 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 700.0, 8.2},
 }};
 
 /// The predicted peak of one stage for a chunk of `rows` core + halo rows and
@@ -144,17 +152,20 @@ inline constexpr std::array<PieceWideStageModel, 8> kPieceWideStageModels = {{
 /// exists only in another dimension does not apply: -1, so that the caller
 /// can skip it.
 std::int64_t chunk_stage_peak_bytes(const ChunkStageModel& stage, std::int64_t rows,
-                                    std::int64_t cells = 0, int dims = 0);
+                                    std::int64_t cells = 0, int dims = 0,
+                                    std::int64_t n_genes = 0);
 /// The model of the named stage (std::invalid_argument for an unknown name).
 const ChunkStageModel& chunk_stage_model(const std::string& stage);
 /// The stage with the largest predicted peak for a chunk of `rows` rows and
 /// `cells` initial cells in `dims` (0: ignore the dimension-specific rows and
 /// use the larger of the two phase-1 rows).
-const ChunkStageModel& chunk_peak_stage(std::int64_t rows, std::int64_t cells = 0, int dims = 0);
+const ChunkStageModel& chunk_peak_stage(std::int64_t rows, std::int64_t cells = 0, int dims = 0,
+                                        std::int64_t n_genes = 0);
 /// The predicted peak of the piece-wide output stage (the report and the
 /// merges), in bytes.
 std::int64_t piece_wide_stage_peak_bytes(const PieceWideStageModel& stage,
-                                         std::int64_t rows, std::int64_t cells);
+                                         std::int64_t rows, std::int64_t cells,
+                                         std::int64_t n_genes = 0);
 /// The model of the named piece-wide stage (std::invalid_argument when
 /// unknown).
 const PieceWideStageModel& piece_wide_stage_model(const std::string& stage);
@@ -162,7 +173,8 @@ const PieceWideStageModel& piece_wide_stage_model(const std::string& stage);
 /// hold within `memory_limit_bytes` next to `cells` cells, or -1 when the
 /// limit cannot hold even one row. Uses the report row of
 /// `kPieceWideStageModels`.
-std::int64_t report_sample_row_budget(double memory_limit_bytes, std::int64_t cells);
+std::int64_t report_sample_row_budget(double memory_limit_bytes, std::int64_t cells,
+                                      std::int64_t n_genes = 0);
 /// The halo reserve of the core cap: the planner aims a chunk's core at
 /// `row_cap / (1 + kChunkHaloReserve)`. 0.20 covers the largest bin-level halo
 /// measured on the study slides (28 %) at the default target 0.9
@@ -173,7 +185,8 @@ inline constexpr double kChunkHaloReserve = 0.20;
 
 /// The predicted peak of one chunk with `rows` core + halo rows and `cells`
 /// initial cells: the largest of its stages.
-std::int64_t chunk_peak_bytes(std::int64_t rows, std::int64_t cells = 0, int dims = 0);
+std::int64_t chunk_peak_bytes(std::int64_t rows, std::int64_t cells = 0, int dims = 0,
+                              std::int64_t n_genes = 0);
 /// The largest number of (core + halo) rows a chunk may hold within
 /// `memory_limit_bytes` by every stage of the model above (at least 1), when
 /// the piece has `cells_per_row` initial cells per core molecule.
@@ -911,7 +924,7 @@ std::vector<std::string> format_chunk_table(const ChunkPlan& plan);
 /// merges) for a piece of `core_molecules`, `cells` cells and a report sample
 /// of `sample_rows` rows, with the binding one named.
 std::string chunk_piece_wide_summary(std::int64_t core_molecules, std::int64_t cells,
-                                     std::int64_t sample_rows);
+                                     std::int64_t sample_rows, std::int64_t n_genes = 0);
 /// A one-line summary ("78 chunks for 1.08e9 molecules, 8.0-16.0M per core...").
 std::string chunk_summary(const ChunkPlan& plan);
 /// The chunk block of components.json (empty when the plan has no chunks).

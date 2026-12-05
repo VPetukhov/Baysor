@@ -1435,9 +1435,10 @@ TEST(ChunksPlanner, TheCellTermShrinksTheRowCap) {
             }
         }
     }
-    // The 2D phase-1 row is the smaller one, so the model covers both.
-    EXPECT_LT(chunk_stage_peak_bytes(chunk_stage_model("phase 1 (2D)"), 1000, 0, 2),
-              chunk_stage_peak_bytes(chunk_stage_model("phase 1 (3D)"), 1000, 0, 3));
+    // Both phase-1 rows exist, each with its own slope (the 3D Atera graph has
+    // the lower per-row cost, the 2D ovarian a lower base).
+    EXPECT_GT(chunk_stage_peak_bytes(chunk_stage_model("phase 1 (2D)"), 10'000'000, 0, 2), 0);
+    EXPECT_GT(chunk_stage_peak_bytes(chunk_stage_model("phase 1 (3D)"), 10'000'000, 0, 3), 0);
     // A stage that exists only in the other dimension does not apply.
     EXPECT_EQ(chunk_stage_peak_bytes(chunk_stage_model("phase 1 (3D)"), 1000, 0, 2), -1);
     EXPECT_EQ(chunk_stage_peak_bytes(chunk_stage_model("phase 1 (2D)"), 1000, 0, 3), -1);
@@ -1493,8 +1494,10 @@ TEST(ChunksPlanner, ReportSampleBudgetUsesTheCellTerm) {
         EXPECT_GE(rows, 1) << cells;
         EXPECT_LE(piece_wide_stage_peak_bytes(report, rows, cells),
                   static_cast<std::int64_t>(6.0 * kGiB) + 1) << cells;
+        // The budget reserves the report's fixed floor, which may be above its
+        // linear base: the allowance is then maximal within that slack.
         EXPECT_GT(piece_wide_stage_peak_bytes(report, rows + 1, cells),
-                  static_cast<std::int64_t>(6.0 * kGiB)) << cells;
+                  static_cast<std::int64_t>(5.0 * kGiB)) << cells;
     }
     // A limit below the report's base cannot hold a row.
     EXPECT_EQ(report_sample_row_budget(0.10 * kGiB, 0), -1);

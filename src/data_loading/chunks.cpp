@@ -2869,13 +2869,18 @@ ChunkGrid chunk_grid_from_detection(const DensityGrid& density16, const FineGrid
 }
 
 std::int64_t chunk_stage_peak_bytes(const ChunkStageModel& stage, std::int64_t rows,
-                                    std::int64_t cells, int dims) {
+                                    std::int64_t cells, int dims, std::int64_t n_genes) {
     if (stage.dims != 0 && dims != 0 && stage.dims != dims) return -1;
     if (rows < 0) rows = 0;
     if (cells < 0) cells = 0;
+    if (n_genes < 0) n_genes = 0;
     const double own = stage.base_bytes + stage.bytes_per_row * static_cast<double>(rows) +
                        stage.bytes_per_cell * static_cast<double>(cells);
-    return static_cast<std::int64_t>(std::llround(std::max(stage.floor_bytes, own)));
+    const double floor = std::max(
+        stage.floor_bytes,
+        stage.bytes_per_gene_squared * static_cast<double>(n_genes) *
+            static_cast<double>(n_genes));
+    return static_cast<std::int64_t>(std::llround(std::max(floor, own)));
 }
 
 const ChunkStageModel& chunk_stage_model(const std::string& stage) {
@@ -2885,12 +2890,14 @@ const ChunkStageModel& chunk_stage_model(const std::string& stage) {
     throw std::invalid_argument("chunk memory model: no stage '" + stage + "'");
 }
 
-const ChunkStageModel& chunk_peak_stage(std::int64_t rows, std::int64_t cells, int dims) {
+const ChunkStageModel& chunk_peak_stage(std::int64_t rows, std::int64_t cells, int dims,
+                                        std::int64_t n_genes) {
     const ChunkStageModel* top = nullptr;
     for (const auto& stage : kChunkStageModels) {
-        const std::int64_t peak = chunk_stage_peak_bytes(stage, rows, cells, dims);
+        const std::int64_t peak = chunk_stage_peak_bytes(stage, rows, cells, dims, n_genes);
         if (peak < 0) continue;
-        if (top == nullptr || peak > chunk_stage_peak_bytes(*top, rows, cells, dims)) {
+        if (top == nullptr ||
+            peak > chunk_stage_peak_bytes(*top, rows, cells, dims, n_genes)) {
             top = &stage;
         }
     }
@@ -2898,17 +2905,24 @@ const ChunkStageModel& chunk_peak_stage(std::int64_t rows, std::int64_t cells, i
     return *top;
 }
 
-std::int64_t chunk_peak_bytes(std::int64_t rows, std::int64_t cells, int dims) {
-    return chunk_stage_peak_bytes(chunk_peak_stage(rows, cells, dims), rows, cells, dims);
+std::int64_t chunk_peak_bytes(std::int64_t rows, std::int64_t cells, int dims,
+                              std::int64_t n_genes) {
+    return chunk_stage_peak_bytes(chunk_peak_stage(rows, cells, dims, n_genes), rows, cells, dims,
+                                  n_genes);
 }
 
 std::int64_t piece_wide_stage_peak_bytes(const PieceWideStageModel& stage, std::int64_t rows,
-                                         std::int64_t cells) {
+                                         std::int64_t cells, std::int64_t n_genes) {
     if (rows < 0) rows = 0;
     if (cells < 0) cells = 0;
+    if (n_genes < 0) n_genes = 0;
     const double own = stage.base_bytes + stage.bytes_per_row * static_cast<double>(rows) +
                        stage.bytes_per_cell * static_cast<double>(cells);
-    return static_cast<std::int64_t>(std::llround(std::max(stage.floor_bytes, own)));
+    const double floor = std::max(
+        stage.floor_bytes,
+        stage.bytes_per_gene_squared * static_cast<double>(n_genes) *
+            static_cast<double>(n_genes));
+    return static_cast<std::int64_t>(std::llround(std::max(floor, own)));
 }
 
 const PieceWideStageModel& piece_wide_stage_model(const std::string& stage) {
@@ -2918,10 +2932,15 @@ const PieceWideStageModel& piece_wide_stage_model(const std::string& stage) {
     throw std::invalid_argument("chunk memory model: no piece-wide stage '" + stage + "'");
 }
 
-std::int64_t report_sample_row_budget(double memory_limit_bytes, std::int64_t cells) {
+std::int64_t report_sample_row_budget(double memory_limit_bytes, std::int64_t cells,
+                                      std::int64_t n_genes) {
     const PieceWideStageModel& report = piece_wide_stage_model("report");
     if (cells < 0) cells = 0;
-    const double room = memory_limit_bytes - report.base_bytes -
+    if (n_genes < 0) n_genes = 0;
+    const double floor = std::max(report.floor_bytes,
+                                  report.bytes_per_gene_squared * static_cast<double>(n_genes) *
+                                      static_cast<double>(n_genes));
+    const double room = memory_limit_bytes - std::max(floor, report.base_bytes) -
                         report.bytes_per_cell * static_cast<double>(cells);
     // The fixed block and the cells alone may already be over the limit: then
     // no sample size fits and the caller must report the smallest sample (the
@@ -2996,7 +3015,6 @@ ChunkMinMemoryLimit chunk_min_memory_limit(std::int64_t min_rows, double cells_p
 void predict_chunk_peaks(ChunkPlan& plan, int n_genes, int n_dims, int n_threads,
                          bool ncv_colors, bool plot, const SegmentationOptions& seg_opts,
                          double cells_per_row) {
-    (void)n_genes;
     (void)n_threads;
     (void)ncv_colors;
     (void)plot;
@@ -3008,10 +3026,10 @@ void predict_chunk_peaks(ChunkPlan& plan, int n_genes, int n_dims, int n_threads
         chunk.predicted_cells_init = static_cast<std::int64_t>(
             std::ceil(cells_per_row * static_cast<double>(rows)));
         const ChunkStageModel& binding =
-            chunk_peak_stage(rows, chunk.predicted_cells_init, n_dims);
+            chunk_peak_stage(rows, chunk.predicted_cells_init, n_dims, n_genes);
         chunk.predicted_binding_stage = binding.stage;
-        chunk.predicted_peak_bytes =
-            chunk_stage_peak_bytes(binding, rows, chunk.predicted_cells_init, n_dims);
+        chunk.predicted_peak_bytes = chunk_stage_peak_bytes(
+            binding, rows, chunk.predicted_cells_init, n_dims, n_genes);
     }
 }
 
@@ -4484,14 +4502,14 @@ std::vector<std::string> format_chunk_table(const ChunkPlan& plan) {
 }
 
 std::string chunk_piece_wide_summary(std::int64_t core_molecules, std::int64_t cells,
-                                     std::int64_t sample_rows) {
+                                     std::int64_t sample_rows, std::int64_t n_genes) {
     std::ostringstream out;
     std::int64_t largest = 0;
     std::string binding;
     for (const auto& stage : kPieceWideStageModels) {
         const std::int64_t rows = std::string(stage.stage) == "report" ? sample_rows
                                                                       : core_molecules;
-        const std::int64_t bytes = piece_wide_stage_peak_bytes(stage, rows, cells);
+        const std::int64_t bytes = piece_wide_stage_peak_bytes(stage, rows, cells, n_genes);
         if (bytes > largest) {
             largest = bytes;
             binding = stage.stage;
