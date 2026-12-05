@@ -5,6 +5,7 @@
 
 #include "baysor/processing/global_params.h"
 #include "baysor/processing/ncv_model.h"
+#include "baysor/processing/utils/utils.h"
 #include "baysor/reporting/color_utils.h"
 #include "baysor/utils/thread_pool.h"
 
@@ -13,6 +14,7 @@
 #include <Eigen/Dense>
 
 #include <algorithm>
+#include <random>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -165,4 +167,41 @@ TEST(ChunkNcv, ModelRoundTripsThroughGlobalParams) {
     EXPECT_DOUBLE_EQ(got.lab.l_min, model.lab.l_min);
     EXPECT_DOUBLE_EQ(got.lab.max_val, model.lab.max_val);
     EXPECT_EQ(got.lab.row_q_lo, model.lab.row_q_lo);
+}
+
+// The reusable anchor index gives the same neighbours as a knn_parallel call:
+// the NCV projection queries every block of a chunk against the same anchors,
+// and a fresh index per block (the KD-tree build of 100 k anchors, a hundred
+// times per chunk) is what the reuse removes.
+TEST(ChunkNcv, ReusableAnchorIndexMatchesKnnParallel) {
+    std::mt19937 rng(11);
+    std::uniform_real_distribution<double> coord(-1.0, 1.0);
+    constexpr int kAnchors = 5000;
+    constexpr int kDim = 4;
+    Eigen::MatrixXd anchors(kDim, kAnchors);
+    for (int i = 0; i < kAnchors; ++i) {
+        for (int d = 0; d < kDim; ++d) anchors(d, i) = coord(rng);
+    }
+    // Duplicate anchors: equal distances, so the tie order matters.
+    for (int i = 0; i < 200; ++i) anchors.col(kAnchors - 1 - i) = anchors.col(i);
+    Eigen::MatrixXd queries(kDim, 1000);
+    for (int i = 0; i < queries.cols(); ++i) {
+        for (int d = 0; d < kDim; ++d) queries(d, i) = coord(rng);
+    }
+    const baysor::KnnIndex index(anchors);
+    for (int k : {1, 3, 15, 40}) {
+        const auto reference = baysor::knn_parallel(anchors, queries, k, /*sorted=*/true);
+        const auto got = index.knn(queries, k);
+        ASSERT_EQ(got.n, reference.n);
+        ASSERT_EQ(got.k, reference.k);
+        for (std::int64_t i = 0; i < got.n; ++i) {
+            for (int j = 0; j < got.k; ++j) {
+                EXPECT_EQ(got.idx_row(i)[j], reference.idx_row(i)[j])
+                    << "k=" << k << " row " << i << " neighbour " << j;
+                EXPECT_EQ(std::memcmp(&got.dist_row(i)[j], &reference.dist_row(i)[j],
+                                      sizeof(double)), 0)
+                    << "k=" << k << " row " << i << " neighbour " << j;
+            }
+        }
+    }
 }

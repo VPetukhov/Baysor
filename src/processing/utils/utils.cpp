@@ -270,6 +270,55 @@ void knn_append_edge_pairs(const Eigen::MatrixXd& points, int k,
     }
 }
 
+// ============================================================================
+// KnnIndex (a reusable tree over a fixed point set)
+// ============================================================================
+
+struct KnnIndex::Impl {
+    Eigen::MatrixXd points;  ///< owned: the tree's adaptor points into it
+    EigenColMajorAdaptor adaptor;
+    std::unique_ptr<KDTree<NarrowMoleculeIndex>> tree;
+
+    explicit Impl(const Eigen::MatrixXd& p)
+        : points(p), adaptor(points),
+          tree(std::make_unique<KDTree<NarrowMoleculeIndex>>(
+              static_cast<int>(points.rows()), adaptor,
+              nanoflann::KDTreeSingleIndexAdaptorParams(/* max_leaf = */ 10))) {}
+};
+
+KnnIndex::KnnIndex(const Eigen::MatrixXd& points)
+    : impl_(std::make_unique<Impl>(points)) {}
+
+KnnIndex::~KnnIndex() = default;
+
+std::int64_t KnnIndex::size() const { return impl_->points.cols(); }
+
+KnnResult<NarrowMoleculeIndex> KnnIndex::knn(const Eigen::MatrixXd& query_points, int k) const {
+    const std::int64_t n_query = static_cast<std::int64_t>(query_points.cols());
+    KnnResult<NarrowMoleculeIndex> result;
+    if (impl_->points.cols() == 0 || n_query == 0 || k <= 0) return result;
+    k = static_cast<int>(std::min<std::int64_t>(k, impl_->points.cols()));
+    result.n = n_query;
+    result.k = k;
+    result.indices.resize(static_cast<std::size_t>(n_query) * static_cast<std::size_t>(k));
+    result.distances.resize(static_cast<std::size_t>(n_query) * static_cast<std::size_t>(k));
+
+    const KDTree<NarrowMoleculeIndex>* tree = impl_->tree.get();
+    parallel_for(0, n_query, 256, [&](std::int64_t i) {
+        NarrowMoleculeIndex* row_indices =
+            result.indices.data() + static_cast<std::size_t>(i) * static_cast<std::size_t>(k);
+        double* row_distances =
+            result.distances.data() + static_cast<std::size_t>(i) * static_cast<std::size_t>(k);
+        nanoflann::KNNResultSet<double, NarrowMoleculeIndex> resultSet(k);
+        resultSet.init(row_indices, row_distances);
+        tree->findNeighbors(resultSet, query_points.col(i).data(),
+                            nanoflann::SearchParameters(/*eps=*/0.0f, /*sorted=*/true));
+        sort_tied_runs_by_index(row_indices, row_distances, k);
+        for (int j = 0; j < k; ++j) row_distances[j] = std::sqrt(row_distances[j]);
+    });
+    return result;
+}
+
 template struct KnnResult<NarrowMoleculeIndex>;
 template struct KnnResult<WideMoleculeIndex>;
 template KnnResult<NarrowMoleculeIndex> knn_parallel<NarrowMoleculeIndex>(

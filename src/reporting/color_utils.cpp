@@ -226,6 +226,14 @@ Eigen::MatrixXd interpolate_ncv_embedding(
     const Eigen::MatrixXf& query_vecs
 );
 
+/// The same with a chunk's anchor index, so that the block loop of a chunk
+/// builds the KD-tree over the anchors once instead of once per block.
+Eigen::MatrixXd interpolate_ncv_embedding(
+    const NcvInterpolationModel& model,
+    const KnnIndex& anchor_index,
+    const Eigen::MatrixXf& query_vecs
+);
+
 static void fill_colors_from_projected_vectors(
     NcvReportEmbedding& result,
     const Eigen::MatrixXf& basis_vecs,
@@ -278,7 +286,9 @@ static void fill_colors_from_projected_vectors(
     NcvInterpolationModel sample_model = fit_ncv_interpolation_model(
         sample_vecs, sample_emb, n_pca_dims, graph_k
     );
-    Eigen::MatrixXd basis_emb = interpolate_ncv_embedding(sample_model, basis_vecs);
+    // One anchor index for every block below (see KnnIndex).
+    const KnnIndex sample_index(sample_model.anchor_pca);
+    Eigen::MatrixXd basis_emb = interpolate_ncv_embedding(sample_model, sample_index, basis_vecs);
     LabNormalizationParams lab_params = fit_lab_normalization_params(basis_emb, 10.0, 90.0, 0.0125);
 
     if (all_mol_vecs) {
@@ -289,7 +299,8 @@ static void fill_colors_from_projected_vectors(
             const int block_n = static_cast<int>(
                 std::min<std::int64_t>(block_size, n_cols - block_start));
             Eigen::MatrixXf block_vecs = all_mol_vecs->middleCols(block_start, block_n);
-            Eigen::MatrixXd block_emb = interpolate_ncv_embedding(sample_model, block_vecs);
+            Eigen::MatrixXd block_emb =
+                interpolate_ncv_embedding(sample_model, sample_index, block_vecs);
             apply_lab_normalization_params(block_emb, lab_params);
             auto block_colors = embedding_to_hex(block_emb);
             for (int i = 0; i < block_n; ++i) {
@@ -305,7 +316,8 @@ static void fill_colors_from_projected_vectors(
         true, true, dist_floor, true, 32768,
         [&](std::int64_t, const std::vector<std::int64_t>& block_query_ids,
             const Eigen::MatrixXf& block_vecs) {
-            Eigen::MatrixXd block_emb = interpolate_ncv_embedding(sample_model, block_vecs);
+            Eigen::MatrixXd block_emb =
+                interpolate_ncv_embedding(sample_model, sample_index, block_vecs);
             apply_lab_normalization_params(block_emb, lab_params);
             auto block_colors = embedding_to_hex(block_emb);
             for (size_t i = 0; i < block_query_ids.size(); ++i) {
@@ -649,19 +661,30 @@ Eigen::MatrixXd interpolate_ncv_embedding(
     const NcvInterpolationModel& model,
     const Eigen::MatrixXf& query_vecs
 ) {
+    // One query: the index is built for it (the streaming paths build one per
+    // chunk instead, see the overload below).
+    const KnnIndex index(model.anchor_pca);
+    return interpolate_ncv_embedding(model, index, query_vecs);
+}
+
+Eigen::MatrixXd interpolate_ncv_embedding(
+    const NcvInterpolationModel& model,
+    const KnnIndex& anchor_index,
+    const Eigen::MatrixXf& query_vecs
+) {
     const int n_query = static_cast<int>(query_vecs.cols());
     if (n_query == 0) return Eigen::MatrixXd(3, 0);
     Eigen::MatrixXd query_pca =
         (model.pca_basis.transpose() * (query_vecs.colwise() - model.sample_mean)).cast<double>();
     int k_interp = std::min(model.interp_k, static_cast<int>(model.anchor_pca.cols()) - 1);
     if (k_interp < 1) k_interp = 1;
-    auto knn = knn_parallel(model.anchor_pca, query_pca, k_interp);
+    auto knn = anchor_index.knn(query_pca, k_interp);
     Eigen::MatrixXd emb(3, n_query);
     constexpr double dist_offset = 1e-10;
     parallel_for_static(0, static_cast<std::int64_t>(n_query), [&](std::int64_t i) {
         double w_sum = 0.0;
         Eigen::Vector3d weighted = Eigen::Vector3d::Zero();
-        const int* nn_indices = knn.idx_row(i);
+        const auto* nn_indices = knn.idx_row(i);
         const double* nn_distances = knn.dist_row(i);
         for (int j = 0; j < knn.k; ++j) {
             double w = 1.0 / (nn_distances[j] + dist_offset);
@@ -872,13 +895,15 @@ void project_ncv_colors_streaming(
     // One block of query molecules at a time: the vectors, the embedding and
     // the colours of a molecule depend only on its own neighbourhood and the
     // fixed model, so the blocks give the colours of a whole-chunk projection.
+    // The anchor index is built once for the chunk, not once per block.
+    const KnnIndex anchor_index(interp.anchor_pca);
     stream_projected_neighborhood_vectors(
         pos_data, genes, model.spatial_k, model.gene_emb_t, n_genes, &query_ids,
         nullptr, /*normalize_by_dist=*/true, /*normalize=*/true,
         model.distance_floor, /*log_transform=*/true, knn_block_size(model.spatial_k),
         [&](std::int64_t block_start, const std::vector<std::int64_t>&,
             const Eigen::MatrixXf& block_vecs) {
-            Eigen::MatrixXd emb = interpolate_ncv_embedding(interp, block_vecs);
+            Eigen::MatrixXd emb = interpolate_ncv_embedding(interp, anchor_index, block_vecs);
             apply_lab_normalization_params(emb, lab);
             sink(block_start, embedding_to_hex(emb));
         }

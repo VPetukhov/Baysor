@@ -758,7 +758,9 @@ stay independent.
   number (the confidence ladder of the monolith, then either all candidates or
   a spatial-bin sample), every chunk computes the vectors of the anchors it
   owns from its core and halo, and the chunks project their core molecules with
-  the resulting model, a block of molecules at a time. The model, including the
+  the resulting model, a block of molecules at a time. The block's interpolation
+  over the anchors uses one anchor index per chunk (the KD-tree over the
+  anchors is built once, not once per block). The model, including the
   anchors' 2D UMAP for the later HTML report, is stored next to the piece's
   parameters (`global-params-<piece>.ncv.bin`); the colours go into
   `chunk-<id>.seg` and from there into the merged molecule table's `ncv_color`.
