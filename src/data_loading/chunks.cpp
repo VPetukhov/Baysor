@@ -3182,17 +3182,23 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         if (by_id) ++a.prior_id_counts[key];
         else ++a.prior_counts[name];
     };
+    // The per-label sums of the first pass: the scale estimate's centroids and,
+    // with `need_prior_cells`, the geometry of the stored rows. Both are read
+    // from the same scan; a row whose gene --min-molecules-per-gene drops is
+    // part of the geometry only when nothing is dropped (see the rescan below).
     auto add_centroid = [&](ComponentAcc& a, const ScannedRow& row, const std::string& name,
                             std::uint64_t key, bool by_id) {
         if (!want_scale && !need_prior_cells) return;
-        if (by_id) {
-            a.prior_id_sums[key].note_point(row.x, row.y, row.z);
-        } else {
-            a.prior_sums[name].note_point(row.x, row.y, row.z);
+        LabelSum& sum = by_id ? a.prior_id_sums[key] : a.prior_sums[name];
+        sum.note_point(row.x, row.y, row.z);
+        if (need_prior_cells) {
+            const std::int64_t bin = spec.plan_grid->index_of(row.x, row.y);
+            if (bin >= 0) sum.note_geometry(row.x, row.y, static_cast<std::int32_t>(bin));
         }
     };
 
     result.n_rows = 0;
+    result.passes = 1;
     scan_dataset(spec.input, spec.molecules, [&](const ScannedRow& row) {
         const int c = spec.components.component_of(row.x, row.y);
         if (c <= 0 || c > max_component || !acc[static_cast<std::size_t>(c)].active) return;
@@ -3205,9 +3211,16 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         std::string name;
         std::uint64_t key = 0;
         bool by_id = false;
-        if (!prior_label(row, spec.prior, name, key, by_id)) return;
-        if (need_prior && !defer_prior &&
-            (rule == ChunkPriorCount::AllStaticRows || keep_gene)) {
+        if (!prior_label(row, spec.prior, name, key, by_id)) {
+            if (need_prior_cells && (row.has_prior || row.has_prior_id)) {
+                ++a.unassigned_prior_rows;
+            }
+            return;
+        }
+        // The kept-gene rule's counts are exact only when every counted gene
+        // survives the gene table (then the second scan selects exactly these
+        // rows); otherwise the rescan recounts them.
+        if (need_prior && (rule == ChunkPriorCount::AllStaticRows || keep_gene)) {
             add_prior(a, name, key, by_id);
         }
         add_centroid(a, row, name, key, by_id);
@@ -3237,10 +3250,49 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         result.components.push_back(std::move(table));
     }
 
-    // A second pass reads the rows of the final gene tables: the kept-gene
-    // prior rule counts them, and the prior-cell geometry (the exact stored
-    // rows, boxes and bins of every label) always needs them.
-    if (defer_prior || need_prior_cells) {
+    // A second pass is needed only when --min-molecules-per-gene drops rows:
+    // the kept-gene prior rule then counts only the stored rows, and the
+    // prior-cell geometry is the geometry of those rows. Without a drop the
+    // first pass already saw exactly the stored rows, so the tables (and the
+    // twenty-minute input pass) are complete.
+    bool genes_dropped = false;
+    for (int c = 0; c <= max_component; ++c) {
+        const ComponentAcc& a = acc[static_cast<std::size_t>(c)];
+        if (!a.active) continue;
+        for (const auto& [name, count] : a.genes) {
+            if (count < min_genes) {
+                genes_dropped = true;
+                break;
+            }
+        }
+        if (genes_dropped) break;
+    }
+    if ((defer_prior || need_prior_cells) && genes_dropped) {
+        result.passes = 2;
+        // Discard what the first pass counted under the wider row set; the
+        // scan below recomputes it in the same (input) order.
+        for (auto& a : acc) {
+            if (defer_prior) {
+                a.prior_counts.clear();
+                a.prior_id_counts.clear();
+            }
+            a.unassigned_prior_rows = 0;
+            auto reset = [](LabelSum& s) {
+                s.geometry_molecules = 0;
+                s.gx = 0; s.gy = 0;
+                s.geom_x_min = std::numeric_limits<double>::infinity();
+                s.geom_x_max = -std::numeric_limits<double>::infinity();
+                s.geom_y_min = std::numeric_limits<double>::infinity();
+                s.geom_y_max = -std::numeric_limits<double>::infinity();
+                s.bins = {};
+                s.n_bins = 0;
+                s.bin_overflow = false;
+            };
+            if (need_prior_cells) {
+                for (auto& [name, sum] : a.prior_sums) reset(sum);
+                for (auto& [key, sum] : a.prior_id_sums) reset(sum);
+            }
+        }
         std::vector<std::unordered_map<std::string, int>> gene_ids(
             static_cast<std::size_t>(max_component) + 1);
         for (const auto& table : result.components) {

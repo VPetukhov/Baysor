@@ -586,6 +586,11 @@ struct ChunkTableResult {
     /// Rows of the chunked pieces with no assigned prior label (only counted
     /// when the scan asks for the prior-cell geometry).
     std::int64_t unassigned_prior_rows = 0;
+    /// Passes over the input this scan needed: 1 when the first pass saw
+    /// exactly the stored rows, 2 when --min-molecules-per-gene dropped rows
+    /// (the kept-gene prior counts and the prior-cell geometry are then the
+    /// stored rows' only).
+    int passes = 0;
 };
 
 /// The options of a streaming pass over the input for the chunk tables/store.
@@ -608,10 +613,11 @@ struct ChunkScanSpec {
     const ChunkGrid* plan_grid = nullptr;
 };
 
-/// One scan for the gene tables (and, when needed, the prior centroids) of the
-/// chunked components. When the prior table needs the kept genes
-/// (`ChunkPriorCount::KeptGenes`) and `--min-molecules-per-gene > 1`, the prior
-/// labels are counted in a second pass, once the gene tables are known.
+/// One pass over the input for the gene tables of the chunked components and,
+/// when needed, the prior centroids, the prior counts and the prior-cell
+/// geometry. A second pass runs only when `--min-molecules-per-gene` drops
+/// rows: the kept-gene prior rule and the prior-cell geometry then cover the
+/// stored rows, not every row of a kept gene (`ChunkTableResult::passes`).
 ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec);
 
 /// The prior-count rule of an input format (CSV counts all static rows, the

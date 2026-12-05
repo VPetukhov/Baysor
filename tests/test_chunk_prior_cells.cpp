@@ -137,6 +137,101 @@ ChunkParams cell_params(const ChunkGrid& grid) {
     return params;
 }
 
+// The prior-cell geometry of a scan that drops rows (--min-molecules-per-gene)
+// equals the geometry of a scan of a table that never had them: the second pass
+// of the dropped-row scan and the first pass of the reduced table walk the same
+// rows in the same order. This is what lets the scan take one pass whenever
+// nothing is dropped.
+TEST(ChunkPriorCells, TheRescanGeometryMatchesAScanWithoutTheDroppedRows) {
+    TempDir full_dir;
+    TempDir reduced_dir;
+    CellTable full = make_cell_table();
+    // One molecule of a gene that --min-molecules-per-gene 2 drops (its count
+    // is 1) in a cell that keeps all its counts otherwise.
+    full.x.push_back(full.x[0] + 0.5);
+    full.y.push_back(full.y[0] + 0.5);
+    full.gene.push_back("RARE");
+    full.prior.push_back(full.prior[0]);
+    full.input_row.push_back(full.n_rows() + 1);
+    CellTable reduced = full;
+    reduced.x.pop_back(); reduced.y.pop_back(); reduced.gene.pop_back();
+    reduced.prior.pop_back(); reduced.input_row.pop_back();
+    const std::string full_path = full_dir.file("cells.csv");
+    const std::string reduced_path = reduced_dir.file("cells.csv");
+    for (const auto& write : {std::make_pair(full_path, &full),
+                              std::make_pair(reduced_path, &reduced)}) {
+        std::ofstream out(write.first);
+        out.precision(17);
+        out << "x,y,gene,prior\n";
+        for (std::size_t i = 0; i < write.second->x.size(); ++i) {
+            out << write.second->x[i] << "," << write.second->y[i] << ","
+                << write.second->gene[i] << "," << write.second->prior[i] << "\n";
+        }
+    }
+    // The grids come from the full table for both scans, so the component map
+    // and the plan grid are identical; only the rows differ.
+    DatasetSummary summary;
+    FineGrid fine;
+    DensityGrid g16;
+    const ComponentParams cparams;
+    scan_density_grid(full_path, [&] {
+        MoleculeInputOptions mol;
+        mol.record_input_rows = true;
+        mol.min_molecules_per_gene = 1;
+        mol.force_2d = true;
+        return mol;
+    }(), cparams, &summary, &fine, &g16);
+    const ComponentDetection det = detect_components(g16, &fine, cparams);
+    const ChunkGrid grid = chunk_grid_from_detection(g16, fine, det);
+
+    auto scan = [&](const std::string& path, std::int64_t min_genes) {
+        ChunkScanSpec spec;
+        spec.input = path;
+        spec.molecules.record_input_rows = true;
+        spec.molecules.min_molecules_per_gene = min_genes;
+        spec.molecules.force_2d = true;
+        spec.prior.type = PriorInputType::Column;
+        spec.prior.column_name = "prior";
+        spec.prior.unassigned_label = "0";
+        spec.prior.min_molecules_per_segment = 0;
+        spec.prior.estimate_scale_from_prior = true;
+        spec.estimate_scale_from_prior = true;
+        spec.min_molecules_per_segment = 0;
+        spec.min_molecules_per_cell = 3;
+        spec.need_prior_counts = true;
+        spec.need_prior_cells = true;
+        spec.components = det.map;
+        spec.chunked_components = {1};
+        spec.plan_grid = &grid;
+        return scan_chunk_tables(spec);
+    };
+    const ChunkTableResult dropped = scan(full_path, 2);
+    const ChunkTableResult reduced_scan = scan(reduced_path, 1);
+    EXPECT_EQ(dropped.passes, 2);
+    EXPECT_EQ(reduced_scan.passes, 1);
+    ASSERT_EQ(dropped.components.size(), reduced_scan.components.size());
+    for (std::size_t c = 0; c < dropped.components.size(); ++c) {
+        const auto& a = dropped.components[c];
+        const auto& b = reduced_scan.components[c];
+        EXPECT_EQ(a.gene_names, b.gene_names);
+        EXPECT_EQ(a.gene_counts, b.gene_counts);
+        EXPECT_TRUE(a.prior_geometry_set);
+        EXPECT_TRUE(b.prior_geometry_set);
+        EXPECT_EQ(a.prior_names, b.prior_names);
+        EXPECT_EQ(a.prior_geometry.cx, b.prior_geometry.cx);
+        EXPECT_EQ(a.prior_geometry.cy, b.prior_geometry.cy);
+        EXPECT_EQ(a.prior_geometry.x_min, b.prior_geometry.x_min);
+        EXPECT_EQ(a.prior_geometry.x_max, b.prior_geometry.x_max);
+        EXPECT_EQ(a.prior_geometry.y_min, b.prior_geometry.y_min);
+        EXPECT_EQ(a.prior_geometry.y_max, b.prior_geometry.y_max);
+        EXPECT_EQ(a.prior_geometry.molecules, b.prior_geometry.molecules);
+        EXPECT_EQ(a.prior_geometry.bins, b.prior_geometry.bins);
+        EXPECT_EQ(a.prior_geometry.bin_counts, b.prior_geometry.bin_counts);
+        EXPECT_EQ(a.prior_geometry.bin_offsets, b.prior_geometry.bin_offsets);
+    }
+    EXPECT_EQ(dropped.unassigned_prior_rows, reduced_scan.unassigned_prior_rows);
+}
+
 TEST(ChunkPriorCells, SnapsEligibleCellsWhole) {
     TempDir dir;
     const CellTable t = make_cell_table();

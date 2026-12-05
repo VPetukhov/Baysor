@@ -468,15 +468,15 @@ static ChunkPreparation prepare_chunks(
         spec.need_prior_cells = need_prior_cells;
         spec.plan_grid = &tissue.plan_grid;
         const auto t0 = std::chrono::steady_clock::now();
-        spdlog::info("Chunk tables: one pass over the input for the genes and the prior labels of "
+        spdlog::info("Chunk tables: a pass over the input for the genes and the prior labels of "
                      "{} piece(s) above the budget...", above.size());
         out.table_info = scan_chunk_tables(spec);
         out.tables = std::move(out.table_info.components);
         out.has_tables = true;
         const double seconds = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - t0).count();
-        spdlog::info("Chunk tables read ({} rows, {:.1f} s).", format_count(out.table_info.n_rows),
-                     seconds);
+        spdlog::info("Chunk tables read ({} rows, {} pass(es) over the input, {:.1f} s).",
+                     format_count(out.table_info.n_rows), out.table_info.passes, seconds);
         if (scale <= 0) {
             std::vector<double> scales;
             for (const auto& t : out.tables) {

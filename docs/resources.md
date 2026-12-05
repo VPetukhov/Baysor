@@ -620,7 +620,12 @@ stay independent.
   gives the scale. Image and boundary priors are loaded together with the
   molecules after the store, so a chunked run with them stops with a clear
   message; `--no-chunks` segments such a piece in one run.
-- **Store.** One pass over the input writes, per chunk, its core and halo rows
+- **Store.** The gene and prior tables of a chunked piece come from one pass
+  over the input, the same scan that collects the prior centroids, the prior
+  counts and the prior-cell geometry; a second pass runs only when
+  `--min-molecules-per-gene` drops rows, because the kept-gene prior counts and
+  the prior-cell geometry then describe the stored rows only. One pass over the
+  input writes, per chunk, its core and halo rows
   to `chunk-<id>.mol`: coordinates, the global gene id of the piece's gene
   list, the prior label, the 1-based input row, a core/halo flag, the
   transcript id and the `confidence`, `cluster` and `nuclei_probs` columns
