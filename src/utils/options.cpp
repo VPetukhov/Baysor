@@ -261,6 +261,10 @@ void fill_and_check_plotting_options(PlottingOptions& opts, int min_molecules_pe
     if (opts.max_z_slices < 1) {
         throw std::runtime_error("max_z_slices must be at least 1");
     }
+    if (opts.polygon_style != "smooth" && opts.polygon_style != "compact" &&
+        opts.polygon_style != "strict" && opts.polygon_style != "legacy") {
+        throw std::runtime_error("polygon_style must be one of 'smooth', 'compact', 'strict', or 'legacy'");
+    }
 }
 
 // ============================================================================
@@ -436,7 +440,7 @@ const std::unordered_map<std::string, std::unordered_set<std::string>>& known_co
         }},
         {"plotting", {
             "gene_composition_neigborhood", "gene_composition_neighborhood",
-            "min_pixels_per_cell", "max_plot_size", "max_z_slices", "ncv_method",
+            "min_pixels_per_cell", "max_plot_size", "max_z_slices", "polygon_style", "ncv_method",
             "image_pixel_size", "image_origin_x", "image_origin_y",
         }},
         {"components", {"detect", "gap", "mask"}},
@@ -687,6 +691,7 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
                                                           opts.plotting.min_pixels_per_cell);
         opts.plotting.max_plot_size = toml_get_int(sec, "max_plot_size", opts.plotting.max_plot_size);
         opts.plotting.max_z_slices = toml_get_int(sec, "max_z_slices", opts.plotting.max_z_slices);
+        opts.plotting.polygon_style = toml_get(sec, "polygon_style", opts.plotting.polygon_style);
         opts.plotting.ncv_method = toml_get(sec, "ncv_method", opts.plotting.ncv_method);
         opts.plotting.image_pixel_size = toml_get_double(sec, "image_pixel_size", opts.plotting.image_pixel_size);
         opts.plotting.image_origin_x = toml_get_double(sec, "image_origin_x", opts.plotting.image_origin_x);
@@ -845,6 +850,7 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
     f << "min_pixels_per_cell = " << opts.plotting.min_pixels_per_cell << "\n";
     f << "max_plot_size = " << opts.plotting.max_plot_size << "\n";
     f << "max_z_slices = " << opts.plotting.max_z_slices << "\n";
+    f << "polygon_style = \"" << opts.plotting.polygon_style << "\"\n";
     f << "ncv_method = \"" << opts.plotting.ncv_method << "\"\n";
     // Stain images (`--image`) only affect the HTML reports; their
     // registration is written only when images are given, so dumps of runs

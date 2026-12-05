@@ -137,7 +137,7 @@ See [Large datasets and resources](resources.md), including [how automatic crop 
 | `--output-style` | `legacy` | `legacy` or `parquet`; see [Outputs](outputs.md). |
 | `--polygon-format` | `FeatureCollection` | `FeatureCollection`, `GeometryCollection`, `GeometryCollectionLegacy` or `none` (case-insensitive). Legacy output only. |
 | `--count-matrix-format` | `loom` | `loom` or `tsv`. Legacy output only. |
-| `-p, --plot` | off | Write the [HTML reports](reports.md) `dataset_report.html` and `segmentation_report.html`. |
+| `-p, --plot` | off | Write one offline [HTML report](reports.md), `report.html`, with Segmentation Statistics, Dataset Report and QC maps tabs. |
 | `--skip-ncv-color` | off | Skip NCV color embedding; omits `ncv_color` from the molecule table. |
 | `--no-expected-counts` | off | Do not write the [expected-count matrix](outputs.md#expected-counts) (Loom layer `expected`, `feature_matrix_expected.h5` or `segmentation_counts_expected.tsv`). Same as `[segmentation] expected_counts = false`. Part of the `--resume` parameter check. |
 

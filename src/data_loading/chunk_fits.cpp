@@ -2491,6 +2491,12 @@ struct ProfileFitResult {
     std::vector<double> max_diffs;
     std::vector<double> change_fracs;
     std::vector<double> above_tol_fracs;
+    Eigen::MatrixXd final_exprs;  ///< after the last M-step, no pseudocount
+    double tolerance = 0.01;
+    int stop_window = 21;
+    bool converged = false;
+    int iterations_run = 0;
+    bool stopped_at_max_iters = false;
 };
 
 /// The synchronous EM over `chunks`. `quantiles` are the piece's when the
@@ -2772,6 +2778,12 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
                      static_cast<double>(above_tol_counts.back()) / static_cast<double>(n_core));
     // The final profiles without the pseudocount, exactly as the monolith.
     mrf_m_step(&exprs, sums, /*pseudocount=*/false);
+    result.final_exprs = exprs;
+    result.tolerance = options.cluster_tolerance;
+    result.stop_window = stop_window;
+    result.converged = converged;
+    result.iterations_run = result.iterations;
+    result.stopped_at_max_iters = !converged && result.iterations >= max_iters;
 
     // --------------------------------------------------- labels and I/O stats
     result.bytes_per_iteration = iter_read_bytes + iter_write_bytes;
@@ -4632,6 +4644,12 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
             out.profile_max_diffs = profile.max_diffs;
             out.profile_change_fracs = profile.change_fracs;
             out.profile_above_tol_fracs = profile.above_tol_fracs;
+            out.profile_stop_tolerance = profile.tolerance;
+            out.profile_stop_window = profile.stop_window;
+            out.profile_converged = profile.converged;
+            out.profile_stop_iteration = profile.iterations_run;
+            out.profile_stopped_at_max_iters = profile.stopped_at_max_iters;
+            out.profile_final = std::move(profile.final_exprs);
             for (auto& chunk : out.chunks) chunk.profile_iterations = profile.iterations;
             if (!profile.trajectory.empty()) {
                 out.params.cluster_profiles = ProfileTrajectory{
@@ -4782,6 +4800,12 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
                     out.profile_max_diffs = profile.max_diffs;
                     out.profile_change_fracs = profile.change_fracs;
                     out.profile_above_tol_fracs = profile.above_tol_fracs;
+                    out.profile_stop_tolerance = profile.tolerance;
+                    out.profile_stop_window = profile.stop_window;
+                    out.profile_converged = profile.converged;
+                    out.profile_stop_iteration = profile.iterations_run;
+                    out.profile_stopped_at_max_iters = profile.stopped_at_max_iters;
+                    out.profile_final = std::move(profile.final_exprs);
                 }
                 chunk.profile_iterations = profile.iterations;
                 if (!profile.trajectory.empty()) {

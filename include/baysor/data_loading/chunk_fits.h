@@ -292,6 +292,17 @@ struct ChunkComponentFit {
     /// Per MRF iteration: share of core molecules whose confidence-weighted
     /// probability change reached `cluster_tolerance` (the stop statistic).
     std::vector<double> profile_above_tol_fracs;
+    /// The stop rule of that loop, for the report's caption: the tolerance,
+    /// the 0.1 % / 21-iteration quantile window, whether the rule fired, the
+    /// iterations run and whether the iteration cap ended it.
+    double profile_stop_tolerance = 0.01;
+    int profile_stop_window = 21;
+    bool profile_converged = false;
+    int profile_stop_iteration = 0;
+    bool profile_stopped_at_max_iters = false;
+    /// The final P(gene | cluster) profiles (n_clusters x n_genes) of the
+    /// shared MRF fit: the gene manifold colours genes by their arg max.
+    Eigen::MatrixXd profile_final;
     /// The piece's NCV colour fit (0 when the run skipped it).
     double ncv_seconds = 0.0;
     double ncv_anchor_seconds = 0.0;

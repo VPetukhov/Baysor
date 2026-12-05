@@ -95,15 +95,20 @@ If possible, use the Baysor build that wrote the checkpoint; otherwise run
 without `--resume` to start again from the beginning (this replaces the
 checkpoint).
 
+Checkpoint format **v6** also stores the quantile-stop trace and the clustering
+profiles, so a resumed run reproduces the report's convergence chart and the
+gene manifold's cluster view. A file of the older layout without the chunk
+line's payload format is refused as well; start a new run or resume with the
+binary that wrote it.
+
 Rerun the same command with `--resume`. Baysor checks that the checkpoint
 belongs to this run:
 
 - the same Baysor version;
 - the same parameters that affect the results: the CLI options and config
   values of the parameter dump, except `threads`, the output options, the
-  path of the prior and the stain images of the HTML reports (`--image`,
-  `--image-pixel-size`, `--image-origin` and the `[plotting]` image keys);
-  `--no-expected-counts` /
+  path of the prior and the output-only keys listed below (all `[plotting]`
+  keys, including the stain image options); `--no-expected-counts` /
   `[segmentation] expected_counts` is part of the check, because the
   expected counts are summed during the final vote window, where
   there are no checkpoints, so a checkpoint written without them cannot
@@ -121,7 +126,41 @@ If anything differs, the run stops with an error that names the difference,
 for example `segmentation.scale = 3.91 in the checkpoint, 4 now`. Run with the
 original parameters, or without `--resume` to start from the beginning.
 
-The thread count may change: multi-threaded runs give the same results for
+### Output-only changes
+
+Some options cannot change the segmentation: they only shape what is written
+after it. A change in them does not refuse the resume. The run logs the
+difference, keeps the restored segmentation and writes the outputs again:
+NCV colours, the molecule table, cell statistics, polygons, the count matrix
+and the HTML report (`report.html`). From a checkpoint after the segmentation this is a few
+seconds even on a big slide. From a mid-iteration checkpoint, the remaining
+iterations also run, as usual.
+
+The output-only keys, all of them in the parameter dump:
+
+| Keys | What they change |
+| --- | --- |
+| `[plotting] polygon_style` | the cell polygons in `segmentation_polygons_*.json` and their outlines in the reports |
+| `[plotting] max_z_slices` | the per-layer polygon stack of 3D runs |
+| `[plotting] max_plot_size`, `min_pixels_per_cell` | plot and report image sizes |
+| `[plotting] ncv_method`, `gene_composition_neigborhood` | the `ncv_color` column and the report colours; the molecule clustering that also reads the neighbourhood size is stored in every checkpoint |
+| `[plotting] image_pixel_size`, `image_origin_x`, `image_origin_y` | the stain images of the reports |
+
+Output options that are not part of the parameter dump never block a resume:
+`--plot` / `-p`, `--skip-ncv-color`, `--polygon-format`, `--count-matrix-format`,
+`--output` / `-o`, `--output-style`, `--checkpoint-interval`, `--checkpoint-dir`,
+`--keep-checkpoints` and `--no-checkpoints`. So a report that failed (exit
+code 3) or a style that turned out to be the wrong one is redone from the
+post-segmentation checkpoint, for example
+
+```bash
+baysor run -c smooth.toml --resume -o out molecules.parquet   # was: compact.toml
+```
+
+`--no-expected-counts` / `[segmentation] expected_counts` is **not** in that
+list: the expected counts are summed during the final vote window, where there
+are no checkpoints, so a checkpoint written without them cannot provide them.
+The thread count may change too: multi-threaded runs give the same results for
 any number of threads. A single-threaded run uses another random-number
 stream, so a run should not switch between 1 and several threads during the
 iterations; Baysor warns if it does.
@@ -132,11 +171,12 @@ and then replaced by the new run.
 
 A resumed run appends to the log of the interrupted one.
 
-The HTML reports are written after the segmentation from the restored state,
+The HTML report is written after the segmentation from the restored state,
 so `-p` and the stain images may be added, changed or dropped when resuming:
-a resumed `run -p --image …` writes both reports again, also when the
+a resumed `run -p --image …` writes the single `report.html` again, also when the
 segmentation was already complete (for example after a report failure,
-exit code 3).
+exit code 3). The same holds for every [output-only key](#output-only-changes),
+including `[plotting] polygon_style`.
 
 ## Interrupting a run
 

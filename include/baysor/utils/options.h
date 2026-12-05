@@ -117,6 +117,7 @@ struct PlottingOptions {
     int min_pixels_per_cell = 15;
     int max_plot_size = 3000;
     int max_z_slices = 10;  ///< z-layers for 3D polygons; larger z-stacks are binned
+    std::string polygon_style = "legacy";  ///< smooth | compact | strict | legacy cell polygons
     std::string ncv_method = "ri";
     /// Stain images shown in the HTML reports: (name, TIFF path) pairs from
     /// `--image NAME=PATH` (CLI only, no config section).

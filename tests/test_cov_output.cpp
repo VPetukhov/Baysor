@@ -233,8 +233,7 @@ TEST(Cov4OutputStyle, ToStringAndParseRoundTrip) {
 TEST_F(Cov4OutputFiles, GetOutputPathsSupportsLoomCountMatrixAndBackslashBase) {
     auto p = baysor::get_output_paths("out", baysor::OutputStyle::Legacy, "loom");
     EXPECT_EQ(p.counts, "out/segmentation_counts.loom");
-    EXPECT_EQ(p.segmentation_report, "out/segmentation_report.html");
-    EXPECT_EQ(p.dataset_report, "out/dataset_report.html");
+    EXPECT_EQ(p.report, "out/report.html");
 
     // Trailing backslash is stripped as well as '/'.
     auto q = baysor::get_output_paths("out\\", baysor::OutputStyle::Legacy, "tsv");
@@ -242,8 +241,7 @@ TEST_F(Cov4OutputFiles, GetOutputPathsSupportsLoomCountMatrixAndBackslashBase) {
 
     auto r = baysor::get_output_paths("out", baysor::OutputStyle::Parquet, "loom");
     EXPECT_EQ(r.counts, "out/feature_matrix.h5");
-    EXPECT_EQ(r.segmentation_report, "out/segmentation_report.html");
-    EXPECT_EQ(r.dataset_report, "out/dataset_report.html");
+    EXPECT_EQ(r.report, "out/report.html");
 }
 
 // ============================================================================

@@ -49,15 +49,56 @@ std::string write_field(const TempDir& tmp, const std::string& name) {
     return tmp.file(name);
 }
 
+/// Remove one <details> section (with its nested sections) by element id.
+std::string remove_section(std::string html, const std::string& id) {
+    const std::string key = "id=\"" + id + "\"";
+    const std::size_t at = html.find(key);
+    if (at == std::string::npos) return html;
+    const std::size_t start = html.rfind("<details", at);
+    if (start == std::string::npos) return html;
+    int depth = 0;
+    std::size_t i = start;
+    while (i < html.size()) {
+        if (html.compare(i, 8, "<details") == 0) {
+            ++depth;
+            i += 8;
+        } else if (html.compare(i, 10, "</details>") == 0) {
+            --depth;
+            i += 10;
+            if (depth == 0) break;
+        } else {
+            ++i;
+        }
+    }
+    return html.erase(start, i - start);
+}
+
 /// The parts of the chunk report that are not the run's data: the split
-/// section (schematic and plan notes) and the command line.
+/// section (schematic and plan notes), its section link and the command line.
 std::string report_body(std::string html) {
-    html = std::regex_replace(html, std::regex("<h2 id=\"split\">.*?(?=</main>)"),
-                              "");
+    html = remove_section(std::move(html), "split");
+    html = std::regex_replace(html, std::regex("<a href=\"#split\">Split run</a>"), "");
     html = std::regex_replace(html,
                               std::regex("<td>Command</td><td>.*?</td></tr>"),
                               "<td>Command</td><td>CMD</td></tr>");
+    // The split schematic is one more interned image before the QC maps, so
+    // the ids of the images after it shift; the payloads do not.
+    html = std::regex_replace(html, std::regex("data-image-id=\"[0-9]+\""),
+                              "data-image-id=\"ID\"");
+    html = std::regex_replace(html, std::regex("data-image-ref=\"[0-9]+\""),
+                              "data-image-ref=\"ID\"");
     return html;
+}
+
+/// The gene-manifold payload: one point per gene with at least one molecule.
+nlohmann::json manifold_payload(const std::string& html) {
+    const std::string begin = "<script type=\"application/json\" class=\"mf-data\">";
+    const std::size_t at = html.find(begin);
+    if (at == std::string::npos) return nlohmann::json();
+    const std::size_t from = at + begin.size();
+    const std::size_t to = html.find("</script>", from);
+    if (to == std::string::npos) return nlohmann::json();
+    return nlohmann::json::parse(html.substr(from, to - from));
 }
 
 
@@ -159,11 +200,9 @@ TEST(ChunkReportCli, OneChunkPlotReportMatchesTheMonoliths) {
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     r = run_cli(tmp, "run '" + f + "'" + opts + " --chunks-force -o '" + chunk + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    for (const char* file : {"dataset_report.html", "segmentation_report.html"}) {
-        const std::string a = report_body(read_text_file(fs::path(mono) / file));
-        const std::string b = report_body(read_text_file(fs::path(chunk) / file));
-        EXPECT_EQ(a, b) << file;
-    }
+    const std::string a = report_body(read_text_file(fs::path(mono) / "report.html"));
+    const std::string b = report_body(read_text_file(fs::path(chunk) / "report.html"));
+    EXPECT_EQ(a, b);
 }
 
 TEST(ChunkReportCli, SeveralChunksWriteOneReportWithTheSchematic) {
@@ -177,46 +216,63 @@ TEST(ChunkReportCli, SeveralChunksWriteOneReportWithTheSchematic) {
                                "' --keep-scratch -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const fs::path o(out);
-    const std::string dataset = read_text_file(o / "dataset_report.html");
-    const std::string seg = read_text_file(o / "segmentation_report.html");
-    EXPECT_NE(dataset, seg);
-    for (const std::string& html : {dataset, seg}) {
-        EXPECT_NE(html.find("id=\"split\""), std::string::npos);
-        EXPECT_NE(html.find("Tissue pieces and chunks"), std::string::npos);
-        EXPECT_NE(html.find("data:image/png;base64,"), std::string::npos);
-        EXPECT_NE(html.find("Report sample"), std::string::npos);
+    const std::string html = read_text_file(o / "report.html");
+    EXPECT_FALSE(fs::exists(o / "dataset_report.html"));
+    EXPECT_FALSE(fs::exists(o / "segmentation_report.html"));
+    EXPECT_NE(html.find("id=\"split\""), std::string::npos);
+    EXPECT_NE(html.find("Tissue pieces and chunks"), std::string::npos);
+    EXPECT_NE(html.find("data:image/png;base64,"), std::string::npos);
+    EXPECT_NE(html.find("Report sample"), std::string::npos);
+    // The ui-v2 layout: one page with the three tabs and their sections.
+    for (const char* tab : {"tab-stats", "tab-dataset", "tab-qc"}) {
+        EXPECT_NE(html.find(std::string("id=\"") + tab + "\""), std::string::npos) << tab;
     }
     for (const char* section : {"ds-summary", "ds-overview", "ds-insets", "ds-artifacts",
-                                "ds-genes", "ds-structure"}) {
-        EXPECT_NE(dataset.find(std::string("id=\"") + section + "\""), std::string::npos) << section;
-    }
-    for (const char* section : {"qc-summary", "qc-maps", "qc-gallery", "qc-dist", "qc-conv",
+                                "ds-genes", "ds-structure", "qc-maps", "qc-dist", "qc-conv",
                                 "qc-manifold"}) {
-        EXPECT_NE(seg.find(std::string("id=\"") + section + "\""), std::string::npos) << section;
+        EXPECT_NE(html.find(std::string("id=\"") + section + "\""), std::string::npos) << section;
     }
+    EXPECT_EQ(html.find("no data"), std::string::npos);
     // The outlines come from the chunks' sidecars, not a whole-piece GeoJSON.
-    EXPECT_NE(dataset.find("<path d="), std::string::npos);
-    EXPECT_EQ(seg.find("no data"), std::string::npos);
-    // The summaries and traces of every chunk were left next to the scratch
-    // results, and the report's molecule total is the run's exact total.
+    EXPECT_NE(html.find("<path d="), std::string::npos);
+    // The convergence chart plots the stop statistic of this build: a true
+    // log axis, the 0.1 % line and the last 21 iterations.
+    const std::size_t conv = html.find("data-fig=\"qc-convergence\"");
+    ASSERT_NE(conv, std::string::npos);
+    const std::string conv_html = html.substr(conv, 20000);
+    EXPECT_NE(conv_html.find("0.1 %"), std::string::npos);
+    EXPECT_NE(conv_html.find("21"), std::string::npos);
+    EXPECT_NE(conv_html.find("data-chart"), std::string::npos);
+    // The gene manifold covers every gene with molecules, across all chunks.
+    const nlohmann::json mf = manifold_payload(html);
+    ASSERT_FALSE(mf.is_null());
+    ASSERT_EQ(mf.at("m").get<int>(), 4);  // G1..G4, none dropped at a boundary
+    ASSERT_EQ(mf.at("q").size(), mf.at("m").get<std::size_t>());
+    std::int64_t in_manifold = 0;
+    for (const auto& q : mf.at("q")) in_manifold += q.get<std::int64_t>();
+    // The summaries, traces and NCV gene sums of every chunk were left next
+    // to the scratch results, and the report's molecule total is exact.
     const nlohmann::json chunks =
         nlohmann::json::parse(read_text_file(fs::path(scratch) / "chunks.json"));
     const auto& list = chunks.at("chunks");
     ASSERT_GE(list.size(), 2u);
     std::int64_t total_core = 0;
     for (const auto& c : list) total_core += c.at("core_rows").get<std::int64_t>();
-    int reports = 0, traces = 0, outlines = 0;
+    EXPECT_EQ(in_manifold, total_core);
+    int reports = 0, traces = 0, sums = 0, outlines = 0;
     for (const auto& entry : fs::directory_iterator(scratch)) {
         if (entry.path().extension() == ".report") ++reports;
         if (entry.path().extension() == ".conv") ++traces;
+        if (entry.path().extension() == ".ncs") ++sums;
     }
     for (const auto& entry : fs::directory_iterator(fs::path(scratch) / "final")) {
         if (entry.path().extension() == ".outline") ++outlines;
     }
     EXPECT_EQ(reports, static_cast<int>(list.size()));
     EXPECT_EQ(traces, static_cast<int>(list.size()));
+    EXPECT_EQ(sums, static_cast<int>(list.size()));
     EXPECT_EQ(outlines, static_cast<int>(list.size()));
-    EXPECT_NE(dataset.find(" (" + std::to_string(total_core) + ")<"), std::string::npos);
+    EXPECT_NE(html.find(" (" + std::to_string(total_core) + ")<"), std::string::npos);
 }
 
 TEST(ChunkReportCli, TwoPiecesWriteOneReportForTheWholeRun) {
@@ -234,15 +290,13 @@ TEST(ChunkReportCli, TwoPiecesWriteOneReportForTheWholeRun) {
         EXPECT_TRUE(fs::exists(o / "components" / std::to_string(component) /
                                "segmentation_cell_stats.csv"));
     }
-    const std::string dataset = read_text_file(o / "dataset_report.html");
-    const std::string seg = read_text_file(o / "segmentation_report.html");
-    // One pair of reports, each covering both pieces and their chunks.
-    const std::size_t split = dataset.find("id=\"split\"");
+    const std::string html = read_text_file(o / "report.html");
+    // One report for the whole run, covering both pieces and their chunks.
+    const std::size_t split = html.find("id=\"split\"");
     ASSERT_NE(split, std::string::npos);
-    EXPECT_NE(dataset.find("<td><b>1</b></td>", split), std::string::npos);
-    EXPECT_NE(dataset.find("<td><b>2</b></td>", split), std::string::npos);
-    EXPECT_NE(dataset.find("Tissue pieces and chunks"), std::string::npos);
-    EXPECT_NE(seg.find("Tissue pieces and chunks"), std::string::npos);
+    EXPECT_NE(html.find("<td><b>1</b></td>", split), std::string::npos);
+    EXPECT_NE(html.find("<td><b>2</b></td>", split), std::string::npos);
+    EXPECT_NE(html.find("Tissue pieces and chunks"), std::string::npos);
     // Every chunk of both pieces left a summary and a trace, and the report's
     // total is the whole run's core-molecule count.
     const nlohmann::json chunks =
@@ -256,9 +310,11 @@ TEST(ChunkReportCli, TwoPiecesWriteOneReportForTheWholeRun) {
         if (entry.path().extension() == ".report") ++reports;
     }
     EXPECT_EQ(reports, static_cast<int>(list.size()));
-    EXPECT_NE(dataset.find(" (" + std::to_string(total_core) + ")<"), std::string::npos);
+    EXPECT_NE(html.find(" (" + std::to_string(total_core) + ")<"), std::string::npos);
     // The cell table holds both pieces' cells (their ids are offset).
-    EXPECT_NE(dataset.find("Segmentation</td><td>"), std::string::npos);
+    EXPECT_NE(html.find("Cell statistics</td><td>"), std::string::npos);
+    // The gene manifold of the first piece is drawn (the report has one).
+    EXPECT_FALSE(manifold_payload(html).is_null());
 }
 
 }  // namespace

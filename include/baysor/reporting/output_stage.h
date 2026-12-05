@@ -51,6 +51,7 @@ struct OutputStageInputs {
     std::string count_matrix_format;
     const OutputPaths* paths = nullptr;
     int max_z_slices = 10;
+    PolygonStyle polygon_style = PolygonStyle::Smooth;
     bool plot = false;
 };
 

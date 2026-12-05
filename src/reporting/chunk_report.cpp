@@ -10,6 +10,8 @@
 #include "baysor/reporting/report_image.h"
 #include "baysor/utils/resource_estimate.h"
 
+#include "report_internal.h"
+
 #include <arrow/api.h>
 #include <arrow/compute/api.h>
 #include <arrow/io/api.h>
@@ -40,6 +42,8 @@ namespace fs = std::filesystem;
 
 constexpr char kSummaryMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'R', 'E', 'P', '\0', '\0', '\0'};
 constexpr std::int32_t kSummaryVersion = 2;
+constexpr char kNcvSumsMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'N', 'C', 'S', '\0', '\0', '\0'};
+constexpr std::int32_t kNcvSumsVersion = 1;
 constexpr std::int32_t kHasCells = 1 << 0;
 constexpr std::int32_t kHasPolygons = 1 << 1;
 constexpr std::int32_t kHasQc = 1 << 2;
@@ -254,6 +258,64 @@ std::string chunk_convergence_path(const std::string& dir, int chunk_id) {
     return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".conv")).string();
 }
 
+std::string chunk_ncv_gene_sums_path(const std::string& dir, int chunk_id) {
+    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".ncs")).string();
+}
+
+void write_chunk_ncv_gene_sums(const std::string& path, const Eigen::MatrixXd& sums,
+                               const std::vector<std::int64_t>& molecules) {
+    if (sums.cols() != static_cast<Eigen::Index>(molecules.size())) {
+        throw std::runtime_error("chunk report: the NCV gene sums do not match the gene table");
+    }
+    const std::string tmp = path + ".tmp";
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    if (!out) throw std::runtime_error("chunk report: cannot write '" + tmp + "'");
+    out.write(kNcvSumsMagic, sizeof(kNcvSumsMagic));
+    put<std::int32_t>(out, kNcvSumsVersion);
+    put<std::int32_t>(out, static_cast<std::int32_t>(sums.rows()));
+    put<std::int32_t>(out, static_cast<std::int32_t>(sums.cols()));
+    for (std::int64_t n : molecules) put<std::int64_t>(out, n);
+    // Row-major, gene by gene: the report reads one gene at a time.
+    for (Eigen::Index g = 0; g < sums.cols(); ++g) {
+        for (Eigen::Index k = 0; k < sums.rows(); ++k) put<double>(out, sums(k, g));
+    }
+    out.flush();
+    if (!out) throw std::runtime_error("chunk report: cannot write '" + tmp + "'");
+    out.close();
+    std::error_code ec;
+    fs::rename(tmp, path, ec);
+    if (ec) {
+        fs::remove(tmp, ec);
+        throw std::runtime_error("chunk report: cannot rename '" + tmp + "' to '" + path + "'");
+    }
+}
+
+ChunkNcvGeneSums read_chunk_ncv_gene_sums(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) throw std::runtime_error("chunk report: cannot read '" + path + "'");
+    char magic[sizeof(kNcvSumsMagic)] = {};
+    in.read(magic, sizeof(magic));
+    if (!in || std::memcmp(magic, kNcvSumsMagic, sizeof(magic)) != 0) {
+        throw std::runtime_error("chunk report: '" + path + "' is not an NCV gene-sum file");
+    }
+    if (get<std::int32_t>(in) != kNcvSumsVersion) {
+        throw std::runtime_error("chunk report: '" + path + "' has an unsupported version");
+    }
+    ChunkNcvGeneSums s;
+    s.n_components = get<std::int32_t>(in);
+    s.n_genes = get<std::int32_t>(in);
+    if (s.n_components < 0 || s.n_components > 1000 || s.n_genes < 0 || s.n_genes > (1 << 26)) {
+        throw std::runtime_error("chunk report: '" + path + "' has an invalid shape");
+    }
+    s.molecules.resize(static_cast<std::size_t>(s.n_genes));
+    for (auto& n : s.molecules) n = get<std::int64_t>(in);
+    s.sums.resize(s.n_components, s.n_genes);
+    for (Eigen::Index g = 0; g < s.n_genes; ++g) {
+        for (Eigen::Index k = 0; k < s.n_components; ++k) s.sums(k, g) = get<double>(in);
+    }
+    return s;
+}
+
 std::string chunk_outline_path(const std::string& dir, int chunk_id) {
     return (fs::path(chunk_final_dir(dir)) /
             ("final-" + std::to_string(chunk_id) + ".outline"))
@@ -336,7 +398,7 @@ void remove_chunk_report_files(const std::string& dir) {
         const std::string name = entry.path().filename().string();
         if (name.rfind("chunk-", 0) != 0) continue;
         const std::string ext = entry.path().extension().string();
-        if (ext == ".report" || ext == ".conv") fs::remove(entry.path(), ec);
+        if (ext == ".report" || ext == ".conv" || ext == ".ncs") fs::remove(entry.path(), ec);
     }
 }
 
@@ -885,22 +947,37 @@ std::vector<ChunkReportPolygon> read_geojson_polygons(const std::string& path, i
 
 std::string split_section_html(const ChunkStoreMeta& meta, const ChunkedReportInputs& inputs,
                                std::int64_t total_core, std::size_t sample_rows, double weight) {
-    std::string h = "<h2 id=\"split\">Split run: tissue pieces and chunks</h2>";
+    using namespace baysor::report;
+    std::string h = section_start("split", "Split run: tissue pieces and chunks");
+
+    // The schematic: one image with every piece id and chunk border/id.
     const fs::path png = fs::path(inputs.output_dir) / "components.png";
     std::ifstream png_in(png, std::ios::binary);
+    std::string map_body;
     if (png_in) {
         std::vector<char> bytes((std::istreambuf_iterator<char>(png_in)),
                                 std::istreambuf_iterator<char>());
         if (!bytes.empty()) {
             const std::string uri = "data:image/png;base64," +
                 base64_encode(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size());
-            h += "<p class=\"note\">The tissue pieces (component ids) and their chunks (chunk borders and ids), "
-                 "also written as <code>components.png</code>.</p>";
-            h += "<img class=\"plain\" alt=\"Tissue pieces and chunks\" src=\"" + uri + "\">";
+            map_body = "<img class=\"plain\" alt=\"Tissue pieces and chunks\" src=\"" + uri + "\">";
         }
-    } else {
-        h += "<p class=\"note\">The schematic (<code>components.png</code>) is not available.</p>";
     }
+    if (map_body.empty()) map_body = "<p class=\"note\">The schematic is not available.</p>";
+    h += section_start("split-map", "Tissue pieces and chunks", true);
+    h += figure_block(
+        "split-map",
+        "Each colour is one tissue piece, labelled with its id; the lines are the chunk borders, labelled "
+        "with the chunk id. A good split covers the tissue with pieces of comparable size, and no piece "
+        "spans two distant blobs. Pieces that touch only through a thin bridge cost halo molecules; a "
+        "long, thin chunk costs more of them than a square one.",
+        map_body,
+        "The pieces were found from the molecule density; a piece with fewer molecules than the component "
+        "size rule stays part of its neighbour. The image is also written as <code>components.png</code>.",
+        "");
+    h += "</details>";
+
+    // Per-piece table.
     std::map<int, int> chunks_per_component;
     std::map<int, std::int64_t> rows_per_component;
     std::map<int, std::int64_t> core_per_component;
@@ -909,24 +986,35 @@ std::string split_section_html(const ChunkStoreMeta& meta, const ChunkedReportIn
         rows_per_component[c.component] += c.core_rows + c.halo_rows;
         core_per_component[c.component] += c.core_rows;
     }
-    h += "<div class=\"card\"><table class=\"kv\"><tr><td>piece</td><td>chunks</td><td>molecules</td>"
-         "<td>genes</td><td>scale</td></tr>";
+    std::string table = "<div class=\"card\"><table class=\"kv\"><tr><td>piece</td><td>chunks</td>"
+                        "<td>molecules</td><td>genes</td><td>scale</td></tr>";
     char buf[160];
     for (const auto& c : meta.components) {
         if (chunks_per_component.find(c.id) == chunks_per_component.end()) continue;
-        h += "<tr><td><b>" + std::to_string(c.id) + "</b></td><td>" +
-             std::to_string(chunks_per_component[c.id]) + "</td><td>" +
-             format_count(core_per_component[c.id]) + "</td><td>" +
-             std::to_string(c.gene_names.size()) + "</td><td>";
+        table += "<tr><td><b>" + std::to_string(c.id) + "</b></td><td>" +
+                 std::to_string(chunks_per_component[c.id]) + "</td><td>" +
+                 format_count(core_per_component[c.id]) + "</td><td>" +
+                 std::to_string(c.gene_names.size()) + "</td><td>";
         if (c.scale > 0) {
             std::snprintf(buf, sizeof buf, "%.2f", c.scale);
-            h += buf;
+            table += buf;
         } else {
-            h += "&ndash;";
+            table += "&ndash;";
         }
-        h += "</td></tr>";
+        table += "</td></tr>";
     }
-    h += "</table></div>";
+    table += "</table></div>";
+    h += section_start("split-table", "Pieces and chunks", true);
+    h += figure_block(
+        "split-table",
+        "Each row is one tissue piece: its chunks, molecules and gene panel. Pieces of very different "
+        "sizes are expected on a slide with debris; a one-chunk piece keeps every molecule in the report, "
+        "while a cut piece reports a weighted sample.",
+        table,
+        "Molecules are the core molecules (a molecule within a chunk halo is counted once, by the chunk "
+        "that owns it). Scale is the run's cell scale for the piece.");
+    h += "</details>";
+
     std::vector<std::pair<std::string, std::string>> rows;
     rows.push_back({"Pieces / chunks", std::to_string(meta.components.size()) + " / " +
                                           std::to_string(meta.chunks.size())});
@@ -934,7 +1022,9 @@ std::string split_section_html(const ChunkStoreMeta& meta, const ChunkedReportIn
                                       ? "shared by the chunks of each piece (one noise model, graph "
                                         "thresholds, MRF profiles and NCV model per piece)"
                                       : "fitted independently for every chunk"});
-    if (inputs.memory_limit > 0) rows.push_back({"Memory limit", format_bytes(static_cast<double>(inputs.memory_limit))});
+    if (inputs.memory_limit > 0) {
+        rows.push_back({"Memory limit", format_bytes(static_cast<double>(inputs.memory_limit))});
+    }
     if (total_core > 0 && weight > 1.0 + 1e-9) {
         std::snprintf(buf, sizeof buf, "%s of %s molecules (one in %.2f, weighted in the maps)",
                       format_count(static_cast<std::int64_t>(sample_rows)).c_str(),
@@ -945,12 +1035,13 @@ std::string split_section_html(const ChunkStoreMeta& meta, const ChunkedReportIn
                                              " molecules (every chunk of this run kept all rows)"});
     }
     rows.push_back({"Convergence",
-                    "one trace per chunk; the chart sums the chunks' cell counts per iteration, "
-                    "the reassignment and drift are core-weighted averages over the chunk runs"});
-    h += "<div class=\"card\"><table class=\"kv\">";
-    for (const auto& [k, v] : rows) h += "<tr><td>" + html_escape(k) + "</td><td>" + html_escape(v) + "</td></tr>";
-    h += "</table></div>";
-    for (const auto& note : inputs.notes) h += "<div class=\"warn l1\">" + html_escape(note) + "</div>";
+                    "one trace per chunk for the cell counts; the molecule-clustering chart is the "
+                    "shared MRF fit's per-iteration share of molecules above the stop tolerance"});
+    h += "<div class=\"card\">" + kv_table(rows) + "</div>";
+    std::vector<Warning> warnings;
+    for (const auto& note : inputs.notes) warnings.push_back({1, note});
+    if (!warnings.empty()) h += warnings_box(warnings);
+    h += "</details>";
     return h;
 }
 
@@ -1285,7 +1376,9 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
         }
     }
 
-    // Noise model and the clustering convergence are piece-wide fits.
+    // Noise model, the clustering convergence and the gene manifold are
+    // piece-wide fits (a split run has one set of charts, from its first
+    // piece).
     NoiseFitResult noise;
     bool has_noise = false;
     ClusteringResult clustering;
@@ -1305,29 +1398,76 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
             noise.molecule_count = fit.params.noise->molecule_count;
             has_noise = true;
         }
-        if (!fit.profile_max_diffs.empty()) {
+        if (!fit.profile_above_tol_fracs.empty()) {
+            // The chart plots the real stop statistic of this build: the
+            // per-iteration share of core molecules whose confidence-weighted
+            // probability changed by at least the tolerance. The caption needs
+            // the rule's own facts, not a guess from the trace length.
             clustering.diffs = fit.profile_max_diffs;
             clustering.change_fracs = fit.profile_change_fracs;
+            clustering.above_tol_fracs = fit.profile_above_tol_fracs;
+            clustering.stop_tolerance = fit.profile_stop_tolerance;
+            clustering.stop_window = fit.profile_stop_window;
+            clustering.converged = fit.profile_converged;
+            clustering.stop_iteration = fit.profile_stop_iteration;
+            clustering.stopped_at_max_iters = fit.profile_stopped_at_max_iters;
             has_clustering = true;
         }
-        if (fit.params.ncv && fit.params.ncv->usable() &&
-            fit.params.ncv->sample_ids.size() == fit.params.ncv->sample_umap_x.size() &&
-            fit.params.ncv->sample_ids.size() == fit.params.ncv->sample_umap_y.size()) {
-            std::unordered_map<std::int64_t, std::int64_t> row_of_input;
-            for (std::int64_t i = 0; i < static_cast<std::int64_t>(data.input_row.size()); ++i) {
-                row_of_input.emplace(data.input_row[static_cast<std::size_t>(i)], i);
+        if (fit.profile_final.rows() > 0) {
+            clustering.exprs = fit.profile_final;  // P(gene | cluster), gene manifold colours
+        }
+        // The whole-piece gene manifold: the per-gene sums every chunk wrote
+        // during its colour projection, added up here. The chunk boundaries
+        // do not drop a gene: every core molecule counts in one chunk.
+        if (fit.params.ncv && fit.params.ncv->usable()) {
+            const NcvColorModel& model = *fit.params.ncv;
+            const int n_comp = model.n_components;
+            const int n_piece_genes = static_cast<int>(model.gene_emb_t.cols());
+            Eigen::MatrixXd sums = Eigen::MatrixXd::Zero(n_comp, n_piece_genes);
+            std::vector<std::int64_t> counts(static_cast<std::size_t>(n_piece_genes), 0);
+            bool complete = n_comp > 0 && n_piece_genes > 0;
+            for (const auto& s : summaries) {
+                if (s.component != fit.component) continue;
+                try {
+                    ChunkNcvGeneSums chunk =
+                        read_chunk_ncv_gene_sums(chunk_ncv_gene_sums_path(inputs.scratch_dir, s.chunk_id));
+                    if (chunk.n_components != n_comp || chunk.n_genes != n_piece_genes) {
+                        throw std::runtime_error("the gene table or the NCV model changed");
+                    }
+                    sums += chunk.sums;
+                    for (int g = 0; g < n_piece_genes; ++g) {
+                        counts[static_cast<std::size_t>(g)] +=
+                            chunk.molecules[static_cast<std::size_t>(g)];
+                    }
+                } catch (const std::exception& e) {
+                    spdlog::warn("Chunk report: chunk {} has no usable NCV gene sums ('{}': {}); the "
+                                 "gene manifold is not drawn.", s.chunk_id,
+                                 chunk_ncv_gene_sums_path(inputs.scratch_dir, s.chunk_id), e.what());
+                    complete = false;
+                    break;
+                }
             }
-            for (std::size_t k = 0; k < fit.params.ncv->sample_ids.size(); ++k) {
-                const auto it = row_of_input.find(fit.params.ncv->sample_ids[k]);
-                if (it == row_of_input.end()) continue;
-                ncv_report.sample_ids.push_back(it->second);
-                ncv_report.sample_umap_x.push_back(fit.params.ncv->sample_umap_x[k]);
-                ncv_report.sample_umap_y.push_back(fit.params.ncv->sample_umap_y[k]);
-                ncv_report.colors.push_back(ncv_color.empty()
-                    ? std::string("#808080")
-                    : ncv_color[static_cast<std::size_t>(it->second)]);
+            if (complete) {
+                // Map the piece's gene order onto the report's gene table (the
+                // union for a split run; the piece's own for one piece).
+                const auto& mapping = gene_maps[static_cast<std::size_t>(fit.component)];
+                Eigen::MatrixXd global_sums = Eigen::MatrixXd::Zero(n_comp, global_genes.size());
+                std::vector<std::int64_t> global_counts(global_genes.size(), 0);
+                bool any = false;
+                for (int g = 0; g < n_piece_genes; ++g) {
+                    const auto it = mapping.find(g);
+                    if (it == mapping.end() || it->second <= 0) continue;
+                    const std::size_t col = static_cast<std::size_t>(it->second - 1);
+                    global_sums.col(static_cast<Eigen::Index>(col)) =
+                        sums.col(static_cast<Eigen::Index>(g));
+                    global_counts[col] = counts[static_cast<std::size_t>(g)];
+                    any = any || global_counts[col] > 0;
+                }
+                if (any) {
+                    fill_gene_report_points(model, global_sums, global_counts, ncv_report);
+                    has_manifold = !ncv_report.gene_ids.empty();
+                }
             }
-            has_manifold = !ncv_report.sample_ids.empty();
         }
     }
 
@@ -1366,11 +1506,11 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     ri.molecule_weight = weight;
     ri.total_molecules = total_core;
     ri.prefer_polygons = weight != 1.0;
+    ri.polygon_style = inputs.polygon_style;
     ri.extra_sections_html = split_section_html(meta, inputs, total_core, sample_rows, weight);
 
     const ReportOutputs reports = generate_reports(ri, /*with_segmentation_report=*/true);
-    out.dataset_html = reports.dataset_html;
-    out.segmentation_html = reports.segmentation_html;
+    out.html = reports.html;
     out.seconds = std::chrono::duration<double>(clock::now() - t0).count();
     return out;
 }

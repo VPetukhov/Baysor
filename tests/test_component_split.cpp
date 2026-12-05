@@ -634,16 +634,17 @@ TEST(ComponentSplitCli, ParquetStyleTsvAndReport) {
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const fs::path o(out);
     for (const char* file : {"molecules.parquet", "cells.parquet", "feature_matrix.h5", "feature_matrix_expected.h5",
-                             "cell_boundaries.parquet", "segmentation_report.html", "components.png"}) {
+                             "cell_boundaries.parquet", "report.html", "components.png"}) {
         EXPECT_TRUE(fs::exists(o / file)) << file;
     }
     const auto comp = read_double_column((o / "cells.parquet").string(), "component");
     EXPECT_EQ(std::set<double>(comp.begin(), comp.end()), (std::set<double>{1, 2}));
-    const std::string html = read_text_file(o / "segmentation_report.html");
+    const std::string html = read_text_file(o / "report.html");
     EXPECT_NE(html.find("data:image/png;base64,"), std::string::npos);
-    EXPECT_NE(html.find("components/1/segmentation_report.html"), std::string::npos);
-    EXPECT_TRUE(fs::exists(o / "components" / "2" / "dataset_report.html"));
-    EXPECT_EQ(read_text_file(o / "dataset_report.html"), html);
+    EXPECT_NE(html.find("components/1/report.html"), std::string::npos);
+    EXPECT_TRUE(fs::exists(o / "components" / "2" / "report.html"));
+    EXPECT_FALSE(fs::exists(o / "dataset_report.html"));
+    EXPECT_FALSE(fs::exists(o / "segmentation_report.html"));
 
     const std::string tsv = tmp.file("tsv");
     r = run_cli(tmp, "run '" + f + "'" + opts + " --count-matrix-format tsv --polygon-format none -o '" + tsv + "'");

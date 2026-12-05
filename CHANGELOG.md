@@ -77,23 +77,25 @@ All notable changes to the C++ line of Baysor are documented here.
   them like split runs; a piece below the budget in a partly chunked dataset
   goes through the same path as a single chunk. `run_info.json` gets a chunks
   block.
-- `run --plot` now writes one pair of HTML reports for the whole chunked run.
-  Every chunk leaves a report summary next to its scratch results (a
-  deterministic sample of its core molecules, exact counters and its
-  convergence trace); the report stage merges the summaries (the sampled rows,
-  the merged cell tables and the chunks' outlines as compact sidecars), so it
-  never loads a whole piece. The reports have the
-  monolith's sections plus a *Split run* section with the schematic
-  of the tissue pieces and chunks, the pieces/chunks table, the shared or
-  independent parameters, the memory limit and the report sample. A one-chunk
-  piece keeps every molecule and its reports equal the monolith's apart from
-  that section and the command; a cut piece keeps at
-  most about 6 million molecules in the sample and weights the maps and
-  displayed counts to the full run. The convergence chart sums the per-chunk
-  traces, the stability numbers are core-weighted averages, and the NCV
-  manifold uses the shared anchors' embedding. The report stage's own peak
-  RSS is logged. The pixel budgets, the size bound and the mobile layout are
-  unchanged.
+- `run --plot` now writes one `report.html` for the whole chunked run, in the
+  same tabbed layout as a monolith's. Every chunk leaves a report summary next
+  to its scratch results (a deterministic sample of its core molecules, exact
+  counters, its convergence trace, its per-gene NCV sums and the outlines of
+  the cells it keeps); the report stage merges the summaries (the sampled
+  rows, the merged cell tables and the chunks' outlines as compact sidecars),
+  so it never loads a whole piece. The page has a *Split run* section at the
+  end of the Dataset Report tab: the schematic of the tissue pieces and
+  chunks, the pieces/chunks table, the shared or independent parameters, the
+  memory limit and the report sample. A one-chunk piece keeps every molecule
+  and its report equals the monolith's apart from that section and the
+  command; a cut piece keeps at most about 6 million molecules in the sample
+  and weights the maps and displayed counts to the full run. The gene
+  manifold is accumulated over every chunk's colour projection, so a chunk
+  boundary cannot drop a gene; the molecule-clustering chart is the shared
+  MRF fit's own per-iteration share above the stop tolerance, and the
+  *Number of cells* chart sums the per-chunk traces. The report stage's own
+  peak RSS is logged. The pixel budgets, the size bound and the mobile layout
+  are unchanged.
 - The chunks of a piece now start from the monolith's initial cells. The fits
   select the piece's initial cell centres exactly as `cell_centers_uniformly()`
   does on the whole piece — the molecules with confidence ≥ 0.25 sorted by
@@ -310,8 +312,8 @@ All notable changes to the C++ line of Baysor are documented here.
   offsets are in `run_info.json`, whose new `components` block summarises each
   component), count matrices over the union of the genes, molecules grouped by
   component. `cluster` and `ncv_color` are per component. With `-p`, the
-  top-level `segmentation_report.html` and `dataset_report.html` are an overview with the map of the
-  components and links to their own reports. `--resume` keeps finished
+  top-level `report.html` is an overview with the map of the components and
+  links to their own `report.html`. `--resume` keeps finished
   components; `--dry-run` reports the split and predicts the largest
   component's peak. A dataset with one component, or a run with
   `--no-components` / `[components] detect = false`, is unchanged.
@@ -329,6 +331,44 @@ All notable changes to the C++ line of Baysor are documented here.
 
 
 ### Added
+
+- **Interactive convergence charts in the reports.** The three Convergence
+  charts in Segmentation Statistics (cells above each size threshold, the relative change
+  per 3-iteration window, the molecule-clustering convergence) now have a
+  crosshair tooltip — hover with a mouse or tap on a phone — that shows the
+  iteration and the value of every series, formatted like the axis. Drag a
+  horizontal range, scroll or pinch with two fingers (or use the +/− buttons)
+  to zoom the x axis; the y axis rescales to the data in the range, so the
+  small late-iteration changes become readable, and the ticks are redrawn for
+  the new range. `reset` (also double-click / double-tap) restores the full
+  range; each chart zooms on its own and tooltips keep working while zoomed.
+  The x and y molecule-density profiles under Artifacts are interactive too. The interaction lives in the generic `svg_line_chart` renderer: the
+  plotted points are embedded as JSON per chart and one inline script adds the
+  tooltip and the zoom, so the static SVG still renders with JavaScript off and
+  nothing is loaded from the network. All charts share one script in `report.html`.
+  The molecule-clustering chart now plots the share of molecules changed by at
+  least the stop tolerance on a log axis, with the 0.1 % line and the 21-iteration
+  stop window; the old maximum-difference and 1e-7 noise lines are gone.
+
+- **One point per gene in the NCV manifold.** The Dataset Report now draws every
+  gene with molecules as a dot in the NCV UMAP, coloured by the gene's mean NCV
+  colour or by its most enriched molecule cluster. Hover/tap shows the gene,
+  molecule count and cluster; the canvas zooms, pans and resets, works offline,
+  and sizes dots by panel size (`r0 = clamp(60 / sqrt(genes), 0.75, 6.5)`) and
+  zoom (`r0 × sqrt(zoom)`, capped at 12 screen pixels). Genes without molecules
+  are counted in the caption.
+
+- **Cell outlines on the whole-tissue views.** The dataset overview, the gene
+  and cluster map viewers and the QC locator and map viewer draw the run's cell
+  boundaries (in its `[plotting] polygon_style`) behind a *cell outlines*
+  toggle, next to the insets, the gallery and the lightbox that already had
+  them. The outlines are one raster layer at the resolution of the view rather
+  than one SVG path per cell, so they scale to whole slides; the toggle starts
+  off when cells are only a few pixels wide there, and outlines are skipped
+  below three pixels per cell. On a dark stain background they are drawn
+  white. The report grows by the outline PNGs only (4 % in total on the
+  pancreas crop, 0.6 s of build time, see
+  [the measurements](docs/reports.md#size-bound-and-cost)).
 
 - Platform flags `--xenium`, `--cosmx`, `--merscope` and `--atera` for `run`,
   `preview` and `segfree`: read a vendor bundle or transcript file with the
@@ -353,8 +393,10 @@ All notable changes to the C++ line of Baysor are documented here.
   `--keep-checkpoints` and `--no-checkpoints` control saving. Successful runs
   remove their checkpoints. Ctrl-C or SIGTERM during the iterations saves a
   checkpoint and exits with code 130 or 143; the log gives the resume command.
-  Format v5 rejects older checkpoints, including v4, and checkpoints stored
-  in input row order: resume with the original binary or start a new run.
+  Format v6 also stores the quantile-stop trace and the clustering profiles
+  that the report charts and the gene manifold read; it rejects v5 and older
+  checkpoints and checkpoints stored in input row order: resume with the
+  original binary or start a new run.
   See [Checkpoints and resume](https://kharchenkolab.github.io/Baysor/latest/checkpoints/).
 - Stain images in `run` and `preview` reports: repeatable `--image NAME=PATH`,
   `--image-pixel-size` and `--image-origin`, or `[plotting] image_pixel_size`,
@@ -401,6 +443,92 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Changed
 
+- **Cell polygons never overlap and look smooth.** The polygons of a slice
+  (2D data, each z-layer and the joined 3D polygons, also the report
+  outlines) are now one partition of the plane: neighbouring cells share one
+  smoothed boundary halfway between their molecules, polygons end a short
+  distance beyond a cell's outer molecules, and three cells meet at Y-shaped
+  junctions. The old per-cell hulls did not guarantee non-overlap: on real
+  data 0.45–2.6 % of the polygon area of 2D slices and z-layers overlapped
+  (e.g. 20,343 overlapping pairs on a whole Xenium lung slide with the vendor
+  segmentation) and 9–15 % of the z-layer polygons were self-intersecting;
+  the new polygons have zero overlap and are all simple, checked with exact
+  geometry. The mean turning angle per vertex drops by a third to a half
+  (37–69° → 22–33°); per cell there are more corners above 45° (the
+  Y-junctions), and spikes above 90° drop on Baysor segmentations (by 7–44 %)
+  but rise on the vendor-segmented whole slide (0.60 → 0.88 per cell). A cell
+  split into pieces keeps the piece with most molecules; holes are filled
+  after a corridor opens any hole that holds another cell. With
+  `[plotting] polygon_style = "smooth"` 0.5–3 % of
+  the assigned molecules are drawn just outside their own polygon so that
+  boundaries do not zigzag around single molecules; `"strict"` keeps them in
+  and `"legacy"` restores the old polygons. **This line keeps `"legacy"` as the default**, so existing outputs and reports do not change; `--polygon-style smooth|compact|strict` is opt-in. `"compact"` holds each cell within
+  its convex hull grown by half a molecule spacing: cells keep their shared
+  boundaries where they touch, but do not fill gaps or reach into noise,
+  noise inside the hull does not dent them, and sharp tips are cut off (on
+  the whole Xenium lung slide: 0.32 spikes > 90° per cell vs 0.60 legacy
+  and 0.88 smooth; median area +18 % vs legacy, −6 % vs smooth). Polygons
+  have a few times more vertices (polygon files ~3× larger). The polygon stage
+  takes about 0.9–1.2× as long on a whole slide (1.2–1.5× for `compact`,
+  single-threaded triangulation) and is about as fast for 3D data (z-layers
+  run in parallel). Its peak memory is about 3.3 GB (3.9 GB `compact`) for
+  10.6 M molecules. Polygons no longer depend on the thread count. Segmentation
+  results and all other outputs are unchanged.
+
+- **One offline `report.html` for `run --plot`, with three visible tabs:**
+  *Segmentation Statistics* (Distributions → Cell statistics / Confidence,
+  Convergence, Artifacts), *Dataset Report* (Overview with its stain/outline
+  Insets, Molecule clusters, Genes and Gene maps, NCV manifold), and *QC maps*
+  (chips, thumbnails and outlines, no insets). The merged Summary above the
+  tabs is folded and combines all warnings without repeated rows. All other
+  sections/subsections are independently foldable and open by default. Tabs
+  stay visible on phones; opening a tab or fold re-fits its viewers. Section
+  deep links select the tab, open its folds and scroll after the first paint.
+  Identical PNG/JPEG payloads are embedded once; QC Gallery, its numbered spot
+  boxes and their planning/rendering code are removed. On the pancreas full
+  crop with two stains, 50.96 MB across two files becomes 40.58 MB (−20.4%).
+  Preview keeps its `-o` filename and the same layout with only populated tabs.
+
+- **Each report figure appears once, and every figure says how to read it.** All
+  figures of the run report (and of `preview`) are now figure
+  blocks with the same order and form: a three-sentence *How to read* paragraph
+  (what one mark, pixel, line or bar is; what a good result looks like; what a
+  bad pattern means and what to check), then a smaller grey note with the facts
+  of that figure (definitions, bandwidths, thresholds, the numbers of the run,
+  how its windows were chosen), then a one-line *Controls* hint where the figure
+  is interactive. No fact is repeated in a second note. Concretely:
+  - The reduced QC locator and QC Gallery are gone; dataset Overview and its
+    composition-selected Insets remain, with numbered boxes linking to them.
+    Edge windows shift inward to stay inside the molecule bounding box.
+  - The noise-model chart and molecule-confidence histogram appear only in
+    *Confidence* of Segmentation Statistics (`report.html#qc-conf`), including
+    in preview. They are not repeated under Artifacts.
+  - The control rows of the viewers stick to the top only while their own
+    figure is on screen (the figure block is their sticky container) and are
+    hidden once it has scrolled past, so they no longer cover later sections
+    such as Convergence; on a phone they do not stick at all.
+  - A raw documentation URL in the convergence note is now a normal link with
+    short text, built with `docs_url()`; a test checks that no report prints a
+    bare URL.
+
+- The report Summary states the two cell counts and what each counts: the cells
+  with at least `min_molecules_per_cell` molecules, which the QC maps,
+  distributions and warnings use, and every row of
+  `segmentation_cell_stats.csv` (the same cells as in the count matrix, the Loom
+  file and `cells.parquet`), including the smaller fragments below the
+  threshold. The CSV itself is unchanged. See
+  [output file formats](docs/output_files.md#segmentation_cell_statscsv).
+
+- `--resume` accepts a change of the options that only shape the outputs:
+  every `[plotting]` key (including `polygon_style`, the stain images and the
+  plot sizes), `[qc]`, and the CLI output options that are not part of the
+  parameter dump (`--polygon-format`, `--count-matrix-format`, `--plot`,
+  `--skip-ncv-color`, `-o`, `--output-style`). Such a run logs the difference,
+  keeps the checkpoint and writes only the outputs again; a change of a
+  segmentation parameter is still refused. A `polygon_style` experiment no
+  longer needs a second segmentation. See
+  [checkpoints and resume](docs/checkpoints.md#output-only-changes).
+
 - **Changed default:** `--iters auto` replaces 500 fixed iterations, so
   segmentations differ from cpp-0.9.0. It stops after a plateau and a final
   50-iteration vote, capped at 500; `--iters auto:N` sets another cap and
@@ -444,14 +572,8 @@ All notable changes to the C++ line of Baysor are documented here.
   with filters and crops applied during loading. Cropping a whole slide no
   longer loads the full table into memory; compressed Xenium CSV fallbacks
   work without manual decompression.
-- Offline, self-contained HTML reports with pan/zoom maps, tissue-region
-  insets, spatial QC maps, warnings and convergence information. `run --plot`
-  now writes `dataset_report.html` and `segmentation_report.html` instead of
-  `segmentation_plot.html` and `diagnostic_report.html`; `preview` writes
-  the dataset report. Reports support touch controls, use image orientation
-  (y downwards) and remain bounded in size on large slides.
-  `[plotting] max_plot_size` is accepted but no longer used.
-  See [HTML reports](https://kharchenkolab.github.io/Baysor/latest/reports/).
+- `[plotting] max_plot_size` is accepted but no longer used.
+
 - A failure in NCV colours, polygons or HTML reports preserves the molecule
   table, cell statistics and count matrix, and exits with code 3. Errors name
   the failed step, including out-of-memory failures.
@@ -474,6 +596,28 @@ All notable changes to the C++ line of Baysor are documented here.
   stains; conda, vcpkg/release and Docker dependencies include them.
 
 ### Fixed
+
+- A stain image larger than the molecule area (`--image morphology.tif` plus
+  `--crop` or a filtered molecule table) failed with "Compression algorithm
+  does not support random access" and no reports: the reader started
+  scanline reads in the middle of a compressed TIFF strip. It now decodes
+  whole strips (`TIFFReadEncodedStrip`) with one strip in memory, and falls
+  back to sequential reading from the first row for a single-strip image.
+  Tiles, JPEG 2000 tiles, uncompressed strips and multi-page stacks are
+  unchanged.
+
+- Every warning and error was printed twice on a terminal: the stdout sink and
+  the stderr sink both carried `warn` and above. The stdout sink now stops at
+  `info`, so each message is shown once (stderr keeps warnings and errors for
+  pipelines, the log file keeps everything).
+
+- Opening a report with a section hash (`report.html#ds-insets`, also
+  `#ds-artifacts`, `#ds-genes`, `#ds-structure` and the statistics/QC sections)
+  rendered a blank page: the browser scrolled to the fragment before the big
+  report had painted that region. The page now takes the fragment out of the
+  URL before any section exists, paints, and then scrolls to the section below
+  the sticky header, keeping the hash in the address and honouring the header
+  links, the inset links and the back button.
 
 - Missing coordinates are no longer read as zero; invalid rows follow the
   input-validation rules. Null/empty prior labels and `UNASSIGNED`, `NaN`,

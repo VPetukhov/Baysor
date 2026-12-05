@@ -49,6 +49,13 @@ NcvColorModel finalize_ncv_color_model(
 using NcvColorSink =
     std::function<void(std::int64_t first, const std::vector<std::string>& colors)>;
 
+/// The projected vectors of a block, for callers that accumulate more than
+/// colours (the chunked report sums them per gene). `first` is the position of
+/// the block in the query list; `ids` are the query ids of the block.
+using NcvVectorSink = std::function<void(std::int64_t first,
+                                         const std::vector<std::int64_t>& ids,
+                                         const Eigen::MatrixXf& vecs)>;
+
 /// project_ncv_colors() a block of query molecules at a time: the memory is
 /// one block's vectors and colours, not the whole query set's. The blocks
 /// arrive in query order and hold the same colours as project_ncv_colors().
@@ -58,7 +65,8 @@ void project_ncv_colors_streaming(
     const std::vector<int>& genes,
     int n_genes,
     const std::vector<std::int64_t>& query_ids,
-    const NcvColorSink& sink
+    const NcvColorSink& sink,
+    const NcvVectorSink& vecs_sink = nullptr
 );
 
 /// Project the NCV colours of `query_ids` with a fitted model. The vectors use
@@ -112,7 +120,30 @@ struct NcvReportEmbedding {
     std::vector<double> sample_umap_y;
     double chosen_threshold = 0.95;
     int anchor_count = 0;
+
+    // One point per gene with at least one molecule after the input filters.
+    // gene_ids are 0-based indices into the run's gene list. Each point is the
+    // mean projected NCV vector of the gene's molecules, placed in the same 2D
+    // UMAP as the report anchors (the model that colours non-sample molecules)
+    // and coloured through the same LAB normalization as those molecules.
+    std::vector<int> gene_ids;
+    std::vector<std::int64_t> gene_molecules;
+    std::vector<double> gene_umap_x;
+    std::vector<double> gene_umap_y;
+    std::vector<std::string> gene_colors;
 };
+
+/// One point per gene of a *chunked* run: `gene_sum` (n_components x n_genes)
+/// and `gene_molecules` are summed over every chunk's core molecules by the
+/// chunk runner; `model` is the piece's shared NCV colour model. Places and
+/// colours the genes exactly as the monolith's reporting pass does (the same
+/// interpolation, LAB ranges and 2D report UMAP), so a one-chunk piece gets
+/// the monolith's dots. Fills the gene_* fields of `report`; the anchor fields
+/// stay untouched.
+void fill_gene_report_points(const NcvColorModel& model,
+                             const Eigen::MatrixXd& gene_sum,
+                             const std::vector<std::int64_t>& gene_molecules,
+                             NcvReportEmbedding& report);
 
 /// UMAP-based color embedding with extra diagnostics for `run --plot`.
 /// This computes the same NCV colors as gene_composition_color_embedding, plus

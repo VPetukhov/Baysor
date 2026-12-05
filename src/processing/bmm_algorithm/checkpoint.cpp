@@ -130,10 +130,9 @@ CheckpointStage parse_stage(const std::string& s) {
     return CheckpointStage::None;
 }
 
-// "section.key" -> value of a parameter dump; the CLI comment, `threads`,
-// the prior path (the prior labels are in the data fingerprint) and the stain
-// images of the HTML reports (`plotting.image_*`) are skipped: they do not
-// affect the results.
+// "section.key" -> value of a parameter dump. The CLI comment, `threads` and
+// the prior path are not compared: the thread count may change (the results
+// do not) and the prior labels are part of the data fingerprint.
 std::map<std::string, std::string> parse_params(const std::string& text) {
     std::map<std::string, std::string> out;
     std::istringstream in(text);
@@ -147,15 +146,23 @@ std::map<std::string, std::string> parse_params(const std::string& text) {
         const auto eq = line.find(" = ");
         if (eq == std::string::npos) continue;
         const std::string key = (section.empty() ? "" : section + ".") + line.substr(0, eq);
-        // Not result-affecting: the thread count, the prior path and the stain
-        // images of the reports. (The qc_flags column is computed after the
-        // restored segmentation and has no config keys.)
-        if (key == "threads" || key == "prior.path" || key.rfind("plotting.image", 0) == 0) {
-            continue;
-        }
+        if (key == "threads" || key == "prior.path") continue;
         out[key] = line.substr(eq + 3);
     }
     return out;
+}
+
+// Keys that only the outputs read, never the segmentation. A change in one of
+// them resumes instead of refusing (docs/checkpoints.md#resume lists them):
+//  - `[plotting]`: `max_plot_size`, `min_pixels_per_cell` and `max_z_slices`
+//    shape the polygon outputs, `ncv_method` the NCV colours, `polygon_style`
+//    the polygons and `gene_composition_neigborhood` the NCV colours and the
+//    molecule clustering. The clustering is stored in every checkpoint, and
+//    the NCV colours, polygons and HTML reports are written after the restored
+//    segmentation, so none of them can change the cell assignment.
+//  - `[qc]`: the `qc_flags` column is computed from the restored segmentation.
+bool output_only_param(const std::string& key) {
+    return key.rfind("plotting.", 0) == 0 || key.rfind("qc.", 0) == 0;
 }
 
 } // namespace
@@ -365,6 +372,15 @@ void write_clustering_section(CompressedWriter& w, const std::optional<Clusterin
         w.vec(clustering->assignment);
         w.vec(clustering->diffs);
         w.vec(clustering->change_fracs);
+        w.pod(static_cast<std::uint64_t>(clustering->exprs.rows()));
+        w.pod(static_cast<std::uint64_t>(clustering->exprs.cols()));
+        if (clustering->exprs.size() > 0) write_matrix(w, clustering->exprs);
+        w.vec(clustering->above_tol_fracs);
+        w.pod(clustering->stop_tolerance);
+        w.pod(static_cast<std::int32_t>(clustering->stop_window));
+        w.pod(static_cast<std::uint8_t>(clustering->converged ? 1 : 0));
+        w.pod(static_cast<std::int32_t>(clustering->stop_iteration));
+        w.pod(static_cast<std::uint8_t>(clustering->stopped_at_max_iters ? 1 : 0));
     }
     write_end_marker(w);
 }
@@ -380,6 +396,28 @@ std::optional<ClusteringResult> read_clustering_section(CompressedReader& r, std
         }
         r.vec(c.diffs);
         r.vec(c.change_fracs);
+        std::uint64_t expr_rows = 0, expr_cols = 0;
+        r.pod(expr_rows);
+        r.pod(expr_cols);
+        if (expr_rows > (1U << 20) || expr_cols > (1U << 20)) {
+            throw CheckpointFormatError("checkpoint is corrupted (clustering profiles)");
+        }
+        c.exprs.resize(static_cast<Eigen::Index>(expr_rows), static_cast<Eigen::Index>(expr_cols));
+        if (c.exprs.size() > 0) read_matrix(r, c.exprs);
+        r.vec(c.above_tol_fracs);
+        r.pod(c.stop_tolerance);
+        std::int32_t stop_window = 0;
+        r.pod(stop_window);
+        c.stop_window = static_cast<int>(stop_window);
+        std::uint8_t converged = 0;
+        r.pod(converged);
+        c.converged = converged != 0;
+        std::int32_t stop_iteration = 0;
+        r.pod(stop_iteration);
+        c.stop_iteration = static_cast<int>(stop_iteration);
+        std::uint8_t stopped_at_max_iters = 0;
+        r.pod(stopped_at_max_iters);
+        c.stopped_at_max_iters = stopped_at_max_iters != 0;
         out = std::move(c);
     }
     read_end_marker(r);
@@ -670,19 +708,32 @@ void RunCheckpoints::start(const MoleculeData& data, const std::string& params_t
     }
     const auto saved = parse_params(m.value("params", std::string()));
     const auto now = parse_params(params_text_);
-    std::vector<std::string> diffs;
+    std::vector<std::string> diffs, output_diffs;
+    auto record = [](std::vector<std::string>& into, const std::string& key, const std::string& old,
+                     const std::string& value) {
+        into.push_back(key + " = " + old + " in the checkpoint, " + value + " now");
+    };
     for (const auto& [key, value] : now) {
         const auto it = saved.find(key);
         const std::string old = (it == saved.end()) ? "(not set)" : it->second;
-        if (old != value) diffs.push_back(key + " = " + old + " in the checkpoint, " + value + " now");
+        if (old != value) record(output_only_param(key) ? output_diffs : diffs, key, old, value);
     }
     for (const auto& [key, value] : saved) {
-        if (!now.count(key)) diffs.push_back(key + " = " + value + " in the checkpoint, not set now");
+        if (!now.count(key)) {
+            record(output_only_param(key) ? output_diffs : diffs, key, value, "not set");
+        }
     }
     if (!diffs.empty()) {
         std::string msg = "the parameters differ: ";
         for (std::size_t i = 0; i < diffs.size(); ++i) msg += (i ? "; " : "") + diffs[i];
         throw refuse(msg + ".");
+    }
+    if (!output_diffs.empty()) {
+        std::string changed;
+        for (std::size_t i = 0; i < output_diffs.size(); ++i) changed += (i ? "; " : "") + output_diffs[i];
+        spdlog::info("Output options changed ({}): they cannot affect the segmentation, so the restored "
+                     "state is kept and only the outputs (NCV colours, polygons, reports) are written again.",
+                     changed);
     }
 
     // Input data

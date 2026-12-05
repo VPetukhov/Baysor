@@ -37,8 +37,9 @@ std::string link(const std::string& href, const std::string& label) {
 std::string components_report_html(const ComponentsReportInputs& in) {
     using namespace report;
     std::string h = page_head("Baysor segmentation report: tissue pieces");
-    h += "<header class=\"top\"><b>Baysor segmentation report: tissue pieces</b>" +
-         nav({{"pieces-map", "Map"}, {"pieces-table", "Components"}}) + "</header><main>";
+    h += "<header class=\"top\"><b>Baysor segmentation report: tissue pieces</b>"
+         "<nav class=\"section-links\"><a href=\"#pieces-map\">Map</a>"
+         "<a href=\"#pieces-table\">Components</a></nav></header><main>";
 
     std::int64_t n_molecules = 0, n_cells = 0;
     for (const auto& r : in.rows) {
@@ -74,9 +75,7 @@ std::string components_report_html(const ComponentsReportInputs& in) {
          "<td>cells</td><td>cell names</td><td>scale</td><td>iterations</td><td>time</td><td>status</td>"
          "<td>reports</td></tr>";
     for (const auto& r : in.rows) {
-        std::string reports = link(r.segmentation_report, "segmentation");
-        const std::string dataset = link(r.dataset_report, "dataset");
-        if (!dataset.empty()) reports += (reports.empty() ? "" : " &middot; ") + dataset;
+        const std::string reports = link(r.report, "report");
         const std::string names = r.n_cells > 0
             ? "cell_" + std::to_string(r.first_cell) + " &ndash; cell_" + std::to_string(r.last_cell)
             : "&ndash;";

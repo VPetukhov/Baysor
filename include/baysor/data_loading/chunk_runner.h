@@ -265,6 +265,9 @@ struct ChunkSegOptions {
     bool ncv = true;
     /// `--resume`: keep a finished `chunk-<id>.seg` whose fingerprint matches.
     bool resume = false;
+    /// `--plot`: also write the per-gene NCV sums the whole-piece gene manifold
+    /// is built from (`chunk-<id>.ncs`).
+    bool plot = false;
     /// Segment only the chunks of this tissue piece (0 = every chunk of the
     /// store). A run resumes piece by piece after its stitch and finalisation.
     int component = 0;

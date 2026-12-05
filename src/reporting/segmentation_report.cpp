@@ -6,10 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <limits>
-#include <map>
 #include <numeric>
-#include <random>
 #include <unordered_map>
 
 namespace baysor::report {
@@ -34,12 +31,12 @@ struct PriorStats {
 PriorStats prior_stats(const Context& c) {
     PriorStats ps;
     const auto& pr = c.d.prior_segmentation;
-    const std::int64_t n = c.d.n_molecules();
-    if (static_cast<std::int64_t>(pr.size()) != n || !c.has_assignment) return ps;
+    const int n = c.d.n_molecules();
+    if (static_cast<int>(pr.size()) != n || !c.has_assignment) return ps;
     const auto& a = *c.in.assignment;
     std::unordered_map<long long, int> pair_cnt;
     std::unordered_map<int, int> prior_total, cell_total;
-    for (std::int64_t i = 0; i < n; ++i) {
+    for (int i = 0; i < n; ++i) {
         if (pr[i] <= 0) continue;
         prior_total[pr[i]]++;
         if (a[i] > 0) {
@@ -64,7 +61,7 @@ PriorStats prior_stats(const Context& c) {
     ps.mol_agree.assign(n, NAN);
     double s = 0;
     int m = 0;
-    for (std::int64_t i = 0; i < n; ++i) {
+    for (int i = 0; i < n; ++i) {
         if (pr[i] <= 0) continue;
         auto it = main_cell.find(pr[i]);
         const bool ok = it != main_cell.end() && a[i] > 0 && a[i] == it->second.first;
@@ -76,14 +73,28 @@ PriorStats prior_stats(const Context& c) {
     return ps;
 }
 
+// Drift sentence of the convergence note. format_cell_drift() in the
+// processing layer gives the CLI a plain-text URL; a report links the
+// documentation instead of printing it.
+std::string drift_note(const BmmStabilityStats& s) {
+    if (!s.has_drift()) return {};
+    const std::string amount = "changed by " + fmt("%.1f", 100.0 * s.cell_drift) + "% over the last " +
+                               std::to_string(s.drift_iters) + " iterations (" +
+                               std::to_string(s.n_cells_end) + " cells)";
+    if (s.cell_drift <= 0.02) return "The cell count is stable: " + amount + ". ";
+    return "The cell count is still drifting: " + amount + ". This is normal for Baysor's stochastic "
+           "optimisation; more iterations change the result but are not expected to improve it (see <a href=\"" +
+           docs_url("run", "choosing-iters") +
+           "\" target=\"_blank\" rel=\"noopener\">choosing the number of iterations</a>). ";
+}
+
 } // namespace
 
 QcPlan plan_segmentation_report(const Context& c) {
     QcPlan q;
     const MapRaster& mr = *c.mr;
     const MoleculeData& d = c.d;
-    const std::int64_t n = d.n_molecules();
-    const std::int64_t total_n = c.total_molecules > 0 ? c.total_molecules : n;
+    const int n = d.n_molecules();
     const auto& a = *c.in.assignment;
     const size_t NP = static_cast<size_t>(mr.size());
 
@@ -105,7 +116,7 @@ QcPlan plan_segmentation_report(const Context& c) {
     auto mol_map = [&](const std::string& name, const std::string& title, const std::string& caption,
                        const std::vector<float>& w, const std::vector<uint8_t>* include, bool high_good,
                        std::pair<double, double> span) {
-        QcMap m{name, title, caption, high_good, span, false, {}, {}, {}, 0.0, 1.0};
+        QcMap m{name, title, caption, high_good, span, false, {}, {}, 0.0, 1.0};
         KernelEstimate e = kernel_estimate(mr.win, d.x, d.y, &w, include, mr.h_mol, include != nullptr);
         m.value = std::move(e.value);
         if (include) {
@@ -115,7 +126,6 @@ QcPlan plan_segmentation_report(const Context& c) {
                 for (float& v : e.n_eff) v = static_cast<float>(v * c.molecule_weight);
             }
             m.state = state_of(&e.n_eff, kMinMolNeff);
-            m.n_eff = std::move(e.n_eff);
         } else {
             m.state = state_of(nullptr, 0.0);
         }
@@ -123,20 +133,19 @@ QcPlan plan_segmentation_report(const Context& c) {
     };
 
     std::vector<float> w(n);
-    for (std::int64_t i = 0; i < n; ++i) w[i] = a[i] == 0 ? 1.0f : 0.0f;
+    for (int i = 0; i < n; ++i) w[i] = a[i] == 0 ? 1.0f : 0.0f;
     mol_map("noise", "Noise fraction", "Share of molecules not assigned to any cell. High in sparse tissue and at "
             "edges; high inside dense tissue suggests too small a scale or a poor noise model.",
             w, nullptr, false, {0.0, 0.3});
     std::vector<uint8_t> assigned(n);
-    for (std::int64_t i = 0; i < n; ++i) assigned[i] = a[i] > 0;
-    if (c.in.assignment_confidence &&
-        static_cast<std::int64_t>(c.in.assignment_confidence->size()) == n) {
-        for (std::int64_t i = 0; i < n; ++i) w[i] = static_cast<float>((*c.in.assignment_confidence)[i]);
+    for (int i = 0; i < n; ++i) assigned[i] = a[i] > 0;
+    if (c.in.assignment_confidence && static_cast<int>(c.in.assignment_confidence->size()) == n) {
+        for (int i = 0; i < n; ++i) w[i] = static_cast<float>((*c.in.assignment_confidence)[i]);
         mol_map("assign_conf", "Assignment confidence", "Mean over assigned molecules of the share of the last "
                 "iterations that agree with the final cell. Low values mark unstable boundaries.",
                 w, &assigned, true, {0.6, 1.0});
     }
-    for (std::int64_t i = 0; i < n; ++i) w[i] = static_cast<float>(d.confidence[i]);
+    for (int i = 0; i < n; ++i) w[i] = static_cast<float>(d.confidence[i]);
     mol_map("mol_conf", "Molecule confidence", "Mean molecule confidence of the noise model (before segmentation).",
             w, nullptr, true, {0.5, 1.0});
 
@@ -154,11 +163,10 @@ QcPlan plan_segmentation_report(const Context& c) {
                 inc[j] = std::isfinite(v);
                 cw[j] = inc[j] ? static_cast<float>(v) : 0.0f;
             }
-            QcMap m{name, title, caption, high_good, span, true, {}, {}, {}, 0.0, 1.0};
+            QcMap m{name, title, caption, high_good, span, true, {}, {}, 0.0, 1.0};
             KernelEstimate e = kernel_estimate(mr.win, mr.cell_x, mr.cell_y, &cw, &inc, mr.h_cell, true);
             m.value = std::move(e.value);
             m.state = state_of(&e.n_eff, kMinCellNeff);
-            m.n_eff = std::move(e.n_eff);
             add(std::move(m));
         };
         if (ct.has_purity) {
@@ -171,7 +179,7 @@ QcPlan plan_segmentation_report(const Context& c) {
         {
             QcMap m{"cell_density", "Cell density", "Cells per 10<sup>4</sup> µm² (100 × 100 µm): kernel density of the "
                     "cell centroids. Very high values next to normal ones suggest over-segmentation.",
-                    false, {NAN, NAN}, true, {}, {}, {}, 0.0, 1.0};
+                    false, {NAN, NAN}, true, {}, {}, 0.0, 1.0};
             m.value.resize(NP);
             for (size_t k = 0; k < NP; ++k) m.value[k] = all.density[k] * 1e4f;
             m.state = state_of(nullptr, 0.0);
@@ -184,7 +192,7 @@ QcPlan plan_segmentation_report(const Context& c) {
     const PriorStats ps = prior_stats(c);
     if (ps.present) {
         std::vector<uint8_t> labelled(n);
-        for (std::int64_t i = 0; i < n; ++i) {
+        for (int i = 0; i < n; ++i) {
             labelled[i] = std::isfinite(ps.mol_agree[i]);
             w[i] = labelled[i] ? static_cast<float>(ps.mol_agree[i]) : 0.0f;
         }
@@ -196,7 +204,7 @@ QcPlan plan_segmentation_report(const Context& c) {
         std::vector<float> best(NP, -1.0f);
         q.dominant.assign(NP, -1);
         for (int k = 1; k <= c.n_clusters; ++k) {
-            for (std::int64_t i = 0; i < n; ++i) w[i] = (*c.in.molecule_clusters)[i] == k ? 1.0f : 0.0f;
+            for (int i = 0; i < n; ++i) w[i] = (*c.in.molecule_clusters)[i] == k ? 1.0f : 0.0f;
             KernelEstimate e = kernel_estimate(mr.win, d.x, d.y, &w, &assigned, mr.h_mol, false);
             for (size_t px = 0; px < NP; ++px) {
                 if (std::isfinite(e.value[px]) && e.value[px] > best[px]) { best[px] = e.value[px]; q.dominant[px] = k - 1; }
@@ -205,116 +213,26 @@ QcPlan plan_segmentation_report(const Context& c) {
         for (size_t px = 0; px < NP; ++px) if (!mr.tissue[px]) q.dominant[px] = -1;
     }
 
-    // ---- gallery: worst spots per map + random tissue spots ---------------
-    // Candidates: supported tissue pixels with at least half the median
-    // tissue molecule density, whose surroundings (a box of half an inset)
-    // are >= 90% tissue, so that the insets do not sit on tissue edges.
-    const int W = mr.win.width, H = mr.win.height;
-    const double p = mr.win.um_per_px, side = c.inset_side;
-    std::vector<double> tissue_density;
-    for (size_t k = 0; k < NP; k += std::max<size_t>(1, NP / 1000000)) if (mr.tissue[k]) tissue_density.push_back(mr.mol_density[k]);
-    const double dense = 0.5 * (tissue_density.empty() ? 0.0 : finite_quantile(tissue_density, 0.5));
-    std::vector<int64_t> sat(static_cast<size_t>(W + 1) * (H + 1), 0);
-    for (int y = 0; y < H; ++y) {
-        for (int x = 0; x < W; ++x) {
-            sat[static_cast<size_t>(y + 1) * (W + 1) + x + 1] = mr.tissue[static_cast<size_t>(y) * W + x] +
-                sat[static_cast<size_t>(y) * (W + 1) + x + 1] + sat[static_cast<size_t>(y + 1) * (W + 1) + x] -
-                sat[static_cast<size_t>(y) * (W + 1) + x];
-        }
-    }
-    const int r = std::max(1, static_cast<int>(side / 4 / p));
-    std::vector<uint8_t> cand(NP, 0);
-    int n_interior = 0;
-    for (int y = 0; y < H; ++y) {
-        for (int x = 0; x < W; ++x) {
-            const size_t k = static_cast<size_t>(y) * W + x;
-            if (!mr.tissue[k] || mr.mol_density[k] < dense) continue;
-            const int x0 = std::max(0, x - r), x1 = std::min(W, x + r + 1), y0 = std::max(0, y - r), y1 = std::min(H, y + r + 1);
-            const int64_t t = sat[static_cast<size_t>(y1) * (W + 1) + x1] - sat[static_cast<size_t>(y0) * (W + 1) + x1] -
-                              sat[static_cast<size_t>(y1) * (W + 1) + x0] + sat[static_cast<size_t>(y0) * (W + 1) + x0];
-            const bool interior = t >= 0.9 * (2 * r + 1) * (2 * r + 1);
-            cand[k] = interior ? 2 : 1;
-            n_interior += interior;
-        }
-    }
-    const uint8_t level = n_interior > 0 ? 2 : 1;
-    auto cx_of = [&](size_t k) { return mr.win.x0 + (static_cast<double>(k % W) + 0.5) * p; };
-    auto cy_of = [&](size_t k) { return mr.win.y0 + (static_cast<double>(k / W) + 0.5) * p; };
-    auto overlaps = [&](double cx, double cy) {
-        for (const auto& in : q.insets) {
-            const double ox = in.win.x0 + side / 2, oy = in.win.y0 + side / 2;
-            if (std::max(std::abs(ox - cx), std::abs(oy - cy)) < 0.6 * side) return true;
-        }
-        return false;
-    };
-    auto add_inset = [&](size_t k, const std::string& title) {
-        Inset in;
-        in.win = centered_window(cx_of(k), cy_of(k), side, c.st.inset_px);
-        in.title = title;
-        in.detail = window_composition_note(c, in.win);
-        q.insets.push_back(std::move(in));
-    };
-    struct Rule { std::string name; bool want_max; std::string label; };
-    const std::vector<Rule> rules = {
-        {"noise", true, "Highest noise fraction"},
-        {"assign_conf", false, "Lowest assignment confidence"},
-        {"purity", false, "Lowest cell purity"},
-        {"prior", false, "Lowest prior agreement"},
-        {"area", true, "Largest cells"},
-        {"n_mols", false, "Fewest molecules per cell"},
-        {"cell_density", true, "Highest cell density"},
-        {"mol_conf", false, "Lowest molecule confidence"},
-    };
-    for (const auto& rule : rules) {
-        const auto it = std::find_if(q.maps.begin(), q.maps.end(), [&](const QcMap& m) { return m.name == rule.name; });
-        if (it == q.maps.end()) continue;
-        const QcMap& m = *it;
-        size_t best = NP;
-        for (size_t k = 0; k < NP; ++k) {
-            if (cand[k] < level || m.state[k] != kMapOk || !std::isfinite(m.value[k])) continue;
-            if (best < NP && !(rule.want_max ? m.value[k] > m.value[best] : m.value[k] < m.value[best])) continue;
-            if (overlaps(cx_of(k), cy_of(k))) continue;
-            best = k;
-        }
-        if (best == NP) continue;
-        const std::vector<float>& ne = !m.n_eff.empty() ? m.n_eff : (m.cell_level ? q.cell_n_eff : mr.mol_n_eff);
-        const std::string support = m.cell_level ? "n_eff " + fmt("%.1f", ne[best]) + " cells"
-                                                 : "≈ " + format_number(std::round(ne[best])) + " molecules";
-        add_inset(best, rule.label + ": " + format_number(m.value[best]) + " (" + support + " in the kernel)");
-    }
-    {
-        std::vector<size_t> tissue;
-        for (size_t k = 0; k < NP; ++k) if (cand[k] >= level) tissue.push_back(k);
-        std::mt19937 rng(42);
-        int added = 0;
-        for (int attempt = 0; attempt < 400 && added < c.st.n_random_qc_insets && !tissue.empty(); ++attempt) {
-            const size_t k = tissue[rng() % tissue.size()];
-            if (overlaps(cx_of(k), cy_of(k))) continue;
-            add_inset(k, "Random tissue spot");
-            ++added;
-        }
-    }
     return q;
 }
 
-std::string segmentation_report_html(Context& c, const QcPlan& plan) {
+ReportSections segmentation_report_sections(Context& c, const QcPlan& plan) {
+    ReportSections out;
     const MoleculeData& d = c.d;
-    const std::int64_t n = d.n_molecules();
-    const std::int64_t total_n = c.total_molecules > 0 ? c.total_molecules : n;
+    const int n = d.n_molecules();
     const auto& a = *c.in.assignment;
     const CellTable& ct = c.cells;
     const double min_n = std::max(1, c.in.min_molecules_per_cell);
     const double expected_area = c.in.scale > 0 ? kPi * c.in.scale * c.in.scale : NAN;
 
     // ---- summary numbers ------------------------------------------------
-    std::int64_t n_noise = 0;
+    int n_noise = 0;
     for (int v : a) n_noise += v == 0;
-    const double noise_frac = static_cast<double>(n_noise) / static_cast<double>(std::max<std::int64_t>(1, n));
+    const double noise_frac = static_cast<double>(n_noise) / std::max(1, n);
     std::vector<double> nmol, areas, elong, dens, pur, cac;
-    int n_cells_all = ct.size(), n_cells = 0;
+
     for (int i = 0; i < ct.size(); ++i) {
         if (!(ct.n[i] >= min_n)) continue;
-        ++n_cells;
         nmol.push_back(ct.n[i]);
         areas.push_back(ct.area[i]);
         elong.push_back(ct.elongation[i]);
@@ -328,7 +246,7 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
         // orders (a monolith and a one-chunk piece): keep the last-bit noise
         // out of the histogram bins and of the read-out quantiles.
         auto stable = [](double v) { return std::round(v * 1e6) / 1e6; };
-        for (std::int64_t i = 0; i < n; ++i) if (a[i] > 0) mol_ac.push_back(stable((*c.in.assignment_confidence)[i]));
+        for (int i = 0; i < n; ++i) if (a[i] > 0) mol_ac.push_back(stable((*c.in.assignment_confidence)[i]));
     }
     const double med_n = finite_quantile(nmol, 0.5), med_area = finite_quantile(areas, 0.5);
     const double med_pur = finite_quantile(pur, 0.5), med_ac = finite_quantile(mol_ac, 0.5);
@@ -451,23 +369,10 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
         }
     }
 
-    // ---- page ---------------------------------------------------------------
-    std::string h = page_head("Baysor segmentation QC report");
-    h += "<header class=\"top\"><b>Baysor segmentation QC report</b>" +
-         nav({{"qc-summary", "Summary"}, {"qc-maps", "QC maps"}, {"qc-gallery", "Gallery"},
-              {"qc-dist", "Distributions"}, {"qc-conv", "Convergence"}, {"qc-manifold", "NCV manifold"}}) +
-         "</header><main>";
-
-    std::vector<std::pair<std::string, std::string>> rows;
-    if (!c.in.input_path.empty()) rows.push_back({"Input", esc(c.in.input_path)});
-    rows.push_back({"Molecules / genes", format_number(total_n) + " / " + std::to_string(d.n_genes())});
-    if (c.molecule_weight > 1.0) {
-        rows.push_back({"Report sample", format_number(n) + " molecules, weighted to the full run ("
-                                              + fmt("%.2f", c.molecule_weight) + " real molecules per row)"});
-    }
-    rows.push_back({"Cells", std::to_string(n_cells) + " with ≥ " + fmt("%.0f", min_n) + " molecules (" +
-                                 std::to_string(n_cells_all - n_cells) + " smaller cells are in the outputs too)"});
-    rows.push_back({"Noise", fmt("%.1f", 100 * noise_frac) + "% of molecules"});
+    out.warnings = std::move(warns);
+    auto& rows = out.rows;
+    std::string h;
+    rows.push_back({"Noise (not assigned to cells)", fmt("%.1f", 100 * noise_frac) + "% of molecules"});
     if (std::isfinite(med_n)) rows.push_back({"Molecules per cell", "median " + fmt("%.0f", med_n)});
     if (std::isfinite(med_area)) {
         rows.push_back({"Cell area", "median " + fmt("%.1f", med_area) + " µm²" +
@@ -511,21 +416,15 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
         }
         rows.push_back({"Iterations", it});
     }
-    rows.push_back({"QC maps", "Gaussian kernels: h = " + fmt("%.2f", c.mr->h_mol) + " µm for molecule maps, h = " +
-                                   fmt("%.2f", c.mr->h_cell) + " µm for cell maps; " +
-                                   fmt("%.2f", c.mr->win.um_per_px) + " µm/px (" + std::to_string(c.mr->win.width) +
-                                   " × " + std::to_string(c.mr->win.height) + " px)"});
-    if (!c.in.command.empty()) rows.push_back({"Command", "<code>" + esc(c.in.command) + "</code>"});
-    h += folded_summary("qc-summary", kv_table(rows), warns);
-    h += "<p class=\"note\">Molecule colours, stain overlays and the whole-dataset view are in "
-         "<code>dataset_report.html</code>.</p>";
 
     // Maps.
     {
         const MapRaster& mr = *c.mr;
-        h += "<h2 id=\"qc-maps\">QC maps</h2><p class=\"note\">Smooth Gaussian-kernel estimates (see <a href=\"" + docs_url("reports", "maps") +
-             "\" target=\"_blank\" rel=\"noopener\">Maps</a> in the documentation). Molecule maps (noise, confidences, prior agreement, dominant cluster) use "
-             "h = " + fmt("%.2f", mr.h_mol) + " µm, " +
+        h += section_start("qc-maps", "QC maps");
+        std::string maps_note =
+             "Smooth Gaussian-kernel estimates (see <a href=\"" + docs_url("reports", "maps") +
+             "\" target=\"_blank\" rel=\"noopener\">Maps</a> in the documentation). Molecule maps (noise, "
+             "confidences, prior agreement, dominant cluster) use h = " + fmt("%.2f", mr.h_mol) + " µm, " +
              (mr.capped ? std::string("raised from ") + fmt("%.2f", mr.h_mol_data) + " µm to 2 pixels by the pixel budget"
                         : "set to " + mr.h_mol_source) +
              "; cell maps (purity, molecules per cell, density, area) use h = " + fmt("%.2f", mr.h_cell) +
@@ -533,10 +432,8 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
              "cell density (" + fmt("%.4f", mr.cell_lambda) + " cells/µm²). Pixels are " + fmt("%.2f", mr.win.um_per_px) +
              " µm (h/2). Transparent: outside tissue (molecule density below " + fmt("%.2f", mr.tissue_threshold) +
              "/µm²); grey: too little support (fewer than " + fmt("%.0f", kMinMolNeff) + " molecules or " +
-             fmt("%.0f", kMinCellNeff) + " effective cells in the kernel). Colours are oriented so that <b>yellow is the "
-             "worse end</b> (for cell density and area, yellow = high); fraction maps always span a fixed range "
-             "(noise 0–0.3, confidences and purity from 0.5–0.6 to 1). Tap or hover the map for the value and its "
-             "support; drag to pan, pinch or scroll to zoom, double-tap to reset; tap a thumbnail to switch maps.</p>";
+             fmt("%.0f", kMinCellNeff) + " effective cells in the kernel). For cell density and area, yellow = high; "
+             "fraction maps always span a fixed range (noise 0–0.3, confidences and purity from 0.5–0.6 to 1).";
         std::vector<MapLayer> layers;
         for (const QcMap& m : plan.maps) {
             MapLayer L;
@@ -580,142 +477,118 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
             supports.push_back(make_support_layer("cell", "effective cells in the kernel", plan.cell_n_eff,
                                                   mr.win.width, mr.win.height));
         }
-        h += map_viewer("qc-mapv", mr.win, layers, supports, plan.insets, "qc-inset-", c.st.map_tile);
+        h += figure_block(
+            "qc-maps",
+            "Each map shows one QC quantity as colour, where yellow is always the worse end. A good run has few "
+            "yellow patches, and the same spot is not bad on several maps at once. Where the maps agree on a yellow "
+            "patch, compare the quantities there and check the <a href=\"#ds-overview\">Overview</a> to see why.",
+            map_viewer("qc-mapv", mr.win, layers, supports, c.st.map_tile, &c.polys),
+            maps_note,
+            "tap or hover for values; chips or thumbnails switch the map; drag to pan, scroll or pinch to zoom.");
     }
 
-    // Gallery with a locator.
-    h += "<h2 id=\"qc-gallery\">Gallery</h2><p class=\"note\">Insets at the worst pixel of each QC map and at random "
-         "tissue spots (also marked on the QC map viewer). Only supported tissue pixels with at least half the median "
-         "molecule density and at least 90% tissue around them (half an inset) are used, so that tissue edges do "
-         "not dominate. "
-         "The worst spots show where to look, not how common a problem is: use the maps for that. Click an inset "
-         "to open it in a zoomable view.</p>";
-    {
-        const double area = c.box.width() * c.box.height();
-        const double p = std::max(c.overview.um_per_px, std::sqrt(area / 1.5e6));
-        const RasterWindow loc = window_for_bbox(c.box, p);
-        const int radius = (c.tissue_density * p * p < 1.0) ? 1 : 0;
-        std::vector<OverviewLayer> layers;
-        std::vector<std::pair<std::string, std::string>> modes;
-        for (size_t i = 0; i < c.stains.size(); ++i) {
-            OverviewLayer L;
-            L.group = "bg";
-            L.key = c.stains[i].spec.name + " all";
-            L.css_class = "stain s" + std::to_string(i % 4);
-            L.placement = c.stain_windows[c.stain_overview_window];
-            L.uri = jpeg_data_uri(c.stains[i].gray[c.stain_overview_window]);
-            layers.push_back(std::move(L));
-        }
-        if (c.has_clusters) {
-            std::vector<uint8_t> inc(n, 1);
-            for (std::int64_t i = 0; i < n; ++i) inc[i] = a[i] != 0;
-            layers.push_back({"mol", "cluster", "", render_overview_tiles(c, c.cluster_rgb, &inc, loc, radius), {}, "mol"});
-            modes.push_back({"cluster", "cluster"});
-        }
-        if (c.has_ncv) {
-            layers.push_back({"mol", "ncv", "", render_overview_tiles(c, c.ncv_rgb, nullptr, loc, radius), {}, "mol"});
-            modes.push_back({"ncv", "NCV colour"});
-        }
-        modes.push_back({"none", "none"});
-        std::string ctl = "<div class=\"ctl\" data-scope=\"#qc-loc\"><div class=\"grp\"><span>Locator:</span>";
-        for (size_t i = 0; i < modes.size(); ++i) {
-            ctl += "<label><input type=\"radio\" name=\"loc-mol\" data-g=\"mol\" value=\"" + modes[i].first + "\"" +
-                   (i == 0 ? " checked" : "") + "> " + esc(modes[i].second) + "</label>";
-        }
-        ctl += "</div>";
-        if (!c.stains.empty()) {
-            ctl += "<div class=\"grp\"><span>Stain:</span><label><input type=\"radio\" name=\"loc-bg\" data-g=\"bg\" value=\"none\" checked> none</label>";
-            for (const auto& s : c.stains) {
-                ctl += "<label><input type=\"radio\" name=\"loc-bg\" data-g=\"bg\" value=\"" + esc(s.spec.name) + "\"> " +
-                       esc(s.spec.name) + "</label>";
-            }
-            ctl += "</div>";
-        }
-        ctl += "</div>";
-        h += ctl;
-        const int vh = std::clamp(static_cast<int>(700.0 * loc.height / std::max(1, loc.width)), 360, 620);
-        h += overview_viewer(c, "qc-loc", loc, layers, plan.insets, "qc-inset-", vh);
-    }
-    {
-        std::vector<std::pair<std::string, std::string>> mm;
-        if (c.has_clusters) mm.push_back({"cluster", "cluster (noise grey)"});
-        if (c.has_ncv) mm.push_back({"ncv", "NCV colour"});
-        if (mm.empty()) mm.push_back({"gene", "molecules"});
-        h += layer_controls(c, "#qc-gal, #lightbox", "qcg", mm, !c.polys.empty());
-    }
-    h += "<div id=\"qc-gal\">" + inset_gallery(c, plan.insets, "qc-inset-") + "</div>";
-    if (c.has_clusters) {
-        h += "<div class=\"legend\"><span class=\"cap\">Clusters:</span>";
-        for (int k = 1; k <= c.n_clusters; ++k) {
-            h += "<span><span class=\"sw\" style=\"background:" + to_hex(categorical_color(k - 1)) + "\"></span>" +
-                 std::to_string(k) + "</span>";
-        }
-        h += "<span><span class=\"sw\" style=\"background:#a0a0a0\"></span>noise</span></div>";
-    }
-
+    h += "</details>";
+    out.maps = std::move(h);
     // Distributions.
-    h += "<h2 id=\"qc-dist\">Distributions</h2><p class=\"note\">Cells with ≥ " + fmt("%.0f", min_n) +
-         " molecules. Long tails are cut at the 99.5th percentile.</p><div class=\"grid\">";
-    auto hist = [&](const std::vector<double>& v, const std::string& title, const std::string& xl,
-                    const std::vector<ChartMarker>& marks = {}) {
-        ChartOptions o;
-        o.title = title;
-        o.x_label = xl;
-        o.y_label = "count";
-        h += "<div class=\"card\">" + svg_histogram(histogram_bins(v, 40), o, {}, marks) + "</div>";
-    };
-    hist(nmol, "Molecules per cell", "molecules");
+    h = section_start("qc-dist", "Distributions");
+    h += section_start("qc-cells", "Cell statistics", true);
     {
-        std::vector<ChartMarker> m;
-        if (std::isfinite(expected_area)) m.push_back({expected_area, "π·scale²"});
-        hist(areas, "Cell area", "µm²", m);
+        std::string grid = "<div class=\"grid\">";
+        auto hist = [&](const std::vector<double>& v, const std::string& title, const std::string& xl,
+                        const std::vector<ChartMarker>& marks = {}) {
+            ChartOptions o;
+            o.title = title;
+            o.x_label = xl;
+            o.y_label = "count";
+            grid += "<div class=\"card\">" + svg_histogram(histogram_bins(v, 40), o, {}, marks) + "</div>";
+        };
+        hist(nmol, "Molecules per cell", "molecules");
+        {
+            std::vector<ChartMarker> m;
+            if (std::isfinite(expected_area)) m.push_back({expected_area, "π·scale²"});
+            hist(areas, "Cell area", "µm²", m);
+        }
+        hist(dens, "Cell density", "molecules / µm²");
+        hist(elong, "Cell elongation", "eigenvalue ratio");
+        if (!pur.empty()) hist(pur, "Cell purity (max_cluster_frac)", "fraction");
+        grid += "</div>";
+        h += figure_block(
+            "qc-cell-hists",
+            "Each card is the distribution of one property over the cells with at least " + fmt("%.0f", min_n) +
+                " molecules. Expect one hump, cell area near π·scale² and purity near 1. A second hump at small "
+                "areas means fragments; a long tail at large areas means merged cells.",
+            grid,
+            "Long tails are cut at the 99.5th percentile; the red marker on cell area is π·scale².");
     }
-    hist(dens, "Cell density", "molecules / µm²");
-    hist(elong, "Cell elongation", "eigenvalue ratio");
-    if (!pur.empty()) hist(pur, "Cell purity (max_cluster_frac)", "fraction");
-    if (!mol_ac.empty()) {
-        ChartOptions o;
-        o.title = "Assignment confidence (assigned molecules)";
-        o.x_label = "confidence";
-        o.y_label = "molecules";
-        o.log_y = true;
-        h += "<div class=\"card\">" + svg_histogram(histogram_bins(mol_ac, 40, 0.0, 1.0), o) + "</div>";
-    }
+    h += "</details>";
+    h += section_start("qc-conf", "Confidence", true);
     {
-        ChartOptions o;
-        o.title = "Molecule confidence";
-        o.x_label = "confidence";
-        o.y_label = "molecules";
-        o.log_y = true;
-        h += "<div class=\"card\">" + svg_histogram(histogram_bins(d.confidence, 40, 0.0, 1.0), o) + "</div>";
+        std::string grid = "<div class=\"grid\">";
+        if (!mol_ac.empty()) {
+            ChartOptions o;
+            o.title = "Assignment confidence (assigned molecules)";
+            o.x_label = "confidence";
+            o.y_label = "molecules";
+            o.log_y = true;
+            grid += "<div class=\"card\">" + svg_histogram(histogram_bins(mol_ac, 40, 0.0, 1.0), o) + "</div>";
+        }
+        {
+            ChartOptions o;
+            o.title = "Molecule confidence";
+            o.x_label = "confidence";
+            o.y_label = "molecules";
+            o.log_y = true;
+            grid += "<div class=\"card\">" + svg_histogram(histogram_bins(d.confidence, 40, 0.0, 1.0), o) + "</div>";
+        }
+        {
+            const std::string nc = noise_model_chart(c);
+            if (!nc.empty()) grid += "<div class=\"card\">" + nc + "</div>";
+        }
+        grid += "</div>";
+        h += figure_block(
+            "qc-conf",
+            "The first two cards are confidence histograms (assigned molecules, then all molecules, log y); the "
+            "third is the noise-model fit. Both confidence histograms should peak near 1 and the fit should follow "
+            "the bars. A large mass below 0.5 means unstable boundaries or too much background; curves that miss "
+            "the bars mean a bad noise model.",
+            grid,
+            "Assignment confidence is the share of the last iterations that agree with the final cell; molecule "
+            "confidence is the noise-model probability of the intracellular component.");
     }
-    {
-        const std::string nc = noise_model_chart(c);
-        if (!nc.empty()) h += "<div class=\"card\">" + nc + "</div>";
-    }
-    h += "</div>";
+
+    h += "</details></details>";  // Confidence, Distributions
+    out.distributions = std::move(h);
 
     // Convergence.
-    h += "<h2 id=\"qc-conv\">Convergence</h2>";
+    h = section_start("qc-conv", "Convergence");
+    std::string conv_note;
     if (c.in.stability && (c.in.stability->has_change() || c.in.stability->has_drift())) {
         const BmmStabilityStats& s = *c.in.stability;
-        std::string note = "The loop is stochastic and does not reach a fixed point. ";
+        conv_note = "The loop is stochastic and does not reach a fixed point: cells are split every third "
+                    "iteration, the final assignment is a majority vote over the last " +
+                    std::to_string(s.history_window) + " iterations, and the per-iteration reassignment is sampling "
+                    "noise. ";
         const std::string reass = format_reassignment(s);
-        const std::string drift = format_cell_drift(s);
-        if (!reass.empty()) note += reass + ". ";
-        if (!drift.empty()) note += drift + ". ";
-        note += "The final assignment is a majority vote over the last " +
-                std::to_string(s.history_window) + " iterations.";
+        if (!reass.empty()) conv_note += reass + ". ";
+        conv_note += drift_note(s);
         const std::string auto_stop = format_auto_stop(s);
-        if (!auto_stop.empty()) note += " " + esc(auto_stop) + ".";
-        h += "<p class=\"note\">" + note + "</p>";
+        if (!auto_stop.empty()) conv_note += esc(auto_stop) + ".";
     }
+    h += "<div class=\"fig\" data-fig=\"qc-convergence\">" + how_to_read(
+        "The first chart counts cells above each size threshold per iteration, the second the change every 3 "
+        "iterations, the third the molecule clustering. A good run flattens: the change falls to the sampling "
+        "noise and the lines stop drifting. A change that never falls, or a cell count still climbing at the end, "
+        "means more iterations or a different scale.");
+    if (!conv_note.empty()) h += "<p class=\"note\">" + conv_note + "</p>";
+    h += "<p class=\"controls\"><b>Controls:</b> hover or tap for a crosshair; drag or scroll to zoom the x axis; "
+         "double-click to reset.</p>";
     h += "<div class=\"grid\">";
     {
         ChartOptions o;
         o.title = "Number of cells";
         o.x_label = "iteration";
         o.y_label = "cells";
+        o.interactive = true;
         h += "<div class=\"card\">" + svg_line_chart(conv_lines, o) + "<p class=\"cap\">Cells above each size "
              "threshold after every iteration.</p></div>";
         // Relative change over windows of 3 iterations (cells are split every 3rd iteration).
@@ -736,58 +609,81 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
         }
         o.title = "Change of the number of cells";
         o.y_label = "% per 3 iterations";
+        o.interactive = true;
         if (ymax > 0) o.y_max = 1.5 * ymax;
         h += "<div class=\"card\">" + svg_line_chart(rel, o) + "<p class=\"cap\">Relative change of the mean cell "
              "count between consecutive windows of 3 iterations (cells ≥ " +
              (conv_lines.empty() ? std::string("min_molecules_per_cell") : conv_lines[main_line].name) +
              "); the axis is cut above the early iterations.</p></div>";
     }
-    if (c.in.clustering && !c.in.clustering->diffs.empty() &&
-        c.in.clustering->diffs.size() == c.in.clustering->change_fracs.size()) {
+    if (c.in.clustering && !c.in.clustering->above_tol_fracs.empty()) {
         const auto& cr = *c.in.clustering;
-        ChartLine l1{"max prob. difference", "#4e79a7", {}, {}}, l2{"molecules changed", "#f28e2b", {}, {}};
-        for (size_t i = 0; i < cr.diffs.size(); ++i) {
-            l1.x.push_back(i + 1); l1.y.push_back(100 * cr.diffs[i]);
-            l2.x.push_back(i + 1); l2.y.push_back(100 * cr.change_fracs[i]);
+        const auto& fr = cr.above_tol_fracs;
+        const int n = static_cast<int>(fr.size());
+        ChartLine share{"changed by ≥ tolerance", "#4e79a7", {}, {}};
+        for (int i = 0; i < n; ++i) {
+            share.x.push_back(i + 1);
+            share.y.push_back(100.0 * fr[static_cast<size_t>(i)]);
         }
+        ChartLine threshold{"0.1 % threshold", "#d62728", {1.0, static_cast<double>(n)}, {0.1, 0.1}};
+        const int window = std::max(1, cr.stop_window);
+        int quantile_stop = 0;
+        for (int end = window; end <= n && quantile_stop == 0; ++end) {
+            bool all_below = true;
+            for (int t = end - window; t < end; ++t) {
+                if (fr[static_cast<size_t>(t)] > 0.001) { all_below = false; break; }
+            }
+            if (all_below) quantile_stop = end;
+        }
+        const int stop_iter = cr.stop_iteration > 0 ? cr.stop_iteration : n;
+        const int band_end = std::max(1, std::min(n, stop_iter));
+        const int band_start = std::max(1, band_end - window + 1);
         ChartOptions o;
         o.title = "Molecule clustering convergence";
         o.x_label = "iteration";
-        o.y_label = "%";
-        h += "<div class=\"card\">" + svg_line_chart({l1, l2}, o) + "</div>";
+        o.y_label = "% molecules (log)";
+        o.interactive = true;
+        o.log10_y = true;
+        o.y_floor = 1e-4;
+        o.x_band0 = band_start;
+        o.x_band1 = band_end;
+        o.x_band_label = "stop window";
+        std::string cap = "<p class=\"cap\">Share of molecules whose confidence-weighted cluster probability "
+                          "changed by at least the stop tolerance " + fmt("%.3g", cr.stop_tolerance) +
+                          " (log axis; values below 0.0001 % sit on the axis floor). The red line is the 0.1 % "
+                          "threshold, the shaded band the last " + std::to_string(window) + " iterations. ";
+        if (cr.converged) {
+            cap += "The run stopped after " + std::to_string(stop_iter) + " iterations: the largest "
+                   "confidence-weighted change stayed below the tolerance for the last " +
+                   std::to_string(window) + " iterations (the stop rule of this build). ";
+        } else if (cr.stopped_at_max_iters) {
+            cap += "The run reached its iteration cap after " + std::to_string(stop_iter) + " iterations "
+                   "without the stop rule firing. ";
+        } else {
+            cap += "The run stopped after " + std::to_string(stop_iter) + " iterations. ";
+        }
+        if (quantile_stop > 0) {
+            cap += "The quantile criterion (at most 0.1 % changed for " + std::to_string(window) +
+                   " consecutive iterations) was first met at iteration " + std::to_string(quantile_stop) + ".";
+        } else {
+            cap += "The quantile criterion (at most 0.1 % changed for " + std::to_string(window) +
+                   " consecutive iterations) was not met in this run.";
+        }
+        cap += "</p>";
+        h += "<div class=\"card\">" + svg_line_chart({share, threshold}, o) + cap + "</div>";
     }
-    h += "</div>";
+    h += "</div></div></details>";
+    out.convergence = std::move(h);
+    h.clear();
 
-    // NCV manifold.
-    if (c.in.ncv_report && !c.in.ncv_report->sample_ids.empty() &&
-        c.in.ncv_report->sample_ids.size() == c.in.ncv_report->sample_umap_x.size() &&
-        c.in.ncv_report->sample_ids.size() == c.in.ncv_report->sample_umap_y.size()) {
-        const auto& nr = *c.in.ncv_report;
-        std::vector<double> ux = nr.sample_umap_x, uy = nr.sample_umap_y;
-        const BBox ub = points_bbox(ux, uy);
-        const double s = std::max(ub.width(), ub.height());
-        BBox sq{ub.xmin - 0.02 * s, ub.ymin - 0.02 * s, ub.xmin + 1.02 * s, ub.ymin + 1.02 * s};
-        const RasterWindow w = window_for_bbox(sq, sq.width() / 900.0);
-        std::vector<std::int64_t> ids(ux.size());
-        std::iota(ids.begin(), ids.end(), std::int64_t{0});
-        std::vector<uint32_t> ncv(ux.size()), clu(ux.size());
-        for (std::size_t i = 0; i < ux.size(); ++i) {
-            const std::size_t m = static_cast<std::size_t>(nr.sample_ids[i]);
-            ncv[i] = c.has_ncv ? c.ncv_rgb[m] : 0x4e79a7;
-            clu[i] = c.has_clusters ? c.cluster_rgb[m] : 0x4e79a7;
-        }
-        h += "<h2 id=\"qc-manifold\">NCV manifold</h2><p class=\"note\">UMAP of the anchor molecules used to fit the "
-             "NCV colours.</p><div class=\"grid\" style=\"--min:420px\">";
-        h += "<div class=\"card\"><h4>NCV colour</h4><img class=\"plain\" alt=\"\" src=\"" +
-             png_data_uri(render_molecules(w, ux, uy, ncv, ids, 1)) + "\"></div>";
-        if (c.has_clusters) {
-            h += "<div class=\"card\"><h4>Molecule cluster</h4><img class=\"plain\" alt=\"\" src=\"" +
-                 png_data_uri(render_molecules(w, ux, uy, clu, ids, 1)) + "\"></div>";
-        }
-        h += "</div>";
+    // NCV manifold: one point per gene in the colour-embedding UMAP.
+    if (!c.in.ncv_report || c.in.ncv_report->gene_ids.empty()) {
+        out.manifold.clear();
+        return out;
     }
-    h += "</main>" + page_tail();
-    return h;
+    h = gene_manifold_figure(c);
+    out.manifold = std::move(h);
+    return out;
 }
 
 } // namespace baysor::report

@@ -1785,6 +1785,7 @@ static int segment_dataset(
             stage_in.count_matrix_format = count_matrix_format;
             stage_in.paths = &out_paths;
             stage_in.max_z_slices = opts.plotting.max_z_slices;
+            stage_in.polygon_style = parse_polygon_style(opts.plotting.polygon_style);
             stage_in.plot = plot;
             OutputStageResult stage = write_output_stage<N, IdxT>(stage_in);
             cell_stats_mat = std::move(stage.cell_stats);
@@ -1812,6 +1813,7 @@ static int segment_dataset(
             ri.molecule_clusters = mol_clusters.empty() ? nullptr : &mol_clusters;
             ri.assignment_confidence = &seg.assignment_confidence;
             ri.polygons = have_polygons ? &poly_joined : nullptr;
+            ri.polygon_style = parse_polygon_style(opts.plotting.polygon_style);
             ri.cell_stats = &cell_stats_mat;
             ri.cell_stat_names = &cell_stat_col_names;
             ri.n_components_trace = &seg.n_components_trace;
@@ -1824,22 +1826,17 @@ static int segment_dataset(
             ri.min_molecules_per_cell = min_mols;
             ri.qc_flags = &qc_summary;
             ri.stains = stain_specs;
-            // The reports are optional outputs: a failure (e.g. an unreadable
-            // image or a failed write) is reported and the run exits with 3.
+            // The report is optional: keep the segmentation and checkpoint on
+            // an unreadable image or a failed write, and exit with code 3.
             std::optional<ReportOutputs> reports;
-            optional_stage("report", "the HTML reports", "The HTML reports are not written.", [&]() {
+            optional_stage("report", "the HTML report", "report.html is not written.", [&]() {
                 reports = generate_reports(ri, /*with_segmentation_report=*/true);
-                spdlog::info("HTML reports generated in {:.1f} s (stain images {:.1f} s)",
+                spdlog::info("HTML report generated in {:.1f} s (stain images {:.1f} s)",
                              reports->total_seconds, reports->stain_seconds);
             });
             if (reports) {
-                optional_stage("report:write", "the dataset report", "The dataset report is not written.", [&]() {
-                    write_report_file(out_paths.dataset_report, reports->dataset_html, "dataset report");
-                });
-                optional_stage("report:write", "the segmentation report", "The segmentation report is not written.",
-                               [&]() {
-                    write_report_file(out_paths.segmentation_report, reports->segmentation_html,
-                                      "segmentation report");
+                optional_stage("report:write", "the HTML report", "report.html is not written.", [&]() {
+                    write_report_file(out_paths.report, reports->html, "HTML report");
                 });
             }
         }
@@ -2126,20 +2123,16 @@ static int merge_split_runs(
                 row.seconds = run.summary.seconds;
                 row.status = run.kept ? "kept from an earlier run"
                            : run.exit_code == 0 ? "complete" : "completed with errors";
-                if (fs::exists(run.paths.segmentation_report)) {
-                    row.segmentation_report = relative_link(run.paths.segmentation_report, args.output);
-                }
-                if (fs::exists(run.paths.dataset_report)) {
-                    row.dataset_report = relative_link(run.paths.dataset_report, args.output);
+                if (fs::exists(run.paths.report)) {
+                    row.report = relative_link(run.paths.report, args.output);
                 }
                 report.rows.push_back(row);
             }
             for (const auto& m : component_messages(det, tissue.peaks, -1.0)) report.notes.push_back(m.text);
-            // Under both report names, so that `--plot` keeps writing both
-            // files; neither loads the molecules of the whole dataset.
+            // The report is one small file: it loads no molecules of the
+            // whole dataset.
             const std::string html = components_report_html(report);
-            write_report_file(out_paths.segmentation_report, html, "overview report of the components");
-            write_report_file(out_paths.dataset_report, html, "overview report of the components");
+            write_report_file(out_paths.report, html, "overview report of the components");
         });
     }
 
@@ -2527,6 +2520,7 @@ static int run_chunked_run(
         seg_opts.expected_counts = opts.segmentation.expected_counts;
         seg_opts.ncv = !args.skip_ncv_color;
         seg_opts.resume = resume;
+        seg_opts.plot = args.plot;
         seg_opts.component = c;
         const std::vector<ChunkSegResult> segments = segment_chunks(scratch_dir, seg_opts);
         // The stitch of the piece's cell versions.
@@ -2544,6 +2538,7 @@ static int run_chunked_run(
         fin_opts.polygon_format = args.polygon_format;
         fin_opts.count_matrix_format = args.count_matrix_format;
         fin_opts.max_z_slices = opts.plotting.max_z_slices;
+        fin_opts.polygon_style = parse_polygon_style(opts.plotting.polygon_style);
         fin_opts.resume = resume;
         fin_opts.plot = args.plot;
         fin_opts.report_sample_stride = report_sample_stride;
@@ -2616,6 +2611,7 @@ static int run_chunked_run(
             ri.memory_limit = opts.chunks.memory_limit;
             ri.sample_stride = report_sample_stride;
             ri.notes = chunk_work.plan.notes;
+            ri.polygon_style = parse_polygon_style(opts.plotting.polygon_style);
             for (const auto& note : store.notes) ri.notes.push_back(note);
             std::int64_t offset = 0;
             for (const auto& run : runs) {
@@ -2629,9 +2625,7 @@ static int run_chunked_run(
                 offset += run.summary.max_cell_label;
             }
             const ChunkedReportOutputs reports = generate_chunked_reports(ri);
-            write_report_file(out_paths.dataset_report, reports.dataset_html, "dataset report");
-            write_report_file(out_paths.segmentation_report, reports.segmentation_html,
-                              "segmentation report");
+            write_report_file(out_paths.report, reports.html, "report");
             spdlog::info("HTML reports generated in {:.1f} s ({} of {} molecules in the report "
                          "sample).", reports.seconds, format_count(static_cast<std::int64_t>(
                              reports.sample_rows)), format_count(reports.total_molecules));
@@ -2982,9 +2976,12 @@ static int run_command(
         // The console sink is wrapped so that log messages do not garble the
         // interactive progress bar on stderr.
         auto console_sink = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
-        auto guarded_console = progress::guard_sink(console_sink);
-        // Warnings and errors also go to stderr (progress bar guarded too), so
-        // pipelines that keep stderr see the reason; the log file keeps them all.
+        // Info and below on stdout, warnings and errors on stderr only (see
+        // max_level_sink: otherwise every error is printed twice on a
+        // terminal); pipelines that keep stderr see the reason, the log file
+        // keeps every message once.
+        auto guarded_console = progress::max_level_sink(progress::guard_sink(console_sink),
+                                                        spdlog::level::info);
         auto stderr_sink = std::make_shared<spdlog::sinks::stderr_color_sink_mt>();
         auto guarded_stderr = progress::guard_sink(stderr_sink);
         guarded_stderr->set_level(spdlog::level::warn);
@@ -3154,7 +3151,7 @@ int cmd_preview(
         spdlog::error("Could not write to '{}'", output);
         return 1;
     }
-    out_file << reports.dataset_html;
+    out_file << reports.html;
     out_file.close();
 
     spdlog::info("Preview saved to '{}'", output);
@@ -3254,7 +3251,8 @@ int main(int argc, char* argv[]) {
     // also go to stderr, so config errors and the preview/segfree messages reach
     // pipelines that keep stderr.
     {
-        auto console = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
+        auto console = progress::max_level_sink(std::make_shared<spdlog::sinks::stdout_color_sink_mt>(),
+                                                spdlog::level::info);
         auto errors = std::make_shared<spdlog::sinks::stderr_color_sink_mt>();
         errors->set_level(spdlog::level::warn);
         auto logger = std::make_shared<spdlog::logger>(
@@ -3539,7 +3537,7 @@ int main(int argc, char* argv[]) {
     run->add_option("--count-matrix-format", run_count_format,
         "Count matrix format: loom or tsv (default: loom)");
     run->add_flag("-p,--plot", run_plot,
-        "Write the HTML reports dataset_report.html and segmentation_report.html");
+        "Write the offline HTML report report.html (statistics, dataset and QC tabs)");
     run->add_flag("--no-expected-counts", run_no_expected_counts,
         "Do not write the expected-count matrix (Loom layer `expected`, "
         "feature_matrix_expected.h5 or segmentation_counts_expected.tsv)");

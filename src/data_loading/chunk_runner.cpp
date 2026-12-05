@@ -571,6 +571,7 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     std::error_code stale;
     fs::remove(chunk_report_summary_path(dir, chunk.id), stale);
     fs::remove(chunk_convergence_path(dir, chunk.id), stale);
+    fs::remove(chunk_ncv_gene_sums_path(dir, chunk.id), stale);
 
     // The previous chunk's pages belong to the allocator, not to this chunk:
     // hand them back before the next one allocates (a chunk is the peak).
@@ -844,8 +845,20 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
         std::memcpy(halo_color.data(), "#808080", halo_color.size());
         ncv_colors.assign(static_cast<std::size_t>(n), halo_color);
         const Eigen::MatrixXd pos = data.position_matrix();
+        // The report's whole-piece gene manifold is the mean projected NCV
+        // vector per gene. The sums are accumulated here, in the same pass
+        // that colours the core molecules; every molecule is core in exactly
+        // one chunk, so the chunks' sums add up to the piece.
+        const int n_genes = static_cast<int>(data.gene_names.size());
+        Eigen::MatrixXd gene_sums;
+        std::vector<std::int64_t> gene_molecules;
+        const bool report_gene_sums = options.plot;
+        if (report_gene_sums) {
+            gene_sums = Eigen::MatrixXd::Zero(params.params.ncv->n_components, n_genes);
+            gene_molecules.assign(static_cast<std::size_t>(n_genes), 0);
+        }
         project_ncv_colors_streaming(
-            *params.params.ncv, pos, data.gene, static_cast<int>(data.gene_names.size()),
+            *params.params.ncv, pos, data.gene, n_genes,
             core_ids, [&](std::int64_t first, const std::vector<std::string>& block) {
                 for (std::size_t j = 0; j < block.size(); ++j) {
                     const std::int64_t row = core_ids[static_cast<std::size_t>(first) + j];
@@ -853,7 +866,23 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
                     hex.fill('\0');
                     std::memcpy(hex.data(), block[j].data(), std::min(block[j].size(), hex.size()));
                 }
-            });
+            },
+            report_gene_sums
+                ? NcvVectorSink([&](std::int64_t, const std::vector<std::int64_t>& ids,
+                                    const Eigen::MatrixXf& vecs) {
+                      for (std::size_t j = 0; j < ids.size(); ++j) {
+                          const std::int64_t row = ids[j];
+                          const int g = data.gene[static_cast<std::size_t>(row)] - 1;
+                          if (g < 0 || g >= n_genes) continue;
+                          gene_sums.col(g) += vecs.col(static_cast<Eigen::Index>(j)).cast<double>();
+                          ++gene_molecules[static_cast<std::size_t>(g)];
+                      }
+                  })
+                : NcvVectorSink());
+        if (report_gene_sums) {
+            write_chunk_ncv_gene_sums(chunk_ncv_gene_sums_path(dir, chunk.id), gene_sums,
+                                      gene_molecules);
+        }
         result.ncv_seconds = seconds_since(t_ncv);
         memory_trace("the NCV colours", chunk.id);
     }

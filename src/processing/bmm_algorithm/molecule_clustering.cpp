@@ -472,6 +472,11 @@ ClusteringResult cluster_molecules_on_mrf(
         std::move(change_fracs)
     };
     result.above_tol_fracs = std::move(above_tol_fracs);
+    result.stop_tolerance = tolerance;
+    result.stop_window = stop_window;
+    result.converged = converged;
+    result.stop_iteration = n_iters_done;
+    result.stopped_at_max_iters = !replay && !converged && n_iters_done >= planned_iters;
     return result;
 }
 

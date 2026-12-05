@@ -60,6 +60,18 @@ cell, x, y [,z] [,cluster], n_transcripts, density, elongation, area, avg_confid
 | `lifespan` | Consecutive stored iterations in which the component exists; limited by the retained vote window (50 iterations, or fewer for shorter runs). |
 | `qc_flags` | Semicolon-separated QC flag names (see below); empty when no flag fired. |
 
+`C` counts every final cell, including the fragments with fewer than
+`min_molecules_per_cell` (`-m`) molecules. The same `C` cells are in the count
+matrix, the Loom file, the TSV matrices, `cells.parquet` and
+the molecule table (`cell`). The HTML reports distinguish the two numbers: the
+QC maps, distributions and warnings use only the cells with at least
+`-m` molecules, and the report's Summary gives both counts — for example
+"17,648 cells with ≥ 50 molecules" and "33,439 rows in
+`segmentation_cell_stats.csv` … including 15,791 smaller fragments". Filter the
+table by `n_transcripts` to get the cell set of the report, or keep the
+fragments, which can be real small cells or pieces of cells that the
+segmentation split off.
+
 `cell` and `qc_flags` are strings; every other column is numeric (labels and
 counts are stored as floating-point values).
 
@@ -177,8 +189,43 @@ no assignment history.
 ### `segmentation_polygons_2d.json`
 
 One joined polygon per assigned cell. For 3D data, molecules are pooled
-across z. A failed boundary estimate gets a fallback rectangle so that the
-cell set matches `segmentation.csv`.
+across z. The cell set matches `segmentation.csv`.
+
+#### How the polygons are drawn
+
+By default (`[plotting] polygon_style = "smooth"`, see
+[Configuration](configuration.md#plotting)) the polygons of a slice are one
+partition of the plane:
+
+- **They never overlap.** Each boundary between two cells runs halfway
+  between their molecules and is shared by both polygons, so the polygons of
+  two cells only touch. This holds for 2D data, every layer of
+  `segmentation_polygons_3d.json` and the joined 3D polygons. The one
+  exception is a cell whose molecules all sit at positions occupied by
+  another cell's molecules: it keeps a small rectangle around its molecules.
+- **They stay close to the molecules.** Facing empty space or noise, a
+  polygon ends a short distance beyond the cell's outer molecules, and a cell
+  does not bridge gaps much wider than its typical molecule spacing.
+- **They are smooth.** Boundaries are smoothed and rounded at their corners;
+  three cells meet at Y-shaped junctions. Expect roughly 15–60 vertices per
+  cell, a few times more than the per-cell hulls of earlier versions.
+- **One ring per cell.** A cell split into separate pieces keeps the piece
+  with most molecules; holes are filled. If a hole holds another cell, a
+  narrow corridor opens it first, so the filled polygon cannot cover the
+  other cell.
+
+To keep boundaries from zigzagging around single molecules, `smooth` treats a
+molecule that sits among another cell's molecules as that cell's for drawing
+only; about 0.5–3 % of the assigned molecules end up just outside their own
+polygon. `polygon_style = "compact"` keeps the same shared boundaries where
+cells touch, but holds each cell within its convex hull grown by half a
+molecule spacing. Cells then no longer fill the gaps between them or reach
+into surrounding noise, and noise molecules inside that envelope do not dent
+them. Their outlines resemble the earlier hulls, without overlaps.
+`polygon_style = "strict"` keeps every molecule on its own cell's
+side of each boundary (outside its polygon only when its cell is split into
+pieces), with more wiggly boundaries. `"legacy"` restores the polygons of
+Baysor 0.9 and earlier: per-cell triangulation hulls that can overlap.
 
 `--polygon-format` controls the GeoJSON schema:
 
@@ -189,8 +236,9 @@ cell set matches `segmentation.csv`.
 | `GeometryCollectionLegacy` | Same collection, but `cell` is an integer (`cell_17` → `17`) for Xenium Ranger 3.x. |
 | `none` | No polygon files written. |
 
-Coordinates use data units and one closed outer ring. Format names are
-case-insensitive; unknown names are rejected.
+Coordinates use data units and one closed outer ring (counter-clockwise for
+the default styles). Format names are case-insensitive; unknown names are
+rejected.
 
 ### `segmentation_polygons_3d.json`
 
@@ -511,15 +559,12 @@ and every chunk id is printed at the chunk's centre,
 molecules below the tissue density in grey, the component ids at their
 `label_position` and a scale bar.
 
-### `dataset_report.html`
+### `report.html`
 
-Self-contained, offline HTML [dataset report](reports.md#dataset-report),
-written only with `--plot`.
-
-### `segmentation_report.html`
-
-Self-contained, offline HTML [segmentation QC report](reports.md#segmentation-qc-report),
-written only with `--plot`.
+One self-contained, offline [HTML report](reports.md), written only with
+`--plot`. Tabs: Segmentation Statistics, Dataset Report and QC maps (without
+insets). One merged Summary is folded; the other sections are foldable and
+open by default. Dataset Overview keeps its stain/outline Insets.
 
 ## Split runs
 
@@ -528,8 +573,8 @@ segmented one piece at a time. The output directory then holds:
 
 - `components/<id>/`: the complete outputs of component `<id>` in the selected
   style (as from a separate run on its molecules), with its own log,
-  parameter dump, `run_info.json` (with `component`), reports with `--plot`,
-  and `component.json`, the marker `--resume` uses;
+  parameter dump, `run_info.json` (with `component`), its `report.html`
+  with `--plot`, and `component.json`, the marker `--resume` uses;
 - the top-level files, merged from them, in the formats above with these
   differences:
 
@@ -543,7 +588,7 @@ segmented one piece at a time. The output directory then holds:
 | `segmentation_polygons_3d.json` | The union of the components' layers; a layer holds the polygons of the components that have it (the z-bins of each component come from its own z range). |
 | `run_info.json` | A `components` block (below). |
 | `segmentation_params.dump.toml` / `run_params.toml` | The parameters as given; the effective ones (estimated scale, initial cells) are in each component's dump. |
-| `segmentation_report.html`, `dataset_report.html` (`--plot`) | Both are the same overview: the map of the components with their ids, a table of the components and links to `components/<id>/segmentation_report.html` and `dataset_report.html`. |
+| `report.html` (`--plot`) | The overview of the split run: the map of the components with their ids, a table of the components and links to `components/<id>/report.html`. A run whose pieces are cut into chunks writes the whole run's single `report.html` instead (see [Split runs](reports.md#chunked-runs) and the `chunk-<id>.report` scratch summary below). |
 
 `cluster`, `max_cluster_frac` and `ncv_color` are computed per component:
 their values cannot be compared across components.
@@ -585,7 +630,8 @@ Ranger compatibility.
 
 ### `cells.parquet`
 
-`C` rows, with the same columns and order as `segmentation_cell_stats.csv`:
+`C` rows, with the same columns and order as `segmentation_cell_stats.csv`
+(including the fragments below `min_molecules_per_cell`):
 `cell` and `qc_flags` are UTF-8 string; all statistics are float64.
 
 ### `cell_boundaries.parquet`
@@ -645,6 +691,6 @@ Text log for Parquet output.
 
 Same files as in legacy output (see [`components.json`](#componentsjson)).
 
-### `dataset_report.html` / `segmentation_report.html`
+### `report.html`
 
-Same reports as in legacy output; written only with `--plot`.
+Same single tabbed report as in legacy output; written only with `--plot`.

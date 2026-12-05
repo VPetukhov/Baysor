@@ -216,7 +216,7 @@ if (in.output_style == OutputStyle::Parquet || in.polygon_format != "none" || in
         auto pos = data.position_matrix();
         auto polys = boundary_polygons_auto<IdxT>(
             pos, assignment, /*estimate_per_z=*/(N == 3), &cell_names, /*verbose=*/true,
-            in.max_z_slices);
+            in.max_z_slices, in.polygon_style);
         poly_joined = std::move(polys.first);
         poly_stack = std::move(polys.second);
         have_polygons = true;

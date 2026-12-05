@@ -110,6 +110,20 @@ struct ChunkReportSummary {
 std::string chunk_report_summary_path(const std::string& dir, int chunk_id);
 std::string chunk_convergence_path(const std::string& dir, int chunk_id);
 
+/// One chunk's per-gene sums of the projected NCV vectors (`chunk-<id>.ncs`):
+/// what the whole-piece gene manifold is built from. Core molecules only, so
+/// every molecule counts once across the chunks.
+struct ChunkNcvGeneSums {
+    int n_components = 0;
+    int n_genes = 0;
+    std::vector<std::int64_t> molecules;  ///< core molecules per gene
+    Eigen::MatrixXd sums;                 ///< n_components x n_genes
+};
+std::string chunk_ncv_gene_sums_path(const std::string& dir, int chunk_id);
+void write_chunk_ncv_gene_sums(const std::string& path, const Eigen::MatrixXd& sums,
+                               const std::vector<std::int64_t>& molecules);
+ChunkNcvGeneSums read_chunk_ncv_gene_sums(const std::string& path);
+
 /// `<store>/final/final-<id>.outline`: the chunk's kept-cell outlines, a small
 /// binary sidecar written by the finalisation for the report summary (the
 /// report never parses a whole piece's GeoJSON).
@@ -117,8 +131,8 @@ std::string chunk_outline_path(const std::string& dir, int chunk_id);
 void write_chunk_outlines(const std::string& path, const PolygonCollection& polygons);
 std::vector<ChunkReportPolygon> read_chunk_outlines(const std::string& path);
 
-/// Remove the report summaries and convergence traces (`chunk-*.report`,
-/// `chunk-*.conv`) of a fresh run.
+/// Remove the report summaries, convergence traces and NCV gene sums
+/// (`chunk-*.report`, `chunk-*.conv`, `chunk-*.ncs`) of a fresh run.
 void remove_chunk_report_files(const std::string& dir);
 
 /// Write/read one chunk summary (`*.report`). The writer is atomic.
@@ -175,20 +189,23 @@ struct ChunkedReportInputs {
     bool shared_parameters = true;
     std::int64_t memory_limit = 0;
     std::int64_t sample_stride = 1;
+    PolygonStyle polygon_style = PolygonStyle::Legacy;
     std::vector<std::string> notes;
     ReportSettings settings;
 };
 
 struct ChunkedReportOutputs {
-    std::string dataset_html;
-    std::string segmentation_html;
+    std::string html;  ///< the run's one tabbed report
     double seconds = 0.0;
     std::size_t sample_rows = 0;
     std::int64_t total_molecules = 0;
     double molecule_weight = 1.0;
 };
 
-/// Build the two whole-run reports from the per-chunk summaries.
+/// Build the whole-run report from the per-chunk summaries: the ui-v2 page
+/// with a *Split run* section (the pieces/chunks schematic and table), the
+/// whole-piece gene manifold accumulated over the chunks, and the shared MRF
+/// fit's quantile stop chart.
 ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs);
 
 }  // namespace baysor

@@ -294,6 +294,7 @@ OutputStageResult run_output_stage(const ChunkFinalizeOptions& options, Molecule
     in.count_matrix_format = options.count_matrix_format;
     in.paths = &options.paths;
     in.max_z_slices = options.max_z_slices;
+    in.polygon_style = options.polygon_style;
     in.plot = options.plot;
     return write_output_stage<N, IdxT>(in);
 }
@@ -443,6 +444,8 @@ std::uint64_t piece_final_fingerprint(std::uint64_t stitch_fingerprint,
     hasher.update_string(options.polygon_format);
     const std::int32_t slices = options.max_z_slices;
     hasher.update(&slices, sizeof(slices));
+    const std::int32_t poly_style = static_cast<std::int32_t>(options.polygon_style);
+    hasher.update(&poly_style, sizeof(poly_style));
     return hasher.digest();
 }
 
@@ -692,7 +695,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         }
         auto polys = boundary_polygons_auto<NarrowMoleculeIndex>(
             pos, poly_assign, /*estimate_per_z=*/is_3d, &cell_names, /*verbose=*/false,
-            options.max_z_slices);
+            options.max_z_slices, options.polygon_style);
         OutputPaths frag;
         frag.polygons_2d = polygon_fragment_path(dir, chunk.id, /*stack=*/false, parquet);
         frag.polygons_3d = polygon_fragment_path(dir, chunk.id, /*stack=*/true, parquet);

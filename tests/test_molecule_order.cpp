@@ -443,7 +443,9 @@ void write_checkpoint_header(const fs::path& path, int format, const std::string
     fs::create_directories(path.parent_path());
     std::ofstream f(path, std::ios::binary);
     const char magic[8] = {'B', 'A', 'Y', 'S', 'C', 'K', 'P', 'T'};
-    const std::uint32_t payload_format = 5, byte_order_mark = 0x01020304U;
+    // The current file version (kFormatVersion in checkpoint_io.cpp): the
+    // header must pass the version check so that the order check runs.
+    const std::uint32_t payload_format = 6, byte_order_mark = 0x01020304U;
     const std::uint64_t len = json.size();
     f.write(magic, sizeof(magic));
     f.write(reinterpret_cast<const char*>(&payload_format), sizeof(payload_format));
