@@ -1365,9 +1365,12 @@ void expect_quantiles_equal(const ChunkQuantiles& got, const ChunkQuantiles& ref
     EXPECT_EQ(std::memcmp(&got.noise_min_edge_length, &ref.noise_min_edge_length,
                           sizeof(double)), 0) << what << ": noise_min_edge_length";
     EXPECT_EQ(std::memcmp(&got.long_edge_threshold_log, &ref.long_edge_threshold_log,
-                          sizeof(double)), 0) << what << ": long_edge_threshold_log";
+                          sizeof(double)), 0)
+        << what << ": long_edge_threshold_log " << std::setprecision(17)
+        << got.long_edge_threshold_log << " vs " << ref.long_edge_threshold_log;
     EXPECT_EQ(std::memcmp(&got.min_edge_length, &ref.min_edge_length, sizeof(double)), 0)
-        << what << ": min_edge_length";
+        << what << ": min_edge_length " << std::setprecision(17) << got.min_edge_length << " vs "
+        << ref.min_edge_length;
     EXPECT_EQ(got.n_distances, ref.n_distances) << what;
     EXPECT_EQ(got.n_edges, ref.n_edges) << what;
     EXPECT_EQ(got.n_kept_edges, ref.n_kept_edges) << what;
@@ -1661,6 +1664,74 @@ TEST(ChunkFits, PreparedAdjacencyMatchesTheFullBuild) {
             }
         }
     }
+}
+
+// The fast path (three passes) against the refinement path (six or more) on
+// the same values: every quantile must be bitwise equal and both must equal the
+// full sort. The collect cap is the switch between the two paths: with cap 1 no
+// bin qualifies for the fast collect and `compute_chunk_quantiles` falls back to
+// the refinement, with the production cap it takes the fast path.
+TEST(ChunkFits, FastQuantilesEqualTheRefinementOverSeeds) {
+    for (unsigned seed = 1; seed <= 16; ++seed) {
+        TempDir dir("chunk_quant_fast");
+        std::mt19937 rng(seed);
+        std::uniform_real_distribution<double> magnitude(-30.0, 10.0);
+        std::vector<double> distances;
+        std::vector<double> lengths;
+        // A wide spread, many distinct values and heavy ties, plus the clamped
+        // sentinels: the MAD bracket, the threshold and the kept rank all get
+        // exercised in different places of the log range.
+        for (int i = 0; i < 400; ++i) {
+            const double v = std::pow(10.0, magnitude(rng));
+            distances.push_back(v);
+            lengths.push_back(v);
+            if (i % 7 == 0) {
+                for (int copy = 0; copy < 3; ++copy) {
+                    distances.push_back(v);
+                    lengths.push_back(v);
+                }
+            }
+        }
+        for (double v : {0.0, 1e-30, 1e-300, 1e30, 1e300}) lengths.push_back(v);
+        for (double v : {0.0, 1e-30, 1e-300, 1e30, 1e300}) distances.push_back(v);
+
+        const ChunkQuantiles fast = quantiles_of_values(dir.path.string(), distances, lengths);
+        ChunkPhase1Info info;
+        info.chunk_id = 1;
+        const ChunkQuantiles refined = compute_chunk_quantiles_refined_for_tests(
+            dir.path.string(), {info}, 1.0, /*all_rows_core=*/true);
+        ChunkQuantiles reference;
+        reference_quantiles(distances, lengths, &reference);
+        const std::string what = "seed " + std::to_string(seed);
+        // The fast path needs three passes (histogram, plain collect, derived
+        // collect), and one more when the MAD window's edges need a bin the
+        // first derived collect did not read; the refinement path needs six or
+        // more.
+        EXPECT_GE(fast.passes, 2) << what;
+        EXPECT_LE(fast.passes, 4) << what;
+        EXPECT_GE(refined.passes, 6) << what;
+        expect_quantiles_equal(fast, reference, what.c_str());
+        expect_quantiles_equal(refined, reference, what.c_str());
+    }
+}
+
+// A stream with a single repeated length: the MAD is 0 and no length is kept.
+// The fast path resolves it from the bins the plain collect already read (two
+// passes); the refinement path must agree bitwise.
+TEST(ChunkFits, FastQuantilesAgreeOnADegenerateStream) {
+    TempDir dir("chunk_quant_degenerate");
+    std::vector<double> distances(1000, 0.5);
+    std::vector<double> lengths(2000, 0.25);
+    const ChunkQuantiles fast = quantiles_of_values(dir.path.string(), distances, lengths);
+    ChunkPhase1Info info;
+    info.chunk_id = 1;
+    const ChunkQuantiles refined = compute_chunk_quantiles_refined_for_tests(
+        dir.path.string(), {info}, 1.0, /*all_rows_core=*/true);
+    ChunkQuantiles reference;
+    reference_quantiles(distances, lengths, &reference);
+    expect_quantiles_equal(fast, reference, "degenerate");
+    expect_quantiles_equal(refined, reference, "degenerate");
+    EXPECT_LE(fast.passes, 3);
 }
 
 // ===========================================================================

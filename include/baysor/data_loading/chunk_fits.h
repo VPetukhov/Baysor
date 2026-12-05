@@ -166,6 +166,13 @@ ChunkQuantiles compute_chunk_quantiles(const std::string& dir,
                                        const std::vector<ChunkPhase1Info>& chunks,
                                        double piece_factor, bool all_rows_core);
 
+/// Test-only: the refinement path's quantiles (the fallback of
+/// `compute_chunk_quantiles` when the fast path cannot certify a value), so a
+/// test can compare the two paths on the same phase-1 files.
+ChunkQuantiles compute_chunk_quantiles_refined_for_tests(
+    const std::string& dir, const std::vector<ChunkPhase1Info>& chunks, double piece_factor,
+    bool all_rows_core);
+
 /// Test-only: set the refinement collect cap (a refinement bin with at most
 /// this many values is collected directly instead of narrowed) and return
 /// the previous cap. Pass 0 to restore the production cap. Forces narrow

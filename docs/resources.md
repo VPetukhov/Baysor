@@ -653,13 +653,20 @@ stay independent.
   lengths, in the chunk's spatial processing order, written to
   `chunk-<id>.nbr` next to the chunk. The edge lengths are in the chunk's
   normalised coordinates, the units the graph code uses, with the
-  normalisation factor in the file. Histograms of the core molecules'
-  distances and of the canonical edges' log lengths are then refined to full
-  precision by a second look at the bins that hold the quantiles, which gives
-  the start quantiles of the noise fit (10 % and 90 % of the k-th neighbour
-  distance), the long-edge threshold (median plus two MAD of the log lengths),
-  the 30 % quantile of the kept lengths (`min_edge_length`) and of the
-  unfiltered lengths (the noise model's graph weights). An edge of the piece is
+  normalisation factor in the file. The quantiles take three passes over those
+  files and are exact: a fine histogram of the core molecules' distances and
+  of the canonical edges' log lengths (one pass), the exact values of the
+  plain ranks' bins (10 % and 90 % of the k-th neighbour distance, the 30 %
+  quantile of the unfiltered lengths and the log-length median; one collect
+  pass) and the exact values of the bins the median's derived quantities need
+  (the MAD's order statistic, the long-edge threshold's bin and the kept 30 %
+  rank; one more pass, or two in all when those bins coincide). This gives the
+  start quantiles of the noise fit, the long-edge threshold (median plus two
+  MAD of the log lengths), the 30 % quantile of the kept lengths
+  (`min_edge_length`) and of the unfiltered lengths (the noise model's graph
+  weights). A degenerate stream whose ranks' bins hold more values than the
+  collect cap falls back to the per-bin refinement, which narrows until each
+  rank's bin is small; both paths produce the same bits. An edge of the piece is
   counted by the chunk that owns its smaller input row, so every edge is
   counted once and no edge between two chunks twice. When the input has
   duplicate coordinates the graph stage jitters them a second time after the
