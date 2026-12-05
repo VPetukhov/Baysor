@@ -960,7 +960,9 @@ std::string split_section_html(const ChunkStoreMeta& meta, const ChunkedReportIn
         if (!bytes.empty()) {
             const std::string uri = "data:image/png;base64," +
                 base64_encode(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size());
-            map_body = "<img class=\"plain\" alt=\"Tissue pieces and chunks\" src=\"" + uri + "\">";
+            map_body = "<img class=\"plain\" alt=\"Tissue pieces and chunks\" "
+                       "style=\"width:min(100%,760px);height:auto;image-rendering:pixelated\" "
+                       "src=\"" + uri + "\">";
         }
     }
     if (map_body.empty()) map_body = "<p class=\"note\">The schematic is not available.</p>";

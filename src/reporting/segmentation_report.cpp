@@ -653,9 +653,10 @@ ReportSections segmentation_report_sections(Context& c, const QcPlan& plan) {
                           " (log axis; values below 0.0001 % sit on the axis floor). The red line is the 0.1 % "
                           "threshold, the shaded band the last " + std::to_string(window) + " iterations. ";
         if (cr.converged) {
-            cap += "The run stopped after " + std::to_string(stop_iter) + " iterations: the largest "
-                   "confidence-weighted change stayed below the tolerance for the last " +
-                   std::to_string(window) + " iterations (the stop rule of this build). ";
+            cap += "The run stopped after " + std::to_string(stop_iter) + " iterations: in each of the "
+                   "last " + std::to_string(window) + " iterations the share of molecules that changed "
+                   "by at least the tolerance was at most 0.1 % (the 0.1 % / " + std::to_string(window) +
+                   "-iteration quantile rule of this build). ";
         } else if (cr.stopped_at_max_iters) {
             cap += "The run reached its iteration cap after " + std::to_string(stop_iter) + " iterations "
                    "without the stop rule firing. ";

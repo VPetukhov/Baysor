@@ -193,9 +193,11 @@ across z. The cell set matches `segmentation.csv`.
 
 #### How the polygons are drawn
 
-By default (`[plotting] polygon_style = "smooth"`, see
-[Configuration](configuration.md#plotting)) the polygons of a slice are one
-partition of the plane:
+By default (`[plotting] polygon_style = "legacy"`) the polygons are the
+per-cell triangulation hulls of Baysor 0.9 and earlier: each cell is traced on
+its own and the polygons can overlap. The non-overlapping partition style is
+`polygon_style = "smooth"` (see [Configuration](configuration.md#plotting));
+with it the polygons of a slice are one partition of the plane:
 
 - **They never overlap.** Each boundary between two cells runs halfway
   between their molecules and is shared by both polygons, so the polygons of
@@ -224,8 +226,9 @@ into surrounding noise, and noise molecules inside that envelope do not dent
 them. Their outlines resemble the earlier hulls, without overlaps.
 `polygon_style = "strict"` keeps every molecule on its own cell's
 side of each boundary (outside its polygon only when its cell is split into
-pieces), with more wiggly boundaries. `"legacy"` restores the polygons of
-Baysor 0.9 and earlier: per-cell triangulation hulls that can overlap.
+pieces), with more wiggly boundaries. The `legacy` default keeps the outputs
+and reports of the earlier chunk line byte for byte; the partition styles are
+opt-in.
 
 `--polygon-format` controls the GeoJSON schema:
 

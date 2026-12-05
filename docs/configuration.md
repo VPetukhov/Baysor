@@ -133,7 +133,7 @@ the compatibility forms above; explicit CLI flags override both.
 | `min_pixels_per_cell` | int | `15` | Accepted for compatibility; unused by the C++ pipeline. |
 | `max_plot_size` | int | `3000` | Accepted for compatibility; unused since the reports have fixed [pixel budgets](reports.md#size-bound-and-cost). |
 | `max_z_slices` | int | `10` | Maximum z-layers for 3D polygons; larger stacks are binned. Must be ≥ 1. |
-| `polygon_style` | string | `smooth` | How [cell polygons](output_files.md#how-the-polygons-are-drawn) are drawn: `smooth` (non-overlapping, smoothed), `compact` (as `smooth`, but each cell stays close to its molecules), `strict` (non-overlapping, every molecule on its own cell's side of the boundaries) or `legacy` (Baysor 0.9 per-cell hulls, can overlap). Also used for the outlines in the HTML reports. |
+| `polygon_style` | string | `legacy` | How [cell polygons](output_files.md#how-the-polygons-are-drawn) are drawn: `smooth` (non-overlapping, smoothed), `compact` (as `smooth`, but each cell stays close to its molecules), `strict` (non-overlapping, every molecule on its own cell's side of the boundaries) or `legacy` (Baysor 0.9 per-cell hulls, can overlap). Also used for the outlines in the HTML reports. |
 | `ncv_method` | string | `ri` | Compatibility values `ri`, `dense`, `sparse`; the C++ pipeline uses random indexing regardless. |
 | `image_pixel_size` | float | `0` | Pixel size of the [stain images](reports.md#stain-images), µm; required with images. |
 | `image_origin_x`, `image_origin_y` | float | `0` | Molecule coordinates of the stain-image corner (pixel 0,0). |

@@ -1977,31 +1977,24 @@ std::pair<PolygonCollection, PolygonStack> boundary_polygons_auto(
         }
     }
 
-    // Layers are independent: with enough of them, one worker per layer
-    // (each layer then runs its own loops inline) beats parallel loops in
-    // one layer at a time, whose triangulation is sequential.
-    const int n_layers = static_cast<int>(layer_names.size());
-    std::vector<std::vector<IdxT>> layer_ids(n_layers);
+    // The layers are built one after another: normalization jitters duplicate
+    // points with the global RNG, so parallel layers would draw in a
+    // scheduling-dependent order and give different polygons on every run.
+    // The chunk line's outputs must be reproducible (and identical to the
+    // sequential monolith), so the layers keep the sequential order.
+    std::vector<std::vector<IdxT>> layer_ids(layer_names.size());
     for (int i = 0; i < static_cast<int>(z_bins.size()); ++i)
         layer_ids[z_bins[i]].push_back(static_cast<IdxT>(i));
-    std::vector<PolygonCollection> layer_polys(n_layers);
-    auto run_layer = [&](std::int64_t layer) {
-        const auto& ids = layer_ids[layer];
-        if (ids.empty()) return;
+    for (int layer = 0; layer < static_cast<int>(layer_names.size()); ++layer) {
+        const auto& ids = layer_ids[static_cast<std::size_t>(layer)];
+        if (ids.empty()) continue;
         const Eigen::MatrixXd pos_layer = subset_columns<IdxT>(pos_data, ids);
         std::vector<int> ass_layer(ids.size());
         for (int i = 0; i < static_cast<int>(ids.size()); ++i)
             ass_layer[i] = assignment[static_cast<std::size_t>(ids[i])];
-        layer_polys[layer] = boundary_polygons<IdxT>(pos_layer, ass_layer, cell_names, 0.01, style);
-    };
-    if (n_layers >= thread_pool_size()) {
-        parallel_for(0, n_layers, 1, run_layer);
-    } else {
-        for (int layer = 0; layer < n_layers; ++layer) run_layer(layer);
-    }
-    for (int layer = 0; layer < n_layers; ++layer) {
-        if (layer_ids[layer].empty()) continue;
-        poly_stack.push_back({layer_names[layer], std::move(layer_polys[layer])});
+        poly_stack.push_back(
+            {layer_names[static_cast<std::size_t>(layer)],
+             boundary_polygons<IdxT>(pos_layer, ass_layer, cell_names, 0.01, style)});
     }
 
     return {poly_joined, poly_stack};

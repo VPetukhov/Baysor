@@ -887,12 +887,12 @@ of rows or cells at a time, never the whole dataset):
   cells;
 - `run_info.json` has a `components` block (each component's molecules,
   genes, cells, cell offset, scale, iterations and time);
-- with `-p` and a chunked piece, the top-level `segmentation_report.html` and
-  `dataset_report.html` are the whole run's reports (the split section shows
-  the pieces and chunks; see [HTML reports](reports.md#chunked-runs)); without
-  a chunked piece they are one overview: the map of the components with their
-  ids, a table of the components and links to their own reports (it does not
-  load the molecules).
+- with `-p` and a chunked piece, the top-level `report.html` is the whole
+  run's report (the split section shows the pieces and chunks; see
+  [HTML reports](reports.md#chunked-runs)); without a chunked piece it is one
+  overview: the map of the components with their ids, a table of the
+  components and links to their own `report.html` (it does not load the
+  molecules).
 
 Molecule clusters (`cluster`) and NCV colours (`ncv_color`) are computed per
 component: cluster 2 of one component has nothing to do with cluster 2 of
