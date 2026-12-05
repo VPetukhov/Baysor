@@ -1318,7 +1318,7 @@ void write_cell_stats(const std::string& dir, const ChunkStoreMeta& meta,
     QcFlagSummary qc_summary;
     qc_summary.n_cells = n_cells;
     ChunkCellStatsRows rows(dir, chunk_ids, piece_fingerprint, n_cells, columns, totals, label_sums,
-                            qc_out ? &qc_summary : nullptr, flags_out);
+                            &qc_summary, flags_out);
     save_cell_stats_rows(rows, columns.names, options.output_style, options.paths.cell_stats);
     if (qc_out) *qc_out = qc_summary;
     spdlog::info("QC flags: {}/{} cells flagged", qc_summary.n_flagged_cells, n_cells);
