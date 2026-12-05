@@ -28,6 +28,7 @@
 
 #include <Eigen/Dense>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -71,6 +72,12 @@ struct ReportInputs {
     const std::vector<int>* molecule_clusters = nullptr;
     const std::vector<double>* assignment_confidence = nullptr;
     const PolygonCollection* polygons = nullptr;
+    /// A streaming source of the cell outlines: called once with the windows
+    /// the report draws magnified (the dataset and QC insets) and fills `out`
+    /// with only the outlines that intersect them. A chunked run sets it so
+    /// that a 1.8 M-cell piece does not materialise every outline; `polygons`
+    /// then stays null.
+    std::function<void(const std::vector<BBox>&, PolygonCollection&)> polygon_loader;
     const Eigen::MatrixXd* cell_stats = nullptr;
     const std::vector<std::string>* cell_stat_names = nullptr;
     const std::vector<std::unordered_map<int, int>>* n_components_trace = nullptr;

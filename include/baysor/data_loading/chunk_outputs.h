@@ -41,8 +41,12 @@ struct ChunkFinalizeOptions {
     int max_z_slices = 10;
     bool plot = false;
     /// `--plot` writes a report summary per chunk: every this-many-th core row
-    /// is kept in the report sample (1 for a one-chunk piece).
+    /// is kept in the report sample (1 for a one-chunk piece), plus every row
+    /// whose input row is in `report_extra_rows` (sorted) -- the NCV manifold's
+    /// UMAP sample molecules, which the report's manifold panel needs whether
+    /// or not the uniform stride picked them.
     std::int64_t report_sample_stride = 1;
+    const std::vector<std::int64_t>* report_extra_rows = nullptr;
     /// `--resume`: keep the fragments and the stitch of an earlier run whose
     /// fingerprint matches.
     bool resume = false;

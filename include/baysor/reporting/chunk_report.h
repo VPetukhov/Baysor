@@ -116,26 +116,47 @@ std::string chunk_convergence_path(const std::string& dir, int chunk_id);
 std::string chunk_outline_path(const std::string& dir, int chunk_id);
 void write_chunk_outlines(const std::string& path, const PolygonCollection& polygons);
 std::vector<ChunkReportPolygon> read_chunk_outlines(const std::string& path);
+/// Read the outlines of `path` that intersect one of `windows` into `out`
+/// (named `cell_<id + cell_offset>`): the report's streaming outline path, so
+/// that a piece with millions of cells never holds more than one polygon.
+/// Returns the number of outlines kept.
+std::size_t read_chunk_outlines_in_windows(const std::string& path,
+                                           const std::vector<BBox>& windows,
+                                           std::int64_t cell_offset, PolygonCollection* out);
 
 /// Remove the report summaries and convergence traces (`chunk-*.report`,
 /// `chunk-*.conv`) of a fresh run.
 void remove_chunk_report_files(const std::string& dir);
 
-/// Write/read one chunk summary (`*.report`). The writer is atomic.
+/// Write/read one chunk summary (`*.report`). The writer is atomic. The
+/// reader skips the polygon block unless `with_polygons` is set: the report
+/// streams the outline sidecars (`read_chunk_outlines_in_windows`), and the
+/// block is empty in a summary written by the current finalisation.
 void write_chunk_report_summary(const std::string& path, const ChunkReportSummary& summary);
-ChunkReportSummary read_chunk_report_summary(const std::string& path);
+ChunkReportSummary read_chunk_report_summary(const std::string& path,
+                                             bool with_polygons = true);
 
 /// Write/read the convergence sidecar of one chunk (`*.conv`).
 void write_chunk_convergence(const std::string& path, const ChunkReportTrace& trace);
 bool read_chunk_convergence(const std::string& path, ChunkReportTrace* trace);
 
+/// True when the summary of a chunk keeps the core row with `core_index` (its
+/// rank among the chunk's core rows) and `input_row`: every `stride`-th row,
+/// and every row listed in `extra_rows` (sorted) whether or not the stride
+/// picked it -- the NCV manifold's UMAP sample must survive a one-in-K report
+/// sample.
+bool report_sample_keeps(std::int64_t core_index, std::int64_t input_row, std::int64_t stride,
+                         const std::vector<std::int64_t>* extra_rows);
+
 /// Write a chunk summary from the chunk's files (`.mol`, `.seg`, `.fin`,
-/// `.nbr`, `.conv`): the sample is every `sample_stride`-th core row. Used for
-/// every multi-chunk piece (one chunk is in memory at a time).
+/// `.nbr`, `.conv`): the sample is every `sample_stride`-th core row plus the
+/// `extra_rows`. Used for every multi-chunk piece (one chunk is in memory at a
+/// time).
 void write_chunk_report_summary_from_files(const std::string& dir, const ChunkStoreMeta& meta,
                                            const ChunkStoreChunk& chunk,
                                            const ChunkStoreComponent& component,
-                                           std::int64_t sample_stride);
+                                           std::int64_t sample_stride,
+                                           const std::vector<std::int64_t>* extra_rows = nullptr);
 
 /// Write the summary of a one-chunk piece from the data the finalisation
 /// already has; the sample is all core molecules and the cells and polygons

@@ -584,6 +584,23 @@ ReportOutputs generate_reports(const ReportInputs& inputs, bool with_segmentatio
     const bool qc = with_segmentation_report && c.has_assignment;
     if (qc) plan = report::plan_segmentation_report(c);
 
+    // The outlines of the magnified windows only: the overview draws none, and
+    // a whole piece's outlines are gigabytes. A chunked run streams the sidecar
+    // files of its chunks; a monolith passes `inputs.polygons`.
+    if (inputs.polygon_loader) {
+        std::vector<BBox> windows;
+        windows.reserve(insets.size() + plan.insets.size());
+        for (const auto& in : insets) {
+            windows.push_back(BBox{in.win.x0, in.win.y0, in.win.x1(), in.win.y1()});
+        }
+        for (const auto& in : plan.insets) {
+            windows.push_back(BBox{in.win.x0, in.win.y0, in.win.x1(), in.win.y1()});
+        }
+        PolygonCollection outlines;
+        inputs.polygon_loader(windows, outlines);
+        c.polys = make_polygon_set(outlines);
+    }
+
     if (!inputs.stains.empty()) {
         for (auto& in : insets) in.stain_window = c.add_stain_window(in.win);
         for (auto& in : plan.insets) in.stain_window = c.add_stain_window(in.win);

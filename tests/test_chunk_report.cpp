@@ -149,6 +149,58 @@ TEST(ChunkReport, SummaryRoundTrip) {
     EXPECT_TRUE(r.has_trace);
 }
 
+// The report streams the outline sidecars and keeps only the polygons of the
+// windows it draws: a piece with a million cells never materialises them.
+TEST(ChunkReport, OutlinesAreReadForTheWindowsOnly) {
+    TempDir tmp("chunk_report_outlines");
+    PolygonCollection all;
+    auto add = [&](int cell, double x0, double y0) {
+        Eigen::MatrixXd m(2, 4);
+        m << x0, x0 + 1, x0 + 1, x0,
+             y0, y0, y0 + 1, y0 + 1;
+        all["cell_" + std::to_string(cell)] = std::move(m);
+    };
+    add(1, 0, 0);
+    add(2, 10, 0);
+    add(3, 1000, 1000);
+    const std::string path = tmp.file("final.outline");
+    write_chunk_outlines(path, all);
+    // Every outline, without a filter.
+    EXPECT_EQ(read_chunk_outlines(path).size(), 3u);
+    // The two windows' outlines, plus the component's cell-id offset.
+    std::vector<BBox> windows = {{-5, -5, 5, 5}, {990, 990, 1010, 1010}};
+    PolygonCollection kept;
+    EXPECT_EQ(read_chunk_outlines_in_windows(path, windows, /*cell_offset=*/100, &kept), 2u);
+    ASSERT_EQ(kept.size(), 2u);
+    EXPECT_EQ(kept.count("cell_101"), 1u);
+    EXPECT_EQ(kept.count("cell_103"), 1u);
+    EXPECT_EQ(kept.at("cell_101").cols(), 4);
+    // A window that holds no cell keeps none.
+    PolygonCollection none;
+    EXPECT_EQ(read_chunk_outlines_in_windows(path, {{500, 500, 600, 600}}, 0, &none), 0u);
+    EXPECT_TRUE(none.empty());
+    // A missing sidecar is not an error: the report warns and continues.
+    PolygonCollection absent;
+    EXPECT_EQ(read_chunk_outlines_in_windows(tmp.file("absent.outline"), windows, 0, &absent), 0u);
+}
+
+// The report sample: the NCV manifold's UMAP molecules go in even when the
+// one-in-K stride skips their row.
+TEST(ChunkReport, TheReportSampleForcesTheNcvManifoldRows) {
+    const std::vector<std::int64_t> extra = {7, 42};
+    EXPECT_TRUE(report_sample_keeps(0, 1, 1, &extra));
+    // Stride 1000: only row 0, 1000, ... -- but the UMAP rows too.
+    EXPECT_TRUE(report_sample_keeps(0, 5, 1000, nullptr));
+    EXPECT_FALSE(report_sample_keeps(5, 5, 1000, nullptr));
+    EXPECT_TRUE(report_sample_keeps(5, 7, 1000, &extra));
+    EXPECT_TRUE(report_sample_keeps(5, 42, 1000, &extra));
+    EXPECT_FALSE(report_sample_keeps(5, 43, 1000, &extra));
+    // An unsorted or empty list still works for the stride.
+    const std::vector<std::int64_t> empty;
+    EXPECT_TRUE(report_sample_keeps(0, 3, 1, &empty));
+    EXPECT_FALSE(report_sample_keeps(3, 3, 2, &empty));
+}
+
 TEST(ChunkReportCli, OneChunkPlotReportMatchesTheMonoliths) {
     TempDir tmp("chunk_report_one");
     const std::string f = write_field(tmp, "field.csv");

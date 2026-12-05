@@ -2722,7 +2722,9 @@ static int run_chunked_run(
                          "sample).", reports.seconds, format_count(static_cast<std::int64_t>(
                              reports.sample_rows)), format_count(reports.total_molecules));
             report_stage.end();
-            spdlog::info("Report stage peak RSS {}.", format_bytes(static_cast<double>(vm_hwm_bytes())));
+            spdlog::info("Report stage peak RSS {} (run peak so far {}).",
+                         format_bytes(static_cast<double>(process_high_water_rss_bytes())),
+                         format_bytes(static_cast<double>(run_peak_rss_bytes())));
         } catch (const std::exception& e) {
             report_failed = true;
             spdlog::error("The HTML reports are not written: {}", e.what());

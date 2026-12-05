@@ -407,6 +407,9 @@ bool finalize_direct(const std::string& dir, const ChunkStoreMeta& meta,
         seg.n_cells, prior_totals, ncv_color, &stage);
     if (options.plot) {
         try {
+            // The outlines as a sidecar, like a cut piece's finalisation: the
+            // report streams it and never reads the summary's polygon block.
+            write_chunk_outlines(chunk_outline_path(dir, chunk.id), stage.polygons);
             const std::vector<double> distances = chunk_phase1_distances(dir, chunk.id);
             write_chunk_report_summary_direct(
                 chunk_report_summary_path(dir, chunk.id), chunk.id, chunk.component, chunk.local_id,
@@ -1681,7 +1684,8 @@ ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
             if (!fs::exists(summary, ec)) {
                 try {
                     write_chunk_report_summary_from_files(
-                        dir, meta, chunk, *piece, options.report_sample_stride);
+                        dir, meta, chunk, *piece, options.report_sample_stride,
+                        options.report_extra_rows);
                 } catch (const std::exception& e) {
                     spdlog::warn("Chunk {}/{}: cannot write the report summary: {}", chunk.local_id,
                                  static_cast<int>(chunks.size()), e.what());
