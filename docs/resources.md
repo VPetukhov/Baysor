@@ -512,9 +512,13 @@ quantiles, the stitch and the merge of the piece's files — do not grow with th
 chunk and stay below the chunk stages on the measured slides. The count
 matrices (hard counts and the `expected` layer, Loom, 10x HDF5 and TSV) are
 written block by block in cell order, straight from the chunk streams: they
-hold one chunk's cell rows and the writer's block, never a piece's matrix. The
-cell table is streamed the same way: one block of 65536 cells plus the label
-totals the QC rule compares against. The default limit is a fixed number so that two machines
+hold one chunk's cell rows and the writer's block, never a piece's matrix
+(the 25.1 M-row kidney crop's count pass peaks at 420 MiB for a 6.8 M-row
+chunk; the earlier merge was 0.38 GiB on the ovarian's 0.60 M cells against
+3.08 GiB for the dense matrix it replaced). The cell table is streamed the
+same way: one block of 65536 cells plus the label totals the QC rule compares
+against, where the merge used to hold a dense cells × columns matrix and every
+Arrow column of the piece (1.42 GiB on the kidney's 1.85 M cells). The default limit is a fixed number so that two machines
 produce the same plan, and it leaves a 16 GB laptop about 9 GiB for the rest of
 the system; `baysor run` warns when the machine has less memory available than
 the limit. `--chunk-size` still overrides the core cap (the memory limit's cap

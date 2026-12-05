@@ -70,6 +70,14 @@ namespace baysor {
 /// settings) and on `medium` (`--chunk-size 4M`), see
 /// notes/limited-memory/chunks/impl-integrate.md; the segmentation row was
 /// refitted after the dev vote table (notes/limited-memory/chunks/impl-dev-matrix.md).
+///
+/// The finalisation row still bounds the streaming finaliser, which no longer
+/// materialises a chunk's count and expected-count rows (measured 1.05 GiB at
+/// 6.77 M rows against the 2.0 GiB this row predicts;
+/// notes/limited-memory/chunks/impl-fix-s3-output.md). The piece-wide output
+/// stages (the cell table, the count matrices, the molecule table and the
+/// polygons) are not chunk stages: they walk one chunk at a time and hold a
+/// block, so they stay below the rows above.
 struct ChunkStageModel {
     const char* stage;
     double base_bytes;

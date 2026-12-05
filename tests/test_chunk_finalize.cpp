@@ -337,4 +337,56 @@ TEST(ChunkCli, SeveralChunksWriteTsvAndParquetCountMatrices) {
     }
 }
 
+
+TEST(ChunkCli, CountMatricesAreSizedByTheFinalisationMarkers) {
+    // The 10x layout needs the piece's non-zero total before its first row is
+    // written; the finalisation records it per chunk and `write_count_matrices`
+    // rebuilds the rows from the chunk streams. The dataset lengths must be
+    // exactly the markers' sum (the writer throws otherwise, this checks it
+    // from the outside and that both matrices agree with the chunks).
+    TempDir tmp("chunk_matrix_markers");
+    const std::string f = write_field(tmp, "field.csv", 15);
+    const std::string out = tmp.file("out");
+    const std::string scratch = tmp.file("scratch");
+    auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 20 -t 1 --skip-ncv-color "
+                          "--n-clusters 2 --chunk-size 8000 --output-style parquet "
+                          "--chunk-scratch '" + scratch + "' --keep-scratch -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    std::int64_t counts = 0, expected = 0, n_kept = 0;
+    for (const auto& entry : fs::directory_iterator(fs::path(scratch) / "final")) {
+        const std::string name = entry.path().filename().string();
+        if (name.rfind("final-", 0) != 0 || entry.path().extension() != ".json") continue;
+        const auto marker = nlohmann::json::parse(read_text_file(entry.path()));
+        counts += marker.value("counts", std::int64_t{0});
+        expected += marker.value("expected", std::int64_t{0});
+        n_kept += marker.value("n_kept", std::int64_t{0});
+        EXPECT_GT(marker.value("first_cell", 0), 0);
+    }
+    ASSERT_GT(counts, 0);
+    ASSERT_GT(expected, 0);
+    // The markers' kept cells are the piece's cells (the parquet style writes
+    // cells.parquet, so the count is the markers').
+    const auto n_cells = n_kept;
+    EXPECT_GT(n_cells, 0);
+    auto dataset_length = [](hid_t f, const char* name) {
+        hid_t ds = H5Dopen2(f, name, H5P_DEFAULT);
+        EXPECT_GE(ds, 0) << name;
+        hid_t space = H5Dget_space(ds);
+        const auto n = static_cast<std::int64_t>(H5Sget_simple_extent_npoints(space));
+        H5Sclose(space);
+        H5Dclose(ds);
+        return n;
+    };
+    hid_t h = H5Fopen((fs::path(out) / "feature_matrix.h5").c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+    ASSERT_GE(h, 0);
+    EXPECT_EQ(dataset_length(h, "matrix/data"), counts);
+    EXPECT_EQ(dataset_length(h, "matrix/indptr"), static_cast<std::int64_t>(n_cells) + 1);
+    H5Fclose(h);
+    hid_t e = H5Fopen((fs::path(out) / "feature_matrix_expected.h5").c_str(), H5F_ACC_RDONLY,
+                      H5P_DEFAULT);
+    ASSERT_GE(e, 0);
+    EXPECT_EQ(dataset_length(e, "matrix/data"), expected);
+    H5Fclose(e);
+}
+
 }  // namespace
