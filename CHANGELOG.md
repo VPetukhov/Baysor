@@ -443,9 +443,10 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Changed
 
-- **Cell polygons never overlap and look smooth.** The polygons of a slice
-  (2D data, each z-layer and the joined 3D polygons, also the report
-  outlines) are now one partition of the plane: neighbouring cells share one
+- **New cell-polygon styles (opt-in; the default stays `legacy`).** With
+  `[plotting] polygon_style = "smooth"` the polygons of a slice (2D data,
+  each z-layer and the joined 3D polygons, also the report outlines) are one
+  partition of the plane: neighbouring cells share one
   smoothed boundary halfway between their molecules, polygons end a short
   distance beyond a cell's outer molecules, and three cells meet at Y-shaped
   junctions. The old per-cell hulls did not guarantee non-overlap: on real
@@ -462,7 +463,9 @@ All notable changes to the C++ line of Baysor are documented here.
   `[plotting] polygon_style = "smooth"` 0.5–3 % of
   the assigned molecules are drawn just outside their own polygon so that
   boundaries do not zigzag around single molecules; `"strict"` keeps them in
-  and `"legacy"` restores the old polygons. **This line keeps `"legacy"` as the default**, so existing outputs and reports do not change; `--polygon-style smooth|compact|strict` is opt-in. `"compact"` holds each cell within
+  and `"legacy"` restores the old polygons. **This line keeps `"legacy"` as the
+  default**, so existing outputs and reports do not change; the partition
+  styles are opt-in with `[plotting] polygon_style`. `"compact"` holds each cell within
   its convex hull grown by half a molecule spacing: cells keep their shared
   boundaries where they touch, but do not fill gaps or reach into noise,
   noise inside the hull does not dent them, and sharp tips are cut off (on
