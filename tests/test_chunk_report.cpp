@@ -205,6 +205,25 @@ TEST(ChunkReportCli, OneChunkPlotReportMatchesTheMonoliths) {
     EXPECT_EQ(a, b);
 }
 
+TEST(ChunkReportCli, OneChunkNcvManifoldMatchesTheMonoliths) {
+    TempDir tmp("chunk_report_one_ncv");
+    const std::string f = write_field(tmp, "field.csv");
+    const std::string opts = " -m 5 -s 6 --iters 20 -t 1 -p";
+    const std::string mono = tmp.file("mono");
+    const std::string chunk = tmp.file("chunk");
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks -o '" + mono + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    r = run_cli(tmp, "run '" + f + "'" + opts + " --chunks-force -o '" + chunk + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    // The chunk's per-gene NCV sums are the monolith's pass: one point per
+    // gene, the same positions, colours, molecule counts and cluster view.
+    const nlohmann::json a = manifold_payload(read_text_file(fs::path(mono) / "report.html"));
+    const nlohmann::json b = manifold_payload(read_text_file(fs::path(chunk) / "report.html"));
+    ASSERT_FALSE(a.is_null());
+    ASSERT_FALSE(b.is_null());
+    EXPECT_EQ(a, b);
+}
+
 TEST(ChunkReportCli, SeveralChunksWriteOneReportWithTheSchematic) {
     TempDir tmp("chunk_report_multi");
     const std::string f = write_field(tmp, "field.csv");
