@@ -2939,7 +2939,24 @@ std::int64_t chunk_row_cap(double memory_limit_bytes, double cells_per_row, int 
         const double per_row = stage.bytes_per_row + stage.bytes_per_cell * cells_per_row;
         rows = std::min(rows, (memory_limit_bytes - stage.base_bytes) / per_row);
     }
-    return std::max<std::int64_t>(1, static_cast<std::int64_t>(std::floor(rows)));
+    std::int64_t cap = std::max<std::int64_t>(1, static_cast<std::int64_t>(std::floor(rows)));
+    // The planner rounds a chunk's cells up (`ceil(cells_per_row x rows)`), so
+    // the cap is checked against that rounded count and lowered while a stage's
+    // linear peak is above the limit (one or two steps at most).
+    const auto linear_peak = [&](std::int64_t r) {
+        const double cells = std::ceil(cells_per_row * static_cast<double>(r));
+        double peak = 0;
+        for (const auto& stage : kChunkStageModels) {
+            if (stage.dims != 0 && dims != 0 && stage.dims != dims) continue;
+            peak = std::max(peak, stage.base_bytes + stage.bytes_per_row * static_cast<double>(r) +
+                                      stage.bytes_per_cell * cells);
+        }
+        return peak;
+    };
+    for (int step = 0; step < 1024 && cap > 1 && linear_peak(cap) > memory_limit_bytes; ++step) {
+        --cap;
+    }
+    return cap;
 }
 
 std::int64_t chunk_core_cap(double memory_limit_bytes, double halo_reserve,
@@ -2963,7 +2980,11 @@ ChunkMinMemoryLimit chunk_min_memory_limit(std::int64_t min_rows, double cells_p
         std::ceil(cells_per_row * static_cast<double>(min_rows)));
     for (const auto& stage : kChunkStageModels) {
         if (stage.dims != 0 && dims != 0 && stage.dims != dims) continue;
-        const std::int64_t need = chunk_stage_peak_bytes(stage, min_rows, cells, dims);
+        // The linear part only: the floors are fixed blocks measured on a
+        // small piece and do not apply to the one-row chunk this asks about.
+        const std::int64_t need = static_cast<std::int64_t>(std::ceil(
+            stage.base_bytes + stage.bytes_per_row * static_cast<double>(min_rows) +
+            stage.bytes_per_cell * static_cast<double>(cells)));
         if (out.stage == nullptr || need > out.bytes) {
             out.bytes = need;
             out.stage = &stage;

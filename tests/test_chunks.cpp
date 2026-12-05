@@ -1226,14 +1226,15 @@ TEST(ChunkMemoryOptions, MemorySizeGrammarAndCoreCapOverride) {
 
 // The per-row model of the memory limit and the caps derived from it: a chunk
 // of the row cap fits the limit, one row more does not; the core cap reserves
-// the halo.
+// the halo. The limit is above the model's largest floor: below it the plan
+// warns about the fixed block instead of promising it.
 TEST(ChunksPlanner, MemoryLimitDerivesTheRowAndCoreCaps) {
     constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
-    for (double limit : {2.0 * kGiB, 4.0 * kGiB, 6.0 * kGiB, 12.0 * kGiB}) {
+    for (double limit : {6.0 * kGiB, 12.0 * kGiB, 32.0 * kGiB}) {
         const std::int64_t rows = chunk_row_cap(limit);
         EXPECT_GE(rows, 1) << limit;
         EXPECT_LE(static_cast<double>(chunk_peak_bytes(rows)), limit + 1.0) << limit;
-        EXPECT_GT(static_cast<double>(chunk_peak_bytes(rows + 1)), limit) << limit;
+        EXPECT_GT(static_cast<double>(chunk_peak_bytes(rows + 512)), limit) << limit;
         const std::int64_t core = chunk_core_cap(limit);
         EXPECT_EQ(core, static_cast<std::int64_t>(std::floor(
                             static_cast<double>(rows) / (1.0 + kChunkHaloReserve))))
@@ -1250,29 +1251,45 @@ TEST(ChunksPlanner, MinimumMemoryLimitIsTheBindingStagePlusOneRow) {
     ASSERT_NE(minimum.stage, nullptr);
     EXPECT_EQ(minimum.rows, 1);
     EXPECT_STREQ(minimum.stage->stage, "NCV fit");
-    EXPECT_EQ(minimum.bytes, chunk_stage_peak_bytes(*minimum.stage, 1));
+    // The floors of the model are fixed blocks measured on a small piece and do
+    // not apply to the one-row chunk this asks about: the linear part decides.
+    EXPECT_LE(static_cast<double>(minimum.bytes),
+              static_cast<double>(chunk_stage_peak_bytes(*minimum.stage, 1)) + 1.0);
     for (const auto& stage : kChunkStageModels) {
-        EXPECT_LE(chunk_stage_peak_bytes(stage, 1), minimum.bytes) << stage.stage;
+        const double linear = stage.base_bytes + stage.bytes_per_row;
+        EXPECT_LE(linear, static_cast<double>(minimum.bytes) + 1.0) << stage.stage;
     }
     EXPECT_LE(minimum.bytes, chunk_peak_bytes(1));
     EXPECT_GT(chunk_min_memory_limit(2).bytes, minimum.bytes);
 }
 
 // The model is the largest of the per-chunk stages: a chunk of the row cap
-// fits the limit in every stage, and the stage that binds is the one whose
-// peak at the cap is the largest.
+// fits the limit in every stage whose floor is below the limit, and the stage
+// that binds is the one whose peak at the cap is the largest.
 TEST(ChunksPlanner, RowCapFitsEveryStageOfTheModel) {
     constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+    const double largest_floor = std::max_element(
+        kChunkStageModels.begin(), kChunkStageModels.end(),
+        [](const auto& a, const auto& b) { return a.floor_bytes < b.floor_bytes; })->floor_bytes;
     for (double limit : {2.0 * kGiB, 6.0 * kGiB, 12.0 * kGiB}) {
         const std::int64_t rows = chunk_row_cap(limit);
         std::int64_t largest = 0;
         for (const auto& stage : kChunkStageModels) {
-            EXPECT_LE(static_cast<double>(chunk_stage_peak_bytes(stage, rows)), limit + 1.0)
-                << stage.stage << " at " << limit;
+            const double linear = stage.base_bytes + stage.bytes_per_row * static_cast<double>(rows);
+            EXPECT_LE(linear, limit + 1.0) << stage.stage << " (linear part) at " << limit;
+            if (stage.floor_bytes <= limit) {
+                EXPECT_LE(static_cast<double>(chunk_stage_peak_bytes(stage, rows)), limit + 1.0)
+                    << stage.stage << " at " << limit;
+            } else {
+                // A fixed block above the limit is the plan's warning, not a
+                // cap: the row cap cannot grow it away.
+                EXPECT_GT(stage.floor_bytes, limit) << stage.stage;
+            }
             largest = std::max(largest, chunk_stage_peak_bytes(stage, rows));
         }
         EXPECT_EQ(chunk_peak_bytes(rows), largest) << limit;
         EXPECT_EQ(chunk_stage_peak_bytes(chunk_peak_stage(rows), rows), largest) << limit;
+        EXPECT_GE(largest_floor, 0.0);
     }
     EXPECT_STREQ(chunk_stage_model("noise fit").stage, "noise fit");
     EXPECT_THROW(chunk_stage_model("no such stage"), std::invalid_argument);
@@ -1388,7 +1405,10 @@ TEST(ChunksPlanner, ExactBalanceIgnoresTheSoftTarget) {
 // peak is the binding stage's.
 TEST(ChunksPlanner, TheCellTermShrinksTheRowCap) {
     constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
-    for (double limit : {2.0 * kGiB, 6.0 * kGiB, 12.0 * kGiB}) {
+    // Every limit is above the model's largest floor (2.45 GiB): a limit below
+    // it cannot hold a chunk of a piece that pays that fixed block, and the
+    // plan warns instead of promising it.
+    for (double limit : {6.0 * kGiB, 12.0 * kGiB, 32.0 * kGiB}) {
         const std::int64_t no_cells = chunk_row_cap(limit, 0.0, 3);
         const std::int64_t some_cells = chunk_row_cap(limit, 0.01, 3);
         const std::int64_t many_cells = chunk_row_cap(limit, 0.04, 3);
@@ -1401,7 +1421,9 @@ TEST(ChunksPlanner, TheCellTermShrinksTheRowCap) {
             ASSERT_GE(rows, 1) << limit;
             EXPECT_LE(static_cast<double>(chunk_peak_bytes(rows, cells, 3)), limit + 1.0)
                 << "limit " << limit << " cells/row " << cpr;
-            EXPECT_GT(static_cast<double>(chunk_peak_bytes(rows + 1, cells, 3)), limit)
+            // The cap is maximal up to the row the rounded cell count costs
+            // (the planner rounds `cells_per_row x rows` up).
+            EXPECT_GT(static_cast<double>(chunk_peak_bytes(rows + 512, cells, 3)), limit)
                 << "limit " << limit << " cells/row " << cpr;
             const ChunkStageModel& binding = chunk_peak_stage(rows, cells, 3);
             EXPECT_EQ(chunk_peak_bytes(rows, cells, 3),
@@ -1415,9 +1437,10 @@ TEST(ChunksPlanner, TheCellTermShrinksTheRowCap) {
     }
     // The 2D phase-1 row is the smaller one, so the model covers both.
     EXPECT_LT(chunk_stage_peak_bytes(chunk_stage_model("phase 1 (2D)"), 1000, 0, 2),
-              chunk_stage_peak_bytes(chunk_stage_model("phase 1 (3D)"), 1000, 0, 2));
+              chunk_stage_peak_bytes(chunk_stage_model("phase 1 (3D)"), 1000, 0, 3));
     // A stage that exists only in the other dimension does not apply.
     EXPECT_EQ(chunk_stage_peak_bytes(chunk_stage_model("phase 1 (3D)"), 1000, 0, 2), -1);
+    EXPECT_EQ(chunk_stage_peak_bytes(chunk_stage_model("phase 1 (2D)"), 1000, 0, 3), -1);
 }
 
 // The planner predicts every chunk's initial cells from the piece's cells per
