@@ -247,6 +247,81 @@ TEST(QcFlags, CellStatsCsvWritesFlags) {
     EXPECT_EQ(text, "cell,n_transcripts,qc_flags\ncell_1,1,\ncell_2,2,fragment_unstable;admixed\n");
 }
 
+// The per-cell helpers of the streaming cell table apply exactly the rules of
+// compute_qc_flags: a block-at-a-time caller gets the same strings.
+TEST(QcFlags, PerCellHelpersMatchTheBatchRule) {
+    std::vector<QcCellStats> cells;
+    auto a = make_cell(100);
+    a.prior_counts = {{1, 30}, {2, 40}, {3, 30}};
+    auto b = make_cell(50);
+    b.prior_counts = {{2, 50}};
+    b.avg_assignment_confidence = 0.2;
+    auto c = make_cell(10);
+    c.second_cluster_count = 9;
+    c.prior_counts = {{3, 10}};
+    cells = {a, b, c};
+    const std::map<int, long long> core_totals{{1, 1000}, {2, 1000}};
+
+    const auto batch = baysor::compute_qc_flags(cells, core_totals);
+    // The streaming caller sums the cells' own label counts first; labels the
+    // core rows do not cover then fall back to the sum over the cells.
+    std::map<int, long long> cell_sums;
+    for (const auto& cell : cells) {
+        for (const auto& [label, count] : cell.prior_counts) {
+            if (label > 0 && count > 0) cell_sums[label] += count;
+        }
+    }
+    const auto totals = baysor::qc_prior_label_totals(cell_sums, core_totals);
+    ASSERT_EQ(batch.size(), cells.size());
+    for (std::size_t i = 0; i < cells.size(); ++i) {
+        EXPECT_EQ(baysor::qc_flag_string(baysor::qc_flags_of_cell(cells[i], totals)), batch[i])
+            << i;
+    }
+}
+
+// The streaming cell table writes the bytes of the dense writer for the same
+// rows, including the batch boundaries of its parquet row groups.
+TEST(QcFlags, StreamingCellStatsMatchTheDenseWriter) {
+    baysor_test::TempDir tmp{"qc_stream_csv"};
+    const std::vector<std::string> cols{"x", "n_transcripts", "area"};
+    std::vector<std::string> names;
+    std::vector<std::string> flags;
+    Eigen::MatrixXd stats(5, 3);
+    for (int r = 0; r < 5; ++r) {
+        names.push_back("cell_" + std::to_string(r + 1));
+        stats(r, 0) = r + 0.5;
+        stats(r, 1) = 10 + r;
+        stats(r, 2) = (r == 3) ? kNaN : 2.5 * r;
+        flags.push_back(r % 2 == 0 ? "" : "admixed");
+    }
+    baysor::save_cell_stat_df(stats, names, cols, tmp.file("dense.csv"), &flags);
+
+    // The same rows from a source that yields two per call.
+    struct Source : baysor::CellStatsRowSource {
+        const std::vector<std::string>& names;
+        const Eigen::MatrixXd& stats;
+        const std::vector<std::string>& flags;
+        std::size_t at = 0;
+        Source(const std::vector<std::string>& n, const Eigen::MatrixXd& s,
+               const std::vector<std::string>& f) : names(n), stats(s), flags(f) {}
+        bool next(std::vector<baysor::CellStatsTableRow>* out, std::size_t max_rows) override {
+            out->clear();
+            for (std::size_t k = 0; k < max_rows && at < names.size(); ++k, ++at) {
+                baysor::CellStatsTableRow row;
+                row.name = names[at];
+                for (int c = 0; c < stats.cols(); ++c) row.values.push_back(stats(at, c));
+                row.qc_flags = flags[at];
+                out->push_back(std::move(row));
+            }
+            return !out->empty();
+        }
+    } source(names, stats, flags);
+    baysor::save_cell_stats_rows(source, cols, baysor::OutputStyle::Legacy,
+                                 tmp.file("stream.csv"));
+    EXPECT_EQ(baysor_test::read_text_file(tmp.file("stream.csv")),
+              baysor_test::read_text_file(tmp.file("dense.csv")));
+}
+
 TEST(QcFlags, CellStatsCsvUnchangedWithoutFlags) {
     baysor_test::TempDir tmp{"qc_flags_csv_off"};
     Eigen::MatrixXd stats(1, 1);

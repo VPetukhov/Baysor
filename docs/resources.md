@@ -509,13 +509,12 @@ whose actual halo pushes it over the row cap is split again after the plan.
 The stages that hold the whole piece instead of a chunk — the input passes and
 the store (2.1 GiB on the ovarian slide, the Parquet reader's buffers), the
 quantiles, the stitch and the merge of the piece's files — do not grow with the
-chunk and stay below the chunk stages on the measured slides. The merged count
+chunk and stay below the chunk stages on the measured slides. The count
 matrices (hard counts and the `expected` layer, Loom, 10x HDF5 and TSV) are
-written block by block from the chunks' fragments in cell order: **0.38 GiB on
-the ovarian's 0.60 M cells** (against 3.08 GiB for the old in-memory merge),
-and the writer itself adds about 50 MiB. Even if the stage scaled with the
-cells, a whole kidney's ~5 M cells would stay near 3 GiB, not the old
-~26 GiB dense-matrix merge. The default limit is a fixed number so that two machines
+written block by block in cell order, straight from the chunk streams: they
+hold one chunk's cell rows and the writer's block, never a piece's matrix. The
+cell table is streamed the same way: one block of 65536 cells plus the label
+totals the QC rule compares against. The default limit is a fixed number so that two machines
 produce the same plan, and it leaves a 16 GB laptop about 9 GiB for the rest of
 the system; `baysor run` warns when the machine has less memory available than
 the limit. `--chunk-size` still overrides the core cap (the memory limit's cap
@@ -733,12 +732,16 @@ stay independent.
   store row (`chunk-<id>.fin`) and the kept cell of every local cell
   (`chunk-<id>.map`). Each chunk is then finalised once more: it loads its
   core and halo rows with the final labels and computes today's cell
-  statistics, QC inputs, polygons, count rows and expected-count rows for the
-  cells it keeps; the piece's outputs are assembled from those fragments (the
-  molecule table streams the chunks in input row order, the count rows follow
-  the cells, the expected rows of a cell's versions are summed, the polygons
-  are merged). A piece of one chunk takes today's output stage directly and is
-  byte-identical to a one-run monolith. A dataset of several pieces writes
+  statistics, QC inputs, polygons and the non-zero counts of the cells it
+  keeps. The piece's outputs follow from the chunk files directly: the cell
+  table streams the per-chunk cell records (`.cells`) in cell order, the
+  molecule table streams the chunks in input row order, the count matrix and
+  the expected layer are rebuilt once from `chunk-<id>.fin` with the store's
+  gene column and from the `.seg` expected-count block (each cell's rows
+  belong to exactly one chunk, its keeper, and the finalisation records each
+  chunk's non-zeros so the 10x layout can be sized before the first row is
+  written), and the polygons are merged. A piece of one chunk takes today's
+  output stage directly and is byte-identical to a one-run monolith. A dataset of several pieces writes
   each piece into `components/<id>/` and merges them as
   [split runs](resources.md#split-runs) do; a small piece of a partly chunked
   dataset goes through the same path as a single chunk.
@@ -765,11 +768,11 @@ stay independent.
   molecule and its reports are the monolith's apart from that section.
 - **Resume.** With `--resume`, a chunk whose `chunk-<id>.seg` is complete and
   was written with the same inputs and options is kept, a matching stitch is
-  kept, and a chunk whose finalisation fragments match is not finalised again;
-  the piece's files are always assembled again from the fragments (they are
-  quick to write). The store and the fits are still recomputed (their own
-  resume is a later step), and a `.seg`, `.fin` or fragment of another run is
-  reported instead of being reused.
+  kept, and a chunk whose finalisation marker and cell record match is not
+  finalised again; the piece's cell table and count matrices are always
+  rebuilt from the chunk files (they are quick to write). The store and the
+  fits are still recomputed (their own resume is a later step), and a `.seg`,
+  `.fin` or cell record of another run is reported instead of being reused.
 - **Memory of a chunk run.** One chunk is in memory: its rows (`chunk-<id>.mol`),
   its confidence and cluster labels, the filtered graph (one CSR) and today's
   segmentation state; its NCV colours are projected a block of molecules at a

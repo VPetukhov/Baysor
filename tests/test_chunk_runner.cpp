@@ -302,6 +302,20 @@ TEST(ChunkRunner, SingleChunkSegmentationMatchesTheMonolith) {
     ASSERT_EQ(seg.molecules.size(), static_cast<std::size_t>(seg.n_rows));
     ASSERT_EQ(seg.cells.size(), static_cast<std::size_t>(seg.n_cells));
 
+    // The expected-count section read on its own (the piece's expected layer
+    // is written from it) holds the same entries.
+    ChunkSegMeta expected_meta;
+    std::vector<ChunkSegExpected> expected;
+    read_chunk_seg_expected(chunk_seg_path(fixture.store, 1), &expected_meta, &expected);
+    EXPECT_EQ(expected_meta.n_expected, seg.expected.size());
+    EXPECT_EQ(expected_meta.fingerprint, meta.fingerprint);
+    ASSERT_EQ(expected.size(), seg.expected.size());
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        EXPECT_EQ(expected[i].cell, seg.expected[i].cell);
+        EXPECT_EQ(expected[i].gene, seg.expected[i].gene);
+        EXPECT_EQ(expected[i].weight, seg.expected[i].weight);
+    }
+
     // The monolith reference: the same molecules, its own confidence, graph
     // and MRF clustering, and the fitted n_cells_init.
     MoleculeData all = load_molecules(fixture.csv, fixture_molecule_options(),

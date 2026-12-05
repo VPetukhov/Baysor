@@ -470,11 +470,13 @@ After the chunks are segmented, the run stitches their cell versions
   chunk count, the cell count and the stitch diagnostics (versions, matched
   pairs, translated, rescued and orphaned molecules, unmatched versions, and
   the molecules whose kept cell belongs to a chunk that did not process them).
-- `<store>/final/final-<id>.cells`, `.counts`, `.expected` and the polygon
-  files — the chunk's finalised contributions for the cells it keeps (the
-  cell-stats row and QC inputs, the gene counts, the expected-count rows of
-  its versions and its polygons), with a `final-<id>.json` marker that
-  `--resume` checks.
+- `<store>/final/final-<id>.cells` and the polygon files — the chunk's
+  finalised contributions for the cells it keeps (the cell-stats row with its
+  QC inputs, and its polygons), with a `final-<id>.json` marker that
+  `--resume` checks. The marker also records the number of non-zeros the
+  chunk's cells contribute to the count matrix and to the expected layer, so
+  that the piece's 10x matrices can be sized before their first row is
+  written.
 
 The piece's top-level files are then the usual ones
 ([molecule table](#segmentationcsv), [cell stats](#segmentation_cell_statscsv),
