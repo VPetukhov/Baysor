@@ -467,10 +467,22 @@ std::unique_ptr<parquet::arrow::FileReader> open_parquet(const std::string& path
     auto input = arrow_unwrap(arrow::io::ReadableFile::Open(path), "open parquet input");
     parquet::arrow::FileReaderBuilder builder;
     arrow_check(builder.Open(input), "open parquet file");
-    builder.properties(parquet::ArrowReaderProperties());
+    // One batch at a time: with pre-buffering the reader pulls a whole row
+    // group's column chunks into memory before decoding the first row, and a
+    // merge that walks many files would hold one row group per file at once
+    // (the polygons of a whole kidney peak at 2.4 GiB that way).
+    parquet::ArrowReaderProperties properties;
+    properties.set_pre_buffer(false);
+    builder.properties(properties);
     auto reader = arrow_unwrap(builder.Build(), "parquet reader");
     reader->set_batch_size(65536);
     return reader;
+}
+
+/// Returns the merge's buffers to the system: Arrow's pool keeps freed blocks,
+/// so a merge over many files would show the sum of its files as resident.
+void release_arrow_memory() {
+    arrow::default_memory_pool()->ReleaseUnused();
 }
 
 std::shared_ptr<arrow::Array> offset_cell_array(const std::shared_ptr<arrow::Array>& arr,
@@ -571,6 +583,7 @@ std::int64_t merge_parquet_tables(const std::vector<ComponentFile>& inputs, cons
         arrow_check(writer->Close(), "close parquet writer");
         arrow_check(sink->Close(), "close parquet output");
     });
+    release_arrow_memory();
     return n_rows;
 }
 
@@ -653,6 +666,7 @@ void merge_geojson_polygons(const std::vector<ComponentFile>& inputs, const std:
             out << tail;
             close_checked(out, tmp);
         });
+        release_arrow_memory();
         return;
     }
 
