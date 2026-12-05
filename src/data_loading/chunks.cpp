@@ -3491,6 +3491,9 @@ std::int64_t record_bytes_of(int flags, bool has_z) {
 struct OutChunk {
     std::ofstream file;
     std::vector<char> buffer;
+    /// The gene side file `chunk-<id>.gene`, flushed with the records.
+    std::ofstream gene_file;
+    std::vector<std::int32_t> gene_buffer;
     std::int64_t buffered = 0;
     std::int64_t n_rows = 0;
     std::int64_t n_core = 0;
@@ -3550,11 +3553,18 @@ std::string chunk_file_name(int id) { return "chunk-" + std::to_string(id) + ".m
 
 } // namespace
 
+const char kChunkGeneMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'G', 'E',
+                                  'N', 'E', 'S', '\0'};
+
 std::int64_t estimated_scratch_bytes(const ChunkPlan& plan, std::int64_t record_bytes) {
     std::int64_t rows = 0;
     for (const auto& c : plan.chunks) rows += c.core_molecules + c.halo_molecules;
     return rows * record_bytes + static_cast<std::int64_t>(plan.chunks.size()) * kChunkHeaderBytes +
            1048576;
+}
+
+std::string chunk_gene_path(const std::string& dir, int chunk_id) {
+    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".gene")).string();
 }
 
 void remove_chunk_store(const std::string& dir) {
@@ -3564,7 +3574,8 @@ void remove_chunk_store(const std::string& dir) {
     for (const auto& entry : fs::directory_iterator(dir, ec)) {
         if (!entry.is_regular_file(ec)) continue;
         const std::string name = entry.path().filename().string();
-        if (name.rfind("chunk-", 0) == 0 && entry.path().extension() == ".mol") {
+        if (name.rfind("chunk-", 0) == 0 &&
+            (entry.path().extension() == ".mol" || entry.path().extension() == ".gene")) {
             fs::remove(entry.path(), ec);
         }
     }
@@ -3700,6 +3711,16 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         std::array<char, kChunkHeaderBytes> zeros{};
         o.file.write(zeros.data(), static_cast<std::streamsize>(zeros.size()));
         o.buffer.reserve(static_cast<std::size_t>(buffer_rows * meta.record_bytes));
+        // The gene column next to the store: the count-matrix rebuild reads
+        // these 4 B/row instead of the whole record.
+        const std::string gene_path = chunk_gene_path(dir, k);
+        o.gene_file.open(gene_path, std::ios::binary | std::ios::trunc);
+        if (!o.gene_file) {
+            throw std::runtime_error("chunk store: cannot write '" + gene_path + "'");
+        }
+        std::array<char, kChunkGeneHeaderBytes> gene_zeros{};
+        o.gene_file.write(gene_zeros.data(), static_cast<std::streamsize>(gene_zeros.size()));
+        o.gene_buffer.reserve(static_cast<std::size_t>(buffer_rows));
         ChunkStoreChunk sc;
         sc.id = k;
         sc.component = info.component;
@@ -3726,6 +3747,10 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         OutChunk& o = out[static_cast<std::size_t>(k)];
         if (o.buffer.empty()) return;
         o.file.write(o.buffer.data(), static_cast<std::streamsize>(o.buffer.size()));
+        o.gene_file.write(reinterpret_cast<const char*>(o.gene_buffer.data()),
+                          static_cast<std::streamsize>(o.gene_buffer.size() *
+                                                       sizeof(std::int32_t)));
+        o.gene_buffer.clear();
         buffered_bytes -= static_cast<std::int64_t>(o.buffer.size());
         o.buffer.clear();
     };
@@ -3734,6 +3759,10 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
             OutChunk& o = out[static_cast<std::size_t>(k)];
             if (o.buffer.empty()) continue;
             o.file.write(o.buffer.data(), static_cast<std::streamsize>(o.buffer.size()));
+            o.gene_file.write(reinterpret_cast<const char*>(o.gene_buffer.data()),
+                              static_cast<std::streamsize>(o.gene_buffer.size() *
+                                                           sizeof(std::int32_t)));
+            o.gene_buffer.clear();
             o.buffer.clear();
         }
         buffered_bytes = 0;
@@ -3821,6 +3850,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
             append_value(o.buffer, row.y);
             if (meta.has_z_column) append_value(o.buffer, row.z);
             append_value(o.buffer, gene);
+            o.gene_buffer.push_back(gene);
             if (meta.flags & kChunkHasPrior) append_value(o.buffer, prior);
             append_value(o.buffer, row.row);
             const std::uint8_t flag = halo ? 1 : 0;
@@ -3887,13 +3917,35 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         h.n_input_rows = n_input_rows;
         write_header(o, h);
         o.file.close();
+        // The gene side file's header: its row count is the store's.
+        {
+            std::array<char, kChunkGeneHeaderBytes> gene_header{};
+            std::memcpy(gene_header.data(), kChunkGeneMagic, sizeof(kChunkGeneMagic));
+            std::size_t gene_off = sizeof(kChunkGeneMagic);
+            const std::int32_t gene_version = kChunkGeneVersion;
+            std::memcpy(gene_header.data() + gene_off, &gene_version, sizeof(gene_version));
+            gene_off += sizeof(gene_version);
+            std::memcpy(gene_header.data() + gene_off, &o.n_rows, sizeof(o.n_rows));
+            o.gene_file.seekp(0);
+            o.gene_file.write(gene_header.data(),
+                              static_cast<std::streamsize>(gene_header.size()));
+            o.gene_file.close();
+            if (!o.gene_file) {
+                throw std::runtime_error("chunk store: cannot write '" +
+                                         chunk_gene_path(dir, k) + "'");
+            }
+        }
         std::error_code size_ec;
         const auto bytes = fs::file_size(fs::path(dir) / chunk_file_name(k), size_ec);
-        if (!size_ec) scratch += static_cast<std::int64_t>(bytes);
+        std::error_code gene_ec;
+        const auto gene_bytes = fs::file_size(chunk_gene_path(dir, k), gene_ec);
+        const std::int64_t chunk_scratch =
+            (size_ec ? 0 : static_cast<std::int64_t>(bytes)) +
+            (gene_ec ? 0 : static_cast<std::int64_t>(gene_bytes));
+        scratch += chunk_scratch;
         meta.chunks[static_cast<std::size_t>(k - 1)].core_rows = o.n_core;
         meta.chunks[static_cast<std::size_t>(k - 1)].halo_rows = o.n_rows - o.n_core;
-        meta.chunks[static_cast<std::size_t>(k - 1)].scratch_bytes =
-            size_ec ? 0 : static_cast<std::int64_t>(bytes);
+        meta.chunks[static_cast<std::size_t>(k - 1)].scratch_bytes = chunk_scratch;
     }
     meta.n_molecules = std::accumulate(meta.chunks.begin(), meta.chunks.end(), std::int64_t{0},
         [](std::int64_t s, const ChunkStoreChunk& c) { return s + c.core_rows + c.halo_rows; });

@@ -789,6 +789,18 @@ private:
 /// chunk-*.mol files) when it is a chunk store; leaves other files alone.
 void remove_chunk_store(const std::string& dir);
 
+/// `chunk-<id>.gene`: the store's gene column, one int32 per row in the same
+/// order as the `.mol` records. The readers that need only the gene of every
+/// row (the count-matrix rebuild) read this 4 B/row file instead of the whole
+/// record.
+std::string chunk_gene_path(const std::string& dir, int chunk_id);
+
+/// The gene side file's fixed header: 12-byte magic, int32 version, int64
+/// rows (the store's row count, which the readers validate).
+extern const char kChunkGeneMagic[12];
+constexpr std::int64_t kChunkGeneHeaderBytes = 24;
+constexpr std::int32_t kChunkGeneVersion = 1;
+
 /// The estimated scratch bytes of a plan: every core and halo row of the
 /// conservative grid halo at `record_bytes`, plus a header per chunk.
 std::int64_t estimated_scratch_bytes(const ChunkPlan& plan, std::int64_t record_bytes);

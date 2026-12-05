@@ -784,6 +784,37 @@ void store_case(const TempDir& dir, const Table& t, bool parquet,
     for (const auto& c : store.meta().chunks) {
         const MoleculeData chunk = store.load_chunk(c.id);
         expect_same_molecules(chunk, restrict_by_rows(all, chunk.input_row));
+        // The gene side file: the store's gene column, one int32 per row in
+        // the store's row order (the count-matrix rebuild reads this instead
+        // of the whole record).
+        {
+            const std::string gene_path = chunk_gene_path(store_dir, c.id);
+            std::ifstream gene_in(gene_path, std::ios::binary);
+            ASSERT_TRUE(gene_in) << gene_path;
+            std::array<char, kChunkGeneHeaderBytes> header{};
+            gene_in.read(header.data(), static_cast<std::streamsize>(header.size()));
+            ASSERT_TRUE(gene_in);
+            EXPECT_EQ(std::memcmp(header.data(), kChunkGeneMagic, sizeof(kChunkGeneMagic)), 0);
+            std::int32_t version = 0;
+            std::int64_t rows = 0;
+            std::memcpy(&version, header.data() + sizeof(kChunkGeneMagic), sizeof(version));
+            std::memcpy(&rows, header.data() + sizeof(kChunkGeneMagic) + sizeof(version),
+                        sizeof(rows));
+            EXPECT_EQ(version, kChunkGeneVersion);
+            EXPECT_EQ(rows, chunk.n_molecules());
+            EXPECT_EQ(std::filesystem::file_size(gene_path),
+                      static_cast<std::uintmax_t>(kChunkGeneHeaderBytes) +
+                          static_cast<std::uintmax_t>(chunk.n_molecules()) * sizeof(std::int32_t));
+            for (std::int64_t i = 0; i < chunk.n_molecules(); ++i) {
+                std::int32_t gene = 0;
+                gene_in.read(reinterpret_cast<char*>(&gene), sizeof(gene));
+                ASSERT_TRUE(gene_in) << "the gene side file is truncated at row " << i;
+                EXPECT_EQ(gene, chunk.gene[static_cast<std::size_t>(i)]) << i;
+            }
+            std::int32_t extra = 0;
+            gene_in.read(reinterpret_cast<char*>(&extra), sizeof(extra));
+            EXPECT_FALSE(gene_in) << "the gene side file has more rows than the store";
+        }
         store.load_flags(c.id, &core);
         ASSERT_EQ(core.size(), static_cast<std::size_t>(c.core_rows + c.halo_rows));
         for (std::size_t i = 0; i < core.size(); ++i) {

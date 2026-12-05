@@ -796,6 +796,59 @@ private:
     std::size_t size_ = 0;
 };
 
+/// A buffered stream of the int32 genes of one `chunk-<id>.gene` file: the
+/// store's gene column in the store's row order.
+class GeneStream {
+public:
+    explicit GeneStream(const std::string& path) {
+        in_.open(path, std::ios::binary);
+        if (!in_) throw std::runtime_error("chunk finalize: no '" + path + "'");
+        std::array<char, kChunkGeneHeaderBytes> header{};
+        in_.read(header.data(), static_cast<std::streamsize>(header.size()));
+        std::int32_t version = 0;
+        std::memcpy(&version, header.data() + sizeof(kChunkGeneMagic), sizeof(version));
+        std::memcpy(&rows_, header.data() + sizeof(kChunkGeneMagic) + sizeof(version),
+                    sizeof(rows_));
+        if (!in_ || std::memcmp(header.data(), kChunkGeneMagic, sizeof(kChunkGeneMagic)) != 0 ||
+            version != kChunkGeneVersion || rows_ < 0) {
+            throw std::runtime_error("chunk finalize: '" + path +
+                                     "' is not a gene side file");
+        }
+        buffer_.resize(kBlock);
+    }
+    /// The next gene, or false after the last row (the row count is the
+    /// header's).
+    bool next(std::int32_t* gene) {
+        if (at_ >= size_) {
+            if (read_ >= rows_) return false;
+            fill();
+        }
+        *gene = buffer_[at_++];
+        return true;
+    }
+    std::int64_t rows() const { return rows_; }
+
+private:
+    void fill() {
+        const std::size_t want = static_cast<std::size_t>(std::min<std::int64_t>(
+            static_cast<std::int64_t>(kBlock), rows_ - read_));
+        in_.read(reinterpret_cast<char*>(buffer_.data()),
+                 static_cast<std::streamsize>(want * sizeof(std::int32_t)));
+        size_ = static_cast<std::size_t>(in_.gcount()) / sizeof(std::int32_t);
+        at_ = 0;
+        read_ += static_cast<std::int64_t>(size_);
+        if (size_ == 0) throw std::runtime_error("chunk finalize: a .gene file is truncated");
+    }
+
+    static constexpr std::size_t kBlock = 1 << 18;
+    std::ifstream in_;
+    std::vector<std::int32_t> buffer_;
+    std::int64_t rows_ = 0;
+    std::int64_t read_ = 0;
+    std::size_t at_ = 0;
+    std::size_t size_ = 0;
+};
+
 /// The core rows of every chunk of a piece in input row order.
 class MoleculeTableStream {
 public:
@@ -1375,14 +1428,15 @@ private:
             std::vector<std::vector<std::pair<std::int32_t, float>>> counts(
                 static_cast<std::size_t>(range.n_cells));
             FinStream fin(chunk_fin_path(dir_, range.chunk_id), stitch_fingerprint_);
-            ChunkRowStream store(
-                (fs::path(dir_) / ("chunk-" + std::to_string(range.chunk_id) + ".mol")).string());
+            // The gene column of the store, not the whole 49 B record: this
+            // rebuild needs nothing else from it.
+            GeneStream genes(chunk_gene_path(dir_, range.chunk_id));
             const std::int32_t first = range.first_cell;
             const std::int32_t last = range.first_cell + range.n_cells - 1;
-            while (store.next()) {
+            std::int32_t gene = 0;
+            while (genes.next(&gene)) {
                 const std::int32_t cell = fin.next();
                 if (cell < first || cell > last) continue;
-                const int gene = store.row().gene;
                 if (gene > 0 && gene <= n_genes_) {
                     counts[static_cast<std::size_t>(cell - first)].emplace_back(gene - 1, 1.0f);
                 }

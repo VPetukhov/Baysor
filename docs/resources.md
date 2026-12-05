@@ -624,7 +624,10 @@ stay independent.
   to `chunk-<id>.mol`: coordinates, the global gene id of the piece's gene
   list, the prior label, the 1-based input row, a core/halo flag, the
   transcript id and the `confidence`, `cluster` and `nuclei_probs` columns
-  when the input has them. The gene and prior tables are built per piece
+  when the input has them. Next to the records, `chunk-<id>.gene` holds the
+  store's gene column, one 32-bit id per row in the store's row order: the
+  count matrix is rebuilt from the store, and it needs only that column, not
+  the whole record. The gene and prior tables are built per piece
   exactly as the monolith loader builds them (`--min-molecules-per-gene`,
   `--exclude-genes`, `min_molecules_per_segment`, the CSV/Parquet/Atera
   prior numbering), so loading a chunk gives a `MoleculeData` equal to the
