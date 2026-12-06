@@ -439,8 +439,13 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
         }
         if (!insets.empty()) ctl += "<div class=\"grp\"><label><input type=\"checkbox\" data-g=\"boxes\" checked> inset boxes</label></div>";
         {
+            // A sampled chunked report has only its inset windows' outlines;
+            // the whole-tissue overview must not show them as if complete.
             bool outlines_on = false;
-            if (outline_layer_state(c.polys, c.overview, outlines_on)) ctl += outline_toggle(outlines_on);
+            if (!c.in.polygon_loader &&
+                outline_layer_state(c.polys, c.overview, outlines_on)) {
+                ctl += outline_toggle(outlines_on);
+            }
         }
         ctl += "</div>";
         overview_fig = ctl;
@@ -690,7 +695,8 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
             "Each map is the smoothed density of one gene, switched by the chips or the thumbnails. A good map "
             "follows the tissue architecture and agrees with the overview. Dots or empty holes mean the gene is too "
             "sparse for this bandwidth; straight edges mean tiles or bins.",
-            map_viewer("ds-genev", gw, glayers, {}, c.st.map_tile, &c.polys),
+            map_viewer("ds-genev", gw, glayers, {}, c.st.map_tile,
+                       c.in.polygon_loader ? nullptr : &c.polys),
             "Genes are ranked by the chi-square of their counts in ≥ 16 µm bins against the total molecule "
             "density, minus its Poisson expectation; genes whose map correlates above 0.85 with one already shown "
             "are skipped. Gaussian kernel density, h = " + fmt("%.2f", hg) + " µm, " + fmt("%.2f", pg) +
@@ -735,7 +741,8 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
                 "Each map is the share of one molecule cluster among the assigned molecules, yellow where that "
                 "cluster dominates. Clusters should form contiguous regions about a cell wide or larger. A speckled "
                 "mix means noisy clustering; a cluster that follows only tissue edges is an artifact.",
-                map_viewer("ds-clusterv", gw, clayers, {}, c.st.map_tile, &c.polys),
+                map_viewer("ds-clusterv", gw, clayers, {}, c.st.map_tile,
+                           c.in.polygon_loader ? nullptr : &c.polys),
                 "Kernel share, h = " + fmt("%.2f", hc) + " µm; grey means fewer than " +
                     fmt("%.0f", kMinMolNeff) + " assigned molecules in the kernel. The <a href=\"#qc-maps\">QC maps</a> "
                     "tab's Dominant cluster map shows the winning cluster at each spot instead.",

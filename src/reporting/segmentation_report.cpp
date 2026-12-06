@@ -482,7 +482,8 @@ ReportSections segmentation_report_sections(Context& c, const QcPlan& plan) {
             "Each map shows one QC quantity as colour, where yellow is always the worse end. A good run has few "
             "yellow patches, and the same spot is not bad on several maps at once. Where the maps agree on a yellow "
             "patch, compare the quantities there and check the <a href=\"#ds-overview\">Overview</a> to see why.",
-            map_viewer("qc-mapv", mr.win, layers, supports, c.st.map_tile, &c.polys),
+            map_viewer("qc-mapv", mr.win, layers, supports, c.st.map_tile,
+                       c.in.polygon_loader ? nullptr : &c.polys),
             maps_note,
             "tap or hover for values; chips or thumbnails switch the map; drag to pan, scroll or pinch to zoom.");
     }
