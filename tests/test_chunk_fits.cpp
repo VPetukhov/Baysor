@@ -1873,7 +1873,9 @@ TEST(ChunkFits, InMemoryDecisionFollowsTheLimitNotTheHost) {
             const bool on_roomy = decide_probabilities_in_memory(-1, bytes, reserve, limit, &roomy);
             EXPECT_EQ(on_tight, on_roomy)
                 << bytes << " + " << reserve << " under " << limit;
-            EXPECT_EQ(on_tight, bytes + reserve <= limit);
+            // A resident intermediate may not take more than a quarter
+            // of the limit (the per-chunk stages need the rest).
+            EXPECT_EQ(on_tight, bytes + reserve <= limit && bytes <= limit / 4);
         }
     }
     // Without a limit (only an explicit --chunk-size): half of the machine's
