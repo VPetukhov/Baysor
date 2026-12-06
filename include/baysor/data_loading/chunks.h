@@ -137,14 +137,14 @@ struct PieceWideStageModel {
 };
 inline constexpr std::array<PieceWideStageModel, 8> kPieceWideStageModels = {{
     // stage, floor, base, per piece row, per cell, per gene^2
-    {"store", 2.10 * kChunkModelGiB, 0.10 * kChunkModelGiB, 2.0, 0.0},
+    {"store", 2.40 * kChunkModelGiB, 0.10 * kChunkModelGiB, 2.0, 0.0},
     {"report", 0.00 * kChunkModelGiB, 0.15 * kChunkModelGiB, 380.0, 400.0},
-    {"stitch", 0.30 * kChunkModelGiB, 0.10 * kChunkModelGiB, 2.0, 300.0},
-    {"cell stats", 0.30 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 900.0},
-    {"count matrices", 0.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 700.0},
-    {"molecule table", 0.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 700.0},
-    {"polygons", 0.50 * kChunkModelGiB, 0.40 * kChunkModelGiB, 2.0, 1400.0},
-    {"merge: pieces", 0.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 700.0},
+    {"stitch", 0.80 * kChunkModelGiB, 0.10 * kChunkModelGiB, 2.0, 300.0},
+    {"cell stats", 0.75 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 900.0},
+    {"count matrices", 1.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 700.0},
+    {"molecule table", 1.30 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 700.0},
+    {"polygons", 1.30 * kChunkModelGiB, 0.40 * kChunkModelGiB, 2.0, 1400.0},
+    {"merge: pieces", 1.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 700.0},
 }};
 
 /// The predicted peak of one stage for a chunk of `rows` core + halo rows and
