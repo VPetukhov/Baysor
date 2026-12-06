@@ -415,26 +415,28 @@ static ChunkPreparation prepare_chunks(
     // every piece's mass for plan_chunks() to plan it; the planner returns no
     // cut, so the piece stays a single chunk.
     SingleChunkPlanner single_chunk_planner;
-    const std::int64_t core_cap = chunk_core_cap_from_options(opts.chunks);
-    const std::int64_t row_cap = chunk_row_cap(static_cast<double>(opts.chunks.memory_limit));
+    // The cap has a per-cell term (the segmentation and the finalisation hold
+    // state per initial cell), so it needs the piece's initial cells per
+    // molecule. That comes from the tables pass (the same `piece_n_cells_init`
+    // the fits use). Until then, gate the scan with the largest cell count any
+    // piece can have: `n_cells_init` is at most 2 x molecules / -m, so a piece
+    // below the cap at that bound cannot need chunking.
+    const std::int64_t option_core_cap = chunk_core_cap_from_options(opts.chunks);
+    const double max_cells_per_row =
+        2.0 / static_cast<double>(std::max(opts.molecules.min_molecules_per_cell, 3));
     const bool exact_balance = opts.chunks.exact_balance || opts.chunks.target >= 1.0;
-    const std::int64_t target = exact_balance
-        ? 0
-        : std::max<std::int64_t>(
-              1, static_cast<std::int64_t>(std::llround(
-                     opts.chunks.target * static_cast<double>(core_cap))));
-    std::int64_t plan_budget = core_cap;
-    std::int64_t plan_target = target;
-    std::int64_t plan_row_cap = row_cap;
+    std::int64_t plan_budget = opts.chunks.molecules > 0
+        ? option_core_cap
+        : chunk_core_cap(static_cast<double>(opts.chunks.memory_limit), kChunkHaloReserve,
+                         max_cells_per_row, tissue.n_dims, tissue.n_genes);
+    std::int64_t plan_row_cap = 0;
     const ChunkCutPlanner* planner = nullptr;
     if (opts.chunks.force_single) {
         const std::int64_t smallest = smallest_component_mass(tissue.plan_grid);
         plan_budget = std::max<std::int64_t>(1, smallest - 1);
-        plan_target = 0;
-        plan_row_cap = 0;
         planner = &single_chunk_planner;
     }
-    const std::vector<int> above = components_above_budget(tissue.plan_grid, plan_budget);
+    std::vector<int> above = components_above_budget(tissue.plan_grid, plan_budget);
     if (above.empty()) return out;
     out.needed = true;
     if (opts.prior.type == PriorInputType::Image || opts.prior.type == PriorInputType::Boundary) {
@@ -496,6 +498,89 @@ static ChunkPreparation prepare_chunks(
             "--scale, a --global-params file with a scale, or a column prior (the scale is then "
             "estimated from the prior segments).");
     }
+    // The initial cells per core molecule of the chunked pieces: the planner's
+    // per-cell term. The fits compute the piece's `n_cells_init` from the prior
+    // counts (or the CLI default without a prior column) and give every chunk
+    // its share by row count, so the piece's ratio bounds every chunk's.
+    std::int64_t above_mass = 0;
+    std::vector<std::int64_t> above_masses;
+    for (int c : above) {
+        std::int64_t mass = 0;
+        for (std::size_t b = 0; b < tissue.plan_grid.mass.size(); ++b) {
+            if (tissue.plan_grid.component[b] == c) mass += tissue.plan_grid.mass[b];
+        }
+        above_masses.push_back(mass);
+        above_mass += mass;
+    }
+    double cells_per_row = 0.0;
+    for (std::size_t ci = 0; ci < above.size(); ++ci) {
+        const int c = above[ci];
+        const std::int64_t mass = above_masses[ci];
+        if (mass <= 0) continue;
+        std::vector<std::int64_t> prior_counts;
+        bool has_counts = false;
+        for (const auto& t : out.tables) {
+            if (t.component != c) continue;
+            prior_counts = t.prior_counts;
+            has_counts = !prior_counts.empty();
+        }
+        if (has_counts) {
+            // The tables pass counts the unassigned rows once for the whole
+            // input (they carry no prior label to split by); the piece's share
+            // is proportional to its molecules. The fits' piece_n_cells_init
+            // reads the same number from the stored rows.
+            if (prior_counts.empty()) prior_counts.push_back(0);
+            prior_counts[0] = above_mass > 0
+                ? static_cast<std::int64_t>(std::llround(
+                      static_cast<double>(out.table_info.unassigned_prior_rows) *
+                      static_cast<double>(mass) / static_cast<double>(above_mass)))
+                : 0;
+        }
+        const int cells = has_counts
+            ? piece_n_cells_init(mass, prior_counts, opts.molecules.min_molecules_per_cell)
+            : default_param_value("n_cells_init", opts.molecules.min_molecules_per_cell, mass);
+        const double ratio = static_cast<double>(cells) / static_cast<double>(mass);
+        if (ratio > cells_per_row) {
+            cells_per_row = ratio;
+            const std::int64_t active = has_counts ? static_cast<std::int64_t>(std::count_if(
+                prior_counts.begin() + std::min<std::size_t>(1, prior_counts.size()),
+                prior_counts.end(), [](std::int64_t n) { return n > 0; })) : 0;
+            spdlog::info("Chunk plan: piece {} has {} molecules and {} initial cells ({:.4f} per "
+                         "molecule{}).", c, format_count(mass), format_count(cells), ratio,
+                         has_counts ? ", " + format_count(active) + " prior label(s), " +
+                                          format_count(prior_counts.empty() ? 0 : prior_counts[0]) +
+                                          " unassigned molecules"
+                                    : ", the CLI default without a prior column");
+        }
+    }
+    std::int64_t core_cap = option_core_cap;
+    std::int64_t row_cap = chunk_row_cap(static_cast<double>(opts.chunks.memory_limit),
+                                         cells_per_row, tissue.n_dims, tissue.n_genes);
+    if (!opts.chunks.force_single) {
+        // An explicit --chunk-size is the user's core budget; otherwise the
+        // limit's cap, with the per-cell term, is.
+        if (opts.chunks.molecules <= 0) {
+            core_cap = chunk_core_cap(static_cast<double>(opts.chunks.memory_limit),
+                                      kChunkHaloReserve, cells_per_row, tissue.n_dims,
+                                      tissue.n_genes);
+        }
+        plan_budget = core_cap;
+        plan_row_cap = row_cap;
+        const std::vector<int> still_above = components_above_budget(tissue.plan_grid, plan_budget);
+        if (still_above.empty()) {
+            // The per-cell term brought the cap above every piece: it fits the
+            // limit as it is.
+            out.needed = false;
+            return out;
+        }
+        above = still_above;
+    }
+    const std::int64_t target = exact_balance
+        ? 0
+        : std::max<std::int64_t>(
+              1, static_cast<std::int64_t>(std::llround(
+                     opts.chunks.target * static_cast<double>(core_cap))));
+    const std::int64_t plan_target = opts.chunks.force_single ? 0 : target;
     ChunkParams params;
     params.molecule_budget = plan_budget;
     params.target_molecules = plan_target;
@@ -511,14 +596,18 @@ static ChunkPreparation prepare_chunks(
     params.seam = opts.chunks.planner != "shape";
     params.prior_cells = opts.chunks.prior_cells;
     if (!opts.chunks.force_single) {
-        const ChunkStageModel& binding = chunk_peak_stage(row_cap);
+        const std::int64_t cap_cells = static_cast<std::int64_t>(
+            std::ceil(cells_per_row * static_cast<double>(row_cap)));
+        const ChunkStageModel& binding =
+            chunk_peak_stage(row_cap, cap_cells, tissue.n_dims, tissue.n_genes);
         spdlog::info(
-            "Chunk cap: memory limit {} -> {} rows of a chunk (the {} stage: {} + {:.0f} B per "
-            "row, the largest per-chunk stage), core cap {} ({}% halo reserve){}.",
+            "Chunk cap: memory limit {} -> {} rows of a chunk ({:.4f} initial cells per "
+            "molecule; the {} stage: {} + {:.0f} B per row + {:.0f} B per initial cell, the "
+            "largest per-chunk stage), core cap {} ({}% halo reserve){}.",
             format_bytes(static_cast<double>(opts.chunks.memory_limit)),
-            format_count(row_cap), binding.stage, format_bytes(binding.base_bytes),
-            binding.bytes_per_row, format_count(core_cap),
-            static_cast<int>(std::llround(100.0 * kChunkHaloReserve)),
+            format_count(row_cap), cells_per_row, binding.stage,
+            format_bytes(binding.base_bytes), binding.bytes_per_row, binding.bytes_per_cell,
+            format_count(core_cap), static_cast<int>(std::llround(100.0 * kChunkHaloReserve)),
             exact_balance ? ", exact balance (minimal chunk count)"
                           : ", soft target " + format_count(plan_target) + " molecules");
     }
@@ -570,11 +659,10 @@ static ChunkPreparation prepare_chunks(
         t.y_min = (static_cast<double>(tissue.plan_grid.origin_y + j0)) * tissue.plan_grid.bin_um;
         t.y_max = (static_cast<double>(tissue.plan_grid.origin_y + j1)) * tissue.plan_grid.bin_um;
     }
-    // The peak of every chunk by the chunk model (core + halo rows).
-    for (auto& chunk : out.plan.chunks) {
-        chunk.predicted_peak_bytes = chunk_peak_bytes(std::max<std::int64_t>(
-            1, chunk.core_molecules + chunk.halo_molecules));
-    }
+    // The peak of every chunk by the chunk model: the chunk's share of the
+    // piece's initial cells and the binding stage (core + halo rows).
+    predict_chunk_peaks(out.plan, tissue.n_genes, tissue.n_dims, n_threads, ncv_colors, plot,
+                        opts.segmentation, cells_per_row);
     if (log_table) {
         spdlog::info("{}", chunk_summary(out.plan));
         const std::string prior_line = chunk_prior_cells_summary(out.plan);
@@ -2318,27 +2406,28 @@ static int run_split(
 /// pieces are written per piece into components/<id>/ and merged like a split
 /// run. `--resume` restarts at the last completed step (finished chunks are
 /// not segmented again, a finished stitch and finalisation are kept).
-/// The process's high-water RSS (`VmHWM`), 0 when it cannot be read.
-static std::int64_t vm_hwm_bytes() {
-    std::ifstream in("/proc/self/status");
-    std::string line;
-    while (std::getline(in, line)) {
-        if (line.rfind("VmHWM:", 0) != 0) continue;
-        std::istringstream values(line.substr(6));
-        std::int64_t kb = 0;
-        values >> kb;
-        return kb * 1024;
-    }
-    return 0;
-}
+/// The run's true process peak (see `process_peak_rss_bytes`): the largest RSS
+/// the process reached, including the peaks a stage reset cleared. A chunked
+/// run's summary, log line and report state this, not the reset VmHWM.
+static std::int64_t run_peak_rss_bytes() { return process_peak_rss_bytes(); }
 
-/// Reset the kernel's high-water RSS to the current RSS (Linux >= 4.0), so
-/// that `vm_hwm_bytes()` measures one stage.
-static bool reset_high_water_rss() {
-    std::ofstream clear("/proc/self/clear_refs");
-    if (!clear) return false;
-    clear << "5";
-    return static_cast<bool>(clear);
+/// The most sample rows the report keeps, whatever the limit.
+constexpr std::int64_t kReportSampleCap = 6'000'000;
+/// The least, so that a tight limit still reports the data (the cell and
+/// polygon parts are streamed and do not grow with the sample).
+constexpr std::int64_t kReportSampleFloor = 500'000;
+
+/// The report sample stride for a plan whose pieces hold `cells` initial cells:
+/// the report stage's model (its fixed block, its measured per-sample-row cost
+/// and its per-cell cost) against the memory limit. The stride is the number of
+/// rows one sample row stands for.
+static std::int64_t report_sample_stride_for(double memory_limit, std::int64_t core_molecules,
+                                             std::int64_t cells, std::int64_t n_genes = 0) {
+    const std::int64_t budget = memory_limit > 0
+        ? report_sample_row_budget(memory_limit, cells, n_genes) : kReportSampleCap;
+    const std::int64_t cap = std::max<std::int64_t>(
+        kReportSampleFloor, std::min(kReportSampleCap, budget > 0 ? budget : 0));
+    return core_molecules <= cap ? 1 : (core_molecules + cap - 1) / cap;
 }
 
 static int run_chunked_run(
@@ -2448,24 +2537,41 @@ static int run_chunked_run(
     }
     write_chunk_fits_json(scratch_dir, fits);
 
+    // The NCV manifold's UMAP sample molecules (input rows) always go into the
+    // report sample: the panel draws them, and a one-in-K sample would drop 99 %
+    // of them.
+    std::vector<std::int64_t> report_extra_rows;
+    for (const auto& fit : fits) {
+        if (!fit.params.ncv) continue;
+        report_extra_rows.insert(report_extra_rows.end(), fit.params.ncv->sample_ids.begin(),
+                                 fit.params.ncv->sample_ids.end());
+    }
+    std::sort(report_extra_rows.begin(), report_extra_rows.end());
+    report_extra_rows.erase(std::unique(report_extra_rows.begin(), report_extra_rows.end()),
+                            report_extra_rows.end());
+
     // The report sample: a chunked run keeps one in K core rows, bounded by
-    // the report's memory budget (a sample row costs about 400 B through the
-    // report stage: the summary, the molecule table, the assignments and the
-    // colours). A one-chunk piece writes every molecule through its
-    // finalisation, so its report is the monolith's exactly.
-    constexpr std::int64_t kReportSampleCap = 6'000'000;
+    // the report's model (its fixed block, the measured per-sample-row cost and
+    // the per-cell cost of the streamed cell table and outlines; see
+    // kPieceWideStageModels). The cell count is the plan's predicted initial
+    // cells, which bounds the kept cells. A one-chunk piece writes every
+    // molecule through its finalisation, so its report is the monolith's.
     std::int64_t total_core_molecules = 0;
     for (const auto& chunk : store.chunks) total_core_molecules += chunk.core_rows;
-    const std::int64_t report_sample_budget =
-        opts.chunks.memory_limit > (512LL << 20)
-            ? (opts.chunks.memory_limit - (512LL << 20)) / 400
-            : 1'000'000;
-    const std::int64_t report_sample_cap =
-        std::max<std::int64_t>(500'000, std::min(kReportSampleCap, report_sample_budget));
-    const std::int64_t report_sample_stride =
-        total_core_molecules <= report_sample_cap
-            ? 1
-            : (total_core_molecules + report_sample_cap - 1) / report_sample_cap;
+    std::int64_t planned_cells = 0;
+    for (const auto& chunk : chunk_work.plan.chunks) planned_cells += chunk.predicted_cells_init;
+    const std::int64_t report_sample_stride = report_sample_stride_for(
+        static_cast<double>(opts.chunks.memory_limit), total_core_molecules, planned_cells,
+        tissue.n_genes);
+    if (report_sample_stride > 1) {
+        spdlog::info("Report sample: one in {} core rows ({} initial cells predicted, report model "
+                     "{}, limit {}).", report_sample_stride, format_count(planned_cells),
+                     format_bytes(static_cast<double>(piece_wide_stage_peak_bytes(
+                         piece_wide_stage_model("report"),
+                         (total_core_molecules + report_sample_stride - 1) / report_sample_stride,
+                         planned_cells, tissue.n_genes))),
+                     format_bytes(static_cast<double>(opts.chunks.memory_limit)));
+    }
 
     // Every piece: segment its chunks, stitch them, finalise and write its
     // outputs.
@@ -2542,6 +2648,7 @@ static int run_chunked_run(
         fin_opts.resume = resume;
         fin_opts.plot = args.plot;
         fin_opts.report_sample_stride = report_sample_stride;
+        fin_opts.report_extra_rows = &report_extra_rows;
         fin_opts.paths = run.paths;
         const ChunkFinalizeResult fin = finalize_chunks(scratch_dir, c, fin_opts);
         run.summary.n_molecules = fin.molecules;
@@ -2560,7 +2667,7 @@ static int run_chunked_run(
         run.exit_code = fin.n_optional_failures > 0 ? kExitCompletedWithErrors : 0;
         total_cells += fin.n_cells;
         spdlog::info("Piece {}/{}: stitch and finalisation process peak RSS {}.", c, n_components,
-                     format_bytes(static_cast<double>(vm_hwm_bytes())));
+                     format_bytes(static_cast<double>(run_peak_rss_bytes())));
         spdlog::info("Piece {}/{}: {} molecules, {} cells ({} noise), stitch: {} cells from {} "
                      "versions ({} matched pairs, {} translated, {} orphaned of which {} rescued, "
                      "{} left unassigned); {}s.", c, n_components, format_count(fin.molecules),
@@ -2593,7 +2700,7 @@ static int run_chunked_run(
         // finalisation's freed pages are returned first, so the stage does
         // not inherit its peak.
         release_free_heap();
-        reset_high_water_rss();
+        reset_process_high_water_rss();
         MemoryStage report_stage("report", 0, 0, total_core_molecules);
         try {
             ChunkedReportInputs ri;
@@ -2610,6 +2717,7 @@ static int run_chunked_run(
             ri.shared_parameters = opts.chunks.shared_parameters;
             ri.memory_limit = opts.chunks.memory_limit;
             ri.sample_stride = report_sample_stride;
+            ri.peak_rss_bytes = run_peak_rss_bytes();
             ri.notes = chunk_work.plan.notes;
             ri.polygon_style = parse_polygon_style(opts.plotting.polygon_style);
             for (const auto& note : store.notes) ri.notes.push_back(note);
@@ -2625,12 +2733,24 @@ static int run_chunked_run(
                 offset += run.summary.max_cell_label;
             }
             const ChunkedReportOutputs reports = generate_chunked_reports(ri);
-            write_report_file(out_paths.report, reports.html, "report");
+            // The report's split section states the run's true process peak;
+            // the value is only known after the report stage ends, so the
+            // generated page carries a token that is filled in here.
+            report_stage.end();
+            std::string html = reports.html;
+            const std::string peak_token = "<!--run-peak-->";
+            const std::string peak = format_bytes(static_cast<double>(run_peak_rss_bytes()));
+            for (std::size_t at = html.find(peak_token); at != std::string::npos;
+                 at = html.find(peak_token, at + peak.size())) {
+                html.replace(at, peak_token.size(), peak);
+            }
+            write_report_file(out_paths.report, html, "report");
             spdlog::info("HTML reports generated in {:.1f} s ({} of {} molecules in the report "
                          "sample).", reports.seconds, format_count(static_cast<std::int64_t>(
                              reports.sample_rows)), format_count(reports.total_molecules));
-            report_stage.end();
-            spdlog::info("Report stage peak RSS {}.", format_bytes(static_cast<double>(vm_hwm_bytes())));
+            spdlog::info("Report stage peak RSS {} (run peak so far {}).",
+                         format_bytes(static_cast<double>(process_high_water_rss_bytes())),
+                         format_bytes(static_cast<double>(run_peak_rss_bytes())));
         } catch (const std::exception& e) {
             report_failed = true;
             spdlog::error("The HTML reports are not written: {}", e.what());
@@ -2643,10 +2763,16 @@ static int run_chunked_run(
     } else {
         // One piece: its outputs are the top-level files.
         write_run_info(out_paths.run_info, cli_cmd, n_threads, coordinates, opts.prior,
-                       {{"chunks", chunks}});
+                       {{"chunks", chunks},
+                        {"peak_rss_bytes", run_peak_rss_bytes()}});
         spdlog::info("Results of the piece saved to '{}' in {} style ({} cells).", args.output,
                      to_string(args.output_style), format_count(total_cells));
     }
+    // The true peak of the whole process: every stage was measured with the
+    // trace's VmHWM resets, which forget the earlier peaks, so this line (and
+    // run_info.json) is the run's own answer, not a stage's.
+    spdlog::info("Run peak RSS {} (true process peak, report and merges included).",
+                 format_bytes(static_cast<double>(run_peak_rss_bytes())));
     set_stage("finishing");
     if (!opts.chunks.keep_scratch) {
         remove_chunk_segments(scratch_dir);
@@ -2703,10 +2829,10 @@ int cmd_run(
                                               n_threads);
     }
     std::optional<ChunkPreparation> chunk_work;
-    if (components && opts.chunks.enabled &&
-            (opts.chunks.force_single ||
-             chunking_needed(components->plan_grid,
-                             chunk_core_cap_from_options(opts.chunks)))) {
+    if (components && opts.chunks.enabled) {
+        // prepare_chunks decides whether any piece is above the cap (itself
+        // depends on the piece's initial cells per molecule, which the tables
+        // pass supplies); a dataset below it runs as before.
         set_stage("planning the chunks");
         chunk_work = prepare_chunks(*components, coordinates, opts, n_threads,
                                      /*need_tables=*/true, !args.skip_ncv_color, args.plot);
@@ -2872,9 +2998,7 @@ static int dry_run(
         n_threads, !args.skip_ncv_color, args.plot, opts.segmentation);
     // A run that will be chunked gets its verdict from the chunk plan below:
     // the monolith peak (and its "crop" advice) says nothing about it.
-    const bool chunk_plan_attempt = components && opts.chunks.enabled &&
-        (opts.chunks.force_single ||
-         chunking_needed(plan_grid, chunk_core_cap_from_options(opts.chunks)));
+    const bool chunk_plan_attempt = components && opts.chunks.enabled;
     std::cout << format_estimate_report(estimate, /*verdict=*/!chunk_plan_attempt);
     if (components) {
         const ComponentPeaks peaks = component_peaks(*components, summary, n_threads,
@@ -2905,6 +3029,18 @@ static int dry_run(
                 const std::string prior_line = chunk_prior_cells_summary(chunks.plan);
                 if (!prior_line.empty()) std::cout << prior_line << "\n";
                 for (const auto& line : format_chunk_table(chunks.plan)) std::cout << line << "\n";
+                {
+                    std::int64_t piece_cells = 0;
+                    for (const auto& c : chunks.plan.chunks) piece_cells += c.predicted_cells_init;
+                    const std::int64_t core = chunks.plan.chunked_molecules();
+                    const std::int64_t stride = report_sample_stride_for(
+                        static_cast<double>(opts.chunks.memory_limit), core, piece_cells,
+                        summary.n_genes);
+                    const std::int64_t sample = (core + stride - 1) / stride;
+                    std::cout << chunk_piece_wide_summary(core, piece_cells, sample,
+                                                          summary.n_genes)
+                              << "\n";
+                }
                 // Every scratch file a chunked run writes (the store with its
                 // gene side file, the phase-1 and fit files, the segmentation
                 // and the finalisation streams): the same estimate the store's

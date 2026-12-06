@@ -30,6 +30,7 @@
 
 #include "baysor/data_loading/chunks.h"
 #include "baysor/processing/global_params.h"
+#include "baysor/utils/resource_estimate.h"
 
 #include <Eigen/Sparse>
 
@@ -236,9 +237,10 @@ struct ChunkFitOptions {
     int noise_graphs_in_memory = -1;
     /// Bytes that must stay free for the rest of the fit when deciding.
     std::int64_t memory_reserve_bytes = 0;
-    /// The run's `--memory-limit` (0 = none): the probabilities are kept in
-    /// memory only when they and the reserve fit within it as well as within
-    /// half of the memory the machine has available.
+    /// The run's `--memory-limit` (0 = none). With a limit the automatic
+    /// in-memory/file decisions are made from the limit alone (`bytes +
+    /// reserve <= limit`), so the same plan chooses the same mode on every
+    /// machine; without one they use half of the memory available.
     std::int64_t memory_limit_bytes = 0;
     /// Keep the E-step probability files after the fit (they are scratch).
     bool keep_probabilities = false;
@@ -367,6 +369,18 @@ void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkCompon
 /// parameters of a store; the store's own `chunk-*.mol` and `chunks.json` are
 /// left to remove_chunk_store(). Used when a run discards its scratch.
 void remove_chunk_fit_files(const std::string& dir);
+
+/// Whether a shared fit keeps its per-row intermediate (the posteriors, the
+/// MRF probabilities, a graph cache) in memory or in files. `mode` is the
+/// option: 1 always memory, 0 always files, -1 automatic. The automatic mode
+/// with a `memory_limit` follows the limit and the caller's model
+/// (`bytes + reserve <= memory_limit`) and ignores the host's free memory, so
+/// the same plan chooses the same mode on every machine; without a limit it
+/// keeps the resident data when it fits in half of what the machine has
+/// available. `budget_override` exists for the tests.
+bool decide_probabilities_in_memory(int mode, std::int64_t bytes, std::int64_t reserve,
+                                    std::int64_t memory_limit,
+                                    const MemoryBudget* budget_override = nullptr);
 
 /// The n_cells_init a run computes for a piece: the default from the molecule
 /// count, then the prior-aware cap of the monolith (2.25 x active prior

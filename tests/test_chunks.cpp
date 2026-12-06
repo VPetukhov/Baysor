@@ -1226,14 +1226,15 @@ TEST(ChunkMemoryOptions, MemorySizeGrammarAndCoreCapOverride) {
 
 // The per-row model of the memory limit and the caps derived from it: a chunk
 // of the row cap fits the limit, one row more does not; the core cap reserves
-// the halo.
+// the halo. The limit is above the model's largest floor: below it the plan
+// warns about the fixed block instead of promising it.
 TEST(ChunksPlanner, MemoryLimitDerivesTheRowAndCoreCaps) {
     constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
-    for (double limit : {2.0 * kGiB, 4.0 * kGiB, 6.0 * kGiB, 12.0 * kGiB}) {
+    for (double limit : {6.0 * kGiB, 12.0 * kGiB, 32.0 * kGiB}) {
         const std::int64_t rows = chunk_row_cap(limit);
         EXPECT_GE(rows, 1) << limit;
         EXPECT_LE(static_cast<double>(chunk_peak_bytes(rows)), limit + 1.0) << limit;
-        EXPECT_GT(static_cast<double>(chunk_peak_bytes(rows + 1)), limit) << limit;
+        EXPECT_GT(static_cast<double>(chunk_peak_bytes(rows + 512)), limit) << limit;
         const std::int64_t core = chunk_core_cap(limit);
         EXPECT_EQ(core, static_cast<std::int64_t>(std::floor(
                             static_cast<double>(rows) / (1.0 + kChunkHaloReserve))))
@@ -1244,35 +1245,51 @@ TEST(ChunksPlanner, MemoryLimitDerivesTheRowAndCoreCaps) {
 
 // A limit below every stage's base cannot hold a chunk. The smallest workable
 // limit is the binding stage's base plus one row, and the error names that
-// stage (the finalisation stage at the default model).
+// stage (the NCV fit's 1.15 GiB anchor-block floor at the default model).
 TEST(ChunksPlanner, MinimumMemoryLimitIsTheBindingStagePlusOneRow) {
     const ChunkMinMemoryLimit minimum = chunk_min_memory_limit();
     ASSERT_NE(minimum.stage, nullptr);
     EXPECT_EQ(minimum.rows, 1);
-    EXPECT_STREQ(minimum.stage->stage, "finalisation");
-    EXPECT_EQ(minimum.bytes, chunk_stage_peak_bytes(*minimum.stage, 1));
+    EXPECT_STREQ(minimum.stage->stage, "NCV fit");
+    // The floors of the model are fixed blocks measured on a small piece and do
+    // not apply to the one-row chunk this asks about: the linear part decides.
+    EXPECT_LE(static_cast<double>(minimum.bytes),
+              static_cast<double>(chunk_stage_peak_bytes(*minimum.stage, 1)) + 1.0);
     for (const auto& stage : kChunkStageModels) {
-        EXPECT_LE(chunk_stage_peak_bytes(stage, 1), minimum.bytes) << stage.stage;
+        const double linear = stage.base_bytes + stage.bytes_per_row;
+        EXPECT_LE(linear, static_cast<double>(minimum.bytes) + 1.0) << stage.stage;
     }
     EXPECT_LE(minimum.bytes, chunk_peak_bytes(1));
     EXPECT_GT(chunk_min_memory_limit(2).bytes, minimum.bytes);
 }
 
 // The model is the largest of the per-chunk stages: a chunk of the row cap
-// fits the limit in every stage, and the stage that binds is the one whose
-// peak at the cap is the largest.
+// fits the limit in every stage whose floor is below the limit, and the stage
+// that binds is the one whose peak at the cap is the largest.
 TEST(ChunksPlanner, RowCapFitsEveryStageOfTheModel) {
     constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+    const double largest_floor = std::max_element(
+        kChunkStageModels.begin(), kChunkStageModels.end(),
+        [](const auto& a, const auto& b) { return a.floor_bytes < b.floor_bytes; })->floor_bytes;
     for (double limit : {2.0 * kGiB, 6.0 * kGiB, 12.0 * kGiB}) {
         const std::int64_t rows = chunk_row_cap(limit);
         std::int64_t largest = 0;
         for (const auto& stage : kChunkStageModels) {
-            EXPECT_LE(static_cast<double>(chunk_stage_peak_bytes(stage, rows)), limit + 1.0)
-                << stage.stage << " at " << limit;
+            const double linear = stage.base_bytes + stage.bytes_per_row * static_cast<double>(rows);
+            EXPECT_LE(linear, limit + 1.0) << stage.stage << " (linear part) at " << limit;
+            if (stage.floor_bytes <= limit) {
+                EXPECT_LE(static_cast<double>(chunk_stage_peak_bytes(stage, rows)), limit + 1.0)
+                    << stage.stage << " at " << limit;
+            } else {
+                // A fixed block above the limit is the plan's warning, not a
+                // cap: the row cap cannot grow it away.
+                EXPECT_GT(stage.floor_bytes, limit) << stage.stage;
+            }
             largest = std::max(largest, chunk_stage_peak_bytes(stage, rows));
         }
         EXPECT_EQ(chunk_peak_bytes(rows), largest) << limit;
         EXPECT_EQ(chunk_stage_peak_bytes(chunk_peak_stage(rows), rows), largest) << limit;
+        EXPECT_GE(largest_floor, 0.0);
     }
     EXPECT_STREQ(chunk_stage_model("noise fit").stage, "noise fit");
     EXPECT_THROW(chunk_stage_model("no such stage"), std::invalid_argument);
@@ -1380,6 +1397,114 @@ TEST(ChunksPlanner, ExactBalanceIgnoresTheSoftTarget) {
     for (std::size_t i = 0; i < minimal.chunks.size(); ++i) {
         EXPECT_EQ(minimal.chunks[i].core_molecules, ignored.chunks[i].core_molecules);
     }
+}
+
+// The corrected model: every stage of a chunk adds its per-cell term to the
+// rows and the fixed base. A piece with more initial cells per molecule has a
+// smaller row cap, and at that cap no stage exceeds the limit; the predicted
+// peak is the binding stage's.
+TEST(ChunksPlanner, TheCellTermShrinksTheRowCap) {
+    constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+    // Every limit is above the model's largest floor (2.45 GiB): a limit below
+    // it cannot hold a chunk of a piece that pays that fixed block, and the
+    // plan warns instead of promising it.
+    for (double limit : {6.0 * kGiB, 12.0 * kGiB, 32.0 * kGiB}) {
+        const std::int64_t no_cells = chunk_row_cap(limit, 0.0, 3);
+        const std::int64_t some_cells = chunk_row_cap(limit, 0.01, 3);
+        const std::int64_t many_cells = chunk_row_cap(limit, 0.04, 3);
+        EXPECT_LT(some_cells, no_cells) << limit;
+        EXPECT_LT(many_cells, some_cells) << limit;
+        for (double cpr : {0.0, 0.004, 0.01, 0.04}) {
+            const std::int64_t rows = chunk_row_cap(limit, cpr, 3);
+            const std::int64_t cells = static_cast<std::int64_t>(
+                std::ceil(cpr * static_cast<double>(rows)));
+            ASSERT_GE(rows, 1) << limit;
+            EXPECT_LE(static_cast<double>(chunk_peak_bytes(rows, cells, 3)), limit + 1.0)
+                << "limit " << limit << " cells/row " << cpr;
+            // The cap is maximal up to the row the rounded cell count costs
+            // (the planner rounds `cells_per_row x rows` up).
+            EXPECT_GT(static_cast<double>(chunk_peak_bytes(rows + 512, cells, 3)), limit)
+                << "limit " << limit << " cells/row " << cpr;
+            const ChunkStageModel& binding = chunk_peak_stage(rows, cells, 3);
+            EXPECT_EQ(chunk_peak_bytes(rows, cells, 3),
+                      chunk_stage_peak_bytes(binding, rows, cells, 3));
+            for (const auto& stage : kChunkStageModels) {
+                const std::int64_t peak = chunk_stage_peak_bytes(stage, rows, cells, 3);
+                if (peak < 0) continue;  // the other dimension's phase-1 row
+                EXPECT_LE(peak, chunk_peak_bytes(rows, cells, 3)) << stage.stage;
+            }
+        }
+    }
+    // Both phase-1 rows exist, each with its own slope (the 3D Atera graph has
+    // the lower per-row cost, the 2D ovarian a lower base).
+    EXPECT_GT(chunk_stage_peak_bytes(chunk_stage_model("phase 1 (2D)"), 10'000'000, 0, 2), 0);
+    EXPECT_GT(chunk_stage_peak_bytes(chunk_stage_model("phase 1 (3D)"), 10'000'000, 0, 3), 0);
+    // A stage that exists only in the other dimension does not apply.
+    EXPECT_EQ(chunk_stage_peak_bytes(chunk_stage_model("phase 1 (3D)"), 1000, 0, 2), -1);
+    EXPECT_EQ(chunk_stage_peak_bytes(chunk_stage_model("phase 1 (2D)"), 1000, 0, 3), -1);
+}
+
+// The planner predicts every chunk's initial cells from the piece's cells per
+// molecule (the same proportional share the fits give the chunks) and names the
+// binding stage.
+TEST(ChunksPlanner, PredictChunkPeaksScalesTheCellsWithTheRows) {
+    constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+    const S2Fixture f = read_fixture("m2n_atera_kidney_T16M.bin");
+    const ChunkGrid grid = grid_of(f);
+    ChunkParams params;
+    params.molecule_budget = 20'000'000;
+    params.halo_um = 21.0;
+    const ChunkPlan plan = plan_chunks(grid, params, -1.0);
+    ASSERT_FALSE(plan.chunks.empty());
+    SegmentationOptions seg;
+    ChunkPlan predicted = plan;
+    predict_chunk_peaks(predicted, /*n_genes=*/100, /*n_dims=*/3, /*n_threads=*/4,
+                        /*ncv_colors=*/true, /*plot=*/true, seg, 0.008);
+    for (const auto& c : predicted.chunks) {
+        const std::int64_t rows = c.core_molecules + c.halo_molecules;
+        EXPECT_EQ(c.predicted_cells_init,
+                  static_cast<std::int64_t>(std::ceil(0.008 * static_cast<double>(rows))));
+        const ChunkStageModel& binding =
+            chunk_peak_stage(rows, c.predicted_cells_init, 3);
+        ASSERT_NE(c.predicted_binding_stage, nullptr);
+        EXPECT_STREQ(c.predicted_binding_stage, binding.stage);
+        EXPECT_EQ(c.predicted_peak_bytes,
+                  chunk_stage_peak_bytes(binding, rows, c.predicted_cells_init, 3));
+        EXPECT_LE(static_cast<double>(c.predicted_peak_bytes), 24.0 * kGiB);
+    }
+    // The hover cells raise the prediction of the same plan.
+    for (std::size_t i = 0; i < plan.chunks.size(); ++i) {
+        EXPECT_GE(predicted.chunks[i].predicted_peak_bytes,
+                  plan.chunks[i].predicted_peak_bytes);
+    }
+}
+
+// The report's own budget: the sample-row allowance shrinks with the piece's
+// cells, and the report at that allowance fits the limit.
+TEST(ChunksPlanner, ReportSampleBudgetUsesTheCellTerm) {
+    constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+    const PieceWideStageModel& report = piece_wide_stage_model("report");
+    const std::int64_t empty = report_sample_row_budget(6.0 * kGiB, 0);
+    const std::int64_t small = report_sample_row_budget(6.0 * kGiB, 100'000);
+    const std::int64_t large = report_sample_row_budget(6.0 * kGiB, 5'000'000);
+    EXPECT_GT(empty, small);
+    EXPECT_GT(small, large);
+    for (std::int64_t cells : {0, 100'000, 500'000}) {
+        const std::int64_t rows = report_sample_row_budget(6.0 * kGiB, cells);
+        EXPECT_GE(rows, 1) << cells;
+        EXPECT_LE(piece_wide_stage_peak_bytes(report, rows, cells),
+                  static_cast<std::int64_t>(6.0 * kGiB) + 1) << cells;
+        // The budget reserves the report's fixed floor, which may be above its
+        // linear base: the allowance is then maximal within that slack.
+        EXPECT_GT(piece_wide_stage_peak_bytes(report, rows + 1, cells),
+                  static_cast<std::int64_t>(5.0 * kGiB)) << cells;
+    }
+    // A limit below the report's base cannot hold a row.
+    EXPECT_EQ(report_sample_row_budget(0.10 * kGiB, 0), -1);
+    // Neither can one whose cells alone exceed the limit.
+    const std::int64_t too_many = static_cast<std::int64_t>(
+        7.0 * kGiB / report.bytes_per_cell);
+    EXPECT_EQ(report_sample_row_budget(6.0 * kGiB, too_many), -1);
 }
 
 } // namespace

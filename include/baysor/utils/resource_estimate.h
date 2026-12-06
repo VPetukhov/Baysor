@@ -131,6 +131,17 @@ MemoryBudget query_memory_budget(const std::string& meminfo_path,
 /// when it cannot be read.
 std::int64_t process_high_water_rss_bytes();
 
+/// The largest RSS this process reached since it started, in bytes: the maximum
+/// of `VmHWM` and every value it held before a `MemoryStage` reset it. This is
+/// the run's true peak, the number `/usr/bin/time` would print without the
+/// trace. 0 only when /proc is unreadable.
+std::int64_t process_peak_rss_bytes();
+
+/// Reset `VmHWM` to the current RSS (Linux >= 4.0), keeping the peak for
+/// `process_peak_rss_bytes()`. Returns false when /proc/self/clear_refs cannot
+/// be written.
+bool reset_process_high_water_rss();
+
 /// The stage memory trace of a chunked run (`BAYSOR_CHUNK_MEM_TRACE=1`): a
 /// stage resets the process's high-water RSS when it starts
 /// (`/proc/self/clear_refs`) and logs it when it ends, so every stage of the

@@ -1525,6 +1525,33 @@ std::vector<int> component_chunks(const ChunkStore& store, int component) {
     return ids;
 }
 
+}  // namespace
+
+bool decide_probabilities_in_memory(int mode, std::int64_t bytes, std::int64_t reserve,
+                                    std::int64_t memory_limit,
+                                    const MemoryBudget* budget_override) {
+    if (mode == 1) return true;
+    if (mode == 0) return false;
+    // A run with --memory-limit decides from the limit and the model alone:
+    // the same plan keeps the same mode on any machine. The host's free memory
+    // at this moment only warns (the plan says so when the limit exceeds it),
+    // it never flips the mode between two runs of the same plan.
+    if (memory_limit > 0) {
+        // A per-row intermediate kept resident may not take a big share of the
+        // limit: the per-chunk stages and the fit's own working set need the
+        // rest. Beyond a quarter of the limit it goes to files (re-read per
+        // iteration) even when it would fit.
+        return bytes + reserve <= memory_limit && bytes <= memory_limit / 4;
+    }
+    // Without a limit (an explicit --chunk-size and no --memory-limit) there
+    // is nothing to promise; use half of what the machine has.
+    const MemoryBudget budget = budget_override ? *budget_override : query_memory_budget();
+    if (!budget.known) return bytes + reserve <= (std::int64_t{2} << 30);
+    return static_cast<double>(bytes + reserve) <= 0.5 * budget.available_bytes;
+}
+
+namespace {
+
 std::vector<std::int64_t> sum_prior_counts(const std::vector<ChunkPhase1Info>& phase1) {
     std::size_t size = 1;
     for (const auto& c : phase1) size = std::max(size, c.prior_counts.size());
@@ -1536,17 +1563,6 @@ std::vector<std::int64_t> sum_prior_counts(const std::vector<ChunkPhase1Info>& p
     }
     return counts;
 }
-
-bool decide_probabilities_in_memory(int mode, std::int64_t bytes, std::int64_t reserve,
-                                    std::int64_t memory_limit) {
-    if (mode == 1) return true;
-    if (mode == 0) return false;
-    if (memory_limit > 0 && bytes + reserve > memory_limit) return false;
-    const MemoryBudget budget = query_memory_budget();
-    if (!budget.known) return bytes <= (std::int64_t{2} << 30);
-    return static_cast<double>(bytes + reserve) <= 0.5 * budget.available_bytes;
-}
-
 
 // ============================================================================
 // The synchronous MRF cluster-profile fit over the chunks
