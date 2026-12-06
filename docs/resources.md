@@ -483,8 +483,8 @@ later steps can segment it in bounded memory. **The primary control is
 `--memory-limit` (default 6 GiB)**, not a molecule count: every per-chunk stage
 of a chunked run is predicted to run within the limit by its own model,
 
-    peak = max(floor, base + bytes per (core + halo) row
-                          + bytes per initial cell x the chunk's initial cells)
+    peak = floor + base + bytes per (core + halo) row
+                       + bytes per initial cell x the chunk's initial cells
 
 and the chunk cap is the smallest of the stages' linear caps. The initial cells
 are the chunk's `n_cells_init` (the fit's count, scaled by the chunk's rows);
@@ -495,29 +495,30 @@ whole Xenium Prime ovarian slide, on the code after the step 1-5 chunk fixes:
 
 | stage | floor | base | per core + halo row | per initial cell |
 |---|---:|---:|---:|---:|
-| phase 1 (3D: k-d tree, neighbour search, adjacency) | – | 0.35 GiB | 200 B | – |
-| phase 1 (2D) | – | 0.20 GiB | 200 B | – |
-| exact far distances (k-d tree over the piece's core rows) | 1.10 GiB | 0.50 GiB | 75 B | – |
-| quantiles (histograms over the phase-1 files) | 1.10 GiB | 0.50 GiB | 9 B | – |
-| noise fit | 1.25 GiB | 0.40 GiB | 145 B | – |
-| confidence (the final posteriors) | 1.25 GiB | 0.30 GiB | 75 B | – |
-| initial cells (the piece's selected centres) | 1.10 GiB | 0.35 GiB | 33 B | – |
-| MRF profile fit | 2.30 GiB | 0.90 GiB | 145 B | – |
-| NCV colour fit (the anchor block) | 2.30 GiB | 1.15 GiB | 128 B | – |
-| segmentation (load, NCV projection, BMM, `.seg` write) | 2.45 GiB | 0.35 GiB | 100 B | 12.5 kB |
-| NCV projection (the chunk's own colour pass) | 2.45 GiB | 0.30 GiB | 60 B | 3.7 kB |
-| `.seg` write | 2.45 GiB | 0.30 GiB | 50 B | 6.3 kB |
-| finalisation (cell stats, counts, polygons of one chunk) | 2.45 GiB | 0.35 GiB | 100 B | 4.5 kB |
+| phase 1 (3D: k-d tree, neighbour search, adjacency) | 0.50 GiB | 0.20 GiB | 195 B | – |
+| phase 1 (2D) | 0.50 GiB | 0.25 GiB | 215 B | – |
+| exact far distances (k-d tree over the piece's core rows) | 0.50 GiB | 0.30 GiB | 80 B | – |
+| quantiles (histograms over the phase-1 files) | 0.50 GiB | 0.30 GiB | 5 B | – |
+| noise fit | 0.50 GiB | 0.30 GiB | 185 B | – |
+| confidence (the final posteriors) | 0.50 GiB | 0.30 GiB | 80 B | – |
+| initial cells (the piece's selected centres) | 0.50 GiB | 0.30 GiB | 33 B | – |
+| MRF profile fit | 0.30 GiB + 4.8 B/gene² | 0.20 GiB | 145 B | – |
+| NCV colour fit (the anchor block) | 0.30 GiB + 4.8 B/gene² | 0.50 GiB | 120 B | – |
+| segmentation (load, NCV projection, BMM, `.seg` write) | 0.50 GiB | 0.35 GiB | 145 B | 9.0 kB |
+| NCV projection (the chunk's own colour pass) | 0.50 GiB | 0.15 GiB | 149 B | 5.5 kB |
+| `.seg` write | 0.50 GiB | 0.15 GiB | 84 B | 8.3 kB |
+| finalisation (cell stats, counts, polygons of one chunk) | 0.50 GiB | 0.15 GiB | 160 B | 4.0 kB |
 
-A floor is a fixed block that a stage pays on a small piece (a fit's gene-pair
-or anchor matrix, or the resident high-water mark of an earlier stage that the
-trace reports). Floors only bind on small chunks; the cap of a large chunk is
-the linear part, so the floors never make a large plan conservative. Two rows
-were split after the fixes: the MRF fit no longer carries the 300 B per row of
-its unfiltered graph (it reads the compact `.mrfg` cache), and the
-segmentation now owns the NCV projection and the `.seg` write of its chunk (they
-used to be separate stages that inherited the segmentation's resident state, so
-their 230 B per row was really the segmentation's).
+The floors are additive. The 0.50 GiB floor is what the process still holds
+when a stage starts (0.73 GiB measured on a second tissue piece); the two fits
+carry their fixed gene-pair/anchor blocks as floors that grow with the square
+of the gene panel (the 18 k-gene panels measured 2.0-2.6 GiB, a 5 k one
+0.2 GiB). The floors never enter the cap -- a floor above the limit makes the
+plan warn. Two rows were split after the fixes: the MRF fit no longer carries
+the 300 B per row of its unfiltered graph (it reads the compact `.mrfg`
+cache), and the NCV projection and the `.seg` write are stages of their own
+again (their old 230 B per row was the segmentation's resident state, which
+they inherit).
 
 The per-chunk stages are the ones that hold one chunk at a time. The piece-wide
 stages — the store, the piece's cell stats, count matrices, molecule table and
@@ -548,7 +549,7 @@ available memory. `--chunk-size` still overrides the core cap (the memory
 limit's cap on core + halo stays in force). A limit below the largest stage
 floor cannot hold even a one-row chunk: `baysor run` and `baysor run --dry-run`
 stop with an error that names the smallest workable limit and the stage that
-sets it (the NCV fit's 0.50 GiB base plus one row at the default model).
+sets it (the NCV fit's 0.50 GiB base plus one row at the default model, 536,871,032 B).
 
 `BAYSOR_CHUNK_MEM_TRACE=1` makes a chunked run log the peak RSS of every stage
 (`Memory stage '<stage>' (piece, chunk, rows): peak RSS ...`): each stage resets
