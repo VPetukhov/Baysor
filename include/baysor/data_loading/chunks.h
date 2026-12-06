@@ -191,11 +191,12 @@ std::int64_t chunk_peak_bytes(std::int64_t rows, std::int64_t cells = 0, int dim
 /// `memory_limit_bytes` by every stage of the model above (at least 1), when
 /// the piece has `cells_per_row` initial cells per core molecule.
 std::int64_t chunk_row_cap(double memory_limit_bytes, double cells_per_row = 0.0,
-                           int dims = 0);
+                           int dims = 0, std::int64_t n_genes = 0);
 /// The core cap a plan starts from: `chunk_row_cap() / (1 + halo_reserve)`.
 std::int64_t chunk_core_cap(double memory_limit_bytes,
                             double halo_reserve = kChunkHaloReserve,
-                            double cells_per_row = 0.0, int dims = 0);
+                            double cells_per_row = 0.0, int dims = 0,
+                            std::int64_t n_genes = 0);
 /// The smallest memory limit that can hold a chunk of `min_rows` (core + halo)
 /// rows with `cells_per_row` initial cells, and the stage that sets it. A
 /// limit below this cannot hold even the smallest chunk: it stops a run or a

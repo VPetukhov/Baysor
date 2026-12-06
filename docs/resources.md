@@ -562,44 +562,19 @@ largest RSS the process ever reached, kept across the resets) and writes it to
 
 A chunked dry run prints the plan with each chunk's predicted initial cells,
 its predicted peak and the stage that binds it, and the piece-wide stages'
-peaks:
+peaks (the audit crop, 5 chunks at `--chunk-size 700000`):
 
 ```
 chunk  component  core molecules  halo molecules  initial cells  predicted peak  binding stage
- 1  1  586,471  313,175  4,849  1.26 GiB  NCV fit
- 2  1  472,481  464,686  5,051  1.26 GiB  NCV fit
-...
-Piece-wide stages (chunk peak aside): store 313 MiB; report 1.08 GiB; ... 
+ 1  1  586,471  313,175  4,849  1.78 GiB  NCV fit
+ 2  1  472,481  464,686  5,051  1.78 GiB  NCV fit
+ ...
+Piece-wide stages (chunk peak aside): store 2.50 GiB; report 1.09 GiB; stitch
+  933 MiB; cell stats 1.07 GiB; count matrices 1.82 GiB; molecule table
+  1.62 GiB; polygons 1.73 GiB; merge: pieces 1.82 GiB (binding: store).
 ```
 
-Chunks are planned from two 16-unit grids of the piece that the detection pass
-already fills — the counts of all kept molecules (the mass the budget counts)
-and the counts of the ambient-RNA mask (the cut cost) — and the plan is a pure
-function of these grids, the caps and the target: it does not depend on the
-input row order, the number of threads or the machine. A piece below the cap
-is left alone, and the whole run behaves exactly as before; separate pieces
-stay independent.
-
-- **Geometry.** The piece is recursively cut across its longer side. The shape
-  plan puts `round(sqrt(K · aspect))` strips across it (`K` is the number of
-  chunks the piece still needs and `aspect` its occupied bounding box's), each
-  strip gets its share of the chunks, and the cuts are at cumulative-mass
-  quantiles, at least 4 halo widths from either end of the piece. Each strip is
-  cut the same way, so a 3:1 piece becomes roughly square chunks.
-- **Seams** (the default, `--chunk-planner seam`; the straight
-  `--chunk-planner shape` is the alternative and is what the first chunk
-  release shipped). A cut is the cheapest monotone staircase through the
-  ambient-mask signal of §2.5 (the edge cost is the lower of the two bins'
-  3×3-smoothed masked counts, so a diagonal pays for every bin edge it
-  crosses), searched in a band of `±10 %` of the strip's side with steps of up
-  to 3 bins per row and balanced by a Lagrangian per-row penalty. A seam is
-  only admissible when it keeps the strip's chunk count, and a leaf-sized side
-  may not become a sliver (occupied-bbox aspect ≤ 2.5), else the straight cut
-  is used. `notes/limited-memory/chunks/REPORT.md` §7 has the specification.
-- **Soft target and exact balance.** The default plans a **soft target**: the
-  number of chunks comes from `--chunk-target` (default 0.9) × the core cap,
-  and the seams may move mass between chunks as long as every chunk core stays
-  within the cap and every chunk keeps at least 40 % of its target (the
+in the cap and every chunk keeps at least 40 % of its target (the
   prototype's starvation guard). This is what lets a seam follow sparse tissue
   instead of staying on the mass quantile: the geometry study measured −5 …
   −33 % cells cut for about 15 % more chunks. With 16-unit bins a cut still

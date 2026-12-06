@@ -428,7 +428,7 @@ static ChunkPreparation prepare_chunks(
     std::int64_t plan_budget = opts.chunks.molecules > 0
         ? option_core_cap
         : chunk_core_cap(static_cast<double>(opts.chunks.memory_limit), kChunkHaloReserve,
-                         max_cells_per_row, tissue.n_dims);
+                         max_cells_per_row, tissue.n_dims, tissue.n_genes);
     std::int64_t plan_row_cap = 0;
     const ChunkCutPlanner* planner = nullptr;
     if (opts.chunks.force_single) {
@@ -555,13 +555,14 @@ static ChunkPreparation prepare_chunks(
     }
     std::int64_t core_cap = option_core_cap;
     std::int64_t row_cap = chunk_row_cap(static_cast<double>(opts.chunks.memory_limit),
-                                         cells_per_row, tissue.n_dims);
+                                         cells_per_row, tissue.n_dims, tissue.n_genes);
     if (!opts.chunks.force_single) {
         // An explicit --chunk-size is the user's core budget; otherwise the
         // limit's cap, with the per-cell term, is.
         if (opts.chunks.molecules <= 0) {
             core_cap = chunk_core_cap(static_cast<double>(opts.chunks.memory_limit),
-                                      kChunkHaloReserve, cells_per_row, tissue.n_dims);
+                                      kChunkHaloReserve, cells_per_row, tissue.n_dims,
+                                      tissue.n_genes);
         }
         plan_budget = core_cap;
         plan_row_cap = row_cap;
