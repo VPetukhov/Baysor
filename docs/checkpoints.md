@@ -80,8 +80,10 @@ belongs to this run:
 - the same Baysor version;
 - the same parameters that affect the results: the CLI options and config
   values of the parameter dump, except `threads`, the output options, the
-  path of the prior and the stain images of the HTML reports (`--image`,
-  `--image-pixel-size`, `--image-origin` and the `[plotting]` image keys);
+  path of the prior, the stain images of the HTML reports (`--image`,
+  `--image-pixel-size`, `--image-origin` and the `[plotting]` image keys)
+  and the [NCV colour method](reports.md#ncv-colours) (`--ncv-method`,
+  `--skip-ncv-color`, `[plotting] ncv_method`);
   `--no-expected-counts` /
   `[segmentation] expected_counts` is part of the check, because the
   expected counts are summed during the final vote window, where
@@ -111,8 +113,9 @@ and then replaced by the new run.
 
 A resumed run appends to the log of the interrupted one.
 
-The HTML reports are written after the segmentation from the restored state,
-so `-p` and the stain images may be added, changed or dropped when resuming:
+The NCV colours and the HTML reports are computed after the segmentation from
+the restored state, so `--ncv-method`, `-p` and the stain images may be
+changed when resuming:
 a resumed `run -p --image …` writes both reports again, also when the
 segmentation was already complete (for example after a report failure,
 exit code 3).
@@ -159,7 +162,7 @@ directory of a failed job. Put checkpoints outside it with
 | ---: | --- |
 | `0` | Success. `run --dry-run` also exits with `0` after printing the estimate. |
 | `1` | Error. The log names the step and the file or the cause, including out of memory. If a checkpoint exists, the log gives the command to resume. Errors of the input are also printed on stderr (`Error: …`) and leave no checkpoint (a run with 0 cells removes it unless `--keep-checkpoints` is given): too many invalid input rows (the message suggests `--ignore-input-errors`), a prior that covers almost no molecules, and a segmentation that ends with 0 cells; see [input validation](inputs.md#validation-and-error-handling). Invalid option values found after parsing (for example `--checkpoint-interval 5q` or `--crop dense`) also exit with `1`, before the output directory is created. |
-| `3` | Completed with errors: the molecule table, cell statistics and count matrix (with the expected counts) are written, but NCV colors, polygons or an HTML report failed. The checkpoint is kept, so `--resume` (for example with `--skip-ncv-color`) redoes only the steps after the segmentation. |
+| `3` | Completed with errors: the molecule table, cell statistics and count matrix (with the expected counts) are written, but NCV colors, polygons or an HTML report failed. The checkpoint is kept, so `--resume` (for example with `--ncv-method no`) redoes only the steps after the segmentation. |
 | `130`, `143` | Interrupted by SIGINT or SIGTERM. During the segmentation iterations a checkpoint is saved first; the log and the console give the command to resume. |
 | `100`–`115` | The command line could not be parsed (codes of the CLI11 parser, for example `106` for a missing required argument, `109` for an unknown option). Nothing is written. |
 

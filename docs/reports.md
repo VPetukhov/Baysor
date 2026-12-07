@@ -144,7 +144,47 @@ iterations. The BMM loop is stochastic and has a dataset-specific change floor,
 so a non-zero reassignment is expected and does not mean the result is wrong.
 
 **NCV manifold.** UMAP of the anchor molecules of the NCV colour embedding,
-coloured by NCV colour and by cluster.
+coloured by NCV colour and by cluster. Only with `--ncv-method full`: the
+default fast colours have no molecule UMAP, and the section says so.
+
+## NCV colours
+
+The *NCV colour* of a molecule (the `ncv_color` column of the molecule table
+and the NCV layers of both reports) summarises the gene composition of its
+neighbourhood: molecules in neighbourhoods of similar composition get similar
+colours, so tissue domains and cell types show up as colour regions.
+`--ncv-method` (`run` and `preview`, or `[plotting] ncv_method`) chooses how
+the colours are computed; the segmentation does not depend on it.
+
+- `fast` (default): each gene gets one point in a 3-D colour space, a UMAP of
+  its NCV gene vector (PCA for panels below 100 genes). Each molecule starts at
+  the point of its gene, and the points are averaged over the molecule graph
+  of the segmentation for T rounds. T is chosen per dataset so that the
+  averaging covers about as much space as the k nearest neighbours of `full`
+  (`gene_composition_neighborhood`); the log reports it as
+  `NCV colours (fast): T=…`. The gene vectors are fitted on k_g = k
+  neighbours (the NCV neighbourhood itself) on a constant budget of about 10
+  million anchor × neighbour pairs; the log reports k_g, the anchors and the
+  pairs. The averaged coordinates are then mapped rigidly to Lab: the origin
+  is the middle of the cloud (the midpoint of the 2 % and 98 % quantiles on
+  each principal axis), the a–b plane is rotated in 15° steps to fit sRGB,
+  and one shared scale is used, the largest at which at most 3 % of the
+  molecules fall outside the sRGB gamut. The log reports the chosen rotation,
+  the L sign, the scale and the out-of-gamut share. No per-molecule neighbour
+  search and no molecule UMAP are needed.
+- `full`: the neighbourhood composition vector (NCV) of every molecule (its k
+  nearest neighbours, weighted by inverse distance, log-transformed and
+  projected on 20-D gene vectors), mapped to colours by a 3-D UMAP of 20,000
+  anchor molecules. This is the method of Baysor 0.9.0 and earlier C++
+  builds. It is several times slower and shows the *NCV manifold* in the
+  segmentation report.
+- `no`: no colours and no `ncv_color` column (`--skip-ncv-color` is the same).
+
+The two methods show the same tissue structure with different palettes: a
+colour does not mean the same gene composition in `fast` and `full`. On
+sparse 2-D data, where graph edges cross gaps, one averaging round can
+already reach farther than the neighbourhood; Baysor then warns and uses one
+round.
 
 ## Stain images
 

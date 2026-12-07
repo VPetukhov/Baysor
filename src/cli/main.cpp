@@ -22,6 +22,7 @@
 #include "baysor/processing/models/cell_stats.h"
 #include "baysor/processing/models/expected_counts.h"
 #include "baysor/reporting/color_utils.h"
+#include "baysor/reporting/ncv_fast.h"
 #include "baysor/reporting/output.h"
 #include "baysor/reporting/qc_flags.h"
 #include "baysor/reporting/reports.h"
@@ -136,8 +137,8 @@ static bool has_suffix(const std::string& value, const std::string& suffix) {
 static std::string julia_flag_hint(int argc, char* argv[]) {
     static const std::pair<const char*, const char*> known[] = {
         {"--save-polygons", "use --polygon-format FeatureCollection"},
-        {"--no-ncv-estimation", "use --skip-ncv-color"},
-        {"--no-ncv", "use --skip-ncv-color"},
+        {"--no-ncv-estimation", "use --ncv-method no"},
+        {"--no-ncv", "use --ncv-method no"},
     };
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -230,7 +231,7 @@ static void warn_if_estimate_exceeds_memory(
     if (estimate.peak_rss_bytes <= budget.available_bytes) return;
 
     std::string remedies = "--crop auto, fewer threads (--threads)";
-    remedies += ", --skip-ncv-color";
+    remedies += ", --ncv-method no";
     if (include_plot_advice) remedies += ", no -p/--plot";
     spdlog::warn(
         "{}: the predicted peak memory ({}) exceeds the available memory ({}); "
@@ -358,6 +359,110 @@ struct RunArgs {
     /// platform flag detected.
     std::vector<std::string> notes;
 };
+
+/// NCV colours of `--ncv-method fast` (see ncv_fast.h), in the molecule order
+/// of `data`; `pos` is its position matrix, released on the way. `graph` is
+/// the molecule graph to average over; without one, the segmentation graph is
+/// built here from `pos` (same edges, filter and weights as
+/// build_molecule_graph_compact) and released before the colour-map step.
+template<class IdxT>
+static std::vector<std::string> compute_fast_ncv_colors(
+    const MoleculeData& data,
+    Eigen::MatrixXd pos,
+    int k_neighbors,
+    const NcvProjectedModel* shared_model,
+    const MoleculeGraph<IdxT>* graph
+) {
+    double dist_floor = -1.0;
+    const int gene_k = std::max(k_neighbors, 1);
+    const int anchors = fast_ncv_basis_anchors(data.n_molecules(), gene_k);
+    spdlog::info("NCV colours (fast): gene vectors from k_g={} neighbours (NCV k={}); "
+                 "{} basis anchors x {} = {:.3g}M pairs.",
+                 gene_k, k_neighbors, anchors, gene_k,
+                 static_cast<double>(anchors) * gene_k / 1e6);
+    Eigen::MatrixXf gene_vecs = fast_ncv_gene_vectors(
+        pos, data.gene, data.n_genes(), data.confidence, gene_k, anchors,
+        shared_model, &dist_floor);
+    if (gene_vecs.cols() == 0) {
+        spdlog::warn("NCV colours (fast): no gene vectors (too few basis anchors); all molecules are grey.");
+        return std::vector<std::string>(static_cast<std::size_t>(data.n_molecules()), "#808080");
+    }
+    if (!(dist_floor > 0)) dist_floor = neighborhood_distance_floor(pos);
+
+    spdlog::info("NCV colours (fast): embedding the gene vectors into 3-D...");
+    const std::vector<std::int64_t> gene_counts = gene_molecule_counts(data.gene, data.n_genes());
+    FastNcvGeneCoordinates gene_coords = fast_ncv_gene_coordinates(gene_vecs, gene_counts, 42);
+    gene_vecs = Eigen::MatrixXf();
+    // The basis fit's count matrices are freed: hand their pages back before
+    // the graph is built (it is the peak of this stage).
+    release_free_heap();
+    spdlog::info("NCV colours (fast): {} gene coordinates from {} ({} genes without a vector).",
+                 gene_coords.n_used, gene_coords.pca ? "PCA" : "UMAP",
+                 data.n_genes() - gene_coords.n_used);
+
+    // The target of the calibration is the last reader of the position
+    // matrix: the graph is built from it below (or it is released), and the
+    // calibration rounds read the molecule coordinates.
+    FastNcvCalibration cal = fast_ncv_calibration_target(pos, k_neighbors, dist_floor);
+    MoleculeGraph<IdxT> own_graph;
+    if (graph == nullptr) {
+        spdlog::info("NCV colours (fast): building the molecule graph...");
+        // Duplicate coordinates are jittered with the global generator; keep
+        // its state, so that nothing after this step changes.
+        Xoshiro256pp& rng = global_xoshiro_rng();
+        const auto rng_state = rng.state();
+        {
+            const AdjacencyResult<IdxT> edges = adjacency_list<IdxT>(
+                std::move(pos), /*filter=*/true, /*n_mads=*/2.0, /*k_adj=*/5, AdjacencyType::Auto);
+            own_graph = build_molecule_graph_compact_from_edges<IdxT>(edges, data.n_molecules());
+        }
+        rng.set_state(rng_state);
+        graph = &own_graph;
+    }
+    pos = Eigen::MatrixXd();
+    release_free_heap();
+
+    spdlog::info("NCV colours (fast): calibrating the number of averaging rounds...");
+    static const std::vector<double> kNoZ;
+    calibrate_fast_ncv_rounds<IdxT>(*graph, data.x, data.y, data.n_dims() == 3 ? data.z : kNoZ, cal);
+    const double ratio = cal.target_spread > 0 ? cal.graph_spread / cal.target_spread : 0.0;
+    spdlog::info("NCV colours (fast): T={} averaging rounds; mean squared spread {:.4g} (averaging) vs "
+                 "{:.4g} (k={} neighbourhood), ratio {:.3f}, over {} molecules.",
+                 cal.rounds, cal.graph_spread, cal.target_spread, k_neighbors, ratio, cal.sample_size);
+    if (cal.overshoot) {
+        spdlog::warn("NCV colours (fast): one averaging round already spreads {:.1f}x wider than the "
+                     "k={} neighbourhood (sparse data whose graph edges cross gaps); using T=1. "
+                     "--ncv-method full follows the neighbourhood exactly.", ratio, k_neighbors);
+    } else if (cal.capped) {
+        spdlog::info("NCV colours (fast): the neighbourhood spread is not reached within {} rounds; "
+                     "using T={}.", kFastNcvMaxRounds, cal.rounds);
+    }
+
+    spdlog::info("NCV colours (fast): averaging the gene coordinates over the molecule graph...");
+    FastNcvAverageStats avg_stats;
+    Eigen::MatrixXf averaged = average_gene_coordinates<IdxT>(
+        *graph, data.gene, gene_coords, cal.rounds, &avg_stats);
+    spdlog::info("NCV colours (fast): the averaging keeps {:.1f}% of the gene-coordinate variance "
+                 "(sd ratio per axis {:.2f} / {:.2f} / {:.2f}).", 100.0 * avg_stats.kept(),
+                 std::sqrt(avg_stats.end_var(0) / std::max(avg_stats.start_var(0), 1e-300)),
+                 std::sqrt(avg_stats.end_var(1) / std::max(avg_stats.start_var(1), 1e-300)),
+                 std::sqrt(avg_stats.end_var(2) / std::max(avg_stats.start_var(2), 1e-300)));
+    own_graph = MoleculeGraph<IdxT>();
+    release_free_heap();
+
+    const FastNcvColourMap map = fit_fast_ncv_colour_map(
+        averaged, kFastNcvLabL0, kFastNcvGamutOutsideShare);
+    Eigen::MatrixXd lab = apply_fast_ncv_colour_map(averaged, map);
+    averaged = Eigen::MatrixXf();
+    const double outside = fast_ncv_outside_gamut_share(lab);
+    std::vector<std::string> colors = embedding_to_hex(lab);
+    spdlog::info("NCV colours (fast): Lab map rotated by {} deg, L sign {:+d}, shared scale {:.6g}; "
+                 "{:.1f}% of the molecules outside sRGB before clipping (target <= {:g}%).",
+                 map.angle_degrees, map.light_sign, map.scale, 100.0 * outside,
+                 100.0 * kFastNcvGamutOutsideShare);
+    return colors;
+}
+
 
 int cmd_run(
     const std::string& coordinates,
@@ -1057,27 +1162,46 @@ int cmd_run(
 
         std::vector<std::string> ncv_color;
         std::optional<NcvReportEmbedding> ncv_report;
+        const bool fast_ncv = opts.plotting.ncv_method == "fast";
         if (!args.skip_ncv_color) {
             const bool ok = optional_stage("ncv", "neighborhood composition colors",
-                "The molecule table is written without the ncv_color column; --skip-ncv-color skips this step.",
+                "The molecule table is written without the ncv_color column; --ncv-method no skips this step.",
                 [&]() {
                 spdlog::info("Computing neighborhood composition colors...");
                 int ncv_spatial_k = opts.plotting.gene_composition_neighborhood;
                 int ncv_graph_k = opts.segmentation.cluster_graph_k;
                 auto pos = data.position_matrix();
                 // Graph clustering shares its NCV model; checkpoints do not
-                // store it, so a resumed run fits it again.
+                // store it, so a resumed run fits it again (the fast colours
+                // read only its gene vectors: no projection of all molecules).
                 if (clustering_result && graph_clustering && !clustering_result->ncv_projected_model) {
                     spdlog::info("Fitting the NCV model of the molecule clustering again...");
-                    clustering_result->ncv_projected_model = fit_graph_clustering_ncv_model(
-                        pos, data.gene, data.confidence, clustering_opts.spatial_k,
-                        clustering_opts.n_dims, clustering_opts.basis_sample_size);
+                    if (fast_ncv) {
+                        // Fit what the fast colours fit when they do not reuse
+                        // the clustering model: the fast gene neighbourhood
+                        // (k_g), the pair budget and 20 components.
+                        const int gene_k = std::max(ncv_spatial_k, 1);
+                        const int anchors = fast_ncv_basis_anchors(data.n_molecules(), gene_k);
+                        const int max_gene = *std::max_element(data.gene.begin(), data.gene.end());
+                        clustering_result->ncv_projected_model = std::make_shared<NcvProjectedModel>(
+                            fit_ncv_projected_model(pos, data.gene, max_gene, data.confidence,
+                                                    gene_k, anchors,
+                                                    /*n_components=*/20, /*include_full_projection=*/false));
+                    } else {
+                        clustering_result->ncv_projected_model = fit_graph_clustering_ncv_model(
+                            pos, data.gene, data.confidence, clustering_opts.spatial_k,
+                            clustering_opts.n_dims, clustering_opts.basis_sample_size);
+                    }
                 }
                 const NcvProjectedModel* shared_ncv_model =
                     (clustering_result && clustering_result->ncv_projected_model)
                         ? clustering_result->ncv_projected_model.get()
                         : nullptr;
-                if (plot) {
+                if (fast_ncv) {
+                    // No molecule UMAP: the report omits the NCV manifold.
+                    ncv_color = compute_fast_ncv_colors<IdxT>(
+                        data, std::move(pos), ncv_spatial_k, shared_ncv_model, nullptr);
+                } else if (plot) {
                     ncv_report = gene_composition_report_embedding_streaming(
                         pos, data.gene, data.n_genes(), data.confidence, ncv_spatial_k,
                         100000, 20000, 42, 10, ncv_graph_k, shared_ncv_model
@@ -1452,6 +1576,7 @@ int cmd_run(
             ri.stability = &seg.stability;
             ri.clustering = clustering_result ? &*clustering_result : nullptr;
             ri.ncv_report = ncv_report ? &*ncv_report : nullptr;
+            ri.ncv_fast = fast_ncv && !ncv_color.empty();
             ri.prior = &opts.prior;
             ri.scale = opts.segmentation.scale;
             ri.scale_std = opts.segmentation.scale_std;
@@ -1704,14 +1829,21 @@ int cmd_preview(
         spdlog::info("Done. Noise estimation complete.");
 
         // Gene composition colors
-        spdlog::info("Estimating local colors...");
         int ncv_spatial_k = opts.plotting.gene_composition_neighborhood;
         int ncv_graph_k = opts.segmentation.cluster_graph_k;
-        gene_colors = gene_composition_color_embedding_streaming(
-            pos, data.gene, data.n_genes(), data.confidence, ncv_spatial_k,
-            100000, 20000, 42, 10, ncv_graph_k
-        );
-        spdlog::info("Done.");
+        if (opts.plotting.ncv_method == "fast") {
+            spdlog::info("Estimating local colors...");
+            // The preview's own molecule graph (unfiltered).
+            gene_colors = compute_fast_ncv_colors<IdxT>(data, pos, ncv_spatial_k, nullptr, &adj_list);
+            spdlog::info("Done.");
+        } else if (opts.plotting.ncv_method == "full") {
+            spdlog::info("Estimating local colors...");
+            gene_colors = gene_composition_color_embedding_streaming(
+                pos, data.gene, data.n_genes(), data.confidence, ncv_spatial_k,
+                100000, 20000, 42, 10, ncv_graph_k
+            );
+            spdlog::info("Done.");
+        }
 
         // Gene structure embedding (reuses adj_list already built above)
         spdlog::info("Estimating gene structure...");
@@ -1782,7 +1914,7 @@ int cmd_segfree(
                 "with 32-bit sparse indices, so it supports at most " +
                 std::to_string(kMaxNarrowMolecules) + " molecules; this input has " +
                 std::to_string(summary.n_molecules) +
-                " molecules. Use `baysor run --skip-ncv-color` (its NCV step streams "
+                " molecules. Use `baysor run --ncv-method no` (its NCV step streams "
                 "blocks) or split the slide into spatial subsets. See " +
                 docs_url("resources") + ".");
         }
@@ -1975,6 +2107,21 @@ int main(int argc, char* argv[]) {
         return true;
     };
 
+    // --ncv-method of run and preview (the value overrides [plotting] ncv_method).
+    auto add_ncv_method_option = [&](CLI::App* sub) {
+        return sub->add_option("--ncv-method", opts.plotting.ncv_method,
+            "NCV colours: fast (gene colours averaged over the molecule graph), full "
+            "(per-molecule NCVs and a molecule UMAP) or no (no colours) (default: fast)")
+            ->check([](const std::string& value) {
+                try {
+                    check_ncv_method(value);
+                    return std::string();
+                } catch (const std::exception& e) {
+                    return std::string(e.what());
+                }
+            });
+    };
+
     // ---- run ----
     auto* run = add_subcommand("run", "Run cell segmentation");
 
@@ -2083,8 +2230,9 @@ int main(int argc, char* argv[]) {
     run->add_flag("--no-expected-counts", run_no_expected_counts,
         "Do not write the expected-count matrix (Loom layer `expected`, "
         "feature_matrix_expected.h5 or segmentation_counts_expected.tsv)");
+    auto* run_ncv_method_opt = add_ncv_method_option(run);
     run->add_flag("--skip-ncv-color", run_skip_ncv_color,
-        "Skip neighborhood composition color embedding to speed up development runs");
+        "Same as --ncv-method no: no NCV colours");
     run->add_flag("--force-2d", opts.molecules.force_2d,
         "Ignore z-column in the data");
     run->add_option_function<std::string>("--iters",
@@ -2178,6 +2326,7 @@ int main(int argc, char* argv[]) {
         "Output HTML file (default: preview.html)");
     preview->add_flag("--force-2d", opts.molecules.force_2d,
         "Ignore z-column in the data");
+    add_ncv_method_option(preview);
     preview->add_flag("--ignore-input-errors", opts.molecules.ignore_input_errors,
         "Drop invalid input rows and continue with a warning instead of stopping");
     add_threads_option(preview);
@@ -2406,11 +2555,20 @@ int main(int argc, char* argv[]) {
                     }
                 }
             }
+            // --skip-ncv-color is --ncv-method no.
+            if (run_skip_ncv_color) {
+                if (run_ncv_method_opt->count() > 0 && opts.plotting.ncv_method != "no") {
+                    spdlog::error("--skip-ncv-color contradicts --ncv-method {}; --skip-ncv-color is "
+                                  "--ncv-method no.", opts.plotting.ncv_method);
+                    return 1;
+                }
+                opts.plotting.ncv_method = "no";
+            }
             RunArgs run_args;
             run_args.output = run_output;
             run_args.output_style = output_style;
             run_args.plot = run_plot;
-            run_args.skip_ncv_color = run_skip_ncv_color;
+            run_args.skip_ncv_color = opts.plotting.ncv_method == "no";
             run_args.polygon_format = run_polygon_format;
             run_args.count_matrix_format = run_count_format;
             run_args.crop = run_crop;
@@ -2484,7 +2642,7 @@ int main(int argc, char* argv[]) {
         spdlog::error(
             "Out of memory: the allocation failed before the run could finish. "
             "Run on a smaller window (--crop auto), use fewer threads (--threads), "
-            "skip the NCV colours (--skip-ncv-color) or drop -p/--plot; "
+            "skip the NCV colours (--ncv-method no) or drop -p/--plot; "
             "`baysor run --dry-run` predicts the peak memory for the same arguments.");
         return 1;
     } catch (const std::exception& e) {

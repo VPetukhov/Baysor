@@ -252,7 +252,7 @@ std::string format_estimate_report(const ResourceEstimate& e) {
        << "  (after --min-molecules-per-gene and --exclude-genes)\n";
     os << "  dimensions       " << (in.n_dims >= 3 ? "3D" : "2D") << "\n";
     os << "  threads          " << std::max(in.threads, 1) << "\n";
-    os << "  NCV colours      " << (in.ncv_colors ? "on" : "off (--skip-ncv-color)") << "\n";
+    os << "  NCV colours      " << (in.ncv_colors ? "on" : "off (--ncv-method no)") << "\n";
     os << "  plot report      " << (in.plot ? "on (-p)" : "off") << "\n";
     os << "  expected counts  ";
     if (in.expected_counts) {
@@ -302,7 +302,7 @@ std::string format_estimate_report(const ResourceEstimate& e) {
             os << "Verdict              does not fit: the predicted peak exceeds the "
                   "available memory.\n"
                   "                     Run on a crop (--crop auto), use fewer threads, "
-                  "or skip the NCV colours (--skip-ncv-color).\n";
+                  "or skip the NCV colours (--ncv-method no).\n";
         } else if (e.peak_rss_bytes > 0.9 * budget.available_bytes) {
             os << "Verdict              tight: the predicted peak uses more than 90 % of "
                   "the available memory.\n";

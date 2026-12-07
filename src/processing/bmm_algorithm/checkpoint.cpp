@@ -131,9 +131,11 @@ CheckpointStage parse_stage(const std::string& s) {
 }
 
 // "section.key" -> value of a parameter dump; the CLI comment, `threads`,
-// the prior path (the prior labels are in the data fingerprint) and the stain
-// images of the HTML reports (`plotting.image_*`) are skipped: they do not
-// affect the results.
+// the prior path (the prior labels are in the data fingerprint), the stain
+// images of the HTML reports (`plotting.image_*`) and the NCV colour method
+// (`plotting.ncv_method`: the colours are computed after the last checkpoint,
+// so `--resume --ncv-method no` redoes a failed colour step without them) are
+// skipped: they do not affect the checkpointed results.
 std::map<std::string, std::string> parse_params(const std::string& text) {
     std::map<std::string, std::string> out;
     std::istringstream in(text);
@@ -147,10 +149,11 @@ std::map<std::string, std::string> parse_params(const std::string& text) {
         const auto eq = line.find(" = ");
         if (eq == std::string::npos) continue;
         const std::string key = (section.empty() ? "" : section + ".") + line.substr(0, eq);
-        // Not result-affecting: the thread count, the prior path and the stain
-        // images of the reports. (The qc_flags column is computed after the
+        // Not result-affecting: the thread count, the prior path, the stain
+        // images of the reports and the NCV colour method. (The qc_flags column is computed after the
         // restored segmentation and has no config keys.)
-        if (key == "threads" || key == "prior.path" || key.rfind("plotting.image", 0) == 0) {
+        if (key == "threads" || key == "prior.path" || key == "plotting.ncv_method" ||
+            key.rfind("plotting.image", 0) == 0) {
             continue;
         }
         out[key] = line.substr(eq + 3);

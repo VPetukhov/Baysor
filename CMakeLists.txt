@@ -281,6 +281,7 @@ add_library(baysor_lib
 
     # Reporting
     src/reporting/color_utils.cpp
+    src/reporting/ncv_fast.cpp
     src/reporting/gene_structure.cpp
     src/reporting/output.cpp
     src/reporting/qc_flags.cpp

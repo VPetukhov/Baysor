@@ -53,7 +53,7 @@ output directory, log, parameter dump or checkpoint, also when `--resume` or
 `--checkpoint-dir` is given.
 
 What the estimate covers: loading, confidence estimation, molecule clustering,
-the segmentation iterations and the NCV colours (`--skip-ncv-color` removes
+the segmentation iterations and the NCV colours (`--ncv-method no` removes
 them), and the output files. `-p` adds 5 % to the predicted memory; the CPU
 time of the HTML reports is not modelled because their size is bounded by
 fixed pixel budgets (about 2 s for 130,000 molecules). Stain images
@@ -90,7 +90,7 @@ RSS = 115 MiB
     + 24 B x genes^2              (when genes <= 3000: dense ICA matrices)
     + 0.012 B x genes^2           (when genes > 3000: sparse truncated solver)
     + 2.5 B x genes^2             (gene-by-gene tables)
-    x 1.09                        (NCV colour embedding, unless --skip-ncv-color)
+    x 1.09                        (NCV colour embedding, unless --ncv-method no)
     x 1.05                        (-p / --plot)
     + molecules x 36 B            (expected counts, unless --no-expected-counts)
 ```
@@ -115,6 +115,11 @@ CPU = 20 s + molecules/1e6 x 60 x ( 3.2 x (genes/1000)^0.55
                                   + 4.4 x (molecules/1e6)^0.47 )
       + 13 s + 75 s x molecules/1e6      (NCV colour embedding)
 ```
+
+The NCV colour terms (memory factor and CPU) were measured with what is now
+`--ncv-method full`. The default `fast` colours cost about 20 CPU-µs per
+molecule plus 30 s and, on the kidney crops, stay below the peak of the
+molecule clustering, so the estimate is high for them.
 
 The first per-molecule term is the gene-panel cost (neighbourhood kNN with
 `k = genes/10` and the ICA initialisation), the second is the super-linear part
@@ -164,7 +169,7 @@ may still allocate:
 
 ```
 [info] Resource estimate: peak RSS 5.69 GiB (3.41 GiB-8.54 GiB), CPU 2.91 h (1.60 h-5.24 h), wall 32.6 min at 8 threads for 10,605,483 molecules, 377 genes.
-[warn] Resource check: the predicted peak memory (5.69 GiB) exceeds the available memory (3.9 GiB); this run may be killed. Try --crop auto, fewer threads (--threads), --skip-ncv-color, no -p/--plot.
+[warn] Resource check: the predicted peak memory (5.69 GiB) exceeds the available memory (3.9 GiB); this run may be killed. Try --crop auto, fewer threads (--threads), --ncv-method no, no -p/--plot.
 ```
 
 The budget is `/proc/meminfo` `MemAvailable`, or the remaining cgroup v2
@@ -177,7 +182,7 @@ Remedies, in the order that usually helps most:
 - use [`--crop auto`](#choosing-a-crop-automatically-crop-auto) to tune parameters on a
   representative window, then run the full dataset with the chosen parameters
   and without `--crop`; cropping is not a substitute for checking every region;
-- `--skip-ncv-color` saves the NCV colour embedding (roughly +9 % memory and,
+- `--ncv-method no` saves the NCV colour embedding (roughly +9 % memory and,
   on small crops, most of the CPU time);
 - fewer threads do not lower peak memory much, but they make an over-committed
   host less likely to kill the process; more threads shorten the wall time;

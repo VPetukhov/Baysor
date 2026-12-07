@@ -317,13 +317,13 @@ TEST(Cov1Utils_Options, FillAndCheckPriorInputValidation) {
 
 TEST(Cov1Utils_Options, FillAndCheckPlottingOptions) {
     baysor::PlottingOptions opts;
-    opts.ncv_method = "dense";
+    opts.ncv_method = "full";
     baysor::fill_and_check_plotting_options(opts, 10, 250);
     EXPECT_EQ(opts.gene_composition_neighborhood, 25);
 
     // Without genes the neighbourhood falls back to min_molecules_per_cell.
     baysor::PlottingOptions opts2;
-    opts2.ncv_method = "sparse";
+    opts2.ncv_method = "no";
     baysor::fill_and_check_plotting_options(opts2, 12, -1);
     EXPECT_EQ(opts2.gene_composition_neighborhood, 12);
 
@@ -331,6 +331,12 @@ TEST(Cov1Utils_Options, FillAndCheckPlottingOptions) {
     baysor::PlottingOptions bad;
     bad.ncv_method = "nope";
     EXPECT_THROW_MSG(baysor::fill_and_check_plotting_options(bad, 10, 10), std::runtime_error, "ncv_method");
+
+    // The Julia NCV methods are an error that names the valid values.
+    baysor::PlottingOptions legacy;
+    legacy.ncv_method = "dense";
+    EXPECT_THROW_MSG(baysor::fill_and_check_plotting_options(legacy, 10, 10), std::runtime_error,
+                     "'fast' (default), 'full' or 'no'");
 
     // A non-positive min_molecules_per_cell makes the default lookup throw.
     baysor::PlottingOptions zero;
@@ -388,7 +394,7 @@ TEST(Cov1Utils_Options, LoadConfigDataSectionAndTypedValues) {
         "min_pixels_per_cell = 20\n"
         "max_plot_size = 500\n"
         "max_z_slices = 20\n"
-        "ncv_method = \"dense\"\n");
+        "ncv_method = \"full\"\n");
 
     auto opts = baysor::load_config(path);
 
@@ -423,7 +429,7 @@ TEST(Cov1Utils_Options, LoadConfigDataSectionAndTypedValues) {
     EXPECT_EQ(opts.plotting.min_pixels_per_cell, 20);
     EXPECT_EQ(opts.plotting.max_plot_size, 500);
     EXPECT_EQ(opts.plotting.max_z_slices, 20);
-    EXPECT_EQ(opts.plotting.ncv_method, "dense");
+    EXPECT_EQ(opts.plotting.ncv_method, "full");
 }
 
 TEST(Cov1Utils_Options, LoadConfigPriorTypes) {
@@ -500,7 +506,7 @@ TEST(Cov1Utils_Options, SaveParamsTomlRoundtripAndError) {
     opts.plotting.min_pixels_per_cell = 17;
     opts.plotting.max_plot_size = 444;
     opts.plotting.max_z_slices = 42;
-    opts.plotting.ncv_method = "sparse";
+    opts.plotting.ncv_method = "no";
 
     TempDir dir("cov1_utils");
     const auto out = dir.file("params.toml");
@@ -519,7 +525,7 @@ TEST(Cov1Utils_Options, SaveParamsTomlRoundtripAndError) {
     EXPECT_NE(content.find("estimate_scale_from_prior = false"), std::string::npos);
     EXPECT_NE(content.find("cluster_method = \"leiden\""), std::string::npos);
     EXPECT_NE(content.find("scale_std = \"50%\""), std::string::npos);
-    EXPECT_NE(content.find("ncv_method = \"sparse\""), std::string::npos);
+    EXPECT_NE(content.find("ncv_method = \"no\""), std::string::npos);
 
     // Roundtrip: everything we wrote comes back through load_config.
     auto back = baysor::load_config(out);
@@ -542,7 +548,7 @@ TEST(Cov1Utils_Options, SaveParamsTomlRoundtripAndError) {
     EXPECT_EQ(back.segmentation.iters, 250);
     EXPECT_FALSE(back.segmentation.iters_auto);
     EXPECT_EQ(back.plotting.max_z_slices, 42);
-    EXPECT_EQ(back.plotting.ncv_method, "sparse");
+    EXPECT_EQ(back.plotting.ncv_method, "no");
 
     // The prior-type switch in save_params_toml covers every enum value.
     const struct {
