@@ -560,12 +560,12 @@ void RunCheckpoints::start(const MoleculeData& data, const std::string& params_t
     n_genes_ = data.n_genes();
     dim_ = data.n_dims();
     n_threads_ = n_threads;
-    if (!opts_.enabled && !opts_.resume) return;
+    if (!opts_.enabled) return;  // --resume excludes --no-checkpoints
 
     data_hash_ = molecule_data_fingerprint(data);
     const std::string path = file_path();
     std::error_code ec;
-    if (opts_.enabled) fs::remove(path + ".tmp", ec);
+    fs::remove(path + ".tmp", ec);
     const bool exists = fs::exists(path, ec);
 
     if (!opts_.resume) {
