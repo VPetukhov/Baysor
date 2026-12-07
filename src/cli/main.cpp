@@ -24,9 +24,7 @@
 #include "baysor/reporting/color_utils.h"
 #include "baysor/reporting/output.h"
 #include "baysor/reporting/qc_flags.h"
-#include "baysor/reporting/preview_report.h"
 #include "baysor/reporting/reports.h"
-#include "baysor/reporting/run_report.h"
 
 #include "baysor/utils/checkpoint_io.h"
 #include "baysor/utils/general.h"

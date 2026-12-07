@@ -285,8 +285,6 @@ add_library(baysor_lib
     src/reporting/gene_structure.cpp
     src/reporting/output.cpp
     src/reporting/qc_flags.cpp
-    src/reporting/preview_report.cpp
-    src/reporting/run_report.cpp
     src/reporting/report_image.cpp
     src/reporting/report_raster.cpp
     src/reporting/kernel_maps.cpp

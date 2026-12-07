@@ -24,7 +24,6 @@
 #include "baysor/processing/distributions/categorical_smoothed.h"
 #include "baysor/reporting/color_utils.h"
 #include "baysor/reporting/output.h"
-#include "baysor/reporting/run_report.h"
 
 #include <Eigen/Dense>
 #include <algorithm>
@@ -3250,96 +3249,6 @@ TEST(BmmLoop, HigherDropThresholdPrunesStableSmallComponent) {
 
     EXPECT_EQ(cpp_like.n_components(), 2);
     EXPECT_EQ(cpp_like.assignment, (std::vector<int>{1, 1, 1, 2, 2, 2, 0, 0}));
-}
-
-TEST(RunReport, GeneratesDiagnosticHtml) {
-    baysor::MoleculeData data;
-    data.x = {0.0, 1.0, 2.0, 3.0};
-    data.y = {0.0, 0.0, 1.0, 1.0};
-    data.gene = {1, 1, 1, 1};
-    data.gene_names = {"GeneA"};
-    data.confidence = {0.95, 0.85, 0.25, 0.10};
-    data.prior_segmentation = {1, 1, 0, 2};
-
-    std::vector<double> edge_lengths = {0.1, 0.12, 1.0, 1.2};
-    baysor::NoiseFitResult noise_result;
-    noise_result.assignment_probs = Eigen::MatrixXd::Zero(4, 2);
-    noise_result.assignment = {1, 1, 2, 2};
-    noise_result.signal_mu = 0.11;
-    noise_result.signal_sigma = 0.02;
-    noise_result.noise_mu = 1.1;
-    noise_result.noise_sigma = 0.1;
-
-    std::vector<int> assignment = {1, 1, 0, 2};
-    std::vector<std::unordered_map<int, int>> trace = {
-        {{1, 2}, {2, 1}},
-        {{1, 2}, {2, 2}},
-        {{1, 2}, {2, 2}}
-    };
-    std::vector<double> assignment_conf = {1.0, 1.0, 0.0, 1.0};
-
-    Eigen::MatrixXd cell_stats(2, 5);
-    cell_stats <<
-        0.5, 0.0, 2.0, 2.0, 1.1,
-        3.0, 1.0, 2.5, 1.2, 1.3;
-    std::vector<std::string> cell_cols = {"x", "y", "area", "density", "elongation"};
-
-    baysor::PriorInputOptions prior;
-    prior.type = baysor::PriorInputType::Column;
-    prior.column_name = "cell_id";
-
-    baysor::ClusteringResult clustering_result;
-    clustering_result.assignment = {1, 1, 2, 2};
-
-    baysor::NcvReportEmbedding ncv_report;
-    ncv_report.colors = {"#ff0000", "#00ff00", "#0000ff", "#ff00ff"};
-    ncv_report.sample_ids = {0, 2, 3};
-    ncv_report.sample_umap_x = {0.0, 1.0, 2.0};
-    ncv_report.sample_umap_y = {0.0, 1.0, 0.5};
-
-    auto html = baysor::generate_run_diagnostic_html(
-        data, edge_lengths, noise_result, 10, assignment, trace, assignment_conf,
-        &clustering_result, &ncv_report, cell_stats, cell_cols, prior, 4.5, "1.2");
-
-    EXPECT_NE(html.find("Baysor Run Report"), std::string::npos);
-    EXPECT_NE(html.find("Segmentation convergence"), std::string::npos);
-    EXPECT_NE(html.find("Molecule confidence"), std::string::npos);
-    EXPECT_NE(html.find("Prior column: cell_id"), std::string::npos);
-    EXPECT_NE(html.find("NCV / clustering manifold"), std::string::npos);
-    EXPECT_NE(html.find("Colored by cluster assignment"), std::string::npos);
-}
-
-TEST(RunReport, GeneratesSegmentationHtml) {
-    baysor::MoleculeData data;
-    data.x = {0.0, 1.0, 2.0, 3.0};
-    data.y = {0.0, 0.0, 1.0, 1.0};
-    data.gene = {1, 1, 1, 1};
-    data.gene_names = {"GeneA"};
-
-    std::vector<int> assignment = {1, 1, 0, 2};
-    std::vector<std::string> ncv_color = {"#ff0000", "#00ff00", "#0000ff", "#ff00ff"};
-    std::vector<int> mol_clusters = {1, 1, 2, 2};
-
-    baysor::PolygonCollection polygons;
-    Eigen::MatrixXd poly_2xN(2, 4);
-    poly_2xN << 0.0, 2.0, 2.0, 0.0,
-                0.0, 0.0, 1.5, 1.5;
-    polygons["cell_1"] = poly_2xN;
-
-    Eigen::MatrixXd poly_Nx2(4, 2);
-    poly_Nx2 << 0.5, 0.2,
-                1.0, 0.2,
-                1.0, 0.8,
-                0.5, 0.8;
-    polygons["cell_2"] = poly_Nx2;
-
-    auto html = baysor::generate_run_segmentation_html(
-        data, assignment, ncv_color, &mol_clusters, &polygons);
-
-    EXPECT_NE(html.find("Final cell assignment"), std::string::npos);
-    EXPECT_NE(html.find("Local expression similarity (NCV)"), std::string::npos);
-    EXPECT_NE(html.find("Molecule clustering"), std::string::npos);
-    EXPECT_NE(html.find("data:image/png;base64,"), std::string::npos);
 }
 
 TEST(NeighborhoodComposition, EstimateGeneVectorsMatchesReferencePerMolecule) {
