@@ -640,3 +640,11 @@ TEST(NcvFastCli, PreviewMethods) {
 }
 
 #endif
+
+TEST(NcvFast, BasisAnchorsFollowThePairBudget) {
+    EXPECT_EQ(baysor::fast_ncv_basis_anchors(2000000, 400), 25000);
+    EXPECT_EQ(baysor::fast_ncv_basis_anchors(2000000, 247), 40486);
+    EXPECT_EQ(baysor::fast_ncv_basis_anchors(10000, 400), 10000);    // at most all molecules
+    EXPECT_EQ(baysor::fast_ncv_basis_anchors(2000000, 1), 2000000);
+    EXPECT_EQ(baysor::fast_ncv_basis_anchors(std::int64_t{20000000000}, 1), 10000000);  // the budget
+}

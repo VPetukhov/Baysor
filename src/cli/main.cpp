@@ -375,17 +375,13 @@ static std::vector<std::string> compute_fast_ncv_colors(
 ) {
     double dist_floor = -1.0;
     const int gene_k = std::max(k_neighbors, 1);
-    const std::int64_t budgeted = static_cast<std::int64_t>(
-        std::llround(static_cast<double>(kFastNcvBasisPairs) / static_cast<double>(gene_k)));
-    const std::int64_t anchors = std::min<std::int64_t>(
-        std::min(data.n_molecules(), std::max(budgeted, static_cast<std::int64_t>(gene_k))),
-        std::numeric_limits<int>::max());
+    const int anchors = fast_ncv_basis_anchors(data.n_molecules(), gene_k);
     spdlog::info("NCV colours (fast): gene vectors from k_g={} neighbours (NCV k={}); "
                  "{} basis anchors x {} = {:.3g}M pairs.",
                  gene_k, k_neighbors, anchors, gene_k,
                  static_cast<double>(anchors) * gene_k / 1e6);
     Eigen::MatrixXf gene_vecs = fast_ncv_gene_vectors(
-        pos, data.gene, data.n_genes(), data.confidence, gene_k, static_cast<int>(anchors),
+        pos, data.gene, data.n_genes(), data.confidence, gene_k, anchors,
         shared_model, &dist_floor);
     if (gene_vecs.cols() == 0) {
         spdlog::warn("NCV colours (fast): no gene vectors (too few basis anchors); all molecules are grey.");
@@ -1185,17 +1181,11 @@ int cmd_run(
                         // the clustering model: the fast gene neighbourhood
                         // (k_g), the pair budget and 20 components.
                         const int gene_k = std::max(ncv_spatial_k, 1);
-                        const std::int64_t budgeted = static_cast<std::int64_t>(
-                            std::llround(static_cast<double>(kFastNcvBasisPairs) /
-                                         static_cast<double>(gene_k)));
-                        const auto anchors = std::min<std::int64_t>(
-                            std::min(data.n_molecules(),
-                                     std::max(budgeted, static_cast<std::int64_t>(gene_k))),
-                            std::numeric_limits<int>::max());
+                        const int anchors = fast_ncv_basis_anchors(data.n_molecules(), gene_k);
                         const int max_gene = *std::max_element(data.gene.begin(), data.gene.end());
                         clustering_result->ncv_projected_model = std::make_shared<NcvProjectedModel>(
                             fit_ncv_projected_model(pos, data.gene, max_gene, data.confidence,
-                                                    gene_k, static_cast<int>(anchors),
+                                                    gene_k, anchors,
                                                     /*n_components=*/20, /*include_full_projection=*/false));
                     } else {
                         clustering_result->ncv_projected_model = fit_graph_clustering_ncv_model(

@@ -15,7 +15,10 @@
 #include "baysor/reporting/color_utils.h"
 
 #include <Eigen/Dense>
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -30,6 +33,16 @@ inline constexpr int kFastNcvCalibrationSample = 20000;
 /// Pair budget of the gene-vector fit: anchors x k_g. At k_g = 400 this is
 /// 25,000 anchors; at k_g = 100, 100,000 anchors.
 inline constexpr std::int64_t kFastNcvBasisPairs = 10000000;
+
+/// Basis anchors of the fast gene-vector fit: the pair budget over the gene
+/// neighbourhood `gene_k`, at least `gene_k` and at most all molecules.
+inline int fast_ncv_basis_anchors(std::int64_t n_molecules, int gene_k) {
+    const std::int64_t budgeted = static_cast<std::int64_t>(
+        std::llround(static_cast<double>(kFastNcvBasisPairs) / static_cast<double>(gene_k)));
+    return static_cast<int>(std::min<std::int64_t>(
+        std::min(n_molecules, std::max(budgeted, static_cast<std::int64_t>(gene_k))),
+        std::numeric_limits<int>::max()));
+}
 
 /// 3-D coordinate per gene. Column g - 1 holds gene g (genes are 1-based).
 struct FastNcvGeneCoordinates {
