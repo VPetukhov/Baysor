@@ -8,7 +8,7 @@
 
 namespace baysor {
 
-/// True for the native transcript store (not arbitrary ZIP inputs).
+/// True for the native transcript store: a `.zip` path is read as Atera input.
 bool is_atera_transcripts(const std::string& path);
 
 struct AteraRow {

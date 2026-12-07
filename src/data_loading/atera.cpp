@@ -1,11 +1,11 @@
 #include "baysor/data_loading/atera.h"
+#include "baysor/utils/strings.h"
 
 #include <blosc2.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cstring>
-#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <set>
@@ -314,8 +314,9 @@ struct AteraReader::Impl {
 
 bool is_atera_transcripts(const std::string& path) {
     // A preset may resolve a nonstandard filename from experiment.spatial.
-    // The ZIP suffix is unambiguous among supported Baysor input formats.
-    return std::filesystem::path(path).extension() == ".zip";
+    // The ZIP suffix is unambiguous among supported Baysor input formats;
+    // `file_extension` lower-cases, so X.ZIP is detected as well.
+    return file_extension(path) == "zip";
 }
 
 AteraReader::AteraReader(const std::string& path) {

@@ -219,3 +219,22 @@ TEST(Atera, MalformedInputsFailClearly) {
     opts = options(); opts.prior.column_name = "not_a_prior";
     EXPECT_THROW(baysor::load_molecules((kData / "none.zip").string(), opts.molecules, opts.prior), std::runtime_error);
 }
+
+TEST(Atera, ZipExtensionIsDetectedCaseInsensitively) {
+    EXPECT_TRUE(baysor::is_atera_transcripts("transcripts.zarr.zip"));
+    EXPECT_TRUE(baysor::is_atera_transcripts("NONE.ZIP"));
+    EXPECT_FALSE(baysor::is_atera_transcripts("molecules.csv"));
+    EXPECT_FALSE(baysor::is_atera_transcripts("notes.zip.txt"));
+    EXPECT_FALSE(baysor::is_atera_transcripts("store.v2/transcripts"));
+
+    // An uppercase archive reaches the Atera reader instead of failing the
+    // input-format check.
+    TempDir tmp("atera_upper");
+    fs::copy_file(kData / "none.zip", tmp.path / "NONE.ZIP");
+    baysor::RunOptions opts;
+    baysor::apply_platform_preset(baysor::detect_platform_bundle(
+        baysor::Platform::Atera, tmp.file("NONE.ZIP")), opts);
+    opts.molecules.min_molecules_per_gene = 1;
+    const auto data = baysor::load_molecules(tmp.file("NONE.ZIP"), opts.molecules, opts.prior);
+    EXPECT_EQ(data.n_molecules(), 8);   // the control gene "Missing" is excluded
+}
