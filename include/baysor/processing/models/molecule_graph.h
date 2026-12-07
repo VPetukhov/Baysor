@@ -1,6 +1,6 @@
 #pragma once
 
-// Compact molecule graph (memory plan step 4, layout B).
+// Compact molecule graph.
 //
 // The graph is a function of the sorted, unique edge list: every row holds its
 // neighbours in the canonical order (larger neighbours ascending, then smaller
@@ -51,7 +51,7 @@ namespace baysor {
 namespace detail {
 
 /// One byte per row that promotes itself to 32 bits when a count outgrows the
-/// byte. The builder's five counters therefore cost 5 B/molecule on ordinary
+/// byte. The builder's six counters therefore cost 6 B/molecule on ordinary
 /// graphs (the rows of a 3D kNN or 2D Delaunay graph are far below 255).
 class RowCounter {
 public:

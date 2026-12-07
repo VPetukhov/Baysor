@@ -33,8 +33,7 @@ using NarrowMoleculeIndex = std::int32_t;
 using WideMoleculeIndex = std::int64_t;
 
 /// Largest molecule count the narrow instantiation supports: the largest ID,
-/// n - 1, must be representable. Same threshold as before this change, so
-/// data that ran before still takes the identical narrow path.
+/// n - 1, must be representable.
 inline constexpr std::int64_t kMaxNarrowMolecules =
     static_cast<std::int64_t>(std::numeric_limits<NarrowMoleculeIndex>::max());
 

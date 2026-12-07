@@ -1,4 +1,4 @@
-// Compact molecule graph (memory plan step 4, layout B): the builder from the
+// Compact molecule graph: the builder from the
 // sorted edge list, both count widths, the fallbacks, every reader on both
 // forms, and the memory ratio against the plain list.
 

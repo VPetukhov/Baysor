@@ -98,8 +98,8 @@ struct BmmWorkspace {
     /// The cells first hold counters of one block (at most block_len
     /// molecules), then a write position relative to the group's start (at
     /// most the group's size, i.e. n for ids_by_comp and n for the
-    /// prior-segmentation operations), so the molecule-ID type is exact: int32
-    /// costs 4 bytes per cell below 2^31 molecules, as in earlier versions.
+    /// prior-segmentation operations), so the molecule-ID type is exact: 4
+    /// bytes per cell below 2^31 molecules.
     std::vector<IdxT> group_hist;
 
 

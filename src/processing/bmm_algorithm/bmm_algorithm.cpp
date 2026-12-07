@@ -931,16 +931,12 @@ void bmm(BmmData<N, IdxT>& data,
     // Drop threshold: matches Julia's hardcoded min_n_samples=2 in drop_unused_components!
     const int disp_thresh = (min_molecules_display > 0) ? min_molecules_display : min_molecules_drop;
 
-    // Multi-level diagnostic thresholds (mirrors Julia's trace_nums):
-    // [max(round(t * min_molecules_per_cell), 1) for t in [0.5, 1.0, 2.0, 5.0]]
-    // but we use the display threshold as the "1.0" level.
-    // Simplified: report at >=1, >=drop_thresh, >=disp_thresh (omit duplicates).
-    // This gives comparable output to Julia's tracer thresholds.
-    // Called right after an M-step: the per-cell counts come from its grouping.
     BmmWorkspace<IdxT>& ws = data.workspace;
 
-    // Per-iteration diagnostics. The values are shared by the debug log line
-    // and the progress bar; `format_diag` keeps the historical text format.
+    // Per-iteration diagnostics, from the grouping of the last M-step: the
+    // noise fraction and the number of cells with at least 1, the drop
+    // threshold and the display threshold molecules (duplicate thresholds are
+    // omitted). They feed the debug log line and the progress bar.
     struct DiagStats {
         double noise_pct = 0.0;
         int n1 = 0;
@@ -1244,8 +1240,7 @@ void bmm(BmmData<N, IdxT>& data,
 }
 
 // Explicit instantiations: dimensionality (2, 3) x molecule-ID type
-// (narrow, wide). The narrow instantiation is the one every run below 2^31
-// molecules uses; nothing in it changed except the 64-bit counters.
+// (narrow, wide).
 #define BAYSOR_INSTANTIATE_BMM(IDXT)                                                     \
     template void bmm<2, IDXT>(BmmData<2, IDXT>&, int, int, int, bool, int, bool, bool,  \
                                bool, bool, int, BmmLoopControl*, BmmHistorySummary*);    \
