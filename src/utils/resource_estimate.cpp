@@ -102,7 +102,13 @@ ResourceEstimate estimate_resources(const ResourceEstimateInputs& inputs) {
         if (inputs.ncv_full) {
             cpu += c.cpu_ncv_fixed_seconds + c.cpu_ncv_seconds_per_million * n_m;
         } else {
-            cpu += c.cpu_ncv_fast_fixed_seconds + c.cpu_ncv_fast_seconds_per_million * n_m;
+            const double rotation_sample = std::min(n, c.cpu_ncv_fast_rotation_sample_molecules);
+            const double fast_ncv = c.cpu_ncv_fast_seconds_per_million * n_m
+                                  + c.cpu_ncv_fast_rotation_seconds * rotation_sample
+                                        / c.cpu_ncv_fast_rotation_sample_molecules
+                                  + c.cpu_ncv_fast_umap_seconds_per_thousand_genes
+                                        * std::max(inputs.n_genes, 0) / 1000.0;
+            cpu += fast_ncv;
         }
     }
     e.cpu_seconds = cpu;
@@ -301,8 +307,12 @@ std::string format_estimate_report(const ResourceEstimate& e) {
             os << " + " << c.cpu_ncv_fixed_seconds << " s + "
                << c.cpu_ncv_seconds_per_million << " s x molecules/1e6 (full NCV colours)";
         } else {
-            os << " + " << c.cpu_ncv_fast_fixed_seconds << " s + "
-               << c.cpu_ncv_fast_seconds_per_million << " s x molecules/1e6 (fast NCV colours)";
+            os << " + " << c.cpu_ncv_fast_seconds_per_million << " s x molecules/1e6 + "
+               << c.cpu_ncv_fast_rotation_seconds << " s x min(molecules, "
+               << c.cpu_ncv_fast_rotation_sample_molecules << ")/"
+               << c.cpu_ncv_fast_rotation_sample_molecules << " + "
+               << c.cpu_ncv_fast_umap_seconds_per_thousand_genes
+               << " s x genes/1000 (fast NCV colours)";
         }
     }
     os << ". Fitted to cpp-0.9.0 measurements; see " << docs_url("resources") << "\n\n";

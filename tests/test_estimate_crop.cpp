@@ -192,18 +192,26 @@ TEST(EstimateModel, CpuAndWallTime) {
 }
 
 TEST(EstimateModel, NcvMethodSpecificCosts) {
+    const auto check_fast_cost = [](std::int64_t n, int genes) {
+        ResourceEstimateInputs no = inputs(n, genes, 4);
+        no.ncv_colors = false;
+        const ResourceEstimate without_colors = baysor::estimate_resources(no);
+        const ResourceEstimate fast_colors = baysor::estimate_resources(inputs(n, genes, 4));
+        const double expected_fast = 20.0 * n / 1e6
+                                   + 15.0 * std::min<std::int64_t>(n, 200000) / 200000.0
+                                   + 1.7 * genes / 1000.0;
+        EXPECT_DOUBLE_EQ(fast_colors.peak_rss_bytes, without_colors.peak_rss_bytes);
+        EXPECT_NEAR(fast_colors.cpu_seconds - without_colors.cpu_seconds, expected_fast, 1e-9);
+    };
+    check_fast_cost(19297, 141);
+    check_fast_cost(2109028, 12690);
+
     constexpr std::int64_t n = 500000;
     ResourceEstimateInputs no = inputs(n, 500, 4);
     no.ncv_colors = false;
     const ResourceEstimate without_colors = baysor::estimate_resources(no);
 
-    ResourceEstimateInputs fast = inputs(n, 500, 4);
-    const ResourceEstimate fast_colors = baysor::estimate_resources(fast);
-    EXPECT_DOUBLE_EQ(fast_colors.peak_rss_bytes, without_colors.peak_rss_bytes);
-    EXPECT_NEAR(fast_colors.cpu_seconds - without_colors.cpu_seconds,
-                40.0 + 20.0 * n / 1e6, 1e-9);
-
-    ResourceEstimateInputs full = fast;
+    ResourceEstimateInputs full = inputs(n, 500, 4);
     full.ncv_full = true;
     const ResourceEstimate full_colors = baysor::estimate_resources(full);
     EXPECT_DOUBLE_EQ(full_colors.peak_rss_bytes, without_colors.peak_rss_bytes * 1.09);
@@ -211,6 +219,7 @@ TEST(EstimateModel, NcvMethodSpecificCosts) {
     EXPECT_NEAR(full_colors.cpu_seconds - without_colors.cpu_seconds,
                 13.0 + 75.0 * n / 1e6, 1e-9);
 
+    const ResourceEstimate fast_colors = baysor::estimate_resources(inputs(19297, 141, 4));
     const std::string fast_report = baysor::format_estimate_report(fast_colors);
     EXPECT_NE(fast_report.find("NCV colours      fast"), std::string::npos);
     EXPECT_EQ(fast_report.find("NCV colour embedding"), std::string::npos);
@@ -221,13 +230,15 @@ TEST(EstimateModel, NcvMethodSpecificCosts) {
     EXPECT_NE(no_report.find("NCV colours      off (--ncv-method no)"), std::string::npos);
     EXPECT_EQ(no_report.find("NCV colour embedding"), std::string::npos);
 
-    ResourceEstimateInputs plot_in = fast;
+    ResourceEstimateInputs plot_in = inputs(n, 500, 4);
     plot_in.plot = true;
-    EXPECT_GT(baysor::estimate_resources(plot_in).peak_rss_bytes, fast_colors.peak_rss_bytes);
+    EXPECT_GT(baysor::estimate_resources(plot_in).peak_rss_bytes,
+              baysor::estimate_resources(inputs(n, 500, 4)).peak_rss_bytes);
 
-    ResourceEstimateInputs three_d = fast;
+    ResourceEstimateInputs three_d = inputs(n, 500, 4);
     three_d.n_dims = 3;
-    EXPECT_GT(baysor::estimate_resources(three_d).peak_rss_bytes, fast_colors.peak_rss_bytes);
+    EXPECT_GT(baysor::estimate_resources(three_d).peak_rss_bytes,
+              baysor::estimate_resources(inputs(n, 500, 4)).peak_rss_bytes);
 }
 
 TEST(EstimateModel, EmptyDatasetStaysFinite) {
