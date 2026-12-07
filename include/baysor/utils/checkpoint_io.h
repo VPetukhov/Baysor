@@ -30,16 +30,15 @@ void write_file_atomically(const std::string& path,
 /// write_file_atomically() of a string.
 void write_text_file_atomically(const std::string& path, const std::string& content);
 
+/// The last step of write_file_atomically(): renames `tmp_path` over `path`;
+/// with `sync`, flushes the file before and its directory entry after it
+/// (fsync, POSIX). Throws std::runtime_error; `tmp_path` is then left to the
+/// caller.
+void replace_file(const std::string& tmp_path, const std::string& path, bool sync);
+
 /// Flushes and closes `f` and throws std::runtime_error naming `path` if
 /// any write to it failed (e.g. the disk is full).
 void close_checked(std::ofstream& f, const std::string& path);
-
-/// Flushes the directory entry of `path` to disk (POSIX; no-op elsewhere).
-void sync_parent_directory(const std::string& path);
-
-/// Flushes the file `path` to disk (POSIX; no-op elsewhere). Throws
-/// std::runtime_error on failure.
-void sync_file(const std::string& path);
 
 /// Fast non-cryptographic 64-bit hash, for input fingerprints.
 class Hasher64 {

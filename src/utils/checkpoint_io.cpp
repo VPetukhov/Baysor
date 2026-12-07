@@ -56,12 +56,7 @@ std::uint64_t mix64(std::uint64_t x) {
     return x;
 }
 
-} // namespace
-
-// ============================================================================
-// Atomic and checked file writes
-// ============================================================================
-
+// Flushes the directory entry of `path` to disk (POSIX; no-op elsewhere).
 void sync_parent_directory(const std::string& path) {
 #ifndef _WIN32
     fs::path parent = fs::path(path).parent_path();
@@ -72,6 +67,7 @@ void sync_parent_directory(const std::string& path) {
 #endif
 }
 
+// Flushes the file `path` to disk (POSIX; no-op elsewhere).
 void sync_file(const std::string& path) {
 #ifndef _WIN32
     const int fd = ::open(path.c_str(), O_RDONLY);
@@ -86,6 +82,20 @@ void sync_file(const std::string& path) {
 #endif
 }
 
+} // namespace
+
+// ============================================================================
+// Atomic and checked file writes
+// ============================================================================
+
+void replace_file(const std::string& tmp_path, const std::string& path, bool sync) {
+    if (sync) sync_file(tmp_path);
+    std::error_code ec;
+    fs::rename(tmp_path, path, ec);
+    if (ec) throw std::runtime_error("cannot rename '" + tmp_path + "' (" + ec.message() + ")");
+    if (sync) sync_parent_directory(path);
+}
+
 void write_file_atomically(const std::string& path,
                            const std::function<void(const std::string&)>& write,
                            bool sync) {
@@ -94,6 +104,7 @@ void write_file_atomically(const std::string& path,
     fs::remove(tmp, ec);
     try {
         write(tmp);
+        if (fs::exists(tmp, ec)) replace_file(tmp, path, sync);
     } catch (const std::bad_alloc&) {
         fs::remove(tmp, ec);
         throw;
@@ -104,23 +115,6 @@ void write_file_atomically(const std::string& path,
         fs::remove(tmp, ec);
         throw;
     }
-    if (!fs::exists(tmp, ec)) return;
-    if (sync) {
-        try {
-            sync_file(tmp);
-        } catch (const std::exception& e) {
-            fs::remove(tmp, ec);
-            throw std::runtime_error("Could not write '" + path + "': " + e.what());
-        }
-    }
-    fs::rename(tmp, path, ec);
-    if (ec) {
-        std::error_code ec2;
-        fs::remove(tmp, ec2);
-        throw std::runtime_error("Could not write '" + path + "': cannot replace it with '" +
-                                 tmp + "' (" + ec.message() + ")");
-    }
-    if (sync) sync_parent_directory(path);
 }
 
 void write_text_file_atomically(const std::string& path, const std::string& content) {

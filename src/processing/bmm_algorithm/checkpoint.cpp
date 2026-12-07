@@ -753,11 +753,7 @@ void RunCheckpoints::commit(const std::string& tmp, const std::string& desc, dou
     const std::string path = file_path();
     std::string error;
     try {
-        sync_file(tmp);
-        std::error_code ec;
-        fs::rename(tmp, path, ec);
-        if (ec) throw std::runtime_error("cannot rename '" + tmp + "' (" + ec.message() + ")");
-        sync_parent_directory(path);
+        replace_file(tmp, path, /*sync=*/true);
     } catch (const std::exception& e) {
         error = e.what();
     }
