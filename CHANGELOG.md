@@ -77,6 +77,9 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Changed
 
+- Resource estimates now charge the smaller CPU term and no RSS factor for
+  default fast NCV colours; the previous CPU and 9 % RSS costs apply only to
+  `--ncv-method full`.
 - **Changed default:** `--ncv-method fast|full|no` for `run` and `preview`
   (config `[plotting] ncv_method`) chooses the NCV colours (`ncv_color`
   column and report colours). The new default `fast` gives each gene one

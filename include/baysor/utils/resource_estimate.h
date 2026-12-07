@@ -12,7 +12,8 @@ struct ResourceEstimateInputs {
     int n_genes = 0;
     int n_dims = 2;              ///< 3 when the input has a real z column
     int threads = 1;             ///< worker threads the run will use
-    bool ncv_colors = true;      ///< neighbourhood-composition colour embedding (on unless --skip-ncv-color)
+    bool ncv_colors = true;      ///< NCV colours are enabled (fast by default; off with --ncv-method no)
+    bool ncv_full = false;       ///< use the full NCV colour embedding rather than fast
     bool plot = false;           ///< -p / --plot (HTML diagnostic report)
     bool expected_counts = false;  ///< expected-count matrix (on unless --no-expected-counts)
 };
@@ -75,6 +76,11 @@ struct ResourceModelConstants {
     double cpu_size_exponent = 0.47;
     double cpu_ncv_fixed_seconds = 13.0;
     double cpu_ncv_seconds_per_million = 75.0;
+    /// Fast NCV: kidney ladder measurements (notes/ncv-fast/perf_table.md)
+    /// plus the ~15 s size-independent rotation search (notes/ncv-fast/merge/REPORT.md,
+    /// "Kidney k_c2 cost").
+    double cpu_ncv_fast_fixed_seconds = 40.0;
+    double cpu_ncv_fast_seconds_per_million = 20.0;
 
     // Wall time: cpu * (serial + (1 - serial) / threads).
     double wall_serial_floor = 0.07;

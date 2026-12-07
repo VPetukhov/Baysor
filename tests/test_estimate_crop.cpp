@@ -191,21 +191,43 @@ TEST(EstimateModel, CpuAndWallTime) {
     EXPECT_GT(large_speedup, small_speedup);
 }
 
-TEST(EstimateModel, FlagsChangeThePrediction) {
-    ResourceEstimateInputs in = inputs(500000, 500, 4);
-    const ResourceEstimate with_colors = baysor::estimate_resources(in);
-    in.ncv_colors = false;
-    const ResourceEstimate without_colors = baysor::estimate_resources(in);
-    EXPECT_LT(without_colors.peak_rss_bytes, with_colors.peak_rss_bytes);
-    EXPECT_LT(without_colors.cpu_seconds, with_colors.cpu_seconds);
+TEST(EstimateModel, NcvMethodSpecificCosts) {
+    constexpr std::int64_t n = 500000;
+    ResourceEstimateInputs no = inputs(n, 500, 4);
+    no.ncv_colors = false;
+    const ResourceEstimate without_colors = baysor::estimate_resources(no);
 
-    ResourceEstimateInputs plot_in = inputs(500000, 500, 4);
+    ResourceEstimateInputs fast = inputs(n, 500, 4);
+    const ResourceEstimate fast_colors = baysor::estimate_resources(fast);
+    EXPECT_DOUBLE_EQ(fast_colors.peak_rss_bytes, without_colors.peak_rss_bytes);
+    EXPECT_NEAR(fast_colors.cpu_seconds - without_colors.cpu_seconds,
+                40.0 + 20.0 * n / 1e6, 1e-9);
+
+    ResourceEstimateInputs full = fast;
+    full.ncv_full = true;
+    const ResourceEstimate full_colors = baysor::estimate_resources(full);
+    EXPECT_DOUBLE_EQ(full_colors.peak_rss_bytes, without_colors.peak_rss_bytes * 1.09);
+    EXPECT_LT(without_colors.peak_rss_bytes, full_colors.peak_rss_bytes);
+    EXPECT_NEAR(full_colors.cpu_seconds - without_colors.cpu_seconds,
+                13.0 + 75.0 * n / 1e6, 1e-9);
+
+    const std::string fast_report = baysor::format_estimate_report(fast_colors);
+    EXPECT_NE(fast_report.find("NCV colours      fast"), std::string::npos);
+    EXPECT_EQ(fast_report.find("NCV colour embedding"), std::string::npos);
+    const std::string full_report = baysor::format_estimate_report(full_colors);
+    EXPECT_NE(full_report.find("NCV colours      full"), std::string::npos);
+    EXPECT_NE(full_report.find("NCV colour embedding"), std::string::npos);
+    const std::string no_report = baysor::format_estimate_report(without_colors);
+    EXPECT_NE(no_report.find("NCV colours      off (--ncv-method no)"), std::string::npos);
+    EXPECT_EQ(no_report.find("NCV colour embedding"), std::string::npos);
+
+    ResourceEstimateInputs plot_in = fast;
     plot_in.plot = true;
-    EXPECT_GT(baysor::estimate_resources(plot_in).peak_rss_bytes, with_colors.peak_rss_bytes);
+    EXPECT_GT(baysor::estimate_resources(plot_in).peak_rss_bytes, fast_colors.peak_rss_bytes);
 
-    ResourceEstimateInputs three_d = inputs(500000, 500, 4);
+    ResourceEstimateInputs three_d = fast;
     three_d.n_dims = 3;
-    EXPECT_GT(baysor::estimate_resources(three_d).peak_rss_bytes, with_colors.peak_rss_bytes);
+    EXPECT_GT(baysor::estimate_resources(three_d).peak_rss_bytes, fast_colors.peak_rss_bytes);
 }
 
 TEST(EstimateModel, EmptyDatasetStaysFinite) {
@@ -509,6 +531,7 @@ TEST(CliDryRun, PrintsTheEstimateAndDoesNotWriteOutput) {
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     EXPECT_NE(r.out.find("Dry run"), std::string::npos);
     EXPECT_NE(r.out.find("Predicted peak RSS"), std::string::npos);
+    EXPECT_NE(r.out.find("NCV colours      fast"), std::string::npos);
     EXPECT_NE(r.out.find("4,000"), std::string::npos);
     EXPECT_FALSE(std::filesystem::exists(out_dir)) << "a dry run must not create the output directory";
 }
