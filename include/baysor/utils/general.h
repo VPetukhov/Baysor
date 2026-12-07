@@ -2,6 +2,7 @@
 
 #include <vector>
 #include <cstdint>
+#include <cstdlib>
 #include <random>
 #include <algorithm>
 #include <cmath>
@@ -9,6 +10,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "baysor/utils/strings.h"
 #include "baysor/utils/xoshiro.h"
 
 namespace baysor {
@@ -31,6 +33,16 @@ inline int imin(int a, int b) { return a < b ? a : b; }
 /// allocator has no such call (outside glibc).
 void release_free_heap();
 
+// --- Environment ---
+
+/// True when `name` is `1`, `true`, `yes` or `on` (case-insensitive).
+inline bool env_flag(const char* name) {
+    const char* raw = std::getenv(name);
+    if (raw == nullptr) return false;
+    const std::string value = to_lower(raw);
+    return value == "1" || value == "true" || value == "yes" || value == "on";
+}
+
 // --- Checked buffer sizes ---
 
 /// `width * height` pixels of an image window as std::size_t, without the
@@ -43,6 +55,10 @@ std::size_t image_pixel_count(std::uint32_t width, std::uint32_t height);
 /// when it does not fit std::size_t; callers can use the result for vector
 /// sizes without narrowing.
 std::size_t checked_mul(std::size_t a, std::size_t b, const char* what);
+
+// The same guard in 64-bit signed arithmetic; a negative operand throws too.
+std::int64_t checked_add_i64(std::int64_t a, std::int64_t b, const char* what);
+std::int64_t checked_mul_i64(std::int64_t a, std::int64_t b, const char* what);
 
 // --- Counting / histogramming ---
 

@@ -23,6 +23,10 @@ Xoshiro256pp& global_rng_storage() {
     static Xoshiro256pp rng(1);
     return rng;
 }
+
+[[noreturn]] void throw_size_overflow(const char* what) {
+    throw std::length_error(std::string("size overflow computing ") + what);
+}
 }
 
 // --- Checked buffer sizes ---
@@ -33,9 +37,18 @@ std::size_t image_pixel_count(std::uint32_t width, std::uint32_t height) {
 }
 
 std::size_t checked_mul(std::size_t a, std::size_t b, const char* what) {
-    if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) {
-        throw std::length_error(std::string("size overflow computing ") + what);
-    }
+    if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) throw_size_overflow(what);
+    return a * b;
+}
+
+std::int64_t checked_add_i64(std::int64_t a, std::int64_t b, const char* what) {
+    if (b < 0 || a > std::numeric_limits<std::int64_t>::max() - b) throw_size_overflow(what);
+    return a + b;
+}
+
+std::int64_t checked_mul_i64(std::int64_t a, std::int64_t b, const char* what) {
+    if (a < 0 || b < 0 || (a != 0 && b > std::numeric_limits<std::int64_t>::max() / a))
+        throw_size_overflow(what);
     return a * b;
 }
 

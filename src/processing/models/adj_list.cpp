@@ -1,5 +1,7 @@
 #include "baysor/processing/models/adj_list.h"
 
+#include "baysor/utils/general.h"
+
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
@@ -9,9 +11,7 @@ namespace baysor {
 std::int64_t csr_directed_edges(std::int64_t n_edges) {
     if (n_edges < 0)
         throw std::invalid_argument("csr_directed_edges: n_edges must be non-negative");
-    if (n_edges > std::numeric_limits<std::int64_t>::max() / 2)
-        throw std::length_error("csr_directed_edges: directed edge count overflows int64");
-    return 2 * n_edges;
+    return checked_mul_i64(2, n_edges, "csr_directed_edges: directed edge count in int64");
 }
 
 template<class IdxT>

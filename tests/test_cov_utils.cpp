@@ -6,6 +6,7 @@
 #include "baysor/utils/general.h"
 #include "baysor/utils/julia_int_dict.h"
 #include "baysor/utils/options.h"
+#include "baysor/utils/strings.h"
 #include "baysor/utils/xenium.h"
 #include "baysor/utils/xoshiro.h"
 #include "baysor/processing/bmm_algorithm/bmm_algorithm.h"
@@ -15,6 +16,9 @@
 #include "baysor/processing/distributions/mv_normal.h"
 #include "baysor/processing/distributions/categorical_smoothed.h"
 
+#include <cstdint>
+#include <cstdlib>
+#include <limits>
 #include <random>
 #include <string>
 #include <vector>
@@ -145,9 +149,69 @@ TEST(Cov1Utils_General, EstimateDifferenceL0Branches) {
 }
 
 // ============================================================================
-// src/utils/options.cpp
+// include/baysor/utils/strings.h and the checked sizes
 // ============================================================================
 
+TEST(Cov1Utils_Strings, LowerCaseSuffixAndExtension) {
+    EXPECT_EQ(baysor::to_lower("Kept-Xenium OME"), "kept-xenium ome");
+    EXPECT_EQ(baysor::to_lower(""), "");
+    EXPECT_EQ(baysor::to_lower("a1_-/"), "a1_-/");
+
+    EXPECT_TRUE(baysor::ends_with("outs/morphology.xenium", ".xenium"));
+    EXPECT_FALSE(baysor::ends_with("outs/morphology.xenium", ".XENIUM"));
+    EXPECT_FALSE(baysor::ends_with("x", "yx"));
+    EXPECT_TRUE(baysor::ends_with("", ""));
+
+    EXPECT_EQ(baysor::file_extension("a/b/c.OME.TIF"), "tif");
+    EXPECT_EQ(baysor::file_extension("/data/sample.csv"), "csv");
+    EXPECT_EQ(baysor::file_extension("no_extension"), "");
+    EXPECT_EQ(baysor::file_extension("trailing."), "");
+}
+
+TEST(Cov1Utils_Format, NumberKeepsTheStreamBytes) {
+    // The dry-run and crop texts are compared byte for byte by the tests.
+    EXPECT_EQ(baysor::format_number(3.14159265358979, 6), "3.14159");
+    EXPECT_EQ(baysor::format_number(3.14159265358979, 10), "3.141592654");
+    EXPECT_EQ(baysor::format_number(2.0, 10), "2");
+    EXPECT_EQ(baysor::format_number(-0.25, 6), "-0.25");
+    EXPECT_EQ(baysor::format_number(1234567.0, 6), "1.23457e+06");
+    EXPECT_EQ(baysor::format_number(1e10, 10), "1e+10");
+}
+
+TEST(Cov1Utils_General, EnvFlagTruthyValues) {
+    // The one truth rule of the hidden switches: 1/true/yes/on, any case.
+    const char* name = "BAYSOR_TEST_ENV_FLAG";
+    ::unsetenv(name);
+    EXPECT_FALSE(baysor::env_flag(name));
+    for (const char* value : {"1", "true", "TRUE", "yes", "Yes", "on", "ON"}) {
+        ::setenv(name, value, 1);
+        EXPECT_TRUE(baysor::env_flag(name)) << value;
+    }
+    for (const char* value : {"", "0", "false", "no", "off", "2"}) {
+        ::setenv(name, value, 1);
+        EXPECT_FALSE(baysor::env_flag(name)) << value;
+    }
+    ::unsetenv(name);
+}
+
+TEST(Cov1Utils_General, CheckedSizesThrowOnOverflow) {
+    EXPECT_EQ(baysor::checked_add_i64(1, 2, "slots"), 3);
+    EXPECT_EQ(baysor::checked_add_i64(0, 0, "slots"), 0);
+    EXPECT_THROW(baysor::checked_add_i64(std::numeric_limits<std::int64_t>::max(), 1, "slots"),
+                 std::length_error);
+    // A negative operand is a caller bug, not a size.
+    EXPECT_THROW(baysor::checked_add_i64(5, -1, "slots"), std::length_error);
+
+    EXPECT_EQ(baysor::checked_mul_i64(3, 4, "records"), 12);
+    EXPECT_EQ(baysor::checked_mul_i64(0, std::numeric_limits<std::int64_t>::max(), "records"), 0);
+    EXPECT_THROW(baysor::checked_mul_i64(std::numeric_limits<std::int64_t>::max(), 2, "records"),
+                 std::length_error);
+    EXPECT_THROW(baysor::checked_mul_i64(-1, 2, "records"), std::length_error);
+}
+
+// ============================================================================
+// src/utils/options.cpp
+// ============================================================================
 TEST(Cov1Utils_Options, ClusterMethodNamesAndDefaults) {
     using baysor::ClusterMethod;
     const std::pair<const char*, ClusterMethod> parsed[] = {

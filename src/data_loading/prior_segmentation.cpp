@@ -1,9 +1,9 @@
 #include "baysor/data_loading/prior_segmentation.h"
 #include "baysor/processing/utils/utils.h"
 #include "baysor/utils/general.h"
+#include "baysor/utils/strings.h"
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <limits>
 #include <set>
@@ -17,14 +17,6 @@
 namespace baysor {
 
 namespace {
-
-std::string file_extension_lower(const std::string& path) {
-    auto dot = path.rfind('.');
-    if (dot == std::string::npos) return "";
-    std::string ext = path.substr(dot + 1);
-    std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
-    return ext;
-}
 
 struct BoundaryPolygon {
     int label = 0;
@@ -227,9 +219,7 @@ std::vector<int> assign_molecules_to_boundaries(
 // segment (pain-points A6).
 bool is_unassigned_prior_value(const std::string& value, const std::string& unassigned_label) {
     if (value == unassigned_label || value.empty()) return true;
-    std::string lower = value;
-    std::transform(lower.begin(), lower.end(), lower.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::string lower = to_lower(value);
     return lower == "unassigned" || lower == "nan" || lower == "na" ||
            lower == "null" || lower == "none";
 }
@@ -250,7 +240,7 @@ PriorInputOptions parse_prior_input_spec(const std::string& prior_seg_arg) {
         opts.column_name = prior_seg_arg.substr(1);
         return opts;
     }
-    std::string ext = file_extension_lower(prior_seg_arg);
+    std::string ext = file_extension(prior_seg_arg);
     opts.path = prior_seg_arg;
     if (ext == "csv" || ext == "parquet" || ext == "pq") {
         opts.type = PriorInputType::Boundary;

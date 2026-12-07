@@ -1,13 +1,15 @@
 #include "baysor/processing/models/molecule_index.h"
+#include "baysor/utils/general.h"
 
-#include <cstdlib>
+#include <spdlog/spdlog.h>
 
 namespace baysor {
 
 bool force_wide_indices() {
-    const char* value = std::getenv("BAYSOR_FORCE_WIDE_INDICES");
-    if (value == nullptr || *value == '\0') return false;
-    return !(value[0] == '0' && value[1] == '\0');
+    if (!env_flag("BAYSOR_FORCE_WIDE_INDICES")) return false;
+    static const bool logged =
+        (spdlog::info("64-bit molecule IDs forced by BAYSOR_FORCE_WIDE_INDICES"), true);
+    return logged;
 }
 
 } // namespace baysor

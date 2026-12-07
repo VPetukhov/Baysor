@@ -4,6 +4,7 @@
 #include "baysor/data_loading/atera.h"
 #include "baysor/utils/docs_links.h"
 #include "baysor/utils/jpeg2000.h"
+#include "baysor/utils/strings.h"
 
 #include <nlohmann/json.hpp>
 #include <tiffio.h>
@@ -12,7 +13,6 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
-#include <iomanip>
 #include <regex>
 #include <sstream>
 #include <stdexcept>
@@ -43,16 +43,6 @@ constexpr double kXeniumMinQv = 20.0;
 constexpr double kCosmxAtomxPixelUm = 0.12028;
 constexpr double kCosmxLegacyPixelUm = 0.18;
 
-std::string lower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
-
-bool ends_with(const std::string& s, const std::string& suffix) {
-    return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
-}
-
 std::string platform_docs() { return docs_url("platforms"); }
 
 [[noreturn]] void fail(Platform platform, const std::string& message) {
@@ -75,7 +65,7 @@ std::vector<fs::path> files_matching(const fs::path& dir, const std::regex& re) 
     std::error_code ec;
     for (const auto& entry : fs::directory_iterator(dir, ec)) {
         if (!entry.is_regular_file(ec)) continue;
-        if (std::regex_match(lower(entry.path().filename().string()), re)) out.push_back(entry.path());
+        if (std::regex_match(to_lower(entry.path().filename().string()), re)) out.push_back(entry.path());
     }
     std::sort(out.begin(), out.end());
     return out;
@@ -120,12 +110,6 @@ std::string version_number(const std::string& sw_version) {
     std::string v = m[1].str() + "." + m[2].str();
     if (m[3].matched) v += "." + m[3].str();
     return v;
-}
-
-std::string format_number(double v) {
-    std::ostringstream os;
-    os << std::setprecision(10) << v;
-    return os.str();
 }
 
 std::string shell_word(const std::string& s) {
@@ -186,7 +170,7 @@ void set_z_units(PlatformPreset& p, const std::vector<TableColumn>& columns,
         p.z_coordinate_note = "already in micrometres (fractional z in the first batch)";
     } else {
         p.z_coordinate_scale = step;
-        p.z_coordinate_note = "plane index x " + format_number(step) +
+        p.z_coordinate_note = "plane index x " + format_number(step, 10) +
             " um (vendor spacing; override with [molecules] z_coordinate_scale, "
             "use 1 for already-micron z)";
     }
@@ -223,7 +207,7 @@ PlatformPreset detect_xenium(const fs::path& path) {
         }
     } else if (is_file(path)) {
         dir = path.parent_path().empty() ? fs::path(".") : path.parent_path();
-        if (ends_with(lower(path.filename().string()), ".xenium")) {
+        if (ends_with(to_lower(path.filename().string()), ".xenium")) {
             transcripts = xenium_transcripts_in(dir);
             if (transcripts.empty()) {
                 fail(platform, "no transcripts.parquet, transcripts.csv.gz or transcripts.csv next to '" +
@@ -320,7 +304,7 @@ PlatformPreset detect_xenium(const fs::path& path) {
             } else {
                 p.image_hint = "The DAPI image " + c.string() + " is not attached: " + why +
                                ". Convert it to an uncompressed or LZW TIFF and add --image dapi=FILE "
-                               "--image-pixel-size " + format_number(pixel_size);
+                               "--image-pixel-size " + format_number(pixel_size, 10);
             }
             break;
         }
@@ -471,13 +455,13 @@ PlatformPreset detect_merscope(const fs::path& path) {
             // The middle z plane (z3 of the usual seven).
             fs::path plane = planes[planes.size() / 2];
             for (const auto& candidate : planes) {
-                if (lower(candidate.filename().string()) == "mosaic_dapi_z3.tif") plane = candidate;
+                if (to_lower(candidate.filename().string()) == "mosaic_dapi_z3.tif") plane = candidate;
             }
             const double pixel_um = 1.0 / scale;
             p.image_hint = "The DAPI mosaic is not attached (a whole-slide image of several GB); to show it "
                            "in the reports add --image dapi=" + shell_word(plane.string()) +
-                           " --image-pixel-size " + format_number(pixel_um) + " --image-origin " +
-                           format_number(-tx * pixel_um) + "," + format_number(-ty * pixel_um);
+                           " --image-pixel-size " + format_number(pixel_um, 10) + " --image-origin " +
+                           format_number(-tx * pixel_um, 10) + "," + format_number(-ty * pixel_um, 10);
         }
     }
     return p;
@@ -573,14 +557,14 @@ PlatformPreset detect_cosmx(const fs::path& path) {
         const double fitted = fov_file.empty() ? 0.0 : cosmx_pixel_size_from_fovs(fov_file);
         if (fitted > 0.0) {
             p.coordinate_scale = fitted;
-            p.coordinate_note = "pixels x " + format_number(fitted) + " um (from " +
+            p.coordinate_note = "pixels x " + format_number(fitted, 10) + " um (from " +
                                 fov_file.filename().string() + ")";
         } else if (atomx) {
             p.coordinate_scale = kCosmxAtomxPixelUm;
-            p.coordinate_note = "pixels x " + format_number(kCosmxAtomxPixelUm) + " um (AtoMx pixel size)";
+            p.coordinate_note = "pixels x " + format_number(kCosmxAtomxPixelUm, 10) + " um (AtoMx pixel size)";
         } else {
             p.coordinate_scale = kCosmxLegacyPixelUm;
-            p.coordinate_note = "pixels x " + format_number(kCosmxLegacyPixelUm) +
+            p.coordinate_note = "pixels x " + format_number(kCosmxLegacyPixelUm, 10) +
                                 " um (pixel size of the pre-AtoMx CosMx SMI exports)";
         }
     } else if (find_column(columns, "x_global_mm") && find_column(columns, "y_global_mm")) {
@@ -675,7 +659,7 @@ std::string platform_summary(const PlatformPreset& preset, bool with_prior) {
     if (!preset.coordinate_note.empty()) s << "; coordinates: " << preset.coordinate_note;
     if (!preset.z_coordinate_note.empty()) s << "; z: " << preset.z_coordinate_note;
     s << "; filters: ";
-    if (preset.min_qv >= 0.0) s << preset.qv_col << " >= " << format_number(preset.min_qv) << ", ";
+    if (preset.min_qv >= 0.0) s << preset.qv_col << " >= " << format_number(preset.min_qv, 10) << ", ";
     if (preset.platform == Platform::Atera) s << "exclude gene_category is_gene=false; no default quality cutoff";
     else s << "exclude " << preset.exclude_genes;
     if (!with_prior) {
@@ -683,7 +667,7 @@ std::string platform_summary(const PlatformPreset& preset, bool with_prior) {
     } else if (!preset.prior_column.empty()) {
         s << "; prior :" << preset.prior_column << " (unassigned '" << preset.unassigned_label << "'";
         if (!preset.prior_fov_column.empty()) s << ", ids per " << preset.prior_fov_column;
-        s << ", confidence " << format_number(preset.prior_segmentation_confidence) << ")";
+        s << ", confidence " << format_number(preset.prior_segmentation_confidence, 10) << ")";
     } else {
         s << "; no vendor cell assignment (set -s/--scale or pass a prior)";
     }
@@ -700,14 +684,14 @@ std::string platform_explicit_args(const PlatformPreset& preset, bool with_prior
     if (!preset.z_col.empty()) a.insert(a.end(), {"-z", preset.z_col});
     a.insert(a.end(), {"-g", preset.gene_col});
     if (preset.min_qv >= 0.0) {
-        a.insert(a.end(), {"--qv-column", preset.qv_col, "--min-qv", format_number(preset.min_qv)});
+        a.insert(a.end(), {"--qv-column", preset.qv_col, "--min-qv", format_number(preset.min_qv, 10)});
     }
     a.insert(a.end(), {"--exclude-genes", shell_word(preset.exclude_genes),
                        "--min-molecules-per-gene", std::to_string(preset.min_molecules_per_gene),
                        "-m", std::to_string(preset.min_molecules_per_cell)});
     if (with_prior) {
         a.insert(a.end(), {"--prior-segmentation-confidence",
-                           format_number(preset.prior_segmentation_confidence)});
+                           format_number(preset.prior_segmentation_confidence, 10)});
         if (!preset.prior_column.empty()) {
             // "=": a value such as -1 must not read as an option.
             a.push_back("--unassigned-prior-label=" + shell_word(preset.unassigned_label));
@@ -718,18 +702,18 @@ std::string platform_explicit_args(const PlatformPreset& preset, bool with_prior
     }
     if (with_image && preset.has_image) {
         a.insert(a.end(), {"--image", shell_word(preset.image.name + "=" + preset.image.path),
-                           "--image-pixel-size", format_number(preset.image.pixel_size)});
+                           "--image-pixel-size", format_number(preset.image.pixel_size, 10)});
     }
     std::string out;
     for (const auto& w : a) out += (out.empty() ? "" : " ") + w;
     // The coordinate scales have no CLI flags: they are config keys only.
     std::string scales;
     if (preset.coordinate_scale != 1.0) {
-        scales = "coordinate_scale = " + format_number(preset.coordinate_scale);
+        scales = "coordinate_scale = " + format_number(preset.coordinate_scale, 10);
     }
     if (preset.z_coordinate_scale != 1.0) {
         if (!scales.empty()) scales += ", ";
-        scales += "z_coordinate_scale = " + format_number(preset.z_coordinate_scale);
+        scales += "z_coordinate_scale = " + format_number(preset.z_coordinate_scale, 10);
     }
     if (!scales.empty()) out += ". Scales are config keys, not CLI flags: [molecules] " + scales;
     return out;

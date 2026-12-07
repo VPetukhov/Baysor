@@ -29,6 +29,7 @@
 
 #include "baysor/processing/models/adj_list.h"
 #include "baysor/processing/models/molecule_index.h"
+#include "baysor/utils/general.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -180,8 +181,8 @@ public:
 
         std::int64_t total_slots = 0;
         for (std::int64_t i = 0; i < n_verts; ++i)
-            total_slots = checked_add(total_slots, static_cast<std::int64_t>(slots.get(i)),
-                                      "slots");
+            total_slots = checked_add_i64(total_slots, static_cast<std::int64_t>(slots.get(i)),
+                                          "slots");
 
         // Slot starts are needed twice: to find a back-offset and to count
         // the escaped ones. The graph's weight vector is large enough to hold
@@ -265,22 +266,22 @@ public:
         const std::int64_t record_size = wide_counts ? kWideRecordSize : kByteRecordSize;
         std::int64_t total_words = 0;
         for (std::int64_t i = 0; i < n_verts; ++i)
-            total_words = checked_add(total_words, static_cast<std::int64_t>(words.get(i)),
-                                      "words");
+            total_words = checked_add_i64(total_words, static_cast<std::int64_t>(words.get(i)),
+                                          "words");
 
         // Plain size of the same graph, so that a graph that is not smaller
         // (molecules not in spatial order, a handful of huge rows) stays the
         // reference layout.
         const std::int64_t nnz = csr_directed_edges(n_edges);
         const std::int64_t plain_bytes =
-            checked_mul(static_cast<std::int64_t>(sizeof(std::int64_t)),
-                        n_verts + 1, "plain offsets") +
-            checked_mul(static_cast<std::int64_t>(sizeof(IdxT) + sizeof(double)),
-                        nnz, "plain entries");
+            checked_mul_i64(static_cast<std::int64_t>(sizeof(std::int64_t)),
+                            n_verts + 1, "plain offsets") +
+            checked_mul_i64(static_cast<std::int64_t>(sizeof(IdxT) + sizeof(double)),
+                            nnz, "plain entries");
         const std::int64_t compact_bytes =
-            checked_mul(record_size, n_blocks, "records") +
-            checked_mul(static_cast<std::int64_t>(2), total_words + 8, "words") +
-            checked_mul(static_cast<std::int64_t>(sizeof(double)), total_slots + 2, "weights");
+            checked_mul_i64(record_size, n_blocks, "records") +
+            checked_mul_i64(static_cast<std::int64_t>(2), total_words + 8, "words") +
+            checked_mul_i64(static_cast<std::int64_t>(sizeof(double)), total_slots + 2, "weights");
         if (compact_bytes >= plain_bytes)
             return plain_from_edges(src, dst, weight_of, n_edges, n_verts);
 
@@ -288,7 +289,7 @@ public:
         g.nnz_ = nnz;
         g.max_degree_ = max_degree;
         g.wide_counts_ = wide_counts;
-        g.records_.assign(static_cast<std::size_t>(checked_mul(n_blocks, record_size, "records")), 0);
+        g.records_.assign(static_cast<std::size_t>(checked_mul_i64(n_blocks, record_size, "records")), 0);
         g.words_.assign(static_cast<std::size_t>(total_words + 8), 0);
         if (!prefix_in_weights)
             g.weights_.assign(static_cast<std::size_t>(total_slots + 2), 0.0);
@@ -638,17 +639,6 @@ private:
         if (n_verts > static_cast<std::int64_t>(std::numeric_limits<IdxT>::max()))
             throw std::length_error("MoleculeGraph::from_sorted_edges: n_verts exceeds the molecule ID limit");
         (void)csr_directed_edges(n_edges);
-    }
-
-    static std::int64_t checked_add(std::int64_t a, std::int64_t b, const char* what) {
-        if (b < 0 || a > std::numeric_limits<std::int64_t>::max() - b)
-            throw std::length_error(std::string("MoleculeGraph: ") + what + " overflow");
-        return a + b;
-    }
-    static std::int64_t checked_mul(std::int64_t a, std::int64_t b, const char* what) {
-        if (a < 0 || b < 0 || (a != 0 && b > std::numeric_limits<std::int64_t>::max() / a))
-            throw std::length_error(std::string("MoleculeGraph: ") + what + " overflow");
-        return a * b;
     }
 
     template<class WeightOf>
