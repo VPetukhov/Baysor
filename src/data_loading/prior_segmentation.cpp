@@ -616,6 +616,9 @@ static std::vector<uint8_t> read_tiff_mask_uint8_window(
     uint32_t first_nonzero_value = 0;
     bool saw_nonzero_value = false;
     std::vector<uint8_t> mask;
+    // Reserved, not touched: only the rows read count, and a binary window
+    // is not reallocated while it grows.
+    mask.reserve(image_pixel_count(w, window.height()));
 
     for (uint32_t row = window.row0; row <= window.row1; ++row) {
         if (TIFFReadScanline(tif, row_buf.data(), row, 0) < 0) {
