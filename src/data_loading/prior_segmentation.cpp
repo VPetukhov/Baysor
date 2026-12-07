@@ -583,8 +583,10 @@ static TiffWindow compute_tiff_window_from_molecules(
     return window;
 }
 
-// Helper: read a TIFF window into a uint8 flat buffer (normalised: 0=bg, nonzero=foreground value)
-// while also detecting whether the selected region stores multiple distinct non-zero labels.
+// Read the window while it still looks binary: the normalised 0/1 mask grows
+// row by row, and a second distinct non-zero value stops the read with an
+// empty mask. A multi-label window is therefore never materialised (no
+// width x height transient) and is read again by the label branch below.
 static std::vector<uint8_t> read_tiff_mask_uint8_window(
     const std::string& path,
     const TiffWindow& window,
@@ -603,67 +605,44 @@ static std::vector<uint8_t> read_tiff_mask_uint8_window(
             window.width(), window.height(), full_w, full_h,
             window.row0, window.row1, window.col0, window.col1, bps);
     }
+    if (bps != 8 && bps != 16 && bps != 32) {
+        TIFFClose(tif);
+        throw std::runtime_error("Unsupported TIFF bits/sample: " + std::to_string(bps));
+    }
 
-    uint32_t w = window.width();
-    uint32_t h = window.height();
-    size_t total = image_pixel_count(w, h);
-    std::vector<uint8_t> mask(total, 0);
-
+    const uint32_t w = window.width();
     tmsize_t scanline_size = TIFFScanlineSize(tif);
     std::vector<uint8_t> row_buf(scanline_size);
     uint32_t first_nonzero_value = 0;
     bool saw_nonzero_value = false;
+    std::vector<uint8_t> mask;
 
     for (uint32_t row = window.row0; row <= window.row1; ++row) {
         if (TIFFReadScanline(tif, row_buf.data(), row, 0) < 0) {
             TIFFClose(tif);
             throw std::runtime_error("Error reading TIFF scanline " + std::to_string(row));
         }
+        mask.resize(checked_mul(static_cast<std::size_t>(row - window.row0) + 1, w,
+                               "image pixels"));
         uint8_t* dst = mask.data() + static_cast<size_t>(row - window.row0) * w;
-        if (bps == 8) {
-            for (uint32_t c = window.col0; c <= window.col1; ++c) {
-                uint32_t val = row_buf[c];
-                if (val > 0) {
-                    if (!saw_nonzero_value) {
-                        first_nonzero_value = val;
-                        saw_nonzero_value = true;
-                    } else if (val != first_nonzero_value) {
-                        has_multiple_nonzero_values = true;
-                    }
+        const auto* src16 = reinterpret_cast<const uint16_t*>(row_buf.data());
+        const auto* src32 = reinterpret_cast<const uint32_t*>(row_buf.data());
+        for (uint32_t c = window.col0; c <= window.col1; ++c) {
+            const uint32_t val = bps == 8 ? row_buf[c] : bps == 16 ? src16[c] : src32[c];
+            if (val > 0) {
+                if (!saw_nonzero_value) {
+                    first_nonzero_value = val;
+                    saw_nonzero_value = true;
+                } else if (val != first_nonzero_value) {
+                    has_multiple_nonzero_values = true;
+                    break;
                 }
-                dst[c - window.col0] = val ? 1 : 0;  // normalise to 0/1
             }
-        } else if (bps == 16) {
-            const uint16_t* src = reinterpret_cast<const uint16_t*>(row_buf.data());
-            for (uint32_t c = window.col0; c <= window.col1; ++c) {
-                uint32_t val = src[c];
-                if (val > 0) {
-                    if (!saw_nonzero_value) {
-                        first_nonzero_value = val;
-                        saw_nonzero_value = true;
-                    } else if (val != first_nonzero_value) {
-                        has_multiple_nonzero_values = true;
-                    }
-                }
-                dst[c - window.col0] = val ? 1 : 0;
-            }
-        } else if (bps == 32) {
-            const uint32_t* src = reinterpret_cast<const uint32_t*>(row_buf.data());
-            for (uint32_t c = window.col0; c <= window.col1; ++c) {
-                uint32_t val = src[c];
-                if (val > 0) {
-                    if (!saw_nonzero_value) {
-                        first_nonzero_value = val;
-                        saw_nonzero_value = true;
-                    } else if (val != first_nonzero_value) {
-                        has_multiple_nonzero_values = true;
-                    }
-                }
-                dst[c - window.col0] = val ? 1 : 0;
-            }
-        } else {
+            dst[c - window.col0] = val ? 1 : 0;   // normalise to 0/1
+        }
+        if (has_multiple_nonzero_values) {
             TIFFClose(tif);
-            throw std::runtime_error("Unsupported TIFF bits/sample: " + std::to_string(bps));
+            return {};
         }
     }
     TIFFClose(tif);
