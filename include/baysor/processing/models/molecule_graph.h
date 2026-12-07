@@ -579,6 +579,30 @@ public:
             q |= static_cast<std::uint64_t>(in[1 + static_cast<std::size_t>(k)]) << (16 * k);
         return 5;
     }
+    /// Sum of the first r (< 16) bytes at p, the byte counts before row r of
+    /// a block record: SSE2 where available, else the portable loop (MSVC
+    /// and arm64 builds). Both are public for the test that compares them.
+    static std::uint64_t prefix_bytes(const std::uint8_t* p, unsigned r) {
+#if defined(__SSE2__)
+        alignas(16) static const std::uint8_t mask[32] = {
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+        const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+        const __m128i m = _mm_loadu_si128(reinterpret_cast<const __m128i*>(mask + 16 - r));
+        const __m128i sad = _mm_sad_epu8(_mm_and_si128(v, m), _mm_setzero_si128());
+        return static_cast<std::uint64_t>(_mm_cvtsi128_si64(sad)) +
+               static_cast<std::uint64_t>(_mm_cvtsi128_si64(_mm_srli_si128(sad, 8)));
+#else
+        return prefix_bytes_scalar(p, r);
+#endif
+    }
+
+    static std::uint64_t prefix_bytes_scalar(const std::uint8_t* p, unsigned r) {
+        std::uint64_t s = 0;
+        for (unsigned k = 0; k < r; ++k) s += p[k];
+        return s;
+    }
+
 
 private:
     static constexpr int kBlockShift = 4;
@@ -630,23 +654,6 @@ private:
     }
     const std::uint8_t* record(std::int64_t block) const {
         return records_.data() + static_cast<std::size_t>(block) * record_size();
-    }
-
-    static std::uint64_t prefix_bytes(const std::uint8_t* p, unsigned r) {
-#if defined(__SSE2__)
-        alignas(16) static const std::uint8_t mask[32] = {
-            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
-            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-        const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
-        const __m128i m = _mm_loadu_si128(reinterpret_cast<const __m128i*>(mask + 16 - r));
-        const __m128i sad = _mm_sad_epu8(_mm_and_si128(v, m), _mm_setzero_si128());
-        return static_cast<std::uint64_t>(_mm_cvtsi128_si64(sad)) +
-               static_cast<std::uint64_t>(_mm_cvtsi128_si64(_mm_srli_si128(sad, 8)));
-#else
-        std::uint64_t s = 0;
-        for (unsigned k = 0; k < r; ++k) s += p[k];
-        return s;
-#endif
     }
 
     static std::uint64_t prefix_counts(const std::uint8_t* p, unsigned r) {
