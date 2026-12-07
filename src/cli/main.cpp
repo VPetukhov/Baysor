@@ -1641,6 +1641,10 @@ static int run_command(
         spdlog::error("Out of memory during {}.", run_control::stage());
         log_hint();
         return 1;
+    } catch (const CheckpointFormatError& e) {
+        // A corrupted payload of the resumed checkpoint: no resume hint.
+        spdlog::error("{}", checkpoints.refuse(std::string(e.what()) + ".").what());
+        return 1;
     } catch (const std::exception& e) {
         spdlog::error("Error during {}: {}", run_control::stage(), e.what());
         log_hint();

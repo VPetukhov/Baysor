@@ -186,15 +186,17 @@ Bar::~Bar() {
     release_terminal(std::chrono::duration<double>(std::chrono::steady_clock::now() - start_).count());
 }
 
+// The members a redraw reads are written under `shared().mutex`: a log line
+// from another thread redraws the bar through the guard sink.
 void Bar::set_values(std::string values) {
+    std::lock_guard<std::mutex> lock(shared().mutex);
     values_ = std::move(values);
 }
 
 void Bar::update(int completed) {
     if (!interactive_ || finished_) return;
+    std::lock_guard<std::mutex> lock(shared().mutex);
     completed_ = completed;
-    SharedState& state = shared();
-    std::lock_guard<std::mutex> lock(state.mutex);
     render_locked(false);
 }
 
@@ -225,8 +227,11 @@ void Bar::render_locked(bool force) {
 void Bar::finish(int completed, std::string values) {
     if (finished_) return;
     finished_ = true;
-    completed_ = std::min(std::max(completed, 0), total_);
-    if (!values.empty()) values_ = std::move(values);
+    {
+        std::lock_guard<std::mutex> lock(shared().mutex);
+        completed_ = std::min(std::max(completed, 0), total_);
+        if (!values.empty()) values_ = std::move(values);
+    }
     const double elapsed =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start_).count();
 
