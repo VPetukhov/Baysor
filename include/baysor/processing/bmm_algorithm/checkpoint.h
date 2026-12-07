@@ -146,6 +146,11 @@ public:
     /// reports the problem). Used to reuse the window of `--crop auto`.
     std::string resumable_params() const;
 
+    /// The error of a resume that cannot work, naming the checkpoint and
+    /// `why`: thrown by start(), and used by the caller for a corrupted
+    /// payload found while reading the checkpoint.
+    CheckpointMismatch refuse(const std::string& why) const;
+
     /// Stage of the checkpoint being resumed (None: start from the beginning).
     CheckpointStage resume_stage() const { return resume_stage_; }
     int resume_iteration() const { return resume_iteration_; }

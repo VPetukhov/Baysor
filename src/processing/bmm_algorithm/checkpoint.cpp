@@ -584,6 +584,13 @@ std::string RunCheckpoints::resumable_params() const {
     }
 }
 
+CheckpointMismatch RunCheckpoints::refuse(const std::string& why) const {
+    return CheckpointMismatch(
+        "Cannot resume from the checkpoint '" + file_path() + "': " + why +
+        " Rerun with the parameters and input of the interrupted run, or run without --resume "
+        "to start from the beginning (this replaces the checkpoint).");
+}
+
 void RunCheckpoints::start(const MoleculeData& data, const std::string& params_text, int n_threads) {
     params_text_ = params_text;
     n_molecules_ = data.n_molecules();
@@ -619,13 +626,6 @@ void RunCheckpoints::start(const MoleculeData& data, const std::string& params_t
         spdlog::warn("--resume: no checkpoint found in '{}'; starting from the beginning.", opts_.dir);
         return;
     }
-
-    auto refuse = [&](const std::string& why) {
-        return CheckpointMismatch(
-            "Cannot resume from the checkpoint '" + path + "': " + why +
-            " Rerun with the parameters and input of the interrupted run, or run without --resume "
-            "to start from the beginning (this replaces the checkpoint).");
-    };
 
     try {
         reader_ = std::make_unique<CompressedReader>(path);
