@@ -65,7 +65,7 @@ TEST(CheckpointIo, RoundTripWithManifest) {
         w.pod(std::int32_t{42});
         w.vec(ints);
         w.vec(doubles);
-        w.str("hello");
+        w.span(doubles.data(), 2);
         w.finish();
         EXPECT_LT(w.bytes_written(), w.bytes_uncompressed());
     }
@@ -79,7 +79,9 @@ TEST(CheckpointIo, RoundTripWithManifest) {
     r.vec(doubles2);
     EXPECT_EQ(ints2, ints);
     EXPECT_EQ(doubles2, doubles);
-    EXPECT_EQ(r.str(), "hello");
+    std::vector<double> first_two;
+    r.vec(first_two);
+    EXPECT_EQ(first_two, std::vector<double>(doubles.begin(), doubles.begin() + 2));
     EXPECT_NO_THROW(r.expect_end());
 }
 

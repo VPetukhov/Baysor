@@ -363,14 +363,6 @@ void CompressedReader::read(void* data, std::size_t n_bytes) {
     impl_->inflate_bytes(static_cast<unsigned char*>(data), n_bytes);
 }
 
-std::string CompressedReader::str(std::uint64_t max_size) {
-    const auto n = pod<std::uint64_t>();
-    if (n > max_size) impl_->fail("the file is corrupted");
-    std::string s(static_cast<std::size_t>(n), '\0');
-    read(s.data(), s.size());
-    return s;
-}
-
 void CompressedReader::expect_end() {
     if (impl_->ended) return;
     unsigned char extra = 0;

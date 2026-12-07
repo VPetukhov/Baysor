@@ -225,24 +225,51 @@ void write_segmentation_result(CompressedWriter& w, const SegmentationResult& r)
         w.pod(std::uint8_t{0});
     } else {
         std::visit([&](const auto& m) {
-            using M = std::decay_t<decltype(m)>;
             const auto nnz = static_cast<std::size_t>(m.nonZeros());
-            constexpr bool wide = std::is_same_v<M, CountMatrix>;
-            w.pod(static_cast<std::uint8_t>(wide ? 2 : 1));
+            w.pod(static_cast<std::uint8_t>(std::is_same_v<std::decay_t<decltype(m)>, CountMatrix> ? 2 : 1));
             w.pod(static_cast<std::int64_t>(m.rows()));
             w.pod(static_cast<std::int64_t>(m.cols()));
-            if (wide) {
-                w.vec(std::vector<std::int64_t>(m.outerIndexPtr(), m.outerIndexPtr() + m.rows() + 1));
-                w.vec(std::vector<std::int64_t>(m.innerIndexPtr(), m.innerIndexPtr() + nnz));
-            } else {
-                w.vec(std::vector<int>(m.outerIndexPtr(), m.outerIndexPtr() + m.rows() + 1));
-                w.vec(std::vector<int>(m.innerIndexPtr(), m.innerIndexPtr() + nnz));
-            }
-            w.vec(std::vector<float>(m.valuePtr(), m.valuePtr() + nnz));
+            // The compressed arrays as they are: int32 (marker 1) or int64
+            // (marker 2) indices, float values.
+            w.span(m.outerIndexPtr(), static_cast<std::size_t>(m.rows()) + 1);
+            w.span(m.innerIndexPtr(), nnz);
+            w.span(m.valuePtr(), nnz);
         }, *r.expected_counts);
     }
     write_end_marker(w);
 }
+
+namespace {
+
+// Reads the expected-count arrays of write_segmentation_result straight into a
+// compressed rows x cols matrix. Each length is checked before it is used, so a
+// corrupted length cannot request an unbounded allocation: the outer array has
+// exactly rows + 1 entries, and at most rows * cols entries are non-zero.
+template<class M>
+M read_count_matrix(CompressedReader& r, std::int64_t rows, std::int64_t cols) {
+    auto corrupted = [] { return CheckpointFormatError("checkpoint is corrupted (expected counts)"); };
+    auto read_array = [&](auto* p, std::uint64_t n) {
+        if (r.pod<std::uint64_t>() != n) throw corrupted();
+        r.read(p, static_cast<std::size_t>(n) * sizeof(*p));
+    };
+    M m(static_cast<Eigen::Index>(rows), static_cast<Eigen::Index>(cols));
+    const auto* outer = m.outerIndexPtr();
+    read_array(m.outerIndexPtr(), static_cast<std::uint64_t>(rows) + 1);
+    if (outer[0] != 0 || !std::is_sorted(outer, outer + rows + 1) ||
+        static_cast<std::uint64_t>(outer[rows]) >
+            static_cast<std::uint64_t>(rows) * static_cast<std::uint64_t>(cols)) {
+        throw corrupted();
+    }
+    const auto nnz = static_cast<std::uint64_t>(outer[rows]);
+    m.resizeNonZeros(static_cast<Eigen::Index>(nnz));
+    read_array(m.innerIndexPtr(), nnz);
+    read_array(m.valuePtr(), nnz);
+    const auto* inner = m.innerIndexPtr();
+    if (std::any_of(inner, inner + nnz, [&](auto g) { return g < 0 || g >= cols; })) throw corrupted();
+    return m;
+}
+
+} // namespace
 
 SegmentationResult read_segmentation_result(CompressedReader& r, std::int64_t n_molecules) {
     SegmentationResult s;
@@ -280,74 +307,10 @@ SegmentationResult read_segmentation_result(CompressedReader& r, std::int64_t n_
             rows != s.n_cells) {
             throw CheckpointFormatError("checkpoint is corrupted (expected counts)");
         }
-        // Vector lengths are validated against `rows` and against each other
-        // below, and each is capped before it is allocated: the outer array has
-        // exactly rows + 1 entries, and a sparse rows x cols matrix has at most
-        // rows * cols non-zeros, which bounds both inner and values. A corrupt
-        // length therefore cannot request an unbounded allocation.
-        const std::uint64_t outer_cap = static_cast<std::uint64_t>(rows) + 1;
-        const std::uint64_t max_entries = static_cast<std::uint64_t>(rows) *
-                                          static_cast<std::uint64_t>(cols);
         if (expected_format == 1) {
-            // 32-bit layout of earlier versions: read and build the narrow
-            // matrix directly, without an int64 copy of the index arrays.
-            std::vector<std::int32_t> outer, inner;
-            std::vector<float> values;
-            r.vec(outer, outer_cap);
-            r.vec(inner, max_entries);
-            r.vec(values, max_entries);
-            if (outer.size() != static_cast<std::size_t>(rows) + 1 ||
-                inner.size() != values.size() || outer.front() != 0 ||
-                outer.back() != static_cast<std::int32_t>(inner.size()) ||
-                !std::is_sorted(outer.begin(), outer.end()) ||
-                std::any_of(inner.begin(), inner.end(), [&](std::int32_t g) {
-                    return g < 0 || g >= cols;
-                })) {
-                throw CheckpointFormatError("checkpoint is corrupted (expected counts)");
-            }
-            CountMatrix32 m(static_cast<Eigen::Index>(rows), static_cast<Eigen::Index>(cols));
-            std::vector<std::int32_t> nnz(static_cast<std::size_t>(rows));
-            for (std::int64_t c = 0; c < rows; ++c) {
-                nnz[static_cast<std::size_t>(c)] =
-                    outer[static_cast<std::size_t>(c) + 1] - outer[static_cast<std::size_t>(c)];
-            }
-            m.reserve(nnz);
-            for (std::int64_t c = 0; c < rows; ++c) {
-                for (std::int32_t k = outer[static_cast<std::size_t>(c)];
-                     k < outer[static_cast<std::size_t>(c) + 1]; ++k) {
-                    m.insert(c, inner[static_cast<std::size_t>(k)]) =
-                        values[static_cast<std::size_t>(k)];
-                }
-            }
-            m.makeCompressed();
-            s.expected_counts = AnyCountMatrix(std::move(m));
+            s.expected_counts = read_count_matrix<CountMatrix32>(r, rows, cols);
         } else {
-            std::vector<std::int64_t> outer, inner;
-            std::vector<float> values;
-            r.vec(outer, outer_cap);
-            r.vec(inner, max_entries);
-            r.vec(values, max_entries);
-            if (outer.size() != static_cast<std::size_t>(rows) + 1 ||
-                inner.size() != values.size() || outer.front() != 0 ||
-                outer.back() != static_cast<std::int64_t>(inner.size()) ||
-                !std::is_sorted(outer.begin(), outer.end()) ||
-                std::any_of(inner.begin(), inner.end(), [&](std::int64_t g) {
-                    return g < 0 || g >= cols;
-                })) {
-                throw CheckpointFormatError("checkpoint is corrupted (expected counts)");
-            }
-            CountMatrix m(static_cast<Eigen::Index>(rows), static_cast<Eigen::Index>(cols));
-            std::vector<std::int64_t> nnz(static_cast<std::size_t>(rows));
-            for (std::int64_t c = 0; c < rows; ++c) nnz[static_cast<std::size_t>(c)] = outer[static_cast<std::size_t>(c) + 1] - outer[static_cast<std::size_t>(c)];
-            m.reserve(nnz);
-            for (std::int64_t c = 0; c < rows; ++c) {
-                for (std::int64_t k = outer[static_cast<std::size_t>(c)];
-                     k < outer[static_cast<std::size_t>(c) + 1]; ++k) {
-                    m.insert(c, inner[static_cast<std::size_t>(k)]) = values[static_cast<std::size_t>(k)];
-                }
-            }
-            m.makeCompressed();
-            s.expected_counts = AnyCountMatrix(std::move(m));
+            s.expected_counts = read_count_matrix<CountMatrix>(r, rows, cols);
         }
     }
     read_end_marker(r);
