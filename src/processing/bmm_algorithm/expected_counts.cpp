@@ -37,18 +37,6 @@ void ExpectedCountsAccumulator::add_component(std::int64_t mol, std::int32_t gui
     }
 }
 
-void ExpectedCountsAccumulator::merge(const ExpectedCountsAccumulator& other) {
-    const std::int64_t n = size();
-    parallel_for(0, n, 4096, [&](std::int64_t i) {
-        const std::int64_t mol = i;
-        noise_[mol] += other.noise_[mol];
-        for (int k = 0; k < kSlots; ++k) {
-            const std::int32_t g = other.slot_guid(mol, k);
-            if (g != 0) add_component(mol, g, other.slot_sum(mol, k));
-        }
-    });
-}
-
 void expected_molecule_weights(const ExpectedCountsAccumulator& acc, std::int64_t mol,
                                const std::unordered_map<int, int>& guid_to_cell,
                                int hard_cell, bool has_prior_segment,

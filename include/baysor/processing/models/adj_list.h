@@ -56,7 +56,6 @@ template<class IdxT = NarrowMoleculeIndex>
 struct AdjList {
     static_assert(std::is_integral<IdxT>::value && std::is_signed<IdxT>::value,
                   "IdxT must be a signed integer type");
-    using MolIdx = IdxT;
     using Offset = std::int64_t;
 
     std::vector<Offset> indptr;   // size n_molecules + 1

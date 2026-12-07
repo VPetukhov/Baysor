@@ -196,7 +196,6 @@ static baysor::BmmData<2> make_disconnected_bmm_data() {
     data.use_gene_smoothing = true;
     data.min_nuclei_frac = 0.1;
     data.mrf_strength = 0.1;
-    data.real_edge_weight = 1.0;
 
     return data;
 }
@@ -417,7 +416,6 @@ static baysor::BmmData<2> make_two_component_competition_data() {
     data.cluster_penalty_mult = 0.25;
     data.use_gene_smoothing = true;
     data.mrf_strength = 0.1;
-    data.real_edge_weight = 1.0;
     return data;
 }
 
@@ -450,7 +448,6 @@ static baysor::BmmData<2> make_last_component_competition_data() {
     data.cluster_penalty_mult = 0.25;
     data.use_gene_smoothing = true;
     data.mrf_strength = 0.1;
-    data.real_edge_weight = 1.0;
     return data;
 }
 
@@ -476,7 +473,6 @@ static baysor::BmmData<2> make_noise_competition_data() {
     data.max_component_guid = 1;
     data.use_gene_smoothing = true;
     data.mrf_strength = 0.1;
-    data.real_edge_weight = 1.0;
     return data;
 }
 

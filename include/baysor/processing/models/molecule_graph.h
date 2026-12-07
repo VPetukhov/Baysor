@@ -97,10 +97,9 @@ public:
         words_.assign(bytes_.begin(), bytes_.end());
         std::vector<std::uint8_t>().swap(bytes_);
     }
-    void reset(std::int64_t n) {
+    void reset() {
         if (wide()) std::fill(words_.begin(), words_.end(), 0u);
         else std::fill(bytes_.begin(), bytes_.end(), std::uint8_t{0});
-        (void)n;
     }
 
 private:
@@ -311,8 +310,8 @@ public:
         // while its src is current; the smaller-neighbour part is appended in
         // source order. Short rows put all entries first and all back-offsets
         // after them; long rows interleave the back-offset with its entry.
-        low.reset(n_verts);
-        words.reset(n_verts);
+        low.reset();
+        words.reset();
         for (std::int64_t i = 0; i < n_verts; ++i)
             far.set(i, up.get(i) + 4 * far_src.get(i));
         cur_src = -1;
@@ -579,6 +578,7 @@ public:
             q |= static_cast<std::uint64_t>(in[1 + static_cast<std::size_t>(k)]) << (16 * k);
         return 5;
     }
+
     /// Sum of the first r (< 16) bytes at p, the byte counts before row r of
     /// a block record: SSE2 where available, else the portable loop (MSVC
     /// and arm64 builds). Both are public for the test that compares them.
@@ -602,7 +602,6 @@ public:
         for (unsigned k = 0; k < r; ++k) s += p[k];
         return s;
     }
-
 
 private:
     static constexpr int kBlockShift = 4;

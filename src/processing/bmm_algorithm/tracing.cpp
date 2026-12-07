@@ -39,10 +39,6 @@ void trace_n_components(BmmData<N, IdxT>& data, int min_molecules_per_cell,
     data.n_components_trace.push_back(std::move(entry));
 }
 
-std::unordered_map<int, int> estimate_component_lifespan(const AssignmentVoteTable& history) {
-    return history.lifespans();
-}
-
 // ============================================================================
 // End-of-run stability diagnostics
 // ============================================================================

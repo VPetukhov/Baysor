@@ -664,7 +664,6 @@ TEST(MoleculeGraph, ReadersAreIdenticalOnTheCompactAndPlainForms) {
         data.use_gene_smoothing = true;
         data.min_nuclei_frac = 0.1;
         data.mrf_strength = 0.1;
-        data.real_edge_weight = 1.0;
         return data;
     };
     for (int threads : {1, 2, 6}) {

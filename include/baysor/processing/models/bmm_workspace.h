@@ -20,7 +20,6 @@ namespace baysor {
 /// to n_molecules entries.
 template<class IdxT = NarrowMoleculeIndex>
 struct IdsByComponent {
-    using MolIdx = IdxT;
     std::vector<std::int64_t> offsets;  // size n_groups + 1
     std::vector<IdxT> ids;
 
@@ -78,8 +77,6 @@ constexpr std::size_t kCacheLine = 64;
 /// Holds no algorithm state: every buffer is (re)initialized before use.
 template<class IdxT = NarrowMoleculeIndex>
 struct BmmWorkspace {
-    using MolIdx = IdxT;
-
     // E-step: Jacobi target and per-worker candidate buffers.
     std::vector<int> new_assignment;
     struct alignas(kCacheLine) EstepScratch {

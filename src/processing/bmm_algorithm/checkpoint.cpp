@@ -185,7 +185,7 @@ SegmentationResult make_segmentation_result(BmmData<N, IdxT>& data,
         // Precomputed by bmm() from the history before it was released.
         r.cell_lifespan = *cell_lifespan;
     } else if (!data.assignment_history.empty()) {
-        const auto lifespans = estimate_component_lifespan(data.assignment_history);
+        const auto lifespans = data.assignment_history.lifespans();
         if (!lifespans.empty()) {
             r.cell_lifespan.resize(r.n_cells);
             for (int ci = 0; ci < r.n_cells; ++ci) {

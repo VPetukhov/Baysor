@@ -35,16 +35,10 @@ public:
 
     /// Allocate and zero the slots of n molecules.
     void reset(std::int64_t n);
-    void clear() { guid_.clear(); sum_.clear(); noise_.clear(); }
-    bool empty() const { return noise_.empty(); }
     std::int64_t size() const { return static_cast<std::int64_t>(noise_.size()); }
 
     void add_noise(std::int64_t mol, float p) { noise_[static_cast<size_t>(mol)] += p; }
     void add_component(std::int64_t mol, std::int32_t guid, float p);
-
-    /// Add all sums of `other` (same size) into this accumulator, slot rules
-    /// as in add_component.
-    void merge(const ExpectedCountsAccumulator& other);
 
     float noise_sum(std::int64_t mol) const { return noise_[static_cast<size_t>(mol)]; }
     std::int32_t slot_guid(std::int64_t mol, int k) const {

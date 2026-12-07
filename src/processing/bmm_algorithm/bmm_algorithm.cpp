@@ -1197,7 +1197,7 @@ void bmm(BmmData<N, IdxT>& data,
             if (history_summary != nullptr) {
                 history_summary->stability = estimate_stability(
                     data.assignment_history, data.n_components_trace, disp_thresh);
-                lifespans = estimate_component_lifespan(data.assignment_history);
+                lifespans = data.assignment_history.lifespans();
                 data.assignment_history = decltype(data.assignment_history)();
             }
 

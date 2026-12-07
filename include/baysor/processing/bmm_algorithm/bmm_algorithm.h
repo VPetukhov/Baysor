@@ -41,7 +41,7 @@ struct BmmHistorySummary {
     /// The stability line (change fraction over the vote window, cell drift).
     BmmStabilityStats stability;
     /// Lifespan in iterations per component (GUID lookup, see
-    /// estimate_component_lifespan); empty when it is unknown.
+    /// AssignmentVoteTable::lifespans); empty when it is unknown.
     std::vector<int> cell_lifespan;
     /// False when the run had no assignment history (no refinement/vote).
     bool from_history = false;

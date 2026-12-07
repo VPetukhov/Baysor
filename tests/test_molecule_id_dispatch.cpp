@@ -206,9 +206,9 @@ TEST(MoleculeIdDispatch, BmmMatchesNarrow) {
 TEST(MoleculeIdDispatch, IdsByComponentAndWorkspaceAreTyped) {
     // The per-cell grouping and the per-molecule scratch of the loop store
     // molecule IDs: their element type must follow the molecule-ID type.
-    static_assert(sizeof(typename baysor::IdsByComponent<NarrowMoleculeIndex>::MolIdx) == 4,
+    static_assert(sizeof(decltype(baysor::IdsByComponent<NarrowMoleculeIndex>::ids)::value_type) == 4,
                   "narrow grouping must stay 32-bit");
-    static_assert(sizeof(typename baysor::IdsByComponent<WideMoleculeIndex>::MolIdx) == 8,
+    static_assert(sizeof(decltype(baysor::IdsByComponent<WideMoleculeIndex>::ids)::value_type) == 8,
                   "wide grouping must be 64-bit");
     static_assert(std::is_same_v<decltype(baysor::BmmData<2, NarrowMoleculeIndex>::assignment_history),
                                  decltype(baysor::BmmData<2, WideMoleculeIndex>::assignment_history)>,

@@ -692,7 +692,6 @@ TEST(Cov1Utils_JuliaIntDict, EStep3DCoversBmmInstance) {
     data.use_gene_smoothing = true;
     data.min_nuclei_frac = 0.1;
     data.mrf_strength = 0.1;
-    data.real_edge_weight = 1.0;
 
     auto stats = baysor::expect_dirichlet_spatial<3>(data, /*stochastic=*/false);
 

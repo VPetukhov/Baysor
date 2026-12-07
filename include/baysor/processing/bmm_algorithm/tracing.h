@@ -19,13 +19,6 @@ template<int N, class IdxT = NarrowMoleculeIndex>
 void trace_n_components(BmmData<N, IdxT>& data, int min_molecules_per_cell,
                         const IdsByComponent<IdxT>& ids_by_comp);
 
-/// Estimate how long each component has existed in the assignment history:
-/// GUID -> number of newest entries in a row that contain it, for the GUIDs of
-/// the newest entry.
-std::unordered_map<int, int> estimate_component_lifespan(
-    const AssignmentVoteTable& assignment_history
-);
-
 /// Plateau stopping rule of `--iters auto` (rule B of the iteration study).
 /// The stochastic E-step never reaches a fixed point: after a fast phase the
 /// per-iteration change fraction settles at a dataset-specific floor and the

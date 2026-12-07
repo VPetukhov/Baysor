@@ -69,7 +69,6 @@ BmmData<2> cov2_make_disconnected_data() {
     data.use_gene_smoothing = true;
     data.min_nuclei_frac = 0.1;
     data.mrf_strength = 0.1;
-    data.real_edge_weight = 1.0;
     return data;
 }
 
@@ -174,7 +173,6 @@ BmmData<3> cov2_make_3d_data() {
     data.use_gene_smoothing = true;
     data.min_nuclei_frac = 0.1;
     data.mrf_strength = 0.1;
-    data.real_edge_weight = 1.0;
     data.segment_per_molecule = {1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2};
     data.n_molecules_per_segment = {8, 4};
     return data;
@@ -475,7 +473,7 @@ TEST(Cov2Trace, AssignmentHistoryRecordsOnlyTheVoteWindow) {
 }
 
 TEST(Cov2Trace, EstimateComponentLifespanHandlesUnbrokenAndBrokenStreaks) {
-    EXPECT_TRUE(baysor::estimate_component_lifespan({}).empty());
+    EXPECT_TRUE(baysor::AssignmentVoteTable().lifespans().empty());
 
     // Unbroken streaks: guid 1 present in all three snapshots, guid 3 only in
     // the last two (it disappears going backward).
@@ -484,7 +482,7 @@ TEST(Cov2Trace, EstimateComponentLifespanHandlesUnbrokenAndBrokenStreaks) {
         {1, 1, 3, 0},
         {1, 1, 3, 0},
     });
-    auto life = baysor::estimate_component_lifespan(unbroken);
+    auto life = unbroken.lifespans();
     ASSERT_EQ(life.size(), 2u);
     EXPECT_EQ(life.at(1), 3);
     EXPECT_EQ(life.at(3), 2);
@@ -496,7 +494,7 @@ TEST(Cov2Trace, EstimateComponentLifespanHandlesUnbrokenAndBrokenStreaks) {
         {2, 0, 0, 0},
         {1, 1, 2, 0},
     });
-    auto life_broken = baysor::estimate_component_lifespan(broken);
+    auto life_broken = broken.lifespans();
     ASSERT_EQ(life_broken.size(), 2u);
     EXPECT_EQ(life_broken.at(1), 1);
     EXPECT_EQ(life_broken.at(2), 2);
