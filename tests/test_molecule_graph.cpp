@@ -465,14 +465,6 @@ TEST(MoleculeGraph, FallsBackToThePlainForm) {
     EXPECT_FALSE(shuffled.is_compact());
     expect_same_rows(plain_from<NarrowMoleculeIndex>(edges, weights, n),
                      shuffled.to_adj_list());
-
-    const Edges e = knn_like_edges(1000, 6);
-    const std::vector<double> w = weights_of(e);
-    setenv("BAYSOR_PLAIN_GRAPH", "1", 1);
-    const auto forced = graph_from<NarrowMoleculeIndex>(e, w, 1000);
-    unsetenv("BAYSOR_PLAIN_GRAPH");
-    EXPECT_FALSE(forced.is_compact());
-    expect_same_rows(plain_from<NarrowMoleculeIndex>(e, w, 1000), forced.to_adj_list());
 }
 
 // ============================================================================

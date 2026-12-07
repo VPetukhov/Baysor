@@ -23,9 +23,8 @@
 // Small graphs (or graphs whose rows do not fit the byte counts) use 32-bit
 // counts in a 208-byte record instead of the 64-byte one.
 //
-// AdjList remains the plain form and the reference: MoleculeGraph owns one, or
-// views a caller's list, when it is not compact. BAYSOR_PLAIN_GRAPH=1 makes
-// every builder return the plain form (identity and CPU reference).
+// AdjList is the plain form and the reference: MoleculeGraph owns one, or
+// views a caller's list, when it is not compact.
 
 #include "baysor/processing/models/adj_list.h"
 #include "baysor/processing/models/molecule_index.h"
@@ -48,10 +47,6 @@
 #endif
 
 namespace baysor {
-
-/// True when the hidden BAYSOR_PLAIN_GRAPH switch asks for the plain form.
-/// Read once, like force_wide_indices().
-bool plain_graph_requested();
 
 namespace detail {
 
@@ -149,8 +144,6 @@ public:
         validate_arguments(src, dst, n_edges, n_verts);
         if (n_edges > 0 && n_verts > 0 && (src == nullptr || dst == nullptr))
             throw std::invalid_argument("MoleculeGraph::from_sorted_edges: null edge buffer");
-
-        if (plain_graph_requested()) return plain_from_edges(src, dst, weight_of, n_edges, n_verts);
 
         detail::RowCounter up(n_verts), low(n_verts), slots(n_verts);
         detail::RowCounter far(n_verts), far_src(n_verts);
