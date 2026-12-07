@@ -956,11 +956,11 @@ TEST(PriorSegmentation, EncodePriorLabels) {
 // ============================================================================
 
 TEST(PriorSegmentation, DetectType) {
-    EXPECT_EQ(baysor::detect_prior_seg_type(""), baysor::PriorInputType::None);
-    EXPECT_EQ(baysor::detect_prior_seg_type(":cell_id"), baysor::PriorInputType::Column);
-    EXPECT_EQ(baysor::detect_prior_seg_type("/path/to/mask.tiff"), baysor::PriorInputType::Image);
-    EXPECT_EQ(baysor::detect_prior_seg_type("/path/to/boundaries.csv"), baysor::PriorInputType::Boundary);
-    EXPECT_EQ(baysor::detect_prior_seg_type("/path/to/boundaries.parquet"), baysor::PriorInputType::Boundary);
+    EXPECT_EQ(baysor::parse_prior_input_spec("").type, baysor::PriorInputType::None);
+    EXPECT_EQ(baysor::parse_prior_input_spec(":cell_id").type, baysor::PriorInputType::Column);
+    EXPECT_EQ(baysor::parse_prior_input_spec("/path/to/mask.tiff").type, baysor::PriorInputType::Image);
+    EXPECT_EQ(baysor::parse_prior_input_spec("/path/to/boundaries.csv").type, baysor::PriorInputType::Boundary);
+    EXPECT_EQ(baysor::parse_prior_input_spec("/path/to/boundaries.parquet").type, baysor::PriorInputType::Boundary);
 }
 
 TEST(PriorSegmentation, ApplyInputSpecPreservesInterpretationOptions) {
@@ -1018,16 +1018,21 @@ TEST(PriorSegmentation, ParseFromColumn) {
         "6.0,6.0,B,cell2\n"
     );
 
-    auto labels = baysor::parse_prior_from_column(path, "cell_id", "0", 0);
+    baysor::MoleculeInputOptions opts;
+    baysor::PriorInputOptions prior;
+    prior.type = baysor::PriorInputType::Column;
+    prior.column_name = "cell_id";
+    prior.unassigned_label = "0";
+    auto data = baysor::load_molecules(path, opts, prior);
 
-    ASSERT_EQ(labels.size(), 6u);
+    ASSERT_EQ(data.prior_segmentation.size(), 6u);
     // cell1 -> 1, cell2 -> 2 (alphabetically sorted), "0" -> 0 (unassigned)
-    EXPECT_EQ(labels[0], 1);  // cell1
-    EXPECT_EQ(labels[1], 1);  // cell1
-    EXPECT_EQ(labels[2], 1);  // cell1
-    EXPECT_EQ(labels[3], 2);  // cell2
-    EXPECT_EQ(labels[4], 0);  // unassigned
-    EXPECT_EQ(labels[5], 2);  // cell2
+    EXPECT_EQ(data.prior_segmentation[0], 1);  // cell1
+    EXPECT_EQ(data.prior_segmentation[1], 1);  // cell1
+    EXPECT_EQ(data.prior_segmentation[2], 1);  // cell1
+    EXPECT_EQ(data.prior_segmentation[3], 2);  // cell2
+    EXPECT_EQ(data.prior_segmentation[4], 0);  // unassigned
+    EXPECT_EQ(data.prior_segmentation[5], 2);  // cell2
 
     std::remove(path.c_str());
 }
@@ -1043,9 +1048,15 @@ TEST(PriorSegmentation, ParseFromColumnWithFilter) {
     );
 
     // cell2 has only 1 molecule, filter with min=2
-    auto labels = baysor::parse_prior_from_column(path, "cell_id", "0", 2);
+    baysor::MoleculeInputOptions opts;
+    baysor::PriorInputOptions prior;
+    prior.type = baysor::PriorInputType::Column;
+    prior.column_name = "cell_id";
+    prior.unassigned_label = "0";
+    prior.min_molecules_per_segment = 2;
+    auto data = baysor::load_molecules(path, opts, prior);
 
-    EXPECT_EQ(labels[3], 0);  // cell2 filtered out
+    EXPECT_EQ(data.prior_segmentation[3], 0);  // cell2 filtered out
 
     std::remove(path.c_str());
 }
@@ -1054,35 +1065,37 @@ TEST(PriorSegmentation, EstimateScale) {
     // Create a simple grid of 4 cell centers spaced 10 units apart
     // Cells at (0,0), (10,0), (0,10), (10,10)
     // Each cell has 5 molecules clustered around its center
-    Eigen::MatrixXd pos(2, 20);
+    baysor::MoleculeData data;
+    data.x.resize(20);
+    data.y.resize(20);
     std::vector<int> assignment(20);
 
     // Cell 1: around (0, 0)
     for (int i = 0; i < 5; ++i) {
-        pos(0, i) = 0.0 + i * 0.1;
-        pos(1, i) = 0.0 + i * 0.1;
+        data.x[i] = 0.0 + i * 0.1;
+        data.y[i] = 0.0 + i * 0.1;
         assignment[i] = 1;
     }
     // Cell 2: around (10, 0)
     for (int i = 0; i < 5; ++i) {
-        pos(0, 5 + i) = 10.0 + i * 0.1;
-        pos(1, 5 + i) = 0.0 + i * 0.1;
+        data.x[5 + i] = 10.0 + i * 0.1;
+        data.y[5 + i] = 0.0 + i * 0.1;
         assignment[5 + i] = 2;
     }
     // Cell 3: around (0, 10)
     for (int i = 0; i < 5; ++i) {
-        pos(0, 10 + i) = 0.0 + i * 0.1;
-        pos(1, 10 + i) = 10.0 + i * 0.1;
+        data.x[10 + i] = 0.0 + i * 0.1;
+        data.y[10 + i] = 10.0 + i * 0.1;
         assignment[10 + i] = 3;
     }
     // Cell 4: around (10, 10)
     for (int i = 0; i < 5; ++i) {
-        pos(0, 15 + i) = 10.0 + i * 0.1;
-        pos(1, 15 + i) = 10.0 + i * 0.1;
+        data.x[15 + i] = 10.0 + i * 0.1;
+        data.y[15 + i] = 10.0 + i * 0.1;
         assignment[15 + i] = 4;
     }
 
-    auto [scale, scale_std] = baysor::estimate_scale_from_assignment(pos, assignment, 3);
+    auto [scale, scale_std] = baysor::estimate_scale_from_assignment(data, assignment, 3);
 
     // NN distance between centers ~10.0, so radius ~5.0
     EXPECT_NEAR(scale, 5.0, 0.5);
@@ -1100,7 +1113,10 @@ TEST(PriorSegmentation, EstimateScaleMatchesExactNearestCenterReference) {
     centers.col(4) << 13.0, 5.0, 1.0;
     centers.col(5) << 20.0, 0.0, 3.0;
 
-    Eigen::MatrixXd pos(3, n_cells * mols_per_cell);
+    baysor::MoleculeData data;
+    data.x.resize(n_cells * mols_per_cell);
+    data.y.resize(n_cells * mols_per_cell);
+    data.z.resize(n_cells * mols_per_cell);
     std::vector<int> assignment(n_cells * mols_per_cell);
     const Eigen::Vector3d offsets[mols_per_cell] = {
         Eigen::Vector3d(-0.1, -0.1, 0.0),
@@ -1111,7 +1127,10 @@ TEST(PriorSegmentation, EstimateScaleMatchesExactNearestCenterReference) {
     for (int c = 0; c < n_cells; ++c) {
         for (int m = 0; m < mols_per_cell; ++m) {
             const int idx = c * mols_per_cell + m;
-            pos.col(idx) = centers.col(c) + offsets[m];
+            const Eigen::Vector3d p = centers.col(c) + offsets[m];
+            data.x[idx] = p(0);
+            data.y[idx] = p(1);
+            data.z[idx] = p(2);
             assignment[idx] = c + 1;
         }
     }
@@ -1137,9 +1156,9 @@ TEST(PriorSegmentation, EstimateScaleMatchesExactNearestCenterReference) {
         ((abs_devs[n_cells / 2 - 1] + abs_devs[n_cells / 2]) / 2.0) * 1.4826;
 
     baysor_test::PoolSizeGuard pool(1);
-    auto [scale_1, scale_std_1] = baysor::estimate_scale_from_assignment(pos, assignment, mols_per_cell);
+    auto [scale_1, scale_std_1] = baysor::estimate_scale_from_assignment(data, assignment, mols_per_cell);
     baysor::set_thread_pool_size(4);
-    auto [scale_4, scale_std_4] = baysor::estimate_scale_from_assignment(pos, assignment, mols_per_cell);
+    auto [scale_4, scale_std_4] = baysor::estimate_scale_from_assignment(data, assignment, mols_per_cell);
 
     EXPECT_NEAR(scale_1, expected_scale, 1e-10);
     EXPECT_NEAR(scale_std_1, expected_std, 1e-10);

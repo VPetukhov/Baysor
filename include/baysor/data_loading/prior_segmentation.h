@@ -7,8 +7,8 @@
 
 namespace baysor {
 
-/// Detect prior segmentation type from the input string
-PriorInputType detect_prior_seg_type(const std::string& prior_seg_arg);
+/// Parse a positional prior argument: ":column", a table or image path, or
+/// empty for no prior.
 PriorInputOptions parse_prior_input_spec(const std::string& prior_seg_arg);
 /// Apply a positional prior segmentation argument while preserving prior
 /// interpretation options loaded from config or CLI flags.
@@ -26,17 +26,6 @@ bool is_unassigned_prior_value(const std::string& value, const std::string& unas
 /// Filters segments with fewer than min_molecules_per_segment molecules.
 std::vector<int> encode_prior_labels(
     const std::vector<std::string>& raw_values,
-    const std::string& unassigned_label = "0",
-    int min_molecules_per_segment = 0
-);
-
-/// Parse prior segmentation from a column in the molecule file.
-/// The column values are strings or ints; unassigned_label marks unassigned molecules.
-/// Returns 0-based integer labels (0 = unassigned).
-/// Filters segments with fewer than min_molecules_per_segment molecules.
-std::vector<int> parse_prior_from_column(
-    const std::string& molecule_path,
-    const std::string& col_name,
     const std::string& unassigned_label = "0",
     int min_molecules_per_segment = 0
 );
@@ -80,10 +69,11 @@ std::pair<double, double> load_prior_segmentation(
 /// Filter segments with too few molecules. Zeros out labels for small segments.
 void filter_segmentation_labels(std::vector<int>& labels, int min_molecules_per_segment);
 
-/// Estimate scale from inter-center distances of prior segments.
+/// Estimate scale from inter-center distances of prior segments, computed
+/// from the molecule coordinates of `data` and its `assignment` labels.
 /// Returns (median_radius, mad_radius).
 std::pair<double, double> estimate_scale_from_assignment(
-    const Eigen::MatrixXd& pos_data,
+    const MoleculeData& data,
     const std::vector<int>& assignment,
     int min_molecules_per_cell
 );
