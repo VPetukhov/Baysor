@@ -18,14 +18,13 @@
 #include "baysor/utils/checkpoint_io.h"
 
 #include <chrono>
-#include <condition_variable>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -167,7 +166,8 @@ public:
     bool save(CheckpointStage stage, int iteration, int n_iters,
               const std::function<void(CompressedWriter&)>& write_payload);
 
-    /// Waits until the last saved checkpoint is on disk.
+    /// Waits until the last saved checkpoint is on disk. Safe from any
+    /// thread: the exit on a signal calls it from the signal thread.
     void sync();
 
     /// Seconds since the last checkpoint was written or loaded (since the
@@ -189,7 +189,6 @@ private:
     void update_exit_hint() const;
     void commit(const std::string& tmp, const std::string& desc, double write_seconds,
                 std::uint64_t size, std::uint64_t raw);
-    void wait_for_pending_commit() const;
 
     CheckpointOptions opts_;
     std::string resume_command_;
@@ -206,13 +205,11 @@ private:
     CheckpointStage resume_stage_ = CheckpointStage::None;
     int resume_iteration_ = 0;
     std::unique_ptr<CompressedReader> reader_;
-    std::thread commit_thread_;
-    mutable std::mutex mutex_;              ///< guards the members below
-    mutable std::condition_variable commit_done_;
-    bool commit_pending_ = false;
+    bool announced_ = false;        ///< written by the commits, which run one at a time
+    mutable std::mutex mutex_;      ///< guards the members below
+    std::shared_future<void> commit_;  ///< the background part of the last save()
     bool have_checkpoint_ = false;
     std::string checkpoint_desc_;   ///< e.g. "after segmentation iteration 200/500"
-    bool announced_ = false;
 };
 
 } // namespace baysor

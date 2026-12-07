@@ -497,7 +497,7 @@ RunCheckpoints::RunCheckpoints(CheckpointOptions options, std::string resume_com
       input_path_(std::move(input_path)), version_(std::move(version)),
       run_start_(std::chrono::steady_clock::now()), last_save_(run_start_) {
     // An exit on a signal waits for a checkpoint being flushed to disk.
-    run_control::set_before_exit([this]() { wait_for_pending_commit(); });
+    run_control::set_before_exit([this]() { sync(); });
 }
 
 RunCheckpoints::~RunCheckpoints() {
@@ -506,12 +506,12 @@ RunCheckpoints::~RunCheckpoints() {
 }
 
 void RunCheckpoints::sync() {
-    if (commit_thread_.joinable()) commit_thread_.join();
-}
-
-void RunCheckpoints::wait_for_pending_commit() const {
-    std::unique_lock<std::mutex> lock(mutex_);
-    commit_done_.wait(lock, [this]() { return !commit_pending_; });
+    std::shared_future<void> pending;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        pending = commit_;
+    }
+    if (pending.valid()) pending.wait();
 }
 
 bool RunCheckpoints::has_checkpoint() const {
@@ -734,11 +734,8 @@ bool RunCheckpoints::save(CheckpointStage stage, int iteration, int n_iters,
 
     last_save_ = std::chrono::steady_clock::now();
     const double write_seconds = std::chrono::duration<double>(last_save_ - t0).count();
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        commit_pending_ = true;
-    }
-    commit_thread_ = std::thread([this, tmp, desc, write_seconds, size, raw]() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    commit_ = std::async(std::launch::async, [this, tmp, desc, write_seconds, size, raw]() {
         commit(tmp, desc, write_seconds, size, raw);
     });
     return true;
@@ -777,11 +774,6 @@ void RunCheckpoints::commit(const std::string& tmp, const std::string& desc, dou
         fs::remove(tmp, ec);
         spdlog::warn("Could not write the checkpoint {}: {}. The run continues without it.", desc, error);
     }
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        commit_pending_ = false;
-    }
-    commit_done_.notify_all();
 }
 
 double RunCheckpoints::seconds_since_last_save() const {
