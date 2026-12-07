@@ -15,7 +15,6 @@ struct AteraRow {
     double x, y, z, qv;
     std::uint64_t transcript_id, cell_id; // UINT64_MAX = unassigned cell
     std::size_t gene;
-    bool overlaps_nucleus;
 };
 
 /// Zarr v2 in a STORED ZIP/ZIP64 archive. Memory is bounded by the ZIP index,

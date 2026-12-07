@@ -53,7 +53,6 @@ TEST(Atera, GridOrderEmptyTileGenesCoordinatesPackedCells) {
     EXPECT_EQ(r[0].cell_id, (1ULL << 53) + 1); EXPECT_EQ(r[1].cell_id, (1ULL << 53) + 2);
     EXPECT_EQ(r[3].cell_id, 0); EXPECT_EQ(r[4].cell_id, UINT64_MAX);
     EXPECT_EQ(r[7].cell_id, (1ULL << 63) + 1);
-    EXPECT_TRUE(r[0].overlaps_nucleus);
 }
 
 TEST(Atera, MixedBloscCodecsMatchUncompressedChunks) {
@@ -65,7 +64,6 @@ TEST(Atera, MixedBloscCodecsMatchUncompressedChunks) {
         EXPECT_EQ(compressed[i].cell_id, plain[i].cell_id);
         EXPECT_EQ(compressed[i].x, plain[i].x); EXPECT_EQ(compressed[i].y, plain[i].y);
         EXPECT_EQ(compressed[i].z, plain[i].z); EXPECT_EQ(compressed[i].qv, plain[i].qv);
-        EXPECT_EQ(compressed[i].overlaps_nucleus, plain[i].overlaps_nucleus);
     }
 }
 
