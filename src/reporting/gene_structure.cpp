@@ -50,11 +50,7 @@ Eigen::MatrixXd pairwise_gene_spatial_cor(
                 if (g1 < 0 || g1 >= n_genes) return;
                 row[g1] += w;
             };
-            if (adj_list.is_compact()) {
-                adj_list.for_each_neighbor(gi, adj_list.cursor(gi), on_neighbor);
-            } else {
-                adj_list.for_each_neighbor(gi, typename MoleculeGraph<IdxT>::Cursor{}, on_neighbor);
-            }
+            adj_list.for_each_neighbor(gi, adj_list.cursor(gi), on_neighbor);
         }
         cor_mat.row(g2) = row.transpose();
     });
