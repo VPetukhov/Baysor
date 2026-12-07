@@ -44,6 +44,10 @@ std::size_t image_pixel_count(std::uint32_t width, std::uint32_t height);
 /// sizes without narrowing.
 std::size_t checked_mul(std::size_t a, std::size_t b, const char* what);
 
+// The same guard in 64-bit signed arithmetic; a negative operand throws too.
+std::int64_t checked_add_i64(std::int64_t a, std::int64_t b, const char* what);
+std::int64_t checked_mul_i64(std::int64_t a, std::int64_t b, const char* what);
+
 // --- Counting / histogramming ---
 
 /// Count occurrences of each value in [1..max_value]. Index 0 of result = count of value 1.

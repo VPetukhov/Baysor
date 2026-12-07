@@ -1,13 +1,14 @@
 #include "baysor/data_loading/crop.h"
 
 #include "baysor/data_loading/data.h"
+#include "baysor/utils/general.h"
 #include "baysor/utils/resource_estimate.h"
+#include "baysor/utils/strings.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
-#include <map>
 #include <sstream>
 #include <stdexcept>
 #include <unordered_map>
@@ -58,26 +59,12 @@ double power_of_ten_below(double value) {
     return std::pow(10.0, std::floor(std::log10(value)));
 }
 
-std::string fmt_number(double v) {
-    // Six significant digits keep the log readable; the parameter dump keeps
-    // more digits for reproducibility.
-    std::ostringstream os;
-    os.precision(6);
-    os << v;
-    return os.str();
-}
-
 } // namespace
 
 AutoCropRequest parse_crop_spec(const std::string& spec, std::int64_t default_target) {
-    std::string s = spec;
-    // Trim ASCII whitespace.
-    const auto b = s.find_first_not_of(" \t\r\n");
-    const auto e = s.find_last_not_of(" \t\r\n");
-    if (b == std::string::npos) throw std::runtime_error("--crop requires a value: 'auto' or 'auto:N'");
-    s = s.substr(b, e - b + 1);
-    std::string lower = s;
-    std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+    const std::string s = strip(spec);
+    if (s.empty()) throw std::runtime_error("--crop requires a value: 'auto' or 'auto:N'");
+    const std::string lower = to_lower(s);
 
     AutoCropRequest request;
     request.target_molecules = default_target;
@@ -498,31 +485,25 @@ std::string format_auto_crop(const AutoCropResult& crop) {
            << " molecules, not more than the target, so no crop is applied";
         return os.str();
     }
-    os << "auto crop: x [" << fmt_number(crop.x_min) << ", " << fmt_number(crop.x_max)
-       << "], y [" << fmt_number(crop.y_min) << ", " << fmt_number(crop.y_max);
+    os << "auto crop: x [" << format_number(crop.x_min, 6) << ", " << format_number(crop.x_max, 6)
+       << "], y [" << format_number(crop.y_min, 6) << ", " << format_number(crop.y_max, 6);
     if (crop.is_3d) {
-        os << "], z [" << fmt_number(crop.z_min) << ", " << fmt_number(crop.z_max);
+        os << "], z [" << format_number(crop.z_min, 6) << ", " << format_number(crop.z_max, 6);
     }
     os << "] -> " << format_count(crop.n_molecules) << " molecules (target "
        << format_count(crop.target_molecules) << ", " << format_count(crop.n_total)
        << " in the input), gene-composition r = "
-       << fmt_number(crop.gene_correlation) << ", tissue occupancy "
-       << fmt_number(crop.occupancy) << " (" << crop.candidates << " candidates)";
+       << format_number(crop.gene_correlation, 6) << ", tissue occupancy "
+       << format_number(crop.occupancy, 6) << " (" << crop.candidates << " candidates)";
     return os.str();
 }
 
 std::string auto_crop_bounds_args(const AutoCropResult& crop) {
-    auto num = [](double v) {
-        std::ostringstream os;
-        os.precision(10);
-        os << v;
-        return os.str();
-    };
     std::ostringstream os;
-    os << "--x-min " << num(crop.x_min) << " --x-max " << num(crop.x_max)
-       << " --y-min " << num(crop.y_min) << " --y-max " << num(crop.y_max);
+    os << "--x-min " << format_number(crop.x_min, 10) << " --x-max " << format_number(crop.x_max, 10)
+       << " --y-min " << format_number(crop.y_min, 10) << " --y-max " << format_number(crop.y_max, 10);
     if (crop.is_3d) {
-        os << " --z-min " << num(crop.z_min) << " --z-max " << num(crop.z_max);
+        os << " --z-min " << format_number(crop.z_min, 10) << " --z-max " << format_number(crop.z_max, 10);
     }
     return os.str();
 }
