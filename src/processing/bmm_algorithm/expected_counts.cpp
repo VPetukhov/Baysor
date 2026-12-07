@@ -101,7 +101,7 @@ void expected_molecule_weights(const ExpectedCountsAccumulator& acc, std::int64_
 }
 
 AnyCountMatrix expected_count_matrix(
-    const ExpectedCountsAccumulator& acc,
+    ExpectedCountsAccumulator& acc,
     const std::unordered_map<int, int>& guid_to_cell,
     const std::vector<int>& assignment, const std::vector<int>& genes,
     const std::vector<int>& segment, int n_cells, int n_genes,
@@ -128,6 +128,7 @@ AnyCountMatrix expected_count_matrix(
             }
         }
     });
+    acc = ExpectedCountsAccumulator();
 
     // The sparse index width follows the number of non-zeros, which is known
     // here: 32-bit below 2^31 non-zeros (data that worked before pays nothing)

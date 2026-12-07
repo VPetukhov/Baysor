@@ -134,9 +134,10 @@ Eigen::SparseMatrix<float, Eigen::RowMajor, SI> as_count_matrix(const AnyCountMa
 /// final weights of all molecules over cells; noise mass is not counted.
 /// `assignment` is the final hard assignment (1-based, 0 = noise), `genes`
 /// the 0-based gene per molecule (< 0: none), `segment` the prior segment per
-/// molecule (empty without a prior).
+/// molecule (empty without a prior). `acc` is released once it is read, so
+/// that it is not alive next to the sort and the matrix.
 AnyCountMatrix expected_count_matrix(
-    const ExpectedCountsAccumulator& acc,
+    ExpectedCountsAccumulator& acc,
     const std::unordered_map<int, int>& guid_to_cell,
     const std::vector<int>& assignment, const std::vector<int>& genes,
     const std::vector<int>& segment, int n_cells, int n_genes,
