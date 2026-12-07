@@ -51,6 +51,9 @@ struct BmmHistorySummary {
 /// This is the core of Baysor: iterates E-step (molecule assignment) and
 /// M-step (component parameter estimation) for n_iters iterations.
 ///
+/// With `refine`, bmm() releases the MRF graph (data.adj_list) before the
+/// refinement; it always releases the loop scratch (data.workspace).
+///
 /// min_molecules_drop:    per-iteration drop threshold (Julia: min_n_samples=2 default)
 /// min_molecules_display: threshold used in verbose progress display (Julia: min_molecules_per_cell)
 ///                        Set to 0 to match min_molecules_drop.

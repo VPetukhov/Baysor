@@ -955,8 +955,6 @@ int cmd_run(
                 /*min_molecules_display=*/min_mols,
                 &control, &history_summary);
             if (lend_clusters) swap_clusters();
-            // Nothing reads the MRF graph after the loop.
-            bm_data.adj_list = MoleculeGraph<IdxT>();
             if (lend_xyz) {
                 const Eigen::MatrixXd& pos = bm_data.position_data;
                 const std::size_t n_pos = static_cast<std::size_t>(pos.cols());
@@ -1005,13 +1003,8 @@ int cmd_run(
 
             // The BMM state is not read again after the result is copied out.
             // Release the per-molecule arrays the result stage does not use
-            // (the MRF graph, the position matrix, the assignment history and
-            // the loop scratch) before the expected-count matrix is built, so
-            // that they do not sit under the result stage peak.
-            bm_data.assignment_history = decltype(bm_data.assignment_history)();
-            bm_data.workspace = decltype(bm_data.workspace)();
-            bm_data.adj_list = MoleculeGraph<IdxT>();
-            bm_data.position_data = Eigen::MatrixXd();
+            // before the expected-count matrix is built, so that they do not
+            // sit under the result stage peak.
             std::vector<double>().swap(bm_data.confidence);
             std::vector<int>().swap(bm_data.cluster_per_molecule);
 

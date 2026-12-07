@@ -45,26 +45,29 @@ static double noise_composition_density(const BmmData<N, IdxT>& data) {
 
 // Sizes the workspace for the current data and thread count, so that the
 // region phases below need no set-up barriers. Serial; call before entering
-// a region that runs them.
+// a region that runs them. `estep_and_split`: also size the per-molecule
+// scratch of the E-step and the split; the M-step and the drop do not read it.
 template<int N, class IdxT>
-static void prepare_workspace(BmmData<N, IdxT>& data) {
+static void prepare_workspace(BmmData<N, IdxT>& data, bool estep_and_split = true) {
     BmmWorkspace<IdxT>& ws = data.workspace;
     const std::int64_t n = data.n_molecules();
     const int nc = data.n_components();
     const int n_threads = thread_pool_size();
 
-    ws.new_assignment.resize(static_cast<std::size_t>(n));  // every molecule is written by the E-step
-    ws.estep.resize(n_threads);
-    // Fresh 16-slot dictionaries per E-step call: the table size persists
-    // after a grow() and determines the slot order, so it must not leak from
-    // one E-step call into the next.
-    for (auto& sc : ws.estep) sc.component_weights.reset();
+    if (estep_and_split) {
+        ws.new_assignment.resize(static_cast<std::size_t>(n));  // every molecule is written by the E-step
+        ws.estep.resize(n_threads);
+        // Fresh 16-slot dictionaries per E-step call: the table size persists
+        // after a grow() and determines the slot order, so it must not leak
+        // from one E-step call into the next.
+        for (auto& sc : ws.estep) sc.component_weights.reset();
+        ws.split_scratch.resize(n_threads);
+        ws.mol_pos.resize(static_cast<std::size_t>(n));
+    }
 
     if (static_cast<int>(ws.cluster_mode_arena.size()) != n_threads) {
         ws.cluster_mode_arena.assign(n_threads, std::vector<std::byte>(16384));
     }
-    ws.split_scratch.resize(n_threads);
-    ws.mol_pos.resize(static_cast<std::size_t>(n));
 
     // O(n) loops run over fixed molecule blocks claimed dynamically (a
     // preempted worker then delays a barrier by one small block at most).
@@ -189,7 +192,7 @@ static void maximize_phase(ParallelRegion& region, BmmData<N, IdxT>& data,
 
 template<int N, class IdxT>
 void maximize(BmmData<N, IdxT>& data, bool freeze_composition, bool freeze_position) {
-    prepare_workspace(data);
+    prepare_workspace(data, /*estep_and_split=*/false);
     if (!data.cluster_per_molecule.empty()) {
         data.cluster_per_cell.resize(data.n_components());
     }
@@ -680,7 +683,7 @@ static void drop_apply_phase(ParallelRegion& region, BmmData<N, IdxT>& data) {
 
 template<int N, class IdxT>
 void drop_unused_components(BmmData<N, IdxT>& data, int min_n_samples) {
-    prepare_workspace(data);
+    prepare_workspace(data, /*estep_and_split=*/false);
     parallel_region([&](ParallelRegion& region) {
         group_phase(region, data, [&]() {
             data.workspace.dropping = drop_decide(data, min_n_samples);
@@ -1158,16 +1161,18 @@ void bmm(BmmData<N, IdxT>& data,
 
     // Refinement phase
     if (refine) {
+        // The refinement reads neither the MRF graph nor the loop scratch
+        // (maximize() below sizes and regroups only what the M-step needs).
+        data.adj_list = MoleculeGraph<IdxT>();
+        data.workspace = decltype(data.workspace)();
         // GUID -> lifespan of the history summary; the per-component vector is
         // filled after the last maximize(), when the component list is final.
         std::unordered_map<int, int> lifespans;
         if (history_summary != nullptr) history_summary->from_history = !data.assignment_history.empty();
         if (!data.assignment_history.empty()) {
             // The vote reads the history, the components and the molecule
-            // count only. Release the loop scratch (maximize() below sizes it
-            // again and regroups) and the assignment it replaces first, so
-            // that they are not alive next to the history and the vote result.
-            data.workspace = decltype(data.workspace)();
+            // count only. Release the assignment it replaces first, so that
+            // it is not alive next to the history and the vote result.
             std::vector<int>().swap(data.assignment);
             auto [new_assign, conf] = estimate_assignment_by_history(data);
             data.assignment = std::move(new_assign);
@@ -1218,10 +1223,8 @@ void bmm(BmmData<N, IdxT>& data,
             fmt::format("cells={} noise={:.1f}%", final_diag.ndisp, final_diag.noise_pct));
     }
 
-    // Release the BMM loop scratch, which no caller reads (bmm() computed the
-    // history summary above; the E-step buffers, the grouping and the split
-    // scratch were only needed inside the loop).
-    if (history_summary != nullptr) data.workspace = decltype(data.workspace)();
+    // Release the BMM loop scratch, which no caller reads.
+    data.workspace = decltype(data.workspace)();
 }
 
 // Explicit instantiations: dimensionality (2, 3) x molecule-ID type
