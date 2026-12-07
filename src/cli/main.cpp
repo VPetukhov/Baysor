@@ -204,7 +204,7 @@ static ResourceEstimate estimate_for_run(
     int n_genes,
     int n_dims,
     int n_threads,
-    bool ncv_colors,
+    const std::string& ncv_method,
     bool plot,
     const SegmentationOptions& seg_opts
 ) {
@@ -213,7 +213,8 @@ static ResourceEstimate estimate_for_run(
     inputs.n_genes = n_genes;
     inputs.n_dims = n_dims;
     inputs.threads = n_threads;
-    inputs.ncv_colors = ncv_colors;
+    inputs.ncv_colors = ncv_method != "no";
+    inputs.ncv_full = ncv_method == "full";
     inputs.plot = plot;
     inputs.expected_counts = seg_opts.expected_counts;
     return estimate_resources(inputs);
@@ -671,7 +672,7 @@ int cmd_run(
     {
         const ResourceEstimate estimate = estimate_for_run(
             data.n_molecules(), data.n_genes(), data.n_dims(),
-            n_threads, !args.skip_ncv_color, plot, opts.segmentation);
+            n_threads, opts.plotting.ncv_method, plot, opts.segmentation);
         spdlog::info("{}", format_estimate_summary(estimate));
         warn_if_estimate_exceeds_memory(estimate, "Resource check", plot);
     }
@@ -1669,7 +1670,7 @@ static int dry_run(
     }
     const ResourceEstimate estimate = estimate_for_run(
         summary.n_molecules, summary.n_genes, summary.has_z ? 3 : 2,
-        n_threads, !args.skip_ncv_color, args.plot, opts.segmentation);
+        n_threads, opts.plotting.ncv_method, args.plot, opts.segmentation);
     std::cout << format_estimate_report(estimate);
     return 0;
 }

@@ -12,7 +12,8 @@ struct ResourceEstimateInputs {
     int n_genes = 0;
     int n_dims = 2;              ///< 3 when the input has a real z column
     int threads = 1;             ///< worker threads the run will use
-    bool ncv_colors = true;      ///< neighbourhood-composition colour embedding (on unless --skip-ncv-color)
+    bool ncv_colors = true;      ///< NCV colours are enabled (fast by default; off with --ncv-method no)
+    bool ncv_full = false;       ///< use the full NCV colour embedding rather than fast
     bool plot = false;           ///< -p / --plot (HTML diagnostic report)
     bool expected_counts = false;  ///< expected-count matrix (on unless --no-expected-counts)
 };
@@ -75,6 +76,14 @@ struct ResourceModelConstants {
     double cpu_size_exponent = 0.47;
     double cpu_ncv_fixed_seconds = 13.0;
     double cpu_ncv_seconds_per_million = 75.0;
+    /// Deltas: 1.6 s at 19,297/141 and 14.8 s at 123,066/2,479 molecules/genes
+    /// (.bench-data/runs/ncv-merge/est-check/{pan,pro}_{fast,no}.time); 64-77 s
+    /// at 2.1 M/12,690 in notes/ncv-fast/perf_table.md; model splits capped
+    /// rotation and ~21 s gene-UMAP costs (notes/ncv-fast/merge/REPORT.md).
+    double cpu_ncv_fast_seconds_per_million = 20.0;
+    double cpu_ncv_fast_rotation_seconds = 15.0;
+    double cpu_ncv_fast_rotation_sample_molecules = 200000.0;
+    double cpu_ncv_fast_umap_seconds_per_thousand_genes = 1.7;
 
     // Wall time: cpu * (serial + (1 - serial) / threads).
     double wall_serial_floor = 0.07;

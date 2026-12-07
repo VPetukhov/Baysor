@@ -22,17 +22,17 @@ Dry run: estimating resources, no segmentation is performed.
   genes            377  (after --min-molecules-per-gene and --exclude-genes)
   dimensions       2D
   threads          12
-  NCV colours      on
+  NCV colours      fast
   plot report      off
   expected counts  on (36 B per molecule)
 
 Time estimates assume 500 iterations (the default auto cap), not the typical plateau stop; they are not adjusted for --iters.
 
-Predicted peak RSS   1.24 GiB   (band 764 MiB - 1.86 GiB)
-Predicted CPU time   19.0 min   (band 10.4 min - 34.2 min)
-Predicted wall time  2.80 min at 12 threads   (band 84.0 s - 5.60 min)
+Predicted peak RSS   1.15 GiB   (band 704 MiB - 1.72 GiB)
+Predicted CPU time   17.2 min   (band 9.46 min - 30.9 min)
+Predicted wall time  2.54 min at 12 threads   (band 76.1 s - 5.07 min)
 
-  Model: RSS = 115 MiB + molecules x (517 B + wide-mode term) + gene term + molecules x 36 B expected counts; CPU = 20 s + per-molecule terms + NCV colour embedding. Fitted to cpp-0.9.0 measurements; see https://kharchenkolab.github.io/Baysor/latest/resources/
+  Model: RSS = 115 MiB + molecules x (517 B + wide-mode term) + gene term + molecules x 36 B expected counts; CPU = 20 s + per-molecule terms + fast NCV colour terms. Fitted to cpp-0.9.0 measurements; see https://kharchenkolab.github.io/Baysor/latest/resources/
 
 Memory available     39.3 GiB   (MemAvailable 39.3 GiB)
 Verdict              fits.
@@ -90,7 +90,7 @@ RSS = 115 MiB
     + 24 B x genes^2              (when genes <= 3000: dense ICA matrices)
     + 0.012 B x genes^2           (when genes > 3000: sparse truncated solver)
     + 2.5 B x genes^2             (gene-by-gene tables)
-    x 1.09                        (NCV colour embedding, unless --ncv-method no)
+    x 1.09                        (NCV colour embedding, only with --ncv-method full)
     x 1.05                        (-p / --plot)
     + molecules x 36 B            (expected counts, unless --no-expected-counts)
 ```
@@ -113,13 +113,16 @@ use 1.0 GiB, and 10.6 M molecules with 377 genes use 5.3 GiB.
 ```
 CPU = 20 s + molecules/1e6 x 60 x ( 3.2 x (genes/1000)^0.55
                                   + 4.4 x (molecules/1e6)^0.47 )
-      + 13 s + 75 s x molecules/1e6      (NCV colour embedding)
+      + 20 s x molecules/1e6
+      + 15 s x min(molecules, 200,000)/200,000
+      + 1.7 s x genes/1000             (fast NCV colours, default)
+      or 13 s + 75 s x molecules/1e6  (--ncv-method full)
 ```
 
-The NCV colour terms (memory factor and CPU) were measured with what is now
-`--ncv-method full`. The default `fast` colours cost about 20 CPU-µs per
-molecule plus 30 s and, on the kidney crops, stay below the peak of the
-molecule clustering, so the estimate is high for them.
+The default `fast` colours add 20 s per million molecules, up to 15 s for the
+rotation sample, and 1.7 s per 1,000 genes for the gene UMAP; they add no RSS
+factor. `full` adds 13 s plus 75 s per million and multiplies predicted RSS by
+1.09, while `--ncv-method no` adds neither term.
 
 The first per-molecule term is the gene-panel cost (neighbourhood kNN with
 `k = genes/10` and the ICA initialisation), the second is the super-linear part
@@ -182,8 +185,9 @@ Remedies, in the order that usually helps most:
 - use [`--crop auto`](#choosing-a-crop-automatically-crop-auto) to tune parameters on a
   representative window, then run the full dataset with the chosen parameters
   and without `--crop`; cropping is not a substitute for checking every region;
-- `--ncv-method no` saves the NCV colour embedding (roughly +9 % memory and,
-  on small crops, most of the CPU time);
+- `--ncv-method no` skips NCV colours; it saves roughly 9 % memory and, on
+  small crops, most CPU time only with `--ncv-method full`. With default
+  `fast`, skipping colours saves little.
 - fewer threads do not lower peak memory much, but they make an over-committed
   host less likely to kill the process; more threads shorten the wall time;
 - drop `-p` / `--plot` for very large runs (the HTML report keeps extra copies
