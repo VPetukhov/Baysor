@@ -1,10 +1,8 @@
 // Coverage tests for the BMM segmentation core (COV-2):
-//   src/processing/bmm_algorithm/{bmm_algorithm,tracing,history_analysis,
-//                                 compartment_segmentation}.cpp
+//   src/processing/bmm_algorithm/{bmm_algorithm,tracing,history_analysis}.cpp
 #include <gtest/gtest.h>
 
 #include "baysor/processing/bmm_algorithm/bmm_algorithm.h"
-#include "baysor/processing/bmm_algorithm/compartment_segmentation.h"
 #include "baysor/processing/bmm_algorithm/history_analysis.h"
 #include "baysor/processing/bmm_algorithm/tracing.h"
 
@@ -521,48 +519,4 @@ TEST(Cov2Hist, ReassignMoleculesWithHistoryReturnsEmptyForBothInstantiations) {
         /*max_iters=*/50, /*outlier_confidence_threshold=*/0.5);
     EXPECT_TRUE(assign3.empty());
     EXPECT_TRUE(conf3.empty());
-}
-
-// ============================================================================
-// compartment_segmentation (unimplemented stubs)
-// ============================================================================
-
-TEST(Cov2Comp, CompartmentStubsReturnEmptyAndLeaveGraphUntouched) {
-    Eigen::MatrixXd pos(2, 4);
-    pos << 0.0, 1.0, 2.0, 3.0,
-           0.0, 0.0, 1.0, 1.0;
-    const std::vector<int> genes = {1, 2, 1, 2};
-    const std::vector<std::string> gene_names = {"GeneA", "GeneB"};
-    const std::vector<std::string> nuclei_genes = {"GeneA"};
-    const std::vector<std::string> cyto_genes = {"GeneB"};
-
-    auto [probs, locked] = baysor::init_nuclei_cyto_compartments(
-        pos, genes, gene_names, nuclei_genes, cyto_genes, /*scale=*/5.0);
-    EXPECT_EQ(probs.rows(), 0);
-    EXPECT_EQ(probs.cols(), 0);
-    EXPECT_TRUE(locked.empty());
-
-    const int edge_src[] = {0, 1};
-    const int edge_dst[] = {1, 2};
-    const double edge_wt[] = {1.0, 1.0};
-    auto adj = AdjList::from_edge_list(edge_src, edge_dst, edge_wt, 2, 4);
-    const auto adj_before = adj;
-    const std::vector<double> confidence(4, 1.0);
-    Eigen::MatrixXd assignment_probs = Eigen::MatrixXd::Zero(3, 4);
-    const std::vector<bool> is_locked(4, false);
-
-    auto result = baysor::segment_molecule_compartments(
-        assignment_probs, is_locked, adj, confidence);
-    EXPECT_TRUE(result.assignment.empty());
-    EXPECT_EQ(result.assignment_probs.rows(), 0);
-    EXPECT_EQ(result.assignment_probs.cols(), 0);
-    EXPECT_TRUE(result.diffs.empty());
-    EXPECT_TRUE(result.change_fracs.empty());
-
-    const std::vector<double> nuclei_probs = {0.9, 0.8, 0.1, 0.2};
-    const std::vector<double> cyto_probs = {0.1, 0.2, 0.9, 0.8};
-    baysor::adjust_mrf_with_compartments(adj, nuclei_probs, cyto_probs);
-    EXPECT_EQ(adj.indptr, adj_before.indptr);
-    EXPECT_EQ(adj.indices, adj_before.indices);
-    EXPECT_EQ(adj.weights, adj_before.weights);
 }
