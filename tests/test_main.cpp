@@ -673,7 +673,7 @@ TEST(MvNormal, JuliaParity2DNormalization) {
 
     const double x[2] = {0.0, 0.0};
     EXPECT_NEAR(dist.log_pdf(x), -2.756815599614018, 1e-12);
-    EXPECT_NEAR(dist.pdf(x), 0.06349363593424098, 1e-12);
+    EXPECT_NEAR(std::exp(dist.log_pdf(x)), 0.06349363593424098, 1e-12);
 }
 
 TEST(MvNormal, JuliaParityShapePriorSignedOffDiagonalZeroing) {
@@ -694,7 +694,7 @@ TEST(MvNormal, JuliaParityShapePriorSignedOffDiagonalZeroing) {
     EXPECT_NEAR(sigma(1, 0), 0.0, 1e-12);
 }
 
-TEST(Component, IndexedMaximizeMatchesContiguousPath) {
+TEST(Component, IndexedMaximizeMatchesTheSelectedMolecules) {
     Eigen::Vector2d mu;
     mu << 0.0, 0.0;
     Eigen::Matrix2d sigma = Eigen::Matrix2d::Identity();
@@ -718,17 +718,18 @@ TEST(Component, IndexedMaximizeMatchesContiguousPath) {
     std::vector<double> nuclei_probs = {0.1, 0.2, 0.8, 0.9};
     const int mol_ids[] = {0, 2, 3};
 
-    double pos_buf[] = {
-        0.0, 0.0,
-        4.0, 1.5,
-        5.0, 3.0
-    };
-    int gene_buf[] = {0, 1, 0};
-    double nuc_buf[] = {0.1, 0.8, 0.9};
+    // The same three molecules, stored contiguously.
+    Eigen::MatrixXd pos_sel(2, 3);
+    pos_sel <<
+        0.0, 4.0, 5.0,
+        0.0, 1.5, 3.0;
+    const std::vector<int> gene_sel = {0, 1, 0};
+    const std::vector<double> nuc_sel = {0.1, 0.8, 0.9};
+    const int all_ids[] = {0, 1, 2};
 
-    contiguous.maximize(pos_buf, /*stride=*/2, gene_buf, /*n_points=*/3, nuc_buf,
-                        /*min_nuclei_frac=*/0.2, /*freeze_position=*/false,
-                        /*freeze_composition=*/false);
+    contiguous.maximize_indexed(pos_sel, gene_sel, all_ids, /*n_points=*/3, &nuc_sel,
+                                /*min_nuclei_frac=*/0.2, /*freeze_position=*/false,
+                                /*freeze_composition=*/false);
     indexed.maximize_indexed(pos_data, gene_ids, mol_ids, /*n_points=*/3, &nuclei_probs,
                              /*min_nuclei_frac=*/0.2, /*freeze_position=*/false,
                              /*freeze_composition=*/false);

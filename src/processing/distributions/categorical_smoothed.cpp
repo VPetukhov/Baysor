@@ -21,12 +21,11 @@ struct SparseCountScratch {
 
 thread_local SparseCountScratch g_sparse_count_scratch;
 
-template <typename GeneAccessor, typename WeightAccessor>
+template <typename GeneAccessor>
 void rebuild_sparse_counts(
     CategoricalSmoothed& params,
     std::int64_t n_points,
-    GeneAccessor gene_at,
-    WeightAccessor weight_at
+    GeneAccessor gene_at
 ) {
     auto& scratch = g_sparse_count_scratch;
     scratch.ensure_size(params.total_genes);
@@ -41,10 +40,9 @@ void rebuild_sparse_counts(
         const int g = gene_at(i);
         if (g < 0 || g >= params.total_genes) continue;
 
-        const float w = static_cast<float>(weight_at(i));
         if (scratch.dense[g] < 1e-10f) scratch.touched.push_back(g);
-        scratch.dense[g] += w;
-        params.sum_counts += static_cast<double>(w);
+        scratch.dense[g] += 1.0f;
+        params.sum_counts += 1.0;
     }
 
     std::sort(scratch.touched.begin(), scratch.touched.end());
@@ -140,28 +138,11 @@ double CategoricalSmoothed::pdf(int gene_id, bool use_smoothing) const {
     return std::max(cnt, smooth) / (sum_counts + smooth);
 }
 
-void CategoricalSmoothed::maximize(const int* gene_ids, int n, const double* confidences) {
-    rebuild_sparse_counts(
-        *this, static_cast<std::int64_t>(n),
-        [&](std::int64_t i) { return gene_ids[static_cast<std::size_t>(i)]; },
-        [&](std::int64_t i) {
-            return (confidences != nullptr) ? confidences[static_cast<std::size_t>(i)] : 1.0;
-        }
-    );
-}
-
 template<class IdxT>
 void CategoricalSmoothed::maximize_indexed(const std::vector<int>& gene_ids, const IdxT* ids,
-                                           std::int64_t n,
-                                           const std::vector<double>* confidences) {
+                                           std::int64_t n) {
     rebuild_sparse_counts(
-        *this, n,
-        [&](std::int64_t i) { return gene_ids[static_cast<std::size_t>(ids[i])]; },
-        [&](std::int64_t i) {
-            return (confidences != nullptr)
-                       ? (*confidences)[static_cast<std::size_t>(ids[i])] : 1.0;
-        }
-    );
+        *this, n, [&](std::int64_t i) { return gene_ids[static_cast<std::size_t>(ids[i])]; });
 }
 
 void CategoricalSmoothed::reset() {
@@ -174,8 +155,8 @@ void CategoricalSmoothed::reset() {
 
 // Explicit instantiations of the molecule-ID-typed M-step
 template void CategoricalSmoothed::maximize_indexed<std::int32_t>(
-    const std::vector<int>&, const std::int32_t*, std::int64_t, const std::vector<double>*);
+    const std::vector<int>&, const std::int32_t*, std::int64_t);
 template void CategoricalSmoothed::maximize_indexed<std::int64_t>(
-    const std::vector<int>&, const std::int64_t*, std::int64_t, const std::vector<double>*);
+    const std::vector<int>&, const std::int64_t*, std::int64_t);
 
 } // namespace baysor
