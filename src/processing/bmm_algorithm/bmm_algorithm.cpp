@@ -80,6 +80,26 @@ static void prepare_workspace(BmmData<N, IdxT>& data, bool estep_and_split = tru
     ws.block_count.resize(n_blocks);
     ws.changed.resize(n_blocks);
     ws.seg_op_offsets.resize(nc + 1);
+    ws.ids_by_comp.offsets.resize(static_cast<std::size_t>(nc) + 1);
+}
+
+// counting_sort_offsets() with the per-group pass shared by the workers; the
+// prefix over the group sizes and then `after` run in one single block.
+// `offsets` must hold at least nc + 1 entries. Work-shared.
+template<class IdxT, class After>
+static void counting_sort_phase(ParallelRegion& region, IdxT* hist, int n_blocks, int nc,
+                                std::vector<std::int64_t>& offsets, const After& after) {
+    region.for_chunks(0, nc, 256, Scheduling::Dynamic,
+        [&](std::int64_t c0, std::int64_t c1, int) {
+            counting_sort_positions<IdxT>(hist, n_blocks, nc, static_cast<int>(c0),
+                                          static_cast<int>(c1), offsets.data() + 1);
+        });
+    region.single([&]() {
+        offsets.resize(static_cast<std::size_t>(nc) + 1);
+        offsets[0] = 0;
+        for (int c = 0; c < nc; ++c) offsets[c + 1] += offsets[c];
+        after();
+    });
 }
 
 // Group molecule ids by component into workspace.ids_by_comp (ids ascending
@@ -108,9 +128,7 @@ static void group_phase(ParallelRegion& region, BmmData<N, IdxT>& data,
             if (f > 0 && f <= nc) h[f - 1]++;
         }
     });
-    region.single([&]() {
-        out.offsets.resize(static_cast<std::size_t>(nc) + 1);
-        counting_sort_offsets<IdxT>(hist, ws.n_blocks, nc, out.offsets.data());
+    counting_sort_phase(region, hist, ws.n_blocks, nc, out.offsets, [&]() {
         out.ids.resize(static_cast<std::size_t>(out.offsets[nc]));
         if (after_prefix) after_prefix();
     });
@@ -554,9 +572,7 @@ static std::int64_t apply_phase(ParallelRegion& region, BmmData<N, IdxT>& data) 
             if (old_c > 0) h[old_c - 1]++;
         }
     });
-    region.single([&]() {
-        ws.seg_op_offsets.resize(static_cast<std::size_t>(nc) + 1);
-        counting_sort_offsets<IdxT>(hist, n_blocks, nc, ws.seg_op_offsets.data());
+    counting_sort_phase(region, hist, n_blocks, nc, ws.seg_op_offsets, [&]() {
         ws.seg_ops.resize(static_cast<std::size_t>(ws.seg_op_offsets[nc]));
         ws.n_changed = 0;
         for (const auto& c : ws.changed) ws.n_changed += static_cast<std::int64_t>(c.ids.size());

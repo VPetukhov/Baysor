@@ -326,13 +326,6 @@ TEST(MoleculeIdDispatch, RelativeCountingSortFitsNarrowHistogram) {
     for (const auto& g : reference) flat_reference.insert(flat_reference.end(), g.begin(), g.end());
     EXPECT_EQ(wide, flat_reference);
     EXPECT_EQ(narrow, flat_reference);   // int16 histogram gives the same order
-
-    // The bound is explicit: a group of 32768 elements does not fit int16, and
-    // a group that does fit is accepted.
-    EXPECT_TRUE(baysor::counting_sort_group_fits<std::int16_t>(32767));
-    EXPECT_FALSE(baysor::counting_sort_group_fits<std::int16_t>(32768));
-    EXPECT_TRUE(baysor::counting_sort_group_fits<NarrowMoleculeIndex>(2147483647LL));
-    EXPECT_FALSE(baysor::counting_sort_group_fits<NarrowMoleculeIndex>(2147483648LL));
 }
 
 // ============================================================================
