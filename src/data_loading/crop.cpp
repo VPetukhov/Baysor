@@ -32,8 +32,8 @@ struct Window {
 };
 
 /// Fixed histogram grid over the data bounding box. Bin edges are multiples of
-/// `bin`, which is a power of ten, so the reported bounds are exact decimal
-/// numbers.
+/// `bin` (1, 2 or 5 times a power of ten), so the reported bounds are exact
+/// decimal numbers.
 struct Grid {
     double origin_x = 0, origin_y = 0, origin_z = 0;
     double bin = 1;
@@ -158,9 +158,14 @@ AutoCropResult select_auto_crop(const std::string& path, const MoleculeInputOpti
 
     // ---- Grid resolution --------------------------------------------------
     // Start at ~16 bins across the initial window (8 in 3D), then coarsen
-    // until the whole grid fits the memory guard. Bin sizes are powers of ten.
-    double bin = power_of_ten_below(initial_side / (result.is_3d ? 8.0 : 16.0));
-    if (!(bin > 0)) bin = 1.0; // GCOVR_EXCL_LINE: gcov artifact
+    // until the whole grid fits the memory guard.
+    double decade = power_of_ten_below(initial_side / (result.is_3d ? 8.0 : 16.0));
+    if (!(decade > 0)) decade = 1.0; // GCOVR_EXCL_LINE: gcov artifact
+    // Coarsen along the 1-2-5 sequence (1, 2, 5, 10, 20, 50, ... times the
+    // decade): a plain x10 step divides the bin count by 100 in 2D and collapses
+    // the ~16 bins across the window to 2-4.
+    double bin = decade;
+    int step = 0;
 
     auto make_grid = [&](double bin_size) {
         Grid g;
@@ -182,7 +187,10 @@ AutoCropResult select_auto_crop(const std::string& path, const MoleculeInputOpti
 
     Grid grid = make_grid(bin);
     while (grid.n_bins() > request.max_bins) {
-        bin *= 10.0;
+        ++step;
+        const int mantissa = step % 3;
+        if (mantissa == 0) decade *= 10.0;
+        bin = decade * (mantissa == 1 ? 2.0 : mantissa == 2 ? 5.0 : 1.0);
         grid = make_grid(bin);
     }
 
