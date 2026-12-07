@@ -32,11 +32,11 @@ DELTA_HIGH_IDS = [[2**64 - 1, 2**63 + 17, 5, 2**63 - 1, 2**63 + 7], [],
 # One codec per array covers every blosc codec and all three shuffle modes.
 BLOSC = {name: Blosc(cname=codec, shuffle=shuffle) for name, codec, shuffle in [
     ("location", "zstd", 1), ("quality_score", "lz4", 2), ("gene_offset", "zlib", 1),
-    ("cell_id", "blosclz", 0), ("overlaps_nucleus", "zstd", 0),
+    ("cell_id", "blosclz", 0),
     ("gene_category", "lz4hc", 2), ("id", "lz4hc", 2)]}
 RAW = {name: None for name in BLOSC}
 CHUNK_ROWS = {"location": 2, "quality_score": 2, "gene_offset": 3, "cell_id": 2,
-              "overlaps_nucleus": 2, "gene_category": len(GENES), "id": 2}
+              "gene_category": len(GENES), "id": 2}
 
 
 def js(obj):
@@ -101,8 +101,6 @@ def bundle(ids="none", codec=BLOSC, high=False):
               codec["quality_score"], CHUNK_ROWS["quality_score"])
         packed = np.asarray([[v & 0xffffffff, v >> 32] for v in CELLS[t]], dtype="<u4").reshape(n, 2)
         array(entries, p + "/cell_id", packed, "<u4", codec["cell_id"], CHUNK_ROWS["cell_id"], "F")
-        array(entries, p + "/overlaps_nucleus", np.ones((n, 1)), "|u1",
-              codec["overlaps_nucleus"], CHUNK_ROWS["overlaps_nucleus"])
         if has_ids:
             values = DELTA_HIGH_IDS[t] if high else DELTA_IDS[t] if delta else STORED_IDS[t]
             filters = [Delta(dtype="<u8", astype="<i8")] if delta else None

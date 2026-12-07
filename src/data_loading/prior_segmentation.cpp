@@ -215,8 +215,8 @@ std::vector<int> assign_molecules_to_boundaries(
 
 } // anonymous namespace
 
-// Without this, a NaN or `UNASSIGNED` column is silently read as one big prior
-// segment (pain-points A6).
+// A column of NaN/UNASSIGNED values would otherwise encode as one huge prior
+// segment instead of no assignment.
 bool is_unassigned_prior_value(const std::string& value, const std::string& unassigned_label) {
     if (value == unassigned_label || value.empty()) return true;
     std::string lower = to_lower(value);
@@ -225,12 +225,8 @@ bool is_unassigned_prior_value(const std::string& value, const std::string& unas
 }
 
 // ============================================================================
-// Detect prior segmentation type
+// Parse the prior input spec
 // ============================================================================
-
-PriorInputType detect_prior_seg_type(const std::string& prior_seg_arg) {
-    return parse_prior_input_spec(prior_seg_arg).type;
-}
 
 PriorInputOptions parse_prior_input_spec(const std::string& prior_seg_arg) {
     PriorInputOptions opts;
@@ -342,22 +338,12 @@ std::vector<int> encode_prior_labels(
     return result;
 }
 
-std::vector<int> parse_prior_from_column(
-    const std::string& molecule_path,
-    const std::string& col_name,
-    const std::string& unassigned_label,
-    int min_molecules_per_segment
-) {
-    auto raw_values = read_string_column(molecule_path, col_name);
-    return encode_prior_labels(raw_values, unassigned_label, min_molecules_per_segment);
-}
-
 // ============================================================================
 // Estimate scale from assignment (center-to-center distances)
 // ============================================================================
 
 std::pair<double, double> estimate_scale_from_assignment(
-    const Eigen::MatrixXd& pos_data,
+    const MoleculeData& data,
     const std::vector<int>& assignment,
     int min_molecules_per_cell
 ) {
@@ -366,24 +352,30 @@ std::pair<double, double> estimate_scale_from_assignment(
         throw std::runtime_error("No assigned molecules found for scale estimation");
     }
 
-    // Group molecule indices by assignment. The loader runs before the run's
-    // molecule-ID type is chosen, so the IDs are 64-bit here.
-    auto groups = split_ids<std::int64_t>(assignment, max_label, /*drop_zero=*/true);
+    // One pass over the molecule coordinates: per-label coordinate sums and
+    // counts, accumulated in ascending molecule index.
+    const int n_dims = data.n_dims();
+    std::vector<Eigen::VectorXd> sums(
+        static_cast<std::size_t>(max_label), Eigen::VectorXd::Zero(n_dims));
+    std::vector<std::int64_t> counts(static_cast<std::size_t>(max_label), 0);
+    for (std::size_t i = 0; i < assignment.size(); ++i) {
+        const int label = assignment[i];
+        if (label <= 0 || label > max_label) continue;
+        Eigen::VectorXd& sum = sums[static_cast<std::size_t>(label - 1)];
+        sum(0) += data.x[i];
+        sum(1) += data.y[i];
+        if (n_dims == 3) sum(2) += data.z[i];
+        ++counts[static_cast<std::size_t>(label - 1)];
+    }
 
-    // Compute centers for groups that pass the size threshold
-    int n_dims = static_cast<int>(pos_data.rows());
+    // Centers of the groups that pass the size threshold
     std::vector<Eigen::VectorXd> centers;
-    centers.reserve(groups.size());
-
-    for (const auto& ids : groups) {
-        if (static_cast<std::int64_t>(ids.size()) < min_molecules_per_cell) continue;
-
-        Eigen::VectorXd center = Eigen::VectorXd::Zero(n_dims);
-        for (std::int64_t idx : ids) {
-            center += pos_data.col(idx);
-        }
-        center /= static_cast<double>(ids.size());
-        centers.push_back(std::move(center));
+    centers.reserve(static_cast<std::size_t>(max_label));
+    for (int k = 0; k < max_label; ++k) {
+        const auto count = counts[static_cast<std::size_t>(k)];
+        if (count < min_molecules_per_cell) continue;
+        centers.push_back(std::move(sums[static_cast<std::size_t>(k)]) /
+                          static_cast<double>(count));
     }
 
     int n_centers = static_cast<int>(centers.size());
@@ -591,8 +583,10 @@ static TiffWindow compute_tiff_window_from_molecules(
     return window;
 }
 
-// Helper: read a TIFF window into a uint8 flat buffer (normalised: 0=bg, nonzero=foreground value)
-// while also detecting whether the selected region stores multiple distinct non-zero labels.
+// Read the window while it still looks binary: the normalised 0/1 mask grows
+// row by row, and a second distinct non-zero value stops the read with an
+// empty mask. A multi-label window is therefore never materialised (no
+// width x height transient) and is read again by the label branch below.
 static std::vector<uint8_t> read_tiff_mask_uint8_window(
     const std::string& path,
     const TiffWindow& window,
@@ -611,67 +605,47 @@ static std::vector<uint8_t> read_tiff_mask_uint8_window(
             window.width(), window.height(), full_w, full_h,
             window.row0, window.row1, window.col0, window.col1, bps);
     }
+    if (bps != 8 && bps != 16 && bps != 32) {
+        TIFFClose(tif);
+        throw std::runtime_error("Unsupported TIFF bits/sample: " + std::to_string(bps));
+    }
 
-    uint32_t w = window.width();
-    uint32_t h = window.height();
-    size_t total = image_pixel_count(w, h);
-    std::vector<uint8_t> mask(total, 0);
-
+    const uint32_t w = window.width();
     tmsize_t scanline_size = TIFFScanlineSize(tif);
     std::vector<uint8_t> row_buf(scanline_size);
     uint32_t first_nonzero_value = 0;
     bool saw_nonzero_value = false;
+    std::vector<uint8_t> mask;
+    // Reserved, not touched: only the rows read count, and a binary window
+    // is not reallocated while it grows.
+    mask.reserve(image_pixel_count(w, window.height()));
 
     for (uint32_t row = window.row0; row <= window.row1; ++row) {
         if (TIFFReadScanline(tif, row_buf.data(), row, 0) < 0) {
             TIFFClose(tif);
             throw std::runtime_error("Error reading TIFF scanline " + std::to_string(row));
         }
+        mask.resize(checked_mul(static_cast<std::size_t>(row - window.row0) + 1, w,
+                               "image pixels"));
         uint8_t* dst = mask.data() + static_cast<size_t>(row - window.row0) * w;
-        if (bps == 8) {
-            for (uint32_t c = window.col0; c <= window.col1; ++c) {
-                uint32_t val = row_buf[c];
-                if (val > 0) {
-                    if (!saw_nonzero_value) {
-                        first_nonzero_value = val;
-                        saw_nonzero_value = true;
-                    } else if (val != first_nonzero_value) {
-                        has_multiple_nonzero_values = true;
-                    }
+        const auto* src16 = reinterpret_cast<const uint16_t*>(row_buf.data());
+        const auto* src32 = reinterpret_cast<const uint32_t*>(row_buf.data());
+        for (uint32_t c = window.col0; c <= window.col1; ++c) {
+            const uint32_t val = bps == 8 ? row_buf[c] : bps == 16 ? src16[c] : src32[c];
+            if (val > 0) {
+                if (!saw_nonzero_value) {
+                    first_nonzero_value = val;
+                    saw_nonzero_value = true;
+                } else if (val != first_nonzero_value) {
+                    has_multiple_nonzero_values = true;
+                    break;
                 }
-                dst[c - window.col0] = val ? 1 : 0;  // normalise to 0/1
             }
-        } else if (bps == 16) {
-            const uint16_t* src = reinterpret_cast<const uint16_t*>(row_buf.data());
-            for (uint32_t c = window.col0; c <= window.col1; ++c) {
-                uint32_t val = src[c];
-                if (val > 0) {
-                    if (!saw_nonzero_value) {
-                        first_nonzero_value = val;
-                        saw_nonzero_value = true;
-                    } else if (val != first_nonzero_value) {
-                        has_multiple_nonzero_values = true;
-                    }
-                }
-                dst[c - window.col0] = val ? 1 : 0;
-            }
-        } else if (bps == 32) {
-            const uint32_t* src = reinterpret_cast<const uint32_t*>(row_buf.data());
-            for (uint32_t c = window.col0; c <= window.col1; ++c) {
-                uint32_t val = src[c];
-                if (val > 0) {
-                    if (!saw_nonzero_value) {
-                        first_nonzero_value = val;
-                        saw_nonzero_value = true;
-                    } else if (val != first_nonzero_value) {
-                        has_multiple_nonzero_values = true;
-                    }
-                }
-                dst[c - window.col0] = val ? 1 : 0;
-            }
-        } else {
+            dst[c - window.col0] = val ? 1 : 0;   // normalise to 0/1
+        }
+        if (has_multiple_nonzero_values) {
             TIFFClose(tif);
-            throw std::runtime_error("Unsupported TIFF bits/sample: " + std::to_string(bps));
+            return {};
         }
     }
     TIFFClose(tif);
@@ -953,9 +927,8 @@ std::pair<double, double> load_prior_segmentation(
         }
 
         if (prior_opts.estimate_scale_from_prior) {
-            auto pos = data.position_matrix();
             auto [s, s_std] = estimate_scale_from_assignment(
-                pos, data.prior_segmentation, min_molecules_per_cell);
+                data, data.prior_segmentation, min_molecules_per_cell);
             scale = s;
             scale_std = s_std;
             spdlog::info("Estimated scale from prior segmentation: {:.2f} (std: {:.2f})",
@@ -970,9 +943,8 @@ std::pair<double, double> load_prior_segmentation(
 
         if (prior_opts.estimate_scale_from_prior) {
             try {
-                auto pos = data.position_matrix();
                 auto [s, s_std] = estimate_scale_from_assignment(
-                    pos, data.prior_segmentation, min_molecules_per_cell);
+                    data, data.prior_segmentation, min_molecules_per_cell);
                 scale = s;
                 scale_std = s_std;
                 spdlog::info("Estimated scale from prior segmentation: {:.2f} (std: {:.2f})",
@@ -997,9 +969,8 @@ std::pair<double, double> load_prior_segmentation(
                     scale_std = s_std;
                 } else {
                     // Fallback when no label areas survive filtering.
-                    auto pos = data.position_matrix();
                     auto [s, s_std] = estimate_scale_from_assignment( // GCOVR_EXCL_LINE: gcov artifact
-                        pos, data.prior_segmentation, min_molecules_per_cell);
+                        data, data.prior_segmentation, min_molecules_per_cell);
                     scale = s; // GCOVR_EXCL_LINE: unreachable
                     scale_std = s_std; // GCOVR_EXCL_LINE: unreachable
                 }

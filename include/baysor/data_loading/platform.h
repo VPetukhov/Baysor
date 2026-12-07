@@ -18,7 +18,7 @@ enum class Platform {
 
 /// "--xenium", "--atera", "--merscope", "--cosmx".
 std::string platform_flag(Platform platform);
-/// "Xenium", "MERSCOPE", "CosMx".
+/// "Xenium", "MERSCOPE", "CosMx", "Atera".
 std::string platform_name(Platform platform);
 
 /// A stain image of the bundle for the HTML reports.

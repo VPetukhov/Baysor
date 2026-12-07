@@ -32,8 +32,8 @@ struct Window {
 };
 
 /// Fixed histogram grid over the data bounding box. Bin edges are multiples of
-/// `bin`, which is a power of ten, so the reported bounds are exact decimal
-/// numbers.
+/// `bin` (1, 2 or 5 times a power of ten), so the reported bounds are exact
+/// decimal numbers.
 struct Grid {
     double origin_x = 0, origin_y = 0, origin_z = 0;
     double bin = 1;
@@ -49,9 +49,9 @@ struct Grid {
         std::int64_t i = static_cast<std::int64_t>(std::floor((v - origin) / bin));
         return std::min(std::max<std::int64_t>(i, 0), count - 1);
     }
-    double edge_x(std::int64_t i) const { return origin_x + static_cast<double>(i) * bin; }
-    double edge_y(std::int64_t i) const { return origin_y + static_cast<double>(i) * bin; }
-    double edge_z(std::int64_t i) const { return origin_z + static_cast<double>(i) * bin; }
+    double edge(std::int64_t i, double origin) const {
+        return origin + static_cast<double>(i) * bin;
+    }
 };
 
 double power_of_ten_below(double value) {
@@ -158,9 +158,14 @@ AutoCropResult select_auto_crop(const std::string& path, const MoleculeInputOpti
 
     // ---- Grid resolution --------------------------------------------------
     // Start at ~16 bins across the initial window (8 in 3D), then coarsen
-    // until the whole grid fits the memory guard. Bin sizes are powers of ten.
-    double bin = power_of_ten_below(initial_side / (result.is_3d ? 8.0 : 16.0));
-    if (!(bin > 0)) bin = 1.0; // GCOVR_EXCL_LINE: gcov artifact
+    // until the whole grid fits the memory guard.
+    double decade = power_of_ten_below(initial_side / (result.is_3d ? 8.0 : 16.0));
+    if (!(decade > 0)) decade = 1.0; // GCOVR_EXCL_LINE: gcov artifact
+    // Coarsen along the 1-2-5 sequence (1, 2, 5, 10, 20, 50, ... times the
+    // decade): a plain x10 step divides the bin count by 100 in 2D and collapses
+    // the ~16 bins across the window to 2-4.
+    double bin = decade;
+    int step = 0;
 
     auto make_grid = [&](double bin_size) {
         Grid g;
@@ -182,7 +187,10 @@ AutoCropResult select_auto_crop(const std::string& path, const MoleculeInputOpti
 
     Grid grid = make_grid(bin);
     while (grid.n_bins() > request.max_bins) {
-        bin *= 10.0;
+        ++step;
+        const int mantissa = step % 3;
+        if (mantissa == 0) decade *= 10.0;
+        bin = decade * (mantissa == 1 ? 2.0 : mantissa == 2 ? 5.0 : 1.0);
         grid = make_grid(bin);
     }
 
@@ -341,13 +349,6 @@ AutoCropResult select_auto_crop(const std::string& path, const MoleculeInputOpti
     const std::int64_t accept_cap = std::max<std::int64_t>(
         request.target_molecules + request.target_molecules / 4, 1);
     double side = std::min(initial_side, std::max(frame_x, std::max(frame_y, result.is_3d ? frame_z : 0.0)));
-    std::vector<Window> candidates;
-    auto add_candidate = [&](const Window& w) {
-        if (w.n <= 0) return;
-        if (std::find(candidates.begin(), candidates.end(), w) == candidates.end()) {
-            candidates.push_back(w);
-        }
-    };
 
     constexpr int kMaxRounds = 16;
     // The refit loop settles on a window side; the alternatives at that side are
@@ -372,14 +373,10 @@ AutoCropResult select_auto_crop(const std::string& path, const MoleculeInputOpti
     }
     // Near-dense alternatives at the chosen side, so the composition check can
     // pick a window whose gene frequencies match the whole dataset best.
-    for (const Window& w : dense_windows(static_cast<double>(chosen.kx) * grid.bin,
-                                         request.max_alternatives)) {
-        add_candidate(w);
-    }
-
-    if (candidates.empty()) { // GCOVR_EXCL_LINE: a non-empty dataset always yields one
-        throw std::runtime_error("--crop auto: could not find a window"); // GCOVR_EXCL_LINE
-    }
+    // `dense_windows` returns distinct windows (the alternatives are half a
+    // window apart in each dimension), so no de-duplication is needed.
+    const auto candidates = dense_windows(static_cast<double>(chosen.kx) * grid.bin,
+                                          request.max_alternatives);
 
     // ---- Evaluate the candidates: composition and occupancy --------------
     struct Scored {
@@ -454,18 +451,17 @@ AutoCropResult select_auto_crop(const std::string& path, const MoleculeInputOpti
             if (s.distance < best->distance) best = &s;
         }
     }
-    if (best == nullptr) best = &scored.front();
 
     const Window& w = best->w;
     result.cropped = true;
     result.candidates = static_cast<int>(scored.size());
-    result.x_min = grid.edge_x(w.ix);
-    result.x_max = grid.edge_x(w.ix + w.kx);
-    result.y_min = grid.edge_y(w.iy);
-    result.y_max = grid.edge_y(w.iy + w.ky);
+    result.x_min = grid.edge(w.ix, grid.origin_x);
+    result.x_max = grid.edge(w.ix + w.kx, grid.origin_x);
+    result.y_min = grid.edge(w.iy, grid.origin_y);
+    result.y_max = grid.edge(w.iy + w.ky, grid.origin_y);
     if (result.is_3d) {
-        result.z_min = grid.edge_z(w.iz);
-        result.z_max = grid.edge_z(w.iz + w.kz);
+        result.z_min = grid.edge(w.iz, grid.origin_z);
+        result.z_max = grid.edge(w.iz + w.kz, grid.origin_z);
     } else {
         result.z_min = 0.0;
         result.z_max = 0.0;
