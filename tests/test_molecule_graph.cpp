@@ -417,6 +417,12 @@ TEST(MoleculeGraph, BuilderRejectsMalformedEdgeLists) {
     EXPECT_THROW((MoleculeGraph<NarrowMoleculeIndex>::from_sorted_edges(
         nullptr, nullptr, weight, 1, n)), std::invalid_argument);
     EXPECT_THROW((MoleculeGraph<NarrowMoleculeIndex>::from_sorted_edges(
+        nullptr, nullptr, weight, 1, 0)), std::invalid_argument);
+    EXPECT_THROW((MoleculeGraph<NarrowMoleculeIndex>::from_sorted_edges_with_distances(
+        good_src, good_dst, nullptr, 1.0, 2, n)), std::invalid_argument);
+    EXPECT_EQ((MoleculeGraph<NarrowMoleculeIndex>::from_sorted_edges(
+                   good_src, good_dst, weight, 2, 0)).n_molecules(), 0);
+    EXPECT_THROW((MoleculeGraph<NarrowMoleculeIndex>::from_sorted_edges(
         good_src, good_dst, weight, -1, n)), std::invalid_argument);
     EXPECT_THROW((MoleculeGraph<NarrowMoleculeIndex>::from_sorted_edges(
         good_src, good_dst, weight, 2, -1)), std::invalid_argument);

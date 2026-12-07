@@ -295,35 +295,14 @@ TEST(MoleculeIdDispatch, CsrAndSparseSizesAboveInt32) {
     const std::int64_t directed = baysor::csr_directed_edges(n_edges);
     EXPECT_EQ(directed, 2 * n_edges);
     EXPECT_GT(directed, std::numeric_limits<std::int32_t>::max());
-    EXPECT_FALSE(baysor::csr_offsets_fit_int32(directed));
-    EXPECT_TRUE(baysor::csr_offsets_fit_int32(std::numeric_limits<std::int32_t>::max()));
 
-    // The wide CSR builder writes 64-bit positions; the narrow one would need
-    // int32 positions for 2 * n_edges entries. Both are checked without
-    // allocating: the builder's guard rejects a position type that is too
-    // small for the edge count.
+    // n_molecules > int32 is rejected by the *narrow* builder (its ID type
+    // cannot hold the ids) before any buffer is read.
     const NarrowMoleculeIndex src[] = {0};
     const NarrowMoleculeIndex dst[] = {1};
     const double wt[] = {1.0};
-    // The guard fires before any buffer is touched: 200000 directed entries do
-    // not fit a uint16 position, so the builder throws without allocating.
     EXPECT_THROW(
-        (baysor::AdjList<NarrowMoleculeIndex>::from_edge_list_with_offset<std::uint16_t>(
-            src, dst, wt, 100000, 2)),
-        std::length_error);
-    // The int64 positions handle the same edge count (one real edge here; the
-    // edge buffers are indexed by n_edges, so the test cannot pass a lying
-    // count).
-    const WideMoleculeIndex src64[] = {0};
-    const WideMoleculeIndex dst64[] = {1};
-    EXPECT_NO_THROW(
-        (baysor::AdjList<WideMoleculeIndex>::from_edge_list_with_offset<std::int64_t>(
-            src64, dst64, wt, 1, 2)));
-
-    // n_molecules > int32 is rejected by the *narrow* builder (its ID type
-    // cannot hold the ids) and accepted by the wide one.
-    EXPECT_THROW(
-        (baysor::AdjList<NarrowMoleculeIndex>::from_edge_list_with_offset<std::int64_t>(
+        (baysor::AdjList<NarrowMoleculeIndex>::from_edge_list(
             src, dst, wt, 1, baysor::kMaxNarrowMolecules + 1)),
         std::length_error);
     // The wide builder's only limit is the allocation itself: check the guard

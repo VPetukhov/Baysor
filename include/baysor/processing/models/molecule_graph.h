@@ -141,9 +141,9 @@ public:
     static MoleculeGraph from_sorted_edges(const IdxT* src, const IdxT* dst,
                                            const WeightOf& weight_of,
                                            std::int64_t n_edges, std::int64_t n_verts) {
-        validate_arguments(src, dst, n_edges, n_verts);
-        if (n_edges > 0 && n_verts > 0 && (src == nullptr || dst == nullptr))
-            throw std::invalid_argument("MoleculeGraph::from_sorted_edges: null edge buffer");
+        check_edge_list<IdxT>(src, dst, &weight_of, n_edges, n_verts,
+                              "MoleculeGraph::from_sorted_edges");
+        if (n_verts == 0) return plain_from_edges(src, dst, weight_of, n_edges, n_verts);
 
         detail::RowCounter up(n_verts), low(n_verts), slots(n_verts);
         detail::RowCounter far(n_verts), far_src(n_verts);
@@ -347,32 +347,17 @@ public:
                 std::uint64_t pos = far.get(d);
                 g.write_entry(cd.word + pos, s - d, unit);
                 pos += entry_words;
-                if (!unit) {
-                    if (q >= kQEsc) {
-                        g.words_[static_cast<std::size_t>(cd.word + pos)] =
-                            static_cast<std::uint16_t>(kQEsc);
-                        for (int k = 0; k < 4; ++k)
-                            g.words_[static_cast<std::size_t>(cd.word + pos + 1 +
-                                                             static_cast<std::uint64_t>(k))] =
-                                static_cast<std::uint16_t>(q >> (16 * k));
-                        pos += 5;
-                    } else {
-                        g.words_[static_cast<std::size_t>(cd.word + pos)] =
-                            static_cast<std::uint16_t>(q);
-                        ++pos;
-                    }
-                }
+                if (!unit) pos += encode_back_offset(g.words_.data() + cd.word + pos, q);
                 far.set(d, pos);
             } else {
                 const std::uint64_t entries = g.entry_count_raw(d);
                 const std::uint64_t pos = up.get(d) + low.get(d);
                 g.write_entry(cd.word + pos, s - d, unit);
                 low.inc(d);
-                if (!unit) {
-                    g.words_[static_cast<std::size_t>(cd.word + entries + words.get(d))] =
-                        static_cast<std::uint16_t>(q);
-                    words.inc(d);
-                }
+                // A short row has no escaped back-offset: one word each.
+                if (!unit)
+                    words.inc(d, encode_back_offset(
+                                     g.words_.data() + cd.word + entries + words.get(d), q));
             }
         }
 
@@ -401,10 +386,10 @@ public:
     static MoleculeGraph from_sorted_edges_with_distances(
         const IdxT* src, const IdxT* dst, const double* edge_dists,
         double min_edge_length, std::int64_t n_edges, std::int64_t n_verts) {
-        if (n_edges > 0 && n_verts > 0 && edge_dists == nullptr)
-            throw std::invalid_argument("MoleculeGraph::from_sorted_edges: null distance buffer");
+        check_edge_list<IdxT>(src, dst, edge_dists, n_edges, n_verts,
+                              "MoleculeGraph::from_sorted_edges");
         auto weight_of = [edge_dists, min_edge_length](std::int64_t i) {
-            return min_edge_length / std::max(edge_dists[i], min_edge_length);
+            return edge_weight_from_length(edge_dists[i], min_edge_length);
         };
         return from_sorted_edges(src, dst, weight_of, n_edges, n_verts);
     }
@@ -575,8 +560,8 @@ public:
         return 5;
     }
 
-    /// Back-offset codec, exposed for the boundary test: 1 word below the
-    /// escape, 5 words (65535 and a little-endian uint64) from 65535 on.
+    /// Back-offset codec: 1 word below the escape, 5 words (65535 and a
+    /// little-endian uint64) from 65535 on.
     static std::size_t encode_back_offset(std::uint16_t* out, std::uint64_t q) {
         out[0] = static_cast<std::uint16_t>(q < kQEsc ? q : kQEsc);
         if (q < kQEsc) return 1;
@@ -623,23 +608,12 @@ private:
         return m;
     }
 
-    static void validate_arguments(const IdxT*, const IdxT*, std::int64_t n_edges,
-                                   std::int64_t n_verts) {
-        if (n_verts < 0)
-            throw std::invalid_argument("MoleculeGraph::from_sorted_edges: n_verts must be non-negative");
-        if (n_edges < 0)
-            throw std::invalid_argument("MoleculeGraph::from_sorted_edges: n_edges must be non-negative");
-        if (n_verts > static_cast<std::int64_t>(std::numeric_limits<IdxT>::max()))
-            throw std::length_error("MoleculeGraph::from_sorted_edges: n_verts exceeds the molecule ID limit");
-        (void)csr_directed_edges(n_edges);
-    }
-
     template<class WeightOf>
     static MoleculeGraph plain_from_edges(const IdxT* src, const IdxT* dst,
                                           const WeightOf& weight_of,
                                           std::int64_t n_edges, std::int64_t n_verts) {
-        return MoleculeGraph(AdjList<IdxT>::template from_edge_list_weighted<std::int64_t>(
-            src, dst, weight_of, n_edges, n_verts));
+        return MoleculeGraph(
+            AdjList<IdxT>::from_edge_list_weighted(src, dst, weight_of, n_edges, n_verts));
     }
 
     static void store_u64(std::uint8_t* p, std::size_t off, std::uint64_t v) {
