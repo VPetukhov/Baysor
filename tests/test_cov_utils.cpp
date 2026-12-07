@@ -17,6 +17,7 @@
 #include "baysor/processing/distributions/categorical_smoothed.h"
 
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <random>
 #include <string>
@@ -175,6 +176,22 @@ TEST(Cov1Utils_Format, NumberKeepsTheStreamBytes) {
     EXPECT_EQ(baysor::format_number(-0.25, 6), "-0.25");
     EXPECT_EQ(baysor::format_number(1234567.0, 6), "1.23457e+06");
     EXPECT_EQ(baysor::format_number(1e10, 10), "1e+10");
+}
+
+TEST(Cov1Utils_General, EnvFlagTruthyValues) {
+    // The one truth rule of the hidden switches: 1/true/yes/on, any case.
+    const char* name = "BAYSOR_TEST_ENV_FLAG";
+    ::unsetenv(name);
+    EXPECT_FALSE(baysor::env_flag(name));
+    for (const char* value : {"1", "true", "TRUE", "yes", "Yes", "on", "ON"}) {
+        ::setenv(name, value, 1);
+        EXPECT_TRUE(baysor::env_flag(name)) << value;
+    }
+    for (const char* value : {"", "0", "false", "no", "off", "2"}) {
+        ::setenv(name, value, 1);
+        EXPECT_FALSE(baysor::env_flag(name)) << value;
+    }
+    ::unsetenv(name);
 }
 
 TEST(Cov1Utils_General, CheckedSizesThrowOnOverflow) {

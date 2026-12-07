@@ -2,6 +2,7 @@
 
 #include <vector>
 #include <cstdint>
+#include <cstdlib>
 #include <random>
 #include <algorithm>
 #include <cmath>
@@ -9,6 +10,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "baysor/utils/strings.h"
 #include "baysor/utils/xoshiro.h"
 
 namespace baysor {
@@ -30,6 +32,16 @@ inline int imin(int a, int b) { return a < b ? a : b; }
 /// resident and every later stage runs that much higher. A no-op where the
 /// allocator has no such call (outside glibc).
 void release_free_heap();
+
+// --- Environment ---
+
+/// True when `name` is `1`, `true`, `yes` or `on` (case-insensitive).
+inline bool env_flag(const char* name) {
+    const char* raw = std::getenv(name);
+    if (raw == nullptr) return false;
+    const std::string value = to_lower(raw);
+    return value == "1" || value == "true" || value == "yes" || value == "on";
+}
 
 // --- Checked buffer sizes ---
 

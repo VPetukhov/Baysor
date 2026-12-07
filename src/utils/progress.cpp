@@ -1,13 +1,12 @@
 #include "baysor/utils/progress.h"
+#include "baysor/utils/general.h"
 
 #include <spdlog/sinks/base_sink.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <functional>
 #include <mutex>
 #include <utility>
@@ -30,16 +29,6 @@ namespace {
 // between still forces a frame, so the bar never goes stale for long.
 constexpr auto kMinRedrawInterval = std::chrono::milliseconds(200);
 constexpr int kBarWidth = 20;
-
-bool env_truthy(const char* name) {
-    const char* raw = std::getenv(name);
-    if (raw == nullptr || *raw == '\0') return false;
-    std::string value(raw);
-    for (char& c : value) {
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
-    return value == "1" || value == "true" || value == "yes" || value == "on";
-}
 
 // State shared between the bar and the log guard sink. The mutex also
 // serializes terminal writes, so a log message cannot interleave with a frame.
@@ -122,10 +111,8 @@ private:
 }  // namespace
 
 bool interactive() {
-    static const bool enabled = [] {
-        if (env_truthy("BAYSOR_NO_PROGRESS")) return false;
-        return BAYSOR_ISATTY(BAYSOR_FILENO(stderr)) != 0;
-    }();
+    static const bool enabled =
+        !env_flag("BAYSOR_NO_PROGRESS") && BAYSOR_ISATTY(BAYSOR_FILENO(stderr)) != 0;
     return enabled;
 }
 
