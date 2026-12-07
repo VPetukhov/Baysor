@@ -12,7 +12,7 @@ namespace baysor {
 
 int vote_window_depth(int n_iters) {
     // Fixed 50-iteration vote window; shorter runs vote over all their
-    // iterations. Explicit --iters 500 keeps the historical depth of 50.
+    // iterations.
     constexpr int kFixedVoteWindow = 50;
     return std::max(1, std::min(kFixedVoteWindow, n_iters));
 }
@@ -37,10 +37,6 @@ void trace_n_components(BmmData<N, IdxT>& data, int min_molecules_per_cell,
     }
 
     data.n_components_trace.push_back(std::move(entry));
-}
-
-std::unordered_map<int, int> estimate_component_lifespan(const AssignmentVoteTable& history) {
-    return history.lifespans();
 }
 
 // ============================================================================

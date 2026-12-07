@@ -117,15 +117,8 @@ TEST(SizeLimits, NoiseQuantileIndexAboveInt32) {
     EXPECT_EQ(baysor::quantile_interpolation(1, 0.5).hi, 0);
 }
 
-TEST(SizeLimits, CountMatrixAndCountingSortBounds) {
-    // The count-matrix index width switches at 2^31 non-zeros; the counting
-    // sort histogram at the type's range (2^31 for the narrow ID type).
+TEST(SizeLimits, CountMatrixIndexBound) {
+    // The count-matrix index width switches at 2^31 non-zeros.
     EXPECT_TRUE(baysor::count_matrix_index_fits_int32(2147483647LL));
     EXPECT_FALSE(baysor::count_matrix_index_fits_int32(2147483648LL));
-    EXPECT_TRUE(baysor::counting_sort_group_fits<baysor::NarrowMoleculeIndex>(2147483647LL));
-    EXPECT_FALSE(baysor::counting_sort_group_fits<baysor::NarrowMoleculeIndex>(2147483648LL));
-    EXPECT_TRUE(baysor::counting_sort_group_fits<baysor::WideMoleculeIndex>(
-        4294967296LL));  // above 2^32
-    EXPECT_TRUE(baysor::counting_sort_group_fits<std::int16_t>(32767));
-    EXPECT_FALSE(baysor::counting_sort_group_fits<std::int16_t>(32768));
 }

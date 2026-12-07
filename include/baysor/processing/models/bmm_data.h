@@ -8,7 +8,6 @@
 #include "baysor/processing/models/expected_counts.h"
 #include <vector>
 #include <string>
-#include <any>
 #include <unordered_map>
 #include <Eigen/Dense>
 
@@ -25,8 +24,6 @@ namespace baysor {
 /// far fewer cells than molecules.
 template<int N, class IdxT = NarrowMoleculeIndex>
 struct BmmData {
-    using MolIdx = IdxT;
-
     // --- Static molecule data ---
     Eigen::MatrixXd position_data;                  // N x n_molecules
     std::vector<int> composition_data;              // gene IDs per molecule (or -1 for missing)
@@ -60,7 +57,6 @@ struct BmmData {
     bool use_gene_smoothing = true;
     double min_nuclei_frac = 0.1;
     double mrf_strength = 0.1;
-    double real_edge_weight = 1.0;
 
     // --- Tracing ---
     AssignmentVoteTable assignment_history;      // votes of the history window (global GUIDs)

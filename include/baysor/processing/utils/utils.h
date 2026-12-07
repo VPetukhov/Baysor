@@ -24,7 +24,6 @@ Eigen::SparseVector<float> count_array_sparse(
 /// query row times k. `k` itself stays a 32-bit neighbour count.
 template<class IdxT = NarrowMoleculeIndex>
 struct KnnResult {
-    using MolIdx = IdxT;
     std::vector<IdxT> indices;      // n * k
     std::vector<double> distances;  // n * k, Euclidean distances
     std::int64_t n = 0;             // query rows (0 for an empty tree or query, or k <= 0)

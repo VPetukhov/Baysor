@@ -41,7 +41,7 @@ struct BmmHistorySummary {
     /// The stability line (change fraction over the vote window, cell drift).
     BmmStabilityStats stability;
     /// Lifespan in iterations per component (GUID lookup, see
-    /// estimate_component_lifespan); empty when it is unknown.
+    /// AssignmentVoteTable::lifespans); empty when it is unknown.
     std::vector<int> cell_lifespan;
     /// False when the run had no assignment history (no refinement/vote).
     bool from_history = false;
@@ -50,6 +50,9 @@ struct BmmHistorySummary {
 /// Run the main BMM segmentation algorithm (EM loop).
 /// This is the core of Baysor: iterates E-step (molecule assignment) and
 /// M-step (component parameter estimation) for n_iters iterations.
+///
+/// With `refine`, bmm() releases the MRF graph (data.adj_list) before the
+/// refinement; it always releases the loop scratch (data.workspace).
 ///
 /// min_molecules_drop:    per-iteration drop threshold (Julia: min_n_samples=2 default)
 /// min_molecules_display: threshold used in verbose progress display (Julia: min_molecules_per_cell)

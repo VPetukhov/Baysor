@@ -32,7 +32,7 @@ template<int N>
 void expect_julia_log_pdf(const MvNormal<N>& mv, const Eigen::Matrix<double, N, 1>& x) {
     const double expected = julia_log_pdf<N>(mv.mu, mv.sigma, x);
     EXPECT_NEAR(mv.log_pdf(x.data()), expected, 1e-12);
-    EXPECT_NEAR(mv.pdf(x.data()), std::exp(expected), 1e-12);
+    EXPECT_NEAR(std::exp(mv.log_pdf(x.data())), std::exp(expected), 1e-12);
 }
 
 template<int N>

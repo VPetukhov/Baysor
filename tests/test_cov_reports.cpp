@@ -18,7 +18,7 @@
 
 namespace {
 
-baysor::AdjList<> chain_adj_list(int n_molecules) {
+baysor::MoleculeGraph<> chain_adj_list(int n_molecules) {
     std::vector<int> src, dst;
     std::vector<double> wts;
     for (int i = 0; i < n_molecules - 1; ++i) {

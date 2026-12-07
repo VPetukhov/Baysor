@@ -28,13 +28,10 @@ struct CategoricalSmoothed {
     void set_dense_counts(const std::vector<float>& dense_counts);
     std::vector<float> dense_counts() const;
 
-    /// M-step: recount from assigned molecule gene IDs
-    void maximize(const int* gene_ids, int n, const double* confidences = nullptr);
-    /// M-step from the molecules `ids` (molecule-ID element type IdxT: 32- or
-    /// 64-bit by data size, see molecule_index.h).
+    /// M-step: recount the genes of the molecules `ids` (molecule-ID element
+    /// type IdxT: 32- or 64-bit by data size, see molecule_index.h).
     template<class IdxT>
-    void maximize_indexed(const std::vector<int>& gene_ids, const IdxT* ids, std::int64_t n,
-                          const std::vector<double>* confidences = nullptr);
+    void maximize_indexed(const std::vector<int>& gene_ids, const IdxT* ids, std::int64_t n);
 
     void reset();
 };

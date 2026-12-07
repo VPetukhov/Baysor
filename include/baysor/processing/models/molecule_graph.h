@@ -1,6 +1,6 @@
 #pragma once
 
-// Compact molecule graph (memory plan step 4, layout B).
+// Compact molecule graph.
 //
 // The graph is a function of the sorted, unique edge list: every row holds its
 // neighbours in the canonical order (larger neighbours ascending, then smaller
@@ -23,9 +23,8 @@
 // Small graphs (or graphs whose rows do not fit the byte counts) use 32-bit
 // counts in a 208-byte record instead of the 64-byte one.
 //
-// AdjList remains the plain form and the reference: MoleculeGraph owns one, or
-// views a caller's list, when it is not compact. BAYSOR_PLAIN_GRAPH=1 makes
-// every builder return the plain form (identity and CPU reference).
+// AdjList is the plain form and the reference: MoleculeGraph owns one, or
+// views a caller's list, when it is not compact.
 
 #include "baysor/processing/models/adj_list.h"
 #include "baysor/processing/models/molecule_index.h"
@@ -49,14 +48,10 @@
 
 namespace baysor {
 
-/// True when the hidden BAYSOR_PLAIN_GRAPH switch asks for the plain form.
-/// Read once, like force_wide_indices().
-bool plain_graph_requested();
-
 namespace detail {
 
 /// One byte per row that promotes itself to 32 bits when a count outgrows the
-/// byte. The builder's five counters therefore cost 5 B/molecule on ordinary
+/// byte. The builder's six counters therefore cost 6 B/molecule on ordinary
 /// graphs (the rows of a 3D kNN or 2D Delaunay graph are far below 255).
 class RowCounter {
 public:
@@ -102,10 +97,9 @@ public:
         words_.assign(bytes_.begin(), bytes_.end());
         std::vector<std::uint8_t>().swap(bytes_);
     }
-    void reset(std::int64_t n) {
+    void reset() {
         if (wide()) std::fill(words_.begin(), words_.end(), 0u);
         else std::fill(bytes_.begin(), bytes_.end(), std::uint8_t{0});
-        (void)n;
     }
 
 private:
@@ -146,11 +140,9 @@ public:
     static MoleculeGraph from_sorted_edges(const IdxT* src, const IdxT* dst,
                                            const WeightOf& weight_of,
                                            std::int64_t n_edges, std::int64_t n_verts) {
-        validate_arguments(src, dst, n_edges, n_verts);
-        if (n_edges > 0 && n_verts > 0 && (src == nullptr || dst == nullptr))
-            throw std::invalid_argument("MoleculeGraph::from_sorted_edges: null edge buffer");
-
-        if (plain_graph_requested()) return plain_from_edges(src, dst, weight_of, n_edges, n_verts);
+        check_edge_list<IdxT>(src, dst, &weight_of, n_edges, n_verts,
+                              "MoleculeGraph::from_sorted_edges");
+        if (n_verts == 0) return plain_from_edges(src, dst, weight_of, n_edges, n_verts);
 
         detail::RowCounter up(n_verts), low(n_verts), slots(n_verts);
         detail::RowCounter far(n_verts), far_src(n_verts);
@@ -318,8 +310,8 @@ public:
         // while its src is current; the smaller-neighbour part is appended in
         // source order. Short rows put all entries first and all back-offsets
         // after them; long rows interleave the back-offset with its entry.
-        low.reset(n_verts);
-        words.reset(n_verts);
+        low.reset();
+        words.reset();
         for (std::int64_t i = 0; i < n_verts; ++i)
             far.set(i, up.get(i) + 4 * far_src.get(i));
         cur_src = -1;
@@ -354,32 +346,17 @@ public:
                 std::uint64_t pos = far.get(d);
                 g.write_entry(cd.word + pos, s - d, unit);
                 pos += entry_words;
-                if (!unit) {
-                    if (q >= kQEsc) {
-                        g.words_[static_cast<std::size_t>(cd.word + pos)] =
-                            static_cast<std::uint16_t>(kQEsc);
-                        for (int k = 0; k < 4; ++k)
-                            g.words_[static_cast<std::size_t>(cd.word + pos + 1 +
-                                                             static_cast<std::uint64_t>(k))] =
-                                static_cast<std::uint16_t>(q >> (16 * k));
-                        pos += 5;
-                    } else {
-                        g.words_[static_cast<std::size_t>(cd.word + pos)] =
-                            static_cast<std::uint16_t>(q);
-                        ++pos;
-                    }
-                }
+                if (!unit) pos += encode_back_offset(g.words_.data() + cd.word + pos, q);
                 far.set(d, pos);
             } else {
                 const std::uint64_t entries = g.entry_count_raw(d);
                 const std::uint64_t pos = up.get(d) + low.get(d);
                 g.write_entry(cd.word + pos, s - d, unit);
                 low.inc(d);
-                if (!unit) {
-                    g.words_[static_cast<std::size_t>(cd.word + entries + words.get(d))] =
-                        static_cast<std::uint16_t>(q);
-                    words.inc(d);
-                }
+                // A short row has no escaped back-offset: one word each.
+                if (!unit)
+                    words.inc(d, encode_back_offset(
+                                     g.words_.data() + cd.word + entries + words.get(d), q));
             }
         }
 
@@ -408,10 +385,10 @@ public:
     static MoleculeGraph from_sorted_edges_with_distances(
         const IdxT* src, const IdxT* dst, const double* edge_dists,
         double min_edge_length, std::int64_t n_edges, std::int64_t n_verts) {
-        if (n_edges > 0 && n_verts > 0 && edge_dists == nullptr)
-            throw std::invalid_argument("MoleculeGraph::from_sorted_edges: null distance buffer");
+        check_edge_list<IdxT>(src, dst, edge_dists, n_edges, n_verts,
+                              "MoleculeGraph::from_sorted_edges");
         auto weight_of = [edge_dists, min_edge_length](std::int64_t i) {
-            return min_edge_length / std::max(edge_dists[i], min_edge_length);
+            return edge_weight_from_length(edge_dists[i], min_edge_length);
         };
         return from_sorted_edges(src, dst, weight_of, n_edges, n_verts);
     }
@@ -582,8 +559,8 @@ public:
         return 5;
     }
 
-    /// Back-offset codec, exposed for the boundary test: 1 word below the
-    /// escape, 5 words (65535 and a little-endian uint64) from 65535 on.
+    /// Back-offset codec: 1 word below the escape, 5 words (65535 and a
+    /// little-endian uint64) from 65535 on.
     static std::size_t encode_back_offset(std::uint16_t* out, std::uint64_t q) {
         out[0] = static_cast<std::uint16_t>(q < kQEsc ? q : kQEsc);
         if (q < kQEsc) return 1;
@@ -600,6 +577,30 @@ public:
         for (int k = 0; k < 4; ++k)
             q |= static_cast<std::uint64_t>(in[1 + static_cast<std::size_t>(k)]) << (16 * k);
         return 5;
+    }
+
+    /// Sum of the first r (< 16) bytes at p, the byte counts before row r of
+    /// a block record: SSE2 where available, else the portable loop (MSVC
+    /// and arm64 builds). Both are public for the test that compares them.
+    static std::uint64_t prefix_bytes(const std::uint8_t* p, unsigned r) {
+#if defined(__SSE2__)
+        alignas(16) static const std::uint8_t mask[32] = {
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+        const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+        const __m128i m = _mm_loadu_si128(reinterpret_cast<const __m128i*>(mask + 16 - r));
+        const __m128i sad = _mm_sad_epu8(_mm_and_si128(v, m), _mm_setzero_si128());
+        return static_cast<std::uint64_t>(_mm_cvtsi128_si64(sad)) +
+               static_cast<std::uint64_t>(_mm_cvtsi128_si64(_mm_srli_si128(sad, 8)));
+#else
+        return prefix_bytes_scalar(p, r);
+#endif
+    }
+
+    static std::uint64_t prefix_bytes_scalar(const std::uint8_t* p, unsigned r) {
+        std::uint64_t s = 0;
+        for (unsigned k = 0; k < r; ++k) s += p[k];
+        return s;
     }
 
 private:
@@ -630,23 +631,12 @@ private:
         return m;
     }
 
-    static void validate_arguments(const IdxT*, const IdxT*, std::int64_t n_edges,
-                                   std::int64_t n_verts) {
-        if (n_verts < 0)
-            throw std::invalid_argument("MoleculeGraph::from_sorted_edges: n_verts must be non-negative");
-        if (n_edges < 0)
-            throw std::invalid_argument("MoleculeGraph::from_sorted_edges: n_edges must be non-negative");
-        if (n_verts > static_cast<std::int64_t>(std::numeric_limits<IdxT>::max()))
-            throw std::length_error("MoleculeGraph::from_sorted_edges: n_verts exceeds the molecule ID limit");
-        (void)csr_directed_edges(n_edges);
-    }
-
     template<class WeightOf>
     static MoleculeGraph plain_from_edges(const IdxT* src, const IdxT* dst,
                                           const WeightOf& weight_of,
                                           std::int64_t n_edges, std::int64_t n_verts) {
-        return MoleculeGraph(AdjList<IdxT>::template from_edge_list_weighted<std::int64_t>(
-            src, dst, weight_of, n_edges, n_verts));
+        return MoleculeGraph(
+            AdjList<IdxT>::from_edge_list_weighted(src, dst, weight_of, n_edges, n_verts));
     }
 
     static void store_u64(std::uint8_t* p, std::size_t off, std::uint64_t v) {
@@ -663,23 +653,6 @@ private:
     }
     const std::uint8_t* record(std::int64_t block) const {
         return records_.data() + static_cast<std::size_t>(block) * record_size();
-    }
-
-    static std::uint64_t prefix_bytes(const std::uint8_t* p, unsigned r) {
-#if defined(__SSE2__)
-        alignas(16) static const std::uint8_t mask[32] = {
-            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
-            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-        const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
-        const __m128i m = _mm_loadu_si128(reinterpret_cast<const __m128i*>(mask + 16 - r));
-        const __m128i sad = _mm_sad_epu8(_mm_and_si128(v, m), _mm_setzero_si128());
-        return static_cast<std::uint64_t>(_mm_cvtsi128_si64(sad)) +
-               static_cast<std::uint64_t>(_mm_cvtsi128_si64(_mm_srli_si128(sad, 8)));
-#else
-        std::uint64_t s = 0;
-        for (unsigned k = 0; k < r; ++k) s += p[k];
-        return s;
-#endif
     }
 
     static std::uint64_t prefix_counts(const std::uint8_t* p, unsigned r) {
