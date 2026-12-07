@@ -86,7 +86,10 @@ NcvBasisModel fit_ncv_basis_model(
     const std::vector<double>& confidence,
     int k_neighbors,
     int basis_sample_size = 100000,
-    int n_components = 20
+    int n_components = 20,
+    /// Also project the basis anchors (basis_vecs); the fast colours only
+    /// read the gene vectors.
+    bool project_basis = true
 );
 
 NcvProjectedModel fit_ncv_projected_model(

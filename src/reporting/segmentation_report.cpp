@@ -770,6 +770,9 @@ std::string segmentation_report_html(Context& c, const QcPlan& plan) {
                  png_data_uri(render_molecules(w, ux, uy, clu, ids, 1)) + "\"></div>";
         }
         h += "</div>";
+    } else if (c.in.ncv_fast) {
+        h += "<h2 id=\"qc-manifold\">NCV manifold</h2><p class=\"note\">The UMAP of the NCV anchor "
+             "molecules is available with <code>--ncv-method full</code>.</p>";
     }
     h += "</main>" + page_tail();
     return h;

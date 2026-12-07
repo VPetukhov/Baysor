@@ -76,6 +76,9 @@ struct ReportInputs {
     const BmmStabilityStats* stability = nullptr;  ///< end-of-run loop stability
     const ClusteringResult* clustering = nullptr;
     const NcvReportEmbedding* ncv_report = nullptr;
+    /// The NCV colours are the fast ones (`--ncv-method fast`): there is no
+    /// molecule UMAP, so the NCV manifold section only points to `full`.
+    bool ncv_fast = false;
     const PriorInputOptions* prior = nullptr;
     double scale = 0.0;
     std::string scale_std;
