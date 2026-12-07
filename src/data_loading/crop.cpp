@@ -49,9 +49,9 @@ struct Grid {
         std::int64_t i = static_cast<std::int64_t>(std::floor((v - origin) / bin));
         return std::min(std::max<std::int64_t>(i, 0), count - 1);
     }
-    double edge_x(std::int64_t i) const { return origin_x + static_cast<double>(i) * bin; }
-    double edge_y(std::int64_t i) const { return origin_y + static_cast<double>(i) * bin; }
-    double edge_z(std::int64_t i) const { return origin_z + static_cast<double>(i) * bin; }
+    double edge(std::int64_t i, double origin) const {
+        return origin + static_cast<double>(i) * bin;
+    }
 };
 
 double power_of_ten_below(double value) {
@@ -349,13 +349,6 @@ AutoCropResult select_auto_crop(const std::string& path, const MoleculeInputOpti
     const std::int64_t accept_cap = std::max<std::int64_t>(
         request.target_molecules + request.target_molecules / 4, 1);
     double side = std::min(initial_side, std::max(frame_x, std::max(frame_y, result.is_3d ? frame_z : 0.0)));
-    std::vector<Window> candidates;
-    auto add_candidate = [&](const Window& w) {
-        if (w.n <= 0) return;
-        if (std::find(candidates.begin(), candidates.end(), w) == candidates.end()) {
-            candidates.push_back(w);
-        }
-    };
 
     constexpr int kMaxRounds = 16;
     // The refit loop settles on a window side; the alternatives at that side are
@@ -380,14 +373,10 @@ AutoCropResult select_auto_crop(const std::string& path, const MoleculeInputOpti
     }
     // Near-dense alternatives at the chosen side, so the composition check can
     // pick a window whose gene frequencies match the whole dataset best.
-    for (const Window& w : dense_windows(static_cast<double>(chosen.kx) * grid.bin,
-                                         request.max_alternatives)) {
-        add_candidate(w);
-    }
-
-    if (candidates.empty()) { // GCOVR_EXCL_LINE: a non-empty dataset always yields one
-        throw std::runtime_error("--crop auto: could not find a window"); // GCOVR_EXCL_LINE
-    }
+    // `dense_windows` returns distinct windows (the alternatives are half a
+    // window apart in each dimension), so no de-duplication is needed.
+    const auto candidates = dense_windows(static_cast<double>(chosen.kx) * grid.bin,
+                                          request.max_alternatives);
 
     // ---- Evaluate the candidates: composition and occupancy --------------
     struct Scored {
@@ -462,18 +451,17 @@ AutoCropResult select_auto_crop(const std::string& path, const MoleculeInputOpti
             if (s.distance < best->distance) best = &s;
         }
     }
-    if (best == nullptr) best = &scored.front();
 
     const Window& w = best->w;
     result.cropped = true;
     result.candidates = static_cast<int>(scored.size());
-    result.x_min = grid.edge_x(w.ix);
-    result.x_max = grid.edge_x(w.ix + w.kx);
-    result.y_min = grid.edge_y(w.iy);
-    result.y_max = grid.edge_y(w.iy + w.ky);
+    result.x_min = grid.edge(w.ix, grid.origin_x);
+    result.x_max = grid.edge(w.ix + w.kx, grid.origin_x);
+    result.y_min = grid.edge(w.iy, grid.origin_y);
+    result.y_max = grid.edge(w.iy + w.ky, grid.origin_y);
     if (result.is_3d) {
-        result.z_min = grid.edge_z(w.iz);
-        result.z_max = grid.edge_z(w.iz + w.kz);
+        result.z_min = grid.edge(w.iz, grid.origin_z);
+        result.z_max = grid.edge(w.iz + w.kz, grid.origin_z);
     } else {
         result.z_min = 0.0;
         result.z_max = 0.0;
