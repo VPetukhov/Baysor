@@ -66,6 +66,13 @@ struct Context {
     double molecule_weight = 1.0;
     std::int64_t total_molecules = 0;  ///< exact core molecules of the run
 
+    /// The inset windows' complete molecules, when `d` is a sample (see
+    /// `ReportInputs::inset_molecule_loader`); null for a monolith or a
+    /// one-chunk piece, whose `d` already holds every molecule. The overview,
+    /// maps and charts always use `d` and `index`; only the insets use these.
+    const InsetMolecules* inset_molecules = nullptr;
+    SpatialIndex inset_index;
+
     RasterWindow overview;
     int overview_radius = 1;
 
@@ -137,8 +144,16 @@ std::vector<Inset> plan_dataset_insets(const Context& c, int n);
 /// Load all stain windows (one pass per image, images in parallel).
 void load_stains(Context& c);
 
-/// Composition summary of a window: enriched genes etc. (escaped HTML).
-std::string window_composition_note(const Context& c, const RasterWindow& w);
+/// Recompute the insets' captions from the complete window molecules
+/// (`c.inset_molecules`), after `plan_dataset_insets` picked the windows from
+/// the sample. A no-op without complete rows.
+void refresh_inset_details(const Context& c, std::vector<Inset>& insets);
+
+/// Composition summary of a window: enriched genes etc. (escaped HTML). With
+/// `stats` (the complete window rows) the molecule, noise and cluster counts
+/// are exact and not scaled by the report weight.
+std::string window_composition_note(const Context& c, const RasterWindow& w,
+                                    const InsetWindowStats* stats = nullptr);
 
 // --- report_html.cpp ------------------------------------------------------
 

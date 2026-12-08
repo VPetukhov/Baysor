@@ -35,8 +35,13 @@ from the *Split run* section and the command; a piece cut into several chunks
 keeps at most about 6 million molecules in the report sample (one in
 `ceil(molecules / cap)`, where `cap` is 6 M or the smaller value derived from
 `--memory-limit`), and the maps and displayed molecule counts are weighted to
-the full run. The sample is a reporting device only: the outputs, the cell
-statistics, the QC maps over cells and every count are exact.
+the full run. The dataset insets are the exception: once the windows are
+chosen from the sample, the report streams the chunks that meet them again and
+keeps every molecule inside (at most 400 000 per window; a denser window says
+"N of M molecules drawn" in its caption), so an inset never shows a sparse
+stand-in for a dense window. The extra rows are bounded per window and do not
+grow with the run. The sample is a reporting device only: the outputs, the
+cell statistics, the QC maps over cells and every count are exact.
 
 The *Split run* section at the end of the Dataset Report tab shows the
 schematic of the tissue pieces and chunks (also `components.png`, with the
@@ -215,7 +220,11 @@ Overlapping candidate tissue windows are grouped by k-means on composition
 (NCV colours, or clusters/genes if absent) and position; the most typical window
 of each group is shown, largest groups first. Edge windows shift inward to stay
 inside the data. Captions give the group's share of tissue windows, molecule
-count, unassigned fraction, enriched genes and main clusters.
+count, unassigned fraction, enriched genes and main clusters. The molecule
+count is what the inset draws: a monolith and a one-chunk piece draw every
+molecule of the window, and a sampled chunked report streams the window's
+molecules again (at most 400 000 per window; the caption then says "N of M
+molecules drawn").
 
 ### Molecule clusters
 

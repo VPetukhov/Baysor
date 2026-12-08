@@ -49,6 +49,39 @@ struct ReportSettings {
     int map_tile = 1024;                  ///< smoothed maps: tile size, pixels
 };
 
+/// The most molecules one inset window draws when the report's own molecules
+/// are a sample (see `ReportInputs::inset_molecule_loader`). A denser window
+/// keeps the first rows of the stream and its caption says "N of M
+/// molecules drawn"; 400 k rows are about one molecule per pixel of a 640 px
+/// inset. Together with the default 9 insets this bounds the block at about
+/// 90 MiB (rows, colours and the window index).
+inline constexpr std::int64_t kInsetWindowMoleculeCap = 400'000;
+
+/// The molecules of one inset window, when the report's data is a sample:
+/// every core molecule inside the window, counted for the caption. `drawn`
+/// is the number kept for the raster (the window is `molecules` when the cap
+/// is not hit).
+struct InsetWindowStats {
+    std::int64_t molecules = 0;  ///< all core molecules inside the window
+    std::int64_t drawn = 0;      ///< molecules inside the window kept for the raster
+    std::int64_t noise = 0;      ///< of `molecules`, assigned to no cell
+    std::vector<std::int64_t> gene_counts;     ///< index 0 = report gene 1
+    std::vector<std::int64_t> cluster_counts;  ///< index 0 = molecule cluster 1
+};
+
+/// The rows the dataset insets draw when the report's own molecules are a
+/// sample (a chunked piece cut into several chunks). The maps, the overview,
+/// the charts and the NCV manifold keep the sample; only the insets read every
+/// molecule of their windows from the run's molecule table (or, for a legacy
+/// output, from the chunk store) again.
+struct InsetMolecules {
+    std::vector<double> x, y;                ///< positions of the kept rows
+    std::vector<std::uint32_t> ncv_rgb;      ///< 0xRRGGBB; empty = no NCV colour
+    std::vector<std::uint32_t> cluster_rgb;  ///< 0xRRGGBB; empty = no cluster colour
+    /// One entry per requested window, in the request's order.
+    std::vector<InsetWindowStats> windows;
+};
+
 /// Everything the reports can show. Pointers that are null (or point to
 /// empty vectors) switch the corresponding views off; `preview` sets only
 /// the first block.
@@ -74,6 +107,15 @@ struct ReportInputs {
     /// that a 1.8 M-cell piece does not materialise every outline; `polygons`
     /// then stays null.
     std::function<void(const std::vector<BBox>&, PolygonCollection&)> polygon_loader;
+    /// A streaming source of the inset molecules: called once with the exact
+    /// windows the report draws magnified and the same windows widened by the
+    /// raster's disc radius (a dot on the edge is drawn whole), and fills `out`
+    /// with every molecule inside them. A sampled chunked report sets it, so
+    /// that its insets draw all molecules of their windows even though its
+    /// `data` is one row in K; `molecule_weight` and `total_molecules` then
+    /// stay the same for the maps. The captions count the exact windows.
+    std::function<void(const std::vector<BBox>& windows, const std::vector<BBox>& drawn,
+                       InsetMolecules& out)> inset_molecule_loader;
     const Eigen::MatrixXd* cell_stats = nullptr;
     const std::vector<std::string>* cell_stat_names = nullptr;
     const std::vector<std::unordered_map<int, int>>* n_components_trace = nullptr;

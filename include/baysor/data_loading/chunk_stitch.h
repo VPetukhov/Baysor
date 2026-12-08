@@ -33,6 +33,7 @@
 // `chunk-<id>.map`. The finalisation (chunk_outputs.h) reads them.
 
 #include <cstdint>
+#include <fstream>
 #include <functional>
 #include <string>
 #include <utility>
@@ -179,6 +180,31 @@ std::string chunk_stitch_json_path(const std::string& dir);
 /// std::runtime_error on a missing, truncated or foreign file.
 std::vector<std::int32_t> read_chunk_fin(const std::string& dir, int chunk_id,
                                          std::int64_t rows, std::uint64_t fingerprint = 0);
+
+/// A streaming reader of one `chunk-<id>.fin` label file (one int32 per row in
+/// the store's row order). The report's inset molecule loader reads the labels
+/// next to the chunk's `.mol`/`.seg` rows; the whole vector would be 4 B per
+/// row of the chunk (up to a hundred MiB for a large one). `fingerprint`
+/// (when non-zero) must be the stitch the file was written by; a truncated file
+/// throws from next().
+class ChunkFinStream {
+public:
+    explicit ChunkFinStream(const std::string& path, std::uint64_t fingerprint = 0);
+    std::int32_t next();  ///< the next row's label; throws on truncation
+    std::int64_t rows() const { return rows_; }  ///< from the header
+    std::uint64_t fingerprint() const { return fingerprint_; }
+
+private:
+    void fill();
+
+    static constexpr std::size_t kBlock = 1 << 18;
+    std::ifstream in_;
+    std::int64_t rows_ = 0;
+    std::uint64_t fingerprint_ = 0;
+    std::vector<std::int32_t> buffer_;
+    std::size_t at_ = 0;
+    std::size_t size_ = 0;
+};
 /// The same for `chunk-<id>.map` (one entry per local cell).
 std::vector<std::int32_t> read_chunk_map(const std::string& dir, int chunk_id, int n_cells,
                                          std::uint64_t fingerprint = 0);

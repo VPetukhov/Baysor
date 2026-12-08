@@ -172,6 +172,46 @@ void write_chunk_report_summary_from_files(const std::string& dir, const ChunkSt
                                            std::int64_t sample_stride,
                                            const std::vector<std::int64_t>* extra_rows = nullptr);
 
+/// The options of `read_chunk_molecules_in_windows`.
+struct ChunkInsetMoleculeOptions {
+    /// Maps a chunk's 1-based gene of `component` to the report's 1-based gene
+    /// (0 when the report's table does not hold it); the store fallback.
+    std::function<int(int component, int gene)> gene_of;
+    /// Maps a gene name of a piece's molecule table to the report's 1-based
+    /// gene (0 when the report's table does not hold it).
+    std::function<int(const std::string&)> gene_of_name;
+    int n_report_genes = 0;
+    int n_clusters = 0;          ///< molecule clusters of the report
+    bool want_ncv = false;       ///< fill `InsetMolecules::ncv_rgb`
+    bool want_clusters = false;  ///< fill `InsetMolecules::cluster_rgb`
+    std::int64_t window_cap = kInsetWindowMoleculeCap;
+};
+
+/// One piece's molecule source for the insets.
+struct ChunkInsetMoleculeSource {
+    int component = 0;
+    /// The piece's merged output table (`molecules.parquet`). Empty, or not a
+    /// parquet file, when the insets fall back to the piece's chunk store.
+    std::string molecules;
+};
+
+/// Fill `out` with every molecule inside the inset windows of a sampled
+/// report: each piece's final molecule table, read with the row groups whose
+/// x/y statistics meet a window, or the piece's chunk-store rows (`.mol`,
+/// `.seg`, `.fin`) when the table is not a parquet file. `drawn` is each
+/// window widened by the raster's disc radius; rows in a widened window are
+/// kept for the raster, while `windows` (the exact windows) is counted for the
+/// caption. At most `window_cap` exact rows of one window are kept
+/// (`InsetWindowStats::drawn` says how many), so a pathological window cannot
+/// grow the block without bound. Returns the rows kept (`out->x.size()`);
+/// `out->windows` gets one entry per window.
+std::size_t read_inset_molecules(const std::string& dir, const ChunkStoreMeta& meta,
+                                 const std::vector<ChunkInsetMoleculeSource>& sources,
+                                 const std::vector<BBox>& windows,
+                                 const std::vector<BBox>& drawn,
+                                 const ChunkInsetMoleculeOptions& options,
+                                 InsetMolecules* out);
+
 /// Write the summary of a one-chunk piece from the data the finalisation
 /// already has; the sample is all core molecules and the cells and polygons
 /// are the finalisation's own values.
@@ -192,6 +232,7 @@ struct ChunkReportComponentOutputs {
     std::int64_t cell_offset = 0;
     std::string cell_stats;
     std::string polygons_2d;  ///< fallback when the chunk summaries carry no outlines
+    std::string molecules;    ///< the piece's merged molecule table (the inset source)
     QcFlagSummary qc;         ///< the piece's QC summary (exact)
 };
 
