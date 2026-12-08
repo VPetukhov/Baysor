@@ -2287,6 +2287,10 @@ bool mrf_fit_graph_matches_reference_impl(const std::string& dir, const ChunkPha
 template <class IdxT>
 struct MrfEpochStats {
     double max_diff = 0.0;
+    /// Molecules whose confidence-weighted probability change exceeded the
+    /// 1e-7 report threshold, over core rows only: the same rows as the
+    /// `n_core` denominator of `change_frac` (the halo rows repeat a core
+    /// molecule's update and are not counted twice).
     std::int64_t changed = 0;
     std::int64_t above_tol = 0;
     /// The stop statistic's count over core rows only (the monolith's share).
@@ -2318,7 +2322,7 @@ MrfEpochStats<IdxT> mrf_e_step(const MrfInput& input, const MrfChunkGraph<IdxT>&
     constexpr std::int64_t mol_chunk = 512;
     const std::int64_t n_chunks = (n_mols + mol_chunk - 1) / mol_chunk;
     std::vector<double> chunk_max_diff(static_cast<size_t>(n_chunks), 0.0);
-    std::vector<std::int64_t> chunk_changed(static_cast<size_t>(n_chunks), 0);
+    std::vector<std::int64_t> chunk_changed_core(static_cast<size_t>(n_chunks), 0);
     std::vector<std::int64_t> chunk_above_tol(static_cast<size_t>(n_chunks), 0);
     std::vector<std::int64_t> chunk_above_tol_core(static_cast<size_t>(n_chunks), 0);
     std::vector<std::vector<double>> new_probs(
@@ -2330,7 +2334,7 @@ MrfEpochStats<IdxT> mrf_e_step(const MrfInput& input, const MrfChunkGraph<IdxT>&
     run_parallel_chunks(0, n_mols, mol_chunk, Scheduling::Dynamic,
                         [&](std::int64_t begin, std::int64_t end, int worker) {
         double chunk_max = 0.0;
-        std::int64_t chunk_n_changed = 0;
+        std::int64_t chunk_n_changed_core = 0;
         std::int64_t chunk_n_above = 0;
         std::int64_t chunk_n_above_core = 0;
         std::vector<double>& p_new = new_probs[static_cast<size_t>(worker)];
@@ -2412,7 +2416,8 @@ MrfEpochStats<IdxT> mrf_e_step(const MrfInput& input, const MrfChunkGraph<IdxT>&
                 probs[static_cast<std::size_t>(i) * n_clusters + k] = static_cast<float>(new_p);
             }
             if (mol_max > chunk_max) chunk_max = mol_max;
-            if (mol_max > 1e-7) ++chunk_n_changed;
+            if (mol_max > 1e-7 && (all_rows_core || chunk.core[static_cast<std::size_t>(i)]))
+                ++chunk_n_changed_core;
             if (mol_max >= tolerance) {
                 ++chunk_n_above;
                 if (all_rows_core || chunk.core[static_cast<std::size_t>(i)])
@@ -2421,14 +2426,14 @@ MrfEpochStats<IdxT> mrf_e_step(const MrfInput& input, const MrfChunkGraph<IdxT>&
         }
         const size_t chunk = static_cast<size_t>(begin / mol_chunk);
         chunk_max_diff[chunk] = chunk_max;
-        chunk_changed[chunk] = chunk_n_changed;
+        chunk_changed_core[chunk] = chunk_n_changed_core;
         chunk_above_tol[chunk] = chunk_n_above;
         chunk_above_tol_core[chunk] = chunk_n_above_core;
     });
 
     for (std::int64_t c = 0; c < n_chunks; ++c) {
         stats.max_diff = std::max(stats.max_diff, chunk_max_diff[static_cast<size_t>(c)]);
-        stats.changed += chunk_changed[static_cast<size_t>(c)];
+        stats.changed += chunk_changed_core[static_cast<size_t>(c)];
         stats.above_tol += chunk_above_tol[static_cast<size_t>(c)];
         stats.above_tol_core += chunk_above_tol_core[static_cast<size_t>(c)];
     }

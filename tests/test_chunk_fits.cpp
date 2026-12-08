@@ -1097,6 +1097,14 @@ TEST(MrfChunks, ProfileAndNoiseLogEveryIterationWithoutVerbose) {
         EXPECT_GE(frac, 0.0);
         EXPECT_LE(frac, 1.0);
     }
+    // The change fraction counts core rows only, like its denominator: a
+    // piece with halos repeats the halo's molecules, so counting them too made
+    // the share exceed 1 on every iteration.
+    ASSERT_FALSE(fit.profile_change_fracs.empty());
+    for (double frac : fit.profile_change_fracs) {
+        EXPECT_GE(frac, 0.0);
+        EXPECT_LE(frac, 1.0);
+    }
     ASSERT_FALSE(fit.chunks.empty());
     ASSERT_GT(fit.chunks.front().iterations, 0);
     EXPECT_EQ(count("Profile iteration "), static_cast<std::size_t>(fit.profile_iterations));

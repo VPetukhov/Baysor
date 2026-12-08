@@ -268,6 +268,11 @@ All notable changes to the C++ line of Baysor are documented here.
   whole-slide piece takes at most four passes for up to 2^31 values (the
   kidney's 12-pass, 36-minute quantile stage becomes three passes). The
   values are unchanged bit for bit.
+- The MRF EM's `change_frac` counts core rows on both sides of the fraction:
+  the numerator added the halo rows a chunk repeats, so it printed share
+  values above 1 on chunked runs. The stop rule and the segmentation are
+  unchanged; only the stored convergence trace (`profile_change_fracs`) now
+  reads at most 1.
 
 ### Global parameters as a file
 
