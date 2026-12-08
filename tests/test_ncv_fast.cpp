@@ -603,9 +603,13 @@ TEST(NcvFastCli, PlotOmitsTheManifoldInFastMode) {
     const fs::path out = tmp.path / "plot";
     const auto r = baysor_test::cli::run_cli(tmp, run_args(csv, out, "-p"));
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    const std::string html = baysor_test::read_text_file(out / "segmentation_report.html");
+    // The one report.html of the ui-v2 report: the NCV manifold section only
+    // points to --ncv-method full, the gene-manifold figure is not drawn.
+    ASSERT_TRUE(fs::exists(out / "report.html"));
+    const std::string html = baysor_test::read_text_file(out / "report.html");
     EXPECT_NE(html.find("is available with <code>--ncv-method full</code>"), std::string::npos);
     EXPECT_EQ(html.find("UMAP of the anchor molecules used to fit"), std::string::npos);
+    EXPECT_EQ(html.find("class=\"gene-manifold\""), std::string::npos);
 }
 
 TEST(NcvFastCli, ResumeMayChangeTheMethod) {
@@ -625,6 +629,35 @@ TEST(NcvFastCli, ResumeMayChangeTheMethod) {
         EXPECT_NE(r.out.find("Segmentation restored from the checkpoint"), std::string::npos) << r.out;
         EXPECT_EQ(has_column(out / "segmentation.csv", "ncv_color"), extra == "--ncv-method full") << extra;
     }
+}
+
+// A chunked piece always gets the full colours (one NCV model per piece,
+// projected by every chunk): the default --ncv-method fast says so in the log
+// and in the dry run's chunk plan, and its colours are --ncv-method full's.
+TEST(NcvFastCli, ChunkedPiecesUseTheFullColours) {
+    baysor_test::TempDir tmp("ncv_fast_cli_chunked");
+    const std::string csv = write_two_block_csv(tmp);
+    const std::string note = "NCV colours: the chunked pieces use --ncv-method full";
+    const fs::path def = tmp.path / "default";
+    auto r = baysor_test::cli::run_cli(tmp, run_args(csv, def, "--chunks-force"));
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    EXPECT_NE(r.out.find(note), std::string::npos) << r.out;
+    EXPECT_EQ(r.out.find("NCV colours (fast)"), std::string::npos) << r.out;
+    const fs::path full = tmp.path / "full";
+    r = baysor_test::cli::run_cli(tmp, run_args(csv, full, "--chunks-force --ncv-method full"));
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    EXPECT_EQ(r.out.find(note), std::string::npos) << r.out;
+    const auto a = baysor_test::csv_column(def / "segmentation.csv", "ncv_color");
+    const auto b = baysor_test::csv_column(full / "segmentation.csv", "ncv_color");
+    ASSERT_FALSE(a.empty());
+    EXPECT_GT(std::set<std::string>(a.begin(), a.end()).size(), 1u);
+    EXPECT_EQ(a, b);
+
+    r = baysor_test::cli::run_cli(
+        tmp, "run '" + csv + "' -m 10 -s 3 --chunks-force --dry-run -o '" +
+                 (tmp.path / "dry").string() + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    EXPECT_NE(r.out.find("NCV colours of the chunked pieces: full"), std::string::npos) << r.out;
 }
 
 TEST(NcvFastCli, PreviewMethods) {

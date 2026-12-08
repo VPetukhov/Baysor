@@ -260,7 +260,9 @@ TEST(ChunkReportCli, OneChunkPlotReportMatchesTheMonoliths) {
 TEST(ChunkReportCli, OneChunkNcvManifoldMatchesTheMonoliths) {
     TempDir tmp("chunk_report_one_ncv");
     const std::string f = write_field(tmp, "field.csv");
-    const std::string opts = " -m 5 -s 6 --iters 20 -t 1 -p";
+    // The manifold is the UMAP of the full NCV colours: a chunked piece always
+    // uses them, the monolith only with --ncv-method full (fast is its default).
+    const std::string opts = " -m 5 -s 6 --iters 20 -t 1 -p --ncv-method full";
     const std::string mono = tmp.file("mono");
     const std::string chunk = tmp.file("chunk");
     auto r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks -o '" + mono + "'");
