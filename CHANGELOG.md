@@ -251,6 +251,15 @@ All notable changes to the C++ line of Baysor are documented here.
   on `medium` and 2.93 GiB at 15.9 M rows on the ovarian. The MRF fit still
   sets the cap at 19,685,266 rows for 6 GiB.
 
+- The noise model's EM no longer rebuilds the chunk's compact graph on every
+  iteration: `chunk-<id>.nzg` holds the compact graph's byte image
+  (`MoleculeGraph::serialize()`) next to the distances and the prior bit, so a
+  reload is a read instead of a builder pass that visited every edge three
+  times. On the 25.1 M-molecule kidney crop one iteration falls from 13.9 s to
+  4.4 s (the builder was 10.7 s of it); the kidney's whole-slide EM
+  extrapolates from 3 h 08 min to about 1 h 40 min. The cache format version
+  is 2 (an older cache is rebuilt once); the probabilities keep their format.
+
 ### Global parameters as a file
 
 - `baysor run --save-global-params FILE` writes the parameters the run

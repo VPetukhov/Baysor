@@ -627,9 +627,9 @@ TEST(ChunkFits, NoiseCacheStorageModesAgreeAndReportTheirIo) {
               (cache_bytes + probs_file_bytes) * iterations);
     EXPECT_EQ(file_fit.noise_bytes_written, probs_file_bytes * iterations);
 
-    // The cache is a half list: one neighbour per undirected edge, the
-    // distances and one prior bit per row, bounded well below the phase-1
-    // file the fit used to re-read per iteration.
+    // The cache is the compact graph's byte image plus the distances and one
+    // prior bit per row, bounded well below the phase-1 file the fit used to
+    // re-read per iteration.
     ASSERT_GT(rows, 0);
     const double bytes_per_row = static_cast<double>(cache_bytes) / static_cast<double>(rows);
     EXPECT_LT(bytes_per_row, 50.0) << "cache bytes/row: " << bytes_per_row;

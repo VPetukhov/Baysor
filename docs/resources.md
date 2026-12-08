@@ -703,9 +703,11 @@ in the cap and every chunk keeps at least 40 % of its target (the
   current parameters and the global class sizes, and adds its core molecules'
   weighted sums to one global M-step. The graph, distances, core flags and the
   prior floor are written once, when the fit starts, to `chunk-<id>.nzg`: the
-  distances, one prior bit per row and the unfiltered graph as a half list
-  (each undirected edge once, ~44 B per row, against the 69 B the `.nbr`
-  holds). The fit reads that file, or keeps the caches resident for the whole
+  distances, one prior bit per row and the unfiltered graph as its compact
+  in-memory image (`MoleculeGraph::serialize()`), so a reload is a read and
+  not a rebuild of the compact graph (the builder visits every edge three
+  times; on the 25.1 M crop it took 10.7 s of every 13.9 s iteration). The
+  fit reads that file per chunk, or keeps the caches resident for the whole
   fit; the choice is the same decision as the probabilities', against
   `--memory-limit` and half of the available memory. The probabilities are one
   16-bit signal posterior per molecule (2 B per row; the noise posterior is

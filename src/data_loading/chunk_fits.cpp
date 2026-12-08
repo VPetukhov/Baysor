@@ -1059,7 +1059,10 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
 constexpr char kNoiseFitCacheMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'N',
                                           'Z', 'G', 'R', 'F', '\0'};
 constexpr std::int64_t kNoiseFitCacheHeaderBytes = 192;
-constexpr std::int32_t kNoiseFitCacheVersion = 1;
+/// Version 2 stores the compact graph's byte image (`MoleculeGraph::
+/// serialize()`) instead of the half list: a reload is a read, not the
+/// builder, which dominated a per-iteration reload of the noise cache.
+constexpr std::int32_t kNoiseFitCacheVersion = 2;
 constexpr std::int32_t kNoiseFitCacheHasPrior = 1 << 0;
 constexpr std::int32_t kNoiseFitCacheEveryRowCore = 1 << 1;
 
@@ -1084,6 +1087,8 @@ struct NoiseFitCacheHeader {
     std::int64_t bitmap_offset = 0;
     std::int64_t weight_offset = 0;
     std::int64_t file_bytes = 0;
+    std::int64_t image_offset = 0;
+    std::int64_t image_bytes = 0;
 };
 
 void write_noise_fit_cache_header(std::ofstream& out, const NoiseFitCacheHeader& h) {
@@ -1114,6 +1119,8 @@ void write_noise_fit_cache_header(std::ofstream& out, const NoiseFitCacheHeader&
     put(&h.bitmap_offset, sizeof(h.bitmap_offset));
     put(&h.weight_offset, sizeof(h.weight_offset));
     put(&h.file_bytes, sizeof(h.file_bytes));
+    put(&h.image_offset, sizeof(h.image_offset));
+    put(&h.image_bytes, sizeof(h.image_bytes));
     out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
 }
 
@@ -1150,9 +1157,11 @@ bool read_noise_fit_cache_header(const std::string& path, NoiseFitCacheHeader* o
     get(&h.bitmap_offset, sizeof(h.bitmap_offset));
     get(&h.weight_offset, sizeof(h.weight_offset));
     get(&h.file_bytes, sizeof(h.file_bytes));
-    if (h.version != kNoiseFitCacheVersion || h.n_rows < 0 || h.n_edges < 0 || h.n_unit < 0 ||
-        h.n_unit > h.n_edges || h.id_bytes != 4 ||
-        (h.offset_bytes != 4 && h.offset_bytes != 8))
+    get(&h.image_offset, sizeof(h.image_offset));
+    get(&h.image_bytes, sizeof(h.image_bytes));
+    if (h.version != kNoiseFitCacheVersion || h.n_rows < 0 || h.n_edges < 0 ||
+        h.n_core < 0 || h.n_core > h.n_rows || h.id_bytes != 4 || h.offset_bytes != 4 ||
+        h.image_offset != h.file_bytes - h.image_bytes || h.image_bytes <= 0)
         return false;
     *out = h;
     return true;
@@ -1166,7 +1175,8 @@ struct NoiseFitCache {
     /// 1 where the molecule has a prior segment (the confidence floor applies);
     /// empty when the piece has no prior.
     std::vector<std::uint8_t> prior_mask;
-    HalfList list;
+    /// The compact graph's byte image (`MoleculeGraph::serialize()`).
+    std::vector<char> graph_image;
 };
 
 /// Write `chunk-<id>.nzg` from the chunk's `.nbr` when it is missing or does
@@ -1266,22 +1276,37 @@ bool ensure_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
     }
     if (offsets.back() != h.n_edges)
         throw std::runtime_error("chunk fits: '" + file.path() + "' has unsorted edges");
+    HalfList half;
+    half.n_rows = n_rows;
+    half.n_edges = h.n_edges;
+    half.offsets = std::move(offsets);
+    half.ids = std::move(ids);
+    half.unit_bits = std::move(unit_bits);
+    half.weights = std::move(weights);
+    // The graph is built once here (the cache is written once per chunk); the
+    // stored image makes every reload a read instead of the builder.
+    const MoleculeGraph<NarrowMoleculeIndex> graph =
+        half_list_compact<NarrowMoleculeIndex>(half);
+    const std::vector<char> image = graph.serialize();
+    if (image.empty()) {
+        throw std::runtime_error("chunk fits: the noise graph of '" + file.path() +
+                                 "' is not compact; the cache cannot hold it");
+    }
+
     header.n_unit = n_unit;
     header.distance_offset = kNoiseFitCacheHeaderBytes;
     header.core_offset =
         header.distance_offset + n_rows * static_cast<std::int64_t>(sizeof(double));
     header.prior_offset =
         header.core_offset + n_rows * static_cast<std::int64_t>(sizeof(std::uint8_t));
-    header.offset_offset = header.prior_offset +
+    header.image_offset = header.prior_offset +
         (has_prior ? n_rows * static_cast<std::int64_t>(sizeof(std::uint8_t)) : 0);
-    header.index_offset =
-        header.offset_offset + (n_rows + 1) * static_cast<std::int64_t>(sizeof(std::int32_t));
-    header.bitmap_offset =
-        header.index_offset + h.n_edges * static_cast<std::int64_t>(sizeof(std::int32_t));
-    header.weight_offset =
-        header.bitmap_offset + static_cast<std::int64_t>(unit_bits.size() * sizeof(std::uint64_t));
-    header.file_bytes = header.weight_offset +
-        static_cast<std::int64_t>(weights.size() * sizeof(double));
+    header.image_bytes = static_cast<std::int64_t>(image.size());
+    header.file_bytes = header.image_offset + header.image_bytes;
+    header.offset_offset = 0;
+    header.index_offset = 0;
+    header.bitmap_offset = 0;
+    header.weight_offset = 0;
 
     const std::string tmp = path + ".tmp";
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
@@ -1295,14 +1320,7 @@ bool ensure_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
         out.write(reinterpret_cast<const char*>(prior_mask.data()),
                   static_cast<std::streamsize>(prior_mask.size()));
     }
-    out.write(reinterpret_cast<const char*>(offsets.data()),
-              static_cast<std::streamsize>(offsets.size() * sizeof(std::int32_t)));
-    out.write(reinterpret_cast<const char*>(ids.data()),
-              static_cast<std::streamsize>(ids.size() * sizeof(std::int32_t)));
-    out.write(reinterpret_cast<const char*>(unit_bits.data()),
-              static_cast<std::streamsize>(unit_bits.size() * sizeof(std::uint64_t)));
-    out.write(reinterpret_cast<const char*>(weights.data()),
-              static_cast<std::streamsize>(weights.size() * sizeof(double)));
+    out.write(image.data(), static_cast<std::streamsize>(image.size()));
     out.flush();
     if (!out) throw std::runtime_error("chunk fits: cannot write '" + tmp + "'");
     out.close();
@@ -1341,14 +1359,11 @@ NoiseFitCache read_noise_fit_cache(const std::string& dir, int chunk_id, std::in
         in.read(reinterpret_cast<char*>(out.prior_mask.data()),
                 static_cast<std::streamsize>(out.prior_mask.size()));
     }
+    out.graph_image.resize(static_cast<std::size_t>(header.image_bytes));
+    in.seekg(header.image_offset);
+    in.read(out.graph_image.data(),
+            static_cast<std::streamsize>(out.graph_image.size()));
     if (!in) throw std::runtime_error("chunk fits: truncated noise graph cache '" + path + "'");
-    HalfListOffsets at;
-    at.offset_offset = header.offset_offset;
-    at.index_offset = header.index_offset;
-    at.bitmap_offset = header.bitmap_offset;
-    at.weight_offset = header.weight_offset;
-    out.list = read_half_list(in, path, at, header.n_rows, header.n_edges, header.n_unit,
-                              header.offset_bytes);
     return out;
 }
 
@@ -1382,8 +1397,7 @@ public:
                                           prior_confidence_);
             cache_ = &owned_;
         }
-        if (static_cast<std::int64_t>(cache_->distances.size()) != n_ ||
-            cache_->list.n_rows != n_) {
+        if (static_cast<std::int64_t>(cache_->distances.size()) != n_) {
             throw std::runtime_error("chunk fits: the noise graph cache of chunk " +
                                      std::to_string(chunk_id_) + " has the wrong size");
         }
@@ -1398,7 +1412,7 @@ public:
         } else {
             min_confidence_.clear();
         }
-        graph_ = half_list_compact<IdxT>(cache_->list);
+        graph_ = MoleculeGraph<IdxT>::deserialize(cache_->graph_image);
     }
 
     void release() override {
