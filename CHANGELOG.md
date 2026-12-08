@@ -259,6 +259,15 @@ All notable changes to the C++ line of Baysor are documented here.
   4.4 s (the builder was 10.7 s of it); the kidney's whole-slide EM
   extrapolates from 3 h 08 min to about 1 h 40 min. The cache format version
   is 2 (an older cache is rebuilt once); the probabilities keep their format.
+- The exact quantiles of a chunked piece take two passes instead of three: the
+  first pass's fine histograms also plan every bin the answers need (the
+  derived quantities use the median's bin interval and the certified bracket
+  of its MAD), and the single collect pass gathers them. A needed bin above
+  the 4 M collect cap is refined into 2^20 sub-bins of its log range in the
+  same pass instead of handing the whole stream to the narrowing path, so a
+  whole-slide piece takes at most four passes for up to 2^31 values (the
+  kidney's 12-pass, 36-minute quantile stage becomes three passes). The
+  values are unchanged bit for bit.
 
 ### Global parameters as a file
 
