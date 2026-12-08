@@ -667,20 +667,28 @@ in the cap and every chunk keeps at least 40 % of its target (the
   lengths, in the chunk's spatial processing order, written to
   `chunk-<id>.nbr` next to the chunk. The edge lengths are in the chunk's
   normalised coordinates, the units the graph code uses, with the
-  normalisation factor in the file. The quantiles take three passes over those
+  normalisation factor in the file. The quantiles take two passes over those
   files and are exact: a fine histogram of the core molecules' distances and
-  of the canonical edges' log lengths (one pass), the exact values of the
-  plain ranks' bins (10 % and 90 % of the k-th neighbour distance, the 30 %
-  quantile of the unfiltered lengths and the log-length median; one collect
-  pass) and the exact values of the bins the median's derived quantities need
-  (the MAD's order statistic, the long-edge threshold's bin and the kept 30 %
-  rank; one more pass, or two in all when those bins coincide). This gives the
-  start quantiles of the noise fit, the long-edge threshold (median plus two
-  MAD of the log lengths), the 30 % quantile of the kept lengths
+  of the canonical edges' log lengths (one pass), which also plans every bin
+  the answers need — the plain ranks (10 % and 90 % of the k-th neighbour
+  distance, the 30 % quantile of the unfiltered lengths and the log-length
+  median), the MAD's order statistic, the long-edge threshold's bin and the
+  kept 30 % rank — and one collect pass that reads those bins' exact values.
+  The plan needs only the histogram: the derived quantities use the median's
+  bin interval and the certified bracket of its MAD, and the collect pass
+  widens that window by a bin at most. A needed bin above the collect cap
+  (4 M values) is refined in the same pass into 2^20 sub-bins of its log
+  range, and the following pass collects the sub-bin that holds the rank (a
+  second level does the same for a sub-bin that is still above the cap).
+  Exact quantiles therefore take at most four passes for a piece up to 2^31
+  values — two refinement levels split a bin into 2^40 cells, so a cell can
+  stay above the cap only if more than 4 M values are (nearly) the same
+  double — and the rare such stream still falls back to the per-bin narrowing
+  path; both paths produce the same bits. This gives
+  the start quantiles of the noise fit, the long-edge threshold (median plus
+  two MAD of the log lengths), the 30 % quantile of the kept lengths
   (`min_edge_length`) and of the unfiltered lengths (the noise model's graph
-  weights). A degenerate stream whose ranks' bins hold more values than the
-  collect cap falls back to the per-bin refinement, which narrows until each
-  rank's bin is small; both paths produce the same bits. An edge of the piece is
+  weights). An edge of the piece is
   counted by the chunk that owns its smaller input row, so every edge is
   counted once and no edge between two chunks twice. When the input has
   duplicate coordinates the graph stage jitters them a second time after the
@@ -703,9 +711,11 @@ in the cap and every chunk keeps at least 40 % of its target (the
   current parameters and the global class sizes, and adds its core molecules'
   weighted sums to one global M-step. The graph, distances, core flags and the
   prior floor are written once, when the fit starts, to `chunk-<id>.nzg`: the
-  distances, one prior bit per row and the unfiltered graph as a half list
-  (each undirected edge once, ~44 B per row, against the 69 B the `.nbr`
-  holds). The fit reads that file, or keeps the caches resident for the whole
+  distances, one prior bit per row and the unfiltered graph as its compact
+  in-memory image (`MoleculeGraph::serialize()`), so a reload is a read and
+  not a rebuild of the compact graph (the builder visits every edge three
+  times; on the 25.1 M crop it took 10.7 s of every 13.9 s iteration). The
+  fit reads that file per chunk, or keeps the caches resident for the whole
   fit; the choice is the same decision as the probabilities', against
   `--memory-limit` and half of the available memory. The probabilities are one
   16-bit signal posterior per molecule (2 B per row; the noise posterior is

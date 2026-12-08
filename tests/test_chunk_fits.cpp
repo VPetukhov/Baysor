@@ -627,9 +627,9 @@ TEST(ChunkFits, NoiseCacheStorageModesAgreeAndReportTheirIo) {
               (cache_bytes + probs_file_bytes) * iterations);
     EXPECT_EQ(file_fit.noise_bytes_written, probs_file_bytes * iterations);
 
-    // The cache is a half list: one neighbour per undirected edge, the
-    // distances and one prior bit per row, bounded well below the phase-1
-    // file the fit used to re-read per iteration.
+    // The cache is the compact graph's byte image plus the distances and one
+    // prior bit per row, bounded well below the phase-1 file the fit used to
+    // re-read per iteration.
     ASSERT_GT(rows, 0);
     const double bytes_per_row = static_cast<double>(cache_bytes) / static_cast<double>(rows);
     EXPECT_LT(bytes_per_row, 50.0) << "cache bytes/row: " << bytes_per_row;
@@ -1097,6 +1097,14 @@ TEST(MrfChunks, ProfileAndNoiseLogEveryIterationWithoutVerbose) {
         EXPECT_GE(frac, 0.0);
         EXPECT_LE(frac, 1.0);
     }
+    // The change fraction counts core rows only, like its denominator: a
+    // piece with halos repeats the halo's molecules, so counting them too made
+    // the share exceed 1 on every iteration.
+    ASSERT_FALSE(fit.profile_change_fracs.empty());
+    for (double frac : fit.profile_change_fracs) {
+        EXPECT_GE(frac, 0.0);
+        EXPECT_LE(frac, 1.0);
+    }
     ASSERT_FALSE(fit.chunks.empty());
     ASSERT_GT(fit.chunks.front().iterations, 0);
     EXPECT_EQ(count("Profile iteration "), static_cast<std::size_t>(fit.profile_iterations));
@@ -1367,7 +1375,8 @@ void expect_quantiles_equal(const ChunkQuantiles& got, const ChunkQuantiles& ref
     EXPECT_EQ(std::memcmp(&got.long_edge_threshold_log, &ref.long_edge_threshold_log,
                           sizeof(double)), 0)
         << what << ": long_edge_threshold_log " << std::setprecision(17)
-        << got.long_edge_threshold_log << " vs " << ref.long_edge_threshold_log;
+        << got.long_edge_threshold_log << " vs " << ref.long_edge_threshold_log
+        << " (diff " << (got.long_edge_threshold_log - ref.long_edge_threshold_log) << ")";
     EXPECT_EQ(std::memcmp(&got.min_edge_length, &ref.min_edge_length, sizeof(double)), 0)
         << what << ": min_edge_length " << std::setprecision(17) << got.min_edge_length << " vs "
         << ref.min_edge_length;
@@ -1718,6 +1727,64 @@ TEST(ChunkFits, FastQuantilesEqualTheRefinementOverSeeds) {
 // A stream with a single repeated length: the MAD is 0 and no length is kept.
 // The fast path resolves it from the bins the plain collect already read (two
 // passes); the refinement path must agree bitwise.
+// A rank whose bin holds more values than the collect cap: the fast path
+// refines the bin instead of handing the whole stream to the narrowing path.
+// The cluster's 6,000 values sit in one fine bin and agree to ~1e-12 in log,
+// so the first refinement level still holds them all and the second level is
+// what separates them: the fast path needs the histogram, the two refinement
+// passes and the collect pass (four), where the narrowing path answers with
+// one pass per level and stream (more than four on this stream).
+TEST(ChunkFits, FastQuantilesRefineAboveTheCollectCap) {
+    TempDir dir("chunk_quant_heavy");
+    std::vector<double> distances, lengths;
+    // A background over 22 decades: the median, its MAD and their derived
+    // quantities sit in ordinary (sparse) bins, away from the cluster. Every
+    // value is distinct (a repeated value above the cap could not be refined).
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<double> log_background(-20.0, 2.0);
+    for (int i = 0; i < 20000; ++i) {
+        const double v = std::pow(10.0, log_background(rng));
+        distances.push_back(v);
+        lengths.push_back(v);
+    }
+    // 6,000 distinct values below the background, inside one fine bin (log10
+    // about -25), two ulps apart: their whole log range is far narrower than
+    // a level-1 sub-bin, so the first refinement still holds them all. They
+    // are the lowest ranks, so q10 falls in them and the median does not.
+    const double base = std::pow(10.0, -25.0);
+    for (int i = 0; i < 6000; ++i) {
+        const double v = base * (1.0 + 2.0 * static_cast<double>(i) * 2.2204460492503131e-16);
+        distances.push_back(v);
+        lengths.push_back(v);
+    }
+    ASSERT_EQ(static_cast<int>(distances.size()), 26000);
+
+    const CollectCapGuard cap(64);
+    const ChunkQuantiles fast = quantiles_of_values(dir.path.string(), distances, lengths);
+    ChunkPhase1Info info;
+    info.chunk_id = 1;
+    const ChunkQuantiles refined =
+        compute_chunk_quantiles_refined_for_tests(dir.path.string(), {info}, 1.0,
+                                                  /*all_rows_core=*/true);
+    ChunkQuantiles ref;
+    reference_quantiles(distances, lengths, &ref);
+    expect_quantiles_equal(fast, ref, "fast above the collect cap");
+    expect_quantiles_equal(refined, ref, "narrowing path");
+    // The bound: the histogram, a refinement pass, a second refinement pass
+    // and the collect pass.
+    EXPECT_LE(fast.passes, 4) << "fast passes: " << fast.passes;
+    EXPECT_GT(refined.passes, 4) << "narrowing passes: " << refined.passes;
+    std::fprintf(stderr, "FastQuantilesRefineAboveTheCollectCap: fast %d pass(es), narrowing %d\n",
+                 fast.passes, refined.passes);
+    // The production cap must take the same path with the same values.
+    set_collect_cap_for_tests(0);
+    const ChunkQuantiles production = quantiles_of_values(dir.path.string(), distances, lengths);
+    expect_quantiles_equal(production, ref, "fast at the production cap");
+    EXPECT_LE(production.passes, 2) << "production passes: " << production.passes;
+    std::fprintf(stderr, "FastQuantilesRefineAboveTheCollectCap: production %d pass(es)\n",
+                 production.passes);
+}
+
 TEST(ChunkFits, FastQuantilesAgreeOnADegenerateStream) {
     TempDir dir("chunk_quant_degenerate");
     std::vector<double> distances(1000, 0.5);

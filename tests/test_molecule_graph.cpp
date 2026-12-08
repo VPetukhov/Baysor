@@ -321,6 +321,106 @@ TEST(MoleculeGraph, RoundTripMatchesThePlainList) {
     }
 }
 
+/// Every row of two graphs, the running and the random cursors, ids and
+/// bit-equal weights.
+template<class IdxT>
+void expect_same_graph(const MoleculeGraph<IdxT>& a, const MoleculeGraph<IdxT>& b) {
+    EXPECT_EQ(a.is_compact(), b.is_compact());
+    EXPECT_EQ(a.n_molecules(), b.n_molecules());
+    EXPECT_EQ(a.nnz(), b.nnz());
+    EXPECT_EQ(a.max_degree(), b.max_degree());
+    EXPECT_EQ(a.wide_counts(), b.wide_counts());
+    if (a.n_molecules() == 0) return;
+    typename MoleculeGraph<IdxT>::Cursor ca = a.cursor(0);
+    typename MoleculeGraph<IdxT>::Cursor cb = b.cursor(0);
+    for (std::int64_t i = 0; i < a.n_molecules(); ++i) {
+        EXPECT_EQ(ca.word, cb.word) << "row " << i;
+        EXPECT_EQ(ca.slot, cb.slot) << "row " << i;
+        std::vector<std::pair<IdxT, double>> ra, rb;
+        a.for_each_neighbor(i, ca, [&](IdxT nb, double w) { ra.emplace_back(nb, w); });
+        b.for_each_neighbor(i, cb, [&](IdxT nb, double w) { rb.emplace_back(nb, w); });
+        ASSERT_EQ(ra.size(), rb.size()) << "row " << i;
+        for (std::size_t k = 0; k < ra.size(); ++k) {
+            EXPECT_EQ(ra[k].first, rb[k].first) << "row " << i << " neighbour " << k;
+            EXPECT_TRUE(same_double(ra[k].second, rb[k].second))
+                << "row " << i << " neighbour " << k;
+        }
+        a.advance(ca, i);
+        b.advance(cb, i);
+    }
+    expect_same_rows(a.to_adj_list(), b.to_adj_list());
+}
+
+// The compact graph's byte image (the noise fit's scratch cache skips the
+// builder on a reload): the deserialized graph is bit-for-bit the same rows,
+// and a malformed image is refused.
+TEST(MoleculeGraph, ImageRoundTripMatchesTheGraph) {
+    auto check = [](const Edges& edges, const std::vector<double>& weights, std::int64_t n,
+                    bool force_wide) {
+        if (force_wide) {
+            setenv("BAYSOR_FORCE_WIDE_INDICES", "1", 1);
+        }
+        const MoleculeGraph<NarrowMoleculeIndex> graph =
+            graph_from<NarrowMoleculeIndex>(edges, weights, n, force_wide);
+        if (force_wide) unsetenv("BAYSOR_FORCE_WIDE_INDICES");
+        const std::vector<char> image = graph.serialize();
+        ASSERT_FALSE(image.empty());
+        const MoleculeGraph<NarrowMoleculeIndex> back =
+            MoleculeGraph<NarrowMoleculeIndex>::deserialize(image);
+        expect_same_graph(graph, back);
+        // Every byte participates: a flip anywhere in the header is refused,
+        // and so is a truncated body.
+        std::vector<char> bad = image;
+        bad[0] = 'X';
+        EXPECT_THROW(MoleculeGraph<NarrowMoleculeIndex>::deserialize(bad), std::runtime_error);
+        bad = image;
+        bad.resize(image.size() - 1);
+        EXPECT_THROW(MoleculeGraph<NarrowMoleculeIndex>::deserialize(bad), std::runtime_error);
+        bad = image;
+        bad[8] = 99;  // the version
+        EXPECT_THROW(MoleculeGraph<NarrowMoleculeIndex>::deserialize(bad), std::runtime_error);
+    };
+
+    check({}, {}, 0, false);
+    check({}, {}, 100, false);
+    {
+        // The plain-form builder (`BAYSOR_PLAIN_GRAPH=1`): the image carries
+        // the plain arrays and the same rows come back.
+        setenv("BAYSOR_PLAIN_GRAPH", "1", 1);
+        Edges e;
+        for (int i = 0; i + 2 < 60; ++i) e.emplace_back(i, i + 2);
+        const std::vector<double> w(e.size(), 0.5);
+        const MoleculeGraph<NarrowMoleculeIndex> plain =
+            graph_from<NarrowMoleculeIndex>(e, w, 60, false);
+        unsetenv("BAYSOR_PLAIN_GRAPH");
+        ASSERT_FALSE(plain.is_compact());
+        const std::vector<char> image = plain.serialize();
+        ASSERT_FALSE(image.empty());
+        expect_same_graph(plain,
+                          MoleculeGraph<NarrowMoleculeIndex>::deserialize(image));
+        // Another index width is refused rather than read as garbage.
+        EXPECT_THROW(MoleculeGraph<WideMoleculeIndex>::deserialize(image),
+                     std::runtime_error);
+    }
+    {
+        const Edges e = knn_like_edges(100000, 5);
+        check(e, weights_of(e), 100000, false);
+        check(e, weights_of(e), 100000, true);
+    }
+    {
+        Edges e;
+        for (int i = 1; i <= 300; ++i) e.emplace_back(0, i);
+        check(e, std::vector<double>(e.size(), 1.0), 301, false);
+        check(e, std::vector<double>(e.size(), 0.75), 301, false);
+    }
+    {
+        // Far deltas and far back-offsets.
+        Edges e = {{0, 16383}, {0, 16384}, {0, 100000},
+                   {100000, 199999}, {100001, 200000}};
+        check(e, std::vector<double>(e.size(), 0.75), 200001, true);
+    }
+}
+
 TEST(MoleculeGraph, LongEntryCodecCarriesA40BitDelta) {
     for (std::int64_t delta : {std::int64_t{1} << 31, -(std::int64_t{1} << 31),
                                (std::int64_t{1} << 40) + 12345, -((std::int64_t{1} << 40) + 1)}) {

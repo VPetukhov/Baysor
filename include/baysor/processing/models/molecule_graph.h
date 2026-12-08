@@ -547,12 +547,167 @@ public:
     /// True when the builder chose the 32-bit count record (tests and logs).
     bool wide_counts() const { return compact() && wide_counts_; }
 
+    /// The graph's byte image, for a scratch cache: a fixed header followed
+    /// by the arrays of the form the builder chose (the compact form's
+    /// records/words/weights, or the plain form's indptr/indices/weights).
+    /// `deserialize()` copies them back, so reloading a cached graph is a read
+    /// instead of the builder (which visits every edge three times and
+    /// dominates a per-iteration reload).
+    std::vector<char> serialize() const {
+        std::vector<char> out(static_cast<std::size_t>(kImageHeaderBytes), '\0');
+        std::memcpy(out.data(), kImageMagic, sizeof(kImageMagic));
+        std::size_t off = sizeof(kImageMagic);
+        auto put = [&](const void* p, std::size_t n) {
+            std::memcpy(out.data() + off, p, n);
+            off += n;
+        };
+        const std::int32_t version = kImageVersion;
+        put(&version, sizeof(version));
+        const std::int32_t kind = compact() ? 0 : 1;
+        put(&kind, sizeof(kind));
+        const std::int32_t wide = (compact() && wide_counts_) ? 1 : 0;
+        const std::int32_t index_bytes =
+            compact() ? 0 : static_cast<std::int32_t>(sizeof(IdxT));
+        put(&wide, sizeof(wide));
+        put(&index_bytes, sizeof(index_bytes));
+        const std::int64_t n = compact() ? n_ : const_plain().n_molecules();
+        const std::int64_t nnz = compact() ? nnz_ : const_plain().nnz();
+        const std::int64_t max_degree = compact() ? max_degree_ : max_plain_degree();
+        put(&n, sizeof(n));
+        put(&nnz, sizeof(nnz));
+        put(&max_degree, sizeof(max_degree));
+        std::uint64_t first = 0, second = 0, third = 0;
+        if (compact()) {
+            first = records_.size();
+            second = words_.size();
+            third = weights_.size();
+        } else {
+            first = const_plain().indptr.size() * sizeof(typename AdjList<IdxT>::Offset);
+            second = const_plain().indices.size();
+            third = const_plain().weights.size();
+        }
+        put(&first, sizeof(first));
+        put(&second, sizeof(second));
+        put(&third, sizeof(third));
+        const std::size_t at = out.size();
+        auto append = [&](const void* p, std::size_t n) {
+            out.insert(out.end(), static_cast<const char*>(p),
+                       static_cast<const char*>(p) + n);
+        };
+        if (compact()) {
+            append(records_.data(), records_.size());
+            append(words_.data(), words_.size() * sizeof(std::uint16_t));
+            append(weights_.data(), weights_.size() * sizeof(double));
+        } else {
+            append(const_plain().indptr.data(), static_cast<std::size_t>(first));
+            append(const_plain().indices.data(), second * sizeof(IdxT));
+            append(const_plain().weights.data(), third * sizeof(double));
+        }
+        (void)at;
+        return out;
+    }
+
+    /// The graph of a `serialize()` image (a byte-for-byte reload). Throws
+    /// std::runtime_error on a malformed image or one of another index width.
+    static MoleculeGraph deserialize(const std::vector<char>& image) {
+        if (image.size() < kImageHeaderBytes ||
+            std::memcmp(image.data(), kImageMagic, sizeof(kImageMagic)) != 0) {
+            throw std::runtime_error("MoleculeGraph: not a graph image");
+        }
+        std::size_t off = sizeof(kImageMagic);
+        auto get = [&](void* p, std::size_t n) {
+            if (off + n > image.size())
+                throw std::runtime_error("MoleculeGraph: a truncated graph image");
+            std::memcpy(p, image.data() + off, n);
+            off += n;
+        };
+        std::int32_t version = 0, kind = 0, wide = 0, index_bytes = 0;
+        get(&version, sizeof(version));
+        get(&kind, sizeof(kind));
+        get(&wide, sizeof(wide));
+        get(&index_bytes, sizeof(index_bytes));
+        std::int64_t n = 0, nnz = 0, max_degree = 0;
+        std::uint64_t first = 0, second = 0, third = 0;
+        get(&n, sizeof(n));
+        get(&nnz, sizeof(nnz));
+        get(&max_degree, sizeof(max_degree));
+        get(&first, sizeof(first));
+        get(&second, sizeof(second));
+        get(&third, sizeof(third));
+        off = kImageHeaderBytes;  // the body starts at the fixed header size
+        if (version != kImageVersion || n < 0 || nnz < 0 || max_degree < 0 ||
+            (kind != 0 && kind != 1)) {
+            throw std::runtime_error("MoleculeGraph: a bad graph image header");
+        }
+        MoleculeGraph g;
+        if (kind == 0) {
+            if (wide != 0 && wide != 1)
+                throw std::runtime_error("MoleculeGraph: a bad graph image header");
+            const std::int64_t blocks = (n + kBlockRows - 1) / kBlockRows;
+            const std::uint64_t record_size =
+                wide != 0 ? static_cast<std::uint64_t>(kWideRecordSize)
+                          : static_cast<std::uint64_t>(kByteRecordSize);
+            const std::uint64_t expected_records =
+                static_cast<std::uint64_t>(blocks) * record_size;
+            const std::uint64_t body = first + second * sizeof(std::uint16_t) +
+                                       third * sizeof(double);
+            if (first != expected_records || second == 0 || third == 0 ||
+                image.size() != kImageHeaderBytes + body) {
+                throw std::runtime_error("MoleculeGraph: a graph image of inconsistent sizes");
+            }
+            g.n_ = n;
+            g.nnz_ = nnz;
+            g.max_degree_ = max_degree;
+            g.wide_counts_ = wide != 0;
+            g.records_.resize(static_cast<std::size_t>(first));
+            g.words_.resize(static_cast<std::size_t>(second));
+            g.weights_.resize(static_cast<std::size_t>(third));
+            std::memcpy(g.records_.data(), image.data() + off, g.records_.size());
+            off += g.records_.size();
+            std::memcpy(g.words_.data(), image.data() + off,
+                        g.words_.size() * sizeof(std::uint16_t));
+            off += g.words_.size() * sizeof(std::uint16_t);
+            std::memcpy(g.weights_.data(), image.data() + off,
+                        g.weights_.size() * sizeof(double));
+            return g;
+        }
+        if (n == 0 && first == 0 && second == 0 && third == 0) return g;
+        if (index_bytes != static_cast<std::int32_t>(sizeof(IdxT)) ||
+            first % sizeof(typename AdjList<IdxT>::Offset) != 0 || second != nnz ||
+            third != nnz || first == 0) {
+            throw std::runtime_error("MoleculeGraph: a graph image of inconsistent sizes");
+        }
+        const std::uint64_t body = first + second * sizeof(IdxT) + third * sizeof(double);
+        if (image.size() != kImageHeaderBytes + body) {
+            throw std::runtime_error("MoleculeGraph: a graph image of inconsistent sizes");
+        }
+        g.plain_.indptr.resize(static_cast<std::size_t>(
+            first / sizeof(typename AdjList<IdxT>::Offset)));
+        g.plain_.indices.resize(static_cast<std::size_t>(second));
+        g.plain_.weights.resize(static_cast<std::size_t>(third));
+        if (g.plain_.indptr.size() != static_cast<std::size_t>(n) + 1) {
+            throw std::runtime_error("MoleculeGraph: a graph image of inconsistent sizes");
+        }
+        std::memcpy(g.plain_.indptr.data(), image.data() + off, static_cast<std::size_t>(first));
+        off += static_cast<std::size_t>(first);
+        std::memcpy(g.plain_.indices.data(), image.data() + off,
+                    static_cast<std::size_t>(second) * sizeof(IdxT));
+        off += static_cast<std::size_t>(second) * sizeof(IdxT);
+        std::memcpy(g.plain_.weights.data(), image.data() + off,
+                    static_cast<std::size_t>(third) * sizeof(double));
+        return g;
+    }
+
     static constexpr std::int64_t kDeltaMax = 16383;
     static constexpr std::int64_t kDeltaEsc = -16384;
     static constexpr std::uint64_t kQEsc = 65535;
     static constexpr std::int64_t kByteRecordSize = 64;
     static constexpr std::int64_t kWideRecordSize = 208;
     static constexpr std::uint64_t kLongFlag = 0x80;
+    /// The graph image (serialize/deserialize) of a scratch cache.
+    static constexpr std::size_t kImageHeaderBytes = 96;
+    static constexpr char kImageMagic[8] = {'B', 'M', 'G', 'R', 'I', 'M', 'G', '\0'};
+    static constexpr std::int32_t kImageVersion = 1;
 
     /// Entry codec, exposed for the long-delta unit test. Writes 1 word for a
     /// short delta or 5 for an escape and returns the number of words.
