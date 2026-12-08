@@ -758,50 +758,6 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
 // The piece's files from the fragments
 // ============================================================================
 
-/// A buffered stream of the int32 stitch labels of one chunk. `fingerprint`
-/// (when non-zero) must be the stitch the file was written by.
-class FinStream {
-public:
-    explicit FinStream(const std::string& path, std::uint64_t fingerprint = 0) {
-        in_.open(path, std::ios::binary);
-        if (!in_) throw std::runtime_error("chunk finalize: no '" + path + "'");
-        // The label header (see chunk_stitch.cpp): magic, version, count, the
-        // stitch fingerprint.
-        std::array<char, 32> header{};
-        in_.read(header.data(), static_cast<std::streamsize>(header.size()));
-        static constexpr char kMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'L',
-                                            'A', 'B', 'E', 'L', '\0'};
-        std::uint64_t file_fingerprint = 0;
-        std::memcpy(&file_fingerprint, header.data() + 24, sizeof(file_fingerprint));
-        if (!in_ || std::memcmp(header.data(), kMagic, sizeof(kMagic)) != 0) {
-            throw std::runtime_error("chunk finalize: '" + path + "' is not a label file");
-        }
-        if (fingerprint != 0 && file_fingerprint != fingerprint) {
-            throw std::runtime_error("chunk finalize: '" + path + "' belongs to another stitch");
-        }
-        buffer_.resize(kBlock);
-    }
-    std::int32_t next() {
-        if (at_ >= size_) fill();
-        return buffer_[at_++];
-    }
-
-private:
-    void fill() {
-        in_.read(reinterpret_cast<char*>(buffer_.data()),
-                 static_cast<std::streamsize>(buffer_.size() * sizeof(std::int32_t)));
-        size_ = static_cast<std::size_t>(in_.gcount()) / sizeof(std::int32_t);
-        at_ = 0;
-        if (size_ == 0) throw std::runtime_error("chunk finalize: a .fin file is truncated");
-    }
-
-    static constexpr std::size_t kBlock = 1 << 18;
-    std::ifstream in_;
-    std::vector<std::int32_t> buffer_;
-    std::size_t at_ = 0;
-    std::size_t size_ = 0;
-};
-
 /// A buffered stream of the int32 genes of one `chunk-<id>.gene` file: the
 /// store's gene column in the store's row order.
 class GeneStream {
@@ -865,7 +821,7 @@ public:
             s.rows = std::make_unique<ChunkRowStream>(
                 (fs::path(dir) / ("chunk-" + std::to_string(id) + ".mol")).string());
             s.seg = std::make_unique<ChunkSegMoleculeStream>(chunk_seg_path(dir, id));
-            s.fin = std::make_unique<FinStream>(chunk_fin_path(dir, id));
+            s.fin = std::make_unique<ChunkFinStream>(chunk_fin_path(dir, id));
             if (!advance(s)) continue;
             heap_.push(HeapItem{s.rows->row().input_row, static_cast<int>(streams_.size())});
             streams_.push_back(std::move(s));
@@ -898,7 +854,7 @@ private:
         int chunk_id = 0;
         std::unique_ptr<ChunkRowStream> rows;
         std::unique_ptr<ChunkSegMoleculeStream> seg;
-        std::unique_ptr<FinStream> fin;
+        std::unique_ptr<ChunkFinStream> fin;
         std::int32_t cell = 0;
     };
     struct HeapItem {
@@ -1433,7 +1389,7 @@ private:
             // size of the chunk's non-zeros, not of a hash table over them.
             std::vector<std::vector<std::pair<std::int32_t, float>>> counts(
                 static_cast<std::size_t>(range.n_cells));
-            FinStream fin(chunk_fin_path(dir_, range.chunk_id), stitch_fingerprint_);
+            ChunkFinStream fin(chunk_fin_path(dir_, range.chunk_id), stitch_fingerprint_);
             // The gene column of the store, not the whole 49 B record: this
             // rebuild needs nothing else from it.
             GeneStream genes(chunk_gene_path(dir_, range.chunk_id));

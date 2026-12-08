@@ -138,7 +138,10 @@ struct PieceWideStageModel {
 inline constexpr std::array<PieceWideStageModel, 8> kPieceWideStageModels = {{
     // stage, floor, base, per piece row, per cell, per gene^2
     {"store", 2.40 * kChunkModelGiB, 0.10 * kChunkModelGiB, 2.0, 0.0},
-    {"report", 0.00 * kChunkModelGiB, 0.15 * kChunkModelGiB, 380.0, 400.0},
+    // The report's base holds its fixed block and the inset windows' complete
+    // molecules (every inset draws all of them, at most 400 k rows per window;
+    // 9 windows of positions, colours and a spatial index are under 0.15 GiB).
+    {"report", 0.00 * kChunkModelGiB, 0.30 * kChunkModelGiB, 380.0, 400.0},
     {"stitch", 0.80 * kChunkModelGiB, 0.10 * kChunkModelGiB, 2.0, 300.0},
     {"cell stats", 0.75 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 900.0},
     {"count matrices", 1.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 700.0},

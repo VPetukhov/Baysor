@@ -2728,6 +2728,7 @@ static int run_chunked_run(
                 c.cell_offset = offset;
                 c.cell_stats = run.paths.cell_stats;
                 c.polygons_2d = run.paths.polygons_2d;
+                c.molecules = run.paths.segmented_df;
                 c.qc = run.qc;
                 ri.components.push_back(std::move(c));
                 offset += run.summary.max_cell_label;

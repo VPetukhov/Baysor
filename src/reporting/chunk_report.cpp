@@ -17,6 +17,7 @@
 #include <arrow/io/api.h>
 #include <nlohmann/json.hpp>
 #include <parquet/arrow/reader.h>
+#include <parquet/statistics.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
@@ -32,6 +33,7 @@
 #include <set>
 #include <stdexcept>
 #include <unordered_map>
+#include <string_view>
 #include <utility>
 
 namespace baysor {
@@ -444,6 +446,316 @@ std::size_t read_chunk_outlines_in_windows(const std::string& path, const std::v
             std::move(m);
         ++kept;
     }
+    return kept;
+}
+
+namespace {
+
+/// The per-window bookkeeping shared by the chunk-store and molecule-table
+/// readers: window membership (the exact window counts, the widened one
+/// draws), the caps and the per-window composition counters.
+class InsetWindowAccumulator {
+public:
+    InsetWindowAccumulator(const std::vector<BBox>& windows, const std::vector<BBox>& drawn,
+                           const ChunkInsetMoleculeOptions& options, InsetMolecules* out)
+        : windows_(windows), drawn_(drawn), options_(options), out_(out) {}
+
+    /// Add one core molecule of the piece; `gene` and `cluster` are the
+    /// report's 1-based ids (0 = none), `ncv` the packed NCV colour.
+    std::size_t rows() const { return out_->x.size(); }
+
+    void add(double x, double y, int gene, int cluster, bool noise, std::uint32_t ncv) {
+        for (std::size_t wi = 0; wi < windows_.size(); ++wi) {
+            const BBox& w = windows_[wi];
+            const bool exact = x >= w.xmin && x <= w.xmax && y >= w.ymin && y <= w.ymax;
+            if (!exact) {
+                const BBox& d = drawn_[wi];
+                if (x < d.xmin || x > d.xmax || y < d.ymin || y > d.ymax) continue;
+            }
+            if (exact) {
+                InsetWindowStats& st = out_->windows[wi];
+                ++st.molecules;
+                if (gene >= 1 && gene <= options_.n_report_genes) {
+                    ++st.gene_counts[static_cast<std::size_t>(gene - 1)];
+                }
+                if (noise) ++st.noise;
+                if (cluster >= 1 && cluster <= options_.n_clusters) {
+                    ++st.cluster_counts[static_cast<std::size_t>(cluster - 1)];
+                }
+                if (st.drawn >= options_.window_cap) continue;
+                ++st.drawn;
+            }
+            out_->x.push_back(x);
+            out_->y.push_back(y);
+            if (options_.want_ncv) out_->ncv_rgb.push_back(ncv);
+            if (options_.want_clusters) {
+                out_->cluster_rgb.push_back(
+                    (noise || cluster <= 0)
+                        ? pack_rgb(Rgb{160, 160, 160})
+                        : pack_rgb(categorical_color(cluster - 1)));
+            }
+        }
+    }
+
+private:
+    const std::vector<BBox>& windows_;
+    const std::vector<BBox>& drawn_;
+    const ChunkInsetMoleculeOptions& options_;
+    InsetMolecules* out_;
+};
+
+void init_inset_molecules(const std::vector<BBox>& windows,
+                          const ChunkInsetMoleculeOptions& options, InsetMolecules* out) {
+    out->x.clear();
+    out->y.clear();
+    out->ncv_rgb.clear();
+    out->cluster_rgb.clear();
+    out->windows.assign(windows.size(), InsetWindowStats{});
+    for (auto& s : out->windows) {
+        s.gene_counts.assign(static_cast<std::size_t>(std::max(0, options.n_report_genes)), 0);
+        s.cluster_counts.assign(static_cast<std::size_t>(std::max(0, options.n_clusters)), 0);
+    }
+}
+
+bool chunk_meets_windows(const ChunkStoreChunk& chunk, const std::vector<BBox>& drawn) {
+    for (const auto& w : drawn) {
+        if (chunk.x_max < w.xmin || chunk.x_min > w.xmax || chunk.y_max < w.ymin ||
+            chunk.y_min > w.ymax) {
+            continue;
+        }
+        return true;
+    }
+    return false;
+}
+
+/// The chunk store's rows of one piece (or of every piece for `component < 0`):
+/// the store is the fallback when the piece has no readable molecule table.
+std::size_t read_store_insets(const std::string& dir, const ChunkStoreMeta& meta, int component,
+                              const std::vector<BBox>& windows, const std::vector<BBox>& drawn,
+                              const ChunkInsetMoleculeOptions& options, InsetMolecules* out,
+                              InsetWindowAccumulator* acc) {
+    std::size_t kept = 0;
+    for (const auto& chunk : meta.chunks) {
+        if (component >= 0 && chunk.component != component) continue;
+        if (!chunk_meets_windows(chunk, drawn)) continue;
+        const std::int64_t n_rows = chunk.core_rows + chunk.halo_rows;
+        ChunkRowStream rows((fs::path(dir) / ("chunk-" + std::to_string(chunk.id) + ".mol")).string());
+        ChunkSegMoleculeStream seg(chunk_seg_path(dir, chunk.id));
+        ChunkFinStream fin(chunk_fin_path(dir, chunk.id));
+        std::int64_t i = 0;
+        while (rows.next()) {
+            if (!seg.next()) throw std::runtime_error("chunk report: a .seg file is truncated");
+            const std::int32_t cell = fin.next();
+            const ChunkStoreRow& row = rows.row();
+            const ChunkSegMolecule& mol = seg.row();
+            if (row.core) {
+                const int gene = options.gene_of ? options.gene_of(chunk.component, row.gene) : 0;
+                const std::size_t before = out->x.size();
+                acc->add(row.x, row.y, gene, mol.cluster, cell == 0,
+                         options.want_ncv ? ncv_rgb(mol.ncv_color) : 0);
+                kept += out->x.size() - before;
+            }
+            ++i;
+        }
+        if (i != n_rows) throw std::runtime_error("chunk report: a chunk store is truncated");
+    }
+    return kept;
+}
+
+std::uint32_t ncv_hex(std::string_view s) {
+    if (s.size() < 7 || s[0] != '#') return 0;
+    std::array<char, 7> hex{};
+    std::memcpy(hex.data(), s.data(), 7);
+    return ncv_rgb(hex);
+}
+
+/// A string column as UTF-8: parquet may return it dictionary-encoded.
+std::shared_ptr<arrow::Array> utf8_column(const std::shared_ptr<arrow::Array>& a) {
+    if (a->type_id() == arrow::Type::STRING) return a;
+    auto cast = arrow::compute::Cast(*a, arrow::utf8());
+    if (!cast.ok()) {
+        throw std::runtime_error("chunk report: a string column cannot be read as UTF-8: " +
+                                 cast.status().ToString());
+    }
+    return *cast;
+}
+
+/// The piece's final molecule table: only the row groups whose x/y statistics
+/// meet one of the drawn windows are read. This is the fast path of the inset
+/// rows; the row groups of a Baysor molecule table are spatially compact
+/// (Morton order), so a 40 um window touches one or two of them.
+std::size_t read_table_insets(const std::string& path, const std::vector<BBox>& drawn,
+                              const ChunkInsetMoleculeOptions& options,
+                              InsetWindowAccumulator* acc) {
+    auto input = arrow::io::ReadableFile::Open(path);
+    if (!input.ok()) throw std::runtime_error("cannot open the table");
+    parquet::arrow::FileReaderBuilder builder;
+    if (!builder.Open(input.ValueOrDie()).ok()) {
+        throw std::runtime_error("cannot open the parquet reader");
+    }
+    // No coalesced pre-buffering: it would hold every selected row group's
+    // column chunks at once (hundreds of MiB for a whole slide) next to the
+    // report's rasters.
+    parquet::ArrowReaderProperties properties;
+    properties.set_pre_buffer(false);
+    builder.properties(properties);
+    auto reader = builder.Build();
+    if (!reader.ok()) throw std::runtime_error("cannot read the parquet footer");
+    const std::shared_ptr<parquet::FileMetaData> md = (*reader)->parquet_reader()->metadata();
+    const parquet::SchemaDescriptor* schema = md->schema();
+
+    enum Role { kX, kY, kGene, kCluster, kNcv, kNoise };
+    std::vector<int> indices, roles;
+    auto add = [&](const char* name, int role) {
+        for (int c = 0; c < schema->num_columns(); ++c) {
+            if (schema->Column(c)->name() == name) {
+                indices.push_back(c);
+                roles.push_back(role);
+                return;
+            }
+        }
+    };
+    add("x", kX);
+    add("y", kY);
+    if (options.gene_of_name) add("gene", kGene);
+    if (options.n_clusters > 0 || options.want_clusters) add("cluster", kCluster);
+    if (options.want_ncv) add("ncv_color", kNcv);
+    add("is_noise", kNoise);
+    auto role_index = [&](int role) {
+        for (std::size_t k = 0; k < roles.size(); ++k) {
+            if (roles[k] == role) return static_cast<int>(k);
+        }
+        return -1;
+    };
+    const int at_x = role_index(kX), at_y = role_index(kY);
+    if (at_x < 0 || at_y < 0) throw std::runtime_error("the table has no x/y columns");
+    const int col_x = indices[static_cast<std::size_t>(at_x)];
+    const int col_y = indices[static_cast<std::size_t>(at_y)];
+
+    // Row groups by the x/y statistics of their columns; a group without
+    // statistics is read.
+    std::vector<int> groups;
+    for (int g = 0; g < md->num_row_groups(); ++g) {
+        const std::unique_ptr<parquet::RowGroupMetaData> rg = md->RowGroup(g);
+        if (!rg || rg->num_columns() <= std::max(col_x, col_y)) {
+            groups.push_back(g);
+            continue;
+        }
+        const auto x_chunk = rg->ColumnChunk(col_x);
+        const auto y_chunk = rg->ColumnChunk(col_y);
+        const auto* sx = dynamic_cast<const parquet::DoubleStatistics*>(
+            x_chunk->statistics().get());
+        const auto* sy = dynamic_cast<const parquet::DoubleStatistics*>(
+            y_chunk->statistics().get());
+        if (!sx || !sy || !sx->HasMinMax() || !sy->HasMinMax()) {
+            groups.push_back(g);
+            continue;
+        }
+        for (const auto& w : drawn) {
+            if (sx->max() >= w.xmin && sx->min() <= w.xmax && sy->max() >= w.ymin &&
+                sy->min() <= w.ymax) {
+                groups.push_back(g);
+                break;
+            }
+        }
+    }
+    if (groups.empty()) return 0;
+    auto batches_result = (*reader)->GetRecordBatchReader(groups, indices);
+    if (!batches_result.ok()) throw std::runtime_error("cannot read the selected row groups");
+    std::unique_ptr<arrow::RecordBatchReader> batches = std::move(batches_result).ValueOrDie();
+
+    const int at_gene = role_index(kGene), at_cluster = role_index(kCluster);
+    const int at_ncv = role_index(kNcv), at_noise = role_index(kNoise);
+    std::size_t kept = 0;
+    std::shared_ptr<arrow::RecordBatch> batch;
+    while (true) {
+        const auto next = batches->Next();
+        if (!next.ok()) throw std::runtime_error("cannot read a batch of the table");
+        batch = *next;
+        if (!batch) break;
+        const std::int64_t n = batch->num_rows();
+        const auto* x = dynamic_cast<const arrow::DoubleArray*>(batch->column(at_x).get());
+        const auto* y = dynamic_cast<const arrow::DoubleArray*>(batch->column(at_y).get());
+        if (!x || !y) throw std::runtime_error("the table's x/y are not doubles");
+        std::shared_ptr<arrow::Array> gene_arr, ncv_arr, cluster_arr, noise_arr;
+        const arrow::StringArray* gene = nullptr;
+        const arrow::StringArray* ncv = nullptr;
+        if (at_gene >= 0) {
+            gene_arr = utf8_column(batch->column(at_gene));
+            gene = static_cast<const arrow::StringArray*>(gene_arr.get());
+        }
+        if (at_ncv >= 0) {
+            ncv_arr = utf8_column(batch->column(at_ncv));
+            ncv = static_cast<const arrow::StringArray*>(ncv_arr.get());
+        }
+        if (at_cluster >= 0) {
+            const auto& c = batch->column(at_cluster);
+            if (c->type_id() == arrow::Type::INT32) cluster_arr = c;
+            else {
+                auto cast = arrow::compute::Cast(*c, arrow::int32());
+                if (!cast.ok()) throw std::runtime_error("the cluster column cannot be read");
+                cluster_arr = *cast;
+            }
+        }
+        if (at_noise >= 0) {
+            const auto& b = batch->column(at_noise);
+            if (b->type_id() == arrow::Type::BOOL) noise_arr = b;
+            else {
+                auto cast = arrow::compute::Cast(*b, arrow::boolean());
+                if (!cast.ok()) throw std::runtime_error("the is_noise column cannot be read");
+                noise_arr = *cast;
+            }
+        }
+        for (std::int64_t i = 0; i < n; ++i) {
+            const std::int64_t ii = i;
+            const int g = gene ? options.gene_of_name(gene->GetString(ii)) : 0;
+            const int cluster = cluster_arr
+                ? static_cast<const arrow::Int32Array&>(*cluster_arr).Value(ii) : 0;
+            const bool noise = noise_arr
+                ? static_cast<const arrow::BooleanArray&>(*noise_arr).Value(ii) : false;
+            const std::size_t before = acc->rows();
+            acc->add(x->Value(ii), y->Value(ii), g, cluster, noise,
+                     ncv ? ncv_hex(ncv->GetString(ii)) : 0);
+            kept += acc->rows() - before;
+        }
+    }
+    return kept;
+}
+
+}  // namespace
+
+std::size_t read_inset_molecules(const std::string& dir, const ChunkStoreMeta& meta,
+                                 const std::vector<ChunkInsetMoleculeSource>& sources,
+                                 const std::vector<BBox>& windows,
+                                 const std::vector<BBox>& drawn,
+                                 const ChunkInsetMoleculeOptions& options,
+                                 InsetMolecules* out) {
+    init_inset_molecules(windows, options, out);
+    if (windows.empty() || drawn.size() != windows.size()) return 0;
+    InsetWindowAccumulator acc(windows, drawn, options, out);
+    std::size_t kept = 0;
+    for (const auto& source : sources) {
+        bool from_table = false;
+        const std::string ext = fs::path(source.molecules).extension().string();
+        if (ext == ".parquet" || ext == ".pq") {
+            try {
+                kept += read_table_insets(source.molecules, drawn, options, &acc);
+                from_table = true;
+            } catch (const std::exception& e) {
+                // The table is the run's own output; a store written next to
+                // it holds the same molecules and is the fallback.
+                spdlog::warn("Report insets: '{}' is not usable ({}); reading the chunk store "
+                             "instead.", source.molecules, e.what());
+            }
+        }
+        if (!from_table) {
+            kept += read_store_insets(dir, meta, source.component, windows, drawn, options, out,
+                                      &acc);
+        }
+    }
+    // The parquet reader leaves its decompression buffers in Arrow's pool; the
+    // report's rasters allocate next and would sit on them.
+    arrow::default_memory_pool()->ReleaseUnused();
     return kept;
 }
 
@@ -1229,13 +1541,14 @@ std::string split_section_html(const ChunkStoreMeta& meta, const ChunkedReportIn
         rows.push_back({"Run peak RSS", "<!--run-peak--> (the whole process, report included)"});
     }
     if (total_core > 0 && weight > 1.0 + 1e-9) {
-        std::snprintf(buf, sizeof buf, "%s of %s molecules (one in %.2f, weighted in the maps)",
+        std::snprintf(buf, sizeof buf, "%s of %s molecules (one in %.2f, weighted in the maps and charts; "
+                                    "the dataset insets draw every molecule of their windows)",
                       format_count(static_cast<std::int64_t>(sample_rows)).c_str(),
                       format_count(total_core).c_str(), weight);
         rows.push_back({"Report sample", buf});
     } else if (total_core > 0) {
         rows.push_back({"Report sample", "all " + format_count(total_core) +
-                                             " molecules (every chunk of this run kept all rows)"});
+                                             " molecules (every inset and map draws every molecule)"});
     }
     rows.push_back({"Convergence",
                     "one trace per chunk for the cell counts; the molecule-clustering chart is the "
@@ -1701,6 +2014,56 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     if (any_ac) ri.assignment_confidence = &ac;
     if (weight == 1.0 && !all_outlines.empty()) ri.polygons = &all_outlines;
     else if (ri_loader) ri.polygon_loader = std::move(ri_loader);
+    if (weight > 1.0 + 1e-9) {
+        // The insets of a sampled report draw every molecule of their windows:
+        // each piece's final molecule table is read again, keeping only the row
+        // groups (and rows) that meet a window (a few MB, bounded per window),
+        // while the maps and charts keep the sample.
+        ri.inset_molecule_loader = [&](const std::vector<BBox>& windows,
+                                       const std::vector<BBox>& drawn, InsetMolecules& out) {
+            std::unordered_map<std::string, int> gene_at;
+            for (std::size_t g = 0; g < global_genes.size(); ++g) {
+                gene_at.emplace(global_genes[g], static_cast<int>(g) + 1);
+            }
+            ChunkInsetMoleculeOptions opt;
+            opt.gene_of = [&gene_maps](int component, int gene) {
+                const auto& mapping = gene_maps[static_cast<std::size_t>(component)];
+                const auto it = mapping.find(gene - 1);
+                return it == mapping.end() ? 0 : it->second;
+            };
+            opt.gene_of_name = [&gene_at](const std::string& name) {
+                const auto it = gene_at.find(name);
+                return it == gene_at.end() ? 0 : it->second;
+            };
+            opt.n_report_genes = static_cast<int>(global_genes.size());
+            opt.n_clusters = n_clusters;
+            opt.want_ncv = any_ncv;
+            opt.want_clusters = any_cluster;
+            std::vector<ChunkInsetMoleculeSource> sources;
+            for (const auto& c : inputs.components) {
+                if (!offsets.empty() && offsets.find(c.component) == offsets.end()) continue;
+                sources.push_back({c.component, c.molecules});
+            }
+            const auto t_inset = clock::now();
+            const std::size_t rows = read_inset_molecules(inputs.scratch_dir, meta, sources,
+                                                          windows, drawn, opt, &out);
+            const double inset_seconds =
+                std::chrono::duration<double>(clock::now() - t_inset).count();
+            std::int64_t inside = 0;
+            std::size_t capped = 0;
+            for (const auto& s : out.windows) {
+                inside += s.molecules;
+                if (s.drawn < s.molecules) ++capped;
+            }
+            spdlog::info("Report insets: {} rows drawn for {} molecules in {} window(s){}, one in "
+                         "{:.2f} of the map sample ({:.1f} s).",
+                         format_count(static_cast<std::int64_t>(rows)), format_count(inside),
+                         windows.size(),
+                         capped > 0 ? " (" + std::to_string(capped) + " window(s) at the row cap)"
+                                    : std::string(),
+                         weight, inset_seconds);
+        };
+    }
     ri.cell_stats = &cell_stats;
     ri.cell_stat_names = &cell_names;
     if (!combined_trace.empty()) ri.n_components_trace = &combined_trace;

@@ -13,10 +13,13 @@
 #include <cstdlib>
 #include <iostream>
 #include <cstdint>
+#include <cstring>
+#include <fstream>
 #include <functional>
 #include <random>
 #include <map>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -28,6 +31,7 @@
 namespace {
 
 using namespace baysor;
+using baysor_test::TempDir;
 
 /// A synthetic problem: the cell tables of the chunks and the memberships of
 /// every molecule.
@@ -616,7 +620,34 @@ TEST(ChunkStitch, ManyVersionsGroupDeterministicallyAcrossThreadCounts) {
     EXPECT_EQ(expected_id, many.n_cells);
 }
 
-}  // namespace
+// The streaming label reader of the report's inset loader: the labels come
+// row by row, and a file of another stitch or a truncated one is refused.
+TEST(ChunkStitch, FinStreamReadsLabelsRowByRow) {
+    TempDir tmp("fin_stream");
+    const std::string path = tmp.file("chunk-1.fin");
+    const std::vector<std::int32_t> labels = {3, 0, 7, 7, 1, 0};
+    {
+        std::ofstream out(path, std::ios::binary);
+        ASSERT_TRUE(out);
+        const char magic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'L', 'A', 'B', 'E', 'L', '\0'};
+        const std::int32_t version = 1;
+        const std::int64_t count = static_cast<std::int64_t>(labels.size());
+        const std::uint64_t fingerprint = 42;
+        out.write(magic, sizeof magic);
+        out.write(reinterpret_cast<const char*>(&version), sizeof version);
+        out.write(reinterpret_cast<const char*>(&count), sizeof count);
+        out.write(reinterpret_cast<const char*>(&fingerprint), sizeof fingerprint);
+        out.write(reinterpret_cast<const char*>(labels.data()),
+                  static_cast<std::streamsize>(labels.size() * sizeof(std::int32_t)));
+    }
+    ChunkFinStream fin(path, 42);
+    EXPECT_EQ(fin.rows(), 6);
+    EXPECT_EQ(fin.fingerprint(), 42u);
+    for (std::int32_t want : labels) EXPECT_EQ(fin.next(), want);
+    EXPECT_THROW(fin.next(), std::runtime_error);  // no label past the last row
+    // A file of another stitch is refused when a fingerprint is given.
+    EXPECT_THROW(ChunkFinStream(path, 7), std::runtime_error);
+}
 
 // A microbenchmark of the version grouping, only with BAYSOR_STITCH_BENCH set:
 // the old group collection (the O(versions x groups) scan the stitcher used)
@@ -700,3 +731,5 @@ TEST(ChunkStitch, BenchmarkGroupsAtKidneyScale) {
               << n_groups << "); current stitch " << total << " versions " << new_seconds
               << " s (" << labeling.n_cells << " cells)" << std::endl;
 }
+
+}  // namespace

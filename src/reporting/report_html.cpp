@@ -847,18 +847,34 @@ std::string inset_gallery(const Context& c, const std::vector<Inset>& insets, co
 
     std::vector<Image8> images(n * keys.size());
     std::vector<std::string> poly(n);
+    // The insets draw the complete window rows of a sampled chunked report;
+    // every other view keeps the report's own (sampled) molecules.
+    const std::vector<double>& xs = c.inset_molecules ? c.inset_molecules->x : c.d.x;
+    const std::vector<double>& ys = c.inset_molecules ? c.inset_molecules->y : c.d.y;
+    const SpatialIndex& index = c.inset_molecules ? c.inset_index : c.index;
+    const std::vector<uint32_t>* ncv_rgb = c.inset_molecules ? &c.inset_molecules->ncv_rgb
+                                                            : &c.ncv_rgb;
+    const std::vector<uint32_t>* cluster_rgb = c.inset_molecules
+        ? &c.inset_molecules->cluster_rgb : &c.cluster_rgb;
+    if (ncv_rgb->size() != xs.size()) ncv_rgb = nullptr;
+    if (cluster_rgb->size() != xs.size()) cluster_rgb = nullptr;
+    std::vector<uint32_t> grey;
+    bool needs_grey = false;
+    for (const auto& key : keys) {
+        needs_grey = needs_grey || (key == "ncv" && !ncv_rgb) ||
+                     (key == "cluster" && !cluster_rgb) || key == "gene";
+    }
+    if (needs_grey) grey.assign(xs.size(), 0x303030);
     parallel_for(0, static_cast<std::int64_t>(n), 1, [&](std::int64_t qi) {
         const size_t q = static_cast<size_t>(qi);
         const RasterWindow& w = insets[q].win;
         const double pad = (c.inset_radius + 1) * w.um_per_px;
-        const auto ids = c.index.query(w.x0 - pad, w.y0 - pad, w.x1() + pad, w.y1() + pad);
+        const auto ids = index.query(w.x0 - pad, w.y0 - pad, w.x1() + pad, w.y1() + pad);
         for (size_t k = 0; k < keys.size(); ++k) {
-            if (keys[k] == "ncv") images[q * keys.size() + k] = render_molecules(w, c.d.x, c.d.y, c.ncv_rgb, ids, c.inset_radius);
-            else if (keys[k] == "cluster") images[q * keys.size() + k] = render_molecules(w, c.d.x, c.d.y, c.cluster_rgb, ids, c.inset_radius);
-            else {
-                std::vector<uint32_t> grey(c.d.n_molecules(), 0x303030);
-                images[q * keys.size() + k] = render_molecules(w, c.d.x, c.d.y, grey, ids, c.inset_radius);
-            }
+            const std::vector<uint32_t>* rgb = &grey;
+            if (keys[k] == "ncv" && ncv_rgb) rgb = ncv_rgb;
+            else if (keys[k] == "cluster" && cluster_rgb) rgb = cluster_rgb;
+            images[q * keys.size() + k] = render_molecules(w, xs, ys, *rgb, ids, c.inset_radius);
         }
         if (!c.polys.empty()) poly[q] = polygons_svg_path(c.polys, w);
     });

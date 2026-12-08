@@ -341,35 +341,69 @@ std::vector<Inset> plan_dataset_insets(const Context& c, int n_insets) {
     return out;
 }
 
-std::string window_composition_note(const Context& c, const RasterWindow& w) {
-    const auto ids = c.index.query(w.x0, w.y0, w.x1(), w.y1());
+std::string window_composition_note(const Context& c, const RasterWindow& w,
+                                    const InsetWindowStats* stats) {
     const int G = c.d.n_genes();
     std::vector<double> gw(G, 0.0), gg(G, 0.0);
     for (int gi : c.d.gene) if (gi >= 1 && gi <= G) gg[gi - 1] += 1;
     std::int64_t n_noise = 0;
     std::vector<std::int64_t> cl_cnt(static_cast<std::size_t>(c.n_clusters) + 1, 0);
-    for (std::int64_t i : ids) {
-        const std::int64_t gi = c.d.gene[static_cast<std::size_t>(i)];
-        if (gi >= 1 && gi <= G) gw[gi - 1] += 1;
-        if (c.has_assignment && (*c.in.assignment)[i] == 0) n_noise++;
-        if (c.has_clusters) {
-            const int k = (*c.in.molecule_clusters)[i];
-            if (k >= 0 && k <= c.n_clusters) cl_cnt[k]++;
+    std::int64_t nw = 0;
+    if (stats) {
+        // The complete window rows: the counts are exact, not a scaled sample.
+        nw = stats->molecules;
+        for (int g = 0; g < G && g < static_cast<int>(stats->gene_counts.size()); ++g) {
+            gw[static_cast<std::size_t>(g)] = static_cast<double>(stats->gene_counts[static_cast<std::size_t>(g)]);
+        }
+        n_noise = stats->noise;
+        for (int k = 1; k <= c.n_clusters && k <= static_cast<int>(stats->cluster_counts.size()); ++k) {
+            cl_cnt[static_cast<std::size_t>(k)] = stats->cluster_counts[static_cast<std::size_t>(k - 1)];
+        }
+    } else {
+        const auto ids = c.index.query(w.x0, w.y0, w.x1(), w.y1());
+        nw = static_cast<std::int64_t>(ids.size());
+        for (std::int64_t i : ids) {
+            const std::int64_t gi = c.d.gene[static_cast<std::size_t>(i)];
+            if (gi >= 1 && gi <= G) gw[static_cast<std::size_t>(gi - 1)] += 1;
+            if (c.has_assignment && (*c.in.assignment)[i] == 0) n_noise++;
+            if (c.has_clusters) {
+                const int k = (*c.in.molecule_clusters)[i];
+                if (k >= 0 && k <= c.n_clusters) cl_cnt[static_cast<std::size_t>(k)]++;
+            }
         }
     }
-    const double nw = static_cast<double>(ids.size()), ng = static_cast<double>(c.d.n_molecules());
-    const double nw_real = nw * (c.molecule_weight > 0 ? c.molecule_weight : 1.0);
+    const double weight = c.molecule_weight > 0 ? c.molecule_weight : 1.0;
+    const double nw_real = static_cast<double>(nw) * (stats ? 1.0 : weight);
+    // The background of the enrichment is the report's own sample, scaled to the
+    // run when the window rows are the complete ones (their counts are exact).
+    const double ng = stats
+        ? static_cast<double>(c.total_molecules > 0 ? c.total_molecules
+                                                   : static_cast<std::int64_t>(c.d.n_molecules() * weight))
+        : static_cast<double>(c.d.n_molecules());
+    if (stats) {
+        for (double& v : gg) v *= weight;
+    }
+    // The enrichment needs support: ten sample rows, i.e. ten times the
+    // report weight in the complete window rows of a sampled report.
+    const double min_gene_count = stats ? 10.0 * weight : 10.0;
     std::vector<std::pair<double, int>> enr;
     for (int k = 0; k < G; ++k) {
-        if (gw[k] < 10) continue;
-        const double r = ((gw[k] + 1) / (nw + G)) / ((gg[k] + 1) / (ng + G));
+        if (gw[static_cast<std::size_t>(k)] < min_gene_count) continue;
+        const double r = ((gw[static_cast<std::size_t>(k)] + 1) / (nw + G)) /
+                         ((gg[static_cast<std::size_t>(k)] + 1) / (ng + G));
         if (r > 1.5) enr.push_back({-r, k});
     }
     std::sort(enr.begin(), enr.end());
     std::string s;
     char buf[200];
-    std::snprintf(buf, sizeof buf, "%s molecules", format_number(nw_real).c_str());
-    s += buf;
+    if (stats && stats->drawn < stats->molecules) {
+        // The count is exact (thousands separators, no 3-significant-digit
+        // rounding), so the caption can be compared with the molecule table.
+        s = count_text(static_cast<long long>(stats->drawn)) + " of " +
+            count_text(static_cast<long long>(stats->molecules)) + " molecules drawn";
+    } else {
+        s = count_text(static_cast<long long>(std::llround(nw_real))) + " molecules";
+    }
     if (c.has_assignment && nw > 0) {
         std::snprintf(buf, sizeof buf, " · noise %.0f%%", 100.0 * n_noise / nw);
         s += buf;
@@ -402,6 +436,14 @@ std::string window_composition_note(const Context& c, const RasterWindow& w) {
         }
     }
     return s;
+}
+
+void refresh_inset_details(const Context& c, std::vector<Inset>& insets) {
+    if (!c.inset_molecules || c.inset_molecules->windows.size() != insets.size()) return;
+    for (std::size_t i = 0; i < insets.size(); ++i) {
+        insets[i].detail =
+            window_composition_note(c, insets[i].win, &c.inset_molecules->windows[i]);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -604,15 +646,39 @@ ReportOutputs generate_reports(const ReportInputs& inputs, bool with_segmentatio
     // dataset insets (the gallery was folded away), its overview and maps draw
     // no outlines. A chunked run streams the sidecar files of its chunks; a
     // monolith passes `inputs.polygons`.
+    std::vector<BBox> windows;
+    windows.reserve(insets.size());
+    for (const auto& in : insets) {
+        windows.push_back(BBox{in.win.x0, in.win.y0, in.win.x1(), in.win.y1()});
+    }
     if (inputs.polygon_loader) {
-        std::vector<BBox> windows;
-        windows.reserve(insets.size());
-        for (const auto& in : insets) {
-            windows.push_back(BBox{in.win.x0, in.win.y0, in.win.x1(), in.win.y1()});
-        }
         PolygonCollection outlines;
         inputs.polygon_loader(windows, outlines);
         c.polys = make_polygon_set(outlines);
+    }
+
+    // A sampled chunked report draws every molecule of its inset windows,
+    // streamed from its molecule table, although the maps and charts keep the
+    // sample. The rows reach a little beyond each window (the disc radius), so
+    // that a dot on the edge is drawn whole; the captions count the rows
+    // inside the window itself.
+    InsetMolecules inset_molecules;
+    if (inputs.inset_molecule_loader && !windows.empty()) {
+        std::vector<BBox> drawn;
+        drawn.reserve(windows.size());
+        for (std::size_t i = 0; i < windows.size(); ++i) {
+            const double pad = (c.inset_radius + 1) * insets[i].win.um_per_px;
+            drawn.push_back(BBox{windows[i].xmin - pad, windows[i].ymin - pad,
+                                 windows[i].xmax + pad, windows[i].ymax + pad});
+        }
+        inputs.inset_molecule_loader(windows, drawn, inset_molecules);
+        c.inset_molecules = &inset_molecules;
+        const BBox inset_box = points_bbox(inset_molecules.x, inset_molecules.y);
+        const double inset_area = std::max(1.0, inset_box.width()) *
+                                  std::max(1.0, inset_box.height());
+        c.inset_index = SpatialIndex(inset_molecules.x, inset_molecules.y,
+                                     std::clamp(std::sqrt(inset_area / 40000.0), 5.0, 200.0));
+        report::refresh_inset_details(c, insets);
     }
 
     if (!inputs.stains.empty()) {

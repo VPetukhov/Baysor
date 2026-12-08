@@ -96,6 +96,15 @@ All notable changes to the C++ line of Baysor are documented here.
   *Number of cells* chart sums the per-chunk traces. The report stage's own
   peak RSS is logged. The pixel budgets, the size bound and the mobile layout
   are unchanged.
+- The dataset insets of a sampled chunked report now draw every molecule of
+their windows. The windows are still chosen from the sample, but once they are
+known the report streams the chunks that meet them again and keeps only the
+rows inside (and the rows within one disc radius of the edge), so a one-in-K
+sample no longer leaves the insets sparse. The extra rows are bounded at
+400 000 per window (a denser window's caption says "N of M molecules drawn")
+and the report model's fixed block grows by 0.15 GiB to hold them; the map,
+chart and NCV-manifold sample is unchanged. A monolith and a one-chunk piece
+already drew every molecule, and their reports are unchanged.
 - The chunks of a piece now start from the monolith's initial cells. The fits
   select the piece's initial cell centres exactly as `cell_centers_uniformly()`
   does on the whole piece — the molecules with confidence ≥ 0.25 sorted by

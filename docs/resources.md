@@ -534,7 +534,10 @@ cost` rows (the measured 380 B per sample row and ~0.4 kB per cell of the
 streamed cell table and inset outlines), and the outlines are read only for the
 cells that fall into the report's inset windows — a piece with 1.85 M cells
 never materialises their polygons (that alone was 7.8 GiB of the kidney's
-9.87 GiB report). The report's NCV manifold always gets its 20 000 UMAP sample
+9.87 GiB report). The report's 0.30 GiB base holds its fixed block and the
+inset windows' complete molecules: every dataset inset draws all molecules of
+its window (the maps keep the sample), at most 400 k rows per window, so the
+block stays under 0.15 GiB for the default nine insets. The report's NCV manifold always gets its 20 000 UMAP sample
 molecules: they are forced into the sample even when the one-in-K stride skips
 their row.
 
@@ -569,7 +572,7 @@ chunk  component  core molecules  halo molecules  initial cells  predicted peak 
  1  1  586,471  313,175  4,849  1.78 GiB  NCV fit
  2  1  472,481  464,686  5,051  1.78 GiB  NCV fit
  ...
-Piece-wide stages (chunk peak aside): store 2.50 GiB; report 1.09 GiB; stitch
+Piece-wide stages (chunk peak aside): store 2.50 GiB; report 1.24 GiB; stitch
   933 MiB; cell stats 1.07 GiB; count matrices 1.82 GiB; molecule table
   1.62 GiB; polygons 1.73 GiB; merge: pieces 1.82 GiB (binding: store).
 ```

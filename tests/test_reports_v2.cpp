@@ -21,6 +21,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <random>
@@ -1521,6 +1522,158 @@ TEST(Reports, QcHasNoInsetsButDatasetOverviewKeepsLinkedInsets) {
     EXPECT_EQ(spots, insets);
     EXPECT_LT(ds.find("id=\"ds-overview\""), ds.find("id=\"ds-insets\""));
     EXPECT_LT(ds.find("id=\"ds-insets\""), ds.find("id=\"ds-clusters\""));
+}
+
+// The caption's exact count: thousands separators, no 3-digit rounding.
+std::string thousands(long long v) {
+    std::string s = std::to_string(v);
+    for (int i = static_cast<int>(s.size()) - 3; i > 0; i -= 3) {
+        s.insert(static_cast<std::size_t>(i), ",");
+    }
+    return s;
+}
+
+/// The label and detail of the first dataset inset in `ds`.
+std::pair<std::string, std::string> first_inset_caption(const std::string& ds) {
+    const size_t fig = ds.find("<figure class=\"inset\"");
+    if (fig == std::string::npos) return {};
+    const size_t cap = ds.find("<span class=\"cap\">", fig);
+    if (cap == std::string::npos) return {};
+    const size_t from = cap + std::string("<span class=\"cap\">").size();
+    const size_t end = ds.find("</span>", from);
+    if (end == std::string::npos) return {};
+    const std::string text = ds.substr(from, end - from);
+    const size_t sep = text.find(" \xc2\xb7 ");
+    if (sep == std::string::npos) return {text, {}};
+    return {text.substr(0, sep), text.substr(sep + 4)};
+}
+
+// A monolith draws every molecule of an inset: the caption counts the molecules
+// of its window, not a weighted fraction.
+TEST(Reports, MonolithInsetCaptionCountsTheWindow) {
+    const Synthetic s = make_synthetic(true, 7, 400, 300);
+    // The exact windows (the caption prints them rounded to whole um).
+    std::vector<baysor::BBox> windows;
+    auto recorder = run_inputs(s);
+    recorder.inset_molecule_loader = [&](const std::vector<baysor::BBox>& w,
+                                         const std::vector<baysor::BBox>&,
+                                         baysor::InsetMolecules&) { windows = w; };
+    (void)baysor::generate_reports(recorder, true);
+    ASSERT_FALSE(windows.empty());
+    const auto out = baysor::generate_reports(run_inputs(s), true);
+    const auto [label, detail] = first_inset_caption(report_tab(out.html, "tab-dataset"));
+    ASSERT_FALSE(label.empty());
+    const baysor::BBox& w = windows.front();
+    std::int64_t inside = 0;
+    for (int i = 0; i < s.data.n_molecules(); ++i) {
+        const double x = s.data.x[static_cast<std::size_t>(i)];
+        const double y = s.data.y[static_cast<std::size_t>(i)];
+        if (x >= w.xmin && x <= w.xmax && y >= w.ymin && y <= w.ymax) ++inside;
+    }
+    ASSERT_GT(inside, 0);
+    EXPECT_NE(detail.find(thousands(inside) + " molecules"),
+              std::string::npos)
+        << label << " | " << detail;
+}
+
+// A sampled report draws every molecule of its inset windows: the loader's
+// rows replace the sample in the insets, and the captions count the complete
+// windows (not the sample scaled by the weight).
+TEST(Reports, SampledInsetsUseTheCompleteWindowRows) {
+    const Synthetic s = make_synthetic(true, 7, 400, 300);
+    auto in = run_inputs(s);
+    in.molecule_weight = 10.0;
+    in.total_molecules = static_cast<std::int64_t>(s.data.n_molecules()) * 10;
+    std::vector<baysor::BBox> exact, padded;
+    std::size_t rows_returned = 0;
+    int calls = 0;
+    in.inset_molecule_loader = [&](const std::vector<baysor::BBox>& windows,
+                                   const std::vector<baysor::BBox>& drawn,
+                                   baysor::InsetMolecules& out) {
+        ++calls;
+        exact = windows;
+        padded = drawn;
+        out.windows.resize(windows.size());
+        for (std::size_t wi = 0; wi < windows.size(); ++wi) {
+            baysor::InsetWindowStats& st = out.windows[wi];
+            st.gene_counts.assign(static_cast<std::size_t>(s.data.n_genes()), 0);
+            st.cluster_counts.assign(16, 0);
+            const baysor::BBox& w = windows[wi];
+            for (int i = 0; i < s.data.n_molecules(); ++i) {
+                const double x = s.data.x[static_cast<std::size_t>(i)];
+                const double y = s.data.y[static_cast<std::size_t>(i)];
+                if (x < w.xmin || x > w.xmax || y < w.ymin || y > w.ymax) continue;
+                ++st.molecules;
+                ++st.drawn;
+                const int g = s.data.gene[static_cast<std::size_t>(i)];
+                if (g >= 1 && g <= s.data.n_genes()) ++st.gene_counts[static_cast<std::size_t>(g - 1)];
+                if (s.assignment[static_cast<std::size_t>(i)] == 0) ++st.noise;
+                const int k = s.clusters[static_cast<std::size_t>(i)];
+                if (k >= 1 && k <= 16) ++st.cluster_counts[static_cast<std::size_t>(k - 1)];
+                out.x.push_back(x);
+                out.y.push_back(y);
+                out.ncv_rgb.push_back(0x808080);
+                out.cluster_rgb.push_back(0x808080);
+            }
+        }
+        rows_returned = out.x.size();
+    };
+    const auto out = baysor::generate_reports(in, true);
+    ASSERT_EQ(calls, 1);
+    ASSERT_FALSE(exact.empty());
+    ASSERT_EQ(exact.size(), padded.size());
+    EXPECT_GT(rows_returned, 0u);
+    for (std::size_t i = 0; i < exact.size(); ++i) {
+        // The drawing window is the window plus a disc radius.
+        EXPECT_LE(padded[i].xmin, exact[i].xmin);
+        EXPECT_GE(padded[i].xmax, exact[i].xmax);
+        EXPECT_LE(padded[i].ymin, exact[i].ymin);
+        EXPECT_GE(padded[i].ymax, exact[i].ymax);
+    }
+    const std::string ds = report_tab(out.html, "tab-dataset");
+    for (const auto& w : exact) {
+        std::int64_t inside = 0;
+        for (int i = 0; i < s.data.n_molecules(); ++i) {
+            const double x = s.data.x[static_cast<std::size_t>(i)];
+            const double y = s.data.y[static_cast<std::size_t>(i)];
+            if (x >= w.xmin && x <= w.xmax && y >= w.ymin && y <= w.ymax) ++inside;
+        }
+        ASSERT_GT(inside, 0);
+        EXPECT_NE(ds.find(thousands(inside) + " molecules"),
+                  std::string::npos)
+            << "the caption of a " << inside << "-molecule window is missing";
+    }
+}
+
+// A window above the per-window cap says how many of its molecules it draws.
+TEST(Reports, CappedInsetCaptionSaysHowManyAreDrawn) {
+    const Synthetic s = make_synthetic();
+    auto in = run_inputs(s);
+    in.molecule_weight = 10.0;
+    in.total_molecules = static_cast<std::int64_t>(s.data.n_molecules()) * 10;
+    bool first = true;
+    in.inset_molecule_loader = [&](const std::vector<baysor::BBox>& windows,
+                                   const std::vector<baysor::BBox>&, baysor::InsetMolecules& out) {
+        out.windows.resize(windows.size());
+        for (auto& st : out.windows) {
+            st.molecules = 4321;
+            st.drawn = first ? 300 : 4321;
+            st.noise = 0;
+            st.gene_counts.assign(static_cast<std::size_t>(s.data.n_genes()), 0);
+            st.cluster_counts.assign(16, 0);
+            first = false;
+        }
+        for (int i = 0; i < 300; ++i) {
+            out.x.push_back(s.data.x[static_cast<std::size_t>(i)]);
+            out.y.push_back(s.data.y[static_cast<std::size_t>(i)]);
+            out.ncv_rgb.push_back(0x808080);
+            out.cluster_rgb.push_back(0x808080);
+        }
+    };
+    const auto out = baysor::generate_reports(in, true);
+    const std::string ds = report_tab(out.html, "tab-dataset");
+    EXPECT_NE(ds.find("300 of " + thousands(4321) + " molecules drawn"), std::string::npos) << ds.substr(0, 200);
+    EXPECT_NE(ds.find(thousands(4321) + " molecules"), std::string::npos);
 }
 
 // Report text links the documentation instead of printing a raw URL.

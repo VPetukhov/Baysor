@@ -768,6 +768,46 @@ std::vector<std::int32_t> read_chunk_map(const std::string& dir, int chunk_id, i
     return values;
 }
 
+ChunkFinStream::ChunkFinStream(const std::string& path, std::uint64_t fingerprint) {
+    in_.open(path, std::ios::binary);
+    if (!in_) throw std::runtime_error("chunk stitch: no '" + path + "'");
+    std::array<char, kLabelHeaderBytes> header{};
+    in_.read(header.data(), static_cast<std::streamsize>(header.size()));
+    if (!in_ || std::memcmp(header.data(), kLabelMagic, sizeof(kLabelMagic)) != 0) {
+        throw std::runtime_error("chunk stitch: '" + path + "' is not a label file");
+    }
+    LabelHeader h;
+    std::size_t off = sizeof(kLabelMagic);
+    std::memcpy(&h.version, header.data() + off, sizeof(h.version)); off += 4;
+    std::memcpy(&h.count, header.data() + off, sizeof(h.count)); off += 8;
+    std::memcpy(&h.fingerprint, header.data() + off, sizeof(h.fingerprint)); off += 8;
+    if (h.version != kStitchVersion) {
+        throw std::runtime_error("chunk stitch: '" + path + "' has another format version");
+    }
+    if (h.count < 0) {
+        throw std::runtime_error("chunk stitch: '" + path + "' has a negative row count");
+    }
+    if (fingerprint != 0 && h.fingerprint != fingerprint) {
+        throw std::runtime_error("chunk stitch: '" + path + "' belongs to another stitch");
+    }
+    rows_ = h.count;
+    fingerprint_ = h.fingerprint;
+    buffer_.resize(kBlock);
+}
+
+std::int32_t ChunkFinStream::next() {
+    if (at_ >= size_) fill();
+    return buffer_[at_++];
+}
+
+void ChunkFinStream::fill() {
+    in_.read(reinterpret_cast<char*>(buffer_.data()),
+             static_cast<std::streamsize>(buffer_.size() * sizeof(std::int32_t)));
+    size_ = static_cast<std::size_t>(in_.gcount()) / sizeof(std::int32_t);
+    at_ = 0;
+    if (size_ == 0) throw std::runtime_error("chunk stitch: a .fin file is truncated");
+}
+
 ChunkStitchResult stitch_chunks(const std::string& dir, int component,
                                 const ChunkStitchOptions& options) {
     const auto t0 = std::chrono::steady_clock::now();

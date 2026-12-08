@@ -493,7 +493,13 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
                 ") and position, and the most typical window of each group is shown, largest groups first. "
                 "Lines are the Baysor cell outlines" +
                 std::string(c.run ? "; for 3D data they are computed from the molecules projected onto x/y as in "
-                                    "a 2D run" : "") + ".",
+                                    "a 2D run" : "") +
+                (c.inset_molecules
+                     ? ". This report's molecules are a sample (see *Split run*), but every inset streams "
+                       "its own window again and draws every molecule inside it; at most " +
+                           count_text(kInsetWindowMoleculeCap) +
+                           " molecules per window are drawn and a denser window says how many it shows."
+                     : ".") + ".",
             "click an inset to open it in a zoomable view; the row above switches molecules and stains.");
     }
 
