@@ -479,7 +479,6 @@ BmmData<N, IdxT> initialize_bmm_data(
     bm_data.use_gene_smoothing   = true;
     bm_data.min_nuclei_frac      = 0.1;
     bm_data.cluster_penalty_mult = 0.25;
-    bm_data.real_edge_weight     = 1.0;
 
     // Prior segmentation
     if (!mol_data.prior_segmentation.empty()) {

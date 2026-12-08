@@ -855,7 +855,8 @@ TEST(IcaTruncatedWhitening, SparseCoOccurrenceMatchesDenseBuilder) {
     std::mt19937 rng(2);
     std::uniform_real_distribution<double> unif(0.0, 1.0);
     for (double& c : in.confidence) c = unif(rng) < 0.2 ? 0.5 : 0.97;  // threshold 0.95
-    const Eigen::MatrixXd dense = baysor::pairwise_gene_spatial_cor(in.genes, in.confidence, in.adj);
+    const Eigen::MatrixXd dense = baysor::pairwise_gene_spatial_cor(
+        in.genes, in.confidence, baysor::MoleculeGraph<>(in.adj));
     for (int threads : {1, 4}) {
         PoolSizeGuard pool(threads);
         const Eigen::SparseMatrix<double> sparse =

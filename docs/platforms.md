@@ -246,10 +246,11 @@ IDs may carry numcodecs' `Delta(dtype="<u8", astype="<i8")`. Column chunking,
 non-zero fill values, other filters, unsupported versions/units/dtypes/orders
 and ZIP compression fail with an Atera-specific error; a missing chunk reads its
 fill value, which must be zero, and decoded chunks are capped at 256 MiB. Scans
-visit every row but loading allocates only retained molecules; more than
-2,147,483,647 retained rows fails (32-bit molecule indices), so use a crop.
-Validation covers the 10x tiny bundle and synthetic stores, not yet a real
-whole-transcriptome bundle.
+visit every row but loading allocates only retained molecules, so the real
+limit is the memory those molecules need ([resources](resources.md)), not a
+32-bit row count; a whole-transcriptome slide is usually taken with
+`--crop auto` to fit it. Validation covers the 10x tiny bundle and synthetic
+stores, not yet a real whole-transcriptome bundle.
 
 ## Other platforms
 

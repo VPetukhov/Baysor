@@ -39,15 +39,10 @@ struct MvNormal {
     void update_cache();
 
     double log_pdf(const double* x) const;
-    double pdf(const double* x) const { return std::exp(log_pdf(x)); }
 
-    /// M-step: re-estimate mean and covariance from data points
-    void maximize(const double* pos_data, int n_points, int stride,
-                  const double* center_probs = nullptr,
-                  const ShapePrior<N>* shape_prior = nullptr,
-                  int n_samples = -1);
-    /// M-step from the molecules `ids` (molecule-ID element type IdxT: 32- or
-    /// 64-bit by data size, see molecule_index.h).
+    /// M-step: re-estimate mean and covariance from the molecules `ids`
+    /// (molecule-ID element type IdxT: 32- or 64-bit by data size, see
+    /// molecule_index.h).
     template<class IdxT>
     void maximize_indexed(const Eigen::MatrixXd& pos_data, const IdxT* ids,
                           std::int64_t n_points,

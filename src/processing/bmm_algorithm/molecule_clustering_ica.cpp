@@ -295,11 +295,7 @@ Eigen::SparseMatrix<double> sparse_gene_pair_weights(
                 }
                 row[g1] += w;
             };
-            if (adj_list.is_compact()) {
-                adj_list.for_each_neighbor(gi, adj_list.cursor(gi), on_neighbor);
-            } else {
-                adj_list.for_each_neighbor(gi, typename MoleculeGraph<IdxT>::Cursor{}, on_neighbor);
-            }
+            adj_list.for_each_neighbor(gi, adj_list.cursor(gi), on_neighbor);
         }
         std::sort(touched.begin(), touched.end());
         auto& vals = row_vals[g2];

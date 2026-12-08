@@ -31,7 +31,7 @@ One row per retained molecule (`N` rows). Column order:
 | `x`, `y`, `z` | Molecule coordinates. |
 | `confidence` | Molecule confidence from the noise model. |
 | `cluster` | Integer molecule-cluster label. |
-| `ncv_color` | NCV color as hex RGB, e.g. `#4F9BD5`. |
+| `ncv_color` | NCV color as hex RGB, e.g. `#4F9BD5`, from [`--ncv-method`](reports.md#ncv-colours) `fast` (default) or `full`; absent with `--ncv-method no`. |
 | `assignment_confidence` | Assignment stability estimated from recent iteration history. |
 | `prior_segmentation` | Integer prior label the molecule was loaded with, as used by the segmentation; `0` means no prior label. Present whenever the run had a prior (`:column`, image or mask, or a platform preset's vendor cells). The value is the label from the input, not the BMM state. |
 | `component` | Only in a [split run](#split-runs): the id of the molecule's tissue piece. |

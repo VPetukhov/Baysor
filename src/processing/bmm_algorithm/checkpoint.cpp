@@ -132,7 +132,9 @@ CheckpointStage parse_stage(const std::string& s) {
 
 // "section.key" -> value of a parameter dump. The CLI comment, `threads` and
 // the prior path are not compared: the thread count may change (the results
-// do not) and the prior labels are part of the data fingerprint.
+// do not) and the prior labels are part of the data fingerprint. The
+// `[plotting]` keys (the NCV colour method and the stain images among them)
+// are compared as output-only keys (output_only_param).
 std::map<std::string, std::string> parse_params(const std::string& text) {
     std::map<std::string, std::string> out;
     std::istringstream in(text);
@@ -192,7 +194,7 @@ SegmentationResult make_segmentation_result(BmmData<N, IdxT>& data,
         // Precomputed by bmm() from the history before it was released.
         r.cell_lifespan = *cell_lifespan;
     } else if (!data.assignment_history.empty()) {
-        const auto lifespans = estimate_component_lifespan(data.assignment_history);
+        const auto lifespans = data.assignment_history.lifespans();
         if (!lifespans.empty()) {
             r.cell_lifespan.resize(r.n_cells);
             for (int ci = 0; ci < r.n_cells; ++ci) {
@@ -232,24 +234,51 @@ void write_segmentation_result(CompressedWriter& w, const SegmentationResult& r)
         w.pod(std::uint8_t{0});
     } else {
         std::visit([&](const auto& m) {
-            using M = std::decay_t<decltype(m)>;
             const auto nnz = static_cast<std::size_t>(m.nonZeros());
-            constexpr bool wide = std::is_same_v<M, CountMatrix>;
-            w.pod(static_cast<std::uint8_t>(wide ? 2 : 1));
+            w.pod(static_cast<std::uint8_t>(std::is_same_v<std::decay_t<decltype(m)>, CountMatrix> ? 2 : 1));
             w.pod(static_cast<std::int64_t>(m.rows()));
             w.pod(static_cast<std::int64_t>(m.cols()));
-            if (wide) {
-                w.vec(std::vector<std::int64_t>(m.outerIndexPtr(), m.outerIndexPtr() + m.rows() + 1));
-                w.vec(std::vector<std::int64_t>(m.innerIndexPtr(), m.innerIndexPtr() + nnz));
-            } else {
-                w.vec(std::vector<int>(m.outerIndexPtr(), m.outerIndexPtr() + m.rows() + 1));
-                w.vec(std::vector<int>(m.innerIndexPtr(), m.innerIndexPtr() + nnz));
-            }
-            w.vec(std::vector<float>(m.valuePtr(), m.valuePtr() + nnz));
+            // The compressed arrays as they are: int32 (marker 1) or int64
+            // (marker 2) indices, float values.
+            w.span(m.outerIndexPtr(), static_cast<std::size_t>(m.rows()) + 1);
+            w.span(m.innerIndexPtr(), nnz);
+            w.span(m.valuePtr(), nnz);
         }, *r.expected_counts);
     }
     write_end_marker(w);
 }
+
+namespace {
+
+// Reads the expected-count arrays of write_segmentation_result straight into a
+// compressed rows x cols matrix. Each length is checked before it is used, so a
+// corrupted length cannot request an unbounded allocation: the outer array has
+// exactly rows + 1 entries, and at most rows * cols entries are non-zero.
+template<class M>
+M read_count_matrix(CompressedReader& r, std::int64_t rows, std::int64_t cols) {
+    auto corrupted = [] { return CheckpointFormatError("checkpoint is corrupted (expected counts)"); };
+    auto read_array = [&](auto* p, std::uint64_t n) {
+        if (r.pod<std::uint64_t>() != n) throw corrupted();
+        r.read(p, static_cast<std::size_t>(n) * sizeof(*p));
+    };
+    M m(static_cast<Eigen::Index>(rows), static_cast<Eigen::Index>(cols));
+    const auto* outer = m.outerIndexPtr();
+    read_array(m.outerIndexPtr(), static_cast<std::uint64_t>(rows) + 1);
+    if (outer[0] != 0 || !std::is_sorted(outer, outer + rows + 1) ||
+        static_cast<std::uint64_t>(outer[rows]) >
+            static_cast<std::uint64_t>(rows) * static_cast<std::uint64_t>(cols)) {
+        throw corrupted();
+    }
+    const auto nnz = static_cast<std::uint64_t>(outer[rows]);
+    m.resizeNonZeros(static_cast<Eigen::Index>(nnz));
+    read_array(m.innerIndexPtr(), nnz);
+    read_array(m.valuePtr(), nnz);
+    const auto* inner = m.innerIndexPtr();
+    if (std::any_of(inner, inner + nnz, [&](auto g) { return g < 0 || g >= cols; })) throw corrupted();
+    return m;
+}
+
+} // namespace
 
 SegmentationResult read_segmentation_result(CompressedReader& r, std::int64_t n_molecules) {
     SegmentationResult s;
@@ -287,74 +316,10 @@ SegmentationResult read_segmentation_result(CompressedReader& r, std::int64_t n_
             rows != s.n_cells) {
             throw CheckpointFormatError("checkpoint is corrupted (expected counts)");
         }
-        // Vector lengths are validated against `rows` and against each other
-        // below, and each is capped before it is allocated: the outer array has
-        // exactly rows + 1 entries, and a sparse rows x cols matrix has at most
-        // rows * cols non-zeros, which bounds both inner and values. A corrupt
-        // length therefore cannot request an unbounded allocation.
-        const std::uint64_t outer_cap = static_cast<std::uint64_t>(rows) + 1;
-        const std::uint64_t max_entries = static_cast<std::uint64_t>(rows) *
-                                          static_cast<std::uint64_t>(cols);
         if (expected_format == 1) {
-            // 32-bit layout of earlier versions: read and build the narrow
-            // matrix directly, without an int64 copy of the index arrays.
-            std::vector<std::int32_t> outer, inner;
-            std::vector<float> values;
-            r.vec(outer, outer_cap);
-            r.vec(inner, max_entries);
-            r.vec(values, max_entries);
-            if (outer.size() != static_cast<std::size_t>(rows) + 1 ||
-                inner.size() != values.size() || outer.front() != 0 ||
-                outer.back() != static_cast<std::int32_t>(inner.size()) ||
-                !std::is_sorted(outer.begin(), outer.end()) ||
-                std::any_of(inner.begin(), inner.end(), [&](std::int32_t g) {
-                    return g < 0 || g >= cols;
-                })) {
-                throw CheckpointFormatError("checkpoint is corrupted (expected counts)");
-            }
-            CountMatrix32 m(static_cast<Eigen::Index>(rows), static_cast<Eigen::Index>(cols));
-            std::vector<std::int32_t> nnz(static_cast<std::size_t>(rows));
-            for (std::int64_t c = 0; c < rows; ++c) {
-                nnz[static_cast<std::size_t>(c)] =
-                    outer[static_cast<std::size_t>(c) + 1] - outer[static_cast<std::size_t>(c)];
-            }
-            m.reserve(nnz);
-            for (std::int64_t c = 0; c < rows; ++c) {
-                for (std::int32_t k = outer[static_cast<std::size_t>(c)];
-                     k < outer[static_cast<std::size_t>(c) + 1]; ++k) {
-                    m.insert(c, inner[static_cast<std::size_t>(k)]) =
-                        values[static_cast<std::size_t>(k)];
-                }
-            }
-            m.makeCompressed();
-            s.expected_counts = AnyCountMatrix(std::move(m));
+            s.expected_counts = read_count_matrix<CountMatrix32>(r, rows, cols);
         } else {
-            std::vector<std::int64_t> outer, inner;
-            std::vector<float> values;
-            r.vec(outer, outer_cap);
-            r.vec(inner, max_entries);
-            r.vec(values, max_entries);
-            if (outer.size() != static_cast<std::size_t>(rows) + 1 ||
-                inner.size() != values.size() || outer.front() != 0 ||
-                outer.back() != static_cast<std::int64_t>(inner.size()) ||
-                !std::is_sorted(outer.begin(), outer.end()) ||
-                std::any_of(inner.begin(), inner.end(), [&](std::int64_t g) {
-                    return g < 0 || g >= cols;
-                })) {
-                throw CheckpointFormatError("checkpoint is corrupted (expected counts)");
-            }
-            CountMatrix m(static_cast<Eigen::Index>(rows), static_cast<Eigen::Index>(cols));
-            std::vector<std::int64_t> nnz(static_cast<std::size_t>(rows));
-            for (std::int64_t c = 0; c < rows; ++c) nnz[static_cast<std::size_t>(c)] = outer[static_cast<std::size_t>(c) + 1] - outer[static_cast<std::size_t>(c)];
-            m.reserve(nnz);
-            for (std::int64_t c = 0; c < rows; ++c) {
-                for (std::int64_t k = outer[static_cast<std::size_t>(c)];
-                     k < outer[static_cast<std::size_t>(c) + 1]; ++k) {
-                    m.insert(c, inner[static_cast<std::size_t>(k)]) = values[static_cast<std::size_t>(k)];
-                }
-            }
-            m.makeCompressed();
-            s.expected_counts = AnyCountMatrix(std::move(m));
+            s.expected_counts = read_count_matrix<CountMatrix>(r, rows, cols);
         }
     }
     read_end_marker(r);
@@ -572,7 +537,7 @@ RunCheckpoints::RunCheckpoints(CheckpointOptions options, std::string resume_com
       input_path_(std::move(input_path)), version_(std::move(version)),
       run_start_(std::chrono::steady_clock::now()), last_save_(run_start_) {
     // An exit on a signal waits for a checkpoint being flushed to disk.
-    run_control::set_before_exit([this]() { wait_for_pending_commit(); });
+    run_control::set_before_exit([this]() { sync(); });
 }
 
 RunCheckpoints::~RunCheckpoints() {
@@ -581,12 +546,12 @@ RunCheckpoints::~RunCheckpoints() {
 }
 
 void RunCheckpoints::sync() {
-    if (commit_thread_.joinable()) commit_thread_.join();
-}
-
-void RunCheckpoints::wait_for_pending_commit() const {
-    std::unique_lock<std::mutex> lock(mutex_);
-    commit_done_.wait(lock, [this]() { return !commit_pending_; });
+    std::shared_future<void> pending;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        pending = commit_;
+    }
+    if (pending.valid()) pending.wait();
 }
 
 bool RunCheckpoints::has_checkpoint() const {
@@ -622,18 +587,25 @@ std::string RunCheckpoints::resumable_params() const {
     }
 }
 
+CheckpointMismatch RunCheckpoints::refuse(const std::string& why) const {
+    return CheckpointMismatch(
+        "Cannot resume from the checkpoint '" + file_path() + "': " + why +
+        " Rerun with the parameters and input of the interrupted run, or run without --resume "
+        "to start from the beginning (this replaces the checkpoint).");
+}
+
 void RunCheckpoints::start(const MoleculeData& data, const std::string& params_text, int n_threads) {
     params_text_ = params_text;
     n_molecules_ = data.n_molecules();
     n_genes_ = data.n_genes();
     dim_ = data.n_dims();
     n_threads_ = n_threads;
-    if (!opts_.enabled && !opts_.resume) return;
+    if (!opts_.enabled) return;  // --resume excludes --no-checkpoints
 
     data_hash_ = molecule_data_fingerprint(data);
     const std::string path = file_path();
     std::error_code ec;
-    if (opts_.enabled) fs::remove(path + ".tmp", ec);
+    fs::remove(path + ".tmp", ec);
     const bool exists = fs::exists(path, ec);
 
     if (!opts_.resume) {
@@ -657,13 +629,6 @@ void RunCheckpoints::start(const MoleculeData& data, const std::string& params_t
         spdlog::warn("--resume: no checkpoint found in '{}'; starting from the beginning.", opts_.dir);
         return;
     }
-
-    auto refuse = [&](const std::string& why) {
-        return CheckpointMismatch(
-            "Cannot resume from the checkpoint '" + path + "': " + why +
-            " Rerun with the parameters and input of the interrupted run, or run without --resume "
-            "to start from the beginning (this replaces the checkpoint).");
-    };
 
     try {
         reader_ = std::make_unique<CompressedReader>(path);
@@ -822,11 +787,8 @@ bool RunCheckpoints::save(CheckpointStage stage, int iteration, int n_iters,
 
     last_save_ = std::chrono::steady_clock::now();
     const double write_seconds = std::chrono::duration<double>(last_save_ - t0).count();
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        commit_pending_ = true;
-    }
-    commit_thread_ = std::thread([this, tmp, desc, write_seconds, size, raw]() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    commit_ = std::async(std::launch::async, [this, tmp, desc, write_seconds, size, raw]() {
         commit(tmp, desc, write_seconds, size, raw);
     });
     return true;
@@ -841,11 +803,7 @@ void RunCheckpoints::commit(const std::string& tmp, const std::string& desc, dou
     const std::string path = file_path();
     std::string error;
     try {
-        sync_file(tmp);
-        std::error_code ec;
-        fs::rename(tmp, path, ec);
-        if (ec) throw std::runtime_error("cannot rename '" + tmp + "' (" + ec.message() + ")");
-        sync_parent_directory(path);
+        replace_file(tmp, path, /*sync=*/true);
     } catch (const std::exception& e) {
         error = e.what();
     }
@@ -869,11 +827,6 @@ void RunCheckpoints::commit(const std::string& tmp, const std::string& desc, dou
         fs::remove(tmp, ec);
         spdlog::warn("Could not write the checkpoint {}: {}. The run continues without it.", desc, error);
     }
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        commit_pending_ = false;
-    }
-    commit_done_.notify_all();
 }
 
 double RunCheckpoints::seconds_since_last_save() const {

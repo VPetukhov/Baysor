@@ -760,7 +760,6 @@ TEST(Cov3Data_Initialization, InitializeBmmData2DWithoutPriorAndDefaultConfidenc
     EXPECT_TRUE(bm.use_gene_smoothing);
     EXPECT_DOUBLE_EQ(bm.min_nuclei_frac, 0.1);
     EXPECT_DOUBLE_EQ(bm.cluster_penalty_mult, 0.25);
-    EXPECT_DOUBLE_EQ(bm.real_edge_weight, 1.0);
 
     // One molecule per initial cell, uniform gene prior, isotropic
     // covariance, and a shape prior built from scale / scale_std.

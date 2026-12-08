@@ -281,7 +281,6 @@ add_library(baysor_lib
     src/processing/bmm_algorithm/molecule_clustering.cpp
     src/processing/bmm_algorithm/molecule_clustering_ica.cpp
     src/processing/bmm_algorithm/molecule_clustering_louvain.cpp
-    src/processing/bmm_algorithm/compartment_segmentation.cpp
     src/processing/bmm_algorithm/tracing.cpp
     src/processing/bmm_algorithm/history_analysis.cpp
 
@@ -291,13 +290,12 @@ add_library(baysor_lib
 
     # Reporting
     src/reporting/color_utils.cpp
+    src/reporting/ncv_fast.cpp
     src/reporting/gene_structure.cpp
     src/reporting/output.cpp
     src/reporting/output_stage.cpp
     src/reporting/component_merge.cpp
     src/reporting/qc_flags.cpp
-    src/reporting/preview_report.cpp
-    src/reporting/run_report.cpp
     src/reporting/report_image.cpp
     src/reporting/report_raster.cpp
     src/reporting/kernel_maps.cpp

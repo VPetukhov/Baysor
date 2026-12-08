@@ -108,7 +108,9 @@ belongs to this run:
 - the same parameters that affect the results: the CLI options and config
   values of the parameter dump, except `threads`, the output options, the
   path of the prior and the output-only keys listed below (all `[plotting]`
-  keys, including the stain image options); `--no-expected-counts` /
+  keys, including the stain image options and the
+  [NCV colour method](reports.md#ncv-colours) `ncv_method` / `--ncv-method`);
+  `--no-expected-counts` /
   `[segmentation] expected_counts` is part of the check, because the
   expected counts are summed during the final vote window, where
   there are no checkpoints, so a checkpoint written without them cannot
@@ -143,11 +145,11 @@ The output-only keys, all of them in the parameter dump:
 | `[plotting] polygon_style` | the cell polygons in `segmentation_polygons_*.json` and their outlines in the reports |
 | `[plotting] max_z_slices` | the per-layer polygon stack of 3D runs |
 | `[plotting] max_plot_size`, `min_pixels_per_cell` | plot and report image sizes |
-| `[plotting] ncv_method`, `gene_composition_neigborhood` | the `ncv_color` column and the report colours; the molecule clustering that also reads the neighbourhood size is stored in every checkpoint |
+| `[plotting] ncv_method` (`--ncv-method`), `gene_composition_neigborhood` | the `ncv_color` column and the report colours; the molecule clustering that also reads the neighbourhood size is stored in every checkpoint |
 | `[plotting] image_pixel_size`, `image_origin_x`, `image_origin_y` | the stain images of the reports |
 
 Output options that are not part of the parameter dump never block a resume:
-`--plot` / `-p`, `--skip-ncv-color`, `--polygon-format`, `--count-matrix-format`,
+`--plot` / `-p`, `--skip-ncv-color` (`--ncv-method no`), `--polygon-format`, `--count-matrix-format`,
 `--output` / `-o`, `--output-style`, `--checkpoint-interval`, `--checkpoint-dir`,
 `--keep-checkpoints` and `--no-checkpoints`. So a report that failed (exit
 code 3) or a style that turned out to be the wrong one is redone from the
@@ -171,8 +173,9 @@ and then replaced by the new run.
 
 A resumed run appends to the log of the interrupted one.
 
-The HTML report is written after the segmentation from the restored state,
-so `-p` and the stain images may be added, changed or dropped when resuming:
+The NCV colours and the HTML report are computed after the segmentation from
+the restored state, so `--ncv-method`, `-p` and the stain images may be added,
+changed or dropped when resuming:
 a resumed `run -p --image …` writes the single `report.html` again, also when the
 segmentation was already complete (for example after a report failure,
 exit code 3). The same holds for every [output-only key](#output-only-changes),
@@ -220,7 +223,7 @@ directory of a failed job. Put checkpoints outside it with
 | ---: | --- |
 | `0` | Success. `run --dry-run` also exits with `0` after printing the estimate. |
 | `1` | Error. The log names the step and the file or the cause, including out of memory. If a checkpoint exists, the log gives the command to resume. Errors of the input are also printed on stderr (`Error: …`) and leave no checkpoint (a run with 0 cells removes it unless `--keep-checkpoints` is given): too many invalid input rows (the message suggests `--ignore-input-errors`), a prior that covers almost no molecules, and a segmentation that ends with 0 cells; see [input validation](inputs.md#validation-and-error-handling). Invalid option values found after parsing (for example `--checkpoint-interval 5q` or `--crop dense`) also exit with `1`, before the output directory is created. |
-| `3` | Completed with errors: the molecule table, cell statistics and count matrix (with the expected counts) are written, but NCV colors, polygons or an HTML report failed. The checkpoint is kept, so `--resume` (for example with `--skip-ncv-color`) redoes only the steps after the segmentation. |
+| `3` | Completed with errors: the molecule table, cell statistics and count matrix (with the expected counts) are written, but NCV colors, polygons or an HTML report failed. The checkpoint is kept, so `--resume` (for example with `--ncv-method no`) redoes only the steps after the segmentation. |
 | `130`, `143` | Interrupted by SIGINT or SIGTERM. During the segmentation iterations a checkpoint is saved first; the log and the console give the command to resume. |
 | `100`–`115` | The command line could not be parsed (codes of the CLI11 parser, for example `106` for a missing required argument, `109` for an unknown option). Nothing is written. |
 

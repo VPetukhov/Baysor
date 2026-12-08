@@ -59,7 +59,6 @@ void finish_fixture(baysor::BmmData<2>& data, const std::vector<std::pair<int, i
     data.cluster_penalty_mult = 0.25;
     data.use_gene_smoothing = true;
     data.mrf_strength = 0.1;
-    data.real_edge_weight = 1.0;
 }
 
 // A chain of molecules whose two components have exactly identical densities,

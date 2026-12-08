@@ -164,7 +164,10 @@ NcvBasisModel fit_ncv_basis_model(
     const std::vector<double>& confidence,
     int k_neighbors,
     int basis_sample_size = 100000,
-    int n_components = 20
+    int n_components = 20,
+    /// Also project the basis anchors (basis_vecs); the fast colours only
+    /// read the gene vectors.
+    bool project_basis = true
 );
 
 NcvProjectedModel fit_ncv_projected_model(
@@ -216,17 +219,6 @@ Eigen::MatrixXd pairwise_gene_spatial_cor(
     double confidence_threshold = 0.95
 );
 
-template<class IdxT = NarrowMoleculeIndex>
-Eigen::MatrixXd pairwise_gene_spatial_cor(
-    const std::vector<int>& genes,
-    const std::vector<double>& confidence,
-    const AdjList<IdxT>& adj_list,
-    double confidence_threshold = 0.95
-) {
-    return pairwise_gene_spatial_cor<IdxT>(
-        genes, confidence, MoleculeGraph<IdxT>::view(adj_list), confidence_threshold);
-}
-
 /// 2D UMAP embedding of genes based on spatial co-occurrence.
 struct GeneStructureEmbedding {
     std::vector<double> x;
@@ -243,18 +235,6 @@ GeneStructureEmbedding estimate_gene_structure_embedding(
     const MoleculeGraph<IdxT>& adj_list,
     int seed = 42
 );
-
-template<class IdxT = NarrowMoleculeIndex>
-GeneStructureEmbedding estimate_gene_structure_embedding(
-    const std::vector<int>& genes,
-    const std::vector<std::string>& gene_names,
-    const std::vector<double>& confidence,
-    const AdjList<IdxT>& adj_list,
-    int seed = 42
-) {
-    return estimate_gene_structure_embedding<IdxT>(
-        genes, gene_names, confidence, MoleculeGraph<IdxT>::view(adj_list), seed);
-}
 
 extern template Eigen::MatrixXd pairwise_gene_spatial_cor<NarrowMoleculeIndex>(
     const std::vector<int>&, const std::vector<double>&,

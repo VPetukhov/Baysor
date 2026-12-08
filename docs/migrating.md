@@ -35,7 +35,7 @@ Start with [Cell segmentation](run.md) for a working command.
   when `JULIA_NUM_THREADS` is set and neither of the others is).
 - Common Julia-era flags now print a one-line migration hint instead of a bare
   "argument was not expected": `--save-polygons` → `--polygon-format`,
-  `--no-ncv-estimation` → `--skip-ncv-color`, `-i` → `--iters` and `-n` →
+  `--no-ncv-estimation` → `--ncv-method no`, `-i` → `--iters` and `-n` →
   `--n-clusters`. Dotted `--config.*` overrides point at the flat flags.
 - `run -o` takes a **directory**; a value ending in `.csv`/`.json`/`.tsv`/
   `.loom`/`.html` gets a warning, since the run writes several files.
@@ -79,9 +79,12 @@ Most existing configs can be reused, but check the
 - Prefer `[prior]` for prior settings. The old
   `[segmentation].unassigned_prior_label` and
   `[segmentation].estimate_scale_from_centers` remain accepted.
-- `ncv_method` and `min_pixels_per_cell` are accepted but do not affect the
-  C++ pipeline. `max_plot_size` is accepted but unused: the HTML reports have
-  fixed pixel budgets.
+- `ncv_method` now selects the [NCV colours](reports.md#ncv-colours): `fast`
+  (default), `full` or `no`. The Julia values `ri`, `dense` and `sparse` were
+  NCV methods of the Julia Baysor and are an error; remove the key or use one
+  of the new values. `min_pixels_per_cell` is accepted but does not affect
+  the C++ pipeline. `max_plot_size` is accepted but unused: the HTML reports
+  have fixed pixel budgets.
 - `max_z_slices` (default `10`) controls the layer count for 3D polygons.
 - There is no `[qc]` section: the `qc_flags` thresholds are fixed, and a config
   with `[qc]` is rejected as an unknown section. To use other thresholds,

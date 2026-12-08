@@ -65,7 +65,7 @@ TEST(CheckpointIo, RoundTripWithManifest) {
         w.pod(std::int32_t{42});
         w.vec(ints);
         w.vec(doubles);
-        w.str("hello");
+        w.span(doubles.data(), 2);
         w.finish();
         EXPECT_LT(w.bytes_written(), w.bytes_uncompressed());
     }
@@ -79,7 +79,9 @@ TEST(CheckpointIo, RoundTripWithManifest) {
     r.vec(doubles2);
     EXPECT_EQ(ints2, ints);
     EXPECT_EQ(doubles2, doubles);
-    EXPECT_EQ(r.str(), "hello");
+    std::vector<double> first_two;
+    r.vec(first_two);
+    EXPECT_EQ(first_two, std::vector<double>(doubles.begin(), doubles.begin() + 2));
     EXPECT_NO_THROW(r.expect_end());
 }
 
@@ -1294,6 +1296,30 @@ TEST(CliCheckpoints, FailedWritesExitWithAnErrorNamingTheFile) {
     EXPECT_EQ(ro.exit_code, 1);
     EXPECT_NE(ro.out.find("Could not create output directory"), std::string::npos) << ro.out;
     EXPECT_EQ(ro.out.find("Loading data"), std::string::npos) << ro.out;
+}
+
+// A checkpoint whose payload is corrupted (its header is intact) is found
+// only while it is read: the run stops without a resume hint, which would
+// fail the same way again.
+TEST(CliCheckpoints, CorruptedPayloadIsRefusedWithoutAResumeHint) {
+    TempDir tmp("cli_ckpt_corrupt");
+    const auto csv = write_molecules_csv(tmp, "mols.csv", 40);
+    const fs::path out = tmp.path / "out";
+    const auto first = baysor_cli(tmp, run_args(csv, out, true, 2), "BAYSOR_TEST_INTERRUPT_AT=bmm:10");
+    ASSERT_EQ(first.exit_code, 143) << first.out;
+    const fs::path ckpt = out / "checkpoint" / "checkpoint.bin";
+    std::string bytes = read_text_file(ckpt);
+    ASSERT_GT(bytes.size(), 4u);
+    bytes[bytes.size() - 1] ^= 0x5a;  // the Adler-32 checksum at the end of the zlib stream
+    std::ofstream(ckpt, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+
+    const auto resumed = baysor_cli(tmp, run_args(csv, out, true, 2, " --resume"));
+    EXPECT_EQ(resumed.exit_code, 1) << resumed.out;
+    EXPECT_NE(resumed.out.find("Cannot resume from the checkpoint '" + ckpt.string() + "'"), std::string::npos)
+        << resumed.out;
+    EXPECT_NE(resumed.out.find("corrupted"), std::string::npos) << resumed.out;
+    EXPECT_NE(resumed.out.find("run without --resume"), std::string::npos) << resumed.out;
+    EXPECT_EQ(resumed.out.find("To continue the run from it"), std::string::npos) << resumed.out;
 }
 
 #endif  // !_WIN32 && BAYSOR_CLI_PATH

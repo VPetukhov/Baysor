@@ -1,10 +1,8 @@
 #pragma once
 
-// Per-cell statistics of the `run` output stage, factored out of main.cpp so
-// that the molecule loops can be templated on the run's molecule-ID type (and
-// tested with both). The cell's molecule IDs come from split_ids<IdxT>: an
-// `int` loop variable truncated them above 2^31 molecules and indexed the
-// per-molecule arrays out of bounds.
+// Per-cell statistics of the `run` output stage, templated on the run's
+// molecule-ID type. The cell's molecule IDs come from split_ids<IdxT>, so they
+// are not truncated above 2^31 molecules.
 
 #include "baysor/processing/models/molecule_index.h"
 

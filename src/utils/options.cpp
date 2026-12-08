@@ -248,6 +248,16 @@ void fill_and_check_prior_input_options(PriorInputOptions& opts, int min_molecul
     }
 }
 
+void check_ncv_method(const std::string& method) {
+    if (method == "fast" || method == "full" || method == "no") return;
+    if (method == "ri" || method == "dense" || method == "sparse") {
+        throw std::runtime_error(
+            "ncv_method '" + method + "' is not supported: 'ri', 'dense' and 'sparse' were the NCV "
+            "methods of the Julia Baysor. Use 'fast' (default), 'full' or 'no'.");
+    }
+    throw std::runtime_error("Invalid ncv_method '" + method + "': expected 'fast', 'full' or 'no'.");
+}
+
 void fill_and_check_plotting_options(PlottingOptions& opts, int min_molecules_per_cell,
                                      int n_genes) {
     if (opts.gene_composition_neighborhood <= 0) {
@@ -255,9 +265,7 @@ void fill_and_check_plotting_options(PlottingOptions& opts, int min_molecules_pe
             "composition_neighborhood", min_molecules_per_cell, -1, n_genes
         );
     }
-    if (opts.ncv_method != "ri" && opts.ncv_method != "dense" && opts.ncv_method != "sparse") {
-        throw std::runtime_error("ncv_method must be one of 'ri', 'dense', or 'sparse'");
-    }
+    check_ncv_method(opts.ncv_method);
     if (opts.max_z_slices < 1) {
         throw std::runtime_error("max_z_slices must be at least 1");
     }
@@ -693,6 +701,7 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
         opts.plotting.max_z_slices = toml_get_int(sec, "max_z_slices", opts.plotting.max_z_slices);
         opts.plotting.polygon_style = toml_get(sec, "polygon_style", opts.plotting.polygon_style);
         opts.plotting.ncv_method = toml_get(sec, "ncv_method", opts.plotting.ncv_method);
+        check_ncv_method(opts.plotting.ncv_method);
         opts.plotting.image_pixel_size = toml_get_double(sec, "image_pixel_size", opts.plotting.image_pixel_size);
         opts.plotting.image_origin_x = toml_get_double(sec, "image_origin_x", opts.plotting.image_origin_x);
         opts.plotting.image_origin_y = toml_get_double(sec, "image_origin_y", opts.plotting.image_origin_y);

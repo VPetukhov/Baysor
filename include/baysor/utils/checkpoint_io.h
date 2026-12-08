@@ -30,16 +30,15 @@ void write_file_atomically(const std::string& path,
 /// write_file_atomically() of a string.
 void write_text_file_atomically(const std::string& path, const std::string& content);
 
+/// The last step of write_file_atomically(): renames `tmp_path` over `path`;
+/// with `sync`, flushes the file before and its directory entry after it
+/// (fsync, POSIX). Throws std::runtime_error; `tmp_path` is then left to the
+/// caller.
+void replace_file(const std::string& tmp_path, const std::string& path, bool sync);
+
 /// Flushes and closes `f` and throws std::runtime_error naming `path` if
 /// any write to it failed (e.g. the disk is full).
 void close_checked(std::ofstream& f, const std::string& path);
-
-/// Flushes the directory entry of `path` to disk (POSIX; no-op elsewhere).
-void sync_parent_directory(const std::string& path);
-
-/// Flushes the file `path` to disk (POSIX; no-op elsewhere). Throws
-/// std::runtime_error on failure.
-void sync_file(const std::string& path);
 
 /// Fast non-cryptographic 64-bit hash, for input fingerprints.
 class Hasher64 {
@@ -88,16 +87,15 @@ public:
         static_assert(std::is_trivially_copyable_v<T>, "pod needs trivially copyable data");
         write(&v, sizeof(T));
     }
+    /// `n` elements from `p` in the layout of vec(): the size, then the data.
     template<class T>
-    void vec(const std::vector<T>& v) {
-        static_assert(std::is_trivially_copyable_v<T>, "vec needs trivially copyable data");
-        pod(static_cast<std::uint64_t>(v.size()));
-        if (!v.empty()) write(v.data(), v.size() * sizeof(T));
+    void span(const T* p, std::size_t n) {
+        static_assert(std::is_trivially_copyable_v<T>, "span needs trivially copyable data");
+        pod(static_cast<std::uint64_t>(n));
+        if (n > 0) write(p, n * sizeof(T));
     }
-    void str(const std::string& s) {
-        pod(static_cast<std::uint64_t>(s.size()));
-        write(s.data(), s.size());
-    }
+    template<class T>
+    void vec(const std::vector<T>& v) { span(v.data(), v.size()); }
 
     /// Ends the zlib stream, flushes and closes the file; with `sync`, also
     /// flushes it to disk (fsync). Throws std::runtime_error naming the file
@@ -145,7 +143,6 @@ public:
         v.resize(static_cast<std::size_t>(n));
         if (n > 0) read(v.data(), static_cast<std::size_t>(n) * sizeof(T));
     }
-    std::string str(std::uint64_t max_size = std::numeric_limits<std::uint32_t>::max());
 
     /// Checks that the payload ends here and that its checksum matches.
     void expect_end();

@@ -29,57 +29,6 @@ double MvNormal<N>::log_pdf(const double* x) const {
 }
 
 template<int N>
-void MvNormal<N>::maximize(const double* pos_data, int n_points, int stride,
-                            const double* center_probs,
-                            const ShapePrior<N>* shape_prior,
-                            int n_samples) {
-    if (n_points == 0) return;
-
-    // ---- Weighted mean ----
-    mu.setZero();
-    double sum_w = 0.0;
-
-    for (int i = 0; i < n_points; ++i) {
-        double w = (center_probs != nullptr) ? std::max(center_probs[i], 0.01) : 1.0;
-        for (int j = 0; j < N; ++j) {
-            mu[j] += pos_data[i * stride + j] * w;
-        }
-        sum_w += w;
-    }
-    mu /= sum_w;
-
-    // ---- Covariance (requires > N points) ----
-    if (n_points <= N) {
-        // Not enough points to estimate covariance; keep existing sigma, update cache
-        update_cache();
-        return;
-    }
-
-    // Unweighted sample covariance (matches Julia's estimate_sample_cov!)
-    sigma.setZero();
-    for (int i = 0; i < n_points; ++i) {
-        for (int r = 0; r < N; ++r) {
-            double dr = pos_data[i * stride + r] - mu[r];
-            for (int c = 0; c < N; ++c) {
-                double dc = pos_data[i * stride + c] - mu[c];
-                sigma(r, c) += dr * dc;
-            }
-        }
-    }
-    sigma /= static_cast<double>(n_points);
-
-    if (shape_prior != nullptr) {
-        const std::int64_t ns = (n_samples >= 0) ? n_samples : n_points;
-        adjust_cov_by_prior<N>(sigma, *shape_prior, ns);
-    } else {
-        // Even without shape prior, ensure positive definiteness
-        adjust_cov_matrix<N>(sigma);
-    }
-
-    update_cache();
-}
-
-template<int N>
 template<class IdxT>
 void MvNormal<N>::maximize_indexed(const Eigen::MatrixXd& pos_data, const IdxT* ids,
                                    std::int64_t n_points,

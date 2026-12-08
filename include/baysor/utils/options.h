@@ -118,7 +118,10 @@ struct PlottingOptions {
     int max_plot_size = 3000;
     int max_z_slices = 10;  ///< z-layers for 3D polygons; larger z-stacks are binned
     std::string polygon_style = "legacy";  ///< smooth | compact | strict | legacy cell polygons
-    std::string ncv_method = "ri";
+    /// NCV colours: "fast" (gene colours averaged over the molecule graph),
+    /// "full" (per-molecule NCVs and a molecule UMAP) or "no" (no colours;
+    /// `--skip-ncv-color`). See check_ncv_method().
+    std::string ncv_method = "fast";
     /// Stain images shown in the HTML reports: (name, TIFF path) pairs from
     /// `--image NAME=PATH` (CLI only, no config section).
     std::vector<std::pair<std::string, std::string>> images;
@@ -249,6 +252,11 @@ void fill_and_check_molecule_input_options(MoleculeInputOptions& opts);
 void fill_and_check_prior_input_options(PriorInputOptions& opts, int min_molecules_per_cell);
 
 /// Fill plotting defaults
+/// `--ncv-method` / `[plotting] ncv_method`: "fast", "full" or "no". Throws
+/// std::runtime_error otherwise; the Julia NCV methods "ri", "dense" and
+/// "sparse" get their own message.
+void check_ncv_method(const std::string& method);
+
 void fill_and_check_plotting_options(PlottingOptions& opts, int min_molecules_per_cell,
                                      int n_genes = -1);
 

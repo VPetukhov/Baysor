@@ -34,6 +34,17 @@ Component<N> cov2_make_component(int guid) {
     return Component<N>(MvNormal<N>(), comp_params, std::nullopt, guid);
 }
 
+// N x n position matrix of a row-per-point buffer, and the IDs 0..n-1.
+Eigen::MatrixXd cov2_points(const double* rows, int dims, int n) {
+    return Eigen::Map<const Eigen::MatrixXd>(rows, dims, n);
+}
+
+std::vector<int> cov2_all_ids(int n) {
+    std::vector<int> ids(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i) ids[static_cast<std::size_t>(i)] = i;
+    return ids;
+}
+
 template<int N>
 void cov2_expect_accessors(int n_molecules, int n_components, int n_genes) {
     BmmData<N> data;
@@ -102,43 +113,35 @@ TEST(Cov2Models, UpdateNMolsPerSegmentBreaksTiesByLargerSegment) {
 // Component
 // ============================================================================
 
-TEST(Cov2Models, PdfPositionOnlyMatchesPdfWithMissingGene) {
+TEST(Cov2Models, PositionDensityUsesTheJuliaDivider) {
     // 2D: shift the mean to (1, 2) so the evaluated density is not the mode.
-    auto comp2 = cov2_make_component<2>(/*guid=*/1);
-    comp2.prior_probability = 0.5;
     Eigen::Vector2d mu;
     mu << 1.0, 2.0;
-    const Eigen::Matrix2d sigma = Eigen::Matrix2d::Identity() * 0.5;
-    comp2.position_params = MvNormal<2>(mu, sigma);
+    const MvNormal<2> mv2(mu, Eigen::Matrix2d::Identity() * 0.5);
 
     const double x2[2] = {1.5, 2.5};
     // MvNormal's divider matches the Julia parity quirk: 0.5*log((2*pi)^3*det)
     // for every dimensionality, hence (2*pi)^1.5 * sqrt(det) in the pdf.
     const double expected2 =
-        0.5 * std::exp(-0.5) /
-        (std::pow(2.0 * baysor::kPi, 1.5) * std::sqrt(0.25));  // prior * N(mu, 0.5 I)
-    EXPECT_NEAR(comp2.pdf_position_only(x2), expected2, 1e-12);
-    EXPECT_DOUBLE_EQ(comp2.pdf_position_only(x2), comp2.pdf(x2, /*gene=*/-1));
+        std::exp(-0.5) / (std::pow(2.0 * baysor::kPi, 1.5) * std::sqrt(0.25));  // N(mu, 0.5 I)
+    EXPECT_NEAR(std::exp(mv2.log_pdf(x2)), expected2, 1e-12);
 
     // 3D at the mode of the standard normal.
-    auto comp3 = cov2_make_component<3>(/*guid=*/2);
-    comp3.prior_probability = 0.25;
+    const MvNormal<3> mv3;
     const double x3[3] = {0.0, 0.0, 0.0};
-    const double expected3 = 0.25 * std::pow(2.0 * baysor::kPi, -1.5);
-    EXPECT_NEAR(comp3.pdf_position_only(x3), expected3, 1e-12);
-    EXPECT_DOUBLE_EQ(comp3.pdf_position_only(x3), comp3.pdf(x3, /*gene=*/-1));
+    EXPECT_NEAR(std::exp(mv3.log_pdf(x3)), std::pow(2.0 * baysor::kPi, -1.5), 1e-12);
 }
 
-TEST(Cov2Models, Component2DContiguousMaximizeUsesIntegerQuantile) {
+TEST(Cov2Models, Component2DMaximizeUsesIntegerQuantile) {
     auto comp = cov2_make_component<2>(/*guid=*/1);
 
-    double pos[] = {0.0, 0.0,   1.0, 2.0,   2.0, 4.0};
-    const int genes[] = {0, 1, 0};
-    double nuclei[] = {0.1, 0.5, 0.9};
+    const double pos[] = {0.0, 0.0,   1.0, 2.0,   2.0, 4.0};
+    const std::vector<int> genes = {0, 1, 0};
+    const std::vector<double> nuclei = {0.1, 0.5, 0.9};
 
-    comp.maximize(pos, /*stride=*/2, genes, /*n_points=*/3,
-                  nuclei, /*min_nuclei_frac=*/0.5,
-                  /*freeze_position=*/false, /*freeze_composition=*/false);
+    comp.maximize_indexed(cov2_points(pos, 2, 3), genes, cov2_all_ids(3).data(), /*n_points=*/3,
+                          &nuclei, /*min_nuclei_frac=*/0.5,
+                          /*freeze_position=*/false, /*freeze_composition=*/false);
 
     EXPECT_EQ(comp.n_samples, 3);
     // Position parameters use the nuclei probabilities as per-point weights
@@ -155,19 +158,19 @@ TEST(Cov2Models, Component2DContiguousMaximizeUsesIntegerQuantile) {
     EXPECT_NEAR(dense[1], 1.0f, 1e-6);
 }
 
-TEST(Cov2Models, Component3DContiguousMaximizeKeepsConfidenceWithoutNuclei) {
+TEST(Cov2Models, Component3DMaximizeKeepsConfidenceWithoutNuclei) {
     auto comp = cov2_make_component<3>(/*guid=*/3);
     comp.confidence = 0.7;
 
-    double pos[] = {0.0, 0.0, 0.0,
-                    1.0, 1.0, 1.0,
-                    2.0, 2.0, 2.0,
-                    3.0, 3.0, 3.0};
-    const int genes[] = {0, 0, 1, 1};
+    const double pos[] = {0.0, 0.0, 0.0,
+                          1.0, 1.0, 1.0,
+                          2.0, 2.0, 2.0,
+                          3.0, 3.0, 3.0};
+    const std::vector<int> genes = {0, 0, 1, 1};
 
-    comp.maximize(pos, /*stride=*/3, genes, /*n_points=*/4,
-                  /*nuclei_probs=*/nullptr, /*min_nuclei_frac=*/0.1,
-                  /*freeze_position=*/false, /*freeze_composition=*/false);
+    comp.maximize_indexed(cov2_points(pos, 3, 4), genes, cov2_all_ids(4).data(), /*n_points=*/4,
+                          /*nuclei_probs=*/nullptr, /*min_nuclei_frac=*/0.1,
+                          /*freeze_position=*/false, /*freeze_composition=*/false);
 
     EXPECT_EQ(comp.n_samples, 4);
     EXPECT_NEAR(comp.position_params.mu(0), 1.5, 1e-12);
@@ -195,8 +198,8 @@ TEST(Cov2Dist, MaximizeWithTooFewPointsKeepsCovariance) {
     MvNormal<2> mv(mu, sigma);
 
     // Two points in 2D: not enough to estimate a covariance.
-    double pts[] = {0.0, 0.0,   2.0, 2.0};
-    mv.maximize(pts, /*n_points=*/2, /*stride=*/2);
+    const double pts[] = {0.0, 0.0,   2.0, 2.0};
+    mv.maximize_indexed(cov2_points(pts, 2, 2), cov2_all_ids(2).data(), /*n_points=*/2);
 
     EXPECT_NEAR(mv.mu(0), 1.0, 1e-12);
     EXPECT_NEAR(mv.mu(1), 1.0, 1e-12);
@@ -210,10 +213,10 @@ TEST(Cov2Dist, MaximizeWithTooFewPointsKeepsCovariance) {
 
 TEST(Cov2Dist, MaximizeWithoutShapePriorKeepsSampleCovariance) {
     MvNormal<2> mv;
-    double pts[] = {0.0, 0.0,   1.0, 0.0,   0.0, 1.0,   1.0, 1.0};
-    mv.maximize(pts, /*n_points=*/4, /*stride=*/2,
-                /*center_probs=*/nullptr, /*shape_prior=*/nullptr,
-                /*n_samples=*/-1);
+    const double pts[] = {0.0, 0.0,   1.0, 0.0,   0.0, 1.0,   1.0, 1.0};
+    mv.maximize_indexed(cov2_points(pts, 2, 4), cov2_all_ids(4).data(), /*n_points=*/4,
+                        /*center_probs=*/nullptr, /*shape_prior=*/nullptr,
+                        /*n_samples=*/-1);
 
     EXPECT_NEAR(mv.mu(0), 0.5, 1e-12);
     EXPECT_NEAR(mv.mu(1), 0.5, 1e-12);
@@ -223,7 +226,7 @@ TEST(Cov2Dist, MaximizeWithoutShapePriorKeepsSampleCovariance) {
     EXPECT_NEAR(mv.sigma_inv(0, 0), 4.0, 1e-12);
 }
 
-TEST(Cov2Dist, MaximizeIndexedWithoutShapePriorMatchesContiguousResult) {
+TEST(Cov2Dist, MaximizeIndexedDoesNotDependOnTheIdOrder) {
     Eigen::MatrixXd pm(2, 4);
     pm << 0.0, 1.0, 0.0, 1.0,
           0.0, 0.0, 1.0, 1.0;
@@ -236,8 +239,7 @@ TEST(Cov2Dist, MaximizeIndexedWithoutShapePriorMatchesContiguousResult) {
                              /*n_samples=*/-1);
 
     MvNormal<2> contiguous;
-    double pts[] = {0.0, 0.0,   1.0, 0.0,   0.0, 1.0,   1.0, 1.0};
-    contiguous.maximize(pts, /*n_points=*/4, /*stride=*/2);
+    contiguous.maximize_indexed(pm, cov2_all_ids(4).data(), /*n_points=*/4);
 
     EXPECT_NEAR(indexed.mu(0), contiguous.mu(0), 1e-12);
     EXPECT_NEAR(indexed.mu(1), contiguous.mu(1), 1e-12);
@@ -252,8 +254,8 @@ TEST(Cov2Dist, MaximizeDegeneratePointsYieldsPositiveDefiniteCovariance) {
     MvNormal<2> mv;
     // All four points are identical: the sample covariance is exactly zero
     // and must be nudged to positive definiteness.
-    double pts[] = {3.0, 3.0,   3.0, 3.0,   3.0, 3.0,   3.0, 3.0};
-    mv.maximize(pts, /*n_points=*/4, /*stride=*/2);
+    const double pts[] = {3.0, 3.0,   3.0, 3.0,   3.0, 3.0,   3.0, 3.0};
+    mv.maximize_indexed(cov2_points(pts, 2, 4), cov2_all_ids(4).data(), /*n_points=*/4);
 
     EXPECT_NEAR(mv.mu(0), 3.0, 1e-12);
     EXPECT_NEAR(mv.mu(1), 3.0, 1e-12);

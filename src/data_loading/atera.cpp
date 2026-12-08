@@ -1,11 +1,11 @@
 #include "baysor/data_loading/atera.h"
+#include "baysor/utils/strings.h"
 
 #include <blosc2.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cstring>
-#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <set>
@@ -314,8 +314,9 @@ struct AteraReader::Impl {
 
 bool is_atera_transcripts(const std::string& path) {
     // A preset may resolve a nonstandard filename from experiment.spatial.
-    // The ZIP suffix is unambiguous among supported Baysor input formats.
-    return std::filesystem::path(path).extension() == ".zip";
+    // The ZIP suffix is unambiguous among supported Baysor input formats;
+    // `file_extension` lower-cases, so X.ZIP is detected as well.
+    return file_extension(path) == "zip";
 }
 
 AteraReader::AteraReader(const std::string& path) {
@@ -339,12 +340,10 @@ void AteraReader::scan(const std::function<void(const AteraRow&)>& callback, boo
         Array genes(s.zip, p + "gene_offset", "<u4", 2, s.genes.size());
         // Validate the ID metadata even for empty tiles; partial stored IDs
         // are ignored wholesale, never mixed with generated IDs.
-        std::unique_ptr<Array> ids, cell, nucleus;
+        std::unique_ptr<Array> ids, cell;
         if (s.stored) ids = std::make_unique<Array>(s.zip, p + "id", "<u8", 1, n, true);
-        if (with_prior) {
+        if (with_prior)
             cell = std::make_unique<Array>(s.zip, p + "cell_id", "<u4", 2, n);
-            nucleus = std::make_unique<Array>(s.zip, p + "overlaps_nucleus", "|u1", 1, n);
-        }
         std::vector<std::uint64_t> ends(s.genes.size());
         std::uint64_t previous = 0;
         for (std::size_t g = 0; g < ends.size(); ++g) {
@@ -359,11 +358,9 @@ void AteraReader::scan(const std::function<void(const AteraRow&)>& callback, boo
         for (std::uint64_t r = 0; r < n; ++r) {
             while (g < ends.size() && ends[g] <= r) ++g;
             AteraRow row{location.f32(r, 0), location.f32(r, 1), location.f32(r, 2), quality.f16(r),
-                         ids ? ids->bits(r) : offset + r, UINT64_MAX, g, false};
-            if (with_prior) {
+                         ids ? ids->bits(r) : offset + r, UINT64_MAX, g};
+            if (with_prior)
                 row.cell_id = cell->bits(r, 0) | (cell->bits(r, 1) << 32);
-                row.overlaps_nucleus = nucleus->bits(r) != 0;
-            }
             callback(row);
         }
         offset += n;

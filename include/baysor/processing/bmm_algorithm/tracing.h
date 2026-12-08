@@ -8,9 +8,9 @@
 namespace baysor {
 
 /// Assignment-history depth used for the final majority vote: fixed at 50
-/// iterations (or `n_iters` when the run is shorter). Independent of `--iters`
-/// above 50, so lowering `--iters` no longer changes the vote's quality or the
-/// meaning of `assignment_confidence` / `lifespan`. At least 1.
+/// iterations (or `n_iters` when the run is shorter), so `--iters` above 50
+/// does not change the vote or the meaning of `assignment_confidence` /
+/// `lifespan`. At least 1.
 int vote_window_depth(int n_iters);
 
 /// Record number of components above various molecule-count thresholds;
@@ -18,13 +18,6 @@ int vote_window_depth(int n_iters);
 template<int N, class IdxT = NarrowMoleculeIndex>
 void trace_n_components(BmmData<N, IdxT>& data, int min_molecules_per_cell,
                         const IdsByComponent<IdxT>& ids_by_comp);
-
-/// Estimate how long each component has existed in the assignment history:
-/// GUID -> number of newest entries in a row that contain it, for the GUIDs of
-/// the newest entry.
-std::unordered_map<int, int> estimate_component_lifespan(
-    const AssignmentVoteTable& assignment_history
-);
 
 /// Plateau stopping rule of `--iters auto` (rule B of the iteration study).
 /// The stochastic E-step never reaches a fixed point: after a fast phase the

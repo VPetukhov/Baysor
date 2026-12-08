@@ -3,9 +3,9 @@
 #include "baysor/processing/models/molecule_index.h"
 #include "baysor/utils/julia_int_dict.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <vector>
 
 namespace baysor {
@@ -20,7 +20,6 @@ namespace baysor {
 /// to n_molecules entries.
 template<class IdxT = NarrowMoleculeIndex>
 struct IdsByComponent {
-    using MolIdx = IdxT;
     std::vector<std::int64_t> offsets;  // size n_groups + 1
     std::vector<IdxT> ids;
 
@@ -31,14 +30,31 @@ struct IdsByComponent {
     std::int64_t size(int c) const { return offsets[c + 1] - offsets[c]; }
 };
 
-/// Counting-sort prefix sums of a `n_blocks x n_groups` histogram: for every
-/// group c, the cells of blocks in index order become the first output
-/// position of their block *relative to the group's start*, and `offsets`
-/// (n_groups + 1 entries, 64-bit) gets the group starts (the last one is the
-/// total). Relative positions make a narrow histogram type safe no matter how
-/// many groups there are: a cell only has to hold the elements of its own
+/// Counting-sort positions of the groups [c0, c1) of a `n_blocks x n_groups`
+/// histogram: the cells of blocks in index order become the first output
+/// position of their block *relative to the group's start*, and sizes[c] gets
+/// the size of group c. Groups are independent, so disjoint ranges can run in
+/// parallel. Relative positions make a narrow histogram type safe no matter
+/// how many groups there are: a cell only has to hold the elements of its own
 /// group, so `HistT` = the molecule-ID type works even when the total exceeds
-/// it. The scatter is
+/// it.
+template<class HistT>
+inline void counting_sort_positions(HistT* hist, int n_blocks, int n_groups, int c0, int c1,
+                                    std::int64_t* sizes) {
+    std::fill(sizes + c0, sizes + c1, std::int64_t{0});
+    for (int blk = 0; blk < n_blocks; ++blk) {
+        HistT* row = hist + static_cast<std::size_t>(blk) * n_groups;
+        for (int c = c0; c < c1; ++c) {
+            const std::int64_t count = static_cast<std::int64_t>(row[c]);
+            row[c] = static_cast<HistT>(sizes[c]);
+            sizes[c] += count;
+        }
+    }
+}
+
+/// counting_sort_positions() over all groups, then `offsets` (n_groups + 1
+/// entries, 64-bit) gets the group starts (the last one is the total). The
+/// scatter is
 ///
 ///     out[offsets[c] + hist[blk * n_groups + c]++] = element;
 ///
@@ -46,25 +62,9 @@ struct IdsByComponent {
 template<class HistT>
 inline void counting_sort_offsets(HistT* hist, int n_blocks, int n_groups,
                                   std::int64_t* offsets) {
-    std::int64_t pos = 0;
-    for (int c = 0; c < n_groups; ++c) {
-        offsets[c] = pos;
-        const std::int64_t base = pos;
-        for (int blk = 0; blk < n_blocks; ++blk) {
-            const std::size_t cell = static_cast<std::size_t>(blk) * n_groups + c;
-            const std::int64_t count = static_cast<std::int64_t>(hist[cell]);
-            hist[cell] = static_cast<HistT>(pos - base);
-            pos += count;
-        }
-    }
-    offsets[n_groups] = pos;
-}
-
-/// True when a group of `size` elements fits the histogram type (a relative
-/// position must be representable).
-template<class HistT>
-inline bool counting_sort_group_fits(std::int64_t size) {
-    return size <= static_cast<std::int64_t>(std::numeric_limits<HistT>::max());
+    counting_sort_positions(hist, n_blocks, n_groups, 0, n_groups, offsets + 1);
+    offsets[0] = 0;
+    for (int c = 0; c < n_groups; ++c) offsets[c + 1] += offsets[c];
 }
 
 /// Per-worker (per-block) scratch sits on its own cache lines: the vectors'
@@ -77,8 +77,6 @@ constexpr std::size_t kCacheLine = 64;
 /// Holds no algorithm state: every buffer is (re)initialized before use.
 template<class IdxT = NarrowMoleculeIndex>
 struct BmmWorkspace {
-    using MolIdx = IdxT;
-
     // E-step: Jacobi target and per-worker candidate buffers.
     std::vector<int> new_assignment;
     struct alignas(kCacheLine) EstepScratch {
@@ -97,8 +95,8 @@ struct BmmWorkspace {
     /// The cells first hold counters of one block (at most block_len
     /// molecules), then a write position relative to the group's start (at
     /// most the group's size, i.e. n for ids_by_comp and n for the
-    /// prior-segmentation operations), so the molecule-ID type is exact: int32
-    /// costs 4 bytes per cell below 2^31 molecules, as in earlier versions.
+    /// prior-segmentation operations), so the molecule-ID type is exact: 4
+    /// bytes per cell below 2^31 molecules.
     std::vector<IdxT> group_hist;
 
 

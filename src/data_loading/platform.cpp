@@ -4,6 +4,7 @@
 #include "baysor/data_loading/atera.h"
 #include "baysor/utils/docs_links.h"
 #include "baysor/utils/jpeg2000.h"
+#include "baysor/utils/strings.h"
 
 #include <nlohmann/json.hpp>
 #include <tiffio.h>
@@ -12,7 +13,6 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
-#include <iomanip>
 #include <regex>
 #include <sstream>
 #include <stdexcept>
@@ -43,16 +43,6 @@ constexpr double kXeniumMinQv = 20.0;
 constexpr double kCosmxAtomxPixelUm = 0.12028;
 constexpr double kCosmxLegacyPixelUm = 0.18;
 
-std::string lower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
-
-bool ends_with(const std::string& s, const std::string& suffix) {
-    return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
-}
-
 std::string platform_docs() { return docs_url("platforms"); }
 
 [[noreturn]] void fail(Platform platform, const std::string& message) {
@@ -69,13 +59,43 @@ bool is_dir(const fs::path& p) {
     return fs::is_directory(p, ec);
 }
 
+/// Bundle paths resolved from the user argument.
+struct BundlePaths {
+    fs::path dir;
+    fs::path transcripts;
+};
+
+/// A directory is searched with `find_in_dir` (per platform: table names,
+/// sub-bundles), a transcript or manifest file is used with its own directory,
+/// anything else does not exist.
+template <class Finder>
+BundlePaths resolve_bundle(Platform platform, const fs::path& path, Finder&& find_in_dir) {
+    if (is_dir(path)) return find_in_dir(path);
+    if (is_file(path)) {
+        const fs::path dir = path.parent_path().empty() ? fs::path(".") : path.parent_path();
+        return {dir, path};
+    }
+    fail(platform, "'" + path.string() + "' does not exist.");
+}
+
+/// String at a nested key path (string_field(j, {"images", "path"})), or ""
+/// when a step is missing, not an object, or not a string.
+std::string string_field(const nlohmann::json& j, std::initializer_list<const char*> keys) {
+    const nlohmann::json* cur = &j;
+    for (const char* key : keys) {
+        if (!cur->is_object() || !cur->contains(key)) return "";
+        cur = &cur->at(key);
+    }
+    return cur->is_string() ? cur->get<std::string>() : "";
+}
+
 /// Files of `dir` (not recursive) whose lower-cased name matches `re`, sorted.
 std::vector<fs::path> files_matching(const fs::path& dir, const std::regex& re) {
     std::vector<fs::path> out;
     std::error_code ec;
     for (const auto& entry : fs::directory_iterator(dir, ec)) {
         if (!entry.is_regular_file(ec)) continue;
-        if (std::regex_match(lower(entry.path().filename().string()), re)) out.push_back(entry.path());
+        if (std::regex_match(to_lower(entry.path().filename().string()), re)) out.push_back(entry.path());
     }
     std::sort(out.begin(), out.end());
     return out;
@@ -120,12 +140,6 @@ std::string version_number(const std::string& sw_version) {
     std::string v = m[1].str() + "." + m[2].str();
     if (m[3].matched) v += "." + m[3].str();
     return v;
-}
-
-std::string format_number(double v) {
-    std::ostringstream os;
-    os << std::setprecision(10) << v;
-    return os.str();
 }
 
 std::string shell_word(const std::string& s) {
@@ -186,7 +200,7 @@ void set_z_units(PlatformPreset& p, const std::vector<TableColumn>& columns,
         p.z_coordinate_note = "already in micrometres (fractional z in the first batch)";
     } else {
         p.z_coordinate_scale = step;
-        p.z_coordinate_note = "plane index x " + format_number(step) +
+        p.z_coordinate_note = "plane index x " + format_number(step, 10) +
             " um (vendor spacing; override with [molecules] z_coordinate_scale, "
             "use 1 for already-micron z)";
     }
@@ -208,75 +222,63 @@ PlatformPreset detect_xenium(const fs::path& path) {
     PlatformPreset p;
     p.platform = platform;
 
-    fs::path dir, transcripts;
-    if (is_dir(path)) {
-        dir = path;
-        // Downloads of the first releases keep the bundle in an `outs/` folder.
-        if (!is_file(dir / "experiment.xenium") && xenium_transcripts_in(dir).empty() &&
-            is_dir(dir / "outs")) {
-            dir = dir / "outs";
+    BundlePaths bundle;
+    if (is_file(path) && ends_with(to_lower(path.filename().string()), ".xenium")) {
+        // A manifest passed directly locates the transcript table beside it.
+        const fs::path dir = path.parent_path().empty() ? fs::path(".") : path.parent_path();
+        const auto table = xenium_transcripts_in(dir);
+        if (table.empty()) {
+            fail(platform, "no transcripts.parquet, transcripts.csv.gz or transcripts.csv next to '" +
+                               path.string() + "'.");
         }
-        transcripts = xenium_transcripts_in(dir);
-        if (transcripts.empty()) {
-            fail(platform, "no transcripts.parquet, transcripts.csv.gz or transcripts.csv in '" +
-                               dir.string() + "'. Pass the Xenium output directory (with experiment.xenium).");
-        }
-    } else if (is_file(path)) {
-        dir = path.parent_path().empty() ? fs::path(".") : path.parent_path();
-        if (ends_with(lower(path.filename().string()), ".xenium")) {
-            transcripts = xenium_transcripts_in(dir);
-            if (transcripts.empty()) {
-                fail(platform, "no transcripts.parquet, transcripts.csv.gz or transcripts.csv next to '" +
-                                   path.string() + "'.");
-            }
-        } else {
-            transcripts = path;
-        }
+        bundle = {dir, table};
     } else {
-        fail(platform, "'" + path.string() + "' does not exist.");
+        bundle = resolve_bundle(platform, path, [&](const fs::path& root) {
+            fs::path dir = root;
+            // Downloads of the first releases keep the bundle in an `outs/` folder.
+            if (!is_file(dir / "experiment.xenium") && xenium_transcripts_in(dir).empty() &&
+                is_dir(dir / "outs")) {
+                dir = dir / "outs";
+            }
+            const auto table = xenium_transcripts_in(dir);
+            if (table.empty()) {
+                fail(platform, "no transcripts.parquet, transcripts.csv.gz or transcripts.csv in '" +
+                                   dir.string() +
+                                   "'. Pass the Xenium output directory (with experiment.xenium).");
+            }
+            return BundlePaths{dir, table};
+        });
     }
-    p.bundle_dir = dir.string();
-    p.transcripts_path = transcripts.string();
+    p.bundle_dir = bundle.dir.string();
+    p.transcripts_path = bundle.transcripts.string();
 
     // experiment.xenium: software version, pixel size and image paths.
     std::string sw_version, ranger_version;
     double pixel_size = 0.0;
     std::string focus_image;
-    const fs::path manifest = dir / "experiment.xenium";
+    const fs::path manifest = bundle.dir / "experiment.xenium";
     if (is_file(manifest)) {
         try {
             std::ifstream in(manifest);
             auto j = nlohmann::json::parse(in);
-            if (j.contains("analysis_sw_version") && j["analysis_sw_version"].is_string()) {
-                sw_version = j["analysis_sw_version"].get<std::string>();
-            }
-            if (j.contains("xenium_ranger") && j["xenium_ranger"].is_object() &&
-                j["xenium_ranger"].contains("version") && j["xenium_ranger"]["version"].is_string()) {
-                ranger_version = j["xenium_ranger"]["version"].get<std::string>();
-            }
+            sw_version = string_field(j, {"analysis_sw_version"});
+            ranger_version = string_field(j, {"xenium_ranger", "version"});
+            focus_image = string_field(j, {"images", "morphology_focus_filepath"});
             if (j.contains("pixel_size") && j["pixel_size"].is_number()) {
                 pixel_size = j["pixel_size"].get<double>();
-            }
-            if (j.contains("images") && j["images"].is_object() &&
-                j["images"].contains("morphology_focus_filepath") &&
-                j["images"]["morphology_focus_filepath"].is_string()) {
-                focus_image = j["images"]["morphology_focus_filepath"].get<std::string>();
             }
         } catch (const std::exception& e) {
             fail(platform, "cannot parse '" + manifest.string() + "': " + e.what());
         }
     }
 
-    const auto columns = peek_columns(platform, transcripts);
+    const auto columns = peek_columns(platform, bundle.transcripts);
     require_columns(platform, p.transcripts_path, columns, {"x_location", "y_location", "feature_name"});
     p.x_col = "x_location";
     p.y_col = "y_location";
     if (find_column(columns, "z_location")) p.z_col = "z_location";
     p.gene_col = "feature_name";
-    if (find_column(columns, "qv")) {
-        p.qv_col = "qv";
-        p.min_qv = kXeniumMinQv;
-    }
+    if (find_column(columns, "qv")) p.min_qv = kXeniumMinQv;
     p.exclude_genes = kXeniumControls;
 
     // The vendor cells: integer ids with -1 for unassigned transcripts in
@@ -307,10 +309,10 @@ PlatformPreset detect_xenium(const fs::path& path) {
     // DAPI focus image (channel 0 from 2.0 on), registered by the pixel size.
     if (pixel_size > 0.0) {
         std::vector<fs::path> candidates;
-        if (!focus_image.empty()) candidates.push_back(dir / focus_image);
-        candidates.push_back(dir / "morphology_focus" / "ch0000_dapi.ome.tif");
-        candidates.push_back(dir / "morphology_focus" / "morphology_focus_0000.ome.tif");
-        candidates.push_back(dir / "morphology_focus.ome.tif");
+        if (!focus_image.empty()) candidates.push_back(bundle.dir / focus_image);
+        candidates.push_back(bundle.dir / "morphology_focus" / "ch0000_dapi.ome.tif");
+        candidates.push_back(bundle.dir / "morphology_focus" / "morphology_focus_0000.ome.tif");
+        candidates.push_back(bundle.dir / "morphology_focus.ome.tif");
         for (const auto& c : candidates) {
             if (!is_file(c)) continue;
             std::string why;
@@ -320,7 +322,7 @@ PlatformPreset detect_xenium(const fs::path& path) {
             } else {
                 p.image_hint = "The DAPI image " + c.string() + " is not attached: " + why +
                                ". Convert it to an uncompressed or LZW TIFF and add --image dapi=FILE "
-                               "--image-pixel-size " + format_number(pixel_size);
+                               "--image-pixel-size " + format_number(pixel_size, 10);
             }
             break;
         }
@@ -403,9 +405,8 @@ PlatformPreset detect_merscope(const fs::path& path) {
     PlatformPreset p;
     p.platform = platform;
 
-    fs::path dir, transcripts;
-    if (is_dir(path)) {
-        dir = path;
+    const auto bundle = resolve_bundle(platform, path, [&](const fs::path& root) {
+        fs::path dir = root;
         auto found = merscope_transcripts_in(dir);
         if (found.empty()) {
             // An experiment directory with region_* subdirectories.
@@ -433,17 +434,12 @@ PlatformPreset detect_merscope(const fs::path& path) {
             fail(platform, "several transcript tables in '" + dir.string() + "' (" + names_of(found) +
                                "); pass the file itself.");
         }
-        transcripts = found.front();
-    } else if (is_file(path)) {
-        dir = path.parent_path().empty() ? fs::path(".") : path.parent_path();
-        transcripts = path;
-    } else {
-        fail(platform, "'" + path.string() + "' does not exist.");
-    }
-    p.bundle_dir = dir.string();
-    p.transcripts_path = transcripts.string();
+        return BundlePaths{dir, found.front()};
+    });
+    p.bundle_dir = bundle.dir.string();
+    p.transcripts_path = bundle.transcripts.string();
 
-    const auto columns = peek_columns(platform, transcripts);
+    const auto columns = peek_columns(platform, bundle.transcripts);
     require_columns(platform, p.transcripts_path, columns, {"global_x", "global_y", "gene"});
     p.x_col = "global_x";
     p.y_col = "global_y";
@@ -454,15 +450,15 @@ PlatformPreset detect_merscope(const fs::path& path) {
     if (find_column(columns, "cell_id")) {
         p.prior_column = "cell_id";
         p.unassigned_label = "-1";
-        p.description = "MERSCOPE region (" + transcripts.filename().string() + " with cell_id)";
+        p.description = "MERSCOPE region (" + bundle.transcripts.filename().string() + " with cell_id)";
     } else {
-        p.description = "MERSCOPE region (" + transcripts.filename().string() +
+        p.description = "MERSCOPE region (" + bundle.transcripts.filename().string() +
                         " without cell_id: no vendor cells to use as the prior)";
     }
 
     // The mosaic DAPI planes are whole-slide images of several GB: they are
     // not attached by default; the log names the flags that attach one.
-    const fs::path images = dir / "images";
+    const fs::path images = bundle.dir / "images";
     double scale = 0.0, tx = 0.0, ty = 0.0;
     if (is_dir(images) && read_merscope_transform(images / "micron_to_mosaic_pixel_transform.csv", scale, tx, ty)) {
         static const std::regex re(R"(mosaic_dapi_z(\d+)\.tiff?)");
@@ -471,13 +467,13 @@ PlatformPreset detect_merscope(const fs::path& path) {
             // The middle z plane (z3 of the usual seven).
             fs::path plane = planes[planes.size() / 2];
             for (const auto& candidate : planes) {
-                if (lower(candidate.filename().string()) == "mosaic_dapi_z3.tif") plane = candidate;
+                if (to_lower(candidate.filename().string()) == "mosaic_dapi_z3.tif") plane = candidate;
             }
             const double pixel_um = 1.0 / scale;
             p.image_hint = "The DAPI mosaic is not attached (a whole-slide image of several GB); to show it "
                            "in the reports add --image dapi=" + shell_word(plane.string()) +
-                           " --image-pixel-size " + format_number(pixel_um) + " --image-origin " +
-                           format_number(-tx * pixel_um) + "," + format_number(-ty * pixel_um);
+                           " --image-pixel-size " + format_number(pixel_um, 10) + " --image-origin " +
+                           format_number(-tx * pixel_um, 10) + "," + format_number(-ty * pixel_um, 10);
         }
     }
     return p;
@@ -521,10 +517,8 @@ PlatformPreset detect_cosmx(const fs::path& path) {
     p.platform = platform;
     static const std::regex tx_re(R"(.*tx_file.*\.(csv|csv\.gz|parquet))");
 
-    fs::path dir, transcripts;
-    if (is_dir(path)) {
-        dir = path;
-        auto found = files_matching(dir, tx_re);
+    const auto bundle = resolve_bundle(platform, path, [&](const fs::path& dir) {
+        const auto found = files_matching(dir, tx_re);
         if (found.empty()) {
             fail(platform, "no *_tx_file.csv(.gz) in '" + dir.string() +
                                "'. Pass the CosMx flat-file directory or the transcript file.");
@@ -533,17 +527,12 @@ PlatformPreset detect_cosmx(const fs::path& path) {
             fail(platform, "several transcript files in '" + dir.string() + "' (" + names_of(found) +
                                "); pass the file itself.");
         }
-        transcripts = found.front();
-    } else if (is_file(path)) {
-        dir = path.parent_path().empty() ? fs::path(".") : path.parent_path();
-        transcripts = path;
-    } else {
-        fail(platform, "'" + path.string() + "' does not exist.");
-    }
-    p.bundle_dir = dir.string();
-    p.transcripts_path = transcripts.string();
+        return BundlePaths{dir, found.front()};
+    });
+    p.bundle_dir = bundle.dir.string();
+    p.transcripts_path = bundle.transcripts.string();
 
-    const auto columns = peek_columns(platform, transcripts);
+    const auto columns = peek_columns(platform, bundle.transcripts);
     require_columns(platform, p.transcripts_path, columns, {"target"});
     p.gene_col = "target";
     // CosMx SMI imaging: 0.8 um between z slices (see Platforms sources).
@@ -557,30 +546,30 @@ PlatformPreset detect_cosmx(const fs::path& path) {
         p.y_col = "y_global_px";
         // The matching fov_positions_file: same prefix, else the only one.
         fs::path fov_file;
-        const std::string name = transcripts.filename().string();
+        const std::string name = bundle.transcripts.filename().string();
         const auto pos = name.find("tx_file");
         if (pos != std::string::npos) {
             for (const char* ext : {".csv", ".csv.gz"}) {
-                const fs::path cand = dir / (name.substr(0, pos) + "fov_positions_file" + ext);
+                const fs::path cand = bundle.dir / (name.substr(0, pos) + "fov_positions_file" + ext);
                 if (is_file(cand)) { fov_file = cand; break; }
             }
         }
         if (fov_file.empty()) {
             static const std::regex fov_re(R"(.*fov_positions_file.*\.(csv|csv\.gz))");
-            auto fovs = files_matching(dir, fov_re);
+            auto fovs = files_matching(bundle.dir, fov_re);
             if (fovs.size() == 1) fov_file = fovs.front();
         }
         const double fitted = fov_file.empty() ? 0.0 : cosmx_pixel_size_from_fovs(fov_file);
         if (fitted > 0.0) {
             p.coordinate_scale = fitted;
-            p.coordinate_note = "pixels x " + format_number(fitted) + " um (from " +
+            p.coordinate_note = "pixels x " + format_number(fitted, 10) + " um (from " +
                                 fov_file.filename().string() + ")";
         } else if (atomx) {
             p.coordinate_scale = kCosmxAtomxPixelUm;
-            p.coordinate_note = "pixels x " + format_number(kCosmxAtomxPixelUm) + " um (AtoMx pixel size)";
+            p.coordinate_note = "pixels x " + format_number(kCosmxAtomxPixelUm, 10) + " um (AtoMx pixel size)";
         } else {
             p.coordinate_scale = kCosmxLegacyPixelUm;
-            p.coordinate_note = "pixels x " + format_number(kCosmxLegacyPixelUm) +
+            p.coordinate_note = "pixels x " + format_number(kCosmxLegacyPixelUm, 10) +
                                 " um (pixel size of the pre-AtoMx CosMx SMI exports)";
         }
     } else if (find_column(columns, "x_global_mm") && find_column(columns, "y_global_mm")) {
@@ -675,7 +664,7 @@ std::string platform_summary(const PlatformPreset& preset, bool with_prior) {
     if (!preset.coordinate_note.empty()) s << "; coordinates: " << preset.coordinate_note;
     if (!preset.z_coordinate_note.empty()) s << "; z: " << preset.z_coordinate_note;
     s << "; filters: ";
-    if (preset.min_qv >= 0.0) s << preset.qv_col << " >= " << format_number(preset.min_qv) << ", ";
+    if (preset.min_qv >= 0.0) s << preset.qv_col << " >= " << format_number(preset.min_qv, 10) << ", ";
     if (preset.platform == Platform::Atera) s << "exclude gene_category is_gene=false; no default quality cutoff";
     else s << "exclude " << preset.exclude_genes;
     if (!with_prior) {
@@ -683,7 +672,7 @@ std::string platform_summary(const PlatformPreset& preset, bool with_prior) {
     } else if (!preset.prior_column.empty()) {
         s << "; prior :" << preset.prior_column << " (unassigned '" << preset.unassigned_label << "'";
         if (!preset.prior_fov_column.empty()) s << ", ids per " << preset.prior_fov_column;
-        s << ", confidence " << format_number(preset.prior_segmentation_confidence) << ")";
+        s << ", confidence " << format_number(preset.prior_segmentation_confidence, 10) << ")";
     } else {
         s << "; no vendor cell assignment (set -s/--scale or pass a prior)";
     }
@@ -700,14 +689,14 @@ std::string platform_explicit_args(const PlatformPreset& preset, bool with_prior
     if (!preset.z_col.empty()) a.insert(a.end(), {"-z", preset.z_col});
     a.insert(a.end(), {"-g", preset.gene_col});
     if (preset.min_qv >= 0.0) {
-        a.insert(a.end(), {"--qv-column", preset.qv_col, "--min-qv", format_number(preset.min_qv)});
+        a.insert(a.end(), {"--qv-column", preset.qv_col, "--min-qv", format_number(preset.min_qv, 10)});
     }
     a.insert(a.end(), {"--exclude-genes", shell_word(preset.exclude_genes),
                        "--min-molecules-per-gene", std::to_string(preset.min_molecules_per_gene),
                        "-m", std::to_string(preset.min_molecules_per_cell)});
     if (with_prior) {
         a.insert(a.end(), {"--prior-segmentation-confidence",
-                           format_number(preset.prior_segmentation_confidence)});
+                           format_number(preset.prior_segmentation_confidence, 10)});
         if (!preset.prior_column.empty()) {
             // "=": a value such as -1 must not read as an option.
             a.push_back("--unassigned-prior-label=" + shell_word(preset.unassigned_label));
@@ -718,18 +707,18 @@ std::string platform_explicit_args(const PlatformPreset& preset, bool with_prior
     }
     if (with_image && preset.has_image) {
         a.insert(a.end(), {"--image", shell_word(preset.image.name + "=" + preset.image.path),
-                           "--image-pixel-size", format_number(preset.image.pixel_size)});
+                           "--image-pixel-size", format_number(preset.image.pixel_size, 10)});
     }
     std::string out;
     for (const auto& w : a) out += (out.empty() ? "" : " ") + w;
     // The coordinate scales have no CLI flags: they are config keys only.
     std::string scales;
     if (preset.coordinate_scale != 1.0) {
-        scales = "coordinate_scale = " + format_number(preset.coordinate_scale);
+        scales = "coordinate_scale = " + format_number(preset.coordinate_scale, 10);
     }
     if (preset.z_coordinate_scale != 1.0) {
         if (!scales.empty()) scales += ", ";
-        scales += "z_coordinate_scale = " + format_number(preset.z_coordinate_scale);
+        scales += "z_coordinate_scale = " + format_number(preset.z_coordinate_scale, 10);
     }
     if (!scales.empty()) out += ". Scales are config keys, not CLI flags: [molecules] " + scales;
     return out;

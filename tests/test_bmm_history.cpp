@@ -237,10 +237,10 @@ TEST(AssignmentVoteTable, LifespanMatchesRowBasedComputation) {
     for (unsigned seed : {1u, 2u, 3u}) {
         // Few guids that come and go, so streaks break at different depths.
         auto rows = random_rows(20, 300, 30, seed);
-        EXPECT_EQ(baysor::estimate_component_lifespan(AssignmentVoteTable(rows)),
+        EXPECT_EQ(AssignmentVoteTable(rows).lifespans(),
                   reference_lifespan(rows)) << "seed " << seed;
     }
-    EXPECT_TRUE(baysor::estimate_component_lifespan(AssignmentVoteTable()).empty());
+    EXPECT_TRUE(AssignmentVoteTable().lifespans().empty());
 }
 
 TEST(AssignmentVoteTable, HistoryVoteMatchesRowBasedComputation) {
@@ -337,7 +337,7 @@ void check_table_against_reference_history() {
                 EXPECT_EQ(s.change_iters, (n_rows - 1) / 3 * 3);
                 EXPECT_EQ(s.change_frac, reference_change_frac(rows));
 
-                EXPECT_EQ(baysor::estimate_component_lifespan(data.assignment_history),
+                EXPECT_EQ(data.assignment_history.lifespans(),
                           reference_lifespan(rows));
             }
         }

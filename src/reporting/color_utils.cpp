@@ -1090,7 +1090,8 @@ NcvBasisModel fit_ncv_basis_model(
     const std::vector<double>& confidence,
     int k_neighbors,
     int basis_sample_size,
-    int n_components
+    int n_components,
+    bool project_basis
 ) {
     NcvBasisModel model;
     model.spatial_k = k_neighbors;
@@ -1116,7 +1117,7 @@ NcvBasisModel fit_ncv_basis_model(
     }
 
     model.gene_emb_t = estimate_gene_vectors(anchor_cm, genes, n_components, "ri", false);
-    model.basis_vecs = project_gene_vectors(model.gene_emb_t, anchor_cm);
+    if (project_basis) model.basis_vecs = project_gene_vectors(model.gene_emb_t, anchor_cm);
     return model;
 }
 

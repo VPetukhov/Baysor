@@ -122,18 +122,6 @@ TEST(ExpectedCounts, SlotsAccumulateFillAndEvictTheSmallest) {
     // molecule 1 untouched
     EXPECT_FLOAT_EQ(acc.noise_sum(1), 0.0f);
     EXPECT_EQ(acc.slot_guid(1, 0), 0);
-
-    ExpectedCountsAccumulator other;
-    other.reset(2);
-    other.add_component(1, 21, 1.0f);
-    other.add_noise(0, 0.5f);
-    other.add_component(0, 11, 0.25f);
-    acc.merge(other);
-    EXPECT_FLOAT_EQ(acc.noise_sum(0), 0.7f);
-    EXPECT_FLOAT_EQ(acc.slot_guid(1, 0), 21);
-    float s11 = 0.0f;
-    for (int k = 0; k < 4; ++k) if (acc.slot_guid(0, k) == 11) s11 = acc.slot_sum(0, k);
-    EXPECT_FLOAT_EQ(s11, 1.0f);
 }
 
 TEST(ExpectedCounts, WeightsNormaliseOverSurvivorsAndPruneSmallCells) {

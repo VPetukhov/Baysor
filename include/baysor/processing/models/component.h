@@ -33,18 +33,6 @@ struct Component {
               std::optional<ShapePrior<N>> prior = std::nullopt, int guid = -1)
         : position_params(pos), composition_params(comp), shape_prior(std::move(prior)), guid(guid) {}
 
-    /// Likelihood of observing molecule at position x with gene g
-    double pdf(const double* x, int gene, bool use_smoothing = true) const;
-    /// Likelihood with missing gene (position only)
-    double pdf_position_only(const double* x) const;
-
-    /// M-step: re-estimate from assigned molecules
-    void maximize(const double* pos_data, int stride,
-                  const int* gene_ids, int n_points,
-                  const double* nuclei_probs = nullptr,
-                  double min_nuclei_frac = 0.1,
-                  bool freeze_position = false,
-                  bool freeze_composition = false);
     /// M-step from the molecules `mol_ids` (molecule-ID element type IdxT:
     /// 32- or 64-bit by data size, see molecule_index.h). n_points is the
     /// number of molecules of this component; a component with more than

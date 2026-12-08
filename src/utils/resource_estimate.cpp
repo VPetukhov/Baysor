@@ -67,14 +67,15 @@ double expected_counts_bytes_per_molecule(const ResourceEstimateInputs& inputs) 
 }
 
 ResourceEstimate estimate_for_run(std::int64_t n_molecules, int n_genes, int n_dims,
-                                  int n_threads, bool ncv_colors, bool plot,
+                                  int n_threads, const std::string& ncv_method, bool plot,
                                   const SegmentationOptions& seg_opts) {
     ResourceEstimateInputs inputs;
     inputs.n_molecules = n_molecules;
     inputs.n_genes = n_genes;
     inputs.n_dims = n_dims;
     inputs.threads = n_threads;
-    inputs.ncv_colors = ncv_colors;
+    inputs.ncv_colors = ncv_method != "no";
+    inputs.ncv_full = ncv_method == "full";
     inputs.plot = plot;
     inputs.expected_counts = seg_opts.expected_counts;
     return estimate_resources(inputs);
@@ -104,7 +105,7 @@ ResourceEstimate estimate_resources(const ResourceEstimateInputs& inputs) {
         rss += per_pair * g * g;
         rss += c.gene_term_bytes_per_gene_squared * g * g;
     }
-    if (inputs.ncv_colors) rss *= c.rss_ncv_color_factor;
+    if (inputs.ncv_colors && inputs.ncv_full) rss *= c.rss_ncv_color_factor;
     if (inputs.plot) rss *= c.rss_plot_factor;
     if (inputs.expected_counts) rss += n * expected_counts_bytes_per_molecule(inputs);
     e.peak_rss_bytes = rss;
@@ -115,7 +116,19 @@ ResourceEstimate estimate_resources(const ResourceEstimateInputs& inputs) {
                        * std::pow(g / 1000.0, c.cpu_panel_exponent);
     const double size = c.cpu_size_minutes_per_million * std::pow(n_m, c.cpu_size_exponent);
     double cpu = c.cpu_fixed_seconds + 60.0 * n_m * (panel + size);
-    if (inputs.ncv_colors) cpu += c.cpu_ncv_fixed_seconds + c.cpu_ncv_seconds_per_million * n_m;
+    if (inputs.ncv_colors) {
+        if (inputs.ncv_full) {
+            cpu += c.cpu_ncv_fixed_seconds + c.cpu_ncv_seconds_per_million * n_m;
+        } else {
+            const double rotation_sample = std::min(n, c.cpu_ncv_fast_rotation_sample_molecules);
+            const double fast_ncv = c.cpu_ncv_fast_seconds_per_million * n_m
+                                  + c.cpu_ncv_fast_rotation_seconds * rotation_sample
+                                        / c.cpu_ncv_fast_rotation_sample_molecules
+                                  + c.cpu_ncv_fast_umap_seconds_per_thousand_genes
+                                        * std::max(inputs.n_genes, 0) / 1000.0;
+            cpu += fast_ncv;
+        }
+    }
     e.cpu_seconds = cpu;
 
     // --- Wall time --------------------------------------------------------
@@ -287,12 +300,12 @@ std::string format_estimate_verdict(double peak_rss_bytes, double chunk_peak_byt
                << format_bytes(peak) << ", above the available memory ("
                << format_bytes(budget.available_bytes) << ").\n"
                << "                     Lower --memory-limit (smaller chunks), use fewer "
-                  "threads (--threads), or skip the NCV colours (--skip-ncv-color).\n";
+                  "threads (--threads), or skip the NCV colours (--ncv-method no).\n";
         } else {
             os << label << "does not fit: the predicted peak exceeds the "
                   "available memory.\n"
                << "                     Run on a crop (--crop auto), use fewer threads, "
-                  "or skip the NCV colours (--skip-ncv-color).\n";
+                  "or skip the NCV colours (--ncv-method no).\n";
         }
     } else if (peak > 0.9 * budget.available_bytes) {
         os << label << "tight: the predicted peak uses more than 90 % of "
@@ -320,7 +333,10 @@ std::string format_estimate_report(const ResourceEstimate& e, bool verdict) {
        << "  (after --min-molecules-per-gene and --exclude-genes)\n";
     os << "  dimensions       " << (in.n_dims >= 3 ? "3D" : "2D") << "\n";
     os << "  threads          " << std::max(in.threads, 1) << "\n";
-    os << "  NCV colours      " << (in.ncv_colors ? "on" : "off (--skip-ncv-color)") << "\n";
+    os << "  NCV colours      ";
+    if (!in.ncv_colors) os << "off (--ncv-method no)";
+    else os << (in.ncv_full ? "full" : "fast");
+    os << "\n";
     os << "  plot report      " << (in.plot ? "on (-p)" : "off") << "\n";
     os << "  expected counts  ";
     if (in.expected_counts) {
@@ -352,8 +368,22 @@ std::string format_estimate_report(const ResourceEstimate& e, bool verdict) {
        << (in.n_dims >= 3 ? " (+8 B for z)" : "")
        << " + gene term";
     if (in.expected_counts) os << " + molecules x " << expected_counts_bytes_per_molecule(in) << " B expected counts";
+    if (in.ncv_colors && in.ncv_full)
+        os << "; full NCV colour embedding multiplies RSS by " << c.rss_ncv_color_factor;
     os << "; CPU = " << c.cpu_fixed_seconds << " s + per-molecule terms";
-    if (in.ncv_colors) os << " + NCV colour embedding";
+    if (in.ncv_colors) {
+        if (in.ncv_full) {
+            os << " + " << c.cpu_ncv_fixed_seconds << " s + "
+               << c.cpu_ncv_seconds_per_million << " s x molecules/1e6 (full NCV colours)";
+        } else {
+            os << " + " << c.cpu_ncv_fast_seconds_per_million << " s x molecules/1e6 + "
+               << c.cpu_ncv_fast_rotation_seconds << " s x min(molecules, "
+               << c.cpu_ncv_fast_rotation_sample_molecules << ")/"
+               << c.cpu_ncv_fast_rotation_sample_molecules << " + "
+               << c.cpu_ncv_fast_umap_seconds_per_thousand_genes
+               << " s x genes/1000 (fast NCV colours)";
+        }
+    }
     os << ". Fitted to cpp-0.9.0 measurements; see " << docs_url("resources") << "\n\n";
 
     if (budget.known) {

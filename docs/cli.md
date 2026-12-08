@@ -138,7 +138,8 @@ See [Large datasets and resources](resources.md), including [how automatic crop 
 | `--polygon-format` | `FeatureCollection` | `FeatureCollection`, `GeometryCollection`, `GeometryCollectionLegacy` or `none` (case-insensitive). Legacy output only. |
 | `--count-matrix-format` | `loom` | `loom` or `tsv`. Legacy output only. |
 | `-p, --plot` | off | Write one offline [HTML report](reports.md), `report.html`, with Segmentation Statistics, Dataset Report and QC maps tabs. In a chunked run the report molecule sample is sized by the report's own model (its per-sample-row and per-cell costs against `--memory-limit`), the cell table and the cell outlines are streamed (only the inset windows' outlines are loaded), and the whole-piece gene manifold is accumulated from every chunk's NCV sums. The report states the run's true process peak. |
-| `--skip-ncv-color` | off | Skip NCV color embedding; omits `ncv_color` from the molecule table. |
+| `--ncv-method` | `fast` | [NCV colours](reports.md#ncv-colours) of the molecule table (`ncv_color`) and the reports: `fast` (gene colours averaged over the molecule graph), `full` (per-molecule NCVs and a molecule UMAP; slower) or `no` (no colours, no `ncv_color` column). Overrides `[plotting] ncv_method`. |
+| `--skip-ncv-color` | off | Same as `--ncv-method no`; an error together with `--ncv-method fast` or `full`. |
 | `--no-expected-counts` | off | Do not write the [expected-count matrix](outputs.md#expected-counts) (Loom layer `expected`, `feature_matrix_expected.h5` or `segmentation_counts_expected.tsv`). Same as `[segmentation] expected_counts = false`. Part of the `--resume` parameter check. |
 
 ### Checkpoints
@@ -171,6 +172,7 @@ In addition to the [shared options](#input-and-threads-all-subcommands):
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--crop` | off | `auto` or `auto:N` (approximate target, default `150000`): preview the selected window instead of the whole dataset. See [crop selection](resources.md#choosing-a-crop-automatically-crop-auto). |
+| `--ncv-method` | `fast` | [NCV colours](reports.md#ncv-colours): `fast`, `full` or `no`, as for `run`. |
 | `-o, --output` | `preview.html` | Output HTML file, not a directory. |
 
 ## Segmentation-free analysis (`segfree`)

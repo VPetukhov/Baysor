@@ -53,7 +53,6 @@ TEST(Atera, GridOrderEmptyTileGenesCoordinatesPackedCells) {
     EXPECT_EQ(r[0].cell_id, (1ULL << 53) + 1); EXPECT_EQ(r[1].cell_id, (1ULL << 53) + 2);
     EXPECT_EQ(r[3].cell_id, 0); EXPECT_EQ(r[4].cell_id, UINT64_MAX);
     EXPECT_EQ(r[7].cell_id, (1ULL << 63) + 1);
-    EXPECT_TRUE(r[0].overlaps_nucleus);
 }
 
 TEST(Atera, MixedBloscCodecsMatchUncompressedChunks) {
@@ -65,7 +64,6 @@ TEST(Atera, MixedBloscCodecsMatchUncompressedChunks) {
         EXPECT_EQ(compressed[i].cell_id, plain[i].cell_id);
         EXPECT_EQ(compressed[i].x, plain[i].x); EXPECT_EQ(compressed[i].y, plain[i].y);
         EXPECT_EQ(compressed[i].z, plain[i].z); EXPECT_EQ(compressed[i].qv, plain[i].qv);
-        EXPECT_EQ(compressed[i].overlaps_nucleus, plain[i].overlaps_nucleus);
     }
 }
 
@@ -218,4 +216,23 @@ TEST(Atera, MalformedInputsFailClearly) {
     EXPECT_THROW(baysor::load_molecules((kData / "none.zip").string(), opts.molecules), std::runtime_error);
     opts = options(); opts.prior.column_name = "not_a_prior";
     EXPECT_THROW(baysor::load_molecules((kData / "none.zip").string(), opts.molecules, opts.prior), std::runtime_error);
+}
+
+TEST(Atera, ZipExtensionIsDetectedCaseInsensitively) {
+    EXPECT_TRUE(baysor::is_atera_transcripts("transcripts.zarr.zip"));
+    EXPECT_TRUE(baysor::is_atera_transcripts("NONE.ZIP"));
+    EXPECT_FALSE(baysor::is_atera_transcripts("molecules.csv"));
+    EXPECT_FALSE(baysor::is_atera_transcripts("notes.zip.txt"));
+    EXPECT_FALSE(baysor::is_atera_transcripts("store.v2/transcripts"));
+
+    // An uppercase archive reaches the Atera reader instead of failing the
+    // input-format check.
+    TempDir tmp("atera_upper");
+    fs::copy_file(kData / "none.zip", tmp.path / "NONE.ZIP");
+    baysor::RunOptions opts;
+    baysor::apply_platform_preset(baysor::detect_platform_bundle(
+        baysor::Platform::Atera, tmp.file("NONE.ZIP")), opts);
+    opts.molecules.min_molecules_per_gene = 1;
+    const auto data = baysor::load_molecules(tmp.file("NONE.ZIP"), opts.molecules, opts.prior);
+    EXPECT_EQ(data.n_molecules(), 8);   // the control gene "Missing" is excluded
 }

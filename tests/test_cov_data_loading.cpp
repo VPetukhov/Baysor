@@ -625,11 +625,11 @@ TEST(Cov1Data_Prior, EncodePriorLabelsFilteringAndWarnings) {
 }
 
 TEST(Cov1Data_Prior, EstimateScaleRejectsAllUnassigned) {
-    Eigen::MatrixXd pos(2, 4);
-    pos << 0, 1, 2, 3,
-           0, 0, 0, 0;
+    baysor::MoleculeData data;
+    data.x = {0.0, 1.0, 2.0, 3.0};
+    data.y = {0.0, 0.0, 0.0, 0.0};
     std::vector<int> zeros(4, 0);
-    EXPECT_THROW_MSG(baysor::estimate_scale_from_assignment(pos, zeros, 2),
+    EXPECT_THROW_MSG(baysor::estimate_scale_from_assignment(data, zeros, 2),
                      std::runtime_error, "No assigned molecules");
 }
 

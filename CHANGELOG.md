@@ -558,12 +558,33 @@ already drew every molecule, and their reports are unchanged.
   every `[plotting]` key (including `polygon_style`, the stain images and the
   plot sizes), `[qc]`, and the CLI output options that are not part of the
   parameter dump (`--polygon-format`, `--count-matrix-format`, `--plot`,
-  `--skip-ncv-color`, `-o`, `--output-style`). Such a run logs the difference,
+  `--ncv-method`, `--skip-ncv-color`, `-o`, `--output-style`). Such a run logs the difference,
   keeps the checkpoint and writes only the outputs again; a change of a
   segmentation parameter is still refused. A `polygon_style` experiment no
   longer needs a second segmentation. See
   [checkpoints and resume](docs/checkpoints.md#output-only-changes).
 
+- Resource estimates now model the sample- and gene-dependent CPU cost of
+  default fast NCV colours with no RSS factor; the previous CPU and 9 % RSS
+  costs apply only to `--ncv-method full`.
+- **Changed default:** `--ncv-method fast|full|no` for `run` and `preview`
+  (config `[plotting] ncv_method`) chooses the NCV colours (`ncv_color`
+  column and report colours). The new default `fast` gives each gene one
+  3-D colour coordinate and averages them over the molecule graph, with the
+  number of rounds calibrated to the NCV neighbourhood; it needs no
+  per-molecule neighbour search and no molecule UMAP. `full` is the previous
+  method, unchanged; `no` skips the colours, and `--skip-ncv-color` is now a
+  synonym of `--ncv-method no`. Fast and full colours use different palettes;
+  the segmentation is the same. With `fast`, the segmentation report shows no
+  NCV manifold. The Julia values `ri`, `dense` and `sparse` of `ncv_method`,
+  accepted and ignored so far, are now an error. The method may change when
+  resuming. See [NCV colours](https://kharchenkolab.github.io/Baysor/latest/reports/#ncv-colours).
+- Fast NCV colours now place the origin at the middle of the averaged colour
+  cloud and rotate the a–b plane to fit sRGB, with one shared scale that keeps
+  at most 3 % of the molecules outside the gamut. The colours are brighter
+  and more varied than the previous median-centred map; only `ncv_color` and
+  the NCV log lines change, not the segmentation. See
+  [NCV colours](https://kharchenkolab.github.io/Baysor/latest/reports/#ncv-colours).
 - **Changed default:** `--iters auto` replaces 500 fixed iterations, so
   segmentations differ from cpp-0.9.0. It stops after a plateau and a final
   50-iteration vote, capped at 500; `--iters auto:N` sets another cap and

@@ -678,9 +678,16 @@ ReportSections segmentation_report_sections(Context& c, const QcPlan& plan) {
     out.convergence = std::move(h);
     h.clear();
 
-    // NCV manifold: one point per gene in the colour-embedding UMAP.
+    // NCV manifold: one point per gene in the colour-embedding UMAP. The fast
+    // colours (`--ncv-method fast`) have no UMAP; the section says so.
     if (!c.in.ncv_report || c.in.ncv_report->gene_ids.empty()) {
         out.manifold.clear();
+        if (c.in.ncv_fast) {
+            out.manifold = section_start("qc-manifold", "NCV manifold") +
+                           "<p class=\"note\">The NCV gene manifold (the UMAP of the NCV embedding) is "
+                           "available with <code>--ncv-method full</code>; the fast NCV colours of this run "
+                           "have no UMAP.</p></details>";
+        }
         return out;
     }
     h = gene_manifold_figure(c);

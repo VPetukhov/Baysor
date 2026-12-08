@@ -6,6 +6,7 @@
 #include "baysor/utils/general.h"
 #include "baysor/utils/julia_int_dict.h"
 #include "baysor/utils/options.h"
+#include "baysor/utils/strings.h"
 #include "baysor/utils/xenium.h"
 #include "baysor/utils/xoshiro.h"
 #include "baysor/processing/bmm_algorithm/bmm_algorithm.h"
@@ -15,6 +16,9 @@
 #include "baysor/processing/distributions/mv_normal.h"
 #include "baysor/processing/distributions/categorical_smoothed.h"
 
+#include <cstdint>
+#include <cstdlib>
+#include <limits>
 #include <random>
 #include <string>
 #include <vector>
@@ -145,9 +149,69 @@ TEST(Cov1Utils_General, EstimateDifferenceL0Branches) {
 }
 
 // ============================================================================
-// src/utils/options.cpp
+// include/baysor/utils/strings.h and the checked sizes
 // ============================================================================
 
+TEST(Cov1Utils_Strings, LowerCaseSuffixAndExtension) {
+    EXPECT_EQ(baysor::to_lower("Kept-Xenium OME"), "kept-xenium ome");
+    EXPECT_EQ(baysor::to_lower(""), "");
+    EXPECT_EQ(baysor::to_lower("a1_-/"), "a1_-/");
+
+    EXPECT_TRUE(baysor::ends_with("outs/morphology.xenium", ".xenium"));
+    EXPECT_FALSE(baysor::ends_with("outs/morphology.xenium", ".XENIUM"));
+    EXPECT_FALSE(baysor::ends_with("x", "yx"));
+    EXPECT_TRUE(baysor::ends_with("", ""));
+
+    EXPECT_EQ(baysor::file_extension("a/b/c.OME.TIF"), "tif");
+    EXPECT_EQ(baysor::file_extension("/data/sample.csv"), "csv");
+    EXPECT_EQ(baysor::file_extension("no_extension"), "");
+    EXPECT_EQ(baysor::file_extension("trailing."), "");
+}
+
+TEST(Cov1Utils_Format, NumberKeepsTheStreamBytes) {
+    // The dry-run and crop texts are compared byte for byte by the tests.
+    EXPECT_EQ(baysor::format_number(3.14159265358979, 6), "3.14159");
+    EXPECT_EQ(baysor::format_number(3.14159265358979, 10), "3.141592654");
+    EXPECT_EQ(baysor::format_number(2.0, 10), "2");
+    EXPECT_EQ(baysor::format_number(-0.25, 6), "-0.25");
+    EXPECT_EQ(baysor::format_number(1234567.0, 6), "1.23457e+06");
+    EXPECT_EQ(baysor::format_number(1e10, 10), "1e+10");
+}
+
+TEST(Cov1Utils_General, EnvFlagTruthyValues) {
+    // The one truth rule of the hidden switches: 1/true/yes/on, any case.
+    const char* name = "BAYSOR_TEST_ENV_FLAG";
+    ::unsetenv(name);
+    EXPECT_FALSE(baysor::env_flag(name));
+    for (const char* value : {"1", "true", "TRUE", "yes", "Yes", "on", "ON"}) {
+        ::setenv(name, value, 1);
+        EXPECT_TRUE(baysor::env_flag(name)) << value;
+    }
+    for (const char* value : {"", "0", "false", "no", "off", "2"}) {
+        ::setenv(name, value, 1);
+        EXPECT_FALSE(baysor::env_flag(name)) << value;
+    }
+    ::unsetenv(name);
+}
+
+TEST(Cov1Utils_General, CheckedSizesThrowOnOverflow) {
+    EXPECT_EQ(baysor::checked_add_i64(1, 2, "slots"), 3);
+    EXPECT_EQ(baysor::checked_add_i64(0, 0, "slots"), 0);
+    EXPECT_THROW(baysor::checked_add_i64(std::numeric_limits<std::int64_t>::max(), 1, "slots"),
+                 std::length_error);
+    // A negative operand is a caller bug, not a size.
+    EXPECT_THROW(baysor::checked_add_i64(5, -1, "slots"), std::length_error);
+
+    EXPECT_EQ(baysor::checked_mul_i64(3, 4, "records"), 12);
+    EXPECT_EQ(baysor::checked_mul_i64(0, std::numeric_limits<std::int64_t>::max(), "records"), 0);
+    EXPECT_THROW(baysor::checked_mul_i64(std::numeric_limits<std::int64_t>::max(), 2, "records"),
+                 std::length_error);
+    EXPECT_THROW(baysor::checked_mul_i64(-1, 2, "records"), std::length_error);
+}
+
+// ============================================================================
+// src/utils/options.cpp
+// ============================================================================
 TEST(Cov1Utils_Options, ClusterMethodNamesAndDefaults) {
     using baysor::ClusterMethod;
     const std::pair<const char*, ClusterMethod> parsed[] = {
@@ -253,13 +317,13 @@ TEST(Cov1Utils_Options, FillAndCheckPriorInputValidation) {
 
 TEST(Cov1Utils_Options, FillAndCheckPlottingOptions) {
     baysor::PlottingOptions opts;
-    opts.ncv_method = "dense";
+    opts.ncv_method = "full";
     baysor::fill_and_check_plotting_options(opts, 10, 250);
     EXPECT_EQ(opts.gene_composition_neighborhood, 25);
 
     // Without genes the neighbourhood falls back to min_molecules_per_cell.
     baysor::PlottingOptions opts2;
-    opts2.ncv_method = "sparse";
+    opts2.ncv_method = "no";
     baysor::fill_and_check_plotting_options(opts2, 12, -1);
     EXPECT_EQ(opts2.gene_composition_neighborhood, 12);
 
@@ -267,6 +331,12 @@ TEST(Cov1Utils_Options, FillAndCheckPlottingOptions) {
     baysor::PlottingOptions bad;
     bad.ncv_method = "nope";
     EXPECT_THROW_MSG(baysor::fill_and_check_plotting_options(bad, 10, 10), std::runtime_error, "ncv_method");
+
+    // The Julia NCV methods are an error that names the valid values.
+    baysor::PlottingOptions legacy;
+    legacy.ncv_method = "dense";
+    EXPECT_THROW_MSG(baysor::fill_and_check_plotting_options(legacy, 10, 10), std::runtime_error,
+                     "'fast' (default), 'full' or 'no'");
 
     // A non-positive min_molecules_per_cell makes the default lookup throw.
     baysor::PlottingOptions zero;
@@ -325,7 +395,7 @@ TEST(Cov1Utils_Options, LoadConfigDataSectionAndTypedValues) {
         "max_plot_size = 500\n"
         "max_z_slices = 20\n"
         "polygon_style = \"strict\"\n"
-        "ncv_method = \"dense\"\n");
+        "ncv_method = \"full\"\n");
 
     auto opts = baysor::load_config(path);
 
@@ -361,7 +431,7 @@ TEST(Cov1Utils_Options, LoadConfigDataSectionAndTypedValues) {
     EXPECT_EQ(opts.plotting.max_plot_size, 500);
     EXPECT_EQ(opts.plotting.max_z_slices, 20);
     EXPECT_EQ(opts.plotting.polygon_style, "strict");
-    EXPECT_EQ(opts.plotting.ncv_method, "dense");
+    EXPECT_EQ(opts.plotting.ncv_method, "full");
 }
 
 TEST(Cov1Utils_Options, LoadConfigPriorTypes) {
@@ -439,7 +509,7 @@ TEST(Cov1Utils_Options, SaveParamsTomlRoundtripAndError) {
     opts.plotting.max_plot_size = 444;
     opts.plotting.max_z_slices = 42;
     opts.plotting.polygon_style = "legacy";
-    opts.plotting.ncv_method = "sparse";
+    opts.plotting.ncv_method = "no";
 
     TempDir dir("cov1_utils");
     const auto out = dir.file("params.toml");
@@ -458,7 +528,7 @@ TEST(Cov1Utils_Options, SaveParamsTomlRoundtripAndError) {
     EXPECT_NE(content.find("estimate_scale_from_prior = false"), std::string::npos);
     EXPECT_NE(content.find("cluster_method = \"leiden\""), std::string::npos);
     EXPECT_NE(content.find("scale_std = \"50%\""), std::string::npos);
-    EXPECT_NE(content.find("ncv_method = \"sparse\""), std::string::npos);
+    EXPECT_NE(content.find("ncv_method = \"no\""), std::string::npos);
 
     // Roundtrip: everything we wrote comes back through load_config.
     auto back = baysor::load_config(out);
@@ -482,7 +552,7 @@ TEST(Cov1Utils_Options, SaveParamsTomlRoundtripAndError) {
     EXPECT_FALSE(back.segmentation.iters_auto);
     EXPECT_EQ(back.plotting.max_z_slices, 42);
     EXPECT_EQ(back.plotting.polygon_style, "legacy");
-    EXPECT_EQ(back.plotting.ncv_method, "sparse");
+    EXPECT_EQ(back.plotting.ncv_method, "no");
 
     // The prior-type switch in save_params_toml covers every enum value.
     const struct {
@@ -632,7 +702,6 @@ TEST(Cov1Utils_JuliaIntDict, EStep3DCoversBmmInstance) {
     data.use_gene_smoothing = true;
     data.min_nuclei_frac = 0.1;
     data.mrf_strength = 0.1;
-    data.real_edge_weight = 1.0;
 
     auto stats = baysor::expect_dirichlet_spatial<3>(data, /*stochastic=*/false);
 

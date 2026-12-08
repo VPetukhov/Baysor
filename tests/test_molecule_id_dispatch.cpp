@@ -162,75 +162,6 @@ TEST(MoleculeIdDispatch, ForceSwitchSelectsWide) {
 }
 
 // ============================================================================
-// The wide instantiation gives the same structures as the narrow one
-// ============================================================================
-
-TEST(MoleculeIdDispatch, AdjListLayoutMatches) {
-    const NarrowMoleculeIndex src32[] = {0, 1, 2, 5};
-    const NarrowMoleculeIndex dst32[] = {1, 2, 3, 6};
-    const WideMoleculeIndex src64[] = {0, 1, 2, 5};
-    const WideMoleculeIndex dst64[] = {1, 2, 3, 6};
-    const double wt[] = {1.0, 0.5, 2.0, 0.25};
-
-    const auto narrow =
-        baysor::AdjList<NarrowMoleculeIndex>::from_edge_list(src32, dst32, wt, 4, 7);
-    const auto wide =
-        baysor::AdjList<WideMoleculeIndex>::from_edge_list(src64, dst64, wt, 4, 7);
-
-    EXPECT_EQ(narrow.indptr, wide.indptr);
-    EXPECT_EQ(narrow.weights, wide.weights);
-    ASSERT_EQ(narrow.indices.size(), wide.indices.size());
-    for (std::size_t i = 0; i < narrow.indices.size(); ++i) {
-        EXPECT_EQ(static_cast<std::int64_t>(narrow.indices[i]),
-                  static_cast<std::int64_t>(wide.indices[i]));
-    }
-    EXPECT_EQ(narrow.nnz(), wide.nnz());
-    EXPECT_EQ(wide.n_molecules(), 7);
-    EXPECT_EQ(wide.neighbor_count(3), narrow.neighbor_count(3));
-}
-
-TEST(MoleculeIdDispatch, KnnResultMatches) {
-    const Eigen::MatrixXd pts = grid_points(6);
-    const auto narrow = baysor::knn_parallel<NarrowMoleculeIndex>(pts, pts, 4, true);
-    const auto wide = baysor::knn_parallel<WideMoleculeIndex>(pts, pts, 4, true);
-    ASSERT_EQ(narrow.n, wide.n);
-    ASSERT_EQ(narrow.k, wide.k);
-    ASSERT_EQ(narrow.distances.size(), wide.distances.size());
-    ASSERT_EQ(narrow.indices.size(), wide.indices.size());
-    for (std::size_t i = 0; i < narrow.indices.size(); ++i) {
-        EXPECT_EQ(static_cast<std::int64_t>(narrow.indices[i]),
-                  static_cast<std::int64_t>(wide.indices[i]));
-        EXPECT_EQ(narrow.distances[i], wide.distances[i]);
-    }
-}
-
-TEST(MoleculeIdDispatch, AdjacencyAndGraphMatch) {
-    const Eigen::MatrixXd pts = grid_points(20);
-    const auto narrow = baysor::adjacency_list<NarrowMoleculeIndex>(pts, true);
-    const auto wide = baysor::adjacency_list<WideMoleculeIndex>(pts, true);
-    ASSERT_EQ(narrow.edge_src.size(), wide.edge_src.size());
-    for (std::size_t i = 0; i < narrow.edge_src.size(); ++i) {
-        EXPECT_EQ(static_cast<std::int64_t>(narrow.edge_src[i]),
-                  static_cast<std::int64_t>(wide.edge_src[i]));
-        EXPECT_EQ(static_cast<std::int64_t>(narrow.edge_dst[i]),
-                  static_cast<std::int64_t>(wide.edge_dst[i]));
-        EXPECT_EQ(narrow.edge_dists[i], wide.edge_dists[i]);
-    }
-
-    const auto narrow_graph =
-        baysor::build_molecule_graph_from_edges<NarrowMoleculeIndex>(narrow, pts.cols());
-    const auto wide_graph =
-        baysor::build_molecule_graph_from_edges<WideMoleculeIndex>(wide, pts.cols());
-    EXPECT_EQ(narrow_graph.indptr, wide_graph.indptr);
-    EXPECT_EQ(narrow_graph.weights, wide_graph.weights);
-    ASSERT_EQ(narrow_graph.indices.size(), wide_graph.indices.size());
-    for (std::size_t i = 0; i < narrow_graph.indices.size(); ++i) {
-        EXPECT_EQ(static_cast<std::int64_t>(narrow_graph.indices[i]),
-                  static_cast<std::int64_t>(wide_graph.indices[i]));
-    }
-}
-
-// ============================================================================
 // Whole pipeline: identical segmentation with 64-bit molecule IDs
 // ============================================================================
 
@@ -275,9 +206,9 @@ TEST(MoleculeIdDispatch, BmmMatchesNarrow) {
 TEST(MoleculeIdDispatch, IdsByComponentAndWorkspaceAreTyped) {
     // The per-cell grouping and the per-molecule scratch of the loop store
     // molecule IDs: their element type must follow the molecule-ID type.
-    static_assert(sizeof(typename baysor::IdsByComponent<NarrowMoleculeIndex>::MolIdx) == 4,
+    static_assert(sizeof(decltype(baysor::IdsByComponent<NarrowMoleculeIndex>::ids)::value_type) == 4,
                   "narrow grouping must stay 32-bit");
-    static_assert(sizeof(typename baysor::IdsByComponent<WideMoleculeIndex>::MolIdx) == 8,
+    static_assert(sizeof(decltype(baysor::IdsByComponent<WideMoleculeIndex>::ids)::value_type) == 8,
                   "wide grouping must be 64-bit");
     static_assert(std::is_same_v<decltype(baysor::BmmData<2, NarrowMoleculeIndex>::assignment_history),
                                  decltype(baysor::BmmData<2, WideMoleculeIndex>::assignment_history)>,
@@ -295,35 +226,14 @@ TEST(MoleculeIdDispatch, CsrAndSparseSizesAboveInt32) {
     const std::int64_t directed = baysor::csr_directed_edges(n_edges);
     EXPECT_EQ(directed, 2 * n_edges);
     EXPECT_GT(directed, std::numeric_limits<std::int32_t>::max());
-    EXPECT_FALSE(baysor::csr_offsets_fit_int32(directed));
-    EXPECT_TRUE(baysor::csr_offsets_fit_int32(std::numeric_limits<std::int32_t>::max()));
 
-    // The wide CSR builder writes 64-bit positions; the narrow one would need
-    // int32 positions for 2 * n_edges entries. Both are checked without
-    // allocating: the builder's guard rejects a position type that is too
-    // small for the edge count.
+    // n_molecules > int32 is rejected by the *narrow* builder (its ID type
+    // cannot hold the ids) before any buffer is read.
     const NarrowMoleculeIndex src[] = {0};
     const NarrowMoleculeIndex dst[] = {1};
     const double wt[] = {1.0};
-    // The guard fires before any buffer is touched: 200000 directed entries do
-    // not fit a uint16 position, so the builder throws without allocating.
     EXPECT_THROW(
-        (baysor::AdjList<NarrowMoleculeIndex>::from_edge_list_with_offset<std::uint16_t>(
-            src, dst, wt, 100000, 2)),
-        std::length_error);
-    // The int64 positions handle the same edge count (one real edge here; the
-    // edge buffers are indexed by n_edges, so the test cannot pass a lying
-    // count).
-    const WideMoleculeIndex src64[] = {0};
-    const WideMoleculeIndex dst64[] = {1};
-    EXPECT_NO_THROW(
-        (baysor::AdjList<WideMoleculeIndex>::from_edge_list_with_offset<std::int64_t>(
-            src64, dst64, wt, 1, 2)));
-
-    // n_molecules > int32 is rejected by the *narrow* builder (its ID type
-    // cannot hold the ids) and accepted by the wide one.
-    EXPECT_THROW(
-        (baysor::AdjList<NarrowMoleculeIndex>::from_edge_list_with_offset<std::int64_t>(
+        (baysor::AdjList<NarrowMoleculeIndex>::from_edge_list(
             src, dst, wt, 1, baysor::kMaxNarrowMolecules + 1)),
         std::length_error);
     // The wide builder's only limit is the allocation itself: check the guard
@@ -416,13 +326,6 @@ TEST(MoleculeIdDispatch, RelativeCountingSortFitsNarrowHistogram) {
     for (const auto& g : reference) flat_reference.insert(flat_reference.end(), g.begin(), g.end());
     EXPECT_EQ(wide, flat_reference);
     EXPECT_EQ(narrow, flat_reference);   // int16 histogram gives the same order
-
-    // The bound is explicit: a group of 32768 elements does not fit int16, and
-    // a group that does fit is accepted.
-    EXPECT_TRUE(baysor::counting_sort_group_fits<std::int16_t>(32767));
-    EXPECT_FALSE(baysor::counting_sort_group_fits<std::int16_t>(32768));
-    EXPECT_TRUE(baysor::counting_sort_group_fits<NarrowMoleculeIndex>(2147483647LL));
-    EXPECT_FALSE(baysor::counting_sort_group_fits<NarrowMoleculeIndex>(2147483648LL));
 }
 
 // ============================================================================

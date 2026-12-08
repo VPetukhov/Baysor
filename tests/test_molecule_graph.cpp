@@ -1,4 +1,4 @@
-// Compact molecule graph (memory plan step 4, layout B): the builder from the
+// Compact molecule graph: the builder from the
 // sorted edge list, both count widths, the fallbacks, every reader on both
 // forms, and the memory ratio against the plain list.
 
@@ -384,15 +384,14 @@ TEST(MoleculeGraph, ImageRoundTripMatchesTheGraph) {
     check({}, {}, 0, false);
     check({}, {}, 100, false);
     {
-        // The plain-form builder (`BAYSOR_PLAIN_GRAPH=1`): the image carries
+        // The plain form (an owned AdjList; the hidden BAYSOR_PLAIN_GRAPH
+        // switch that forced it in the builder is gone): the image carries
         // the plain arrays and the same rows come back.
-        setenv("BAYSOR_PLAIN_GRAPH", "1", 1);
         Edges e;
         for (int i = 0; i + 2 < 60; ++i) e.emplace_back(i, i + 2);
         const std::vector<double> w(e.size(), 0.5);
-        const MoleculeGraph<NarrowMoleculeIndex> plain =
-            graph_from<NarrowMoleculeIndex>(e, w, 60, false);
-        unsetenv("BAYSOR_PLAIN_GRAPH");
+        const MoleculeGraph<NarrowMoleculeIndex> plain(
+            plain_from<NarrowMoleculeIndex>(e, w, 60));
         ASSERT_FALSE(plain.is_compact());
         const std::vector<char> image = plain.serialize();
         ASSERT_FALSE(image.empty());
@@ -437,6 +436,24 @@ TEST(MoleculeGraph, LongEntryCodecCarriesA40BitDelta) {
     std::uint16_t words[5] = {};
     ASSERT_EQ(MoleculeGraph<NarrowMoleculeIndex>::encode_entry(words, 16383, true), 1u);
     ASSERT_EQ(MoleculeGraph<NarrowMoleculeIndex>::encode_entry(words, -16383, false), 1u);
+}
+
+TEST(MoleculeGraph, ScalarAndSseRowPrefixesAgree) {
+    // Every row offset of byte records, on random counts: the SSE2 reader
+    // (x86-64 builds) and the portable loop (MSVC and arm64 builds).
+    std::mt19937 rng(5);
+    std::uniform_int_distribution<int> byte(0, 255);
+    std::uint8_t record[64];
+    for (int trial = 0; trial < 100; ++trial) {
+        for (std::uint8_t& b : record) b = static_cast<std::uint8_t>(byte(rng));
+        for (unsigned off : {16u, 32u, 48u}) {
+            for (unsigned r = 0; r < 16; ++r) {
+                ASSERT_EQ(MoleculeGraph<NarrowMoleculeIndex>::prefix_bytes(record + off, r),
+                          MoleculeGraph<NarrowMoleculeIndex>::prefix_bytes_scalar(record + off, r))
+                    << "offset " << off << ", row " << r;
+            }
+        }
+    }
 }
 
 TEST(MoleculeGraph, BackOffsetCodecCarriesAFarSlot) {
@@ -517,6 +534,12 @@ TEST(MoleculeGraph, BuilderRejectsMalformedEdgeLists) {
     EXPECT_THROW((MoleculeGraph<NarrowMoleculeIndex>::from_sorted_edges(
         nullptr, nullptr, weight, 1, n)), std::invalid_argument);
     EXPECT_THROW((MoleculeGraph<NarrowMoleculeIndex>::from_sorted_edges(
+        nullptr, nullptr, weight, 1, 0)), std::invalid_argument);
+    EXPECT_THROW((MoleculeGraph<NarrowMoleculeIndex>::from_sorted_edges_with_distances(
+        good_src, good_dst, nullptr, 1.0, 2, n)), std::invalid_argument);
+    EXPECT_EQ((MoleculeGraph<NarrowMoleculeIndex>::from_sorted_edges(
+                   good_src, good_dst, weight, 2, 0)).n_molecules(), 0);
+    EXPECT_THROW((MoleculeGraph<NarrowMoleculeIndex>::from_sorted_edges(
         good_src, good_dst, weight, -1, n)), std::invalid_argument);
     EXPECT_THROW((MoleculeGraph<NarrowMoleculeIndex>::from_sorted_edges(
         good_src, good_dst, weight, 2, -1)), std::invalid_argument);
@@ -565,14 +588,6 @@ TEST(MoleculeGraph, FallsBackToThePlainForm) {
     EXPECT_FALSE(shuffled.is_compact());
     expect_same_rows(plain_from<NarrowMoleculeIndex>(edges, weights, n),
                      shuffled.to_adj_list());
-
-    const Edges e = knn_like_edges(1000, 6);
-    const std::vector<double> w = weights_of(e);
-    setenv("BAYSOR_PLAIN_GRAPH", "1", 1);
-    const auto forced = graph_from<NarrowMoleculeIndex>(e, w, 1000);
-    unsetenv("BAYSOR_PLAIN_GRAPH");
-    EXPECT_FALSE(forced.is_compact());
-    expect_same_rows(plain_from<NarrowMoleculeIndex>(e, w, 1000), forced.to_adj_list());
 }
 
 // ============================================================================
@@ -748,7 +763,6 @@ TEST(MoleculeGraph, ReadersAreIdenticalOnTheCompactAndPlainForms) {
         data.use_gene_smoothing = true;
         data.min_nuclei_frac = 0.1;
         data.mrf_strength = 0.1;
-        data.real_edge_weight = 1.0;
         return data;
     };
     for (int threads : {1, 2, 6}) {
