@@ -502,9 +502,11 @@ and expected counts are today's output stage computed on the chunk; the
 assignment confidence is the vote share of the segmentation's history window.
 The NCV colour is the projection of the piece's shared model for a core row;
 a halo row carries the fallback `#808080` (the stitch keeps core rows), and a
-run with `--skip-ncv-color` leaves the flag unset. A single-chunk run
+run with `--ncv-method no` leaves the flag unset. A single-chunk run
 (`--chunks-force`) reproduces the monolith's labels, confidences, cell
-statistics, expected counts and NCV colours bit for bit.
+statistics, expected counts and `--ncv-method full` NCV colours bit for
+bit (a chunked piece always uses the full NCV colours; a monolith run uses
+`fast` by default).
 
 ### Stitched chunks and the piece's outputs {#chunk-stitched-outputs}
 

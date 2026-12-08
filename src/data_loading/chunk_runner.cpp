@@ -1271,7 +1271,7 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
                 !warned_no_ncv) {
                 spdlog::warn(
                     "Chunk NCV: the parameters of piece {} carry no usable NCV colour model "
-                    "(were the fits run with --skip-ncv-color?); the .seg files get no "
+                    "(were the fits run with --ncv-method no?); the .seg files get no "
                     "ncv_color.", chunk.component);
                 warned_no_ncv = true;
             }

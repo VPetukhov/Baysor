@@ -2600,6 +2600,15 @@ static int run_chunked_run(
     // The shared (or per chunk) parameters of every piece: phase 1, the exact
     // graph thresholds, the noise model and the MRF profile trajectory.
     set_stage("fitting the chunk parameters");
+    // The NCV colours of a chunked piece are always the full ones: one NCV
+    // model per piece, fitted on anchors over all its chunks and projected by
+    // every chunk. The fast colours average over the whole piece's molecule
+    // graph and have no chunked form yet (docs/reports.md#ncv-colours).
+    if (opts.plotting.ncv_method == "fast") {
+        spdlog::info("NCV colours: the chunked pieces use --ncv-method full (one NCV model per piece, "
+                     "projected by every chunk); --ncv-method fast has no chunked form yet. Pieces "
+                     "segmented in memory use the fast colours.");
+    }
     std::vector<int> fitted_components;
     for (const auto& chunk : chunk_work.plan.chunks) {
         if (std::find(fitted_components.begin(), fitted_components.end(), chunk.component) ==
@@ -3186,8 +3195,15 @@ static int dry_run(
                              "--chunk-scratch, fits the shared parameters from all chunks, "
                              "segments every chunk with them, stitches the pieces into the "
                              "merged outputs and report, and removes the scratch unless "
-                             "--keep-scratch.\n"
-                          << format_estimate_verdict(estimate.peak_rss_bytes, chunk_peak);
+                             "--keep-scratch.\n";
+                if (opts.plotting.ncv_method == "fast") {
+                    // The estimate above models the fast colours of a monolith;
+                    // the chunk model's NCV rows are the full ones.
+                    std::cout << "NCV colours of the chunked pieces: full (one NCV model per "
+                                 "piece, projected by every chunk; --ncv-method fast has no "
+                                 "chunked form yet).\n";
+                }
+                std::cout << format_estimate_verdict(estimate.peak_rss_bytes, chunk_peak);
             } else {
                 // The plan decided against chunking after all: the run's own
                 // verdict is the monolith's.

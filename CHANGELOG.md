@@ -6,6 +6,14 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Chunks of a large tissue piece
 
+- **Chunked pieces keep the full NCV colours.** `--ncv-method` (default
+  `fast`) applies to every piece segmented in memory; a chunked piece always
+  uses `--ncv-method full` (one NCV model per piece, fitted on anchors over all
+  its chunks and projected by every chunk), because the fast colours average
+  over the whole piece's molecule graph and have no chunked form yet. The log
+  says so (`NCV colours: the chunked pieces use --ncv-method full ...`).
+  `--ncv-method no` (or `--skip-ncv-color`) skips the colours of chunked
+  pieces as before. See [NCV colours](docs/reports.md#ncv-colours).
 - A tissue piece above the chunk cap is now planned as chunks from the 16 µm
   mass and ambient-mask grids of the detection pass. The default cut is the edge-weight seam planner of
   `notes/limited-memory/chunks/REPORT.md` §7 ("M2-noinf"): shape-planned
