@@ -212,216 +212,56 @@ double filtered_edge_weight(double length, double min_edge_length) {
 }
 
 // ============================================================================
-// The ascending half list: each undirected edge once
+// The graph image of a cache
 // ============================================================================
 //
-// Both EM fits sweep a symmetric neighbour graph, but they read it from a
-// cache that stores each undirected edge once: the phase-1 edge lists are
-// sorted by (smaller row, larger row), so their rows of "edges whose smaller
-// endpoint is i" are the graph's upper triangle and the CSR over it is small.
-// The E-step needs the symmetric lists, so a chunk's half list is expanded in
-// memory into the form the fit's graph object wants:
-//
-//   offsets[(n_rows + 1) int32]   the upper edges of row i are
-//                                 [offsets[i], offsets[i + 1])
-//   ids[n_edges int32]            the larger endpoint, ascending within a row
-//   unit_bits[ceil(n_edges / 64) uint64]
-//                                 bit set: the edge's weight is exactly 1.0
-//                                 (a third of the kept edges: the weight is
-//                                 min_edge_length / max(length, ...))
-//   weights[n_edges - n_unit]     the other edges' doubles, in edge order
-//
-// The unit bitmap and the single weight per edge keep the file at ~37 B per
-// row instead of the symmetric CSR's ~80 B without losing a bit: a weight of
-// 1.0 is exact. 32-bit offsets are enough for every chunk that fits the
-// memory model (a chunk of more than 2^31 rows is rejected when the cache is
-// written; the reader accepts 64-bit offsets as well).
-//
-// Expanding a half list into the plain symmetric CSR reproduces the standard
-// builder's arrays exactly: for row i, AdjList::from_edge_list_with_distances()
-// writes the edges where i is the source first (ascending neighbour, the sorted
-// edge order) and then the edges where i is the target (ascending source),
-// which is the half list's own row followed by one pass over the edges in
-// order.
+// Both EM fits read the same weighted graph on every iteration: the MRF's
+// filtered clustering graph and the noise fit's unfiltered one. Their caches
+// hold `MoleculeGraph::serialize()` of that graph, so a reload is a read
+// instead of the builder (which visits every edge three times). The reader
+// takes the image's arrays straight into the vectors `deserialize()` adopts:
+// `read_graph_image()` fills a `GraphImageArrays` and moves it into the graph,
+// so a streamed chunk costs one read per array and no copy. A writer builds
+// the graph once with `from_sorted_edges()` on the phase-1 edge list
+// (src < dst, sorted by (src, dst)), which is exactly the graph the fit's
+// plain builder makes from the same list.
 
-/// Where the sections of a half-list file are.
-struct HalfListOffsets {
-    std::int64_t offset_offset = 0;
-    std::int64_t index_offset = 0;
-    std::int64_t bitmap_offset = 0;
-    std::int64_t weight_offset = 0;
-};
-
-struct HalfList {
-    std::int64_t n_rows = 0;
-    std::int64_t n_edges = 0;
-    std::vector<std::int32_t> offsets;
-    std::vector<std::int32_t> ids;
-    std::vector<std::uint64_t> unit_bits;
-    std::vector<double> weights;
-
-    std::int64_t degree(std::int64_t row) const {
-        return static_cast<std::int64_t>(offsets[static_cast<std::size_t>(row) + 1]) -
-               offsets[static_cast<std::size_t>(row)];
-    }
-    /// True when the edge's weight is exactly 1.0 and has no stored slot.
-    bool unit(std::int64_t edge) const {
-        return (unit_bits[static_cast<std::size_t>(edge >> 6)] >> (edge & 63)) & 1u;
-    }
-};
-
-/// Byte size of a half list with these counts.
-std::int64_t half_list_bytes(std::int64_t n_rows, std::int64_t n_edges, std::int64_t n_unit,
-                             std::int32_t offset_bytes) {
-    return (n_rows + 1) * static_cast<std::int64_t>(offset_bytes) +
-           n_edges * static_cast<std::int64_t>(sizeof(std::int32_t)) +
-           ((n_edges + 63) / 64) * static_cast<std::int64_t>(sizeof(std::uint64_t)) +
-           (n_edges - n_unit) * static_cast<std::int64_t>(sizeof(double));
-}
-
-/// Read the sections of a half list, checking the offsets and the neighbour
-/// order (each edge is an upper-triangle pair and a row's neighbours ascend).
-HalfList read_half_list(std::ifstream& in, const std::string& path, const HalfListOffsets& at,
-                        std::int64_t n_rows, std::int64_t n_edges, std::int64_t n_unit,
-                        std::int32_t offset_bytes) {
-    HalfList out;
-    out.n_rows = n_rows;
-    out.n_edges = n_edges;
-    out.offsets.resize(static_cast<std::size_t>(n_rows) + 1);
-    in.clear();
-    in.seekg(at.offset_offset);
-    if (offset_bytes == 4) {
-        in.read(reinterpret_cast<char*>(out.offsets.data()),
-                static_cast<std::streamsize>(out.offsets.size() * sizeof(std::int32_t)));
-    } else {
-        std::vector<std::int64_t> wide(out.offsets.size());
-        in.read(reinterpret_cast<char*>(wide.data()),
-                static_cast<std::streamsize>(wide.size() * sizeof(std::int64_t)));
-        for (std::size_t i = 0; i < wide.size(); ++i) out.offsets[i] = wide[i];
-    }
-    if (!in) throw std::runtime_error("chunk fits: truncated graph cache '" + path + "'");
-    if (out.offsets.empty() || out.offsets.front() != 0 || out.offsets.back() != n_edges)
-        throw std::runtime_error("chunk fits: '" + path + "' has a bad CSR offset");
-    for (std::int64_t i = 0; i < n_rows; ++i) {
-        if (out.offsets[static_cast<std::size_t>(i) + 1] <
-            out.offsets[static_cast<std::size_t>(i)])
-            throw std::runtime_error("chunk fits: '" + path + "' has a bad CSR offset");
-    }
-
-    out.ids.resize(static_cast<std::size_t>(n_edges));
-    in.seekg(at.index_offset);
-    in.read(reinterpret_cast<char*>(out.ids.data()),
-            static_cast<std::streamsize>(out.ids.size() * sizeof(std::int32_t)));
-    if (!in) throw std::runtime_error("chunk fits: truncated graph cache '" + path + "'");
-    for (std::int64_t i = 0; i < n_rows; ++i) {
-        std::int32_t previous = -1;
-        for (std::int64_t e = out.offsets[static_cast<std::size_t>(i)];
-             e < out.offsets[static_cast<std::size_t>(i) + 1]; ++e) {
-            const std::int32_t id = out.ids[static_cast<std::size_t>(e)];
-            if (id <= i || id >= n_rows || id <= previous)
-                throw std::runtime_error("chunk fits: '" + path +
-                                         "' has a bad neighbour (edges must be upper-triangle "
-                                         "and ascending within a row)");
-            previous = id;
-        }
-    }
-
-    out.unit_bits.assign(static_cast<std::size_t>((n_edges + 63) / 64), 0);
-    in.seekg(at.bitmap_offset);
-    in.read(reinterpret_cast<char*>(out.unit_bits.data()),
-            static_cast<std::streamsize>(out.unit_bits.size() * sizeof(std::uint64_t)));
-    if (!in) throw std::runtime_error("chunk fits: truncated graph cache '" + path + "'");
-
-    out.weights.resize(static_cast<std::size_t>(n_edges - n_unit));
-    in.seekg(at.weight_offset);
-    in.read(reinterpret_cast<char*>(out.weights.data()),
-            static_cast<std::streamsize>(out.weights.size() * sizeof(double)));
-    if (!in) throw std::runtime_error("chunk fits: truncated graph cache '" + path + "'");
-
-    std::int64_t units = 0;
-    for (std::int64_t e = 0; e < n_edges; ++e) {
-        if (out.unit(e)) ++units;
-    }
-    if (units != n_unit)
-        throw std::runtime_error("chunk fits: '" + path + "' unit-weight bitmap disagrees "
-                                 "with its header");
-    return out;
-}
-
-/// The symmetric plain CSR of a half list, exactly the arrays
-/// AdjList::from_edge_list_with_distances() builds from the same edge list and
-/// weights.
+/// Read a `MoleculeGraph::serialize()` image from the current position of
+/// `in`: the fixed header, then the compact form's arrays straight into
+/// `arrays` or, for a plain-form image, the whole image into a temporary. The
+/// plain form is what `from_sorted_edges()` keeps for a graph whose compact
+/// form is not smaller (the empty graph or a handful of rows), so only tiny
+/// graphs take that path.
 template <class IdxT>
-AdjList<IdxT> half_list_plain(const HalfList& half) {
-    const std::int64_t n_rows = half.n_rows;
-    const std::int64_t n_edges = half.n_edges;
-    AdjList<IdxT> adjacency;
-    adjacency.indptr.assign(static_cast<std::size_t>(n_rows) + 1, 0);
-    if (n_edges == 0) return adjacency;
-
-    // indptr[i] = the row's upper degree; indptr[j + 1] += one per lower edge.
-    for (std::int64_t i = 0; i < n_rows; ++i) {
-        adjacency.indptr[static_cast<std::size_t>(i) + 1] = half.degree(i);
+MoleculeGraph<IdxT> read_graph_image(std::ifstream& in, const std::string& path,
+                                     GraphImageArrays&& arrays) {
+    std::array<char, kGraphImageHeaderBytes> header{};
+    in.read(header.data(), static_cast<std::streamsize>(header.size()));
+    if (!in) throw std::runtime_error("chunk fits: truncated graph image '" + path + "'");
+    const GraphImageHeader h = MoleculeGraph<IdxT>::image_header(header.data(), header.size());
+    if (h.kind == 1) {
+        std::vector<char> image(header.begin(), header.end());
+        image.resize(h.total_bytes);
+        in.read(image.data() + kGraphImageHeaderBytes,
+                static_cast<std::streamsize>(h.total_bytes - kGraphImageHeaderBytes));
+        if (!in) throw std::runtime_error("chunk fits: truncated graph image '" + path + "'");
+        return MoleculeGraph<IdxT>::deserialize(image);
     }
-    for (std::int64_t e = 0; e < n_edges; ++e) {
-        ++adjacency.indptr[static_cast<std::size_t>(half.ids[static_cast<std::size_t>(e)]) + 1];
-    }
-    for (std::int64_t i = 1; i <= n_rows; ++i) {
-        adjacency.indptr[static_cast<std::size_t>(i)] +=
-            adjacency.indptr[static_cast<std::size_t>(i) - 1];
-    }
-
-    adjacency.indices.resize(static_cast<std::size_t>(2 * n_edges));
-    adjacency.weights.resize(static_cast<std::size_t>(2 * n_edges));
-    // The target-side entries of a row start right after its upper entries.
-    std::vector<std::int64_t> lower_write(static_cast<std::size_t>(n_rows));
-    for (std::int64_t i = 0; i < n_rows; ++i) {
-        lower_write[static_cast<std::size_t>(i)] =
-            adjacency.indptr[static_cast<std::size_t>(i)] + half.degree(i);
-    }
-    std::size_t weight_slot = 0;
-    for (std::int64_t i = 0; i < n_rows; ++i) {
-        const std::int64_t begin = half.offsets[static_cast<std::size_t>(i)];
-        const std::int64_t end = half.offsets[static_cast<std::size_t>(i) + 1];
-        for (std::int64_t e = begin; e < end; ++e) {
-            const std::int64_t j = half.ids[static_cast<std::size_t>(e)];
-            const double w = half.unit(e) ? 1.0 : half.weights[weight_slot++];
-            const std::size_t up = static_cast<std::size_t>(
-                adjacency.indptr[static_cast<std::size_t>(i)] + (e - begin));
-            adjacency.indices[up] = static_cast<IdxT>(j);
-            adjacency.weights[up] = w;
-            const std::size_t low =
-                static_cast<std::size_t>(lower_write[static_cast<std::size_t>(j)]++);
-            adjacency.indices[low] = static_cast<IdxT>(i);
-            adjacency.weights[low] = w;
-        }
-    }
-    return adjacency;
-}
-
-/// The compact graph of a half list. The edges are expanded into the sorted
-/// (src, dst, weight) arrays the compact builder takes; the weights are the
-/// cached doubles, so the compact form's slots hold the same bits.
-template <class IdxT>
-MoleculeGraph<IdxT> half_list_compact(const HalfList& half) {
-    if (half.n_edges == 0) return MoleculeGraph<IdxT>();
-    std::vector<IdxT> src(static_cast<std::size_t>(half.n_edges));
-    std::vector<IdxT> dst(static_cast<std::size_t>(half.n_edges));
-    std::vector<double> weights(static_cast<std::size_t>(half.n_edges));
-    std::size_t slot = 0;
-    for (std::int64_t i = 0; i < half.n_rows; ++i) {
-        const std::int64_t begin = half.offsets[static_cast<std::size_t>(i)];
-        const std::int64_t end = half.offsets[static_cast<std::size_t>(i) + 1];
-        for (std::int64_t e = begin; e < end; ++e) {
-            const std::size_t k = static_cast<std::size_t>(e);
-            src[k] = static_cast<IdxT>(i);
-            dst[k] = static_cast<IdxT>(half.ids[k]);
-            weights[k] = half.unit(e) ? 1.0 : half.weights[slot++];
-        }
-    }
-    auto weight_of = [&weights](std::int64_t e) { return weights[static_cast<std::size_t>(e)]; };
-    return MoleculeGraph<IdxT>::from_sorted_edges(
-        src.data(), dst.data(), weight_of, half.n_edges, half.n_rows);
+    arrays.n = h.n;
+    arrays.nnz = h.nnz;
+    arrays.max_degree = h.max_degree;
+    arrays.wide_counts = h.wide != 0;
+    arrays.records.resize(h.records_bytes);
+    in.read(reinterpret_cast<char*>(arrays.records.data()),
+            static_cast<std::streamsize>(h.records_bytes));
+    arrays.words.resize(h.words_bytes / sizeof(std::uint16_t));
+    in.read(reinterpret_cast<char*>(arrays.words.data()),
+            static_cast<std::streamsize>(h.words_bytes));
+    arrays.weights.resize(h.weights_bytes / sizeof(double));
+    in.read(reinterpret_cast<char*>(arrays.weights.data()),
+            static_cast<std::streamsize>(h.weights_bytes));
+    if (!in) throw std::runtime_error("chunk fits: truncated graph image '" + path + "'");
+    return MoleculeGraph<IdxT>::deserialize(std::move(arrays));
 }
 
 // ============================================================================
@@ -1050,7 +890,8 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
 // sections only the MRF fit needs (the store row) and stores every edge twice
 // as (src, dst, length), so the fit used to re-read ~69 B/row per iteration.
 // This cache holds what the sweep reads once: the distances, the core flags,
-// one prior bit per row and the half list of the unfiltered graph, ~44 B/row.
+// one prior bit per row and the compact image of the unfiltered graph, ~48
+// B/row.
 // It is written once when the noise fit starts (after the isolated molecules'
 // exact distances have been patched into the `.nbr`), and the fit then reads
 // only this file - or holds it resident, in which case the E-step's loop does
@@ -1237,61 +1078,35 @@ bool ensure_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
     file.read(h.length_offset, 0, h.n_edges, &lengths);
 
     // The graph weights are in this chunk's normalised units, the same
-    // conversion the fit applied: the piece's quantile times the ratio.
-    std::vector<std::int32_t> offsets(static_cast<std::size_t>(n_rows) + 1, 0);
-    std::vector<std::int32_t> ids;
-    ids.reserve(static_cast<std::size_t>(h.n_edges));
-    std::vector<std::uint64_t> unit_bits;
-    unit_bits.reserve(static_cast<std::size_t>((h.n_edges + 63) / 64));
-    std::vector<double> weights;
-    weights.reserve(static_cast<std::size_t>(h.n_edges));
+    // conversion the fit applied: the piece's quantile times the ratio. The
+    // phase-1 edges are sorted by (src, dst) with src < dst, so the list is
+    // the graph builder's input as it is; the loop checks the order and counts
+    // the unit weights for the header.
     std::int64_t n_unit = 0;
-    std::uint64_t word = 0;
-    int bit = 0;
     for (std::int64_t e = 0; e < h.n_edges; ++e) {
         const std::int32_t lo = src[static_cast<std::size_t>(e)];
         const std::int32_t hi = dst[static_cast<std::size_t>(e)];
         if (lo < 0 || hi <= lo || hi >= n_rows)
             throw std::runtime_error("chunk fits: '" + file.path() +
                                      "' has an edge that is not an upper-triangle row pair");
-        ++offsets[static_cast<std::size_t>(lo) + 1];
-        ids.push_back(hi);
-        const double w = filtered_edge_weight(lengths[static_cast<std::size_t>(e)],
-                                              min_edge_length);
-        if (w == 1.0) {
-            word |= std::uint64_t{1} << bit;
+        if (e > 0 && !(src[static_cast<std::size_t>(e) - 1] < lo ||
+                       (src[static_cast<std::size_t>(e) - 1] == lo &&
+                        dst[static_cast<std::size_t>(e) - 1] < hi))) {
+            throw std::runtime_error("chunk fits: '" + file.path() +
+                                     "' has unsorted edges");
+        }
+        if (filtered_edge_weight(lengths[static_cast<std::size_t>(e)], min_edge_length) == 1.0)
             ++n_unit;
-        } else {
-            weights.push_back(w);
-        }
-        if (++bit == 64) {
-            unit_bits.push_back(word);
-            word = 0;
-            bit = 0;
-        }
     }
-    if (bit > 0) unit_bits.push_back(word);
-    for (std::int64_t i = 1; i <= n_rows; ++i) {
-        offsets[static_cast<std::size_t>(i)] += offsets[static_cast<std::size_t>(i) - 1];
-    }
-    if (offsets.back() != h.n_edges)
-        throw std::runtime_error("chunk fits: '" + file.path() + "' has unsorted edges");
-    HalfList half;
-    half.n_rows = n_rows;
-    half.n_edges = h.n_edges;
-    half.offsets = std::move(offsets);
-    half.ids = std::move(ids);
-    half.unit_bits = std::move(unit_bits);
-    half.weights = std::move(weights);
     // The graph is built once here (the cache is written once per chunk); the
     // stored image makes every reload a read instead of the builder.
+    auto weight_of = [&lengths, min_edge_length](std::int64_t e) {
+        return filtered_edge_weight(lengths[static_cast<std::size_t>(e)], min_edge_length);
+    };
     const MoleculeGraph<NarrowMoleculeIndex> graph =
-        half_list_compact<NarrowMoleculeIndex>(half);
+        MoleculeGraph<NarrowMoleculeIndex>::from_sorted_edges(
+            src.data(), dst.data(), weight_of, h.n_edges, n_rows);
     const std::vector<char> image = graph.serialize();
-    if (image.empty()) {
-        throw std::runtime_error("chunk fits: the noise graph of '" + file.path() +
-                                 "' is not compact; the cache cannot hold it");
-    }
 
     header.n_unit = n_unit;
     header.distance_offset = kNoiseFitCacheHeaderBytes;
@@ -1877,50 +1692,46 @@ UnfilteredEdges read_unfiltered_edges(const std::string& dir, int chunk_id,
 // The fit needs the same graph on every iteration: the phase-1 edges filtered
 // by the piece's long-edge threshold, then weighted by the piece's
 // min_edge_length. The cache written once after the quantiles are known holds
-// each undirected edge once (the filtered list already has src < dst and is
-// sorted, so it is its own upper triangle) and the E-step's symmetric CSR is
-// rebuilt from it in memory per chunk:
+// the fit's compact graph as its byte image (`MoleculeGraph::serialize()`)
+// next to the core flags:
 //
-//   header (192 B), the core flags (1 B/row), the upper CSR offsets
-//   (4 B/row: (n_rows + 1) int32), the upper neighbour ids (4 B per edge), one
-//   unit-weight bit per edge (the weight is exactly 1.0 for the edges whose
-//   length is at most min_edge_length, a third of them) and the remaining
-//   weights (8 B each). No weight is stored twice and no offset is 64-bit.
+//   header (192 B), the core flags (1 B/row), the graph image (its fixed
+//   96-byte header and the compact form's records, words and weight slots).
 //
-// The rebuild reproduces the plain CSR's arrays exactly: for row i the plain
-// builder writes the edges where i is the source first (ascending neighbour,
-// the sorted edge order) and then the edges where i is the target (ascending
-// source), which is what the half list plus one pass in edge order gives.
-// Weights are the same doubles the builder computed (`min_edge_length /
-// max(length, min_edge_length)`), so every E-step sum keeps its bits.
+// A reload is a read: the image's arrays go straight into the graph's vectors
+// (`read_graph_image()` and `MoleculeGraph::deserialize(GraphImageArrays&&)`),
+// so no half list is expanded and no symmetric CSR is rebuilt per chunk and
+// iteration. The image is exactly the graph `from_sorted_edges()` builds from
+// the filtered list (src < dst, sorted by (src, dst)) with the same
+// `filtered_edge_weight()`, so every E-step sum keeps its bits.
+//
+// Version 3 replaced the ascending half list of versions 1-2. A v1/v2 cache
+// fails the version check and is rebuilt, which is what `--resume` of a store
+// written by an older binary does.
 
 constexpr char kMrfFitGraphMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'M',
                                         'R', 'F', 'G', 'R', 'F'};
 constexpr std::int64_t kMrfFitGraphHeaderBytes = 192;
-constexpr std::int32_t kMrfFitGraphVersion = 2;
+constexpr std::int32_t kMrfFitGraphVersion = 3;
 constexpr std::int32_t kMrfFitGraphSecondGraph = 1 << 0;
 
 /// The header of a `.mrfg` cache: the thresholds and counts that identify the
-/// graph, and the section offsets of the half-list sections.
+/// graph, and the offsets of the core flags and the graph image.
 struct MrfFitGraphHeader {
     std::int32_t version = kMrfFitGraphVersion;
     std::int32_t chunk_id = 0;
-    std::int32_t index_bytes = 0;   ///< sizeof(IdxT) of the fit (in memory)
-    std::int32_t id_bytes = 0;      ///< width of the stored neighbour ids
-    std::int32_t offset_bytes = 0;  ///< width of the stored CSR offsets
+    std::int32_t index_bytes = 0;  ///< sizeof(IdxT) of the fit (in memory)
     std::int32_t flags = 0;
     std::int64_t n_rows = 0;
-    std::int64_t n_edges = 0;      ///< kept undirected edges (the half list)
+    std::int64_t n_edges = 0;           ///< kept undirected edges
     std::int64_t unfiltered_edges = 0;  ///< phase-1 edges before the filter
-    std::int64_t n_unit = 0;       ///< kept edges whose weight is exactly 1.0
+    std::int64_t reserved = 0;
     double long_edge_threshold_log = 0.0;
     double min_edge_length = 0.0;
     double normalization_factor = 1.0;
     std::int64_t core_offset = kMrfFitGraphHeaderBytes;
-    std::int64_t offset_offset = 0;
-    std::int64_t index_offset = 0;
-    std::int64_t bitmap_offset = 0;
-    std::int64_t weight_offset = 0;
+    std::int64_t image_offset = 0;
+    std::int64_t image_bytes = 0;
     std::int64_t file_bytes = 0;
 };
 
@@ -1935,28 +1746,24 @@ void write_mrf_fit_graph_header(std::ofstream& out, const MrfFitGraphHeader& h) 
     put(&h.version, sizeof(h.version));
     put(&h.chunk_id, sizeof(h.chunk_id));
     put(&h.index_bytes, sizeof(h.index_bytes));
-    put(&h.id_bytes, sizeof(h.id_bytes));
-    put(&h.offset_bytes, sizeof(h.offset_bytes));
     put(&h.flags, sizeof(h.flags));
     put(&h.n_rows, sizeof(h.n_rows));
     put(&h.n_edges, sizeof(h.n_edges));
     put(&h.unfiltered_edges, sizeof(h.unfiltered_edges));
-    put(&h.n_unit, sizeof(h.n_unit));
+    put(&h.reserved, sizeof(h.reserved));
     put(&h.long_edge_threshold_log, sizeof(h.long_edge_threshold_log));
     put(&h.min_edge_length, sizeof(h.min_edge_length));
     put(&h.normalization_factor, sizeof(h.normalization_factor));
     put(&h.core_offset, sizeof(h.core_offset));
-    put(&h.offset_offset, sizeof(h.offset_offset));
-    put(&h.index_offset, sizeof(h.index_offset));
-    put(&h.bitmap_offset, sizeof(h.bitmap_offset));
-    put(&h.weight_offset, sizeof(h.weight_offset));
+    put(&h.image_offset, sizeof(h.image_offset));
+    put(&h.image_bytes, sizeof(h.image_bytes));
     put(&h.file_bytes, sizeof(h.file_bytes));
     out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
 }
 
 /// Read a header, or return false when the file is absent or not ours. A
-/// header that does not match the current thresholds is a stale cache and is
-/// rebuilt by ensure_mrf_fit_graph().
+/// header that does not match the current thresholds or version is a stale
+/// cache and is rebuilt by ensure_mrf_fit_graph().
 bool read_mrf_fit_graph_header(const std::string& path, MrfFitGraphHeader* out) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return false;
@@ -1973,90 +1780,51 @@ bool read_mrf_fit_graph_header(const std::string& path, MrfFitGraphHeader* out) 
     get(&h.version, sizeof(h.version));
     get(&h.chunk_id, sizeof(h.chunk_id));
     get(&h.index_bytes, sizeof(h.index_bytes));
-    get(&h.id_bytes, sizeof(h.id_bytes));
-    get(&h.offset_bytes, sizeof(h.offset_bytes));
     get(&h.flags, sizeof(h.flags));
     get(&h.n_rows, sizeof(h.n_rows));
     get(&h.n_edges, sizeof(h.n_edges));
     get(&h.unfiltered_edges, sizeof(h.unfiltered_edges));
-    get(&h.n_unit, sizeof(h.n_unit));
+    get(&h.reserved, sizeof(h.reserved));
     get(&h.long_edge_threshold_log, sizeof(h.long_edge_threshold_log));
     get(&h.min_edge_length, sizeof(h.min_edge_length));
     get(&h.normalization_factor, sizeof(h.normalization_factor));
     get(&h.core_offset, sizeof(h.core_offset));
-    get(&h.offset_offset, sizeof(h.offset_offset));
-    get(&h.index_offset, sizeof(h.index_offset));
-    get(&h.bitmap_offset, sizeof(h.bitmap_offset));
-    get(&h.weight_offset, sizeof(h.weight_offset));
+    get(&h.image_offset, sizeof(h.image_offset));
+    get(&h.image_bytes, sizeof(h.image_bytes));
     get(&h.file_bytes, sizeof(h.file_bytes));
     if (h.version != kMrfFitGraphVersion || h.n_rows < 0 || h.n_edges < 0 ||
-        h.n_unit < 0 || h.n_unit > h.n_edges || h.id_bytes != 4 ||
-        (h.offset_bytes != 4 && h.offset_bytes != 8) || h.index_bytes <= 0)
+        h.unfiltered_edges < 0 || h.index_bytes <= 0 ||
+        h.core_offset != kMrfFitGraphHeaderBytes ||
+        h.image_offset != h.core_offset + h.n_rows ||
+        h.image_bytes < static_cast<std::int64_t>(kGraphImageHeaderBytes) ||
+        h.file_bytes != h.image_offset + h.image_bytes)
         return false;
     *out = h;
     return true;
 }
 
-/// The bytes the plain CSR of this graph occupies in memory (what the fit
-/// holds when it keeps the graph resident).
-template <class IdxT>
-std::int64_t mrf_fit_graph_plain_bytes(const MrfFitGraphHeader& h) {
-    return h.n_rows + (h.n_rows + 1) * static_cast<std::int64_t>(sizeof(std::int64_t)) +
-        2 * h.n_edges * (static_cast<std::int64_t>(sizeof(IdxT)) +
-                         static_cast<std::int64_t>(sizeof(double)));
+/// The bytes the fit holds for a chunk's graph when it keeps it resident: the
+/// core flags and the compact image. The streamed mode holds the same arrays
+/// (the image is read into them) plus the E-step's copying buffers.
+std::int64_t mrf_fit_graph_image_bytes(const MrfFitGraphHeader& h) {
+    return h.n_rows + h.image_bytes;
 }
 
 void write_mrf_fit_graph(const std::string& path, const MrfFitGraphHeader& header,
                          const std::vector<std::uint8_t>& core,
-                         const std::vector<std::int32_t>& offsets,
-                         const std::vector<std::int32_t>& ids,
-                         const std::vector<std::uint64_t>& unit_bits,
-                         const std::vector<double>& weights) {
+                         const std::vector<char>& image) {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
     write_mrf_fit_graph_header(out, header);
     out.write(reinterpret_cast<const char*>(core.data()),
               static_cast<std::streamsize>(core.size()));
-    out.write(reinterpret_cast<const char*>(offsets.data()),
-              static_cast<std::streamsize>(offsets.size() * sizeof(std::int32_t)));
-    out.write(reinterpret_cast<const char*>(ids.data()),
-              static_cast<std::streamsize>(ids.size() * sizeof(std::int32_t)));
-    out.write(reinterpret_cast<const char*>(unit_bits.data()),
-              static_cast<std::streamsize>(unit_bits.size() * sizeof(std::uint64_t)));
-    out.write(reinterpret_cast<const char*>(weights.data()),
-              static_cast<std::streamsize>(weights.size() * sizeof(double)));
+    out.write(image.data(), static_cast<std::streamsize>(image.size()));
     out.flush();
     if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
 }
 
-/// The core flags and the half list of a validated `.mrfg` cache.
-struct MrfHalfGraph {
-    std::vector<std::uint8_t> core;
-    HalfList list;
-};
-
-/// Read the sections of a validated `.mrfg` cache.
-MrfHalfGraph read_mrf_fit_graph_half(const std::string& path, const MrfFitGraphHeader& header) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
-    MrfHalfGraph out;
-    out.core.resize(static_cast<std::size_t>(header.n_rows));
-    in.seekg(header.core_offset);
-    in.read(reinterpret_cast<char*>(out.core.data()),
-            static_cast<std::streamsize>(out.core.size()));
-    if (!in) throw std::runtime_error("chunk fits: truncated fit graph '" + path + "'");
-    HalfListOffsets at;
-    at.offset_offset = header.offset_offset;
-    at.index_offset = header.index_offset;
-    at.bitmap_offset = header.bitmap_offset;
-    at.weight_offset = header.weight_offset;
-    out.list = read_half_list(in, path, at, header.n_rows, header.n_edges, header.n_unit,
-                              header.offset_bytes);
-    return out;
-}
-
-/// The filtered CSR of one chunk, written once after the quantiles fix the
-/// thresholds. Returns true when the file was (re)written.
+/// The filtered graph cache of one chunk, written once after the quantiles fix
+/// the thresholds. Returns true when the file was (re)written.
 template <class IdxT>
 bool ensure_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
                           const ChunkQuantiles& quantiles, bool second_graph) {
@@ -2082,34 +1850,12 @@ bool ensure_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
     if (n_rows > std::numeric_limits<std::int32_t>::max())
         throw std::runtime_error("chunk fits: a chunk of " + std::to_string(n_rows) +
                                  " rows does not fit the 32-bit fit graph");
-    NbrFile file(chunk_nbr_path(dir, info.chunk_id));
-    const NbrHeader& h = file.header();
-    std::vector<std::uint8_t> core;
-    file.read(h.core_offset, 0, h.n_rows, &core);
     UnfilteredEdges edges = read_unfiltered_edges(dir, info.chunk_id, second_graph);
     const std::int64_t unfiltered = edges.n_edges;
 
-    // The filtered list keeps the phase-1 order, which is sorted by
-    // (src, dst) with src < dst: it is its own upper triangle.
-    std::vector<std::int32_t> offsets(static_cast<std::size_t>(n_rows) + 1, 0);
-    std::vector<std::int32_t> ids;
-    ids.reserve(static_cast<std::size_t>(unfiltered));
-    std::vector<std::uint64_t> unit_bits;
-    unit_bits.reserve(static_cast<std::size_t>((unfiltered + 63) / 64));
-    std::vector<double> weights;
-    weights.reserve(static_cast<std::size_t>(unfiltered));
+    // The filtered list keeps the phase-1 order, which is sorted by (src, dst)
+    // with src < dst: the graph builder's input as it is.
     std::int64_t kept = 0;
-    std::int64_t n_unit = 0;
-    std::uint64_t word = 0;
-    int bit = 0;
-    auto push_bit = [&](bool set) {
-        if (set) word |= std::uint64_t{1} << bit;
-        if (++bit == 64) {
-            unit_bits.push_back(word);
-            word = 0;
-            bit = 0;
-        }
-    };
     auto log_dist = [](double d) { return std::log10(std::max(d, 1e-30)); };
     for (std::int64_t e = 0; e < unfiltered; ++e) {
         const double length = edges.lengths[static_cast<std::size_t>(e)];
@@ -2119,45 +1865,62 @@ bool ensure_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
         if (lo < 0 || hi <= lo || hi >= n_rows)
             throw std::runtime_error("chunk fits: '" + chunk_nbr_path(dir, info.chunk_id) +
                                      "' has an edge that is not an upper-triangle row pair");
-        ++offsets[static_cast<std::size_t>(lo) + 1];
-        ids.push_back(hi);
-        const double w = filtered_edge_weight(length, min_edge_length);
-        push_bit(w == 1.0);
-        if (w == 1.0) ++n_unit;
-        else weights.push_back(w);
+        if (kept > 0 &&
+            !(edges.src[static_cast<std::size_t>(kept) - 1] < lo ||
+              (edges.src[static_cast<std::size_t>(kept) - 1] == lo &&
+               edges.dst[static_cast<std::size_t>(kept) - 1] < hi))) {
+            throw std::runtime_error("chunk fits: '" + chunk_nbr_path(dir, info.chunk_id) +
+                                     "' has unsorted edges");
+        }
+        edges.src[static_cast<std::size_t>(kept)] = lo;
+        edges.dst[static_cast<std::size_t>(kept)] = hi;
+        edges.lengths[static_cast<std::size_t>(kept)] = length;
         ++kept;
     }
-    if (bit > 0) unit_bits.push_back(word);
-    for (std::int64_t i = 1; i <= n_rows; ++i) {
-        offsets[static_cast<std::size_t>(i)] += offsets[static_cast<std::size_t>(i) - 1];
+    edges.src.resize(static_cast<std::size_t>(kept));
+    edges.dst.resize(static_cast<std::size_t>(kept));
+    edges.lengths.resize(static_cast<std::size_t>(kept));
+    auto weight_of = [&edges, min_edge_length](std::int64_t e) {
+        return filtered_edge_weight(edges.lengths[static_cast<std::size_t>(e)],
+                                    min_edge_length);
+    };
+    // The phase-1 files store 32-bit row indices; a wide-index run widens the
+    // filtered list for the builder (the compact image is index-independent).
+    std::vector<IdxT> wide_src, wide_dst;
+    const IdxT* src_ptr = nullptr;
+    const IdxT* dst_ptr = nullptr;
+    if constexpr (std::is_same<IdxT, std::int32_t>::value) {
+        src_ptr = edges.src.data();
+        dst_ptr = edges.dst.data();
+    } else {
+        wide_src.assign(edges.src.begin(), edges.src.end());
+        wide_dst.assign(edges.dst.begin(), edges.dst.end());
+        src_ptr = wide_src.data();
+        dst_ptr = wide_dst.data();
     }
-    if (offsets.back() != kept)
-        throw std::runtime_error("chunk fits: '" + chunk_nbr_path(dir, info.chunk_id) +
-                                 "' has unsorted edges");
+    const MoleculeGraph<IdxT> graph = MoleculeGraph<IdxT>::from_sorted_edges(
+        src_ptr, dst_ptr, weight_of, kept, n_rows);
+    const std::vector<char> image = graph.serialize();
+
+    std::vector<std::uint8_t> core;
+    NbrFile file(chunk_nbr_path(dir, info.chunk_id));
+    file.read(file.header().core_offset, 0, n_rows, &core);
 
     MrfFitGraphHeader header;
     header.chunk_id = info.chunk_id;
     header.index_bytes = static_cast<std::int32_t>(sizeof(IdxT));
-    header.id_bytes = 4;
-    header.offset_bytes = 4;
     header.flags = second_graph ? kMrfFitGraphSecondGraph : 0;
     header.n_rows = n_rows;
     header.n_edges = kept;
     header.unfiltered_edges = unfiltered;
-    header.n_unit = n_unit;
     header.long_edge_threshold_log = threshold;
     header.min_edge_length = min_edge_length;
     header.normalization_factor = info.normalization_factor;
-    header.offset_offset = header.core_offset + n_rows;
-    header.index_offset =
-        header.offset_offset + (n_rows + 1) * static_cast<std::int64_t>(sizeof(std::int32_t));
-    header.bitmap_offset = header.index_offset +
-        kept * static_cast<std::int64_t>(sizeof(std::int32_t));
-    header.weight_offset =
-        header.bitmap_offset + static_cast<std::int64_t>(unit_bits.size() * sizeof(std::uint64_t));
-    header.file_bytes = header.weight_offset +
-        static_cast<std::int64_t>(weights.size() * sizeof(double));
-    write_mrf_fit_graph(path, header, core, offsets, ids, unit_bits, weights);
+    header.core_offset = kMrfFitGraphHeaderBytes;
+    header.image_offset = header.core_offset + n_rows;
+    header.image_bytes = static_cast<std::int64_t>(image.size());
+    header.file_bytes = header.image_offset + header.image_bytes;
+    write_mrf_fit_graph(path, header, core, image);
     return true;
 }
 
@@ -2182,25 +1945,32 @@ MrfFitGraphHeader open_mrf_fit_graph(const std::string& dir, const ChunkPhase1In
     return header;
 }
 
-/// Read the compact fit graph written by ensure_mrf_fit_graph().
+/// Read the fit graph of one chunk: the core flags and the compact image,
+/// whose arrays the graph adopts (one read, no second copy).
 template <class IdxT>
 MrfChunkGraph<IdxT> read_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
                                        const ChunkQuantiles& quantiles,
                                        bool second_graph) {
     const MrfFitGraphHeader header = open_mrf_fit_graph(
         dir, info, quantiles, second_graph, static_cast<std::int32_t>(sizeof(IdxT)));
-    MrfHalfGraph half = read_mrf_fit_graph_half(
-        chunk_mrf_fit_graph_path(dir, info.chunk_id), header);
+    const std::string path = chunk_mrf_fit_graph_path(dir, info.chunk_id);
+    std::ifstream in(path, std::ios::binary);
+    if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
     MrfChunkGraph<IdxT> out;
     out.n_rows = header.n_rows;
     out.n_edges = header.n_edges;
-    out.core = std::move(half.core);
-    out.graph = MoleculeGraph<IdxT>(half_list_plain<IdxT>(half.list));
+    out.core.resize(static_cast<std::size_t>(header.n_rows));
+    in.seekg(header.core_offset);
+    in.read(reinterpret_cast<char*>(out.core.data()),
+            static_cast<std::streamsize>(out.core.size()));
+    if (!in) throw std::runtime_error("chunk fits: truncated fit graph '" + path + "'");
+    in.seekg(header.image_offset);
+    out.graph = read_graph_image<IdxT>(in, path, GraphImageArrays{});
     return out;
 }
 
-/// Load the filtered clustering graph, writing its compact cache when the
-/// thresholds changed.
+/// Load the filtered clustering graph, writing its cache when the thresholds
+/// or the cache version changed.
 template <class IdxT>
 MrfChunkGraph<IdxT> load_mrf_graph(const std::string& dir, const ChunkPhase1Info& info,
                                    const ChunkQuantiles& quantiles,
@@ -2209,18 +1979,16 @@ MrfChunkGraph<IdxT> load_mrf_graph(const std::string& dir, const ChunkPhase1Info
     return read_mrf_fit_graph<IdxT>(dir, info, quantiles, prefer_second_graph);
 }
 
-/// Test-only: the CSR rebuilt from a `.mrfg` half list against the CSR the
-/// standard builder makes from the same filtered edge list. Both the offsets,
-/// the neighbour ids and the weights must be bitwise equal.
+/// Test-only: the graph from the `.mrfg` image against the CSR the standard
+/// builder makes from the same filtered edge list. Both the offsets, the
+/// neighbour ids and the weights must be bitwise equal.
 template <class IdxT>
 bool mrf_fit_graph_matches_reference_impl(const std::string& dir, const ChunkPhase1Info& info,
                                          const ChunkQuantiles& quantiles, bool second_graph,
                                          std::string* detail) {
-    const MrfFitGraphHeader header = open_mrf_fit_graph(
-        dir, info, quantiles, second_graph, static_cast<std::int32_t>(sizeof(IdxT)));
-    const std::string path = chunk_mrf_fit_graph_path(dir, info.chunk_id);
-    const MrfHalfGraph half = read_mrf_fit_graph_half(path, header);
-    const AdjList<IdxT> rebuilt = half_list_plain<IdxT>(half.list);
+    const MrfChunkGraph<IdxT> loaded =
+        read_mrf_fit_graph<IdxT>(dir, info, quantiles, second_graph);
+    const AdjList<IdxT> rebuilt = loaded.graph.to_adj_list();
 
     const double ratio = quantiles.normalization_factor / info.normalization_factor;
     const double threshold = quantiles.long_edge_threshold_log + std::log10(ratio);
@@ -2278,7 +2046,7 @@ bool mrf_fit_graph_matches_reference_impl(const std::string& dir, const ChunkPha
             return false;
         }
     }
-    return half.core.size() == static_cast<std::size_t>(info.rows);
+    return loaded.core.size() == static_cast<std::size_t>(info.rows);
 }
 
 /// The new probabilities from the current profiles exactly as
@@ -2565,10 +2333,9 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
     }
 
     // Write the filtered clustering graph once. Every later iteration reads
-    // this half-list cache (or holds it resident), never the phase-1 `.nbr`
-    // and `.mgraph` again. In memory the cache becomes the plain symmetric
-    // CSR, so the residency decision counts what the fit would hold, not the
-    // smaller file.
+    // this compact-image cache (or holds it resident), never the phase-1
+    // `.nbr` and `.mgraph` again. The image is what the fit holds, so the
+    // residency decision counts the file, not a rebuilt plain CSR.
     std::int64_t graph_file_bytes = 0;
     std::int64_t input_file_bytes = 0;
     std::int64_t resident_graph_bytes = 0;
@@ -2584,7 +2351,7 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         if (!read_mrf_fit_graph_header(chunk_mrf_fit_graph_path(dir, info.chunk_id), &header))
             throw std::runtime_error("chunk fits: cannot read the fit graph of chunk " +
                                      std::to_string(info.chunk_id));
-        resident_graph_bytes += mrf_fit_graph_plain_bytes<IdxT>(header);
+        resident_graph_bytes += mrf_fit_graph_image_bytes(header);
     }
     const std::int64_t resident_bytes = resident_graph_bytes +
         total_rows * (static_cast<std::int64_t>(sizeof(std::int32_t)) +

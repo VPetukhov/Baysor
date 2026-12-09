@@ -78,11 +78,12 @@ std::string chunk_probabilities_path(const std::string& dir, int chunk_id);
 std::string chunk_mrf_input_path(const std::string& dir, int chunk_id);
 std::string chunk_mrf_graph_path(const std::string& dir, int chunk_id);
 /// The filtered weighted clustering graph of the MRF fit, written once after
-/// the quantiles fix the thresholds (`chunk-<id>.mrfg`).
+/// the quantiles fix the thresholds (`chunk-<id>.mrfg`): the core flags and
+/// the fit's compact graph image.
 std::string chunk_mrf_fit_graph_path(const std::string& dir, int chunk_id);
 /// The noise fit's graph and distances, written once when the fit starts
 /// (`chunk-<id>.nzg`): the distances, the core flags, one prior bit per row and
-/// the unfiltered graph as a half list.
+/// the unfiltered graph as a compact image.
 std::string chunk_noise_cache_path(const std::string& dir, int chunk_id);
 std::string chunk_mrf_probabilities_path(const std::string& dir, int chunk_id);
 std::string chunk_labels_path(const std::string& dir, int chunk_id);
@@ -180,8 +181,8 @@ ChunkQuantiles compute_chunk_quantiles_refined_for_tests(
 /// mode on small value sets in the quantile tests.
 std::int64_t set_collect_cap_for_tests(std::int64_t cap);
 
-/// Test-only: check a chunk's `.mrfg` half-list cache against the CSR the
-/// standard builder makes from the same filtered edge list. The rebuilt
+/// Test-only: check a chunk's `.mrfg` image cache against the CSR the
+/// standard builder makes from the same filtered edge list. The graph's
 /// offsets, neighbour ids and weights must be bitwise equal; `detail` says
 /// what differed when the result is false.
 bool mrf_fit_graph_matches_reference(const std::string& dir, const ChunkPhase1Info& info,
