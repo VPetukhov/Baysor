@@ -127,6 +127,10 @@ inline constexpr std::array<ChunkStageModel, 13> kChunkStageModels = {{
 ///     max(floor_bytes, base_bytes + bytes_per_row x core rows + bytes_per_cell x cells)
 ///
 /// The per-row term is the piece's core rows (the report's is its sample rows).
+/// `raster_bytes` is a second fixed block that is paid on top of the linear
+/// part, like the floor: the report's raster state (the inset windows'
+/// molecules and their indices), which does not scale with the sample rows,
+/// the cells or the genes.
 struct PieceWideStageModel {
     const char* stage;
     double floor_bytes;
@@ -134,14 +138,22 @@ struct PieceWideStageModel {
     double bytes_per_row;
     double bytes_per_cell;
     double bytes_per_gene_squared = 0.0;
+    double raster_bytes = 0.0;
 };
 inline constexpr std::array<PieceWideStageModel, 8> kPieceWideStageModels = {{
     // stage, floor, base, per piece row, per cell, per gene^2
     {"store", 2.40 * kChunkModelGiB, 0.10 * kChunkModelGiB, 2.0, 0.0},
-    // The report's base holds its fixed block and the inset windows' complete
-    // molecules (every inset draws all of them, at most 400 k rows per window;
-    // 9 windows of positions, colours and a spatial index are under 0.15 GiB).
-    {"report", 0.00 * kChunkModelGiB, 0.30 * kChunkModelGiB, 380.0, 400.0},
+    // The report holds a fixed block that does not grow with the sample rows,
+    // the cells or the genes: 0.30 GiB of base state (the sample arrays' and the
+    // cell table's scaffolding, the image) plus 0.247 GiB of raster state (the
+    // inset windows' molecules and their spatial indices; every inset draws all
+    // molecules of its window). The three traced runs of the current code (the
+    // 25.1 M crop at 4 GiB, medium, the kidney run 5 log) determine the three
+    // terms; the ovarian slide at 6 GiB (older report code) is the out-of-sample
+    // check at 1.20. See notes/limited-memory/chunks/impl-ncv-fast.md, "Report
+    // stage model".
+    {"report", 0.00 * kChunkModelGiB, 0.30 * kChunkModelGiB, 467.0, 101.0, 0.0,
+     0.247 * kChunkModelGiB},
     {"stitch", 0.80 * kChunkModelGiB, 0.10 * kChunkModelGiB, 2.0, 300.0},
     {"cell stats", 0.75 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 900.0},
     {"count matrices", 1.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 700.0},

@@ -23,6 +23,8 @@
 #include <nlohmann/json.hpp>
 
 #include "baysor/data_loading/chunks.h"
+
+#include <algorithm>
 #include "baysor/data_loading/components.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/utils/options.h"
@@ -1477,6 +1479,55 @@ TEST(ChunksPlanner, PredictChunkPeaksScalesTheCellsWithTheRows) {
         EXPECT_GE(predicted.chunks[i].predicted_peak_bytes,
                   plan.chunks[i].predicted_peak_bytes);
     }
+}
+
+
+// The report stage's model against the traces it was fitted on and the one it
+// used to be checked on: the report's fixed block (base + raster state) and
+// its per-sample-row and per-cell terms reproduce the measured peaks
+// (predicted/measured >= 0.95), and the report sample stride at the tested
+// limits is the documented one. Sources: notes/limited-memory/chunks/
+// impl-ncv-fast.md ("Report stage model").
+TEST(ChunksPlanner, ReportModelReproducesTheTraces) {
+    constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+    struct Trace {
+        const char* run;
+        std::int64_t sample_rows;
+        std::int64_t cells;
+        std::int64_t measured;
+    };
+    const Trace traces[] = {
+        // 25.1 M kidney crop, --memory-limit 4G (merge-dev big-s3.out).
+        {"25.1 M crop", 5'037'306, 182'645, 2'958'950'400},
+        // The kidney run 5 log (32 GiB).
+        {"kidney run 5", 6'007'737, 8'035'650, 4'207'181'824},
+        // The whole ovarian slide at 6 GiB (fix-s5 run2-ovarian).
+        {"ovarian 6G", 5'755'064, 1'559'421, 2'856'000'000},
+    };
+    const PieceWideStageModel& report = piece_wide_stage_model("report");
+    for (const Trace& t : traces) {
+        const std::int64_t predicted =
+            piece_wide_stage_peak_bytes(report, t.sample_rows, t.cells);
+        const double ratio = static_cast<double>(predicted) / static_cast<double>(t.measured);
+        EXPECT_GE(ratio, 0.95) << t.run;
+        EXPECT_LE(ratio, 1.35) << t.run;
+    }
+    // The report sample stride (= ceil(core rows / sample cap)) at the tested
+    // limits: 4G on the crop, 6G on the ovarian, 32G on the kidney.
+    const auto stride = [](double limit, std::int64_t core, std::int64_t cells) {
+        constexpr std::int64_t cap = 6'000'000;   // kReportSampleCap
+        constexpr std::int64_t floor_rows = 500'000;
+        const std::int64_t budget = report_sample_row_budget(limit, cells);
+        const std::int64_t rows = std::max<std::int64_t>(
+            floor_rows, std::min<std::int64_t>(cap, budget > 0 ? budget : 0));
+        return core <= rows ? 1 : (core + rows - 1) / rows;
+    };
+    EXPECT_EQ(stride(4.0 * kGiB, 25'106'747, 182'645), 5);      // the crop
+    EXPECT_EQ(stride(6.0 * kGiB, 120'455'555, 1'559'421), 21);  // the ovarian
+    EXPECT_EQ(stride(32.0 * kGiB, 1'083'799'952, 8'035'650), 181);  // the kidney
+    // Below about 3.4 GiB the report's raster block leaves less room than the
+    // 6 M-row cap: a 2 GiB limit samples less than before.
+    EXPECT_GT(stride(2.0 * kGiB, 120'455'555, 1'559'421), 21);
 }
 
 // The report's own budget: the sample-row allowance shrinks with the piece's

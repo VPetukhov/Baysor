@@ -538,15 +538,22 @@ chunk's. The count matrices are written block by block in cell order, straight
 from the chunk streams, and the cell table is streamed the same way: one block
 of 65536 cells plus the label totals the QC rule compares against. The report
 stage is bounded on its own: the molecule sample is
-`(limit - report base - report per-cell cost x cells) / report per-sample-row
-cost` rows (the measured 380 B per sample row and ~0.4 kB per cell of the
-streamed cell table and inset outlines), and the outlines are read only for the
-cells that fall into the report's inset windows — a piece with 1.85 M cells
-never materialises their polygons (that alone was 7.8 GiB of the kidney's
-9.87 GiB report). The report's 0.30 GiB base holds its fixed block and the
-inset windows' complete molecules: every dataset inset draws all molecules of
-its window (the maps keep the sample), at most 400 k rows per window, so the
-block stays under 0.15 GiB for the default nine insets. The report's NCV manifold always gets its 20 000 UMAP sample
+`(limit - report fixed block - report per-cell cost x cells) / report
+per-sample-row cost` rows. The report row was refitted on four traced runs
+(the 25.1 M-molecule kidney crop at 4 GiB, `medium`, the kidney run 5 log and
+the whole ovarian slide at 6 GiB; see
+`notes/limited-memory/chunks/impl-ncv-fast.md`): its fixed block is 0.30 GiB
+of base state plus 0.247 GiB of raster state -- the inset windows' molecules
+and their spatial indices, every inset drawing all molecules of its window (at
+most 400 k rows each) -- and its linear terms are 467 B per sample row and
+101 B per cell (the streamed cell table and the outlines of the inset cells).
+The earlier model had a 0.30 GiB base and 380 B per row and 400 B per cell: it
+under-predicted the crop's report (2.15 against 2.76 GiB) and over-predicted
+the kidney's (5.40 against 3.92 GiB); its cell term was four times the fitted
+one, and its fixed block half of it. The outlines are read only for the cells
+that fall into the report's inset windows -- a piece with 1.85 M cells never
+materialises their polygons (that alone was 7.8 GiB of the kidney's 9.87 GiB
+report). The report's NCV manifold always gets its 20 000 UMAP sample
 molecules: they are forced into the sample even when the one-in-K stride skips
 their row.
 

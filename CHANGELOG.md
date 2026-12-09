@@ -4,6 +4,24 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ## [Unreleased]
 
+### Resource estimate
+
+- **The report stage's memory model is refitted.** Its fixed block was too
+  small and its per-sample-row term too large: on the 25.1 M-molecule crop at
+  `--memory-limit 4G` it measured 2.76 GiB against a predicted 2.15 GiB
+  (ratio 0.78), while on the whole kidney it predicted 5.40 GiB against a
+  measured 3.92 GiB. The report row now carries the rasters' state as its own
+  fixed block (0.247 GiB of inset windows, on top of the 0.30 GiB base) and
+  467 B per sample row and 101 B per cell, fitted on the current code's traces
+  (the 25.1 M crop, `medium`, the kidney run 5) with the ovarian slide at 6 GiB
+  as the out-of-sample check; the old cell term was four times the fitted one.
+  Every traced report stage is now within 0.95-1.21 of the model, and the
+  report sample stride at 4 GiB (the crop), 6 GiB (the ovarian slide) and
+  32 GiB (the kidney) does not change (5, 21 and 181 rows). A limit below
+  about 3 GiB gives a smaller report sample than before. See
+  [Memory](docs/resources.md#memory) and
+  `notes/limited-memory/chunks/impl-ncv-fast.md`.
+
 ### Chunks of a large tissue piece
 
 - **Chunked pieces keep the full NCV colours.** `--ncv-method` (default

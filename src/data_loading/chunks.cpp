@@ -2922,11 +2922,12 @@ std::int64_t piece_wide_stage_peak_bytes(const PieceWideStageModel& stage, std::
                        stage.bytes_per_cell * static_cast<double>(cells);
     // The floor is paid on top of the stage's own work: it is a fixed block the
     // stage allocates (the fits' gene matrices) plus what the process still
-    // holds from the piece before it (the measured 0.5-0.75 GiB).
+    // holds from the piece before it (the measured 0.5-0.75 GiB). The raster
+    // block is paid on top of it in the same way (the report's inset windows).
     const double floor = stage.floor_bytes +
                          stage.bytes_per_gene_squared * static_cast<double>(n_genes) *
                              static_cast<double>(n_genes);
-    return static_cast<std::int64_t>(std::llround(floor + own));
+    return static_cast<std::int64_t>(std::llround(floor + stage.raster_bytes + own));
 }
 
 const PieceWideStageModel& piece_wide_stage_model(const std::string& stage) {
@@ -2941,10 +2942,15 @@ std::int64_t report_sample_row_budget(double memory_limit_bytes, std::int64_t ce
     const PieceWideStageModel& report = piece_wide_stage_model("report");
     if (cells < 0) cells = 0;
     if (n_genes < 0) n_genes = 0;
-    const double floor = std::max(report.floor_bytes,
-                                  report.bytes_per_gene_squared * static_cast<double>(n_genes) *
-                                      static_cast<double>(n_genes));
-    const double room = memory_limit_bytes - std::max(floor, report.base_bytes) -
+    // The fixed part: the floor (never below the stage's own base) plus the
+    // raster block, both paid whatever the sample size.
+    const double fixed = std::max(report.floor_bytes,
+                                  std::max(report.bytes_per_gene_squared *
+                                               static_cast<double>(n_genes) *
+                                               static_cast<double>(n_genes),
+                                           report.base_bytes)) +
+                         report.raster_bytes;
+    const double room = memory_limit_bytes - fixed -
                         report.bytes_per_cell * static_cast<double>(cells);
     // The fixed block and the cells alone may already be over the limit: then
     // no sample size fits and the caller must report the smallest sample (the
