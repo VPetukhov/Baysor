@@ -36,6 +36,7 @@
 namespace {
 
 using baysor::AdjList;
+using baysor::GraphImageArrays;
 using baysor::MoleculeGraph;
 using baysor::NarrowMoleculeIndex;
 using baysor::WideMoleculeIndex;
@@ -368,6 +369,29 @@ TEST(MoleculeGraph, ImageRoundTripMatchesTheGraph) {
         const MoleculeGraph<NarrowMoleculeIndex> back =
             MoleculeGraph<NarrowMoleculeIndex>::deserialize(image);
         expect_same_graph(graph, back);
+        // The cache path: the arrays move out of the graph, are read into
+        // again (a cache keeps their storage) and are adopted without a copy.
+        MoleculeGraph<NarrowMoleculeIndex> owned = graph;
+        GraphImageArrays arrays = owned.take_image_arrays();
+        if (graph.is_compact()) {
+            EXPECT_EQ(owned.n_molecules(), 0);
+            EXPECT_EQ(arrays.n, graph.n_molecules());
+            EXPECT_EQ(arrays.nnz, graph.nnz());
+            EXPECT_EQ(arrays.wide_counts, graph.wide_counts());
+            const MoleculeGraph<NarrowMoleculeIndex> adopted =
+                MoleculeGraph<NarrowMoleculeIndex>::deserialize(std::move(arrays));
+            expect_same_graph(graph, adopted);
+            // A truncated array set is refused, not read past its end.
+            MoleculeGraph<NarrowMoleculeIndex> again = graph;
+            GraphImageArrays short_arrays = again.take_image_arrays();
+            ASSERT_FALSE(short_arrays.records.empty());
+            short_arrays.records.pop_back();
+            EXPECT_THROW(MoleculeGraph<NarrowMoleculeIndex>::deserialize(
+                             std::move(short_arrays)),
+                         std::runtime_error);
+        } else {
+            EXPECT_EQ(arrays.n, 0);
+        }
         // Every byte participates: a flip anywhere in the header is refused,
         // and so is a truncated body.
         std::vector<char> bad = image;

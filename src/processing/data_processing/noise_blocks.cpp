@@ -87,10 +87,11 @@ void sweep_block(
     }
 }
 
-/// Core molecules of a block's mask.
-std::int64_t count_core(const std::vector<std::uint8_t>& core) {
+/// Core molecules among the first `n` of a block's mask (the fit's load
+/// buffers may be larger than the block: they are sized to the largest one).
+std::int64_t count_core(const std::vector<std::uint8_t>& core, std::int64_t n) {
     return static_cast<std::int64_t>(
-        std::count(core.begin(), core.end(), static_cast<std::uint8_t>(1)));
+        std::count(core.begin(), core.begin() + n, static_cast<std::uint8_t>(1)));
 }
 
 /// The signal weight of a block: the sum of the signal probabilities over its
@@ -247,6 +248,14 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
     NoisePosteriors workspace;             // the current block in file mode
     std::vector<double> pdf1, pdf2;
     std::vector<IdxT> updating_ids;
+    // The streamed reads' buffers: one set for the whole fit, sized once to
+    // the largest block. A resident block ignores it.
+    NoiseLoadBuffers load_buffers;
+    std::int64_t largest_block = 0;
+    for (const auto* block : blocks)
+        largest_block = std::max(largest_block, block->n_molecules());
+    load_buffers.distances.resize(static_cast<std::size_t>(largest_block));
+    load_buffers.core.resize(static_cast<std::size_t>(largest_block));
 
     // The one-block case is today's in-memory fit: its single class-size sum
     // goes through the historical parallel reduction, so the bytes do not
@@ -261,17 +270,17 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
     double n1 = 0.0;
     for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
         NoiseFitBlock<IdxT>& block = *blocks[bi];
-        block.load();
+        block.load(&load_buffers);
         const std::int64_t n = block.n_molecules();
         const std::vector<double>& distances = block.distances();
-        if (static_cast<std::int64_t>(distances.size()) != n ||
+        if (static_cast<std::int64_t>(distances.size()) < n ||
             block.graph().n_molecules() != n) {
             throw std::runtime_error("noise fit: a block's arrays disagree on the molecule count");
         }
-        if (block.core() != nullptr && static_cast<std::int64_t>(block.core()->size()) != n) {
+        if (block.core() != nullptr && static_cast<std::int64_t>(block.core()->size()) < n) {
             throw std::runtime_error("noise fit: the core mask and the distances differ in size");
         }
-        n_core += (block.core() == nullptr) ? n : count_core(*block.core());
+        n_core += (block.core() == nullptr) ? n : count_core(*block.core(), n);
         if (bi == 0) historical_sums = blocks.size() == 1 && block.core() == nullptr;
 
         NoisePosteriors* probs = nullptr;
@@ -324,7 +333,7 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
         double next_n1 = 0.0;
         for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
             NoiseFitBlock<IdxT>& block = *blocks[bi];
-            block.load();
+            block.load(&load_buffers);
             loads_bytes += block.load_bytes();
             const std::int64_t n = static_cast<std::int64_t>(block.n_molecules());
             const std::vector<double>& distances = block.distances();
@@ -443,7 +452,7 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
     double signal_count = 0.0;
     for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
         NoiseFitBlock<IdxT>& block = *blocks[bi];
-        block.load();
+        block.load(&load_buffers);
         const std::int64_t n = block.n_molecules();
         if (probs_in_memory) {
             signal_count += core_signal_sum(memory[bi], block.core(), n);

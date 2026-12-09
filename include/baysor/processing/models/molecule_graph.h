@@ -142,7 +142,9 @@ struct GraphImageHeader {
 /// The compact form's arrays, as a graph image stores them. A scratch cache
 /// reads its image's sections straight into these vectors (no intermediate
 /// blob) and hands them to `MoleculeGraph::deserialize(GraphImageArrays&&)`,
-/// which adopts them without a copy.
+/// which adopts them without a copy. Before the next read,
+/// `MoleculeGraph::take_image_arrays()` moves them back out, so a fit that
+/// streams the same chunk every iteration reads into the same buffers.
 struct GraphImageArrays {
     std::int64_t n = 0;
     std::int64_t nnz = 0;
@@ -700,6 +702,30 @@ public:
         g.words_ = std::move(arrays.words);
         g.weights_ = std::move(arrays.weights);
         return g;
+    }
+
+    /// The graph of a cache's image arrays, copied: for a caller that keeps
+    /// the image (the resident mode of the noise fit keeps every chunk's).
+    static MoleculeGraph deserialize(const GraphImageArrays& arrays) {
+        GraphImageArrays copy = arrays;
+        return deserialize(std::move(copy));
+    }
+
+    /// The compact form's arrays, moved out for a cache reader to fill again.
+    /// Empty when the graph is of the plain form: there is nothing to reuse
+    /// and the next image is read as a blob.
+    GraphImageArrays take_image_arrays() {
+        GraphImageArrays arrays;
+        if (!compact()) return arrays;
+        arrays.n = n_;
+        arrays.nnz = nnz_;
+        arrays.max_degree = max_degree_;
+        arrays.wide_counts = wide_counts_;
+        arrays.records = std::move(records_);
+        arrays.words = std::move(words_);
+        arrays.weights = std::move(weights_);
+        *this = MoleculeGraph();
+        return arrays;
     }
 
     static constexpr std::int64_t kDeltaMax = 16383;

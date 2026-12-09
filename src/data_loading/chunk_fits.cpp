@@ -220,48 +220,64 @@ double filtered_edge_weight(double length, double min_edge_length) {
 // hold `MoleculeGraph::serialize()` of that graph, so a reload is a read
 // instead of the builder (which visits every edge three times). The reader
 // takes the image's arrays straight into the vectors `deserialize()` adopts:
-// `read_graph_image()` fills a `GraphImageArrays` and moves it into the graph,
-// so a streamed chunk costs one read per array and no copy. A writer builds
-// the graph once with `from_sorted_edges()` on the phase-1 edge list
-// (src < dst, sorted by (src, dst)), which is exactly the graph the fit's
-// plain builder makes from the same list.
+// `read_graph_image()` fills a reusable `GraphImageArrays` and moves it into
+// the graph, so a streamed chunk costs one read per array and no copy. A
+// writer builds the graph once with `from_sorted_edges()` on the phase-1 edge
+// list (src < dst, sorted by (src, dst)), which is exactly the graph the
+// fit's plain builder makes from the same list.
 
 /// Read a `MoleculeGraph::serialize()` image from the current position of
 /// `in`: the fixed header, then the compact form's arrays straight into
-/// `arrays` or, for a plain-form image, the whole image into a temporary. The
-/// plain form is what `from_sorted_edges()` keeps for a graph whose compact
-/// form is not smaller (the empty graph or a handful of rows), so only tiny
-/// graphs take that path.
+/// `arrays` (the cache's persistent buffers) or, for a plain-form image, the
+/// whole image into `plain_image`. The plain form is what `from_sorted_edges()`
+/// keeps for a graph whose compact form is not smaller (the empty graph or a
+/// handful of rows), so only tiny graphs take that path. Returns the header.
 template <class IdxT>
-MoleculeGraph<IdxT> read_graph_image(std::ifstream& in, const std::string& path,
-                                     GraphImageArrays&& arrays) {
+GraphImageHeader read_graph_image_into(std::ifstream& in, const std::string& path,
+                                       GraphImageArrays* arrays,
+                                       std::vector<char>* plain_image) {
     std::array<char, kGraphImageHeaderBytes> header{};
     in.read(header.data(), static_cast<std::streamsize>(header.size()));
     if (!in) throw std::runtime_error("chunk fits: truncated graph image '" + path + "'");
     const GraphImageHeader h = MoleculeGraph<IdxT>::image_header(header.data(), header.size());
     if (h.kind == 1) {
-        std::vector<char> image(header.begin(), header.end());
-        image.resize(h.total_bytes);
-        in.read(image.data() + kGraphImageHeaderBytes,
+        arrays->n = 0;  // no compact arrays: the plain image is the body
+        arrays->nnz = 0;
+        arrays->max_degree = 0;
+        arrays->wide_counts = false;
+        plain_image->assign(header.begin(), header.end());
+        plain_image->resize(h.total_bytes);
+        in.read(plain_image->data() + kGraphImageHeaderBytes,
                 static_cast<std::streamsize>(h.total_bytes - kGraphImageHeaderBytes));
         if (!in) throw std::runtime_error("chunk fits: truncated graph image '" + path + "'");
-        return MoleculeGraph<IdxT>::deserialize(image);
+        return h;
     }
-    arrays.n = h.n;
-    arrays.nnz = h.nnz;
-    arrays.max_degree = h.max_degree;
-    arrays.wide_counts = h.wide != 0;
-    arrays.records.resize(h.records_bytes);
-    in.read(reinterpret_cast<char*>(arrays.records.data()),
+    arrays->n = h.n;
+    arrays->nnz = h.nnz;
+    arrays->max_degree = h.max_degree;
+    arrays->wide_counts = h.wide != 0;
+    arrays->records.resize(h.records_bytes);
+    in.read(reinterpret_cast<char*>(arrays->records.data()),
             static_cast<std::streamsize>(h.records_bytes));
-    arrays.words.resize(h.words_bytes / sizeof(std::uint16_t));
-    in.read(reinterpret_cast<char*>(arrays.words.data()),
+    arrays->words.resize(h.words_bytes / sizeof(std::uint16_t));
+    in.read(reinterpret_cast<char*>(arrays->words.data()),
             static_cast<std::streamsize>(h.words_bytes));
-    arrays.weights.resize(h.weights_bytes / sizeof(double));
-    in.read(reinterpret_cast<char*>(arrays.weights.data()),
+    arrays->weights.resize(h.weights_bytes / sizeof(double));
+    in.read(reinterpret_cast<char*>(arrays->weights.data()),
             static_cast<std::streamsize>(h.weights_bytes));
     if (!in) throw std::runtime_error("chunk fits: truncated graph image '" + path + "'");
-    return MoleculeGraph<IdxT>::deserialize(std::move(arrays));
+    return h;
+}
+
+/// The graph of a graph image read from `in`, with the compact form's arrays
+/// adopted from `arrays` (no copy).
+template <class IdxT>
+MoleculeGraph<IdxT> read_graph_image(std::ifstream& in, const std::string& path,
+                                     GraphImageArrays&& arrays) {
+    std::vector<char> plain;
+    const GraphImageHeader h = read_graph_image_into<IdxT>(in, path, &arrays, &plain);
+    return h.kind == 1 ? MoleculeGraph<IdxT>::deserialize(plain)
+                       : MoleculeGraph<IdxT>::deserialize(std::move(arrays));
 }
 
 // ============================================================================
@@ -1008,18 +1024,6 @@ bool read_noise_fit_cache_header(const std::string& path, NoiseFitCacheHeader* o
     return true;
 }
 
-/// One chunk's noise-fit cache in memory.
-struct NoiseFitCache {
-    NoiseFitCacheHeader header;
-    std::vector<double> distances;
-    std::vector<std::uint8_t> core;
-    /// 1 where the molecule has a prior segment (the confidence floor applies);
-    /// empty when the piece has no prior.
-    std::vector<std::uint8_t> prior_mask;
-    /// The compact graph's byte image (`MoleculeGraph::serialize()`).
-    std::vector<char> graph_image;
-};
-
 /// Write `chunk-<id>.nzg` from the chunk's `.nbr` when it is missing or does
 /// not match the fit's graph scale. Returns true when it was (re)written.
 bool ensure_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
@@ -1145,10 +1149,23 @@ bool ensure_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
     return true;
 }
 
-/// Read `chunk-<id>.nzg` and check it against the fit.
-NoiseFitCache read_noise_fit_cache(const std::string& dir, int chunk_id, std::int64_t n_rows,
-                                   double min_edge_length, bool has_prior,
-                                   double prior_confidence) {
+/// One chunk's noise-fit cache in memory (the resident mode: the caller keeps
+/// it for the whole fit).
+struct NoiseFitCache {
+    NoiseFitCacheHeader header;
+    NoiseLoadBuffers buffers;
+};
+
+/// Read `chunk-<id>.nzg` into reusable buffers: the distances, the core flags,
+/// the prior mask, the confidence floor the prior gives every row, and the
+/// graph image's arrays (compact) or the image itself (a plain-form image of a
+/// tiny graph). The vectors only grow, so a streamed read of the same chunk
+/// neither allocates nor zero-fills them again.
+template <class IdxT>
+NoiseFitCacheHeader read_noise_fit_cache_into(const std::string& dir, int chunk_id,
+                                              std::int64_t n_rows, double min_edge_length,
+                                              bool has_prior, double prior_confidence,
+                                              NoiseLoadBuffers* out) {
     const std::string path = chunk_noise_cache_path(dir, chunk_id);
     NoiseFitCacheHeader header;
     if (!read_noise_fit_cache_header(path, &header) || header.chunk_id != chunk_id ||
@@ -1160,25 +1177,38 @@ NoiseFitCache read_noise_fit_cache(const std::string& dir, int chunk_id, std::in
     }
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
-    NoiseFitCache out;
-    out.header = header;
-    out.distances.resize(static_cast<std::size_t>(header.n_rows));
-    in.seekg(header.distance_offset);
-    in.read(reinterpret_cast<char*>(out.distances.data()),
-            static_cast<std::streamsize>(out.distances.size() * sizeof(double)));
-    out.core.resize(static_cast<std::size_t>(header.n_rows));
-    in.read(reinterpret_cast<char*>(out.core.data()),
-            static_cast<std::streamsize>(out.core.size()));
+    auto read_section = [&](std::int64_t offset, std::size_t count, auto* values) {
+        using T = typename std::decay_t<decltype(*values)>::value_type;
+        in.seekg(offset);
+        if (values->size() < count) values->resize(count);
+        in.read(reinterpret_cast<char*>(values->data()),
+                static_cast<std::streamsize>(count * sizeof(T)));
+        if (!in) throw std::runtime_error("chunk fits: truncated noise graph cache '" + path + "'");
+    };
+    const std::size_t rows = static_cast<std::size_t>(header.n_rows);
+    read_section(header.distance_offset, rows, &out->distances);
+    read_section(header.core_offset, rows, &out->core);
     if (has_prior) {
-        out.prior_mask.resize(static_cast<std::size_t>(header.n_rows));
-        in.read(reinterpret_cast<char*>(out.prior_mask.data()),
-                static_cast<std::streamsize>(out.prior_mask.size()));
+        read_section(header.prior_offset, rows, &out->prior_mask);
+        if (out->min_confidence.size() < rows) out->min_confidence.resize(rows);
+        const double floor = header.prior_floor;
+        for (std::size_t i = 0; i < rows; ++i) {
+            out->min_confidence[i] = out->prior_mask[i] ? floor : 0.0;
+        }
     }
-    out.graph_image.resize(static_cast<std::size_t>(header.image_bytes));
     in.seekg(header.image_offset);
-    in.read(out.graph_image.data(),
-            static_cast<std::streamsize>(out.graph_image.size()));
-    if (!in) throw std::runtime_error("chunk fits: truncated noise graph cache '" + path + "'");
+    read_graph_image_into<IdxT>(in, path, &out->graph, &out->plain_image);
+    return header;
+}
+
+/// Read `chunk-<id>.nzg` and check it against the fit (the resident mode).
+template <class IdxT>
+NoiseFitCache read_noise_fit_cache(const std::string& dir, int chunk_id, std::int64_t n_rows,
+                                   double min_edge_length, bool has_prior,
+                                   double prior_confidence) {
+    NoiseFitCache out;
+    out.header = read_noise_fit_cache_into<IdxT>(dir, chunk_id, n_rows, min_edge_length,
+                                                 has_prior, prior_confidence, &out.buffers);
     return out;
 }
 
@@ -1192,7 +1222,8 @@ public:
     /// `every_row_core` makes the fit treat the chunk's rows as a run of their
     /// own (the independent mode: the halo rows are the run's molecules).
     /// `resident` keeps the chunk's cache alive across the fit's iterations
-    /// (the caller owns it); otherwise `load()` reads it from disk.
+    /// (the caller owns it); otherwise load() reads it into the fit's shared
+    /// load buffers.
     ChunkNoiseBlock(std::string dir, int chunk_id, std::int64_t n, double min_edge_length,
                     bool has_prior, double prior_confidence, std::string probs_path,
                     bool every_row_core, const NoiseFitCache* resident)
@@ -1203,56 +1234,62 @@ public:
 
     std::int64_t n_molecules() const override { return n_; }
 
-    void load() override {
+    void load(NoiseLoadBuffers* buffers) override {
         if (resident_ != nullptr) {
-            // The cache is the caller's: no copy, no read.
+            // The cache is the caller's: no read; the graph copies its image.
             cache_ = resident_;
+            buffers_ = nullptr;
+            header_ = cache_->header;
         } else {
-            owned_ = read_noise_fit_cache(dir_, chunk_id_, n_, min_edge_length_, has_prior_,
-                                          prior_confidence_);
-            cache_ = &owned_;
+            cache_ = nullptr;
+            buffers_ = buffers;
+            header_ = read_noise_fit_cache_into<IdxT>(dir_, chunk_id_, n_, min_edge_length_,
+                                                      has_prior_, prior_confidence_, buffers_);
         }
-        if (static_cast<std::int64_t>(cache_->distances.size()) != n_) {
+        const NoiseLoadBuffers& source = active();
+        if (static_cast<std::int64_t>(source.distances.size()) < n_ ||
+            (has_prior_ && static_cast<std::int64_t>(source.min_confidence.size()) < n_)) {
             throw std::runtime_error("chunk fits: the noise graph cache of chunk " +
                                      std::to_string(chunk_id_) + " has the wrong size");
         }
-        all_core_ = every_row_core_ || cache_->header.n_core == n_;
-        if (has_prior_) {
-            const double floor = cache_->header.prior_floor;
-            min_confidence_.resize(static_cast<std::size_t>(n_));
-            for (std::int64_t i = 0; i < n_; ++i) {
-                min_confidence_[static_cast<std::size_t>(i)] =
-                    cache_->prior_mask[static_cast<std::size_t>(i)] ? floor : 0.0;
-            }
+        all_core_ = every_row_core_ || header_.n_core == n_;
+        if (buffers_ != nullptr) {
+            graph_ = source.has_compact_graph()
+                ? MoleculeGraph<IdxT>::deserialize(std::move(buffers_->graph))
+                : MoleculeGraph<IdxT>::deserialize(source.plain_image);
         } else {
-            min_confidence_.clear();
+            graph_ = source.has_compact_graph()
+                ? MoleculeGraph<IdxT>::deserialize(source.graph)
+                : MoleculeGraph<IdxT>::deserialize(source.plain_image);
         }
-        graph_ = MoleculeGraph<IdxT>::deserialize(cache_->graph_image);
     }
 
     void release() override {
+        if (buffers_ != nullptr && graph_.is_compact())
+            buffers_->graph = graph_.take_image_arrays();
         graph_ = MoleculeGraph<IdxT>();
-        owned_ = NoiseFitCache();
         cache_ = nullptr;
-        std::vector<double>().swap(min_confidence_);
+        buffers_ = nullptr;
     }
 
     std::int64_t load_bytes() const override {
-        if (resident_ != nullptr || cache_ == nullptr) return 0;
-        return cache_->header.file_bytes;
+        return (resident_ != nullptr || buffers_ == nullptr) ? 0 : header_.file_bytes;
     }
 
-    const std::vector<double>& distances() const override { return cache_->distances; }
+    const std::vector<double>& distances() const override { return active().distances; }
     const MoleculeGraph<IdxT>& graph() const override { return graph_; }
     const std::vector<double>* min_confidence() const override {
-        return has_prior_ ? &min_confidence_ : nullptr;
+        return has_prior_ ? &active().min_confidence : nullptr;
     }
     const std::vector<std::uint8_t>* core() const override {
-        return all_core_ ? nullptr : &cache_->core;
+        return all_core_ ? nullptr : &active().core;
     }
     const std::string& probabilities_path() const override { return probs_path_; }
-
 private:
+    const NoiseLoadBuffers& active() const {
+        return buffers_ != nullptr ? *buffers_ : cache_->buffers;
+    }
+
     std::string dir_;
     int chunk_id_ = 0;
     std::int64_t n_ = 0;
@@ -1263,11 +1300,9 @@ private:
     bool every_row_core_ = false;
     const NoiseFitCache* resident_ = nullptr;
 
-    const NoiseFitCache* cache_ = nullptr;  // valid between load() and release()
-    NoiseFitCache owned_;                   // the file mode's arrays
-    // The floor the prior gives a molecule: prior_confidence^2 where it has a
-    // segment, 0 otherwise. Derived from the cache's prior mask.
-    std::vector<double> min_confidence_;
+    const NoiseFitCache* cache_ = nullptr;     // the resident cache, or null
+    NoiseLoadBuffers* buffers_ = nullptr;      // the fit's workspace, or null
+    NoiseFitCacheHeader header_;              // the cache in use (bytes, n_core)
     bool all_core_ = true;
     MoleculeGraph<IdxT> graph_;
 };
@@ -1526,24 +1561,33 @@ void ensure_mrf_input(const std::string& dir, int chunk_id, std::int64_t n_rows)
     write_mrf_input(dir, chunk_id);
 }
 
-MrfInput read_mrf_input(const std::string& dir, int chunk_id, std::int64_t n_rows) {
+/// Read one chunk's input into `input`, which a streamed fit keeps across the
+/// chunks and iterations: the vectors only grow, so the read of a chunk that
+/// is no larger than an earlier one allocates nothing and zero-fills nothing.
+void read_mrf_input_into(const std::string& dir, int chunk_id, std::int64_t n_rows,
+                         MrfInput* input) {
     const std::string path = chunk_mrf_input_path(dir, chunk_id);
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
     const MrfInputHeader h = read_mrf_input_header(in, path);
     if (h.chunk_id != chunk_id || h.n_rows != n_rows)
         throw std::runtime_error("chunk fits: '" + path + "' does not match the chunk");
-    MrfInput input;
-    input.n_rows = n_rows;
-    input.genes.resize(static_cast<std::size_t>(n_rows));
-    input.confidence.resize(static_cast<std::size_t>(n_rows));
+    input->n_rows = n_rows;
+    const std::size_t rows = static_cast<std::size_t>(n_rows);
+    if (input->genes.size() < rows) input->genes.resize(rows);
+    if (input->confidence.size() < rows) input->confidence.resize(rows);
     in.seekg(h.gene_offset);
-    in.read(reinterpret_cast<char*>(input.genes.data()),
-            static_cast<std::streamsize>(input.genes.size() * sizeof(std::int32_t)));
+    in.read(reinterpret_cast<char*>(input->genes.data()),
+            static_cast<std::streamsize>(rows * sizeof(std::int32_t)));
     in.seekg(h.confidence_offset);
-    in.read(reinterpret_cast<char*>(input.confidence.data()),
-            static_cast<std::streamsize>(input.confidence.size() * sizeof(double)));
+    in.read(reinterpret_cast<char*>(input->confidence.data()),
+            static_cast<std::streamsize>(rows * sizeof(double)));
     if (!in) throw std::runtime_error("chunk fits: truncated MRF input '" + path + "'");
+}
+
+MrfInput read_mrf_input(const std::string& dir, int chunk_id, std::int64_t n_rows) {
+    MrfInput input;
+    read_mrf_input_into(dir, chunk_id, n_rows, &input);
     return input;
 }
 
@@ -1945,27 +1989,36 @@ MrfFitGraphHeader open_mrf_fit_graph(const std::string& dir, const ChunkPhase1In
     return header;
 }
 
-/// Read the fit graph of one chunk: the core flags and the compact image,
-/// whose arrays the graph adopts (one read, no second copy).
+/// Read the fit graph of one chunk into `out`, reusing the graph's arrays as
+/// the image's read buffers (`out->graph` is replaced, not copied into).
 template <class IdxT>
-MrfChunkGraph<IdxT> read_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
-                                       const ChunkQuantiles& quantiles,
-                                       bool second_graph) {
+void read_mrf_fit_graph_into(const std::string& dir, const ChunkPhase1Info& info,
+                             const ChunkQuantiles& quantiles, bool second_graph,
+                             MrfChunkGraph<IdxT>* out) {
     const MrfFitGraphHeader header = open_mrf_fit_graph(
         dir, info, quantiles, second_graph, static_cast<std::int32_t>(sizeof(IdxT)));
     const std::string path = chunk_mrf_fit_graph_path(dir, info.chunk_id);
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
-    MrfChunkGraph<IdxT> out;
-    out.n_rows = header.n_rows;
-    out.n_edges = header.n_edges;
-    out.core.resize(static_cast<std::size_t>(header.n_rows));
+    out->n_rows = header.n_rows;
+    out->n_edges = header.n_edges;
+    const std::size_t rows = static_cast<std::size_t>(header.n_rows);
+    if (out->core.size() < rows) out->core.resize(rows);
     in.seekg(header.core_offset);
-    in.read(reinterpret_cast<char*>(out.core.data()),
-            static_cast<std::streamsize>(out.core.size()));
+    in.read(reinterpret_cast<char*>(out->core.data()),
+            static_cast<std::streamsize>(rows));
     if (!in) throw std::runtime_error("chunk fits: truncated fit graph '" + path + "'");
     in.seekg(header.image_offset);
-    out.graph = read_graph_image<IdxT>(in, path, GraphImageArrays{});
+    out->graph = read_graph_image<IdxT>(in, path, out->graph.take_image_arrays());
+}
+
+/// The fit graph of one chunk (a convenience for the single-chunk callers).
+template <class IdxT>
+MrfChunkGraph<IdxT> read_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
+                                       const ChunkQuantiles& quantiles,
+                                       bool second_graph) {
+    MrfChunkGraph<IdxT> out;
+    read_mrf_fit_graph_into(dir, info, quantiles, second_graph, &out);
     return out;
 }
 
@@ -2069,7 +2122,8 @@ template <class IdxT>
 MrfEpochStats<IdxT> mrf_e_step(const MrfInput& input, const MrfChunkGraph<IdxT>& chunk,
                                const Eigen::MatrixXd& exprs, int n_clusters,
                                double mrf_weight, double tolerance,
-                               bool all_rows_core, float* probs) {
+                               bool all_rows_core, float* probs,
+                               std::vector<std::uint16_t>* nbr_recs_buffer) {
     const std::int64_t n_mols = input.n_rows;
     MrfEpochStats<IdxT> stats;
     if (n_mols == 0) return stats;
@@ -2078,7 +2132,12 @@ MrfEpochStats<IdxT> mrf_e_step(const MrfInput& input, const MrfChunkGraph<IdxT>&
     constexpr size_t conf_slots = sizeof(double) / sizeof(std::uint16_t);
     const size_t rec_len = conf_slots +
         (static_cast<size_t>(n_clusters) + conf_slots - 1) / conf_slots * conf_slots;
-    std::vector<std::uint16_t> nbr_recs(rec_len * static_cast<size_t>(n_mols));
+    // The 16-bit neighbour copy (confidence + the current probabilities, 16 B
+    // per row): the fit keeps it across the chunks and iterations, so the
+    // E-step neither allocates nor faults a fresh zeroed buffer per chunk.
+    std::vector<std::uint16_t>& nbr_recs = *nbr_recs_buffer;
+    const std::size_t rec_bytes = rec_len * static_cast<std::size_t>(n_mols);
+    if (nbr_recs.size() < rec_bytes) nbr_recs.resize(rec_bytes);
     parallel_for_static(0, n_mols, [&](std::int64_t i) {
         std::memcpy(nbr_recs.data() + static_cast<size_t>(i) * rec_len,
                     &input.confidence[static_cast<std::size_t>(i)], sizeof(double));
@@ -2402,6 +2461,24 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         }
     }
 
+    // The streamed reads reuse one set of buffers, sized once to the largest
+    // chunk. The chunk order repeats every iteration, so from the second
+    // iteration a read lands in the same allocation with no zero-filled
+    // vector and no page faults of a fresh mapping.
+    MrfInput streamed_input;
+    MrfChunkGraph<IdxT> streamed_graph;
+    std::vector<float> streamed_probs;
+    std::vector<std::uint16_t> e_step_records;
+    std::int64_t largest_rows = 0;
+    for (const auto& info : chunks) largest_rows = std::max(largest_rows, info.rows);
+    if (!graphs_in_memory) {
+        streamed_input.genes.resize(static_cast<std::size_t>(largest_rows));
+        streamed_input.confidence.resize(static_cast<std::size_t>(largest_rows));
+        streamed_graph.core.resize(static_cast<std::size_t>(largest_rows));
+    }
+    if (!in_memory)
+        streamed_probs.resize(static_cast<std::size_t>(largest_rows) * n_clusters);
+
     // ---------------------------------------------------- the gene-pair start
     Eigen::MatrixXd dense_matrix;
     Eigen::SparseMatrix<double> sparse_matrix;
@@ -2416,6 +2493,9 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
             input = &resident_inputs[c];
             chunk = &resident_graphs[c];
         } else {
+            // The gene-pair builders size their row loops by the input vectors,
+            // so this once-per-fit pass gets exact vectors; the EM loop below
+            // reuses its own buffers.
             temp_input = read_mrf_input(dir, info.chunk_id, info.rows);
             temp_graph = read_mrf_fit_graph<IdxT>(dir, info, quantiles, second_graph);
             input = &temp_input;
@@ -2499,36 +2579,33 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         MrfEpochStats<IdxT> total;
         for (std::size_t c = 0; c < chunks.size(); ++c) {
             const ChunkPhase1Info& info = chunks[c];
-            MrfInput temp_input;
-            MrfChunkGraph<IdxT> temp_graph;
             const MrfInput* input = nullptr;
             const MrfChunkGraph<IdxT>* chunk = nullptr;
             if (graphs_in_memory) {
                 input = &resident_inputs[c];
                 chunk = &resident_graphs[c];
             } else {
-                temp_input = read_mrf_input(dir, info.chunk_id, info.rows);
-                temp_graph = read_mrf_fit_graph<IdxT>(dir, info, quantiles, second_graph);
-                input = &temp_input;
-                chunk = &temp_graph;
+                read_mrf_input_into(dir, info.chunk_id, info.rows, &streamed_input);
+                read_mrf_fit_graph_into(dir, info, quantiles, second_graph, &streamed_graph);
+                input = &streamed_input;
+                chunk = &streamed_graph;
             }
-            std::vector<float> file_probs;
             float* probs = nullptr;
+            const std::size_t prob_count = static_cast<std::size_t>(info.rows) * n_clusters;
             if (in_memory) {
                 probs = memory_probs[c].data();
             } else {
                 const std::string path = chunk_mrf_probabilities_path(dir, info.chunk_id);
-                file_probs.resize(static_cast<std::size_t>(info.rows) * n_clusters);
                 std::ifstream in(path, std::ios::binary);
                 if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
-                in.read(reinterpret_cast<char*>(file_probs.data()),
-                        static_cast<std::streamsize>(file_probs.size() * sizeof(float)));
+                in.read(reinterpret_cast<char*>(streamed_probs.data()),
+                        static_cast<std::streamsize>(prob_count * sizeof(float)));
                 if (!in) throw std::runtime_error("chunk fits: truncated '" + path + "'");
-                probs = file_probs.data();
+                probs = streamed_probs.data();
             }
             const MrfEpochStats<IdxT> stats = mrf_e_step<IdxT>(
                 *input, *chunk, exprs, n_clusters, options.cluster_mrf_weight,
-                options.cluster_tolerance, all_rows_core, probs);
+                options.cluster_tolerance, all_rows_core, probs, &e_step_records);
             total.max_diff = std::max(total.max_diff, stats.max_diff);
             total.changed += stats.changed;
             total.above_tol += stats.above_tol;
@@ -2540,7 +2617,7 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
                 std::ofstream out(path, std::ios::binary | std::ios::trunc);
                 if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
                 out.write(reinterpret_cast<const char*>(probs),
-                          static_cast<std::streamsize>(file_probs.size() * sizeof(float)));
+                          static_cast<std::streamsize>(prob_count * sizeof(float)));
                 out.flush();
                 if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
             }
@@ -2594,30 +2671,28 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
 
     for (std::size_t c = 0; c < chunks.size(); ++c) {
         const ChunkPhase1Info& info = chunks[c];
-        MrfInput temp_input;
         const MrfInput* input = nullptr;
         if (graphs_in_memory) {
             input = &resident_inputs[c];
         } else {
-            temp_input = read_mrf_input(dir, info.chunk_id, info.rows);
-            input = &temp_input;
+            read_mrf_input_into(dir, info.chunk_id, info.rows, &streamed_input);
+            input = &streamed_input;
         }
         NbrFile nbr(chunk_nbr_path(dir, info.chunk_id));
         std::vector<std::int32_t> store_row;
         nbr.read(nbr.header().row_offset, 0, nbr.header().n_rows, &store_row);
-        std::vector<float> file_probs;
         float* probs = nullptr;
         if (in_memory) {
             probs = memory_probs[c].data();
         } else {
             const std::string path = chunk_mrf_probabilities_path(dir, info.chunk_id);
-            file_probs.resize(static_cast<std::size_t>(info.rows) * n_clusters);
+            const std::size_t prob_count = static_cast<std::size_t>(info.rows) * n_clusters;
             std::ifstream in(path, std::ios::binary);
             if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
-            in.read(reinterpret_cast<char*>(file_probs.data()),
-                    static_cast<std::streamsize>(file_probs.size() * sizeof(float)));
+            in.read(reinterpret_cast<char*>(streamed_probs.data()),
+                    static_cast<std::streamsize>(prob_count * sizeof(float)));
             if (!in) throw std::runtime_error("chunk fits: truncated '" + path + "'");
-            probs = file_probs.data();
+            probs = streamed_probs.data();
         }
         write_chunk_labels(dir, info.chunk_id, *input, store_row, probs, n_clusters);
         if (!options.keep_probabilities) {
@@ -2763,7 +2838,7 @@ BlockNoiseFitResult fit_shared_blocks(const std::string& dir,
         resident.reserve(phase1.size());
         for (const auto& info : phase1) {
             const double ratio = piece_factor / info.normalization_factor;
-            resident.push_back(read_noise_fit_cache(
+            resident.push_back(read_noise_fit_cache<IdxT>(
                 dir, info.chunk_id, info.rows, quantiles.noise_min_edge_length * ratio,
                 has_prior, prior_confidence));
         }
@@ -2810,9 +2885,9 @@ BlockNoiseFitResult fit_independent_block(const std::string& dir, const ChunkPha
     NoiseFitCache resident;
     const NoiseFitCache* resident_ptr = nullptr;
     if (graphs_in_memory) {
-        resident = read_noise_fit_cache(dir, info.chunk_id, info.rows,
-                                        quantiles.noise_min_edge_length, has_prior,
-                                        prior_confidence);
+        resident = read_noise_fit_cache<IdxT>(dir, info.chunk_id, info.rows,
+                                              quantiles.noise_min_edge_length, has_prior,
+                                              prior_confidence);
         resident_ptr = &resident;
     }
     ChunkNoiseBlock<IdxT> block(dir, info.chunk_id, info.rows, quantiles.noise_min_edge_length,

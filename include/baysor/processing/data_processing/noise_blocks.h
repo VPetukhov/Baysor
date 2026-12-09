@@ -14,11 +14,17 @@
 //
 // The fit calls NoiseFitBlock::load() before it touches a block and
 // release() after it, so only one block's arrays are live, whatever the piece.
-// The probabilities of every block live in memory when they fit next to one
+// The posteriors of every block live in memory when they fit next to one
 // block and otherwise in one file per block, written after an E-step and read
 // at the start of the next one. The result does not depend on which of the
 // two, nor on whether a block's graph and distances are resident (a block's
 // load() may read a compact cache or hand out resident arrays).
+//
+// A streamed fit reads the same block's arrays on every iteration, so the fit
+// keeps one set of load buffers (`NoiseLoadBuffers`: the distances, the masks
+// and the graph image's arrays) and hands it to every load(). A block fills
+// it and hands its graph image to the block's graph; release() moves the
+// arrays back, so the next read neither allocates nor copies them.
 //
 // It also does not depend on the thread count: the class sizes and the
 // M-step sums are accumulated block by block, row by row, in a fixed order.
@@ -39,6 +45,25 @@
 
 namespace baysor {
 
+/// The arrays one block's load() fills, reused across the blocks and the
+/// iterations of a streamed fit (a resident block ignores it). The vectors
+/// only grow: the fit sizes them to the largest block once, and every read
+/// writes the current block's first n entries. `graph` holds the compact
+/// graph image's arrays (see GraphImageArrays), which the block's graph adopts
+/// and release() hands back; `plain_image` holds the rare plain-form image
+/// (an empty or handful-of-rows graph, which the builder keeps plain).
+struct NoiseLoadBuffers {
+    std::vector<double> distances;
+    std::vector<std::uint8_t> core;
+    std::vector<std::uint8_t> prior_mask;
+    /// prior_confidence^2 where the molecule has a prior segment, 0 elsewhere.
+    std::vector<double> min_confidence;
+    GraphImageArrays graph;
+    std::vector<char> plain_image;
+
+    bool has_compact_graph() const { return graph.n > 0; }
+};
+
 /// One block of the noise fit: one chunk's molecules, or the whole piece in
 /// the one-block case.
 template<class IdxT = NarrowMoleculeIndex>
@@ -50,8 +75,11 @@ public:
     virtual std::int64_t n_molecules() const = 0;
 
     /// Make the arrays below valid. Called once per E-step (and once for the
-    /// initialisation); throws std::runtime_error on read errors.
-    virtual void load() = 0;
+    /// initialisation); throws std::runtime_error on read errors. `buffers` is
+    /// the fit's reusable load workspace (shared by every block and valid
+    /// until the next load); a streamed block fills it, a resident block
+    /// ignores it.
+    virtual void load(NoiseLoadBuffers* buffers) = 0;
     /// Release what load() allocated. The fit holds no pointer afterwards.
     virtual void release() = 0;
     /// Bytes load() reads from disk (0 when the block's graph and distances
@@ -85,7 +113,7 @@ public:
     std::int64_t n_molecules() const override {
         return static_cast<std::int64_t>(distances_->size());
     }
-    void load() override {}
+    void load(NoiseLoadBuffers*) override {}
     void release() override {}
     const std::vector<double>& distances() const override { return *distances_; }
     const MoleculeGraph<IdxT>& graph() const override { return *graph_; }
