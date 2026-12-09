@@ -67,7 +67,7 @@ UNIVERSAL_OPTIONS = {"--help", "--version"}
 KNOWN_IDENTIFIERS = {
     # input / output column names
     "transcript_id", "cell_id", "label_id", "vertex_x", "vertex_y",
-    "feature_name", "x_location", "y_location", "z_location",
+    "feature_name", "x_location", "y_location", "z_location", "nuclei_probs",
     "is_noise", "ncv_color", "assignment_confidence", "max_cluster_frac",
     "avg_confidence", "avg_assignment_confidence", "n_transcripts",
     "n_vertices",

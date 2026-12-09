@@ -375,6 +375,22 @@ std::shared_ptr<arrow::Schema> get_parquet_schema(
     return schema;
 }
 
+/// Integer value of text that is a complete number: exact for integers, the
+/// rounded double otherwise (as the CSV loader reads ids). An incomplete parse
+/// such as "12ab" throws instead of silently giving 12; the loader decides the
+/// whole column is text before any id is read.
+int64_t text_int64_value(const std::string& text) {
+    int64_t integer = 0;
+    if (arrow::internal::ParseValue<arrow::Int64Type>(text.data(), text.size(), &integer)) {
+        return integer;
+    }
+    double value = 0.0;
+    if (arrow::internal::ParseValue<arrow::DoubleType>(text.data(), text.size(), &value)) {
+        return static_cast<int64_t>(std::llround(value));
+    }
+    throw std::invalid_argument("not a number");
+}
+
 struct NumericArrayView {
     enum class Kind {
         Invalid,
@@ -540,11 +556,11 @@ struct NumericArrayView {
             case Kind::UInt8: return static_cast<int64_t>(uint8_arr->Value(i));
             case Kind::Double: return static_cast<int64_t>(std::llround(double_arr->Value(i)));
             case Kind::Float: return static_cast<int64_t>(std::llround(float_arr->Value(i)));
-            case Kind::String: return std::stoll(std::string(string_arr->GetView(i)));
-            case Kind::LargeString: return std::stoll(std::string(large_string_arr->GetView(i)));
+            case Kind::String: return text_int64_value(std::string(string_arr->GetView(i)));
+            case Kind::LargeString: return text_int64_value(std::string(large_string_arr->GetView(i)));
             case Kind::Fallback: {
                 auto scalar = arrow_unwrap(fallback->GetScalar(i));
-                return static_cast<int64_t>(std::stoll(scalar->ToString()));
+                return text_int64_value(scalar->ToString());
             }
             case Kind::Invalid: break; // GCOVR_EXCL_LINE: unreachable
         }
@@ -728,6 +744,17 @@ public:
     const std::vector<ProblemRecord>& problems() const { return problems_; }
     bool empty() const { return problems_.empty(); }
 
+    /// Forget the problems of a column that turned out to hold text and is
+    /// therefore ignored whole: it is then treated as if it were absent, so it
+    /// is not validated either. Only soft columns can be dropped, so
+    /// `bad_rows` stays correct.
+    void drop_column(const std::string& column) {
+        problems_.erase(
+            std::remove_if(problems_.begin(), problems_.end(),
+                           [&](const ProblemRecord& p) { return p.column == column; }),
+            problems_.end());
+    }
+
     /// Human-readable "column: N kind (rows a, b, ...)" list.
     std::string details() const {
         std::string out;
@@ -782,6 +809,53 @@ bool numeric_problem(const NumericArrayView& v, int64_t i, ProblemKind& kind) {
         return true;
     }
     return false;
+}
+
+/// CSV null markers ("", "NA", "null", ...), the strings Arrow's CSV reader
+/// turns into nulls. Text values of the automatically read optional columns
+/// are judged by them in Parquet too, so both formats agree on what is null.
+const std::vector<std::string>& text_null_markers() {
+    static const std::vector<std::string> markers =
+        arrow::csv::ConvertOptions::Defaults().null_values;
+    return markers;
+}
+
+bool is_text_null_marker(const std::string& text) {
+    const auto& markers = text_null_markers();
+    return std::find(markers.begin(), markers.end(), text) != markers.end();
+}
+
+/// A number must parse completely: "12ab" is text, not 12.
+bool text_is_number(const std::string& text) {
+    double value = 0.0;
+    return arrow::internal::ParseValue<arrow::DoubleType>(text.data(), text.size(), &value);
+}
+
+/// Whether an optional input column can be used as numbers:
+/// every value is a number, a null or a null marker. A single other value makes
+/// the whole column text, so a late value cannot change how earlier rows were
+/// read.
+bool column_is_numeric(const std::shared_ptr<arrow::Array>& arr) {
+    if (!arr) return false;
+    const auto type = arr->type_id();
+    if (arrow::is_integer(type) || arrow::is_floating(type)) return true;
+    StringArrayView view(arr);
+    for (int64_t i = 0; i < arr->length(); ++i) {
+        if (!view.is_valid(i)) continue;
+        const std::string text = view.value(i);
+        if (is_text_null_marker(text) || text_is_number(text)) continue;
+        return false;
+    }
+    return true;
+}
+
+/// Info line for an optional column that holds text: Baysor ignores it whole.
+void log_ignored_optional_column(const std::string& name) {
+    if (name == "transcript_id") {
+        spdlog::info("Column 'transcript_id' holds non-numeric values; it is not used as molecule ids.");
+    } else {
+        spdlog::info("Column '{}' holds non-numeric values; it is ignored.", name);
+    }
 }
 
 /// Inspect one string value: null and empty are reported separately.
@@ -875,6 +949,16 @@ struct Pass1Summary {
     std::unordered_map<std::string, int> gene_id_map;
     int64_t kept_rows = 0;
     InputValidator validator;
+
+    /// Optional columns read automatically when present: whether every value is
+    /// a number (nulls and null markers allowed). A false flag means the column
+    /// holds text and the loader ignores it whole.
+    struct OptionalColumns {
+        bool transcript_id = false;
+        bool confidence = false;
+        bool cluster = false;
+        bool nuclei_probs = false;
+    } optional;
 };
 
 struct ParquetScanPlan {
@@ -951,7 +1035,7 @@ ParquetScanPlan make_parquet_scan_plan(
     if (!opts.force_2d && has_column(schema, opts.z_col)) {
         plan.z = find_column_index(schema, opts.z_col);
     }
-    if (has_column(schema, opts.qv_col)) {
+    if (opts.min_qv >= 0.0 && has_column(schema, opts.qv_col)) {
         plan.qv = find_column_index(schema, opts.qv_col);
     }
     if (has_column(schema, "transcript_id")) plan.transcript_id = find_column_index(schema, "transcript_id");
@@ -1085,12 +1169,34 @@ Pass1Summary scan_parquet_pass1(
     const bool has_prior = plan.prior >= 0;
     const bool has_confidence = plan.confidence >= 0;
 
+    // The optional columns are all-or-nothing: one text value makes the loader
+    // ignore the whole column. Numeric-typed columns are numbers by
+    // construction; only text-typed ones need their values checked, over every
+    // row (including rows outside the crop or dropped by filters), so a crop
+    // never changes whether a column is used. Confidence is decoded anyway for
+    // its validation.
+    Pass1Summary::OptionalColumns optional;
+    optional.transcript_id = plan.transcript_id >= 0;
+    optional.confidence = has_confidence;
+    optional.cluster = plan.cluster >= 0;
+    optional.nuclei_probs = plan.nuclei_probs >= 0;
+    auto needs_text_scan = [&](const char* name, int idx) {
+        return idx >= 0 && !has_numeric_column(schema, name);
+    };
+    const bool scan_transcript_id = needs_text_scan("transcript_id", plan.transcript_id);
+    const bool scan_confidence = needs_text_scan("confidence", plan.confidence);
+    const bool scan_cluster = needs_text_scan("cluster", plan.cluster);
+    const bool scan_nuclei = needs_text_scan("nuclei_probs", plan.nuclei_probs);
+
     std::vector<int> projected = {plan.x, plan.y};
     if (plan.z >= 0) projected.push_back(plan.z);
     projected.push_back(plan.gene);
     if (plan.qv >= 0) projected.push_back(plan.qv);
     if (has_prior) projected.push_back(plan.prior);
     if (has_confidence) projected.push_back(plan.confidence);
+    if (scan_transcript_id) projected.push_back(plan.transcript_id);
+    if (scan_cluster) projected.push_back(plan.cluster);
+    if (scan_nuclei) projected.push_back(plan.nuclei_probs);
 
     auto batch_reader = arrow_unwrap(reader->GetRecordBatchReader(all_row_groups(reader), projected));
 
@@ -1113,6 +1219,28 @@ Pass1Summary scan_parquet_pass1(
         if (has_prior) prior_arr = batch->column(col++);
         std::shared_ptr<arrow::Array> confidence_arr;
         if (has_confidence) confidence_arr = batch->column(col++);
+        std::shared_ptr<arrow::Array> transcript_id_arr;
+        if (scan_transcript_id) transcript_id_arr = batch->column(col++);
+        std::shared_ptr<arrow::Array> cluster_arr;
+        if (scan_cluster) cluster_arr = batch->column(col++);
+        std::shared_ptr<arrow::Array> nuclei_probs_arr;
+        if (scan_nuclei) nuclei_probs_arr = batch->column(col++);
+
+        if (scan_transcript_id && optional.transcript_id) {
+            optional.transcript_id = column_is_numeric(transcript_id_arr);
+        }
+        if (scan_confidence && optional.confidence) {
+            optional.confidence = column_is_numeric(confidence_arr);
+        }
+        if (scan_cluster && optional.cluster) {
+            optional.cluster = column_is_numeric(cluster_arr);
+        }
+        if (scan_nuclei && optional.nuclei_probs) {
+            optional.nuclei_probs = column_is_numeric(nuclei_probs_arr);
+        }
+        // Once a text confidence column is known to be ignored, its problems are
+        // dropped at the end of this pass; do not collect more of them.
+        const bool validate_confidence = has_confidence && optional.confidence;
 
         const bool has_z = plan.z >= 0;
         const bool has_qv = plan.qv >= 0;
@@ -1131,7 +1259,7 @@ Pass1Summary scan_parquet_pass1(
                 const int64_t row = ++summary.validator.total_rows;
                 if (validate_parquet_row(summary.validator, x_view, y_view, z_view, qv_view,
                                          confidence_view, gene_view, prior_view, has_z,
-                                         validate_qv, has_confidence, has_prior,
+                                         validate_qv, validate_confidence, has_prior,
                                          prior_column_name, i, row)) {
                     continue;
                 }
@@ -1159,7 +1287,7 @@ Pass1Summary scan_parquet_pass1(
                 const int64_t row = ++summary.validator.total_rows;
                 if (validate_parquet_row(summary.validator, x_view, y_view, z_view, qv_view,
                                          confidence_view, gene_view, prior_view, has_z,
-                                         validate_qv, has_confidence, has_prior,
+                                         validate_qv, validate_confidence, has_prior,
                                          prior_column_name, i, row)) {
                     continue;
                 }
@@ -1185,6 +1313,9 @@ Pass1Summary scan_parquet_pass1(
         summary.gene_names.push_back(gene);
         summary.kept_rows += count;
     }
+    // A text confidence column is ignored whole, so it is not validated either.
+    if (has_confidence && !optional.confidence) summary.validator.drop_column("confidence");
+    summary.optional = optional;
     std::sort(summary.gene_names.begin(), summary.gene_names.end());
     summary.gene_names.erase(std::unique(summary.gene_names.begin(), summary.gene_names.end()),
                              summary.gene_names.end());
@@ -1922,16 +2053,28 @@ MoleculeData load_molecules(
                                            load_prior_column ? prior_opts.fov_column : "");
         const bool scale_xy = opts.coordinate_scale != 1.0;
 
+        // Optional columns whose values are text in any row are ignored whole,
+        // exactly as if they were absent (pass 1 looked at every row).
+        const auto& optional = pass1.optional;
+        const bool use_transcript_ids = plan.transcript_id >= 0 && optional.transcript_id;
+        const bool use_confidence = plan.confidence >= 0 && optional.confidence;
+        const bool use_cluster = plan.cluster >= 0 && optional.cluster;
+        const bool use_nuclei = plan.nuclei_probs >= 0 && optional.nuclei_probs;
+        if (plan.transcript_id >= 0 && !use_transcript_ids) log_ignored_optional_column("transcript_id");
+        if (plan.confidence >= 0 && !use_confidence) log_ignored_optional_column("confidence");
+        if (plan.cluster >= 0 && !use_cluster) log_ignored_optional_column("cluster");
+        if (plan.nuclei_probs >= 0 && !use_nuclei) log_ignored_optional_column("nuclei_probs");
+
         std::vector<int> projected = {plan.x, plan.y};
         if (plan.z >= 0) projected.push_back(plan.z);
         projected.push_back(plan.gene);
         if (plan.qv >= 0) projected.push_back(plan.qv);
-        if (plan.transcript_id >= 0) projected.push_back(plan.transcript_id);
+        if (use_transcript_ids) projected.push_back(plan.transcript_id);
         if (plan.prior >= 0) projected.push_back(plan.prior);
         if (plan.prior_fov >= 0) projected.push_back(plan.prior_fov);
-        if (plan.confidence >= 0) projected.push_back(plan.confidence);
-        if (plan.cluster >= 0) projected.push_back(plan.cluster);
-        if (plan.nuclei_probs >= 0) projected.push_back(plan.nuclei_probs);
+        if (use_confidence) projected.push_back(plan.confidence);
+        if (use_cluster) projected.push_back(plan.cluster);
+        if (use_nuclei) projected.push_back(plan.nuclei_probs);
 
         auto batch_reader = arrow_unwrap(reader->GetRecordBatchReader(all_row_groups(reader), projected));
 
@@ -1939,17 +2082,16 @@ MoleculeData load_molecules(
         data.y.resize(pass1.kept_rows);
         data.gene.resize(pass1.kept_rows);
         if (plan.z >= 0) data.z.resize(pass1.kept_rows);
-        if (plan.transcript_id >= 0) data.source_transcript_id.resize(pass1.kept_rows);
-        if (plan.confidence >= 0) data.confidence.resize(pass1.kept_rows);
-        if (plan.cluster >= 0) data.cluster.resize(pass1.kept_rows);
-        if (plan.nuclei_probs >= 0) data.nuclei_probs.resize(pass1.kept_rows);
+        if (use_transcript_ids) data.source_transcript_id.resize(pass1.kept_rows);
+        if (use_confidence) data.confidence.resize(pass1.kept_rows);
+        if (use_cluster) data.cluster.resize(pass1.kept_rows);
+        if (use_nuclei) data.nuclei_probs.resize(pass1.kept_rows);
 
         std::vector<std::string> prior_raw;
         if (plan.prior >= 0) prior_raw.resize(pass1.kept_rows);
 
         int64_t out_idx = 0;
         int64_t row_idx = 0;
-        bool transcript_ids_numeric = true;
         InputValidator pass2_validator;  // discard problems: already reported in pass 1
         std::shared_ptr<arrow::RecordBatch> batch;
         while (true) {
@@ -1965,17 +2107,17 @@ MoleculeData load_molecules(
             std::shared_ptr<arrow::Array> qv_arr;
             if (plan.qv >= 0) qv_arr = batch->column(col++);
             std::shared_ptr<arrow::Array> transcript_id_arr;
-            if (plan.transcript_id >= 0) transcript_id_arr = batch->column(col++);
+            if (use_transcript_ids) transcript_id_arr = batch->column(col++);
             std::shared_ptr<arrow::Array> prior_arr;
             if (plan.prior >= 0) prior_arr = batch->column(col++);
             std::shared_ptr<arrow::Array> prior_fov_arr;
             if (plan.prior_fov >= 0) prior_fov_arr = batch->column(col++);
             std::shared_ptr<arrow::Array> confidence_arr;
-            if (plan.confidence >= 0) confidence_arr = batch->column(col++);
+            if (use_confidence) confidence_arr = batch->column(col++);
             std::shared_ptr<arrow::Array> cluster_arr;
-            if (plan.cluster >= 0) cluster_arr = batch->column(col++);
+            if (use_cluster) cluster_arr = batch->column(col++);
             std::shared_ptr<arrow::Array> nuclei_probs_arr;
-            if (plan.nuclei_probs >= 0) nuclei_probs_arr = batch->column(col++);
+            if (use_nuclei) nuclei_probs_arr = batch->column(col++);
 
             const bool has_z = plan.z >= 0;
             const bool has_qv = plan.qv >= 0;
@@ -2006,7 +2148,7 @@ MoleculeData load_molecules(
                 const int64_t row = ++row_idx;
                 if (validate_parquet_row(pass2_validator, x_view, y_view, z_view, qv_view,
                                          confidence_view, gene_view, prior_view, has_z,
-                                         validate_qv, plan.confidence >= 0, plan.prior >= 0,
+                                         validate_qv, use_confidence, plan.prior >= 0,
                                          prior_column_name, i, row)) {
                     continue;
                 }
@@ -2034,13 +2176,9 @@ MoleculeData load_molecules(
                 data.y[out_idx] = y;
                 if (has_z) data.z[out_idx] = z;
                 data.gene[out_idx] = gene_id;
-                if (plan.transcript_id >= 0 && transcript_ids_numeric) {
-                    try {
-                        data.source_transcript_id[out_idx] =
-                            static_cast<std::uint64_t>(transcript_id_view.int64_value(i));
-                    } catch (const std::exception&) {
-                        transcript_ids_numeric = false;  // e.g. MERSCOPE's ENST... ids
-                    }
+                if (use_transcript_ids) {
+                    data.source_transcript_id[out_idx] =
+                        static_cast<std::uint64_t>(transcript_id_view.int64_value(i));
                 }
                 if (plan.prior >= 0) {
                     prior_raw[out_idx] = plan.prior_fov >= 0
@@ -2048,14 +2186,14 @@ MoleculeData load_molecules(
                                           prior_opts.unassigned_label)
                         : prior_view.value(i);
                 }
-                if (plan.confidence >= 0) {
+                if (use_confidence) {
                     data.confidence[out_idx] = confidence_view.value(i);
                 }
-                if (plan.cluster >= 0) {
+                if (use_cluster) {
                     data.cluster[out_idx] =
                         static_cast<int>(std::llround(cluster_view.value(i)));
                 }
-                if (plan.nuclei_probs >= 0) {
+                if (use_nuclei) {
                     data.nuclei_probs[out_idx] = nuclei_probs_view.value(i);
                 }
                 ++out_idx;
@@ -2066,10 +2204,6 @@ MoleculeData load_molecules(
         data.y.resize(out_idx);
         data.gene.resize(out_idx);
         if (!data.z.empty()) data.z.resize(out_idx);
-        if (!transcript_ids_numeric) {
-            spdlog::info("Column 'transcript_id' holds non-numeric values; it is not used as molecule ids.");
-            data.source_transcript_id.clear();
-        }
         if (!data.source_transcript_id.empty()) data.source_transcript_id.resize(out_idx);
         if (!data.confidence.empty()) data.confidence.resize(out_idx);
         if (!data.cluster.empty()) data.cluster.resize(out_idx);
@@ -2108,14 +2242,28 @@ MoleculeData load_molecules(
     };
     const bool has_z = !opts.force_2d && present(opts.z_col);
     const bool has_qv = opts.min_qv >= 0.0 && present(opts.qv_col);
-    const bool has_confidence = present("confidence");
-    const bool has_cluster = present("cluster");
-    const bool has_nuclei = present("nuclei_probs");
+    // Optional columns read automatically when present. A column whose first
+    // block already reads as text is ignored without reading it at all;
+    // otherwise its values are checked batch by batch, because the frozen
+    // first-block type cannot tell whether a late value is text.
+    auto optional_column = [&](const std::string& name) {
+        auto it = std::find_if(columns.begin(), columns.end(),
+                               [&](const TableColumn& c) { return c.name == name; });
+        if (it == columns.end()) return false;
+        if (it->kind == ColumnKind::String) {
+            log_ignored_optional_column(name);
+            return false;
+        }
+        return true;
+    };
+    bool has_confidence = optional_column("confidence");
+    bool has_cluster = optional_column("cluster");
+    bool has_nuclei = optional_column("nuclei_probs");
     bool has_ids = false;
     for (const auto& c : columns) {
         if (c.name == "transcript_id") {
             has_ids = c.kind == ColumnKind::Integer || c.kind == ColumnKind::Float;
-            if (!has_ids) spdlog::info("Column 'transcript_id' holds non-numeric values; it is not used as molecule ids.");
+            if (!has_ids) log_ignored_optional_column("transcript_id");
         }
     }
     std::vector<CsvColumnSpec> specs = {{opts.x_col, CsvColumnRole::HardNumeric},
@@ -2123,7 +2271,6 @@ MoleculeData load_molecules(
                                        {opts.gene_col, CsvColumnRole::Gene}};
     if (has_z) specs.push_back({opts.z_col, CsvColumnRole::HardNumeric});
     if (has_qv) specs.push_back({opts.qv_col, CsvColumnRole::HardNumeric});
-    if (has_confidence) specs.push_back({"confidence", CsvColumnRole::SoftNumeric});
     if (load_prior_column) specs.push_back({prior_column_name, CsvColumnRole::SoftPrior});
     auto convert = arrow::csv::ConvertOptions::Defaults();
     auto project = [&](const std::string& name, bool numeric = false) {
@@ -2136,6 +2283,7 @@ MoleculeData load_molecules(
         project(spec.name, spec.role == CsvColumnRole::HardNumeric || spec.role == CsvColumnRole::SoftNumeric);
     }
     if (has_ids) project("transcript_id", true);
+    if (has_confidence) project("confidence", true);
     if (has_cluster) project("cluster", true);
     if (has_nuclei) project("nuclei_probs", true);
     if (load_prior_column && !prior_opts.fov_column.empty()) project(prior_opts.fov_column);
@@ -2162,7 +2310,25 @@ MoleculeData load_molecules(
         if (!batch) break;
         auto table = arrow_unwrap(arrow::Table::FromRecordBatches({batch}));
         std::vector<uint8_t> bad;
-        validate_csv_columns(table, specs, validator, bad);
+        // A text value in any row (even outside the crop or dropped by the
+        // filters) disables the whole optional column, as if it were absent.
+        auto keep_numeric_column = [&](const char* name, bool& enabled) {
+            if (!enabled) return;
+            if (column_is_numeric(batch->GetColumnByName(name))) return;
+            enabled = false;
+            log_ignored_optional_column(name);
+        };
+        keep_numeric_column("transcript_id", has_ids);
+        keep_numeric_column("confidence", has_confidence);
+        keep_numeric_column("cluster", has_cluster);
+        keep_numeric_column("nuclei_probs", has_nuclei);
+        if (!has_ids) data.source_transcript_id.clear();
+        if (!has_confidence) data.confidence.clear();
+        if (!has_cluster) data.cluster.clear();
+        if (!has_nuclei) data.nuclei_probs.clear();
+        auto batch_specs = specs;
+        if (has_confidence) batch_specs.push_back({"confidence", CsvColumnRole::SoftNumeric});
+        validate_csv_columns(table, batch_specs, validator, bad);
         auto x = extract_double_column(table, opts.x_col);
         auto y = extract_double_column(table, opts.y_col);
         scale_coordinates(x, y, opts.coordinate_scale);
@@ -2177,24 +2343,6 @@ MoleculeData load_molecules(
         auto cluster = numeric("cluster", has_cluster);
         auto nuclei = numeric("nuclei_probs", has_nuclei);
         auto ids = numeric("transcript_id", has_ids);
-        // TableReader used to promote the entire ID column to text if any
-        // later block contained an ENST-like id. Keep that all-or-nothing
-        // behaviour, including when the text row lies outside the crop.
-        if (has_ids) {
-            StringArrayView id_text(batch->GetColumnByName("transcript_id"));
-            for (size_t i = 0; i < ids.size(); ++i) {
-                if (!std::isnan(ids[i])) continue;
-                const auto text = id_text.value(i);
-                double value;
-                if (!arrow::internal::ParseValue<arrow::DoubleType>(text.data(), text.size(), &value) &&
-                    std::find(convert.null_values.begin(), convert.null_values.end(), text) == convert.null_values.end()) {
-                    has_ids = false;
-                    data.source_transcript_id.clear();
-                    spdlog::info("Column 'transcript_id' holds non-numeric values; it is not used as molecule ids.");
-                    break;
-                }
-            }
-        }
         StringArrayView prior_view(load_prior_column ? batch->GetColumnByName(prior_column_name) : nullptr);
         StringArrayView fov_view(load_prior_column && !prior_opts.fov_column.empty()
             ? batch->GetColumnByName(prior_opts.fov_column) : nullptr);
@@ -2227,6 +2375,9 @@ MoleculeData load_molecules(
             if (load_prior_column) prior_raw.push_back(std::move(prior));
         }
     }
+    // A text confidence column is ignored whole, so it is not validated either
+    // (this also drops warnings recorded before a late text value was seen).
+    if (!has_confidence) validator.drop_column("confidence");
     handle_input_problems(validator, opts.ignore_input_errors);
     check_molecule_limit(data.x.size());
     // CSV historically collapses z before gene filtering. Control-only z
