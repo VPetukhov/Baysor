@@ -81,6 +81,26 @@ struct FastNcvCalibration {
     bool capped = false;         ///< the target was not reached within max_rounds
 };
 
+/// Per-round sums of a calibration over one graph, so that a chunked piece can
+/// add the contributions of its chunks' graphs and get one T. The sums are
+/// over the molecules of the piece-wide sample that the graph holds.
+struct FastNcvCalibrationCurve {
+    std::int64_t sample_size = 0;   ///< sample molecules of the piece
+    double target_sum = 0.0;        ///< sum of the per-sample neighbourhood spreads
+    std::vector<double> spread_sum;  ///< per round t: sum of the per-sample Var_t
+};
+
+/// The target spread of the molecules `sample` (indices into pos, dims x n):
+/// the sum over the sample of sum(w d^2) / sum(w) over the k nearest neighbours
+/// (self included), w = 1/max(d, dist_floor). `fast_ncv_calibration_target`
+/// uses it on an even sample of the position matrix.
+double fast_ncv_target_spread_sum(
+    const Eigen::MatrixXd& pos,
+    const std::vector<std::int64_t>& sample,
+    int k_neighbors,
+    double dist_floor
+);
+
 /// First half of the calibration, on the position matrix (dims x n): the
 /// target spread, the mean over `sample_size` evenly spaced molecules of
 /// sum(w d^2) / sum(w) over their k nearest neighbours (self included),
@@ -106,6 +126,29 @@ void calibrate_fast_ncv_rounds(
     const std::vector<double>& y,
     const std::vector<double>& z,
     FastNcvCalibration& cal,
+    int max_rounds = kFastNcvMaxRounds
+);
+
+/// The same rounds over one graph of a chunked piece: the per-round spread
+/// sums of `sample` (molecule indices in the graph's own order, the chunk's
+/// share of the piece's sample) are added to `curve`. The `curve`'s target and
+/// sample size must already hold the other chunks' contributions; the caller
+/// adds this chunk's target with fast_ncv_target_spread_sum().
+template<class IdxT>
+void accumulate_fast_ncv_calibration(
+    const MoleculeGraph<IdxT>& graph,
+    const std::vector<double>& x,
+    const std::vector<double>& y,
+    const std::vector<double>& z,
+    const std::vector<std::int64_t>& sample,
+    FastNcvCalibrationCurve& curve,
+    int max_rounds = kFastNcvMaxRounds
+);
+
+/// Turns accumulated sums into the piece's T: the smallest t whose mean spread
+/// reaches the mean target, with the monolith's overshoot and capped flags.
+FastNcvCalibration fast_ncv_calibration_from_curve(
+    const FastNcvCalibrationCurve& curve,
     int max_rounds = kFastNcvMaxRounds
 );
 
@@ -235,6 +278,12 @@ extern template void calibrate_fast_ncv_rounds<NarrowMoleculeIndex>(
 extern template void calibrate_fast_ncv_rounds<WideMoleculeIndex>(
     const MoleculeGraph<WideMoleculeIndex>&, const std::vector<double>&, const std::vector<double>&,
     const std::vector<double>&, FastNcvCalibration&, int);
+extern template void accumulate_fast_ncv_calibration<NarrowMoleculeIndex>(
+    const MoleculeGraph<NarrowMoleculeIndex>&, const std::vector<double>&, const std::vector<double>&,
+    const std::vector<double>&, const std::vector<std::int64_t>&, FastNcvCalibrationCurve&, int);
+extern template void accumulate_fast_ncv_calibration<WideMoleculeIndex>(
+    const MoleculeGraph<WideMoleculeIndex>&, const std::vector<double>&, const std::vector<double>&,
+    const std::vector<double>&, const std::vector<std::int64_t>&, FastNcvCalibrationCurve&, int);
 extern template Eigen::MatrixXf average_gene_coordinates<NarrowMoleculeIndex>(
     const MoleculeGraph<NarrowMoleculeIndex>&, const std::vector<int>&,
     const FastNcvGeneCoordinates&, int, FastNcvAverageStats*);

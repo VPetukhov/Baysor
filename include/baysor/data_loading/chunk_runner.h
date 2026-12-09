@@ -93,6 +93,8 @@
 // local id is what the molecule records carry; the stitching step renumbers the
 // kept cells into the merged output.
 
+#include "baysor/reporting/ncv_fast.h"
+
 #include <array>
 #include <cstdint>
 #include <fstream>
@@ -247,6 +249,17 @@ private:
 /// the message on a missing, truncated, foreign or inconsistent file.
 ChunkSegFile read_chunk_seg(const std::string& path);
 
+/// Writes the fast colours of `--ncv-method fast` into one chunk's `.seg`: the
+/// averaged gene coordinates of its core rows (`chunk-<id>.ncvavg`, 3 float32
+/// per core row in the store's row order) are mapped to Lab with the piece's
+/// fitted map and written as `#RRGGBB` into the molecule records' colour field;
+/// `kSegHasNcv` is set. Halo rows get `#808080`. The file is rewritten through
+/// `chunk_seg_temp_path()` and renamed, so an interrupted stage leaves the old
+/// `.seg` intact and re-running it is idempotent. Returns the number of core
+/// rows coloured.
+std::int64_t patch_chunk_seg_ncv_colors(const std::string& dir, int chunk_id,
+                                        const FastNcvColourMap& map);
+
 /// Remove `chunk-*.seg` and their temporary files from a store directory (a
 /// fresh, non-resumed chunk run replaces the results of an earlier one).
 void remove_chunk_segments(const std::string& dir);
@@ -260,8 +273,10 @@ struct ChunkSegOptions {
     int iters = 500;
     bool iters_auto = true;
     bool expected_counts = true;
-    /// The run asked for NCV colours (the default); chunked runs log that the
-    /// shared embedding is not computed yet.
+    /// The run asked for NCV colours (the default); a chunked piece's model is
+    /// either the full one (every chunk projects its own rows) or the fast one
+    /// (every chunk averages its rows over the chunk's graph, and a piece-wide
+    /// pass fits the Lab map).
     bool ncv = true;
     /// `--resume`: keep a finished `chunk-<id>.seg` whose fingerprint matches.
     bool resume = false;
@@ -289,6 +304,9 @@ struct ChunkSegResult {
     double load_seconds = 0.0;
     double segmentation_seconds = 0.0;
     double ncv_seconds = 0.0;
+    /// The fast colours' averaging pass (inside the segmentation stage; 0 for
+    /// the full colours, whose projection is `ncv_seconds`).
+    double ncv_average_seconds = 0.0;
     double write_seconds = 0.0;
     std::int64_t seg_bytes = 0;
     std::uint64_t fingerprint = 0;

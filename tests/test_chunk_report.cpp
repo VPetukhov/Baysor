@@ -281,8 +281,10 @@ TEST(ChunkReportCli, OneChunkNcvManifoldMatchesTheMonoliths) {
 TEST(ChunkReportCli, SeveralChunksWriteOneReportWithTheSchematic) {
     TempDir tmp("chunk_report_multi");
     const std::string f = write_field(tmp, "field.csv");
+    // --ncv-method full: the NCV manifold and its per-gene sums are the full
+    // colours' (the fast colours draw no NCV manifold, as in a monolith run).
     const std::string opts =
-        " -m 5 -s 4 --iters 15 -t 1 --n-clusters 2 --chunk-size 5000 -p";
+        " -m 5 -s 4 --iters 15 -t 1 --n-clusters 2 --chunk-size 5000 -p --ncv-method full";
     const std::string out = tmp.file("out");
     const std::string scratch = tmp.file("scratch");
     auto r = run_cli(tmp, "run '" + f + "'" + opts + " --chunk-scratch '" + scratch +
@@ -352,7 +354,8 @@ TEST(ChunkReportCli, TwoPiecesWriteOneReportForTheWholeRun) {
     TempDir tmp("chunk_report_two_pieces");
     const std::string f = write_two_blobs(tmp, "two.csv");
     const std::string opts =
-        " -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 --chunk-size 3000 --component-gap 50 -p";
+        " -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 --chunk-size 3000 --component-gap 50 -p"
+        " --ncv-method full";
     const std::string out = tmp.file("out");
     const std::string scratch = tmp.file("scratch");
     auto r = run_cli(tmp, "run '" + f + "'" + opts + " --chunk-scratch '" + scratch +

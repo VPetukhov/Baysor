@@ -8,6 +8,7 @@
 #include "baysor/utils/resource_estimate.h"
 #include "baysor/data_loading/components.h"
 #include "baysor/data_loading/chunk_fits.h"
+#include "baysor/data_loading/chunk_ncv.h"
 #include "baysor/data_loading/chunk_outputs.h"
 #include "baysor/data_loading/chunk_runner.h"
 #include "baysor/data_loading/chunk_stitch.h"
@@ -2580,6 +2581,7 @@ static int run_chunked_run(
     if (!resume) {
         // A fresh run replaces the results of an earlier one.
         remove_chunk_segments(scratch_dir);
+        remove_chunk_ncv_colours(scratch_dir);
         remove_chunk_report_files(scratch_dir);
         remove_chunk_stitch(scratch_dir);
         remove_chunk_final(scratch_dir);
@@ -2600,14 +2602,14 @@ static int run_chunked_run(
     // The shared (or per chunk) parameters of every piece: phase 1, the exact
     // graph thresholds, the noise model and the MRF profile trajectory.
     set_stage("fitting the chunk parameters");
-    // The NCV colours of a chunked piece are always the full ones: one NCV
-    // model per piece, fitted on anchors over all its chunks and projected by
-    // every chunk. The fast colours average over the whole piece's molecule
-    // graph and have no chunked form yet (docs/reports.md#ncv-colours).
+    // The NCV colours of a chunked piece: one model per piece. With
+    // --ncv-method full every chunk projects its core rows with it; with fast
+    // every chunk averages its gene coordinates over its own graph and a
+    // piece-wide pass fits the Lab map (docs/reports.md#ncv-colours).
     if (opts.plotting.ncv_method == "fast") {
-        spdlog::info("NCV colours: the chunked pieces use --ncv-method full (one NCV model per piece, "
-                     "projected by every chunk); --ncv-method fast has no chunked form yet. Pieces "
-                     "segmented in memory use the fast colours.");
+        spdlog::info("NCV colours: the chunked pieces use --ncv-method fast (one set of gene "
+                     "vectors and gene coordinates per piece, T calibrated over the chunks' "
+                     "graphs, the averaging per chunk and one Lab map for the whole piece).");
     }
     std::vector<int> fitted_components;
     for (const auto& chunk : chunk_work.plan.chunks) {
@@ -2642,6 +2644,7 @@ static int run_chunked_run(
         // The piece's shared NCV colour model: anchors over the whole piece,
         // fitted once, then projected by every chunk.
         fit_opts.ncv = !args.skip_ncv_color;
+        fit_opts.ncv_fast = opts.plotting.ncv_method == "fast";
         fit_opts.ncv_spatial_k = opts.plotting.gene_composition_neighborhood;
         fit_opts.ncv_graph_k = opts.segmentation.cluster_graph_k;
         // The noise fit's own peak on the largest chunk stays free next to the
@@ -2754,6 +2757,28 @@ static int run_chunked_run(
         seg_opts.plot = args.plot;
         seg_opts.component = c;
         const std::vector<ChunkSegResult> segments = segment_chunks(scratch_dir, seg_opts);
+        // The fast colours: every chunk averaged its core molecules over its own
+        // graph in its segmentation run; the Lab map is fitted once over the
+        // piece's averaged coordinates and the colours go into the .seg files,
+        // before the stitch and the outputs read them.
+        if (!args.skip_ncv_color && fit && fit->params.ncv && fit->params.ncv->fast) {
+            set_stage("fitting the fast NCV colours of piece " + std::to_string(c));
+            std::int64_t largest_rows = 0;
+            for (const auto& chunk : store.chunks) {
+                if (chunk.component != c) continue;
+                largest_rows = std::max(largest_rows, chunk.core_rows + chunk.halo_rows);
+            }
+            MemoryStage colours_stage("ncv colours", c, 0, largest_rows);
+            const ChunkNcvColoursResult colours = apply_chunk_ncv_colours(
+                scratch_dir, c, *fit->params.ncv, resume, true);
+            colours_stage.end();
+            spdlog::info("Piece {}/{}: fast NCV colours of {} core molecules written in {:.1f} s "
+                         "(Lab map {:.1f} s, colours {:.1f} s, {} sample molecules{}).", c,
+                         n_components, format_count(colours.core_rows), colours.seconds,
+                         colours.fit_seconds, colours.write_seconds,
+                         format_count(colours.sample_rows),
+                         colours.skipped ? ", kept from an earlier run" : "");
+        }
         // The stitch of the piece's cell versions.
         ChunkStitchOptions stitch_opts;
         stitch_opts.resume = resume;
@@ -2902,6 +2927,7 @@ static int run_chunked_run(
     set_stage("finishing");
     if (!opts.chunks.keep_scratch) {
         remove_chunk_segments(scratch_dir);
+        remove_chunk_ncv_colours(scratch_dir);
         remove_chunk_report_files(scratch_dir);
         remove_chunk_stitch(scratch_dir);
         remove_chunk_final(scratch_dir);
@@ -3197,11 +3223,13 @@ static int dry_run(
                              "merged outputs and report, and removes the scratch unless "
                              "--keep-scratch.\n";
                 if (opts.plotting.ncv_method == "fast") {
-                    // The estimate above models the fast colours of a monolith;
-                    // the chunk model's NCV rows are the full ones.
+                    std::cout << "NCV colours of the chunked pieces: fast (one set of gene "
+                                 "vectors and gene coordinates per piece, T calibrated over the "
+                                 "chunks' graphs, the averaging per chunk and one Lab map for the "
+                                 "whole piece).\n";
+                } else if (opts.plotting.ncv_method == "full") {
                     std::cout << "NCV colours of the chunked pieces: full (one NCV model per "
-                                 "piece, projected by every chunk; --ncv-method fast has no "
-                                 "chunked form yet).\n";
+                                 "piece, projected by every chunk).\n";
                 }
                 std::cout << format_estimate_verdict(estimate.peak_rss_bytes, chunk_peak);
             } else {

@@ -1942,7 +1942,9 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
         // The whole-piece gene manifold: the per-gene sums every chunk wrote
         // during its colour projection, added up here. The chunk boundaries
         // do not drop a gene: every core molecule counts in one chunk.
-        if (fit.params.ncv && fit.params.ncv->usable()) {
+        // The fast colours draw no NCV manifold (the monolith's fast colours
+        // are a direct gene-coordinate palette); the gene manifold stays.
+        if (fit.params.ncv && fit.params.ncv->usable() && !fit.params.ncv->fast) {
             const NcvColorModel& model = *fit.params.ncv;
             const int n_comp = model.n_components;
             const int n_piece_genes = static_cast<int>(model.gene_emb_t.cols());

@@ -19,7 +19,10 @@
 namespace baysor {
 
 /// Version of the companion binary file written next to a parameters JSON.
-inline constexpr int kNcvModelVersion = 1;
+/// Version 2 adds the fast colours' gene coordinates (--ncv-method fast, see
+/// ncv_fast.h); a version 1 model is not read, so a chunked run of an older
+/// store refits instead of mixing two layouts.
+inline constexpr int kNcvModelVersion = 2;
 
 /// The LAB normalisation of `fit_lab_normalization_params` /
 /// `apply_lab_normalization_params`, stored so that a chunk applies the
@@ -87,9 +90,31 @@ struct NcvColorModel {
     Eigen::MatrixXd interp_anchor_emb;
     NcvLabParams lab;
 
+    /// The fast colours of a chunked piece (--ncv-method fast): the gene
+    /// coordinates (3 x genes, a UMAP or PCA of the gene vectors), which genes
+    /// they hold, the calibrated number of averaging rounds, and the piece's
+    /// calibrated spreads. The averaging itself runs per chunk (over core +
+    /// halo); the Lab map is fitted once over the piece after the chunks'
+    /// averaged coordinates are written (see chunk_ncv.h). `gene_emb_t` holds
+    /// the fast gene vectors (k_g = spatial_k).
+    bool fast = false;
+    Eigen::MatrixXf fast_gene_coords;
+    std::vector<char> fast_gene_used;
+    int fast_gene_used_count = 0;
+    bool fast_gene_pca = false;
+    int fast_rounds = 0;
+    double fast_target_spread = 0.0;
+    double fast_graph_spread = 0.0;
+    std::int64_t fast_calibration_molecules = 0;
+
     /// True when the model can project molecules (a fitted basis and
-    /// interpolation with at least two anchors).
+    /// interpolation with at least two anchors), or average them with the
+    /// fast colours (gene vectors and gene coordinates).
     bool usable() const {
+        if (fast) {
+            return spatial_k > 0 && gene_emb_t.size() > 0 && fast_gene_coords.cols() > 0 &&
+                   static_cast<Eigen::Index>(fast_gene_used.size()) == fast_gene_coords.cols();
+        }
         return spatial_k > 0 && gene_emb_t.size() > 0 &&
                interp_anchor_emb.cols() >= 1 && interp_pca_basis.size() > 0;
     }

@@ -247,6 +247,9 @@ struct ChunkFitOptions {
     /// Fit and store the piece's shared NCV colour model (the run did not ask
     /// for --skip-ncv-color).
     bool ncv = true;
+    /// `--ncv-method fast`: fit the fast colours' gene vectors, gene
+    /// coordinates and the piece-wide calibration of T (no anchor UMAP).
+    bool ncv_fast = false;
     int ncv_spatial_k = 0;          ///< 0 = today's automatic k
     int ncv_basis_sample_size = 100000;
     int ncv_sample_size = 20000;

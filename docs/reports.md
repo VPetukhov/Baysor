@@ -322,14 +322,33 @@ the colours are computed; the segmentation does not depend on it.
   [NCV manifold](#ncv-manifold) in the report.
 - `no`: no colours and no `ncv_color` column (`--skip-ncv-color` is the same).
 
-A [chunked piece](#chunked-runs) always gets the `full` colours, whatever
-`--ncv-method fast|full` says: one NCV model is fitted per piece on anchors over
-all its chunks and every chunk projects its own molecules with it. The fast
-colours average over the whole piece's molecule graph for T rounds and have no
-chunked form yet, so the default of a chunked run differs from a monolith run;
-the log says `NCV colours: the chunked pieces use --ncv-method full ...`.
-Pieces of the same run that are segmented in memory use `--ncv-method` as
-given. `--ncv-method no` skips the colours of chunked pieces too.
+A [chunked piece](#chunked-runs) gets the colours of `--ncv-method`, the same
+method a monolith run uses. One colour model is fitted per piece and every
+chunk applies it:
+
+- `fast` (the default): the gene vectors and the 3-D gene coordinates are
+  fitted once per piece from the shared NCV basis; T is calibrated once per
+  piece over the chunks' graphs, with the calibration molecules spread evenly
+  over the piece's core rows; every chunk averages its gene coordinates over
+  its own core + halo graph for those T rounds (a halo row may start from the
+  core of another chunk, so a seam does not truncate the averaging); and one
+  piece-wide Lab map is fitted over the averaged coordinates of all core rows
+  (on an even sample of up to 2 million of them) and written into the chunks'
+  `.seg` colours. The colours therefore share one scale across the piece. The
+  log reports k_g, T, the calibration spread and the Lab map
+  (`Chunk NCV: piece P: fast gene coordinates ...`, `T=… averaging rounds`,
+  `Piece P: fast NCV Lab map from … core molecules`).
+- `full`: one NCV model per piece, fitted on anchors over all its chunks, and
+  every chunk projects its own molecules with it (the byte-identical chunked
+  colours of earlier releases).
+- `no`: no colours and no `ncv_color` column, for chunked pieces too.
+
+The averaging's reach grows with T, so a molecule near a seam sees its chunk's
+halo instead of the whole piece; the halo is `6 x scale`, and the measured
+difference along chunk borders is in `notes/limited-memory/chunks/
+impl-ncv-fast.md`. The report's [NCV manifold](#ncv-manifold) needs the
+anchor UMAP of `full` and is not drawn for `fast`, as in a monolith run; the
+gene manifold is drawn in both.
 
 The two methods show the same tissue structure with different palettes: a
 colour does not mean the same gene composition in `fast` and `full`. On

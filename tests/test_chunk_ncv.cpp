@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include "baysor/data_loading/chunk_ncv.h"
 #include "baysor/processing/global_params.h"
 #include "baysor/processing/ncv_model.h"
 #include "baysor/processing/utils/utils.h"
@@ -167,6 +168,79 @@ TEST(ChunkNcv, ModelRoundTripsThroughGlobalParams) {
     EXPECT_DOUBLE_EQ(got.lab.l_min, model.lab.l_min);
     EXPECT_DOUBLE_EQ(got.lab.max_val, model.lab.max_val);
     EXPECT_EQ(got.lab.row_q_lo, model.lab.row_q_lo);
+}
+
+
+// The fast colours' model fields survive the parameters file (version 2).
+TEST(ChunkNcv, FastModelRoundTripsThroughGlobalParams) {
+    baysor::GlobalParams params;
+    params.genes = {"A", "B"};
+    baysor::NcvColorModel model;
+    model.spatial_k = 11;
+    model.n_components = 2;
+    model.distance_floor = 0.125;
+    model.gene_emb_t = Eigen::MatrixXf(2, 2);
+    model.gene_emb_t << 1.5f, -2.5f,
+                        0.5f, 3.5f;
+    model.fast = true;
+    model.fast_gene_coords = Eigen::MatrixXf(3, 2);
+    model.fast_gene_coords << 1.0f, 2.0f,
+                              3.0f, 4.0f,
+                              5.0f, 6.0f;
+    model.fast_gene_used = {1, 0};
+    model.fast_gene_used_count = 1;
+    model.fast_gene_pca = true;
+    model.fast_rounds = 17;
+    model.fast_target_spread = 2.25;
+    model.fast_graph_spread = 2.5;
+    model.fast_calibration_molecules = 1234;
+    params.ncv = model;
+    ASSERT_TRUE(params.ncv->usable());
+
+    TempDir tmp("chunk_ncv_fast_params");
+    const std::string path = tmp.file("params.json");
+    baysor::write_global_params(path, params);
+    const baysor::GlobalParams read = baysor::read_global_params(path);
+    ASSERT_TRUE(read.ncv.has_value());
+    const baysor::NcvColorModel& got = *read.ncv;
+    EXPECT_TRUE(got.fast);
+    EXPECT_EQ(got.spatial_k, 11);
+    EXPECT_EQ(got.fast_rounds, 17);
+    EXPECT_EQ(got.fast_gene_used_count, 1);
+    EXPECT_TRUE(got.fast_gene_pca);
+    EXPECT_DOUBLE_EQ(got.fast_target_spread, 2.25);
+    EXPECT_DOUBLE_EQ(got.fast_graph_spread, 2.5);
+    EXPECT_EQ(got.fast_calibration_molecules, 1234);
+    EXPECT_EQ(got.fast_gene_used, model.fast_gene_used);
+    ASSERT_EQ(got.fast_gene_coords.rows(), 3);
+    ASSERT_EQ(got.fast_gene_coords.cols(), 2);
+    EXPECT_EQ(std::memcmp(got.fast_gene_coords.data(), model.fast_gene_coords.data(),
+                          static_cast<std::size_t>(model.fast_gene_coords.size()) * sizeof(float)), 0);
+    EXPECT_TRUE(got.usable());
+    // A fast model projects nothing: the interpolation is absent.
+    EXPECT_EQ(got.interp_anchor_emb.cols(), 0);
+}
+
+// `chunk-<id>.ncvavg`: the averaged gene coordinates of the core rows.
+TEST(ChunkNcv, AveragedCoordinatesRoundTrip) {
+    TempDir tmp("chunk_ncv_average");
+    Eigen::MatrixXf averaged(3, 4);
+    averaged << 1.0f, 2.0f, 3.0f, 4.0f,
+                -1.0f, -2.0f, -3.0f, -4.0f,
+                0.5f, 0.25f, 0.125f, 0.0625f;
+    baysor::write_chunk_ncv_average(tmp.path.string(), 7, averaged);
+    EXPECT_TRUE(std::filesystem::exists(baysor::chunk_ncv_average_path(tmp.path.string(), 7)));
+    const Eigen::MatrixXf read = baysor::read_chunk_ncv_average(tmp.path.string(), 7, 4);
+    ASSERT_EQ(read.rows(), 3);
+    ASSERT_EQ(read.cols(), 4);
+    for (int c = 0; c < 4; ++c) {
+        for (int r = 0; r < 3; ++r) EXPECT_FLOAT_EQ(read(r, c), averaged(r, c));
+    }
+    // A wrong core count and a foreign chunk are refused.
+    EXPECT_THROW_MSG(baysor::read_chunk_ncv_average(tmp.path.string(), 7, 5),
+                     std::runtime_error, "core rows");
+    EXPECT_THROW_MSG(baysor::read_chunk_ncv_average(tmp.path.string(), 8, 4),
+                     std::runtime_error, "cannot open");
 }
 
 // The reusable anchor index gives the same neighbours as a knn_parallel call:

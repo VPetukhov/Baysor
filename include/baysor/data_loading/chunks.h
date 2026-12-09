@@ -103,7 +103,7 @@ struct ChunkStageModel {
     double bytes_per_gene_squared = 0.0;
 };
 inline constexpr double kChunkModelGiB = 1024.0 * 1024.0 * 1024.0;
-inline constexpr std::array<ChunkStageModel, 13> kChunkStageModels = {{
+inline constexpr std::array<ChunkStageModel, 16> kChunkStageModels = {{
     // stage, floor, base, per row, per initial cell, dims, per gene^2
     {"phase 1 (3D)", 0.50 * kChunkModelGiB, 0.20 * kChunkModelGiB, 195.0, 0.0, 3, 0.0},
     {"phase 1 (2D)", 0.50 * kChunkModelGiB, 0.25 * kChunkModelGiB, 215.0, 0.0, 2, 0.0},
@@ -114,6 +114,19 @@ inline constexpr std::array<ChunkStageModel, 13> kChunkStageModels = {{
     {"initial cells", 0.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 33.0},
     {"MRF fit", 0.30 * kChunkModelGiB, 0.20 * kChunkModelGiB, 145.0, 0.0, 0, 4.8},
     {"NCV fit", 0.30 * kChunkModelGiB, 0.50 * kChunkModelGiB, 120.0, 0.0, 0, 4.8},
+    // The fast colours' calibration of T: the rows and the filtered graph of one
+    // chunk (`chunk_filtered_graph`: 17 B per row and per edge, the moment
+    // arrays 32 B per row) on top of the NCV fit's blocks.
+    {"NCV calibration", 0.30 * kChunkModelGiB, 0.50 * kChunkModelGiB, 200.0, 0.0, 0, 4.8},
+    // The fast colours' averaging pass of one chunk: the phase-1 edges are read
+    // again and the filtered graph rebuilt (the BMM loop drops its graph), then
+    // two 3-float buffers. The cost is the NCV fit's per-chunk graph pass plus
+    // the buffers.
+    {"NCV average", 0.30 * kChunkModelGiB, 0.50 * kChunkModelGiB, 200.0, 0.0, 0, 4.8},
+    // The fast colours' piece-wide stage: the Lab-map sample (3 floats x <= 2 M
+    // molecules) and one chunk's averaged coordinates (12 B per core row) while
+    // its .seg is rewritten block by block. Rows = the piece's largest chunk.
+    {"NCV colours", 0.50 * kChunkModelGiB, 0.15 * kChunkModelGiB, 12.0},
     {"segmentation", 0.50 * kChunkModelGiB, 0.35 * kChunkModelGiB, 145.0, 9.0e3},
     {"NCV projection", 0.50 * kChunkModelGiB, 0.15 * kChunkModelGiB, 149.0, 5.5e3},
     {".seg write", 0.50 * kChunkModelGiB, 0.15 * kChunkModelGiB, 120.0, 8.3e3},

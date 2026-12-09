@@ -237,6 +237,19 @@ void write_ncv_model(const std::string& path, const NcvColorModel& model) {
     write_eigen_matrix(out, model.interp_pca_basis);
     write_eigen_matrix(out, model.interp_anchor_pca);
     write_eigen_matrix(out, model.interp_anchor_emb);
+
+    // Fast colours (version 2): the gene coordinates, the used genes and the
+    // calibrated rounds.
+    write_pod(out, static_cast<std::uint32_t>(model.fast ? 1 : 0));
+    write_pod(out, static_cast<std::uint32_t>(model.fast_gene_pca ? 1 : 0));
+    write_pod(out, model.fast_gene_used_count);
+    write_pod(out, model.fast_rounds);
+    write_pod(out, model.fast_target_spread);
+    write_pod(out, model.fast_graph_spread);
+    write_pod(out, model.fast_calibration_molecules);
+    write_eigen_matrix(out, model.fast_gene_coords);
+    write_pod(out, static_cast<std::int64_t>(model.fast_gene_used.size()));
+    write_vector(out, model.fast_gene_used);
     out.flush();
     if (!out) throw std::runtime_error("global params: cannot write NCV model file '" + path + "'");
 }
@@ -250,10 +263,10 @@ NcvColorModel read_ncv_model(const std::string& path) {
         throw std::runtime_error("global params: '" + path + "' is not a Baysor NCV model");
     }
     const auto version = read_pod<std::uint32_t>(in, path);
-    if (version > static_cast<std::uint32_t>(kNcvModelVersion)) {
+    if (version != static_cast<std::uint32_t>(kNcvModelVersion)) {
         throw std::runtime_error("global params: NCV model file '" + path + "' has version " +
-                                 std::to_string(version) + ", newer than this Baysor (" +
-                                 std::to_string(kNcvModelVersion) + ")");
+                                 std::to_string(version) + ", this Baysor writes version " +
+                                 std::to_string(kNcvModelVersion) + "; run without --resume");
     }
     (void)read_pod<std::uint32_t>(in, path);  // reserved
     NcvColorModel model;
@@ -295,6 +308,17 @@ NcvColorModel read_ncv_model(const std::string& path) {
     model.interp_pca_basis = read_eigen_matrix<Eigen::MatrixXf>(in, path, "NCV PCA basis");
     model.interp_anchor_pca = read_eigen_matrix<Eigen::MatrixXd>(in, path, "NCV anchor PCA");
     model.interp_anchor_emb = read_eigen_matrix<Eigen::MatrixXd>(in, path, "NCV anchor UMAP");
+
+    model.fast = read_pod<std::uint32_t>(in, path) != 0;
+    model.fast_gene_pca = read_pod<std::uint32_t>(in, path) != 0;
+    model.fast_gene_used_count = read_pod<std::int32_t>(in, path);
+    model.fast_rounds = read_pod<std::int32_t>(in, path);
+    model.fast_target_spread = read_pod<double>(in, path);
+    model.fast_graph_spread = read_pod<double>(in, path);
+    model.fast_calibration_molecules = read_pod<std::int64_t>(in, path);
+    model.fast_gene_coords = read_eigen_matrix<Eigen::MatrixXf>(in, path, "NCV fast gene coords");
+    const std::int64_t n_used = read_pod<std::int64_t>(in, path);
+    read_vector(in, model.fast_gene_used, n_used, path, "NCV fast gene flags");
     return model;
 }
 
@@ -405,6 +429,8 @@ void write_global_params(const std::string& path, const GlobalParams& params) {
             {"n_pca_dims", params.ncv->n_pca_dims},
             {"graph_k", params.ncv->graph_k},
             {"samples", static_cast<std::int64_t>(params.ncv->sample_ids.size())},
+            {"fast", params.ncv->fast},
+            {"fast_rounds", params.ncv->fast_rounds},
             {"model_file", file_name},
         };
     } else {

@@ -5072,22 +5072,41 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         }
         if (opts.ncv) {
             ChunkNcvOptions ncv_opts;
+            ncv_opts.fast = opts.ncv_fast;
             ncv_opts.spatial_k = opts.ncv_spatial_k;
             ncv_opts.min_molecules_per_cell = opts.min_molecules_per_cell;
             ncv_opts.basis_sample_size = opts.ncv_basis_sample_size;
             ncv_opts.sample_size = opts.ncv_sample_size;
             ncv_opts.graph_k = opts.ncv_graph_k;
             ncv_opts.n_components = opts.ncv_n_components;
+            ncv_opts.graph = out.params.graph ? &*out.params.graph : nullptr;
             ncv_opts.log = opts.log;
-            const MemoryStage ncv_stage("ncv fit", component, 0, largest_rows);
-            ChunkNcvFitResult ncv = fit_chunk_ncv_model(dir, component, phase1,
-                                                       inputs.gene_names, ncv_opts);
+            ChunkNcvFitResult ncv;
+            {
+                // The stage ends before the calibration starts: a nested stage
+                // would reset the peak this one reports.
+                const MemoryStage ncv_stage("ncv fit", component, 0, largest_rows);
+                ncv = fit_chunk_ncv_model(dir, component, phase1, inputs.gene_names, ncv_opts);
+            }
             out.ncv_seconds = ncv.seconds;
             out.ncv_anchor_seconds = ncv.anchors_seconds;
             out.ncv_basis_seconds = ncv.basis_seconds;
             out.ncv_colour_seconds = ncv.colour_seconds;
             out.ncv_anchors = ncv.n_anchors;
             out.ncv_candidates = ncv.n_candidates;
+            if (ncv.usable && ncv.model.fast) {
+                // The fast colours' calibration over the chunks' graphs: its own
+                // stage, because it holds the rows and the graph of one chunk at
+                // a time on top of the fit's blocks.
+                {
+                    const MemoryStage cal_stage("ncv calibration", component, 0, largest_rows);
+                    ncv.calibration_seconds =
+                        calibrate_chunk_ncv_fast(dir, component, phase1, ncv_opts, ncv.model);
+                }
+                ncv.seconds += ncv.calibration_seconds;
+                out.ncv_seconds += ncv.calibration_seconds;
+                ncv.usable = ncv.model.usable();
+            }
             out.ncv_fitted = ncv.usable;
             if (ncv.usable) out.params.ncv = std::move(ncv.model);
         }
@@ -5229,12 +5248,14 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
             }
             if (opts.ncv) {
                 ChunkNcvOptions ncv_opts;
+                ncv_opts.fast = opts.ncv_fast;
                 ncv_opts.spatial_k = opts.ncv_spatial_k;
                 ncv_opts.min_molecules_per_cell = opts.min_molecules_per_cell;
                 ncv_opts.basis_sample_size = opts.ncv_basis_sample_size;
                 ncv_opts.sample_size = opts.ncv_sample_size;
                 ncv_opts.graph_k = opts.ncv_graph_k;
                 ncv_opts.n_components = opts.ncv_n_components;
+                ncv_opts.graph = params.graph ? &*params.graph : nullptr;
                 ncv_opts.log = opts.log;
                 ChunkNcvFitResult ncv = fit_chunk_ncv_model(dir, component, {info},
                                                            inputs.gene_names, ncv_opts);
@@ -5244,6 +5265,15 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
                 out.ncv_colour_seconds += ncv.colour_seconds;
                 out.ncv_anchors += ncv.n_anchors;
                 out.ncv_candidates += ncv.n_candidates;
+                if (ncv.usable && ncv.model.fast) {
+                    const MemoryStage cal_stage("ncv calibration", component, info.chunk_id,
+                                                info.rows);
+                    ncv.calibration_seconds =
+                        calibrate_chunk_ncv_fast(dir, component, {info}, ncv_opts, ncv.model);
+                    ncv.seconds += ncv.calibration_seconds;
+                    out.ncv_seconds += ncv.calibration_seconds;
+                    ncv.usable = ncv.model.usable();
+                }
                 out.ncv_fitted = out.ncv_fitted || ncv.usable;
                 if (ncv.usable) params.ncv = std::move(ncv.model);
             }

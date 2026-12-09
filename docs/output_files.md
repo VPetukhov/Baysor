@@ -466,9 +466,11 @@ The fits of a [chunked piece](resources.md#chunks) add, next to them:
 | `chunk-<id>.labels` | The final 1-based MRF cluster label of every row, in the store's row order. The chunk segmentation replays these labels, so the file stays with the `.nbr` and `.conf` files. |
 | `chunk-<id>.conf` | The final confidence of every row (today's `confidence` column) after the noise fit, in the store's row order. |
 | `global-params-<piece>.json` | The piece's parameters in the injected-file format (gene list and counts, `scale`, `scale_std`, `n_cells_init`, the molecule count, the noise model, the graph thresholds, the MRF profile trajectory of every E-step and the shared NCV colour model). With `--chunks-independent-parameters` there is one `chunk-<id>.params.json` per chunk instead, with that chunk's own trajectory and colour model. |
-| `global-params-<piece>.ncv.bin` | The shared NCV colour model next to the JSON: the anchor ids and confidences, the gene embedding, the anchor vectors, the UMAP sample and its report coordinates, the interpolation and the LAB ranges. `chunk-<id>.params.ncv.bin` is the independent mode's per-chunk file. |
+| `global-params-<piece>.ncv.bin` | The shared NCV colour model next to the JSON (version 2): the anchor ids and confidences, the gene embedding, the anchor vectors, the UMAP sample and its report coordinates, the interpolation and the LAB ranges for `--ncv-method full`; for `fast`, the gene coordinates of the piece's genes, which genes they hold and the calibrated number of averaging rounds. `chunk-<id>.params.ncv.bin` is the independent mode's per-chunk file. |
 | `centres-<piece>.bin` | A piece of several chunks: the initial cell centres a monolith run of the piece places, as the 8-byte magic `BYCENTR1`, the count (int64) and per centre its 1-based input row and its rank in the monolith's selection (two int64, sorted by input row). Each chunk starts from the centres among its rows, in rank order. |
 | `chunk-<id>.seg` | The chunk's segmentation: the local cell, assignment confidence, confidence, MRF cluster, core flag and NCV colour of every row in the store's row order, the local cells' cell-stats row (centroid, size, core size, area, density, elongation, average confidences, cluster fraction, lifespan and the prior-label counts), and the expected-count matrix. See below. |
+| `chunk-<id>.ncvavg` | The fast NCV colours' averaged gene coordinates of the chunk's core rows (`--ncv-method fast` only): version 1, the 10-byte magic `BAYSORAVG`, the chunk id, the core-row count and 3 float32 per core row in the store's row order. Written by the chunk's segmentation run after its graph stage; the piece-wide colour stage fits the Lab map from it and writes the hex colours into the `.seg`. |
+| `ncv-colours-<piece>.json` | The fast NCV colours' marker and Lab map of the piece: the fingerprint of the inputs (the model's rounds and gene coordinates and the chunks' `.seg` fingerprints), the sample size, the rotation, the L sign, the shared scale, the principal axes and the out-of-gamut share. `--resume` keeps a matching stage. |
 | `fits.json` | Per piece the molecule and cell counts, the quantiles, the fitted model, the MRF iterations, the profile graphs' and probabilities' location and I/O, and the phase timings; per piece also the number of initial cell centres, their candidates and the selection's time, and the number of core molecules whose distance was recomputed over the piece; per chunk the core/halo rows, `n_cells_init` (the centres among the chunk's core and halo rows), the iteration counts and the normalisation factor. |
 
 The `.nbr`, `.conf` and `.labels` files are the chunk segmentation's inputs
@@ -500,13 +502,14 @@ stitching step maps it to the merged cells. The confidence is the stored
 noise posterior, the cluster is the piece's final MRF label, and the cell row
 and expected counts are today's output stage computed on the chunk; the
 assignment confidence is the vote share of the segmentation's history window.
-The NCV colour is the projection of the piece's shared model for a core row;
-a halo row carries the fallback `#808080` (the stitch keeps core rows), and a
-run with `--ncv-method no` leaves the flag unset. A single-chunk run
-(`--chunks-force`) reproduces the monolith's labels, confidences, cell
-statistics, expected counts and `--ncv-method full` NCV colours bit for
-bit (a chunked piece always uses the full NCV colours; a monolith run uses
-`fast` by default).
+The NCV colour is the piece's shared model applied to a core row: with
+`--ncv-method full` the chunk's projection of the piece's NCV model, with
+`fast` the piece-wide Lab map applied to the chunk's averaged gene
+coordinates. A halo row carries the fallback `#808080` (the stitch keeps core
+rows), and a run with `--ncv-method no` leaves the flag unset. A single-chunk
+run (`--chunks-force`) reproduces the monolith's labels, confidences, cell
+statistics and expected counts bit for bit, and its `--ncv-method full` NCV
+colours as well.
 
 ### Stitched chunks and the piece's outputs {#chunk-stitched-outputs}
 

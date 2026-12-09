@@ -1247,12 +1247,13 @@ TEST(ChunksPlanner, MemoryLimitDerivesTheRowAndCoreCaps) {
 
 // A limit below every stage's base cannot hold a chunk. The smallest workable
 // limit is the binding stage's base plus one row, and the error names that
-// stage (the NCV fit's 1.15 GiB anchor-block floor at the default model).
+// stage (the NCV calibration's 0.50 GiB anchor-block floor at the default
+// model, the largest one-row linear cost of the NCV rows).
 TEST(ChunksPlanner, MinimumMemoryLimitIsTheBindingStagePlusOneRow) {
     const ChunkMinMemoryLimit minimum = chunk_min_memory_limit();
     ASSERT_NE(minimum.stage, nullptr);
     EXPECT_EQ(minimum.rows, 1);
-    EXPECT_STREQ(minimum.stage->stage, "NCV fit");
+    EXPECT_STREQ(minimum.stage->stage, "NCV calibration");
     // The floors of the model are fixed blocks measured on a small piece and do
     // not apply to the one-row chunk this asks about: the linear part decides.
     EXPECT_LE(static_cast<double>(minimum.bytes),
@@ -1499,6 +1500,8 @@ TEST(ChunksPlanner, ReportModelReproducesTheTraces) {
     const Trace traces[] = {
         // 25.1 M kidney crop, --memory-limit 4G (merge-dev big-s3.out).
         {"25.1 M crop", 5'037'306, 182'645, 2'958'950'400},
+        // medium, the default 6 GiB limit and the report on.
+        {"medium", 5'701'450, 398'056, 3'291'062'272},
         // The kidney run 5 log (32 GiB).
         {"kidney run 5", 6'007'737, 8'035'650, 4'207'181'824},
         // The whole ovarian slide at 6 GiB (fix-s5 run2-ovarian).

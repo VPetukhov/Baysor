@@ -24,14 +24,23 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Chunks of a large tissue piece
 
-- **Chunked pieces keep the full NCV colours.** `--ncv-method` (default
-  `fast`) applies to every piece segmented in memory; a chunked piece always
-  uses `--ncv-method full` (one NCV model per piece, fitted on anchors over all
-  its chunks and projected by every chunk), because the fast colours average
-  over the whole piece's molecule graph and have no chunked form yet. The log
-  says so (`NCV colours: the chunked pieces use --ncv-method full ...`).
-  `--ncv-method no` (or `--skip-ncv-color`) skips the colours of chunked
-  pieces as before. See [NCV colours](docs/reports.md#ncv-colours).
+- **Chunked pieces use the fast NCV colours too**, so a chunked run and a
+  monolith run share one default. One colour model is fitted per piece: the
+  gene vectors and the 3-D gene coordinates from the shared NCV basis, and T
+  (the number of averaging rounds) calibrated over the chunks' graphs with the
+  calibration molecules spread evenly over the piece. Every chunk averages its
+  gene coordinates over its own core + halo graph for those T rounds into
+  `chunk-<id>.ncvavg` (12 B per core row), and one piece-wide Lab map — fitted
+  on an even sample of up to 2 M core rows — writes the hex colours into the
+  chunks' `.seg` files before the stitch. The colours therefore have one scale
+  across the piece. `--ncv-method full` keeps the chunked colours of earlier
+  releases byte for byte (one NCV model per piece, projected by every chunk),
+  and `--ncv-method no` (or `--skip-ncv-color`) skips them. The model file,
+  `global-params-<piece>.ncv.bin`, is version 2; a version 1 model of an older
+  store is refitted rather than mixed. The fast colours also add the memory
+  stages `NCV calibration`, `NCV average` and `NCV colours` to the resource
+  estimate. See [NCV colours](docs/reports.md#ncv-colours) and
+  `notes/limited-memory/chunks/impl-ncv-fast.md`.
 - A tissue piece above the chunk cap is now planned as chunks from the 16 µm
   mass and ambient-mask grids of the detection pass. The default cut is the edge-weight seam planner of
   `notes/limited-memory/chunks/REPORT.md` §7 ("M2-noinf"): shape-planned
