@@ -182,15 +182,11 @@ All notable changes to the C++ line of Baysor are documented here.
 - `--dry-run`, `--crop auto` and resource estimates accept CSV coordinates
   that switch from integer to exponent notation, as in CosMx WTx exports.
 - Non-numeric `transcript_id` columns, such as MERSCOPE's gene-transcript
-  names, are no longer mistaken for molecule IDs in `segmentation.csv`.
-  The same applies to the other columns Baysor reads by itself when present
-  (`cluster`, `confidence` and `nuclei_probs`, and `qv` when `--min-qv` is
-  on): a `cluster`/`confidence`/`nuclei_probs` column that holds text is
-  ignored instead of failing the run (Parquet) or feeding NaN into the
-  segmentation (CSV), with one log line naming the ignored column. Values
-  must be numbers in every row; anything else, including partly numeric
-  values such as `12ab`, makes the column text. Columns Baysor does not use
-  are not read at all.
+  names, no longer stop the run and are not mistaken for molecule IDs in
+  `segmentation.csv` (#189). Likewise, a `cluster`, `confidence` or
+  `nuclei_probs` column that holds text is ignored with a log message,
+  instead of stopping the run (Parquet) or being read as missing values
+  (CSV); `qv` is read only with `--min-qv`. Other columns are not read.
 - Full disks and exceeded quotas are detected when writing outputs. Files
   are written under temporary names and renamed only when complete, instead
   of reporting success with truncated files.
