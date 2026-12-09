@@ -508,10 +508,10 @@ whole Xenium Prime ovarian slide, on the code after the step 1-5 chunk fixes:
 | phase 1 (2D) | 0.50 GiB | 0.25 GiB | 215 B | – |
 | exact far distances (k-d tree over the piece's core rows) | 0.50 GiB | 0.30 GiB | 80 B | – |
 | quantiles (histograms over the phase-1 files) | 0.50 GiB | 0.30 GiB | 5 B | – |
-| noise fit | 0.50 GiB | 0.30 GiB | 185 B | – |
+| noise fit | 0.50 GiB | 0.30 GiB | 145 B | – |
 | confidence (the final posteriors) | 0.50 GiB | 0.30 GiB | 80 B | – |
 | initial cells (the piece's selected centres) | 0.50 GiB | 0.30 GiB | 33 B | – |
-| MRF profile fit | 0.30 GiB + 4.8 B/gene² | 0.20 GiB | 145 B | – |
+| MRF profile fit | 0.30 GiB + 4.8 B/gene² | 0.20 GiB | 105 B | – |
 | NCV colour fit (the anchor block) | 0.30 GiB + 4.8 B/gene² | 0.50 GiB | 120 B | – |
 | NCV calibration of T (`--ncv-method fast`: the rows and the filtered graph of one chunk) | 0.40 GiB | 0.03 GiB | 132 B | – |
 | segmentation (load, NCV projection, BMM, `.seg` write) | 0.50 GiB | 0.35 GiB | 145 B | 9.0 kB |
@@ -530,7 +530,14 @@ plan warn. Two rows were split after the fixes: the MRF fit no longer carries
 the 300 B per row of its unfiltered graph (it reads the compact `.mrfg`
 cache), and the NCV projection and the `.seg` write are stages of their own
 again (their old 230 B per row was the segmentation's resident state, which
-they inherit).
+they inherit). The two EM rows were lowered again when the loops stopped
+rebuilding and copying their streams: the `.mrfg` cache is the compact graph
+image read straight into the graph (145 -> 105 B per row) and the `.nzg` image
+moves into the noise graph instead of being copied per load (185 -> 145 B per
+row). The rows stay above every measured EM stage (the 25.1 M-molecule crop
+traces the MRF fit at 2.02 GiB and the noise fit at 0.66 GiB against 2.68 and
+1.64 GiB predicted); see
+`notes/limited-memory/chunks/impl-io-1-streaming.md`.
 
 The per-chunk stages are the ones that hold one chunk at a time. The piece-wide
 stages — the store, the piece's cell stats, count matrices, molecule table and
@@ -758,11 +765,16 @@ in the cap and every chunk keeps at least 40 % of its target (the
   writes its probabilities back. The graph and input of every chunk stay
   resident across the iterations when they fit next to the stage's peak within
   `--memory-limit`; otherwise each iteration reads the `.mrfg` and `.mrf`
-  files once. The `.mrfg` file holds each undirected edge once, with 32-bit
-  offsets, one unit-weight bit per edge (a third of the edges weigh exactly
-  1.0) and a double for the others, ~34 B per row; the symmetric
-  neighbour lists are rebuilt in memory per chunk, in exactly the order the
-  standard graph builder produces, so every E-step sum keeps its bits.
+  files once. The `.mrfg` file (version 3) holds the fit's compact graph as
+  its byte image -- the builder's records, entry words and weight slots,
+  ~39 B per row -- next to the core flags. Reading it is one read per array
+  straight into the graph's own vectors (no half list is expanded and no
+  symmetric CSR is rebuilt), and the graph is exactly what the standard
+  builder makes from the same filtered edges, so every E-step sum keeps its
+  bits. The streamed loops keep one set of input, probability and image
+  buffers, sized once to the largest chunk, and warm the next streamed
+  chunk's files on a helper thread (`posix_fadvise(WILLNEED)`/`readahead`)
+  while the current one computes.
   The global M-step and the quantile stop rule then give the next profile. The
   probabilities stay in memory when they fit next to one chunk and otherwise
   live in one `chunk-<id>.mrfprobs` file per chunk; both paths give the same
@@ -869,7 +881,9 @@ in the cap and every chunk keeps at least 40 % of its target (the
   half of the memory the machine has available. The MRF fit makes the same
   decision for the filtered graphs and inputs: resident when they fit next to
   the stage's peak, otherwise one sequential read of each chunk's `.mrfg` and
-  `.mrf` per iteration. The gene-pair matrix of the ICA start is the piece's
+  `.mrf` per iteration into buffers that are reused (and prefetched while the
+  previous chunk computes), so the streamed working set is the chunk itself,
+  not a refreshed copy of it. The gene-pair matrix of the ICA start is the piece's
   matrix in the memory of the monolith (dense up to 3000 genes, sparse above);
   the trajectory of the EM is four clusters x genes per E-step (tens of
   megabytes on the validation slides).

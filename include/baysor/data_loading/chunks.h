@@ -89,6 +89,14 @@ namespace baysor {
 /// kidney crop and the whole ovarian slide, after the fixes of steps 1-5, and
 /// checked against the kidney run 4 trace (older code); see
 /// notes/limited-memory/chunks/impl-fix-s5-memory-model.md.
+///
+/// The two EM rows were lowered when the loops stopped rebuilding and copying
+/// their streams: the `.mrfg` cache became the compact graph image read
+/// straight into the graph (145 -> 105 B/row) and the `.nzg` image moves into
+/// the noise graph instead of being copied per load (185 -> 145 B/row). The
+/// rows stay above every measured EM peak (the 25.1 M crop traces the MRF fit
+/// at 2.02 GiB and the noise fit at 0.66 GiB); see
+/// notes/limited-memory/chunks/impl-io-1-streaming.md.
 struct ChunkStageModel {
     const char* stage;
     double floor_bytes;
@@ -109,10 +117,18 @@ inline constexpr std::array<ChunkStageModel, 16> kChunkStageModels = {{
     {"phase 1 (2D)", 0.50 * kChunkModelGiB, 0.25 * kChunkModelGiB, 215.0, 0.0, 2, 0.0},
     {"far distances", 0.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 80.0},
     {"quantiles", 0.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 5.0},
-    {"noise fit", 0.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 185.0},
+    // The streamed noise chunk: the `.nzg` image read into the graph's own
+    // arrays (no second copy), the distances, masks and pdf rows, and the
+    // block's probabilities. 145 B/row replaces the 185 of the half-list
+    // cache, which copied the image once per load.
+    {"noise fit", 0.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 145.0},
     {"confidence", 0.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 80.0},
     {"initial cells", 0.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 33.0},
-    {"MRF fit", 0.30 * kChunkModelGiB, 0.20 * kChunkModelGiB, 145.0, 0.0, 0, 4.8},
+    // The streamed MRF chunk: the compact graph image (about 39 B/row) read
+    // into the graph's own arrays, the input, the probabilities and the
+    // E-step's copies. The old half list plus the rebuilt plain CSR was
+    // 145 B/row; the image removes the CSR and its rebuild.
+    {"MRF fit", 0.30 * kChunkModelGiB, 0.20 * kChunkModelGiB, 105.0, 0.0, 0, 4.8},
     {"NCV fit", 0.30 * kChunkModelGiB, 0.50 * kChunkModelGiB, 120.0, 0.0, 0, 4.8},
     // The fast colours' calibration of T: the rows and the filtered graph of one
     // chunk (`chunk_filtered_graph`: 17 B per row and per edge, the moment

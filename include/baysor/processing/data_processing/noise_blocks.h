@@ -85,6 +85,10 @@ public:
     /// Bytes load() reads from disk (0 when the block's graph and distances
     /// are resident). The fit adds it to its per-iteration read count.
     virtual std::int64_t load_bytes() const { return 0; }
+    /// The files load() will read for this block (empty when the block is
+    /// resident or its probabilities are in memory): the fit's prefetch of the
+    /// next streamed block warms them while this one computes.
+    virtual std::vector<std::string> prefetch_paths() const { return {}; }
 
     /// k-th neighbour distance of every molecule, valid after load().
     virtual const std::vector<double>& distances() const = 0;

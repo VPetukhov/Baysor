@@ -1,5 +1,6 @@
 #include "baysor/data_loading/chunk_fits.h"
 
+#include "baysor/data_loading/chunk_io.h"
 #include "baysor/data_loading/chunk_ncv.h"
 #include "baysor/data_loading/chunks.h"
 #include "baysor/data_loading/data.h"
@@ -1198,6 +1199,7 @@ NoiseFitCacheHeader read_noise_fit_cache_into(const std::string& dir, int chunk_
     }
     in.seekg(header.image_offset);
     read_graph_image_into<IdxT>(in, path, &out->graph, &out->plain_image);
+    drop_page_cache(path);
     return header;
 }
 
@@ -1285,6 +1287,14 @@ public:
         return all_core_ ? nullptr : &active().core;
     }
     const std::string& probabilities_path() const override { return probs_path_; }
+    std::vector<std::string> prefetch_paths() const override {
+        if (resident_ != nullptr) return {};
+        std::vector<std::string> paths;
+        paths.push_back(chunk_noise_cache_path(dir_, chunk_id_));
+        if (!probs_path_.empty()) paths.push_back(probs_path_);
+        return paths;
+    }
+
 private:
     const NoiseLoadBuffers& active() const {
         return buffers_ != nullptr ? *buffers_ : cache_->buffers;
@@ -1583,6 +1593,7 @@ void read_mrf_input_into(const std::string& dir, int chunk_id, std::int64_t n_ro
     in.read(reinterpret_cast<char*>(input->confidence.data()),
             static_cast<std::streamsize>(rows * sizeof(double)));
     if (!in) throw std::runtime_error("chunk fits: truncated MRF input '" + path + "'");
+    drop_page_cache(path);
 }
 
 MrfInput read_mrf_input(const std::string& dir, int chunk_id, std::int64_t n_rows) {
@@ -2010,6 +2021,7 @@ void read_mrf_fit_graph_into(const std::string& dir, const ChunkPhase1Info& info
     if (!in) throw std::runtime_error("chunk fits: truncated fit graph '" + path + "'");
     in.seekg(header.image_offset);
     out->graph = read_graph_image<IdxT>(in, path, out->graph.take_image_arrays());
+    drop_page_cache(path);
 }
 
 /// The fit graph of one chunk (a convenience for the single-chunk callers).
@@ -2572,13 +2584,35 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         (in_memory ? 0 : probs_bytes);
     const std::int64_t iter_write_bytes = in_memory ? 0 : probs_bytes;
 
+    // Warm the next streamed chunk's files on a helper thread while this one
+    // computes (see chunk_io.h). A fit with everything resident starts no
+    // request; the wait is logged per iteration.
+    PageCachePrefetcher prefetcher;
+    auto prefetch_next = [&](std::size_t c) {
+        if (graphs_in_memory && in_memory) return;
+        for (std::size_t k = 1; k <= chunks.size(); ++k) {
+            const std::size_t next = (c + k) % chunks.size();
+            std::vector<std::string> paths;
+            if (!graphs_in_memory) {
+                paths.push_back(chunk_mrf_input_path(dir, chunks[next].chunk_id));
+                paths.push_back(chunk_mrf_fit_graph_path(dir, chunks[next].chunk_id));
+            }
+            if (!in_memory)
+                paths.push_back(chunk_mrf_probabilities_path(dir, chunks[next].chunk_id));
+            prefetcher.start(std::move(paths));
+            return;
+        }
+    };
+
     for (int iter = 0; iter < max_iters; ++iter) {
         const auto iter_t0 = clock_type::now();
         result.trajectory.push_back(exprs);
         sums.setZero();
         MrfEpochStats<IdxT> total;
+        double prefetch_wait = 0.0;
         for (std::size_t c = 0; c < chunks.size(); ++c) {
             const ChunkPhase1Info& info = chunks[c];
+            prefetch_wait += prefetcher.wait();
             const MrfInput* input = nullptr;
             const MrfChunkGraph<IdxT>* chunk = nullptr;
             if (graphs_in_memory) {
@@ -2602,7 +2636,14 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
                         static_cast<std::streamsize>(prob_count * sizeof(float)));
                 if (!in) throw std::runtime_error("chunk fits: truncated '" + path + "'");
                 probs = streamed_probs.data();
+                drop_page_cache(path);
             }
+            // Warm the next streamed chunk only now that this one's files are
+            // read: issuing it first would put its device reads in front of
+            // this chunk's own read. The requests then overlap the E-step and
+            // the sums, and whatever is still in flight meets the next chunk's
+            // read.
+            prefetch_next(c);
             const MrfEpochStats<IdxT> stats = mrf_e_step<IdxT>(
                 *input, *chunk, exprs, n_clusters, options.cluster_mrf_weight,
                 options.cluster_tolerance, all_rows_core, probs, &e_step_records);
@@ -2620,6 +2661,7 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
                           static_cast<std::streamsize>(prob_count * sizeof(float)));
                 out.flush();
                 if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
+                drop_page_cache(path);
             }
         }
         mrf_m_step(&exprs, sums, /*pseudocount=*/true);
@@ -2634,11 +2676,12 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         if (options.log) {
             const double iter_seconds = seconds_since(iter_t0);
             spdlog::info("Profile iteration {}: max_diff={:.4f}, share_above_tol={:.2e}, "
-                         "change_frac={:.4f}, {:.1f} s, {:.3f} GB read{}.",
+                         "change_frac={:.4f}, {:.1f} s, {:.3f} GB read{}, prefetch wait {:.2f} s.",
                          iter + 1, total.max_diff, above_tol_frac,
                          static_cast<double>(total.changed) / static_cast<double>(n_core),
                          iter_seconds, static_cast<double>(iter_read_bytes) / 1e9,
-                         graphs_in_memory ? " (graphs and inputs resident)" : "");
+                         graphs_in_memory ? " (graphs and inputs resident)" : "",
+                         prefetch_wait);
         }
         if (detail::mrf_quantile_stop_reached(above_tol_counts, n_core, stop_window)) {
             converged = true;

@@ -1,5 +1,6 @@
 #include "baysor/processing/data_processing/noise_blocks.h"
 
+#include "baysor/data_loading/chunk_io.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
 
@@ -256,6 +257,17 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
         largest_block = std::max(largest_block, block->n_molecules());
     load_buffers.distances.resize(static_cast<std::size_t>(largest_block));
     load_buffers.core.resize(static_cast<std::size_t>(largest_block));
+    // Warm the next streamed block's files on a helper thread while this one
+    // computes (see data_loading/chunk_io.h).
+    PageCachePrefetcher prefetcher;
+    auto prefetch_next = [&](std::size_t bi) {
+        for (std::size_t k = 1; k <= blocks.size(); ++k) {
+            std::vector<std::string> paths = blocks[(bi + k) % blocks.size()]->prefetch_paths();
+            if (paths.empty()) continue;
+            prefetcher.start(std::move(paths));
+            return;
+        }
+    };
 
     // The one-block case is today's in-memory fit: its single class-size sum
     // goes through the historical parallel reduction, so the bytes do not
@@ -325,6 +337,7 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
     std::int64_t total_write_bytes = 0;
     for (int iter = 0; iter < options.max_iters; ++iter) {
         const auto iter_t0 = std::chrono::steady_clock::now();
+        double prefetch_wait = 0.0;
         std::int64_t iter_read_bytes = 0;
         std::int64_t iter_write_bytes = 0;
         std::int64_t loads_bytes = 0;
@@ -333,6 +346,7 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
         double next_n1 = 0.0;
         for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
             NoiseFitBlock<IdxT>& block = *blocks[bi];
+            prefetch_wait += prefetcher.wait();
             block.load(&load_buffers);
             loads_bytes += block.load_bytes();
             const std::int64_t n = static_cast<std::int64_t>(block.n_molecules());
@@ -342,9 +356,13 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
                 probs = &memory[bi];
             } else {
                 read_noise_probabilities(block.probabilities_path(), n, &workspace.stored());
+                drop_page_cache(block.probabilities_path());
                 iter_read_bytes += noise_probability_file_bytes(n);
                 probs = &workspace;
             }
+            // Warm the next streamed block after this one's files are read
+            // (see the same note in the MRF loop).
+            prefetch_next(bi);
 
             // The two component densities (order-independent: one entry each).
             pdf1.resize(static_cast<std::size_t>(n));
@@ -389,6 +407,7 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
 
             if (!probs_in_memory) {
                 write_noise_probabilities(block.probabilities_path(), probs->stored());
+                drop_page_cache(block.probabilities_path());
                 iter_write_bytes += noise_probability_file_bytes(n);
             }
             block.release();
@@ -415,9 +434,10 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
         if (options.log) {
             const double iter_seconds = std::chrono::duration<double>(
                 std::chrono::steady_clock::now() - iter_t0).count();
-            spdlog::info("Noise iteration {}: max_rel_change={:.4g}, {:.1f} s, {:.1f} MB read.",
+            spdlog::info("Noise iteration {}: max_rel_change={:.4g}, {:.1f} s, {:.1f} MB read, "
+                         "prefetch wait {:.2f} s.",
                          iter + 1, param_diff, iter_seconds,
-                         static_cast<double>(iter_read_bytes) / 1e6);
+                         static_cast<double>(iter_read_bytes) / 1e6, prefetch_wait);
         }
         mu1 = new_mu1;
         sigma1 = new_sigma1;

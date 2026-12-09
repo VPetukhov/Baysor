@@ -4,6 +4,29 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ## [Unreleased]
 
+### Chunks of a large tissue piece: cheaper EM streaming
+
+- **The MRF and noise EM loops stream their chunk files cheaply.** The
+  `.mrfg` fit-graph cache (version 3) now holds the fit's compact graph as its
+  byte image next to the core flags, and both EM loops read the image's arrays
+  straight into the graph's own vectors: the half list is no longer expanded
+  and the symmetric CSR is no longer rebuilt per chunk per iteration. Both
+  loops keep one set of input, probability and image buffers sized to the
+  largest chunk, so a streamed iteration allocates and faults no fresh zeroed
+  vectors (the cause of 5.9 G minor page faults and 4.8 h of system CPU on the
+  Atera kidney); the noise cache's image moves into the graph instead of being
+  copied. A helper thread warms the next streamed chunk's files
+  (`posix_fadvise(WILLNEED)`/`readahead`) while the current chunk computes, so
+  the device reads overlap the E-step. On the 25.1 M-molecule kidney crop at
+  `--memory-limit 4G` with cold reads emulated (`BAYSOR_TEST_EM_COLD_READS`,
+  a test-only switch) a steady MRF iteration fell from 7.2 s to 2.8 s and a
+  noise iteration from 6.3 s to 4.2 s, with byte-identical labels,
+  confidences and trajectories; the run's minor page faults fell from 121 M to
+  21 M. The stage model's EM rows drop to 105 B per MRF row and 145 B per
+  noise row; a version 1/2 `.mrfg` cache is rebuilt on `--resume`. See
+  [Chunks](docs/resources.md#chunks) and
+  `notes/limited-memory/chunks/impl-io-1-streaming.md`.
+
 ### Resource estimate
 
 - **The report stage's memory model is refitted.** Its fixed block was too

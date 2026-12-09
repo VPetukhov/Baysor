@@ -5,6 +5,13 @@
 
 #include <gtest/gtest.h>
 
+#if defined(__linux__)
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/vfs.h>
+#include <unistd.h>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -22,9 +29,11 @@
 #include <numeric>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "baysor/data_loading/chunk_fits.h"
+#include "baysor/data_loading/chunk_io.h"
 #include "baysor/data_loading/chunks.h"
 #include "baysor/data_loading/components.h"
 #include "baysor/data_loading/data.h"
@@ -1064,7 +1073,7 @@ TEST(MrfChunks, ImageCacheHoldsTheBuildersGraphExactly) {
     ASSERT_GT(rows, 0);
     const double bytes_per_row = static_cast<double>(cache_bytes) / static_cast<double>(rows);
     EXPECT_LT(bytes_per_row, 55.0) << "cache bytes/row: " << bytes_per_row;
-    const std::int64_t plain_bytes = (rows + static_cast<std::int64_t>(phase1.size())) *
+    const std::int64_t plain_bytes = (rows + phase1.size()) *
             static_cast<std::int64_t>(sizeof(std::int64_t)) +
         edges * static_cast<std::int64_t>(sizeof(std::int32_t) + sizeof(double));
     EXPECT_LT(cache_bytes, plain_bytes) << "image " << cache_bytes << " vs plain " << plain_bytes;
@@ -1168,7 +1177,66 @@ TEST(MrfChunks, ProfileAndNoiseLogEveryIterationWithoutVerbose) {
               static_cast<std::size_t>(fit.chunks.front().iterations));
     EXPECT_NE(logs.find("MB read"), std::string::npos) << logs;
     EXPECT_NE(logs.find("GB read"), std::string::npos) << logs;
+    // The prefetch runs in the file mode and reports its wait in both loops.
+    EXPECT_NE(logs.find("prefetch wait"), std::string::npos) << logs;
 }
+
+#if defined(__linux__)
+TEST(ChunkIo, PrefetchWarmsThePageCache) {
+    TempDir dir("chunk_io_prefetch");
+    const std::string path = dir.file("warm.bin");
+    const std::size_t bytes = 8u << 20;
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(out) << path;
+        std::vector<char> data(bytes, 0x5a);
+        out.write(data.data(), static_cast<std::streamsize>(data.size()));
+    }
+#if defined(__linux__)
+    // tmpfs keeps every page resident (its pages are the page cache), so the
+    // drop and the warm-up cannot be observed there.
+    struct statfs fs {};
+    if (::statfs(dir.path.c_str(), &fs) == 0 && static_cast<long>(fs.f_type) == 0x01021994)
+        GTEST_SKIP() << "the temp directory is tmpfs, whose pages cannot be dropped";
+#endif
+    // Open for writing so that the file's dirty pages can be flushed before
+    // the drop (a read-only descriptor cannot fsync on every platform).
+    const int fd = ::open(path.c_str(), O_RDWR);
+    ASSERT_GE(fd, 0);
+    ASSERT_EQ(::fsync(fd), 0);
+    const std::size_t page = 4096;
+    auto resident_pages = [&]() {
+        void* map = ::mmap(nullptr, bytes, PROT_READ, MAP_SHARED, fd, 0);
+        EXPECT_NE(map, MAP_FAILED);
+        std::vector<unsigned char> flags((bytes + page - 1) / page);
+        const int rc = ::mincore(map, bytes, flags.data());
+        EXPECT_EQ(rc, 0);
+        std::int64_t resident = 0;
+        for (unsigned char value : flags) resident += value & 1u;
+        ::munmap(map, bytes);
+        return resident;
+    };
+    // Drop the file's pages, then ask the helper to warm it.
+    ASSERT_EQ(::posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED), 0);
+    const std::int64_t cold = resident_pages();
+    PageCachePrefetcher prefetcher;
+    prefetcher.start({path});
+    EXPECT_LT(prefetcher.wait(), 1.0) << "issuing the read requests must not block";
+    // WILLNEED starts the reads and returns; the kernel fills the cache in the
+    // background, so poll for the pages the helper asked for.
+    std::int64_t warm = 0;
+    for (int attempt = 0; attempt < 100 && warm < static_cast<std::int64_t>(bytes / page) / 2;
+         ++attempt) {
+        warm = resident_pages();
+        if (warm < static_cast<std::int64_t>(bytes / page) / 2)
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    ::close(fd);
+    EXPECT_GE(warm, static_cast<std::int64_t>(bytes / page) / 2)
+        << "prefetch warmed " << warm << " of " << (bytes / page) << " pages (cold " << cold
+        << ")";
+}
+#endif
 
 TEST(MrfChunks, IndependentModeMatchesARunOnEveryChunk) {
     TempDir dir("mrf_independent");
