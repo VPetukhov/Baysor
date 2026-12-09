@@ -566,7 +566,7 @@ TEST(CliDryRun, RejectsAMemoryLimitBelowAChunkStageBase) {
                                     "' --memory-limit 400M" + dry);
         EXPECT_NE(r.exit_code, 0) << dry;
         EXPECT_NE((r.out + r.err).find("smallest workable limit"), std::string::npos) << dry;
-        EXPECT_NE((r.out + r.err).find("NCV calibration"), std::string::npos) << dry;
+        EXPECT_NE((r.out + r.err).find("NCV fit"), std::string::npos) << dry;
     }
     EXPECT_FALSE(std::filesystem::exists(out_dir));
 }

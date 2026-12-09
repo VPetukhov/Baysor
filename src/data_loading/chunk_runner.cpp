@@ -870,15 +870,17 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     }
 
     // The shared NCV colour of the piece, projected for this chunk's core
-    // molecules with the piece's fixed model. This runs after the BMM loop for
-    // the same reason as in the monolith: the loop owns the position matrix
-    // and hands it back there, and today's NCV stage runs after that. The
-    // projection needs the positions and genes only when a model is present.
-    // The colours are streamed a block of molecules at a time and kept as the
-    // .seg's seven bytes per row.
+    // molecules with the piece's fixed model (`--ncv-method full`). This runs
+    // after the BMM loop for the same reason as in the monolith: the loop owns
+    // the position matrix and hands it back there, and today's NCV stage runs
+    // after that. The fast colours have already averaged the chunk's gene
+    // coordinates (above) and take the piece-wide Lab map later, so they skip
+    // this projection. The colours are streamed a block of molecules at a time
+    // and kept as the .seg's seven bytes per row.
     using NcvHex = std::array<char, 7>;
     std::vector<NcvHex> ncv_colors;
-    if (options.ncv && params.params.ncv && params.params.ncv->usable()) {
+    if (options.ncv && params.params.ncv && params.params.ncv->usable() &&
+        !params.params.ncv->fast) {
         stage.emplace("ncv projection", chunk.component, chunk.id, n);
         const auto t_ncv = clock_type::now();
         std::vector<std::int64_t> core_ids;

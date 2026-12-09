@@ -513,11 +513,11 @@ whole Xenium Prime ovarian slide, on the code after the step 1-5 chunk fixes:
 | initial cells (the piece's selected centres) | 0.50 GiB | 0.30 GiB | 33 B | – |
 | MRF profile fit | 0.30 GiB + 4.8 B/gene² | 0.20 GiB | 145 B | – |
 | NCV colour fit (the anchor block) | 0.30 GiB + 4.8 B/gene² | 0.50 GiB | 120 B | – |
-| NCV calibration of T (`--ncv-method fast`: the rows and the filtered graph of one chunk) | 0.30 GiB + 4.8 B/gene² | 0.50 GiB | 200 B | – |
+| NCV calibration of T (`--ncv-method fast`: the rows and the filtered graph of one chunk) | 0.40 GiB | 0.03 GiB | 132 B | – |
 | segmentation (load, NCV projection, BMM, `.seg` write) | 0.50 GiB | 0.35 GiB | 145 B | 9.0 kB |
 | NCV projection (the chunk's own colour pass) | 0.50 GiB | 0.15 GiB | 149 B | 5.5 kB |
-| NCV averaging (`--ncv-method fast`: the phase-1 edges re-read and the filtered graph rebuilt) | 0.30 GiB + 4.8 B/gene² | 0.50 GiB | 200 B | – |
-| NCV colours (the piece-wide Lab map and the `.seg` patch; rows = the largest chunk) | 0.50 GiB | 0.15 GiB | 12 B | – |
+| NCV averaging (`--ncv-method fast`: the phase-1 edges re-read and the filtered graph rebuilt) | 0.50 GiB | 0.02 GiB | 149 B | – |
+| NCV colours (the piece-wide Lab map and the `.seg` patch; rows = the largest chunk) | 0.45 GiB | – | 12 B | – |
 | `.seg` write | 0.50 GiB | 0.15 GiB | 84 B | 8.3 kB |
 | finalisation (cell stats, counts, polygons of one chunk) | 0.50 GiB | 0.15 GiB | 160 B | 4.0 kB |
 

@@ -2072,6 +2072,10 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     if (has_stability) ri.stability = &stability;
     if (has_clustering) ri.clustering = &clustering;
     if (has_manifold) ri.ncv_report = &ncv_report;
+    // The fast colours have no molecule UMAP: the NCV manifold section points
+    // to --ncv-method full, as in a monolith report.
+    ri.ncv_fast = !inputs.fits.empty() && inputs.fits.front().params.ncv &&
+                  inputs.fits.front().params.ncv->fast;
     ri.scale = inputs.scale > 0 ? inputs.scale
                                 : (!inputs.fits.empty() ? inputs.fits.front().params.scale : 0.0);
     ri.scale_std = inputs.scale_std;

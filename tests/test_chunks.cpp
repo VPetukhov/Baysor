@@ -1247,13 +1247,13 @@ TEST(ChunksPlanner, MemoryLimitDerivesTheRowAndCoreCaps) {
 
 // A limit below every stage's base cannot hold a chunk. The smallest workable
 // limit is the binding stage's base plus one row, and the error names that
-// stage (the NCV calibration's 0.50 GiB anchor-block floor at the default
-// model, the largest one-row linear cost of the NCV rows).
+// stage (the NCV fit's 0.50 GiB anchor-block base at the default model; the
+// fast colours' three NCV stages have smaller bases).
 TEST(ChunksPlanner, MinimumMemoryLimitIsTheBindingStagePlusOneRow) {
     const ChunkMinMemoryLimit minimum = chunk_min_memory_limit();
     ASSERT_NE(minimum.stage, nullptr);
     EXPECT_EQ(minimum.rows, 1);
-    EXPECT_STREQ(minimum.stage->stage, "NCV calibration");
+    EXPECT_STREQ(minimum.stage->stage, "NCV fit");
     // The floors of the model are fixed blocks measured on a small piece and do
     // not apply to the one-row chunk this asks about: the linear part decides.
     EXPECT_LE(static_cast<double>(minimum.bytes),
