@@ -189,6 +189,20 @@ bool mrf_fit_graph_matches_reference(const std::string& dir, const ChunkPhase1In
                                      const ChunkQuantiles& quantiles, bool second_graph,
                                      std::string* detail = nullptr);
 
+/// The bytes one chunk's EM data takes in the two modes the fill rule counts:
+/// `resident_bytes` when the fit keeps it across the iterations (what the
+/// budget spends) and `stream_bytes` when one iteration reads it from the
+/// files. They differ by the files' headers and by the in-memory form of the
+/// cache. Test-only: the residency tests choose their budgets from them.
+struct ChunkEmDataBytes {
+    std::int64_t resident_bytes = 0;
+    std::int64_t stream_bytes = 0;
+};
+/// The MRF fit's compact graph image, core flags and input (`.mrfg` + `.mrf`).
+ChunkEmDataBytes mrf_fit_data_bytes(const std::string& dir, int chunk_id);
+/// The noise fit's graph, distances and masks (`.nzg`).
+ChunkEmDataBytes noise_fit_data_bytes(const std::string& dir, int chunk_id);
+
 /// The fitted parameters of one chunk.
 struct ChunkFitChunk {
     int chunk_id = 0;
@@ -238,10 +252,13 @@ struct ChunkFitOptions {
     int noise_graphs_in_memory = -1;
     /// Bytes that must stay free for the rest of the fit when deciding.
     std::int64_t memory_reserve_bytes = 0;
-    /// The run's `--memory-limit` (0 = none). With a limit the automatic
-    /// in-memory/file decisions are made from the limit alone (`bytes +
-    /// reserve <= limit`), so the same plan chooses the same mode on every
-    /// machine; without one they use half of the memory available.
+    /// The run's `--memory-limit` (0 = none). With a limit the EM loops'
+    /// residency is the fill rule of chunks.h: the probabilities first, then
+    /// whole chunks' graphs and inputs (or `.nzg` caches), within `limit - 0.5
+    /// GiB - one streamed chunk`. It depends on the limit and the model alone,
+    /// so the same plan chooses the same residency on every machine; without a
+    /// limit the historical all-or-nothing fallback uses half of the memory
+    /// available.
     std::int64_t memory_limit_bytes = 0;
     /// Keep the E-step probability files after the fit (they are scratch).
     bool keep_probabilities = false;
@@ -277,6 +294,12 @@ struct ChunkComponentFit {
     /// The noise fit's graph and distances stayed resident across its
     /// iterations (otherwise one `.nzg` read per chunk per iteration).
     bool noise_graphs_in_memory = true;
+    /// The noise fit's residency under the fill rule: the budget the limit
+    /// left after one streamed chunk, how many chunks' `.nzg` caches stayed
+    /// resident and their bytes (with the resident posteriors).
+    std::int64_t noise_em_budget_bytes = 0;
+    int noise_resident_chunks = 0;
+    std::int64_t noise_resident_bytes = 0;
     std::int64_t n_molecules = 0;  ///< core molecules of the piece
     int n_cells_init = 0;          ///< the piece's
     /// The piece's parameters in the shared mode; empty in the independent
@@ -291,6 +314,10 @@ struct ChunkComponentFit {
     bool profile_probabilities_in_memory = true;
     bool profile_graphs_in_memory = true;
     int profile_iterations = 0;
+    /// The MRF fit's residency under the fill rule (see the noise fields).
+    std::int64_t profile_em_budget_bytes = 0;
+    int profile_resident_chunks = 0;
+    std::int64_t profile_resident_bytes = 0;
     /// The MRF EM's convergence trace (max probability difference and the
     /// fraction of molecules changed per iteration), for the HTML report.
     std::vector<double> profile_max_diffs;
@@ -374,14 +401,14 @@ void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkCompon
 /// left to remove_chunk_store(). Used when a run discards its scratch.
 void remove_chunk_fit_files(const std::string& dir);
 
-/// Whether a shared fit keeps its per-row intermediate (the posteriors, the
-/// MRF probabilities, a graph cache) in memory or in files. `mode` is the
-/// option: 1 always memory, 0 always files, -1 automatic. The automatic mode
-/// with a `memory_limit` follows the limit and the caller's model
-/// (`bytes + reserve <= memory_limit`) and ignores the host's free memory, so
-/// the same plan chooses the same mode on every machine; without a limit it
-/// keeps the resident data when it fits in half of what the machine has
-/// available. `budget_override` exists for the tests.
+/// Whether a fit without `--memory-limit` keeps its per-row intermediate (the
+/// posteriors, the MRF probabilities, a graph cache) in memory or in files.
+/// `mode` is the option: 1 always memory, 0 always files, -1 automatic. This is
+/// the fallback of a run with no limit (only `--chunk-size`): the automatic
+/// mode keeps the resident data when it fits in half of what the machine has
+/// available, so it is not deterministic across machines -- a run with
+/// `--memory-limit` uses the fill rule of chunks.h instead and depends on the
+/// plan and the limit alone. `budget_override` exists for the tests.
 bool decide_probabilities_in_memory(int mode, std::int64_t bytes, std::int64_t reserve,
                                     std::int64_t memory_limit,
                                     const MemoryBudget* budget_override = nullptr);

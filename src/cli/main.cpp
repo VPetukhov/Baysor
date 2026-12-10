@@ -668,6 +668,9 @@ static ChunkPreparation prepare_chunks(
         const std::string prior_line = chunk_prior_cells_summary(out.plan);
         if (!prior_line.empty()) spdlog::info("{}", prior_line);
         for (const auto& line : format_chunk_table(out.plan)) spdlog::info("{}", line);
+        for (const auto& line : format_chunk_em_residency(out.plan, opts.segmentation.n_clusters,
+                                                          opts.chunks.memory_limit))
+            spdlog::info("{}", line);
     }
     for (const auto& note : out.plan.notes) spdlog::warn("Chunk plan: {}", note);
     const MemoryBudget budget = query_memory_budget();
@@ -2647,8 +2650,11 @@ static int run_chunked_run(
         fit_opts.ncv_fast = opts.plotting.ncv_method == "fast";
         fit_opts.ncv_spatial_k = opts.plotting.gene_composition_neighborhood;
         fit_opts.ncv_graph_k = opts.segmentation.cluster_graph_k;
-        // The noise fit's own peak on the largest chunk stays free next to the
-        // probabilities of the whole piece.
+        // The noise fit's own peak on the largest chunk: the reserve of the
+        // historical in-memory/file fallback, which a run without a
+        // --memory-limit uses. With a limit the EM loops' residency is the fill
+        // rule of chunks.h (limit - 0.5 GiB - one streamed chunk), which
+        // reserves the fixed part itself.
         fit_opts.memory_reserve_bytes = chunk_stage_peak_bytes(chunk_stage_model("noise fit"),
                                                              largest_chunk);
         fit_opts.memory_limit_bytes = opts.chunks.memory_limit;
@@ -3181,6 +3187,9 @@ static int dry_run(
                 const std::string prior_line = chunk_prior_cells_summary(chunks.plan);
                 if (!prior_line.empty()) std::cout << prior_line << "\n";
                 for (const auto& line : format_chunk_table(chunks.plan)) std::cout << line << "\n";
+                for (const auto& line : format_chunk_em_residency(
+                         chunks.plan, opts.segmentation.n_clusters, opts.chunks.memory_limit))
+                    std::cout << line << "\n";
                 {
                     std::int64_t piece_cells = 0;
                     for (const auto& c : chunks.plan.chunks) piece_cells += c.predicted_cells_init;

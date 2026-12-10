@@ -539,6 +539,48 @@ traces the MRF fit at 2.02 GiB and the noise fit at 0.66 GiB against 2.68 and
 1.64 GiB predicted); see
 `notes/limited-memory/chunks/impl-io-1-streaming.md`.
 
+**What the two EM fits keep resident.** The noise fit and the MRF profile fit
+re-read the same chunk files on every iteration, so both keep as much of them
+in memory as `--memory-limit` allows and stream the rest. The budget they fill
+is
+
+    budget = limit - 0.5 GiB - W x the largest chunk
+
+where `W` is the loop's new model row, the **EM streamed chunk**: the working
+set one streamed chunk needs on top of whatever stays resident. The budget is
+filled, in this order, by the bytes saved per byte held:
+
+1. the MRF probabilities (one float per cluster and row) -- every resident byte
+   saves a read *and* a write per iteration;
+2. whole chunks' MRF graphs and inputs (the compact `.mrfg` image and the
+   `.mrf` input rows);
+3. the noise posteriors (2 B per row);
+4. whole chunks' noise `.nzg` caches.
+
+The two loops never hold their resident sets at the same time (the noise fit
+ends before the MRF fit starts), so each fills the whole budget. A class is
+kept whole or not at all -- the rest go to the per-chunk probability files --
+and a chunk that does not fit is skipped, not the end of the fill. The plan
+depends on the limit and the model alone, never on the host's free memory, so
+the same plan keeps the same data resident on every machine. The two new rows
+(fitted from the RSS traced during the iterations of the 25.1 M crop at two
+chunk sizes; see `notes/limited-memory/chunks/impl-io-2-residency.md`):
+
+| EM streamed chunk | W |
+|---|---:|
+| MRF fit: the `.mrfg` image, the core flags, the `.mrf` input, the probabilities and the E-step's 16-bit copy | 92 B |
+| noise fit: the `.nzg` cache (distances, masks, image), the two pdf rows, the updating ids and the posteriors | 76 B |
+
+Each fit's peak is then bounded by `limit - 0.5 GiB` plus the fixed state the
+stage holds anyway (the gene-pair block of the MRF start): the resident set is
+bounded by the budget by construction, so the limit still holds, and the
+`MRF fit`/`noise fit` rows above now describe the streamed working set.
+`--dry-run` prints the residency plan next to the chunk table, `fits.json`
+records each loop's budget, resident chunks and resident bytes, and the fit logs
+one line per loop. Without `--memory-limit` (only `--chunk-size`) there is no
+budget to fill and the historical fallback applies: a class stays whole when it
+fits in half of the host's available memory.
+
 The per-chunk stages are the ones that hold one chunk at a time. The piece-wide
 stages — the store, the piece's cell stats, count matrices, molecule table and
 polygons, the stitch, the merge of a split run and the HTML report — walk one
@@ -570,11 +612,11 @@ their row.
 The default limit is a fixed number so that two machines produce the same plan,
 and it leaves a 16 GB laptop about 9 GiB for the rest of the system;
 `baysor run` warns when the machine has less memory available than the limit.
-The automatic "keep the noise/MRF graph and the probabilities in memory or in
-files" decision follows the limit and this model alone when `--memory-limit` is
-set, so the same plan makes the same choice on every machine; only a run
-without a limit (`--chunk-size` alone) falls back to half of the machine's
-available memory. `--chunk-size` still overrides the core cap (the memory
+What the noise and MRF fits keep resident across their iterations follows the
+limit and this model alone when `--memory-limit` is set (the fill rule above),
+so the same plan makes the same choice on every machine; only a run without a
+limit (`--chunk-size` alone) falls back to half of the machine's available
+memory. `--chunk-size` still overrides the core cap (the memory
 limit's cap on core + halo stays in force). A limit below the largest stage
 floor cannot hold even a one-row chunk: `baysor run` and `baysor run --dry-run`
 stop with an error that names the smallest workable limit and the stage that
@@ -598,7 +640,10 @@ chunk  component  core molecules  halo molecules  initial cells  predicted peak 
  1  1  586,471  313,175  4,849  1.78 GiB  NCV fit
  2  1  472,481  464,686  5,051  1.78 GiB  NCV fit
  ...
-Piece-wide stages (chunk peak aside): store 2.50 GiB; report 1.24 GiB; stitch
+EM residency (the limit - 0.5 GiB - one streamed chunk budget fills, in order: MRF probabilities, MRF graphs and inputs, noise posteriors, `.nzg` caches):
+  MRF fit: budget 5.42 GiB (limit - 0.5 GiB - one streamed chunk: 92 B/row x 937,167 = 82.2 MiB); probabilities in memory (64.5 MiB); 5 of 5 chunk(s)' data resident (207 MiB); 0.00 B read and written per iteration.
+  noise fit: budget 5.43 GiB (limit - 0.5 GiB - one streamed chunk: 76 B/row x 937,167 = 67.9 MiB); posteriors in memory (8.07 MiB); 5 of 5 chunk(s)' data resident (197 MiB); 0.00 B read per iteration.
+Piece-wide stages (chunk peak aside): store 2.50 GiB; report 1.69 GiB; stitch
   933 MiB; cell stats 1.07 GiB; count matrices 1.82 GiB; molecule table
   1.62 GiB; polygons 1.73 GiB; merge: pieces 1.82 GiB (binding: store).
 ```
@@ -745,11 +790,12 @@ in the cap and every chunk keeps at least 40 % of its target (the
   not a rebuild of the compact graph (the builder visits every edge three
   times; on the 25.1 M crop it took 10.7 s of every 13.9 s iteration). The
   fit reads that file per chunk, or keeps the caches resident for the whole
-  fit; the choice is the same decision as the probabilities', against
-  `--memory-limit` and half of the available memory. The probabilities are one
-  16-bit signal posterior per molecule (2 B per row; the noise posterior is
-  its complement), kept in memory when they fit next to one chunk and
-  otherwise in one file per chunk. The result is the same either way: the fit
+  fit: the fill rule of [chunks](resources.md#chunks) keeps the posteriors
+  first and then as many whole chunks' caches as the budget allows, and reads
+  the rest. The probabilities are one 16-bit signal posterior per molecule
+  (2 B per row; the noise posterior is its complement), kept in memory or in
+  one file per chunk with the same rule. The result is the same either way: the
+  fit
   does not depend on the thread count (the sums are accumulated chunk by chunk
   in a fixed order) nor on the input row order, and the 16-bit posteriors move
   the fitted parameters by less than 1e-4 relative. A piece that fits one
@@ -762,10 +808,11 @@ in the cap and every chunk keeps at least 40 % of its target (the
   loads its filtered graph (`chunk-<id>.mrfg`), genes, confidences and
   probabilities, runs today's synchronous E-step with the piece's profiles,
   adds its core molecules to the profile sums and the stop-rule counts, and
-  writes its probabilities back. The graph and input of every chunk stay
-  resident across the iterations when they fit next to the stage's peak within
-  `--memory-limit`; otherwise each iteration reads the `.mrfg` and `.mrf`
-  files once. The `.mrfg` file (version 3) holds the fit's compact graph as
+  writes its probabilities back. The probabilities, and then whole chunks'
+  graphs and inputs, stay resident across the iterations under the fill rule of
+  [chunks](resources.md#chunks); each iteration reads the `.mrfg` and `.mrf`
+  files of the chunks that did not fit once. The `.mrfg` file (version 3) holds
+  the fit's compact graph as
   its byte image -- the builder's records, entry words and weight slots,
   ~39 B per row -- next to the core flags. Reading it is one read per array
   straight into the graph's own vectors (no half list is expanded and no
@@ -776,9 +823,9 @@ in the cap and every chunk keeps at least 40 % of its target (the
   chunk's files on a helper thread (`posix_fadvise(WILLNEED)`/`readahead`)
   while the current one computes.
   The global M-step and the quantile stop rule then give the next profile. The
-  probabilities stay in memory when they fit next to one chunk and otherwise
-  live in one `chunk-<id>.mrfprobs` file per chunk; both paths give the same
-  result, and neither the thread count nor the chunk order changes it. The
+  probabilities stay in memory under the fill rule and otherwise live in one
+  `chunk-<id>.mrfprobs` file per chunk; both paths give the same result, and
+  neither the thread count nor the chunk order changes it. The
   fitted profiles of every E-step are written as the piece's trajectory in
   `global-params-<piece>.json` for the chunk runs to replay; a piece that fits
   one chunk reproduces the monolith's trajectory and labels bitwise. With
@@ -875,15 +922,13 @@ in the cap and every chunk keeps at least 40 % of its target (the
   neighbour search) in phase 1, and one chunk's `.nzg` graph and distances in
   the EM. The noise probabilities of all chunks are 2 bytes per stored row
   (one 16-bit signal posterior); the MRF probabilities are one float per
-  cluster and row. They are
-  read from and written to files instead when they do not fit next to the
-  noise stage's peak on the largest chunk within `--memory-limit`, or within
-  half of the memory the machine has available. The MRF fit makes the same
-  decision for the filtered graphs and inputs: resident when they fit next to
-  the stage's peak, otherwise one sequential read of each chunk's `.mrfg` and
-  `.mrf` per iteration into buffers that are reused (and prefetched while the
-  previous chunk computes), so the streamed working set is the chunk itself,
-  not a refreshed copy of it. The gene-pair matrix of the ICA start is the piece's
+  cluster and row. They are kept resident, and read from and written to files
+  instead, by the fill rule of [chunks](resources.md#chunks): the budget
+  `limit - 0.5 GiB - W x the largest chunk` takes the probabilities first and
+  then whole chunks' data. A streamed chunk is one sequential read of its
+  `.mrfg` and `.mrf` (or `.nzg`) per iteration into buffers that are reused
+  and prefetched while the previous chunk computes, so its working set is the
+  chunk itself, not a refreshed copy of it. The gene-pair matrix of the ICA start is the piece's
   matrix in the memory of the monolith (dense up to 3000 genes, sparse above);
   the trajectory of the EM is four clusters x genes per E-step (tens of
   megabytes on the validation slides).

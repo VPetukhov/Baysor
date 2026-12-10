@@ -89,6 +89,10 @@ public:
     /// resident or its probabilities are in memory): the fit's prefetch of the
     /// next streamed block warms them while this one computes.
     virtual std::vector<std::string> prefetch_paths() const { return {}; }
+    /// The block's graph and distances stay in memory across the iterations
+    /// (the fill rule kept it resident, or the caller owns the arrays): load()
+    /// reads nothing and the fit keeps no streamed buffers for it.
+    virtual bool resident() const { return false; }
 
     /// k-th neighbour distance of every molecule, valid after load().
     virtual const std::vector<double>& distances() const = 0;
@@ -119,6 +123,7 @@ public:
     }
     void load(NoiseLoadBuffers*) override {}
     void release() override {}
+    bool resident() const override { return true; }
     const std::vector<double>& distances() const override { return *distances_; }
     const MoleculeGraph<IdxT>& graph() const override { return *graph_; }
     const std::vector<double>* min_confidence() const override { return min_confidence_; }

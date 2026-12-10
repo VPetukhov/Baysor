@@ -250,13 +250,19 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
     std::vector<double> pdf1, pdf2;
     std::vector<IdxT> updating_ids;
     // The streamed reads' buffers: one set for the whole fit, sized once to
-    // the largest block. A resident block ignores it.
+    // the largest streamed block. A resident block ignores it, so a fit with
+    // everything resident allocates none.
     NoiseLoadBuffers load_buffers;
     std::int64_t largest_block = 0;
-    for (const auto* block : blocks)
+    bool any_streamed = false;
+    for (const auto* block : blocks) {
         largest_block = std::max(largest_block, block->n_molecules());
-    load_buffers.distances.resize(static_cast<std::size_t>(largest_block));
-    load_buffers.core.resize(static_cast<std::size_t>(largest_block));
+        any_streamed = any_streamed || !block->resident();
+    }
+    if (any_streamed) {
+        load_buffers.distances.resize(static_cast<std::size_t>(largest_block));
+        load_buffers.core.resize(static_cast<std::size_t>(largest_block));
+    }
     // Warm the next streamed block's files on a helper thread while this one
     // computes (see data_loading/chunk_io.h).
     PageCachePrefetcher prefetcher;

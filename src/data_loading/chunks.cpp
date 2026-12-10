@@ -2892,6 +2892,191 @@ const ChunkStageModel& chunk_stage_model(const std::string& stage) {
     throw std::invalid_argument("chunk memory model: no stage '" + stage + "'");
 }
 
+const ChunkEmStreamModel& chunk_em_stream_model(const std::string& stage) {
+    for (const auto& model : kChunkEmStreamModels) {
+        if (stage == model.stage) return model;
+    }
+    throw std::invalid_argument("chunk memory model: no EM streamed chunk '" + stage + "'");
+}
+
+ChunkEmLoopResidency plan_chunk_em_residency(
+    std::int64_t memory_limit_bytes, const ChunkEmStreamModel& stream,
+    std::int64_t largest_rows, std::int64_t probabilities_bytes,
+    const std::vector<std::int64_t>& chunk_resident_bytes,
+    const std::vector<std::int64_t>& chunk_stream_bytes, int probabilities_mode,
+    int chunks_mode) {
+    ChunkEmLoopResidency out;
+    out.limit_bytes = std::max<std::int64_t>(0, memory_limit_bytes);
+    out.probabilities_bytes = std::max<std::int64_t>(0, probabilities_bytes);
+    out.streamed_bytes = static_cast<std::int64_t>(std::llround(
+        stream.bytes_per_row * static_cast<double>(std::max<std::int64_t>(0, largest_rows))));
+    out.chunk_resident.assign(chunk_resident_bytes.size(), 0);
+    for (std::size_t c = 0; c < chunk_resident_bytes.size(); ++c) {
+        out.chunk_bytes += std::max<std::int64_t>(0, chunk_resident_bytes[c]);
+        out.chunk_stream_bytes += std::max<std::int64_t>(
+            0, c < chunk_stream_bytes.size() ? chunk_stream_bytes[c] : chunk_resident_bytes[c]);
+    }
+    // A negative or absent limit has no budget: the caller's fallback decides.
+    // The classes are reported as streamed (the fallback may keep them).
+    if (memory_limit_bytes <= 0) {
+        out.streamed_read_bytes = out.probabilities_bytes + out.chunk_stream_bytes;
+        return out;
+    }
+    out.planned = true;
+    out.budget_bytes = std::max<std::int64_t>(
+        0, memory_limit_bytes - kChunkEmResidencyReserve - out.streamed_bytes);
+    std::int64_t used = 0;
+    // 1. The probabilities: each resident byte saves a read and a write.
+    out.probabilities_resident = probabilities_mode == 1;
+    if (probabilities_mode != 1 && probabilities_mode != 0 &&
+        out.probabilities_bytes <= out.budget_bytes) {
+        out.probabilities_resident = true;
+    }
+    if (out.probabilities_resident) used += out.probabilities_bytes;
+    // 2./4. The whole chunks, in the fit's order (ascending chunk id): one that
+    // does not fit is skipped and the smaller ones after it are still tried.
+    if (chunks_mode == 1) {
+        std::fill(out.chunk_resident.begin(), out.chunk_resident.end(), 1);
+        used += out.chunk_bytes;
+    } else if (chunks_mode != 0) {
+        for (std::size_t c = 0; c < chunk_resident_bytes.size(); ++c) {
+            const std::int64_t bytes = std::max<std::int64_t>(0, chunk_resident_bytes[c]);
+            if (bytes == 0 || used + bytes > out.budget_bytes) continue;
+            out.chunk_resident[c] = 1;
+            used += bytes;
+        }
+    }
+    out.resident_bytes = used;
+    for (std::size_t c = 0; c < chunk_resident_bytes.size(); ++c) {
+        if (out.chunk_resident[c]) {
+            ++out.resident_chunks;
+        } else {
+            out.streamed_read_bytes += std::max<std::int64_t>(
+                0, c < chunk_stream_bytes.size() ? chunk_stream_bytes[c]
+                                                 : chunk_resident_bytes[c]);
+        }
+    }
+    if (!out.probabilities_resident) out.streamed_read_bytes += out.probabilities_bytes;
+    return out;
+}
+
+namespace {
+
+// The EM files' bytes per (core + halo) row the dry run estimates the residency
+// with, before the fits write the files: the `.mrfg` image with its core flags
+// (measured 38.3 B/row for the graph and 1 for the flags on the 25.1 M crop),
+// the `.mrf` input (12: a gene id and a confidence), the noise cache `.nzg`
+// (48.9 measured) and the probabilities (4 B per MRF cluster per row; 2 B per
+// noise row).
+constexpr double kEmMrfGraphBytesPerRow = 39.3;
+constexpr double kEmMrfInputBytesPerRow = 12.0;
+constexpr double kEmNoiseCacheBytesPerRow = 48.9;
+constexpr std::int64_t kEmMrfProbabilityBytesPerCluster = 4;
+constexpr std::int64_t kEmNoisePosteriorBytesPerRow = 2;
+
+}  // namespace
+
+ChunkEmResidencyPlan chunk_em_residency_plan(const ChunkPlan& plan, int component,
+                                             int n_clusters, std::int64_t memory_limit_bytes) {
+    ChunkEmResidencyPlan out;
+    if (n_clusters < 1) n_clusters = 1;
+    std::vector<std::int64_t> mrf_bytes;
+    std::vector<std::int64_t> mrf_stream;
+    std::vector<std::int64_t> noise_bytes;
+    std::vector<std::int64_t> noise_stream;
+    mrf_bytes.reserve(plan.chunks.size());
+    mrf_stream.reserve(plan.chunks.size());
+    noise_bytes.reserve(plan.chunks.size());
+    noise_stream.reserve(plan.chunks.size());
+    for (const auto& chunk : plan.chunks) {
+        if (component != 0 && chunk.component != component) continue;
+        const std::int64_t rows = chunk.core_molecules + chunk.halo_molecules;
+        out.largest_rows = std::max(out.largest_rows, rows);
+        out.total_rows += rows;
+        mrf_bytes.push_back(static_cast<std::int64_t>(std::llround(
+            kEmMrfGraphBytesPerRow * static_cast<double>(rows))) +
+                            static_cast<std::int64_t>(std::llround(
+                                kEmMrfInputBytesPerRow * static_cast<double>(rows))));
+        mrf_stream.push_back(static_cast<std::int64_t>(std::llround(
+            kEmMrfGraphBytesPerRow * static_cast<double>(rows))) +
+                             static_cast<std::int64_t>(std::llround(
+                                 kEmMrfInputBytesPerRow * static_cast<double>(rows))));
+        noise_bytes.push_back(static_cast<std::int64_t>(std::llround(
+            kEmNoiseCacheBytesPerRow * static_cast<double>(rows))));
+        noise_stream.push_back(static_cast<std::int64_t>(std::llround(
+            kEmNoiseCacheBytesPerRow * static_cast<double>(rows))));
+    }
+    out.probabilities_bytes = out.total_rows * n_clusters * kEmMrfProbabilityBytesPerCluster;
+    const std::int64_t noise_probabilities = out.total_rows * kEmNoisePosteriorBytesPerRow;
+    out.mrf = plan_chunk_em_residency(memory_limit_bytes,
+                                      chunk_em_stream_model("EM streamed chunk (MRF)"),
+                                      out.largest_rows, out.probabilities_bytes, mrf_bytes,
+                                      mrf_stream);
+    out.noise = plan_chunk_em_residency(memory_limit_bytes,
+                                        chunk_em_stream_model("EM streamed chunk (noise)"),
+                                        out.largest_rows, noise_probabilities, noise_bytes,
+                                        noise_stream);
+    return out;
+}
+
+namespace {
+
+std::string describe_em_residency(const char* loop, const char* stream_stage,
+                                  const ChunkEmLoopResidency& r, std::int64_t largest_rows,
+                                  const char* probabilities_name, bool writes) {
+    const ChunkEmStreamModel& stream = chunk_em_stream_model(stream_stage);
+    std::ostringstream out;
+    const std::size_t chunks = r.chunk_resident.size();
+    const std::int64_t chunk_part =
+        r.resident_bytes - (r.probabilities_resident ? r.probabilities_bytes : 0);
+    out << loop << ": budget " << format_bytes(static_cast<double>(r.budget_bytes))
+        << " (limit - 0.5 GiB - one streamed chunk: "
+        << static_cast<int>(std::llround(stream.bytes_per_row)) << " B/row x "
+        << format_count(largest_rows) << " = "
+        << format_bytes(static_cast<double>(r.streamed_bytes)) << "); " << probabilities_name
+        << ' ' << (r.probabilities_resident ? "in memory" : "in files") << " ("
+        << format_bytes(static_cast<double>(r.probabilities_bytes)) << "); "
+        << r.resident_chunks << " of " << chunks << " chunk(s)' data resident ("
+        << format_bytes(static_cast<double>(chunk_part)) << "); "
+        << format_bytes(static_cast<double>(r.streamed_read_bytes)) << " read"
+        << (writes ? " and written" : "") << " per iteration.";
+    return out.str();
+}
+
+}  // namespace
+
+std::vector<std::string> format_chunk_em_residency(const ChunkPlan& plan, int n_clusters,
+                                                   std::int64_t memory_limit_bytes) {
+    std::vector<std::string> lines;
+    if (memory_limit_bytes <= 0 || plan.chunks.empty()) return lines;
+    std::vector<int> components;
+    for (const auto& chunk : plan.chunks) {
+        if (std::find(components.begin(), components.end(), chunk.component) == components.end())
+            components.push_back(chunk.component);
+    }
+    std::sort(components.begin(), components.end());
+    lines.push_back(
+        "EM residency (the limit - 0.5 GiB - one streamed chunk budget fills, in order: MRF "
+        "probabilities, MRF graphs and inputs, noise posteriors, `.nzg` caches):");
+    for (int component : components) {
+        const ChunkEmResidencyPlan residency =
+            chunk_em_residency_plan(plan, component, n_clusters, memory_limit_bytes);
+        if (!residency.mrf.planned) continue;
+        const std::string prefix = components.size() > 1
+            ? "piece " + std::to_string(component) + ", "
+            : std::string();
+        lines.push_back("  " + prefix +
+                        describe_em_residency("MRF fit", "EM streamed chunk (MRF)",
+                                              residency.mrf, residency.largest_rows,
+                                              "probabilities", /*writes=*/true));
+        lines.push_back("  " + prefix +
+                        describe_em_residency("noise fit", "EM streamed chunk (noise)",
+                                              residency.noise, residency.largest_rows,
+                                              "posteriors", /*writes=*/false));
+    }
+    return lines;
+}
+
 const ChunkStageModel& chunk_peak_stage(std::int64_t rows, std::int64_t cells, int dims,
                                         std::int64_t n_genes) {
     const ChunkStageModel* top = nullptr;

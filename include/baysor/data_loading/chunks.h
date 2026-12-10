@@ -224,6 +224,112 @@ const PieceWideStageModel& piece_wide_stage_model(const std::string& stage);
 /// `kPieceWideStageModels`.
 std::int64_t report_sample_row_budget(double memory_limit_bytes, std::int64_t cells,
                                       std::int64_t n_genes = 0);
+// ============================================================================
+// The EM loops' residency: the fill rule
+// ============================================================================
+//
+// The noise fit and the MRF profile fit re-read the same chunk files on every
+// EM iteration. Instead of one all-or-nothing decision per data class (all of
+// a class in memory or all of it in files), the loops keep as much resident as
+// the memory limit allows and stream the rest:
+//
+//     budget = limit - kChunkEmResidencyReserve - W x the largest chunk
+//
+// where W is the loop's "EM streamed chunk" model row below: the working set
+// one streamed chunk needs on top of the resident set. The budget is filled in
+// this order, by the bytes saved per byte held:
+//   1. the MRF probabilities (each resident byte saves a read and a write);
+//   2. whole chunks' MRF graphs and inputs;
+//   3. the noise posteriors;
+//   4. whole chunks' `.nzg` noise caches.
+// The two loops never hold their resident sets at the same time (the noise fit
+// ends before the MRF fit starts), so each fills the whole budget; 1-2 and 3-4
+// are therefore the two loops' orders. A chunk's data is kept whole or not at
+// all, and the chunks are visited in the fit's own order (ascending chunk id),
+// so the plan depends on the limit and the model alone -- never on the host's
+// free memory -- and two runs of the same plan choose the same residency on
+// every machine.
+
+/// The streamed working set of one EM loop: the bytes one streamed chunk needs
+/// on top of what the loop keeps resident, per row of the largest chunk (core
+/// plus halo rows).
+///
+/// The rows are fitted to the RSS traced during the EM iterations (not to the
+/// stage peaks, which include the one-time gene-pair block):
+/// - MRF chunk: the `.mrfg` image read into the graph's own arrays (38 B), the
+///   core flags (1), the `.mrf` input (12), the probabilities (16 for four
+///   clusters) and the E-step's 16-bit neighbour copy (16);
+/// - noise chunk: the `.nzg` cache (49: distances 8, the core and prior bits 2,
+///   the image 39), the two pdf rows (16), the updating ids (4) and the
+///   streamed posteriors (2).
+/// See notes/limited-memory/chunks/impl-io-2-residency.md for the fits.
+struct ChunkEmStreamModel {
+    const char* stage;
+    double bytes_per_row;
+};
+inline constexpr std::array<ChunkEmStreamModel, 2> kChunkEmStreamModels = {{
+    {"EM streamed chunk (MRF)", 92.0},
+    {"EM streamed chunk (noise)", 76.0},
+}};
+
+/// The model of the named EM loop's streamed chunk (std::invalid_argument for
+/// an unknown name).
+const ChunkEmStreamModel& chunk_em_stream_model(const std::string& stage);
+
+/// The fixed part of the fits the fill rule keeps free on top of the streamed
+/// chunk: the process's base state and the loop's own scratch (the same 0.5 GiB
+/// the stage model's floors carry; measured 0.2-0.4 GiB during the iterations).
+inline constexpr std::int64_t kChunkEmResidencyReserve = std::int64_t{512} << 20;
+
+/// One EM loop's residency across its iterations.
+struct ChunkEmLoopResidency {
+    /// A plan exists: the fit has a --memory-limit (or the fallback decided).
+    bool planned = false;
+    /// The --memory-limit the plan was made for (0: no limit).
+    std::int64_t limit_bytes = 0;
+    /// What the resident set may take: limit - reserve - streamed, >= 0.
+    std::int64_t budget_bytes = 0;
+    /// W x the largest chunk: the working set one streamed chunk needs.
+    std::int64_t streamed_bytes = 0;
+    /// The bytes the probabilities take when resident.
+    std::int64_t probabilities_bytes = 0;
+    bool probabilities_resident = false;
+    /// The bytes all the chunks' data takes when resident (the sum of
+    /// `chunk_resident_bytes`) and when streamed (the sum of the files read).
+    std::int64_t chunk_bytes = 0;
+    std::int64_t chunk_stream_bytes = 0;
+    /// Per chunk, in the caller's order: its data (graph and input, or the
+    /// `.nzg` cache) stays resident across the iterations.
+    std::vector<char> chunk_resident;
+    /// The bytes of the resident set: the probabilities plus the chunks.
+    std::int64_t resident_bytes = 0;
+    /// The bytes one iteration reads: the non-resident probabilities and
+    /// chunks (what the loop reads from disk per pass).
+    std::int64_t streamed_read_bytes = 0;
+    /// How many chunks are resident.
+    int resident_chunks = 0;
+};
+
+/// The fill rule for one EM loop. `stream` is the loop's streamed-chunk row,
+/// `largest_rows` the largest chunk's core + halo rows, `probabilities_bytes`
+/// the loop's probabilities (the MRF floats, or the noise posteriors),
+/// `chunk_resident_bytes` the bytes each chunk's data takes when resident and
+/// `chunk_stream_bytes` what one iteration reads of it from the files (the
+/// same size; they differ by the files' headers and by the in-memory form of
+/// the cache). The probabilities go resident when they fit in the budget; then
+/// the chunks are visited in order and each one is kept when it still fits (a
+/// chunk that does not fit is skipped, not the rest of the list).
+/// `probabilities_mode` and `chunks_mode` force a class in memory (1) or into
+/// files (0) after the plan; -1 keeps the fill's answer. With
+/// `memory_limit_bytes <= 0` there is no budget: nothing is planned
+/// (`planned == false`) and the caller applies its own fallback.
+ChunkEmLoopResidency plan_chunk_em_residency(
+    std::int64_t memory_limit_bytes, const ChunkEmStreamModel& stream,
+    std::int64_t largest_rows, std::int64_t probabilities_bytes,
+    const std::vector<std::int64_t>& chunk_resident_bytes,
+    const std::vector<std::int64_t>& chunk_stream_bytes, int probabilities_mode = -1,
+    int chunks_mode = -1);
+
 /// The halo reserve of the core cap: the planner aims a chunk's core at
 /// `row_cap / (1 + kChunkHaloReserve)`. 0.20 covers the largest bin-level halo
 /// measured on the study slides (28 %) at the default target 0.9
@@ -975,6 +1081,25 @@ std::vector<std::string> format_chunk_table(const ChunkPlan& plan);
 /// of `sample_rows` rows, with the binding one named.
 std::string chunk_piece_wide_summary(std::int64_t core_molecules, std::int64_t cells,
                                      std::int64_t sample_rows, std::int64_t n_genes = 0);
+/// The dry run's residency plan of one chunked piece: the same fill rule, with
+/// the EM files' bytes per row from the model because the files do not exist
+/// yet. `component` selects a tissue piece (0: every chunk of the plan).
+/// `n_clusters` sizes the MRF probabilities. Empty when there is no limit.
+struct ChunkEmResidencyPlan {
+    std::int64_t largest_rows = 0;
+    std::int64_t total_rows = 0;
+    std::int64_t probabilities_bytes = 0;  ///< the MRF probabilities
+    ChunkEmLoopResidency mrf;
+    ChunkEmLoopResidency noise;
+};
+ChunkEmResidencyPlan chunk_em_residency_plan(const ChunkPlan& plan, int component,
+                                             int n_clusters, std::int64_t memory_limit_bytes);
+
+/// The dry run's lines for the plan's pieces: one line per EM loop and piece
+/// (empty without a limit).
+std::vector<std::string> format_chunk_em_residency(const ChunkPlan& plan, int n_clusters,
+                                                   std::int64_t memory_limit_bytes);
+
 /// A one-line summary ("78 chunks for 1.08e9 molecules, 8.0-16.0M per core...").
 std::string chunk_summary(const ChunkPlan& plan);
 /// The chunk block of components.json (empty when the plan has no chunks).

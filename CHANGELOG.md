@@ -4,6 +4,30 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ## [Unreleased]
 
+### Chunks of a large tissue piece: the EM loops keep what fits in memory
+
+- **The noise and MRF EM loops now keep as much of their chunk data resident as
+  `--memory-limit` allows instead of the all-or-nothing rule.** The old rule
+  kept a whole class (all the MRF probabilities, or all the graphs and inputs)
+  in memory only when it fit next to the stage's peak and within a quarter of
+  the limit; on a 32 GiB kidney run that meant the 16.6 GiB of MRF
+  probabilities went to files and were rewritten every iteration (1.76 TB of
+  writes, 78 % of the run's writes). The loops now fill
+  `budget = limit - 0.5 GiB - W x the largest chunk`, with `W` the new fitted
+  "EM streamed chunk" model row (92 B per MRF row, 76 B per noise row), in the
+  order MRF probabilities, whole chunks' MRF graphs and inputs, noise
+  posteriors, whole chunks' `.nzg` caches. The two fits never hold their
+  resident sets at the same time, so each fills the whole budget; a class is
+  kept whole or not at all and a chunk that does not fit is skipped. The plan
+  depends on the limit and the model alone (not on the host's free memory), so
+  two runs of the same plan keep the same data resident. `fits.json` records
+  each loop's budget, resident chunks and resident bytes next to the
+  per-iteration bytes, and `--dry-run` prints the residency plan next to the
+  chunk table. Results stay byte-identical (all-resident, partial and files
+  modes; see `notes/limited-memory/chunks/impl-io-2-residency.md`). A run
+  without `--memory-limit` keeps the old fallback (half of the machine's
+  available memory).
+
 ### Chunks of a large tissue piece: cheaper EM streaming
 
 - **The MRF and noise EM loops stream their chunk files cheaply.** The
