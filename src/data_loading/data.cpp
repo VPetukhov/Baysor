@@ -45,15 +45,6 @@ void check_molecule_limit(std::size_t n) {
     check_molecule_count(static_cast<std::int64_t>(n));
 }
 
-/// Get file extension, lowercased
-std::string file_extension(const std::string& path) {
-    auto dot = path.rfind('.');
-    if (dot == std::string::npos) return "";
-    std::string ext = path.substr(dot + 1);
-    std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
-    return ext;
-}
-
 /// Compression of a tabular input file. `.csv.gz` / `.tsv.gz` (and the same
 /// with `.zst`) are decompressed with Arrow's streaming codec; everything else
 /// is read directly. This fixes the Xenium-manifest fallback to
@@ -71,20 +62,10 @@ struct InputFormat {
 
 InputFormat input_format(const std::string& path) {
     InputFormat f;
-    std::string lower = path;
-    std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
-    auto strip_suffix = [&](const char* suffix, InputCompression kind) {
-        const std::size_t n = std::char_traits<char>::length(suffix);
-        if (lower.size() > n && lower.compare(lower.size() - n, n, suffix) == 0) {
-            f.compression = kind;
-            lower = lower.substr(0, lower.size() - n);
-            return true;
-        }
-        return false;
-    };
-    if (!strip_suffix(".gz", InputCompression::Gzip)) {
-        strip_suffix(".zst", InputCompression::Zstd);
-    }
+    std::string lower = to_lower(path);
+    if (ends_with(lower, ".gz")) f.compression = InputCompression::Gzip;
+    else if (ends_with(lower, ".zst")) f.compression = InputCompression::Zstd;
+    if (f.compression != InputCompression::None) lower.erase(lower.rfind('.'));
     f.extension = file_extension(lower);
     if (f.parquet() && f.compression != InputCompression::None) {
         throw std::runtime_error(
