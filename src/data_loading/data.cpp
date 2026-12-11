@@ -56,6 +56,12 @@ struct InputFormat {
     std::string extension;  ///< csv, tsv, parquet, pq (after stripping .gz/.zst)
     InputCompression compression = InputCompression::None;
     bool parquet() const { return extension == "parquet" || extension == "pq"; }
+    /// Comma-separated, or tab-separated for `.tsv`.
+    arrow::csv::ParseOptions parse_options() const {
+        auto options = arrow::csv::ParseOptions::Defaults();
+        if (extension == "tsv") options.delimiter = '\t';
+        return options;
+    }
 };
 
 /// The format of a tabular input from its extension. Throws for anything
@@ -123,14 +129,14 @@ std::shared_ptr<arrow::io::InputStream> open_input_stream(const std::string& pat
 /// once `drain`ed: Arrow's read-ahead of a file reader would still be
 /// reading the file it closes.
 arrow::Result<std::shared_ptr<arrow::csv::StreamingReader>> probe_csv(
-    const std::string& path, InputCompression compression, const arrow::csv::ReadOptions& read_options,
+    const std::string& path, const InputFormat& fmt, const arrow::csv::ReadOptions& read_options,
     const arrow::csv::ConvertOptions& convert_options) {
-    auto input = open_input_stream(path, compression);
+    auto input = open_input_stream(path, fmt.compression);
     auto first_block = arrow_unwrap(input->Read(static_cast<int64_t>(read_options.block_size) + 1));
     ARROW_CHECK_OK(input->Close());
     return arrow::csv::StreamingReader::Make(
         arrow::io::default_io_context(), std::make_shared<arrow::io::BufferReader>(first_block),
-        read_options, arrow::csv::ParseOptions::Defaults(), convert_options);
+        read_options, fmt.parse_options(), convert_options);
 }
 
 /// Read a probe to its end (the rest of its one block; errors of the cut
@@ -141,15 +147,13 @@ void drain(arrow::RecordBatchReader& reader) {
 }
 
 /// Read a CSV file into an Arrow Table
-std::shared_ptr<arrow::Table> read_csv_arrow(const std::string& path, InputCompression compression) {
-    auto input = open_input_stream(path, compression);
-    auto read_options = arrow::csv::ReadOptions::Defaults();
-    auto parse_options = arrow::csv::ParseOptions::Defaults();
-    auto convert_options = arrow::csv::ConvertOptions::Defaults();
+std::shared_ptr<arrow::Table> read_csv_arrow(const std::string& path, const InputFormat& fmt) {
+    auto input = open_input_stream(path, fmt.compression);
     // Let Arrow auto-detect types
     auto reader = arrow_unwrap(
-        arrow::csv::TableReader::Make(arrow::io::default_io_context(),
-                                       input, read_options, parse_options, convert_options));
+        arrow::csv::TableReader::Make(arrow::io::default_io_context(), input,
+                                       arrow::csv::ReadOptions::Defaults(), fmt.parse_options(),
+                                       arrow::csv::ConvertOptions::Defaults()));
     return arrow_unwrap(reader->Read());
 }
 
@@ -167,7 +171,7 @@ std::shared_ptr<arrow::Table> read_parquet_arrow(const std::string& path) {
 /// Read a tabular file (detect format by extension, transparently gunzip `.gz`)
 std::shared_ptr<arrow::Table> read_table(const std::string& path) {
     const InputFormat fmt = input_format(path);
-    return fmt.parquet() ? read_parquet_arrow(path) : read_csv_arrow(path, fmt.compression);
+    return fmt.parquet() ? read_parquet_arrow(path) : read_csv_arrow(path, fmt);
 }
 
 int find_column_index(const std::shared_ptr<arrow::Schema>& schema, const std::string& name) {
@@ -1106,7 +1110,7 @@ std::vector<TableColumn> peek_table_columns(const std::string& path) {
     } else {
         auto read_options = arrow::csv::ReadOptions::Defaults();
         read_options.block_size = 1 << 20;
-        auto probe = arrow_unwrap(probe_csv(path, fmt.compression, read_options,
+        auto probe = arrow_unwrap(probe_csv(path, fmt, read_options,
                                             arrow::csv::ConvertOptions::Defaults()));
         schema = probe->schema();
         drain(*probe);
@@ -1135,7 +1139,7 @@ bool column_sample_has_fraction(const std::string& path, const std::string& colu
         auto convert = arrow::csv::ConvertOptions::Defaults();
         convert.include_columns = {column};
         convert.column_types[column] = arrow::utf8();
-        stream = arrow_unwrap(probe_csv(path, fmt.compression, read, convert));
+        stream = arrow_unwrap(probe_csv(path, fmt, read, convert));
     }
     std::shared_ptr<arrow::RecordBatch> batch;
     ARROW_CHECK_OK(stream->ReadNext(&batch));
@@ -1239,7 +1243,6 @@ std::shared_ptr<arrow::RecordBatchReader> make_csv_stream(
 ) {
     auto read_options = arrow::csv::ReadOptions::Defaults();
     read_options.block_size = 1 << 23;   // fewer, larger batches
-    auto parse_options = arrow::csv::ParseOptions::Defaults();
 
     // Mandatory columns plus the optional groups of the scan. A column that is
     // absent from the file makes the reader fail, so the attempts fall back to
@@ -1277,13 +1280,13 @@ std::shared_ptr<arrow::RecordBatchReader> make_csv_stream(
     }
     attempts = std::move(unique);
     std::string last_error;
-    const InputCompression compression = input_format(path).compression;
+    const InputFormat fmt = input_format(path);
     for (auto& columns : attempts) {
         // The columns and their types are decided on a probe of the first
         // block; only the stream that is returned reads the file.
         auto convert_options = arrow::csv::ConvertOptions::Defaults();
         convert_options.include_columns = columns;
-        auto probe = probe_csv(path, compression, read_options, convert_options);
+        auto probe = probe_csv(path, fmt, read_options, convert_options);
         if (!probe.ok()) {
             last_error = probe.status().ToString();
             continue;
@@ -1299,8 +1302,8 @@ std::shared_ptr<arrow::RecordBatchReader> make_csv_stream(
         }
         drain(**probe);
         return arrow_unwrap(arrow::csv::StreamingReader::Make(
-            arrow::io::default_io_context(), open_input_stream(path, compression), read_options,
-            parse_options, convert_options));
+            arrow::io::default_io_context(), open_input_stream(path, fmt.compression), read_options,
+            fmt.parse_options(), convert_options));
     }
     throw std::runtime_error("Cannot read '" + path + "': " + last_error);
 }
@@ -1703,7 +1706,7 @@ MoleculeData load_molecules(
     read.block_size = 1 << 23;
     auto stream = arrow_unwrap(arrow::csv::StreamingReader::Make(
         arrow::io::default_io_context(), open_input_stream(path, fmt.compression), read,
-        arrow::csv::ParseOptions::Defaults(), convert));
+        fmt.parse_options(), convert));
 
     InputValidator validator;
     auto patterns = compile_gene_patterns(split_string_list(opts.exclude_genes));

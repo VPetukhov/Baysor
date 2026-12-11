@@ -570,3 +570,37 @@ TEST(InputValidation, BinaryGeneAndIntegerPriorColumnsReadAsText) {
     EXPECT_EQ(b.prior_segmentation, a.prior_segmentation);
     EXPECT_EQ(b.x, a.x);
 }
+
+TEST(InputValidation, TsvIsTabSeparated) {
+    // A .tsv input is read with tabs, by the loader and by the scan (dry run,
+    // crop, tissue pieces, chunk store), and gives what its CSV spelling gives.
+    TempDir dir("input_val");
+    std::string csv = "x,y,gene,cell\n", tsv = "x\ty\tgene\tcell\n";
+    for (int i = 0; i < 12; ++i) {
+        const std::string row[] = {std::to_string(i), std::to_string(i % 5) + ".5",
+                                   i % 3 ? "GeneA" : "GeneB", std::to_string(i % 4)};
+        csv += row[0] + "," + row[1] + "," + row[2] + "," + row[3] + "\n";
+        tsv += row[0] + "\t" + row[1] + "\t" + row[2] + "\t" + row[3] + "\n";
+    }
+    const auto csv_path = dir.write("mols.csv", csv);
+    const auto tsv_path = dir.write("mols.tsv", tsv);
+    baysor::PriorInputOptions prior;
+    prior.type = baysor::PriorInputType::Column;
+    prior.column_name = "cell";
+    const auto a = baysor::load_molecules(csv_path, baysor::MoleculeInputOptions{}, prior);
+    const auto b = baysor::load_molecules(tsv_path, baysor::MoleculeInputOptions{}, prior);
+    EXPECT_EQ(b.n_molecules(), 12);
+    EXPECT_EQ(b.x, a.x);
+    EXPECT_EQ(b.y, a.y);
+    EXPECT_EQ(b.gene_names, a.gene_names);
+    EXPECT_EQ(b.gene, a.gene);
+    EXPECT_EQ(b.prior_segmentation, a.prior_segmentation);
+
+    const auto peeked = baysor::peek_table_columns(tsv_path);
+    ASSERT_EQ(peeked.size(), 4u);
+    EXPECT_EQ(peeked[2].name, "gene");
+    const auto summary = baysor::summarize_dataset(tsv_path, baysor::MoleculeInputOptions{});
+    EXPECT_EQ(summary.n_rows, 12);
+    EXPECT_EQ(summary.n_molecules, 12);
+    EXPECT_EQ(summary.n_genes, 2);
+}
