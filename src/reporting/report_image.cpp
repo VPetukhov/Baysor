@@ -62,9 +62,21 @@ long filter_row(int f, const uint8_t* cur, const uint8_t* prev, size_t stride, i
     return cost;
 }
 
-} // namespace
+std::string data_uri(const char* mime, const std::vector<uint8_t>& bytes) {
+    return std::string("data:") + mime + ";base64," + base64_encode(bytes.data(), bytes.size());
+}
 
-namespace {
+// Encode every non-empty image as a data URI on the thread pool, in input order.
+template <class Enc>
+std::vector<std::string> data_uris_of(const std::vector<const Image8*>& images, const char* mime,
+                                      Enc encode) {
+    std::vector<std::string> uris(images.size());
+    parallel_for(0, static_cast<std::int64_t>(images.size()), 1, [&](std::int64_t i) {
+        const Image8* img = images[static_cast<size_t>(i)];
+        if (img && !img->empty()) uris[static_cast<size_t>(i)] = data_uri(mime, encode(*img));
+    });
+    return uris;
+}
 
 std::vector<uint8_t> encode_png_core(const Image8& image, int level, const std::vector<Rgb>* palette,
                                      const std::vector<uint8_t>* alpha) {
@@ -167,8 +179,7 @@ std::vector<uint8_t> encode_png_indexed(const Image8& index, const std::vector<R
 std::string png_indexed_data_uri(const Image8& index, const std::vector<Rgb>& palette,
                                  const std::vector<uint8_t>& alpha, int level) {
     if (index.empty()) return "";
-    const auto png = encode_png_indexed(index, palette, alpha, level);
-    return "data:image/png;base64," + base64_encode(png.data(), png.size());
+    return data_uri("image/png", encode_png_indexed(index, palette, alpha, level));
 }
 
 std::string base64_encode(const uint8_t* data, size_t size) {
@@ -196,17 +207,12 @@ std::string base64_encode(const uint8_t* data, size_t size) {
 
 std::string png_data_uri(const Image8& image, int level) {
     if (image.empty()) return "";
-    const auto png = encode_png_image(image, level);
-    return "data:image/png;base64," + base64_encode(png.data(), png.size());
+    return data_uri("image/png", encode_png_image(image, level));
 }
 
 std::vector<std::string> png_data_uris(const std::vector<const Image8*>& images, int level) {
-    std::vector<std::string> uris(images.size());
-    parallel_for(0, static_cast<std::int64_t>(images.size()), 1, [&](std::int64_t i) {
-        const Image8* img = images[static_cast<size_t>(i)];
-        if (img && !img->empty()) uris[static_cast<size_t>(i)] = png_data_uri(*img, level);
-    });
-    return uris;
+    return data_uris_of(images, "image/png",
+                        [level](const Image8& img) { return encode_png_image(img, level); });
 }
 
 // ---------------------------------------------------------------------------
@@ -402,17 +408,12 @@ std::vector<uint8_t> encode_jpeg_gray(const Image8& image, int quality) {
 
 std::string jpeg_data_uri(const Image8& image, int quality) {
     if (image.empty()) return "";
-    const auto jpg = encode_jpeg_gray(image, quality);
-    return "data:image/jpeg;base64," + base64_encode(jpg.data(), jpg.size());
+    return data_uri("image/jpeg", encode_jpeg_gray(image, quality));
 }
 
 std::vector<std::string> jpeg_data_uris(const std::vector<const Image8*>& images, int quality) {
-    std::vector<std::string> uris(images.size());
-    parallel_for(0, static_cast<std::int64_t>(images.size()), 1, [&](std::int64_t i) {
-        const Image8* img = images[static_cast<size_t>(i)];
-        if (img && !img->empty()) uris[static_cast<size_t>(i)] = jpeg_data_uri(*img, quality);
-    });
-    return uris;
+    return data_uris_of(images, "image/jpeg",
+                        [quality](const Image8& img) { return encode_jpeg_gray(img, quality); });
 }
 
 bool parse_hex_color(const std::string& hex, Rgb& out) {
