@@ -214,6 +214,26 @@ TEST(Cov1Data_Readers, ParquetAndPqExtensions) {
     }
 }
 
+TEST(Cov1Data_Readers, CsvPeekAndSampleBeyondTheFirstBlock) {
+    // The probes read the first block (1 MiB) into memory: a row cut at the
+    // block end belongs to the next block, as for a reader over the file.
+    TempDir dir("cov1_data");
+    std::string csv = "x,y,gene,cell\n";
+    for (int i = 0; csv.size() < (3u << 19); ++i) {
+        csv += std::to_string(i) + "," + std::to_string(i) + ".5,G" + std::to_string(i % 7) + "," +
+               std::to_string(i % 11) + "\n";
+    }
+    const auto path = dir.write("big.csv", csv);
+    const auto cols = baysor::peek_table_columns(path);
+    ASSERT_EQ(cols.size(), 4u);
+    EXPECT_EQ(cols[0].kind, baysor::ColumnKind::Integer);
+    EXPECT_EQ(cols[1].kind, baysor::ColumnKind::Float);
+    EXPECT_EQ(cols[2].kind, baysor::ColumnKind::String);
+    EXPECT_EQ(cols[3].kind, baysor::ColumnKind::Integer);
+    EXPECT_FALSE(baysor::column_sample_has_fraction(path, "x"));
+    EXPECT_TRUE(baysor::column_sample_has_fraction(path, "y"));
+}
+
 TEST(Cov1Data_Readers, MissingColumnMessage) {
     TempDir dir("cov1_data");
     const auto path = dir.write("d.csv", "x,y\n1,2\n");

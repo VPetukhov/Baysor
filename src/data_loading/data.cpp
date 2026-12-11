@@ -116,6 +116,30 @@ std::shared_ptr<arrow::io::InputStream> open_input_stream(const std::string& pat
         arrow::io::CompressedInputStream::Make(shared_codec(compression), raw));
 }
 
+/// A CSV reader over an in-memory copy of the file's first `block_size`
+/// bytes, plus one so that block is not taken for the last: its first batch
+/// (and so its inferred types) is the one a reader over the file decodes.
+/// Unlike a reader over the file, it can be dropped after its first batch
+/// once `drain`ed: Arrow's read-ahead of a file reader would still be
+/// reading the file it closes.
+arrow::Result<std::shared_ptr<arrow::csv::StreamingReader>> probe_csv(
+    const std::string& path, InputCompression compression, const arrow::csv::ReadOptions& read_options,
+    const arrow::csv::ConvertOptions& convert_options) {
+    auto input = open_input_stream(path, compression);
+    auto first_block = arrow_unwrap(input->Read(static_cast<int64_t>(read_options.block_size) + 1));
+    ARROW_CHECK_OK(input->Close());
+    return arrow::csv::StreamingReader::Make(
+        arrow::io::default_io_context(), std::make_shared<arrow::io::BufferReader>(first_block),
+        read_options, arrow::csv::ParseOptions::Defaults(), convert_options);
+}
+
+/// Read a probe to its end (the rest of its one block; errors of the cut
+/// last row are irrelevant), so no read-ahead task outlives it.
+void drain(arrow::RecordBatchReader& reader) {
+    std::shared_ptr<arrow::RecordBatch> batch;
+    while (reader.ReadNext(&batch).ok() && batch) {}
+}
+
 /// Read a CSV file into an Arrow Table
 std::shared_ptr<arrow::Table> read_csv_arrow(const std::string& path, InputCompression compression) {
     auto input = open_input_stream(path, compression);
@@ -1082,11 +1106,10 @@ std::vector<TableColumn> peek_table_columns(const std::string& path) {
     } else {
         auto read_options = arrow::csv::ReadOptions::Defaults();
         read_options.block_size = 1 << 20;
-        auto stream = arrow_unwrap(arrow::csv::StreamingReader::Make(
-            arrow::io::default_io_context(), open_input_stream(path, fmt.compression),
-            read_options, arrow::csv::ParseOptions::Defaults(),
-            arrow::csv::ConvertOptions::Defaults()));
-        schema = stream->schema();
+        auto probe = arrow_unwrap(probe_csv(path, fmt.compression, read_options,
+                                            arrow::csv::ConvertOptions::Defaults()));
+        schema = probe->schema();
+        drain(*probe);
     }
     std::vector<TableColumn> columns;
     for (const auto& field : schema->fields()) {
@@ -1112,12 +1135,11 @@ bool column_sample_has_fraction(const std::string& path, const std::string& colu
         auto convert = arrow::csv::ConvertOptions::Defaults();
         convert.include_columns = {column};
         convert.column_types[column] = arrow::utf8();
-        stream = arrow_unwrap(arrow::csv::StreamingReader::Make(
-            arrow::io::default_io_context(), open_input_stream(path, fmt.compression), read,
-            arrow::csv::ParseOptions::Defaults(), convert));
+        stream = arrow_unwrap(probe_csv(path, fmt.compression, read, convert));
     }
     std::shared_ptr<arrow::RecordBatch> batch;
     ARROW_CHECK_OK(stream->ReadNext(&batch));
+    if (!fmt.parquet()) drain(*stream);
     if (!batch) return false;
     NumericArrayView view(batch->column(0));
     for (int64_t i = 0; i < batch->num_rows(); ++i) {
@@ -1257,35 +1279,28 @@ std::shared_ptr<arrow::RecordBatchReader> make_csv_stream(
     std::string last_error;
     const InputCompression compression = input_format(path).compression;
     for (auto& columns : attempts) {
-        // A new stream per attempt: a failed Make() has already consumed the
-        // header of the previous one.
-        auto input = open_input_stream(path, compression);
+        // The columns and their types are decided on a probe of the first
+        // block; only the stream that is returned reads the file.
         auto convert_options = arrow::csv::ConvertOptions::Defaults();
         convert_options.include_columns = columns;
-        auto maybe = arrow::csv::StreamingReader::Make(
-            arrow::io::default_io_context(), input, read_options, parse_options,
-            convert_options);
-        if (maybe.ok()) {
-            // The stream keeps the types inferred from its first block. The
-            // CosMx WTx export writes integer pixel coordinates that turn into
-            // "1e+05" further down the file, so numeric columns inferred as
-            // integers are read as float64 instead.
-            bool promoted = false;
-            for (const auto& field : (*maybe)->schema()->fields()) {
-                if (field->name() != opts.gene_col && arrow::is_integer(field->type()->id())) {
-                    convert_options.column_types[field->name()] = arrow::float64();
-                    promoted = true;
-                }
-            }
-            if (!promoted) return std::move(*maybe);
-            auto restarted = arrow::csv::StreamingReader::Make(
-                arrow::io::default_io_context(), open_input_stream(path, compression), read_options,
-                parse_options, convert_options);
-            if (restarted.ok()) return std::move(*restarted);
-            last_error = restarted.status().ToString();  // GCOVR_EXCL_LINE: the first Make succeeded
-            continue;  // GCOVR_EXCL_LINE
+        auto probe = probe_csv(path, compression, read_options, convert_options);
+        if (!probe.ok()) {
+            last_error = probe.status().ToString();
+            continue;
         }
-        last_error = maybe.status().ToString();
+        // The stream keeps the types inferred from its first block. The
+        // CosMx WTx export writes integer pixel coordinates that turn into
+        // "1e+05" further down the file, so numeric columns inferred as
+        // integers are read as float64 instead.
+        for (const auto& field : (*probe)->schema()->fields()) {
+            if (field->name() != opts.gene_col && arrow::is_integer(field->type()->id())) {
+                convert_options.column_types[field->name()] = arrow::float64();
+            }
+        }
+        drain(**probe);
+        return arrow_unwrap(arrow::csv::StreamingReader::Make(
+            arrow::io::default_io_context(), open_input_stream(path, compression), read_options,
+            parse_options, convert_options));
     }
     throw std::runtime_error("Cannot read '" + path + "': " + last_error);
 }
