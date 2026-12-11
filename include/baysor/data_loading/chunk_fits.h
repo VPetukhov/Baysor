@@ -189,6 +189,17 @@ bool mrf_fit_graph_matches_reference(const std::string& dir, const ChunkPhase1In
                                      const ChunkQuantiles& quantiles, bool second_graph,
                                      std::string* detail = nullptr);
 
+/// Test-only: write one chunk's compact image (built from a sorted edge list
+/// with `src < dst`) as the cache stores it and read it back, comparing the
+/// rebuilt image with the writer's bit for bit: the records, every word, every
+/// weight and the core flags. `detail` says what differed when the result is
+/// false. The edge list must be sorted by (src, dst).
+bool graph_image_round_trip_for_tests(std::int64_t n_rows,
+                                     const std::vector<std::int32_t>& src,
+                                     const std::vector<std::int32_t>& dst,
+                                     const std::vector<double>& weights,
+                                     std::string* detail = nullptr);
+
 /// The bytes one chunk's EM data takes in the two modes the fill rule counts:
 /// `resident_bytes` when the fit keeps it across the iterations (what the
 /// budget spends) and `stream_bytes` when one iteration reads it from the

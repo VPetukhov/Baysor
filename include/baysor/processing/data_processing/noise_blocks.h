@@ -33,6 +33,7 @@
 // that today's in-memory fit keeps its bytes (that sum is the one place where
 // the historical result depends on the thread count).
 
+#include "baysor/data_loading/chunk_graph_cache.h"
 #include "baysor/processing/global_params.h"
 #include "baysor/processing/models/molecule_graph.h"
 
@@ -50,8 +51,8 @@ namespace baysor {
 /// only grow: the fit sizes them to the largest block once, and every read
 /// writes the current block's first n entries. `graph` holds the compact
 /// graph image's arrays (see GraphImageArrays), which the block's graph adopts
-/// and release() hands back. The half list and the expansion's scratch are the
-/// read's own locals, so they are not held while the E-step runs.
+/// and release() hands back. The per-row counts are the read's own buffers,
+/// so they are not held while the sweep runs.
 struct NoiseLoadBuffers {
     std::vector<double> distances;
     std::vector<std::uint8_t> core;

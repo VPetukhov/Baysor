@@ -155,10 +155,11 @@ inline bool test_weight_index_image() {
     return value != nullptr && value[0] == '1';
 }
 
-/// True when the test-only `BAYSOR_TEST_EXPAND_LOG` switch is set: the
-/// expansion of an encoded graph logs its two passes' wall time, which is how
-/// `impl-io-3-encodings.md` measures the decode cost. Product runs never set
-/// it.
+/// True when the test-only `BAYSOR_TEST_EXPAND_LOG` switch is set: a cache's
+/// graph read logs its wall time and nanoseconds per row (the records and the
+/// words rebuilt from the stored image), and the writer logs its expansion's
+/// passes. That is how `impl-io-3-encodings.md` measures the decode cost.
+/// Product runs never set it.
 inline bool test_expand_log() {
     static const bool on = [] {
         const char* value = std::getenv("BAYSOR_TEST_EXPAND_LOG");

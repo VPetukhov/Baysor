@@ -691,14 +691,16 @@ TEST(ChunkFits, NoiseCacheStorageModesAgreeAndReportTheirIo) {
               (cache_bytes + probs_file_bytes) * iterations);
     EXPECT_EQ(file_fit.noise_bytes_written, probs_file_bytes * iterations);
 
-    // The cache is the encoded half list plus the distance dictionary and the
-    // core and prior bitmaps, below both the compact image a v2 cache stored
-    // (49 B/row) and the phase-1 file the fit used to re-read. This fixture's
-    // distances are nearly all distinct and its graph is dense, so its own
-    // cache is larger than the crop's 14.8 B/row.
+    // The cache is the compact image plus the distance dictionary and the
+    // core and prior bitmaps, far below the phase-1 file the fit used to
+    // re-read. This fixture's graph is all unit weights and its distances are
+    // nearly all distinct, so the weight table saves nothing and the three
+    // per-row counts are pure overhead here: the cache is a little above the
+    // 49 B/row a v2 cache of the same image stored, and above the crop's
+    // 28 B/row, where the weight indices pay for themselves 2.5 times over.
     ASSERT_GT(rows, 0);
     const double bytes_per_row = static_cast<double>(cache_bytes) / static_cast<double>(rows);
-    EXPECT_LT(bytes_per_row, 42.0) << "cache bytes/row: " << bytes_per_row;
+    EXPECT_LT(bytes_per_row, 55.0) << "cache bytes/row: " << bytes_per_row;
     std::int64_t nbr_bytes = 0;
     for (const auto& chunk : file_fit.chunks) {
         std::error_code ec;
@@ -1239,6 +1241,148 @@ TEST(MrfChunks, ImageCacheHoldsTheBuildersGraphExactly) {
     EXPECT_LT(cache_bytes, plain_bytes) << "encoded " << cache_bytes << " vs plain " << plain_bytes;
 }
 
+TEST(MrfChunks, TheCacheStoresTheImageAndItsCounts) {
+    TempDir dir("mrf_stored_image");
+    const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
+                                             /*halo_um=*/40.0, /*budget=*/300);
+    ChunkStore store(fixture.store);
+    std::vector<int> ids;
+    for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
+    ASSERT_GE(ids.size(), 2u);
+    const std::vector<ChunkPhase1Info> phase1 = write_chunk_phase1(fixture.store, ids, 10);
+    ChunkFitOptions opts = mrf_fit_options(/*shared=*/true);
+    opts.cluster_max_iters = 1;
+    fit_chunk_component(fixture.store, 1, opts);
+
+    // The `.mrfg` v5 sections: the core bitmap, the record blocks, the image's
+    // words, one weight index per slot and the table. The record blocks are
+    // the image's own (64 B per 16 rows, 208 B once a row needs the wide
+    // counts), so their size is what the reader picks the layout by; the
+    // sections must tile the file.
+    for (const auto& info : phase1) {
+        const std::string path = chunk_mrf_fit_graph_path(fixture.store, info.chunk_id);
+        std::ifstream in(path, std::ios::binary);
+        ASSERT_TRUE(in) << path;
+        std::vector<char> header(256, '\0');
+        in.read(header.data(), 256);
+        ASSERT_TRUE(in) << path;
+        auto at_i32 = [&](std::size_t off) {
+            std::int32_t v = 0;
+            std::memcpy(&v, header.data() + off, 4);
+            return v;
+        };
+        auto at_i64 = [&](std::size_t off) {
+            std::int64_t v = 0;
+            std::memcpy(&v, header.data() + off, 8);
+            return v;
+        };
+        const std::int32_t version = at_i32(12);
+        const std::int64_t n_rows = at_i64(28);
+        const std::int64_t n_edges = at_i64(36);
+        const std::int64_t file_bytes = at_i64(76);
+        const std::int32_t index_bytes = at_i32(92);
+        const std::int64_t n_weights = at_i64(112);
+        const std::int64_t max_degree = at_i64(120);
+        const std::int64_t core_offset = at_i64(128);
+        const std::int64_t core_bytes = at_i64(136);
+        const std::int64_t records_offset = at_i64(144);
+        const std::int64_t records_bytes = at_i64(152);
+        const std::int64_t words_offset = at_i64(160);
+        const std::int64_t words_bytes = at_i64(168);
+        const std::int64_t slots_offset = at_i64(176);
+        const std::int64_t slots_bytes = at_i64(184);
+        const std::int64_t table_offset = at_i64(192);
+        const std::int64_t table_bytes = at_i64(200);
+        const std::int64_t end_offset = at_i64(208);
+        EXPECT_EQ(version, 5) << path;
+        EXPECT_EQ(n_rows, info.rows) << path;
+        EXPECT_GT(n_edges, 0) << path;
+        EXPECT_GE(index_bytes, 2) << path;
+        EXPECT_LE(index_bytes, 4) << path;
+        EXPECT_GT(max_degree, 0) << path;
+        EXPECT_EQ(core_offset, 256) << path;
+        EXPECT_EQ(core_bytes, (n_rows + 7) / 8) << path;
+        EXPECT_EQ(records_offset, core_offset + core_bytes) << path;
+        const std::int64_t blocks = (n_rows + 15) / 16;
+        EXPECT_TRUE(records_bytes == blocks * 64 || records_bytes == blocks * 208)
+            << path << " records " << records_bytes << " blocks " << blocks;
+        EXPECT_EQ(words_offset, records_offset + records_bytes) << path;
+        EXPECT_EQ(words_bytes % 2, 0) << path;
+        EXPECT_EQ(slots_offset, words_offset + words_bytes) << path;
+        EXPECT_EQ(slots_bytes % index_bytes, 0) << path;
+        EXPECT_EQ(table_offset, slots_offset + slots_bytes) << path;
+        EXPECT_EQ(table_bytes, n_weights * 8) << path;
+        EXPECT_EQ(end_offset, table_offset + table_bytes) << path;
+        EXPECT_EQ(end_offset, file_bytes) << path;
+        std::error_code ec;
+        EXPECT_EQ(file_bytes,
+                  static_cast<std::int64_t>(std::filesystem::file_size(path, ec)))
+            << path;
+        // The image's own words: the entries of both directions plus the
+        // back-offsets of the non-unit ones, at least one word per edge and
+        // four more for every escaped delta.
+        EXPECT_GE(words_bytes / 2, 2 * n_edges) << path;
+        // Every non-unit edge has one slot, and the table holds index 0 plus
+        // the distinct non-unit weights.
+        EXPECT_LE(slots_bytes / index_bytes * 2, 2 * n_edges) << path;
+        EXPECT_GE(n_weights, 1) << path;
+    }
+}
+
+TEST(MrfChunks, TheStoredImageRoundTripsEveryCodecPath) {
+    // A chunk the fixture chunks are too small for: 20,000 rows, a row of
+    // 2,000 entries (the wide record counts), an edge that jumps further than
+    // the entry delta's 16,383 (an escaped delta, and a long row at both ends)
+    // and more than 65,535 weight slots between two rows (the back-offset's
+    // escape). Every path of the writer and of the reader's rebuild runs.
+    const std::int64_t n_rows = 20000;
+    std::vector<std::int32_t> src, dst;
+    std::vector<double> weights;
+    auto add = [&](std::int32_t s_value, std::int32_t d_value, double w) {
+        src.push_back(s_value);
+        dst.push_back(d_value);
+        weights.push_back(w);
+    };
+    // 35 x 2,000 non-unit edges over the low rows: more than 65,535 slots fall
+    // before row 19,998, so the back-offset of its edge from row 0 escapes.
+    for (std::int32_t i = 0; i < 35; ++i)
+        for (std::int32_t k = 1; k <= 2000; ++k)
+            add(i, i + k, 0.5 + 0.25 * static_cast<double>(k % 7));
+    add(0, 19998, 0.125);   // delta 19,998: an escaped delta, down and up
+    add(19990, 19999, 1.0); // a unit edge
+    // The writer needs the list sorted by (src, dst), src < dst.
+    std::vector<std::size_t> order(src.size());
+    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+        return src[a] < src[b] || (src[a] == src[b] && dst[a] < dst[b]);
+    });
+    std::vector<std::int32_t> s2(src.size()), d2(dst.size());
+    std::vector<double> w2(weights.size());
+    for (std::size_t i = 0; i < order.size(); ++i) {
+        s2[i] = src[order[i]];
+        d2[i] = dst[order[i]];
+        w2[i] = weights[order[i]];
+    }
+    std::string detail;
+    EXPECT_TRUE(graph_image_round_trip_for_tests(n_rows, s2, d2, w2, &detail)) << detail;
+
+    // A dense chunk whose deltas stay inside the one-word codec: the short
+    // rows and the byte record counts (the fixture chunks' case).
+    std::vector<std::int32_t> s3, d3;
+    std::vector<double> w3;
+    for (std::int32_t i = 0; i < 5000; ++i) {
+        for (std::int32_t k = 1; k <= 3; ++k) {
+            s3.push_back(i);
+            d3.push_back(i + k);
+            w3.push_back(k == 2 ? 1.0 : 0.75 + 0.5 * static_cast<double>(i % 5));
+        }
+    }
+    EXPECT_TRUE(graph_image_round_trip_for_tests(10000, s3, d3, w3, &detail)) << detail;
+
+    // Rows without edges: the empty adjacency still round-trips.
+    EXPECT_TRUE(graph_image_round_trip_for_tests(1000, {}, {}, {}, &detail)) << detail;
+}
+
 TEST(MrfChunks, TheWeightIndexImageKeepsTheBuildersGraphAndTheResults) {
     TempDir dir("mrf_weight_index");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
@@ -1316,10 +1460,10 @@ TEST(MrfChunks, ACacheOfAnOlderVersionIsRebuilt) {
     fit_chunk_component(fixture.store, 1, opts);
 
     // Rewrite the version field (the 12-byte magic, then the int32) to the
-    // previous format's number: a resumed store holds such caches (version 3
-    // held the compact image), and the fit must rebuild them rather than read
-    // an image as an encoded half list.
-    const std::int32_t old_version = 3;
+    // previous format's number: a resumed store holds such caches (version 4
+    // held the encoded half list), and the fit must rebuild them rather than
+    // read an image as a half list.
+    const std::int32_t old_version = 4;
     for (const auto& info : phase1) {
         const std::string path = chunk_mrf_fit_graph_path(fixture.store, info.chunk_id);
         std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
@@ -1343,7 +1487,7 @@ TEST(MrfChunks, ACacheOfAnOlderVersionIsRebuilt) {
         file.seekg(12);
         std::int32_t version = 0;
         file.read(reinterpret_cast<char*>(&version), sizeof(version));
-        EXPECT_EQ(version, 4) << path;
+        EXPECT_EQ(version, 5) << path;
     }
 }
 

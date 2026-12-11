@@ -4,6 +4,31 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ## [Unreleased]
 
+### Chunks of a large tissue piece: the fit graphs as the image they are read as
+
+- **The two EM fits' graph caches now store the compact image the E-step and
+  the noise sweep read instead of a half list they transposed on every read.**
+  Step 3's encodings cut `.mrfg` to 12 B per row and `.nzg` to 15, but the
+  reader had to expand the half list into the image again on every iteration,
+  which cost 135 ns per row, 3-4x the 34-50 ns per row the smaller read saved:
+  the streamed MRF iteration went from 3.60 to 5.50 s and the noise one from
+  4.50 to 7.00 s on the 25.1 M crop, and the projected kidney MRF EM from 3.5
+  to 6.1 h at 32 GiB. Both caches now store the image itself
+  (`chunk-<id>.mrfg` version 5, `chunk-<id>.nzg` version 4): the core and
+  long-row flags as bitmaps, the per-row word, entry and weight-slot counts as
+  varints (the record blocks' own bases are their prefix sums), the image's
+  entry words and back-offsets as they are, one weight index per slot and the
+  chunk's weight table. That is 11 -> 25 B per row for `.mrfg` (38 before
+  step 3) and 15 -> 28 for `.nzg` (49), and reading is a linear pass over the
+  rows: the records from the counts, the words read straight into the graph's
+  own word array, the slots through the table. No edge is decoded, so the read
+  is within a few nanoseconds per row of its bytes and the streamed iterations
+  are now at or below the step-2 times. The expansion runs once, when the
+  cache is written. Every changed format is bumped, so a `--resume` of a store
+  written by an older binary rebuilds its caches, and the results are
+  byte-identical. Measurements, the byte-for-byte layout and the reasoning are
+  in `notes/limited-memory/chunks/impl-io-3-encodings.md` ("Fast decode").
+
 ### Chunks of a large tissue piece: the EM scratch files in exact domain encodings
 
 - **The two EM fits' scratch files now hold their values in the exact
@@ -30,11 +55,10 @@ All notable changes to the C++ line of Baysor are documented here.
   A weight-index form of `MoleculeGraph` (the image's slots as table indices,
   26-28 B per row) is available and tested; the fits keep the doubles because
   the index costs a dependent random table load per neighbour. The results are
-  byte-identical in resident, partial and files modes. The bytes are the win:
-  the expansion is not free, so on the 25.1 M crop's files mode the MRF
-  iteration goes from 3.60 to 5.50 s and the noise one from 4.50 to 7.00 s,
-  while the resident iteration is unchanged; the kidney projection and the
-  trade-off are in `notes/limited-memory/chunks/impl-io-3-encodings.md`. Every
+  byte-identical in resident, partial and files modes. The expansion is not
+  free, though: on the 25.1 M crop's files mode the MRF iteration went from
+  3.60 to 5.50 s and the noise one from 4.50 to 7.00 s (the resident iteration
+  was unchanged), which the next entry fixes by storing the image itself. Every
   changed format is bumped, so a `--resume` of a store written by an older
   binary rebuilds its caches.
 

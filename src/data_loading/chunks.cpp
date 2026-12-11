@@ -2978,24 +2978,25 @@ ChunkEmLoopResidency plan_chunk_em_residency(
 namespace {
 
 // The EM files' bytes per (core + halo) row the dry run estimates the residency
-// with, before the fits write the files. The streamed sizes are the encoded
-// files measured on the 25.1 M crop (`.mrfg` 11.1 B/row, `.mrf` 4.1, `.nzg`
-// 14.8); the resident sizes are what the process holds: the expanded graph
-// image (the record blocks, the entry words and the weight slots, 37.0 B/row
-// for the MRF's graph and 39.0 for the noise graph), the core flags (1), the
-// MRF input in the E-step's form (12: a gene id and a confidence), and the
+// with, before the fits write the files. The streamed sizes are the files
+// measured on the 25.1 M crop (`chunk-<id>.mrfg` v5 26.1 B/row, `.mrf` v2 4.06,
+// `.nzg` v4 30.4); the resident sizes are what the process holds: the compact
+// graph image (the record blocks, the entry words and the weight slots, 37.0
+// B/row for the MRF's graph and 39.0 for the noise graph), the core flags (1),
+// the MRF input in the E-step's form (12: a gene id and a confidence), and the
 // noise cache's distances (8), prior bits (1) and prior floor (8). The
 // probabilities are 4 B per MRF cluster per row and 2 B per noise row. The
-// weight-index image form (the slots as table indices) is 26-28 B/row but the
-// fits keep the doubles (see chunk_graph_cache.h).
+// streamed files hold the image itself with the weights as table indices, so
+// they are smaller than the image but the fit reads them into the same arrays
+// (see chunk_graph_cache.h).
 constexpr double kEmMrfImageBytesPerRow = 37.0;
 constexpr double kEmMrfCoreBytesPerRow = 1.0;
 constexpr double kEmMrfInputBytesPerRow = 12.0;
-constexpr double kEmMrfGraphFileBytesPerRow = 11.2;
+constexpr double kEmMrfGraphFileBytesPerRow = 26.1;
 constexpr double kEmMrfInputFileBytesPerRow = 4.1;
 constexpr double kEmNoiseImageBytesPerRow = 39.0;
 constexpr double kEmNoiseOtherBytesPerRow = 18.0;
-constexpr double kEmNoiseCacheFileBytesPerRow = 14.9;
+constexpr double kEmNoiseCacheFileBytesPerRow = 30.4;
 constexpr std::int64_t kEmMrfProbabilityBytesPerCluster = 4;
 constexpr std::int64_t kEmNoisePosteriorBytesPerRow = 2;
 
