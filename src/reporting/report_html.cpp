@@ -635,8 +635,6 @@ std::string px(double v) {
 
 } // namespace
 
-std::string esc(const std::string& s) { return xml_escape(s); }
-
 std::string how_to_read(const std::string& text) {
     return "<p class=\"howto\"><b>How to read:</b> " + text + "</p>";
 }

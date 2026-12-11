@@ -93,6 +93,6 @@ std::string svg_colorbar(double vmin, double vmax, bool reverse, int width = 220
 std::string format_number(double v);
 
 /// Escape &, <, >, " and ' for HTML / SVG text.
-std::string xml_escape(const std::string& s);
+std::string esc(const std::string& s);
 
 } // namespace baysor

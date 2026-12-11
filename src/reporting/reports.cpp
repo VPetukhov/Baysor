@@ -481,7 +481,6 @@ void load_stains(Context& c) {
 // ---------------------------------------------------------------------------
 
 MapRaster build_map_raster(const Context& c) {
-    constexpr double kPi = 3.14159265358979323846;
     MapRaster m;
     const int n = c.d.n_molecules();
     const double min_n = std::max(1, c.in.min_molecules_per_cell);
@@ -494,7 +493,7 @@ MapRaster build_map_raster(const Context& c) {
         m.h_mol_source = "the cell scale (radius) of the run";
     } else {
         const double mm = std::max(3, c.in.min_molecules_per_cell > 0 ? c.in.min_molecules_per_cell : 30);
-        h = std::sqrt(mm / (kPi * std::max(1e-9, c.tissue_density)));
+        h = std::sqrt(mm / (M_PI * std::max(1e-9, c.tissue_density)));
         m.h_mol_source = "the radius of a disc holding min_molecules_per_cell molecules at the median tissue density";
     }
     h = std::clamp(h, 0.5, 100.0);
@@ -512,7 +511,7 @@ MapRaster build_map_raster(const Context& c) {
         // Without cells (preview): one cell diameter.
         if (m.n_cells == 0 || !(tissue_area > 0)) return 2.0 * h;
         const double lambda = m.n_cells / tissue_area;
-        return std::max(h, std::sqrt(kTargetCellNeff / (4.0 * kPi * lambda)));
+        return std::max(h, std::sqrt(kTargetCellNeff / (4.0 * M_PI * lambda)));
     };
 
     // Raster: the bounding box plus 3 bandwidths, so that no kernel mass

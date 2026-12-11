@@ -7,6 +7,7 @@
 #include "baysor/reporting/report_image.h"
 #include "baysor/reporting/report_raster.h"
 #include "baysor/reporting/reports.h"
+#include "baysor/reporting/svg_charts.h"
 #include "baysor/reporting/stain_image.h"
 
 #include <cmath>
@@ -108,7 +109,7 @@ struct MapRaster {
 
 constexpr double kMinMolNeff = 10.0;   ///< molecule maps: less support = low support
 constexpr double kMinCellNeff = 3.0;   ///< cell maps: fewer effective cells = low support
-constexpr double kTargetCellNeff = 10.0;  ///< h_cell gives this n_eff at the median cell density
+constexpr double kTargetCellNeff = 10.0;  ///< h_cell gives this n_eff at the mean cell density
 
 MapRaster build_map_raster(const Context& c);
 
@@ -165,7 +166,7 @@ std::string section_start(const std::string& id, const std::string& title, bool 
 
 /// Intern identical image payloads in the assembled page, without changing renderers.
 std::string share_images(const std::string& html);
-std::string esc(const std::string& s);
+using ::baysor::esc;  ///< svg_charts.h: escape &, <, >, " and ' for HTML / SVG text
 
 /// Integer with thousands separators ("17,648"), for the cell counts of the
 /// summaries (format_number() is too compact for a count that must be checked

@@ -995,7 +995,7 @@ TEST(SvgCharts, HistogramBinsAndCharts) {
     EXPECT_EQ(baysor::format_number(0.123456), "0.123");
     EXPECT_EQ(baysor::format_number(42), "42");
     EXPECT_EQ(baysor::format_number(NAN), "NA");
-    EXPECT_EQ(baysor::xml_escape("<'&'>"), "&lt;&#39;&amp;&#39;&gt;");
+    EXPECT_EQ(baysor::esc("<'&'>"), "&lt;&#39;&amp;&#39;&gt;");
 }
 
 // The interactive line chart keeps the static SVG and adds a JSON payload that
