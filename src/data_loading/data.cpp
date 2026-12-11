@@ -1314,14 +1314,14 @@ void scan_dataset(
             row_data.has_qv = true;
             row_data.gene = reader.genes()[r.gene];
             row_data.row = row;
-            row_data.has_transcript_id = true;
+            row_data.has_transcript_id = columns.transcript_id;
             row_data.transcript_id = r.transcript_id;
             if (columns.prior) {
                 row_data.has_prior_id = true;
                 row_data.prior_id = r.cell_id;
             }
             callback(row_data);
-        }, columns.prior);
+        }, columns.prior, columns.transcript_id);
         if (rows_out) *rows_out = static_cast<std::int64_t>(reader.n_rows());
         return;
     }
@@ -1416,7 +1416,7 @@ MoleculeData load_atera(const std::string& path, const MoleculeInputOptions& opt
             r.z * opts.z_coordinate_scale, true, r.qv, opts);
     };
     std::vector<std::int64_t> counts(names.size(), 0);
-    reader.scan([&](const AteraRow& r) { if (passes(r)) ++counts[r.gene]; }, false);
+    reader.scan([&](const AteraRow& r) { if (passes(r)) ++counts[r.gene]; }, false, false);
     MoleculeData data;
     std::uint64_t kept = 0;
     for (std::size_t g = 0; g < names.size(); ++g) {

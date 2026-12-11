@@ -329,7 +329,8 @@ const std::vector<bool>& AteraReader::is_gene() const { return impl_->is_gene; }
 std::uint64_t AteraReader::n_rows() const { return impl_->total; }
 bool AteraReader::stored_ids() const { return impl_->stored; }
 
-void AteraReader::scan(const std::function<void(const AteraRow&)>& callback, bool with_prior) {
+void AteraReader::scan(const std::function<void(const AteraRow&)>& callback, bool with_prior,
+                       bool with_ids) {
     auto& s = *impl_;
     std::uint64_t offset = 0;
     for (std::size_t t = 0; t < s.keys.size(); ++t) {
@@ -358,7 +359,7 @@ void AteraReader::scan(const std::function<void(const AteraRow&)>& callback, boo
         for (std::uint64_t r = 0; r < n; ++r) {
             while (g < ends.size() && ends[g] <= r) ++g;
             AteraRow row{location.f32(r, 0), location.f32(r, 1), location.f32(r, 2), quality.f16(r),
-                         ids ? ids->bits(r) : offset + r, UINT64_MAX, g};
+                         !with_ids ? 0 : ids ? ids->bits(r) : offset + r, UINT64_MAX, g};
             if (with_prior)
                 row.cell_id = cell->bits(r, 0) | (cell->bits(r, 1) << 32);
             callback(row);

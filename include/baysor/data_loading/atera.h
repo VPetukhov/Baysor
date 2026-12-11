@@ -30,7 +30,9 @@ public:
     const std::vector<bool>& is_gene() const;
     std::uint64_t n_rows() const;
     bool stored_ids() const;
-    void scan(const std::function<void(const AteraRow&)>& callback, bool with_prior = true);
+    /// Without `with_ids` the stored IDs are not decoded and `transcript_id` is 0.
+    void scan(const std::function<void(const AteraRow&)>& callback, bool with_prior = true,
+              bool with_ids = true);
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
