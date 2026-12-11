@@ -257,12 +257,13 @@ std::int64_t report_sample_row_budget(double memory_limit_bytes, std::int64_t ce
 ///
 /// The rows are fitted to the RSS traced during the EM iterations (not to the
 /// stage peaks, which include the one-time gene-pair block):
-/// - MRF chunk: the `.mrfg` image read into the graph's own arrays (38 B), the
-///   core flags (1), the `.mrf` input (12), the probabilities (16 for four
-///   clusters) and the E-step's 16-bit neighbour copy (16);
-/// - noise chunk: the `.nzg` cache (49: distances 8, the core and prior bits 2,
-///   the image 39), the two pdf rows (16), the updating ids (4), the streamed
-///   posteriors (2) and the prior floor (8 when the piece has a prior).
+/// - MRF chunk: the expanded graph image (37: the record blocks, the entry
+///   words and the weight slots), the core flags (1), the `.mrf` input (12),
+///   the probabilities (16 for four clusters) and the E-step's 16-bit
+///   neighbour copy (16);
+/// - noise chunk: the noise image (39), the distances (8), the core and prior
+///   bits (2), the prior floor (8), the two pdf rows (16), the updating ids (4)
+///   and the streamed posteriors (2).
 ///
 /// The slopes traced on the 25.1 M crop at two chunk sizes (6.8 and 9.6 M
 /// rows) are 84.9 (MRF) and 77.9 (noise) B/row; the rows carry a 3 % margin

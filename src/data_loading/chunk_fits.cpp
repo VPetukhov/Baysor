@@ -1,5 +1,7 @@
 #include "baysor/data_loading/chunk_fits.h"
 
+#include "baysor/data_loading/chunk_graph_cache.h"
+
 #include "baysor/data_loading/chunk_io.h"
 #include "baysor/data_loading/chunk_ncv.h"
 #include "baysor/data_loading/chunks.h"
@@ -213,72 +215,650 @@ double filtered_edge_weight(double length, double min_edge_length) {
 }
 
 // ============================================================================
-// The graph image of a cache
+// The encoded adjacency of the fit caches (`.mrfg` v4, `.nzg` v3)
 // ============================================================================
 //
-// Both EM fits read the same weighted graph on every iteration: the MRF's
-// filtered clustering graph and the noise fit's unfiltered one. Their caches
-// hold `MoleculeGraph::serialize()` of that graph, so a reload is a read
-// instead of the builder (which visits every edge three times). The reader
-// takes the image's arrays straight into the vectors `deserialize()` adopts:
-// `read_graph_image()` fills a reusable `GraphImageArrays` and moves it into
-// the graph, so a streamed chunk costs one read per array and no copy. A
-// writer builds the graph once with `from_sorted_edges()` on the phase-1 edge
-// list (src < dst, sorted by (src, dst)), which is exactly the graph the
-// fit's plain builder makes from the same list.
+// Both EM fits read the same weighted graph on every iteration. Phase 1's edge
+// list is sorted by (src, dst) with src < dst, so every undirected edge has
+// one canonical row: its smaller end's. The cache stores that half list in the
+// edges' exact domain encoding instead of the compact image (which repeats
+// every edge in both rows and cost ~38 B/row):
+//
+//   - the core flags as a bitmap (1 bit/row);
+//   - per row a varint of its edge count and one of its weight-slot count
+//     (its non-unit edges);
+//   - the neighbour ids as gap varints: the gap from the previous id in the
+//     row (from the row's own index for the first), with the unit-weight flag
+//     in the low bit;
+//   - the slot array: one weight index per non-unit edge, in the same row
+//     order, at the chunk's index width (2 or 3 B);
+//   - the weight table: index 0 is 1.0 (a unit edge has no slot), then the
+//     chunk's distinct non-unit weights sorted by bit pattern, so a reader
+//     rebuilds the writer's double bit for bit.
+//
+// That is ~11 B/row for the 25.1 M crop's `.mrfg` against the compact image's
+// 38, and ~13 for `.nzg`. The fit expands the half list into the compact image
+// it read before (records, entry words and weight-index slots) in two passes
+// over the edges - not the builder's three with a `weight_of` call per edge -
+// and the E-step and the noise sweep read the image exactly as they did. The
+// slot array holds indices instead of doubles, so the image is smaller than
+// the builder's too (26 B/row against 38), and `for_each_neighbor()` resolves
+// each weight through the chunk's table, which is the same double.
 
-/// Read a `MoleculeGraph::serialize()` image from the current position of
-/// `in`: the fixed header, then the compact form's arrays straight into
-/// `arrays` (the cache's persistent buffers) or, for a plain-form image, the
-/// whole image into `plain_image`. The plain form is what `from_sorted_edges()`
-/// keeps for a graph whose compact form is not smaller (the empty graph or a
-/// handful of rows), so only tiny graphs take that path. Returns the header.
-template <class IdxT>
-GraphImageHeader read_graph_image_into(std::ifstream& in, const std::string& path,
-                                       GraphImageArrays* arrays,
-                                       std::vector<char>* plain_image) {
-    std::array<char, kGraphImageHeaderBytes> header{};
-    in.read(header.data(), static_cast<std::streamsize>(header.size()));
-    if (!in) throw std::runtime_error("chunk fits: truncated graph image '" + path + "'");
-    const GraphImageHeader h = MoleculeGraph<IdxT>::image_header(header.data(), header.size());
-    if (h.kind == 1) {
-        arrays->n = 0;  // no compact arrays: the plain image is the body
-        arrays->nnz = 0;
-        arrays->max_degree = 0;
-        arrays->wide_counts = false;
-        plain_image->assign(header.begin(), header.end());
-        plain_image->resize(h.total_bytes);
-        in.read(plain_image->data() + kGraphImageHeaderBytes,
-                static_cast<std::streamsize>(h.total_bytes - kGraphImageHeaderBytes));
-        if (!in) throw std::runtime_error("chunk fits: truncated graph image '" + path + "'");
-        return h;
-    }
-    arrays->n = h.n;
-    arrays->nnz = h.nnz;
-    arrays->max_degree = h.max_degree;
-    arrays->wide_counts = h.wide != 0;
-    arrays->records.resize(h.records_bytes);
-    in.read(reinterpret_cast<char*>(arrays->records.data()),
-            static_cast<std::streamsize>(h.records_bytes));
-    arrays->words.resize(h.words_bytes / sizeof(std::uint16_t));
-    in.read(reinterpret_cast<char*>(arrays->words.data()),
-            static_cast<std::streamsize>(h.words_bytes));
-    arrays->weights.resize(h.weights_bytes / sizeof(double));
-    in.read(reinterpret_cast<char*>(arrays->weights.data()),
-            static_cast<std::streamsize>(h.weights_bytes));
-    if (!in) throw std::runtime_error("chunk fits: truncated graph image '" + path + "'");
-    return h;
+/// The width a table of `n` values needs: 2 B up to 65536, then 3 B up to
+/// 2^24, else 4 B.
+std::int32_t dictionary_index_bytes(std::int64_t n) {
+    if (n <= (std::int64_t{1} << 16)) return 2;
+    if (n <= (std::int64_t{1} << 24)) return 3;
+    return 4;
 }
 
-/// The graph of a graph image read from `in`, with the compact form's arrays
-/// adopted from `arrays` (no copy).
-template <class IdxT>
-MoleculeGraph<IdxT> read_graph_image(std::ifstream& in, const std::string& path,
-                                     GraphImageArrays&& arrays) {
-    std::vector<char> plain;
-    const GraphImageHeader h = read_graph_image_into<IdxT>(in, path, &arrays, &plain);
-    return h.kind == 1 ? MoleculeGraph<IdxT>::deserialize(plain)
-                       : MoleculeGraph<IdxT>::deserialize(std::move(arrays));
+/// The weights one chunk's graph uses, as the cache stores them: 1.0 at index
+/// 0 (a unit edge has no slot) and then the distinct non-unit weights, sorted
+/// by bit pattern so a rebuilt double is bit for bit the writer's.
+class ChunkWeightTable {
+public:
+    void collect(double weight) {
+        if (weight == 1.0) return;
+        std::uint64_t bits = 0;
+        std::memcpy(&bits, &weight, sizeof(bits));
+        bits_.push_back(bits);
+    }
+    void finish() {
+        std::sort(bits_.begin(), bits_.end());
+        bits_.erase(std::unique(bits_.begin(), bits_.end()), bits_.end());
+        index_bytes_ = dictionary_index_bytes(static_cast<std::int64_t>(bits_.size()) + 1);
+    }
+    std::int32_t index_bytes() const { return index_bytes_; }
+    std::int64_t size() const { return static_cast<std::int64_t>(bits_.size()) + 1; }
+    /// The slot index of a weight: 0 for a unit weight.
+    std::int64_t index_of(double weight) const {
+        if (weight == 1.0) return 0;
+        std::uint64_t bits = 0;
+        std::memcpy(&bits, &weight, sizeof(bits));
+        return static_cast<std::int64_t>(
+                   std::lower_bound(bits_.begin(), bits_.end(), bits) - bits_.begin()) + 1;
+    }
+    std::vector<double> values() const {
+        std::vector<double> out(static_cast<std::size_t>(size()), 1.0);
+        for (std::size_t i = 0; i < bits_.size(); ++i)
+            std::memcpy(&out[i + 1], &bits_[i], sizeof(double));
+        return out;
+    }
+
+private:
+    std::vector<std::uint64_t> bits_;
+    std::int32_t index_bytes_ = 3;
+};
+
+void put_varint(std::vector<std::uint8_t>* out, std::uint64_t v) {
+    while (v >= 0x80) {
+        out->push_back(static_cast<std::uint8_t>(v | 0x80));
+        v >>= 7;
+    }
+    out->push_back(static_cast<std::uint8_t>(v));
+}
+
+/// Appends a little-endian `n`-byte value.
+void put_le(std::vector<std::uint8_t>* out, std::uint64_t v, std::int32_t n) {
+    for (std::int32_t b = 0; b < n; ++b) out->push_back(static_cast<std::uint8_t>(v >> (8 * b)));
+}
+
+/// Stores a little-endian `n`-byte value at `p`.
+void put_le_bytes(std::uint8_t* p, std::int32_t n, std::uint64_t v) {
+    for (std::int32_t b = 0; b < n; ++b) p[b] = static_cast<std::uint8_t>(v >> (8 * b));
+}
+
+/// Reads a little-endian `n`-byte value from `p`.
+std::uint64_t read_le_bytes(const std::uint8_t* p, std::int32_t n) {
+    std::uint64_t v = 0;
+    for (std::int32_t b = 0; b < n; ++b) v |= static_cast<std::uint64_t>(p[b]) << (8 * b);
+    return v;
+}
+
+/// Encodes an edge list (sorted by (src, dst), src < dst) into the half list's
+/// sections. `weight_of(e)` must be the weight `from_sorted_edges()` gives
+/// edge e (it is called once per edge here).
+template <class WeightOf>
+HalfList encode_half_list(std::int64_t n_rows, const std::int32_t* src,
+                          const std::int32_t* dst, const WeightOf& weight_of,
+                          std::int64_t n_edges) {
+    if (n_rows > std::numeric_limits<std::int32_t>::max())
+        throw std::runtime_error("chunk fits: a chunk of " + std::to_string(n_rows) +
+                                 " rows does not fit the 32-bit fit graph");
+    HalfList out;
+    out.n_rows = n_rows;
+    out.n_edges = n_edges;
+
+    ChunkWeightTable table;
+    for (std::int64_t e = 0; e < n_edges; ++e) table.collect(weight_of(e));
+    table.finish();
+    out.n_weights = table.size();
+    out.index_bytes = table.index_bytes();
+    out.table = table.values();
+
+    const std::size_t rows = static_cast<std::size_t>(n_rows);
+    out.degree.assign(rows, 0);
+    out.slot_count.assign(rows, 0);
+    out.ids.clear();
+    out.ids.reserve(static_cast<std::size_t>(n_edges) * 2);
+    out.slots.clear();
+    out.slots.reserve(static_cast<std::size_t>(n_edges) * static_cast<std::size_t>(out.index_bytes));
+    std::int64_t e = 0;
+    for (std::int64_t i = 0; i < n_rows; ++i) {
+        std::int64_t prev = i;
+        std::uint32_t slots = 0;
+        while (e < n_edges && src[e] == i) {
+            const std::int64_t d = dst[e];
+            if (d <= prev || d >= n_rows)
+                throw std::runtime_error("chunk fits: the fit graph's edges are not sorted");
+            const double w = weight_of(e);
+            const bool unit = w == 1.0;
+            put_varint(&out.ids, (static_cast<std::uint64_t>(d - prev) << 1) | (unit ? 1u : 0u));
+            prev = d;
+            if (!unit) {
+                put_le(&out.slots, static_cast<std::uint64_t>(table.index_of(w)), out.index_bytes);
+                ++slots;
+            }
+            ++e;
+        }
+        if (slots > 0xffff)
+            throw std::runtime_error("chunk fits: a row of more than 65535 weight slots");
+        out.degree[static_cast<std::size_t>(i)] = static_cast<std::uint16_t>(prev == i ? 0 : 0);
+        out.slot_count[static_cast<std::size_t>(i)] = static_cast<std::uint16_t>(slots);
+    }
+    if (e != n_edges)
+        throw std::runtime_error("chunk fits: the fit graph's edges are not sorted");
+    // The degree is the number of the row's edges, which the id loop knows.
+    e = 0;
+    for (std::int64_t i = 0; i < n_rows; ++i) {
+        std::uint32_t count = 0;
+        while (e < n_edges && src[e] == i) {
+            ++count;
+            ++e;
+        }
+        if (count > 0xffff)
+            throw std::runtime_error("chunk fits: a row of more than 65535 edges");
+        out.degree[static_cast<std::size_t>(i)] = static_cast<std::uint16_t>(count);
+    }
+    return out;
+}
+
+/// Writes the half list's sections at `base` and returns their layout. The
+/// caller writes its own header before the sections and rewrites it with the
+/// returned offsets afterwards.
+void write_half_list(std::ofstream& out, std::int64_t base,
+                     const std::vector<std::uint8_t>& core, const HalfList& half,
+                     EncodedGraphHeader* h) {
+    h->n_rows = half.n_rows;
+    h->n_edges = half.n_edges;
+    h->n_weights = half.n_weights;
+    h->weight_index_bytes = half.index_bytes;
+    out.seekp(base);
+    h->core_offset = base;
+    h->core_bytes = (half.n_rows + 7) / 8;
+    {
+        std::vector<std::uint8_t> bitmap(static_cast<std::size_t>(h->core_bytes), 0);
+        for (std::int64_t i = 0; i < half.n_rows; ++i) {
+            if (i < static_cast<std::int64_t>(core.size()) && core[static_cast<std::size_t>(i)])
+                bitmap[static_cast<std::size_t>(i >> 3)] |= static_cast<std::uint8_t>(1u << (i & 7));
+        }
+        out.write(reinterpret_cast<const char*>(bitmap.data()),
+                  static_cast<std::streamsize>(bitmap.size()));
+    }
+    auto write_varints = [&](const std::vector<std::uint16_t>& values) {
+        std::vector<std::uint8_t> row;
+        for (std::uint16_t v : values) {
+            row.clear();
+            put_varint(&row, v);
+            out.write(reinterpret_cast<const char*>(row.data()),
+                      static_cast<std::streamsize>(row.size()));
+        }
+    };
+    h->degree_offset = static_cast<std::int64_t>(out.tellp());
+    write_varints(half.degree);
+    h->slot_count_offset = static_cast<std::int64_t>(out.tellp());
+    write_varints(half.slot_count);
+    h->ids_offset = static_cast<std::int64_t>(out.tellp());
+    h->ids_bytes = static_cast<std::int64_t>(half.ids.size());
+    out.write(reinterpret_cast<const char*>(half.ids.data()),
+              static_cast<std::streamsize>(half.ids.size()));
+    h->slots_offset = static_cast<std::int64_t>(out.tellp());
+    h->slots_bytes = static_cast<std::int64_t>(half.slots.size());
+    out.write(reinterpret_cast<const char*>(half.slots.data()),
+              static_cast<std::streamsize>(half.slots.size()));
+    h->table_offset = static_cast<std::int64_t>(out.tellp());
+    h->table_bytes = static_cast<std::int64_t>(half.table.size() * sizeof(double));
+    out.write(reinterpret_cast<const char*>(half.table.data()),
+              static_cast<std::streamsize>(h->table_bytes));
+    h->end_offset = static_cast<std::int64_t>(out.tellp());
+    if (!out) throw std::runtime_error("chunk fits: cannot write the encoded graph");
+}
+
+void read_half_list(std::ifstream& in, const std::string& path, const EncodedGraphHeader& h,
+                    std::vector<std::uint8_t>* core, HalfList* half) {
+    auto fail = [&](const char* what) { throw std::runtime_error(std::string("chunk fits: ") + what +
+                                                                 " in '" + path + "'"); };
+    half->n_rows = h.n_rows;
+    half->n_edges = h.n_edges;
+    half->n_weights = h.n_weights;
+    half->index_bytes = h.weight_index_bytes;
+    const std::size_t rows = static_cast<std::size_t>(std::max<std::int64_t>(0, h.n_rows));
+    if (core != nullptr) {
+        const std::int64_t bytes = (h.n_rows + 7) / 8;
+        std::vector<std::uint8_t> bitmap(static_cast<std::size_t>(bytes), 0);
+        in.clear();
+        in.seekg(h.core_offset);
+        in.read(reinterpret_cast<char*>(bitmap.data()), static_cast<std::streamsize>(bytes));
+        if (!in) fail("truncated core flags");
+        core->assign(rows, 0);
+        for (std::size_t i = 0; i < rows; ++i)
+            (*core)[i] = static_cast<std::uint8_t>((bitmap[i >> 3] >> (i & 7)) & 1u);
+    }
+    auto read_varints = [&](std::int64_t offset, std::vector<std::uint16_t>* values,
+                            const char* what) {
+        in.clear();
+        in.seekg(offset);
+        values->resize(rows);
+        std::vector<std::uint8_t> block(1 << 16);
+        std::size_t filled = 0, cursor = 0;
+        for (std::size_t i = 0; i < rows; ++i) {
+            std::uint64_t v = 0;
+            int shift = 0;
+            while (true) {
+                if (cursor >= filled) {
+                    in.read(reinterpret_cast<char*>(block.data()),
+                            static_cast<std::streamsize>(block.size()));
+                    filled = static_cast<std::size_t>(in.gcount());
+                    cursor = 0;
+                    if (filled == 0) fail(what);
+                }
+                const std::uint8_t b = block[cursor++];
+                v |= static_cast<std::uint64_t>(b & 0x7f) << shift;
+                if ((b & 0x80) == 0) break;
+                shift += 7;
+            }
+            if (v > 0xffff) fail(what);
+            (*values)[i] = static_cast<std::uint16_t>(v);
+        }
+    };
+    read_varints(h.degree_offset, &half->degree, "truncated row degrees");
+    read_varints(h.slot_count_offset, &half->slot_count, "truncated row slots");
+    auto read_bytes = [&](std::int64_t offset, std::int64_t bytes, std::uint8_t* dst,
+                          const char* what) {
+        in.clear();
+        in.seekg(offset);
+        in.read(reinterpret_cast<char*>(dst), static_cast<std::streamsize>(bytes));
+        if (!in) fail(what);
+    };
+    half->ids.resize(static_cast<std::size_t>(h.ids_bytes));
+    read_bytes(h.ids_offset, h.ids_bytes, half->ids.data(), "truncated ids");
+    half->slots.resize(static_cast<std::size_t>(h.slots_bytes));
+    read_bytes(h.slots_offset, h.slots_bytes, half->slots.data(), "truncated weight indices");
+    half->table.resize(static_cast<std::size_t>(std::max<std::int64_t>(0, h.n_weights)));
+    read_bytes(h.table_offset, static_cast<std::int64_t>(half->table.size() * sizeof(double)),
+               reinterpret_cast<std::uint8_t*>(half->table.data()), "truncated weight table");
+}
+
+/// Expand a half list into the compact image's arrays (records, entry words
+/// and weight-index slots): the form `MoleculeGraph` iterates and the noise
+/// sweep reads. The image is the graph `from_sorted_edges()` builds from the
+/// same edge list and weights, so every E-step sum keeps its bits. `arrays` is
+/// reused (its vectors are the output buffers); `shape` returns the word and
+/// slot counts the header needs.
+/// One worker's pass over every row's ids, in `[owner_begin, owner_end)`.
+/// Every worker scans the whole id stream (the decode is a few nanoseconds per
+/// edge) and writes only its own rows' counts, so the wall time is one scan
+/// plus one worker's share of the writes - not the whole graph's. The
+/// destination rows of the lower entries are the only cross-row state; each
+/// row's belongs to exactly one worker, which is why the counts are disjoint.
+void expand_count_rows(const HalfList& half, const std::vector<std::uint32_t>& slot_base,
+                       std::int64_t owner_begin, std::int64_t owner_end,
+                       EncodedGraphBuffers* buffers) {
+    using Graph = MoleculeGraph<NarrowMoleculeIndex>;
+    constexpr std::int64_t kDeltaMax = Graph::kDeltaMax;
+    constexpr std::uint64_t kQEsc = Graph::kQEsc;
+    const std::int64_t n = half.n_rows;
+    const std::uint8_t* ids = half.ids.data();
+    std::size_t id_pos = 0;
+    for (std::int64_t i = 0; i < n; ++i) {
+        const bool mine = i >= owner_begin && i < owner_end;
+        std::int64_t prev = i;
+        std::uint32_t upper_words = 0;
+        std::uint32_t upper_entries = 0;
+        std::uint32_t row_slot = 0;
+        bool long_row = false;
+        for (std::uint16_t j = 0; j < half.degree[static_cast<std::size_t>(i)]; ++j) {
+            std::uint64_t v = 0;
+            int shift = 0;
+            while (true) {
+                const std::uint8_t b = ids[id_pos++];
+                v |= static_cast<std::uint64_t>(b & 0x7f) << shift;
+                if ((b & 0x80) == 0) break;
+                shift += 7;
+            }
+            const std::int64_t d = prev + static_cast<std::int64_t>(v >> 1);
+            const bool unit = (v & 1) != 0;
+            prev = d;
+            const bool escaped = d - i > kDeltaMax;
+            if (mine) {
+                ++upper_entries;
+                upper_words += escaped ? 5 : 1;
+                long_row = long_row || escaped;
+            }
+            const std::uint32_t q_next = unit ? 0u : row_slot++;
+            const std::size_t dst = static_cast<std::size_t>(d);
+            if (dst < static_cast<std::size_t>(owner_begin) ||
+                dst >= static_cast<std::size_t>(owner_end))
+                continue;
+            // The lower entry at row d, and its back-offset when the edge has
+            // a weight slot.
+            std::uint16_t& words = buffers->n_words[dst];
+            words = static_cast<std::uint16_t>(words + (escaped ? 5u : 1u));
+            if (escaped) buffers->long_row[dst] = 1;
+            ++buffers->n_entries[dst];
+            if (unit) continue;
+            const std::uint64_t q =
+                slot_base[dst] - (slot_base[static_cast<std::size_t>(i)] + q_next);
+            if (q >= kQEsc) {
+                words = static_cast<std::uint16_t>(words + 5u);
+                buffers->long_row[dst] = 1;
+            } else {
+                words = static_cast<std::uint16_t>(words + 1u);
+            }
+        }
+        if (!mine) continue;
+        std::uint16_t& words = buffers->n_words[static_cast<std::size_t>(i)];
+        words = static_cast<std::uint16_t>(words + upper_words);
+        std::uint16_t& entries = buffers->n_entries[static_cast<std::size_t>(i)];
+        entries = static_cast<std::uint16_t>(entries + upper_entries);
+        buffers->upper_words[static_cast<std::size_t>(i)] =
+            static_cast<std::uint16_t>(upper_words);
+        if (long_row) buffers->long_row[static_cast<std::size_t>(i)] = 1;
+    }
+}
+
+/// One worker's write pass: its own rows' upper entries and the lower entries
+/// of its own destination rows (with their back-offsets).
+void expand_write_rows(const HalfList& half, const std::vector<std::uint32_t>& slot_base,
+                       std::int64_t owner_begin, std::int64_t owner_end,
+                       const std::uint8_t* records, std::int64_t record_size, bool wide,
+                       EncodedGraphBuffers* buffers, std::uint16_t* words) {
+    using Graph = MoleculeGraph<NarrowMoleculeIndex>;
+    constexpr std::int64_t kDeltaMax = Graph::kDeltaMax;
+    constexpr std::int64_t kDeltaEsc = Graph::kDeltaEsc;
+    constexpr std::uint64_t kQEsc = Graph::kQEsc;
+    const std::int64_t n = half.n_rows;
+    const std::size_t owned = static_cast<std::size_t>(std::max<std::int64_t>(0, owner_end - owner_begin));
+    // The owner's own rows' word and slot bases and its lower-entry cursors:
+    // only this worker touches them, so they stay local and small.
+    std::vector<std::uint32_t> word_base(owned, 0), slot_base_local(owned, 0);
+    std::vector<std::uint16_t> low_cursor(owned, 0), bo_cursor(owned, 0);
+    auto row_word_base = [&](std::int64_t i) {
+        const std::uint8_t* rec = records + (i >> 4) * record_size;
+        const unsigned in_block = static_cast<unsigned>(i & 15);
+        std::uint64_t base = 0;
+        std::memcpy(&base, rec, sizeof(base));
+        if (wide) {
+            for (unsigned k = 0; k < in_block; ++k) {
+                std::uint32_t v = 0;
+                std::memcpy(&v, rec + 16 + static_cast<std::size_t>(k) * 4, 4);
+                base += v;
+            }
+        } else {
+            base += Graph::prefix_bytes(rec + 16, in_block);
+        }
+        return static_cast<std::uint32_t>(base);
+    };
+    for (std::int64_t i = owner_begin; i < owner_end; ++i) {
+        const std::size_t k = static_cast<std::size_t>(i - owner_begin);
+        word_base[k] = row_word_base(i);
+        slot_base_local[k] = slot_base[static_cast<std::size_t>(i)];
+    }
+    const std::uint8_t* ids = half.ids.data();
+    std::size_t id_pos = 0;
+    for (std::int64_t i = 0; i < n; ++i) {
+        const bool mine = i >= owner_begin && i < owner_end;
+        const std::uint64_t my_word_base =
+            mine ? word_base[static_cast<std::size_t>(i - owner_begin)] : 0;
+        std::int64_t prev = i;
+        std::uint32_t upper_pos = 0;
+        std::uint32_t row_slot = 0;
+        for (std::uint16_t j = 0; j < half.degree[static_cast<std::size_t>(i)]; ++j) {
+            std::uint64_t v = 0;
+            int shift = 0;
+            while (true) {
+                const std::uint8_t b = ids[id_pos++];
+                v |= static_cast<std::uint64_t>(b & 0x7f) << shift;
+                if ((b & 0x80) == 0) break;
+                shift += 7;
+            }
+            const std::int64_t d = prev + static_cast<std::int64_t>(v >> 1);
+            const bool unit = (v & 1) != 0;
+            prev = d;
+            // The upper entry at row i, in its own id order.
+            if (mine) {
+                const std::int64_t delta_up = d - i;
+                const std::int64_t code = delta_up > kDeltaMax ? kDeltaEsc : delta_up;
+                const std::uint64_t at = my_word_base + upper_pos;
+                words[at] = static_cast<std::uint16_t>(
+                    static_cast<std::int16_t>(code * 2 + (unit ? 1 : 0)));
+                std::uint64_t step = 1;
+                if (delta_up > kDeltaMax) {
+                    const std::uint64_t raw = static_cast<std::uint64_t>(delta_up);
+                    for (int k = 0; k < 4; ++k)
+                        words[at + 1 + static_cast<std::uint64_t>(k)] =
+                            static_cast<std::uint16_t>(raw >> (16 * k));
+                    step = 5;
+                }
+                upper_pos += static_cast<std::uint32_t>(step);
+            }
+            const std::uint32_t q_next = unit ? 0u : row_slot++;
+            const std::size_t dst = static_cast<std::size_t>(d);
+            if (dst < static_cast<std::size_t>(owner_begin) ||
+                dst >= static_cast<std::size_t>(owner_end))
+                continue;
+            const std::size_t k = static_cast<std::size_t>(d - owner_begin);
+            const bool long_row = buffers->long_row[dst] != 0 ||
+                                  buffers->n_entries[dst] > 127;
+            const std::uint64_t entry_at =
+                word_base[k] + buffers->upper_words[dst] + low_cursor[k];
+            const std::int64_t delta_down = i - d;
+            const std::int64_t down_code = delta_down < -kDeltaMax ? kDeltaEsc : delta_down;
+            words[entry_at] = static_cast<std::uint16_t>(
+                static_cast<std::int16_t>(down_code * 2 + (unit ? 1 : 0)));
+            std::uint64_t down_step = 1;
+            if (delta_down < -kDeltaMax) {
+                const std::uint64_t raw = static_cast<std::uint64_t>(delta_down);
+                for (int k2 = 0; k2 < 4; ++k2)
+                    words[entry_at + 1 + static_cast<std::uint64_t>(k2)] =
+                        static_cast<std::uint16_t>(raw >> (16 * k2));
+                down_step = 5;
+            }
+            low_cursor[k] = static_cast<std::uint16_t>(low_cursor[k] + down_step);
+            if (unit) continue;
+            // The back-offset: q slots back from the destination row's base.
+            const std::uint64_t q =
+                slot_base[dst] - (slot_base[static_cast<std::size_t>(i)] + q_next);
+            const std::uint64_t bo_at = long_row
+                ? entry_at + down_step
+                : word_base[k] + buffers->n_entries[dst] + bo_cursor[k];
+            words[bo_at] = static_cast<std::uint16_t>(q < kQEsc ? q : kQEsc);
+            std::uint64_t bo_step = 1;
+            if (q >= kQEsc) {
+                for (int k2 = 0; k2 < 4; ++k2)
+                    words[bo_at + 1 + static_cast<std::uint64_t>(k2)] =
+                        static_cast<std::uint16_t>(q >> (16 * k2));
+                bo_step = 5;
+            }
+            if (long_row) low_cursor[k] = static_cast<std::uint16_t>(low_cursor[k] + bo_step);
+            else bo_cursor[k] = static_cast<std::uint16_t>(bo_cursor[k] + bo_step);
+        }
+    }
+}
+
+/// Expand a half list into the compact image's arrays (records, entry words
+/// and weight slots): the form `MoleculeGraph` iterates and the noise sweep
+/// reads. The image is the graph `from_sorted_edges()` builds from the same
+/// edge list and weights, so every E-step sum keeps its bits. `arrays` is
+/// reused (its vectors are the output buffers). The two passes are run by every
+/// worker over the whole id stream, each writing only its own row range: the
+/// id decode is a few nanoseconds per edge, so the wall cost is one scan per
+/// pass plus one worker's share of the writes.
+void expand_half_list(const HalfList& half, bool weight_index_slots,
+                      GraphImageArrays* arrays, EncodedGraphBuffers* buffers) {
+    using Graph = MoleculeGraph<NarrowMoleculeIndex>;
+    const std::int64_t n = half.n_rows;
+    const std::size_t rows = static_cast<std::size_t>(std::max<std::int64_t>(0, n));
+    auto fail = [](const char* what) {
+        throw std::runtime_error(std::string("chunk fits: the encoded graph has ") + what);
+    };
+    if (n == 0) {
+        *arrays = GraphImageArrays();
+        return;
+    }
+    // The slot base of every row: one slot per non-unit edge, slot 0 = 1.0.
+    buffers->slot_base.resize(rows + 1);
+    {
+        std::uint32_t base = 1;
+        for (std::size_t i = 0; i < rows; ++i) {
+            buffers->slot_base[i] = base;
+            base += half.slot_count[i];
+        }
+        buffers->slot_base[rows] = base;
+    }
+    const int workers = std::max(1, thread_pool_size());
+    auto owner_range = [&](std::int64_t w, std::int64_t* begin, std::int64_t* end) {
+        *begin = n * w / workers;
+        *end = n * (w + 1) / workers;
+    };
+    auto run_workers = [&](auto&& task) {
+        run_parallel_chunks(0, workers, 1, Scheduling::Static,
+                            [&](std::int64_t begin, std::int64_t end, int) {
+                                for (std::int64_t w = begin; w < end; ++w) {
+                                    std::int64_t a = 0, b = 0;
+                                    owner_range(w, &a, &b);
+                                    task(a, b);
+                                }
+                            });
+    };
+
+    const bool trace = test_expand_log();
+    const auto t0 = clock_type::now();
+    // ---- pass A: the per-row entry and word counts, the long-row flags and
+    // the back-offset escapes (whose slot base is known from the slot counts).
+    buffers->n_words.assign(rows, 0);
+    buffers->n_entries.assign(rows, 0);
+    buffers->upper_words.assign(rows, 0);
+    buffers->long_row.assign(rows, 0);
+    run_workers([&](std::int64_t a, std::int64_t b) {
+        expand_count_rows(half, buffers->slot_base, a, b, buffers);
+    });
+    const double t_a = seconds_since(t0);
+
+    // ---- the records: the block bases, the per-row counts and the long flags
+    std::int64_t max_entries = 0, max_words = 0, max_slots = 0;
+    for (std::size_t i = 0; i < rows; ++i) {
+        max_entries = std::max<std::int64_t>(max_entries, buffers->n_entries[i]);
+        max_words = std::max<std::int64_t>(max_words, buffers->n_words[i]);
+        max_slots = std::max<std::int64_t>(max_slots, half.slot_count[i]);
+    }
+    const bool wide = max_entries > 127 || max_words > 255 || max_slots > 255;
+    const std::int64_t record_size = wide ? Graph::kWideRecordSize : Graph::kByteRecordSize;
+    const std::int64_t blocks = (n + 15) / 16;
+    arrays->records.assign(static_cast<std::size_t>(blocks * record_size), 0);
+    arrays->n = n;
+    arrays->nnz = 2 * half.n_edges;
+    arrays->max_degree = max_entries;
+    arrays->wide_counts = wide;
+    std::int64_t total_words = 0;
+    for (std::size_t i = 0; i < rows; ++i) total_words += buffers->n_words[i];
+    arrays->words.assign(static_cast<std::size_t>(total_words + 8), 0);
+    std::uint64_t word_pos = 0, slot_pos = 1;
+    for (std::size_t i = 0; i < rows; ++i) {
+        std::uint8_t* rec = arrays->records.data() + (i >> 4) * record_size;
+        const unsigned row = static_cast<unsigned>(i & 15);
+        if (row == 0) {
+            std::memcpy(rec, &word_pos, sizeof(std::uint64_t));
+            std::memcpy(rec + 8, &slot_pos, sizeof(std::uint64_t));
+        }
+        const std::uint64_t entries = buffers->n_entries[i];
+        const std::uint64_t row_words = buffers->n_words[i];
+        const std::uint64_t row_slots = half.slot_count[i];
+        const bool long_row = buffers->long_row[i] != 0 || entries > 127;
+        if (wide) {
+            const std::uint32_t c0 = static_cast<std::uint32_t>(row_words);
+            const std::uint32_t c1 = static_cast<std::uint32_t>(entries) |
+                                     (long_row ? 0x80000000u : 0u);
+            const std::uint32_t c2 = static_cast<std::uint32_t>(row_slots);
+            std::memcpy(rec + 16 + static_cast<std::size_t>(row) * 4, &c0, 4);
+            std::memcpy(rec + 80 + static_cast<std::size_t>(row) * 4, &c1, 4);
+            std::memcpy(rec + 144 + static_cast<std::size_t>(row) * 4, &c2, 4);
+        } else {
+            rec[16 + row] = static_cast<std::uint8_t>(row_words);
+            rec[32 + row] = static_cast<std::uint8_t>(entries) |
+                            (long_row ? static_cast<std::uint8_t>(0x80) : 0);
+            rec[48 + row] = static_cast<std::uint8_t>(row_slots);
+        }
+        word_pos += row_words;
+        slot_pos += row_slots;
+    }
+
+    // The weight slots: the table's doubles, or its indices (the weight-index
+    // form). Slot 0 holds the table's 1.0 (a unit edge has no slot), so the
+    // file's first index is the array's second.
+    const std::size_t slots = half.slots.size() / static_cast<std::size_t>(half.index_bytes);
+    if (weight_index_slots) {
+        arrays->weight_index_bytes = 4;
+        arrays->weight_indices.assign(slots + 1, 0);
+        for (std::size_t k = 0; k < slots; ++k)
+            arrays->weight_indices[k + 1] = static_cast<std::uint32_t>(
+                read_le_bytes(half.slots.data() + k * static_cast<std::size_t>(half.index_bytes),
+                              half.index_bytes));
+        arrays->weight_table = half.table;
+        arrays->weights.clear();
+    } else {
+        arrays->weight_index_bytes = 0;
+        arrays->weights.assign(slots + 1, 1.0);
+        for (std::size_t k = 0; k < slots; ++k) {
+            const std::size_t index = static_cast<std::size_t>(
+                read_le_bytes(half.slots.data() + k * static_cast<std::size_t>(half.index_bytes),
+                              half.index_bytes));
+            if (index >= half.table.size()) fail("a weight index beyond its table");
+            arrays->weights[k + 1] = half.table[index];
+        }
+        arrays->weight_indices.clear();
+        arrays->weight_table.clear();
+    }
+
+    // ---- pass B: the entry words and the back-offsets of both directions.
+    // A row's upper entries follow its own ids from the start of its words; a
+    // lower entry is appended at its destination row after those upper words.
+    // A short row keeps its back-offsets after all its entries, a long row
+    // right after the entry it belongs to.
+    std::uint16_t* words = arrays->words.data();
+    const std::uint8_t* records = arrays->records.data();
+    const double t_records = seconds_since(t0) - t_a;
+    run_workers([&](std::int64_t a, std::int64_t b) {
+        expand_write_rows(half, buffers->slot_base, a, b, records, record_size, wide,
+                          buffers, words);
+    });
+    if (trace) {
+        const double total = seconds_since(t0);
+        spdlog::info("encoded graph: {} rows, {} edges, {} slots; pass A {:.3f} s, records and "
+                     "slots {:.3f} s, pass B {:.3f} s, total {:.3f} s, {} worker(s).",
+                     n, half.n_edges, half.slots.size() / std::size_t(half.index_bytes), t_a,
+                     t_records, total - t_a - t_records, total,
+                     std::max(1, thread_pool_size()));
+    }
+}
+
+std::int64_t graph_image_bytes(const GraphImageArrays& arrays) {
+    return static_cast<std::int64_t>(arrays.records.size()) +
+           static_cast<std::int64_t>(arrays.words.size() * sizeof(std::uint16_t)) +
+           static_cast<std::int64_t>(arrays.weights.size() * sizeof(double)) +
+           static_cast<std::int64_t>(arrays.weight_indices.size() * sizeof(std::uint32_t)) +
+           static_cast<std::int64_t>(arrays.weight_table.size() * sizeof(double));
 }
 
 // ============================================================================
@@ -906,89 +1486,130 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
 // unfiltered graph on every iteration. Phase 1's `.nbr` holds them next to the
 // sections only the MRF fit needs (the store row) and stores every edge twice
 // as (src, dst, length), so the fit used to re-read ~69 B/row per iteration.
-// This cache holds what the sweep reads once: the distances, the core flags,
-// one prior bit per row and the compact image of the unfiltered graph, ~48
-// B/row.
-// It is written once when the noise fit starts (after the isolated molecules'
-// exact distances have been patched into the `.nbr`), and the fit then reads
-// only this file - or holds it resident, in which case the E-step's loop does
-// no I/O at all.
+// This cache holds what the sweep reads once: the distances as a per-chunk
+// dictionary of their exact values, the core and prior flags as bitmaps, and
+// the unfiltered graph as the encoded half list (see the encoded adjacency
+// section above). It is written once when the noise fit starts (after the
+// isolated molecules' exact distances have been patched into the `.nbr`), and
+// the fit then reads only this file - or holds it resident, in which case the
+// E-step's loop does no I/O at all.
+//
+// Version 2 held the graph as the compact image and the distances as doubles
+// (48.6 B/row on the 25.1 M crop); version 3 is ~13 B/row and every value is
+// the same double.
 
 constexpr char kNoiseFitCacheMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'N',
                                           'Z', 'G', 'R', 'F', '\0'};
-constexpr std::int64_t kNoiseFitCacheHeaderBytes = 192;
-/// Version 2 stores the compact graph's byte image (`MoleculeGraph::
-/// serialize()`) instead of the half list: a reload is a read, not the
-/// builder, which dominated a per-iteration reload of the noise cache.
-constexpr std::int32_t kNoiseFitCacheVersion = 2;
+constexpr std::int64_t kNoiseFitCacheHeaderBytes = 256;
+/// Version 3 replaced version 2's compact graph image and double distances
+/// with the encoded half list and the distance dictionary.
+constexpr std::int32_t kNoiseFitCacheVersion = 3;
 constexpr std::int32_t kNoiseFitCacheHasPrior = 1 << 0;
-constexpr std::int32_t kNoiseFitCacheEveryRowCore = 1 << 1;
+
+/// A cache header: a fixed block of fields, written and read field by field in
+/// one order (the `.mrfg` header uses the same helper).
+class CacheHeaderBytes {
+public:
+    explicit CacheHeaderBytes(std::int64_t size)
+        : bytes_(static_cast<std::size_t>(size), 0) {}
+    void magic(const char* magic, std::size_t size) {
+        std::memcpy(bytes_.data(), magic, size);
+        off_ = size;
+    }
+    bool has_magic(const char* magic, std::size_t size) const {
+        return std::memcmp(bytes_.data(), magic, size) == 0;
+    }
+    template <class T>
+    void put(const T& value) {
+        if (off_ + sizeof(T) > bytes_.size())
+            throw std::logic_error("chunk fits: a cache header overflows its block");
+        std::memcpy(bytes_.data() + off_, &value, sizeof(T));
+        off_ += sizeof(T);
+    }
+    template <class T>
+    void get(T* value) {
+        if (off_ + sizeof(T) > bytes_.size())
+            throw std::runtime_error("chunk fits: a cache header is truncated");
+        std::memcpy(value, bytes_.data() + off_, sizeof(T));
+        off_ += sizeof(T);
+    }
+    const char* data() const { return reinterpret_cast<const char*>(bytes_.data()); }
+    std::int64_t size() const { return static_cast<std::int64_t>(bytes_.size()); }
+
+private:
+    std::vector<std::uint8_t> bytes_;
+    std::size_t off_ = 0;
+};
 
 struct NoiseFitCacheHeader {
     std::int32_t version = kNoiseFitCacheVersion;
     std::int32_t chunk_id = 0;
     std::int32_t id_bytes = 0;
-    std::int32_t offset_bytes = 0;
     std::int32_t flags = 0;
-    std::int32_t reserved = 0;
     std::int64_t n_rows = 0;
     std::int64_t n_edges = 0;
     std::int64_t n_unit = 0;
     std::int64_t n_core = 0;
     double min_edge_length = 0.0;
     double prior_floor = 0.0;
-    std::int64_t distance_offset = kNoiseFitCacheHeaderBytes;
-    std::int64_t core_offset = 0;
+    /// The distance dictionary: the distinct values by bit pattern and a
+    /// per-row index into them.
+    std::int64_t n_distances = 0;
+    std::int32_t distance_index_bytes = 2;
+    std::int64_t distance_table_offset = 0;
+    std::int64_t distance_index_offset = 0;
     std::int64_t prior_offset = 0;
-    std::int64_t offset_offset = 0;
-    std::int64_t index_offset = 0;
-    std::int64_t bitmap_offset = 0;
-    std::int64_t weight_offset = 0;
     std::int64_t file_bytes = 0;
-    std::int64_t image_offset = 0;
+    /// The expanded graph image's bytes in memory (the residency budget uses
+    /// it; the file's own size is what one streamed read costs).
     std::int64_t image_bytes = 0;
+    EncodedGraphHeader graph;
 };
 
 void write_noise_fit_cache_header(std::ofstream& out, const NoiseFitCacheHeader& h) {
-    std::array<char, kNoiseFitCacheHeaderBytes> bytes{};
-    std::memcpy(bytes.data(), kNoiseFitCacheMagic, sizeof(kNoiseFitCacheMagic));
-    std::size_t off = sizeof(kNoiseFitCacheMagic);
-    auto put = [&](const void* p, std::size_t n) {
-        std::memcpy(bytes.data() + off, p, n);
-        off += n;
-    };
-    put(&h.version, sizeof(h.version));
-    put(&h.chunk_id, sizeof(h.chunk_id));
-    put(&h.id_bytes, sizeof(h.id_bytes));
-    put(&h.offset_bytes, sizeof(h.offset_bytes));
-    put(&h.flags, sizeof(h.flags));
-    put(&h.reserved, sizeof(h.reserved));
-    put(&h.n_rows, sizeof(h.n_rows));
-    put(&h.n_edges, sizeof(h.n_edges));
-    put(&h.n_unit, sizeof(h.n_unit));
-    put(&h.n_core, sizeof(h.n_core));
-    put(&h.min_edge_length, sizeof(h.min_edge_length));
-    put(&h.prior_floor, sizeof(h.prior_floor));
-    put(&h.distance_offset, sizeof(h.distance_offset));
-    put(&h.core_offset, sizeof(h.core_offset));
-    put(&h.prior_offset, sizeof(h.prior_offset));
-    put(&h.offset_offset, sizeof(h.offset_offset));
-    put(&h.index_offset, sizeof(h.index_offset));
-    put(&h.bitmap_offset, sizeof(h.bitmap_offset));
-    put(&h.weight_offset, sizeof(h.weight_offset));
-    put(&h.file_bytes, sizeof(h.file_bytes));
-    put(&h.image_offset, sizeof(h.image_offset));
-    put(&h.image_bytes, sizeof(h.image_bytes));
+    CacheHeaderBytes bytes(kNoiseFitCacheHeaderBytes);
+    bytes.magic(kNoiseFitCacheMagic, sizeof(kNoiseFitCacheMagic));
+    bytes.put(h.version);
+    bytes.put(h.chunk_id);
+    bytes.put(h.id_bytes);
+    bytes.put(h.flags);
+    bytes.put(h.n_rows);
+    bytes.put(h.n_edges);
+    bytes.put(h.n_unit);
+    bytes.put(h.n_core);
+    bytes.put(h.min_edge_length);
+    bytes.put(h.prior_floor);
+    bytes.put(h.n_distances);
+    bytes.put(h.distance_index_bytes);
+    bytes.put(h.distance_table_offset);
+    bytes.put(h.distance_index_offset);
+    bytes.put(h.prior_offset);
+    bytes.put(h.file_bytes);
+    bytes.put(h.image_bytes);
+    bytes.put(h.graph.weight_index_bytes);
+    bytes.put(h.graph.n_rows);
+    bytes.put(h.graph.n_edges);
+    bytes.put(h.graph.n_weights);
+    bytes.put(h.graph.core_offset);
+    bytes.put(h.graph.core_bytes);
+    bytes.put(h.graph.degree_offset);
+    bytes.put(h.graph.slot_count_offset);
+    bytes.put(h.graph.ids_offset);
+    bytes.put(h.graph.ids_bytes);
+    bytes.put(h.graph.slots_offset);
+    bytes.put(h.graph.slots_bytes);
+    bytes.put(h.graph.table_offset);
+    bytes.put(h.graph.table_bytes);
+    bytes.put(h.graph.end_offset);
     out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
 }
 
 /// The bytes a chunk's `.nzg` cache takes in memory when the fit keeps it
-/// resident: the distances (8 B/row), the core flags (1 B/row), the prior mask
-/// and floor (9 B/row with a prior) and the compact graph image's arrays. The
-/// file holds the same data plus its header and the image's, so it is a few
-/// hundred bytes larger; the budget counts what the process holds.
+/// resident: the distances, the core and prior flags, the prior floor and the
+/// expanded graph image. (The half list and the expansion scratch are freed
+/// once the image is built.)
 std::int64_t noise_fit_cache_resident_bytes(const NoiseFitCacheHeader& h, bool has_prior) {
-    std::int64_t bytes = h.n_rows * (static_cast<std::int64_t>(sizeof(double)) + 1);
+    std::int64_t bytes = h.n_rows * static_cast<std::int64_t>(sizeof(double)) + h.n_rows;
     if (has_prior) bytes += h.n_rows * (1 + static_cast<std::int64_t>(sizeof(double)));
     return bytes + h.image_bytes;
 }
@@ -996,41 +1617,62 @@ std::int64_t noise_fit_cache_resident_bytes(const NoiseFitCacheHeader& h, bool h
 bool read_noise_fit_cache_header(const std::string& path, NoiseFitCacheHeader* out) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return false;
-    std::array<char, kNoiseFitCacheHeaderBytes> bytes{};
-    in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    if (!in || std::memcmp(bytes.data(), kNoiseFitCacheMagic, sizeof(kNoiseFitCacheMagic)) != 0)
+    std::vector<char> raw(static_cast<std::size_t>(kNoiseFitCacheHeaderBytes));
+    in.read(raw.data(), static_cast<std::streamsize>(raw.size()));
+    if (!in) return false;
+    if (std::memcmp(raw.data(), kNoiseFitCacheMagic, sizeof(kNoiseFitCacheMagic)) != 0)
         return false;
     NoiseFitCacheHeader h;
     std::size_t off = sizeof(kNoiseFitCacheMagic);
     auto get = [&](void* p, std::size_t n) {
-        std::memcpy(p, bytes.data() + off, n);
+        std::memcpy(p, raw.data() + off, n);
         off += n;
     };
     get(&h.version, sizeof(h.version));
     get(&h.chunk_id, sizeof(h.chunk_id));
     get(&h.id_bytes, sizeof(h.id_bytes));
-    get(&h.offset_bytes, sizeof(h.offset_bytes));
     get(&h.flags, sizeof(h.flags));
-    get(&h.reserved, sizeof(h.reserved));
     get(&h.n_rows, sizeof(h.n_rows));
     get(&h.n_edges, sizeof(h.n_edges));
     get(&h.n_unit, sizeof(h.n_unit));
     get(&h.n_core, sizeof(h.n_core));
     get(&h.min_edge_length, sizeof(h.min_edge_length));
     get(&h.prior_floor, sizeof(h.prior_floor));
-    get(&h.distance_offset, sizeof(h.distance_offset));
-    get(&h.core_offset, sizeof(h.core_offset));
+    get(&h.n_distances, sizeof(h.n_distances));
+    get(&h.distance_index_bytes, sizeof(h.distance_index_bytes));
+    get(&h.distance_table_offset, sizeof(h.distance_table_offset));
+    get(&h.distance_index_offset, sizeof(h.distance_index_offset));
     get(&h.prior_offset, sizeof(h.prior_offset));
-    get(&h.offset_offset, sizeof(h.offset_offset));
-    get(&h.index_offset, sizeof(h.index_offset));
-    get(&h.bitmap_offset, sizeof(h.bitmap_offset));
-    get(&h.weight_offset, sizeof(h.weight_offset));
     get(&h.file_bytes, sizeof(h.file_bytes));
-    get(&h.image_offset, sizeof(h.image_offset));
     get(&h.image_bytes, sizeof(h.image_bytes));
+    get(&h.graph.weight_index_bytes, sizeof(h.graph.weight_index_bytes));
+    get(&h.graph.n_rows, sizeof(h.graph.n_rows));
+    get(&h.graph.n_edges, sizeof(h.graph.n_edges));
+    get(&h.graph.n_weights, sizeof(h.graph.n_weights));
+    get(&h.graph.core_offset, sizeof(h.graph.core_offset));
+    get(&h.graph.core_bytes, sizeof(h.graph.core_bytes));
+    get(&h.graph.degree_offset, sizeof(h.graph.degree_offset));
+    get(&h.graph.slot_count_offset, sizeof(h.graph.slot_count_offset));
+    get(&h.graph.ids_offset, sizeof(h.graph.ids_offset));
+    get(&h.graph.ids_bytes, sizeof(h.graph.ids_bytes));
+    get(&h.graph.slots_offset, sizeof(h.graph.slots_offset));
+    get(&h.graph.slots_bytes, sizeof(h.graph.slots_bytes));
+    get(&h.graph.table_offset, sizeof(h.graph.table_offset));
+    get(&h.graph.table_bytes, sizeof(h.graph.table_bytes));
+    get(&h.graph.end_offset, sizeof(h.graph.end_offset));
+    const bool prior_flag = (h.flags & kNoiseFitCacheHasPrior) != 0;
     if (h.version != kNoiseFitCacheVersion || h.n_rows < 0 || h.n_edges < 0 ||
-        h.n_core < 0 || h.n_core > h.n_rows || h.id_bytes != 4 || h.offset_bytes != 4 ||
-        h.image_offset != h.file_bytes - h.image_bytes || h.image_bytes <= 0)
+        h.n_core < 0 || h.n_core > h.n_rows || h.n_distances < 0 ||
+        h.distance_index_bytes < 1 || h.distance_index_bytes > 4 ||
+        h.graph.weight_index_bytes < 1 || h.graph.weight_index_bytes > 4 ||
+        h.id_bytes != 4 ||
+        h.distance_table_offset != kNoiseFitCacheHeaderBytes ||
+        h.distance_index_offset !=
+            h.distance_table_offset + h.n_distances * static_cast<std::int64_t>(sizeof(double)) ||
+        h.prior_offset != h.distance_index_offset + h.n_rows * h.distance_index_bytes ||
+        h.graph.core_offset != h.prior_offset + (prior_flag ? (h.n_rows + 7) / 8 : 0) ||
+        h.graph.core_bytes != (h.n_rows + 7) / 8 ||
+        h.graph.end_offset != h.file_bytes || h.image_bytes <= 0)
         return false;
     *out = h;
     return true;
@@ -1065,7 +1707,6 @@ bool ensure_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
     NoiseFitCacheHeader header;
     header.chunk_id = info.chunk_id;
     header.id_bytes = 4;
-    header.offset_bytes = 4;
     header.flags = has_prior ? kNoiseFitCacheHasPrior : 0;
     header.n_rows = n_rows;
     header.n_edges = h.n_edges;
@@ -1114,44 +1755,74 @@ bool ensure_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
         if (filtered_edge_weight(lengths[static_cast<std::size_t>(e)], min_edge_length) == 1.0)
             ++n_unit;
     }
-    // The graph is built once here (the cache is written once per chunk); the
-    // stored image makes every reload a read instead of the builder.
+    header.n_unit = n_unit;
+
+    // The distance dictionary: the distinct values by bit pattern.
+    std::vector<std::uint64_t> dist_bits(static_cast<std::size_t>(n_rows));
+    for (std::int64_t i = 0; i < n_rows; ++i)
+        std::memcpy(&dist_bits[static_cast<std::size_t>(i)], &distances[static_cast<std::size_t>(i)],
+                    sizeof(std::uint64_t));
+    std::sort(dist_bits.begin(), dist_bits.end());
+    dist_bits.erase(std::unique(dist_bits.begin(), dist_bits.end()), dist_bits.end());
+    std::vector<double> dist_table(dist_bits.size());
+    for (std::size_t i = 0; i < dist_bits.size(); ++i)
+        std::memcpy(&dist_table[i], &dist_bits[i], sizeof(double));
+    header.n_distances = static_cast<std::int64_t>(dist_bits.size());
+    header.distance_index_bytes = dictionary_index_bytes(header.n_distances);
+    std::vector<std::uint8_t> dist_indices(
+        static_cast<std::size_t>(n_rows) * static_cast<std::size_t>(header.distance_index_bytes));
+    for (std::int64_t i = 0; i < n_rows; ++i) {
+        std::uint64_t bits = 0;
+        std::memcpy(&bits, &distances[static_cast<std::size_t>(i)], sizeof(std::uint64_t));
+        const std::size_t k = static_cast<std::size_t>(
+            std::lower_bound(dist_bits.begin(), dist_bits.end(), bits) - dist_bits.begin());
+        std::uint8_t* at = dist_indices.data() + static_cast<std::size_t>(i) *
+            static_cast<std::size_t>(header.distance_index_bytes);
+        put_le_bytes(at, header.distance_index_bytes, k);
+    }
+
+    // The graph's half list.
     auto weight_of = [&lengths, min_edge_length](std::int64_t e) {
         return filtered_edge_weight(lengths[static_cast<std::size_t>(e)], min_edge_length);
     };
-    const MoleculeGraph<NarrowMoleculeIndex> graph =
-        MoleculeGraph<NarrowMoleculeIndex>::from_sorted_edges(
-            src.data(), dst.data(), weight_of, h.n_edges, n_rows);
-    const std::vector<char> image = graph.serialize();
+    HalfList half = encode_half_list(n_rows, src.data(), dst.data(), weight_of, h.n_edges);
+    GraphImageArrays arrays;
+    EncodedGraphBuffers scratch;
+    expand_half_list(half, test_weight_index_image(), &arrays, &scratch);
+    header.image_bytes = graph_image_bytes(arrays);
 
-    header.n_unit = n_unit;
-    header.distance_offset = kNoiseFitCacheHeaderBytes;
-    header.core_offset =
-        header.distance_offset + n_rows * static_cast<std::int64_t>(sizeof(double));
+    header.distance_table_offset = kNoiseFitCacheHeaderBytes;
+    header.distance_index_offset =
+        header.distance_table_offset + header.n_distances * static_cast<std::int64_t>(sizeof(double));
     header.prior_offset =
-        header.core_offset + n_rows * static_cast<std::int64_t>(sizeof(std::uint8_t));
-    header.image_offset = header.prior_offset +
-        (has_prior ? n_rows * static_cast<std::int64_t>(sizeof(std::uint8_t)) : 0);
-    header.image_bytes = static_cast<std::int64_t>(image.size());
-    header.file_bytes = header.image_offset + header.image_bytes;
-    header.offset_offset = 0;
-    header.index_offset = 0;
-    header.bitmap_offset = 0;
-    header.weight_offset = 0;
-
+        header.distance_index_offset + n_rows * header.distance_index_bytes;
+    const std::int64_t prior_bytes = has_prior ? (n_rows + 7) / 8 : 0;
+    header.graph.core_offset = header.prior_offset + prior_bytes;
     const std::string tmp = path + ".tmp";
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
     if (!out) throw std::runtime_error("chunk fits: cannot write '" + tmp + "'");
     write_noise_fit_cache_header(out, header);
-    out.write(reinterpret_cast<const char*>(distances.data()),
-              static_cast<std::streamsize>(distances.size() * sizeof(double)));
-    out.write(reinterpret_cast<const char*>(core.data()),
-              static_cast<std::streamsize>(core.size()));
+    out.write(reinterpret_cast<const char*>(dist_table.data()),
+              static_cast<std::streamsize>(dist_table.size() * sizeof(double)));
+    out.write(reinterpret_cast<const char*>(dist_indices.data()),
+              static_cast<std::streamsize>(dist_indices.size()));
     if (has_prior) {
-        out.write(reinterpret_cast<const char*>(prior_mask.data()),
-                  static_cast<std::streamsize>(prior_mask.size()));
+        std::vector<std::uint8_t> bitmap(static_cast<std::size_t>(prior_bytes), 0);
+        for (std::int64_t i = 0; i < n_rows; ++i) {
+            if (prior_mask[static_cast<std::size_t>(i)])
+                bitmap[static_cast<std::size_t>(i >> 3)] |= static_cast<std::uint8_t>(1u << (i & 7));
+        }
+        out.write(reinterpret_cast<const char*>(bitmap.data()),
+                  static_cast<std::streamsize>(bitmap.size()));
     }
-    out.write(image.data(), static_cast<std::streamsize>(image.size()));
+    EncodedGraphHeader graph_header;
+    write_half_list(out, header.graph.core_offset, core, half, &graph_header);
+    header.graph = graph_header;
+    header.file_bytes = graph_header.end_offset;
+    out.flush();
+    if (!out) throw std::runtime_error("chunk fits: cannot write '" + tmp + "'");
+    out.seekp(0);
+    write_noise_fit_cache_header(out, header);
     out.flush();
     if (!out) throw std::runtime_error("chunk fits: cannot write '" + tmp + "'");
     out.close();
@@ -1168,12 +1839,11 @@ struct NoiseFitCache {
     NoiseLoadBuffers buffers;
 };
 
-/// Read `chunk-<id>.nzg` into reusable buffers: the distances, the core flags,
-/// the prior mask, the confidence floor the prior gives every row, and the
-/// graph image's arrays (compact) or the image itself (a plain-form image of a
-/// tiny graph). The vectors only grow, so a streamed read of the same chunk
+/// Read `chunk-<id>.nzg` into reusable buffers: the distances (through their
+/// dictionary), the core flags, the prior mask, the confidence floor the prior
+/// gives every row, and the graph (the encoded half list expanded into the
+/// compact image). The vectors only grow, so a streamed read of the same chunk
 /// neither allocates nor zero-fills them again.
-template <class IdxT>
 NoiseFitCacheHeader read_noise_fit_cache_into(const std::string& dir, int chunk_id,
                                               std::int64_t n_rows, double min_edge_length,
                                               bool has_prior, double prior_confidence,
@@ -1189,39 +1859,60 @@ NoiseFitCacheHeader read_noise_fit_cache_into(const std::string& dir, int chunk_
     }
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
-    auto read_section = [&](std::int64_t offset, std::size_t count, auto* values) {
-        using T = typename std::decay_t<decltype(*values)>::value_type;
+    auto read_section = [&](std::int64_t offset, std::size_t bytes, void* dst) {
+        in.clear();
         in.seekg(offset);
-        if (values->size() < count) values->resize(count);
-        in.read(reinterpret_cast<char*>(values->data()),
-                static_cast<std::streamsize>(count * sizeof(T)));
+        in.read(reinterpret_cast<char*>(dst), static_cast<std::streamsize>(bytes));
         if (!in) throw std::runtime_error("chunk fits: truncated noise graph cache '" + path + "'");
     };
     const std::size_t rows = static_cast<std::size_t>(header.n_rows);
-    read_section(header.distance_offset, rows, &out->distances);
-    read_section(header.core_offset, rows, &out->core);
+    // The distances: the dictionary's table, then the indices through it.
+    std::vector<double> distance_table(static_cast<std::size_t>(header.n_distances));
+    read_section(header.distance_table_offset, distance_table.size() * sizeof(double),
+                 distance_table.data());
+    out->distance_indices.resize(rows * static_cast<std::size_t>(header.distance_index_bytes));
+    read_section(header.distance_index_offset, out->distance_indices.size(),
+                 out->distance_indices.data());
+    out->distances.resize(rows);
+    for (std::size_t i = 0; i < rows; ++i) {
+        const std::uint8_t* at = out->distance_indices.data() +
+            i * static_cast<std::size_t>(header.distance_index_bytes);
+        const std::uint64_t index = read_le_bytes(at, header.distance_index_bytes);
+        if (index >= distance_table.size())
+            throw std::runtime_error("chunk fits: '" + path + "' has a bad distance index");
+        out->distances[i] = distance_table[static_cast<std::size_t>(index)];
+    }
+    // The graph: the half list expanded into the compact image, and the core
+    // flags out of its bitmap.
+    HalfList half;
+    EncodedGraphBuffers encoded;
+    read_half_list(in, path, header.graph, &out->core, &half);
+    expand_half_list(half, test_weight_index_image(), &out->graph, &encoded);
     if (has_prior) {
-        read_section(header.prior_offset, rows, &out->prior_mask);
-        if (out->min_confidence.size() < rows) out->min_confidence.resize(rows);
+        const std::int64_t bytes = (rows + 7) / 8;
+        std::vector<std::uint8_t> bitmap(static_cast<std::size_t>(bytes), 0);
+        read_section(header.prior_offset, bitmap.size(), bitmap.data());
+        out->prior_mask.resize(rows);
+        out->min_confidence.resize(rows);
         const double floor = header.prior_floor;
         for (std::size_t i = 0; i < rows; ++i) {
-            out->min_confidence[i] = out->prior_mask[i] ? floor : 0.0;
+            const std::uint8_t bit =
+                static_cast<std::uint8_t>((bitmap[i >> 3] >> (i & 7)) & 1u);
+            out->prior_mask[i] = bit;
+            out->min_confidence[i] = bit ? floor : 0.0;
         }
     }
-    in.seekg(header.image_offset);
-    read_graph_image_into<IdxT>(in, path, &out->graph, &out->plain_image);
     drop_page_cache(path);
     return header;
 }
 
 /// Read `chunk-<id>.nzg` and check it against the fit (the resident mode).
-template <class IdxT>
 NoiseFitCache read_noise_fit_cache(const std::string& dir, int chunk_id, std::int64_t n_rows,
                                    double min_edge_length, bool has_prior,
                                    double prior_confidence) {
     NoiseFitCache out;
-    out.header = read_noise_fit_cache_into<IdxT>(dir, chunk_id, n_rows, min_edge_length,
-                                                 has_prior, prior_confidence, &out.buffers);
+    out.header = read_noise_fit_cache_into(dir, chunk_id, n_rows, min_edge_length, has_prior,
+                                           prior_confidence, &out.buffers);
     return out;
 }
 
@@ -1259,8 +1950,8 @@ public:
         } else {
             cache_ = nullptr;
             buffers_ = buffers;
-            header_ = read_noise_fit_cache_into<IdxT>(dir_, chunk_id_, n_, min_edge_length_,
-                                                      has_prior_, prior_confidence_, buffers_);
+            header_ = read_noise_fit_cache_into(dir_, chunk_id_, n_, min_edge_length_,
+                                                has_prior_, prior_confidence_, buffers_);
         }
         const NoiseLoadBuffers& source = active();
         if (static_cast<std::int64_t>(source.distances.size()) < n_ ||
@@ -1272,7 +1963,7 @@ public:
         NoiseLoadBuffers& writable = resident_ != nullptr ? cache_->buffers : *buffers_;
         graph_ = writable.has_compact_graph()
             ? MoleculeGraph<IdxT>::deserialize(std::move(writable.graph))
-            : MoleculeGraph<IdxT>::deserialize(writable.plain_image);
+            : MoleculeGraph<IdxT>();
     }
 
     void release() override {
@@ -1654,14 +2345,6 @@ std::int64_t mrf_input_file_bytes(std::int64_t n_rows, std::int32_t gene_bytes,
            n_confidence * static_cast<std::int64_t>(sizeof(double));
 }
 
-/// The index width a table of `n` values needs: 2 B below 65536, then 3 B
-/// below 2^24, else 4 B.
-std::int32_t dictionary_index_bytes(std::int64_t n) {
-    if (n <= (std::int64_t{1} << 16)) return 2;
-    if (n <= (std::int64_t{1} << 24)) return 3;
-    return kMaxDictionaryIndexBytes;
-}
-
 void write_mrf_input(const std::string& dir, int chunk_id) {
     NbrFile nbr(chunk_nbr_path(dir, chunk_id));
     const NbrHeader& h = nbr.header();
@@ -1922,6 +2605,10 @@ struct MrfChunkGraph {
     std::int64_t n_edges = 0;
     std::vector<std::uint8_t> core;
     MoleculeGraph<IdxT> graph;
+    /// The image's arrays, which the graph adopts and the next read of a
+    /// streamed chunk takes back (the half list and the expansion's scratch
+    /// are the read's own locals: they are not held while the E-step runs).
+    GraphImageArrays image;
 };
 
 /// The unfiltered phase-1 graph of one chunk: the second (clustering)
@@ -1997,32 +2684,29 @@ UnfilteredEdges read_unfiltered_edges(const std::string& dir, int chunk_id,
 //
 // The fit needs the same graph on every iteration: the phase-1 edges filtered
 // by the piece's long-edge threshold, then weighted by the piece's
-// min_edge_length. The cache written once after the quantiles are known holds
-// the fit's compact graph as its byte image (`MoleculeGraph::serialize()`)
-// next to the core flags:
+// min_edge_length. The cache written once after the quantiles fix the
+// thresholds holds the fit's graph as the encoded half list (see the encoded
+// adjacency section): the core flags as a bitmap, the per-row edge and slot
+// counts, the gap-varint ids, the weight indices and the chunk's weight table.
 //
-//   header (192 B), the core flags (1 B/row), the graph image (its fixed
-//   96-byte header and the compact form's records, words and weight slots).
-//
-// A reload is a read: the image's arrays go straight into the graph's vectors
-// (`read_graph_image()` and `MoleculeGraph::deserialize(GraphImageArrays&&)`),
-// so no half list is expanded and no symmetric CSR is rebuilt per chunk and
-// iteration. The image is exactly the graph `from_sorted_edges()` builds from
-// the filtered list (src < dst, sorted by (src, dst)) with the same
+// Reading it is a read plus the expansion into the compact image's arrays, so
+// no half list is expanded and no symmetric CSR is rebuilt per chunk and
+// iteration. The expansion is exactly the graph `from_sorted_edges()` builds
+// from the filtered list (src < dst, sorted by (src, dst)) with the same
 // `filtered_edge_weight()`, so every E-step sum keeps its bits.
 //
-// Version 3 replaced the ascending half list of versions 1-2. A v1/v2 cache
-// fails the version check and is rebuilt, which is what `--resume` of a store
-// written by an older binary does.
+// Version 4 replaced version 3's compact image (38 B/row) with the encoded
+// half list (~11 B/row). A v3 cache fails the version check and is rebuilt,
+// which is what `--resume` of a store written by an older binary does.
 
-constexpr char kMrfFitGraphMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'M',
-                                        'R', 'F', 'G', 'R', 'F'};
-constexpr std::int64_t kMrfFitGraphHeaderBytes = 192;
-constexpr std::int32_t kMrfFitGraphVersion = 3;
+constexpr char kMrfFitGraphMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R',
+                                        'M', 'R', 'F', 'G', 'R', 'F'};
+constexpr std::int64_t kMrfFitGraphHeaderBytes = 256;
+constexpr std::int32_t kMrfFitGraphVersion = 4;
 constexpr std::int32_t kMrfFitGraphSecondGraph = 1 << 0;
 
 /// The header of a `.mrfg` cache: the thresholds and counts that identify the
-/// graph, and the offsets of the core flags and the graph image.
+/// graph, and the encoded half list's layout.
 struct MrfFitGraphHeader {
     std::int32_t version = kMrfFitGraphVersion;
     std::int32_t chunk_id = 0;
@@ -2031,39 +2715,46 @@ struct MrfFitGraphHeader {
     std::int64_t n_rows = 0;
     std::int64_t n_edges = 0;           ///< kept undirected edges
     std::int64_t unfiltered_edges = 0;  ///< phase-1 edges before the filter
-    std::int64_t reserved = 0;
     double long_edge_threshold_log = 0.0;
     double min_edge_length = 0.0;
     double normalization_factor = 1.0;
-    std::int64_t core_offset = kMrfFitGraphHeaderBytes;
-    std::int64_t image_offset = 0;
-    std::int64_t image_bytes = 0;
     std::int64_t file_bytes = 0;
+    /// The expanded graph image's bytes in memory (the residency budget uses
+    /// it; the file's own size is what one streamed read costs).
+    std::int64_t image_bytes = 0;
+    EncodedGraphHeader graph;
 };
 
 void write_mrf_fit_graph_header(std::ofstream& out, const MrfFitGraphHeader& h) {
-    std::array<char, kMrfFitGraphHeaderBytes> bytes{};
-    std::memcpy(bytes.data(), kMrfFitGraphMagic, sizeof(kMrfFitGraphMagic));
-    std::size_t off = sizeof(kMrfFitGraphMagic);
-    auto put = [&](const void* p, std::size_t n) {
-        std::memcpy(bytes.data() + off, p, n);
-        off += n;
-    };
-    put(&h.version, sizeof(h.version));
-    put(&h.chunk_id, sizeof(h.chunk_id));
-    put(&h.index_bytes, sizeof(h.index_bytes));
-    put(&h.flags, sizeof(h.flags));
-    put(&h.n_rows, sizeof(h.n_rows));
-    put(&h.n_edges, sizeof(h.n_edges));
-    put(&h.unfiltered_edges, sizeof(h.unfiltered_edges));
-    put(&h.reserved, sizeof(h.reserved));
-    put(&h.long_edge_threshold_log, sizeof(h.long_edge_threshold_log));
-    put(&h.min_edge_length, sizeof(h.min_edge_length));
-    put(&h.normalization_factor, sizeof(h.normalization_factor));
-    put(&h.core_offset, sizeof(h.core_offset));
-    put(&h.image_offset, sizeof(h.image_offset));
-    put(&h.image_bytes, sizeof(h.image_bytes));
-    put(&h.file_bytes, sizeof(h.file_bytes));
+    CacheHeaderBytes bytes(kMrfFitGraphHeaderBytes);
+    bytes.magic(kMrfFitGraphMagic, sizeof(kMrfFitGraphMagic));
+    bytes.put(h.version);
+    bytes.put(h.chunk_id);
+    bytes.put(h.index_bytes);
+    bytes.put(h.flags);
+    bytes.put(h.n_rows);
+    bytes.put(h.n_edges);
+    bytes.put(h.unfiltered_edges);
+    bytes.put(h.long_edge_threshold_log);
+    bytes.put(h.min_edge_length);
+    bytes.put(h.normalization_factor);
+    bytes.put(h.file_bytes);
+    bytes.put(h.image_bytes);
+    bytes.put(h.graph.weight_index_bytes);
+    bytes.put(h.graph.n_rows);
+    bytes.put(h.graph.n_edges);
+    bytes.put(h.graph.n_weights);
+    bytes.put(h.graph.core_offset);
+    bytes.put(h.graph.core_bytes);
+    bytes.put(h.graph.degree_offset);
+    bytes.put(h.graph.slot_count_offset);
+    bytes.put(h.graph.ids_offset);
+    bytes.put(h.graph.ids_bytes);
+    bytes.put(h.graph.slots_offset);
+    bytes.put(h.graph.slots_bytes);
+    bytes.put(h.graph.table_offset);
+    bytes.put(h.graph.table_bytes);
+    bytes.put(h.graph.end_offset);
     out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
 }
 
@@ -2073,14 +2764,15 @@ void write_mrf_fit_graph_header(std::ofstream& out, const MrfFitGraphHeader& h) 
 bool read_mrf_fit_graph_header(const std::string& path, MrfFitGraphHeader* out) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return false;
-    std::array<char, kMrfFitGraphHeaderBytes> bytes{};
-    in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    if (!in || std::memcmp(bytes.data(), kMrfFitGraphMagic, sizeof(kMrfFitGraphMagic)) != 0)
+    std::vector<char> raw(static_cast<std::size_t>(kMrfFitGraphHeaderBytes));
+    in.read(raw.data(), static_cast<std::streamsize>(raw.size()));
+    if (!in) return false;
+    if (std::memcmp(raw.data(), kMrfFitGraphMagic, sizeof(kMrfFitGraphMagic)) != 0)
         return false;
     MrfFitGraphHeader h;
     std::size_t off = sizeof(kMrfFitGraphMagic);
     auto get = [&](void* p, std::size_t n) {
-        std::memcpy(p, bytes.data() + off, n);
+        std::memcpy(p, raw.data() + off, n);
         off += n;
     };
     get(&h.version, sizeof(h.version));
@@ -2090,43 +2782,42 @@ bool read_mrf_fit_graph_header(const std::string& path, MrfFitGraphHeader* out) 
     get(&h.n_rows, sizeof(h.n_rows));
     get(&h.n_edges, sizeof(h.n_edges));
     get(&h.unfiltered_edges, sizeof(h.unfiltered_edges));
-    get(&h.reserved, sizeof(h.reserved));
     get(&h.long_edge_threshold_log, sizeof(h.long_edge_threshold_log));
     get(&h.min_edge_length, sizeof(h.min_edge_length));
     get(&h.normalization_factor, sizeof(h.normalization_factor));
-    get(&h.core_offset, sizeof(h.core_offset));
-    get(&h.image_offset, sizeof(h.image_offset));
-    get(&h.image_bytes, sizeof(h.image_bytes));
     get(&h.file_bytes, sizeof(h.file_bytes));
+    get(&h.image_bytes, sizeof(h.image_bytes));
+    get(&h.graph.weight_index_bytes, sizeof(h.graph.weight_index_bytes));
+    get(&h.graph.n_rows, sizeof(h.graph.n_rows));
+    get(&h.graph.n_edges, sizeof(h.graph.n_edges));
+    get(&h.graph.n_weights, sizeof(h.graph.n_weights));
+    get(&h.graph.core_offset, sizeof(h.graph.core_offset));
+    get(&h.graph.core_bytes, sizeof(h.graph.core_bytes));
+    get(&h.graph.degree_offset, sizeof(h.graph.degree_offset));
+    get(&h.graph.slot_count_offset, sizeof(h.graph.slot_count_offset));
+    get(&h.graph.ids_offset, sizeof(h.graph.ids_offset));
+    get(&h.graph.ids_bytes, sizeof(h.graph.ids_bytes));
+    get(&h.graph.slots_offset, sizeof(h.graph.slots_offset));
+    get(&h.graph.slots_bytes, sizeof(h.graph.slots_bytes));
+    get(&h.graph.table_offset, sizeof(h.graph.table_offset));
+    get(&h.graph.table_bytes, sizeof(h.graph.table_bytes));
+    get(&h.graph.end_offset, sizeof(h.graph.end_offset));
     if (h.version != kMrfFitGraphVersion || h.n_rows < 0 || h.n_edges < 0 ||
-        h.unfiltered_edges < 0 || h.index_bytes <= 0 ||
-        h.core_offset != kMrfFitGraphHeaderBytes ||
-        h.image_offset != h.core_offset + h.n_rows ||
-        h.image_bytes < static_cast<std::int64_t>(kGraphImageHeaderBytes) ||
-        h.file_bytes != h.image_offset + h.image_bytes)
+        h.unfiltered_edges < 0 || h.index_bytes <= 0 || h.graph.weight_index_bytes < 1 ||
+        h.graph.weight_index_bytes > 4 || h.graph.n_rows != h.n_rows ||
+        h.graph.n_edges != h.n_edges || h.graph.core_bytes != (h.n_rows + 7) / 8 ||
+        h.graph.core_offset != kMrfFitGraphHeaderBytes ||
+        h.graph.end_offset != h.file_bytes || h.image_bytes <= 0)
         return false;
     *out = h;
     return true;
 }
 
 /// The bytes the fit holds for a chunk's graph when it keeps it resident: the
-/// core flags and the compact image. The streamed mode holds the same arrays
-/// (the image is read into them) plus the E-step's copying buffers.
+/// core flags and the expanded image. The streamed mode holds the same arrays
+/// plus the half list and the expansion's scratch, which are smaller.
 std::int64_t mrf_fit_graph_image_bytes(const MrfFitGraphHeader& h) {
     return h.n_rows + h.image_bytes;
-}
-
-void write_mrf_fit_graph(const std::string& path, const MrfFitGraphHeader& header,
-                         const std::vector<std::uint8_t>& core,
-                         const std::vector<char>& image) {
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
-    write_mrf_fit_graph_header(out, header);
-    out.write(reinterpret_cast<const char*>(core.data()),
-              static_cast<std::streamsize>(core.size()));
-    out.write(image.data(), static_cast<std::streamsize>(image.size()));
-    out.flush();
-    if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
 }
 
 /// The filtered graph cache of one chunk, written once after the quantiles fix
@@ -2190,27 +2881,15 @@ bool ensure_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
         return filtered_edge_weight(edges.lengths[static_cast<std::size_t>(e)],
                                     min_edge_length);
     };
-    // The phase-1 files store 32-bit row indices; a wide-index run widens the
-    // filtered list for the builder (the compact image is index-independent).
-    std::vector<IdxT> wide_src, wide_dst;
-    const IdxT* src_ptr = nullptr;
-    const IdxT* dst_ptr = nullptr;
-    if constexpr (std::is_same<IdxT, std::int32_t>::value) {
-        src_ptr = edges.src.data();
-        dst_ptr = edges.dst.data();
-    } else {
-        wide_src.assign(edges.src.begin(), edges.src.end());
-        wide_dst.assign(edges.dst.begin(), edges.dst.end());
-        src_ptr = wide_src.data();
-        dst_ptr = wide_dst.data();
-    }
-    const MoleculeGraph<IdxT> graph = MoleculeGraph<IdxT>::from_sorted_edges(
-        src_ptr, dst_ptr, weight_of, kept, n_rows);
-    const std::vector<char> image = graph.serialize();
-
     std::vector<std::uint8_t> core;
-    NbrFile file(chunk_nbr_path(dir, info.chunk_id));
-    file.read(file.header().core_offset, 0, n_rows, &core);
+    {
+        NbrFile file(chunk_nbr_path(dir, info.chunk_id));
+        file.read(file.header().core_offset, 0, n_rows, &core);
+    }
+    HalfList half = encode_half_list(n_rows, edges.src.data(), edges.dst.data(), weight_of, kept);
+    GraphImageArrays arrays;
+    EncodedGraphBuffers scratch;
+    expand_half_list(half, test_weight_index_image(), &arrays, &scratch);
 
     MrfFitGraphHeader header;
     header.chunk_id = info.chunk_id;
@@ -2222,11 +2901,23 @@ bool ensure_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
     header.long_edge_threshold_log = threshold;
     header.min_edge_length = min_edge_length;
     header.normalization_factor = info.normalization_factor;
-    header.core_offset = kMrfFitGraphHeaderBytes;
-    header.image_offset = header.core_offset + n_rows;
-    header.image_bytes = static_cast<std::int64_t>(image.size());
-    header.file_bytes = header.image_offset + header.image_bytes;
-    write_mrf_fit_graph(path, header, core, image);
+    header.image_bytes = graph_image_bytes(arrays);
+    const std::string tmp = path + ".tmp";
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    if (!out) throw std::runtime_error("chunk fits: cannot write '" + tmp + "'");
+    write_mrf_fit_graph_header(out, header);
+    EncodedGraphHeader graph_header;
+    write_half_list(out, kMrfFitGraphHeaderBytes, core, half, &graph_header);
+    header.graph = graph_header;
+    header.file_bytes = graph_header.end_offset;
+    out.seekp(0);
+    write_mrf_fit_graph_header(out, header);
+    out.flush();
+    if (!out) throw std::runtime_error("chunk fits: cannot write '" + tmp + "'");
+    out.close();
+    std::error_code ec;
+    fs::rename(tmp, path, ec);
+    if (ec) throw std::runtime_error("chunk fits: cannot rename '" + tmp + "' to '" + path + "'");
     return true;
 }
 
@@ -2251,8 +2942,9 @@ MrfFitGraphHeader open_mrf_fit_graph(const std::string& dir, const ChunkPhase1In
     return header;
 }
 
-/// Read the fit graph of one chunk into `out`, reusing the graph's arrays as
-/// the image's read buffers (`out->graph` is replaced, not copied into).
+/// Read the fit graph of one chunk into `out`, expanding the encoded half list
+/// into the graph's arrays (`out->graph` is replaced, not copied into) and
+/// reusing the chunk's buffers.
 template <class IdxT>
 void read_mrf_fit_graph_into(const std::string& dir, const ChunkPhase1Info& info,
                              const ChunkQuantiles& quantiles, bool second_graph,
@@ -2264,14 +2956,12 @@ void read_mrf_fit_graph_into(const std::string& dir, const ChunkPhase1Info& info
     if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
     out->n_rows = header.n_rows;
     out->n_edges = header.n_edges;
-    const std::size_t rows = static_cast<std::size_t>(header.n_rows);
-    if (out->core.size() < rows) out->core.resize(rows);
-    in.seekg(header.core_offset);
-    in.read(reinterpret_cast<char*>(out->core.data()),
-            static_cast<std::streamsize>(rows));
-    if (!in) throw std::runtime_error("chunk fits: truncated fit graph '" + path + "'");
-    in.seekg(header.image_offset);
-    out->graph = read_graph_image<IdxT>(in, path, out->graph.take_image_arrays());
+    out->image = out->graph.take_image_arrays();
+    HalfList half;
+    EncodedGraphBuffers encoded;
+    read_half_list(in, path, header.graph, &out->core, &half);
+    expand_half_list(half, test_weight_index_image(), &out->image, &encoded);
+    if (out->image.n > 0) out->graph = MoleculeGraph<IdxT>::deserialize(std::move(out->image));
     drop_page_cache(path);
 }
 
@@ -2295,7 +2985,7 @@ MrfChunkGraph<IdxT> load_mrf_graph(const std::string& dir, const ChunkPhase1Info
     return read_mrf_fit_graph<IdxT>(dir, info, quantiles, prefer_second_graph);
 }
 
-/// Test-only: the graph from the `.mrfg` image against the CSR the standard
+/// Test-only: the graph from the `.mrfg` cache against the CSR the standard
 /// builder makes from the same filtered edge list. Both the offsets, the
 /// neighbour ids and the weights must be bitwise equal.
 template <class IdxT>
@@ -3171,7 +3861,7 @@ BlockNoiseFitResult fit_shared_blocks(const std::string& dir,
         if (i >= residency.chunk_resident.size() || !residency.chunk_resident[i]) continue;
         const ChunkPhase1Info& info = phase1[i];
         const double ratio = piece_factor / info.normalization_factor;
-        resident[i] = std::make_unique<NoiseFitCache>(read_noise_fit_cache<IdxT>(
+        resident[i] = std::make_unique<NoiseFitCache>(read_noise_fit_cache(
             dir, info.chunk_id, info.rows, quantiles.noise_min_edge_length * ratio, has_prior,
             prior_confidence));
     }
@@ -3220,7 +3910,7 @@ BlockNoiseFitResult fit_independent_block(const std::string& dir, const ChunkPha
     if (!probs_in_memory) probs_path = chunk_probabilities_path(dir, info.chunk_id);
     std::unique_ptr<NoiseFitCache> cache;
     if (resident) {
-        cache = std::make_unique<NoiseFitCache>(read_noise_fit_cache<IdxT>(
+        cache = std::make_unique<NoiseFitCache>(read_noise_fit_cache(
             dir, info.chunk_id, info.rows, quantiles.noise_min_edge_length, has_prior,
             prior_confidence));
     }

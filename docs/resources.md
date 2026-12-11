@@ -642,8 +642,8 @@ chunk  component  core molecules  halo molecules  initial cells  predicted peak 
  2  1  472,481  464,686  5,051  1.78 GiB  NCV fit
  ...
 EM residency (the limit - 0.5 GiB - one streamed chunk budget fills, in order: MRF probabilities, MRF graphs and inputs, noise posteriors, `.nzg` caches):
-  MRF fit: budget 5.42 GiB (limit - 0.5 GiB - one streamed chunk: 88 B/row x 937,167 = 78.7 MiB); probabilities 5 of 5 chunk(s) in memory (64.5 MiB of 64.5 MiB); 5 of 5 chunk(s)' data resident (207 MiB); 0.00 B read and written per iteration.
-  noise fit: budget 5.43 GiB (limit - 0.5 GiB - one streamed chunk: 80 B/row x 937,167 = 71.5 MiB); posteriors 5 of 5 chunk(s) in memory (8.07 MiB of 8.07 MiB); 5 of 5 chunk(s)' data resident (197 MiB); 0.00 B read per iteration.
+  MRF fit: budget 5.42 GiB (limit - 0.5 GiB - one streamed chunk: 88 B/row x 937,167 = 78.7 MiB); probabilities 5 of 5 chunk(s) in memory (64.5 MiB of 64.5 MiB); 5 of 5 chunk(s)' data resident (202 MiB); 0.00 B read and written per iteration.
+  noise fit: budget 5.43 GiB (limit - 0.5 GiB - one streamed chunk: 80 B/row x 937,167 = 71.5 MiB); posteriors 5 of 5 chunk(s) in memory (8.07 MiB of 8.07 MiB); 5 of 5 chunk(s)' data resident (230 MiB); 0.00 B read per iteration.
 Piece-wide stages (chunk peak aside): store 2.50 GiB; report 1.69 GiB; stitch
   933 MiB; cell stats 1.07 GiB; count matrices 1.82 GiB; molecule table
   1.62 GiB; polygons 1.73 GiB; merge: pieces 1.82 GiB (binding: store).
@@ -785,11 +785,17 @@ in the cap and every chunk keeps at least 40 % of its target (the
   distances and probabilities, sweeps its core and halo in place with the
   current parameters and the global class sizes, and adds its core molecules'
   weighted sums to one global M-step. The graph, distances, core flags and the
-  prior floor are written once, when the fit starts, to `chunk-<id>.nzg`: the
-  distances, one prior bit per row and the unfiltered graph as its compact
-  in-memory image (`MoleculeGraph::serialize()`), so a reload is a read and
-  not a rebuild of the compact graph (the builder visits every edge three
-  times; on the 25.1 M crop it took 10.7 s of every 13.9 s iteration). The
+  prior floor are written once, when the fit starts, to `chunk-<id>.nzg`
+  (version 3): the distances as a 2-3 byte index into the chunk's table of
+  their distinct values (the coordinates are exact float32 values, so a
+  6.3 M-row chunk has 28-38 thousand of them), the core and prior flags as
+  bitmaps, and the unfiltered graph as the encoded half list (each undirected
+  edge once, gap-varint ids, one weight index per non-unit edge and the
+  chunk's weight table) - about 15 B per row against the 49 of the compact
+  image version 2 stored. Reading it expands the half list into that compact
+  image in two passes over the edges, not the builder's three with a per-edge
+  weight computation (on the 25.1 M crop the old rebuild took 10.7 s of
+  every 13.9 s iteration). The
   fit reads that file per chunk, or keeps the caches resident for the whole
   fit: the fill rule of [chunks](resources.md#chunks) keeps the posteriors
   first and then as many whole chunks' caches as the budget allows, and reads
@@ -812,14 +818,17 @@ in the cap and every chunk keeps at least 40 % of its target (the
   writes its probabilities back. The probabilities, and then whole chunks'
   graphs and inputs, stay resident across the iterations under the fill rule of
   [chunks](resources.md#chunks); each iteration reads the `.mrfg` and `.mrf`
-  files of the chunks that did not fit once. The `.mrfg` file (version 3) holds
-  the fit's compact graph as
-  its byte image -- the builder's records, entry words and weight slots,
-  ~39 B per row -- next to the core flags. Reading it is one read per array
-  straight into the graph's own vectors (no half list is expanded and no
-  symmetric CSR is rebuilt), and the graph is exactly what the standard
-  builder makes from the same filtered edges, so every E-step sum keeps its
-  bits. The streamed loops keep one set of input, probability and image
+  files of the chunks that did not fit once. The `.mrfg` file (version 4) holds
+  the fit's graph as the encoded half list: every undirected edge once (in the
+  row of its smaller end) as a gap varint with the unit-weight flag in the low
+  bit, one weight index per non-unit edge, and the chunk's weight table --
+  ~12 B per row against the 38 of version 3's compact image. Reading it
+  expands the half list into the compact image (records, entry words and
+  weight-index slots) in two passes over the edges, and the image's weight
+  slots are indices into the chunk's table, so a streamed chunk's image is
+  26 B per row. The table holds the weights' bit patterns, so the graph is
+  exactly what the standard builder makes from the same filtered edges and
+  every E-step sum keeps its bits. The streamed loops keep one set of input, probability and image
   buffers, sized once to the largest chunk, and warm the next streamed
   chunk's files on a helper thread (`posix_fadvise(WILLNEED)`/`readahead`)
   while the current one computes.

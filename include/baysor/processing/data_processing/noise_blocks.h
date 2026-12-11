@@ -50,8 +50,8 @@ namespace baysor {
 /// only grow: the fit sizes them to the largest block once, and every read
 /// writes the current block's first n entries. `graph` holds the compact
 /// graph image's arrays (see GraphImageArrays), which the block's graph adopts
-/// and release() hands back; `plain_image` holds the rare plain-form image
-/// (an empty or handful-of-rows graph, which the builder keeps plain).
+/// and release() hands back. The half list and the expansion's scratch are the
+/// read's own locals, so they are not held while the E-step runs.
 struct NoiseLoadBuffers {
     std::vector<double> distances;
     std::vector<std::uint8_t> core;
@@ -59,7 +59,8 @@ struct NoiseLoadBuffers {
     /// prior_confidence^2 where the molecule has a prior segment, 0 elsewhere.
     std::vector<double> min_confidence;
     GraphImageArrays graph;
-    std::vector<char> plain_image;
+    /// The distance dictionary's indices, decoded through its table.
+    std::vector<std::uint8_t> distance_indices;
 
     bool has_compact_graph() const { return graph.n > 0; }
 };

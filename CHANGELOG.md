@@ -4,6 +4,40 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ## [Unreleased]
 
+### Chunks of a large tissue piece: the EM scratch files in exact domain encodings
+
+- **The two EM fits' scratch files now hold their values in the exact
+  encodings their domains allow, so every iteration reads fewer bytes for the
+  same doubles.** The store's coordinates are exact float32 values, so the
+  fitted weights, confidences and k-th distances of a chunk take only tens of
+  thousands of distinct values among millions of rows:
+  - the MRF input `chunk-<id>.mrf` (version 2) stores the gene ids as 16-bit
+    values (32-bit above 65536 genes) and the confidence as a 2-3 byte index
+    into the chunk's table of its distinct values: 12 -> 4.1 B per row;
+  - the fit graph `chunk-<id>.mrfg` (version 4) stores the graph as the encoded
+    half list phase 1 already sorts: every undirected edge once, as a gap
+    varint with the unit-weight flag in the low bit, one weight index per
+    non-unit edge and the chunk's weight table, next to the core flags as a
+    bitmap: 38 -> 12 B per row;
+  - the noise cache `chunk-<id>.nzg` (version 3) stores the distances as a 2-3
+    byte index into the chunk's table of their distinct values, the core and
+    prior flags as bitmaps and the same encoded graph: 49 -> 15 B per row.
+  The tables hold the values' bit patterns, so a reader rebuilds bit for bit
+  the double the writer had and every EM sum keeps its bits. The fits expand
+  the half list into the compact graph image they read before (two passes over
+  the edges instead of the builder's three), so a streamed chunk's read drops
+  from 50 to 15 B per row and its working set and stage peak stay as they were.
+  A weight-index form of `MoleculeGraph` (the image's slots as table indices,
+  26-28 B per row) is available and tested; the fits keep the doubles because
+  the index costs a dependent random table load per neighbour. The results are
+  byte-identical in resident, partial and files modes. The bytes are the win:
+  the expansion is not free, so on the 25.1 M crop's files mode the MRF
+  iteration goes from 3.60 to 5.50 s and the noise one from 4.50 to 7.00 s,
+  while the resident iteration is unchanged; the kidney projection and the
+  trade-off are in `notes/limited-memory/chunks/impl-io-3-encodings.md`. Every
+  changed format is bumped, so a `--resume` of a store written by an older
+  binary rebuilds its caches.
+
 ### Chunks of a large tissue piece: the EM loops keep what fits in memory
 
 - **The noise and MRF EM loops now keep as much of their chunk data resident as

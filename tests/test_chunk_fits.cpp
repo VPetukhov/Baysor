@@ -691,12 +691,14 @@ TEST(ChunkFits, NoiseCacheStorageModesAgreeAndReportTheirIo) {
               (cache_bytes + probs_file_bytes) * iterations);
     EXPECT_EQ(file_fit.noise_bytes_written, probs_file_bytes * iterations);
 
-    // The cache is the compact graph's byte image plus the distances and one
-    // prior bit per row, bounded well below the phase-1 file the fit used to
-    // re-read per iteration.
+    // The cache is the encoded half list plus the distance dictionary and the
+    // core and prior bitmaps, below both the compact image a v2 cache stored
+    // (49 B/row) and the phase-1 file the fit used to re-read. This fixture's
+    // distances are nearly all distinct and its graph is dense, so its own
+    // cache is larger than the crop's 14.8 B/row.
     ASSERT_GT(rows, 0);
     const double bytes_per_row = static_cast<double>(cache_bytes) / static_cast<double>(rows);
-    EXPECT_LT(bytes_per_row, 50.0) << "cache bytes/row: " << bytes_per_row;
+    EXPECT_LT(bytes_per_row, 42.0) << "cache bytes/row: " << bytes_per_row;
     std::int64_t nbr_bytes = 0;
     for (const auto& chunk : file_fit.chunks) {
         std::error_code ec;
@@ -1083,57 +1085,6 @@ TEST(MrfChunks, GraphStorageModesMatchAndReportTheNewIo) {
     EXPECT_EQ(resident_fit.profile_bytes_per_iteration, 0);
 }
 
-TEST(MrfChunks, ImageCacheHoldsTheBuildersGraphExactly) {
-    TempDir dir("mrf_image");
-    const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
-                                             /*halo_um=*/40.0, /*budget=*/300);
-    ChunkStore store(fixture.store);
-    std::vector<int> ids;
-    for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
-    ASSERT_GE(ids.size(), 2u);
-    const std::vector<ChunkPhase1Info> phase1 = write_chunk_phase1(fixture.store, ids, 10);
-    const double piece_factor = piece_normalization_factor(phase1);
-    const ChunkQuantiles quantiles = compute_chunk_quantiles(
-        fixture.store, phase1, piece_factor, /*all_rows_core=*/false);
-
-    // Write the caches, then check every chunk's image against the CSR the
-    // standard builder makes from the same filtered edge list: offsets,
-    // neighbour order and every weight must be bitwise the same.
-    ChunkFitOptions opts = mrf_fit_options(/*shared=*/true);
-    opts.profile_graphs_in_memory = 0;
-    opts.profile_probabilities_in_memory = 1;
-    opts.cluster_max_iters = 1;
-    fit_chunk_component(fixture.store, 1, opts);
-    for (const auto& info : phase1) {
-        std::string detail;
-        EXPECT_TRUE(mrf_fit_graph_matches_reference(fixture.store, info, quantiles,
-                                                    /*second_graph=*/false, &detail))
-            << "chunk " << info.chunk_id << ": " << detail;
-    }
-
-    // The cache is the core flags plus the compact graph's image: ~39 B/row,
-    // far below the plain symmetric CSR the fit would otherwise rebuild
-    // (~78 B/row). Check the file is exactly the image sections, not the old
-    // half list and not a second copy of the graph.
-    std::int64_t cache_bytes = 0;
-    std::int64_t rows = 0;
-    std::int64_t edges = 0;
-    for (const auto& info : phase1) {
-        std::error_code ec;
-        cache_bytes += static_cast<std::int64_t>(
-            std::filesystem::file_size(chunk_mrf_fit_graph_path(fixture.store, info.chunk_id), ec));
-        rows += info.rows;
-        edges += info.edges;
-    }
-    ASSERT_GT(rows, 0);
-    const double bytes_per_row = static_cast<double>(cache_bytes) / static_cast<double>(rows);
-    EXPECT_LT(bytes_per_row, 55.0) << "cache bytes/row: " << bytes_per_row;
-    const std::int64_t plain_bytes = (rows + phase1.size()) *
-            static_cast<std::int64_t>(sizeof(std::int64_t)) +
-        edges * static_cast<std::int64_t>(sizeof(std::int32_t) + sizeof(double));
-    EXPECT_LT(cache_bytes, plain_bytes) << "image " << cache_bytes << " vs plain " << plain_bytes;
-}
-
 TEST(MrfChunks, MrfInputStoresTheExactGenesAndConfidences) {
     TempDir dir("mrf_input_v2");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
@@ -1237,6 +1188,115 @@ TEST(MrfChunks, MrfInputStoresTheExactGenesAndConfidences) {
     EXPECT_LT(bytes_per_row, 12.0) << "input bytes/row: " << bytes_per_row;
 }
 
+TEST(MrfChunks, ImageCacheHoldsTheBuildersGraphExactly) {
+    TempDir dir("mrf_image");
+    const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
+                                             /*halo_um=*/40.0, /*budget=*/300);
+    ChunkStore store(fixture.store);
+    std::vector<int> ids;
+    for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
+    ASSERT_GE(ids.size(), 2u);
+    const std::vector<ChunkPhase1Info> phase1 = write_chunk_phase1(fixture.store, ids, 10);
+    const double piece_factor = piece_normalization_factor(phase1);
+    const ChunkQuantiles quantiles = compute_chunk_quantiles(
+        fixture.store, phase1, piece_factor, /*all_rows_core=*/false);
+
+    // Write the caches, then check every chunk's image against the CSR the
+    // standard builder makes from the same filtered edge list: offsets,
+    // neighbour order and every weight must be bitwise the same.
+    ChunkFitOptions opts = mrf_fit_options(/*shared=*/true);
+    opts.profile_graphs_in_memory = 0;
+    opts.profile_probabilities_in_memory = 1;
+    opts.cluster_max_iters = 1;
+    fit_chunk_component(fixture.store, 1, opts);
+    for (const auto& info : phase1) {
+        std::string detail;
+        EXPECT_TRUE(mrf_fit_graph_matches_reference(fixture.store, info, quantiles,
+                                                    /*second_graph=*/false, &detail))
+            << "chunk " << info.chunk_id << ": " << detail;
+    }
+
+    // The cache is the encoded half list: the core bitmap, the row counts,
+    // the gap varints, the weight indices and the table. That is well below
+    // both the compact image a v3 cache stored (38 B/row) and the plain
+    // symmetric CSR the fit would otherwise rebuild (~78 B/row).
+    std::int64_t cache_bytes = 0;
+    std::int64_t rows = 0;
+    std::int64_t edges = 0;
+    for (const auto& info : phase1) {
+        std::error_code ec;
+        cache_bytes += static_cast<std::int64_t>(
+            std::filesystem::file_size(chunk_mrf_fit_graph_path(fixture.store, info.chunk_id), ec));
+        rows += info.rows;
+        edges += info.edges;
+    }
+    ASSERT_GT(rows, 0);
+    const double bytes_per_row = static_cast<double>(cache_bytes) / static_cast<double>(rows);
+    EXPECT_LT(bytes_per_row, 55.0) << "cache bytes/row: " << bytes_per_row;
+    const std::int64_t plain_bytes = (rows + phase1.size()) *
+            static_cast<std::int64_t>(sizeof(std::int64_t)) +
+        edges * static_cast<std::int64_t>(sizeof(std::int32_t) + sizeof(double));
+    EXPECT_LT(cache_bytes, plain_bytes) << "encoded " << cache_bytes << " vs plain " << plain_bytes;
+}
+
+TEST(MrfChunks, TheWeightIndexImageKeepsTheBuildersGraphAndTheResults) {
+    TempDir dir("mrf_weight_index");
+    const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
+                                             /*halo_um=*/40.0, /*budget=*/300);
+    ChunkStore store(fixture.store);
+    std::vector<int> ids;
+    for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
+    ASSERT_GE(ids.size(), 2u);
+    const std::vector<ChunkPhase1Info> phase1 = write_chunk_phase1(fixture.store, ids, 10);
+    const double piece_factor = piece_normalization_factor(phase1);
+    const ChunkQuantiles quantiles = compute_chunk_quantiles(
+        fixture.store, phase1, piece_factor, /*all_rows_core=*/false);
+
+    // The weight-index form of the image (the slots hold indices into the
+    // chunk's table, which the E-step and the sweep read through it) is the
+    // builder's graph too, and the fit keeps its bytes.
+    auto run = [&](bool weight_indices) {
+        if (weight_indices) setenv("BAYSOR_TEST_WEIGHT_INDEX_IMAGE", "1", 1);
+        else unsetenv("BAYSOR_TEST_WEIGHT_INDEX_IMAGE");
+        ChunkFitOptions opts = mrf_fit_options(/*shared=*/true);
+        opts.profile_graphs_in_memory = 0;
+        opts.profile_probabilities_in_memory = 1;
+        opts.cluster_max_iters = 2;
+        const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
+        const GlobalParams params =
+            read_global_params(chunk_component_params_path(fixture.store, 1));
+        std::vector<std::int32_t> labels;
+        for (int id : ids) {
+            const MoleculeData data = store.load_chunk(id);
+            const std::vector<std::int32_t> part =
+                read_labels(chunk_labels_path(fixture.store, id),
+                            static_cast<std::size_t>(data.n_molecules()));
+            labels.insert(labels.end(), part.begin(), part.end());
+        }
+        return std::make_tuple(
+            params.cluster_profiles ? params.cluster_profiles->steps
+                                    : std::vector<Eigen::MatrixXd>{},
+            labels);
+    };
+    const auto [double_trajectory, double_labels] = run(false);
+    for (const auto& info : phase1) {
+        std::string detail;
+        EXPECT_TRUE(mrf_fit_graph_matches_reference(fixture.store, info, quantiles,
+                                                    /*second_graph=*/false, &detail))
+            << "chunk " << info.chunk_id << ": " << detail;
+    }
+    const auto [index_trajectory, index_labels] = run(true);
+    expect_trajectory_bitwise(index_trajectory, double_trajectory, "weight-index image");
+    EXPECT_EQ(index_labels, double_labels);
+    unsetenv("BAYSOR_TEST_WEIGHT_INDEX_IMAGE");
+    for (const auto& info : phase1) {
+        std::string detail;
+        EXPECT_TRUE(mrf_fit_graph_matches_reference(fixture.store, info, quantiles,
+                                                    /*second_graph=*/false, &detail))
+            << "chunk " << info.chunk_id << ": " << detail;
+    }
+}
+
 TEST(MrfChunks, ACacheOfAnOlderVersionIsRebuilt) {
     TempDir dir("mrf_version");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
@@ -1256,9 +1316,10 @@ TEST(MrfChunks, ACacheOfAnOlderVersionIsRebuilt) {
     fit_chunk_component(fixture.store, 1, opts);
 
     // Rewrite the version field (the 12-byte magic, then the int32) to the
-    // previous format's number: a resumed store holds such caches, and the fit
-    // must rebuild them rather than read a half list as an image.
-    const std::int32_t old_version = 2;
+    // previous format's number: a resumed store holds such caches (version 3
+    // held the compact image), and the fit must rebuild them rather than read
+    // an image as an encoded half list.
+    const std::int32_t old_version = 3;
     for (const auto& info : phase1) {
         const std::string path = chunk_mrf_fit_graph_path(fixture.store, info.chunk_id);
         std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
@@ -1282,7 +1343,7 @@ TEST(MrfChunks, ACacheOfAnOlderVersionIsRebuilt) {
         file.seekg(12);
         std::int32_t version = 0;
         file.read(reinterpret_cast<char*>(&version), sizeof(version));
-        EXPECT_EQ(version, 3) << path;
+        EXPECT_EQ(version, 4) << path;
     }
 }
 

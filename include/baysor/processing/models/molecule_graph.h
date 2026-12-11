@@ -16,6 +16,13 @@
 // back-offset after its entry, and 65535 escapes to a uint64 offset in the
 // four following words.
 //
+// The fits' caches hold the compact form in its *weight-index* form: the slot
+// array holds a 32-bit index into the chunk's weight table instead of the
+// double, so a slot costs 4 B instead of 8 and the chunk's distinct weights
+// are stored once (see `MoleculeGraph::weight_index_bytes()` and
+// `GraphImageArrays`). The values a reader sees are the table's doubles, so
+// every sum keeps its bits.
+//
 // Rows are grouped in blocks of 16. A block record holds the word and weight
 // bases of the block, then per row the number of words, the number of entries
 // (with a long-row flag) and the number of weight slots. Weights different from
@@ -153,6 +160,12 @@ struct GraphImageArrays {
     std::vector<std::uint8_t> records;
     std::vector<std::uint16_t> words;
     std::vector<double> weights;
+    /// The weight-index form: when `weight_index_bytes` is not 0 the slot
+    /// array is `weight_indices` (one 32-bit index per slot) into
+    /// `weight_table` (index 0 is 1.0), and `weights` stays empty.
+    std::int32_t weight_index_bytes = 0;
+    std::vector<std::uint32_t> weight_indices;
+    std::vector<double> weight_table;
 };
 
 template<class IdxT = NarrowMoleculeIndex>
@@ -499,6 +512,10 @@ public:
             for_each_neighbor_slow(i, c, f);
             return;
         }
+        if (weight_index_bytes_ != 0) {
+            for_each_neighbor_indexed(i, c, static_cast<unsigned>(raw), f);
+            return;
+        }
         const unsigned n = static_cast<unsigned>(raw);
         const std::uint16_t* p = words_.data() + c.word;
         const std::uint16_t* const pq = p + n;
@@ -516,6 +533,31 @@ public:
             q_index += has_slot & lower;
             slot += has_slot & ~lower;
             f(static_cast<IdxT>(i + d), wall[idx]);
+        }
+    }
+
+    /// The short row's hot loop in the weight-index form: the same entry
+    /// words and back-offsets as the double form, with the slot resolved
+    /// through the chunk's table.
+    template<class F>
+    void for_each_neighbor_indexed(std::int64_t i, const Cursor& c, unsigned n, F&& f) const {
+        const std::uint16_t* p = words_.data() + c.word;
+        const std::uint16_t* const pq = p + n;
+        const std::uint32_t* const indices = weight_indices_.data();
+        const double* const table = weight_table_.data();
+        std::uint64_t slot = c.slot;
+        std::uint64_t q_index = 0;
+        for (unsigned k = 0; k < n; ++k) {
+            const std::int64_t v = static_cast<std::int16_t>(p[k]);
+            const std::int64_t d = v >> 1;
+            const std::uint64_t has_slot = (static_cast<std::uint64_t>(v) ^ 1u) & 1u;
+            const std::uint64_t lower = static_cast<std::uint64_t>(d >> 63);
+            const std::uint64_t q = pq[q_index];
+            const std::uint64_t idx =
+                (((c.slot - q) & lower) | (slot & ~lower)) & (0 - has_slot);
+            q_index += has_slot & lower;
+            slot += has_slot & ~lower;
+            f(static_cast<IdxT>(i + d), table[indices[idx]]);
         }
     }
 
@@ -557,6 +599,28 @@ public:
         return out;
     }
 
+    /// The weight-index form of the slots: 0 when a slot holds the double
+    /// itself (the builder's form), else 4 (the width of a slot's `uint32`
+    /// index into `weight_table()`).
+    std::int32_t weight_index_bytes() const { return weight_index_bytes_; }
+    /// The chunk's weight table in the weight-index form: index 0 is 1.0, the
+    /// rest are the chunk's distinct non-unit weights. Empty in the double
+    /// form.
+    const std::vector<double>& weight_table() const { return weight_table_; }
+    /// The slot array in the weight-index form (empty otherwise).
+    const std::vector<std::uint32_t>& weight_indices() const { return weight_indices_; }
+
+    /// The weight a slot resolves to: the double itself, or the table entry
+    /// its index names.
+    double slot_weight(std::uint64_t slot) const {
+        if (weight_index_bytes_ == 0)
+            return slot < weights_.size() ? weights_[static_cast<std::size_t>(slot)] : 1.0;
+        const std::uint32_t index = weight_indices_[static_cast<std::size_t>(slot)];
+        if (index >= weight_table_.size())
+            throw std::runtime_error("MoleculeGraph: a weight slot names no table entry");
+        return weight_table_[static_cast<std::size_t>(index)];
+    }
+
     std::size_t memory_bytes() const {
         if (!compact()) {
             const AdjList<IdxT>& a = const_plain();
@@ -565,7 +629,9 @@ public:
                    a.weights.capacity() * sizeof(double);
         }
         return records_.capacity() + words_.capacity() * sizeof(std::uint16_t) +
-               weights_.capacity() * sizeof(double);
+               weights_.capacity() * sizeof(double) +
+               weight_indices_.capacity() * sizeof(std::uint32_t) +
+               weight_table_.capacity() * sizeof(double);
     }
 
     /// True when the builder chose the 32-bit count record (tests and logs).
@@ -592,8 +658,10 @@ public:
         const std::int32_t kind = compact() ? 0 : 1;
         put(&kind, sizeof(kind));
         const std::int32_t wide = (compact() && wide_counts_) ? 1 : 0;
+        // A compact image's index_bytes names the weight slot's width (0: the
+        // slot holds the double itself); the plain form's, its neighbour ids'.
         const std::int32_t index_bytes =
-            compact() ? 0 : static_cast<std::int32_t>(sizeof(IdxT));
+            compact() ? weight_index_bytes_ : static_cast<std::int32_t>(sizeof(IdxT));
         put(&wide, sizeof(wide));
         put(&index_bytes, sizeof(index_bytes));
         const std::int64_t n = compact() ? n_ : const_plain().n_molecules();
@@ -606,7 +674,7 @@ public:
         if (compact()) {
             first = records_.size();
             second = words_.size();
-            third = weights_.size();
+            third = weight_index_bytes_ == 0 ? weights_.size() : weight_indices_.size();
         } else {
             first = const_plain().indptr.size() * sizeof(typename AdjList<IdxT>::Offset);
             second = const_plain().indices.size();
@@ -623,7 +691,11 @@ public:
         if (compact()) {
             append(records_.data(), records_.size());
             append(words_.data(), words_.size() * sizeof(std::uint16_t));
-            append(weights_.data(), weights_.size() * sizeof(double));
+            append(weight_index_bytes_ == 0 ? static_cast<const void*>(weights_.data())
+                                            : static_cast<const void*>(weight_indices_.data()),
+                   weight_index_bytes_ == 0
+                       ? weights_.size() * sizeof(double)
+                       : weight_indices_.size() * sizeof(std::uint32_t));
         } else {
             append(const_plain().indptr.data(), static_cast<std::size_t>(first));
             append(const_plain().indices.data(), second * sizeof(IdxT));
@@ -673,8 +745,16 @@ public:
                                   h.records_offset + h.records_bytes));
         arrays.words.resize(h.words_bytes / sizeof(std::uint16_t));
         std::memcpy(arrays.words.data(), image.data() + h.words_offset, h.words_bytes);
-        arrays.weights.resize(h.weights_bytes / sizeof(double));
-        std::memcpy(arrays.weights.data(), image.data() + h.weights_offset, h.weights_bytes);
+        if (h.index_bytes == 0) {
+            arrays.weights.resize(h.weights_bytes / sizeof(double));
+            std::memcpy(arrays.weights.data(), image.data() + h.weights_offset,
+                        h.weights_bytes);
+        } else {
+            arrays.weight_index_bytes = h.index_bytes;
+            arrays.weight_indices.resize(h.weights_bytes / sizeof(std::uint32_t));
+            std::memcpy(arrays.weight_indices.data(), image.data() + h.weights_offset,
+                        h.weights_bytes);
+        }
         return deserialize(std::move(arrays));
     }
 
@@ -689,8 +769,13 @@ public:
             arrays.wide_counts ? static_cast<std::uint64_t>(kWideRecordSize)
                                : static_cast<std::uint64_t>(kByteRecordSize);
         const std::uint64_t expected_records = static_cast<std::uint64_t>(blocks) * record_size;
+        const bool indexed = arrays.weight_index_bytes != 0;
+        if (indexed && arrays.weight_index_bytes != 4) {
+            throw std::runtime_error("MoleculeGraph: a graph image with a bad weight index width");
+        }
         if (arrays.records.size() != expected_records || arrays.words.empty() ||
-            arrays.weights.empty()) {
+            (indexed ? arrays.weight_indices.empty() || arrays.weight_table.empty()
+                     : arrays.weights.empty())) {
             throw std::runtime_error("MoleculeGraph: a graph image of inconsistent sizes");
         }
         MoleculeGraph g;
@@ -701,6 +786,9 @@ public:
         g.records_ = std::move(arrays.records);
         g.words_ = std::move(arrays.words);
         g.weights_ = std::move(arrays.weights);
+        g.weight_index_bytes_ = arrays.weight_index_bytes;
+        g.weight_indices_ = std::move(arrays.weight_indices);
+        g.weight_table_ = std::move(arrays.weight_table);
         return g;
     }
 
@@ -724,6 +812,9 @@ public:
         arrays.records = std::move(records_);
         arrays.words = std::move(words_);
         arrays.weights = std::move(weights_);
+        arrays.weight_index_bytes = weight_index_bytes_;
+        arrays.weight_indices = std::move(weight_indices_);
+        arrays.weight_table = std::move(weight_table_);
         *this = MoleculeGraph();
         return arrays;
     }
@@ -817,6 +908,9 @@ private:
     std::vector<std::uint8_t> records_;
     std::vector<std::uint16_t> words_;
     std::vector<double> weights_;
+    std::int32_t weight_index_bytes_ = 0;
+    std::vector<std::uint32_t> weight_indices_;
+    std::vector<double> weight_table_;
     std::int64_t n_ = 0;
     std::int64_t nnz_ = 0;
     std::int64_t max_degree_ = 0;
@@ -924,9 +1018,9 @@ private:
                 if (d < 0) {
                     std::uint64_t q = 0;
                     p += decode_back_offset(p, q);
-                    w = weights_[static_cast<std::size_t>(c.slot - q)];
+                    w = slot_weight(c.slot - q);
                 } else {
-                    w = weights_[static_cast<std::size_t>(slot++)];
+                    w = slot_weight(slot++);
                 }
             }
             f(static_cast<IdxT>(i + d), w);
@@ -981,7 +1075,7 @@ GraphImageHeader MoleculeGraph<IdxT>::image_header(const void* bytes, std::size_
         throw std::runtime_error("MoleculeGraph: a bad graph image header");
     }
     if (h.kind == 0) {
-        if (h.wide != 0 && h.wide != 1)
+        if ((h.wide != 0 && h.wide != 1) || h.index_bytes < 0 || h.index_bytes > 4)
             throw std::runtime_error("MoleculeGraph: a bad graph image header");
         const std::int64_t blocks = (h.n + kBlockRows - 1) / kBlockRows;
         const std::uint64_t record_size =
@@ -993,7 +1087,10 @@ GraphImageHeader MoleculeGraph<IdxT>::image_header(const void* bytes, std::size_
         }
         h.records_bytes = static_cast<std::size_t>(h.first);
         h.words_bytes = static_cast<std::size_t>(h.second) * sizeof(std::uint16_t);
-        h.weights_bytes = static_cast<std::size_t>(h.third) * sizeof(double);
+        // index_bytes names the weight slot's width: 0 means the slot holds
+        // the double itself.
+        h.weights_bytes = static_cast<std::size_t>(h.third) *
+            (h.index_bytes == 0 ? sizeof(double) : static_cast<std::size_t>(h.index_bytes));
     } else if (h.n == 0 && h.first == 0 && h.second == 0 && h.third == 0) {
         // The empty graph's image: an empty plain form.
         h.records_bytes = 0;
