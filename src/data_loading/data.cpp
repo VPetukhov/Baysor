@@ -47,8 +47,7 @@ void check_molecule_limit(std::size_t n) {
 
 /// Compression of a tabular input file. `.csv.gz` / `.tsv.gz` (and the same
 /// with `.zst`) are decompressed with Arrow's streaming codec; everything else
-/// is read directly. This fixes the Xenium-manifest fallback to
-/// `transcripts.csv.gz` (pain-points B4/B5).
+/// is read directly.
 enum class InputCompression { None, Gzip, Zstd };
 
 struct InputFormat {
@@ -2316,8 +2315,8 @@ MoleculeData load_molecules(
     auto patterns = compile_gene_patterns(split_string_list(opts.exclude_genes));
     std::unordered_map<std::string, bool> excluded;
     std::vector<std::string> gene_strings, prior_raw;
-    // CSV historically encodes / filters priors BEFORE gene filtering. Counts
-    // and sorted labels include excluded genes, without retaining their rows.
+    // CSV priors are counted and filtered BEFORE gene filtering: counts and
+    // sorted labels include excluded genes, without retaining their rows.
     std::unordered_map<std::string, int64_t> prior_counts;
     int64_t unassigned = 0, static_kept = 0;
     double first_static_z = 0.0;
@@ -2400,8 +2399,8 @@ MoleculeData load_molecules(
     if (!has_confidence) validator.drop_column("confidence");
     handle_input_problems(validator, opts.ignore_input_errors);
     check_molecule_limit(data.x.size());
-    // CSV historically collapses z before gene filtering. Control-only z
-    // variation must therefore still keep a 3D vector after excluding it.
+    // CSV collapses z before gene filtering: z variation that only excluded
+    // genes carry still keeps a 3D vector.
     if (!static_z_varies) data.z.clear();
     encode_genes(data, gene_strings);
     if (load_prior_column && static_kept > 0) {
