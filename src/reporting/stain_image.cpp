@@ -287,13 +287,53 @@ std::vector<std::vector<float>> read_stain_windows(const StainImageSpec& spec,
                 }
             } else {
                 if (jpeg2000) throw std::runtime_error("Image '" + spec.name + "': JPEG 2000 requires tiled TIFF");
-                buf.assign(static_cast<size_t>(TIFFScanlineSize(tif.get())), 0);
-                for (int r = row_first; r <= row_last; ++r) {
-                    if (TIFFReadScanline(tif.get(), buf.data(), static_cast<uint32_t>(r), 0) < 0) {
-                        throw std::runtime_error("Image '" + spec.name + "': cannot read row " + std::to_string(r));
+                const size_t scanline = static_cast<size_t>(TIFFScanlineSize(tif.get()));
+                // A compressed strip can only be decoded from its first row:
+                // TIFFReadScanline fails with "Compression algorithm does not
+                // support random access" when the first needed row is inside a
+                // strip. So read whole strips with TIFFReadEncodedStrip (which
+                // seeks to the strip start, not into it), one strip at a time.
+                uint32_t rows_per_strip = 0;
+                TIFFGetFieldDefaulted(tif.get(), TIFFTAG_ROWSPERSTRIP, &rows_per_strip);
+                if (rows_per_strip == 0 || rows_per_strip >= height) rows_per_strip = height;
+                // One decoded strip in memory; a single-strip image that would
+                // not fit is decoded sequentially from row 0 instead (libtiff
+                // decompresses the whole strip anyway, but then it is the only
+                // way to reach a row).
+                const size_t max_strip_bytes = size_t{512} << 20;
+                const size_t strip_bytes = scanline * rows_per_strip;
+                if (rows_per_strip < height && strip_bytes <= max_strip_bytes) {
+                    buf.resize(strip_bytes, 0);
+                    const uint32_t s0 = static_cast<uint32_t>(row_first) / rows_per_strip;
+                    const uint32_t s1 = static_cast<uint32_t>(row_last) / rows_per_strip;
+                    for (uint32_t st = s0; st <= s1; ++st) {
+                        const uint32_t r0 = st * rows_per_strip;
+                        const tmsize_t got = TIFFReadEncodedStrip(
+                            tif.get(), TIFFComputeStrip(tif.get(), r0, 0), buf.data(),
+                            static_cast<tmsize_t>(strip_bytes));
+                        if (got < 0) {
+                            throw std::runtime_error("Image '" + spec.name + "': cannot read strip at row " +
+                                                     std::to_string(r0));
+                        }
+                        const uint32_t r_end = static_cast<uint32_t>(
+                            std::min<int64_t>(static_cast<int64_t>(r0) + rows_per_strip, height));
+                        for (uint32_t r = r0; r < r_end; ++r) {
+                            if (static_cast<int>(r) < row_first) continue;
+                            if (static_cast<int>(r) > row_last) break;
+                            decode_row(buf.data() + static_cast<size_t>(r - r0) * scanline);
+                            process_row(static_cast<int>(r));
+                        }
                     }
-                    decode_row(buf.data());
-                    process_row(r);
+                } else {
+                    buf.assign(scanline, 0);
+                    for (int r = 0; r <= row_last; ++r) {
+                        if (TIFFReadScanline(tif.get(), buf.data(), static_cast<uint32_t>(r), 0) < 0) {
+                            throw std::runtime_error("Image '" + spec.name + "': cannot read row " + std::to_string(r));
+                        }
+                        if (r < row_first) continue;
+                        decode_row(buf.data());
+                        process_row(r);
+                    }
                 }
             }
         }

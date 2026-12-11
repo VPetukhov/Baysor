@@ -1,156 +1,298 @@
-# HTML reports
+# HTML report
 
-Baysor writes two browser reports:
+`baysor run -p` (or `--plot`) writes **one `report.html`**, with three tabs:
+**Segmentation Statistics**, **Dataset Report**, **QC maps**, in that order.
+`baysor preview` uses the same layout and keeps its `-o` filename (default
+`preview.html`); tabs and sections that need a segmentation are absent.
 
-| Report | Written by | Purpose |
-| --- | --- | --- |
-| Dataset report | `baysor preview` (`-o`, default `preview.html`); `baysor run --plot` (`dataset_report.html`) | Look at the dataset: what is in it, how the tissue looks, where the artifacts are. After `run` it also shows the cell outlines. |
-| Segmentation QC report | `baysor run --plot` (`segmentation_report.html`) | Check the segmentation by eye and see where and why it is good or bad. |
+The report is self-contained and works offline: PNG molecule/map images,
+JPEG stains, SVG charts and the viewer scripts are all inline. Nothing is
+loaded from the network. Identical image payloads, such as the outlines shared
+by gene and cluster maps or molecule-support images shared by viewers, are
+embedded once. Thumbnails and different-resolution views are distinct images.
 
-Each report is **one self-contained HTML file**. Images are inlined as PNG
-(molecules, maps) or JPEG (stain images), charts are inline SVG, and a small
-inline script provides pan/zoom and layer switches. Nothing is loaded from the
-network, so the reports work offline, on air-gapped clusters and as e-mail
-attachments. Open them in any current browser.
+When a run is [split into tissue pieces](resources.md#split-runs) and no
+piece is cut into chunks, each component gets its own `report.html` in
+`components/<id>/`, and the top-level `report.html` is a small overview: the
+map of the components with their ids (as `components.png`), a table of the
+components (molecules, genes, cells, the range of their merged cell names,
+scale, iterations, time) and links to each component's report. It does not
+load the molecules, so it costs nothing on a whole slide.
 
-## Dataset report
+A piece that is cut into chunks (and every piece of a partly chunked run) has
+no per-piece report: the top-level `report.html` covers the whole run, with
+the same tabs and sections as a monolith's.
 
-**Summary** (folded by default: the heading shows the number of warnings and problems; tap or follow the *Summary* link to expand). Molecules, genes, extent, tissue area and density, z range,
-noise level of the molecule-confidence model, stain images and the command.
-Automatic warnings flag a high noise level, one gene dominating the panel,
-periodic density stripes (tile seams, see below) and stain images that do not
-cover the molecules (wrong pixel size or origin).
+### Chunked runs {#chunked-runs}
 
-**Overview.** The whole dataset in a pan/zoom viewer (drag to pan, pinch or
-scroll to zoom, double-tap to reset; double-click zooms in with a mouse).
-Layers:
+A chunked run writes one report summary per chunk (`chunk-<id>.report`) next
+to its scratch results: a deterministic sample of its core molecules, its
+exact counters, its convergence trace, its per-gene NCV sums (`chunk-<id>.ncs`,
+added up for the whole-piece manifold) and the outlines of the cells it keeps (as a compact sidecar, not GeoJSON). The report stage
+merges the summaries and reads the pieces' merged cell-stats tables. A
+one-chunk piece keeps every molecule, so its report is the monolith's apart
+from the *Split run* section and the command; a piece cut into several chunks
+keeps at most about 6 million molecules in the report sample (one in
+`ceil(molecules / cap)`, where `cap` is 6 M or the smaller value derived from
+`--memory-limit`), and the maps and displayed molecule counts are weighted to
+the full run. The dataset insets are the exception: once the windows are
+chosen from the sample, the report streams the chunks that meet them again and
+keeps every molecule inside (at most 400 000 per window; a denser window says
+"N of M molecules drawn" in its caption), so an inset never shows a sparse
+stand-in for a dense window. The extra rows are bounded per window and do not
+grow with the run. The sample is a reporting device only: the outputs, the
+cell statistics, the QC maps over cells and every count are exact.
 
-- *NCV colour*: molecules coloured by the composition of their neighbourhood
-  (neighbourhood composition vectors, NCVs). Similar colours mean similar local
-  gene composition, so tissue domains and cell types show up as colour regions.
-- *cluster* (after `run`): molecule clusters of the segmentation prior; noise
-  molecules are left out.
-- *density*: kernel density of the molecules, per µm² (see [Maps](#maps)).
-- *confidence*: kernel mean of the molecule confidence of the noise model
-  (yellow = likely background).
-- *mean z* (3D data): kernel mean of z; a gradient reveals a tilted or uneven
-  section.
+The *Split run* section at the end of the Dataset Report tab shows the
+schematic of the tissue pieces and chunks (also `components.png`, with the
+piece and chunk ids), a table of the pieces and chunks, the shared or
+independent parameters, the memory limit and the report sample, and the chunk
+planner's notes.
 
-Tap (or hover) the density, confidence or mean-z layer for its value and the
-number of molecules in the kernel.
-- *Stain*: any stain image given with `--image`, alone or as an additive colour
-  composite (*all*), under the molecules; the opacity slider fades the
-  molecules.
+The **Number of cells** convergence chart shows one trace per chunk: it plots
+the sum of the chunks' cell counts at each iteration. The per-iteration
+reassignment and the cell drift are averages over the chunk runs weighted by
+their core molecules, and the auto-stop line reports the last plateau or says
+that a chunk hit the cap. The **molecule clustering** chart is the shared MRF
+fit's own per-iteration share of molecules above the stop tolerance: the same
+0.1 % / 21-iteration rule and caption as a monolith run, not a per-chunk
+summary.
 
-Red numbered boxes mark the insets; click a box to jump to its inset.
+The **gene manifold** covers the whole piece: each chunk adds its core
+molecules' projected NCV vectors to a per-gene sum during the colour pass, and
+the report averages them per gene. A chunk boundary therefore cannot drop a
+gene; the caption counts the genes without molecules. A split run has one
+manifold, from its first piece.
 
-**Insets.** Zoomed windows at full resolution (default 9). Molecules are drawn
-in NCV colour (or by cluster, with noise molecules grey), with the Baysor cell
-outlines after `run` and the stain images as switchable backgrounds. Click an
-inset to open it in a zoomable view. The insets cover the different tissue
-regions: the overview is split into overlapping candidate windows, windows
-with tissue are grouped by k-means on their molecule composition (NCV colours,
-or clusters / genes when NCV colours are not computed) and position, and the
-most typical window of each group is shown, largest groups first. Each caption
-gives the share of tissue windows of its group, the number of molecules, the
-noise fraction (after `run`), the most enriched genes and the main clusters.
+The stage's peak RSS is logged separately (`Report stage peak RSS`): the
+kernel's high-water mark is reset after the finalisation, so the line measures
+the report itself rather than the run's earlier peaks.
 
-**Artifacts.**
+The pixel budgets of the [size bound](#size-bound-and-cost) and the mobile
+layout are unchanged: the chunk summaries add counters and a sample of rows,
+not another set of rasters.
 
-- Molecule density along x and along y (2 µm bins, per µm² of tissue). Tile or
-  field-of-view seams show up as sharp dips or peaks at a fixed spacing. The
-  report high-passes each profile (22 µm window, which removes broad tissue
-  structure such as villi or layers) and warns when its autocorrelation has a
-  peak above 0.25 at a period of 40–600 µm.
-- Molecules per z plane (or a z histogram for continuous z).
-- The noise model: distances to the k-th nearest molecule with the fitted
-  intracellular and background components, and the molecule-confidence
-  histogram.
 
-**Gene maps.** Density maps of the 12 genes whose spatial distribution differs
-most from the overall molecule density: the chi-square of the gene counts in
-bins of at least 16 µm against the total density, minus its expectation under
-spatial randomness. This favours abundant genes that outline the tissue
-architecture. Genes whose map correlates above 0.85 with a map already shown
-are skipped. The maps are kernel densities with the cell-scale bandwidth
-h_cell (genes are expressed per cell, and single-cell resolution turns rare
-genes into dots), shown in a map viewer with thumbnails; tap a thumbnail to
-switch genes and the map for the density. After `run`, the kernel share of
-each molecule cluster among the assigned molecules follows (bandwidth h_mol).
 
-**Genes.** Frequencies of the most common genes split by confidence, and
-(preview only) the gene-structure plot: a UMAP of the genes by their spatial
-co-occurrence.
+The sticky header keeps all tabs visible, including on a 390 px phone. The
+active tab is highlighted; clicking another tab hides the previous one.
+**Segmentation Statistics opens first.** Links below the tabs jump to the
+sections of the active tab.
 
-## Segmentation QC report
+One merged **Summary** sits under the title and the tabs, available in every tab and **folded
+by default**. Its heading shows the total warning/problem counts. Every other
+section and subsection is also foldable, but **open by default**. Fold state
+belongs to each section and is kept when switching tabs. Opening a section or
+tab re-fits its viewers; interactive charts remain usable after being hidden.
 
-**Summary and warnings** (folded by default, with the warning count on the heading line). Cells (with at least `min_molecules_per_cell`
-molecules), noise fraction, molecules per cell, cell area against the area
-expected from the scale (π·scale²), assignment confidence, cell purity,
-clusters, the number of cells with each [QC flag](output_files.md#qc-flags),
-prior agreement, iterations. The automatic warnings are heuristics:
+A link such as `report.html#qc-conf`, `#ds-insets`, `#ds-artifacts` or
+`#qc-manifold` selects the containing tab, opens the section and its parents,
+and scrolls below the header. The page paints before scrolling, avoiding a
+blank first paint while large images decode. The tab anchors are `#tab-stats`,
+`#tab-dataset` and `#tab-qc`. The former Summary anchors `#ds-summary` and
+`#qc-summary` both open the merged Summary.
+
+Every figure or figure set has, in this order:
+
+1. **How to read**: three short sentences explaining one mark, a good pattern,
+   and a bad pattern and what to check.
+2. A grey **note** with the definitions, thresholds, bandwidths and run facts.
+3. A one-line **Controls** hint for interactive figures.
+
+Each figure appears once. Viewer control rows stick only within their own
+figure on desktop, never over the next section. On phones they scroll with
+it. Viewers support one-finger pan, two-finger pinch, double-tap reset and
+tap/hover read-outs; desktop also supports wheel zoom. Touch controls are at
+least 40 px. The page has no horizontal scrolling.
+
+## Summary
+
+The Summary combines the dataset and segmentation facts without repeated rows:
+input, molecules, genes, extent, tissue area and density, z range, stains,
+command, map/overview resolutions, cells, cell statistics, confidences, purity,
+clusters, QC flags, prior agreement, scale and iterations where available.
+
+The cell counts distinguish cells with at least `min_molecules_per_cell`
+molecules (used by the warnings, maps and distributions) from **every row** of
+[`segmentation_cell_stats.csv`](output_files.md#segmentation_cell_statscsv),
+including smaller fragments. The count matrix, Loom and `cells.parquet` hold
+those same final cells. Noise has two separately labelled rows:
+
+- **Noise (not assigned to cells)**: the segmentation's unassigned molecules.
+- **Noise (molecule confidence model)**: expected background before segmentation,
+  and the fraction with confidence below 0.01.
+
+All automatic warnings are collected here. They are heuristics, not a verdict:
 
 | Warning | Rule |
 | --- | --- |
-| Many noise molecules | > 30 % of molecules not assigned (problem above 50 %) |
-| Scale may be off | median cell area < 0.33× or > 3× π·scale² |
-| Merged cells? | > 10 % of cells larger than 4× π·scale² |
-| Fragments? | > 20 % of cells smaller than ¼ π·scale² |
+| Many noise molecules | > 30% unassigned (problem above 50%) |
+| Expected background | noise model expects > 30% background (problem above 50%) |
+| Dominant gene | one gene makes up > 25% of molecules |
+| Periodic density | high-passed x/y autocorrelation > 0.25 at 40–600 µm |
+| Stain coverage | stain covers < 80% of the molecule bounding box (problem below 20%) |
+| Scale may be off | median area < 0.33× or > 3× π·scale² |
+| Merged cells? | > 10% of cells larger than 4× π·scale² |
+| Fragments? | > 20% of cells smaller than ¼ π·scale² |
 | Small cells | median molecules per cell < 1.5× `min_molecules_per_cell` |
-| Unstable boundaries | median assignment confidence < 0.7, or > 20 % of assigned molecules below 0.5 |
-| Admixture | median cell purity (`max_cluster_frac`) < 0.7 |
-| Poor prior agreement | < 50 % of prior-labelled molecules agree (problem below 30 %) |
-| Not converged | cell count changed > 5 % over the last 100 iterations (or the last 10 % of iterations when the run's stability statistics are unavailable) |
-| Local noise | > 10 % of the supported tissue area has more than half of its molecules as noise |
+| Unstable boundaries | median assignment confidence < 0.7, or > 20% of assigned molecules below 0.5 |
+| Admixture | median purity (`max_cluster_frac`) < 0.7 |
+| Poor prior agreement | < 50% of prior-labelled molecules agree (problem below 30%) |
+| Cell-count drift | > 5% over the last 100 iterations (last 10% when run stability statistics are unavailable) |
+| Local noise | > 10% of supported tissue area has more than half its molecules unassigned |
 
-**QC maps.** Smooth kernel estimates on a fine raster (see [Maps](#maps)) in
-one pan/zoom map viewer: radio chips or the thumbnails below switch the map,
-tap or hover reads the value and its support (molecules or effective cells in
-the kernel) back from the image, and the gallery spots are marked. Colours are
-oriented so that **yellow is the worse end**. Fraction maps always include a
-fixed range (noise 0–0.3, confidences and purity 0.5–0.6 to 1) so clean data
-stays dark; the other maps span the 2nd–98th percentiles of their supported
-pixels. Transparent: outside tissue; grey: too little support.
+## Segmentation Statistics
+
+### Distributions
+
+**Cell statistics**: molecules per cell, convex-hull cell area (with the
+π·scale² marker), density, elongation and purity, over cells above the minimum
+molecule threshold. Long tails are cut at the 99.5th percentile.
+
+**Confidence**: assignment confidence over assigned molecules, molecule
+confidence over all molecules (logarithmic y axes), and the noise-model fit.
+These are the only copies of the noise-model and molecule-confidence charts.
+The fit shows k-th-neighbour distances with intracellular/background components;
+molecule confidence is the probability of the intracellular component.
+Assignment confidence is the share of the last iterations agreeing with the
+final cell.
+
+Preview has the noise-model fit and molecule-confidence histogram here, but no
+cell statistics or assignment confidence.
+
+### Convergence
+
+Three interactive charts: cell counts above each size threshold per iteration,
+relative count change between consecutive windows of 3 iterations (cells split
+every third iteration), and molecule-clustering convergence. The clustering
+chart plots the share of molecules whose confidence-weighted probability
+changed by at least the stop tolerance (0.01) on a logarithmic axis. The red
+line is the 0.1 % threshold, the shaded band is the last 21 iterations, and the
+caption says why the run stopped and when the quantile criterion was first met.
+The old "max probability difference" and "molecules changed above 1e-7" lines
+are gone: the first is dominated by a few molecules and the second sits near
+100 % from floating-point noise. The note gives end-of-run reassignment
+(sampling noise, averaged over whole split periods) and count drift over the
+last 100 iterations. The BMM loop is stochastic: a non-zero reassignment floor
+is expected and does not mean the result is wrong.
+
+Hover or tap for a crosshair and every series' value. Drag a horizontal range,
+scroll, pinch, or use `+` / `−` to zoom x; y rescales to that range and ticks
+are redrawn. Reset, double-click or double-tap restores the full range. Charts
+zoom independently and remain plain SVG without JavaScript. Preview has no
+convergence section.
+
+### Artifacts
+
+- **Density along x and y**: interactive profiles in 2 µm bins, per µm² of
+  tissue. Repeating sharp dips/peaks suggest tile or field-of-view seams. The
+  warning uses high-passed profiles (22 µm window removes broad tissue
+  structure), autocorrelation above 0.25 and periods 40–600 µm. Hover/tap for
+  values; zoom x to inspect a seam, with y rescaled to the range.
+- **Molecules per z plane** for 3D data, or a histogram for continuous z.
+
+## Dataset Report
+
+### Overview
+
+The whole-tissue pan/zoom viewer, with switchable layers:
+
+- **NCV colour**: molecules coloured by neighbourhood gene composition, not
+  cell id; similar colours mean similar local composition.
+- **cluster** (run): molecule clusters, excluding unassigned molecules.
+- **density**: Gaussian kernel molecule density per µm².
+- **confidence**: kernel mean noise-model confidence, yellow = background.
+- **mean z** (3D): a gradient reveals a tilted or uneven section.
+- **Stain**: each supplied stain, or an additive colour composite (*all*), below
+  molecules. The opacity slider fades the molecules.
+- **Cell outlines** (run): the run's `[plotting] polygon_style`, as one raster at
+  viewer resolution, not one SVG path per cell. The toggle starts off if cells
+  are only a few pixels wide; outlines are omitted below three pixels per
+  cell. Lines turn white on a dark stain background.
+
+Density, confidence and mean-z layers support tap/hover value and kernel-support
+read-outs. Red numbered boxes link to the dataset Insets immediately below.
+
+**Insets** is a foldable subsection of Overview: full-resolution tissue windows
+(default 9), with NCV/cluster molecules (unassigned grey), cell outlines and
+switchable stain backgrounds. Click an inset to open a zoomable lightbox.
+Overlapping candidate tissue windows are grouped by k-means on composition
+(NCV colours, or clusters/genes if absent) and position; the most typical window
+of each group is shown, largest groups first. Edge windows shift inward to stay
+inside the data. Captions give the group's share of tissue windows, molecule
+count, unassigned fraction, enriched genes and main clusters. The molecule
+count is what the inset draws: a monolith and a one-chunk piece draw every
+molecule of the window, and a sampled chunked report streams the window's
+molecules again (at most 400 000 per window; the caption then says "N of M
+molecules drawn").
+
+### Molecule clusters
+
+Kernel-share maps, one per molecule cluster among assigned molecules, with
+chips and thumbnails. Bandwidth is h_mol. These show the share, whereas
+*Dominant cluster* in QC maps shows the winner at each position.
+
+### Genes and Gene maps
+
+In order:
+
+1. Gene frequency bars: the most common 60 genes, split by molecule confidence
+   ≥ 0.5 and below.
+2. Gene-map viewer: densities of up to 12 spatially structured genes, with chips
+   and thumbnails. Genes rank by chi-square in bins ≥ 16 µm against total
+   molecule density, minus its spatial-randomness expectation; maps correlated
+   above 0.85 with an already chosen map are skipped. Bandwidth is h_cell.
+3. Gene-structure UMAP where available (preview): genes placed by spatial
+   co-occurrence, with log-count marker sizes.
+
+### NCV manifold
+
+One dot per **gene**, placed in the same UMAP as the anchors of the NCV colour
+embedding. A gene's position is the kNN-weighted average of the anchor UMAP
+coordinates for the mean projected NCV vector of its molecules; its NCV colour
+comes from that mean through the same LAB normalization as the molecules. The
+second view colours the same dots by the cluster where the gene is most
+enriched (the largest MRF profile entry, or the gene's most frequent molecule
+cluster for graph clustering). Hover or tap a dot for the gene name, molecule
+count and cluster. The canvas zooms with the wheel or a pinch, pans by
+dragging, and has a reset button; it works offline and draws no external
+resources. Genes without molecules after the input filters are left out and
+counted in the caption. Dot radius is `r0 × sqrt(zoom)`, capped at 12 screen
+pixels, where `r0 = clamp(60 / sqrt(number of genes), 0.75, 6.5)` and `zoom` is
+relative to the fitted view. A few hundred genes therefore get clearly visible
+dots, an 18 k panel stays compact at the full view, and dots grow when zooming
+in without merging neighbouring genes. This figure lives here, not in QC maps.
+It needs the UMAP of the `full` [NCV colours](#ncv-colours): with the default
+`--ncv-method fast` the section only says that the manifold is available with
+`--ncv-method full`. Chunked pieces always have it (they use `full`).
+
+## QC maps
+
+One pan/zoom map viewer with radio chips, thumbnails, support read-outs and the
+cell-outline toggle. **There are no QC insets, Gallery, or numbered spot boxes.**
+Use the Overview tab to inspect molecules, stains and cell outlines.
+
+Yellow is the worse end. Fraction maps always include fixed ranges (noise
+0–0.3, confidences and purity 0.5–0.6 to 1); other maps span the 2nd–98th
+percentiles of supported pixels. Transparent means outside tissue, grey means
+too little support.
 
 | Map | Definition |
 | --- | --- |
-| Noise fraction | molecule map: kernel share of the molecules not assigned to any cell |
-| Assignment confidence | molecule map over assigned molecules: share of the last iterations that agree with the final cell |
-| Molecule confidence | molecule map: confidence of the noise model |
-| Cell purity | cell map: kernel-weighted mean `max_cluster_frac` over cell centroids |
-| Molecules per cell | cell map: kernel-weighted mean |
-| Cell density | kernel density of the cell centroids, per 10⁴ µm² |
-| Cell area | cell map: kernel-weighted mean convex-hull area, µm² |
-| Prior agreement | molecule map over prior-labelled molecules: share in the Baysor cell holding most of their prior cell (prior runs only) |
-| Dominant cluster | arg max over clusters of the kernel share among the assigned molecules |
-
-**Gallery.** Insets (same layers as in the dataset report) at the worst pixel
-of each map and at 4 random tissue spots, with a locator overview. Only
-supported tissue pixels with at least half the median tissue molecule density
-and at least 90 % tissue within half an inset around them are used, so tissue
-edges do not dominate. The worst spots show where to look,
-not how common a problem is; use the maps for that.
-
-**Distributions** of molecules per cell, cell area (with π·scale²), density,
-elongation, purity, assignment and molecule confidence, and the noise model.
-
-**Convergence.** Number of cells above each size threshold per iteration, the
-relative change of the cell count between consecutive windows of 3 iterations
-(cells are split every third iteration), and the molecule-clustering
-convergence. A short summary above the charts repeats the end-of-run stability
-statistics: the per-iteration reassignment (sampling noise, averaged over whole
-3-iteration split periods) and the cell-count drift over the last 100
-iterations. The BMM loop is stochastic and has a dataset-specific change floor,
-so a non-zero reassignment is expected and does not mean the result is wrong.
-
-**NCV manifold.** UMAP of the anchor molecules of the NCV colour embedding,
-coloured by NCV colour and by cluster. Only with `--ncv-method full`: the
-default fast colours have no molecule UMAP, and the section says so.
+| Noise fraction | kernel share of molecules not assigned to a cell |
+| Assignment confidence | kernel mean over assigned molecules of agreement with the final cell over the last iterations |
+| Molecule confidence | kernel mean confidence of the noise model |
+| Cell purity | kernel-weighted mean `max_cluster_frac` over cell centroids |
+| Molecules per cell | kernel-weighted mean |
+| Cell density | centroid kernel density per 10⁴ µm² |
+| Cell area | kernel-weighted mean convex-hull area, µm² |
+| Prior agreement | share of prior-labelled molecules in the Baysor cell holding most of their prior cell (prior runs only) |
+| Dominant cluster | arg max of cluster kernel shares among assigned molecules |
 
 ## NCV colours
 
 The *NCV colour* of a molecule (the `ncv_color` column of the molecule table
-and the NCV layers of both reports) summarises the gene composition of its
+and the NCV layers of the report) summarises the gene composition of its
 neighbourhood: molecules in neighbourhoods of similar composition get similar
 colours, so tissue domains and cell types show up as colour regions.
 `--ncv-method` (`run` and `preview`, or `[plotting] ncv_method`) chooses how
@@ -176,9 +318,37 @@ the colours are computed; the segmentation does not depend on it.
   nearest neighbours, weighted by inverse distance, log-transformed and
   projected on 20-D gene vectors), mapped to colours by a 3-D UMAP of 20,000
   anchor molecules. This is the method of Baysor 0.9.0 and earlier C++
-  builds. It is several times slower and shows the *NCV manifold* in the
-  segmentation report.
+  builds. It is several times slower and shows the
+  [NCV manifold](#ncv-manifold) in the report.
 - `no`: no colours and no `ncv_color` column (`--skip-ncv-color` is the same).
+
+A [chunked piece](#chunked-runs) gets the colours of `--ncv-method`, the same
+method a monolith run uses. One colour model is fitted per piece and every
+chunk applies it:
+
+- `fast` (the default): the gene vectors and the 3-D gene coordinates are
+  fitted once per piece from the shared NCV basis; T is calibrated once per
+  piece over the chunks' graphs, with the calibration molecules spread evenly
+  over the piece's core rows; every chunk averages its gene coordinates over
+  its own core + halo graph for those T rounds (a halo row may start from the
+  core of another chunk, so a seam does not truncate the averaging); and one
+  piece-wide Lab map is fitted over the averaged coordinates of all core rows
+  (on an even sample of up to 2 million of them) and written into the chunks'
+  `.seg` colours. The colours therefore share one scale across the piece. The
+  log reports k_g, T, the calibration spread and the Lab map
+  (`Chunk NCV: piece P: fast gene coordinates ...`, `T=… averaging rounds`,
+  `Piece P: fast NCV Lab map from … core molecules`).
+- `full`: one NCV model per piece, fitted on anchors over all its chunks, and
+  every chunk projects its own molecules with it (the byte-identical chunked
+  colours of earlier releases).
+- `no`: no colours and no `ncv_color` column, for chunked pieces too.
+
+The averaging's reach grows with T, so a molecule near a seam sees its chunk's
+halo instead of the whole piece; the halo is `6 x scale`, and the measured
+difference along chunk borders is in `notes/limited-memory/chunks/
+impl-ncv-fast.md`. The report's [NCV manifold](#ncv-manifold) needs the
+anchor UMAP of `full` and is not drawn for `fast`, as in a monolith run; the
+gene manifold is drawn in both.
 
 The two methods show the same tissue structure with different palettes: a
 colour does not mean the same gene composition in `fast` and `full`. On
@@ -188,8 +358,7 @@ round.
 
 ## Stain images
 
-Pass stain images (DAPI, membrane, …) to `run` or `preview`; they are used only
-for the reports:
+Stains affect only the report:
 
 ```bash
 baysor run -p -m 30 -s 3.5 molecules.parquet \
@@ -220,137 +389,82 @@ The params dump records the same `[plotting]` keys when a run has images, so a
 resumed run keeps the registration.
 
 Paths are checked before the run starts; a missing pixel size or file is an
-error. A failure to read an image or to write a report
-after the run is logged as an error; the segmentation outputs are kept and
-`run` exits with code 3 (see [exit codes](checkpoints.md#exit-codes-and-partial-results)).
-The checkpoint is kept as well, so the same command with `--resume` writes
-the reports again without repeating the segmentation; the images may be
-changed for it.
+error. A failure to read an image or to write a report after the run is logged
+as an error; the segmentation outputs are kept and `run` exits with code 3 (see
+[exit codes](checkpoints.md#exit-codes-and-partial-results)). The checkpoint is
+kept as well, so the same command with `--resume` regenerates `report.html`
+without repeating the segmentation; the images may be changed for it.
 
-Reading: 8-, 16- and 32-bit integer or 32/64-bit float samples, any compression
-libtiff supports, strip or tile layout, BigTIFF. Multi-page TIFFs are treated as
-z-stacks and **max-projected** (pages of a different size, such as thumbnails
-or pyramid levels, are skipped); several samples per pixel (RGB) are averaged.
-The file is read once, row by row (or one row of tiles at a time), and
-resampled on the fly into every report window: within a page each output pixel
-is the mean of the image pixels inside it (the nearest pixel when the window is
-finer than the image), then pages are combined by maximum. Memory is two float
-buffers per window plus one image row, so a 474 MB stack is never loaded. The
-display range of each stain is its 0.5th–99.8th percentile over the overview.
-For multi-channel files, extract the channel first.
+TIFF reading supports 8/16/32-bit integer and 32/64-bit float samples,
+libtiff-supported compression, strips, tiles and BigTIFF. Multi-page stacks
+are max-projected (different-size pages are skipped); RGB samples are averaged.
+Images are streamed once into overview/inset windows: output pixels average
+the covered source pixels (nearest when finer), then pages combine by maximum.
+Memory is two float buffers per window plus one image row or tile row, not a
+whole stack. Contrast is the 0.5th–99.8th percentile of the overview. Extract
+channels of multi-channel files first.
 
 ## Maps
 
-All spatial maps of the reports (QC maps, the density / confidence / mean-z
-layers, gene and cluster maps) are Gaussian kernel estimates on a raster whose
-pixel size is set by the bandwidth, not by a bin size.
+All spatial maps are Gaussian kernel estimates, with pixel size set by bandwidth,
+not hard bins. With K_h the normalised Gaussian of standard deviation h:
 
-**Estimators.** With K_h the Gaussian of standard deviation h (normalised to
-integrate to 1):
+- molecule means/shares: Σ w_i K_h(x − x_i) / Σ K_h(x − x_i);
+- densities: Σ K_h(x − x_i), per µm²;
+- cell means: weighted over centroids of cells above `min_molecules_per_cell`.
 
-- molecule-level quantities (noise, confidences, prior agreement, cluster
-  shares) are ratios of kernel sums, Σ w_i K_h(x − x_i) / Σ K_h(x − x_i);
-- densities (molecules, cell centroids, genes) are kernel density estimates
-  Σ K_h(x − x_i), per µm²;
-- cell-level quantities (purity, molecules per cell, area) are kernel-weighted
-  means over the centroids of the cells with at least `min_molecules_per_cell`
-  molecules.
+Bilinear splatting and separable Gaussian blur (three box filters) cost
+O(pixels), independently of molecule count and thread count. The raster covers
+the molecules plus 3 h_cell. Effective support is n_eff = (Σ K)² / Σ K², from a
+second blur with K_h² (Gaussian width h/√2 divided by 4πh²); at uniform density
+ρ it is 4πh²ρ. Read-outs show support beside the value.
 
-Points are splatted bilinearly onto the raster and blurred with a separable
-Gaussian (three box filters), so a map costs O(pixels) for any number of
-molecules, and is identical for any thread count. The raster covers the
-molecules plus 3 h_cell, so no kernel mass is lost at the data edge.
+**Bandwidths:** h_mol is the run's cell radius; in preview it is the radius of a
+disc holding `min_molecules_per_cell` molecules at median tissue density.
+h_cell gives 10 effective cells at mean centroid density λ:
+h_cell = √(10 / (4πλ)), at least h_mol. Without cells it is 2 h_mol.
 
-**Support.** Each pixel has an effective number of points in the kernel,
-n_eff = (Σ K)² / Σ K², computed exactly from a second blur (K_h² is a Gaussian
-of width h/√2 divided by 4πh²); for a uniform density ρ, n_eff = 4πh²ρ. The
-read-out shows it next to the value.
+**Pixels:** h_mol / 2 (Nyquist), capped at 2 Mpx per layer (gene/cluster maps:
+1 Mpx). If the budget coarsens pixels, h is raised to 2 px. Palette PNGs encode
+254 value levels, typically 0.2–0.4 bytes per pixel, enabling image read-outs.
 
-**Bandwidths.**
-
-- Molecule maps: h_mol = the cell scale (radius) of the run — per-molecule
-  quantities have no meaningful structure below one cell. Without a run
-  (`preview`), h_mol is the radius of a disc holding `min_molecules_per_cell`
-  molecules at the median tissue density.
-- Cell maps: h_cell such that n_eff = 4π h_cell² λ = 10 cells at the mean cell
-  density λ of the tissue, i.e. about two cell radii. This trades resolution
-  for a standard error of about 1/√10 of the cell-to-cell spread. Without
-  cells (`preview`), h_cell = 2 h_mol (one cell diameter).
-
-**Pixel.** h_mol / 2 — the Gaussian has negligible power above 1/(2h), so this
-samples it at the Nyquist rate. A layer is limited to 2 Mpx (gene and cluster
-maps to 1 Mpx); when the budget needs larger pixels, h is raised to 2 px so the
-map does not alias. Maps are stored as 8-bit palette PNGs whose palette index
-encodes the value (254 levels between the colour-bar limits), which keeps
-smooth maps at 0.2–0.4 bytes per pixel and lets the page read values back.
-
-**Masks.** Outside tissue (transparent): molecule density below 10 % of its
-90th percentile, or fewer than 10 molecules in the kernel. Too little support
-(grey): fewer than 10 molecules (molecule maps over a subset, e.g. assigned
-molecules) or fewer than 3 effective cells (cell maps) in the kernel.
-
-| Dataset | h_mol | h_cell | Pixel | QC raster |
-| --- | --- | --- | --- | --- |
-| MERFISH ileum `run` (scale 3.49 µm, 0.0157 cells/µm²) | 3.49 µm | 7.13 µm | 1.75 µm | 376 × 612 px |
-| MERFISH ileum `preview` (m = 30) | 2.28 µm | 4.56 µm | 1.14 µm | 561 × 923 px |
-| Xenium lung whole slide `preview` (10.9 × 3.6 mm) | 8.98 µm (data: 4.93 µm, raised by the budget) | 17.95 µm | 4.49 µm | 2436 × 822 px |
-
-The hard-binned maps of the first version had 25 µm bins (25 × 41 bins on the
-ileum).
-
-## Viewing on phones
-
-The reports adapt to narrow screens (fluid grids, no horizontal page
-scrolling, controls of at least 40 px for touch). All viewers use Pointer
-Events: one finger pans, two fingers pinch-zoom, a double tap resets, a tap
-shows the value under the finger (and the title of chart bars). Large viewer
-layers are decoded only while shown; other images load lazily.
+**Masks:** outside tissue is transparent (molecule density below 10% of its
+90th percentile, or fewer than 10 molecules in the kernel). Low support is grey:
+fewer than 10 effective molecules over a subset, or 3 effective cells.
 
 ## Design choices
 
-- **Orientation.** All views use the image convention: x to the right, y
-  growing downwards, as in the stain TIFFs, napari and Xenium Explorer. (The
-  cpp-0.9.0 plots had y growing upwards.)
-- **3D data.** Molecules are projected onto x/y. Cell outlines are the 2D
-  boundary estimate of the projected molecules with the run's assignment,
-  computed by the report exactly as for a 2D run (one outline per cell). The
-  per-layer polygons of `segmentation_polygons_3d.json` are never drawn: a
-  dense z-stack would otherwise show one outline per layer on top of each
-  other. The mean-z layer and the z distribution show the third dimension.
-  Stain stacks are max-projected.
-- **Colours carry information.** Molecules are coloured by NCV colour or by
-  cluster (noise grey), never by cell id. Maps use viridis; clusters use a
-  fixed categorical palette shared by all views.
-- **Rendering.** Molecules are drawn as small discs whose colours are averaged
-  where they overlap. Integer accumulation makes every image identical for any
-  thread count and molecule order.
+- **Orientation:** x right, y down, matching stain TIFFs, napari and Xenium
+  Explorer.
+- **3D:** molecules project onto x/y. Report outlines are computed from the
+  projected assignment as in 2D, in the chosen polygon style, not from the
+  per-layer polygons of `segmentation_polygons_3d.json`. Mean-z and the z
+  distribution retain the third dimension; stain stacks are max-projected.
+- **Colours:** NCV composition or shared categorical cluster palette (noise
+  grey), never cell id. Maps use viridis.
+- **Rendering:** small molecule discs average overlapping colours. Integer
+  accumulation is deterministic for molecule order and thread count.
 
 ## Size bound and cost
 
-The report size depends on fixed pixel budgets, not on the number of
-molecules:
+Fixed pixel budgets, not molecule count, bound the report:
 
 | Element | Budget |
 | --- | --- |
-| Overview molecule layers (NCV, cluster) | ≤ 6 Mpx each, at ≥ 0.5 µm/px, longer side ≤ 8192 px, in 1024 px tiles |
-| Overview stain layers | ≤ 4 Mpx each (JPEG) |
-| Insets | 9 (dataset) + up to 12 (QC) × 640 × 640 px per layer |
-| Map layers (QC maps, density / confidence / mean z) | ≤ 2 Mpx each, palette PNG, 1024 px tiles |
-| Gene and cluster maps | ≤ 1 Mpx each |
+| Overview NCV/cluster layers | ≤ 6 Mpx each, ≥ 0.5 µm/px, long side ≤ 8192 px, 1024 px tiles |
+| Overview stains | ≤ 4 Mpx each, JPEG |
+| Dataset Insets | 9 × 640 × 640 px per layer; no QC Insets |
+| QC and overview map layers | ≤ 2 Mpx each, palette PNG, 1024 px tiles |
+| Gene/cluster maps | ≤ 1 Mpx each |
+| Cell outlines | one palette PNG per resolution/window, shared when identical |
+| Interactive line charts | plotted points as JSON plus one shared script; static SVG retained |
 
-Measured on a shared, heavily loaded host with 4 threads:
-
-- MERFISH mouse ileum, 0.6 × 1.0 mm, 820 k molecules, two 9-plane stain stacks
-  of 474 MB: dataset report 16.6 MB, QC report 16.7 MB, built in 8.5 s (6 % of
-  the `run`, a third of it reading the stacks); peak memory 0.79 GB against
-  0.67 GB for cpp-0.9.0 `run --plot`. `preview`: 13.0 MB in 6.5 s.
-- Xenium lung whole slide, 10.9 × 3.6 mm, 10.6 M molecules, no stains:
-  `preview` report 18.0 MB in 12 s.
-
-The budgets bound each report to about 25–30 MB on any slide: the overview
-gets coarser (about 2.6 µm/px for the lung slide), the insets stay at full
-resolution.
-
-The inset side follows the tissue density (about 25 000 molecules per inset,
-40–250 µm); the overview resolution is 0.5 µm/px unless the budget requires a
-coarser one.
+On the 2 × 2 mm Xenium pancreas crop (2.0 M molecules, two stains, smooth
+outlines), measured from the same kept checkpoint with four threads:
+**50.96 MB** for the former two files (35.77 + 15.19 MB) becomes **40.58 MB**
+for `report.html`, a **20.4% reduction**. Removing QC insets and sharing identical
+image payloads saves space; dataset insets and the full-resolution overview
+remain. Thumbnails and differently sized/cropped images still need separate
+payloads. The inset side follows tissue density (about 25,000 molecules per
+inset, 40–250 µm); large slides coarsen the overview rather than growing it
+without bound.

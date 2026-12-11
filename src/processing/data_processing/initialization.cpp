@@ -114,16 +114,43 @@ AdjacencyResult<IdxT> compute_molecule_adjacency(const MoleculeData& data) {
                                 /*k_adj=*/5, AdjacencyType::Auto);
 }
 
+namespace {
+
+/// The min_edge_length a graph build uses: the 30 % quantile of the kept
+/// edge lengths, or the injected value scaled to this run's normalization.
+template<class IdxT>
+double graph_min_edge_length(const AdjacencyResult<IdxT>& edges,
+                             const GraphParams* fixed, GraphParams* recorded) {
+    double min_edge_length;
+    if (fixed) {
+        double ratio = 1.0;
+        if (fixed->normalization_factor > 0 && edges.normalization_factor > 0)
+            ratio = fixed->normalization_factor / edges.normalization_factor;
+        min_edge_length = fixed->min_edge_length * ratio;
+    } else {
+        // quantile_vec() works on its own copy of the lengths, which is
+        // released before the adjacency list (the graph stage peak) is built.
+        min_edge_length = quantile_vec(edges.edge_dists, 0.3);
+    }
+    if (recorded != nullptr) {
+        recorded->min_edge_length = min_edge_length;
+        recorded->normalization_factor = edges.normalization_factor;
+    }
+    return min_edge_length;
+}
+
+}  // namespace
+
 template<class IdxT>
 AdjList<IdxT> build_molecule_graph_from_edges(const AdjacencyResult<IdxT>& adj_result,
-                                              std::int64_t n) {
+                                              std::int64_t n,
+                                              const GraphParams* fixed,
+                                              GraphParams* recorded) {
     // The edge count is 64-bit: a whole slide has more than 2^31 undirected
     // Delaunay edges. Casting it to int made the weights vector length
     // negative and threw "cannot create std::vector larger than max_size()".
     const std::int64_t n_edges = static_cast<std::int64_t>(adj_result.edge_src.size());
-    // quantile_vec() works on its own copy of the lengths, which is released
-    // when it returns, before the adjacency list (the graph stage peak) is built.
-    const double min_edge_length = quantile_vec(adj_result.edge_dists, 0.3);
+    const double min_edge_length = graph_min_edge_length(adj_result, fixed, recorded);
 
     // The weight is derived from the edge length on the fly instead of being
     // materialized as another n_edges x 8 byte array.
@@ -139,10 +166,11 @@ AdjList<IdxT> build_molecule_graph_from_edges(const AdjacencyResult<IdxT>& adj_r
 
 template<class IdxT>
 MoleculeGraph<IdxT> build_molecule_graph_compact_from_edges(
-    const AdjacencyResult<IdxT>& adj_result, std::int64_t n
+    const AdjacencyResult<IdxT>& adj_result, std::int64_t n,
+    const GraphParams* fixed, GraphParams* recorded
 ) {
     const std::int64_t n_edges = static_cast<std::int64_t>(adj_result.edge_src.size());
-    const double min_edge_length = quantile_vec(adj_result.edge_dists, 0.3);
+    const double min_edge_length = graph_min_edge_length(adj_result, fixed, recorded);
     return MoleculeGraph<IdxT>::from_sorted_edges_with_distances(
         adj_result.edge_src.data(),
         adj_result.edge_dst.data(),
@@ -161,20 +189,29 @@ MoleculeGraph<IdxT> build_molecule_graph_compact(
     AdjacencyType type,
     int composition_neighborhood,
     int n_gene_pcs,
-    std::optional<AdjacencyResult<IdxT>> precomputed_edges
+    std::optional<AdjacencyResult<IdxT>> precomputed_edges,
+    const GraphParams* fixed_graph,
+    GraphParams* recorded_graph
 ) {
     if (precomputed_edges.has_value() && precomputed_edges->normalize_rng_draws == 0) {
         if (filter) {
-            filter_long_edges(*precomputed_edges, /*n_mads=*/2.0);
+            filter_long_edges(*precomputed_edges, /*n_mads=*/2.0, fixed_graph,
+                              precomputed_edges->normalization_factor, recorded_graph);
         }
         return build_molecule_graph_compact_from_edges<IdxT>(
-            *precomputed_edges, data.n_molecules());
+            *precomputed_edges, data.n_molecules(), fixed_graph, recorded_graph);
     }
 
     precomputed_edges.reset();
-    const AdjacencyResult<IdxT> edges =
-        adjacency_list<IdxT>(data.position_matrix(), filter, /*n_mads=*/2.0, /*k_adj=*/5, type);
-    return build_molecule_graph_compact_from_edges<IdxT>(edges, data.n_molecules());
+    AdjacencyResult<IdxT> edges =
+        adjacency_list<IdxT>(data.position_matrix(), /*filter=*/false, /*n_mads=*/2.0,
+                             /*k_adj=*/5, type);
+    if (filter) {
+        filter_long_edges(edges, /*n_mads=*/2.0, fixed_graph,
+                          edges.normalization_factor, recorded_graph);
+    }
+    return build_molecule_graph_compact_from_edges<IdxT>(
+        edges, data.n_molecules(), fixed_graph, recorded_graph);
 }
 
 template<class IdxT>
@@ -185,7 +222,9 @@ AdjList<IdxT> build_molecule_graph(
     AdjacencyType type,
     int composition_neighborhood,
     int n_gene_pcs,
-    std::optional<AdjacencyResult<IdxT>> precomputed_edges
+    std::optional<AdjacencyResult<IdxT>> precomputed_edges,
+    const GraphParams* fixed_graph,
+    GraphParams* recorded_graph
 ) {
     // Without duplicate coordinates the triangulation is a pure function of
     // the positions and draws no RNG, so the precomputed edges equal a
@@ -193,9 +232,11 @@ AdjList<IdxT> build_molecule_graph(
     // so recompute as if no edges had been passed.
     if (precomputed_edges.has_value() && precomputed_edges->normalize_rng_draws == 0) {
         if (filter) {
-            filter_long_edges(*precomputed_edges, /*n_mads=*/2.0);
+            filter_long_edges(*precomputed_edges, /*n_mads=*/2.0, fixed_graph,
+                              precomputed_edges->normalization_factor, recorded_graph);
         }
-        return build_molecule_graph_from_edges<IdxT>(*precomputed_edges, data.n_molecules());
+        return build_molecule_graph_from_edges<IdxT>(
+            *precomputed_edges, data.n_molecules(), fixed_graph, recorded_graph);
     }
 
     // The precomputed list is unusable here; drop it before the second
@@ -205,9 +246,15 @@ AdjList<IdxT> build_molecule_graph(
     // Two statements, not a nested call: the by-value position matrix of
     // adjacency_list() lives until the end of the full expression, so in a
     // nested call it would still be alive while the CSR is built.
-    const AdjacencyResult<IdxT> edges =
-        adjacency_list<IdxT>(data.position_matrix(), filter, /*n_mads=*/2.0, /*k_adj=*/5, type);
-    return build_molecule_graph_from_edges<IdxT>(edges, data.n_molecules());
+    AdjacencyResult<IdxT> edges =
+        adjacency_list<IdxT>(data.position_matrix(), /*filter=*/false, /*n_mads=*/2.0,
+                             /*k_adj=*/5, type);
+    if (filter) {
+        filter_long_edges(edges, /*n_mads=*/2.0, fixed_graph,
+                          edges.normalization_factor, recorded_graph);
+    }
+    return build_molecule_graph_from_edges<IdxT>(
+        edges, data.n_molecules(), fixed_graph, recorded_graph);
 }
 
 // ============================================================================
@@ -219,15 +266,20 @@ InitialParams<N> cell_centers_uniformly(
     const Eigen::MatrixXd& pos_data,
     int n_clusters,
     const std::vector<double>* confidences,
-    double scale
+    double scale,
+    const std::vector<IdxT>* fixed_center_ids
 ) {
     using Mat = Eigen::Matrix<double, N, N>;
 
     const std::int64_t n_mols = static_cast<std::int64_t>(pos_data.cols());
     n_clusters = static_cast<int>(std::min<std::int64_t>(n_clusters, n_mols));
 
-    // Select n_clusters initial centers evenly-spaced in coordinate-sum order
-    auto center_ids = select_ids_uniformly<IdxT>(pos_data, n_clusters, confidences);
+    // Select n_clusters initial centers evenly-spaced in coordinate-sum order,
+    // unless the caller gives the centers (a chunk of a piece takes the
+    // piece's own selection).
+    auto center_ids = fixed_center_ids != nullptr
+        ? *fixed_center_ids
+        : select_ids_uniformly<IdxT>(pos_data, n_clusters, confidences);
     n_clusters = static_cast<int>(center_ids.size());
     if (n_clusters == 0) {
         // Degenerate: return empty
@@ -331,7 +383,8 @@ BmmData<N, IdxT> initialize_bmm_data(
     const std::string& scale_std_str,
     double prior_seg_confidence,
     int min_molecules_per_cell,
-    bool verbose
+    bool verbose,
+    const std::vector<IdxT>* initial_center_ids
 ) {
     const std::int64_t n_mols = mol_data.n_molecules();
     const int n_genes = mol_data.n_genes();
@@ -359,7 +412,8 @@ BmmData<N, IdxT> initialize_bmm_data(
 
     // Initial cell placement
     Eigen::MatrixXd pos = mol_data.position_matrix();  // N x n_mols
-    auto init = cell_centers_uniformly<N, IdxT>(pos, n_cells_init, conf_ptr, scale);
+    auto init = cell_centers_uniformly<N, IdxT>(pos, n_cells_init, conf_ptr, scale,
+                                               initial_center_ids);
 
     int actual_n_cells = static_cast<int>(init.covs.size());
 
@@ -442,32 +496,36 @@ BmmData<N, IdxT> initialize_bmm_data(
 
 // Explicit instantiations
 template InitialParams<2> cell_centers_uniformly<2, NarrowMoleculeIndex>(
-    const Eigen::MatrixXd&, int, const std::vector<double>*, double);
+    const Eigen::MatrixXd&, int, const std::vector<double>*, double,
+    const std::vector<NarrowMoleculeIndex>*);
 template InitialParams<3> cell_centers_uniformly<3, NarrowMoleculeIndex>(
-    const Eigen::MatrixXd&, int, const std::vector<double>*, double);
+    const Eigen::MatrixXd&, int, const std::vector<double>*, double,
+    const std::vector<NarrowMoleculeIndex>*);
 template InitialParams<2> cell_centers_uniformly<2, WideMoleculeIndex>(
-    const Eigen::MatrixXd&, int, const std::vector<double>*, double);
+    const Eigen::MatrixXd&, int, const std::vector<double>*, double,
+    const std::vector<WideMoleculeIndex>*);
 template InitialParams<3> cell_centers_uniformly<3, WideMoleculeIndex>(
-    const Eigen::MatrixXd&, int, const std::vector<double>*, double);
+    const Eigen::MatrixXd&, int, const std::vector<double>*, double,
+    const std::vector<WideMoleculeIndex>*);
 
 #define BAYSOR_INSTANTIATE_GRAPH(IDXT)                                                    \
     template AdjacencyResult<IDXT> compute_molecule_adjacency<IDXT>(const MoleculeData&);  \
     template AdjList<IDXT> build_molecule_graph_from_edges<IDXT>(                          \
-        const AdjacencyResult<IDXT>&, std::int64_t);                                       \
+        const AdjacencyResult<IDXT>&, std::int64_t, const GraphParams*, GraphParams*);     \
     template AdjList<IDXT> build_molecule_graph<IDXT>(                                     \
         const MoleculeData&, bool, bool, AdjacencyType, int, int,                          \
-        std::optional<AdjacencyResult<IDXT>>);                                             \
+        std::optional<AdjacencyResult<IDXT>>, const GraphParams*, GraphParams*);           \
     template MoleculeGraph<IDXT> build_molecule_graph_compact_from_edges<IDXT>(            \
-        const AdjacencyResult<IDXT>&, std::int64_t);                                       \
+        const AdjacencyResult<IDXT>&, std::int64_t, const GraphParams*, GraphParams*);     \
     template MoleculeGraph<IDXT> build_molecule_graph_compact<IDXT>(                       \
         const MoleculeData&, bool, bool, AdjacencyType, int, int,                          \
-        std::optional<AdjacencyResult<IDXT>>);                                             \
+        std::optional<AdjacencyResult<IDXT>>, const GraphParams*, GraphParams*);           \
     template BmmData<2, IDXT> initialize_bmm_data<2, IDXT>(                                \
         const MoleculeData&, MoleculeGraph<IDXT>, int, double, const std::string&, double,  \
-        int, bool);                                                                        \
+        int, bool, const std::vector<IDXT>*);                                              \
     template BmmData<3, IDXT> initialize_bmm_data<3, IDXT>(                                \
         const MoleculeData&, MoleculeGraph<IDXT>, int, double, const std::string&, double,  \
-        int, bool);
+        int, bool, const std::vector<IDXT>*);
 
 BAYSOR_INSTANTIATE_GRAPH(NarrowMoleculeIndex)
 BAYSOR_INSTANTIATE_GRAPH(WideMoleculeIndex)

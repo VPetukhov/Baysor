@@ -159,6 +159,49 @@ TEST(Cov4ColorUtils, ReportEmbeddingStreamsWithFreshBasisFit) {
     EXPECT_GT(res.anchor_count, 0);
     for (double v : res.sample_umap_x) EXPECT_TRUE(std::isfinite(v));
     for (double v : res.sample_umap_y) EXPECT_TRUE(std::isfinite(v));
+
+    // One point per gene with molecules, in the same space, with a colour and
+    // a molecule count. The three gene groups cover every molecule.
+    ASSERT_EQ(res.gene_ids.size(), 3u);
+    ASSERT_EQ(res.gene_molecules.size(), res.gene_ids.size());
+    ASSERT_EQ(res.gene_umap_x.size(), res.gene_ids.size());
+    ASSERT_EQ(res.gene_umap_y.size(), res.gene_ids.size());
+    ASSERT_EQ(res.gene_colors.size(), res.gene_ids.size());
+    long long gene_total = 0;
+    for (size_t i = 0; i < res.gene_ids.size(); ++i) {
+        EXPECT_GE(res.gene_ids[i], 0);
+        EXPECT_LT(res.gene_ids[i], 3);
+        EXPECT_GT(res.gene_molecules[i], 0);
+        gene_total += res.gene_molecules[i];
+        EXPECT_TRUE(std::isfinite(res.gene_umap_x[i]));
+        EXPECT_TRUE(std::isfinite(res.gene_umap_y[i]));
+        ASSERT_EQ(res.gene_colors[i].size(), 7u);
+        EXPECT_EQ(res.gene_colors[i][0], '#');
+    }
+    EXPECT_EQ(gene_total, static_cast<long long>(n));
+}
+
+TEST(Cov4ColorUtils, ReportEmbeddingFillsGenesFromAProjectedModel) {
+    const auto [pos, genes, confidence] = three_gene_groups();
+    const size_t n = genes.size();
+
+    auto model = baysor::fit_ncv_projected_model(
+        pos, genes, /*n_genes=*/3, confidence,
+        /*k_neighbors=*/8, /*basis_sample_size=*/48, /*n_components=*/20, /*include_full_projection=*/true);
+    ASSERT_EQ(model.mol_vecs.cols(), static_cast<Eigen::Index>(n));
+
+    auto res = baysor::gene_composition_report_embedding_streaming(
+        pos, genes, /*n_genes=*/3, confidence,
+        /*k_neighbors=*/8, /*basis_sample_size=*/48, /*sample_size=*/24, /*seed=*/7, /*n_pca_dims=*/3,
+        /*graph_k=*/15, &model);
+
+    ASSERT_EQ(res.gene_ids.size(), 3u);
+    for (size_t i = 0; i < res.gene_ids.size(); ++i) {
+        EXPECT_GT(res.gene_molecules[i], 0);
+        EXPECT_TRUE(std::isfinite(res.gene_umap_x[i]));
+        EXPECT_TRUE(std::isfinite(res.gene_umap_y[i]));
+        EXPECT_EQ(res.gene_colors[i].size(), 7u);
+    }
 }
 
 TEST(Cov4ColorUtils, ReportEmbeddingStreamsFallsBackWhenAnchorsBelowThreshold) {

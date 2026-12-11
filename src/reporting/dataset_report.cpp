@@ -34,11 +34,9 @@ TissueMask tissue_mask(const Context& c) {
     TissueMask m;
     m.grid = make_grid(c.box, 20.0);
     std::vector<double> cnt(m.grid.size(), 0.0);
-    const std::int64_t n_mols = c.d.n_molecules();
-    for (std::int64_t i = 0; i < n_mols; ++i) {
-        const int k = m.grid.cell(c.d.x[static_cast<std::size_t>(i)],
-                                  c.d.y[static_cast<std::size_t>(i)]);
-        if (k >= 0) cnt[static_cast<std::size_t>(k)] += 1;
+    for (int i = 0; i < c.d.n_molecules(); ++i) {
+        const int k = m.grid.cell(c.d.x[i], c.d.y[i]);
+        if (k >= 0) cnt[k] += 1;
     }
     std::vector<double> nz;
     for (double v : cnt) if (v > 0) nz.push_back(v);
@@ -62,14 +60,11 @@ Profile density_profile(const Context& c, const TissueMask& m, bool along_x) {
     const double len = along_x ? c.box.width() : c.box.height();
     const int nb = std::max(1, static_cast<int>(len / bin) + 1);
     std::vector<double> cnt(nb, 0.0), area(nb, 0.0);
-    const std::int64_t n_mols = c.d.n_molecules();
-    for (std::int64_t i = 0; i < n_mols; ++i) {
-        const std::size_t iu = static_cast<std::size_t>(i);
-        const int k = m.grid.cell(c.d.x[iu], c.d.y[iu]);
-        if (k < 0 || !m.tissue[static_cast<std::size_t>(k)]) continue;
-        const int b = std::clamp(
-            static_cast<int>(((along_x ? c.d.x[iu] : c.d.y[iu]) - lo) / bin), 0, nb - 1);
-        cnt[static_cast<std::size_t>(b)] += 1;
+    for (int i = 0; i < c.d.n_molecules(); ++i) {
+        const int k = m.grid.cell(c.d.x[i], c.d.y[i]);
+        if (k < 0 || !m.tissue[k]) continue;
+        const int b = std::clamp(static_cast<int>(((along_x ? c.d.x[i] : c.d.y[i]) - lo) / bin), 0, nb - 1);
+        cnt[b] += 1;
     }
     // Tissue extent across the profile for every coarse row/column.
     const int ncoarse = along_x ? m.grid.nx : m.grid.ny;
@@ -84,7 +79,7 @@ Profile density_profile(const Context& c, const TissueMask& m, bool along_x) {
     }
     std::vector<double> dens(nb, std::numeric_limits<double>::quiet_NaN());
     for (int b = 0; b < nb; ++b) {
-        if (area[b] > 0) dens[b] = cnt[b] / area[b];
+        if (area[b] > 0) dens[b] = c.molecule_weight * cnt[b] / area[b];
         p.pos.push_back(lo + (b + 0.5) * bin);
     }
     p.density = dens;
@@ -167,7 +162,11 @@ std::vector<uint8_t> tissue_on(const Context& c, const RasterWindow& win, double
     const KernelEstimate e = kernel_estimate(win, c.d.x, c.d.y, nullptr, nullptr, h, true);
     std::vector<uint8_t> t(e.density.size());
     for (size_t k = 0; k < t.size(); ++k) {
-        t[k] = e.density[k] >= c.mr->tissue_threshold && e.density[k] > 0 && e.n_eff[k] >= kMinMolNeff;
+        // The threshold and the support are in real molecules; a sampled
+        // chunked report holds sample rows.
+        const double d = e.density[k] * c.molecule_weight;
+        const double ne = e.n_eff[k] * c.molecule_weight;
+        t[k] = d >= c.mr->tissue_threshold && d > 0 && ne >= kMinMolNeff;
     }
     return t;
 }
@@ -209,16 +208,19 @@ std::string noise_model_chart(const Context& c) {
     return svg_histogram(b, o, {sig, noi});
 }
 
-std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
+ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& insets) {
+    ReportSections out;
     const MoleculeData& d = c.d;
-    const std::int64_t n = d.n_molecules();
+    const int n = d.n_molecules();
+    const std::int64_t total_n = c.total_molecules > 0 ? c.total_molecules : n;
+    const double weight = c.molecule_weight > 0 ? c.molecule_weight : 1.0;
     const int G = d.n_genes();
     const double area = c.box.width() * c.box.height();
     const TissueMask tm = tissue_mask(c);
 
     // ---- statistics -------------------------------------------------------
     double noise_sum = 0;
-    std::int64_t n_min_noise = 0;
+    int n_min_noise = 0;
     for (double v : d.confidence) { noise_sum += 1.0 - v; n_min_noise += v < 0.01; }
     const double expected_noise = n > 0 ? noise_sum / n : 0.0;
     std::vector<double> gene_cnt(G, 0.0);
@@ -271,7 +273,7 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
     }
     if (c.has_clusters) {
         std::vector<uint8_t> inc(n, 1);
-        if (c.has_assignment) for (std::int64_t i = 0; i < n; ++i) inc[i] = (*c.in.assignment)[i] != 0;
+        if (c.has_assignment) for (int i = 0; i < n; ++i) inc[i] = (*c.in.assignment)[i] != 0;
         OverviewLayer L{"mol", "cluster", "", render_overview_tiles(c, c.cluster_rgb, &inc, c.overview, c.overview_radius), {}, "mol"};
         layers.push_back(std::move(L));
         modes.push_back({"cluster", "cluster"});
@@ -330,13 +332,13 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
         legends += "<div class=\"legend\" data-g=\"mol\" data-k=\"density\"><span class=\"cap\">Molecule density, per µm² "
                    "(Gaussian kernel h = " + fmt("%.2f", mr.h_mol) + " µm):</span>" + svg_colorbar(0.0, dhi, false) + "</div>";
         std::vector<float> w(n);
-        for (std::int64_t i = 0; i < n; ++i) w[i] = static_cast<float>(d.confidence[i]);
+        for (int i = 0; i < n; ++i) w[i] = static_cast<float>(d.confidence[i]);
         const KernelEstimate ce = kernel_estimate(mr.win, d.x, d.y, &w, nullptr, mr.h_mol, false);
         add_map("confidence", "confidence", "Molecule confidence", ce.value, state, 0.0, 1.0, 'r', "");
         legends += "<div class=\"legend\" data-g=\"mol\" data-k=\"confidence\"><span class=\"cap\">Mean molecule confidence "
                    "(h = " + fmt("%.2f", mr.h_mol) + " µm; yellow = likely noise):</span>" + svg_colorbar(0.0, 1.0, true) + "</div>";
         if (d.is_3d()) {
-            for (std::int64_t i = 0; i < n; ++i) w[i] = static_cast<float>(d.z[i]);
+            for (int i = 0; i < n; ++i) w[i] = static_cast<float>(d.z[i]);
             const KernelEstimate ze = kernel_estimate(mr.win, d.x, d.y, &w, nullptr, mr.h_mol, false);
             const auto r = map_range(ze.value, state, {NAN, NAN});
             add_map("z", "mean z", "Mean z", ze.value, state, r.first, r.second, 'v', "");
@@ -352,18 +354,17 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
     }
     modes.push_back({"none", "none"});
 
-    // ---- page ----------------------------------------------------------------
-    const std::string title = std::string(c.run ? "Baysor dataset report (run)" : "Baysor dataset report");
-    std::string h = page_head(title);
-    std::vector<std::pair<std::string, std::string>> nav_items = {
-        {"ds-summary", "Summary"}, {"ds-overview", "Overview"}, {"ds-insets", "Insets"},
-        {"ds-artifacts", "Artifacts"}, {"ds-genes", "Gene maps"}, {"ds-structure", "Genes"}};
-    h += "<header class=\"top\"><b>" + esc(title) + "</b>" + nav(nav_items) + "</header><main>";
-
-    // Summary.
-    std::vector<std::pair<std::string, std::string>> rows;
+    // Summary rows and warnings are merged with the segmentation statistics.
+    auto& rows = out.rows;
+    out.warnings = std::move(warns);
+    std::string h;
     if (!c.in.input_path.empty()) rows.push_back({"Input", esc(c.in.input_path)});
-    rows.push_back({"Molecules", format_number(n) + " (" + std::to_string(n) + ")"});
+    rows.push_back({"Molecules", format_number(total_n) + " (" + std::to_string(total_n) + ")"});
+    if (weight != 1.0) {
+        rows.push_back({"Report sample", format_number(n) + " molecules, weighted to the full run ("
+                                              + fmt("%.2f", weight) + " real molecules per row); the "
+                                              "spatial views below show this sample"});
+    }
     rows.push_back({"Genes", std::to_string(G)});
     rows.push_back({"Extent", fmt("%.0f", c.box.width()) + " × " + fmt("%.0f", c.box.height()) + " µm (x " +
                                   fmt("%.1f", c.box.xmin) + "…" + fmt("%.1f", c.box.xmax) + ", y " +
@@ -381,16 +382,19 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
     }
     rows.push_back({"Noise (molecule confidence model)", "expected " + fmt("%.1f", 100 * expected_noise) +
                                                          "% of molecules; confidence < 0.01: " +
-                                                         fmt("%.1f", 100.0 * n_min_noise / std::max<std::int64_t>(1, n)) + "%"});
+                                                         fmt("%.1f", 100.0 * n_min_noise / std::max(1, n)) + "%"});
     if (c.has_assignment) {
-        std::int64_t n_noise = 0;
-        for (int a : *c.in.assignment) n_noise += a == 0;
+        const int m = std::max(1, c.in.min_molecules_per_cell);
         int n_cells = 0;
-        for (int i = 0; i < c.cells.size(); ++i) n_cells += c.cells.n[i] >= std::max(1, c.in.min_molecules_per_cell);
-        rows.push_back({"Segmentation", std::to_string(n_cells) + " cells with ≥ " +
-                                            std::to_string(c.in.min_molecules_per_cell) + " molecules; noise " +
-                                            fmt("%.1f", 100.0 * n_noise / std::max<std::int64_t>(1, n)) +
-                                            "% of molecules. See <code>segmentation_report.html</code>."});
+        for (int i = 0; i < c.cells.size(); ++i) n_cells += c.cells.n[i] >= m;
+        const int n_rows = c.cells.size();
+        rows.push_back({"Cells", count_text(n_cells) + " cells with ≥ " + std::to_string(m) +
+                                      " molecules (the cells of the warnings, QC maps and distributions)"});
+        rows.push_back({"Cell statistics", count_text(n_rows) + " rows in <code>segmentation_cell_stats.csv</code>, " +
+                                              "one per final cell: the " + count_text(n_rows - n_cells) +
+                                              " smaller fragments with fewer than " + std::to_string(m) +
+                                              " molecules included. The count matrix and the loom hold the same " +
+                                              count_text(n_rows) + " cells."});
     }
     rows.push_back({"Overview", fmt("%.2f", c.overview.um_per_px) + " µm/px (" + std::to_string(c.overview.width) + " × " +
                                     std::to_string(c.overview.height) + " px)"});
@@ -413,14 +417,10 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
                                                     ") µm; covers " + fmt("%.0f", 100 * s.coverage) + "% of the data"});
     }
     if (!c.in.command.empty()) rows.push_back({"Command", "<code>" + esc(c.in.command) + "</code>"});
-    h += folded_summary("ds-summary", kv_table(rows), warns);
-
-    // Overview.
-    h += "<h2 id=\"ds-overview\">Overview</h2><p class=\"note\">Whole dataset; molecules are coloured by the "
-         "composition of their neighbourhood (NCV colour: similar colours = similar local gene composition). "
-         "Drag to pan, pinch or scroll to zoom, double-tap to reset (double-click zooms in). Tap or hover a map layer "
-         "(density, confidence, mean z) for its value. Red boxes are the insets below (tap to jump). "
-         "Orientation: image convention, y grows downwards.</p>";
+    // Overview: one figure block, so that its control row sticks only while the
+    // overview is on screen (see the .fig rule of the report CSS).
+    h += section_start("ds-overview", "Overview");
+    std::string overview_fig;
     {
         std::string ctl = "<div class=\"ctl\" data-scope=\"#ds-ov, #ds-ov-leg\"><div class=\"grp\"><span>Layer:</span>";
         for (size_t i = 0; i < modes.size(); ++i) {
@@ -438,46 +438,101 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
             ctl += "</div>";
         }
         if (!insets.empty()) ctl += "<div class=\"grp\"><label><input type=\"checkbox\" data-g=\"boxes\" checked> inset boxes</label></div>";
+        {
+            // A sampled chunked report has only its inset windows' outlines;
+            // the whole-tissue overview must not show them as if complete.
+            bool outlines_on = false;
+            if (!c.in.polygon_loader &&
+                outline_layer_state(c.polys, c.overview, outlines_on)) {
+                ctl += outline_toggle(outlines_on);
+            }
+        }
         ctl += "</div>";
-        h += ctl;
+        overview_fig = ctl;
     }
     {
         const int vh = std::clamp(static_cast<int>(1100.0 * c.overview.height / std::max(1, c.overview.width)), 420, 1000);
-        h += overview_viewer(c, "ds-ov", c.overview, layers, insets, "ds-inset-", vh);
+        overview_fig += overview_viewer(c, "ds-ov", c.overview, layers, insets, "ds-inset-", vh);
     }
-    h += "<div id=\"ds-ov-leg\">" + legends + "</div>";
+    overview_fig += "<div id=\"ds-ov-leg\">" + legends + "</div>";
+    h += figure_block(
+        "ds-overview",
+        "Each dot is one molecule, coloured by the gene composition of its neighbourhood, not by cell type. Look "
+        "for smooth, coherent colour regions and for molecules that ignore the tissue. Regular stripes, or a stain "
+        "that does not line up with the molecules, mean tile seams or a wrong stain pixel size or origin.",
+        overview_fig,
+        "NCV colour = the gene composition of the neighbourhood, so similar colours mean a similar local "
+        "composition. The red numbered boxes mark the insets below. Orientation: image convention, y grows "
+        "downwards; 3D data is projected onto x/y.",
+        "drag to pan, scroll or pinch to zoom, double-tap to reset; tap or hover a layer for its value; click a "
+        "red box to jump to its inset.");
 
     // Insets.
-    h += "<h2 id=\"ds-insets\">Insets</h2><p class=\"note\">Zoomed windows at full resolution, chosen to cover "
-         "the different tissue compositions: windows of the overview are grouped by their molecule composition "
-         "(NCV colours" + std::string(c.has_ncv ? "" : " unavailable: clusters or genes") + ") and position, and "
-         "the most typical window of each group is shown, largest groups first. Click an inset to open it "
-         "in a zoomable view.";
-    if (c.run) h += " Lines are the Baysor cell outlines (for 3D data, computed from the molecules projected onto x/y as in a 2D run).";
-    h += "</p>";
+    h += section_start("ds-insets", "Insets", true);
     {
         std::vector<std::pair<std::string, std::string>> mm;
         if (c.has_ncv) mm.push_back({"ncv", "NCV colour"});
         if (c.has_clusters) mm.push_back({"cluster", c.has_assignment ? "cluster (noise grey)" : "cluster"});
         if (mm.empty()) mm.push_back({"gene", "molecules"});
-        h += layer_controls(c, "#ds-insets-g, #lightbox", "dsi", mm, !c.polys.empty());
+        std::string insets_fig = layer_controls(c, "#ds-insets-g, #lightbox", "dsi", mm, !c.polys.empty());
+        insets_fig += "<div id=\"ds-insets-g\">" + inset_gallery(c, insets, "ds-inset-") + "</div>";
+        const std::string good = c.has_assignment
+            ? "Molecules should form groups that stay inside their outlines, with noise molecules grey."
+            : "Molecules of one tissue type should form visible, coherent groups.";
+        const std::string bad = c.has_assignment
+            ? "Outlines that cut through a group, or most molecules outside every cell, mean the scale is wrong."
+            : "Groups that blur into each other, or colours that look random, mean the colours or the windows "
+              "need a closer look.";
+        h += figure_block(
+            "ds-insets",
+            "Each inset is a full-resolution crop of one tissue type, from the molecules to the cell outlines. " +
+                good + " " + bad,
+            insets_fig,
+            "Windows cover the different tissue compositions: the overview windows are grouped by their molecule "
+            "composition (NCV colours" + std::string(c.has_ncv ? "" : " unavailable: clusters or genes") +
+                ") and position, and the most typical window of each group is shown, largest groups first. "
+                "Lines are the Baysor cell outlines" +
+                std::string(c.run ? "; for 3D data they are computed from the molecules projected onto x/y as in "
+                                    "a 2D run" : "") +
+                (c.inset_molecules
+                     ? ". This report's molecules are a sample (see *Split run*), but every inset streams "
+                       "its own window again and draws every molecule inside it; at most " +
+                           count_text(kInsetWindowMoleculeCap) +
+                           " molecules per window are drawn and a denser window says how many it shows."
+                     : ".") + ".",
+            "click an inset to open it in a zoomable view; the row above switches molecules and stains.");
     }
-    h += "<div id=\"ds-insets-g\">" + inset_gallery(c, insets, "ds-inset-") + "</div>";
 
-    // Artifacts.
-    h += "<h2 id=\"ds-artifacts\">Artifacts</h2><p class=\"note\">Molecule density per µm² of tissue along x and "
-         "along y (2 µm bins). Regular dips or peaks repeating at a fixed distance are typical of tile / "
-         "field-of-view seams; smooth trends follow the tissue. The density, confidence"
-         + std::string(d.is_3d() ? " and mean-z" : "") + " layers of the overview show the same in 2D.</p>";
-    h += "<div class=\"grid\" style=\"--min:460px\">";
-    for (const Profile* p : {&px, &py}) {
-        ChartOptions o;
-        o.width = 520;
-        o.title = std::string("Density along ") + (p == &px ? "x" : "y");
-        if (p->strength > 0.1) o.title += " (period ~" + fmt("%.0f", p->period) + " µm, acf " + fmt("%.2f", p->strength) + ")";
-        o.x_label = p == &px ? "x, µm" : "y, µm";
-        o.y_label = "molecules / µm²";
-        h += "<div class=\"card\">" + svg_line_chart({{"", "#4e79a7", p->pos, p->density}}, o) + "</div>";
+    h += "</details></details>";  // Insets, Overview
+    out.overview = std::move(h);
+    h = section_start("ds-artifacts", "Artifacts");
+    // Each set of charts answers one question and gets one block.
+    {
+        std::string prof = "<div class=\"grid\" style=\"--min:460px\">";
+        for (const Profile* p : {&px, &py}) {
+            ChartOptions o;
+            o.width = 520;
+            o.title = std::string("Density along ") + (p == &px ? "x" : "y");
+            if (p->strength > 0.1) o.title += " (period ~" + fmt("%.0f", p->period) + " µm, acf " + fmt("%.2f", p->strength) + ")";
+            o.x_label = p == &px ? "x, µm" : "y, µm";
+            o.y_label = "molecules / µm²";
+            // Tooltip and x zoom are useful here: a seam is a narrow feature of
+            // the profile and the value at a position is the diagnosis.
+            o.interactive = true;
+            prof += "<div class=\"card\">" + svg_line_chart({{"", "#4e79a7", p->pos, p->density}}, o) + "</div>";
+        }
+        prof += "</div>";
+        h += figure_block(
+            "ds-density-profiles",
+            "Each line is the molecule density along one axis, in 2 µm bins per µm² of tissue. A smooth slope "
+            "follows the tissue, while a dip or peak that repeats at a fixed distance is a seam. If the title "
+            "reports a period, check the tiles or fields of view at that spacing before trusting the run.",
+            prof,
+            "The report high-passes each profile (22 µm window, which removes broad tissue structure such as "
+            "villi or layers) and warns when the autocorrelation has a peak above 0.25 at a period of 40–600 µm. " +
+                std::string(d.is_3d() ? "The density, confidence and mean-z layers" : "The density and confidence layers") +
+                " of the overview show the same in 2D.",
+            "hover or tap a profile for the density at a position; drag or pinch to zoom the x axis.");
     }
     if (d.is_3d()) {
         std::map<double, int> zs;
@@ -488,22 +543,40 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
         o.title = "z distribution";
         o.x_label = "z";
         o.y_label = "molecules";
+        std::string zfig;
         if (!many) {
             std::vector<std::string> cats;
             BarStack bs{"molecules", "#4e79a7", {}};
             for (const auto& [z, k] : zs) { cats.push_back(format_number(z)); bs.values.push_back(k); }
             o.title = "Molecules per z plane";
-            h += "<div class=\"card\">" + svg_stacked_bars(cats, {bs}, o) + "</div>";
+            zfig = "<div class=\"card\">" + svg_stacked_bars(cats, {bs}, o) + "</div>";
         } else {
-            h += "<div class=\"card\">" + svg_histogram(histogram_bins(d.z, 50, 0, 0, 1.0), o) + "</div>";
+            zfig = "<div class=\"card\">" + svg_histogram(histogram_bins(d.z, 50, 0, 0, 1.0), o) + "</div>";
         }
+        h += figure_block(
+            "ds-z",
+            "Each bar is the number of molecules in one z plane, or in one bin of z when z is continuous. Every "
+            "plane should carry a similar count. One plane far above or below the others means a tilted, folded or "
+            "unevenly cut section.",
+            zfig,
+            "All 2D views of the reports project the molecules onto x/y.");
     }
-    {
+    h += "</details>";
+    out.artifacts = std::move(h);
+    h.clear();
+    if (!c.run) {
         const std::string nc = noise_model_chart(c);
         if (!nc.empty()) {
-            h += "<div class=\"card\">" + nc + "<p class=\"cap\">Distances to the k-th neighbour: molecules in cells "
-                 "have short distances, background molecules long ones. Confidence = probability of the "
-                 "intracellular component.</p></div>";
+            h += figure_block(
+                "ds-noise-model",
+                "Bars are the measured distances from each molecule to its k-th nearest neighbour; the curves are "
+                "the fitted intracellular and background parts. Two clearly separated humps mean the model can tell "
+                "cells from background. Overlapping curves, or curves that miss the bars, mean it cannot, so the "
+                "confidences are unreliable.",
+                "<div class=\"card\">" + nc + "</div>",
+                "Molecules in cells have short distances to their k-th neighbour, background molecules long ones. "
+                "Confidence = probability of the intracellular component; this fit sets the noise level and the "
+                "confidence layer of the overview.");
         }
         ChartOptions o;
         o.width = 520;
@@ -511,24 +584,28 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
         o.x_label = "confidence";
         o.y_label = "molecules";
         o.log_y = true;
-        h += "<div class=\"card\">" + svg_histogram(histogram_bins(d.confidence, 40, 0.0, 1.0), o) + "</div>";
+        h += figure_block(
+            "ds-mol-conf-hist",
+            "Each bar counts molecules with that confidence in the noise model; the y axis is logarithmic. Most "
+            "molecules should sit near 1. A large mass at low confidence means much of the data is treated as "
+            "background, so check the scale and the fit.",
+            "<div class=\"card\">" + svg_histogram(histogram_bins(d.confidence, 40, 0.0, 1.0), o) + "</div>",
+            "Confidence is the noise-model probability of the intracellular component.");
     }
-    h += "</div>";
+
+    out.confidence = std::move(h);
+    h.clear();
 
     // Gene maps.
-    h += "<h2 id=\"ds-genes\">Gene maps</h2><p class=\"note\">Spatial density of the genes whose distribution "
-         "differs most from the overall molecule density (chi-square of the counts in ≥ 16 µm bins against the "
-         "total, minus its Poisson expectation), skipping genes with nearly the same map as one already shown. Colour: 0 to the 99.5th "
-         "percentile of each gene; transparent outside tissue.</p>";
     {
         const double bin = std::max(4.0, std::sqrt(area / 40000.0));
         const Grid g = make_grid(c.box, bin);
         const auto cells_of = grid_cells(g, d.x, d.y);
         std::vector<double> total(g.size(), 0.0);
-        for (std::int64_t i = 0; i < n; ++i) if (cells_of[i] >= 0) total[cells_of[i]] += 1;
+        for (int i = 0; i < n; ++i) if (cells_of[i] >= 0) total[cells_of[i]] += 1;
         std::vector<std::vector<float>> counts(G);
         for (int gi = 0; gi < G; ++gi) if (gene_cnt[gi] >= 100) counts[gi].assign(g.size(), 0.0f);
-        for (std::int64_t i = 0; i < n; ++i) {
+        for (int i = 0; i < n; ++i) {
             const int gi = d.gene[i] - 1;
             if (gi >= 0 && gi < G && !counts[gi].empty() && cells_of[i] >= 0) counts[gi][cells_of[i]] += 1;
         }
@@ -595,8 +672,9 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
         parallel_for(0, static_cast<std::int64_t>(chosen.size()), 1, [&](std::int64_t qi) {
             const int gi = chosen[static_cast<size_t>(qi)];
             std::vector<uint8_t> inc(n);
-            for (std::int64_t i = 0; i < n; ++i) inc[i] = d.gene[i] - 1 == gi;
-            const KernelEstimate e = kernel_estimate(gw, d.x, d.y, nullptr, &inc, hg, false);
+            for (int i = 0; i < n; ++i) inc[i] = d.gene[i] - 1 == gi;
+            KernelEstimate e = kernel_estimate(gw, d.x, d.y, nullptr, &inc, hg, false);
+            if (weight != 1.0) for (float& v : e.density) v = static_cast<float>(v * weight);
             std::vector<uint8_t> st(e.density.size(), kMapOk);
             std::vector<double> vals;
             for (size_t k = 0; k < st.size(); ++k) {
@@ -608,7 +686,8 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
             MapLayer& L = glayers[static_cast<size_t>(qi)];
             L.key = "g" + std::to_string(qi);
             L.title = d.gene_names[gi];
-            L.caption = format_number(gene_cnt[gi]) + " molecules (" + fmt("%.1f", 100.0 * gene_cnt[gi] / n) +
+            L.caption = format_number(gene_cnt[gi] * weight) + " molecules (" +
+                        fmt("%.1f", 100.0 * gene_cnt[gi] / n) +
                         "% of all); colour 0 to the 99.5th percentile in tissue.";
             L.index = map_index_image(e.density, st, gw.width, gw.height, 0.0, hi);
             L.palette = 'v';
@@ -617,17 +696,26 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
             L.unit = " molecules/µm²";
             L.legend = svg_colorbar(0.0, hi, false);
         });
-        h += "<p class=\"note\">Gaussian kernel density, h = " + fmt("%.2f", hg) + " µm, " + fmt("%.2f", pg) +
-             " µm/px. Tap a thumbnail to show the gene; tap or hover the map for the density.</p>";
-        h += map_viewer("ds-genev", gw, glayers, {}, {}, "", c.st.map_tile);
+        h += figure_block(
+            "ds-gene-maps",
+            "Each map is the smoothed density of one gene, switched by the chips or the thumbnails. A good map "
+            "follows the tissue architecture and agrees with the overview. Dots or empty holes mean the gene is too "
+            "sparse for this bandwidth; straight edges mean tiles or bins.",
+            map_viewer("ds-genev", gw, glayers, {}, c.st.map_tile,
+                       c.in.polygon_loader ? nullptr : &c.polys),
+            "Genes are ranked by the chi-square of their counts in ≥ 16 µm bins against the total molecule "
+            "density, minus its Poisson expectation; genes whose map correlates above 0.85 with one already shown "
+            "are skipped. Gaussian kernel density, h = " + fmt("%.2f", hg) + " µm, " + fmt("%.2f", pg) +
+                " µm/px; colour 0 to the 99.5th percentile in tissue, transparent outside tissue.",
+            "tap a thumbnail to switch the gene; tap or hover the map for the density.");
 
+        out.genes = std::move(h);
+        h.clear();
         if (c.has_clusters) {
-            h += "<h3>Molecule clusters</h3><p class=\"note\">Kernel share of each cluster among the assigned molecules "
-                 "(h = " + fmt("%.2f", hc) + " µm); grey: fewer than " + fmt("%.0f", kMinMolNeff) +
-                 " assigned molecules in the kernel.</p>";
+            h += section_start("ds-clusters", "Molecule clusters");
             std::vector<double> ccount(c.n_clusters + 1, 0.0);
             std::vector<uint8_t> assigned(n, 1);
-            for (std::int64_t i = 0; i < n; ++i) {
+            for (int i = 0; i < n; ++i) {
                 const int k = (*c.in.molecule_clusters)[i];
                 if (k >= 1 && k <= c.n_clusters) ccount[k] += 1;
                 if (c.has_assignment) assigned[i] = (*c.in.assignment)[i] != 0;
@@ -636,7 +724,7 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
             parallel_for(0, c.n_clusters, 1, [&](std::int64_t ki) {
                 const int k = static_cast<int>(ki) + 1;
                 std::vector<float> w(n);
-                for (std::int64_t i = 0; i < n; ++i) w[i] = (*c.in.molecule_clusters)[i] == k ? 1.0f : 0.0f;
+                for (int i = 0; i < n; ++i) w[i] = (*c.in.molecule_clusters)[i] == k ? 1.0f : 0.0f;
                 const KernelEstimate e = kernel_estimate(gw, d.x, d.y, &w, &assigned, hc, true);
                 std::vector<uint8_t> st(e.value.size(), kMapOk);
                 for (size_t px = 0; px < st.size(); ++px) {
@@ -654,17 +742,30 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
                 L.legend = "<span class=\"sw\" style=\"background:" + to_hex(categorical_color(k - 1)) + "\"></span>" +
                            svg_colorbar(0.0, 1.0, false);
             });
-            h += map_viewer("ds-clusterv", gw, clayers, {}, {}, "", c.st.map_tile);
+            h += figure_block(
+                "ds-cluster-maps",
+                "Each map is the share of one molecule cluster among the assigned molecules, yellow where that "
+                "cluster dominates. Clusters should form contiguous regions about a cell wide or larger. A speckled "
+                "mix means noisy clustering; a cluster that follows only tissue edges is an artifact.",
+                map_viewer("ds-clusterv", gw, clayers, {}, c.st.map_tile,
+                           c.in.polygon_loader ? nullptr : &c.polys),
+                "Kernel share, h = " + fmt("%.2f", hc) + " µm; grey means fewer than " +
+                    fmt("%.0f", kMinMolNeff) + " assigned molecules in the kernel. The <a href=\"#qc-maps\">QC maps</a> "
+                    "tab's Dominant cluster map shows the winning cluster at each spot instead.",
+                "tap a thumbnail to switch the cluster; tap or hover the map for the share.");
         }
     }
 
-    // Gene structure.
-    h += "<h2 id=\"ds-structure\">Genes</h2><div class=\"grid\" style=\"--min:520px\">";
+    if (!h.empty()) h += "</details>";
+    out.clusters = std::move(h);
+    // Keep the old Genes anchor inside the combined section.
+    h = section_start("ds-genes", "Genes and Gene maps") + "<div id=\"ds-structure\">";
+    // Gene structure: each card answers its own question and gets its own block.
     {
         std::vector<std::string> cats;
         BarStack real{"confidence ≥ 0.5", "#4e79a7", {}}, noise{"confidence < 0.5", "#f28e2b", {}};
         std::vector<double> rc(G, 0.0), nc(G, 0.0);
-        for (std::int64_t i = 0; i < n; ++i) {
+        for (int i = 0; i < n; ++i) {
             const int gi = d.gene[i] - 1;
             if (gi < 0 || gi >= G) continue;
             (d.confidence[i] >= 0.5 ? rc : nc)[gi] += 1;
@@ -675,29 +776,40 @@ std::string dataset_report_html(Context& c, const std::vector<Inset>& insets) {
         const int shown = std::min(G, 60);
         for (int r = 0; r < shown; ++r) {
             cats.push_back(d.gene_names[order[r]]);
-            real.values.push_back(rc[order[r]]);
-            noise.values.push_back(nc[order[r]]);
+            real.values.push_back(rc[order[r]] * weight);
+            noise.values.push_back(nc[order[r]] * weight);
         }
         ChartOptions o;
         o.width = 760;
         o.height = 300;
         o.title = shown < G ? "Most frequent " + std::to_string(shown) + " of " + std::to_string(G) + " genes" : "Gene frequency";
         o.y_label = "molecules";
-        h += "<div class=\"card\">" + svg_stacked_bars(cats, {real, noise}, o) + "</div>";
+        h += figure_block(
+            "ds-gene-frequency",
+            "Each bar is one gene, split into molecules with confidence ≥ 0.5 (blue) and below (orange). Most of a "
+            "well-behaved gene's bar should be blue, that is, inside cells. A mostly orange bar means the gene is "
+            "dominated by noise; one very tall bar means it dominates the panel.",
+            "<div class=\"card\">" + svg_stacked_bars(cats, {real, noise}, o) + "</div>",
+            "The 60 most frequent genes are shown; confidence ≥ 0.5 is the noise-model probability of the "
+            "intracellular component.");
     }
+    h += out.genes;
     if (c.in.gene_structure && !c.in.gene_structure->x.empty()) {
         const auto& gs = *c.in.gene_structure;
         ChartOptions o;
         o.width = 620;
         o.height = 560;
         o.title = "Gene structure (UMAP of spatial co-occurrence)";
-        h += "<div class=\"card\">" + svg_labeled_scatter(gs.x, gs.y, gs.marker_sizes, gs.gene_names, o) +
-             "<p class=\"cap\">Genes close to each other are often found next to each other. Marker size: log of the "
-             "molecule count.</p></div>";
+        h += figure_block(
+            "ds-gene-structure",
+            "Each dot is a gene, placed so that genes found in the same places lie close together; marker size is "
+            "the log molecule count. Groups of dots are genes that occur together. A gene far from every group "
+            "carries a spatial signal of its own.",
+            "<div class=\"card\">" + svg_labeled_scatter(gs.x, gs.y, gs.marker_sizes, gs.gene_names, o) + "</div>");
     }
-    h += "</div>";
-    h += "</main>" + page_tail();
-    return h;
+    h += "</div></details>";
+    out.genes = std::move(h);
+    return out;
 }
 
 } // namespace baysor::report

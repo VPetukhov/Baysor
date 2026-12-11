@@ -94,9 +94,11 @@ are downloaded separately from the binary.
 The default [output bundle](outputs.md) contains molecule assignments
 (`segmentation.csv`), cell statistics (`segmentation_cell_stats.csv`), a count
 matrix (`segmentation_counts.loom`) and cell polygons. Add `-p` / `--plot` to
-write two offline [HTML reports](reports.md): `dataset_report.html` (the whole
-dataset with cell outlines in zoomed insets) and `segmentation_report.html`
-(QC summary with warnings, spatial QC maps and a gallery of the worst spots).
+write one offline [HTML report](reports.md), `report.html`: Segmentation
+Statistics (distributions, convergence, artifacts), Dataset Report (overview
+with cell-outline insets, clusters, genes/maps, NCV manifold), and QC maps
+(without insets). The merged Summary is folded; other sections start open and
+can be folded independently.
 Add `--image NAME=PATH --image-pixel-size UM` to show stain images under the
 molecules.
 Use `--output-style parquet` for Parquet tables and a 10x-style HDF5 matrix.

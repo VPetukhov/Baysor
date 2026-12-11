@@ -48,6 +48,18 @@ inline constexpr double kMoleculesPerMortonCell = 64.0;
 /// one point.
 double molecule_order_cell_size(const MoleculeData& data);
 
+/// The same cell edge from a bounding box and a molecule count, without the
+/// loaded rows: a chunked piece uses the union of its chunks' boxes and its
+/// core count, so the key of a molecule is the monolith's key for a piece that
+/// fits one chunk and does not depend on the chunking otherwise.
+double molecule_order_cell_size(double dx, double dy, std::int64_t n);
+
+/// The Morton key of a molecule in a grid with origin (min_x, min_y) and cells
+/// of `cell_size` (0 means the input order: the key is 0). The spatial order
+/// sorts by (key, input row), exactly as spatial_molecule_order().
+std::uint64_t molecule_order_key(double x, double y, double min_x, double min_y,
+                                 double cell_size);
+
 /// The spatial processing order: `order[j]` is the input row of the molecule
 /// processed at position `j`. Morton (Z-curve) order of 32-bit cell
 /// coordinates of x and y, input row order within a cell; z is ignored, so 3D

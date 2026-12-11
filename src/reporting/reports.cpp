@@ -30,7 +30,9 @@ int column_index(const std::vector<std::string>* names, const std::string& targe
 } // namespace
 
 Context::Context(const ReportInputs& inputs) : in(inputs), d(*inputs.data), st(inputs.settings) {
-    const std::int64_t n = d.n_molecules();
+    const int n = d.n_molecules();
+    molecule_weight = inputs.molecule_weight > 0 ? inputs.molecule_weight : 1.0;
+    total_molecules = inputs.total_molecules > 0 ? inputs.total_molecules : n;
     run = inputs.assignment != nullptr;
     box = points_bbox(d.x, d.y);
     if (box.width() <= 0) box.xmax = box.xmin + 1.0;
@@ -39,20 +41,17 @@ Context::Context(const ReportInputs& inputs) : in(inputs), d(*inputs.data), st(i
 
     index = SpatialIndex(d.x, d.y, std::clamp(std::sqrt(area / 40000.0), 5.0, 200.0));
 
-    has_ncv = inputs.ncv_color &&
-              static_cast<std::int64_t>(inputs.ncv_color->size()) == n && n > 0;
+    has_ncv = inputs.ncv_color && static_cast<int>(inputs.ncv_color->size()) == n && n > 0;
     if (has_ncv) {
         ncv_rgb.resize(n);
-        for (std::int64_t i = 0; i < n; ++i) {
+        for (int i = 0; i < n; ++i) {
             Rgb c{150, 150, 150};
             parse_hex_color((*inputs.ncv_color)[i], c);
             ncv_rgb[i] = pack_rgb(c);
         }
     }
-    has_assignment = inputs.assignment &&
-                     static_cast<std::int64_t>(inputs.assignment->size()) == n;
-    has_clusters = inputs.molecule_clusters &&
-                   static_cast<std::int64_t>(inputs.molecule_clusters->size()) == n && n > 0;
+    has_assignment = inputs.assignment && static_cast<int>(inputs.assignment->size()) == n;
+    has_clusters = inputs.molecule_clusters && static_cast<int>(inputs.molecule_clusters->size()) == n && n > 0;
     if (has_clusters) {
         for (int k : *inputs.molecule_clusters) n_clusters = std::max(n_clusters, k);
         has_clusters = n_clusters > 0;
@@ -60,17 +59,19 @@ Context::Context(const ReportInputs& inputs) : in(inputs), d(*inputs.data), st(i
     if (has_clusters) {
         cluster_rgb.resize(n);
         const uint32_t grey = pack_rgb(Rgb{160, 160, 160});
-        for (std::int64_t i = 0; i < n; ++i) {
+        for (int i = 0; i < n; ++i) {
             const int k = (*inputs.molecule_clusters)[i];
             const bool noise = has_assignment && (*inputs.assignment)[i] == 0;
             cluster_rgb[i] = (noise || k <= 0) ? grey : pack_rgb(categorical_color(k - 1));
         }
     }
-    if (d.is_3d() && has_assignment) {
+    if (d.is_3d() && has_assignment && !inputs.prefer_polygons) {
         // 3D runs store one outline per cell joined over z and one polygon per
-        // z layer; draw the xy projection the way a 2D run would instead.
+        // z layer; draw the xy projection the way a 2D run would instead. A
+        // sampled chunked report draws the stored outlines instead: the sample
+        // of the molecules would not cover a cell's z range.
         const PolygonCollection projected =
-            projected_polygons_2d(d.x, d.y, *inputs.assignment);
+            projected_polygons_2d(d.x, d.y, *inputs.assignment, nullptr, inputs.polygon_style);
         if (!projected.empty()) polys = make_polygon_set(projected);
         else if (inputs.polygons) polys = make_polygon_set(*inputs.polygons);
     } else if (inputs.polygons) {
@@ -105,9 +106,9 @@ Context::Context(const ReportInputs& inputs) : in(inputs), d(*inputs.data), st(i
     // Tissue density from 20 um bins.
     const Grid g = make_grid(box, 20.0);
     std::vector<double> counts(g.size(), 0.0);
-    for (std::int64_t i = 0; i < n; ++i) {
+    for (int i = 0; i < n; ++i) {
         const int k = g.cell(d.x[i], d.y[i]);
-        if (k >= 0) counts[k] += 1.0;
+        if (k >= 0) counts[k] += molecule_weight;
     }
     std::vector<double> nonzero;
     for (double v : counts) if (v > 0) nonzero.push_back(v);
@@ -154,7 +155,7 @@ int Context::add_stain_window(const RasterWindow& w) {
 
 std::vector<Inset> plan_dataset_insets(const Context& c, int n_insets) {
     std::vector<Inset> out;
-    const std::int64_t n = c.d.n_molecules();
+    const int n = c.d.n_molecules();
     if (n == 0 || n_insets <= 0) return out;
     const double side = c.inset_side;
     const double f = side / 4.0;
@@ -165,13 +166,13 @@ std::vector<Inset> plan_dataset_insets(const Context& c, int n_insets) {
     std::vector<int> cls(n, 0);
     if (c.has_ncv) {
         K = 64;
-        for (std::int64_t i = 0; i < n; ++i) {
+        for (int i = 0; i < n; ++i) {
             const uint32_t v = c.ncv_rgb[i];
             cls[i] = static_cast<int>((((v >> 16) & 255) >> 6) * 16 + (((v >> 8) & 255) >> 6) * 4 + ((v & 255) >> 6));
         }
     } else if (c.has_clusters) {
         K = c.n_clusters + 1;
-        for (std::int64_t i = 0; i < n; ++i) cls[i] = std::max(0, (*c.in.molecule_clusters)[i]);
+        for (int i = 0; i < n; ++i) cls[i] = std::max(0, (*c.in.molecule_clusters)[i]);
     } else {
         const int G = c.d.n_genes();
         std::vector<int> cnt(G, 0);
@@ -183,14 +184,14 @@ std::vector<Inset> plan_dataset_insets(const Context& c, int n_insets) {
         std::vector<int> rank(G, top);
         for (int r = 0; r < top; ++r) rank[order[r]] = r;
         K = top + 1;
-        for (std::int64_t i = 0; i < n; ++i) {
+        for (int i = 0; i < n; ++i) {
             const int gi = c.d.gene[i] - 1;
             cls[i] = (gi >= 0 && gi < G) ? rank[gi] : top;
         }
     }
 
     std::vector<float> hist(static_cast<size_t>(g.size()) * K, 0.0f);
-    for (std::int64_t i = 0; i < n; ++i) {
+    for (int i = 0; i < n; ++i) {
         const int b = g.cell(c.d.x[i], c.d.y[i]);
         if (b >= 0) hist[static_cast<size_t>(b) * K + cls[i]] += 1.0f;
     }
@@ -324,7 +325,7 @@ std::vector<Inset> plan_dataset_insets(const Context& c, int n_insets) {
     for (size_t q = 0; q < chosen.size(); ++q) {
         const Cand& cd = tissue[chosen[q]];
         Inset in;
-        in.win = centered_window(cd.cx, cd.cy, side, c.st.inset_px);
+        in.win = clamp_window(centered_window(cd.cx, cd.cy, side, c.st.inset_px), c.box);
         const int rank = chosen_type[q];
         char buf[160];
         if (rank >= 0) {
@@ -340,34 +341,69 @@ std::vector<Inset> plan_dataset_insets(const Context& c, int n_insets) {
     return out;
 }
 
-std::string window_composition_note(const Context& c, const RasterWindow& w) {
-    const auto ids = c.index.query(w.x0, w.y0, w.x1(), w.y1());
+std::string window_composition_note(const Context& c, const RasterWindow& w,
+                                    const InsetWindowStats* stats) {
     const int G = c.d.n_genes();
     std::vector<double> gw(G, 0.0), gg(G, 0.0);
     for (int gi : c.d.gene) if (gi >= 1 && gi <= G) gg[gi - 1] += 1;
     std::int64_t n_noise = 0;
     std::vector<std::int64_t> cl_cnt(static_cast<std::size_t>(c.n_clusters) + 1, 0);
-    for (std::int64_t i : ids) {
-        const std::int64_t gi = c.d.gene[static_cast<std::size_t>(i)];
-        if (gi >= 1 && gi <= G) gw[gi - 1] += 1;
-        if (c.has_assignment && (*c.in.assignment)[i] == 0) n_noise++;
-        if (c.has_clusters) {
-            const int k = (*c.in.molecule_clusters)[i];
-            if (k >= 0 && k <= c.n_clusters) cl_cnt[k]++;
+    std::int64_t nw = 0;
+    if (stats) {
+        // The complete window rows: the counts are exact, not a scaled sample.
+        nw = stats->molecules;
+        for (int g = 0; g < G && g < static_cast<int>(stats->gene_counts.size()); ++g) {
+            gw[static_cast<std::size_t>(g)] = static_cast<double>(stats->gene_counts[static_cast<std::size_t>(g)]);
+        }
+        n_noise = stats->noise;
+        for (int k = 1; k <= c.n_clusters && k <= static_cast<int>(stats->cluster_counts.size()); ++k) {
+            cl_cnt[static_cast<std::size_t>(k)] = stats->cluster_counts[static_cast<std::size_t>(k - 1)];
+        }
+    } else {
+        const auto ids = c.index.query(w.x0, w.y0, w.x1(), w.y1());
+        nw = static_cast<std::int64_t>(ids.size());
+        for (std::int64_t i : ids) {
+            const std::int64_t gi = c.d.gene[static_cast<std::size_t>(i)];
+            if (gi >= 1 && gi <= G) gw[static_cast<std::size_t>(gi - 1)] += 1;
+            if (c.has_assignment && (*c.in.assignment)[i] == 0) n_noise++;
+            if (c.has_clusters) {
+                const int k = (*c.in.molecule_clusters)[i];
+                if (k >= 0 && k <= c.n_clusters) cl_cnt[static_cast<std::size_t>(k)]++;
+            }
         }
     }
-    const double nw = static_cast<double>(ids.size()), ng = static_cast<double>(c.d.n_molecules());
+    const double weight = c.molecule_weight > 0 ? c.molecule_weight : 1.0;
+    const double nw_real = static_cast<double>(nw) * (stats ? 1.0 : weight);
+    // The background of the enrichment is the report's own sample, scaled to the
+    // run when the window rows are the complete ones (their counts are exact).
+    const double ng = stats
+        ? static_cast<double>(c.total_molecules > 0 ? c.total_molecules
+                                                   : static_cast<std::int64_t>(c.d.n_molecules() * weight))
+        : static_cast<double>(c.d.n_molecules());
+    if (stats) {
+        for (double& v : gg) v *= weight;
+    }
+    // The enrichment needs support: ten sample rows, i.e. ten times the
+    // report weight in the complete window rows of a sampled report.
+    const double min_gene_count = stats ? 10.0 * weight : 10.0;
     std::vector<std::pair<double, int>> enr;
     for (int k = 0; k < G; ++k) {
-        if (gw[k] < 10) continue;
-        const double r = ((gw[k] + 1) / (nw + G)) / ((gg[k] + 1) / (ng + G));
+        if (gw[static_cast<std::size_t>(k)] < min_gene_count) continue;
+        const double r = ((gw[static_cast<std::size_t>(k)] + 1) / (nw + G)) /
+                         ((gg[static_cast<std::size_t>(k)] + 1) / (ng + G));
         if (r > 1.5) enr.push_back({-r, k});
     }
     std::sort(enr.begin(), enr.end());
     std::string s;
     char buf[200];
-    std::snprintf(buf, sizeof buf, "%s molecules", format_number(nw).c_str());
-    s += buf;
+    if (stats && stats->drawn < stats->molecules) {
+        // The count is exact (thousands separators, no 3-significant-digit
+        // rounding), so the caption can be compared with the molecule table.
+        s = count_text(static_cast<long long>(stats->drawn)) + " of " +
+            count_text(static_cast<long long>(stats->molecules)) + " molecules drawn";
+    } else {
+        s = count_text(static_cast<long long>(std::llround(nw_real))) + " molecules";
+    }
     if (c.has_assignment && nw > 0) {
         std::snprintf(buf, sizeof buf, " · noise %.0f%%", 100.0 * n_noise / nw);
         s += buf;
@@ -381,8 +417,12 @@ std::string window_composition_note(const Context& c, const RasterWindow& w) {
         }
     }
     if (c.has_clusters && nw > 0) {
-        std::vector<std::pair<int, int>> cc;
-        for (int k = 1; k <= c.n_clusters; ++k) if (cl_cnt[k] > 0) cc.push_back({-cl_cnt[k], k});
+        std::vector<std::pair<long long, int>> cc;
+        for (int k = 1; k <= c.n_clusters; ++k) {
+            if (cl_cnt[static_cast<std::size_t>(k)] > 0) {
+                cc.push_back({-cl_cnt[static_cast<std::size_t>(k)], k});
+            }
+        }
         std::sort(cc.begin(), cc.end());
         if (!cc.empty()) {
             s += " · clusters: ";
@@ -396,6 +436,14 @@ std::string window_composition_note(const Context& c, const RasterWindow& w) {
         }
     }
     return s;
+}
+
+void refresh_inset_details(const Context& c, std::vector<Inset>& insets) {
+    if (!c.inset_molecules || c.inset_molecules->windows.size() != insets.size()) return;
+    for (std::size_t i = 0; i < insets.size(); ++i) {
+        insets[i].detail =
+            window_composition_note(c, insets[i].win, &c.inset_molecules->windows[i]);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -430,7 +478,7 @@ void load_stains(Context& c) {
 MapRaster build_map_raster(const Context& c) {
     constexpr double kPi = 3.14159265358979323846;
     MapRaster m;
-    const std::int64_t n = c.d.n_molecules();
+    const int n = c.d.n_molecules();
     const double min_n = std::max(1, c.in.min_molecules_per_cell);
 
     // Molecule-level bandwidth: one cell radius; nothing smaller can be
@@ -480,6 +528,10 @@ MapRaster build_map_raster(const Context& c) {
     KernelEstimate e = kernel_estimate(m.win, c.d.x, c.d.y, nullptr, nullptr, h, true);
     m.mol_density = std::move(e.density);
     m.mol_n_eff = std::move(e.n_eff);
+    if (c.molecule_weight != 1.0) {
+        for (float& v : m.mol_density) v = static_cast<float>(v * c.molecule_weight);
+        for (float& v : m.mol_n_eff) v = static_cast<float>(v * c.molecule_weight);
+    }
     (void)n;
 
     // Tissue: molecule density of at least 10% of its 90th percentile (over
@@ -521,6 +573,19 @@ SupportLayer make_support_layer(const std::string& key, const std::string& label
                                                             static_cast<long>(kMapLevels - 1)));
     }
     return s;
+}
+
+RasterWindow clamp_window(const RasterWindow& w, const BBox& b) {
+    RasterWindow o = w;
+    const double side_x = w.width * w.um_per_px, side_y = w.height * w.um_per_px;
+    // A window larger than the data is centred on it; otherwise the window is
+    // shifted inward just enough to stay inside, so the spot near the edge is
+    // still in it.
+    o.x0 = b.width() <= side_x ? b.xmin + 0.5 * (b.width() - side_x)
+                               : std::clamp(w.x0, b.xmin, b.xmax - side_x);
+    o.y0 = b.height() <= side_y ? b.ymin + 0.5 * (b.height() - side_y)
+                                : std::clamp(w.y0, b.ymin, b.ymax - side_y);
+    return o;
 }
 
 std::pair<double, double> map_range(const std::vector<float>& v, const std::vector<uint8_t>& state,
@@ -577,9 +642,47 @@ ReportOutputs generate_reports(const ReportInputs& inputs, bool with_segmentatio
     const bool qc = with_segmentation_report && c.has_assignment;
     if (qc) plan = report::plan_segmentation_report(c);
 
+    // The outlines of the magnified windows only: the tabbed page has the
+    // dataset insets (the gallery was folded away), its overview and maps draw
+    // no outlines. A chunked run streams the sidecar files of its chunks; a
+    // monolith passes `inputs.polygons`.
+    std::vector<BBox> windows;
+    windows.reserve(insets.size());
+    for (const auto& in : insets) {
+        windows.push_back(BBox{in.win.x0, in.win.y0, in.win.x1(), in.win.y1()});
+    }
+    if (inputs.polygon_loader) {
+        PolygonCollection outlines;
+        inputs.polygon_loader(windows, outlines);
+        c.polys = make_polygon_set(outlines);
+    }
+
+    // A sampled chunked report draws every molecule of its inset windows,
+    // streamed from its molecule table, although the maps and charts keep the
+    // sample. The rows reach a little beyond each window (the disc radius), so
+    // that a dot on the edge is drawn whole; the captions count the rows
+    // inside the window itself.
+    InsetMolecules inset_molecules;
+    if (inputs.inset_molecule_loader && !windows.empty()) {
+        std::vector<BBox> drawn;
+        drawn.reserve(windows.size());
+        for (std::size_t i = 0; i < windows.size(); ++i) {
+            const double pad = (c.inset_radius + 1) * insets[i].win.um_per_px;
+            drawn.push_back(BBox{windows[i].xmin - pad, windows[i].ymin - pad,
+                                 windows[i].xmax + pad, windows[i].ymax + pad});
+        }
+        inputs.inset_molecule_loader(windows, drawn, inset_molecules);
+        c.inset_molecules = &inset_molecules;
+        const BBox inset_box = points_bbox(inset_molecules.x, inset_molecules.y);
+        const double inset_area = std::max(1.0, inset_box.width()) *
+                                  std::max(1.0, inset_box.height());
+        c.inset_index = SpatialIndex(inset_molecules.x, inset_molecules.y,
+                                     std::clamp(std::sqrt(inset_area / 40000.0), 5.0, 200.0));
+        report::refresh_inset_details(c, insets);
+    }
+
     if (!inputs.stains.empty()) {
         for (auto& in : insets) in.stain_window = c.add_stain_window(in.win);
-        for (auto& in : plan.insets) in.stain_window = c.add_stain_window(in.win);
         const auto ts = clock::now();
         report::load_stains(c);
         out.stain_seconds = std::chrono::duration<double>(clock::now() - ts).count();
@@ -590,8 +693,67 @@ ReportOutputs generate_reports(const ReportInputs& inputs, bool with_segmentatio
         }
     }
 
-    out.dataset_html = report::dataset_report_html(c, insets);
-    if (qc) out.segmentation_html = report::segmentation_report_html(c, plan);
+    auto ds = report::dataset_report_sections(c, insets);
+    report::ReportSections seg;
+    if (qc) seg = report::segmentation_report_sections(c, plan);
+    ds.rows.insert(ds.rows.end(), seg.rows.begin(), seg.rows.end());
+    ds.warnings.insert(ds.warnings.end(), seg.warnings.begin(), seg.warnings.end());
+
+    struct Tab {
+        std::string id, label, content;
+        std::vector<std::pair<std::string, std::string>> links;
+    };
+    std::string stats = seg.distributions;
+    std::vector<std::pair<std::string, std::string>> stats_links;
+    if (!stats.empty()) stats_links.push_back({"qc-dist", "Distributions"});
+    else if (!ds.confidence.empty()) {
+        stats = report::section_start("qc-dist", "Distributions") +
+                report::section_start("qc-conf", "Confidence", true) + ds.confidence + "</details></details>";
+        stats_links.push_back({"qc-dist", "Distributions"});
+    }
+    if (!seg.convergence.empty()) stats_links.push_back({"qc-conv", "Convergence"});
+    stats += seg.convergence + ds.artifacts;
+    stats_links.push_back({"ds-artifacts", "Artifacts"});
+    std::vector<Tab> tabs = {{"tab-stats", "Segmentation Statistics", stats, stats_links}};
+    // A chunked/split run adds its own sections (the pieces/chunks schematic
+    // and table) at the end of the Dataset Report tab.
+    Tab dataset{"tab-dataset", "Dataset Report",
+                ds.overview + ds.clusters + ds.genes + seg.manifold + inputs.extra_sections_html,
+                {{"ds-overview", "Overview"}}};
+    if (!ds.clusters.empty()) dataset.links.push_back({"ds-clusters", "Molecule clusters"});
+    dataset.links.push_back({"ds-genes", "Genes and Gene maps"});
+    if (!seg.manifold.empty()) dataset.links.push_back({"qc-manifold", "NCV manifold"});
+    if (!inputs.extra_sections_html.empty()) dataset.links.push_back({"split", "Split run"});
+    tabs.push_back(std::move(dataset));
+    if (!seg.maps.empty()) tabs.push_back({"tab-qc", "QC maps", seg.maps, {{"qc-maps", "QC maps"}}});
+
+    std::string h = report::page_head(c.run ? "Baysor run report" : "Baysor preview");
+    // Both old summary anchors still resolve to the one merged Summary, which sits
+    // under the title and the tabs and above the tab content.
+    const std::string summary = "<div class=\"summary-wrap\"><span id=\"qc-summary\"></span>" +
+        report::folded_summary("ds-summary", report::kv_table(ds.rows), ds.warnings) + "</div>";
+    h += "<header class=\"top\"><b>Baysor " + std::string(c.run ? "run report" : "preview") +
+         "</b> &middot; <a href=\"#ds-summary\">Summary</a><nav class=\"tabs\" role=\"tablist\" aria-label=\"Report tabs\">";
+    for (size_t i = 0; i < tabs.size(); ++i) {
+        const auto& t = tabs[i];
+        h += "<a class=\"tab\" role=\"tab\" id=\"" + t.id + "-link\" href=\"#" + t.id +
+             "\" aria-controls=\"" + t.id + "\" aria-selected=\"" + (i == 0 ? "true" : "false") + "\">" + t.label + "</a>";
+    }
+    h += "</nav>";
+    for (size_t i = 0; i < tabs.size(); ++i) {
+        const auto& t = tabs[i];
+        h += "<nav class=\"section-links\" aria-label=\"Sections\" data-tab=\"" + t.id + "\"" + (i ? " hidden" : "") + ">";
+        for (const auto& [id, label] : t.links) h += "<a href=\"#" + id + "\">" + label + "</a>";
+        h += "</nav>";
+    }
+    h += "</header>" + summary + "<main>";
+    for (size_t i = 0; i < tabs.size(); ++i) {
+        const auto& t = tabs[i];
+        h += "<div class=\"tabpanel\" role=\"tabpanel\" id=\"" + t.id + "\" aria-labelledby=\"" + t.id +
+             "-link\"" + (i ? " hidden" : "") + ">" + t.content + "</div>";
+    }
+    h += "</main>" + report::page_tail();
+    out.html = report::share_images(h);
     out.total_seconds = std::chrono::duration<double>(clock::now() - t0).count();
     return out;
 }

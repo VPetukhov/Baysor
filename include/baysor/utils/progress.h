@@ -1,5 +1,7 @@
 #pragma once
 
+#include <spdlog/common.h>
+
 #include <chrono>
 #include <memory>
 #include <string>
@@ -25,6 +27,14 @@ bool interactive();
 /// forwards formatting and flushing to `console_sink`.
 std::shared_ptr<spdlog::sinks::sink> guard_sink(
     std::shared_ptr<spdlog::sinks::sink> console_sink);
+
+/// Wrap a sink so that it only receives messages at or below `max_level`.
+/// With info on stdout and warnings on stderr, one message is printed once:
+/// wrap the stdout sink with `spdlog::level::info` and leave the stderr sink
+/// at `warn` (otherwise every warning and error appears on both streams, i.e.
+/// twice on an interactive terminal).
+std::shared_ptr<spdlog::sinks::sink> max_level_sink(
+    std::shared_ptr<spdlog::sinks::sink> sink, spdlog::level::level_enum max_level);
 
 /// Clear the active bar line (if any) and stop drawing: for an immediate
 /// process exit (a signal outside the deferrable iterations), so that the

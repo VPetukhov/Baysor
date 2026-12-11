@@ -1,5 +1,7 @@
 #include "baysor/utils/options.h"
 
+#include "baysor/data_loading/chunks.h"
+
 #include <limits>
 #include "baysor/utils/general.h"
 #include "baysor/utils/checkpoint_io.h"
@@ -112,6 +114,74 @@ double parse_scale_std(const std::string& scale_std_raw, double scale) {
     return std::stod(s);
 }
 
+std::int64_t parse_memory_size(const std::string& text_raw, const std::string& option) {
+    const std::string text = strip(text_raw);
+    if (text.empty()) {
+        throw std::invalid_argument(option + ": expected a memory size such as 6G, got an empty value");
+    }
+    std::size_t pos = 0;
+    double value = 0;
+    try {
+        value = std::stod(text, &pos);
+    } catch (const std::exception&) {
+        pos = 0;
+    }
+    if (pos == 0 || !std::isfinite(value) || value <= 0) {
+        throw std::invalid_argument(option + ": expected a positive memory size such as 6G, got '" +
+                                    text_raw + "'");
+    }
+    std::string suffix = text.substr(pos);
+    std::transform(suffix.begin(), suffix.end(), suffix.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    // A plain number is GiB; the suffixes are binary (KiB, MiB, ...).
+    double unit = 1024.0 * 1024.0 * 1024.0;
+    if (!suffix.empty()) {
+        std::string letter = suffix;
+        if (letter.size() >= 2 && letter.compare(letter.size() - 2, 2, "ib") == 0) {
+            letter.resize(letter.size() - 2);
+        } else if (letter.size() >= 2 && letter.back() == 'b') {
+            letter.pop_back();
+        }
+        if (letter.empty() || letter == "b") unit = 1.0;
+        else if (letter == "k" || letter == "ki") unit = 1024.0;
+        else if (letter == "m" || letter == "mi") unit = 1024.0 * 1024.0;
+        else if (letter == "g" || letter == "gi") unit = 1024.0 * 1024.0 * 1024.0;
+        else if (letter == "t" || letter == "ti") unit = 1024.0 * 1024.0 * 1024.0 * 1024.0;
+        else {
+            throw std::invalid_argument(
+                option + ": unknown memory size suffix '" + suffix + "' (use B, K, M, G or T)");
+        }
+    }
+    const double bytes = value * unit;
+    if (bytes > static_cast<double>(std::numeric_limits<std::int64_t>::max())) {
+        throw std::invalid_argument(option + ": the memory size '" + text_raw + "' is too large");
+    }
+    return static_cast<std::int64_t>(std::llround(bytes));
+}
+
+std::int64_t chunk_core_cap_from_options(const ChunkOptions& opts) {
+    if (opts.molecules > 0) return opts.molecules;
+    return chunk_core_cap(static_cast<double>(opts.memory_limit));
+}
+
+/// The config dump's spelling of a memory size: "6G", "6.5G", "512M".
+std::string format_memory_size(std::int64_t bytes) {
+    constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+    if (bytes >= static_cast<std::int64_t>(kGiB) && bytes % static_cast<std::int64_t>(kGiB) == 0) {
+        return std::to_string(bytes / static_cast<std::int64_t>(kGiB)) + "G";
+    }
+    std::ostringstream out;
+    out.precision(3);
+    out << std::fixed << (static_cast<double>(bytes) / kGiB) << "G";
+    std::string text = out.str();
+    const auto dot = text.find('.');
+    if (dot != std::string::npos) {
+        while (!text.empty() && text.back() == '0') text.pop_back();
+        if (!text.empty() && text.back() == '.') text.pop_back();
+    }
+    return text;
+}
+
 int default_param_value(const std::string& param, int min_molecules_per_cell,
                         std::int64_t n_molecules, int n_genes) {
     if (min_molecules_per_cell <= 0) {
@@ -198,6 +268,10 @@ void fill_and_check_plotting_options(PlottingOptions& opts, int min_molecules_pe
     check_ncv_method(opts.ncv_method);
     if (opts.max_z_slices < 1) {
         throw std::runtime_error("max_z_slices must be at least 1");
+    }
+    if (opts.polygon_style != "smooth" && opts.polygon_style != "compact" &&
+        opts.polygon_style != "strict" && opts.polygon_style != "legacy") {
+        throw std::runtime_error("polygon_style must be one of 'smooth', 'compact', 'strict', or 'legacy'");
     }
 }
 
@@ -311,6 +385,18 @@ int toml_get_int(const TomlSection& sec, const std::string& key, int def) {
     return static_cast<int>(*value);
 }
 
+std::int64_t toml_get_int64(const TomlSection& sec, const std::string& key,
+                            std::int64_t def) {
+    auto it = sec.find(key);
+    if (it == sec.end()) return def;
+    const auto value = parse_number(it->second.raw);
+    if (!value || *value != std::trunc(*value) ||
+        std::abs(*value) > 9.0e18) {
+        throw_invalid_value(it->second.raw, key, "an integer");
+    }
+    return static_cast<std::int64_t>(*value);
+}
+
 double toml_get_double(const TomlSection& sec, const std::string& key, double def) {
     auto it = sec.find(key);
     if (it == sec.end()) return def;
@@ -352,6 +438,7 @@ const std::unordered_map<std::string, std::unordered_set<std::string>>& known_co
             "cluster_resolution", "cluster_graph_k", "cluster_n_dims",
             "cluster_basis_sample_size", "prior_segmentation_confidence",
             "iters", "n_cells_init", "expected_counts",
+            "global_params", "save_global_params",
             "nuclei_genes", "cyto_genes",
             "estimate_scale_from_centers", "unassigned_prior_label",
         }},
@@ -361,9 +448,13 @@ const std::unordered_map<std::string, std::unordered_set<std::string>>& known_co
         }},
         {"plotting", {
             "gene_composition_neigborhood", "gene_composition_neighborhood",
-            "min_pixels_per_cell", "max_plot_size", "max_z_slices", "ncv_method",
+            "min_pixels_per_cell", "max_plot_size", "max_z_slices", "polygon_style", "ncv_method",
             "image_pixel_size", "image_origin_x", "image_origin_y",
         }},
+        {"components", {"detect", "gap", "mask"}},
+        {"chunks", {"enabled", "memory_limit", "molecules", "target", "exact_balance",
+                    "scratch", "keep_scratch", "halo", "prior_cells", "planner",
+                    "shared_parameters", "run_monolith", "force_single"}},
     };
     return schema;
 }
@@ -552,6 +643,10 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
         opts.segmentation.n_cells_init = toml_get_int(sec, "n_cells_init", opts.segmentation.n_cells_init);
         opts.segmentation.expected_counts = toml_get_bool(
             sec, "expected_counts", opts.segmentation.expected_counts);
+        opts.segmentation.global_params = toml_get(
+            sec, "global_params", opts.segmentation.global_params);
+        opts.segmentation.save_global_params = toml_get(
+            sec, "save_global_params", opts.segmentation.save_global_params);
         opts.segmentation.nuclei_genes = toml_get(sec, "nuclei_genes", opts.segmentation.nuclei_genes);
         opts.segmentation.cyto_genes = toml_get(sec, "cyto_genes", opts.segmentation.cyto_genes);
         // Backward-compatible prior keys formerly stored under [segmentation]
@@ -604,11 +699,48 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
                                                           opts.plotting.min_pixels_per_cell);
         opts.plotting.max_plot_size = toml_get_int(sec, "max_plot_size", opts.plotting.max_plot_size);
         opts.plotting.max_z_slices = toml_get_int(sec, "max_z_slices", opts.plotting.max_z_slices);
+        opts.plotting.polygon_style = toml_get(sec, "polygon_style", opts.plotting.polygon_style);
         opts.plotting.ncv_method = toml_get(sec, "ncv_method", opts.plotting.ncv_method);
         check_ncv_method(opts.plotting.ncv_method);
         opts.plotting.image_pixel_size = toml_get_double(sec, "image_pixel_size", opts.plotting.image_pixel_size);
         opts.plotting.image_origin_x = toml_get_double(sec, "image_origin_x", opts.plotting.image_origin_x);
         opts.plotting.image_origin_y = toml_get_double(sec, "image_origin_y", opts.plotting.image_origin_y);
+    }
+
+    // [components]
+    if (doc.count("components")) {
+        auto& sec = doc["components"];
+        opts.components.detect = toml_get_bool(sec, "detect", opts.components.detect);
+        opts.components.gap = toml_get_double(sec, "gap", opts.components.gap);
+        opts.components.mask = toml_get_bool(sec, "mask", opts.components.mask);
+    }
+
+    // [chunks]
+    if (doc.count("chunks")) {
+        auto& sec = doc["chunks"];
+        opts.chunks.enabled = toml_get_bool(sec, "enabled", opts.chunks.enabled);
+        const std::string memory_limit_raw = toml_get(sec, "memory_limit", "");
+        if (!memory_limit_raw.empty()) {
+            try {
+                opts.chunks.memory_limit = parse_memory_size(memory_limit_raw, "memory_limit");
+            } catch (const std::invalid_argument& e) {
+                throw_invalid_value(memory_limit_raw, "memory_limit",
+                                    "a memory size such as \"6G\" or \"512MiB\"");
+            }
+        }
+        opts.chunks.molecules = toml_get_int64(sec, "molecules", opts.chunks.molecules);
+        opts.chunks.target = toml_get_double(sec, "target", opts.chunks.target);
+        opts.chunks.exact_balance = toml_get_bool(
+            sec, "exact_balance", opts.chunks.exact_balance);
+        opts.chunks.scratch = toml_get(sec, "scratch", opts.chunks.scratch);
+        opts.chunks.keep_scratch = toml_get_bool(sec, "keep_scratch", opts.chunks.keep_scratch);
+        opts.chunks.halo = toml_get_double(sec, "halo", opts.chunks.halo);
+        opts.chunks.prior_cells = toml_get_bool(sec, "prior_cells", opts.chunks.prior_cells);
+        opts.chunks.planner = toml_get(sec, "planner", opts.chunks.planner);
+        opts.chunks.shared_parameters = toml_get_bool(
+            sec, "shared_parameters", opts.chunks.shared_parameters);
+        opts.chunks.run_monolith = toml_get_bool(sec, "run_monolith", opts.chunks.run_monolith);
+        opts.chunks.force_single = toml_get_bool(sec, "force_single", opts.chunks.force_single);
     }
 
     return opts;
@@ -713,6 +845,12 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
     f << "n_cells_init = " << opts.segmentation.n_cells_init << "\n";
     // Written only when disabled, so that default dumps stay unchanged
     if (!opts.segmentation.expected_counts) f << "expected_counts = false\n";
+    if (!opts.segmentation.global_params.empty()) {
+        f << "global_params = \"" << opts.segmentation.global_params << "\"\n";
+    }
+    if (!opts.segmentation.save_global_params.empty()) {
+        f << "save_global_params = \"" << opts.segmentation.save_global_params << "\"\n";
+    }
     f << "nuclei_genes = \"" << opts.segmentation.nuclei_genes << "\"\n";
     f << "cyto_genes = \"" << opts.segmentation.cyto_genes << "\"\n";
 
@@ -721,6 +859,7 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
     f << "min_pixels_per_cell = " << opts.plotting.min_pixels_per_cell << "\n";
     f << "max_plot_size = " << opts.plotting.max_plot_size << "\n";
     f << "max_z_slices = " << opts.plotting.max_z_slices << "\n";
+    f << "polygon_style = \"" << opts.plotting.polygon_style << "\"\n";
     f << "ncv_method = \"" << opts.plotting.ncv_method << "\"\n";
     // Stain images (`--image`) only affect the HTML reports; their
     // registration is written only when images are given, so dumps of runs
@@ -734,7 +873,53 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
         f << "image_origin_y = " << opts.plotting.image_origin_y << "\n";
         f.precision(old_precision);
     }
+
+    // The same for the tissue-piece detection, which does not change the
+    // segmentation.
+    if (!component_options_are_default(opts.components)) {
+        f << "\n[components]\n";
+        f << "detect = " << (opts.components.detect ? "true" : "false") << "\n";
+        f << "gap = " << opts.components.gap << "\n";
+        f << "mask = " << (opts.components.mask ? "true" : "false") << "\n";
+    }
+    if (!chunk_options_are_default(opts.chunks)) {
+        f << "\n[chunks]\n";
+        f << "enabled = " << (opts.chunks.enabled ? "true" : "false") << "\n";
+        f << "memory_limit = \"" << format_memory_size(opts.chunks.memory_limit)
+          << "\"\n";
+        f << "molecules = " << opts.chunks.molecules << "\n";
+        f << "target = " << opts.chunks.target << "\n";
+        f << "exact_balance = " << (opts.chunks.exact_balance ? "true" : "false") << "\n";
+        if (!opts.chunks.scratch.empty()) {
+            f << "scratch = \"" << opts.chunks.scratch << "\"\n";
+        }
+        f << "keep_scratch = " << (opts.chunks.keep_scratch ? "true" : "false") << "\n";
+        f << "halo = " << opts.chunks.halo << "\n";
+        // The default is true; omit it like the other default keys so that a
+        // no-prior run's params dump stays byte-identical.
+        if (!opts.chunks.prior_cells) f << "prior_cells = false\n";
+        f << "planner = \"" << opts.chunks.planner << "\"\n";
+        f << "shared_parameters = " << (opts.chunks.shared_parameters ? "true" : "false") << "\n";
+        f << "run_monolith = " << (opts.chunks.run_monolith ? "true" : "false") << "\n";
+        f << "force_single = " << (opts.chunks.force_single ? "true" : "false") << "\n";
+    }
     return f.str();
+}
+
+bool component_options_are_default(const ComponentOptions& opts) {
+    const ComponentOptions def;
+    return opts.detect == def.detect && opts.gap == def.gap && opts.mask == def.mask;
+}
+
+bool chunk_options_are_default(const ChunkOptions& opts) {
+    const ChunkOptions def;
+    return opts.enabled == def.enabled && opts.memory_limit == def.memory_limit &&
+           opts.molecules == def.molecules && opts.target == def.target &&
+           opts.exact_balance == def.exact_balance && opts.scratch == def.scratch &&
+           opts.keep_scratch == def.keep_scratch && opts.halo == def.halo &&
+           opts.prior_cells == def.prior_cells && opts.planner == def.planner &&
+           opts.shared_parameters == def.shared_parameters &&
+           opts.run_monolith == def.run_monolith && opts.force_single == def.force_single;
 }
 
 void save_params_toml(const RunOptions& opts, const std::string& cli_cmd,

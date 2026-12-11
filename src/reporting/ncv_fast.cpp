@@ -215,21 +215,18 @@ FastNcvGeneCoordinates fast_ncv_gene_coordinates(
     return result;
 }
 
-FastNcvCalibration fast_ncv_calibration_target(
+double fast_ncv_target_spread_sum(
     const Eigen::MatrixXd& pos,
+    const std::vector<std::int64_t>& sample,
     int k_neighbors,
-    double dist_floor,
-    std::int64_t sample_size
+    double dist_floor
 ) {
-    FastNcvCalibration result;
     const std::int64_t n = static_cast<std::int64_t>(pos.cols());
     const int dims = static_cast<int>(pos.rows());
-    if (n == 0) return result;
-    const std::vector<std::int64_t> sample = even_sample(n, sample_size);
-    result.sample_size = static_cast<std::int64_t>(sample.size());
-
-    Eigen::MatrixXd sample_pos(dims, result.sample_size);
-    for (std::int64_t s = 0; s < result.sample_size; ++s) {
+    if (n == 0 || sample.empty()) return 0.0;
+    const std::int64_t n_sample = static_cast<std::int64_t>(sample.size());
+    Eigen::MatrixXd sample_pos(dims, n_sample);
+    for (std::int64_t s = 0; s < n_sample; ++s) {
         sample_pos.col(s) = pos.col(sample[static_cast<std::size_t>(s)]);
     }
     const int k = static_cast<int>(std::min<std::int64_t>(std::max(k_neighbors, 1), n));
@@ -238,7 +235,7 @@ FastNcvCalibration fast_ncv_calibration_target(
                                               : knn_parallel<NarrowMoleculeIndex>(pos, sample_pos, k).distances;
     const double floor = dist_floor > 0 ? dist_floor : 1e-15;
     double target = 0.0;
-    for (std::int64_t s = 0; s < result.sample_size; ++s) {
+    for (std::int64_t s = 0; s < n_sample; ++s) {
         const double* dist = knn.data() + static_cast<std::size_t>(s) * static_cast<std::size_t>(k);
         double w_sum = 0.0, wd2 = 0.0;
         for (int j = 0; j < k; ++j) {
@@ -248,6 +245,22 @@ FastNcvCalibration fast_ncv_calibration_target(
         }
         if (w_sum > 0) target += wd2 / w_sum;
     }
+    return target;
+}
+
+FastNcvCalibration fast_ncv_calibration_target(
+    const Eigen::MatrixXd& pos,
+    int k_neighbors,
+    double dist_floor,
+    std::int64_t sample_size
+) {
+    FastNcvCalibration result;
+    const std::int64_t n = static_cast<std::int64_t>(pos.cols());
+    if (n == 0) return result;
+    const std::vector<std::int64_t> sample = even_sample(n, sample_size);
+    result.sample_size = static_cast<std::int64_t>(sample.size());
+    if (result.sample_size <= 0) return result;
+    const double target = fast_ncv_target_spread_sum(pos, sample, k_neighbors, dist_floor);
     result.target_spread = target / static_cast<double>(result.sample_size);
     return result;
 }
@@ -275,6 +288,100 @@ void calibrate_fast_ncv_rounds(
         calibrate_rounds_impl<2>(graph, std::array<const double*, 2>{x.data(), y.data()},
                                  sample, max_rounds, cal);
     }
+}
+
+template<class IdxT>
+void accumulate_fast_ncv_calibration(
+    const MoleculeGraph<IdxT>& graph,
+    const std::vector<double>& x,
+    const std::vector<double>& y,
+    const std::vector<double>& z,
+    const std::vector<std::int64_t>& sample,
+    FastNcvCalibrationCurve& curve,
+    int max_rounds
+) {
+    const std::int64_t n = graph.n_molecules();
+    max_rounds = std::max(1, max_rounds);
+    if (n == 0 || sample.empty() || static_cast<std::int64_t>(x.size()) != n ||
+        static_cast<std::int64_t>(y.size()) != n) {
+        return;
+    }
+    if (static_cast<std::int64_t>(curve.spread_sum.size()) < max_rounds) {
+        curve.spread_sum.resize(static_cast<std::size_t>(max_rounds), 0.0);
+    }
+    // The same per-round moments as calibrate_rounds_impl, with the summed
+    // spread written into the piece's curve instead of the stopping rule.
+    if (static_cast<std::int64_t>(z.size()) == n) {
+        constexpr int D = 3;
+        constexpr int C = D + 1;
+        std::vector<float> a(static_cast<std::size_t>(n) * C, 0.0f);
+        std::vector<float> b(static_cast<std::size_t>(n) * C);
+        const std::array<const double*, 3> coords{x.data(), y.data(), z.data()};
+        auto mean_variance = [&]() {
+            double total = 0.0;
+            for (std::int64_t id : sample) {
+                const float* xi = a.data() + static_cast<std::size_t>(id) * C;
+                double mean_sq = 0.0;
+                for (int d = 0; d < D; ++d) mean_sq += static_cast<double>(xi[d]) * xi[d];
+                total += std::max(static_cast<double>(xi[D]) - mean_sq, 0.0);
+            }
+            return total;
+        };
+        for (int t = 0; t < max_rounds; ++t) {
+            moment_round<D>(graph, coords, a.data(), b.data());
+            std::swap(a, b);
+            curve.spread_sum[static_cast<std::size_t>(t)] += mean_variance();
+        }
+    } else {
+        constexpr int D = 2;
+        constexpr int C = D + 1;
+        std::vector<float> a(static_cast<std::size_t>(n) * C, 0.0f);
+        std::vector<float> b(static_cast<std::size_t>(n) * C);
+        const std::array<const double*, 2> coords{x.data(), y.data()};
+        auto mean_variance = [&]() {
+            double total = 0.0;
+            for (std::int64_t id : sample) {
+                const float* xi = a.data() + static_cast<std::size_t>(id) * C;
+                double mean_sq = 0.0;
+                for (int d = 0; d < D; ++d) mean_sq += static_cast<double>(xi[d]) * xi[d];
+                total += std::max(static_cast<double>(xi[D]) - mean_sq, 0.0);
+            }
+            return total;
+        };
+        for (int t = 0; t < max_rounds; ++t) {
+            moment_round<D>(graph, coords, a.data(), b.data());
+            std::swap(a, b);
+            curve.spread_sum[static_cast<std::size_t>(t)] += mean_variance();
+        }
+    }
+    curve.sample_size += static_cast<std::int64_t>(sample.size());
+}
+
+FastNcvCalibration fast_ncv_calibration_from_curve(
+    const FastNcvCalibrationCurve& curve,
+    int max_rounds
+) {
+    FastNcvCalibration result;
+    max_rounds = std::max(1, max_rounds);
+    if (curve.sample_size <= 0) return result;
+    const double n = static_cast<double>(curve.sample_size);
+    result.sample_size = curve.sample_size;
+    result.target_spread = curve.target_sum / n;
+    double first_spread = 0.0;
+    for (int t = 1; t <= static_cast<int>(curve.spread_sum.size()) && t <= max_rounds; ++t) {
+        const double spread = curve.spread_sum[static_cast<std::size_t>(t - 1)] / n;
+        if (t == 1) first_spread = spread;
+        result.rounds = t;
+        result.graph_spread = spread;
+        if (spread >= result.target_spread) break;
+    }
+    result.capped = result.graph_spread < result.target_spread;
+    if (first_spread > 2.0 * result.target_spread) {
+        result.overshoot = true;
+        result.rounds = 1;
+        result.graph_spread = first_spread;
+    }
+    return result;
 }
 
 namespace {
@@ -612,6 +719,12 @@ Eigen::MatrixXf fast_ncv_gene_vectors(
     return std::move(model.gene_emb_t);
 }
 
+template void accumulate_fast_ncv_calibration<NarrowMoleculeIndex>(
+    const MoleculeGraph<NarrowMoleculeIndex>&, const std::vector<double>&, const std::vector<double>&,
+    const std::vector<double>&, const std::vector<std::int64_t>&, FastNcvCalibrationCurve&, int);
+template void accumulate_fast_ncv_calibration<WideMoleculeIndex>(
+    const MoleculeGraph<WideMoleculeIndex>&, const std::vector<double>&, const std::vector<double>&,
+    const std::vector<double>&, const std::vector<std::int64_t>&, FastNcvCalibrationCurve&, int);
 template void calibrate_fast_ncv_rounds<NarrowMoleculeIndex>(
     const MoleculeGraph<NarrowMoleculeIndex>&, const std::vector<double>&, const std::vector<double>&,
     const std::vector<double>&, FastNcvCalibration&, int);

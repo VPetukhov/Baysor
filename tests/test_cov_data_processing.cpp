@@ -892,13 +892,14 @@ TEST(Cov3Data_Initialization, InitializeBmmDataHandsOverPositionsAndAssignment) 
 // ============================================================================
 
 TEST(Cov3Data_Boundary, DirectCall2DUsesDefaultCellNames) {
-    // Two well-separated 2x2 squares, no cell_names pointer.
+    // Two well-separated 2x2 squares, no cell_names pointer (legacy polygons:
+    // the hull of each square).
     Eigen::MatrixXd pos(2, 8);
     pos << 0.0, 2.0, 2.0, 0.0, 10.0, 12.0, 12.0, 10.0,
            0.0, 0.0, 2.0, 2.0,  0.0,  0.0,  2.0,  2.0;
     std::vector<int> labels = {1, 1, 1, 1, 2, 2, 2, 2};
 
-    auto polys = baysor::boundary_polygons(pos, labels);
+    auto polys = baysor::boundary_polygons(pos, labels, nullptr, 0.01, baysor::PolygonStyle::Legacy);
 
     ASSERT_EQ(polys.size(), 2u);
     ASSERT_EQ(polys.count("1"), 1u);
@@ -933,20 +934,23 @@ TEST(Cov3Data_Boundary, AutoWithoutPerZReturnsSingleLayer) {
 }
 
 TEST(Cov3Data_Boundary, AdmixtureInsideBoundaryTriangleCutsTheBorder) {
+    // Legacy polygons.
     // Cell 1: square with an interior point; cell 2: a single intruder that
     // sits inside the boundary triangle (c1, c2, center).
     Eigen::MatrixXd with_intruder(2, 6);
     with_intruder << 0.0, 4.0, 4.0, 0.0, 2.0, 2.0,
                      0.0, 0.0, 4.0, 4.0, 1.8, 0.9;
     std::vector<int> labels_with = {1, 1, 1, 1, 1, 2};
-    auto polys_with = baysor::boundary_polygons(with_intruder, labels_with);
+    auto polys_with = baysor::boundary_polygons(with_intruder, labels_with, nullptr, 0.01,
+                                                baysor::PolygonStyle::Legacy);
 
     // Without the intruder the border is the plain 4-gon of the square.
     Eigen::MatrixXd clean(2, 5);
     clean << 0.0, 4.0, 4.0, 0.0, 2.0,
              0.0, 0.0, 4.0, 4.0, 1.8;
     std::vector<int> labels_clean(5, 1);
-    auto polys_clean = baysor::boundary_polygons(clean, labels_clean);
+    auto polys_clean = baysor::boundary_polygons(clean, labels_clean, nullptr, 0.01,
+                                                 baysor::PolygonStyle::Legacy);
 
     ASSERT_EQ(polys_clean.count("1"), 1u);
     ASSERT_EQ(polys_clean.at("1").cols(), 4);
@@ -963,6 +967,7 @@ TEST(Cov3Data_Boundary, AdmixtureInsideBoundaryTriangleCutsTheBorder) {
 }
 
 TEST(Cov3Data_Boundary, AdmixtureSkipGuardKeepsConvexPentagonBorder) {
+    // Legacy polygons.
     // Convex pentagon: its "middle" triangle has exactly one border edge and
     // both ends of every internal edge are hull vertices with two border
     // edges each -> the skip guard fires and the border is unchanged.
@@ -976,8 +981,10 @@ TEST(Cov3Data_Boundary, AdmixtureSkipGuardKeepsConvexPentagonBorder) {
              0.0, 0.0, 4.0, 6.0, 4.0;
     std::vector<int> labels_clean(5, 1);
 
-    auto polys_with = baysor::boundary_polygons(with_intruder, labels_with);
-    auto polys_clean = baysor::boundary_polygons(clean, labels_clean);
+    auto polys_with = baysor::boundary_polygons(with_intruder, labels_with, nullptr, 0.01,
+                                                baysor::PolygonStyle::Legacy);
+    auto polys_clean = baysor::boundary_polygons(clean, labels_clean, nullptr, 0.01,
+                                                 baysor::PolygonStyle::Legacy);
 
     ASSERT_EQ(polys_clean.count("1"), 1u);
     ASSERT_EQ(polys_with.count("1"), 1u);

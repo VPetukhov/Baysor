@@ -5,10 +5,9 @@
 
 namespace baysor {
 
-std::vector<std::string> compute_qc_flags(
+std::map<int, long long> qc_prior_label_totals(
     const std::vector<QcCellStats>& cells,
-    const std::map<int, long long>& prior_totals,
-    QcFlagSummary* summary
+    const std::map<int, long long>& prior_totals
 ) {
     // Dataset-wide prior label sizes; labels missing from `prior_totals` (or
     // all labels, when it is empty) are summed over the cells instead.
@@ -22,6 +21,91 @@ std::vector<std::string> compute_qc_flags(
     for (const auto& [label, sum] : cell_sums) {
         if (totals.count(label) == 0) totals[label] = sum;
     }
+    return totals;
+}
+
+std::map<int, long long> qc_prior_label_totals(
+    const std::map<int, long long>& cell_sums,
+    const std::map<int, long long>& prior_totals
+) {
+    std::map<int, long long> totals = prior_totals;
+    for (const auto& [label, sum] : cell_sums) {
+        if (totals.count(label) == 0) totals[label] = sum;
+    }
+    return totals;
+}
+
+std::vector<const char*> qc_flags_of_cell(const QcCellStats& cell,
+                                          const std::map<int, long long>& totals) {
+    std::vector<const char*> cell_flags;
+
+    // Prior shares: dominant label and the number of labels that each
+    // supply at least prior_merge_frac of the cell.
+    int dominant_label = 0;
+    int dominant_count = 0;
+    int merged_labels = 0;
+    if (cell.n_transcripts > 0) {
+        for (const auto& [label, count] : cell.prior_counts) {
+            if (label <= 0 || count <= 0) continue;
+            if (count > dominant_count) {
+                dominant_count = count;
+                dominant_label = label;
+            }
+            if (static_cast<double>(count) / static_cast<double>(cell.n_transcripts) >=
+                kQcPriorMergeFrac) {
+                ++merged_labels;
+            }
+        }
+    }
+
+    // --- fragment-type flags ---
+    if (dominant_label > 0 &&
+        static_cast<double>(dominant_count) / static_cast<double>(cell.n_transcripts) >=
+            kQcPriorDominantFrac) {
+        const auto total_it = totals.find(dominant_label);
+        const long long label_total = (total_it == totals.end()) ? 0 : total_it->second;
+        if (label_total > 0 &&
+            static_cast<double>(dominant_count) / static_cast<double>(label_total) <
+                kQcPriorSplitShare) {
+            cell_flags.push_back(QC_FLAG_FRAGMENT_PRIOR);
+        }
+    }
+
+    if (std::isfinite(cell.avg_assignment_confidence) &&
+        cell.avg_assignment_confidence < kQcUnstableConfidence) {
+        cell_flags.push_back(QC_FLAG_FRAGMENT_UNSTABLE);
+    }
+
+    // --- merge / contamination-type flags ---
+    if (merged_labels >= 2) {
+        cell_flags.push_back(QC_FLAG_MERGED_PRIOR);
+    }
+
+    if (cell.second_cluster_count >= 0 && cell.n_transcripts > 0 &&
+        cell.second_cluster_count >= kQcAdmixedMinMolecules &&
+        static_cast<double>(cell.second_cluster_count) /
+                static_cast<double>(cell.n_transcripts) >= kQcAdmixedClusterFrac) {
+        cell_flags.push_back(QC_FLAG_ADMIXED);
+    }
+    return cell_flags;
+}
+
+std::string qc_flag_string(const std::vector<const char*>& flags) {
+    if (flags.empty()) return {};
+    std::ostringstream joined;
+    for (std::size_t f = 0; f < flags.size(); ++f) {
+        if (f > 0) joined << kQcSeparator;
+        joined << flags[f];
+    }
+    return joined.str();
+}
+
+std::vector<std::string> compute_qc_flags(
+    const std::vector<QcCellStats>& cells,
+    const std::map<int, long long>& prior_totals,
+    QcFlagSummary* summary
+) {
+    const std::map<int, long long> totals = qc_prior_label_totals(cells, prior_totals);
 
     std::vector<std::string> flags(cells.size());
     if (summary) {
@@ -30,66 +114,8 @@ std::vector<std::string> compute_qc_flags(
     }
 
     for (size_t i = 0; i < cells.size(); ++i) {
-        const QcCellStats& cell = cells[i];
-        std::vector<const char*> cell_flags;
-
-        // Prior shares: dominant label and the number of labels that each
-        // supply at least prior_merge_frac of the cell.
-        int dominant_label = 0;
-        int dominant_count = 0;
-        int merged_labels = 0;
-        if (cell.n_transcripts > 0) {
-            for (const auto& [label, count] : cell.prior_counts) {
-                if (label <= 0 || count <= 0) continue;
-                if (count > dominant_count) {
-                    dominant_count = count;
-                    dominant_label = label;
-                }
-                if (static_cast<double>(count) / static_cast<double>(cell.n_transcripts) >=
-                    kQcPriorMergeFrac) {
-                    ++merged_labels;
-                }
-            }
-        }
-
-        // --- fragment-type flags ---
-        if (dominant_label > 0 &&
-            static_cast<double>(dominant_count) / static_cast<double>(cell.n_transcripts) >=
-                kQcPriorDominantFrac) {
-            const auto total_it = totals.find(dominant_label);
-            const long long label_total = (total_it == totals.end()) ? 0 : total_it->second;
-            if (label_total > 0 &&
-                static_cast<double>(dominant_count) / static_cast<double>(label_total) <
-                    kQcPriorSplitShare) {
-                cell_flags.push_back(QC_FLAG_FRAGMENT_PRIOR);
-            }
-        }
-
-        if (std::isfinite(cell.avg_assignment_confidence) &&
-            cell.avg_assignment_confidence < kQcUnstableConfidence) {
-            cell_flags.push_back(QC_FLAG_FRAGMENT_UNSTABLE);
-        }
-
-        // --- merge / contamination-type flags ---
-        if (merged_labels >= 2) {
-            cell_flags.push_back(QC_FLAG_MERGED_PRIOR);
-        }
-
-        if (cell.second_cluster_count >= 0 && cell.n_transcripts > 0 &&
-            cell.second_cluster_count >= kQcAdmixedMinMolecules &&
-            static_cast<double>(cell.second_cluster_count) /
-                    static_cast<double>(cell.n_transcripts) >= kQcAdmixedClusterFrac) {
-            cell_flags.push_back(QC_FLAG_ADMIXED);
-        }
-
-        if (!cell_flags.empty()) {
-            std::ostringstream joined;
-            for (size_t f = 0; f < cell_flags.size(); ++f) {
-                if (f > 0) joined << kQcSeparator;
-                joined << cell_flags[f];
-            }
-            flags[i] = joined.str();
-        }
+        const std::vector<const char*> cell_flags = qc_flags_of_cell(cells[i], totals);
+        flags[i] = qc_flag_string(cell_flags);
 
         if (summary) {
             if (!cell_flags.empty()) ++summary->n_flagged_cells;

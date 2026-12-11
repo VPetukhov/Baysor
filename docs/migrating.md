@@ -64,7 +64,7 @@ To get the previous default segmentation, add **`--iters 500`**, or set
 `--tol` has been removed: use `--iters auto` instead. There is no exact
 replacement for its old tolerance-dependent stop. Remove the `tol` key from
 old configs; it now stops the run with an unknown-key error and a migration
-hint. Checkpoint format v5 rejects older checkpoints;
+hint. Checkpoint format v6 rejects older checkpoints;
 resume those with their original binary or start a fresh run.
 
 ## Config files
@@ -99,10 +99,10 @@ are CLI-only, not config keys.
 `-o` now names a directory (default `segmentation`), not a Julia-era file
 prefix. Other changes:
 
-- HTML reports are named `dataset_report.html` and `segmentation_report.html`
-  (Julia: `segmentation_diagnostics.html` and `segmentation_borders.html`;
-  cpp-0.9.0: `diagnostic_report.html` and `segmentation_plot.html`). See
-  [HTML reports](reports.md).
+- `run --plot` writes one tabbed `report.html` (Julia wrote
+  `segmentation_diagnostics.html` and `segmentation_borders.html`;
+  cpp-0.9.0 wrote `diagnostic_report.html` and `segmentation_plot.html`). See
+  [HTML report](reports.md).
 - In `segmentation.csv`, noise has cell name `0`, not an empty string.
   `is_noise` is `true` / `false` when transcript IDs are retained, and `1` / `0`
   otherwise.

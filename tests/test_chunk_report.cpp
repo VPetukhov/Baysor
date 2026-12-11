@@ -1,0 +1,396 @@
+// Tests of the whole-run HTML report of a chunked piece: the per-chunk summary
+// round trip, the one-chunk report against the monolith's, and a multi-chunk
+// report with the split schematic.
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <random>
+#include <regex>
+#include <string>
+#include <vector>
+
+#include "baysor/reporting/chunk_report.h"
+#include "test_cov_helpers.h"
+
+#include <nlohmann/json.hpp>
+
+namespace {
+
+using namespace baysor;
+using baysor_test::TempDir;
+using baysor_test::read_text_file;
+using baysor_test::cli::run_cli;
+namespace fs = std::filesystem;
+
+std::string write_field(const TempDir& tmp, const std::string& name) {
+    std::mt19937 rng(11);
+    std::normal_distribution<double> jitter(0.0, 3.0);
+    std::uniform_real_distribution<double> u(0.0, 1.0);
+    std::ofstream f(tmp.path / name);
+    f.precision(10);
+    f << "x,y,gene\n";
+    for (int cj = 0; cj < 15; ++cj) {
+        for (int ci = 0; ci < 20; ++ci) {
+            const int g0 = (ci + cj) % 2 == 0 ? 1 : 3;
+            for (int m = 0; m < 40; ++m) {
+                f << ci * 20.0 + 10.0 + jitter(rng) << ','
+                  << cj * 20.0 + 10.0 + jitter(rng) << ",G"
+                  << g0 + (u(rng) < 0.2 ? 1 : 0) << "\n";
+            }
+        }
+    }
+    for (int m = 0; m < 800; ++m) {
+        f << 400.0 * u(rng) << ',' << 300.0 * u(rng) << ",G"
+          << (1 + static_cast<int>(4 * u(rng))) << "\n";
+    }
+    return tmp.file(name);
+}
+
+/// Remove one <details> section (with its nested sections) by element id.
+std::string remove_section(std::string html, const std::string& id) {
+    const std::string key = "id=\"" + id + "\"";
+    const std::size_t at = html.find(key);
+    if (at == std::string::npos) return html;
+    const std::size_t start = html.rfind("<details", at);
+    if (start == std::string::npos) return html;
+    int depth = 0;
+    std::size_t i = start;
+    while (i < html.size()) {
+        if (html.compare(i, 8, "<details") == 0) {
+            ++depth;
+            i += 8;
+        } else if (html.compare(i, 10, "</details>") == 0) {
+            --depth;
+            i += 10;
+            if (depth == 0) break;
+        } else {
+            ++i;
+        }
+    }
+    return html.erase(start, i - start);
+}
+
+/// The parts of the chunk report that are not the run's data: the split
+/// section (schematic and plan notes), its section link and the command line.
+std::string report_body(std::string html) {
+    html = remove_section(std::move(html), "split");
+    html = std::regex_replace(html, std::regex("<a href=\"#split\">Split run</a>"), "");
+    html = std::regex_replace(html,
+                              std::regex("<td>Command</td><td>.*?</td></tr>"),
+                              "<td>Command</td><td>CMD</td></tr>");
+    // The split schematic is one more interned image before the QC maps, so
+    // the ids of the images after it shift; the payloads do not.
+    html = std::regex_replace(html, std::regex("data-image-id=\"[0-9]+\""),
+                              "data-image-id=\"ID\"");
+    html = std::regex_replace(html, std::regex("data-image-ref=\"[0-9]+\""),
+                              "data-image-ref=\"ID\"");
+    return html;
+}
+
+/// The gene-manifold payload: one point per gene with at least one molecule.
+nlohmann::json manifold_payload(const std::string& html) {
+    const std::string begin = "<script type=\"application/json\" class=\"mf-data\">";
+    const std::size_t at = html.find(begin);
+    if (at == std::string::npos) return nlohmann::json();
+    const std::size_t from = at + begin.size();
+    const std::size_t to = html.find("</script>", from);
+    if (to == std::string::npos) return nlohmann::json();
+    return nlohmann::json::parse(html.substr(from, to - from));
+}
+
+
+/// Two tissue blobs far enough apart for two pieces (`--component-gap 50`).
+std::string write_two_blobs(const TempDir& tmp, const std::string& name) {
+    std::mt19937 rng(7);
+    std::normal_distribution<double> jitter(0.0, 2.5);
+    std::ofstream f(tmp.path / name);
+    f.precision(10);
+    f << "x,y,gene\n";
+    for (int blob = 0; blob < 2; ++blob) {
+        const double x0 = 240.0 * blob;
+        for (int cj = 0; cj < 10; ++cj) {
+            for (int ci = 0; ci < 10; ++ci) {
+                const int g0 = (ci + cj) % 2 == 0 ? 1 : 3;
+                for (int m = 0; m < 40; ++m) {
+                    f << x0 + ci * 12.0 + 6.0 + jitter(rng) << ','
+                      << cj * 12.0 + 6.0 + jitter(rng) << ",G" << g0 << "\n";
+                }
+            }
+        }
+    }
+    return tmp.file(name);
+}
+
+TEST(ChunkReport, SummaryRoundTrip) {
+    TempDir tmp("chunk_report_summary");
+    ChunkReportSummary s;
+    s.chunk_id = 7;
+    s.component = 2;
+    s.local_id = 3;
+    s.n_genes = 2;
+    s.n_rows = 12;
+    s.n_core = 10;
+    s.x_min = -1; s.x_max = 4; s.y_min = 2; s.y_max = 8;
+    s.sample_stride = 2;
+    s.gene_counts = {6, 4};
+    ChunkReportMolecule m;
+    m.x = 1.5; m.y = 2.5; m.z = 3.5; m.gene = 1; m.confidence = 0.25f;
+    m.cluster = 2; m.assignment_confidence = 0.75f; m.prior = 9; m.cell = 4;
+    m.ncv_rgb = 0x112233; m.input_row = 42;
+    s.molecules.push_back(m);
+    s.distances = {0.5, 1.5};
+    s.confidence_sum = 2.5;
+    s.n_min_noise = 1;
+    s.n_noise = 3;
+    s.prior_totals[9] = 4;
+    ChunkReportCell c;
+    c.id = 4; c.x = 1; c.y = 2; c.n = 5; c.area = 6; c.elongation = 7;
+    c.density = 8; c.purity = 0.9; c.assign_conf = 0.8; c.cluster = 2;
+    c.second_cluster_count = 1;
+    c.prior_counts = {{9, 3}};
+    s.cells.push_back(c);
+    s.cell_stat_names = {"x", "y", "n_transcripts", "density", "elongation", "area"};
+    s.polygons.push_back({4, {0, 0, 1, 0, 1, 1, 0, 0}});
+    s.qc.n_cells = 1;
+    s.qc.n_flagged_cells = 1;
+    s.qc.per_flag["fragment_prior"] = 1;
+    s.has_qc = true;
+    s.trace.n_components = {{{10, 3}, {50, 1}}, {{10, 4}, {50, 1}}};
+    s.trace.stability.history_window = 20;
+    s.trace.stability.change_frac = 0.125;
+    s.trace.stability.cell_drift = 0.02;
+    s.has_trace = true;
+    s.flags = 1 | 2 | 4 | 8;
+
+    const std::string path = tmp.file("chunk-7.report");
+    write_chunk_report_summary(path, s);
+    const ChunkReportSummary r = read_chunk_report_summary(path);
+    EXPECT_EQ(r.chunk_id, 7);
+    EXPECT_EQ(r.component, 2);
+    EXPECT_EQ(r.n_core, 10);
+    EXPECT_EQ(r.gene_counts, s.gene_counts);
+    ASSERT_EQ(r.molecules.size(), 1u);
+    EXPECT_DOUBLE_EQ(r.molecules[0].x, 1.5);
+    EXPECT_EQ(r.molecules[0].ncv_rgb, 0x112233u);
+    ASSERT_EQ(r.cells.size(), 1u);
+    EXPECT_DOUBLE_EQ(r.cells[0].purity, 0.9);
+    EXPECT_EQ(r.cell_stat_names, s.cell_stat_names);
+    ASSERT_EQ(r.polygons.size(), 1u);
+    EXPECT_EQ(r.polygons[0].xy.size(), 8u);
+    EXPECT_EQ(r.qc.per_flag.at("fragment_prior"), 1);
+    ASSERT_EQ(r.trace.n_components.size(), 2u);
+    EXPECT_EQ(r.trace.n_components[1].at(10), 4);
+    EXPECT_DOUBLE_EQ(r.trace.stability.change_frac, 0.125);
+    EXPECT_TRUE(r.has_cells());
+    EXPECT_TRUE(r.has_polygons());
+    EXPECT_TRUE(r.has_qc);
+    EXPECT_TRUE(r.has_trace);
+}
+
+// The report streams the outline sidecars and keeps only the polygons of the
+// windows it draws: a piece with a million cells never materialises them.
+TEST(ChunkReport, OutlinesAreReadForTheWindowsOnly) {
+    TempDir tmp("chunk_report_outlines");
+    PolygonCollection all;
+    auto add = [&](int cell, double x0, double y0) {
+        Eigen::MatrixXd m(2, 4);
+        m << x0, x0 + 1, x0 + 1, x0,
+             y0, y0, y0 + 1, y0 + 1;
+        all["cell_" + std::to_string(cell)] = std::move(m);
+    };
+    add(1, 0, 0);
+    add(2, 10, 0);
+    add(3, 1000, 1000);
+    const std::string path = tmp.file("final.outline");
+    write_chunk_outlines(path, all);
+    // Every outline, without a filter.
+    EXPECT_EQ(read_chunk_outlines(path).size(), 3u);
+    // The two windows' outlines, plus the component's cell-id offset.
+    std::vector<BBox> windows = {{-5, -5, 5, 5}, {990, 990, 1010, 1010}};
+    PolygonCollection kept;
+    EXPECT_EQ(read_chunk_outlines_in_windows(path, windows, /*cell_offset=*/100, &kept), 2u);
+    ASSERT_EQ(kept.size(), 2u);
+    EXPECT_EQ(kept.count("cell_101"), 1u);
+    EXPECT_EQ(kept.count("cell_103"), 1u);
+    EXPECT_EQ(kept.at("cell_101").cols(), 4);
+    // A window that holds no cell keeps none.
+    PolygonCollection none;
+    EXPECT_EQ(read_chunk_outlines_in_windows(path, {{500, 500, 600, 600}}, 0, &none), 0u);
+    EXPECT_TRUE(none.empty());
+    // A missing sidecar is not an error: the report warns and continues.
+    PolygonCollection absent;
+    EXPECT_EQ(read_chunk_outlines_in_windows(tmp.file("absent.outline"), windows, 0, &absent), 0u);
+}
+
+// The report sample: the NCV manifold's UMAP molecules go in even when the
+// one-in-K stride skips their row.
+TEST(ChunkReport, TheReportSampleForcesTheNcvManifoldRows) {
+    const std::vector<std::int64_t> extra = {7, 42};
+    EXPECT_TRUE(report_sample_keeps(0, 1, 1, &extra));
+    // Stride 1000: only row 0, 1000, ... -- but the UMAP rows too.
+    EXPECT_TRUE(report_sample_keeps(0, 5, 1000, nullptr));
+    EXPECT_FALSE(report_sample_keeps(5, 5, 1000, nullptr));
+    EXPECT_TRUE(report_sample_keeps(5, 7, 1000, &extra));
+    EXPECT_TRUE(report_sample_keeps(5, 42, 1000, &extra));
+    EXPECT_FALSE(report_sample_keeps(5, 43, 1000, &extra));
+    // An unsorted or empty list still works for the stride.
+    const std::vector<std::int64_t> empty;
+    EXPECT_TRUE(report_sample_keeps(0, 3, 1, &empty));
+    EXPECT_FALSE(report_sample_keeps(3, 3, 2, &empty));
+}
+
+TEST(ChunkReportCli, OneChunkPlotReportMatchesTheMonoliths) {
+    TempDir tmp("chunk_report_one");
+    const std::string f = write_field(tmp, "field.csv");
+    const std::string opts = " -m 5 -s 6 --iters 20 -t 1 --skip-ncv-color -p";
+    const std::string mono = tmp.file("mono");
+    const std::string chunk = tmp.file("chunk");
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks -o '" + mono + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    r = run_cli(tmp, "run '" + f + "'" + opts + " --chunks-force -o '" + chunk + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const std::string a = report_body(read_text_file(fs::path(mono) / "report.html"));
+    const std::string b = report_body(read_text_file(fs::path(chunk) / "report.html"));
+    EXPECT_EQ(a, b);
+}
+
+TEST(ChunkReportCli, OneChunkNcvManifoldMatchesTheMonoliths) {
+    TempDir tmp("chunk_report_one_ncv");
+    const std::string f = write_field(tmp, "field.csv");
+    // The manifold is the UMAP of the full NCV colours: a chunked piece always
+    // uses them, the monolith only with --ncv-method full (fast is its default).
+    const std::string opts = " -m 5 -s 6 --iters 20 -t 1 -p --ncv-method full";
+    const std::string mono = tmp.file("mono");
+    const std::string chunk = tmp.file("chunk");
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks -o '" + mono + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    r = run_cli(tmp, "run '" + f + "'" + opts + " --chunks-force -o '" + chunk + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    // The chunk's per-gene NCV sums are the monolith's pass: one point per
+    // gene, the same positions, colours, molecule counts and cluster view.
+    const nlohmann::json a = manifold_payload(read_text_file(fs::path(mono) / "report.html"));
+    const nlohmann::json b = manifold_payload(read_text_file(fs::path(chunk) / "report.html"));
+    ASSERT_FALSE(a.is_null());
+    ASSERT_FALSE(b.is_null());
+    EXPECT_EQ(a, b);
+}
+
+TEST(ChunkReportCli, SeveralChunksWriteOneReportWithTheSchematic) {
+    TempDir tmp("chunk_report_multi");
+    const std::string f = write_field(tmp, "field.csv");
+    // --ncv-method full: the NCV manifold and its per-gene sums are the full
+    // colours' (the fast colours draw no NCV manifold, as in a monolith run).
+    const std::string opts =
+        " -m 5 -s 4 --iters 15 -t 1 --n-clusters 2 --chunk-size 5000 -p --ncv-method full";
+    const std::string out = tmp.file("out");
+    const std::string scratch = tmp.file("scratch");
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " --chunk-scratch '" + scratch +
+                               "' --keep-scratch -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const fs::path o(out);
+    const std::string html = read_text_file(o / "report.html");
+    EXPECT_FALSE(fs::exists(o / "dataset_report.html"));
+    EXPECT_FALSE(fs::exists(o / "segmentation_report.html"));
+    EXPECT_NE(html.find("id=\"split\""), std::string::npos);
+    EXPECT_NE(html.find("Tissue pieces and chunks"), std::string::npos);
+    EXPECT_NE(html.find("data:image/png;base64,"), std::string::npos);
+    EXPECT_NE(html.find("Report sample"), std::string::npos);
+    // The ui-v2 layout: one page with the three tabs and their sections.
+    for (const char* tab : {"tab-stats", "tab-dataset", "tab-qc"}) {
+        EXPECT_NE(html.find(std::string("id=\"") + tab + "\""), std::string::npos) << tab;
+    }
+    for (const char* section : {"ds-summary", "ds-overview", "ds-insets", "ds-artifacts",
+                                "ds-genes", "ds-structure", "qc-maps", "qc-dist", "qc-conv",
+                                "qc-manifold"}) {
+        EXPECT_NE(html.find(std::string("id=\"") + section + "\""), std::string::npos) << section;
+    }
+    EXPECT_EQ(html.find("no data"), std::string::npos);
+    // The outlines come from the chunks' sidecars, not a whole-piece GeoJSON.
+    EXPECT_NE(html.find("<path d="), std::string::npos);
+    // The convergence chart plots the stop statistic of this build: a true
+    // log axis, the 0.1 % line and the last 21 iterations.
+    const std::size_t conv = html.find("data-fig=\"qc-convergence\"");
+    ASSERT_NE(conv, std::string::npos);
+    const std::string conv_html = html.substr(conv, 20000);
+    EXPECT_NE(conv_html.find("0.1 %"), std::string::npos);
+    EXPECT_NE(conv_html.find("21"), std::string::npos);
+    EXPECT_NE(conv_html.find("data-chart"), std::string::npos);
+    // The gene manifold covers every gene with molecules, across all chunks.
+    const nlohmann::json mf = manifold_payload(html);
+    ASSERT_FALSE(mf.is_null());
+    ASSERT_EQ(mf.at("m").get<int>(), 4);  // G1..G4, none dropped at a boundary
+    ASSERT_EQ(mf.at("q").size(), mf.at("m").get<std::size_t>());
+    std::int64_t in_manifold = 0;
+    for (const auto& q : mf.at("q")) in_manifold += q.get<std::int64_t>();
+    // The summaries, traces and NCV gene sums of every chunk were left next
+    // to the scratch results, and the report's molecule total is exact.
+    const nlohmann::json chunks =
+        nlohmann::json::parse(read_text_file(fs::path(scratch) / "chunks.json"));
+    const auto& list = chunks.at("chunks");
+    ASSERT_GE(list.size(), 2u);
+    std::int64_t total_core = 0;
+    for (const auto& c : list) total_core += c.at("core_rows").get<std::int64_t>();
+    EXPECT_EQ(in_manifold, total_core);
+    int reports = 0, traces = 0, sums = 0, outlines = 0;
+    for (const auto& entry : fs::directory_iterator(scratch)) {
+        if (entry.path().extension() == ".report") ++reports;
+        if (entry.path().extension() == ".conv") ++traces;
+        if (entry.path().extension() == ".ncs") ++sums;
+    }
+    for (const auto& entry : fs::directory_iterator(fs::path(scratch) / "final")) {
+        if (entry.path().extension() == ".outline") ++outlines;
+    }
+    EXPECT_EQ(reports, static_cast<int>(list.size()));
+    EXPECT_EQ(traces, static_cast<int>(list.size()));
+    EXPECT_EQ(sums, static_cast<int>(list.size()));
+    EXPECT_EQ(outlines, static_cast<int>(list.size()));
+    EXPECT_NE(html.find(" (" + std::to_string(total_core) + ")<"), std::string::npos);
+}
+
+TEST(ChunkReportCli, TwoPiecesWriteOneReportForTheWholeRun) {
+    TempDir tmp("chunk_report_two_pieces");
+    const std::string f = write_two_blobs(tmp, "two.csv");
+    const std::string opts =
+        " -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 --chunk-size 3000 --component-gap 50 -p"
+        " --ncv-method full";
+    const std::string out = tmp.file("out");
+    const std::string scratch = tmp.file("scratch");
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " --chunk-scratch '" + scratch +
+                               "' --keep-scratch -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const fs::path o(out);
+    for (int component = 1; component <= 2; ++component) {
+        EXPECT_TRUE(fs::exists(o / "components" / std::to_string(component) /
+                               "segmentation_cell_stats.csv"));
+    }
+    const std::string html = read_text_file(o / "report.html");
+    // One report for the whole run, covering both pieces and their chunks.
+    const std::size_t split = html.find("id=\"split\"");
+    ASSERT_NE(split, std::string::npos);
+    EXPECT_NE(html.find("<td><b>1</b></td>", split), std::string::npos);
+    EXPECT_NE(html.find("<td><b>2</b></td>", split), std::string::npos);
+    EXPECT_NE(html.find("Tissue pieces and chunks"), std::string::npos);
+    // Every chunk of both pieces left a summary and a trace, and the report's
+    // total is the whole run's core-molecule count.
+    const nlohmann::json chunks =
+        nlohmann::json::parse(read_text_file(fs::path(scratch) / "chunks.json"));
+    const auto& list = chunks.at("chunks");
+    ASSERT_GE(list.size(), 4u);
+    std::int64_t total_core = 0;
+    for (const auto& c : list) total_core += c.at("core_rows").get<std::int64_t>();
+    int reports = 0;
+    for (const auto& entry : fs::directory_iterator(scratch)) {
+        if (entry.path().extension() == ".report") ++reports;
+    }
+    EXPECT_EQ(reports, static_cast<int>(list.size()));
+    EXPECT_NE(html.find(" (" + std::to_string(total_core) + ")<"), std::string::npos);
+    // The cell table holds both pieces' cells (their ids are offset).
+    EXPECT_NE(html.find("Cell statistics</td><td>"), std::string::npos);
+    // The gene manifold of the first piece is drawn (the report has one).
+    EXPECT_FALSE(manifold_payload(html).is_null());
+}
+
+}  // namespace

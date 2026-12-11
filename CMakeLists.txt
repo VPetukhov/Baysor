@@ -241,6 +241,13 @@ add_library(baysor_lib
 
     # Data loading
     src/data_loading/atera.cpp
+    src/data_loading/chunk_fits.cpp
+    src/data_loading/chunk_ncv.cpp
+    src/data_loading/chunk_runner.cpp
+    src/data_loading/chunk_stitch.cpp
+    src/data_loading/chunk_outputs.cpp
+    src/data_loading/chunks.cpp
+    src/data_loading/components.cpp
     src/data_loading/crop.cpp
     src/data_loading/data.cpp
     src/data_loading/platform.cpp
@@ -261,8 +268,10 @@ add_library(baysor_lib
     # Processing - data_processing
     src/processing/data_processing/triangulation.cpp
     src/processing/data_processing/initialization.cpp
+    src/processing/data_processing/global_params.cpp
     src/processing/data_processing/molecule_order.cpp
     src/processing/data_processing/neighborhood_composition.cpp
+    src/processing/data_processing/noise_blocks.cpp
     src/processing/data_processing/noise_estimation.cpp
     src/processing/data_processing/boundary_estimation.cpp
     # Processing - bmm_algorithm
@@ -284,6 +293,8 @@ add_library(baysor_lib
     src/reporting/ncv_fast.cpp
     src/reporting/gene_structure.cpp
     src/reporting/output.cpp
+    src/reporting/output_stage.cpp
+    src/reporting/component_merge.cpp
     src/reporting/qc_flags.cpp
     src/reporting/report_image.cpp
     src/reporting/report_raster.cpp
@@ -291,8 +302,11 @@ add_library(baysor_lib
     src/reporting/stain_image.cpp
     src/reporting/svg_charts.cpp
     src/reporting/report_html.cpp
+    src/reporting/components_report.cpp
+    src/reporting/chunk_report.cpp
     src/reporting/reports.cpp
     src/reporting/dataset_report.cpp
+    src/reporting/gene_manifold.cpp
     src/reporting/segmentation_report.cpp
 )
 

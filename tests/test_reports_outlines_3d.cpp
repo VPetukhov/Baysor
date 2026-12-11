@@ -118,10 +118,10 @@ TEST(ReportOutlines3d, ReportIgnoresStoredPolygonsFor3dData) {
     const auto out = baysor::generate_reports(in, /*with_segmentation_report=*/false);
 
     // The recomputed outlines lie in the data, so the insets carry a path.
-    EXPECT_NE(out.dataset_html.find("svg class=\"poly\""), std::string::npos);
+    EXPECT_NE(out.html.find("svg class=\"poly\""), std::string::npos);
     // ... and the stored polygons at x/y ~ 1000 are not drawn (their pixel
     // coordinates are far outside every 96 px inset).
-    EXPECT_EQ(out.dataset_html.find("M999"), std::string::npos);
+    EXPECT_EQ(out.html.find("M999"), std::string::npos);
 }
 
 // The 3D report draws the same outlines as a 2D report of the same projected
@@ -156,8 +156,8 @@ TEST(ReportOutlines3d, ReportOutlinesMatchA2dReport) {
         }
         return paths;
     };
-    const auto p3 = svg_paths(three.dataset_html);
-    const auto p2 = svg_paths(two.dataset_html);
+    const auto p3 = svg_paths(three.html);
+    const auto p2 = svg_paths(two.html);
     ASSERT_FALSE(p3.empty());
     ASSERT_EQ(p3.size(), p2.size());
     EXPECT_EQ(p3, p2);
@@ -173,7 +173,7 @@ TEST(ReportOutlines3d, ReportComputesOutlinesWithoutStoredPolygons) {
     in.settings.inset_px = 96;
     in.settings.inset_target_molecules = 100;
     const auto out = baysor::generate_reports(in, /*with_segmentation_report=*/false);
-    EXPECT_NE(out.dataset_html.find("svg class=\"poly\""), std::string::npos);
+    EXPECT_NE(out.html.find("svg class=\"poly\""), std::string::npos);
 }
 
 // 2D data keeps using the polygons the run already wrote.
@@ -193,5 +193,5 @@ TEST(ReportOutlines3d, ReportKeepsStoredPolygonsFor2dData) {
     in.settings.inset_px = 96;
     in.settings.inset_target_molecules = 100;
     const auto out = baysor::generate_reports(in, /*with_segmentation_report=*/false);
-    EXPECT_EQ(out.dataset_html.find("svg class=\"poly\""), std::string::npos);
+    EXPECT_EQ(out.html.find("svg class=\"poly\""), std::string::npos);
 }

@@ -61,6 +61,18 @@ struct Context {
     double inset_side = 100.0;    ///< um
     int inset_radius = 1;         ///< molecule disc radius in insets, px
 
+    /// A chunked report holds a sample: one row stands for this many real
+    /// molecules. 1 for a monolith or a one-chunk piece.
+    double molecule_weight = 1.0;
+    std::int64_t total_molecules = 0;  ///< exact core molecules of the run
+
+    /// The inset windows' complete molecules, when `d` is a sample (see
+    /// `ReportInputs::inset_molecule_loader`); null for a monolith or a
+    /// one-chunk piece, whose `d` already holds every molecule. The overview,
+    /// maps and charts always use `d` and `index`; only the insets use these.
+    const InsetMolecules* inset_molecules = nullptr;
+    SpatialIndex inset_index;
+
     RasterWindow overview;
     int overview_radius = 1;
 
@@ -132,18 +144,58 @@ std::vector<Inset> plan_dataset_insets(const Context& c, int n);
 /// Load all stain windows (one pass per image, images in parallel).
 void load_stains(Context& c);
 
-/// Composition summary of a window: enriched genes etc. (escaped HTML).
-std::string window_composition_note(const Context& c, const RasterWindow& w);
+/// Recompute the insets' captions from the complete window molecules
+/// (`c.inset_molecules`), after `plan_dataset_insets` picked the windows from
+/// the sample. A no-op without complete rows.
+void refresh_inset_details(const Context& c, std::vector<Inset>& insets);
+
+/// Composition summary of a window: enriched genes etc. (escaped HTML). With
+/// `stats` (the complete window rows) the molecule, noise and cluster counts
+/// are exact and not scaled by the report weight.
+std::string window_composition_note(const Context& c, const RasterWindow& w,
+                                    const InsetWindowStats* stats = nullptr);
 
 // --- report_html.cpp ------------------------------------------------------
 
 std::string page_head(const std::string& title);
 std::string page_tail();
-std::string nav(const std::vector<std::pair<std::string, std::string>>& items);  // id, label
+/// Open-by-default section (or subsection); caller appends </details>.
+std::string section_start(const std::string& id, const std::string& title, bool subsection = false);
+
+/// Intern identical image payloads in the assembled page, without changing renderers.
+std::string share_images(const std::string& html);
 std::string esc(const std::string& s);
+
+/// Integer with thousands separators ("17,648"), for the cell counts of the
+/// summaries (format_number() is too compact for a count that must be checked
+/// against a CSV).
+std::string count_text(long long v);
 
 /// Key/value summary table.
 std::string kv_table(const std::vector<std::pair<std::string, std::string>>& rows);
+
+/// Standard "How to read" paragraph of a figure: at most three short
+/// sentences in the same pattern everywhere (what one mark, pixel, line or bar
+/// is; what a good result looks like; what a bad pattern means and what to
+/// check). Everything else - definitions, bandwidths, thresholds, numbers of
+/// this run, orientation, how windows are chosen - goes into the note below.
+std::string how_to_read(const std::string& text);
+
+/// Wrap one figure, or a set of figures drawn together (a grid of histograms,
+/// a map viewer with its chips, an inset gallery), in the standard figure
+/// block: `<div class="fig" data-fig="id">` with the "How to read" paragraph
+/// first, then the optional grey note with the facts of the figure and the
+/// optional one-line controls hint, then the figure itself. Every figure
+/// container of the reports lives in one of these blocks, which is what the
+/// Reports test checks.
+std::string figure_block(const std::string& id, const std::string& howto, const std::string& body,
+                         const std::string& note = "", const std::string& controls = "");
+
+/// Shift an inset window inward so that it stays inside `b` (the molecule
+/// bounding box); a window larger than `b` is centred on it. A spot near the
+/// data edge otherwise gets a window that reaches outside the data and outside
+/// the viewer stage.
+RasterWindow clamp_window(const RasterWindow& w, const BBox& b);
 
 struct Warning {
     int level = 1;  ///< 1 = warning, 2 = problem
@@ -162,6 +214,9 @@ std::string folded_summary(const std::string& id, const std::string& table_html,
 std::string layer_controls(const Context& c, const std::string& scope, const std::string& prefix,
                            const std::vector<std::pair<std::string, std::string>>& mol_modes,
                            bool polygons);
+
+/// The "cell outlines" checkbox of a whole-tissue view (group "poly").
+std::string outline_toggle(bool on);
 
 /// Stacked layers of one inset (stains, molecule layers, polygons); the
 /// first molecule layer is visible initially.
@@ -190,9 +245,9 @@ std::string overview_viewer(const Context& c, const std::string& id, const Raste
 /// Map section: a pan/zoom viewer of the layers (tiled, lazily decoded
 /// palette PNGs; tap or hover reads the value and its support back from the
 /// image), radio chips to switch layers, and a grid of tappable thumbnails.
+/// `polys` (optional) adds the cell outlines as one raster layer.
 std::string map_viewer(const std::string& id, const RasterWindow& win, const std::vector<MapLayer>& layers,
-                       const std::vector<SupportLayer>& supports, const std::vector<Inset>& insets,
-                       const std::string& inset_id_prefix, int tile_px);
+                       const std::vector<SupportLayer>& supports, int tile_px, const PolygonSet* polys = nullptr);
 
 /// Read-out helpers shared by the overview and the map viewer.
 std::string map_palettes_script();
@@ -208,10 +263,23 @@ std::vector<std::pair<RasterWindow, std::string>> render_overview_tiles(const Co
 
 // --- dataset_report.cpp / segmentation_report.cpp ---------------------------
 
-std::string dataset_report_html(Context& c, const std::vector<Inset>& insets);
+/// Rendered sections, assembled into a single page by generate_reports().
+struct ReportSections {
+    std::vector<std::pair<std::string, std::string>> rows;
+    std::vector<Warning> warnings;
+    std::string overview, artifacts, confidence, clusters, genes;
+    std::string maps, distributions, convergence, manifold;
+};
+ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& insets);
 
 /// SVG of the noise-model histogram with the fitted components ("" without data).
 std::string noise_model_chart(const Context& c);
+
+/// Interactive one-dot-per-gene manifold of the NCV embedding ("" without a
+/// report embedding). One canvas with NCV/cluster colouring, hover/tap
+/// tooltips, wheel/pinch zoom, drag-pan and reset; data stay in a compact
+/// inline JSON payload.
+std::string gene_manifold_figure(const Context& c);
 
 struct QcMap {
     std::string name, title, caption;
@@ -220,16 +288,14 @@ struct QcMap {
     bool cell_level = false;
     std::vector<float> value;
     std::vector<uint8_t> state;  ///< MapState per pixel
-    std::vector<float> n_eff;    ///< own support when it differs from the shared one
     double lo = 0.0, hi = 1.0;
 };
 struct QcPlan {
     std::vector<QcMap> maps;
     std::vector<float> cell_n_eff;    ///< all cells used for the cell maps
     std::vector<int> dominant;        ///< dominant cluster per pixel (-1 none), empty without clusters
-    std::vector<Inset> insets;
 };
 QcPlan plan_segmentation_report(const Context& c);
-std::string segmentation_report_html(Context& c, const QcPlan& plan);
+ReportSections segmentation_report_sections(Context& c, const QcPlan& plan);
 
 } // namespace baysor::report

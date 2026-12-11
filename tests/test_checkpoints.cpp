@@ -120,7 +120,7 @@ TEST(CheckpointIo, TruncatedAndCorruptedFilesAreRejected) {
 }
 
 // The format version guards changes to the payload and stored parameters.
-// Version 5 removes the legacy stopping parameter. Older versions are refused with
+// Version 6 stores the quantile-stop trace. Older versions are refused with
 // the clear version message instead of a misread or an end-marker error.
 TEST(CheckpointIo, UnknownFormatVersionIsRefused) {
     TempDir tmp("ckpt_version");
@@ -133,8 +133,8 @@ TEST(CheckpointIo, UnknownFormatVersionIsRefused) {
     std::string bytes = read_text_file(path);
     ASSERT_GE(bytes.size(), 12u);
     // The version is a little-endian uint32 right after the 8-byte magic.
-    EXPECT_EQ(static_cast<unsigned char>(bytes[8]), 5u);
-    bytes[8] = static_cast<char>(4);
+    EXPECT_EQ(static_cast<unsigned char>(bytes[8]), 6u);
+    bytes[8] = static_cast<char>(5);
     bytes[9] = bytes[10] = bytes[11] = 0;
     const std::string older = tmp.file("older.bin");
     std::ofstream(older, std::ios::binary).write(bytes.data(), bytes.size());
@@ -142,7 +142,7 @@ TEST(CheckpointIo, UnknownFormatVersionIsRefused) {
         baysor::CompressedReader r(older);
         FAIL() << "expected a format-version refusal";
     } catch (const baysor::CheckpointFormatError& e) {
-        EXPECT_NE(std::string(e.what()).find("format version 4 is not supported"), std::string::npos)
+        EXPECT_NE(std::string(e.what()).find("format version 5 is not supported"), std::string::npos)
             << e.what();
     }
 }
@@ -633,8 +633,17 @@ TEST(BmmCheckpoint, SegmentationResultAndClusteringRoundTrip) {
     s.stability.iters_cap = 500;
     std::optional<baysor::ClusteringResult> cl = baysor::ClusteringResult{};
     cl->assignment = {1, 2, 1, 2, 2};
+    cl->exprs = Eigen::MatrixXd(2, 3);
+    cl->exprs << 0.7, 0.2, 0.1,
+                 0.1, 0.3, 0.6;
     cl->diffs = {0.5, 0.1};
     cl->change_fracs = {0.9, 0.2};
+    cl->above_tol_fracs = {0.08, 0.0004};
+    cl->stop_tolerance = 0.01;
+    cl->stop_window = 21;
+    cl->converged = true;
+    cl->stop_iteration = 2;
+    cl->stopped_at_max_iters = false;
     {
         baysor::CompressedWriter w(tmp.file("s.bin"), "{}");
         baysor::write_clustering_section(w, cl);
@@ -647,8 +656,17 @@ TEST(BmmCheckpoint, SegmentationResultAndClusteringRoundTrip) {
     r.expect_end();
     ASSERT_TRUE(cl2.has_value());
     EXPECT_EQ(cl2->assignment, cl->assignment);
+    ASSERT_EQ(cl2->exprs.rows(), cl->exprs.rows());
+    ASSERT_EQ(cl2->exprs.cols(), cl->exprs.cols());
+    EXPECT_TRUE(cl2->exprs.isApprox(cl->exprs));
     EXPECT_EQ(cl2->diffs, cl->diffs);
     EXPECT_EQ(cl2->change_fracs, cl->change_fracs);
+    EXPECT_EQ(cl2->above_tol_fracs, cl->above_tol_fracs);
+    EXPECT_DOUBLE_EQ(cl2->stop_tolerance, cl->stop_tolerance);
+    EXPECT_EQ(cl2->stop_window, cl->stop_window);
+    EXPECT_EQ(cl2->converged, cl->converged);
+    EXPECT_EQ(cl2->stop_iteration, cl->stop_iteration);
+    EXPECT_EQ(cl2->stopped_at_max_iters, cl->stopped_at_max_iters);
     EXPECT_EQ(s2.assignment, s.assignment);
     EXPECT_EQ(s2.assignment_confidence, s.assignment_confidence);
     EXPECT_EQ(s2.cluster_per_cell, s.cluster_per_cell);
@@ -1072,6 +1090,79 @@ TEST(CliCheckpoints, ResumeRefusesChangedParametersOrInput) {
     expect_same_outputs(out, tmp.path / "new");
 }
 
+// Output-only options cannot change the segmentation: resuming after such a
+// change keeps the checkpoint, redoes only the outputs and gives the same
+// segmentation. A change of a segmentation parameter is still refused.
+TEST(CliCheckpoints, ResumeAfterAnOutputOnlyChange) {
+    TempDir tmp("cli_ckpt_outputs");
+    const auto csv = write_molecules_csv(tmp, "mols.csv", 40);
+    const auto compact = tmp.write("compact.toml", "[plotting]\npolygon_style = \"compact\"\n");
+    const auto smooth = tmp.write("smooth.toml",
+                                  "[plotting]\npolygon_style = \"smooth\"\nmax_z_slices = 3\n"
+                                  "min_pixels_per_cell = 20\nmax_plot_size = 700\n");
+    const std::string base = "run '" + csv + "' :cell_id --prior-segmentation-confidence 0.5 -m 10 -s 3"
+                             " --n-clusters 2 --count-matrix-format tsv --iters 60 -t 2 -p";
+    const fs::path out = tmp.path / "out";
+    const auto first = baysor_cli(tmp, base + " -c '" + compact + "' --keep-checkpoints -o '" +
+                                           out.string() + "'");
+    ASSERT_EQ(first.exit_code, 0) << first.out;
+    ASSERT_TRUE(fs::exists(out / "checkpoint" / "checkpoint.bin"));
+    const std::string seg = read_text_file(out / "segmentation.csv");
+    const std::string stats = read_text_file(out / "segmentation_cell_stats.csv");
+    ASSERT_FALSE(seg.empty());
+
+    // Only [plotting] differs (plus --polygon-format, an output option that is
+    // not part of the parameter dump): the checkpoint is reused.
+    const auto resumed = baysor_cli(tmp, base + " -c '" + smooth + "' --polygon-format GeometryCollection"
+                                            " --resume -o '" + out.string() + "'");
+    ASSERT_EQ(resumed.exit_code, 0) << resumed.out;
+    EXPECT_NE(resumed.out.find("Output options changed ("), std::string::npos) << resumed.out;
+    EXPECT_NE(resumed.out.find("plotting.polygon_style = \"compact\" in the checkpoint, \"smooth\" now"),
+              std::string::npos) << resumed.out;
+    EXPECT_NE(resumed.out.find("plotting.max_z_slices = 10 in the checkpoint, 3 now"), std::string::npos) << resumed.out;
+    EXPECT_NE(resumed.out.find("Segmentation restored from the checkpoint"), std::string::npos) << resumed.out;
+    EXPECT_EQ(resumed.out.find("Running segmentation ("), std::string::npos) << resumed.out;
+    // The segmentation is untouched, the outputs are new.
+    EXPECT_EQ(read_text_file(out / "segmentation.csv"), seg);
+    EXPECT_EQ(read_text_file(out / "segmentation_cell_stats.csv"), stats);
+    const std::string polygons = read_text_file(out / "segmentation_polygons_2d.json");
+    EXPECT_NE(polygons.find("\"GeometryCollection\""), std::string::npos);
+    // The optional stages after the segmentation ran again (with -p).
+    EXPECT_NE(resumed.out.find("Computing neighborhood composition colors"), std::string::npos) << resumed.out;
+    EXPECT_NE(resumed.out.find("HTML report generated"), std::string::npos) << resumed.out;
+    // The resumed run consumed the checkpoint unless it is kept.
+    EXPECT_FALSE(fs::exists(out / "checkpoint"));
+
+    // A segmentation parameter still refuses the resume and keeps the file.
+    const auto kept = baysor_cli(tmp, base + " -c '" + compact + "' --keep-checkpoints -o '" +
+                                          (tmp.path / "out2").string() + "'");
+    ASSERT_EQ(kept.exit_code, 0) << kept.out;
+    const auto refused = baysor_cli(tmp, "run '" + csv + "' :cell_id --prior-segmentation-confidence 0.5"
+                                           " -m 10 -s 3.5 --n-clusters 2 --count-matrix-format tsv --iters 60"
+                                           " -t 2 -p -c '" + smooth + "' --resume -o '" +
+                                           (tmp.path / "out2").string() + "'");
+    EXPECT_EQ(refused.exit_code, 1) << refused.out;
+    EXPECT_NE(refused.out.find("Cannot resume from the checkpoint"), std::string::npos) << refused.out;
+    EXPECT_NE(refused.out.find("segmentation.scale = 3 in the checkpoint, 3.5 now"), std::string::npos)
+        << refused.out;
+    EXPECT_TRUE(fs::exists(tmp.path / "out2" / "checkpoint" / "checkpoint.bin"));
+
+    // Also at a mid-iteration checkpoint: the remaining iterations run and the
+    // outputs are written with the new style.
+    const fs::path out3 = tmp.path / "out3";
+    const auto interrupted = baysor_cli(tmp, base + " -c '" + compact + "' -o '" + out3.string() + "'",
+                                        "BAYSOR_TEST_INTERRUPT_AT=bmm:10");
+    ASSERT_EQ(interrupted.exit_code, 143) << interrupted.out;
+    const auto mid = baysor_cli(tmp, base + " -c '" + smooth + "' --resume -o '" + out3.string() + "'");
+    ASSERT_EQ(mid.exit_code, 0) << mid.out;
+    EXPECT_NE(mid.out.find("continuing with iteration 11"), std::string::npos) << mid.out;
+    EXPECT_NE(mid.out.find("Output options changed ("), std::string::npos) << mid.out;
+    EXPECT_EQ(read_text_file(out3 / "segmentation.csv"), seg);
+    EXPECT_EQ(read_text_file(out3 / "segmentation_cell_stats.csv"), stats);
+    EXPECT_NE(read_text_file(out3 / "segmentation_polygons_2d.json").find("\"FeatureCollection\""),
+              std::string::npos);
+}
+
 TEST(CliCheckpoints, InterruptWithoutCheckpoints) {
     TempDir tmp("cli_ckpt_nockpt");
     const auto csv = write_molecules_csv(tmp, "mols.csv", 40);
@@ -1141,7 +1232,7 @@ TEST(CliCheckpoints, OptionalStageFailuresKeepTheCoreOutputs) {
         {"ncv", "Error during neighborhood composition colors: simulated failure", ""},
         {"ncv:oom", "Out of memory during neighborhood composition colors", ""},
         {"polygons", "Error during cell polygons: simulated failure", "segmentation_polygons_2d.json"},
-        {"report", "Error during the HTML reports: simulated failure", "segmentation_report.html"},
+        {"report", "Error during the HTML report: simulated failure", "report.html"},
     };
     int i = 0;
     for (const auto& f : failures) {

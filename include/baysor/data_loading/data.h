@@ -53,6 +53,11 @@ struct MoleculeData {
     // --- Source-side transcript metadata (preserved when present, e.g. Xenium) ---
     std::vector<std::uint64_t> source_transcript_id;
 
+    /// 1-based data row of every molecule in the input table, filled only with
+    /// MoleculeInputOptions::record_input_rows or by a chunk store. Empty
+    /// otherwise.
+    std::vector<std::int64_t> input_row;
+
     // --- Extra string columns from input (preserved for output) ---
     // Column name -> values. Only populated if the input had extra columns we want to keep.
     // Omitted for now; can add later if needed.
@@ -87,6 +92,10 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+/// The prior label of an Atera packed cell id: the decimal spelling of the
+/// signed 64-bit id (adjacent ids above 2^53 stay distinct).
+std::string atera_cell_label(std::uint64_t id);
+
 /// Internal: read a tabular file (CSV or Parquet) into raw column vectors.
 /// Returns columns as named vectors. Detects format by file extension.
 struct RawTableData {
@@ -117,6 +126,21 @@ std::vector<std::string> read_string_column(const std::string& path, const std::
 // Cheap passes over the input (resource estimate, --dry-run, --crop auto)
 // ============================================================================
 
+/// Extra columns of a scan (`scan_dataset`). The chunk store and the chunk
+/// tables scan the input with a prior column and the transcript id; the cheap
+/// --dry-run/crop scan asks for neither.
+struct ScanColumns {
+    bool prior = false;
+    std::string prior_column;
+    std::string prior_fov_column;
+    std::string prior_unassigned_label = "0";
+    bool transcript_id = false;
+    /// The extra numeric columns the loader preserves when present.
+    bool confidence = false;
+    bool cluster = false;
+    bool nuclei_probs = false;
+};
+
 /// One row of the cheap scan. `gene` points into the Arrow batch that is alive
 /// only during the callback.
 struct ScannedRow {
@@ -127,6 +151,24 @@ struct ScannedRow {
     bool has_z = false;
     bool has_qv = false;
     std::string gene;
+    /// 1-based data row of the input table (the loader's validation numbering).
+    std::int64_t row = 0;
+    /// A column prior, combined with its FOV column when one is configured.
+    std::string prior;
+    bool has_prior = false;
+    /// Atera's native prior: the packed cell id (0/unassigned handled by the
+    /// caller; `has_prior_id` distinguishes a real id from an absent column).
+    bool has_prior_id = false;
+    std::uint64_t prior_id = 0;
+    /// A numeric transcript id column (or Atera's stored id).
+    bool has_transcript_id = false;
+    std::uint64_t transcript_id = 0;
+    bool has_confidence = false;
+    double confidence = 0;
+    bool has_cluster = false;
+    int cluster = 0;
+    bool has_nuclei_probs = false;
+    double nuclei_probs = 0;
 };
 
 /// Stream x, y, z (when present), gene and qv (only when a quality filter is
@@ -142,7 +184,8 @@ struct ScannedRow {
 /// the Parquet footer, or counted while streaming a CSV).
 void scan_dataset(const std::string& path, const MoleculeInputOptions& opts,
                   const std::function<void(const ScannedRow&)>& callback,
-                  std::int64_t* rows_out = nullptr);
+                  std::int64_t* rows_out = nullptr,
+                  const ScanColumns& columns = ScanColumns{});
 
 /// Post-filter dataset size, used by `--dry-run` and the resource estimate.
 struct DatasetSummary {
@@ -157,6 +200,16 @@ struct DatasetSummary {
 /// the molecules in memory. For Parquet the row count comes from the file
 /// footer and only the columns needed for the active filters are decoded.
 DatasetSummary summarize_dataset(const std::string& path, const MoleculeInputOptions& opts);
+
+/// Predicate for --exclude-genes (comma-separated names with * and ?
+/// wildcards): true for the genes `load_molecules` drops.
+std::function<bool(const std::string&)> gene_exclusion_predicate(const std::string& exclude_genes);
+
+/// Hand the memory the input readers freed back to the system: Arrow's
+/// default pool (jemalloc) keeps freed reader buffers, about 0.5 GB after a
+/// pass over a 32 M-molecule Parquet file, and a split run reads its input
+/// once per component before segmenting it.
+void release_reader_memory();
 
 /// Read a numeric column from a CSV or Parquet file by name.
 std::vector<double> read_double_column(const std::string& path, const std::string& col_name);

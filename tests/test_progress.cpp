@@ -78,6 +78,30 @@ TEST(Progress, GuardSinkForwardsLogMessages) {
         << capture->data();
 }
 
+// The stdout sink carries info and below only: warnings and errors are
+// written by the stderr sink, so a terminal shows every message once. Without
+// this filter each error was printed twice (once per stream).
+TEST(Progress, MaxLevelSinkKeepsWarningsOffTheStdoutSink) {
+    auto capture = std::make_shared<baysor_test::CapturingSink>();
+    auto filtered = baysor::progress::max_level_sink(capture, spdlog::level::info);
+    auto logger = std::make_shared<spdlog::logger>("progress-level-test", filtered);
+    logger->set_level(spdlog::level::trace);
+
+    logger->info("an info line");
+    logger->warn("a warning");
+    logger->error("an error");
+    logger->debug("a debug line");
+    logger->flush();
+
+    EXPECT_NE(capture->data().find("an info line"), std::string::npos) << capture->data();
+    EXPECT_NE(capture->data().find("a debug line"), std::string::npos) << capture->data();
+    EXPECT_EQ(capture->data().find("a warning"), std::string::npos) << capture->data();
+    EXPECT_EQ(capture->data().find("an error"), std::string::npos) << capture->data();
+    // Exactly one occurrence of the info line: nothing is duplicated.
+    EXPECT_EQ(capture->data().find("an info line", capture->data().find("an info line") + 1),
+              std::string::npos);
+}
+
 // A bar must be usable and destructible regardless of whether the test
 // process has a terminal on stderr (interactive) or not.
 TEST(Progress, BarLifecycleDoesNotThrow) {

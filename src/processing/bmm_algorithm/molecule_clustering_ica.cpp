@@ -4,6 +4,7 @@
 // irlba templates do not change how the EM loop is compiled.
 
 #include "baysor/processing/bmm_algorithm/molecule_clustering.h"
+#include "baysor/processing/bmm_algorithm/gene_pair_matrix.h"
 #include "baysor/reporting/color_utils.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
@@ -231,30 +232,37 @@ IcaWhitening ica_whitening_truncated(const SpMat& X, int k) {
 }
 
 template<class IdxT>
-SpMat sparse_gene_spatial_cor(
+Eigen::SparseMatrix<double> sparse_gene_pair_weights(
     const std::vector<int>& genes,
     const std::vector<double>& confidence,
     const MoleculeGraph<IdxT>& adj_list,
-    double confidence_threshold
+    const std::vector<std::uint8_t>* core,
+    double confidence_threshold,
+    int n_genes_arg
 ) {
     const std::int64_t n = static_cast<std::int64_t>(genes.size());
-    const int n_genes = *std::max_element(genes.begin(), genes.end());
+    const int n_genes = n_genes_arg > 0
+        ? n_genes_arg : *std::max_element(genes.begin(), genes.end());
 
-    // Molecules above the confidence threshold, grouped by gene in molecule order.
+    // Source molecules above the confidence threshold, grouped by gene in
+    // molecule order. With `core` only core sources are used.
     auto skipped = [&](std::int64_t i) {
         return confidence[static_cast<std::size_t>(i)] < confidence_threshold ||
                genes[static_cast<std::size_t>(i)] <= 0;
     };
+    auto source_skipped = [&](std::int64_t i) {
+        return skipped(i) || (core != nullptr && !(*core)[static_cast<std::size_t>(i)]);
+    };
     std::vector<std::int64_t> gene_offsets(static_cast<std::size_t>(n_genes) + 1, 0);
     for (std::int64_t gi = 0; gi < n; ++gi) {
-        if (!skipped(gi)) ++gene_offsets[static_cast<std::size_t>(genes[gi])];
+        if (!source_skipped(gi)) ++gene_offsets[static_cast<std::size_t>(genes[gi])];
     }
     std::partial_sum(gene_offsets.begin(), gene_offsets.end(), gene_offsets.begin());
     std::vector<IdxT> mols_by_gene(static_cast<std::size_t>(gene_offsets.back()));
     {
         std::vector<std::int64_t> next(gene_offsets.begin(), gene_offsets.end() - 1);
         for (std::int64_t gi = 0; gi < n; ++gi) {
-            if (!skipped(gi)) {
+            if (!source_skipped(gi)) {
                 mols_by_gene[static_cast<std::size_t>(next[genes[gi] - 1]++)] = static_cast<IdxT>(gi);
             }
         }
@@ -311,21 +319,47 @@ SpMat sparse_gene_spatial_cor(
             std::vector<double>().swap(row_vals[g2]);
         }
     }
-    SpMat x = x_t.transpose();
+    return x_t.transpose();
+}
 
-    // Normalise by sqrt(sum_weight[r] * sum_weight[c]), sum_weight = row sum +
-    // column sum, floored at 0.1 as in the dense builder (zeros stay zero).
+std::vector<double> sparse_gene_pair_sum_weight(const Eigen::SparseMatrix<double>& matrix) {
+    const int n_genes = static_cast<int>(matrix.rows());
+    std::vector<double> row_sum(n_genes, 0.0);
+    std::vector<double> col_sum(n_genes, 0.0);
+    for (int g = 0; g < n_genes; ++g) {
+        for (SpMat::InnerIterator it(matrix, g); it; ++it) {
+            col_sum[static_cast<std::size_t>(g)] += it.value();
+            row_sum[static_cast<std::size_t>(it.row())] += it.value();
+        }
+    }
     std::vector<double> sum_weight(n_genes, 0.0);
-    parallel_for(0, n_genes, 64, [&](int g) {
-        double row_sum = 0.0, col_sum = 0.0;
-        for (SpMat::InnerIterator it(x_t, g); it; ++it) row_sum += it.value();
-        for (SpMat::InnerIterator it(x, g); it; ++it) col_sum += it.value();
-        sum_weight[g] = row_sum + col_sum;
-    });
+    for (int g = 0; g < n_genes; ++g)
+        sum_weight[static_cast<std::size_t>(g)] =
+            row_sum[static_cast<std::size_t>(g)] + col_sum[static_cast<std::size_t>(g)];
+    return sum_weight;
+}
+
+void normalize_gene_pair_weights(Eigen::SparseMatrix<double>* matrix,
+                                 const std::vector<double>& sum_weight) {
+    const int n_genes = static_cast<int>(matrix->cols());
     parallel_for(0, n_genes, 64, [&](int c) {
-        for (SpMat::InnerIterator it(x, c); it; ++it)
-            it.valueRef() /= std::max(std::sqrt(sum_weight[it.row()] * sum_weight[c]), 0.1);
+        for (SpMat::InnerIterator it(*matrix, c); it; ++it)
+            it.valueRef() /= std::max(std::sqrt(sum_weight[static_cast<std::size_t>(it.row())] *
+                                               sum_weight[static_cast<std::size_t>(c)]), 0.1);
     });
+}
+
+template<class IdxT>
+SpMat sparse_gene_spatial_cor(
+    const std::vector<int>& genes,
+    const std::vector<double>& confidence,
+    const MoleculeGraph<IdxT>& adj_list,
+    double confidence_threshold
+) {
+    SpMat x = detail::sparse_gene_pair_weights<IdxT>(
+        genes, confidence, adj_list, nullptr, confidence_threshold);
+    const std::vector<double> sum_weight = detail::sparse_gene_pair_sum_weight(x);
+    detail::normalize_gene_pair_weights(&x, sum_weight);
     return x;
 }
 
@@ -365,6 +399,59 @@ Eigen::MatrixXd fast_ica(const SpMat& X, int k) {
 
 } // namespace
 
+namespace detail {
+
+Eigen::MatrixXd ica_initial_profiles(const Eigen::MatrixXd& cor_mat,
+                                    const std::vector<int>& genes, int n_clusters,
+                                    bool verbose) {
+    int n_genes = 0;
+    for (int g : genes) if (g > n_genes) n_genes = g;
+    try {
+        Eigen::MatrixXd W = fast_ica(cor_mat, n_clusters);
+        // Julia: (abs.(ica_fit.W) ./ sum(abs.(ica_fit.W), dims=1))'
+        Eigen::MatrixXd exprs(n_clusters, n_genes);
+        for (int k = 0; k < n_clusters; ++k) {
+            double col_sum = W.col(k).cwiseAbs().sum();
+            if (col_sum < 1e-10) col_sum = 1.0;
+            for (int g = 0; g < n_genes; ++g)
+                exprs(k, g) = std::abs(W(g, k)) / col_sum;
+        }
+        if (verbose) spdlog::info("ICA initialization succeeded ({} components).", n_clusters);
+        return exprs;
+    } catch (const std::exception& e) {
+        spdlog::warn("ICA did not converge ({}), falling back to hash initialization.", e.what());
+    } catch (...) {
+        spdlog::warn("ICA failed, falling back to hash initialization."); // GCOVR_EXCL_LINE: nothing throws non-std exceptions
+    }
+    return {};
+}
+
+Eigen::MatrixXd ica_initial_profiles(const SpMat& cor_mat,
+                                    const std::vector<int>& genes, int n_clusters,
+                                    bool verbose) {
+    int n_genes = 0;
+    for (int g : genes) if (g > n_genes) n_genes = g;
+    try {
+        Eigen::MatrixXd W = fast_ica(cor_mat, n_clusters);
+        Eigen::MatrixXd exprs(n_clusters, n_genes);
+        for (int k = 0; k < n_clusters; ++k) {
+            double col_sum = W.col(k).cwiseAbs().sum();
+            if (col_sum < 1e-10) col_sum = 1.0;
+            for (int g = 0; g < n_genes; ++g)
+                exprs(k, g) = std::abs(W(g, k)) / col_sum;
+        }
+        if (verbose) spdlog::info("ICA initialization succeeded ({} components).", n_clusters);
+        return exprs;
+    } catch (const std::exception& e) {
+        spdlog::warn("ICA did not converge ({}), falling back to hash initialization.", e.what());
+    } catch (...) {
+        spdlog::warn("ICA failed, falling back to hash initialization."); // GCOVR_EXCL_LINE: nothing throws non-std exceptions
+    }
+    return {};
+}
+
+} // namespace detail
+
 // Port of Julia's DataFrame-based wrapper for cluster_molecules_on_mrf:
 // FastICA of the gene co-occurrence matrix initialises the EM, with the hash
 // initialisation as fallback if ICA throws.
@@ -378,7 +465,8 @@ ClusteringResult cluster_molecules_ica(
     double mrf_weight,
     int max_iters,
     bool verbose,
-    int dense_whitening_max_genes
+    int dense_whitening_max_genes,
+    std::vector<Eigen::MatrixXd>* recorded_trajectory
 ) {
     if (n_clusters <= 1) return {};
 
@@ -402,24 +490,12 @@ ClusteringResult cluster_molecules_ica(
         cor_mat = pairwise_gene_spatial_cor<IdxT>(genes, confidence, adj_list);
     }
 
+    Eigen::MatrixXd initial = truncated
+        ? detail::ica_initial_profiles(sparse_cor_mat, genes, n_clusters, verbose)
+        : detail::ica_initial_profiles(cor_mat, genes, n_clusters, verbose);
     std::unique_ptr<Eigen::MatrixXd> exprs_init_ptr;
-    try {
-        Eigen::MatrixXd W = truncated ? fast_ica(sparse_cor_mat, n_clusters) : fast_ica(cor_mat, n_clusters);
-        // Julia: (abs.(ica_fit.W) ./ sum(abs.(ica_fit.W), dims=1))'
-        Eigen::MatrixXd exprs(n_clusters, n_genes);
-        for (int k = 0; k < n_clusters; ++k) {
-            double col_sum = W.col(k).cwiseAbs().sum();
-            if (col_sum < 1e-10) col_sum = 1.0;
-            for (int g = 0; g < n_genes; ++g)
-                exprs(k, g) = std::abs(W(g, k)) / col_sum;
-        }
-        exprs_init_ptr = std::make_unique<Eigen::MatrixXd>(std::move(exprs));
-        if (verbose) spdlog::info("ICA initialization succeeded ({} components).", n_clusters);
-    } catch (const std::exception& e) {
-        spdlog::warn("ICA did not converge ({}), falling back to hash initialization.", e.what());
-    } catch (...) {
-        spdlog::warn("ICA failed, falling back to hash initialization."); // GCOVR_EXCL_LINE: nothing throws non-std exceptions
-    }
+    if (initial.size() > 0)
+        exprs_init_ptr = std::make_unique<Eigen::MatrixXd>(std::move(initial));
 
     // The gene-pair matrices are not read by the EM: release them (and return
     // the pages of their construction to the OS) before its arrays exist.
@@ -431,11 +507,17 @@ ClusteringResult cluster_molecules_ica(
     return cluster_molecules_on_mrf(
         genes, adj_list, confidence,
         n_clusters, tolerance, mrf_weight, max_iters, verbose,
-        exprs_init_ptr.get()
+        exprs_init_ptr.get(), /*fixed_trajectory=*/nullptr, recorded_trajectory
     );
 }
 
 namespace detail {
+template Eigen::SparseMatrix<double> detail::sparse_gene_pair_weights<NarrowMoleculeIndex>(
+    const std::vector<int>&, const std::vector<double>&, const MoleculeGraph<NarrowMoleculeIndex>&,
+    const std::vector<std::uint8_t>*, double, int);
+template Eigen::SparseMatrix<double> detail::sparse_gene_pair_weights<WideMoleculeIndex>(
+    const std::vector<int>&, const std::vector<double>&, const MoleculeGraph<WideMoleculeIndex>&,
+    const std::vector<std::uint8_t>*, double, int);
 template SpMat sparse_gene_spatial_cor<NarrowMoleculeIndex>(
     const std::vector<int>&, const std::vector<double>&, const MoleculeGraph<NarrowMoleculeIndex>&,
     double);
@@ -446,9 +528,11 @@ template SpMat sparse_gene_spatial_cor<WideMoleculeIndex>(
 
 template ClusteringResult cluster_molecules_ica<NarrowMoleculeIndex>(
     const std::vector<int>&, const MoleculeGraph<NarrowMoleculeIndex>&,
-    const std::vector<double>&, int, double, double, int, bool, int);
+    const std::vector<double>&, int, double, double, int, bool, int,
+    std::vector<Eigen::MatrixXd>*);
 template ClusteringResult cluster_molecules_ica<WideMoleculeIndex>(
     const std::vector<int>&, const MoleculeGraph<WideMoleculeIndex>&,
-    const std::vector<double>&, int, double, double, int, bool, int);
+    const std::vector<double>&, int, double, double, int, bool, int,
+    std::vector<Eigen::MatrixXd>*);
 
 } // namespace baysor

@@ -101,6 +101,8 @@ Use `[molecules]` in new configs. `[data]` is an alias; if both are present,
 | `iters` | int or string | `"auto"` | Stop at the plateau, capped at 500 iterations; `"auto:N"` sets cap *N*. An integer *N* runs exactly *N* iterations (`iters = 500` reproduces the previous default segmentation). Omitted keys keep `"auto"`; CLI values override this key. See [Choosing `--iters`](run.md#choosing-iters). The final vote uses the last 50 iterations, or all iterations for shorter runs. |
 | `n_cells_init` | int | `0` | Auto = `2 * floor(n_molecules / m)`, reduced when a prior is available. |
 | `expected_counts` | bool | `true` | Also write the [expected-count matrix](outputs.md#expected-counts); `false` is the same as `--no-expected-counts`. Written to the params dump only when `false`; part of the `--resume` parameter check. |
+| `global_params` | string | empty | Use the [global parameters](output_files.md#global-parameter-files) in this JSON file instead of estimating scale, `n_cells_init`, the noise model, the graph thresholds and the MRF profile trajectory. Same as `--global-params`. Written to the params dump only when set. |
+| `save_global_params` | string | empty | Write the estimated (or injected) global parameters to this JSON file and its `.profiles.bin` companion. Same as `--save-global-params`. Written to the params dump only when set. |
 | `nuclei_genes`, `cyto_genes` | string | empty | Not implemented in C++; setting either makes `run` fail. |
 | `estimate_scale_from_centers` | bool | `true` | Compatibility alias for `[prior].estimate_scale_from_prior`. |
 | `unassigned_prior_label` | string | `0` | Compatibility alias for `[prior].unassigned_label`. |
@@ -131,7 +133,8 @@ the compatibility forms above; explicit CLI flags override both.
 | `min_pixels_per_cell` | int | `15` | Accepted for compatibility; unused by the C++ pipeline. |
 | `max_plot_size` | int | `3000` | Accepted for compatibility; unused since the reports have fixed [pixel budgets](reports.md#size-bound-and-cost). |
 | `max_z_slices` | int | `10` | Maximum z-layers for 3D polygons; larger stacks are binned. Must be ≥ 1. |
-| `ncv_method` | string | `fast` | [NCV colours](reports.md#ncv-colours): `fast`, `full` or `no`, as `--ncv-method` (the CLI option wins). The Julia values `ri`, `dense` and `sparse` are an error. |
+| `polygon_style` | string | `legacy` | How [cell polygons](output_files.md#how-the-polygons-are-drawn) are drawn: `smooth` (non-overlapping, smoothed), `compact` (as `smooth`, but each cell stays close to its molecules), `strict` (non-overlapping, every molecule on its own cell's side of the boundaries) or `legacy` (Baysor 0.9 per-cell hulls, can overlap). Also used for the outlines in the HTML reports. |
+| `ncv_method` | string | `fast` | [NCV colours](reports.md#ncv-colours): `fast`, `full` or `no`, as `--ncv-method` (the CLI option wins); a chunked piece uses the same method, applied chunk by chunk. The Julia values `ri`, `dense` and `sparse` are an error. |
 | `image_pixel_size` | float | `0` | Pixel size of the [stain images](reports.md#stain-images), µm; required with images. |
 | `image_origin_x`, `image_origin_y` | float | `0` | Molecule coordinates of the stain-image corner (pixel 0,0). |
 
@@ -147,6 +150,46 @@ A run records config values and its invocation in
 (or `run_params.toml` for Parquet output). Keep your original config as well:
 the dump does not serialize every setting.
 
+## `[components]`
+
+[Detection of disconnected tissue pieces](resources.md#tissue-pieces) before
+loading. It never changes the segmentation.
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `detect` | bool | `true` | Find the pieces, log the table, write `components.png` and `components.json`, and with two or more pieces [segment them one at a time](resources.md#split-runs); `--no-components` sets `false` (one run). |
+| `gap` | float | `150` | Pieces whose tissue comes closer than this (coordinate units) are one component; `--component-gap`. |
+| `mask` | bool | `true` | Remove the sparse molecules of an ambient-RNA cloud from the tissue map before the pieces are linked, and ignore pieces without dense tissue (see [tissue pieces](resources.md#tissue-pieces)); `--no-component-mask` sets `false`. |
+
+The section is written to the params dump only when a key differs from its
+default.
+
+## `[chunks]`
+
+[Chunks of a tissue piece](resources.md#chunks) that is larger than the chunk
+cap. A run above the cap plans the chunks, writes the store, fits the
+parameters the chunks share, segments every chunk, stitches the cells that
+cross a seam and writes the piece's merged outputs.
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | Plan chunks and write the store; `--no-chunks` sets `false`. |
+| `memory_limit` | string | `"6G"` | Memory limit of one chunk; a plain number is GiB, `B`/`K`/`M`/`G`/`T` suffixes are accepted; `--memory-limit`. |
+| `molecules` | int | `0` | Molecules in a chunk core (T), the hard core cap; `0` derives it from `memory_limit`, an explicit value overrides it (`--chunk-size`) without lifting the cap on core + halo. |
+| `target` | float | `0.9` | Target core as a fraction of the derived core cap; the seams may move mass up to the cap; `1` gives the minimal chunk count (`--chunk-target`). |
+| `exact_balance` | bool | `false` | Plan the minimal count with the exact balance of C3b instead of the soft target; `--chunk-exact-balance`. |
+| `scratch` | string | `<output>/chunks` | Scratch directory of the store; `--chunk-scratch`. |
+| `keep_scratch` | bool | `false` | Keep the store when it is no longer needed; `--keep-scratch`. |
+| `halo` | float | `-1` | Halo size; negative means `6 x scale`; `--chunk-halo`. |
+| `prior_cells` | bool | `true` | Snap every eligible prior cell whole into one chunk and prefer seams that cross few prior cells; `false` restores the geometric rule (`--no-chunk-prior-cells`). |
+| `planner` | string | `"seam"` | Cut geometry: `seam` (the default) or `shape` (straight shape-planned cuts); `--chunk-planner`. |
+| `shared_parameters` | bool | `true` | Chunks of one piece share their fitted parameters; `--chunks-independent-parameters` sets `false`. |
+| `run_monolith` | bool | `false` | Developer option: write the store and segment the whole dataset anyway; `--chunks-run-monolith`. |
+| `force_single` | bool | `false` | Developer option: plan one chunk per piece whatever `molecules` says, so the chunk machinery runs on a single block; `--chunks-force`. |
+
+Like `[components]`, the section is written to the params dump only when a key
+differs from its default.
+
 ## Unknown sections and keys
 
 A config that names a section or key Baysor does not know stops the run with
@@ -159,7 +202,8 @@ Unknown config key 'min-molecules-per-cell' in [data]; did you mean 'min_molecul
 
 Dashed Julia-era keys are matched after replacing `-` with `_`, and an unknown
 section is matched against the known sections (`[data]`, `[molecules]`,
-`[segmentation]`, `[prior]`, `[plotting]`). Removed sections are not accepted:
-a `[qc]` section (QC thresholds are fixed, see above) and a
-`[plotting.images]` section (stain images are passed with `--image`, see
-[Stain images](reports.md#stain-images)) both stop the run as unknown sections.
+`[segmentation]`, `[prior]`, `[plotting]`, `[components]`, `[chunks]`).
+Removed sections are not accepted: a `[qc]` section (QC thresholds are
+fixed, see above) and a `[plotting.images]` section (stain images are
+passed with `--image`, see [Stain images](reports.md#stain-images)) both
+stop the run as unknown sections.

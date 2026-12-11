@@ -76,6 +76,34 @@ std::string format_duration(double seconds) {
     return buffer;
 }
 
+// Log sink that forwards only messages at or below `max_level`. Used to keep
+// warnings and errors on stderr only: the stdout sink shows info and below, the
+// stderr sink warnings and above, and no message is printed twice.
+class MaxLevelSink final : public spdlog::sinks::base_sink<std::mutex> {
+public:
+    MaxLevelSink(std::shared_ptr<spdlog::sinks::sink> inner, spdlog::level::level_enum max_level)
+        : inner_(std::move(inner)), max_level_(max_level) {}
+
+protected:
+    void sink_it_(const spdlog::details::log_msg& msg) override {
+        if (msg.level <= max_level_) inner_->log(msg);
+    }
+
+    void flush_() override { inner_->flush(); }
+
+    void set_pattern_(const std::string& pattern) override {
+        inner_->set_pattern(pattern);
+    }
+
+    void set_formatter_(std::unique_ptr<spdlog::formatter> formatter) override {
+        inner_->set_formatter(std::move(formatter));
+    }
+
+private:
+    std::shared_ptr<spdlog::sinks::sink> inner_;
+    spdlog::level::level_enum max_level_;
+};
+
 // Log sink that keeps the active bar line intact: before a message it clears
 // the frame, then lets the wrapped console sink print, then redraws.
 class GuardSink final : public spdlog::sinks::base_sink<std::mutex> {
@@ -119,6 +147,11 @@ bool interactive() {
 std::shared_ptr<spdlog::sinks::sink> guard_sink(
     std::shared_ptr<spdlog::sinks::sink> console_sink) {
     return std::make_shared<GuardSink>(std::move(console_sink));
+}
+
+std::shared_ptr<spdlog::sinks::sink> max_level_sink(
+    std::shared_ptr<spdlog::sinks::sink> sink, spdlog::level::level_enum max_level) {
+    return std::make_shared<MaxLevelSink>(std::move(sink), max_level);
 }
 
 void clear_for_exit() {

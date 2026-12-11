@@ -556,6 +556,21 @@ TEST(CliDryRun, RejectsInvalidCropSpec) {
     EXPECT_NE((r.out + r.err).find("Invalid --crop value"), std::string::npos);
 }
 
+TEST(CliDryRun, RejectsAMemoryLimitBelowAChunkStageBase) {
+    TempDir tmp("cli_too_small_limit");
+    Table t = make_two_region_table(100, 100, 10.0, 50.0, 4);
+    const std::string path = write_table_csv(tmp, "molecules.csv", t);
+    const std::string out_dir = tmp.file("out");
+    for (const std::string dry : {" --dry-run", ""}) {
+        const auto r = run_cli(tmp, "run '" + path + "' -m 3 -s 5 -o '" + out_dir +
+                                    "' --memory-limit 400M" + dry);
+        EXPECT_NE(r.exit_code, 0) << dry;
+        EXPECT_NE((r.out + r.err).find("smallest workable limit"), std::string::npos) << dry;
+        EXPECT_NE((r.out + r.err).find("NCV fit"), std::string::npos) << dry;
+    }
+    EXPECT_FALSE(std::filesystem::exists(out_dir));
+}
+
 TEST(CliCrop, WritesTheChosenBoundsIntoTheParamsDump) {
     TempDir tmp("cli_crop_run");
     // A dense centre on an empty background, so a crop has something to pick.

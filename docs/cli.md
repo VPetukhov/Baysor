@@ -82,13 +82,31 @@ also apply to `preview` and `segfree`.
 | `--scale-std` | `25%` | Scale variation across cells: absolute value or percentage of scale. Replaced by the prior estimate when scale is estimated from a prior. |
 | `--iters` | `auto` | Stop at the plateau, capped at 500 iterations; `auto:N` sets cap *N*. An explicit number *N* runs exactly *N* iterations (`--iters 500` reproduces the previous default segmentation). See [Choosing `--iters`](run.md#choosing-iters). The final vote uses the last 50 iterations, or all iterations for shorter runs. |
 | `--n-cells-init` | auto | Initial cell count; derived from molecule count and `-m`, reduced when a prior is available. |
+| `--global-params` | — | Use the global parameters written by `--save-global-params` instead of estimating them: scale, `n_cells_init` (scaled to this run's molecule count), the noise model, the graph thresholds and the MRF profile trajectory. |
+| `--save-global-params` | — | Write the estimated (or injected) global parameters to this JSON file, plus `<name>.profiles.bin` with the MRF profile trajectory. See [global parameters](output_files.md#global-parameter-files). |
 
 ### Resources and cropping
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--crop` | off | `auto` or `auto:N` (approximate target, default `150000`): choose a window for `run` or `preview`; `run` records the bounds in the params dump. See [crop selection and limits](resources.md#choosing-a-crop-automatically-crop-auto). |
-| `--dry-run` | off | Predict peak memory, CPU and wall time for these inputs and exit without segmenting. `run` only. |
+| `--dry-run` | off | Predict peak memory, CPU and wall time for these inputs and exit without segmenting; for a dataset with several tissue pieces, the peak of the largest one. When a piece is above the chunk cap, also print the [chunk plan](resources.md#chunks) with each chunk's predicted initial cells, its predicted peak and the stage that binds it, the piece-wide stages' predicted peaks (the report and the merges) and the scratch space (nothing is written). `run` only. |
+| `--component-gap` | `150` | Tissue pieces whose tissue comes closer than this (coordinate units) are one [component](resources.md#tissue-pieces). `run` only. |
+| `--no-components` | off | Do not look for [disconnected tissue pieces](resources.md#tissue-pieces): segment the whole dataset in one run (no [split](resources.md#split-runs)), no `components.png` / `components.json`. `run` only. |
+| `--no-component-mask` | off | Keep the mask off: the sparse molecules of an ambient-RNA cloud are not removed from the tissue map before the pieces are linked, so a cloud on the glass may join separate pieces (see [tissue pieces](resources.md#tissue-pieces)). `run` only. |
+| `--memory-limit` | `6G` | Memory limit of one [chunk](resources.md#chunks): a chunk's core + halo is predicted to run within it in every per-chunk stage (`max(floor, base + bytes per row + bytes per initial cell x the chunk's initial cells)`), and the chunk row cap, the core cap and the report sample are derived from it. A plain number is GiB; suffixes `B`, `K`, `M`, `G`, `T` (optionally `iB`) are accepted. A limit below the largest stage's linear base plus one row (about 512 MiB, the NCV colour fit) cannot hold a chunk and stops the run or dry run with an error naming the smallest workable limit. The run warns when the machine has less memory available than the limit, and when a stage's fixed floor (2.45 GiB at the measured worst case) is above it. With a limit the automatic in-memory/file choice of the fits is deterministic: it follows the limit and the model, so the same plan behaves the same on every machine. `run` only. |
+| `--chunk-size` | from `--memory-limit` | Molecules in a chunk core (T), the hard core cap: a [tissue piece](resources.md#chunks) above it is cut into chunks, whose core and halo rows are written to a scratch store, and their shared parameters are fitted from all chunks together. An explicit value overrides the derived core cap but not the memory limit's cap on core + halo. `run` only. |
+| `--chunk-target` | `0.9` | Target chunk core as a fraction of the derived core cap. The plan aims below the cap so the seams can move mass up to it; `1` targets the cap and gives the minimal chunk count. `run` only. |
+| `--chunk-exact-balance` | off | Plan the minimal number of chunks with the exact balance of C3b (every core at most the core cap) instead of the soft target; a chunk whose actual halo still exceeds the memory limit is split anyway. `run` only. |
+| `--chunk-scratch` | `<output>/chunks` | Scratch directory of the chunk store. `run` only. |
+| `--chunk-halo` | `6 x scale` | Halo of a chunk in coordinate units; by default six times the scale (estimated from a column prior when it is not given). `run` only. |
+| `--chunk-planner` | `seam` | Cut geometry of the chunks: `seam` cuts through the least connected tissue along the ambient mask, `shape` uses straight shape-planned cuts (see [chunks](resources.md#chunks)). `run` only. |
+| `--no-chunk-prior-cells` | off | Do not snap whole prior cells into one chunk: with a column prior, every eligible cell is normally kept whole (all its molecules are core in one chunk) and the seams prefer not to cross cells; this flag restores the pure geometric rule. `run` only. |
+| `--no-chunks` | off | Do not plan chunks: a piece above the chunk cap is segmented in one run, which needs its whole memory. `run` only. |
+| `--chunks-independent-parameters` | off | Chunks of one tissue piece fit their parameters separately, each as a run on its core and halo, instead of sharing the piece's. `run` only. |
+| `--keep-scratch` | off | Keep the chunk store when a run no longer needs it. `run` only. |
+| `--chunks-run-monolith` | off | Developer option: write the chunk store and then segment the whole dataset in one run anyway. `run` only. |
+| `--chunks-force` | off | Developer option: plan one chunk per tissue piece whatever `--chunk-size` says, so the chunk machinery runs on a single block; it must reproduce the monolith's parameters bitwise. `run` only. |
 
 See [Large datasets and resources](resources.md), including [how automatic crop selection works](resources.md#choosing-a-crop-automatically-crop-auto).
 
@@ -119,8 +137,8 @@ See [Large datasets and resources](resources.md), including [how automatic crop 
 | `--output-style` | `legacy` | `legacy` or `parquet`; see [Outputs](outputs.md). |
 | `--polygon-format` | `FeatureCollection` | `FeatureCollection`, `GeometryCollection`, `GeometryCollectionLegacy` or `none` (case-insensitive). Legacy output only. |
 | `--count-matrix-format` | `loom` | `loom` or `tsv`. Legacy output only. |
-| `-p, --plot` | off | Write the [HTML reports](reports.md) `dataset_report.html` and `segmentation_report.html`. |
-| `--ncv-method` | `fast` | [NCV colours](reports.md#ncv-colours) of the molecule table (`ncv_color`) and the reports: `fast` (gene colours averaged over the molecule graph), `full` (per-molecule NCVs and a molecule UMAP; slower) or `no` (no colours, no `ncv_color` column). Overrides `[plotting] ncv_method`. |
+| `-p, --plot` | off | Write one offline [HTML report](reports.md), `report.html`, with Segmentation Statistics, Dataset Report and QC maps tabs. In a chunked run the report molecule sample is sized by the report's own model (its per-sample-row and per-cell costs against `--memory-limit`), the cell table and the cell outlines are streamed (only the inset windows' outlines are loaded), and the whole-piece gene manifold is accumulated from every chunk's NCV sums. The report states the run's true process peak. |
+| `--ncv-method` | `fast` | [NCV colours](reports.md#ncv-colours) of the molecule table (`ncv_color`) and the reports: `fast` (gene colours averaged over the molecule graph), `full` (per-molecule NCVs and a molecule UMAP; slower) or `no` (no colours, no `ncv_color` column). Overrides `[plotting] ncv_method`. A [chunked](resources.md#chunks) piece uses the same method, applied chunk by chunk (one piece-wide colour model). |
 | `--skip-ncv-color` | off | Same as `--ncv-method no`; an error together with `--ncv-method fast` or `full`. |
 | `--no-expected-counts` | off | Do not write the [expected-count matrix](outputs.md#expected-counts) (Loom layer `expected`, `feature_matrix_expected.h5` or `segmentation_counts_expected.tsv`). Same as `[segmentation] expected_counts = false`. Part of the `--resume` parameter check. |
 

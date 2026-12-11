@@ -394,6 +394,7 @@ TEST(Cov1Utils_Options, LoadConfigDataSectionAndTypedValues) {
         "min_pixels_per_cell = 20\n"
         "max_plot_size = 500\n"
         "max_z_slices = 20\n"
+        "polygon_style = \"strict\"\n"
         "ncv_method = \"full\"\n");
 
     auto opts = baysor::load_config(path);
@@ -429,6 +430,7 @@ TEST(Cov1Utils_Options, LoadConfigDataSectionAndTypedValues) {
     EXPECT_EQ(opts.plotting.min_pixels_per_cell, 20);
     EXPECT_EQ(opts.plotting.max_plot_size, 500);
     EXPECT_EQ(opts.plotting.max_z_slices, 20);
+    EXPECT_EQ(opts.plotting.polygon_style, "strict");
     EXPECT_EQ(opts.plotting.ncv_method, "full");
 }
 
@@ -506,6 +508,7 @@ TEST(Cov1Utils_Options, SaveParamsTomlRoundtripAndError) {
     opts.plotting.min_pixels_per_cell = 17;
     opts.plotting.max_plot_size = 444;
     opts.plotting.max_z_slices = 42;
+    opts.plotting.polygon_style = "legacy";
     opts.plotting.ncv_method = "no";
 
     TempDir dir("cov1_utils");
@@ -548,6 +551,7 @@ TEST(Cov1Utils_Options, SaveParamsTomlRoundtripAndError) {
     EXPECT_EQ(back.segmentation.iters, 250);
     EXPECT_FALSE(back.segmentation.iters_auto);
     EXPECT_EQ(back.plotting.max_z_slices, 42);
+    EXPECT_EQ(back.plotting.polygon_style, "legacy");
     EXPECT_EQ(back.plotting.ncv_method, "no");
 
     // The prior-type switch in save_params_toml covers every enum value.

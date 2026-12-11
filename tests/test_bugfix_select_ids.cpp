@@ -90,9 +90,9 @@ TEST(Bug1_Cli, AtMostOneInitialCellExitsCleanly) {
         EXPECT_EQ(r.exit_code, 1) << args << ": expected a clean error exit, not a crash"
                                   << "\n--- stdout ---\n" << r.out
                                   << "\n--- stderr ---\n" << r.err;
-        EXPECT_NE(r.out.find("n must be > 1"), std::string::npos)
-            << args << ": expected Julia's error message"
-            << "\n--- stdout ---\n" << r.out;
+        EXPECT_NE(r.err.find("n must be > 1"), std::string::npos)
+            << args << ": expected Julia's error message on stderr"
+            << "\n--- stderr ---\n" << r.err;
     }
 }
 

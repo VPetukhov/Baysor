@@ -2,9 +2,12 @@
 #include "baysor/processing/models/molecule_index.h"
 #include "baysor/utils/docs_links.h"
 
+#include <spdlog/spdlog.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 
@@ -61,6 +64,21 @@ double wide_per_molecule_bytes(int n_dims) {
 double expected_counts_bytes_per_molecule(const ResourceEstimateInputs& inputs) {
     if (!inputs.expected_counts) return 0.0;
     return resource_model_constants().rss_expected_counts_bytes_per_molecule;
+}
+
+ResourceEstimate estimate_for_run(std::int64_t n_molecules, int n_genes, int n_dims,
+                                  int n_threads, const std::string& ncv_method, bool plot,
+                                  const SegmentationOptions& seg_opts) {
+    ResourceEstimateInputs inputs;
+    inputs.n_molecules = n_molecules;
+    inputs.n_genes = n_genes;
+    inputs.n_dims = n_dims;
+    inputs.threads = n_threads;
+    inputs.ncv_colors = ncv_method != "no";
+    inputs.ncv_full = ncv_method == "full";
+    inputs.plot = plot;
+    inputs.expected_counts = seg_opts.expected_counts;
+    return estimate_resources(inputs);
 }
 
 ResourceEstimate estimate_resources(const ResourceEstimateInputs& inputs) {
@@ -201,8 +219,26 @@ MemoryBudget query_memory_budget(const std::string& meminfo_path,
 }
 
 MemoryBudget query_memory_budget() {
-    return query_memory_budget("/proc/meminfo", "/sys/fs/cgroup/memory.max",
-                               "/sys/fs/cgroup/memory.current");
+    // The process's own cgroup v2, not the mount root: in a systemd user
+    // scope (or a container with nested cgroups) the limit lives below
+    // /sys/fs/cgroup, and reading the root would miss it.
+    std::string max_path = "/sys/fs/cgroup/memory.max";
+    std::string current_path = "/sys/fs/cgroup/memory.current";
+    std::ifstream cgroup_file("/proc/self/cgroup");
+    std::string line;
+    while (std::getline(cgroup_file, line)) {
+        if (line.rfind("0::", 0) != 0) continue;
+        std::string relative = line.substr(3);
+        if (relative.empty() || relative == "/") break;
+        const std::string base = "/sys/fs/cgroup" + relative;
+        std::ifstream probe(base + "/memory.max");
+        if (probe) {
+            max_path = base + "/memory.max";
+            current_path = base + "/memory.current";
+        }
+        break;
+    }
+    return query_memory_budget("/proc/meminfo", max_path, current_path);
 }
 
 // ============================================================================
@@ -251,7 +287,40 @@ std::string format_estimate_summary(const ResourceEstimate& e) {
     return os.str();
 }
 
-std::string format_estimate_report(const ResourceEstimate& e) {
+std::string format_estimate_verdict(double peak_rss_bytes, double chunk_peak_bytes) {
+    const MemoryBudget budget = query_memory_budget();
+    if (!budget.known) return "";
+    const bool chunked = chunk_peak_bytes >= 0.0;
+    const double peak = chunked ? chunk_peak_bytes : peak_rss_bytes;
+    const std::string label = chunked ? "Chunk verdict        " : "Verdict              ";
+    std::ostringstream os;
+    if (peak > budget.available_bytes) {
+        if (chunked) {
+            os << label << "does not fit: the largest chunk is predicted to peak at "
+               << format_bytes(peak) << ", above the available memory ("
+               << format_bytes(budget.available_bytes) << ").\n"
+               << "                     Lower --memory-limit (smaller chunks), use fewer "
+                  "threads (--threads), or skip the NCV colours (--ncv-method no).\n";
+        } else {
+            os << label << "does not fit: the predicted peak exceeds the "
+                  "available memory.\n"
+               << "                     Run on a crop (--crop auto), use fewer threads, "
+                  "or skip the NCV colours (--ncv-method no).\n";
+        }
+    } else if (peak > 0.9 * budget.available_bytes) {
+        os << label << "tight: the predicted peak uses more than 90 % of "
+              "the available memory.\n";
+    } else if (chunked) {
+        os << label << "fits: the largest chunk is predicted to peak at "
+           << format_bytes(peak) << ", within the available memory ("
+           << format_bytes(budget.available_bytes) << ").\n";
+    } else {
+        os << label << "fits.\n";
+    }
+    return os.str();
+}
+
+std::string format_estimate_report(const ResourceEstimate& e, bool verdict) {
     const ResourceEstimateInputs& in = e.inputs;
     const ResourceModelConstants& c = resource_model_constants();
     const MemoryBudget budget = query_memory_budget();
@@ -327,21 +396,115 @@ std::string format_estimate_report(const ResourceEstimate& e) {
                 os << ", in use " << format_bytes(budget.cgroup_used_bytes);
         }
         os << "\n";
-        if (e.peak_rss_bytes > budget.available_bytes) {
-            os << "Verdict              does not fit: the predicted peak exceeds the "
-                  "available memory.\n"
-                  "                     Run on a crop (--crop auto), use fewer threads, "
-                  "or skip the NCV colours (--ncv-method no).\n";
-        } else if (e.peak_rss_bytes > 0.9 * budget.available_bytes) {
-            os << "Verdict              tight: the predicted peak uses more than 90 % of "
-                  "the available memory.\n";
-        } else {
-            os << "Verdict              fits.\n";
-        }
+        if (verdict) os << format_estimate_verdict(e.peak_rss_bytes);
     } else {
         os << "Memory available     unknown (no /proc/meminfo or cgroup limit).\n";
     }
     return os.str();
+}
+
+std::int64_t chunk_scratch_bytes(std::int64_t rows, int n_chunks, std::int64_t record_bytes,
+                                 double edges_per_row, bool expected_counts) {
+    const std::int64_t edges = static_cast<std::int64_t>(
+        static_cast<double>(rows) * edges_per_row + 0.5);
+    const std::int64_t half_edges = 2 * edges;
+    // Every file a chunked run leaves in the scratch directory at its peak
+    // (the finalisation runs before the fit files and the store are removed):
+    // the store, the phase-1 distance/edge files, the two adjacency files, the
+    // fits' caches (the noise graph and the filtered MRF graph), the per-row
+    // intermediates of the fits and of the segmentation, and the streams the
+    // finalisation writes (the stitch labels and the cells/polygon fragments;
+    // the count matrices are written straight into the piece's output, not
+    // into the scratch). A file-mode fit's probability files are smaller than
+    // the caches and are released before the segmentation.
+    std::int64_t bytes = rows * (record_bytes + 4);   // .mol records + .gene side file
+    bytes += (rows + edges) * 17;                     // .nbr: 17 B per row and per edge
+    bytes += edges * 16;                              // .mgraph: the graph stage's adjacency
+    // The half lists of the two caches (.nzg, .mrfg): a 4 B id per half-edge,
+    // one unit-weight bit per 64 of them and a double for the quarter of the
+    // edges that do not weigh exactly 1.0 (the measured whole-slide Atera
+    // graphs: 6-9 %, so a quarter is the conservative case).
+    constexpr std::int64_t kHalfEdgeBytes = 4 + 8 / 8 + 8 / 4;
+    bytes += rows * 10 + half_edges * kHalfEdgeBytes;  // .nzg: distances, flags, half list
+    bytes += rows * 5 + half_edges * kHalfEdgeBytes;   // .mrfg: core, offsets, half list
+    bytes += rows * (8 + 12 + 4);                     // .conf, .mrf input, .labels
+    bytes += rows * 32;                               // .seg molecule records
+    if (expected_counts) bytes += rows * 13;          // .seg expected-count block
+    bytes += rows * 4;                                // .fin stitch labels
+    // The cell map and the finalisation's cells and polygon fragments: 2.2 kB
+    // per cell on the measured 25.1 M crop (42 k cells).
+    const std::int64_t cells = rows / 600 + static_cast<std::int64_t>(n_chunks);
+    bytes += cells * (4 + 2304);                      // .map, final/<chunk>.*
+    bytes += static_cast<std::int64_t>(n_chunks) * 4096 + 1048576;  // file headers
+    return bytes;
+}
+
+std::int64_t process_high_water_rss_bytes() {
+    std::ifstream in("/proc/self/status");
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.rfind("VmHWM:", 0) != 0) continue;
+        std::istringstream values(line.substr(6));
+        std::int64_t kb = 0;
+        values >> kb;
+        if (!values.fail() && kb > 0) return kb * 1024;
+    }
+    return 0;
+}
+
+namespace {
+/// The largest RSS the process reached, across every VmHWM reset of the stage
+/// trace: VmHWM alone forgets the peaks a reset cleared.
+std::int64_t g_true_peak_rss_bytes = 0;
+}  // namespace
+
+std::int64_t process_peak_rss_bytes() {
+    const std::int64_t current = process_high_water_rss_bytes();
+    g_true_peak_rss_bytes = std::max(g_true_peak_rss_bytes, current);
+    return g_true_peak_rss_bytes;
+}
+
+bool reset_process_high_water_rss() {
+    process_peak_rss_bytes();  // remember the peak the reset is about to clear
+    std::ofstream clear("/proc/self/clear_refs");
+    if (!clear) return false;
+    clear << "5";
+    return static_cast<bool>(clear);
+}
+
+bool MemoryStage::enabled() {
+    static const bool on = std::getenv("BAYSOR_CHUNK_MEM_TRACE") != nullptr;
+    return on;
+}
+
+MemoryStage::MemoryStage(std::string name, int piece, int chunk, std::int64_t rows)
+    : name_(std::move(name)), piece_(piece), chunk_(chunk), rows_(rows) {
+    if (!enabled()) return;
+    open_ = true;
+    // The peak since the previous stage ended (or since the start): the gaps
+    // between stages are part of the run's peak too. `process_peak_rss_bytes`
+    // keeps the run's true peak over every reset.
+    gap_peak_ = process_peak_rss_bytes();
+    // "5" resets the high-water RSS to the current RSS (Linux >= 4.0).
+    std::ofstream clear("/proc/self/clear_refs");
+    if (clear) clear << "5";
+    clear.close();
+    start_rss_ = process_high_water_rss_bytes();
+}
+
+MemoryStage::~MemoryStage() { end(); }
+
+void MemoryStage::end() {
+    if (!open_) return;
+    open_ = false;
+    // The stage's own peak: VmHWM since this stage's reset. The run's true peak
+    // is kept separately (process_peak_rss_bytes) and must not be reported as
+    // the stage's.
+    const std::int64_t peak = process_high_water_rss_bytes();
+    process_peak_rss_bytes();  // fold it into the run's peak
+    spdlog::info("Memory stage '{}' (piece {}, chunk {}, {} rows): peak RSS {} B ({}), "
+                 "start RSS {} B, peak before the stage {} B.", name_, piece_, chunk_, rows_, peak,
+                 format_bytes(static_cast<double>(peak)), start_rss_, gap_peak_);
 }
 
 } // namespace baysor

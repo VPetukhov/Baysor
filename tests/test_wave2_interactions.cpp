@@ -194,7 +194,7 @@ TEST(Wave2Cli, QcFlagsInEveryOutputStyleAndTheReportSummary) {
     const std::string header = csv_header(tmp.path / "out" / "segmentation_cell_stats.csv");
     EXPECT_EQ(header.substr(header.size() - 9), ",qc_flags") << header;
 
-    const std::string report = read_text_file(tmp.path / "out" / "segmentation_report.html");
+    const std::string report = read_text_file(tmp.path / "out" / "report.html");
     EXPECT_NE(report.find("<tr><td>QC flags</td><td>"), std::string::npos);
     EXPECT_NE(report.find("<code>qc_flags</code> column"), std::string::npos);
 

@@ -393,20 +393,30 @@ TEST(Cov5CliRun, ParquetStyleWithPlotAndIgnoredFormatWarnings) {
     auto csv = write_wide_csv(tmp, 40);
     const fs::path out = tmp.path / "seg";
 
+    // --no-components keeps the four distant clumps in one piece: this test
+    // is about the monolith's one report (the split overview is tested in
+    // test_component_split.cpp).
     auto r = run_cli(tmp, "run '" + csv.string() + "' -m 10 -s 2.5 --iters 12 -p --output-style parquet"
                           " --cluster-method none --polygon-format GeometryCollection"
-                          " --count-matrix-format tsv -o '" + out.string() + "'");
+                          " --count-matrix-format tsv --no-components -o '" + out.string() + "'");
     ASSERT_TRUE(cli_success(r));
 
     // Non-default polygon/count formats are ignored under parquet output.
-    EXPECT_NE(r.out.find("--polygon-format is ignored for output style 'parquet'"), std::string::npos) << r.out;
-    EXPECT_NE(r.out.find("--count-matrix-format is ignored for output style 'parquet'"), std::string::npos) << r.out;
+    // Warnings go to stderr (once), info to stdout.
+    EXPECT_NE((r.out + r.err).find("--polygon-format is ignored for output style 'parquet'"), std::string::npos)
+        << r.out << r.err;
+    EXPECT_NE((r.out + r.err).find("--count-matrix-format is ignored for output style 'parquet'"),
+              std::string::npos) << r.out << r.err;
     EXPECT_NE(r.out.find("Generating HTML run report"), std::string::npos);
 
     expect_files(out, {"molecules.parquet", "cells.parquet", "cell_boundaries.parquet", "feature_matrix.h5",
-                       "dataset_report.html", "segmentation_report.html", "run_params.toml", "run.log"});
-    EXPECT_NE(read_text_file(out / "dataset_report.html").find("html"), std::string::npos);
-    EXPECT_NE(read_text_file(out / "segmentation_report.html").find("html"), std::string::npos);
+                       "report.html", "run_params.toml", "run.log"});
+    EXPECT_NE(read_text_file(out / "report.html").find("id=\"tab-stats\""), std::string::npos);
+    EXPECT_FALSE(fs::exists(out / "dataset_report.html"));
+    EXPECT_FALSE(fs::exists(out / "segmentation_report.html"));
+    int html_files = 0;
+    for (const auto& f : fs::directory_iterator(out)) html_files += f.path().extension() == ".html";
+    EXPECT_EQ(html_files, 1);
     EXPECT_FALSE(fs::exists(out / "segmentation.csv"));
     EXPECT_FALSE(fs::exists(out / "segmentation_counts.loom"));
 }
@@ -458,19 +468,22 @@ TEST(Cov5CliRun, PlotHtmlWriteFailuresAreReported) {
     TempDir tmp("run_plot_fail");
     auto csv = write_wide_csv(tmp, 20);
     const fs::path out = tmp.path / "seg";
-    fs::create_directories(out / "dataset_report.html");
-    fs::create_directories(out / "segmentation_report.html");
+    fs::create_directories(out / "report.html");
 
     auto r = run_cli(tmp, "run '" + csv.string() + "' -m 10 -s 2.5 --iters 10 -p"
                           " --cluster-method none --skip-ncv-color -o '" + out.string() + "'");
     // The reports are optional outputs: their failures are reported, the core
     // outputs are written and the run exits with 3 ("completed with errors").
     EXPECT_EQ(r.exit_code, 3) << r.out << r.err;
-    EXPECT_NE(r.out.find("Error during the dataset report: Could not write '" +
-                         (out / "dataset_report.html").string() + "'"), std::string::npos) << r.out;
-    EXPECT_NE(r.out.find("Error during the segmentation report: Could not write '" +
-                         (out / "segmentation_report.html").string() + "'"), std::string::npos) << r.out;
-    EXPECT_NE(r.out.find("completed with errors"), std::string::npos) << r.out;
+    // Errors go to stderr, and exactly once: the console shows them through a
+    // single sink (the double print was the reason for max_level_sink).
+    const std::string dataset_error = "Error during the HTML report: Could not write '" +
+                                      (out / "report.html").string() + "'";
+    EXPECT_NE(r.err.find(dataset_error), std::string::npos) << r.err;
+    EXPECT_EQ(r.err.find(dataset_error, r.err.find(dataset_error) + 1), std::string::npos) << r.err;
+    EXPECT_EQ(r.out.find(dataset_error), std::string::npos) << r.out;
+    EXPECT_NE(r.err.find("report.html is not written."), std::string::npos) << r.err;
+    EXPECT_NE(r.err.find("completed with errors"), std::string::npos) << r.err;
     expect_files(out, {"segmentation.csv", "segmentation_cell_stats.csv", "segmentation_counts.loom",
                        "segmentation_params.dump.toml"});
 }
@@ -484,7 +497,7 @@ TEST(Cov5CliRun, ResumeAfterReportFailureWritesTheReportsWithNewImages) {
     auto csv = write_wide_csv(tmp, 20);
     auto tif = write_mask_tiff(tmp.path / "stain.tif", make_clumped_table(10, false, 0));
     const fs::path out = tmp.path / "seg";
-    fs::create_directories(out / "dataset_report.html");
+    fs::create_directories(out / "report.html");
     const std::string base = "run '" + csv.string() + "' -m 10 -s 2.5 --iters 10 -p"
                              " --cluster-method none --skip-ncv-color -o '" + out.string() + "'";
 
@@ -493,12 +506,13 @@ TEST(Cov5CliRun, ResumeAfterReportFailureWritesTheReportsWithNewImages) {
     EXPECT_TRUE(fs::exists(out / "checkpoint" / "checkpoint.bin"));
     EXPECT_NE(failed.out.find("--resume"), std::string::npos) << failed.out;
 
-    fs::remove(out / "dataset_report.html");
+    fs::remove(out / "report.html");
     auto resumed = run_cli(tmp, base + " --resume --image 'dapi=" + tif.string() + "' --image-pixel-size 1");
     ASSERT_TRUE(cli_success(resumed));
     EXPECT_NE(resumed.out.find("Segmentation restored from the checkpoint"), std::string::npos) << resumed.out;
-    EXPECT_NE(read_text_file(out / "dataset_report.html").find("data-k=\"dapi all\""), std::string::npos);
-    EXPECT_TRUE(fs::exists(out / "segmentation_report.html"));
+    EXPECT_NE(read_text_file(out / "report.html").find("data-k=\"dapi all\""), std::string::npos);
+    EXPECT_FALSE(fs::exists(out / "dataset_report.html"));
+    EXPECT_FALSE(fs::exists(out / "segmentation_report.html"));
     EXPECT_FALSE(fs::exists(out / "checkpoint"));
 }
 
@@ -799,24 +813,24 @@ TEST(Cov5CliRun, StainImageArgumentsAreCheckedBeforeTheRun) {
 
     auto no_px = run_cli(tmp, base + " -p --image 'dapi=" + tif.string() + "'");
     EXPECT_EQ(no_px.exit_code, 1);
-    EXPECT_NE(no_px.out.find("--image-pixel-size"), std::string::npos) << no_px.out;
+    EXPECT_NE((no_px.out + no_px.err).find("--image-pixel-size"), std::string::npos) << no_px.out;
 
     auto missing = run_cli(tmp, base + " -p --image dapi=/nonexistent/x.tif --image-pixel-size 1");
     EXPECT_EQ(missing.exit_code, 1);
-    EXPECT_NE(missing.out.find("not found"), std::string::npos) << missing.out;
-    EXPECT_EQ(missing.out.find("Running segmentation"), std::string::npos) << missing.out;
+    EXPECT_NE((missing.out + missing.err).find("not found"), std::string::npos) << missing.out;
+    EXPECT_EQ((missing.out + missing.err).find("Running segmentation"), std::string::npos) << missing.out;
 
     auto bad = run_cli(tmp, base + " --image dapi");
     EXPECT_EQ(bad.exit_code, 1);
-    EXPECT_NE(bad.out.find("NAME=PATH"), std::string::npos) << bad.out;
+    EXPECT_NE((bad.out + bad.err).find("NAME=PATH"), std::string::npos) << bad.out;
 
     auto bad_origin = run_cli(tmp, base + " --image 'dapi=" + tif.string() + "' --image-pixel-size 1 --image-origin 5");
     EXPECT_EQ(bad_origin.exit_code, 1);
-    EXPECT_NE(bad_origin.out.find("X,Y"), std::string::npos) << bad_origin.out;
+    EXPECT_NE((bad_origin.out + bad_origin.err).find("X,Y"), std::string::npos) << bad_origin.out;
 
     auto no_plot = run_cli(tmp, base + " --image 'dapi=" + tif.string() + "' --image-pixel-size 1");
     ASSERT_TRUE(cli_success(no_plot));
-    EXPECT_NE(no_plot.out.find("add --plot"), std::string::npos) << no_plot.out;
+    EXPECT_NE((no_plot.out + no_plot.err).find("add --plot"), std::string::npos) << no_plot.out;
 }
 
 TEST(Cov5CliSegfree, InfersDefaultKAndWritesLoom) {
@@ -855,7 +869,7 @@ TEST(Cov5CliSegfree, IgnoreInputErrorsFlagContinues) {
     auto r = run_cli(tmp, "segfree '" + path.string() +
                           "' -m 10 -k 10 --ignore-input-errors -o '" + out.string() + "'");
     ASSERT_TRUE(cli_success(r));
-    EXPECT_NE(r.out.find("Dropped 11 invalid rows"), std::string::npos) << r.out;
+    EXPECT_NE((r.out + r.err).find("Dropped 11 invalid rows"), std::string::npos) << r.out << r.err;
     expect_files(tmp.path, {"ncvs.loom"});
 }
 

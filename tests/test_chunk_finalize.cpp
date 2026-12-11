@@ -1,0 +1,392 @@
+// Tests of the chunked CLI path (data_loading/chunk_outputs.h and the run
+// wiring): a piece forced into one chunk writes the monolith's bytes, and a
+// piece cut into several chunks writes one set of outputs whose molecules,
+// cells and counts add up, with a chunks block in run_info.json and a resume
+// that keeps the chunk work.
+
+#include <gtest/gtest.h>
+
+#include <hdf5.h>
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <cstdint>
+#include <numeric>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <random>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "baysor/data_loading/data.h"
+#include "test_cov_helpers.h"
+
+namespace {
+
+using namespace baysor;
+using baysor_test::TempDir;
+using baysor_test::read_text_file;
+using baysor_test::cli::run_cli;
+namespace fs = std::filesystem;
+
+std::vector<std::string> lines_of(const std::string& text) {
+    std::vector<std::string> lines;
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) lines.push_back(line);
+    return lines;
+}
+
+/// A 400 x 300 µm field of cells on a 20 µm lattice, two genes per cell type
+/// plus a little ambient RNA.
+std::string write_field(const TempDir& tmp, const std::string& name, unsigned seed) {
+    std::mt19937 rng(seed);
+    std::normal_distribution<double> jitter(0.0, 3.0);
+    std::uniform_real_distribution<double> u(0.0, 1.0);
+    std::ofstream f(tmp.path / name);
+    f.precision(10);
+    f << "x,y,gene\n";
+    for (int cj = 0; cj < 30; ++cj) {
+        for (int ci = 0; ci < 40; ++ci) {
+            const int g0 = (ci + cj) % 2 == 0 ? 1 : 3;
+            for (int m = 0; m < 40; ++m) {
+                f << ci * 20.0 + 10.0 + jitter(rng) << ',' << cj * 20.0 + 10.0 + jitter(rng)
+                  << ",G" << g0 + (u(rng) < 0.2 ? 1 : 0) << "\n";
+            }
+        }
+    }
+    for (int m = 0; m < 1500; ++m) {
+        f << 800.0 * u(rng) << ',' << 600.0 * u(rng) << ",G" << (1 + static_cast<int>(4 * u(rng))) << "\n";
+    }
+    return tmp.file(name);
+}
+
+std::vector<std::string> h5_strings(hid_t f, const char* name) {
+    hid_t ds = H5Dopen2(f, name, H5P_DEFAULT);
+    hid_t space = H5Dget_space(ds);
+    const auto n = static_cast<std::size_t>(H5Sget_simple_extent_npoints(space));
+    hid_t type = H5Tcopy(H5T_C_S1);
+    H5Tset_size(type, H5T_VARIABLE);
+    H5Tset_cset(type, H5T_CSET_UTF8);
+    std::vector<char*> buf(n);
+    H5Dread(ds, type, H5S_ALL, H5S_ALL, H5P_DEFAULT, buf.data());
+    std::vector<std::string> out(buf.begin(), buf.end());
+    H5Treclaim(type, space, H5P_DEFAULT, buf.data());
+    H5Tclose(type);
+    H5Sclose(space);
+    H5Dclose(ds);
+    return out;
+}
+
+TEST(ChunkCli, OneChunkPieceWritesTheMonolithsOutputs) {
+    TempDir tmp("chunk_identity");
+    const std::string f = write_field(tmp, "field.csv", 11);
+    const std::string opts = " -m 5 -s 6 --iters 20 -t 1 --skip-ncv-color";
+    const std::string mono = tmp.file("mono");
+    const std::string chunk = tmp.file("chunk");
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks -o '" + mono + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    r = run_cli(tmp, "run '" + f + "'" + opts + " --chunks-force -o '" + chunk + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv",
+                             "segmentation_polygons_2d.json"}) {
+        EXPECT_EQ(read_text_file(fs::path(mono) / file), read_text_file(fs::path(chunk) / file))
+            << file;
+    }
+    // The loom's values (h5dump would be a second binary; compare the names and
+    // the matrix data sizes and the cell names).
+    hid_t a = H5Fopen((fs::path(mono) / "segmentation_counts.loom").c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+    hid_t b = H5Fopen((fs::path(chunk) / "segmentation_counts.loom").c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+    ASSERT_GE(a, 0);
+    ASSERT_GE(b, 0);
+    EXPECT_EQ(h5_strings(a, "row_attrs/Name"), h5_strings(b, "row_attrs/Name"));
+    EXPECT_EQ(h5_strings(a, "col_attrs/Name"), h5_strings(b, "col_attrs/Name"));
+    EXPECT_EQ(h5_strings(a, "col_attrs/qc_flags"), h5_strings(b, "col_attrs/qc_flags"));
+    // The dense matrices have the same shape and the same values: compare the
+    // /matrix datasets as float blobs.
+    auto matrix_of = [](hid_t f) {
+        hid_t ds = H5Dopen2(f, "matrix", H5P_DEFAULT);
+        hid_t space = H5Dget_space(ds);
+        std::vector<hsize_t> dims(H5Sget_simple_extent_ndims(space));
+        H5Sget_simple_extent_dims(space, dims.data(), nullptr);
+        const auto n = static_cast<std::size_t>(H5Sget_simple_extent_npoints(space));
+        std::vector<float> values(n);
+        H5Dread(ds, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, values.data());
+        H5Sclose(space);
+        H5Dclose(ds);
+        return std::make_pair(dims, values);
+    };
+    EXPECT_EQ(matrix_of(a), matrix_of(b));
+    H5Fclose(a);
+    H5Fclose(b);
+    // run_info.json records the chunks block (the mono run records none).
+    const auto info = nlohmann::json::parse(read_text_file(fs::path(chunk) / "run_info.json"));
+    ASSERT_TRUE(info.contains("chunks"));
+    EXPECT_EQ(info["chunks"]["components"].size(), 1u);
+    EXPECT_EQ(info["chunks"]["components"][0]["chunks"].size(), 1u);
+    // The default scratch directory is removed when it is empty.
+    EXPECT_FALSE(fs::exists(fs::path(chunk) / "chunks"));
+}
+
+TEST(ChunkCli, SeveralChunksWriteOneSetOfOutputsAndResume) {
+    TempDir tmp("chunk_multi");
+    const std::string f = write_field(tmp, "field.csv", 12);
+    const std::string opts =
+        " -m 5 -s 4 --iters 20 -t 1 --skip-ncv-color --n-clusters 2 --chunk-size 8000";
+    const std::string out = tmp.file("out");
+    const std::string scratch = tmp.file("scratch");
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " --chunk-scratch '" + scratch +
+                               "' --keep-scratch -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const fs::path o(out);
+    const auto info = nlohmann::json::parse(read_text_file(o / "run_info.json"));
+    ASSERT_TRUE(info.contains("chunks"));
+    const auto& chunks = info["chunks"]["components"][0]["chunks"];
+    EXPECT_GE(chunks.size(), 2u);
+    // Every molecule of the input is in the table, once.
+    const auto mol = lines_of(read_text_file(o / "segmentation.csv"));
+    ASSERT_GT(mol.size(), 1u);
+    EXPECT_EQ(mol.size() - 1, lines_of(read_text_file(f)).size() - 1);
+    std::map<std::string, int> cell_rows;
+    for (std::size_t k = 1; k < mol.size(); ++k) {
+        std::vector<std::string> fields;
+        std::istringstream row(mol[k]);
+        std::string field;
+        while (std::getline(row, field, ',')) fields.push_back(field);
+        ASSERT_GE(fields.size(), 7u) << mol[k];
+        if (fields[0] != "0") ++cell_rows[fields[0]];
+    }
+    // The cell stats: one row per cell, each with the molecules of the table.
+    const auto cells = lines_of(read_text_file(o / "segmentation_cell_stats.csv"));
+    ASSERT_GT(cells.size(), 1u);
+    std::vector<std::string> cell_cols;
+    {
+        std::istringstream head(cells[0]);
+        std::string field;
+        while (std::getline(head, field, ',')) cell_cols.push_back(field);
+    }
+    const auto n_at = static_cast<std::size_t>(
+        std::find(cell_cols.begin(), cell_cols.end(), "n_transcripts") - cell_cols.begin());
+    ASSERT_LT(n_at, cell_cols.size());
+    std::set<std::string> names;
+    std::int64_t counted = 0;
+    for (std::size_t k = 1; k < cells.size(); ++k) {
+        std::vector<std::string> fields;
+        std::istringstream row(cells[k]);
+        std::string field;
+        while (std::getline(row, field, ',')) fields.push_back(field);
+        if (!cells[k].empty() && cells[k].back() == ',') fields.emplace_back();
+        ASSERT_EQ(fields.size(), cell_cols.size()) << cells[k];
+        EXPECT_TRUE(names.insert(fields[0]).second) << fields[0];
+        const auto n = static_cast<std::int64_t>(std::stod(fields[n_at]));
+        counted += n;
+        if (n == 0) continue;
+        const auto it = cell_rows.find(fields[0]);
+        EXPECT_TRUE(it != cell_rows.end()) << fields[0] << " has " << n << " molecules in the stats";
+        if (it != cell_rows.end()) EXPECT_EQ(it->second, n) << fields[0];
+    }
+    std::int64_t assigned = 0;
+    for (const auto& kv : cell_rows) assigned += kv.second;
+    // The Loom matrix holds exactly those molecules (a bug once left it
+    // empty: the fragment merge filled the sparse matrix with the low-level
+    // API of the wrong storage mode).
+    {
+        hid_t f = H5Fopen((o / "segmentation_counts.loom").c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+        ASSERT_GE(f, 0);
+        hid_t ds = H5Dopen2(f, "matrix", H5P_DEFAULT);
+        hid_t space = H5Dget_space(ds);
+        std::vector<hsize_t> dims(H5Sget_simple_extent_ndims(space));
+        H5Sget_simple_extent_dims(space, dims.data(), nullptr);
+        const auto n = static_cast<std::size_t>(H5Sget_simple_extent_npoints(space));
+        std::vector<float> values(n);
+        H5Dread(ds, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, values.data());
+        double sum = 0;
+        for (float v : values) sum += v;
+        EXPECT_DOUBLE_EQ(sum, static_cast<double>(assigned));
+        H5Sclose(space);
+        H5Dclose(ds);
+        // The expected layer is streamed by the same block-wise merge.
+        hid_t layer = H5Dopen2(f, "layers/expected", H5P_DEFAULT);
+        ASSERT_GE(layer, 0);
+        hid_t layer_space = H5Dget_space(layer);
+        std::vector<hsize_t> layer_dims(H5Sget_simple_extent_ndims(layer_space));
+        H5Sget_simple_extent_dims(layer_space, layer_dims.data(), nullptr);
+        EXPECT_EQ(layer_dims, dims);
+        const auto layer_n =
+            static_cast<std::size_t>(H5Sget_simple_extent_npoints(layer_space));
+        std::vector<float> layer_values(layer_n);
+        H5Dread(layer, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, layer_values.data());
+        double layer_sum = 0;
+        for (float v : layer_values) layer_sum += v;
+        EXPECT_GT(layer_sum, 0.0);
+        H5Sclose(layer_space);
+        H5Dclose(layer);
+        H5Fclose(f);
+    }
+    // The cell stats count the cells' molecules; a molecule whose kept cell is
+    // in another chunk (the design's halo assumption) is not in the stats.
+    EXPECT_LE(counted, assigned);
+    EXPECT_GE(counted, assigned - assigned / 100);
+    // The polygons name a subset of the cells.
+    const auto poly = nlohmann::json::parse(read_text_file(o / "segmentation_polygons_2d.json"));
+    for (const auto& feature : poly["features"]) {
+        const std::string name = feature["properties"]["cell"];
+        EXPECT_EQ(names.count(name), 1u) << name;
+    }
+    // --resume: the chunk work is kept and the outputs are the same.
+    const std::string molecules = read_text_file(o / "segmentation.csv");
+    const std::string stats = read_text_file(o / "segmentation_cell_stats.csv");
+    r = run_cli(tmp, "run '" + f + "'" + opts + " --chunk-scratch '" + scratch +
+                               "' --keep-scratch --resume -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    EXPECT_EQ(read_text_file(o / "segmentation.csv"), molecules);
+    EXPECT_EQ(read_text_file(o / "segmentation_cell_stats.csv"), stats);
+    // A piece of several chunks writes no chunk cell column: the tables are
+    // the run's own.
+    EXPECT_EQ(mol[0].find("chunk"), std::string::npos);
+}
+
+TEST(ChunkCli, SeveralChunksCarryTheSharedNcvColours) {
+    // The default run (NCV on): every chunk projects its core molecules with
+    // the piece's model and the merged table carries the colour of every
+    // molecule, in the monolith's column position.
+    TempDir tmp("chunk_ncv");
+    const std::string f = write_field(tmp, "field.csv", 13);
+    const std::string out = tmp.file("out");
+    auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 20 -t 1 --n-clusters 2 "
+                          "--chunk-size 8000 -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const fs::path o(out);
+    const auto info = nlohmann::json::parse(read_text_file(o / "run_info.json"));
+    ASSERT_TRUE(info.contains("chunks"));
+    EXPECT_GE(info["chunks"]["components"][0]["chunks"].size(), 2u);
+    const auto mol = lines_of(read_text_file(o / "segmentation.csv"));
+    ASSERT_GT(mol.size(), 1u);
+    EXPECT_EQ(mol[0], "cell,gene,x,y,confidence,cluster,ncv_color,assignment_confidence,is_noise");
+    EXPECT_EQ(mol.size() - 1, lines_of(read_text_file(f)).size() - 1);
+    std::set<std::string> colours;
+    for (std::size_t k = 1; k < mol.size(); ++k) {
+        std::vector<std::string> fields;
+        std::istringstream row(mol[k]);
+        std::string field;
+        while (std::getline(row, field, ',')) fields.push_back(field);
+        ASSERT_EQ(fields.size(), 9u) << mol[k];
+        const std::string& colour = fields[6];
+        ASSERT_EQ(colour.size(), 7u) << mol[k];
+        EXPECT_EQ(colour[0], '#') << mol[k];
+        EXPECT_EQ(colour.find_first_not_of("0123456789ABCDEFabcdef", 1), std::string::npos)
+            << mol[k];
+        colours.insert(colour);
+    }
+    // The halo's placeholder never reaches the table, and the colours vary.
+    EXPECT_EQ(colours.count("#808080"), 0u);
+    EXPECT_GT(colours.size(), 10u);
+}
+
+TEST(ChunkCli, SeveralChunksWriteTsvAndParquetCountMatrices) {
+    TempDir tmp("chunk_formats");
+    const std::string f = write_field(tmp, "field.csv", 14);
+    const std::string opts = " -m 5 -s 4 --iters 20 -t 1 --skip-ncv-color --n-clusters 2 "
+                             "--chunk-size 8000";
+    const std::string tsv = tmp.file("tsv");
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " --count-matrix-format tsv -o '" + tsv + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const fs::path t(tsv);
+    const auto counts = lines_of(read_text_file(t / "segmentation_counts.tsv"));
+    const auto expected = lines_of(read_text_file(t / "segmentation_counts_expected.tsv"));
+    ASSERT_GT(counts.size(), 1u);
+    EXPECT_EQ(counts.size(), expected.size());
+    const auto n_cells = lines_of(read_text_file(t / "segmentation_cell_stats.csv")).size() - 1;
+    EXPECT_EQ(static_cast<std::int64_t>(std::count(counts[0].begin(), counts[0].end(), '\t')) + 1,
+              n_cells + 1);
+    std::int64_t assigned = 0;
+    for (const auto& line : lines_of(read_text_file(t / "segmentation.csv"))) {
+        if (line.empty() || line.rfind("cell,", 0) == 0) continue;
+        if (line.rfind("0,", 0) != 0) ++assigned;
+    }
+    double total = 0;
+    for (const auto& line : counts) {
+        if (line.rfind("gene\t", 0) == 0) continue;
+        std::istringstream row(line);
+        std::string field;
+        std::getline(row, field, '\t');  // gene name
+        while (std::getline(row, field, '\t')) {
+            if (!field.empty()) total += std::stod(field);
+        }
+    }
+    EXPECT_DOUBLE_EQ(total, static_cast<double>(assigned));
+
+    const std::string pq = tmp.file("pq");
+    r = run_cli(tmp, "run '" + f + "'" + opts + " --output-style parquet -o '" + pq + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const fs::path p(pq);
+    for (const char* file : {"feature_matrix.h5", "feature_matrix_expected.h5"}) {
+        hid_t h = H5Fopen((p / file).c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+        ASSERT_GE(h, 0) << file;
+        hid_t shape_ds = H5Dopen2(h, "matrix/shape", H5P_DEFAULT);
+        ASSERT_GE(shape_ds, 0) << file;
+        std::int64_t shape[2] = {0, 0};
+        H5Dread(shape_ds, H5T_NATIVE_INT64, H5S_ALL, H5S_ALL, H5P_DEFAULT, shape);
+        EXPECT_EQ(shape[0], 4);
+        EXPECT_EQ(shape[1], n_cells);
+        H5Dclose(shape_ds);
+        H5Fclose(h);
+    }
+}
+
+
+TEST(ChunkCli, CountMatricesAreSizedByTheFinalisationMarkers) {
+    // The 10x layout needs the piece's non-zero total before its first row is
+    // written; the finalisation records it per chunk and `write_count_matrices`
+    // rebuilds the rows from the chunk streams. The dataset lengths must be
+    // exactly the markers' sum (the writer throws otherwise, this checks it
+    // from the outside and that both matrices agree with the chunks).
+    TempDir tmp("chunk_matrix_markers");
+    const std::string f = write_field(tmp, "field.csv", 15);
+    const std::string out = tmp.file("out");
+    const std::string scratch = tmp.file("scratch");
+    auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 20 -t 1 --skip-ncv-color "
+                          "--n-clusters 2 --chunk-size 8000 --output-style parquet "
+                          "--chunk-scratch '" + scratch + "' --keep-scratch -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    std::int64_t counts = 0, expected = 0, n_kept = 0;
+    for (const auto& entry : fs::directory_iterator(fs::path(scratch) / "final")) {
+        const std::string name = entry.path().filename().string();
+        if (name.rfind("final-", 0) != 0 || entry.path().extension() != ".json") continue;
+        const auto marker = nlohmann::json::parse(read_text_file(entry.path()));
+        counts += marker.value("counts", std::int64_t{0});
+        expected += marker.value("expected", std::int64_t{0});
+        n_kept += marker.value("n_kept", std::int64_t{0});
+        EXPECT_GT(marker.value("first_cell", 0), 0);
+    }
+    ASSERT_GT(counts, 0);
+    ASSERT_GT(expected, 0);
+    // The markers' kept cells are the piece's cells (the parquet style writes
+    // cells.parquet, so the count is the markers').
+    const auto n_cells = n_kept;
+    EXPECT_GT(n_cells, 0);
+    auto dataset_length = [](hid_t f, const char* name) {
+        hid_t ds = H5Dopen2(f, name, H5P_DEFAULT);
+        EXPECT_GE(ds, 0) << name;
+        hid_t space = H5Dget_space(ds);
+        const auto n = static_cast<std::int64_t>(H5Sget_simple_extent_npoints(space));
+        H5Sclose(space);
+        H5Dclose(ds);
+        return n;
+    };
+    hid_t h = H5Fopen((fs::path(out) / "feature_matrix.h5").c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+    ASSERT_GE(h, 0);
+    EXPECT_EQ(dataset_length(h, "matrix/data"), counts);
+    EXPECT_EQ(dataset_length(h, "matrix/indptr"), static_cast<std::int64_t>(n_cells) + 1);
+    H5Fclose(h);
+    hid_t e = H5Fopen((fs::path(out) / "feature_matrix_expected.h5").c_str(), H5F_ACC_RDONLY,
+                      H5P_DEFAULT);
+    ASSERT_GE(e, 0);
+    EXPECT_EQ(dataset_length(e, "matrix/data"), expected);
+    H5Fclose(e);
+}
+
+}  // namespace

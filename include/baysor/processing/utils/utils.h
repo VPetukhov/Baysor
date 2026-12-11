@@ -4,6 +4,7 @@
 
 #include <Eigen/Sparse>
 #include <cstdint>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -83,6 +84,8 @@ extern template KnnResult<NarrowMoleculeIndex> knn_parallel<NarrowMoleculeIndex>
     const Eigen::MatrixXd&, const Eigen::MatrixXd&, int, bool);
 extern template KnnResult<WideMoleculeIndex> knn_parallel<WideMoleculeIndex>(
     const Eigen::MatrixXd&, const Eigen::MatrixXd&, int, bool);
+extern template KnnResult<WideMoleculeIndex> knn_parallel<WideMoleculeIndex>(
+    const Eigen::MatrixXd&, const Eigen::MatrixXd&, int, bool);
 extern template std::vector<double> knn_kth_distances<NarrowMoleculeIndex>(
     const Eigen::MatrixXd&, int, int);
 extern template std::vector<double> knn_kth_distances<WideMoleculeIndex>(
@@ -97,5 +100,28 @@ extern template void sort_tied_runs_by_index<NarrowMoleculeIndex>(
     NarrowMoleculeIndex*, const double*, int);
 extern template void sort_tied_runs_by_index<WideMoleculeIndex>(
     WideMoleculeIndex*, const double*, int);
+
+/// A k-NN index over a fixed point set, for repeated queries: the NCV
+/// interpolation queries every block of a chunk's molecules against the same
+/// anchors, and a `knn_parallel` call per block rebuilt that tree each time.
+/// The tree is built once (the anchors are small: thousands, not molecules),
+/// and `knn()` gives the same rows as `knn_parallel(points, queries, k, true)`.
+class KnnIndex {
+public:
+    /// `points` is dims x n; it is copied, so the caller may release it.
+    explicit KnnIndex(const Eigen::MatrixXd& points);
+    ~KnnIndex();
+    KnnIndex(const KnnIndex&) = delete;
+    KnnIndex& operator=(const KnnIndex&) = delete;
+
+    std::int64_t size() const;
+    /// The k nearest points of every column of `query_points`, ordered by
+    /// (distance, index) like knn_parallel(..., true).
+    KnnResult<NarrowMoleculeIndex> knn(const Eigen::MatrixXd& query_points, int k) const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 } // namespace baysor

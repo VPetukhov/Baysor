@@ -71,6 +71,25 @@ KNOWN_IDENTIFIERS = {
     "is_noise", "ncv_color", "assignment_confidence", "max_cluster_frac",
     "avg_confidence", "avg_assignment_confidence", "n_transcripts",
     "n_vertices",
+    # fields of components.json (output_files.md)
+    "tissue_bbox", "molecule_bbox", "close_pairs", "dense_pieces", "dense_threshold",
+    "reference_count", "tissue_threshold", "label_position",
+    # the mask block of components.json
+    "local_count_cut", "rho_cut", "signal_mean_um", "dropped_fraction",
+    "demoted_pieces", "demoted_molecules",
+    # fields of the components block of run_info.json (split runs)
+    "cell_offset", "max_cell_label",
+    # fields of the global-params JSON (output_files.md)
+    "min_edge_length", "long_edge_threshold_log", "normalization_factor",
+    "signal_count", "molecule_count", "scale_std", "n_cells_init",
+    # chunk plan / store fields and functions (resources.md, output_files.md)
+    "component_of", "chunk_of", "core_molecules", "halo_molecules", "core_bins",
+    "halo_bins", "predicted_peak_bytes", "largest_chunk_molecules",
+    "molecule_budget", "target_molecules", "row_budget", "split_chunks",
+    "split_rounds", "shared_parameters", "halo_um", "margin_bins", "n_chunks",
+    "labels_rle", "local_id", "core_rows", "halo_rows", "scratch_bytes",
+    "record_bytes", "has_z_column", "is_3d", "gene_counts", "n_prior_labels",
+    "n_input_rows", "stored_molecules", "input_rows", "nuclei_probs",
     # vendor column, manifest and file names of the platform presets (platforms.md)
     "x_global_px", "y_global_px", "x_global_mm", "y_global_mm",
     "global_x", "global_y", "global_z", "global_z_um", "z_um", "analysis_sw_version", "xenium_ranger",

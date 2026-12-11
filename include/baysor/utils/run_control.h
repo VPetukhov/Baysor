@@ -55,6 +55,11 @@ void set_before_exit(std::function<void()> fn);
 /// Text logged when the process exits on a signal (how to resume).
 void set_exit_hint(const std::string& hint);
 std::string exit_hint();
+/// A second line logged after the exit hint (empty: none), for what the
+/// checkpoint hint does not know: a split run sets which of its components
+/// are complete, a chunked run that its finished chunks are kept.
+void set_exit_note(const std::string& note);
+std::string exit_note();
 
 std::string signal_name(int signal);
 
