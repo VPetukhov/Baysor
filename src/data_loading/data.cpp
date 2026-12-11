@@ -26,6 +26,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -144,181 +145,6 @@ std::shared_ptr<arrow::Table> read_table(const std::string& path) {
     return fmt.parquet() ? read_parquet_arrow(path) : read_csv_arrow(path, fmt.compression);
 }
 
-/// Check that a column exists in the table
-int find_column_index(const std::shared_ptr<arrow::Table>& table, const std::string& name) {
-    auto schema = table->schema();
-    int idx = schema->GetFieldIndex(name);
-    if (idx < 0) {
-        throw std::runtime_error("Column '" + name + "' not found in the data. "
-                                 "Available columns: " +
-                                 schema->ToString());
-    }
-    return idx;
-}
-
-/// Parse a string as double; returns NaN for empty or unparsable values.
-double parse_double_or_nan(std::string_view s) {
-    double value;
-    // The same locale-independent parser as Arrow's CSV numeric converter,
-    // without allocating a scalar/string or going through std::stod.
-    return arrow::internal::ParseValue<arrow::DoubleType>(s.data(), s.size(), &value)
-        ? value : std::numeric_limits<double>::quiet_NaN();
-}
-
-/// Extract a double column from an Arrow table (handles chunked arrays, int/float types).
-/// Null and unparsable values become NaN; the caller validates and drops them.
-std::vector<double> extract_double_column(const std::shared_ptr<arrow::Table>& table,
-                                           const std::string& name) {
-    int idx = find_column_index(table, name);
-    auto chunked = table->column(idx);
-    int64_t n = chunked->length();
-    std::vector<double> result(n);
-    const double nan = std::numeric_limits<double>::quiet_NaN();
-
-    int64_t offset = 0;
-    for (int c = 0; c < chunked->num_chunks(); ++c) {
-        auto chunk = chunked->chunk(c);
-        int64_t len = chunk->length();
-
-        // Handle different numeric types
-        if (chunk->type_id() == arrow::Type::DOUBLE) {
-            auto arr = std::static_pointer_cast<arrow::DoubleArray>(chunk);
-            for (int64_t i = 0; i < len; ++i) {
-                result[offset + i] = arr->IsValid(i) ? arr->Value(i) : nan;
-            }
-        } else if (chunk->type_id() == arrow::Type::FLOAT) {
-            auto arr = std::static_pointer_cast<arrow::FloatArray>(chunk);
-            for (int64_t i = 0; i < len; ++i) {
-                result[offset + i] = arr->IsValid(i) ? static_cast<double>(arr->Value(i)) : nan;
-            }
-        } else if (chunk->type_id() == arrow::Type::INT64) {
-            auto arr = std::static_pointer_cast<arrow::Int64Array>(chunk);
-            for (int64_t i = 0; i < len; ++i) {
-                result[offset + i] = arr->IsValid(i) ? static_cast<double>(arr->Value(i)) : nan;
-            }
-        } else if (chunk->type_id() == arrow::Type::INT32) {
-            auto arr = std::static_pointer_cast<arrow::Int32Array>(chunk);
-            for (int64_t i = 0; i < len; ++i) {
-                result[offset + i] = arr->IsValid(i) ? static_cast<double>(arr->Value(i)) : nan;
-            }
-        } else if (chunk->type_id() == arrow::Type::INT16) {
-            auto arr = std::static_pointer_cast<arrow::Int16Array>(chunk);
-            for (int64_t i = 0; i < len; ++i) {
-                result[offset + i] = arr->IsValid(i) ? static_cast<double>(arr->Value(i)) : nan;
-            }
-        } else if (chunk->type_id() == arrow::Type::STRING) {
-            auto arr = std::static_pointer_cast<arrow::StringArray>(chunk);
-            for (int64_t i = 0; i < len; ++i) {
-                result[offset + i] = arr->IsValid(i)
-                    ? parse_double_or_nan(arr->GetView(i)) : nan;
-            }
-        } else if (chunk->type_id() == arrow::Type::LARGE_STRING) {
-            auto arr = std::static_pointer_cast<arrow::LargeStringArray>(chunk);
-            for (int64_t i = 0; i < len; ++i) {
-                result[offset + i] = arr->IsValid(i)
-                    ? parse_double_or_nan(arr->GetView(i)) : nan;
-            }
-        } else if (chunk->type_id() == arrow::Type::DICTIONARY) {
-            // Dictionary-encoded strings (common for Parquet string columns).
-            auto dict_arr = std::static_pointer_cast<arrow::DictionaryArray>(chunk);
-            auto values = dict_arr->dictionary();
-            for (int64_t i = 0; i < len; ++i) {
-                if (!dict_arr->IsValid(i)) { result[offset + i] = nan; continue; }
-                auto scalar = arrow_unwrap(dict_arr->GetScalar(i));
-                result[offset + i] = parse_double_or_nan(scalar->ToString());
-            }
-        } else {
-            // Try casting to double
-            auto maybe_casted = arrow::compute::Cast(*chunk, arrow::TypeHolder(arrow::float64()));
-            if (!maybe_casted.ok()) {
-                throw std::runtime_error("Cannot convert column '" + name +
-                                         "' to double: " + maybe_casted.status().ToString());
-            }
-            auto casted = std::static_pointer_cast<arrow::DoubleArray>(*maybe_casted);
-            for (int64_t i = 0; i < len; ++i) {
-                result[offset + i] = casted->IsValid(i) ? casted->Value(i) : nan;
-            }
-        }
-        offset += len;
-    }
-    return result;
-}
-
-/// Extract a string column from an Arrow table (handles string, large_string, dict types)
-std::vector<std::string> extract_string_column(const std::shared_ptr<arrow::Table>& table,
-                                                const std::string& name) {
-    int idx = find_column_index(table, name);
-    auto chunked = table->column(idx);
-    int64_t n = chunked->length();
-    std::vector<std::string> result(n);
-
-    int64_t offset = 0;
-    for (int c = 0; c < chunked->num_chunks(); ++c) {
-        auto chunk = chunked->chunk(c);
-        int64_t len = chunk->length();
-
-        if (chunk->type_id() == arrow::Type::STRING) {
-            auto arr = std::static_pointer_cast<arrow::StringArray>(chunk);
-            for (int64_t i = 0; i < len; ++i) {
-                result[offset + i] = arr->IsValid(i) ? arr->GetString(i) : "";
-            }
-        } else if (chunk->type_id() == arrow::Type::LARGE_STRING) {
-            auto arr = std::static_pointer_cast<arrow::LargeStringArray>(chunk);
-            for (int64_t i = 0; i < len; ++i) {
-                result[offset + i] = arr->IsValid(i) ? arr->GetString(i) : "";
-            }
-        } else if (chunk->type_id() == arrow::Type::DICTIONARY) {
-            // Dictionary-encoded strings (common in Parquet)
-            auto dict_arr = std::static_pointer_cast<arrow::DictionaryArray>(chunk);
-            auto dict_values = std::static_pointer_cast<arrow::StringArray>(dict_arr->dictionary());
-            auto indices = dict_arr->indices();
-
-            // Handle different index types
-            if (indices->type_id() == arrow::Type::INT32) {
-                auto idx_arr = std::static_pointer_cast<arrow::Int32Array>(indices);
-                for (int64_t i = 0; i < len; ++i) {
-                    if (!dict_arr->IsNull(i)) {
-                        result[offset + i] = dict_values->GetString(idx_arr->Value(i));
-                    }
-                }
-            } else if (indices->type_id() == arrow::Type::INT16) {
-                auto idx_arr = std::static_pointer_cast<arrow::Int16Array>(indices);
-                for (int64_t i = 0; i < len; ++i) {
-                    if (!dict_arr->IsNull(i)) {
-                        result[offset + i] = dict_values->GetString(idx_arr->Value(i));
-                    }
-                }
-            } else if (indices->type_id() == arrow::Type::INT8) {
-                auto idx_arr = std::static_pointer_cast<arrow::Int8Array>(indices);
-                for (int64_t i = 0; i < len; ++i) {
-                    if (!dict_arr->IsNull(i)) {
-                        result[offset + i] = dict_values->GetString(idx_arr->Value(i));
-                    }
-                }
-            } else {
-                // Fallback: cast indices
-                auto idx_arr = std::static_pointer_cast<arrow::Int64Array>(
-                    arrow_unwrap(arrow::compute::Cast(*indices, arrow::TypeHolder(arrow::int64()))));
-                for (int64_t i = 0; i < len; ++i) {
-                    if (!dict_arr->IsNull(i)) {
-                        result[offset + i] = dict_values->GetString(
-                            static_cast<int>(idx_arr->Value(i)));
-                    }
-                }
-            }
-        } else {
-            // Numeric column used as gene — convert to string
-            for (int64_t i = 0; i < len; ++i) {
-                if (!chunk->IsValid(i)) { result[offset + i] = ""; continue; }
-                auto scalar = arrow_unwrap(chunk->GetScalar(i));
-                result[offset + i] = scalar->ToString();
-            }
-        }
-        offset += len;
-    }
-    return result;
-}
-
 int find_column_index(const std::shared_ptr<arrow::Schema>& schema, const std::string& name) {
     int idx = schema->GetFieldIndex(name);
     if (idx < 0) {
@@ -354,7 +180,7 @@ std::shared_ptr<arrow::Schema> get_parquet_schema(
 /// rounded double otherwise (as the CSV loader reads ids). An incomplete parse
 /// such as "12ab" throws instead of silently giving 12; the loader decides the
 /// whole column is text before any id is read.
-int64_t text_int64_value(const std::string& text) {
+int64_t text_int64_value(std::string_view text) {
     int64_t integer = 0;
     if (arrow::internal::ParseValue<arrow::Int64Type>(text.data(), text.size(), &integer)) {
         return integer;
@@ -366,270 +192,130 @@ int64_t text_int64_value(const std::string& text) {
     throw std::invalid_argument("not a number");
 }
 
-struct NumericArrayView {
-    enum class Kind {
-        Invalid,
-        Double,
-        Float,
-        Int64,
-        Int32,
-        Int16,
-        Int8,
-        UInt64,
-        UInt32,
-        UInt16,
-        UInt8,
-        String,
-        LargeString,
-        Fallback
-    };
+/// Calls `f(array)` with `a` as its typed integer or floating-point array
+/// class (`type` is `a.type_id()`); false for any other type.
+template <typename F>
+bool visit_number_array(arrow::Type::type type, const arrow::Array& a, F&& f) {
+    switch (type) {
+        case arrow::Type::DOUBLE: f(static_cast<const arrow::DoubleArray&>(a)); return true;
+        case arrow::Type::FLOAT: f(static_cast<const arrow::FloatArray&>(a)); return true;
+        case arrow::Type::INT64: f(static_cast<const arrow::Int64Array&>(a)); return true;
+        case arrow::Type::INT32: f(static_cast<const arrow::Int32Array&>(a)); return true;
+        case arrow::Type::INT16: f(static_cast<const arrow::Int16Array&>(a)); return true;
+        case arrow::Type::INT8: f(static_cast<const arrow::Int8Array&>(a)); return true;
+        case arrow::Type::UINT64: f(static_cast<const arrow::UInt64Array&>(a)); return true;
+        case arrow::Type::UINT32: f(static_cast<const arrow::UInt32Array&>(a)); return true;
+        case arrow::Type::UINT16: f(static_cast<const arrow::UInt16Array&>(a)); return true;
+        case arrow::Type::UINT8: f(static_cast<const arrow::UInt8Array&>(a)); return true;
+        default: return false;
+    }
+}
 
+bool is_text_type(arrow::Type::type type) {
+    return type == arrow::Type::STRING || type == arrow::Type::LARGE_STRING;
+}
+
+bool is_bytes_type(arrow::Type::type type) {
+    return is_text_type(type) || type == arrow::Type::BINARY || type == arrow::Type::LARGE_BINARY;
+}
+
+/// Cell `i` of a string or binary array (`is_bytes_type`).
+std::string_view bytes_cell(const arrow::Array& a, int64_t i) {
+    const auto type = a.type_id();
+    return type == arrow::Type::STRING || type == arrow::Type::BINARY
+        ? static_cast<const arrow::BinaryArray&>(a).GetView(i)
+        : static_cast<const arrow::LargeBinaryArray&>(a).GetView(i);
+}
+
+/// The text Arrow gives cell `i` of an array of any other type.
+std::string scalar_text(const arrow::Array& a, int64_t i) {
+    return arrow_unwrap(a.GetScalar(i))->ToString();
+}
+
+/// Read access to one Arrow array, shared by the numeric and string views:
+/// the array (null when the column is absent), its type and its validity.
+struct ArrayView {
+    const arrow::Array* arr = nullptr;
+    arrow::Type::type type = arrow::Type::NA;
     const uint8_t* null_bitmap = nullptr;
     int64_t offset = 0;
-    Kind kind = Kind::Invalid;
-    const arrow::DoubleArray* double_arr = nullptr;
-    const arrow::FloatArray* float_arr = nullptr;
-    const arrow::Int64Array* int64_arr = nullptr;
-    const arrow::Int32Array* int32_arr = nullptr;
-    const arrow::Int16Array* int16_arr = nullptr;
-    const arrow::Int8Array* int8_arr = nullptr;
-    const arrow::UInt64Array* uint64_arr = nullptr;
-    const arrow::UInt32Array* uint32_arr = nullptr;
-    const arrow::UInt16Array* uint16_arr = nullptr;
-    const arrow::UInt8Array* uint8_arr = nullptr;
-    const arrow::StringArray* string_arr = nullptr;
-    const arrow::LargeStringArray* large_string_arr = nullptr;
-    std::shared_ptr<arrow::Array> fallback;
 
-    NumericArrayView() = default;
-    explicit NumericArrayView(const std::shared_ptr<arrow::Array>& arr) { reset(arr); }
-
-    void reset(const std::shared_ptr<arrow::Array>& arr) {
-        null_bitmap = nullptr;
-        offset = 0;
-        kind = Kind::Invalid;
-        double_arr = nullptr;
-        float_arr = nullptr;
-        int64_arr = nullptr;
-        int32_arr = nullptr;
-        int16_arr = nullptr;
-        int8_arr = nullptr;
-        uint64_arr = nullptr;
-        uint32_arr = nullptr;
-        uint16_arr = nullptr;
-        uint8_arr = nullptr;
-        string_arr = nullptr;
-        large_string_arr = nullptr;
-        fallback.reset();
-
+    ArrayView() = default;
+    explicit ArrayView(const std::shared_ptr<arrow::Array>& a) : arr(a.get()) {
         if (!arr) return;
-
+        type = arr->type_id();
         null_bitmap = arr->null_bitmap_data();
         offset = arr->offset();
-        switch (arr->type_id()) {
-            case arrow::Type::DOUBLE:
-                double_arr = static_cast<const arrow::DoubleArray*>(arr.get());
-                kind = Kind::Double;
-                break;
-            case arrow::Type::FLOAT:
-                float_arr = static_cast<const arrow::FloatArray*>(arr.get());
-                kind = Kind::Float;
-                break;
-            case arrow::Type::INT64:
-                int64_arr = static_cast<const arrow::Int64Array*>(arr.get());
-                kind = Kind::Int64;
-                break;
-            case arrow::Type::INT32:
-                int32_arr = static_cast<const arrow::Int32Array*>(arr.get());
-                kind = Kind::Int32;
-                break;
-            case arrow::Type::INT16:
-                int16_arr = static_cast<const arrow::Int16Array*>(arr.get());
-                kind = Kind::Int16;
-                break;
-            case arrow::Type::INT8:
-                int8_arr = static_cast<const arrow::Int8Array*>(arr.get());
-                kind = Kind::Int8;
-                break;
-            case arrow::Type::UINT64:
-                uint64_arr = static_cast<const arrow::UInt64Array*>(arr.get());
-                kind = Kind::UInt64;
-                break;
-            case arrow::Type::UINT32:
-                uint32_arr = static_cast<const arrow::UInt32Array*>(arr.get());
-                kind = Kind::UInt32;
-                break;
-            case arrow::Type::UINT16:
-                uint16_arr = static_cast<const arrow::UInt16Array*>(arr.get());
-                kind = Kind::UInt16;
-                break;
-            case arrow::Type::UINT8:
-                uint8_arr = static_cast<const arrow::UInt8Array*>(arr.get());
-                kind = Kind::UInt8;
-                break;
-            case arrow::Type::STRING:
-                string_arr = static_cast<const arrow::StringArray*>(arr.get());
-                kind = Kind::String;
-                break;
-            case arrow::Type::LARGE_STRING:
-                large_string_arr = static_cast<const arrow::LargeStringArray*>(arr.get());
-                kind = Kind::LargeString;
-                break;
-            default:
-                fallback = arr;
-                kind = Kind::Fallback;
-                break;
-        }
     }
 
     bool is_valid(int64_t i) const {
-        if (kind == Kind::Invalid) return false;
-        return !null_bitmap || arrow::bit_util::GetBit(null_bitmap, offset + i);
+        return arr && (!null_bitmap || arrow::bit_util::GetBit(null_bitmap, offset + i));
     }
+};
+
+/// Numbers of one array: integer and floating-point arrays directly, text
+/// parsed (a cell that is not a complete number throws), any other type
+/// through the text of its scalar.
+struct NumericArrayView : ArrayView {
+    using ArrayView::ArrayView;
 
     double value(int64_t i) const {
         if (!is_valid(i)) return std::numeric_limits<double>::quiet_NaN();
-        switch (kind) {
-            case Kind::Double: return double_arr->Value(i);
-            case Kind::Float: return static_cast<double>(float_arr->Value(i));
-            case Kind::Int64: return static_cast<double>(int64_arr->Value(i));
-            case Kind::Int32: return static_cast<double>(int32_arr->Value(i));
-            case Kind::Int16: return static_cast<double>(int16_arr->Value(i));
-            case Kind::Int8: return static_cast<double>(int8_arr->Value(i));
-            case Kind::UInt64: return static_cast<double>(uint64_arr->Value(i));
-            case Kind::UInt32: return static_cast<double>(uint32_arr->Value(i));
-            case Kind::UInt16: return static_cast<double>(uint16_arr->Value(i));
-            case Kind::UInt8: return static_cast<double>(uint8_arr->Value(i));
-            case Kind::String:
-            case Kind::LargeString: {
-                const auto text = kind == Kind::String ? string_arr->GetView(i) : large_string_arr->GetView(i);
-                double v;
-                if (!arrow::internal::ParseValue<arrow::DoubleType>(text.data(), text.size(), &v)) {
-                    throw std::invalid_argument("not a number");
-                }
-                return v;
-            }
-            case Kind::Fallback: {
-                auto scalar = arrow_unwrap(fallback->GetScalar(i));
-                return std::stod(scalar->ToString());
-            }
-            case Kind::Invalid: break; // GCOVR_EXCL_LINE: unreachable
+        double v = 0.0;
+        if (visit_number_array(type, *arr, [&](const auto& a) { v = static_cast<double>(a.Value(i)); })) {
+            return v;
         }
-        return std::numeric_limits<double>::quiet_NaN(); // GCOVR_EXCL_LINE: unreachable
+        if (is_text_type(type)) {
+            const auto text = bytes_cell(*arr, i);
+            if (!arrow::internal::ParseValue<arrow::DoubleType>(text.data(), text.size(), &v)) {
+                throw std::invalid_argument("not a number");
+            }
+            return v;
+        }
+        return std::stod(scalar_text(*arr, i));
+    }
+
+    /// The value, or NaN when the cell is null or not a number.
+    double value_or_nan(int64_t i) const {
+        try {
+            return value(i);
+        } catch (const std::exception&) {
+            return std::numeric_limits<double>::quiet_NaN();
+        }
     }
 
     int64_t int64_value(int64_t i) const {
         if (!is_valid(i)) return -1;
-        switch (kind) {
-            case Kind::Int64: return int64_arr->Value(i);
-            case Kind::Int32: return static_cast<int64_t>(int32_arr->Value(i));
-            case Kind::Int16: return static_cast<int64_t>(int16_arr->Value(i));
-            case Kind::Int8: return static_cast<int64_t>(int8_arr->Value(i));
-            case Kind::UInt64: return static_cast<int64_t>(uint64_arr->Value(i));
-            case Kind::UInt32: return static_cast<int64_t>(uint32_arr->Value(i));
-            case Kind::UInt16: return static_cast<int64_t>(uint16_arr->Value(i));
-            case Kind::UInt8: return static_cast<int64_t>(uint8_arr->Value(i));
-            case Kind::Double: return static_cast<int64_t>(std::llround(double_arr->Value(i)));
-            case Kind::Float: return static_cast<int64_t>(std::llround(float_arr->Value(i)));
-            case Kind::String: return text_int64_value(std::string(string_arr->GetView(i)));
-            case Kind::LargeString: return text_int64_value(std::string(large_string_arr->GetView(i)));
-            case Kind::Fallback: {
-                auto scalar = arrow_unwrap(fallback->GetScalar(i));
-                return text_int64_value(scalar->ToString());
-            }
-            case Kind::Invalid: break; // GCOVR_EXCL_LINE: unreachable
+        int64_t v = 0;
+        if (visit_number_array(type, *arr, [&](const auto& a) {
+                const auto x = a.Value(i);
+                if constexpr (std::is_floating_point_v<decltype(x)>) v = std::llround(x);
+                else v = static_cast<int64_t>(x);
+            })) {
+            return v;
         }
-        return -1; // GCOVR_EXCL_LINE: unreachable
+        return is_text_type(type) ? text_int64_value(bytes_cell(*arr, i))
+                                  : text_int64_value(scalar_text(*arr, i));
     }
 };
 
-struct StringArrayView {
-    enum class Kind {
-        Invalid,
-        String,
-        LargeString,
-        DictionaryString,
-        DictionaryLargeString,
-        Fallback
-    };
-
-    const uint8_t* null_bitmap = nullptr;
-    int64_t offset = 0;
-    Kind kind = Kind::Invalid;
-    const arrow::StringArray* string_arr = nullptr;
-    const arrow::LargeStringArray* large_string_arr = nullptr;
+/// Text of one array: string arrays directly, dictionaries with string or
+/// binary values by index, any other type through the text of its scalar.
+struct StringArrayView : ArrayView {
+    const arrow::Array* dictionary = nullptr;  ///< values of a text dictionary
     NumericArrayView dict_indices;
-    // Binary base classes, so binary dictionary values decode as text too.
-    const arrow::BinaryArray* dict_string_arr = nullptr;
-    const arrow::LargeBinaryArray* dict_large_string_arr = nullptr;
-    std::shared_ptr<arrow::Array> fallback;
 
     StringArrayView() = default;
-    explicit StringArrayView(const std::shared_ptr<arrow::Array>& arr) { reset(arr); }
-
-    void reset(const std::shared_ptr<arrow::Array>& arr) {
-        null_bitmap = nullptr;
-        offset = 0;
-        kind = Kind::Invalid;
-        string_arr = nullptr;
-        large_string_arr = nullptr;
-        dict_indices = NumericArrayView();
-        dict_string_arr = nullptr;
-        dict_large_string_arr = nullptr;
-        fallback.reset();
-
-        if (!arr) return;
-
-        null_bitmap = arr->null_bitmap_data();
-        offset = arr->offset();
-        switch (arr->type_id()) {
-            case arrow::Type::STRING:
-                string_arr = static_cast<const arrow::StringArray*>(arr.get());
-                kind = Kind::String;
-                break;
-            case arrow::Type::LARGE_STRING:
-                large_string_arr = static_cast<const arrow::LargeStringArray*>(arr.get());
-                kind = Kind::LargeString;
-                break;
-            case arrow::Type::DICTIONARY: {
-                auto dict_arr = static_cast<const arrow::DictionaryArray*>(arr.get());
-                dict_indices.reset(dict_arr->indices());
-                auto dict = dict_arr->dictionary();
-                if (dict->type_id() == arrow::Type::STRING ||
-                        dict->type_id() == arrow::Type::BINARY) {
-                    dict_string_arr = static_cast<const arrow::BinaryArray*>(dict.get());
-                    kind = Kind::DictionaryString;
-                } else if (dict->type_id() == arrow::Type::LARGE_STRING || // GCOVR_EXCL_LINE: parquet yields only string/binary dictionaries
-                        dict->type_id() == arrow::Type::LARGE_BINARY) { // GCOVR_EXCL_LINE: parquet yields only string/binary dictionaries
-                    dict_large_string_arr = static_cast<const arrow::LargeBinaryArray*>(dict.get()); // GCOVR_EXCL_LINE: parquet yields only string/binary dictionaries
-                    kind = Kind::DictionaryLargeString; // GCOVR_EXCL_LINE: parquet yields only string/binary dictionaries
-                } else {
-                    fallback = arr; // GCOVR_EXCL_LINE: parquet yields only string/binary dictionaries
-                    kind = Kind::Fallback; // GCOVR_EXCL_LINE: parquet yields only string/binary dictionaries
-                }
-                break;
-            }
-            default:
-                fallback = arr;
-                kind = Kind::Fallback;
-                break;
-        }
+    explicit StringArrayView(const std::shared_ptr<arrow::Array>& a) : ArrayView(a) {
+        if (type != arrow::Type::DICTIONARY) return;
+        const auto& dict_arr = static_cast<const arrow::DictionaryArray&>(*arr);
+        if (!is_bytes_type(dict_arr.dictionary()->type_id())) return;
+        dictionary = dict_arr.dictionary().get();
+        dict_indices = NumericArrayView(dict_arr.indices());
     }
 
-    bool is_valid(int64_t i) const {
-        if (kind == Kind::Invalid) return false;
-        return !null_bitmap || arrow::bit_util::GetBit(null_bitmap, offset + i);
-    }
-
-    bool is_dictionary() const {
-        return kind == Kind::DictionaryString || kind == Kind::DictionaryLargeString;
-    }
-
-    int64_t dictionary_length() const {
-        if (kind == Kind::DictionaryString && dict_string_arr) return dict_string_arr->length();
-        if (kind == Kind::DictionaryLargeString && dict_large_string_arr) return dict_large_string_arr->length(); // GCOVR_EXCL_LINE: parquet yields only string/binary dictionaries
-        return 0; // GCOVR_EXCL_LINE: unreachable
-    }
+    bool is_dictionary() const { return dictionary != nullptr; }
+    int64_t dictionary_length() const { return dictionary->length(); }
 
     int64_t dictionary_index(int64_t i) const {
         if (!is_dictionary() || !is_valid(i)) return -1;
@@ -637,34 +323,14 @@ struct StringArrayView {
     }
 
     std::string dictionary_value(int64_t dict_idx) const {
-        if (dict_idx < 0) return "";
-        if (kind == Kind::DictionaryString && dict_string_arr) {
-            return std::string(dict_string_arr->GetView(dict_idx));
-        }
-        if (kind == Kind::DictionaryLargeString && dict_large_string_arr) { // GCOVR_EXCL_LINE: parquet yields only string/binary dictionaries
-            return std::string(dict_large_string_arr->GetView(dict_idx)); // GCOVR_EXCL_LINE: parquet yields only string/binary dictionaries
-        }
-        return ""; // GCOVR_EXCL_LINE: unreachable
+        return dict_idx < 0 ? "" : std::string(bytes_cell(*dictionary, dict_idx));
     }
 
     std::string value(int64_t i) const {
         if (!is_valid(i)) return "";
-        switch (kind) {
-            case Kind::String:
-                return std::string(string_arr->GetView(i));
-            case Kind::LargeString:
-                return std::string(large_string_arr->GetView(i));
-            case Kind::DictionaryString:
-            case Kind::DictionaryLargeString:
-                return dictionary_value(dictionary_index(i));
-            case Kind::Fallback: {
-                auto scalar = arrow_unwrap(fallback->GetScalar(i));
-                return scalar->ToString();
-            }
-            case Kind::Invalid: // GCOVR_EXCL_LINE: unreachable
-                break; // GCOVR_EXCL_LINE: unreachable
-        }
-        return ""; // GCOVR_EXCL_LINE: unreachable
+        if (is_text_type(type)) return std::string(bytes_cell(*arr, i));
+        if (is_dictionary()) return dictionary_value(dictionary_index(i));
+        return scalar_text(*arr, i);
     }
 };
 
@@ -839,9 +505,9 @@ bool string_problem(const StringArrayView& v, int64_t i, ProblemKind& kind) {
         kind = ProblemKind::Null;
         return true;
     }
-    if (v.kind == StringArrayView::Kind::Fallback && v.fallback &&
-        (arrow::is_integer(v.fallback->type_id()) || arrow::is_floating(v.fallback->type_id()) ||
-         v.fallback->type_id() == arrow::Type::BOOL)) return false;
+    if (arrow::is_integer(v.type) || arrow::is_floating(v.type) || v.type == arrow::Type::BOOL) {
+        return false;
+    }
     if (v.value(i).empty()) {
         kind = ProblemKind::Empty;
         return true;
@@ -1097,7 +763,7 @@ void validate_csv_columns(
     bad.assign(static_cast<size_t>(total), 0);
 
     for (const auto& spec : specs) {
-        const int idx = find_column_index(table, spec.name);
+        const int idx = find_column_index(table->schema(), spec.name);
         auto chunked = table->column(idx);
         int64_t offset = 0;
         for (int c = 0; c < chunked->num_chunks(); ++c) {
@@ -1477,12 +1143,35 @@ void filter_genes_by_count(MoleculeData& data, int min_molecules_per_gene) {
 
 std::vector<std::string> read_string_column(const std::string& path, const std::string& col_name) {
     auto table = read_table(path);
-    return extract_string_column(table, col_name);
+    std::vector<std::string> values;
+    values.reserve(static_cast<size_t>(table->num_rows()));
+    for (const auto& chunk : table->column(find_column_index(table->schema(), col_name))->chunks()) {
+        StringArrayView view(chunk);
+        for (int64_t i = 0; i < chunk->length(); ++i) values.push_back(view.value(i));
+    }
+    return values;
 }
 
+/// Null and unparsable values become NaN.
 std::vector<double> read_double_column(const std::string& path, const std::string& col_name) {
     auto table = read_table(path);
-    return extract_double_column(table, col_name);
+    std::vector<double> values;
+    values.reserve(static_cast<size_t>(table->num_rows()));
+    for (auto chunk : table->column(find_column_index(table->schema(), col_name))->chunks()) {
+        if (!is_text_type(chunk->type_id()) &&
+                !visit_number_array(chunk->type_id(), *chunk, [](const auto&) {})) {
+            // Dictionaries, booleans, ...: Arrow's cast.
+            auto cast = arrow::compute::Cast(*chunk, arrow::TypeHolder(arrow::float64()));
+            if (!cast.ok()) {
+                throw std::runtime_error("Cannot convert column '" + col_name +
+                                         "' to double: " + cast.status().ToString());
+            }
+            chunk = *cast;
+        }
+        NumericArrayView view(chunk);
+        for (int64_t i = 0; i < chunk->length(); ++i) values.push_back(view.value_or_nan(i));
+    }
+    return values;
 }
 
 namespace {
@@ -2349,13 +2038,19 @@ MoleculeData load_molecules(
         auto batch_specs = specs;
         if (has_confidence) batch_specs.push_back({"confidence", CsvColumnRole::SoftNumeric});
         validate_csv_columns(table, batch_specs, validator, bad);
-        auto x = extract_double_column(table, opts.x_col);
-        auto y = extract_double_column(table, opts.y_col);
-        scale_coordinates(x, y, opts.coordinate_scale);
-        auto genes = extract_string_column(table, opts.gene_col);
+        // Null and unparsable cells are NaN; validation decided which rows to drop.
         auto numeric = [&](const std::string& name, bool enabled) {
-            return enabled ? extract_double_column(table, name) : std::vector<double>{};
+            std::vector<double> values;
+            if (!enabled) return values;
+            NumericArrayView view(batch->GetColumnByName(name));
+            values.resize(static_cast<size_t>(batch->num_rows()));
+            for (int64_t i = 0; i < batch->num_rows(); ++i) values[static_cast<size_t>(i)] = view.value_or_nan(i);
+            return values;
         };
+        auto x = numeric(opts.x_col, true);
+        auto y = numeric(opts.y_col, true);
+        scale_coordinates(x, y, opts.coordinate_scale);
+        StringArrayView gene_view(batch->GetColumnByName(opts.gene_col));
         auto z = numeric(opts.z_col, has_z);
         if (opts.z_coordinate_scale != 1.0) for (auto& v : z) v *= opts.z_coordinate_scale;
         auto qv = numeric(opts.qv_col, has_qv);
@@ -2381,13 +2076,14 @@ MoleculeData load_molecules(
                 if (is_unassigned_prior_value(prior, prior_opts.unassigned_label)) ++unassigned;
                 else ++prior_counts[prior];
             }
-            auto entry = excluded.find(genes[i]);
-            if (entry == excluded.end()) entry = excluded.emplace(genes[i], matches_any_gene_pattern(genes[i], patterns)).first;
+            std::string gene = gene_view.value(static_cast<int64_t>(i));
+            auto entry = excluded.find(gene);
+            if (entry == excluded.end()) entry = excluded.emplace(gene, matches_any_gene_pattern(gene, patterns)).first;
             if (entry->second) continue;
             data.x.push_back(x[i]);
             data.y.push_back(y[i]);
             if (has_z) data.z.push_back(z[i]);
-            gene_strings.push_back(std::move(genes[i]));
+            gene_strings.push_back(std::move(gene));
             if (opts.record_input_rows) data.input_row.push_back(row_base + static_cast<std::int64_t>(i) + 1);
             if (has_ids) data.source_transcript_id.push_back(static_cast<std::uint64_t>(std::llround(ids[i])));
             if (has_confidence) data.confidence.push_back(confidence[i]);
