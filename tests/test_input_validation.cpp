@@ -537,3 +537,36 @@ TEST(InputValidation, TextQvWithQualityFilterIsInputProblemInBothFormats) {
               std::string::npos) << csv_message;
     EXPECT_EQ(parquet_message, csv_message);
 }
+
+TEST(InputValidation, BinaryGeneAndIntegerPriorColumnsReadAsText) {
+    // pandas writes text as `binary` and cell ids as integers: both load as
+    // the same names as `string` columns.
+    TempDir dir("input_val");
+    arrow::BinaryBuilder binary;
+    for (const char* g : {"GeneB", "GeneA", "GeneB", "GeneC"}) EXPECT_TRUE(binary.Append(g).ok());
+    const Columns common = {{"x", arr_f64({1, 2, 3, 4})}, {"y", arr_f64({1, 2, 3, 4})}};
+    auto with = [&](std::shared_ptr<arrow::Array> gene, std::shared_ptr<arrow::Array> cell) {
+        Columns columns = common;
+        columns.push_back({"gene", std::move(gene)});
+        columns.push_back({"cell", std::move(cell)});
+        return columns;
+    };
+    const auto text = write_parquet(dir, "text.parquet",
+                                    with(arr_str({"GeneB", "GeneA", "GeneB", "GeneC"}),
+                                         arr_str({"0", "7", "7", "-12"})));
+    const auto typed = write_parquet(dir, "typed.parquet",
+                                     with(finish(binary), arr_i64({0, 7, 7, -12})));
+    baysor::PriorInputOptions prior;
+    prior.type = baysor::PriorInputType::Column;
+    prior.column_name = "cell";
+    prior.unassigned_label = "0";
+    prior.min_molecules_per_segment = 1;
+    const auto a = baysor::load_molecules(text, baysor::MoleculeInputOptions{}, prior);
+    const auto b = baysor::load_molecules(typed, baysor::MoleculeInputOptions{}, prior);
+    EXPECT_EQ(b.gene_names, (std::vector<std::string>{"GeneA", "GeneB", "GeneC"}));
+    EXPECT_EQ(b.gene_names, a.gene_names);
+    EXPECT_EQ(b.gene, a.gene);
+    EXPECT_EQ(b.prior_segmentation, (std::vector<int>{0, 2, 2, 1}));
+    EXPECT_EQ(b.prior_segmentation, a.prior_segmentation);
+    EXPECT_EQ(b.x, a.x);
+}

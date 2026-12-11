@@ -304,8 +304,9 @@ struct NumericArrayView : ArrayView {
     }
 };
 
-/// Text of one array: string arrays directly, dictionaries with string or
-/// binary values by index, any other type through the text of its scalar.
+/// Text of one array: string and binary arrays directly, dictionaries with
+/// string or binary values by index, integers in decimal, any other type
+/// through the text of its scalar.
 struct StringArrayView : ArrayView {
     const arrow::Array* dictionary = nullptr;  ///< values of a text dictionary
     NumericArrayView dict_indices;
@@ -333,8 +334,15 @@ struct StringArrayView : ArrayView {
 
     std::string value(int64_t i) const {
         if (!is_valid(i)) return "";
-        if (is_text_type(type)) return std::string(bytes_cell(*arr, i));
+        if (is_bytes_type(type)) return std::string(bytes_cell(*arr, i));
         if (is_dictionary()) return dictionary_value(dictionary_index(i));
+        std::string text;
+        if (arrow::is_integer(type) &&
+                visit_number_array(type, *arr, [&](const auto& a) {
+                    if constexpr (std::is_integral_v<decltype(a.Value(i))>) text = std::to_string(a.Value(i));
+                })) {
+            return text;
+        }
         return scalar_text(*arr, i);
     }
 };
