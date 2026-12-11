@@ -106,18 +106,18 @@ std::shared_ptr<arrow::Table> make_table(
 
 void write_parquet_table(const std::shared_ptr<arrow::Table>& table, const std::string& final_path) {
     write_file_atomically(final_path, [&](const std::string& path) {
-    auto sink = arrow_unwrap(arrow::io::FileOutputStream::Open(path), "Open parquet output");
-    auto writer = arrow_unwrap(
-        parquet::arrow::FileWriter::Open(*table->schema(), arrow::default_memory_pool(), sink),
-        "Open parquet writer");
-    if (table->schema()->metadata()) {
-        arrow_check(writer->AddKeyValueMetadata(table->schema()->metadata()),
-                    "Attach parquet metadata");
-    }
-    arrow_check(writer->WriteTable(*table, std::max<int64_t>(1, std::min<int64_t>(table->num_rows(), 65536))),
-                "Write parquet table");
-    arrow_check(writer->Close(), "Close parquet writer");
-    arrow_check(sink->Close(), "Close parquet output");
+        auto sink = arrow_unwrap(arrow::io::FileOutputStream::Open(path), "Open parquet output");
+        auto writer = arrow_unwrap(
+            parquet::arrow::FileWriter::Open(*table->schema(), arrow::default_memory_pool(), sink),
+            "Open parquet writer");
+        if (table->schema()->metadata()) {
+            arrow_check(writer->AddKeyValueMetadata(table->schema()->metadata()),
+                        "Attach parquet metadata");
+        }
+        arrow_check(writer->WriteTable(*table, std::max<int64_t>(1, std::min<int64_t>(table->num_rows(), 65536))),
+                    "Write parquet table");
+        arrow_check(writer->Close(), "Close parquet writer");
+        arrow_check(sink->Close(), "Close parquet output");
     });
 }
 
@@ -335,63 +335,60 @@ static void write_doubles(hid_t grp, const char* name,
 template<class StorageIndex>
 static void write_loom_matrix(hid_t loc, const char* name,
                               const Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>& matrix) {
-    const std::int64_t n_cells = static_cast<std::int64_t>(matrix.rows());
+    const int n_cells = static_cast<int>(matrix.rows());
     const int n_genes = static_cast<int>(matrix.cols());
-    {
-        hsize_t dims[2]  = { static_cast<hsize_t>(n_genes),
-                             static_cast<hsize_t>(n_cells) };
-        constexpr int cell_block = 128;
-        hsize_t chunk[2] = { static_cast<hsize_t>(std::min(n_genes, 256)),
-                             static_cast<hsize_t>(std::min<std::int64_t>(n_cells, cell_block)) };
+    hsize_t dims[2]  = { static_cast<hsize_t>(n_genes),
+                         static_cast<hsize_t>(n_cells) };
+    constexpr int cell_block = 128;
+    hsize_t chunk[2] = { static_cast<hsize_t>(std::min(n_genes, 256)),
+                         static_cast<hsize_t>(std::min(n_cells, cell_block)) };
 
-        hid_t space  = H5Screate_simple(2, dims, nullptr);
-        hid_t plist  = H5Pcreate(H5P_DATASET_CREATE);
-        H5Pset_chunk(plist, 2, chunk);
-        H5Pset_shuffle(plist);
-        H5Pset_deflate(plist, 3);
+    hid_t space  = H5Screate_simple(2, dims, nullptr);
+    hid_t plist  = H5Pcreate(H5P_DATASET_CREATE);
+    H5Pset_chunk(plist, 2, chunk);
+    H5Pset_shuffle(plist);
+    H5Pset_deflate(plist, 3);
 
-        hid_t ds = H5Dcreate2(loc, name, H5T_NATIVE_FLOAT, space,
-                               H5P_DEFAULT, plist, H5P_DEFAULT);
-        check(ds, (std::string("create ") + name).c_str());
+    hid_t ds = H5Dcreate2(loc, name, H5T_NATIVE_FLOAT, space,
+                          H5P_DEFAULT, plist, H5P_DEFAULT);
+    check(ds, (std::string("create ") + name).c_str());
 
-        // Write Loom rows as genes. The input matrix stays cells x genes to
-        // match the other count-matrix writers.
-        std::vector<float> block_buf(static_cast<size_t>(n_genes) * static_cast<size_t>(cell_block), 0.0f);
-        hsize_t block_offset[2] = {0, 0};
+    // Write Loom rows as genes. The input matrix stays cells x genes to
+    // match the other count-matrix writers.
+    std::vector<float> block_buf(static_cast<size_t>(n_genes) * static_cast<size_t>(cell_block), 0.0f);
+    hsize_t block_offset[2] = {0, 0};
 
-        for (std::int64_t block_start = 0; block_start < n_cells; block_start += cell_block) {
-            int n_block_cols = static_cast<int>(std::min<std::int64_t>(cell_block, n_cells - block_start));
-            std::fill(block_buf.begin(), block_buf.begin() + static_cast<size_t>(n_genes) * static_cast<size_t>(n_block_cols), 0.0f);
-            for (int local_col = 0; local_col < n_block_cols; ++local_col) {
-                std::int64_t cell = block_start + local_col;
-                for (typename Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>::InnerIterator it(matrix, cell); it; ++it) {
-                    // gene IDs are 32-bit by design (a panel has far fewer than 2^31 genes)
-                    const int gene = static_cast<int>(it.col());
-                    block_buf[static_cast<size_t>(gene) * static_cast<size_t>(n_block_cols) + static_cast<size_t>(local_col)] = it.value();
-                }
+    for (int block_start = 0; block_start < n_cells; block_start += cell_block) {
+        const int n_block_cols = std::min(cell_block, n_cells - block_start);
+        std::fill(block_buf.begin(), block_buf.begin() + static_cast<size_t>(n_genes) * static_cast<size_t>(n_block_cols), 0.0f);
+        for (int local_col = 0; local_col < n_block_cols; ++local_col) {
+            const std::int64_t cell = block_start + local_col;
+            for (typename Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>::InnerIterator it(matrix, cell); it; ++it) {
+                // gene IDs are 32-bit by design (a panel has far fewer than 2^31 genes)
+                const int gene = static_cast<int>(it.col());
+                block_buf[static_cast<size_t>(gene) * static_cast<size_t>(n_block_cols) + static_cast<size_t>(local_col)] = it.value();
             }
-
-            hsize_t block_dims[2] = {
-                static_cast<hsize_t>(n_genes),
-                static_cast<hsize_t>(n_block_cols)
-            };
-            block_offset[1] = static_cast<hsize_t>(block_start);
-
-            hid_t file_space = H5Dget_space(ds);
-            H5Sselect_hyperslab(file_space, H5S_SELECT_SET,
-                                block_offset, nullptr, block_dims, nullptr);
-            hid_t mem_space = H5Screate_simple(2, block_dims, nullptr);
-            check(H5Dwrite(ds, H5T_NATIVE_FLOAT, mem_space, file_space, H5P_DEFAULT,
-                           block_buf.data()), name);
-            H5Sclose(mem_space);
-            H5Sclose(file_space);
         }
 
-        H5Dclose(ds);
-        H5Pclose(plist);
-        H5Sclose(space);
+        hsize_t block_dims[2] = {
+            static_cast<hsize_t>(n_genes),
+            static_cast<hsize_t>(n_block_cols)
+        };
+        block_offset[1] = static_cast<hsize_t>(block_start);
+
+        hid_t file_space = H5Dget_space(ds);
+        H5Sselect_hyperslab(file_space, H5S_SELECT_SET,
+                            block_offset, nullptr, block_dims, nullptr);
+        hid_t mem_space = H5Screate_simple(2, block_dims, nullptr);
+        check(H5Dwrite(ds, H5T_NATIVE_FLOAT, mem_space, file_space, H5P_DEFAULT,
+                       block_buf.data()), name);
+        H5Sclose(mem_space);
+        H5Sclose(file_space);
     }
 
+    H5Dclose(ds);
+    H5Pclose(plist);
+    H5Sclose(space);
 }
 
 template<class StorageIndex>

@@ -51,7 +51,8 @@ OutputPaths get_output_paths(const std::string& base_path,
 
 /// Save segmented molecule table to CSV.
 /// Optional columns: ncv_color (hex strings), assignment_confidence (0..1),
-/// cluster (1-based integer cluster ID).
+/// cluster (1-based integer cluster ID), transcript_id and prior_segmentation
+/// (the source transcript IDs and prior labels, when the input has them).
 void save_segmented_df(const MoleculeData& data,
                        const std::vector<int>& assignment,
                        const std::vector<std::string>& gene_names,
