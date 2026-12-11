@@ -49,9 +49,9 @@ public:
     SpatialIndex() = default;
     SpatialIndex(const std::vector<double>& x, const std::vector<double>& y, double cell_um);
 
-    /// Ids of the points inside [xmin, xmax] x [ymin, ymax], ascending. Point
-    /// (molecule) IDs and the CSR offsets (cumulative over all points) are
-    /// 64-bit.
+    /// Ids of the points inside [xmin, xmax] x [ymin, ymax], in cell order
+    /// (ascending within a cell). Point (molecule) IDs and the CSR offsets
+    /// (cumulative over all points) are 64-bit.
     using Offset = std::int64_t;
     std::vector<std::int64_t> query(double xmin, double ymin, double xmax, double ymax) const;
 

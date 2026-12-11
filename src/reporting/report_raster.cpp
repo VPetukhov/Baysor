@@ -49,19 +49,18 @@ SpatialIndex::SpatialIndex(const std::vector<double>& x, const std::vector<doubl
     nx_ = std::max(1, static_cast<int>(b.width() / cell_) + 1);
     ny_ = std::max(1, static_cast<int>(b.height() / cell_) + 1);
     const std::int64_t n = static_cast<std::int64_t>(x.size());
-    std::vector<int> cell_of(static_cast<std::size_t>(n));
+    auto cell_of = [&](std::int64_t i) {
+        const int cx = std::clamp(static_cast<int>((x[static_cast<std::size_t>(i)] - x0_) / cell_), 0, nx_ - 1);
+        const int cy = std::clamp(static_cast<int>((y[static_cast<std::size_t>(i)] - y0_) / cell_), 0, ny_ - 1);
+        return cy * nx_ + cx;
+    };
     start_.assign(static_cast<std::size_t>(nx_) * static_cast<std::size_t>(ny_) + 1, 0);
-    for (std::int64_t i = 0; i < n; ++i) {
-        const int cx = std::clamp(static_cast<int>((x[i] - x0_) / cell_), 0, nx_ - 1);
-        const int cy = std::clamp(static_cast<int>((y[i] - y0_) / cell_), 0, ny_ - 1);
-        cell_of[static_cast<std::size_t>(i)] = cy * nx_ + cx;
-        start_[static_cast<std::size_t>(cell_of[static_cast<std::size_t>(i)]) + 1]++;
-    }
+    for (std::int64_t i = 0; i < n; ++i) start_[static_cast<std::size_t>(cell_of(i)) + 1]++;
     std::partial_sum(start_.begin(), start_.end(), start_.begin());
     ids_.resize(static_cast<std::size_t>(n));
     std::vector<Offset> pos(start_.begin(), start_.end() - 1);
     for (std::int64_t i = 0; i < n; ++i) {
-        ids_[static_cast<std::size_t>(pos[cell_of[static_cast<std::size_t>(i)]]++)] = i;
+        ids_[static_cast<std::size_t>(pos[cell_of(i)]++)] = static_cast<std::int64_t>(i);
     }  // ascending within a cell
 }
 
@@ -88,7 +87,6 @@ std::vector<std::int64_t> SpatialIndex::query(double xmin, double ymin, double x
             }
         }
     }
-    std::sort(out.begin(), out.end());
     return out;
 }
 

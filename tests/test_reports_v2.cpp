@@ -674,8 +674,10 @@ TEST(ReportRaster, SpatialIndexOffsetsAreSixtyFourBit) {
         y.push_back(i % 10);
     }
     const baysor::SpatialIndex idx(x, y, 5.0);
-    const auto hits = idx.query(0.0, -1.0, 300.0, 12.0);
+    auto hits = idx.query(0.0, -1.0, 300.0, 12.0);
     EXPECT_EQ(hits.size(), x.size());
+    // query() returns the ids in cell order: sort before checking the set.
+    std::sort(hits.begin(), hits.end());
     for (std::size_t k = 1; k < hits.size(); ++k) EXPECT_LT(hits[k - 1], hits[k]);
 }
 
@@ -692,7 +694,9 @@ TEST(ReportRaster, SpatialIndexMatchesBruteForce) {
         std::vector<std::int64_t> expected;
         for (std::int64_t i = 0; i < static_cast<std::int64_t>(x.size()); ++i)
             if (x[i] >= a && x[i] <= b && y[i] >= c && y[i] <= d) expected.push_back(i);
-        EXPECT_EQ(idx.query(a, c, b, d), expected);
+        auto got = idx.query(a, c, b, d);
+        std::sort(got.begin(), got.end());
+        EXPECT_EQ(got, expected);
     }
     EXPECT_TRUE(idx.query(10, 10, 5, 5).empty());  // inverted rectangle
     EXPECT_TRUE(baysor::SpatialIndex().query(0, 0, 1, 1).empty());
