@@ -370,10 +370,13 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
                                   fmt("%.1f", c.box.ymin) + "…" + fmt("%.1f", c.box.ymax) + ")"});
     rows.push_back({"Tissue area (20 µm bins with molecules)", fmt("%.3f", c.tissue_area / 1e6) + " mm²; median density " +
                                                                   fmt("%.2f", c.tissue_density) + " molecules/µm²"});
+    // Distinct z planes (or "continuous"), shared by the summary row and the chart.
+    std::map<double, int> zs;
+    bool many = false;
     if (d.is_3d()) {
-        std::map<double, int> zs;
-        bool many = false;
         for (double z : d.z) { if (!many) { zs[z]++; if (zs.size() > 64) many = true; } }
+    }
+    if (d.is_3d()) {
         auto [zmn, zmx] = std::minmax_element(d.z.begin(), d.z.end());
         rows.push_back({"z", fmt("%.2f", *zmn) + "…" + fmt("%.2f", *zmx) +
                                  (many ? std::string(", continuous") : ", " + std::to_string(zs.size()) + " distinct values") +
@@ -534,9 +537,6 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
             "hover or tap a profile for the density at a position; drag or pinch to zoom the x axis.");
     }
     if (d.is_3d()) {
-        std::map<double, int> zs;
-        bool many = false;
-        for (double z : d.z) { if (!many) { zs[z]++; if (zs.size() > 64) many = true; } }
         ChartOptions o;
         o.width = 520;
         o.title = "z distribution";
@@ -602,8 +602,11 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
         const auto cells_of = grid_cells(g, d.x, d.y);
         std::vector<double> total(g.size(), 0.0);
         for (int i = 0; i < n; ++i) if (cells_of[i] >= 0) total[cells_of[i]] += 1;
+        // Only the genes above min_count are scored; a bin-per-gene raster for
+        // the others would be allocated and never read.
+        const double min_count = std::max(100.0, n / 5000.0);
         std::vector<std::vector<float>> counts(G);
-        for (int gi = 0; gi < G; ++gi) if (gene_cnt[gi] >= 100) counts[gi].assign(g.size(), 0.0f);
+        for (int gi = 0; gi < G; ++gi) if (gene_cnt[gi] >= min_count) counts[gi].assign(g.size(), 0.0f);
         for (int i = 0; i < n; ++i) {
             const int gi = d.gene[i] - 1;
             if (gi >= 0 && gi < G && !counts[gi].empty() && cells_of[i] >= 0) counts[gi][cells_of[i]] += 1;
@@ -621,9 +624,8 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
         int df = -1;
         for (double t : ctotal) df += t > 0;
         std::vector<std::pair<double, int>> score;
-        const double min_count = std::max(100.0, n / 5000.0);
         for (int gi = 0; gi < G; ++gi) {
-            if (counts[gi].empty() || gene_cnt[gi] < min_count || df < 1) continue;
+            if (counts[gi].empty() || df < 1) continue;
             std::vector<double> cg(ctotal.size(), 0.0);
             for (int k = 0; k < g.size(); ++k) cg[coarse(k)] += counts[gi][k];
             double chi = 0;
