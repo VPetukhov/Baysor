@@ -63,8 +63,11 @@ enum class InputCompression { None, Gzip, Zstd };
 struct InputFormat {
     std::string extension;  ///< csv, tsv, parquet, pq (after stripping .gz/.zst)
     InputCompression compression = InputCompression::None;
-    bool compressed() const { return compression != InputCompression::None; }
+    bool parquet() const { return extension == "parquet" || extension == "pq"; }
 };
+
+/// The format of a tabular input from its extension. Throws for anything
+/// but CSV/TSV (plain or compressed) and uncompressed Parquet.
 
 InputFormat input_format(const std::string& path) {
     InputFormat f;
@@ -83,6 +86,15 @@ InputFormat input_format(const std::string& path) {
         strip_suffix(".zst", InputCompression::Zstd);
     }
     f.extension = file_extension(lower);
+    if (f.parquet() && f.compression != InputCompression::None) {
+        throw std::runtime_error(
+            "Unsupported file format: " + path +
+            ". Parquet is already compressed internally; pass the .parquet file itself.");
+    }
+    if (!f.parquet() && f.extension != "csv" && f.extension != "tsv") {
+        throw std::runtime_error("Unsupported file format: ." + f.extension +
+                                 ". Provide a CSV/CSV.gz or Parquet file.");
+    }
     return f;
 }
 
@@ -149,19 +161,7 @@ std::shared_ptr<arrow::Table> read_parquet_arrow(const std::string& path) {
 /// Read a tabular file (detect format by extension, transparently gunzip `.gz`)
 std::shared_ptr<arrow::Table> read_table(const std::string& path) {
     const InputFormat fmt = input_format(path);
-    if (fmt.extension == "csv" || fmt.extension == "tsv") {
-        return read_csv_arrow(path, fmt.compression);
-    } else if (fmt.extension == "parquet" || fmt.extension == "pq") {
-        if (fmt.compressed()) {
-            throw std::runtime_error(
-                "Unsupported file format: " + path +
-                ". Parquet is already compressed internally; pass the .parquet file itself.");
-        }
-        return read_parquet_arrow(path);
-    } else {
-        throw std::runtime_error("Unsupported file format: ." + fmt.extension +
-                                 ". Provide a CSV/CSV.gz or Parquet file.");
-    }
+    return fmt.parquet() ? read_parquet_arrow(path) : read_csv_arrow(path, fmt.compression);
 }
 
 /// Check that a column exists in the table
@@ -987,6 +987,11 @@ void scale_coordinates(std::vector<double>& x, std::vector<double>& y, double sc
     for (auto& v : y) v *= scale;
 }
 
+/// A z column with a single value carries no depth: the data are 2D.
+void drop_constant_z(std::vector<double>& z) {
+    if (std::adjacent_find(z.begin(), z.end(), std::not_equal_to<>()) == z.end()) z.clear();
+}
+
 /// Prior label of a cell id that is unique only within its field of view
 /// (`[prior] fov_column`): "<fov>_<cell>"; the unassigned label stays as is.
 std::string fov_prior_label(const std::string& fov, const std::string& cell,
@@ -1525,9 +1530,9 @@ ColumnKind column_kind(const std::shared_ptr<arrow::DataType>& type) {
 std::vector<TableColumn> peek_table_columns(const std::string& path) {
     const InputFormat fmt = input_format(path);
     std::shared_ptr<arrow::Schema> schema;
-    if ((fmt.extension == "parquet" || fmt.extension == "pq") && !fmt.compressed()) {
+    if (fmt.parquet()) {
         schema = get_parquet_schema(open_parquet_reader(path));
-    } else if (fmt.extension == "csv" || fmt.extension == "tsv") {
+    } else {
         auto read_options = arrow::csv::ReadOptions::Defaults();
         read_options.block_size = 1 << 20;
         auto stream = arrow_unwrap(arrow::csv::StreamingReader::Make(
@@ -1535,9 +1540,6 @@ std::vector<TableColumn> peek_table_columns(const std::string& path) {
             read_options, arrow::csv::ParseOptions::Defaults(),
             arrow::csv::ConvertOptions::Defaults()));
         schema = stream->schema();
-    } else {
-        throw std::runtime_error("Unsupported file format: " + path +
-                                 ". Provide a CSV/CSV.gz or Parquet file.");
     }
     std::vector<TableColumn> columns;
     for (const auto& field : schema->fields()) {
@@ -1551,7 +1553,7 @@ bool column_sample_has_fraction(const std::string& path, const std::string& colu
     std::shared_ptr<arrow::RecordBatchReader> stream;
     // Keep the Parquet file reader alive while its batch reader is used.
     std::shared_ptr<parquet::arrow::FileReader> parquet_reader;
-    if (fmt.extension == "parquet" || fmt.extension == "pq") {
+    if (fmt.parquet()) {
         parquet_reader = open_parquet_reader(path);
         const auto schema = get_parquet_schema(parquet_reader);
         if (parquet_reader->num_row_groups() == 0) return false;
@@ -1843,13 +1845,7 @@ void scan_dataset(
     }
     const InputFormat fmt = input_format(path);
     std::int64_t rows = 0;
-
-    if (fmt.compressed() && (fmt.extension == "parquet" || fmt.extension == "pq")) {
-        throw std::runtime_error(
-            "Unsupported file format: " + path +
-            ". Parquet is already compressed internally; pass the .parquet file itself.");
-    }
-    if (fmt.extension == "parquet" || fmt.extension == "pq") {
+    if (fmt.parquet()) {
         auto reader = open_parquet_reader(path);
         auto schema = get_parquet_schema(reader);
         auto file_projection = make_scan_projection(schema, opts, columns);
@@ -1906,7 +1902,7 @@ void scan_dataset(
             scan_batch(batch, batch_projection, opts, callback, row_index);
             row_index += batch->num_rows();
         }
-    } else if (fmt.extension == "csv" || fmt.extension == "tsv") {
+    } else {
         auto stream = make_csv_stream(path, opts, columns);
         auto schema = stream->schema();
         ScanProjection projection;
@@ -1934,9 +1930,6 @@ void scan_dataset(
             scan_batch(batch, projection, opts, callback, rows + 1);
             rows += batch->num_rows();
         }
-    } else {
-        throw std::runtime_error("Unsupported file format: ." + fmt.extension +
-                                 ". Provide a CSV/CSV.gz or Parquet file.");
     }
 
     if (rows_out) *rows_out = rows;
@@ -2070,8 +2063,7 @@ MoleculeData load_atera(const std::string& path, const MoleculeInputOptions& opt
                      std::count(data.prior_segmentation.begin(), data.prior_segmentation.end(), 0));
         filter_segmentation_labels(data.prior_segmentation, prior.min_molecules_per_segment);
     }
-    if (!data.z.empty() && std::all_of(data.z.begin(), data.z.end(), [&](double z) { return z == data.z.front(); }))
-        data.z.clear();
+    drop_constant_z(data.z);
     return data;
 }
 } // namespace
@@ -2094,12 +2086,7 @@ MoleculeData load_molecules(
     const std::string& prior_column_name = prior_opts.column_name;
 
     const InputFormat fmt = input_format(path);
-    if (fmt.compressed() && (fmt.extension == "parquet" || fmt.extension == "pq")) {
-        throw std::runtime_error(
-            "Unsupported file format: " + path +
-            ". Parquet is already compressed internally; pass the .parquet file itself.");
-    }
-    if (fmt.extension == "parquet" || fmt.extension == "pq") {
+    if (fmt.parquet()) {
         auto pass1 = scan_parquet_pass1(
             path, opts, load_prior_column ? prior_column_name : "", load_prior_column);
         handle_input_problems(pass1.validator, opts.ignore_input_errors);
@@ -2271,14 +2258,7 @@ MoleculeData load_molecules(
         if (!data.nuclei_probs.empty()) data.nuclei_probs.resize(out_idx);
         if (!data.input_row.empty()) data.input_row.resize(out_idx);
 
-        if (!data.z.empty()) {
-            bool all_same = true;
-            double z0 = data.z.front();
-            for (size_t i = 1; i < data.z.size(); ++i) {
-                if (data.z[i] != z0) { all_same = false; break; }
-            }
-            if (all_same) data.z.clear();
-        }
+        drop_constant_z(data.z);
 
         if (load_prior_column && !prior_raw.empty()) {
             prior_raw.resize(out_idx);
@@ -2287,11 +2267,6 @@ MoleculeData load_molecules(
         }
         check_molecule_limit(data.x.size());
         return data;
-    }
-
-    if (fmt.extension != "csv" && fmt.extension != "tsv") {
-        throw std::runtime_error("Unsupported file format: ." + fmt.extension +
-                                 ". Provide a CSV/CSV.gz or Parquet file.");
     }
 
     // One bounded, projected CSV pass. Numeric columns are read as text so a
