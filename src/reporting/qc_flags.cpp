@@ -39,14 +39,15 @@ std::vector<const char*> qc_flags_of_cell(const QcCellStats& cell,
     std::vector<const char*> cell_flags;
 
     // Prior shares: dominant label and the number of labels that each
-    // supply at least prior_merge_frac of the cell.
+    // supply at least prior_merge_frac of the cell. A tie goes to the
+    // smallest label, as the documented recipe and the chunked path do.
     int dominant_label = 0;
     int dominant_count = 0;
     int merged_labels = 0;
     if (cell.n_transcripts > 0) {
         for (const auto& [label, count] : cell.prior_counts) {
             if (label <= 0 || count <= 0) continue;
-            if (count > dominant_count) {
+            if (count > dominant_count || (count == dominant_count && label < dominant_label)) {
                 dominant_count = count;
                 dominant_label = label;
             }

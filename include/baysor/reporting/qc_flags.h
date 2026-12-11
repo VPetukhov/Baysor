@@ -50,7 +50,8 @@ struct QcCellStats {
     /// not run.
     int second_cluster_count = -1;
 
-    /// (prior label, molecule count) pairs for labels > 0, in any order.
+    /// (prior label, molecule count) pairs for labels > 0; ties for the
+    /// dominant label are broken by the smallest label.
     std::vector<std::pair<int, int>> prior_counts;
 };
 
