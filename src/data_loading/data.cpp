@@ -919,7 +919,9 @@ bool matches_any_gene_pattern(const std::string& gene, const std::vector<std::re
     return false;
 }
 
-struct Pass1Summary {
+/// First pass over a Parquet input: the validation result, the kept genes and
+/// rows, and which optional columns are numbers.
+struct ParquetSurvey {
     std::vector<std::string> gene_names;
     std::unordered_map<std::string, int> gene_id_map;
     int64_t kept_rows = 0;
@@ -1135,7 +1137,7 @@ void validate_csv_columns(
     validator.bad_rows += static_cast<int64_t>(std::count(bad.begin(), bad.end(), uint8_t{1}));
 }
 
-Pass1Summary scan_parquet_pass1(
+ParquetSurvey survey_parquet(
     const std::string& path,
     const MoleculeInputOptions& opts,
     const std::string& prior_column_name,
@@ -1156,7 +1158,7 @@ Pass1Summary scan_parquet_pass1(
     // row (including rows outside the crop or dropped by filters), so a crop
     // never changes whether a column is used. Confidence is decoded anyway for
     // its validation.
-    Pass1Summary::OptionalColumns optional;
+    ParquetSurvey::OptionalColumns optional;
     optional.transcript_id = plan.transcript_id >= 0;
     optional.confidence = has_confidence;
     optional.cluster = plan.cluster >= 0;
@@ -1182,7 +1184,7 @@ Pass1Summary scan_parquet_pass1(
     auto batch_reader = arrow_unwrap(reader->GetRecordBatchReader(all_row_groups(reader), projected));
 
     std::unordered_map<std::string, int64_t> gene_counts;
-    Pass1Summary summary;
+    ParquetSurvey summary;
     std::shared_ptr<arrow::RecordBatch> batch;
     while (true) {
         ARROW_CHECK_OK(batch_reader->ReadNext(&batch));
@@ -2067,11 +2069,11 @@ MoleculeData load_molecules(
 
     const InputFormat fmt = input_format(path);
     if (fmt.parquet()) {
-        auto pass1 = scan_parquet_pass1(
+        auto survey = survey_parquet(
             path, opts, load_prior_column ? prior_column_name : "", load_prior_column);
-        handle_input_problems(pass1.validator, opts.ignore_input_errors);
-        check_molecule_limit(static_cast<std::size_t>(pass1.kept_rows));
-        data.gene_names = pass1.gene_names;
+        handle_input_problems(survey.validator, opts.ignore_input_errors);
+        check_molecule_limit(static_cast<std::size_t>(survey.kept_rows));
+        data.gene_names = survey.gene_names;
 
         auto reader = open_parquet_reader(path);
         auto schema = get_parquet_schema(reader);
@@ -2080,8 +2082,8 @@ MoleculeData load_molecules(
         const bool scale_xy = opts.coordinate_scale != 1.0;
 
         // Optional columns whose values are text in any row are ignored whole,
-        // exactly as if they were absent (pass 1 looked at every row).
-        const auto& optional = pass1.optional;
+        // exactly as if they were absent (the survey looked at every row).
+        const auto& optional = survey.optional;
         const bool use_transcript_ids = plan.transcript_id >= 0 && optional.transcript_id;
         const bool use_confidence = plan.confidence >= 0 && optional.confidence;
         const bool use_cluster = plan.cluster >= 0 && optional.cluster;
@@ -2104,22 +2106,22 @@ MoleculeData load_molecules(
 
         auto batch_reader = arrow_unwrap(reader->GetRecordBatchReader(all_row_groups(reader), projected));
 
-        data.x.resize(pass1.kept_rows);
-        data.y.resize(pass1.kept_rows);
-        data.gene.resize(pass1.kept_rows);
-        if (plan.z >= 0) data.z.resize(pass1.kept_rows);
-        if (use_transcript_ids) data.source_transcript_id.resize(pass1.kept_rows);
-        if (use_confidence) data.confidence.resize(pass1.kept_rows);
-        if (use_cluster) data.cluster.resize(pass1.kept_rows);
-        if (use_nuclei) data.nuclei_probs.resize(pass1.kept_rows);
-        if (opts.record_input_rows) data.input_row.resize(pass1.kept_rows);
+        data.x.resize(survey.kept_rows);
+        data.y.resize(survey.kept_rows);
+        data.gene.resize(survey.kept_rows);
+        if (plan.z >= 0) data.z.resize(survey.kept_rows);
+        if (use_transcript_ids) data.source_transcript_id.resize(survey.kept_rows);
+        if (use_confidence) data.confidence.resize(survey.kept_rows);
+        if (use_cluster) data.cluster.resize(survey.kept_rows);
+        if (use_nuclei) data.nuclei_probs.resize(survey.kept_rows);
+        if (opts.record_input_rows) data.input_row.resize(survey.kept_rows);
 
         std::vector<std::string> prior_raw;
-        if (plan.prior >= 0) prior_raw.resize(pass1.kept_rows);
+        if (plan.prior >= 0) prior_raw.resize(survey.kept_rows);
 
         int64_t out_idx = 0;
         int64_t row_idx = 0;
-        InputValidator pass2_validator;  // discard problems: already reported in pass 1
+        InputValidator skip_validator;  // only decides the skipped rows: the survey reported them
         std::shared_ptr<arrow::RecordBatch> batch;
         while (true) {
             ARROW_CHECK_OK(batch_reader->ReadNext(&batch));
@@ -2165,15 +2167,15 @@ MoleculeData load_molecules(
             if (gene_view.is_dictionary()) {
                 dict_to_gene_id.assign(static_cast<size_t>(gene_view.dictionary_length()), 0);
                 for (size_t dict_idx = 0; dict_idx < dict_to_gene_id.size(); ++dict_idx) {
-                    auto it = pass1.gene_id_map.find(
+                    auto it = survey.gene_id_map.find(
                         gene_view.dictionary_value(static_cast<int64_t>(dict_idx)));
-                    if (it != pass1.gene_id_map.end()) dict_to_gene_id[dict_idx] = it->second;
+                    if (it != survey.gene_id_map.end()) dict_to_gene_id[dict_idx] = it->second;
                 }
             }
 
             for (int64_t i = 0; i < batch->num_rows(); ++i) {
                 const int64_t row = ++row_idx;
-                if (validate_parquet_row(pass2_validator, x_view, y_view, z_view, qv_view,
+                if (validate_parquet_row(skip_validator, x_view, y_view, z_view, qv_view,
                                          confidence_view, gene_view, prior_view, has_z,
                                          validate_qv, use_confidence, plan.prior >= 0,
                                          prior_column_name, i, row)) {
@@ -2194,8 +2196,8 @@ MoleculeData load_molecules(
                         gene_id = dict_to_gene_id[static_cast<size_t>(dict_idx)];
                     }
                 } else {
-                    auto it = pass1.gene_id_map.find(gene_view.value(i));
-                    if (it != pass1.gene_id_map.end()) gene_id = it->second;
+                    auto it = survey.gene_id_map.find(gene_view.value(i));
+                    if (it != survey.gene_id_map.end()) gene_id = it->second;
                 }
                 if (gene_id == 0) continue;
 
