@@ -255,18 +255,15 @@ PolygonSet make_polygon_set(const PolygonCollection& polygons) {
     PolygonSet set;
     for (const auto& it : items) {
         const Eigen::MatrixXd& p = *it.m;
-        int n = 0;
-        bool cols = false;
-        if (p.rows() == 2 && p.cols() >= 2) { n = static_cast<int>(p.cols()); cols = true; }
-        else if (p.cols() == 2 && p.rows() >= 2) { n = static_cast<int>(p.rows()); }
-        else continue;
+        if (p.rows() != 2 || p.cols() < 2) continue;  // polygons are 2 x n
+        const int n = static_cast<int>(p.cols());
         std::vector<double> c;
         c.reserve(2 * n);
         BBox b{std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity(),
                -std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity()};
         for (int i = 0; i < n; ++i) {
-            const double x = cols ? p(0, i) : p(i, 0);
-            const double y = cols ? p(1, i) : p(i, 1);
+            const double x = p(0, i);
+            const double y = p(1, i);
             c.push_back(x);
             c.push_back(y);
             b.xmin = std::min(b.xmin, x); b.xmax = std::max(b.xmax, x);

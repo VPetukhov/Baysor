@@ -39,16 +39,10 @@ void arrow_check(const arrow::Status& status, const char* ctx) {
 
 std::vector<std::array<double, 2>> polygon_vertices(const Eigen::MatrixXd& poly) {
     std::vector<std::array<double, 2>> vertices;
-    if (poly.rows() == 2) {
-        vertices.reserve(static_cast<size_t>(poly.cols()));
-        for (int j = 0; j < poly.cols(); ++j) {
-            vertices.push_back({poly(0, j), poly(1, j)});
-        }
-    } else if (poly.cols() == 2) {
-        vertices.reserve(static_cast<size_t>(poly.rows()));
-        for (int i = 0; i < poly.rows(); ++i) {
-            vertices.push_back({poly(i, 0), poly(i, 1)});
-        }
+    if (poly.rows() != 2) return vertices;  // polygons are 2 x n
+    vertices.reserve(static_cast<size_t>(poly.cols()));
+    for (int j = 0; j < poly.cols(); ++j) {
+        vertices.push_back({poly(0, j), poly(1, j)});
     }
     if (vertices.size() >= 3) {
         const auto& first = vertices.front();
@@ -219,23 +213,13 @@ static nlohmann::json polygons_to_geojson_json(
     }
 
     for (const auto& [cell_name, poly] : polygons) {
-        const int nv = (poly.cols() > 0) ? static_cast<int>(poly.cols()) : 0;
-        if (is_feature && nv < 3) {
+        const auto vertices = polygon_vertices(poly);
+        if (is_feature && vertices.size() < 3) {
             continue;
         }
 
         nlohmann::json ring = nlohmann::json::array();
-        for (int j = 0; j < nv; ++j) {
-            ring.push_back({poly(0, j), poly(1, j)});
-        }
-        if (nv > 0) {
-            const bool already_closed =
-                (std::abs(poly(0, nv - 1) - poly(0, 0)) < 1e-9) &&
-                (std::abs(poly(1, nv - 1) - poly(1, 0)) < 1e-9);
-            if (!already_closed) {
-                ring.push_back({poly(0, 0), poly(1, 0)});
-            }
-        }
+        for (const auto& xy : vertices) ring.push_back({xy[0], xy[1]});
 
         nlohmann::json geom = {
             {"type", "Polygon"},
@@ -1452,12 +1436,7 @@ void save_polygons_geojson(const PolygonCollection& polygons,
     if (fmt == PolygonFormat::None || polygons.empty()) return;
 
     const std::string text = polygons_to_geojson_json(polygons, fmt).dump();
-    write_file_atomically(path, [&](const std::string& tmp) {
-        std::ofstream f(tmp);
-        if (!f) throw std::runtime_error("save_polygons_geojson: cannot open " + tmp);
-        f << text;
-        close_checked(f, tmp);
-    });
+    write_text_file_atomically(path, text);
 }
 
 void save_polygons_geoparquet(const PolygonCollection& polygons,
@@ -1519,12 +1498,7 @@ void save_polygon_stack_geojson(const PolygonStack& polygons,
     if (!has_3d) return;
 
     const std::string text = by_layer.dump();
-    write_file_atomically(out_paths.polygons_3d, [&](const std::string& tmp) {
-        std::ofstream f(tmp);
-        if (!f) throw std::runtime_error("save_polygon_stack_geojson: cannot open " + tmp);
-        f << text;
-        close_checked(f, tmp);
-    });
+    write_text_file_atomically(out_paths.polygons_3d, text);
 }
 
 void save_polygon_stack_geoparquet(const PolygonStack& polygons,
