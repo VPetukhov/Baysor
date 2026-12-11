@@ -128,8 +128,8 @@ struct ScanColumns {
     bool nuclei_probs = false;
 };
 
-/// One row of the cheap scan. `gene` points into the Arrow batch that is alive
-/// only during the callback.
+/// One row of a scan, passed to the callback. Every field is a copy owned by
+/// the row (the gene and prior names too).
 struct ScannedRow {
     double x = 0;
     double y = 0;
