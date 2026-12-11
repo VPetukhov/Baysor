@@ -114,10 +114,6 @@ void encode_genes(MoleculeData& data, const std::vector<std::string>& gene_strin
 /// Removes molecules of rare genes and re-encodes gene IDs.
 void filter_genes_by_count(MoleculeData& data, int min_molecules_per_gene);
 
-/// Filter genes matching any of the given patterns (supports * and ? wildcards).
-/// Removes matching molecules and re-encodes gene IDs.
-void filter_genes_by_pattern(MoleculeData& data, const std::vector<std::string>& patterns);
-
 /// Read a string column from a CSV or Parquet file by name.
 /// Used for loading prior segmentation from a column in the molecule file.
 std::vector<std::string> read_string_column(const std::string& path, const std::string& col_name);

@@ -590,38 +590,6 @@ TEST(GeneFiltering, FilterByCountCompactsMetadata) {
 }
 
 // ============================================================================
-// Gene filtering by pattern
-// ============================================================================
-
-TEST(GeneFiltering, FilterByPattern) {
-    baysor::MoleculeData data;
-    data.x = {1, 2, 3, 4, 5};
-    data.y = {1, 2, 3, 4, 5};
-    std::vector<std::string> genes = {"Blank1", "GeneA", "Blank2", "GeneB", "MALAT1"};
-    baysor::encode_genes(data, genes);
-
-    // Filter genes matching "Blank*" pattern
-    baysor::filter_genes_by_pattern(data, {"Blank*"});
-
-    EXPECT_EQ(data.n_molecules(), 3);
-    // Remaining genes: GeneA, GeneB, MALAT1
-    EXPECT_EQ(data.n_genes(), 3);
-}
-
-TEST(GeneFiltering, FilterByMultiplePatterns) {
-    baysor::MoleculeData data;
-    data.x = {1, 2, 3, 4, 5};
-    data.y = {1, 2, 3, 4, 5};
-    std::vector<std::string> genes = {"Blank1", "GeneA", "Blank2", "GeneB", "MALAT1"};
-    baysor::encode_genes(data, genes);
-
-    baysor::filter_genes_by_pattern(data, {"Blank*", "MALAT1"});
-
-    EXPECT_EQ(data.n_molecules(), 2);
-    EXPECT_EQ(data.n_genes(), 2);
-}
-
-// ============================================================================
 // Position matrix
 // ============================================================================
 

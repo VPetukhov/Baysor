@@ -560,40 +560,6 @@ TEST(Cov1Data_LoadParquet, MissingRequiredColumn) {
 }
 
 // ============================================================================
-// data.cpp — gene filtering helpers
-// ============================================================================
-
-TEST(Cov1Data_Genes, FilterByPatternSpecialCharacters) {
-    baysor::MoleculeData data;
-    baysor::encode_genes(data, {"Blank-1", "GeneA", "GeneB", "MALAT1", "MT-CO1"});
-    data.x = {1, 2, 3, 4, 5};
-    data.y = {1, 1, 1, 1, 1};
-
-    // Patterns exercise every escaped metacharacter (none of which match)
-    // plus three real matches.
-    baysor::filter_genes_by_pattern(
-        data, {"Blank*", "MALAT1", "MT*CO1", "A?B", "weird[chars]^", "$", "a|b",
-               "(c)+", "{d}\\.", "GeneB"});
-
-    EXPECT_EQ(data.n_molecules(), 1);
-    EXPECT_EQ(data.gene_names, (std::vector<std::string>{"GeneA"}));
-    EXPECT_EQ(data.gene, (std::vector<int>{1}));
-
-    // A pattern list matching nothing leaves the data untouched.
-    baysor::MoleculeData untouched;
-    baysor::encode_genes(untouched, {"A", "B"});
-    untouched.x = {1, 2};
-    untouched.y = {1, 2};
-    baysor::filter_genes_by_pattern(untouched, {"NoSuchGene"});
-    EXPECT_EQ(untouched.n_molecules(), 2);
-    EXPECT_EQ(untouched.n_genes(), 2);
-
-    // Empty pattern list is a no-op.
-    baysor::filter_genes_by_pattern(untouched, {});
-    EXPECT_EQ(untouched.n_molecules(), 2);
-}
-
-// ============================================================================
 // prior_segmentation.cpp — spec parsing and label encoding
 // ============================================================================
 
