@@ -1525,25 +1525,59 @@ std::vector<std::int64_t> sum_prior_counts(const std::vector<ChunkPhase1Info>& p
 // The synchronous MRF cluster-profile fit over the chunks
 // ============================================================================
 
+// ---------------------------------------------------------------------------
+// The MRF fit's input (`chunk-<id>.mrf`): the gene id and the confidence of
+// every row, in the chunk's processing order
+// ---------------------------------------------------------------------------
+//
+// The fit reads this once per chunk and iteration - or holds it resident.
+// Version 2 stores both columns in their exact domain encodings instead of the
+// raw (int32 gene, double confidence) pair of version 1 (12 B/row):
+//
+//   header (96 B), the genes (2 B per row while the panel numbers them below
+//   65536, else 4 B), the confidence indices (2-4 B per row) and the chunk's
+//   confidence table (8 B per distinct confidence).
+//
+// The confidence takes 42-54 thousand distinct values on a 6.3 M-row chunk of
+// the 25.1 M crop (the coordinates are exact float32 values, so every derived
+// double takes few values), hence 2-byte indices while a chunk has at most
+// 65536 of them. The table is exact: it holds the value's bit pattern, so the
+// double the reader rebuilds is bit for bit the one the writer had. That is
+// 4.06 B/row instead of 12. A version-1 file fails the version check and is
+// rewritten, which is what `--resume` of a store written by an older binary
+// does.
+
 constexpr char kMrfInputMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'M', 'R', 'F', '\0', '\0', '\0'};
-constexpr std::int64_t kMrfInputHeaderBytes = 64;
-constexpr std::int32_t kMrfInputVersion = 1;
+constexpr std::int64_t kMrfInputHeaderBytes = 96;
+constexpr std::int32_t kMrfInputVersion = 2;
+/// The largest table index width: a chunk with more than 2^32 distinct
+/// confidences is not representable (it cannot have more rows than that).
+constexpr std::int32_t kMaxDictionaryIndexBytes = 4;
 
 /// The per-row inputs of the MRF fit, in the chunk's processing order: the
 /// gene id and the confidence phase 1/fit gave the molecule. The graph, the
 /// core flags and the store-row map come from `.nbr`.
-struct MrfInputHeader {
-    std::int32_t version = kMrfInputVersion;
-    std::int32_t chunk_id = 0;
-    std::int64_t n_rows = 0;
-    std::int64_t gene_offset = kMrfInputHeaderBytes;
-    std::int64_t confidence_offset = 0;
-};
-
 struct MrfInput {
     std::int64_t n_rows = 0;
     std::vector<std::int32_t> genes;
     std::vector<double> confidence;
+    /// The reader's block buffer: a two-byte column and the indices are
+    /// decoded into the vectors above block by block, so a streamed read
+    /// neither allocates per chunk and iteration nor copies the whole file.
+    std::vector<std::uint8_t> read_block;
+};
+
+struct MrfInputHeader {
+    std::int32_t version = kMrfInputVersion;
+    std::int32_t chunk_id = 0;
+    std::int32_t gene_bytes = 4;              ///< 2 while the panel fits, else 4
+    std::int32_t confidence_index_bytes = 0;  ///< 2, 3 or 4
+    std::int64_t n_rows = 0;
+    std::int64_t n_confidence = 0;  ///< the distinct confidences in the table
+    std::int64_t gene_offset = kMrfInputHeaderBytes;
+    std::int64_t confidence_offset = 0;
+    std::int64_t confidence_table_offset = 0;
+    std::int64_t file_bytes = 0;
 };
 
 void write_mrf_input_header(std::ofstream& out, const MrfInputHeader& h) {
@@ -1556,9 +1590,14 @@ void write_mrf_input_header(std::ofstream& out, const MrfInputHeader& h) {
     };
     put(&h.version, sizeof(h.version));
     put(&h.chunk_id, sizeof(h.chunk_id));
+    put(&h.gene_bytes, sizeof(h.gene_bytes));
+    put(&h.confidence_index_bytes, sizeof(h.confidence_index_bytes));
     put(&h.n_rows, sizeof(h.n_rows));
+    put(&h.n_confidence, sizeof(h.n_confidence));
     put(&h.gene_offset, sizeof(h.gene_offset));
     put(&h.confidence_offset, sizeof(h.confidence_offset));
+    put(&h.confidence_table_offset, sizeof(h.confidence_table_offset));
+    put(&h.file_bytes, sizeof(h.file_bytes));
     out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
 }
 
@@ -1576,21 +1615,53 @@ MrfInputHeader read_mrf_input_header(std::ifstream& in, const std::string& path)
     };
     get(&h.version, sizeof(h.version));
     get(&h.chunk_id, sizeof(h.chunk_id));
+    get(&h.gene_bytes, sizeof(h.gene_bytes));
+    get(&h.confidence_index_bytes, sizeof(h.confidence_index_bytes));
     get(&h.n_rows, sizeof(h.n_rows));
+    get(&h.n_confidence, sizeof(h.n_confidence));
     get(&h.gene_offset, sizeof(h.gene_offset));
     get(&h.confidence_offset, sizeof(h.confidence_offset));
-    if (h.version != kMrfInputVersion || h.n_rows < 0)
+    get(&h.confidence_table_offset, sizeof(h.confidence_table_offset));
+    get(&h.file_bytes, sizeof(h.file_bytes));
+    const bool gene_width_ok = h.gene_bytes == 2 || h.gene_bytes == 4;
+    const bool index_width_ok = h.confidence_index_bytes >= 1 &&
+        h.confidence_index_bytes <= kMaxDictionaryIndexBytes;
+    if (h.version != kMrfInputVersion || h.n_rows < 0 || h.n_confidence < 0 ||
+        !gene_width_ok || !index_width_ok ||
+        h.gene_offset != kMrfInputHeaderBytes ||
+        h.confidence_offset != h.gene_offset + h.n_rows * h.gene_bytes ||
+        h.confidence_table_offset !=
+            h.confidence_offset + h.n_rows * h.confidence_index_bytes ||
+        h.file_bytes != h.confidence_table_offset +
+                             h.n_confidence * static_cast<std::int64_t>(sizeof(double))) {
         throw std::runtime_error("chunk fits: '" + path + "' has an invalid header");
+    }
     return h;
 }
 
+/// The bytes the input takes in memory once read: the gene ids (int32, the
+/// E-step's and the gene-pair start's form) and the confidences (double).
 std::int64_t mrf_input_bytes(std::int64_t n_rows) {
-    return kMrfInputHeaderBytes + n_rows * (static_cast<std::int64_t>(sizeof(std::int32_t)) +
-                                            static_cast<std::int64_t>(sizeof(double)));
+    return n_rows * (static_cast<std::int64_t>(sizeof(std::int32_t)) +
+                     static_cast<std::int64_t>(sizeof(double)));
 }
 
-/// Write the gene/confidence input of one chunk from the store and the fitted
-/// confidence (`chunk-<id>.conf`, store row order).
+/// The bytes a written `chunk-<id>.mrf` takes: the gene column at its width,
+/// the indices at theirs and the table.
+std::int64_t mrf_input_file_bytes(std::int64_t n_rows, std::int32_t gene_bytes,
+                                  std::int32_t index_bytes, std::int64_t n_confidence) {
+    return kMrfInputHeaderBytes + n_rows * gene_bytes + n_rows * index_bytes +
+           n_confidence * static_cast<std::int64_t>(sizeof(double));
+}
+
+/// The index width a table of `n` values needs: 2 B below 65536, then 3 B
+/// below 2^24, else 4 B.
+std::int32_t dictionary_index_bytes(std::int64_t n) {
+    if (n <= (std::int64_t{1} << 16)) return 2;
+    if (n <= (std::int64_t{1} << 24)) return 3;
+    return kMaxDictionaryIndexBytes;
+}
+
 void write_mrf_input(const std::string& dir, int chunk_id) {
     NbrFile nbr(chunk_nbr_path(dir, chunk_id));
     const NbrHeader& h = nbr.header();
@@ -1613,8 +1684,9 @@ void write_mrf_input(const std::string& dir, int chunk_id) {
         throw std::runtime_error("chunk fits: truncated confidence of chunk " +
                                  std::to_string(chunk_id));
 
-    std::vector<std::int32_t> genes(static_cast<std::size_t>(h.n_rows));
-    std::vector<double> ordered(static_cast<std::size_t>(h.n_rows));
+    const std::size_t rows = static_cast<std::size_t>(h.n_rows);
+    std::vector<std::int32_t> genes(rows);
+    std::vector<double> ordered(rows);
     for (std::int64_t j = 0; j < h.n_rows; ++j) {
         const std::int64_t row = store_row[static_cast<std::size_t>(j)];
         if (row < 0 || row >= h.n_rows)
@@ -1624,19 +1696,67 @@ void write_mrf_input(const std::string& dir, int chunk_id) {
         ordered[static_cast<std::size_t>(j)] = confidence[static_cast<std::size_t>(row)];
     }
 
+    // The genes: a 1-based id, 0 for a molecule without an assigned gene.
+    const bool wide_genes =
+        std::any_of(genes.begin(), genes.end(), [](std::int32_t g) { return g > 65535; });
+    const std::int32_t gene_bytes = wide_genes ? 4 : 2;
+
+    // The confidence table: the distinct bit patterns, sorted, so the table's
+    // doubles are exactly the file's values (a -0.0 or a NaN stays distinct
+    // from its neighbours and round-trips).
+    std::vector<std::uint64_t> bits(rows);
+    for (std::size_t i = 0; i < rows; ++i)
+        std::memcpy(&bits[i], &ordered[i], sizeof(std::uint64_t));
+    std::sort(bits.begin(), bits.end());
+    bits.erase(std::unique(bits.begin(), bits.end()), bits.end());
+    std::vector<double> table(bits.size());
+    for (std::size_t i = 0; i < bits.size(); ++i)
+        std::memcpy(&table[i], &bits[i], sizeof(std::uint64_t));
+    const std::int32_t index_bytes = dictionary_index_bytes(
+        static_cast<std::int64_t>(bits.size()));
+
+    std::vector<std::uint8_t> indices(rows * static_cast<std::size_t>(index_bytes));
+    for (std::size_t i = 0; i < rows; ++i) {
+        std::uint64_t raw = 0;
+        std::memcpy(&raw, &ordered[i], sizeof(std::uint64_t));
+        const std::size_t k = static_cast<std::size_t>(
+            std::lower_bound(bits.begin(), bits.end(), raw) - bits.begin());
+        std::uint8_t* out = indices.data() + i * static_cast<std::size_t>(index_bytes);
+        for (std::int32_t b = 0; b < index_bytes; ++b)
+            out[b] = static_cast<std::uint8_t>(k >> (8 * b));
+    }
+
     MrfInputHeader header;
     header.chunk_id = chunk_id;
+    header.gene_bytes = gene_bytes;
+    header.confidence_index_bytes = index_bytes;
     header.n_rows = h.n_rows;
-    header.confidence_offset = header.gene_offset +
-        h.n_rows * static_cast<std::int64_t>(sizeof(std::int32_t));
+    header.n_confidence = static_cast<std::int64_t>(bits.size());
+    header.confidence_offset =
+        header.gene_offset + h.n_rows * static_cast<std::int64_t>(gene_bytes);
+    header.confidence_table_offset =
+        header.confidence_offset + h.n_rows * static_cast<std::int64_t>(index_bytes);
+    header.file_bytes = mrf_input_file_bytes(h.n_rows, gene_bytes, index_bytes,
+                                             header.n_confidence);
+
     const std::string path = chunk_mrf_input_path(dir, chunk_id);
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
     write_mrf_input_header(out, header);
-    out.write(reinterpret_cast<const char*>(genes.data()),
-              static_cast<std::streamsize>(genes.size() * sizeof(std::int32_t)));
-    out.write(reinterpret_cast<const char*>(ordered.data()),
-              static_cast<std::streamsize>(ordered.size() * sizeof(double)));
+    if (gene_bytes == 2) {
+        std::vector<std::uint16_t> narrow(rows);
+        for (std::size_t i = 0; i < rows; ++i)
+            narrow[i] = static_cast<std::uint16_t>(genes[i]);
+        out.write(reinterpret_cast<const char*>(narrow.data()),
+                  static_cast<std::streamsize>(narrow.size() * sizeof(std::uint16_t)));
+    } else {
+        out.write(reinterpret_cast<const char*>(genes.data()),
+                  static_cast<std::streamsize>(genes.size() * sizeof(std::int32_t)));
+    }
+    out.write(reinterpret_cast<const char*>(indices.data()),
+              static_cast<std::streamsize>(indices.size()));
+    out.write(reinterpret_cast<const char*>(table.data()),
+              static_cast<std::streamsize>(table.size() * sizeof(double)));
     out.flush();
     if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
 }
@@ -1644,12 +1764,18 @@ void write_mrf_input(const std::string& dir, int chunk_id) {
 /// Create the input file when it is missing or belongs to another store state.
 void ensure_mrf_input(const std::string& dir, int chunk_id, std::int64_t n_rows) {
     const std::string path = chunk_mrf_input_path(dir, chunk_id);
-    std::error_code ec;
-    const auto size = fs::file_size(path, ec);
-    if (!ec && static_cast<std::int64_t>(size) == mrf_input_bytes(n_rows)) {
-        std::ifstream in(path, std::ios::binary);
-        const MrfInputHeader h = read_mrf_input_header(in, path);
-        if (h.chunk_id == chunk_id && h.n_rows == n_rows) return;
+    std::ifstream in(path, std::ios::binary);
+    if (in) {
+        try {
+            const MrfInputHeader h = read_mrf_input_header(in, path);
+            std::error_code ec;
+            const auto size = fs::file_size(path, ec);
+            if (!ec && h.chunk_id == chunk_id && h.n_rows == n_rows &&
+                static_cast<std::int64_t>(size) == h.file_bytes)
+                return;
+        } catch (const std::runtime_error&) {
+            // A stale or foreign file: rewritten below.
+        }
     }
     write_mrf_input(dir, chunk_id);
 }
@@ -1657,6 +1783,7 @@ void ensure_mrf_input(const std::string& dir, int chunk_id, std::int64_t n_rows)
 /// Read one chunk's input into `input`, which a streamed fit keeps across the
 /// chunks and iterations: the vectors only grow, so the read of a chunk that
 /// is no larger than an earlier one allocates nothing and zero-fills nothing.
+/// The encoded columns are decoded block by block into the E-step's form.
 void read_mrf_input_into(const std::string& dir, int chunk_id, std::int64_t n_rows,
                          MrfInput* input) {
     const std::string path = chunk_mrf_input_path(dir, chunk_id);
@@ -1665,17 +1792,58 @@ void read_mrf_input_into(const std::string& dir, int chunk_id, std::int64_t n_ro
     const MrfInputHeader h = read_mrf_input_header(in, path);
     if (h.chunk_id != chunk_id || h.n_rows != n_rows)
         throw std::runtime_error("chunk fits: '" + path + "' does not match the chunk");
-    input->n_rows = n_rows;
     const std::size_t rows = static_cast<std::size_t>(n_rows);
     if (input->genes.size() < rows) input->genes.resize(rows);
     if (input->confidence.size() < rows) input->confidence.resize(rows);
+    const std::size_t block_bytes = std::size_t{1} << 20;
+    const std::size_t block = std::max<std::size_t>(1, block_bytes / std::max(1, h.gene_bytes));
+    if (input->read_block.size() < block_bytes) input->read_block.resize(block_bytes);
+    // The genes.
     in.seekg(h.gene_offset);
-    in.read(reinterpret_cast<char*>(input->genes.data()),
-            static_cast<std::streamsize>(rows * sizeof(std::int32_t)));
-    in.seekg(h.confidence_offset);
-    in.read(reinterpret_cast<char*>(input->confidence.data()),
-            static_cast<std::streamsize>(rows * sizeof(double)));
+    std::size_t done = 0;
+    while (done < rows) {
+        const std::size_t count = std::min(block, rows - done);
+        const std::size_t want = count * static_cast<std::size_t>(h.gene_bytes);
+        in.read(reinterpret_cast<char*>(input->read_block.data()),
+                static_cast<std::streamsize>(want));
+        if (!in) throw std::runtime_error("chunk fits: truncated MRF input '" + path + "'");
+        if (h.gene_bytes == 2) {
+            const std::uint8_t* p = input->read_block.data();
+            for (std::size_t k = 0; k < count; ++k)
+                input->genes[done + k] = static_cast<std::int32_t>(p[2 * k] | (p[2 * k + 1] << 8));
+        } else {
+            std::memcpy(input->genes.data() + done, input->read_block.data(), want);
+        }
+        done += count;
+    }
+    // The confidence table, then the indices through it.
+    std::vector<double> table(static_cast<std::size_t>(h.n_confidence));
+    in.seekg(h.confidence_table_offset);
+    in.read(reinterpret_cast<char*>(table.data()),
+            static_cast<std::streamsize>(table.size() * sizeof(double)));
     if (!in) throw std::runtime_error("chunk fits: truncated MRF input '" + path + "'");
+    in.seekg(h.confidence_offset);
+    const std::size_t index_bytes = static_cast<std::size_t>(h.confidence_index_bytes);
+    const std::size_t block_rows = std::max<std::size_t>(1, block_bytes / index_bytes);
+    done = 0;
+    while (done < rows) {
+        const std::size_t count = std::min(block_rows, rows - done);
+        const std::size_t want = count * index_bytes;
+        in.read(reinterpret_cast<char*>(input->read_block.data()),
+                static_cast<std::streamsize>(want));
+        if (!in) throw std::runtime_error("chunk fits: truncated MRF input '" + path + "'");
+        const std::uint8_t* p = input->read_block.data();
+        for (std::size_t k = 0; k < count; ++k) {
+            std::uint64_t index = 0;
+            for (std::size_t b = 0; b < index_bytes; ++b)
+                index |= static_cast<std::uint64_t>(p[k * index_bytes + b]) << (8 * b);
+            if (index >= table.size())
+                throw std::runtime_error("chunk fits: '" + path + "' has a bad confidence index");
+            input->confidence[done + k] = table[static_cast<std::size_t>(index)];
+        }
+        done += count;
+    }
+    input->n_rows = n_rows;
     drop_page_cache(path);
 }
 

@@ -300,6 +300,24 @@ std::vector<double> read_conf(const std::string& path, std::size_t n) {
     return out;
 }
 
+/// The store row of every processing-order row, from the `.nbr` header.
+std::vector<std::int32_t> read_store_rows(const std::string& path, std::size_t n) {
+    std::vector<std::int32_t> out(n);
+    std::ifstream in(path, std::ios::binary);
+    std::array<char, 256> header{};
+    in.read(header.data(), static_cast<std::streamsize>(header.size()));
+    EXPECT_TRUE(in.good()) << path;
+    // The fixed header: magic, 6 int32, then 12 int64 (row_offset is the
+    // twelfth).
+    std::int64_t row_offset = 0;
+    std::memcpy(&row_offset, header.data() + 12 + 6 * 4 + 11 * 8, 8);
+    in.seekg(row_offset);
+    in.read(reinterpret_cast<char*>(out.data()),
+            static_cast<std::streamsize>(sizeof(std::int32_t) * n));
+    EXPECT_TRUE(in.good()) << path;
+    return out;
+}
+
 std::vector<std::int32_t> read_labels(const std::string& path, std::size_t n) {
     std::vector<std::int32_t> out(n);
     std::ifstream in(path, std::ios::binary);
@@ -1114,6 +1132,109 @@ TEST(MrfChunks, ImageCacheHoldsTheBuildersGraphExactly) {
             static_cast<std::int64_t>(sizeof(std::int64_t)) +
         edges * static_cast<std::int64_t>(sizeof(std::int32_t) + sizeof(double));
     EXPECT_LT(cache_bytes, plain_bytes) << "image " << cache_bytes << " vs plain " << plain_bytes;
+}
+
+TEST(MrfChunks, MrfInputStoresTheExactGenesAndConfidences) {
+    TempDir dir("mrf_input_v2");
+    const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
+                                             /*halo_um=*/40.0, /*budget=*/300);
+    ChunkStore store(fixture.store);
+    std::vector<int> ids;
+    for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
+    ASSERT_GE(ids.size(), 2u);
+    const std::vector<ChunkPhase1Info> phase1 = write_chunk_phase1(fixture.store, ids, 10);
+    ChunkFitOptions opts = mrf_fit_options(/*shared=*/true);
+    opts.cluster_max_iters = 1;
+    fit_chunk_component(fixture.store, 1, opts);
+
+    // The input file is version 2: uint16 genes (this panel numbers fewer than
+    // 65536 of them) and a 2-byte confidence index per row, so the file is far
+    // below the 12 B/row of the raw columns.
+    std::int64_t file_bytes = 0;
+    std::int64_t rows = 0;
+    for (const auto& info : phase1) {
+        const std::string path = chunk_mrf_input_path(fixture.store, info.chunk_id);
+        std::ifstream in(path, std::ios::binary);
+        ASSERT_TRUE(in) << path;
+        std::array<char, 96> header{};
+        in.read(header.data(), static_cast<std::streamsize>(header.size()));
+        ASSERT_TRUE(in) << path;
+        std::int32_t version = 0, chunk_id = 0, gene_bytes = 0, index_bytes = 0;
+        std::int64_t n_rows = 0, n_confidence = 0, gene_offset = 0, conf_offset = 0;
+        std::int64_t table_offset = 0, stored_bytes = 0;
+        std::memcpy(&version, header.data() + 12, 4);
+        std::memcpy(&chunk_id, header.data() + 16, 4);
+        std::memcpy(&gene_bytes, header.data() + 20, 4);
+        std::memcpy(&index_bytes, header.data() + 24, 4);
+        std::memcpy(&n_rows, header.data() + 28, 8);
+        std::memcpy(&n_confidence, header.data() + 36, 8);
+        std::memcpy(&gene_offset, header.data() + 44, 8);
+        std::memcpy(&conf_offset, header.data() + 52, 8);
+        std::memcpy(&table_offset, header.data() + 60, 8);
+        std::memcpy(&stored_bytes, header.data() + 68, 8);
+        EXPECT_EQ(version, 2) << path;
+        EXPECT_EQ(gene_bytes, 2) << path;
+        EXPECT_EQ(index_bytes, 2) << path;
+        EXPECT_EQ(chunk_id, info.chunk_id) << path;
+        EXPECT_EQ(n_rows, info.rows) << path;
+        EXPECT_GT(n_confidence, 1) << path;
+        EXPECT_EQ(gene_offset, 96) << path;
+        std::error_code ec;
+        EXPECT_EQ(stored_bytes, static_cast<std::int64_t>(
+                                    std::filesystem::file_size(path, ec)))
+            << path;
+        file_bytes += stored_bytes;
+        rows += n_rows;
+
+        // Decode the file and compare every row with the store's gene and the
+        // fitted confidence, bit for bit.
+        std::vector<std::uint16_t> genes(static_cast<std::size_t>(n_rows));
+        std::vector<std::uint16_t> indices(static_cast<std::size_t>(n_rows));
+        std::vector<double> table(static_cast<std::size_t>(n_confidence));
+        in.clear();
+        in.seekg(gene_offset);
+        in.read(reinterpret_cast<char*>(genes.data()),
+                static_cast<std::streamsize>(genes.size() * sizeof(std::uint16_t)));
+        ASSERT_TRUE(in) << path;
+        in.seekg(conf_offset);
+        in.read(reinterpret_cast<char*>(indices.data()),
+                static_cast<std::streamsize>(indices.size() * sizeof(std::uint16_t)));
+        ASSERT_TRUE(in) << path;
+        in.seekg(table_offset);
+        in.read(reinterpret_cast<char*>(table.data()),
+                static_cast<std::streamsize>(table.size() * sizeof(double)));
+        ASSERT_TRUE(in) << path;
+        const MoleculeData data = store.load_chunk(info.chunk_id);
+        const std::vector<double> confidence =
+            read_conf(chunk_confidence_path(fixture.store, info.chunk_id),
+                      static_cast<std::size_t>(n_rows));
+        // The file is in the chunk's processing order; the store and the
+        // confidence are in the store's row order, so the comparison goes
+        // through the `.nbr`'s store-row map.
+        const std::vector<std::int32_t> store_row =
+            read_store_rows(chunk_nbr_path(fixture.store, info.chunk_id),
+                            static_cast<std::size_t>(n_rows));
+        for (std::int64_t i = 0; i < n_rows; ++i) {
+            const std::size_t j = static_cast<std::size_t>(i);
+            const std::int64_t row = store_row[j];
+            ASSERT_GE(row, 0) << path;
+            ASSERT_LT(indices[j], table.size()) << path;
+            const double from_table = table[indices[j]];
+            EXPECT_EQ(std::memcmp(&from_table, &confidence[static_cast<std::size_t>(row)],
+                                  sizeof(double)), 0)
+                << "chunk " << info.chunk_id << " row " << i;
+            EXPECT_EQ(genes[j], static_cast<std::uint16_t>(
+                                    data.gene[static_cast<std::size_t>(row)]))
+                << "chunk " << info.chunk_id << " row " << i;
+        }
+    }
+    ASSERT_GT(rows, 0);
+    // The file is the genes at 2 B and the confidence indices at 2 B plus the
+    // dictionary, so it is below the raw columns' 12 B/row whenever the chunk
+    // repeats confidences (the crop's 42-54 thousand distinct values against
+    // 4.8-6.8 M rows; this fixture's are nearly all distinct).
+    const double bytes_per_row = static_cast<double>(file_bytes) / static_cast<double>(rows);
+    EXPECT_LT(bytes_per_row, 12.0) << "input bytes/row: " << bytes_per_row;
 }
 
 TEST(MrfChunks, ACacheOfAnOlderVersionIsRebuilt) {
