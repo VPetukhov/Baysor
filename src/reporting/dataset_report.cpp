@@ -223,8 +223,7 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
     int n_min_noise = 0;
     for (double v : d.confidence) { noise_sum += 1.0 - v; n_min_noise += v < 0.01; }
     const double expected_noise = n > 0 ? noise_sum / n : 0.0;
-    std::vector<double> gene_cnt(G, 0.0);
-    for (int g : d.gene) if (g >= 1 && g <= G) gene_cnt[g - 1] += 1;
+    const std::vector<double>& gene_cnt = c.gene_total;
     int top_gene = 0;
     for (int g = 1; g < G; ++g) if (gene_cnt[g] > gene_cnt[top_gene]) top_gene = g;
     const Profile px = density_profile(c, tm, true), py = density_profile(c, tm, false);

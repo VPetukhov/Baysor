@@ -49,6 +49,7 @@ struct Context {
 
     BBox box;
     SpatialIndex index;
+    std::vector<double> gene_total;  ///< molecules per gene over the report's molecules
     bool has_ncv = false, has_clusters = false, has_assignment = false;
     int n_clusters = 0;
     std::vector<uint32_t> ncv_rgb;      ///< per molecule
