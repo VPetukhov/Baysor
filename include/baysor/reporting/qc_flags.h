@@ -1,7 +1,5 @@
 #pragma once
 
-#include "baysor/utils/options.h"
-
 #include <limits>
 #include <map>
 #include <string>
@@ -9,6 +7,26 @@
 #include <vector>
 
 namespace baysor {
+
+/// Thresholds for the flags. All flags are computed from statistics Baysor
+/// already produces, so they never change segmentation. The values are fixed:
+/// the flags are computed after the run from the molecule table and the cell
+/// statistics, so a different threshold is a post-processing recipe (see
+/// docs/output_files.md) rather than an option.
+inline constexpr double kQcPriorDominantFrac = 0.5;
+inline constexpr double kQcPriorSplitShare = 0.5;
+/// `fragment_unstable`: avg_assignment_confidence below this value.
+inline constexpr double kQcUnstableConfidence = 0.7;
+/// `merged_prior`: two or more prior labels each supply at least this
+/// share of the cell's molecules.
+inline constexpr double kQcPriorMergeFrac = 0.2;
+/// `admixed`: the second most frequent molecule cluster holds at least
+/// this share of the cell's molecules ...
+inline constexpr double kQcAdmixedClusterFrac = 0.3;
+/// ... and at least this many molecules.
+inline constexpr int kQcAdmixedMinMolecules = 10;
+/// Separator used to join flag names in the `qc_flags` column.
+inline constexpr const char* kQcSeparator = ";";
 
 /// Flag names, in the order they appear in the `qc_flags` column. The
 /// `fragment_*` flags mark over-segmentation (the cell is a piece of a larger
@@ -68,7 +86,7 @@ std::vector<const char*> qc_flags_of_cell(const QcCellStats& cell,
 std::string qc_flag_string(const std::vector<const char*>& flags);
 
 /// Compute the `qc_flags` string for each cell (empty when the cell is clean).
-/// The thresholds are the fixed `kQc*` constants in `options.h`, so the
+/// The thresholds are the fixed `kQc*` constants above, so the
 /// documented pandas recipe can reproduce this function exactly.
 ///
 /// \param cells            one entry per final cell, in output order

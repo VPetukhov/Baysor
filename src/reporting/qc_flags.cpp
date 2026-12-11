@@ -1,7 +1,6 @@
 #include "baysor/reporting/qc_flags.h"
 
 #include <cmath>
-#include <sstream>
 
 namespace baysor {
 
@@ -91,13 +90,12 @@ std::vector<const char*> qc_flags_of_cell(const QcCellStats& cell,
 }
 
 std::string qc_flag_string(const std::vector<const char*>& flags) {
-    if (flags.empty()) return {};
-    std::ostringstream joined;
-    for (std::size_t f = 0; f < flags.size(); ++f) {
-        if (f > 0) joined << kQcSeparator;
-        joined << flags[f];
+    std::string joined;
+    for (const char* flag : flags) {
+        if (!joined.empty()) joined += kQcSeparator;
+        joined += flag;
     }
-    return joined.str();
+    return joined;
 }
 
 std::vector<std::string> compute_qc_flags(

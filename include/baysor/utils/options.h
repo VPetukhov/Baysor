@@ -130,27 +130,6 @@ struct PlottingOptions {
     double image_origin_y = 0.0;    ///< y of the image corner, micrometres
 };
 
-/// Thresholds for the per-cell `qc_flags` output column. All flags are
-/// computed from statistics Baysor already produces, so they never change
-/// segmentation. The values are fixed: the flags are computed after the run
-/// from the molecule table and the cell statistics, so a different threshold
-/// is a post-processing recipe (see docs/output_files.md) rather than an
-/// option.
-inline constexpr double kQcPriorDominantFrac = 0.5;
-inline constexpr double kQcPriorSplitShare = 0.5;
-/// `fragment_unstable`: avg_assignment_confidence below this value.
-inline constexpr double kQcUnstableConfidence = 0.7;
-/// `merged_prior`: two or more prior labels each supply at least this
-/// share of the cell's molecules.
-inline constexpr double kQcPriorMergeFrac = 0.2;
-/// `admixed`: the second most frequent molecule cluster holds at least
-/// this share of the cell's molecules ...
-inline constexpr double kQcAdmixedClusterFrac = 0.3;
-/// ... and at least this many molecules.
-inline constexpr int kQcAdmixedMinMolecules = 10;
-/// Separator used to join flag names in the `qc_flags` column.
-inline constexpr const char* kQcSeparator = ";";
-
 /// Detection of disconnected tissue pieces before loading (`[components]` in
 /// the config; see data_loading/components.h).
 struct ComponentOptions {
