@@ -922,11 +922,13 @@ std::vector<std::pair<RasterWindow, std::string>> render_overview_tiles(const Co
     parallel_for(0, static_cast<std::int64_t>(tiles.size()), 1, [&](std::int64_t k) {
         const RasterWindow& t = tiles[static_cast<size_t>(k)];
         const double pad = (radius + 1) * t.um_per_px;
-        auto ids = c.index.query(t.x0 - pad, t.y0 - pad, t.x1() + pad, t.y1() + pad);
-        if (include) {
-            ids.erase(std::remove_if(ids.begin(), ids.end(), [&](std::int64_t i) { return !(*include)[static_cast<std::size_t>(i)]; }), ids.end());
-        }
-        imgs[static_cast<size_t>(k)] = render_molecules(t, c.d.x, c.d.y, rgb, ids, radius);
+        // Stream the tile's molecules from the index: the tile would otherwise
+        // hold the ids of every molecule it covers (all tiles at once).
+        imgs[static_cast<size_t>(k)] = render_molecules_scan(t, c.d.x, c.d.y, rgb, radius, [&](auto&& paint) {
+            c.index.for_each_in(t.x0 - pad, t.y0 - pad, t.x1() + pad, t.y1() + pad, [&](std::int64_t i) {
+                if (!include || (*include)[static_cast<std::size_t>(i)]) paint(i);
+            });
+        });
     });
     std::vector<const Image8*> ptrs;
     for (const auto& im : imgs) ptrs.push_back(&im);

@@ -11,6 +11,8 @@
 #include "baysor/processing/data_processing/boundary_estimation.h"
 #include "baysor/reporting/report_image.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -55,6 +57,30 @@ public:
     using Offset = std::int64_t;
     std::vector<std::int64_t> query(double xmin, double ymin, double xmax, double ymax) const;
 
+    /// Call `f(id)` for the same points as query(), in the same order, without
+    /// holding them: a scan can stream a rectangle's molecules.
+    template <class F>
+    void for_each_in(double xmin, double ymin, double xmax, double ymax, F&& f) const {
+        if (!x_ || ids_.empty() || xmax < xmin || ymax < ymin) return;
+        const auto& x = *x_;
+        const auto& y = *y_;
+        const int cx0 = std::clamp(static_cast<int>(std::floor((xmin - x0_) / cell_)), 0, nx_ - 1);
+        const int cx1 = std::clamp(static_cast<int>(std::floor((xmax - x0_) / cell_)), 0, nx_ - 1);
+        const int cy0 = std::clamp(static_cast<int>(std::floor((ymin - y0_) / cell_)), 0, ny_ - 1);
+        const int cy1 = std::clamp(static_cast<int>(std::floor((ymax - y0_) / cell_)), 0, ny_ - 1);
+        for (int cy = cy0; cy <= cy1; ++cy) {
+            for (int cx = cx0; cx <= cx1; ++cx) {
+                const std::size_t c = static_cast<std::size_t>(cy) * static_cast<std::size_t>(nx_) +
+                                      static_cast<std::size_t>(cx);
+                for (Offset k = start_[c]; k < start_[c + 1]; ++k) {
+                    const std::int64_t i = ids_[static_cast<std::size_t>(k)];
+                    const std::size_t iu = static_cast<std::size_t>(i);
+                    if (x[iu] >= xmin && x[iu] <= xmax && y[iu] >= ymin && y[iu] <= ymax) f(i);
+                }
+            }
+        }
+    }
+
 private:
     const std::vector<double>* x_ = nullptr;
     const std::vector<double>* y_ = nullptr;
@@ -69,11 +95,56 @@ inline uint32_t pack_rgb(Rgb c) {
     return (uint32_t(c.r) << 16) | (uint32_t(c.g) << 8) | uint32_t(c.b);
 }
 
-/// Render molecules `ids` into an RGBA image of the window. Every molecule
-/// paints a disc of radius_px pixels (0 = one pixel) in its colour; where
-/// discs overlap, colours are averaged. Pixels without molecules stay fully
-/// transparent. Integer accumulation makes the result independent of the
+/// Render the molecules a scan yields into an RGBA image of the window:
+/// `scan(paint)` must call `paint(id)` for each molecule to draw. Every
+/// molecule paints a disc of radius_px pixels (0 = one pixel) in its colour;
+/// where discs overlap, colours are averaged. Pixels without molecules stay
+/// fully transparent. Integer accumulation makes the result independent of the
 /// molecule order and of the thread count.
+template <class Scan>
+Image8 render_molecules_scan(const RasterWindow& win,
+                        const std::vector<double>& x,
+                        const std::vector<double>& y,
+                        const std::vector<uint32_t>& rgb,
+                        int radius_px,
+                        Scan&& scan) {
+    Image8 img(win.width, win.height, 4, 0);
+    const size_t n_px = static_cast<size_t>(win.width) * win.height;
+    std::vector<uint32_t> sr(n_px, 0), sg(n_px, 0), sb(n_px, 0), cnt(n_px, 0);
+    const int r = radius_px > 0 ? radius_px : 0;
+    const int r2 = r * r + r;  // slightly rounder discs than r*r for small radii
+    scan([&](std::int64_t i) {
+        const std::size_t iu = static_cast<std::size_t>(i);
+        const int px = static_cast<int>(std::floor((x[iu] - win.x0) / win.um_per_px));
+        const int py = static_cast<int>(std::floor((y[iu] - win.y0) / win.um_per_px));
+        if (px < -r || py < -r || px >= win.width + r || py >= win.height + r) return;
+        const uint32_t c = rgb[iu];
+        const uint32_t cr = (c >> 16) & 255, cg = (c >> 8) & 255, cb = c & 255;
+        for (int dy = -r; dy <= r; ++dy) {
+            const int yy = py + dy;
+            if (yy < 0 || yy >= win.height) continue;
+            for (int dx = -r; dx <= r; ++dx) {
+                if (dx * dx + dy * dy > r2) continue;
+                const int xx = px + dx;
+                if (xx < 0 || xx >= win.width) continue;
+                const size_t o = static_cast<size_t>(yy) * win.width + xx;
+                sr[o] += cr; sg[o] += cg; sb[o] += cb; cnt[o]++;
+            }
+        }
+    });
+    for (size_t o = 0; o < n_px; ++o) {
+        if (cnt[o] == 0) continue;
+        const uint32_t k = cnt[o];
+        uint8_t* p = img.pixels.data() + 4 * o;
+        p[0] = static_cast<uint8_t>((sr[o] + k / 2) / k);
+        p[1] = static_cast<uint8_t>((sg[o] + k / 2) / k);
+        p[2] = static_cast<uint8_t>((sb[o] + k / 2) / k);
+        p[3] = 255;
+    }
+    return img;
+}
+
+/// Render these molecule IDs.
 Image8 render_molecules(const RasterWindow& win,
                         const std::vector<double>& x,
                         const std::vector<double>& y,
