@@ -17,6 +17,7 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <climits>
 #include <limits>
@@ -600,20 +601,6 @@ struct ParquetSurvey {
     } optional;
 };
 
-struct ParquetScanPlan {
-    int x = -1;
-    int y = -1;
-    int z = -1;
-    int gene = -1;
-    int qv = -1;
-    int transcript_id = -1;
-    int prior = -1;
-    int prior_fov = -1;
-    int confidence = -1;
-    int cluster = -1;
-    int nuclei_probs = -1;
-};
-
 /// A numeric column of that name. `transcript_id` is a molecule id only when
 /// its values are numbers: MERSCOPE uses the name for the gene's transcript
 /// (e.g. ENST...).
@@ -659,39 +646,56 @@ bool row_passes_static_filters(
     return true;
 }
 
-ParquetScanPlan make_parquet_scan_plan(
-    const std::shared_ptr<arrow::Schema>& schema,
-    const MoleculeInputOptions& opts,
-    const std::string& prior_column_name,
-    const std::string& prior_fov_column = ""
-) {
-    ParquetScanPlan plan;
-    plan.x = find_column_index(schema, opts.x_col);
-    plan.y = find_column_index(schema, opts.y_col);
-    plan.gene = find_column_index(schema, opts.gene_col);
-    if (!opts.force_2d && has_column(schema, opts.z_col)) {
-        plan.z = find_column_index(schema, opts.z_col);
-    }
-    if (opts.min_qv >= 0.0 && has_column(schema, opts.qv_col)) {
-        plan.qv = find_column_index(schema, opts.qv_col);
-    }
-    if (has_column(schema, "transcript_id")) plan.transcript_id = find_column_index(schema, "transcript_id");
-    if (!prior_column_name.empty()) {
-        plan.prior = find_column_index(schema, prior_column_name);
-        if (!prior_fov_column.empty()) plan.prior_fov = find_column_index(schema, prior_fov_column);
-    }
-    if (has_column(schema, "confidence")) plan.confidence = find_column_index(schema, "confidence");
-    if (has_column(schema, "cluster")) plan.cluster = find_column_index(schema, "cluster");
-    if (has_column(schema, "nuclei_probs")) {
-        plan.nuclei_probs = find_column_index(schema, "nuclei_probs");
-    }
-    return plan;
-}
+/// The input columns of a reader.
+enum Role { kX, kY, kZ, kGene, kQv, kPrior, kPriorFov, kTranscriptId, kConfidence, kCluster, kNucleiProbs, kRoles };
 
-std::vector<int> all_row_groups(const std::shared_ptr<parquet::arrow::FileReader>& reader) {
-    std::vector<int> groups(reader->num_row_groups());
-    std::iota(groups.begin(), groups.end(), 0);
-    return groups;
+/// The columns a reader decodes, by role (an empty name is not decoded).
+/// Batches are looked up by name, so the decoded order does not matter.
+struct Projection {
+    std::array<std::string, kRoles> names;
+
+    /// Decode `name` as `role`. A required column that is absent throws; an
+    /// optional one is skipped.
+    void add(Role role, const std::shared_ptr<arrow::Schema>& schema, const std::string& name,
+             bool optional = false) {
+        if (optional ? has_column(schema, name) : find_column_index(schema, name) >= 0) names[role] = name;
+    }
+    bool has(Role role) const { return !names[role].empty(); }
+    std::shared_ptr<arrow::Array> column(const arrow::RecordBatch& batch, Role role) const {
+        return has(role) ? batch.GetColumnByName(names[role]) : nullptr;
+    }
+
+    /// Every row group of a Parquet file, decoding the projected columns.
+    std::unique_ptr<arrow::RecordBatchReader> read(parquet::arrow::FileReader& reader,
+                                                   const std::shared_ptr<arrow::Schema>& schema) const {
+        std::vector<int> groups(reader.num_row_groups());
+        std::iota(groups.begin(), groups.end(), 0);
+        std::vector<int> columns;
+        for (const auto& name : names) {
+            if (name.empty()) continue;
+            const int idx = find_column_index(schema, name);
+            if (std::find(columns.begin(), columns.end(), idx) == columns.end()) columns.push_back(idx);
+        }
+        return arrow_unwrap(reader.GetRecordBatchReader(groups, columns));
+    }
+};
+
+/// x, y and the gene; z and qv when present and used; the prior column (and
+/// its FOV column) when named. `optional_prior` skips an absent prior column.
+Projection molecule_projection(const std::shared_ptr<arrow::Schema>& schema, const MoleculeInputOptions& opts,
+                               const std::string& prior_column, const std::string& prior_fov_column = "",
+                               bool optional_prior = false) {
+    Projection p;
+    p.add(kX, schema, opts.x_col);
+    p.add(kY, schema, opts.y_col);
+    p.add(kGene, schema, opts.gene_col);
+    if (!opts.force_2d) p.add(kZ, schema, opts.z_col, true);
+    if (opts.min_qv >= 0.0) p.add(kQv, schema, opts.qv_col, true);
+    if (!prior_column.empty()) {
+        p.add(kPrior, schema, prior_column, optional_prior);
+        if (!prior_fov_column.empty()) p.add(kPriorFov, schema, prior_fov_column, optional_prior);
+    }
+    return p;
 }
 
 /// The validated columns of one batch: x, y and the gene always; z, qv,
@@ -699,6 +703,13 @@ std::vector<int> all_row_groups(const std::shared_ptr<parquet::arrow::FileReader
 struct RowViews {
     NumericArrayView x, y, z, qv, confidence;
     StringArrayView gene, prior;
+
+    RowViews() = default;
+    /// Views of the projected columns (confidence only when `with_confidence`).
+    RowViews(const arrow::RecordBatch& batch, const Projection& p, bool with_confidence)
+        : x(p.column(batch, kX)), y(p.column(batch, kY)), z(p.column(batch, kZ)), qv(p.column(batch, kQv)),
+          confidence(with_confidence ? p.column(batch, kConfidence) : nullptr),
+          gene(p.column(batch, kGene)), prior(p.column(batch, kPrior)) {}
 };
 
 /// The numbers of one row: x and y (`[molecules] coordinate_scale`) and z
@@ -751,42 +762,27 @@ ParquetSurvey survey_parquet(
 ) {
     auto reader = open_parquet_reader(path);
     auto schema = get_parquet_schema(reader);
-    auto plan = make_parquet_scan_plan(schema, opts, load_prior_column ? prior_column_name : "");
-
-    const bool has_prior = plan.prior >= 0;
-    const bool has_confidence = plan.confidence >= 0;
+    Projection p = molecule_projection(schema, opts, load_prior_column ? prior_column_name : "");
+    p.add(kConfidence, schema, "confidence", true);  // decoded anyway for its validation
 
     // The optional columns are all-or-nothing: one text value makes the loader
     // ignore the whole column. Numeric-typed columns are numbers by
     // construction; only text-typed ones need their values checked, over every
     // row (including rows outside the crop or dropped by filters), so a crop
-    // never changes whether a column is used. Confidence is decoded anyway for
-    // its validation.
-    ParquetSurvey::OptionalColumns optional;
-    optional.transcript_id = plan.transcript_id >= 0;
-    optional.confidence = has_confidence;
-    optional.cluster = plan.cluster >= 0;
-    optional.nuclei_probs = plan.nuclei_probs >= 0;
-    auto needs_text_scan = [&](const char* name, int idx) {
-        return idx >= 0 && !has_numeric_column(schema, name);
+    // never changes whether a column is used.
+    auto text_column = [&](const char* name) {
+        return has_column(schema, name) && !has_numeric_column(schema, name);
     };
-    const bool scan_transcript_id = needs_text_scan("transcript_id", plan.transcript_id);
-    const bool scan_confidence = needs_text_scan("confidence", plan.confidence);
-    const bool scan_cluster = needs_text_scan("cluster", plan.cluster);
-    const bool scan_nuclei = needs_text_scan("nuclei_probs", plan.nuclei_probs);
+    if (text_column("transcript_id")) p.add(kTranscriptId, schema, "transcript_id");
+    if (text_column("cluster")) p.add(kCluster, schema, "cluster");
+    if (text_column("nuclei_probs")) p.add(kNucleiProbs, schema, "nuclei_probs");
+    ParquetSurvey::OptionalColumns optional;
+    optional.transcript_id = has_column(schema, "transcript_id");
+    optional.confidence = p.has(kConfidence);
+    optional.cluster = has_column(schema, "cluster");
+    optional.nuclei_probs = has_column(schema, "nuclei_probs");
 
-    std::vector<int> projected = {plan.x, plan.y};
-    if (plan.z >= 0) projected.push_back(plan.z);
-    projected.push_back(plan.gene);
-    if (plan.qv >= 0) projected.push_back(plan.qv);
-    if (has_prior) projected.push_back(plan.prior);
-    if (has_confidence) projected.push_back(plan.confidence);
-    if (scan_transcript_id) projected.push_back(plan.transcript_id);
-    if (scan_cluster) projected.push_back(plan.cluster);
-    if (scan_nuclei) projected.push_back(plan.nuclei_probs);
-
-    auto batch_reader = arrow_unwrap(reader->GetRecordBatchReader(all_row_groups(reader), projected));
-
+    auto batch_reader = p.read(*reader, schema);
     std::unordered_map<std::string, int64_t> gene_counts;
     ParquetSurvey summary;
     std::shared_ptr<arrow::RecordBatch> batch;
@@ -794,49 +790,16 @@ ParquetSurvey survey_parquet(
         ARROW_CHECK_OK(batch_reader->ReadNext(&batch));
         if (!batch) break;
 
-        int col = 0;
-        auto x_arr = batch->column(col++);
-        auto y_arr = batch->column(col++);
-        std::shared_ptr<arrow::Array> z_arr;
-        if (plan.z >= 0) z_arr = batch->column(col++);
-        auto gene_arr = batch->column(col++);
-        std::shared_ptr<arrow::Array> qv_arr;
-        if (plan.qv >= 0) qv_arr = batch->column(col++);
-        std::shared_ptr<arrow::Array> prior_arr;
-        if (has_prior) prior_arr = batch->column(col++);
-        std::shared_ptr<arrow::Array> confidence_arr;
-        if (has_confidence) confidence_arr = batch->column(col++);
-        std::shared_ptr<arrow::Array> transcript_id_arr;
-        if (scan_transcript_id) transcript_id_arr = batch->column(col++);
-        std::shared_ptr<arrow::Array> cluster_arr;
-        if (scan_cluster) cluster_arr = batch->column(col++);
-        std::shared_ptr<arrow::Array> nuclei_probs_arr;
-        if (scan_nuclei) nuclei_probs_arr = batch->column(col++);
-
-        if (scan_transcript_id && optional.transcript_id) {
-            optional.transcript_id = column_is_numeric(transcript_id_arr);
-        }
-        if (scan_confidence && optional.confidence) {
-            optional.confidence = column_is_numeric(confidence_arr);
-        }
-        if (scan_cluster && optional.cluster) {
-            optional.cluster = column_is_numeric(cluster_arr);
-        }
-        if (scan_nuclei && optional.nuclei_probs) {
-            optional.nuclei_probs = column_is_numeric(nuclei_probs_arr);
-        }
+        auto check = [&](bool& numeric, const char* name, Role role) {
+            if (numeric && text_column(name)) numeric = column_is_numeric(p.column(*batch, role));
+        };
+        check(optional.transcript_id, "transcript_id", kTranscriptId);
+        check(optional.confidence, "confidence", kConfidence);
+        check(optional.cluster, "cluster", kCluster);
+        check(optional.nuclei_probs, "nuclei_probs", kNucleiProbs);
         // Once a text confidence column is known to be ignored, its problems are
         // dropped at the end of this pass; do not collect more of them.
-        const bool validate_confidence = has_confidence && optional.confidence;
-
-        RowViews views;
-        views.x = NumericArrayView(x_arr);
-        views.y = NumericArrayView(y_arr);
-        views.z = NumericArrayView(z_arr);
-        views.qv = NumericArrayView(qv_arr);
-        if (validate_confidence) views.confidence = NumericArrayView(confidence_arr);
-        views.gene = StringArrayView(gene_arr);
-        views.prior = StringArrayView(prior_arr);
+        const RowViews views(*batch, p, optional.confidence);
         const StringArrayView& gene_view = views.gene;
 
         // Dictionary genes are counted per index and named once per batch.
@@ -870,7 +833,7 @@ ParquetSurvey survey_parquet(
         summary.kept_rows += count;
     }
     // A text confidence column is ignored whole, so it is not validated either.
-    if (has_confidence && !optional.confidence) summary.validator.drop_column("confidence");
+    if (p.has(kConfidence) && !optional.confidence) summary.validator.drop_column("confidence");
     summary.optional = optional;
     std::sort(summary.gene_names.begin(), summary.gene_names.end());
     summary.gene_names.erase(std::unique(summary.gene_names.begin(), summary.gene_names.end()),
@@ -1166,130 +1129,65 @@ bool column_sample_has_fraction(const std::string& path, const std::string& colu
 
 namespace {
 
-/// Projection of a scan: which optional columns to decode.
-struct ScanProjection {
-    int x = -1;
-    int y = -1;
-    int z = -1;
-    int gene = -1;
-    int qv = -1;
-    int prior = -1;
-    int prior_fov = -1;
-    int transcript_id = -1;
-    int confidence = -1;
-    int cluster = -1;
-    int nuclei_probs = -1;
-    std::string prior_unassigned_label = "0";
-};
-
-ScanProjection make_scan_projection(
-    const std::shared_ptr<arrow::Schema>& schema,
-    const MoleculeInputOptions& opts,
-    const ScanColumns& columns
-) {
-    ScanProjection p;
-    p.x = find_column_index(schema, opts.x_col);
-    p.y = find_column_index(schema, opts.y_col);
-    p.gene = find_column_index(schema, opts.gene_col);
-    if (!opts.force_2d && has_column(schema, opts.z_col)) {
-        p.z = find_column_index(schema, opts.z_col);
-    }
-    if (opts.min_qv >= 0.0 && has_column(schema, opts.qv_col)) {
-        p.qv = find_column_index(schema, opts.qv_col);
-    }
-    if (columns.prior && !columns.prior_column.empty()) {
-        p.prior = find_column_index(schema, columns.prior_column);
-        p.prior_unassigned_label = columns.prior_unassigned_label;
-        if (!columns.prior_fov_column.empty()) {
-            p.prior_fov = find_column_index(schema, columns.prior_fov_column);
-        }
-    }
-    if (columns.transcript_id && has_column(schema, "transcript_id")) {
-        p.transcript_id = find_column_index(schema, "transcript_id");
-    }
-    if (columns.confidence && has_column(schema, "confidence")) {
-        p.confidence = find_column_index(schema, "confidence");
-    }
-    if (columns.cluster && has_column(schema, "cluster")) {
-        p.cluster = find_column_index(schema, "cluster");
-    }
-    if (columns.nuclei_probs && has_column(schema, "nuclei_probs")) {
-        p.nuclei_probs = find_column_index(schema, "nuclei_probs");
-    }
+/// The columns of a scan: those of `molecule_projection` and the requested
+/// optional columns that are present. `optional_prior` skips an absent prior
+/// column (a CSV stream lacks the columns the file lacks).
+Projection scan_projection(const std::shared_ptr<arrow::Schema>& schema, const MoleculeInputOptions& opts,
+                           const ScanColumns& columns, bool optional_prior) {
+    const bool prior = columns.prior && !columns.prior_column.empty();
+    Projection p = molecule_projection(schema, opts, prior ? columns.prior_column : "",
+                                       prior ? columns.prior_fov_column : "", optional_prior);
+    if (columns.transcript_id) p.add(kTranscriptId, schema, "transcript_id", true);
+    if (columns.confidence) p.add(kConfidence, schema, "confidence", true);
+    if (columns.cluster) p.add(kCluster, schema, "cluster", true);
+    if (columns.nuclei_probs) p.add(kNucleiProbs, schema, "nuclei_probs", true);
     return p;
 }
 
 /// Emit the rows of one decoded batch through the scanner callback.
-/// `p` holds indices into `batch` (not into the file schema).
 void scan_batch(
-    const std::shared_ptr<arrow::RecordBatch>& batch,
-    const ScanProjection& p,
+    const arrow::RecordBatch& batch,
+    const Projection& p,
     const MoleculeInputOptions& opts,
     const std::function<void(const ScannedRow&)>& callback,
-    std::int64_t first_row
+    std::int64_t first_row,
+    const std::string& prior_unassigned_label
 ) {
-    auto x_arr = batch->column(p.x);
-    auto y_arr = batch->column(p.y);
-    std::shared_ptr<arrow::Array> z_arr;
-    if (p.z >= 0) z_arr = batch->column(p.z);
-    auto gene_arr = batch->column(p.gene);
-    std::shared_ptr<arrow::Array> qv_arr;
-    if (p.qv >= 0) qv_arr = batch->column(p.qv);
-    std::shared_ptr<arrow::Array> prior_arr;
-    if (p.prior >= 0) prior_arr = batch->column(p.prior);
-    std::shared_ptr<arrow::Array> prior_fov_arr;
-    if (p.prior_fov >= 0) prior_fov_arr = batch->column(p.prior_fov);
-    std::shared_ptr<arrow::Array> transcript_id_arr;
-    if (p.transcript_id >= 0) transcript_id_arr = batch->column(p.transcript_id);
-    std::shared_ptr<arrow::Array> confidence_arr;
-    if (p.confidence >= 0) confidence_arr = batch->column(p.confidence);
-    std::shared_ptr<arrow::Array> cluster_arr;
-    if (p.cluster >= 0) cluster_arr = batch->column(p.cluster);
-    std::shared_ptr<arrow::Array> nuclei_probs_arr;
-    if (p.nuclei_probs >= 0) nuclei_probs_arr = batch->column(p.nuclei_probs);
-
-    const bool has_z = p.z >= 0;
-    const bool has_qv = p.qv >= 0;
-    NumericArrayView x_view(x_arr);
-    NumericArrayView y_view(y_arr);
-    NumericArrayView z_view(z_arr);
-    NumericArrayView qv_view(qv_arr);
-    NumericArrayView transcript_id_view(transcript_id_arr);
-    NumericArrayView confidence_view(confidence_arr);
-    NumericArrayView cluster_view(cluster_arr);
-    NumericArrayView nuclei_probs_view(nuclei_probs_arr);
-    StringArrayView gene_view(gene_arr);
-    StringArrayView prior_view(prior_arr);
-    StringArrayView prior_fov_view(prior_fov_arr);
+    const RowViews views(batch, p, true);
+    NumericArrayView transcript_id_view(p.column(batch, kTranscriptId));
+    NumericArrayView cluster_view(p.column(batch, kCluster));
+    NumericArrayView nuclei_probs_view(p.column(batch, kNucleiProbs));
+    StringArrayView prior_fov_view(p.column(batch, kPriorFov));
+    const bool has_z = p.has(kZ);
+    const bool has_qv = p.has(kQv);
 
     const bool scale_xy = opts.coordinate_scale != 1.0;
     ScannedRow row;
     row.has_z = has_z;
     row.has_qv = has_qv;
-    row.has_prior = p.prior >= 0;
-    row.has_transcript_id = p.transcript_id >= 0;
-    row.has_confidence = p.confidence >= 0;
-    row.has_cluster = p.cluster >= 0;
-    row.has_nuclei_probs = p.nuclei_probs >= 0;
-    for (int64_t i = 0; i < batch->num_rows(); ++i) {
+    row.has_prior = p.has(kPrior);
+    row.has_transcript_id = p.has(kTranscriptId);
+    row.has_confidence = p.has(kConfidence);
+    row.has_cluster = p.has(kCluster);
+    row.has_nuclei_probs = p.has(kNucleiProbs);
+    for (int64_t i = 0; i < batch.num_rows(); ++i) {
         const std::int64_t input_row = first_row + i;
-        double x = x_view.value(i);
-        double y = y_view.value(i);
+        double x = views.x.value(i);
+        double y = views.y.value(i);
         if (scale_xy) { x *= opts.coordinate_scale; y *= opts.coordinate_scale; }
-        double z = has_z ? z_view.value(i) * opts.z_coordinate_scale : 0.0;
-        double qv = has_qv ? qv_view.value(i) : 0.0;
+        double z = has_z ? views.z.value(i) * opts.z_coordinate_scale : 0.0;
+        double qv = has_qv ? views.qv.value(i) : 0.0;
         if (!row_passes_static_filters(x, y, has_z, z, has_qv, qv, opts)) continue;
         row.row = input_row;
         row.x = x;
         row.y = y;
         row.z = z;
         row.qv = qv;
-        row.gene = gene_view.value(i);
+        row.gene = views.gene.value(i);
         if (row.has_prior) {
-            row.prior = p.prior_fov >= 0
-                ? fov_prior_label(prior_fov_view.value(i), prior_view.value(i),
-                                  p.prior_unassigned_label)
-                : prior_view.value(i);
+            row.prior = p.has(kPriorFov)
+                ? fov_prior_label(prior_fov_view.value(i), views.prior.value(i), prior_unassigned_label)
+                : views.prior.value(i);
         }
         if (row.has_transcript_id) {
             try {
@@ -1299,7 +1197,7 @@ void scan_batch(
                 row.has_transcript_id = false;
             }
         }
-        if (row.has_confidence) row.confidence = confidence_view.value(i);
+        if (row.has_confidence) row.confidence = views.confidence.value(i);
         if (row.has_cluster) row.cluster = static_cast<int>(std::llround(cluster_view.value(i)));
         if (row.has_nuclei_probs) row.nuclei_probs = nuclei_probs_view.value(i);
         callback(row);
@@ -1421,95 +1319,26 @@ void scan_dataset(
         if (rows_out) *rows_out = static_cast<std::int64_t>(reader.n_rows());
         return;
     }
-    const InputFormat fmt = input_format(path);
-    std::int64_t rows = 0;
-    if (fmt.parquet()) {
-        auto reader = open_parquet_reader(path);
-        auto schema = get_parquet_schema(reader);
-        auto file_projection = make_scan_projection(schema, opts, columns);
-
-        // The projected batch contains exactly the requested columns, in this order.
-        std::vector<int> projected = {file_projection.x, file_projection.y};
-        ScanProjection batch_projection;
-        batch_projection.x = 0;
-        batch_projection.y = 1;
-        int next = 2;
-        if (file_projection.z >= 0) {
-            projected.push_back(file_projection.z);
-            batch_projection.z = next++;
-        }
-        projected.push_back(file_projection.gene);
-        batch_projection.gene = next++;
-        if (file_projection.qv >= 0) {
-            projected.push_back(file_projection.qv);
-            batch_projection.qv = next++;
-        }
-        if (file_projection.prior >= 0) {
-            projected.push_back(file_projection.prior);
-            batch_projection.prior = next++;
-        }
-        if (file_projection.prior_fov >= 0) {
-            projected.push_back(file_projection.prior_fov);
-            batch_projection.prior_fov = next++;
-        }
-        if (file_projection.transcript_id >= 0) {
-            projected.push_back(file_projection.transcript_id);
-            batch_projection.transcript_id = next++;
-        }
-        if (file_projection.confidence >= 0) {
-            projected.push_back(file_projection.confidence);
-            batch_projection.confidence = next++;
-        }
-        if (file_projection.cluster >= 0) {
-            projected.push_back(file_projection.cluster);
-            batch_projection.cluster = next++;
-        }
-        if (file_projection.nuclei_probs >= 0) {
-            projected.push_back(file_projection.nuclei_probs);
-            batch_projection.nuclei_probs = next++;
-        }
-        batch_projection.prior_unassigned_label = file_projection.prior_unassigned_label;
-
-        rows = reader->parquet_reader()->metadata()->num_rows();
-        auto batch_reader = arrow_unwrap(reader->GetRecordBatchReader(all_row_groups(reader), projected));
-        std::shared_ptr<arrow::RecordBatch> batch;
-        std::int64_t row_index = 1;
-        while (true) {
-            ARROW_CHECK_OK(batch_reader->ReadNext(&batch));
-            if (!batch) break;
-            scan_batch(batch, batch_projection, opts, callback, row_index);
-            row_index += batch->num_rows();
-        }
+    std::shared_ptr<parquet::arrow::FileReader> parquet_reader;  // alive while its batches are read
+    std::shared_ptr<arrow::RecordBatchReader> stream;
+    Projection p;
+    if (input_format(path).parquet()) {
+        parquet_reader = open_parquet_reader(path);
+        auto schema = get_parquet_schema(parquet_reader);
+        p = scan_projection(schema, opts, columns, false);
+        stream = p.read(*parquet_reader, schema);
     } else {
-        auto stream = make_csv_stream(path, opts, columns);
-        auto schema = stream->schema();
-        ScanProjection projection;
-        projection.x = find_column_index(schema, opts.x_col);
-        projection.y = find_column_index(schema, opts.y_col);
-        projection.gene = find_column_index(schema, opts.gene_col);
-        if (!opts.force_2d) projection.z = schema->GetFieldIndex(opts.z_col);
-        if (opts.min_qv >= 0.0) projection.qv = schema->GetFieldIndex(opts.qv_col);
-        if (columns.prior && !columns.prior_column.empty()) {
-            projection.prior = schema->GetFieldIndex(columns.prior_column);
-            projection.prior_unassigned_label = columns.prior_unassigned_label;
-            if (!columns.prior_fov_column.empty()) {
-                projection.prior_fov = schema->GetFieldIndex(columns.prior_fov_column);
-            }
-        }
-        if (columns.transcript_id) projection.transcript_id = schema->GetFieldIndex("transcript_id");
-        if (columns.confidence) projection.confidence = schema->GetFieldIndex("confidence");
-        if (columns.cluster) projection.cluster = schema->GetFieldIndex("cluster");
-        if (columns.nuclei_probs) projection.nuclei_probs = schema->GetFieldIndex("nuclei_probs");
-
-        std::shared_ptr<arrow::RecordBatch> batch;
-        while (true) {
-            ARROW_CHECK_OK(stream->ReadNext(&batch));
-            if (!batch) break;
-            scan_batch(batch, projection, opts, callback, rows + 1);
-            rows += batch->num_rows();
-        }
+        stream = make_csv_stream(path, opts, columns);
+        p = scan_projection(stream->schema(), opts, columns, true);
     }
-
+    std::int64_t rows = 0;
+    std::shared_ptr<arrow::RecordBatch> batch;
+    while (true) {
+        ARROW_CHECK_OK(stream->ReadNext(&batch));
+        if (!batch) break;
+        scan_batch(*batch, p, opts, callback, rows + 1, columns.prior_unassigned_label);
+        rows += batch->num_rows();
+    }
     if (rows_out) *rows_out = rows;
 }
 
@@ -1673,38 +1502,30 @@ MoleculeData load_molecules(
 
         auto reader = open_parquet_reader(path);
         auto schema = get_parquet_schema(reader);
-        auto plan = make_parquet_scan_plan(schema, opts, load_prior_column ? prior_column_name : "",
+        Projection p = molecule_projection(schema, opts, load_prior_column ? prior_column_name : "",
                                            load_prior_column ? prior_opts.fov_column : "");
-
         // Optional columns whose values are text in any row are ignored whole,
         // exactly as if they were absent (the survey looked at every row).
-        const auto& optional = survey.optional;
-        const bool use_transcript_ids = plan.transcript_id >= 0 && optional.transcript_id;
-        const bool use_confidence = plan.confidence >= 0 && optional.confidence;
-        const bool use_cluster = plan.cluster >= 0 && optional.cluster;
-        const bool use_nuclei = plan.nuclei_probs >= 0 && optional.nuclei_probs;
-        if (plan.transcript_id >= 0 && !use_transcript_ids) log_ignored_optional_column("transcript_id");
-        if (plan.confidence >= 0 && !use_confidence) log_ignored_optional_column("confidence");
-        if (plan.cluster >= 0 && !use_cluster) log_ignored_optional_column("cluster");
-        if (plan.nuclei_probs >= 0 && !use_nuclei) log_ignored_optional_column("nuclei_probs");
-
-        std::vector<int> projected = {plan.x, plan.y};
-        if (plan.z >= 0) projected.push_back(plan.z);
-        projected.push_back(plan.gene);
-        if (plan.qv >= 0) projected.push_back(plan.qv);
-        if (use_transcript_ids) projected.push_back(plan.transcript_id);
-        if (plan.prior >= 0) projected.push_back(plan.prior);
-        if (plan.prior_fov >= 0) projected.push_back(plan.prior_fov);
-        if (use_confidence) projected.push_back(plan.confidence);
-        if (use_cluster) projected.push_back(plan.cluster);
-        if (use_nuclei) projected.push_back(plan.nuclei_probs);
-
-        auto batch_reader = arrow_unwrap(reader->GetRecordBatchReader(all_row_groups(reader), projected));
+        auto use = [&](Role role, const char* name, bool numeric) {
+            if (!has_column(schema, name)) return false;
+            if (!numeric) {
+                log_ignored_optional_column(name);
+                return false;
+            }
+            p.add(role, schema, name);
+            return true;
+        };
+        const bool use_transcript_ids = use(kTranscriptId, "transcript_id", survey.optional.transcript_id);
+        const bool use_confidence = use(kConfidence, "confidence", survey.optional.confidence);
+        const bool use_cluster = use(kCluster, "cluster", survey.optional.cluster);
+        const bool use_nuclei = use(kNucleiProbs, "nuclei_probs", survey.optional.nuclei_probs);
+        const bool has_z = p.has(kZ);
+        auto batch_reader = p.read(*reader, schema);
 
         data.x.resize(survey.kept_rows);
         data.y.resize(survey.kept_rows);
         data.gene.resize(survey.kept_rows);
-        if (plan.z >= 0) data.z.resize(survey.kept_rows);
+        if (has_z) data.z.resize(survey.kept_rows);
         if (use_transcript_ids) data.source_transcript_id.resize(survey.kept_rows);
         if (use_confidence) data.confidence.resize(survey.kept_rows);
         if (use_cluster) data.cluster.resize(survey.kept_rows);
@@ -1712,7 +1533,7 @@ MoleculeData load_molecules(
         if (opts.record_input_rows) data.input_row.resize(survey.kept_rows);
 
         std::vector<std::string> prior_raw;
-        if (plan.prior >= 0) prior_raw.resize(survey.kept_rows);
+        if (p.has(kPrior)) prior_raw.resize(survey.kept_rows);
 
         int64_t out_idx = 0;
         int64_t row_idx = 0;
@@ -1722,41 +1543,12 @@ MoleculeData load_molecules(
             ARROW_CHECK_OK(batch_reader->ReadNext(&batch));
             if (!batch) break;
 
-            int col = 0;
-            auto x_arr = batch->column(col++);
-            auto y_arr = batch->column(col++);
-            std::shared_ptr<arrow::Array> z_arr;
-            if (plan.z >= 0) z_arr = batch->column(col++);
-            auto gene_arr = batch->column(col++);
-            std::shared_ptr<arrow::Array> qv_arr;
-            if (plan.qv >= 0) qv_arr = batch->column(col++);
-            std::shared_ptr<arrow::Array> transcript_id_arr;
-            if (use_transcript_ids) transcript_id_arr = batch->column(col++);
-            std::shared_ptr<arrow::Array> prior_arr;
-            if (plan.prior >= 0) prior_arr = batch->column(col++);
-            std::shared_ptr<arrow::Array> prior_fov_arr;
-            if (plan.prior_fov >= 0) prior_fov_arr = batch->column(col++);
-            std::shared_ptr<arrow::Array> confidence_arr;
-            if (use_confidence) confidence_arr = batch->column(col++);
-            std::shared_ptr<arrow::Array> cluster_arr;
-            if (use_cluster) cluster_arr = batch->column(col++);
-            std::shared_ptr<arrow::Array> nuclei_probs_arr;
-            if (use_nuclei) nuclei_probs_arr = batch->column(col++);
-
-            const bool has_z = plan.z >= 0;
-            RowViews views;
-            views.x = NumericArrayView(x_arr);
-            views.y = NumericArrayView(y_arr);
-            views.z = NumericArrayView(z_arr);
-            views.qv = NumericArrayView(qv_arr);
-            views.confidence = NumericArrayView(confidence_arr);
-            views.gene = StringArrayView(gene_arr);
-            views.prior = StringArrayView(prior_arr);
+            const RowViews views(*batch, p, true);
             const StringArrayView& gene_view = views.gene;
-            NumericArrayView transcript_id_view(transcript_id_arr);
-            NumericArrayView cluster_view(cluster_arr);
-            NumericArrayView nuclei_probs_view(nuclei_probs_arr);
-            StringArrayView prior_fov_view(prior_fov_arr);
+            NumericArrayView transcript_id_view(p.column(*batch, kTranscriptId));
+            NumericArrayView cluster_view(p.column(*batch, kCluster));
+            NumericArrayView nuclei_probs_view(p.column(*batch, kNucleiProbs));
+            StringArrayView prior_fov_view(p.column(*batch, kPriorFov));
 
             std::vector<int> dict_to_gene_id;
             if (gene_view.is_dictionary()) {
@@ -1794,8 +1586,8 @@ MoleculeData load_molecules(
                     data.source_transcript_id[out_idx] =
                         static_cast<std::uint64_t>(transcript_id_view.int64_value(i));
                 }
-                if (plan.prior >= 0) {
-                    prior_raw[out_idx] = plan.prior_fov >= 0
+                if (p.has(kPrior)) {
+                    prior_raw[out_idx] = p.has(kPriorFov)
                         ? fov_prior_label(prior_fov_view.value(i), views.prior.value(i),
                                           prior_opts.unassigned_label)
                         : views.prior.value(i);
