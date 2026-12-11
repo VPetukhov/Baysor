@@ -96,15 +96,6 @@ public:
 /// signed 64-bit id (adjacent ids above 2^53 stay distinct).
 std::string atera_cell_label(std::uint64_t id);
 
-/// Internal: read a tabular file (CSV or Parquet) into raw column vectors.
-/// Returns columns as named vectors. Detects format by file extension.
-struct RawTableData {
-    std::vector<double> x, y, z;       // z may be empty
-    std::vector<std::string> gene_str; // raw gene strings
-    bool has_z = false;
-};
-RawTableData read_tabular_file(const std::string& path, const MoleculeInputOptions& opts);
-
 /// Encode gene name strings to integer IDs (1-based).
 /// Sorts unique names alphabetically, assigns 1..N.
 /// Populates data.gene and data.gene_names.

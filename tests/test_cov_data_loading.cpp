@@ -271,33 +271,6 @@ TEST(Cov1Data_Readers, StringColumnTypes) {
 }
 
 // ============================================================================
-// data.cpp — read_tabular_file
-// ============================================================================
-
-TEST(Cov1Data_ReadTabular, ZColumnHandling) {
-    TempDir dir("cov1_data");
-    const struct {
-        const char* csv;
-        bool force_2d;
-        std::vector<double> z;  // empty: 2D
-    } cases[] = {
-        {"x,y,z,gene\n1,2,10,A\n3,4,20,B\n5,6,30,A\n", false, {10, 20, 30}},  // varying z is kept
-        {"x,y,z,gene\n1,2,7,A\n3,4,7,B\n5,6,7,A\n", false, {}},              // constant z is dropped
-        {"x,y,z,gene\n1,2,10,A\n3,4,20,B\n5,6,30,A\n", true, {}},            // --force-2d
-        {"x,y,gene\n1,2,A\n3,4,B\n5,6,A\n", false, {}},                      // no z column
-    };
-    for (const auto& c : cases) {
-        baysor::MoleculeInputOptions opts;
-        opts.force_2d = c.force_2d;
-        const auto raw = baysor::read_tabular_file(dir.write("mols.csv", c.csv), opts);
-        EXPECT_EQ(raw.has_z, !c.z.empty()) << c.csv;
-        EXPECT_EQ(raw.z, c.z) << c.csv;
-        EXPECT_EQ(raw.x, (std::vector<double>{1, 3, 5})) << c.csv;
-        EXPECT_EQ(raw.gene_str, (std::vector<std::string>{"A", "B", "A"})) << c.csv;
-    }
-}
-
-// ============================================================================
 // data.cpp — load_molecules (CSV)
 // ============================================================================
 

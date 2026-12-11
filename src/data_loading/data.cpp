@@ -339,11 +339,6 @@ std::vector<std::string> extract_string_column(const std::shared_ptr<arrow::Tabl
     return result;
 }
 
-/// Check if a column exists
-bool has_column(const std::shared_ptr<arrow::Table>& table, const std::string& name) {
-    return table->schema()->GetFieldIndex(name) >= 0;
-}
-
 int find_column_index(const std::shared_ptr<arrow::Schema>& schema, const std::string& name) {
     int idx = schema->GetFieldIndex(name);
     if (idx < 0) {
@@ -1981,46 +1976,6 @@ DatasetSummary summarize_dataset(const std::string& path, const MoleculeInputOpt
 // ============================================================================
 // Main loading function
 // ============================================================================
-
-RawTableData read_tabular_file(const std::string& path, const MoleculeInputOptions& opts) {
-    auto table = read_table(path);
-    RawTableData raw;
-
-    // Extract x, y (required)
-    raw.x = extract_double_column(table, opts.x_col);
-    raw.y = extract_double_column(table, opts.y_col);
-    scale_coordinates(raw.x, raw.y, opts.coordinate_scale);
-
-    // Extract z (optional)
-    if (!opts.force_2d && has_column(table, opts.z_col)) {
-        raw.z = extract_double_column(table, opts.z_col);
-        if (opts.z_coordinate_scale != 1.0) {
-            for (auto& z : raw.z) z *= opts.z_coordinate_scale;
-        }
-        raw.has_z = true;
-
-        // Drop z if only 1 unique value
-        if (!raw.z.empty()) {
-            double z0 = raw.z[0];
-            bool all_same = true;
-            for (size_t i = 1; i < raw.z.size(); ++i) {
-                if (raw.z[i] != z0) { all_same = false; break; }
-            }
-            if (all_same) {
-                raw.z.clear();
-                raw.has_z = false;
-            }
-        }
-    }
-
-    // Extract gene column as strings
-    raw.gene_str = extract_string_column(table, opts.gene_col);
-
-    // Stringify any non-string gene values (handles numeric gene columns)
-    // Already handled in extract_string_column via scalar->ToString()
-
-    return raw;
-}
 
 namespace {
 
