@@ -1725,6 +1725,22 @@ TEST(ChunksEmResidency, TheDryRunPrintsThePlan) {
     EXPECT_EQ(tiny.mrf.resident_chunks, 0);
     EXPECT_FALSE(tiny.mrf.probabilities_in_memory);
     EXPECT_TRUE(format_chunk_em_residency(plan, n_clusters, 0).empty());
+    // A dataset of two pieces prints one plan per piece: the pieces are fitted
+    // one at a time, each with its own budget.
+    ChunkPlan two_pieces = plan;
+    two_pieces.chunks.front().component = 2;
+    const std::vector<std::string> split =
+        format_chunk_em_residency(two_pieces, n_clusters, std::int64_t{64} << 30);
+    ASSERT_EQ(split.size(), 5u);
+    EXPECT_NE(split[1].find("piece 1, MRF fit"), std::string::npos) << split[1];
+    EXPECT_NE(split[2].find("piece 1, noise fit"), std::string::npos) << split[2];
+    EXPECT_NE(split[3].find("piece 2, MRF fit"), std::string::npos) << split[3];
+    EXPECT_NE(split[4].find("piece 2, noise fit"), std::string::npos) << split[4];
+    // The pieces' chunks are counted separately.
+    EXPECT_EQ(chunk_em_residency_plan(two_pieces, 2, n_clusters, std::int64_t{64} << 30)
+                  .mrf.chunk_resident.size(), 1u);
+    EXPECT_EQ(chunk_em_residency_plan(two_pieces, 1, n_clusters, std::int64_t{64} << 30)
+                  .mrf.chunk_resident.size(), plan.chunks.size() - 1);
 }
 
 } // namespace

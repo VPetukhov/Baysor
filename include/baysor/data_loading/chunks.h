@@ -261,9 +261,13 @@ std::int64_t report_sample_row_budget(double memory_limit_bytes, std::int64_t ce
 ///   core flags (1), the `.mrf` input (12), the probabilities (16 for four
 ///   clusters) and the E-step's 16-bit neighbour copy (16);
 /// - noise chunk: the `.nzg` cache (49: distances 8, the core and prior bits 2,
-///   the image 39), the two pdf rows (16), the updating ids (4) and the
-///   streamed posteriors (2).
-/// See notes/limited-memory/chunks/impl-io-2-residency.md for the fits.
+///   the image 39), the two pdf rows (16), the updating ids (4), the streamed
+///   posteriors (2) and the prior floor (8 when the piece has a prior).
+///
+/// The slopes traced on the 25.1 M crop at two chunk sizes (6.8 and 9.6 M
+/// rows) are 84.9 (MRF) and 77.9 (noise) B/row; the rows carry a 3 % margin
+/// for the kidney's 135 M-row chunks, which are not traced. See
+/// notes/limited-memory/chunks/impl-io-2-residency.md.
 struct ChunkEmStreamModel {
     const char* stage;
     double bytes_per_row;
