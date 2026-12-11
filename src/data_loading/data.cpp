@@ -159,11 +159,20 @@ bool has_column(const std::shared_ptr<arrow::Schema>& schema, const std::string&
     return schema->GetFieldIndex(name) >= 0;
 }
 
-std::shared_ptr<parquet::arrow::FileReader> open_parquet_reader(const std::string& path) {
+/// `text_columns` (gene, prior) are read dictionary-encoded when stored as
+/// byte arrays, as Xenium writes them: their names are then decoded once per
+/// batch instead of once per row. Numeric columns are not affected.
+std::shared_ptr<parquet::arrow::FileReader> open_parquet_reader(
+    const std::string& path, const std::vector<std::string>& text_columns = {}) {
     auto input = arrow_unwrap(arrow::io::ReadableFile::Open(path));
     parquet::arrow::FileReaderBuilder builder;
     ARROW_CHECK_OK(builder.Open(input));
-    auto reader = arrow_unwrap(builder.Build());
+    auto properties = parquet::default_arrow_reader_properties();
+    for (const auto& name : text_columns) {
+        const int idx = builder.raw_reader()->metadata()->schema()->ColumnIndex(name);
+        if (idx >= 0) properties.set_read_dictionary(idx, true);
+    }
+    auto reader = arrow_unwrap(builder.properties(properties)->Build());
     reader->set_use_threads(true);
     reader->set_batch_size(65536);
     return reader;
@@ -768,7 +777,7 @@ ParquetSurvey survey_parquet(
     const std::string& prior_column_name,
     bool load_prior_column
 ) {
-    auto reader = open_parquet_reader(path);
+    auto reader = open_parquet_reader(path, {opts.gene_col, prior_column_name});
     auto schema = get_parquet_schema(reader);
     Projection p = molecule_projection(schema, opts, load_prior_column ? prior_column_name : "");
     p.add(kConfidence, schema, "confidence", true);  // decoded anyway for its validation
@@ -1331,7 +1340,7 @@ void scan_dataset(
     std::shared_ptr<arrow::RecordBatchReader> stream;
     Projection p;
     if (input_format(path).parquet()) {
-        parquet_reader = open_parquet_reader(path);
+        parquet_reader = open_parquet_reader(path, {opts.gene_col, columns.prior_column});
         auto schema = get_parquet_schema(parquet_reader);
         p = scan_projection(schema, opts, columns, false);
         stream = p.read(*parquet_reader, schema);
@@ -1508,7 +1517,7 @@ MoleculeData load_molecules(
         check_molecule_limit(static_cast<std::size_t>(survey.kept_rows));
         data.gene_names = survey.gene_names;
 
-        auto reader = open_parquet_reader(path);
+        auto reader = open_parquet_reader(path, {opts.gene_col, prior_column_name});
         auto schema = get_parquet_schema(reader);
         Projection p = molecule_projection(schema, opts, load_prior_column ? prior_column_name : "",
                                            load_prior_column ? prior_opts.fov_column : "");
