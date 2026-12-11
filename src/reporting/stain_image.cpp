@@ -86,6 +86,7 @@ struct WindowState {
     const RasterWindow* win = nullptr;
     AxisMap cols, rows;
     int r_first = 0, r_last = -1;           // image rows used by the window
+    int c_first = 0, c_last = -1;           // image columns used by the window
     std::vector<int> out_lo, out_hi;        // per image row (offset r_first): output rows [lo, hi)
     std::vector<float> page_sum;
     std::vector<float> result;
@@ -149,6 +150,14 @@ std::vector<std::vector<float>> read_stain_windows(const StainImageSpec& spec,
         }
         s.r_first = r_first;
         s.r_last = r_last;
+        int c_first = info.width, c_last = -1;
+        for (int i = 0; i < w.width; ++i) {
+            if (s.cols.hi[i] <= s.cols.lo[i]) continue;
+            c_first = std::min(c_first, s.cols.lo[i]);
+            c_last = std::max(c_last, s.cols.hi[i] - 1);
+        }
+        s.c_first = c_first;
+        s.c_last = c_last;
         if (r_last < r_first) continue;
         const int n = r_last - r_first + 1;
         s.out_lo.assign(n, 0);
@@ -249,13 +258,9 @@ std::vector<std::vector<float>> read_stain_windows(const StainImageSpec& spec,
                         bool needed = false;
                         for (const auto& s : states) {
                             if (s.r_last < static_cast<int>(ty) || s.r_first >= static_cast<int>(ty + th)) continue;
-                            for (size_t c = 0; c < s.cols.lo.size(); ++c) {
-                                if (s.cols.hi[c] > static_cast<int>(tx) && s.cols.lo[c] < static_cast<int>(tx + tw)) {
-                                    needed = true;
-                                    break;
-                                }
-                            }
-                            if (needed) break;
+                            if (s.c_last < static_cast<int>(tx) || s.c_first >= static_cast<int>(tx + tw)) continue;
+                            needed = true;
+                            break;
                         }
                         if (!needed) continue;
                         if (jpeg2000) {
