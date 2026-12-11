@@ -21,14 +21,10 @@ std::string fmt(const char* f, double v) {
     return buf;
 }
 
-struct PriorStats {
-    bool present = false;
-    std::vector<double> mol_agree;  // per molecule: 1 agree, 0 disagree, NaN no prior label
-    double agreement = NAN;
-    int n_prior = 0, n_split = 0, n_merged_cells = 0;
-};
-
-PriorStats prior_stats(const Context& c) {
+// Prior-label statistics. `agree` and `labelled` (both optional) receive the
+// per-molecule agreement (1/0) and the prior-labelled mask: the only users of
+// the per-molecule result, so no separate n-sized vector is kept.
+PriorStats prior_stats(const Context& c, std::vector<float>* agree, std::vector<uint8_t>* labelled) {
     PriorStats ps;
     const auto& pr = c.d.prior_segmentation;
     const int n = c.d.n_molecules();
@@ -36,8 +32,10 @@ PriorStats prior_stats(const Context& c) {
     const auto& a = *c.in.assignment;
     std::unordered_map<long long, int> pair_cnt;
     std::unordered_map<int, int> prior_total, cell_total;
+    int max_prior = 0;
     for (int i = 0; i < n; ++i) {
         if (pr[i] <= 0) continue;
+        max_prior = std::max(max_prior, pr[i]);
         prior_total[pr[i]]++;
         if (a[i] > 0) {
             pair_cnt[(static_cast<long long>(pr[i]) << 32) | static_cast<unsigned>(a[i])]++;
@@ -46,11 +44,12 @@ PriorStats prior_stats(const Context& c) {
     }
     if (prior_total.empty()) return ps;
     ps.present = true;
-    std::unordered_map<int, std::pair<int, int>> main_cell;  // prior -> (cell, count)
+    // Prior labels are dense 1..max, so a vector is cheaper than a map here.
+    std::vector<std::pair<int, int>> main_cell(static_cast<size_t>(max_prior) + 1, {0, 0});  // prior -> (cell, count)
     std::unordered_map<int, int> prior_parts, cell_parts;
     for (const auto& [key, k] : pair_cnt) {
         const int p = static_cast<int>(key >> 32), cell = static_cast<int>(key & 0xffffffff);
-        auto& m = main_cell[p];
+        auto& m = main_cell[static_cast<size_t>(p)];
         if (k > m.second || (k == m.second && cell < m.first)) m = {cell, k};
         if (k >= 0.2 * prior_total[p]) prior_parts[p]++;
         if (k >= 0.2 * cell_total[cell]) cell_parts[cell]++;
@@ -58,14 +57,16 @@ PriorStats prior_stats(const Context& c) {
     ps.n_prior = static_cast<int>(prior_total.size());
     for (const auto& [p, k] : prior_parts) ps.n_split += k >= 2;
     for (const auto& [cell, k] : cell_parts) ps.n_merged_cells += k >= 2;
-    ps.mol_agree.assign(n, NAN);
+    if (agree) agree->assign(n, 0.0f);
+    if (labelled) labelled->assign(n, 0);
     double s = 0;
     int m = 0;
     for (int i = 0; i < n; ++i) {
         if (pr[i] <= 0) continue;
-        auto it = main_cell.find(pr[i]);
-        const bool ok = it != main_cell.end() && a[i] > 0 && a[i] == it->second.first;
-        ps.mol_agree[i] = ok ? 1.0 : 0.0;
+        const auto& mc = main_cell[static_cast<size_t>(pr[i])];
+        const bool ok = a[i] > 0 && a[i] == mc.first;
+        if (labelled) (*labelled)[i] = 1;
+        if (agree) (*agree)[i] = ok ? 1.0f : 0.0f;
         s += ok;
         ++m;
     }
@@ -189,15 +190,14 @@ QcPlan plan_segmentation_report(const Context& c) {
         if (c.in.scale > 0) area_cap += " Expected from the scale: π·scale² = " + fmt("%.0f", kPi * c.in.scale * c.in.scale) + " µm².";
         cell_map("area", "Cell area", area_cap, ct.area, false, {NAN, NAN});
     }
-    const PriorStats ps = prior_stats(c);
-    if (ps.present) {
-        std::vector<uint8_t> labelled(n);
-        for (int i = 0; i < n; ++i) {
-            labelled[i] = std::isfinite(ps.mol_agree[i]);
-            w[i] = labelled[i] ? static_cast<float>(ps.mol_agree[i]) : 0.0f;
+    {
+        std::vector<uint8_t> labelled;
+        const PriorStats ps = prior_stats(c, &w, &labelled);
+        q.prior = ps;
+        if (ps.present) {
+            mol_map("prior", "Prior agreement", "Share of the molecules with a prior label that are in the Baysor cell "
+                    "holding most of their prior cell.", w, &labelled, true, {0.5, 1.0});
         }
-        mol_map("prior", "Prior agreement", "Share of the molecules with a prior label that are in the Baysor cell "
-                "holding most of their prior cell.", w, &labelled, true, {0.5, 1.0});
     }
     if (c.has_clusters) {
         // Dominant cluster of the assigned molecules: arg max of the kernel shares.
@@ -265,7 +265,7 @@ ReportSections segmentation_report_sections(Context& c, const QcPlan& plan) {
         }
         if (m > 0) { frac_large = static_cast<double>(kl) / m; frac_small = static_cast<double>(ks) / m; }
     }
-    const PriorStats ps = prior_stats(c);
+    const PriorStats& ps = plan.prior;
 
     // Convergence from the cell-count trace.
     std::vector<ChartLine> conv_lines;

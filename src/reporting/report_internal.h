@@ -291,8 +291,16 @@ struct QcMap {
     std::vector<uint8_t> state;  ///< MapState per pixel
     double lo = 0.0, hi = 1.0;
 };
+/// Prior-label statistics of the report (see plan_segmentation_report).
+struct PriorStats {
+    bool present = false;
+    double agreement = NAN;
+    int n_prior = 0, n_split = 0, n_merged_cells = 0;
+};
+
 struct QcPlan {
     std::vector<QcMap> maps;
+    PriorStats prior;
     std::vector<float> cell_n_eff;    ///< all cells used for the cell maps
     std::vector<int> dominant;        ///< dominant cluster per pixel (-1 none), empty without clusters
 };
