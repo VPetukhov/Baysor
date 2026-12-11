@@ -985,43 +985,32 @@ void compact_molecules(MoleculeData& data,
 } // namespace
 
 void filter_genes_by_count(MoleculeData& data, int min_molecules_per_gene) {
-    if (min_molecules_per_gene <= 1) return; // nothing to filter
-
-    int n_genes = data.n_genes();
-    const std::int64_t n = data.n_molecules();
-
-    // Count molecules per gene
-    std::vector<int> gene_counts(n_genes, 0);
-    for (std::int64_t i = 0; i < n; ++i) {
-        int g = data.gene[i];
-        if (g > 0 && g <= n_genes) gene_counts[g - 1]++;
+    const int n_genes = data.n_genes();
+    std::vector<std::int64_t> counts(static_cast<std::size_t>(n_genes), 0);
+    for (int g : data.gene) {
+        if (g > 0 && g <= n_genes) ++counts[static_cast<std::size_t>(g - 1)];
     }
-
-    // Find genes passing the threshold
-    std::unordered_set<int> passing_genes;
+    // The kept genes by name; new_id maps an old id to its rank (0: dropped).
+    std::vector<int> kept;
     for (int g = 0; g < n_genes; ++g) {
-        if (gene_counts[g] >= min_molecules_per_gene) {
-            passing_genes.insert(g + 1); // 1-based
+        if (min_molecules_per_gene <= 1 || counts[static_cast<std::size_t>(g)] >= min_molecules_per_gene) {
+            kept.push_back(g);
         }
     }
-
-    if (static_cast<int>(passing_genes.size()) == n_genes) return; // all pass
-
-    // Re-encode genes: the names of the kept molecules in order, collected
-    // while compacting in place (no per-molecule index array, in either mode).
-    std::vector<std::string> kept_gene_strings;
-    kept_gene_strings.reserve(static_cast<std::size_t>(n));
-    compact_molecules(data, [&](std::int64_t i) {
-        const int g = data.gene[static_cast<std::size_t>(i)];
-        if (!passing_genes.count(g)) return false;
-        kept_gene_strings.push_back(data.gene_names[static_cast<std::size_t>(g - 1)]);
-        return true;
-    });
-
-    // Clear old gene data and re-encode
-    data.gene.clear();
-    data.gene_names.clear();
-    encode_genes(data, kept_gene_strings);
+    std::sort(kept.begin(), kept.end(), [&](int a, int b) { return data.gene_names[a] < data.gene_names[b]; });
+    std::vector<int> new_id(static_cast<std::size_t>(n_genes) + 1, 0);
+    std::vector<std::string> names;
+    names.reserve(kept.size());
+    for (std::size_t rank = 0; rank < kept.size(); ++rank) {
+        new_id[static_cast<std::size_t>(kept[rank]) + 1] = static_cast<int>(rank) + 1;
+        names.push_back(std::move(data.gene_names[static_cast<std::size_t>(kept[rank])]));
+    }
+    data.gene_names = std::move(names);
+    for (int& g : data.gene) g = g > 0 && g <= n_genes ? new_id[static_cast<std::size_t>(g)] : 0;
+    // Molecules of dropped genes go, and then those without a gene too.
+    if (static_cast<int>(kept.size()) < n_genes) {
+        compact_molecules(data, [&](std::int64_t i) { return data.gene[static_cast<std::size_t>(i)] != 0; });
+    }
 }
 
 // ============================================================================
@@ -1703,8 +1692,10 @@ MoleculeData load_molecules(
 
     InputValidator validator;
     auto patterns = compile_gene_patterns(split_string_list(opts.exclude_genes));
-    std::unordered_map<std::string, bool> excluded;
-    std::vector<std::string> gene_strings, prior_raw;
+    // Gene name -> provisional id (its index in data.gene_names + 1), 0 when
+    // excluded; filter_genes_by_count sorts and renumbers them at the end.
+    std::unordered_map<std::string, int> gene_ids;
+    std::vector<std::string> prior_raw;
     // CSV priors are counted and filtered BEFORE gene filtering: counts and
     // sorted labels include excluded genes, without retaining their rows.
     std::unordered_map<std::string, int64_t> prior_counts;
@@ -1763,13 +1754,17 @@ MoleculeData load_molecules(
                 else ++prior_counts[prior];
             }
             std::string gene = views.gene.value(i);
-            auto entry = excluded.find(gene);
-            if (entry == excluded.end()) entry = excluded.emplace(gene, matches_any_gene_pattern(gene, patterns)).first;
-            if (entry->second) continue;
+            auto entry = gene_ids.find(gene);
+            if (entry == gene_ids.end()) {
+                const int id = matches_any_gene_pattern(gene, patterns) ? 0 : data.n_genes() + 1;
+                if (id) data.gene_names.push_back(gene);
+                entry = gene_ids.emplace(std::move(gene), id).first;
+            }
+            if (entry->second == 0) continue;
             data.x.push_back(v.x);
             data.y.push_back(v.y);
             if (has_z) data.z.push_back(v.z);
-            gene_strings.push_back(std::move(gene));
+            data.gene.push_back(entry->second);
             if (opts.record_input_rows) data.input_row.push_back(row);
             if (has_ids) data.source_transcript_id.push_back(static_cast<std::uint64_t>(std::llround(ids_view.value_or_nan(i))));
             if (has_confidence) data.confidence.push_back(v.confidence);
@@ -1786,7 +1781,6 @@ MoleculeData load_molecules(
     // CSV collapses z before gene filtering: z variation that only excluded
     // genes carry still keeps a 3D vector.
     if (!static_z_varies) data.z.clear();
-    encode_genes(data, gene_strings);
     if (load_prior_column && static_kept > 0) {
         std::vector<std::string> labels;
         for (const auto& entry : prior_counts) labels.push_back(entry.first);

@@ -101,8 +101,9 @@ std::string atera_cell_label(std::uint64_t id);
 /// Populates data.gene and data.gene_names.
 void encode_genes(MoleculeData& data, const std::vector<std::string>& gene_strings);
 
-/// Filter genes with fewer than min_molecules_per_gene total molecules.
-/// Removes molecules of rare genes and re-encodes gene IDs.
+/// Sort the gene names and renumber the IDs (1-based) in that order, dropping
+/// the genes with fewer than min_molecules_per_gene molecules (when it is
+/// above 1) and their molecules.
 void filter_genes_by_count(MoleculeData& data, int min_molecules_per_gene);
 
 /// Read a string column from a CSV or Parquet file by name.
