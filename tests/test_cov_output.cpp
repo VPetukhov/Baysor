@@ -466,7 +466,7 @@ TEST_F(Cov4OutputFiles, SaveCellStatDfParquetWritesColumns) {
 
 TEST_F(Cov4OutputFiles, SaveMatrixToTsvWritesDenseGeneRows) {
     // 3 cells x 2 genes; cell c2 is empty (no counts at all).
-    Eigen::SparseMatrix<double> matrix(3, 2);
+    Eigen::SparseMatrix<double, Eigen::RowMajor, int> matrix(3, 2);
     std::vector<Eigen::Triplet<double>> trips = {{0, 0, 2.0}, {2, 1, 5.0}};
     matrix.setFromTriplets(trips.begin(), trips.end());
     matrix.makeCompressed();
@@ -483,7 +483,7 @@ TEST_F(Cov4OutputFiles, SaveMatrixToTsvWritesDenseGeneRows) {
 }
 
 TEST_F(Cov4OutputFiles, SaveMatrixToTsvRejectsMismatchedNames) {
-    Eigen::SparseMatrix<double> matrix(2, 1);
+    Eigen::SparseMatrix<double, Eigen::RowMajor, int> matrix(2, 1);
     matrix.insert(0, 0) = 1.0;
     matrix.makeCompressed();
 

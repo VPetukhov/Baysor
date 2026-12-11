@@ -98,15 +98,6 @@ Grid make_grid(const BBox& box, double bin);
 /// Bin index of every point (-1 outside).
 std::vector<int> grid_cells(const Grid& grid, const std::vector<double>& x, const std::vector<double>& y);
 
-/// Colour a grid of values (NaN = no data, transparent) with viridis between
-/// vmin and vmax; `reverse` flips the colour map. One pixel per bin.
-Image8 grid_to_image(const Grid& grid, const std::vector<double>& values,
-                     double vmin, double vmax, bool reverse = false);
-
-/// Categorical grid image: value k >= 0 gets categorical_color(k), -1 is
-/// transparent.
-Image8 grid_to_categorical_image(const Grid& grid, const std::vector<int>& values);
-
 /// Quantile (linear interpolation) of the finite values; NaN when there are none.
 double finite_quantile(const std::vector<double>& values, double q);
 

@@ -75,9 +75,6 @@ enum MapState : uint8_t { kMapOk = 0, kMapLow = 1, kMapOut = 2 };
 Image8 map_index_image(const std::vector<float>& values, const std::vector<uint8_t>& state,
                        int width, int height, double lo, double hi);
 
-/// Value of index k of map_index_image (NaN for the special indices).
-double map_index_value(int k, double lo, double hi);
-
 /// Crop of a one-channel image (for tiles).
 Image8 crop_image(const Image8& img, int x0, int y0, int w, int h);
 

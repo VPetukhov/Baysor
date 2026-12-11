@@ -742,19 +742,14 @@ TEST(ReportRaster, WindowsAndGrids) {
     EXPECT_DOUBLE_EQ(g.center_y(3), 9.5);  // bin 3 is in the second row
     EXPECT_EQ(baysor::grid_cells(g, {1.0, 50.0}, {2.0, 2.0}), (std::vector<int>{0, -1}));
 
-    std::vector<double> v(g.size(), NAN);
-    v[0] = 0.0; v[1] = 1.0;
-    const auto img = baysor::grid_to_image(g, v, 0.0, 1.0);
-    EXPECT_EQ(img.at(2, 0)[3], 0);
-    EXPECT_EQ(img.at(0, 0)[3], 255);
-    EXPECT_EQ(baysor::to_hex({img.at(1, 0)[0], img.at(1, 0)[1], img.at(1, 0)[2]}), baysor::to_hex(baysor::viridis(1.0)));
-    const auto rev = baysor::grid_to_image(g, v, 0.0, 1.0, true);
-    EXPECT_EQ(baysor::to_hex({rev.at(1, 0)[0], rev.at(1, 0)[1], rev.at(1, 0)[2]}), baysor::to_hex(baysor::viridis(0.0)));
-    std::vector<int> cats(g.size(), -1);
-    cats[2] = 3;
-    const auto ci = baysor::grid_to_categorical_image(g, cats);
-    EXPECT_EQ(ci.at(0, 0)[3], 0);
-    EXPECT_EQ(baysor::to_hex({ci.at(2, 0)[0], ci.at(2, 0)[1], ci.at(2, 0)[2]}), baysor::to_hex(baysor::categorical_color(3)));
+    std::vector<float> v(g.size(), NAN);
+    v[0] = 0.0f; v[1] = 1.0f;
+    const auto img = baysor::map_index_image(v, {}, g.nx, g.ny, 0.0, 1.0);
+    EXPECT_EQ(img.at(2, 0)[0], baysor::kMapOutside);
+    EXPECT_EQ(img.at(0, 0)[0], 0);
+    EXPECT_EQ(img.at(1, 0)[0], baysor::kMapLevels - 1);
+    const auto rev = baysor::map_index_image(v, {}, g.nx, g.ny, 1.0, 0.0);
+    EXPECT_EQ(rev.at(1, 0)[0], 0);
 
     EXPECT_DOUBLE_EQ(baysor::finite_quantile({3.0, NAN, 1.0, 2.0}, 0.5), 2.0);
     EXPECT_DOUBLE_EQ(baysor::finite_quantile({0.0, 10.0}, 0.25), 2.5);
@@ -794,12 +789,11 @@ TEST(ReportRaster, OutlineRasterDrawsRingsAndSkipsTinyCells) {
 }
 
 TEST(ReportRaster, PolygonPathsAreOrderedAndClipped) {    baysor::PolygonCollection polys;
-    Eigen::MatrixXd a(2, 3), b(3, 2), bad(1, 1);
+    Eigen::MatrixXd a(2, 3), b(2, 3), bad(1, 1);
     a << 0, 4, 4,
          0, 0, 4;
-    b << 20, 20,
-         24, 20,
-         24, 24;
+    b << 20, 24, 24,
+         20, 20, 24;
     polys["cell_10"] = b;
     polys["cell_2"] = a;
     polys["cell_bad"] = bad;
@@ -1886,8 +1880,6 @@ TEST(KernelMaps, MapIndexImagesPalettesAndThumbnails) {
                                      baysor::kMapOk, baysor::kMapLow};
     const auto img = baysor::map_index_image(v, st, 3, 2, 0.0, 1.0);
     EXPECT_EQ(img.pixels, (std::vector<uint8_t>{0, 127, 253, 253, baysor::kMapOutside, baysor::kMapLowSupport}));
-    EXPECT_NEAR(baysor::map_index_value(127, 0.0, 1.0), 0.5, 0.003);
-    EXPECT_TRUE(std::isnan(baysor::map_index_value(baysor::kMapLowSupport, 0.0, 1.0)));
     const auto vp = baysor::value_palette(false), rp = baysor::value_palette(true);
     ASSERT_EQ(vp.rgb.size(), 256u);
     EXPECT_EQ(baysor::to_hex(vp.rgb[0]), baysor::to_hex(rp.rgb[253]));

@@ -29,17 +29,17 @@ std::array<int, 3> box_widths(double sigma) {
     return w;
 }
 
-// One box pass of width w (odd) along a strided line, zero outside.
-void box_line(const float* src, float* dst, int n, ptrdiff_t stride, int w) {
+// One box pass of width w (odd) along a line, zero outside.
+void box_line(const float* src, float* dst, int n, int w) {
     const int r = w / 2;
     double acc = 0.0;
-    for (int i = 0; i < std::min(r, n); ++i) acc += src[i * stride];
+    for (int i = 0; i < std::min(r, n); ++i) acc += src[i];
     const double inv = 1.0 / w;
     for (int i = 0; i < n; ++i) {
         const int add = i + r, sub = i - r - 1;
-        if (add < n) acc += src[add * stride];
-        if (sub >= 0) acc -= src[sub * stride];
-        dst[i * stride] = static_cast<float>(acc * inv);
+        if (add < n) acc += src[add];
+        if (sub >= 0) acc -= src[sub];
+        dst[i] = static_cast<float>(acc * inv);
     }
 }
 
@@ -53,7 +53,7 @@ void gaussian_blur(std::vector<float>& img, int width, int height, double sigma_
         std::vector<float> a(img.begin() + y * width, img.begin() + (y + 1) * width), b(width);
         for (int w : widths) {
             if (w <= 1) continue;
-            box_line(a.data(), b.data(), width, 1, w);
+            box_line(a.data(), b.data(), width, w);
             a.swap(b);
         }
         std::copy(a.begin(), a.end(), img.begin() + y * width);
@@ -67,7 +67,7 @@ void gaussian_blur(std::vector<float>& img, int width, int height, double sigma_
             for (int y = 0; y < height; ++y) a[y] = img[static_cast<size_t>(y) * width + x];
             for (int w : widths) {
                 if (w <= 1) continue;
-                box_line(a.data(), b.data(), height, 1, w);
+                box_line(a.data(), b.data(), height, w);
                 a.swap(b);
             }
             for (int y = 0; y < height; ++y) img[static_cast<size_t>(y) * width + x] = a[y];
@@ -176,11 +176,6 @@ Image8 map_index_image(const std::vector<float>& values, const std::vector<uint8
     return img;
 }
 
-double map_index_value(int k, double lo, double hi) {
-    if (k < 0 || k >= kMapLevels) return std::numeric_limits<double>::quiet_NaN();
-    return lo + (hi - lo) * k / (kMapLevels - 1);
-}
-
 Image8 crop_image(const Image8& img, int x0, int y0, int w, int h) {
     Image8 out(w, h, img.channels, 0);
     for (int y = 0; y < h; ++y) {
@@ -211,7 +206,6 @@ Image8 downscale_index_image(const Image8& img, int factor, bool categorical) {
             uint8_t res;
             if (2 * n_val <= n) {
                 res = hist[kMapLowSupport] >= hist[kMapOutside] ? kMapLowSupport : kMapOutside;
-                if (hist[kMapLowSupport] == 0 && hist[kMapOutside] == 0) res = kMapOutside;
             } else if (categorical) {
                 int best = 0;
                 for (int k = 1; k < kMapLevels; ++k) if (hist[k] > hist[best]) best = k;

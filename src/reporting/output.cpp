@@ -1414,17 +1414,6 @@ template void save_matrix_to_tsv<std::int64_t>(
     const Eigen::SparseMatrix<double, Eigen::RowMajor, std::int64_t>&,
     const std::vector<std::string>&, const std::vector<std::string>&, const std::string&);
 
-// Column-major int32 input (tests, small matrices): transpose once.
-void save_matrix_to_tsv(const Eigen::SparseMatrix<double>& matrix,
-                        const std::vector<std::string>& gene_names,
-                        const std::vector<std::string>& cell_names,
-                        const std::string& path) {
-    write_file_atomically(path, [&](const std::string& tmp) {
-        Eigen::SparseMatrix<double, Eigen::RowMajor, int> rm(matrix);
-        write_matrix_tsv(rm, gene_names, cell_names, tmp);
-    });
-}
-
 // ============================================================================
 // save_polygons_geojson
 // ============================================================================

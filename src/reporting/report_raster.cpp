@@ -167,33 +167,6 @@ std::vector<int> grid_cells(const Grid& grid, const std::vector<double>& x, cons
     return out;
 }
 
-Image8 grid_to_image(const Grid& grid, const std::vector<double>& values,
-                     double vmin, double vmax, bool reverse) {
-    Image8 img(grid.nx, grid.ny, 4, 0);
-    const double range = (vmax > vmin) ? (vmax - vmin) : 1.0;
-    for (int i = 0; i < grid.size() && i < static_cast<int>(values.size()); ++i) {
-        const double v = values[i];
-        if (!std::isfinite(v)) continue;
-        double t = (v - vmin) / range;
-        if (reverse) t = 1.0 - t;
-        const Rgb c = viridis(t);
-        uint8_t* p = img.pixels.data() + 4 * static_cast<size_t>(i);
-        p[0] = c.r; p[1] = c.g; p[2] = c.b; p[3] = 255;
-    }
-    return img;
-}
-
-Image8 grid_to_categorical_image(const Grid& grid, const std::vector<int>& values) {
-    Image8 img(grid.nx, grid.ny, 4, 0);
-    for (int i = 0; i < grid.size() && i < static_cast<int>(values.size()); ++i) {
-        if (values[i] < 0) continue;
-        const Rgb c = categorical_color(values[i]);
-        uint8_t* p = img.pixels.data() + 4 * static_cast<size_t>(i);
-        p[0] = c.r; p[1] = c.g; p[2] = c.b; p[3] = 255;
-    }
-    return img;
-}
-
 double finite_quantile(const std::vector<double>& values, double q) {
     std::vector<double> v;
     v.reserve(values.size());

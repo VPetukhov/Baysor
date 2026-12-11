@@ -392,8 +392,11 @@ TEST(MoleculeIdDispatch, Int64CountMatrixWritersMatchInt32) {
     EXPECT_EQ(read_h5_floats(h5_32, "/matrix/data"), read_h5_floats(h5_64, "/matrix/data"));
 
     const std::string tsv32 = dir.file("a.tsv"), tsv64 = dir.file("b.tsv");
-    baysor::save_matrix_to_tsv(m32.cast<double>(), genes, cells, tsv32);
-    baysor::save_matrix_to_tsv(m64.cast<double>(), genes, cells, tsv64);
+    // The TSV writer takes row-major matrices; cast returns a column-major one.
+    const Eigen::SparseMatrix<double, Eigen::RowMajor, std::int32_t> d32(m32.cast<double>());
+    const Eigen::SparseMatrix<double, Eigen::RowMajor, std::int64_t> d64(m64.cast<double>());
+    baysor::save_matrix_to_tsv(d32, genes, cells, tsv32);
+    baysor::save_matrix_to_tsv(d64, genes, cells, tsv64);
     const auto read_text = [](const std::string& p) {
         std::ifstream in(p);
         return std::string(std::istreambuf_iterator<char>(in),
