@@ -173,9 +173,11 @@ struct BlockNoiseFitResult {
     std::int64_t bytes_written = 0;
 };
 
-/// Run the two-component EM over `blocks`. `probs_in_memory` keeps one n x 2
-/// matrix per block alive; otherwise they are read from and written to
-/// `NoiseFitBlock::probabilities_path()`. Both paths produce the same model.
+/// Run the two-component EM over `blocks`. A block whose
+/// `NoiseFitBlock::probabilities_path()` is empty keeps its posteriors in
+/// memory (one n x 2 matrix per block); the others are read from and written to
+/// that file. The fill rule of the caller decides that per block, and both
+/// paths produce the same model.
 ///
 /// One block whose `core()` is nullptr (what `fit_noise_probabilities()`
 /// builds) reproduces the historical in-memory fit bitwise, at any thread
@@ -183,7 +185,6 @@ struct BlockNoiseFitResult {
 template<class IdxT = NarrowMoleculeIndex>
 BlockNoiseFitResult fit_noise_probabilities_blocks(
     const std::vector<NoiseFitBlock<IdxT>*>& blocks,
-    bool probs_in_memory,
     const BlockNoiseFitOptions& options
 );
 
@@ -246,10 +247,8 @@ inline double noise_normal_pdf(double x, double mu, double sigma) {
 }
 
 extern template BlockNoiseFitResult fit_noise_probabilities_blocks<NarrowMoleculeIndex>(
-    const std::vector<NoiseFitBlock<NarrowMoleculeIndex>*>&, bool,
-    const BlockNoiseFitOptions&);
+    const std::vector<NoiseFitBlock<NarrowMoleculeIndex>*>&, const BlockNoiseFitOptions&);
 extern template BlockNoiseFitResult fit_noise_probabilities_blocks<WideMoleculeIndex>(
-    const std::vector<NoiseFitBlock<WideMoleculeIndex>*>&, bool,
-    const BlockNoiseFitOptions&);
+    const std::vector<NoiseFitBlock<WideMoleculeIndex>*>&, const BlockNoiseFitOptions&);
 
 } // namespace baysor

@@ -1567,8 +1567,9 @@ TEST(ChunksPlanner, ReportSampleBudgetUsesTheCellTerm) {
 // ===========================================================================
 
 // The fill rule of the two EM loops: budget = limit - 0.5 GiB - W x the largest
-// chunk; the probabilities take the budget first, then the chunks in plan
-// order, skipping (not stopping at) one that does not fit.
+// chunk; the probabilities fill it chunk by chunk first, then the chunks'
+// graphs and inputs in plan order, skipping (not stopping at) one that does not
+// fit.
 TEST(ChunksEmResidency, TheBudgetFillsTheProbabilitiesThenWholeChunks) {
     const ChunkEmStreamModel& mrf = chunk_em_stream_model("EM streamed chunk (MRF)");
     ASSERT_GT(mrf.bytes_per_row, 0.0);
@@ -1582,10 +1583,12 @@ TEST(ChunksEmResidency, TheBudgetFillsTheProbabilitiesThenWholeChunks) {
     const std::int64_t limit = std::int64_t{4} << 30;  // 4 GiB
     const std::int64_t budget = limit - kChunkEmResidencyReserve - streamed;
     ASSERT_GT(budget, 0);
-    const std::int64_t probs = 10'000'000LL * 4 * 4;  // four clusters of floats
+    // Three chunks: their probabilities (one float per cluster and row) and
+    // the bytes of their graphs and inputs.
+    const std::vector<std::int64_t> probs{40'000'000, 60'000'000, 30'000'000};
     const std::vector<std::int64_t> chunks{120'000'000, 200'000'000, 90'000'000};
 
-    // Room for everything: the probabilities and all three chunks.
+    // Room for everything: every chunk's probabilities and all three chunks.
     {
         const ChunkEmLoopResidency plan = plan_chunk_em_residency(
             limit, mrf, largest, probs, chunks, chunks);
@@ -1593,57 +1596,64 @@ TEST(ChunksEmResidency, TheBudgetFillsTheProbabilitiesThenWholeChunks) {
         EXPECT_EQ(plan.limit_bytes, limit);
         EXPECT_EQ(plan.streamed_bytes, streamed);
         EXPECT_EQ(plan.budget_bytes, budget);
-        EXPECT_EQ(plan.probabilities_bytes, probs);
-        EXPECT_TRUE(plan.probabilities_resident);
+        EXPECT_EQ(plan.probabilities_bytes, 130'000'000);
+        EXPECT_TRUE(plan.probabilities_in_memory);
+        EXPECT_EQ(plan.resident_probability_chunks, 3);
+        EXPECT_EQ(plan.resident_probability_bytes, 130'000'000);
         EXPECT_EQ(plan.resident_chunks, 3);
-        EXPECT_EQ(plan.resident_bytes, probs + 410'000'000);
+        EXPECT_EQ(plan.resident_bytes, 130'000'000 + 410'000'000);
         EXPECT_EQ(plan.chunk_bytes, 410'000'000);
         EXPECT_EQ(plan.chunk_stream_bytes, 410'000'000);
         EXPECT_EQ(plan.streamed_read_bytes, 0);
     }
-    // A budget that fits the probabilities and only the first chunk: the
-    // second does not fit and is skipped; the smaller third still fits.
+    // A budget of 70 M fits the first and the third chunk's probabilities (the
+    // second's 60 M do not fit after 40 M, and the 30 M after it does), and
+    // leaves nothing for the chunks.
     {
-        const std::vector<std::int64_t> tight{100, 1'000'000, 199};
-        const std::int64_t no_stream = kChunkEmResidencyReserve;
         const ChunkEmLoopResidency plan = plan_chunk_em_residency(
-            no_stream + probs + 300, mrf, /*largest_rows=*/0, probs, tight, tight);
-        EXPECT_EQ(plan.budget_bytes, probs + 300);
-        EXPECT_TRUE(plan.probabilities_resident);
-        EXPECT_EQ(plan.resident_chunks, 2);
-        EXPECT_EQ(plan.resident_bytes, probs + 299);
-        EXPECT_EQ(plan.chunk_resident, (std::vector<char>{1, 0, 1}));
-        EXPECT_EQ(plan.streamed_read_bytes, 1'000'000);
+            kChunkEmResidencyReserve + 70'000'000, mrf, 0, probs, chunks, chunks);
+        EXPECT_EQ(plan.budget_bytes, 70'000'000);
+        EXPECT_FALSE(plan.probabilities_in_memory);
+        EXPECT_EQ(plan.probabilities_resident, (std::vector<char>{1, 0, 1}));
+        EXPECT_EQ(plan.resident_probability_chunks, 2);
+        EXPECT_EQ(plan.resident_probability_bytes, 70'000'000);
+        EXPECT_EQ(plan.resident_chunks, 0);
+        EXPECT_EQ(plan.resident_bytes, 70'000'000);
+        // 60 M of the probabilities and all three chunks' data stream.
+        EXPECT_EQ(plan.streamed_read_bytes, 60'000'000 + 410'000'000);
     }
-    // The probabilities do not fit: they go to files and the chunks take the
-    // whole budget.
+    // The probabilities and the first chunk fit exactly; the second does not
+    // fit and is skipped, and nothing is left for the third.
     {
-        const std::vector<std::int64_t> big{400, 500};
-        const ChunkEmLoopResidency plan =
-            plan_chunk_em_residency(kChunkEmResidencyReserve + 700, mrf, 0, 1'000, big, big);
-        EXPECT_EQ(plan.budget_bytes, 700);
-        EXPECT_FALSE(plan.probabilities_resident);
-        // The first chunk fits, the second does not.
-        EXPECT_EQ(plan.resident_chunks, 1);
-        EXPECT_EQ(plan.resident_bytes, 400);
-        EXPECT_EQ(plan.streamed_read_bytes, 1'000 + 500);
+        const std::vector<std::int64_t> tight_probs{0, 0, 0};
+        const std::vector<std::int64_t> tight{100, 1'000'000, 199};
+        const ChunkEmLoopResidency plan = plan_chunk_em_residency(
+            kChunkEmResidencyReserve + 300, mrf, /*largest_rows=*/0, tight_probs, tight, tight);
+        EXPECT_EQ(plan.budget_bytes, 300);
+        EXPECT_FALSE(plan.probabilities_in_memory);
+        EXPECT_EQ(plan.resident_chunks, 2);
+        EXPECT_EQ(plan.chunk_resident, (std::vector<char>{1, 0, 1}));
+        EXPECT_EQ(plan.resident_bytes, 299);
+        EXPECT_EQ(plan.streamed_read_bytes, 1'000'000);
     }
     // Forced modes win over the budget: files, and memory whatever the bytes.
     {
+        const std::vector<std::int64_t> some_probs{5, 5};
         const std::vector<std::int64_t> some{10, 10};
         const ChunkEmLoopResidency files = plan_chunk_em_residency(
-            limit, mrf, largest, probs, some, some, /*probabilities_mode=*/0,
+            limit, mrf, largest, some_probs, some, some, /*probabilities_mode=*/0,
             /*chunks_mode=*/0);
-        EXPECT_FALSE(files.probabilities_resident);
+        EXPECT_FALSE(files.probabilities_in_memory);
+        EXPECT_EQ(files.resident_probability_chunks, 0);
         EXPECT_EQ(files.resident_chunks, 0);
-        EXPECT_EQ(files.streamed_read_bytes, probs + 20);
+        EXPECT_EQ(files.streamed_read_bytes, 10 + 20);
         const ChunkEmLoopResidency memory = plan_chunk_em_residency(
-            kChunkEmResidencyReserve, mrf, 0, probs, some, some, /*probabilities_mode=*/1,
-            /*chunks_mode=*/1);
+            kChunkEmResidencyReserve, mrf, 0, some_probs, some, some,
+            /*probabilities_mode=*/1, /*chunks_mode=*/1);
         EXPECT_EQ(memory.budget_bytes, 0);
-        EXPECT_TRUE(memory.probabilities_resident);
+        EXPECT_TRUE(memory.probabilities_in_memory);
         EXPECT_EQ(memory.resident_chunks, 2);
-        EXPECT_EQ(memory.resident_bytes, probs + 20);
+        EXPECT_EQ(memory.resident_bytes, 10 + 20);
         EXPECT_EQ(memory.streamed_read_bytes, 0);
     }
     // No limit: no plan (the fit's fallback decides), and never a negative
@@ -1653,13 +1663,14 @@ TEST(ChunksEmResidency, TheBudgetFillsTheProbabilitiesThenWholeChunks) {
             plan_chunk_em_residency(0, mrf, largest, probs, chunks, chunks);
         EXPECT_FALSE(none.planned);
         EXPECT_EQ(none.budget_bytes, 0);
-        EXPECT_EQ(none.streamed_read_bytes, probs + 410'000'000);
+        EXPECT_EQ(none.streamed_read_bytes, 130'000'000 + 410'000'000);
         const ChunkEmLoopResidency negative = plan_chunk_em_residency(
             kChunkEmResidencyReserve + streamed - 1, mrf, largest, probs, chunks, chunks);
         EXPECT_TRUE(negative.planned);
         EXPECT_EQ(negative.budget_bytes, 0);
         EXPECT_EQ(negative.resident_chunks, 0);
-        EXPECT_FALSE(negative.probabilities_resident);
+        EXPECT_FALSE(negative.probabilities_in_memory);
+        EXPECT_EQ(negative.streamed_read_bytes, 130'000'000 + 410'000'000);
     }
 }
 
@@ -1680,7 +1691,8 @@ TEST(ChunksEmResidency, TheDryRunPrintsThePlan) {
     const ChunkEmResidencyPlan mrf = chunk_em_residency_plan(plan, 0, n_clusters, limit);
     EXPECT_EQ(mrf.total_rows, total_rows);
     ASSERT_EQ(mrf.largest_rows, largest_rows);
-    EXPECT_EQ(mrf.probabilities_bytes, total_rows * n_clusters * 4);
+    EXPECT_EQ(mrf.mrf.probabilities_bytes, total_rows * n_clusters * 4);
+    EXPECT_EQ(mrf.noise.probabilities_bytes, total_rows * 2);
     EXPECT_TRUE(mrf.mrf.planned);
     EXPECT_TRUE(mrf.noise.planned);
     EXPECT_EQ(mrf.mrf.streamed_bytes, static_cast<std::int64_t>(std::llround(
@@ -1707,11 +1719,11 @@ TEST(ChunksEmResidency, TheDryRunPrintsThePlan) {
         chunk_em_residency_plan(plan, 0, n_clusters, std::int64_t{64} << 30);
     EXPECT_EQ(huge.mrf.resident_chunks, static_cast<int>(plan.chunks.size()));
     EXPECT_EQ(huge.noise.resident_chunks, static_cast<int>(plan.chunks.size()));
-    EXPECT_TRUE(huge.mrf.probabilities_resident);
+    EXPECT_TRUE(huge.mrf.probabilities_in_memory);
     const ChunkEmResidencyPlan tiny =
         chunk_em_residency_plan(plan, 0, n_clusters, kChunkEmResidencyReserve);
     EXPECT_EQ(tiny.mrf.resident_chunks, 0);
-    EXPECT_FALSE(tiny.mrf.probabilities_resident);
+    EXPECT_FALSE(tiny.mrf.probabilities_in_memory);
     EXPECT_TRUE(format_chunk_em_residency(plan, n_clusters, 0).empty());
 }
 

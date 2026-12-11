@@ -14,11 +14,12 @@ All notable changes to the C++ line of Baysor are documented here.
   probabilities went to files and were rewritten every iteration (1.76 TB of
   writes, 78 % of the run's writes). The loops now fill
   `budget = limit - 0.5 GiB - W x the largest chunk`, with `W` the new fitted
-  "EM streamed chunk" model row (92 B per MRF row, 76 B per noise row), in the
+  "EM streamed chunk" model row (88 B per MRF row, 80 B per noise row), in the
   order MRF probabilities, whole chunks' MRF graphs and inputs, noise
   posteriors, whole chunks' `.nzg` caches. The two fits never hold their
-  resident sets at the same time, so each fills the whole budget; a class is
-  kept whole or not at all and a chunk that does not fit is skipped. The plan
+  resident sets at the same time, so each fills the whole budget; every class
+  fills chunk by chunk (so part of the probabilities can stay resident) and a
+  chunk that does not fit is skipped. The plan
   depends on the limit and the model alone (not on the host's free memory), so
   two runs of the same plan keep the same data resident. `fits.json` records
   each loop's budget, resident chunks and resident bytes next to the

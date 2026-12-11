@@ -2901,16 +2901,18 @@ const ChunkEmStreamModel& chunk_em_stream_model(const std::string& stage) {
 
 ChunkEmLoopResidency plan_chunk_em_residency(
     std::int64_t memory_limit_bytes, const ChunkEmStreamModel& stream,
-    std::int64_t largest_rows, std::int64_t probabilities_bytes,
+    std::int64_t largest_rows, const std::vector<std::int64_t>& chunk_probability_bytes,
     const std::vector<std::int64_t>& chunk_resident_bytes,
     const std::vector<std::int64_t>& chunk_stream_bytes, int probabilities_mode,
     int chunks_mode) {
     ChunkEmLoopResidency out;
     out.limit_bytes = std::max<std::int64_t>(0, memory_limit_bytes);
-    out.probabilities_bytes = std::max<std::int64_t>(0, probabilities_bytes);
     out.streamed_bytes = static_cast<std::int64_t>(std::llround(
         stream.bytes_per_row * static_cast<double>(std::max<std::int64_t>(0, largest_rows))));
+    out.probabilities_resident.assign(chunk_probability_bytes.size(), 0);
     out.chunk_resident.assign(chunk_resident_bytes.size(), 0);
+    for (std::size_t c = 0; c < chunk_probability_bytes.size(); ++c)
+        out.probabilities_bytes += std::max<std::int64_t>(0, chunk_probability_bytes[c]);
     for (std::size_t c = 0; c < chunk_resident_bytes.size(); ++c) {
         out.chunk_bytes += std::max<std::int64_t>(0, chunk_resident_bytes[c]);
         out.chunk_stream_bytes += std::max<std::int64_t>(
@@ -2926,14 +2928,27 @@ ChunkEmLoopResidency plan_chunk_em_residency(
     out.budget_bytes = std::max<std::int64_t>(
         0, memory_limit_bytes - kChunkEmResidencyReserve - out.streamed_bytes);
     std::int64_t used = 0;
-    // 1. The probabilities: each resident byte saves a read and a write.
-    out.probabilities_resident = probabilities_mode == 1;
-    if (probabilities_mode != 1 && probabilities_mode != 0 &&
-        out.probabilities_bytes <= out.budget_bytes) {
-        out.probabilities_resident = true;
+    // 1./3. The probabilities, chunk by chunk: each resident byte saves a read
+    // and a write per iteration.
+    if (probabilities_mode == 1) {
+        std::fill(out.probabilities_resident.begin(), out.probabilities_resident.end(), 1);
+        used += out.probabilities_bytes;
+    } else if (probabilities_mode != 0) {
+        for (std::size_t c = 0; c < chunk_probability_bytes.size(); ++c) {
+            const std::int64_t bytes = std::max<std::int64_t>(0, chunk_probability_bytes[c]);
+            if (bytes == 0 || used + bytes > out.budget_bytes) continue;
+            out.probabilities_resident[c] = 1;
+            used += bytes;
+        }
     }
-    if (out.probabilities_resident) used += out.probabilities_bytes;
-    // 2./4. The whole chunks, in the fit's order (ascending chunk id): one that
+    for (std::size_t c = 0; c < chunk_probability_bytes.size(); ++c) {
+        if (!out.probabilities_resident[c]) continue;
+        out.resident_probability_bytes += std::max<std::int64_t>(0, chunk_probability_bytes[c]);
+        ++out.resident_probability_chunks;
+    }
+    out.probabilities_in_memory =
+        out.resident_probability_chunks == static_cast<int>(chunk_probability_bytes.size());
+    // 2./4. The chunks' data, in the fit's order (ascending chunk id): one that
     // does not fit is skipped and the smaller ones after it are still tried.
     if (chunks_mode == 1) {
         std::fill(out.chunk_resident.begin(), out.chunk_resident.end(), 1);
@@ -2956,7 +2971,7 @@ ChunkEmLoopResidency plan_chunk_em_residency(
                                                  : chunk_resident_bytes[c]);
         }
     }
-    if (!out.probabilities_resident) out.streamed_read_bytes += out.probabilities_bytes;
+    out.streamed_read_bytes += out.probabilities_bytes - out.resident_probability_bytes;
     return out;
 }
 
@@ -2980,42 +2995,38 @@ ChunkEmResidencyPlan chunk_em_residency_plan(const ChunkPlan& plan, int componen
                                              int n_clusters, std::int64_t memory_limit_bytes) {
     ChunkEmResidencyPlan out;
     if (n_clusters < 1) n_clusters = 1;
+    std::vector<std::int64_t> mrf_probs;
     std::vector<std::int64_t> mrf_bytes;
     std::vector<std::int64_t> mrf_stream;
+    std::vector<std::int64_t> noise_probs;
     std::vector<std::int64_t> noise_bytes;
     std::vector<std::int64_t> noise_stream;
-    mrf_bytes.reserve(plan.chunks.size());
-    mrf_stream.reserve(plan.chunks.size());
-    noise_bytes.reserve(plan.chunks.size());
-    noise_stream.reserve(plan.chunks.size());
+    const std::size_t chunks = plan.chunks.size();
+    for (const auto& reserve : {&mrf_probs, &mrf_bytes, &mrf_stream, &noise_probs, &noise_bytes,
+                                &noise_stream})
+        reserve->reserve(chunks);
     for (const auto& chunk : plan.chunks) {
         if (component != 0 && chunk.component != component) continue;
         const std::int64_t rows = chunk.core_molecules + chunk.halo_molecules;
         out.largest_rows = std::max(out.largest_rows, rows);
         out.total_rows += rows;
-        mrf_bytes.push_back(static_cast<std::int64_t>(std::llround(
-            kEmMrfGraphBytesPerRow * static_cast<double>(rows))) +
-                            static_cast<std::int64_t>(std::llround(
-                                kEmMrfInputBytesPerRow * static_cast<double>(rows))));
-        mrf_stream.push_back(static_cast<std::int64_t>(std::llround(
-            kEmMrfGraphBytesPerRow * static_cast<double>(rows))) +
-                             static_cast<std::int64_t>(std::llround(
-                                 kEmMrfInputBytesPerRow * static_cast<double>(rows))));
-        noise_bytes.push_back(static_cast<std::int64_t>(std::llround(
-            kEmNoiseCacheBytesPerRow * static_cast<double>(rows))));
-        noise_stream.push_back(static_cast<std::int64_t>(std::llround(
-            kEmNoiseCacheBytesPerRow * static_cast<double>(rows))));
+        mrf_probs.push_back(rows * n_clusters * kEmMrfProbabilityBytesPerCluster);
+        noise_probs.push_back(rows * kEmNoisePosteriorBytesPerRow);
+        const std::int64_t mrf = static_cast<std::int64_t>(std::llround(
+            (kEmMrfGraphBytesPerRow + kEmMrfInputBytesPerRow) * static_cast<double>(rows)));
+        const std::int64_t noise = static_cast<std::int64_t>(std::llround(
+            kEmNoiseCacheBytesPerRow * static_cast<double>(rows)));
+        mrf_bytes.push_back(mrf);
+        mrf_stream.push_back(mrf);
+        noise_bytes.push_back(noise);
+        noise_stream.push_back(noise);
     }
-    out.probabilities_bytes = out.total_rows * n_clusters * kEmMrfProbabilityBytesPerCluster;
-    const std::int64_t noise_probabilities = out.total_rows * kEmNoisePosteriorBytesPerRow;
     out.mrf = plan_chunk_em_residency(memory_limit_bytes,
                                       chunk_em_stream_model("EM streamed chunk (MRF)"),
-                                      out.largest_rows, out.probabilities_bytes, mrf_bytes,
-                                      mrf_stream);
+                                      out.largest_rows, mrf_probs, mrf_bytes, mrf_stream);
     out.noise = plan_chunk_em_residency(memory_limit_bytes,
                                         chunk_em_stream_model("EM streamed chunk (noise)"),
-                                        out.largest_rows, noise_probabilities, noise_bytes,
-                                        noise_stream);
+                                        out.largest_rows, noise_probs, noise_bytes, noise_stream);
     return out;
 }
 
@@ -3027,18 +3038,20 @@ std::string describe_em_residency(const char* loop, const char* stream_stage,
     const ChunkEmStreamModel& stream = chunk_em_stream_model(stream_stage);
     std::ostringstream out;
     const std::size_t chunks = r.chunk_resident.size();
-    const std::int64_t chunk_part =
-        r.resident_bytes - (r.probabilities_resident ? r.probabilities_bytes : 0);
+    const std::size_t prob_chunks = r.probabilities_resident.size();
+    const std::int64_t probs = r.probabilities_bytes;
     out << loop << ": budget " << format_bytes(static_cast<double>(r.budget_bytes))
         << " (limit - 0.5 GiB - one streamed chunk: "
         << static_cast<int>(std::llround(stream.bytes_per_row)) << " B/row x "
         << format_count(largest_rows) << " = "
         << format_bytes(static_cast<double>(r.streamed_bytes)) << "); " << probabilities_name
-        << ' ' << (r.probabilities_resident ? "in memory" : "in files") << " ("
-        << format_bytes(static_cast<double>(r.probabilities_bytes)) << "); "
-        << r.resident_chunks << " of " << chunks << " chunk(s)' data resident ("
-        << format_bytes(static_cast<double>(chunk_part)) << "); "
-        << format_bytes(static_cast<double>(r.streamed_read_bytes)) << " read"
+        << ' ' << r.resident_probability_chunks << " of " << prob_chunks << " chunk(s) in memory ("
+        << format_bytes(static_cast<double>(r.resident_probability_bytes)) << " of "
+        << format_bytes(static_cast<double>(probs)) << "); " << r.resident_chunks << " of "
+        << chunks << " chunk(s)' data resident ("
+        << format_bytes(static_cast<double>(r.resident_bytes -
+                                            r.resident_probability_bytes))
+        << "); " << format_bytes(static_cast<double>(r.streamed_read_bytes)) << " read"
         << (writes ? " and written" : "") << " per iteration.";
     return out.str();
 }

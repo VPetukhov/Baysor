@@ -295,10 +295,11 @@ struct ChunkComponentFit {
     /// iterations (otherwise one `.nzg` read per chunk per iteration).
     bool noise_graphs_in_memory = true;
     /// The noise fit's residency under the fill rule: the budget the limit
-    /// left after one streamed chunk, how many chunks' `.nzg` caches stayed
-    /// resident and their bytes (with the resident posteriors).
+    /// left after one streamed chunk, how many chunks' posteriors and `.nzg`
+    /// caches stayed resident and their bytes (with the posteriors).
     std::int64_t noise_em_budget_bytes = 0;
     int noise_resident_chunks = 0;
+    int noise_resident_probability_chunks = 0;
     std::int64_t noise_resident_bytes = 0;
     std::int64_t n_molecules = 0;  ///< core molecules of the piece
     int n_cells_init = 0;          ///< the piece's
@@ -317,6 +318,7 @@ struct ChunkComponentFit {
     /// The MRF fit's residency under the fill rule (see the noise fields).
     std::int64_t profile_em_budget_bytes = 0;
     int profile_resident_chunks = 0;
+    int profile_resident_probability_chunks = 0;
     std::int64_t profile_resident_bytes = 0;
     /// The MRF EM's convergence trace (max probability difference and the
     /// fraction of molecules changed per iteration), for the HTML report.

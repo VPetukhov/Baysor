@@ -132,7 +132,7 @@ NoiseFitResult fit_noise_probabilities(
     options.q10 = q10;
     options.q90 = q90;
     BlockNoiseFitResult block_fit =
-        fit_noise_probabilities_blocks<IdxT>(blocks, /*probs_in_memory=*/true, options);
+        fit_noise_probabilities_blocks<IdxT>(blocks, options);
 
     // Final posterior computation. The mixture weights are the fitted signal
     // count and the molecule count, exactly what a GlobalParams file stores.

@@ -17,6 +17,10 @@
 //    after its read, so a crop's EM files behave like the kidney's (68 GB per
 //    iteration, which cannot stay cached). Product runs never set it; the
 //    acceptance runs use it for the before/after iteration comparison.
+//  - `test_em_resident_mode()`: a test-only switch
+//    (`BAYSOR_TEST_EM_RESIDENT=0|1`) that forces both EM loops' residency to
+//    files or to memory, so the streamed and the resident working sets can be
+//    traced at one plan and limit. Product runs never set it either.
 //
 // Both are no-ops where the platform has no page-cache control (the Windows
 // build); the loop still works, only without the prefetch.
@@ -120,6 +124,22 @@ inline bool test_cold_reads() {
         return value != nullptr && value[0] == '1';
     }();
     return on;
+}
+
+/// The test-only `BAYSOR_TEST_EM_RESIDENT` switch, which overrides the fill
+/// rule of both EM loops: `0` keeps the probabilities and the chunk data in
+/// files, `1` keeps them in memory, unset (-1) follows the plan. The residency
+/// measurements trace the streamed and the resident working sets with it at one
+/// plan and limit; product runs never set it.
+inline int test_em_resident_mode() {
+    static const int mode = [] {
+        const char* value = std::getenv("BAYSOR_TEST_EM_RESIDENT");
+        if (value == nullptr || value[0] == '\0') return -1;
+        if (value[0] == '1') return 1;
+        if (value[0] == '0') return 0;
+        return -1;
+    }();
+    return mode;
 }
 
 /// Drop the file's clean pages from the page cache (the cold-read emulation;

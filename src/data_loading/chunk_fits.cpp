@@ -1447,22 +1447,32 @@ namespace {
 /// the machine has available. `probabilities_mode` / `chunks_mode` force a
 /// class: 1 memory, 0 files, -1 the decision.
 ChunkEmLoopResidency em_residency(const char* loop, std::int64_t memory_limit_bytes,
-                                  std::int64_t largest_rows, std::int64_t probabilities_bytes,
+                                  std::int64_t largest_rows,
+                                  const std::vector<std::int64_t>& chunk_probability_bytes,
                                   const std::vector<std::int64_t>& chunk_resident_bytes,
                                   const std::vector<std::int64_t>& chunk_stream_bytes,
                                   int probabilities_mode, int chunks_mode,
                                   std::int64_t reserve_bytes) {
+    // The test-only BAYSOR_TEST_EM_RESIDENT switch forces both classes at once
+    // (the residency measurements trace the streamed working set with it).
+    const int forced = test_em_resident_mode();
+    if (forced >= 0) {
+        probabilities_mode = forced;
+        chunks_mode = forced;
+    }
     const ChunkEmStreamModel& stream = chunk_em_stream_model(loop);
     if (memory_limit_bytes > 0) {
         return plan_chunk_em_residency(memory_limit_bytes, stream, largest_rows,
-                                       probabilities_bytes, chunk_resident_bytes,
+                                       chunk_probability_bytes, chunk_resident_bytes,
                                        chunk_stream_bytes, probabilities_mode, chunks_mode);
     }
     ChunkEmLoopResidency out;
     out.planned = true;
     out.streamed_bytes = static_cast<std::int64_t>(std::llround(
         stream.bytes_per_row * static_cast<double>(std::max<std::int64_t>(0, largest_rows))));
-    out.probabilities_bytes = std::max<std::int64_t>(0, probabilities_bytes);
+    out.probabilities_resident.assign(chunk_probability_bytes.size(), 0);
+    for (std::int64_t bytes : chunk_probability_bytes)
+        out.probabilities_bytes += std::max<std::int64_t>(0, bytes);
     out.chunk_resident.assign(chunk_resident_bytes.size(), 0);
     for (std::size_t c = 0; c < chunk_resident_bytes.size(); ++c) {
         out.chunk_bytes += std::max<std::int64_t>(0, chunk_resident_bytes[c]);
@@ -1481,7 +1491,12 @@ ChunkEmLoopResidency em_residency(const char* loop, std::int64_t memory_limit_by
             -1, out.probabilities_bytes,
             reserve_bytes + (chunks_resident ? out.chunk_bytes : 0), 0);
     }
-    out.probabilities_resident = probabilities_resident;
+    if (probabilities_resident) {
+        std::fill(out.probabilities_resident.begin(), out.probabilities_resident.end(), 1);
+        out.resident_probability_bytes = out.probabilities_bytes;
+        out.resident_probability_chunks = static_cast<int>(chunk_probability_bytes.size());
+        out.probabilities_in_memory = true;
+    }
     if (chunks_resident) {
         std::fill(out.chunk_resident.begin(), out.chunk_resident.end(), 1);
         out.resident_bytes += out.chunk_bytes;
@@ -1489,8 +1504,8 @@ ChunkEmLoopResidency em_residency(const char* loop, std::int64_t memory_limit_by
     } else {
         out.streamed_read_bytes += out.chunk_stream_bytes;
     }
-    if (probabilities_resident) out.resident_bytes += out.probabilities_bytes;
-    else out.streamed_read_bytes += out.probabilities_bytes;
+    out.resident_bytes += out.resident_probability_bytes;
+    out.streamed_read_bytes += out.probabilities_bytes - out.resident_probability_bytes;
     return out;
 }
 
@@ -2436,6 +2451,7 @@ struct ProfileFitResult {
     /// their bytes (with the resident probabilities).
     std::int64_t em_budget_bytes = 0;
     int resident_chunks = 0;
+    int resident_probability_chunks = 0;
     std::int64_t resident_bytes = 0;
     std::vector<double> max_diffs;
     std::vector<double> change_fracs;
@@ -2483,7 +2499,6 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
     // `.nbr` and `.mgraph` again. The image is what the fit holds, so the
     // residency decision counts the image, not a rebuilt plain CSR.
     std::int64_t graph_file_bytes = 0;
-    std::int64_t input_file_bytes = 0;
     bool graph_cache_written = false;
     // Per chunk: the bytes it holds when resident (the core flags, the compact
     // image and the input) and the bytes one iteration reads from its files.
@@ -2500,7 +2515,6 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         const std::int64_t input_bytes = static_cast<std::int64_t>(fs::file_size(
             chunk_mrf_input_path(dir, info.chunk_id), ec));
         graph_file_bytes += graph_bytes;
-        input_file_bytes += input_bytes;
         chunk_stream_bytes.push_back(graph_bytes + input_bytes);
         MrfFitGraphHeader header;
         if (!read_mrf_fit_graph_header(chunk_mrf_fit_graph_path(dir, info.chunk_id), &header))
@@ -2510,38 +2524,53 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
                                        mrf_input_bytes(info.rows));
         largest_rows = std::max(largest_rows, info.rows);
     }
+    std::vector<std::int64_t> chunk_probability_bytes;
+    chunk_probability_bytes.reserve(chunks.size());
+    for (const auto& info : chunks)
+        chunk_probability_bytes.push_back(
+            info.rows * n_clusters * static_cast<std::int64_t>(sizeof(float)));
     const std::int64_t probs_bytes = total_rows * n_clusters *
                                      static_cast<std::int64_t>(sizeof(float));
 
     // The residency of the two classes across the iterations: the fill rule
     // (budget = limit - 0.5 GiB - W x the largest chunk, filled with the
-    // probabilities first, then whole chunks' graphs and inputs) when the fit
-    // has a --memory-limit, the historical all-or-nothing fallback otherwise.
+    // probabilities chunk by chunk first, then whole chunks' graphs and inputs)
+    // when the fit has a --memory-limit, the historical all-or-nothing fallback
+    // otherwise.
     const ChunkEmLoopResidency residency = em_residency(
-        "EM streamed chunk (MRF)", options.memory_limit_bytes, largest_rows, probs_bytes,
-        chunk_resident_bytes, chunk_stream_bytes, options.profile_probabilities_in_memory,
-        options.profile_graphs_in_memory, options.memory_reserve_bytes);
-    const bool in_memory = residency.probabilities_resident;
+        "EM streamed chunk (MRF)", options.memory_limit_bytes, largest_rows,
+        chunk_probability_bytes, chunk_resident_bytes, chunk_stream_bytes,
+        options.profile_probabilities_in_memory, options.profile_graphs_in_memory,
+        options.memory_reserve_bytes);
+    const bool in_memory = residency.probabilities_in_memory;
     const bool graphs_in_memory = residency.resident_chunks == static_cast<int>(chunks.size());
     const bool any_graphs_in_memory = residency.resident_chunks > 0;
     result.probabilities_in_memory = in_memory;
     result.graphs_in_memory = graphs_in_memory;
     result.em_budget_bytes = residency.budget_bytes;
     result.resident_chunks = residency.resident_chunks;
+    result.resident_probability_chunks = residency.resident_probability_chunks;
     result.resident_bytes = residency.resident_bytes;
     if (options.log) {
         spdlog::info("MRF fit of {} chunk(s): filtered graph{} ({}), probabilities {}.",
                      static_cast<int>(chunks.size()),
                      graph_cache_written ? " written once" : " reused",
                      format_bytes(static_cast<double>(graph_file_bytes)),
-                     in_memory ? "in memory" : "in files");
+                     in_memory ? "in memory"
+                               : (residency.resident_probability_chunks > 0
+                                      ? "in memory for " +
+                                            std::to_string(residency.resident_probability_chunks) +
+                                            " of " + std::to_string(chunks.size()) + " chunk(s)"
+                                      : "in files"));
         if (residency.planned) {
-            spdlog::info("MRF fit: {} of {} chunk(s)' graphs and inputs resident ({}), {} "
-                         "read per iteration; budget {} (limit - 0.5 GiB - one streamed chunk "
-                         "{}).",
+            spdlog::info("MRF fit: probabilities in memory for {} of {} chunk(s) ({}), graphs and "
+                         "inputs resident for {} of {} ({}); {} read per iteration; budget {} "
+                         "(limit - 0.5 GiB - one streamed chunk {}).",
+                         residency.resident_probability_chunks, static_cast<int>(chunks.size()),
+                         format_bytes(static_cast<double>(residency.resident_probability_bytes)),
                          residency.resident_chunks, static_cast<int>(chunks.size()),
                          format_bytes(static_cast<double>(residency.resident_bytes -
-                             (in_memory ? probs_bytes : 0))),
+                             residency.resident_probability_bytes)),
                          format_bytes(static_cast<double>(residency.streamed_read_bytes)),
                          format_bytes(static_cast<double>(residency.budget_bytes)),
                          format_bytes(static_cast<double>(residency.streamed_bytes)));
@@ -2575,7 +2604,7 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         streamed_input.confidence.resize(static_cast<std::size_t>(largest_rows));
         streamed_graph.core.resize(static_cast<std::size_t>(largest_rows));
     }
-    if (!in_memory)
+    if (residency.resident_probability_chunks < static_cast<int>(chunks.size()))
         streamed_probs.resize(static_cast<std::size_t>(largest_rows) * n_clusters);
 
     // ---------------------------------------------------- the gene-pair start
@@ -2631,8 +2660,9 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
     load_resident();
 
     // ------------------------------------------------ initial probabilities
-    std::vector<std::vector<float>> memory_probs;
-    if (in_memory) memory_probs.resize(chunks.size());
+    // The resident chunks' probabilities stay in their own vectors; the others
+    // are written once here and read back by every iteration.
+    std::vector<std::vector<float>> memory_probs(chunks.size());
     std::vector<float> file_probs;
     for (std::size_t c = 0; c < chunks.size(); ++c) {
         const ChunkPhase1Info& info = chunks[c];
@@ -2644,13 +2674,14 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
             temp_input = read_mrf_input(dir, info.chunk_id, info.rows);
             input = &temp_input;
         }
-        std::vector<float>* probs = in_memory ? &memory_probs[c] : &file_probs;
+        std::vector<float>* probs =
+            residency.probabilities_resident[c] ? &memory_probs[c] : &file_probs;
         probs->resize(static_cast<std::size_t>(info.rows) * n_clusters);
         initialize_mrf_probs(*input, exprs, n_clusters, probs->data());
-        if (!in_memory) {
+        if (!residency.probabilities_resident[c]) {
             const std::string path = chunk_mrf_probabilities_path(dir, info.chunk_id);
             std::ofstream out(path, std::ios::binary | std::ios::trunc);
-            if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
+            if (!out) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
             out.write(reinterpret_cast<const char*>(probs->data()),
                       static_cast<std::streamsize>(probs->size() * sizeof(float)));
             out.flush();
@@ -2667,7 +2698,8 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
     Eigen::MatrixXd sums = Eigen::MatrixXd::Zero(n_clusters, n_genes);
     bool converged = false;
     const std::int64_t iter_read_bytes = residency.streamed_read_bytes;
-    const std::int64_t iter_write_bytes = in_memory ? 0 : probs_bytes;
+    const std::int64_t iter_write_bytes =
+        probs_bytes - residency.resident_probability_bytes;
 
     // Warm the next streamed chunk's files on a helper thread while this one
     // computes (see chunk_io.h). A fit with everything resident starts no
@@ -2681,7 +2713,7 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
                 paths.push_back(chunk_mrf_input_path(dir, chunks[next].chunk_id));
                 paths.push_back(chunk_mrf_fit_graph_path(dir, chunks[next].chunk_id));
             }
-            if (!in_memory)
+            if (!residency.probabilities_resident[next])
                 paths.push_back(chunk_mrf_probabilities_path(dir, chunks[next].chunk_id));
             if (paths.empty()) continue;
             prefetcher.start(std::move(paths));
@@ -2711,7 +2743,7 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
             }
             float* probs = nullptr;
             const std::size_t prob_count = static_cast<std::size_t>(info.rows) * n_clusters;
-            if (in_memory) {
+            if (residency.probabilities_resident[c]) {
                 probs = memory_probs[c].data();
             } else {
                 const std::string path = chunk_mrf_probabilities_path(dir, info.chunk_id);
@@ -2738,7 +2770,7 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
             total.above_tol_core += stats.above_tol_core;
             const std::vector<std::uint8_t>* core = all_rows_core ? nullptr : &chunk->core;
             accumulate_profile_sums(*input, core, probs, n_clusters, &sums);
-            if (!in_memory) {
+            if (!residency.probabilities_resident[c]) {
                 const std::string path = chunk_mrf_probabilities_path(dir, info.chunk_id);
                 std::ofstream out(path, std::ios::binary | std::ios::trunc);
                 if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
@@ -2765,7 +2797,10 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
                          iter + 1, total.max_diff, above_tol_frac,
                          static_cast<double>(total.changed) / static_cast<double>(n_core),
                          iter_seconds, static_cast<double>(iter_read_bytes) / 1e9,
-                         graphs_in_memory ? " (graphs and inputs resident)" : "",
+                         residency.resident_chunks == static_cast<int>(chunks.size()) &&
+                                 in_memory
+                             ? " (graphs, inputs and probabilities resident)"
+                             : "",
                          prefetch_wait);
         }
         if (detail::mrf_quantile_stop_reached(above_tol_counts, n_core, stop_window)) {
@@ -2810,7 +2845,7 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         std::vector<std::int32_t> store_row;
         nbr.read(nbr.header().row_offset, 0, nbr.header().n_rows, &store_row);
         float* probs = nullptr;
-        if (in_memory) {
+        if (residency.probabilities_resident[c]) {
             probs = memory_probs[c].data();
         } else {
             const std::string path = chunk_mrf_probabilities_path(dir, info.chunk_id);
@@ -2959,7 +2994,6 @@ BlockNoiseFitResult fit_shared_blocks(const std::string& dir,
                                       const ChunkFitOptions& options,
                                       double prior_confidence, bool has_prior,
                                       std::vector<ChunkFitChunk>* chunks) {
-    const bool in_memory = residency.probabilities_resident;
     // The graph-and-distance caches: written once here, held resident for the
     // whole fit (the fill rule's resident chunks) or read per chunk per
     // E-step. The resident caches are the fit's own, so the blocks' images are
@@ -2982,7 +3016,8 @@ BlockNoiseFitResult fit_shared_blocks(const std::string& dir,
         const ChunkPhase1Info& info = phase1[i];
         const double ratio = piece_factor / info.normalization_factor;
         std::string probs_path;
-        if (!in_memory) probs_path = chunk_probabilities_path(dir, info.chunk_id);
+        if (!residency.probabilities_resident[i])
+            probs_path = chunk_probabilities_path(dir, info.chunk_id);
         storage.push_back(std::make_unique<ChunkNoiseBlock<IdxT>>(
             dir, info.chunk_id, info.rows, quantiles.noise_min_edge_length * ratio,
             has_prior, prior_confidence, std::move(probs_path), /*every_row_core=*/false,
@@ -2997,8 +3032,7 @@ BlockNoiseFitResult fit_shared_blocks(const std::string& dir,
     fit_options.log = options.log;
     fit_options.q10 = quantiles.q10;
     fit_options.q90 = quantiles.q90;
-    BlockNoiseFitResult result =
-        fit_noise_probabilities_blocks<IdxT>(blocks, in_memory, fit_options);
+    BlockNoiseFitResult result = fit_noise_probabilities_blocks<IdxT>(blocks, fit_options);
     for (auto& chunk : *chunks) chunk.iterations = result.n_iters;
     return result;
 }
@@ -3011,10 +3045,11 @@ BlockNoiseFitResult fit_independent_block(const std::string& dir, const ChunkPha
                                          const ChunkFitOptions& options,
                                          double prior_confidence, bool has_prior,
                                          ChunkFitChunk* chunk) {
-    const bool in_memory = residency.probabilities_resident;
     const bool resident = !residency.chunk_resident.empty() && residency.chunk_resident.front();
+    const bool probs_in_memory =
+        !residency.probabilities_resident.empty() && residency.probabilities_resident.front();
     std::string probs_path;
-    if (!in_memory) probs_path = chunk_probabilities_path(dir, info.chunk_id);
+    if (!probs_in_memory) probs_path = chunk_probabilities_path(dir, info.chunk_id);
     std::unique_ptr<NoiseFitCache> cache;
     if (resident) {
         cache = std::make_unique<NoiseFitCache>(read_noise_fit_cache<IdxT>(
@@ -3032,7 +3067,7 @@ BlockNoiseFitResult fit_independent_block(const std::string& dir, const ChunkPha
     fit_options.log = options.log;
     fit_options.q10 = quantiles.q10;
     fit_options.q90 = quantiles.q90;
-    BlockNoiseFitResult result = fit_noise_probabilities_blocks<IdxT>(blocks, in_memory, fit_options);
+    BlockNoiseFitResult result = fit_noise_probabilities_blocks<IdxT>(blocks, fit_options);
     chunk->iterations = result.n_iters;
     return result;
 }
@@ -4953,16 +4988,21 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         }
         // The fill rule of chunks.h: the posteriors first, then whole chunks'
         // caches, within what the limit leaves after one streamed chunk.
+        std::vector<std::int64_t> noise_probability_chunk_bytes;
+        noise_probability_chunk_bytes.reserve(sizes.size());
+        for (std::int64_t rows : sizes)
+            noise_probability_chunk_bytes.push_back(rows * static_cast<std::int64_t>(sizeof(std::uint16_t)));
         const ChunkEmLoopResidency residency = em_residency(
-            "EM streamed chunk (noise)", opts.memory_limit_bytes, largest_rows, probs_bytes,
-            chunk_cache_bytes, chunk_cache_stream, opts.probabilities_in_memory,
-            opts.noise_graphs_in_memory, opts.memory_reserve_bytes);
-        const bool in_memory = residency.probabilities_resident;
+            "EM streamed chunk (noise)", opts.memory_limit_bytes, largest_rows,
+            noise_probability_chunk_bytes, chunk_cache_bytes, chunk_cache_stream,
+            opts.probabilities_in_memory, opts.noise_graphs_in_memory, opts.memory_reserve_bytes);
+        const bool in_memory = residency.probabilities_in_memory;
         const bool graphs_in_memory = residency.resident_chunks == static_cast<int>(phase1.size());
         out.probabilities_in_memory = in_memory;
         out.noise_graphs_in_memory = graphs_in_memory;
         out.noise_em_budget_bytes = residency.budget_bytes;
         out.noise_resident_chunks = residency.resident_chunks;
+        out.noise_resident_probability_chunks = residency.resident_probability_chunks;
         out.noise_resident_bytes = residency.resident_bytes;
         if (opts.log) {
             spdlog::info("Noise fit of piece {}: {} chunk(s), {} of graph and distances{} ({}), "
@@ -4974,11 +5014,15 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
                          format_bytes(static_cast<double>(probs_bytes)),
                          in_memory ? "in memory" : "in files");
             if (residency.planned) {
-                spdlog::info("Noise fit: {} of {} chunk(s)' caches resident ({}), {} read per "
-                             "iteration; budget {} (limit - 0.5 GiB - one streamed chunk {}).",
+                spdlog::info("Noise fit: posteriors in memory for {} of {} chunk(s) ({}), caches "
+                             "resident for {} of {} ({}); {} read per iteration; budget {} "
+                             "(limit - 0.5 GiB - one streamed chunk {}).",
+                             residency.resident_probability_chunks,
+                             static_cast<int>(phase1.size()),
+                             format_bytes(static_cast<double>(residency.resident_probability_bytes)),
                              residency.resident_chunks, static_cast<int>(phase1.size()),
                              format_bytes(static_cast<double>(residency.resident_bytes -
-                                 (in_memory ? probs_bytes : 0))),
+                                 residency.resident_probability_bytes)),
                              format_bytes(static_cast<double>(residency.streamed_read_bytes)),
                              format_bytes(static_cast<double>(residency.budget_bytes)),
                              format_bytes(static_cast<double>(residency.streamed_bytes)));
@@ -5065,6 +5109,7 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
             out.profile_graphs_in_memory = profile.graphs_in_memory;
             out.profile_em_budget_bytes = profile.em_budget_bytes;
             out.profile_resident_chunks = profile.resident_chunks;
+            out.profile_resident_probability_chunks = profile.resident_probability_chunks;
             out.profile_resident_bytes = profile.resident_bytes;
             out.profile_bytes_per_iteration = profile.bytes_per_iteration;
             out.profile_bytes_read = profile.bytes_read;
@@ -5168,16 +5213,17 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
             cache_bytes = noise_header.file_bytes;
             const ChunkEmLoopResidency noise_residency = em_residency(
                 "EM streamed chunk (noise)", opts.memory_limit_bytes, info.rows,
-                noise_probability_bytes(sizes),
+                {noise_probability_bytes(sizes)},
                 {noise_fit_cache_resident_bytes(noise_header, inputs.has_prior)}, {cache_bytes},
                 opts.probabilities_in_memory, opts.noise_graphs_in_memory,
                 opts.memory_reserve_bytes);
             const bool graphs_in_memory = noise_residency.resident_chunks == 1;
-            const bool in_memory = noise_residency.probabilities_resident;
+            const bool in_memory = noise_residency.probabilities_in_memory;
             out.probabilities_in_memory = in_memory;
             out.noise_graphs_in_memory = graphs_in_memory;
             out.noise_em_budget_bytes = noise_residency.budget_bytes;
             out.noise_resident_chunks += noise_residency.resident_chunks;
+            out.noise_resident_probability_chunks += noise_residency.resident_probability_chunks;
             out.noise_resident_bytes += noise_residency.resident_bytes;
             if (opts.log) {
                 spdlog::info("Noise fit of chunk {}: {} of graph and distances{} ({}), {} of "
@@ -5242,6 +5288,7 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
                 out.profile_graphs_in_memory = profile.graphs_in_memory;
                 out.profile_em_budget_bytes = profile.em_budget_bytes;
                 out.profile_resident_chunks += profile.resident_chunks;
+                out.profile_resident_probability_chunks += profile.resident_probability_chunks;
                 out.profile_resident_bytes += profile.resident_bytes;
                 out.profile_bytes_per_iteration += profile.bytes_per_iteration;
                 out.profile_bytes_read += profile.bytes_read;
@@ -5386,6 +5433,7 @@ void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkCompon
             {"noise_graphs_in_memory", fit.noise_graphs_in_memory},
             {"noise_em_budget_bytes", fit.noise_em_budget_bytes},
             {"noise_resident_chunks", fit.noise_resident_chunks},
+            {"noise_resident_probability_chunks", fit.noise_resident_probability_chunks},
             {"noise_resident_bytes", fit.noise_resident_bytes},
             {"noise_bytes_per_iteration", fit.noise_bytes_per_iteration},
             {"noise_bytes_read", fit.noise_bytes_read},
@@ -5406,6 +5454,7 @@ void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkCompon
             {"profile_graphs_in_memory", fit.profile_graphs_in_memory},
             {"profile_em_budget_bytes", fit.profile_em_budget_bytes},
             {"profile_resident_chunks", fit.profile_resident_chunks},
+            {"profile_resident_probability_chunks", fit.profile_resident_probability_chunks},
             {"profile_resident_bytes", fit.profile_resident_bytes},
             {"profile_bytes_per_iteration", fit.profile_bytes_per_iteration},
             {"profile_bytes_read", fit.profile_bytes_read},

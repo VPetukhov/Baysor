@@ -534,9 +534,9 @@ they inherit). The two EM rows were lowered again when the loops stopped
 rebuilding and copying their streams: the `.mrfg` cache is the compact graph
 image read straight into the graph (145 -> 105 B per row) and the `.nzg` image
 moves into the noise graph instead of being copied per load (185 -> 145 B per
-row). The rows stay above every measured EM stage (the 25.1 M-molecule crop
-traces the MRF fit at 2.02 GiB and the noise fit at 0.66 GiB against 2.68 and
-1.64 GiB predicted); see
+row). The rows stay above every measured EM stage that streams all of its
+data (the 25.1 M-molecule crop traces the MRF fit at 2.02 GiB and the noise fit
+at 0.66 GiB against 2.68 and 1.64 GiB predicted); see
 `notes/limited-memory/chunks/impl-io-1-streaming.md`.
 
 **What the two EM fits keep resident.** The noise fit and the MRF profile fit
@@ -558,18 +558,19 @@ filled, in this order, by the bytes saved per byte held:
 4. whole chunks' noise `.nzg` caches.
 
 The two loops never hold their resident sets at the same time (the noise fit
-ends before the MRF fit starts), so each fills the whole budget. A class is
-kept whole or not at all -- the rest go to the per-chunk probability files --
-and a chunk that does not fit is skipped, not the end of the fill. The plan
-depends on the limit and the model alone, never on the host's free memory, so
-the same plan keeps the same data resident on every machine. The two new rows
-(fitted from the RSS traced during the iterations of the 25.1 M crop at two
-chunk sizes; see `notes/limited-memory/chunks/impl-io-2-residency.md`):
+ends before the MRF fit starts), so each fills the whole budget. Every class
+fills chunk by chunk, so a run can keep part of the probabilities (the rest go
+to the per-chunk probability files), and a chunk that does not fit is skipped,
+not the end of the fill. The plan depends on the limit and the model alone,
+never on the host's free memory, so the same plan keeps the same data resident
+on every machine. The two new rows (fitted from the RSS traced during the
+iterations of the 25.1 M crop at two chunk sizes; see
+`notes/limited-memory/chunks/impl-io-2-residency.md`):
 
 | EM streamed chunk | W |
 |---|---:|
-| MRF fit: the `.mrfg` image, the core flags, the `.mrf` input, the probabilities and the E-step's 16-bit copy | 92 B |
-| noise fit: the `.nzg` cache (distances, masks, image), the two pdf rows, the updating ids and the posteriors | 76 B |
+| MRF fit: the `.mrfg` image, the core flags, the `.mrf` input, the probabilities and the E-step's 16-bit copy | 88 B |
+| noise fit: the `.nzg` cache (distances, masks, image), the two pdf rows, the updating ids, the posteriors and the prior floor | 80 B |
 
 Each fit's peak is then bounded by `limit - 0.5 GiB` plus the fixed state the
 stage holds anyway (the gene-pair block of the MRF start): the resident set is
@@ -641,8 +642,8 @@ chunk  component  core molecules  halo molecules  initial cells  predicted peak 
  2  1  472,481  464,686  5,051  1.78 GiB  NCV fit
  ...
 EM residency (the limit - 0.5 GiB - one streamed chunk budget fills, in order: MRF probabilities, MRF graphs and inputs, noise posteriors, `.nzg` caches):
-  MRF fit: budget 5.42 GiB (limit - 0.5 GiB - one streamed chunk: 92 B/row x 937,167 = 82.2 MiB); probabilities in memory (64.5 MiB); 5 of 5 chunk(s)' data resident (207 MiB); 0.00 B read and written per iteration.
-  noise fit: budget 5.43 GiB (limit - 0.5 GiB - one streamed chunk: 76 B/row x 937,167 = 67.9 MiB); posteriors in memory (8.07 MiB); 5 of 5 chunk(s)' data resident (197 MiB); 0.00 B read per iteration.
+  MRF fit: budget 5.42 GiB (limit - 0.5 GiB - one streamed chunk: 88 B/row x 937,167 = 78.7 MiB); probabilities 5 of 5 chunk(s) in memory (64.5 MiB of 64.5 MiB); 5 of 5 chunk(s)' data resident (207 MiB); 0.00 B read and written per iteration.
+  noise fit: budget 5.43 GiB (limit - 0.5 GiB - one streamed chunk: 80 B/row x 937,167 = 71.5 MiB); posteriors 5 of 5 chunk(s) in memory (8.07 MiB of 8.07 MiB); 5 of 5 chunk(s)' data resident (197 MiB); 0.00 B read per iteration.
 Piece-wide stages (chunk peak aside): store 2.50 GiB; report 1.69 GiB; stitch
   933 MiB; cell stats 1.07 GiB; count matrices 1.82 GiB; molecule table
   1.62 GiB; polygons 1.73 GiB; merge: pieces 1.82 GiB (binding: store).

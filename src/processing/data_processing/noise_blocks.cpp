@@ -214,7 +214,6 @@ void read_noise_probabilities(const std::string& path, std::int64_t n,
 template<class IdxT>
 BlockNoiseFitResult fit_noise_probabilities_blocks(
     const std::vector<NoiseFitBlock<IdxT>*>& blocks,
-    bool probs_in_memory,
     const BlockNoiseFitOptions& options
 ) {
     BlockNoiseFitResult result;
@@ -229,11 +228,13 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
         const std::int64_t n = block->n_molecules();
         sizes.push_back(n);
         n_molecules += n;
-        if (!probs_in_memory && block->probabilities_path().empty()) {
-            throw std::invalid_argument("noise fit: a block has no probabilities file");
-        }
     }
     (void)n_molecules;
+    // A block keeps its posteriors in memory when it has no probability file;
+    // the fill rule of the caller decides that per block.
+    const auto in_memory = [&](std::size_t bi) {
+        return blocks[bi]->probabilities_path().empty();
+    };
 
     const double q10 = options.q10;
     const double q90 = options.q90;
@@ -245,7 +246,7 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
     const double outlier_threshold = q90 + 3.0 * init_std;
 
     std::vector<NoisePosteriors> memory;   // in-memory posteriors per block
-    if (probs_in_memory) memory.resize(blocks.size());
+    memory.resize(blocks.size());
     NoisePosteriors workspace;             // the current block in file mode
     std::vector<double> pdf1, pdf2;
     std::vector<IdxT> updating_ids;
@@ -302,7 +303,7 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
         if (bi == 0) historical_sums = blocks.size() == 1 && block.core() == nullptr;
 
         NoisePosteriors* probs = nullptr;
-        if (probs_in_memory) {
+        if (in_memory(bi)) {
             memory[bi].assign(n);
             probs = &memory[bi];
         } else {
@@ -330,7 +331,7 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
         }
         if (historical_sums) n1 = whole_block_signal_sum(*probs, n);
         else n1 += core_signal_sum(*probs, block.core(), n);
-        if (!probs_in_memory)
+        if (!in_memory(bi))
             write_noise_probabilities(block.probabilities_path(), probs->stored());
         block.release();
     }
@@ -358,7 +359,7 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
             const std::int64_t n = static_cast<std::int64_t>(block.n_molecules());
             const std::vector<double>& distances = block.distances();
             NoisePosteriors* probs = nullptr;
-            if (probs_in_memory) {
+            if (in_memory(bi)) {
                 probs = &memory[bi];
             } else {
                 read_noise_probabilities(block.probabilities_path(), n, &workspace.stored());
@@ -411,7 +412,7 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
             if (historical_sums) next_n1 = whole_block_signal_sum(*probs, n);
             else next_n1 += core_signal_sum(*probs, core, n);
 
-            if (!probs_in_memory) {
+            if (!in_memory(bi)) {
                 write_noise_probabilities(block.probabilities_path(), probs->stored());
                 drop_page_cache(block.probabilities_path());
                 iter_write_bytes += noise_probability_file_bytes(n);
@@ -480,7 +481,7 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
         NoiseFitBlock<IdxT>& block = *blocks[bi];
         block.load(&load_buffers);
         const std::int64_t n = block.n_molecules();
-        if (probs_in_memory) {
+        if (in_memory(bi)) {
             signal_count += core_signal_sum(memory[bi], block.core(), n);
         } else {
             read_noise_probabilities(block.probabilities_path(), n, &workspace.stored());
@@ -495,7 +496,7 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
 
 #define BAYSOR_INSTANTIATE_NOISE_BLOCKS(IDXT)                                         \
     template BlockNoiseFitResult fit_noise_probabilities_blocks<IDXT>(                \
-        const std::vector<NoiseFitBlock<IDXT>*>&, bool, const BlockNoiseFitOptions&);
+        const std::vector<NoiseFitBlock<IDXT>*>&, const BlockNoiseFitOptions&);
 
 BAYSOR_INSTANTIATE_NOISE_BLOCKS(NarrowMoleculeIndex)
 BAYSOR_INSTANTIATE_NOISE_BLOCKS(WideMoleculeIndex)
