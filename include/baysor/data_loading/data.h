@@ -135,11 +135,11 @@ struct ScannedRow {
 /// coordinate bounds are skipped. Rows with an empty gene name are passed
 /// through; the caller decides what to do with them.
 ///
-/// Nothing is materialised per molecule, so this is cheap enough for the
-/// Parquet row count metadatum plus one decoded column to be the whole cost of
+/// Nothing is materialised per molecule, so the decoded x, y and gene columns
+/// (+ z and qv when the filters need them) are the whole cost of
 /// `baysor run --dry-run` on a whole slide.
-/// `rows_out`, when given, receives the number of data rows in the file (from
-/// the Parquet footer, or counted while streaming a CSV).
+/// `rows_out`, when given, receives the number of data rows in the file, counted
+/// while the rows stream (the Parquet footer's count is not read).
 void scan_dataset(const std::string& path, const MoleculeInputOptions& opts,
                   const std::function<void(const ScannedRow&)>& callback,
                   std::int64_t* rows_out = nullptr,
@@ -151,12 +151,12 @@ struct DatasetSummary {
     std::int64_t n_molecules = 0;   ///< rows that survive the filters and gene selection
     int n_genes = 0;                ///< genes after --min-molecules-per-gene / --exclude-genes
     bool has_z = false;
-    bool rows_from_metadata = false;  ///< n_rows came from the Parquet footer, not a scan
+    bool rows_from_metadata = false;  ///< never set today: n_rows always comes from the scan
 };
 
 /// Count molecules and genes the way `load_molecules` would, without holding
-/// the molecules in memory. For Parquet the row count comes from the file
-/// footer and only the columns needed for the active filters are decoded.
+/// the molecules in memory. The rows are counted while they stream and only the
+/// columns needed for the active filters are decoded.
 DatasetSummary summarize_dataset(const std::string& path, const MoleculeInputOptions& opts);
 
 /// Predicate for --exclude-genes (comma-separated names with * and ?

@@ -160,8 +160,10 @@ baysor run --cosmx S0_tx_file.csv.gz \
 ```
 
 Reading a compressed CSV still requires decompressing the entire file;
-`--crop auto` adds a separate preliminary scan. Parquet projects needed
-columns and streams row groups in two passes (gene counting, then loading).
+`--crop auto` adds two separate preliminary scans (the bounding box and the gene
+frequencies, then the per-bin histogram of the window search). Parquet projects
+needed columns and streams row groups in two passes (gene counting, then
+loading).
 Memory scales with retained molecules plus bounded batches and gene/prior
 label dictionaries, not the size of a cropped-away slide. Loading the
 **entire** slide without a crop still requires memory for all kept molecules

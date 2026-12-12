@@ -73,7 +73,7 @@ InputFormat input_format(const std::string& path) {
     }
     if (!f.parquet() && f.extension != "csv" && f.extension != "tsv") {
         throw std::runtime_error("Unsupported file format: ." + f.extension +
-                                 ". Provide a CSV/CSV.gz or Parquet file.");
+                                 ". Provide a CSV, TSV, CSV.gz/TSV.gz, CSV.zst/TSV.zst or Parquet file.");
     }
     return f;
 }

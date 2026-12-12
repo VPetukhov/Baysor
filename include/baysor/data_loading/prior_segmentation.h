@@ -22,7 +22,7 @@ bool is_unassigned_prior_value(const std::string& value, const std::string& unas
 
 /// Parse prior segmentation from a column in the molecule file.
 /// The column values are strings or ints; unassigned_label marks unassigned molecules.
-/// Returns 0-based integer labels (0 = unassigned).
+/// Returns 1-based integer labels (0 = unassigned).
 /// Filters segments with fewer than min_molecules_per_segment molecules.
 std::vector<int> encode_prior_labels(
     const std::vector<std::string>& raw_values,
@@ -30,7 +30,7 @@ std::vector<int> encode_prior_labels(
     int min_molecules_per_segment = 0
 );
 
-/// Load prior segmentation from an image file (TIFF/PNG) or MAT file.
+/// Load prior segmentation from a TIFF label mask (the only image format read).
 /// Returns (segment_per_molecule, optional_label_matrix).
 /// Maps molecules to pixels via coordinate rounding.
 /// Filters segments with fewer than min_molecules_per_segment molecules.
