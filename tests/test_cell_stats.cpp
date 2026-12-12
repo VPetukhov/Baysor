@@ -4,7 +4,7 @@
 // molecules and indexed the per-molecule arrays out of bounds, which no test
 // with a real 2^31-molecule input can reproduce here (the host has 60 GB);
 // these tests check that both instantiations agree and that the wide one is
-// linked, and tools/check_narrowing.py is the gate for the arithmetic.
+// linked.
 
 #include <gtest/gtest.h>
 
