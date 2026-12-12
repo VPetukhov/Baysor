@@ -6,13 +6,13 @@
 // Nothing in the pipeline has spatial locality in memory when the molecules
 // keep the row order of the input: Atera stores each 2 mm tile sorted by gene,
 // so a molecule and its Delaunay neighbours are often millions of rows apart,
-// and every stage (confidence, graph, both E-steps, NCV colours, polygons)
-// pays random access for it. Processing the molecules in Morton order of a
-// grid of x/y cells makes the neighbours close in memory and roughly halves
-// the CPU time on such inputs; the result changes like it does for any other
-// row order of the input (the E-step's random streams are keyed by the
-// molecule index), and outputs are restored to the input row order before they
-// are written.
+// and every stage (confidence, graph, both E-steps, NCV colours) pays random
+// access for it. (The polygon stage runs after the order is restored, so it
+// keeps the input order.) Processing the molecules in Morton order of a grid
+// of x/y cells makes the neighbours close in memory and roughly halves the CPU
+// time on such inputs; the result changes like it does for any other row order
+// of the input (the E-step's random streams are keyed by the molecule index),
+// and outputs are restored to the input row order before they are written.
 //
 // The permutation is a pure function of the loaded molecules (bounding box,
 // count, coordinates) and of nothing else: it does not depend on the thread
@@ -20,9 +20,7 @@
 // same order.
 //
 // Memory: the order costs one index per molecule (4 B for the narrow molecule
-// IDs, 8 B for the wide ones). It is built at load time, where one extra
-// 16-byte key per molecule stays well below the run's peak (~232 B per
-// molecule in the segmentation).
+// IDs, 8 B for the wide ones) and one 8-byte Morton key, built at load time.
 
 #include <cstdint>
 #include <stdexcept>
