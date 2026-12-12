@@ -37,7 +37,6 @@ baysor::Component<2> make_component(
     baysor::Component<2> comp(pos_params, comp_params, std::nullopt, guid);
     comp.prior_probability = 1.0;
     comp.n_samples = n_samples;
-    comp.confidence = 1.0;
     return comp;
 }
 

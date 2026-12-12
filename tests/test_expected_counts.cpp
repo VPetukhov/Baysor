@@ -77,7 +77,6 @@ baysor::BmmData<2> make_overlapping_blobs(int n_per_blob) {
         baysor::Component<2> c(pos, comp, std::nullopt, b + 1);
         c.prior_probability = 1.0;
         c.n_samples = n_per_blob;
-        c.confidence = 1.0;
         data.components.push_back(c);
     }
     const std::vector<double> wt(src.size(), 1.0);

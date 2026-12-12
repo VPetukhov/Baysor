@@ -589,7 +589,7 @@ TEST(ChunksPlanner, PlanIsDeterministicAndHaloFollowsTheRule) {
 // ---------------------------------------------------------------------------
 
 struct Table {
-    std::vector<double> x, y, z, confidence, nuclei;
+    std::vector<double> x, y, z, confidence;
     std::vector<std::string> gene, prior;
     std::vector<std::int64_t> tid;
     std::vector<std::int32_t> cluster;
@@ -617,7 +617,6 @@ Table synthetic_table(bool with_z, bool with_extra, int n = 12000) {
         t.tid.push_back(100000 + i);
         t.confidence.push_back(0.25 + 0.5 * static_cast<double>(rng() % 1000) / 1000.0);
         t.cluster.push_back(static_cast<std::int32_t>(i % 3));
-        t.nuclei.push_back(0.1 * static_cast<double>(i % 7));
     }
     return t;
 }
@@ -627,14 +626,13 @@ std::string write_table(const TempDir& dir, const std::string& name, const Table
     if (!parquet) {
         std::ofstream out(path);
         out << "x,y," << (t.with_z ? "z," : "") << "gene,prior,transcript_id";
-        if (t.with_extra) out << ",confidence,cluster,nuclei_probs";
+        if (t.with_extra) out << ",confidence,cluster";
         out << "\n";
         for (std::size_t i = 0; i < t.x.size(); ++i) {
             out << t.x[i] << "," << t.y[i] << ",";
             if (t.with_z) out << t.z[i] << ",";
             out << t.gene[i] << "," << t.prior[i] << "," << t.tid[i];
-            if (t.with_extra) out << "," << t.confidence[i] << "," << t.cluster[i] << ","
-                                  << t.nuclei[i];
+            if (t.with_extra) out << "," << t.confidence[i] << "," << t.cluster[i];
             out << "\n";
         }
         return path;
@@ -676,7 +674,6 @@ std::string write_table(const TempDir& dir, const std::string& name, const Table
         EXPECT_TRUE(cb.Finish(&ca).ok());
         fields.push_back(arrow::field("cluster", arrow::int32()));
         arrays.push_back(ca);
-        add_f64("nuclei_probs", t.nuclei);
     }
     auto table = arrow::Table::Make(arrow::schema(fields), arrays);
     auto sink = arrow::io::FileOutputStream::Open(path).ValueOrDie();
@@ -706,7 +703,6 @@ MoleculeData restrict_by_rows(const MoleculeData& all, const std::vector<std::in
         if (!all.source_transcript_id.empty()) out.source_transcript_id.push_back(all.source_transcript_id[i]);
         if (!all.confidence.empty()) out.confidence.push_back(all.confidence[i]);
         if (!all.cluster.empty()) out.cluster.push_back(all.cluster[i]);
-        if (!all.nuclei_probs.empty()) out.nuclei_probs.push_back(all.nuclei_probs[i]);
         out.input_row.push_back(all.input_row[i]);
     }
     return out;
@@ -735,8 +731,6 @@ void expect_same_molecules(const MoleculeData& store, const MoleculeData& mono) 
         if (!mono.confidence.empty()) EXPECT_EQ(store.confidence[k], mono.confidence[k]) << i;
         ASSERT_EQ(store.cluster.size(), mono.cluster.size()) << i;
         if (!mono.cluster.empty()) EXPECT_EQ(store.cluster[k], mono.cluster[k]) << i;
-        ASSERT_EQ(store.nuclei_probs.size(), mono.nuclei_probs.size()) << i;
-        if (!mono.nuclei_probs.empty()) EXPECT_EQ(store.nuclei_probs[k], mono.nuclei_probs[k]) << i;
     }
 }
 
@@ -913,7 +907,7 @@ TEST(ChunksPlanner, PlanDoesNotDependOnTheRowOrder) {
     };
     permute(shuffled.x); permute(shuffled.y); permute(shuffled.z);
     permute(shuffled.gene); permute(shuffled.prior); permute(shuffled.tid);
-    permute(shuffled.confidence); permute(shuffled.cluster); permute(shuffled.nuclei);
+    permute(shuffled.confidence); permute(shuffled.cluster);
     const ChunkPlan b = plan_from_table(dir, "b.csv", shuffled);
     EXPECT_EQ(a.map, b.map);
     EXPECT_EQ(a.halo_chunks, b.halo_chunks);

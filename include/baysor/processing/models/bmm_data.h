@@ -30,7 +30,6 @@ struct BmmData {
     std::vector<double> confidence;                 // per-molecule confidence
     std::vector<int> cluster_per_molecule;           // MRF cluster assignment (empty if unused)
     std::vector<int> segment_per_molecule;           // prior segmentation labels (empty if unused)
-    std::vector<double> nuclei_prob_per_molecule;    // nuclei probability (empty if unused)
 
     // --- MRF graph ---
     MoleculeGraph<IdxT> adj_list;
@@ -55,7 +54,6 @@ struct BmmData {
     double prior_seg_confidence = 0.5;
     double cluster_penalty_mult = 0.25;
     bool use_gene_smoothing = true;
-    double min_nuclei_frac = 0.1;
     double mrf_strength = 0.1;
 
     // --- Tracing ---

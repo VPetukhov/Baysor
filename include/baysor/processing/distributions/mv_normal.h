@@ -46,7 +46,6 @@ struct MvNormal {
     template<class IdxT>
     void maximize_indexed(const Eigen::MatrixXd& pos_data, const IdxT* ids,
                           std::int64_t n_points,
-                          const std::vector<double>* center_probs = nullptr,
                           const ShapePrior<N>* shape_prior = nullptr,
                           std::int64_t n_samples = -1);
 };

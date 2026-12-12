@@ -53,7 +53,6 @@ baysor::MoleculeData make_molecules() {
         d.confidence.push_back(0.01 * (i + 1));
         d.cluster.push_back(100 + i);
         d.prior_segmentation.push_back(i % 5);
-        d.nuclei_probs.push_back(0.5 + 0.01 * i);
         d.source_transcript_id.push_back(9000u + static_cast<unsigned>(i));
     }
     return d;
@@ -350,7 +349,6 @@ TEST(MoleculeOrder, MoleculeDataRoundTrip) {
         EXPECT_EQ(d.confidence[j], original.confidence[i]) << j;
         EXPECT_EQ(d.cluster[j], original.cluster[i]) << j;
         EXPECT_EQ(d.prior_segmentation[j], original.prior_segmentation[i]) << j;
-        EXPECT_EQ(d.nuclei_probs[j], original.nuclei_probs[i]) << j;
         EXPECT_EQ(d.source_transcript_id[j], original.source_transcript_id[i]) << j;
     }
     // The gene vocabulary is not per molecule.
@@ -364,7 +362,6 @@ TEST(MoleculeOrder, MoleculeDataRoundTrip) {
     EXPECT_EQ(d.confidence, original.confidence);
     EXPECT_EQ(d.cluster, original.cluster);
     EXPECT_EQ(d.prior_segmentation, original.prior_segmentation);
-    EXPECT_EQ(d.nuclei_probs, original.nuclei_probs);
     EXPECT_EQ(d.source_transcript_id, original.source_transcript_id);
 }
 

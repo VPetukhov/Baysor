@@ -3066,7 +3066,7 @@ static std::int64_t store_record_bytes(const std::string& input, const RunOption
         const bool z = has_z && !opts.molecules.force_2d;
         bool prior = opts.prior.type == PriorInputType::Column &&
                      !opts.prior.column_name.empty();
-        bool transcript = false, confidence = false, cluster = false, nuclei_probs = false;
+        bool transcript = false, confidence = false, cluster = false;
         if (is_atera_transcripts(input)) {
             transcript = true;
         } else {
@@ -3081,13 +3081,11 @@ static std::int64_t store_record_bytes(const std::string& input, const RunOption
             }
             confidence = find("confidence") != nullptr;
             cluster = find("cluster") != nullptr;
-            nuclei_probs = find("nuclei_probs") != nullptr;
         }
         std::int64_t n = 16 + (z ? 8 : 0) + 4 + (prior ? 4 : 0) + 8 + 1;
         if (transcript) n += 8;
         if (confidence) n += 8;
         if (cluster) n += 4;
-        if (nuclei_probs) n += 8;
         return n;
     } catch (const std::exception&) {
         return 72;

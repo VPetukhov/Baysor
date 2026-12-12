@@ -1,31 +1,15 @@
 #include "baysor/processing/models/component.h"
 
-#include <algorithm>
-#include <cmath>
 #include <limits>
 #include <stdexcept>
-#include <vector>
 
 namespace baysor {
-
-static double quantile_vec(std::vector<double> v, double p) {
-    if (v.empty()) return 0.0;
-    std::sort(v.begin(), v.end());
-    double idx = p * (v.size() - 1);
-    int lo = static_cast<int>(std::floor(idx));
-    int hi = static_cast<int>(std::ceil(idx));
-    if (lo == hi) return v[lo];
-    double frac = idx - lo;
-    return v[lo] * (1.0 - frac) + v[hi] * frac;
-}
 
 template<int N>
 template<class IdxT>
 void Component<N>::maximize_indexed(const Eigen::MatrixXd& pos_data,
                                     const std::vector<int>& gene_ids,
                                     const IdxT* mol_ids, std::int64_t n_points,
-                                    const std::vector<double>* nuclei_probs,
-                                    double min_nuclei_frac,
                                     bool freeze_position,
                                     bool freeze_composition) {
     // Per-component molecule counts are 32-bit (n_samples, the per-segment
@@ -46,17 +30,7 @@ void Component<N>::maximize_indexed(const Eigen::MatrixXd& pos_data,
 
     if (!freeze_position) {
         const ShapePrior<N>* prior_ptr = shape_prior.has_value() ? &shape_prior.value() : nullptr;
-        position_params.maximize_indexed(pos_data, mol_ids, n_points,
-                                         nuclei_probs, prior_ptr, n_samples);
-    }
-
-    if (nuclei_probs != nullptr && n_points > 1) {
-        std::vector<double> probs;
-        probs.reserve(static_cast<std::size_t>(n_points));
-        for (std::int64_t i = 0; i < n_points; ++i) {
-            probs.push_back((*nuclei_probs)[static_cast<std::size_t>(mol_ids[i])]);
-        }
-        confidence = quantile_vec(std::move(probs), 1.0 - min_nuclei_frac);
+        position_params.maximize_indexed(pos_data, mol_ids, n_points, prior_ptr, n_samples);
     }
 }
 
@@ -64,15 +38,15 @@ template struct Component<2>;
 template struct Component<3>;
 template void Component<2>::maximize_indexed<std::int32_t>(
     const Eigen::MatrixXd&, const std::vector<int>&, const std::int32_t*, std::int64_t,
-    const std::vector<double>*, double, bool, bool);
+    bool, bool);
 template void Component<3>::maximize_indexed<std::int32_t>(
     const Eigen::MatrixXd&, const std::vector<int>&, const std::int32_t*, std::int64_t,
-    const std::vector<double>*, double, bool, bool);
+    bool, bool);
 template void Component<2>::maximize_indexed<std::int64_t>(
     const Eigen::MatrixXd&, const std::vector<int>&, const std::int64_t*, std::int64_t,
-    const std::vector<double>*, double, bool, bool);
+    bool, bool);
 template void Component<3>::maximize_indexed<std::int64_t>(
     const Eigen::MatrixXd&, const std::vector<int>&, const std::int64_t*, std::int64_t,
-    const std::vector<double>*, double, bool, bool);
+    bool, bool);
 
 } // namespace baysor

@@ -402,7 +402,6 @@ void write_bmm_state(CompressedWriter& w, const BmmData<N, IdxT>& d) {
         w.pod(cp.total_genes);
         w.pod(c.n_samples);
         w.pod(c.prior_probability);
-        w.pod(c.confidence);
         w.pod(c.guid);
         const std::uint8_t has_sp = c.shape_prior.has_value() ? 1 : 0;
         w.pod(has_sp);
@@ -462,7 +461,6 @@ void read_bmm_state(CompressedReader& r, BmmData<N, IdxT>& d) {
         r.pod(cp.total_genes);
         r.pod(c.n_samples);
         r.pod(c.prior_probability);
-        r.pod(c.confidence);
         r.pod(c.guid);
         if (r.pod<std::uint8_t>()) {
             ShapePrior<N> sp;
@@ -504,7 +502,6 @@ std::uint64_t molecule_data_fingerprint(const MoleculeData& data) {
     h.update(&n_names, sizeof(n_names));
     for (const auto& g : data.gene_names) h.update_string(g);
     h.update_vector(data.prior_segmentation);
-    h.update_vector(data.nuclei_probs);
     h.update_vector(data.cluster);
     h.update_vector(data.source_transcript_id);
     return h.digest();

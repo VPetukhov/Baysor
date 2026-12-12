@@ -642,7 +642,6 @@ struct ParquetSurvey {
         bool transcript_id = false;
         bool confidence = false;
         bool cluster = false;
-        bool nuclei_probs = false;
     } optional;
 };
 
@@ -692,7 +691,7 @@ bool row_passes_static_filters(
 }
 
 /// The input columns of a reader.
-enum Role { kX, kY, kZ, kGene, kQv, kPrior, kPriorFov, kTranscriptId, kConfidence, kCluster, kNucleiProbs, kRoles };
+enum Role { kX, kY, kZ, kGene, kQv, kPrior, kPriorFov, kTranscriptId, kConfidence, kCluster, kRoles };
 
 /// The columns a reader decodes, by role (an empty name is not decoded).
 /// Batches are looked up by name, so the decoded order does not matter.
@@ -820,12 +819,10 @@ ParquetSurvey survey_parquet(
     };
     if (text_column("transcript_id")) p.add(kTranscriptId, schema, "transcript_id");
     if (text_column("cluster")) p.add(kCluster, schema, "cluster");
-    if (text_column("nuclei_probs")) p.add(kNucleiProbs, schema, "nuclei_probs");
     ParquetSurvey::OptionalColumns optional;
     optional.transcript_id = has_column(schema, "transcript_id");
     optional.confidence = p.has(kConfidence);
     optional.cluster = has_column(schema, "cluster");
-    optional.nuclei_probs = has_column(schema, "nuclei_probs");
 
     auto batch_reader = p.read(*reader, schema);
     std::unordered_map<std::string, int64_t> gene_counts;
@@ -841,7 +838,6 @@ ParquetSurvey survey_parquet(
         check(optional.transcript_id, "transcript_id", kTranscriptId);
         check(optional.confidence, "confidence", kConfidence);
         check(optional.cluster, "cluster", kCluster);
-        check(optional.nuclei_probs, "nuclei_probs", kNucleiProbs);
         // Once a text confidence column is known to be ignored, its problems are
         // dropped at the end of this pass; do not collect more of them.
         const RowViews views(*batch, p, optional.confidence);
@@ -984,10 +980,6 @@ void compact_molecules(MoleculeData& data,
                 data.prior_segmentation[static_cast<std::size_t>(kept)] =
                     data.prior_segmentation[static_cast<std::size_t>(i)];
             }
-            if (!data.nuclei_probs.empty()) {
-                data.nuclei_probs[static_cast<std::size_t>(kept)] =
-                    data.nuclei_probs[static_cast<std::size_t>(i)];
-            }
             if (!data.source_transcript_id.empty()) {
                 data.source_transcript_id[static_cast<std::size_t>(kept)] =
                     data.source_transcript_id[static_cast<std::size_t>(i)];
@@ -1005,7 +997,7 @@ void compact_molecules(MoleculeData& data,
     };
     shrink(data.x); shrink(data.y); shrink(data.z);
     shrink(data.confidence); shrink(data.cluster); shrink(data.prior_segmentation);
-    shrink(data.nuclei_probs); shrink(data.source_transcript_id);
+    shrink(data.source_transcript_id);
     shrink(data.input_row);
     shrink(data.gene);
 }
@@ -1172,7 +1164,6 @@ Projection scan_projection(const std::shared_ptr<arrow::Schema>& schema, const M
     if (columns.transcript_id) p.add(kTranscriptId, schema, "transcript_id", true);
     if (columns.confidence) p.add(kConfidence, schema, "confidence", true);
     if (columns.cluster) p.add(kCluster, schema, "cluster", true);
-    if (columns.nuclei_probs) p.add(kNucleiProbs, schema, "nuclei_probs", true);
     return p;
 }
 
@@ -1188,7 +1179,6 @@ void scan_batch(
     const RowViews views(batch, p, true);
     NumericArrayView transcript_id_view(p.column(batch, kTranscriptId));
     NumericArrayView cluster_view(p.column(batch, kCluster));
-    NumericArrayView nuclei_probs_view(p.column(batch, kNucleiProbs));
     StringArrayView prior_fov_view(p.column(batch, kPriorFov));
     const bool has_z = p.has(kZ);
     const bool has_qv = p.has(kQv);
@@ -1201,7 +1191,6 @@ void scan_batch(
     row.has_transcript_id = p.has(kTranscriptId);
     row.has_confidence = p.has(kConfidence);
     row.has_cluster = p.has(kCluster);
-    row.has_nuclei_probs = p.has(kNucleiProbs);
     for (int64_t i = 0; i < batch.num_rows(); ++i) {
         const std::int64_t input_row = first_row + i;
         double x = views.x.value(i);
@@ -1231,7 +1220,6 @@ void scan_batch(
         }
         if (row.has_confidence) row.confidence = views.confidence.value(i);
         if (row.has_cluster) row.cluster = static_cast<int>(std::llround(cluster_view.value(i)));
-        if (row.has_nuclei_probs) row.nuclei_probs = nuclei_probs_view.value(i);
         callback(row);
     }
 }
@@ -1253,7 +1241,7 @@ std::shared_ptr<arrow::RecordBatchReader> make_csv_stream(
     const bool has_prior = columns.prior && !columns.prior_column.empty();
     const bool has_fov = has_prior && !columns.prior_fov_column.empty();
     const bool has_tid = columns.transcript_id;
-    const bool has_extra = columns.confidence || columns.cluster || columns.nuclei_probs;
+    const bool has_extra = columns.confidence || columns.cluster;
     for (int drop = 0; drop < 32; ++drop) {
         std::vector<std::string> cols = {opts.x_col, opts.y_col};
         if (has_z && !(drop & 1)) cols.push_back(opts.z_col);
@@ -1267,7 +1255,6 @@ std::shared_ptr<arrow::RecordBatchReader> make_csv_stream(
         if (has_extra && !(drop & 16)) {
             if (columns.confidence) cols.push_back("confidence");
             if (columns.cluster) cols.push_back("cluster");
-            if (columns.nuclei_probs) cols.push_back("nuclei_probs");
         }
         attempts.push_back(std::move(cols));
         // Once no optional group is left to drop, the rest are duplicates.
@@ -1542,7 +1529,6 @@ MoleculeData load_molecules(
         const bool use_transcript_ids = use(kTranscriptId, "transcript_id", survey.optional.transcript_id);
         const bool use_confidence = use(kConfidence, "confidence", survey.optional.confidence);
         const bool use_cluster = use(kCluster, "cluster", survey.optional.cluster);
-        const bool use_nuclei = use(kNucleiProbs, "nuclei_probs", survey.optional.nuclei_probs);
         const bool has_z = p.has(kZ);
         auto batch_reader = p.read(*reader, schema);
 
@@ -1553,7 +1539,6 @@ MoleculeData load_molecules(
         if (use_transcript_ids) data.source_transcript_id.resize(survey.kept_rows);
         if (use_confidence) data.confidence.resize(survey.kept_rows);
         if (use_cluster) data.cluster.resize(survey.kept_rows);
-        if (use_nuclei) data.nuclei_probs.resize(survey.kept_rows);
         if (opts.record_input_rows) data.input_row.resize(survey.kept_rows);
 
         std::vector<std::string> prior_raw;
@@ -1571,7 +1556,6 @@ MoleculeData load_molecules(
             const StringArrayView& gene_view = views.gene;
             NumericArrayView transcript_id_view(p.column(*batch, kTranscriptId));
             NumericArrayView cluster_view(p.column(*batch, kCluster));
-            NumericArrayView nuclei_probs_view(p.column(*batch, kNucleiProbs));
             StringArrayView prior_fov_view(p.column(*batch, kPriorFov));
 
             std::vector<int> dict_to_gene_id;
@@ -1621,9 +1605,6 @@ MoleculeData load_molecules(
                     data.cluster[out_idx] =
                         static_cast<int>(std::llround(cluster_view.value(i)));
                 }
-                if (use_nuclei) {
-                    data.nuclei_probs[out_idx] = nuclei_probs_view.value(i);
-                }
                 ++out_idx;
             }
         }
@@ -1635,7 +1616,6 @@ MoleculeData load_molecules(
         if (!data.source_transcript_id.empty()) data.source_transcript_id.resize(out_idx);
         if (!data.confidence.empty()) data.confidence.resize(out_idx);
         if (!data.cluster.empty()) data.cluster.resize(out_idx);
-        if (!data.nuclei_probs.empty()) data.nuclei_probs.resize(out_idx);
         if (!data.input_row.empty()) data.input_row.resize(out_idx);
 
         drop_constant_z(data.z);
@@ -1675,7 +1655,6 @@ MoleculeData load_molecules(
     };
     bool has_confidence = optional_column("confidence");
     bool has_cluster = optional_column("cluster");
-    bool has_nuclei = optional_column("nuclei_probs");
     bool has_ids = false;
     for (const auto& c : columns) {
         if (c.name == "transcript_id") {
@@ -1699,7 +1678,6 @@ MoleculeData load_molecules(
     if (has_ids) project("transcript_id", true);
     if (has_confidence) project("confidence", true);
     if (has_cluster) project("cluster", true);
-    if (has_nuclei) project("nuclei_probs", true);
     if (load_prior_column && !prior_opts.fov_column.empty()) project(prior_opts.fov_column);
     auto read = arrow::csv::ReadOptions::Defaults();
     read.use_threads = false; // no unbounded readahead, independent of file size
@@ -1735,11 +1713,9 @@ MoleculeData load_molecules(
         keep_numeric_column("transcript_id", has_ids);
         keep_numeric_column("confidence", has_confidence);
         keep_numeric_column("cluster", has_cluster);
-        keep_numeric_column("nuclei_probs", has_nuclei);
         if (!has_ids) data.source_transcript_id.clear();
         if (!has_confidence) data.confidence.clear();
         if (!has_cluster) data.cluster.clear();
-        if (!has_nuclei) data.nuclei_probs.clear();
         auto column = [&](const std::string& name, bool enabled) {
             return enabled ? batch->GetColumnByName(name) : nullptr;
         };
@@ -1754,7 +1730,6 @@ MoleculeData load_molecules(
         StringArrayView fov_view(column(prior_opts.fov_column, load_prior_column && !prior_opts.fov_column.empty()));
         NumericArrayView ids_view(column("transcript_id", has_ids));
         NumericArrayView cluster_view(column("cluster", has_cluster));
-        NumericArrayView nuclei_view(column("nuclei_probs", has_nuclei));
         for (int64_t i = 0; i < batch->num_rows(); ++i) {
             const int64_t row = ++validator.total_rows;
             RowValues v;
@@ -1787,7 +1762,6 @@ MoleculeData load_molecules(
             if (has_ids) data.source_transcript_id.push_back(static_cast<std::uint64_t>(std::llround(ids_view.value_or_nan(i))));
             if (has_confidence) data.confidence.push_back(v.confidence);
             if (has_cluster) data.cluster.push_back(static_cast<int>(std::round(cluster_view.value_or_nan(i))));
-            if (has_nuclei) data.nuclei_probs.push_back(nuclei_view.value_or_nan(i));
             if (load_prior_column) prior_raw.push_back(std::move(prior));
         }
     }

@@ -30,12 +30,11 @@ internally and is not gzipped.
 | `transcript_id` | no | Numeric transcript ID, preserved in legacy output for Xenium Ranger. A non-numeric `transcript_id` column (MERSCOPE stores the gene's transcript there) is ignored. |
 | `cluster` | no | Numeric molecule cluster labels, used as the molecule clusters (cluster penalty and the per-cell `cluster` statistic) when Baysor does not compute its own clustering. A column that holds text is ignored. |
 | `confidence` | no | Numeric molecule confidence, read when present; the CLI recalculates the confidence used for segmentation. A column that holds text is ignored. |
-| `nuclei_probs` | no | Numeric per-molecule probability of being in a nucleus, used as the nuclei prior of the segmentation. A column that holds text is ignored. |
 | A prior-label column | no | Existing cell assignments, selected with `:column_name`. |
 
 These are the only columns Baysor reads: any other column of the table is
-left alone, whatever it contains. `cluster`, `confidence`, `nuclei_probs` and
-`transcript_id` are read automatically when present, and a column that holds
+left alone, whatever it contains. `cluster`, `confidence` and `transcript_id`
+are read automatically when present, and a column that holds
 text in any row is ignored whole (with one log line naming it), exactly as if
 it were absent. A value counts as a number only when it parses completely, so
 `12ab` makes the column text. The decision covers every input row, including

@@ -67,7 +67,7 @@ UNIVERSAL_OPTIONS = {"--help", "--version"}
 KNOWN_IDENTIFIERS = {
     # input / output column names
     "transcript_id", "cell_id", "label_id", "vertex_x", "vertex_y",
-    "feature_name", "x_location", "y_location", "z_location", "nuclei_probs",
+    "feature_name", "x_location", "y_location", "z_location",
     "is_noise", "ncv_color", "assignment_confidence", "max_cluster_frac",
     "avg_confidence", "avg_assignment_confidence", "n_transcripts",
     "n_vertices",
@@ -89,7 +89,7 @@ KNOWN_IDENTIFIERS = {
     "split_rounds", "shared_parameters", "halo_um", "margin_bins", "n_chunks",
     "labels_rle", "local_id", "core_rows", "halo_rows", "scratch_bytes",
     "record_bytes", "has_z_column", "is_3d", "gene_counts", "n_prior_labels",
-    "n_input_rows", "stored_molecules", "input_rows", "nuclei_probs",
+    "n_input_rows", "stored_molecules", "input_rows",
     # vendor column, manifest and file names of the platform presets (platforms.md)
     "x_global_px", "y_global_px", "x_global_mm", "y_global_mm",
     "global_x", "global_y", "global_z", "global_z_um", "z_um", "analysis_sw_version", "xenium_ranger",

@@ -54,15 +54,15 @@ TEST(StreamingCsv, BatchBoundaryValidationProjectionAndPriorOrdering) {
     // The invalid coordinate and exponent are beyond the 8 MiB batch boundary.
     // An unused text column must not be materialised past the current batch.
     std::ofstream f(tmp.file("t.csv"));
-    f << "x,y,z,gene,qv,cell,fov,confidence,cluster,nuclei_probs,unused\n";
-    for (int i = 0; i < 130000; ++i) f << "999,999,0,A,30,0,1,1,1,0.3," << std::string(65, 'x') << '\n';
-    f << "bad,0,0,A,30,0,1,1,1,0.3,x\n";
-    f << "1e+01,0,1,A,30,10,2,0.7,2,0.4,x\n";
-    f << "11,0,2,A,10,10,2,0.7,2,0.4,x\n"; // QV rejection
-    f << "12,0,3,Blank-1,30,2,2,0.7,2,0.4,x\n";
-    f << "13,0,4,Blank-1,30,10,2,0.7,2,0.4,x\n";
-    f << "14,0,5,Rare,30,10,2,0.7,2,0.4,x\n";
-    f << "15,0,6,A,30,10,2,0.7,2,0.4,x\n";
+    f << "x,y,z,gene,qv,cell,fov,confidence,cluster,unused\n";
+    for (int i = 0; i < 130000; ++i) f << "999,999,0,A,30,0,1,1,0.3," << std::string(65, 'x') << '\n';
+    f << "bad,0,0,A,30,0,1,1,0.3,x\n";
+    f << "1e+01,0,1,A,30,10,2,0.7,2,x\n";
+    f << "11,0,2,A,10,10,2,0.7,2,x\n"; // QV rejection
+    f << "12,0,3,Blank-1,30,2,2,0.7,2,x\n";
+    f << "13,0,4,Blank-1,30,10,2,0.7,2,x\n";
+    f << "14,0,5,Rare,30,10,2,0.7,2,x\n";
+    f << "15,0,6,A,30,10,2,0.7,2,x\n";
     f.close();
     baysor::MoleculeInputOptions m;
     m.x_max = 20; m.min_qv = 20; m.exclude_genes = "Blank-*"; m.min_molecules_per_gene = 2;
@@ -76,7 +76,6 @@ TEST(StreamingCsv, BatchBoundaryValidationProjectionAndPriorOrdering) {
     EXPECT_EQ(d.prior_segmentation, (std::vector<int>{1, 1})); // sorted "2_10" before "2_2"
     EXPECT_EQ(d.cluster, (std::vector<int>{2, 2}));
     EXPECT_EQ(d.confidence, (std::vector<double>{0.7, 0.7}));
-    EXPECT_EQ(d.nuclei_probs, (std::vector<double>{0.4, 0.4}));
 }
 
 TEST(StreamingCsv, GeneFilteringKeepsLegacyZCollapseOrder) {

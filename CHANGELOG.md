@@ -827,10 +827,10 @@ already drew every molecule, and their reports are unchanged.
   that switch from integer to exponent notation, as in CosMx WTx exports.
 - Non-numeric `transcript_id` columns, such as MERSCOPE's gene-transcript
   names, no longer stop the run and are not mistaken for molecule IDs in
-  `segmentation.csv` (#189). Likewise, a `cluster`, `confidence` or
-  `nuclei_probs` column that holds text is ignored with a log message,
-  instead of stopping the run (Parquet) or being read as missing values
-  (CSV); `qv` is read only with `--min-qv`. Other columns are not read.
+  `segmentation.csv` (#189). Likewise, a `cluster` or `confidence` column
+  that holds text is ignored with a log message, instead of stopping the run
+  (Parquet) or being read as missing values (CSV); `qv` is read only with
+  `--min-qv`. Other columns are not read.
 - Full disks and exceeded quotas are detected when writing outputs. Files
   are written under temporary names and renamed only when complete, instead
   of reporting success with truncated files.
@@ -839,6 +839,11 @@ already drew every molecule, and their reports are unchanged.
 
 ### Removed
 
+- The `nuclei_probs` input column is no longer read. It was a per-molecule
+  probability of being in a nucleus that weighted the cell-centre estimate and
+  set each cell's confidence; a table that has it is now segmented and
+  reported as if the column were not there, and the column is left alone like
+  any other unknown column. Inputs without the column are unaffected.
 - `--tol` and `[segmentation] tol`, with no exact replacement for the old
   stopping rule. The flag errors with a migration hint; the config key errors
   and suggests `iters = "auto"`.

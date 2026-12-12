@@ -67,7 +67,6 @@ BmmData<2> cov2_make_disconnected_data() {
     data.prior_seg_confidence = 0.2;
     data.cluster_penalty_mult = 0.25;
     data.use_gene_smoothing = true;
-    data.min_nuclei_frac = 0.1;
     data.mrf_strength = 0.1;
     return data;
 }
@@ -171,7 +170,6 @@ BmmData<3> cov2_make_3d_data() {
     data.prior_seg_confidence = 0.3;
     data.cluster_penalty_mult = 0.25;
     data.use_gene_smoothing = true;
-    data.min_nuclei_frac = 0.1;
     data.mrf_strength = 0.1;
     data.segment_per_molecule = {1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2};
     data.n_molecules_per_segment = {8, 4};

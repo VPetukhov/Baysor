@@ -450,8 +450,8 @@ core/halo row counts. Each `chunk-<id>.mol` starts with a 128-byte header
 counts, the input's row count) followed by fixed-size records in input row
 order: `x, y` (and `z` when the input has it) as doubles, the global gene id,
 the prior label, the input row, the core/halo flag and, when present, the
-transcript id, confidence, cluster and nuclei probabilities. The files are not
-compressed: the store is scratch, and the later steps read it sequentially.
+transcript id, confidence and cluster. The files are not compressed: the store
+is scratch, and the later steps read it sequentially.
 
 The fits of a [chunked piece](resources.md#chunks) add, next to them:
 

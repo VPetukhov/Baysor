@@ -464,7 +464,6 @@ BmmData<N, IdxT> initialize_bmm_data(
                                     ? std::vector<double>(static_cast<std::size_t>(n_mols), 0.95)
                                     : mol_data.confidence;
     bm_data.cluster_per_molecule = mol_data.cluster;
-    bm_data.nuclei_prob_per_molecule = mol_data.nuclei_probs;
 
     bm_data.adj_list   = std::move(adj_list);
     bm_data.components = std::move(components);
@@ -477,7 +476,6 @@ BmmData<N, IdxT> initialize_bmm_data(
     bm_data.prior_seg_confidence = prior_seg_confidence;
     bm_data.mrf_strength         = 0.1;
     bm_data.use_gene_smoothing   = true;
-    bm_data.min_nuclei_frac      = 0.1;
     bm_data.cluster_penalty_mult = 0.25;
 
     // Prior segmentation
