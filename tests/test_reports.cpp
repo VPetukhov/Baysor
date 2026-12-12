@@ -1282,6 +1282,25 @@ TEST(Reports, GeneManifoldFallbackUsesClusterShareNotRawCounts) {
     EXPECT_NE(ds.find("\"kn\":2"), std::string::npos);
 }
 
+TEST(Reports, IterationsRowAndConvergenceChartsCountIterations) {
+    // The cell-count trace holds the state before the first iteration and one
+    // entry per iteration: 31 entries are 30 iterations, plotted at x = 0..30.
+    Synthetic s = make_synthetic();
+    s.trace.clear();
+    for (int it = 0; it <= 30; ++it) s.trace.push_back({{15, 300 - it}, {30, 50 + it / 3}});
+    const auto out = baysor::generate_reports(run_inputs(s), true);
+    const std::string stats = report_tab(out.html, "tab-stats");
+    // The merged Summary sits above the tabs.
+    EXPECT_NE(out.html.find("<td>Iterations</td><td>30;"), std::string::npos);
+    EXPECT_EQ(out.html.find("<td>Iterations</td><td>31"), std::string::npos);
+    // Both thresholds have a point in every entry, so the chart payload shares
+    // one x list, which starts at the initial state (0) and ends at iteration 30.
+    EXPECT_NE(stats.find("&quot;x&quot;:[0,1,2,3,"), std::string::npos);
+    EXPECT_NE(stats.find("&quot;x1&quot;:30"), std::string::npos);
+    // The trace's own layout: the drift window is the last 10% (at least 3).
+    EXPECT_NE(out.html.find("cell count change over the last 3 iterations"), std::string::npos);
+}
+
 TEST(Reports, ConvergenceChartUsesTheQuantileShareAndStopWindow) {
     const Synthetic s = make_synthetic();
     auto in = run_inputs(s);
