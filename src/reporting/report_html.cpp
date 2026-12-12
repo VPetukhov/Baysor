@@ -311,7 +311,7 @@ function applyCtl(ctl){
   ctl.querySelectorAll('input').forEach(function(inp){
     scopes.forEach(function(sc){
       if(inp.type==='radio'&&inp.checked){
-        sc.querySelectorAll('[data-g="'+inp.dataset.g+'"]').forEach(function(el){ show(el, el.dataset.k.split(' ').indexOf(inp.value)>=0); });
+        sc.querySelectorAll('[data-g="'+inp.dataset.g+'"]').forEach(function(el){ show(el, el.dataset.k===inp.value || (inp.value==='all' && 'all' in el.dataset)); });
         if(inp.dataset.g==='bg'){ var dark=inp.value!=='none', comp=inp.value==='all';
           (sc.matches('.viewer,.layers')?[sc]:[]).concat([].slice.call(sc.querySelectorAll('.viewer,.layers'))).forEach(function(el){ el.classList.toggle('dark',dark); el.classList.toggle('composite',comp); });
           sc.querySelectorAll('.stage').forEach(function(el){ el.classList.toggle('composite',comp); }); }
@@ -819,7 +819,8 @@ std::string inset_layers(const Context& c, const Inset& inset, const std::vector
     for (size_t i = 0; i < stain_uris.size() && i < c.stains.size(); ++i) {
         if (stain_uris[i].empty()) continue;
         s += "<img class=\"stain s" + std::to_string(i % 4) + "\" data-g=\"bg\" data-k=\"" + esc(c.stains[i].spec.name) +
-             " all\" style=\"display:none\" alt=\"\" loading=\"lazy\" decoding=\"async\" data-src=\"" + stain_uris[i] + "\">";
+             "\" data-all=\"1\" style=\"display:none\" alt=\"\" loading=\"lazy\" decoding=\"async\" data-src=\"" +
+             stain_uris[i] + "\">";
     }
     for (size_t i = 0; i < mol_uris.size(); ++i) {
         if (mol_uris[i].empty()) continue;

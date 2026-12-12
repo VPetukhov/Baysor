@@ -263,7 +263,8 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
     for (size_t i = 0; i < c.stains.size(); ++i) {
         OverviewLayer L;
         L.group = "bg";
-        L.key = c.stains[i].spec.name + " all";
+        L.key = c.stains[i].spec.name;  // the radio value; data-all marks the composite member
+        L.extra_attrs = "data-all=\"1\"";
         L.css_class = "stain s" + std::to_string(i % 4);
         L.placement = c.stain_windows[c.stain_overview_window];
         L.uri = jpeg_data_uri(c.stains[i].gray[c.stain_overview_window]);

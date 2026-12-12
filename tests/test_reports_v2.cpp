@@ -1835,17 +1835,21 @@ TEST(Reports, StainLayersAndCoverageWarning) {
     write_tiff(tmp.file("dapi.tif"), ts, [](int p, int x, int y, int) { return ((x / 6 + y / 6) % 2) ? 180 + p : 20; });
     auto in = run_inputs(s);
     // 2 um pixels: the image covers the whole 200 x 150 um field.
-    in.stains = {{"dapi", tmp.file("dapi.tif"), 2.0, 0.0, 0.0}, {"half", tmp.file("dapi.tif"), 1.0, 0.0, 0.0}};
+    // "dapi membrane" exercises a name with a space: the layer key is the name
+    // itself (the radio value) and data-all marks a composite member.
+    in.stains = {{"dapi membrane", tmp.file("dapi.tif"), 2.0, 0.0, 0.0}, {"half", tmp.file("dapi.tif"), 1.0, 0.0, 0.0}};
     const auto out = baysor::generate_reports(in, true);
     for (const std::string* h : {&out.html}) {
-        EXPECT_NE(h->find("img class=\"stain s0\" data-g=\"bg\" data-k=\"dapi all\""), std::string::npos);
+        EXPECT_NE(h->find("img class=\"stain s0\" data-g=\"bg\" data-k=\"dapi membrane\" data-all=\"1\""), std::string::npos);
+        EXPECT_NE(h->find("data-g=\"bg\" value=\"dapi membrane\""), std::string::npos);
+        EXPECT_EQ(h->find("data-k=\"dapi membrane all\""), std::string::npos);
         EXPECT_NE(h->find("data:image/jpeg;base64,"), std::string::npos);
         EXPECT_NE(h->find("value=\"all\""), std::string::npos);
         EXPECT_FALSE(loads_from_network(*h));
     }
     // The second registration covers only a quarter of the data.
     EXPECT_NE(out.html.find("Stain <b>half</b> covers only"), std::string::npos);
-    EXPECT_EQ(out.html.find("Stain <b>dapi</b> covers only"), std::string::npos);
+    EXPECT_EQ(out.html.find("Stain <b>dapi membrane</b> covers only"), std::string::npos);
     EXPECT_GE(out.stain_seconds, 0.0);
 
     in.stains = {{"bad", tmp.file("missing.tif"), 1.0, 0.0, 0.0}};
