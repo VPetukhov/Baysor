@@ -5,8 +5,10 @@
 // The report stage never loads a whole piece. Every chunk leaves a small
 // report summary next to its scratch results (`chunk-<id>.report`): the core
 // molecules of a deterministic sample (all of them for a one-chunk piece),
-// exact counters, and, for a one-chunk piece, the final cells and their
-// polygons. The summaries are merged into the regular ReportInputs of
+// exact counters and, for a one-chunk piece, the final cells. The polygons are
+// not in the summary: the finalisation writes them to the `<store>/final/`
+// outline sidecar, and the summary only records that the sidecar exists. The
+// summaries are merged into the regular ReportInputs of
 // reports.h, with `molecule_weight` telling the report how many real molecules
 // one sampled row stands for. The convergence traces are per chunk, stored in
 // `chunk-<id>.conv`; the report sums them into the run's trace and documents
@@ -95,7 +97,7 @@ struct ChunkReportSummary {
 
     std::vector<std::string> cell_stat_names; ///< column names of `cells`
     std::vector<ChunkReportCell> cells;       ///< one-chunk pieces only
-    std::vector<ChunkReportPolygon> polygons; ///< the chunk's kept cells
+    std::vector<ChunkReportPolygon> polygons; ///< never filled: the outlines are in `final-<id>.outline`
     QcFlagSummary qc;                         ///< one-chunk pieces only
     bool has_qc = false;
 

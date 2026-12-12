@@ -581,9 +581,9 @@ std::shared_ptr<arrow::Array> utf8_column(const std::shared_ptr<arrow::Array>& a
 }
 
 /// The piece's final molecule table: only the row groups whose x/y statistics
-/// meet one of the drawn windows are read. This is the fast path of the inset
-/// rows; the row groups of a Baysor molecule table are spatially compact
-/// (Morton order), so a 40 um window touches one or two of them.
+/// meet one of the drawn windows are read. The row groups are in input row
+/// order, so a spatially narrow window can touch many of them; the statistics
+/// still let the reader skip the groups outside the window.
 std::size_t read_table_insets(const std::string& path, const std::vector<BBox>& drawn,
                               const ChunkInsetMoleculeOptions& options,
                               InsetWindowAccumulator* acc) {
@@ -1942,8 +1942,9 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
         // The whole-piece gene manifold: the per-gene sums every chunk wrote
         // during its colour projection, added up here. The chunk boundaries
         // do not drop a gene: every core molecule counts in one chunk.
-        // The fast colours draw no NCV manifold (the monolith's fast colours
-        // are a direct gene-coordinate palette); the gene manifold stays.
+        // Only a `full` colour model has the anchor UMAP the manifold needs;
+        // the fast colours are a direct gene-coordinate palette and draw no
+        // manifold, as in a monolith run.
         if (fit.params.ncv && fit.params.ncv->usable() && !fit.params.ncv->fast) {
             const NcvColorModel& model = *fit.params.ncv;
             const int n_comp = model.n_components;

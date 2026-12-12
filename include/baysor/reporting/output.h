@@ -101,9 +101,10 @@ public:
 };
 
 /// The streaming counterparts of the two writers above: the same columns, the
-/// same row order and the same bytes, written block by block. The parquet row
-/// groups are those `save_cell_stat_df_parquet` produces for the same rows
-/// (the writer splits the table into 65536-row record batches).
+/// same row order and the same bytes, written block by block. The row groups
+/// are not the 65,536-row batches of `save_cell_stat_df_parquet`: the parquet
+/// writer takes the batches as they come and makes its own row groups (the
+/// library's default of 1,048,576 rows).
 void save_cell_stats_rows(CellStatsRowSource& rows, const std::vector<std::string>& col_names,
                           OutputStyle style, const std::string& path);
 

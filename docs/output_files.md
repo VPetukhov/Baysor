@@ -542,8 +542,11 @@ with unique cell names; a cell that crosses a seam is one cell, with its
 statistics computed from all of its molecules. The particle counts of a cell's
 `n_transcripts` and its count-matrix row are the molecules of the chunk that
 keeps it. The `run_info.json` of a chunked piece gets a `chunks` block (below).
-Polygon files, `run_info.json` and the log are not byte-identical to a
-monolith run, which has no chunks; the data files are.
+Polygon files, `run_info.json` and the log are never byte-identical to a
+monolith run, which has no chunks. The data files of a piece of one chunk are
+(the piece runs the monolith's output stage); a piece of several chunks
+assembles its data files from the chunk fragments, so their bytes differ from
+a monolith run's too, although the content is the same.
 
 ### `run_info.json` chunks block {#run-info-chunks}
 

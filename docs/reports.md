@@ -264,7 +264,8 @@ dots, an 18 k panel stays compact at the full view, and dots grow when zooming
 in without merging neighbouring genes. This figure lives here, not in QC maps.
 It needs the UMAP of the `full` [NCV colours](#ncv-colours): with the default
 `--ncv-method fast` the section only says that the manifold is available with
-`--ncv-method full`. Chunked pieces always have it (they use `full`).
+`--ncv-method full`. A chunked piece has it with `--ncv-method full` only (the
+chunked pieces use the selected `--ncv-method`, `fast` by default).
 
 ## QC maps
 
@@ -348,7 +349,7 @@ halo instead of the whole piece; the halo is `6 x scale`, and the measured
 difference along chunk borders is in `notes/limited-memory/chunks/
 impl-ncv-fast.md`. The report's [NCV manifold](#ncv-manifold) needs the
 anchor UMAP of `full` and is not drawn for `fast`, as in a monolith run; the
-gene manifold is drawn in both.
+chunked report builds the same manifold only from a `full` colour model.
 
 The two methods show the same tissue structure with different palettes: a
 colour does not mean the same gene composition in `fast` and `full`. On

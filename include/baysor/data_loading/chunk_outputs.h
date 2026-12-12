@@ -19,9 +19,10 @@
 //   expected rows are summed over the versions of a cell, the polygons are
 //   merged.
 //
-// The fragments live in `<store>/final/`: `final-<id>.cells`,
-// `final-<id>.counts`, `final-<id>.expected`, the polygon files and a
-// `final-<id>.json` marker for --resume.
+// The fragments live in `<store>/final/`: `final-<id>.cells`, the polygon
+// fragments `final-<id>.polygons2d.json|parquet` and
+// `final-<id>.polygons3d.json|parquet`, the report's outline sidecar
+// `final-<id>.outline` and a `final-<id>.json` marker for --resume.
 
 #include "baysor/reporting/output.h"
 #include "baysor/reporting/qc_flags.h"
