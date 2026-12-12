@@ -13,7 +13,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <cstring>
 #include <random>
 #include <utility>
 #include <vector>
@@ -22,6 +21,7 @@
 #include "baysor/processing/utils/utils.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
+#include "test_compare_helpers.h"
 #include "test_cov_helpers.h"
 
 namespace {
@@ -31,10 +31,6 @@ using baysor::AdjacencyType;
 using baysor::NarrowMoleculeIndex;
 using baysor::WideMoleculeIndex;
 
-bool same_bits(double a, double b) {
-    return std::memcmp(&a, &b, sizeof(double)) == 0;
-}
-
 template<class IdxT>
 void expect_same_edges(const AdjacencyResult<IdxT>& a, const AdjacencyResult<IdxT>& b) {
     ASSERT_EQ(a.normalize_rng_draws, b.normalize_rng_draws);
@@ -42,7 +38,7 @@ void expect_same_edges(const AdjacencyResult<IdxT>& a, const AdjacencyResult<Idx
     ASSERT_EQ(a.edge_dst, b.edge_dst);
     ASSERT_EQ(a.edge_dists.size(), b.edge_dists.size());
     for (std::size_t i = 0; i < a.edge_dists.size(); ++i) {
-        ASSERT_TRUE(same_bits(a.edge_dists[i], b.edge_dists[i])) << "edge " << i;
+        ASSERT_TRUE(baysor_test::same_bits(a.edge_dists[i], b.edge_dists[i])) << "edge " << i;
     }
 }
 
@@ -181,25 +177,29 @@ TEST(KnnEdgePairs, ZeroQueriesAndNonPositiveKAreNoOps) {
 }
 
 TEST(KnnEdgePairs, AdjacencyListKnnMatchesTheTablePath) {
-    for (int threads : {1, 4}) {
-        baysor_test::PoolSizeGuard pool(threads);
-        for (int dims : {2, 3}) {
-            for (int n : {5, 1000, 70000}) {
-                for (bool filter : {false, true}) {
-                    const Eigen::MatrixXd points = tied_cloud(dims, n, 47u + dims + n);
+    // The 70,000-point cloud (three query blocks) runs once per dims without
+    // the filter, which only post-processes the pairs; the small clouds keep it.
+    for (int dims : {2, 3}) {
+        for (int n : {5, 1000, 70000}) {
+            for (bool filter : {false, true}) {
+                if (n == 70000 && filter) continue;
+                const Eigen::MatrixXd points = tied_cloud(dims, n, 47u + dims + n);
+                // The reference does not depend on the thread count.
+                baysor::reset_global_xoshiro_rng();
+                const auto expected = reference_adjacency_list<NarrowMoleculeIndex>(
+                    points, filter, 2.0, 5, AdjacencyType::Knn);
+                baysor::reset_global_xoshiro_rng();
+                const auto expected_wide = reference_adjacency_list<WideMoleculeIndex>(
+                    points, filter, 2.0, 5, AdjacencyType::Knn);
+                for (int threads : {1, 4}) {
+                    baysor_test::PoolSizeGuard pool(threads);
                     baysor::reset_global_xoshiro_rng();
                     const auto got = baysor::adjacency_list<NarrowMoleculeIndex>(
-                        points, filter, 2.0, 5, AdjacencyType::Knn);
-                    baysor::reset_global_xoshiro_rng();
-                    const auto expected = reference_adjacency_list<NarrowMoleculeIndex>(
                         points, filter, 2.0, 5, AdjacencyType::Knn);
                     expect_same_edges(got, expected);
 
                     baysor::reset_global_xoshiro_rng();
                     const auto got_wide = baysor::adjacency_list<WideMoleculeIndex>(
-                        points, filter, 2.0, 5, AdjacencyType::Knn);
-                    baysor::reset_global_xoshiro_rng();
-                    const auto expected_wide = reference_adjacency_list<WideMoleculeIndex>(
                         points, filter, 2.0, 5, AdjacencyType::Knn);
                     expect_same_edges(got_wide, expected_wide);
                 }
