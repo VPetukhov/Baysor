@@ -767,13 +767,11 @@ static AutoCropResult apply_auto_crop(
     spdlog::info("{}", format_auto_crop(crop));
     if (!crop.cropped) return crop;
 
-    opts.molecules.x_min = crop.x_min;
-    opts.molecules.x_max = crop.x_max;
-    opts.molecules.y_min = crop.y_min;
-    opts.molecules.y_max = crop.y_max;
+    std::tie(opts.molecules.x_min, opts.molecules.x_max,
+             opts.molecules.y_min, opts.molecules.y_max) =
+        std::tuple{crop.x_min, crop.x_max, crop.y_min, crop.y_max};
     if (crop.is_3d) {
-        opts.molecules.z_min = crop.z_min;
-        opts.molecules.z_max = crop.z_max;
+        std::tie(opts.molecules.z_min, opts.molecules.z_max) = std::tuple{crop.z_min, crop.z_max};
     }
     spdlog::info("Auto crop bounds{}: {}", written_to_dump ? " (recorded in the params dump)" : "",
                  auto_crop_bounds_args(crop));
@@ -783,32 +781,20 @@ static AutoCropResult apply_auto_crop(
 /// Coordinate bounds of a parameter dump (the `[molecules]` x_min ... z_max
 /// keys); false unless all six are present and parse.
 static bool read_dump_bounds(const std::string& params_text, MoleculeInputOptions& bounds) {
+    const auto values = parse_section_values(params_text);
     const std::pair<const char*, double*> keys[] = {
         {"x_min", &bounds.x_min}, {"x_max", &bounds.x_max}, {"y_min", &bounds.y_min},
         {"y_max", &bounds.y_max}, {"z_min", &bounds.z_min}, {"z_max", &bounds.z_max}};
-    std::istringstream in(params_text);
-    std::string line, section;
-    int n_found = 0;
-    while (std::getline(in, line)) {
-        if (!line.empty() && line[0] == '[') {
-            section = line.substr(1, line.find(']') - 1);
-            continue;
-        }
-        if (section != "molecules") continue;
-        const auto eq = line.find(" = ");
-        if (eq == std::string::npos) continue;
-        const std::string key = line.substr(0, eq);
-        for (const auto& [name, target] : keys) {
-            if (key != name) continue;
-            try {
-                *target = std::stod(line.substr(eq + 3));
-                ++n_found;
-            } catch (const std::exception&) {
-                return false;
-            }
+    for (const auto& [name, target] : keys) {
+        const auto it = values.find(std::string("molecules.") + name);
+        if (it == values.end()) return false;
+        try {
+            *target = std::stod(it->second);
+        } catch (const std::exception&) {
+            return false;
         }
     }
-    return n_found == 6;
+    return true;
 }
 
 /// `--crop auto[:N]` of `run`: picks the window, or, when resuming, reuses the
@@ -820,16 +806,14 @@ static void apply_run_crop(
     RunOptions& opts,
     const RunCheckpoints& checkpoints
 ) {
-    parse_crop_spec(spec);  // a malformed value is an error also when resuming
     const std::string saved = checkpoints.resumable_params();
     MoleculeInputOptions bounds = opts.molecules;
     if (!saved.empty() && read_dump_bounds(saved, bounds)) {
-        opts.molecules.x_min = bounds.x_min;
-        opts.molecules.x_max = bounds.x_max;
-        opts.molecules.y_min = bounds.y_min;
-        opts.molecules.y_max = bounds.y_max;
-        opts.molecules.z_min = bounds.z_min;
-        opts.molecules.z_max = bounds.z_max;
+        std::tie(opts.molecules.x_min, opts.molecules.x_max,
+                 opts.molecules.y_min, opts.molecules.y_max,
+                 opts.molecules.z_min, opts.molecules.z_max) =
+            std::tuple{bounds.x_min, bounds.x_max, bounds.y_min, bounds.y_max,
+                       bounds.z_min, bounds.z_max};
         spdlog::info("--crop {}: resuming, so the window is not chosen again; using the bounds of "
                      "the checkpoint: x [{}, {}], y [{}, {}], z [{}, {}]", spec,
                      bounds.x_min, bounds.x_max, bounds.y_min, bounds.y_max, bounds.z_min, bounds.z_max);

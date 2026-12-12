@@ -275,6 +275,23 @@ void fill_and_check_plotting_options(PlottingOptions& opts, int min_molecules_pe
     }
 }
 
+std::map<std::string, std::string> parse_section_values(const std::string& text) {
+    std::map<std::string, std::string> out;
+    std::istringstream in(text);
+    std::string line, section;
+    while (std::getline(in, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        if (line[0] == '[') {
+            section = line.substr(1, line.find(']') - 1);
+            continue;
+        }
+        const auto eq = line.find(" = ");
+        if (eq == std::string::npos) continue;
+        out[(section.empty() ? "" : section + ".") + line.substr(0, eq)] = line.substr(eq + 3);
+    }
+    return out;
+}
+
 // ============================================================================
 // Minimal TOML parser — handles the flat [section] key = value format Baysor uses.
 // No dependency on toml++; the config format is simple enough.

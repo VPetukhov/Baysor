@@ -3,6 +3,7 @@
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/bmm_algorithm/tracing.h"
 #include "baysor/utils/general.h"
+#include "baysor/utils/options.h"
 #include "baysor/utils/run_control.h"
 
 #include <nlohmann/json.hpp>
@@ -14,7 +15,6 @@
 #include <filesystem>
 #include <limits>
 #include <map>
-#include <sstream>
 #include <utility>
 
 namespace baysor {
@@ -124,21 +124,9 @@ CheckpointStage parse_stage(const std::string& s) {
 // `[plotting]` keys (the NCV colour method and the stain images among them)
 // are compared as output-only keys (output_only_param).
 std::map<std::string, std::string> parse_params(const std::string& text) {
-    std::map<std::string, std::string> out;
-    std::istringstream in(text);
-    std::string line, section;
-    while (std::getline(in, line)) {
-        if (line.empty() || line[0] == '#') continue;
-        if (line[0] == '[') {
-            section = line.substr(1, line.find(']') - 1);
-            continue;
-        }
-        const auto eq = line.find(" = ");
-        if (eq == std::string::npos) continue;
-        const std::string key = (section.empty() ? "" : section + ".") + line.substr(0, eq);
-        if (key == "threads" || key == "prior.path") continue;
-        out[key] = line.substr(eq + 3);
-    }
+    auto out = parse_section_values(text);
+    out.erase("threads");
+    out.erase("prior.path");
     return out;
 }
 

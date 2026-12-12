@@ -3,6 +3,7 @@
 #include <cstdint>
 
 #include <functional>
+#include <map>
 #include <string>
 #include <stdexcept>
 #include <limits>
@@ -274,5 +275,10 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
 /// cli_cmd is the full CLI invocation string recorded as a comment.
 void save_params_toml(const RunOptions& opts, const std::string& cli_cmd,
                       const std::string& path);
+
+/// The `[section]` and `key = value` lines of a flat TOML file or of a
+/// parameter dump, as "section.key" -> raw value (a key before any section
+/// header keeps its bare name). Comments and blank lines are skipped.
+std::map<std::string, std::string> parse_section_values(const std::string& text);
 
 } // namespace baysor
