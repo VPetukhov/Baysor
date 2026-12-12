@@ -198,15 +198,10 @@ ClusteringResult cluster_molecules_on_mrf(
         });
     };
 
-    // The E-step reads the neighbours' probabilities of the previous iteration
-    // from a 16-bit copy (level = round(65535 p), cluster index fastest)
-    // instead of a second probability array. Each molecule's record starts
-    // with its confidence (a double, written once), so the E-step reads a
-    // neighbour's confidence and levels from one cache line; the neighbour
-    // weight (edge weight x neighbour confidence) is then computed per visit
-    // instead of being kept in a per-edge mirror of the adjacency list.
-    // Records are 8-byte aligned: 4 slots of confidence, then the levels
-    // padded to a multiple of 4 slots.
+    // The E-step reads the previous probabilities from a 16-bit copy (level =
+    // round(65535 p)), whose per-molecule record starts with the confidence (a
+    // double): a neighbour visit reads one cache line. Records are 8-byte
+    // aligned, the levels padded to a multiple of 4 slots.
     constexpr double copy_levels = std::numeric_limits<std::uint16_t>::max();
     constexpr size_t conf_slots = sizeof(double) / sizeof(std::uint16_t);
     const size_t rec_len = conf_slots + (static_cast<size_t>(n_clusters) + conf_slots - 1) / conf_slots * conf_slots;
