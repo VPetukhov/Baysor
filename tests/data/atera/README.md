@@ -1,9 +1,9 @@
 # Synthetic Atera zarr v2 fixtures
 
-Regenerate with a Python environment containing numpy and numcodecs:
+Regenerate with any Python that has numpy and numcodecs:
 
 ```sh
-/home/vpetukhov/Projects/baysor-workspace/Baysor/.deps/bench/bin/python tests/data/atera/generate.py
+python tests/data/atera/generate.py
 ```
 
 `generate.py` writes every ZIP entry itself (no zarr writer, no vendor data).
@@ -26,7 +26,7 @@ and the unassigned all-ones pair), and gene names as a list.
   `string_names` encodes gene names as a JSON string, and `half_special` holds
   float16 subnormal, signed zero, infinity and NaN.
 - `bad_*`, `missing_chunk` and `zip_deflate` are malformed or unsupported
-  inputs: non-zero fill values, unknown filters/dtypes/orders, truncated data.
+  inputs: non-zero fill values, unknown filters/dtypes, truncated data.
 
 `--sparse PATH` writes a sparse archive whose entries and central directory lie
 beyond 4 GiB for local ZIP64 checks (not checked in).
