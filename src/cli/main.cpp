@@ -1329,13 +1329,13 @@ static int segment_dataset(
         // run recomputes exactly the same one. Empty (identity) for degenerate
         // data.
         set_stage("ordering the molecules");
-        const double cell_size = molecule_order_cell_size(data);
-        std::vector<IdxT> processing_order = spatial_molecule_order<IdxT>(data);
+        MoleculeOrderGrid order_grid;
+        std::vector<IdxT> processing_order = spatial_molecule_order<IdxT>(data, &order_grid);
         if (!processing_order.empty()) {
             permute_molecules(data, processing_order);
             spdlog::info("Processing molecules in spatial (Morton) order: cells of {:.4g} "
                          "coordinate units, about {} molecules per cell.",
-                         cell_size, static_cast<std::int64_t>(kMoleculesPerMortonCell));
+                         order_grid.cell, static_cast<std::int64_t>(kMoleculesPerMortonCell));
         } else {
             spdlog::info("Processing molecules in input order (fewer than 2 molecules, or all "
                          "at one point).");
