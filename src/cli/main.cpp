@@ -1249,12 +1249,10 @@ static int segment_dataset(
     }
 
     if (opts.segmentation.scale <= 0) {
-        if (opts.prior.type != PriorInputType::None) {
-            spdlog::error("Scale could not be determined from the prior segmentation. "
-                          "Set --scale explicitly, or check the prior file and units.");
-        } else {
-            spdlog::error("Either prior_segmentation or --scale must be provided.");
-        }
+        // main rejects a run without both a prior and a scale, so a prior is
+        // the only remaining reason: its scale estimate failed.
+        spdlog::error("Scale could not be determined from the prior segmentation. "
+                      "Set --scale explicitly, or check the prior file and units.");
         return 1;
     }
 
@@ -3369,8 +3367,7 @@ int cmd_preview(
     // Confidence estimation — done once; reuse knn, adj_list, and noise_result
     // everywhere below instead of recomputing them.
     spdlog::info("Estimating noise level...");
-    int nn_id = opts.molecules.confidence_nn_id;
-    if (nn_id <= 0) nn_id = std::max(data.n_genes() / 10, 10);
+    const int nn_id = opts.molecules.confidence_nn_id;
 
     auto pos = data.position_matrix();
 

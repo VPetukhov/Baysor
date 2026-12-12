@@ -228,6 +228,11 @@ void fill_and_check_molecule_input_options(MoleculeInputOptions& opts) {
             "--min-molecules-per-cell on the command line or the config key "
             "'min_molecules_per_cell' under [molecules] (alias [data]).");
     }
+    if (opts.confidence_nn_id < 0) {
+        throw std::runtime_error(
+            "'confidence_nn_id' must not be negative. Set it with the config key "
+            "'confidence_nn_id' under [molecules] (alias [data]).");
+    }
     if (opts.confidence_nn_id == 0) {
         opts.confidence_nn_id = default_param_value("confidence_nn_id",
                                                      opts.min_molecules_per_cell);
