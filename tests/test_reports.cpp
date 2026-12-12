@@ -1877,14 +1877,15 @@ TEST(Reports, StainLayersAndCoverageWarning) {
     write_tiff(tmp.file("dapi.tif"), ts, [](int p, int x, int y, int) { return ((x / 6 + y / 6) % 2) ? 180 + p : 20; });
     auto in = run_inputs(s);
     // 2 um pixels: the image covers the whole 200 x 150 um field.
-    // "dapi membrane" exercises a name with a space: the layer key is the name
-    // itself (the radio value) and data-all marks a composite member.
+    // "dapi membrane" exercises a name with a space: the name is only the label,
+    // the layer key is the stain's position (data-all marks a composite member).
     in.stains = {{"dapi membrane", tmp.file("dapi.tif"), 2.0, 0.0, 0.0}, {"half", tmp.file("dapi.tif"), 1.0, 0.0, 0.0}};
     const auto out = baysor::generate_reports(in, true);
     for (const std::string* h : {&out.html}) {
-        EXPECT_NE(h->find("img class=\"stain s0\" data-g=\"bg\" data-k=\"dapi membrane\" data-all=\"1\""), std::string::npos);
-        EXPECT_NE(h->find("data-g=\"bg\" value=\"dapi membrane\""), std::string::npos);
-        EXPECT_EQ(h->find("data-k=\"dapi membrane all\""), std::string::npos);
+        EXPECT_NE(h->find("img class=\"stain s0\" data-g=\"bg\" data-k=\"s0\" data-all=\"1\""), std::string::npos);
+        EXPECT_NE(h->find("img class=\"stain s1\" data-g=\"bg\" data-k=\"s1\" data-all=\"1\""), std::string::npos);
+        EXPECT_NE(h->find("data-g=\"bg\" value=\"s0\""), std::string::npos);
+        EXPECT_EQ(h->find("data-k=\"dapi membrane\""), std::string::npos);
         EXPECT_NE(h->find("data:image/jpeg;base64,"), std::string::npos);
         EXPECT_NE(h->find("value=\"all\""), std::string::npos);
         EXPECT_FALSE(loads_from_network(*h));
@@ -1898,6 +1899,36 @@ TEST(Reports, StainLayersAndCoverageWarning) {
     EXPECT_THROW(baysor::generate_reports(in, true), std::runtime_error);
     baysor::ReportInputs none;
     EXPECT_THROW(baysor::generate_reports(none, false), std::invalid_argument);
+}
+
+TEST(Reports, StainKeysIgnoreReservedAndDuplicateNames) {
+    // `--image` accepts any stain name, including the fixed radio values `none`
+    // and `all`, and two stains may share one name. The layers and their radio
+    // buttons are keyed by position ("s0", "s1", ...), the names stay labels.
+    TempDir tmp("report_stain_names");
+    const Synthetic s = make_synthetic();
+    TiffSpec ts;
+    ts.width = 100; ts.height = 75;
+    write_tiff(tmp.file("dapi.tif"), ts, [](int, int x, int y, int) { return ((x / 6 + y / 6) % 2) ? 180 : 20; });
+    auto in = run_inputs(s);
+    in.stains = {{"all", tmp.file("dapi.tif"), 2.0, 0.0, 0.0},
+                 {"none", tmp.file("dapi.tif"), 2.0, 0.0, 0.0},
+                 {"none", tmp.file("dapi.tif"), 2.0, 0.0, 0.0}};
+    const auto out = baysor::generate_reports(in, true);
+    const std::string& h = out.html;
+    for (const char* key : {"s0", "s1", "s2"}) {
+        EXPECT_NE(h.find(std::string("data-g=\"bg\" data-k=\"") + key + "\" data-all=\"1\""), std::string::npos) << key;
+        // One radio button per stain in each of the two control bars.
+        EXPECT_EQ(occurrences(h, std::string("data-g=\"bg\" value=\"") + key + "\""), 2u) << key;
+    }
+    // The fixed values stay unique, so each selects only its own layer: `none`
+    // (no stain) and the composite `all`.
+    EXPECT_EQ(occurrences(h, "data-g=\"bg\" value=\"none\""), 2u);
+    EXPECT_EQ(occurrences(h, "data-g=\"bg\" value=\"all\""), 2u);
+    // The names stay the labels of the buttons.
+    EXPECT_NE(h.find("data-g=\"bg\" value=\"s0\"> all</label>"), std::string::npos);
+    EXPECT_NE(h.find("data-g=\"bg\" value=\"s1\"> none</label>"), std::string::npos);
+    EXPECT_NE(h.find("data-g=\"bg\" value=\"s2\"> none</label>"), std::string::npos);
 }
 
 TEST(Reports, SizeIsBoundedByPixelBudgets) {

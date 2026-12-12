@@ -204,6 +204,11 @@ using ::baysor::esc;  ///< svg_charts.h: escape &, <, >, " and ' for HTML / SVG 
 /// against a CSV).
 std::string count_text(long long v);
 
+/// Layer key of the i-th stain ("s0", "s1", ...). The stain's name is only its
+/// label: `--image` accepts any name, so a stain may be called "all" or
+/// "none" (the fixed values of the radio group) and two stains may share one.
+inline std::string stain_key(std::size_t i) { return "s" + std::to_string(i); }
+
 /// Key/value summary table.
 std::string kv_table(const std::vector<std::pair<std::string, std::string>>& rows);
 

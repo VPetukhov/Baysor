@@ -264,7 +264,9 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
     for (size_t i = 0; i < c.stains.size(); ++i) {
         OverviewLayer L;
         L.group = "bg";
-        L.key = c.stains[i].spec.name;  // the radio value; data-all marks the composite member
+        // The radio value is the stain's position, not its name: a stain may be
+        // called "all" or "none", and two stains may share a name.
+        L.key = stain_key(i);  // data-all marks the composite member
         L.extra_attrs = "data-all=\"1\"";
         L.css_class = "stain s" + std::to_string(i % 4);
         L.placement = c.stain_windows[c.stain_overview_window];
@@ -435,9 +437,9 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
         ctl += "<label>opacity <input type=\"range\" data-op=\"mol\" min=\"0\" max=\"100\" value=\"100\" style=\"width:80px\"></label></div>";
         if (!c.stains.empty()) {
             ctl += "<div class=\"grp\"><span>Stain:</span><label><input type=\"radio\" name=\"ov-bg\" data-g=\"bg\" value=\"none\" checked> none</label>";
-            for (const auto& s : c.stains) {
-                ctl += "<label><input type=\"radio\" name=\"ov-bg\" data-g=\"bg\" value=\"" + esc(s.spec.name) + "\"> " +
-                       esc(s.spec.name) + "</label>";
+            for (size_t i = 0; i < c.stains.size(); ++i) {
+                ctl += "<label><input type=\"radio\" name=\"ov-bg\" data-g=\"bg\" value=\"" + stain_key(i) + "\"> " +
+                       esc(c.stains[i].spec.name) + "</label>";
             }
             if (c.stains.size() > 1) ctl += "<label><input type=\"radio\" name=\"ov-bg\" data-g=\"bg\" value=\"all\"> all</label>";
             ctl += "</div>";
