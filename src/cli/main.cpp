@@ -3582,9 +3582,15 @@ int main(int argc, char* argv[]) {
     // the preset is the lowest layer, under the config and the explicit flags.
     std::vector<std::pair<Platform, std::string>> platform_args;
     for (int i = 1; i < argc; ++i) {
-        std::string arg = argv[i];
+        const std::string arg = argv[i];
+        // CLI11 accepts the separate, the attached (`-cFILE`) and the `=`
+        // (`--config=FILE`) form: all three must load the file here.
         if ((arg == "-c" || arg == "--config") && i + 1 < argc) {
             config_path = argv[i + 1];
+        } else if (arg.rfind("--config=", 0) == 0) {
+            config_path = arg.substr(sizeof("--config=") - 1);
+        } else if (arg.rfind("-c", 0) == 0 && arg.size() > 2) {
+            config_path = arg.substr(2);
         }
         for (Platform platform : {Platform::Xenium, Platform::Merscope, Platform::Cosmx, Platform::Atera}) {
             const std::string flag = platform_flag(platform);

@@ -255,6 +255,21 @@ TEST(Cov5Cli, ThreadCountFromOmpNumThreads) {
     unsetenv("OMP_NUM_THREADS");
 }
 
+// `-c FILE`, `-cFILE` and `--config=FILE` all load the config: its thread
+// count reaches the "Using N threads" line of the run.
+TEST(Cov5Cli, ConfigFlagValueFormsLoadTheConfig) {
+    TempDir tmp("cli_config_forms");
+    tmp.write("threads.toml", "threads = 3\n");
+    const std::string toml = (tmp.path / "threads.toml").string();
+    const std::string out = "'" + (tmp.path / "seg").string() + "'";
+    const std::string missing = "'" + (tmp.path / "missing.csv").string() + "'";
+    for (const std::string& flags : {"-c '" + toml + "'", "-c'" + toml + "'", "--config='" + toml + "'"}) {
+        const auto r = run_cli(tmp, "run " + flags + " -s 5 -o " + out + " " + missing);
+        EXPECT_NE(r.exit_code, 0) << flags;  // the input does not exist
+        EXPECT_NE(r.out.find("Using 3 threads"), std::string::npos) << flags << "\n" << r.out << r.err;
+    }
+}
+
 // ============================================================================
 // Invalid invocations: CLI11 parse errors, option validation, input errors
 // and guarded paths of cmd_run / cmd_preview
@@ -286,6 +301,8 @@ TEST(Cov5Cli, InvalidInvocationsFailWithMessage) {
         {"run " + csv + " -m 10 -s 2.5 --cluster-method kmeans", 1, {"cluster_method must be one of"}},
         {"run " + csv + " -m 10", 1, {"Either prior_segmentation or --scale must be provided."}},
         {"run " + csv + " -c '" + dir + "/missing.toml' -m 10 -s 2.5", 1, {"Failed to load config"}},
+        {"run " + csv + " --config='" + dir + "/missing.toml' -m 10 -s 2.5", 1, {"Failed to load config"}},
+        {"run " + csv + " -c'" + dir + "/missing.toml' -m 10 -s 2.5", 1, {"Failed to load config"}},
         // The output directory and its log are created before the input is
         // read, so these cases write into the temporary directory.
         {"run '" + dir + "/nope.csv' -m 10 -s 2.5 -o '" + dir + "/seg_nope'", 1,
