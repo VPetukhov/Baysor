@@ -50,64 +50,69 @@ std::string write_csv_with_bad_x(const TempDir& dir, const std::string& name, in
 // CSV validation
 // ---------------------------------------------------------------------------
 
-TEST(InputValidation, CsvFewBadRowsDroppedWithWarning) {
+/// Input-validation tests share one log capture: the fixture installs the
+/// sink for the test and restores the default logger afterwards.
+class InputValidation : public ::testing::Test {
+protected:
+    std::string log_text() const { return sink_->data(); }
+    void clear_log() { sink_->clear(); }
+
+private:
+    std::shared_ptr<CapturingSink> sink_ = std::make_shared<CapturingSink>();
+    LoggerGuard guard_{sink_};
+};
+
+TEST_F(InputValidation, CsvFewBadRowsDroppedWithWarning) {
     TempDir dir("input_val");
     const auto path = write_csv_with_bad_x(dir, "few.csv", /*n_good=*/20, /*n_bad=*/1, "");
 
-    auto sink = std::make_shared<CapturingSink>();
-    LoggerGuard guard(sink);
     auto data = baysor::load_molecules(path, baysor::MoleculeInputOptions{});
-    const std::string log = sink->data();
+    const std::string log = log_text();
 
     EXPECT_EQ(data.n_molecules(), 20);
     EXPECT_NE(log.find("Dropped 1 invalid rows out of 21"), std::string::npos) << log;
     EXPECT_NE(log.find("x: 1 null (row 21)"), std::string::npos) << log;
 }
 
-TEST(InputValidation, CsvManyBadRowsStopWithOverrideHint) {
+TEST_F(InputValidation, CsvManyBadRowsStopWithOverrideHint) {
     TempDir dir("input_val");
     const auto path = write_csv_with_bad_x(dir, "many.csv", /*n_good=*/2, /*n_bad=*/11, "");
 
-    EXPECT_THROW_MSG(baysor::load_molecules(path, baysor::MoleculeInputOptions{}),
-                     baysor::InputValidationError, "--ignore-input-errors");
-    // The threshold is part of the message.
+    // One load: the override hint and the threshold are both in the message.
     try {
         baysor::load_molecules(path, baysor::MoleculeInputOptions{});
         FAIL() << "expected InputValidationError";
     } catch (const baysor::InputValidationError& e) {
+        EXPECT_NE(std::string(e.what()).find("--ignore-input-errors"), std::string::npos) << e.what();
         EXPECT_NE(std::string(e.what()).find("x: 11 null"), std::string::npos) << e.what();
     }
 }
 
-TEST(InputValidation, IgnoreFlagContinuesAndDrops) {
+TEST_F(InputValidation, IgnoreFlagContinuesAndDrops) {
     TempDir dir("input_val");
     const auto path = write_csv_with_bad_x(dir, "flag.csv", /*n_good=*/2, /*n_bad=*/11, "");
 
     baysor::MoleculeInputOptions opts;
     opts.ignore_input_errors = true;
 
-    auto sink = std::make_shared<CapturingSink>();
-    LoggerGuard guard(sink);
     auto data = baysor::load_molecules(path, opts);
 
     EXPECT_EQ(data.n_molecules(), 2);
-    EXPECT_NE(sink->data().find("Dropped 11 invalid rows out of 13"), std::string::npos)
-        << sink->data();
+    EXPECT_NE(log_text().find("Dropped 11 invalid rows out of 13"), std::string::npos)
+        << log_text();
 }
 
-TEST(InputValidation, CsvUnparsableValueDropped) {
+TEST_F(InputValidation, CsvUnparsableValueDropped) {
     TempDir dir("input_val");
     const auto path = write_csv_with_bad_x(dir, "unparsable.csv", /*n_good=*/5, /*n_bad=*/1, "abc");
 
-    auto sink = std::make_shared<CapturingSink>();
-    LoggerGuard guard(sink);
     auto data = baysor::load_molecules(path, baysor::MoleculeInputOptions{});
 
     EXPECT_EQ(data.n_molecules(), 5);
-    EXPECT_NE(sink->data().find("x: 1 unparsable"), std::string::npos) << sink->data();
+    EXPECT_NE(log_text().find("x: 1 unparsable"), std::string::npos) << log_text();
 }
 
-TEST(InputValidation, EmptyGeneDropped) {
+TEST_F(InputValidation, EmptyGeneDropped) {
     TempDir dir("input_val");
     const auto path = dir.write("empty_gene.csv",
         "x,y,gene\n"
@@ -115,29 +120,25 @@ TEST(InputValidation, EmptyGeneDropped) {
         "2,2,\n"
         "3,3,G2\n");
 
-    auto sink = std::make_shared<CapturingSink>();
-    LoggerGuard guard(sink);
     auto data = baysor::load_molecules(path, baysor::MoleculeInputOptions{});
 
     EXPECT_EQ(data.n_molecules(), 2);
     EXPECT_EQ(data.gene_names, (std::vector<std::string>{"G1", "G2"}));
-    EXPECT_NE(sink->data().find("gene: 1 empty (row 2)"), std::string::npos) << sink->data();
+    EXPECT_NE(log_text().find("gene: 1 empty (row 2)"), std::string::npos) << log_text();
 }
 
-TEST(InputValidation, ValidInputProducesNoWarning) {
+TEST_F(InputValidation, ValidInputProducesNoWarning) {
     TempDir dir("input_val");
     const auto path = write_csv_with_bad_x(dir, "valid.csv", /*n_good=*/5, /*n_bad=*/0, "");
 
-    auto sink = std::make_shared<CapturingSink>();
-    LoggerGuard guard(sink);
     auto data = baysor::load_molecules(path, baysor::MoleculeInputOptions{});
 
     EXPECT_EQ(data.n_molecules(), 5);
-    EXPECT_EQ(sink->data().find("Dropped"), std::string::npos) << sink->data();
-    EXPECT_EQ(sink->data().find("Input problems"), std::string::npos) << sink->data();
+    EXPECT_EQ(log_text().find("Dropped"), std::string::npos) << log_text();
+    EXPECT_EQ(log_text().find("Input problems"), std::string::npos) << log_text();
 }
 
-TEST(InputValidation, AllBadRowsStopEvenWithFlag) {
+TEST_F(InputValidation, AllBadRowsStopEvenWithFlag) {
     TempDir dir("input_val");
     const auto path = dir.write("allbad.csv",
         "x,y,gene\n"
@@ -155,14 +156,14 @@ TEST(InputValidation, AllBadRowsStopEvenWithFlag) {
                      baysor::InputValidationError, "Nothing to segment");
 }
 
-TEST(InputValidation, EmptyTableStops) {
+TEST_F(InputValidation, EmptyTableStops) {
     TempDir dir("input_val");
     const auto path = dir.write("empty.csv", "x,y,gene\n");
     EXPECT_THROW_MSG(baysor::load_molecules(path, baysor::MoleculeInputOptions{}),
                      baysor::InputValidationError, "no data rows");
 }
 
-TEST(InputValidation, CsvNullConfidenceReportedButKept) {
+TEST_F(InputValidation, CsvNullConfidenceReportedButKept) {
     TempDir dir("input_val");
     const auto path = dir.write("conf.csv",
         "x,y,gene,confidence\n"
@@ -170,53 +171,47 @@ TEST(InputValidation, CsvNullConfidenceReportedButKept) {
         "2,2,G1,\n"
         "3,3,G2,0.8\n");
 
-    auto sink = std::make_shared<CapturingSink>();
-    LoggerGuard guard(sink);
     auto data = baysor::load_molecules(path, baysor::MoleculeInputOptions{});
 
     // Confidence is recomputed internally, so a missing value is reported but
     // the molecule is kept.
     EXPECT_EQ(data.n_molecules(), 3);
-    EXPECT_NE(sink->data().find("confidence: 1 null (row 2)"), std::string::npos) << sink->data();
-    EXPECT_NE(sink->data().find("rows kept"), std::string::npos) << sink->data();
+    EXPECT_NE(log_text().find("confidence: 1 null (row 2)"), std::string::npos) << log_text();
+    EXPECT_NE(log_text().find("rows kept"), std::string::npos) << log_text();
 }
 
 // ---------------------------------------------------------------------------
 // Parquet validation
 // ---------------------------------------------------------------------------
 
-TEST(InputValidation, ParquetNullCoordinateDropped) {
+TEST_F(InputValidation, ParquetNullCoordinateDropped) {
     TempDir dir("input_val");
     auto x = arr_f64_nulls({1.0, std::nullopt, 3.0});
     auto y = arr_f64({1, 2, 3});
     auto gene = arr_str({"A", "B", "A"});
     const auto path = write_parquet(dir, "null_x.parquet", {{"x", x}, {"y", y}, {"gene", gene}});
 
-    auto sink = std::make_shared<CapturingSink>();
-    LoggerGuard guard(sink);
     auto data = baysor::load_molecules(path, baysor::MoleculeInputOptions{});
 
     EXPECT_EQ(data.n_molecules(), 2);
-    EXPECT_NE(sink->data().find("x: 1 null (row 2)"), std::string::npos) << sink->data();
+    EXPECT_NE(log_text().find("x: 1 null (row 2)"), std::string::npos) << log_text();
 }
 
-TEST(InputValidation, ParquetNullGeneDropped) {
+TEST_F(InputValidation, ParquetNullGeneDropped) {
     TempDir dir("input_val");
     auto x = arr_f64({1, 2, 3});
     auto y = arr_f64({1, 2, 3});
     auto gene = arr_str_nulls({"A", std::nullopt, "B"});
     const auto path = write_parquet(dir, "null_gene.parquet", {{"x", x}, {"y", y}, {"gene", gene}});
 
-    auto sink = std::make_shared<CapturingSink>();
-    LoggerGuard guard(sink);
     auto data = baysor::load_molecules(path, baysor::MoleculeInputOptions{});
 
     EXPECT_EQ(data.n_molecules(), 2);
     EXPECT_EQ(data.gene_names, (std::vector<std::string>{"A", "B"}));
-    EXPECT_NE(sink->data().find("gene: 1 null (row 2)"), std::string::npos) << sink->data();
+    EXPECT_NE(log_text().find("gene: 1 null (row 2)"), std::string::npos) << log_text();
 }
 
-TEST(InputValidation, ParquetManyBadRowsStop) {
+TEST_F(InputValidation, ParquetManyBadRowsStop) {
     TempDir dir("input_val");
     std::vector<std::optional<double>> xs;
     for (int i = 0; i < 2; ++i) xs.push_back(static_cast<double>(i));
@@ -230,7 +225,7 @@ TEST(InputValidation, ParquetManyBadRowsStop) {
                      baysor::InputValidationError, "--ignore-input-errors");
 }
 
-TEST(InputValidation, ParquetPriorColumnNullsKeptAsUnassigned) {
+TEST_F(InputValidation, ParquetPriorColumnNullsKeptAsUnassigned) {
     TempDir dir("input_val");
     auto x = arr_f64({1, 2, 3, 4});
     auto y = arr_f64({1, 1, 2, 2});
@@ -245,8 +240,6 @@ TEST(InputValidation, ParquetPriorColumnNullsKeptAsUnassigned) {
     prior.unassigned_label = "";
     prior.min_molecules_per_segment = 1;
 
-    auto sink = std::make_shared<CapturingSink>();
-    LoggerGuard guard(sink);
     auto data = baysor::load_molecules(path, baysor::MoleculeInputOptions{}, prior);
 
     // The null label is a soft problem: reported, but the molecule is kept and
@@ -254,8 +247,8 @@ TEST(InputValidation, ParquetPriorColumnNullsKeptAsUnassigned) {
     EXPECT_EQ(data.n_molecules(), 4);
     ASSERT_EQ(data.prior_segmentation.size(), 4u);
     EXPECT_EQ(data.prior_segmentation[1], 0);
-    EXPECT_NE(sink->data().find("cell_id: 1 null (row 2)"), std::string::npos) << sink->data();
-    EXPECT_NE(sink->data().find("Input problems (rows kept)"), std::string::npos) << sink->data();
+    EXPECT_NE(log_text().find("cell_id: 1 null (row 2)"), std::string::npos) << log_text();
+    EXPECT_NE(log_text().find("Input problems (rows kept)"), std::string::npos) << log_text();
 }
 
 // ---------------------------------------------------------------------------
@@ -289,23 +282,22 @@ void expect_optional_columns_absent(const baysor::MoleculeData& data, const std:
 
 }  // namespace
 
-TEST(InputValidation, CsvTextOptionalColumnsAreIgnored) {
+TEST_F(InputValidation, CsvTextOptionalColumnsAreIgnored) {
     TempDir dir("input_val");
     const auto plain = dir.write("plain.csv", "x,y,z,gene\n1,1,0,A\n2,2,0,A\n3,3,1,B\n");
     const auto baseline = baysor::load_molecules(plain, baysor::MoleculeInputOptions{});
 
     const std::vector<std::string> text = {"ENST000001", "B cell", "low"};
     for (size_t c = 0; c < 3; ++c) {
+        clear_log();
         const std::string name = kOptionalColumns[c];
         const auto path = dir.write("text_" + name + ".csv",
             "x,y,z,gene," + name + "\n"
             "1,1,0,A," + text[c] + "\n"
             "2,2,0,A," + text[c] + "\n"
             "3,3,1,B," + text[c] + "\n");
-        auto sink = std::make_shared<CapturingSink>();
-        LoggerGuard guard(sink);
         const auto data = baysor::load_molecules(path, baysor::MoleculeInputOptions{});
-        const std::string log = sink->data();
+        const std::string log = log_text();
 
         // The run is exactly the one without the column.
         EXPECT_EQ(data.x, baseline.x) << name;
@@ -320,7 +312,7 @@ TEST(InputValidation, CsvTextOptionalColumnsAreIgnored) {
     }
 }
 
-TEST(InputValidation, CsvTextOptionalColumnsIgnoredFromLateRowsOutsideCrop) {
+TEST_F(InputValidation, CsvTextOptionalColumnsIgnoredFromLateRowsOutsideCrop) {
     TempDir dir("input_val");
     const std::string pad(65, 'x');
     std::ofstream f(dir.file("late.csv"));
@@ -340,10 +332,8 @@ TEST(InputValidation, CsvTextOptionalColumnsIgnoredFromLateRowsOutsideCrop) {
 
     baysor::MoleculeInputOptions opts;
     opts.x_max = 10;
-    auto sink = std::make_shared<CapturingSink>();
-    LoggerGuard guard(sink);
     const auto data = baysor::load_molecules(dir.file("late.csv"), opts);
-    const std::string log = sink->data();
+    const std::string log = log_text();
 
     EXPECT_EQ(data.n_molecules(), 2);
     EXPECT_EQ(data.x, (std::vector<double>{1, 2}));
@@ -352,7 +342,7 @@ TEST(InputValidation, CsvTextOptionalColumnsIgnoredFromLateRowsOutsideCrop) {
     for (const char* name : kOptionalColumns) expect_ignored_column_log(log, name);
 }
 
-TEST(InputValidation, ParquetNumericOptionalColumnsStayUsed) {
+TEST_F(InputValidation, ParquetNumericOptionalColumnsStayUsed) {
     TempDir dir("input_val");
     auto path = write_parquet(dir, "numeric.parquet",
                               {{"x", arr_f64({1, 2, 3, 4})},
@@ -361,10 +351,8 @@ TEST(InputValidation, ParquetNumericOptionalColumnsStayUsed) {
                                {"transcript_id", arr_i64({100, 101, 102, 103})},
                                {"cluster", arr_i64({1, 1, 2, 2})},
                                {"confidence", arr_f64_nulls({0.9, std::nullopt, 0.7, 0.8})}});
-    auto sink = std::make_shared<CapturingSink>();
-    LoggerGuard guard(sink);
     const auto data = baysor::load_molecules(path, baysor::MoleculeInputOptions{});
-    const std::string log = sink->data();
+    const std::string log = log_text();
 
     EXPECT_EQ(data.source_transcript_id, (std::vector<std::uint64_t>{100, 101, 102, 103}));
     EXPECT_EQ(data.cluster, (std::vector<int>{1, 1, 2, 2}));
@@ -375,12 +363,13 @@ TEST(InputValidation, ParquetNumericOptionalColumnsStayUsed) {
     EXPECT_NE(log.find("confidence: 1 null (row 2)"), std::string::npos) << log;
 }
 
-TEST(InputValidation, ParquetTextOptionalColumnsIgnoredFromLateRowGroupOutsideCrop) {
+TEST_F(InputValidation, ParquetTextOptionalColumnsIgnoredFromLateRowGroupOutsideCrop) {
     TempDir dir("input_val");
     const std::vector<double> xs = {1, 2, 3, 4, 5, 999};
     const std::vector<std::string> genes = {"A", "A", "A", "B", "B", "B"};
     const std::vector<std::string> texts = {"ENST1", "B cell", "12ab"};
     for (size_t c = 0; c < 3; ++c) {
+        clear_log();
         const std::string name = kOptionalColumns[c];
         const std::vector<std::string> values = {"1", "2", "3", "4", "5", texts[c]};
         const auto path = write_parquet(dir, "late_" + name + ".parquet",
@@ -390,10 +379,8 @@ TEST(InputValidation, ParquetTextOptionalColumnsIgnoredFromLateRowGroupOutsideCr
                                          {name, arr_str(values)}});
         baysor::MoleculeInputOptions opts;
         opts.x_max = 10;
-        auto sink = std::make_shared<CapturingSink>();
-        LoggerGuard guard(sink);
         const auto data = baysor::load_molecules(path, opts);
-        const std::string log = sink->data();
+        const std::string log = log_text();
 
         EXPECT_EQ(data.n_molecules(), 5) << name;
         EXPECT_EQ(data.x, (std::vector<double>{1, 2, 3, 4, 5})) << name;
@@ -403,38 +390,36 @@ TEST(InputValidation, ParquetTextOptionalColumnsIgnoredFromLateRowGroupOutsideCr
     }
 }
 
-TEST(InputValidation, PartiallyParsableOptionalValuesAreText) {
+TEST_F(InputValidation, PartiallyParsableOptionalValuesAreText) {
     TempDir dir("input_val");
     for (size_t c = 0; c < 3; ++c) {
+        clear_log();
         const std::string name = kOptionalColumns[c];
         // "12ab" starts with digits: stoll would accept 12, a complete numeric
         // parse does not.
         const auto csv = dir.write("partial_" + name + ".csv",
             "x,y,gene," + name + "\n1,1,A,12ab\n2,2,A,3\n");
-        auto sink = std::make_shared<CapturingSink>();
-        LoggerGuard guard(sink);
         const auto csv_data = baysor::load_molecules(csv, baysor::MoleculeInputOptions{});
         EXPECT_EQ(csv_data.n_molecules(), 2) << name;
         expect_optional_columns_absent(csv_data, name);
-        expect_ignored_column_log(sink->data(), name);
+        expect_ignored_column_log(log_text(), name);
     }
     for (size_t c = 0; c < 3; ++c) {
+        clear_log();
         const std::string name = kOptionalColumns[c];
         const auto path = write_parquet(dir, "partial_" + name + ".parquet",
                                         {{"x", arr_f64({1, 2})},
                                          {"y", arr_f64({1, 2})},
                                          {"gene", arr_str({"A", "A"})},
                                          {name, arr_str({"12ab", "3"})}});
-        auto sink = std::make_shared<CapturingSink>();
-        LoggerGuard guard(sink);
         const auto data = baysor::load_molecules(path, baysor::MoleculeInputOptions{});
         EXPECT_EQ(data.n_molecules(), 2) << name;
         expect_optional_columns_absent(data, name);
-        expect_ignored_column_log(sink->data(), name);
+        expect_ignored_column_log(log_text(), name);
     }
 }
 
-TEST(InputValidation, TextQvColumnNotReadWhenQualityFilterIsOff) {
+TEST_F(InputValidation, TextQvColumnNotReadWhenQualityFilterIsOff) {
     TempDir dir("input_val");
     // Parquet used to parse the qv column even without --min-qv.
     const auto path = write_parquet(dir, "qv_text.parquet",
@@ -442,12 +427,10 @@ TEST(InputValidation, TextQvColumnNotReadWhenQualityFilterIsOff) {
                                      {"y", arr_f64({1, 1, 1})},
                                      {"gene", arr_str({"A", "A", "A"})},
                                      {"qv", arr_str({"bad", "good", "worse"})}});
-    auto sink = std::make_shared<CapturingSink>();
-    LoggerGuard guard(sink);
     const auto data = baysor::load_molecules(path, baysor::MoleculeInputOptions{});
     EXPECT_EQ(data.n_molecules(), 3);
     EXPECT_EQ(data.x, (std::vector<double>{1, 2, 3}));
-    EXPECT_EQ(sink->data().find("Input problems"), std::string::npos) << sink->data();
+    EXPECT_EQ(log_text().find("Input problems"), std::string::npos) << log_text();
 
     // CSV already behaved so.
     const auto csv = dir.write("qv_text.csv", "x,y,gene,qv\n1,1,A,bad\n2,2,A,good\n3,3,A,worse\n");
@@ -455,7 +438,7 @@ TEST(InputValidation, TextQvColumnNotReadWhenQualityFilterIsOff) {
     EXPECT_EQ(csv_data.x, data.x);
 }
 
-TEST(InputValidation, TextQvWithQualityFilterIsInputProblemInBothFormats) {
+TEST_F(InputValidation, TextQvWithQualityFilterIsInputProblemInBothFormats) {
     TempDir dir("input_val");
     baysor::MoleculeInputOptions opts;
     opts.min_qv = 20;
@@ -483,7 +466,7 @@ TEST(InputValidation, TextQvWithQualityFilterIsInputProblemInBothFormats) {
     EXPECT_EQ(parquet_message, csv_message);
 }
 
-TEST(InputValidation, BinaryGeneAndIntegerPriorColumnsReadAsText) {
+TEST_F(InputValidation, BinaryGeneAndIntegerPriorColumnsReadAsText) {
     // pandas writes text as `binary` and cell ids as integers: both load as
     // the same names as `string` columns.
     TempDir dir("input_val");
@@ -516,7 +499,7 @@ TEST(InputValidation, BinaryGeneAndIntegerPriorColumnsReadAsText) {
     EXPECT_EQ(b.x, a.x);
 }
 
-TEST(InputValidation, TsvIsTabSeparated) {
+TEST_F(InputValidation, TsvIsTabSeparated) {
     // A .tsv input is read with tabs, by the loader and by the scan (dry run,
     // crop, tissue pieces, chunk store), and gives what its CSV spelling gives.
     TempDir dir("input_val");
