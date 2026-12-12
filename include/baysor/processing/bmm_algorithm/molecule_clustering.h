@@ -8,6 +8,7 @@
 #include <Eigen/Sparse>
 #include <cstdint>
 #include <memory>
+#include <numeric>
 #include <vector>
 
 namespace baysor {
@@ -70,20 +71,6 @@ ClusteringResult cluster_molecules(
     bool verbose = true
 );
 
-/// Plain-form overload kept for the existing tests and callers.
-template<class IdxT = NarrowMoleculeIndex>
-ClusteringResult cluster_molecules(
-    const Eigen::MatrixXd& pos_data,
-    const std::vector<int>& genes,
-    const AdjList<IdxT>& adj_list,
-    const std::vector<double>& confidence,
-    const ClusteringOptions& options,
-    bool verbose = true
-) {
-    return cluster_molecules<IdxT>(pos_data, genes, MoleculeGraph<IdxT>::view(adj_list),
-                                   confidence, options, verbose);
-}
-
 /// Louvain partition of the basis-anchor similarity graph (indices are
 /// anchors, bounded by --cluster-basis-sample-size, so 32-bit).
 std::vector<int> louvain_partition(
@@ -116,6 +103,27 @@ std::vector<int> graph_partition_to_target(
 );
 
 namespace detail {
+
+/// Molecules with a known gene, grouped by gene in increasing molecule order
+/// (CSR): `offsets` gets n_genes + 1 entries and the returned vector holds the
+/// molecules of the 1-based gene g in [offsets[g], offsets[g + 1]). keep(i)
+/// selects the molecules.
+template<class IdxT, class Keep>
+std::vector<IdxT> molecules_by_gene(const std::vector<int>& genes, int n_genes,
+                                    std::vector<std::int64_t>& offsets, Keep keep) {
+    offsets.assign(static_cast<std::size_t>(n_genes) + 1, 0);
+    for (std::size_t i = 0; i < genes.size(); ++i)
+        if (keep(i) && genes[i] >= 1) ++offsets[static_cast<std::size_t>(genes[i])];
+    std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
+    std::vector<IdxT> mols(static_cast<std::size_t>(offsets.back()));
+    std::vector<std::int64_t> next(offsets.begin(), offsets.end() - 1);
+    for (std::size_t i = 0; i < genes.size(); ++i) {
+        if (!keep(i) || genes[i] < 1) continue;
+        mols[static_cast<std::size_t>(next[static_cast<std::size_t>(genes[i] - 1)]++)] =
+            static_cast<IdxT>(i);
+    }
+    return mols;
+}
 
 /// The MRF EM's initial expression profiles from an already normalised
 /// gene-pair matrix: FastICA, or an empty matrix when ICA fails (the caller
@@ -165,27 +173,6 @@ ClusteringResult cluster_molecules_on_mrf(
     std::vector<Eigen::MatrixXd>* recorded_trajectory = nullptr
 );
 
-/// Plain-form overload kept for the existing tests and callers.
-template<class IdxT = NarrowMoleculeIndex>
-ClusteringResult cluster_molecules_on_mrf(
-    const std::vector<int>& genes,
-    const AdjList<IdxT>& adj_list,
-    const std::vector<double>& confidence,
-    int n_clusters,
-    double tolerance = 0.01,
-    double mrf_weight = 1.0,
-    int max_iters = -1,
-    bool verbose = true,
-    const Eigen::MatrixXd* exprs_init = nullptr,
-    const std::vector<Eigen::MatrixXd>* fixed_trajectory = nullptr,
-    std::vector<Eigen::MatrixXd>* recorded_trajectory = nullptr
-) {
-    return cluster_molecules_on_mrf<IdxT>(
-        genes, MoleculeGraph<IdxT>::view(adj_list), confidence, n_clusters,
-        tolerance, mrf_weight, max_iters, verbose, exprs_init,
-        fixed_trajectory, recorded_trajectory);
-}
-
 /// Gene panels up to this size whiten the ICA input with the dense covariance
 /// eigen-decomposition (Julia's algorithm, O(genes^3)); larger panels use the
 /// top-k eigenpairs of a truncated SVD (irlba). Both give the same eigenpairs
@@ -209,26 +196,6 @@ ClusteringResult cluster_molecules_ica(
     int dense_whitening_max_genes = ica_dense_whitening_max_genes,
     std::vector<Eigen::MatrixXd>* recorded_trajectory = nullptr
 );
-
-/// Plain-form overload kept for the existing tests and callers.
-template<class IdxT = NarrowMoleculeIndex>
-ClusteringResult cluster_molecules_ica(
-    const std::vector<int>& genes,
-    const AdjList<IdxT>& adj_list,
-    const std::vector<double>& confidence,
-    int n_clusters,
-    double tolerance = 0.01,
-    double mrf_weight = 1.0,
-    int max_iters = -1,
-    bool verbose = true,
-    int dense_whitening_max_genes = ica_dense_whitening_max_genes,
-    std::vector<Eigen::MatrixXd>* recorded_trajectory = nullptr
-) {
-    return cluster_molecules_ica<IdxT>(
-        genes, MoleculeGraph<IdxT>::view(adj_list), confidence, n_clusters,
-        tolerance, mrf_weight, max_iters, verbose, dense_whitening_max_genes,
-        recorded_trajectory);
-}
 
 namespace detail {
 
@@ -257,17 +224,6 @@ Eigen::SparseMatrix<double> sparse_gene_spatial_cor(
     const MoleculeGraph<IdxT>& adj_list,
     double confidence_threshold = 0.95
 );
-
-template<class IdxT = NarrowMoleculeIndex>
-Eigen::SparseMatrix<double> sparse_gene_spatial_cor(
-    const std::vector<int>& genes,
-    const std::vector<double>& confidence,
-    const AdjList<IdxT>& adj_list,
-    double confidence_threshold = 0.95
-) {
-    return sparse_gene_spatial_cor<IdxT>(
-        genes, confidence, MoleculeGraph<IdxT>::view(adj_list), confidence_threshold);
-}
 
 extern template Eigen::SparseMatrix<double> sparse_gene_spatial_cor<NarrowMoleculeIndex>(
     const std::vector<int>&, const std::vector<double>&,

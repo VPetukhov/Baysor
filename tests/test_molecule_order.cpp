@@ -322,6 +322,46 @@ TEST(MoleculeOrder, ThreeDimensionalDataIsOrderedByXY) {
     EXPECT_EQ(order_3d, order_2d);
 }
 
+// The parking-lot sort of the order (from 2 * kParallelGatherMin molecules the
+// order is scattered into blocks of the key's top bits and the blocks are
+// sorted on the pool) gives the serial sort's order, (key, row), whatever the
+// number of threads.
+TEST(MoleculeOrder, LargeOrderEqualsTheSerialSortOfTheKeys) {
+    std::mt19937 rng(5);
+    std::uniform_int_distribution<int> coarse(0, 400);  // 0.5-unit steps: key ties
+    baysor::MoleculeData d;
+    const int n = 150000;
+    for (int i = 0; i < n; ++i) {
+        d.x.push_back(0.5 * coarse(rng) + 0.001 * (i % 7));
+        d.y.push_back(0.5 * coarse(rng) + 0.001 * ((i + 3) % 5));
+        d.gene.push_back(1 + i % 3);
+    }
+
+    baysor::MoleculeOrderGrid grid;
+    const auto order = baysor::spatial_molecule_order<std::int32_t>(d, &grid);
+    ASSERT_EQ(order.size(), static_cast<std::size_t>(n));
+    ASSERT_GT(grid.cell, 0.0);
+    EXPECT_EQ(grid.min_x, *std::min_element(d.x.begin(), d.x.end()));
+    EXPECT_EQ(grid.min_y, *std::min_element(d.y.begin(), d.y.end()));
+
+    std::vector<std::pair<std::uint64_t, std::int32_t>> keyed(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        keyed[static_cast<std::size_t>(i)] = {
+            baysor::molecule_order_key(d.x[static_cast<std::size_t>(i)],
+                                       d.y[static_cast<std::size_t>(i)],
+                                       grid.min_x, grid.min_y, grid.cell),
+            i};
+    }
+    std::sort(keyed.begin(), keyed.end());
+    for (int j = 0; j < n; ++j) {
+        ASSERT_EQ(order[static_cast<std::size_t>(j)], keyed[static_cast<std::size_t>(j)].second) << j;
+    }
+    for (int threads : {1, 6}) {
+        PoolSizeGuard pool(threads);
+        EXPECT_EQ(baysor::spatial_molecule_order<std::int32_t>(d), order) << threads;
+    }
+}
+
 // ============================================================================
 // Permutation helpers and MoleculeData
 // ============================================================================

@@ -181,19 +181,9 @@ ClusteringResult cluster_molecules_on_mrf(
 
     // Molecules grouped by gene in increasing molecule order (CSR), so that the
     // M-step runs in parallel over genes with the sums of a sequential pass.
-    std::vector<std::int64_t> gene_mol_offsets(static_cast<size_t>(n_genes) + 1, 0);
-    for (int g1b : genes) {
-        if (g1b >= 1) ++gene_mol_offsets[static_cast<size_t>(g1b)];
-    }
-    std::partial_sum(gene_mol_offsets.begin(), gene_mol_offsets.end(), gene_mol_offsets.begin());
-    std::vector<IdxT> gene_mols(static_cast<size_t>(gene_mol_offsets.back()));
-    {
-        std::vector<std::int64_t> next(gene_mol_offsets.begin(), gene_mol_offsets.end() - 1);
-        for (std::int64_t i = 0; i < n_mols; ++i) {
-            const int g0 = genes[static_cast<std::size_t>(i)] - 1;
-            if (g0 >= 0) gene_mols[static_cast<size_t>(next[g0]++)] = static_cast<IdxT>(i);
-        }
-    }
+    std::vector<std::int64_t> gene_mol_offsets;
+    const std::vector<IdxT> gene_mols = detail::molecules_by_gene<IdxT>(
+        genes, n_genes, gene_mol_offsets, [](std::size_t) { return true; });
     // exprs(k, g) = sum over the molecules of gene g of confidence * probs(k, i)
     auto accumulate_exprs = [&]() {
         parallel_for(0, n_genes, 16, [&](int g) {
@@ -208,15 +198,10 @@ ClusteringResult cluster_molecules_on_mrf(
         });
     };
 
-    // The E-step reads the neighbours' probabilities of the previous iteration
-    // from a 16-bit copy (level = round(65535 p), cluster index fastest)
-    // instead of a second probability array. Each molecule's record starts
-    // with its confidence (a double, written once), so the E-step reads a
-    // neighbour's confidence and levels from one cache line; the neighbour
-    // weight (edge weight x neighbour confidence) is then computed per visit
-    // instead of being kept in a per-edge mirror of the adjacency list.
-    // Records are 8-byte aligned: 4 slots of confidence, then the levels
-    // padded to a multiple of 4 slots.
+    // The E-step reads the previous probabilities from a 16-bit copy (level =
+    // round(65535 p)), whose per-molecule record starts with the confidence (a
+    // double): a neighbour visit reads one cache line. Records are 8-byte
+    // aligned, the levels padded to a multiple of 4 slots.
     constexpr double copy_levels = std::numeric_limits<std::uint16_t>::max();
     constexpr size_t conf_slots = sizeof(double) / sizeof(std::uint16_t);
     const size_t rec_len = conf_slots + (static_cast<size_t>(n_clusters) + conf_slots - 1) / conf_slots * conf_slots;
@@ -230,10 +215,6 @@ ClusteringResult cluster_molecules_on_mrf(
     std::vector<double> change_fracs;
     std::vector<double> above_tol_fracs;
     std::vector<std::int64_t> above_tol_counts;
-    max_diffs.reserve(static_cast<std::size_t>(planned_iters));
-    change_fracs.reserve(static_cast<std::size_t>(planned_iters));
-    above_tol_fracs.reserve(static_cast<std::size_t>(planned_iters));
-    above_tol_counts.reserve(static_cast<std::size_t>(planned_iters));
 
     // Convergence statistics per E-step chunk: the boundaries are fixed and
     // the reductions (a maximum and a count) exact, so they do not depend on
@@ -408,6 +389,10 @@ ClusteringResult cluster_molecules_on_mrf(
                 progress_bar->set_values(fmt::format(
                     "max_diff={:.4f} share_above_tol={:.2e} change_frac={:.4f}",
                     max_diff, above_tol_fracs.back(), change_fracs.back()));
+                // The quantile stop ends the EM at the earliest after
+                // stop_window more iterations: keep the bar's total there
+                // instead of at the (100x larger) cap.
+                if (!replay) progress_bar->set_total(iter + 1 + stop_window);
                 progress_bar->update(iter + 1);
             }
             if (iter % 100 == 0 &&

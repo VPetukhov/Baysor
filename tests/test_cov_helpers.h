@@ -18,6 +18,7 @@
 #include <spdlog/sinks/base_sink.h>
 #include <spdlog/spdlog.h>
 
+#include "baysor/processing/models/molecule_graph.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
 
@@ -38,6 +39,17 @@
 namespace baysor_test {
 
 namespace fs = std::filesystem;
+
+// ---------------------------------------------------------------------------
+// Graphs
+// ---------------------------------------------------------------------------
+
+/// The graph the production code passes: a MoleculeGraph owning its list.
+/// Test graphs are small, so the copy does not matter.
+template<class IdxT>
+baysor::MoleculeGraph<IdxT> as_graph(const baysor::AdjList<IdxT>& adj) {
+    return baysor::MoleculeGraph<IdxT>(adj);
+}
 
 // ---------------------------------------------------------------------------
 // Files

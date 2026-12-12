@@ -2,6 +2,7 @@
 #include "baysor/processing/data_processing/boundary_estimation_internal.h"
 
 #include "baysor/processing/data_processing/triangulation.h"
+#include "baysor/processing/utils/stats.h"
 #include "baysor/processing/utils/utils.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
@@ -67,17 +68,6 @@ std::string format_double(double x) {
     while (!s.empty() && s.back() == '0') s.pop_back();
     if (!s.empty() && s.back() == '.') s.pop_back();
     return s.empty() ? "0" : s;
-}
-
-double quantile_vec(std::vector<double> vals, double p) {
-    if (vals.empty()) return 0.0;
-    std::sort(vals.begin(), vals.end());
-    const double idx = p * static_cast<double>(vals.size() - 1);
-    const int lo = static_cast<int>(std::floor(idx));
-    const int hi = static_cast<int>(std::ceil(idx));
-    if (lo == hi) return vals[lo];
-    const double frac = idx - lo;
-    return vals[lo] * (1.0 - frac) + vals[hi] * frac;
 }
 
 /// Columns `ids` of `mat`; the IDs are molecule IDs (template on the run's type).
@@ -395,7 +385,11 @@ PolygonCollection build_polygons_for_cells(
     const int max_label = *std::max_element(cell_labels.begin(), cell_labels.end());
     if (max_label <= 0) return {};
 
-    const Eigen::MatrixXd pos2d = pos_data.topRows(2);
+    // Two-dimensional positions for the polygon stage. 2D data (the usual
+    // case) is read in place: the caller hands over a matrix of its own.
+    Eigen::MatrixXd pos2d_copy;
+    if (pos_data.rows() != 2) pos2d_copy = pos_data.topRows(2);
+    const Eigen::MatrixXd& pos2d = pos_data.rows() == 2 ? pos_data : pos2d_copy;
     const Eigen::MatrixXd norm_pts = normalize_points(pos2d);
 
     auto mids_per_cell = split_ids<IdxT>(cell_labels, max_label, /*drop_zero=*/true);
@@ -1924,12 +1918,14 @@ std::pair<PolygonCollection, PolygonStack> boundary_polygons_auto(
 
     PolygonCollection poly_joined =
         boundary_polygons<IdxT>(pos_data, assignment, cell_names, 0.01, style);
+
+    // A 2D run (the caller asks for layers only for 3D data) reads the joined
+    // collection alone: no stack, and one copy less of the whole collection.
+    if (!estimate_per_z) return {std::move(poly_joined), {}};
+
     PolygonStack poly_stack;
     poly_stack.push_back({"2d", poly_joined});
-
-    if (!estimate_per_z || pos_data.rows() == 2) {
-        return {poly_joined, poly_stack};
-    }
+    if (pos_data.rows() == 2) return {std::move(poly_joined), std::move(poly_stack)};
 
     std::vector<double> z_vals(pos_data.cols());
     for (int i = 0; i < pos_data.cols(); ++i) z_vals[i] = pos_data(2, i);
@@ -1948,8 +1944,8 @@ std::pair<PolygonCollection, PolygonStack> boundary_polygons_auto(
                          unique_z.size(), max_z_slices);
         }
         const double clip = std::min(1.0 / max_z_slices / 4.0, 0.025);
-        const double lo = quantile_vec(z_vals, clip);
-        const double hi = quantile_vec(z_vals, 1.0 - clip);
+        const double lo = quantile(z_vals, clip);
+        const double hi = quantile(z_vals, 1.0 - clip);
 
         std::vector<double> breaks(max_z_slices + 1, lo);
         const double step = (hi - lo) / max_z_slices;
@@ -1997,7 +1993,7 @@ std::pair<PolygonCollection, PolygonStack> boundary_polygons_auto(
              boundary_polygons<IdxT>(pos_layer, ass_layer, cell_names, 0.01, style)});
     }
 
-    return {poly_joined, poly_stack};
+    return {std::move(poly_joined), std::move(poly_stack)};
 }
 
 template PolygonCollection boundary_polygons<NarrowMoleculeIndex>(

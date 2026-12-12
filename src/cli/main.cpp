@@ -32,6 +32,7 @@
 #include "baysor/processing/models/cell_stats.h"
 #include "baysor/processing/models/expected_counts.h"
 #include "baysor/reporting/color_utils.h"
+#include "baysor/reporting/gene_structure.h"
 #include "baysor/reporting/component_merge.h"
 #include "baysor/reporting/ncv_fast.h"
 #include "baysor/reporting/output.h"
@@ -1302,13 +1303,13 @@ static int segment_dataset(
         // run recomputes exactly the same one. Empty (identity) for degenerate
         // data.
         set_stage("ordering the molecules");
-        const double cell_size = molecule_order_cell_size(data);
-        std::vector<IdxT> processing_order = spatial_molecule_order<IdxT>(data);
+        MoleculeOrderGrid order_grid;
+        std::vector<IdxT> processing_order = spatial_molecule_order<IdxT>(data, &order_grid);
         if (!processing_order.empty()) {
             permute_molecules(data, processing_order);
             spdlog::info("Processing molecules in spatial (Morton) order: cells of {:.4g} "
                          "coordinate units, about {} molecules per cell.",
-                         cell_size, static_cast<std::int64_t>(kMoleculesPerMortonCell));
+                         order_grid.cell, static_cast<std::int64_t>(kMoleculesPerMortonCell));
         } else {
             spdlog::info("Processing molecules in input order (fewer than 2 molecules, or all "
                          "at one point).");
@@ -1432,15 +1433,13 @@ static int segment_dataset(
                     // wrote the parameters.
                     replay_confidence_jitter_rng(data.position_matrix());
                     adj_list = build_molecule_graph_compact<IdxT>(
-                        data, /*filter=*/true, /*use_local_gene_similarities=*/false,
-                        AdjacencyType::Auto, /*composition_neighborhood=*/0, /*n_gene_pcs=*/0,
+                        data, /*filter=*/true, AdjacencyType::Auto,
                         std::nullopt, fixed_graph, &graph_params);
                 } else {
                     // The confidence stage already built (and paid for) the
                     // adjacency; filter it with the injected thresholds.
                     adj_list = build_molecule_graph_compact<IdxT>(
-                        data, /*filter=*/true, /*use_local_gene_similarities=*/false,
-                        AdjacencyType::Auto, /*composition_neighborhood=*/0, /*n_gene_pcs=*/0,
+                        data, /*filter=*/true, AdjacencyType::Auto,
                         std::move(conf_details.adjacency), fixed_graph, &graph_params);
                 }
             } else if (fixed_noise) {
@@ -1450,14 +1449,12 @@ static int segment_dataset(
                 spdlog::info("Building molecule graph...");
                 replay_confidence_jitter_rng(data.position_matrix());
                 adj_list = build_molecule_graph_compact<IdxT>(
-                    data, /*filter=*/true, /*use_local_gene_similarities=*/false,
-                    AdjacencyType::Auto, /*composition_neighborhood=*/0, /*n_gene_pcs=*/0,
+                    data, /*filter=*/true, AdjacencyType::Auto,
                     std::nullopt, nullptr, &graph_params);
             } else {
                 spdlog::info("Building molecule graph...");
                 adj_list = build_molecule_graph_compact<IdxT>(
-                    data, /*filter=*/true, /*use_local_gene_similarities=*/false,
-                    AdjacencyType::Auto, /*composition_neighborhood=*/0, /*n_gene_pcs=*/0,
+                    data, /*filter=*/true, AdjacencyType::Auto,
                     std::move(conf_details.adjacency), nullptr, &graph_params);
             }
             have_graph_params = true;

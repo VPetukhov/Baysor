@@ -19,6 +19,7 @@
 #include "baysor/processing/data_processing/boundary_estimation.h"
 #include "baysor/processing/data_processing/noise_estimation.h"
 #include "baysor/reporting/color_utils.h"
+#include "baysor/reporting/gene_structure.h"
 #include "baysor/reporting/qc_flags.h"
 #include "baysor/reporting/stain_image.h"
 #include "baysor/utils/options.h"

@@ -5,7 +5,7 @@
 
 #include "baysor/processing/bmm_algorithm/molecule_clustering.h"
 #include "baysor/processing/bmm_algorithm/gene_pair_matrix.h"
-#include "baysor/reporting/color_utils.h"
+#include "baysor/reporting/gene_structure.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
 
@@ -179,8 +179,10 @@ namespace detail {
 
 // Julia's MultivariateStats.ICA whitening: full covariance
 // C = Xc * Xc' / (n - 1), Xc = X - rowmean(X), and its complete symmetric
-// eigen-decomposition, of which the top k pairs are kept.
-IcaWhitening ica_whitening_dense(const Eigen::MatrixXd& X, int k) {
+// eigen-decomposition, of which the top k pairs are kept. `centred`, when
+// given, receives Xc so that the caller does not centre X a second time.
+IcaWhitening dense_whitening_with_centred(const Eigen::MatrixXd& X, int k,
+                                          Eigen::MatrixXd* centred) {
     check_ica_components(X.rows(), X.cols(), k);
     const int n_features = static_cast<int>(X.rows());
     const int n_samples  = static_cast<int>(X.cols());
@@ -197,7 +199,13 @@ IcaWhitening ica_whitening_dense(const Eigen::MatrixXd& X, int k) {
         out.eigenvalues(i) = eig.eigenvalues()(src_idx);
         out.eigenvectors.col(i) = eig.eigenvectors().col(src_idx);
     }
+    if (centred != nullptr) *centred = std::move(Xc);
     return out;
+}
+
+// The same whitening without the centred matrix.
+IcaWhitening ica_whitening_dense(const Eigen::MatrixXd& X, int k) {
+    return dense_whitening_with_centred(X, k, nullptr);
 }
 
 // Truncated SVD of the implicitly centred A = X': eigenvalues d^2 / (n - 1),
@@ -253,20 +261,10 @@ Eigen::SparseMatrix<double> sparse_gene_pair_weights(
     auto source_skipped = [&](std::int64_t i) {
         return skipped(i) || (core != nullptr && !(*core)[static_cast<std::size_t>(i)]);
     };
-    std::vector<std::int64_t> gene_offsets(static_cast<std::size_t>(n_genes) + 1, 0);
-    for (std::int64_t gi = 0; gi < n; ++gi) {
-        if (!source_skipped(gi)) ++gene_offsets[static_cast<std::size_t>(genes[gi])];
-    }
-    std::partial_sum(gene_offsets.begin(), gene_offsets.end(), gene_offsets.begin());
-    std::vector<IdxT> mols_by_gene(static_cast<std::size_t>(gene_offsets.back()));
-    {
-        std::vector<std::int64_t> next(gene_offsets.begin(), gene_offsets.end() - 1);
-        for (std::int64_t gi = 0; gi < n; ++gi) {
-            if (!source_skipped(gi)) {
-                mols_by_gene[static_cast<std::size_t>(next[genes[gi] - 1]++)] = static_cast<IdxT>(gi);
-            }
-        }
-    }
+    std::vector<std::int64_t> gene_offsets;
+    const std::vector<IdxT> mols_by_gene = detail::molecules_by_gene<IdxT>(
+        genes, n_genes, gene_offsets,
+        [&](std::size_t gi) { return !source_skipped(static_cast<std::int64_t>(gi)); });
 
     // Row g2 (the column g2 of the transpose): summed neighbour edge weights
     // per neighbour gene, accumulated in the same order as the dense builder,
@@ -372,9 +370,9 @@ namespace {
 // rotation. Returns the unmixing matrix W0 * W (n_features × k), Julia's
 // ica_fit.W.
 Eigen::MatrixXd fast_ica(const Eigen::MatrixXd& X, int k) {
-    const Eigen::MatrixXd W0 = whitening_matrix(detail::ica_whitening_dense(X, k));
-    Eigen::VectorXd mean_vec = X.rowwise().mean();
-    Eigen::MatrixXd Xc = X.colwise() - mean_vec;
+    Eigen::MatrixXd Xc;
+    const Eigen::MatrixXd W0 =
+        whitening_matrix(detail::dense_whitening_with_centred(X, k, &Xc));
     Eigen::MatrixXd Z = W0.transpose() * Xc; // k × n
     return W0 * fast_ica_rotation(Z);
 }

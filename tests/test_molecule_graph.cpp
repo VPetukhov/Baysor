@@ -28,7 +28,7 @@
 #include "baysor/processing/data_processing/noise_estimation.h"
 #include "baysor/processing/data_processing/triangulation.h"
 #include "baysor/processing/models/molecule_graph.h"
-#include "baysor/reporting/color_utils.h"
+#include "baysor/reporting/gene_structure.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
 #include "test_cov_helpers.h"
@@ -651,31 +651,42 @@ void check_real_builder(int dims, bool duplicates, bool filter, bool reused,
     const std::int64_t n = data.n_molecules();
     if (force_wide) setenv("BAYSOR_FORCE_WIDE_INDICES", "1", 1);
 
-    std::optional<baysor::AdjacencyResult<IdxT>> precomputed;
-    if (reused) {
-        baysor::reset_global_xoshiro_rng();
-        precomputed = baysor::compute_molecule_adjacency<IdxT>(data);
+    // The edge list and thresholds of the graph stage: the unfiltered
+    // adjacency, then the edge-length filter.
+    baysor::reset_global_xoshiro_rng();
+    baysor::AdjacencyResult<IdxT> edges =
+        baysor::adjacency_list<IdxT>(data.position_matrix(), /*filter=*/false);
+    if (filter) {
+        baysor::filter_long_edges(edges, /*n_mads=*/2.0, nullptr,
+                                  edges.normalization_factor, nullptr);
     }
 
-    baysor::reset_global_xoshiro_rng();
-    const auto plain = baysor::build_molecule_graph<IdxT>(
-        data, filter, false, baysor::AdjacencyType::Auto, 0, 0,
-        precomputed ? std::optional<baysor::AdjacencyResult<IdxT>>(*precomputed) : std::nullopt);
-
-    baysor::reset_global_xoshiro_rng();
-    const auto compact = baysor::build_molecule_graph_compact<IdxT>(
-        data, filter, false, baysor::AdjacencyType::Auto, 0, 0,
-        precomputed ? std::optional<baysor::AdjacencyResult<IdxT>>(*precomputed) : std::nullopt);
+    // The graph of those edges, and the plain list of the same edges (the
+    // weight expression and the quantile are shared).
+    baysor::GraphParams recorded;
+    const auto compact = baysor::build_molecule_graph_compact_from_edges<IdxT>(
+        edges, n, nullptr, &recorded);
+    const auto plain = AdjList<IdxT>::from_edge_list_with_distances(
+        edges.edge_src.data(), edges.edge_dst.data(), edges.edge_dists.data(),
+        recorded.min_edge_length, static_cast<std::int64_t>(edges.edge_src.size()), n);
 
     if (force_wide) unsetenv("BAYSOR_FORCE_WIDE_INDICES");
-    const auto back = compact.to_adj_list();
-    expect_same_rows(plain, back);
+    expect_same_rows(plain, compact.to_adj_list());
     ASSERT_EQ(compact.n_molecules(), n);
+
+    // A direct build gives the same graph (without duplicate coordinates the
+    // triangulation draws no RNG, so its edges equal the one computed above).
+    if (reused && !duplicates) {
+        baysor::reset_global_xoshiro_rng();
+        const auto direct = baysor::build_molecule_graph_compact<IdxT>(
+            data, filter, baysor::AdjacencyType::Auto);
+        expect_same_rows(direct.to_adj_list(), compact.to_adj_list());
+    }
 }
 
 } // namespace
 
-TEST(MoleculeGraph, RealBuilderMatchesThePlainBuilder) {
+TEST(MoleculeGraph, RealBuilderMatchesThePlainForm) {
     for (int threads : {1, 4}) {
         baysor_test::PoolSizeGuard pool(threads);
         for (int dims : {2, 3}) {

@@ -44,20 +44,27 @@ std::uint64_t morton_key(std::uint32_t ix, std::uint32_t iy) {
 
 } // namespace
 
-double molecule_order_cell_size(const MoleculeData& data) {
+MoleculeOrderGrid molecule_order_grid(const MoleculeData& data) {
+    MoleculeOrderGrid grid;
     const std::int64_t n = data.n_molecules();
-    if (n < 2) return 0.0;
+    if (n < 2) return grid;
 
     // One pass for both axes (the loader drops non-finite coordinates).
-    double min_x = data.x[0], max_x = data.x[0];
-    double min_y = data.y[0], max_y = data.y[0];
+    double max_x = data.x[0], max_y = data.y[0];
+    grid.min_x = data.x[0];
+    grid.min_y = data.y[0];
     for (std::size_t i = 1; i < static_cast<std::size_t>(n); ++i) {
-        min_x = std::min(min_x, data.x[i]);
+        grid.min_x = std::min(grid.min_x, data.x[i]);
         max_x = std::max(max_x, data.x[i]);
-        min_y = std::min(min_y, data.y[i]);
+        grid.min_y = std::min(grid.min_y, data.y[i]);
         max_y = std::max(max_y, data.y[i]);
     }
-    return molecule_order_cell_size(max_x - min_x, max_y - min_y, n);
+    grid.cell = molecule_order_cell_size(max_x - grid.min_x, max_y - grid.min_y, n);
+    return grid;
+}
+
+double molecule_order_cell_size(const MoleculeData& data) {
+    return molecule_order_grid(data).cell;
 }
 
 double molecule_order_cell_size(double dx, double dy, std::int64_t n) {
@@ -94,38 +101,55 @@ std::uint64_t molecule_order_key(double x, double y, double min_x, double min_y,
 }
 
 template<class IdxT>
-std::vector<IdxT> spatial_molecule_order(const MoleculeData& data) {
+std::vector<IdxT> spatial_molecule_order(const MoleculeData& data, MoleculeOrderGrid* grid_out) {
     const std::int64_t n = data.n_molecules();
+    const MoleculeOrderGrid grid = molecule_order_grid(data);
+    if (grid_out != nullptr) *grid_out = grid;
     std::vector<IdxT> order;
-    if (n <= 0) return order;
-    const double cell = molecule_order_cell_size(data);
-    if (cell <= 0.0) return order;  // identity: fewer than 2 molecules or one point
+    if (n <= 0 || grid.cell <= 0.0) return order;  // identity
 
-    double min_x = data.x[0], min_y = data.y[0];
-    for (std::size_t i = 1; i < static_cast<std::size_t>(n); ++i) {
-        min_x = std::min(min_x, data.x[i]);
-        min_y = std::min(min_y, data.y[i]);
-    }
+    std::vector<std::uint64_t> keys(static_cast<std::size_t>(n));
+    parallel_for_static(0, n, [&](std::int64_t i) {
+        keys[static_cast<std::size_t>(i)] = molecule_order_key(
+            data.x[static_cast<std::size_t>(i)], data.y[static_cast<std::size_t>(i)],
+            grid.min_x, grid.min_y, grid.cell);
+    });
 
-    // (key, input row) pairs: std::pair sorts by key, then by the unique row
-    // index, so molecules of one cell keep the input row order and the result
-    // does not depend on the sort's stability (a total order).
-    std::vector<std::pair<std::uint64_t, IdxT>> keyed(static_cast<std::size_t>(n));
-    for (std::int64_t i = 0; i < n; ++i) {
-        const auto ix = cell_index(data.x[static_cast<std::size_t>(i)], min_x, cell);
-        const auto iy = cell_index(data.y[static_cast<std::size_t>(i)], min_y, cell);
-        keyed[static_cast<std::size_t>(i)] = {morton_key(ix, iy), static_cast<IdxT>(i)};
-    }
-    std::sort(keyed.begin(), keyed.end());
-
+    // The order is the total order of (key, input row), and every key with the
+    // same top bits belongs to the same contiguous block of it: count the
+    // blocks, scatter the rows into them, then sort the blocks on the pool.
+    // The result is the serial sort's, and no (key, row) copy is needed.
+    constexpr int kBlockBits = 2 * 4;  // 4 bits per axis: 256 coarse cells
+    constexpr std::int64_t n_blocks = std::int64_t{1} << kBlockBits;
     order.resize(static_cast<std::size_t>(n));
-    for (std::int64_t j = 0; j < n; ++j) {
-        order[static_cast<std::size_t>(j)] = keyed[static_cast<std::size_t>(j)].second;
+    const int shift = 64 - kBlockBits;
+    std::vector<std::int64_t> block_start(static_cast<std::size_t>(n_blocks) + 1, 0);
+    for (std::int64_t i = 0; i < n; ++i) {
+        ++block_start[static_cast<std::size_t>(keys[static_cast<std::size_t>(i)] >> shift) + 1];
     }
+    for (std::int64_t b = 0; b < n_blocks; ++b) block_start[b + 1] += block_start[b];
+    {
+        std::vector<std::int64_t> next(block_start.begin(), block_start.end() - 1);
+        for (std::int64_t i = 0; i < n; ++i) {
+            const auto b = static_cast<std::size_t>(keys[static_cast<std::size_t>(i)] >> shift);
+            order[static_cast<std::size_t>(next[b]++)] = static_cast<IdxT>(i);
+        }
+    }
+    parallel_for_static(0, n_blocks, [&](std::int64_t b) {
+        const auto begin = order.begin() + block_start[static_cast<std::size_t>(b)];
+        const auto end = order.begin() + block_start[static_cast<std::size_t>(b + 1)];
+        std::sort(begin, end, [&keys](IdxT a, IdxT c) {
+            const auto ka = keys[static_cast<std::size_t>(a)];
+            const auto kc = keys[static_cast<std::size_t>(c)];
+            return ka != kc ? ka < kc : a < c;
+        });
+    });
     return order;
 }
 
-template std::vector<std::int32_t> spatial_molecule_order<std::int32_t>(const MoleculeData&);
-template std::vector<std::int64_t> spatial_molecule_order<std::int64_t>(const MoleculeData&);
+template std::vector<std::int32_t> spatial_molecule_order<std::int32_t>(
+    const MoleculeData&, MoleculeOrderGrid*);
+template std::vector<std::int64_t> spatial_molecule_order<std::int64_t>(
+    const MoleculeData&, MoleculeOrderGrid*);
 
 } // namespace baysor

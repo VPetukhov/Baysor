@@ -5,6 +5,7 @@
 
 #include "baysor/processing/bmm_algorithm/molecule_clustering.h"
 #include "baysor/reporting/color_utils.h"
+#include "baysor/reporting/gene_structure.h"
 #include "baysor/utils/thread_pool.h"
 
 #include "test_cov_helpers.h"
@@ -373,7 +374,7 @@ TEST(Cov2Clust, MrfAutoIterationsHashInitConvergesVerbosely) {
     // max_iters = -1 selects the automatic budget; tol = 1.0 guarantees the
     // convergence check (first evaluated after 20+ iterations) triggers.
     auto result = baysor::cluster_molecules_on_mrf(
-        genes, adj, confidence, /*n_clusters=*/2,
+        genes, baysor_test::as_graph(adj), confidence, /*n_clusters=*/2,
         /*tol=*/1.0, /*mrf_weight=*/1.0, /*max_iters=*/-1,
         /*verbose=*/true, /*exprs_init=*/nullptr);
 
@@ -411,7 +412,7 @@ TEST(Cov2Clust, MrfZeroInitGeneColumnProducesUniformProbabilities) {
         0.0, 0.9;
 
     auto result = baysor::cluster_molecules_on_mrf(
-        genes, adj, confidence, /*n_clusters=*/2,
+        genes, baysor_test::as_graph(adj), confidence, /*n_clusters=*/2,
         /*tol=*/0.0, /*mrf_weight=*/0.0, /*max_iters=*/1,
         /*verbose=*/false, &exprs_init);
 
@@ -439,7 +440,7 @@ TEST(MrfNeighbourCopy, FloatProbabilitiesKeepDoubleHardLabels) {
             in.genes, in.adj, in.confidence, n_clusters, 0.01, 1.0, 30, init);
         PoolSizeGuard pool(4);
         const auto result = baysor::cluster_molecules_on_mrf(
-            in.genes, in.adj, in.confidence, n_clusters, 0.01, 1.0, 30,
+            in.genes, baysor_test::as_graph(in.adj), in.confidence, n_clusters, 0.01, 1.0, 30,
             /*verbose=*/false, &init);
 
         SCOPED_TRACE(seed);
@@ -476,9 +477,9 @@ TEST(MrfNeighbourCopy, WideMoleculeIdsMatchNarrow) {
     for (int threads : {1, 4, 6}) {
         PoolSizeGuard pool(threads);
         const auto narrow_res = baysor::cluster_molecules_on_mrf(
-            in.genes, in.adj, in.confidence, 4, 0.01, 1.0, 60, false);
+            in.genes, baysor_test::as_graph(in.adj), in.confidence, 4, 0.01, 1.0, 60, false);
         const auto wide_res = baysor::cluster_molecules_on_mrf<baysor::WideMoleculeIndex>(
-            in.genes, wide, in.confidence, 4, 0.01, 1.0, 60, false);
+            in.genes, baysor_test::as_graph(wide), in.confidence, 4, 0.01, 1.0, 60, false);
         SCOPED_TRACE(threads);
         expect_bitwise_equal(narrow_res, wide_res);
     }
@@ -500,7 +501,7 @@ TEST(MrfNeighbourCopy, MatchesSerialReference) {
     for (int threads : {1, 4, 6}) {
         PoolSizeGuard pool(threads);
         const auto result = baysor::cluster_molecules_on_mrf(
-            in.genes, in.adj, in.confidence, n_clusters, 0.01, 1.3, 30,
+            in.genes, baysor_test::as_graph(in.adj), in.confidence, n_clusters, 0.01, 1.3, 30,
             /*verbose=*/false, &init);
         SCOPED_TRACE(threads);
         expect_reference_matches(reference, result);
@@ -560,16 +561,16 @@ TEST(MrfClusteringIdentity, NeighbourWeightsOnTheFlyMatchTheMirrorReference) {
             PoolSizeGuard pool(threads);
             SCOPED_TRACE("side " + std::to_string(c.side) + ", threads " + std::to_string(threads));
             const auto narrow = baysor::cluster_molecules_on_mrf(
-                in.genes, in.adj, in.confidence, c.n_clusters, 0.01, c.mrf_weight, 400, false, &init);
+                in.genes, baysor_test::as_graph(in.adj), in.confidence, c.n_clusters, 0.01, c.mrf_weight, 400, false, &init);
             expect_reference_matches(reference, narrow);
             const auto wide = baysor::cluster_molecules_on_mrf<baysor::WideMoleculeIndex>(
-                in.genes, wide_adj, in.confidence, c.n_clusters, 0.01, c.mrf_weight, 400, false, &init);
+                in.genes, baysor_test::as_graph(wide_adj), in.confidence, c.n_clusters, 0.01, c.mrf_weight, 400, false, &init);
             expect_bitwise_equal(narrow, wide);
 
             const auto hash_narrow = baysor::cluster_molecules_on_mrf(
-                in.genes, in.adj, in.confidence, c.n_clusters, 0.01, c.mrf_weight, 400, false);
+                in.genes, baysor_test::as_graph(in.adj), in.confidence, c.n_clusters, 0.01, c.mrf_weight, 400, false);
             const auto hash_wide = baysor::cluster_molecules_on_mrf<baysor::WideMoleculeIndex>(
-                in.genes, wide_adj, in.confidence, c.n_clusters, 0.01, c.mrf_weight, 400, false);
+                in.genes, baysor_test::as_graph(wide_adj), in.confidence, c.n_clusters, 0.01, c.mrf_weight, 400, false);
             expect_bitwise_equal(hash_narrow, hash_wide);
             if (hash_digest.empty()) hash_digest = clustering_digest(hash_narrow);
             EXPECT_EQ(clustering_digest(hash_narrow), hash_digest);
@@ -588,9 +589,9 @@ TEST(MrfClusteringIdentity, NeighbourWeightsOnTheFlyMatchTheMirrorReference) {
         PoolSizeGuard pool(threads);
         SCOPED_TRACE("ICA, threads " + std::to_string(threads));
         const auto narrow = baysor::cluster_molecules_ica(
-            ica.genes, ica.adj, ica.confidence, 4, 0.01, 1.0, 400, false);
+            ica.genes, baysor_test::as_graph(ica.adj), ica.confidence, 4, 0.01, 1.0, 400, false);
         const auto wide = baysor::cluster_molecules_ica<baysor::WideMoleculeIndex>(
-            ica.genes, ica_wide_adj, ica.confidence, 4, 0.01, 1.0, 400, false);
+            ica.genes, baysor_test::as_graph(ica_wide_adj), ica.confidence, 4, 0.01, 1.0, 400, false);
         expect_bitwise_equal(narrow, wide);
         if (ica_digest.empty()) ica_digest = clustering_digest(narrow);
         EXPECT_EQ(clustering_digest(narrow), ica_digest);
@@ -607,13 +608,13 @@ TEST(MrfClusteringParallel, ResultsDoNotDependOnThreadCount) {
     baysor::ClusteringResult ref;
     {
         PoolSizeGuard pool(1);
-        ref = baysor::cluster_molecules_on_mrf(in.genes, in.adj, in.confidence, 3, 0.01, 1.0, 300, false);
+        ref = baysor::cluster_molecules_on_mrf(in.genes, baysor_test::as_graph(in.adj), in.confidence, 3, 0.01, 1.0, 300, false);
     }
     ASSERT_FALSE(ref.diffs.empty());
     ASSERT_EQ(ref.diffs.size(), ref.change_fracs.size());
     for (int threads : {2, 3, 4, 6, 8}) {
         PoolSizeGuard pool(threads);
-        auto res = baysor::cluster_molecules_on_mrf(in.genes, in.adj, in.confidence, 3, 0.01, 1.0, 300, false);
+        auto res = baysor::cluster_molecules_on_mrf(in.genes, baysor_test::as_graph(in.adj), in.confidence, 3, 0.01, 1.0, 300, false);
         SCOPED_TRACE(threads);
         expect_bitwise_equal(ref, res);
     }
@@ -622,7 +623,7 @@ TEST(MrfClusteringParallel, ResultsDoNotDependOnThreadCount) {
 TEST(MrfClusteringParallel, ConvergenceTraceIsConsistent) {
     const GridInput in = make_mrf_grid(40, 20, 3);
     PoolSizeGuard pool(4);
-    auto res = baysor::cluster_molecules_on_mrf(in.genes, in.adj, in.confidence, 2, 0.01, 1.0, 500, false);
+    auto res = baysor::cluster_molecules_on_mrf(in.genes, baysor_test::as_graph(in.adj), in.confidence, 2, 0.01, 1.0, 500, false);
     ASSERT_FALSE(res.diffs.empty());
     ASSERT_EQ(res.above_tol_fracs.size(), res.diffs.size());
     EXPECT_EQ(res.stop_iteration, static_cast<int>(res.diffs.size()));
@@ -697,7 +698,7 @@ TEST(MrfQuantileStop, RequiresTwentyOneConsecutiveIterations) {
 TEST(MrfQuantileStop, EmStopsAtTheFirstConvergedWindow) {
     const GridInput in = make_mrf_grid(80, 40, 31);
     PoolSizeGuard pool(4);
-    auto res = baysor::cluster_molecules_on_mrf(in.genes, in.adj, in.confidence, 3, 0.01, 1.0, 3000, false);
+    auto res = baysor::cluster_molecules_on_mrf(in.genes, baysor_test::as_graph(in.adj), in.confidence, 3, 0.01, 1.0, 3000, false);
     ASSERT_LT(res.diffs.size(), 3000u);
     ASSERT_EQ(res.above_tol_fracs.size(), res.diffs.size());
 
@@ -712,7 +713,7 @@ TEST(MrfQuantileStop, EmStopsAtTheFirstConvergedWindow) {
     EXPECT_EQ(res.diffs.size(), static_cast<size_t>(expected));
 
     auto cut = baysor::cluster_molecules_on_mrf(
-        in.genes, in.adj, in.confidence, 3, 0.01, 1.0, expected, false);
+        in.genes, baysor_test::as_graph(in.adj), in.confidence, 3, 0.01, 1.0, expected, false);
     expect_bitwise_equal(res, cut);
 }
 
@@ -722,7 +723,7 @@ TEST(MrfQuantileStop, EmStopsAtTheFirstConvergedWindow) {
 TEST(MrfClusteringParallel, FinalExpressionProfilesMatchSequentialMStep) {
     const GridInput in = make_mrf_grid(60, 30, 23);
     PoolSizeGuard pool(5);
-    auto res = baysor::cluster_molecules_on_mrf(in.genes, in.adj, in.confidence, 4, 0.01, 1.0, 200, false);
+    auto res = baysor::cluster_molecules_on_mrf(in.genes, baysor_test::as_graph(in.adj), in.confidence, 4, 0.01, 1.0, 200, false);
     const auto& probs = res.assignment_probs;
     const int n_clusters = static_cast<int>(probs.rows());
     Eigen::MatrixXd exprs = Eigen::MatrixXd::Zero(n_clusters, res.exprs.cols());
@@ -750,14 +751,14 @@ TEST(Bug2IcaFallback, FewerGenesThanClustersFallsBackToHashInit) {
     const std::vector<double> confidence(kThreeGenes.size(), 1.0);
     auto adj = chain_adj(static_cast<int>(kThreeGenes.size()));
     const auto expected = baysor::cluster_molecules_on_mrf(
-        kThreeGenes, adj, confidence, 4, /*tol=*/0.0, 1.0, /*max_iters=*/10, /*verbose=*/false, nullptr);
+        kThreeGenes, baysor_test::as_graph(adj), confidence, 4, /*tol=*/0.0, 1.0, /*max_iters=*/10, /*verbose=*/false, nullptr);
 
     for (int dense_max_genes : {baysor::ica_dense_whitening_max_genes, 0}) {
         SCOPED_TRACE(dense_max_genes);
         auto sink = std::make_shared<CapturingSink>();
         LoggerGuard guard(sink);
         auto result = baysor::cluster_molecules_ica(
-            kThreeGenes, adj, confidence, /*n_clusters=*/4,
+            kThreeGenes, baysor_test::as_graph(adj), confidence, /*n_clusters=*/4,
             /*tol=*/0.0, /*mrf_weight=*/1.0, /*max_iters=*/10, /*verbose=*/true, dense_max_genes);
 
         const std::string logs = sink->data();
@@ -785,7 +786,7 @@ TEST(Bug2IcaFallback, EqualGenesAndClustersStillUsesIca) {
     const std::vector<double> confidence(kThreeGenes.size(), 1.0);
 
     auto result = baysor::cluster_molecules_ica(
-        kThreeGenes, chain_adj(static_cast<int>(kThreeGenes.size())), confidence, /*n_clusters=*/3,
+        kThreeGenes, baysor_test::as_graph(chain_adj(static_cast<int>(kThreeGenes.size()))), confidence, /*n_clusters=*/3,
         /*tol=*/0.0, /*mrf_weight=*/1.0, /*max_iters=*/10, /*verbose=*/true);
 
     const std::string logs = sink->data();
@@ -822,7 +823,7 @@ TEST(IcaTruncatedWhitening, ClusteringUsesTruncatedPathAboveThreshold) {
     {
         LoggerGuard guard(sink);
         PoolSizeGuard pool(1);
-        ref = baysor::cluster_molecules_ica(in.genes, in.adj, in.confidence, 4, 0.01, 1.0, 300,
+        ref = baysor::cluster_molecules_ica(in.genes, baysor_test::as_graph(in.adj), in.confidence, 4, 0.01, 1.0, 300,
                                             /*verbose=*/true, /*dense_whitening_max_genes=*/39);
     }
     const std::string logs = sink->data();
@@ -835,7 +836,7 @@ TEST(IcaTruncatedWhitening, ClusteringUsesTruncatedPathAboveThreshold) {
     sink->clear();
     {
         LoggerGuard guard(sink);
-        baysor::cluster_molecules_ica(in.genes, in.adj, in.confidence, 4, 0.01, 1.0, 5,
+        baysor::cluster_molecules_ica(in.genes, baysor_test::as_graph(in.adj), in.confidence, 4, 0.01, 1.0, 5,
                                       /*verbose=*/true, /*dense_whitening_max_genes=*/40);
     }
     EXPECT_EQ(sink->data().find("truncated eigen-decomposition"), std::string::npos) << sink->data();
@@ -843,7 +844,7 @@ TEST(IcaTruncatedWhitening, ClusteringUsesTruncatedPathAboveThreshold) {
     // The truncated path is deterministic and independent of the thread count.
     for (int threads : {3, 8}) {
         PoolSizeGuard pool(threads);
-        auto res = baysor::cluster_molecules_ica(in.genes, in.adj, in.confidence, 4, 0.01, 1.0, 300,
+        auto res = baysor::cluster_molecules_ica(in.genes, baysor_test::as_graph(in.adj), in.confidence, 4, 0.01, 1.0, 300,
                                                  /*verbose=*/false, /*dense_whitening_max_genes=*/39);
         EXPECT_EQ(res.assignment, ref.assignment) << threads;
         EXPECT_EQ(res.diffs, ref.diffs) << threads;
@@ -860,7 +861,7 @@ TEST(IcaTruncatedWhitening, SparseCoOccurrenceMatchesDenseBuilder) {
     for (int threads : {1, 4}) {
         PoolSizeGuard pool(threads);
         const Eigen::SparseMatrix<double> sparse =
-            baysor::detail::sparse_gene_spatial_cor(in.genes, in.confidence, in.adj);
+            baysor::detail::sparse_gene_spatial_cor(in.genes, in.confidence, baysor_test::as_graph(in.adj));
         ASSERT_EQ(sparse.rows(), dense.rows());
         ASSERT_EQ(sparse.cols(), dense.cols());
         const Eigen::MatrixXd as_dense = Eigen::MatrixXd(sparse);
@@ -877,7 +878,7 @@ TEST(IcaTruncatedWhitening, SparseCoOccurrenceMatchesDenseBuilder) {
     }
     // Whitening of both matrices agrees.
     const Eigen::SparseMatrix<double> sparse =
-        baysor::detail::sparse_gene_spatial_cor(in.genes, in.confidence, in.adj);
+        baysor::detail::sparse_gene_spatial_cor(in.genes, in.confidence, baysor_test::as_graph(in.adj));
     expect_same_eigenpairs(baysor::detail::ica_whitening_dense(dense, 4),
                            baysor::detail::ica_whitening_truncated(sparse, 4));
 }
@@ -894,7 +895,7 @@ TEST(Cov2Clust, DispatcherRoutesEveryMethodAndRejectsUnknownValues) {
         opts.n_clusters = n_clusters;
         opts.graph_k = graph_k;
         opts.tolerance = 0.5;
-        return baysor::cluster_molecules(data.pos, data.genes, data.adj, data.confidence, opts, /*verbose=*/false);
+        return baysor::cluster_molecules(data.pos, data.genes, baysor_test::as_graph(data.adj), data.confidence, opts, /*verbose=*/false);
     };
 
     // MRF / ICA path.
