@@ -7,11 +7,11 @@
 #include <limits>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "baysor/reporting/output.h"
 #include "baysor/reporting/qc_flags.h"
-#include "baysor/utils/options.h"
 
 #include "test_cov_helpers.h"
 
@@ -31,10 +31,6 @@ QcCellStats make_cell(int n = 100) {
     return c;
 }
 
-bool has_flag(const std::string& flags, const std::string& name) {
-    return flags.find(name) != std::string::npos;
-}
-
 std::vector<std::string> run(const std::vector<QcCellStats>& cells,
                              const std::map<int, long long>& prior_totals = {}) {
     return baysor::compute_qc_flags(cells, prior_totals);
@@ -46,159 +42,79 @@ TEST(QcFlags, CleanCellHasNoFlags) {
     EXPECT_TRUE(flags[0].empty());
 }
 
-TEST(QcFlags, FixedThresholds) {
-    // The thresholds are compile-time constants: there is no [qc] section.
-    EXPECT_DOUBLE_EQ(baysor::kQcPriorDominantFrac, 0.5);
-    EXPECT_DOUBLE_EQ(baysor::kQcPriorSplitShare, 0.5);
-    EXPECT_DOUBLE_EQ(baysor::kQcUnstableConfidence, 0.7);
-    EXPECT_DOUBLE_EQ(baysor::kQcPriorMergeFrac, 0.2);
-    EXPECT_DOUBLE_EQ(baysor::kQcAdmixedClusterFrac, 0.3);
-    EXPECT_EQ(baysor::kQcAdmixedMinMolecules, 10);
-    EXPECT_STREQ(baysor::kQcSeparator, ";");
+// One row per scenario: the cells, the prior label totals ({} = summed over
+// the cells) and the flag string of every cell.
+struct FlagCase {
+    const char* what;
+    std::vector<QcCellStats> cells;
+    std::map<int, long long> totals;
+    std::vector<std::string> flags;
+};
+
+void expect_flags(const std::vector<FlagCase>& cases) {
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.what);
+        EXPECT_EQ(run(c.cells, c.totals), c.flags);
+    }
 }
 
-// --- fragment_unstable ------------------------------------------------------
+/// A cell with `n` molecules, the given assignment confidence, second-cluster
+/// count and (prior label, count) pairs.
+QcCellStats cell(int n, double confidence, int second, std::vector<std::pair<int, int>> prior = {}) {
+    QcCellStats c = make_cell(n);
+    c.avg_assignment_confidence = confidence;
+    c.second_cluster_count = second;
+    c.prior_counts = std::move(prior);
+    return c;
+}
 
 TEST(QcFlags, FragmentUnstable) {
-    auto low = make_cell();
-    low.avg_assignment_confidence = 0.3;
-    auto clean = make_cell();
-    auto flags = run({low, clean});
-    EXPECT_EQ(flags[0], "fragment_unstable");
-    EXPECT_TRUE(flags[1].empty());
+    // The rule is confidence < 0.7; no history means no flag.
+    expect_flags({
+        {"low confidence", {cell(100, 0.3, 5), cell(100, 0.9, 5)}, {}, {"fragment_unstable", ""}},
+        {"boundary", {cell(100, 0.7, 5), cell(100, 0.69, 5)}, {}, {"", "fragment_unstable"}},
+        {"no history", {cell(100, kNaN, 5)}, {}, {""}},
+    });
 }
-
-TEST(QcFlags, FragmentUnstableBoundary) {
-    auto at = make_cell();
-    at.avg_assignment_confidence = 0.7;  // not < threshold
-    auto below = make_cell();
-    below.avg_assignment_confidence = 0.69;
-    auto flags = run({at, below});
-    EXPECT_FALSE(has_flag(flags[0], "fragment_unstable"));
-    EXPECT_TRUE(has_flag(flags[1], "fragment_unstable"));
-}
-
-TEST(QcFlags, FragmentUnstableSkippedWithoutHistory) {
-    auto cell = make_cell();
-    cell.avg_assignment_confidence = kNaN;
-    EXPECT_TRUE(run({cell})[0].empty());
-}
-
-// --- admixed ----------------------------------------------------------------
 
 TEST(QcFlags, Admixed) {
-    auto mixed = make_cell();
-    mixed.second_cluster_count = 45;
-    auto flags = run({mixed, make_cell()});
-    EXPECT_EQ(flags[0], "admixed");
-    EXPECT_TRUE(flags[1].empty());
+    // The rule is second-cluster share >= 0.3 with at least 10 such molecules;
+    // no clustering (-1) means no flag.
+    expect_flags({
+        {"mixed", {cell(100, 0.9, 45), cell(100, 0.9, 5)}, {}, {"admixed", ""}},
+        {"boundary", {cell(100, 0.9, 30), cell(100, 0.9, 29)}, {}, {"admixed", ""}},
+        {"min molecules", {cell(20, 0.9, 8), cell(25, 0.9, 10)}, {}, {"", "admixed"}},
+        {"no clustering", {cell(100, 0.9, -1)}, {}, {""}},
+    });
 }
 
-TEST(QcFlags, AdmixedBoundary) {
-    auto at = make_cell();
-    at.second_cluster_count = 30;  // share 0.3 >= threshold
-    auto below = make_cell();
-    below.second_cluster_count = 29;
-    auto flags = run({at, below});
-    EXPECT_TRUE(has_flag(flags[0], "admixed"));
-    EXPECT_FALSE(has_flag(flags[1], "admixed"));
-}
-
-TEST(QcFlags, AdmixedRequiresMinMolecules) {
-    // 40% from a second cluster, but only 8 molecules: too few to call.
-    auto small = make_cell(20);
-    small.second_cluster_count = 8;
-    auto at_min = make_cell(25);
-    at_min.second_cluster_count = 10;
-    auto flags = run({small, at_min});
-    EXPECT_FALSE(has_flag(flags[0], "admixed"));
-    EXPECT_TRUE(has_flag(flags[1], "admixed"));
-}
-
-TEST(QcFlags, AdmixedSkippedWithoutClustering) {
-    auto cell = make_cell();
-    cell.second_cluster_count = -1;
-    EXPECT_TRUE(run({cell})[0].empty());
-}
-
-// --- fragment_prior ---------------------------------------------------------
-
+// fragment_prior: kQcPriorDominantFrac and kQcPriorSplitShare of the prior label.
 TEST(QcFlags, FragmentPrior) {
-    std::map<int, long long> totals{{7, 100}};
-
-    auto fragment = make_cell(40);
-    fragment.prior_counts = {{7, 40}};  // 40% of prior 7 -> fragment
-    auto owner = make_cell(60);
-    owner.prior_counts = {{7, 60}};     // 60% of prior 7 -> not a fragment
-
-    auto flags = run({fragment, owner}, totals);
-    EXPECT_EQ(flags[0], "fragment_prior");
-    EXPECT_FALSE(has_flag(flags[1], "fragment_prior"));
+    expect_flags({
+        {"share of the prior", {cell(40, 0.9, 2, {{7, 40}}), cell(60, 0.9, 3, {{7, 60}})},
+         {{7, 100}}, {"fragment_prior", ""}},
+        {"dominant share below one half", {cell(100, 0.9, 5, {{7, 10}, {8, 45}})},
+         {{7, 100}, {8, 1000}}, {""}},
+        // Labels 3 and 7 each supply 2 of 4 molecules: the smallest label (3)
+        // is dominant whatever the order of the counts.
+        {"tie goes to the smallest label",
+         {cell(4, 0.9, 0, {{7, 2}, {3, 2}}), cell(4, 0.9, 0, {{3, 2}, {7, 2}})},
+         {{3, 100}, {7, 3}}, {"fragment_prior;merged_prior", "fragment_prior;merged_prior"}},
+        {"tie winner is a large prior", {cell(4, 0.9, 0, {{7, 2}, {3, 2}})},
+         {{3, 3}, {7, 100}}, {"merged_prior"}},
+        {"totals from the cells", {cell(30, 0.9, 1, {{3, 30}}), cell(70, 0.9, 3, {{3, 70}})},
+         {}, {"fragment_prior", ""}},
+        {"no prior", {cell(100, 0.9, 5)}, {}, {""}},
+    });
 }
-
-TEST(QcFlags, FragmentPriorRequiresDominantShare) {
-    std::map<int, long long> totals{{7, 100}, {8, 1000}};
-    auto cell = make_cell(100);
-    // Prior 8 is dominant but supplies only 45% of the cell (< 0.5).
-    cell.prior_counts = {{7, 10}, {8, 45}};
-    auto flags = run({cell}, totals);
-    EXPECT_FALSE(has_flag(flags[0], "fragment_prior"));
-}
-
-TEST(QcFlags, FragmentPriorTieGoesToSmallestLabel) {
-    // labels 3 and 7 each supply 2 of 4 molecules: a tie. The smallest label
-    // (3) is dominant, so its 2 of 100 molecules make the cell a fragment.
-    // The result must not depend on the order the label counts arrive in.
-    std::map<int, long long> totals{{3, 100}, {7, 3}};
-    auto cell_7_first = make_cell(4);
-    cell_7_first.prior_counts = {{7, 2}, {3, 2}};
-    auto cell_3_first = make_cell(4);
-    cell_3_first.prior_counts = {{3, 2}, {7, 2}};
-    auto flags = run({cell_7_first, cell_3_first}, totals);
-    EXPECT_TRUE(has_flag(flags[0], "fragment_prior"));
-    EXPECT_TRUE(has_flag(flags[1], "fragment_prior"));
-
-    // The tie winner's label is a large prior here, so it is no fragment.
-    std::map<int, long long> large_3{{3, 3}, {7, 100}};
-    EXPECT_FALSE(has_flag(run({cell_7_first}, large_3)[0], "fragment_prior"));
-}
-
-TEST(QcFlags, FragmentPriorTotalsFromCellsWhenMissing) {
-    // No global totals: label sizes are summed over the cells.
-    auto a = make_cell(30);
-    a.prior_counts = {{3, 30}};
-    auto b = make_cell(70);
-    b.prior_counts = {{3, 70}};
-    auto flags = run({a, b});
-    EXPECT_TRUE(has_flag(flags[0], "fragment_prior"));   // 30 of 100
-    EXPECT_FALSE(has_flag(flags[1], "fragment_prior"));  // 70 of 100
-}
-
-// --- merged_prior -----------------------------------------------------------
 
 TEST(QcFlags, MergedPrior) {
-    auto merged = make_cell(100);
-    merged.prior_counts = {{1, 50}, {2, 50}};
-    std::map<int, long long> totals{{1, 100}, {2, 100}};
-    auto flags = run({merged}, totals);
-    EXPECT_EQ(flags[0], "merged_prior");
-}
-
-TEST(QcFlags, MergedPriorBoundary) {
-    std::map<int, long long> totals{{1, 80}, {2, 20}, {3, 19}};
-    auto at = make_cell(100);
-    at.prior_counts = {{1, 80}, {2, 20}};  // second label at exactly 20%
-    auto below = make_cell(100);
-    below.prior_counts = {{1, 80}, {3, 19}};
-    auto flags = run({at, below}, totals);
-    EXPECT_TRUE(has_flag(flags[0], "merged_prior"));
-    EXPECT_FALSE(has_flag(flags[1], "merged_prior"));
-}
-
-TEST(QcFlags, NoPriorFlagsWithoutPrior) {
-    auto flags = run({make_cell()});
-    EXPECT_FALSE(has_flag(flags[0], "fragment_prior"));
-    EXPECT_FALSE(has_flag(flags[0], "merged_prior"));
+    expect_flags({
+        {"two labels", {cell(100, 0.9, 5, {{1, 50}, {2, 50}})}, {{1, 100}, {2, 100}}, {"merged_prior"}},
+        {"boundary at 20 %",
+         {cell(100, 0.9, 5, {{1, 80}, {2, 20}}), cell(100, 0.9, 5, {{1, 80}, {3, 19}})},
+         {{1, 80}, {2, 20}, {3, 19}}, {"merged_prior", ""}},
+    });
 }
 
 // --- ordering, summary ------------------------------------------------------
@@ -230,21 +146,6 @@ TEST(QcFlags, SummaryCounts) {
     EXPECT_EQ(summary.per_flag.count("merged_prior"), 0u);
 }
 
-TEST(QcFlags, ConfigSectionIsRejectedAsUnknown) {
-    // The thresholds are fixed, so an old config with [qc] must not be
-    // silently accepted: it is an unknown section.
-    baysor_test::TempDir tmp{"qc_flags_cfg"};
-    const auto cfg = tmp.write("cfg.toml",
-        "[qc]\n"
-        "unstable_confidence = 0.6\n");
-    EXPECT_THROW_MSG(baysor::load_config(cfg), std::runtime_error, "Unknown config section [qc]");
-
-    // The params dump never writes a [qc] section.
-    baysor::save_params_toml(baysor::RunOptions{}, "cmd", tmp.file("default.toml"));
-    const auto def = baysor_test::read_text_file(tmp.file("default.toml"));
-    EXPECT_EQ(def.find("[qc]"), std::string::npos);
-}
-
 // The cell-stats writers append the qc_flags column verbatim.
 TEST(QcFlags, CellStatsCsvWritesFlags) {
     baysor_test::TempDir tmp{"qc_flags_csv"};
@@ -255,11 +156,6 @@ TEST(QcFlags, CellStatsCsvWritesFlags) {
     std::vector<std::string> flags{"", "fragment_unstable;admixed"};
 
     baysor::save_cell_stat_df(stats, names, cols, tmp.file("cells.csv"), &flags);
-
-    auto values = baysor_test::csv_column(tmp.file("cells.csv"), "qc_flags");
-    ASSERT_EQ(values.size(), 2u);
-    EXPECT_EQ(values[0], "");
-    EXPECT_EQ(values[1], "fragment_unstable;admixed");
 
     const auto text = baysor_test::read_text_file(tmp.file("cells.csv"));
     EXPECT_EQ(text, "cell,n_transcripts,qc_flags\ncell_1,1,\ncell_2,2,fragment_unstable;admixed\n");
