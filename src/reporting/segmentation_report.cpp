@@ -146,16 +146,16 @@ QcPlan plan_segmentation_report(const Context& c) {
 ReportSections segmentation_report_sections(Context& c, const QcPlan& plan) {
     ReportSections out;
     const MoleculeData& d = c.d;
-    const int n = d.n_molecules();
+    const std::int64_t n = d.n_molecules();
     const auto& a = *c.in.assignment;
     const CellTable& ct = c.cells;
     const double min_n = std::max(1, c.in.min_molecules_per_cell);
     const double expected_area = c.in.scale > 0 ? kPi * c.in.scale * c.in.scale : NAN;
 
     // ---- summary numbers ------------------------------------------------
-    int n_noise = 0;
+    std::int64_t n_noise = 0;
     for (int v : a) n_noise += v == 0;
-    const double noise_frac = static_cast<double>(n_noise) / std::max(1, n);
+    const double noise_frac = static_cast<double>(n_noise) / std::max<std::int64_t>(1, n);
     std::vector<double> nmol, areas, elong, dens, pur, cac;
 
     for (int i = 0; i < ct.size(); ++i) {
@@ -168,18 +168,20 @@ ReportSections segmentation_report_sections(Context& c, const QcPlan& plan) {
         if (ct.has_assign_conf) cac.push_back(ct.assign_conf[i]);
     }
     std::vector<double> mol_ac;
-    if (c.in.assignment_confidence && static_cast<int>(c.in.assignment_confidence->size()) == n) {
+    if (c.in.assignment_confidence && static_cast<std::int64_t>(c.in.assignment_confidence->size()) == n) {
         // The same segmentation may be reached through different summation
         // orders (a monolith and a one-chunk piece): keep the last-bit noise
         // out of the histogram bins and of the read-out quantiles.
         auto stable = [](double v) { return std::round(v * 1e6) / 1e6; };
-        for (int i = 0; i < n; ++i) if (a[i] > 0) mol_ac.push_back(stable((*c.in.assignment_confidence)[i]));
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            if (a[i] > 0) mol_ac.push_back(stable((*c.in.assignment_confidence)[i]));
+        }
     }
     const double med_n = finite_quantile(nmol, 0.5), med_area = finite_quantile(areas, 0.5);
     const double med_pur = finite_quantile(pur, 0.5), med_ac = finite_quantile(mol_ac, 0.5);
     double frac_low_ac = NAN;
     if (!mol_ac.empty()) {
-        int k = 0;
+        std::int64_t k = 0;
         for (double v : mol_ac) k += v < 0.5;
         frac_low_ac = static_cast<double>(k) / mol_ac.size();
     }

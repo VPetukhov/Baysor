@@ -34,7 +34,7 @@ TissueMask tissue_mask(const Context& c) {
     TissueMask m;
     m.grid = make_grid(c.box, 20.0);
     std::vector<double> cnt(m.grid.size(), 0.0);
-    for (int i = 0; i < c.d.n_molecules(); ++i) {
+    for (std::size_t i = 0; i < c.d.x.size(); ++i) {
         const std::int64_t k = m.grid.cell(c.d.x[i], c.d.y[i]);
         if (k >= 0) cnt[static_cast<size_t>(k)] += 1;
     }
@@ -60,7 +60,7 @@ Profile density_profile(const Context& c, const TissueMask& m, bool along_x) {
     const double len = along_x ? c.box.width() : c.box.height();
     const int nb = std::max(1, static_cast<int>(len / bin) + 1);
     std::vector<double> cnt(nb, 0.0), area(nb, 0.0);
-    for (int i = 0; i < c.d.n_molecules(); ++i) {
+    for (std::size_t i = 0; i < c.d.x.size(); ++i) {
         const std::int64_t k = m.grid.cell(c.d.x[i], c.d.y[i]);
         if (k < 0 || !m.tissue[static_cast<size_t>(k)]) continue;
         const int b = std::clamp(static_cast<int>(((along_x ? c.d.x[i] : c.d.y[i]) - lo) / bin), 0, nb - 1);
@@ -215,7 +215,8 @@ std::string noise_model_chart(const Context& c) {
 ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& insets) {
     ReportSections out;
     const MoleculeData& d = c.d;
-    const int n = d.n_molecules();
+    const std::int64_t n = d.n_molecules();
+    const std::size_t nm = static_cast<std::size_t>(n);
     const std::int64_t total_n = c.total_molecules > 0 ? c.total_molecules : n;
     const double weight = c.molecule_weight > 0 ? c.molecule_weight : 1.0;
     const int G = d.n_genes();
@@ -224,7 +225,7 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
 
     // ---- statistics -------------------------------------------------------
     double noise_sum = 0;
-    int n_min_noise = 0;
+    std::int64_t n_min_noise = 0;
     for (double v : d.confidence) { noise_sum += 1.0 - v; n_min_noise += v < 0.01; }
     const double expected_noise = n > 0 ? noise_sum / n : 0.0;
     const std::vector<double>& gene_cnt = c.gene_total;
@@ -235,7 +236,7 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
     std::vector<Warning> warns;
     if (expected_noise > 0.5) warns.push_back({2, "Expected noise level is " + fmt("%.0f", 100 * expected_noise) + "% of molecules."});
     else if (expected_noise > 0.3) warns.push_back({1, "Expected noise level is " + fmt("%.0f", 100 * expected_noise) + "% of molecules."});
-    if (G > 0 && n > 0 && gene_cnt[top_gene] > 0.25 * n) {
+    if (G > 0 && n > 0 && gene_cnt[top_gene] > 0.25 * static_cast<double>(n)) {
         warns.push_back({1, "Gene <b>" + esc(d.gene_names[top_gene]) + "</b> makes up " +
                                 fmt("%.0f", 100.0 * gene_cnt[top_gene] / n) +
                                 "% of all molecules; consider excluding it if it is not informative."});
@@ -276,8 +277,8 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
         modes.push_back({"ncv", "NCV colour"});
     }
     if (c.has_clusters) {
-        std::vector<uint8_t> inc(n, 1);
-        if (c.has_assignment) for (int i = 0; i < n; ++i) inc[i] = (*c.in.assignment)[i] != 0;
+        std::vector<uint8_t> inc(nm, 1);
+        if (c.has_assignment) for (std::size_t i = 0; i < nm; ++i) inc[i] = (*c.in.assignment)[i] != 0;
         OverviewLayer L{"mol", "cluster", "", render_overview_tiles(c, c.cluster_rgb, &inc, c.overview, c.overview_radius), {}, "mol"};
         layers.push_back(std::move(L));
         modes.push_back({"cluster", "cluster"});
@@ -361,7 +362,7 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
     if (!c.in.input_path.empty()) rows.push_back({"Input", esc(c.in.input_path)});
     rows.push_back({"Molecules", format_number(total_n) + " (" + std::to_string(total_n) + ")"});
     if (weight != 1.0) {
-        rows.push_back({"Report sample", format_number(n) + " molecules, weighted to the full run ("
+        rows.push_back({"Report sample", format_number(static_cast<double>(n)) + " molecules, weighted to the full run ("
                                               + fmt("%.2f", weight) + " real molecules per row); the "
                                               "spatial views below show this sample"});
     }
@@ -385,7 +386,8 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
     }
     rows.push_back({"Noise (molecule confidence model)", "expected " + fmt("%.1f", 100 * expected_noise) +
                                                          "% of molecules; confidence < 0.01: " +
-                                                         fmt("%.1f", 100.0 * n_min_noise / std::max(1, n)) + "%"});
+                                                         fmt("%.1f", 100.0 * n_min_noise /
+                                                                          static_cast<double>(std::max<std::int64_t>(1, n))) + "%"});
     if (c.has_assignment) {
         const int m = std::max(1, c.in.min_molecules_per_cell);
         int n_cells = 0;
@@ -602,13 +604,13 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
         const Grid g = make_grid(c.box, bin);
         const auto cells_of = grid_cells(g, d.x, d.y);
         std::vector<double> total(g.size(), 0.0);
-        for (int i = 0; i < n; ++i) if (cells_of[i] >= 0) total[cells_of[i]] += 1;
+        for (std::size_t i = 0; i < nm; ++i) if (cells_of[i] >= 0) total[cells_of[i]] += 1;
         // Only the genes above min_count are scored; a bin-per-gene raster for
         // the others would be allocated and never read.
-        const double min_count = std::max(100.0, n / 5000.0);
+        const double min_count = std::max(100.0, static_cast<double>(n) / 5000.0);
         std::vector<std::vector<float>> counts(G);
         for (int gi = 0; gi < G; ++gi) if (gene_cnt[gi] >= min_count) counts[gi].assign(g.size(), 0.0f);
-        for (int i = 0; i < n; ++i) {
+        for (std::size_t i = 0; i < nm; ++i) {
             const int gi = d.gene[i] - 1;
             if (gi >= 0 && gi < G && !counts[gi].empty() && cells_of[i] >= 0) counts[gi][cells_of[i]] += 1;
         }
@@ -632,7 +634,7 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
             double chi = 0;
             for (size_t k = 0; k < ctotal.size(); ++k) {
                 if (ctotal[k] <= 0) continue;
-                const double e = gene_cnt[gi] * ctotal[k] / n;
+                const double e = gene_cnt[gi] * ctotal[k] / static_cast<double>(n);
                 chi += (cg[k] - e) * (cg[k] - e) / e;
             }
             if ((chi - df) / std::sqrt(2.0 * df) <= 10.0) continue;
@@ -673,8 +675,8 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
         // the tissue mask blurs at its own bandwidth (REPORT-3, REPORT-22).
         std::vector<int> slot(G, -1);
         for (size_t q = 0; q < chosen.size(); ++q) slot[static_cast<size_t>(chosen[q])] = static_cast<int>(q);
-        std::vector<int> gene_labels(n, -1);
-        for (int i = 0; i < n; ++i) {
+        std::vector<int> gene_labels(nm, -1);
+        for (std::size_t i = 0; i < nm; ++i) {
             const int gi = d.gene[i] - 1;
             gene_labels[i] = (gi >= 0 && gi < G) ? slot[static_cast<size_t>(gi)] : -1;
         }
@@ -702,7 +704,7 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
             L.key = "g" + std::to_string(qi);
             L.title = d.gene_names[gi];
             L.caption = format_number(gene_cnt[gi] * weight) + " molecules (" +
-                        fmt("%.1f", 100.0 * gene_cnt[gi] / n) +
+                        fmt("%.1f", 100.0 * gene_cnt[gi] / static_cast<double>(n)) +
                         "% of all); colour 0 to the 99.5th percentile in tissue.";
             L.index = map_index_image(density, st, gw.width, gw.height, 0.0, hi);
             L.palette = 'v';
@@ -729,15 +731,15 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
         if (c.has_clusters) {
             h += section_start("ds-clusters", "Molecule clusters");
             std::vector<double> ccount(c.n_clusters + 1, 0.0);
-            std::vector<uint8_t> assigned(n, 1);
-            for (int i = 0; i < n; ++i) {
+            std::vector<uint8_t> assigned(nm, 1);
+            for (std::size_t i = 0; i < nm; ++i) {
                 const int k = (*c.in.molecule_clusters)[i];
                 if (k >= 1 && k <= c.n_clusters) ccount[k] += 1;
                 if (c.has_assignment) assigned[i] = (*c.in.assignment)[i] != 0;
             }
             // One pass: the assigned count and the K cluster counts.
-            std::vector<int> cluster_labels(n, -1);
-            for (int i = 0; i < n; ++i) {
+            std::vector<int> cluster_labels(nm, -1);
+            for (std::size_t i = 0; i < nm; ++i) {
                 if (assigned[static_cast<size_t>(i)]) cluster_labels[static_cast<size_t>(i)] = (*c.in.molecule_clusters)[i] - 1;
             }
             SplatCounts cluster_counts;
@@ -756,7 +758,7 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
                 MapLayer& L = clayers[static_cast<size_t>(ki)];
                 L.key = "c" + std::to_string(k);
                 L.title = "Cluster " + std::to_string(k);
-                L.caption = fmt("%.1f", 100.0 * ccount[k] / n) + "% of molecules.";
+                L.caption = fmt("%.1f", 100.0 * ccount[k] / static_cast<double>(n)) + "% of molecules.";
                 L.index = map_index_image(share, st, gw.width, gw.height, 0.0, 1.0);
                 L.palette = 'v';
                 L.lo = 0.0;
@@ -787,7 +789,7 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
         std::vector<std::string> cats;
         BarStack real{"confidence ≥ 0.5", "#4e79a7", {}}, noise{"confidence < 0.5", "#f28e2b", {}};
         std::vector<double> rc(G, 0.0), nc(G, 0.0);
-        for (int i = 0; i < n; ++i) {
+        for (std::size_t i = 0; i < nm; ++i) {
             const int gi = d.gene[i] - 1;
             if (gi < 0 || gi >= G) continue;
             (d.confidence[i] >= 0.5 ? rc : nc)[gi] += 1;
