@@ -119,9 +119,9 @@ TEST(CheckpointIo, TruncatedAndCorruptedFilesAreRejected) {
     EXPECT_THROW(baysor::CompressedReader r(tmp.file("missing.bin")), baysor::CheckpointFormatError);
 }
 
-// The format version guards changes to the payload and stored parameters.
-// Version 6 stores the quantile-stop trace. Older versions are refused with
-// the clear version message instead of a misread or an end-marker error.
+// The format version guards changes to the payload: a file of another version
+// is refused with the clear version message instead of a misread or an
+// end-marker error.
 TEST(CheckpointIo, UnknownFormatVersionIsRefused) {
     TempDir tmp("ckpt_version");
     const std::string path = tmp.file("v.bin");
@@ -133,8 +133,8 @@ TEST(CheckpointIo, UnknownFormatVersionIsRefused) {
     std::string bytes = read_text_file(path);
     ASSERT_GE(bytes.size(), 12u);
     // The version is a little-endian uint32 right after the 8-byte magic.
-    EXPECT_EQ(static_cast<unsigned char>(bytes[8]), 6u);
-    bytes[8] = static_cast<char>(5);
+    EXPECT_EQ(static_cast<unsigned char>(bytes[8]), 7u);
+    bytes[8] = static_cast<char>(6);
     bytes[9] = bytes[10] = bytes[11] = 0;
     const std::string older = tmp.file("older.bin");
     std::ofstream(older, std::ios::binary).write(bytes.data(), bytes.size());
@@ -142,7 +142,7 @@ TEST(CheckpointIo, UnknownFormatVersionIsRefused) {
         baysor::CompressedReader r(older);
         FAIL() << "expected a format-version refusal";
     } catch (const baysor::CheckpointFormatError& e) {
-        EXPECT_NE(std::string(e.what()).find("format version 5 is not supported"), std::string::npos)
+        EXPECT_NE(std::string(e.what()).find("format version 6 is not supported"), std::string::npos)
             << e.what();
     }
 }
@@ -742,101 +742,64 @@ TEST(BmmCheckpoint, ExpectedCountsAreRebuiltOnResume) {
     }
 }
 
-TEST(BmmCheckpoint, SegmentationResultStoresTheExpectedCounts) {
+// A segmentation result whose 2 x 4 expected-count matrix has three entries,
+// in the sparse index width of `M`.
+template<class M>
+baysor::SegmentationResult expected_counts_result() {
+    baysor::SegmentationResult s;
+    s.assignment = {0, 1, 2, 2, 1};
+    s.n_cells = 2;
+    M m(2, 4);
+    m.insert(0, 1) = 0.25f;
+    m.insert(0, 3) = 1.75f;
+    m.insert(1, 0) = 2.0f / 3.0f;
+    m.makeCompressed();
+    s.expected_counts = baysor::AnyCountMatrix(std::move(m));
+    return s;
+}
+
+// `s` holds the matrix of expected_counts_result<M>() in the same width, with
+// its values.
+template<class M>
+void expect_expected_counts(const baysor::SegmentationResult& s) {
+    ASSERT_TRUE(s.expected_counts.has_value());
+    const auto* m = std::get_if<M>(&*s.expected_counts);
+    ASSERT_NE(m, nullptr) << "the expected counts must read back in their own index width";
+    EXPECT_EQ(m->rows(), 2);
+    EXPECT_EQ(m->cols(), 4);
+    EXPECT_EQ(m->nonZeros(), 3);
+    EXPECT_EQ(m->coeff(0, 1), 0.25f);
+    EXPECT_EQ(m->coeff(0, 3), 1.75f);
+    EXPECT_EQ(m->coeff(1, 0), 2.0f / 3.0f);
+    EXPECT_EQ(m->coeff(1, 2), 0.0f);
+}
+
+TEST(BmmCheckpoint, ExpectedCountsRoundTripInBothIndexWidths) {
+    // The int32 (marker 1) and the int64 (marker 2) sparse expected-count
+    // blocks each read back in their own index width; an absent matrix stays
+    // absent. A wide run writes marker 2 for any size, a narrow one that
+    // overflows 2^31 - 1 non-zeros too, so both are exercised on a small
+    // matrix.
     TempDir tmp("seg_result_expected");
-    baysor::SegmentationResult s;
-    s.assignment = {0, 1, 2, 2, 1};
-    s.n_cells = 2;
-    Eigen::SparseMatrix<float, Eigen::RowMajor> m(2, 4);
-    m.insert(0, 1) = 0.25f;
-    m.insert(0, 3) = 1.75f;
-    m.insert(1, 0) = 2.0f / 3.0f;
-    m.makeCompressed();
-    s.expected_counts = m;
-    baysor::SegmentationResult without = s;
-    without.expected_counts.reset();
+    auto absent = expected_counts_result<baysor::CountMatrix32>();
+    absent.expected_counts.reset();
     {
         baysor::CompressedWriter w(tmp.file("s.bin"), "{}");
-        baysor::write_segmentation_result(w, s);
-        baysor::write_segmentation_result(w, without);
+        baysor::write_segmentation_result(w, expected_counts_result<baysor::CountMatrix32>());
+        baysor::write_segmentation_result(w, expected_counts_result<baysor::CountMatrix>());
+        baysor::write_segmentation_result(w, absent);
         w.finish();
     }
     baysor::CompressedReader r(tmp.file("s.bin"));
-    const auto s2 = baysor::read_segmentation_result(r, 5);
-    const auto w2 = baysor::read_segmentation_result(r, 5);
+    const auto narrow = baysor::read_segmentation_result(r, 5);
+    const auto wide = baysor::read_segmentation_result(r, 5);
+    const auto without = baysor::read_segmentation_result(r, 5);
     r.expect_end();
-    ASSERT_TRUE(s2.expected_counts.has_value());
-    // The index width follows the non-zero count: this small matrix comes
-    // back in the 32-bit layout (the format of the block is marker 1).
-    const auto* m2 = std::get_if<baysor::CountMatrix32>(&*s2.expected_counts);
-    ASSERT_NE(m2, nullptr);
-    EXPECT_EQ(m2->rows(), 2);
-    EXPECT_EQ(m2->cols(), 4);
-    EXPECT_EQ(m2->nonZeros(), 3);
-    EXPECT_EQ(m2->coeff(0, 1), 0.25f);
-    EXPECT_EQ(m2->coeff(0, 3), 1.75f);
-    EXPECT_EQ(m2->coeff(1, 0), 2.0f / 3.0f);
-    EXPECT_EQ(m2->coeff(1, 2), 0.0f);
-    EXPECT_FALSE(w2.expected_counts.has_value());
-    EXPECT_EQ(w2.assignment, s.assignment);
-}
-
-TEST(BmmCheckpoint, Marker2Int64ExpectedCountsRoundTrip) {
-    // Marker 2 (int64 sparse indices of the expected-count block) is written
-    // when the matrix has more than 2^31 - 1 non-zeros or the run is forced
-    // wide; it must round-trip. A small matrix executes the format without
-    // allocating a whole-slide one.
-    TempDir tmp("seg_result_marker2");
-    baysor::SegmentationResult s;
-    s.assignment = {0, 1, 2, 2, 1};
-    s.n_cells = 2;
-    baysor::CountMatrix m(2, 4);
-    m.insert(0, 1) = 0.25f;
-    m.insert(0, 3) = 1.75f;
-    m.insert(1, 0) = 2.0f / 3.0f;
-    m.makeCompressed();
-    s.expected_counts = baysor::AnyCountMatrix(std::move(m));
-    {
-        baysor::CompressedWriter w(tmp.file("s.bin"), "{}");
-        baysor::write_segmentation_result(w, s);
-        w.finish();
-    }
-    baysor::CompressedReader r(tmp.file("s.bin"));
-    const auto s2 = baysor::read_segmentation_result(r, 5);
-    r.expect_end();
-    ASSERT_TRUE(s2.expected_counts.has_value());
-    const auto* m2 = std::get_if<baysor::CountMatrix>(&*s2.expected_counts);
-    ASSERT_NE(m2, nullptr) << "marker 2 must read back as the 64-bit layout";
-    EXPECT_EQ(m2->rows(), 2);
-    EXPECT_EQ(m2->cols(), 4);
-    EXPECT_EQ(m2->nonZeros(), 3);
-    EXPECT_EQ(m2->coeff(0, 1), 0.25f);
-    EXPECT_EQ(m2->coeff(0, 3), 1.75f);
-    EXPECT_EQ(m2->coeff(1, 0), 2.0f / 3.0f);
-    EXPECT_EQ(m2->coeff(1, 2), 0.0f);
-    EXPECT_EQ(s2.assignment, s.assignment);
-}
-
-TEST(BmmCheckpoint, Marker1ExpectedCountsStillReadAsNarrow) {
-    // The int32 block of earlier versions stays narrow: no int64 copy.
-    TempDir tmp("seg_result_marker1");
-    baysor::SegmentationResult s;
-    s.assignment = {1, 1, 0};
-    s.n_cells = 1;
-    baysor::CountMatrix32 m(1, 3);
-    m.insert(0, 2) = 0.5f;
-    m.makeCompressed();
-    s.expected_counts = baysor::AnyCountMatrix(std::move(m));
-    {
-        baysor::CompressedWriter w(tmp.file("s.bin"), "{}");
-        baysor::write_segmentation_result(w, s);
-        w.finish();
-    }
-    baysor::CompressedReader r(tmp.file("s.bin"));
-    const auto s2 = baysor::read_segmentation_result(r, 3);
-    r.expect_end();
-    ASSERT_TRUE(s2.expected_counts.has_value());
-    EXPECT_NE(std::get_if<baysor::CountMatrix32>(&*s2.expected_counts), nullptr);
+    expect_expected_counts<baysor::CountMatrix32>(narrow);
+    expect_expected_counts<baysor::CountMatrix>(wide);
+    EXPECT_EQ(wide.assignment, narrow.assignment);
+    EXPECT_FALSE(without.expected_counts.has_value());
+    EXPECT_EQ(without.assignment, narrow.assignment);
 }
 
 // ============================================================================
@@ -1177,6 +1140,31 @@ TEST(CliCheckpoints, InterruptWithoutCheckpoints) {
     EXPECT_NE(read_text_file(tmp.path / "out" / "segmentation_log.log").find("Loading data"), std::string::npos);
 }
 
+TEST(CliCheckpoints, NoCheckpointsWarnsAboutAStaleCheckpoint) {
+    TempDir tmp("cli_ckpt_stale");
+    const auto csv = write_molecules_csv(tmp, "mols.csv", 40);
+    const fs::path out = tmp.path / "out";
+    const auto first = baysor_cli(tmp, run_args(csv, out, true, 2), "BAYSOR_TEST_INTERRUPT_AT=bmm:10");
+    ASSERT_EQ(first.exit_code, 143) << first.out;
+    const fs::path ckpt = out / "checkpoint" / "checkpoint.bin";
+    ASSERT_TRUE(fs::exists(ckpt));
+    const std::string before = read_text_file(ckpt);
+
+    // A run with --no-checkpoints says that the checkpoint of the interrupted
+    // run is there, and neither uses nor replaces it.
+    const auto r = baysor_cli(tmp, run_args(csv, out, true, 2, " --no-checkpoints"));
+    ASSERT_EQ(r.exit_code, 0) << r.out;
+    EXPECT_NE(r.out.find("Found a checkpoint after segmentation iteration 10/"), std::string::npos) << r.out;
+    EXPECT_NE(r.out.find("It is not used and is not replaced"), std::string::npos) << r.out;
+    EXPECT_EQ(read_text_file(ckpt), before);
+
+    // The checkpoint is still resumable.
+    const auto resumed = baysor_cli(tmp, run_args(csv, out, true, 2, " --resume"));
+    ASSERT_EQ(resumed.exit_code, 0) << resumed.out;
+    EXPECT_NE(resumed.out.find("Resuming from the checkpoint after segmentation iteration 10/"),
+              std::string::npos) << resumed.out;
+}
+
 TEST(CliCheckpoints, SigtermStopsAtTheNextIterationAndResumes) {
     TempDir tmp("cli_ckpt_sigterm");
     const auto csv = write_molecules_csv(tmp, "mols.csv", 40);
@@ -1310,7 +1298,7 @@ TEST(CliCheckpoints, CorruptedPayloadIsRefusedWithoutAResumeHint) {
     const fs::path ckpt = out / "checkpoint" / "checkpoint.bin";
     std::string bytes = read_text_file(ckpt);
     ASSERT_GT(bytes.size(), 4u);
-    bytes[bytes.size() - 1] ^= 0x5a;  // the Adler-32 checksum at the end of the zlib stream
+    bytes[bytes.size() / 2] ^= 0x5a;  // a byte of the compressed payload, not of the header
     std::ofstream(ckpt, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
 
     const auto resumed = baysor_cli(tmp, run_args(csv, out, true, 2, " --resume"));

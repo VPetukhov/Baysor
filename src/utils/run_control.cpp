@@ -3,12 +3,10 @@
 
 #include <spdlog/spdlog.h>
 
-#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <cmath>
 #include <csignal>
-#include <cstdio>
 #include <cstdlib>
 #include <mutex>
 #include <new>
@@ -32,6 +30,9 @@ std::mutex g_text_mutex;
 std::string g_stage = "start-up";
 std::string g_exit_hint;
 std::string g_exit_note;
+// Held while g_before_exit runs: clearing it waits for a running call, so the
+// callback cannot outlive the object that registered it.
+std::mutex g_before_exit_mutex;
 std::function<void()> g_before_exit;
 
 const char* env(const char* name) {
@@ -48,6 +49,12 @@ void handle_first_signal(int signal) {
         return;
     }
     exit_now(signal);
+}
+
+// Handles `signal` like an arriving signal (the first one).
+void simulate_signal(int signal) {
+    if (g_stop.load()) exit_now(signal);
+    handle_first_signal(signal);
 }
 
 #ifdef _WIN32
@@ -95,18 +102,11 @@ bool deferrable() { return g_deferrable.load(); }
 bool stop_requested() { return g_stop.load(); }
 int stop_signal() { return g_stop_signal.load(); }
 
-void simulate_signal(int signal) {
-    if (g_stop.load()) exit_now(signal);
-    handle_first_signal(signal);
-}
-
 void exit_now(int signal) {
-    std::function<void()> before_exit;
     {
-        std::lock_guard<std::mutex> lock(g_text_mutex);
-        before_exit = g_before_exit;
+        std::lock_guard<std::mutex> lock(g_before_exit_mutex);
+        if (g_before_exit) g_before_exit();
     }
-    if (before_exit) before_exit();
     progress::clear_for_exit();
     spdlog::error("Interrupted by {} during {}.", signal_name(signal), stage());
     const std::string hint = exit_hint();
@@ -132,7 +132,7 @@ std::string stage() {
 }
 
 void set_before_exit(std::function<void()> fn) {
-    std::lock_guard<std::mutex> lock(g_text_mutex);
+    std::lock_guard<std::mutex> lock(g_before_exit_mutex);
     g_before_exit = std::move(fn);
 }
 
@@ -214,19 +214,6 @@ double parse_duration_seconds(const std::string& text) {
         else throw invalid();
     }
     return total;
-}
-
-std::string format_duration(double seconds) {
-    const long long s = std::llround(std::max(seconds, 0.0));
-    char buf[64];
-    if (s >= 3600) {
-        std::snprintf(buf, sizeof(buf), "%lld h %02lld min", s / 3600, (s % 3600) / 60);
-    } else if (s >= 60) {
-        std::snprintf(buf, sizeof(buf), "%lld min", s / 60);
-    } else {
-        std::snprintf(buf, sizeof(buf), "%lld s", s);
-    }
-    return buf;
 }
 
 } // namespace baysor::run_control

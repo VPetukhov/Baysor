@@ -36,10 +36,6 @@ bool deferrable();
 bool stop_requested();
 int stop_signal();
 
-/// Handles `signal` like an arriving signal (the first one): sets the stop
-/// flag if deferrable(), otherwise exits immediately.
-void simulate_signal(int signal);
-
 /// Logs the interruption and exit_hint(), then exits with 128 + signal
 /// without running destructors.
 [[noreturn]] void exit_now(int signal);
@@ -49,7 +45,8 @@ void set_stage(const std::string& name);
 std::string stage();
 
 /// Called by exit_now before it logs and exits (e.g. to wait for a
-/// checkpoint being flushed to disk); nullptr to remove.
+/// checkpoint being flushed to disk); nullptr to remove. Removing it waits
+/// for a call in progress.
 void set_before_exit(std::function<void()> fn);
 
 /// Text logged when the process exits on a signal (how to resume).
@@ -64,7 +61,7 @@ std::string exit_note();
 std::string signal_name(int signal);
 
 /// Test hook: if the environment variable BAYSOR_TEST_INTERRUPT_AT equals
-/// `point`, simulates SIGTERM there (simulate_signal).
+/// `point`, simulates SIGTERM there (the first-signal path).
 void test_interrupt_point(const std::string& point);
 
 /// Test hook: if BAYSOR_TEST_FAIL_AT equals `point`, throws
@@ -75,9 +72,6 @@ void test_fail_point(const std::string& point);
 /// or a sequence such as "1h30m". A bare number means minutes. Returns
 /// seconds; throws std::invalid_argument.
 double parse_duration_seconds(const std::string& text);
-
-/// "1 h 05 min", "12 min", "40 s".
-std::string format_duration(double seconds);
 
 } // namespace run_control
 } // namespace baysor

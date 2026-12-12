@@ -70,13 +70,15 @@ struct CheckpointFormatError : std::runtime_error {
 };
 
 /// Checkpoint file: an uncompressed header (magic, format version, byte-order
-/// mark and a JSON manifest, readable with `head`), followed by a zlib stream
-/// of binary sections. The zlib stream carries an Adler-32 checksum of the
-/// payload, which finish() / CompressedReader::expect_end() verify.
+/// mark and a JSON manifest, readable with `head`), followed by the payload in
+/// blocks of 4 MiB, each compressed with c-blosc2 on `n_threads` threads and
+/// carrying a CRC-32 of its uncompressed bytes, which finish() /
+/// CompressedReader::expect_end() verify.
 class CompressedWriter {
 public:
     /// Creates (truncates) `path` and writes the header with `manifest_json`.
-    CompressedWriter(const std::string& path, const std::string& manifest_json, int level = 1);
+    /// The payload is compressed on `n_threads` threads.
+    CompressedWriter(const std::string& path, const std::string& manifest_json, int n_threads = 1);
     ~CompressedWriter();
     CompressedWriter(const CompressedWriter&) = delete;
     CompressedWriter& operator=(const CompressedWriter&) = delete;
@@ -97,9 +99,9 @@ public:
     template<class T>
     void vec(const std::vector<T>& v) { span(v.data(), v.size()); }
 
-    /// Ends the zlib stream, flushes and closes the file; with `sync`, also
-    /// flushes it to disk (fsync). Throws std::runtime_error naming the file
-    /// on any I/O error.
+    /// Writes the last block and the end marker, then closes the file; with
+    /// `sync`, also flushes it to disk (fsync). Throws std::runtime_error
+    /// naming the file on any I/O error.
     void finish(bool sync = true);
     std::uint64_t bytes_written() const;
     std::uint64_t bytes_uncompressed() const;
@@ -144,7 +146,7 @@ public:
         if (n > 0) read(v.data(), static_cast<std::size_t>(n) * sizeof(T));
     }
 
-    /// Checks that the payload ends here and that its checksum matches.
+    /// Checks that the payload ends here and that its checksums match.
     void expect_end();
 
     /// Reads only the JSON manifest of `path` (cheap).

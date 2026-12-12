@@ -2,7 +2,6 @@
 
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/bmm_algorithm/tracing.h"
-#include "baysor/utils/docs_links.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/run_control.h"
 
@@ -25,17 +24,6 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr std::uint64_t kSectionEnd = 0x444e45534b435942ULL;  // "BYCKSEND"
-/// Layout version of the payload. 1: the format of Baysor <= 0.9.x (int32
-/// expected-count arrays, marked 0/1); 2: the same sections, plus the
-/// expected-count block's marker 2 for a 64-bit index array; 3: the same
-/// sections, with the per-molecule state in the spatial order the run
-/// processed the molecules in. A newer format is refused with a clear message
-/// instead of being misread, which matters because the version string alone
-/// does not change between builds. Formats 1 and 2 keep their per-molecule
-/// state in the input row order, which this build never processes, so they are
-/// refused too. Kept at 3: a format-3 checkpoint of the build with the removed
-/// input order is still resumable when it recorded the spatial order.
-constexpr int kCheckpointFormat = 3;
 constexpr const char* kFileName = "checkpoint.bin";
 
 void write_end_marker(CompressedWriter& w) { w.pod(kSectionEnd); }
@@ -223,13 +211,8 @@ void write_segmentation_result(CompressedWriter& w, const SegmentationResult& r)
     w.pod(static_cast<std::int32_t>(r.stability.plateau_iter));
     w.pod(static_cast<std::int32_t>(r.stability.n_iters_run));
     w.pod(static_cast<std::int32_t>(r.stability.iters_cap));
-    // Expected counts: 0 = absent, 1 = int32 sparse indices (the format of
-    // Baysor <= 0.9.x), 2 = int64 sparse indices (count matrices beyond
-    // 2^31 - 1 non-zeros, or a forced-wide run). A reader of this version
-    // accepts 0, 1 and 2. Marker 2 is protected by the header's
-    // `checkpoint_format` field: a build that does not know format 2 refuses
-    // the file instead of reading the int64 arrays as the old int32 layout
-    // (the version string alone does not distinguish such builds).
+    // Expected counts: 0 = absent, 1 = int32 sparse indices, 2 = int64 sparse
+    // indices (wide: beyond 2^31 - 1 non-zeros, or a forced-wide run).
     if (!r.expected_counts.has_value()) {
         w.pod(std::uint8_t{0});
     } else {
@@ -600,17 +583,14 @@ void RunCheckpoints::start(const MoleculeData& data, const std::string& params_t
     n_genes_ = data.n_genes();
     dim_ = data.n_dims();
     n_threads_ = n_threads;
-    if (!opts_.enabled) return;  // --resume excludes --no-checkpoints
 
-    data_hash_ = molecule_data_fingerprint(data);
     const std::string path = file_path();
     std::error_code ec;
     fs::remove(path + ".tmp", ec);
     const bool exists = fs::exists(path, ec);
-
-    if (!opts_.resume) {
-        if (!exists) return;
-        std::string desc;
+    // " after segmentation iteration 200/500 (written ...)", for the warnings
+    std::string desc;
+    if (exists) {
         try {
             const auto m = nlohmann::json::parse(CompressedReader::read_manifest(path));
             desc = " " + stage_description(parse_stage(m.value("stage", "")), m.value("iteration", 0),
@@ -619,6 +599,20 @@ void RunCheckpoints::start(const MoleculeData& data, const std::string& params_t
         } catch (const std::exception&) {
             desc = "";
         }
+    }
+
+    if (!opts_.enabled) {  // --no-checkpoints; --resume excludes it
+        if (exists) {
+            spdlog::warn("Found a checkpoint{} in '{}' from an earlier run. It is not used and is not "
+                         "replaced, because --no-checkpoints is given; a run without --no-checkpoints "
+                         "continues from the checkpoint instead.", desc, opts_.dir);
+        }
+        return;
+    }
+
+    data_hash_ = molecule_data_fingerprint(data);
+    if (!opts_.resume) {
+        if (!exists) return;
         spdlog::warn("Found a checkpoint{} in '{}' from an earlier run. It is not used and will be "
                      "replaced by this run; rerun with --resume to continue from it instead.",
                      desc, opts_.dir);
@@ -642,11 +636,6 @@ void RunCheckpoints::start(const MoleculeData& data, const std::string& params_t
         throw refuse("its header is corrupted.");
     }
 
-    const int ckpt_format = m.value("checkpoint_format", 1);
-    if (ckpt_format > kCheckpointFormat) {
-        throw refuse("it was written with checkpoint format " + std::to_string(ckpt_format) +
-                     ", newer than this build supports (" + std::to_string(kCheckpointFormat) + ").");
-    }
     const std::string ckpt_version = m.value("baysor_version", std::string("?"));
     if (ckpt_version != version_) {
         throw refuse("it was written by Baysor " + ckpt_version + ", this is Baysor " + version_ +
@@ -654,23 +643,6 @@ void RunCheckpoints::start(const MoleculeData& data, const std::string& params_t
     }
 
     // Parameters that affect the results
-    //
-    // The per-molecule arrays of the payload are in the order the interrupted
-    // run processed them: the spatial (Morton) order since format 3. The input
-    // row order of the older formats and of the removed input mode cannot be
-    // converted, so such a checkpoint is refused. Checked before the parameter
-    // diff, because the removed mode also appeared in the parameter dump.
-    if (ckpt_format < 3 || m.value("molecule_order", std::string("spatial")) != "spatial") {
-        throw CheckpointMismatch(
-            "Cannot resume from the checkpoint '" + path + "': it was written by a build that "
-            "processed the molecules in the input row order" +
-            (ckpt_format < 3 ? " (checkpoint format " + std::to_string(ckpt_format) + ")"
-                             : std::string(" (the input molecule order that this build removed)")) +
-            ", while this build always processes them in the spatial (Morton) order. The saved "
-            "per-molecule state is in the interrupted run's order and cannot be converted; run "
-            "without --resume to start from the beginning (this replaces the checkpoint). See " +
-            docs_url("checkpoints", "resume"));
-    }
     const auto saved = parse_params(m.value("params", std::string()));
     const auto now = parse_params(params_text_);
     std::vector<std::string> diffs, output_diffs;
@@ -747,7 +719,6 @@ bool RunCheckpoints::save(CheckpointStage stage, int iteration, int n_iters,
 
     nlohmann::json m;
     m["baysor_version"] = version_;
-    m["checkpoint_format"] = kCheckpointFormat;
     m["created"] = iso_time_now();
     m["stage"] = to_string(stage);
     m["iteration"] = iteration;
@@ -770,7 +741,7 @@ bool RunCheckpoints::save(CheckpointStage stage, int iteration, int n_iters,
         // The resumed file is about to be replaced: it must not be read any more.
         reader_.reset();
         fs::remove(tmp, ec);
-        CompressedWriter w(tmp, m.dump(1));
+        CompressedWriter w(tmp, m.dump(1), n_threads_);
         write_payload(w);
         w.finish(/*sync=*/false);
         size = w.bytes_written();

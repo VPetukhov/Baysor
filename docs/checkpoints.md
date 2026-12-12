@@ -74,11 +74,12 @@ Measured sizes:
 | Xenium lung crop | 130 k | 0.1 MB | 0.7 MB | 0.8 MB |
 | MERFISH ileum | 820 k | 0.5 MB | 3.6–4.1 MB | 3.2 MB |
 
-That is about 5–6 bytes per molecule in the largest checkpoint, or about
-0.4 GB for a 70-million-molecule slide. Writing a checkpoint takes about
-0.5 s per million molecules; the flush to disk runs in the background. On the
-820 k-molecule run (6 minutes at 4 threads) the default checkpoints added
-0.5 s, under 0.2 % of the run time.
+That is about 4–6 bytes per molecule in the largest checkpoint, or about
+0.3–0.4 GB for a 70-million-molecule slide. The payload is compressed in 4 MiB
+blocks on all the threads of the run, so writing a checkpoint takes about 0.2 s
+per million molecules; the flush to disk runs in the background. On the 820
+k-molecule run (6 minutes at 4 threads) the default checkpoints add under 0.1 %
+of the run time.
 
 The expected-count matrix takes 8 bytes per non-zero entry before
 compression (about 0.4 MB of the 0.8 MB on the lung crop, 0.8 MB on the
@@ -87,19 +88,11 @@ ileum); it is absent with `--no-expected-counts`.
 ## Resume
 
 Resume with the same Baysor version and the original input and result-affecting
-settings. Baysor refuses a checkpoint written by a different Baysor version, a
-checkpoint whose internal layout is newer than the running build supports, or
-one whose per-molecule state was saved in input row order. The current build
-processes molecules in spatial order and cannot convert saved input-order state.
-If possible, use the Baysor build that wrote the checkpoint; otherwise run
+settings. Baysor refuses a checkpoint written by a different Baysor version or
+one whose internal layout is newer than the running build supports. If
+possible, use the Baysor build that wrote the checkpoint; otherwise run
 without `--resume` to start again from the beginning (this replaces the
 checkpoint).
-
-Checkpoint format **v6** also stores the quantile-stop trace and the clustering
-profiles, so a resumed run reproduces the report's convergence chart and the
-gene manifold's cluster view. A file of the older layout without the chunk
-line's payload format is refused as well; start a new run or resume with the
-binary that wrote it.
 
 Rerun the same command with `--resume`. Baysor checks that the checkpoint
 belongs to this run:
@@ -118,11 +111,7 @@ belongs to this run:
   are part of the check, and a resumed `--crop auto` run reuses them instead
   of choosing the window again;
 - the same input after loading and filtering: number of molecules and genes
-  and a fingerprint of the positions, genes and prior labels;
-- the same [molecule order](run.md#molecule-order): the saved per-molecule
-  state must be in the spatial order used by the current build. Checkpoints
-  whose state is in input row order cannot be converted and are refused; run
-  without `--resume` to start from the beginning.
+  and a fingerprint of the positions, genes and prior labels.
 
 If anything differs, the run stops with an error that names the difference,
 for example `segmentation.scale = 3.91 in the checkpoint, 4 now`. Run with the

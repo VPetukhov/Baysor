@@ -1,5 +1,6 @@
 #include "baysor/utils/checkpoint_io.h"
 
+#include <blosc2.h>
 #include <zlib.h>
 
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <mutex>
 #include <new>
 
 #ifndef _WIN32
@@ -22,17 +24,23 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr char kMagic[8] = {'B', 'A', 'Y', 'S', 'C', 'K', 'P', 'T'};
-// 2: the post-segmentation section stores the expected-count matrix.
-// 3: the post-segmentation section stores the loop stability statistics.
-// 4: the BMM state stores the change-fraction trace and the post-segmentation
-//    section the --iters auto stop (plateau iteration, iterations run, cap).
-// 5: stored parameters no longer include the removed legacy stopping key;
-//    the default iteration specification is now "auto" rather than 500.
-constexpr std::uint32_t kFormatVersion = 6;
+constexpr std::uint32_t kFormatVersion = 7;
 constexpr std::uint32_t kByteOrderMark = 0x01020304U;
-constexpr std::size_t kBufferSize = 1 << 20;
-// zlib counts bytes in 32-bit uInt: feed it at most this much per call.
-constexpr std::size_t kMaxZChunk = 1U << 30;
+// The payload is a sequence of blocks of this uncompressed size, each one a
+// c-blosc2 chunk compressed on all the threads of the run. A block header is
+// the compressed size (0: the end of the payload) and the CRC-32 of the
+// uncompressed block.
+constexpr std::size_t kBlockBytes = 4u << 20;
+// A compressed block is never larger than this for incompressible data (the
+// codec stores such blocks as they are, plus its headers).
+constexpr std::size_t kPackedBytes = kBlockBytes + kBlockBytes / 16;
+
+/// c-blosc2 needs one global initialisation; the compression contexts are
+/// per-file, so they are safe to create on any thread.
+void init_blosc2() {
+    static std::once_flag once;
+    std::call_once(once, [] { blosc2_init(); });
+}
 
 std::string errno_text() {
     return errno != 0 ? std::string(std::strerror(errno)) : std::string("I/O error");
@@ -180,9 +188,9 @@ std::uint64_t Hasher64::digest() const {
 struct CompressedWriter::Impl {
     std::string path;
     std::FILE* f = nullptr;
-    z_stream zs{};
-    bool z_open = false;
-    std::vector<unsigned char> buf;
+    blosc2_context* cctx = nullptr;
+    std::vector<unsigned char> block;   // the uncompressed payload of the block being filled
+    std::vector<unsigned char> packed;  // that block, compressed
     std::uint64_t n_out = 0;
     std::uint64_t n_in = 0;
 
@@ -196,35 +204,41 @@ struct CompressedWriter::Impl {
         n_out += n;
     }
 
-    // Deflates [p, p + n) with `flush`; with Z_FINISH runs until the end of the stream.
-    void deflate_bytes(const unsigned char* p, std::size_t n, int flush) {
-        do {
-            const std::size_t chunk = std::min(n, kMaxZChunk);
-            zs.next_in = const_cast<Bytef*>(p);
-            zs.avail_in = static_cast<uInt>(chunk);
-            const int chunk_flush = (chunk == n) ? flush : Z_NO_FLUSH;
-            int rc;
-            do {
-                zs.next_out = buf.data();
-                zs.avail_out = static_cast<uInt>(buf.size());
-                rc = deflate(&zs, chunk_flush);
-                if (rc == Z_STREAM_ERROR) fail("zlib error");
-                put(buf.data(), buf.size() - zs.avail_out);
-            } while (zs.avail_out == 0 || (chunk_flush == Z_FINISH && rc != Z_STREAM_END));
-            p += chunk;
-            n -= chunk;
-        } while (n > 0);
+    // Compresses and writes the block; an empty block writes the end marker of
+    // the payload (a zero compressed size).
+    void flush_block() {
+        const auto n = static_cast<std::int32_t>(block.size());
+        const auto crc = static_cast<std::uint32_t>(block.empty() ? 0 : crc32(0, block.data(), n));
+        std::uint32_t compressed = 0;
+        if (n > 0) {
+            const int size = blosc2_compress_ctx(cctx, block.data(), n, packed.data(),
+                                                 static_cast<std::int32_t>(packed.size()));
+            if (size <= 0) fail("blosc2 compression failed");
+            compressed = static_cast<std::uint32_t>(size);
+        }
+        put(&compressed, sizeof(compressed));
+        put(&crc, sizeof(crc));
+        if (compressed > 0) put(packed.data(), compressed);
+        block.clear();
     }
 };
 
-CompressedWriter::CompressedWriter(const std::string& path, const std::string& manifest_json, int level)
+CompressedWriter::CompressedWriter(const std::string& path, const std::string& manifest_json,
+                                   int n_threads)
     : impl_(std::make_unique<Impl>()) {
     impl_->path = path;
     impl_->f = std::fopen(path.c_str(), "wb");
     if (!impl_->f) impl_->fail("cannot create the file (" + errno_text() + ")");
-    impl_->buf.resize(kBufferSize);
-    if (deflateInit(&impl_->zs, level) != Z_OK) impl_->fail("zlib initialization failed");
-    impl_->z_open = true;
+    init_blosc2();
+    blosc2_cparams cparams = BLOSC2_CPARAMS_DEFAULTS;
+    cparams.compcode = BLOSC_ZSTD;
+    cparams.clevel = 5;
+    cparams.typesize = 1;  // the payload mixes 1- to 8-byte values
+    cparams.nthreads = static_cast<std::int16_t>(std::max(n_threads, 1));
+    impl_->cctx = blosc2_create_cctx(cparams);
+    if (!impl_->cctx) impl_->fail("blosc2 initialization failed");
+    impl_->block.reserve(kBlockBytes);
+    impl_->packed.resize(kPackedBytes);
 
     impl_->put(kMagic, sizeof(kMagic));
     impl_->put(&kFormatVersion, sizeof(kFormatVersion));
@@ -236,20 +250,27 @@ CompressedWriter::CompressedWriter(const std::string& path, const std::string& m
 }
 
 CompressedWriter::~CompressedWriter() {
-    if (impl_->z_open) deflateEnd(&impl_->zs);
+    if (impl_->cctx) blosc2_free_ctx(impl_->cctx);
     if (impl_->f) std::fclose(impl_->f);
 }
 
 void CompressedWriter::write(const void* data, std::size_t n_bytes) {
-    if (n_bytes == 0) return;
-    impl_->deflate_bytes(static_cast<const unsigned char*>(data), n_bytes, Z_NO_FLUSH);
+    const auto* p = static_cast<const unsigned char*>(data);
     impl_->n_in += n_bytes;
+    while (n_bytes > 0) {
+        const std::size_t take = std::min(n_bytes, kBlockBytes - impl_->block.size());
+        impl_->block.insert(impl_->block.end(), p, p + take);
+        p += take;
+        n_bytes -= take;
+        if (impl_->block.size() == kBlockBytes) impl_->flush_block();
+    }
 }
 
 void CompressedWriter::finish(bool sync) {
-    impl_->deflate_bytes(nullptr, 0, Z_FINISH);
-    deflateEnd(&impl_->zs);
-    impl_->z_open = false;
+    impl_->flush_block();  // the last, partially filled block
+    impl_->flush_block();  // the end marker
+    blosc2_free_ctx(impl_->cctx);
+    impl_->cctx = nullptr;
     if (std::fflush(impl_->f) != 0) impl_->fail(errno_text());
 #ifndef _WIN32
     if (sync && ::fsync(fileno(impl_->f)) != 0 && errno != EINVAL && errno != EROFS) impl_->fail(errno_text());
@@ -272,10 +293,12 @@ struct CompressedReader::Impl {
     std::string path;
     std::FILE* f = nullptr;
     std::string manifest;
-    z_stream zs{};
-    bool z_open = false;
+    blosc2_context* dctx = nullptr;
+    std::vector<unsigned char> packed;  // the block being read, compressed
+    std::vector<unsigned char> block;   // that block, uncompressed
+    std::size_t block_len = 0;
+    std::size_t block_pos = 0;
     bool ended = false;
-    std::vector<unsigned char> buf;
 
     [[noreturn]] void fail(const std::string& what) const {
         throw CheckpointFormatError("Could not read checkpoint '" + path + "': " + what);
@@ -308,30 +331,24 @@ struct CompressedReader::Impl {
         if (nl != '\n') fail("the header is corrupted");
     }
 
-    // Inflates exactly n bytes into p (n == 0 with check_end: up to the end of the stream).
-    void inflate_bytes(unsigned char* p, std::size_t n) {
-        while (n > 0) {
-            if (ended) fail("the file is truncated");
-            const std::size_t chunk = std::min(n, kMaxZChunk);
-            zs.next_out = p;
-            zs.avail_out = static_cast<uInt>(chunk);
-            while (zs.avail_out > 0) {
-                if (zs.avail_in == 0) {
-                    const std::size_t got = std::fread(buf.data(), 1, buf.size(), f);
-                    if (got == 0) fail("the file is truncated");
-                    zs.next_in = buf.data();
-                    zs.avail_in = static_cast<uInt>(got);
-                }
-                const int rc = inflate(&zs, Z_NO_FLUSH);
-                if (rc == Z_STREAM_END) {
-                    ended = true;
-                    if (zs.avail_out > 0) fail("the file is truncated");
-                    break;
-                }
-                if (rc != Z_OK && rc != Z_BUF_ERROR) fail("the file is corrupted");
-            }
-            p += chunk;
-            n -= chunk;
+    // Loads the next block into `block`; the end marker leaves `ended` set.
+    void load_block() {
+        std::uint32_t compressed = 0, crc = 0;
+        get_raw(&compressed, sizeof(compressed));
+        get_raw(&crc, sizeof(crc));
+        if (compressed == 0) {
+            ended = true;
+            return;
+        }
+        if (compressed > packed.size()) fail("the file is corrupted");
+        get_raw(packed.data(), compressed);
+        const int n = blosc2_decompress_ctx(dctx, packed.data(), static_cast<std::int32_t>(compressed),
+                                           block.data(), static_cast<std::int32_t>(block.size()));
+        if (n <= 0) fail("the file is corrupted");
+        block_len = static_cast<std::size_t>(n);
+        block_pos = 0;
+        if (static_cast<std::uint32_t>(crc32(0, block.data(), n)) != crc) {
+            fail("the file is corrupted (checksum mismatch)");
         }
     }
 };
@@ -341,43 +358,43 @@ CompressedReader::CompressedReader(const std::string& path) : impl_(std::make_un
     impl_->f = std::fopen(path.c_str(), "rb");
     if (!impl_->f) impl_->fail(errno_text());
     impl_->read_header();
-    impl_->buf.resize(kBufferSize);
-    if (inflateInit(&impl_->zs) != Z_OK) impl_->fail("zlib initialization failed");
-    impl_->z_open = true;
+    blosc2_dparams dparams = BLOSC2_DPARAMS_DEFAULTS;
+    dparams.nthreads = 1;  // a resume reads one checkpoint on one thread
+    impl_->dctx = blosc2_create_dctx(dparams);
+    if (!impl_->dctx) impl_->fail("blosc2 initialization failed");
+    impl_->packed.resize(kPackedBytes);
+    impl_->block.resize(kBlockBytes);
 }
 
 CompressedReader::~CompressedReader() {
-    if (impl_->z_open) inflateEnd(&impl_->zs);
+    if (impl_->dctx) blosc2_free_ctx(impl_->dctx);
     if (impl_->f) std::fclose(impl_->f);
 }
 
 const std::string& CompressedReader::manifest_json() const { return impl_->manifest; }
 
 void CompressedReader::read(void* data, std::size_t n_bytes) {
-    impl_->inflate_bytes(static_cast<unsigned char*>(data), n_bytes);
+    auto* p = static_cast<unsigned char*>(data);
+    while (n_bytes > 0) {
+        if (impl_->block_pos == impl_->block_len) {
+            if (impl_->ended) impl_->fail("the file is truncated");
+            impl_->load_block();
+            if (impl_->ended) impl_->fail("the file is truncated");
+        }
+        const std::size_t take = std::min(n_bytes, impl_->block_len - impl_->block_pos);
+        std::memcpy(p, impl_->block.data() + impl_->block_pos, take);
+        impl_->block_pos += take;
+        p += take;
+        n_bytes -= take;
+    }
 }
 
 void CompressedReader::expect_end() {
     if (impl_->ended) return;
-    unsigned char extra = 0;
-    auto& zs = impl_->zs;
-    while (true) {
-        if (zs.avail_in == 0) {
-            const std::size_t got = std::fread(impl_->buf.data(), 1, impl_->buf.size(), impl_->f);
-            if (got == 0) impl_->fail("the file is truncated");
-            zs.next_in = impl_->buf.data();
-            zs.avail_in = static_cast<uInt>(got);
-        }
-        zs.next_out = &extra;
-        zs.avail_out = 1;
-        const int rc = inflate(&zs, Z_NO_FLUSH);
-        if (zs.avail_out == 0) impl_->fail("unexpected data at the end");
-        if (rc == Z_STREAM_END) {
-            impl_->ended = true;
-            return;
-        }
-        if (rc != Z_OK && rc != Z_BUF_ERROR) impl_->fail("the file is corrupted (checksum mismatch)");
-    }
+    if (impl_->block_pos != impl_->block_len) impl_->fail("unexpected data at the end");
+    impl_->load_block();
+    if (!impl_->ended) impl_->fail("unexpected data at the end");
+    if (std::fgetc(impl_->f) != EOF) impl_->fail("unexpected data at the end");
 }
 
 std::string CompressedReader::read_manifest(const std::string& path) {

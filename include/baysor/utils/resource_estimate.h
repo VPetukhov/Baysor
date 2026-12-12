@@ -4,6 +4,7 @@
 #include <string>
 
 #include "baysor/utils/options.h"
+#include "baysor/utils/strings.h"   // format_count / format_bytes / format_duration
 
 namespace baysor {
 
@@ -31,76 +32,69 @@ struct ResourceEstimate {
     double peak_rss_bytes = 0;
     double cpu_seconds = 0;
     double wall_seconds = 0;
-    // Multiplicative uncertainty band around each prediction.
-    double rss_band_low = 0.6;
-    double rss_band_high = 1.5;
-    double cpu_band_low = 0.55;
-    double cpu_band_high = 1.8;
-    double wall_band_low = 0.5;
-    double wall_band_high = 2.0;
 };
 
-/// Constants of the fitted model. Exposed for the docs, the tests and so that
-/// the notes report the same numbers the binary uses.
-struct ResourceModelConstants {
-    // Peak RSS: base + n_molecules * per_molecule + gene term.
-    double rss_base_bytes = 115.0 * 1048576.0;
-    double rss_per_molecule_bytes = 517.0;
-    double rss_per_molecule_z_bytes = 8.0;  ///< extra per molecule for a z coordinate in 3D
-    /// Extra per molecule in wide mode (64-bit molecule IDs, i.e. above
-    /// 2^31 - 1 molecules or with BAYSOR_FORCE_WIDE_INDICES=1): the molecule-ID
-    /// arrays (kNN/Delaunay edge list, CSR neighbour IDs, per-cell groupings,
-    /// the all-molecule NCV query list) double from 4 to 8 bytes per element.
-    /// The cost is proportional to the edges per molecule: a 2D Delaunay graph
-    /// has ~3, a 3D Atera kNN graph 6. Measured: +32 B/molecule on a 2D Xenium
-    /// slide, +62 B on a 13.4 M 3D Atera crop, +74 B at 1.08e9 (the Atera
-    /// ladder, notes/size-limits/molecule-ids-64.md). 3D keeps the larger
-    /// term (an upper bound for 2D, whose Delaunay graph has half the edges).
-    double rss_per_molecule_wide_2d_bytes = 36.0;
-    double rss_per_molecule_wide_3d_bytes = 68.0;
-    /// Dense gene x gene ICA co-occurrence matrices (3 copies), only below
-    /// `dense_ica_max_genes`; above it the sparse truncated solver is used.
-    double dense_ica_bytes_per_gene_squared = 24.0;
-    double sparse_ica_bytes_per_gene_squared = 0.012;
-    int dense_ica_max_genes = 3000;
-    double gene_term_bytes_per_gene_squared = 2.5;
-    double rss_ncv_color_factor = 1.09;   ///< NCV colour embedding overhead
-    double rss_plot_factor = 1.05;        ///< -p diagnostic report overhead
-    /// Expected-count accumulator during the segmentation: 4 (GUID, sum)
-    /// slots and a noise sum per molecule.
-    double rss_expected_counts_bytes_per_molecule = 36.0;
+/// Constants of the fitted model, exposed so that the notes report the same
+/// numbers the binary uses.
+namespace resource_model {
 
-    // CPU time: fixed startup + per-molecule terms + NCV colour embedding.
-    double cpu_fixed_seconds = 20.0;
-    double cpu_panel_minutes_per_million = 3.2;      ///< gene-panel part at 1,000 genes
-    double cpu_panel_exponent = 0.55;
-    double cpu_size_minutes_per_million = 4.4;       ///< super-linear part (clustering)
-    double cpu_size_exponent = 0.47;
-    double cpu_ncv_fixed_seconds = 13.0;
-    double cpu_ncv_seconds_per_million = 75.0;
-    /// Deltas: 1.6 s at 19,297/141 and 14.8 s at 123,066/2,479 molecules/genes
-    /// (.bench-data/runs/ncv-merge/est-check/{pan,pro}_{fast,no}.time); 64-77 s
-    /// at 2.1 M/12,690 in notes/ncv-fast/perf_table.md; model splits capped
-    /// rotation and ~21 s gene-UMAP costs (notes/ncv-fast/merge/REPORT.md).
-    double cpu_ncv_fast_seconds_per_million = 20.0;
-    double cpu_ncv_fast_rotation_seconds = 15.0;
-    double cpu_ncv_fast_rotation_sample_molecules = 200000.0;
-    double cpu_ncv_fast_umap_seconds_per_thousand_genes = 1.7;
+// Peak RSS: base + n_molecules * per_molecule + gene term.
+inline constexpr double rss_base_bytes = 115.0 * 1048576.0;
+inline constexpr double rss_per_molecule_bytes = 517.0;
+inline constexpr double rss_per_molecule_z_bytes = 8.0;  ///< extra per molecule for a z coordinate in 3D
+/// Extra per molecule in wide mode (64-bit molecule IDs, i.e. above
+/// 2^31 - 1 molecules or with BAYSOR_FORCE_WIDE_INDICES=1): the molecule-ID
+/// arrays (kNN/Delaunay edge list, CSR neighbour IDs, per-cell groupings,
+/// the all-molecule NCV query list) double from 4 to 8 bytes per element.
+/// The cost is proportional to the edges per molecule: a 2D Delaunay graph
+/// has ~3, a 3D Atera kNN graph 6. Measured: +32 B/molecule on a 2D Xenium
+/// slide, +62 B on a 13.4 M 3D Atera crop, +74 B at 1.08e9 (the Atera
+/// ladder, notes/size-limits/molecule-ids-64.md). 3D keeps the larger
+/// term (an upper bound for 2D, whose Delaunay graph has half the edges).
+inline constexpr double rss_per_molecule_wide_2d_bytes = 36.0;
+inline constexpr double rss_per_molecule_wide_3d_bytes = 68.0;
+/// Dense gene x gene ICA co-occurrence matrices (3 copies), only below
+/// `dense_ica_max_genes`; above it the sparse truncated solver is used.
+inline constexpr double dense_ica_bytes_per_gene_squared = 24.0;
+inline constexpr double sparse_ica_bytes_per_gene_squared = 0.012;
+inline constexpr int dense_ica_max_genes = 3000;
+inline constexpr double gene_term_bytes_per_gene_squared = 2.5;
+inline constexpr double rss_ncv_color_factor = 1.09;   ///< NCV colour embedding overhead
+inline constexpr double rss_plot_factor = 1.05;        ///< -p diagnostic report overhead
+/// Expected-count accumulator during the segmentation: 4 (GUID, sum)
+/// slots and a noise sum per molecule.
+inline constexpr double rss_expected_counts_bytes_per_molecule = 36.0;
 
-    // Wall time: cpu * (serial + (1 - serial) / threads).
-    double wall_serial_floor = 0.07;
-    double wall_serial_amplitude = 0.5;
-    double wall_serial_scale_molecules = 200000.0;
-};
+// CPU time: fixed startup + per-molecule terms + NCV colour embedding.
+inline constexpr double cpu_fixed_seconds = 20.0;
+inline constexpr double cpu_panel_minutes_per_million = 3.2;      ///< gene-panel part at 1,000 genes
+inline constexpr double cpu_panel_exponent = 0.55;
+inline constexpr double cpu_size_minutes_per_million = 4.4;       ///< super-linear part (clustering)
+inline constexpr double cpu_size_exponent = 0.47;
+inline constexpr double cpu_ncv_fixed_seconds = 13.0;
+inline constexpr double cpu_ncv_seconds_per_million = 75.0;
+/// Deltas: 1.6 s at 19,297/141 and 14.8 s at 123,066/2,479 molecules/genes
+/// (.bench-data/runs/ncv-merge/est-check/{pan,pro}_{fast,no}.time); 64-77 s
+/// at 2.1 M/12,690 in notes/ncv-fast/perf_table.md; model splits capped
+/// rotation and ~21 s gene-UMAP costs (notes/ncv-fast/merge/REPORT.md).
+inline constexpr double cpu_ncv_fast_seconds_per_million = 20.0;
+inline constexpr double cpu_ncv_fast_rotation_seconds = 15.0;
+inline constexpr double cpu_ncv_fast_rotation_sample_molecules = 200000.0;
+inline constexpr double cpu_ncv_fast_umap_seconds_per_thousand_genes = 1.7;
 
-const ResourceModelConstants& resource_model_constants();
+// Wall time: cpu * (serial + (1 - serial) / threads).
+inline constexpr double wall_serial_floor = 0.07;
+inline constexpr double wall_serial_amplitude = 0.5;
+inline constexpr double wall_serial_scale_molecules = 200000.0;
+// Multiplicative uncertainty band around each prediction.
+inline constexpr double rss_band_low = 0.6;
+inline constexpr double rss_band_high = 1.5;
+inline constexpr double cpu_band_low = 0.55;
+inline constexpr double cpu_band_high = 1.8;
+inline constexpr double wall_band_low = 0.5;
+inline constexpr double wall_band_high = 2.0;
 
-/// Expected-count accumulator bytes per molecule (0 when the layer is off).
-double expected_counts_bytes_per_molecule(const ResourceEstimateInputs& inputs);
-
-/// Extra bytes per molecule of the wide (64-bit molecule-ID) instantiation for
-/// `n_dims` spatial dimensions (see the two constants below).
-double wide_per_molecule_bytes(int n_dims);
+} // namespace resource_model
 
 /// Predict peak RSS, CPU time and wall time for the given inputs.
 ResourceEstimate estimate_resources(const ResourceEstimateInputs& inputs);
@@ -114,11 +108,10 @@ ResourceEstimate estimate_for_run(std::int64_t n_molecules, int n_genes, int n_d
 
 /// Parse `/proc/meminfo` text; returns MemAvailable in bytes or -1 if absent.
 double parse_meminfo_mem_available(const std::string& text);
-/// Parse a cgroup v2 `memory.max` file; returns bytes, -1 for "max", -2 for
-/// something unparsable.
-double parse_cgroup_memory_max(const std::string& text);
-/// Parse a cgroup v2 `memory.current` file; returns bytes or -1.
-double parse_cgroup_memory_current(const std::string& text);
+/// Parse a cgroup v2 `memory.max` or `memory.current` file; returns bytes.
+/// The text "max" (an unset limit, `memory.max` only) is -1, unparsable text
+/// is `invalid`: -2 for a limit, where -1 means "no limit", and -1 for a usage.
+double parse_cgroup_bytes(const std::string& text, double invalid);
 
 /// Memory the process may still allocate without swapping.
 struct MemoryBudget {
@@ -186,13 +179,6 @@ private:
     std::int64_t gap_peak_ = 0;
     bool open_ = false;
 };
-
-/// "1,299,709" (thousands separators for readability).
-std::string format_count(std::int64_t n);
-/// "517 B", "1.2 MiB", "1.06 GiB".
-std::string format_bytes(double bytes);
-/// "42 s", "16 min", "2.4 h".
-std::string format_duration(double seconds);
 
 /// One-line estimate, used by every normal run after loading.
 std::string format_estimate_summary(const ResourceEstimate& estimate);
