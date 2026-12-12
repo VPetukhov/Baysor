@@ -192,6 +192,16 @@ static bool julia_threads_env_ignored(int requested_threads) {
            requested_threads <= 0 && std::getenv("OMP_NUM_THREADS") == nullptr;
 }
 
+/// Start the global thread pool and log how many workers it has.
+static void start_thread_pool(int n_threads, int requested_threads) {
+    set_thread_pool_size(n_threads);
+    spdlog::info("Using {} threads", n_threads);
+    if (julia_threads_env_ignored(requested_threads)) {
+        spdlog::warn("JULIA_NUM_THREADS is set but the C++ Baysor ignores it; use --threads or "
+                     "OMP_NUM_THREADS. Using {} threads from the physical cores.", n_threads);
+    }
+}
+
 // Log level: BAYSOR_LOG_LEVEL (trace/debug/info/warn/error/critical/off),
 // default info. `debug` restores the per-iteration lines for development.
 static spdlog::level::level_enum resolve_log_level() {
@@ -3282,12 +3292,7 @@ static int run_command(
     run_control::install_signal_handling();
     if (checkpoint_opts.resume) spdlog::info("==================== resumed run ====================");
     spdlog::info("Baysor {} (git {}): {}", BAYSOR_VERSION, BAYSOR_GIT_COMMIT, cli_cmd);
-    set_thread_pool_size(n_threads);
-    spdlog::info("Using {} threads", n_threads);
-    if (julia_threads_env_ignored(opts.threads)) {
-        spdlog::warn("JULIA_NUM_THREADS is set but the C++ Baysor ignores it; use --threads or "
-                     "OMP_NUM_THREADS. Using {} threads from the physical cores.", n_threads);
-    }
+    start_thread_pool(n_threads, opts.threads);
     for (const auto& note : args.notes) spdlog::info("{}", note);
 
     RunCheckpoints checkpoints(checkpoint_opts, resume_cmd, coordinates, BAYSOR_VERSION);
@@ -3959,16 +3964,9 @@ int main(int argc, char* argv[]) {
     }
 
     // The global thread pool is configured once, before any parallel work
-    // (for `run`, after its signal handling is set up).
+    // (for `run`, after its signal handling is set up, so that the workers
+    // inherit its signal mask).
     const int n_threads = resolve_thread_count(opts.threads);
-    auto start_thread_pool = [n_threads, &opts]() {
-        set_thread_pool_size(n_threads);
-        spdlog::info("Using {} threads", n_threads);
-        if (julia_threads_env_ignored(opts.threads)) {
-            spdlog::warn("JULIA_NUM_THREADS is set but the C++ Baysor ignores it; use --threads or "
-                         "OMP_NUM_THREADS. Using {} threads from the physical cores.", n_threads);
-        }
-    };
 
     // Reconstruct CLI command string for params dump
     std::string cli_cmd;
@@ -4249,7 +4247,7 @@ int main(int argc, char* argv[]) {
                                cli_cmd, resume_cmd, n_threads);
         }
 
-        start_thread_pool();
+        start_thread_pool(n_threads, opts.threads);
         if (preview->parsed()) {
             if (!apply_image_cli()) return 1;
             if (reject_platform_positional(prev_coordinates)) return 1;
