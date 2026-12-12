@@ -281,12 +281,22 @@ TEST(MoleculeOrder, MortonOrderIsSpatiallyLocal) {
 }
 
 TEST(MoleculeOrder, OrderIsDeterministicThreadAndWidthIndependent) {
-    baysor::MoleculeData d = make_molecules();
-    std::vector<std::int32_t> narrow;
+    // Several thousand molecules over a wide box: the order spans many cells
+    // and is large enough to be split across workers, which the 40-molecule
+    // fixture is not.
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<double> unif(0.0, 500.0);
+    baysor::MoleculeData d;
+    for (int i = 0; i < 4000; ++i) {
+        d.x.push_back(unif(rng));
+        d.y.push_back(unif(rng));
+        d.gene.push_back(1 + i % 5);
+    }
+    std::vector<std::int32_t> one_thread, narrow;
     std::vector<std::int64_t> wide;
     {
         PoolSizeGuard pool(1);
-        narrow = baysor::spatial_molecule_order<std::int32_t>(d);
+        one_thread = baysor::spatial_molecule_order<std::int32_t>(d);
     }
     {
         PoolSizeGuard pool(6);
@@ -295,6 +305,7 @@ TEST(MoleculeOrder, OrderIsDeterministicThreadAndWidthIndependent) {
     }
     ASSERT_EQ(narrow.size(), d.x.size());
     ASSERT_EQ(wide.size(), d.x.size());
+    EXPECT_EQ(narrow, one_thread);
     for (std::size_t i = 0; i < narrow.size(); ++i) {
         EXPECT_EQ(static_cast<std::int64_t>(narrow[i]), wide[i]) << i;
     }
