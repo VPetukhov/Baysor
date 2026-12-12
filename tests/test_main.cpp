@@ -45,14 +45,21 @@
 
 #include "test_cov_helpers.h"
 
+// Template of a unique temporary file or directory in the system temp
+// directory, which honours TMPDIR (the ctest points it into the build tree).
+static std::string temp_template(const std::string& tag) {
+    return (std::filesystem::temp_directory_path() /
+            ("baysor_test_" + (tag.empty() ? "" : tag + "_") + "XXXXXX")).string();
+}
+
 // Helper: write a temp CSV file and return its path
 static std::string write_temp_csv(const std::string& content, const std::string& suffix = ".csv") {
-    char tmpl[] = "/tmp/baysor_test_XXXXXX";
-    int fd = mkstemp(tmpl);
+    std::string tmpl = temp_template("");
+    int fd = mkstemp(tmpl.data());
     EXPECT_GE(fd, 0);
     close(fd);
-    std::string path = std::string(tmpl) + suffix;
-    std::rename(tmpl, path.c_str());
+    std::string path = tmpl + suffix;
+    std::rename(tmpl.c_str(), path.c_str());
     std::ofstream f(path);
     f << content;
     f.close();
@@ -92,12 +99,12 @@ static std::string write_temp_parquet(
     const std::vector<std::shared_ptr<arrow::Array>>& arrays,
     int64_t row_group_size = 3
 ) {
-    char tmpl[] = "/tmp/baysor_test_parquet_XXXXXX";
-    int fd = mkstemp(tmpl);
+    std::string tmpl = temp_template("parquet");
+    int fd = mkstemp(tmpl.data());
     EXPECT_GE(fd, 0);
     close(fd);
-    std::string path = std::string(tmpl) + ".parquet";
-    std::rename(tmpl, path.c_str());
+    std::string path = tmpl + ".parquet";
+    std::rename(tmpl.c_str(), path.c_str());
 
     std::vector<std::shared_ptr<arrow::Field>> fields;
     for (size_t i = 0; i < names.size(); ++i) {
@@ -117,12 +124,12 @@ static std::string write_temp_tiff_mask_u8(
     uint32_t width,
     uint32_t height
 ) {
-    char tmpl[] = "/tmp/baysor_test_mask_XXXXXX";
-    int fd = mkstemp(tmpl);
+    std::string tmpl = temp_template("mask");
+    int fd = mkstemp(tmpl.data());
     EXPECT_GE(fd, 0);
     close(fd);
-    std::string path = std::string(tmpl) + ".tif";
-    std::rename(tmpl, path.c_str());
+    std::string path = tmpl + ".tif";
+    std::rename(tmpl.c_str(), path.c_str());
 
     TIFF* tif = TIFFOpen(path.c_str(), "w");
     EXPECT_NE(tif, nullptr);
@@ -2103,8 +2110,8 @@ TEST(Xenium, ManifestHelpers) {
     EXPECT_TRUE(baysor::is_xenium_manifest_path("experiment.xenium"));
     EXPECT_FALSE(baysor::is_xenium_manifest_path("transcripts.parquet"));
 
-    char tmpl[] = "/tmp/baysor_xenium_manifest_XXXXXX";
-    char* created = mkdtemp(tmpl);
+    std::string tmpl = temp_template("xenium_manifest");
+    const char* created = mkdtemp(tmpl.data());
     ASSERT_NE(created, nullptr);
 
     const std::filesystem::path dataset_dir(created);
