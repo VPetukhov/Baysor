@@ -41,8 +41,11 @@ std::vector<std::string> lines_of(const std::string& text) {
 }
 
 /// A 400 x 300 µm field of cells on a 20 µm lattice, two genes per cell type
-/// plus a little ambient RNA.
-std::string write_field(const TempDir& tmp, const std::string& name, unsigned seed) {
+/// plus a little ambient RNA. `coincident_pairs` pairs of molecules share their
+/// coordinates exactly (the graph stage jitters them, so the monolith builds
+/// its graph twice).
+std::string write_field(const TempDir& tmp, const std::string& name, unsigned seed,
+                        int coincident_pairs = 0) {
     std::mt19937 rng(seed);
     std::normal_distribution<double> jitter(0.0, 3.0);
     std::uniform_real_distribution<double> u(0.0, 1.0);
@@ -60,6 +63,11 @@ std::string write_field(const TempDir& tmp, const std::string& name, unsigned se
     }
     for (int m = 0; m < 1500; ++m) {
         f << 800.0 * u(rng) << ',' << 600.0 * u(rng) << ",G" << (1 + static_cast<int>(4 * u(rng))) << "\n";
+    }
+    for (int pair = 0; pair < coincident_pairs; ++pair) {
+        for (int copy = 0; copy < 2; ++copy) {
+            f << 100.5 + 37.25 * pair << ',' << 100.5 + 21.5 * pair << ",G1\n";
+        }
     }
     return tmp.file(name);
 }
@@ -129,6 +137,26 @@ TEST(ChunkCli, OneChunkPieceWritesTheMonolithsOutputs) {
     EXPECT_EQ(info["chunks"]["components"][0]["chunks"].size(), 1u);
     // The default scratch directory is removed when it is empty.
     EXPECT_FALSE(fs::exists(fs::path(chunk) / "chunks"));
+}
+
+// XCUT-1: with coincident molecules the monolith records the graph thresholds
+// on its second adjacency (the one it segments on). A one-chunk piece must do
+// the same, at several threads and for enough iterations that a drift of the
+// E-step shows in the labels.
+TEST(ChunkCli, OneChunkPieceWithCoincidentMoleculesWritesTheMonolithsOutputs) {
+    TempDir tmp("chunk_identity_dup");
+    const std::string f = write_field(tmp, "field.csv", 11, /*coincident_pairs=*/2);
+    const std::string opts = " -m 5 -s 6 --iters 60 -t 2 --skip-ncv-color";
+    const std::string mono = tmp.file("mono");
+    const std::string chunk = tmp.file("chunk");
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks -o '" + mono + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    r = run_cli(tmp, "run '" + f + "'" + opts + " --chunks-force -o '" + chunk + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv"}) {
+        EXPECT_EQ(read_text_file(fs::path(mono) / file), read_text_file(fs::path(chunk) / file))
+            << file;
+    }
 }
 
 TEST(ChunkCli, SeveralChunksWriteOneSetOfOutputsAndResume) {

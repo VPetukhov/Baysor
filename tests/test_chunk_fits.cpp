@@ -641,6 +641,41 @@ TEST(ChunkFits, SingleChunkReproducesTheMonolithParamsAndConfidences) {
     }
 }
 
+// XCUT-1: coordinates on a grid make duplicate points, so the monolith records
+// its graph thresholds on the second adjacency (the one it segments on). The
+// piece's `GraphParams` must be those, not the confidence graph's.
+TEST(ChunkFits, SingleChunkWithDuplicatePointsRecordsTheSecondAdjacencysThresholds) {
+    TempDir dir("chunk_single_dup");
+    const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
+                                             /*halo_um=*/100.0, /*budget=*/1,
+                                             /*min_molecules_per_gene=*/1, /*n_gene_names=*/7,
+                                             /*quantum=*/2.0);
+    MoleculeInputOptions mol;
+    mol.record_input_rows = true;
+    PriorInputOptions prior;
+    prior.type = PriorInputType::Column;
+    prior.column_name = "prior";
+    prior.min_molecules_per_segment = 3;
+    MoleculeData all = load_molecules(fixture.csv, mol, prior);
+    const MonolithRun mono = run_monolith(std::move(all), /*nn_id=*/10, 0.2);
+
+    const ChunkFitOptions opts = fit_options(10, /*shared=*/true);
+    const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
+    ASSERT_EQ(fit.chunks.size(), 1u);
+    EXPECT_TRUE(std::filesystem::exists(chunk_mrf_graph_path(fixture.store, 1)))
+        << "the fixture has no duplicate point";
+    const GlobalParams params = read_global_params(chunk_component_params_path(fixture.store, 1));
+    ASSERT_TRUE(params.graph.has_value());
+    EXPECT_EQ(std::memcmp(&params.graph->long_edge_threshold_log,
+                          &mono.graph.long_edge_threshold_log, sizeof(double)), 0);
+    EXPECT_EQ(std::memcmp(&params.graph->min_edge_length, &mono.graph.min_edge_length,
+                          sizeof(double)), 0);
+    // The fit graph of a piece that is not read from `.mgraph` keeps the first
+    // adjacency's thresholds: the two sets differ here.
+    EXPECT_NE(std::memcmp(&fit.quantiles.long_edge_threshold_log,
+                          &fit.quantiles.clustering_long_edge_threshold_log, sizeof(double)), 0);
+}
+
 TEST(ChunkFits, NoiseCacheStorageModesAgreeAndReportTheirIo) {
     TempDir dir("noise_cache_modes");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
