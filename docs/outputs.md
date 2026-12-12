@@ -37,7 +37,9 @@ unique over the dataset, and `cluster` / `ncv_color` are per component (see
 [the formats](output_files.md#split-runs)).
 
 For 3D data, joined polygons pool each cell's molecules across the z-stack.
-Polygons of different cells never overlap (see
+Polygons of different cells do not overlap with `[plotting] polygon_style =
+"smooth"`, `"compact"` or `"strict"`; the default `legacy` style draws Baysor
+0.9 per-cell hulls, which can overlap (see
 [how the polygons are drawn](output_files.md#how-the-polygons-are-drawn)).
 In molecule tables, cell `0` means noise / unassigned; other cells are named
 `cell_1`, `cell_2`, etc. Cell statistics include a `qc_flags` column that
@@ -146,8 +148,9 @@ estimates get fallback rectangles.
 ## Parquet output
 
 Use Parquet / GeoParquet tables and the 10x-style HDF5 matrix for downstream
-Python, R or DuckDB analysis. Transcript IDs are not included in this bundle;
-use legacy output for Xenium Ranger.
+Python, R or DuckDB analysis. The monolith's Parquet bundle has no transcript
+IDs (a chunked piece's table does write them when the input has ids); use
+legacy output for Xenium Ranger.
 
 `--polygon-format` and `--count-matrix-format` are legacy-only and ignored for
 Parquet output.

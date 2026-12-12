@@ -226,9 +226,8 @@ into surrounding noise, and noise molecules inside that envelope do not dent
 them. Their outlines resemble the earlier hulls, without overlaps.
 `polygon_style = "strict"` keeps every molecule on its own cell's
 side of each boundary (outside its polygon only when its cell is split into
-pieces), with more wiggly boundaries. The `legacy` default keeps the outputs
-and reports of the earlier chunk line byte for byte; the partition styles are
-opt-in.
+pieces), with more wiggly boundaries. The `legacy` default draws Baysor 0.9
+per-cell hulls, which can overlap; the partition styles are opt-in.
 
 `--polygon-format` controls the GeoJSON schema:
 
@@ -245,10 +244,11 @@ rejected.
 
 ### `segmentation_polygons_3d.json`
 
-Written for 3D runs only: a JSON object keyed by layer (e.g. `z_003`), with a
-2D polygon collection per layer using the schema above.
-[`[plotting] max_z_slices`](configuration.md#plotting) (default `10`) limits
-the layer count; stacks with more distinct z values are binned first.
+Written for 3D runs only: a JSON object keyed by layer, with a
+2D polygon collection per layer using the schema above. The key is the z value
+as written (`"1.5"`) or, when the stack has more distinct z values than
+[`[plotting] max_z_slices`](configuration.md#plotting) (default `10`), the
+closed bin the layer covers (`"[32.468765,33.02478]"`).
 
 ### `segmentation_counts.loom`
 
@@ -593,6 +593,7 @@ segmented one piece at a time. The output directory then holds:
 | --- | --- |
 | molecule table (`segmentation.csv`, `molecules.parquet`) | A column `component` (int) right before `is_noise`, which stays the last column. Rows are grouped by component (1 first), in input order within each. |
 | cell statistics (`segmentation_cell_stats.csv`, `cells.parquet`) | A last column `component` (after `qc_flags`). |
+| polygon tables (`cell_boundaries.parquet`, `cell_boundaries_3d.parquet`) | A last column `component` (int), after `geometry`: `cell, n_vertices, geometry, component` (and `cell, layer, n_vertices, geometry, component` for the 3D file). The per-piece files have no such column. |
 | all files with cells | Cells of component *c* are numbered after those of components 1 to *c* - 1: `cell_<n>` of `components/<c>/` is `cell_<n + cell_offset>` (`cell_offset` in `run_info.json`); `0` stays noise. `GeometryCollectionLegacy` ids are shifted the same way. |
 | `segmentation_counts.loom` | `/row_attrs/Name` is the sorted union of the components' genes, with 0 counts for a gene a component does not have; `/col_attrs/component` (float64) is added; `CellID` is `1` … `C` over the merged cells; `/layers/expected` when every component has it. |
 | `feature_matrix*.h5`, `segmentation_counts*.tsv` | The union of the genes, as for Loom. |
@@ -626,8 +627,9 @@ run` (`--resume`).
 
 ### `molecules.parquet`
 
-`N` rows, with the same column order as `segmentation.csv` except that
-`transcript_id` is not written:
+`N` rows, with the same column order as `segmentation.csv` except that the
+monolith's table has no `transcript_id` (a chunked piece's table writes it when
+the input carries transcript ids):
 
 | Columns | Type |
 | --- | --- |
