@@ -41,10 +41,9 @@ void sweep_block(
     const std::vector<double>* min_confidence,
     double n1, double n2
 ) {
-    const bool compact = adj_list.is_compact();
     typename MoleculeGraph<IdxT>::Cursor graph_cursor;
     std::int64_t cursor_row = 0;
-    if (compact && adj_list.n_molecules() > 0) graph_cursor = adj_list.cursor(0);
+    if (adj_list.n_molecules() > 0) graph_cursor = adj_list.cursor(0);
 
     const std::int64_t m = static_cast<std::int64_t>(updating_ids.size());
     for (std::int64_t ui = 0; ui < m; ++ui) {
@@ -58,21 +57,14 @@ void sweep_block(
             c_d1 += w * ap;
             c_d2 += w * (1.0 - ap);
         };
-        if (compact) {
-            // updating_ids is ascending: advance the running cursor over the
-            // rows that are not updated.
-            while (cursor_row < i) {
-                adj_list.advance(graph_cursor, cursor_row);
-                ++cursor_row;
-            }
-            adj_list.for_each_neighbor(i, graph_cursor, on_neighbor);
-        } else {
-            const AdjList<IdxT>& plain = adj_list.plain_list();
-            const std::int64_t nc = plain.neighbor_count(i);
-            const IdxT* nb_ids = plain.neighbor_ids(i);
-            const double* nb_wts = plain.neighbor_weights(i);
-            for (std::int64_t j = 0; j < nc; ++j) on_neighbor(nb_ids[j], nb_wts[j]);
+        // updating_ids is ascending: advance the running cursor over the rows
+        // that are not updated. The plain form's cursor does not move and
+        // for_each_neighbor() reads its list directly.
+        while (cursor_row < i) {
+            adj_list.advance(graph_cursor, cursor_row);
+            ++cursor_row;
         }
+        adj_list.for_each_neighbor(i, graph_cursor, on_neighbor);
 
         double d1_val = n1 * std::exp(c_d1) * pdf1[static_cast<std::size_t>(i)];
         double d2_val = n2 * std::exp(c_d2) * pdf2[static_cast<std::size_t>(i)];
