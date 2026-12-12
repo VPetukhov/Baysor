@@ -1,4 +1,5 @@
 #include "baysor/processing/utils/utils.h"
+#include "baysor/processing/utils/kdtree.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
 #include <third_party/nanoflann.hpp>
@@ -76,33 +77,6 @@ Eigen::SparseVector<float> count_array_sparse(
 // ============================================================================
 // knn_parallel (nanoflann-based)
 // ============================================================================
-
-// Adaptor for dims x N Eigen matrix (columns = points)
-struct EigenColMajorAdaptor {
-    const Eigen::MatrixXd& mat;
-    EigenColMajorAdaptor(const Eigen::MatrixXd& m) : mat(m) {}
-
-    inline size_t kdtree_get_point_count() const { return static_cast<size_t>(mat.cols()); }
-
-    inline double kdtree_get_pt(const size_t idx, const size_t dim) const {
-        return mat(static_cast<Eigen::Index>(dim), static_cast<Eigen::Index>(idx));
-    }
-
-    template <class BBOX>
-    bool kdtree_get_bbox(BBOX&) const { return false; }
-};
-
-/// nanoflann KD-tree with the molecule-ID type as its index type: the tree
-/// stores one index per point, so a >2^31-point cloud needs a 64-bit index.
-/// The distance adaptor takes the same index type: its default is uint32_t,
-/// which would compute distances against the wrong point above 2^32 points.
-template<class IdxT>
-using KDTree = nanoflann::KDTreeSingleIndexAdaptor<
-    nanoflann::L2_Simple_Adaptor<double, EigenColMajorAdaptor, double, IdxT>,
-    EigenColMajorAdaptor,
-    -1,   // dynamic dimensionality
-    IdxT  // index type
->;
 
 template<class IdxT>
 int knn_block_size(int k) {

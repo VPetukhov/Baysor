@@ -1,5 +1,6 @@
 #include "baysor/processing/bmm_algorithm/molecule_clustering.h"
 #include "baysor/processing/data_processing/neighborhood_composition.h"
+#include "baysor/processing/utils/kdtree.h"
 #include "baysor/utils/options.h"
 #include "baysor/utils/thread_pool.h"
 
@@ -391,28 +392,6 @@ static std::vector<int> run_leiden_zero_based(
     return reindex_membership_zero_based(finest_to_current);
 }
 
-struct EigenColMajorAdaptor {
-    const Eigen::MatrixXd& mat;
-
-    explicit EigenColMajorAdaptor(const Eigen::MatrixXd& m) : mat(m) {}
-
-    inline size_t kdtree_get_point_count() const { return static_cast<size_t>(mat.cols()); }
-
-    inline double kdtree_get_pt(const size_t idx, const size_t dim) const {
-        return mat(static_cast<Eigen::Index>(dim), static_cast<Eigen::Index>(idx));
-    }
-
-    template <class BBOX>
-    bool kdtree_get_bbox(BBOX&) const { return false; }
-};
-
-using KDTree = nanoflann::KDTreeSingleIndexAdaptor<
-    nanoflann::L2_Simple_Adaptor<double, EigenColMajorAdaptor>,
-    EigenColMajorAdaptor,
-    -1,
-    int
->;
-
 static Eigen::MatrixXd normalize_columns_l2(const Eigen::MatrixXf& mol_vecs) {
     Eigen::MatrixXd normalized = mol_vecs.cast<double>();
     parallel_for_static(0, normalized.cols(), [&](int i) {
@@ -445,7 +424,7 @@ AdjList<NarrowMoleculeIndex> build_knn_similarity_graph(
     Eigen::MatrixXd normalized = normalize_columns_l2(mol_vecs);
 
     EigenColMajorAdaptor adaptor(normalized);
-    KDTree tree(
+    KDTree<int> tree(
         static_cast<int>(normalized.rows()), adaptor,
         nanoflann::KDTreeSingleIndexAdaptorParams(/*max_leaf=*/10)
     );
@@ -518,7 +497,7 @@ static std::vector<int> transfer_labels_from_anchor_vectors_exact(
     const int query_k = std::max(1, std::min(k, n_anchors));
     Eigen::MatrixXd normalized_anchors = normalize_columns_l2(anchor_vecs);
     EigenColMajorAdaptor adaptor(normalized_anchors);
-    KDTree tree(
+    KDTree<int> tree(
         static_cast<int>(normalized_anchors.rows()), adaptor,
         nanoflann::KDTreeSingleIndexAdaptorParams(/*max_leaf=*/10)
     );

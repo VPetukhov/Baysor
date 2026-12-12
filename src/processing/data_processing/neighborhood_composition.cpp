@@ -1,5 +1,6 @@
 #include "baysor/processing/data_processing/neighborhood_composition.h"
 #include "baysor/processing/data_processing/heap_knn_result_set.h"
+#include "baysor/processing/utils/kdtree.h"
 #include "baysor/processing/utils/utils.h"
 #include "baysor/utils/thread_pool.h"
 
@@ -15,20 +16,6 @@
 namespace baysor {
 
 namespace {
-
-struct EigenColMajorAdaptor {
-    const Eigen::MatrixXd& mat;
-    explicit EigenColMajorAdaptor(const Eigen::MatrixXd& m) : mat(m) {}
-
-    inline size_t kdtree_get_point_count() const { return static_cast<size_t>(mat.cols()); }
-
-    inline double kdtree_get_pt(const size_t idx, const size_t dim) const {
-        return mat(static_cast<Eigen::Index>(dim), static_cast<Eigen::Index>(idx));
-    }
-
-    template <class BBOX>
-    bool kdtree_get_bbox(BBOX&) const { return false; }
-};
 
 /// The molecules a neighbourhood pass queries. `explicit_ids == nullptr`
 /// means "all molecules in index order", which is *not* materialised: a whole
@@ -62,14 +49,6 @@ QueryIds<IndexT> make_query_view(const std::vector<std::int64_t>* query_ids,
 
 /// nanoflann KD-tree over all molecules; IndexT follows the run's molecule-ID
 /// type so that a slide above 2^31 molecules can be indexed.
-template<class IndexT>
-using KDTree = nanoflann::KDTreeSingleIndexAdaptor<
-    nanoflann::L2_Simple_Adaptor<double, EigenColMajorAdaptor, double, IndexT>,
-    EigenColMajorAdaptor,
-    -1,
-    IndexT
->;
-
 template<class IndexT>
 class KnnBlockSearcher {
 public:
