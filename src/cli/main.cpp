@@ -3317,6 +3317,10 @@ static int run_command(
 // Subcommand: preview
 // ============================================================================
 
+// D-14: the gene-structure scatter labels every gene. Above this many genes
+// the O(G^2) embedding and the unreadable SVG are skipped in preview.
+constexpr int kGeneStructureScatterMaxGenes = 2000;
+
 int cmd_preview(
     const std::string& coordinates,
     RunOptions& opts,
@@ -3381,10 +3385,15 @@ int cmd_preview(
         }
 
         // Gene structure embedding (reuses adj_list already built above)
-        spdlog::info("Estimating gene structure...");
-        gene_structure = estimate_gene_structure_embedding<IdxT>(
-            data.gene, data.gene_names, data.confidence, adj_list);
-        spdlog::info("Done.");
+        if (data.n_genes() <= kGeneStructureScatterMaxGenes) {
+            spdlog::info("Estimating gene structure...");
+            gene_structure = estimate_gene_structure_embedding<IdxT>(
+                data.gene, data.gene_names, data.confidence, adj_list);
+            spdlog::info("Done.");
+        } else {
+            spdlog::info("Skipping the gene-structure scatter: {} genes is above the {} genes "
+                         "the scatter can label.", data.n_genes(), kGeneStructureScatterMaxGenes);
+        }
 
         edge_lengths_out = std::move(edge_lengths);
     };
