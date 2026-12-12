@@ -143,12 +143,6 @@ static void write_run_info(const std::string& path, const std::string& cli_cmd,
     write_text_file_atomically(path, info.dump(2) + "\n");
 }
 
-/// True when `value` ends in `suffix`.
-static bool has_suffix(const std::string& value, const std::string& suffix) {
-    return value.size() >= suffix.size() &&
-           value.compare(value.size() - suffix.size(), suffix.size(), suffix) == 0;
-}
-
 /// One-line migration hint for known Julia-era flags that CLI11 rejects. These
 /// appear in the 10x guide, old issues and the nf-core module (pain-points B8).
 static std::string julia_flag_hint(int argc, char* argv[]) {
@@ -207,8 +201,7 @@ static void start_thread_pool(int n_threads, int requested_threads) {
 static spdlog::level::level_enum resolve_log_level() {
     const char* env = std::getenv("BAYSOR_LOG_LEVEL");
     if (env == nullptr || *env == '\0') return spdlog::level::info;
-    std::string name(env);
-    for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const std::string name = to_lower(env);
     if (name == "trace")    return spdlog::level::trace;
     if (name == "debug")    return spdlog::level::debug;
     if (name == "info")     return spdlog::level::info;
@@ -832,17 +825,6 @@ static void apply_run_crop(
     apply_auto_crop(path, spec, opts, /*written_to_dump=*/true);
 }
 
-/// Human-readable prior type for the diagnostics and the run info.
-static const char* prior_type_name(PriorInputType type) {
-    switch (type) {
-        case PriorInputType::None: return "none";
-        case PriorInputType::Column: return "column";
-        case PriorInputType::Image: return "image";
-        case PriorInputType::Boundary: return "boundary";
-    }
-    return "none";  // GCOVR_EXCL_LINE: unreachable
-}
-
 // ============================================================================
 // Subcommand: run
 // ============================================================================
@@ -1142,7 +1124,7 @@ static int segment_dataset(
             spdlog::info(
                 "Prior diagnostics: type={}, segments={}, molecules inside the prior={}/{} "
                 "({:.2f}%), molecule bbox x=[{:.4g}, {:.4g}], y=[{:.4g}, {:.4g}]{}",
-                prior_type_name(opts.prior.type), n_prior_segments, n_with_prior, n_molecules, pct,
+                to_string(opts.prior.type), n_prior_segments, n_with_prior, n_molecules, pct,
                 *min_x, *max_x, *min_y, *max_y, z_bbox);
         }
 
@@ -4169,12 +4151,10 @@ int main(int argc, char* argv[]) {
             // `-o` is a directory for `run`; a file-looking value is the
             // nf-core / 10x-guide mistake (pain-points B9).
             {
-                std::string lower = run_output;
-                std::transform(lower.begin(), lower.end(), lower.begin(),
-                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                const std::string lower = to_lower(run_output);
                 static const char* kFileSuffixes[] = {".csv", ".tsv", ".json", ".loom", ".html", ".txt"};
                 for (const char* suffix : kFileSuffixes) {
-                    if (has_suffix(lower, suffix)) {
+                    if (ends_with(lower, suffix)) {
                         spdlog::warn(
                             "-o/--output names an output directory for `run`; '{}' looks like a file. "
                             "Use a directory (the run writes several files); `preview -o file.html` and "

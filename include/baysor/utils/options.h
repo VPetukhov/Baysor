@@ -113,6 +113,12 @@ ClusterMethod parse_cluster_method(const std::string& method);
 std::string cluster_method_to_string(ClusterMethod method);
 int default_cluster_count(ClusterMethod method);
 
+/// `[prior] type` and the params dump: "none", "column", "image", "boundary".
+const char* to_string(PriorInputType type);
+/// The type named by `name` (case-insensitive; empty and "none" are
+/// PriorInputType::None). Throws std::invalid_argument for any other name.
+PriorInputType parse_prior_type(const std::string& name);
+
 struct PlottingOptions {
     int gene_composition_neighborhood = 0;
     int min_pixels_per_cell = 15;
