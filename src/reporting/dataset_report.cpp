@@ -154,18 +154,22 @@ std::vector<std::pair<RasterWindow, std::string>> image_tiles(const Image8& img,
 }
 
 // Tissue mask on another raster: molecule density (bandwidth h) above the
-// threshold of the main map raster.
-std::vector<uint8_t> tissue_on(const Context& c, const RasterWindow& win, double h) {
+// threshold of the main map raster. `counts` is the unblurred all-molecule
+// count of that raster, which the gene-map pass splats anyway.
+std::vector<uint8_t> tissue_on(const Context& c, const RasterWindow& win, double h, std::vector<float> counts) {
     if (win.width == c.mr->win.width && win.height == c.mr->win.height && std::abs(h - c.mr->h_mol) < 1e-9) {
         return c.mr->tissue;
     }
-    const KernelEstimate e = kernel_estimate(win, c.d.x, c.d.y, nullptr, nullptr, h, true);
-    std::vector<uint8_t> t(e.density.size());
+    SplatCounts splats;
+    splats.total = std::move(counts);
+    BlurredCounts b = blur_splats(win, std::move(splats), h, true);
+    to_density(b.total, win);
+    std::vector<uint8_t> t(b.total.size());
     for (size_t k = 0; k < t.size(); ++k) {
         // The threshold and the support are in real molecules; a sampled
         // chunked report holds sample rows.
-        const double d = e.density[k] * c.molecule_weight;
-        const double ne = e.n_eff[k] * c.molecule_weight;
+        const double d = b.total[k] * c.molecule_weight;
+        const double ne = b.n_eff[k] * c.molecule_weight;
         t[k] = d >= c.mr->tissue_threshold && d > 0 && ne >= kMinMolNeff;
     }
     return t;
@@ -330,17 +334,13 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
         add_map("density", "density", "Molecule density", mr.mol_density, dstate, 0.0, dhi, 'v', " molecules/µm²");
         legends += "<div class=\"legend\" data-g=\"mol\" data-k=\"density\"><span class=\"cap\">Molecule density, per µm² "
                    "(Gaussian kernel h = " + fmt("%.2f", mr.h_mol) + " µm):</span>" + svg_colorbar(0.0, dhi, false) + "</div>";
-        std::vector<float> w(n);
-        for (int i = 0; i < n; ++i) w[i] = static_cast<float>(d.confidence[i]);
-        const KernelEstimate ce = kernel_estimate(mr.win, d.x, d.y, &w, nullptr, mr.h_mol, false);
-        add_map("confidence", "confidence", "Molecule confidence", ce.value, state, 0.0, 1.0, 'r', "");
+        add_map("confidence", "confidence", "Molecule confidence", c.maps.all[c.maps.ch_confidence], state, 0.0, 1.0, 'r', "");
         legends += "<div class=\"legend\" data-g=\"mol\" data-k=\"confidence\"><span class=\"cap\">Mean molecule confidence "
                    "(h = " + fmt("%.2f", mr.h_mol) + " µm; yellow = likely noise):</span>" + svg_colorbar(0.0, 1.0, true) + "</div>";
         if (d.is_3d()) {
-            for (int i = 0; i < n; ++i) w[i] = static_cast<float>(d.z[i]);
-            const KernelEstimate ze = kernel_estimate(mr.win, d.x, d.y, &w, nullptr, mr.h_mol, false);
-            const auto r = map_range(ze.value, state, {NAN, NAN});
-            add_map("z", "mean z", "Mean z", ze.value, state, r.first, r.second, 'v', "");
+            const std::vector<float>& zmap = c.maps.all[c.maps.ch_z];
+            const auto r = map_range(zmap, state, {NAN, NAN});
+            add_map("z", "mean z", "Mean z", zmap, state, r.first, r.second, 'v', "");
             legends += "<div class=\"legend\" data-g=\"mol\" data-k=\"z\"><span class=\"cap\">Mean z (h = " +
                        fmt("%.2f", mr.h_mol) + " µm):</span>" + svg_colorbar(r.first, r.second, false) + "</div>";
         }
@@ -668,19 +668,32 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
         const RasterWindow gw = window_for_bbox(gb, pg);
         const double hg = std::max(mr.h_cell, 2.0 * pg);
         const double hc = std::max(mr.h_mol, 2.0 * pg);
-        const std::vector<uint8_t> tissue_g = tissue_on(c, gw, hc);
+        // One pass fills the chosen genes' rasters and the all-molecule count
+        // the tissue mask blurs at its own bandwidth (REPORT-3, REPORT-22).
+        std::vector<int> slot(G, -1);
+        for (size_t q = 0; q < chosen.size(); ++q) slot[static_cast<size_t>(chosen[q])] = static_cast<int>(q);
+        std::vector<int> gene_labels(n, -1);
+        for (int i = 0; i < n; ++i) {
+            const int gi = d.gene[i] - 1;
+            gene_labels[i] = (gi >= 0 && gi < G) ? slot[static_cast<size_t>(gi)] : -1;
+        }
+        SplatCounts gene_counts;
+        splat_rasters(gw, d.x, d.y, {}, &gene_labels, static_cast<int>(chosen.size()), true, nullptr, gene_counts);
+        const std::vector<uint8_t> tissue_g = tissue_on(c, gw, hc, gene_counts.total);
+        BlurredCounts gene_maps = blur_splats(gw, std::move(gene_counts), hg, false);
+        for (auto& ch : gene_maps.channels) {
+            to_density(ch, gw);
+            if (weight != 1.0) for (float& v : ch) v = static_cast<float>(v * weight);
+        }
         std::vector<MapLayer> glayers(chosen.size());
         parallel_for(0, static_cast<std::int64_t>(chosen.size()), 1, [&](std::int64_t qi) {
             const int gi = chosen[static_cast<size_t>(qi)];
-            std::vector<uint8_t> inc(n);
-            for (int i = 0; i < n; ++i) inc[i] = d.gene[i] - 1 == gi;
-            KernelEstimate e = kernel_estimate(gw, d.x, d.y, nullptr, &inc, hg, false);
-            if (weight != 1.0) for (float& v : e.density) v = static_cast<float>(v * weight);
-            std::vector<uint8_t> st(e.density.size(), kMapOk);
+            const std::vector<float>& density = gene_maps.channels[static_cast<size_t>(qi)];
+            std::vector<uint8_t> st(density.size(), kMapOk);
             std::vector<double> vals;
             for (size_t k = 0; k < st.size(); ++k) {
                 if (!tissue_g[k]) st[k] = kMapOut;
-                else vals.push_back(e.density[k]);
+                else vals.push_back(density[k]);
             }
             double hi = finite_quantile(vals, 0.995);
             if (!(hi > 0)) hi = 1.0;
@@ -690,7 +703,7 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
             L.caption = format_number(gene_cnt[gi] * weight) + " molecules (" +
                         fmt("%.1f", 100.0 * gene_cnt[gi] / n) +
                         "% of all); colour 0 to the 99.5th percentile in tissue.";
-            L.index = map_index_image(e.density, st, gw.width, gw.height, 0.0, hi);
+            L.index = map_index_image(density, st, gw.width, gw.height, 0.0, hi);
             L.palette = 'v';
             L.lo = 0.0;
             L.hi = hi;
@@ -721,22 +734,29 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
                 if (k >= 1 && k <= c.n_clusters) ccount[k] += 1;
                 if (c.has_assignment) assigned[i] = (*c.in.assignment)[i] != 0;
             }
+            // One pass: the assigned count and the K cluster counts.
+            std::vector<int> cluster_labels(n, -1);
+            for (int i = 0; i < n; ++i) {
+                if (assigned[static_cast<size_t>(i)]) cluster_labels[static_cast<size_t>(i)] = (*c.in.molecule_clusters)[i] - 1;
+            }
+            SplatCounts cluster_counts;
+            splat_rasters(gw, d.x, d.y, {}, &cluster_labels, c.n_clusters, true, &assigned, cluster_counts);
+            BlurredCounts cluster_maps = blur_splats(gw, std::move(cluster_counts), hc, true);
+            channels_to_ratio(cluster_maps.channels, cluster_maps.total);
             std::vector<MapLayer> clayers(c.n_clusters);
             parallel_for(0, c.n_clusters, 1, [&](std::int64_t ki) {
                 const int k = static_cast<int>(ki) + 1;
-                std::vector<float> w(n);
-                for (int i = 0; i < n; ++i) w[i] = (*c.in.molecule_clusters)[i] == k ? 1.0f : 0.0f;
-                const KernelEstimate e = kernel_estimate(gw, d.x, d.y, &w, &assigned, hc, true);
-                std::vector<uint8_t> st(e.value.size(), kMapOk);
+                const std::vector<float>& share = cluster_maps.channels[static_cast<size_t>(ki)];
+                std::vector<uint8_t> st(share.size(), kMapOk);
                 for (size_t px = 0; px < st.size(); ++px) {
                     if (!tissue_g[px]) st[px] = kMapOut;
-                    else if (e.n_eff[px] < kMinMolNeff) st[px] = kMapLow;
+                    else if (cluster_maps.n_eff[px] < kMinMolNeff) st[px] = kMapLow;
                 }
                 MapLayer& L = clayers[static_cast<size_t>(ki)];
                 L.key = "c" + std::to_string(k);
                 L.title = "Cluster " + std::to_string(k);
                 L.caption = fmt("%.1f", 100.0 * ccount[k] / n) + "% of molecules.";
-                L.index = map_index_image(e.value, st, gw.width, gw.height, 0.0, 1.0);
+                L.index = map_index_image(share, st, gw.width, gw.height, 0.0, 1.0);
                 L.palette = 'v';
                 L.lo = 0.0;
                 L.hi = 1.0;

@@ -16,6 +16,29 @@
 
 namespace baysor::report {
 
+/// Prior-label statistics of the report (filled once with the maps).
+struct PriorStats {
+    bool present = false;
+    double agreement = NAN;
+    int n_prior = 0, n_split = 0, n_merged_cells = 0;
+};
+
+/// The molecule map rasters of the reports, all on the MapRaster window at
+/// h_mol: one splat per base (all molecules, assigned molecules, prior-labelled
+/// molecules) fills every channel that shares it (REPORT-2/REPORT-3). The
+/// channels are the finished value maps (channel / base, NaN without support).
+struct MoleculeMaps {
+    std::vector<std::vector<float>> all;   ///< channels: noise weight, molecule confidence, mean z (3D)
+    int ch_noise = -1, ch_confidence = -1, ch_z = -1;
+    std::vector<std::vector<float>> assigned;  ///< channels: assignment confidence, cluster 1..K
+    std::vector<float> assigned_n_eff;         ///< effective assigned molecules per pixel (real molecules)
+    int ch_assign_conf = -1, ch_cluster0 = -1;
+    std::vector<std::vector<float>> prior;     ///< channel: prior agreement
+    std::vector<float> prior_n_eff;
+    int ch_agree = -1;
+    PriorStats prior_stats;
+};
+
 /// One zoomed inset.
 struct Inset {
     RasterWindow win;
@@ -51,6 +74,7 @@ struct Context {
     BBox box;
     SpatialIndex index;
     std::vector<double> gene_total;  ///< molecules per gene over the report's molecules
+    MoleculeMaps maps;               ///< the fused molecule map rasters
     bool has_ncv = false, has_clusters = false, has_assignment = false;
     int n_clusters = 0;
     std::vector<uint32_t> ncv_rgb;      ///< per molecule
@@ -112,6 +136,13 @@ constexpr double kMinCellNeff = 3.0;   ///< cell maps: fewer effective cells = l
 constexpr double kTargetCellNeff = 10.0;  ///< h_cell gives this n_eff at the mean cell density
 
 MapRaster build_map_raster(const Context& c);
+
+/// Fill `c.maps`: one pass per molecule base for the maps of both reports.
+void build_molecule_maps(Context& c);
+
+/// Prior-label statistics; `agree` and `labelled` (both optional) receive the
+/// per-molecule agreement (1/0) and the prior-labelled mask.
+PriorStats prior_stats(const Context& c, std::vector<float>* agree, std::vector<uint8_t>* labelled);
 
 /// One layer of a map viewer: an index image (kernel_maps.h palette) on the raster.
 struct MapLayer {
@@ -292,13 +323,6 @@ struct QcMap {
     std::vector<uint8_t> state;  ///< MapState per pixel
     double lo = 0.0, hi = 1.0;
 };
-/// Prior-label statistics of the report (see plan_segmentation_report).
-struct PriorStats {
-    bool present = false;
-    double agreement = NAN;
-    int n_prior = 0, n_split = 0, n_merged_cells = 0;
-};
-
 struct QcPlan {
     std::vector<QcMap> maps;
     PriorStats prior;
