@@ -46,6 +46,7 @@ using baysor_test::TempDir;
 using namespace baysor_test::arrow_test;
 using baysor_test::csv_column;
 using baysor_test::read_text_file;
+using baysor_test::toml_value;
 using baysor_test::cli::CliResult;
 using baysor_test::cli::run_cli;
 
@@ -167,15 +168,6 @@ std::string first_line(const fs::path& p) {
     std::string line;
     std::getline(f, line);
     return line;
-}
-
-// Value of "key = value" in a TOML dump.
-std::string toml_value(const std::string& toml, const std::string& key) {
-    const std::string prefix = key + " = ";
-    size_t pos = toml.find(prefix);
-    if (pos == std::string::npos) return "";
-    pos += prefix.size();
-    return toml.substr(pos, toml.find('\n', pos) - pos);
 }
 
 bool contains(const std::vector<std::string>& values, const std::string& v) {

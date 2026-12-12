@@ -37,6 +37,7 @@ using baysor::ResourceEstimateInputs;
 using baysor::parse_crop_spec;
 using baysor::summarize_dataset;
 using baysor_test::TempDir;
+using baysor_test::toml_value;
 using namespace baysor_test::arrow_test;
 
 ResourceEstimateInputs inputs(std::int64_t n, int g, int threads = 4) {
@@ -101,23 +102,6 @@ std::string write_table_parquet(const TempDir& tmp, const std::string& name, con
     columns.push_back({"gene", arr_str(t.gene)});
     columns.push_back({"qv", arr_f64(t.qv)});
     return write_parquet(tmp, name, columns);
-}
-
-// Value of "key = value" in the TOML parameter dump.
-std::string toml_value(const std::string& toml, const std::string& key) {
-    const std::string prefix = key + " = ";
-    size_t pos = toml.find(prefix);
-    if (pos == std::string::npos) return "";
-    pos += prefix.size();
-    return toml.substr(pos, toml.find('\n', pos) - pos);
-}
-
-double parse_double(const std::string& text) {
-    try {
-        return std::stod(text);
-    } catch (...) {
-        return std::numeric_limits<double>::quiet_NaN();
-    }
 }
 
 // ============================================================================
@@ -558,10 +542,11 @@ TEST(CliCrop, WritesTheChosenBoundsIntoTheParamsDump) {
 
     const std::string dump = baysor_test::read_text_file(out_dir + "/segmentation_params.dump.toml");
     ASSERT_FALSE(dump.empty());
-    const double x_min = parse_double(toml_value(dump, "x_min"));
-    const double x_max = parse_double(toml_value(dump, "x_max"));
-    const double y_min = parse_double(toml_value(dump, "y_min"));
-    const double y_max = parse_double(toml_value(dump, "y_max"));
+    double x_min = 0, x_max = 0, y_min = 0, y_max = 0;
+    ASSERT_NO_THROW(x_min = std::stod(toml_value(dump, "x_min")));
+    ASSERT_NO_THROW(x_max = std::stod(toml_value(dump, "x_max")));
+    ASSERT_NO_THROW(y_min = std::stod(toml_value(dump, "y_min")));
+    ASSERT_NO_THROW(y_max = std::stod(toml_value(dump, "y_max")));
     ASSERT_TRUE(std::isfinite(x_min) && std::isfinite(x_max));
     ASSERT_TRUE(std::isfinite(y_min) && std::isfinite(y_max));
     EXPECT_LT(x_min, x_max);

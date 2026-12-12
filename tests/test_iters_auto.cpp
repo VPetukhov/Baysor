@@ -23,6 +23,7 @@ namespace {
 
 namespace fs = std::filesystem;
 using baysor_test::TempDir;
+using baysor_test::read_text_file;
 
 baysor::SegmentationOptions parsed(const std::string& spec) {
     baysor::SegmentationOptions s;
@@ -139,13 +140,6 @@ std::string write_csv(const TempDir& tmp) {
     return tmp.write("mols.csv", s.str());
 }
 
-std::string read_file(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
-}
-
 int plateau_iteration(const std::string& out) {
     std::smatch m;
     if (!std::regex_search(out, m, std::regex("Plateau reached at iteration ([0-9]+)"))) return 0;
@@ -181,7 +175,7 @@ TEST(ItersAutoCli, DefaultAndConfigPrecedence) {
     ASSERT_EQ(automatic.exit_code, 0) << automatic.all();
     EXPECT_GT(plateau_iteration(automatic.all()), 0) << automatic.all();
     EXPECT_NE(automatic.all().find("of at most 500"), std::string::npos) << automatic.all();
-    EXPECT_NE(read_file(tmp.path / "default" / "segmentation_params.dump.toml").find("\niters = \"auto\"\n"),
+    EXPECT_NE(read_text_file(tmp.path / "default" / "segmentation_params.dump.toml").find("\niters = \"auto\"\n"),
               std::string::npos);
     const auto explicit_auto = run_cli(tmp, base + " --iters auto -o '" + (tmp.path / "auto").string() + "'");
     ASSERT_EQ(explicit_auto.exit_code, 0) << explicit_auto.all();
@@ -192,7 +186,7 @@ TEST(ItersAutoCli, DefaultAndConfigPrecedence) {
     ASSERT_EQ(fixed.exit_code, 0) << fixed.all();
     EXPECT_EQ(plateau_iteration(fixed.all()), 0);
     EXPECT_NE(fixed.all().find("500 fixed iters"), std::string::npos) << fixed.all();
-    EXPECT_NE(read_file(tmp.path / "fixed" / "segmentation_params.dump.toml").find("\niters = 500\n"),
+    EXPECT_NE(read_text_file(tmp.path / "fixed" / "segmentation_params.dump.toml").find("\niters = 500\n"),
               std::string::npos);
     const auto fixed_cfg = tmp.write("fixed.toml", "[segmentation]\niters = 500\n");
     const auto via_config = run_cli(tmp, base + " -c '" + fixed_cfg + "' -o '" + (tmp.path / "fixed_cfg").string() + "'");
@@ -241,7 +235,7 @@ TEST(ItersAutoCli, StopEqualsFixedIterationsAndResumes) {
                            " of at most 400"),
               std::string::npos)
         << ref.all();
-    EXPECT_NE(read_file(tmp.path / "auto" / "segmentation_params.dump.toml").find("\niters = \"auto:400\"\n"),
+    EXPECT_NE(read_text_file(tmp.path / "auto" / "segmentation_params.dump.toml").find("\niters = \"auto:400\"\n"),
               std::string::npos);
 
     const auto fixed = run_cli(tmp, args("fixed", std::to_string(t + 50)));
@@ -283,7 +277,7 @@ TEST(ItersAutoCli, ReportNamesTheStop) {
     ASSERT_EQ(a.exit_code, 0) << a.all();
     const int t = plateau_iteration(a.all());
     ASSERT_GT(t, 0) << a.all();
-    const std::string html = read_file(tmp.path / "auto" / "report.html");
+    const std::string html = read_text_file(tmp.path / "auto" / "report.html");
     const std::string stop = "--iters auto: plateau reached at iteration " + std::to_string(t);
     size_t n = 0;
     for (size_t pos = html.find(stop); pos != std::string::npos; pos = html.find(stop, pos + 1)) ++n;
@@ -291,7 +285,7 @@ TEST(ItersAutoCli, ReportNamesTheStop) {
 
     const auto f = run_cli(tmp, args("fixed", "120"));
     ASSERT_EQ(f.exit_code, 0) << f.all();
-    EXPECT_EQ(read_file(tmp.path / "fixed" / "report.html").find("--iters auto"), std::string::npos);
+    EXPECT_EQ(read_text_file(tmp.path / "fixed" / "report.html").find("--iters auto"), std::string::npos);
 }
 
 #endif

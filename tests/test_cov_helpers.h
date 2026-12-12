@@ -99,6 +99,15 @@ inline std::vector<std::string> csv_column(const fs::path& p, const std::string&
     return values;
 }
 
+/// Value of "key = value" in a TOML dump ("" when absent).
+inline std::string toml_value(const std::string& toml, const std::string& key) {
+    const std::string prefix = key + " = ";
+    size_t pos = toml.find(prefix);
+    if (pos == std::string::npos) return "";
+    pos += prefix.size();
+    return toml.substr(pos, toml.find('\n', pos) - pos);
+}
+
 /// Names of the output files of a run directory (logs skipped).
 inline std::vector<std::string> output_files(const fs::path& dir) {
     std::vector<std::string> names;
