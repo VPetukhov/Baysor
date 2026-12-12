@@ -280,17 +280,21 @@ spdlog::info("Saving count matrix...");
         // lists are one entry per molecule.
         std::vector<Eigen::Triplet<float, SI>> trips;
         auto ids_by_cell_cm = split_ids<IdxT>(assignment, n_cells, true);
+        std::vector<float> gene_counts(static_cast<std::size_t>(ng), 0.0f);
+        std::vector<int> touched_genes;
         for (std::int64_t ci = 0; ci < n_cells; ++ci) {
-            std::unordered_map<int, float> cnt;
             for (IdxT mol : ids_by_cell_cm[static_cast<std::size_t>(ci)]) {
-                const int g = data.gene[static_cast<std::size_t>(mol)] > 0
-                                  ? data.gene[static_cast<std::size_t>(mol)] - 1
-                                  : -1;  // 0-based
-                if (g >= 0 && g < ng) cnt[g] += 1.0f;
+                const int gene = data.gene[static_cast<std::size_t>(mol)];
+                if (gene <= 0 || gene > ng) continue;
+                const int g = gene - 1;
+                if (gene_counts[static_cast<std::size_t>(g)] == 0.0f)
+                    touched_genes.push_back(g);
+                ++gene_counts[static_cast<std::size_t>(g)];
             }
-            for (auto& [g, v] : cnt) {
-                trips.emplace_back(static_cast<SI>(ci), static_cast<SI>(g), v);
-            }
+            for (int g : touched_genes)
+                trips.emplace_back(static_cast<SI>(ci), static_cast<SI>(g),
+                                   std::exchange(gene_counts[static_cast<std::size_t>(g)], 0.0f));
+            touched_genes.clear();
         }
         CM cm(n_cells, ng);
         cm.setFromTriplets(trips.begin(), trips.end());
