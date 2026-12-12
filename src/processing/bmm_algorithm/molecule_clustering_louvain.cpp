@@ -742,9 +742,12 @@ std::shared_ptr<NcvProjectedModel> fit_graph_clustering_ncv_model(
     int basis_sample_size
 ) {
     const int n_genes = *std::max_element(genes.begin(), genes.end());
+    // The same rule as `[plotting] gene_composition_neighborhood`, with the
+    // minimum of 3 molecules per cell that this fallback has always used.
     const int effective_spatial_k = spatial_k > 0
                                         ? spatial_k
-                                        : std::max(3, std::min(n_genes / 10, kNcvMaxAutoNeighbors));
+                                        : default_param_value("composition_neighborhood", 3, -1,
+                                                             n_genes);
     return std::make_shared<NcvProjectedModel>(fit_ncv_projected_model(
         pos_data, genes, n_genes, confidence, effective_spatial_k, basis_sample_size, n_dims, true
     ));
