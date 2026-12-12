@@ -74,13 +74,10 @@ std::vector<double> count_array_weighted(const std::vector<int>& values,
 
 // --- Group-by / split ---
 
-/// Group indices 0..N-1 by factor[i], returning vector-of-vectors.
-/// Result[k] = indices where factor[i] == k+1 (1-based factor values).
-/// If drop_zero, factor values of 0 are skipped.
-/// Group the positions [0, factor.size()) by their `factor` value (1-based;
-/// 0 / out-of-range are dropped with drop_zero). The positions are molecule
-/// IDs, so the element type is a template parameter: std::int32_t (default)
-/// below 2^31 molecules, std::int64_t above. `max_factor` bounds the groups.
+/// Group molecule positions by positive 1-based `factor`; values outside
+/// [1, max_factor] are ignored and nonpositive `max_factor` is inferred.
+/// `drop_zero` has no effect but remains for compatibility. `IdxT` defaults
+/// to std::int32_t; use std::int64_t above 2^31 molecules.
 template<class IdxT = std::int32_t>
 std::vector<std::vector<IdxT>> split_ids(const std::vector<int>& factor,
                                          int max_factor = -1,
