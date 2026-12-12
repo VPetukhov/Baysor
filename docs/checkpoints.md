@@ -25,6 +25,21 @@ that was never interrupted, byte for byte.
 Loading, confidence estimation and the molecule graph are not saved: they
 take about 5 % of a run and are recomputed on resume.
 
+There are no checkpoints during the final vote window (50 iterations, or all
+iterations for shorter runs), whose assignments feed the final vote. A run
+interrupted there resumes from the checkpoint before it. With the default
+[`--iters auto`](run.md#iters-auto), the vote window follows the
+iteration at which the plateau rule fires: that iteration takes the place of
+the checkpoint before the window, and the resumed run stops at the same
+iteration as the uninterrupted one.
+
+The checkpoint is one file, `<output>/checkpoint/checkpoint.bin`. Every new
+checkpoint replaces the previous one only once it is completely written, so
+an interruption during the write leaves the previous checkpoint usable. A run
+that finishes without errors removes the checkpoint (keep it with
+`--keep-checkpoints`). If a checkpoint cannot be written, for example
+because the disk is full, the run logs a warning and continues.
+
 ## Chunked tissue pieces
 
 A [piece cut into chunks](resources.md#chunks) is segmented chunk by chunk, and
@@ -45,21 +60,6 @@ resumed run for now (they are deterministic and identical); their own resume
 is a later step. A completed run removes the whole chunk scratch unless
 `--keep-scratch` is given, so `--resume` only helps a run left interrupted (or
 one run with `--keep-scratch`).
-
-There are no checkpoints during the final vote window (50 iterations, or all
-iterations for shorter runs), whose assignments feed the final vote. A run
-interrupted there resumes from the checkpoint before it. With the default
-[`--iters auto`](run.md#iters-auto), the vote window follows the
-iteration at which the plateau rule fires: that iteration takes the place of
-the checkpoint before the window, and the resumed run stops at the same
-iteration as the uninterrupted one.
-
-The checkpoint is one file, `<output>/checkpoint/checkpoint.bin`. Every new
-checkpoint replaces the previous one only once it is completely written, so
-an interruption during the write leaves the previous checkpoint usable. A run
-that finishes without errors removes the checkpoint (keep it with
-`--keep-checkpoints`). If a checkpoint cannot be written, for example
-because the disk is full, the run logs a warning and continues.
 
 ## Size and cost
 
@@ -89,7 +89,7 @@ ileum); it is absent with `--no-expected-counts`.
 
 Resume with the same Baysor version and the original input and result-affecting
 settings. Baysor refuses a checkpoint written by a different Baysor version or
-one whose internal layout is newer than the running build supports. If
+with another checkpoint format version (both older and newer ones). If
 possible, use the Baysor build that wrote the checkpoint; otherwise run
 without `--resume` to start again from the beginning (this replaces the
 checkpoint).
