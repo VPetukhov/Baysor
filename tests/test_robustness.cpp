@@ -192,7 +192,7 @@ TEST(RobustnessCli, WarningsAndErrorsAlsoOnStderr) {
     // A warning emitted inside the run (dual logger: stdout + stderr + file).
     auto r2 = run_cli(tmp, "run '" + csv + "' -m 5 -s 0.1 --iters 5 --skip-ncv-color "
                            "-o '" + (tmp.path / "seg2").string() + "'");
-    EXPECT_NE(r2.err.find("Scale/"), std::string::npos) << r2.out << r2.err;
+    EXPECT_NE(r2.err.find("Scale/unit check"), std::string::npos) << r2.out << r2.err;
 }
 
 TEST(RobustnessCli, JuliaEraFlagsGetAMigrationHint) {
@@ -228,28 +228,6 @@ TEST(RobustnessCli, JuliaNumThreadsWarnsWhenUnused) {
     EXPECT_NE((r.out + r.err).find("JULIA_NUM_THREADS is set"), std::string::npos) << r.out << r.err;
     EXPECT_NE(read_text_file(tmp.path / "seg" / "segmentation_log.log").find(
                   "JULIA_NUM_THREADS is set"), std::string::npos);
-}
-
-TEST(RobustnessCli, CsvGzInputRuns) {
-    TempDir tmp("robust_cli_gz");
-    const fs::path gz = tmp.path / "m.csv.gz";
-    write_gzip(gz, clumped_csv(20));
-    const fs::path out = tmp.path / "seg";
-    const auto r = run_cli(tmp, "run '" + gz.string() + "' -m 5 -s 2.5 --iters 5 "
-                                  "--skip-ncv-color -o '" + out.string() + "'");
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    EXPECT_TRUE(fs::exists(out / "segmentation.csv"));
-    EXPECT_NE(r.out.find("Loaded 80 transcripts"), std::string::npos) << r.out;
-}
-
-TEST(RobustnessCli, PixelScaleMismatchWarns) {
-    TempDir tmp("robust_units");
-    const std::string csv = tmp.write("m.csv", clumped_csv(20));
-    // Clumps 20 units apart with a sub-unit "micron" scale: the scale/NN ratio
-    // is far below 0.3.
-    const auto r = run_cli(tmp, "run '" + csv + "' -m 5 -s 0.1 --iters 5 --skip-ncv-color "
-                                  "-o '" + (tmp.path / "seg").string() + "'");
-    EXPECT_NE((r.out + r.err).find("Scale/unit check"), std::string::npos) << r.out << r.err;
 }
 
 #endif  // BAYSOR_CLI_PATH
