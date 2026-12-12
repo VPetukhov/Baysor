@@ -3132,10 +3132,10 @@ std::int64_t piece_wide_stage_peak_bytes(const PieceWideStageModel& stage, std::
     if (n_genes < 0) n_genes = 0;
     const double own = stage.base_bytes + stage.bytes_per_row * static_cast<double>(rows) +
                        stage.bytes_per_cell * static_cast<double>(cells);
-    // The floor is paid on top of the stage's own work: it is a fixed block the
-    // stage allocates (the fits' gene matrices) plus what the process still
-    // holds from the piece before it (the measured 0.5-0.75 GiB). The raster
-    // block is paid on top of it in the same way (the report's inset windows).
+    // The floor is paid on top of the stage's own work, like the chunk stages'
+    // one: it is what the piece already holds when the stage starts (the
+    // store's rows, the cells, the polygons written so far), and the raster
+    // block is the report's own fixed state.
     const double floor = stage.floor_bytes +
                          stage.bytes_per_gene_squared * static_cast<double>(n_genes) *
                              static_cast<double>(n_genes);

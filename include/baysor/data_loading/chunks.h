@@ -64,16 +64,18 @@ namespace baysor {
 
 /// The peak of one per-chunk stage of a chunked run:
 ///
-///     max(floor_bytes,
-///         base_bytes + bytes_per_row x (core + halo) rows
-///                    + bytes_per_cell x initial cells of the chunk)
+///     floor_bytes + bytes_per_gene_squared x genes^2
+///         + base_bytes + bytes_per_row x (core + halo) rows
+///                      + bytes_per_cell x initial cells of the chunk
 ///
 /// `base_bytes` and the two slopes are the stage's own allocations, fitted on
 /// the large chunks; `floor_bytes` is a fixed block measured on a small piece
 /// that every run of that stage also pays (the gene-pair matrix of the MRF
 /// start, the NCV anchor block, the noisy high-water mark the trace reports for
-/// a stage that runs after a bigger one). A floor never binds at the cap of a
-/// large chunk, and the plan's row cap uses the linear part only.
+/// a stage that runs after a bigger one), and the gene-panel block is the
+/// second fixed term. Both are paid on top of the stage's own work, so the row
+/// cap subtracts them and the base from the limit before it divides the rest
+/// by the per-row slope.
 ///
 /// `bytes_per_cell` is non-zero for the stages that hold per-cell state; the
 /// cell count is the chunk's initial cells (`n_cells_init` of the fit, which the
@@ -107,7 +109,7 @@ struct ChunkStageModel {
     /// Bytes per gene squared of the stage's fixed block: the gene x gene
     /// matrices of the graph composition and the MRF start dominate the fixed
     /// cost of a chunk (a 18 k-gene panel pays 2.0-2.6 GiB, a 5 k one 0.2 GiB).
-    /// The floor is max(floor_bytes, bytes_per_gene_squared x genes^2).
+    /// The fixed block is `floor_bytes + bytes_per_gene_squared x genes^2`.
     double bytes_per_gene_squared = 0.0;
 };
 inline constexpr double kChunkModelGiB = 1024.0 * 1024.0 * 1024.0;
@@ -158,13 +160,14 @@ inline constexpr std::array<ChunkStageModel, 16> kChunkStageModels = {{
 /// peak is the whole resident set at that point, so it also bounds the
 /// high-water mark a later per-chunk stage inherits):
 ///
-///     max(floor_bytes, base_bytes + bytes_per_row x core rows + bytes_per_cell x cells)
+///     floor_bytes + bytes_per_gene_squared x genes^2 + raster_bytes
+///         + base_bytes + bytes_per_row x core rows + bytes_per_cell x cells
 ///
 /// The per-row term is the piece's core rows (the report's is its sample rows).
-/// `raster_bytes` is a second fixed block that is paid on top of the linear
-/// part, like the floor: the report's raster state (the inset windows'
-/// molecules and their indices), which does not scale with the sample rows,
-/// the cells or the genes.
+/// `raster_bytes` is a second fixed block paid like the floor, on top of the
+/// linear part: the report's raster state (the inset windows' molecules and
+/// their indices), which does not scale with the sample rows, the cells or the
+/// genes.
 struct PieceWideStageModel {
     const char* stage;
     double floor_bytes;
