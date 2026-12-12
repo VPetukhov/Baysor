@@ -247,8 +247,8 @@ AdjacencyResult<IdxT> adjacency_edges(Eigen::MatrixXd points, bool filter, doubl
 
     // --- KNN ---
     if (has_knn) {
-        // Item 10: the pairs of a block of queries are appended right after
-        // that block's parallel queries, so the n x k neighbour table (72
+        // The pairs of a block of queries are emitted right after that
+        // block's parallel queries, so the n x k neighbour table (72
         // B/molecule narrow, 96 wide) never exists.
         knn_append_edge_pairs<IdxT>(norm_pts, k_adj + 1, edges);
     }
@@ -259,9 +259,9 @@ AdjacencyResult<IdxT> adjacency_edges(Eigen::MatrixXd points, bool filter, doubl
     std::sort(edges.begin(), edges.end());
     edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
 
-    // 10b: the lengths first, then release the points (norm_pts is a
-    // reference to `points`), then the two ID vectors. Building all three
-    // next to the points costs the graph stage ~24 B/molecule more.
+    // The lengths first, then release the points (norm_pts is a reference to
+    // `points`), then the two ID vectors: holding all three next to the points
+    // costs the graph stage ~24 B/molecule more.
     result.edge_dists.reserve(edges.size());
     for (const auto& [lo, hi] : edges) {
         result.edge_dists.push_back((norm_pts.col(lo) - norm_pts.col(hi)).norm());
