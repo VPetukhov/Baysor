@@ -29,7 +29,9 @@ namespace {
 namespace fs = std::filesystem;
 using baysor_test::expect_same_outputs;
 using baysor_test::read_text_file;
+using baysor_test::resume_run_args;
 using baysor_test::TempDir;
+using baysor_test::write_cells_csv;
 
 TEST(Wave3Estimate, CountsTheExpectedCountAccumulator) {
     baysor::ResourceEstimateInputs in;
@@ -62,42 +64,6 @@ TEST(Wave3Cli, SubprocessTestsNeedPosixAndCliPath) {
 
 using baysor_test::cli::run_cli;
 
-// `nx` x `ny` cells of 40 molecules on a 12-unit grid, 5 genes with
-// cell-type-specific frequencies, uniform noise, prior labels `cell_id`.
-std::string write_cells_csv(const TempDir& tmp, const std::string& name, int nx, int ny) {
-    std::mt19937 rng(7);
-    std::normal_distribution<double> jitter(0.0, 1.6);
-    std::uniform_real_distribution<double> unif_x(0.0, 12.0 * nx), unif_y(0.0, 12.0 * ny);
-    std::uniform_int_distribution<int> any_gene(0, 4);
-    const char* genes[] = {"A", "B", "C", "D", "E"};
-    std::ofstream f(tmp.path / name);
-    f.precision(10);
-    f << "x,y,gene,cell_id\n";
-    for (int c = 0; c < nx * ny; ++c) {
-        const double cx = 6.0 + 12.0 * (c % nx), cy = 6.0 + 12.0 * (c / nx);
-        for (int i = 0; i < 40; ++i) {
-            const int g = (i % 3 == 0) ? any_gene(rng) : (c % 3) + (i % 2);
-            f << cx + jitter(rng) << "," << cy + jitter(rng) << "," << genes[g] << ","
-              << (i % 4 == 0 ? 0 : c + 1) << "\n";
-        }
-    }
-    for (int i = 0; i < 4 * nx * ny; ++i) {
-        f << unif_x(rng) << "," << unif_y(rng) << "," << genes[any_gene(rng)] << ",0\n";
-    }
-    return (tmp.path / name).string();
-}
-
-std::string run_args(const std::string& csv, const fs::path& out, const std::string& extra = "",
-                     int threads = 2) {
-    // 60 iterations: the fixed 50-iteration vote window starts at iteration
-    // 11, so iterations 1..10 can be checkpointed (see tracing.h,
-    // vote_window_depth). TSV counts: Loom (HDF5) files differ in metadata
-    // bytes between any two runs.
-    return "run '" + csv + "' :cell_id --prior-segmentation-confidence 0.5 -m 10 -s 3 --n-clusters 2"
-           " --count-matrix-format tsv --iters 60 -t " + std::to_string(threads) + " -o '" + out.string() +
-           "'" + extra;
-}
-
 TEST(Wave3Cli, ExpectedCountsOfAResumedRunMatchTheUninterruptedRun) {
     TempDir tmp("wave3_expected_resume");
     const auto csv = write_cells_csv(tmp, "mols.csv", 4, 4);
@@ -117,16 +83,16 @@ TEST(Wave3Cli, ExpectedCountsOfAResumedRunMatchTheUninterruptedRun) {
         SCOPED_TRACE(c.point + c.extra);
         const fs::path ref = tmp.path / ("ref_" + std::to_string(i));
         const fs::path out = tmp.path / ("out_" + std::to_string(i++));
-        const auto r = run_cli(tmp, run_args(csv, ref, c.extra));
+        const auto r = run_cli(tmp, resume_run_args(csv, ref, c.extra));
         ASSERT_EQ(r.exit_code, 0) << r.all();
         const std::string expected = read_text_file(ref / "segmentation_counts_expected.tsv");
         ASSERT_FALSE(expected.empty());
         EXPECT_NE(expected, read_text_file(ref / "segmentation_counts.tsv"));
 
-        const auto first = run_cli(tmp, run_args(csv, out, c.extra), "BAYSOR_TEST_INTERRUPT_AT=" + c.point);
+        const auto first = run_cli(tmp, resume_run_args(csv, out, c.extra), "BAYSOR_TEST_INTERRUPT_AT=" + c.point);
         ASSERT_EQ(first.exit_code, 143) << first.all();
         EXPECT_FALSE(fs::exists(out / "segmentation_counts_expected.tsv"));
-        const auto resumed = run_cli(tmp, run_args(csv, out, c.extra + " --resume"));
+        const auto resumed = run_cli(tmp, resume_run_args(csv, out, c.extra + " --resume"));
         ASSERT_EQ(resumed.exit_code, 0) << resumed.all();
         EXPECT_NE(resumed.all().find(c.expect), std::string::npos) << resumed.all();
         // Rebuilt in the window after a BMM checkpoint, restored otherwise
@@ -144,23 +110,23 @@ TEST(Wave3Cli, ResumeChecksTheExpectedCountsOption) {
     // Written without expected counts after the segmentation: the
     // accumulator is gone, so resuming with them is refused.
     const fs::path off = tmp.path / "off";
-    const auto first = run_cli(tmp, run_args(csv, off, " --no-expected-counts"),
+    const auto first = run_cli(tmp, resume_run_args(csv, off, " --no-expected-counts"),
                                   "BAYSOR_TEST_INTERRUPT_AT=bmm_final");
     ASSERT_EQ(first.exit_code, 143) << first.all();
-    const auto with = run_cli(tmp, run_args(csv, off, " --resume"));
+    const auto with = run_cli(tmp, resume_run_args(csv, off, " --resume"));
     EXPECT_EQ(with.exit_code, 1) << with.all();
     EXPECT_NE(with.all().find("segmentation.expected_counts = false in the checkpoint, not set now"),
               std::string::npos) << with.all();
     EXPECT_FALSE(fs::exists(off / "segmentation_counts.tsv"));
-    const auto same = run_cli(tmp, run_args(csv, off, " --no-expected-counts --resume"));
+    const auto same = run_cli(tmp, resume_run_args(csv, off, " --no-expected-counts --resume"));
     ASSERT_EQ(same.exit_code, 0) << same.all();
     EXPECT_TRUE(fs::exists(off / "segmentation_counts.tsv"));
     EXPECT_FALSE(fs::exists(off / "segmentation_counts_expected.tsv"));
 
     // And the reverse, from a checkpoint during the iterations.
     const fs::path on = tmp.path / "on";
-    ASSERT_EQ(run_cli(tmp, run_args(csv, on), "BAYSOR_TEST_INTERRUPT_AT=bmm:10").exit_code, 143);
-    const auto without = run_cli(tmp, run_args(csv, on, " --no-expected-counts --resume"));
+    ASSERT_EQ(run_cli(tmp, resume_run_args(csv, on), "BAYSOR_TEST_INTERRUPT_AT=bmm:10").exit_code, 143);
+    const auto without = run_cli(tmp, resume_run_args(csv, on, " --no-expected-counts --resume"));
     EXPECT_EQ(without.exit_code, 1) << without.all();
     EXPECT_NE(without.all().find("segmentation.expected_counts = (not set) in the checkpoint, false now"),
               std::string::npos) << without.all();
@@ -169,10 +135,10 @@ TEST(Wave3Cli, ResumeChecksTheExpectedCountsOption) {
         std::ofstream f(cfg);
         f << "[segmentation]\nexpected_counts = false\n";
     }
-    const auto via_config = run_cli(tmp, run_args(csv, on, " -c '" + cfg.string() + "' --resume"));
+    const auto via_config = run_cli(tmp, resume_run_args(csv, on, " -c '" + cfg.string() + "' --resume"));
     EXPECT_EQ(via_config.exit_code, 1) << via_config.all();
     EXPECT_NE(via_config.all().find("segmentation.expected_counts"), std::string::npos) << via_config.all();
-    const auto resumed = run_cli(tmp, run_args(csv, on, " --resume"));
+    const auto resumed = run_cli(tmp, resume_run_args(csv, on, " --resume"));
     ASSERT_EQ(resumed.exit_code, 0) << resumed.all();
     EXPECT_TRUE(fs::exists(on / "segmentation_counts_expected.tsv"));
 }
@@ -189,7 +155,7 @@ TEST(Wave3Cli, DryRunCountsTheExpectedCountAccumulator) {
         {" --no-expected-counts", "expected counts  off (--no-expected-counts)"},
     };
     for (const auto& c : cases) {
-        const auto r = run_cli(tmp, run_args(csv, out, std::string(" --dry-run") + c.extra));
+        const auto r = run_cli(tmp, resume_run_args(csv, out, std::string(" --dry-run") + c.extra));
         ASSERT_EQ(r.exit_code, 0) << r.all();
         EXPECT_NE(r.all().find(c.line), std::string::npos) << c.extra << "\n" << r.all();
         EXPECT_FALSE(fs::exists(out));

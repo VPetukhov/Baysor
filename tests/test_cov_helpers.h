@@ -169,6 +169,51 @@ public:
     }
 };
 
+/// `nx` x `ny` cells of `per_cell` molecules on a 12-unit grid, 5 genes with
+/// cell-type-specific frequencies, uniform noise and prior labels in
+/// `cell_id`; the first molecule is shifted by `shift_first_x` and optional
+/// z values are added.
+inline std::string write_cells_csv(const TempDir& tmp, const std::string& name, int nx, int ny,
+                                   int per_cell = 40, bool with_z = false,
+                                   double shift_first_x = 0.0) {
+    std::mt19937 rng(7);
+    std::normal_distribution<double> jitter(0.0, 1.6);
+    std::uniform_real_distribution<double> unif_x(0.0, 12.0 * nx), unif_y(0.0, 12.0 * ny);
+    std::uniform_int_distribution<int> any_gene(0, 4);
+    const char* genes[] = {"A", "B", "C", "D", "E"};
+    std::ofstream f(tmp.path / name);
+    f.precision(10);
+    f << "x,y,gene,cell_id" << (with_z ? ",z" : "") << "\n";
+    int i_global = 0;
+    for (int c = 0; c < nx * ny; ++c) {
+        const double cx = 6.0 + 12.0 * (c % nx), cy = 6.0 + 12.0 * (c / nx);
+        for (int i = 0; i < per_cell; ++i) {
+            const int g = (i % 3 == 0) ? any_gene(rng) : (c % 3) + (i % 2);
+            const double x = cx + jitter(rng) + (i_global++ == 0 ? shift_first_x : 0.0);
+            f << x << "," << cy + jitter(rng) << "," << genes[g] << ","
+              << (i % 4 == 0 ? 0 : c + 1);
+            if (with_z) f << "," << 1.5 * (i % 3);
+            f << "\n";
+        }
+    }
+    for (int i = 0; i < 4 * nx * ny; ++i) {
+        f << unif_x(rng) << "," << unif_y(rng) << "," << genes[any_gene(rng)] << ",0\n";
+    }
+    return (tmp.path / name).string();
+}
+
+/// Arguments of a resumable `baysor run` on a write_cells_csv() file: 60
+/// iterations by default, so the fixed 50-iteration vote window starts at
+/// iteration 11 and iterations 1..10 can be checkpointed; TSV counts, because
+/// Loom (HDF5) files differ in metadata bytes between two runs.
+inline std::string resume_run_args(const std::string& csv, const fs::path& out,
+                                   const std::string& extra = "", int threads = 2,
+                                   int iters = 60, bool prior = true) {
+    return "run '" + csv + "'" + (prior ? " :cell_id --prior-segmentation-confidence 0.5" : "") +
+           " -m 10 -s 3 --n-clusters 2 --count-matrix-format tsv --iters " + std::to_string(iters) +
+           " -t " + std::to_string(threads) + " -o '" + out.string() + "'" + extra;
+}
+
 /// Sets the thread-pool size for the guard's lifetime.
 class PoolSizeGuard {
 public:

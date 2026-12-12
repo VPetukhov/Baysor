@@ -808,6 +808,7 @@ TEST(BmmCheckpoint, ExpectedCountsRoundTripInBothIndexWidths) {
 #if !defined(_WIN32) && defined(BAYSOR_CLI_PATH)
 
 using baysor_test::expect_same_outputs;
+using baysor_test::resume_run_args;
 using baysor_test::cli::run_cli;
 
 std::string write_molecules_csv(const TempDir& tmp, const std::string& name, int per_cell,
@@ -825,17 +826,10 @@ std::string write_molecules_csv(const TempDir& tmp, const std::string& name, int
     return (tmp.path / name).string();
 }
 
-std::string run_args(const std::string& csv, const fs::path& out, bool prior, int threads,
-                     const std::string& extra = "", int iters = 60) {
-    return "run '" + csv + "'" + (prior ? " :cell_id --prior-segmentation-confidence 0.5" : "") +
-           " -m 10 -s 3 --n-clusters 2 --count-matrix-format tsv --iters " + std::to_string(iters) +
-           " -t " + std::to_string(threads) + " -o '" + out.string() + "'" + extra;
-}
-
 TEST(CliCheckpoints, NormalRunLeavesNoCheckpointAndKeepWorks) {
     TempDir tmp("cli_ckpt_clean");
     const auto csv = write_molecules_csv(tmp, "mols.csv", 40);
-    const auto r = run_cli(tmp, run_args(csv, tmp.path / "out", true, 2));
+    const auto r = run_cli(tmp, resume_run_args(csv, tmp.path / "out", "", 2));
     ASSERT_EQ(r.exit_code, 0) << r.all();
     EXPECT_NE(r.all().find("Checkpoint saved after molecule clustering"), std::string::npos) << r.all();
     EXPECT_NE(r.all().find("Checkpoint saved after segmentation (all iterations done)"), std::string::npos);
@@ -844,20 +838,20 @@ TEST(CliCheckpoints, NormalRunLeavesNoCheckpointAndKeepWorks) {
         EXPECT_EQ(e.path().string().find(".tmp"), std::string::npos) << e.path();
     }
 
-    const auto k = run_cli(tmp, run_args(csv, tmp.path / "keep", true, 2, " --keep-checkpoints"));
+    const auto k = run_cli(tmp, resume_run_args(csv, tmp.path / "keep", " --keep-checkpoints", 2));
     ASSERT_EQ(k.exit_code, 0) << k.all();
     EXPECT_TRUE(fs::exists(tmp.path / "keep" / "checkpoint" / "checkpoint.bin"));
 
-    const auto n = run_cli(tmp, run_args(csv, tmp.path / "none", true, 2, " --no-checkpoints"));
+    const auto n = run_cli(tmp, resume_run_args(csv, tmp.path / "none", " --no-checkpoints", 2));
     ASSERT_EQ(n.exit_code, 0) << n.all();
     EXPECT_EQ(n.all().find("Checkpoint saved"), std::string::npos);
     EXPECT_FALSE(fs::exists(tmp.path / "none" / "checkpoint"));
     expect_same_outputs(tmp.path / "out", tmp.path / "none");
 
-    const auto bad = run_cli(tmp, run_args(csv, tmp.path / "x", true, 2, " --checkpoint-interval 5q"));
+    const auto bad = run_cli(tmp, resume_run_args(csv, tmp.path / "x", " --checkpoint-interval 5q", 2));
     EXPECT_EQ(bad.exit_code, 1);
     EXPECT_NE(bad.all().find("invalid duration '5q'"), std::string::npos) << bad.all();
-    const auto both = run_cli(tmp, run_args(csv, tmp.path / "x", true, 2, " --resume --no-checkpoints"));
+    const auto both = run_cli(tmp, resume_run_args(csv, tmp.path / "x", " --resume --no-checkpoints", 2));
     EXPECT_NE(both.exit_code, 0);
 }
 
@@ -907,12 +901,12 @@ TEST(CliCheckpoints, ResumeGivesTheOutputsOfTheUninterruptedRun) {
                                     (c.three_d ? "3d" : "2d");
         if (!references.count(ref_key)) {
             const fs::path ref = tmp.path / ("ref_" + std::to_string(i));
-            const auto r = run_cli(tmp, run_args(csv, ref, c.prior, c.threads_resume, c.extra));
+            const auto r = run_cli(tmp, resume_run_args(csv, ref, c.extra, c.threads_resume, 60, c.prior));
             ASSERT_EQ(r.exit_code, 0) << r.all();
             references[ref_key] = ref;
         }
         const fs::path out = tmp.path / ("run_" + std::to_string(i++));
-        const auto first = run_cli(tmp, run_args(csv, out, c.prior, c.threads_first, c.extra),
+        const auto first = run_cli(tmp, resume_run_args(csv, out, c.extra, c.threads_first, 60, c.prior),
                                       "BAYSOR_TEST_INTERRUPT_AT=" + c.point);
         ASSERT_EQ(first.exit_code, 143) << first.all();
         EXPECT_NE(first.all().find("Interrupted by SIGTERM"), std::string::npos) << first.all();
@@ -921,7 +915,7 @@ TEST(CliCheckpoints, ResumeGivesTheOutputsOfTheUninterruptedRun) {
         ASSERT_TRUE(fs::exists(out / "checkpoint" / "checkpoint.bin"));
         EXPECT_FALSE(fs::exists(out / "segmentation.csv"));
 
-        const auto resumed = run_cli(tmp, run_args(csv, out, c.prior, c.threads_resume, c.extra + " --resume"));
+        const auto resumed = run_cli(tmp, resume_run_args(csv, out, c.extra + " --resume", c.threads_resume, 60, c.prior));
         ASSERT_EQ(resumed.exit_code, 0) << resumed.all();
         EXPECT_NE(resumed.all().find(c.expect), std::string::npos) << resumed.all();
         EXPECT_FALSE(fs::exists(out / "checkpoint"));
@@ -937,7 +931,7 @@ TEST(CliCheckpoints, ResumeRefusesChangedParametersOrInput) {
     TempDir tmp("cli_ckpt_refuse");
     const auto csv = write_molecules_csv(tmp, "mols.csv", 40);
     const fs::path out = tmp.path / "out";
-    const auto first = run_cli(tmp, run_args(csv, out, true, 2), "BAYSOR_TEST_INTERRUPT_AT=bmm:10");
+    const auto first = run_cli(tmp, resume_run_args(csv, out, "", 2), "BAYSOR_TEST_INTERRUPT_AT=bmm:10");
     ASSERT_EQ(first.exit_code, 143) << first.all();
 
     struct Refusal {
@@ -963,14 +957,14 @@ TEST(CliCheckpoints, ResumeRefusesChangedParametersOrInput) {
     }
 
     // Without --resume an existing checkpoint is reported and replaced.
-    const auto fresh = run_cli(tmp, run_args(csv, out, true, 2));
+    const auto fresh = run_cli(tmp, resume_run_args(csv, out, "", 2));
     ASSERT_EQ(fresh.exit_code, 0) << fresh.all();
     EXPECT_NE(fresh.all().find("Found a checkpoint after segmentation iteration 10/60"), std::string::npos)
         << fresh.all();
     EXPECT_FALSE(fs::exists(out / "checkpoint"));
 
     // --resume without a checkpoint starts from the beginning.
-    const auto none = run_cli(tmp, run_args(csv, tmp.path / "new", true, 2, " --resume"));
+    const auto none = run_cli(tmp, resume_run_args(csv, tmp.path / "new", " --resume", 2));
     ASSERT_EQ(none.exit_code, 0) << none.all();
     EXPECT_NE(none.all().find("no checkpoint found"), std::string::npos) << none.all();
     expect_same_outputs(out, tmp.path / "new");
@@ -1051,7 +1045,7 @@ TEST(CliCheckpoints, ResumeAfterAnOutputOnlyChange) {
 TEST(CliCheckpoints, InterruptWithoutCheckpoints) {
     TempDir tmp("cli_ckpt_nockpt");
     const auto csv = write_molecules_csv(tmp, "mols.csv", 40);
-    const auto r = run_cli(tmp, run_args(csv, tmp.path / "out", true, 2, " --no-checkpoints"),
+    const auto r = run_cli(tmp, resume_run_args(csv, tmp.path / "out", " --no-checkpoints", 2),
                               "BAYSOR_TEST_INTERRUPT_AT=bmm:10");
     EXPECT_EQ(r.exit_code, 143) << r.all();
     EXPECT_NE(r.all().find("Interrupted by SIGTERM during segmentation"), std::string::npos) << r.all();
@@ -1066,7 +1060,7 @@ TEST(CliCheckpoints, NoCheckpointsWarnsAboutAStaleCheckpoint) {
     TempDir tmp("cli_ckpt_stale");
     const auto csv = write_molecules_csv(tmp, "mols.csv", 40);
     const fs::path out = tmp.path / "out";
-    const auto first = run_cli(tmp, run_args(csv, out, true, 2), "BAYSOR_TEST_INTERRUPT_AT=bmm:10");
+    const auto first = run_cli(tmp, resume_run_args(csv, out, "", 2), "BAYSOR_TEST_INTERRUPT_AT=bmm:10");
     ASSERT_EQ(first.exit_code, 143) << first.all();
     const fs::path ckpt = out / "checkpoint" / "checkpoint.bin";
     ASSERT_TRUE(fs::exists(ckpt));
@@ -1074,14 +1068,14 @@ TEST(CliCheckpoints, NoCheckpointsWarnsAboutAStaleCheckpoint) {
 
     // A run with --no-checkpoints says that the checkpoint of the interrupted
     // run is there, and neither uses nor replaces it.
-    const auto r = run_cli(tmp, run_args(csv, out, true, 2, " --no-checkpoints"));
+    const auto r = run_cli(tmp, resume_run_args(csv, out, " --no-checkpoints", 2));
     ASSERT_EQ(r.exit_code, 0) << r.all();
     EXPECT_NE(r.all().find("Found a checkpoint after segmentation iteration 10/"), std::string::npos) << r.all();
     EXPECT_NE(r.all().find("It is not used and is not replaced"), std::string::npos) << r.all();
     EXPECT_EQ(read_text_file(ckpt), before);
 
     // The checkpoint is still resumable.
-    const auto resumed = run_cli(tmp, run_args(csv, out, true, 2, " --resume"));
+    const auto resumed = run_cli(tmp, resume_run_args(csv, out, " --resume", 2));
     ASSERT_EQ(resumed.exit_code, 0) << resumed.all();
     EXPECT_NE(resumed.all().find("Resuming from the checkpoint after segmentation iteration 10/"),
               std::string::npos) << resumed.all();
@@ -1098,7 +1092,7 @@ TEST(CliCheckpoints, SigtermStopsAtTheNextIterationAndResumes) {
     const std::string log = (tmp.path / "sigterm.out").string();
     // Debug level: the per-iteration lines show when the iterations are under way.
     const std::string cmd = "exec env BAYSOR_LOG_LEVEL=debug '" + std::string(BAYSOR_CLI_PATH) + "' " +
-                            run_args(csv, out, true, 2, "", 100000) + " > '" + log + "' 2>&1";
+                            resume_run_args(csv, out, "", 2, 100000) + " > '" + log + "' 2>&1";
     const pid_t pid = fork();
     if (pid == 0) {
         execl("/bin/sh", "sh", "-c", cmd.c_str(), static_cast<char*>(nullptr));
@@ -1145,7 +1139,7 @@ TEST(CliCheckpoints, OptionalStageFailuresKeepTheCoreOutputs) {
     for (const auto& f : failures) {
         SCOPED_TRACE(f.point);
         const fs::path out = tmp.path / ("out_" + std::to_string(i++));
-        const auto r = run_cli(tmp, run_args(csv, out, true, 2, " -p"), "BAYSOR_TEST_FAIL_AT=" + f.point);
+        const auto r = run_cli(tmp, resume_run_args(csv, out, " -p", 2), "BAYSOR_TEST_FAIL_AT=" + f.point);
         EXPECT_EQ(r.exit_code, 3) << r.all();
         EXPECT_NE(r.all().find(f.message), std::string::npos) << r.all();
         EXPECT_NE(r.all().find("The run completed with errors"), std::string::npos) << r.all();
@@ -1166,8 +1160,8 @@ TEST(CliCheckpoints, OptionalStageFailuresKeepTheCoreOutputs) {
 
     // Redo after the NCV failure
     const fs::path ref = tmp.path / "ref";
-    ASSERT_EQ(run_cli(tmp, run_args(csv, ref, true, 2, " -p")).exit_code, 0);
-    const auto redo = run_cli(tmp, run_args(csv, tmp.path / "out_0", true, 2, " -p --resume"));
+    ASSERT_EQ(run_cli(tmp, resume_run_args(csv, ref, " -p", 2)).exit_code, 0);
+    const auto redo = run_cli(tmp, resume_run_args(csv, tmp.path / "out_0", " -p --resume", 2));
     ASSERT_EQ(redo.exit_code, 0) << redo.out;
     EXPECT_NE(redo.all().find("Segmentation restored from the checkpoint"), std::string::npos) << redo.out;
     expect_same_outputs(ref, tmp.path / "out_0");
@@ -1179,7 +1173,7 @@ TEST(CliCheckpoints, FailedWritesExitWithAnErrorNamingTheFile) {
     const fs::path out = tmp.path / "out";
     // The molecule table (about 250 kB) exceeds the file-size limit (256
     // blocks of 512 bytes); the log, the parameters and the checkpoints do not.
-    const auto r = run_cli(tmp, run_args(csv, out, true, 2, " --skip-ncv-color"), "",
+    const auto r = run_cli(tmp, resume_run_args(csv, out, " --skip-ncv-color", 2), "",
                               "trap '' XFSZ; ulimit -f 256");
     EXPECT_EQ(r.exit_code, 1) << r.all();
     EXPECT_NE(r.all().find("Error during writing the molecule table: Could not write '" +
@@ -1190,16 +1184,16 @@ TEST(CliCheckpoints, FailedWritesExitWithAnErrorNamingTheFile) {
     EXPECT_NE(r.all().find("To continue the run from it, run: "), std::string::npos) << r.all();
 
     // Once there is space again, the run resumes after the segmentation.
-    const auto resumed = run_cli(tmp, run_args(csv, out, true, 2, " --skip-ncv-color --resume"));
+    const auto resumed = run_cli(tmp, resume_run_args(csv, out, " --skip-ncv-color --resume", 2));
     ASSERT_EQ(resumed.exit_code, 0) << resumed.all();
     const fs::path ref = tmp.path / "ref";
-    ASSERT_EQ(run_cli(tmp, run_args(csv, ref, true, 2, " --skip-ncv-color")).exit_code, 0);
+    ASSERT_EQ(run_cli(tmp, resume_run_args(csv, ref, " --skip-ncv-color", 2)).exit_code, 0);
     expect_same_outputs(ref, out);
 
     // An unwritable output directory fails at the start.
     fs::create_directories(tmp.path / "ro");
     tmp.write("ro/file", "x");
-    const auto ro = run_cli(tmp, run_args(csv, tmp.path / "ro" / "file" / "out", true, 2));
+    const auto ro = run_cli(tmp, resume_run_args(csv, tmp.path / "ro" / "file" / "out", "", 2));
     EXPECT_EQ(ro.exit_code, 1);
     EXPECT_NE(ro.all().find("Could not create output directory"), std::string::npos) << ro.all();
     EXPECT_EQ(ro.all().find("Loading data"), std::string::npos) << ro.all();
@@ -1212,7 +1206,7 @@ TEST(CliCheckpoints, CorruptedPayloadIsRefusedWithoutAResumeHint) {
     TempDir tmp("cli_ckpt_corrupt");
     const auto csv = write_molecules_csv(tmp, "mols.csv", 40);
     const fs::path out = tmp.path / "out";
-    const auto first = run_cli(tmp, run_args(csv, out, true, 2), "BAYSOR_TEST_INTERRUPT_AT=bmm:10");
+    const auto first = run_cli(tmp, resume_run_args(csv, out, "", 2), "BAYSOR_TEST_INTERRUPT_AT=bmm:10");
     ASSERT_EQ(first.exit_code, 143) << first.all();
     const fs::path ckpt = out / "checkpoint" / "checkpoint.bin";
     std::string bytes = read_text_file(ckpt);
@@ -1220,7 +1214,7 @@ TEST(CliCheckpoints, CorruptedPayloadIsRefusedWithoutAResumeHint) {
     bytes[bytes.size() / 2] ^= 0x5a;  // a byte of the compressed payload, not of the header
     std::ofstream(ckpt, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
 
-    const auto resumed = run_cli(tmp, run_args(csv, out, true, 2, " --resume"));
+    const auto resumed = run_cli(tmp, resume_run_args(csv, out, " --resume", 2));
     EXPECT_EQ(resumed.exit_code, 1) << resumed.all();
     EXPECT_NE(resumed.all().find("Cannot resume from the checkpoint '" + ckpt.string() + "'"), std::string::npos)
         << resumed.all();

@@ -26,7 +26,9 @@ namespace {
 namespace fs = std::filesystem;
 using baysor_test::expect_same_outputs;
 using baysor_test::read_text_file;
+using baysor_test::resume_run_args;
 using baysor_test::TempDir;
+using baysor_test::write_cells_csv;
 
 #if !defined(BAYSOR_CLI_PATH) || defined(_WIN32)
 
@@ -38,42 +40,6 @@ TEST(Wave2Cli, SubprocessTestsNeedPosixAndCliPath) {
 
 using baysor_test::cli::run_cli;
 
-// `nx` x `ny` cells of 40 molecules on a 12-unit grid, 5 genes with
-// cell-type-specific frequencies, uniform noise, prior labels `cell_id`.
-std::string write_cells_csv(const TempDir& tmp, const std::string& name, int nx, int ny) {
-    std::mt19937 rng(7);
-    std::normal_distribution<double> jitter(0.0, 1.6);
-    std::uniform_real_distribution<double> unif_x(0.0, 12.0 * nx), unif_y(0.0, 12.0 * ny);
-    std::uniform_int_distribution<int> any_gene(0, 4);
-    const char* genes[] = {"A", "B", "C", "D", "E"};
-    std::ofstream f(tmp.path / name);
-    f.precision(10);
-    f << "x,y,gene,cell_id\n";
-    for (int c = 0; c < nx * ny; ++c) {
-        const double cx = 6.0 + 12.0 * (c % nx), cy = 6.0 + 12.0 * (c / nx);
-        for (int i = 0; i < 40; ++i) {
-            const int g = (i % 3 == 0) ? any_gene(rng) : (c % 3) + (i % 2);
-            f << cx + jitter(rng) << "," << cy + jitter(rng) << "," << genes[g] << ","
-              << (i % 4 == 0 ? 0 : c + 1) << "\n";
-        }
-    }
-    for (int i = 0; i < 4 * nx * ny; ++i) {
-        f << unif_x(rng) << "," << unif_y(rng) << "," << genes[any_gene(rng)] << ",0\n";
-    }
-    return (tmp.path / name).string();
-}
-
-std::string run_args(const std::string& csv, const fs::path& out, const std::string& extra = "",
-                     int threads = 2) {
-    // 60 iterations: the fixed 50-iteration vote window starts at iteration
-    // 11, so iterations 1..10 can be checkpointed (see tracing.h,
-    // vote_window_depth). TSV counts: Loom (HDF5) files differ in metadata
-    // bytes between any two runs.
-    return "run '" + csv + "' :cell_id --prior-segmentation-confidence 0.5 -m 10 -s 3 --n-clusters 2"
-           " --count-matrix-format tsv --iters 60 -t " + std::to_string(threads) + " -o '" + out.string() +
-           "'" + extra;
-}
-
 std::string csv_header(const fs::path& path) {
     const std::string text = read_text_file(path);
     return text.substr(0, text.find('\n'));
@@ -83,14 +49,14 @@ TEST(Wave2Cli, CropAutoWithResumeReusesTheCheckpointBounds) {
     TempDir tmp("wave2_crop_resume");
     const auto csv = write_cells_csv(tmp, "mols.csv", 6, 6);
     const std::string extra = " --crop auto:600";
-    const auto ref = run_cli(tmp, run_args(csv, tmp.path / "ref", extra));
+    const auto ref = run_cli(tmp, resume_run_args(csv, tmp.path / "ref", extra));
     ASSERT_EQ(ref.exit_code, 0) << ref.all();
     EXPECT_NE(ref.all().find("auto crop:"), std::string::npos) << ref.all();
 
     const fs::path out = tmp.path / "out";
-    const auto first = run_cli(tmp, run_args(csv, out, extra), "BAYSOR_TEST_INTERRUPT_AT=bmm:10");
+    const auto first = run_cli(tmp, resume_run_args(csv, out, extra), "BAYSOR_TEST_INTERRUPT_AT=bmm:10");
     ASSERT_EQ(first.exit_code, 143) << first.all();
-    const auto resumed = run_cli(tmp, run_args(csv, out, extra + " --resume"));
+    const auto resumed = run_cli(tmp, resume_run_args(csv, out, extra + " --resume"));
     ASSERT_EQ(resumed.exit_code, 0) << resumed.all();
     EXPECT_NE(resumed.all().find("the window is not chosen again; using the bounds of the checkpoint"),
               std::string::npos) << resumed.all();
@@ -100,13 +66,13 @@ TEST(Wave2Cli, CropAutoWithResumeReusesTheCheckpointBounds) {
 
     // Without --crop the cropped checkpoint does not match.
     const fs::path out2 = tmp.path / "out2";
-    ASSERT_EQ(run_cli(tmp, run_args(csv, out2, extra), "BAYSOR_TEST_INTERRUPT_AT=bmm:10").exit_code, 143);
-    const auto uncropped = run_cli(tmp, run_args(csv, out2, " --resume"));
+    ASSERT_EQ(run_cli(tmp, resume_run_args(csv, out2, extra), "BAYSOR_TEST_INTERRUPT_AT=bmm:10").exit_code, 143);
+    const auto uncropped = run_cli(tmp, resume_run_args(csv, out2, " --resume"));
     EXPECT_EQ(uncropped.exit_code, 1) << uncropped.all();
     EXPECT_NE(uncropped.all().find("molecules.x_m"), std::string::npos) << uncropped.all();
 
     // A malformed --crop is rejected before anything is written.
-    const auto bad = run_cli(tmp, run_args(csv, tmp.path / "bad", " --crop dense"));
+    const auto bad = run_cli(tmp, resume_run_args(csv, tmp.path / "bad", " --crop dense"));
     EXPECT_EQ(bad.exit_code, 1);
     EXPECT_NE(bad.all().find("Invalid --crop value"), std::string::npos) << bad.all();
     EXPECT_FALSE(fs::exists(tmp.path / "bad"));
@@ -117,7 +83,7 @@ TEST(Wave2Cli, DryRunWritesNothing) {
     const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);
     const fs::path out = tmp.path / "out";
     const fs::path ckpt = tmp.path / "ckpt";
-    const auto r = run_cli(tmp, run_args(csv, out, " --dry-run --resume -p --crop auto:200"
+    const auto r = run_cli(tmp, resume_run_args(csv, out, " --dry-run --resume -p --crop auto:200"
                                                       " --checkpoint-dir '" + ckpt.string() + "'"));
     ASSERT_EQ(r.exit_code, 0) << r.all();
     EXPECT_NE(r.all().find("Predicted peak RSS"), std::string::npos) << r.all();
@@ -137,7 +103,7 @@ TEST(Wave2Cli, DryRunWritesNothing) {
 TEST(Wave2Cli, QcFlagsInEveryOutputStyleAndTheReportSummary) {
     TempDir tmp("wave2_columns");
     const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);
-    const auto r = run_cli(tmp, run_args(csv, tmp.path / "out", " -p"));
+    const auto r = run_cli(tmp, resume_run_args(csv, tmp.path / "out", " -p"));
     ASSERT_EQ(r.exit_code, 0) << r.all();
     const std::string header = csv_header(tmp.path / "out" / "segmentation_cell_stats.csv");
     EXPECT_EQ(header.substr(header.size() - 9), ",qc_flags") << header;
@@ -146,7 +112,7 @@ TEST(Wave2Cli, QcFlagsInEveryOutputStyleAndTheReportSummary) {
     EXPECT_NE(report.find("<tr><td>QC flags</td><td>"), std::string::npos);
     EXPECT_NE(report.find("<code>qc_flags</code> column"), std::string::npos);
 
-    const auto pq = run_cli(tmp, run_args(csv, tmp.path / "pq", " --output-style parquet"));
+    const auto pq = run_cli(tmp, resume_run_args(csv, tmp.path / "pq", " --output-style parquet"));
     ASSERT_EQ(pq.exit_code, 0) << pq.all();
     EXPECT_TRUE(fs::is_regular_file(tmp.path / "pq" / "cells.parquet"));
     const auto loom = run_cli(tmp, "run '" + csv + "' :cell_id -m 10 -s 3 --iters 30 -t 2 -o '" +
