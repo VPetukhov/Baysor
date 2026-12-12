@@ -573,32 +573,27 @@ PriorStats prior_stats(const Context& c, std::vector<float>* agree, std::vector<
     if (static_cast<int>(pr.size()) != n || !c.has_assignment) return ps;
     const auto& a = *c.in.assignment;
     std::unordered_map<long long, int> pair_cnt;
-    std::unordered_map<int, int> prior_total, cell_total;
+    std::unordered_map<int, int> prior_total;
     int max_prior = 0;
     for (int i = 0; i < n; ++i) {
         if (pr[i] <= 0) continue;
         max_prior = std::max(max_prior, pr[i]);
         prior_total[pr[i]]++;
-        if (a[i] > 0) {
-            pair_cnt[(static_cast<long long>(pr[i]) << 32) | static_cast<unsigned>(a[i])]++;
-            cell_total[a[i]]++;
-        }
+        if (a[i] > 0) pair_cnt[(static_cast<long long>(pr[i]) << 32) | static_cast<unsigned>(a[i])]++;
     }
     if (prior_total.empty()) return ps;
     ps.present = true;
     // Prior labels are dense 1..max, so a vector is cheaper than a map here.
     std::vector<std::pair<int, int>> main_cell(static_cast<size_t>(max_prior) + 1, {0, 0});  // prior -> (cell, count)
-    std::unordered_map<int, int> prior_parts, cell_parts;
+    std::unordered_map<int, int> prior_parts;
     for (const auto& [key, k] : pair_cnt) {
         const int p = static_cast<int>(key >> 32), cell = static_cast<int>(key & 0xffffffff);
         auto& m = main_cell[static_cast<size_t>(p)];
         if (k > m.second || (k == m.second && cell < m.first)) m = {cell, k};
         if (k >= 0.2 * prior_total[p]) prior_parts[p]++;
-        if (k >= 0.2 * cell_total[cell]) cell_parts[cell]++;
     }
     ps.n_prior = static_cast<int>(prior_total.size());
     for (const auto& [p, k] : prior_parts) ps.n_split += k >= 2;
-    for (const auto& [cell, k] : cell_parts) ps.n_merged_cells += k >= 2;
     if (agree) agree->assign(n, 0.0f);
     if (labelled) labelled->assign(n, 0);
     double s = 0;

@@ -1475,6 +1475,28 @@ TEST(Reports, OverviewAndMapViewsDrawCellOutlines) {
 // The Summary states the two cell counts and what each counts: the cells with
 // enough molecules (maps and statistics) and every row of the cell-stats
 // table, including the fragments below the -m threshold.
+TEST(Reports, PriorRowCountsTheMergedPriorFlag) {
+    // The "Prior" row takes its merged-cell number from the merged_prior QC
+    // flag of the same Summary, not from a second rule over prior-labelled
+    // molecules only (the synthetic fixture labels 30 of every cell's 40).
+    const Synthetic s = make_synthetic();
+    baysor::QcFlagSummary qc;
+    qc.n_cells = 40;
+    qc.n_flagged_cells = 3;
+    qc.per_flag[baysor::QC_FLAG_MERGED_PRIOR] = 3;
+    qc.per_flag[baysor::QC_FLAG_ADMIXED] = 7;
+    auto in = run_inputs(s);
+    in.qc_flags = &qc;
+    const auto out = baysor::generate_reports(in, true);
+    EXPECT_NE(out.html.find("3 Baysor cells flagged <code>merged_prior</code>"), std::string::npos);
+    EXPECT_EQ(out.html.find("Baysor cells merge ≥ 2 prior cells"), std::string::npos);
+    // The row equals the flag count: another count changes the row.
+    qc.per_flag[baysor::QC_FLAG_MERGED_PRIOR] = 11;
+    const auto out2 = baysor::generate_reports(in, true);
+    EXPECT_NE(out2.html.find("11 Baysor cells flagged <code>merged_prior</code>"), std::string::npos);
+    EXPECT_NE(out2.html.find("<td>QC flags</td><td>3 of 40 cells"), std::string::npos);
+}
+
 TEST(Reports, SummaryStatesBothCellCounts) {
     // 42 x 25 cells: a four-digit count, so the thousands separator is checked.
     Synthetic s = make_synthetic(true, 7, 500, 300);

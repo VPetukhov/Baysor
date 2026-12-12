@@ -326,10 +326,19 @@ ReportSections segmentation_report_sections(Context& c, const QcPlan& plan) {
         rows.push_back({"QC flags", v + " (<code>qc_flags</code> column of the cell statistics)"});
     }
     if (ps.present) {
+        // The merge rule is the one of the merged_prior QC flag, printed in
+        // the row above: two prior labels with at least 20% of all the cell's
+        // molecules each.
+        int n_merged_prior = 0;
+        if (c.in.qc_flags) {
+            const auto it = c.in.qc_flags->per_flag.find(QC_FLAG_MERGED_PRIOR);
+            if (it != c.in.qc_flags->per_flag.end()) n_merged_prior = it->second;
+        }
         rows.push_back({"Prior", fmt("%.1f", 100 * ps.agreement) + "% of prior-labelled molecules agree; " +
                                      std::to_string(ps.n_split) + " of " + std::to_string(ps.n_prior) +
                                      " prior cells split (≥ 2 Baysor cells with ≥ 20% each); " +
-                                     std::to_string(ps.n_merged_cells) + " Baysor cells merge ≥ 2 prior cells"});
+                                     std::to_string(n_merged_prior) + " Baysor cells flagged <code>" +
+                                     QC_FLAG_MERGED_PRIOR + "</code> (≥ 2 prior cells with ≥ 20% of the cell each)"});
     }
     if (c.in.scale > 0) rows.push_back({"Scale", fmt("%.3g", c.in.scale) + " µm (scale_std " + esc(c.in.scale_std) + ")"});
     if (n_iters > 0) {

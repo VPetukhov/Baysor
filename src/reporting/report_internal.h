@@ -20,7 +20,7 @@ namespace baysor::report {
 struct PriorStats {
     bool present = false;
     double agreement = NAN;
-    int n_prior = 0, n_split = 0, n_merged_cells = 0;
+    int n_prior = 0, n_split = 0;
 };
 
 /// The molecule map rasters of the reports, all on the MapRaster window at
