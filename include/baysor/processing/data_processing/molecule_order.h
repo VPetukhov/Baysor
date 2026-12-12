@@ -91,77 +91,67 @@ extern template std::vector<std::int32_t> spatial_molecule_order<std::int32_t>(
 extern template std::vector<std::int64_t> spatial_molecule_order<std::int64_t>(
     const MoleculeData& data, MoleculeOrderGrid* grid);
 
-/// `v[j] = v[order[j]]`: input order -> processing order. No-op for an empty
+/// Gather `v` through `order`, or scatter it back: `v[j] = v[order[j]]` when
+/// `inverse` is false, `v[order[j]] = v[j]` when it is true. No-op for an empty
 /// `v` (an optional per-molecule column) and for an empty order (identity).
 /// The columns are large, so the gather runs on the pool.
 template<class T, class IdxT>
-void permute_to_order(std::vector<T>& v, const std::vector<IdxT>& order) {
+void permute(std::vector<T>& v, const std::vector<IdxT>& order, bool inverse) {
     if (v.empty() || order.empty()) return;
     if (v.size() != order.size()) {
         throw std::invalid_argument("molecule order: the array and the permutation differ in size");
     }
     std::vector<T> tmp(v.size());
     const std::int64_t n = static_cast<std::int64_t>(v.size());
-    auto gather = [&](std::int64_t j) {
-        tmp[static_cast<std::size_t>(j)] =
-            v[static_cast<std::size_t>(order[static_cast<std::size_t>(j)])];
+    auto move = [&](std::int64_t j) {
+        const auto t = static_cast<std::size_t>(order[static_cast<std::size_t>(j)]);
+        if (inverse) tmp[t] = v[static_cast<std::size_t>(j)];
+        else tmp[static_cast<std::size_t>(j)] = v[t];
     };
     if (n < kParallelGatherMin) {
-        for (std::int64_t j = 0; j < n; ++j) gather(j);
+        for (std::int64_t j = 0; j < n; ++j) move(j);
     } else {
-        parallel_for_static(0, n, gather);
+        parallel_for_static(0, n, move);
     }
     v.swap(tmp);
+}
+
+/// `v[j] = v[order[j]]`: input order -> processing order.
+template<class T, class IdxT>
+void permute_to_order(std::vector<T>& v, const std::vector<IdxT>& order) {
+    permute(v, order, false);
 }
 
 /// `v[order[j]] = v[j]`: processing order -> input (row) order. The inverse of
 /// permute_to_order; used for every per-molecule output.
 template<class T, class IdxT>
 void permute_to_input_order(std::vector<T>& v, const std::vector<IdxT>& order) {
-    if (v.empty() || order.empty()) return;
-    if (v.size() != order.size()) {
-        throw std::invalid_argument("molecule order: the array and the permutation differ in size");
-    }
-    std::vector<T> tmp(v.size());
-    const std::int64_t n = static_cast<std::int64_t>(v.size());
-    auto scatter = [&](std::int64_t j) {
-        tmp[static_cast<std::size_t>(order[static_cast<std::size_t>(j)])] =
-            v[static_cast<std::size_t>(j)];
-    };
-    if (n < kParallelGatherMin) {
-        for (std::int64_t j = 0; j < n; ++j) scatter(j);
-    } else {
-        parallel_for_static(0, n, scatter);
-    }
-    v.swap(tmp);
+    permute(v, order, true);
 }
+
+/// The per-molecule columns of MoleculeData, in one place: the permutation and
+/// its inverse visit the same list.
+#define BAYSOR_FOR_EACH_MOLECULE_COLUMN(F) \
+    F(x) F(y) F(z) F(gene) F(confidence) F(cluster) F(prior_segmentation) \
+    F(source_transcript_id)
 
 /// Permute every per-molecule array of `data` (coordinates, gene, confidence,
 /// cluster, prior labels, source transcript IDs) into the processing order
 /// `order`.
 template<class IdxT>
 void permute_molecules(MoleculeData& data, const std::vector<IdxT>& order) {
-    permute_to_order(data.x, order);
-    permute_to_order(data.y, order);
-    permute_to_order(data.z, order);
-    permute_to_order(data.gene, order);
-    permute_to_order(data.confidence, order);
-    permute_to_order(data.cluster, order);
-    permute_to_order(data.prior_segmentation, order);
-    permute_to_order(data.source_transcript_id, order);
+#define BAYSOR_PERMUTE_TO_ORDER(field) permute_to_order(data.field, order);
+    BAYSOR_FOR_EACH_MOLECULE_COLUMN(BAYSOR_PERMUTE_TO_ORDER)
+#undef BAYSOR_PERMUTE_TO_ORDER
 }
 
 /// The inverse of permute_molecules: restore the input row order.
 template<class IdxT>
 void restore_molecule_order(MoleculeData& data, const std::vector<IdxT>& order) {
-    permute_to_input_order(data.x, order);
-    permute_to_input_order(data.y, order);
-    permute_to_input_order(data.z, order);
-    permute_to_input_order(data.gene, order);
-    permute_to_input_order(data.confidence, order);
-    permute_to_input_order(data.cluster, order);
-    permute_to_input_order(data.prior_segmentation, order);
-    permute_to_input_order(data.source_transcript_id, order);
+#define BAYSOR_PERMUTE_TO_INPUT_ORDER(field) permute_to_input_order(data.field, order);
+    BAYSOR_FOR_EACH_MOLECULE_COLUMN(BAYSOR_PERMUTE_TO_INPUT_ORDER)
+#undef BAYSOR_PERMUTE_TO_INPUT_ORDER
 }
+#undef BAYSOR_FOR_EACH_MOLECULE_COLUMN
 
 } // namespace baysor
