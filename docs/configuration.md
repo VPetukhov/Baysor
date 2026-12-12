@@ -24,9 +24,9 @@ and `--plot` are CLI flags, not config keys. Use the space-separated form
 
 ## Protocol presets
 
-For Xenium, CosMx and MERSCOPE bundles use the built-in presets instead:
-`--xenium`, `--cosmx` or `--merscope` (see [Platforms](platforms.md)). A
-config given with `-c` is applied on top of them.
+For Xenium, Atera, CosMx and MERSCOPE bundles use the built-in presets instead:
+`--xenium`, `--atera`, `--cosmx` or `--merscope` (see
+[Platforms](platforms.md)). A config given with `-c` is applied on top of them.
 
 For other protocols, download a preset separately from the binary, then
 adjust it for your data:
