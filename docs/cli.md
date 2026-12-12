@@ -30,7 +30,7 @@ vendor values; see [z coordinates](platforms.md#z-coordinates-in-micrometres).
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `-c, --config` | — | TOML file; use the space-separated form `-c config.toml`. |
+| `-c, --config` | — | TOML file; `-c config.toml`, `-cconfig.toml`, `--config config.toml` and `--config=config.toml` all work. |
 | `-m, --min-molecules-per-cell` | — | Minimum molecules expected in a real cell. Must be positive (CLI or config); drives derived defaults. |
 | `-x, --x-column` | `x` | x-coordinate column. |
 | `-y, --y-column` | `y` | y-coordinate column. |

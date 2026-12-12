@@ -326,9 +326,11 @@ baysor run -m 50 -s 4.3 --dry-run molecules.parquet :prior
 
 This prints the predicted peak memory, CPU time and wall time with an
 uncertainty band and compares the peak with the available memory, without
-segmenting anything. Every real run logs the same estimate after loading, and
+segmenting anything. A monolith run logs the same estimate after loading and
 warns (with remedies) when the prediction does not fit into the available
-memory or the cgroup limit.
+memory or the cgroup limit; a chunked run logs the chunk plan instead, with
+every chunk's predicted peak and a warning about the largest one (see
+[chunks](resources.md#chunks)).
 
 To compare scale, minimum-molecule, prior-confidence or clustering settings
 before a full run, segment a representative crop:

@@ -10,13 +10,14 @@ A minimal command for cell segmentation:
 baysor run -m MIN_MOLECULES [-s SCALE -x X_COL -y Y_COL -z Z_COL -g GENE_COL -c config.toml -o OUTPUT_DIR] MOLECULES_FILE [PRIOR_SEGMENTATION]
 ```
 
-See [Cell segmentation](run.md). For Xenium, CosMx and MERSCOPE output
+See [Cell segmentation](run.md). For Xenium, CosMx, MERSCOPE and Atera output
 bundles, one flag sets the input, columns, filters and prior:
 
 ```bash
 baysor run --xenium XENIUM_BUNDLE [-o OUTPUT_DIR] [PRIOR_SEGMENTATION]
 baysor run --cosmx COSMX_FLAT_FILES [-o OUTPUT_DIR] [PRIOR_SEGMENTATION]
 baysor run --merscope MERSCOPE_REGION [-o OUTPUT_DIR] [PRIOR_SEGMENTATION]
+baysor run --atera ATERA_BUNDLE [-o OUTPUT_DIR] [PRIOR_SEGMENTATION]
 ```
 
 See [Platforms](platforms.md).
