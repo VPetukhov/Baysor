@@ -163,13 +163,11 @@ TEST(RngDeterminism, BmmIsThreadCountIndependent) {
     for (int n_threads : {2, 4, 8}) {
         PoolSizeGuard guard(n_threads);
         auto data = make_blob_data(800);
-        baysor::bmm(data,
-                    /*min_molecules_drop=*/2,
-                    /*n_iters=*/6,
-                    /*assignment_history_depth=*/0,
-                    /*verbose=*/false,
-                    /*component_split_step=*/3,
-                    /*refine=*/false);
+        baysor::BmmOptions opts;
+        opts.n_iters = 6;
+        opts.verbose = false;
+        opts.refine = false;
+        baysor::bmm(data, opts);
         if (reference_assignment.empty()) {
             reference_assignment = data.assignment;
             reference_components = data.components.size();

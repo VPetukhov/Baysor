@@ -143,12 +143,6 @@ static void write_run_info(const std::string& path, const std::string& cli_cmd,
     write_text_file_atomically(path, info.dump(2) + "\n");
 }
 
-/// True when `value` ends in `suffix`.
-static bool has_suffix(const std::string& value, const std::string& suffix) {
-    return value.size() >= suffix.size() &&
-           value.compare(value.size() - suffix.size(), suffix.size(), suffix) == 0;
-}
-
 /// One-line migration hint for known Julia-era flags that CLI11 rejects. These
 /// appear in the 10x guide, old issues and the nf-core module (pain-points B8).
 static std::string julia_flag_hint(int argc, char* argv[]) {
@@ -192,13 +186,22 @@ static bool julia_threads_env_ignored(int requested_threads) {
            requested_threads <= 0 && std::getenv("OMP_NUM_THREADS") == nullptr;
 }
 
+/// Start the global thread pool and log how many workers it has.
+static void start_thread_pool(int n_threads, int requested_threads) {
+    set_thread_pool_size(n_threads);
+    spdlog::info("Using {} threads", n_threads);
+    if (julia_threads_env_ignored(requested_threads)) {
+        spdlog::warn("JULIA_NUM_THREADS is set but the C++ Baysor ignores it; use --threads or "
+                     "OMP_NUM_THREADS. Using {} threads from the physical cores.", n_threads);
+    }
+}
+
 // Log level: BAYSOR_LOG_LEVEL (trace/debug/info/warn/error/critical/off),
 // default info. `debug` restores the per-iteration lines for development.
 static spdlog::level::level_enum resolve_log_level() {
     const char* env = std::getenv("BAYSOR_LOG_LEVEL");
     if (env == nullptr || *env == '\0') return spdlog::level::info;
-    std::string name(env);
-    for (char& c : name) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const std::string name = to_lower(env);
     if (name == "trace")    return spdlog::level::trace;
     if (name == "debug")    return spdlog::level::debug;
     if (name == "info")     return spdlog::level::info;
@@ -767,13 +770,11 @@ static AutoCropResult apply_auto_crop(
     spdlog::info("{}", format_auto_crop(crop));
     if (!crop.cropped) return crop;
 
-    opts.molecules.x_min = crop.x_min;
-    opts.molecules.x_max = crop.x_max;
-    opts.molecules.y_min = crop.y_min;
-    opts.molecules.y_max = crop.y_max;
+    std::tie(opts.molecules.x_min, opts.molecules.x_max,
+             opts.molecules.y_min, opts.molecules.y_max) =
+        std::tuple{crop.x_min, crop.x_max, crop.y_min, crop.y_max};
     if (crop.is_3d) {
-        opts.molecules.z_min = crop.z_min;
-        opts.molecules.z_max = crop.z_max;
+        std::tie(opts.molecules.z_min, opts.molecules.z_max) = std::tuple{crop.z_min, crop.z_max};
     }
     spdlog::info("Auto crop bounds{}: {}", written_to_dump ? " (recorded in the params dump)" : "",
                  auto_crop_bounds_args(crop));
@@ -783,32 +784,20 @@ static AutoCropResult apply_auto_crop(
 /// Coordinate bounds of a parameter dump (the `[molecules]` x_min ... z_max
 /// keys); false unless all six are present and parse.
 static bool read_dump_bounds(const std::string& params_text, MoleculeInputOptions& bounds) {
+    const auto values = parse_section_values(params_text);
     const std::pair<const char*, double*> keys[] = {
         {"x_min", &bounds.x_min}, {"x_max", &bounds.x_max}, {"y_min", &bounds.y_min},
         {"y_max", &bounds.y_max}, {"z_min", &bounds.z_min}, {"z_max", &bounds.z_max}};
-    std::istringstream in(params_text);
-    std::string line, section;
-    int n_found = 0;
-    while (std::getline(in, line)) {
-        if (!line.empty() && line[0] == '[') {
-            section = line.substr(1, line.find(']') - 1);
-            continue;
-        }
-        if (section != "molecules") continue;
-        const auto eq = line.find(" = ");
-        if (eq == std::string::npos) continue;
-        const std::string key = line.substr(0, eq);
-        for (const auto& [name, target] : keys) {
-            if (key != name) continue;
-            try {
-                *target = std::stod(line.substr(eq + 3));
-                ++n_found;
-            } catch (const std::exception&) {
-                return false;
-            }
+    for (const auto& [name, target] : keys) {
+        const auto it = values.find(std::string("molecules.") + name);
+        if (it == values.end()) return false;
+        try {
+            *target = std::stod(it->second);
+        } catch (const std::exception&) {
+            return false;
         }
     }
-    return n_found == 6;
+    return true;
 }
 
 /// `--crop auto[:N]` of `run`: picks the window, or, when resuming, reuses the
@@ -820,33 +809,20 @@ static void apply_run_crop(
     RunOptions& opts,
     const RunCheckpoints& checkpoints
 ) {
-    parse_crop_spec(spec);  // a malformed value is an error also when resuming
     const std::string saved = checkpoints.resumable_params();
     MoleculeInputOptions bounds = opts.molecules;
     if (!saved.empty() && read_dump_bounds(saved, bounds)) {
-        opts.molecules.x_min = bounds.x_min;
-        opts.molecules.x_max = bounds.x_max;
-        opts.molecules.y_min = bounds.y_min;
-        opts.molecules.y_max = bounds.y_max;
-        opts.molecules.z_min = bounds.z_min;
-        opts.molecules.z_max = bounds.z_max;
+        std::tie(opts.molecules.x_min, opts.molecules.x_max,
+                 opts.molecules.y_min, opts.molecules.y_max,
+                 opts.molecules.z_min, opts.molecules.z_max) =
+            std::tuple{bounds.x_min, bounds.x_max, bounds.y_min, bounds.y_max,
+                       bounds.z_min, bounds.z_max};
         spdlog::info("--crop {}: resuming, so the window is not chosen again; using the bounds of "
                      "the checkpoint: x [{}, {}], y [{}, {}], z [{}, {}]", spec,
                      bounds.x_min, bounds.x_max, bounds.y_min, bounds.y_max, bounds.z_min, bounds.z_max);
         return;
     }
     apply_auto_crop(path, spec, opts, /*written_to_dump=*/true);
-}
-
-/// Human-readable prior type for the diagnostics and the run info.
-static const char* prior_type_name(PriorInputType type) {
-    switch (type) {
-        case PriorInputType::None: return "none";
-        case PriorInputType::Column: return "column";
-        case PriorInputType::Image: return "image";
-        case PriorInputType::Boundary: return "boundary";
-    }
-    return "none";  // GCOVR_EXCL_LINE: unreachable
 }
 
 // ============================================================================
@@ -1148,7 +1124,7 @@ static int segment_dataset(
             spdlog::info(
                 "Prior diagnostics: type={}, segments={}, molecules inside the prior={}/{} "
                 "({:.2f}%), molecule bbox x=[{:.4g}, {:.4g}], y=[{:.4g}, {:.4g}]{}",
-                prior_type_name(opts.prior.type), n_prior_segments, n_with_prior, n_molecules, pct,
+                to_string(opts.prior.type), n_prior_segments, n_with_prior, n_molecules, pct,
                 *min_x, *max_x, *min_y, *max_y, z_bbox);
         }
 
@@ -1255,12 +1231,10 @@ static int segment_dataset(
     }
 
     if (opts.segmentation.scale <= 0) {
-        if (opts.prior.type != PriorInputType::None) {
-            spdlog::error("Scale could not be determined from the prior segmentation. "
-                          "Set --scale explicitly, or check the prior file and units.");
-        } else {
-            spdlog::error("Either prior_segmentation or --scale must be provided.");
-        }
+        // main rejects a run without both a prior and a scale, so a prior is
+        // the only remaining reason: its scale estimate failed.
+        spdlog::error("Scale could not be determined from the prior segmentation. "
+                      "Set --scale explicitly, or check the prior file and units.");
         return 1;
     }
 
@@ -1676,14 +1650,17 @@ static int segment_dataset(
             // the historical depth and the previous default segmentation.
             int history_depth = vote_window_depth(n_iters);
 
-            BmmLoopControl control;
+            BmmOptions bmm_options;
+            bmm_options.n_iters = n_iters;
+            bmm_options.assignment_history_depth = history_depth;
+            bmm_options.min_molecules_display = min_mols;
             const bool iters_auto = opts.segmentation.iters_auto;
-            if (iters_auto) control.plateau = PlateauRule{};
+            if (iters_auto) bmm_options.plateau = PlateauRule{};
             if (resume_stage == CheckpointStage::Bmm) {
                 read_bmm_state(checkpoints.reader(), bm_data);
-                control.start_iter = checkpoints.resume_iteration() + 1;
+                bmm_options.start_iter = checkpoints.resume_iteration() + 1;
                 spdlog::info("Segmentation state restored from the checkpoint; continuing with iteration {}.",
-                             control.start_iter);
+                             bmm_options.start_iter);
             }
             checkpoints.finish_reading();
 
@@ -1705,10 +1682,11 @@ static int segment_dataset(
             const bool checkpoints_on = checkpoints.options().enabled;
             const int cap_checkpoint_iter = n_iters - history_depth;
             auto last_checkpoint_iter = [&]() {
-                return (iters_auto && control.plateau_iter > 0) ? control.plateau_iter : cap_checkpoint_iter;
+                return (iters_auto && bmm_options.plateau_iter > 0) ? bmm_options.plateau_iter
+                                                                  : cap_checkpoint_iter;
             };
             const double interval = checkpoints.options().interval_seconds;
-            control.after_iteration = [&](int iter, bool can_checkpoint) {
+            bmm_options.after_iteration = [&](int iter, bool can_checkpoint) {
                 run_control::test_interrupt_point("bmm:" + std::to_string(iter));
                 const int last_ckpt = last_checkpoint_iter();
                 run_control::set_deferrable(checkpoints_on && iter + 1 <= last_ckpt);
@@ -1744,13 +1722,7 @@ static int segment_dataset(
                 spdlog::info("Running segmentation ({} fixed iters, history_depth={})...", // GCOVR_EXCL_LINE: gcov artifact
                              n_iters, history_depth);
             }
-            run_control::set_deferrable(checkpoints_on && control.start_iter <= last_checkpoint_iter());
-            // Julia hardcodes min_n_samples=2 in drop_unused_components! — match that exactly.
-            // min_mols = min_molecules_per_cell = display threshold only.
-            // The history summary lets bmm() release the assignment history and
-            // the loop scratch before it returns (the result stage would
-            // otherwise start on top of ~50 bytes per molecule).
-            BmmHistorySummary history_summary;
+            run_control::set_deferrable(checkpoints_on && bmm_options.start_iter <= last_checkpoint_iter());
             // The loop reads its own position matrix; MoleculeData's
             // coordinates are the same values and are not read until bmm()
             // returns (the checkpoints use bm_data and the counts stored at
@@ -1765,16 +1737,10 @@ static int segment_dataset(
                 if (N == 3) std::vector<double>().swap(data.z);
                 release_free_heap();
             }
-            bmm(bm_data, /*min_molecules_drop=*/2, n_iters,
-                history_depth,
-                /*verbose=*/true,
-                /*component_split_step=*/3,
-                /*refine=*/true,
-                /*freeze_composition=*/false,
-                /*freeze_position=*/false,
-                /*freeze_components=*/false,
-                /*min_molecules_display=*/min_mols,
-                &control, &history_summary);
+            // bmm() releases the assignment history and the loop scratch
+            // before it returns: the result stage would otherwise start on top
+            // of ~50 bytes per molecule.
+            const BmmHistorySummary history_summary = bmm(bm_data, bmm_options);
             if (lend_clusters) swap_clusters();
             if (lend_xyz) {
                 const Eigen::MatrixXd& pos = bm_data.position_data;
@@ -1803,8 +1769,8 @@ static int segment_dataset(
             // cell-count drift over the last 100 iterations. Diagnostics only.
             stability = history_summary.stability;
             if (iters_auto) {
-                stability.plateau_iter = control.plateau_iter;
-                stability.n_iters_run = control.end_iter;
+                stability.plateau_iter = bmm_options.plateau_iter;
+                stability.n_iters_run = bmm_options.end_iter;
                 stability.iters_cap = n_iters;
                 spdlog::info("{}.", format_auto_stop(stability));
             }
@@ -1819,7 +1785,7 @@ static int segment_dataset(
                 spdlog::info("{}", line);
             }
 
-            seg = make_segmentation_result(bm_data, &history_summary.cell_lifespan);
+            seg = make_segmentation_result(bm_data, history_summary.cell_lifespan);
             seg.stability = stability;
 
             // The BMM state is not read again after the result is copied out.
@@ -1922,7 +1888,9 @@ static int segment_dataset(
                         pos, data.gene, data.n_genes(), data.confidence, ncv_spatial_k,
                         100000, 20000, 42, 10, ncv_graph_k, shared_ncv_model
                     );
-                    ncv_color = ncv_report->colors;
+                    // The colours move out of the report: nothing reads its
+                    // copy (the writers take ncv_color).
+                    ncv_color = std::move(ncv_report->colors);
                 } else {
                     ncv_color = gene_composition_color_embedding_streaming(
                         pos, data.gene, data.n_genes(), data.confidence, ncv_spatial_k,
@@ -1952,7 +1920,6 @@ static int segment_dataset(
             }
             permute_to_input_order(ncv_color, processing_order);
             if (ncv_report) {
-                permute_to_input_order(ncv_report->colors, processing_order);
                 // The sampled anchors are indices into the per-molecule arrays.
                 for (std::int64_t& id : ncv_report->sample_ids) {
                     id = static_cast<std::int64_t>(
@@ -2073,9 +2040,9 @@ static int segment_dataset(
         }
     };
     if (use_wide_molecule_ids(data.n_molecules())) {
-        dispatch_dims(MoleculeIndexTag<WideMoleculeIndex>{});
+        dispatch_dims(TypeTag<WideMoleculeIndex>{});
     } else {
-        dispatch_dims(MoleculeIndexTag<NarrowMoleculeIndex>{});
+        dispatch_dims(TypeTag<NarrowMoleculeIndex>{});
     }
 
     set_stage("finishing");
@@ -3306,12 +3273,7 @@ static int run_command(
     run_control::install_signal_handling();
     if (checkpoint_opts.resume) spdlog::info("==================== resumed run ====================");
     spdlog::info("Baysor {} (git {}): {}", BAYSOR_VERSION, BAYSOR_GIT_COMMIT, cli_cmd);
-    set_thread_pool_size(n_threads);
-    spdlog::info("Using {} threads", n_threads);
-    if (julia_threads_env_ignored(opts.threads)) {
-        spdlog::warn("JULIA_NUM_THREADS is set but the C++ Baysor ignores it; use --threads or "
-                     "OMP_NUM_THREADS. Using {} threads from the physical cores.", n_threads);
-    }
+    start_thread_pool(n_threads, opts.threads);
     for (const auto& note : args.notes) spdlog::info("{}", note);
 
     RunCheckpoints checkpoints(checkpoint_opts, resume_cmd, coordinates, BAYSOR_VERSION);
@@ -3388,8 +3350,7 @@ int cmd_preview(
     // Confidence estimation — done once; reuse knn, adj_list, and noise_result
     // everywhere below instead of recomputing them.
     spdlog::info("Estimating noise level...");
-    int nn_id = opts.molecules.confidence_nn_id;
-    if (nn_id <= 0) nn_id = std::max(data.n_genes() / 10, 10);
+    const int nn_id = opts.molecules.confidence_nn_id;
 
     auto pos = data.position_matrix();
 
@@ -3438,9 +3399,9 @@ int cmd_preview(
         edge_lengths_out = std::move(edge_lengths);
     };
     if (use_wide_molecule_ids(data.n_molecules())) {
-        preview_with_ids(MoleculeIndexTag<WideMoleculeIndex>{});
+        preview_with_ids(TypeTag<WideMoleculeIndex>{});
     } else {
-        preview_with_ids(MoleculeIndexTag<NarrowMoleculeIndex>{});
+        preview_with_ids(TypeTag<NarrowMoleculeIndex>{});
     }
     const std::vector<double>& edge_lengths = edge_lengths_out;
 
@@ -3461,14 +3422,7 @@ int cmd_preview(
     spdlog::info("HTML report generated in {:.1f} s (stain images {:.1f} s)",
                  reports.total_seconds, reports.stain_seconds);
 
-    std::ofstream out_file(output);
-    if (!out_file) {
-        spdlog::error("Could not write to '{}'", output);
-        return 1;
-    }
-    out_file << reports.html;
-    out_file.close();
-
+    write_text_file_atomically(output, reports.html);
     spdlog::info("Preview saved to '{}'", output);
     return 0;
 }
@@ -3586,13 +3540,20 @@ int main(int argc, char* argv[]) {
     // option defaults. This way config values serve as defaults and explicit CLI
     // flags override them (proper config-then-CLI precedence).
     std::string config_path;
-    // Platform flags (--xenium/--merscope/--cosmx PATH) are pre-scanned too:
-    // the preset is the lowest layer, under the config and the explicit flags.
+    // Platform flags (--xenium/--merscope/--cosmx/--atera PATH) are pre-scanned
+    // too: the preset is the lowest layer, under the config and the explicit
+    // flags.
     std::vector<std::pair<Platform, std::string>> platform_args;
     for (int i = 1; i < argc; ++i) {
-        std::string arg = argv[i];
+        const std::string arg = argv[i];
+        // CLI11 accepts the separate, the attached (`-cFILE`) and the `=`
+        // (`--config=FILE`) form: all three must load the file here.
         if ((arg == "-c" || arg == "--config") && i + 1 < argc) {
             config_path = argv[i + 1];
+        } else if (arg.rfind("--config=", 0) == 0) {
+            config_path = arg.substr(sizeof("--config=") - 1);
+        } else if (arg.rfind("-c", 0) == 0 && arg.size() > 2) {
+            config_path = arg.substr(2);
         }
         for (Platform platform : {Platform::Xenium, Platform::Merscope, Platform::Cosmx, Platform::Atera}) {
             const std::string flag = platform_flag(platform);
@@ -3639,9 +3600,9 @@ int main(int argc, char* argv[]) {
             "Number of worker threads (default: OMP_NUM_THREADS, "
             "then the number of physical CPU cores)");
     };
-    // --xenium/--merscope/--cosmx PATH. The coordinate scales are config
-    // keys only (`[molecules] coordinate_scale`, `z_coordinate_scale`): the
-    // presets set them and a config file overrides them.
+    // --xenium/--merscope/--cosmx/--atera PATH. The coordinate scales are
+    // config keys only (`[molecules] coordinate_scale`, `z_coordinate_scale`):
+    // the presets set them and a config file overrides them.
     std::string platform_path_arg;  // the value is used through the pre-scan
     auto add_platform_options = [&](CLI::App* sub) {
         auto* xenium = sub->add_option("--xenium", platform_path_arg,
@@ -3707,6 +3668,53 @@ int main(int argc, char* argv[]) {
             });
     };
 
+    // The molecule-input options of run, preview and segfree: one block with
+    // the same names, texts and defaults. `crop` is the `--crop` variable of a
+    // subcommand that has the option (nullptr for segfree); `crop_to_dump` adds
+    // the note that `run` records the chosen window in the params dump.
+    auto add_molecule_input_options = [&](CLI::App* sub, std::string* crop, bool crop_to_dump) {
+        sub->add_option("-c,--config", config_path,
+            "TOML file with configuration");
+        sub->add_option("-x,--x-column", opts.molecules.x_col,
+            "Name of x column (default: x)");
+        sub->add_option("-y,--y-column", opts.molecules.y_col,
+            "Name of y column (default: y)");
+        sub->add_option("-z,--z-column", opts.molecules.z_col,
+            "Name of z column (default: z)");
+        sub->add_option("-g,--gene-column", opts.molecules.gene_col,
+            "Name of gene column (default: gene)");
+        sub->add_option("--qv-column", opts.molecules.qv_col,
+            "Name of quality-value column used by --min-qv (default: qv)");
+        sub->add_option("-m,--min-molecules-per-cell", opts.molecules.min_molecules_per_cell,
+            "Minimal number of molecules for a cell to be considered as real");
+        sub->add_option("--min-qv", opts.molecules.min_qv,
+            "Drop molecules with qv below this threshold during input loading");
+        sub->add_option("--x-min", opts.molecules.x_min,
+            "Minimum x coordinate to keep during input loading");
+        sub->add_option("--x-max", opts.molecules.x_max,
+            "Maximum x coordinate to keep during input loading");
+        sub->add_option("--y-min", opts.molecules.y_min,
+            "Minimum y coordinate to keep during input loading");
+        sub->add_option("--y-max", opts.molecules.y_max,
+            "Maximum y coordinate to keep during input loading");
+        sub->add_option("--z-min", opts.molecules.z_min,
+            "Minimum z coordinate to keep during input loading");
+        sub->add_option("--z-max", opts.molecules.z_max,
+            "Maximum z coordinate to keep during input loading");
+        if (crop) {
+            sub->add_option("--crop", *crop, crop_to_dump
+                ? "Pick a representative window automatically: 'auto' or 'auto:N' "
+                  "(N target molecules, default 150000). Writes the chosen bounds into the "
+                  "params dump; combine with --x-min/... to crop inside a region"
+                : "Pick a representative window automatically: 'auto' or 'auto:N' "
+                  "(N target molecules, default 150000)");
+        }
+        sub->add_flag("--force-2d", opts.molecules.force_2d,
+            "Ignore z-column in the data");
+        sub->add_flag("--ignore-input-errors", opts.molecules.ignore_input_errors,
+            "Drop invalid input rows and continue with a warning instead of stopping");
+    };
+
     // ---- run ----
     auto* run = add_subcommand("run", "Run cell segmentation");
 
@@ -3742,21 +3750,7 @@ int main(int argc, char* argv[]) {
     run->add_option("prior_segmentation", run_prior_seg,
         "Prior segmentation as image mask, boundary CSV/Parquet, or ':column_name' in the coordinates file");
     add_platform_options(run);
-
-    run->add_option("-c,--config", config_path,
-        "TOML file with configuration");
-    run->add_option("-x,--x-column", opts.molecules.x_col,
-        "Name of x column (default: x)");
-    run->add_option("-y,--y-column", opts.molecules.y_col,
-        "Name of y column (default: y)");
-    run->add_option("-z,--z-column", opts.molecules.z_col,
-        "Name of z column (default: z)");
-    run->add_option("-g,--gene-column", opts.molecules.gene_col,
-        "Name of gene column (default: gene)");
-    run->add_option("--qv-column", opts.molecules.qv_col,
-        "Name of quality-value column used by --min-qv (default: qv)");
-    run->add_option("-m,--min-molecules-per-cell", opts.molecules.min_molecules_per_cell,
-        "Minimal number of molecules for a cell to be considered as real");
+    add_molecule_input_options(run, &run_crop, /*crop_to_dump=*/true);
     run->add_option("-s,--scale", opts.segmentation.scale,
         "Approximate cell radius. Sets estimate-scale-from-centers to false");
     run->add_option("--scale-std", opts.segmentation.scale_std,
@@ -3779,24 +3773,6 @@ int main(int argc, char* argv[]) {
         "Minimal number of molecules per gene (default: 1)");
     run->add_option("--exclude-genes", opts.molecules.exclude_genes,
         "Comma-separated list of genes or patterns to exclude (e.g. 'Blank*,MALAT1')");
-    run->add_option("--min-qv", opts.molecules.min_qv,
-        "Drop molecules with qv below this threshold during input loading");
-    run->add_option("--x-min", opts.molecules.x_min,
-        "Minimum x coordinate to keep during input loading");
-    run->add_option("--x-max", opts.molecules.x_max,
-        "Maximum x coordinate to keep during input loading");
-    run->add_option("--y-min", opts.molecules.y_min,
-        "Minimum y coordinate to keep during input loading");
-    run->add_option("--y-max", opts.molecules.y_max,
-        "Maximum y coordinate to keep during input loading");
-    run->add_option("--z-min", opts.molecules.z_min,
-        "Minimum z coordinate to keep during input loading");
-    run->add_option("--z-max", opts.molecules.z_max,
-        "Maximum z coordinate to keep during input loading");
-    run->add_option("--crop", run_crop,
-        "Pick a representative window automatically: 'auto' or 'auto:N' "
-        "(N target molecules, default 150000). Writes the chosen bounds into the "
-        "params dump; combine with --x-min/... to crop inside a region");
     run->add_flag("--no-components", run_no_components,
         "Do not look for disconnected tissue pieces: segment the whole dataset in one run "
         "(no components.png / components.json)");
@@ -3874,8 +3850,6 @@ int main(int argc, char* argv[]) {
     auto* run_ncv_method_opt = add_ncv_method_option(run);
     run->add_flag("--skip-ncv-color", run_skip_ncv_color,
         "Same as --ncv-method no: no NCV colours");
-    run->add_flag("--force-2d", opts.molecules.force_2d,
-        "Ignore z-column in the data");
     run->add_option_function<std::string>("--iters",
         [&opts](const std::string& v) { parse_iters_spec(v, opts.segmentation); },
         "Segmentation iterations: 'auto' (default) stops at a plateau, capped at 500; "
@@ -3904,8 +3878,6 @@ int main(int argc, char* argv[]) {
     auto* prior_fov_opt = run->add_option("--prior-fov-column", opts.prior.fov_column,
         "Column that makes the ids of a ':column' prior unique: cell ids numbered within "
         "each field of view (CosMx cell_ID) become '<fov>_<id>'");
-    run->add_flag("--ignore-input-errors", opts.molecules.ignore_input_errors,
-        "Drop invalid input rows and continue with a warning instead of stopping");
     add_threads_option(run);
     add_image_options(run);
 
@@ -3938,44 +3910,10 @@ int main(int argc, char* argv[]) {
         "CSV/Parquet molecule table, or a Xenium experiment.xenium manifest")
         ->required(!has_platform);
     add_platform_options(preview);
-    preview->add_option("-c,--config", config_path,
-        "TOML file with configuration");
-    preview->add_option("-x,--x-column", opts.molecules.x_col,
-        "Name of x column (default: x)");
-    preview->add_option("-y,--y-column", opts.molecules.y_col,
-        "Name of y column (default: y)");
-    preview->add_option("-z,--z-column", opts.molecules.z_col,
-        "Name of z column (default: z)");
-    preview->add_option("-g,--gene-column", opts.molecules.gene_col,
-        "Name of gene column (default: gene)");
-    preview->add_option("--qv-column", opts.molecules.qv_col,
-        "Name of quality-value column used by --min-qv (default: qv)");
-    preview->add_option("-m,--min-molecules-per-cell", opts.molecules.min_molecules_per_cell,
-        "Minimal number of molecules for a cell to be considered as real");
-    preview->add_option("--min-qv", opts.molecules.min_qv,
-        "Drop molecules with qv below this threshold during input loading");
-    preview->add_option("--x-min", opts.molecules.x_min,
-        "Minimum x coordinate to keep during input loading");
-    preview->add_option("--x-max", opts.molecules.x_max,
-        "Maximum x coordinate to keep during input loading");
-    preview->add_option("--y-min", opts.molecules.y_min,
-        "Minimum y coordinate to keep during input loading");
-    preview->add_option("--y-max", opts.molecules.y_max,
-        "Maximum y coordinate to keep during input loading");
-    preview->add_option("--z-min", opts.molecules.z_min,
-        "Minimum z coordinate to keep during input loading");
-    preview->add_option("--z-max", opts.molecules.z_max,
-        "Maximum z coordinate to keep during input loading");
-    preview->add_option("--crop", prev_crop,
-        "Pick a representative window automatically: 'auto' or 'auto:N' "
-        "(N target molecules, default 150000)");
+    add_molecule_input_options(preview, &prev_crop, /*crop_to_dump=*/false);
     preview->add_option("-o,--output", prev_output,
         "Output HTML file (default: preview.html)");
-    preview->add_flag("--force-2d", opts.molecules.force_2d,
-        "Ignore z-column in the data");
     add_ncv_method_option(preview);
-    preview->add_flag("--ignore-input-errors", opts.molecules.ignore_input_errors,
-        "Drop invalid input rows and continue with a warning instead of stopping");
     add_threads_option(preview);
     add_image_options(preview);
 
@@ -3990,42 +3928,11 @@ int main(int argc, char* argv[]) {
         "CSV/Parquet molecule table, or a Xenium experiment.xenium manifest")
         ->required(!has_platform);
     add_platform_options(segfree);
-    segfree->add_option("-c,--config", config_path,
-        "TOML file with configuration");
-    segfree->add_option("-x,--x-column", opts.molecules.x_col,
-        "Name of x column (default: x)");
-    segfree->add_option("-y,--y-column", opts.molecules.y_col,
-        "Name of y column (default: y)");
-    segfree->add_option("-z,--z-column", opts.molecules.z_col,
-        "Name of z column (default: z)");
-    segfree->add_option("-g,--gene-column", opts.molecules.gene_col,
-        "Name of gene column (default: gene)");
-    segfree->add_option("--qv-column", opts.molecules.qv_col,
-        "Name of quality-value column used by --min-qv (default: qv)");
-    segfree->add_option("-m,--min-molecules-per-cell", opts.molecules.min_molecules_per_cell,
-        "Minimal number of molecules for a cell to be considered as real");
-    segfree->add_option("--min-qv", opts.molecules.min_qv,
-        "Drop molecules with qv below this threshold during input loading");
-    segfree->add_option("--x-min", opts.molecules.x_min,
-        "Minimum x coordinate to keep during input loading");
-    segfree->add_option("--x-max", opts.molecules.x_max,
-        "Maximum x coordinate to keep during input loading");
-    segfree->add_option("--y-min", opts.molecules.y_min,
-        "Minimum y coordinate to keep during input loading");
-    segfree->add_option("--y-max", opts.molecules.y_max,
-        "Maximum y coordinate to keep during input loading");
-    segfree->add_option("--z-min", opts.molecules.z_min,
-        "Minimum z coordinate to keep during input loading");
-    segfree->add_option("--z-max", opts.molecules.z_max,
-        "Maximum z coordinate to keep during input loading");
+    add_molecule_input_options(segfree, /*crop=*/nullptr, /*crop_to_dump=*/false);
     segfree->add_option("-k,--k-neighbors", sf_k_neighbors,
         "Number of neighbors for segmentation-free pseudo-cells (default: inferred)");
     segfree->add_option("-o,--output", sf_output,
         "Output .loom file (default: ncvs.loom)");
-    segfree->add_flag("--force-2d", opts.molecules.force_2d,
-        "Ignore z-column in the data");
-    segfree->add_flag("--ignore-input-errors", opts.molecules.ignore_input_errors,
-        "Drop invalid input rows and continue with a warning instead of stopping");
     add_threads_option(segfree);
 
     // ---- Parse ----
@@ -4038,16 +3945,9 @@ int main(int argc, char* argv[]) {
     }
 
     // The global thread pool is configured once, before any parallel work
-    // (for `run`, after its signal handling is set up).
+    // (for `run`, after its signal handling is set up, so that the workers
+    // inherit its signal mask).
     const int n_threads = resolve_thread_count(opts.threads);
-    auto start_thread_pool = [n_threads, &opts]() {
-        set_thread_pool_size(n_threads);
-        spdlog::info("Using {} threads", n_threads);
-        if (julia_threads_env_ignored(opts.threads)) {
-            spdlog::warn("JULIA_NUM_THREADS is set but the C++ Baysor ignores it; use --threads or "
-                         "OMP_NUM_THREADS. Using {} threads from the physical cores.", n_threads);
-        }
-    };
 
     // Reconstruct CLI command string for params dump
     std::string cli_cmd;
@@ -4253,12 +4153,10 @@ int main(int argc, char* argv[]) {
             // `-o` is a directory for `run`; a file-looking value is the
             // nf-core / 10x-guide mistake (pain-points B9).
             {
-                std::string lower = run_output;
-                std::transform(lower.begin(), lower.end(), lower.begin(),
-                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                const std::string lower = to_lower(run_output);
                 static const char* kFileSuffixes[] = {".csv", ".tsv", ".json", ".loom", ".html", ".txt"};
                 for (const char* suffix : kFileSuffixes) {
-                    if (has_suffix(lower, suffix)) {
+                    if (ends_with(lower, suffix)) {
                         spdlog::warn(
                             "-o/--output names an output directory for `run`; '{}' looks like a file. "
                             "Use a directory (the run writes several files); `preview -o file.html` and "
@@ -4328,7 +4226,7 @@ int main(int argc, char* argv[]) {
                                cli_cmd, resume_cmd, n_threads);
         }
 
-        start_thread_pool();
+        start_thread_pool(n_threads, opts.threads);
         if (preview->parsed()) {
             if (!apply_image_cli()) return 1;
             if (reject_platform_positional(prev_coordinates)) return 1;

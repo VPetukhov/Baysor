@@ -51,12 +51,11 @@ struct SegmentationResult {
     std::optional<AnyCountMatrix> expected_counts;
 };
 
-/// cell_lifespan: per-component lifespans from the assignment history, when
-/// the caller (bmm() via BmmHistorySummary) already computed them; nullptr to
-/// derive them from data.assignment_history.
+/// cell_lifespan: per-component lifespans from the assignment history, read
+/// from the BmmHistorySummary of the run (empty without history).
 template<int N, class IdxT = NarrowMoleculeIndex>
 SegmentationResult make_segmentation_result(BmmData<N, IdxT>& data,
-                                           const std::vector<int>* cell_lifespan = nullptr);
+                                            const std::vector<int>& cell_lifespan);
 
 void write_segmentation_result(CompressedWriter& w, const SegmentationResult& r);
 SegmentationResult read_segmentation_result(CompressedReader& r, std::int64_t n_molecules);
@@ -77,13 +76,13 @@ template<int N, class IdxT = NarrowMoleculeIndex>
 void read_bmm_state(CompressedReader& r, BmmData<N, IdxT>& data);
 
 extern template SegmentationResult make_segmentation_result<2, NarrowMoleculeIndex>(
-    BmmData<2, NarrowMoleculeIndex>&, const std::vector<int>*);
+    BmmData<2, NarrowMoleculeIndex>&, const std::vector<int>&);
 extern template SegmentationResult make_segmentation_result<3, NarrowMoleculeIndex>(
-    BmmData<3, NarrowMoleculeIndex>&, const std::vector<int>*);
+    BmmData<3, NarrowMoleculeIndex>&, const std::vector<int>&);
 extern template SegmentationResult make_segmentation_result<2, WideMoleculeIndex>(
-    BmmData<2, WideMoleculeIndex>&, const std::vector<int>*);
+    BmmData<2, WideMoleculeIndex>&, const std::vector<int>&);
 extern template SegmentationResult make_segmentation_result<3, WideMoleculeIndex>(
-    BmmData<3, WideMoleculeIndex>&, const std::vector<int>*);
+    BmmData<3, WideMoleculeIndex>&, const std::vector<int>&);
 extern template void write_bmm_state<2, NarrowMoleculeIndex>(
     CompressedWriter&, const BmmData<2, NarrowMoleculeIndex>&);
 extern template void write_bmm_state<3, NarrowMoleculeIndex>(

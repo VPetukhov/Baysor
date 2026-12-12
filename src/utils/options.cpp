@@ -24,9 +24,27 @@
 
 namespace baysor {
 
+const char* to_string(PriorInputType type) {
+    switch (type) {
+        case PriorInputType::None: return "none";
+        case PriorInputType::Column: return "column";
+        case PriorInputType::Image: return "image";
+        case PriorInputType::Boundary: return "boundary";
+    }
+    return "none"; // GCOVR_EXCL_LINE: unreachable
+}
+
+PriorInputType parse_prior_type(const std::string& name) {
+    const std::string type = to_lower(name);
+    if (type.empty() || type == "none") return PriorInputType::None;
+    if (type == "column") return PriorInputType::Column;
+    if (type == "image") return PriorInputType::Image;
+    if (type == "boundary") return PriorInputType::Boundary;
+    throw std::invalid_argument("unknown prior type '" + name + "'");
+}
+
 ClusterMethod parse_cluster_method(const std::string& method_raw) {
-    std::string method = strip(method_raw);
-    std::transform(method.begin(), method.end(), method.begin(), ::tolower);
+    const std::string method = to_lower(strip(method_raw));
     if (method.empty() || method == "mrf" || method == "ica_mrf" || method == "ica-mrf" || method == "ica") {
         return ClusterMethod::Mrf;
     }
@@ -46,8 +64,7 @@ ClusterMethod parse_cluster_method(const std::string& method_raw) {
 }
 
 void parse_iters_spec(const std::string& spec_raw, SegmentationOptions& seg) {
-    std::string spec = spec_raw;
-    std::transform(spec.begin(), spec.end(), spec.begin(), ::tolower);
+    const std::string spec = to_lower(spec_raw);
     auto parse_count = [&](const std::string& s) {
         size_t pos = 0;
         long v = 0;
@@ -130,9 +147,7 @@ std::int64_t parse_memory_size(const std::string& text_raw, const std::string& o
         throw std::invalid_argument(option + ": expected a positive memory size such as 6G, got '" +
                                     text_raw + "'");
     }
-    std::string suffix = text.substr(pos);
-    std::transform(suffix.begin(), suffix.end(), suffix.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const std::string suffix = to_lower(text.substr(pos));
     // A plain number is GiB; the suffixes are binary (KiB, MiB, ...).
     double unit = 1024.0 * 1024.0 * 1024.0;
     if (!suffix.empty()) {
@@ -228,6 +243,11 @@ void fill_and_check_molecule_input_options(MoleculeInputOptions& opts) {
             "--min-molecules-per-cell on the command line or the config key "
             "'min_molecules_per_cell' under [molecules] (alias [data]).");
     }
+    if (opts.confidence_nn_id < 0) {
+        throw std::runtime_error(
+            "'confidence_nn_id' must not be negative. Set it with the config key "
+            "'confidence_nn_id' under [molecules] (alias [data]).");
+    }
     if (opts.confidence_nn_id == 0) {
         opts.confidence_nn_id = default_param_value("confidence_nn_id",
                                                      opts.min_molecules_per_cell);
@@ -275,6 +295,23 @@ void fill_and_check_plotting_options(PlottingOptions& opts, int min_molecules_pe
     }
 }
 
+std::map<std::string, std::string> parse_section_values(const std::string& text) {
+    std::map<std::string, std::string> out;
+    std::istringstream in(text);
+    std::string line, section;
+    while (std::getline(in, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        if (line[0] == '[') {
+            section = line.substr(1, line.find(']') - 1);
+            continue;
+        }
+        const auto eq = line.find(" = ");
+        if (eq == std::string::npos) continue;
+        out[(section.empty() ? "" : section + ".") + line.substr(0, eq)] = line.substr(eq + 3);
+    }
+    return out;
+}
+
 // ============================================================================
 // Minimal TOML parser — handles the flat [section] key = value format Baysor uses.
 // No dependency on toml++; the config format is simple enough.
@@ -307,10 +344,7 @@ TomlDoc parse_toml_simple(const std::string& path) {
 
         // Section header
         if (line.front() == '[' && line.back() == ']') {
-            current_section = strip(line.substr(1, line.size() - 2));
-            // Normalize to lowercase
-            std::transform(current_section.begin(), current_section.end(),
-                           current_section.begin(), ::tolower);
+            current_section = to_lower(strip(line.substr(1, line.size() - 2)));
             continue;
         }
 
@@ -408,8 +442,7 @@ double toml_get_double(const TomlSection& sec, const std::string& key, double de
 bool toml_get_bool(const TomlSection& sec, const std::string& key, bool def) {
     auto it = sec.find(key);
     if (it == sec.end()) return def;
-    std::string v = it->second.raw;
-    std::transform(v.begin(), v.end(), v.begin(), ::tolower);
+    const std::string v = to_lower(it->second.raw);
     if (v == "true" || v == "1") return true;
     if (v == "false" || v == "0") return false;
     throw_invalid_value(it->second.raw, key, "a boolean (true or false)");
@@ -623,9 +656,7 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
             sec, "prior_segmentation_confidence", opts.segmentation.prior_segmentation_confidence);
         // A number, or "auto" / "auto:N" (stop at a plateau, at most N iterations)
         if (auto it = sec.find("iters"); it != sec.end()) {
-            std::string spec = it->second.raw;
-            std::transform(spec.begin(), spec.end(), spec.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            const std::string spec = to_lower(it->second.raw);
             if (spec.rfind("auto", 0) == 0) {
                 try {
                     parse_iters_spec(spec, opts.segmentation);
@@ -665,14 +696,12 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
         // Without a `type` key the prior of `base` (a platform preset) is kept;
         // from the defaults that is no prior, as before.
         if (sec.count("type")) {
-            std::string type_raw = toml_get(sec, "type", "");
-            std::string type = type_raw;
-            std::transform(type.begin(), type.end(), type.begin(), ::tolower);
-            if (type == "none" || type.empty()) opts.prior.type = PriorInputType::None;
-            else if (type == "column") opts.prior.type = PriorInputType::Column;
-            else if (type == "image") opts.prior.type = PriorInputType::Image;
-            else if (type == "boundary") opts.prior.type = PriorInputType::Boundary;
-            else throw_invalid_value(type_raw, "type", "one of 'none', 'column', 'image', 'boundary'");
+            const std::string type_raw = toml_get(sec, "type", "");
+            try {
+                opts.prior.type = parse_prior_type(type_raw);
+            } catch (const std::invalid_argument&) {
+                throw_invalid_value(type_raw, "type", "one of 'none', 'column', 'image', 'boundary'");
+            }
         }
         opts.prior.path = toml_get(sec, "path", opts.prior.path);
         opts.prior.column_name = toml_get(sec, "column_name", opts.prior.column_name);
@@ -809,14 +838,7 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
         f << "z_coordinate_scale = " << format_bound(opts.molecules.z_coordinate_scale) << "\n";
     }
     f << "\n[prior]\n";
-    const char* prior_type = "none";
-    switch (opts.prior.type) {
-        case PriorInputType::None: prior_type = "none"; break;
-        case PriorInputType::Column: prior_type = "column"; break;
-        case PriorInputType::Image: prior_type = "image"; break;
-        case PriorInputType::Boundary: prior_type = "boundary"; break;
-    }
-    f << "type = \"" << prior_type << "\"\n";
+    f << "type = \"" << to_string(opts.prior.type) << "\"\n";
     f << "path = \"" << opts.prior.path << "\"\n";
     f << "column_name = \"" << opts.prior.column_name << "\"\n";
     f << "unassigned_label = \"" << opts.prior.unassigned_label << "\"\n";

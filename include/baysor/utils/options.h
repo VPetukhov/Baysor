@@ -3,6 +3,7 @@
 #include <cstdint>
 
 #include <functional>
+#include <map>
 #include <string>
 #include <stdexcept>
 #include <limits>
@@ -111,6 +112,12 @@ std::string iters_spec_string(const SegmentationOptions& seg);
 ClusterMethod parse_cluster_method(const std::string& method);
 std::string cluster_method_to_string(ClusterMethod method);
 int default_cluster_count(ClusterMethod method);
+
+/// `[prior] type` and the params dump: "none", "column", "image", "boundary".
+const char* to_string(PriorInputType type);
+/// The type named by `name` (case-insensitive; empty and "none" are
+/// PriorInputType::None). Throws std::invalid_argument for any other name.
+PriorInputType parse_prior_type(const std::string& name);
 
 struct PlottingOptions {
     int gene_composition_neighborhood = 0;
@@ -253,5 +260,10 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
 /// cli_cmd is the full CLI invocation string recorded as a comment.
 void save_params_toml(const RunOptions& opts, const std::string& cli_cmd,
                       const std::string& path);
+
+/// The `[section]` and `key = value` lines of a flat TOML file or of a
+/// parameter dump, as "section.key" -> raw value (a key before any section
+/// header keeps its bare name). Comments and blank lines are skipped.
+std::map<std::string, std::string> parse_section_values(const std::string& text);
 
 } // namespace baysor
