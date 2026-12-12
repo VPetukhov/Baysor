@@ -17,6 +17,7 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <climits>
 #include <limits>
@@ -26,6 +27,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -45,44 +47,42 @@ void check_molecule_limit(std::size_t n) {
     check_molecule_count(static_cast<std::int64_t>(n));
 }
 
-/// Get file extension, lowercased
-std::string file_extension(const std::string& path) {
-    auto dot = path.rfind('.');
-    if (dot == std::string::npos) return "";
-    std::string ext = path.substr(dot + 1);
-    std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
-    return ext;
-}
-
 /// Compression of a tabular input file. `.csv.gz` / `.tsv.gz` (and the same
 /// with `.zst`) are decompressed with Arrow's streaming codec; everything else
-/// is read directly. This fixes the Xenium-manifest fallback to
-/// `transcripts.csv.gz` (pain-points B4/B5).
+/// is read directly.
 enum class InputCompression { None, Gzip, Zstd };
 
 struct InputFormat {
     std::string extension;  ///< csv, tsv, parquet, pq (after stripping .gz/.zst)
     InputCompression compression = InputCompression::None;
-    bool compressed() const { return compression != InputCompression::None; }
+    bool parquet() const { return extension == "parquet" || extension == "pq"; }
+    /// Comma-separated, or tab-separated for `.tsv`.
+    arrow::csv::ParseOptions parse_options() const {
+        auto options = arrow::csv::ParseOptions::Defaults();
+        if (extension == "tsv") options.delimiter = '\t';
+        return options;
+    }
 };
+
+/// The format of a tabular input from its extension. Throws for anything
+/// but CSV/TSV (plain or compressed) and uncompressed Parquet.
 
 InputFormat input_format(const std::string& path) {
     InputFormat f;
-    std::string lower = path;
-    std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
-    auto strip_suffix = [&](const char* suffix, InputCompression kind) {
-        const std::size_t n = std::char_traits<char>::length(suffix);
-        if (lower.size() > n && lower.compare(lower.size() - n, n, suffix) == 0) {
-            f.compression = kind;
-            lower = lower.substr(0, lower.size() - n);
-            return true;
-        }
-        return false;
-    };
-    if (!strip_suffix(".gz", InputCompression::Gzip)) {
-        strip_suffix(".zst", InputCompression::Zstd);
-    }
+    std::string lower = to_lower(path);
+    if (ends_with(lower, ".gz")) f.compression = InputCompression::Gzip;
+    else if (ends_with(lower, ".zst")) f.compression = InputCompression::Zstd;
+    if (f.compression != InputCompression::None) lower.erase(lower.rfind('.'));
     f.extension = file_extension(lower);
+    if (f.parquet() && f.compression != InputCompression::None) {
+        throw std::runtime_error(
+            "Unsupported file format: " + path +
+            ". Parquet is already compressed internally; pass the .parquet file itself.");
+    }
+    if (!f.parquet() && f.extension != "csv" && f.extension != "tsv") {
+        throw std::runtime_error("Unsupported file format: ." + f.extension +
+                                 ". Provide a CSV/CSV.gz or Parquet file.");
+    }
     return f;
 }
 
@@ -122,16 +122,38 @@ std::shared_ptr<arrow::io::InputStream> open_input_stream(const std::string& pat
         arrow::io::CompressedInputStream::Make(shared_codec(compression), raw));
 }
 
+/// A CSV reader over an in-memory copy of the file's first `block_size`
+/// bytes, plus one so that block is not taken for the last: its first batch
+/// (and so its inferred types) is the one a reader over the file decodes.
+/// Unlike a reader over the file, it can be dropped after its first batch
+/// once `drain`ed: Arrow's read-ahead of a file reader would still be
+/// reading the file it closes.
+arrow::Result<std::shared_ptr<arrow::csv::StreamingReader>> probe_csv(
+    const std::string& path, const InputFormat& fmt, const arrow::csv::ReadOptions& read_options,
+    const arrow::csv::ConvertOptions& convert_options) {
+    auto input = open_input_stream(path, fmt.compression);
+    auto first_block = arrow_unwrap(input->Read(static_cast<int64_t>(read_options.block_size) + 1));
+    ARROW_CHECK_OK(input->Close());
+    return arrow::csv::StreamingReader::Make(
+        arrow::io::default_io_context(), std::make_shared<arrow::io::BufferReader>(first_block),
+        read_options, fmt.parse_options(), convert_options);
+}
+
+/// Read a probe to its end (the rest of its one block; errors of the cut
+/// last row are irrelevant), so no read-ahead task outlives it.
+void drain(arrow::RecordBatchReader& reader) {
+    std::shared_ptr<arrow::RecordBatch> batch;
+    while (reader.ReadNext(&batch).ok() && batch) {}
+}
+
 /// Read a CSV file into an Arrow Table
-std::shared_ptr<arrow::Table> read_csv_arrow(const std::string& path, InputCompression compression) {
-    auto input = open_input_stream(path, compression);
-    auto read_options = arrow::csv::ReadOptions::Defaults();
-    auto parse_options = arrow::csv::ParseOptions::Defaults();
-    auto convert_options = arrow::csv::ConvertOptions::Defaults();
+std::shared_ptr<arrow::Table> read_csv_arrow(const std::string& path, const InputFormat& fmt) {
+    auto input = open_input_stream(path, fmt.compression);
     // Let Arrow auto-detect types
     auto reader = arrow_unwrap(
-        arrow::csv::TableReader::Make(arrow::io::default_io_context(),
-                                       input, read_options, parse_options, convert_options));
+        arrow::csv::TableReader::Make(arrow::io::default_io_context(), input,
+                                       arrow::csv::ReadOptions::Defaults(), fmt.parse_options(),
+                                       arrow::csv::ConvertOptions::Defaults()));
     return arrow_unwrap(reader->Read());
 }
 
@@ -149,199 +171,7 @@ std::shared_ptr<arrow::Table> read_parquet_arrow(const std::string& path) {
 /// Read a tabular file (detect format by extension, transparently gunzip `.gz`)
 std::shared_ptr<arrow::Table> read_table(const std::string& path) {
     const InputFormat fmt = input_format(path);
-    if (fmt.extension == "csv" || fmt.extension == "tsv") {
-        return read_csv_arrow(path, fmt.compression);
-    } else if (fmt.extension == "parquet" || fmt.extension == "pq") {
-        if (fmt.compressed()) {
-            throw std::runtime_error(
-                "Unsupported file format: " + path +
-                ". Parquet is already compressed internally; pass the .parquet file itself.");
-        }
-        return read_parquet_arrow(path);
-    } else {
-        throw std::runtime_error("Unsupported file format: ." + fmt.extension +
-                                 ". Provide a CSV/CSV.gz or Parquet file.");
-    }
-}
-
-/// Check that a column exists in the table
-int find_column_index(const std::shared_ptr<arrow::Table>& table, const std::string& name) {
-    auto schema = table->schema();
-    int idx = schema->GetFieldIndex(name);
-    if (idx < 0) {
-        throw std::runtime_error("Column '" + name + "' not found in the data. "
-                                 "Available columns: " +
-                                 schema->ToString());
-    }
-    return idx;
-}
-
-/// Parse a string as double; returns NaN for empty or unparsable values.
-double parse_double_or_nan(std::string_view s) {
-    double value;
-    // The same locale-independent parser as Arrow's CSV numeric converter,
-    // without allocating a scalar/string or going through std::stod.
-    return arrow::internal::ParseValue<arrow::DoubleType>(s.data(), s.size(), &value)
-        ? value : std::numeric_limits<double>::quiet_NaN();
-}
-
-/// Extract a double column from an Arrow table (handles chunked arrays, int/float types).
-/// Null and unparsable values become NaN; the caller validates and drops them.
-std::vector<double> extract_double_column(const std::shared_ptr<arrow::Table>& table,
-                                           const std::string& name) {
-    int idx = find_column_index(table, name);
-    auto chunked = table->column(idx);
-    int64_t n = chunked->length();
-    std::vector<double> result(n);
-    const double nan = std::numeric_limits<double>::quiet_NaN();
-
-    int64_t offset = 0;
-    for (int c = 0; c < chunked->num_chunks(); ++c) {
-        auto chunk = chunked->chunk(c);
-        int64_t len = chunk->length();
-
-        // Handle different numeric types
-        if (chunk->type_id() == arrow::Type::DOUBLE) {
-            auto arr = std::static_pointer_cast<arrow::DoubleArray>(chunk);
-            for (int64_t i = 0; i < len; ++i) {
-                result[offset + i] = arr->IsValid(i) ? arr->Value(i) : nan;
-            }
-        } else if (chunk->type_id() == arrow::Type::FLOAT) {
-            auto arr = std::static_pointer_cast<arrow::FloatArray>(chunk);
-            for (int64_t i = 0; i < len; ++i) {
-                result[offset + i] = arr->IsValid(i) ? static_cast<double>(arr->Value(i)) : nan;
-            }
-        } else if (chunk->type_id() == arrow::Type::INT64) {
-            auto arr = std::static_pointer_cast<arrow::Int64Array>(chunk);
-            for (int64_t i = 0; i < len; ++i) {
-                result[offset + i] = arr->IsValid(i) ? static_cast<double>(arr->Value(i)) : nan;
-            }
-        } else if (chunk->type_id() == arrow::Type::INT32) {
-            auto arr = std::static_pointer_cast<arrow::Int32Array>(chunk);
-            for (int64_t i = 0; i < len; ++i) {
-                result[offset + i] = arr->IsValid(i) ? static_cast<double>(arr->Value(i)) : nan;
-            }
-        } else if (chunk->type_id() == arrow::Type::INT16) {
-            auto arr = std::static_pointer_cast<arrow::Int16Array>(chunk);
-            for (int64_t i = 0; i < len; ++i) {
-                result[offset + i] = arr->IsValid(i) ? static_cast<double>(arr->Value(i)) : nan;
-            }
-        } else if (chunk->type_id() == arrow::Type::STRING) {
-            auto arr = std::static_pointer_cast<arrow::StringArray>(chunk);
-            for (int64_t i = 0; i < len; ++i) {
-                result[offset + i] = arr->IsValid(i)
-                    ? parse_double_or_nan(arr->GetView(i)) : nan;
-            }
-        } else if (chunk->type_id() == arrow::Type::LARGE_STRING) {
-            auto arr = std::static_pointer_cast<arrow::LargeStringArray>(chunk);
-            for (int64_t i = 0; i < len; ++i) {
-                result[offset + i] = arr->IsValid(i)
-                    ? parse_double_or_nan(arr->GetView(i)) : nan;
-            }
-        } else if (chunk->type_id() == arrow::Type::DICTIONARY) {
-            // Dictionary-encoded strings (common for Parquet string columns).
-            auto dict_arr = std::static_pointer_cast<arrow::DictionaryArray>(chunk);
-            auto values = dict_arr->dictionary();
-            for (int64_t i = 0; i < len; ++i) {
-                if (!dict_arr->IsValid(i)) { result[offset + i] = nan; continue; }
-                auto scalar = arrow_unwrap(dict_arr->GetScalar(i));
-                result[offset + i] = parse_double_or_nan(scalar->ToString());
-            }
-        } else {
-            // Try casting to double
-            auto maybe_casted = arrow::compute::Cast(*chunk, arrow::TypeHolder(arrow::float64()));
-            if (!maybe_casted.ok()) {
-                throw std::runtime_error("Cannot convert column '" + name +
-                                         "' to double: " + maybe_casted.status().ToString());
-            }
-            auto casted = std::static_pointer_cast<arrow::DoubleArray>(*maybe_casted);
-            for (int64_t i = 0; i < len; ++i) {
-                result[offset + i] = casted->IsValid(i) ? casted->Value(i) : nan;
-            }
-        }
-        offset += len;
-    }
-    return result;
-}
-
-/// Extract a string column from an Arrow table (handles string, large_string, dict types)
-std::vector<std::string> extract_string_column(const std::shared_ptr<arrow::Table>& table,
-                                                const std::string& name) {
-    int idx = find_column_index(table, name);
-    auto chunked = table->column(idx);
-    int64_t n = chunked->length();
-    std::vector<std::string> result(n);
-
-    int64_t offset = 0;
-    for (int c = 0; c < chunked->num_chunks(); ++c) {
-        auto chunk = chunked->chunk(c);
-        int64_t len = chunk->length();
-
-        if (chunk->type_id() == arrow::Type::STRING) {
-            auto arr = std::static_pointer_cast<arrow::StringArray>(chunk);
-            for (int64_t i = 0; i < len; ++i) {
-                result[offset + i] = arr->IsValid(i) ? arr->GetString(i) : "";
-            }
-        } else if (chunk->type_id() == arrow::Type::LARGE_STRING) {
-            auto arr = std::static_pointer_cast<arrow::LargeStringArray>(chunk);
-            for (int64_t i = 0; i < len; ++i) {
-                result[offset + i] = arr->IsValid(i) ? arr->GetString(i) : "";
-            }
-        } else if (chunk->type_id() == arrow::Type::DICTIONARY) {
-            // Dictionary-encoded strings (common in Parquet)
-            auto dict_arr = std::static_pointer_cast<arrow::DictionaryArray>(chunk);
-            auto dict_values = std::static_pointer_cast<arrow::StringArray>(dict_arr->dictionary());
-            auto indices = dict_arr->indices();
-
-            // Handle different index types
-            if (indices->type_id() == arrow::Type::INT32) {
-                auto idx_arr = std::static_pointer_cast<arrow::Int32Array>(indices);
-                for (int64_t i = 0; i < len; ++i) {
-                    if (!dict_arr->IsNull(i)) {
-                        result[offset + i] = dict_values->GetString(idx_arr->Value(i));
-                    }
-                }
-            } else if (indices->type_id() == arrow::Type::INT16) {
-                auto idx_arr = std::static_pointer_cast<arrow::Int16Array>(indices);
-                for (int64_t i = 0; i < len; ++i) {
-                    if (!dict_arr->IsNull(i)) {
-                        result[offset + i] = dict_values->GetString(idx_arr->Value(i));
-                    }
-                }
-            } else if (indices->type_id() == arrow::Type::INT8) {
-                auto idx_arr = std::static_pointer_cast<arrow::Int8Array>(indices);
-                for (int64_t i = 0; i < len; ++i) {
-                    if (!dict_arr->IsNull(i)) {
-                        result[offset + i] = dict_values->GetString(idx_arr->Value(i));
-                    }
-                }
-            } else {
-                // Fallback: cast indices
-                auto idx_arr = std::static_pointer_cast<arrow::Int64Array>(
-                    arrow_unwrap(arrow::compute::Cast(*indices, arrow::TypeHolder(arrow::int64()))));
-                for (int64_t i = 0; i < len; ++i) {
-                    if (!dict_arr->IsNull(i)) {
-                        result[offset + i] = dict_values->GetString(
-                            static_cast<int>(idx_arr->Value(i)));
-                    }
-                }
-            }
-        } else {
-            // Numeric column used as gene — convert to string
-            for (int64_t i = 0; i < len; ++i) {
-                if (!chunk->IsValid(i)) { result[offset + i] = ""; continue; }
-                auto scalar = arrow_unwrap(chunk->GetScalar(i));
-                result[offset + i] = scalar->ToString();
-            }
-        }
-        offset += len;
-    }
-    return result;
-}
-
-/// Check if a column exists
-bool has_column(const std::shared_ptr<arrow::Table>& table, const std::string& name) {
-    return table->schema()->GetFieldIndex(name) >= 0;
+    return fmt.parquet() ? read_parquet_arrow(path) : read_csv_arrow(path, fmt);
 }
 
 int find_column_index(const std::shared_ptr<arrow::Schema>& schema, const std::string& name) {
@@ -357,11 +187,20 @@ bool has_column(const std::shared_ptr<arrow::Schema>& schema, const std::string&
     return schema->GetFieldIndex(name) >= 0;
 }
 
-std::shared_ptr<parquet::arrow::FileReader> open_parquet_reader(const std::string& path) {
+/// `text_columns` (gene, prior) are read dictionary-encoded when stored as
+/// byte arrays, as Xenium writes them: their names are then decoded once per
+/// batch instead of once per row. Numeric columns are not affected.
+std::shared_ptr<parquet::arrow::FileReader> open_parquet_reader(
+    const std::string& path, const std::vector<std::string>& text_columns = {}) {
     auto input = arrow_unwrap(arrow::io::ReadableFile::Open(path));
     parquet::arrow::FileReaderBuilder builder;
     ARROW_CHECK_OK(builder.Open(input));
-    auto reader = arrow_unwrap(builder.Build());
+    auto properties = parquet::default_arrow_reader_properties();
+    for (const auto& name : text_columns) {
+        const int idx = builder.raw_reader()->metadata()->schema()->ColumnIndex(name);
+        if (idx >= 0) properties.set_read_dictionary(idx, true);
+    }
+    auto reader = arrow_unwrap(builder.properties(properties)->Build());
     reader->set_use_threads(true);
     reader->set_batch_size(65536);
     return reader;
@@ -379,7 +218,7 @@ std::shared_ptr<arrow::Schema> get_parquet_schema(
 /// rounded double otherwise (as the CSV loader reads ids). An incomplete parse
 /// such as "12ab" throws instead of silently giving 12; the loader decides the
 /// whole column is text before any id is read.
-int64_t text_int64_value(const std::string& text) {
+int64_t text_int64_value(std::string_view text) {
     int64_t integer = 0;
     if (arrow::internal::ParseValue<arrow::Int64Type>(text.data(), text.size(), &integer)) {
         return integer;
@@ -391,270 +230,135 @@ int64_t text_int64_value(const std::string& text) {
     throw std::invalid_argument("not a number");
 }
 
-struct NumericArrayView {
-    enum class Kind {
-        Invalid,
-        Double,
-        Float,
-        Int64,
-        Int32,
-        Int16,
-        Int8,
-        UInt64,
-        UInt32,
-        UInt16,
-        UInt8,
-        String,
-        LargeString,
-        Fallback
-    };
+/// Calls `f(array)` with `a` as its typed integer or floating-point array
+/// class (`type` is `a.type_id()`); false for any other type.
+template <typename F>
+bool visit_number_array(arrow::Type::type type, const arrow::Array& a, F&& f) {
+    switch (type) {
+        case arrow::Type::DOUBLE: f(static_cast<const arrow::DoubleArray&>(a)); return true;
+        case arrow::Type::FLOAT: f(static_cast<const arrow::FloatArray&>(a)); return true;
+        case arrow::Type::INT64: f(static_cast<const arrow::Int64Array&>(a)); return true;
+        case arrow::Type::INT32: f(static_cast<const arrow::Int32Array&>(a)); return true;
+        case arrow::Type::INT16: f(static_cast<const arrow::Int16Array&>(a)); return true;
+        case arrow::Type::INT8: f(static_cast<const arrow::Int8Array&>(a)); return true;
+        case arrow::Type::UINT64: f(static_cast<const arrow::UInt64Array&>(a)); return true;
+        case arrow::Type::UINT32: f(static_cast<const arrow::UInt32Array&>(a)); return true;
+        case arrow::Type::UINT16: f(static_cast<const arrow::UInt16Array&>(a)); return true;
+        case arrow::Type::UINT8: f(static_cast<const arrow::UInt8Array&>(a)); return true;
+        default: return false;
+    }
+}
 
+bool is_text_type(arrow::Type::type type) {
+    return type == arrow::Type::STRING || type == arrow::Type::LARGE_STRING;
+}
+
+bool is_bytes_type(arrow::Type::type type) {
+    return is_text_type(type) || type == arrow::Type::BINARY || type == arrow::Type::LARGE_BINARY;
+}
+
+/// Cell `i` of a string or binary array (`is_bytes_type`).
+std::string_view bytes_cell(const arrow::Array& a, int64_t i) {
+    const auto type = a.type_id();
+    return type == arrow::Type::STRING || type == arrow::Type::BINARY
+        ? static_cast<const arrow::BinaryArray&>(a).GetView(i)
+        : static_cast<const arrow::LargeBinaryArray&>(a).GetView(i);
+}
+
+/// The text Arrow gives cell `i` of an array of any other type.
+std::string scalar_text(const arrow::Array& a, int64_t i) {
+    return arrow_unwrap(a.GetScalar(i))->ToString();
+}
+
+/// Read access to one Arrow array, shared by the numeric and string views:
+/// the array (null when the column is absent), its type and its validity.
+struct ArrayView {
+    const arrow::Array* arr = nullptr;
+    arrow::Type::type type = arrow::Type::NA;
     const uint8_t* null_bitmap = nullptr;
     int64_t offset = 0;
-    Kind kind = Kind::Invalid;
-    const arrow::DoubleArray* double_arr = nullptr;
-    const arrow::FloatArray* float_arr = nullptr;
-    const arrow::Int64Array* int64_arr = nullptr;
-    const arrow::Int32Array* int32_arr = nullptr;
-    const arrow::Int16Array* int16_arr = nullptr;
-    const arrow::Int8Array* int8_arr = nullptr;
-    const arrow::UInt64Array* uint64_arr = nullptr;
-    const arrow::UInt32Array* uint32_arr = nullptr;
-    const arrow::UInt16Array* uint16_arr = nullptr;
-    const arrow::UInt8Array* uint8_arr = nullptr;
-    const arrow::StringArray* string_arr = nullptr;
-    const arrow::LargeStringArray* large_string_arr = nullptr;
-    std::shared_ptr<arrow::Array> fallback;
 
-    NumericArrayView() = default;
-    explicit NumericArrayView(const std::shared_ptr<arrow::Array>& arr) { reset(arr); }
-
-    void reset(const std::shared_ptr<arrow::Array>& arr) {
-        null_bitmap = nullptr;
-        offset = 0;
-        kind = Kind::Invalid;
-        double_arr = nullptr;
-        float_arr = nullptr;
-        int64_arr = nullptr;
-        int32_arr = nullptr;
-        int16_arr = nullptr;
-        int8_arr = nullptr;
-        uint64_arr = nullptr;
-        uint32_arr = nullptr;
-        uint16_arr = nullptr;
-        uint8_arr = nullptr;
-        string_arr = nullptr;
-        large_string_arr = nullptr;
-        fallback.reset();
-
+    ArrayView() = default;
+    explicit ArrayView(const std::shared_ptr<arrow::Array>& a) : arr(a.get()) {
         if (!arr) return;
-
+        type = arr->type_id();
         null_bitmap = arr->null_bitmap_data();
         offset = arr->offset();
-        switch (arr->type_id()) {
-            case arrow::Type::DOUBLE:
-                double_arr = static_cast<const arrow::DoubleArray*>(arr.get());
-                kind = Kind::Double;
-                break;
-            case arrow::Type::FLOAT:
-                float_arr = static_cast<const arrow::FloatArray*>(arr.get());
-                kind = Kind::Float;
-                break;
-            case arrow::Type::INT64:
-                int64_arr = static_cast<const arrow::Int64Array*>(arr.get());
-                kind = Kind::Int64;
-                break;
-            case arrow::Type::INT32:
-                int32_arr = static_cast<const arrow::Int32Array*>(arr.get());
-                kind = Kind::Int32;
-                break;
-            case arrow::Type::INT16:
-                int16_arr = static_cast<const arrow::Int16Array*>(arr.get());
-                kind = Kind::Int16;
-                break;
-            case arrow::Type::INT8:
-                int8_arr = static_cast<const arrow::Int8Array*>(arr.get());
-                kind = Kind::Int8;
-                break;
-            case arrow::Type::UINT64:
-                uint64_arr = static_cast<const arrow::UInt64Array*>(arr.get());
-                kind = Kind::UInt64;
-                break;
-            case arrow::Type::UINT32:
-                uint32_arr = static_cast<const arrow::UInt32Array*>(arr.get());
-                kind = Kind::UInt32;
-                break;
-            case arrow::Type::UINT16:
-                uint16_arr = static_cast<const arrow::UInt16Array*>(arr.get());
-                kind = Kind::UInt16;
-                break;
-            case arrow::Type::UINT8:
-                uint8_arr = static_cast<const arrow::UInt8Array*>(arr.get());
-                kind = Kind::UInt8;
-                break;
-            case arrow::Type::STRING:
-                string_arr = static_cast<const arrow::StringArray*>(arr.get());
-                kind = Kind::String;
-                break;
-            case arrow::Type::LARGE_STRING:
-                large_string_arr = static_cast<const arrow::LargeStringArray*>(arr.get());
-                kind = Kind::LargeString;
-                break;
-            default:
-                fallback = arr;
-                kind = Kind::Fallback;
-                break;
-        }
     }
 
     bool is_valid(int64_t i) const {
-        if (kind == Kind::Invalid) return false;
-        return !null_bitmap || arrow::bit_util::GetBit(null_bitmap, offset + i);
+        return arr && (!null_bitmap || arrow::bit_util::GetBit(null_bitmap, offset + i));
+    }
+};
+
+/// Numbers of one array: integer and floating-point arrays directly, text
+/// parsed (a cell that is not a complete number throws), any other type
+/// through the text of its scalar.
+struct NumericArrayView : ArrayView {
+    using ArrayView::ArrayView;
+
+    /// The number of valid cell `i`; false when it is not a number.
+    bool parse(int64_t i, double& v) const {
+        if (visit_number_array(type, *arr, [&](const auto& a) { v = static_cast<double>(a.Value(i)); })) {
+            return true;
+        }
+        if (is_text_type(type)) {
+            const auto text = bytes_cell(*arr, i);
+            return arrow::internal::ParseValue<arrow::DoubleType>(text.data(), text.size(), &v);
+        }
+        try {
+            v = std::stod(scalar_text(*arr, i));
+            return true;
+        } catch (const std::exception&) {
+            return false;
+        }
     }
 
     double value(int64_t i) const {
-        if (!is_valid(i)) return std::numeric_limits<double>::quiet_NaN();
-        switch (kind) {
-            case Kind::Double: return double_arr->Value(i);
-            case Kind::Float: return static_cast<double>(float_arr->Value(i));
-            case Kind::Int64: return static_cast<double>(int64_arr->Value(i));
-            case Kind::Int32: return static_cast<double>(int32_arr->Value(i));
-            case Kind::Int16: return static_cast<double>(int16_arr->Value(i));
-            case Kind::Int8: return static_cast<double>(int8_arr->Value(i));
-            case Kind::UInt64: return static_cast<double>(uint64_arr->Value(i));
-            case Kind::UInt32: return static_cast<double>(uint32_arr->Value(i));
-            case Kind::UInt16: return static_cast<double>(uint16_arr->Value(i));
-            case Kind::UInt8: return static_cast<double>(uint8_arr->Value(i));
-            case Kind::String:
-            case Kind::LargeString: {
-                const auto text = kind == Kind::String ? string_arr->GetView(i) : large_string_arr->GetView(i);
-                double v;
-                if (!arrow::internal::ParseValue<arrow::DoubleType>(text.data(), text.size(), &v)) {
-                    throw std::invalid_argument("not a number");
-                }
-                return v;
-            }
-            case Kind::Fallback: {
-                auto scalar = arrow_unwrap(fallback->GetScalar(i));
-                return std::stod(scalar->ToString());
-            }
-            case Kind::Invalid: break; // GCOVR_EXCL_LINE: unreachable
-        }
-        return std::numeric_limits<double>::quiet_NaN(); // GCOVR_EXCL_LINE: unreachable
+        double v = std::numeric_limits<double>::quiet_NaN();
+        if (is_valid(i) && !parse(i, v)) throw std::invalid_argument("not a number");
+        return v;
+    }
+
+    /// The value, or NaN when the cell is null or not a number.
+    double value_or_nan(int64_t i) const {
+        double v = 0.0;
+        return is_valid(i) && parse(i, v) ? v : std::numeric_limits<double>::quiet_NaN();
     }
 
     int64_t int64_value(int64_t i) const {
         if (!is_valid(i)) return -1;
-        switch (kind) {
-            case Kind::Int64: return int64_arr->Value(i);
-            case Kind::Int32: return static_cast<int64_t>(int32_arr->Value(i));
-            case Kind::Int16: return static_cast<int64_t>(int16_arr->Value(i));
-            case Kind::Int8: return static_cast<int64_t>(int8_arr->Value(i));
-            case Kind::UInt64: return static_cast<int64_t>(uint64_arr->Value(i));
-            case Kind::UInt32: return static_cast<int64_t>(uint32_arr->Value(i));
-            case Kind::UInt16: return static_cast<int64_t>(uint16_arr->Value(i));
-            case Kind::UInt8: return static_cast<int64_t>(uint8_arr->Value(i));
-            case Kind::Double: return static_cast<int64_t>(std::llround(double_arr->Value(i)));
-            case Kind::Float: return static_cast<int64_t>(std::llround(float_arr->Value(i)));
-            case Kind::String: return text_int64_value(std::string(string_arr->GetView(i)));
-            case Kind::LargeString: return text_int64_value(std::string(large_string_arr->GetView(i)));
-            case Kind::Fallback: {
-                auto scalar = arrow_unwrap(fallback->GetScalar(i));
-                return text_int64_value(scalar->ToString());
-            }
-            case Kind::Invalid: break; // GCOVR_EXCL_LINE: unreachable
+        int64_t v = 0;
+        if (visit_number_array(type, *arr, [&](const auto& a) {
+                const auto x = a.Value(i);
+                if constexpr (std::is_floating_point_v<decltype(x)>) v = std::llround(x);
+                else v = static_cast<int64_t>(x);
+            })) {
+            return v;
         }
-        return -1; // GCOVR_EXCL_LINE: unreachable
+        return is_text_type(type) ? text_int64_value(bytes_cell(*arr, i))
+                                  : text_int64_value(scalar_text(*arr, i));
     }
 };
 
-struct StringArrayView {
-    enum class Kind {
-        Invalid,
-        String,
-        LargeString,
-        DictionaryString,
-        DictionaryLargeString,
-        Fallback
-    };
-
-    const uint8_t* null_bitmap = nullptr;
-    int64_t offset = 0;
-    Kind kind = Kind::Invalid;
-    const arrow::StringArray* string_arr = nullptr;
-    const arrow::LargeStringArray* large_string_arr = nullptr;
+/// Text of one array: string and binary arrays directly, dictionaries with
+/// string or binary values by index, integers in decimal, any other type
+/// through the text of its scalar.
+struct StringArrayView : ArrayView {
+    const arrow::Array* dictionary = nullptr;  ///< values of a text dictionary
     NumericArrayView dict_indices;
-    // Binary base classes, so binary dictionary values decode as text too.
-    const arrow::BinaryArray* dict_string_arr = nullptr;
-    const arrow::LargeBinaryArray* dict_large_string_arr = nullptr;
-    std::shared_ptr<arrow::Array> fallback;
 
     StringArrayView() = default;
-    explicit StringArrayView(const std::shared_ptr<arrow::Array>& arr) { reset(arr); }
-
-    void reset(const std::shared_ptr<arrow::Array>& arr) {
-        null_bitmap = nullptr;
-        offset = 0;
-        kind = Kind::Invalid;
-        string_arr = nullptr;
-        large_string_arr = nullptr;
-        dict_indices = NumericArrayView();
-        dict_string_arr = nullptr;
-        dict_large_string_arr = nullptr;
-        fallback.reset();
-
-        if (!arr) return;
-
-        null_bitmap = arr->null_bitmap_data();
-        offset = arr->offset();
-        switch (arr->type_id()) {
-            case arrow::Type::STRING:
-                string_arr = static_cast<const arrow::StringArray*>(arr.get());
-                kind = Kind::String;
-                break;
-            case arrow::Type::LARGE_STRING:
-                large_string_arr = static_cast<const arrow::LargeStringArray*>(arr.get());
-                kind = Kind::LargeString;
-                break;
-            case arrow::Type::DICTIONARY: {
-                auto dict_arr = static_cast<const arrow::DictionaryArray*>(arr.get());
-                dict_indices.reset(dict_arr->indices());
-                auto dict = dict_arr->dictionary();
-                if (dict->type_id() == arrow::Type::STRING ||
-                        dict->type_id() == arrow::Type::BINARY) {
-                    dict_string_arr = static_cast<const arrow::BinaryArray*>(dict.get());
-                    kind = Kind::DictionaryString;
-                } else if (dict->type_id() == arrow::Type::LARGE_STRING || // GCOVR_EXCL_LINE: parquet yields only string/binary dictionaries
-                        dict->type_id() == arrow::Type::LARGE_BINARY) { // GCOVR_EXCL_LINE: parquet yields only string/binary dictionaries
-                    dict_large_string_arr = static_cast<const arrow::LargeBinaryArray*>(dict.get()); // GCOVR_EXCL_LINE: parquet yields only string/binary dictionaries
-                    kind = Kind::DictionaryLargeString; // GCOVR_EXCL_LINE: parquet yields only string/binary dictionaries
-                } else {
-                    fallback = arr; // GCOVR_EXCL_LINE: parquet yields only string/binary dictionaries
-                    kind = Kind::Fallback; // GCOVR_EXCL_LINE: parquet yields only string/binary dictionaries
-                }
-                break;
-            }
-            default:
-                fallback = arr;
-                kind = Kind::Fallback;
-                break;
-        }
+    explicit StringArrayView(const std::shared_ptr<arrow::Array>& a) : ArrayView(a) {
+        if (type != arrow::Type::DICTIONARY) return;
+        const auto& dict_arr = static_cast<const arrow::DictionaryArray&>(*arr);
+        if (!is_bytes_type(dict_arr.dictionary()->type_id())) return;
+        dictionary = dict_arr.dictionary().get();
+        dict_indices = NumericArrayView(dict_arr.indices());
     }
 
-    bool is_valid(int64_t i) const {
-        if (kind == Kind::Invalid) return false;
-        return !null_bitmap || arrow::bit_util::GetBit(null_bitmap, offset + i);
-    }
-
-    bool is_dictionary() const {
-        return kind == Kind::DictionaryString || kind == Kind::DictionaryLargeString;
-    }
-
-    int64_t dictionary_length() const {
-        if (kind == Kind::DictionaryString && dict_string_arr) return dict_string_arr->length();
-        if (kind == Kind::DictionaryLargeString && dict_large_string_arr) return dict_large_string_arr->length(); // GCOVR_EXCL_LINE: parquet yields only string/binary dictionaries
-        return 0; // GCOVR_EXCL_LINE: unreachable
-    }
+    bool is_dictionary() const { return dictionary != nullptr; }
+    int64_t dictionary_length() const { return dictionary->length(); }
 
     int64_t dictionary_index(int64_t i) const {
         if (!is_dictionary() || !is_valid(i)) return -1;
@@ -662,34 +366,21 @@ struct StringArrayView {
     }
 
     std::string dictionary_value(int64_t dict_idx) const {
-        if (dict_idx < 0) return "";
-        if (kind == Kind::DictionaryString && dict_string_arr) {
-            return std::string(dict_string_arr->GetView(dict_idx));
-        }
-        if (kind == Kind::DictionaryLargeString && dict_large_string_arr) { // GCOVR_EXCL_LINE: parquet yields only string/binary dictionaries
-            return std::string(dict_large_string_arr->GetView(dict_idx)); // GCOVR_EXCL_LINE: parquet yields only string/binary dictionaries
-        }
-        return ""; // GCOVR_EXCL_LINE: unreachable
+        return dict_idx < 0 ? "" : std::string(bytes_cell(*dictionary, dict_idx));
     }
 
     std::string value(int64_t i) const {
         if (!is_valid(i)) return "";
-        switch (kind) {
-            case Kind::String:
-                return std::string(string_arr->GetView(i));
-            case Kind::LargeString:
-                return std::string(large_string_arr->GetView(i));
-            case Kind::DictionaryString:
-            case Kind::DictionaryLargeString:
-                return dictionary_value(dictionary_index(i));
-            case Kind::Fallback: {
-                auto scalar = arrow_unwrap(fallback->GetScalar(i));
-                return scalar->ToString();
-            }
-            case Kind::Invalid: // GCOVR_EXCL_LINE: unreachable
-                break; // GCOVR_EXCL_LINE: unreachable
+        if (is_bytes_type(type)) return std::string(bytes_cell(*arr, i));
+        if (is_dictionary()) return dictionary_value(dictionary_index(i));
+        std::string text;
+        if (arrow::is_integer(type) &&
+                visit_number_array(type, *arr, [&](const auto& a) {
+                    if constexpr (std::is_integral_v<decltype(a.Value(i))>) text = std::to_string(a.Value(i));
+                })) {
+            return text;
         }
-        return ""; // GCOVR_EXCL_LINE: unreachable
+        return scalar_text(*arr, i);
     }
 };
 
@@ -791,38 +482,30 @@ private:
     std::vector<ProblemRecord> problems_;
 };
 
-/// Inspect one numeric value. Sets `kind` and returns true when invalid.
-bool numeric_problem(const NumericArrayView& v, int64_t i, ProblemKind& kind) {
+/// CSV null markers ("", "NA", "null", ...), the strings Arrow's CSV reader
+/// turns into nulls. Text values are judged by them in Parquet too, so both
+/// formats agree on what is null.
+bool is_text_null_marker(std::string_view text) {
+    static const std::vector<std::string> values = arrow::csv::ConvertOptions::Defaults().null_values;
+    static const std::unordered_set<std::string_view> markers(values.begin(), values.end());
+    return markers.count(text) > 0;
+}
+
+/// Inspect one numeric value, parsing it once: `value` receives it (NaN when
+/// it is not a number). Sets `kind` and returns true when the value is null
+/// (or a null spelling), unparsable or non-finite.
+bool numeric_problem(const NumericArrayView& v, int64_t i, ProblemKind& kind, double& value) {
+    value = std::numeric_limits<double>::quiet_NaN();
     if (!v.is_valid(i)) {
         kind = ProblemKind::Null;
         return true;
     }
-    double value = 0.0;
-    try {
-        value = v.value(i);
-    } catch (...) {
-        kind = ProblemKind::Unparsable;
-        return true;
-    }
-    if (!std::isfinite(value)) {
-        kind = ProblemKind::NonFinite;
-        return true;
-    }
-    return false;
-}
-
-/// CSV null markers ("", "NA", "null", ...), the strings Arrow's CSV reader
-/// turns into nulls. Text values of the automatically read optional columns
-/// are judged by them in Parquet too, so both formats agree on what is null.
-const std::vector<std::string>& text_null_markers() {
-    static const std::vector<std::string> markers =
-        arrow::csv::ConvertOptions::Defaults().null_values;
-    return markers;
-}
-
-bool is_text_null_marker(const std::string& text) {
-    const auto& markers = text_null_markers();
-    return std::find(markers.begin(), markers.end(), text) != markers.end();
+    const bool parsed = v.parse(i, value);
+    if (parsed && std::isfinite(value)) return false;
+    if (!parsed) value = std::numeric_limits<double>::quiet_NaN();
+    if (is_text_type(v.type) && is_text_null_marker(bytes_cell(*v.arr, i))) kind = ProblemKind::Null;
+    else kind = parsed ? ProblemKind::NonFinite : ProblemKind::Unparsable;
+    return true;
 }
 
 /// A number must parse completely: "12ab" is text, not 12.
@@ -864,9 +547,9 @@ bool string_problem(const StringArrayView& v, int64_t i, ProblemKind& kind) {
         kind = ProblemKind::Null;
         return true;
     }
-    if (v.kind == StringArrayView::Kind::Fallback && v.fallback &&
-        (arrow::is_integer(v.fallback->type_id()) || arrow::is_floating(v.fallback->type_id()) ||
-         v.fallback->type_id() == arrow::Type::BOOL)) return false;
+    if (arrow::is_integer(v.type) || arrow::is_floating(v.type) || v.type == arrow::Type::BOOL) {
+        return false;
+    }
     if (v.value(i).empty()) {
         kind = ProblemKind::Empty;
         return true;
@@ -944,7 +627,9 @@ bool matches_any_gene_pattern(const std::string& gene, const std::vector<std::re
     return false;
 }
 
-struct Pass1Summary {
+/// First pass over a Parquet input: the validation result, the kept genes and
+/// rows, and which optional columns are numbers.
+struct ParquetSurvey {
     std::vector<std::string> gene_names;
     std::unordered_map<std::string, int> gene_id_map;
     int64_t kept_rows = 0;
@@ -961,20 +646,6 @@ struct Pass1Summary {
     } optional;
 };
 
-struct ParquetScanPlan {
-    int x = -1;
-    int y = -1;
-    int z = -1;
-    int gene = -1;
-    int qv = -1;
-    int transcript_id = -1;
-    int prior = -1;
-    int prior_fov = -1;
-    int confidence = -1;
-    int cluster = -1;
-    int nuclei_probs = -1;
-};
-
 /// A numeric column of that name. `transcript_id` is a molecule id only when
 /// its values are numbers: MERSCOPE uses the name for the gene's transcript
 /// (e.g. ENST...).
@@ -984,12 +655,9 @@ bool has_numeric_column(const std::shared_ptr<arrow::Schema>& schema, const std:
     return arrow::is_integer(field->type()->id()) || arrow::is_floating(field->type()->id());
 }
 
-/// `[molecules] coordinate_scale` (config only): input units to
-/// micrometres, x and y only.
-void scale_coordinates(std::vector<double>& x, std::vector<double>& y, double scale) {
-    if (scale == 1.0) return;
-    for (auto& v : x) v *= scale;
-    for (auto& v : y) v *= scale;
+/// A z column with a single value carries no depth: the data are 2D.
+void drop_constant_z(std::vector<double>& z) {
+    if (std::adjacent_find(z.begin(), z.end(), std::not_equal_to<>()) == z.end()) z.clear();
 }
 
 /// Prior label of a cell id that is unique only within its field of view
@@ -1023,287 +691,182 @@ bool row_passes_static_filters(
     return true;
 }
 
-ParquetScanPlan make_parquet_scan_plan(
-    const std::shared_ptr<arrow::Schema>& schema,
-    const MoleculeInputOptions& opts,
-    const std::string& prior_column_name,
-    const std::string& prior_fov_column = ""
-) {
-    ParquetScanPlan plan;
-    plan.x = find_column_index(schema, opts.x_col);
-    plan.y = find_column_index(schema, opts.y_col);
-    plan.gene = find_column_index(schema, opts.gene_col);
-    if (!opts.force_2d && has_column(schema, opts.z_col)) {
-        plan.z = find_column_index(schema, opts.z_col);
-    }
-    if (opts.min_qv >= 0.0 && has_column(schema, opts.qv_col)) {
-        plan.qv = find_column_index(schema, opts.qv_col);
-    }
-    if (has_column(schema, "transcript_id")) plan.transcript_id = find_column_index(schema, "transcript_id");
-    if (!prior_column_name.empty()) {
-        plan.prior = find_column_index(schema, prior_column_name);
-        if (!prior_fov_column.empty()) plan.prior_fov = find_column_index(schema, prior_fov_column);
-    }
-    if (has_column(schema, "confidence")) plan.confidence = find_column_index(schema, "confidence");
-    if (has_column(schema, "cluster")) plan.cluster = find_column_index(schema, "cluster");
-    if (has_column(schema, "nuclei_probs")) {
-        plan.nuclei_probs = find_column_index(schema, "nuclei_probs");
-    }
-    return plan;
-}
+/// The input columns of a reader.
+enum Role { kX, kY, kZ, kGene, kQv, kPrior, kPriorFov, kTranscriptId, kConfidence, kCluster, kNucleiProbs, kRoles };
 
-std::vector<int> all_row_groups(const std::shared_ptr<parquet::arrow::FileReader>& reader) {
-    std::vector<int> groups(reader->num_row_groups());
-    std::iota(groups.begin(), groups.end(), 0);
-    return groups;
-}
+/// The columns a reader decodes, by role (an empty name is not decoded).
+/// Batches are looked up by name, so the decoded order does not matter.
+struct Projection {
+    std::array<std::string, kRoles> names;
 
-/// Validate one Parquet row. Returns true when the row is hard-invalid and must
-/// be dropped; soft problems (prior, confidence) are recorded but kept.
-bool validate_parquet_row(
-    InputValidator& validator,
-    const NumericArrayView& x,
-    const NumericArrayView& y,
-    const NumericArrayView& z,
-    const NumericArrayView& qv,
-    const NumericArrayView& confidence,
-    const StringArrayView& gene,
-    const StringArrayView& prior,
-    bool has_z,
-    bool validate_qv,
-    bool has_confidence,
-    bool has_prior,
-    const std::string& prior_name,
-    int64_t i,
-    int64_t row
-) {
-    ProblemKind kind;
-    bool hard = false;
-    if (numeric_problem(x, i, kind)) { validator.record("x", kind, row); hard = true; }
-    if (numeric_problem(y, i, kind)) { validator.record("y", kind, row); hard = true; }
-    if (has_z && numeric_problem(z, i, kind)) { validator.record("z", kind, row); hard = true; }
-    if (validate_qv && numeric_problem(qv, i, kind)) { validator.record("qv", kind, row); hard = true; }
-    if (string_problem(gene, i, kind)) { validator.record("gene", kind, row); hard = true; }
-    if (has_confidence && numeric_problem(confidence, i, kind)) {
-        validator.record("confidence", kind, row);
+    /// Decode `name` as `role`. A required column that is absent throws; an
+    /// optional one is skipped.
+    void add(Role role, const std::shared_ptr<arrow::Schema>& schema, const std::string& name,
+             bool optional = false) {
+        if (optional ? has_column(schema, name) : find_column_index(schema, name) >= 0) names[role] = name;
     }
-    if (has_prior && string_problem(prior, i, kind)) {
-        validator.record(prior_name, kind, row);
+    bool has(Role role) const { return !names[role].empty(); }
+    std::shared_ptr<arrow::Array> column(const arrow::RecordBatch& batch, Role role) const {
+        return has(role) ? batch.GetColumnByName(names[role]) : nullptr;
     }
-    if (hard) ++validator.bad_rows;
-    return hard;
-}
 
-enum class CsvColumnRole { HardNumeric, SoftNumeric, Gene, SoftPrior };
-
-struct CsvColumnSpec {
-    std::string name;
-    CsvColumnRole role;
+    /// Every row group of a Parquet file, decoding the projected columns.
+    std::unique_ptr<arrow::RecordBatchReader> read(parquet::arrow::FileReader& reader,
+                                                   const std::shared_ptr<arrow::Schema>& schema) const {
+        std::vector<int> groups(reader.num_row_groups());
+        std::iota(groups.begin(), groups.end(), 0);
+        std::vector<int> columns;
+        for (const auto& name : names) {
+            if (name.empty()) continue;
+            const int idx = find_column_index(schema, name);
+            if (std::find(columns.begin(), columns.end(), idx) == columns.end()) columns.push_back(idx);
+        }
+        return arrow_unwrap(reader.GetRecordBatchReader(groups, columns));
+    }
 };
 
-/// Validate CSV/Arrow table columns. Marks hard-invalid rows in `bad`.
-void validate_csv_columns(
-    const std::shared_ptr<arrow::Table>& table,
-    const std::vector<CsvColumnSpec>& specs,
-    InputValidator& validator,
-    std::vector<uint8_t>& bad
-) {
-    const int64_t total = table->num_rows();
-    static const auto null_values = arrow::csv::ConvertOptions::Defaults().null_values;
-    const int64_t row_base = validator.total_rows;
-    validator.total_rows += total;
-    bad.assign(static_cast<size_t>(total), 0);
-
-    for (const auto& spec : specs) {
-        const int idx = find_column_index(table, spec.name);
-        auto chunked = table->column(idx);
-        int64_t offset = 0;
-        for (int c = 0; c < chunked->num_chunks(); ++c) {
-            auto chunk = chunked->chunk(c);
-            const int64_t len = chunk->length();
-            NumericArrayView num_view(chunk);
-            StringArrayView str_view(chunk);
-            for (int64_t i = 0; i < len; ++i) {
-                const int64_t row = row_base + offset + i + 1;
-                ProblemKind kind;
-                if (spec.role == CsvColumnRole::HardNumeric ||
-                        spec.role == CsvColumnRole::SoftNumeric) {
-                    bool null_text = false;
-                    if (chunk->type_id() == arrow::Type::STRING) {
-                        const auto text = str_view.value(i);
-                        null_text = std::find(null_values.begin(), null_values.end(), text) != null_values.end();
-                    }
-                    if (null_text || numeric_problem(num_view, i, kind)) {
-                        if (null_text) kind = ProblemKind::Null;
-                        validator.record(spec.name, kind, row);
-                        if (spec.role == CsvColumnRole::HardNumeric) bad[offset + i] = 1;
-                    }
-                } else if (spec.role == CsvColumnRole::Gene) {
-                    if (string_problem(str_view, i, kind)) {
-                        validator.record(spec.name, kind, row);
-                        bad[offset + i] = 1;
-                    }
-                } else {  // SoftPrior
-                    if (string_problem(str_view, i, kind)) {
-                        validator.record(spec.name, kind, row);
-                    }
-                }
-            }
-            offset += len;
-        }
+/// x, y and the gene; z and qv when present and used; the prior column (and
+/// its FOV column) when named. `optional_prior` skips an absent prior column.
+Projection molecule_projection(const std::shared_ptr<arrow::Schema>& schema, const MoleculeInputOptions& opts,
+                               const std::string& prior_column, const std::string& prior_fov_column = "",
+                               bool optional_prior = false) {
+    Projection p;
+    p.add(kX, schema, opts.x_col);
+    p.add(kY, schema, opts.y_col);
+    p.add(kGene, schema, opts.gene_col);
+    if (!opts.force_2d) p.add(kZ, schema, opts.z_col, true);
+    if (opts.min_qv >= 0.0) p.add(kQv, schema, opts.qv_col, true);
+    if (!prior_column.empty()) {
+        p.add(kPrior, schema, prior_column, optional_prior);
+        if (!prior_fov_column.empty()) p.add(kPriorFov, schema, prior_fov_column, optional_prior);
     }
-    validator.bad_rows += static_cast<int64_t>(std::count(bad.begin(), bad.end(), uint8_t{1}));
+    return p;
 }
 
-Pass1Summary scan_parquet_pass1(
+/// The validated columns of one batch: x, y and the gene always; z, qv,
+/// confidence and the prior only when present (an absent view is skipped).
+struct RowViews {
+    NumericArrayView x, y, z, qv, confidence;
+    StringArrayView gene, prior;
+
+    RowViews() = default;
+    /// Views of the projected columns (confidence only when `with_confidence`).
+    RowViews(const arrow::RecordBatch& batch, const Projection& p, bool with_confidence)
+        : x(p.column(batch, kX)), y(p.column(batch, kY)), z(p.column(batch, kZ)), qv(p.column(batch, kQv)),
+          confidence(with_confidence ? p.column(batch, kConfidence) : nullptr),
+          gene(p.column(batch, kGene)), prior(p.column(batch, kPrior)) {}
+};
+
+/// The numbers of one row: x and y (`[molecules] coordinate_scale`) and z
+/// (`z_coordinate_scale`) in micrometres, z and qv 0 when absent, an invalid
+/// confidence NaN.
+struct RowValues {
+    double x = 0, y = 0, z = 0, qv = 0, confidence = 0;
+};
+
+/// Validate row `i` (data row `row`) and apply the static filters. Problems
+/// are recorded under the column names; a hard one (x, y, z, qv, gene) counts
+/// the row as bad, soft ones (confidence, prior) keep it. Returns true when
+/// the row is kept, with its numbers in `v`.
+bool read_row(InputValidator& validator, const RowViews& views, const MoleculeInputOptions& opts,
+              const std::string& prior_name, int64_t i, int64_t row, RowValues& v) {
+    ProblemKind kind;
+    bool hard = false;
+    auto number = [&](const NumericArrayView& view, const std::string& name, bool is_hard, double& value) {
+        if (view.arr && numeric_problem(view, i, kind, value)) {
+            validator.record(name, kind, row);
+            hard = hard || is_hard;
+        }
+    };
+    number(views.x, opts.x_col, true, v.x);
+    number(views.y, opts.y_col, true, v.y);
+    number(views.z, opts.z_col, true, v.z);
+    number(views.qv, opts.qv_col, true, v.qv);
+    if (string_problem(views.gene, i, kind)) {
+        validator.record(opts.gene_col, kind, row);
+        hard = true;
+    }
+    number(views.confidence, "confidence", false, v.confidence);
+    if (views.prior.arr && string_problem(views.prior, i, kind)) validator.record(prior_name, kind, row);
+    if (hard) {
+        ++validator.bad_rows;
+        return false;
+    }
+    v.x *= opts.coordinate_scale;
+    v.y *= opts.coordinate_scale;
+    v.z *= opts.z_coordinate_scale;
+    return row_passes_static_filters(v.x, v.y, views.z.arr != nullptr, v.z,
+                                     views.qv.arr != nullptr, v.qv, opts);
+}
+
+ParquetSurvey survey_parquet(
     const std::string& path,
     const MoleculeInputOptions& opts,
     const std::string& prior_column_name,
     bool load_prior_column
 ) {
-    auto reader = open_parquet_reader(path);
+    auto reader = open_parquet_reader(path, {opts.gene_col, prior_column_name});
     auto schema = get_parquet_schema(reader);
-    auto plan = make_parquet_scan_plan(schema, opts, load_prior_column ? prior_column_name : "");
-
-    const bool validate_qv = plan.qv >= 0 && opts.min_qv >= 0.0;
-    const bool scale_xy = opts.coordinate_scale != 1.0;
-    const bool has_prior = plan.prior >= 0;
-    const bool has_confidence = plan.confidence >= 0;
+    Projection p = molecule_projection(schema, opts, load_prior_column ? prior_column_name : "");
+    p.add(kConfidence, schema, "confidence", true);  // decoded anyway for its validation
 
     // The optional columns are all-or-nothing: one text value makes the loader
     // ignore the whole column. Numeric-typed columns are numbers by
     // construction; only text-typed ones need their values checked, over every
     // row (including rows outside the crop or dropped by filters), so a crop
-    // never changes whether a column is used. Confidence is decoded anyway for
-    // its validation.
-    Pass1Summary::OptionalColumns optional;
-    optional.transcript_id = plan.transcript_id >= 0;
-    optional.confidence = has_confidence;
-    optional.cluster = plan.cluster >= 0;
-    optional.nuclei_probs = plan.nuclei_probs >= 0;
-    auto needs_text_scan = [&](const char* name, int idx) {
-        return idx >= 0 && !has_numeric_column(schema, name);
+    // never changes whether a column is used.
+    auto text_column = [&](const char* name) {
+        return has_column(schema, name) && !has_numeric_column(schema, name);
     };
-    const bool scan_transcript_id = needs_text_scan("transcript_id", plan.transcript_id);
-    const bool scan_confidence = needs_text_scan("confidence", plan.confidence);
-    const bool scan_cluster = needs_text_scan("cluster", plan.cluster);
-    const bool scan_nuclei = needs_text_scan("nuclei_probs", plan.nuclei_probs);
+    if (text_column("transcript_id")) p.add(kTranscriptId, schema, "transcript_id");
+    if (text_column("cluster")) p.add(kCluster, schema, "cluster");
+    if (text_column("nuclei_probs")) p.add(kNucleiProbs, schema, "nuclei_probs");
+    ParquetSurvey::OptionalColumns optional;
+    optional.transcript_id = has_column(schema, "transcript_id");
+    optional.confidence = p.has(kConfidence);
+    optional.cluster = has_column(schema, "cluster");
+    optional.nuclei_probs = has_column(schema, "nuclei_probs");
 
-    std::vector<int> projected = {plan.x, plan.y};
-    if (plan.z >= 0) projected.push_back(plan.z);
-    projected.push_back(plan.gene);
-    if (plan.qv >= 0) projected.push_back(plan.qv);
-    if (has_prior) projected.push_back(plan.prior);
-    if (has_confidence) projected.push_back(plan.confidence);
-    if (scan_transcript_id) projected.push_back(plan.transcript_id);
-    if (scan_cluster) projected.push_back(plan.cluster);
-    if (scan_nuclei) projected.push_back(plan.nuclei_probs);
-
-    auto batch_reader = arrow_unwrap(reader->GetRecordBatchReader(all_row_groups(reader), projected));
-
+    auto batch_reader = p.read(*reader, schema);
     std::unordered_map<std::string, int64_t> gene_counts;
-    Pass1Summary summary;
+    ParquetSurvey summary;
     std::shared_ptr<arrow::RecordBatch> batch;
     while (true) {
         ARROW_CHECK_OK(batch_reader->ReadNext(&batch));
         if (!batch) break;
 
-        int col = 0;
-        auto x_arr = batch->column(col++);
-        auto y_arr = batch->column(col++);
-        std::shared_ptr<arrow::Array> z_arr;
-        if (plan.z >= 0) z_arr = batch->column(col++);
-        auto gene_arr = batch->column(col++);
-        std::shared_ptr<arrow::Array> qv_arr;
-        if (plan.qv >= 0) qv_arr = batch->column(col++);
-        std::shared_ptr<arrow::Array> prior_arr;
-        if (has_prior) prior_arr = batch->column(col++);
-        std::shared_ptr<arrow::Array> confidence_arr;
-        if (has_confidence) confidence_arr = batch->column(col++);
-        std::shared_ptr<arrow::Array> transcript_id_arr;
-        if (scan_transcript_id) transcript_id_arr = batch->column(col++);
-        std::shared_ptr<arrow::Array> cluster_arr;
-        if (scan_cluster) cluster_arr = batch->column(col++);
-        std::shared_ptr<arrow::Array> nuclei_probs_arr;
-        if (scan_nuclei) nuclei_probs_arr = batch->column(col++);
-
-        if (scan_transcript_id && optional.transcript_id) {
-            optional.transcript_id = column_is_numeric(transcript_id_arr);
-        }
-        if (scan_confidence && optional.confidence) {
-            optional.confidence = column_is_numeric(confidence_arr);
-        }
-        if (scan_cluster && optional.cluster) {
-            optional.cluster = column_is_numeric(cluster_arr);
-        }
-        if (scan_nuclei && optional.nuclei_probs) {
-            optional.nuclei_probs = column_is_numeric(nuclei_probs_arr);
-        }
+        auto check = [&](bool& numeric, const char* name, Role role) {
+            if (numeric && text_column(name)) numeric = column_is_numeric(p.column(*batch, role));
+        };
+        check(optional.transcript_id, "transcript_id", kTranscriptId);
+        check(optional.confidence, "confidence", kConfidence);
+        check(optional.cluster, "cluster", kCluster);
+        check(optional.nuclei_probs, "nuclei_probs", kNucleiProbs);
         // Once a text confidence column is known to be ignored, its problems are
         // dropped at the end of this pass; do not collect more of them.
-        const bool validate_confidence = has_confidence && optional.confidence;
+        const RowViews views(*batch, p, optional.confidence);
+        const StringArrayView& gene_view = views.gene;
 
-        const bool has_z = plan.z >= 0;
-        const bool has_qv = plan.qv >= 0;
-        NumericArrayView x_view(x_arr);
-        NumericArrayView y_view(y_arr);
-        NumericArrayView z_view(z_arr);
-        NumericArrayView qv_view(qv_arr);
-        NumericArrayView confidence_view(confidence_arr);
-        StringArrayView gene_view(gene_arr);
-        StringArrayView prior_view(prior_arr);
-
-        if (gene_view.is_dictionary()) {
-            std::vector<int64_t> batch_gene_counts(
-                static_cast<size_t>(gene_view.dictionary_length()), 0);
-            for (int64_t i = 0; i < batch->num_rows(); ++i) {
-                const int64_t row = ++summary.validator.total_rows;
-                if (validate_parquet_row(summary.validator, x_view, y_view, z_view, qv_view,
-                                         confidence_view, gene_view, prior_view, has_z,
-                                         validate_qv, validate_confidence, has_prior,
-                                         prior_column_name, i, row)) {
-                    continue;
-                }
-
-                double x = x_view.value(i);
-                double y = y_view.value(i);
-                if (scale_xy) { x *= opts.coordinate_scale; y *= opts.coordinate_scale; }
-                double z = has_z ? z_view.value(i) * opts.z_coordinate_scale : 0.0;
-                double qv = has_qv ? qv_view.value(i) : 0.0;
-                if (!row_passes_static_filters(x, y, has_z, z, has_qv, qv, opts)) continue;
-
-                int64_t dict_idx = gene_view.dictionary_index(i);
+        // Dictionary genes are counted per index and named once per batch.
+        std::vector<int64_t> batch_gene_counts(
+            gene_view.is_dictionary() ? static_cast<size_t>(gene_view.dictionary_length()) : 0, 0);
+        for (int64_t i = 0; i < batch->num_rows(); ++i) {
+            const int64_t row = ++summary.validator.total_rows;
+            RowValues v;
+            if (!read_row(summary.validator, views, opts, prior_column_name, i, row, v)) continue;
+            if (gene_view.is_dictionary()) {
+                const int64_t dict_idx = gene_view.dictionary_index(i);
                 if (dict_idx >= 0 && dict_idx < static_cast<int64_t>(batch_gene_counts.size())) {
                     batch_gene_counts[static_cast<size_t>(dict_idx)]++;
                 }
-            }
-
-            for (size_t dict_idx = 0; dict_idx < batch_gene_counts.size(); ++dict_idx) {
-                int64_t count = batch_gene_counts[dict_idx];
-                if (count == 0) continue;
-                gene_counts[gene_view.dictionary_value(static_cast<int64_t>(dict_idx))] += count;
-            }
-        } else {
-            for (int64_t i = 0; i < batch->num_rows(); ++i) {
-                const int64_t row = ++summary.validator.total_rows;
-                if (validate_parquet_row(summary.validator, x_view, y_view, z_view, qv_view,
-                                         confidence_view, gene_view, prior_view, has_z,
-                                         validate_qv, validate_confidence, has_prior,
-                                         prior_column_name, i, row)) {
-                    continue;
-                }
-
-                double x = x_view.value(i);
-                double y = y_view.value(i);
-                if (scale_xy) { x *= opts.coordinate_scale; y *= opts.coordinate_scale; }
-                double z = has_z ? z_view.value(i) * opts.z_coordinate_scale : 0.0;
-                double qv = has_qv ? qv_view.value(i) : 0.0;
-                if (!row_passes_static_filters(x, y, has_z, z, has_qv, qv, opts)) continue;
-
+            } else {
                 auto gene = gene_view.value(i);
-                if (gene.empty()) continue;
-                gene_counts[gene]++;
+                if (!gene.empty()) gene_counts[gene]++;
             }
+        }
+        for (size_t dict_idx = 0; dict_idx < batch_gene_counts.size(); ++dict_idx) {
+            if (batch_gene_counts[dict_idx] == 0) continue;
+            gene_counts[gene_view.dictionary_value(static_cast<int64_t>(dict_idx))] += batch_gene_counts[dict_idx];
         }
     }
 
@@ -1315,7 +878,7 @@ Pass1Summary scan_parquet_pass1(
         summary.kept_rows += count;
     }
     // A text confidence column is ignored whole, so it is not validated either.
-    if (has_confidence && !optional.confidence) summary.validator.drop_column("confidence");
+    if (p.has(kConfidence) && !optional.confidence) summary.validator.drop_column("confidence");
     summary.optional = optional;
     std::sort(summary.gene_names.begin(), summary.gene_names.end());
     summary.gene_names.erase(std::unique(summary.gene_names.begin(), summary.gene_names.end()),
@@ -1450,111 +1013,32 @@ void compact_molecules(MoleculeData& data,
 } // namespace
 
 void filter_genes_by_count(MoleculeData& data, int min_molecules_per_gene) {
-    if (min_molecules_per_gene <= 1) return; // nothing to filter
-
-    int n_genes = data.n_genes();
-    const std::int64_t n = data.n_molecules();
-
-    // Count molecules per gene
-    std::vector<int> gene_counts(n_genes, 0);
-    for (std::int64_t i = 0; i < n; ++i) {
-        int g = data.gene[i];
-        if (g > 0 && g <= n_genes) gene_counts[g - 1]++;
+    const int n_genes = data.n_genes();
+    std::vector<std::int64_t> counts(static_cast<std::size_t>(n_genes), 0);
+    for (int g : data.gene) {
+        if (g > 0 && g <= n_genes) ++counts[static_cast<std::size_t>(g - 1)];
     }
-
-    // Find genes passing the threshold
-    std::unordered_set<int> passing_genes;
+    // The kept genes by name; new_id maps an old id to its rank (0: dropped).
+    std::vector<int> kept;
     for (int g = 0; g < n_genes; ++g) {
-        if (gene_counts[g] >= min_molecules_per_gene) {
-            passing_genes.insert(g + 1); // 1-based
+        if (min_molecules_per_gene <= 1 || counts[static_cast<std::size_t>(g)] >= min_molecules_per_gene) {
+            kept.push_back(g);
         }
     }
-
-    if (static_cast<int>(passing_genes.size()) == n_genes) return; // all pass
-
-    // Re-encode genes: the names of the kept molecules in order, collected
-    // while compacting in place (no per-molecule index array, in either mode).
-    std::vector<std::string> kept_gene_strings;
-    kept_gene_strings.reserve(static_cast<std::size_t>(n));
-    compact_molecules(data, [&](std::int64_t i) {
-        const int g = data.gene[static_cast<std::size_t>(i)];
-        if (!passing_genes.count(g)) return false;
-        kept_gene_strings.push_back(data.gene_names[static_cast<std::size_t>(g - 1)]);
-        return true;
-    });
-
-    // Clear old gene data and re-encode
-    data.gene.clear();
-    data.gene_names.clear();
-    encode_genes(data, kept_gene_strings);
-}
-
-void filter_genes_by_pattern(MoleculeData& data, const std::vector<std::string>& patterns) {
-    if (patterns.empty()) return;
-
-    int n_genes = data.n_genes();
-    const std::int64_t n = data.n_molecules();
-
-    // Convert wildcard patterns to regexes
-    // Julia uses Regex() directly, where users write "Blank*" meaning "Blank.*"
-    // We support shell-glob style: * -> .*, ? -> .
-    std::vector<std::regex> regexes;
-    regexes.reserve(patterns.size());
-    for (const auto& pat : patterns) {
-        // Escape regex special chars except * and ?
-        std::string re_str;
-        for (char c : pat) {
-            switch (c) {
-                case '*': re_str += ".*"; break;
-                case '?': re_str += "."; break;
-                case '.': re_str += "\\."; break;
-                case '+': re_str += "\\+"; break;
-                case '(': re_str += "\\("; break;
-                case ')': re_str += "\\)"; break;
-                case '[': re_str += "\\["; break;
-                case ']': re_str += "\\]"; break;
-                case '{': re_str += "\\{"; break;
-                case '}': re_str += "\\}"; break;
-                case '^': re_str += "\\^"; break;
-                case '$': re_str += "\\$"; break;
-                case '|': re_str += "\\|"; break;
-                case '\\': re_str += "\\\\"; break;
-                default: re_str += c; break;
-            }
-        }
-        regexes.emplace_back(re_str, std::regex::ECMAScript);
+    std::sort(kept.begin(), kept.end(), [&](int a, int b) { return data.gene_names[a] < data.gene_names[b]; });
+    std::vector<int> new_id(static_cast<std::size_t>(n_genes) + 1, 0);
+    std::vector<std::string> names;
+    names.reserve(kept.size());
+    for (std::size_t rank = 0; rank < kept.size(); ++rank) {
+        new_id[static_cast<std::size_t>(kept[rank]) + 1] = static_cast<int>(rank) + 1;
+        names.push_back(std::move(data.gene_names[static_cast<std::size_t>(kept[rank])]));
     }
-
-    // Find gene names matching any pattern
-    std::unordered_set<int> excluded_genes; // 1-based
-    std::vector<std::string> excluded_names; // GCOVR_EXCL_LINE: gcov artifact
-    for (int g = 0; g < n_genes; ++g) {
-        const auto& name = data.gene_names[g];
-        for (const auto& re : regexes) {
-            if (std::regex_match(name, re)) {
-                excluded_genes.insert(g + 1);
-                excluded_names.push_back(name);
-                break;
-            }
-        }
+    data.gene_names = std::move(names);
+    for (int& g : data.gene) g = g > 0 && g <= n_genes ? new_id[static_cast<std::size_t>(g)] : 0;
+    // Molecules of dropped genes go, and then those without a gene too.
+    if (static_cast<int>(kept.size()) < n_genes) {
+        compact_molecules(data, [&](std::int64_t i) { return data.gene[static_cast<std::size_t>(i)] != 0; });
     }
-
-    if (excluded_genes.empty()) return;
-
-    // Filter molecules in place: keep those NOT matching excluded genes
-    // (see compact_molecules: no per-molecule index array in either mode).
-    std::vector<std::string> kept_gene_strings;
-    kept_gene_strings.reserve(static_cast<std::size_t>(n));
-    compact_molecules(data, [&](std::int64_t i) {
-        const int g = data.gene[static_cast<std::size_t>(i)];
-        if (excluded_genes.count(g)) return false;
-        kept_gene_strings.push_back(data.gene_names[static_cast<std::size_t>(g - 1)]);
-        return true;
-    });
-
-    data.gene.clear();
-    data.gene_names.clear();
-    encode_genes(data, kept_gene_strings);
 }
 
 // ============================================================================
@@ -1563,12 +1047,35 @@ void filter_genes_by_pattern(MoleculeData& data, const std::vector<std::string>&
 
 std::vector<std::string> read_string_column(const std::string& path, const std::string& col_name) {
     auto table = read_table(path);
-    return extract_string_column(table, col_name);
+    std::vector<std::string> values;
+    values.reserve(static_cast<size_t>(table->num_rows()));
+    for (const auto& chunk : table->column(find_column_index(table->schema(), col_name))->chunks()) {
+        StringArrayView view(chunk);
+        for (int64_t i = 0; i < chunk->length(); ++i) values.push_back(view.value(i));
+    }
+    return values;
 }
 
+/// Null and unparsable values become NaN.
 std::vector<double> read_double_column(const std::string& path, const std::string& col_name) {
     auto table = read_table(path);
-    return extract_double_column(table, col_name);
+    std::vector<double> values;
+    values.reserve(static_cast<size_t>(table->num_rows()));
+    for (auto chunk : table->column(find_column_index(table->schema(), col_name))->chunks()) {
+        if (!is_text_type(chunk->type_id()) &&
+                !visit_number_array(chunk->type_id(), *chunk, [](const auto&) {})) {
+            // Dictionaries, booleans, ...: Arrow's cast.
+            auto cast = arrow::compute::Cast(*chunk, arrow::TypeHolder(arrow::float64()));
+            if (!cast.ok()) {
+                throw std::runtime_error("Cannot convert column '" + col_name +
+                                         "' to double: " + cast.status().ToString());
+            }
+            chunk = *cast;
+        }
+        NumericArrayView view(chunk);
+        for (int64_t i = 0; i < chunk->length(); ++i) values.push_back(view.value_or_nan(i));
+    }
+    return values;
 }
 
 namespace {
@@ -1598,19 +1105,15 @@ ColumnKind column_kind(const std::shared_ptr<arrow::DataType>& type) {
 std::vector<TableColumn> peek_table_columns(const std::string& path) {
     const InputFormat fmt = input_format(path);
     std::shared_ptr<arrow::Schema> schema;
-    if ((fmt.extension == "parquet" || fmt.extension == "pq") && !fmt.compressed()) {
+    if (fmt.parquet()) {
         schema = get_parquet_schema(open_parquet_reader(path));
-    } else if (fmt.extension == "csv" || fmt.extension == "tsv") {
+    } else {
         auto read_options = arrow::csv::ReadOptions::Defaults();
         read_options.block_size = 1 << 20;
-        auto stream = arrow_unwrap(arrow::csv::StreamingReader::Make(
-            arrow::io::default_io_context(), open_input_stream(path, fmt.compression),
-            read_options, arrow::csv::ParseOptions::Defaults(),
-            arrow::csv::ConvertOptions::Defaults()));
-        schema = stream->schema();
-    } else {
-        throw std::runtime_error("Unsupported file format: " + path +
-                                 ". Provide a CSV/CSV.gz or Parquet file.");
+        auto probe = arrow_unwrap(probe_csv(path, fmt, read_options,
+                                            arrow::csv::ConvertOptions::Defaults()));
+        schema = probe->schema();
+        drain(*probe);
     }
     std::vector<TableColumn> columns;
     for (const auto& field : schema->fields()) {
@@ -1624,7 +1127,7 @@ bool column_sample_has_fraction(const std::string& path, const std::string& colu
     std::shared_ptr<arrow::RecordBatchReader> stream;
     // Keep the Parquet file reader alive while its batch reader is used.
     std::shared_ptr<parquet::arrow::FileReader> parquet_reader;
-    if (fmt.extension == "parquet" || fmt.extension == "pq") {
+    if (fmt.parquet()) {
         parquet_reader = open_parquet_reader(path);
         const auto schema = get_parquet_schema(parquet_reader);
         if (parquet_reader->num_row_groups() == 0) return false;
@@ -1636,12 +1139,11 @@ bool column_sample_has_fraction(const std::string& path, const std::string& colu
         auto convert = arrow::csv::ConvertOptions::Defaults();
         convert.include_columns = {column};
         convert.column_types[column] = arrow::utf8();
-        stream = arrow_unwrap(arrow::csv::StreamingReader::Make(
-            arrow::io::default_io_context(), open_input_stream(path, fmt.compression), read,
-            arrow::csv::ParseOptions::Defaults(), convert));
+        stream = arrow_unwrap(probe_csv(path, fmt, read, convert));
     }
     std::shared_ptr<arrow::RecordBatch> batch;
     ARROW_CHECK_OK(stream->ReadNext(&batch));
+    if (!fmt.parquet()) drain(*stream);
     if (!batch) return false;
     NumericArrayView view(batch->column(0));
     for (int64_t i = 0; i < batch->num_rows(); ++i) {
@@ -1659,130 +1161,65 @@ bool column_sample_has_fraction(const std::string& path, const std::string& colu
 
 namespace {
 
-/// Projection of a scan: which optional columns to decode.
-struct ScanProjection {
-    int x = -1;
-    int y = -1;
-    int z = -1;
-    int gene = -1;
-    int qv = -1;
-    int prior = -1;
-    int prior_fov = -1;
-    int transcript_id = -1;
-    int confidence = -1;
-    int cluster = -1;
-    int nuclei_probs = -1;
-    std::string prior_unassigned_label = "0";
-};
-
-ScanProjection make_scan_projection(
-    const std::shared_ptr<arrow::Schema>& schema,
-    const MoleculeInputOptions& opts,
-    const ScanColumns& columns
-) {
-    ScanProjection p;
-    p.x = find_column_index(schema, opts.x_col);
-    p.y = find_column_index(schema, opts.y_col);
-    p.gene = find_column_index(schema, opts.gene_col);
-    if (!opts.force_2d && has_column(schema, opts.z_col)) {
-        p.z = find_column_index(schema, opts.z_col);
-    }
-    if (opts.min_qv >= 0.0 && has_column(schema, opts.qv_col)) {
-        p.qv = find_column_index(schema, opts.qv_col);
-    }
-    if (columns.prior && !columns.prior_column.empty()) {
-        p.prior = find_column_index(schema, columns.prior_column);
-        p.prior_unassigned_label = columns.prior_unassigned_label;
-        if (!columns.prior_fov_column.empty()) {
-            p.prior_fov = find_column_index(schema, columns.prior_fov_column);
-        }
-    }
-    if (columns.transcript_id && has_column(schema, "transcript_id")) {
-        p.transcript_id = find_column_index(schema, "transcript_id");
-    }
-    if (columns.confidence && has_column(schema, "confidence")) {
-        p.confidence = find_column_index(schema, "confidence");
-    }
-    if (columns.cluster && has_column(schema, "cluster")) {
-        p.cluster = find_column_index(schema, "cluster");
-    }
-    if (columns.nuclei_probs && has_column(schema, "nuclei_probs")) {
-        p.nuclei_probs = find_column_index(schema, "nuclei_probs");
-    }
+/// The columns of a scan: those of `molecule_projection` and the requested
+/// optional columns that are present. `optional_prior` skips an absent prior
+/// column (a CSV stream lacks the columns the file lacks).
+Projection scan_projection(const std::shared_ptr<arrow::Schema>& schema, const MoleculeInputOptions& opts,
+                           const ScanColumns& columns, bool optional_prior) {
+    const bool prior = columns.prior && !columns.prior_column.empty();
+    Projection p = molecule_projection(schema, opts, prior ? columns.prior_column : "",
+                                       prior ? columns.prior_fov_column : "", optional_prior);
+    if (columns.transcript_id) p.add(kTranscriptId, schema, "transcript_id", true);
+    if (columns.confidence) p.add(kConfidence, schema, "confidence", true);
+    if (columns.cluster) p.add(kCluster, schema, "cluster", true);
+    if (columns.nuclei_probs) p.add(kNucleiProbs, schema, "nuclei_probs", true);
     return p;
 }
 
 /// Emit the rows of one decoded batch through the scanner callback.
-/// `p` holds indices into `batch` (not into the file schema).
 void scan_batch(
-    const std::shared_ptr<arrow::RecordBatch>& batch,
-    const ScanProjection& p,
+    const arrow::RecordBatch& batch,
+    const Projection& p,
     const MoleculeInputOptions& opts,
     const std::function<void(const ScannedRow&)>& callback,
-    std::int64_t first_row
+    std::int64_t first_row,
+    const std::string& prior_unassigned_label
 ) {
-    auto x_arr = batch->column(p.x);
-    auto y_arr = batch->column(p.y);
-    std::shared_ptr<arrow::Array> z_arr;
-    if (p.z >= 0) z_arr = batch->column(p.z);
-    auto gene_arr = batch->column(p.gene);
-    std::shared_ptr<arrow::Array> qv_arr;
-    if (p.qv >= 0) qv_arr = batch->column(p.qv);
-    std::shared_ptr<arrow::Array> prior_arr;
-    if (p.prior >= 0) prior_arr = batch->column(p.prior);
-    std::shared_ptr<arrow::Array> prior_fov_arr;
-    if (p.prior_fov >= 0) prior_fov_arr = batch->column(p.prior_fov);
-    std::shared_ptr<arrow::Array> transcript_id_arr;
-    if (p.transcript_id >= 0) transcript_id_arr = batch->column(p.transcript_id);
-    std::shared_ptr<arrow::Array> confidence_arr;
-    if (p.confidence >= 0) confidence_arr = batch->column(p.confidence);
-    std::shared_ptr<arrow::Array> cluster_arr;
-    if (p.cluster >= 0) cluster_arr = batch->column(p.cluster);
-    std::shared_ptr<arrow::Array> nuclei_probs_arr;
-    if (p.nuclei_probs >= 0) nuclei_probs_arr = batch->column(p.nuclei_probs);
-
-    const bool has_z = p.z >= 0;
-    const bool has_qv = p.qv >= 0;
-    NumericArrayView x_view(x_arr);
-    NumericArrayView y_view(y_arr);
-    NumericArrayView z_view(z_arr);
-    NumericArrayView qv_view(qv_arr);
-    NumericArrayView transcript_id_view(transcript_id_arr);
-    NumericArrayView confidence_view(confidence_arr);
-    NumericArrayView cluster_view(cluster_arr);
-    NumericArrayView nuclei_probs_view(nuclei_probs_arr);
-    StringArrayView gene_view(gene_arr);
-    StringArrayView prior_view(prior_arr);
-    StringArrayView prior_fov_view(prior_fov_arr);
+    const RowViews views(batch, p, true);
+    NumericArrayView transcript_id_view(p.column(batch, kTranscriptId));
+    NumericArrayView cluster_view(p.column(batch, kCluster));
+    NumericArrayView nuclei_probs_view(p.column(batch, kNucleiProbs));
+    StringArrayView prior_fov_view(p.column(batch, kPriorFov));
+    const bool has_z = p.has(kZ);
+    const bool has_qv = p.has(kQv);
 
     const bool scale_xy = opts.coordinate_scale != 1.0;
     ScannedRow row;
     row.has_z = has_z;
     row.has_qv = has_qv;
-    row.has_prior = p.prior >= 0;
-    row.has_transcript_id = p.transcript_id >= 0;
-    row.has_confidence = p.confidence >= 0;
-    row.has_cluster = p.cluster >= 0;
-    row.has_nuclei_probs = p.nuclei_probs >= 0;
-    for (int64_t i = 0; i < batch->num_rows(); ++i) {
+    row.has_prior = p.has(kPrior);
+    row.has_transcript_id = p.has(kTranscriptId);
+    row.has_confidence = p.has(kConfidence);
+    row.has_cluster = p.has(kCluster);
+    row.has_nuclei_probs = p.has(kNucleiProbs);
+    for (int64_t i = 0; i < batch.num_rows(); ++i) {
         const std::int64_t input_row = first_row + i;
-        double x = x_view.value(i);
-        double y = y_view.value(i);
+        double x = views.x.value(i);
+        double y = views.y.value(i);
         if (scale_xy) { x *= opts.coordinate_scale; y *= opts.coordinate_scale; }
-        double z = has_z ? z_view.value(i) * opts.z_coordinate_scale : 0.0;
-        double qv = has_qv ? qv_view.value(i) : 0.0;
+        double z = has_z ? views.z.value(i) * opts.z_coordinate_scale : 0.0;
+        double qv = has_qv ? views.qv.value(i) : 0.0;
         if (!row_passes_static_filters(x, y, has_z, z, has_qv, qv, opts)) continue;
         row.row = input_row;
         row.x = x;
         row.y = y;
         row.z = z;
         row.qv = qv;
-        row.gene = gene_view.value(i);
+        row.gene = views.gene.value(i);
         if (row.has_prior) {
-            row.prior = p.prior_fov >= 0
-                ? fov_prior_label(prior_fov_view.value(i), prior_view.value(i),
-                                  p.prior_unassigned_label)
-                : prior_view.value(i);
+            row.prior = p.has(kPriorFov)
+                ? fov_prior_label(prior_fov_view.value(i), views.prior.value(i), prior_unassigned_label)
+                : views.prior.value(i);
         }
         if (row.has_transcript_id) {
             try {
@@ -1792,7 +1229,7 @@ void scan_batch(
                 row.has_transcript_id = false;
             }
         }
-        if (row.has_confidence) row.confidence = confidence_view.value(i);
+        if (row.has_confidence) row.confidence = views.confidence.value(i);
         if (row.has_cluster) row.cluster = static_cast<int>(std::llround(cluster_view.value(i)));
         if (row.has_nuclei_probs) row.nuclei_probs = nuclei_probs_view.value(i);
         callback(row);
@@ -1806,7 +1243,6 @@ std::shared_ptr<arrow::RecordBatchReader> make_csv_stream(
 ) {
     auto read_options = arrow::csv::ReadOptions::Defaults();
     read_options.block_size = 1 << 23;   // fewer, larger batches
-    auto parse_options = arrow::csv::ParseOptions::Defaults();
 
     // Mandatory columns plus the optional groups of the scan. A column that is
     // absent from the file makes the reader fail, so the attempts fall back to
@@ -1844,37 +1280,30 @@ std::shared_ptr<arrow::RecordBatchReader> make_csv_stream(
     }
     attempts = std::move(unique);
     std::string last_error;
-    const InputCompression compression = input_format(path).compression;
+    const InputFormat fmt = input_format(path);
     for (auto& columns : attempts) {
-        // A new stream per attempt: a failed Make() has already consumed the
-        // header of the previous one.
-        auto input = open_input_stream(path, compression);
+        // The columns and their types are decided on a probe of the first
+        // block; only the stream that is returned reads the file.
         auto convert_options = arrow::csv::ConvertOptions::Defaults();
         convert_options.include_columns = columns;
-        auto maybe = arrow::csv::StreamingReader::Make(
-            arrow::io::default_io_context(), input, read_options, parse_options,
-            convert_options);
-        if (maybe.ok()) {
-            // The stream keeps the types inferred from its first block. The
-            // CosMx WTx export writes integer pixel coordinates that turn into
-            // "1e+05" further down the file, so numeric columns inferred as
-            // integers are read as float64 instead.
-            bool promoted = false;
-            for (const auto& field : (*maybe)->schema()->fields()) {
-                if (field->name() != opts.gene_col && arrow::is_integer(field->type()->id())) {
-                    convert_options.column_types[field->name()] = arrow::float64();
-                    promoted = true;
-                }
-            }
-            if (!promoted) return std::move(*maybe);
-            auto restarted = arrow::csv::StreamingReader::Make(
-                arrow::io::default_io_context(), open_input_stream(path, compression), read_options,
-                parse_options, convert_options);
-            if (restarted.ok()) return std::move(*restarted);
-            last_error = restarted.status().ToString();  // GCOVR_EXCL_LINE: the first Make succeeded
-            continue;  // GCOVR_EXCL_LINE
+        auto probe = probe_csv(path, fmt, read_options, convert_options);
+        if (!probe.ok()) {
+            last_error = probe.status().ToString();
+            continue;
         }
-        last_error = maybe.status().ToString();
+        // The stream keeps the types inferred from its first block. The
+        // CosMx WTx export writes integer pixel coordinates that turn into
+        // "1e+05" further down the file, so numeric columns inferred as
+        // integers are read as float64 instead.
+        for (const auto& field : (*probe)->schema()->fields()) {
+            if (field->name() != opts.gene_col && arrow::is_integer(field->type()->id())) {
+                convert_options.column_types[field->name()] = arrow::float64();
+            }
+        }
+        drain(**probe);
+        return arrow_unwrap(arrow::csv::StreamingReader::Make(
+            arrow::io::default_io_context(), open_input_stream(path, fmt.compression), read_options,
+            fmt.parse_options(), convert_options));
     }
     throw std::runtime_error("Cannot read '" + path + "': " + last_error);
 }
@@ -1903,115 +1332,37 @@ void scan_dataset(
             row_data.has_qv = true;
             row_data.gene = reader.genes()[r.gene];
             row_data.row = row;
-            row_data.has_transcript_id = true;
+            row_data.has_transcript_id = columns.transcript_id;
             row_data.transcript_id = r.transcript_id;
             if (columns.prior) {
                 row_data.has_prior_id = true;
                 row_data.prior_id = r.cell_id;
             }
             callback(row_data);
-        }, columns.prior);
+        }, columns.prior, columns.transcript_id);
         if (rows_out) *rows_out = static_cast<std::int64_t>(reader.n_rows());
         return;
     }
-    const InputFormat fmt = input_format(path);
-    std::int64_t rows = 0;
-
-    if (fmt.compressed() && (fmt.extension == "parquet" || fmt.extension == "pq")) {
-        throw std::runtime_error(
-            "Unsupported file format: " + path +
-            ". Parquet is already compressed internally; pass the .parquet file itself.");
-    }
-    if (fmt.extension == "parquet" || fmt.extension == "pq") {
-        auto reader = open_parquet_reader(path);
-        auto schema = get_parquet_schema(reader);
-        auto file_projection = make_scan_projection(schema, opts, columns);
-
-        // The projected batch contains exactly the requested columns, in this order.
-        std::vector<int> projected = {file_projection.x, file_projection.y};
-        ScanProjection batch_projection;
-        batch_projection.x = 0;
-        batch_projection.y = 1;
-        int next = 2;
-        if (file_projection.z >= 0) {
-            projected.push_back(file_projection.z);
-            batch_projection.z = next++;
-        }
-        projected.push_back(file_projection.gene);
-        batch_projection.gene = next++;
-        if (file_projection.qv >= 0) {
-            projected.push_back(file_projection.qv);
-            batch_projection.qv = next++;
-        }
-        if (file_projection.prior >= 0) {
-            projected.push_back(file_projection.prior);
-            batch_projection.prior = next++;
-        }
-        if (file_projection.prior_fov >= 0) {
-            projected.push_back(file_projection.prior_fov);
-            batch_projection.prior_fov = next++;
-        }
-        if (file_projection.transcript_id >= 0) {
-            projected.push_back(file_projection.transcript_id);
-            batch_projection.transcript_id = next++;
-        }
-        if (file_projection.confidence >= 0) {
-            projected.push_back(file_projection.confidence);
-            batch_projection.confidence = next++;
-        }
-        if (file_projection.cluster >= 0) {
-            projected.push_back(file_projection.cluster);
-            batch_projection.cluster = next++;
-        }
-        if (file_projection.nuclei_probs >= 0) {
-            projected.push_back(file_projection.nuclei_probs);
-            batch_projection.nuclei_probs = next++;
-        }
-        batch_projection.prior_unassigned_label = file_projection.prior_unassigned_label;
-
-        rows = reader->parquet_reader()->metadata()->num_rows();
-        auto batch_reader = arrow_unwrap(reader->GetRecordBatchReader(all_row_groups(reader), projected));
-        std::shared_ptr<arrow::RecordBatch> batch;
-        std::int64_t row_index = 1;
-        while (true) {
-            ARROW_CHECK_OK(batch_reader->ReadNext(&batch));
-            if (!batch) break;
-            scan_batch(batch, batch_projection, opts, callback, row_index);
-            row_index += batch->num_rows();
-        }
-    } else if (fmt.extension == "csv" || fmt.extension == "tsv") {
-        auto stream = make_csv_stream(path, opts, columns);
-        auto schema = stream->schema();
-        ScanProjection projection;
-        projection.x = find_column_index(schema, opts.x_col);
-        projection.y = find_column_index(schema, opts.y_col);
-        projection.gene = find_column_index(schema, opts.gene_col);
-        if (!opts.force_2d) projection.z = schema->GetFieldIndex(opts.z_col);
-        if (opts.min_qv >= 0.0) projection.qv = schema->GetFieldIndex(opts.qv_col);
-        if (columns.prior && !columns.prior_column.empty()) {
-            projection.prior = schema->GetFieldIndex(columns.prior_column);
-            projection.prior_unassigned_label = columns.prior_unassigned_label;
-            if (!columns.prior_fov_column.empty()) {
-                projection.prior_fov = schema->GetFieldIndex(columns.prior_fov_column);
-            }
-        }
-        if (columns.transcript_id) projection.transcript_id = schema->GetFieldIndex("transcript_id");
-        if (columns.confidence) projection.confidence = schema->GetFieldIndex("confidence");
-        if (columns.cluster) projection.cluster = schema->GetFieldIndex("cluster");
-        if (columns.nuclei_probs) projection.nuclei_probs = schema->GetFieldIndex("nuclei_probs");
-
-        std::shared_ptr<arrow::RecordBatch> batch;
-        while (true) {
-            ARROW_CHECK_OK(stream->ReadNext(&batch));
-            if (!batch) break;
-            scan_batch(batch, projection, opts, callback, rows + 1);
-            rows += batch->num_rows();
-        }
+    std::shared_ptr<parquet::arrow::FileReader> parquet_reader;  // alive while its batches are read
+    std::shared_ptr<arrow::RecordBatchReader> stream;
+    Projection p;
+    if (input_format(path).parquet()) {
+        parquet_reader = open_parquet_reader(path, {opts.gene_col, columns.prior_column});
+        auto schema = get_parquet_schema(parquet_reader);
+        p = scan_projection(schema, opts, columns, false);
+        stream = p.read(*parquet_reader, schema);
     } else {
-        throw std::runtime_error("Unsupported file format: ." + fmt.extension +
-                                 ". Provide a CSV/CSV.gz or Parquet file.");
+        stream = make_csv_stream(path, opts, columns);
+        p = scan_projection(stream->schema(), opts, columns, true);
     }
-
+    std::int64_t rows = 0;
+    std::shared_ptr<arrow::RecordBatch> batch;
+    while (true) {
+        ARROW_CHECK_OK(stream->ReadNext(&batch));
+        if (!batch) break;
+        scan_batch(*batch, p, opts, callback, rows + 1, columns.prior_unassigned_label);
+        rows += batch->num_rows();
+    }
     if (rows_out) *rows_out = rows;
 }
 
@@ -2050,46 +1401,6 @@ DatasetSummary summarize_dataset(const std::string& path, const MoleculeInputOpt
 // Main loading function
 // ============================================================================
 
-RawTableData read_tabular_file(const std::string& path, const MoleculeInputOptions& opts) {
-    auto table = read_table(path);
-    RawTableData raw;
-
-    // Extract x, y (required)
-    raw.x = extract_double_column(table, opts.x_col);
-    raw.y = extract_double_column(table, opts.y_col);
-    scale_coordinates(raw.x, raw.y, opts.coordinate_scale);
-
-    // Extract z (optional)
-    if (!opts.force_2d && has_column(table, opts.z_col)) {
-        raw.z = extract_double_column(table, opts.z_col);
-        if (opts.z_coordinate_scale != 1.0) {
-            for (auto& z : raw.z) z *= opts.z_coordinate_scale;
-        }
-        raw.has_z = true;
-
-        // Drop z if only 1 unique value
-        if (!raw.z.empty()) {
-            double z0 = raw.z[0];
-            bool all_same = true;
-            for (size_t i = 1; i < raw.z.size(); ++i) {
-                if (raw.z[i] != z0) { all_same = false; break; }
-            }
-            if (all_same) {
-                raw.z.clear();
-                raw.has_z = false;
-            }
-        }
-    }
-
-    // Extract gene column as strings
-    raw.gene_str = extract_string_column(table, opts.gene_col);
-
-    // Stringify any non-string gene values (handles numeric gene columns)
-    // Already handled in extract_string_column via scalar->ToString()
-
-    return raw;
-}
-
 namespace {
 
 MoleculeData load_atera(const std::string& path, const MoleculeInputOptions& opts,
@@ -2123,7 +1434,7 @@ MoleculeData load_atera(const std::string& path, const MoleculeInputOptions& opt
             r.z * opts.z_coordinate_scale, true, r.qv, opts);
     };
     std::vector<std::int64_t> counts(names.size(), 0);
-    reader.scan([&](const AteraRow& r) { if (passes(r)) ++counts[r.gene]; }, false);
+    reader.scan([&](const AteraRow& r) { if (passes(r)) ++counts[r.gene]; }, false, false);
     MoleculeData data;
     std::uint64_t kept = 0;
     for (std::size_t g = 0; g < names.size(); ++g) {
@@ -2183,8 +1494,7 @@ MoleculeData load_atera(const std::string& path, const MoleculeInputOptions& opt
                      std::count(data.prior_segmentation.begin(), data.prior_segmentation.end(), 0));
         filter_segmentation_labels(data.prior_segmentation, prior.min_molecules_per_segment);
     }
-    if (!data.z.empty() && std::all_of(data.z.begin(), data.z.end(), [&](double z) { return z == data.z.front(); }))
-        data.z.clear();
+    drop_constant_z(data.z);
     return data;
 }
 } // namespace
@@ -2207,131 +1517,77 @@ MoleculeData load_molecules(
     const std::string& prior_column_name = prior_opts.column_name;
 
     const InputFormat fmt = input_format(path);
-    if (fmt.compressed() && (fmt.extension == "parquet" || fmt.extension == "pq")) {
-        throw std::runtime_error(
-            "Unsupported file format: " + path +
-            ". Parquet is already compressed internally; pass the .parquet file itself.");
-    }
-    if (fmt.extension == "parquet" || fmt.extension == "pq") {
-        auto pass1 = scan_parquet_pass1(
+    if (fmt.parquet()) {
+        auto survey = survey_parquet(
             path, opts, load_prior_column ? prior_column_name : "", load_prior_column);
-        handle_input_problems(pass1.validator, opts.ignore_input_errors);
-        check_molecule_limit(static_cast<std::size_t>(pass1.kept_rows));
-        data.gene_names = pass1.gene_names;
+        handle_input_problems(survey.validator, opts.ignore_input_errors);
+        check_molecule_limit(static_cast<std::size_t>(survey.kept_rows));
+        data.gene_names = survey.gene_names;
 
-        auto reader = open_parquet_reader(path);
+        auto reader = open_parquet_reader(path, {opts.gene_col, prior_column_name});
         auto schema = get_parquet_schema(reader);
-        auto plan = make_parquet_scan_plan(schema, opts, load_prior_column ? prior_column_name : "",
+        Projection p = molecule_projection(schema, opts, load_prior_column ? prior_column_name : "",
                                            load_prior_column ? prior_opts.fov_column : "");
-        const bool scale_xy = opts.coordinate_scale != 1.0;
-
         // Optional columns whose values are text in any row are ignored whole,
-        // exactly as if they were absent (pass 1 looked at every row).
-        const auto& optional = pass1.optional;
-        const bool use_transcript_ids = plan.transcript_id >= 0 && optional.transcript_id;
-        const bool use_confidence = plan.confidence >= 0 && optional.confidence;
-        const bool use_cluster = plan.cluster >= 0 && optional.cluster;
-        const bool use_nuclei = plan.nuclei_probs >= 0 && optional.nuclei_probs;
-        if (plan.transcript_id >= 0 && !use_transcript_ids) log_ignored_optional_column("transcript_id");
-        if (plan.confidence >= 0 && !use_confidence) log_ignored_optional_column("confidence");
-        if (plan.cluster >= 0 && !use_cluster) log_ignored_optional_column("cluster");
-        if (plan.nuclei_probs >= 0 && !use_nuclei) log_ignored_optional_column("nuclei_probs");
+        // exactly as if they were absent (the survey looked at every row).
+        auto use = [&](Role role, const char* name, bool numeric) {
+            if (!has_column(schema, name)) return false;
+            if (!numeric) {
+                log_ignored_optional_column(name);
+                return false;
+            }
+            p.add(role, schema, name);
+            return true;
+        };
+        const bool use_transcript_ids = use(kTranscriptId, "transcript_id", survey.optional.transcript_id);
+        const bool use_confidence = use(kConfidence, "confidence", survey.optional.confidence);
+        const bool use_cluster = use(kCluster, "cluster", survey.optional.cluster);
+        const bool use_nuclei = use(kNucleiProbs, "nuclei_probs", survey.optional.nuclei_probs);
+        const bool has_z = p.has(kZ);
+        auto batch_reader = p.read(*reader, schema);
 
-        std::vector<int> projected = {plan.x, plan.y};
-        if (plan.z >= 0) projected.push_back(plan.z);
-        projected.push_back(plan.gene);
-        if (plan.qv >= 0) projected.push_back(plan.qv);
-        if (use_transcript_ids) projected.push_back(plan.transcript_id);
-        if (plan.prior >= 0) projected.push_back(plan.prior);
-        if (plan.prior_fov >= 0) projected.push_back(plan.prior_fov);
-        if (use_confidence) projected.push_back(plan.confidence);
-        if (use_cluster) projected.push_back(plan.cluster);
-        if (use_nuclei) projected.push_back(plan.nuclei_probs);
-
-        auto batch_reader = arrow_unwrap(reader->GetRecordBatchReader(all_row_groups(reader), projected));
-
-        data.x.resize(pass1.kept_rows);
-        data.y.resize(pass1.kept_rows);
-        data.gene.resize(pass1.kept_rows);
-        if (plan.z >= 0) data.z.resize(pass1.kept_rows);
-        if (use_transcript_ids) data.source_transcript_id.resize(pass1.kept_rows);
-        if (use_confidence) data.confidence.resize(pass1.kept_rows);
-        if (use_cluster) data.cluster.resize(pass1.kept_rows);
-        if (use_nuclei) data.nuclei_probs.resize(pass1.kept_rows);
-        if (opts.record_input_rows) data.input_row.resize(pass1.kept_rows);
+        data.x.resize(survey.kept_rows);
+        data.y.resize(survey.kept_rows);
+        data.gene.resize(survey.kept_rows);
+        if (has_z) data.z.resize(survey.kept_rows);
+        if (use_transcript_ids) data.source_transcript_id.resize(survey.kept_rows);
+        if (use_confidence) data.confidence.resize(survey.kept_rows);
+        if (use_cluster) data.cluster.resize(survey.kept_rows);
+        if (use_nuclei) data.nuclei_probs.resize(survey.kept_rows);
+        if (opts.record_input_rows) data.input_row.resize(survey.kept_rows);
 
         std::vector<std::string> prior_raw;
-        if (plan.prior >= 0) prior_raw.resize(pass1.kept_rows);
+        if (p.has(kPrior)) prior_raw.resize(survey.kept_rows);
 
         int64_t out_idx = 0;
         int64_t row_idx = 0;
-        InputValidator pass2_validator;  // discard problems: already reported in pass 1
+        InputValidator skip_validator;  // only decides the skipped rows: the survey reported them
         std::shared_ptr<arrow::RecordBatch> batch;
         while (true) {
             ARROW_CHECK_OK(batch_reader->ReadNext(&batch));
             if (!batch) break;
 
-            int col = 0;
-            auto x_arr = batch->column(col++);
-            auto y_arr = batch->column(col++);
-            std::shared_ptr<arrow::Array> z_arr;
-            if (plan.z >= 0) z_arr = batch->column(col++);
-            auto gene_arr = batch->column(col++);
-            std::shared_ptr<arrow::Array> qv_arr;
-            if (plan.qv >= 0) qv_arr = batch->column(col++);
-            std::shared_ptr<arrow::Array> transcript_id_arr;
-            if (use_transcript_ids) transcript_id_arr = batch->column(col++);
-            std::shared_ptr<arrow::Array> prior_arr;
-            if (plan.prior >= 0) prior_arr = batch->column(col++);
-            std::shared_ptr<arrow::Array> prior_fov_arr;
-            if (plan.prior_fov >= 0) prior_fov_arr = batch->column(col++);
-            std::shared_ptr<arrow::Array> confidence_arr;
-            if (use_confidence) confidence_arr = batch->column(col++);
-            std::shared_ptr<arrow::Array> cluster_arr;
-            if (use_cluster) cluster_arr = batch->column(col++);
-            std::shared_ptr<arrow::Array> nuclei_probs_arr;
-            if (use_nuclei) nuclei_probs_arr = batch->column(col++);
-
-            const bool has_z = plan.z >= 0;
-            const bool has_qv = plan.qv >= 0;
-            const bool validate_qv = has_qv && opts.min_qv >= 0.0;
-            NumericArrayView x_view(x_arr);
-            NumericArrayView y_view(y_arr);
-            NumericArrayView z_view(z_arr);
-            NumericArrayView qv_view(qv_arr);
-            NumericArrayView transcript_id_view(transcript_id_arr);
-            NumericArrayView confidence_view(confidence_arr);
-            NumericArrayView cluster_view(cluster_arr);
-            NumericArrayView nuclei_probs_view(nuclei_probs_arr);
-            StringArrayView gene_view(gene_arr);
-            StringArrayView prior_view(prior_arr);
-            StringArrayView prior_fov_view(prior_fov_arr);
+            const RowViews views(*batch, p, true);
+            const StringArrayView& gene_view = views.gene;
+            NumericArrayView transcript_id_view(p.column(*batch, kTranscriptId));
+            NumericArrayView cluster_view(p.column(*batch, kCluster));
+            NumericArrayView nuclei_probs_view(p.column(*batch, kNucleiProbs));
+            StringArrayView prior_fov_view(p.column(*batch, kPriorFov));
 
             std::vector<int> dict_to_gene_id;
             if (gene_view.is_dictionary()) {
                 dict_to_gene_id.assign(static_cast<size_t>(gene_view.dictionary_length()), 0);
                 for (size_t dict_idx = 0; dict_idx < dict_to_gene_id.size(); ++dict_idx) {
-                    auto it = pass1.gene_id_map.find(
+                    auto it = survey.gene_id_map.find(
                         gene_view.dictionary_value(static_cast<int64_t>(dict_idx)));
-                    if (it != pass1.gene_id_map.end()) dict_to_gene_id[dict_idx] = it->second;
+                    if (it != survey.gene_id_map.end()) dict_to_gene_id[dict_idx] = it->second;
                 }
             }
 
             for (int64_t i = 0; i < batch->num_rows(); ++i) {
                 const int64_t row = ++row_idx;
-                if (validate_parquet_row(pass2_validator, x_view, y_view, z_view, qv_view,
-                                         confidence_view, gene_view, prior_view, has_z,
-                                         validate_qv, use_confidence, plan.prior >= 0,
-                                         prior_column_name, i, row)) {
-                    continue;
-                }
-
-                double x = x_view.value(i);
-                double y = y_view.value(i);
-                if (scale_xy) { x *= opts.coordinate_scale; y *= opts.coordinate_scale; }
-                double z = has_z ? z_view.value(i) * opts.z_coordinate_scale : 0.0;
-                double qv = has_qv ? qv_view.value(i) : 0.0;
-                if (!row_passes_static_filters(x, y, has_z, z, has_qv, qv, opts)) continue;
+                RowValues v;
+                if (!read_row(skip_validator, views, opts, prior_column_name, i, row, v)) continue;
 
                 int gene_id = 0;
                 if (gene_view.is_dictionary()) {
@@ -2340,29 +1596,27 @@ MoleculeData load_molecules(
                         gene_id = dict_to_gene_id[static_cast<size_t>(dict_idx)];
                     }
                 } else {
-                    auto it = pass1.gene_id_map.find(gene_view.value(i));
-                    if (it != pass1.gene_id_map.end()) gene_id = it->second;
+                    auto it = survey.gene_id_map.find(gene_view.value(i));
+                    if (it != survey.gene_id_map.end()) gene_id = it->second;
                 }
                 if (gene_id == 0) continue;
 
-                data.x[out_idx] = x;
-                data.y[out_idx] = y;
-                if (has_z) data.z[out_idx] = z;
+                data.x[out_idx] = v.x;
+                data.y[out_idx] = v.y;
+                if (has_z) data.z[out_idx] = v.z;
                 data.gene[out_idx] = gene_id;
                 if (!data.input_row.empty()) data.input_row[out_idx] = row;
                 if (use_transcript_ids) {
                     data.source_transcript_id[out_idx] =
                         static_cast<std::uint64_t>(transcript_id_view.int64_value(i));
                 }
-                if (plan.prior >= 0) {
-                    prior_raw[out_idx] = plan.prior_fov >= 0
-                        ? fov_prior_label(prior_fov_view.value(i), prior_view.value(i),
+                if (p.has(kPrior)) {
+                    prior_raw[out_idx] = p.has(kPriorFov)
+                        ? fov_prior_label(prior_fov_view.value(i), views.prior.value(i),
                                           prior_opts.unassigned_label)
-                        : prior_view.value(i);
+                        : views.prior.value(i);
                 }
-                if (use_confidence) {
-                    data.confidence[out_idx] = confidence_view.value(i);
-                }
+                if (use_confidence) data.confidence[out_idx] = v.confidence;
                 if (use_cluster) {
                     data.cluster[out_idx] =
                         static_cast<int>(std::llround(cluster_view.value(i)));
@@ -2384,14 +1638,7 @@ MoleculeData load_molecules(
         if (!data.nuclei_probs.empty()) data.nuclei_probs.resize(out_idx);
         if (!data.input_row.empty()) data.input_row.resize(out_idx);
 
-        if (!data.z.empty()) {
-            bool all_same = true;
-            double z0 = data.z.front();
-            for (size_t i = 1; i < data.z.size(); ++i) {
-                if (data.z[i] != z0) { all_same = false; break; }
-            }
-            if (all_same) data.z.clear();
-        }
+        drop_constant_z(data.z);
 
         if (load_prior_column && !prior_raw.empty()) {
             prior_raw.resize(out_idx);
@@ -2400,11 +1647,6 @@ MoleculeData load_molecules(
         }
         check_molecule_limit(data.x.size());
         return data;
-    }
-
-    if (fmt.extension != "csv" && fmt.extension != "tsv") {
-        throw std::runtime_error("Unsupported file format: ." + fmt.extension +
-                                 ". Provide a CSV/CSV.gz or Parquet file.");
     }
 
     // One bounded, projected CSV pass. Numeric columns are read as text so a
@@ -2441,12 +1683,6 @@ MoleculeData load_molecules(
             if (!has_ids) log_ignored_optional_column("transcript_id");
         }
     }
-    std::vector<CsvColumnSpec> specs = {{opts.x_col, CsvColumnRole::HardNumeric},
-                                       {opts.y_col, CsvColumnRole::HardNumeric},
-                                       {opts.gene_col, CsvColumnRole::Gene}};
-    if (has_z) specs.push_back({opts.z_col, CsvColumnRole::HardNumeric});
-    if (has_qv) specs.push_back({opts.qv_col, CsvColumnRole::HardNumeric});
-    if (load_prior_column) specs.push_back({prior_column_name, CsvColumnRole::SoftPrior});
     auto convert = arrow::csv::ConvertOptions::Defaults();
     auto project = [&](const std::string& name, bool numeric = false) {
         if (std::find(convert.include_columns.begin(), convert.include_columns.end(), name) == convert.include_columns.end()) {
@@ -2454,9 +1690,12 @@ MoleculeData load_molecules(
         }
         if (numeric) convert.column_types[name] = arrow::utf8();
     };
-    for (const auto& spec : specs) {
-        project(spec.name, spec.role == CsvColumnRole::HardNumeric || spec.role == CsvColumnRole::SoftNumeric);
-    }
+    project(opts.x_col, true);
+    project(opts.y_col, true);
+    project(opts.gene_col);
+    if (has_z) project(opts.z_col, true);
+    if (has_qv) project(opts.qv_col, true);
+    if (load_prior_column) project(prior_column_name);
     if (has_ids) project("transcript_id", true);
     if (has_confidence) project("confidence", true);
     if (has_cluster) project("cluster", true);
@@ -2467,14 +1706,16 @@ MoleculeData load_molecules(
     read.block_size = 1 << 23;
     auto stream = arrow_unwrap(arrow::csv::StreamingReader::Make(
         arrow::io::default_io_context(), open_input_stream(path, fmt.compression), read,
-        arrow::csv::ParseOptions::Defaults(), convert));
+        fmt.parse_options(), convert));
 
     InputValidator validator;
     auto patterns = compile_gene_patterns(split_string_list(opts.exclude_genes));
-    std::unordered_map<std::string, bool> excluded;
-    std::vector<std::string> gene_strings, prior_raw;
-    // CSV historically encodes / filters priors BEFORE gene filtering. Counts
-    // and sorted labels include excluded genes, without retaining their rows.
+    // Gene name -> provisional id (its index in data.gene_names + 1), 0 when
+    // excluded; filter_genes_by_count sorts and renumbers them at the end.
+    std::unordered_map<std::string, int> gene_ids;
+    std::vector<std::string> prior_raw;
+    // CSV priors are counted and filtered BEFORE gene filtering: counts and
+    // sorted labels include excluded genes, without retaining their rows.
     std::unordered_map<std::string, int64_t> prior_counts;
     int64_t unassigned = 0, static_kept = 0;
     double first_static_z = 0.0;
@@ -2483,9 +1724,6 @@ MoleculeData load_molecules(
     while (true) {
         ARROW_CHECK_OK(stream->ReadNext(&batch));
         if (!batch) break;
-        auto table = arrow_unwrap(arrow::Table::FromRecordBatches({batch}));
-        const std::int64_t row_base = validator.total_rows;
-        std::vector<uint8_t> bad;
         // A text value in any row (even outside the crop or dropped by the
         // filters) disables the whole optional column, as if it were absent.
         auto keep_numeric_column = [&](const char* name, bool& enabled) {
@@ -2502,53 +1740,54 @@ MoleculeData load_molecules(
         if (!has_confidence) data.confidence.clear();
         if (!has_cluster) data.cluster.clear();
         if (!has_nuclei) data.nuclei_probs.clear();
-        auto batch_specs = specs;
-        if (has_confidence) batch_specs.push_back({"confidence", CsvColumnRole::SoftNumeric});
-        validate_csv_columns(table, batch_specs, validator, bad);
-        auto x = extract_double_column(table, opts.x_col);
-        auto y = extract_double_column(table, opts.y_col);
-        scale_coordinates(x, y, opts.coordinate_scale);
-        auto genes = extract_string_column(table, opts.gene_col);
-        auto numeric = [&](const std::string& name, bool enabled) {
-            return enabled ? extract_double_column(table, name) : std::vector<double>{};
+        auto column = [&](const std::string& name, bool enabled) {
+            return enabled ? batch->GetColumnByName(name) : nullptr;
         };
-        auto z = numeric(opts.z_col, has_z);
-        if (opts.z_coordinate_scale != 1.0) for (auto& v : z) v *= opts.z_coordinate_scale;
-        auto qv = numeric(opts.qv_col, has_qv);
-        auto confidence = numeric("confidence", has_confidence);
-        auto cluster = numeric("cluster", has_cluster);
-        auto nuclei = numeric("nuclei_probs", has_nuclei);
-        auto ids = numeric("transcript_id", has_ids);
-        StringArrayView prior_view(load_prior_column ? batch->GetColumnByName(prior_column_name) : nullptr);
-        StringArrayView fov_view(load_prior_column && !prior_opts.fov_column.empty()
-            ? batch->GetColumnByName(prior_opts.fov_column) : nullptr);
-        for (size_t i = 0; i < x.size(); ++i) {
-            if (bad[i] || !row_passes_static_filters(x[i], y[i], has_z, has_z ? z[i] : 0.0,
-                                                     has_qv, has_qv ? qv[i] : 0.0, opts)) continue;
+        RowViews views;
+        views.x = NumericArrayView(column(opts.x_col, true));
+        views.y = NumericArrayView(column(opts.y_col, true));
+        views.z = NumericArrayView(column(opts.z_col, has_z));
+        views.qv = NumericArrayView(column(opts.qv_col, has_qv));
+        views.confidence = NumericArrayView(column("confidence", has_confidence));
+        views.gene = StringArrayView(column(opts.gene_col, true));
+        views.prior = StringArrayView(column(prior_column_name, load_prior_column));
+        StringArrayView fov_view(column(prior_opts.fov_column, load_prior_column && !prior_opts.fov_column.empty()));
+        NumericArrayView ids_view(column("transcript_id", has_ids));
+        NumericArrayView cluster_view(column("cluster", has_cluster));
+        NumericArrayView nuclei_view(column("nuclei_probs", has_nuclei));
+        for (int64_t i = 0; i < batch->num_rows(); ++i) {
+            const int64_t row = ++validator.total_rows;
+            RowValues v;
+            if (!read_row(validator, views, opts, prior_column_name, i, row, v)) continue;
             if (has_z) {
-                if (static_kept == 0) first_static_z = z[i];
-                else if (z[i] != first_static_z) static_z_varies = true;
+                if (static_kept == 0) first_static_z = v.z;
+                else if (v.z != first_static_z) static_z_varies = true;
             }
             ++static_kept;
             std::string prior;
             if (load_prior_column) {
-                prior = prior_view.value(i);
+                prior = views.prior.value(i);
                 if (!prior_opts.fov_column.empty()) prior = fov_prior_label(fov_view.value(i), prior, prior_opts.unassigned_label);
                 if (is_unassigned_prior_value(prior, prior_opts.unassigned_label)) ++unassigned;
                 else ++prior_counts[prior];
             }
-            auto entry = excluded.find(genes[i]);
-            if (entry == excluded.end()) entry = excluded.emplace(genes[i], matches_any_gene_pattern(genes[i], patterns)).first;
-            if (entry->second) continue;
-            data.x.push_back(x[i]);
-            data.y.push_back(y[i]);
-            if (has_z) data.z.push_back(z[i]);
-            gene_strings.push_back(std::move(genes[i]));
-            if (opts.record_input_rows) data.input_row.push_back(row_base + static_cast<std::int64_t>(i) + 1);
-            if (has_ids) data.source_transcript_id.push_back(static_cast<std::uint64_t>(std::llround(ids[i])));
-            if (has_confidence) data.confidence.push_back(confidence[i]);
-            if (has_cluster) data.cluster.push_back(static_cast<int>(std::round(cluster[i])));
-            if (has_nuclei) data.nuclei_probs.push_back(nuclei[i]);
+            std::string gene = views.gene.value(i);
+            auto entry = gene_ids.find(gene);
+            if (entry == gene_ids.end()) {
+                const int id = matches_any_gene_pattern(gene, patterns) ? 0 : data.n_genes() + 1;
+                if (id) data.gene_names.push_back(gene);
+                entry = gene_ids.emplace(std::move(gene), id).first;
+            }
+            if (entry->second == 0) continue;
+            data.x.push_back(v.x);
+            data.y.push_back(v.y);
+            if (has_z) data.z.push_back(v.z);
+            data.gene.push_back(entry->second);
+            if (opts.record_input_rows) data.input_row.push_back(row);
+            if (has_ids) data.source_transcript_id.push_back(static_cast<std::uint64_t>(std::llround(ids_view.value_or_nan(i))));
+            if (has_confidence) data.confidence.push_back(v.confidence);
+            if (has_cluster) data.cluster.push_back(static_cast<int>(std::round(cluster_view.value_or_nan(i))));
+            if (has_nuclei) data.nuclei_probs.push_back(nuclei_view.value_or_nan(i));
             if (load_prior_column) prior_raw.push_back(std::move(prior));
         }
     }
@@ -2557,10 +1796,9 @@ MoleculeData load_molecules(
     if (!has_confidence) validator.drop_column("confidence");
     handle_input_problems(validator, opts.ignore_input_errors);
     check_molecule_limit(data.x.size());
-    // CSV historically collapses z before gene filtering. Control-only z
-    // variation must therefore still keep a 3D vector after excluding it.
+    // CSV collapses z before gene filtering: z variation that only excluded
+    // genes carry still keeps a 3D vector.
     if (!static_z_varies) data.z.clear();
-    encode_genes(data, gene_strings);
     if (load_prior_column && static_kept > 0) {
         std::vector<std::string> labels;
         for (const auto& entry : prior_counts) labels.push_back(entry.first);

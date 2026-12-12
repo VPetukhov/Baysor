@@ -96,27 +96,15 @@ public:
 /// signed 64-bit id (adjacent ids above 2^53 stay distinct).
 std::string atera_cell_label(std::uint64_t id);
 
-/// Internal: read a tabular file (CSV or Parquet) into raw column vectors.
-/// Returns columns as named vectors. Detects format by file extension.
-struct RawTableData {
-    std::vector<double> x, y, z;       // z may be empty
-    std::vector<std::string> gene_str; // raw gene strings
-    bool has_z = false;
-};
-RawTableData read_tabular_file(const std::string& path, const MoleculeInputOptions& opts);
-
 /// Encode gene name strings to integer IDs (1-based).
 /// Sorts unique names alphabetically, assigns 1..N.
 /// Populates data.gene and data.gene_names.
 void encode_genes(MoleculeData& data, const std::vector<std::string>& gene_strings);
 
-/// Filter genes with fewer than min_molecules_per_gene total molecules.
-/// Removes molecules of rare genes and re-encodes gene IDs.
+/// Sort the gene names and renumber the IDs (1-based) in that order, dropping
+/// the genes with fewer than min_molecules_per_gene molecules (when it is
+/// above 1) and their molecules.
 void filter_genes_by_count(MoleculeData& data, int min_molecules_per_gene);
-
-/// Filter genes matching any of the given patterns (supports * and ? wildcards).
-/// Removes matching molecules and re-encodes gene IDs.
-void filter_genes_by_pattern(MoleculeData& data, const std::vector<std::string>& patterns);
 
 /// Read a string column from a CSV or Parquet file by name.
 /// Used for loading prior segmentation from a column in the molecule file.
@@ -141,8 +129,8 @@ struct ScanColumns {
     bool nuclei_probs = false;
 };
 
-/// One row of the cheap scan. `gene` points into the Arrow batch that is alive
-/// only during the callback.
+/// One row of a scan, passed to the callback. Every field is a copy owned by
+/// the row (the gene and prior names too).
 struct ScannedRow {
     double x = 0;
     double y = 0;
@@ -227,9 +215,8 @@ struct TableColumn {
 /// from that block).
 std::vector<TableColumn> peek_table_columns(const std::string& path);
 
-/// Bounded sample (first decoded batch) for platform z-unit detection.
-/// Explicit *_um columns are preferred; fractions in an index-named column
-/// indicate a table already converted to physical coordinates.
+/// True when the first decoded batch of `column` holds a finite non-integer
+/// value (a bounded sample; unparsable values are skipped).
 bool column_sample_has_fraction(const std::string& path, const std::string& column);
 
 } // namespace baysor

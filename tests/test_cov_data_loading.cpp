@@ -214,6 +214,26 @@ TEST(Cov1Data_Readers, ParquetAndPqExtensions) {
     }
 }
 
+TEST(Cov1Data_Readers, CsvPeekAndSampleBeyondTheFirstBlock) {
+    // The probes read the first block (1 MiB) into memory: a row cut at the
+    // block end belongs to the next block, as for a reader over the file.
+    TempDir dir("cov1_data");
+    std::string csv = "x,y,gene,cell\n";
+    for (int i = 0; csv.size() < (3u << 19); ++i) {
+        csv += std::to_string(i) + "," + std::to_string(i) + ".5,G" + std::to_string(i % 7) + "," +
+               std::to_string(i % 11) + "\n";
+    }
+    const auto path = dir.write("big.csv", csv);
+    const auto cols = baysor::peek_table_columns(path);
+    ASSERT_EQ(cols.size(), 4u);
+    EXPECT_EQ(cols[0].kind, baysor::ColumnKind::Integer);
+    EXPECT_EQ(cols[1].kind, baysor::ColumnKind::Float);
+    EXPECT_EQ(cols[2].kind, baysor::ColumnKind::String);
+    EXPECT_EQ(cols[3].kind, baysor::ColumnKind::Integer);
+    EXPECT_FALSE(baysor::column_sample_has_fraction(path, "x"));
+    EXPECT_TRUE(baysor::column_sample_has_fraction(path, "y"));
+}
+
 TEST(Cov1Data_Readers, MissingColumnMessage) {
     TempDir dir("cov1_data");
     const auto path = dir.write("d.csv", "x,y\n1,2\n");
@@ -268,33 +288,6 @@ TEST(Cov1Data_Readers, StringColumnTypes) {
     EXPECT_EQ(baysor::read_string_column(path, "d32"), (std::vector<std::string>{"G1", "G1"}));
     EXPECT_EQ(baysor::read_string_column(path, "d64"), (std::vector<std::string>{"G2", "G2"}));
     EXPECT_EQ(baysor::read_string_column(path, "num"), (std::vector<std::string>{"101", "202"}));
-}
-
-// ============================================================================
-// data.cpp — read_tabular_file
-// ============================================================================
-
-TEST(Cov1Data_ReadTabular, ZColumnHandling) {
-    TempDir dir("cov1_data");
-    const struct {
-        const char* csv;
-        bool force_2d;
-        std::vector<double> z;  // empty: 2D
-    } cases[] = {
-        {"x,y,z,gene\n1,2,10,A\n3,4,20,B\n5,6,30,A\n", false, {10, 20, 30}},  // varying z is kept
-        {"x,y,z,gene\n1,2,7,A\n3,4,7,B\n5,6,7,A\n", false, {}},              // constant z is dropped
-        {"x,y,z,gene\n1,2,10,A\n3,4,20,B\n5,6,30,A\n", true, {}},            // --force-2d
-        {"x,y,gene\n1,2,A\n3,4,B\n5,6,A\n", false, {}},                      // no z column
-    };
-    for (const auto& c : cases) {
-        baysor::MoleculeInputOptions opts;
-        opts.force_2d = c.force_2d;
-        const auto raw = baysor::read_tabular_file(dir.write("mols.csv", c.csv), opts);
-        EXPECT_EQ(raw.has_z, !c.z.empty()) << c.csv;
-        EXPECT_EQ(raw.z, c.z) << c.csv;
-        EXPECT_EQ(raw.x, (std::vector<double>{1, 3, 5})) << c.csv;
-        EXPECT_EQ(raw.gene_str, (std::vector<std::string>{"A", "B", "A"})) << c.csv;
-    }
 }
 
 // ============================================================================
@@ -557,40 +550,6 @@ TEST(Cov1Data_LoadParquet, MissingRequiredColumn) {
     auto path = write_parquet(dir, "nocol.parquet", {{"x", x}, {"gene", gene}});
     EXPECT_THROW_MSG(baysor::load_molecules(path, baysor::MoleculeInputOptions{}),
                      std::runtime_error, "Column 'y' not found in the data");
-}
-
-// ============================================================================
-// data.cpp — gene filtering helpers
-// ============================================================================
-
-TEST(Cov1Data_Genes, FilterByPatternSpecialCharacters) {
-    baysor::MoleculeData data;
-    baysor::encode_genes(data, {"Blank-1", "GeneA", "GeneB", "MALAT1", "MT-CO1"});
-    data.x = {1, 2, 3, 4, 5};
-    data.y = {1, 1, 1, 1, 1};
-
-    // Patterns exercise every escaped metacharacter (none of which match)
-    // plus three real matches.
-    baysor::filter_genes_by_pattern(
-        data, {"Blank*", "MALAT1", "MT*CO1", "A?B", "weird[chars]^", "$", "a|b",
-               "(c)+", "{d}\\.", "GeneB"});
-
-    EXPECT_EQ(data.n_molecules(), 1);
-    EXPECT_EQ(data.gene_names, (std::vector<std::string>{"GeneA"}));
-    EXPECT_EQ(data.gene, (std::vector<int>{1}));
-
-    // A pattern list matching nothing leaves the data untouched.
-    baysor::MoleculeData untouched;
-    baysor::encode_genes(untouched, {"A", "B"});
-    untouched.x = {1, 2};
-    untouched.y = {1, 2};
-    baysor::filter_genes_by_pattern(untouched, {"NoSuchGene"});
-    EXPECT_EQ(untouched.n_molecules(), 2);
-    EXPECT_EQ(untouched.n_genes(), 2);
-
-    // Empty pattern list is a no-op.
-    baysor::filter_genes_by_pattern(untouched, {});
-    EXPECT_EQ(untouched.n_molecules(), 2);
 }
 
 // ============================================================================
