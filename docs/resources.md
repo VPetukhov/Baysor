@@ -485,503 +485,155 @@ as one run.
 ### Chunks of a large tissue piece {#chunks}
 
 A tissue piece that holds more than the chunk cap is cut into chunks, so that
-later steps can segment it in bounded memory. **The primary control is
-`--memory-limit` (default 6 GiB)**, not a molecule count: every per-chunk stage
-of a chunked run is predicted to run within the limit by its own model,
+the later steps segment it in bounded memory. A piece below the cap runs
+exactly as before and writes no scratch; separate pieces stay independent, and
+the plan is a pure function of the piece's 16-unit grids and the options: the
+input row order, the thread count and the machine do not change it.
+
+**`--memory-limit` (default 6 GiB) is the primary control, not a molecule
+count.** Every per-chunk stage is predicted to run within the limit by its own
+model,
 
     peak = floor + gene-panel block + base + bytes per (core + halo) row
                        + bytes per initial cell x the chunk's initial cells
 
-and the chunk cap is the smallest of the stages' linear caps. The initial cells
-are the chunk's `n_cells_init` (the fit's count, scaled by the chunk's rows);
-the planner predicts them from the piece's prior labels before the store is
-written. The model was re-measured with `BAYSOR_CHUNK_MEM_TRACE=1` (below) on
-the audit's 3D kidney crop, `medium`, the 25.1 M-molecule kidney crop and the
-whole Xenium Prime ovarian slide, on the code after the step 1-5 chunk fixes:
+and the chunk cap is the smallest of the stages' linear caps. The floor, the
+gene-panel block and the base are paid on top of the rows, so the cap
+subtracts them from the limit first: a limit that cannot hold even a one-row
+chunk is refused, with the smallest workable limit and the stage that sets it.
+`--chunk-size` overrides the core cap, never the limit's cap on core + halo.
+The default limit is a fixed number so that two machines produce the same plan,
+and it leaves a 16 GB laptop about 9 GiB for the rest of the system; the run
+warns when the machine has less memory available than the limit.
 
 | stage | floor | base | per core + halo row | per initial cell |
 |---|---:|---:|---:|---:|
-| phase 1 (3D: k-d tree, neighbour search, adjacency) | 0.50 GiB | 0.20 GiB | 195 B | – |
-| phase 1 (2D) | 0.50 GiB | 0.25 GiB | 215 B | – |
-| exact far distances (k-d tree over the piece's core rows) | 0.50 GiB | 0.30 GiB | 80 B | – |
-| quantiles (histograms over the phase-1 files) | 0.50 GiB | 0.30 GiB | 5 B | – |
+| phase 1 (3D / 2D: k-d tree, neighbours, adjacency) | 0.50 GiB | 0.20 / 0.25 GiB | 195 / 215 B | – |
+| exact far distances | 0.50 GiB | 0.30 GiB | 80 B | – |
+| quantiles | 0.50 GiB | 0.30 GiB | 5 B | – |
 | noise fit | 0.50 GiB | 0.30 GiB | 145 B | – |
-| confidence (the final posteriors) | 0.50 GiB | 0.30 GiB | 80 B | – |
-| initial cells (the piece's selected centres) | 0.50 GiB | 0.30 GiB | 33 B | – |
+| confidence | 0.50 GiB | 0.30 GiB | 80 B | – |
+| initial cells | 0.50 GiB | 0.30 GiB | 33 B | – |
 | MRF profile fit | 0.30 GiB + 4.8 B/gene² | 0.20 GiB | 105 B | – |
-| NCV colour fit (the anchor block) | 0.30 GiB + 4.8 B/gene² | 0.50 GiB | 120 B | – |
-| NCV calibration of T (`--ncv-method fast`: the rows and the filtered graph of one chunk) | 0.40 GiB | 0.03 GiB | 132 B | – |
+| NCV colour fit | 0.30 GiB + 4.8 B/gene² | 0.50 GiB | 120 B | – |
+| NCV calibration (`--ncv-method fast`) | 0.40 GiB | 0.03 GiB | 132 B | – |
 | segmentation (load, NCV projection, BMM, `.seg` write) | 0.50 GiB | 0.35 GiB | 145 B | 9.0 kB |
-| NCV projection (the chunk's own colour pass) | 0.50 GiB | 0.15 GiB | 149 B | 5.5 kB |
-| NCV averaging (`--ncv-method fast`: the phase-1 edges re-read and the filtered graph rebuilt) | 0.50 GiB | 0.02 GiB | 149 B | – |
-| NCV colours (the piece-wide Lab map and the `.seg` patch; rows = the largest chunk) | 0.45 GiB | – | 12 B | – |
+| NCV projection | 0.50 GiB | 0.15 GiB | 149 B | 5.5 kB |
+| NCV averaging (`--ncv-method fast`) | 0.50 GiB | 0.02 GiB | 149 B | – |
+| NCV colours (piece-wide) | 0.45 GiB | – | 12 B | – |
 | `.seg` write | 0.50 GiB | 0.15 GiB | 120 B | 8.3 kB |
 | finalisation (cell stats, counts, polygons of one chunk) | 0.50 GiB | 0.15 GiB | 160 B | 4.0 kB |
 
-The floors are additive. The 0.50 GiB floor is what the process still holds
-when a stage starts (0.73 GiB measured on a second tissue piece); the two fits
-carry their fixed gene-pair/anchor blocks as floors that grow with the square
-of the gene panel (the 18 k-gene panels measured 2.0-2.6 GiB, a 5 k one
-0.2 GiB). Both the floor and the gene-panel block are paid on top of the
-stage's own base and rows, so the row cap subtracts them before it divides the
-rest of the limit by the per-row cost: a limit that does not cover them cannot
-hold even a one-row chunk (below). The floors are a fixed block measured on a
-small piece; a floor above the limit leaves no room for rows. Two rows were split after the fixes: the MRF fit no longer carries
-the 300 B per row of its unfiltered graph (it reads the compact `.mrfg`
-cache), and the NCV projection and the `.seg` write are stages of their own
-again (their old 230 B per row was the segmentation's resident state, which
-they inherit). The two EM rows were lowered again when the loops stopped
-rebuilding and copying their streams: the `.mrfg` cache is the compact graph
-image read straight into the graph (145 -> 105 B per row) and the `.nzg` image
-moves into the noise graph instead of being copied per load (185 -> 145 B per
-row). The rows stay above every measured EM stage that streams all of its
-data (the 25.1 M-molecule crop traces the MRF fit at 2.02 GiB and the noise fit
-at 0.66 GiB against 2.68 and 1.64 GiB predicted); see
-`notes/limited-memory/chunks/impl-io-1-streaming.md`.
+The 0.5 GiB floor is what the process still holds when a stage starts; the two
+fits' gene-panel block is 4.8 B per gene² (2.0-2.6 GiB on an 18 k-gene panel)
+and grows with the square of the panel. The piece-wide stages — the store, the
+cell statistics, the count matrices, the molecule table, the polygons, the
+stitch and the report — walk one chunk at a time too, and `--dry-run` prints
+their predicted peak next to the chunk's.
 
-**What the two EM fits keep resident.** The noise fit and the MRF profile fit
-re-read the same chunk files on every iteration, so both keep as much of them
-in memory as `--memory-limit` allows and stream the rest. The budget they fill
-is
+**What a chunked run does.** One pass over the input writes the store: per
+chunk its core rows and the halo, and per piece its gene and prior tables built
+exactly as the monolith loader builds them. The piece's shared parameters are
+then fitted from all chunks with the monolith's rules and exact values: the
+k-th neighbour distances and the graph thresholds, one noise model, one MRF
+profile trajectory (with MRF clustering) and one NCV colour model. Each chunk
+is segmented in memory with those parameters and with the piece's initial
+cells — the monolith's selection, merged from the chunks' candidates — and its
+local cells, confidences, clusters, cell statistics and expected counts are
+written to the chunk scratch. The cells of neighbouring chunks are then
+stitched across the seams, and the piece's outputs are assembled from the
+chunks.
 
-    budget = limit - 0.5 GiB - W x the largest chunk
+- **Geometry.** The piece is recursively cut across its longer side into
+  `round(sqrt(K · aspect))` strips (`K` is the number of chunks the piece still
+  needs and `aspect` its occupied bounding box's); each strip gets its share of
+  the chunks, and the cuts are at cumulative-mass quantiles, at least 4 halo
+  widths from either end of the piece. Each strip is cut the same way, so a 3:1
+  piece becomes roughly square chunks.
+- **Seams.** A cut is the cheapest monotone staircase through the ambient-RNA
+  mask of the piece (the edge cost is the lower of the two bins' 3×3-smoothed
+  masked counts, so a diagonal pays for every bin edge it crosses), searched in
+  a band of ±10 % of the strip's side with steps of up to 3 bins per row and
+  balanced by a Lagrangian per-row penalty. A seam is only admissible when it
+  keeps the strip's chunk count, and a leaf-sized side may not become a sliver
+  (occupied-bbox aspect ≤ 2.5), else the straight cut is used.
+- **Soft target.** The number of chunks comes from `--chunk-target`
+  (default 0.9) × the core cap, and the seams may move mass between chunks as
+  long as every chunk core stays within the cap and every chunk keeps at least
+  40 % of its target. With 16-unit bins a cut cannot sit on a target exactly:
+  the balance step translates the boundary and jogs one row of bins, so a cut
+  lands within one row of the target. After the exact halo, a chunk whose core
+  and halo exceed the limit's row cap is split again and its halo rebuilt; with
+  a column prior the run re-plans once with the measured halo share, so that a
+  chunk just over the cap does not become two half-full chunks with two extra
+  seams. Both are reported in the plan's notes and in `components.json`.
+- **Ownership and halo.** Every 16-unit bin of a chunked piece has one chunk
+  label (`chunk_of(x, y)`, like `component_of`); empty bins inside a piece join
+  the nearest occupied bin of the same piece, so every molecule belongs to
+  exactly one chunk core. The halo of a chunk is every molecule of the piece
+  within the Euclidean distance `h = 6 × scale` of the chunk's core sources
+  (its territory bins and, with a column prior, the bounding box of every prior
+  cell snapped into it): a molecule within `h` of a core molecule is never
+  missed, whole bins beyond `h` are not copied, and a chunk's halo stays inside
+  its own tissue piece. `--chunk-halo` sets `h` explicitly.
+- **Prior cells.** With a column prior, an eligible prior cell is never cut by
+  a chunk seam: all its molecules are the core of one chunk and of no other.
+  The cell goes to the chunk of its centroid's bin (or, when that bin has none,
+  the chunk holding most of the cell's molecules). A cell is eligible when its
+  bounding-box diagonal is at most `h`, it holds at most 5 % of the chunk cap,
+  and its label appears in one tissue piece; larger labels, labels that cross
+  pieces and labels with no stored molecules keep the geometric rule. The log,
+  `--dry-run` and `components.json` report the prior cells, how many the seams
+  cross, how many are snapped whole and how many keep the geometric rule and
+  why. `--no-chunk-prior-cells` turns the snapping off.
+- **Scale.** `h` needs the scale before the molecules are loaded. An explicit
+  `--scale` is used as is; otherwise the scale is estimated from a **column
+  prior** (the median half distance to the nearest segment centroid, the same
+  rule as the prior scale estimate). Image and boundary priors are loaded
+  together with the molecules after the store, so a chunked run with them stops
+  with a clear message; `--no-chunks` segments such a piece in one run.
+- **Approximation at the seams.** A molecule near a seam sees its chunk's
+  halo, not the whole piece, so its NCV neighbourhood is truncated at `h`; the
+  measured colour profile across a chunk border shows no step, and a piece of
+  one chunk reproduces the monolith's colours, labels, cell statistics and
+  expected counts bit for bit. A cell cut by a seam is joined back: two
+  versions of neighbouring chunks match when each is the other's best partner
+  by the Jaccard index on the molecules both processed (at least 0.5), matches
+  close transitively, and the version from the home chunk of the group's mean
+  centroid is kept, so a cell that crosses a seam is one cell with its
+  statistics computed from all of its molecules. The cells along a seam are
+  the remaining difference from a monolith run.
+- **Scratch space and `--resume`.** The store and the fits go to
+  `--chunk-scratch` (default `<output>/chunks`); the run estimates the peak of
+  the whole scratch (about 0.3–0.4 kB per stored row, core and halo included)
+  before the first byte is written and stops with the estimate and the free
+  space instead of filling the disk. A successful run removes the scratch
+  unless `--keep-scratch` is given. With `--resume`, a chunk whose result is
+  complete and was written with the same inputs and options is kept, a
+  matching stitch is kept, and a chunk whose finalisation matches is not
+  finalised again; the store and the fits are recomputed (they are
+  deterministic and identical).
+- **Restrictions.** Louvain and Leiden clustering are not fitted for a chunked
+  piece: a chunked run with them stops and asks for `mrf`, `none` or
+  `--no-chunks`. Image and boundary priors keep the whole-piece run as above.
+- **Measuring.** `BAYSOR_CHUNK_MEM_TRACE=1` makes a chunked run log the peak
+  RSS of every stage (`Memory stage '<stage>' ...`) and its own true run peak
+  in `run_info.json`; each stage resets the process's high-water mark, so
+  without the trace `/usr/bin/time` is exact.
 
-where `W` is the loop's new model row, the **EM streamed chunk**: the working
-set one streamed chunk needs on top of whatever stays resident. The budget is
-filled, in this order, by the bytes saved per byte held:
-
-1. the MRF probabilities (one float per cluster and row) -- every resident byte
-   saves a read *and* a write per iteration;
-2. whole chunks' MRF graphs and inputs (the compact `.mrfg` image and the
-   `.mrf` input rows);
-3. the noise posteriors (2 B per row);
-4. whole chunks' noise `.nzg` caches.
-
-The two loops never hold their resident sets at the same time (the noise fit
-ends before the MRF fit starts), so each fills the whole budget. Every class
-fills chunk by chunk, so a run can keep part of the probabilities (the rest go
-to the per-chunk probability files), and a chunk that does not fit is skipped,
-not the end of the fill. The plan depends on the limit and the model alone,
-never on the host's free memory, so the same plan keeps the same data resident
-on every machine. The two new rows (fitted from the RSS traced during the
-iterations of the 25.1 M crop at two chunk sizes; see
-`notes/limited-memory/chunks/impl-io-2-residency.md`):
-
-| EM streamed chunk | W |
-|---|---:|
-| MRF fit: the `.mrfg` image, the core flags, the `.mrf` input, the probabilities and the E-step's 16-bit copy | 88 B |
-| noise fit: the `.nzg` cache (distances, masks, image), the two pdf rows, the updating ids, the posteriors and the prior floor | 80 B |
-
-Each fit's peak is then bounded by `limit - 0.5 GiB` plus the fixed state the
-stage holds anyway (the gene-pair block of the MRF start): the resident set is
-bounded by the budget by construction, so the limit still holds, and the
-`MRF fit`/`noise fit` rows above now describe the streamed working set.
-`--dry-run` prints the residency plan next to the chunk table, `fits.json`
-records each loop's budget, resident chunks and resident bytes, and the fit logs
-one line per loop. Without `--memory-limit` (only `--chunk-size`) there is no
-budget to fill and the historical fallback applies: a class stays whole when it
-fits in half of the host's available memory.
-
-The per-chunk stages are the ones that hold one chunk at a time. The piece-wide
-stages — the store, the piece's cell stats, count matrices, molecule table and
-polygons, the stitch, the merge of a split run and the HTML report — walk one
-chunk at a time too; they are modelled separately in
-`kPieceWideStageModels` and the dry run prints their predicted peak next to the
-chunk's. The count matrices are written block by block in cell order, straight
-from the chunk streams, and the cell table is streamed the same way: one block
-of 65536 cells plus the label totals the QC rule compares against. The report
-stage is bounded on its own: the molecule sample is
-`(limit - report fixed block - report per-cell cost x cells) / report
-per-sample-row cost` rows. The report row was refitted on four traced runs
-(the 25.1 M-molecule kidney crop at 4 GiB, `medium`, the kidney run 5 log and
-the whole ovarian slide at 6 GiB; see
-`notes/limited-memory/chunks/impl-ncv-fast.md`): its fixed block is 0.30 GiB
-of base state plus 0.247 GiB of raster state -- the inset windows' molecules
-and their spatial indices, every inset drawing all molecules of its window (at
-most 400 k rows each) -- and its linear terms are 467 B per sample row and
-101 B per cell (the streamed cell table and the outlines of the inset cells).
-The earlier model had a 0.30 GiB base and 380 B per row and 400 B per cell: it
-under-predicted the crop's report (2.15 against 2.76 GiB) and over-predicted
-the kidney's (5.40 against 3.92 GiB); its cell term was four times the fitted
-one, and its fixed block half of it. The outlines are read only for the cells
-that fall into the report's inset windows -- a piece with 1.85 M cells never
-materialises their polygons (that alone was 7.8 GiB of the kidney's 9.87 GiB
-report). The report's NCV manifold always gets its 20 000 UMAP sample
-molecules: they are forced into the sample even when the one-in-K stride skips
-their row.
-
-The default limit is a fixed number so that two machines produce the same plan,
-and it leaves a 16 GB laptop about 9 GiB for the rest of the system;
-`baysor run` warns when the machine has less memory available than the limit.
-What the noise and MRF fits keep resident across their iterations follows the
-limit and this model alone when `--memory-limit` is set (the fill rule above),
-so the same plan makes the same choice on every machine; only a run without a
-limit (`--chunk-size` alone) falls back to half of the machine's available
-memory. `--chunk-size` still overrides the core cap (the memory
-limit's cap on core + halo stays in force). A limit that cannot hold even a
-one-row chunk of a stage -- the stage's floor, its gene-panel block and its
-base plus one row -- is refused: `baysor run` and `baysor run --dry-run` stop
-with an error that names the smallest workable limit and the stage that sets
-it.
-
-`BAYSOR_CHUNK_MEM_TRACE=1` makes a chunked run log the peak RSS of every stage
-(`Memory stage '<stage>' (piece, chunk, rows): peak RSS ...`): each stage resets
-the process's high-water mark when it starts. It is a measuring aid; the resets
-make `/usr/bin/time`'s maximum RSS the peak since the last stage started, so a
-run with the trace logs its own true peak at the end (`Run peak RSS ...`, the
-largest RSS the process ever reached, kept across the resets) and writes it to
-`run_info.json`; the HTML report states it too. Without the trace
-`/usr/bin/time` is exact.
-
-A chunked dry run prints the plan with each chunk's predicted initial cells,
-its predicted peak and the stage that binds it, and the piece-wide stages'
-peaks (the audit crop, 5 chunks at `--chunk-size 700000`):
+A chunked `--dry-run` prints the plan: per chunk the predicted initial cells,
+the predicted peak and the stage that binds it, the piece-wide stages' peaks
+and the estimated scratch space:
 
 ```
 chunk  component  core molecules  halo molecules  initial cells  predicted peak  binding stage
  1  1  586,471  313,175  4,849  1.78 GiB  NCV fit
  2  1  472,481  464,686  5,051  1.78 GiB  NCV fit
  ...
-EM residency (the limit - 0.5 GiB - one streamed chunk budget fills, in order: MRF probabilities, MRF graphs and inputs, noise posteriors, `.nzg` caches):
-  MRF fit: budget 5.42 GiB (limit - 0.5 GiB - one streamed chunk: 88 B/row x 937,167 = 78.7 MiB); probabilities 5 of 5 chunk(s) in memory (64.5 MiB of 64.5 MiB); 5 of 5 chunk(s)' data resident (202 MiB); 0.00 B read and written per iteration.
-  noise fit: budget 5.43 GiB (limit - 0.5 GiB - one streamed chunk: 80 B/row x 937,167 = 71.5 MiB); posteriors 5 of 5 chunk(s) in memory (8.07 MiB of 8.07 MiB); 5 of 5 chunk(s)' data resident (230 MiB); 0.00 B read per iteration.
 Piece-wide stages (chunk peak aside): store 2.50 GiB; report 1.69 GiB; stitch
   933 MiB; cell stats 1.07 GiB; count matrices 1.82 GiB; molecule table
   1.62 GiB; polygons 1.73 GiB; merge: pieces 1.82 GiB (binding: store).
 ```
-
-Chunks are planned from two 16-unit grids of the piece that the detection pass
-already fills — the counts of all kept molecules (the mass the budget counts)
-and the counts of the ambient-RNA mask (the cut cost) — and the plan is a pure
-function of these grids, the caps and the target: it does not depend on the
-input row order, the number of threads or the machine. A piece below the cap
-is left alone, and the whole run behaves exactly as before; separate pieces
-stay independent.
-
-- **Geometry.** The piece is recursively cut across its longer side into
-  `round(sqrt(K · aspect))` strips (`K` is the number of chunks the piece still
-  needs and `aspect` its occupied bounding box's), each strip gets its share of
-  the chunks, and the cuts are at cumulative-mass quantiles, at least 4 halo
-  widths from either end of the piece. Each strip is cut the same way, so a 3:1
-  piece becomes roughly square chunks.
-- **Seams.** A cut is the cheapest monotone staircase through the ambient-mask
-  signal of §2.5 (the edge cost is the lower of the two bins' 3×3-smoothed
-  masked counts, so a diagonal pays for every bin edge it crosses), searched in
-  a band of `±10 %` of the strip's side with steps of up to 3 bins per row and
-  balanced by a Lagrangian per-row penalty. A seam is only admissible when it
-  keeps the strip's chunk count, and a leaf-sized side may not become a sliver
-  (occupied-bbox aspect ≤ 2.5), else the straight cut is used.
-- **Soft target.** The default plans a **soft target**: the number of chunks
-  comes from `--chunk-target` (default 0.9) × the core cap, and the seams may
-  move mass between chunks as long as every chunk core stays within the cap
-  and every chunk keeps at least 40 % of its target (the
-  prototype's starvation guard). This is what lets a seam follow sparse tissue
-  instead of staying on the mass quantile: the geometry study measured −5 …
-  −33 % cells cut for about 15 % more chunks. With 16-unit bins a cut still
-  cannot sit on a target exactly: the balance step translates the chosen
-  boundary and jogs one row of bins, so a cut lands within one row of the
-  target. `--chunk-target 1` (or `--chunk-exact-balance`) is the **exact
-  balance** of C3b: every chunk core is at most the core cap and the piece has
-  exactly `ceil(mass / core cap)` chunks unless the aspect guard forbids a cut
-  (the plan's `notes` and the log say so); this is the minimal chunk count.
-  - **The cap wins.** After the exact halo, a chunk whose core + halo exceeds
-    the memory limit's row cap is split again (with the target of the current
-    mode), and the halo is rebuilt; the plan records `split_chunks` and
-    `split_rounds` in `components.json`. With the defaults on the geometry
-    slides this fires on the few chunks whose halo share is above ~30 %.
-  - **Post-snap re-plan.** With a column prior, the snapped cells can make the
-    halo share much larger than the 20 % reserve. The run then re-plans once
-    with a core budget of `row cap / (1 + measured halo share)` and rebuilds
-    the halo, so a chunk that is just over the cap does not become two
-    half-full chunks with two extra seams; any chunk still over the cap is
-    split as above. The plan note in `components.json` gives the calibrated
-    budget and the measured share.
-- **Ownership.** Every 16-unit bin of a chunked piece has one chunk label
-  (`chunk_of(x, y)`, like `component_of`). Empty bins inside a piece get the
-  label of the nearest occupied bin of the same piece, so every molecule
-  belongs to exactly one chunk core. The halo of a chunk is every molecule of
-  the piece whose Euclidean distance to the chunk's core sources is at most
-  `h = 6 × scale` (21 µm on a scale of 3.5). The sources are the rectangles of
-  its 16-unit territory bins and, with a column prior, the **bounding box of
-  every prior cell snapped into it**; a snapped cell's source is its own
-  extent, not its whole bins, so the halo around a seam reaches `h` from the
-  cell and not one bin farther. The candidate bins are found with the exact
-  rectangle distance, and a molecule in a candidate bin is written only when
-  its own distance is within `h`. A molecule within `h` of a core molecule is
-  therefore never missed, and whole bins beyond `h` are not copied. A chunk's
-  halo stays inside its own tissue piece: a molecule of another piece is
-  segmented with that piece, never as a halo. `--chunk-halo` sets `h`
-  explicitly.
-- **Prior cells.** With a column prior, an eligible prior cell is never cut by
-  a chunk seam: all its molecules are the core of one chunk and of no other.
-  The cell goes to the chunk of its centroid's bin (when that bin has none, the
-  chunk holding most of the cell's molecules); the geometric seams still choose
-  the bin labels and also prefer paths that cross few cells. A cell is eligible
-  when its bounding-box diagonal is at most `h`, it holds at most 5 % of the
-  chunk cap, and its label appears in one tissue piece; larger labels, labels
-  that cross pieces and labels with no stored molecules keep the geometric
-  rule. A molecule of a snapped cell that lies in another chunk's bins becomes
-  that chunk's halo, and the snapped cell's halo source is its own bounding box,
-  not its whole bins. The log, `--dry-run` and `components.json` report the
-  prior cells, how many the geometric seams cross, how many are snapped whole
-  and how many are left with the geometric rule and why.
-  `--no-chunk-prior-cells` turns the snapping off.
-- **Scale.** `h` needs the scale before the molecules are loaded. An explicit
-  `--scale`, or a scale in a `--global-params` file, is used as is. Otherwise
-  the scale is estimated from a **column prior**: the segment centroids of the
-  piece's molecules are accumulated in a streaming pass, and the median half
-  distance to the nearest centroid (the same rule as the prior scale estimate)
-  gives the scale. Image and boundary priors are loaded together with the
-  molecules after the store, so a chunked run with them stops with a clear
-  message; `--no-chunks` segments such a piece in one run.
-- **Store.** The gene and prior tables of a chunked piece come from one pass
-  over the input, the same scan that collects the prior centroids, the prior
-  counts and the prior-cell geometry; a second pass runs only when
-  `--min-molecules-per-gene` drops rows, because the kept-gene prior counts and
-  the prior-cell geometry then describe the stored rows only. One pass over the
-  input writes, per chunk, its core and halo rows
-  to `chunk-<id>.mol`: coordinates, the global gene id of the piece's gene
-  list, the prior label, the 1-based input row, a core/halo flag, the
-  transcript id and the `confidence` and `cluster` columns when the input has
-  them. Next to the records, `chunk-<id>.gene` holds the
-  store's gene column, one 32-bit id per row in the store's row order: the
-  count matrix is rebuilt from the store, and it needs only that column, not
-  the whole record. The gene and prior tables are built per piece
-  exactly as the monolith loader builds them (`--min-molecules-per-gene`,
-  `--exclude-genes`, `min_molecules_per_segment`, the CSV/Parquet/Atera
-  prior numbering), so loading a chunk gives a `MoleculeData` equal to the
-  monolith loader restricted to its rows. Per-chunk write buffers are bounded
-  (4096 rows each, 1,000,000 rows in total); the free space is checked before
-  the first byte is written. The check uses the same full scratch estimate as
-  the dry run (`chunk_scratch_bytes()`: the store with its gene column, the
-  phase-1 and fit files, the segmentation and the finalisation streams), so a
-  run stops with the estimate and the free space in the message instead of
-  filling the disk in the fits. The store goes to `--chunk-scratch` (default
-  `<output>/chunks`) and is kept: the chunk segmentation reads it, and it is
-  the input of the stitching step. `--chunks-run-monolith` removes it (and the
-  fit scratch) after the monolith run unless `--keep-scratch` is given.
-- **Phase 1.** Chunks of a piece share the parameters that today's monolith
-  estimates from the whole piece, and the estimates stay exact. The first per
-  chunk pass is today's confidence stage up to its fit: the k-th neighbour
-  distance of every molecule and the unfiltered neighbour graph with its edge
-  lengths, in the chunk's spatial processing order, written to
-  `chunk-<id>.nbr` next to the chunk. The edge lengths are in the chunk's
-  normalised coordinates, the units the graph code uses, with the
-  normalisation factor in the file. The quantiles take two passes over those
-  files and are exact: a fine histogram of the core molecules' distances and
-  of the canonical edges' log lengths (one pass), which also plans every bin
-  the answers need — the plain ranks (10 % and 90 % of the k-th neighbour
-  distance, the 30 % quantile of the unfiltered lengths and the log-length
-  median), the MAD's order statistic, the long-edge threshold's bin and the
-  kept 30 % rank — and one collect pass that reads those bins' exact values.
-  The plan needs only the histogram: the derived quantities use the median's
-  bin interval and the certified bracket of its MAD, and the collect pass
-  widens that window by a bin at most. A needed bin above the collect cap
-  (4 M values) is refined in the same pass into 2^20 sub-bins of its log
-  range, and the following pass collects the sub-bin that holds the rank (a
-  second level does the same for a sub-bin that is still above the cap).
-  Exact quantiles therefore take at most four passes for a piece up to 2^31
-  values — two refinement levels split a bin into 2^40 cells, so a cell can
-  stay above the cap only if more than 4 M values are (nearly) the same
-  double — and the rare such stream still falls back to the per-bin narrowing
-  path; both paths produce the same bits. This gives
-  the start quantiles of the noise fit, the long-edge threshold (median plus
-  two MAD of the log lengths), the 30 % quantile of the kept lengths
-  (`min_edge_length`) and of the unfiltered lengths (the noise model's graph
-  weights). An edge of the piece is
-  counted by the chunk that owns its smaller input row, so every edge is
-  counted once and no edge between two chunks twice. When the input has
-  duplicate coordinates the graph stage jitters them a second time after the
-  confidence stage; that second (clustering) adjacency is written to
-  `chunk-<id>.mgraph`, so a piece that fits one chunk gets exactly the graph
-  the monolith clusters on. The normalization and the duplicate search are
-  done once per chunk: the second build jitters the recorded duplicate points
-  with the next draws of the global random stream (the order the monolith
-  draws them in) instead of searching for them again. A chunk's halo holds every molecule within `h` of
-  its territory, so a core molecule's k-th neighbour distance of at most `h`
-  is exact. An isolated molecule (on the glass, say) can have a neighbourhood
-  wider than the halo; those few core molecules get their distance
-  recomputed over the core rows of all of the piece's chunks before the
-  quantiles, so every core distance is the monolith's. They matter more than
-  their number: they are the far tail of the noise component, and 146 of them
-  moved the noise sigma of the Xenium Prime ovarian slide by 1 %.
-- **The noise model over the chunks.** The two-component EM of the confidence
-  stage is one pass over the chunks per iteration: a chunk loads its graph,
-  distances and probabilities, sweeps its core and halo in place with the
-  current parameters and the global class sizes, and adds its core molecules'
-  weighted sums to one global M-step. The graph, distances, core flags and the
-  prior floor are written once, when the fit starts, to `chunk-<id>.nzg`
-  (version 4): the distances as a 2-3 byte index into the chunk's table of
-  their distinct values (the coordinates are exact float32 values, so a
-  6.3 M-row chunk has 28-38 thousand of them), the core and prior flags as
-  bitmaps, and the unfiltered graph as the compact image the sweep reads:
-  the per-row word, entry and weight-slot counts as varints, the image's
-  entry words as they are, and one weight index per slot into the chunk's
-  weight table - about 28 B per row against the 49 of version 2's image with
-  its doubles. Reading it is one pass over the rows (the record blocks from
-  the counts, the words straight into the graph's own array, the slots through
-  the table): no edge is decoded, so the read costs a few nanoseconds per row
-  on top of its bytes. Version 3 stored the encoded half list (15 B per row)
-  but transposed it into the image on every read, which at 135 ns per row cost
-  the streamed noise fit 56 % (see
-  `notes/limited-memory/chunks/impl-io-3-encodings.md`). The
-  fit reads that file per chunk, or keeps the caches resident for the whole
-  fit: the fill rule of [chunks](resources.md#chunks) keeps the posteriors
-  first and then as many whole chunks' caches as the budget allows, and reads
-  the rest. The probabilities are one 16-bit signal posterior per molecule
-  (2 B per row; the noise posterior is its complement), kept in memory or in
-  one file per chunk with the same rule. The result is the same either way: the
-  fit
-  does not depend on the thread count (the sums are accumulated chunk by chunk
-  in a fixed order) nor on the input row order, and the 16-bit posteriors move
-  the fitted parameters by less than 1e-4 relative. A piece that fits one
-  chunk reproduces the monolith's `global_params.json` byte for byte
-  (`--chunks-force` plans exactly that single chunk).
-- **The cluster profiles over the chunks.** With MRF clustering the piece's
-  gene-pair matrix of the ICA start is summed over the core molecules of all
-  chunks (dense up to 3000 genes, today's sparse form above), the ICA runs once
-  on that sum, and every EM iteration is one pass over the chunks: a chunk
-  loads its filtered graph (`chunk-<id>.mrfg`), genes, confidences and
-  probabilities, runs today's synchronous E-step with the piece's profiles,
-  adds its core molecules to the profile sums and the stop-rule counts, and
-  writes its probabilities back. The probabilities, and then whole chunks'
-  graphs and inputs, stay resident across the iterations under the fill rule of
-  [chunks](resources.md#chunks); each iteration reads the `.mrfg` and `.mrf`
-  files of the chunks that did not fit once. The `.mrfg` file (version 5)
-  holds the fit's graph as the compact image the E-step reads: the core and
-  long-row flags as bitmaps, the per-row word, entry and weight-slot counts as
-  varints, the image's entry words and back-offsets as they are, one weight
-  index per slot and the chunk's weight table -- ~25 B per row against the 38
-  of version 3's image with its doubles, and version 4's 11 B half list, which
-  had to be transposed on every read. Reading it is a linear pass over the
-  rows: the records from the counts, the words read straight into the graph's
-  own array, the slots through the table. The table holds the weights' bit
-  patterns, so the graph is
-  exactly what the standard builder makes from the same filtered edges and
-  every E-step sum keeps its bits. The streamed loops keep one set of input, probability and image
-  buffers, sized once to the largest chunk, and warm the next streamed
-  chunk's files on a helper thread (`posix_fadvise(WILLNEED)`/`readahead`)
-  while the current one computes.
-  The global M-step and the quantile stop rule then give the next profile. The
-  probabilities stay in memory under the fill rule and otherwise live in one
-  `chunk-<id>.mrfprobs` file per chunk; both paths give the same result, and
-  neither the thread count nor the chunk order changes it. The
-  fitted profiles of every E-step are written as the piece's trajectory in
-  `global-params-<piece>.json`; the chunk segmentation does not replay it (the
-  labels come from `chunk-<id>.labels`). A piece that fits
-  one chunk reproduces the monolith's trajectory and labels bitwise. With
-  `--chunks-independent-parameters` every chunk fits its own MRF on its core
-  and halo and stores its own trajectory in `chunk-<id>.params.json`.
-- **What a run does now.** A run whose piece is above T plans the chunks,
-  writes the store, fits the shared parameters and then segments every chunk,
-  one at a time, in memory: the confidence of every row is the fitted
-  posterior (`chunk-<id>.conf`), the graph is the stored phase-1 graph filtered
-  with the piece's thresholds, the molecule clusters are the piece's final MRF
-  labels (`chunk-<id>.labels`), and the initial cells are the monolith's: the
-  fits select the piece's initial cell centres exactly as a monolith run of
-  the piece does (the molecules with confidence ≥ 0.25 in the order of their
-  coordinate sum, ties in the monolith's processing order, `n_cells_init`
-  evenly spaced ranks) by merging the chunks' sorted candidates, and every
-  chunk starts from the centres among its core and halo rows
-  (`centres-<piece>.bin`; a piece of one chunk selects them itself). A chunk
-  that picked its own centres would start from other cells than the monolith
-  (and, with a share of the piece's count for its core only, from fewer per
-  molecule than the monolith), which costs more agreement with the monolith
-  than any later step. Then today's segmentation and result stage run
-  unchanged with these initial cells, the piece's `scale` and the run's `-m`,
-  and the chunk's local cells,
-  assignment confidences, confidences, clusters, cell-stats row and
-  expected-count matrix are written to `chunk-<id>.seg` (the format is in
-  [output files](output_files.md#chunk-segmentation-results)).
-- **Stitching and finalising.** The chunks' cell versions are then joined
-  across the seams: two versions of neighbouring runs match when each is the
-  other's best partner by Jaccard index on the molecules both runs processed
-  and the index reaches 0.5, matches are closed transitively, and the version
-  from the home chunk of the group's mean centroid is kept (the largest
-  without one). Every molecule takes the kept version of its own run's cell,
-  or, when that cell has no kept version, the kept cell another run gave it;
-  the rare molecule left without any stays noise. The versions are grouped in
-  one bucket pass (a version's group, its representative and its kept id),
-  and the independent groups are resolved in parallel; a whole-kidney piece's
-  1.9 M versions are grouped in seconds, not in the 53 minutes the quadratic
-  group scan took. The result is one label per
-  store row (`chunk-<id>.fin`) and the kept cell of every local cell
-  (`chunk-<id>.map`). Each chunk is then finalised once more: it loads its
-  core and halo rows with the final labels and computes today's cell
-  statistics, QC inputs, polygons and the non-zero counts of the cells it
-  keeps. The piece's outputs follow from the chunk files directly: the cell
-  table streams the per-chunk cell records (`.cells`) in cell order, the
-  molecule table streams the chunks in input row order, the count matrix and
-  the expected layer are rebuilt once from `chunk-<id>.fin` with the store's
-  gene column and from the `.seg` expected-count block (each cell's rows
-  belong to exactly one chunk, its keeper, and the finalisation records each
-  chunk's non-zeros so the 10x layout can be sized before the first row is
-  written), and the polygons are merged. A piece of one chunk takes today's
-  output stage directly and is byte-identical to a one-run monolith. A dataset of several pieces writes
-  each piece into `components/<id>/` and merges them as
-  [split runs](resources.md#split-runs) do; a small piece of a partly chunked
-  dataset goes through the same path as a single chunk.
-- **NCV colours.** The piece's NCV colour model is fitted once in the shared
-  fit: anchors are sampled deterministically over the whole piece by input row
-  number (the confidence ladder of the monolith, then either all candidates or
-  a spatial-bin sample), every chunk computes the vectors of the anchors it
-  owns from its core and halo, and the chunks project their core molecules with
-  the resulting model, a block of molecules at a time. The block's interpolation
-  over the anchors uses one anchor index per chunk (the KD-tree over the
-  anchors is built once, not once per block). The model, including the
-  anchors' 2D UMAP for the later HTML report, is stored next to the piece's
-  parameters (`global-params-<piece>.ncv.bin`); the colours go into
-  `chunk-<id>.seg` and from there into the merged molecule table's `ncv_color`.
-  A single-chunk piece reproduces the monolith's colours bit for bit; in a cut
-  piece a neighbourhood that crosses a seam sees only the chunk's halo, which
-  is the remaining approximation. Louvain and Leiden clustering are not fitted
-  for a chunked piece: the run refuses them and asks for `mrf`, `none` or
-  `--no-chunks`.
-- **HTML reports.** With `-p`/`--plot`, each chunk writes a report summary next
-  to its segmentation (a deterministic sample of its core molecules, exact
-  counters and its convergence trace), and the report stage merges the
-  summaries into the run's two reports, one chunk in memory at a time. The
-  reports carry the split section with the schematic of the pieces and chunks;
-  see [HTML reports](reports.md#chunked-runs). A one-chunk piece keeps every
-  molecule and its reports are the monolith's apart from that section.
-- **Resume.** With `--resume`, a chunk whose `chunk-<id>.seg` is complete and
-  was written with the same inputs and options is kept, a matching stitch is
-  kept, and a chunk whose finalisation marker and cell record match is not
-  finalised again; the piece's cell table and count matrices are always
-  rebuilt from the chunk files (they are quick to write). The store and the
-  fits are still recomputed (their own resume is a later step), and a `.seg`,
-  `.fin` or cell record of another run is reported instead of being reused.
-- **Memory of a chunk run.** One chunk is in memory: its rows (`chunk-<id>.mol`),
-  its confidence and cluster labels, the filtered graph (one CSR) and today's
-  segmentation state; its NCV colours are projected a block of molecules at a
-  time and kept as 7 bytes per row. The stage models above predict the peak
-  of the largest chunk from its core and halo molecules; the runner logs the
-  peak RSS of the process next to every chunk's time. Nothing of the other
-  chunks is kept besides their `.seg` files.
-- **Memory of the fits.** Phase 1, the quantile passes and the noise fit hold
-  one chunk at a time: the confidence stage of a chunk (its k-d tree and
-  neighbour search) in phase 1, and one chunk's `.nzg` graph and distances in
-  the EM. The noise probabilities of all chunks are 2 bytes per stored row
-  (one 16-bit signal posterior); the MRF probabilities are one float per
-  cluster and row. They are kept resident, and read from and written to files
-  instead, by the fill rule of [chunks](resources.md#chunks): the budget
-  `limit - 0.5 GiB - W x the largest chunk` takes the probabilities first and
-  then whole chunks' data. A streamed chunk is one sequential read of its
-  `.mrfg` and `.mrf` (or `.nzg`) per iteration into buffers that are reused
-  and prefetched while the previous chunk computes, so its working set is the
-  chunk itself, not a refreshed copy of it. The gene-pair matrix of the ICA start is the piece's
-  matrix in the memory of the monolith (dense up to 3000 genes, sparse above);
-  the trajectory of the EM is four clusters x genes per E-step (tens of
-  megabytes on the validation slides).
-- **Memory.** The plan and the store need no per-molecule memory: the peak of
-  the whole Atera kidney (1.084 × 10⁹ molecules, T = 16 M, `--min-qv 20`) was
-  333 MB under a 2 GB cap; the first store (straight cuts) was 78 chunks and
-  60.5 GiB in 42 minutes.
-  The per-chunk peak is predicted with the stage models above (not the
-  whole-run model) and warned
-  about when it exceeds the available memory or the memory limit; `--dry-run`
-  prints the plan, the predicted peak and the scratch space without writing
-  anything.
 
 ### Split runs {#split-runs}
 

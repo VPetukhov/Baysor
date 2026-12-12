@@ -438,115 +438,19 @@ snapping of [chunks](resources.md#chunks)), and a `prior_cells` block reports
 the prior cells, the cells the geometric seams cross, the cells snapped whole
 and the cells left with the geometric rule by reason.
 
-### Chunk store
+### Chunk scratch {#chunk-scratch-files}
 
-A run above `--chunk-size` writes `chunks.json` and one `chunk-<id>.mol` per
-chunk into `<output>/chunks` (or `--chunk-scratch`). `chunks.json` is the
-store's metadata: format and version, the record layout and flags, the halo and
-budget parameters, the 16-unit grid and the chunk label map, per piece the
-whole piece's gene list and counts, and per chunk its component, local id and
-core/halo row counts. Each `chunk-<id>.mol` starts with a 128-byte header
-(magic, version, record size, component, chunk and local ids, flags, row
-counts, the input's row count) followed by fixed-size records in input row
-order: `x, y` (and `z` when the input has it) as doubles, the global gene id,
-the prior label, the input row, the core/halo flag and, when present, the
-transcript id, confidence and cluster. The files are not compressed: the store
-is scratch, and the later steps read it sequentially.
-
-The fits of a [chunked piece](resources.md#chunks) add, next to them:
-
-| File | What |
-| --- | --- |
-| `chunk-<id>.nbr` | Phase 1 of the chunk, in the chunk's processing (spatial) order: the k-th neighbour distance of every row, the core/halo flag, the prior label and the store row of every row, then the unfiltered graph's edges (`src`, `dst` as 32-bit ids, the length as a double, a counted flag per edge), the chunk's normalisation factor and its bounding box. |
-| `chunk-<id>.mgraph` | The graph stage's second unfiltered adjacency, written only when duplicate coordinates were jittered; it is the graph the clustering sees (otherwise `.nbr` holds it). |
-| `chunk-<id>.mrf` | The MRF fit's per-row inputs in processing order: the global gene id and the fitted confidence, in their exact domain encodings (version 2): the genes as 16-bit ids while the panel numbers fewer than 65536 of them (32-bit above), the confidence as a 2-3 byte index into the chunk's table of its distinct values (8 B per distinct value, the bit patterns, so every confidence is rebuilt bit for bit). About 4.1 B per row against the raw columns' 12. A version 1 file is rewritten. |
-| `chunk-<id>.mrfg` | The MRF fit's filtered, weighted clustering graph as the compact image the E-step reads (version 5), built once from the phase-1 edges that pass the piece's long-edge threshold: the core flags as a bitmap, the record blocks themselves (64 B per 16 rows, 208 B once a row needs the wide counts; each row's word count, entry count and weight-slot count live in its block, with the long-row flag in the entry count), the image's words (2 B each: the neighbour deltas of both directions with their unit flags, and the back-offsets), one weight index per non-unit edge and the chunk's weight table. The table holds the weights' bit patterns, so every E-step sum keeps its bits. That is about 25 B per row against version 3's 38 (the weight doubles are the saving; version 4's 11 B half list had to be transposed on every read at 135 ns per row, which cost the streamed fit more than the bytes saved). Written once after the quantiles are known; every EM iteration reads this file (or keeps the image resident) instead of the `.nbr`/`.mgraph` edge lists. Reading it is a linear pass over the rows: the records and the words are copied into the graph's own arrays, the slots resolved through the table. A version 1-4 cache is rebuilt. |
-| `chunk-<id>.nzg` | The noise fit's graph and distances, written once when the fit starts (version 4): the k-th neighbour distance of every row as a 2-3 byte index into the chunk's table of its distinct values, the core and prior flags as bitmaps and the unfiltered graph as the same stored image. About 28 B per row against version 2's 49 (version 3's half list was 15 B but was transposed on every read). Every EM iteration reads this file (or keeps the image resident) instead of the `.nbr`. A version 1-3 cache is rebuilt. |
-| `chunk-<id>.mrfprobs` | The MRF probabilities of every row (one float per cluster) when they do not fit in memory; removed after the labels are written unless `--keep-scratch` is given. |
-| `chunk-<id>.labels` | The final 1-based MRF cluster label of every row, in the store's row order. The chunk segmentation replays these labels, so the file stays with the `.nbr` and `.conf` files. |
-| `chunk-<id>.conf` | The final confidence of every row (today's `confidence` column) after the noise fit, in the store's row order. |
-| `global-params-<piece>.json` | The piece's parameters in the injected-file format (gene list and counts, `scale`, `scale_std`, `n_cells_init`, the molecule count, the noise model, the graph thresholds, the MRF profile trajectory of every E-step and the shared NCV colour model). With `--chunks-independent-parameters` there is one `chunk-<id>.params.json` per chunk instead, with that chunk's own trajectory and colour model. |
-| `global-params-<piece>.ncv.bin` | The shared NCV colour model next to the JSON (version 2): the anchor ids and confidences, the gene embedding, the anchor vectors, the UMAP sample and its report coordinates, the interpolation and the LAB ranges for `--ncv-method full`; for `fast`, the gene coordinates of the piece's genes, which genes they hold and the calibrated number of averaging rounds. `chunk-<id>.params.ncv.bin` is the independent mode's per-chunk file. |
-| `centres-<piece>.bin` | A piece of several chunks: the initial cell centres a monolith run of the piece places, as the 8-byte magic `BYCENTR1`, the count (int64) and per centre its 1-based input row and its rank in the monolith's selection (two int64, sorted by input row). Each chunk starts from the centres among its rows, in rank order. |
-| `chunk-<id>.seg` | The chunk's segmentation: the local cell, assignment confidence, confidence, MRF cluster, core flag and NCV colour of every row in the store's row order, the local cells' cell-stats row (centroid, size, core size, area, density, elongation, average confidences, cluster fraction, lifespan and the prior-label counts), and the expected-count matrix. See below. |
-| `chunk-<id>.ncvavg` | The fast NCV colours' averaged gene coordinates of the chunk's core rows (`--ncv-method fast` only): version 1, the 10-byte magic `BAYSORAVG`, the chunk id, the core-row count and 3 float32 per core row in the store's row order. Written by the chunk's segmentation run after its graph stage; the piece-wide colour stage fits the Lab map from it and writes the hex colours into the `.seg`. |
-| `ncv-colours-<piece>.json` | The fast NCV colours' marker and Lab map of the piece: the fingerprint of the inputs (the model's rounds and gene coordinates and the chunks' `.seg` fingerprints), the sample size, the rotation, the L sign, the shared scale, the principal axes and the out-of-gamut share. `--resume` keeps a matching stage. |
-| `fits.json` | Per piece the molecule and cell counts, the quantiles, the fitted model, the MRF iterations, the profile graphs' and probabilities' location and I/O, the EM residency (`*_em_budget_bytes`: what the fill rule may keep resident after the streamed chunk; `*_resident_probability_chunks`: how many chunks' probabilities stayed in memory; `*_resident_chunks` and `*_resident_bytes`: what it kept; `*_bytes_per_iteration`: what one pass still reads and writes), and the phase timings; per piece also the number of initial cell centres, their candidates and the selection's time, and the number of core molecules whose distance was recomputed over the piece; per chunk the core/halo rows, `n_cells_init` (the centres among the chunk's core and halo rows), the iteration counts and the normalisation factor. |
-
-The `.nbr`, `.conf` and `.labels` files are the chunk segmentation's inputs
-next to the store; `.mgraph` is phase 1's second adjacency, while `.mrf` and
-`.mrfg` and `.nzg` are the fits' inputs, and the noise `.probs` (one 16-bit
-signal posterior per row) and the MRF `.mrfprobs` files of the EM are removed
-after the fit unless `--keep-scratch` is given.
-
-### Chunk segmentation results {#chunk-segmentation-results}
-
-A chunked run segments every chunk with the piece's parameters (see
-[chunks](resources.md#chunks)) and writes the chunk's result to
-`chunk-<id>.seg` next to its store files. The molecules are in the store's
-row order (the same rows, core and halo, as `chunk-<id>.mol`). The file is
-binary and versioned: a 256-byte header, the molecule section, the cell
-section and the expected-count section, then a 40-byte end marker with the
-same fingerprint and the file size. A file whose header, size or end marker
-does not agree is treated as incomplete (`--resume` segments that chunk again).
-
-| Section | Record |
-| --- | --- |
-| header | magic, version 2, chunk id, piece id, local id, flags (z, MRF clusters, expected counts, lifespan, assignment confidence, prior counts, NCV colours, cell cluster), a 64-bit fingerprint of the chunk's inputs and options, row/core/cell/gene/entry counts and the section offsets |
-| molecule | `int32` local cell (1-based, 0 = noise), `double` assignment confidence, `double` confidence, `int32` MRF cluster (0 without molecule clustering), `uint8` core flag (1 = a core molecule of this chunk), seven bytes of the `#RRGGBB` NCV colour; 32 bytes |
-| cell | `double` x, y, z (NaN in 2D), `int64` molecules and core molecules, seven `double`s of today's cell-stats row (area, density, elongation, average confidence, average assignment confidence, max cluster fraction, lifespan), `int32` cell cluster, `int32` second-cluster count (the QC input, -1 without clustering), `int32` number of prior pairs followed by `int32` prior label + `int32` count per pair |
-| expected counts | `int32` local cell (1-based), `int32` gene (0-based in the piece's gene list), `float` weight; cell-major, genes ascending |
-
-The local cell numbering is the chunk run's own (`cell_<n>` of that run); the
-stitching step maps it to the merged cells. The confidence is the stored
-noise posterior, the cluster is the piece's final MRF label, and the cell row
-and expected counts are today's output stage computed on the chunk; the
-assignment confidence is the vote share of the segmentation's history window.
-The NCV colour is the piece's shared model applied to a core row: with
-`--ncv-method full` the chunk's projection of the piece's NCV model, with
-`fast` the piece-wide Lab map applied to the chunk's averaged gene
-coordinates. A halo row carries the fallback `#808080` (the stitch keeps core
-rows), and a run with `--ncv-method no` leaves the flag unset. A single-chunk
-run (`--chunks-force`) reproduces the monolith's labels, confidences, cell
-statistics and expected counts bit for bit, and its `--ncv-method full` NCV
-colours as well.
-
-### Stitched chunks and the piece's outputs {#chunk-stitched-outputs}
-
-After the chunks are segmented, the run stitches their cell versions
-([chunks](resources.md#chunks)) and finalises every chunk:
-
-- `chunk-<id>.fin` — one `int32` per store row: the final cell id of the
-  molecule that row is (the same id in every chunk that processed it), 0 for
-  noise. A 32-byte header (magic, version, row count, a 64-bit fingerprint of
-  the stitch) and the values.
-- `chunk-<id>.map` — one `int32` per local cell of the chunk's run: the final
-  cell id when this chunk keeps the version, else 0. Same header.
-- `stitch.json` — per piece: the fingerprint of its inputs and options, the
-  chunk count, the cell count and the stitch diagnostics (versions, matched
-  pairs, translated, rescued and orphaned molecules, unmatched versions, and
-  the molecules whose kept cell belongs to a chunk that did not process them).
-- `<store>/final/final-<id>.cells` and the polygon files — the chunk's
-  finalised contributions for the cells it keeps (the cell-stats row with its
-  QC inputs, and its polygons), with a `final-<id>.json` marker that
-  `--resume` checks. The marker also records the number of non-zeros the
-  chunk's cells contribute to the count matrix and to the expected layer, so
-  that the piece's 10x matrices can be sized before their first row is
-  written.
-
-The piece's top-level files are then the usual ones
-([molecule table](#segmentationcsv), [cell stats](#segmentation_cell_statscsv),
-[polygons](#segmentation_polygons_2djson), [count matrix](#segmentation_countsloom)):
-every molecule of the piece appears once, in input row order within the piece,
-with unique cell names; a cell that crosses a seam is one cell, with its
-statistics computed from all of its molecules. The particle counts of a cell's
-`n_transcripts` and its count-matrix row are the molecules of the chunk that
-keeps it. The `run_info.json` of a chunked piece gets a `chunks` block (below).
-Polygon files, `run_info.json` and the log are never byte-identical to a
-monolith run, which has no chunks. The data files of a piece of one chunk are
-(the piece runs the monolith's output stage); a piece of several chunks
-assembles its data files from the chunk fragments, so their bytes differ from
-a monolith run's too, although the content is the same.
+A [chunked run](resources.md#chunks) keeps its temporary files in
+`<output>/chunks` (or `--chunk-scratch`): the chunk store, the fits' graph and
+distance caches, the per-chunk segmentation, the stitch and the finalisation's
+fragments. They are scratch of the build that wrote them, not an output
+format: their layouts are documented next to the code that reads them, and
+another build refuses them (run without `--resume`). The run estimates their
+peak size before the first byte is written and stops, with the estimate and the
+free space, instead of filling the disk; a successful run removes the scratch
+unless `--keep-scratch` is given. A chunked run's outputs are the usual files
+in the selected style (see [Split runs](#split-runs) for a run of several
+pieces), and its `run_info.json` gets the block below.
 
 ### `run_info.json` chunks block {#run-info-chunks}
 
@@ -600,7 +504,7 @@ segmented one piece at a time. The output directory then holds:
 | `segmentation_polygons_3d.json` | The union of the components' layers; a layer holds the polygons of the components that have it (the z-bins of each component come from its own z range). |
 | `run_info.json` | A `components` block (below). |
 | `segmentation_params.dump.toml` / `run_params.toml` | The parameters as given; the effective ones (estimated scale, initial cells) are in each component's dump. |
-| `report.html` (`--plot`) | The overview of the split run: the map of the components with their ids, a table of the components and links to `components/<id>/report.html`. A run whose pieces are cut into chunks writes the whole run's single `report.html` instead (see [Split runs](reports.md#chunked-runs) and the `chunk-<id>.report` scratch summary below). |
+| `report.html` (`--plot`) | The overview of the split run: the map of the components with their ids, a table of the components and links to `components/<id>/report.html`. A run whose pieces are cut into chunks writes the whole run's single `report.html` instead (see [Split runs](reports.md#chunked-runs)). |
 
 `cluster`, `max_cluster_frac` and `ncv_color` are computed per component:
 their values cannot be compared across components.

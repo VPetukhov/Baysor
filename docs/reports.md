@@ -58,10 +58,11 @@ least 40 px. The page has no horizontal scrolling.
 
 ### Chunked runs {#chunked-runs}
 
-A chunked run writes one report summary per chunk (`chunk-<id>.report`) next
-to its scratch results: a deterministic sample of its core molecules, its
-exact counters, its convergence trace, its per-gene NCV sums (`chunk-<id>.ncs`,
-added up for the whole-piece manifold) and the outlines of the cells it keeps (as a compact sidecar, not GeoJSON). The report stage
+A chunked run writes one report summary per chunk next to its scratch
+results: a deterministic sample of its core molecules, its exact counters, its
+convergence trace, its per-gene NCV sums (added up for the whole-piece
+manifold) and the outlines of the cells it keeps (as a compact sidecar, not
+GeoJSON). The report stage
 merges the summaries and reads the pieces' merged cell-stats tables. A
 one-chunk piece keeps every molecule, so its report is the monolith's apart
 from the *Split run* section and the command; a piece cut into several chunks

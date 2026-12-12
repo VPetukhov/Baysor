@@ -43,21 +43,18 @@ because the disk is full, the run logs a warning and continues.
 ## Chunked tissue pieces
 
 A [piece cut into chunks](resources.md#chunks) is segmented chunk by chunk, and
-each finished chunk is a result file of its own (`chunk-<id>.seg`, see
-[output files](output_files.md#chunk-segmentation-results)). `--resume` keeps every chunk whose
-`.seg` is complete and was written with the same store, parameters and options,
-and segments only the others. A `.seg` written by another run (another store,
-other parameters or options) is reported as a mismatch instead of being reused,
-and a truncated file is segmented again.
+each finished chunk's segmentation is a result file of its own in the
+[chunk scratch](output_files.md#chunk-scratch-files). `--resume` keeps every
+chunk whose result is complete and was written with the same store, parameters
+and options, and segments only the others. A result written by another run
+(another store, other parameters or options) is reported as a mismatch instead
+of being reused, and a truncated file is segmented again.
 
 The same applies to the two steps after the segmentation: the stitch
-(`stitch.json` with the per-chunk `chunk-<id>.fin` and `chunk-<id>.map`
-files) is kept when its fingerprint of the chunk results and rules matches,
-and a chunk's finalisation fragments (`<store>/final/`) are kept when their
-marker matches the stitch and the output options; only then are the piece's
-files assembled again. The store and the shared fits are recomputed by a
-resumed run for now (they are deterministic and identical); their own resume
-is a later step. A completed run removes the whole chunk scratch unless
+and a chunk's finalisation are kept when their fingerprints and markers match
+the chunk results and the output options, and only then are the piece's files
+assembled again. The store and the shared fits are deterministic and are
+recomputed on resume. A completed run removes the whole chunk scratch unless
 `--keep-scratch` is given, so `--resume` only helps a run left interrupted (or
 one run with `--keep-scratch`).
 
