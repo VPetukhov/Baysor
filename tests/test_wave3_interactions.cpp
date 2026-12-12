@@ -64,45 +64,6 @@ TEST(Wave3Cli, SubprocessTestsNeedPosixAndCliPath) {
 
 using baysor_test::cli::run_cli;
 
-TEST(Wave3Cli, ExpectedCountsOfAResumedRunMatchTheUninterruptedRun) {
-    TempDir tmp("wave3_expected_resume");
-    const auto csv = write_cells_csv(tmp, "mols.csv", 4, 4);
-    struct Case {
-        std::string point;
-        std::string extra;
-        std::string expect;  // in the log of the resumed run
-    };
-    const Case cases[] = {
-        {"bmm:2", "", "continuing with iteration 3"},
-        {"bmm:10", "", "continuing with iteration 11"},  // last iteration before the window
-        {"bmm_final", "", "Segmentation restored from the checkpoint"},
-        {"ncv", " -p", "Segmentation restored from the checkpoint"},
-    };
-    int i = 0;
-    for (const auto& c : cases) {
-        SCOPED_TRACE(c.point + c.extra);
-        const fs::path ref = tmp.path / ("ref_" + std::to_string(i));
-        const fs::path out = tmp.path / ("out_" + std::to_string(i++));
-        const auto r = run_cli(tmp, resume_run_args(csv, ref, c.extra));
-        ASSERT_EQ(r.exit_code, 0) << r.all();
-        const std::string expected = read_text_file(ref / "segmentation_counts_expected.tsv");
-        ASSERT_FALSE(expected.empty());
-        EXPECT_NE(expected, read_text_file(ref / "segmentation_counts.tsv"));
-
-        const auto first = run_cli(tmp, resume_run_args(csv, out, c.extra), "BAYSOR_TEST_INTERRUPT_AT=" + c.point);
-        ASSERT_EQ(first.exit_code, 143) << first.all();
-        EXPECT_FALSE(fs::exists(out / "segmentation_counts_expected.tsv"));
-        const auto resumed = run_cli(tmp, resume_run_args(csv, out, c.extra + " --resume"));
-        ASSERT_EQ(resumed.exit_code, 0) << resumed.all();
-        EXPECT_NE(resumed.all().find(c.expect), std::string::npos) << resumed.all();
-        // Rebuilt in the window after a BMM checkpoint, restored otherwise
-        const bool rebuilt = c.point.rfind("bmm:", 0) == 0;
-        EXPECT_EQ(resumed.all().find("Expected counts:") != std::string::npos, rebuilt) << resumed.all();
-        EXPECT_EQ(read_text_file(out / "segmentation_counts_expected.tsv"), expected);
-        expect_same_outputs(ref, out);
-    }
-}
-
 TEST(Wave3Cli, ResumeChecksTheExpectedCountsOption) {
     TempDir tmp("wave3_expected_check");
     const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);

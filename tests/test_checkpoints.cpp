@@ -920,6 +920,13 @@ TEST(CliCheckpoints, ResumeGivesTheOutputsOfTheUninterruptedRun) {
         EXPECT_NE(resumed.all().find(c.expect), std::string::npos) << resumed.all();
         EXPECT_FALSE(fs::exists(out / "checkpoint"));
         expect_same_outputs(references[ref_key], out);
+        // Expected counts: computed when the BMM loop runs (from the start or
+        // from a BMM checkpoint), restored with a post-BMM result otherwise;
+        // never the hard counts.
+        EXPECT_EQ(resumed.all().find("Expected counts:") != std::string::npos,
+                  c.point.rfind("bmm:", 0) == 0 || c.point == "clustering") << resumed.all();
+        EXPECT_NE(read_text_file(out / "segmentation_counts_expected.tsv"),
+                  read_text_file(out / "segmentation_counts.tsv"));
         // The log of the interrupted run is kept
         const std::string log = read_text_file(out / "segmentation_log.log");
         EXPECT_NE(log.find("Interrupted by SIGTERM"), std::string::npos);
