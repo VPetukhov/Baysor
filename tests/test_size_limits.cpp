@@ -35,37 +35,6 @@ TEST(SizeLimits, ImagePixelCountAboveUint32) {
     EXPECT_EQ(baysor::image_pixel_count(0, 123), 0ULL);
 }
 
-TEST(SizeLimits, MoleculeLimitIsAnArithmeticBound) {
-    // The 2^31 - 1 molecule limit is gone: IDs are 32- or 64-bit by data size
-    // (molecule_index.h). What remains is an int64 arithmetic bound far above
-    // any machine.
-    EXPECT_GT(baysor::kMaxMolecules, 2147483647LL);
-    EXPECT_GT(baysor::kMaxMolecules, 3220000000LL);  // one 10x Atera CRC slide
-    EXPECT_LE(baysor::kMaxMolecules * baysor::kMaxBytesPerMolecule,
-              std::numeric_limits<std::int64_t>::max());
-    EXPECT_GE(baysor::kMaxMolecules, std::numeric_limits<std::int64_t>::max() / 8192);
-
-    const std::string message = baysor::molecule_limit_message(baysor::kMaxMolecules + 1);
-    EXPECT_NE(message.find("Split the slide"), std::string::npos);
-    EXPECT_NE(message.find(std::to_string(baysor::kMaxMolecules)), std::string::npos);
-}
-
-TEST(SizeLimits, LoadLimitGuardThrowsBeforeAllocating) {
-    // The loader guard is exercised with a small explicit limit: a 2^31-row
-    // input cannot be materialised in a unit test.
-    EXPECT_NO_THROW(baysor::check_molecule_count(100, 100));
-    EXPECT_NO_THROW(baysor::check_molecule_count(0, 100));
-    try {
-        baysor::check_molecule_count(101, 100);
-        FAIL() << "expected InputValidationError";
-    } catch (const baysor::InputValidationError& e) {
-        const std::string what = e.what();
-        EXPECT_NE(what.find("above 100"), std::string::npos);
-        EXPECT_NE(what.find("101"), std::string::npos);
-        EXPECT_NE(what.find("Split the slide"), std::string::npos);
-    }
-}
-
 TEST(SizeLimits, SplitIdsAcrossIdTypes) {
     // split_ids stores molecule IDs. The 64-bit path must give exactly the
     // 32-bit grouping (same groups, same order) and must not truncate the

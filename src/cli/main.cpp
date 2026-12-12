@@ -3084,10 +3084,6 @@ static int dry_run(
     } else {
         summary = summarize_dataset(coordinates, opts.molecules);
     }
-    if (summary.n_molecules > kMaxMolecules) {
-        std::cerr << "error: " << molecule_limit_message(summary.n_molecules) << "\n";
-        return 1;
-    }
     const int n_dims = summary.has_z ? 3 : 2;
     const bool split = components && components->components.size() >= 2;
     if (split) {

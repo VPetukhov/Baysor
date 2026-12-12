@@ -39,14 +39,6 @@ namespace baysor {
 
 namespace {
 
-/// Stop at load time (before the expensive stages allocate per-molecule
-/// buffers) instead of overflowing a size product hours later. Molecule IDs are
-/// 32- or 64-bit depending on the data size (molecule_index.h), so this is now
-/// only the int64 arithmetic bound, far above any real machine.
-void check_molecule_limit(std::size_t n) {
-    check_molecule_count(static_cast<std::int64_t>(n));
-}
-
 /// Compression of a tabular input file. `.csv.gz` / `.tsv.gz` (and the same
 /// with `.zst`) are decompressed with Arrow's streaming codec; everything else
 /// is read directly.
@@ -892,20 +884,6 @@ ParquetSurvey survey_parquet(
 // MoleculeData methods
 // ============================================================================
 
-std::string molecule_limit_message(std::int64_t n, std::int64_t limit) {
-    return "Baysor cannot run " + std::to_string(n) +
-           " molecules in one go: above " + std::to_string(limit) +
-           " molecules the 64-bit per-molecule size arithmetic no longer fits "
-           "(no machine has that much memory). Split the slide into spatial "
-           "subsets (for example by FOV/region, or with --crop) and run the "
-           "parts separately. See " + docs_url("resources") + ".";
-}
-
-void check_molecule_count(std::int64_t n, std::int64_t limit) {
-    if (n <= limit) return;
-    throw InputValidationError(molecule_limit_message(n, limit));
-}
-
 Eigen::MatrixXd MoleculeData::position_matrix() const {
     const std::int64_t n = n_molecules();
     const int d = n_dims();
@@ -1429,9 +1407,7 @@ MoleculeData load_atera(const std::string& path, const MoleculeInputOptions& opt
             data.gene_names.push_back(names[g]); kept += counts[g];
         }
     }
-    // Crops of billion-row stores are supported; a full load above the
-    // molecule limit stops here with the shared message.
-    check_molecule_limit(static_cast<std::size_t>(kept));
+    // Crops of billion-row stores are supported.
     std::sort(data.gene_names.begin(), data.gene_names.end());
     std::vector<int> gene_ids(names.size(), 0);
     for (std::size_t g = 0; g < names.size(); ++g) {
@@ -1508,7 +1484,6 @@ MoleculeData load_molecules(
         auto survey = survey_parquet(
             path, opts, load_prior_column ? prior_column_name : "", load_prior_column);
         handle_input_problems(survey.validator, opts.ignore_input_errors);
-        check_molecule_limit(static_cast<std::size_t>(survey.kept_rows));
         data.gene_names = survey.gene_names;
 
         auto reader = open_parquet_reader(path, {opts.gene_col, prior_column_name});
@@ -1625,7 +1600,6 @@ MoleculeData load_molecules(
             data.prior_segmentation = encode_prior_labels(
                 prior_raw, prior_opts.unassigned_label, prior_opts.min_molecules_per_segment);
         }
-        check_molecule_limit(data.x.size());
         return data;
     }
 
@@ -1769,7 +1743,6 @@ MoleculeData load_molecules(
     // (this also drops warnings recorded before a late text value was seen).
     if (!has_confidence) validator.drop_column("confidence");
     handle_input_problems(validator, opts.ignore_input_errors);
-    check_molecule_limit(data.x.size());
     // CSV collapses z before gene filtering: z variation that only excluded
     // genes carry still keeps a 3D vector.
     if (!static_z_varies) data.z.clear();
@@ -1790,7 +1763,6 @@ MoleculeData load_molecules(
         spdlog::info("Parsed {} prior segments ({} unassigned molecules)", labels.size(), unassigned);
     }
     filter_genes_by_count(data, opts.min_molecules_per_gene);
-    check_molecule_limit(data.x.size());
     return data;
 }
 
