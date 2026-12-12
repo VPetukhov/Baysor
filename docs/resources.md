@@ -646,7 +646,31 @@ Piece-wide stages (chunk peak aside): store 2.50 GiB; report 1.69 GiB; stitch
   1.62 GiB; polygons 1.73 GiB; merge: pieces 1.82 GiB (binding: store).
 ```
 
-in the cap and every chunk keeps at least 40 % of its target (the
+Chunks are planned from two 16-unit grids of the piece that the detection pass
+already fills — the counts of all kept molecules (the mass the budget counts)
+and the counts of the ambient-RNA mask (the cut cost) — and the plan is a pure
+function of these grids, the caps and the target: it does not depend on the
+input row order, the number of threads or the machine. A piece below the cap
+is left alone, and the whole run behaves exactly as before; separate pieces
+stay independent.
+
+- **Geometry.** The piece is recursively cut across its longer side into
+  `round(sqrt(K · aspect))` strips (`K` is the number of chunks the piece still
+  needs and `aspect` its occupied bounding box's), each strip gets its share of
+  the chunks, and the cuts are at cumulative-mass quantiles, at least 4 halo
+  widths from either end of the piece. Each strip is cut the same way, so a 3:1
+  piece becomes roughly square chunks.
+- **Seams.** A cut is the cheapest monotone staircase through the ambient-mask
+  signal of §2.5 (the edge cost is the lower of the two bins' 3×3-smoothed
+  masked counts, so a diagonal pays for every bin edge it crosses), searched in
+  a band of `±10 %` of the strip's side with steps of up to 3 bins per row and
+  balanced by a Lagrangian per-row penalty. A seam is only admissible when it
+  keeps the strip's chunk count, and a leaf-sized side may not become a sliver
+  (occupied-bbox aspect ≤ 2.5), else the straight cut is used.
+- **Soft target.** The default plans a **soft target**: the number of chunks
+  comes from `--chunk-target` (default 0.9) × the core cap, and the seams may
+  move mass between chunks as long as every chunk core stays within the cap
+  and every chunk keeps at least 40 % of its target (the
   prototype's starvation guard). This is what lets a seam follow sparse tissue
   instead of staying on the mass quantile: the geometry study measured −5 …
   −33 % cells cut for about 15 % more chunks. With 16-unit bins a cut still
