@@ -323,9 +323,9 @@ TEST(MoleculeIdDispatch, RelativeCountingSortFitsNarrowHistogram) {
     };
 
     const std::vector<int> narrow =
-        sort_with(baysor::MoleculeIndexTag<std::int16_t>{});
+        sort_with(baysor::TypeTag<std::int16_t>{});
     const std::vector<int> wide =
-        sort_with(baysor::MoleculeIndexTag<std::int64_t>{});
+        sort_with(baysor::TypeTag<std::int64_t>{});
     ASSERT_EQ(narrow.size(), static_cast<std::size_t>(n_blocks * per_block));
     ASSERT_EQ(wide.size(), narrow.size());
 

@@ -2065,9 +2065,9 @@ static int segment_dataset(
         }
     };
     if (use_wide_molecule_ids(data.n_molecules())) {
-        dispatch_dims(MoleculeIndexTag<WideMoleculeIndex>{});
+        dispatch_dims(TypeTag<WideMoleculeIndex>{});
     } else {
-        dispatch_dims(MoleculeIndexTag<NarrowMoleculeIndex>{});
+        dispatch_dims(TypeTag<NarrowMoleculeIndex>{});
     }
 
     set_stage("finishing");
@@ -3430,9 +3430,9 @@ int cmd_preview(
         edge_lengths_out = std::move(edge_lengths);
     };
     if (use_wide_molecule_ids(data.n_molecules())) {
-        preview_with_ids(MoleculeIndexTag<WideMoleculeIndex>{});
+        preview_with_ids(TypeTag<WideMoleculeIndex>{});
     } else {
-        preview_with_ids(MoleculeIndexTag<NarrowMoleculeIndex>{});
+        preview_with_ids(TypeTag<NarrowMoleculeIndex>{});
     }
     const std::vector<double>& edge_lengths = edge_lengths_out;
 
