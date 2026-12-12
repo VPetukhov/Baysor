@@ -3698,6 +3698,53 @@ int main(int argc, char* argv[]) {
             });
     };
 
+    // The molecule-input options of run, preview and segfree: one block with
+    // the same names, texts and defaults. `crop` is the `--crop` variable of a
+    // subcommand that has the option (nullptr for segfree); `crop_to_dump` adds
+    // the note that `run` records the chosen window in the params dump.
+    auto add_molecule_input_options = [&](CLI::App* sub, std::string* crop, bool crop_to_dump) {
+        sub->add_option("-c,--config", config_path,
+            "TOML file with configuration");
+        sub->add_option("-x,--x-column", opts.molecules.x_col,
+            "Name of x column (default: x)");
+        sub->add_option("-y,--y-column", opts.molecules.y_col,
+            "Name of y column (default: y)");
+        sub->add_option("-z,--z-column", opts.molecules.z_col,
+            "Name of z column (default: z)");
+        sub->add_option("-g,--gene-column", opts.molecules.gene_col,
+            "Name of gene column (default: gene)");
+        sub->add_option("--qv-column", opts.molecules.qv_col,
+            "Name of quality-value column used by --min-qv (default: qv)");
+        sub->add_option("-m,--min-molecules-per-cell", opts.molecules.min_molecules_per_cell,
+            "Minimal number of molecules for a cell to be considered as real");
+        sub->add_option("--min-qv", opts.molecules.min_qv,
+            "Drop molecules with qv below this threshold during input loading");
+        sub->add_option("--x-min", opts.molecules.x_min,
+            "Minimum x coordinate to keep during input loading");
+        sub->add_option("--x-max", opts.molecules.x_max,
+            "Maximum x coordinate to keep during input loading");
+        sub->add_option("--y-min", opts.molecules.y_min,
+            "Minimum y coordinate to keep during input loading");
+        sub->add_option("--y-max", opts.molecules.y_max,
+            "Maximum y coordinate to keep during input loading");
+        sub->add_option("--z-min", opts.molecules.z_min,
+            "Minimum z coordinate to keep during input loading");
+        sub->add_option("--z-max", opts.molecules.z_max,
+            "Maximum z coordinate to keep during input loading");
+        if (crop) {
+            sub->add_option("--crop", *crop, crop_to_dump
+                ? "Pick a representative window automatically: 'auto' or 'auto:N' "
+                  "(N target molecules, default 150000). Writes the chosen bounds into the "
+                  "params dump; combine with --x-min/... to crop inside a region"
+                : "Pick a representative window automatically: 'auto' or 'auto:N' "
+                  "(N target molecules, default 150000)");
+        }
+        sub->add_flag("--force-2d", opts.molecules.force_2d,
+            "Ignore z-column in the data");
+        sub->add_flag("--ignore-input-errors", opts.molecules.ignore_input_errors,
+            "Drop invalid input rows and continue with a warning instead of stopping");
+    };
+
     // ---- run ----
     auto* run = add_subcommand("run", "Run cell segmentation");
 
@@ -3733,21 +3780,7 @@ int main(int argc, char* argv[]) {
     run->add_option("prior_segmentation", run_prior_seg,
         "Prior segmentation as image mask, boundary CSV/Parquet, or ':column_name' in the coordinates file");
     add_platform_options(run);
-
-    run->add_option("-c,--config", config_path,
-        "TOML file with configuration");
-    run->add_option("-x,--x-column", opts.molecules.x_col,
-        "Name of x column (default: x)");
-    run->add_option("-y,--y-column", opts.molecules.y_col,
-        "Name of y column (default: y)");
-    run->add_option("-z,--z-column", opts.molecules.z_col,
-        "Name of z column (default: z)");
-    run->add_option("-g,--gene-column", opts.molecules.gene_col,
-        "Name of gene column (default: gene)");
-    run->add_option("--qv-column", opts.molecules.qv_col,
-        "Name of quality-value column used by --min-qv (default: qv)");
-    run->add_option("-m,--min-molecules-per-cell", opts.molecules.min_molecules_per_cell,
-        "Minimal number of molecules for a cell to be considered as real");
+    add_molecule_input_options(run, &run_crop, /*crop_to_dump=*/true);
     run->add_option("-s,--scale", opts.segmentation.scale,
         "Approximate cell radius. Sets estimate-scale-from-centers to false");
     run->add_option("--scale-std", opts.segmentation.scale_std,
@@ -3770,24 +3803,6 @@ int main(int argc, char* argv[]) {
         "Minimal number of molecules per gene (default: 1)");
     run->add_option("--exclude-genes", opts.molecules.exclude_genes,
         "Comma-separated list of genes or patterns to exclude (e.g. 'Blank*,MALAT1')");
-    run->add_option("--min-qv", opts.molecules.min_qv,
-        "Drop molecules with qv below this threshold during input loading");
-    run->add_option("--x-min", opts.molecules.x_min,
-        "Minimum x coordinate to keep during input loading");
-    run->add_option("--x-max", opts.molecules.x_max,
-        "Maximum x coordinate to keep during input loading");
-    run->add_option("--y-min", opts.molecules.y_min,
-        "Minimum y coordinate to keep during input loading");
-    run->add_option("--y-max", opts.molecules.y_max,
-        "Maximum y coordinate to keep during input loading");
-    run->add_option("--z-min", opts.molecules.z_min,
-        "Minimum z coordinate to keep during input loading");
-    run->add_option("--z-max", opts.molecules.z_max,
-        "Maximum z coordinate to keep during input loading");
-    run->add_option("--crop", run_crop,
-        "Pick a representative window automatically: 'auto' or 'auto:N' "
-        "(N target molecules, default 150000). Writes the chosen bounds into the "
-        "params dump; combine with --x-min/... to crop inside a region");
     run->add_flag("--no-components", run_no_components,
         "Do not look for disconnected tissue pieces: segment the whole dataset in one run "
         "(no components.png / components.json)");
@@ -3865,8 +3880,6 @@ int main(int argc, char* argv[]) {
     auto* run_ncv_method_opt = add_ncv_method_option(run);
     run->add_flag("--skip-ncv-color", run_skip_ncv_color,
         "Same as --ncv-method no: no NCV colours");
-    run->add_flag("--force-2d", opts.molecules.force_2d,
-        "Ignore z-column in the data");
     run->add_option_function<std::string>("--iters",
         [&opts](const std::string& v) { parse_iters_spec(v, opts.segmentation); },
         "Segmentation iterations: 'auto' (default) stops at a plateau, capped at 500; "
@@ -3895,8 +3908,6 @@ int main(int argc, char* argv[]) {
     auto* prior_fov_opt = run->add_option("--prior-fov-column", opts.prior.fov_column,
         "Column that makes the ids of a ':column' prior unique: cell ids numbered within "
         "each field of view (CosMx cell_ID) become '<fov>_<id>'");
-    run->add_flag("--ignore-input-errors", opts.molecules.ignore_input_errors,
-        "Drop invalid input rows and continue with a warning instead of stopping");
     add_threads_option(run);
     add_image_options(run);
 
@@ -3929,44 +3940,10 @@ int main(int argc, char* argv[]) {
         "CSV/Parquet molecule table, or a Xenium experiment.xenium manifest")
         ->required(!has_platform);
     add_platform_options(preview);
-    preview->add_option("-c,--config", config_path,
-        "TOML file with configuration");
-    preview->add_option("-x,--x-column", opts.molecules.x_col,
-        "Name of x column (default: x)");
-    preview->add_option("-y,--y-column", opts.molecules.y_col,
-        "Name of y column (default: y)");
-    preview->add_option("-z,--z-column", opts.molecules.z_col,
-        "Name of z column (default: z)");
-    preview->add_option("-g,--gene-column", opts.molecules.gene_col,
-        "Name of gene column (default: gene)");
-    preview->add_option("--qv-column", opts.molecules.qv_col,
-        "Name of quality-value column used by --min-qv (default: qv)");
-    preview->add_option("-m,--min-molecules-per-cell", opts.molecules.min_molecules_per_cell,
-        "Minimal number of molecules for a cell to be considered as real");
-    preview->add_option("--min-qv", opts.molecules.min_qv,
-        "Drop molecules with qv below this threshold during input loading");
-    preview->add_option("--x-min", opts.molecules.x_min,
-        "Minimum x coordinate to keep during input loading");
-    preview->add_option("--x-max", opts.molecules.x_max,
-        "Maximum x coordinate to keep during input loading");
-    preview->add_option("--y-min", opts.molecules.y_min,
-        "Minimum y coordinate to keep during input loading");
-    preview->add_option("--y-max", opts.molecules.y_max,
-        "Maximum y coordinate to keep during input loading");
-    preview->add_option("--z-min", opts.molecules.z_min,
-        "Minimum z coordinate to keep during input loading");
-    preview->add_option("--z-max", opts.molecules.z_max,
-        "Maximum z coordinate to keep during input loading");
-    preview->add_option("--crop", prev_crop,
-        "Pick a representative window automatically: 'auto' or 'auto:N' "
-        "(N target molecules, default 150000)");
+    add_molecule_input_options(preview, &prev_crop, /*crop_to_dump=*/false);
     preview->add_option("-o,--output", prev_output,
         "Output HTML file (default: preview.html)");
-    preview->add_flag("--force-2d", opts.molecules.force_2d,
-        "Ignore z-column in the data");
     add_ncv_method_option(preview);
-    preview->add_flag("--ignore-input-errors", opts.molecules.ignore_input_errors,
-        "Drop invalid input rows and continue with a warning instead of stopping");
     add_threads_option(preview);
     add_image_options(preview);
 
@@ -3981,42 +3958,11 @@ int main(int argc, char* argv[]) {
         "CSV/Parquet molecule table, or a Xenium experiment.xenium manifest")
         ->required(!has_platform);
     add_platform_options(segfree);
-    segfree->add_option("-c,--config", config_path,
-        "TOML file with configuration");
-    segfree->add_option("-x,--x-column", opts.molecules.x_col,
-        "Name of x column (default: x)");
-    segfree->add_option("-y,--y-column", opts.molecules.y_col,
-        "Name of y column (default: y)");
-    segfree->add_option("-z,--z-column", opts.molecules.z_col,
-        "Name of z column (default: z)");
-    segfree->add_option("-g,--gene-column", opts.molecules.gene_col,
-        "Name of gene column (default: gene)");
-    segfree->add_option("--qv-column", opts.molecules.qv_col,
-        "Name of quality-value column used by --min-qv (default: qv)");
-    segfree->add_option("-m,--min-molecules-per-cell", opts.molecules.min_molecules_per_cell,
-        "Minimal number of molecules for a cell to be considered as real");
-    segfree->add_option("--min-qv", opts.molecules.min_qv,
-        "Drop molecules with qv below this threshold during input loading");
-    segfree->add_option("--x-min", opts.molecules.x_min,
-        "Minimum x coordinate to keep during input loading");
-    segfree->add_option("--x-max", opts.molecules.x_max,
-        "Maximum x coordinate to keep during input loading");
-    segfree->add_option("--y-min", opts.molecules.y_min,
-        "Minimum y coordinate to keep during input loading");
-    segfree->add_option("--y-max", opts.molecules.y_max,
-        "Maximum y coordinate to keep during input loading");
-    segfree->add_option("--z-min", opts.molecules.z_min,
-        "Minimum z coordinate to keep during input loading");
-    segfree->add_option("--z-max", opts.molecules.z_max,
-        "Maximum z coordinate to keep during input loading");
+    add_molecule_input_options(segfree, /*crop=*/nullptr, /*crop_to_dump=*/false);
     segfree->add_option("-k,--k-neighbors", sf_k_neighbors,
         "Number of neighbors for segmentation-free pseudo-cells (default: inferred)");
     segfree->add_option("-o,--output", sf_output,
         "Output .loom file (default: ncvs.loom)");
-    segfree->add_flag("--force-2d", opts.molecules.force_2d,
-        "Ignore z-column in the data");
-    segfree->add_flag("--ignore-input-errors", opts.molecules.ignore_input_errors,
-        "Drop invalid input rows and continue with a warning instead of stopping");
     add_threads_option(segfree);
 
     // ---- Parse ----
