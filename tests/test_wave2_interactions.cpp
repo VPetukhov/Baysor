@@ -35,27 +35,7 @@ TEST(Wave2Cli, SubprocessTestsNeedPosixAndCliPath) {
 
 #else
 
-struct CliRun {
-    int exit_code = -1;
-    std::string out;  // stdout + stderr
-};
-
-CliRun baysor_cli(const TempDir& tmp, const std::string& args, const std::string& env = "") {
-    static int counter = 0;
-    const std::string id = std::to_string(counter++);
-    const fs::path script = tmp.path / ("cmd_" + id + ".sh");
-    const fs::path log = tmp.path / ("cmd_" + id + ".out");
-    {
-        std::ofstream f(script);
-        f << "exec env " << env << " '" << BAYSOR_CLI_PATH << "' " << args << " > '" << log.string()
-          << "' 2>&1\n";
-    }
-    const int status = std::system(("sh '" + script.string() + "'").c_str());
-    CliRun r;
-    if (status >= 0 && WIFEXITED(status)) r.exit_code = WEXITSTATUS(status);
-    r.out = read_text_file(log);
-    return r;
-}
+using baysor_test::cli::run_cli;
 
 // `nx` x `ny` cells of 40 molecules on a 12-unit grid, 5 genes with
 // cell-type-specific frequencies, uniform noise, prior labels `cell_id`.
@@ -135,32 +115,32 @@ TEST(Wave2Cli, CropAutoWithResumeReusesTheCheckpointBounds) {
     TempDir tmp("wave2_crop_resume");
     const auto csv = write_cells_csv(tmp, "mols.csv", 6, 6);
     const std::string extra = " --crop auto:600";
-    const auto ref = baysor_cli(tmp, run_args(csv, tmp.path / "ref", extra));
-    ASSERT_EQ(ref.exit_code, 0) << ref.out;
-    EXPECT_NE(ref.out.find("auto crop:"), std::string::npos) << ref.out;
+    const auto ref = run_cli(tmp, run_args(csv, tmp.path / "ref", extra));
+    ASSERT_EQ(ref.exit_code, 0) << ref.all();
+    EXPECT_NE(ref.all().find("auto crop:"), std::string::npos) << ref.all();
 
     const fs::path out = tmp.path / "out";
-    const auto first = baysor_cli(tmp, run_args(csv, out, extra), "BAYSOR_TEST_INTERRUPT_AT=bmm:10");
-    ASSERT_EQ(first.exit_code, 143) << first.out;
-    const auto resumed = baysor_cli(tmp, run_args(csv, out, extra + " --resume"));
-    ASSERT_EQ(resumed.exit_code, 0) << resumed.out;
-    EXPECT_NE(resumed.out.find("the window is not chosen again; using the bounds of the checkpoint"),
-              std::string::npos) << resumed.out;
-    EXPECT_EQ(resumed.out.find("Choosing an automatic crop"), std::string::npos) << resumed.out;
-    EXPECT_NE(resumed.out.find("continuing with iteration 11"), std::string::npos) << resumed.out;
+    const auto first = run_cli(tmp, run_args(csv, out, extra), "BAYSOR_TEST_INTERRUPT_AT=bmm:10");
+    ASSERT_EQ(first.exit_code, 143) << first.all();
+    const auto resumed = run_cli(tmp, run_args(csv, out, extra + " --resume"));
+    ASSERT_EQ(resumed.exit_code, 0) << resumed.all();
+    EXPECT_NE(resumed.all().find("the window is not chosen again; using the bounds of the checkpoint"),
+              std::string::npos) << resumed.all();
+    EXPECT_EQ(resumed.all().find("Choosing an automatic crop"), std::string::npos) << resumed.all();
+    EXPECT_NE(resumed.all().find("continuing with iteration 11"), std::string::npos) << resumed.all();
     expect_same_outputs(tmp.path / "ref", out);
 
     // Without --crop the cropped checkpoint does not match.
     const fs::path out2 = tmp.path / "out2";
-    ASSERT_EQ(baysor_cli(tmp, run_args(csv, out2, extra), "BAYSOR_TEST_INTERRUPT_AT=bmm:10").exit_code, 143);
-    const auto uncropped = baysor_cli(tmp, run_args(csv, out2, " --resume"));
-    EXPECT_EQ(uncropped.exit_code, 1) << uncropped.out;
-    EXPECT_NE(uncropped.out.find("molecules.x_m"), std::string::npos) << uncropped.out;
+    ASSERT_EQ(run_cli(tmp, run_args(csv, out2, extra), "BAYSOR_TEST_INTERRUPT_AT=bmm:10").exit_code, 143);
+    const auto uncropped = run_cli(tmp, run_args(csv, out2, " --resume"));
+    EXPECT_EQ(uncropped.exit_code, 1) << uncropped.all();
+    EXPECT_NE(uncropped.all().find("molecules.x_m"), std::string::npos) << uncropped.all();
 
     // A malformed --crop is rejected before anything is written.
-    const auto bad = baysor_cli(tmp, run_args(csv, tmp.path / "bad", " --crop dense"));
+    const auto bad = run_cli(tmp, run_args(csv, tmp.path / "bad", " --crop dense"));
     EXPECT_EQ(bad.exit_code, 1);
-    EXPECT_NE(bad.out.find("Invalid --crop value"), std::string::npos) << bad.out;
+    EXPECT_NE(bad.all().find("Invalid --crop value"), std::string::npos) << bad.all();
     EXPECT_FALSE(fs::exists(tmp.path / "bad"));
 }
 
@@ -169,28 +149,28 @@ TEST(Wave2Cli, DryRunWritesNothing) {
     const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);
     const fs::path out = tmp.path / "out";
     const fs::path ckpt = tmp.path / "ckpt";
-    const auto r = baysor_cli(tmp, run_args(csv, out, " --dry-run --resume -p --crop auto:200"
+    const auto r = run_cli(tmp, run_args(csv, out, " --dry-run --resume -p --crop auto:200"
                                                       " --checkpoint-dir '" + ckpt.string() + "'"));
-    ASSERT_EQ(r.exit_code, 0) << r.out;
-    EXPECT_NE(r.out.find("Predicted peak RSS"), std::string::npos) << r.out;
-    EXPECT_NE(r.out.find("plot report      on (-p)"), std::string::npos) << r.out;
-    EXPECT_NE(r.out.find("auto crop:"), std::string::npos) << r.out;
+    ASSERT_EQ(r.exit_code, 0) << r.all();
+    EXPECT_NE(r.all().find("Predicted peak RSS"), std::string::npos) << r.all();
+    EXPECT_NE(r.all().find("plot report      on (-p)"), std::string::npos) << r.all();
+    EXPECT_NE(r.all().find("auto crop:"), std::string::npos) << r.all();
     EXPECT_FALSE(fs::exists(out));
     EXPECT_FALSE(fs::exists(ckpt));
 
     // Option errors are reported before the estimate, also writing nothing.
-    const auto bad = baysor_cli(tmp, "run '" + csv + "' -m 0 -s 3 --dry-run -o '" + out.string() + "'");
-    EXPECT_EQ(bad.exit_code, 1) << bad.out;
-    EXPECT_NE(bad.out.find("'min_molecules_per_cell' must be positive"), std::string::npos) << bad.out;
-    EXPECT_EQ(bad.out.find("Dry run"), std::string::npos) << bad.out;
+    const auto bad = run_cli(tmp, "run '" + csv + "' -m 0 -s 3 --dry-run -o '" + out.string() + "'");
+    EXPECT_EQ(bad.exit_code, 1) << bad.all();
+    EXPECT_NE(bad.all().find("'min_molecules_per_cell' must be positive"), std::string::npos) << bad.all();
+    EXPECT_EQ(bad.all().find("Dry run"), std::string::npos) << bad.all();
     EXPECT_FALSE(fs::exists(out));
 }
 
 TEST(Wave2Cli, QcFlagsInEveryOutputStyleAndTheReportSummary) {
     TempDir tmp("wave2_columns");
     const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);
-    const auto r = baysor_cli(tmp, run_args(csv, tmp.path / "out", " -p"));
-    ASSERT_EQ(r.exit_code, 0) << r.out;
+    const auto r = run_cli(tmp, run_args(csv, tmp.path / "out", " -p"));
+    ASSERT_EQ(r.exit_code, 0) << r.all();
     const std::string header = csv_header(tmp.path / "out" / "segmentation_cell_stats.csv");
     EXPECT_EQ(header.substr(header.size() - 9), ",qc_flags") << header;
 
@@ -198,12 +178,12 @@ TEST(Wave2Cli, QcFlagsInEveryOutputStyleAndTheReportSummary) {
     EXPECT_NE(report.find("<tr><td>QC flags</td><td>"), std::string::npos);
     EXPECT_NE(report.find("<code>qc_flags</code> column"), std::string::npos);
 
-    const auto pq = baysor_cli(tmp, run_args(csv, tmp.path / "pq", " --output-style parquet"));
-    ASSERT_EQ(pq.exit_code, 0) << pq.out;
+    const auto pq = run_cli(tmp, run_args(csv, tmp.path / "pq", " --output-style parquet"));
+    ASSERT_EQ(pq.exit_code, 0) << pq.all();
     EXPECT_TRUE(fs::is_regular_file(tmp.path / "pq" / "cells.parquet"));
-    const auto loom = baysor_cli(tmp, "run '" + csv + "' :cell_id -m 10 -s 3 --iters 30 -t 2 -o '" +
+    const auto loom = run_cli(tmp, "run '" + csv + "' :cell_id -m 10 -s 3 --iters 30 -t 2 -o '" +
                                           (tmp.path / "loom").string() + "'");
-    ASSERT_EQ(loom.exit_code, 0) << loom.out;
+    ASSERT_EQ(loom.exit_code, 0) << loom.all();
     const std::string loom_bytes = read_text_file(tmp.path / "loom" / "segmentation_counts.loom");
     EXPECT_NE(loom_bytes.find("qc_flags"), std::string::npos);
 }

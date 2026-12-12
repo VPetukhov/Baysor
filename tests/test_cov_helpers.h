@@ -201,6 +201,9 @@ struct CliResult {
     int exit_code = -1;  // -1 = process did not exit normally (e.g. signal)
     std::string out;     // stdout
     std::string err;     // stderr
+
+    /// stdout and stderr in one string, for messages that may go either way.
+    std::string all() const { return out + err; }
 };
 
 inline std::string write_text(const TempDir& tmp, const std::string& name,
@@ -210,16 +213,24 @@ inline std::string write_text(const TempDir& tmp, const std::string& name,
 
 /// Run the `baysor` binary (BAYSOR_CLI_PATH) with `args` in a POSIX shell,
 /// `env` inserted before the binary (e.g. "OMP_NUM_THREADS=3" or
-/// "-u OMP_NUM_THREADS JULIA_NUM_THREADS=4"), capturing stdout/stderr into
-/// `tmp` and the exit code.
+/// "-u OMP_NUM_THREADS JULIA_NUM_THREADS=4") and `setup` run in the shell
+/// first (e.g. "ulimit -f 256"). Each call gets its own script and log files
+/// in `tmp`, so several calls keep their outputs.
 inline CliResult run_cli(const TempDir& tmp, const std::string& args,
-                         const std::string& env = "") {
-    const fs::path out_p = tmp.path / "stdout.txt";
-    const fs::path err_p = tmp.path / "stderr.txt";
-    const std::string cmd = "env " + env + " '" + std::string(BAYSOR_CLI_PATH) + "' " + args +
-                            " > '" + out_p.string() + "' 2> '" +
-                            err_p.string() + "'";
-    const int status = std::system(cmd.c_str());
+                         const std::string& env = "",
+                         const std::string& setup = "") {
+    static int counter = 0;
+    const std::string id = std::to_string(counter++);
+    const fs::path script = tmp.path / ("cmd_" + id + ".sh");
+    const fs::path out_p = tmp.path / ("cmd_" + id + ".out");
+    const fs::path err_p = tmp.path / ("cmd_" + id + ".err");
+    {
+        std::ofstream f(script);
+        f << setup << "\n"
+          << "exec env " << env << " '" << BAYSOR_CLI_PATH << "' " << args << " > '"
+          << out_p.string() << "' 2> '" << err_p.string() << "'\n";
+    }
+    const int status = std::system(("sh '" + script.string() + "'").c_str());
 
     CliResult r;
     if (status >= 0 && WIFEXITED(status)) {

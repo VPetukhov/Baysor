@@ -111,25 +111,7 @@ TEST(ItersAuto, ConfigKeyAndParameterDump) {
 
 namespace {
 
-struct Cli {
-    int exit_code = -1;
-    std::string out;
-};
-
-Cli run_cli(const TempDir& tmp, const std::string& args, const std::string& env = "") {
-    static int counter = 0;
-    const fs::path log = tmp.path / ("cli_" + std::to_string(counter++) + ".out");
-    const std::string cmd = "env " + env + " '" + std::string(BAYSOR_CLI_PATH) + "' " + args + " > '" +
-                            log.string() + "' 2>&1";
-    const int status = std::system(cmd.c_str());
-    Cli r;
-    if (status >= 0 && WIFEXITED(status)) r.exit_code = WEXITSTATUS(status);
-    std::ifstream f(log);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    r.out = ss.str();
-    return r;
-}
+using baysor_test::cli::run_cli;
 
 // Two dense cells and a sparse background: a few hundred molecules, enough
 // for the plateau rule to fire well before the cap.
@@ -192,16 +174,16 @@ TEST(ItersAutoCli, RejectsBadValuesAndTheTolerance) {
     const std::string base = "run '" + csv + "' -s 3 -m 10 --n-clusters 1 -o '" + (tmp.path / "o").string() + "'";
     const auto bad = run_cli(tmp, base + " --iters soon");
     EXPECT_NE(bad.exit_code, 0);
-    EXPECT_NE(bad.out.find("expected a positive number of iterations, 'auto' or 'auto:N'"), std::string::npos)
-        << bad.out;
+    EXPECT_NE(bad.all().find("expected a positive number of iterations, 'auto' or 'auto:N'"), std::string::npos)
+        << bad.all();
     for (const char* flag : {" --tol 0.1", " --tol=0", " --iters 500 --tol 0.1"}) {
         const auto removed = run_cli(tmp, base + flag);
         EXPECT_NE(removed.exit_code, 0);
-        EXPECT_NE(removed.out.find("Removed flag '--tol'"), std::string::npos) << removed.out;
-        EXPECT_NE(removed.out.find("--iters auto"), std::string::npos) << removed.out;
-        EXPECT_NE(removed.out.find("--iters 500"), std::string::npos) << removed.out;
-        EXPECT_NE(removed.out.find("https://kharchenkolab.github.io/Baysor/latest/migrating/#iteration-default"),
-                  std::string::npos) << removed.out;
+        EXPECT_NE(removed.all().find("Removed flag '--tol'"), std::string::npos) << removed.all();
+        EXPECT_NE(removed.all().find("--iters auto"), std::string::npos) << removed.all();
+        EXPECT_NE(removed.all().find("--iters 500"), std::string::npos) << removed.all();
+        EXPECT_NE(removed.all().find("https://kharchenkolab.github.io/Baysor/latest/migrating/#iteration-default"),
+                  std::string::npos) << removed.all();
     }
 }
 
@@ -210,35 +192,35 @@ TEST(ItersAutoCli, DefaultAndConfigPrecedence) {
     const auto csv = write_csv(tmp);
     const std::string base = "run '" + csv + "' -s 3 -m 10 --n-clusters 1 -t 2 --count-matrix-format tsv";
     const auto automatic = run_cli(tmp, base + " -o '" + (tmp.path / "default").string() + "'");
-    ASSERT_EQ(automatic.exit_code, 0) << automatic.out;
-    EXPECT_GT(plateau_iteration(automatic.out), 0) << automatic.out;
-    EXPECT_NE(automatic.out.find("of at most 500"), std::string::npos) << automatic.out;
+    ASSERT_EQ(automatic.exit_code, 0) << automatic.all();
+    EXPECT_GT(plateau_iteration(automatic.all()), 0) << automatic.all();
+    EXPECT_NE(automatic.all().find("of at most 500"), std::string::npos) << automatic.all();
     EXPECT_NE(read_file(tmp.path / "default" / "segmentation_params.dump.toml").find("\niters = \"auto\"\n"),
               std::string::npos);
     const auto explicit_auto = run_cli(tmp, base + " --iters auto -o '" + (tmp.path / "auto").string() + "'");
-    ASSERT_EQ(explicit_auto.exit_code, 0) << explicit_auto.out;
+    ASSERT_EQ(explicit_auto.exit_code, 0) << explicit_auto.all();
     expect_same_results(tmp.path / "default", tmp.path / "auto");
 
     const auto cfg = tmp.write("auto.toml", "[segmentation]\niters = \"auto:300\"\n");
     const auto fixed = run_cli(tmp, base + " -c '" + cfg + "' --iters 500 -o '" + (tmp.path / "fixed").string() + "'");
-    ASSERT_EQ(fixed.exit_code, 0) << fixed.out;
-    EXPECT_EQ(plateau_iteration(fixed.out), 0);
-    EXPECT_NE(fixed.out.find("500 fixed iters"), std::string::npos) << fixed.out;
+    ASSERT_EQ(fixed.exit_code, 0) << fixed.all();
+    EXPECT_EQ(plateau_iteration(fixed.all()), 0);
+    EXPECT_NE(fixed.all().find("500 fixed iters"), std::string::npos) << fixed.all();
     EXPECT_NE(read_file(tmp.path / "fixed" / "segmentation_params.dump.toml").find("\niters = 500\n"),
               std::string::npos);
     const auto fixed_cfg = tmp.write("fixed.toml", "[segmentation]\niters = 500\n");
     const auto via_config = run_cli(tmp, base + " -c '" + fixed_cfg + "' -o '" + (tmp.path / "fixed_cfg").string() + "'");
-    ASSERT_EQ(via_config.exit_code, 0) << via_config.out;
+    ASSERT_EQ(via_config.exit_code, 0) << via_config.all();
     expect_same_results(tmp.path / "fixed", tmp.path / "fixed_cfg");
     const auto cli_auto = run_cli(tmp, base + " -c '" + fixed_cfg + "' --iters auto -o '" +
                                  (tmp.path / "cli_auto").string() + "'");
-    ASSERT_EQ(cli_auto.exit_code, 0) << cli_auto.out;
+    ASSERT_EQ(cli_auto.exit_code, 0) << cli_auto.all();
     expect_same_results(tmp.path / "default", tmp.path / "cli_auto");
 
     const auto dry = run_cli(tmp, base + " --dry-run -o '" + (tmp.path / "dry").string() + "'");
-    ASSERT_EQ(dry.exit_code, 0) << dry.out;
-    EXPECT_NE(dry.out.find("500 iterations (the default auto cap), not the typical plateau stop"),
-              std::string::npos) << dry.out;
+    ASSERT_EQ(dry.exit_code, 0) << dry.all();
+    EXPECT_NE(dry.all().find("500 iterations (the default auto cap), not the typical plateau stop"),
+              std::string::npos) << dry.all();
     EXPECT_FALSE(fs::exists(tmp.path / "dry"));
 }
 
@@ -248,10 +230,10 @@ TEST(ItersAutoCli, RemovedConfigKeyIsAnError) {
     const auto cfg = tmp.write("old.toml", "[segmentation]\ntol = 0.1\n");
     const std::string base = "run '" + csv + "' -s 3 -m 10 -t 2 --dry-run -c '" + cfg + "'";
     const auto rejected = run_cli(tmp, base);
-    EXPECT_EQ(rejected.exit_code, 1) << rejected.out;
-    EXPECT_NE(rejected.out.find("Unknown config key 'tol' in [segmentation]; this key was removed"),
-              std::string::npos) << rejected.out;
-    EXPECT_NE(rejected.out.find("iters = \"auto\""), std::string::npos) << rejected.out;
+    EXPECT_EQ(rejected.exit_code, 1) << rejected.all();
+    EXPECT_NE(rejected.all().find("Unknown config key 'tol' in [segmentation]; this key was removed"),
+              std::string::npos) << rejected.all();
+    EXPECT_NE(rejected.all().find("iters = \"auto\""), std::string::npos) << rejected.all();
 }
 
 // The automatic stop at t + 50 equals a fixed run of that many iterations,
@@ -265,20 +247,20 @@ TEST(ItersAutoCli, StopEqualsFixedIterationsAndResumes) {
                " -o '" + (tmp.path / out).string() + "'" + extra;
     };
     const auto ref = run_cli(tmp, args("auto", "auto:400"));
-    ASSERT_EQ(ref.exit_code, 0) << ref.out;
-    const int t = plateau_iteration(ref.out);
-    ASSERT_GE(t, 150) << ref.out;
-    ASSERT_LE(t, 350) << ref.out;
-    EXPECT_NE(ref.out.find("stopped after the 50-iteration vote window at iteration " + std::to_string(t + 50) +
+    ASSERT_EQ(ref.exit_code, 0) << ref.all();
+    const int t = plateau_iteration(ref.all());
+    ASSERT_GE(t, 150) << ref.all();
+    ASSERT_LE(t, 350) << ref.all();
+    EXPECT_NE(ref.all().find("stopped after the 50-iteration vote window at iteration " + std::to_string(t + 50) +
                            " of at most 400"),
               std::string::npos)
-        << ref.out;
+        << ref.all();
     EXPECT_NE(read_file(tmp.path / "auto" / "segmentation_params.dump.toml").find("\niters = \"auto:400\"\n"),
               std::string::npos);
 
     const auto fixed = run_cli(tmp, args("fixed", std::to_string(t + 50)));
-    ASSERT_EQ(fixed.exit_code, 0) << fixed.out;
-    EXPECT_EQ(fixed.out.find("Plateau reached"), std::string::npos);
+    ASSERT_EQ(fixed.exit_code, 0) << fixed.all();
+    EXPECT_EQ(fixed.all().find("Plateau reached"), std::string::npos);
     expect_same_results(tmp.path / "auto", tmp.path / "fixed");
 
     // Interrupted (test hook = SIGTERM) before the plateau, at the plateau
@@ -292,12 +274,12 @@ TEST(ItersAutoCli, StopEqualsFixedIterationsAndResumes) {
         const std::string out = "int_" + std::to_string(i++);
         const auto first = run_cli(tmp, args(out, "auto:400", " --checkpoint-interval 0.001s"),
                                    "BAYSOR_TEST_INTERRUPT_AT=bmm:" + std::to_string(stop_at));
-        ASSERT_EQ(first.exit_code, 143) << first.out;
+        ASSERT_EQ(first.exit_code, 143) << first.all();
         const auto resumed = run_cli(tmp, args(out, "auto:400", " --checkpoint-interval 0.001s --resume"));
-        ASSERT_EQ(resumed.exit_code, 0) << resumed.out;
-        EXPECT_NE(resumed.out.find("continuing with iteration " + std::to_string(continue_at)), std::string::npos)
-            << resumed.out;
-        EXPECT_EQ(plateau_iteration(resumed.out), t) << resumed.out;
+        ASSERT_EQ(resumed.exit_code, 0) << resumed.all();
+        EXPECT_NE(resumed.all().find("continuing with iteration " + std::to_string(continue_at)), std::string::npos)
+            << resumed.all();
+        EXPECT_EQ(plateau_iteration(resumed.all()), t) << resumed.all();
         expect_same_results(tmp.path / "auto", tmp.path / out);
     }
 }
@@ -312,9 +294,9 @@ TEST(ItersAutoCli, ReportNamesTheStop) {
                (tmp.path / out).string() + "'";
     };
     const auto a = run_cli(tmp, args("auto", "auto:400"));
-    ASSERT_EQ(a.exit_code, 0) << a.out;
-    const int t = plateau_iteration(a.out);
-    ASSERT_GT(t, 0) << a.out;
+    ASSERT_EQ(a.exit_code, 0) << a.all();
+    const int t = plateau_iteration(a.all());
+    ASSERT_GT(t, 0) << a.all();
     const std::string html = read_file(tmp.path / "auto" / "report.html");
     const std::string stop = "--iters auto: plateau reached at iteration " + std::to_string(t);
     size_t n = 0;
@@ -322,7 +304,7 @@ TEST(ItersAutoCli, ReportNamesTheStop) {
     EXPECT_EQ(n, 2u) << "expected the stop in the Summary row and the Convergence note";
 
     const auto f = run_cli(tmp, args("fixed", "120"));
-    ASSERT_EQ(f.exit_code, 0) << f.out;
+    ASSERT_EQ(f.exit_code, 0) << f.all();
     EXPECT_EQ(read_file(tmp.path / "fixed" / "report.html").find("--iters auto"), std::string::npos);
 }
 
