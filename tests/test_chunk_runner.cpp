@@ -213,8 +213,7 @@ MonolithReference run_monolith(MoleculeData data, int nn_id, double psc, int n_c
     }
     GraphParams graph_params;
     MoleculeGraph<NarrowMoleculeIndex> graph = build_molecule_graph_compact<NarrowMoleculeIndex>(
-        data, /*filter=*/true, /*use_local_gene_similarities=*/false, AdjacencyType::Auto,
-        /*composition_neighborhood=*/0, /*n_gene_pcs=*/0, std::move(details.adjacency),
+        data, /*filter=*/true, AdjacencyType::Auto, std::move(details.adjacency),
         nullptr, &graph_params);
 
     ClusteringOptions clustering_opts;

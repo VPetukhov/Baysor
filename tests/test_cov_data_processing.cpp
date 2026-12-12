@@ -437,7 +437,7 @@ TEST(Cov3Data_Noise, FitHardAssignsExtremeOutlierToNoise) {
     const std::vector<double> edge_lengths = {1.0, 1.0, 1.0, 1.0, 1.0, 1000.0};
     auto adj = cov3_chain_adj(6);
 
-    auto result = baysor::fit_noise_probabilities(edge_lengths, adj, nullptr,
+    auto result = baysor::fit_noise_probabilities(edge_lengths, baysor_test::as_graph(adj), nullptr,
                                                   /*max_iters=*/200, /*tol=*/0.005,
                                                   /*verbose=*/false);
 
@@ -461,7 +461,7 @@ TEST(Cov3Data_Noise, DegenerateEqualInputsStillYieldOrderedSignalAndNoise) {
     const std::vector<double> edge_lengths(6, -5.0);
     auto adj = cov3_chain_adj(6);
 
-    auto result = baysor::fit_noise_probabilities(edge_lengths, adj, nullptr,
+    auto result = baysor::fit_noise_probabilities(edge_lengths, baysor_test::as_graph(adj), nullptr,
                                                   /*max_iters=*/100, /*tol=*/0.005,
                                                   /*verbose=*/false);
 
@@ -549,12 +549,13 @@ TEST(Cov3Data_Initialization, BuildMoleculeGraphWithSingleMoleculeHasNoEdges) {
     data.gene = {1};
     data.gene_names = {"A"};
 
-    auto adj = baysor::build_molecule_graph(data);
+    const auto adj = baysor::build_molecule_graph_compact(data);
     EXPECT_EQ(adj.n_molecules(), 1);
     EXPECT_EQ(adj.nnz(), 0);
-    ASSERT_EQ(adj.indptr.size(), 2u);
-    EXPECT_EQ(adj.indptr[0], 0);
-    EXPECT_EQ(adj.indptr[1], 0);
+    const auto plain = adj.to_adj_list();
+    ASSERT_EQ(plain.indptr.size(), 2u);
+    EXPECT_EQ(plain.indptr[0], 0);
+    EXPECT_EQ(plain.indptr[1], 0);
 }
 
 TEST(Cov3Data_Initialization, CellCenters2DUsesIsotropicCovarianceWithConfidences) {
@@ -722,7 +723,7 @@ TEST(Cov3Data_Initialization, InitializeBmmData2DWithoutPriorAndDefaultConfidenc
     data.cluster = {1, 1, 1, 2, 2, 2};
     // confidence intentionally empty -> defaults to 0.95 everywhere
 
-    auto adj = baysor::build_molecule_graph(data);
+    auto adj = baysor::build_molecule_graph_compact(data);
     auto bm = baysor::initialize_bmm_data<2>(
         data, adj, /*n_cells_init=*/10, /*scale=*/0.25, /*scale_std=*/"25%",
         /*prior_seg_confidence=*/0.7, /*min_molecules_per_cell=*/5, /*verbose=*/true);
@@ -787,7 +788,7 @@ TEST(Cov3Data_Initialization, InitializeBmmData3DWithPriorSegmentationAndConfide
     data.confidence = {0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1};
     data.prior_segmentation = {1, 1, 1, 2, 2, 2, 3, 3, 0};
 
-    auto adj = baysor::build_molecule_graph(data);
+    auto adj = baysor::build_molecule_graph_compact(data);
     auto bm = baysor::initialize_bmm_data<3>(
         data, adj, /*n_cells_init=*/3, /*scale=*/0.5, /*scale_std=*/"0.3",
         /*prior_seg_confidence=*/0.4, /*min_molecules_per_cell=*/3, /*verbose=*/false);
@@ -864,7 +865,7 @@ void check_initialize_bmm_data_hand_over() {
     const Eigen::MatrixXd pos = data.position_matrix();
     const auto ref = baysor::cell_centers_uniformly<N, IdxT>(pos, /*n_clusters=*/25, &data.confidence, 4.0);
 
-    auto adj = baysor::build_molecule_graph<IdxT>(data);
+    auto adj = baysor::build_molecule_graph_compact<IdxT>(data);
     auto bm = baysor::initialize_bmm_data<N, IdxT>(
         data, std::move(adj), /*n_cells_init=*/25, /*scale=*/4.0, /*scale_std=*/"25%",
         /*prior_seg_confidence=*/0.2, /*min_molecules_per_cell=*/5, /*verbose=*/false);
@@ -1275,28 +1276,26 @@ void expect_same_csr(const baysor::AdjList<>& a, const baysor::AdjList<>& b) {
 TEST(Cov3Data_GraphReuse, PrecomputedEdgesMatchDirectBuild) {
     const auto data = make_reuse_grid();
 
-    const auto direct = baysor::build_molecule_graph(data, /*filter=*/true);
-    auto edges = baysor::compute_molecule_adjacency(data);
+    const auto direct = baysor::build_molecule_graph_compact(data, /*filter=*/true);
+    auto edges = baysor::adjacency_list<>(data.position_matrix(), /*filter=*/false);
     // No duplicate coordinates: the reuse trigger holds.
     ASSERT_EQ(edges.normalize_rng_draws, 0);
-    const auto reused = baysor::build_molecule_graph(
-        data, /*filter=*/true, /*use_local_gene_similarities=*/false,
-        baysor::AdjacencyType::Auto, /*composition_neighborhood=*/0, /*n_gene_pcs=*/0,
+    const auto reused = baysor::build_molecule_graph_compact(
+        data, /*filter=*/true, baysor::AdjacencyType::Auto,
         std::optional<baysor::AdjacencyResult<>>(std::move(edges)));
 
     ASSERT_GT(direct.nnz(), 0);
-    expect_same_csr(reused, direct);
+    expect_same_csr(reused.to_adj_list(), direct.to_adj_list());
 
     // The unfiltered variant (the confidence step's MRF view) matches a
     // direct unfiltered build as well.
-    const auto direct_unfiltered = baysor::build_molecule_graph(data, /*filter=*/false);
-    auto edges2 = baysor::compute_molecule_adjacency(data);
-    const auto reused_unfiltered = baysor::build_molecule_graph(
-        data, /*filter=*/false, /*use_local_gene_similarities=*/false,
-        baysor::AdjacencyType::Auto, /*composition_neighborhood=*/0, /*n_gene_pcs=*/0,
+    const auto direct_unfiltered = baysor::build_molecule_graph_compact(data, /*filter=*/false);
+    auto edges2 = baysor::adjacency_list<>(data.position_matrix(), /*filter=*/false);
+    const auto reused_unfiltered = baysor::build_molecule_graph_compact(
+        data, /*filter=*/false, baysor::AdjacencyType::Auto,
         std::optional<baysor::AdjacencyResult<>>(std::move(edges2)));
     ASSERT_GT(direct_unfiltered.nnz(), 0);
-    expect_same_csr(reused_unfiltered, direct_unfiltered);
+    expect_same_csr(reused_unfiltered.to_adj_list(), direct_unfiltered.to_adj_list());
 }
 
 TEST(Cov3Data_GraphReuse, PrecomputedEdgesPreserveGlobalRngStream) {
@@ -1311,26 +1310,25 @@ TEST(Cov3Data_GraphReuse, PrecomputedEdgesPreserveGlobalRngStream) {
 
     // Direct flow: two recomputes (confidence build, then segmentation build).
     baysor::reset_global_xoshiro_rng();
-    (void)baysor::build_molecule_graph(data, /*filter=*/false);
-    const auto direct_segmentation = baysor::build_molecule_graph(data, /*filter=*/true);
+    (void)baysor::build_molecule_graph_compact(data, /*filter=*/false);
+    const auto direct_segmentation = baysor::build_molecule_graph_compact(data, /*filter=*/true);
     const double after_direct = baysor::global_xoshiro_rng().rand_float64();
 
     // Reuse flow: one compute, then the segmentation build from its edges —
     // which detects the duplicates and recomputes instead of reusing.
     baysor::reset_global_xoshiro_rng();
-    auto edges = baysor::compute_molecule_adjacency(data);
+    auto edges = baysor::adjacency_list<>(data.position_matrix(), /*filter=*/false);
     ASSERT_GT(edges.normalize_rng_draws, 0);  // the duplicates really jittered
-    (void)baysor::build_molecule_graph_from_edges(edges, n);
-    const auto reused_segmentation = baysor::build_molecule_graph(
-        data, /*filter=*/true, /*use_local_gene_similarities=*/false,
-        baysor::AdjacencyType::Auto, /*composition_neighborhood=*/0, /*n_gene_pcs=*/0,
+    (void)baysor::build_molecule_graph_compact_from_edges(edges, n);
+    const auto reused_segmentation = baysor::build_molecule_graph_compact(
+        data, /*filter=*/true, baysor::AdjacencyType::Auto,
         std::optional<baysor::AdjacencyResult<>>(std::move(edges)));
     const double after_reuse = baysor::global_xoshiro_rng().rand_float64();
 
     ASSERT_EQ(after_direct, after_reuse);
     // The fallback graph is the historical one, bit for bit.
     ASSERT_GT(direct_segmentation.nnz(), 0);
-    expect_same_csr(reused_segmentation, direct_segmentation);
+    expect_same_csr(reused_segmentation.to_adj_list(), direct_segmentation.to_adj_list());
 }
 
 // estimate_confidence_details hands its position matrix to the graph build
@@ -1346,8 +1344,9 @@ void check_confidence_details_against_steps(const baysor::MoleculeData& data, bo
     baysor::reset_global_xoshiro_rng(5);
     const Eigen::MatrixXd pos = data.position_matrix();
     const auto ref_dists = baysor::knn_kth_distances<IdxT>(pos, nn_id + 1, nn_id);
-    const auto ref_edges = baysor::compute_molecule_adjacency<IdxT>(data);
-    const auto ref_adj = baysor::build_molecule_graph_from_edges<IdxT>(ref_edges, data.n_molecules());
+    const auto ref_edges = baysor::adjacency_list<IdxT>(data.position_matrix(), /*filter=*/false);
+    const auto ref_adj = baysor::build_molecule_graph_compact_from_edges<IdxT>(
+        ref_edges, data.n_molecules());
     std::vector<double> min_conf;
     if (with_prior) {
         for (int s : data.prior_segmentation) min_conf.push_back(s > 0 ? 0.25 : 0.0);
@@ -1390,7 +1389,7 @@ TEST(Cov3Data_GraphReuse, ConfidenceDetailsMatchTheStepByStepComputation) {
     {
         baysor_test::GlobalRngGuard rng_guard;
         baysor::reset_global_xoshiro_rng(5);
-        ASSERT_GT(baysor::compute_molecule_adjacency(dups).normalize_rng_draws, 0);
+        ASSERT_GT(baysor::adjacency_list<>(dups.position_matrix(), /*filter=*/false).normalize_rng_draws, 0);
     }
     for (int threads : {1, 4}) {
         baysor_test::PoolSizeGuard pool(threads);
@@ -1409,17 +1408,16 @@ TEST(Cov3Data_GraphReuse, ConfidenceDetailsAdjacencyBuildsSameGraph) {
     const auto data = make_reuse_grid();
 
     auto details = baysor::estimate_confidence_details(data, /*nn_id=*/3);
-    const auto fresh_edges = baysor::compute_molecule_adjacency(data);
+    const auto fresh_edges = baysor::adjacency_list<>(data.position_matrix(), /*filter=*/false);
     ASSERT_EQ(details.adjacency.edge_src, fresh_edges.edge_src);
     ASSERT_EQ(details.adjacency.edge_dst, fresh_edges.edge_dst);
     ASSERT_EQ(details.adjacency.edge_dists, fresh_edges.edge_dists);
     EXPECT_EQ(details.adjacency.normalize_rng_draws, fresh_edges.normalize_rng_draws);
 
-    const auto direct = baysor::build_molecule_graph(data, /*filter=*/true);
-    const auto reused = baysor::build_molecule_graph(
-        data, /*filter=*/true, /*use_local_gene_similarities=*/false,
-        baysor::AdjacencyType::Auto, /*composition_neighborhood=*/0, /*n_gene_pcs=*/0,
+    const auto direct = baysor::build_molecule_graph_compact(data, /*filter=*/true);
+    const auto reused = baysor::build_molecule_graph_compact(
+        data, /*filter=*/true, baysor::AdjacencyType::Auto,
         std::optional<baysor::AdjacencyResult<>>(std::move(details.adjacency)));
     ASSERT_GT(direct.nnz(), 0);
-    expect_same_csr(reused, direct);
+    expect_same_csr(reused.to_adj_list(), direct.to_adj_list());
 }

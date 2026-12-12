@@ -135,7 +135,7 @@ TEST(GlobalParamsNoise, PosteriorEqualsTheFitsFinalProbabilitiesBitwise) {
         static_cast<const std::vector<double>*>(nullptr), &min_confidence};
     for (const std::vector<double>* floor : floors) {
         const auto fit = baysor::fit_noise_probabilities(
-            distances, adj, floor, /*max_iters=*/200, /*tolerance=*/1e-6, /*verbose=*/false);
+            distances, baysor_test::as_graph(adj), floor, /*max_iters=*/200, /*tolerance=*/1e-6, /*verbose=*/false);
         const auto posterior = baysor::noise_posterior(
             distances, fit.noise_params(), floor);
         expect_probs_bitwise(posterior, fit.assignment_probs);
@@ -190,7 +190,7 @@ TEST(GlobalParamsClustering, ReplayingTheRecordedTrajectoryEqualsTheEmBitwise) {
     {
         PoolGuard pool(1);
         full = baysor::cluster_molecules_on_mrf(
-            in.genes, in.adj, in.confidence, n_clusters,
+            in.genes, baysor_test::as_graph(in.adj), in.confidence, n_clusters,
             /*tolerance=*/0.01, /*mrf_weight=*/1.0, /*max_iters=*/600,
             /*verbose=*/false, &init, /*fixed_trajectory=*/nullptr, &recorded);
     }
@@ -201,7 +201,7 @@ TEST(GlobalParamsClustering, ReplayingTheRecordedTrajectoryEqualsTheEmBitwise) {
         PoolGuard pool(threads);
         std::vector<Eigen::MatrixXd> replayed;
         const auto got = baysor::cluster_molecules_on_mrf(
-            in.genes, in.adj, in.confidence, n_clusters,
+            in.genes, baysor_test::as_graph(in.adj), in.confidence, n_clusters,
             /*tolerance=*/0.01, /*mrf_weight=*/1.0, /*max_iters=*/1,
             /*verbose=*/false, /*exprs_init=*/nullptr, &recorded, &replayed);
         SCOPED_TRACE(threads);
@@ -221,7 +221,7 @@ TEST(GlobalParamsClustering, IcaRunRecordsAReplayableTrajectory) {
     {
         PoolGuard pool(2);
         full = baysor::cluster_molecules_ica(
-            in.genes, in.adj, in.confidence, /*n_clusters=*/4,
+            in.genes, baysor_test::as_graph(in.adj), in.confidence, /*n_clusters=*/4,
             /*tolerance=*/0.01, /*mrf_weight=*/1.0, /*max_iters=*/300,
             /*verbose=*/false, baysor::ica_dense_whitening_max_genes,
             /*recorded_trajectory=*/&recorded);
@@ -230,7 +230,7 @@ TEST(GlobalParamsClustering, IcaRunRecordsAReplayableTrajectory) {
 
     PoolGuard pool(6);
     const auto replay = baysor::cluster_molecules_on_mrf(
-        in.genes, in.adj, in.confidence, /*n_clusters=*/4,
+        in.genes, baysor_test::as_graph(in.adj), in.confidence, /*n_clusters=*/4,
         /*tolerance=*/0.01, /*mrf_weight=*/1.0, /*max_iters=*/300,
         /*verbose=*/false, /*exprs_init=*/nullptr, &recorded);
     EXPECT_EQ(replay.assignment, full.assignment);

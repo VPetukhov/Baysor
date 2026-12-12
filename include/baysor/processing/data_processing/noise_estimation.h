@@ -1,6 +1,5 @@
 #pragma once
 
-#include "baysor/processing/models/adj_list.h"
 #include "baysor/processing/models/molecule_graph.h"
 #include "baysor/processing/data_processing/triangulation.h"
 #include "baysor/processing/global_params.h"
@@ -76,21 +75,6 @@ NoiseFitResult fit_noise_probabilities(
     double tolerance = 0.005,
     bool verbose = false
 );
-
-/// Plain-form overload kept for the existing tests and callers.
-template<class IdxT = NarrowMoleculeIndex>
-NoiseFitResult fit_noise_probabilities(
-    const std::vector<double>& edge_lengths,
-    const AdjList<IdxT>& adj_list,
-    const std::vector<double>* min_confidence = nullptr,
-    int max_iters = 10000,
-    double tolerance = 0.005,
-    bool verbose = false
-) {
-    return fit_noise_probabilities<IdxT>(
-        edge_lengths, MoleculeGraph<IdxT>::view(adj_list), min_confidence,
-        max_iters, tolerance, verbose);
-}
 
 /// Estimate per-molecule confidence scores and append to MoleculeData
 template<class IdxT = NarrowMoleculeIndex>

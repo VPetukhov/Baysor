@@ -2174,7 +2174,7 @@ TEST(MoleculeGraph, Basic) {
         }
     }
 
-    auto adj = baysor::build_molecule_graph(data);
+    auto adj = baysor::build_molecule_graph_compact(data);
 
     EXPECT_EQ(adj.n_molecules(), 9);
     // Center point (index 4) should have neighbors
@@ -2219,7 +2219,8 @@ TEST(NoiseEstimation, FitBimodal) {
     auto adj = baysor::AdjList<>::from_edge_list(src.data(), dst.data(), wts.data(),
                                                 static_cast<int>(src.size()), n);
 
-    auto result = baysor::fit_noise_probabilities(edge_lengths, adj, nullptr, 100, 0.005, false);
+    auto result = baysor::fit_noise_probabilities(edge_lengths, baysor_test::as_graph(adj), nullptr,
+                                                 100, 0.005, false);
 
     // Signal mu should be close to 2.0, noise mu close to 8.0
     EXPECT_NEAR(result.signal_mu, 2.0, 1.5);
@@ -2300,7 +2301,8 @@ TEST(NoiseEstimation, JuliaParityWithoutPrior) {
 
     auto adj = make_chain_adj_list(static_cast<int>(edge_lengths.size()));
     auto result = baysor::fit_noise_probabilities(
-        edge_lengths, adj, nullptr, /*max_iters=*/10000, /*tol=*/0.005, /*verbose=*/false);
+        edge_lengths, baysor_test::as_graph(adj), nullptr, /*max_iters=*/10000, /*tol=*/0.005,
+        /*verbose=*/false);
 
     std::vector<double> signal_probs(edge_lengths.size());
     for (int i = 0; i < result.assignment_probs.rows(); ++i) {
@@ -2333,7 +2335,8 @@ TEST(NoiseEstimation, JuliaParityWithPriorFloor) {
 
     auto adj = make_chain_adj_list(static_cast<int>(edge_lengths.size()));
     auto result = baysor::fit_noise_probabilities(
-        edge_lengths, adj, &min_confidence, /*max_iters=*/10000, /*tol=*/0.005, /*verbose=*/false);
+        edge_lengths, baysor_test::as_graph(adj), &min_confidence, /*max_iters=*/10000,
+        /*tol=*/0.005, /*verbose=*/false);
 
     std::vector<double> signal_probs(edge_lengths.size());
     for (int i = 0; i < result.assignment_probs.rows(); ++i) {
@@ -2395,7 +2398,7 @@ TEST(MoleculeClustering, JuliaParityOnMrfWithExplicitInit) {
     const std::vector<int> expected_assignment = {1, 1, 1, 1, 2, 2, 2, 2};
 
     auto result = baysor::cluster_molecules_on_mrf(
-        genes, adj, confidence, /*n_clusters=*/2,
+        genes, baysor_test::as_graph(adj), confidence, /*n_clusters=*/2,
         /*tol=*/0.0, /*mrf_weight=*/1.0, /*max_iters=*/25, /*verbose=*/false, &exprs_init);
 
     EXPECT_EQ(result.assignment, expected_assignment);
@@ -2439,7 +2442,7 @@ TEST(MoleculeClustering, IcaWrapperMatchesJuliaPartition) {
     const std::vector<int> expected_assignment = {2, 2, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2};
 
     auto result = baysor::cluster_molecules_ica(
-        genes, adj, confidence, /*n_clusters=*/2,
+        genes, baysor_test::as_graph(adj), confidence, /*n_clusters=*/2,
         /*tol=*/0.0, /*mrf_weight=*/1.0, /*max_iters=*/25, /*verbose=*/false);
 
     auto swapped = swap_binary_labels(result.assignment);
@@ -2761,7 +2764,8 @@ TEST(MoleculeClustering, DispatcherReturnsEmptyForNoneMethod) {
     baysor::ClusteringOptions opts;
     opts.method = baysor::ClusterMethod::None;
 
-    auto result = baysor::cluster_molecules(pos, genes, adj, confidence, opts, /*verbose=*/false);
+    auto result = baysor::cluster_molecules(pos, genes, baysor_test::as_graph(adj), confidence, opts,
+                                            /*verbose=*/false);
     EXPECT_TRUE(result.assignment.empty());
     EXPECT_TRUE(result.diffs.empty());
 }

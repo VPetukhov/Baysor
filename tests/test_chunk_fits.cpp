@@ -265,8 +265,7 @@ MonolithRun run_monolith(MoleculeData data, int nn_id, double prior_confidence) 
     out.fit = std::move(details.fit_result);
     GraphParams graph;
     MoleculeGraph<NarrowMoleculeIndex> adj = build_molecule_graph_compact<NarrowMoleculeIndex>(
-        data, /*filter=*/true, /*use_local_gene_similarities=*/false, AdjacencyType::Auto,
-        /*composition_neighborhood=*/0, /*n_gene_pcs=*/0, std::move(details.adjacency),
+        data, /*filter=*/true, AdjacencyType::Auto, std::move(details.adjacency),
         nullptr, &graph);
     out.graph = graph;
     out.molecule_graph = std::move(adj);

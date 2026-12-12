@@ -1458,15 +1458,13 @@ static int segment_dataset(
                     // wrote the parameters.
                     replay_confidence_jitter_rng(data.position_matrix());
                     adj_list = build_molecule_graph_compact<IdxT>(
-                        data, /*filter=*/true, /*use_local_gene_similarities=*/false,
-                        AdjacencyType::Auto, /*composition_neighborhood=*/0, /*n_gene_pcs=*/0,
+                        data, /*filter=*/true, AdjacencyType::Auto,
                         std::nullopt, fixed_graph, &graph_params);
                 } else {
                     // The confidence stage already built (and paid for) the
                     // adjacency; filter it with the injected thresholds.
                     adj_list = build_molecule_graph_compact<IdxT>(
-                        data, /*filter=*/true, /*use_local_gene_similarities=*/false,
-                        AdjacencyType::Auto, /*composition_neighborhood=*/0, /*n_gene_pcs=*/0,
+                        data, /*filter=*/true, AdjacencyType::Auto,
                         std::move(conf_details.adjacency), fixed_graph, &graph_params);
                 }
             } else if (fixed_noise) {
@@ -1476,14 +1474,12 @@ static int segment_dataset(
                 spdlog::info("Building molecule graph...");
                 replay_confidence_jitter_rng(data.position_matrix());
                 adj_list = build_molecule_graph_compact<IdxT>(
-                    data, /*filter=*/true, /*use_local_gene_similarities=*/false,
-                    AdjacencyType::Auto, /*composition_neighborhood=*/0, /*n_gene_pcs=*/0,
+                    data, /*filter=*/true, AdjacencyType::Auto,
                     std::nullopt, nullptr, &graph_params);
             } else {
                 spdlog::info("Building molecule graph...");
                 adj_list = build_molecule_graph_compact<IdxT>(
-                    data, /*filter=*/true, /*use_local_gene_similarities=*/false,
-                    AdjacencyType::Auto, /*composition_neighborhood=*/0, /*n_gene_pcs=*/0,
+                    data, /*filter=*/true, AdjacencyType::Auto,
                     std::move(conf_details.adjacency), nullptr, &graph_params);
             }
             have_graph_params = true;
