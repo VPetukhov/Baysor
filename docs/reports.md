@@ -23,6 +23,39 @@ A piece that is cut into chunks (and every piece of a partly chunked run) has
 no per-piece report: the top-level `report.html` covers the whole run, with
 the same tabs and sections as a monolith's.
 
+### Layout
+
+The sticky header keeps all tabs visible, including on a 390 px phone. The
+active tab is highlighted; clicking another tab hides the previous one.
+**Segmentation Statistics opens first.** Links below the tabs jump to the
+sections of the active tab.
+
+One merged **Summary** sits under the title and the tabs, available in every tab and **folded
+by default**. Its heading shows the total warning/problem counts. Every other
+section and subsection is also foldable, but **open by default**. Fold state
+belongs to each section and is kept when switching tabs. Opening a section or
+tab re-fits its viewers; interactive charts remain usable after being hidden.
+
+A link such as `report.html#qc-conf`, `#ds-insets`, `#ds-artifacts` or
+`#qc-manifold` selects the containing tab, opens the section and its parents,
+and scrolls below the header. The page paints before scrolling, avoiding a
+blank first paint while large images decode. The tab anchors are `#tab-stats`,
+`#tab-dataset` and `#tab-qc`. The former Summary anchors `#ds-summary` and
+`#qc-summary` both open the merged Summary.
+
+Every figure or figure set has, in this order:
+
+1. **How to read**: three short sentences explaining one mark, a good pattern,
+   and a bad pattern and what to check.
+2. A grey **note** with the definitions, thresholds, bandwidths and run facts.
+3. A one-line **Controls** hint for interactive figures.
+
+Each figure appears once. Viewer control rows stick only within their own
+figure on desktop, never over the next section. On phones they scroll with
+it. Viewers support one-finger pan, two-finger pinch, double-tap reset and
+tap/hover read-outs; desktop also supports wheel zoom. Touch controls are at
+least 40 px. The page has no horizontal scrolling.
+
 ### Chunked runs {#chunked-runs}
 
 A chunked run writes one report summary per chunk (`chunk-<id>.report`) next
@@ -58,7 +91,7 @@ fit's own per-iteration share of molecules above the stop tolerance: the same
 0.1 % / 21-iteration rule and caption as a monolith run, not a per-chunk
 summary.
 
-The **gene manifold** covers the whole piece: each chunk adds its core
+The **NCV manifold** covers the whole piece: each chunk adds its core
 molecules' projected NCV vectors to a per-gene sum during the colour pass, and
 the report averages them per gene. A chunk boundary therefore cannot drop a
 gene; the caption counts the genes without molecules. A split run has one
@@ -71,39 +104,6 @@ the report itself rather than the run's earlier peaks.
 The pixel budgets of the [size bound](#size-bound-and-cost) and the mobile
 layout are unchanged: the chunk summaries add counters and a sample of rows,
 not another set of rasters.
-
-
-
-The sticky header keeps all tabs visible, including on a 390 px phone. The
-active tab is highlighted; clicking another tab hides the previous one.
-**Segmentation Statistics opens first.** Links below the tabs jump to the
-sections of the active tab.
-
-One merged **Summary** sits under the title and the tabs, available in every tab and **folded
-by default**. Its heading shows the total warning/problem counts. Every other
-section and subsection is also foldable, but **open by default**. Fold state
-belongs to each section and is kept when switching tabs. Opening a section or
-tab re-fits its viewers; interactive charts remain usable after being hidden.
-
-A link such as `report.html#qc-conf`, `#ds-insets`, `#ds-artifacts` or
-`#qc-manifold` selects the containing tab, opens the section and its parents,
-and scrolls below the header. The page paints before scrolling, avoiding a
-blank first paint while large images decode. The tab anchors are `#tab-stats`,
-`#tab-dataset` and `#tab-qc`. The former Summary anchors `#ds-summary` and
-`#qc-summary` both open the merged Summary.
-
-Every figure or figure set has, in this order:
-
-1. **How to read**: three short sentences explaining one mark, a good pattern,
-   and a bad pattern and what to check.
-2. A grey **note** with the definitions, thresholds, bandwidths and run facts.
-3. A one-line **Controls** hint for interactive figures.
-
-Each figure appears once. Viewer control rows stick only within their own
-figure on desktop, never over the next section. On phones they scroll with
-it. Viewers support one-finger pan, two-finger pinch, double-tap reset and
-tap/hover read-outs; desktop also supports wheel zoom. Touch controls are at
-least 40 px. The page has no horizontal scrolling.
 
 ## Summary
 
@@ -214,7 +214,8 @@ Density, confidence and mean-z layers support tap/hover value and kernel-support
 read-outs. Red numbered boxes link to the dataset Insets immediately below.
 
 **Insets** is a foldable subsection of Overview: full-resolution tissue windows
-(default 9), with NCV/cluster molecules (unassigned grey), cell outlines and
+(default 9), with NCV/cluster molecules (unassigned grey; a grey molecule layer
+when the run has neither colours nor clusters), cell outlines and
 switchable stain backgrounds. Click an inset to open a zoomable lightbox.
 Overlapping candidate tissue windows are grouped by k-means on composition
 (NCV colours, or clusters/genes if absent) and position; the most typical window
@@ -345,9 +346,9 @@ chunk applies it:
 - `no`: no colours and no `ncv_color` column, for chunked pieces too.
 
 The averaging's reach grows with T, so a molecule near a seam sees its chunk's
-halo instead of the whole piece; the halo is `6 x scale`, and the measured
-difference along chunk borders is in `notes/limited-memory/chunks/
-impl-ncv-fast.md`. The report's [NCV manifold](#ncv-manifold) needs the
+halo instead of the whole piece; the halo is `6 x scale`, wide enough that the
+measured colour profile across a chunk border shows no step. The report's
+[NCV manifold](#ncv-manifold) needs the
 anchor UMAP of `full` and is not drawn for `fast`, as in a monolith run; the
 chunked report builds the same manifold only from a `full` colour model.
 
@@ -415,7 +416,8 @@ not hard bins. With K_h the normalised Gaussian of standard deviation h:
 - cell means: weighted over centroids of cells above `min_molecules_per_cell`.
 
 Bilinear splatting and separable Gaussian blur (three box filters) cost
-O(pixels), independently of molecule count and thread count. The raster covers
+O(molecules) for the splat plus O(pixels) for the blur, independently of the
+thread count. The raster covers
 the molecules plus 3 h_cell. Effective support is n_eff = (Σ K)² / Σ K², from a
 second blur with K_h² (Gaussian width h/√2 divided by 4πh²); at uniform density
 ρ it is 4πh²ρ. Read-outs show support beside the value.
