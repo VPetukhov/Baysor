@@ -1,5 +1,6 @@
 #include "baysor/processing/bmm_algorithm/molecule_clustering.h"
 #include "baysor/processing/data_processing/neighborhood_composition.h"
+#include "baysor/processing/utils/kdtree.h"
 #include "baysor/utils/options.h"
 #include "baysor/utils/thread_pool.h"
 
@@ -317,11 +318,15 @@ static AdjList<NarrowMoleculeIndex> aggregate_graph(
     return agg;
 }
 
-static std::vector<int> run_louvain_zero_based(
+/// One Louvain run, or one Leiden run with `refine`: levels of local moves on
+/// the aggregate graph, each level's communities split into their connected
+/// parts when refining, until a level moves nothing or stops merging.
+static std::vector<int> run_partition_zero_based(
     const AdjList<NarrowMoleculeIndex>& input_graph,
     double resolution,
     int max_passes,
-    std::vector<double>* move_fracs = nullptr
+    std::vector<double>* move_fracs,
+    bool refine
 ) {
     LouvainGraph graph = make_louvain_graph(input_graph);
     const std::int64_t n0 = graph.adj.n_molecules();
@@ -337,81 +342,29 @@ static std::vector<int> run_louvain_zero_based(
         int n_comms = 0;
         membership = reindex_membership_zero_based(membership, &n_comms);
 
-        for (int& id : finest_to_current) id = membership[id];
-        if (move_fracs) {
-            move_fracs->insert(move_fracs->end(), level_move_fracs.begin(), level_move_fracs.end());
+        std::vector<int> refined;
+        const std::vector<int>* blocks = &membership;
+        bool refined_changed = false;
+        if (refine) {
+            refined = split_disconnected_communities_zero_based(graph.adj, membership);
+            refined_changed = refined != membership;
+            refined = reindex_membership_zero_based(refined, &n_comms);
+            blocks = &refined;
         }
 
-        if (!moved || n_comms == graph.adj.n_molecules()) break;
-        graph = make_louvain_graph(aggregate_graph(graph, membership, n_comms));
-        membership.resize(graph.adj.n_molecules());
-        std::iota(membership.begin(), membership.end(), 0);
-    }
-
-    return reindex_membership_zero_based(finest_to_current);
-}
-
-static std::vector<int> run_leiden_zero_based(
-    const AdjList<NarrowMoleculeIndex>& input_graph,
-    double resolution,
-    int max_passes,
-    std::vector<double>* move_fracs = nullptr
-) {
-    LouvainGraph graph = make_louvain_graph(input_graph);
-    const std::int64_t n0 = graph.adj.n_molecules();
-    std::vector<int> membership(static_cast<std::size_t>(n0));
-    std::iota(membership.begin(), membership.end(), 0);
-    std::vector<int> finest_to_current = membership;
-
-    for (int level = 0; level < max_passes; ++level) {
-        std::vector<double> level_move_fracs;
-        bool moved = louvain_one_level(
-            graph, resolution, membership,
-            move_fracs ? &level_move_fracs : nullptr,
-            max_passes
-        );
-        membership = reindex_membership_zero_based(membership);
-        std::vector<int> refined = split_disconnected_communities_zero_based(graph.adj, membership);
-
-        bool refined_changed = (refined != membership);
-        int n_comms = 0;
-        refined = reindex_membership_zero_based(refined, &n_comms);
-
-        for (int& id : finest_to_current) id = refined[id];
+        for (int& id : finest_to_current) id = (*blocks)[id];
         if (move_fracs) {
             move_fracs->insert(move_fracs->end(), level_move_fracs.begin(), level_move_fracs.end());
         }
 
         if ((!moved && !refined_changed) || n_comms == graph.adj.n_molecules()) break;
-        graph = make_louvain_graph(aggregate_graph(graph, refined, n_comms));
+        graph = make_louvain_graph(aggregate_graph(graph, *blocks, n_comms));
         membership.resize(graph.adj.n_molecules());
         std::iota(membership.begin(), membership.end(), 0);
     }
 
     return reindex_membership_zero_based(finest_to_current);
 }
-
-struct EigenColMajorAdaptor {
-    const Eigen::MatrixXd& mat;
-
-    explicit EigenColMajorAdaptor(const Eigen::MatrixXd& m) : mat(m) {}
-
-    inline size_t kdtree_get_point_count() const { return static_cast<size_t>(mat.cols()); }
-
-    inline double kdtree_get_pt(const size_t idx, const size_t dim) const {
-        return mat(static_cast<Eigen::Index>(dim), static_cast<Eigen::Index>(idx));
-    }
-
-    template <class BBOX>
-    bool kdtree_get_bbox(BBOX&) const { return false; }
-};
-
-using KDTree = nanoflann::KDTreeSingleIndexAdaptor<
-    nanoflann::L2_Simple_Adaptor<double, EigenColMajorAdaptor>,
-    EigenColMajorAdaptor,
-    -1,
-    int
->;
 
 static Eigen::MatrixXd normalize_columns_l2(const Eigen::MatrixXf& mol_vecs) {
     Eigen::MatrixXd normalized = mol_vecs.cast<double>();
@@ -445,7 +398,7 @@ AdjList<NarrowMoleculeIndex> build_knn_similarity_graph(
     Eigen::MatrixXd normalized = normalize_columns_l2(mol_vecs);
 
     EigenColMajorAdaptor adaptor(normalized);
-    KDTree tree(
+    KDTree<int> tree(
         static_cast<int>(normalized.rows()), adaptor,
         nanoflann::KDTreeSingleIndexAdaptorParams(/*max_leaf=*/10)
     );
@@ -518,7 +471,7 @@ static std::vector<int> transfer_labels_from_anchor_vectors_exact(
     const int query_k = std::max(1, std::min(k, n_anchors));
     Eigen::MatrixXd normalized_anchors = normalize_columns_l2(anchor_vecs);
     EigenColMajorAdaptor adaptor(normalized_anchors);
-    KDTree tree(
+    KDTree<int> tree(
         static_cast<int>(normalized_anchors.rows()), adaptor,
         nanoflann::KDTreeSingleIndexAdaptorParams(/*max_leaf=*/10)
     );
@@ -582,9 +535,8 @@ static PartitionAttempt run_graph_partition_once(
 ) {
     PartitionAttempt out;
     out.resolution = resolution;
-    out.membership = method == ClusterMethod::Leiden
-        ? run_leiden_zero_based(graph, resolution, max_passes, &out.move_fracs)
-        : run_louvain_zero_based(graph, resolution, max_passes, &out.move_fracs);
+    out.membership = run_partition_zero_based(
+        graph, resolution, max_passes, &out.move_fracs, method == ClusterMethod::Leiden);
     out.membership = reindex_membership_zero_based(out.membership, &out.n_clusters);
     return out;
 }
@@ -764,7 +716,8 @@ std::vector<int> louvain_partition(
     double resolution,
     int max_passes
 ) {
-    std::vector<int> membership = run_louvain_zero_based(graph, resolution, max_passes, nullptr);
+    std::vector<int> membership =
+        run_partition_zero_based(graph, resolution, max_passes, nullptr, /*refine=*/false);
     for (int& m : membership) ++m;
     return membership;
 }
@@ -774,7 +727,8 @@ std::vector<int> leiden_partition(
     double resolution,
     int max_passes
 ) {
-    std::vector<int> membership = run_leiden_zero_based(graph, resolution, max_passes, nullptr);
+    std::vector<int> membership =
+        run_partition_zero_based(graph, resolution, max_passes, nullptr, /*refine=*/true);
     for (int& m : membership) ++m;
     return membership;
 }
@@ -788,9 +742,12 @@ std::shared_ptr<NcvProjectedModel> fit_graph_clustering_ncv_model(
     int basis_sample_size
 ) {
     const int n_genes = *std::max_element(genes.begin(), genes.end());
+    // The same rule as `[plotting] gene_composition_neighborhood`, with the
+    // minimum of 3 molecules per cell that this fallback has always used.
     const int effective_spatial_k = spatial_k > 0
                                         ? spatial_k
-                                        : std::max(3, std::min(n_genes / 10, kNcvMaxAutoNeighbors));
+                                        : default_param_value("composition_neighborhood", 3, -1,
+                                                             n_genes);
     return std::make_shared<NcvProjectedModel>(fit_ncv_projected_model(
         pos_data, genes, n_genes, confidence, effective_spatial_k, basis_sample_size, n_dims, true
     ));
