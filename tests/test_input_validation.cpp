@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include "test_arrow_helpers.h"
 #include "test_cov_helpers.h"
 
 namespace {
@@ -28,58 +29,7 @@ namespace fs = std::filesystem;
 using baysor_test::CapturingSink;
 using baysor_test::LoggerGuard;
 using baysor_test::TempDir;
-
-// ---------------------------------------------------------------------------
-// Small Arrow helpers
-// ---------------------------------------------------------------------------
-
-template <class T> struct is_optional : std::false_type {};
-template <class T> struct is_optional<std::optional<T>> : std::true_type {};
-
-template <class Builder>
-std::shared_ptr<arrow::Array> finish(Builder& b) {
-    std::shared_ptr<arrow::Array> out;
-    EXPECT_TRUE(b.Finish(&out).ok());
-    return out;
-}
-
-template <class Builder, class T>
-std::shared_ptr<arrow::Array> build(const std::vector<T>& values) {
-    Builder b;
-    for (const auto& v : values) {
-        if constexpr (is_optional<T>::value) EXPECT_TRUE((v ? b.Append(*v) : b.AppendNull()).ok());
-        else EXPECT_TRUE(b.Append(v).ok());
-    }
-    return finish(b);
-}
-
-auto arr_f64(const std::vector<double>& v) { return build<arrow::DoubleBuilder>(v); }
-auto arr_f64_nulls(const std::vector<std::optional<double>>& v) { return build<arrow::DoubleBuilder>(v); }
-auto arr_i64(const std::vector<int64_t>& v) { return build<arrow::Int64Builder>(v); }
-auto arr_str(const std::vector<std::string>& v) { return build<arrow::StringBuilder>(v); }
-auto arr_str_nulls(const std::vector<std::optional<std::string>>& v) {
-    return build<arrow::StringBuilder>(v);
-}
-
-using Columns = std::vector<std::pair<std::string, std::shared_ptr<arrow::Array>>>;
-
-std::string write_parquet(const TempDir& dir, const std::string& name, const Columns& columns,
-                          int64_t row_group_size = 3) {
-    const std::string path = dir.file(name);
-    std::vector<std::shared_ptr<arrow::Field>> fields;
-    std::vector<std::shared_ptr<arrow::Array>> arrays;
-    for (const auto& [col, arr] : columns) {
-        fields.push_back(arrow::field(col, arr->type()));
-        arrays.push_back(arr);
-    }
-    auto table = arrow::Table::Make(arrow::schema(fields), arrays);
-    auto sink = arrow::io::FileOutputStream::Open(path).ValueOrDie();
-    auto status = parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), sink,
-                                             row_group_size);
-    EXPECT_TRUE(status.ok()) << status.ToString();
-    EXPECT_TRUE(sink->Close().ok());
-    return path;
-}
+using namespace baysor_test::arrow_test;
 
 /// CSV with `n_good` valid rows plus one row with a bad `x` value.
 std::string write_csv_with_bad_x(const TempDir& dir, const std::string& name, int n_good,
@@ -437,8 +387,7 @@ TEST(InputValidation, ParquetTextOptionalColumnsIgnoredFromLateRowGroupOutsideCr
                                         {{"x", arr_f64(xs)},
                                          {"y", arr_f64({1, 1, 1, 1, 1, 999})},
                                          {"gene", arr_str(genes)},
-                                         {name, arr_str(values)}},
-                                        /*row_group_size=*/3);
+                                         {name, arr_str(values)}});
         baysor::MoleculeInputOptions opts;
         opts.x_max = 10;
         auto sink = std::make_shared<CapturingSink>();

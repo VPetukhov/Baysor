@@ -28,6 +28,7 @@
 
 #include "baysor/data_loading/data.h"
 #include "baysor/utils/thread_pool.h"
+#include "test_arrow_helpers.h"
 #include "test_cov_helpers.h"
 
 #if !defined(BAYSOR_CLI_PATH) || defined(_WIN32)
@@ -42,6 +43,7 @@ namespace {
 
 namespace fs = std::filesystem;
 using baysor_test::TempDir;
+using namespace baysor_test::arrow_test;
 using baysor_test::csv_column;
 using baysor_test::read_text_file;
 using baysor_test::cli::CliResult;
@@ -146,25 +148,7 @@ fs::path write_mask_tiff(const fs::path& path, const MoleculeTable& t, uint32_t 
 }
 
 void write_transcripts_parquet(const fs::path& path, const MoleculeTable& t) {
-    arrow::DoubleBuilder xb, yb;
-    arrow::StringBuilder gb;
-    for (int i = 0; i < t.size(); ++i) {
-        EXPECT_TRUE(xb.Append(t.x[i]).ok());
-        EXPECT_TRUE(yb.Append(t.y[i]).ok());
-        EXPECT_TRUE(gb.Append(t.gene[i]).ok());
-    }
-    std::shared_ptr<arrow::Array> xa, ya, ga;
-    EXPECT_TRUE(xb.Finish(&xa).ok());
-    EXPECT_TRUE(yb.Finish(&ya).ok());
-    EXPECT_TRUE(gb.Finish(&ga).ok());
-    auto schema = arrow::schema({arrow::field("x", arrow::float64()), arrow::field("y", arrow::float64()),
-                                 arrow::field("gene", arrow::utf8())});
-    auto table = arrow::Table::Make(schema, {xa, ya, ga});
-
-    auto sink = arrow::io::FileOutputStream::Open(path.string());
-    ASSERT_TRUE(sink.ok()) << sink.status().ToString();
-    EXPECT_TRUE(parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), *sink, 3).ok());
-    EXPECT_TRUE((*sink)->Close().ok());
+    write_parquet(path, {{"x", arr_f64(t.x)}, {"y", arr_f64(t.y)}, {"gene", arr_str(t.gene)}});
 }
 
 // ---------------------------------------------------------------------------

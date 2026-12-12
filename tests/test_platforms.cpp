@@ -26,6 +26,7 @@
 #include "baysor/data_loading/data.h"
 #include "baysor/data_loading/platform.h"
 #include "baysor/utils/options.h"
+#include "test_arrow_helpers.h"
 #include "test_cov_helpers.h"
 
 namespace {
@@ -34,6 +35,7 @@ namespace fs = std::filesystem;
 using baysor::Platform;
 using baysor::PlatformPreset;
 using baysor_test::TempDir;
+using namespace baysor_test::arrow_test;
 
 const fs::path kData = fs::path(BAYSOR_TEST_DATA_DIR) / "platforms";
 
@@ -349,26 +351,13 @@ TEST(PlatformMerscope, RegionWithCellIdAndMosaicHint) {
 
 TEST(PlatformMerscope, NonNumericTranscriptIdInParquetIsIgnored) {
     TempDir tmp("platform_tid");
-    arrow::DoubleBuilder xb, yb;
-    arrow::StringBuilder gb, tb;
-    for (int i = 0; i < 3; ++i) {
-        ASSERT_TRUE(xb.Append(i).ok());
-        ASSERT_TRUE(yb.Append(i).ok());
-        ASSERT_TRUE(gb.Append("MOG").ok());
-        ASSERT_TRUE(tb.Append("ENST00000376917").ok());
-    }
-    std::shared_ptr<arrow::Array> x, y, g, t;
-    ASSERT_TRUE(xb.Finish(&x).ok());
-    ASSERT_TRUE(yb.Finish(&y).ok());
-    ASSERT_TRUE(gb.Finish(&g).ok());
-    ASSERT_TRUE(tb.Finish(&t).ok());
-    auto schema = arrow::schema({arrow::field("global_x", arrow::float64()), arrow::field("global_y", arrow::float64()),
-                                 arrow::field("gene", arrow::utf8()), arrow::field("transcript_id", arrow::utf8())});
-    auto table = arrow::Table::Make(schema, {x, y, g, t});
-    const std::string path = tmp.file("detected_transcripts.parquet");
-    auto sink = arrow::io::FileOutputStream::Open(path).ValueOrDie();
-    ASSERT_TRUE(parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), sink, 1024).ok());
-    ASSERT_TRUE(sink->Close().ok());
+    const std::vector<double> coords = {0, 1, 2};
+    const std::vector<std::string> genes(3, "MOG"), ids(3, "ENST00000376917");
+    const std::string path = write_parquet(tmp, "detected_transcripts.parquet",
+                                           {{"global_x", arr_f64(coords)},
+                                            {"global_y", arr_f64(coords)},
+                                            {"gene", arr_str(genes)},
+                                            {"transcript_id", arr_str(ids)}});
 
     const auto p = baysor::detect_platform_bundle(Platform::Merscope, tmp.path.string());
     EXPECT_EQ(p.transcripts_path, path);

@@ -23,6 +23,7 @@
 #include "baysor/data_loading/data.h"
 #include "baysor/utils/options.h"
 #include "baysor/utils/resource_estimate.h"
+#include "test_arrow_helpers.h"
 #include "test_cov_helpers.h"
 
 namespace {
@@ -36,6 +37,7 @@ using baysor::ResourceEstimateInputs;
 using baysor::parse_crop_spec;
 using baysor::summarize_dataset;
 using baysor_test::TempDir;
+using namespace baysor_test::arrow_test;
 
 ResourceEstimateInputs inputs(std::int64_t n, int g, int threads = 4) {
     ResourceEstimateInputs in;
@@ -94,40 +96,11 @@ std::string write_table_csv(const TempDir& tmp, const std::string& name, const T
 }
 
 std::string write_table_parquet(const TempDir& tmp, const std::string& name, const Table& t) {
-    arrow::DoubleBuilder xb, yb, zb, qb;
-    arrow::StringBuilder gb;
-    for (size_t i = 0; i < t.x.size(); ++i) {
-        EXPECT_TRUE(xb.Append(t.x[i]).ok());
-        EXPECT_TRUE(yb.Append(t.y[i]).ok());
-        EXPECT_TRUE(qb.Append(t.qv[i]).ok());
-        EXPECT_TRUE(gb.Append(t.gene[i]).ok());
-        if (!t.z.empty()) EXPECT_TRUE(zb.Append(t.z[i]).ok());
-    }
-    std::shared_ptr<arrow::Array> xa, ya, za, ga, qa;
-    EXPECT_TRUE(xb.Finish(&xa).ok());
-    EXPECT_TRUE(yb.Finish(&ya).ok());
-    EXPECT_TRUE(qb.Finish(&qa).ok());
-    EXPECT_TRUE(gb.Finish(&ga).ok());
-    std::vector<std::shared_ptr<arrow::Field>> fields = {
-        arrow::field("x", arrow::float64()), arrow::field("y", arrow::float64())};
-    std::vector<std::shared_ptr<arrow::Array>> columns = {xa, ya};
-    if (!t.z.empty()) {
-        EXPECT_TRUE(zb.Finish(&za).ok());
-        fields.push_back(arrow::field("z", arrow::float64()));
-        columns.push_back(za);
-    }
-    fields.push_back(arrow::field("gene", arrow::utf8()));
-    columns.push_back(ga);
-    fields.push_back(arrow::field("qv", arrow::float64()));
-    columns.push_back(qa);
-    auto schema = arrow::schema(fields);
-    auto table = arrow::Table::Make(schema, columns);
-
-    auto sink = arrow::io::FileOutputStream::Open(tmp.file(name));
-    EXPECT_TRUE(sink.ok()) << sink.status().ToString();
-    EXPECT_TRUE(parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), *sink, 3).ok());
-    EXPECT_TRUE((*sink)->Close().ok());
-    return tmp.file(name);
+    Columns columns = {{"x", arr_f64(t.x)}, {"y", arr_f64(t.y)}};
+    if (!t.z.empty()) columns.push_back({"z", arr_f64(t.z)});
+    columns.push_back({"gene", arr_str(t.gene)});
+    columns.push_back({"qv", arr_f64(t.qv)});
+    return write_parquet(tmp, name, columns);
 }
 
 // Value of "key = value" in the TOML parameter dump.
