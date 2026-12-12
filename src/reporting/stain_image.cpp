@@ -220,6 +220,15 @@ std::vector<std::vector<float>> read_stain_windows(const StainImageSpec& spec,
             throw std::runtime_error("Image '" + spec.name + "': unsupported bits per sample " +
                                      std::to_string(bits));
         }
+        // sample_value() reads 8/16/32-bit integers and 32/64-bit floats; other
+        // pairs would render black without an error.
+        const bool supported = format == SAMPLEFORMAT_IEEEFP ? (bits == 32 || bits == 64)
+                                                            : (bits == 8 || bits == 16 || bits == 32);
+        if (!supported) {
+            throw std::runtime_error("Image '" + spec.name + "': unsupported sample format " +
+                                     std::to_string(format) + " with " + std::to_string(bits) +
+                                     " bits per sample");
+        }
         if (spp < 1) spp = 1;
         info.bits_per_sample = bits;
         info.samples_per_pixel = spp;

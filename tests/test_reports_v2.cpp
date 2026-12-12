@@ -244,6 +244,7 @@ struct TiffSpec {
     uint32_t width = 40, height = 30;
     int pages = 1;
     int bits = 8;
+    int format = SAMPLEFORMAT_UINT;
     int spp = 1;
     bool tiled = false;
     uint16_t compression = COMPRESSION_NONE;
@@ -261,6 +262,7 @@ void write_tiff(const std::string& path, const TiffSpec& s, const std::function<
         TIFFSetField(t, TIFFTAG_IMAGELENGTH, h);
         TIFFSetField(t, TIFFTAG_SAMPLESPERPIXEL, s.spp);
         TIFFSetField(t, TIFFTAG_BITSPERSAMPLE, s.bits);
+        TIFFSetField(t, TIFFTAG_SAMPLEFORMAT, s.format);
         TIFFSetField(t, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
         TIFFSetField(t, TIFFTAG_PHOTOMETRIC, s.spp == 3 ? PHOTOMETRIC_RGB : PHOTOMETRIC_MINISBLACK);
         TIFFSetField(t, TIFFTAG_COMPRESSION, s.compression);
@@ -270,7 +272,12 @@ void write_tiff(const std::string& path, const TiffSpec& s, const std::function<
             for (int k = 0; k < s.spp; ++k) {
                 const double v = reduced ? 255.0 : value(pg, x, y, k);
                 if (bytes == 1) dst[k] = static_cast<uint8_t>(v);
-                else { const uint16_t u = static_cast<uint16_t>(v); std::memcpy(dst + 2 * k, &u, 2); }
+                else if (bytes == 2) { const uint16_t u = static_cast<uint16_t>(v); std::memcpy(dst + 2 * k, &u, 2); }
+                else if (bytes == 4 && s.format == SAMPLEFORMAT_IEEEFP) {
+                    const float u = static_cast<float>(v);
+                    std::memcpy(dst + 4 * k, &u, 4);
+                } else if (bytes == 4) { const uint32_t u = static_cast<uint32_t>(v); std::memcpy(dst + 4 * k, &u, 4); }
+                else { const uint64_t u = static_cast<uint64_t>(v); std::memcpy(dst + 8 * k, &u, 8); }
             }
         };
         const size_t px_bytes = static_cast<size_t>(bytes) * s.spp;
@@ -957,6 +964,27 @@ TEST(StainImage, ErrorsAndContrast) {
     TempDir tmp("stain_err");
     tmp.write("not.tif", "this is not a tiff");
     EXPECT_THROW(baysor::read_stain_windows({"x", tmp.file("not.tif"), 1.0}, {}), std::runtime_error);
+
+    // 64-bit integer and 8/16-bit float samples have no sample_value() case:
+    // they are refused instead of rendering a black stain.
+    for (const auto& [bits, format] : {std::pair{64, int(SAMPLEFORMAT_UINT)}, std::pair{64, int(SAMPLEFORMAT_INT)},
+                                       std::pair{16, int(SAMPLEFORMAT_IEEEFP)}}) {
+        TiffSpec ts;
+        ts.width = 8; ts.height = 4; ts.bits = bits; ts.format = format;
+        const std::string path = tmp.file("bad" + std::to_string(bits) + std::to_string(format) + ".tif");
+        write_tiff(path, ts, [](int, int x, int, int) { return 1.0 * x; });
+        EXPECT_THROW_MSG(baysor::read_stain_windows({"x", path, 1.0}, {}), std::runtime_error,
+                         "unsupported sample format");
+    }
+    // 32-bit float samples are read.
+    {
+        TiffSpec ts;
+        ts.width = 8; ts.height = 4; ts.bits = 32; ts.format = SAMPLEFORMAT_IEEEFP;
+        write_tiff(tmp.file("f32.tif"), ts, [](int, int x, int, int) { return 10.0 * x; });
+        const auto out = baysor::read_stain_windows({"f", tmp.file("f32.tif"), 1.0}, {{0.0, 0.0, 1.0, 8, 1}});
+        ASSERT_EQ(out[0].size(), 8u);
+        EXPECT_NEAR(out[0][3], 30.0, 1e-3);
+    }
 
     std::vector<float> v;
     for (int i = 0; i <= 1000; ++i) v.push_back(static_cast<float>(i));
