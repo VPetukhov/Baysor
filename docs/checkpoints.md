@@ -87,19 +87,11 @@ ileum); it is absent with `--no-expected-counts`.
 ## Resume
 
 Resume with the same Baysor version and the original input and result-affecting
-settings. Baysor refuses a checkpoint written by a different Baysor version, a
-checkpoint whose internal layout is newer than the running build supports, or
-one whose per-molecule state was saved in input row order. The current build
-processes molecules in spatial order and cannot convert saved input-order state.
-If possible, use the Baysor build that wrote the checkpoint; otherwise run
+settings. Baysor refuses a checkpoint written by a different Baysor version or
+one whose internal layout is newer than the running build supports. If
+possible, use the Baysor build that wrote the checkpoint; otherwise run
 without `--resume` to start again from the beginning (this replaces the
 checkpoint).
-
-Checkpoint format **v6** also stores the quantile-stop trace and the clustering
-profiles, so a resumed run reproduces the report's convergence chart and the
-gene manifold's cluster view. A file of the older layout without the chunk
-line's payload format is refused as well; start a new run or resume with the
-binary that wrote it.
 
 Rerun the same command with `--resume`. Baysor checks that the checkpoint
 belongs to this run:
@@ -118,11 +110,7 @@ belongs to this run:
   are part of the check, and a resumed `--crop auto` run reuses them instead
   of choosing the window again;
 - the same input after loading and filtering: number of molecules and genes
-  and a fingerprint of the positions, genes and prior labels;
-- the same [molecule order](run.md#molecule-order): the saved per-molecule
-  state must be in the spatial order used by the current build. Checkpoints
-  whose state is in input row order cannot be converted and are refused; run
-  without `--resume` to start from the beginning.
+  and a fingerprint of the positions, genes and prior labels.
 
 If anything differs, the run stops with an error that names the difference,
 for example `segmentation.scale = 3.91 in the checkpoint, 4 now`. Run with the

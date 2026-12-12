@@ -217,7 +217,7 @@ molecules); an input above it stops while loading with an error that names
 the bound.
 
 Molecule IDs above 2^31 affect two further structures, which are also sized by
-the data: the checkpoint format (unchanged, its sizes were already 64-bit) and
+the data: the checkpoint format (its sizes were already 64-bit) and
 the count matrix index width. Hard cell x gene counts and the `expected` layer
 use 32-bit sparse indices while they have at most 2^31 - 1 non-zeros and
 64-bit indices above that (4 more bytes per non-zero), so a 3 x 10^9-molecule

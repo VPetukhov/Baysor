@@ -1,8 +1,6 @@
 // Spatial (Morton) processing order of the molecules: the permutation itself
 // (stable, deterministic, thread- and ID-width-independent) and the end-to-end
-// contract around it: per-molecule outputs stay in the input row order, and a
-// checkpoint written before the spatial order (or with the removed input
-// order) is refused on resume.
+// contract around it: per-molecule outputs stay in the input row order.
 
 #include <gtest/gtest.h>
 
@@ -429,32 +427,6 @@ std::vector<std::string> input_prior_labels(const std::string& csv) {
     return labels;
 }
 
-// A checkpoint header as an older build wrote it: magic, payload format, byte
-// order, the JSON manifest and a newline. `order` is the molecule order
-// recorded in the manifest (empty: none, as before the spatial order). The
-// payload is left empty: a resume refuses the order right after the header.
-void write_checkpoint_header(const fs::path& path, int format, const std::string& order) {
-    std::string json = std::string("{\"baysor_version\":\"") + BAYSOR_VERSION +
-                       "\",\"checkpoint_format\":" + std::to_string(format) +
-                       ",\"stage\":\"clustering\"";
-    if (!order.empty()) json += ",\"molecule_order\":\"" + order + "\"";
-    json += "}";
-
-    fs::create_directories(path.parent_path());
-    std::ofstream f(path, std::ios::binary);
-    const char magic[8] = {'B', 'A', 'Y', 'S', 'C', 'K', 'P', 'T'};
-    // The current file version (kFormatVersion in checkpoint_io.cpp): the
-    // header must pass the version check so that the order check runs.
-    const std::uint32_t payload_format = 6, byte_order_mark = 0x01020304U;
-    const std::uint64_t len = json.size();
-    f.write(magic, sizeof(magic));
-    f.write(reinterpret_cast<const char*>(&payload_format), sizeof(payload_format));
-    f.write(reinterpret_cast<const char*>(&byte_order_mark), sizeof(byte_order_mark));
-    f.write(reinterpret_cast<const char*>(&len), sizeof(len));
-    f.write(json.data(), static_cast<std::streamsize>(json.size()));
-    f.put('\n');
-}
-
 } // namespace
 
 TEST(MoleculeOrderCli, PerMoleculeOutputsAreInInputRowOrder) {
@@ -554,37 +526,6 @@ TEST(MoleculeOrderCli, ResumeOfASpatialCheckpointMatchesTheUninterruptedRun) {
         const std::string expected = read_text_file(full / name);
         EXPECT_FALSE(expected.empty()) << name;
         EXPECT_EQ(expected, read_text_file(out / name)) << name;
-    }
-}
-
-TEST(MoleculeOrderCli, InputOrderCheckpointIsRefused) {
-    TempDir tmp("morder_ckpt");
-    const std::string csv = write_gene_sorted_csv(tmp, 24);
-
-    // A checkpoint of a build that kept the input row order: format 3 with the
-    // removed input order recorded, and format 2, which predates the order
-    // field. The payload is empty: the order is checked right after the
-    // header, before any of it is read.
-    struct Case {
-        int format;
-        std::string order;
-        std::string expected;
-    };
-    const Case cases[] = {
-        {3, "input", "input molecule order that this build removed"},
-        {2, "", "checkpoint format 2"},
-    };
-    for (const auto& c : cases) {
-        SCOPED_TRACE(c.format);
-        const fs::path out = tmp.path / ("out" + std::to_string(c.format));
-        write_checkpoint_header(out / "checkpoint" / "checkpoint.bin", c.format, c.order);
-        const auto r = run_cli(tmp, toy_run_args(csv, out, "") + " --resume");
-        const std::string all = r.out + r.err;
-        EXPECT_EQ(r.exit_code, 1) << all;
-        EXPECT_NE(all.find("processed the molecules in the input row order"),
-                  std::string::npos) << all;
-        EXPECT_NE(all.find(c.expected), std::string::npos) << all;
-        EXPECT_NE(all.find("without --resume"), std::string::npos) << all;
     }
 }
 
