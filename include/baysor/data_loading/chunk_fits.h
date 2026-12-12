@@ -1,9 +1,10 @@
 #pragma once
 
-// Phase 1 of a chunked piece and the shared fits (notes/limited-memory/
-// design.md §3.4): the k-th neighbour distances and the unfiltered graph of
-// every chunk, the exact global quantiles from their histograms, the
-// synchronous noise EM over the chunks, and the piece's GlobalParams.
+// Phase 1 of a chunked piece and the shared fits: the k-th neighbour
+// distances and the unfiltered graph of every chunk, the exact global
+// quantiles from their histograms, the synchronous noise EM over the chunks,
+// the piece's initial-cell centres, the MRF profile fit, the NCV colour fit
+// and the piece's shared parameters.
 //
 // Phase 1 is today's confidence stage up to the fit: for every chunk, the
 // k-th neighbour distance of every molecule and the unfiltered neighbour graph
@@ -397,10 +398,12 @@ Eigen::SparseMatrix<double> chunk_gene_pair_matrix_sparse(
     const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
     const ChunkQuantiles& quantiles);
 
-/// Phase 1, the exact quantiles, the noise EM and the parameters of one
-/// chunked component. Writes `global-params-<component>.json` (shared mode) or
-/// `chunk-<id>.params.json` per chunk (independent mode) into `dir`, and the
-/// final confidence of every row to `chunk-<id>.conf`.
+/// Phase 1, the far distances, the exact quantiles, the noise EM, the
+/// confidence, the initial cell centres, the MRF profile fit, the NCV colour
+/// fit and the parameters of one chunked component. Writes
+/// `global-params-<component>.json` (shared mode) or `chunk-<id>.params.json`
+/// per chunk (independent mode) into `dir`, and the final confidence of every
+/// row to `chunk-<id>.conf`.
 ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
                                       const ChunkFitOptions& options);
 
@@ -409,9 +412,12 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
 /// phase timings).
 void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkComponentFit>& fits);
 
-/// Remove the fit scratch (`chunk-*.nbr`, `chunk-*.probs`) and the fitted
-/// parameters of a store; the store's own `chunk-*.mol` and `chunks.json` are
-/// left to remove_chunk_store(). Used when a run discards its scratch.
+/// Remove the fit scratch and the fitted parameters of a store: every
+/// `chunk-*` file with the extension `.nbr`, `.probs`, `.conf`, `.mrf`,
+/// `.mgraph`, `.mrfg`, `.nzg`, `.mrfprobs`, `.labels` or `.centre-keys`, every
+/// `chunk-*.params.*`, every `global-params-*` and `centres-*.bin`, and
+/// `fits.json`; the store's own `chunk-*.mol` and `chunks.json` are left to
+/// remove_chunk_store(). Used when a run discards its scratch.
 void remove_chunk_fit_files(const std::string& dir);
 
 /// Whether a fit without `--memory-limit` keeps its per-row intermediate (the

@@ -2341,8 +2341,9 @@ constexpr std::int32_t kMrfInputVersion = 2;
 constexpr std::int32_t kMaxDictionaryIndexBytes = 4;
 
 /// The per-row inputs of the MRF fit, in the chunk's processing order: the
-/// gene id and the confidence phase 1/fit gave the molecule. The graph, the
-/// core flags and the store-row map come from `.nbr`.
+/// gene id and the confidence phase 1/fit gave the molecule. The graph and the
+/// core flags come from `.mrfg`; the prior labels and the store-row map from
+/// `.nbr`.
 struct MrfInput {
     std::int64_t n_rows = 0;
     std::vector<std::int32_t> genes;
@@ -2781,8 +2782,9 @@ UnfilteredEdges read_unfiltered_edges(const std::string& dir, int chunk_id,
 // by the piece's long-edge threshold, then weighted by the piece's
 // min_edge_length. The cache written once after the quantiles fix the
 // thresholds holds the compact graph image the E-step reads (see the encoded
-// adjacency section): the core and long-row bitmaps, the three per-row counts,
-// the image's words, the weight indices and the chunk's weight table.
+// adjacency section): the core flags as a bitmap, the record blocks with their
+// per-row counts and long-row flags, the image's words, the weight indices and
+// the chunk's weight table.
 //
 // Reading it is the file plus a linear pass over the rows, so no edge list is
 // decoded and no symmetric CSR is rebuilt per chunk and iteration. The image
@@ -5952,7 +5954,7 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         out.far_seconds = seconds_since(tf);
         if (out.far_distances > 0) {
             // The patches rewrote `.nbr` distances: a noise cache written by
-            // an earlier attempt would hold the uncharted ones.
+            // an earlier attempt would hold the unpatched ones.
             for (const auto& info : phase1) remove_if_exists(chunk_noise_cache_path(dir, info.chunk_id));
         }
         if (opts.log && out.far_distances > 0) {

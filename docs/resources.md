@@ -867,7 +867,8 @@ stay independent.
   `chunk-<id>.mrfprobs` file per chunk; both paths give the same result, and
   neither the thread count nor the chunk order changes it. The
   fitted profiles of every E-step are written as the piece's trajectory in
-  `global-params-<piece>.json` for the chunk runs to replay; a piece that fits
+  `global-params-<piece>.json`; the chunk segmentation does not replay it (the
+  labels come from `chunk-<id>.labels`). A piece that fits
   one chunk reproduces the monolith's trajectory and labels bitwise. With
   `--chunks-independent-parameters` every chunk fits its own MRF on its core
   and halo and stores its own trajectory in `chunk-<id>.params.json`.

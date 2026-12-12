@@ -3,8 +3,9 @@
 // Global parameters of a Baysor run: the values every molecule of a tissue
 // piece shares, estimated once from the data and usable by another run.
 //
-// A run writes them with --save-global-params FILE (JSON plus one binary file
-// for the cluster-profile trajectory) and reads them with
+// A run writes them with --save-global-params FILE (JSON plus up to two binary
+// files next to it: `<name>.profiles.bin` for the cluster-profile trajectory and
+// `<name>.ncv.bin` for the NCV colour model) and reads them with
 // --global-params FILE. The file is not an output of an ordinary run: without
 // the options nothing is written and no output changes.
 
