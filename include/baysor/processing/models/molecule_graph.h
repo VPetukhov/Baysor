@@ -30,8 +30,8 @@
 // Small graphs (or graphs whose rows do not fit the byte counts) use 32-bit
 // counts in a 208-byte record instead of the 64-byte one.
 //
-// AdjList is the plain form and the reference: MoleculeGraph owns one, or
-// views a caller's list, when it is not compact.
+// AdjList is the plain form and the reference: MoleculeGraph owns one when it
+// is not compact.
 
 #include "baysor/processing/models/adj_list.h"
 #include "baysor/processing/models/molecule_index.h"
@@ -183,13 +183,6 @@ public:
 
     /// Plain form, owning the list.
     MoleculeGraph(AdjList<IdxT> list) : plain_(std::move(list)) {}
-
-    /// Plain form, not owning: for the AdjList overloads of the readers.
-    static MoleculeGraph view(const AdjList<IdxT>& list) {
-        MoleculeGraph g;
-        g.plain_view_ = &list;
-        return g;
-    }
 
     /// Build from an undirected edge list (src < dst, sorted by (src, dst),
     /// no duplicates). `weight_of(i)` is the weight of edge i; it is called
@@ -457,20 +450,20 @@ public:
     /// The plain list of a plain-form graph (the tests and the fallback).
     const AdjList<IdxT>& plain_list() const {
         if (compact()) throw std::logic_error("MoleculeGraph::plain_list: the graph is compact");
-        return const_plain();
+        return plain_;
     }
 
     std::int64_t n_molecules() const {
-        return compact() ? n_ : const_plain().n_molecules();
+        return compact() ? n_ : plain_.n_molecules();
     }
     std::int64_t nnz() const {
-        return compact() ? nnz_ : const_plain().nnz();
+        return compact() ? nnz_ : plain_.nnz();
     }
     std::int64_t max_degree() const {
         return compact() ? max_degree_ : max_plain_degree();
     }
     std::int64_t neighbor_count(std::int64_t i) const {
-        if (!compact()) return const_plain().neighbor_count(i);
+        if (!compact()) return plain_.neighbor_count(i);
         return static_cast<std::int64_t>(entry_count_raw(i));
     }
 
@@ -501,9 +494,9 @@ public:
     template<class F>
     void for_each_neighbor(std::int64_t i, const Cursor& c, F&& f) const {
         if (!compact()) {
-            const std::int64_t n = const_plain().neighbor_count(i);
-            const IdxT* ids = const_plain().neighbor_ids(i);
-            const double* w = const_plain().neighbor_weights(i);
+            const std::int64_t n = plain_.neighbor_count(i);
+            const IdxT* ids = plain_.neighbor_ids(i);
+            const double* w = plain_.neighbor_weights(i);
             for (std::int64_t k = 0; k < n; ++k) f(ids[k], w[k]);
             return;
         }
@@ -564,8 +557,8 @@ public:
     template<class F>
     void for_each_neighbor_id(std::int64_t i, const Cursor& c, F&& f) const {
         if (!compact()) {
-            const std::int64_t n = const_plain().neighbor_count(i);
-            const IdxT* ids = const_plain().neighbor_ids(i);
+            const std::int64_t n = plain_.neighbor_count(i);
+            const IdxT* ids = plain_.neighbor_ids(i);
             for (std::int64_t k = 0; k < n; ++k) f(ids[k]);
             return;
         }
@@ -581,7 +574,7 @@ public:
     }
 
     AdjList<IdxT> to_adj_list() const {
-        if (!compact()) return const_plain();
+        if (!compact()) return plain_;
         AdjList<IdxT> out;
         out.indptr.resize(static_cast<std::size_t>(n_ + 1));
         out.indices.reserve(static_cast<std::size_t>(nnz()));
@@ -623,7 +616,7 @@ public:
 
     std::size_t memory_bytes() const {
         if (!compact()) {
-            const AdjList<IdxT>& a = const_plain();
+            const AdjList<IdxT>& a = plain_;
             return a.indptr.capacity() * sizeof(typename AdjList<IdxT>::Offset) +
                    a.indices.capacity() * sizeof(IdxT) +
                    a.weights.capacity() * sizeof(double);
@@ -664,8 +657,8 @@ public:
             compact() ? weight_index_bytes_ : static_cast<std::int32_t>(sizeof(IdxT));
         put(&wide, sizeof(wide));
         put(&index_bytes, sizeof(index_bytes));
-        const std::int64_t n = compact() ? n_ : const_plain().n_molecules();
-        const std::int64_t nnz = compact() ? nnz_ : const_plain().nnz();
+        const std::int64_t n = compact() ? n_ : plain_.n_molecules();
+        const std::int64_t nnz = compact() ? nnz_ : plain_.nnz();
         const std::int64_t max_degree = compact() ? max_degree_ : max_plain_degree();
         put(&n, sizeof(n));
         put(&nnz, sizeof(nnz));
@@ -676,9 +669,9 @@ public:
             second = words_.size();
             third = weight_index_bytes_ == 0 ? weights_.size() : weight_indices_.size();
         } else {
-            first = const_plain().indptr.size() * sizeof(typename AdjList<IdxT>::Offset);
-            second = const_plain().indices.size();
-            third = const_plain().weights.size();
+            first = plain_.indptr.size() * sizeof(typename AdjList<IdxT>::Offset);
+            second = plain_.indices.size();
+            third = plain_.weights.size();
         }
         put(&first, sizeof(first));
         put(&second, sizeof(second));
@@ -697,9 +690,9 @@ public:
                        ? weights_.size() * sizeof(double)
                        : weight_indices_.size() * sizeof(std::uint32_t));
         } else {
-            append(const_plain().indptr.data(), static_cast<std::size_t>(first));
-            append(const_plain().indices.data(), second * sizeof(IdxT));
-            append(const_plain().weights.data(), third * sizeof(double));
+            append(plain_.indptr.data(), static_cast<std::size_t>(first));
+            append(plain_.indices.data(), second * sizeof(IdxT));
+            append(plain_.weights.data(), third * sizeof(double));
         }
         (void)at;
         return out;
@@ -903,7 +896,6 @@ private:
     static constexpr std::int64_t kBlockMask = kBlockRows - 1;
 
     AdjList<IdxT> plain_;
-    const AdjList<IdxT>* plain_view_ = nullptr;
 
     std::vector<std::uint8_t> records_;
     std::vector<std::uint16_t> words_;
@@ -917,11 +909,8 @@ private:
     bool wide_counts_ = false;
 
     bool compact() const { return !records_.empty(); }
-    const AdjList<IdxT>& const_plain() const {
-        return plain_view_ != nullptr ? *plain_view_ : plain_;
-    }
     std::int64_t max_plain_degree() const {
-        const AdjList<IdxT>& a = const_plain();
+        const AdjList<IdxT>& a = plain_;
         std::int64_t m = 0;
         for (std::int64_t i = 0; i < a.n_molecules(); ++i)
             m = std::max(m, a.neighbor_count(i));
