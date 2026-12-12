@@ -15,6 +15,7 @@
 
 #include "baysor/processing/models/adj_list.h"
 #include "baysor/reporting/color_utils.h"
+#include "baysor/reporting/gene_structure.h"
 
 namespace {
 

@@ -5,6 +5,7 @@
 
 #include "baysor/processing/bmm_algorithm/molecule_clustering.h"
 #include "baysor/reporting/color_utils.h"
+#include "baysor/reporting/gene_structure.h"
 #include "baysor/utils/thread_pool.h"
 
 #include "test_cov_helpers.h"

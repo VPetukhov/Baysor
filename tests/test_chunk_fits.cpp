@@ -46,6 +46,7 @@
 #include "baysor/processing/data_processing/triangulation.h"
 #include "baysor/processing/global_params.h"
 #include "baysor/processing/utils/utils.h"
+#include "baysor/reporting/gene_structure.h"
 #include "baysor/utils/options.h"
 #include "baysor/utils/thread_pool.h"
 #include "test_cov_helpers.h"

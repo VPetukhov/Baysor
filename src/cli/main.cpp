@@ -32,6 +32,7 @@
 #include "baysor/processing/models/cell_stats.h"
 #include "baysor/processing/models/expected_counts.h"
 #include "baysor/reporting/color_utils.h"
+#include "baysor/reporting/gene_structure.h"
 #include "baysor/reporting/component_merge.h"
 #include "baysor/reporting/ncv_fast.h"
 #include "baysor/reporting/output.h"
