@@ -8,7 +8,6 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <random>
@@ -183,22 +182,32 @@ std::vector<double> exact_closest_nonzero_distances(
     const std::int64_t n_query = query_ids.n;
     const std::int64_t n_total = static_cast<std::int64_t>(pos_data.cols());
     std::vector<double> closest_nonzero(static_cast<std::size_t>(n_query), 1e-15);
-    std::vector<std::int64_t> unresolved(static_cast<std::size_t>(n_query));
-    std::iota(unresolved.begin(), unresolved.end(), std::int64_t{0});
+    // Queries whose nearest neighbours are all duplicates of the query itself,
+    // as indices into the query view. The first round runs on the view itself,
+    // so the all-molecules list is never materialised.
+    std::vector<std::int64_t> unresolved;
 
     int current_k = static_cast<int>(std::min<std::int64_t>(2, n_total));
-    while (!unresolved.empty()) {
+    bool first_round = true;
+    for (;;) {
         std::vector<std::int64_t> next_unresolved;
         next_unresolved.reserve(unresolved.size() / 8 + 1);
 
-        std::vector<IndexT> unresolved_query_ids(unresolved.size());
+        std::vector<IndexT> unresolved_ids(unresolved.size());
         for (size_t i = 0; i < unresolved.size(); ++i) {
-            unresolved_query_ids[i] = query_ids.at(unresolved[i]);
+            unresolved_ids[i] = query_ids.at(unresolved[i]);
         }
-        const QueryIds<IndexT> unresolved_view{
-            &unresolved_query_ids, static_cast<std::int64_t>(unresolved.size())};
+        const QueryIds<IndexT> view =
+            first_round ? query_ids
+                        : QueryIds<IndexT>{&unresolved_ids,
+                                           static_cast<std::int64_t>(unresolved_ids.size())};
+        // The view is either the whole query list (so a row index is a query
+        // index) or the unresolved subset of it.
+        auto query_index = [&](std::int64_t row) -> std::int64_t {
+            return first_round ? row : unresolved[static_cast<std::size_t>(row)];
+        };
 
-        searcher.for_each_index_block(pos_data, unresolved_view, current_k, block_size,
+        searcher.for_each_index_block(pos_data, view, current_k, block_size,
             [&](std::int64_t block_start, int block_n, int block_k,
                 const std::vector<IndexT>& indices,
                 const std::vector<double>& distances) {
@@ -206,8 +215,7 @@ std::vector<double> exact_closest_nonzero_distances(
                 // index order, independent of the thread count.
                 std::vector<unsigned char> is_unresolved(static_cast<std::size_t>(block_n), 0);
                 parallel_for(0, block_n, 256, [&](int local_i) {
-                    const std::int64_t global_i = unresolved[static_cast<std::size_t>(block_start) +
-                                                             static_cast<std::size_t>(local_i)];
+                    const std::int64_t global_i = query_index(block_start + local_i);
                     const double* dist_ptr = distances.data() + static_cast<size_t>(local_i) * static_cast<size_t>(block_k);
 
                     double closest = 1e-15;
@@ -226,14 +234,14 @@ std::vector<double> exact_closest_nonzero_distances(
                 });
                 for (int local_i = 0; local_i < block_n; ++local_i) {
                     if (is_unresolved[static_cast<std::size_t>(local_i)]) {
-                        next_unresolved.push_back(unresolved[static_cast<std::size_t>(block_start) +
-                                                             static_cast<std::size_t>(local_i)]);
+                        next_unresolved.push_back(query_index(block_start + local_i));
                     }
                 }
             });
 
         if (next_unresolved.empty() || current_k == n_total) break;
         unresolved.swap(next_unresolved);
+        first_round = false;
         current_k = static_cast<int>(std::min<std::int64_t>(n_total, current_k * 2));
     }
 
