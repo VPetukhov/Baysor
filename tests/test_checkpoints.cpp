@@ -283,6 +283,18 @@ baysor::BmmOptions bmm_options() {
     return opts;
 }
 
+/// `after_iteration` callback of bmm() that writes the BMM state after
+/// iteration `save_at` (a checkpoint must be possible there).
+auto save_state_at(int save_at, std::string path, baysor::BmmData<2>& data) {
+    return [save_at, path = std::move(path), &data](int iter, bool can_checkpoint) {
+        if (iter != save_at) return;
+        ASSERT_TRUE(can_checkpoint);
+        baysor::CompressedWriter w(path, "{}");
+        baysor::write_bmm_state(w, data);
+        w.finish();
+    };
+}
+
 struct BmmOutcome {
     baysor::SegmentationResult result;
     std::vector<int> guids;
@@ -336,13 +348,7 @@ void check_bmm_resume(const BmmResumeCase& c) {
         baysor::reset_global_xoshiro_rng(11);
         auto data = init_bmm(mols, c.prior_confidence);
         baysor::BmmOptions opts = bmm_options();
-        opts.after_iteration = [&](int iter, bool can_checkpoint) {
-            if (iter != c.save_at) return;
-            ASSERT_TRUE(can_checkpoint);
-            baysor::CompressedWriter w(path, "{}");
-            baysor::write_bmm_state(w, data);
-            w.finish();
-        };
+        opts.after_iteration = save_state_at(c.save_at, path, data);
         full = outcome_of(data, baysor::bmm(data, opts));
     }
     ASSERT_TRUE(fs::exists(path));
@@ -454,12 +460,7 @@ TEST(BmmCheckpoint, NegativeControlWithoutRngState) {
     baysor::reset_global_xoshiro_rng(11);
     auto data = init_bmm(mols, 0.5);
     baysor::BmmOptions opts = bmm_options();
-    opts.after_iteration = [&](int iter, bool) {
-        if (iter != save_at) return;
-        baysor::CompressedWriter w(path, "{}");
-        baysor::write_bmm_state(w, data);
-        w.finish();
-    };
+    opts.after_iteration = save_state_at(save_at, path, data);
     const auto full = outcome_of(data, baysor::bmm(data, opts));
 
     auto resumed = init_bmm(mols, 0.5);
@@ -475,13 +476,6 @@ TEST(BmmCheckpoint, NegativeControlWithoutRngState) {
 // ============================================================================
 // --iters auto: the plateau stop at the library level
 // ============================================================================
-
-/// bmm() with `n_iters` iterations instead of kIters.
-baysor::BmmHistorySummary run_bmm_iters(baysor::BmmData<2>& data, int n_iters) {
-    baysor::BmmOptions opts = bmm_options();
-    opts.n_iters = n_iters;
-    return baysor::bmm(data, opts);
-}
 
 // Short windows that fire at the first check from iteration 15 on (the change
 // fraction can never fall by more than 100 %).
@@ -507,7 +501,9 @@ TEST(BmmAutoStop, StopsAfterTheVoteWindowLikeTheFixedIterationCount) {
     auto fixed = init_bmm(mols, 0.5);
     baysor::ExpectedCountsAccumulator acc_fixed;
     fixed.expected_counts = &acc_fixed;
-    const auto fixed_summary = run_bmm_iters(fixed, 15 + kDepth);
+    baysor::BmmOptions fixed_opts = bmm_options();
+    fixed_opts.n_iters = 15 + kDepth;
+    const auto fixed_summary = baysor::bmm(fixed, fixed_opts);
 
     baysor::reset_global_xoshiro_rng(11);
     auto data = init_bmm(mols, 0.5);
@@ -586,13 +582,7 @@ TEST(BmmAutoStop, ResumeBeforeAndAtThePlateauIsByteIdentical) {
         auto full = init_bmm(mols, 0.5);
         baysor::BmmOptions opts = bmm_options();
         opts.plateau = quick_plateau();
-        opts.after_iteration = [&](int iter, bool can_checkpoint) {
-            if (iter != save_at) return;
-            ASSERT_TRUE(can_checkpoint);
-            baysor::CompressedWriter w(path, "{}");
-            baysor::write_bmm_state(w, full);
-            w.finish();
-        };
+        opts.after_iteration = save_state_at(save_at, path, full);
         const auto full_summary = baysor::bmm(full, opts);
         ASSERT_EQ(opts.plateau_iter, 15);
 
@@ -701,13 +691,7 @@ TEST(BmmCheckpoint, ExpectedCountsAreRebuiltOnResume) {
         baysor::ExpectedCountsAccumulator acc_full;
         full.expected_counts = &acc_full;
         baysor::BmmOptions opts = bmm_options();
-        opts.after_iteration = [&](int iter, bool can_checkpoint) {
-            if (iter != save_at) return;
-            ASSERT_TRUE(can_checkpoint);
-            baysor::CompressedWriter w(path, "{}");
-            baysor::write_bmm_state(w, full);
-            w.finish();
-        };
+        opts.after_iteration = save_state_at(save_at, path, full);
         baysor::bmm(full, opts);
 
         baysor::reset_global_xoshiro_rng(999);
