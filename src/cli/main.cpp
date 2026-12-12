@@ -1888,7 +1888,9 @@ static int segment_dataset(
                         pos, data.gene, data.n_genes(), data.confidence, ncv_spatial_k,
                         100000, 20000, 42, 10, ncv_graph_k, shared_ncv_model
                     );
-                    ncv_color = ncv_report->colors;
+                    // The colours move out of the report: nothing reads its
+                    // copy (the writers take ncv_color).
+                    ncv_color = std::move(ncv_report->colors);
                 } else {
                     ncv_color = gene_composition_color_embedding_streaming(
                         pos, data.gene, data.n_genes(), data.confidence, ncv_spatial_k,
@@ -1918,7 +1920,6 @@ static int segment_dataset(
             }
             permute_to_input_order(ncv_color, processing_order);
             if (ncv_report) {
-                permute_to_input_order(ncv_report->colors, processing_order);
                 // The sampled anchors are indices into the per-molecule arrays.
                 for (std::int64_t& id : ncv_report->sample_ids) {
                     id = static_cast<std::int64_t>(
