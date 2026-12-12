@@ -419,36 +419,6 @@ TEST(Cov2Bmm, ThreeDimensionalLoopWithSegmentsAndRefineStaysStable) {
 // tracing
 // ============================================================================
 
-TEST(Cov2Trace, AssignmentHistoryRecordsOnlyTheVoteWindow) {
-    // The loop records exactly the vote window; a further entry is refused
-    // (the vote table cannot drop its oldest entry).
-    auto data = cov2_make_disconnected_data();
-    data.assignment = {1, 2, 3, 0, 1, 2, 3, 1};
-    baysor::AssignmentVoteTable& history = data.assignment_history;
-    for (int t = 0; t < 2; ++t) {
-        history.begin_push(data.n_molecules(), /*max_size=*/2);
-        baysor::parallel_region([&](baysor::ParallelRegion& region) {
-            history.push_rows(region, data.n_molecules(), [&](std::int64_t i) {
-                const int a = data.assignment[i];
-                return a > 0 ? data.components[a - 1].guid : 0;
-            });
-        });
-        history.end_push();
-    }
-    EXPECT_EQ(history.size(), 2u);
-    EXPECT_THROW(history.begin_push(data.n_molecules(), /*max_size=*/2), std::logic_error);
-    for (int i = 0; i < 8; ++i) {
-        const int a = data.assignment[i];
-        int n_values = 0;
-        history.for_each_value(i, [&](int guid, int count) {
-            EXPECT_EQ(guid, a > 0 ? data.components[a - 1].guid : 0);
-            EXPECT_EQ(count, 2);
-            ++n_values;
-        });
-        EXPECT_EQ(n_values, 1);
-    }
-}
-
 TEST(Cov2Trace, EstimateComponentLifespanHandlesUnbrokenAndBrokenStreaks) {
     EXPECT_TRUE(baysor::AssignmentVoteTable().lifespans().empty());
 

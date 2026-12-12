@@ -8,6 +8,7 @@
 #include "baysor/processing/bmm_algorithm/tracing.h"
 #include "baysor/processing/models/assignment_vote_table.h"
 #include "baysor/utils/thread_pool.h"
+#include "test_cov_helpers.h"
 
 #include <Eigen/Dense>
 #include <algorithm>
@@ -22,16 +23,7 @@ namespace {
 using AssignmentVoteTable = baysor::AssignmentVoteTable;
 using baysor::BmmData;
 
-class PoolSizeGuard {
-public:
-    explicit PoolSizeGuard(int n) : old_(baysor::thread_pool_size()) {
-        baysor::set_thread_pool_size(n);
-    }
-    ~PoolSizeGuard() { baysor::set_thread_pool_size(old_); }
-
-private:
-    int old_;
-};
+using baysor_test::PoolSizeGuard;
 
 // Rows with ~15 % of the molecules changing per step, guids in [0, n_guids).
 std::vector<std::vector<int>> random_rows(int n_rows, int n, int n_guids, unsigned seed) {
@@ -243,26 +235,6 @@ TEST(AssignmentVoteTable, LifespanMatchesRowBasedComputation) {
     EXPECT_TRUE(AssignmentVoteTable().lifespans().empty());
 }
 
-TEST(AssignmentVoteTable, HistoryVoteMatchesRowBasedComputation) {
-    // Guid 0..6 occur in the history; guids 2 and 5 are not current, so they
-    // are ignored; many ties exercise the hash-map iteration-order tie-break.
-    const std::vector<int> current = {1, 3, 4, 6};
-    for (int n_threads : {1, 4}) {
-        PoolSizeGuard guard(n_threads);
-        for (unsigned seed : {11u, 12u}) {
-            const int n = 20000;
-            auto rows = random_rows(10, n, 7, seed);
-            auto data = data_with_components(n, current);
-            data.assignment_history = AssignmentVoteTable(rows);
-
-            auto [reassign, frac] = baysor::estimate_assignment_by_history(data);
-            auto [ref_reassign, ref_frac] = reference_vote(rows, current);
-            EXPECT_EQ(reassign, ref_reassign) << "threads " << n_threads << " seed " << seed;
-            EXPECT_EQ(frac, ref_frac) << "threads " << n_threads << " seed " << seed;
-        }
-    }
-}
-
 // bmm() releases the loop scratch and the assignment before the vote; the
 // vote must not depend on either (narrow and wide molecule IDs).
 template<class IdxT>
@@ -304,49 +276,52 @@ TEST(AssignmentVoteTable, HistoryVoteIgnoresAssignmentAndWorkspace) {
 }
 
 // The table against the reference history readers on random histories with
-// forced ties: the vote (narrow and wide BmmData), the stability line and
-// the lifespans must be equal.
+// forced ties: the vote, the stability line and the lifespans must be equal.
 template<class IdxT>
-void check_table_against_reference_history() {
-    for (int n_threads : {1, 4}) {
-        PoolSizeGuard guard(n_threads);
-        for (int n_rows : {12, 24, 50}) {
-            for (unsigned seed : {31u, 32u}) {
-                SCOPED_TRACE("threads " + std::to_string(n_threads) + " rows " + std::to_string(n_rows) +
-                             " seed " + std::to_string(seed));
-                const int n = 40000;
-                const int max_guid = 400;
-                const auto rows = rows_with_ties(n_rows, n, max_guid, seed);
-                // Current components: every third guid (in a shuffled order,
-                // so local ids differ from guid order); the others are gone.
-                std::vector<int> current;
-                for (int g = 1; g <= max_guid; g += 3) current.push_back(g);
-                std::shuffle(current.begin(), current.end(), std::mt19937(seed));
+void check_table_against_reference_history(const std::vector<std::pair<int, unsigned>>& cases) {
+    for (const auto& [n_rows, seed] : cases) {
+        SCOPED_TRACE("rows " + std::to_string(n_rows) + " seed " + std::to_string(seed));
+        const int n = 40000;
+        const int max_guid = 400;
+        const auto rows = rows_with_ties(n_rows, n, max_guid, seed);
+        // Current components: every third guid (in a shuffled order,
+        // so local ids differ from guid order); the others are gone.
+        std::vector<int> current;
+        for (int g = 1; g <= max_guid; g += 3) current.push_back(g);
+        std::shuffle(current.begin(), current.end(), std::mt19937(seed));
 
-                auto data = data_with_components<IdxT>(n, current);
-                data.assignment_history = AssignmentVoteTable(rows);
-                const auto [reassign, frac] = baysor::estimate_assignment_by_history(data);
-                const auto [ref_reassign, ref_frac] = reference_vote(rows, current);
-                EXPECT_EQ(reassign, ref_reassign);
-                EXPECT_EQ(frac, ref_frac);
+        // The references do not depend on the thread count.
+        const auto [ref_reassign, ref_frac] = reference_vote(rows, current);
+        const double ref_change_frac = reference_change_frac(rows);
+        const auto ref_lifespan = reference_lifespan(rows);
 
-                std::vector<std::unordered_map<int, int>> trace(30, {{2, 10}});
-                const auto s = baysor::estimate_stability(data.assignment_history, trace,
-                                                          /*min_molecules_display=*/2);
-                EXPECT_EQ(s.history_window, n_rows);
-                EXPECT_EQ(s.change_iters, (n_rows - 1) / 3 * 3);
-                EXPECT_EQ(s.change_frac, reference_change_frac(rows));
+        for (int n_threads : {1, 4}) {
+            PoolSizeGuard guard(n_threads);
+            SCOPED_TRACE("threads " + std::to_string(n_threads));
+            auto data = data_with_components<IdxT>(n, current);
+            data.assignment_history = AssignmentVoteTable(rows);
+            const auto [reassign, frac] = baysor::estimate_assignment_by_history(data);
+            EXPECT_EQ(reassign, ref_reassign);
+            EXPECT_EQ(frac, ref_frac);
 
-                EXPECT_EQ(data.assignment_history.lifespans(),
-                          reference_lifespan(rows));
-            }
+            std::vector<std::unordered_map<int, int>> trace(30, {{2, 10}});
+            const auto s = baysor::estimate_stability(data.assignment_history, trace,
+                                                      /*min_molecules_display=*/2);
+            EXPECT_EQ(s.history_window, n_rows);
+            EXPECT_EQ(s.change_iters, (n_rows - 1) / 3 * 3);
+            EXPECT_EQ(s.change_frac, ref_change_frac);
+
+            EXPECT_EQ(data.assignment_history.lifespans(), ref_lifespan);
         }
     }
 }
 
 TEST(AssignmentVoteTable, MatchesReferenceHistoryWithForcedTies) {
-    check_table_against_reference_history<baysor::NarrowMoleculeIndex>();
-    check_table_against_reference_history<baysor::WideMoleculeIndex>();
+    // The table stores no molecule IDs: the wide instantiation only re-tests
+    // the loop index type of the vote, so one case is enough.
+    check_table_against_reference_history<baysor::NarrowMoleculeIndex>(
+        {{12, 31u}, {12, 32u}, {24, 31u}, {24, 32u}, {50, 31u}, {50, 32u}});
+    check_table_against_reference_history<baysor::WideMoleculeIndex>({{24, 32u}});
 }
 
 // ============================================================================

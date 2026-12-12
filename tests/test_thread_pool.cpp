@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include "baysor/utils/thread_pool.h"
+#include "test_cov_helpers.h"
 
 #include <algorithm>
 #include <atomic>
@@ -23,12 +24,7 @@ using baysor::Scheduling;
 using Chunk = std::pair<std::int64_t, std::int64_t>;
 using ChunkFn = std::function<void(std::int64_t, std::int64_t, int)>;
 
-// Sets the global pool size for the lifetime of the guard.
-struct PoolSizeGuard {
-    explicit PoolSizeGuard(int n) { baysor::set_thread_pool_size(n); }
-    ~PoolSizeGuard() { baysor::set_thread_pool_size(old); }
-    int old = baysor::thread_pool_size();
-};
+using baysor_test::PoolSizeGuard;
 
 std::vector<int> range(int begin, int end) {
     std::vector<int> v(end - begin);

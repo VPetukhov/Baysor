@@ -12,18 +12,14 @@
 #include "baysor/processing/models/component.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
+#include "test_cov_helpers.h"
 
 #include <utility>
 #include <vector>
 
 namespace {
 
-// Sets the global pool size for the lifetime of the guard.
-struct PoolSizeGuard {
-    explicit PoolSizeGuard(int n) { baysor::set_thread_pool_size(n); }
-    ~PoolSizeGuard() { baysor::set_thread_pool_size(old); }
-    int old = baysor::thread_pool_size();
-};
+using baysor_test::PoolSizeGuard;
 
 baysor::Component<2> make_component(
     double center_x, double center_y, double variance, int n_samples, int guid

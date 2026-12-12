@@ -7,6 +7,7 @@
 #include "baysor/processing/bmm_algorithm/bmm_algorithm.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
+#include "test_cov_helpers.h"
 
 #include <Eigen/Dense>
 #include <random>
@@ -17,16 +18,7 @@ namespace {
 
 using baysor::BmmData;
 
-class PoolSizeGuard {
-public:
-    explicit PoolSizeGuard(int n) : old_(baysor::thread_pool_size()) {
-        baysor::set_thread_pool_size(n);
-    }
-    ~PoolSizeGuard() { baysor::set_thread_pool_size(old_); }
-
-private:
-    int old_;
-};
+using baysor_test::PoolSizeGuard;
 
 // Molecules on a jittered grid, a ring graph plus grid-neighbour edges,
 // cells on a coarse grid, prior segments that disagree with the cells, and
