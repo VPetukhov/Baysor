@@ -139,11 +139,11 @@ All notable changes to the C++ line of Baysor are documented here.
   `chunk-<id>.ncvavg` (12 B per core row), and one piece-wide Lab map — fitted
   on an even sample of up to 2 M core rows — writes the hex colours into the
   chunks' `.seg` files before the stitch. The colours therefore have one scale
-  across the piece. `--ncv-method full` keeps the chunked colours of earlier
-  releases byte for byte (one NCV model per piece, projected by every chunk),
+  across the piece. `--ncv-method full` fits one NCV model per piece on anchors
+  over all its chunks, and every chunk projects its own molecules with it,
   and `--ncv-method no` (or `--skip-ncv-color`) skips them. The model file,
-  `global-params-<piece>.ncv.bin`, is version 2; a version 1 model of an older
-  store is refitted rather than mixed. The fast colours also add the memory
+  `global-params-<piece>.ncv.bin`, is version 2; a model of another version is
+  refused with a message to run without `--resume`. The fast colours also add the memory
   stages `NCV calibration`, `NCV average` and `NCV colours` to the resource
   estimate. See [NCV colours](docs/reports.md#ncv-colours) and
   `notes/limited-memory/chunks/impl-ncv-fast.md`.
@@ -179,8 +179,9 @@ All notable changes to the C++ line of Baysor are documented here.
   and ids, `components.json` gets a `chunks` block, the log has a row per
   chunk (core/halo molecules, predicted peak), and `--dry-run` prints the
   plan, the predicted peak and the scratch space. A run above the budget
-  writes the store, fits the piece's parameters, segments every chunk and
-  stops before the stitching step (see below); `--chunks-run-monolith` writes
+  writes the store, fits the piece's parameters, segments every chunk,
+  stitches the cells that cross a seam and writes the piece's merged outputs
+  (see below); `--chunks-run-monolith` writes
   the store and segments the whole dataset anyway. The memory budget now reads the process's own cgroup v2
   limit (a `systemd-run --scope -p MemoryMax=...` scope included), so the
   largest-chunk warning compares against the cap the run really has. Config:
@@ -331,18 +332,18 @@ already drew every molecule, and their reports are unchanged.
   piece's parameters: the confidence is the stored noise posterior (no
   neighbour search, no EM), the graph is the stored phase-1 graph filtered
   with the piece's thresholds, the molecule clusters are the piece's final MRF
-  labels (no ICA, no EM), and `n_cells_init` is the chunk's share of the
-  piece's count. Today's segmentation and result stage then run unchanged,
+  labels (no ICA, no EM), and the initial cells are the monolith's (selected
+  over the chunks' candidates, see below). Today's segmentation and result stage then run unchanged,
   and the chunk's local cells, assignment confidences, confidences, clusters,
   cell-stats row and expected-count matrix are written to `chunk-<id>.seg`
-  (versioned, documented in `docs/output_files.md`). The run stops after the
-  last chunk; stitching the chunks and the merged outputs are the next step.
+  (versioned, documented in `docs/output_files.md`). The run then stitches the
+  chunks and writes the piece's merged outputs.
   A piece that fits one chunk reproduces the monolith's labels, confidences,
   cell statistics and expected counts bit for bit (tested on the two quick
   identity datasets at 1 and 6 threads and by a unit test). With `--resume`, a
   finished `chunk-<id>.seg` whose inputs and options match is kept (a `.seg`
   of another run is reported, a truncated one is segmented again), and
-  `--plot` is refused before the store is written.
+  `--plot` writes the run's one `report.html` from the chunk summaries.
 - **The chunk cap now comes from a memory limit.** `--memory-limit` (default
   `6G`, a fixed value so that a plan does not depend on the machine) is the
   primary control: every stage that holds one chunk at a time (phase 1, the
@@ -556,7 +557,8 @@ already drew every molecule, and their reports are unchanged.
   Control transcripts are excluded by gene category. There is no default
   quality cutoff; `--min-qv 20` reproduces 10x's high-quality counts.
   Unsupported encodings fail with an Atera-specific error.
-- `--coordinate-scale` (config `[molecules] coordinate_scale`) converts x/y
+- `[molecules] coordinate_scale` (a config key; `[molecules] z_coordinate_scale`
+  is its z counterpart) converts x/y
   input units to micrometres; coordinate bounds are then in micrometres.
 - `--prior-fov-column` (config `[prior] fov_column`) makes column-prior cell
   IDs unique per field of view, as needed for CosMx.
@@ -573,7 +575,7 @@ already drew every molecule, and their reports are unchanged.
   See [Checkpoints and resume](https://kharchenkolab.github.io/Baysor/latest/checkpoints/).
 - Stain images in `run` and `preview` reports: repeatable `--image NAME=PATH`,
   `--image-pixel-size` and `--image-origin`, or `[plotting] image_pixel_size`,
-  `image_origin_x`, `image_origin_y` and `[plotting.images]` in config files.
+  `image_origin_x` and `image_origin_y` in config files.
   TIFF stacks are max-projected; JPEG 2000 TIFFs, including Xenium 2.0+ DAPI,
   need no conversion. `--xenium` attaches the DAPI focus image automatically.
   Images may be added or changed when resuming.
@@ -587,8 +589,8 @@ already drew every molecule, and their reports are unchanged.
   dump and reuses them with `--resume`.
 - Per-cell `qc_flags` in CSV/Parquet cell statistics and the Loom count matrix,
   with `fragment_prior`, `fragment_unstable`, `merged_prior` and `admixed`
-  flags and a summary in the segmentation report. Thresholds are configurable
-  in `[qc]` and may change when resuming; flags do not change segmentation.
+  flags and a summary in the segmentation report. The thresholds are fixed
+  (there is no `[qc]` section; they may change between releases); flags do not change segmentation.
   See [QC flags](https://kharchenkolab.github.io/Baysor/latest/output_files/#qc-flags).
 - Expected-count matrices, on by default alongside integer counts: Loom layer
   `/layers/expected`, `segmentation_counts_expected.tsv` with
@@ -700,7 +702,7 @@ already drew every molecule, and their reports are unchanged.
 
 - `--resume` accepts a change of the options that only shape the outputs:
   every `[plotting]` key (including `polygon_style`, the stain images and the
-  plot sizes), `[qc]`, and the CLI output options that are not part of the
+  plot sizes), and the CLI output options that are not part of the
   parameter dump (`--polygon-format`, `--count-matrix-format`, `--plot`,
   `--ncv-method`, `--skip-ncv-color`, `-o`, `--output-style`). Such a run logs the difference,
   keeps the checkpoint and writes only the outputs again; a change of a
@@ -755,7 +757,7 @@ already drew every molecule, and their reports are unchanged.
   `[plotting] gene_composition_neighborhood` or `segfree -k` is not capped.
 - CosMx and MERSCOPE presets convert z-plane indices to micrometres using
   0.8 µm and 1.5 µm spacing respectively, changing 3D preset results.
-  `--z-coordinate-scale` (config `[molecules] z_coordinate_scale`) overrides
+  `[molecules] z_coordinate_scale` overrides
   the spacing; use `1` for already-micron z. Ordinary inputs and Xenium are
   unchanged. See [Platforms](https://kharchenkolab.github.io/Baysor/latest/platforms/#z-coordinates-in-micrometres)
   for detection rules and integer-only micron tables.
