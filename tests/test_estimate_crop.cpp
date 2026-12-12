@@ -28,6 +28,8 @@
 
 namespace {
 
+namespace fs = std::filesystem;
+
 using baysor::AutoCropRequest;
 using baysor::AutoCropResult;
 using baysor::DatasetSummary;
@@ -37,7 +39,9 @@ using baysor::ResourceEstimateInputs;
 using baysor::parse_crop_spec;
 using baysor::summarize_dataset;
 using baysor_test::TempDir;
+using baysor_test::resume_run_args;
 using baysor_test::toml_value;
+using baysor_test::write_cells_csv;
 using namespace baysor_test::arrow_test;
 
 ResourceEstimateInputs inputs(std::int64_t n, int g, int threads = 4) {
@@ -480,6 +484,27 @@ TEST(AutoCrop, EmptyInputThrows) {
 // CLI: --dry-run and --crop auto
 // ============================================================================
 
+TEST(EstimateModel, CountsTheExpectedCountAccumulator) {
+    baysor::ResourceEstimateInputs in;
+    in.n_molecules = 1000000;
+    in.n_genes = 300;
+    in.threads = 4;
+    const double base = baysor::estimate_resources(in).peak_rss_bytes;
+    in.expected_counts = true;
+    const auto on = baysor::estimate_resources(in);
+    EXPECT_DOUBLE_EQ(on.peak_rss_bytes - base, 36.0 * 1e6);
+    const std::string report = baysor::format_estimate_report(on);
+    EXPECT_NE(report.find("expected counts  on (36 B per molecule)"), std::string::npos) << report;
+    EXPECT_NE(report.find("+ molecules x 36 B expected counts"), std::string::npos) << report;
+    in.expected_counts = false;
+    const auto off = baysor::estimate_resources(in);
+    EXPECT_DOUBLE_EQ(off.peak_rss_bytes, base);
+    EXPECT_NE(baysor::format_estimate_report(off).find("expected counts  off (--no-expected-counts)"),
+              std::string::npos);
+    // CPU and wall time do not change
+    EXPECT_DOUBLE_EQ(on.cpu_seconds, off.cpu_seconds);
+}
+
 #if !defined(BAYSOR_CLI_PATH) || defined(_WIN32)
 
 TEST(CliEstimateCrop, SubprocessTestsNeedPosixAndCliPath) {
@@ -585,6 +610,47 @@ TEST(CliCrop, PreviewAcceptsCrop) {
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     EXPECT_NE(r.out.find("auto crop:"), std::string::npos);
     EXPECT_TRUE(std::filesystem::exists(out_html));
+}
+
+TEST(CliDryRun, DryRunWritesNothing) {
+    TempDir tmp("wave2_dry_run");
+    const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);
+    const fs::path out = tmp.path / "out";
+    const fs::path ckpt = tmp.path / "ckpt";
+    const auto r = run_cli(tmp, resume_run_args(csv, out, " --dry-run --resume -p --crop auto:200"
+                                                      " --checkpoint-dir '" + ckpt.string() + "'"));
+    ASSERT_EQ(r.exit_code, 0) << r.all();
+    EXPECT_NE(r.all().find("Predicted peak RSS"), std::string::npos) << r.all();
+    EXPECT_NE(r.all().find("plot report      on (-p)"), std::string::npos) << r.all();
+    EXPECT_NE(r.all().find("auto crop:"), std::string::npos) << r.all();
+    EXPECT_FALSE(fs::exists(out));
+    EXPECT_FALSE(fs::exists(ckpt));
+
+    // Option errors are reported before the estimate, also writing nothing.
+    const auto bad = run_cli(tmp, "run '" + csv + "' -m 0 -s 3 --dry-run -o '" + out.string() + "'");
+    EXPECT_EQ(bad.exit_code, 1) << bad.all();
+    EXPECT_NE(bad.all().find("'min_molecules_per_cell' must be positive"), std::string::npos) << bad.all();
+    EXPECT_EQ(bad.all().find("Dry run"), std::string::npos) << bad.all();
+    EXPECT_FALSE(fs::exists(out));
+}
+
+TEST(CliDryRun, DryRunCountsTheExpectedCountAccumulator) {
+    TempDir tmp("wave3_dry_run");
+    const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);
+    const fs::path out = tmp.path / "out";
+    const struct {
+        const char* extra;
+        const char* line;
+    } cases[] = {
+        {"", "expected counts  on (36 B per molecule)"},
+        {" --no-expected-counts", "expected counts  off (--no-expected-counts)"},
+    };
+    for (const auto& c : cases) {
+        const auto r = run_cli(tmp, resume_run_args(csv, out, std::string(" --dry-run") + c.extra));
+        ASSERT_EQ(r.exit_code, 0) << r.all();
+        EXPECT_NE(r.all().find(c.line), std::string::npos) << c.extra << "\n" << r.all();
+        EXPECT_FALSE(fs::exists(out));
+    }
 }
 
 #endif  // CLI tests

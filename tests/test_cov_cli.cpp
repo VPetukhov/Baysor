@@ -46,7 +46,9 @@ using baysor_test::TempDir;
 using namespace baysor_test::arrow_test;
 using baysor_test::csv_column;
 using baysor_test::read_text_file;
+using baysor_test::resume_run_args;
 using baysor_test::toml_value;
+using baysor_test::write_cells_csv;
 using baysor_test::cli::CliResult;
 using baysor_test::cli::run_cli;
 
@@ -173,6 +175,21 @@ std::string first_line(const fs::path& p) {
 bool contains(const std::vector<std::string>& values, const std::string& v) {
     return std::find(values.begin(), values.end(), v) != values.end();
 }
+
+/// Four clumps of `per_clump` molecules (spacing 20), optional prior labels.
+std::string clumped_csv(int per_clump) {
+    std::string csv = "x,y,gene,cell_id\n";
+    for (int c = 0; c < 4; ++c) {
+        const double cx = 10.0 + 20.0 * (c % 2);
+        const double cy = 10.0 + 20.0 * (c / 2);
+        for (int i = 0; i < per_clump; ++i) {
+            csv += std::to_string(cx + 0.1 * i) + "," + std::to_string(cy + 0.05 * i) +
+                   ",G" + std::to_string(i % 3) + ",cell" + std::to_string(c + 1) + "\n";
+        }
+    }
+    return csv;
+}
+
 
 }  // namespace
 
@@ -606,7 +623,7 @@ TEST(Cov5CliRun, ImagePriorNoClusteringTsvWithoutPolygons) {
 TEST(Cov5CliRun, ZeroCellsGuardStopsBeforeOutputs) {
     TempDir tmp("run_zero_cells");
     // Isolated molecules spread over a huge area: with a unit scale the model
-    // finds no cells (the A3 unit-mismatch case).
+    // finds no cells.
     std::string csv = "x,y,gene\n";
     for (int i = 0; i < 200; ++i) {
         // Deterministic pseudo-random spread: spacing is many orders of
@@ -662,7 +679,7 @@ TEST(Cov5CliRun, PriorCoverageMismatchWithExplicitScaleStops) {
                                 "cell1,1100,1100\ncell1,1100,1000\n");
     const fs::path out = tmp.path / "seg";
 
-    // Even with an explicit scale the prior must not be silently ignored (A2).
+    // Even with an explicit scale the prior must not be silently ignored.
     auto r = run_cli(tmp, "run '" + csv.string() + "' '" + tmp.file("far_bounds.csv") +
                           "' -m 10 -s 2.5 --iters 10 --skip-ncv-color -o '" + out.string() + "'");
     EXPECT_EQ(r.exit_code, 1) << r.out << r.err;
@@ -940,9 +957,9 @@ TEST(Cov5CliSegfree, ExplicitKWithXeniumManifestInput) {
     expect_files(tmp.path, {"ncvs.loom"});
 }
 
-// Item 7 of memory plan step 4: the NCV colour strings and the transcript IDs
-// are released after the molecule table when --plot is off. A run with NCV
-// colours and polygons must still write the table with both columns.
+// The NCV colour strings and the transcript IDs are released after the
+// molecule table when --plot is off; a run with NCV colours and polygons must
+// still write the table with both columns.
 TEST(Cov5CliRun, NcvColorsAndTranscriptIdsAreWrittenBeforeRelease) {
     TempDir tmp("ncv_release");
     const MoleculeTable table = make_clumped_table(50, /*with_z=*/false, 0);
@@ -971,6 +988,111 @@ TEST(Cov5CliRun, NcvColorsAndTranscriptIdsAreWrittenBeforeRelease) {
         EXPECT_EQ(tids[static_cast<std::size_t>(i)], std::to_string(900000 + i));
         EXPECT_FALSE(colors[static_cast<std::size_t>(i)].empty());
     }
+}
+
+TEST(Cov5CliRun, QcFlagsInEveryOutputStyleAndTheReportSummary) {
+    TempDir tmp("wave2_columns");
+    const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);
+    const auto r = run_cli(tmp, resume_run_args(csv, tmp.path / "out", " -p"));
+    ASSERT_EQ(r.exit_code, 0) << r.all();
+    const std::string header = first_line(tmp.path / "out" / "segmentation_cell_stats.csv");
+    EXPECT_EQ(header.substr(header.size() - 9), ",qc_flags") << header;
+
+    const std::string report = read_text_file(tmp.path / "out" / "report.html");
+    EXPECT_NE(report.find("<tr><td>QC flags</td><td>"), std::string::npos);
+    EXPECT_NE(report.find("<code>qc_flags</code> column"), std::string::npos);
+
+    const auto pq = run_cli(tmp, resume_run_args(csv, tmp.path / "pq", " --output-style parquet"));
+    ASSERT_EQ(pq.exit_code, 0) << pq.all();
+    EXPECT_TRUE(fs::is_regular_file(tmp.path / "pq" / "cells.parquet"));
+    const auto loom = run_cli(tmp, "run '" + csv + "' :cell_id -m 10 -s 3 --iters 30 -t 2 -o '" +
+                                          (tmp.path / "loom").string() + "'");
+    ASSERT_EQ(loom.exit_code, 0) << loom.all();
+    const std::string loom_bytes = read_text_file(tmp.path / "loom" / "segmentation_counts.loom");
+    EXPECT_NE(loom_bytes.find("qc_flags"), std::string::npos);
+}
+
+TEST(Cov5Cli, RunInfoAndPriorDiagnostics) {
+    TempDir tmp("robust_info");
+    const std::string csv = tmp.write("m.csv", clumped_csv(20));
+    const fs::path out = tmp.path / "seg";
+
+    const auto r = run_cli(tmp, "run '" + csv + "' :cell_id -m 5 -s 2.5 --iters 5 "
+                                  "--skip-ncv-color -t 2 -o '" + out.string() + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+
+    // Provenance record.
+    const std::string info = read_text_file(out / "run_info.json");
+    for (const auto* key : {"\"baysor_version\"", "\"git_commit\"", "\"command\"",
+                            "\"threads\"", "\"input\"", "\"size_bytes\""}) {
+        EXPECT_NE(info.find(key), std::string::npos) << key << "\n" << info;
+    }
+    EXPECT_NE(info.find(std::to_string(fs::file_size(csv))), std::string::npos) << info;
+
+    // Prior diagnostics in the log.
+    const std::string log = read_text_file(out / "segmentation_log.log");
+    EXPECT_NE(log.find("Prior diagnostics: type=column"), std::string::npos) << log;
+    EXPECT_NE(log.find("segments="), std::string::npos) << log;
+    EXPECT_NE(log.find("molecules inside the prior="), std::string::npos) << log;
+    EXPECT_NE(log.find("molecule bbox"), std::string::npos) << log;
+
+    // The provenance record is not in the params dump (default dumps stay
+    // byte-identical).
+    const std::string dump = read_text_file(out / "segmentation_params.dump.toml");
+    EXPECT_EQ(dump.find("baysor_version"), std::string::npos) << dump;
+}
+
+TEST(Cov5Cli, WarningsAndErrorsAlsoOnStderr) {
+    TempDir tmp("robust_stderr");
+    const std::string csv = tmp.write("m.csv", clumped_csv(20));
+    const fs::path out = tmp.path / "seg";
+
+    // A warning emitted before the run's file logger (default logger path).
+    auto r = run_cli(tmp, "run '" + tmp.file("missing.csv") + "' --output-style parquet "
+                          "--polygon-format GeometryCollection -m 5 -s 2.5 -o '" +
+                          out.string() + "'");
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(r.err.find("--polygon-format is ignored"), std::string::npos) << r.err;
+
+    // A warning emitted inside the run (dual logger: stdout + stderr + file).
+    auto r2 = run_cli(tmp, "run '" + csv + "' -m 5 -s 0.1 --iters 5 --skip-ncv-color "
+                           "-o '" + (tmp.path / "seg2").string() + "'");
+    EXPECT_NE(r2.err.find("Scale/unit check"), std::string::npos) << r2.out << r2.err;
+}
+
+TEST(Cov5Cli, JuliaEraFlagsGetAMigrationHint) {
+    TempDir tmp("robust_julia");
+    const std::string csv = tmp.write("m.csv", clumped_csv(20));
+    const auto r = run_cli(tmp, "run '" + csv + "' -m 5 -s 2.5 --save-polygons GeoJSON -o '" +
+                                  (tmp.path / "seg").string() + "'");
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(r.err.find("polygon-format"), std::string::npos) << r.err;
+    EXPECT_NE(r.err.find("migrating"), std::string::npos) << r.err;
+
+    const auto dotted = run_cli(tmp, "run '" + csv + "' -m 5 -s 2.5 "
+                                     "--config.segmentation.iters=100 -o '" +
+                                     (tmp.path / "seg2").string() + "'");
+    EXPECT_NE(dotted.exit_code, 0);
+    EXPECT_NE(dotted.err.find("dotted overrides"), std::string::npos) << dotted.err;
+}
+
+TEST(Cov5Cli, FileLikeOutputDirectoryWarns) {
+    TempDir tmp("robust_outfile");
+    const std::string csv = tmp.write("m.csv", clumped_csv(20));
+    const auto r = run_cli(tmp, "run '" + csv + "' -m 5 -s 2.5 --iters 5 --skip-ncv-color "
+                                  "-o '" + (tmp.path / "X_segmentation.csv").string() + "'");
+    EXPECT_NE((r.out + r.err).find("looks like a file"), std::string::npos) << r.out << r.err;
+}
+
+TEST(Cov5Cli, JuliaNumThreadsWarnsWhenUnused) {
+    TempDir tmp("robust_julia_threads");
+    const std::string csv = tmp.write("m.csv", clumped_csv(20));
+    const auto r = run_cli(tmp, "run '" + csv + "' -m 5 -s 2.5 --iters 5 --skip-ncv-color "
+                                  "-o '" + (tmp.path / "seg").string() + "'",
+                           "-u OMP_NUM_THREADS JULIA_NUM_THREADS=4");
+    EXPECT_NE((r.out + r.err).find("JULIA_NUM_THREADS is set"), std::string::npos) << r.out << r.err;
+    EXPECT_NE(read_text_file(tmp.path / "seg" / "segmentation_log.log").find(
+                  "JULIA_NUM_THREADS is set"), std::string::npos);
 }
 
 #endif  // BAYSOR_CLI_PATH && !defined(_WIN32)

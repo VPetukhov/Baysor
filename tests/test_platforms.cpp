@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <fstream>
 #include <set>
 #include <string>
@@ -25,6 +26,8 @@
 
 #include "baysor/data_loading/data.h"
 #include "baysor/data_loading/platform.h"
+#include "baysor/reporting/stain_image.h"
+#include "baysor/utils/jpeg2000.h"
 #include "baysor/utils/options.h"
 #include "test_arrow_helpers.h"
 #include "test_cov_helpers.h"
@@ -196,8 +199,9 @@ TEST(PlatformXenium, OutsSubdirectoryAndFocusImage) {
     EXPECT_EQ(p.image.origin_x, 0.0);
     EXPECT_TRUE(contains(baysor::platform_explicit_args(p, true, true), "--image-pixel-size 0.2125"));
 
-    // A JPEG 2000 image (Xenium Onboard Analysis 2.0+) is not attached unless
-    // this libtiff decodes it; the hint says why.
+    // Striped JPEG 2000 (not produced by Xenium, which writes tiled images)
+    // is attached only when libtiff can decode it; otherwise the hint names
+    // the reason.
     write_jpeg2000_tagged_tiff(tmp.path / "outs" / "morphology_focus" / "morphology_focus_0000.ome.tif");
     const auto j2k = baysor::detect_platform_bundle(Platform::Xenium, tmp.path.string());
     if (!TIFFIsCODECConfigured(34712)) {
@@ -468,6 +472,70 @@ TEST(PlatformSummary, LogLineAndExplicitArguments) {
     EXPECT_FALSE(contains(args, "--coordinate-scale")) << args;
     EXPECT_FALSE(contains(args, "--z-coordinate-scale")) << args;
     EXPECT_FALSE(contains(baysor::platform_explicit_args(p, false, false), "cell_ID"));
+}
+
+TEST(PlatformZUnits, SpacingFractionalAndExplicitMicronColumns) {
+    TempDir tmp("z_units");
+    auto check = [&](baysor::Platform platform, const std::string& csv, double step, const std::string& name) {
+        const auto path = tmp.write("tx.csv", csv);
+        const auto p = baysor::detect_platform_bundle(platform, path);
+        EXPECT_DOUBLE_EQ(p.z_coordinate_scale, step);
+        EXPECT_EQ(p.z_col, name);
+        baysor::RunOptions opts;
+        baysor::apply_platform_preset(p, opts);
+        opts.molecules.min_molecules_per_gene = 1;
+        const auto d = baysor::load_molecules(path, opts.molecules);
+        ASSERT_EQ(d.z.size(), 3u);
+        EXPECT_DOUBLE_EQ(d.z.back(), 3.0);
+        opts.molecules.z_min = 1.6;
+        const auto cropped = baysor::load_molecules(path, opts.molecules);
+        EXPECT_EQ(cropped.n_molecules(), 1);
+        const auto summary = baysor::summarize_dataset(path, opts.molecules);
+        EXPECT_EQ(summary.n_molecules, 1);
+        opts.molecules.z_min = -std::numeric_limits<double>::infinity();
+        opts.molecules.z_coordinate_scale = 1;
+        EXPECT_DOUBLE_EQ(baysor::load_molecules(path, opts.molecules).z.back(), 3.0 / step);
+    };
+    check(baysor::Platform::Merscope, "global_x,global_y,global_z,gene\n1,1,0,A\n2,2,1,A\n3,3,2,A\n", 1.5, "global_z");
+    check(baysor::Platform::Merscope, "global_x,global_y,global_z,gene\n1,1,0,A\n2,2,1.5,A\n3,3,3,A\n", 1, "global_z");
+    check(baysor::Platform::Merscope, "global_x,global_y,global_z,global_z_um,gene\n1,1,0,0,A\n2,2,1,1.5,A\n3,3,2,3,A\n", 1, "global_z_um");
+    const auto cos = tmp.write("cos.csv", "x,y,z,target\n1,1,0,A\n2,2,1,A\n3,3,2,A\n");
+    EXPECT_DOUBLE_EQ(baysor::detect_platform_bundle(baysor::Platform::Cosmx, cos).z_coordinate_scale, 0.8);
+    const auto micron = tmp.write("micron.csv", "x,y,z,target\n1,1,0,A\n2,2,0.8,A\n3,3,1.6,A\n");
+    EXPECT_DOUBLE_EQ(baysor::detect_platform_bundle(baysor::Platform::Cosmx, micron).z_coordinate_scale, 1);
+    auto opts = baysor::load_config(tmp.write("c.toml", "[molecules]\nz_coordinate_scale = 0.8\n"));
+    EXPECT_DOUBLE_EQ(opts.molecules.z_coordinate_scale, 0.8);
+    EXPECT_NE(baysor::params_toml_string(opts, "cmd").find("z_coordinate_scale = 0.8\n"), std::string::npos);
+}
+
+TEST(Jpeg2000Stain, TilesEdgesEndianProjectionAndRgb) {
+    const auto root = fs::path(BAYSOR_TEST_DATA_DIR) / "jpeg2000";
+    for (const char* name : {"gray16.tif", "gray16be.tif"}) {
+        baysor::StainImageInfo info;
+        const auto v = baysor::read_stain_windows({"dapi", (root / name).string(), 1.0, 0, 0},
+            {{0, 0, 1, 35, 33}, {33, 31, 1, 4, 4}, {0, 0, 2, 2, 2}}, &info);
+        EXPECT_EQ(info.n_pages, 2);
+        ASSERT_EQ(v[0].size(), 35u * 33u);
+        for (int y = 0; y < 33; ++y) for (int x = 0; x < 35; ++x) EXPECT_FLOAT_EQ(v[0][y * 35 + x], 2000 + x * 3 + y * 50);
+        EXPECT_FLOAT_EQ(v[1][0], 2000 + 33 * 3 + 31 * 50);
+        EXPECT_FLOAT_EQ(v[1][15], 0);
+        EXPECT_FLOAT_EQ(v[2][0], 2000 + 0.5 * 3 + 0.5 * 50);
+    }
+    const auto rgb = baysor::read_stain_windows({"rgb", (root / "rgb8.tif").string(), 1, 0, 0}, {{18, 16, 1, 1, 1}});
+    EXPECT_FLOAT_EQ(rgb[0][0], 18 + 16 + 20);
+    std::vector<uint8_t> decoded;
+    EXPECT_THROW(baysor::decode_jpeg2000({1, 2, 3}, decoded, 16, 16, 1, 16, SAMPLEFORMAT_UINT), std::runtime_error);
+}
+
+TEST(Jpeg2000Stain, XeniumPresetAttachesJpeg2000Dapi) {
+    TempDir tmp("xenium_j2k");
+    fs::copy(fs::path(BAYSOR_TEST_DATA_DIR) / "platforms/xenium_2.0.0", tmp.path / "outs", fs::copy_options::recursive);
+    fs::create_directories(tmp.path / "outs/morphology_focus");
+    fs::copy(fs::path(BAYSOR_TEST_DATA_DIR) / "jpeg2000/gray16.tif", tmp.path / "outs/morphology_focus/morphology_focus_0000.ome.tif");
+    const auto p = baysor::detect_platform_bundle(baysor::Platform::Xenium, tmp.path.string());
+    EXPECT_TRUE(p.has_image);
+    EXPECT_EQ(p.image.pixel_size, 0.2125);
+    EXPECT_TRUE(p.image_hint.empty());
 }
 
 // ---------------------------------------------------------------------------

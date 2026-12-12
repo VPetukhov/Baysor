@@ -206,7 +206,9 @@ inline std::string write_cells_csv(const TempDir& tmp, const std::string& name, 
         }
     }
     for (int i = 0; i < 4 * nx * ny; ++i) {
-        f << unif_x(rng) << "," << unif_y(rng) << "," << genes[any_gene(rng)] << ",0\n";
+        f << unif_x(rng) << "," << unif_y(rng) << "," << genes[any_gene(rng)] << ",0";
+        if (with_z) f << "," << 1.5 * (i % 3);
+        f << "\n";
     }
     return (tmp.path / name).string();
 }
