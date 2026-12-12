@@ -261,20 +261,10 @@ Eigen::SparseMatrix<double> sparse_gene_pair_weights(
     auto source_skipped = [&](std::int64_t i) {
         return skipped(i) || (core != nullptr && !(*core)[static_cast<std::size_t>(i)]);
     };
-    std::vector<std::int64_t> gene_offsets(static_cast<std::size_t>(n_genes) + 1, 0);
-    for (std::int64_t gi = 0; gi < n; ++gi) {
-        if (!source_skipped(gi)) ++gene_offsets[static_cast<std::size_t>(genes[gi])];
-    }
-    std::partial_sum(gene_offsets.begin(), gene_offsets.end(), gene_offsets.begin());
-    std::vector<IdxT> mols_by_gene(static_cast<std::size_t>(gene_offsets.back()));
-    {
-        std::vector<std::int64_t> next(gene_offsets.begin(), gene_offsets.end() - 1);
-        for (std::int64_t gi = 0; gi < n; ++gi) {
-            if (!source_skipped(gi)) {
-                mols_by_gene[static_cast<std::size_t>(next[genes[gi] - 1]++)] = static_cast<IdxT>(gi);
-            }
-        }
-    }
+    std::vector<std::int64_t> gene_offsets;
+    const std::vector<IdxT> mols_by_gene = detail::molecules_by_gene<IdxT>(
+        genes, n_genes, gene_offsets,
+        [&](std::size_t gi) { return !source_skipped(static_cast<std::int64_t>(gi)); });
 
     // Row g2 (the column g2 of the transpose): summed neighbour edge weights
     // per neighbour gene, accumulated in the same order as the dense builder,

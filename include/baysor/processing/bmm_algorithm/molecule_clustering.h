@@ -8,6 +8,7 @@
 #include <Eigen/Sparse>
 #include <cstdint>
 #include <memory>
+#include <numeric>
 #include <vector>
 
 namespace baysor {
@@ -102,6 +103,27 @@ std::vector<int> graph_partition_to_target(
 );
 
 namespace detail {
+
+/// Molecules with a known gene, grouped by gene in increasing molecule order
+/// (CSR): `offsets` gets n_genes + 1 entries and the returned vector holds the
+/// molecules of the 1-based gene g in [offsets[g], offsets[g + 1]). keep(i)
+/// selects the molecules.
+template<class IdxT, class Keep>
+std::vector<IdxT> molecules_by_gene(const std::vector<int>& genes, int n_genes,
+                                    std::vector<std::int64_t>& offsets, Keep keep) {
+    offsets.assign(static_cast<std::size_t>(n_genes) + 1, 0);
+    for (std::size_t i = 0; i < genes.size(); ++i)
+        if (keep(i) && genes[i] >= 1) ++offsets[static_cast<std::size_t>(genes[i])];
+    std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
+    std::vector<IdxT> mols(static_cast<std::size_t>(offsets.back()));
+    std::vector<std::int64_t> next(offsets.begin(), offsets.end() - 1);
+    for (std::size_t i = 0; i < genes.size(); ++i) {
+        if (!keep(i) || genes[i] < 1) continue;
+        mols[static_cast<std::size_t>(next[static_cast<std::size_t>(genes[i] - 1)]++)] =
+            static_cast<IdxT>(i);
+    }
+    return mols;
+}
 
 /// The MRF EM's initial expression profiles from an already normalised
 /// gene-pair matrix: FastICA, or an empty matrix when ICA fails (the caller

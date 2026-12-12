@@ -181,19 +181,9 @@ ClusteringResult cluster_molecules_on_mrf(
 
     // Molecules grouped by gene in increasing molecule order (CSR), so that the
     // M-step runs in parallel over genes with the sums of a sequential pass.
-    std::vector<std::int64_t> gene_mol_offsets(static_cast<size_t>(n_genes) + 1, 0);
-    for (int g1b : genes) {
-        if (g1b >= 1) ++gene_mol_offsets[static_cast<size_t>(g1b)];
-    }
-    std::partial_sum(gene_mol_offsets.begin(), gene_mol_offsets.end(), gene_mol_offsets.begin());
-    std::vector<IdxT> gene_mols(static_cast<size_t>(gene_mol_offsets.back()));
-    {
-        std::vector<std::int64_t> next(gene_mol_offsets.begin(), gene_mol_offsets.end() - 1);
-        for (std::int64_t i = 0; i < n_mols; ++i) {
-            const int g0 = genes[static_cast<std::size_t>(i)] - 1;
-            if (g0 >= 0) gene_mols[static_cast<size_t>(next[g0]++)] = static_cast<IdxT>(i);
-        }
-    }
+    std::vector<std::int64_t> gene_mol_offsets;
+    const std::vector<IdxT> gene_mols = detail::molecules_by_gene<IdxT>(
+        genes, n_genes, gene_mol_offsets, [](std::size_t) { return true; });
     // exprs(k, g) = sum over the molecules of gene g of confidence * probs(k, i)
     auto accumulate_exprs = [&]() {
         parallel_for(0, n_genes, 16, [&](int g) {
