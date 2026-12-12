@@ -194,6 +194,7 @@ TEST(ExpectedCounts, FallbacksAndHardPrior) {
 }
 
 TEST(ExpectedCounts, MatrixSumsCellWeightsPerGeneAndSkipsNoise) {
+    baysor_test::ScopedEnv narrow("BAYSOR_FORCE_WIDE_INDICES", nullptr);   // asserts CountMatrix32
     ExpectedCountsAccumulator acc;
     acc.reset(4);
     acc.add_component(0, 1, 0.7f); acc.add_component(0, 2, 0.3f);   // gene 0

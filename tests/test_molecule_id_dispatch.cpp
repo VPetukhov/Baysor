@@ -40,28 +40,9 @@ using baysor::NarrowMoleculeIndex;
 using baysor::TypeTag;
 using baysor::WideMoleculeIndex;
 
-/// Sets BAYSOR_FORCE_WIDE_INDICES for the lifetime of the object.
-class ForceWideGuard {
-public:
-    explicit ForceWideGuard(const char* value) {
-        const char* old = std::getenv("BAYSOR_FORCE_WIDE_INDICES");
-        if (old != nullptr) old_ = old;
-        if (value == nullptr) {
-            unsetenv("BAYSOR_FORCE_WIDE_INDICES");
-        } else {
-            setenv("BAYSOR_FORCE_WIDE_INDICES", value, 1);
-        }
-    }
-    ~ForceWideGuard() {
-        if (old_.empty()) {
-            unsetenv("BAYSOR_FORCE_WIDE_INDICES");
-        } else {
-            setenv("BAYSOR_FORCE_WIDE_INDICES", old_.c_str(), 1);
-        }
-    }
-
-private:
-    std::string old_;
+/// Sets (or unsets: nullptr) BAYSOR_FORCE_WIDE_INDICES for the guard's lifetime.
+struct ForceWideGuard : baysor_test::ScopedEnv {
+    explicit ForceWideGuard(const char* value) : ScopedEnv("BAYSOR_FORCE_WIDE_INDICES", value) {}
 };
 
 // A 20x20 jittered grid: enough points for a non-trivial Delaunay graph.
@@ -433,13 +414,14 @@ TEST(MoleculeIdDispatch, WideNcvMatchesNarrow) {
     }();
     const std::vector<double> conf(144, 0.99);
 
+    ForceWideGuard narrow_default(nullptr);
     const auto narrow_cm = baysor::neighborhood_count_matrix_subset(
         pts, genes, std::vector<std::int64_t>{0, 5, 130}, 6, 5, &conf, true, true, -1.0);
     const auto narrow_floor = baysor::neighborhood_distance_floor(pts);
     const auto narrow_vecs = baysor::project_neighborhood_vectors(
         pts, genes, 6, Eigen::MatrixXf::Constant(3, 5, 0.5f), 5, nullptr, &conf);
 
-    ForceWideGuard guard("1");
+    ForceWideGuard guard("1");   // restores narrow_default's state first
     const auto wide_cm = baysor::neighborhood_count_matrix_subset(
         pts, genes, std::vector<std::int64_t>{0, 5, 130}, 6, 5, &conf, true, true, -1.0);
     const auto wide_floor = baysor::neighborhood_distance_floor(pts);

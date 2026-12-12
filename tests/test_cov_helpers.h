@@ -8,6 +8,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <regex>
 #include <sstream>
@@ -235,6 +236,26 @@ public:
 
 private:
     int old_;
+};
+
+/// Sets (value) or unsets (nullptr) an environment variable for the guard's
+/// lifetime and restores the previous state, set-but-empty included.
+class ScopedEnv {
+public:
+    ScopedEnv(const char* name, const char* value) : name_(name) {
+        if (const char* old = std::getenv(name)) old_ = old;
+        apply(value);
+    }
+    ~ScopedEnv() { apply(old_ ? old_->c_str() : nullptr); }
+    ScopedEnv(const ScopedEnv&) = delete;
+    ScopedEnv& operator=(const ScopedEnv&) = delete;
+
+private:
+    void apply(const char* value) const {
+        if (value) ::setenv(name_, value, 1); else ::unsetenv(name_);
+    }
+    const char* name_;
+    std::optional<std::string> old_;
 };
 
 // ---------------------------------------------------------------------------

@@ -73,13 +73,12 @@ MoleculeGraph<IdxT> graph_from(const Edges& edges, const std::vector<double>& we
         src.push_back(static_cast<IdxT>(e.first));
         dst.push_back(static_cast<IdxT>(e.second));
     }
-    if (force_wide) setenv("BAYSOR_FORCE_WIDE_INDICES", "1", 1);
+    // The builder reads the switch: pin it either way, whatever the run has set.
+    baysor_test::ScopedEnv width("BAYSOR_FORCE_WIDE_INDICES", force_wide ? "1" : nullptr);
     auto weight_of = [&weights](std::int64_t i) { return weights[static_cast<std::size_t>(i)]; };
-    auto graph = MoleculeGraph<IdxT>::from_sorted_edges(
+    return MoleculeGraph<IdxT>::from_sorted_edges(
         src.empty() ? nullptr : src.data(), src.empty() ? nullptr : dst.data(),
         weight_of, static_cast<std::int64_t>(edges.size()), n);
-    if (force_wide) unsetenv("BAYSOR_FORCE_WIDE_INDICES");
-    return graph;
 }
 
 void expect_same_rows(const AdjList<NarrowMoleculeIndex>& a,
@@ -358,12 +357,8 @@ void expect_same_graph(const MoleculeGraph<IdxT>& a, const MoleculeGraph<IdxT>& 
 TEST(MoleculeGraph, ImageRoundTripMatchesTheGraph) {
     auto check = [](const Edges& edges, const std::vector<double>& weights, std::int64_t n,
                     bool force_wide) {
-        if (force_wide) {
-            setenv("BAYSOR_FORCE_WIDE_INDICES", "1", 1);
-        }
         const MoleculeGraph<NarrowMoleculeIndex> graph =
             graph_from<NarrowMoleculeIndex>(edges, weights, n, force_wide);
-        if (force_wide) unsetenv("BAYSOR_FORCE_WIDE_INDICES");
         const std::vector<char> image = graph.serialize();
         ASSERT_FALSE(image.empty());
         const MoleculeGraph<NarrowMoleculeIndex> back =
@@ -534,9 +529,7 @@ TEST(MoleculeGraph, BothCountWidthsGiveTheSameRows) {
     expect_same_rows(plain_from<NarrowMoleculeIndex>(wide_edges, wide_weights, 500),
                      wide_graph.to_adj_list());
 
-    setenv("BAYSOR_FORCE_WIDE_INDICES", "1", 1);
-    const auto forced = graph_from<NarrowMoleculeIndex>(narrow_edges, weights, 500);
-    unsetenv("BAYSOR_FORCE_WIDE_INDICES");
+    const auto forced = graph_from<NarrowMoleculeIndex>(narrow_edges, weights, 500, /*force_wide=*/true);
     EXPECT_TRUE(forced.is_compact());
     EXPECT_TRUE(forced.wide_counts());
     expect_same_rows(plain_from<NarrowMoleculeIndex>(narrow_edges, weights, 500),
@@ -649,7 +642,7 @@ void check_real_builder(int dims, bool duplicates, bool filter, bool reused,
                         bool force_wide) {
     const auto data = make_point_data(dims, 14, duplicates);
     const std::int64_t n = data.n_molecules();
-    if (force_wide) setenv("BAYSOR_FORCE_WIDE_INDICES", "1", 1);
+    baysor_test::ScopedEnv width("BAYSOR_FORCE_WIDE_INDICES", force_wide ? "1" : nullptr);
 
     // The edge list and thresholds of the graph stage: the unfiltered
     // adjacency, then the edge-length filter.
@@ -670,7 +663,6 @@ void check_real_builder(int dims, bool duplicates, bool filter, bool reused,
         edges.edge_src.data(), edges.edge_dst.data(), edges.edge_dists.data(),
         recorded.min_edge_length, static_cast<std::int64_t>(edges.edge_src.size()), n);
 
-    if (force_wide) unsetenv("BAYSOR_FORCE_WIDE_INDICES");
     expect_same_rows(plain, compact.to_adj_list());
     ASSERT_EQ(compact.n_molecules(), n);
 
