@@ -2,6 +2,7 @@
 
 #include "baysor/processing/models/molecule_graph.h"
 #include "baysor/processing/data_processing/triangulation.h"
+#include "baysor/processing/utils/stats.h"
 #include "baysor/processing/global_params.h"
 #include <cstdint>
 #include <vector>
@@ -42,17 +43,6 @@ struct ConfidenceEstimationDetails {
     /// build_molecule_graph()
     AdjacencyResult<IdxT> adjacency;
 };
-
-/// Linear-interpolation indices of the p-quantile of a sorted vector with `n`
-/// entries: the value is vals[lo] * (1 - frac) + vals[hi] * frac. 64-bit, so a
-/// per-molecule vector (the edge lengths) works above 2^31 entries; tested
-/// without allocating (see SizeLimits.NoiseQuantileIndexAboveInt32).
-struct QuantileInterpolation {
-    std::int64_t lo = 0;
-    std::int64_t hi = 0;
-    double frac = 0.0;
-};
-QuantileInterpolation quantile_interpolation(std::int64_t n, double p);
 
 /// Closed-form posterior of the two-component noise model for `distances`:
 /// n1 N(d; mu1, sigma1) / (n1 N(d; mu1, sigma1) + n2 N(d; mu2, sigma2)),

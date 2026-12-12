@@ -2,6 +2,7 @@
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/data_processing/triangulation.h"
 #include "baysor/processing/models/adj_list.h"
+#include "baysor/processing/utils/stats.h"
 #include "baysor/processing/utils/utils.h"
 #include "baysor/utils/options.h"
 #include "baysor/utils/general.h"
@@ -22,25 +23,6 @@ namespace baysor {
 // ============================================================================
 // Internal helpers
 // ============================================================================
-
-static double quantile_vec(std::vector<double> v, double p) {
-    if (v.empty()) return 0.0;
-    // Partial selection instead of a full sort: a whole-slide edge list has
-    // billions of distances, and the order statistic is the same value.
-    const auto n = static_cast<std::int64_t>(v.size());
-    double idx = p * static_cast<double>(n - 1);
-    const auto lo = static_cast<std::int64_t>(std::floor(idx));
-    const auto hi = static_cast<std::int64_t>(std::ceil(idx));
-    auto nth = [&](std::int64_t k) {
-        std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(k), v.end());
-        return v[static_cast<std::size_t>(k)];
-    };
-    double v_lo = nth(lo);
-    if (lo == hi) return v_lo;
-    double v_hi = nth(hi);
-    double frac = idx - static_cast<double>(lo);
-    return v_lo * (1.0 - frac) + v_hi * frac;
-}
 
 // select_ids_uniformly: evenly-spaced sample from molecules sorted by coordinate-sum.
 // confidence_threshold=0.25 for initialization (much lower than for colors).
@@ -122,9 +104,9 @@ double graph_min_edge_length(const AdjacencyResult<IdxT>& edges,
             ratio = fixed->normalization_factor / edges.normalization_factor;
         min_edge_length = fixed->min_edge_length * ratio;
     } else {
-        // quantile_vec() works on its own copy of the lengths, which is
-        // released before the adjacency list (the graph stage peak) is built.
-        min_edge_length = quantile_vec(edges.edge_dists, 0.3);
+        // quantile() works on its own copy of the lengths, which is released
+        // before the adjacency list (the graph stage peak) is built.
+        min_edge_length = quantile(edges.edge_dists, 0.3);
     }
     if (recorded != nullptr) {
         recorded->min_edge_length = min_edge_length;

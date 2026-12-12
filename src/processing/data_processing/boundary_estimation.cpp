@@ -2,6 +2,7 @@
 #include "baysor/processing/data_processing/boundary_estimation_internal.h"
 
 #include "baysor/processing/data_processing/triangulation.h"
+#include "baysor/processing/utils/stats.h"
 #include "baysor/processing/utils/utils.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
@@ -67,17 +68,6 @@ std::string format_double(double x) {
     while (!s.empty() && s.back() == '0') s.pop_back();
     if (!s.empty() && s.back() == '.') s.pop_back();
     return s.empty() ? "0" : s;
-}
-
-double quantile_vec(std::vector<double> vals, double p) {
-    if (vals.empty()) return 0.0;
-    std::sort(vals.begin(), vals.end());
-    const double idx = p * static_cast<double>(vals.size() - 1);
-    const int lo = static_cast<int>(std::floor(idx));
-    const int hi = static_cast<int>(std::ceil(idx));
-    if (lo == hi) return vals[lo];
-    const double frac = idx - lo;
-    return vals[lo] * (1.0 - frac) + vals[hi] * frac;
 }
 
 /// Columns `ids` of `mat`; the IDs are molecule IDs (template on the run's type).
@@ -1948,8 +1938,8 @@ std::pair<PolygonCollection, PolygonStack> boundary_polygons_auto(
                          unique_z.size(), max_z_slices);
         }
         const double clip = std::min(1.0 / max_z_slices / 4.0, 0.025);
-        const double lo = quantile_vec(z_vals, clip);
-        const double hi = quantile_vec(z_vals, 1.0 - clip);
+        const double lo = quantile(z_vals, clip);
+        const double hi = quantile(z_vals, 1.0 - clip);
 
         std::vector<double> breaks(max_z_slices + 1, lo);
         const double step = (hi - lo) / max_z_slices;
