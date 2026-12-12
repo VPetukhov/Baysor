@@ -406,8 +406,16 @@ if(BAYSOR_WITH_TESTS)
     # The suite writes its temporary files under TMPDIR (falling back to the
     # system temp directory); keep them inside the build tree for ctest.
     file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/test-tmp")
-    add_test(NAME baysor_tests COMMAND baysor_tests)
+    # The tests that run the `baysor` binary as a subprocess are a separate
+    # ctest entry, so `ctest -L cli` selects them.  The filter follows the
+    # suite names (mostly `*Cli`) plus the tests that run the binary under a
+    # different name.
+    set(BAYSOR_CLI_TESTS "CliCheckpoints.*:CliDryRun.*:CliCrop.*:CliEstimateCrop.*:ItersAutoCli.*:Cov5Cli*:Bug5_Cli.*:Bug1_Cli.*:ChunkCli.*:ChunkReportCli.*:ComponentSplitCli.*:ComponentsCli.*:DetCli.*:MoleculeOrderCli.*:NcvFastCli.*:PlatformCli.*:Bug2IcaFallback.Cli*:Bug117PriorConsistency.*:Atera.PresetResolvesManifestLogsAndCliCanRunIt")
+    add_test(NAME baysor_tests COMMAND baysor_tests --gtest_filter=-${BAYSOR_CLI_TESTS})
     set_tests_properties(baysor_tests PROPERTIES TIMEOUT 900
+        ENVIRONMENT "TMPDIR=${CMAKE_BINARY_DIR}/test-tmp")
+    add_test(NAME baysor_cli_tests COMMAND baysor_tests --gtest_filter=${BAYSOR_CLI_TESTS})
+    set_tests_properties(baysor_cli_tests PROPERTIES TIMEOUT 900 LABELS cli
         ENVIRONMENT "TMPDIR=${CMAKE_BINARY_DIR}/test-tmp")
 endif()
 
