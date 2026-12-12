@@ -8,16 +8,17 @@
 #include "baysor/reporting/gene_structure.h"
 #include "baysor/utils/thread_pool.h"
 
+#include "test_compare_helpers.h"
 #include "test_cov_helpers.h"
 
 #include <Eigen/Dense>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
 #include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <random>
 #include <set>
 #include <string>
@@ -30,15 +31,9 @@ using baysor::ClusterMethod;
 using baysor::ClusteringOptions;
 using baysor_test::CapturingSink;
 using baysor_test::LoggerGuard;
+using baysor_test::expect_same_clustering;
 
-class PoolSizeGuard {
-public:
-    explicit PoolSizeGuard(int n) : old_(baysor::thread_pool_size()) { baysor::set_thread_pool_size(n); }
-    ~PoolSizeGuard() { baysor::set_thread_pool_size(old_); }
-
-private:
-    int old_;
-};
+using baysor_test::PoolSizeGuard;
 
 // Chain 0-1-...-(n-1) with edge weights 1 + weight_step * (i % 3).
 AdjList chain_adj(int n, double weight_step = 0.0) {
@@ -137,21 +132,6 @@ int assert_labels_in_range(const std::vector<int>& labels, int lo, int hi) {
         EXPECT_LE(v, hi);
     }
     return static_cast<int>(unique.size());
-}
-
-void expect_bitwise_equal(const baysor::ClusteringResult& a, const baysor::ClusteringResult& b) {
-    ASSERT_EQ(a.assignment, b.assignment);
-    ASSERT_EQ(a.diffs, b.diffs);
-    ASSERT_EQ(a.change_fracs, b.change_fracs);
-    ASSERT_EQ(a.above_tol_fracs, b.above_tol_fracs);
-    ASSERT_EQ(a.assignment_probs.rows(), b.assignment_probs.rows());
-    ASSERT_EQ(a.assignment_probs.cols(), b.assignment_probs.cols());
-    for (Eigen::Index i = 0; i < a.assignment_probs.size(); ++i)
-        ASSERT_EQ(a.assignment_probs.data()[i], b.assignment_probs.data()[i]) << "prob " << i;
-    ASSERT_EQ(a.exprs.rows(), b.exprs.rows());
-    ASSERT_EQ(a.exprs.cols(), b.exprs.cols());
-    for (Eigen::Index i = 0; i < a.exprs.size(); ++i)
-        ASSERT_EQ(a.exprs.data()[i], b.exprs.data()[i]) << "expr " << i;
 }
 
 // Level of `p` in the 16-bit neighbour copy; a double is rounded the same way
@@ -460,72 +440,6 @@ TEST(MrfNeighbourCopy, QuantiseRoundsToNearestLevel) {
     EXPECT_EQ(mrf_quantise(1.0000001f), 65535);
     EXPECT_EQ(mrf_quantise(-1e-9f), 0);
     EXPECT_EQ(mrf_quantise(std::numeric_limits<float>::quiet_NaN()), 0);
-    // Level 1 is the smallest non-zero neighbour value and lies above the 1e-5
-    // cut-off the double neighbour values had.
-    EXPECT_GT(1.0 / 65535.0, 1e-5);
-}
-
-// The wide molecule-ID instantiation (64-bit neighbour IDs, chosen above 2^31
-// molecules) indexes the 16-bit neighbour copy with 64-bit offsets and must
-// give the narrow result bit for bit.
-TEST(MrfNeighbourCopy, WideMoleculeIdsMatchNarrow) {
-    const GridInput in = make_mrf_grid(40, 12, 5);
-    baysor::AdjList<baysor::WideMoleculeIndex> wide;
-    wide.indptr = in.adj.indptr;
-    wide.indices.assign(in.adj.indices.begin(), in.adj.indices.end());
-    wide.weights = in.adj.weights;
-    for (int threads : {1, 4, 6}) {
-        PoolSizeGuard pool(threads);
-        const auto narrow_res = baysor::cluster_molecules_on_mrf(
-            in.genes, baysor_test::as_graph(in.adj), in.confidence, 4, 0.01, 1.0, 60, false);
-        const auto wide_res = baysor::cluster_molecules_on_mrf<baysor::WideMoleculeIndex>(
-            in.genes, baysor_test::as_graph(wide), in.confidence, 4, 0.01, 1.0, 60, false);
-        SCOPED_TRACE(threads);
-        expect_bitwise_equal(narrow_res, wide_res);
-    }
-}
-
-// The parallel E-step equals the serial reference bit for bit at 1, 4 and 6
-// threads.
-TEST(MrfNeighbourCopy, MatchesSerialReference) {
-    const GridInput in = make_mrf_grid(24, 6, 77);
-    const int n_clusters = 3;
-    Eigen::MatrixXd init(n_clusters, 6);
-    for (int k = 0; k < n_clusters; ++k)
-        for (int g = 0; g < 6; ++g)
-            init(k, g) = 0.03 + 0.05 * (1 + (k * 6 + g) % 11);
-
-    const auto reference = mrf_reference<float>(
-        in.genes, in.adj, in.confidence, n_clusters, 0.01, 1.3, 30, init);
-    ASSERT_EQ(reference.diffs.size(), 30u);
-    for (int threads : {1, 4, 6}) {
-        PoolSizeGuard pool(threads);
-        const auto result = baysor::cluster_molecules_on_mrf(
-            in.genes, baysor_test::as_graph(in.adj), in.confidence, n_clusters, 0.01, 1.3, 30,
-            /*verbose=*/false, &init);
-        SCOPED_TRACE(threads);
-        expect_reference_matches(reference, result);
-    }
-}
-
-// FNV-1a digest of everything a clustering run returns (labels, float
-// probabilities, profiles, traces). Recorded as a test property so that two
-// builds can be compared on the same fixtures.
-std::string clustering_digest(const baysor::ClusteringResult& r) {
-    std::uint64_t h = 1469598103934665603ull;
-    auto mix = [&h](const void* data, std::size_t n) {
-        const auto* b = static_cast<const unsigned char*>(data);
-        for (std::size_t i = 0; i < n; ++i) { h ^= b[i]; h *= 1099511628211ull; }
-    };
-    mix(r.assignment.data(), r.assignment.size() * sizeof(int));
-    mix(r.assignment_probs.data(), static_cast<std::size_t>(r.assignment_probs.size()) * sizeof(float));
-    mix(r.exprs.data(), static_cast<std::size_t>(r.exprs.size()) * sizeof(double));
-    mix(r.diffs.data(), r.diffs.size() * sizeof(double));
-    mix(r.change_fracs.data(), r.change_fracs.size() * sizeof(double));
-    mix(r.above_tol_fracs.data(), r.above_tol_fracs.size() * sizeof(double));
-    char buf[17];
-    std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(h));
-    return buf;
 }
 
 baysor::AdjList<baysor::WideMoleculeIndex> widen(const AdjList& adj) {
@@ -536,14 +450,13 @@ baysor::AdjList<baysor::WideMoleculeIndex> widen(const AdjList& adj) {
     return wide;
 }
 
-// The E-step computes edge weight x neighbour confidence per visit instead of
-// reading a per-edge mirror of the adjacency list. Run to convergence, the
-// EM must equal the serial reference (which keeps the mirror, the arithmetic
-// of earlier versions) bit for bit at 1, 2 and 6 threads, with narrow and
-// wide molecule IDs; the hash-initialised and the ICA-initialised runs
-// (whose gene-pair matrices are now released before the EM) must not depend
-// on the thread count or the ID type either.
+// The E-step reads edge weight x neighbour confidence per visit. Run to
+// convergence, the EM must equal the serial reference (which keeps a per-edge
+// mirror of the weights) bit for bit at 1, 2, 3, 6 and 8 threads, with narrow
+// and wide molecule IDs; the hash-initialised and the ICA-initialised runs
+// must not depend on the thread count or the ID type either.
 TEST(MrfClusteringIdentity, NeighbourWeightsOnTheFlyMatchTheMirrorReference) {
+    const int thread_counts[] = {1, 2, 3, 6, 8};
     struct Case { int side, n_genes; unsigned seed; int n_clusters; double mrf_weight; };
     const Case cases[] = {{80, 40, 17, 3, 1.0}, {40, 12, 5, 4, 1.3}};
     for (const auto& c : cases) {
@@ -556,8 +469,8 @@ TEST(MrfClusteringIdentity, NeighbourWeightsOnTheFlyMatchTheMirrorReference) {
         const auto reference = mrf_reference<float>(
             in.genes, in.adj, in.confidence, c.n_clusters, 0.01, c.mrf_weight, 400, init);
         ASSERT_LT(reference.diffs.size(), 400u);  // converged by the quantile stop
-        std::string hash_digest;
-        for (int threads : {1, 2, 6}) {
+        std::optional<baysor::ClusteringResult> first_hash;
+        for (int threads : thread_counts) {
             PoolSizeGuard pool(threads);
             SCOPED_TRACE("side " + std::to_string(c.side) + ", threads " + std::to_string(threads));
             const auto narrow = baysor::cluster_molecules_on_mrf(
@@ -565,26 +478,21 @@ TEST(MrfClusteringIdentity, NeighbourWeightsOnTheFlyMatchTheMirrorReference) {
             expect_reference_matches(reference, narrow);
             const auto wide = baysor::cluster_molecules_on_mrf<baysor::WideMoleculeIndex>(
                 in.genes, baysor_test::as_graph(wide_adj), in.confidence, c.n_clusters, 0.01, c.mrf_weight, 400, false, &init);
-            expect_bitwise_equal(narrow, wide);
+            expect_same_clustering(narrow, wide);
 
             const auto hash_narrow = baysor::cluster_molecules_on_mrf(
                 in.genes, baysor_test::as_graph(in.adj), in.confidence, c.n_clusters, 0.01, c.mrf_weight, 400, false);
             const auto hash_wide = baysor::cluster_molecules_on_mrf<baysor::WideMoleculeIndex>(
                 in.genes, baysor_test::as_graph(wide_adj), in.confidence, c.n_clusters, 0.01, c.mrf_weight, 400, false);
-            expect_bitwise_equal(hash_narrow, hash_wide);
-            if (hash_digest.empty()) hash_digest = clustering_digest(hash_narrow);
-            EXPECT_EQ(clustering_digest(hash_narrow), hash_digest);
-            if (threads == 1) {
-                const std::string key = "side" + std::to_string(c.side);
-                ::testing::Test::RecordProperty(key + "_init", clustering_digest(narrow));
-                ::testing::Test::RecordProperty(key + "_hash", hash_digest);
-            }
+            expect_same_clustering(hash_narrow, hash_wide);
+            if (!first_hash) first_hash = hash_narrow;
+            expect_same_clustering(*first_hash, hash_narrow);
         }
     }
 
     const GridInput ica = make_ica_domains(40, 16, 3);
     const auto ica_wide_adj = widen(ica.adj);
-    std::string ica_digest;
+    std::optional<baysor::ClusteringResult> first_ica;
     for (int threads : {1, 2, 6}) {
         PoolSizeGuard pool(threads);
         SCOPED_TRACE("ICA, threads " + std::to_string(threads));
@@ -592,31 +500,10 @@ TEST(MrfClusteringIdentity, NeighbourWeightsOnTheFlyMatchTheMirrorReference) {
             ica.genes, baysor_test::as_graph(ica.adj), ica.confidence, 4, 0.01, 1.0, 400, false);
         const auto wide = baysor::cluster_molecules_ica<baysor::WideMoleculeIndex>(
             ica.genes, baysor_test::as_graph(ica_wide_adj), ica.confidence, 4, 0.01, 1.0, 400, false);
-        expect_bitwise_equal(narrow, wide);
-        if (ica_digest.empty()) ica_digest = clustering_digest(narrow);
-        EXPECT_EQ(clustering_digest(narrow), ica_digest);
+        expect_same_clustering(narrow, wide);
+        if (!first_ica) first_ica = narrow;
+        expect_same_clustering(*first_ica, narrow);
         EXPECT_GT(assert_labels_in_range(narrow.assignment, 1, 4), 1);
-    }
-    ::testing::Test::RecordProperty("ica", ica_digest);
-}
-
-// The E-step, the convergence statistics and the M-step run in parallel and
-// must give bitwise identical results at any thread count.
-TEST(MrfClusteringParallel, ResultsDoNotDependOnThreadCount) {
-    // 80 x 80 = 6,400 molecules: 13 E-step chunks of 512 molecules.
-    const GridInput in = make_mrf_grid(80, 40, 17);
-    baysor::ClusteringResult ref;
-    {
-        PoolSizeGuard pool(1);
-        ref = baysor::cluster_molecules_on_mrf(in.genes, baysor_test::as_graph(in.adj), in.confidence, 3, 0.01, 1.0, 300, false);
-    }
-    ASSERT_FALSE(ref.diffs.empty());
-    ASSERT_EQ(ref.diffs.size(), ref.change_fracs.size());
-    for (int threads : {2, 3, 4, 6, 8}) {
-        PoolSizeGuard pool(threads);
-        auto res = baysor::cluster_molecules_on_mrf(in.genes, baysor_test::as_graph(in.adj), in.confidence, 3, 0.01, 1.0, 300, false);
-        SCOPED_TRACE(threads);
-        expect_bitwise_equal(ref, res);
     }
 }
 
@@ -714,30 +601,7 @@ TEST(MrfQuantileStop, EmStopsAtTheFirstConvergedWindow) {
 
     auto cut = baysor::cluster_molecules_on_mrf(
         in.genes, baysor_test::as_graph(in.adj), in.confidence, 3, 0.01, 1.0, expected, false);
-    expect_bitwise_equal(res, cut);
-}
-
-// The final expression profiles are the M-step without pseudocount over the
-// returned probabilities; the parallel per-gene sums must equal the
-// sequential molecule-order accumulation bitwise.
-TEST(MrfClusteringParallel, FinalExpressionProfilesMatchSequentialMStep) {
-    const GridInput in = make_mrf_grid(60, 30, 23);
-    PoolSizeGuard pool(5);
-    auto res = baysor::cluster_molecules_on_mrf(in.genes, baysor_test::as_graph(in.adj), in.confidence, 4, 0.01, 1.0, 200, false);
-    const auto& probs = res.assignment_probs;
-    const int n_clusters = static_cast<int>(probs.rows());
-    Eigen::MatrixXd exprs = Eigen::MatrixXd::Zero(n_clusters, res.exprs.cols());
-    for (int i = 0; i < static_cast<int>(in.genes.size()); ++i) {
-        const int g0 = in.genes[i] - 1;
-        if (g0 < 0) continue;
-        for (int k = 0; k < n_clusters; ++k) exprs(k, g0) += in.confidence[i] * probs(k, i);
-    }
-    for (int k = 0; k < n_clusters; ++k) {
-        const double row_sum = exprs.row(k).sum();
-        if (row_sum > 0) exprs.row(k) /= row_sum;
-    }
-    for (Eigen::Index i = 0; i < exprs.size(); ++i)
-        ASSERT_EQ(exprs.data()[i], res.exprs.data()[i]) << "expr " << i;
+    expect_same_clustering(res, cut);
 }
 
 // ============================================================================
