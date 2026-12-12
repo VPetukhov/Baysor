@@ -730,7 +730,7 @@ bool RunCheckpoints::save(CheckpointStage stage, int iteration, int n_iters,
         // The resumed file is about to be replaced: it must not be read any more.
         reader_.reset();
         fs::remove(tmp, ec);
-        CompressedWriter w(tmp, m.dump(1));
+        CompressedWriter w(tmp, m.dump(1), n_threads_);
         write_payload(w);
         w.finish(/*sync=*/false);
         size = w.bytes_written();

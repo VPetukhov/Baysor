@@ -1273,7 +1273,7 @@ TEST(CliCheckpoints, CorruptedPayloadIsRefusedWithoutAResumeHint) {
     const fs::path ckpt = out / "checkpoint" / "checkpoint.bin";
     std::string bytes = read_text_file(ckpt);
     ASSERT_GT(bytes.size(), 4u);
-    bytes[bytes.size() - 1] ^= 0x5a;  // the Adler-32 checksum at the end of the zlib stream
+    bytes[bytes.size() / 2] ^= 0x5a;  // a byte of the compressed payload, not of the header
     std::ofstream(ckpt, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
 
     const auto resumed = baysor_cli(tmp, run_args(csv, out, true, 2, " --resume"));

@@ -74,11 +74,12 @@ Measured sizes:
 | Xenium lung crop | 130 k | 0.1 MB | 0.7 MB | 0.8 MB |
 | MERFISH ileum | 820 k | 0.5 MB | 3.6–4.1 MB | 3.2 MB |
 
-That is about 5–6 bytes per molecule in the largest checkpoint, or about
-0.4 GB for a 70-million-molecule slide. Writing a checkpoint takes about
-0.5 s per million molecules; the flush to disk runs in the background. On the
-820 k-molecule run (6 minutes at 4 threads) the default checkpoints added
-0.5 s, under 0.2 % of the run time.
+That is about 4–6 bytes per molecule in the largest checkpoint, or about
+0.3–0.4 GB for a 70-million-molecule slide. The payload is compressed in 4 MiB
+blocks on all the threads of the run, so writing a checkpoint takes about 0.2 s
+per million molecules; the flush to disk runs in the background. On the 820
+k-molecule run (6 minutes at 4 threads) the default checkpoints add under 0.1 %
+of the run time.
 
 The expected-count matrix takes 8 bytes per non-zero entry before
 compression (about 0.4 MB of the 0.8 MB on the lung crop, 0.8 MB on the
