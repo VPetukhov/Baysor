@@ -3,12 +3,10 @@
 
 #include <spdlog/spdlog.h>
 
-#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <cmath>
 #include <csignal>
-#include <cstdio>
 #include <cstdlib>
 #include <mutex>
 #include <new>
@@ -48,6 +46,12 @@ void handle_first_signal(int signal) {
         return;
     }
     exit_now(signal);
+}
+
+// Handles `signal` like an arriving signal (the first one).
+void simulate_signal(int signal) {
+    if (g_stop.load()) exit_now(signal);
+    handle_first_signal(signal);
 }
 
 #ifdef _WIN32
@@ -94,11 +98,6 @@ void set_deferrable(bool deferrable) { g_deferrable.store(deferrable); }
 bool deferrable() { return g_deferrable.load(); }
 bool stop_requested() { return g_stop.load(); }
 int stop_signal() { return g_stop_signal.load(); }
-
-void simulate_signal(int signal) {
-    if (g_stop.load()) exit_now(signal);
-    handle_first_signal(signal);
-}
 
 void exit_now(int signal) {
     std::function<void()> before_exit;
@@ -214,19 +213,6 @@ double parse_duration_seconds(const std::string& text) {
         else throw invalid();
     }
     return total;
-}
-
-std::string format_duration(double seconds) {
-    const long long s = std::llround(std::max(seconds, 0.0));
-    char buf[64];
-    if (s >= 3600) {
-        std::snprintf(buf, sizeof(buf), "%lld h %02lld min", s / 3600, (s % 3600) / 60);
-    } else if (s >= 60) {
-        std::snprintf(buf, sizeof(buf), "%lld min", s / 60);
-    } else {
-        std::snprintf(buf, sizeof(buf), "%lld s", s);
-    }
-    return buf;
 }
 
 } // namespace baysor::run_control

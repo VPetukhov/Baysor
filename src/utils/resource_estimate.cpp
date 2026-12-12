@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -14,9 +13,6 @@
 namespace baysor {
 
 namespace {
-
-constexpr double kMiB = 1048576.0;   // 2^20 bytes
-constexpr double kGiB = 1073741824.0;
 
 /// Read a whole file, trimming whitespace. Returns false if it cannot be read.
 bool read_small_file(const std::string& path, std::string& out) {
@@ -37,34 +33,25 @@ std::string trim(const std::string& s) {
     return s.substr(b, e - b + 1);
 }
 
-std::string human(double value, const char* unit) {
-    char buf[64];
-    if (value >= 100.0) std::snprintf(buf, sizeof(buf), "%.0f %s", value, unit);
-    else if (value >= 10.0) std::snprintf(buf, sizeof(buf), "%.1f %s", value, unit);
-    else std::snprintf(buf, sizeof(buf), "%.2f %s", value, unit);
-    return buf;
-}
-
 } // namespace
-
-const ResourceModelConstants& resource_model_constants() {
-    static const ResourceModelConstants constants;
-    return constants;
-}
 
 // ============================================================================
 // The model
 // ============================================================================
 
+namespace {
+
 double wide_per_molecule_bytes(int n_dims) {
-    const ResourceModelConstants& c = resource_model_constants();
-    return n_dims >= 3 ? c.rss_per_molecule_wide_3d_bytes : c.rss_per_molecule_wide_2d_bytes;
+    return n_dims >= 3 ? resource_model::rss_per_molecule_wide_3d_bytes
+                       : resource_model::rss_per_molecule_wide_2d_bytes;
 }
 
 double expected_counts_bytes_per_molecule(const ResourceEstimateInputs& inputs) {
     if (!inputs.expected_counts) return 0.0;
-    return resource_model_constants().rss_expected_counts_bytes_per_molecule;
+    return resource_model::rss_expected_counts_bytes_per_molecule;
 }
+
+}  // namespace
 
 ResourceEstimate estimate_for_run(std::int64_t n_molecules, int n_genes, int n_dims,
                                   int n_threads, const std::string& ncv_method, bool plot,
@@ -82,7 +69,6 @@ ResourceEstimate estimate_for_run(std::int64_t n_molecules, int n_genes, int n_d
 }
 
 ResourceEstimate estimate_resources(const ResourceEstimateInputs& inputs) {
-    const ResourceModelConstants& c = resource_model_constants();
     ResourceEstimate e;
     e.inputs = inputs;
 
@@ -91,40 +77,40 @@ ResourceEstimate estimate_resources(const ResourceEstimateInputs& inputs) {
     const double g = static_cast<double>(std::max(inputs.n_genes, 1));
 
     // --- Peak RSS ---------------------------------------------------------
-    double rss = c.rss_base_bytes
-               + n * (c.rss_per_molecule_bytes
-                      + (inputs.n_dims >= 3 ? c.rss_per_molecule_z_bytes : 0.0)
+    double rss = resource_model::rss_base_bytes
+               + n * (resource_model::rss_per_molecule_bytes
+                      + (inputs.n_dims >= 3 ? resource_model::rss_per_molecule_z_bytes : 0.0)
                       + (use_wide_molecule_ids(inputs.n_molecules)
                              ? wide_per_molecule_bytes(inputs.n_dims) : 0.0));
     // Gene x gene matrices of the ICA initialisation: dense below the
     // threshold (three n_genes x n_genes doubles), sparse above it.
     if (inputs.n_genes > 0) {
-        const double per_pair = (inputs.n_genes <= c.dense_ica_max_genes)
-                                    ? c.dense_ica_bytes_per_gene_squared
-                                    : c.sparse_ica_bytes_per_gene_squared;
+        const double per_pair = (inputs.n_genes <= resource_model::dense_ica_max_genes)
+                                    ? resource_model::dense_ica_bytes_per_gene_squared
+                                    : resource_model::sparse_ica_bytes_per_gene_squared;
         rss += per_pair * g * g;
-        rss += c.gene_term_bytes_per_gene_squared * g * g;
+        rss += resource_model::gene_term_bytes_per_gene_squared * g * g;
     }
-    if (inputs.ncv_colors && inputs.ncv_full) rss *= c.rss_ncv_color_factor;
-    if (inputs.plot) rss *= c.rss_plot_factor;
+    if (inputs.ncv_colors && inputs.ncv_full) rss *= resource_model::rss_ncv_color_factor;
+    if (inputs.plot) rss *= resource_model::rss_plot_factor;
     if (inputs.expected_counts) rss += n * expected_counts_bytes_per_molecule(inputs);
     e.peak_rss_bytes = rss;
 
     // --- CPU time ---------------------------------------------------------
     const int threads = std::max(inputs.threads, 1);
-    const double panel = c.cpu_panel_minutes_per_million
-                       * std::pow(g / 1000.0, c.cpu_panel_exponent);
-    const double size = c.cpu_size_minutes_per_million * std::pow(n_m, c.cpu_size_exponent);
-    double cpu = c.cpu_fixed_seconds + 60.0 * n_m * (panel + size);
+    const double panel = resource_model::cpu_panel_minutes_per_million
+                       * std::pow(g / 1000.0, resource_model::cpu_panel_exponent);
+    const double size = resource_model::cpu_size_minutes_per_million * std::pow(n_m, resource_model::cpu_size_exponent);
+    double cpu = resource_model::cpu_fixed_seconds + 60.0 * n_m * (panel + size);
     if (inputs.ncv_colors) {
         if (inputs.ncv_full) {
-            cpu += c.cpu_ncv_fixed_seconds + c.cpu_ncv_seconds_per_million * n_m;
+            cpu += resource_model::cpu_ncv_fixed_seconds + resource_model::cpu_ncv_seconds_per_million * n_m;
         } else {
-            const double rotation_sample = std::min(n, c.cpu_ncv_fast_rotation_sample_molecules);
-            const double fast_ncv = c.cpu_ncv_fast_seconds_per_million * n_m
-                                  + c.cpu_ncv_fast_rotation_seconds * rotation_sample
-                                        / c.cpu_ncv_fast_rotation_sample_molecules
-                                  + c.cpu_ncv_fast_umap_seconds_per_thousand_genes
+            const double rotation_sample = std::min(n, resource_model::cpu_ncv_fast_rotation_sample_molecules);
+            const double fast_ncv = resource_model::cpu_ncv_fast_seconds_per_million * n_m
+                                  + resource_model::cpu_ncv_fast_rotation_seconds * rotation_sample
+                                        / resource_model::cpu_ncv_fast_rotation_sample_molecules
+                                  + resource_model::cpu_ncv_fast_umap_seconds_per_thousand_genes
                                         * std::max(inputs.n_genes, 0) / 1000.0;
             cpu += fast_ncv;
         }
@@ -136,8 +122,8 @@ ResourceEstimate estimate_resources(const ResourceEstimateInputs& inputs) {
     // crops are dominated by the (serial) NCV colour UMAP layout, large runs
     // are 90-95 % parallel.
     const double serial = std::min(0.95,
-        c.wall_serial_floor
-        + c.wall_serial_amplitude * std::exp(-n / c.wall_serial_scale_molecules));
+        resource_model::wall_serial_floor
+        + resource_model::wall_serial_amplitude * std::exp(-n / resource_model::wall_serial_scale_molecules));
     e.wall_seconds = cpu * (serial + (1.0 - serial) / static_cast<double>(threads));
 
     return e;
@@ -163,30 +149,16 @@ double parse_meminfo_mem_available(const std::string& text) {
     return -1;
 }
 
-double parse_cgroup_memory_max(const std::string& text) {
-    std::string s = trim(text);
-    if (s.empty()) return -2;
+double parse_cgroup_bytes(const std::string& text, double invalid) {
+    const std::string s = trim(text);
     if (s == "max") return -1;
     try {
         size_t used = 0;
-        double v = std::stod(s, &used);
-        if (used != s.size() || v < 0) return -2;
+        const double v = std::stod(s, &used);
+        if (used != s.size() || v < 0) return invalid;
         return v;
     } catch (...) {
-        return -2;
-    }
-}
-
-double parse_cgroup_memory_current(const std::string& text) {
-    std::string s = trim(text);
-    if (s.empty()) return -1;
-    try {
-        size_t used = 0;
-        double v = std::stod(s, &used);
-        if (used != s.size() || v < 0) return -1;
-        return v;
-    } catch (...) {
-        return -1;
+        return invalid;
     }
 }
 
@@ -199,10 +171,10 @@ MemoryBudget query_memory_budget(const std::string& meminfo_path,
         budget.mem_available_bytes = parse_meminfo_mem_available(text);
     }
     if (read_small_file(cgroup_max_path, text)) {
-        budget.cgroup_limit_bytes = parse_cgroup_memory_max(text);
+        budget.cgroup_limit_bytes = parse_cgroup_bytes(text, -2);
     }
     if (read_small_file(cgroup_current_path, text)) {
-        budget.cgroup_used_bytes = parse_cgroup_memory_current(text);
+        budget.cgroup_used_bytes = parse_cgroup_bytes(text, -1);
     }
 
     double available = budget.mem_available_bytes;
@@ -245,41 +217,15 @@ MemoryBudget query_memory_budget() {
 // Formatting
 // ============================================================================
 
-std::string format_count(std::int64_t n) {
-    const bool negative = n < 0;
-    std::string digits = std::to_string(negative ? -n : n);
-    std::string out;
-    out.reserve(digits.size() + digits.size() / 3 + 1);
-    for (std::size_t i = 0; i < digits.size(); ++i) {
-        if (i > 0 && (digits.size() - i) % 3 == 0) out.push_back(',');
-        out.push_back(digits[i]);
-    }
-    return negative ? "-" + out : out;
-}
-
-std::string format_bytes(double bytes) {
-    if (bytes < 0) return "unknown";
-    if (bytes < 1024.0) return human(bytes, "B");
-    if (bytes < kMiB) return human(bytes / 1024.0, "KiB");
-    if (bytes < kGiB) return human(bytes / kMiB, "MiB");
-    return human(bytes / kGiB, "GiB");
-}
-
-std::string format_duration(double seconds) {
-    if (seconds < 0) return "unknown";
-    if (seconds < 120.0) return human(seconds, "s");
-    if (seconds < 7200.0) return human(seconds / 60.0, "min");
-    return human(seconds / 3600.0, "h");
-}
-
 std::string format_estimate_summary(const ResourceEstimate& e) {
     const ResourceEstimateInputs& in = e.inputs;
     std::ostringstream os;
     os << "Resource estimate: peak RSS " << format_bytes(e.peak_rss_bytes)
-       << " (" << format_bytes(e.peak_rss_bytes * e.rss_band_low) << "-"
-       << format_bytes(e.peak_rss_bytes * e.rss_band_high) << "), CPU "
-       << format_duration(e.cpu_seconds) << " (" << format_duration(e.cpu_seconds * e.cpu_band_low)
-       << "-" << format_duration(e.cpu_seconds * e.cpu_band_high) << "), wall "
+       << " (" << format_bytes(e.peak_rss_bytes * resource_model::rss_band_low) << "-"
+       << format_bytes(e.peak_rss_bytes * resource_model::rss_band_high) << "), CPU "
+       << format_duration(e.cpu_seconds) << " ("
+       << format_duration(e.cpu_seconds * resource_model::cpu_band_low) << "-"
+       << format_duration(e.cpu_seconds * resource_model::cpu_band_high) << "), wall "
        << format_duration(e.wall_seconds) << " at " << std::max(in.threads, 1)
        << " thread" << (std::max(in.threads, 1) == 1 ? "" : "s")
        << " for " << format_count(in.n_molecules) << " molecules, " << std::max(in.n_genes, 0)
@@ -322,7 +268,6 @@ std::string format_estimate_verdict(double peak_rss_bytes, double chunk_peak_byt
 
 std::string format_estimate_report(const ResourceEstimate& e, bool verdict) {
     const ResourceEstimateInputs& in = e.inputs;
-    const ResourceModelConstants& c = resource_model_constants();
     const MemoryBudget budget = query_memory_budget();
     std::ostringstream os;
 
@@ -349,19 +294,19 @@ std::string format_estimate_report(const ResourceEstimate& e, bool verdict) {
           "they are not adjusted for --iters.\n\n";
 
     os << "Predicted peak RSS   " << format_bytes(e.peak_rss_bytes)
-       << "   (band " << format_bytes(e.peak_rss_bytes * e.rss_band_low) << " - "
-       << format_bytes(e.peak_rss_bytes * e.rss_band_high) << ")\n";
+       << "   (band " << format_bytes(e.peak_rss_bytes * resource_model::rss_band_low) << " - "
+       << format_bytes(e.peak_rss_bytes * resource_model::rss_band_high) << ")\n";
     os << "Predicted CPU time   " << format_duration(e.cpu_seconds)
-       << "   (band " << format_duration(e.cpu_seconds * e.cpu_band_low) << " - "
-       << format_duration(e.cpu_seconds * e.cpu_band_high) << ")\n";
+       << "   (band " << format_duration(e.cpu_seconds * resource_model::cpu_band_low) << " - "
+       << format_duration(e.cpu_seconds * resource_model::cpu_band_high) << ")\n";
     os << "Predicted wall time  " << format_duration(e.wall_seconds)
        << " at " << std::max(in.threads, 1) << " thread"
        << (std::max(in.threads, 1) == 1 ? "" : "s") << "   (band "
-       << format_duration(e.wall_seconds * e.wall_band_low) << " - "
-       << format_duration(e.wall_seconds * e.wall_band_high) << ")\n\n";
+       << format_duration(e.wall_seconds * resource_model::wall_band_low) << " - "
+       << format_duration(e.wall_seconds * resource_model::wall_band_high) << ")\n\n";
 
-    os << "  Model: RSS = " << format_bytes(c.rss_base_bytes) << " + molecules x "
-       << c.rss_per_molecule_bytes << " B"
+    os << "  Model: RSS = " << format_bytes(resource_model::rss_base_bytes) << " + molecules x "
+       << resource_model::rss_per_molecule_bytes << " B"
        << (use_wide_molecule_ids(in.n_molecules)
                ? " (+ " + format_bytes(wide_per_molecule_bytes(in.n_dims)) + " in wide mode)"
                : "")
@@ -369,18 +314,18 @@ std::string format_estimate_report(const ResourceEstimate& e, bool verdict) {
        << " + gene term";
     if (in.expected_counts) os << " + molecules x " << expected_counts_bytes_per_molecule(in) << " B expected counts";
     if (in.ncv_colors && in.ncv_full)
-        os << "; full NCV colour embedding multiplies RSS by " << c.rss_ncv_color_factor;
-    os << "; CPU = " << c.cpu_fixed_seconds << " s + per-molecule terms";
+        os << "; full NCV colour embedding multiplies RSS by " << resource_model::rss_ncv_color_factor;
+    os << "; CPU = " << resource_model::cpu_fixed_seconds << " s + per-molecule terms";
     if (in.ncv_colors) {
         if (in.ncv_full) {
-            os << " + " << c.cpu_ncv_fixed_seconds << " s + "
-               << c.cpu_ncv_seconds_per_million << " s x molecules/1e6 (full NCV colours)";
+            os << " + " << resource_model::cpu_ncv_fixed_seconds << " s + "
+               << resource_model::cpu_ncv_seconds_per_million << " s x molecules/1e6 (full NCV colours)";
         } else {
-            os << " + " << c.cpu_ncv_fast_seconds_per_million << " s x molecules/1e6 + "
-               << c.cpu_ncv_fast_rotation_seconds << " s x min(molecules, "
-               << c.cpu_ncv_fast_rotation_sample_molecules << ")/"
-               << c.cpu_ncv_fast_rotation_sample_molecules << " + "
-               << c.cpu_ncv_fast_umap_seconds_per_thousand_genes
+            os << " + " << resource_model::cpu_ncv_fast_seconds_per_million << " s x molecules/1e6 + "
+               << resource_model::cpu_ncv_fast_rotation_seconds << " s x min(molecules, "
+               << resource_model::cpu_ncv_fast_rotation_sample_molecules << ")/"
+               << resource_model::cpu_ncv_fast_rotation_sample_molecules << " + "
+               << resource_model::cpu_ncv_fast_umap_seconds_per_thousand_genes
                << " s x genes/1000 (fast NCV colours)";
         }
     }

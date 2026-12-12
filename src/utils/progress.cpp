@@ -61,21 +61,6 @@ void clear_line_locked(SharedState& state) {
     state.width = 0;
 }
 
-std::string format_duration(double seconds) {
-    if (!std::isfinite(seconds) || seconds < 0.0) return "--:--";
-    long total = static_cast<long>(seconds + 0.5);
-    long hours = total / 3600;
-    long minutes = (total % 3600) / 60;
-    long secs = total % 60;
-    char buffer[32];
-    if (hours > 0) {
-        std::snprintf(buffer, sizeof(buffer), "%ld:%02ld:%02ld", hours, minutes, secs);
-    } else {
-        std::snprintf(buffer, sizeof(buffer), "%02ld:%02ld", minutes, secs);
-    }
-    return buffer;
-}
-
 // Log sink that forwards only messages at or below `max_level`. Used to keep
 // warnings and errors on stderr only: the stdout sink shows info and below, the
 // stderr sink warnings and above, and no message is printed twice.
@@ -181,13 +166,13 @@ std::string format_bar(const std::string& stage, int completed, int total,
 
     std::string out = stage + " [" + bar + "] " + std::to_string(done) + "/" +
                       std::to_string(total_safe) + " " + percent + " " +
-                      format_duration(elapsed_seconds);
+                      format_clock_duration(elapsed_seconds);
 
     // ETA: only meaningful once work started and before the last iteration.
     const int done_now = done - std::min(std::max(initial, 0), done);
     if (done_now > 0 && done < total_safe && elapsed_seconds > 0.0) {
         double eta = elapsed_seconds * (total_safe - done) / done_now;
-        out += "<" + format_duration(eta);
+        out += "<" + format_clock_duration(eta);
     }
     if (!values.empty()) {
         out += " " + values;
@@ -271,7 +256,7 @@ void Bar::finish(int completed, std::string values) {
     // Log the stage summary (both console and log file). The guard sink clears
     // the active frame first, so the terminal stays readable.
     spdlog::info("{} finished: {}/{} iterations in {}; {}", stage_, completed_, total_,
-                 format_duration(elapsed), values_);
+                 format_clock_duration(elapsed), values_);
 
     release_terminal(elapsed);
 }

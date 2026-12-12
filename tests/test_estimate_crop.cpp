@@ -295,12 +295,12 @@ TEST(MemoryBudgetParsing, Meminfo) {
 }
 
 TEST(MemoryBudgetParsing, CgroupFiles) {
-    EXPECT_DOUBLE_EQ(baysor::parse_cgroup_memory_max("8589934592\n"), 8589934592.0);
-    EXPECT_DOUBLE_EQ(baysor::parse_cgroup_memory_max("max\n"), -1.0);
-    EXPECT_DOUBLE_EQ(baysor::parse_cgroup_memory_max(""), -2.0);
-    EXPECT_DOUBLE_EQ(baysor::parse_cgroup_memory_max("banana"), -2.0);
-    EXPECT_DOUBLE_EQ(baysor::parse_cgroup_memory_current("2147483648\n"), 2147483648.0);
-    EXPECT_DOUBLE_EQ(baysor::parse_cgroup_memory_current(""), -1.0);
+    EXPECT_DOUBLE_EQ(baysor::parse_cgroup_bytes("8589934592\n", -2), 8589934592.0);
+    EXPECT_DOUBLE_EQ(baysor::parse_cgroup_bytes("max\n", -2), -1.0);
+    EXPECT_DOUBLE_EQ(baysor::parse_cgroup_bytes("", -2), -2.0);
+    EXPECT_DOUBLE_EQ(baysor::parse_cgroup_bytes("banana", -2), -2.0);
+    EXPECT_DOUBLE_EQ(baysor::parse_cgroup_bytes("2147483648\n", -1), 2147483648.0);
+    EXPECT_DOUBLE_EQ(baysor::parse_cgroup_bytes("", -1), -1.0);
 }
 
 TEST(MemoryBudgetParsing, TakesTheTighterOfMemAndCgroupHeadroom) {
