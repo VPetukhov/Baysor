@@ -1060,8 +1060,7 @@ TEST(CliCheckpoints, ResumeAfterAnOutputOnlyChange) {
     const auto csv = write_molecules_csv(tmp, "mols.csv", 40);
     const auto compact = tmp.write("compact.toml", "[plotting]\npolygon_style = \"compact\"\n");
     const auto smooth = tmp.write("smooth.toml",
-                                  "[plotting]\npolygon_style = \"smooth\"\nmax_z_slices = 3\n"
-                                  "min_pixels_per_cell = 20\nmax_plot_size = 700\n");
+                                  "[plotting]\npolygon_style = \"smooth\"\nmax_z_slices = 3\n");
     const std::string base = "run '" + csv + "' :cell_id --prior-segmentation-confidence 0.5 -m 10 -s 3"
                              " --n-clusters 2 --count-matrix-format tsv --iters 60 -t 2 -p";
     const fs::path out = tmp.path / "out";

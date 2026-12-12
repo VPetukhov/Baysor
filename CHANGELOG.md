@@ -844,6 +844,11 @@ already drew every molecule, and their reports are unchanged.
   set each cell's confidence; a table that has it is now segmented and
   reported as if the column were not there, and the column is left alone like
   any other unknown column. Inputs without the column are unaffected.
+- `--nuclei-genes`, `--cyto-genes` and the config keys `[segmentation]
+  nuclei_genes` / `cyto_genes` (compartment segmentation was never implemented
+  in C++), and `[plotting] min_pixels_per_cell` / `max_plot_size` (accepted
+  but unused). Delete them; the flags are now unknown options and a config
+  with the keys fails as an unknown-key error.
 - `--tol` and `[segmentation] tol`, with no exact replacement for the old
   stopping rule. The flag errors with a migration hint; the config key errors
   and suggests `iters = "auto"`.

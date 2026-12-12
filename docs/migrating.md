@@ -41,8 +41,12 @@ Start with [Cell segmentation](run.md) for a working command.
   `.txt`/`.loom`/`.html` gets a warning, since the run writes several files.
 - TIFF masks and `:column_name` priors remain supported; MATLAB `.mat` masks
   are not. CSV / Parquet [boundary tables](priors.md) are also accepted.
-- Compartment options (`--nuclei-genes` / `--cyto-genes`) are not implemented
-  in C++; setting either makes `run` exit with an error.
+<!-- check-cli-docs: ignore-start -->
+- Compartment options (`--nuclei-genes` / `--cyto-genes` and
+  `[segmentation] nuclei_genes` / `cyto_genes`) were removed: compartment
+  segmentation was never implemented in C++, so delete them; the flags are
+  unknown options and a config with the keys is an unknown-key error.
+<!-- check-cli-docs: ignore-end -->
 
 New controls include Parquet output, molecule-clustering alternatives,
 quality filtering, coordinate crops and automatic plateau stopping. See the
@@ -79,12 +83,13 @@ Most existing configs can be reused, but check the
 - Prefer `[prior]` for prior settings. The old
   `[segmentation].unassigned_prior_label` and
   `[segmentation].estimate_scale_from_centers` remain accepted.
+<!-- check-cli-docs: ignore-start -->
 - `ncv_method` now selects the [NCV colours](reports.md#ncv-colours): `fast`
   (default), `full` or `no`. The Julia values `ri`, `dense` and `sparse` were
   NCV methods of the Julia Baysor and are an error; remove the key or use one
-  of the new values. `min_pixels_per_cell` is accepted but does not affect
-  the C++ pipeline. `max_plot_size` is accepted but unused: the HTML reports
-  have fixed pixel budgets.
+  of the new values. `min_pixels_per_cell` and `max_plot_size` were removed:
+  delete them; the HTML reports have fixed pixel budgets.
+<!-- check-cli-docs: ignore-end -->
 - `max_z_slices` (default `10`) controls the layer count for 3D polygons.
 - There is no `[qc]` section: the `qc_flags` thresholds are fixed, and a config
   with `[qc]` is rejected as an unknown section. To use other thresholds,

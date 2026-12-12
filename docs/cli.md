@@ -160,12 +160,6 @@ segmentation with 0 cells), `3` when the core outputs are written but NCV
 colors, polygons or an HTML report failed, and `130` / `143` when interrupted
 by SIGINT / SIGTERM. See [exit codes](checkpoints.md#exit-codes-and-partial-results).
 
-### Not implemented
-
-`--nuclei-genes` and `--cyto-genes` accept comma-separated compartment-specific
-genes (default empty), but compartment segmentation is not implemented in
-C++. Setting either option makes `run` exit with an error.
-
 ## Dataset preview (`preview`)
 
 In addition to the [shared options](#input-and-threads-all-subcommands):

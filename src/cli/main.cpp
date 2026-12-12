@@ -1241,12 +1241,6 @@ static int segment_dataset(
     spdlog::info("Using scale={:.2f}, scale_std={}", // GCOVR_EXCL_LINE: gcov artifact
                  opts.segmentation.scale, opts.segmentation.scale_std);
 
-    // Guard unimplemented features
-    if (!opts.segmentation.nuclei_genes.empty() || !opts.segmentation.cyto_genes.empty()) {
-        spdlog::error("--nuclei-genes / --cyto-genes compartment segmentation is not yet implemented.");
-        return 1;
-    }
-
     // Resource estimate of the loaded data. Logged once, after the dual
     // console+file logger is in place, so it also reaches segmentation_log.log,
     // and before the expensive segmentation stages.
@@ -3820,10 +3814,6 @@ int main(int argc, char* argv[]) {
     run->add_flag("--dry-run", run_dry_run,
         "Predict peak memory and CPU/wall time for these inputs, then exit "
         "without segmenting");
-    run->add_option("--nuclei-genes", opts.segmentation.nuclei_genes,
-        "Comma-separated list of nuclei-specific genes");
-    run->add_option("--cyto-genes", opts.segmentation.cyto_genes,
-        "Comma-separated list of cytoplasm-specific genes");
     run->add_option("-o,--output", run_output,
         "Output directory (default: segmentation)");
     run->add_option("--output-style", run_output_style,

@@ -211,7 +211,7 @@ TEST(Cov5CliHelp, HelpListsSubcommandsAndOptions) {
         std::vector<std::string> expected;
     } cases[] = {
         {"--help", {"Baysor", "Run cell segmentation", "preview", "segfree"}},
-        {"run --help", {"--output-style", "--count-matrix-format", "--nuclei-genes"}},
+        {"run --help", {"--output-style", "--count-matrix-format", "--n-clusters"}},
     };
     for (const auto& c : cases) {
         const auto r = run_cli(tmp, c.args);
@@ -315,7 +315,7 @@ TEST(Cov5Cli, InvalidInvocationsFailWithMessage) {
         // run aborts before segmentation.
         {"run " + csv + " '" + dir + "/bounds.csv' -m 10 -o '" + dir + "/seg'", 1,
          {"Could not estimate scale from prior", "Scale could not be determined"}},
-        {"run " + csv + " -m 10 -s 2.5 --nuclei-genes GeneA -o '" + dir + "/seg'", 1, {"not yet implemented"}},
+        {"run " + csv + " -m 10 -s 2.5 --nuclei-genes GeneA -o '" + dir + "/seg'", -1, {"--nuclei-genes"}},
         {"run " + csv + " -m 10 -s 2.5 -o '" + dir + "/blocked/seg'", 1, {"Could not create output directory"}},
         // The atomic writer names the file it could not open.
         {"preview " + wide_csv + " -m 10 -o '" + dir + "/no_such_dir/preview.html'", 1,
