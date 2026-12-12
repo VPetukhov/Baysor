@@ -154,56 +154,12 @@ KnnResult<IdxT> knn_parallel(
     return result;
 }
 
-template<class IdxT>
-std::vector<double> knn_kth_distances(
-    const Eigen::MatrixXd& points,
-    int k,
-    int kth
-) {
-    const std::int64_t n = static_cast<std::int64_t>(points.cols());
-    if (n == 0 || k <= 0) {
-        return {};
-    }
-    k = static_cast<int>(std::min<std::int64_t>(k, n));
-    kth = std::min(kth, k - 1);
-
-    EigenColMajorAdaptor adaptor(points);
-    KDTree<IdxT> tree(static_cast<int>(points.rows()), adaptor,
-                      nanoflann::KDTreeSingleIndexAdaptorParams(/* max_leaf = */ 10));
-
-    const int block = static_cast<int>(std::min<std::int64_t>(knn_block_size<IdxT>(k), n));
-    const std::size_t scratch_size = checked_mul(
-        static_cast<std::size_t>(block), static_cast<std::size_t>(k), "KNN scratch");
-    std::vector<IdxT> scratch_indices(scratch_size);
-    std::vector<double> scratch_distances(scratch_size);
-    std::vector<double> out(static_cast<std::size_t>(n));
-
-    for (std::int64_t block_begin = 0; block_begin < n; block_begin += block) {
-        parallel_for(block_begin, std::min(block_begin + block, n), 256, [&](std::int64_t i) {
-            const std::size_t offset = static_cast<std::size_t>(i - block_begin) * k;
-            nanoflann::KNNResultSet<double, IdxT> resultSet(k);
-            resultSet.init(scratch_indices.data() + offset, scratch_distances.data() + offset);
-            tree.findNeighbors(
-                resultSet,
-                points.col(i).data(),
-                nanoflann::SearchParameters(/*eps=*/0.0f, /*sorted=*/true)
-            );
-            // The kth distance does not depend on the order of tied neighbors.
-            out[static_cast<std::size_t>(i)] = std::sqrt(scratch_distances[offset + kth]);
-        });
-    }
-
-    return out;
-}
-
-// Item 10 of the memory plan (step 4): the (lo, hi) pairs of every point with
-// its k - 1 nearest neighbours, without the n x k neighbour table. The tree,
-// the per-block scratch, the tie rule and the sort are those of knn_parallel;
-// only the loop that turns a block's rows into pairs is serial, and the pairs
-// are sorted by the caller anyway.
-template<class IdxT>
-void knn_append_edge_pairs(const Eigen::MatrixXd& points, int k,
-                           std::vector<std::pair<IdxT, IdxT>>& edges) {
+/// Runs `row_fn(i, indices, distances)` for every point of `points`, in blocks
+/// of knn_block_size<IdxT>(k) queries: one tree, one checked scratch buffer of
+/// one block, and rows ordered by (distance, index) with Euclidean distances.
+/// k is clamped to the number of points; nothing runs for an empty cloud.
+template<class IdxT, class RowFn>
+void knn_blocks(const Eigen::MatrixXd& points, int k, RowFn&& row_fn) {
     const std::int64_t n = static_cast<std::int64_t>(points.cols());
     if (n == 0 || k <= 0) return;
     k = static_cast<int>(std::min<std::int64_t>(k, n));
@@ -219,29 +175,64 @@ void knn_append_edge_pairs(const Eigen::MatrixXd& points, int k,
     std::vector<double> scratch_distances(scratch_size);
 
     for (std::int64_t block_begin = 0; block_begin < n; block_begin += block) {
-        const std::int64_t block_end = std::min<std::int64_t>(block_begin + block, n);
-        parallel_for(block_begin, block_end, 256, [&](std::int64_t i) {
+        parallel_for(block_begin, std::min(block_begin + block, n), 256, [&](std::int64_t i) {
             const std::size_t offset = static_cast<std::size_t>(i - block_begin) * k;
+            IdxT* row_indices = scratch_indices.data() + offset;
+            double* row_distances = scratch_distances.data() + offset;
             nanoflann::KNNResultSet<double, IdxT> resultSet(k);
-            resultSet.init(scratch_indices.data() + offset, scratch_distances.data() + offset);
+            resultSet.init(row_indices, row_distances);
             tree.findNeighbors(
                 resultSet,
                 points.col(i).data(),
                 nanoflann::SearchParameters(/*eps=*/0.0f, /*sorted=*/true)
             );
-            sort_tied_runs_by_index(scratch_indices.data() + offset,
-                                    scratch_distances.data() + offset, k);
+            row_fn(i, row_indices, row_distances);
         });
-        for (std::int64_t i = block_begin; i < block_end; ++i) {
-            const IdxT* row = scratch_indices.data() +
-                              static_cast<std::size_t>(i - block_begin) * static_cast<std::size_t>(k);
-            for (int j = 1; j < k; ++j) {
-                const IdxT nb = row[j];
-                edges.emplace_back(std::min(static_cast<IdxT>(i), nb),
-                                   std::max(static_cast<IdxT>(i), nb));
-            }
-        }
     }
+}
+
+template<class IdxT>
+std::vector<double> knn_kth_distances(
+    const Eigen::MatrixXd& points,
+    int k,
+    int kth
+) {
+    if (points.cols() == 0 || k <= 0) return {};
+    kth = std::min(kth, static_cast<int>(std::min<std::int64_t>(k, points.cols())) - 1);
+
+    std::vector<double> out(static_cast<std::size_t>(points.cols()));
+    knn_blocks<IdxT>(points, k, [&](std::int64_t i, const IdxT*, const double* distances) {
+        // The kth distance does not depend on the order of tied neighbors.
+        out[static_cast<std::size_t>(i)] = std::sqrt(distances[kth]);
+    });
+    return out;
+}
+
+// The (lo, hi) pairs of every point with its k - 1 nearest neighbours, without
+// the n x k neighbour table. The tree, the per-block scratch, the tie rule and
+// the sort are those of knn_parallel.
+template<class IdxT>
+void knn_append_edge_pairs(const Eigen::MatrixXd& points, int k,
+                           std::vector<std::pair<IdxT, IdxT>>& edges) {
+    const std::int64_t n = static_cast<std::int64_t>(points.cols());
+    if (n == 0 || k <= 0) return;
+    k = static_cast<int>(std::min<std::int64_t>(k, n));
+
+    // Every point contributes k - 1 pairs: the slots are reserved before the
+    // parallel queries, so the pairs are emitted in parallel and keep the
+    // query order within a block.
+    const std::size_t base = edges.size();
+    const std::size_t per_row = static_cast<std::size_t>(k - 1);
+    edges.resize(base + static_cast<std::size_t>(n) * per_row);
+
+    knn_blocks<IdxT>(points, k, [&](std::int64_t i, IdxT* indices, double* distances) {
+        sort_tied_runs_by_index(indices, distances, k);
+        std::pair<IdxT, IdxT>* row = edges.data() + base + static_cast<std::size_t>(i) * per_row;
+        for (int j = 1; j < k; ++j) {
+            const IdxT nb = indices[j];
+            row[j - 1] = {std::min(static_cast<IdxT>(i), nb), std::max(static_cast<IdxT>(i), nb)};
+        }
+    });
 }
 
 // ============================================================================
