@@ -3453,14 +3453,7 @@ int cmd_preview(
     spdlog::info("HTML report generated in {:.1f} s (stain images {:.1f} s)",
                  reports.total_seconds, reports.stain_seconds);
 
-    std::ofstream out_file(output);
-    if (!out_file) {
-        spdlog::error("Could not write to '{}'", output);
-        return 1;
-    }
-    out_file << reports.html;
-    out_file.close();
-
+    write_text_file_atomically(output, reports.html);
     spdlog::info("Preview saved to '{}'", output);
     return 0;
 }

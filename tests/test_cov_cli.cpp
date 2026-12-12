@@ -316,7 +316,9 @@ TEST(Cov5Cli, InvalidInvocationsFailWithMessage) {
          {"Could not estimate scale from prior", "Scale could not be determined"}},
         {"run " + csv + " -m 10 -s 2.5 --nuclei-genes GeneA -o '" + dir + "/seg'", 1, {"not yet implemented"}},
         {"run " + csv + " -m 10 -s 2.5 -o '" + dir + "/blocked/seg'", 1, {"Could not create output directory"}},
-        {"preview " + wide_csv + " -m 10 -o '" + dir + "/no_such_dir/preview.html'", 1, {"Could not write to"}},
+        // The atomic writer names the file it could not open.
+        {"preview " + wide_csv + " -m 10 -o '" + dir + "/no_such_dir/preview.html'", 1,
+         {"Could not write", "cannot open"}},
     };
     for (const auto& c : cases) {
         const auto r = run_cli(tmp, c.args);
