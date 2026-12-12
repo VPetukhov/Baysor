@@ -35,8 +35,8 @@ TissueMask tissue_mask(const Context& c) {
     m.grid = make_grid(c.box, 20.0);
     std::vector<double> cnt(m.grid.size(), 0.0);
     for (int i = 0; i < c.d.n_molecules(); ++i) {
-        const int k = m.grid.cell(c.d.x[i], c.d.y[i]);
-        if (k >= 0) cnt[k] += 1;
+        const std::int64_t k = m.grid.cell(c.d.x[i], c.d.y[i]);
+        if (k >= 0) cnt[static_cast<size_t>(k)] += 1;
     }
     std::vector<double> nz;
     for (double v : cnt) if (v > 0) nz.push_back(v);
@@ -61,8 +61,8 @@ Profile density_profile(const Context& c, const TissueMask& m, bool along_x) {
     const int nb = std::max(1, static_cast<int>(len / bin) + 1);
     std::vector<double> cnt(nb, 0.0), area(nb, 0.0);
     for (int i = 0; i < c.d.n_molecules(); ++i) {
-        const int k = m.grid.cell(c.d.x[i], c.d.y[i]);
-        if (k < 0 || !m.tissue[k]) continue;
+        const std::int64_t k = m.grid.cell(c.d.x[i], c.d.y[i]);
+        if (k < 0 || !m.tissue[static_cast<size_t>(k)]) continue;
         const int b = std::clamp(static_cast<int>(((along_x ? c.d.x[i] : c.d.y[i]) - lo) / bin), 0, nb - 1);
         cnt[b] += 1;
     }
@@ -618,7 +618,7 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
         // outline tissue architecture over rare genes in a few hotspots.
         const int agg = std::max(1, static_cast<int>(std::ceil(16.0 / bin)));
         const int cnx = (g.nx + agg - 1) / agg, cny = (g.ny + agg - 1) / agg;
-        auto coarse = [&](int k) { return (k / g.nx / agg) * cnx + (k % g.nx) / agg; };
+        auto coarse = [&](std::int64_t k) { return (k / g.nx / agg) * cnx + (k % g.nx) / agg; };
         std::vector<double> ctotal(static_cast<size_t>(cnx) * cny, 0.0);
         for (int k = 0; k < g.size(); ++k) ctotal[coarse(k)] += total[k];
         int df = -1;

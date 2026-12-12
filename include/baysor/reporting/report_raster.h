@@ -152,14 +152,19 @@ Image8 render_molecules(const RasterWindow& win,
                         const std::vector<std::int64_t>& ids,
                         int radius_px);
 
+/// Bin budget of make_grid: a grid never holds more bins (a wrong-unit input
+/// widens the bins instead of overflowing the flat index).
+constexpr double kMaxGridBins = 16777216.0;
+
 /// Regular grid of square bins over a box; bin (0, 0) holds (xmin, ymin).
 struct Grid {
     double x0 = 0, y0 = 0, bin = 1;
     int nx = 0, ny = 0;
 
-    int size() const { return nx * ny; }
-    /// Flat bin index of a point, or -1 outside the grid.
-    int cell(double x, double y) const;
+    std::int64_t size() const { return static_cast<std::int64_t>(nx) * ny; }
+    /// Flat bin index of a point (64-bit: bin products can outgrow int), or
+    /// -1 outside the grid.
+    std::int64_t cell(double x, double y) const;
     double center_x(int i) const { return x0 + (i % nx + 0.5) * bin; }
     double center_y(int i) const { return y0 + (i / nx + 0.5) * bin; }
 };
@@ -167,7 +172,7 @@ struct Grid {
 Grid make_grid(const BBox& box, double bin);
 
 /// Bin index of every point (-1 outside).
-std::vector<int> grid_cells(const Grid& grid, const std::vector<double>& x, const std::vector<double>& y);
+std::vector<std::int64_t> grid_cells(const Grid& grid, const std::vector<double>& x, const std::vector<double>& y);
 
 /// Quantile (linear interpolation) of the finite values; NaN when there are none.
 double finite_quantile(const std::vector<double>& values, double q);

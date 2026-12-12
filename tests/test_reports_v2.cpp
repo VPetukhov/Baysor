@@ -744,7 +744,16 @@ TEST(ReportRaster, WindowsAndGrids) {
     EXPECT_EQ(g.cell(100.0, 5.0), -1);
     EXPECT_DOUBLE_EQ(g.center_x(1), 8.5);
     EXPECT_DOUBLE_EQ(g.center_y(3), 9.5);  // bin 3 is in the second row
-    EXPECT_EQ(baysor::grid_cells(g, {1.0, 50.0}, {2.0, 2.0}), (std::vector<int>{0, -1}));
+    EXPECT_EQ(baysor::grid_cells(g, {1.0, 50.0}, {2.0, 2.0}), (std::vector<std::int64_t>{0, -1}));
+
+    // A wrong-unit box (1e7 x 1e7 um in 2 um bins) would need 2.5e13 bins: the
+    // grid widens its bins instead of overflowing the flat bin index.
+    const baysor::BBox huge{0.0, 0.0, 1e7, 1e7};
+    const auto big = baysor::make_grid(huge, 2.0);
+    EXPECT_GT(big.bin, 2.0);
+    EXPECT_LE(static_cast<double>(big.nx) * big.ny, baysor::kMaxGridBins);
+    EXPECT_GE(big.cell(1e7, 1e7), 0);      // the max corner is inside the last bin
+    EXPECT_EQ(big.cell(3e7, 0.0), -1);        // beyond the last bin
 
     std::vector<float> v(g.size(), NAN);
     v[0] = 0.0f; v[1] = 1.0f;

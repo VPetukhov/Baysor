@@ -89,12 +89,12 @@ Image8 render_molecules(const RasterWindow& win,
 // Grids
 // ---------------------------------------------------------------------------
 
-int Grid::cell(double x, double y) const {
+std::int64_t Grid::cell(double x, double y) const {
     const double fx = (x - x0) / bin, fy = (y - y0) / bin;
     if (!(fx >= 0) || !(fy >= 0)) return -1;
     const int ix = static_cast<int>(fx), iy = static_cast<int>(fy);
     if (ix >= nx || iy >= ny) return -1;
-    return iy * nx + ix;
+    return static_cast<std::int64_t>(iy) * nx + ix;
 }
 
 Grid make_grid(const BBox& box, double bin) {
@@ -103,13 +103,24 @@ Grid make_grid(const BBox& box, double bin) {
     g.x0 = box.xmin;
     g.y0 = box.ymin;
     // +1e-9 keeps the points on the max edge inside the last bin.
-    g.nx = std::max(1, static_cast<int>(std::floor(box.width() / g.bin + 1e-9)) + 1);
-    g.ny = std::max(1, static_cast<int>(std::floor(box.height() / g.bin + 1e-9)) + 1);
+    auto set_bins = [&]() {
+        g.nx = std::max(1, static_cast<int>(std::floor(box.width() / g.bin + 1e-9)) + 1);
+        g.ny = std::max(1, static_cast<int>(std::floor(box.height() / g.bin + 1e-9)) + 1);
+    };
+    set_bins();
+    // A wrong-unit input (nanometres given as micrometres) would ask for ~1e11
+    // bins per axis: widen the bins instead, like the spatial index does. The
+    // loop repeats only because floor(...) + 1 can leave the product a hair
+    // above the budget.
+    while (static_cast<double>(g.nx) * g.ny > kMaxGridBins) {
+        g.bin *= std::sqrt(static_cast<double>(g.nx) * g.ny / kMaxGridBins) + 1e-6;
+        set_bins();
+    }
     return g;
 }
 
-std::vector<int> grid_cells(const Grid& grid, const std::vector<double>& x, const std::vector<double>& y) {
-    std::vector<int> out(x.size());
+std::vector<std::int64_t> grid_cells(const Grid& grid, const std::vector<double>& x, const std::vector<double>& y) {
+    std::vector<std::int64_t> out(x.size());
     for (size_t i = 0; i < x.size(); ++i) out[i] = grid.cell(x[i], y[i]);
     return out;
 }

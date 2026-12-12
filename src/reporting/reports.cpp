@@ -195,7 +195,7 @@ std::vector<Inset> plan_dataset_insets(const Context& c, int n_insets) {
 
     std::vector<float> hist(static_cast<size_t>(g.size()) * K, 0.0f);
     for (int i = 0; i < n; ++i) {
-        const int b = g.cell(c.d.x[i], c.d.y[i]);
+        const std::int64_t b = g.cell(c.d.x[i], c.d.y[i]);
         if (b >= 0) hist[static_cast<size_t>(b) * K + class_of(i)] += 1.0f;
     }
 
