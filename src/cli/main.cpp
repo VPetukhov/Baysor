@@ -3540,8 +3540,9 @@ int main(int argc, char* argv[]) {
     // option defaults. This way config values serve as defaults and explicit CLI
     // flags override them (proper config-then-CLI precedence).
     std::string config_path;
-    // Platform flags (--xenium/--merscope/--cosmx PATH) are pre-scanned too:
-    // the preset is the lowest layer, under the config and the explicit flags.
+    // Platform flags (--xenium/--merscope/--cosmx/--atera PATH) are pre-scanned
+    // too: the preset is the lowest layer, under the config and the explicit
+    // flags.
     std::vector<std::pair<Platform, std::string>> platform_args;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -3599,9 +3600,9 @@ int main(int argc, char* argv[]) {
             "Number of worker threads (default: OMP_NUM_THREADS, "
             "then the number of physical CPU cores)");
     };
-    // --xenium/--merscope/--cosmx PATH. The coordinate scales are config
-    // keys only (`[molecules] coordinate_scale`, `z_coordinate_scale`): the
-    // presets set them and a config file overrides them.
+    // --xenium/--merscope/--cosmx/--atera PATH. The coordinate scales are
+    // config keys only (`[molecules] coordinate_scale`, `z_coordinate_scale`):
+    // the presets set them and a config file overrides them.
     std::string platform_path_arg;  // the value is used through the pre-scan
     auto add_platform_options = [&](CLI::App* sub) {
         auto* xenium = sub->add_option("--xenium", platform_path_arg,
