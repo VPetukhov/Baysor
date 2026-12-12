@@ -4,7 +4,7 @@
 // Non-integral values, values out of `int` range and malformed separators
 // still fail (Julia: InexactError / TOML parse error), naming the key, the
 // value and the expected type. Garbage values are covered by
-// Bug3_ConfigErrors in tests/test_bugfix_correctness.cpp.
+// Bug3_ConfigErrors in tests/test_config_errors.cpp.
 
 #include <gtest/gtest.h>
 

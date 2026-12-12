@@ -116,6 +116,24 @@ TEST(Cov3Data_ConvexHull, FewerThanThreePointsReturnedAsIs) {
     EXPECT_TRUE((hull2 - two).isZero(0.0));
 }
 
+TEST(Cov3Data_ConvexHull, SquareHullIsClockwiseLikeJulia) {
+    // origin/master:src/processing/utils/convex_hull.jl returns the hull in
+    // clockwise order (its own test expects [0 0 1 1 0; 0 1 1 0 0], whose
+    // signed shoelace area is -1). The C++ port must match, so the signed
+    // area of a square hull must be negative (clockwise), not positive.
+    Eigen::MatrixXd pts(2, 5);
+    pts << 0.0, 4.0, 4.0, 0.0, 2.0,
+           0.0, 0.0, 4.0, 4.0, 2.0;
+
+    const Eigen::MatrixXd hull = baysor::convex_hull(pts);
+    ASSERT_EQ(hull.rows(), 2);
+    ASSERT_EQ(hull.cols(), 4);
+
+    const double area = cov3_signed_area(hull);
+    EXPECT_LT(area, 0.0) << "hull must be in clockwise order";
+    EXPECT_NEAR(area, -16.0, 1e-12);
+}
+
 TEST(Cov3Data_ConvexHull, SquareHullKeepsExactlyTheCornersClockwise) {
     // A square with two interior points, and a square with every corner duplicated.
     Eigen::MatrixXd interior(2, 6), duplicated(2, 8);

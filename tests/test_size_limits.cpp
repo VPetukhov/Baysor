@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include "baysor/data_loading/data.h"
+#include "baysor/processing/models/adj_list.h"
 #include "baysor/utils/general.h"
 #include "baysor/processing/data_processing/noise_estimation.h"
 #include "baysor/processing/models/expected_counts.h"
@@ -13,7 +14,24 @@
 
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
 #include <string>
+
+namespace {
+
+// from_edge_list must throw E naming `arg` on the arguments alone, before
+// allocating or touching the (null) edge arrays.
+template<class E>
+void expect_guard_throws(std::int64_t n_edges, std::int64_t n_verts, const char* arg) {
+    try {
+        baysor::AdjList<>::from_edge_list(nullptr, nullptr, nullptr, n_edges, n_verts);
+        FAIL() << "expected throw for n_edges=" << n_edges << ", n_verts=" << n_verts;
+    } catch (const E& e) {
+        EXPECT_NE(std::string(e.what()).find(arg), std::string::npos) << e.what();
+    }
+}
+
+} // namespace
 
 TEST(SizeLimits, KnnBufferArithmeticAboveInt32) {
     // 2.2 billion query points x 6 neighbours: 13.2 billion entries. The
@@ -90,4 +108,16 @@ TEST(SizeLimits, CountMatrixIndexBound) {
     // The count-matrix index width switches at 2^31 non-zeros.
     EXPECT_TRUE(baysor::count_matrix_index_fits_int32(2147483647LL));
     EXPECT_FALSE(baysor::count_matrix_index_fits_int32(2147483648LL));
+}
+
+TEST(SizeLimits, AdjListGuardsRejectOversizedOrNegativeCounts) {
+    // The default (narrow) AdjList limits the molecule count to the int32
+    // range and the directed edge count to int64; negative counts are invalid.
+    // Edge counts above 2^31 are valid, so only the wider limits throw.
+    expect_guard_throws<std::length_error>(
+        0, static_cast<std::int64_t>(std::numeric_limits<int>::max()) + 1, "n_verts");
+    expect_guard_throws<std::length_error>(
+        std::numeric_limits<std::int64_t>::max() / 2 + 1, 1, "int64");
+    expect_guard_throws<std::invalid_argument>(0, -1, "n_verts");
+    expect_guard_throws<std::invalid_argument>(-1, 4, "n_edges");
 }
