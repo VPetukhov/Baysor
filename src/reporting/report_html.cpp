@@ -311,7 +311,7 @@ function applyCtl(ctl){
   ctl.querySelectorAll('input').forEach(function(inp){
     scopes.forEach(function(sc){
       if(inp.type==='radio'&&inp.checked){
-        sc.querySelectorAll('[data-g="'+inp.dataset.g+'"]').forEach(function(el){ show(el, el.dataset.k.split(' ').indexOf(inp.value)>=0); });
+        sc.querySelectorAll('[data-g="'+inp.dataset.g+'"]').forEach(function(el){ show(el, el.dataset.k===inp.value || (inp.value==='all' && 'all' in el.dataset)); });
         if(inp.dataset.g==='bg'){ var dark=inp.value!=='none', comp=inp.value==='all';
           (sc.matches('.viewer,.layers')?[sc]:[]).concat([].slice.call(sc.querySelectorAll('.viewer,.layers'))).forEach(function(el){ el.classList.toggle('dark',dark); el.classList.toggle('composite',comp); });
           sc.querySelectorAll('.stage').forEach(function(el){ el.classList.toggle('composite',comp); }); }
@@ -635,8 +635,6 @@ std::string px(double v) {
 
 } // namespace
 
-std::string esc(const std::string& s) { return xml_escape(s); }
-
 std::string how_to_read(const std::string& text) {
     return "<p class=\"howto\"><b>How to read:</b> " + text + "</p>";
 }
@@ -821,7 +819,8 @@ std::string inset_layers(const Context& c, const Inset& inset, const std::vector
     for (size_t i = 0; i < stain_uris.size() && i < c.stains.size(); ++i) {
         if (stain_uris[i].empty()) continue;
         s += "<img class=\"stain s" + std::to_string(i % 4) + "\" data-g=\"bg\" data-k=\"" + esc(c.stains[i].spec.name) +
-             " all\" style=\"display:none\" alt=\"\" loading=\"lazy\" decoding=\"async\" data-src=\"" + stain_uris[i] + "\">";
+             "\" data-all=\"1\" style=\"display:none\" alt=\"\" loading=\"lazy\" decoding=\"async\" data-src=\"" +
+             stain_uris[i] + "\">";
     }
     for (size_t i = 0; i < mol_uris.size(); ++i) {
         if (mol_uris[i].empty()) continue;
@@ -924,11 +923,13 @@ std::vector<std::pair<RasterWindow, std::string>> render_overview_tiles(const Co
     parallel_for(0, static_cast<std::int64_t>(tiles.size()), 1, [&](std::int64_t k) {
         const RasterWindow& t = tiles[static_cast<size_t>(k)];
         const double pad = (radius + 1) * t.um_per_px;
-        auto ids = c.index.query(t.x0 - pad, t.y0 - pad, t.x1() + pad, t.y1() + pad);
-        if (include) {
-            ids.erase(std::remove_if(ids.begin(), ids.end(), [&](std::int64_t i) { return !(*include)[static_cast<std::size_t>(i)]; }), ids.end());
-        }
-        imgs[static_cast<size_t>(k)] = render_molecules(t, c.d.x, c.d.y, rgb, ids, radius);
+        // Stream the tile's molecules from the index: the tile would otherwise
+        // hold the ids of every molecule it covers (all tiles at once).
+        imgs[static_cast<size_t>(k)] = render_molecules_scan(t, c.d.x, c.d.y, rgb, radius, [&](auto&& paint) {
+            c.index.for_each_in(t.x0 - pad, t.y0 - pad, t.x1() + pad, t.y1() + pad, [&](std::int64_t i) {
+                if (!include || (*include)[static_cast<std::size_t>(i)]) paint(i);
+            });
+        });
     });
     std::vector<const Image8*> ptrs;
     for (const auto& im : imgs) ptrs.push_back(&im);

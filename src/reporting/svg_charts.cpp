@@ -11,7 +11,7 @@
 
 namespace baysor {
 
-std::string xml_escape(const std::string& s) {
+std::string esc(const std::string& s) {
     std::string out;
     out.reserve(s.size());
     for (char c : s) {
@@ -75,7 +75,7 @@ void open_svg(std::ostringstream& s, const Frame& f, const ChartOptions& o) {
       << "\" viewBox=\"0 0 " << f.W << ' ' << f.H << "\" font-family=\"sans-serif\" font-size=\"11\">";
     if (!o.title.empty()) {
         s << "<text x=\"" << f.W / 2 << "\" y=\"16\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"600\">"
-          << xml_escape(o.title) << "</text>";
+          << esc(o.title) << "</text>";
     }
 }
 
@@ -104,11 +104,11 @@ void draw_axes(std::ostringstream& s, const Frame& f, const ChartOptions& o,
     s << "</g>";
     if (!o.x_label.empty()) {
         s << "<text x=\"" << fmt(bx + f.pw() / 2) << "\" y=\"" << f.H - 6 << "\" text-anchor=\"middle\">"
-          << xml_escape(o.x_label) << "</text>";
+          << esc(o.x_label) << "</text>";
     }
     if (!o.y_label.empty()) {
         s << "<text transform=\"translate(12," << fmt(f.mt + f.ph() / 2) << ") rotate(-90)\" text-anchor=\"middle\">"
-          << xml_escape(o.y_label) << "</text>";
+          << esc(o.y_label) << "</text>";
     }
 }
 
@@ -209,7 +209,7 @@ std::string chart_payload(const std::vector<ChartSeries>& ser, const Frame& f, c
 /// once the script has marked the box ready, so the chart looks untouched
 /// without JavaScript) and the static SVG.
 std::string chart_box(const std::string& svg, const std::string& payload) {
-    return "<div class=\"cbox\" data-chart=\"" + xml_escape(payload) +
+    return "<div class=\"cbox\" data-chart=\"" + esc(payload) +
            "\"><div class=\"cctl\"><span class=\"cx\"></span>"
            "<button type=\"button\" data-cz=\"out\" title=\"Zoom out\" aria-label=\"Zoom out\">&minus;</button>"
            "<button type=\"button\" data-cz=\"in\" title=\"Zoom in\" aria-label=\"Zoom in\">+</button>"
@@ -236,8 +236,10 @@ HistogramBins histogram_bins(const std::vector<double>& values, int n_bins, doub
     for (int i = 0; i <= n_bins; ++i) b.edges[i] = lo + i * w;
     b.counts.assign(n_bins, 0.0);
     for (double x : v) {
-        const int k = std::clamp(static_cast<int>(std::floor((x - lo) / w)), 0, n_bins - 1);
-        b.counts[k] += 1.0;
+        // Clamp in double first: a value far above the range would convert out
+        // of int range (UB) before the clamp.
+        const double t = std::clamp(std::floor((x - lo) / w), 0.0, static_cast<double>(n_bins - 1));
+        b.counts[static_cast<int>(t)] += 1.0;
     }
     return b;
 }
@@ -291,7 +293,7 @@ std::string svg_histogram(const HistogramBins& bins, const ChartOptions& o,
         s << "<line x1=\"" << fmt(x) << "\" x2=\"" << fmt(x) << "\" y1=\"" << fmt(f.mt) << "\" y2=\"" << fmt(f.sy(0))
           << "\" stroke=\"" << m.color << "\" stroke-dasharray=\"4 3\" stroke-width=\"1.5\"/>";
         s << "<text x=\"" << fmt(x + 3) << "\" y=\"" << fmt(f.mt + 10) << "\" fill=\"" << m.color << "\">"
-          << xml_escape(m.label) << "</text>";
+          << esc(m.label) << "</text>";
     }
     // Legend of the overlaid lines.
     double ly = f.mt + 4;
@@ -300,7 +302,7 @@ std::string svg_histogram(const HistogramBins& bins, const ChartOptions& o,
         const double lx = f.ml + f.pw() - 120;
         s << "<line x1=\"" << fmt(lx) << "\" x2=\"" << fmt(lx + 16) << "\" y1=\"" << fmt(ly + 4) << "\" y2=\""
           << fmt(ly + 4) << "\" stroke=\"" << l.color << "\" stroke-width=\"2\"/><text x=\"" << fmt(lx + 20)
-          << "\" y=\"" << fmt(ly + 8) << "\">" << xml_escape(l.name) << "</text>";
+          << "\" y=\"" << fmt(ly + 8) << "\">" << esc(l.name) << "</text>";
         ly += 14;
     }
     s << "</svg>";
@@ -368,7 +370,7 @@ std::string svg_line_chart(const std::vector<ChartLine>& lines, const ChartOptio
               << "\" height=\"" << fmt(f.ph()) << "\" fill=\"#f28e2b\" fill-opacity=\"0.10\" stroke=\"#f28e2b\" stroke-opacity=\"0.35\"/>";
             if (!o.x_band_label.empty()) {
                 s << "<text x=\"" << fmt((xa + xb) / 2) << "\" y=\"" << fmt(f.mt + 11)
-                  << "\" text-anchor=\"middle\" font-size=\"10\" fill=\"#9a5b13\">" << xml_escape(o.x_band_label) << "</text>";
+                  << "\" text-anchor=\"middle\" font-size=\"10\" fill=\"#9a5b13\">" << esc(o.x_band_label) << "</text>";
             }
         }
     }
@@ -380,12 +382,12 @@ std::string svg_line_chart(const std::vector<ChartLine>& lines, const ChartOptio
             const double yv = o.log10_y ? std::log10(std::max(sp.y[i], log_floor)) : std::min(sp.y[i], f.y1);
             s << fmt(f.sx(sp.x[i])) << ',' << fmt(f.sy(yv)) << ' ';
         }
-        s << "\"><title>" << xml_escape(l.name) << "</title></polyline>";
+        s << "\"><title>" << esc(l.name) << "</title></polyline>";
         if (!l.name.empty()) {
             const double lx = f.ml + f.pw() - 130;
             s << "<line x1=\"" << fmt(lx) << "\" x2=\"" << fmt(lx + 16) << "\" y1=\"" << fmt(ly + 4) << "\" y2=\""
               << fmt(ly + 4) << "\" stroke=\"" << l.color << "\" stroke-width=\"2\"/><text x=\"" << fmt(lx + 20)
-              << "\" y=\"" << fmt(ly + 8) << "\">" << xml_escape(l.name) << "</text>";
+              << "\" y=\"" << fmt(ly + 8) << "\">" << esc(l.name) << "</text>";
             ly += 14;
         }
     }
@@ -414,21 +416,21 @@ std::string svg_stacked_bars(const std::vector<std::string>& categories, const s
             const double v = i < st.values.size() ? st.values[i] : 0.0;
             const double ya = f.sy(acc + v), yb = f.sy(acc);
             s << "<rect x=\"" << fmt(f.sx(i) + 0.5) << "\" y=\"" << fmt(ya) << "\" width=\"" << fmt(std::max(0.5, bw - 1))
-              << "\" height=\"" << fmt(yb - ya) << "\" fill=\"" << st.color << "\"><title>" << xml_escape(categories[i])
-              << " · " << xml_escape(st.name) << ": " << format_number(v) << "</title></rect>";
+              << "\" height=\"" << fmt(yb - ya) << "\" fill=\"" << st.color << "\"><title>" << esc(categories[i])
+              << " · " << esc(st.name) << ": " << format_number(v) << "</title></rect>";
             acc += v;
         }
         if (bw >= 6) {
             const double x = f.sx(i + 0.5), y = f.mt + f.ph() + 6;
             s << "<text transform=\"translate(" << fmt(x + 3) << ',' << fmt(y) << ") rotate(-60)\" text-anchor=\"end\" "
-              << "font-size=\"" << (bw >= 10 ? 10 : 8) << "\">" << xml_escape(categories[i]) << "</text>";
+              << "font-size=\"" << (bw >= 10 ? 10 : 8) << "\">" << esc(categories[i]) << "</text>";
         }
     }
     double lx = f.ml + f.pw() - 90;
     double ly = f.mt + 2;
     for (const auto& st : stacks) {
         s << "<rect x=\"" << fmt(lx) << "\" y=\"" << fmt(ly) << "\" width=\"10\" height=\"10\" fill=\"" << st.color
-          << "\"/><text x=\"" << fmt(lx + 14) << "\" y=\"" << fmt(ly + 9) << "\">" << xml_escape(st.name) << "</text>";
+          << "\"/><text x=\"" << fmt(lx + 14) << "\" y=\"" << fmt(ly + 9) << "\">" << esc(st.name) << "</text>";
         ly += 14;
     }
     s << "</svg>";
@@ -457,9 +459,9 @@ std::string svg_labeled_scatter(const std::vector<double>& x, const std::vector<
         const double r = 2.0 + 6.0 * std::sqrt(std::max(0.0, sz));
         const std::string lab = i < labels.size() ? labels[i] : "";
         s << "<circle cx=\"" << fmt(f.sx(x[i])) << "\" cy=\"" << fmt(f.sy(y[i])) << "\" r=\"" << fmt(r)
-          << "\" fill=\"#4e79a7\" fill-opacity=\"0.6\"><title>" << xml_escape(lab) << "</title></circle>";
+          << "\" fill=\"#4e79a7\" fill-opacity=\"0.6\"><title>" << esc(lab) << "</title></circle>";
         s << "<text x=\"" << fmt(f.sx(x[i])) << "\" y=\"" << fmt(f.sy(y[i]) - r - 1)
-          << "\" text-anchor=\"middle\" font-size=\"9\" fill=\"#333\">" << xml_escape(lab) << "</text>";
+          << "\" text-anchor=\"middle\" font-size=\"9\" fill=\"#333\">" << esc(lab) << "</text>";
     }
     s << "</svg>";
     return s.str();

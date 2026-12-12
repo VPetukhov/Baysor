@@ -1,6 +1,7 @@
 #include "baysor/reporting/stain_image.h"
 
 #include "baysor/utils/general.h"
+#include "baysor/reporting/report_raster.h"
 #include "baysor/utils/jpeg2000.h"
 
 #include <tiffio.h>
@@ -86,6 +87,7 @@ struct WindowState {
     const RasterWindow* win = nullptr;
     AxisMap cols, rows;
     int r_first = 0, r_last = -1;           // image rows used by the window
+    int c_first = 0, c_last = -1;           // image columns used by the window
     std::vector<int> out_lo, out_hi;        // per image row (offset r_first): output rows [lo, hi)
     std::vector<float> page_sum;
     std::vector<float> result;
@@ -149,6 +151,14 @@ std::vector<std::vector<float>> read_stain_windows(const StainImageSpec& spec,
         }
         s.r_first = r_first;
         s.r_last = r_last;
+        int c_first = info.width, c_last = -1;
+        for (int i = 0; i < w.width; ++i) {
+            if (s.cols.hi[i] <= s.cols.lo[i]) continue;
+            c_first = std::min(c_first, s.cols.lo[i]);
+            c_last = std::max(c_last, s.cols.hi[i] - 1);
+        }
+        s.c_first = c_first;
+        s.c_last = c_last;
         if (r_last < r_first) continue;
         const int n = r_last - r_first + 1;
         s.out_lo.assign(n, 0);
@@ -211,6 +221,15 @@ std::vector<std::vector<float>> read_stain_windows(const StainImageSpec& spec,
             throw std::runtime_error("Image '" + spec.name + "': unsupported bits per sample " +
                                      std::to_string(bits));
         }
+        // sample_value() reads 8/16/32-bit integers and 32/64-bit floats; other
+        // pairs would render black without an error.
+        const bool supported = format == SAMPLEFORMAT_IEEEFP ? (bits == 32 || bits == 64)
+                                                            : (bits == 8 || bits == 16 || bits == 32);
+        if (!supported) {
+            throw std::runtime_error("Image '" + spec.name + "': unsupported sample format " +
+                                     std::to_string(format) + " with " + std::to_string(bits) +
+                                     " bits per sample");
+        }
         if (spp < 1) spp = 1;
         info.bits_per_sample = bits;
         info.samples_per_pixel = spp;
@@ -249,13 +268,9 @@ std::vector<std::vector<float>> read_stain_windows(const StainImageSpec& spec,
                         bool needed = false;
                         for (const auto& s : states) {
                             if (s.r_last < static_cast<int>(ty) || s.r_first >= static_cast<int>(ty + th)) continue;
-                            for (size_t c = 0; c < s.cols.lo.size(); ++c) {
-                                if (s.cols.hi[c] > static_cast<int>(tx) && s.cols.lo[c] < static_cast<int>(tx + tw)) {
-                                    needed = true;
-                                    break;
-                                }
-                            }
-                            if (needed) break;
+                            if (s.c_last < static_cast<int>(tx) || s.c_first >= static_cast<int>(tx + tw)) continue;
+                            needed = true;
+                            break;
                         }
                         if (!needed) continue;
                         if (jpeg2000) {
@@ -364,17 +379,16 @@ std::vector<std::vector<float>> read_stain_windows(const StainImageSpec& spec,
 }
 
 StainContrast estimate_stain_contrast(const std::vector<float>& values, double lo_q, double hi_q) {
-    std::vector<float> v;
+    std::vector<double> v;
     const size_t step = std::max<size_t>(1, values.size() / 2000000);
     for (size_t i = 0; i < values.size(); i += step) {
         if (values[i] > 0.0f) v.push_back(values[i]);
     }
     StainContrast c;
     if (v.empty()) return c;
-    std::sort(v.begin(), v.end());
-    auto q = [&](double p) { return static_cast<double>(v[static_cast<size_t>(std::clamp(p, 0.0, 1.0) * (v.size() - 1))]); };
-    c.lo = q(lo_q);
-    c.hi = q(hi_q);
+    // The report's one quantile rule (report_raster.h), not a floor index.
+    c.lo = finite_quantile(v, lo_q);
+    c.hi = finite_quantile(v, hi_q);
     if (!(c.hi > c.lo)) c.hi = c.lo + 1.0;
     return c;
 }

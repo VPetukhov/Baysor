@@ -49,46 +49,25 @@ SpatialIndex::SpatialIndex(const std::vector<double>& x, const std::vector<doubl
     nx_ = std::max(1, static_cast<int>(b.width() / cell_) + 1);
     ny_ = std::max(1, static_cast<int>(b.height() / cell_) + 1);
     const std::int64_t n = static_cast<std::int64_t>(x.size());
-    std::vector<int> cell_of(static_cast<std::size_t>(n));
+    auto cell_of = [&](std::int64_t i) {
+        const int cx = std::clamp(static_cast<int>((x[static_cast<std::size_t>(i)] - x0_) / cell_), 0, nx_ - 1);
+        const int cy = std::clamp(static_cast<int>((y[static_cast<std::size_t>(i)] - y0_) / cell_), 0, ny_ - 1);
+        return cy * nx_ + cx;
+    };
     start_.assign(static_cast<std::size_t>(nx_) * static_cast<std::size_t>(ny_) + 1, 0);
-    for (std::int64_t i = 0; i < n; ++i) {
-        const int cx = std::clamp(static_cast<int>((x[i] - x0_) / cell_), 0, nx_ - 1);
-        const int cy = std::clamp(static_cast<int>((y[i] - y0_) / cell_), 0, ny_ - 1);
-        cell_of[static_cast<std::size_t>(i)] = cy * nx_ + cx;
-        start_[static_cast<std::size_t>(cell_of[static_cast<std::size_t>(i)]) + 1]++;
-    }
+    for (std::int64_t i = 0; i < n; ++i) start_[static_cast<std::size_t>(cell_of(i)) + 1]++;
     std::partial_sum(start_.begin(), start_.end(), start_.begin());
     ids_.resize(static_cast<std::size_t>(n));
     std::vector<Offset> pos(start_.begin(), start_.end() - 1);
     for (std::int64_t i = 0; i < n; ++i) {
-        ids_[static_cast<std::size_t>(pos[cell_of[static_cast<std::size_t>(i)]]++)] = i;
+        ids_[static_cast<std::size_t>(pos[cell_of(i)]++)] = static_cast<std::int64_t>(i);
     }  // ascending within a cell
 }
 
 std::vector<std::int64_t> SpatialIndex::query(double xmin, double ymin, double xmax,
                                              double ymax) const {
     std::vector<std::int64_t> out;
-    if (!x_ || ids_.empty() || xmax < xmin || ymax < ymin) return out;
-    const int cx0 = std::clamp(static_cast<int>(std::floor((xmin - x0_) / cell_)), 0, nx_ - 1);
-    const int cx1 = std::clamp(static_cast<int>(std::floor((xmax - x0_) / cell_)), 0, nx_ - 1);
-    const int cy0 = std::clamp(static_cast<int>(std::floor((ymin - y0_) / cell_)), 0, ny_ - 1);
-    const int cy1 = std::clamp(static_cast<int>(std::floor((ymax - y0_) / cell_)), 0, ny_ - 1);
-    const auto& x = *x_;
-    const auto& y = *y_;
-    for (int cy = cy0; cy <= cy1; ++cy) {
-        for (int cx = cx0; cx <= cx1; ++cx) {
-            const std::size_t c = static_cast<std::size_t>(cy) * static_cast<std::size_t>(nx_) +
-                                  static_cast<std::size_t>(cx);
-            for (Offset k = start_[c]; k < start_[c + 1]; ++k) {
-                const std::int64_t i = ids_[static_cast<std::size_t>(k)];
-                if (x[static_cast<std::size_t>(i)] >= xmin && x[static_cast<std::size_t>(i)] <= xmax &&
-                    y[static_cast<std::size_t>(i)] >= ymin && y[static_cast<std::size_t>(i)] <= ymax) {
-                    out.push_back(i);
-                }
-            }
-        }
-    }
-    std::sort(out.begin(), out.end());
+    for_each_in(xmin, ymin, xmax, ymax, [&](std::int64_t i) { out.push_back(i); });
     return out;
 }
 
@@ -102,52 +81,20 @@ Image8 render_molecules(const RasterWindow& win,
                         const std::vector<uint32_t>& rgb,
                         const std::vector<std::int64_t>& ids,
                         int radius_px) {
-    Image8 img(win.width, win.height, 4, 0);
-    const size_t n_px = static_cast<size_t>(win.width) * win.height;
-    std::vector<uint32_t> sr(n_px, 0), sg(n_px, 0), sb(n_px, 0), cnt(n_px, 0);
-    const int r = std::max(0, radius_px);
-    const int r2 = r * r + r;  // slightly rounder discs than r*r for small radii
-    for (std::int64_t i : ids) {
-        const std::size_t iu = static_cast<std::size_t>(i);
-        const int px = static_cast<int>(std::floor((x[iu] - win.x0) / win.um_per_px));
-        const int py = static_cast<int>(std::floor((y[iu] - win.y0) / win.um_per_px));
-        if (px < -r || py < -r || px >= win.width + r || py >= win.height + r) continue;
-        const uint32_t c = rgb[iu];
-        const uint32_t cr = (c >> 16) & 255, cg = (c >> 8) & 255, cb = c & 255;
-        for (int dy = -r; dy <= r; ++dy) {
-            const int yy = py + dy;
-            if (yy < 0 || yy >= win.height) continue;
-            for (int dx = -r; dx <= r; ++dx) {
-                if (dx * dx + dy * dy > r2) continue;
-                const int xx = px + dx;
-                if (xx < 0 || xx >= win.width) continue;
-                const size_t o = static_cast<size_t>(yy) * win.width + xx;
-                sr[o] += cr; sg[o] += cg; sb[o] += cb; cnt[o]++;
-            }
-        }
-    }
-    for (size_t o = 0; o < n_px; ++o) {
-        if (cnt[o] == 0) continue;
-        const uint32_t k = cnt[o];
-        uint8_t* p = img.pixels.data() + 4 * o;
-        p[0] = static_cast<uint8_t>((sr[o] + k / 2) / k);
-        p[1] = static_cast<uint8_t>((sg[o] + k / 2) / k);
-        p[2] = static_cast<uint8_t>((sb[o] + k / 2) / k);
-        p[3] = 255;
-    }
-    return img;
+    return render_molecules_scan(win, x, y, rgb, radius_px,
+                                 [&](auto&& paint) { for (std::int64_t i : ids) paint(i); });
 }
 
 // ---------------------------------------------------------------------------
 // Grids
 // ---------------------------------------------------------------------------
 
-int Grid::cell(double x, double y) const {
+std::int64_t Grid::cell(double x, double y) const {
     const double fx = (x - x0) / bin, fy = (y - y0) / bin;
     if (!(fx >= 0) || !(fy >= 0)) return -1;
     const int ix = static_cast<int>(fx), iy = static_cast<int>(fy);
     if (ix >= nx || iy >= ny) return -1;
-    return iy * nx + ix;
+    return static_cast<std::int64_t>(iy) * nx + ix;
 }
 
 Grid make_grid(const BBox& box, double bin) {
@@ -156,42 +103,26 @@ Grid make_grid(const BBox& box, double bin) {
     g.x0 = box.xmin;
     g.y0 = box.ymin;
     // +1e-9 keeps the points on the max edge inside the last bin.
-    g.nx = std::max(1, static_cast<int>(std::floor(box.width() / g.bin + 1e-9)) + 1);
-    g.ny = std::max(1, static_cast<int>(std::floor(box.height() / g.bin + 1e-9)) + 1);
+    auto set_bins = [&]() {
+        g.nx = std::max(1, static_cast<int>(std::floor(box.width() / g.bin + 1e-9)) + 1);
+        g.ny = std::max(1, static_cast<int>(std::floor(box.height() / g.bin + 1e-9)) + 1);
+    };
+    set_bins();
+    // A wrong-unit input (nanometres given as micrometres) would ask for ~1e11
+    // bins per axis: widen the bins instead, like the spatial index does. The
+    // loop repeats only because floor(...) + 1 can leave the product a hair
+    // above the budget.
+    while (static_cast<double>(g.nx) * g.ny > kMaxGridBins) {
+        g.bin *= std::sqrt(static_cast<double>(g.nx) * g.ny / kMaxGridBins) + 1e-6;
+        set_bins();
+    }
     return g;
 }
 
-std::vector<int> grid_cells(const Grid& grid, const std::vector<double>& x, const std::vector<double>& y) {
-    std::vector<int> out(x.size());
+std::vector<std::int64_t> grid_cells(const Grid& grid, const std::vector<double>& x, const std::vector<double>& y) {
+    std::vector<std::int64_t> out(x.size());
     for (size_t i = 0; i < x.size(); ++i) out[i] = grid.cell(x[i], y[i]);
     return out;
-}
-
-Image8 grid_to_image(const Grid& grid, const std::vector<double>& values,
-                     double vmin, double vmax, bool reverse) {
-    Image8 img(grid.nx, grid.ny, 4, 0);
-    const double range = (vmax > vmin) ? (vmax - vmin) : 1.0;
-    for (int i = 0; i < grid.size() && i < static_cast<int>(values.size()); ++i) {
-        const double v = values[i];
-        if (!std::isfinite(v)) continue;
-        double t = (v - vmin) / range;
-        if (reverse) t = 1.0 - t;
-        const Rgb c = viridis(t);
-        uint8_t* p = img.pixels.data() + 4 * static_cast<size_t>(i);
-        p[0] = c.r; p[1] = c.g; p[2] = c.b; p[3] = 255;
-    }
-    return img;
-}
-
-Image8 grid_to_categorical_image(const Grid& grid, const std::vector<int>& values) {
-    Image8 img(grid.nx, grid.ny, 4, 0);
-    for (int i = 0; i < grid.size() && i < static_cast<int>(values.size()); ++i) {
-        if (values[i] < 0) continue;
-        const Rgb c = categorical_color(values[i]);
-        uint8_t* p = img.pixels.data() + 4 * static_cast<size_t>(i);
-        p[0] = c.r; p[1] = c.g; p[2] = c.b; p[3] = 255;
-    }
-    return img;
 }
 
 double finite_quantile(const std::vector<double>& values, double q) {
@@ -255,18 +186,15 @@ PolygonSet make_polygon_set(const PolygonCollection& polygons) {
     PolygonSet set;
     for (const auto& it : items) {
         const Eigen::MatrixXd& p = *it.m;
-        int n = 0;
-        bool cols = false;
-        if (p.rows() == 2 && p.cols() >= 2) { n = static_cast<int>(p.cols()); cols = true; }
-        else if (p.cols() == 2 && p.rows() >= 2) { n = static_cast<int>(p.rows()); }
-        else continue;
+        if (p.rows() != 2 || p.cols() < 2) continue;  // polygons are 2 x n
+        const int n = static_cast<int>(p.cols());
         std::vector<double> c;
         c.reserve(2 * n);
         BBox b{std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity(),
                -std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity()};
         for (int i = 0; i < n; ++i) {
-            const double x = cols ? p(0, i) : p(i, 0);
-            const double y = cols ? p(1, i) : p(i, 1);
+            const double x = p(0, i);
+            const double y = p(1, i);
             c.push_back(x);
             c.push_back(y);
             b.xmin = std::min(b.xmin, x); b.xmax = std::max(b.xmax, x);

@@ -39,16 +39,10 @@ void arrow_check(const arrow::Status& status, const char* ctx) {
 
 std::vector<std::array<double, 2>> polygon_vertices(const Eigen::MatrixXd& poly) {
     std::vector<std::array<double, 2>> vertices;
-    if (poly.rows() == 2) {
-        vertices.reserve(static_cast<size_t>(poly.cols()));
-        for (int j = 0; j < poly.cols(); ++j) {
-            vertices.push_back({poly(0, j), poly(1, j)});
-        }
-    } else if (poly.cols() == 2) {
-        vertices.reserve(static_cast<size_t>(poly.rows()));
-        for (int i = 0; i < poly.rows(); ++i) {
-            vertices.push_back({poly(i, 0), poly(i, 1)});
-        }
+    if (poly.rows() != 2) return vertices;  // polygons are 2 x n
+    vertices.reserve(static_cast<size_t>(poly.cols()));
+    for (int j = 0; j < poly.cols(); ++j) {
+        vertices.push_back({poly(0, j), poly(1, j)});
     }
     if (vertices.size() >= 3) {
         const auto& first = vertices.front();
@@ -106,18 +100,18 @@ std::shared_ptr<arrow::Table> make_table(
 
 void write_parquet_table(const std::shared_ptr<arrow::Table>& table, const std::string& final_path) {
     write_file_atomically(final_path, [&](const std::string& path) {
-    auto sink = arrow_unwrap(arrow::io::FileOutputStream::Open(path), "Open parquet output");
-    auto writer = arrow_unwrap(
-        parquet::arrow::FileWriter::Open(*table->schema(), arrow::default_memory_pool(), sink),
-        "Open parquet writer");
-    if (table->schema()->metadata()) {
-        arrow_check(writer->AddKeyValueMetadata(table->schema()->metadata()),
-                    "Attach parquet metadata");
-    }
-    arrow_check(writer->WriteTable(*table, std::max<int64_t>(1, std::min<int64_t>(table->num_rows(), 65536))),
-                "Write parquet table");
-    arrow_check(writer->Close(), "Close parquet writer");
-    arrow_check(sink->Close(), "Close parquet output");
+        auto sink = arrow_unwrap(arrow::io::FileOutputStream::Open(path), "Open parquet output");
+        auto writer = arrow_unwrap(
+            parquet::arrow::FileWriter::Open(*table->schema(), arrow::default_memory_pool(), sink),
+            "Open parquet writer");
+        if (table->schema()->metadata()) {
+            arrow_check(writer->AddKeyValueMetadata(table->schema()->metadata()),
+                        "Attach parquet metadata");
+        }
+        arrow_check(writer->WriteTable(*table, std::max<int64_t>(1, std::min<int64_t>(table->num_rows(), 65536))),
+                    "Write parquet table");
+        arrow_check(writer->Close(), "Close parquet writer");
+        arrow_check(sink->Close(), "Close parquet output");
     });
 }
 
@@ -219,23 +213,13 @@ static nlohmann::json polygons_to_geojson_json(
     }
 
     for (const auto& [cell_name, poly] : polygons) {
-        const int nv = (poly.cols() > 0) ? static_cast<int>(poly.cols()) : 0;
-        if (is_feature && nv < 3) {
+        const auto vertices = polygon_vertices(poly);
+        if (is_feature && vertices.size() < 3) {
             continue;
         }
 
         nlohmann::json ring = nlohmann::json::array();
-        for (int j = 0; j < nv; ++j) {
-            ring.push_back({poly(0, j), poly(1, j)});
-        }
-        if (nv > 0) {
-            const bool already_closed =
-                (std::abs(poly(0, nv - 1) - poly(0, 0)) < 1e-9) &&
-                (std::abs(poly(1, nv - 1) - poly(1, 0)) < 1e-9);
-            if (!already_closed) {
-                ring.push_back({poly(0, 0), poly(1, 0)});
-            }
-        }
+        for (const auto& xy : vertices) ring.push_back({xy[0], xy[1]});
 
         nlohmann::json geom = {
             {"type", "Polygon"},
@@ -335,63 +319,60 @@ static void write_doubles(hid_t grp, const char* name,
 template<class StorageIndex>
 static void write_loom_matrix(hid_t loc, const char* name,
                               const Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>& matrix) {
-    const std::int64_t n_cells = static_cast<std::int64_t>(matrix.rows());
+    const int n_cells = static_cast<int>(matrix.rows());
     const int n_genes = static_cast<int>(matrix.cols());
-    {
-        hsize_t dims[2]  = { static_cast<hsize_t>(n_genes),
-                             static_cast<hsize_t>(n_cells) };
-        constexpr int cell_block = 128;
-        hsize_t chunk[2] = { static_cast<hsize_t>(std::min(n_genes, 256)),
-                             static_cast<hsize_t>(std::min<std::int64_t>(n_cells, cell_block)) };
+    hsize_t dims[2]  = { static_cast<hsize_t>(n_genes),
+                         static_cast<hsize_t>(n_cells) };
+    constexpr int cell_block = 128;
+    hsize_t chunk[2] = { static_cast<hsize_t>(std::min(n_genes, 256)),
+                         static_cast<hsize_t>(std::min(n_cells, cell_block)) };
 
-        hid_t space  = H5Screate_simple(2, dims, nullptr);
-        hid_t plist  = H5Pcreate(H5P_DATASET_CREATE);
-        H5Pset_chunk(plist, 2, chunk);
-        H5Pset_shuffle(plist);
-        H5Pset_deflate(plist, 3);
+    hid_t space  = H5Screate_simple(2, dims, nullptr);
+    hid_t plist  = H5Pcreate(H5P_DATASET_CREATE);
+    H5Pset_chunk(plist, 2, chunk);
+    H5Pset_shuffle(plist);
+    H5Pset_deflate(plist, 3);
 
-        hid_t ds = H5Dcreate2(loc, name, H5T_NATIVE_FLOAT, space,
-                               H5P_DEFAULT, plist, H5P_DEFAULT);
-        check(ds, (std::string("create ") + name).c_str());
+    hid_t ds = H5Dcreate2(loc, name, H5T_NATIVE_FLOAT, space,
+                          H5P_DEFAULT, plist, H5P_DEFAULT);
+    check(ds, (std::string("create ") + name).c_str());
 
-        // Write Loom rows as genes. The input matrix stays cells x genes to
-        // match the other count-matrix writers.
-        std::vector<float> block_buf(static_cast<size_t>(n_genes) * static_cast<size_t>(cell_block), 0.0f);
-        hsize_t block_offset[2] = {0, 0};
+    // Write Loom rows as genes. The input matrix stays cells x genes to
+    // match the other count-matrix writers.
+    std::vector<float> block_buf(static_cast<size_t>(n_genes) * static_cast<size_t>(cell_block), 0.0f);
+    hsize_t block_offset[2] = {0, 0};
 
-        for (std::int64_t block_start = 0; block_start < n_cells; block_start += cell_block) {
-            int n_block_cols = static_cast<int>(std::min<std::int64_t>(cell_block, n_cells - block_start));
-            std::fill(block_buf.begin(), block_buf.begin() + static_cast<size_t>(n_genes) * static_cast<size_t>(n_block_cols), 0.0f);
-            for (int local_col = 0; local_col < n_block_cols; ++local_col) {
-                std::int64_t cell = block_start + local_col;
-                for (typename Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>::InnerIterator it(matrix, cell); it; ++it) {
-                    // gene IDs are 32-bit by design (a panel has far fewer than 2^31 genes)
-                    const int gene = static_cast<int>(it.col());
-                    block_buf[static_cast<size_t>(gene) * static_cast<size_t>(n_block_cols) + static_cast<size_t>(local_col)] = it.value();
-                }
+    for (int block_start = 0; block_start < n_cells; block_start += cell_block) {
+        const int n_block_cols = std::min(cell_block, n_cells - block_start);
+        std::fill(block_buf.begin(), block_buf.begin() + static_cast<size_t>(n_genes) * static_cast<size_t>(n_block_cols), 0.0f);
+        for (int local_col = 0; local_col < n_block_cols; ++local_col) {
+            const std::int64_t cell = block_start + local_col;
+            for (typename Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>::InnerIterator it(matrix, cell); it; ++it) {
+                // gene IDs are 32-bit by design (a panel has far fewer than 2^31 genes)
+                const int gene = static_cast<int>(it.col());
+                block_buf[static_cast<size_t>(gene) * static_cast<size_t>(n_block_cols) + static_cast<size_t>(local_col)] = it.value();
             }
-
-            hsize_t block_dims[2] = {
-                static_cast<hsize_t>(n_genes),
-                static_cast<hsize_t>(n_block_cols)
-            };
-            block_offset[1] = static_cast<hsize_t>(block_start);
-
-            hid_t file_space = H5Dget_space(ds);
-            H5Sselect_hyperslab(file_space, H5S_SELECT_SET,
-                                block_offset, nullptr, block_dims, nullptr);
-            hid_t mem_space = H5Screate_simple(2, block_dims, nullptr);
-            check(H5Dwrite(ds, H5T_NATIVE_FLOAT, mem_space, file_space, H5P_DEFAULT,
-                           block_buf.data()), name);
-            H5Sclose(mem_space);
-            H5Sclose(file_space);
         }
 
-        H5Dclose(ds);
-        H5Pclose(plist);
-        H5Sclose(space);
+        hsize_t block_dims[2] = {
+            static_cast<hsize_t>(n_genes),
+            static_cast<hsize_t>(n_block_cols)
+        };
+        block_offset[1] = static_cast<hsize_t>(block_start);
+
+        hid_t file_space = H5Dget_space(ds);
+        H5Sselect_hyperslab(file_space, H5S_SELECT_SET,
+                            block_offset, nullptr, block_dims, nullptr);
+        hid_t mem_space = H5Screate_simple(2, block_dims, nullptr);
+        check(H5Dwrite(ds, H5T_NATIVE_FLOAT, mem_space, file_space, H5P_DEFAULT,
+                       block_buf.data()), name);
+        H5Sclose(mem_space);
+        H5Sclose(file_space);
     }
 
+    H5Dclose(ds);
+    H5Pclose(plist);
+    H5Sclose(space);
 }
 
 template<class StorageIndex>
@@ -1433,17 +1414,6 @@ template void save_matrix_to_tsv<std::int64_t>(
     const Eigen::SparseMatrix<double, Eigen::RowMajor, std::int64_t>&,
     const std::vector<std::string>&, const std::vector<std::string>&, const std::string&);
 
-// Column-major int32 input (tests, small matrices): transpose once.
-void save_matrix_to_tsv(const Eigen::SparseMatrix<double>& matrix,
-                        const std::vector<std::string>& gene_names,
-                        const std::vector<std::string>& cell_names,
-                        const std::string& path) {
-    write_file_atomically(path, [&](const std::string& tmp) {
-        Eigen::SparseMatrix<double, Eigen::RowMajor, int> rm(matrix);
-        write_matrix_tsv(rm, gene_names, cell_names, tmp);
-    });
-}
-
 // ============================================================================
 // save_polygons_geojson
 // ============================================================================
@@ -1455,12 +1425,7 @@ void save_polygons_geojson(const PolygonCollection& polygons,
     if (fmt == PolygonFormat::None || polygons.empty()) return;
 
     const std::string text = polygons_to_geojson_json(polygons, fmt).dump();
-    write_file_atomically(path, [&](const std::string& tmp) {
-        std::ofstream f(tmp);
-        if (!f) throw std::runtime_error("save_polygons_geojson: cannot open " + tmp);
-        f << text;
-        close_checked(f, tmp);
-    });
+    write_text_file_atomically(path, text);
 }
 
 void save_polygons_geoparquet(const PolygonCollection& polygons,
@@ -1522,12 +1487,7 @@ void save_polygon_stack_geojson(const PolygonStack& polygons,
     if (!has_3d) return;
 
     const std::string text = by_layer.dump();
-    write_file_atomically(out_paths.polygons_3d, [&](const std::string& tmp) {
-        std::ofstream f(tmp);
-        if (!f) throw std::runtime_error("save_polygon_stack_geojson: cannot open " + tmp);
-        f << text;
-        close_checked(f, tmp);
-    });
+    write_text_file_atomically(out_paths.polygons_3d, text);
 }
 
 void save_polygon_stack_geoparquet(const PolygonStack& polygons,

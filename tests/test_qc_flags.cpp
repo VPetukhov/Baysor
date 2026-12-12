@@ -145,6 +145,24 @@ TEST(QcFlags, FragmentPriorRequiresDominantShare) {
     EXPECT_FALSE(has_flag(flags[0], "fragment_prior"));
 }
 
+TEST(QcFlags, FragmentPriorTieGoesToSmallestLabel) {
+    // labels 3 and 7 each supply 2 of 4 molecules: a tie. The smallest label
+    // (3) is dominant, so its 2 of 100 molecules make the cell a fragment.
+    // The result must not depend on the order the label counts arrive in.
+    std::map<int, long long> totals{{3, 100}, {7, 3}};
+    auto cell_7_first = make_cell(4);
+    cell_7_first.prior_counts = {{7, 2}, {3, 2}};
+    auto cell_3_first = make_cell(4);
+    cell_3_first.prior_counts = {{3, 2}, {7, 2}};
+    auto flags = run({cell_7_first, cell_3_first}, totals);
+    EXPECT_TRUE(has_flag(flags[0], "fragment_prior"));
+    EXPECT_TRUE(has_flag(flags[1], "fragment_prior"));
+
+    // The tie winner's label is a large prior here, so it is no fragment.
+    std::map<int, long long> large_3{{3, 3}, {7, 100}};
+    EXPECT_FALSE(has_flag(run({cell_7_first}, large_3)[0], "fragment_prior"));
+}
+
 TEST(QcFlags, FragmentPriorTotalsFromCellsWhenMissing) {
     // No global totals: label sizes are summed over the cells.
     auto a = make_cell(30);

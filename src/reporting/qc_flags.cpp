@@ -1,7 +1,6 @@
 #include "baysor/reporting/qc_flags.h"
 
 #include <cmath>
-#include <sstream>
 
 namespace baysor {
 
@@ -40,14 +39,15 @@ std::vector<const char*> qc_flags_of_cell(const QcCellStats& cell,
     std::vector<const char*> cell_flags;
 
     // Prior shares: dominant label and the number of labels that each
-    // supply at least prior_merge_frac of the cell.
+    // supply at least prior_merge_frac of the cell. A tie goes to the
+    // smallest label, as the documented recipe and the chunked path do.
     int dominant_label = 0;
     int dominant_count = 0;
     int merged_labels = 0;
     if (cell.n_transcripts > 0) {
         for (const auto& [label, count] : cell.prior_counts) {
             if (label <= 0 || count <= 0) continue;
-            if (count > dominant_count) {
+            if (count > dominant_count || (count == dominant_count && label < dominant_label)) {
                 dominant_count = count;
                 dominant_label = label;
             }
@@ -91,13 +91,12 @@ std::vector<const char*> qc_flags_of_cell(const QcCellStats& cell,
 }
 
 std::string qc_flag_string(const std::vector<const char*>& flags) {
-    if (flags.empty()) return {};
-    std::ostringstream joined;
-    for (std::size_t f = 0; f < flags.size(); ++f) {
-        if (f > 0) joined << kQcSeparator;
-        joined << flags[f];
+    std::string joined;
+    for (const char* flag : flags) {
+        if (!joined.empty()) joined += kQcSeparator;
+        joined += flag;
     }
-    return joined.str();
+    return joined;
 }
 
 std::vector<std::string> compute_qc_flags(

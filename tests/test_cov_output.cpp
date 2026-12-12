@@ -466,7 +466,7 @@ TEST_F(Cov4OutputFiles, SaveCellStatDfParquetWritesColumns) {
 
 TEST_F(Cov4OutputFiles, SaveMatrixToTsvWritesDenseGeneRows) {
     // 3 cells x 2 genes; cell c2 is empty (no counts at all).
-    Eigen::SparseMatrix<double> matrix(3, 2);
+    Eigen::SparseMatrix<double, Eigen::RowMajor, int> matrix(3, 2);
     std::vector<Eigen::Triplet<double>> trips = {{0, 0, 2.0}, {2, 1, 5.0}};
     matrix.setFromTriplets(trips.begin(), trips.end());
     matrix.makeCompressed();
@@ -483,7 +483,7 @@ TEST_F(Cov4OutputFiles, SaveMatrixToTsvWritesDenseGeneRows) {
 }
 
 TEST_F(Cov4OutputFiles, SaveMatrixToTsvRejectsMismatchedNames) {
-    Eigen::SparseMatrix<double> matrix(2, 1);
+    Eigen::SparseMatrix<double, Eigen::RowMajor, int> matrix(2, 1);
     matrix.insert(0, 0) = 1.0;
     matrix.makeCompressed();
 
@@ -569,20 +569,13 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoJsonNoOpFormatsWriteNothing) {
 // save_polygons_geoparquet
 // ============================================================================
 
-TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetHandlesNx2AndSkipsDegenerate) {
+TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetSkipsDegenerate) {
     baysor::PolygonCollection coll;
-    // Nx2 layout: one (x, y) pair per row.
-    Eigen::MatrixXd nx2(4, 2);
-    nx2 << 0.0, 0.0,
-           1.0, 0.0,
-           1.0, 1.0,
-           0.0, 1.0;
-    coll["cell_nx2"] = nx2;
     Eigen::MatrixXd tri(2, 3);
     tri << 0.0, 1.0, 0.0,
            0.0, 0.0, 1.0;
     coll["cell_tri"] = tri;
-    Eigen::MatrixXd bad(3, 3);  // neither 2xN nor Nx2 -> dropped
+    Eigen::MatrixXd bad(3, 3);  // not a 2 x n polygon -> dropped
     bad.setZero();
     coll["cell_bad"] = bad;
 
@@ -591,16 +584,14 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetHandlesNx2AndSkipsDegenerate) {
 
     auto table = read_parquet(out);
     ASSERT_NE(table, nullptr);
-    EXPECT_EQ(table->num_rows(), 2);
+    EXPECT_EQ(table->num_rows(), 1);
     EXPECT_EQ(field_names(*table), (std::vector<std::string>{"cell", "n_vertices", "geom"}));
 
     auto cells = string_column(*table, "cell");
     auto n_vertices = int32_column(*table, "n_vertices");
-    std::map<std::string, int32_t> by_cell;
-    for (size_t i = 0; i < cells.size(); ++i) by_cell[cells[i]] = n_vertices[i];
-    ASSERT_EQ(by_cell.size(), 2u);
-    EXPECT_EQ(by_cell.at("cell_nx2"), 4);  // open ring of 4 -> 4 vertices after closing
-    EXPECT_EQ(by_cell.at("cell_tri"), 3);
+    ASSERT_EQ(cells.size(), 1u);
+    EXPECT_EQ(cells[0], "cell_tri");
+    EXPECT_EQ(n_vertices[0], 3);
 
     // WKB geometry: little-endian polygon with one ring.
     int geom_idx = table->schema()->GetFieldIndex("geom");

@@ -244,6 +244,7 @@ struct TiffSpec {
     uint32_t width = 40, height = 30;
     int pages = 1;
     int bits = 8;
+    int format = SAMPLEFORMAT_UINT;
     int spp = 1;
     bool tiled = false;
     uint16_t compression = COMPRESSION_NONE;
@@ -261,6 +262,7 @@ void write_tiff(const std::string& path, const TiffSpec& s, const std::function<
         TIFFSetField(t, TIFFTAG_IMAGELENGTH, h);
         TIFFSetField(t, TIFFTAG_SAMPLESPERPIXEL, s.spp);
         TIFFSetField(t, TIFFTAG_BITSPERSAMPLE, s.bits);
+        TIFFSetField(t, TIFFTAG_SAMPLEFORMAT, s.format);
         TIFFSetField(t, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
         TIFFSetField(t, TIFFTAG_PHOTOMETRIC, s.spp == 3 ? PHOTOMETRIC_RGB : PHOTOMETRIC_MINISBLACK);
         TIFFSetField(t, TIFFTAG_COMPRESSION, s.compression);
@@ -270,7 +272,12 @@ void write_tiff(const std::string& path, const TiffSpec& s, const std::function<
             for (int k = 0; k < s.spp; ++k) {
                 const double v = reduced ? 255.0 : value(pg, x, y, k);
                 if (bytes == 1) dst[k] = static_cast<uint8_t>(v);
-                else { const uint16_t u = static_cast<uint16_t>(v); std::memcpy(dst + 2 * k, &u, 2); }
+                else if (bytes == 2) { const uint16_t u = static_cast<uint16_t>(v); std::memcpy(dst + 2 * k, &u, 2); }
+                else if (bytes == 4 && s.format == SAMPLEFORMAT_IEEEFP) {
+                    const float u = static_cast<float>(v);
+                    std::memcpy(dst + 4 * k, &u, 4);
+                } else if (bytes == 4) { const uint32_t u = static_cast<uint32_t>(v); std::memcpy(dst + 4 * k, &u, 4); }
+                else { const uint64_t u = static_cast<uint64_t>(v); std::memcpy(dst + 8 * k, &u, 8); }
             }
         };
         const size_t px_bytes = static_cast<size_t>(bytes) * s.spp;
@@ -674,8 +681,10 @@ TEST(ReportRaster, SpatialIndexOffsetsAreSixtyFourBit) {
         y.push_back(i % 10);
     }
     const baysor::SpatialIndex idx(x, y, 5.0);
-    const auto hits = idx.query(0.0, -1.0, 300.0, 12.0);
+    auto hits = idx.query(0.0, -1.0, 300.0, 12.0);
     EXPECT_EQ(hits.size(), x.size());
+    // query() returns the ids in cell order: sort before checking the set.
+    std::sort(hits.begin(), hits.end());
     for (std::size_t k = 1; k < hits.size(); ++k) EXPECT_LT(hits[k - 1], hits[k]);
 }
 
@@ -692,7 +701,9 @@ TEST(ReportRaster, SpatialIndexMatchesBruteForce) {
         std::vector<std::int64_t> expected;
         for (std::int64_t i = 0; i < static_cast<std::int64_t>(x.size()); ++i)
             if (x[i] >= a && x[i] <= b && y[i] >= c && y[i] <= d) expected.push_back(i);
-        EXPECT_EQ(idx.query(a, c, b, d), expected);
+        auto got = idx.query(a, c, b, d);
+        std::sort(got.begin(), got.end());
+        EXPECT_EQ(got, expected);
     }
     EXPECT_TRUE(idx.query(10, 10, 5, 5).empty());  // inverted rectangle
     EXPECT_TRUE(baysor::SpatialIndex().query(0, 0, 1, 1).empty());
@@ -740,21 +751,25 @@ TEST(ReportRaster, WindowsAndGrids) {
     EXPECT_EQ(g.cell(100.0, 5.0), -1);
     EXPECT_DOUBLE_EQ(g.center_x(1), 8.5);
     EXPECT_DOUBLE_EQ(g.center_y(3), 9.5);  // bin 3 is in the second row
-    EXPECT_EQ(baysor::grid_cells(g, {1.0, 50.0}, {2.0, 2.0}), (std::vector<int>{0, -1}));
+    EXPECT_EQ(baysor::grid_cells(g, {1.0, 50.0}, {2.0, 2.0}), (std::vector<std::int64_t>{0, -1}));
 
-    std::vector<double> v(g.size(), NAN);
-    v[0] = 0.0; v[1] = 1.0;
-    const auto img = baysor::grid_to_image(g, v, 0.0, 1.0);
-    EXPECT_EQ(img.at(2, 0)[3], 0);
-    EXPECT_EQ(img.at(0, 0)[3], 255);
-    EXPECT_EQ(baysor::to_hex({img.at(1, 0)[0], img.at(1, 0)[1], img.at(1, 0)[2]}), baysor::to_hex(baysor::viridis(1.0)));
-    const auto rev = baysor::grid_to_image(g, v, 0.0, 1.0, true);
-    EXPECT_EQ(baysor::to_hex({rev.at(1, 0)[0], rev.at(1, 0)[1], rev.at(1, 0)[2]}), baysor::to_hex(baysor::viridis(0.0)));
-    std::vector<int> cats(g.size(), -1);
-    cats[2] = 3;
-    const auto ci = baysor::grid_to_categorical_image(g, cats);
-    EXPECT_EQ(ci.at(0, 0)[3], 0);
-    EXPECT_EQ(baysor::to_hex({ci.at(2, 0)[0], ci.at(2, 0)[1], ci.at(2, 0)[2]}), baysor::to_hex(baysor::categorical_color(3)));
+    // A wrong-unit box (1e7 x 1e7 um in 2 um bins) would need 2.5e13 bins: the
+    // grid widens its bins instead of overflowing the flat bin index.
+    const baysor::BBox huge{0.0, 0.0, 1e7, 1e7};
+    const auto big = baysor::make_grid(huge, 2.0);
+    EXPECT_GT(big.bin, 2.0);
+    EXPECT_LE(static_cast<double>(big.nx) * big.ny, baysor::kMaxGridBins);
+    EXPECT_GE(big.cell(1e7, 1e7), 0);      // the max corner is inside the last bin
+    EXPECT_EQ(big.cell(3e7, 0.0), -1);        // beyond the last bin
+
+    std::vector<float> v(g.size(), NAN);
+    v[0] = 0.0f; v[1] = 1.0f;
+    const auto img = baysor::map_index_image(v, {}, g.nx, g.ny, 0.0, 1.0);
+    EXPECT_EQ(img.at(2, 0)[0], baysor::kMapOutside);
+    EXPECT_EQ(img.at(0, 0)[0], 0);
+    EXPECT_EQ(img.at(1, 0)[0], baysor::kMapLevels - 1);
+    const auto rev = baysor::map_index_image(v, {}, g.nx, g.ny, 1.0, 0.0);
+    EXPECT_EQ(rev.at(1, 0)[0], 0);
 
     EXPECT_DOUBLE_EQ(baysor::finite_quantile({3.0, NAN, 1.0, 2.0}, 0.5), 2.0);
     EXPECT_DOUBLE_EQ(baysor::finite_quantile({0.0, 10.0}, 0.25), 2.5);
@@ -794,12 +809,11 @@ TEST(ReportRaster, OutlineRasterDrawsRingsAndSkipsTinyCells) {
 }
 
 TEST(ReportRaster, PolygonPathsAreOrderedAndClipped) {    baysor::PolygonCollection polys;
-    Eigen::MatrixXd a(2, 3), b(3, 2), bad(1, 1);
+    Eigen::MatrixXd a(2, 3), b(2, 3), bad(1, 1);
     a << 0, 4, 4,
          0, 0, 4;
-    b << 20, 20,
-         24, 20,
-         24, 24;
+    b << 20, 24, 24,
+         20, 20, 24;
     polys["cell_10"] = b;
     polys["cell_2"] = a;
     polys["cell_bad"] = bad;
@@ -951,12 +965,38 @@ TEST(StainImage, ErrorsAndContrast) {
     tmp.write("not.tif", "this is not a tiff");
     EXPECT_THROW(baysor::read_stain_windows({"x", tmp.file("not.tif"), 1.0}, {}), std::runtime_error);
 
+    // 64-bit integer and 8/16-bit float samples have no sample_value() case:
+    // they are refused instead of rendering a black stain.
+    for (const auto& [bits, format] : {std::pair{64, int(SAMPLEFORMAT_UINT)}, std::pair{64, int(SAMPLEFORMAT_INT)},
+                                       std::pair{16, int(SAMPLEFORMAT_IEEEFP)}}) {
+        TiffSpec ts;
+        ts.width = 8; ts.height = 4; ts.bits = bits; ts.format = format;
+        const std::string path = tmp.file("bad" + std::to_string(bits) + std::to_string(format) + ".tif");
+        write_tiff(path, ts, [](int, int x, int, int) { return 1.0 * x; });
+        EXPECT_THROW_MSG(baysor::read_stain_windows({"x", path, 1.0}, {}), std::runtime_error,
+                         "unsupported sample format");
+    }
+    // 32-bit float samples are read.
+    {
+        TiffSpec ts;
+        ts.width = 8; ts.height = 4; ts.bits = 32; ts.format = SAMPLEFORMAT_IEEEFP;
+        write_tiff(tmp.file("f32.tif"), ts, [](int, int x, int, int) { return 10.0 * x; });
+        const auto out = baysor::read_stain_windows({"f", tmp.file("f32.tif"), 1.0}, {{0.0, 0.0, 1.0, 8, 1}});
+        ASSERT_EQ(out[0].size(), 8u);
+        EXPECT_NEAR(out[0][3], 30.0, 1e-3);
+    }
+
     std::vector<float> v;
     for (int i = 0; i <= 1000; ++i) v.push_back(static_cast<float>(i));
     v.push_back(0.0f);  // zeros (outside the image) are ignored
+    // The report's quantile rule interpolates between the neighbouring order
+    // statistics; a floor index would give exactly 100 and 900 here.
     const auto c = baysor::estimate_stain_contrast(v, 0.1, 0.9);
-    EXPECT_NEAR(c.lo, 100.9, 1.0);
-    EXPECT_NEAR(c.hi, 900.1, 1.0);
+    EXPECT_NEAR(c.lo, 100.9, 1e-6);
+    EXPECT_NEAR(c.hi, 900.1, 1e-6);
+    const auto interp = baysor::estimate_stain_contrast({1.0f, 2.0f, 3.0f, 4.0f}, 0.5, 0.75);
+    EXPECT_NEAR(interp.lo, 2.5, 1e-9);
+    EXPECT_NEAR(interp.hi, 3.25, 1e-9);
     const auto flat = baysor::estimate_stain_contrast({5.0f, 5.0f});
     EXPECT_GT(flat.hi, flat.lo);
     const auto empty = baysor::estimate_stain_contrast({});
@@ -973,6 +1013,10 @@ TEST(StainImage, ErrorsAndContrast) {
 TEST(SvgCharts, HistogramBinsAndCharts) {
     const auto b = baysor::histogram_bins({0.0, 1.0, 2.0, 3.0, NAN, 100.0}, 4, 0.0, 4.0);
     EXPECT_EQ(b.counts, (std::vector<double>{1, 1, 1, 2}));  // 100 is clamped into the last bin
+    // A value far outside the range goes to the last bin, not the first (the
+    // int conversion used to overflow).
+    const auto far = baysor::histogram_bins({0.0, 0.0, 0.0, 5.4e7}, 4, 0.0, 0.5);
+    EXPECT_EQ(far.counts, (std::vector<double>{3, 0, 0, 1}));
     const auto auto_range = baysor::histogram_bins({1.0, 1.0}, 3);
     ASSERT_EQ(auto_range.counts.size(), 3u);
     EXPECT_DOUBLE_EQ(auto_range.counts[1], 2.0);
@@ -1001,7 +1045,7 @@ TEST(SvgCharts, HistogramBinsAndCharts) {
     EXPECT_EQ(baysor::format_number(0.123456), "0.123");
     EXPECT_EQ(baysor::format_number(42), "42");
     EXPECT_EQ(baysor::format_number(NAN), "NA");
-    EXPECT_EQ(baysor::xml_escape("<'&'>"), "&lt;&#39;&amp;&#39;&gt;");
+    EXPECT_EQ(baysor::esc("<'&'>"), "&lt;&#39;&amp;&#39;&gt;");
 }
 
 // The interactive line chart keeps the static SVG and adds a JSON payload that
@@ -1327,6 +1371,52 @@ TEST(Reports, RunReportHasQcMapsAndMergedWarnings) {
     const auto out2 = baysor::generate_reports(in2, true);
     EXPECT_NE(out2.html.find("scale may be off"), std::string::npos);
     EXPECT_NE(out2.html.find("larger than 4× the expected area"), std::string::npos);
+}
+
+// Every in-page link must resolve to an id of the page, also in a run without
+// NCV colours and molecule clusters (the grey "molecules" fallback): a nav
+// entry for a section that was not drawn is a dead link (REPORT-13/REPORT-26).
+TEST(Reports, LocalLinksResolveWithoutNcvColoursAndClusters) {
+    const Synthetic s = make_synthetic(false, 7, 300, 200);
+    const auto in = run_inputs(s);
+    auto check_links = [](const std::string& html) {
+        std::set<std::string> ids;
+        for (size_t pos = html.find(" id=\""); pos != std::string::npos; pos = html.find(" id=\"", pos + 1)) {
+            const size_t start = pos + 5, end = html.find('"', start);
+            ASSERT_NE(end, std::string::npos);
+            ids.insert(html.substr(start, end - start));
+        }
+        int n_local = 0;
+        for (size_t pos = html.find("href=\"#"); pos != std::string::npos; pos = html.find("href=\"#", pos + 1)) {
+            const size_t start = pos + 7, end = html.find('"', start);
+            ASSERT_NE(end, std::string::npos);
+            const std::string target = html.substr(start, end - start);
+            EXPECT_EQ(ids.count(target), 1u) << "dead link #" << target;
+            ++n_local;
+        }
+        EXPECT_GT(n_local, 3);  // the tab and section links are checked
+    };
+    {
+        auto in_run = in;
+        in_run.ncv_color = nullptr;
+        in_run.molecule_clusters = nullptr;
+        const auto out = baysor::generate_reports(in_run, true);
+        ASSERT_FALSE(out.html.empty());
+        EXPECT_FALSE(loads_from_network(out.html));
+        EXPECT_EQ(out.html.find("data-k=\"ncv\""), std::string::npos);
+        EXPECT_EQ(out.html.find("data-k=\"cluster\""), std::string::npos);
+        EXPECT_NE(out.html.find("data-k=\"gene\""), std::string::npos);  // grey molecules
+        check_links(out.html);
+    }
+    {
+        auto in_preview = in;
+        in_preview.ncv_color = nullptr;
+        in_preview.assignment = nullptr;
+        in_preview.molecule_clusters = nullptr;
+        const auto out = baysor::generate_reports(in_preview, true);
+        ASSERT_FALSE(out.html.empty());
+        check_links(out.html);
+    }
 }
 
 // The whole-tissue views draw the cell outlines as one raster layer (not one
@@ -1750,17 +1840,21 @@ TEST(Reports, StainLayersAndCoverageWarning) {
     write_tiff(tmp.file("dapi.tif"), ts, [](int p, int x, int y, int) { return ((x / 6 + y / 6) % 2) ? 180 + p : 20; });
     auto in = run_inputs(s);
     // 2 um pixels: the image covers the whole 200 x 150 um field.
-    in.stains = {{"dapi", tmp.file("dapi.tif"), 2.0, 0.0, 0.0}, {"half", tmp.file("dapi.tif"), 1.0, 0.0, 0.0}};
+    // "dapi membrane" exercises a name with a space: the layer key is the name
+    // itself (the radio value) and data-all marks a composite member.
+    in.stains = {{"dapi membrane", tmp.file("dapi.tif"), 2.0, 0.0, 0.0}, {"half", tmp.file("dapi.tif"), 1.0, 0.0, 0.0}};
     const auto out = baysor::generate_reports(in, true);
     for (const std::string* h : {&out.html}) {
-        EXPECT_NE(h->find("img class=\"stain s0\" data-g=\"bg\" data-k=\"dapi all\""), std::string::npos);
+        EXPECT_NE(h->find("img class=\"stain s0\" data-g=\"bg\" data-k=\"dapi membrane\" data-all=\"1\""), std::string::npos);
+        EXPECT_NE(h->find("data-g=\"bg\" value=\"dapi membrane\""), std::string::npos);
+        EXPECT_EQ(h->find("data-k=\"dapi membrane all\""), std::string::npos);
         EXPECT_NE(h->find("data:image/jpeg;base64,"), std::string::npos);
         EXPECT_NE(h->find("value=\"all\""), std::string::npos);
         EXPECT_FALSE(loads_from_network(*h));
     }
     // The second registration covers only a quarter of the data.
     EXPECT_NE(out.html.find("Stain <b>half</b> covers only"), std::string::npos);
-    EXPECT_EQ(out.html.find("Stain <b>dapi</b> covers only"), std::string::npos);
+    EXPECT_EQ(out.html.find("Stain <b>dapi membrane</b> covers only"), std::string::npos);
     EXPECT_GE(out.stain_seconds, 0.0);
 
     in.stains = {{"bad", tmp.file("missing.tif"), 1.0, 0.0, 0.0}};
@@ -1886,8 +1980,6 @@ TEST(KernelMaps, MapIndexImagesPalettesAndThumbnails) {
                                      baysor::kMapOk, baysor::kMapLow};
     const auto img = baysor::map_index_image(v, st, 3, 2, 0.0, 1.0);
     EXPECT_EQ(img.pixels, (std::vector<uint8_t>{0, 127, 253, 253, baysor::kMapOutside, baysor::kMapLowSupport}));
-    EXPECT_NEAR(baysor::map_index_value(127, 0.0, 1.0), 0.5, 0.003);
-    EXPECT_TRUE(std::isnan(baysor::map_index_value(baysor::kMapLowSupport, 0.0, 1.0)));
     const auto vp = baysor::value_palette(false), rp = baysor::value_palette(true);
     ASSERT_EQ(vp.rgb.size(), 256u);
     EXPECT_EQ(baysor::to_hex(vp.rgb[0]), baysor::to_hex(rp.rgb[253]));

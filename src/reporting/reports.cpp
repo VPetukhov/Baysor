@@ -34,6 +34,8 @@ Context::Context(const ReportInputs& inputs) : in(inputs), d(*inputs.data), st(i
     molecule_weight = inputs.molecule_weight > 0 ? inputs.molecule_weight : 1.0;
     total_molecules = inputs.total_molecules > 0 ? inputs.total_molecules : n;
     run = inputs.assignment != nullptr;
+    gene_total.assign(d.n_genes(), 0.0);
+    for (int gi : d.gene) if (gi >= 1 && gi <= d.n_genes()) gene_total[gi - 1] += 1;
     box = points_bbox(d.x, d.y);
     if (box.width() <= 0) box.xmax = box.xmin + 1.0;
     if (box.height() <= 0) box.ymax = box.ymin + 1.0;
@@ -161,39 +163,40 @@ std::vector<Inset> plan_dataset_insets(const Context& c, int n_insets) {
     const double f = side / 4.0;
     const Grid g = make_grid(c.box, f);
 
-    // Molecule classes for the composition features.
+    // Molecule classes for the composition features. The class is computed in
+    // the one pass that fills the histogram: a class per molecule would be an
+    // n-sized vector for a single use.
     int K = 0;
-    std::vector<int> cls(n, 0);
+    std::vector<int> rank;
+    int top = 0;
     if (c.has_ncv) {
         K = 64;
-        for (int i = 0; i < n; ++i) {
-            const uint32_t v = c.ncv_rgb[i];
-            cls[i] = static_cast<int>((((v >> 16) & 255) >> 6) * 16 + (((v >> 8) & 255) >> 6) * 4 + ((v & 255) >> 6));
-        }
     } else if (c.has_clusters) {
         K = c.n_clusters + 1;
-        for (int i = 0; i < n; ++i) cls[i] = std::max(0, (*c.in.molecule_clusters)[i]);
     } else {
         const int G = c.d.n_genes();
-        std::vector<int> cnt(G, 0);
-        for (int gi : c.d.gene) if (gi >= 1 && gi <= G) cnt[gi - 1]++;
         std::vector<int> order(G);
         std::iota(order.begin(), order.end(), 0);
-        std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return cnt[a] > cnt[b]; });
-        const int top = std::min(G, 31);
-        std::vector<int> rank(G, top);
+        std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return c.gene_total[a] > c.gene_total[b]; });
+        top = std::min(G, 31);
+        rank.assign(G, top);
         for (int r = 0; r < top; ++r) rank[order[r]] = r;
         K = top + 1;
-        for (int i = 0; i < n; ++i) {
-            const int gi = c.d.gene[i] - 1;
-            cls[i] = (gi >= 0 && gi < G) ? rank[gi] : top;
-        }
     }
+    auto class_of = [&](int i) {
+        if (c.has_ncv) {
+            const uint32_t v = c.ncv_rgb[i];
+            return static_cast<int>((((v >> 16) & 255) >> 6) * 16 + (((v >> 8) & 255) >> 6) * 4 + ((v & 255) >> 6));
+        }
+        if (c.has_clusters) return std::max(0, (*c.in.molecule_clusters)[i]);
+        const int gi = c.d.gene[i] - 1;
+        return (gi >= 0 && gi < static_cast<int>(rank.size())) ? rank[gi] : top;
+    };
 
     std::vector<float> hist(static_cast<size_t>(g.size()) * K, 0.0f);
     for (int i = 0; i < n; ++i) {
-        const int b = g.cell(c.d.x[i], c.d.y[i]);
-        if (b >= 0) hist[static_cast<size_t>(b) * K + cls[i]] += 1.0f;
+        const std::int64_t b = g.cell(c.d.x[i], c.d.y[i]);
+        if (b >= 0) hist[static_cast<size_t>(b) * K + class_of(i)] += 1.0f;
     }
 
     struct Cand { int i, j; double cx, cy, count; std::vector<double> feat; };
@@ -227,12 +230,15 @@ std::vector<Inset> plan_dataset_insets(const Context& c, int n_insets) {
     const double diag = std::hypot(c.box.width(), c.box.height());
     const double w_pos = 0.35;
     const int D = K + 2;
-    std::vector<std::vector<double>> X(tissue.size(), std::vector<double>(D, 0.0));
-    for (size_t t = 0; t < tissue.size(); ++t) {
-        for (int k = 0; k < K; ++k) X[t][k] = std::sqrt(tissue[t].feat[k] / tissue[t].count);
-        X[t][K] = w_pos * (tissue[t].cx - c.box.xmin) / diag;
-        X[t][K + 1] = w_pos * (tissue[t].cy - c.box.ymin) / diag;
+    // The composition features of a candidate become its k-means vector in
+    // place: position is appended, the shares replace the counts.
+    for (auto& cd : tissue) {
+        cd.feat.resize(D, 0.0);
+        for (int k = 0; k < K; ++k) cd.feat[k] = std::sqrt(cd.feat[k] / cd.count);
+        cd.feat[K] = w_pos * (cd.cx - c.box.xmin) / diag;
+        cd.feat[K + 1] = w_pos * (cd.cy - c.box.ymin) / diag;
     }
+    auto X = [&](size_t t) -> const std::vector<double>& { return tissue[t].feat; };
     auto dist2 = [&](const std::vector<double>& a, const std::vector<double>& b) {
         double s = 0;
         for (int k = 0; k < D; ++k) s += (a[k] - b[k]) * (a[k] - b[k]);
@@ -245,16 +251,16 @@ std::vector<Inset> plan_dataset_insets(const Context& c, int n_insets) {
     {
         size_t first = 0;
         for (size_t t = 1; t < tissue.size(); ++t) if (tissue[t].count > tissue[first].count) first = t;
-        centers.push_back(X[first]);
+        centers.push_back(X(first));
         std::vector<double> md(tissue.size(), std::numeric_limits<double>::infinity());
         while (static_cast<int>(centers.size()) < k_n) {
             size_t best = 0;
             double bd = -1;
             for (size_t t = 0; t < tissue.size(); ++t) {
-                md[t] = std::min(md[t], dist2(X[t], centers.back()));
+                md[t] = std::min(md[t], dist2(X(t), centers.back()));
                 if (md[t] > bd) { bd = md[t]; best = t; }
             }
-            centers.push_back(X[best]);
+            centers.push_back(X(best));
         }
     }
     std::vector<int> lab(tissue.size(), 0);
@@ -264,7 +270,7 @@ std::vector<Inset> plan_dataset_insets(const Context& c, int n_insets) {
             int b = 0;
             double bd = std::numeric_limits<double>::infinity();
             for (int k = 0; k < k_n; ++k) {
-                const double dd = dist2(X[t], centers[k]);
+                const double dd = dist2(X(t), centers[k]);
                 if (dd < bd) { bd = dd; b = k; }
             }
             if (b != lab[t]) { lab[t] = b; changed = true; }
@@ -273,7 +279,7 @@ std::vector<Inset> plan_dataset_insets(const Context& c, int n_insets) {
         std::vector<int> cnt(k_n, 0);
         for (size_t t = 0; t < tissue.size(); ++t) {
             cnt[lab[t]]++;
-            for (int q = 0; q < D; ++q) sum[lab[t]][q] += X[t][q];
+            for (int q = 0; q < D; ++q) sum[lab[t]][q] += X(t)[q];
         }
         for (int k = 0; k < k_n; ++k) {
             if (cnt[k] == 0) continue;
@@ -301,7 +307,7 @@ std::vector<Inset> plan_dataset_insets(const Context& c, int n_insets) {
         std::vector<size_t> members;
         for (size_t t = 0; t < tissue.size(); ++t) if (lab[t] == k) members.push_back(t);
         std::stable_sort(members.begin(), members.end(), [&](size_t a, size_t b) {
-            return dist2(X[a], centers[k]) < dist2(X[b], centers[k]);
+            return dist2(X(a), centers[k]) < dist2(X(b), centers[k]);
         });
         for (size_t t : members) {
             if (!overlaps(t)) { chosen.push_back(t); chosen_type.push_back(rank); break; }
@@ -344,8 +350,7 @@ std::vector<Inset> plan_dataset_insets(const Context& c, int n_insets) {
 std::string window_composition_note(const Context& c, const RasterWindow& w,
                                     const InsetWindowStats* stats) {
     const int G = c.d.n_genes();
-    std::vector<double> gw(G, 0.0), gg(G, 0.0);
-    for (int gi : c.d.gene) if (gi >= 1 && gi <= G) gg[gi - 1] += 1;
+    std::vector<double> gw(G, 0.0), gg = c.gene_total;
     std::int64_t n_noise = 0;
     std::vector<std::int64_t> cl_cnt(static_cast<std::size_t>(c.n_clusters) + 1, 0);
     std::int64_t nw = 0;
@@ -476,7 +481,6 @@ void load_stains(Context& c) {
 // ---------------------------------------------------------------------------
 
 MapRaster build_map_raster(const Context& c) {
-    constexpr double kPi = 3.14159265358979323846;
     MapRaster m;
     const int n = c.d.n_molecules();
     const double min_n = std::max(1, c.in.min_molecules_per_cell);
@@ -489,7 +493,7 @@ MapRaster build_map_raster(const Context& c) {
         m.h_mol_source = "the cell scale (radius) of the run";
     } else {
         const double mm = std::max(3, c.in.min_molecules_per_cell > 0 ? c.in.min_molecules_per_cell : 30);
-        h = std::sqrt(mm / (kPi * std::max(1e-9, c.tissue_density)));
+        h = std::sqrt(mm / (M_PI * std::max(1e-9, c.tissue_density)));
         m.h_mol_source = "the radius of a disc holding min_molecules_per_cell molecules at the median tissue density";
     }
     h = std::clamp(h, 0.5, 100.0);
@@ -507,7 +511,7 @@ MapRaster build_map_raster(const Context& c) {
         // Without cells (preview): one cell diameter.
         if (m.n_cells == 0 || !(tissue_area > 0)) return 2.0 * h;
         const double lambda = m.n_cells / tissue_area;
-        return std::max(h, std::sqrt(kTargetCellNeff / (4.0 * kPi * lambda)));
+        return std::max(h, std::sqrt(kTargetCellNeff / (4.0 * M_PI * lambda)));
     };
 
     // Raster: the bounding box plus 3 bandwidths, so that no kernel mass
@@ -557,6 +561,146 @@ MapRaster build_map_raster(const Context& c) {
     if (m.n_cells > 0) m.cell_lambda = m.n_cells / std::max(1e-9, m.tissue_area);
     m.h_cell = cell_h(m.tissue_area);
     return m;
+}
+
+// Prior-label statistics. `agree` and `labelled` (both optional) receive the
+// per-molecule agreement (1/0) and the prior-labelled mask: the only users of
+// the per-molecule result, so no separate n-sized vector is kept.
+PriorStats prior_stats(const Context& c, std::vector<float>* agree, std::vector<uint8_t>* labelled) {
+    PriorStats ps;
+    const auto& pr = c.d.prior_segmentation;
+    const int n = c.d.n_molecules();
+    if (static_cast<int>(pr.size()) != n || !c.has_assignment) return ps;
+    const auto& a = *c.in.assignment;
+    std::unordered_map<long long, int> pair_cnt;
+    std::unordered_map<int, int> prior_total, cell_total;
+    int max_prior = 0;
+    for (int i = 0; i < n; ++i) {
+        if (pr[i] <= 0) continue;
+        max_prior = std::max(max_prior, pr[i]);
+        prior_total[pr[i]]++;
+        if (a[i] > 0) {
+            pair_cnt[(static_cast<long long>(pr[i]) << 32) | static_cast<unsigned>(a[i])]++;
+            cell_total[a[i]]++;
+        }
+    }
+    if (prior_total.empty()) return ps;
+    ps.present = true;
+    // Prior labels are dense 1..max, so a vector is cheaper than a map here.
+    std::vector<std::pair<int, int>> main_cell(static_cast<size_t>(max_prior) + 1, {0, 0});  // prior -> (cell, count)
+    std::unordered_map<int, int> prior_parts, cell_parts;
+    for (const auto& [key, k] : pair_cnt) {
+        const int p = static_cast<int>(key >> 32), cell = static_cast<int>(key & 0xffffffff);
+        auto& m = main_cell[static_cast<size_t>(p)];
+        if (k > m.second || (k == m.second && cell < m.first)) m = {cell, k};
+        if (k >= 0.2 * prior_total[p]) prior_parts[p]++;
+        if (k >= 0.2 * cell_total[cell]) cell_parts[cell]++;
+    }
+    ps.n_prior = static_cast<int>(prior_total.size());
+    for (const auto& [p, k] : prior_parts) ps.n_split += k >= 2;
+    for (const auto& [cell, k] : cell_parts) ps.n_merged_cells += k >= 2;
+    if (agree) agree->assign(n, 0.0f);
+    if (labelled) labelled->assign(n, 0);
+    double s = 0;
+    int m = 0;
+    for (int i = 0; i < n; ++i) {
+        if (pr[i] <= 0) continue;
+        const auto& mc = main_cell[static_cast<size_t>(pr[i])];
+        const bool ok = a[i] > 0 && a[i] == mc.first;
+        if (labelled) (*labelled)[i] = 1;
+        if (agree) (*agree)[i] = ok ? 1.0f : 0.0f;
+        s += ok;
+        ++m;
+    }
+    ps.agreement = m > 0 ? s / m : NAN;
+    return ps;
+}
+
+// One pass per molecule base fills the molecule map rasters of both reports
+// (REPORT-2/REPORT-3): the "all molecules" pass carries the noise, confidence
+// and mean-z channels, the "assigned" pass the assignment confidence and the
+// K cluster shares, and the "prior" pass the prior agreement.
+void build_molecule_maps(Context& c) {
+    const MoleculeData& d = c.d;
+    const MapRaster& mr = *c.mr;
+    const int n = d.n_molecules();
+    if (n == 0) return;
+    {
+        std::vector<std::vector<float>> weights;
+        if (c.has_assignment) {
+            const auto& a = *c.in.assignment;
+            weights.emplace_back(n);
+            for (int i = 0; i < n; ++i) weights.back()[i] = a[i] == 0 ? 1.0f : 0.0f;
+            c.maps.ch_noise = static_cast<int>(weights.size()) - 1;
+        }
+        weights.emplace_back(n);
+        for (int i = 0; i < n; ++i) weights.back()[i] = static_cast<float>(d.confidence[i]);
+        c.maps.ch_confidence = static_cast<int>(weights.size()) - 1;
+        if (d.is_3d()) {
+            weights.emplace_back(n);
+            for (int i = 0; i < n; ++i) weights.back()[i] = static_cast<float>(d.z[i]);
+            c.maps.ch_z = static_cast<int>(weights.size()) - 1;
+        }
+        std::vector<const std::vector<float>*> channels;
+        for (const auto& w : weights) channels.push_back(&w);
+        SplatCounts counts;
+        splat_rasters(mr.win, d.x, d.y, channels, nullptr, 0, true, nullptr, counts);
+        BlurredCounts b = blur_splats(mr.win, std::move(counts), mr.h_mol, false);
+        channels_to_ratio(b.channels, b.total);
+        c.maps.all = std::move(b.channels);
+    }
+    if (!c.has_assignment) return;
+    const auto& a = *c.in.assignment;
+    {
+        std::vector<uint8_t> assigned(n);
+        for (int i = 0; i < n; ++i) assigned[i] = a[i] > 0;
+        std::vector<std::vector<float>> weights;
+        const std::vector<double>* ac = c.in.assignment_confidence;
+        if (ac && static_cast<int>(ac->size()) == n) {
+            weights.emplace_back(n);
+            for (int i = 0; i < n; ++i) weights.back()[i] = static_cast<float>((*ac)[i]);
+            c.maps.ch_assign_conf = static_cast<int>(weights.size()) - 1;
+        }
+        std::vector<int> labels;
+        const std::vector<int>* label_ptr = nullptr;
+        const int n_labels = c.has_clusters ? c.n_clusters : 0;
+        if (n_labels > 0) {
+            const auto& k_of = *c.in.molecule_clusters;
+            labels.resize(n);
+            for (int i = 0; i < n; ++i) labels[i] = k_of[i] - 1;  // < 0: no cluster
+            label_ptr = &labels;
+            c.maps.ch_cluster0 = static_cast<int>(weights.size());
+        }
+        std::vector<const std::vector<float>*> channels;
+        for (const auto& w : weights) channels.push_back(&w);
+        SplatCounts counts;
+        splat_rasters(mr.win, d.x, d.y, channels, label_ptr, n_labels, true, &assigned, counts);
+        BlurredCounts b = blur_splats(mr.win, std::move(counts), mr.h_mol, true);
+        channels_to_ratio(b.channels, b.total);
+        if (c.molecule_weight != 1.0) {
+            for (float& v : b.n_eff) v = static_cast<float>(v * c.molecule_weight);
+        }
+        c.maps.assigned = std::move(b.channels);
+        c.maps.assigned_n_eff = std::move(b.n_eff);
+    }
+    {
+        std::vector<float> agree;
+        std::vector<uint8_t> labelled;
+        const PriorStats ps = prior_stats(c, &agree, &labelled);
+        if (ps.present) {
+            SplatCounts counts;
+            splat_rasters(mr.win, d.x, d.y, {&agree}, nullptr, 0, true, &labelled, counts);
+            BlurredCounts b = blur_splats(mr.win, std::move(counts), mr.h_mol, true);
+            channels_to_ratio(b.channels, b.total);
+            if (c.molecule_weight != 1.0) {
+                for (float& v : b.n_eff) v = static_cast<float>(v * c.molecule_weight);
+            }
+            c.maps.prior = std::move(b.channels);
+            c.maps.prior_n_eff = std::move(b.n_eff);
+            c.maps.ch_agree = 0;
+        }
+        c.maps.prior_stats = ps;
+    }
 }
 
 SupportLayer make_support_layer(const std::string& key, const std::string& label,
@@ -636,6 +780,7 @@ ReportOutputs generate_reports(const ReportInputs& inputs, bool with_segmentatio
     report::Context c(inputs);
     const report::MapRaster mr = report::build_map_raster(c);
     c.mr = &mr;
+    report::build_molecule_maps(c);
 
     auto insets = report::plan_dataset_insets(c, inputs.settings.n_dataset_insets);
     report::QcPlan plan;

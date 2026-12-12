@@ -51,7 +51,8 @@ OutputPaths get_output_paths(const std::string& base_path,
 
 /// Save segmented molecule table to CSV.
 /// Optional columns: ncv_color (hex strings), assignment_confidence (0..1),
-/// cluster (1-based integer cluster ID).
+/// cluster (1-based integer cluster ID), transcript_id and prior_segmentation
+/// (the source transcript IDs and prior labels, when the input has them).
 void save_segmented_df(const MoleculeData& data,
                        const std::vector<int>& assignment,
                        const std::vector<std::string>& gene_names,
@@ -127,7 +128,6 @@ void save_matrix_to_loom(const Eigen::SparseMatrix<float>& matrix,
 template<class StorageIndex>
 using LoomLayersT = std::vector<
     std::pair<std::string, const Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>*>>;
-using LoomLayers = LoomLayersT<int>;
 
 /// One row of a count matrix from a streaming source: a 1-based cell id, genes
 /// ascending, 0-based. The streaming writers below take rows in increasing
@@ -199,10 +199,6 @@ void save_matrix_to_10x_h5(
 /// Input matrix is n_cells x n_genes, matching the other count-matrix writers.
 template<class StorageIndex>
 void save_matrix_to_tsv(const Eigen::SparseMatrix<double, Eigen::RowMajor, StorageIndex>& matrix,
-                        const std::vector<std::string>& gene_names,
-                        const std::vector<std::string>& cell_names,
-                        const std::string& path);
-void save_matrix_to_tsv(const Eigen::SparseMatrix<double>& matrix,
                         const std::vector<std::string>& gene_names,
                         const std::vector<std::string>& cell_names,
                         const std::string& path);
