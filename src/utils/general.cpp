@@ -105,7 +105,7 @@ std::vector<double> count_array_weighted(const std::vector<int>& values,
 
 template<class IdxT>
 std::vector<std::vector<IdxT>> split_ids(const std::vector<int>& factor,
-                                         int max_factor, bool drop_zero) {
+                                         int max_factor, [[maybe_unused]] bool drop_zero) {
     if (factor.empty()) return {};
 
     if (max_factor <= 0) {
@@ -116,7 +116,6 @@ std::vector<std::vector<IdxT>> split_ids(const std::vector<int>& factor,
     // First pass: count elements per group (per group, not per molecule)
     std::vector<std::int64_t> counts(static_cast<std::size_t>(max_factor), 0);
     for (int f : factor) {
-        if (f == 0 && drop_zero) continue;
         if (f > 0 && f <= max_factor) {
             counts[static_cast<std::size_t>(f - 1)]++;
         }
@@ -134,7 +133,6 @@ std::vector<std::vector<IdxT>> split_ids(const std::vector<int>& factor,
     const std::int64_t n = static_cast<std::int64_t>(factor.size());
     for (std::int64_t i = 0; i < n; ++i) {
         int f = factor[static_cast<std::size_t>(i)];
-        if (f == 0 && drop_zero) continue;
         if (f > 0 && f <= max_factor) {
             result[static_cast<std::size_t>(f - 1)].push_back(static_cast<IdxT>(i));
         }

@@ -73,8 +73,8 @@ build tools and Arrow/Parquet are available, otherwise conda).
 ??? note "Using system packages"
 
     A source build needs a C++17 compiler, CMake ≥ 3.20, a build tool, Eigen ≥
-    3.3, spdlog, CGAL, Arrow/Parquet, HDF5, nlohmann_json, libtiff, OpenJPEG
-    and zlib.
+    3.3, spdlog, CGAL, Arrow/Parquet, HDF5, nlohmann_json, libtiff, OpenJPEG,
+    c-blosc2 and zlib.
     CMake fetches the header-only UMAP dependencies automatically.
 
     On Ubuntu 24.04, first enable the Apache Arrow apt repository:

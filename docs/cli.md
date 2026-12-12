@@ -20,6 +20,7 @@ Xenium `experiment.xenium` manifest, or one platform flag instead. See
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--xenium` | — | Xenium output bundle (directory with `experiment.xenium`, or its transcript file): columns, `qv >= 20`, control filters, `-m 50`, prior `:cell_id`. Replaces the coordinates argument; for `run` the only positional argument is then the prior (`none`: no prior). |
+| `--atera` | — | 10x Atera bundle directory, `experiment.spatial` manifest or `transcripts.zarr.zip`: native Zarr input, control filtering and packed `cell_id` prior. Replaces the coordinates argument; for `run` the only positional argument is then the prior (`none`: no prior). |
 | `--cosmx` | — | CosMx flat-file directory or `*_tx_file.csv[.gz]`: columns, pixel size, control filters, prior `:cell_ID` per FOV. |
 | `--merscope` | — | MERSCOPE region directory or `detected_transcripts.csv`: columns, `Blank-*` filter, prior `:cell_id`. |
 

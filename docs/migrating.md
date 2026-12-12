@@ -38,7 +38,7 @@ Start with [Cell segmentation](run.md) for a working command.
   `--no-ncv-estimation` → `--ncv-method no`, `-i` → `--iters` and `-n` →
   `--n-clusters`. Dotted `--config.*` overrides point at the flat flags.
 - `run -o` takes a **directory**; a value ending in `.csv`/`.json`/`.tsv`/
-  `.loom`/`.html` gets a warning, since the run writes several files.
+  `.txt`/`.loom`/`.html` gets a warning, since the run writes several files.
 - TIFF masks and `:column_name` priors remain supported; MATLAB `.mat` masks
   are not. CSV / Parquet [boundary tables](priors.md) are also accepted.
 - Compartment options (`--nuclei-genes` / `--cyto-genes`) are not implemented
