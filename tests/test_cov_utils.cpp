@@ -414,8 +414,9 @@ TEST(Cov1Utils_Options, LoadConfigDataSectionAndTypedValues) {
     EXPECT_DOUBLE_EQ(opts.segmentation.scale, 25.0);
     EXPECT_EQ(opts.segmentation.scale_std, "10%");
     EXPECT_EQ(opts.segmentation.cluster_method, baysor::ClusterMethod::Louvain);
-    // n_clusters unset -> method-specific default.
-    EXPECT_EQ(opts.segmentation.n_clusters, 10);
+    // n_clusters is filled with the method's default after the CLI method is
+    // known (main.cpp), not by load_config (CLI-3).
+    EXPECT_EQ(opts.segmentation.n_clusters, 0);
     // Backward-compatible keys from [segmentation]: the value maps onto
     // estimate_scale_from_prior, which the [prior] section below then
     // overwrites to false.

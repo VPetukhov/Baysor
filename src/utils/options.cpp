@@ -686,9 +686,6 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
         opts.prior.unassigned_label = toml_get(
             sec, "unassigned_prior_label", opts.prior.unassigned_label);
     }
-    if (opts.segmentation.n_clusters <= 0) {
-        opts.segmentation.n_clusters = default_cluster_count(opts.segmentation.cluster_method);
-    }
 
     // [prior]
     if (doc.count("prior")) {
