@@ -989,9 +989,14 @@ TEST(StainImage, ErrorsAndContrast) {
     std::vector<float> v;
     for (int i = 0; i <= 1000; ++i) v.push_back(static_cast<float>(i));
     v.push_back(0.0f);  // zeros (outside the image) are ignored
+    // The report's quantile rule interpolates between the neighbouring order
+    // statistics; a floor index would give exactly 100 and 900 here.
     const auto c = baysor::estimate_stain_contrast(v, 0.1, 0.9);
-    EXPECT_NEAR(c.lo, 100.9, 1.0);
-    EXPECT_NEAR(c.hi, 900.1, 1.0);
+    EXPECT_NEAR(c.lo, 100.9, 1e-6);
+    EXPECT_NEAR(c.hi, 900.1, 1e-6);
+    const auto interp = baysor::estimate_stain_contrast({1.0f, 2.0f, 3.0f, 4.0f}, 0.5, 0.75);
+    EXPECT_NEAR(interp.lo, 2.5, 1e-9);
+    EXPECT_NEAR(interp.hi, 3.25, 1e-9);
     const auto flat = baysor::estimate_stain_contrast({5.0f, 5.0f});
     EXPECT_GT(flat.hi, flat.lo);
     const auto empty = baysor::estimate_stain_contrast({});

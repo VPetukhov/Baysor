@@ -1,6 +1,7 @@
 #include "baysor/reporting/stain_image.h"
 
 #include "baysor/utils/general.h"
+#include "baysor/reporting/report_raster.h"
 #include "baysor/utils/jpeg2000.h"
 
 #include <tiffio.h>
@@ -378,17 +379,16 @@ std::vector<std::vector<float>> read_stain_windows(const StainImageSpec& spec,
 }
 
 StainContrast estimate_stain_contrast(const std::vector<float>& values, double lo_q, double hi_q) {
-    std::vector<float> v;
+    std::vector<double> v;
     const size_t step = std::max<size_t>(1, values.size() / 2000000);
     for (size_t i = 0; i < values.size(); i += step) {
         if (values[i] > 0.0f) v.push_back(values[i]);
     }
     StainContrast c;
     if (v.empty()) return c;
-    std::sort(v.begin(), v.end());
-    auto q = [&](double p) { return static_cast<double>(v[static_cast<size_t>(std::clamp(p, 0.0, 1.0) * (v.size() - 1))]); };
-    c.lo = q(lo_q);
-    c.hi = q(hi_q);
+    // The report's one quantile rule (report_raster.h), not a floor index.
+    c.lo = finite_quantile(v, lo_q);
+    c.hi = finite_quantile(v, hi_q);
     if (!(c.hi > c.lo)) c.hi = c.lo + 1.0;
     return c;
 }

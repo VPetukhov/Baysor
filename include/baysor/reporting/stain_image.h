@@ -58,8 +58,8 @@ std::vector<std::vector<float>> read_stain_windows(const StainImageSpec& spec,
                                                    const std::vector<RasterWindow>& windows,
                                                    StainImageInfo* info = nullptr);
 
-/// Display range of a stain: values at the lo_q and hi_q quantiles of the
-/// positive values.
+/// Display range of a stain: the lo_q and hi_q quantiles of the positive
+/// values (the report's quantile rule, finite_quantile).
 struct StainContrast {
     double lo = 0.0;
     double hi = 1.0;
