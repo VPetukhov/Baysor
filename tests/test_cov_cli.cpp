@@ -239,21 +239,20 @@ TEST(Cov5Cli, ThreadCountFromOmpNumThreads) {
     TempDir tmp("threads");
     const std::string out = " -o '" + (tmp.path / "seg").string() + "' ";
     const struct { const char* env; const char* args; const char* expected; } cases[] = {
-        {"3", "", "Using 3 threads"},
-        {"3", "-t 2 ", "Using 2 threads"},  // --threads wins
-        {"5,2", "", "Using 5 threads"},     // first entry of an OpenMP list
+        {"OMP_NUM_THREADS=3", "", "Using 3 threads"},
+        {"OMP_NUM_THREADS=3", "-t 2 ", "Using 2 threads"},  // --threads wins
+        {"OMP_NUM_THREADS=5,2", "", "Using 5 threads"},     // first entry of an OpenMP list
     };
     for (const auto& c : cases) {
-        setenv("OMP_NUM_THREADS", c.env, 1);
         const auto r = run_cli(tmp, std::string("run ") + c.args + "-s 5" + out + "'" +
-                                        (tmp.path / "missing.csv").string() + "'");
+                                        (tmp.path / "missing.csv").string() + "'", c.env);
         EXPECT_NE(r.out.find(c.expected), std::string::npos) << c.env << " " << c.args << r.out;
     }
-    setenv("OMP_NUM_THREADS", "bogus", 1);  // ignored: falls back to the core count
-    const auto r = run_cli(tmp, "run -s 5" + out + "'" + (tmp.path / "missing.csv").string() + "'");
+    // An unusable value is ignored: the run falls back to the core count.
+    const auto r = run_cli(tmp, "run -s 5" + out + "'" + (tmp.path / "missing.csv").string() + "'",
+                           "OMP_NUM_THREADS=bogus");
     EXPECT_NE(r.out.find("Using " + std::to_string(baysor::default_thread_count()) + " threads"),
               std::string::npos) << r.out;
-    unsetenv("OMP_NUM_THREADS");
 }
 
 // `-c FILE`, `-cFILE` and `--config=FILE` all load the config: its thread

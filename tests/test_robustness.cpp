@@ -222,11 +222,9 @@ TEST(RobustnessCli, FileLikeOutputDirectoryWarns) {
 TEST(RobustnessCli, JuliaNumThreadsWarnsWhenUnused) {
     TempDir tmp("robust_julia_threads");
     const std::string csv = tmp.write("m.csv", clumped_csv(20));
-    unsetenv("OMP_NUM_THREADS");
-    setenv("JULIA_NUM_THREADS", "4", 1);
     const auto r = run_cli(tmp, "run '" + csv + "' -m 5 -s 2.5 --iters 5 --skip-ncv-color "
-                                  "-o '" + (tmp.path / "seg").string() + "'");
-    unsetenv("JULIA_NUM_THREADS");
+                                  "-o '" + (tmp.path / "seg").string() + "'",
+                           "-u OMP_NUM_THREADS JULIA_NUM_THREADS=4");
     EXPECT_NE((r.out + r.err).find("JULIA_NUM_THREADS is set"), std::string::npos) << r.out << r.err;
     EXPECT_NE(read_text_file(tmp.path / "seg" / "segmentation_log.log").find(
                   "JULIA_NUM_THREADS is set"), std::string::npos);

@@ -209,11 +209,14 @@ inline std::string write_text(const TempDir& tmp, const std::string& name,
 }
 
 /// Run the `baysor` binary (BAYSOR_CLI_PATH) with `args` in a POSIX shell,
-/// capturing stdout/stderr into `tmp` and the exit code.
-inline CliResult run_cli(const TempDir& tmp, const std::string& args) {
+/// `env` inserted before the binary (e.g. "OMP_NUM_THREADS=3" or
+/// "-u OMP_NUM_THREADS JULIA_NUM_THREADS=4"), capturing stdout/stderr into
+/// `tmp` and the exit code.
+inline CliResult run_cli(const TempDir& tmp, const std::string& args,
+                         const std::string& env = "") {
     const fs::path out_p = tmp.path / "stdout.txt";
     const fs::path err_p = tmp.path / "stderr.txt";
-    const std::string cmd = "'" + std::string(BAYSOR_CLI_PATH) + "' " + args +
+    const std::string cmd = "env " + env + " '" + std::string(BAYSOR_CLI_PATH) + "' " + args +
                             " > '" + out_p.string() + "' 2> '" +
                             err_p.string() + "'";
     const int status = std::system(cmd.c_str());
