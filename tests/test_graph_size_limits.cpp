@@ -13,6 +13,11 @@
 #include <type_traits>
 #include <utility>
 
+static_assert(std::is_same<decltype(baysor::AdjList<>::indptr)::value_type, std::int64_t>::value,
+              "CSR offsets must be 64-bit");
+static_assert(std::is_same<decltype(std::declval<baysor::AdjList<>>().nnz()), std::int64_t>::value,
+              "nnz must be 64-bit");
+
 TEST(SizeLimits, CsrDirectedEdgeCountIs64Bit) {
     // 1.5 billion undirected edges: 3 billion directed edges, above INT_MAX.
     EXPECT_EQ(baysor::csr_directed_edges(1500000000LL), 3000000000LL);
@@ -31,11 +36,3 @@ TEST(SizeLimits, AdjListRejectsVerticesAboveMoleculeIdLimit) {
         std::length_error);
 }
 
-TEST(SizeLimits, AdjListOffsetsAndNnzAre64Bit) {
-    static_assert(std::is_same<decltype(baysor::AdjList<>::indptr)::value_type,
-                               std::int64_t>::value,
-                  "CSR offsets must be 64-bit");
-    static_assert(std::is_same<decltype(std::declval<baysor::AdjList<>>().nnz()),
-                               std::int64_t>::value,
-                  "nnz must be 64-bit");
-}

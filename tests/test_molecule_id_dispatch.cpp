@@ -191,17 +191,15 @@ TEST(MoleculeIdDispatch, BmmMatchesNarrow) {
     EXPECT_EQ(narrow_result.cell_lifespan, wide_result.cell_lifespan);
 }
 
-TEST(MoleculeIdDispatch, IdsByComponentAndWorkspaceAreTyped) {
-    // The per-cell grouping and the per-molecule scratch of the loop store
-    // molecule IDs: their element type must follow the molecule-ID type.
-    static_assert(sizeof(decltype(baysor::IdsByComponent<NarrowMoleculeIndex>::ids)::value_type) == 4,
-                  "narrow grouping must stay 32-bit");
-    static_assert(sizeof(decltype(baysor::IdsByComponent<WideMoleculeIndex>::ids)::value_type) == 8,
-                  "wide grouping must be 64-bit");
-    static_assert(std::is_same_v<decltype(baysor::BmmData<2, NarrowMoleculeIndex>::assignment_history),
-                                 decltype(baysor::BmmData<2, WideMoleculeIndex>::assignment_history)>,
-                  "the assignment history (vote table) stores no molecule IDs");
-}
+// The per-cell grouping and the per-molecule scratch of the loop store
+// molecule IDs: their element type must follow the molecule-ID type.
+static_assert(sizeof(decltype(baysor::IdsByComponent<NarrowMoleculeIndex>::ids)::value_type) == 4,
+              "narrow grouping must stay 32-bit");
+static_assert(sizeof(decltype(baysor::IdsByComponent<WideMoleculeIndex>::ids)::value_type) == 8,
+              "wide grouping must be 64-bit");
+static_assert(std::is_same_v<decltype(baysor::BmmData<2, NarrowMoleculeIndex>::assignment_history),
+                             decltype(baysor::BmmData<2, WideMoleculeIndex>::assignment_history)>,
+              "the assignment history (vote table) stores no molecule IDs");
 
 // ============================================================================
 // Size arithmetic above 2^31 (nothing is allocated)
@@ -230,13 +228,12 @@ TEST(MoleculeIdDispatch, CsrAndSparseSizesAboveInt32) {
               2 * (baysor::kMaxNarrowMolecules + 1));
 }
 
+static_assert(std::is_same<baysor::CountMatrix::StorageIndex, std::int64_t>::value,
+              "the count matrix must use 64-bit sparse indices");
+
 TEST(MoleculeIdDispatch, CountMatrixUsesSixtyFourBitIndices) {
     // The count matrices of `run` are CountMatrix: 64-bit sparse indices, so
     // the number of non-zeros is memory-bound, not 2^31-bound.
-    static_assert(sizeof(baysor::CountMatrix::StorageIndex) == 8,
-                  "the count matrix must use 64-bit sparse indices");
-    static_assert(std::is_same<baysor::CountMatrix::StorageIndex, std::int64_t>::value,
-                  "StorageIndex must be int64");
     baysor::CountMatrix m(2, 3);
     m.insert(0, 0) = 1.0f;
     m.insert(1, 2) = 2.0f;
