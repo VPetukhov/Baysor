@@ -1,10 +1,7 @@
 // Per-cell statistics of the `run` output stage (cell_molecule_sums,
-// cell_cluster_modes): the molecule loops are templated on the run's
-// molecule-ID type. An `int` loop variable truncated the IDs above 2^31
-// molecules and indexed the per-molecule arrays out of bounds, which no test
-// with a real 2^31-molecule input can reproduce here (the host has 60 GB);
-// these tests check that both instantiations agree and that the wide one is
-// linked.
+// cell_cluster_modes). The molecule loops are templated on the molecule-ID
+// type; a 2^31-molecule input cannot be built here, so the tests check that
+// the narrow and the wide instantiation agree.
 
 #include <gtest/gtest.h>
 
@@ -39,7 +36,7 @@ baysor::MoleculeData make_data(int n) {
 
 TEST(CellStats, WideIdsMatchNarrow) {
     const auto data = make_data(20);
-    const std::vector<int> ids = {19, 0, 7, 7 + 1, 3, 12};   // duplicates are allowed
+    const std::vector<int> ids = {19, 0, 7, 7 + 1, 3, 12};   // unordered ids
     std::vector<std::int32_t> ids32(ids.begin(), ids.end());
     std::vector<std::int64_t> ids64(ids.begin(), ids.end());
     const std::vector<double> assignment_confidence = [] {

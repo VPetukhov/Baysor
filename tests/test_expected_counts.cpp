@@ -42,11 +42,7 @@ float total(const std::vector<std::pair<int, float>>& w) {
     return s;
 }
 
-struct PoolSizeGuard {
-    explicit PoolSizeGuard(int n) { baysor::set_thread_pool_size(n); }
-    ~PoolSizeGuard() { baysor::set_thread_pool_size(old); }
-    int old = baysor::thread_pool_size();
-};
+using baysor_test::PoolSizeGuard;
 
 // Three overlapping blobs, two genes, chain edges across blob borders and
 // partial noise confidence, so that molecules have several candidates.
@@ -100,7 +96,9 @@ void run_bmm(baysor::BmmData<2>& data) {
 TEST(ExpectedCounts, SlotsAccumulateFillAndEvictTheSmallest) {
     ExpectedCountsAccumulator acc;
     acc.reset(2);
-    EXPECT_EQ(acc.memory_bytes(), 2u * (4 * 8 + 4));
+    // Per molecule: kSlots (GUID, sum) pairs and the noise sum.
+    EXPECT_EQ(acc.memory_bytes(),
+              2u * (ExpectedCountsAccumulator::kSlots * (sizeof(std::int32_t) + sizeof(float)) + sizeof(float)));
     acc.add_component(0, 11, 0.5f);
     acc.add_component(0, 11, 0.25f);          // same GUID: summed
     acc.add_component(0, 12, 0.1f);
@@ -220,46 +218,44 @@ TEST(ExpectedCounts, MatrixSumsCellWeightsPerGeneAndSkipsNoise) {
 
 TEST(ExpectedCounts, BmmAccumulationDoesNotChangeTheSegmentation) {
     PoolSizeGuard guard(3);
-    {
-        auto plain = make_overlapping_blobs(400);
-        run_bmm(plain);
+    auto plain = make_overlapping_blobs(400);
+    run_bmm(plain);
 
-        auto with = make_overlapping_blobs(400);
-        ExpectedCountsAccumulator acc;
-        with.expected_counts = &acc;
-        run_bmm(with);
+    auto with = make_overlapping_blobs(400);
+    ExpectedCountsAccumulator acc;
+    with.expected_counts = &acc;
+    run_bmm(with);
 
-        EXPECT_EQ(with.assignment, plain.assignment);
-        EXPECT_EQ(with.assignment_confidence, plain.assignment_confidence);
-        EXPECT_FALSE(with.expected_counts_active);
-        ASSERT_EQ(acc.size(), with.n_molecules());
-        // Every window iteration adds one normalised vector per molecule:
-        // the sums are the window length (4 iterations; nothing is evicted
-        // with <= 3 candidates).
-        bool split = false;
-        for (int i = 0; i < acc.size(); ++i) {
-            double s = acc.noise_sum(i);
-            int n_slots = 0;
-            for (int k = 0; k < ExpectedCountsAccumulator::kSlots; ++k) {
-                s += acc.slot_sum(i, k);
-                n_slots += acc.slot_guid(i, k) != 0;
-            }
-            EXPECT_NEAR(s, 4.0, 1e-4);
-            split |= n_slots > 1;
+    EXPECT_EQ(with.assignment, plain.assignment);
+    EXPECT_EQ(with.assignment_confidence, plain.assignment_confidence);
+    EXPECT_FALSE(with.expected_counts_active);
+    ASSERT_EQ(acc.size(), with.n_molecules());
+    // Every window iteration adds one normalised vector per molecule:
+    // the sums are the window length (4 iterations; nothing is evicted
+    // with <= 3 candidates).
+    bool split = false;
+    for (int i = 0; i < acc.size(); ++i) {
+        double s = acc.noise_sum(i);
+        int n_slots = 0;
+        for (int k = 0; k < ExpectedCountsAccumulator::kSlots; ++k) {
+            s += acc.slot_sum(i, k);
+            n_slots += acc.slot_guid(i, k) != 0;
         }
-        EXPECT_TRUE(split);
-
-        std::unordered_map<int, int> g2c;
-        for (int c = 0; c < with.n_components(); ++c) g2c[with.components[c].guid] = c + 1;
-        const auto any = baysor::expected_count_matrix(acc, g2c, with.assignment, with.composition_data,
-                                                       {}, with.n_components(), 2, ExpectedCountsParams{});
-        // Expected cell mass is close to the hard cell mass
-        int n_hard = 0;
-        for (int a : with.assignment) n_hard += a > 0;
-        const double sum = std::visit([](const auto& m) { return m.sum(); }, any);
-        EXPECT_GT(sum, 0.8 * n_hard);
-        EXPECT_LT(sum, 1.2 * n_hard);
+        EXPECT_NEAR(s, 4.0, 1e-4);
+        split |= n_slots > 1;
     }
+    EXPECT_TRUE(split);
+
+    std::unordered_map<int, int> g2c;
+    for (int c = 0; c < with.n_components(); ++c) g2c[with.components[c].guid] = c + 1;
+    const auto any = baysor::expected_count_matrix(acc, g2c, with.assignment, with.composition_data,
+                                                   {}, with.n_components(), 2, ExpectedCountsParams{});
+    // Expected cell mass is close to the hard cell mass
+    int n_hard = 0;
+    for (int a : with.assignment) n_hard += a > 0;
+    const double sum = std::visit([](const auto& m) { return m.sum(); }, any);
+    EXPECT_GT(sum, 0.8 * n_hard);
+    EXPECT_LT(sum, 1.2 * n_hard);
 }
 
 TEST(ExpectedCounts, LoomLayerAndFloat10xH5) {

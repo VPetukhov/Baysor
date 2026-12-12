@@ -1,6 +1,6 @@
-// Compact molecule graph: the builder from the
-// sorted edge list, both count widths, the fallbacks, every reader on both
-// forms, and the memory ratio against the plain list.
+// Compact molecule graph: the builder from the sorted edge list, both count
+// widths, the fallbacks, every reader on both forms, and the memory ratio
+// against the plain list.
 
 #include <gtest/gtest.h>
 
@@ -31,6 +31,7 @@
 #include "baysor/reporting/gene_structure.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
+#include "test_compare_helpers.h"
 #include "test_cov_helpers.h"
 
 namespace {
@@ -43,9 +44,9 @@ using baysor::WideMoleculeIndex;
 
 using Edges = std::vector<std::pair<std::int64_t, std::int64_t>>;
 
-bool same_double(double a, double b) {
-    return std::memcmp(&a, &b, sizeof(double)) == 0;
-}
+using baysor_test::expect_same_adj;
+using baysor_test::expect_same_clustering;
+using baysor_test::same_bits;
 
 template<class IdxT>
 AdjList<IdxT> plain_from(const Edges& edges, const std::vector<double>& weights,
@@ -81,24 +82,6 @@ MoleculeGraph<IdxT> graph_from(const Edges& edges, const std::vector<double>& we
         weight_of, static_cast<std::int64_t>(edges.size()), n);
 }
 
-void expect_same_rows(const AdjList<NarrowMoleculeIndex>& a,
-                      const AdjList<NarrowMoleculeIndex>& b) {
-    ASSERT_EQ(a.indptr, b.indptr);
-    ASSERT_EQ(a.indices, b.indices);
-    ASSERT_EQ(a.weights.size(), b.weights.size());
-    for (std::size_t i = 0; i < a.weights.size(); ++i)
-        ASSERT_TRUE(same_double(a.weights[i], b.weights[i])) << "entry " << i;
-}
-
-void expect_same_rows(const AdjList<WideMoleculeIndex>& a,
-                      const AdjList<WideMoleculeIndex>& b) {
-    ASSERT_EQ(a.indptr, b.indptr);
-    ASSERT_EQ(a.indices, b.indices);
-    ASSERT_EQ(a.weights.size(), b.weights.size());
-    for (std::size_t i = 0; i < a.weights.size(); ++i)
-        ASSERT_TRUE(same_double(a.weights[i], b.weights[i])) << "entry " << i;
-}
-
 template<class IdxT>
 void check_round_trip(const Edges& edges, const std::vector<double>& weights,
                       std::int64_t n, bool expect_compact, bool force_wide = false) {
@@ -106,7 +89,7 @@ void check_round_trip(const Edges& edges, const std::vector<double>& weights,
     const auto graph = graph_from<IdxT>(edges, weights, n, force_wide);
     EXPECT_EQ(graph.is_compact(), expect_compact);
     const auto back = graph.to_adj_list();
-    expect_same_rows(plain, back);
+    expect_same_adj(plain, back);
 
     EXPECT_EQ(graph.n_molecules(), plain.n_molecules());
     EXPECT_EQ(graph.nnz(), plain.nnz());
@@ -131,10 +114,10 @@ void check_round_trip(const Edges& edges, const std::vector<double>& weights,
         ASSERT_EQ(row_run.size(), static_cast<std::size_t>(plain.neighbor_count(i)));
         for (std::size_t k = 0; k < row_run.size(); ++k) {
             EXPECT_EQ(row_run[k].first, plain.indices[static_cast<std::size_t>(plain.indptr[i]) + k]);
-            EXPECT_TRUE(same_double(row_run[k].second,
+            EXPECT_TRUE(same_bits(row_run[k].second,
                                     plain.weights[static_cast<std::size_t>(plain.indptr[i]) + k]));
             EXPECT_EQ(row_random[k].first, row_run[k].first);
-            EXPECT_TRUE(same_double(row_random[k].second, row_run[k].second));
+            EXPECT_TRUE(same_bits(row_random[k].second, row_run[k].second));
         }
 
         std::vector<IdxT> ids_run, ids_random;
@@ -193,28 +176,11 @@ SmallFixture make_small_fixture(int side = 18) {
     return f;
 }
 
-std::string clustering_digest(const baysor::ClusteringResult& r) {
-    std::uint64_t h = 1469598103934665603ull;
-    auto mix = [&h](const void* data, std::size_t n) {
-        const auto* b = static_cast<const unsigned char*>(data);
-        for (std::size_t i = 0; i < n; ++i) { h ^= b[i]; h *= 1099511628211ull; }
-    };
-    mix(r.assignment.data(), r.assignment.size() * sizeof(int));
-    mix(r.assignment_probs.data(), static_cast<std::size_t>(r.assignment_probs.size()) * sizeof(float));
-    mix(r.exprs.data(), static_cast<std::size_t>(r.exprs.size()) * sizeof(double));
-    mix(r.diffs.data(), r.diffs.size() * sizeof(double));
-    mix(r.change_fracs.data(), r.change_fracs.size() * sizeof(double));
-    mix(r.above_tol_fracs.data(), r.above_tol_fracs.size() * sizeof(double));
-    char buf[17];
-    std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(h));
-    return buf;
-}
-
 void expect_same_matrix(const Eigen::MatrixXd& a, const Eigen::MatrixXd& b) {
     ASSERT_EQ(a.rows(), b.rows());
     ASSERT_EQ(a.cols(), b.cols());
     for (Eigen::Index i = 0; i < a.size(); ++i)
-        ASSERT_TRUE(same_double(a.data()[i], b.data()[i])) << "element " << i;
+        ASSERT_TRUE(same_bits(a.data()[i], b.data()[i])) << "element " << i;
 }
 
 void expect_same_sparse(const Eigen::SparseMatrix<double>& a,
@@ -230,28 +196,18 @@ void expect_same_sparse(const Eigen::SparseMatrix<double>& a,
         const auto nnz = a.outerIndexPtr()[c + 1] - a.outerIndexPtr()[c];
         for (auto k = 0; k < nnz; ++k) {
             EXPECT_EQ(ia[k], ib[k]);
-            EXPECT_TRUE(same_double(va[k], vb[k]));
+            EXPECT_TRUE(same_bits(va[k], vb[k]));
         }
     }
 }
 
-std::string bmm_digest(const baysor::BmmData<2>& d) {
-    std::uint64_t h = 1469598103934665603ull;
-    auto mix = [&h](const void* data, std::size_t n) {
-        const auto* b = static_cast<const unsigned char*>(data);
-        for (std::size_t i = 0; i < n; ++i) { h ^= b[i]; h *= 1099511628211ull; }
-    };
-    mix(d.assignment.data(), d.assignment.size() * sizeof(int));
-    mix(d.assignment_confidence.data(), d.assignment_confidence.size() * sizeof(double));
-    for (const auto& m : d.n_components_trace)
-        for (const auto& kv : m) {
-            mix(&kv.first, sizeof(kv.first));
-            mix(&kv.second, sizeof(kv.second));
-        }
-    for (const auto& c : d.components) mix(&c.guid, sizeof(c.guid));
-    char buf[17];
-    std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(h));
-    return buf;
+void expect_same_bmm(const baysor::BmmData<2>& a, const baysor::BmmData<2>& b) {
+    EXPECT_EQ(a.assignment, b.assignment);
+    EXPECT_EQ(a.assignment_confidence, b.assignment_confidence);
+    EXPECT_EQ(a.n_components_trace, b.n_components_trace);
+    ASSERT_EQ(a.components.size(), b.components.size());
+    for (std::size_t i = 0; i < a.components.size(); ++i)
+        EXPECT_EQ(a.components[i].guid, b.components[i].guid) << "component " << i;
 }
 
 } // namespace
@@ -342,13 +298,13 @@ void expect_same_graph(const MoleculeGraph<IdxT>& a, const MoleculeGraph<IdxT>& 
         ASSERT_EQ(ra.size(), rb.size()) << "row " << i;
         for (std::size_t k = 0; k < ra.size(); ++k) {
             EXPECT_EQ(ra[k].first, rb[k].first) << "row " << i << " neighbour " << k;
-            EXPECT_TRUE(same_double(ra[k].second, rb[k].second))
+            EXPECT_TRUE(same_bits(ra[k].second, rb[k].second))
                 << "row " << i << " neighbour " << k;
         }
         a.advance(ca, i);
         b.advance(cb, i);
     }
-    expect_same_rows(a.to_adj_list(), b.to_adj_list());
+    expect_same_adj(a.to_adj_list(), b.to_adj_list());
 }
 
 // The compact graph's byte image (the noise fit's scratch cache skips the
@@ -508,7 +464,7 @@ TEST(MoleculeGraph, FarBackOffsetsAndLongRows) {
 }
 
 // ============================================================================
-// 3. Both count widths
+// 2. Both count widths
 // ============================================================================
 
 TEST(MoleculeGraph, BothCountWidthsGiveTheSameRows) {
@@ -526,18 +482,18 @@ TEST(MoleculeGraph, BothCountWidthsGiveTheSameRows) {
     const auto wide_graph = graph_from<NarrowMoleculeIndex>(wide_edges, wide_weights, 500);
     EXPECT_TRUE(wide_graph.is_compact());
     EXPECT_TRUE(wide_graph.wide_counts());
-    expect_same_rows(plain_from<NarrowMoleculeIndex>(wide_edges, wide_weights, 500),
+    expect_same_adj(plain_from<NarrowMoleculeIndex>(wide_edges, wide_weights, 500),
                      wide_graph.to_adj_list());
 
     const auto forced = graph_from<NarrowMoleculeIndex>(narrow_edges, weights, 500, /*force_wide=*/true);
     EXPECT_TRUE(forced.is_compact());
     EXPECT_TRUE(forced.wide_counts());
-    expect_same_rows(plain_from<NarrowMoleculeIndex>(narrow_edges, weights, 500),
+    expect_same_adj(plain_from<NarrowMoleculeIndex>(narrow_edges, weights, 500),
                      forced.to_adj_list());
 }
 
 // ============================================================================
-// 4. Builder guards
+// 3. Builder guards
 // ============================================================================
 
 TEST(MoleculeGraph, BuilderRejectsMalformedEdgeLists) {
@@ -583,7 +539,7 @@ TEST(MoleculeGraph, BuilderRejectsMalformedEdgeLists) {
 }
 
 // ============================================================================
-// 5. Fallbacks
+// 4. Fallbacks
 // ============================================================================
 
 TEST(MoleculeGraph, FallsBackToThePlainForm) {
@@ -603,26 +559,26 @@ TEST(MoleculeGraph, FallsBackToThePlainForm) {
     const std::vector<double> weights(edges.size(), 0.5);
     const auto shuffled = graph_from<NarrowMoleculeIndex>(edges, weights, n);
     EXPECT_FALSE(shuffled.is_compact());
-    expect_same_rows(plain_from<NarrowMoleculeIndex>(edges, weights, n),
+    expect_same_adj(plain_from<NarrowMoleculeIndex>(edges, weights, n),
                      shuffled.to_adj_list());
 }
 
 // ============================================================================
-// 6. Real builder path
+// 5. Real builder path
 // ============================================================================
 
 namespace {
 
 baysor::MoleculeData make_point_data(int dims, int side, bool duplicates) {
     baysor::MoleculeData d;
-    const int gene_names = 6;
+    const int n_genes = 6;
     d.gene_names = {"G0", "G1", "G2", "G3", "G4", "G5"};
     for (int y = 0; y < side; ++y) {
         for (int x = 0; x < side; ++x) {
             d.x.push_back(0.25 * x + 0.013 * ((x * 7 + y) % 5));
             d.y.push_back(0.25 * y + 0.011 * ((x + y * 3) % 7));
             if (dims == 3) d.z.push_back(0.1 * ((x * 3 + y) % 11));
-            d.gene.push_back(1 + (x + 2 * y) % gene_names);
+            d.gene.push_back(1 + (x + 2 * y) % n_genes);
         }
     }
     if (duplicates) {
@@ -631,13 +587,13 @@ baysor::MoleculeData make_point_data(int dims, int side, bool duplicates) {
             d.x.push_back(d.x[i]);
             d.y.push_back(d.y[i]);
             if (dims == 3) d.z.push_back(d.z[i]);
-            d.gene.push_back(1 + static_cast<int>((i + 2) % gene_names));
+            d.gene.push_back(1 + static_cast<int>((i + 2) % n_genes));
         }
     }
     return d;
 }
 
-template<int N, class IdxT>
+template<class IdxT>
 void check_real_builder(int dims, bool duplicates, bool filter, bool reused,
                         bool force_wide) {
     const auto data = make_point_data(dims, 14, duplicates);
@@ -663,7 +619,7 @@ void check_real_builder(int dims, bool duplicates, bool filter, bool reused,
         edges.edge_src.data(), edges.edge_dst.data(), edges.edge_dists.data(),
         recorded.min_edge_length, static_cast<std::int64_t>(edges.edge_src.size()), n);
 
-    expect_same_rows(plain, compact.to_adj_list());
+    expect_same_adj(plain, compact.to_adj_list());
     ASSERT_EQ(compact.n_molecules(), n);
 
     // A direct build gives the same graph (without duplicate coordinates the
@@ -672,7 +628,7 @@ void check_real_builder(int dims, bool duplicates, bool filter, bool reused,
         baysor::reset_global_xoshiro_rng();
         const auto direct = baysor::build_molecule_graph_compact<IdxT>(
             data, filter, baysor::AdjacencyType::Auto);
-        expect_same_rows(direct.to_adj_list(), compact.to_adj_list());
+        expect_same_adj(direct.to_adj_list(), compact.to_adj_list());
     }
 }
 
@@ -691,17 +647,10 @@ TEST(MoleculeGraph, RealBuilderMatchesThePlainForm) {
                                          " filter " + std::to_string(filter) +
                                          " reused " + std::to_string(reused) +
                                          " wide " + std::to_string(force_wide));
-                            if (dims == 2) {
-                                check_real_builder<2, NarrowMoleculeIndex>(
-                                    dims, duplicates, filter, reused, force_wide);
-                                check_real_builder<2, WideMoleculeIndex>(
-                                    dims, duplicates, filter, reused, force_wide);
-                            } else {
-                                check_real_builder<3, NarrowMoleculeIndex>(
-                                    dims, duplicates, filter, reused, force_wide);
-                                check_real_builder<3, WideMoleculeIndex>(
-                                    dims, duplicates, filter, reused, force_wide);
-                            }
+                            check_real_builder<NarrowMoleculeIndex>(
+                                dims, duplicates, filter, reused, force_wide);
+                            check_real_builder<WideMoleculeIndex>(
+                                dims, duplicates, filter, reused, force_wide);
                         }
                     }
                 }
@@ -711,7 +660,7 @@ TEST(MoleculeGraph, RealBuilderMatchesThePlainForm) {
 }
 
 // ============================================================================
-// 7. Every reader on both forms
+// 6. Every reader on both forms
 // ============================================================================
 
 TEST(MoleculeGraph, ReadersAreIdenticalOnTheCompactAndPlainForms) {
@@ -733,20 +682,20 @@ TEST(MoleculeGraph, ReadersAreIdenticalOnTheCompactAndPlainForms) {
         expect_same_matrix(noise_compact.assignment_probs, noise_plain.assignment_probs);
         EXPECT_EQ(noise_compact.assignment, noise_plain.assignment);
         EXPECT_EQ(noise_compact.diffs, noise_plain.diffs);
-        EXPECT_TRUE(same_double(noise_compact.signal_mu, noise_plain.signal_mu));
-        EXPECT_TRUE(same_double(noise_compact.noise_mu, noise_plain.noise_mu));
+        EXPECT_TRUE(same_bits(noise_compact.signal_mu, noise_plain.signal_mu));
+        EXPECT_TRUE(same_bits(noise_compact.noise_mu, noise_plain.noise_mu));
 
         const auto mrf_compact = baysor::cluster_molecules_on_mrf(
             f.genes, compact, f.confidence, 4, 0.01, 1.0, 200, false);
         const auto mrf_plain = baysor::cluster_molecules_on_mrf(
             f.genes, plain, f.confidence, 4, 0.01, 1.0, 200, false);
-        EXPECT_EQ(clustering_digest(mrf_compact), clustering_digest(mrf_plain));
+        expect_same_clustering(mrf_compact, mrf_plain);
 
         const auto ica_compact = baysor::cluster_molecules_ica(
             f.genes, compact, f.confidence, 4, 0.01, 1.0, 200, false);
         const auto ica_plain = baysor::cluster_molecules_ica(
             f.genes, plain, f.confidence, 4, 0.01, 1.0, 200, false);
-        EXPECT_EQ(clustering_digest(ica_compact), clustering_digest(ica_plain));
+        expect_same_clustering(ica_compact, ica_plain);
 
         expect_same_sparse(
             baysor::detail::sparse_gene_spatial_cor(f.genes, f.confidence, compact),
@@ -800,16 +749,17 @@ TEST(MoleculeGraph, ReadersAreIdenticalOnTheCompactAndPlainForms) {
         opts.assignment_history_depth = 2;
         opts.verbose = false;
         opts.min_molecules_display = 3;
-        baysor_test::GlobalRngGuard rng;
+        baysor_test::GlobalRngGuard rng;   // resets the stream now and after the loop body
         baysor::bmm(a, opts);
-        baysor_test::GlobalRngGuard rng2;
+        baysor::reset_global_xoshiro_rng();
         baysor::bmm(b, opts);
-        EXPECT_EQ(bmm_digest(a), bmm_digest(b)) << "threads " << threads;
+        SCOPED_TRACE("threads " + std::to_string(threads));
+        expect_same_bmm(a, b);
     }
 }
 
 // ============================================================================
-// 8. Memory
+// 7. Memory
 // ============================================================================
 
 TEST(MoleculeGraph, CompactFormIsBelowSeventyPercentOfPlain) {
