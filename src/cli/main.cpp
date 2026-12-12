@@ -3448,8 +3448,8 @@ int cmd_segfree(
                 "with 32-bit sparse indices, so it supports at most " +
                 std::to_string(kMaxNarrowMolecules) + " molecules; this input has " +
                 std::to_string(summary.n_molecules) +
-                " molecules. Use `baysor run --ncv-method no` (its NCV step streams "
-                "blocks) or split the slide into spatial subsets. See " +
+                " molecules. Use `baysor run` (its colour step does not build this "
+                "matrix) or split the slide into spatial subsets. See " +
                 docs_url("resources") + ".");
         }
     }

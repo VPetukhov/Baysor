@@ -341,8 +341,7 @@ chunk applies it:
   (`Chunk NCV: piece P: fast gene coordinates ...`, `T=… averaging rounds`,
   `Piece P: fast NCV Lab map from … core molecules`).
 - `full`: one NCV model per piece, fitted on anchors over all its chunks, and
-  every chunk projects its own molecules with it (the byte-identical chunked
-  colours of earlier releases).
+  every chunk projects its own molecules with it.
 - `no`: no colours and no `ncv_color` column, for chunked pieces too.
 
 The averaging's reach grows with T, so a molecule near a seam sees its chunk's
