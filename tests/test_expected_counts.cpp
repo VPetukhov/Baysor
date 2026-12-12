@@ -88,11 +88,11 @@ baysor::BmmData<2> make_overlapping_blobs(int n_per_blob) {
 }
 
 void run_bmm(baysor::BmmData<2>& data) {
-    baysor::bmm(data, /*min_molecules_drop=*/2, /*n_iters=*/9,
-                /*assignment_history_depth=*/4, /*verbose=*/false,
-                /*component_split_step=*/3, /*refine=*/true,
-                /*freeze_composition=*/false, /*freeze_position=*/false,
-                /*freeze_components=*/false);
+    baysor::BmmOptions opts;
+    opts.n_iters = 9;
+    opts.assignment_history_depth = 4;
+    opts.verbose = false;
+    baysor::bmm(data, opts);
 }
 
 } // namespace

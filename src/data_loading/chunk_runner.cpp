@@ -720,9 +720,11 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
         replay_confidence_jitter_rng(bm_data.position_data);
     }
 
-    BmmLoopControl control;
-    if (options.iters_auto) control.plateau = PlateauRule{};
-    control.after_iteration = [&](int, bool) {
+    BmmOptions bmm_options;
+    bmm_options.verbose = options.verbose;
+    bmm_options.min_molecules_display = options.min_molecules_per_cell;
+    if (options.iters_auto) bmm_options.plateau = PlateauRule{};
+    bmm_options.after_iteration = [&](int, bool) {
         if (run_control::stop_requested()) throw RunInterrupted{run_control::stop_signal()};
     };
     // The expected-count accumulator (36 B per molecule) is allocated after
@@ -734,12 +736,9 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     }
     memory_trace("the expected-count accumulator", chunk.id);
 
-    BmmHistorySummary history_summary;
-    bmm(bm_data, /*min_molecules_drop=*/2, n_iters, history_depth,
-        /*verbose=*/options.verbose, /*component_split_step=*/3,
-        /*refine=*/true, /*freeze_composition=*/false, /*freeze_position=*/false,
-        /*freeze_components=*/false, /*min_molecules_display=*/options.min_molecules_per_cell,
-        &control, &history_summary);
+    bmm_options.n_iters = n_iters;
+    bmm_options.assignment_history_depth = history_depth;
+    const BmmHistorySummary history_summary = bmm(bm_data, bmm_options);
 
     memory_trace("the segmentation loop", chunk.id);
 
@@ -764,11 +763,11 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     data.cluster = std::move(bm_data.cluster_per_molecule);
     data.prior_segmentation = std::move(bm_data.segment_per_molecule);
 
-    SegmentationResult seg = make_segmentation_result(bm_data, &history_summary.cell_lifespan);
+    SegmentationResult seg = make_segmentation_result(bm_data, history_summary.cell_lifespan);
     BmmStabilityStats stability = history_summary.stability;
     if (options.iters_auto) {
-        stability.plateau_iter = control.plateau_iter;
-        stability.n_iters_run = control.end_iter;
+        stability.plateau_iter = bmm_options.plateau_iter;
+        stability.n_iters_run = bmm_options.end_iter;
         stability.iters_cap = n_iters;
     }
     seg.stability = stability;

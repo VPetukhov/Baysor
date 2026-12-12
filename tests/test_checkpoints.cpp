@@ -273,10 +273,14 @@ baysor::BmmData<2> init_bmm(const baysor::MoleculeData& mols, double prior_confi
 constexpr int kIters = 40;
 constexpr int kDepth = 4;
 
-void run_bmm(baysor::BmmData<2>& data, baysor::BmmLoopControl* control) {
-    baysor::bmm(data, /*min_molecules_drop=*/2, kIters, kDepth, /*verbose=*/false,
-                /*component_split_step=*/3, /*refine=*/true, false, false, false,
-                /*min_molecules_display=*/10, control);
+/// bmm() options of these tests: kIters iterations, vote window kDepth.
+baysor::BmmOptions bmm_options() {
+    baysor::BmmOptions opts;
+    opts.n_iters = kIters;
+    opts.assignment_history_depth = kDepth;
+    opts.verbose = false;
+    opts.min_molecules_display = 10;
+    return opts;
 }
 
 struct BmmOutcome {
@@ -286,9 +290,9 @@ struct BmmOutcome {
     std::vector<int> n_samples;
 };
 
-BmmOutcome outcome_of(baysor::BmmData<2>& data) {
+BmmOutcome outcome_of(baysor::BmmData<2>& data, const baysor::BmmHistorySummary& summary) {
     BmmOutcome o;
-    o.result = baysor::make_segmentation_result(data);
+    o.result = baysor::make_segmentation_result(data, summary.cell_lifespan);
     for (const auto& c : data.components) {
         o.guids.push_back(c.guid);
         o.mu_x.push_back(c.position_params.mu(0));
@@ -331,16 +335,15 @@ void check_bmm_resume(const BmmResumeCase& c) {
         PoolSizeGuard pool(c.threads_save);
         baysor::reset_global_xoshiro_rng(11);
         auto data = init_bmm(mols, c.prior_confidence);
-        baysor::BmmLoopControl control;
-        control.after_iteration = [&](int iter, bool can_checkpoint) {
+        baysor::BmmOptions opts = bmm_options();
+        opts.after_iteration = [&](int iter, bool can_checkpoint) {
             if (iter != c.save_at) return;
             ASSERT_TRUE(can_checkpoint);
             baysor::CompressedWriter w(path, "{}");
             baysor::write_bmm_state(w, data);
             w.finish();
         };
-        run_bmm(data, &control);
-        full = outcome_of(data);
+        full = outcome_of(data, baysor::bmm(data, opts));
     }
     ASSERT_TRUE(fs::exists(path));
 
@@ -350,10 +353,9 @@ void check_bmm_resume(const BmmResumeCase& c) {
     baysor::CompressedReader r(path);
     baysor::read_bmm_state(r, data);
     r.expect_end();
-    baysor::BmmLoopControl control;
-    control.start_iter = c.save_at + 1;
-    run_bmm(data, &control);
-    expect_same(full, outcome_of(data));
+    baysor::BmmOptions opts = bmm_options();
+    opts.start_iter = c.save_at + 1;
+    expect_same(full, outcome_of(data, baysor::bmm(data, opts)));
 }
 
 TEST(BmmCheckpoint, ResumeIsByteIdentical) {
@@ -375,24 +377,24 @@ TEST(BmmCheckpoint, NoCheckpointInsideTheHistoryWindow) {
     const auto mols = make_molecules(30, false);
     auto data = init_bmm(mols, 0.5);
     std::vector<int> checkpointable;
-    baysor::BmmLoopControl control;
-    control.after_iteration = [&](int iter, bool can_checkpoint) {
+    baysor::BmmOptions opts = bmm_options();
+    opts.after_iteration = [&](int iter, bool can_checkpoint) {
         if (can_checkpoint) checkpointable.push_back(iter);
         if (iter == kIters) {
             baysor::CompressedWriter w(tmp.file("state.bin"), "{}");
             EXPECT_THROW(baysor::write_bmm_state(w, data), std::logic_error);
         }
     };
-    run_bmm(data, &control);
+    baysor::bmm(data, opts);
     ASSERT_FALSE(checkpointable.empty());
     EXPECT_EQ(checkpointable.back(), kIters - kDepth);
 }
 
-// With a history summary bmm() derives the stability line and the cell
-// lifespans right after the vote and releases the history there. The result
-// and the summary must equal a run that keeps the history and derives both
-// from it afterwards.
-TEST(BmmHistorySummary, MatchesTheRetainedHistory) {
+// bmm() derives the stability line and the cell lifespans from the assignment
+// history right after the vote and releases the history there; nothing below
+// the vote reads it. The summary must equal the values derived from the history
+// itself.
+TEST(BmmHistorySummary, MatchesTheHistoryItReleases) {
     GlobalRngGuard rng_guard;
     for (int threads : {1, 4}) {
         for (bool prior : {false, true}) {
@@ -401,42 +403,39 @@ TEST(BmmHistorySummary, MatchesTheRetainedHistory) {
             const auto mols = make_molecules(60, prior);
 
             baysor::reset_global_xoshiro_rng(11);
-            auto kept = init_bmm(mols, 0.5);
-            run_bmm(kept, nullptr);
-            ASSERT_FALSE(kept.assignment_history.empty());
-            const auto ref_stability = baysor::estimate_stability(
-                kept.assignment_history, kept.n_components_trace, /*min_molecules_display=*/10);
-            const BmmOutcome ref = outcome_of(kept);
-            ASSERT_FALSE(ref.result.cell_lifespan.empty());
-
-            baysor::reset_global_xoshiro_rng(11);
             auto data = init_bmm(mols, 0.5);
-            baysor::BmmHistorySummary summary;
-            baysor::bmm(data, /*min_molecules_drop=*/2, kIters, kDepth, /*verbose=*/false,
-                        /*component_split_step=*/3, /*refine=*/true, false, false, false,
-                        /*min_molecules_display=*/10, nullptr, &summary);
+            // A copy of the history the vote reads: the one of the last iteration.
+            baysor::AssignmentVoteTable history;
+            baysor::BmmOptions opts = bmm_options();
+            opts.after_iteration = [&](int iter, bool) {
+                if (iter == kIters) history = data.assignment_history;
+            };
+            const auto summary = baysor::bmm(data, opts);
             EXPECT_TRUE(data.assignment_history.empty());
             EXPECT_TRUE(summary.from_history);
+            ASSERT_FALSE(history.empty());
 
-            BmmOutcome got;
-            got.result = baysor::make_segmentation_result(data, &summary.cell_lifespan);
-            for (const auto& c : data.components) {
-                got.guids.push_back(c.guid);
-                got.mu_x.push_back(c.position_params.mu(0));
-                got.n_samples.push_back(c.n_samples);
+            const auto ref_stability = baysor::estimate_stability(
+                history, data.n_components_trace, /*min_molecules_display=*/10);
+            const auto& st = summary.stability;
+            EXPECT_EQ(st.history_window, ref_stability.history_window);
+            EXPECT_EQ(st.change_iters, ref_stability.change_iters);
+            EXPECT_EQ(st.drift_iters, ref_stability.drift_iters);
+            EXPECT_EQ(st.n_cells_end, ref_stability.n_cells_end);
+            EXPECT_TRUE(st.change_frac == ref_stability.change_frac ||
+                        (std::isnan(st.change_frac) && std::isnan(ref_stability.change_frac)));
+            EXPECT_TRUE(st.cell_drift == ref_stability.cell_drift ||
+                        (std::isnan(st.cell_drift) && std::isnan(ref_stability.cell_drift)));
+            EXPECT_TRUE(st.has_change());
+
+            const auto lifespans = history.lifespans();
+            ASSERT_FALSE(lifespans.empty());
+            ASSERT_EQ(summary.cell_lifespan.size(), static_cast<std::size_t>(data.n_components()));
+            for (int ci = 0; ci < data.n_components(); ++ci) {
+                const auto it = lifespans.find(data.components[ci].guid);
+                EXPECT_EQ(summary.cell_lifespan[static_cast<std::size_t>(ci)],
+                          it != lifespans.end() ? it->second : -1);
             }
-            expect_same(ref, got);
-
-            const auto& s = summary.stability;
-            EXPECT_EQ(s.history_window, ref_stability.history_window);
-            EXPECT_EQ(s.change_iters, ref_stability.change_iters);
-            EXPECT_EQ(s.drift_iters, ref_stability.drift_iters);
-            EXPECT_EQ(s.n_cells_end, ref_stability.n_cells_end);
-            EXPECT_TRUE(s.change_frac == ref_stability.change_frac ||
-                        (std::isnan(s.change_frac) && std::isnan(ref_stability.change_frac)));
-            EXPECT_TRUE(s.cell_drift == ref_stability.cell_drift ||
-                        (std::isnan(s.cell_drift) && std::isnan(ref_stability.cell_drift)));
-            EXPECT_TRUE(s.has_change());
         }
     }
 }
@@ -454,34 +453,34 @@ TEST(BmmCheckpoint, NegativeControlWithoutRngState) {
 
     baysor::reset_global_xoshiro_rng(11);
     auto data = init_bmm(mols, 0.5);
-    baysor::BmmLoopControl control;
-    control.after_iteration = [&](int iter, bool) {
+    baysor::BmmOptions opts = bmm_options();
+    opts.after_iteration = [&](int iter, bool) {
         if (iter != save_at) return;
         baysor::CompressedWriter w(path, "{}");
         baysor::write_bmm_state(w, data);
         w.finish();
     };
-    run_bmm(data, &control);
-    const auto full = outcome_of(data);
+    const auto full = outcome_of(data, baysor::bmm(data, opts));
 
     auto resumed = init_bmm(mols, 0.5);
     baysor::CompressedReader r(path);
     baysor::read_bmm_state(r, resumed);
     baysor::reset_global_xoshiro_rng(999);  // discard the restored RNG state
-    baysor::BmmLoopControl control2;
-    control2.start_iter = save_at + 1;
-    run_bmm(resumed, &control2);
-    EXPECT_NE(full.result.assignment, outcome_of(resumed).result.assignment);
+    baysor::BmmOptions opts2 = bmm_options();
+    opts2.start_iter = save_at + 1;
+    EXPECT_NE(full.result.assignment,
+              outcome_of(resumed, baysor::bmm(resumed, opts2)).result.assignment);
 }
 
 // ============================================================================
 // --iters auto: the plateau stop at the library level
 // ============================================================================
 
-void run_bmm_iters(baysor::BmmData<2>& data, int n_iters, baysor::BmmLoopControl* control) {
-    baysor::bmm(data, /*min_molecules_drop=*/2, n_iters, kDepth, /*verbose=*/false,
-                /*component_split_step=*/3, /*refine=*/true, false, false, false,
-                /*min_molecules_display=*/10, control);
+/// bmm() with `n_iters` iterations instead of kIters.
+baysor::BmmHistorySummary run_bmm_iters(baysor::BmmData<2>& data, int n_iters) {
+    baysor::BmmOptions opts = bmm_options();
+    opts.n_iters = n_iters;
+    return baysor::bmm(data, opts);
 }
 
 // Short windows that fire at the first check from iteration 15 on (the change
@@ -508,29 +507,29 @@ TEST(BmmAutoStop, StopsAfterTheVoteWindowLikeTheFixedIterationCount) {
     auto fixed = init_bmm(mols, 0.5);
     baysor::ExpectedCountsAccumulator acc_fixed;
     fixed.expected_counts = &acc_fixed;
-    run_bmm_iters(fixed, 15 + kDepth, nullptr);
+    const auto fixed_summary = run_bmm_iters(fixed, 15 + kDepth);
 
     baysor::reset_global_xoshiro_rng(11);
     auto data = init_bmm(mols, 0.5);
     baysor::ExpectedCountsAccumulator acc_auto;
     data.expected_counts = &acc_auto;
-    baysor::BmmLoopControl control;
-    control.plateau = quick_plateau();
+    baysor::BmmOptions opts = bmm_options();
+    opts.plateau = quick_plateau();
     std::vector<int> checkpointable, seen;
-    control.after_iteration = [&](int iter, bool can_checkpoint) {
+    opts.after_iteration = [&](int iter, bool can_checkpoint) {
         seen.push_back(iter);
         if (can_checkpoint) checkpointable.push_back(iter);
     };
-    run_bmm(data, &control);  // cap kIters = 40
-    EXPECT_EQ(control.plateau_iter, 15);
-    EXPECT_EQ(control.end_iter, 15 + kDepth);
+    const auto data_summary = baysor::bmm(data, opts);  // cap kIters = 40
+    EXPECT_EQ(opts.plateau_iter, 15);
+    EXPECT_EQ(opts.end_iter, 15 + kDepth);
     ASSERT_FALSE(seen.empty());
     EXPECT_EQ(seen.back(), 15 + kDepth);
     // The plateau iteration is the last one with a checkpoint.
     ASSERT_FALSE(checkpointable.empty());
     EXPECT_EQ(checkpointable.back(), 15);
     EXPECT_EQ(data.change_frac_trace.size(), static_cast<size_t>(15 + kDepth));
-    expect_same(outcome_of(fixed), outcome_of(data));
+    expect_same(outcome_of(fixed, fixed_summary), outcome_of(data, data_summary));
     ASSERT_EQ(acc_auto.size(), acc_fixed.size());
     for (int m = 0; m < acc_fixed.size(); ++m) {
         ASSERT_EQ(acc_fixed.noise_sum(m), acc_auto.noise_sum(m)) << m;
@@ -548,8 +547,8 @@ TEST(BmmAutoStop, WithoutAPlateauRunsToTheCap) {
     const auto mols = make_molecules(60, false);
     baysor::reset_global_xoshiro_rng(11);
     auto fixed = init_bmm(mols, 0.5);
-    run_bmm(fixed, nullptr);
-    const auto ref = outcome_of(fixed);
+    baysor::BmmOptions fixed_opts = bmm_options();
+    const auto ref = outcome_of(fixed, baysor::bmm(fixed, fixed_opts));
 
     baysor::PlateauRule never = quick_plateau();
     never.cell_tol = -1.0;  // a relative change is never below -1
@@ -562,12 +561,12 @@ TEST(BmmAutoStop, WithoutAPlateauRunsToTheCap) {
         SCOPED_TRACE("min_iter " + std::to_string(rule.min_iter));
         baysor::reset_global_xoshiro_rng(11);
         auto data = init_bmm(mols, 0.5);
-        baysor::BmmLoopControl control;
-        control.plateau = rule;
-        run_bmm(data, &control);
-        EXPECT_EQ(control.plateau_iter, expected_plateau);
-        EXPECT_EQ(control.end_iter, kIters);
-        expect_same(ref, outcome_of(data));
+        baysor::BmmOptions opts = bmm_options();
+        opts.plateau = rule;
+        const auto summary = baysor::bmm(data, opts);
+        EXPECT_EQ(opts.plateau_iter, expected_plateau);
+        EXPECT_EQ(opts.end_iter, kIters);
+        expect_same(ref, outcome_of(data, summary));
     }
 }
 
@@ -585,17 +584,17 @@ TEST(BmmAutoStop, ResumeBeforeAndAtThePlateauIsByteIdentical) {
 
         baysor::reset_global_xoshiro_rng(11);
         auto full = init_bmm(mols, 0.5);
-        baysor::BmmLoopControl control;
-        control.plateau = quick_plateau();
-        control.after_iteration = [&](int iter, bool can_checkpoint) {
+        baysor::BmmOptions opts = bmm_options();
+        opts.plateau = quick_plateau();
+        opts.after_iteration = [&](int iter, bool can_checkpoint) {
             if (iter != save_at) return;
             ASSERT_TRUE(can_checkpoint);
             baysor::CompressedWriter w(path, "{}");
             baysor::write_bmm_state(w, full);
             w.finish();
         };
-        run_bmm(full, &control);
-        ASSERT_EQ(control.plateau_iter, 15);
+        const auto full_summary = baysor::bmm(full, opts);
+        ASSERT_EQ(opts.plateau_iter, 15);
 
         baysor::reset_global_xoshiro_rng(999);
         auto resumed = init_bmm(mols, 0.5);
@@ -603,13 +602,13 @@ TEST(BmmAutoStop, ResumeBeforeAndAtThePlateauIsByteIdentical) {
         baysor::read_bmm_state(r, resumed);
         r.expect_end();
         EXPECT_EQ(resumed.change_frac_trace.size(), static_cast<size_t>(save_at));
-        baysor::BmmLoopControl control2;
-        control2.plateau = quick_plateau();
-        control2.start_iter = save_at + 1;
-        run_bmm(resumed, &control2);
-        EXPECT_EQ(control2.plateau_iter, 15);
-        EXPECT_EQ(control2.end_iter, 15 + kDepth);
-        expect_same(outcome_of(full), outcome_of(resumed));
+        baysor::BmmOptions opts2 = bmm_options();
+        opts2.plateau = quick_plateau();
+        opts2.start_iter = save_at + 1;
+        const auto resumed_summary = baysor::bmm(resumed, opts2);
+        EXPECT_EQ(opts2.plateau_iter, 15);
+        EXPECT_EQ(opts2.end_iter, 15 + kDepth);
+        expect_same(outcome_of(full, full_summary), outcome_of(resumed, resumed_summary));
     }
 }
 
@@ -701,15 +700,15 @@ TEST(BmmCheckpoint, ExpectedCountsAreRebuiltOnResume) {
         auto full = init_bmm(mols, 0.5);
         baysor::ExpectedCountsAccumulator acc_full;
         full.expected_counts = &acc_full;
-        baysor::BmmLoopControl control;
-        control.after_iteration = [&](int iter, bool can_checkpoint) {
+        baysor::BmmOptions opts = bmm_options();
+        opts.after_iteration = [&](int iter, bool can_checkpoint) {
             if (iter != save_at) return;
             ASSERT_TRUE(can_checkpoint);
             baysor::CompressedWriter w(path, "{}");
             baysor::write_bmm_state(w, full);
             w.finish();
         };
-        run_bmm(full, &control);
+        baysor::bmm(full, opts);
 
         baysor::reset_global_xoshiro_rng(999);
         auto resumed = init_bmm(mols, 0.5);
@@ -718,9 +717,9 @@ TEST(BmmCheckpoint, ExpectedCountsAreRebuiltOnResume) {
         baysor::CompressedReader r(path);
         baysor::read_bmm_state(r, resumed);
         r.expect_end();
-        baysor::BmmLoopControl control2;
-        control2.start_iter = save_at + 1;
-        run_bmm(resumed, &control2);
+        baysor::BmmOptions opts2 = bmm_options();
+        opts2.start_iter = save_at + 1;
+        baysor::bmm(resumed, opts2);
 
         ASSERT_EQ(acc_full.size(), mols.n_molecules());
         ASSERT_EQ(acc_resumed.size(), acc_full.size());

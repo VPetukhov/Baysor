@@ -337,21 +337,17 @@ TEST(Cov2Bmm, VerboseLoopWithHistoryAndRefineKeepsStableComponents) {
     baysor_test::GlobalRngGuard rng_guard;  // bmm() advances the global RNG
     auto data = cov2_make_disconnected_data();
 
-    baysor::bmm(data,
-                /*min_molecules_drop=*/2,
-                /*n_iters=*/3,
-                /*assignment_history_depth=*/3,
-                /*verbose=*/true,
-                /*component_split_step=*/3,
-                /*refine=*/true,
-                /*freeze_composition=*/false,
-                /*freeze_position=*/false,
-                /*freeze_components=*/false,
-                /*min_molecules_display=*/5);  // differs from drop threshold
+    baysor::BmmOptions opts;
+    opts.n_iters = 3;
+    opts.assignment_history_depth = 3;
+    opts.min_molecules_display = 5;  // differs from drop threshold
+    const auto summary = baysor::bmm(data, opts);
 
     EXPECT_EQ(data.n_components(), 3);
     EXPECT_EQ(data.assignment, (std::vector<int>{1, 1, 1, 2, 2, 2, 3, 3}));
-    ASSERT_EQ(data.assignment_history.size(), 3u);
+    EXPECT_TRUE(summary.from_history);
+    // bmm() released the vote window it derived the summary from.
+    EXPECT_TRUE(data.assignment_history.empty());
     EXPECT_EQ(data.n_components_trace.size(), 4u);  // initial + 3 iterations
     // Refinement populated per-molecule confidence from the history vote.
     ASSERT_EQ(data.assignment_confidence.size(), 8u);
@@ -366,17 +362,11 @@ TEST(Cov2Bmm, VerboseLoopWithDropOneOmitsRedundantDiagnosticColumns) {
     baysor_test::LoggerGuard logger(sink);
     auto data = cov2_make_disconnected_data();
 
-    baysor::bmm(data,
-                /*min_molecules_drop=*/1,
-                /*n_iters=*/1,
-                /*assignment_history_depth=*/0,
-                /*verbose=*/true,
-                /*component_split_step=*/3,
-                /*refine=*/false,
-                /*freeze_composition=*/false,
-                /*freeze_position=*/false,
-                /*freeze_components=*/false,
-                /*min_molecules_display=*/0);  // equals drop threshold
+    baysor::BmmOptions opts;
+    opts.min_molecules_drop = 1;
+    opts.n_iters = 1;
+    opts.refine = false;
+    baysor::bmm(data, opts);  // min_molecules_display = 0: equals drop threshold
 
     EXPECT_EQ(data.n_components(), 3);
     EXPECT_TRUE(data.assignment_history.empty());
@@ -397,39 +387,28 @@ TEST(Cov2Bmm, ThreeDimensionalLoopWithSegmentsAndRefineStaysStable) {
     baysor_test::GlobalRngGuard rng_guard;  // bmm() advances the global RNG
     auto data = cov2_make_3d_data();
 
-    baysor::bmm(data,
-                /*min_molecules_drop=*/2,
-                /*n_iters=*/3,
-                /*assignment_history_depth=*/2,
-                /*verbose=*/true,
-                /*component_split_step=*/3,
-                /*refine=*/true,
-                /*freeze_composition=*/false,
-                /*freeze_position=*/false,
-                /*freeze_components=*/false,
-                /*min_molecules_display=*/3);
+    baysor::BmmOptions opts;
+    opts.n_iters = 3;
+    opts.assignment_history_depth = 2;
+    opts.min_molecules_display = 3;
+    const auto summary = baysor::bmm(data, opts);
 
     // Both spatial groups are internally connected and far apart, so the
     // segmentation must stay at two components with the original assignment.
     EXPECT_EQ(data.n_components(), 2);
     EXPECT_EQ(data.assignment,
               (std::vector<int>{1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2}));
-    EXPECT_EQ(data.assignment_history.size(), 2u);  // trimmed to depth
     EXPECT_EQ(data.n_components_trace.size(), 4u);
     ASSERT_EQ(data.assignment_confidence.size(), 12u);
     for (double c : data.assignment_confidence) {
         EXPECT_DOUBLE_EQ(c, 1.0);
     }
-    // History stores global GUIDs only (plus 0 for noise).
-    ASSERT_EQ(data.assignment_history.n_molecules(), 12);
-    for (int i = 0; i < 12; ++i) {
-        int entries = 0;
-        data.assignment_history.for_each_value(i, [&](int guid, int count) {
-            EXPECT_TRUE(guid == 0 || guid == 1 || guid == 2);
-            entries += count;
-        });
-        EXPECT_EQ(entries, 2);
-    }
+    // The vote window is released; the summary holds what it carried: both
+    // cells survived the whole 2-iteration window (GUIDs only, no noise).
+    EXPECT_TRUE(data.assignment_history.empty());
+    EXPECT_TRUE(summary.from_history);
+    EXPECT_EQ(summary.stability.history_window, 2);
+    EXPECT_EQ(summary.cell_lifespan, (std::vector<int>{2, 2}));
     // Prior-segmentation bookkeeping was refreshed during the loop.
     ASSERT_EQ(data.main_segment_per_cell.size(), 2u);
     EXPECT_EQ(data.main_segment_per_cell[0], 1);

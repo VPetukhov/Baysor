@@ -792,10 +792,15 @@ TEST(MoleculeGraph, ReadersAreIdenticalOnTheCompactAndPlainForms) {
         baysor_test::PoolSizeGuard pool(threads);
         auto a = make_bmm(compact);
         auto b = make_bmm(plain);
+        baysor::BmmOptions opts;
+        opts.n_iters = 2;
+        opts.assignment_history_depth = 2;
+        opts.verbose = false;
+        opts.min_molecules_display = 3;
         baysor_test::GlobalRngGuard rng;
-        baysor::bmm(a, 2, 2, 2, false, 3, true, false, false, false, 3);
+        baysor::bmm(a, opts);
         baysor_test::GlobalRngGuard rng2;
-        baysor::bmm(b, 2, 2, 2, false, 3, true, false, false, false, 3);
+        baysor::bmm(b, opts);
         EXPECT_EQ(bmm_digest(a), bmm_digest(b)) << "threads " << threads;
     }
 }

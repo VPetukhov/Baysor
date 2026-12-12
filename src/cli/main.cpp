@@ -1676,14 +1676,17 @@ static int segment_dataset(
             // the historical depth and the previous default segmentation.
             int history_depth = vote_window_depth(n_iters);
 
-            BmmLoopControl control;
+            BmmOptions bmm_options;
+            bmm_options.n_iters = n_iters;
+            bmm_options.assignment_history_depth = history_depth;
+            bmm_options.min_molecules_display = min_mols;
             const bool iters_auto = opts.segmentation.iters_auto;
-            if (iters_auto) control.plateau = PlateauRule{};
+            if (iters_auto) bmm_options.plateau = PlateauRule{};
             if (resume_stage == CheckpointStage::Bmm) {
                 read_bmm_state(checkpoints.reader(), bm_data);
-                control.start_iter = checkpoints.resume_iteration() + 1;
+                bmm_options.start_iter = checkpoints.resume_iteration() + 1;
                 spdlog::info("Segmentation state restored from the checkpoint; continuing with iteration {}.",
-                             control.start_iter);
+                             bmm_options.start_iter);
             }
             checkpoints.finish_reading();
 
@@ -1705,10 +1708,11 @@ static int segment_dataset(
             const bool checkpoints_on = checkpoints.options().enabled;
             const int cap_checkpoint_iter = n_iters - history_depth;
             auto last_checkpoint_iter = [&]() {
-                return (iters_auto && control.plateau_iter > 0) ? control.plateau_iter : cap_checkpoint_iter;
+                return (iters_auto && bmm_options.plateau_iter > 0) ? bmm_options.plateau_iter
+                                                                  : cap_checkpoint_iter;
             };
             const double interval = checkpoints.options().interval_seconds;
-            control.after_iteration = [&](int iter, bool can_checkpoint) {
+            bmm_options.after_iteration = [&](int iter, bool can_checkpoint) {
                 run_control::test_interrupt_point("bmm:" + std::to_string(iter));
                 const int last_ckpt = last_checkpoint_iter();
                 run_control::set_deferrable(checkpoints_on && iter + 1 <= last_ckpt);
@@ -1744,13 +1748,7 @@ static int segment_dataset(
                 spdlog::info("Running segmentation ({} fixed iters, history_depth={})...", // GCOVR_EXCL_LINE: gcov artifact
                              n_iters, history_depth);
             }
-            run_control::set_deferrable(checkpoints_on && control.start_iter <= last_checkpoint_iter());
-            // Julia hardcodes min_n_samples=2 in drop_unused_components! — match that exactly.
-            // min_mols = min_molecules_per_cell = display threshold only.
-            // The history summary lets bmm() release the assignment history and
-            // the loop scratch before it returns (the result stage would
-            // otherwise start on top of ~50 bytes per molecule).
-            BmmHistorySummary history_summary;
+            run_control::set_deferrable(checkpoints_on && bmm_options.start_iter <= last_checkpoint_iter());
             // The loop reads its own position matrix; MoleculeData's
             // coordinates are the same values and are not read until bmm()
             // returns (the checkpoints use bm_data and the counts stored at
@@ -1765,16 +1763,10 @@ static int segment_dataset(
                 if (N == 3) std::vector<double>().swap(data.z);
                 release_free_heap();
             }
-            bmm(bm_data, /*min_molecules_drop=*/2, n_iters,
-                history_depth,
-                /*verbose=*/true,
-                /*component_split_step=*/3,
-                /*refine=*/true,
-                /*freeze_composition=*/false,
-                /*freeze_position=*/false,
-                /*freeze_components=*/false,
-                /*min_molecules_display=*/min_mols,
-                &control, &history_summary);
+            // bmm() releases the assignment history and the loop scratch
+            // before it returns: the result stage would otherwise start on top
+            // of ~50 bytes per molecule.
+            const BmmHistorySummary history_summary = bmm(bm_data, bmm_options);
             if (lend_clusters) swap_clusters();
             if (lend_xyz) {
                 const Eigen::MatrixXd& pos = bm_data.position_data;
@@ -1803,8 +1795,8 @@ static int segment_dataset(
             // cell-count drift over the last 100 iterations. Diagnostics only.
             stability = history_summary.stability;
             if (iters_auto) {
-                stability.plateau_iter = control.plateau_iter;
-                stability.n_iters_run = control.end_iter;
+                stability.plateau_iter = bmm_options.plateau_iter;
+                stability.n_iters_run = bmm_options.end_iter;
                 stability.iters_cap = n_iters;
                 spdlog::info("{}.", format_auto_stop(stability));
             }
@@ -1819,7 +1811,7 @@ static int segment_dataset(
                 spdlog::info("{}", line);
             }
 
-            seg = make_segmentation_result(bm_data, &history_summary.cell_lifespan);
+            seg = make_segmentation_result(bm_data, history_summary.cell_lifespan);
             seg.stability = stability;
 
             // The BMM state is not read again after the result is copied out.

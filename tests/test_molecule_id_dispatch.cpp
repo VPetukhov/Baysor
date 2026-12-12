@@ -7,6 +7,8 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
+
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/bmm_algorithm/bmm_algorithm.h"
 #include "baysor/processing/bmm_algorithm/checkpoint.h"
@@ -174,33 +176,38 @@ TEST(MoleculeIdDispatch, BmmMatchesNarrow) {
     baysor::expect_dirichlet_spatial<2, WideMoleculeIndex>(wide, true, 1);
     EXPECT_EQ(narrow.assignment, wide.assignment);
 
-    baysor::bmm(narrow, /*min_molecules_drop=*/2, /*n_iters=*/6,
-                /*assignment_history_depth=*/3, /*verbose=*/false);
-    baysor::bmm(wide, /*min_molecules_drop=*/2, /*n_iters=*/6,
-                /*assignment_history_depth=*/3, /*verbose=*/false);
+    baysor::BmmOptions opts;
+    opts.n_iters = 6;
+    opts.assignment_history_depth = 3;
+    opts.verbose = false;
+    const auto narrow_summary = baysor::bmm(narrow, opts);
+    const auto wide_summary = baysor::bmm(wide, opts);
 
     EXPECT_EQ(narrow.assignment, wide.assignment);
     EXPECT_EQ(narrow.assignment_confidence, wide.assignment_confidence);
     EXPECT_EQ(narrow.n_components(), wide.n_components());
-    ASSERT_EQ(narrow.assignment_history.size(), wide.assignment_history.size());
-    for (std::size_t t = 0; t + 1 < narrow.assignment_history.size(); ++t) {
-        EXPECT_EQ(narrow.assignment_history.n_changed_after(t), wide.assignment_history.n_changed_after(t));
-    }
-    auto values_of = [](const baysor::AssignmentVoteTable& h, std::int64_t i) {
-        std::vector<std::pair<int, int>> v;
-        h.for_each_value(i, [&](int g, int c) { v.push_back({g, c}); });
-        return v;
-    };
-    for (std::int64_t i = 0; i < narrow.n_molecules(); ++i) {
-        EXPECT_EQ(values_of(narrow.assignment_history, i), values_of(wide.assignment_history, i));
-    }
+    // Everything bmm() derives from the vote window (released by now).
+    EXPECT_EQ(narrow_summary.from_history, wide_summary.from_history);
+    EXPECT_EQ(narrow_summary.cell_lifespan, wide_summary.cell_lifespan);
+    EXPECT_EQ(narrow_summary.stability.history_window, wide_summary.stability.history_window);
+    EXPECT_EQ(narrow_summary.stability.change_iters, wide_summary.stability.change_iters);
+    EXPECT_EQ(narrow_summary.stability.drift_iters, wide_summary.stability.drift_iters);
+    EXPECT_EQ(narrow_summary.stability.n_cells_end, wide_summary.stability.n_cells_end);
+    // NaN when the window is too short to estimate them: NaN equals NaN here.
+    EXPECT_EQ(narrow_summary.stability.change_frac == wide_summary.stability.change_frac,
+              !std::isnan(narrow_summary.stability.change_frac))
+        << narrow_summary.stability.change_frac << " vs " << wide_summary.stability.change_frac;
+    EXPECT_EQ(narrow_summary.stability.cell_drift == wide_summary.stability.cell_drift,
+              !std::isnan(narrow_summary.stability.cell_drift))
+        << narrow_summary.stability.cell_drift << " vs " << wide_summary.stability.cell_drift;
     EXPECT_EQ(narrow.change_frac_trace, wide.change_frac_trace);
     EXPECT_EQ(narrow.components[0].guid, wide.components[0].guid);
 
-    const auto narrow_result = baysor::make_segmentation_result(narrow);
-    const auto wide_result = baysor::make_segmentation_result(wide);
+    const auto narrow_result = baysor::make_segmentation_result(narrow, narrow_summary.cell_lifespan);
+    const auto wide_result = baysor::make_segmentation_result(wide, wide_summary.cell_lifespan);
     EXPECT_EQ(narrow_result.assignment, wide_result.assignment);
     EXPECT_EQ(narrow_result.n_cells, wide_result.n_cells);
+    EXPECT_EQ(narrow_result.cell_lifespan, wide_result.cell_lifespan);
 }
 
 TEST(MoleculeIdDispatch, IdsByComponentAndWorkspaceAreTyped) {

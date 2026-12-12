@@ -3070,21 +3070,20 @@ TEST(ColorUtils, GeneCompositionColorEmbeddingStreamingMatchesPrecomputedModel) 
 TEST(BmmLoop, StableDisconnectedComponentsRemainStable) {
     auto data = make_disconnected_bmm_data();
 
-    baysor::bmm(data,
-                /*min_molecules_drop=*/2,
-                /*n_iters=*/3,
-                /*assignment_history_depth=*/3,
-                /*verbose=*/false,
-                /*component_split_step=*/3,
-                /*refine=*/false,
-                /*freeze_composition=*/false,
-                /*freeze_position=*/false,
-                /*freeze_components=*/false,
-                /*min_molecules_display=*/2);
+    baysor::BmmOptions opts;
+    opts.n_iters = 3;
+    opts.assignment_history_depth = 3;
+    opts.verbose = false;
+    opts.refine = false;
+    opts.min_molecules_display = 2;
+    const auto summary = baysor::bmm(data, opts);
 
     EXPECT_EQ(data.n_components(), 3);
     EXPECT_EQ(data.assignment, (std::vector<int>{1, 1, 1, 2, 2, 2, 3, 3}));
-    EXPECT_EQ(data.assignment_history.size(), 3u);
+    // Without the refinement nothing derives from the vote window, so bmm()
+    // releases it and the summary stays empty.
+    EXPECT_TRUE(data.assignment_history.empty());
+    EXPECT_FALSE(summary.from_history);
     EXPECT_EQ(data.n_components_trace.size(), 4u);  // initial trace + one per iteration
 }
 
@@ -3195,29 +3194,16 @@ TEST(BmmLoop, HigherDropThresholdPrunesStableSmallComponent) {
     auto julia_like = make_disconnected_bmm_data();
     auto cpp_like = make_disconnected_bmm_data();
 
-    baysor::bmm(julia_like,
-                /*min_molecules_drop=*/2,
-                /*n_iters=*/1,
-                /*assignment_history_depth=*/0,
-                /*verbose=*/false,
-                /*component_split_step=*/3,
-                /*refine=*/false,
-                /*freeze_composition=*/false,
-                /*freeze_position=*/false,
-                /*freeze_components=*/false,
-                /*min_molecules_display=*/2);
+    baysor::BmmOptions opts;
+    opts.n_iters = 1;
+    opts.verbose = false;
+    opts.refine = false;
+    opts.min_molecules_display = 2;
+    baysor::bmm(julia_like, opts);
 
-    baysor::bmm(cpp_like,
-                /*min_molecules_drop=*/3,
-                /*n_iters=*/1,
-                /*assignment_history_depth=*/0,
-                /*verbose=*/false,
-                /*component_split_step=*/3,
-                /*refine=*/false,
-                /*freeze_composition=*/false,
-                /*freeze_position=*/false,
-                /*freeze_components=*/false,
-                /*min_molecules_display=*/3);
+    opts.min_molecules_drop = 3;
+    opts.min_molecules_display = 3;
+    baysor::bmm(cpp_like, opts);
 
     EXPECT_EQ(julia_like.n_components(), 3);
     EXPECT_EQ(julia_like.assignment, (std::vector<int>{1, 1, 1, 2, 2, 2, 3, 3}));

@@ -12,8 +12,35 @@ struct EstepStats {
     std::int64_t n_changed = 0;
 };
 
-/// Hooks of the BMM loop for checkpoints and interruptions.
-struct BmmLoopControl {
+/// History-derived diagnostics of a finished bmm() run. Computing them from
+/// the assignment history is the only reason the caller needs the history
+/// after the loop, so bmm() derives them and then releases the history.
+struct BmmHistorySummary {
+    /// The stability line (change fraction over the vote window, cell drift).
+    BmmStabilityStats stability;
+    /// Lifespan in iterations per component (GUID lookup, see
+    /// AssignmentVoteTable::lifespans); empty when it is unknown.
+    std::vector<int> cell_lifespan;
+    /// False when the run had no assignment history (no refinement/vote).
+    bool from_history = false;
+};
+
+/// Parameters and hooks of one bmm() run: the loop knobs, then the checkpoint
+/// and interruption hooks, whose loop state bmm() reports back.
+struct BmmOptions {
+    int min_molecules_drop = 2;     ///< per-iteration drop threshold (Julia: min_n_samples=2 default)
+    int n_iters = 500;
+    int assignment_history_depth = 0;
+    bool verbose = true;
+    int component_split_step = 3;
+    bool refine = true;
+    bool freeze_composition = false;
+    bool freeze_position = false;
+    bool freeze_components = false;
+    /// Used by the verbose progress display (Julia: min_molecules_per_cell).
+    /// Set to 0 to match min_molecules_drop.
+    int min_molecules_display = 0;
+
     /// Above 1: the loop state after iteration start_iter - 1 was restored
     /// (read_bmm_state); the loop skips the initial M-step and continues
     /// with iteration start_iter.
@@ -34,46 +61,15 @@ struct BmmLoopControl {
     int end_iter = 0;
 };
 
-/// History-derived diagnostics of a finished bmm() run. Computing them from
-/// the assignment history is the only reason the caller needs the history
-/// after the loop, so bmm() fills them (when asked) and can then release it.
-struct BmmHistorySummary {
-    /// The stability line (change fraction over the vote window, cell drift).
-    BmmStabilityStats stability;
-    /// Lifespan in iterations per component (GUID lookup, see
-    /// AssignmentVoteTable::lifespans); empty when it is unknown.
-    std::vector<int> cell_lifespan;
-    /// False when the run had no assignment history (no refinement/vote).
-    bool from_history = false;
-};
-
 /// Run the main BMM segmentation algorithm (EM loop).
 /// This is the core of Baysor: iterates E-step (molecule assignment) and
-/// M-step (component parameter estimation) for n_iters iterations.
+/// M-step (component parameter estimation) for options.n_iters iterations.
 ///
 /// With `refine`, bmm() releases the MRF graph (data.adj_list) before the
-/// refinement; it always releases the loop scratch (data.workspace).
-///
-/// min_molecules_drop:    per-iteration drop threshold (Julia: min_n_samples=2 default)
-/// min_molecules_display: threshold used in verbose progress display (Julia: min_molecules_per_cell)
-///                        Set to 0 to match min_molecules_drop.
+/// refinement; it always releases the assignment history and the loop scratch
+/// (data.workspace).
 template<int N, class IdxT = NarrowMoleculeIndex>
-void bmm(BmmData<N, IdxT>& data,
-         int min_molecules_drop = 2,
-         int n_iters = 500,
-         int assignment_history_depth = 0,
-         bool verbose = true,
-         int component_split_step = 3,
-         bool refine = true,
-         bool freeze_composition = false,
-         bool freeze_position = false,
-         bool freeze_components = false,
-         int min_molecules_display = 0,  ///< display threshold (0 = same as min_molecules_drop)
-         BmmLoopControl* control = nullptr,
-         /// When given, filled with the history diagnostics before bmm()
-         /// releases the assignment history and the loop scratch. Without it
-         /// the history is left in place for the caller.
-         BmmHistorySummary* history_summary = nullptr);
+BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options);
 
 /// E-step: reassign molecules to components based on spatial + expression density.
 /// `rng_salt` keys the multi-threaded per-chunk RNG streams (pass the iteration

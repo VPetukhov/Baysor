@@ -230,18 +230,18 @@ MonolithReference run_monolith(MoleculeData data, int nn_id, double psc, int n_c
         data, std::move(graph), n_cells, scale, scale_std, psc, min_mols, /*verbose=*/false);
     bm_data.cluster_per_molecule = clustering.assignment;
 
-    BmmLoopControl control;
     std::optional<ExpectedCountsAccumulator> expected_acc;
     expected_acc.emplace();
     bm_data.expected_counts = &*expected_acc;
-    BmmHistorySummary history;
+    BmmOptions bmm_options;
+    bmm_options.n_iters = iters;
+    bmm_options.assignment_history_depth = vote_window_depth(iters);
+    bmm_options.verbose = false;
+    bmm_options.min_molecules_display = min_mols;
     // The stream continues from the confidence and graph stages, exactly as in
     // a fresh monolith run (the runner resets it only because it skips them).
-    bmm(bm_data, /*min_molecules_drop=*/2, iters, vote_window_depth(iters),
-        /*verbose=*/false, /*component_split_step=*/3, /*refine=*/true,
-        /*freeze_composition=*/false, /*freeze_position=*/false, /*freeze_components=*/false,
-        /*min_molecules_display=*/min_mols, &control, &history);
-    out.seg = make_segmentation_result(bm_data, &history.cell_lifespan);
+    const BmmHistorySummary history = bmm(bm_data, bmm_options);
+    out.seg = make_segmentation_result(bm_data, history.cell_lifespan);
     {
         std::unordered_map<int, int> guid_to_cell;
         for (int c = 0; c < out.seg.n_cells; ++c) guid_to_cell[bm_data.components[c].guid] = c + 1;
