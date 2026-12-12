@@ -150,6 +150,9 @@ struct NeighborhoodScratch {
     std::vector<int> bucket_marks;
     std::vector<int> touched_buckets;
     std::vector<float> counts;
+    /// The genes of the current query above the cut and their weights.
+    std::vector<int> row_genes;
+    std::vector<float> row_values;
     int current_mark = 1;
     static constexpr int bucket_width = 64;
 
@@ -171,6 +174,79 @@ struct NeighborhoodScratch {
         return current_mark++;
     }
 };
+
+/// Marks, buckets, counts and normalises the genes of one query's neighbour row
+/// (`idx_ptr`/`dist_ptr`, k entries) into `scratch.row_genes`/`row_values`: every
+/// gene above the 1e-5 cut, in ascending gene order, with the normalised weight.
+template<class IndexT>
+void count_neighbourhood(
+    NeighborhoodScratch& scratch,
+    const std::vector<int>& genes,
+    int n_genes,
+    const IndexT* idx_ptr,
+    const double* dist_ptr,
+    int k,
+    const std::vector<double>* confidences,
+    bool normalize_by_dist,
+    bool normalize,
+    double med_closest_dist
+) {
+    const int mark = scratch.next_mark();
+    scratch.touched_buckets.clear();
+    scratch.row_genes.clear();
+    scratch.row_values.clear();
+
+    for (int j = 0; j < k; ++j) {
+        const std::size_t idx = static_cast<std::size_t>(idx_ptr[j]);
+        const int gene = genes[idx] - 1;
+        if (gene < 0 || gene >= n_genes) continue;
+
+        if (scratch.marks[gene] != mark) {
+            scratch.marks[gene] = mark;
+            scratch.counts[gene] = 0.0f;
+            const int bucket = gene / NeighborhoodScratch::bucket_width;
+            if (scratch.bucket_marks[bucket] != mark) {
+                scratch.bucket_marks[bucket] = mark;
+                scratch.touched_buckets.push_back(bucket);
+            }
+        }
+
+        float weight = 1.0f;
+        if (normalize_by_dist) {
+            weight = static_cast<float>(1.0 / std::max(dist_ptr[j], med_closest_dist));
+        } else if (confidences) {
+            weight = static_cast<float>((*confidences)[idx]);
+        }
+        scratch.counts[gene] += weight;
+    }
+
+    float total = 0.0f;
+    if (normalize) {
+        for (int bucket : scratch.touched_buckets) {
+            const int g0 = bucket * NeighborhoodScratch::bucket_width;
+            const int g1 = std::min(n_genes, g0 + NeighborhoodScratch::bucket_width);
+            for (int gene = g0; gene < g1; ++gene) {
+                if (scratch.marks[gene] == mark) total += scratch.counts[gene];
+            }
+        }
+    }
+
+    std::sort(scratch.touched_buckets.begin(), scratch.touched_buckets.end());
+    for (int bucket : scratch.touched_buckets) {
+        const int g0 = bucket * NeighborhoodScratch::bucket_width;
+        const int g1 = std::min(n_genes, g0 + NeighborhoodScratch::bucket_width);
+        for (int gene = g0; gene < g1; ++gene) {
+            if (scratch.marks[gene] != mark) continue;
+            float value = scratch.counts[gene];
+            scratch.counts[gene] = 0.0f;
+            if (normalize && total > 0.0f) value /= total;
+            if (value > 1e-5f) {
+                scratch.row_genes.push_back(gene);
+                scratch.row_values.push_back(value);
+            }
+        }
+    }
+}
 
 template<class IndexT>
 std::vector<double> exact_closest_nonzero_distances(
@@ -275,69 +351,13 @@ void for_each_neighborhood_block_with_searcher(
             parallel_for(0, block_n, 256, [&](int local_i) {
                 thread_local NeighborhoodScratch scratch;
                 scratch.ensure(n_genes);
-                const int mark = scratch.next_mark();
-                scratch.touched_buckets.clear();
-                int nnz = 0;
-
-                const IndexT* idx_ptr = indices.data() + static_cast<size_t>(local_i) * static_cast<size_t>(block_k);
-                const double* dist_ptr = distances.data() + static_cast<size_t>(local_i) * static_cast<size_t>(block_k);
-
-                for (int j = 0; j < block_k; ++j) {
-                    const std::size_t idx = static_cast<std::size_t>(idx_ptr[j]);
-                    const int gene = genes[idx] - 1;
-                    if (gene < 0 || gene >= n_genes) continue;
-
-                    if (scratch.marks[gene] != mark) {
-                        scratch.marks[gene] = mark;
-                        scratch.counts[gene] = 0.0f;
-                        ++nnz;
-                        const int bucket = gene / NeighborhoodScratch::bucket_width;
-                        if (scratch.bucket_marks[bucket] != mark) {
-                            scratch.bucket_marks[bucket] = mark;
-                            scratch.touched_buckets.push_back(bucket);
-                        }
-                    }
-
-                    float weight = 1.0f;
-                    if (normalize_by_dist) {
-                        weight = static_cast<float>(1.0 / std::max(dist_ptr[j], med_closest_dist));
-                    } else if (confidences) {
-                        weight = static_cast<float>((*confidences)[idx]);
-                    }
-                    scratch.counts[gene] += weight;
-                }
-
-                float total = 0.0f;
-                if (normalize) {
-                    for (int bucket : scratch.touched_buckets) {
-                        const int g0 = bucket * NeighborhoodScratch::bucket_width;
-                        const int g1 = std::min(n_genes, g0 + NeighborhoodScratch::bucket_width);
-                        for (int gene = g0; gene < g1; ++gene) {
-                            if (scratch.marks[gene] == mark) total += scratch.counts[gene];
-                        }
-                    }
-                }
-
-                std::sort(scratch.touched_buckets.begin(), scratch.touched_buckets.end());
-                auto& rows = block_rows[local_i];
-                auto& vals = block_vals[local_i];
-                rows.reserve(static_cast<size_t>(nnz));
-                vals.reserve(static_cast<size_t>(nnz));
-
-                for (int bucket : scratch.touched_buckets) {
-                    const int g0 = bucket * NeighborhoodScratch::bucket_width;
-                    const int g1 = std::min(n_genes, g0 + NeighborhoodScratch::bucket_width);
-                    for (int gene = g0; gene < g1; ++gene) {
-                        if (scratch.marks[gene] != mark) continue;
-                        float value = scratch.counts[gene];
-                        scratch.counts[gene] = 0.0f;
-                        if (normalize && total > 0.0f) value /= total;
-                        if (value > 1e-5f) {
-                            rows.push_back(static_cast<StorageIndex>(gene));
-                            vals.push_back(value);
-                        }
-                    }
-                }
+                const std::size_t offset =
+                    static_cast<size_t>(local_i) * static_cast<size_t>(block_k);
+                count_neighbourhood(scratch, genes, n_genes, indices.data() + offset,
+                                    distances.data() + offset, block_k, confidences,
+                                    normalize_by_dist, normalize, med_closest_dist);
+                block_rows[local_i].assign(scratch.row_genes.begin(), scratch.row_genes.end());
+                block_vals[local_i].assign(scratch.row_values.begin(), scratch.row_values.end());
             });
 
             callback(block_start, block_rows, block_vals);
@@ -744,59 +764,19 @@ void stream_projected_typed(
             parallel_for(0, block_n, 256, [&](int local_i) {
                 thread_local NeighborhoodScratch scratch;
                 scratch.ensure(n_genes);
-                const int mark = scratch.next_mark();
-                scratch.touched_buckets.clear();
+                const std::size_t offset =
+                    static_cast<size_t>(local_i) * static_cast<size_t>(block_k);
 
-                const IndexT* idx_ptr = indices.data() + static_cast<size_t>(local_i) * static_cast<size_t>(block_k);
-                const double* dist_ptr = distances.data() + static_cast<size_t>(local_i) * static_cast<size_t>(block_k);
-
-                for (int j = 0; j < block_k; ++j) {
-                    const std::size_t idx = static_cast<std::size_t>(idx_ptr[j]);
-                    const int gene = genes[idx] - 1;
-                    if (gene < 0 || gene >= n_genes) continue;
-                    if (scratch.marks[gene] != mark) {
-                        scratch.marks[gene] = mark;
-                        scratch.counts[gene] = 0.0f;
-                        const int bucket = gene / NeighborhoodScratch::bucket_width;
-                        if (scratch.bucket_marks[bucket] != mark) {
-                            scratch.bucket_marks[bucket] = mark;
-                            scratch.touched_buckets.push_back(bucket);
-                        }
-                    }
-
-                    float weight = 1.0f;
-                    if (normalize_by_dist) {
-                        weight = static_cast<float>(1.0 / std::max(dist_ptr[j], med_closest_dist));
-                    } else if (confidences) {
-                        weight = static_cast<float>((*confidences)[idx]);
-                    }
-                    scratch.counts[gene] += weight;
-                }
-
-                float total = 0.0f;
-                if (normalize) {
-                    for (int bucket : scratch.touched_buckets) {
-                        const int g0 = bucket * NeighborhoodScratch::bucket_width;
-                        const int g1 = std::min(n_genes, g0 + NeighborhoodScratch::bucket_width);
-                        for (int gene = g0; gene < g1; ++gene) {
-                            if (scratch.marks[gene] == mark) total += scratch.counts[gene];
-                        }
-                    }
-                }
-
-                std::sort(scratch.touched_buckets.begin(), scratch.touched_buckets.end());
                 Eigen::VectorXf col = Eigen::VectorXf::Zero(gene_emb_t.rows());
-                for (int bucket : scratch.touched_buckets) {
-                    const int g0 = bucket * NeighborhoodScratch::bucket_width;
-                    const int g1 = std::min(n_genes, g0 + NeighborhoodScratch::bucket_width);
-                    for (int gene = g0; gene < g1; ++gene) {
-                        if (scratch.marks[gene] != mark) continue;
-                        float value = scratch.counts[gene];
-                        scratch.counts[gene] = 0.0f;
-                        if (normalize && total > 0.0f) value /= total;
-                        if (log_transform) value = static_cast<float>(std::log(value * 10000.0f + 1e-5f));
-                        if (value > 1e-5f) col.noalias() += value * gene_emb_t.col(gene);
+                count_neighbourhood(scratch, genes, n_genes, indices.data() + offset,
+                                    distances.data() + offset, block_k, confidences,
+                                    normalize_by_dist, normalize, med_closest_dist);
+                for (std::size_t g = 0; g < scratch.row_genes.size(); ++g) {
+                    float value = scratch.row_values[g];
+                    if (log_transform) {
+                        value = static_cast<float>(std::log(value * 10000.0f + 1e-5f));
                     }
+                    if (value > 1e-5f) col.noalias() += value * gene_emb_t.col(scratch.row_genes[g]);
                 }
                 block_vecs.col(local_i) = col;
             });
