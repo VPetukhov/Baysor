@@ -179,8 +179,10 @@ namespace detail {
 
 // Julia's MultivariateStats.ICA whitening: full covariance
 // C = Xc * Xc' / (n - 1), Xc = X - rowmean(X), and its complete symmetric
-// eigen-decomposition, of which the top k pairs are kept.
-IcaWhitening ica_whitening_dense(const Eigen::MatrixXd& X, int k) {
+// eigen-decomposition, of which the top k pairs are kept. `centred`, when
+// given, receives Xc so that the caller does not centre X a second time.
+IcaWhitening dense_whitening_with_centred(const Eigen::MatrixXd& X, int k,
+                                          Eigen::MatrixXd* centred) {
     check_ica_components(X.rows(), X.cols(), k);
     const int n_features = static_cast<int>(X.rows());
     const int n_samples  = static_cast<int>(X.cols());
@@ -197,7 +199,13 @@ IcaWhitening ica_whitening_dense(const Eigen::MatrixXd& X, int k) {
         out.eigenvalues(i) = eig.eigenvalues()(src_idx);
         out.eigenvectors.col(i) = eig.eigenvectors().col(src_idx);
     }
+    if (centred != nullptr) *centred = std::move(Xc);
     return out;
+}
+
+// The same whitening without the centred matrix.
+IcaWhitening ica_whitening_dense(const Eigen::MatrixXd& X, int k) {
+    return dense_whitening_with_centred(X, k, nullptr);
 }
 
 // Truncated SVD of the implicitly centred A = X': eigenvalues d^2 / (n - 1),
@@ -372,9 +380,9 @@ namespace {
 // rotation. Returns the unmixing matrix W0 * W (n_features × k), Julia's
 // ica_fit.W.
 Eigen::MatrixXd fast_ica(const Eigen::MatrixXd& X, int k) {
-    const Eigen::MatrixXd W0 = whitening_matrix(detail::ica_whitening_dense(X, k));
-    Eigen::VectorXd mean_vec = X.rowwise().mean();
-    Eigen::MatrixXd Xc = X.colwise() - mean_vec;
+    Eigen::MatrixXd Xc;
+    const Eigen::MatrixXd W0 =
+        whitening_matrix(detail::dense_whitening_with_centred(X, k, &Xc));
     Eigen::MatrixXd Z = W0.transpose() * Xc; // k × n
     return W0 * fast_ica_rotation(Z);
 }
