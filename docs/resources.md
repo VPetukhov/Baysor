@@ -32,7 +32,7 @@ Predicted peak RSS   1.15 GiB   (band 704 MiB - 1.72 GiB)
 Predicted CPU time   17.2 min   (band 9.46 min - 30.9 min)
 Predicted wall time  2.54 min at 12 threads   (band 76.1 s - 5.07 min)
 
-  Model: RSS = 115 MiB + molecules x (517 B + wide-mode term) + gene term + molecules x 36 B expected counts; CPU = 20 s + per-molecule terms + fast NCV colour terms. Fitted to cpp-0.9.0 measurements; see https://kharchenkolab.github.io/Baysor/latest/resources/
+  Model: RSS = 115 MiB + molecules x 517 B + gene term + molecules x 36 B expected counts; CPU = 20 s + per-molecule terms + 20 s x molecules/1e6 + 15 s x min(molecules, 200000)/200000 + 1.7 s x genes/1000 (fast NCV colours). Fitted to cpp-0.9.0 measurements; see https://kharchenkolab.github.io/Baysor/latest/resources/
 
 Memory available     39.3 GiB   (MemAvailable 39.3 GiB)
 Verdict              fits.

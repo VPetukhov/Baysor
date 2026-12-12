@@ -40,7 +40,8 @@ adjust it for your data:
 
 See the [Xenium workflow](xenium.md) for a download-and-run command, or
 [example_config.toml](https://github.com/kharchenkolab/Baysor/blob/cpp-0.9.0/configs/example_config.toml)
-for a template listing every key with its default.
+for a template listing every key with its default (the compatibility aliases of
+the tables below are not repeated there).
 
 ## Config key reference
 
@@ -78,6 +79,7 @@ Use `[molecules]` in new configs. `[data]` is an alias; if both are present,
 | `min_molecules_per_cell` | int | `0` | Minimum molecules expected in a real cell; must be set to a positive value. |
 | `confidence_nn_id` | int | `0` | Neighbors for noise-confidence estimation; `0` = `max(m / 2 + 1, 5)`. |
 | `min_qv` | float | `-1` | Drop molecules below this quality value; negative disables. |
+| `ignore_input_errors` | bool | `false` | Drop the unreadable input rows and continue instead of stopping the run when more than `max(10, 0.1 % of the rows)` are broken; same as `--ignore-input-errors`. |
 | `x_min`, `x_max` | float | −∞, +∞ | Crop in x. |
 | `y_min`, `y_max` | float | −∞, +∞ | Crop in y. |
 | `z_min`, `z_max` | float | −∞, +∞ | Crop in z. |
