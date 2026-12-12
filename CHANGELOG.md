@@ -616,6 +616,9 @@ already drew every molecule, and their reports are unchanged.
 
 ### Changed
 
+- A `.zip` input must be passed with `--atera`: a positional `.zip` is now
+  refused with a hint to that flag. The native Atera reader used to be
+  selected by the suffix alone, which failed later with a column-name error.
 - **New cell-polygon styles (opt-in; the default stays `legacy`).** With
   `[plotting] polygon_style = "smooth"` the polygons of a slice (2D data,
   each z-layer and the joined 3D polygons, also the report outlines) are one

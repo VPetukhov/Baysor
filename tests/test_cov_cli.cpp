@@ -503,6 +503,28 @@ TEST(Cov5CliRun, ClusterMethodOverridePicksItsOwnDefaultNClusters) {
     }
 }
 
+// D-6: a positional `.zip` is the native Atera store and needs --atera; the
+// check runs before loading, so any `.zip` file reaches it.
+TEST(Cov5Cli, PositionalAteraZipRequiresTheAteraFlag) {
+    TempDir tmp("cli_atera_zip");
+    tmp.write("transcripts.zarr.zip", "not a zip");
+    const std::string zip = "'" + (tmp.path / "transcripts.zarr.zip").string() + "'";
+    const std::string out = "'" + (tmp.path / "seg").string() + "'";
+    for (const std::string& args : {"run " + zip + " -m 10 -s 5 -o " + out,
+                                    "preview " + zip, "segfree " + zip}) {
+        const auto r = run_cli(tmp, args);
+        EXPECT_EQ(r.exit_code, 1) << args << "\n" << r.out << r.err;
+        EXPECT_NE((r.out + r.err).find("pass it with --atera"), std::string::npos)
+            << args << "\n" << r.out << r.err;
+    }
+    // --atera accepts the same path: the CLI check passes and the broken
+    // archive fails in the reader instead.
+    const auto flagged = run_cli(tmp, "run --atera " + zip + " -m 10 -s 5 -o " + out);
+    EXPECT_EQ(flagged.exit_code, 1) << flagged.out << flagged.err;
+    EXPECT_EQ((flagged.out + flagged.err).find("pass it with --atera"), std::string::npos)
+        << flagged.out << flagged.err;
+}
+
 TEST(Cov5CliRun, Leiden3DParquetBundle) {
     TempDir tmp("run_leiden3d");
     auto csv = write_table_csv(tmp, "mols3d.csv", make_clumped_table(30, /*with_z=*/true, 5));

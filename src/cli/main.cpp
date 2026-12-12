@@ -3980,6 +3980,14 @@ int main(int argc, char* argv[]) {
                       platform_flag(preset.platform), positional);
         return true;
     };
+    // A positional `.zip` is the native Atera store: require the explicit
+    // `--atera` flag (load_molecules keeps detecting `.zip` for the flag's path).
+    auto reject_positional_atera_zip = [](const std::string& input) {
+        if (!is_atera_transcripts(input)) return false;
+        spdlog::error("'{}' is a 10x Atera transcript store: pass it with --atera '{}' "
+                      "(a positional input is a CSV or Parquet table).", input, input);
+        return true;
+    };
 
     // Dispatch
     try {
@@ -4046,6 +4054,7 @@ int main(int argc, char* argv[]) {
                     spdlog::error("{}", e.what());
                     return 1;
                 }
+                if (reject_positional_atera_zip(resolved_run_input)) return 1;
             }
             if (output_style != OutputStyle::Legacy) {
                 if (run_polygon_format != "FeatureCollection") {
@@ -4221,8 +4230,9 @@ int main(int argc, char* argv[]) {
                 for (const auto& note : platform_notes) spdlog::info("{}", note);
                 return cmd_preview(preset.transcripts_path, opts, prev_output, cli_cmd, prev_crop);
             }
-            return cmd_preview(resolve_xenium_input(prev_coordinates), opts, prev_output, cli_cmd,
-                               prev_crop);
+            const std::string prev_input = resolve_xenium_input(prev_coordinates);
+            if (reject_positional_atera_zip(prev_input)) return 1;
+            return cmd_preview(prev_input, opts, prev_output, cli_cmd, prev_crop);
         }
         if (reject_platform_positional(sf_coordinates)) return 1;
         if (has_platform) {
@@ -4230,7 +4240,9 @@ int main(int argc, char* argv[]) {
             for (const auto& note : platform_notes) spdlog::info("{}", note);
             return cmd_segfree(preset.transcripts_path, opts, sf_k_neighbors, sf_output);
         }
-        return cmd_segfree(resolve_xenium_input(sf_coordinates), opts, sf_k_neighbors, sf_output);
+        const std::string sf_input = resolve_xenium_input(sf_coordinates);
+        if (reject_positional_atera_zip(sf_input)) return 1;
+        return cmd_segfree(sf_input, opts, sf_k_neighbors, sf_output);
     } catch (const InputValidationError& e) {
         // Input errors go to stderr so pipelines that keep stderr see the cause.
         std::cerr << "Error: " << e.what() << "\n";

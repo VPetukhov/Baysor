@@ -4,7 +4,9 @@ Use a molecule table with one row per detected molecule. `run`, `preview` and
 `segfree` accept CSV, Parquet or a Xenium `experiment.xenium` manifest. For
 Xenium, CosMx and MERSCOPE output bundles, `--xenium`, `--cosmx` or
 `--merscope` set everything up; `--atera` reads a native Atera bundle: see
-[Platforms](platforms.md).
+[Platforms](platforms.md). A `.zip` path is the native Atera transcript
+store: pass it with `--atera`; as a positional input it is refused with a
+hint to that flag.
 
 ```bash
 baysor run -m 30 -s 8 -o out molecules.csv
