@@ -1,11 +1,16 @@
 """Generate tiny independent lossless J2K-in-TIFF fixtures (not needed to run tests).
 Requires numpy, tifffile, imagecodecs. Pixel formulae are asserted in C++.
 """
+import argparse
 from pathlib import Path
 import numpy as np
 import tifffile
 
-root = Path(__file__).parent
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--output', type=Path, default=Path(__file__).parent,
+                    help='directory the .tif fixtures are written to')
+root = parser.parse_args().output
+root.mkdir(parents=True, exist_ok=True)
 y, x = np.indices((33, 35))
 gray = np.stack([x * 3 + y * 50 + page * 2000 for page in range(2)]).astype('uint16')
 tifffile.imwrite(root / 'gray16.tif', gray, photometric='minisblack', tile=(16, 16),

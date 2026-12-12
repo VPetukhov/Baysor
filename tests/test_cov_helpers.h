@@ -9,11 +9,15 @@
 #include <memory>
 #include <mutex>
 #include <random>
+#include <regex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
+
+#include <gtest/gtest.h>
 
 #include <spdlog/sinks/base_sink.h>
 #include <spdlog/spdlog.h>
@@ -95,6 +99,61 @@ inline std::vector<std::string> csv_column(const fs::path& p, const std::string&
     return values;
 }
 
+/// Value of "key = value" in a TOML dump ("" when absent).
+inline std::string toml_value(const std::string& toml, const std::string& key) {
+    const std::string prefix = key + " = ";
+    size_t pos = toml.find(prefix);
+    if (pos == std::string::npos) return "";
+    pos += prefix.size();
+    return toml.substr(pos, toml.find('\n', pos) - pos);
+}
+
+/// Names of the output files of a run directory (logs skipped).
+inline std::vector<std::string> output_files(const fs::path& dir) {
+    std::vector<std::string> names;
+    for (const auto& e : fs::directory_iterator(dir)) {
+        if (e.is_regular_file() && e.path().extension() != ".log") {
+            names.push_back(e.path().filename().string());
+        }
+    }
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
+/// The output files of two runs have the same names and the same content
+/// after the masks of the parts that legitimately differ: the CLI comment and
+/// the ``threads`` line of the parameter dump, the Command row of the HTML
+/// reports, and the command and thread count of run_info.json. ``extra``
+/// masks are applied to every text file (e.g. the ``iters`` line of two
+/// ``--iters`` runs).
+inline void expect_same_outputs(
+    const fs::path& a, const fs::path& b,
+    const std::vector<std::pair<std::regex, std::string>>& extra = {}) {
+    const auto names = output_files(a);
+    EXPECT_EQ(names, output_files(b));
+    EXPECT_FALSE(names.empty());
+    auto masked = [&extra](std::string text, const std::string& name) {
+        text = std::regex_replace(text, std::regex("^# CLI params:[^\n]*"), "# CLI");
+        text = std::regex_replace(text, std::regex("\nthreads = [0-9]+"), "\nthreads = X");
+        text = std::regex_replace(text, std::regex("<tr><td>Command</td><td><code>[^<]*</code>"),
+                                  "<tr><td>Command</td><td><code>X</code>");
+        if (name == "run_info.json") {
+            text = std::regex_replace(text, std::regex("\"command\": \"[^\"]*\""),
+                                      "\"command\": \"X\"");
+            text = std::regex_replace(text, std::regex("\"threads\": [0-9]+"), "\"threads\": X");
+        }
+        for (const auto& [pattern, replacement] : extra) {
+            text = std::regex_replace(text, pattern, replacement);
+        }
+        return text;
+    };
+    for (const auto& name : names) {
+        if (!fs::exists(b / name)) continue;
+        EXPECT_EQ(masked(read_text_file(a / name), name), masked(read_text_file(b / name), name))
+            << name << " differs between " << a << " and " << b;
+    }
+}
+
 /// Per-test unique directory, removed on destruction (RAII).
 class TempDir {
 public:
@@ -118,6 +177,53 @@ public:
         return file(name);
     }
 };
+
+/// `nx` x `ny` cells of `per_cell` molecules on a 12-unit grid, 5 genes with
+/// cell-type-specific frequencies, uniform noise and prior labels in
+/// `cell_id`; the first molecule is shifted by `shift_first_x` and optional
+/// z values are added.
+inline std::string write_cells_csv(const TempDir& tmp, const std::string& name, int nx, int ny,
+                                   int per_cell = 40, bool with_z = false,
+                                   double shift_first_x = 0.0) {
+    std::mt19937 rng(7);
+    std::normal_distribution<double> jitter(0.0, 1.6);
+    std::uniform_real_distribution<double> unif_x(0.0, 12.0 * nx), unif_y(0.0, 12.0 * ny);
+    std::uniform_int_distribution<int> any_gene(0, 4);
+    const char* genes[] = {"A", "B", "C", "D", "E"};
+    std::ofstream f(tmp.path / name);
+    f.precision(10);
+    f << "x,y,gene,cell_id" << (with_z ? ",z" : "") << "\n";
+    int i_global = 0;
+    for (int c = 0; c < nx * ny; ++c) {
+        const double cx = 6.0 + 12.0 * (c % nx), cy = 6.0 + 12.0 * (c / nx);
+        for (int i = 0; i < per_cell; ++i) {
+            const int g = (i % 3 == 0) ? any_gene(rng) : (c % 3) + (i % 2);
+            const double x = cx + jitter(rng) + (i_global++ == 0 ? shift_first_x : 0.0);
+            f << x << "," << cy + jitter(rng) << "," << genes[g] << ","
+              << (i % 4 == 0 ? 0 : c + 1);
+            if (with_z) f << "," << 1.5 * (i % 3);
+            f << "\n";
+        }
+    }
+    for (int i = 0; i < 4 * nx * ny; ++i) {
+        f << unif_x(rng) << "," << unif_y(rng) << "," << genes[any_gene(rng)] << ",0";
+        if (with_z) f << "," << 1.5 * (i % 3);
+        f << "\n";
+    }
+    return (tmp.path / name).string();
+}
+
+/// Arguments of a resumable `baysor run` on a write_cells_csv() file: 60
+/// iterations by default, so the fixed 50-iteration vote window starts at
+/// iteration 11 and iterations 1..10 can be checkpointed; TSV counts, because
+/// Loom (HDF5) files differ in metadata bytes between two runs.
+inline std::string resume_run_args(const std::string& csv, const fs::path& out,
+                                   const std::string& extra = "", int threads = 2,
+                                   int iters = 60, bool prior = true) {
+    return "run '" + csv + "'" + (prior ? " :cell_id --prior-segmentation-confidence 0.5" : "") +
+           " -m 10 -s 3 --n-clusters 2 --count-matrix-format tsv --iters " + std::to_string(iters) +
+           " -t " + std::to_string(threads) + " -o '" + out.string() + "'" + extra;
+}
 
 /// Sets the thread-pool size for the guard's lifetime.
 class PoolSizeGuard {
@@ -201,6 +307,9 @@ struct CliResult {
     int exit_code = -1;  // -1 = process did not exit normally (e.g. signal)
     std::string out;     // stdout
     std::string err;     // stderr
+
+    /// stdout and stderr in one string, for messages that may go either way.
+    std::string all() const { return out + err; }
 };
 
 inline std::string write_text(const TempDir& tmp, const std::string& name,
@@ -209,14 +318,25 @@ inline std::string write_text(const TempDir& tmp, const std::string& name,
 }
 
 /// Run the `baysor` binary (BAYSOR_CLI_PATH) with `args` in a POSIX shell,
-/// capturing stdout/stderr into `tmp` and the exit code.
-inline CliResult run_cli(const TempDir& tmp, const std::string& args) {
-    const fs::path out_p = tmp.path / "stdout.txt";
-    const fs::path err_p = tmp.path / "stderr.txt";
-    const std::string cmd = "'" + std::string(BAYSOR_CLI_PATH) + "' " + args +
-                            " > '" + out_p.string() + "' 2> '" +
-                            err_p.string() + "'";
-    const int status = std::system(cmd.c_str());
+/// `env` inserted before the binary (e.g. "OMP_NUM_THREADS=3" or
+/// "-u OMP_NUM_THREADS JULIA_NUM_THREADS=4") and `setup` run in the shell
+/// first (e.g. "ulimit -f 256"). Each call gets its own script and log files
+/// in `tmp`, so several calls keep their outputs.
+inline CliResult run_cli(const TempDir& tmp, const std::string& args,
+                         const std::string& env = "",
+                         const std::string& setup = "") {
+    static int counter = 0;
+    const std::string id = std::to_string(counter++);
+    const fs::path script = tmp.path / ("cmd_" + id + ".sh");
+    const fs::path out_p = tmp.path / ("cmd_" + id + ".out");
+    const fs::path err_p = tmp.path / ("cmd_" + id + ".err");
+    {
+        std::ofstream f(script);
+        f << setup << "\n"
+          << "exec env " << env << " '" << BAYSOR_CLI_PATH << "' " << args << " > '"
+          << out_p.string() << "' 2> '" << err_p.string() << "'\n";
+    }
+    const int status = std::system(("sh '" + script.string() + "'").c_str());
 
     CliResult r;
     if (status >= 0 && WIFEXITED(status)) {

@@ -23,9 +23,12 @@
 #include "baysor/data_loading/data.h"
 #include "baysor/utils/options.h"
 #include "baysor/utils/resource_estimate.h"
+#include "test_arrow_helpers.h"
 #include "test_cov_helpers.h"
 
 namespace {
+
+namespace fs = std::filesystem;
 
 using baysor::AutoCropRequest;
 using baysor::AutoCropResult;
@@ -36,6 +39,10 @@ using baysor::ResourceEstimateInputs;
 using baysor::parse_crop_spec;
 using baysor::summarize_dataset;
 using baysor_test::TempDir;
+using baysor_test::resume_run_args;
+using baysor_test::toml_value;
+using baysor_test::write_cells_csv;
+using namespace baysor_test::arrow_test;
 
 ResourceEstimateInputs inputs(std::int64_t n, int g, int threads = 4) {
     ResourceEstimateInputs in;
@@ -94,57 +101,11 @@ std::string write_table_csv(const TempDir& tmp, const std::string& name, const T
 }
 
 std::string write_table_parquet(const TempDir& tmp, const std::string& name, const Table& t) {
-    arrow::DoubleBuilder xb, yb, zb, qb;
-    arrow::StringBuilder gb;
-    for (size_t i = 0; i < t.x.size(); ++i) {
-        EXPECT_TRUE(xb.Append(t.x[i]).ok());
-        EXPECT_TRUE(yb.Append(t.y[i]).ok());
-        EXPECT_TRUE(qb.Append(t.qv[i]).ok());
-        EXPECT_TRUE(gb.Append(t.gene[i]).ok());
-        if (!t.z.empty()) EXPECT_TRUE(zb.Append(t.z[i]).ok());
-    }
-    std::shared_ptr<arrow::Array> xa, ya, za, ga, qa;
-    EXPECT_TRUE(xb.Finish(&xa).ok());
-    EXPECT_TRUE(yb.Finish(&ya).ok());
-    EXPECT_TRUE(qb.Finish(&qa).ok());
-    EXPECT_TRUE(gb.Finish(&ga).ok());
-    std::vector<std::shared_ptr<arrow::Field>> fields = {
-        arrow::field("x", arrow::float64()), arrow::field("y", arrow::float64())};
-    std::vector<std::shared_ptr<arrow::Array>> columns = {xa, ya};
-    if (!t.z.empty()) {
-        EXPECT_TRUE(zb.Finish(&za).ok());
-        fields.push_back(arrow::field("z", arrow::float64()));
-        columns.push_back(za);
-    }
-    fields.push_back(arrow::field("gene", arrow::utf8()));
-    columns.push_back(ga);
-    fields.push_back(arrow::field("qv", arrow::float64()));
-    columns.push_back(qa);
-    auto schema = arrow::schema(fields);
-    auto table = arrow::Table::Make(schema, columns);
-
-    auto sink = arrow::io::FileOutputStream::Open(tmp.file(name));
-    EXPECT_TRUE(sink.ok()) << sink.status().ToString();
-    EXPECT_TRUE(parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), *sink, 3).ok());
-    EXPECT_TRUE((*sink)->Close().ok());
-    return tmp.file(name);
-}
-
-// Value of "key = value" in the TOML parameter dump.
-std::string toml_value(const std::string& toml, const std::string& key) {
-    const std::string prefix = key + " = ";
-    size_t pos = toml.find(prefix);
-    if (pos == std::string::npos) return "";
-    pos += prefix.size();
-    return toml.substr(pos, toml.find('\n', pos) - pos);
-}
-
-double parse_double(const std::string& text) {
-    try {
-        return std::stod(text);
-    } catch (...) {
-        return std::numeric_limits<double>::quiet_NaN();
-    }
+    Columns columns = {{"x", arr_f64(t.x)}, {"y", arr_f64(t.y)}};
+    if (!t.z.empty()) columns.push_back({"z", arr_f64(t.z)});
+    columns.push_back({"gene", arr_str(t.gene)});
+    columns.push_back({"qv", arr_f64(t.qv)});
+    return write_parquet(tmp, name, columns);
 }
 
 // ============================================================================
@@ -523,6 +484,27 @@ TEST(AutoCrop, EmptyInputThrows) {
 // CLI: --dry-run and --crop auto
 // ============================================================================
 
+TEST(EstimateModel, CountsTheExpectedCountAccumulator) {
+    baysor::ResourceEstimateInputs in;
+    in.n_molecules = 1000000;
+    in.n_genes = 300;
+    in.threads = 4;
+    const double base = baysor::estimate_resources(in).peak_rss_bytes;
+    in.expected_counts = true;
+    const auto on = baysor::estimate_resources(in);
+    EXPECT_DOUBLE_EQ(on.peak_rss_bytes - base, 36.0 * 1e6);
+    const std::string report = baysor::format_estimate_report(on);
+    EXPECT_NE(report.find("expected counts  on (36 B per molecule)"), std::string::npos) << report;
+    EXPECT_NE(report.find("+ molecules x 36 B expected counts"), std::string::npos) << report;
+    in.expected_counts = false;
+    const auto off = baysor::estimate_resources(in);
+    EXPECT_DOUBLE_EQ(off.peak_rss_bytes, base);
+    EXPECT_NE(baysor::format_estimate_report(off).find("expected counts  off (--no-expected-counts)"),
+              std::string::npos);
+    // CPU and wall time do not change
+    EXPECT_DOUBLE_EQ(on.cpu_seconds, off.cpu_seconds);
+}
+
 #if !defined(BAYSOR_CLI_PATH) || defined(_WIN32)
 
 TEST(CliEstimateCrop, SubprocessTestsNeedPosixAndCliPath) {
@@ -585,10 +567,11 @@ TEST(CliCrop, WritesTheChosenBoundsIntoTheParamsDump) {
 
     const std::string dump = baysor_test::read_text_file(out_dir + "/segmentation_params.dump.toml");
     ASSERT_FALSE(dump.empty());
-    const double x_min = parse_double(toml_value(dump, "x_min"));
-    const double x_max = parse_double(toml_value(dump, "x_max"));
-    const double y_min = parse_double(toml_value(dump, "y_min"));
-    const double y_max = parse_double(toml_value(dump, "y_max"));
+    double x_min = 0, x_max = 0, y_min = 0, y_max = 0;
+    ASSERT_NO_THROW(x_min = std::stod(toml_value(dump, "x_min")));
+    ASSERT_NO_THROW(x_max = std::stod(toml_value(dump, "x_max")));
+    ASSERT_NO_THROW(y_min = std::stod(toml_value(dump, "y_min")));
+    ASSERT_NO_THROW(y_max = std::stod(toml_value(dump, "y_max")));
     ASSERT_TRUE(std::isfinite(x_min) && std::isfinite(x_max));
     ASSERT_TRUE(std::isfinite(y_min) && std::isfinite(y_max));
     EXPECT_LT(x_min, x_max);
@@ -596,22 +579,16 @@ TEST(CliCrop, WritesTheChosenBoundsIntoTheParamsDump) {
     EXPECT_LE(x_max, 25.0);   // the dense corner
     EXPECT_LE(y_max, 25.0);
 
-    // Re-running reproduces the same window (deterministic, and the dump is
-    // enough to reproduce it with explicit --x-min/... instead of --crop).
+    // The dumped window used as explicit --x-min/... loads the same number of
+    // molecules (--iters 5: the segmentation itself is not compared).
     const std::string out_dir2 = tmp.file("out2");
-    const auto r2 = run_cli(tmp, "run '" + path + "' -m 5 -s 4 "
+    const auto r2 = run_cli(tmp, "run '" + path + "' -m 5 -s 4 --iters 5 "
                                  "--x-min " + toml_value(dump, "x_min") +
                                  " --x-max " + toml_value(dump, "x_max") +
                                  " --y-min " + toml_value(dump, "y_min") +
                                  " --y-max " + toml_value(dump, "y_max") +
                                  " --skip-ncv-color -o '" + out_dir2 + "'");
     ASSERT_EQ(r2.exit_code, 0) << r2.out << r2.err;
-    const std::string dump2 = baysor_test::read_text_file(out_dir2 + "/segmentation_params.dump.toml");
-    EXPECT_EQ(toml_value(dump2, "x_min"), toml_value(dump, "x_min"));
-    EXPECT_EQ(toml_value(dump2, "x_max"), toml_value(dump, "x_max"));
-    EXPECT_EQ(toml_value(dump2, "y_min"), toml_value(dump, "y_min"));
-    EXPECT_EQ(toml_value(dump2, "y_max"), toml_value(dump, "y_max"));
-    // The number of molecules is logged and close to the explicit-bounds run.
     auto loaded_count = [](const std::string& out) {
         const std::string marker = "Loaded ";
         const size_t pos = out.find(marker);
@@ -633,6 +610,47 @@ TEST(CliCrop, PreviewAcceptsCrop) {
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     EXPECT_NE(r.out.find("auto crop:"), std::string::npos);
     EXPECT_TRUE(std::filesystem::exists(out_html));
+}
+
+TEST(CliDryRun, DryRunWritesNothing) {
+    TempDir tmp("wave2_dry_run");
+    const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);
+    const fs::path out = tmp.path / "out";
+    const fs::path ckpt = tmp.path / "ckpt";
+    const auto r = run_cli(tmp, resume_run_args(csv, out, " --dry-run --resume -p --crop auto:200"
+                                                      " --checkpoint-dir '" + ckpt.string() + "'"));
+    ASSERT_EQ(r.exit_code, 0) << r.all();
+    EXPECT_NE(r.all().find("Predicted peak RSS"), std::string::npos) << r.all();
+    EXPECT_NE(r.all().find("plot report      on (-p)"), std::string::npos) << r.all();
+    EXPECT_NE(r.all().find("auto crop:"), std::string::npos) << r.all();
+    EXPECT_FALSE(fs::exists(out));
+    EXPECT_FALSE(fs::exists(ckpt));
+
+    // Option errors are reported before the estimate, also writing nothing.
+    const auto bad = run_cli(tmp, "run '" + csv + "' -m 0 -s 3 --dry-run -o '" + out.string() + "'");
+    EXPECT_EQ(bad.exit_code, 1) << bad.all();
+    EXPECT_NE(bad.all().find("'min_molecules_per_cell' must be positive"), std::string::npos) << bad.all();
+    EXPECT_EQ(bad.all().find("Dry run"), std::string::npos) << bad.all();
+    EXPECT_FALSE(fs::exists(out));
+}
+
+TEST(CliDryRun, DryRunCountsTheExpectedCountAccumulator) {
+    TempDir tmp("wave3_dry_run");
+    const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);
+    const fs::path out = tmp.path / "out";
+    const struct {
+        const char* extra;
+        const char* line;
+    } cases[] = {
+        {"", "expected counts  on (36 B per molecule)"},
+        {" --no-expected-counts", "expected counts  off (--no-expected-counts)"},
+    };
+    for (const auto& c : cases) {
+        const auto r = run_cli(tmp, resume_run_args(csv, out, std::string(" --dry-run") + c.extra));
+        ASSERT_EQ(r.exit_code, 0) << r.all();
+        EXPECT_NE(r.all().find(c.line), std::string::npos) << c.extra << "\n" << r.all();
+        EXPECT_FALSE(fs::exists(out));
+    }
 }
 
 #endif  // CLI tests

@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <limits>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -705,3 +706,41 @@ TEST(Cov1Utils_JuliaIntDict, EStep3DCoversBmmInstance) {
     EXPECT_EQ(data.assignment, (std::vector<int>{1, 1, 0, 0, 3, 3}));
     EXPECT_EQ(stats.n_changed, 2);
 }
+
+TEST(Cov1Utils_Config, UnknownKeyAndSectionAreErrors) {
+    TempDir dir("robust_cfg");
+    // Julia-era dashed key: an error with a did-you-mean.
+    const std::string dashed = dir.write("dashed.toml",
+        "[Data]\nmin-molecules-per-cell = 20\nscale = 4\n");
+    EXPECT_THROW_MSG(baysor::load_config(dashed), std::runtime_error,
+                     "Unknown config key 'min-molecules-per-cell'");
+    EXPECT_THROW_MSG(baysor::load_config(dashed), std::runtime_error,
+                     "did you mean 'min_molecules_per_cell'");
+
+    // Unknown section names the closest known one.
+    const std::string bad_section = dir.write("badsec.toml", "[segmentationx]\nscale = 4\n");
+    EXPECT_THROW_MSG(baysor::load_config(bad_section), std::runtime_error,
+                     "Unknown config section [segmentationx]");
+
+    // A valid config passes.
+    const std::string valid = dir.write("valid.toml",
+        "threads = 2\n"
+        "[molecules]\nmin_molecules_per_cell = 20\n"
+        "[segmentation]\nscale = 4\n");
+    auto valid_sink = std::make_shared<baysor_test::CapturingSink>();
+    {
+        baysor_test::LoggerGuard guard(valid_sink);
+        EXPECT_NO_THROW(baysor::load_config(valid));
+        EXPECT_EQ(valid_sink->data(), "") << valid_sink->data();
+    }
+}
+
+TEST(Cov1Utils_Config, MinMoleculesMessageNamesFlagAndKey) {
+    baysor::MoleculeInputOptions opts;
+    opts.min_molecules_per_cell = 0;
+    EXPECT_THROW_MSG(baysor::fill_and_check_molecule_input_options(opts),
+                     std::runtime_error, "'min_molecules_per_cell' must be positive");
+    EXPECT_THROW_MSG(baysor::fill_and_check_molecule_input_options(opts),
+                     std::runtime_error, "-m");
+}
+
