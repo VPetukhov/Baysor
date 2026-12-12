@@ -1008,6 +1008,10 @@ TEST(StainImage, ErrorsAndContrast) {
 TEST(SvgCharts, HistogramBinsAndCharts) {
     const auto b = baysor::histogram_bins({0.0, 1.0, 2.0, 3.0, NAN, 100.0}, 4, 0.0, 4.0);
     EXPECT_EQ(b.counts, (std::vector<double>{1, 1, 1, 2}));  // 100 is clamped into the last bin
+    // A value far outside the range goes to the last bin, not the first (the
+    // int conversion used to overflow).
+    const auto far = baysor::histogram_bins({0.0, 0.0, 0.0, 5.4e7}, 4, 0.0, 0.5);
+    EXPECT_EQ(far.counts, (std::vector<double>{3, 0, 0, 1}));
     const auto auto_range = baysor::histogram_bins({1.0, 1.0}, 3);
     ASSERT_EQ(auto_range.counts.size(), 3u);
     EXPECT_DOUBLE_EQ(auto_range.counts[1], 2.0);

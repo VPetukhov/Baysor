@@ -236,8 +236,10 @@ HistogramBins histogram_bins(const std::vector<double>& values, int n_bins, doub
     for (int i = 0; i <= n_bins; ++i) b.edges[i] = lo + i * w;
     b.counts.assign(n_bins, 0.0);
     for (double x : v) {
-        const int k = std::clamp(static_cast<int>(std::floor((x - lo) / w)), 0, n_bins - 1);
-        b.counts[k] += 1.0;
+        // Clamp in double first: a value far above the range would convert out
+        // of int range (UB) before the clamp.
+        const double t = std::clamp(std::floor((x - lo) / w), 0.0, static_cast<double>(n_bins - 1));
+        b.counts[static_cast<int>(t)] += 1.0;
     }
     return b;
 }
