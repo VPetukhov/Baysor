@@ -24,6 +24,7 @@
 namespace {
 
 namespace fs = std::filesystem;
+using baysor_test::expect_same_outputs;
 using baysor_test::read_text_file;
 using baysor_test::TempDir;
 
@@ -71,39 +72,6 @@ std::string run_args(const std::string& csv, const fs::path& out, const std::str
     return "run '" + csv + "' :cell_id --prior-segmentation-confidence 0.5 -m 10 -s 3 --n-clusters 2"
            " --count-matrix-format tsv --iters 60 -t " + std::to_string(threads) + " -o '" + out.string() +
            "'" + extra;
-}
-
-// Result files of two runs are identical (logs skipped; the CLI comment and
-// `threads` of the parameter dump and the command in the reports masked).
-void expect_same_outputs(const fs::path& a, const fs::path& b) {
-    auto files = [](const fs::path& dir) {
-        std::vector<std::string> names;
-        for (const auto& e : fs::directory_iterator(dir)) {
-            if (e.is_regular_file() && e.path().extension() != ".log") {
-                names.push_back(e.path().filename().string());
-            }
-        }
-        std::sort(names.begin(), names.end());
-        return names;
-    };
-    const auto names = files(a);
-    EXPECT_EQ(names, files(b));
-    EXPECT_FALSE(names.empty());
-    for (const auto& name : names) {
-        if (!fs::exists(b / name)) continue;
-        std::string ta = read_text_file(a / name), tb = read_text_file(b / name);
-        for (std::string* t : {&ta, &tb}) {
-            *t = std::regex_replace(*t, std::regex("^# CLI params:[^\n]*"), "# CLI");
-            *t = std::regex_replace(*t, std::regex("\nthreads = [0-9]+"), "\nthreads = X");
-            *t = std::regex_replace(*t, std::regex("<tr><td>Command</td><td><code>[^<]*</code>"), "C");
-            // The provenance record names the exact command and thread count.
-            if (name == "run_info.json") {
-                *t = std::regex_replace(*t, std::regex("\"command\": \"[^\"]*\""), "\"command\": \"X\"");
-                *t = std::regex_replace(*t, std::regex("\"threads\": [0-9]+"), "\"threads\": X");
-            }
-        }
-        EXPECT_TRUE(ta == tb) << name << " differs between " << a << " and " << b;
-    }
 }
 
 std::string csv_header(const fs::path& path) {

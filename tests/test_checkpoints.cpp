@@ -807,6 +807,7 @@ TEST(BmmCheckpoint, ExpectedCountsRoundTripInBothIndexWidths) {
 
 #if !defined(_WIN32) && defined(BAYSOR_CLI_PATH)
 
+using baysor_test::expect_same_outputs;
 using baysor_test::cli::run_cli;
 
 std::string write_molecules_csv(const TempDir& tmp, const std::string& name, int per_cell,
@@ -822,59 +823,6 @@ std::string write_molecules_csv(const TempDir& tmp, const std::string& name, int
         f << "\n";
     }
     return (tmp.path / name).string();
-}
-
-// All output files of two runs are identical (logs and checkpoints are
-// skipped; the CLI comment and `threads` line of the parameter dump and the
-// command line in the HTML reports differ legitimately between an
-// interrupted and a resumed run).
-std::vector<std::string> output_files(const fs::path& dir) {
-    std::vector<std::string> names;
-    for (const auto& e : fs::directory_iterator(dir)) {
-        if (e.is_regular_file() && e.path().extension() != ".log") names.push_back(e.path().filename().string());
-    }
-    std::sort(names.begin(), names.end());
-    return names;
-}
-
-void expect_same_outputs(const fs::path& a, const fs::path& b) {
-    const auto names_a = output_files(a);
-    const auto names_b = output_files(b);
-    EXPECT_EQ(names_a, names_b);
-    EXPECT_FALSE(names_a.empty());
-    // The HTML reports record the command line of the run that wrote them.
-    auto masked_html = [](const std::string& text) {
-        return std::regex_replace(text, std::regex("<tr><td>Command</td><td><code>[^<]*</code>"),
-                                  "<tr><td>Command</td><td><code>X</code>");
-    };
-    auto masked = [](const std::string& text) {
-        return std::regex_replace(std::regex_replace(text, std::regex("^# CLI params:[^\n]*"), "# CLI"),
-                                  std::regex("\nthreads = [0-9]+"), "\nthreads = X");
-    };
-    // The provenance record names the exact command and thread count, which
-    // intentionally differ between an uninterrupted and a resumed run.
-    auto masked_info = [](const std::string& text) {
-        return std::regex_replace(
-            std::regex_replace(text, std::regex("\"command\": \"[^\"]*\""), "\"command\": \"X\""),
-            std::regex("\"threads\": [0-9]+"), "\"threads\": X");
-    };
-    for (const auto& name : names_a) {
-        if (!fs::exists(b / name)) continue;
-        std::string ta = read_text_file(a / name), tb = read_text_file(b / name);
-        if (name.find("params") != std::string::npos) {
-            ta = masked(ta);
-            tb = masked(tb);
-        }
-        if (name == "run_info.json") {
-            ta = masked_info(ta);
-            tb = masked_info(tb);
-        }
-        if (name.size() > 5 && name.substr(name.size() - 5) == ".html") {
-            ta = masked_html(ta);
-            tb = masked_html(tb);
-        }
-        EXPECT_TRUE(ta == tb) << name << " differs between " << a << " and " << b;
-    }
 }
 
 std::string run_args(const std::string& csv, const fs::path& out, bool prior, int threads,

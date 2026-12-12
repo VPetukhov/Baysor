@@ -9,11 +9,15 @@
 #include <memory>
 #include <mutex>
 #include <random>
+#include <regex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
+
+#include <gtest/gtest.h>
 
 #include <spdlog/sinks/base_sink.h>
 #include <spdlog/spdlog.h>
@@ -93,6 +97,52 @@ inline std::vector<std::string> csv_column(const fs::path& p, const std::string&
         values.push_back(col < fields.size() ? fields[col] : "");
     }
     return values;
+}
+
+/// Names of the output files of a run directory (logs skipped).
+inline std::vector<std::string> output_files(const fs::path& dir) {
+    std::vector<std::string> names;
+    for (const auto& e : fs::directory_iterator(dir)) {
+        if (e.is_regular_file() && e.path().extension() != ".log") {
+            names.push_back(e.path().filename().string());
+        }
+    }
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
+/// The output files of two runs have the same names and the same content
+/// after the masks of the parts that legitimately differ: the CLI comment and
+/// the ``threads`` line of the parameter dump, the Command row of the HTML
+/// reports, and the command and thread count of run_info.json. ``extra``
+/// masks are applied to every text file (e.g. the ``iters`` line of two
+/// ``--iters`` runs).
+inline void expect_same_outputs(
+    const fs::path& a, const fs::path& b,
+    const std::vector<std::pair<std::regex, std::string>>& extra = {}) {
+    const auto names = output_files(a);
+    EXPECT_EQ(names, output_files(b));
+    EXPECT_FALSE(names.empty());
+    auto masked = [&extra](std::string text, const std::string& name) {
+        text = std::regex_replace(text, std::regex("^# CLI params:[^\n]*"), "# CLI");
+        text = std::regex_replace(text, std::regex("\nthreads = [0-9]+"), "\nthreads = X");
+        text = std::regex_replace(text, std::regex("<tr><td>Command</td><td><code>[^<]*</code>"),
+                                  "<tr><td>Command</td><td><code>X</code>");
+        if (name == "run_info.json") {
+            text = std::regex_replace(text, std::regex("\"command\": \"[^\"]*\""),
+                                      "\"command\": \"X\"");
+            text = std::regex_replace(text, std::regex("\"threads\": [0-9]+"), "\"threads\": X");
+        }
+        for (const auto& [pattern, replacement] : extra) {
+            text = std::regex_replace(text, pattern, replacement);
+        }
+        return text;
+    };
+    for (const auto& name : names) {
+        if (!fs::exists(b / name)) continue;
+        EXPECT_EQ(masked(read_text_file(a / name), name), masked(read_text_file(b / name), name))
+            << name << " differs between " << a << " and " << b;
+    }
 }
 
 /// Per-test unique directory, removed on destruction (RAII).

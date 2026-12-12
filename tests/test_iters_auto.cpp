@@ -113,6 +113,11 @@ namespace {
 
 using baysor_test::cli::run_cli;
 
+/// Two runs of different iteration counts differ in the dump's iters line.
+void expect_same_iters_outputs(const fs::path& a, const fs::path& b) {
+    baysor_test::expect_same_outputs(a, b, {{std::regex("\niters = [^\n]*"), "\niters = X"}});
+}
+
 // Two dense cells and a sparse background: a few hundred molecules, enough
 // for the plateau rule to fire well before the cap.
 std::string write_csv(const TempDir& tmp) {
@@ -139,25 +144,6 @@ std::string read_file(const fs::path& p) {
     std::stringstream ss;
     ss << f.rdbuf();
     return ss.str();
-}
-
-// Result files of two runs; the command line (params dump, run_info.json)
-// and the iters line of the dump differ legitimately.
-void expect_same_results(const fs::path& a, const fs::path& b) {
-    int n = 0;
-    for (const auto& e : fs::directory_iterator(a)) {
-        if (!e.is_regular_file() || e.path().extension() == ".log") continue;
-        const std::string name = e.path().filename().string();
-        std::string ta = read_file(e.path()), tb = read_file(b / name);
-        if (name.find("params") != std::string::npos || name == "run_info.json") {
-            const std::regex cmd("(# CLI params:|\"command\":)[^\n]*"), iters("\niters = [^\n]*");
-            ta = std::regex_replace(std::regex_replace(ta, cmd, "$1 X"), iters, "\niters = X");
-            tb = std::regex_replace(std::regex_replace(tb, cmd, "$1 X"), iters, "\niters = X");
-        }
-        EXPECT_TRUE(ta == tb) << name << " differs between " << a << " and " << b;
-        ++n;
-    }
-    EXPECT_GT(n, 3);
 }
 
 int plateau_iteration(const std::string& out) {
@@ -199,7 +185,7 @@ TEST(ItersAutoCli, DefaultAndConfigPrecedence) {
               std::string::npos);
     const auto explicit_auto = run_cli(tmp, base + " --iters auto -o '" + (tmp.path / "auto").string() + "'");
     ASSERT_EQ(explicit_auto.exit_code, 0) << explicit_auto.all();
-    expect_same_results(tmp.path / "default", tmp.path / "auto");
+    expect_same_iters_outputs(tmp.path / "default", tmp.path / "auto");
 
     const auto cfg = tmp.write("auto.toml", "[segmentation]\niters = \"auto:300\"\n");
     const auto fixed = run_cli(tmp, base + " -c '" + cfg + "' --iters 500 -o '" + (tmp.path / "fixed").string() + "'");
@@ -211,11 +197,11 @@ TEST(ItersAutoCli, DefaultAndConfigPrecedence) {
     const auto fixed_cfg = tmp.write("fixed.toml", "[segmentation]\niters = 500\n");
     const auto via_config = run_cli(tmp, base + " -c '" + fixed_cfg + "' -o '" + (tmp.path / "fixed_cfg").string() + "'");
     ASSERT_EQ(via_config.exit_code, 0) << via_config.all();
-    expect_same_results(tmp.path / "fixed", tmp.path / "fixed_cfg");
+    expect_same_iters_outputs(tmp.path / "fixed", tmp.path / "fixed_cfg");
     const auto cli_auto = run_cli(tmp, base + " -c '" + fixed_cfg + "' --iters auto -o '" +
                                  (tmp.path / "cli_auto").string() + "'");
     ASSERT_EQ(cli_auto.exit_code, 0) << cli_auto.all();
-    expect_same_results(tmp.path / "default", tmp.path / "cli_auto");
+    expect_same_iters_outputs(tmp.path / "default", tmp.path / "cli_auto");
 
     const auto dry = run_cli(tmp, base + " --dry-run -o '" + (tmp.path / "dry").string() + "'");
     ASSERT_EQ(dry.exit_code, 0) << dry.all();
@@ -261,7 +247,7 @@ TEST(ItersAutoCli, StopEqualsFixedIterationsAndResumes) {
     const auto fixed = run_cli(tmp, args("fixed", std::to_string(t + 50)));
     ASSERT_EQ(fixed.exit_code, 0) << fixed.all();
     EXPECT_EQ(fixed.all().find("Plateau reached"), std::string::npos);
-    expect_same_results(tmp.path / "auto", tmp.path / "fixed");
+    expect_same_iters_outputs(tmp.path / "auto", tmp.path / "fixed");
 
     // Interrupted (test hook = SIGTERM) before the plateau, at the plateau
     // iteration and inside the vote window. Periodic checkpoints every
@@ -280,7 +266,7 @@ TEST(ItersAutoCli, StopEqualsFixedIterationsAndResumes) {
         EXPECT_NE(resumed.all().find("continuing with iteration " + std::to_string(continue_at)), std::string::npos)
             << resumed.all();
         EXPECT_EQ(plateau_iteration(resumed.all()), t) << resumed.all();
-        expect_same_results(tmp.path / "auto", tmp.path / out);
+        expect_same_iters_outputs(tmp.path / "auto", tmp.path / out);
     }
 }
 
