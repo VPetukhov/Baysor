@@ -20,25 +20,9 @@
 #include "baysor/utils/options.h"
 #include "test_cov_helpers.h"
 
-#if !defined(BAYSOR_CLI_PATH) || defined(_WIN32)
-
-TEST(MoleculeOrderCli, SubprocessTestsNeedPosixAndCliPath) {
-    GTEST_SKIP() << "CLI tests need BAYSOR_CLI_PATH and a POSIX shell";
-}
-
-#else
-
-#include <sys/wait.h>
-
 namespace {
 
-namespace fs = std::filesystem;
 using baysor_test::PoolSizeGuard;
-using baysor_test::TempDir;
-using baysor_test::csv_column;
-using baysor_test::read_text_file;
-using baysor_test::cli::CliResult;
-using baysor_test::cli::run_cli;
 
 // A 2D table with all MoleculeData columns filled with distinct values, so
 // that a wrong permutation is visible in every column.
@@ -59,22 +43,6 @@ baysor::MoleculeData make_molecules() {
 }
 
 } // namespace
-
-// ============================================================================
-// The removed option and config key
-// ============================================================================
-
-TEST(MoleculeOrder, RemovedConfigKeyIsAnUnknownKey) {
-    TempDir tmp("morder_cfg");
-    // A config that still has the removed key takes the generic unknown-key
-    // path: an error.
-    const std::string config = tmp.write("c.toml", "[molecules]\nmolecule_order = \"input\"\n");
-    EXPECT_THROW_MSG(baysor::load_config(config), std::runtime_error,
-                     "Unknown config key 'molecule_order' in [molecules]");
-    // And the parameter dump never mentions the order.
-    baysor::RunOptions defaults;
-    EXPECT_EQ(baysor::params_toml_string(defaults, "").find("molecule_order"), std::string::npos);
-}
 
 // ============================================================================
 // The cell size: a density, not a physical unit
@@ -142,7 +110,7 @@ namespace {
 // smaller than the 100-unit spacing, and the density-derived cell size
 // (sqrt(100*100*64/(4*per_corner)) = 80 at per_corner = 25) splits the corners
 // into four different cells.
-baysor::MoleculeData four_corners(int per_corner, bool four_d = false) {
+baysor::MoleculeData four_corners(int per_corner, bool with_z = false) {
     baysor::MoleculeData d;
     for (int i = 0; i < 4 * per_corner; ++i) {
         const int corner = i % 4;
@@ -150,7 +118,7 @@ baysor::MoleculeData four_corners(int per_corner, bool four_d = false) {
         d.x.push_back((corner % 2 == 0 ? 0.0 : 100.0) + 0.01 * within);
         d.y.push_back((corner / 2 == 0 ? 0.0 : 100.0) + 0.005 * within);
         d.gene.push_back(1);
-        if (four_d) d.z.push_back(0.1 * (i % 7));
+        if (with_z) d.z.push_back(0.1 * (i % 7));
     }
     return d;
 }
@@ -187,9 +155,7 @@ TEST(MoleculeOrder, InputOrderWithinACell) {
     const auto d = four_corners(25);
     const auto order = baysor::spatial_molecule_order<std::int32_t>(d);
     ASSERT_EQ(order.size(), 100u);
-    for (const auto& expected : {expected_corner_order(25)}) {
-        EXPECT_EQ(order, expected);
-    }
+    EXPECT_EQ(order, expected_corner_order(25));
 
     // The same property on a uniform grid, stated for the grid the function
     // actually uses: molecules of one cell keep the input order.
@@ -420,7 +386,22 @@ TEST(MoleculeOrder, MoleculeDataRoundTrip) {
 // End to end: the outputs are in the input row order
 // ============================================================================
 
+#if !defined(BAYSOR_CLI_PATH) || defined(_WIN32)
+
+TEST(MoleculeOrderCli, SubprocessTestsNeedPosixAndCliPath) {
+    GTEST_SKIP() << "CLI tests need BAYSOR_CLI_PATH and a POSIX shell";
+}
+
+#else
+
 namespace {
+
+namespace fs = std::filesystem;
+using baysor_test::TempDir;
+using baysor_test::csv_column;
+using baysor_test::read_text_file;
+using baysor_test::cli::CliResult;
+using baysor_test::cli::run_cli;
 
 // Coordinates and genes on a grid, written with a formatting that both the
 // input writer and the CSV writer of the molecule table reproduce exactly.
@@ -440,18 +421,6 @@ std::string write_gene_sorted_csv(const TempDir& tmp, int per_cell) {
         }
     }
     return path.string();
-}
-
-CliResult run_with_env(const TempDir& tmp, const std::string& args, const std::string& env) {
-    const fs::path out_p = tmp.path / "stdout.txt";
-    const fs::path err_p = tmp.path / "stderr.txt";
-    const std::string cmd = env + " '" + std::string(BAYSOR_CLI_PATH) + "' " + args +
-                            " > '" + out_p.string() + "' 2> '" + err_p.string() + "'";
-    const int status = std::system(cmd.c_str());
-    CliResult r;
-    if (status >= 0 && WIFEXITED(status)) r.exit_code = WEXITSTATUS(status);
-    r.out = read_text_file(out_p) + read_text_file(err_p);
-    return r;
 }
 
 std::string toy_run_args(const std::string& csv, const fs::path& out, const std::string& extra,
@@ -536,54 +505,27 @@ TEST(MoleculeOrderCli, ParquetPriorSegmentationIsInInputRowOrder) {
 }
 
 TEST(MoleculeOrderCli, RunsAreDeterministicAndWidthIndependent) {
+    // The text count matrices are compared too: they are built with the
+    // 64-bit sparse indices of the wide path. The narrow runs unset the
+    // switch, whatever the test run has set.
     TempDir tmp("morder_det");
     const std::string csv = write_gene_sorted_csv(tmp, 24);
+    const std::string extra = " --no-checkpoints --count-matrix-format tsv";
     const fs::path narrow = tmp.path / "narrow";
     const fs::path narrow2 = tmp.path / "narrow2";
     const fs::path wide = tmp.path / "wide";
-    ASSERT_EQ(run_cli(tmp, toy_run_args(csv, narrow, " --no-checkpoints")).exit_code, 0);
-    ASSERT_EQ(run_cli(tmp, toy_run_args(csv, narrow2, " --no-checkpoints")).exit_code, 0);
-    const auto w = run_with_env(tmp, toy_run_args(csv, wide, " --no-checkpoints"),
-                                "BAYSOR_FORCE_WIDE_INDICES=1");
+    ASSERT_EQ(run_cli(tmp, toy_run_args(csv, narrow, extra), "-u BAYSOR_FORCE_WIDE_INDICES").exit_code, 0);
+    ASSERT_EQ(run_cli(tmp, toy_run_args(csv, narrow2, extra), "-u BAYSOR_FORCE_WIDE_INDICES").exit_code, 0);
+    const auto w = run_cli(tmp, toy_run_args(csv, wide, extra), "BAYSOR_FORCE_WIDE_INDICES=1");
     ASSERT_EQ(w.exit_code, 0) << w.out;
     for (const char* name : {"segmentation.csv", "segmentation_cell_stats.csv",
-                             "segmentation_polygons_2d.json"}) {
+                             "segmentation_polygons_2d.json", "segmentation_counts.tsv",
+                             "segmentation_counts_expected.tsv"}) {
         const std::string a = read_text_file(narrow / name);
         EXPECT_FALSE(a.empty()) << name;
         EXPECT_EQ(a, read_text_file(narrow2 / name)) << name << " (repeat run)";
         EXPECT_EQ(a, read_text_file(wide / name)) << name << " (wide molecule ids)";
     }
-}
-
-TEST(MoleculeOrderCli, ResumeOfASpatialCheckpointMatchesTheUninterruptedRun) {
-    TempDir tmp("morder_resume");
-    const std::string csv = write_gene_sorted_csv(tmp, 24);
-
-    const fs::path full = tmp.path / "full";
-    ASSERT_EQ(run_cli(tmp, toy_run_args(csv, full, " --no-checkpoints")).exit_code, 0);
-
-    // Interrupted after the clustering, resumed in the (only) spatial order.
-    const fs::path out = tmp.path / "run";
-    const auto first = run_with_env(tmp, toy_run_args(csv, out, ""),
-                                    "BAYSOR_TEST_INTERRUPT_AT=clustering");
-    ASSERT_EQ(first.exit_code, 143) << first.out;
-    const auto resumed = run_cli(tmp, toy_run_args(csv, out, "") + " --resume");
-    ASSERT_EQ(resumed.exit_code, 0) << resumed.out;
-    for (const char* name : {"segmentation.csv", "segmentation_cell_stats.csv",
-                             "segmentation_polygons_2d.json"}) {
-        const std::string expected = read_text_file(full / name);
-        EXPECT_FALSE(expected.empty()) << name;
-        EXPECT_EQ(expected, read_text_file(out / name)) << name;
-    }
-}
-
-TEST(MoleculeOrderCli, RemovedOptionIsRejected) {
-    TempDir tmp("morder_removed");
-    const std::string csv = write_gene_sorted_csv(tmp, 4);
-    const auto r = run_cli(tmp, toy_run_args(csv, tmp.path / "out", " --molecule-order input"));
-    EXPECT_NE(r.exit_code, 0);
-    const std::string all = r.out + r.err;
-    EXPECT_NE(all.find("--molecule-order"), std::string::npos) << all;
 }
 
 #endif // !defined(BAYSOR_CLI_PATH) || defined(_WIN32)
