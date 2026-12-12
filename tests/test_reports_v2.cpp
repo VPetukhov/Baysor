@@ -1368,6 +1368,52 @@ TEST(Reports, RunReportHasQcMapsAndMergedWarnings) {
     EXPECT_NE(out2.html.find("larger than 4× the expected area"), std::string::npos);
 }
 
+// Every in-page link must resolve to an id of the page, also in a run without
+// NCV colours and molecule clusters (the grey "molecules" fallback): a nav
+// entry for a section that was not drawn is a dead link (REPORT-13/REPORT-26).
+TEST(Reports, LocalLinksResolveWithoutNcvColoursAndClusters) {
+    const Synthetic s = make_synthetic(false, 7, 300, 200);
+    const auto in = run_inputs(s);
+    auto check_links = [](const std::string& html) {
+        std::set<std::string> ids;
+        for (size_t pos = html.find(" id=\""); pos != std::string::npos; pos = html.find(" id=\"", pos + 1)) {
+            const size_t start = pos + 5, end = html.find('"', start);
+            ASSERT_NE(end, std::string::npos);
+            ids.insert(html.substr(start, end - start));
+        }
+        int n_local = 0;
+        for (size_t pos = html.find("href=\"#"); pos != std::string::npos; pos = html.find("href=\"#", pos + 1)) {
+            const size_t start = pos + 7, end = html.find('"', start);
+            ASSERT_NE(end, std::string::npos);
+            const std::string target = html.substr(start, end - start);
+            EXPECT_EQ(ids.count(target), 1u) << "dead link #" << target;
+            ++n_local;
+        }
+        EXPECT_GT(n_local, 3);  // the tab and section links are checked
+    };
+    {
+        auto in_run = in;
+        in_run.ncv_color = nullptr;
+        in_run.molecule_clusters = nullptr;
+        const auto out = baysor::generate_reports(in_run, true);
+        ASSERT_FALSE(out.html.empty());
+        EXPECT_FALSE(loads_from_network(out.html));
+        EXPECT_EQ(out.html.find("data-k=\"ncv\""), std::string::npos);
+        EXPECT_EQ(out.html.find("data-k=\"cluster\""), std::string::npos);
+        EXPECT_NE(out.html.find("data-k=\"gene\""), std::string::npos);  // grey molecules
+        check_links(out.html);
+    }
+    {
+        auto in_preview = in;
+        in_preview.ncv_color = nullptr;
+        in_preview.assignment = nullptr;
+        in_preview.molecule_clusters = nullptr;
+        const auto out = baysor::generate_reports(in_preview, true);
+        ASSERT_FALSE(out.html.empty());
+        check_links(out.html);
+    }
+}
+
 // The whole-tissue views draw the cell outlines as one raster layer (not one
 // SVG path per cell) behind the same "cell outlines" toggle as the insets.
 TEST(Reports, OverviewAndMapViewsDrawCellOutlines) {
