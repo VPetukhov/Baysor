@@ -196,7 +196,9 @@ baysor segfree --atera atera_outs/transcripts.zarr.zip -o ncv.loom
 ```
 
 The directory, its `experiment.spatial` manifest, or its transcript ZIP are
-accepted; a manifest transcript path is honoured. Supported stores are Atera
+accepted; a manifest transcript path is honoured. Pass a standalone `.zip`
+with `--atera` as well: a positional `.zip` is refused with a hint to that
+flag. Supported stores are Atera
 1.0 transcripts (major version 6): zarr v2 in a STORED ZIP or ZIP64 archive,
 decoded with c-blosc2. Coordinates are already micrometres, so the manifest
 pixel size and z-step size are not applied. `--force-2d`, coordinate bounds,

@@ -133,7 +133,6 @@ The output-only keys, all of them in the parameter dump:
 | --- | --- |
 | `[plotting] polygon_style` | the cell polygons in `segmentation_polygons_*.json` and their outlines in the reports |
 | `[plotting] max_z_slices` | the per-layer polygon stack of 3D runs |
-| `[plotting] max_plot_size`, `min_pixels_per_cell` | plot and report image sizes |
 | `[plotting] ncv_method` (`--ncv-method`), `gene_composition_neigborhood` | the `ncv_color` column and the report colours; the molecule clustering that also reads the neighbourhood size is stored in every checkpoint |
 | `[plotting] image_pixel_size`, `image_origin_x`, `image_origin_y` | the stain images of the reports |
 

@@ -39,5 +39,4 @@ cluster_basis_sample_size = 100000 # louvain/leiden: maximal number of anchor mo
 
 [plotting]
 gene_composition_neigborhood = 0 # Neighborhood size for the neighborhood composition vectors (NCVs). 0: max(n_genes / 10, min_molecules_per_cell, 3)
-max_plot_size = 3000 # Longer side of the molecule plots of the HTML reports, in pixels
 max_z_slices = 10 # Number of z-layers used for 3D polygons; more distinct z values are binned into this many layers

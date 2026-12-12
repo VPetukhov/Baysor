@@ -212,9 +212,6 @@ measurements.
 
 The molecule graph is stored with 64-bit offsets, so whole slides with more
 than 2^31 Delaunay edges (several billion directed edges) are supported.
-Only an int64 arithmetic bound remains above any real machine (about 2e15
-molecules); an input above it stops while loading with an error that names
-the bound.
 
 Molecule IDs above 2^31 affect two further structures, which are also sized by
 the data: the checkpoint format (its sizes were already 64-bit) and

@@ -20,6 +20,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <random>
 #include <set>
 #include <string>
@@ -210,7 +211,7 @@ TEST(Cov5CliHelp, HelpListsSubcommandsAndOptions) {
         std::vector<std::string> expected;
     } cases[] = {
         {"--help", {"Baysor", "Run cell segmentation", "preview", "segfree"}},
-        {"run --help", {"--output-style", "--count-matrix-format", "--nuclei-genes"}},
+        {"run --help", {"--output-style", "--count-matrix-format", "--n-clusters"}},
     };
     for (const auto& c : cases) {
         const auto r = run_cli(tmp, c.args);
@@ -314,7 +315,7 @@ TEST(Cov5Cli, InvalidInvocationsFailWithMessage) {
         // run aborts before segmentation.
         {"run " + csv + " '" + dir + "/bounds.csv' -m 10 -o '" + dir + "/seg'", 1,
          {"Could not estimate scale from prior", "Scale could not be determined"}},
-        {"run " + csv + " -m 10 -s 2.5 --nuclei-genes GeneA -o '" + dir + "/seg'", 1, {"not yet implemented"}},
+        {"run " + csv + " -m 10 -s 2.5 --nuclei-genes GeneA -o '" + dir + "/seg'", -1, {"--nuclei-genes"}},
         {"run " + csv + " -m 10 -s 2.5 -o '" + dir + "/blocked/seg'", 1, {"Could not create output directory"}},
         // The atomic writer names the file it could not open.
         {"preview " + wide_csv + " -m 10 -o '" + dir + "/no_such_dir/preview.html'", 1,
@@ -465,6 +466,63 @@ TEST(Cov5CliRun, ConfigFileWithCliOverride3DAndLouvain) {
     EXPECT_EQ(toml_value(dump, "min_molecules_per_cell"), "10") << dump;
     EXPECT_EQ(toml_value(dump, "iters"), "12") << dump;
     EXPECT_EQ(std::stod(toml_value(dump, "scale")), 6.0) << dump;
+}
+
+// CLI-3: a `-c` config must not freeze n_clusters to the default of the
+// config's method before --cluster-method is applied. The params dump is
+// written before the input is read, so a missing input still leaves one.
+TEST(Cov5CliRun, ClusterMethodOverridePicksItsOwnDefaultNClusters) {
+    TempDir tmp("run_cluster_override");
+    const auto louvain = tmp.write("louvain.toml",
+                                   "[segmentation]\nscale = 6.0\ncluster_method = \"louvain\"\n");
+    const auto empty = tmp.write("empty.toml", "");
+    const std::string missing = "'" + (tmp.path / "missing.csv").string() + "'";
+    const struct {
+        fs::path cfg;
+        std::string extra;
+        std::string method;
+        std::string n_clusters;
+    } cases[] = {
+        // The config's method keeps its own default (10).
+        {louvain, "", "louvain", "10"},
+        // The CLI method wins, with its own default 4 instead of the
+        // config's 10 (the bug).
+        {louvain, " --cluster-method mrf", "mrf", "4"},
+        // From an empty config (`mrf`, default 4) the CLI louvain gets 10.
+        {empty, " --cluster-method louvain", "louvain", "10"},
+    };
+    for (std::size_t i = 0; i < std::size(cases); ++i) {
+        const auto& c = cases[i];
+        const fs::path out = tmp.path / ("seg" + std::to_string(i));
+        const auto r = run_cli(tmp, "run -c '" + c.cfg.string() + "'" + c.extra + " " + missing +
+                                     " -m 10 -s 6 -o '" + out.string() + "'");
+        EXPECT_NE(r.exit_code, 0) << r.out;  // the input does not exist
+        const std::string dump = read_text_file(out / "segmentation_params.dump.toml");
+        EXPECT_EQ(toml_value(dump, "cluster_method"), "\"" + c.method + "\"") << dump;
+        EXPECT_EQ(toml_value(dump, "n_clusters"), c.n_clusters) << c.extra << "\n" << dump;
+    }
+}
+
+// D-6: a positional `.zip` is the native Atera store and needs --atera; the
+// check runs before loading, so any `.zip` file reaches it.
+TEST(Cov5Cli, PositionalAteraZipRequiresTheAteraFlag) {
+    TempDir tmp("cli_atera_zip");
+    tmp.write("transcripts.zarr.zip", "not a zip");
+    const std::string zip = "'" + (tmp.path / "transcripts.zarr.zip").string() + "'";
+    const std::string out = "'" + (tmp.path / "seg").string() + "'";
+    for (const std::string& args : {"run " + zip + " -m 10 -s 5 -o " + out,
+                                    "preview " + zip, "segfree " + zip}) {
+        const auto r = run_cli(tmp, args);
+        EXPECT_EQ(r.exit_code, 1) << args << "\n" << r.out << r.err;
+        EXPECT_NE((r.out + r.err).find("pass it with --atera"), std::string::npos)
+            << args << "\n" << r.out << r.err;
+    }
+    // --atera accepts the same path: the CLI check passes and the broken
+    // archive fails in the reader instead.
+    const auto flagged = run_cli(tmp, "run --atera " + zip + " -m 10 -s 5 -o " + out);
+    EXPECT_EQ(flagged.exit_code, 1) << flagged.out << flagged.err;
+    EXPECT_EQ((flagged.out + flagged.err).find("pass it with --atera"), std::string::npos)
+        << flagged.out << flagged.err;
 }
 
 TEST(Cov5CliRun, Leiden3DParquetBundle) {

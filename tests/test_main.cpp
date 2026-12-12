@@ -1482,7 +1482,9 @@ TEST(Options, LoadConfigFromToml) {
     std::remove(path.c_str());
 }
 
-TEST(Options, LoadConfigAssignsMethodSpecificClusterDefault) {
+// n_clusters is filled after the CLI method is known (CLI-3): the config
+// records the method and leaves the count at 0.
+TEST(Options, LoadConfigLeavesClusterCountForTheCli) {
     auto path = write_temp_csv(
         "[molecules]\n"
         "min_molecules_per_cell = 30\n"
@@ -1495,7 +1497,7 @@ TEST(Options, LoadConfigAssignsMethodSpecificClusterDefault) {
     auto opts = baysor::load_config(path);
 
     EXPECT_EQ(opts.segmentation.cluster_method, baysor::ClusterMethod::Louvain);
-    EXPECT_EQ(opts.segmentation.n_clusters, 10);
+    EXPECT_EQ(opts.segmentation.n_clusters, 0);
 
     std::remove(path.c_str());
 }

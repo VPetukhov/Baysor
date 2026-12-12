@@ -124,9 +124,6 @@ previous iteration, so the result is the same at any `--threads`. The previous
 values are kept as a 16-bit copy and the probabilities as 32-bit floats; the
 neighbour sums, normalisation and accumulators use double.
 
-Compartment segmentation (`--nuclei-genes` / `--cyto-genes`) is not implemented
-in C++; setting either option makes `run` exit with an error.
-
 ## Long runs: checkpoints and resume
 
 Runs save checkpoints by default: after molecule clustering, every 30 minutes

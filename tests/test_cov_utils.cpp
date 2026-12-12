@@ -391,8 +391,6 @@ TEST(Cov1Utils_Options, LoadConfigDataSectionAndTypedValues) {
         "[plotting]\n"
         "gene_composition_neigborhood = 15\n"
         "gene_composition_neighborhood = 25\n"
-        "min_pixels_per_cell = 20\n"
-        "max_plot_size = 500\n"
         "max_z_slices = 20\n"
         "polygon_style = \"strict\"\n"
         "ncv_method = \"full\"\n");
@@ -414,8 +412,9 @@ TEST(Cov1Utils_Options, LoadConfigDataSectionAndTypedValues) {
     EXPECT_DOUBLE_EQ(opts.segmentation.scale, 25.0);
     EXPECT_EQ(opts.segmentation.scale_std, "10%");
     EXPECT_EQ(opts.segmentation.cluster_method, baysor::ClusterMethod::Louvain);
-    // n_clusters unset -> method-specific default.
-    EXPECT_EQ(opts.segmentation.n_clusters, 10);
+    // n_clusters is filled with the method's default after the CLI method is
+    // known (main.cpp), not by load_config (CLI-3).
+    EXPECT_EQ(opts.segmentation.n_clusters, 0);
     // Backward-compatible keys from [segmentation]: the value maps onto
     // estimate_scale_from_prior, which the [prior] section below then
     // overwrites to false.
@@ -427,8 +426,6 @@ TEST(Cov1Utils_Options, LoadConfigDataSectionAndTypedValues) {
 
     // [plotting]: both spellings parsed, correct one wins.
     EXPECT_EQ(opts.plotting.gene_composition_neighborhood, 25);
-    EXPECT_EQ(opts.plotting.min_pixels_per_cell, 20);
-    EXPECT_EQ(opts.plotting.max_plot_size, 500);
     EXPECT_EQ(opts.plotting.max_z_slices, 20);
     EXPECT_EQ(opts.plotting.polygon_style, "strict");
     EXPECT_EQ(opts.plotting.ncv_method, "full");
@@ -502,11 +499,7 @@ TEST(Cov1Utils_Options, SaveParamsTomlRoundtripAndError) {
     opts.segmentation.prior_segmentation_confidence = 0.4;
     baysor::parse_iters_spec("250", opts.segmentation);
     opts.segmentation.n_cells_init = 60;
-    opts.segmentation.nuclei_genes = "G1,G2";
-    opts.segmentation.cyto_genes = "G3";
     opts.plotting.gene_composition_neighborhood = 33;
-    opts.plotting.min_pixels_per_cell = 17;
-    opts.plotting.max_plot_size = 444;
     opts.plotting.max_z_slices = 42;
     opts.plotting.polygon_style = "legacy";
     opts.plotting.ncv_method = "no";

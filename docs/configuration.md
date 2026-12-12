@@ -103,7 +103,6 @@ Use `[molecules]` in new configs. `[data]` is an alias; if both are present,
 | `expected_counts` | bool | `true` | Also write the [expected-count matrix](outputs.md#expected-counts); `false` is the same as `--no-expected-counts`. Written to the params dump only when `false`; part of the `--resume` parameter check. |
 | `global_params` | string | empty | Use the [global parameters](output_files.md#global-parameter-files) in this JSON file instead of estimating scale, `n_cells_init`, the noise model, the graph thresholds and the MRF profile trajectory. Same as `--global-params`. Written to the params dump only when set. |
 | `save_global_params` | string | empty | Write the estimated (or injected) global parameters to this JSON file and its `.profiles.bin` companion. Same as `--save-global-params`. Written to the params dump only when set. |
-| `nuclei_genes`, `cyto_genes` | string | empty | Not implemented in C++; setting either makes `run` fail. |
 | `estimate_scale_from_centers` | bool | `true` | Compatibility alias for `[prior].estimate_scale_from_prior`. |
 | `unassigned_prior_label` | string | `0` | Compatibility alias for `[prior].unassigned_label`. |
 
@@ -130,8 +129,6 @@ the compatibility forms above; explicit CLI flags override both.
 | --- | --- | --- | --- |
 | `gene_composition_neighborhood` | int | `0` | Spatial neighbors for NCVs; auto = `max(min(n_genes / 10, 400), m, 3)`, so panels above 4,000 genes use k = 400. |
 | `gene_composition_neigborhood` | int | — | Julia-era misspelling, still accepted; the correctly spelled key takes precedence. |
-| `min_pixels_per_cell` | int | `15` | Accepted for compatibility; unused by the C++ pipeline. |
-| `max_plot_size` | int | `3000` | Accepted for compatibility; unused since the reports have fixed [pixel budgets](reports.md#size-bound-and-cost). |
 | `max_z_slices` | int | `10` | Maximum z-layers for 3D polygons; larger stacks are binned. Must be ≥ 1. |
 | `polygon_style` | string | `legacy` | How [cell polygons](output_files.md#how-the-polygons-are-drawn) are drawn: `smooth` (non-overlapping, smoothed), `compact` (as `smooth`, but each cell stays close to its molecules), `strict` (non-overlapping, every molecule on its own cell's side of the boundaries) or `legacy` (Baysor 0.9 per-cell hulls, can overlap). Also used for the outlines in the HTML reports. |
 | `ncv_method` | string | `fast` | [NCV colours](reports.md#ncv-colours): `fast`, `full` or `no`, as `--ncv-method` (the CLI option wins); a chunked piece uses the same method, applied chunk by chunk. The Julia values `ri`, `dense` and `sparse` are an error. |

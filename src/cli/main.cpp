@@ -1242,12 +1242,6 @@ static int segment_dataset(
     spdlog::info("Using scale={:.2f}, scale_std={}", // GCOVR_EXCL_LINE: gcov artifact
                  opts.segmentation.scale, opts.segmentation.scale_std);
 
-    // Guard unimplemented features
-    if (!opts.segmentation.nuclei_genes.empty() || !opts.segmentation.cyto_genes.empty()) {
-        spdlog::error("--nuclei-genes / --cyto-genes compartment segmentation is not yet implemented.");
-        return 1;
-    }
-
     // Resource estimate of the loaded data. Logged once, after the dual
     // console+file logger is in place, so it also reaches segmentation_log.log,
     // and before the expensive segmentation stages.
@@ -3087,10 +3081,6 @@ static int dry_run(
     } else {
         summary = summarize_dataset(coordinates, opts.molecules);
     }
-    if (summary.n_molecules > kMaxMolecules) {
-        std::cerr << "error: " << molecule_limit_message(summary.n_molecules) << "\n";
-        return 1;
-    }
     const int n_dims = summary.has_z ? 3 : 2;
     const bool split = components && components->components.size() >= 2;
     if (split) {
@@ -3324,6 +3314,10 @@ static int run_command(
 // Subcommand: preview
 // ============================================================================
 
+// D-14: the gene-structure scatter labels every gene. Above this many genes
+// the O(G^2) embedding and the unreadable SVG are skipped in preview.
+constexpr int kGeneStructureScatterMaxGenes = 2000;
+
 int cmd_preview(
     const std::string& coordinates,
     RunOptions& opts,
@@ -3388,10 +3382,15 @@ int cmd_preview(
         }
 
         // Gene structure embedding (reuses adj_list already built above)
-        spdlog::info("Estimating gene structure...");
-        gene_structure = estimate_gene_structure_embedding<IdxT>(
-            data.gene, data.gene_names, data.confidence, adj_list);
-        spdlog::info("Done.");
+        if (data.n_genes() <= kGeneStructureScatterMaxGenes) {
+            spdlog::info("Estimating gene structure...");
+            gene_structure = estimate_gene_structure_embedding<IdxT>(
+                data.gene, data.gene_names, data.confidence, adj_list);
+            spdlog::info("Done.");
+        } else {
+            spdlog::info("Skipping the gene-structure scatter: {} genes is above the {} genes "
+                         "the scatter can label.", data.n_genes(), kGeneStructureScatterMaxGenes);
+        }
 
         edge_lengths_out = std::move(edge_lengths);
     };
@@ -3817,10 +3816,6 @@ int main(int argc, char* argv[]) {
     run->add_flag("--dry-run", run_dry_run,
         "Predict peak memory and CPU/wall time for these inputs, then exit "
         "without segmenting");
-    run->add_option("--nuclei-genes", opts.segmentation.nuclei_genes,
-        "Comma-separated list of nuclei-specific genes");
-    run->add_option("--cyto-genes", opts.segmentation.cyto_genes,
-        "Comma-separated list of cytoplasm-specific genes");
     run->add_option("-o,--output", run_output,
         "Output directory (default: segmentation)");
     run->add_option("--output-style", run_output_style,
@@ -3991,6 +3986,14 @@ int main(int argc, char* argv[]) {
                       platform_flag(preset.platform), positional);
         return true;
     };
+    // A positional `.zip` is the native Atera store: require the explicit
+    // `--atera` flag (load_molecules keeps detecting `.zip` for the flag's path).
+    auto reject_positional_atera_zip = [](const std::string& input) {
+        if (!is_atera_transcripts(input)) return false;
+        spdlog::error("'{}' is a 10x Atera transcript store: pass it with --atera '{}' "
+                      "(a positional input is a CSV or Parquet table).", input, input);
+        return true;
+    };
 
     // Dispatch
     try {
@@ -4057,6 +4060,7 @@ int main(int argc, char* argv[]) {
                     spdlog::error("{}", e.what());
                     return 1;
                 }
+                if (reject_positional_atera_zip(resolved_run_input)) return 1;
             }
             if (output_style != OutputStyle::Legacy) {
                 if (run_polygon_format != "FeatureCollection") {
@@ -4232,8 +4236,9 @@ int main(int argc, char* argv[]) {
                 for (const auto& note : platform_notes) spdlog::info("{}", note);
                 return cmd_preview(preset.transcripts_path, opts, prev_output, cli_cmd, prev_crop);
             }
-            return cmd_preview(resolve_xenium_input(prev_coordinates), opts, prev_output, cli_cmd,
-                               prev_crop);
+            const std::string prev_input = resolve_xenium_input(prev_coordinates);
+            if (reject_positional_atera_zip(prev_input)) return 1;
+            return cmd_preview(prev_input, opts, prev_output, cli_cmd, prev_crop);
         }
         if (reject_platform_positional(sf_coordinates)) return 1;
         if (has_platform) {
@@ -4241,7 +4246,9 @@ int main(int argc, char* argv[]) {
             for (const auto& note : platform_notes) spdlog::info("{}", note);
             return cmd_segfree(preset.transcripts_path, opts, sf_k_neighbors, sf_output);
         }
-        return cmd_segfree(resolve_xenium_input(sf_coordinates), opts, sf_k_neighbors, sf_output);
+        const std::string sf_input = resolve_xenium_input(sf_coordinates);
+        if (reject_positional_atera_zip(sf_input)) return 1;
+        return cmd_segfree(sf_input, opts, sf_k_neighbors, sf_output);
     } catch (const InputValidationError& e) {
         // Input errors go to stderr so pipelines that keep stderr see the cause.
         std::cerr << "Error: " << e.what() << "\n";

@@ -472,7 +472,6 @@ const std::unordered_map<std::string, std::unordered_set<std::string>>& known_co
             "cluster_basis_sample_size", "prior_segmentation_confidence",
             "iters", "n_cells_init", "expected_counts",
             "global_params", "save_global_params",
-            "nuclei_genes", "cyto_genes",
             "estimate_scale_from_centers", "unassigned_prior_label",
         }},
         {"prior", {
@@ -481,7 +480,7 @@ const std::unordered_map<std::string, std::unordered_set<std::string>>& known_co
         }},
         {"plotting", {
             "gene_composition_neigborhood", "gene_composition_neighborhood",
-            "min_pixels_per_cell", "max_plot_size", "max_z_slices", "polygon_style", "ncv_method",
+            "max_z_slices", "polygon_style", "ncv_method",
             "image_pixel_size", "image_origin_x", "image_origin_y",
         }},
         {"components", {"detect", "gap", "mask"}},
@@ -678,16 +677,11 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
             sec, "global_params", opts.segmentation.global_params);
         opts.segmentation.save_global_params = toml_get(
             sec, "save_global_params", opts.segmentation.save_global_params);
-        opts.segmentation.nuclei_genes = toml_get(sec, "nuclei_genes", opts.segmentation.nuclei_genes);
-        opts.segmentation.cyto_genes = toml_get(sec, "cyto_genes", opts.segmentation.cyto_genes);
         // Backward-compatible prior keys formerly stored under [segmentation]
         opts.prior.estimate_scale_from_prior = toml_get_bool(
             sec, "estimate_scale_from_centers", opts.prior.estimate_scale_from_prior);
         opts.prior.unassigned_label = toml_get(
             sec, "unassigned_prior_label", opts.prior.unassigned_label);
-    }
-    if (opts.segmentation.n_clusters <= 0) {
-        opts.segmentation.n_clusters = default_cluster_count(opts.segmentation.cluster_method);
     }
 
     // [prior]
@@ -724,9 +718,6 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
         opts.plotting.gene_composition_neighborhood = toml_get_int(
             sec, "gene_composition_neighborhood",
             opts.plotting.gene_composition_neighborhood);
-        opts.plotting.min_pixels_per_cell = toml_get_int(sec, "min_pixels_per_cell",
-                                                          opts.plotting.min_pixels_per_cell);
-        opts.plotting.max_plot_size = toml_get_int(sec, "max_plot_size", opts.plotting.max_plot_size);
         opts.plotting.max_z_slices = toml_get_int(sec, "max_z_slices", opts.plotting.max_z_slices);
         opts.plotting.polygon_style = toml_get(sec, "polygon_style", opts.plotting.polygon_style);
         opts.plotting.ncv_method = toml_get(sec, "ncv_method", opts.plotting.ncv_method);
@@ -873,13 +864,9 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
     if (!opts.segmentation.save_global_params.empty()) {
         f << "save_global_params = \"" << opts.segmentation.save_global_params << "\"\n";
     }
-    f << "nuclei_genes = \"" << opts.segmentation.nuclei_genes << "\"\n";
-    f << "cyto_genes = \"" << opts.segmentation.cyto_genes << "\"\n";
 
     f << "\n[plotting]\n";
     f << "gene_composition_neigborhood = " << opts.plotting.gene_composition_neighborhood << "\n";
-    f << "min_pixels_per_cell = " << opts.plotting.min_pixels_per_cell << "\n";
-    f << "max_plot_size = " << opts.plotting.max_plot_size << "\n";
     f << "max_z_slices = " << opts.plotting.max_z_slices << "\n";
     f << "polygon_style = \"" << opts.plotting.polygon_style << "\"\n";
     f << "ncv_method = \"" << opts.plotting.ncv_method << "\"\n";

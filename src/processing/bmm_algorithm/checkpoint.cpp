@@ -132,8 +132,8 @@ std::map<std::string, std::string> parse_params(const std::string& text) {
 
 // Keys that only the outputs read, never the segmentation. A change in one of
 // them resumes instead of refusing (docs/checkpoints.md#resume lists them):
-//  - `[plotting]`: `max_plot_size`, `min_pixels_per_cell` and `max_z_slices`
-//    shape the polygon outputs, `ncv_method` the NCV colours, `polygon_style`
+//  - `[plotting]`: `max_z_slices` shapes the polygon outputs, `ncv_method`
+//    the NCV colours, `polygon_style`
 //    the polygons and `gene_composition_neigborhood` the NCV colours and the
 //    molecule clustering. The clustering is stored in every checkpoint, and
 //    the NCV colours, polygons and HTML reports are written after the restored

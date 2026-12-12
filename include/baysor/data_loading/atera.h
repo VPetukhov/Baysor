@@ -9,6 +9,8 @@
 namespace baysor {
 
 /// True for the native transcript store: a `.zip` path is read as Atera input.
+/// The CLI requires `--atera` for a positional `.zip`; this detection stays for
+/// the path the flag resolves.
 bool is_atera_transcripts(const std::string& path);
 
 struct AteraRow {

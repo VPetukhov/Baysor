@@ -98,8 +98,6 @@ struct SegmentationOptions {
     /// Write the estimated (or injected) global parameters here
     /// (`--save-global-params`, [segmentation] save_global_params). Empty = no file.
     std::string save_global_params;
-    std::string nuclei_genes;
-    std::string cyto_genes;
 };
 
 /// `--iters` / `[segmentation] iters`: a number of iterations, `auto` (stop at
@@ -121,8 +119,6 @@ PriorInputType parse_prior_type(const std::string& name);
 
 struct PlottingOptions {
     int gene_composition_neighborhood = 0;
-    int min_pixels_per_cell = 15;
-    int max_plot_size = 3000;
     int max_z_slices = 10;  ///< z-layers for 3D polygons; larger z-stacks are binned
     std::string polygon_style = "legacy";  ///< smooth | compact | strict | legacy cell polygons
     /// NCV colours: "fast" (gene colours averaged over the molecule graph),
