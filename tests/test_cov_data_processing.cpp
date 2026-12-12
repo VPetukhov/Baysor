@@ -720,7 +720,6 @@ TEST(Cov3Data_Initialization, InitializeBmmData2DWithoutPriorAndDefaultConfidenc
     data.gene = {1, 2, 0, 1, 2, 1};     // gene 0 must map to -1
     data.gene_names = {"A", "B"};
     data.cluster = {1, 1, 1, 2, 2, 2};
-    data.nuclei_probs = {0.1, 0.2, 0.3, 0.4, 0.5, 0.6};
     // confidence intentionally empty -> defaults to 0.95 everywhere
 
     auto adj = baysor::build_molecule_graph(data);
@@ -737,8 +736,6 @@ TEST(Cov3Data_Initialization, InitializeBmmData2DWithoutPriorAndDefaultConfidenc
     EXPECT_EQ(bm.composition_data, (std::vector<int>{0, 1, -1, 0, 1, 0}));
     EXPECT_EQ(bm.confidence, std::vector<double>(6, 0.95));
     EXPECT_EQ(bm.cluster_per_molecule, (std::vector<int>{1, 1, 1, 2, 2, 2}));
-    EXPECT_EQ(bm.nuclei_prob_per_molecule,
-              (std::vector<double>{0.1, 0.2, 0.3, 0.4, 0.5, 0.6}));
     EXPECT_TRUE(bm.segment_per_molecule.empty());
     EXPECT_TRUE(bm.n_molecules_per_segment.empty());
 
@@ -758,7 +755,6 @@ TEST(Cov3Data_Initialization, InitializeBmmData2DWithoutPriorAndDefaultConfidenc
     EXPECT_DOUBLE_EQ(bm.prior_seg_confidence, 0.7);
     EXPECT_DOUBLE_EQ(bm.mrf_strength, 0.1);
     EXPECT_TRUE(bm.use_gene_smoothing);
-    EXPECT_DOUBLE_EQ(bm.min_nuclei_frac, 0.1);
     EXPECT_DOUBLE_EQ(bm.cluster_penalty_mult, 0.25);
 
     // One molecule per initial cell, uniform gene prior, isotropic

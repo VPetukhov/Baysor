@@ -703,7 +703,6 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     if (!(options.ncv && params.params.ncv && params.params.ncv->usable())) {
         std::vector<int>().swap(data.gene);
     }
-    std::vector<double>().swap(data.nuclei_probs);
     std::vector<std::uint64_t>().swap(data.source_transcript_id);
     release_free_heap();
     memory_trace("the BMM state owns the inputs", chunk.id);
@@ -764,7 +763,6 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     data.confidence = std::move(bm_data.confidence);
     data.cluster = std::move(bm_data.cluster_per_molecule);
     data.prior_segmentation = std::move(bm_data.segment_per_molecule);
-    bm_data.nuclei_prob_per_molecule.clear();
 
     SegmentationResult seg = make_segmentation_result(bm_data, &history_summary.cell_lifespan);
     BmmStabilityStats stability = history_summary.stability;

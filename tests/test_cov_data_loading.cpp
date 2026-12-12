@@ -297,10 +297,10 @@ TEST(Cov1Data_Readers, StringColumnTypes) {
 TEST(Cov1Data_LoadCsv, OptionalMetadataColumnsAndQvFilter) {
     TempDir dir("cov1_data");
     const auto path = dir.write("meta.csv",
-        "x,y,gene,confidence,cluster,nuclei_probs,qv,transcript_id\n"
-        "1,1,G1,0.9,1,0.5,30,1000\n"
-        "2,2,G2,0.8,2,0.6,40,1001\n"
-        "3,3,G1,0.7,1,0.4,10,1002\n");
+        "x,y,gene,confidence,cluster,qv,transcript_id\n"
+        "1,1,G1,0.9,1,30,1000\n"
+        "2,2,G2,0.8,2,40,1001\n"
+        "3,3,G1,0.7,1,10,1002\n");
 
     baysor::MoleculeInputOptions opts;
     opts.min_qv = 20.0;
@@ -313,8 +313,6 @@ TEST(Cov1Data_LoadCsv, OptionalMetadataColumnsAndQvFilter) {
     ASSERT_EQ(data.cluster.size(), 2u);
     EXPECT_EQ(data.cluster[0], 1);
     EXPECT_EQ(data.cluster[1], 2);
-    ASSERT_EQ(data.nuclei_probs.size(), 2u);
-    EXPECT_DOUBLE_EQ(data.nuclei_probs[0], 0.5);
     ASSERT_EQ(data.source_transcript_id.size(), 2u);
     EXPECT_EQ(data.source_transcript_id[1], 1001u);
     EXPECT_EQ(data.gene_names.size(), 2u);
@@ -350,13 +348,12 @@ TEST(Cov1Data_LoadParquet, AllOptionalColumns) {
     auto qv = arr_f32({30.0f, 40.0f, 50.0f, 10.0f});
     auto conf = arr_i16({9, 8, 7, 6});
     auto clus = arr_i8({1, 1, 2, 2});
-    auto nuclei = arr_u32({5, 5, 6, 6});
     auto tx = arr_i64({100, 101, 102, 103});
     auto cell = arr_str({"c1", "c1", "c2", "0"});
 
     auto path = write_parquet(dir, "rich.parquet",
                               {{"x", x}, {"y", y}, {"z", z}, {"gene", gene}, {"qv", qv}, {"confidence", conf},
-                               {"cluster", clus}, {"nuclei_probs", nuclei}, {"transcript_id", tx}, {"cell_id", cell}});
+                               {"cluster", clus}, {"transcript_id", tx}, {"cell_id", cell}});
 
     baysor::MoleculeInputOptions opts;
     baysor::PriorInputOptions prior;
@@ -374,8 +371,6 @@ TEST(Cov1Data_LoadParquet, AllOptionalColumns) {
     EXPECT_DOUBLE_EQ(data.confidence[0], 9.0);
     ASSERT_EQ(data.cluster.size(), 4u);
     EXPECT_EQ(data.cluster[3], 2);
-    ASSERT_EQ(data.nuclei_probs.size(), 4u);
-    EXPECT_DOUBLE_EQ(data.nuclei_probs[2], 6.0);
     ASSERT_EQ(data.source_transcript_id.size(), 4u);
     EXPECT_EQ(data.source_transcript_id[2], 102u);
     EXPECT_EQ(data.prior_segmentation, (std::vector<int>{1, 1, 2, 0}));

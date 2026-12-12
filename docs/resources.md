@@ -717,8 +717,8 @@ in the cap and every chunk keeps at least 40 % of its target (the
   input writes, per chunk, its core and halo rows
   to `chunk-<id>.mol`: coordinates, the global gene id of the piece's gene
   list, the prior label, the 1-based input row, a core/halo flag, the
-  transcript id and the `confidence`, `cluster` and `nuclei_probs` columns
-  when the input has them. Next to the records, `chunk-<id>.gene` holds the
+  transcript id and the `confidence` and `cluster` columns when the input has
+  them. Next to the records, `chunk-<id>.gene` holds the
   store's gene column, one 32-bit id per row in the store's row order: the
   count matrix is rebuilt from the store, and it needs only that column, not
   the whole record. The gene and prior tables are built per piece

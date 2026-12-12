@@ -3369,7 +3369,6 @@ struct InputColumns {
     bool transcript = false;
     bool confidence = false;
     bool cluster = false;
-    bool nuclei_probs = false;
 };
 
 InputColumns input_columns(const std::string& path, const ChunkScanSpec& spec) {
@@ -3394,7 +3393,6 @@ InputColumns input_columns(const std::string& path, const ChunkScanSpec& spec) {
     }
     out.confidence = find("confidence") != nullptr;
     out.cluster = find("cluster") != nullptr;
-    out.nuclei_probs = find("nuclei_probs") != nullptr;
     return out;
 }
 
@@ -3495,7 +3493,6 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     scan_cols.transcript_id = cols.transcript;
     scan_cols.confidence = cols.confidence;
     scan_cols.cluster = cols.cluster;
-    scan_cols.nuclei_probs = cols.nuclei_probs;
 
     bool transcript_failure = false;
     auto add_prior = [&](ComponentAcc& a, const std::string& name, std::uint64_t key,
@@ -3760,7 +3757,6 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     result.input_has_transcript_id = cols.transcript && !transcript_failure;
     result.input_has_confidence = cols.confidence;
     result.input_has_cluster = cols.cluster;
-    result.input_has_nuclei_probs = cols.nuclei_probs;
     return result;
 }
 
@@ -3857,7 +3853,6 @@ std::int64_t record_bytes_of(int flags, bool has_z) {
     if (flags & kChunkHasTranscriptId) n += 8;
     if (flags & kChunkHasConfidence) n += 8;
     if (flags & kChunkHasCluster) n += 4;
-    if (flags & kChunkHasNucleiProbs) n += 8;
     return n;
 }
 
@@ -3995,7 +3990,6 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     if (table_info.input_has_transcript_id) meta.flags |= kChunkHasTranscriptId;
     if (table_info.input_has_confidence) meta.flags |= kChunkHasConfidence;
     if (table_info.input_has_cluster) meta.flags |= kChunkHasCluster;
-    if (table_info.input_has_nuclei_probs) meta.flags |= kChunkHasNucleiProbs;
     if (spec.prior.type == PriorInputType::Column && !spec.prior.column_name.empty()) {
         meta.flags |= kChunkHasPrior;
     }
@@ -4164,7 +4158,6 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     scan_cols.transcript_id = table_info.input_has_transcript_id;
     scan_cols.confidence = table_info.input_has_confidence;
     scan_cols.cluster = table_info.input_has_cluster;
-    scan_cols.nuclei_probs = table_info.input_has_nuclei_probs;
 
     std::int64_t n_input_rows = 0;
     std::int64_t unique_molecules = 0;
@@ -4247,7 +4240,6 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
             }
             if (meta.flags & kChunkHasConfidence) append_value(o.buffer, row.confidence);
             if (meta.flags & kChunkHasCluster) append_value(o.buffer, row.cluster);
-            if (meta.flags & kChunkHasNucleiProbs) append_value(o.buffer, row.nuclei_probs);
             o.buffered++;
             if (!halo) o.n_core++;
             o.n_rows++;
@@ -4552,7 +4544,6 @@ MoleculeData ChunkStore::load_chunk(int chunk_id) const {
     }
     if (meta_.flags & kChunkHasConfidence) data.confidence.resize(static_cast<std::size_t>(n));
     if (meta_.flags & kChunkHasCluster) data.cluster.resize(static_cast<std::size_t>(n));
-    if (meta_.flags & kChunkHasNucleiProbs) data.nuclei_probs.resize(static_cast<std::size_t>(n));
 
     std::vector<char> record(static_cast<std::size_t>(h.record_bytes));
     for (std::int64_t i = 0; i < n; ++i) {
@@ -4597,11 +4588,6 @@ MoleculeData ChunkStore::load_chunk(int chunk_id) const {
             std::int32_t cluster = 0;
             get(&cluster, sizeof(cluster));
             data.cluster[idx] = cluster;
-        }
-        if (meta_.flags & kChunkHasNucleiProbs) {
-            double nuclei = 0;
-            get(&nuclei, sizeof(nuclei));
-            data.nuclei_probs[idx] = nuclei;
         }
     }
     return data;
@@ -4661,7 +4647,6 @@ bool ChunkRowStream::next() {
     if (flags_ & kChunkHasTranscriptId) get(&row_.transcript_id, sizeof(row_.transcript_id));
     if (flags_ & kChunkHasConfidence) get(&row_.confidence, sizeof(row_.confidence));
     if (flags_ & kChunkHasCluster) get(&row_.cluster, sizeof(row_.cluster));
-    if (flags_ & kChunkHasNucleiProbs) get(&row_.nuclei_probs, sizeof(row_.nuclei_probs));
     return true;
 }
 

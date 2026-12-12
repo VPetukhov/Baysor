@@ -194,7 +194,6 @@ static baysor::BmmData<2> make_disconnected_bmm_data() {
     data.prior_seg_confidence = 0.2;
     data.cluster_penalty_mult = 0.25;
     data.use_gene_smoothing = true;
-    data.min_nuclei_frac = 0.1;
     data.mrf_strength = 0.1;
 
     return data;
@@ -362,7 +361,6 @@ static baysor::Component<2> make_one_gene_component(
     baysor::Component<2> comp(pos_params, comp_params, std::nullopt, guid);
     comp.prior_probability = prior_probability;
     comp.n_samples = n_samples;
-    comp.confidence = 1.0;
     return comp;
 }
 
@@ -383,7 +381,6 @@ static baysor::Component<2> make_two_gene_component(
     baysor::Component<2> comp(pos_params, comp_params, std::nullopt, guid);
     comp.prior_probability = prior_probability;
     comp.n_samples = n_samples;
-    comp.confidence = 1.0;
     return comp;
 }
 
@@ -679,7 +676,6 @@ TEST(Component, IndexedMaximizeMatchesTheSelectedMolecules) {
         0.0, 2.0, 4.0, 5.0,
         0.0, 1.0, 1.5, 3.0;
     std::vector<int> gene_ids = {0, 1, 1, 0};
-    std::vector<double> nuclei_probs = {0.1, 0.2, 0.8, 0.9};
     const int mol_ids[] = {0, 2, 3};
 
     // The same three molecules, stored contiguously.
@@ -688,15 +684,12 @@ TEST(Component, IndexedMaximizeMatchesTheSelectedMolecules) {
         0.0, 4.0, 5.0,
         0.0, 1.5, 3.0;
     const std::vector<int> gene_sel = {0, 1, 0};
-    const std::vector<double> nuc_sel = {0.1, 0.8, 0.9};
     const int all_ids[] = {0, 1, 2};
 
-    contiguous.maximize_indexed(pos_sel, gene_sel, all_ids, /*n_points=*/3, &nuc_sel,
-                                /*min_nuclei_frac=*/0.2, /*freeze_position=*/false,
-                                /*freeze_composition=*/false);
-    indexed.maximize_indexed(pos_data, gene_ids, mol_ids, /*n_points=*/3, &nuclei_probs,
-                             /*min_nuclei_frac=*/0.2, /*freeze_position=*/false,
-                             /*freeze_composition=*/false);
+    contiguous.maximize_indexed(pos_sel, gene_sel, all_ids, /*n_points=*/3,
+                                /*freeze_position=*/false, /*freeze_composition=*/false);
+    indexed.maximize_indexed(pos_data, gene_ids, mol_ids, /*n_points=*/3,
+                             /*freeze_position=*/false, /*freeze_composition=*/false);
 
     EXPECT_EQ(indexed.n_samples, contiguous.n_samples);
     EXPECT_EQ(indexed.composition_params.n_genes, contiguous.composition_params.n_genes);
@@ -708,8 +701,6 @@ TEST(Component, IndexedMaximizeMatchesTheSelectedMolecules) {
     EXPECT_NEAR(indexed.position_params.sigma(0, 1), contiguous.position_params.sigma(0, 1), 1e-12);
     EXPECT_NEAR(indexed.position_params.sigma(1, 0), contiguous.position_params.sigma(1, 0), 1e-12);
     EXPECT_NEAR(indexed.position_params.sigma(1, 1), contiguous.position_params.sigma(1, 1), 1e-12);
-    EXPECT_NEAR(indexed.confidence, contiguous.confidence, 1e-12);
-    EXPECT_NEAR(indexed.confidence, 0.86, 1e-12);
 }
 
 // ============================================================================

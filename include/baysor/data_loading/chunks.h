@@ -832,7 +832,6 @@ struct ChunkTableResult {
     bool input_has_transcript_id = false;
     bool input_has_confidence = false;
     bool input_has_cluster = false;
-    bool input_has_nuclei_probs = false;
     std::int64_t n_rows = 0;  ///< data rows of the input
     /// Rows of the chunked pieces with no assigned prior label (only counted
     /// when the scan asks for the prior-cell geometry).
@@ -911,7 +910,10 @@ enum ChunkStoreFlags : int {
     kChunkHasTranscriptId = 1 << 2,
     kChunkHasConfidence = 1 << 3,
     kChunkHasCluster = 1 << 4,
-    kChunkHasNucleiProbs = 1 << 5,
+    // 1 << 5 was the removed per-molecule nuclei probability column. The bit
+    // stays reserved: no writer sets it and no reader tests it, so the stored
+    // record layout of an older store (which kept the column as the last
+    // field) still parses and the store format needs no version bump.
 };
 
 /// One chunk as the store records it (the plan plus the measured rows).
@@ -1002,7 +1004,6 @@ struct ChunkStoreRow {
     std::uint64_t transcript_id = 0;
     double confidence = 0.0;
     std::int32_t cluster = 0;
-    double nuclei_probs = 0.0;
 };
 
 /// A streaming reader of one `chunk-<id>.mol` file: the records are in the
@@ -1023,7 +1024,6 @@ public:
     bool has_transcript_id() const { return (flags_ & kChunkHasTranscriptId) != 0; }
     bool has_confidence() const { return (flags_ & kChunkHasConfidence) != 0; }
     bool has_cluster() const { return (flags_ & kChunkHasCluster) != 0; }
-    bool has_nuclei_probs() const { return (flags_ & kChunkHasNucleiProbs) != 0; }
 
 private:
     void fill();

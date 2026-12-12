@@ -168,8 +168,6 @@ template<int N, class IdxT>
 static void maximize_phase(ParallelRegion& region, BmmData<N, IdxT>& data,
                            bool freeze_composition, bool freeze_position) {
     BmmWorkspace<IdxT>& ws = data.workspace;
-    const std::vector<double>* nuc_probs =
-        data.nuclei_prob_per_molecule.empty() ? nullptr : &data.nuclei_prob_per_molecule;
 
     // Small chunks of a few cells: per-cell work varies widely with the cell
     // size, and preemption on shared hosts is the dominant source of imbalance.
@@ -181,8 +179,6 @@ static void maximize_phase(ParallelRegion& region, BmmData<N, IdxT>& data,
             data.position_data,
             data.composition_data,
             mol_ids, np,
-            nuc_probs,
-            data.min_nuclei_frac,
             freeze_position,
             freeze_composition
         );
@@ -427,7 +423,7 @@ static void estep_phase(ParallelRegion& region, BmmData<N, IdxT>& data, bool sto
 
                 // conf * exp(mrf * w) * Component::pdf, with one exp of the
                 // summed exponents (may differ from two exps in the last bits)
-                double comp_p = comp.prior_probability * comp.confidence
+                double comp_p = comp.prior_probability
                     * std::exp(data.mrf_strength * adj_weights[j]
                                + comp.position_params.log_pdf(x));
                 if (gene >= 0) comp_p *= comp.composition_params.pdf(gene, data.use_gene_smoothing);

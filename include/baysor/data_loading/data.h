@@ -48,7 +48,6 @@ struct MoleculeData {
     std::vector<double> confidence;
     std::vector<int> cluster;                    // MRF cluster assignment
     std::vector<int> prior_segmentation;         // prior segmentation labels (0 = unassigned)
-    std::vector<double> nuclei_probs;
 
     // --- Source-side transcript metadata (preserved when present, e.g. Xenium) ---
     std::vector<std::uint64_t> source_transcript_id;
@@ -126,7 +125,6 @@ struct ScanColumns {
     /// The extra numeric columns the loader preserves when present.
     bool confidence = false;
     bool cluster = false;
-    bool nuclei_probs = false;
 };
 
 /// One row of a scan, passed to the callback. Every field is a copy owned by
@@ -155,8 +153,6 @@ struct ScannedRow {
     double confidence = 0;
     bool has_cluster = false;
     int cluster = 0;
-    bool has_nuclei_probs = false;
-    double nuclei_probs = 0;
 };
 
 /// Stream x, y, z (when present), gene and qv (only when a quality filter is

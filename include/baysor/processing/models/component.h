@@ -19,7 +19,6 @@ struct Component {
 
     int n_samples = 0;
     double prior_probability = 1.0;
-    double confidence = 1.0;
     int guid = -1;
 
     /// Owned shape prior for covariance regularization (optional).
@@ -41,8 +40,6 @@ struct Component {
     void maximize_indexed(const Eigen::MatrixXd& pos_data,
                           const std::vector<int>& gene_ids,
                           const IdxT* mol_ids, std::int64_t n_points,
-                          const std::vector<double>* nuclei_probs = nullptr,
-                          double min_nuclei_frac = 0.1,
                           bool freeze_position = false,
                           bool freeze_composition = false);
 };

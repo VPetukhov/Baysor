@@ -132,35 +132,27 @@ TEST(Cov2Models, PositionDensityUsesTheJuliaDivider) {
     EXPECT_NEAR(std::exp(mv3.log_pdf(x3)), std::pow(2.0 * baysor::kPi, -1.5), 1e-12);
 }
 
-TEST(Cov2Models, Component2DMaximizeUsesIntegerQuantile) {
+TEST(Cov2Models, Component2DMaximizeWeighsEveryMoleculeEqually) {
     auto comp = cov2_make_component<2>(/*guid=*/1);
 
     const double pos[] = {0.0, 0.0,   1.0, 2.0,   2.0, 4.0};
     const std::vector<int> genes = {0, 1, 0};
-    const std::vector<double> nuclei = {0.1, 0.5, 0.9};
 
     comp.maximize_indexed(cov2_points(pos, 2, 3), genes, cov2_all_ids(3).data(), /*n_points=*/3,
-                          &nuclei, /*min_nuclei_frac=*/0.5,
                           /*freeze_position=*/false, /*freeze_composition=*/false);
 
     EXPECT_EQ(comp.n_samples, 3);
-    // Position parameters use the nuclei probabilities as per-point weights
-    // (floored at 0.01): (0*0.1 + 1*0.5 + 2*0.9) / 1.5 and
-    // (0*0.1 + 2*0.5 + 4*0.9) / 1.5.
-    EXPECT_NEAR(comp.position_params.mu(0), 2.3 / 1.5, 1e-12);
-    EXPECT_NEAR(comp.position_params.mu(1), 4.6 / 1.5, 1e-12);
-    // 1 - 0.5 = 0.5 quantile over three points lands exactly on the middle
-    // value (integer index), which is what quantile_vec returns.
-    EXPECT_DOUBLE_EQ(comp.confidence, 0.5);
+    // The cell centre is the plain mean of its molecules: 3/3 and 6/3.
+    EXPECT_NEAR(comp.position_params.mu(0), 1.0, 1e-12);
+    EXPECT_NEAR(comp.position_params.mu(1), 2.0, 1e-12);
     const auto dense = comp.composition_params.dense_counts();
     ASSERT_EQ(dense.size(), 2u);
     EXPECT_NEAR(dense[0], 2.0f, 1e-6);
     EXPECT_NEAR(dense[1], 1.0f, 1e-6);
 }
 
-TEST(Cov2Models, Component3DMaximizeKeepsConfidenceWithoutNuclei) {
+TEST(Cov2Models, Component3DMaximizeFitsTheSample) {
     auto comp = cov2_make_component<3>(/*guid=*/3);
-    comp.confidence = 0.7;
 
     const double pos[] = {0.0, 0.0, 0.0,
                           1.0, 1.0, 1.0,
@@ -169,15 +161,12 @@ TEST(Cov2Models, Component3DMaximizeKeepsConfidenceWithoutNuclei) {
     const std::vector<int> genes = {0, 0, 1, 1};
 
     comp.maximize_indexed(cov2_points(pos, 3, 4), genes, cov2_all_ids(4).data(), /*n_points=*/4,
-                          /*nuclei_probs=*/nullptr, /*min_nuclei_frac=*/0.1,
                           /*freeze_position=*/false, /*freeze_composition=*/false);
 
     EXPECT_EQ(comp.n_samples, 4);
     EXPECT_NEAR(comp.position_params.mu(0), 1.5, 1e-12);
     EXPECT_NEAR(comp.position_params.mu(1), 1.5, 1e-12);
     EXPECT_NEAR(comp.position_params.mu(2), 1.5, 1e-12);
-    // No nuclei probabilities: confidence is left untouched.
-    EXPECT_DOUBLE_EQ(comp.confidence, 0.7);
     const auto dense = comp.composition_params.dense_counts();
     ASSERT_EQ(dense.size(), 2u);
     EXPECT_NEAR(dense[0], 2.0f, 1e-6);
@@ -215,8 +204,7 @@ TEST(Cov2Dist, MaximizeWithoutShapePriorKeepsSampleCovariance) {
     MvNormal<2> mv;
     const double pts[] = {0.0, 0.0,   1.0, 0.0,   0.0, 1.0,   1.0, 1.0};
     mv.maximize_indexed(cov2_points(pts, 2, 4), cov2_all_ids(4).data(), /*n_points=*/4,
-                        /*center_probs=*/nullptr, /*shape_prior=*/nullptr,
-                        /*n_samples=*/-1);
+                        /*shape_prior=*/nullptr, /*n_samples=*/-1);
 
     EXPECT_NEAR(mv.mu(0), 0.5, 1e-12);
     EXPECT_NEAR(mv.mu(1), 0.5, 1e-12);
@@ -235,8 +223,7 @@ TEST(Cov2Dist, MaximizeIndexedDoesNotDependOnTheIdOrder) {
 
     MvNormal<2> indexed;
     indexed.maximize_indexed(pm, ids, /*n_points=*/4,
-                             /*center_probs=*/nullptr, /*shape_prior=*/nullptr,
-                             /*n_samples=*/-1);
+                             /*shape_prior=*/nullptr, /*n_samples=*/-1);
 
     MvNormal<2> contiguous;
     contiguous.maximize_indexed(pm, cov2_all_ids(4).data(), /*n_points=*/4);

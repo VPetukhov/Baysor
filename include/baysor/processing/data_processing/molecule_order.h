@@ -104,8 +104,8 @@ void permute_to_input_order(std::vector<T>& v, const std::vector<IdxT>& order) {
 }
 
 /// Permute every per-molecule array of `data` (coordinates, gene, confidence,
-/// cluster, prior labels, nuclei probabilities, source transcript IDs) into
-/// the processing order `order`.
+/// cluster, prior labels, source transcript IDs) into the processing order
+/// `order`.
 template<class IdxT>
 void permute_molecules(MoleculeData& data, const std::vector<IdxT>& order) {
     permute_to_order(data.x, order);
@@ -115,7 +115,6 @@ void permute_molecules(MoleculeData& data, const std::vector<IdxT>& order) {
     permute_to_order(data.confidence, order);
     permute_to_order(data.cluster, order);
     permute_to_order(data.prior_segmentation, order);
-    permute_to_order(data.nuclei_probs, order);
     permute_to_order(data.source_transcript_id, order);
 }
 
@@ -129,7 +128,6 @@ void restore_molecule_order(MoleculeData& data, const std::vector<IdxT>& order) 
     permute_to_input_order(data.confidence, order);
     permute_to_input_order(data.cluster, order);
     permute_to_input_order(data.prior_segmentation, order);
-    permute_to_input_order(data.nuclei_probs, order);
     permute_to_input_order(data.source_transcript_id, order);
 }
 

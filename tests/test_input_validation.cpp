@@ -311,17 +311,17 @@ TEST(InputValidation, ParquetPriorColumnNullsKeptAsUnassigned) {
 // ---------------------------------------------------------------------------
 // Optional columns read automatically when present (issue #189)
 //
-// `transcript_id`, `cluster`, `confidence` and `nuclei_probs` are all-or-
-// nothing: one text value makes Baysor ignore the whole column, as if it were
-// absent. The decision covers every input row, including rows outside the crop
-// and rows dropped by filters, so a crop never changes whether a column is
-// used. The quality column is read only when --min-qv is on and keeps the old
-// behaviour there.
+// `transcript_id`, `cluster` and `confidence` are all-or-nothing: one text
+// value makes Baysor ignore the whole column, as if it were absent. The
+// decision covers every input row, including rows outside the crop and rows
+// dropped by filters, so a crop never changes whether a column is used. The
+// quality column is read only when --min-qv is on and keeps the old behaviour
+// there.
 // ---------------------------------------------------------------------------
 
 namespace {
 
-const char* const kOptionalColumns[] = {"transcript_id", "cluster", "confidence", "nuclei_probs"};
+const char* const kOptionalColumns[] = {"transcript_id", "cluster", "confidence"};
 
 void expect_ignored_column_log(const std::string& log, const std::string& name) {
     const std::string expected = name == "transcript_id"
@@ -335,7 +335,6 @@ void expect_optional_columns_absent(const baysor::MoleculeData& data, const std:
     EXPECT_TRUE(data.source_transcript_id.empty()) << name;
     EXPECT_TRUE(data.cluster.empty()) << name;
     EXPECT_TRUE(data.confidence.empty()) << name;
-    EXPECT_TRUE(data.nuclei_probs.empty()) << name;
 }
 
 }  // namespace
@@ -345,8 +344,8 @@ TEST(InputValidation, CsvTextOptionalColumnsAreIgnored) {
     const auto plain = dir.write("plain.csv", "x,y,z,gene\n1,1,0,A\n2,2,0,A\n3,3,1,B\n");
     const auto baseline = baysor::load_molecules(plain, baysor::MoleculeInputOptions{});
 
-    const std::vector<std::string> text = {"ENST000001", "B cell", "low", "yes"};
-    for (size_t c = 0; c < 4; ++c) {
+    const std::vector<std::string> text = {"ENST000001", "B cell", "low"};
+    for (size_t c = 0; c < 3; ++c) {
         const std::string name = kOptionalColumns[c];
         const auto path = dir.write("text_" + name + ".csv",
             "x,y,z,gene," + name + "\n"
@@ -375,19 +374,18 @@ TEST(InputValidation, CsvTextOptionalColumnsIgnoredFromLateRowsOutsideCrop) {
     TempDir dir("input_val");
     const std::string pad(65, 'x');
     std::ofstream f(dir.file("late.csv"));
-    f << "x,y,gene,transcript_id,cluster,confidence,nuclei_probs,pad\n";
-    f << "1,1,A,1,1,0.9,0.5," << pad << "\n";
-    f << "2,2,A,2,1,0.9,0.5," << pad << "\n";
+    f << "x,y,gene,transcript_id,cluster,confidence,pad\n";
+    f << "1,1,A,1,1,0.9," << pad << "\n";
+    f << "2,2,A,2,1,0.9," << pad << "\n";
     // Far outside the crop and numeric: this fills the first blocks.
     for (int i = 0; i < 130000; ++i) {
-        f << "999,999,A," << i + 3 << ",1,0.9,0.5," << pad << "\n";
+        f << "999,999,A," << i + 3 << ",1,0.9," << pad << "\n";
     }
     // Text only in the last rows, all outside the crop and past the first block.
     // "12ab" starts with a number: a complete parse is required to use it.
-    f << "999,999,A,ENST1,1,0.9,0.5," << pad << "\n";
-    f << "999,999,A,3,B cell,0.9,0.5," << pad << "\n";
-    f << "999,999,A,4,1,12ab,0.5," << pad << "\n";
-    f << "999,999,A,5,1,0.9,yes," << pad << "\n";
+    f << "999,999,A,ENST1,1,0.9," << pad << "\n";
+    f << "999,999,A,3,B cell,0.9," << pad << "\n";
+    f << "999,999,A,4,1,12ab," << pad << "\n";
     f.close();
 
     baysor::MoleculeInputOptions opts;
@@ -412,8 +410,7 @@ TEST(InputValidation, ParquetNumericOptionalColumnsStayUsed) {
                                {"gene", arr_str({"A", "A", "B", "B"})},
                                {"transcript_id", arr_i64({100, 101, 102, 103})},
                                {"cluster", arr_i64({1, 1, 2, 2})},
-                               {"confidence", arr_f64_nulls({0.9, std::nullopt, 0.7, 0.8})},
-                               {"nuclei_probs", arr_f64({0.5, 0.5, 0.6, 0.6})}});
+                               {"confidence", arr_f64_nulls({0.9, std::nullopt, 0.7, 0.8})}});
     auto sink = std::make_shared<CapturingSink>();
     LoggerGuard guard(sink);
     const auto data = baysor::load_molecules(path, baysor::MoleculeInputOptions{});
@@ -424,7 +421,6 @@ TEST(InputValidation, ParquetNumericOptionalColumnsStayUsed) {
     ASSERT_EQ(data.confidence.size(), 4u);
     EXPECT_DOUBLE_EQ(data.confidence[0], 0.9);
     EXPECT_TRUE(std::isnan(data.confidence[1]));
-    EXPECT_DOUBLE_EQ(data.nuclei_probs[3], 0.6);
     // Nulls keep the old soft warning; the column is still used.
     EXPECT_NE(log.find("confidence: 1 null (row 2)"), std::string::npos) << log;
 }
@@ -433,8 +429,8 @@ TEST(InputValidation, ParquetTextOptionalColumnsIgnoredFromLateRowGroupOutsideCr
     TempDir dir("input_val");
     const std::vector<double> xs = {1, 2, 3, 4, 5, 999};
     const std::vector<std::string> genes = {"A", "A", "A", "B", "B", "B"};
-    const std::vector<std::string> texts = {"ENST1", "B cell", "12ab", "yes"};
-    for (size_t c = 0; c < 4; ++c) {
+    const std::vector<std::string> texts = {"ENST1", "B cell", "12ab"};
+    for (size_t c = 0; c < 3; ++c) {
         const std::string name = kOptionalColumns[c];
         const std::vector<std::string> values = {"1", "2", "3", "4", "5", texts[c]};
         const auto path = write_parquet(dir, "late_" + name + ".parquet",
@@ -460,7 +456,7 @@ TEST(InputValidation, ParquetTextOptionalColumnsIgnoredFromLateRowGroupOutsideCr
 
 TEST(InputValidation, PartiallyParsableOptionalValuesAreText) {
     TempDir dir("input_val");
-    for (size_t c = 0; c < 4; ++c) {
+    for (size_t c = 0; c < 3; ++c) {
         const std::string name = kOptionalColumns[c];
         // "12ab" starts with digits: stoll would accept 12, a complete numeric
         // parse does not.
@@ -473,7 +469,7 @@ TEST(InputValidation, PartiallyParsableOptionalValuesAreText) {
         expect_optional_columns_absent(csv_data, name);
         expect_ignored_column_log(sink->data(), name);
     }
-    for (size_t c = 0; c < 4; ++c) {
+    for (size_t c = 0; c < 3; ++c) {
         const std::string name = kOptionalColumns[c];
         const auto path = write_parquet(dir, "partial_" + name + ".parquet",
                                         {{"x", arr_f64({1, 2})},
