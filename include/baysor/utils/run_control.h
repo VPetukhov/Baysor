@@ -45,7 +45,8 @@ void set_stage(const std::string& name);
 std::string stage();
 
 /// Called by exit_now before it logs and exits (e.g. to wait for a
-/// checkpoint being flushed to disk); nullptr to remove.
+/// checkpoint being flushed to disk); nullptr to remove. Removing it waits
+/// for a call in progress.
 void set_before_exit(std::function<void()> fn);
 
 /// Text logged when the process exits on a signal (how to resume).

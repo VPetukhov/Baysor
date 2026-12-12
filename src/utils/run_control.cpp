@@ -30,6 +30,9 @@ std::mutex g_text_mutex;
 std::string g_stage = "start-up";
 std::string g_exit_hint;
 std::string g_exit_note;
+// Held while g_before_exit runs: clearing it waits for a running call, so the
+// callback cannot outlive the object that registered it.
+std::mutex g_before_exit_mutex;
 std::function<void()> g_before_exit;
 
 const char* env(const char* name) {
@@ -100,12 +103,10 @@ bool stop_requested() { return g_stop.load(); }
 int stop_signal() { return g_stop_signal.load(); }
 
 void exit_now(int signal) {
-    std::function<void()> before_exit;
     {
-        std::lock_guard<std::mutex> lock(g_text_mutex);
-        before_exit = g_before_exit;
+        std::lock_guard<std::mutex> lock(g_before_exit_mutex);
+        if (g_before_exit) g_before_exit();
     }
-    if (before_exit) before_exit();
     progress::clear_for_exit();
     spdlog::error("Interrupted by {} during {}.", signal_name(signal), stage());
     const std::string hint = exit_hint();
@@ -131,7 +132,7 @@ std::string stage() {
 }
 
 void set_before_exit(std::function<void()> fn) {
-    std::lock_guard<std::mutex> lock(g_text_mutex);
+    std::lock_guard<std::mutex> lock(g_before_exit_mutex);
     g_before_exit = std::move(fn);
 }
 
