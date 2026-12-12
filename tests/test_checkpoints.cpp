@@ -1140,6 +1140,31 @@ TEST(CliCheckpoints, InterruptWithoutCheckpoints) {
     EXPECT_NE(read_text_file(tmp.path / "out" / "segmentation_log.log").find("Loading data"), std::string::npos);
 }
 
+TEST(CliCheckpoints, NoCheckpointsWarnsAboutAStaleCheckpoint) {
+    TempDir tmp("cli_ckpt_stale");
+    const auto csv = write_molecules_csv(tmp, "mols.csv", 40);
+    const fs::path out = tmp.path / "out";
+    const auto first = baysor_cli(tmp, run_args(csv, out, true, 2), "BAYSOR_TEST_INTERRUPT_AT=bmm:10");
+    ASSERT_EQ(first.exit_code, 143) << first.out;
+    const fs::path ckpt = out / "checkpoint" / "checkpoint.bin";
+    ASSERT_TRUE(fs::exists(ckpt));
+    const std::string before = read_text_file(ckpt);
+
+    // A run with --no-checkpoints says that the checkpoint of the interrupted
+    // run is there, and neither uses nor replaces it.
+    const auto r = baysor_cli(tmp, run_args(csv, out, true, 2, " --no-checkpoints"));
+    ASSERT_EQ(r.exit_code, 0) << r.out;
+    EXPECT_NE(r.out.find("Found a checkpoint after segmentation iteration 10/"), std::string::npos) << r.out;
+    EXPECT_NE(r.out.find("It is not used and is not replaced"), std::string::npos) << r.out;
+    EXPECT_EQ(read_text_file(ckpt), before);
+
+    // The checkpoint is still resumable.
+    const auto resumed = baysor_cli(tmp, run_args(csv, out, true, 2, " --resume"));
+    ASSERT_EQ(resumed.exit_code, 0) << resumed.out;
+    EXPECT_NE(resumed.out.find("Resuming from the checkpoint after segmentation iteration 10/"),
+              std::string::npos) << resumed.out;
+}
+
 TEST(CliCheckpoints, SigtermStopsAtTheNextIterationAndResumes) {
     TempDir tmp("cli_ckpt_sigterm");
     const auto csv = write_molecules_csv(tmp, "mols.csv", 40);

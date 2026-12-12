@@ -583,17 +583,14 @@ void RunCheckpoints::start(const MoleculeData& data, const std::string& params_t
     n_genes_ = data.n_genes();
     dim_ = data.n_dims();
     n_threads_ = n_threads;
-    if (!opts_.enabled) return;  // --resume excludes --no-checkpoints
 
-    data_hash_ = molecule_data_fingerprint(data);
     const std::string path = file_path();
     std::error_code ec;
     fs::remove(path + ".tmp", ec);
     const bool exists = fs::exists(path, ec);
-
-    if (!opts_.resume) {
-        if (!exists) return;
-        std::string desc;
+    // " after segmentation iteration 200/500 (written ...)", for the warnings
+    std::string desc;
+    if (exists) {
         try {
             const auto m = nlohmann::json::parse(CompressedReader::read_manifest(path));
             desc = " " + stage_description(parse_stage(m.value("stage", "")), m.value("iteration", 0),
@@ -602,6 +599,20 @@ void RunCheckpoints::start(const MoleculeData& data, const std::string& params_t
         } catch (const std::exception&) {
             desc = "";
         }
+    }
+
+    if (!opts_.enabled) {  // --no-checkpoints; --resume excludes it
+        if (exists) {
+            spdlog::warn("Found a checkpoint{} in '{}' from an earlier run. It is not used and is not "
+                         "replaced, because --no-checkpoints is given; a run without --no-checkpoints "
+                         "continues from the checkpoint instead.", desc, opts_.dir);
+        }
+        return;
+    }
+
+    data_hash_ = molecule_data_fingerprint(data);
+    if (!opts_.resume) {
+        if (!exists) return;
         spdlog::warn("Found a checkpoint{} in '{}' from an earlier run. It is not used and will be "
                      "replaced by this run; rerun with --resume to continue from it instead.",
                      desc, opts_.dir);
