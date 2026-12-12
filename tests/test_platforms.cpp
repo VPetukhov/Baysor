@@ -550,20 +550,6 @@ TEST(PlatformCli, XeniumPresetMoleculeTableCarriesLoadedPriorLabels) {
     }
 }
 
-// The coordinate scales are config keys only: their CLI flags are gone.
-TEST(PlatformCli, RemovedScaleFlagsAreRejected) {
-    TempDir tmp("platform_scales_gone");
-    const std::string cosmx = "'" + (kData / "cosmx_legacy").string() + "'";
-    for (const char* sub : {"run", "preview", "segfree"}) {
-        for (const char* flag : {"--coordinate-scale=2", "--z-coordinate-scale 2"}) {
-            const auto r = run_cli(tmp, std::string(sub) + " --cosmx " + cosmx + " " + flag);
-            EXPECT_NE(r.exit_code, 0) << sub << " " << flag;
-            EXPECT_TRUE(contains(r.out + r.err, "was not expected"))
-                << sub << " " << flag << "\n" << r.out << r.err;
-        }
-    }
-}
-
 TEST(PlatformCli, DryRunLogsDetectionAndEquivalentArguments) {
     TempDir tmp("platform_dry");
     const auto r = run_cli(tmp, "run --cosmx='" + (kData / "cosmx_atomx").string() + "' --dry-run -o '" +

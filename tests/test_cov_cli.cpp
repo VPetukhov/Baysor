@@ -270,6 +270,8 @@ TEST(Cov5Cli, InvalidInvocationsFailWithMessage) {
     } cases[] = {
         {"", -1, {"A subcommand is required"}},
         {"run " + csv + " -m 10 -s 2.5 --frobnicate", -1, {"--frobnicate"}},
+        // The coordinate scales are config keys only: their flags are gone.
+        {"run " + csv + " -m 10 -s 2.5 --coordinate-scale=2", -1, {"--coordinate-scale"}},
         {"run -m 10 -s 2.5", -1, {"coordinates"}},
         {"run " + csv + " -m 10 -s 2.5 --iters abc", -1, {"iters"}},
         {"run " + csv + " -m 10 -s 2.5 --polygon-format geo -o '" + dir + "/seg_poly'", -1, {"polygon-format"}},

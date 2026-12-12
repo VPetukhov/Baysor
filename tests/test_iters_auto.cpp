@@ -156,7 +156,9 @@ TEST(ItersAutoCli, RejectsBadValuesAndTheTolerance) {
     EXPECT_NE(bad.exit_code, 0);
     EXPECT_NE(bad.all().find("expected a positive number of iterations, 'auto' or 'auto:N'"), std::string::npos)
         << bad.all();
-    for (const char* flag : {" --tol 0.1", " --tol=0", " --iters 500 --tol 0.1"}) {
+    // The `=` form of the flag and the plain one differ in how the
+    // migration matcher sees them; a third combination adds nothing.
+    for (const char* flag : {" --tol 0.1", " --tol=0"}) {
         const auto removed = run_cli(tmp, base + flag);
         EXPECT_NE(removed.exit_code, 0);
         EXPECT_NE(removed.all().find("Removed flag '--tol'"), std::string::npos) << removed.all();
