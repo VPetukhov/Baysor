@@ -1186,9 +1186,6 @@ TEST(Reports, TabInventoryFoldsAndMergedSummary) {
     auto in = run_inputs(s);
     in.scale = 1;
     baysor::NcvReportEmbedding nr;
-    nr.sample_ids = {0, 1, 2};
-    nr.sample_umap_x = {0, 1, 2};
-    nr.sample_umap_y = {1, 0, 1};
     nr.gene_ids = {0, 1, 2};
     nr.gene_molecules = {10, 20, 30};
     nr.gene_umap_x = {0.0, 1.0, 2.0};
@@ -1242,9 +1239,6 @@ TEST(Reports, GeneManifoldHasOnePointPerGeneAndBothViews) {
     const Synthetic s = make_synthetic();
     auto in = run_inputs(s);
     baysor::NcvReportEmbedding nr;
-    nr.sample_ids = {0, 1, 2};
-    nr.sample_umap_x = {0.0, 1.0, 2.0};
-    nr.sample_umap_y = {1.0, 0.0, 1.0};
     nr.gene_ids = {0, 1, 2};
     nr.gene_molecules = {10, 20, 30};
     nr.gene_umap_x = {0.5, 1.5, 2.5};

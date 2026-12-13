@@ -874,110 +874,6 @@ struct RunArgs {
     std::vector<std::string> notes;
 };
 
-/// NCV colours of `--ncv-method fast` (see ncv_fast.h), in the molecule order
-/// of `data`; `pos` is its position matrix, released on the way. `graph` is
-/// the molecule graph to average over; without one, the segmentation graph is
-/// built here from `pos` (same edges, filter and weights as
-/// build_molecule_graph_compact) and released before the colour-map step.
-template<class IdxT>
-static std::vector<std::string> compute_fast_ncv_colors(
-    const MoleculeData& data,
-    Eigen::MatrixXd pos,
-    int k_neighbors,
-    const NcvProjectedModel* shared_model,
-    const MoleculeGraph<IdxT>* graph
-) {
-    double dist_floor = -1.0;
-    const int gene_k = std::max(k_neighbors, 1);
-    const int anchors = fast_ncv_basis_anchors(data.n_molecules(), gene_k);
-    spdlog::info("NCV colours (fast): gene vectors from k_g={} neighbours (NCV k={}); "
-                 "{} basis anchors x {} = {:.3g}M pairs.",
-                 gene_k, k_neighbors, anchors, gene_k,
-                 static_cast<double>(anchors) * gene_k / 1e6);
-    Eigen::MatrixXf gene_vecs = fast_ncv_gene_vectors(
-        pos, data.gene, data.n_genes(), data.confidence, gene_k, anchors,
-        shared_model, &dist_floor);
-    if (gene_vecs.cols() == 0) {
-        spdlog::warn("NCV colours (fast): no gene vectors (too few basis anchors); all molecules are grey.");
-        return std::vector<std::string>(static_cast<std::size_t>(data.n_molecules()), "#808080");
-    }
-    if (!(dist_floor > 0)) dist_floor = neighborhood_distance_floor(pos);
-
-    spdlog::info("NCV colours (fast): embedding the gene vectors into 3-D...");
-    const std::vector<std::int64_t> gene_counts = gene_molecule_counts(data.gene, data.n_genes());
-    FastNcvGeneCoordinates gene_coords = fast_ncv_gene_coordinates(gene_vecs, gene_counts, 42);
-    gene_vecs = Eigen::MatrixXf();
-    // The basis fit's count matrices are freed: hand their pages back before
-    // the graph is built (it is the peak of this stage).
-    release_free_heap();
-    spdlog::info("NCV colours (fast): {} gene coordinates from {} ({} genes without a vector).",
-                 gene_coords.n_used, gene_coords.pca ? "PCA" : "UMAP",
-                 data.n_genes() - gene_coords.n_used);
-
-    // The target of the calibration is the last reader of the position
-    // matrix: the graph is built from it below (or it is released), and the
-    // calibration rounds read the molecule coordinates.
-    FastNcvCalibration cal = fast_ncv_calibration_target(pos, k_neighbors, dist_floor);
-    MoleculeGraph<IdxT> own_graph;
-    if (graph == nullptr) {
-        spdlog::info("NCV colours (fast): building the molecule graph...");
-        // Duplicate coordinates are jittered with the global generator; keep
-        // its state, so that nothing after this step changes.
-        Xoshiro256pp& rng = global_xoshiro_rng();
-        const auto rng_state = rng.state();
-        {
-            const AdjacencyResult<IdxT> edges = adjacency_list<IdxT>(
-                std::move(pos), /*filter=*/true, /*n_mads=*/2.0, /*k_adj=*/5, AdjacencyType::Auto);
-            own_graph = build_molecule_graph_compact_from_edges<IdxT>(edges, data.n_molecules());
-        }
-        rng.set_state(rng_state);
-        graph = &own_graph;
-    }
-    pos = Eigen::MatrixXd();
-    release_free_heap();
-
-    spdlog::info("NCV colours (fast): calibrating the number of averaging rounds...");
-    static const std::vector<double> kNoZ;
-    calibrate_fast_ncv_rounds<IdxT>(*graph, data.x, data.y, data.n_dims() == 3 ? data.z : kNoZ, cal);
-    const double ratio = cal.target_spread > 0 ? cal.graph_spread / cal.target_spread : 0.0;
-    spdlog::info("NCV colours (fast): T={} averaging rounds; mean squared spread {:.4g} (averaging) vs "
-                 "{:.4g} (k={} neighbourhood), ratio {:.3f}, over {} molecules.",
-                 cal.rounds, cal.graph_spread, cal.target_spread, k_neighbors, ratio, cal.sample_size);
-    if (cal.overshoot) {
-        spdlog::warn("NCV colours (fast): one averaging round already spreads {:.1f}x wider than the "
-                     "k={} neighbourhood (sparse data whose graph edges cross gaps); using T=1. "
-                     "--ncv-method full follows the neighbourhood exactly.", ratio, k_neighbors);
-    } else if (cal.capped) {
-        spdlog::info("NCV colours (fast): the neighbourhood spread is not reached within {} rounds; "
-                     "using T={}.", kFastNcvMaxRounds, cal.rounds);
-    }
-
-    spdlog::info("NCV colours (fast): averaging the gene coordinates over the molecule graph...");
-    FastNcvAverageStats avg_stats;
-    Eigen::MatrixXf averaged = average_gene_coordinates<IdxT>(
-        *graph, data.gene, gene_coords, cal.rounds, &avg_stats);
-    spdlog::info("NCV colours (fast): the averaging keeps {:.1f}% of the gene-coordinate variance "
-                 "(sd ratio per axis {:.2f} / {:.2f} / {:.2f}).", 100.0 * avg_stats.kept(),
-                 std::sqrt(avg_stats.end_var(0) / std::max(avg_stats.start_var(0), 1e-300)),
-                 std::sqrt(avg_stats.end_var(1) / std::max(avg_stats.start_var(1), 1e-300)),
-                 std::sqrt(avg_stats.end_var(2) / std::max(avg_stats.start_var(2), 1e-300)));
-    own_graph = MoleculeGraph<IdxT>();
-    release_free_heap();
-
-    const FastNcvColourMap map = fit_fast_ncv_colour_map(
-        averaged, kFastNcvLabL0, kFastNcvGamutOutsideShare);
-    Eigen::MatrixXd lab = apply_fast_ncv_colour_map(averaged, map);
-    averaged = Eigen::MatrixXf();
-    const double outside = fast_ncv_outside_gamut_share(lab);
-    std::vector<std::string> colors = embedding_to_hex(lab);
-    spdlog::info("NCV colours (fast): Lab map rotated by {} deg, L sign {:+d}, shared scale {:.6g}; "
-                 "{:.1f}% of the molecules outside sRGB before clipping (target <= {:g}%).",
-                 map.angle_degrees, map.light_sign, map.scale, 100.0 * outside,
-                 100.0 * kFastNcvGamutOutsideShare);
-    return colors;
-}
-
-
 /// What one segmentation produced: the numbers of a split run's merge,
 /// run_info.json and overview report.
 struct SegmentationSummary {
@@ -1656,39 +1552,30 @@ static int segment_dataset(
                 [&]() {
                 spdlog::info("Computing neighborhood composition colors...");
                 int ncv_spatial_k = opts.plotting.gene_composition_neighborhood;
-                int ncv_graph_k = opts.segmentation.cluster_graph_k;
                 auto pos = data.position_matrix();
-                // Graph clustering shares its NCV model; checkpoints do not
-                // store it, so a resumed run fits the same model again (the
-                // fast colours read only its gene vectors: no projection of
-                // all molecules).
+                // Graph clustering shares its NCV basis; checkpoints do not
+                // store it, so a resumed run fits the same basis again.
                 if (clustering_result && graph_clustering && !clustering_result->ncv_projected_model) {
                     spdlog::info("Fitting the NCV model of the molecule clustering again...");
                     clustering_result->ncv_projected_model = fit_graph_clustering_ncv_model(
                         pos, data.gene, data.confidence, clustering_opts.spatial_k, clustering_opts.n_dims,
-                        clustering_opts.basis_sample_size, /*include_full_projection=*/!fast_ncv);
+                        clustering_opts.basis_sample_size, /*include_full_projection=*/false);
                 }
-                const NcvProjectedModel* shared_ncv_model =
+                const NcvBasisModel* shared_ncv_basis =
                     (clustering_result && clustering_result->ncv_projected_model)
-                        ? clustering_result->ncv_projected_model.get()
+                        ? &clustering_result->ncv_projected_model->basis
                         : nullptr;
                 if (fast_ncv) {
                     // No molecule UMAP: the report omits the NCV manifold.
-                    ncv_color = compute_fast_ncv_colors<IdxT>(
-                        data, std::move(pos), ncv_spatial_k, shared_ncv_model, nullptr);
-                } else if (plot) {
-                    ncv_report = gene_composition_report_embedding_streaming(
-                        pos, data.gene, data.n_genes(), data.confidence, ncv_spatial_k,
-                        100000, 20000, 42, 10, ncv_graph_k, shared_ncv_model
-                    );
-                    // The colours move out of the report: nothing reads its
-                    // copy (the writers take ncv_color).
-                    ncv_color = std::move(ncv_report->colors);
+                    ncv_color = fast_ncv_colors<IdxT>(
+                        data, std::move(pos), ncv_spatial_k, shared_ncv_basis, nullptr);
                 } else {
-                    ncv_color = gene_composition_color_embedding_streaming(
-                        pos, data.gene, data.n_genes(), data.confidence, ncv_spatial_k,
-                        100000, 20000, 42, 10, ncv_graph_k, shared_ncv_model
-                    );
+                    NcvFullOptions full_opts;
+                    full_opts.graph_k = opts.segmentation.cluster_graph_k;
+                    if (plot) ncv_report.emplace();
+                    ncv_color = ncv_full_colors(pos, data.gene, data.n_genes(), data.confidence,
+                                                ncv_spatial_k, full_opts, shared_ncv_basis,
+                                                ncv_report ? &*ncv_report : nullptr);
                 }
                 run_control::test_interrupt_point("ncv");
             });
@@ -1712,13 +1599,6 @@ static int segment_dataset(
                 permute_to_input_order(clustering_result->assignment, processing_order);
             }
             permute_to_input_order(ncv_color, processing_order);
-            if (ncv_report) {
-                // The sampled anchors are indices into the per-molecule arrays.
-                for (std::int64_t& id : ncv_report->sample_ids) {
-                    id = static_cast<std::int64_t>(
-                        processing_order[static_cast<std::size_t>(id)]);
-                }
-            }
             std::vector<IdxT>().swap(processing_order);
             spdlog::info("Restored the input row order for the outputs.");
         }
@@ -2603,7 +2483,7 @@ static int run_chunked_run(
                 largest_rows = std::max(largest_rows, chunk.core_rows + chunk.halo_rows);
             }
             MemoryStage colours_stage("ncv colours", c, 0, largest_rows);
-            const ChunkNcvColoursResult colours = apply_chunk_ncv_colours(
+            const ChunkNcvColorsResult colours = apply_chunk_ncv_colors(
                 scratch_dir, c, *fit->params.ncv, true);
             colours_stage.end();
             if (colours.skipped) {
@@ -3310,18 +3190,17 @@ int cmd_preview(
 
         // Gene composition colors
         int ncv_spatial_k = opts.plotting.gene_composition_neighborhood;
-        int ncv_graph_k = opts.segmentation.cluster_graph_k;
         if (opts.plotting.ncv_method == "fast") {
             spdlog::info("Estimating local colors...");
             // The preview's own molecule graph (unfiltered).
-            gene_colors = compute_fast_ncv_colors<IdxT>(data, pos, ncv_spatial_k, nullptr, &adj_list);
+            gene_colors = fast_ncv_colors<IdxT>(data, std::move(pos), ncv_spatial_k, nullptr, &adj_list);
             spdlog::info("Done.");
         } else if (opts.plotting.ncv_method == "full") {
             spdlog::info("Estimating local colors...");
-            gene_colors = gene_composition_color_embedding_streaming(
-                pos, data.gene, data.n_genes(), data.confidence, ncv_spatial_k,
-                100000, 20000, 42, 10, ncv_graph_k
-            );
+            NcvFullOptions full_opts;
+            full_opts.graph_k = opts.segmentation.cluster_graph_k;
+            gene_colors = ncv_full_colors(pos, data.gene, data.n_genes(), data.confidence,
+                                          ncv_spatial_k, full_opts);
             spdlog::info("Done.");
         }
 
@@ -3415,7 +3294,7 @@ int cmd_segfree(
     // Log-transform (matching Julia and preview pipeline)
     for (int k = 0; k < neighb_cm.outerSize(); ++k) {
         for (Eigen::SparseMatrix<float>::InnerIterator it(neighb_cm, k); it; ++it) {
-            it.valueRef() = static_cast<float>(std::log(it.value() * 10000.0f + 1e-5f));
+            it.valueRef() = ncv_log_transform(it.value());
         }
     }
 
@@ -3425,8 +3304,8 @@ int cmd_segfree(
 
     // Gene vectors via randomized indexing, then UMAP color embedding
     spdlog::info("Estimating gene colors...");
-    auto mol_vecs = estimate_gene_vectors(neighb_cm, data.gene, 20, "ri", true);
-    auto gene_colors = gene_composition_color_embedding(mol_vecs, data.confidence);
+    auto mol_vecs = estimate_gene_vectors(neighb_cm, 20, /*per_molecule=*/true);
+    auto gene_colors = ncv_colors_of_vectors(mol_vecs, data.confidence);
 
     // Cell/NCV names: "V{i}" (1-based), matching Julia's get_cell_name(:ncv)
     const std::int64_t n = data.n_molecules();

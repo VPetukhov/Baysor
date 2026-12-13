@@ -429,7 +429,7 @@ TEST(ChunkRunner, SingleChunkNcvColorsMatchTheMonolith) {
     const ChunkSegFile seg = read_chunk_seg(chunk_seg_path(fixture.store, 1));
     ASSERT_TRUE(seg.has_ncv());
 
-    // The reference: the same fitted confidence and today's full NCV fit on
+    // The reference: the same fitted confidence and the monolith's full NCV fit on
     // the whole piece in its processing order, then back to the input order.
     ChunkStore store(fixture.store);
     MoleculeData data = store.load_chunk(1);
@@ -439,10 +439,10 @@ TEST(ChunkRunner, SingleChunkNcvColorsMatchTheMonolith) {
     if (!order.empty()) permute_molecules(data, order);
     const int k = default_param_value("composition_neighborhood",
                                       fit_opts.min_molecules_per_cell, -1, data.n_genes());
-    std::vector<std::string> reference = gene_composition_color_embedding_streaming(
-        data.position_matrix(), data.gene, data.n_genes(), data.confidence, k,
-        /*basis_sample_size=*/100000, /*sample_size=*/64, /*seed=*/42,
-        /*n_pca_dims=*/10, /*graph_k=*/15);
+    NcvFullOptions full_opts;
+    full_opts.sample_size = 64;
+    std::vector<std::string> reference = ncv_full_colors(
+        data.position_matrix(), data.gene, data.n_genes(), data.confidence, k, full_opts);
     if (!order.empty()) permute_to_input_order(reference, order);
 
     ASSERT_EQ(reference.size(), seg.molecules.size());

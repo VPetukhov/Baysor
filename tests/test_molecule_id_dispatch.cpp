@@ -409,21 +409,19 @@ TEST(MoleculeIdDispatch, WideNcvMatchesNarrow) {
         for (int i = 0; i < 144; ++i) g[static_cast<std::size_t>(i)] = (i % 5) + 1;
         return g;
     }();
-    const std::vector<double> conf(144, 0.99);
-
     ForceWideGuard narrow_default(nullptr);
     const auto narrow_cm = baysor::neighborhood_count_matrix_subset(
-        pts, genes, std::vector<std::int64_t>{0, 5, 130}, 6, 5, &conf, true, true, -1.0);
+        pts, genes, std::vector<std::int64_t>{0, 5, 130}, 6, 5);
     const auto narrow_floor = baysor::neighborhood_distance_floor(pts);
     const auto narrow_vecs = baysor::project_neighborhood_vectors(
-        pts, genes, 6, Eigen::MatrixXf::Constant(3, 5, 0.5f), 5, nullptr, &conf);
+        pts, genes, 6, Eigen::MatrixXf::Constant(3, 5, 0.5f), 5, nullptr, narrow_floor);
 
     ForceWideGuard guard("1");   // restores narrow_default's state first
     const auto wide_cm = baysor::neighborhood_count_matrix_subset(
-        pts, genes, std::vector<std::int64_t>{0, 5, 130}, 6, 5, &conf, true, true, -1.0);
+        pts, genes, std::vector<std::int64_t>{0, 5, 130}, 6, 5);
     const auto wide_floor = baysor::neighborhood_distance_floor(pts);
     const auto wide_vecs = baysor::project_neighborhood_vectors(
-        pts, genes, 6, Eigen::MatrixXf::Constant(3, 5, 0.5f), 5, nullptr, &conf);
+        pts, genes, 6, Eigen::MatrixXf::Constant(3, 5, 0.5f), 5, nullptr, wide_floor);
 
     ASSERT_EQ(narrow_cm.rows(), wide_cm.rows());
     ASSERT_EQ(narrow_cm.cols(), wide_cm.cols());

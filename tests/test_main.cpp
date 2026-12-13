@@ -2827,9 +2827,7 @@ TEST(NeighborhoodComposition, EstimateGeneVectors) {
     }
     cm.makeCompressed();
 
-    std::vector<int> gene_ids = {1, 2, 3, 1, 2, 3, 1, 2, 3, 1};
-
-    auto gene_vecs = baysor::estimate_gene_vectors(cm, gene_ids, 2, "ri", false);
+    auto gene_vecs = baysor::estimate_gene_vectors(cm, 2, false);
 
     // Should be 2 (components) x 3 (genes)
     EXPECT_EQ(gene_vecs.rows(), 2);
@@ -2843,8 +2841,7 @@ TEST(NeighborhoodComposition, EstimateGeneVectorsPerMolecule) {
     }
     cm.makeCompressed();
 
-    std::vector<int> gene_ids(10, 1);
-    auto mol_vecs = baysor::estimate_gene_vectors(cm, gene_ids, 5, "ri", true);
+    auto mol_vecs = baysor::estimate_gene_vectors(cm, 5, true);
 
     // Should be 5 (components) x 10 (molecules)
     EXPECT_EQ(mol_vecs.rows(), 5);
@@ -2865,7 +2862,7 @@ TEST(NeighborhoodComposition, ProjectNeighborhoodVectorsMatchesLoggedCountMatrix
     const double dist_floor = baysor::neighborhood_distance_floor(pos, &query_ids);
 
     auto cm = baysor::neighborhood_count_matrix_subset(
-        pos, genes, query_ids, k_neighbors, n_genes, nullptr, true, true, dist_floor
+        pos, genes, query_ids, k_neighbors, n_genes, dist_floor
     );
     for (int k = 0; k < cm.outerSize(); ++k) {
         for (Eigen::SparseMatrix<float>::InnerIterator it(cm, k); it; ++it) {
@@ -2873,10 +2870,10 @@ TEST(NeighborhoodComposition, ProjectNeighborhoodVectorsMatchesLoggedCountMatrix
         }
     }
 
-    auto gene_emb_t = baysor::estimate_gene_vectors(cm, genes, 4, "ri", false);
-    auto expected = baysor::project_gene_vectors(gene_emb_t, cm);
+    auto gene_emb_t = baysor::estimate_gene_vectors(cm, 4, false);
+    auto expected = baysor::dense_times_sparse(gene_emb_t, cm);
     auto actual = baysor::project_neighborhood_vectors(
-        pos, genes, k_neighbors, gene_emb_t, n_genes, &query_ids, nullptr, true, true, dist_floor, true
+        pos, genes, k_neighbors, gene_emb_t, n_genes, &query_ids, dist_floor
     );
 
     ASSERT_EQ(actual.rows(), expected.rows());
@@ -2887,32 +2884,6 @@ TEST(NeighborhoodComposition, ProjectNeighborhoodVectorsMatchesLoggedCountMatrix
 // ============================================================================
 // Color embedding
 // ============================================================================
-
-TEST(ColorUtils, NormalizeEmbedding) {
-    Eigen::MatrixXd emb(3, 100);
-    std::mt19937 rng(42);
-    std::normal_distribution<double> dist(0.0, 1.0);
-    for (int i = 0; i < 3; ++i) {
-        for (int j = 0; j < 100; ++j) {
-            emb(i, j) = dist(rng);
-        }
-    }
-
-    baysor::normalize_embedding_to_lab_range(emb);
-
-    // L channel should be in [~10, ~90]
-    for (int j = 0; j < 100; ++j) {
-        EXPECT_GE(emb(0, j), 0.0);
-        EXPECT_LE(emb(0, j), 100.0);
-    }
-    // a, b channels should be in [-100, 100]
-    for (int j = 0; j < 100; ++j) {
-        EXPECT_GE(emb(1, j), -110.0);
-        EXPECT_LE(emb(1, j), 110.0);
-        EXPECT_GE(emb(2, j), -110.0);
-        EXPECT_LE(emb(2, j), 110.0);
-    }
-}
 
 TEST(ColorUtils, EmbeddingToHex) {
     // Middle gray in LAB: L=50, a=0, b=0
@@ -2943,7 +2914,9 @@ TEST(ColorUtils, GeneCompositionColorEmbedding) {
     // The embedding helper fits on high-confidence molecules (>= 0.95).
     std::vector<double> confidence(50, 0.99);
 
-    auto colors = baysor::gene_composition_color_embedding(mol_vecs, confidence, 30);
+    baysor::NcvFullOptions opts;
+    opts.sample_size = 30;
+    auto colors = baysor::ncv_colors_of_vectors(mol_vecs, confidence, opts);
 
     ASSERT_EQ(colors.size(), 50u);
     for (const auto& c : colors) {
@@ -2963,7 +2936,9 @@ TEST(ColorUtils, GeneCompositionColorEmbeddingFallsBackWithoutHighConfidenceAnch
     }
 
     std::vector<double> confidence(mol_vecs.cols(), 0.20);
-    auto colors = baysor::gene_composition_color_embedding(mol_vecs, confidence, 30);
+    baysor::NcvFullOptions opts;
+    opts.sample_size = 30;
+    auto colors = baysor::ncv_colors_of_vectors(mol_vecs, confidence, opts);
 
     ASSERT_EQ(colors.size(), static_cast<size_t>(mol_vecs.cols()));
     for (const auto& c : colors) {
@@ -2984,7 +2959,9 @@ TEST(ColorUtils, GeneCompositionColorEmbeddingLowersThresholdWhenNeeded) {
     // No molecule reaches the historical 0.95 cutoff, but all molecules qualify
     // once the adaptive ladder relaxes to 0.90.
     std::vector<double> confidence(mol_vecs.cols(), 0.92);
-    auto colors = baysor::gene_composition_color_embedding(mol_vecs, confidence, 30);
+    baysor::NcvFullOptions opts;
+    opts.sample_size = 30;
+    auto colors = baysor::ncv_colors_of_vectors(mol_vecs, confidence, opts);
 
     ASSERT_EQ(colors.size(), static_cast<size_t>(mol_vecs.cols()));
     bool saw_non_fallback = false;
@@ -3014,14 +2991,13 @@ TEST(ColorUtils, GeneCompositionColorEmbeddingStreamingDoesNotCollapseToSingleCo
         }
     }
 
-    auto colors = baysor::gene_composition_color_embedding_streaming(
-        pos, genes, /*n_genes=*/3, confidence,
-        /*k_neighbors=*/8,
-        /*basis_sample_size=*/60,
-        /*sample_size=*/30,
-        /*seed=*/1,
-        /*n_pca_dims=*/3
-    );
+    baysor::NcvFullOptions opts;
+    opts.basis_sample_size = 60;
+    opts.sample_size = 30;
+    opts.seed = 1;
+    opts.n_pca_dims = 3;
+    auto colors = baysor::ncv_full_colors(pos, genes, /*n_genes=*/3, confidence,
+                                          /*k_neighbors=*/8, opts);
 
     ASSERT_EQ(colors.size(), static_cast<size_t>(n));
     std::set<std::string> unique(colors.begin(), colors.end());
@@ -3050,14 +3026,13 @@ TEST(ColorUtils, GeneCompositionColorEmbeddingStreamingMatchesPrecomputedModel) 
         }
     }
 
-    auto expected = baysor::gene_composition_color_embedding_streaming(
-        pos, genes, /*n_genes=*/3, confidence,
-        /*k_neighbors=*/8,
-        /*basis_sample_size=*/48,
-        /*sample_size=*/24,
-        /*seed=*/7,
-        /*n_pca_dims=*/3
-    );
+    baysor::NcvFullOptions opts;
+    opts.basis_sample_size = 48;
+    opts.sample_size = 24;
+    opts.seed = 7;
+    opts.n_pca_dims = 3;
+    auto expected = baysor::ncv_full_colors(pos, genes, /*n_genes=*/3, confidence,
+                                            /*k_neighbors=*/8, opts);
 
     auto model = baysor::fit_ncv_projected_model(
         pos, genes, /*n_genes=*/3, confidence,
@@ -3067,16 +3042,8 @@ TEST(ColorUtils, GeneCompositionColorEmbeddingStreamingMatchesPrecomputedModel) 
         /*include_full_projection=*/true
     );
 
-    auto actual = baysor::gene_composition_color_embedding_streaming(
-        pos, genes, /*n_genes=*/3, confidence,
-        /*k_neighbors=*/8,
-        /*basis_sample_size=*/48,
-        /*sample_size=*/24,
-        /*seed=*/7,
-        /*n_pca_dims=*/3,
-        /*graph_k=*/15,
-        &model
-    );
+    auto actual = baysor::ncv_full_colors(pos, genes, /*n_genes=*/3, confidence,
+                                          /*k_neighbors=*/8, opts, &model.basis);
 
     EXPECT_EQ(actual, expected);
 }
@@ -3232,9 +3199,7 @@ TEST(BmmLoop, HigherDropThresholdPrunesStableSmallComponent) {
 
 TEST(NeighborhoodComposition, EstimateGeneVectorsMatchesReferencePerMolecule) {
     Eigen::SparseMatrix<float> count_matrix = make_random_count_matrix(64, 320, 18, 123);
-    std::vector<int> gene_ids(count_matrix.cols(), 1);
-
-    Eigen::MatrixXf actual = baysor::estimate_gene_vectors(count_matrix, gene_ids, 8, "ri", true);
+    Eigen::MatrixXf actual = baysor::estimate_gene_vectors(count_matrix, 8, true);
     Eigen::MatrixXf expected = estimate_gene_vectors_reference(count_matrix, 8, true);
 
     ASSERT_EQ(actual.rows(), expected.rows());
@@ -3247,9 +3212,7 @@ TEST(NeighborhoodComposition, EstimateGeneVectorsMatchesReferencePerMolecule) {
 
 TEST(NeighborhoodComposition, EstimateGeneVectorsMatchesReferencePerGene) {
     Eigen::SparseMatrix<float> count_matrix = make_random_count_matrix(48, 180, 12, 456);
-    std::vector<int> gene_ids(count_matrix.cols(), 1);
-
-    Eigen::MatrixXf actual = baysor::estimate_gene_vectors(count_matrix, gene_ids, 6, "ri", false);
+    Eigen::MatrixXf actual = baysor::estimate_gene_vectors(count_matrix, 6, false);
     Eigen::MatrixXf expected = estimate_gene_vectors_reference(count_matrix, 6, false);
 
     ASSERT_EQ(actual.rows(), expected.rows());
