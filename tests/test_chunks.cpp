@@ -380,9 +380,7 @@ TEST(ChunksPlanner, EmptyBinsCarryTheLabelOfTheirNearestOccupiedBin) {
 
 // The acceptance cells of the chunk task: the soft target at the cap gives at
 // least ceil(mass / T) chunks, every chunk fits the budget and the cores cover
-// the piece. With BAYSOR_CHUNK_LABELS_DIR set the label grid of every cell is
-// written there (the tables and maps of the implementation report are computed
-// from those dumps).
+// the piece.
 TEST(ChunksPlanner, TargetAtTheCapOnTheStudySlides) {
     struct Cell {
         const char* fixture;
@@ -401,7 +399,6 @@ TEST(ChunksPlanner, TargetAtTheCapOnTheStudySlides) {
         {"grid_xenium_lung_cancer.bin", "xenium_lung_cancer", 2'000'000},
         {"grid_xenium_lung_cancer.bin", "xenium_lung_cancer", 4'000'000},
     };
-    const char* dump_dir = std::getenv("BAYSOR_CHUNK_LABELS_DIR");
     for (const auto& cell : cells) {
         const S2Fixture f = read_fixture(cell.fixture);
         const ChunkGrid grid = grid_of(f);
@@ -429,34 +426,6 @@ TEST(ChunksPlanner, TargetAtTheCapOnTheStudySlides) {
                      cell.slide, static_cast<long long>(cell.budget / 1'000'000),
                      plan.chunks.size(), static_cast<double>(smallest) / 1e6,
                      static_cast<double>(largest) / 1e6, static_cast<long long>(sum));
-        if (dump_dir) {
-            const std::string path = std::string(dump_dir) + "/" + cell.slide + "_T" +
-                std::to_string(cell.budget / 1'000'000) + "M.plan";
-            std::ofstream out(path, std::ios::binary | std::ios::trunc);
-            ASSERT_TRUE(out.good()) << path;
-            const char magic[8] = {'C', 'P', 'L', 'A', 'N', 'L', 'B', 'L'};
-            out.write(magic, 8);
-            const std::int32_t version = 1;
-            const std::int32_t nx = static_cast<std::int32_t>(f.nx);
-            const std::int32_t ny = static_cast<std::int32_t>(f.ny);
-            const std::int32_t n_chunks = static_cast<std::int32_t>(plan.chunks.size());
-            const std::int32_t budget = static_cast<std::int32_t>(cell.budget);
-            const std::int64_t origin_x = f.origin_x, origin_y = f.origin_y;
-            out.write(reinterpret_cast<const char*>(&version), sizeof(version));
-            out.write(reinterpret_cast<const char*>(&nx), sizeof(nx));
-            out.write(reinterpret_cast<const char*>(&ny), sizeof(ny));
-            out.write(reinterpret_cast<const char*>(&n_chunks), sizeof(n_chunks));
-            out.write(reinterpret_cast<const char*>(&budget), sizeof(budget));
-            out.write(reinterpret_cast<const char*>(&origin_x), sizeof(origin_x));
-            out.write(reinterpret_cast<const char*>(&origin_y), sizeof(origin_y));
-            out.write(reinterpret_cast<const char*>(plan.map.labels.data()),
-                      static_cast<std::streamsize>(plan.map.labels.size() * sizeof(std::int32_t)));
-            for (const auto& c : plan.chunks) {
-                const std::int64_t core = c.core_molecules;
-                out.write(reinterpret_cast<const char*>(&core), sizeof(core));
-            }
-            out.close();
-        }
     }
 }
 
@@ -970,11 +939,6 @@ TEST(ChunksStore, AteraRoundTripEqualsTheMonolithLoader) {
     }
 }
 
-// The target fractions on the ten cells of the geometry study, with the cap
-// fixed at the study's T (the fractions are relative to it). With
-// BAYSOR_CHUNK_SLACK_DIR set every plan is dumped for the report's table:
-// `slack_<slide>_T<T>M_f<f>.plan` (labels, cores, halo molecules) and a JSON
-// summary of the chunk counts and the largest predicted peak.
 // The free-space check of the chunk store: the full scratch estimate (the same
 // number the dry run prints), the error when the directory is too small, and
 // the terms this series added (the gene side file, the two fit caches, the
@@ -1125,6 +1089,8 @@ TEST(ChunksStore, PriorScaleEqualsTheMonolithsWithExcludedAndDroppedGenesInParqu
     expect_prior_scale_equals_the_monoliths(true, 3);
 }
 
+// The target fractions on the ten cells of the geometry study, with the cap
+// fixed at the study's T (the fractions are relative to it).
 TEST(ChunksPlanner, SlackTargetsOnTheStudySlides) {
     struct Cell {
         const char* fixture;
@@ -1143,8 +1109,6 @@ TEST(ChunksPlanner, SlackTargetsOnTheStudySlides) {
         {"grid_xenium_lung_cancer.bin", "xenium_lung_cancer", 2'000'000},
         {"grid_xenium_lung_cancer.bin", "xenium_lung_cancer", 4'000'000},
     };
-    const char* dump_dir = std::getenv("BAYSOR_CHUNK_SLACK_DIR");
-    if (!dump_dir) dump_dir = std::getenv("BAYSOR_CHUNK_LABELS_DIR");
     for (const auto& cell : cells) {
         const S2Fixture f = read_fixture(cell.fixture);
         const ChunkGrid grid = grid_of(f);
@@ -1162,62 +1126,14 @@ TEST(ChunksPlanner, SlackTargetsOnTheStudySlides) {
             const std::int64_t wanted = (mass + target - 1) / target;
             EXPECT_GE(static_cast<std::int64_t>(plan.chunks.size()), wanted)
                 << cell.slide << " T=" << cell.budget << " f=" << fraction;
-            std::int64_t sum = 0, largest = 0;
+            std::int64_t sum = 0;
             for (const auto& c : plan.chunks) {
                 sum += c.core_molecules;
-                largest = std::max(largest, c.core_molecules + c.halo_molecules);
                 EXPECT_LE(c.core_molecules, cell.budget)
                     << cell.slide << " T=" << cell.budget << " f=" << fraction
                     << " chunk " << c.id;
             }
             EXPECT_EQ(sum, mass) << cell.slide << " f=" << fraction;
-            if (dump_dir) {
-                const std::string stem = std::string(dump_dir) + "/slack_" + cell.slide +
-                    "_T" + std::to_string(cell.budget / 1'000'000) + "M_f" +
-                    std::to_string(static_cast<int>(std::llround(fraction * 100)));
-                std::ofstream out(stem + ".plan", std::ios::binary | std::ios::trunc);
-                ASSERT_TRUE(out.good()) << stem;
-                const char magic[8] = {'C', 'P', 'L', 'A', 'N', 'L', 'B', 'L'};
-                out.write(magic, 8);
-                const std::int32_t version = 1;
-                const std::int32_t nx = static_cast<std::int32_t>(f.nx);
-                const std::int32_t ny = static_cast<std::int32_t>(f.ny);
-                const std::int32_t n_chunks = static_cast<std::int32_t>(plan.chunks.size());
-                const std::int32_t budget = static_cast<std::int32_t>(cell.budget);
-                const std::int64_t origin_x = f.origin_x, origin_y = f.origin_y;
-                out.write(reinterpret_cast<const char*>(&version), sizeof(version));
-                out.write(reinterpret_cast<const char*>(&nx), sizeof(nx));
-                out.write(reinterpret_cast<const char*>(&ny), sizeof(ny));
-                out.write(reinterpret_cast<const char*>(&n_chunks), sizeof(n_chunks));
-                out.write(reinterpret_cast<const char*>(&budget), sizeof(budget));
-                out.write(reinterpret_cast<const char*>(&origin_x), sizeof(origin_x));
-                out.write(reinterpret_cast<const char*>(&origin_y), sizeof(origin_y));
-                out.write(reinterpret_cast<const char*>(plan.map.labels.data()),
-                          static_cast<std::streamsize>(plan.map.labels.size() * sizeof(std::int32_t)));
-                for (const auto& c : plan.chunks) {
-                    const std::int64_t core = c.core_molecules;
-                    out.write(reinterpret_cast<const char*>(&core), sizeof(core));
-                }
-                for (const auto& c : plan.chunks) {
-                    const std::int64_t halo = c.halo_molecules;
-                    out.write(reinterpret_cast<const char*>(&halo), sizeof(halo));
-                }
-                out.close();
-                nlohmann::ordered_json j;
-                j["slide"] = cell.slide;
-                j["T"] = cell.budget;
-                j["fraction"] = fraction;
-                j["target_molecules"] = target;
-                j["chunks"] = plan.chunks.size();
-                j["mass"] = mass;
-                j["largest_core_plus_halo"] = largest;
-                j["predicted_peak_bytes"] = chunk_peak_bytes(largest);
-                j["split_chunks"] = plan.split_chunks;
-                j["split_rounds"] = plan.split_rounds;
-                j["notes"] = plan.notes;
-                std::ofstream js(stem + ".json", std::ios::trunc);
-                js << j.dump(1) << "\n";
-            }
         }
     }
 }
