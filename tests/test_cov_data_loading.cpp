@@ -20,6 +20,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -1359,6 +1360,44 @@ TEST_F(Cov1Data_Validation, TsvIsTabSeparated) {
     EXPECT_EQ(summary.n_rows, 12);
     EXPECT_EQ(summary.n_molecules, 12);
     EXPECT_EQ(summary.n_genes, 2);
+}
+
+
+// LOAD-5: transcript ids are parsed exactly in every format: ids above 2^53
+// and above 2^63 stay distinct (CSV went through double: 43,418 ids became
+// 171), and a null id is UINT64_MAX in CSV as in Parquet.
+TEST(TranscriptIds, ExactAbove2To53And2To63InCsvGzAndParquet) {
+    TempDir dir("exact_ids");
+    const std::vector<std::uint64_t> ids = {(1ULL << 53) + 1, (1ULL << 53) + 2, (1ULL << 60) + 3,
+                                            (1ULL << 63) + 7, 18446744073709551000ULL};
+    constexpr std::uint64_t kNoId = std::numeric_limits<std::uint64_t>::max();
+    std::string csv = "x,y,gene,transcript_id\n";
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        csv += std::to_string(i) + ",1,A," + std::to_string(ids[i]) + "\n";
+    }
+    csv += "9,1,A,\n";  // a null id
+    const std::string plain = dir.write("ids.csv", csv);
+    write_gzip(dir.path / "ids.csv.gz", csv);
+    std::vector<std::string> text_ids;
+    for (auto id : ids) text_ids.push_back(std::to_string(id));
+    text_ids.push_back("NA");
+    std::vector<double> xs = {0, 1, 2, 3, 4, 9};
+    const std::string parquet_u64 = write_parquet(dir, "ids.parquet",
+        {{"x", arr_f64(xs)}, {"y", arr_f64(std::vector<double>(6, 1.0))},
+         {"gene", arr_str(std::vector<std::string>(6, "A"))},
+         {"transcript_id", build<arrow::UInt64Builder>(std::vector<std::optional<std::uint64_t>>{
+             ids[0], ids[1], ids[2], ids[3], ids[4], std::nullopt})}});
+    const std::string parquet_text = write_parquet(dir, "ids_text.parquet",
+        {{"x", arr_f64(xs)}, {"y", arr_f64(std::vector<double>(6, 1.0))},
+         {"gene", arr_str(std::vector<std::string>(6, "A"))}, {"transcript_id", arr_str(text_ids)}});
+    std::vector<std::uint64_t> expected = ids;
+    expected.push_back(kNoId);
+    baysor::MoleculeInputOptions opts;
+    opts.min_molecules_per_gene = 1;
+    for (const std::string& path : {plain, (dir.path / "ids.csv.gz").string(), parquet_u64, parquet_text}) {
+        const auto d = baysor::load_molecules(path, opts);
+        EXPECT_EQ(d.source_transcript_id, expected) << path;
+    }
 }
 
 }  // namespace
