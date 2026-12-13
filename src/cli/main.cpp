@@ -2289,7 +2289,7 @@ static int merge_split_runs(
                 row.n_genes = run.summary.n_genes;
                 row.n_cells = run.summary.n_cells;
                 row.first_cell = run.cell_offset + 1;
-                row.last_cell = run.cell_offset + run.summary.n_cells;
+                row.last_cell = run.cell_offset + run.summary.max_cell_label;
                 row.scale = run.summary.scale;
                 row.n_iters = run.summary.n_iters;
                 row.seconds = run.summary.seconds;

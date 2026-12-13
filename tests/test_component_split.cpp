@@ -772,9 +772,18 @@ TEST(ComponentSplitCli, ParquetStyleTsvAndReport) {
     EXPECT_FALSE(fs::exists(o / "segmentation_report.html"));
 
     const std::string tsv = tmp.file("tsv");
-    r = run_cli(tmp, "run '" + f + "'" + opts + " --count-matrix-format tsv --polygon-format none -o '" + tsv + "'");
+    r = run_cli(tmp, "run '" + f + "'" + opts + " --count-matrix-format tsv --polygon-format none -p -o '" + tsv +
+                     "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     EXPECT_EQ(count_matrix_gene_names((fs::path(tsv) / "segmentation_counts.tsv").string()).size(), 8u);
+    // PIECES-5: the cell names of the overview report's last row end at the largest merged cell name.
+    int max_cell = 0;
+    const auto tsv_cells = lines_of(read_text_file(fs::path(tsv) / "segmentation_cell_stats.csv"));
+    for (std::size_t k = 1; k < tsv_cells.size(); ++k) max_cell = std::max(max_cell, std::stoi(tsv_cells[k].substr(5)));
+    const std::string tsv_html = read_text_file(fs::path(tsv) / "report.html");
+    const std::size_t last_range = tsv_html.rfind("&ndash; cell_");
+    ASSERT_NE(last_range, std::string::npos);
+    EXPECT_EQ(std::stoi(tsv_html.substr(last_range + 13)), max_cell);
     EXPECT_TRUE(fs::exists(fs::path(tsv) / "segmentation_counts_expected.tsv"));
     EXPECT_FALSE(fs::exists(fs::path(tsv) / "segmentation_polygons_2d.json"));
 
