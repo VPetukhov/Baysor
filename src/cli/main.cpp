@@ -2555,7 +2555,6 @@ static int run_chunked_run(
     if (!resume) {
         // A fresh run replaces the results of an earlier one.
         remove_chunk_segments(scratch_dir);
-        remove_chunk_ncv_colours(scratch_dir);
         remove_chunk_report_files(scratch_dir);
         remove_chunk_stitch(scratch_dir);
         remove_chunk_final(scratch_dir);
@@ -2756,14 +2755,18 @@ static int run_chunked_run(
             }
             MemoryStage colours_stage("ncv colours", c, 0, largest_rows);
             const ChunkNcvColoursResult colours = apply_chunk_ncv_colours(
-                scratch_dir, c, *fit->params.ncv, resume, true);
+                scratch_dir, c, *fit->params.ncv, true);
             colours_stage.end();
-            spdlog::info("Piece {}/{}: fast NCV colours of {} core molecules written in {:.1f} s "
-                         "(Lab map {:.1f} s, colours {:.1f} s, {} sample molecules{}).", c,
-                         n_components, format_count(colours.core_rows), colours.seconds,
-                         colours.fit_seconds, colours.write_seconds,
-                         format_count(colours.sample_rows),
-                         colours.skipped ? ", kept from an earlier run" : "");
+            if (colours.skipped) {
+                spdlog::info("Piece {}/{}: the fast NCV colours of an earlier run are kept ({} core "
+                             "molecules).", c, n_components, format_count(colours.core_rows));
+            } else {
+                spdlog::info("Piece {}/{}: fast NCV colours of {} core molecules written in {:.1f} s "
+                             "(Lab map {:.1f} s, colours {:.1f} s, {} sample molecules).", c,
+                             n_components, format_count(colours.core_rows), colours.seconds,
+                             colours.fit_seconds, colours.write_seconds,
+                             format_count(colours.sample_rows));
+            }
         }
         // The stitch of the piece's cell versions.
         ChunkStitchOptions stitch_opts;
@@ -2928,7 +2931,6 @@ static int run_chunked_run(
     }
     if (!opts.chunks.keep_scratch && !failed) {
         remove_chunk_segments(scratch_dir);
-        remove_chunk_ncv_colours(scratch_dir);
         remove_chunk_report_files(scratch_dir);
         remove_chunk_stitch(scratch_dir);
         remove_chunk_final(scratch_dir);

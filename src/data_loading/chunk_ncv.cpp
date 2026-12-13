@@ -660,10 +660,6 @@ std::string chunk_ncv_average_path(const std::string& dir, int chunk_id) {
     return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".ncvavg")).string();
 }
 
-std::string chunk_ncv_colours_path(const std::string& dir, int component) {
-    return (fs::path(dir) / ("ncv-colours-" + std::to_string(component) + ".json")).string();
-}
-
 void write_chunk_ncv_average(const std::string& dir, int chunk_id,
                              const Eigen::MatrixXf& averaged) {
     const std::string path = chunk_ncv_average_path(dir, chunk_id);
@@ -727,37 +723,8 @@ Eigen::MatrixXf read_chunk_ncv_average(const std::string& dir, int chunk_id,
     return out;
 }
 
-namespace {
-
-/// The marker of a piece's colour stage: the Lab map, the sample size and the
-/// fingerprint of the inputs (the model's rounds and gene coordinates and the
-/// chunks' .seg fingerprints).
-std::uint64_t chunk_colours_fingerprint(const NcvColorModel& model,
-                                        const std::vector<ChunkSegMeta>& segments) {
-    Hasher64 h;
-    h.update_string("baysor-chunk-ncv-colours");
-    h.update(&kNcvAverageVersion, sizeof(kNcvAverageVersion));
-    h.update(&model.fast_rounds, sizeof(model.fast_rounds));
-    h.update(&model.fast_gene_used_count, sizeof(model.fast_gene_used_count));
-    const std::int64_t n_genes = static_cast<std::int64_t>(model.fast_gene_coords.cols());
-    h.update(&n_genes, sizeof(n_genes));
-    if (model.fast_gene_coords.size() > 0) {
-        h.update(model.fast_gene_coords.data(),
-                 model.fast_gene_coords.size() * sizeof(float));
-    }
-    for (const auto& seg : segments) {
-        h.update(&seg.chunk_id, sizeof(seg.chunk_id));
-        h.update(&seg.fingerprint, sizeof(seg.fingerprint));
-        h.update(&seg.n_rows, sizeof(seg.n_rows));
-        h.update(&seg.n_core, sizeof(seg.n_core));
-    }
-    return h.digest();
-}
-
-}  // namespace
-
 ChunkNcvColoursResult apply_chunk_ncv_colours(const std::string& dir, int component,
-                                              const NcvColorModel& model, bool resume, bool log) {
+                                              const NcvColorModel& model, bool log) {
     ChunkNcvColoursResult result;
     const auto t0 = clock_type::now();
     ChunkStore store(dir);
@@ -784,28 +751,14 @@ ChunkNcvColoursResult apply_chunk_ncv_colours(const std::string& dir, int compon
         result.core_rows += seg.n_core;
         segments.push_back(seg);
     }
-    const std::uint64_t fingerprint = chunk_colours_fingerprint(model, segments);
-    const std::string marker = chunk_ncv_colours_path(dir, component);
-    if (resume) {
-        try {
-            std::ifstream f(marker);
-            if (f) {
-                const nlohmann::json j = nlohmann::json::parse(f);
-                if (j.value("fingerprint", std::uint64_t{0}) == fingerprint) {
-                    result.skipped = true;
-                    result.sample_rows = j.value("sample_rows", std::int64_t{0});
-                    result.seconds = seconds_since(t0);
-                    if (log) {
-                        spdlog::info("Piece {}: the fast NCV colours of an earlier run are kept "
-                                     "({} sample molecules).", component, result.sample_rows);
-                    }
-                    return result;
-                }
-            }
-        } catch (const std::exception& e) {
-            if (log) spdlog::warn("Piece {}: the NCV colour marker cannot be kept ({}); the "
-                                  "colours are written again.", component, e.what());
-        }
+    // The `.seg` header flag is the marker of the stage: a chunk segmented again (its `.seg` lost
+    // or unreadable) has none, and then the map is fitted again from the `.ncvavg` files of all
+    // the chunks and every `.seg` is patched (the colours of the chunks done are unchanged).
+    if (std::all_of(segments.begin(), segments.end(),
+                    [](const ChunkSegMeta& seg) { return (seg.flags & kSegHasNcv) != 0; })) {
+        result.skipped = true;
+        result.seconds = seconds_since(t0);
+        return result;
     }
 
     // The Lab map is fitted on a deterministic sample of the piece's core rows:
@@ -857,38 +810,8 @@ ChunkNcvColoursResult apply_chunk_ncv_colours(const std::string& dir, int compon
     }
     result.write_seconds = seconds_since(t_write);
 
-    nlohmann::ordered_json j;
-    j["component"] = component;
-    j["fingerprint"] = fingerprint;
-    j["sampled_core_rows"] = result.sample_rows;
-    j["core_rows"] = result.core_rows;
-    j["rounds"] = model.fast_rounds;
-    j["angle_degrees"] = result.map.angle_degrees;
-    j["light_sign"] = result.map.light_sign;
-    j["l0"] = result.map.l0;
-    j["scale"] = result.map.scale;
-    j["middle"] = {result.map.middle(0), result.map.middle(1), result.map.middle(2)};
-    j["center"] = {result.map.center(0), result.map.center(1), result.map.center(2)};
-    j["outside_share"] = result.outside_share;
-    j["fit_seconds"] = result.fit_seconds;
-    j["write_seconds"] = result.write_seconds;
-    std::vector<double> axes(result.map.axes.data(), result.map.axes.data() + 9);
-    j["axes"] = axes;
-    write_text_file_atomically(marker, j.dump(2) + "\n");
     result.seconds = seconds_since(t0);
     return result;
-}
-
-void remove_chunk_ncv_colours(const std::string& dir) {
-    std::error_code ec;
-    if (!fs::is_directory(dir, ec)) return;
-    for (const auto& entry : fs::directory_iterator(dir, ec)) {
-        if (!entry.is_regular_file(ec)) continue;
-        const std::string name = entry.path().filename().string();
-        if (name.rfind("ncv-colours-", 0) == 0 && entry.path().extension() == ".json") {
-            fs::remove(entry.path(), ec);
-        }
-    }
 }
 
 double calibrate_chunk_ncv_fast(const std::string& dir, int component,

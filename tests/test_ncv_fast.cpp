@@ -742,6 +742,13 @@ TEST(NcvFastCli, ChunkedPiecesUseTheFastColours) {
     EXPECT_NE(r.out.find("the fast NCV colours of an earlier run are kept"), std::string::npos)
         << r.out;
 
+    // A chunk segmented again on --resume (its .seg was lost) has no colours: the stage is not
+    // skipped, and the colours are those of the first run (NCV-2: it wrote zero bytes).
+    fs::remove(fs::path(scratch) / "chunk-1.seg");
+    r = baysor_test::cli::run_cli(tmp, resume_args + " --resume -o '" + again.string() + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    EXPECT_EQ(baysor_test::csv_column(again / "segmentation.csv", "ncv_color"), fast);
+
     r = baysor_test::cli::run_cli(
         tmp, "run '" + csv + "' -m 10 -s 3 --chunks-force --dry-run -o '" +
                  (tmp.path / "dry").string() + "'");
