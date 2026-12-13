@@ -37,6 +37,9 @@ namespace fs = std::filesystem;
 
 namespace {
 
+/// A grid or vector index as a subscript.
+constexpr std::size_t idx(std::int64_t i) { return static_cast<std::size_t>(i); }
+
 constexpr std::int64_t kMaxBaseIndex = std::int64_t{1} << 30;
 
 std::int64_t base_bin_index(double v, double bin) {
@@ -59,7 +62,7 @@ std::int64_t boundary_at(const std::vector<double>& axis_mass, double target, in
     double best_dev = std::numeric_limits<double>::infinity();
     double cum = 0;
     for (std::int64_t c = 1; c < n; ++c) {
-        cum += axis_mass[static_cast<std::size_t>(c - 1)];
+        cum += axis_mass[idx(c - 1)];
         if (c < clo || c > chi) continue;
         const double dev = std::abs(cum - target);
         if (dev < best_dev) {
@@ -77,62 +80,60 @@ std::int64_t boundary_at(const std::vector<double>& axis_mass, double target, in
 /// bin (the chunk territory).
 std::vector<std::int32_t> nearest_source_bins(const std::vector<std::uint8_t>& source,
                                               std::int64_t nx, std::int64_t ny) {
-    const std::size_t n = static_cast<std::size_t>(nx * ny);
+    const std::size_t n = idx(nx * ny);
     std::vector<std::int32_t> col(n, -1);
     for (std::int64_t j = 0; j < ny; ++j) {
-        const std::size_t row = static_cast<std::size_t>(j * nx);
+        const std::size_t row = idx(j * nx);
         std::int64_t last = -1;
         for (std::int64_t i = 0; i < nx; ++i) {
-            if (source[row + static_cast<std::size_t>(i)]) last = i;
-            col[row + static_cast<std::size_t>(i)] = static_cast<std::int32_t>(last);
+            if (source[row + idx(i)]) last = i;
+            col[row + idx(i)] = static_cast<std::int32_t>(last);
         }
         last = -1;
         for (std::int64_t i = nx - 1; i >= 0; --i) {
-            if (source[row + static_cast<std::size_t>(i)]) last = i;
-            if (last >= 0 && (col[row + static_cast<std::size_t>(i)] < 0 ||
-                              last - i < i - col[row + static_cast<std::size_t>(i)])) {
-                col[row + static_cast<std::size_t>(i)] = static_cast<std::int32_t>(last);
+            if (source[row + idx(i)]) last = i;
+            if (last >= 0 && (col[row + idx(i)] < 0 ||
+                              last - i < i - col[row + idx(i)])) {
+                col[row + idx(i)] = static_cast<std::int32_t>(last);
             }
         }
     }
     std::vector<std::int32_t> result(n, -1);
-    std::vector<double> f(static_cast<std::size_t>(ny)), z(static_cast<std::size_t>(ny) + 1);
-    std::vector<std::int64_t> v(static_cast<std::size_t>(ny));
+    std::vector<double> f(idx(ny)), z(idx(ny) + 1);
+    std::vector<std::int64_t> v(idx(ny));
     for (std::int64_t i = 0; i < nx; ++i) {
         std::int64_t k = -1;
         for (std::int64_t q = 0; q < ny; ++q) {
-            const std::int32_t c = col[static_cast<std::size_t>(q * nx + i)];
+            const std::int32_t c = col[idx(q * nx + i)];
             if (c < 0) continue;
             const double d = static_cast<double>(c - i);
-            f[static_cast<std::size_t>(q)] = d * d;
+            f[idx(q)] = d * d;
             while (k >= 0) {
-                const std::int64_t p = v[static_cast<std::size_t>(k)];
-                const double s =
-                    ((f[static_cast<std::size_t>(q)] + static_cast<double>(q * q)) -
-                     (f[static_cast<std::size_t>(p)] + static_cast<double>(p * p))) /
+                const std::int64_t p = v[idx(k)];
+                const double s = ((f[idx(q)] + static_cast<double>(q * q)) -
+                     (f[idx(p)] + static_cast<double>(p * p))) /
                     (2.0 * static_cast<double>(q - p));
-                if (s <= z[static_cast<std::size_t>(k)]) --k;
+                if (s <= z[idx(k)]) --k;
                 else break;
             }
             ++k;
-            v[static_cast<std::size_t>(k)] = q;
-            z[static_cast<std::size_t>(k)] =
-                k == 0 ? -std::numeric_limits<double>::infinity()
-                       : ((f[static_cast<std::size_t>(q)] + static_cast<double>(q * q)) -
-                          (f[static_cast<std::size_t>(v[static_cast<std::size_t>(k - 1)])] +
-                           static_cast<double>(v[static_cast<std::size_t>(k - 1)] *
-                                               v[static_cast<std::size_t>(k - 1)]))) /
-                             (2.0 * static_cast<double>(q - v[static_cast<std::size_t>(k - 1)]));
+            v[idx(k)] = q;
+            z[idx(k)] = k == 0 ? -std::numeric_limits<double>::infinity()
+                       : ((f[idx(q)] + static_cast<double>(q * q)) -
+                          (f[idx(v[idx(k - 1)])] +
+                           static_cast<double>(v[idx(k - 1)] *
+                                               v[idx(k - 1)]))) /
+                             (2.0 * static_cast<double>(q - v[idx(k - 1)]));
         }
         if (k < 0) continue;
         std::int64_t q = 0;
         for (std::int64_t j = 0; j < ny; ++j) {
-            while (q < k && z[static_cast<std::size_t>(q + 1)] < static_cast<double>(j)) ++q;
+            while (q < k && z[idx(q + 1)] < static_cast<double>(j)) ++q;
             // The nearest source of (i, j) is in row v[q], at the column the row
             // scan found for column i.
-            const std::int64_t row = v[static_cast<std::size_t>(q)];
-            const std::int32_t c = col[static_cast<std::size_t>(row * nx + i)];
-            if (c >= 0) result[static_cast<std::size_t>(j * nx + i)] = static_cast<std::int32_t>(row * nx + c);
+            const std::int64_t row = v[idx(q)];
+            const std::int32_t c = col[idx(row * nx + i)];
+            if (c >= 0) result[idx(j * nx + i)] = static_cast<std::int32_t>(row * nx + c);
         }
     }
     return result;
@@ -152,13 +153,13 @@ PlanItem extract_item(const ChunkGrid& g, std::int64_t i0, std::int64_t j0, std:
     PlanItem it;
     it.i0 = i0; it.j0 = j0; it.i1 = i1; it.j1 = j1;
     const std::int64_t w = i1 - i0, h = j1 - j0;
-    it.mass.assign(static_cast<std::size_t>(w * h), 0);
-    it.signal.assign(static_cast<std::size_t>(w * h), 0);
-    it.occupied.assign(static_cast<std::size_t>(w * h), 0);
+    it.mass.assign(idx(w * h), 0);
+    it.signal.assign(idx(w * h), 0);
+    it.occupied.assign(idx(w * h), 0);
     for (std::int64_t j = 0; j < h; ++j) {
         for (std::int64_t i = 0; i < w; ++i) {
-            const std::size_t dst = static_cast<std::size_t>(j * w + i);
-            const std::size_t src = static_cast<std::size_t>((j0 + j) * g.nx + (i0 + i));
+            const std::size_t dst = idx(j * w + i);
+            const std::size_t src = idx((j0 + j) * g.nx + (i0 + i));
             const std::int64_t m = g.mass[src];
             it.mass[dst] = m;
             it.signal[dst] = g.signal.empty() ? 0 : g.signal[src];
@@ -176,21 +177,21 @@ PlanItem extract_item(const ChunkGrid& g, std::int64_t i0, std::int64_t j0, std:
 
 std::vector<std::int64_t> ChunkGrid::component_masses() const {
     const std::int32_t n = component.empty() ? 0 : *std::max_element(component.begin(), component.end());
-    std::vector<std::int64_t> out(static_cast<std::size_t>(std::max(n, 0)) + 1, 0);
+    std::vector<std::int64_t> out(idx(std::max(n, 0)) + 1, 0);
     for (std::size_t b = 0; b < mass.size(); ++b) {
-        if (component[b] > 0) out[static_cast<std::size_t>(component[b])] += mass[b];
+        if (component[b] > 0) out[idx(component[b])] += mass[b];
     }
     return out;
 }
 
 std::vector<ChunkGrid::Box> ChunkGrid::component_boxes() const {
     const std::int32_t n = component.empty() ? 0 : *std::max_element(component.begin(), component.end());
-    std::vector<Box> out(static_cast<std::size_t>(std::max(n, 0)) + 1, Box{nx, ny, 0, 0});
+    std::vector<Box> out(idx(std::max(n, 0)) + 1, Box{nx, ny, 0, 0});
     for (std::int64_t j = 0; j < ny; ++j) {
         for (std::int64_t i = 0; i < nx; ++i) {
-            const std::size_t b = static_cast<std::size_t>(j * nx + i);
+            const std::size_t b = idx(j * nx + i);
             if (component[b] <= 0 || mass[b] <= 0) continue;
-            Box& box = out[static_cast<std::size_t>(component[b])];
+            Box& box = out[idx(component[b])];
             box.i0 = std::min(box.i0, i); box.i1 = std::max(box.i1, i + 1);
             box.j0 = std::min(box.j0, j); box.j1 = std::max(box.j1, j + 1);
         }
@@ -211,7 +212,7 @@ int ChunkMap::chunk_of(double x, double y) const {
     std::int64_t j = base_bin_index(y, base_bin) - origin_y;
     i = std::clamp<std::int64_t>(i, 0, nx - 1);
     j = std::clamp<std::int64_t>(j, 0, ny - 1);
-    return labels[static_cast<std::size_t>(j * nx + i)];
+    return labels[idx(j * nx + i)];
 }
 
 namespace {
@@ -255,7 +256,7 @@ ChunkMap ChunkMap::from_json(const std::string& text) {
     const auto& rle = j.at("labels_rle");
     if (rle.size() % 2 != 0) throw std::runtime_error("chunk map: odd run-length list");
     const std::int64_t n = m.nx * m.ny;
-    m.labels.reserve(static_cast<std::size_t>(n));
+    m.labels.reserve(idx(n));
     for (std::size_t k = 0; k < rle.size(); k += 2) {
         const auto label = rle[k].get<std::int32_t>();
         const auto run = rle[k + 1].get<std::int64_t>();
@@ -263,7 +264,7 @@ ChunkMap ChunkMap::from_json(const std::string& text) {
             static_cast<std::int64_t>(m.labels.size()) + run > n) {
             throw std::runtime_error("chunk map: invalid run");
         }
-        m.labels.insert(m.labels.end(), static_cast<std::size_t>(run), label);
+        m.labels.insert(m.labels.end(), idx(run), label);
     }
     if (static_cast<std::int64_t>(m.labels.size()) != n) {
         throw std::runtime_error("chunk map: the runs do not cover the grid");
@@ -319,7 +320,7 @@ StripPlan make_strip_plan(std::int64_t leaves, std::int64_t width, std::int64_t 
     if (kx < 2) kx = 2;
     const std::int64_t base = leaves / kx;
     const std::int64_t rem = leaves % kx;
-    plan.leaves.reserve(static_cast<std::size_t>(kx));
+    plan.leaves.reserve(idx(kx));
     for (std::int64_t s = 0; s < kx; ++s) plan.leaves.push_back(base + (s < rem ? 1 : 0));
     return plan;
 }
@@ -332,18 +333,18 @@ std::vector<double> smooth3x3(const std::vector<double>& src, std::int64_t w,
     std::vector<double> out(src.size());
     for (std::int64_t i = 0; i < w; ++i) {
         for (std::int64_t j = 0; j < h; ++j) {
-            const double a = src[static_cast<std::size_t>((j > 0 ? j - 1 : 0) * w + i)];
-            const double b = src[static_cast<std::size_t>(j * w + i)];
-            const double c = src[static_cast<std::size_t>((j + 1 < h ? j + 1 : h - 1) * w + i)];
-            tmp[static_cast<std::size_t>(j * w + i)] = (a + b + c) / 3.0;
+            const double a = src[idx((j > 0 ? j - 1 : 0) * w + i)];
+            const double b = src[idx(j * w + i)];
+            const double c = src[idx((j + 1 < h ? j + 1 : h - 1) * w + i)];
+            tmp[idx(j * w + i)] = (a + b + c) / 3.0;
         }
     }
     for (std::int64_t j = 0; j < h; ++j) {
         for (std::int64_t i = 0; i < w; ++i) {
-            const double a = tmp[static_cast<std::size_t>(j * w + (i > 0 ? i - 1 : 0))];
-            const double b = tmp[static_cast<std::size_t>(j * w + i)];
-            const double c = tmp[static_cast<std::size_t>(j * w + (i + 1 < w ? i + 1 : w - 1))];
-            out[static_cast<std::size_t>(j * w + i)] = (a + b + c) / 3.0;
+            const double a = tmp[idx(j * w + (i > 0 ? i - 1 : 0))];
+            const double b = tmp[idx(j * w + i)];
+            const double c = tmp[idx(j * w + (i + 1 < w ? i + 1 : w - 1))];
+            out[idx(j * w + i)] = (a + b + c) / 3.0;
         }
     }
     return out;
@@ -372,17 +373,17 @@ CutFrame make_cut_frame(const PlanItem& region, char axis) {
     const std::int64_t width = region.i1 - region.i0, height = region.j1 - region.j0;
     f.W = x_axis ? width : height;
     f.H = x_axis ? height : width;
-    const std::size_t n = static_cast<std::size_t>(f.W * f.H);
+    const std::size_t n = idx(f.W * f.H);
     f.mass.assign(n, 0);
     f.signal.assign(n, 0);
     for (std::int64_t j = 0; j < f.H; ++j) {
         for (std::int64_t i = 0; i < f.W; ++i) {
-            const std::size_t local = static_cast<std::size_t>(j * f.W + i);
+            const std::size_t local = idx(j * f.W + i);
             // The region is row-major (rows are y, columns x); in the cut frame
             // of axis 'y' the frame row is x and the frame column is y.
             const std::size_t global = x_axis
-                ? static_cast<std::size_t>(j * width + i)
-                : static_cast<std::size_t>(i * width + j);
+                ? idx(j * width + i)
+                : idx(i * width + j);
             f.mass[local] = static_cast<double>(region.mass[global]);
             f.total_mass += region.mass[global];
             f.signal[local] = static_cast<double>(region.signal[global]);
@@ -390,22 +391,20 @@ CutFrame make_cut_frame(const PlanItem& region, char axis) {
     }
     f.total = std::accumulate(f.mass.begin(), f.mass.end(), 0.0);
     f.signal = smooth3x3(f.signal, f.W, f.H);
-    f.pre.assign(static_cast<std::size_t>(f.H * (f.W + 1)), 0.0);
+    f.pre.assign(idx(f.H * (f.W + 1)), 0.0);
     for (std::int64_t j = 0; j < f.H; ++j) {
-        const std::size_t row = static_cast<std::size_t>(j * (f.W + 1));
+        const std::size_t row = idx(j * (f.W + 1));
         for (std::int64_t c = 0; c < f.W; ++c) {
-            f.pre[row + static_cast<std::size_t>(c) + 1] =
-                f.pre[row + static_cast<std::size_t>(c)] +
-                f.mass[static_cast<std::size_t>(j * f.W + c)];
+            f.pre[row + idx(c) + 1] = f.pre[row + idx(c)] +
+                f.mass[idx(j * f.W + c)];
         }
     }
     if (f.H > 1) {
-        f.hp.assign(static_cast<std::size_t>((f.H - 1) * f.W), 0.0);
+        f.hp.assign(idx((f.H - 1) * f.W), 0.0);
         for (std::int64_t j = 0; j + 1 < f.H; ++j) {
             for (std::int64_t c = 1; c < f.W; ++c) {
-                const std::size_t at = static_cast<std::size_t>(j * f.W + c);
-                const double edge = std::min(
-                    f.signal[at - 1], f.signal[at - 1 + static_cast<std::size_t>(f.W)]);
+                const std::size_t at = idx(j * f.W + c);
+                const double edge = std::min(f.signal[at - 1], f.signal[at - 1 + idx(f.W)]);
                 f.hp[at] = f.hp[at - 1] + edge;
             }
         }
@@ -416,7 +415,7 @@ CutFrame make_cut_frame(const PlanItem& region, char axis) {
 /// The weight of the vertical bin edge crossed in row `j` at boundary column
 /// `c` (the edge between bins c - 1 and c).
 double vertical_edge(const CutFrame& f, std::int64_t j, std::int64_t c) {
-    const std::size_t at = static_cast<std::size_t>(j * f.W + c);
+    const std::size_t at = idx(j * f.W + c);
     return std::min(f.signal[at - 1], f.signal[at]);
 }
 
@@ -438,22 +437,22 @@ CutPath evaluate_path(const CutFrame& f, const std::vector<std::int64_t>& c,
     p.c = c;
     const std::int64_t H = f.H, W = f.W;
     double weight = 0;
-    for (std::int64_t j = 0; j < H; ++j) weight += vertical_edge(f, j, c[static_cast<std::size_t>(j)]);
+    for (std::int64_t j = 0; j < H; ++j) weight += vertical_edge(f, j, c[idx(j)]);
     for (std::int64_t j = 0; j + 1 < H; ++j) {
-        const double a = f.hp[static_cast<std::size_t>(j * W + c[static_cast<std::size_t>(j)])];
-        const double b = f.hp[static_cast<std::size_t>(j * W + c[static_cast<std::size_t>(j + 1)])];
+        const double a = f.hp[idx(j * W + c[idx(j)])];
+        const double b = f.hp[idx(j * W + c[idx(j + 1)])];
         weight += std::abs(a - b);
     }
     p.weight = weight;
     double left = 0;
     for (std::int64_t j = 0; j < H; ++j) {
-        left += f.pre[static_cast<std::size_t>(j * (W + 1) + c[static_cast<std::size_t>(j)])];
+        left += f.pre[idx(j * (W + 1) + c[idx(j)])];
     }
     p.left = left;
     int edges = static_cast<int>(H);
     for (std::int64_t j = 0; j + 1 < H; ++j) {
-        edges += static_cast<int>(std::abs(c[static_cast<std::size_t>(j + 1)] -
-                                           c[static_cast<std::size_t>(j)]));
+        edges += static_cast<int>(std::abs(c[idx(j + 1)] -
+                                           c[idx(j)]));
     }
     p.edges = edges;
     const double right = f.total - left;
@@ -531,7 +530,7 @@ std::int64_t boundary_bracket(const std::vector<double>& axis_mass, double targe
     double cum = 0;
     std::int64_t floor_column = cmin;
     for (std::int64_t c = 1; c < n; ++c) {
-        cum += axis_mass[static_cast<std::size_t>(c - 1)];
+        cum += axis_mass[idx(c - 1)];
         if (cum <= target) floor_column = c;
         else break;
     }
@@ -544,9 +543,9 @@ double occupied_aspect(const CutFrame& f, const std::vector<std::int64_t>& lo,
                        const std::vector<std::int64_t>& hi) {
     std::int64_t i0 = f.W, i1 = 0, j0 = f.H, j1 = 0;
     for (std::int64_t j = 0; j < f.H; ++j) {
-        for (std::int64_t i = std::max<std::int64_t>(lo[static_cast<std::size_t>(j)], 0);
-             i < std::min<std::int64_t>(hi[static_cast<std::size_t>(j)], f.W); ++i) {
-            if (!(f.mass[static_cast<std::size_t>(j * f.W + i)] > 0)) continue;
+        for (std::int64_t i = std::max<std::int64_t>(lo[idx(j)], 0);
+             i < std::min<std::int64_t>(hi[idx(j)], f.W); ++i) {
+            if (!(f.mass[idx(j * f.W + i)] > 0)) continue;
             i0 = std::min(i0, i);
             i1 = std::max(i1, i + 1);
             j0 = std::min(j0, j);
@@ -561,10 +560,10 @@ double occupied_aspect(const CutFrame& f, const std::vector<std::int64_t>& lo,
 
 /// The axis mass of a frame (sum over rows of every column).
 std::vector<double> column_mass(const CutFrame& f) {
-    std::vector<double> m(static_cast<std::size_t>(f.W), 0.0);
+    std::vector<double> m(idx(f.W), 0.0);
     for (std::int64_t j = 0; j < f.H; ++j) {
         for (std::int64_t i = 0; i < f.W; ++i) {
-            m[static_cast<std::size_t>(i)] += f.mass[static_cast<std::size_t>(j * f.W + i)];
+            m[idx(i)] += f.mass[idx(j * f.W + i)];
         }
     }
     return m;
@@ -586,17 +585,16 @@ void translate_boundary(const CutFrame& f, const std::vector<std::int64_t>& prev
     for (int d = -6; d <= 6; ++d) {
         bool ok = true;
         for (std::int64_t j = 0; j < H && ok; ++j) {
-            const std::int64_t shifted = c[static_cast<std::size_t>(j)] + d;
+            const std::int64_t shifted = c[idx(j)] + d;
             if (shifted < 1 || shifted > W - 1 ||
-                shifted <= prev_left[static_cast<std::size_t>(j)]) {
+                shifted <= prev_left[idx(j)]) {
                 ok = false;
             }
         }
         if (!ok) continue;
         double left = 0;
         for (std::int64_t j = 0; j < H; ++j) {
-            left += f.pre[static_cast<std::size_t>(
-                j * (W + 1) + c[static_cast<std::size_t>(j)] + d)];
+            left += f.pre[idx(j * (W + 1) + c[idx(j)] + d)];
         }
         shifts.push_back({left, d});
     }
@@ -609,7 +607,7 @@ void translate_boundary(const CutFrame& f, const std::vector<std::int64_t>& prev
         if (better) best = &sh;
     }
     if (best && best->d != 0) {
-        for (std::int64_t j = 0; j < H; ++j) c[static_cast<std::size_t>(j)] += best->d;
+        for (std::int64_t j = 0; j < H; ++j) c[idx(j)] += best->d;
         path->left = best->left;
         const CutPath after = evaluate_path(f, path->c, 0);
         path->weight = after.weight;
@@ -636,30 +634,30 @@ void jog_boundary(const CutFrame& f, const std::vector<std::int64_t>& prev_left,
     std::vector<Candidate> candidates;
     candidates.push_back({base, 0, 0, 0});
     for (int dir : {1, -1}) {
-        std::vector<double> delta(static_cast<std::size_t>(H), 0.0);
-        std::vector<char> ok(static_cast<std::size_t>(H), 0);
+        std::vector<double> delta(idx(H), 0.0);
+        std::vector<char> ok(idx(H), 0);
         for (std::int64_t j = 0; j < H; ++j) {
-            const std::size_t jj = static_cast<std::size_t>(j);
+            const std::size_t jj = idx(j);
             if (dir > 0) {
                 if (c[jj] + 1 <= W - 1) {
                     ok[jj] = 1;
-                    delta[jj] = f.mass[static_cast<std::size_t>(j * W + c[jj])];
+                    delta[jj] = f.mass[idx(j * W + c[jj])];
                 }
             } else if (c[jj] - 1 > prev_left[jj]) {
                 ok[jj] = 1;
-                delta[jj] = -f.mass[static_cast<std::size_t>(j * W + c[jj] - 1)];
+                delta[jj] = -f.mass[idx(j * W + c[jj] - 1)];
             }
         }
         double sum = 0;
         for (std::int64_t r = 0; r < H; ++r) {
-            if (!ok[static_cast<std::size_t>(r)]) break;
-            sum += delta[static_cast<std::size_t>(r)];
+            if (!ok[idx(r)]) break;
+            sum += delta[idx(r)];
             candidates.push_back({base + sum, dir, 0, r + 1});
         }
         sum = 0;
         for (std::int64_t r = H; r >= 1; --r) {
-            if (!ok[static_cast<std::size_t>(r - 1)]) break;
-            sum += delta[static_cast<std::size_t>(r - 1)];
+            if (!ok[idx(r - 1)]) break;
+            sum += delta[idx(r - 1)];
             candidates.push_back({base + sum, dir, r - 1, H});
         }
     }
@@ -677,7 +675,7 @@ void jog_boundary(const CutFrame& f, const std::vector<std::int64_t>& prev_left,
     }
     if (!best || best->dir == 0) return;
     for (std::int64_t j = best->first; j < best->last; ++j) {
-        c[static_cast<std::size_t>(j)] += best->dir;
+        c[idx(j)] += best->dir;
     }
     const CutPath after = evaluate_path(f, c, 0);
     path->left = after.left;
@@ -696,42 +694,42 @@ void dp_seam(const std::vector<double>& vcost, const std::vector<double>& hpref,
              const std::vector<double>& penalty, std::int64_t H, std::int64_t B,
              double lam, int step, std::vector<int>* band_index) {
     const double eps = 1e-9;
-    std::vector<double> dp(static_cast<std::size_t>(B));
-    std::vector<double> best(static_cast<std::size_t>(B));
-    std::vector<double> cand(static_cast<std::size_t>(B));
-    std::vector<int> stepd(static_cast<std::size_t>(B), 0);
-    std::vector<int> parent(static_cast<std::size_t>(H * B), 0);
+    std::vector<double> dp(idx(B));
+    std::vector<double> best(idx(B));
+    std::vector<double> cand(idx(B));
+    std::vector<int> stepd(idx(B), 0);
+    std::vector<int> parent(idx(H * B), 0);
     for (std::int64_t k = 0; k < B; ++k) {
-        const std::size_t kk = static_cast<std::size_t>(k);
+        const std::size_t kk = idx(k);
         dp[kk] = vcost[kk] + lam * penalty[kk];
     }
     for (std::int64_t j = 1; j < H; ++j) {
-        const std::size_t row = static_cast<std::size_t>(j * B);
-        const std::size_t prow = static_cast<std::size_t>((j - 1) * B);
+        const std::size_t row = idx(j * B);
+        const std::size_t prow = idx((j - 1) * B);
         best = dp;
         std::fill(stepd.begin(), stepd.end(), 0);
         for (int d = 1; d <= step; ++d) {
             for (std::int64_t k = d; k < B; ++k) {
-                const std::size_t kk = static_cast<std::size_t>(k);
-                cand[kk] = dp[kk - static_cast<std::size_t>(d)] +
-                           std::abs(hpref[prow + kk] - hpref[prow + kk - static_cast<std::size_t>(d)]) +
+                const std::size_t kk = idx(k);
+                cand[kk] = dp[kk - idx(d)] +
+                           std::abs(hpref[prow + kk] - hpref[prow + kk - idx(d)]) +
                            eps * d;
             }
             for (std::int64_t k = d; k < B; ++k) {
-                const std::size_t kk = static_cast<std::size_t>(k);
+                const std::size_t kk = idx(k);
                 if (cand[kk] < best[kk]) {
                     best[kk] = cand[kk];
                     stepd[kk] = -d;
                 }
             }
             for (std::int64_t k = 0; k + d < B; ++k) {
-                const std::size_t kk = static_cast<std::size_t>(k);
-                cand[kk] = dp[kk + static_cast<std::size_t>(d)] +
-                           std::abs(hpref[prow + kk] - hpref[prow + kk + static_cast<std::size_t>(d)]) +
+                const std::size_t kk = idx(k);
+                cand[kk] = dp[kk + idx(d)] +
+                           std::abs(hpref[prow + kk] - hpref[prow + kk + idx(d)]) +
                            eps * d;
             }
             for (std::int64_t k = 0; k + d < B; ++k) {
-                const std::size_t kk = static_cast<std::size_t>(k);
+                const std::size_t kk = idx(k);
                 if (cand[kk] < best[kk]) {
                     best[kk] = cand[kk];
                     stepd[kk] = d;
@@ -739,20 +737,20 @@ void dp_seam(const std::vector<double>& vcost, const std::vector<double>& hpref,
             }
         }
         for (std::int64_t k = 0; k < B; ++k) {
-            const std::size_t kk = static_cast<std::size_t>(k);
+            const std::size_t kk = idx(k);
             dp[kk] = (best[kk] + vcost[row + kk]) + lam * penalty[row + kk];
             parent[row + kk] = stepd[kk];
         }
     }
     std::int64_t k = 0;
     for (std::int64_t i = 1; i < B; ++i) {
-        if (dp[static_cast<std::size_t>(i)] < dp[static_cast<std::size_t>(k)]) k = i;
+        if (dp[idx(i)] < dp[idx(k)]) k = i;
     }
-    band_index->assign(static_cast<std::size_t>(H), 0);
-    (*band_index)[static_cast<std::size_t>(H - 1)] = static_cast<int>(k);
+    band_index->assign(idx(H), 0);
+    (*band_index)[idx(H - 1)] = static_cast<int>(k);
     for (std::int64_t j = H - 1; j > 0; --j) {
-        k += parent[static_cast<std::size_t>(j * B + k)];
-        (*band_index)[static_cast<std::size_t>(j - 1)] = static_cast<int>(k);
+        k += parent[idx(j * B + k)];
+        (*band_index)[idx(j - 1)] = static_cast<int>(k);
     }
 }
 
@@ -786,30 +784,29 @@ std::vector<CutPath> seam_candidates(const CutFrame& f, std::int64_t budget, dou
         std::max(std::min<std::int64_t>(W - 1 - m, c0 + band), prev_max + 1), W - 1);
     if (c_lo > c_hi) return {};
     const std::int64_t B = c_hi - c_lo + 1;
-    std::vector<double> vcost(static_cast<std::size_t>(H * B), 0.0);
-    std::vector<double> penalty(static_cast<std::size_t>(H * B), 0.0);
+    std::vector<double> vcost(idx(H * B), 0.0);
+    std::vector<double> penalty(idx(H * B), 0.0);
     for (std::int64_t j = 0; j < H; ++j) {
-        const double row_mass = f.pre[static_cast<std::size_t>(j * (W + 1) + W)];
+        const double row_mass = f.pre[idx(j * (W + 1) + W)];
         const double tgt = target * row_mass / std::max(total, 1e-12);
         bool legal = false;
         for (std::int64_t k = 0; k < B; ++k) {
-            const std::size_t at = static_cast<std::size_t>(j * B + k);
+            const std::size_t at = idx(j * B + k);
             const std::int64_t c = c_lo + k;
-            if (c < prev_left[static_cast<std::size_t>(j)]) {
+            if (c < prev_left[idx(j)]) {
                 vcost[at] = std::numeric_limits<double>::infinity();
             } else {
                 legal = true;
                 vcost[at] = vertical_edge(f, j, c);
-                penalty[at] = std::abs(f.pre[static_cast<std::size_t>(j * (W + 1) + c)] - tgt);
+                penalty[at] = std::abs(f.pre[idx(j * (W + 1) + c)] - tgt);
             }
         }
         if (!legal) return {};
     }
-    std::vector<double> hpref(static_cast<std::size_t>((H - 1) * B), 0.0);
+    std::vector<double> hpref(idx((H - 1) * B), 0.0);
     for (std::int64_t j = 0; j + 1 < H; ++j) {
         for (std::int64_t k = 0; k < B; ++k) {
-            hpref[static_cast<std::size_t>(j * B + k)] =
-                f.hp[static_cast<std::size_t>(j * W + c_lo + k)];
+            hpref[idx(j * B + k)] = f.hp[idx(j * W + c_lo + k)];
         }
     }
     double vmax = 1.0;
@@ -825,7 +822,7 @@ std::vector<CutPath> seam_candidates(const CutFrame& f, std::int64_t budget, dou
         }
         std::vector<int> band_index;
         dp_seam(vcost, hpref, penalty, H, B, lam, kSeamStep, &band_index);
-        std::vector<std::int64_t> c(static_cast<std::size_t>(H));
+        std::vector<std::int64_t> c(idx(H));
         for (std::size_t j = 0; j < c.size(); ++j) c[j] = c_lo + band_index[j];
         cache.emplace_back(lam, evaluate_path(f, c, budget));
         return cache.back().second.left;
@@ -894,7 +891,7 @@ CutPath search_cut(const CutFrame& f, const CutOptions& opts, std::int64_t k_tot
         const std::int64_t cmin = std::max<std::int64_t>(1 + m, prev_max + 1);
         const std::int64_t b = boundary_bracket(axis_mass, target, cmin, std::max(cmin, W - 1 - m));
         if (b < 0 || b > W - 1) return {};
-        CutPath p = evaluate_path(f, std::vector<std::int64_t>(static_cast<std::size_t>(H), b), budget);
+        CutPath p = evaluate_path(f, std::vector<std::int64_t>(idx(H), b), budget);
         jog_boundary(f, prev_left, target, window, &p);
         return evaluate_path(f, p.c, budget);
     };
@@ -907,7 +904,7 @@ CutPath search_cut(const CutFrame& f, const CutOptions& opts, std::int64_t k_tot
     std::vector<CutPath> candidates =
         seam_candidates(f, budget, target, c0, m, prev_left, prev_min, prev_max);
     if (!candidates.empty()) {
-        std::vector<std::int64_t> c(static_cast<std::size_t>(H), c0);
+        std::vector<std::int64_t> c(idx(H), c0);
         if (clamp_after(prev_left, W, c)) {
             candidates.insert(candidates.begin(), evaluate_path(f, c, budget));
             candidates.front().straight = true;
@@ -954,7 +951,7 @@ CutPath search_cut(const CutFrame& f, const CutOptions& opts, std::int64_t k_tot
     // The aspect guard: a leaf-sized side keeps a compact shape.
     bool guard = k_i == 1 && occupied_aspect(f, prev_left, chosen.c) > kSeamMaxAspect;
     if (!guard && k_total - cum == 1) {
-        const std::vector<std::int64_t> full(static_cast<std::size_t>(H), W);
+        const std::vector<std::int64_t> full(idx(H), W);
         guard = occupied_aspect(f, chosen.c, full) > kSeamMaxAspect;
     }
     if (guard) {
@@ -998,7 +995,7 @@ RegionCuts plan_region_cuts(const PlanItem& region, std::int64_t leaves,
     if (leaves < 2 || width < 2 || height < 2) return out;
     const StripPlan plan = make_strip_plan(leaves, width, height);
     const CutFrame f = make_cut_frame(region, plan.axis);
-    std::vector<std::int64_t> prev_left(static_cast<std::size_t>(f.H), 0);
+    std::vector<std::int64_t> prev_left(idx(f.H), 0);
     double prev_mass = 0;
     std::int64_t cum = 0;
     for (std::size_t s = 0; s + 1 < plan.leaves.size(); ++s) {
@@ -1007,8 +1004,7 @@ RegionCuts plan_region_cuts(const PlanItem& region, std::int64_t leaves,
         // Every cut targets the cumulative quantile of the plan: a cut that
         // landed a little off is corrected by the next one instead of
         // accumulating a drift.
-        const double target =
-            f.total * static_cast<double>(cum) / static_cast<double>(leaves);
+        const double target = f.total * static_cast<double>(cum) / static_cast<double>(leaves);
         const double next_target = (s + 2 < plan.leaves.size())
             ? f.total * static_cast<double>(cum + plan.leaves[s + 1]) /
                   static_cast<double>(leaves)
@@ -1051,8 +1047,7 @@ std::int64_t ChunkPlan::largest_chunk_molecules() const {
 }
 
 std::size_t ChunkPlan::n_chunks_of_component(int component) const {
-    return static_cast<std::size_t>(std::count_if(
-        chunks.begin(), chunks.end(),
+    return idx(std::count_if(chunks.begin(), chunks.end(),
         [component](const ChunkInfo& c) { return c.component == component; }));
 }
 
@@ -1096,10 +1091,10 @@ void emit_leaves(std::int64_t grid_nx, PlanItem root, std::int64_t leaves,
         std::vector<Box> boxes(n_strips, Box{w, h, 0, 0});
         for (std::int64_t j = 0; j < h; ++j) {
             for (std::int64_t i = 0; i < w; ++i) {
-                const std::size_t b = static_cast<std::size_t>(j * w + i);
+                const std::size_t b = idx(j * w + i);
                 if (!it.occupied[b]) continue;
                 const std::int64_t along = cuts.axis == 'x' ? i : j;
-                const std::size_t across = static_cast<std::size_t>(cuts.axis == 'x' ? j : i);
+                const std::size_t across = idx(cuts.axis == 'x' ? j : i);
                 std::uint32_t k = 0;
                 while (k + 1 < n_strips && along >= cuts.boundaries[k][across]) ++k;
                 strip_of[b] = k;
@@ -1115,8 +1110,8 @@ void emit_leaves(std::int64_t grid_nx, PlanItem root, std::int64_t leaves,
             const std::int32_t label = ++(*next_label);
             for (std::int64_t j = 0; j < h; ++j) {
                 for (std::int64_t i = 0; i < w; ++i) {
-                    if (!it.occupied[static_cast<std::size_t>(j * w + i)]) continue;
-                    (*labels)[static_cast<std::size_t>((it.j0 + j) * grid_nx + (it.i0 + i))] = label;
+                    if (!it.occupied[idx(j * w + i)]) continue;
+                    (*labels)[idx((it.j0 + j) * grid_nx + (it.i0 + i))] = label;
                 }
             }
             if (here > 1) {
@@ -1131,15 +1126,15 @@ void emit_leaves(std::int64_t grid_nx, PlanItem root, std::int64_t leaves,
             strip.i0 = it.i0 + box.i0; strip.i1 = it.i0 + box.i1;
             strip.j0 = it.j0 + box.j0; strip.j1 = it.j0 + box.j1;
             const std::int64_t sw = box.i1 - box.i0;
-            const std::size_t n = static_cast<std::size_t>(sw * (box.j1 - box.j0));
+            const std::size_t n = idx(sw * (box.j1 - box.j0));
             strip.mass.assign(n, 0);
             strip.signal.assign(n, 0);
             strip.occupied.assign(n, 0);
             for (std::int64_t j = box.j0; j < box.j1; ++j) {
                 for (std::int64_t i = box.i0; i < box.i1; ++i) {
-                    const std::size_t src = static_cast<std::size_t>(j * w + i);
+                    const std::size_t src = idx(j * w + i);
                     if (!it.occupied[src] || strip_of[src] != k) continue;
-                    const std::size_t dst = static_cast<std::size_t>((j - box.j0) * sw + (i - box.i0));
+                    const std::size_t dst = idx((j - box.j0) * sw + (i - box.i0));
                     strip.mass[dst] = it.mass[src];
                     strip.signal[dst] = it.signal[src];
                     strip.occupied[dst] = 1;
@@ -1214,23 +1209,23 @@ void build_halo(ChunkPlan& plan, const ChunkGrid& grid,
                 const std::int64_t ej1 = std::min<std::int64_t>(grid.ny, bj1 + r);
                 const std::int64_t bw = ei1 - ei0, bh = ej1 - ej0;
                 if (bw > 0 && bh > 0) {
-                    std::vector<std::uint8_t> core(static_cast<std::size_t>(bw * bh), 0);
+                    std::vector<std::uint8_t> core(idx(bw * bh), 0);
                     for (std::int32_t b : sources[k]) {
                         const std::int64_t i = b % grid.nx - ei0, j = b / grid.nx - ej0;
-                        core[static_cast<std::size_t>(j * bw + i)] = 1;
+                        core[idx(j * bw + i)] = 1;
                     }
-                    std::vector<double> fx(static_cast<std::size_t>(bw * bh),
+                    std::vector<double> fx(idx(bw * bh),
                                            std::numeric_limits<double>::infinity());
                     for (std::int64_t j = 0; j < bh; ++j) {
                         for (std::int64_t i = 0; i < bw; ++i) {
-                            const std::size_t at = static_cast<std::size_t>(j * bw + i);
+                            const std::size_t at = idx(j * bw + i);
                             if (core[at]) fx[at] = 0.0;
                         }
                     }
                     for (std::int64_t j = 0; j < bh; ++j) {
                         double last = -std::numeric_limits<double>::infinity();
                         for (std::int64_t i = 0; i < bw; ++i) {
-                            const std::size_t at = static_cast<std::size_t>(j * bw + i);
+                            const std::size_t at = idx(j * bw + i);
                             if (core[at]) { last = static_cast<double>(i); continue; }
                             if (last > -std::numeric_limits<double>::infinity()) {
                                 const double g = std::max(0.0, static_cast<double>(i) - last - 1.0);
@@ -1239,7 +1234,7 @@ void build_halo(ChunkPlan& plan, const ChunkGrid& grid,
                         }
                         double next = std::numeric_limits<double>::infinity();
                         for (std::int64_t i = bw - 1; i >= 0; --i) {
-                            const std::size_t at = static_cast<std::size_t>(j * bw + i);
+                            const std::size_t at = idx(j * bw + i);
                             if (core[at]) { next = static_cast<double>(i); continue; }
                             if (next < std::numeric_limits<double>::infinity()) {
                                 const double g = std::max(0.0, next - static_cast<double>(i) - 1.0);
@@ -1251,20 +1246,18 @@ void build_halo(ChunkPlan& plan, const ChunkGrid& grid,
                         const std::int64_t jlo = std::max<std::int64_t>(0, j - r - 1);
                         const std::int64_t jhi = std::min<std::int64_t>(bh - 1, j + r + 1);
                         for (std::int64_t i = 0; i < bw; ++i) {
-                            const std::size_t at = static_cast<std::size_t>(j * bw + i);
+                            const std::size_t at = idx(j * bw + i);
                             if (core[at]) continue;  // the chunk's own territory
                             double best = std::numeric_limits<double>::infinity();
                             for (std::int64_t jj = jlo; jj <= jhi; ++jj) {
                                 const double g = std::max(
                                     0.0, std::abs(static_cast<double>(j - jj)) - 1.0);
-                                const double cand =
-                                    g * g + fx[static_cast<std::size_t>(jj * bw + i)];
+                                const double cand = g * g + fx[idx(jj * bw + i)];
                                 best = std::min(best, cand);
                             }
                             if (best * bin2 > h2 + 1e-9) continue;
                             const std::int64_t gi = ei0 + i, gj = ej0 + j;
-                            const std::size_t gb =
-                                static_cast<std::size_t>(gj * grid.nx + gi);
+                            const std::size_t gb = idx(gj * grid.nx + gi);
                             if (grid.component[gb] != info.component) continue;
                             halos[k].push_back(static_cast<std::int32_t>(gb));
                         }
@@ -1286,12 +1279,10 @@ void build_halo(ChunkPlan& plan, const ChunkGrid& grid,
                         const double y0 = static_cast<double>(grid.origin_y + j) * grid.bin_um;
                         const double y1 = y0 + grid.bin_um;
                         for (std::int64_t i = ei0; i <= ei1; ++i) {
-                            const std::size_t gb =
-                                static_cast<std::size_t>(j * grid.nx + i);
+                            const std::size_t gb = idx(j * grid.nx + i);
                             if (grid.component[gb] != info.component) continue;
                             if (plan.map.labels[gb] == static_cast<std::int32_t>(k)) continue;
-                            const double x0 =
-                                static_cast<double>(grid.origin_x + i) * grid.bin_um;
+                            const double x0 = static_cast<double>(grid.origin_x + i) * grid.bin_um;
                             const double x1 = x0 + grid.bin_um;
                             if (box_distance_sq(box, x0, y0, x1, y1) > h2 + 1e-9) continue;
                             halos[k].push_back(static_cast<std::int32_t>(gb));
@@ -1310,14 +1301,14 @@ void build_halo(ChunkPlan& plan, const ChunkGrid& grid,
         std::int64_t mass = 0;
         for (std::int32_t b : halo) {
             if (b < 0 || b >= nbins) continue;
-            mass += grid.mass[static_cast<std::size_t>(b)];
+            mass += grid.mass[idx(b)];
         }
         plan.chunks[k - 1].halo_bins = static_cast<std::int64_t>(halo.size());
         plan.chunks[k - 1].halo_molecules = mass;
     }
-    plan.near_other_chunk.assign(static_cast<std::size_t>(nbins), 0);
+    plan.near_other_chunk.assign(idx(nbins), 0);
     for (std::size_t k = 1; k <= n_chunks; ++k) {
-        for (std::int32_t b : halos[k]) plan.near_other_chunk[static_cast<std::size_t>(b)] = 1;
+        for (std::int32_t b : halos[k]) plan.near_other_chunk[idx(b)] = 1;
     }
 }
 
@@ -1342,16 +1333,15 @@ void finalize_plan(ChunkPlan& plan, const ChunkGrid& grid, const ChunkParams& pa
     // The territory: every empty bin inside a chunked component's occupied
     // bounding box gets the chunk of the nearest occupied bin of the component.
     for (int c : chunked_components) {
-        const auto [i0, j0, i1, j1] = component_box[static_cast<std::size_t>(c)];
+        const auto [i0, j0, i1, j1] = component_box[idx(c)];
         if (i1 <= i0 || j1 <= j0) continue;
         const std::int64_t w = i1 - i0, h = j1 - j0;
-        std::vector<std::uint8_t> source(static_cast<std::size_t>(w * h), 0);
-        std::vector<std::int32_t> label(static_cast<std::size_t>(w * h), 0);
+        std::vector<std::uint8_t> source(idx(w * h), 0);
+        std::vector<std::int32_t> label(idx(w * h), 0);
         for (std::int64_t j = 0; j < h; ++j) {
             for (std::int64_t i = 0; i < w; ++i) {
-                const std::size_t local = static_cast<std::size_t>(j * w + i);
-                const std::size_t global = static_cast<std::size_t>(
-                    (j0 + j) * grid.nx + (i0 + i));
+                const std::size_t local = idx(j * w + i);
+                const std::size_t global = idx((j0 + j) * grid.nx + (i0 + i));
                 label[local] = grid.component[global] == c ? labels[global] : 0;
                 if (label[local] > 0) source[local] = 1;
             }
@@ -1359,14 +1349,13 @@ void finalize_plan(ChunkPlan& plan, const ChunkGrid& grid, const ChunkParams& pa
         const std::vector<std::int32_t> nearest = nearest_source_bins(source, w, h);
         for (std::int64_t j = 0; j < h; ++j) {
             for (std::int64_t i = 0; i < w; ++i) {
-                const std::size_t local = static_cast<std::size_t>(j * w + i);
+                const std::size_t local = idx(j * w + i);
                 if (label[local] > 0) continue;
-                const std::size_t global = static_cast<std::size_t>(
-                    (j0 + j) * grid.nx + (i0 + i));
+                const std::size_t global = idx((j0 + j) * grid.nx + (i0 + i));
                 if (grid.component[global] != c) continue;
                 const std::int32_t src = nearest[local];
                 if (src < 0) continue;
-                label[local] = label[static_cast<std::size_t>(src)];
+                label[local] = label[idx(src)];
                 labels[global] = label[local];
             }
         }
@@ -1378,25 +1367,25 @@ void finalize_plan(ChunkPlan& plan, const ChunkGrid& grid, const ChunkParams& pa
     for (std::int32_t l : labels) {
         if (l > 0) present.insert(l);
     }
-    std::vector<std::int32_t> remap(present.empty() ? 1 : static_cast<std::size_t>(*present.rbegin()) + 1, 0);
+    std::vector<std::int32_t> remap(present.empty() ? 1 : idx(*present.rbegin()) + 1, 0);
     std::int32_t next = 0;
-    for (std::int32_t l : present) remap[static_cast<std::size_t>(l)] = ++next;
+    for (std::int32_t l : present) remap[idx(l)] = ++next;
     for (std::int32_t& l : labels) {
-        if (l > 0) l = remap[static_cast<std::size_t>(l)];
+        if (l > 0) l = remap[idx(l)];
     }
 
-    plan.chunks.assign(static_cast<std::size_t>(next), ChunkInfo{});
+    plan.chunks.assign(idx(next), ChunkInfo{});
     plan.map.n_chunks = next;
     if (next == 0) return;
 
     // Chunk statistics from the territory.
-    std::vector<std::vector<std::int32_t>> bins_of(static_cast<std::size_t>(next) + 1);
+    std::vector<std::vector<std::int32_t>> bins_of(idx(next) + 1);
     for (std::int64_t j = 0; j < grid.ny; ++j) {
         for (std::int64_t i = 0; i < grid.nx; ++i) {
-            const std::size_t b = static_cast<std::size_t>(j * grid.nx + i);
+            const std::size_t b = idx(j * grid.nx + i);
             const int id = labels[b];
             if (id <= 0) continue;
-            auto& info = plan.chunks[static_cast<std::size_t>(id - 1)];
+            auto& info = plan.chunks[idx(id - 1)];
             if (info.component == 0) info.component = grid.component[b];
             info.core_bins++;
             info.core_molecules += grid.mass[b];
@@ -1414,17 +1403,17 @@ void finalize_plan(ChunkPlan& plan, const ChunkGrid& grid, const ChunkParams& pa
             // Only occupied bins are halo sources: a bin that got the label of
             // its nearest occupied bin holds no molecule to reach from.
             if (grid.mass[b] > 0) {
-                bins_of[static_cast<std::size_t>(id)].push_back(static_cast<std::int32_t>(b));
+                bins_of[idx(id)].push_back(static_cast<std::int32_t>(b));
             }
         }
     }
     // The chunk id is the plan's order; local ids count within a component.
-    std::vector<int> local(static_cast<std::size_t>(grid.component.size() > 0
+    std::vector<int> local(idx(grid.component.size() > 0
         ? *std::max_element(grid.component.begin(), grid.component.end()) + 1 : 1), 0);
     for (std::size_t k = 0; k < plan.chunks.size(); ++k) {
         auto& info = plan.chunks[k];
         info.id = static_cast<int>(k) + 1;
-        const std::size_t c = static_cast<std::size_t>(std::max(info.component, 0));
+        const std::size_t c = idx(std::max(info.component, 0));
         if (c < local.size()) info.local_id = ++local[c];
     }
 
@@ -1447,8 +1436,8 @@ void finalize_plan(ChunkPlan& plan, const ChunkGrid& grid, const ChunkParams& pa
     for (std::size_t b = 0; b < grid.mass.size(); ++b) {
         const std::int32_t c = grid.component[b];
         if (c > 0 && (chunked_components.count(c) > 0 ||
-                      (static_cast<std::size_t>(c) < component_mass.size() &&
-                       component_mass[static_cast<std::size_t>(c)] > params.molecule_budget))) {
+                      (idx(c) < component_mass.size() &&
+                       component_mass[idx(c)] > params.molecule_budget))) {
             chunked_grid_mass += grid.mass[b];
         }
     }
@@ -1471,8 +1460,7 @@ void classify_prior_cells(const ChunkPriorInput& in, const ChunkParams& params, 
                           std::vector<std::uint8_t>* eligible,
                           std::vector<ChunkPriorStatus>* status) {
     const double cap = prior_cell_cap(halo_um);
-    const std::int64_t mass_cap = std::max<std::int64_t>(
-        1, static_cast<std::int64_t>(std::floor(
+    const std::int64_t mass_cap = std::max<std::int64_t>(1, static_cast<std::int64_t>(std::floor(
                kChunkPriorCellMassFraction * static_cast<double>(params.molecule_budget))));
     eligible->assign(in.cells.size(), 0);
     status->assign(in.cells.size(), ChunkPriorStatus::NotEvaluated);
@@ -1509,19 +1497,18 @@ void apply_prior_cells(ChunkPlan& plan, const ChunkGrid& grid,
                        const std::vector<ChunkPriorStatus>& status,
                        std::vector<ChunkPriorCellResult>* results) {
     const int n_chunks = static_cast<int>(plan.chunks.size());
-    std::vector<std::int64_t> removed(static_cast<std::size_t>(n_chunks) + 1, 0);
-    std::vector<std::int64_t> removed_out(static_cast<std::size_t>(n_chunks) + 1, 0);
-    std::vector<std::int64_t> added(static_cast<std::size_t>(n_chunks) + 1, 0);
+    std::vector<std::int64_t> removed(idx(n_chunks) + 1, 0);
+    std::vector<std::int64_t> removed_out(idx(n_chunks) + 1, 0);
+    std::vector<std::int64_t> added(idx(n_chunks) + 1, 0);
     results->assign(in.cells.size(), ChunkPriorCellResult{});
-    std::vector<std::vector<std::int32_t>> sources(static_cast<std::size_t>(n_chunks) + 1);
-    std::vector<std::vector<ChunkHaloBox>> cell_boxes(
-        static_cast<std::size_t>(n_chunks) + 1);
+    std::vector<std::vector<std::int32_t>> sources(idx(n_chunks) + 1);
+    std::vector<std::vector<ChunkHaloBox>> cell_boxes(idx(n_chunks) + 1);
     for (std::int64_t j = 0; j < grid.ny; ++j) {
         for (std::int64_t i = 0; i < grid.nx; ++i) {
-            const std::size_t b = static_cast<std::size_t>(j * grid.nx + i);
+            const std::size_t b = idx(j * grid.nx + i);
             const int label = plan.map.labels[b];
             if (label > 0 && label <= n_chunks) {
-                sources[static_cast<std::size_t>(label)].push_back(static_cast<std::int32_t>(b));
+                sources[idx(label)].push_back(static_cast<std::int32_t>(b));
             }
         }
     }
@@ -1538,9 +1525,9 @@ void apply_prior_cells(ChunkPlan& plan, const ChunkGrid& grid,
         int chunk = 0;
         const std::int64_t bin = grid.index_of(cell.cx, cell.cy);
         if (bin >= 0) {
-            const int label = plan.map.labels[static_cast<std::size_t>(bin)];
+            const int label = plan.map.labels[idx(bin)];
             if (label > 0 && label <= n_chunks &&
-                plan.chunks[static_cast<std::size_t>(label - 1)].component == cell.component) {
+                plan.chunks[idx(label - 1)].component == cell.component) {
                 chunk = label;
             }
         }
@@ -1548,13 +1535,13 @@ void apply_prior_cells(ChunkPlan& plan, const ChunkGrid& grid,
             std::array<std::pair<std::int64_t, int>, 20> counts{};
             std::size_t n = 0;
             for (std::int64_t b = cell.bin_begin; b < cell.bin_end; ++b) {
-                const std::int32_t bindex = in.bins[static_cast<std::size_t>(b)];
+                const std::int32_t bindex = in.bins[idx(b)];
                 if (bindex < 0) continue;
-                const int label = plan.map.labels[static_cast<std::size_t>(bindex)];
+                const int label = plan.map.labels[idx(bindex)];
                 if (label <= 0 || label > n_chunks) continue;
-                if (plan.chunks[static_cast<std::size_t>(label - 1)].component !=
+                if (plan.chunks[idx(label - 1)].component !=
                     cell.component) continue;
-                const std::int64_t count = in.bin_counts[static_cast<std::size_t>(b)];
+                const std::int64_t count = in.bin_counts[idx(b)];
                 std::size_t at = n;
                 for (std::size_t k = 0; k < n; ++k) {
                     if (counts[k].second == label) { at = k; break; }
@@ -1580,26 +1567,26 @@ void apply_prior_cells(ChunkPlan& plan, const ChunkGrid& grid,
         }
         r.status = ChunkPriorStatus::Snapped;
         r.chunk = chunk;
-        added[static_cast<std::size_t>(chunk)] += cell.molecules;
+        added[idx(chunk)] += cell.molecules;
         // The chunk's box must cover its core rows, including a snapped cell
         // that reaches outside the geometric territory (the fits and the NCV
         // projection use the boxes for their order keys).
-        ChunkInfo& info = plan.chunks[static_cast<std::size_t>(chunk - 1)];
+        ChunkInfo& info = plan.chunks[idx(chunk - 1)];
         info.x_min = std::min(info.x_min, cell.x_min);
         info.x_max = std::max(info.x_max, cell.x_max);
         info.y_min = std::min(info.y_min, cell.y_min);
         info.y_max = std::max(info.y_max, cell.y_max);
         for (std::int64_t b = cell.bin_begin; b < cell.bin_end; ++b) {
-            const std::int32_t bindex = in.bins[static_cast<std::size_t>(b)];
+            const std::int32_t bindex = in.bins[idx(b)];
             if (bindex < 0) continue;
-            const int label = plan.map.labels[static_cast<std::size_t>(bindex)];
+            const int label = plan.map.labels[idx(bindex)];
             if (label <= 0 || label > n_chunks) continue;
-            const std::int64_t count = in.bin_counts[static_cast<std::size_t>(b)];
-            removed[static_cast<std::size_t>(label)] += count;
+            const std::int64_t count = in.bin_counts[idx(b)];
+            removed[idx(label)] += count;
             if (label != chunk) {
                 // The cell is core in `chunk` but sits in another chunk's bin:
                 // its molecules are halo of the bin's chunk.
-                removed_out[static_cast<std::size_t>(label)] += count;
+                removed_out[idx(label)] += count;
             }
         }
         // The halo of the chunk must cover the cell's own extent: its
@@ -1610,13 +1597,13 @@ void apply_prior_cells(ChunkPlan& plan, const ChunkGrid& grid,
         box.x_max = cell.x_max;
         box.y_min = cell.y_min;
         box.y_max = cell.y_max;
-        cell_boxes[static_cast<std::size_t>(chunk)].push_back(box);
+        cell_boxes[idx(chunk)].push_back(box);
     }
 
     for (int k = 1; k <= n_chunks; ++k) {
-        ChunkInfo& info = plan.chunks[static_cast<std::size_t>(k - 1)];
+        ChunkInfo& info = plan.chunks[idx(k - 1)];
         const std::int64_t actual = info.core_molecules -
-            removed[static_cast<std::size_t>(k)] + added[static_cast<std::size_t>(k)];
+            removed[idx(k)] + added[idx(k)];
         info.core_molecules = std::max<std::int64_t>(0, actual);
     }
     build_halo(plan, grid, sources, &cell_boxes);
@@ -1625,8 +1612,8 @@ void apply_prior_cells(ChunkPlan& plan, const ChunkGrid& grid,
     // rows are halo of the bin's chunk. Add their exact count; the cell-box
     // targets above are whole bins, so they are an upper bound of their rows.
     for (int k = 1; k <= n_chunks; ++k) {
-        plan.chunks[static_cast<std::size_t>(k - 1)].halo_molecules +=
-            removed_out[static_cast<std::size_t>(k)];
+        plan.chunks[idx(k - 1)].halo_molecules +=
+            removed_out[idx(k)];
     }
 
     // The snapped cells' own boxes as a bin -> entries CSR, for the exact halo
@@ -1634,37 +1621,36 @@ void apply_prior_cells(ChunkPlan& plan, const ChunkGrid& grid,
     // is within halo_um of the cell's box, not of the whole bin the box
     // overlaps. The box can lie outside its chunk's territory.
     const std::int64_t nbins = grid.n_bins();
-    plan.snapped_offsets.assign(static_cast<std::size_t>(nbins) + 1, 0);
+    plan.snapped_offsets.assign(idx(nbins) + 1, 0);
     for (int k = 1; k <= n_chunks; ++k) {
-        for (const ChunkHaloBox& box : cell_boxes[static_cast<std::size_t>(k)]) {
+        for (const ChunkHaloBox& box : cell_boxes[idx(k)]) {
             const ChunkBoxBins b = box_bins(box, grid);
             for (std::int64_t j = b.j0; j <= b.j1; ++j) {
                 for (std::int64_t i = b.i0; i <= b.i1; ++i) {
                     if (i < 0 || i >= grid.nx || j < 0 || j >= grid.ny) continue;
-                    const std::size_t gb = static_cast<std::size_t>(j * grid.nx + i);
+                    const std::size_t gb = idx(j * grid.nx + i);
                     plan.snapped_offsets[gb + 1]++;
                 }
             }
         }
     }
     for (std::int64_t b = 0; b < nbins; ++b) {
-        plan.snapped_offsets[static_cast<std::size_t>(b) + 1] +=
-            plan.snapped_offsets[static_cast<std::size_t>(b)];
+        plan.snapped_offsets[idx(b) + 1] +=
+            plan.snapped_offsets[idx(b)];
     }
-    plan.snapped_chunks.assign(static_cast<std::size_t>(plan.snapped_offsets.back()), 0);
-    plan.snapped_boxes.assign(static_cast<std::size_t>(plan.snapped_offsets.back()),
+    plan.snapped_chunks.assign(idx(plan.snapped_offsets.back()), 0);
+    plan.snapped_boxes.assign(idx(plan.snapped_offsets.back()),
                               ChunkHaloBox{});
     std::vector<std::int32_t> snapped_cursor(plan.snapped_offsets.begin(),
                                              plan.snapped_offsets.end() - 1);
     for (int k = 1; k <= n_chunks; ++k) {
-        for (const ChunkHaloBox& box : cell_boxes[static_cast<std::size_t>(k)]) {
+        for (const ChunkHaloBox& box : cell_boxes[idx(k)]) {
             const ChunkBoxBins b = box_bins(box, grid);
             for (std::int64_t j = b.j0; j <= b.j1; ++j) {
                 for (std::int64_t i = b.i0; i <= b.i1; ++i) {
                     if (i < 0 || i >= grid.nx || j < 0 || j >= grid.ny) continue;
-                    const std::size_t gb = static_cast<std::size_t>(j * grid.nx + i);
-                    const std::size_t at = static_cast<std::size_t>(
-                        snapped_cursor[gb]++);
+                    const std::size_t gb = idx(j * grid.nx + i);
+                    const std::size_t at = idx(snapped_cursor[gb]++);
                     plan.snapped_chunks[at] = k;
                     plan.snapped_boxes[at] = box;
                     // A molecule of the cell in a bin of another chunk is in
@@ -1696,9 +1682,9 @@ void apply_prior_cells(ChunkPlan& plan, const ChunkGrid& grid,
         std::array<std::int32_t, 20> labels{};
         std::size_t n = 0;
         for (std::int64_t b = in.cells[ci].bin_begin; b < in.cells[ci].bin_end; ++b) {
-            const std::int32_t bindex = in.bins[static_cast<std::size_t>(b)];
+            const std::int32_t bindex = in.bins[idx(b)];
             if (bindex < 0) continue;
-            const int label = plan.map.labels[static_cast<std::size_t>(bindex)];
+            const int label = plan.map.labels[idx(bindex)];
             if (label <= 0) continue;
             bool seen = false;
             for (std::size_t k = 0; k < n; ++k) {
@@ -1779,15 +1765,15 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
     plan.map.origin_y = grid.origin_y;
     plan.map.nx = grid.nx;
     plan.map.ny = grid.ny;
-    plan.map.labels.assign(static_cast<std::size_t>(grid.n_bins()), 0);
+    plan.map.labels.assign(idx(grid.n_bins()), 0);
 
     std::int32_t next_label = 0;
     for (std::int32_t c = 1; c <= max_component; ++c) {
-        if (component_mass[static_cast<std::size_t>(c)] <= params.molecule_budget &&
+        if (component_mass[idx(c)] <= params.molecule_budget &&
             !params.chunk_every_component) {
             continue;
         }
-        const auto [i0, j0, i1, j1] = component_box[static_cast<std::size_t>(c)];
+        const auto [i0, j0, i1, j1] = component_box[idx(c)];
         if (i1 <= i0 || j1 <= j0) {
             plan.notes.push_back("component " + std::to_string(c) +
                                  " is above the budget but has no occupied bin");
@@ -1797,8 +1783,8 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
         // The root mask keeps only the bins of this component.
         for (std::int64_t j = 0; j < j1 - j0; ++j) {
             for (std::int64_t i = 0; i < i1 - i0; ++i) {
-                const std::size_t local = static_cast<std::size_t>(j * (i1 - i0) + i);
-                const std::size_t global = static_cast<std::size_t>((j0 + j) * grid.nx + (i0 + i));
+                const std::size_t local = idx(j * (i1 - i0) + i);
+                const std::size_t global = idx((j0 + j) * grid.nx + (i0 + i));
                 if (grid.component[global] != c) {
                     root.occupied[local] = 0;
                     root.mass[local] = 0;
@@ -1806,9 +1792,8 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
                 }
             }
         }
-        const std::int64_t roots = std::max<std::int64_t>(
-            1, static_cast<std::int64_t>(std::ceil(
-                   static_cast<double>(component_mass[static_cast<std::size_t>(c)]) /
+        const std::int64_t roots = std::max<std::int64_t>(1, static_cast<std::int64_t>(std::ceil(
+                   static_cast<double>(component_mass[idx(c)]) /
                    static_cast<double>(target))));
         std::vector<std::string> cut_notes;
         emit_leaves(grid.nx, std::move(root), roots, cut_opts, params.single_chunk, &next_label,
@@ -1872,13 +1857,13 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
             std::int64_t split = 0;
             std::vector<std::string> cut_notes;
             for (int id : offenders) {
-                if (id <= 0 || static_cast<std::size_t>(id) > plan.chunks.size()) continue;
+                if (id <= 0 || idx(id) > plan.chunks.size()) continue;
                 // The occupied bins of the chunk.
                 std::vector<std::int32_t> bins;
                 std::int64_t i0 = grid.nx, j0 = grid.ny, i1 = 0, j1 = 0;
                 for (std::int64_t j = 0; j < grid.ny; ++j) {
                     for (std::int64_t i = 0; i < grid.nx; ++i) {
-                        const std::size_t b = static_cast<std::size_t>(j * grid.nx + i);
+                        const std::size_t b = idx(j * grid.nx + i);
                         if (plan.map.labels[b] != id || grid.mass[b] <= 0) continue;
                         bins.push_back(static_cast<std::int32_t>(b));
                         i0 = std::min(i0, i); i1 = std::max(i1, i + 1);
@@ -1886,12 +1871,11 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
                     }
                 }
                 if (bins.size() < 2 || i1 <= i0 || j1 <= j0) continue;
-                const std::int64_t core = plan.chunks[static_cast<std::size_t>(id - 1)].core_molecules;
+                const std::int64_t core = plan.chunks[idx(id - 1)].core_molecules;
                 std::int64_t children = std::max<std::int64_t>(
                     2, static_cast<std::int64_t>(std::ceil(
                            static_cast<double>(core) / static_cast<double>(target))));
-                children = std::max<std::int64_t>(
-                    children, static_cast<std::int64_t>(std::ceil(
+                children = std::max<std::int64_t>(children, static_cast<std::int64_t>(std::ceil(
                                   static_cast<double>(core) /
                                   static_cast<double>(params.molecule_budget))));
                 children = std::min<std::int64_t>(children,
@@ -1901,9 +1885,8 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
                 // Keep only this chunk's occupied bins.
                 for (std::int64_t j = 0; j < j1 - j0; ++j) {
                     for (std::int64_t i = 0; i < i1 - i0; ++i) {
-                        const std::size_t local = static_cast<std::size_t>(j * (i1 - i0) + i);
-                        const std::size_t global = static_cast<std::size_t>(
-                            (j0 + j) * grid.nx + (i0 + i));
+                        const std::size_t local = idx(j * (i1 - i0) + i);
+                        const std::size_t global = idx((j0 + j) * grid.nx + (i0 + i));
                         if (plan.map.labels[global] != id || grid.mass[global] <= 0) {
                             item.occupied[local] = 0;
                             item.mass[local] = 0;
@@ -1990,10 +1973,8 @@ void ChunkHaloProbe::chunks_near(double x, double y, std::vector<int>& out) cons
     const ChunkPlan& plan = *plan_;
     const double bin = plan.grid.bin_um;
     const double h2 = plan.halo_um * plan.halo_um;
-    const std::int64_t ci =
-        static_cast<std::int64_t>(std::floor(x / bin)) - plan.grid.origin_x;
-    const std::int64_t cj =
-        static_cast<std::int64_t>(std::floor(y / bin)) - plan.grid.origin_y;
+    const std::int64_t ci = static_cast<std::int64_t>(std::floor(x / bin)) - plan.grid.origin_x;
+    const std::int64_t cj = static_cast<std::int64_t>(std::floor(y / bin)) - plan.grid.origin_y;
     auto seen = [&](int chunk) {
         return std::find(out.begin(), out.end(), chunk) != out.end();
     };
@@ -2001,7 +1982,7 @@ void ChunkHaloProbe::chunks_near(double x, double y, std::vector<int>& out) cons
         const std::int64_t i = ci + off[0];
         const std::int64_t j = cj + off[1];
         if (i < 0 || i >= plan.map.nx || j < 0 || j >= plan.map.ny) continue;
-        const std::size_t b = static_cast<std::size_t>(j * plan.map.nx + i);
+        const std::size_t b = idx(j * plan.map.nx + i);
         const int label = plan.map.labels[b];
         if (label > 0 && plan.grid.mass[b] > 0 && !seen(label)) {
             const double x0 = static_cast<double>(plan.grid.origin_x + i) * bin;
@@ -2013,9 +1994,9 @@ void ChunkHaloProbe::chunks_near(double x, double y, std::vector<int>& out) cons
         if (plan.snapped_offsets.empty()) continue;
         for (std::int32_t h = plan.snapped_offsets[b];
              h < plan.snapped_offsets[b + 1]; ++h) {
-            const int chunk = plan.snapped_chunks[static_cast<std::size_t>(h)];
+            const int chunk = plan.snapped_chunks[idx(h)];
             if (seen(chunk)) continue;
-            const ChunkHaloBox& box = plan.snapped_boxes[static_cast<std::size_t>(h)];
+            const ChunkHaloBox& box = plan.snapped_boxes[idx(h)];
             if (box_distance_sq(box, x, y, x, y) <= h2 + 1e-9) out.push_back(chunk);
         }
     }
@@ -2042,12 +2023,12 @@ ChunkGrid chunk_grid_from_detection(const DensityGrid& density16, const FineGrid
     g.mass.assign(density16.counts.begin(), density16.counts.end());
     const DensityGrid masked = masked_grid(density16, fine, detection.mask);
     g.signal.assign(masked.counts.begin(), masked.counts.end());
-    g.component.assign(static_cast<std::size_t>(g.n_bins()), 0);
+    g.component.assign(idx(g.n_bins()), 0);
     for (std::int64_t j = 0; j < g.ny; ++j) {
         for (std::int64_t i = 0; i < g.nx; ++i) {
             const double x = (static_cast<double>(g.origin_x + i) + 0.5) * g.bin_um;
             const double y = (static_cast<double>(g.origin_y + j) + 0.5) * g.bin_um;
-            g.component[static_cast<std::size_t>(j * g.nx + i)] = detection.map.component_of(x, y);
+            g.component[idx(j * g.nx + i)] = detection.map.component_of(x, y);
         }
     }
     return g;
@@ -2510,30 +2491,29 @@ std::pair<double, double> scale_from_centres(const std::vector<std::array<double
     const int n = static_cast<int>(centres.size());
     Eigen::MatrixXd mat(n_dims, n);
     for (int i = 0; i < n; ++i) {
-        mat(0, i) = centres[static_cast<std::size_t>(i)][0];
-        mat(1, i) = centres[static_cast<std::size_t>(i)][1];
-        if (n_dims >= 3) mat(2, i) = centres[static_cast<std::size_t>(i)][2];
+        mat(0, i) = centres[idx(i)][0];
+        mat(1, i) = centres[idx(i)][1];
+        if (n_dims >= 3) mat(2, i) = centres[idx(i)][2];
     }
     const auto knn = knn_parallel(mat, mat, std::min(8, n), true);
-    std::vector<double> radii(static_cast<std::size_t>(n));
+    std::vector<double> radii(idx(n));
     for (int i = 0; i < n; ++i) {
         const int nn = (knn.idx_row(i)[0] == i) ? 1 : 0;
-        radii[static_cast<std::size_t>(i)] = knn.dist_row(i)[nn] / 2.0;
+        radii[idx(i)] = knn.dist_row(i)[nn] / 2.0;
     }
     std::sort(radii.begin(), radii.end());
-    const double median = n % 2 == 0 ? 0.5 * (radii[static_cast<std::size_t>(n / 2 - 1)] +
-                                              radii[static_cast<std::size_t>(n / 2)])
-                                     : radii[static_cast<std::size_t>(n / 2)];
-    std::vector<double> deviations(static_cast<std::size_t>(n));
+    const double median = n % 2 == 0 ? 0.5 * (radii[idx(n / 2 - 1)] +
+                                              radii[idx(n / 2)])
+                                     : radii[idx(n / 2)];
+    std::vector<double> deviations(idx(n));
     for (int i = 0; i < n; ++i) {
-        deviations[static_cast<std::size_t>(i)] =
-            std::abs(radii[static_cast<std::size_t>(i)] - median);
+        deviations[idx(i)] = std::abs(radii[idx(i)] - median);
     }
     std::sort(deviations.begin(), deviations.end());
     const double mad = n % 2 == 0
-        ? 0.5 * (deviations[static_cast<std::size_t>(n / 2 - 1)] +
-                 deviations[static_cast<std::size_t>(n / 2)])
-        : deviations[static_cast<std::size_t>(n / 2)];
+        ? 0.5 * (deviations[idx(n / 2 - 1)] +
+                 deviations[idx(n / 2)])
+        : deviations[idx(n / 2)];
     return {median, 1.4826 * mad};
 }
 
@@ -2552,10 +2532,10 @@ ScanColumns prior_scan_columns(const ChunkScanSpec& spec) {
 ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     ChunkTableResult result;
     const int max_component = spec.components.n_components;
-    std::vector<ComponentAcc> acc(static_cast<std::size_t>(max_component) + 1);
+    std::vector<ComponentAcc> acc(idx(max_component) + 1);
     for (int c : spec.chunked_components) {
         if (c <= 0 || c > max_component) continue;
-        acc[static_cast<std::size_t>(c)].active = true;
+        acc[idx(c)].active = true;
     }
     const auto excluded = gene_exclusion_predicate(spec.molecules.exclude_genes);
     MoleculeTable input(spec.input, spec.molecules);
@@ -2590,7 +2570,7 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     // Excluded genes by table gene index (-1: not decided yet).
     std::vector<signed char> gene_excluded;
     auto is_excluded = [&](int gene) {
-        const auto g = static_cast<std::size_t>(gene);
+        const auto g = idx(gene);
         if (g >= gene_excluded.size()) gene_excluded.resize(g + 1, -1);
         if (gene_excluded[g] < 0) gene_excluded[g] = excluded(input.gene_names()[g]) ? 1 : 0;
         return gene_excluded[g] == 1;
@@ -2621,11 +2601,11 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     std::string name;
     input.for_each_row(scan_cols, [&](const TableRow& row) {
         const int c = spec.components.component_of(row.x, row.y);
-        if (c <= 0 || c > max_component || !acc[static_cast<std::size_t>(c)].active) return;
-        ComponentAcc& a = acc[static_cast<std::size_t>(c)];
+        if (c <= 0 || c > max_component || !acc[idx(c)].active) return;
+        ComponentAcc& a = acc[idx(c)];
         const bool keep_gene = !is_excluded(row.gene);
         if (keep_gene) {
-            const auto g = static_cast<std::size_t>(row.gene);
+            const auto g = idx(row.gene);
             if (g >= a.genes.size()) a.genes.resize(g + 1, 0);
             ++a.genes[g];
         }
@@ -2652,7 +2632,7 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     // after --exclude-genes and --min-molecules-per-gene.
     const std::int64_t min_genes = std::max<std::int64_t>(1, spec.molecules.min_molecules_per_gene);
     for (int c = 0; c <= max_component; ++c) {
-        ComponentAcc& a = acc[static_cast<std::size_t>(c)];
+        ComponentAcc& a = acc[idx(c)];
         if (!a.active) continue;
         ChunkComponentTable table;
         table.component = c;
@@ -2679,7 +2659,7 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     // tables are complete.
     bool genes_dropped = false;
     for (int c = 0; c <= max_component; ++c) {
-        const ComponentAcc& a = acc[static_cast<std::size_t>(c)];
+        const ComponentAcc& a = acc[idx(c)];
         if (!a.active) continue;
         for (const std::int64_t count : a.genes) {
             if (count > 0 && count < min_genes) {
@@ -2707,23 +2687,23 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         // The genes each piece keeps, by table gene index: those its table
         // lists (counted and above --min-molecules-per-gene).
         const std::int64_t n_table_genes = static_cast<std::int64_t>(input.gene_names().size());
-        std::vector<std::vector<char>> kept_genes(static_cast<std::size_t>(max_component) + 1);
+        std::vector<std::vector<char>> kept_genes(idx(max_component) + 1);
         for (int c = 0; c <= max_component; ++c) {
-            const ComponentAcc& a = acc[static_cast<std::size_t>(c)];
+            const ComponentAcc& a = acc[idx(c)];
             if (!a.active) continue;
-            auto& kept = kept_genes[static_cast<std::size_t>(c)];
-            kept.assign(static_cast<std::size_t>(n_table_genes), 0);
+            auto& kept = kept_genes[idx(c)];
+            kept.assign(idx(n_table_genes), 0);
             for (std::size_t g = 0; g < a.genes.size(); ++g) kept[g] = a.genes[g] >= min_genes ? 1 : 0;
         }
         // The optional columns were decided by the first pass.
         scan_cols.transcript_id = scan_cols.confidence = scan_cols.cluster = false;
         input.for_each_row(scan_cols, [&](const TableRow& row) {
             const int c = spec.components.component_of(row.x, row.y);
-            if (c <= 0 || c > max_component || !acc[static_cast<std::size_t>(c)].active) return;
-            const auto& kept = kept_genes[static_cast<std::size_t>(c)];
-            const auto g = static_cast<std::size_t>(row.gene);
+            if (c <= 0 || c > max_component || !acc[idx(c)].active) return;
+            const auto& kept = kept_genes[idx(c)];
+            const auto g = idx(row.gene);
             if (g >= kept.size() || !kept[g]) return;
-            ComponentAcc& a = acc[static_cast<std::size_t>(c)];
+            ComponentAcc& a = acc[idx(c)];
             std::uint64_t key = 0;
             bool by_id = false;
             if (!prior_label(row, spec.prior, name, key, by_id)) {
@@ -2739,7 +2719,7 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
 
     // Prior tables and the scale estimate.
     for (auto& table : result.components) {
-        ComponentAcc& a = acc[static_cast<std::size_t>(table.component)];
+        ComponentAcc& a = acc[idx(table.component)];
         table.prior_names.clear();
         table.prior_keys.clear();
         table.prior_counts.clear();
@@ -2901,8 +2881,8 @@ ChunkPriorInput collect_chunk_prior_cells(std::vector<ChunkComponentTable>& tabl
             cell.bin_begin = static_cast<std::int64_t>(out.bins.size());
             if (!g.bin_offsets.empty()) {
                 for (std::int64_t b = g.bin_offsets[i]; b < g.bin_offsets[i + 1]; ++b) {
-                    out.bins.push_back(g.bins[static_cast<std::size_t>(b)]);
-                    out.bin_counts.push_back(g.bin_counts[static_cast<std::size_t>(b)]);
+                    out.bins.push_back(g.bins[idx(b)]);
+                    out.bin_counts.push_back(g.bin_counts[idx(b)]);
                 }
             }
             cell.bin_end = static_cast<std::int64_t>(out.bins.size());
@@ -3336,10 +3316,10 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         for (const auto& r : plan.prior_results) {
             if (r.component != t.component || r.chunk <= 0) continue;
             if (r.prior_index < 0 ||
-                static_cast<std::size_t>(r.prior_index) >= l.prior_chunk.size()) {
+                idx(r.prior_index) >= l.prior_chunk.size()) {
                 continue;
             }
-            l.prior_chunk[static_cast<std::size_t>(r.prior_index)] = r.chunk;
+            l.prior_chunk[idx(r.prior_index)] = r.chunk;
         }
         lookups.emplace(t.component, std::move(l));
     }
@@ -3347,13 +3327,13 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     const std::vector<std::int64_t> component_mass = plan.grid.component_masses();
     const int n_chunks = static_cast<int>(plan.chunks.size());
     ensure_open_file_capacity(n_chunks);
-    std::vector<OutChunk> out(static_cast<std::size_t>(n_chunks) + 1);
+    std::vector<OutChunk> out(idx(n_chunks) + 1);
     meta.components.reserve(tables.size());
     for (const auto& t : tables) {
         ChunkStoreComponent c;
         c.id = t.component;
-        c.n_molecules = static_cast<std::size_t>(t.component) < component_mass.size()
-            ? component_mass[static_cast<std::size_t>(t.component)] : 0;
+        c.n_molecules = idx(t.component) < component_mass.size()
+            ? component_mass[idx(t.component)] : 0;
         c.gene_names = t.gene_names;
         c.gene_counts = t.gene_counts;
         c.n_prior_labels = static_cast<std::int64_t>(t.prior_names.size());
@@ -3363,15 +3343,15 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         meta.components.push_back(std::move(c));
     }
     for (int k = 1; k <= n_chunks; ++k) {
-        const ChunkInfo& info = plan.chunks[static_cast<std::size_t>(k - 1)];
-        OutChunk& o = out[static_cast<std::size_t>(k)];
+        const ChunkInfo& info = plan.chunks[idx(k - 1)];
+        OutChunk& o = out[idx(k)];
         o.file.open((fs::path(dir) / chunk_file_name(k)).string(),
                     std::ios::binary | std::ios::trunc);
         if (!o.file) throw std::runtime_error("chunk store: cannot write '" +
                                               (fs::path(dir) / chunk_file_name(k)).string() + "'");
         std::array<char, kChunkHeaderBytes> zeros{};
         o.file.write(zeros.data(), static_cast<std::streamsize>(zeros.size()));
-        o.buffer.reserve(static_cast<std::size_t>(buffer_rows * meta.record_bytes));
+        o.buffer.reserve(idx(buffer_rows * meta.record_bytes));
         // The gene column next to the store: the count-matrix rebuild reads
         // these 4 B/row instead of the whole record.
         const std::string gene_path = chunk_gene_path(dir, k);
@@ -3381,7 +3361,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         }
         std::array<char, kChunkGeneHeaderBytes> gene_zeros{};
         o.gene_file.write(gene_zeros.data(), static_cast<std::streamsize>(gene_zeros.size()));
-        o.gene_buffer.reserve(static_cast<std::size_t>(buffer_rows));
+        o.gene_buffer.reserve(idx(buffer_rows));
         ChunkStoreChunk sc;
         sc.id = k;
         sc.component = info.component;
@@ -3403,7 +3383,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     const std::int64_t buffer_limit = std::max<std::int64_t>(1, buffer_rows) * meta.record_bytes;
     const std::int64_t total_limit = std::max<std::int64_t>(1, max_buffered_rows) * meta.record_bytes;
     auto flush = [&](int k) {
-        OutChunk& o = out[static_cast<std::size_t>(k)];
+        OutChunk& o = out[idx(k)];
         if (o.buffer.empty()) return;
         o.file.write(o.buffer.data(), static_cast<std::streamsize>(o.buffer.size()));
         o.gene_file.write(reinterpret_cast<const char*>(o.gene_buffer.data()),
@@ -3452,7 +3432,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         // density grid counted only kept genes, so its 16-unit bin may hold no
         // molecule of the plan at all (and belong to no chunk). The gene check
         // therefore comes before the chunk lookup.
-        const auto table_gene = static_cast<std::size_t>(row.gene);
+        const auto table_gene = idx(row.gene);
         if (table_gene >= lookup->gene_of_table.size()) lookup->gene_of_table.resize(table_gene + 1, -1);
         int& cached = lookup->gene_of_table[table_gene];
         if (cached < 0) {
@@ -3466,7 +3446,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
             throw std::runtime_error("chunk store: molecule at (" + std::to_string(row.x) + ", " +
                                      std::to_string(row.y) + ") is outside the chunk plan grid");
         }
-        const int geometric = plan.map.labels[static_cast<std::size_t>(bin)];
+        const int geometric = plan.map.labels[idx(bin)];
         int prior = 0;
         int prior_index = -1;
         if (lookup->has_prior) {
@@ -3487,14 +3467,14 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
             }
         }
         const int snapped = prior_index >= 0 &&
-            static_cast<std::size_t>(prior_index) < lookup->prior_chunk.size()
-                ? lookup->prior_chunk[static_cast<std::size_t>(prior_index)] : 0;
+            idx(prior_index) < lookup->prior_chunk.size()
+                ? lookup->prior_chunk[idx(prior_index)] : 0;
         const int core = snapped > 0 ? snapped : geometric;
         if (core <= 0) {
             throw std::runtime_error("chunk store: molecule at (" + std::to_string(row.x) + ", " +
                                      std::to_string(row.y) + ") is in no chunk");
         }
-        note_z(kept_z[static_cast<std::size_t>(c)], row.z);
+        note_z(kept_z[idx(c)], row.z);
         unique_molecules++;
         ChunkStoreRow record;
         record.x = row.x;
@@ -3507,10 +3487,10 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         record.confidence = row.confidence;
         record.cluster = row.cluster;
         auto write_row = [&](int chunk_id, bool halo) {
-            OutChunk& o = out[static_cast<std::size_t>(chunk_id)];
+            OutChunk& o = out[idx(chunk_id)];
             if (buffered_bytes >= total_limit) flush_all();
             record.core = !halo;
-            o.buffer.resize(o.buffer.size() + static_cast<std::size_t>(layout.bytes));
+            o.buffer.resize(o.buffer.size() + idx(layout.bytes));
             layout.encode(record, o.buffer.data() + o.buffer.size() - layout.bytes);
             o.gene_buffer.push_back(gene);
             if (!halo) o.n_core++;
@@ -3525,11 +3505,11 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         // which is what keeps the halo around a seam tight. A chunk's halo is
         // inside its own tissue piece: another piece's molecules are segmented
         // with that piece, never as a halo.
-        if (!plan.near_other_chunk[static_cast<std::size_t>(bin)]) return;
+        if (!plan.near_other_chunk[idx(bin)]) return;
         halo_probe.chunks_near(row.x, row.y, halo_candidates);
         for (int halo_chunk : halo_candidates) {
             if (halo_chunk != core &&
-                meta.chunks[static_cast<std::size_t>(halo_chunk - 1)].component == c) {
+                meta.chunks[idx(halo_chunk - 1)].component == c) {
                 write_row(halo_chunk, true);
             }
         }
@@ -3543,19 +3523,19 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     // Per-component z collapse over the stored rows (the loader's rule) and
     // per-chunk headers.
     for (auto& component : meta.components) {
-        const std::size_t c = static_cast<std::size_t>(component.id);
+        const std::size_t c = idx(component.id);
         const ZState& z = kept_z[c];
         component.is_3d = z.saw && z.varies;
         meta.is_3d = meta.is_3d || component.is_3d;
     }
     std::int64_t scratch = 0;
     for (int k = 1; k <= n_chunks; ++k) {
-        OutChunk& o = out[static_cast<std::size_t>(k)];
+        OutChunk& o = out[idx(k)];
         ChunkFileHeader h;
         h.record_bytes = meta.record_bytes;
-        h.component = plan.chunks[static_cast<std::size_t>(k - 1)].component;
+        h.component = plan.chunks[idx(k - 1)].component;
         h.chunk_id = k;
-        h.local_id = plan.chunks[static_cast<std::size_t>(k - 1)].local_id;
+        h.local_id = plan.chunks[idx(k - 1)].local_id;
         h.flags = meta.flags;
         h.n_rows = o.n_rows;
         h.n_core = o.n_core;
@@ -3589,13 +3569,12 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         const auto bytes = fs::file_size(fs::path(dir) / chunk_file_name(k), size_ec);
         std::error_code gene_ec;
         const auto gene_bytes = fs::file_size(chunk_gene_path(dir, k), gene_ec);
-        const std::int64_t chunk_scratch =
-            (size_ec ? 0 : static_cast<std::int64_t>(bytes)) +
+        const std::int64_t chunk_scratch = (size_ec ? 0 : static_cast<std::int64_t>(bytes)) +
             (gene_ec ? 0 : static_cast<std::int64_t>(gene_bytes));
         scratch += chunk_scratch;
-        meta.chunks[static_cast<std::size_t>(k - 1)].core_rows = o.n_core;
-        meta.chunks[static_cast<std::size_t>(k - 1)].halo_rows = o.n_rows - o.n_core;
-        meta.chunks[static_cast<std::size_t>(k - 1)].scratch_bytes = chunk_scratch;
+        meta.chunks[idx(k - 1)].core_rows = o.n_core;
+        meta.chunks[idx(k - 1)].halo_rows = o.n_rows - o.n_core;
+        meta.chunks[idx(k - 1)].scratch_bytes = chunk_scratch;
     }
     meta.n_molecules = std::accumulate(meta.chunks.begin(), meta.chunks.end(), std::int64_t{0},
         [](std::int64_t s, const ChunkStoreChunk& c) { return s + c.core_rows + c.halo_rows; });
@@ -3760,7 +3739,7 @@ ChunkStore::ChunkStore(const std::string& dir) : dir_(dir) {
 
 void ChunkStore::load_flags(int chunk_id, std::vector<std::uint8_t>* core) const {
     ChunkRowStream rows((fs::path(dir_) / chunk_file_name(chunk_id)).string());
-    core->assign(static_cast<std::size_t>(rows.rows()), 0);
+    core->assign(idx(rows.rows()), 0);
     for (std::size_t i = 0; rows.next(); ++i) (*core)[i] = rows.row().core ? 1 : 0;
 }
 
@@ -3779,7 +3758,7 @@ MoleculeData ChunkStore::load_chunk(int chunk_id, std::vector<std::uint8_t>* cor
         throw std::runtime_error("chunk store: the chunk file does not match chunks.json");
     }
     MoleculeData data;
-    const std::size_t n = static_cast<std::size_t>(rows.rows());
+    const std::size_t n = idx(rows.rows());
     data.gene_names = component->gene_names;
     data.x.resize(n);
     data.y.resize(n);
@@ -3822,7 +3801,7 @@ ChunkRowStream::ChunkRowStream(const std::string& path, std::int64_t block_recor
     }
     rows_total_ = h.n_rows;
     chunk_id_ = h.chunk_id;
-    block_.resize(static_cast<std::size_t>(block_records_ * layout_.bytes));
+    block_.resize(idx(block_records_ * layout_.bytes));
 }
 
 void ChunkRowStream::fill() {
