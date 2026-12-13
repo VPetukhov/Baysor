@@ -122,8 +122,8 @@ struct CheckpointMismatch : std::runtime_error {
 
 /// Differences between two parameter dumps (segmentation_params.dump.toml),
 /// as "key = <saved> <where>, <current> now": `result` lists the keys that can
-/// change the segmentation, `output` the output-only keys (`[plotting]`,
-/// `[qc]`). `threads` and the prior path are not compared.
+/// change the segmentation, `output` the output-only keys (`[plotting]`).
+/// `threads` and the prior path are not compared.
 struct ParamDiffs {
     std::vector<std::string> result;
     std::vector<std::string> output;

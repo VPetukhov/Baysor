@@ -139,15 +139,14 @@ std::map<std::string, std::string> parse_params(const std::string& text) {
 
 // Keys that only the outputs read, never the segmentation. A change in one of
 // them resumes instead of refusing (docs/checkpoints.md#resume lists them):
-//  - `[plotting]`: `max_z_slices` shapes the polygon outputs, `ncv_method`
-//    the NCV colours, `polygon_style`
-//    the polygons and `gene_composition_neigborhood` the NCV colours and the
-//    molecule clustering. The clustering is stored in every checkpoint, and
-//    the NCV colours, polygons and HTML reports are written after the restored
-//    segmentation, so none of them can change the cell assignment.
-//  - `[qc]`: the `qc_flags` column is computed from the restored segmentation.
+// `[plotting]` holds `max_z_slices`, which shapes the polygon outputs;
+// `ncv_method`, which picks the NCV colours; `polygon_style`; and
+// `gene_composition_neigborhood`, which shapes the NCV colours and the
+// molecule clustering. The clustering is stored in every checkpoint, and the
+// colours, the polygons and the HTML reports are written after the restored
+// segmentation, so none of them can change the cell assignment.
 bool output_only_param(const std::string& key) {
-    return key.rfind("plotting.", 0) == 0 || key.rfind("qc.", 0) == 0;
+    return key.rfind("plotting.", 0) == 0;
 }
 
 } // namespace
