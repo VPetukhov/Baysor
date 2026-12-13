@@ -198,22 +198,6 @@ std::shared_ptr<arrow::Schema> get_parquet_schema(
     return schema;
 }
 
-/// Integer value of text that is a complete number: exact for integers, the
-/// rounded double otherwise (as the CSV loader reads ids). An incomplete parse
-/// such as "12ab" throws instead of silently giving 12; the loader decides the
-/// whole column is text before any id is read.
-int64_t text_int64_value(std::string_view text) {
-    int64_t integer = 0;
-    if (arrow::internal::ParseValue<arrow::Int64Type>(text.data(), text.size(), &integer)) {
-        return integer;
-    }
-    double value = 0.0;
-    if (arrow::internal::ParseValue<arrow::DoubleType>(text.data(), text.size(), &value)) {
-        return static_cast<int64_t>(std::llround(value));
-    }
-    throw std::invalid_argument("not a number");
-}
-
 /// Calls `f(array)` with `a` as its typed integer or floating-point array
 /// class (`type` is `a.type_id()`); false for any other type.
 template <typename F>
@@ -276,8 +260,8 @@ struct ArrayView {
 };
 
 /// Numbers of one array: integer and floating-point arrays directly, text
-/// parsed (a cell that is not a complete number throws), any other type
-/// through the text of its scalar.
+/// parsed (a cell that is not a complete number is not a number), any other
+/// type through the text of its scalar.
 struct NumericArrayView : ArrayView {
     using ArrayView::ArrayView;
 
@@ -298,30 +282,17 @@ struct NumericArrayView : ArrayView {
         }
     }
 
-    double value(int64_t i) const {
-        double v = std::numeric_limits<double>::quiet_NaN();
-        if (is_valid(i) && !parse(i, v)) throw std::invalid_argument("not a number");
-        return v;
-    }
-
     /// The value, or NaN when the cell is null or not a number.
     double value_or_nan(int64_t i) const {
         double v = 0.0;
         return is_valid(i) && parse(i, v) ? v : std::numeric_limits<double>::quiet_NaN();
     }
 
+    /// Cell `i` of an integer array (a dictionary's indices); -1 for a null.
     int64_t int64_value(int64_t i) const {
-        if (!is_valid(i)) return -1;
-        int64_t v = 0;
-        if (visit_number_array(type, *arr, [&](const auto& a) {
-                const auto x = a.Value(i);
-                if constexpr (std::is_floating_point_v<decltype(x)>) v = std::llround(x);
-                else v = static_cast<int64_t>(x);
-            })) {
-            return v;
-        }
-        return is_text_type(type) ? text_int64_value(bytes_cell(*arr, i))
-                                  : text_int64_value(scalar_text(*arr, i));
+        int64_t v = -1;
+        if (is_valid(i)) visit_number_array(type, *arr, [&](const auto& a) { v = static_cast<int64_t>(a.Value(i)); });
+        return v;
     }
 
     /// An exact molecule id: integers as they are; text as an unsigned or a
@@ -741,10 +712,9 @@ struct Projection {
 };
 
 /// x, y and the gene; z and qv when present and used; the prior column (and
-/// its FOV column) when named. `optional_prior` skips an absent prior column.
+/// its FOV column) when named.
 Projection molecule_projection(const std::shared_ptr<arrow::Schema>& schema, const MoleculeInputOptions& opts,
-                               const std::string& prior_column, const std::string& prior_fov_column = "",
-                               bool optional_prior = false) {
+                               const std::string& prior_column, const std::string& prior_fov_column = "") {
     Projection p;
     p.add(kX, schema, opts.x_col);
     p.add(kY, schema, opts.y_col);
@@ -752,8 +722,8 @@ Projection molecule_projection(const std::shared_ptr<arrow::Schema>& schema, con
     if (!opts.force_2d) p.add(kZ, schema, opts.z_col, true);
     if (opts.min_qv >= 0.0) p.add(kQv, schema, opts.qv_col, true);
     if (!prior_column.empty()) {
-        p.add(kPrior, schema, prior_column, optional_prior);
-        if (!prior_fov_column.empty()) p.add(kPriorFov, schema, prior_fov_column, optional_prior);
+        p.add(kPrior, schema, prior_column);
+        if (!prior_fov_column.empty()) p.add(kPriorFov, schema, prior_fov_column);
     }
     return p;
 }
@@ -1063,10 +1033,8 @@ bool column_sample_has_fraction(const std::string& path, const std::string& colu
     if (!batch) return false;
     NumericArrayView view(batch->column(0));
     for (int64_t i = 0; i < batch->num_rows(); ++i) {
-        try {
-            const double v = view.value(i);
-            if (std::isfinite(v) && std::abs(v - std::round(v)) > 1e-6) return true;
-        } catch (const std::exception&) { /* validation is done by the loader */ }
+        const double v = view.value_or_nan(i);  // unparsable values: validation is the loader's
+        if (std::isfinite(v) && std::abs(v - std::round(v)) > 1e-6) return true;
     }
     return false;
 }
