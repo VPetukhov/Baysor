@@ -810,7 +810,7 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     // the same filter, weights and order the segmentation used -- and released
     // with the averaging; 3 floats per core row go to `chunk-<id>.ncvavg`. The
     // piece-wide Lab map and the hex colours come after every chunk of the
-    // piece is segmented (apply_chunk_ncv_colours).
+    // piece is segmented (apply_chunk_ncv_colors).
     Eigen::MatrixXf ncv_averaged;
     if (options.ncv && params.params.ncv && params.params.ncv->usable() &&
         params.params.ncv->fast) {
@@ -863,7 +863,7 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     // The shared NCV colour of the piece, projected for this chunk's core
     // molecules with the piece's fixed model (`--ncv-method full`). This runs
     // after the BMM loop for the same reason as in the monolith: the loop owns
-    // the position matrix and hands it back there, and today's NCV stage runs
+    // the position matrix and hands it back there, and the monolith's NCV stage runs
     // after that. The fast colours have already averaged the chunk's gene
     // coordinates (above) and take the piece-wide Lab map later, so they skip
     // this projection. The colours are streamed a block of molecules at a time
@@ -897,7 +897,7 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
         }
         project_ncv_colors_streaming(
             *params.params.ncv, pos, data.gene, n_genes,
-            core_ids, [&](std::int64_t first, const std::vector<std::string>& block) {
+            &core_ids, [&](std::int64_t first, const std::vector<std::string>& block) {
                 for (std::size_t j = 0; j < block.size(); ++j) {
                     const std::int64_t row = core_ids[static_cast<std::size_t>(first) + j];
                     NcvHex& hex = ncv_colors[static_cast<std::size_t>(row)];
@@ -929,7 +929,7 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
         seconds_since(t_seg) - result.ncv_seconds - result.ncv_average_seconds;
 
     // Back to the store's row order: the .seg is written in it and the cell
-    // stats are today's arithmetic over ascending store rows (the monolith
+    // stats are the monolith's arithmetic over ascending store rows (the monolith
     // restores the input order before its cell stats).
     if (!order.empty()) {
         restore_molecule_order(data, order);
@@ -1065,73 +1065,55 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
 // ============================================================================
 
 std::int64_t patch_chunk_seg_ncv_colors(const std::string& dir, int chunk_id,
-                                        const FastNcvColourMap& map) {
+                                        const FastNcvColorMap& map) {
     const std::string path = chunk_seg_path(dir, chunk_id);
-    const std::string tmp = chunk_seg_temp_path(dir, chunk_id);
-    std::ifstream in(path, std::ios::binary);
-    if (!in) {
+    std::fstream io(path, std::ios::binary | std::ios::in | std::ios::out);
+    if (!io) {
         throw std::runtime_error("chunk runner: cannot open '" + path + "' for the NCV colours");
     }
+    std::ifstream in(path, std::ios::binary);
     std::int64_t file_bytes = 0;
     const SegHeader header = read_header_and_trailer(in, path, &file_bytes);
+    in.close();
     Eigen::MatrixXf averaged = read_chunk_ncv_average(dir, chunk_id, header.n_core);
-    if (averaged.cols() != static_cast<Eigen::Index>(header.n_core)) {
-        throw std::runtime_error("chunk runner: the averaged coordinates of chunk " +
-                                 std::to_string(chunk_id) + " do not match its .seg");
-    }
 
-    SegHeader patched = header;
-    patched.flags |= kSegHasNcv;
+    // The colour bytes of the molecule records are overwritten in place, one
+    // block of records at a time: the core rows of a block are mapped to Lab
+    // and written as hex, the halo rows take the placeholder. The header's
+    // kSegHasNcv is written last, so an interrupted patch leaves a .seg
+    // without it, which the colour stage patches again.
     std::array<char, 7> halo{};
     std::memcpy(halo.data(), "#808080", halo.size());
-
-    SegWriter w(tmp);
-    w.write(serialise_header(patched).data(), kSegHeaderBytes);
-    in.clear();
-    in.seekg(header.molecule_offset);
-
-    // One block of molecule records at a time: the core rows of the block are
-    // mapped to Lab and written as hex, the halo rows take the placeholder.
     constexpr std::int64_t kBlock = 1 << 15;
     std::vector<char> block(static_cast<std::size_t>(kBlock) * kSegMoleculeBytes);
     std::int64_t core_seen = 0;
     for (std::int64_t rows = 0; rows < header.n_rows;) {
         const std::int64_t n = std::min(kBlock, header.n_rows - rows);
-        in.read(block.data(), static_cast<std::streamsize>(n * kSegMoleculeBytes));
-        if (!in) throw std::runtime_error("chunk runner: '" + path + "' is truncated");
+        const std::streamoff offset = header.molecule_offset + rows * kSegMoleculeBytes;
+        io.seekg(offset);
+        io.read(block.data(), static_cast<std::streamsize>(n * kSegMoleculeBytes));
+        if (!io) throw std::runtime_error("chunk runner: '" + path + "' is truncated");
         std::int64_t n_core_block = 0;
         for (std::int64_t i = 0; i < n; ++i) {
             if (block[static_cast<std::size_t>(i * kSegMoleculeBytes) + 24] != 0) ++n_core_block;
         }
-        if (n_core_block > 0) {
-            Eigen::MatrixXf coords(3, static_cast<Eigen::Index>(n_core_block));
-            Eigen::Index col = 0;
-            for (std::int64_t i = 0; i < n; ++i) {
-                char* rec = block.data() + i * kSegMoleculeBytes;
-                if (rec[24] == 0) continue;
-                if (core_seen >= averaged.cols()) {
-                    throw std::runtime_error("chunk runner: chunk " + std::to_string(chunk_id) +
-                                             " has more core rows than averaged coordinates");
-                }
-                coords.col(col++) = averaged.col(static_cast<Eigen::Index>(core_seen++));
-            }
-            const Eigen::MatrixXd lab = apply_fast_ncv_colour_map(coords, map);
-            const std::vector<std::string> colors = embedding_to_hex(lab);
-            Eigen::Index next = 0;
-            for (std::int64_t i = 0; i < n; ++i) {
-                char* rec = block.data() + i * kSegMoleculeBytes;
-                if (rec[24] == 0) {
-                    std::memcpy(rec + 25, halo.data(), halo.size());
-                    continue;
-                }
-                std::memcpy(rec + 25, colors[static_cast<std::size_t>(next++)].data(), 7);
-            }
-        } else {
-            for (std::int64_t i = 0; i < n; ++i) {
-                std::memcpy(block.data() + i * kSegMoleculeBytes + 25, halo.data(), halo.size());
-            }
+        if (core_seen + n_core_block > averaged.cols()) {
+            throw std::runtime_error("chunk runner: chunk " + std::to_string(chunk_id) +
+                                     " has more core rows than averaged coordinates");
         }
-        w.write(block.data(), static_cast<std::size_t>(n * kSegMoleculeBytes));
+        const std::vector<std::string> colors = embedding_to_hex(apply_fast_ncv_color_map(
+            averaged.middleCols(static_cast<Eigen::Index>(core_seen),
+                                static_cast<Eigen::Index>(n_core_block)),
+            map));
+        core_seen += n_core_block;
+        Eigen::Index next = 0;
+        for (std::int64_t i = 0; i < n; ++i) {
+            char* rec = block.data() + i * kSegMoleculeBytes;
+            std::memcpy(rec + 25, rec[24] == 0 ? halo.data() : colors[static_cast<std::size_t>(next++)].data(),
+                        halo.size());
+        }
+        io.seekp(offset);
+        io.write(block.data(), static_cast<std::streamsize>(n * kSegMoleculeBytes));
         rows += n;
     }
     if (core_seen != averaged.cols()) {
@@ -1139,28 +1121,13 @@ std::int64_t patch_chunk_seg_ncv_colors(const std::string& dir, int chunk_id,
                                  std::to_string(core_seen) + " core rows in its .seg and " +
                                  std::to_string(averaged.cols()) + " averaged coordinates");
     }
-    // The cell and expected-count sections and the trailer are copied as they
-    // are (the stream is at the end of the molecule section); the .seg's size
-    // and fingerprint do not change.
-    std::vector<char> rest(1 << 20);
-    const std::int64_t rest_bytes =
-        file_bytes - (header.molecule_offset + header.n_rows * kSegMoleculeBytes);
-    for (std::int64_t left = rest_bytes; left > 0;) {
-        const std::streamsize n =
-            static_cast<std::streamsize>(std::min<std::int64_t>(left, rest.size()));
-        in.read(rest.data(), n);
-        if (!in) throw std::runtime_error("chunk runner: '" + path + "' is truncated");
-        w.write(rest.data(), static_cast<std::size_t>(n));
-        left -= n;
-    }
-    w.close();
-    std::error_code ec;
-    fs::rename(tmp, path, ec);
-    if (ec) {
-        fs::remove(tmp, ec);
-        throw std::runtime_error("chunk runner: cannot rename '" + tmp + "' to '" + path +
-                                 "': " + ec.message());
-    }
+    io.flush();
+    SegHeader patched = header;
+    patched.flags |= kSegHasNcv;
+    io.seekp(0);
+    io.write(serialise_header(patched).data(), kSegHeaderBytes);
+    io.flush();
+    if (!io) throw std::runtime_error("chunk runner: cannot write the NCV colours to '" + path + "'");
     return core_seen;
 }
 

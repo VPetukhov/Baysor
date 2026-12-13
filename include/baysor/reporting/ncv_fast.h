@@ -167,33 +167,20 @@ Eigen::MatrixXf average_gene_coordinates(
     FastNcvAverageStats* stats = nullptr
 );
 
-/// Defaults of the middle shift and the rotation + gamut fit (chosen
-/// offline, see notes/ncv-fast.md, "Fixed orientation and gamut-fitted
-/// scale").
+/// Lightness of the middle of the averaged cloud.
 inline constexpr double kFastNcvLabL0 = 55.0;
 /// At most this share of the molecules may fall outside sRGB (linear RGB
-/// outside [0, 1]) before `lab_to_hex` clips them.
+/// outside [0, 1]) before the hex conversion clips them.
 inline constexpr double kFastNcvGamutOutsideShare = 0.03;
-/// Bisection steps of the final shared scale (the same count in the Python
-/// emulation, so both choose the same scale up to floating point).
+/// Bisection steps of the final shared scale.
 inline constexpr int kFastNcvScaleSearchIterations = 80;
-/// Bisection steps of the scale of each rotation candidate.
-inline constexpr int kFastNcvRotationSearchIterations = 40;
 /// Rotation candidates: 0, 15, ..., 345 degrees, each with both L signs.
 inline constexpr int kFastNcvRotationStepDegrees = 15;
-/// At most this many molecules are used to rank the rotation candidates.
-inline constexpr int kFastNcvRotationSearchSample = 200000;
-/// A later candidate replaces the current one only when it is larger by more
-/// than this relative margin (keeps the first of equal candidates).
-inline constexpr double kFastNcvRotationTieTolerance = 1e-9;
 
-/// Molecules used to rank the rotation candidates: the positions
-/// floor(i * n / sample_size), i = 0 .. sample_size - 1 (all molecules when
-/// n <= sample_size). Deterministic and independent of the data.
-std::vector<std::int64_t> fast_ncv_rotation_sample_ids(
-    std::int64_t n,
-    std::int64_t sample_size = kFastNcvRotationSearchSample
-);
+/// Evenly spaced positions floor(i * n / sample_size),
+/// i = 0 .. sample_size - 1 (all molecules when n <= sample_size): the
+/// rotation sample of the Lab map and the calibration sample.
+std::vector<std::int64_t> even_sample_ids(std::int64_t n, std::int64_t sample_size);
 
 /// Rotation, translation and one shared scale that map the averaged gene
 /// coordinates to Lab. `axes` holds the covariance eigenvectors (PC1, PC2,
@@ -204,7 +191,7 @@ std::vector<std::int64_t> fast_ncv_rotation_sample_ids(
 /// (u_3, u_1, u_2) is rotated by `angle_degrees`; `light_sign` flips v_L.
 /// `scale` is the largest shared s with at most `max_outside_share` of the
 /// molecules outside sRGB; Lab = (l0 + s w_L, s w_a, s w_b).
-struct FastNcvColourMap {
+struct FastNcvColorMap {
     Eigen::Vector3d center = Eigen::Vector3d::Zero();
     Eigen::Matrix3d axes = Eigen::Matrix3d::Identity();
     Eigen::Vector3d middle = Eigen::Vector3d::Zero();
@@ -223,50 +210,42 @@ double fast_ncv_fit_scale(
     int iterations = kFastNcvScaleSearchIterations
 );
 
-/// Fits `FastNcvColourMap` over all columns of `coords` (3 x n, averaged gene
+/// Fits `FastNcvColorMap` over all columns of `coords` (3 x n, averaged gene
 /// coordinates). Deterministic: medians, the covariance eigen-decomposition,
 /// each eigenvector's sign, the rotation sample and the tie rule are fixed.
-FastNcvColourMap fit_fast_ncv_colour_map(
+FastNcvColorMap fit_fast_ncv_color_map(
     const Eigen::MatrixXf& coords,
     double l0 = kFastNcvLabL0,
     double max_outside_share = kFastNcvGamutOutsideShare
 );
 
 /// Applies a fitted map to `coords`: 3 x n Lab (rows L, a, b).
-Eigen::MatrixXd apply_fast_ncv_colour_map(
+Eigen::MatrixXd apply_fast_ncv_color_map(
     const Eigen::MatrixXf& coords,
-    const FastNcvColourMap& map
+    const FastNcvColorMap& map
 );
 
 /// Share of the Lab colours whose linear RGB is outside [0, 1] (the gamut
 /// definition of the fit; the hex conversion clips them).
 double fast_ncv_outside_gamut_share(const Eigen::MatrixXd& lab);
 
-/// Fit + apply + `embedding_to_hex`. Releases `coords`; `outside` (optional)
-/// receives the pre-clip out-of-gamut share.
-std::vector<std::string> fast_ncv_oriented_colors(
-    Eigen::MatrixXf&& coords,
-    double l0 = kFastNcvLabL0,
-    double max_outside_share = kFastNcvGamutOutsideShare,
-    double* outside = nullptr
-);
+struct MoleculeData;
 
-/// Gene vectors for the fast colours: the shared NCV model of the graph
-/// clustering when its neighbourhood matches the gene neighbourhood `gene_k`,
-/// otherwise a fit of the NCV basis (fit_ncv_basis_model without the anchor
-/// projection) on `basis_sample_size` anchors (the pair budget of
-/// kFastNcvBasisPairs in `run`/`preview`). The distance floor of the model is
-/// returned in `dist_floor`; it is the spatial resolution and does not depend
-/// on `gene_k`.
-Eigen::MatrixXf fast_ncv_gene_vectors(
-    const Eigen::MatrixXd& pos,
-    const std::vector<int>& genes,
-    int n_genes,
-    const std::vector<double>& confidence,
-    int gene_k,
-    int basis_sample_size,
-    const NcvProjectedModel* shared_model,
-    double* dist_floor
+/// The fast colours of every molecule of `data` (`run`, `preview`), in its
+/// molecule order: the gene vectors (graph clustering's basis when it has the
+/// gene neighbourhood `k_neighbors`, otherwise a basis fit on the pair budget's
+/// anchors), the gene coordinates, the calibration of T, T rounds of averaging
+/// over `graph` and the Lab map. `pos` is the position matrix of `data`,
+/// released on the way. Without a `graph`, the segmentation graph is built here
+/// from `pos` (the global generator's state is kept) and released before the
+/// Lab map.
+template<class IdxT>
+std::vector<std::string> fast_ncv_colors(
+    const MoleculeData& data,
+    Eigen::MatrixXd pos,
+    int k_neighbors,
+    const NcvBasisModel* shared_basis,
+    const MoleculeGraph<IdxT>* graph
 );
 
 /// Number of molecules per gene (index g - 1 for gene g).
@@ -290,5 +269,11 @@ extern template Eigen::MatrixXf average_gene_coordinates<NarrowMoleculeIndex>(
 extern template Eigen::MatrixXf average_gene_coordinates<WideMoleculeIndex>(
     const MoleculeGraph<WideMoleculeIndex>&, const std::vector<int>&,
     const FastNcvGeneCoordinates&, int, FastNcvAverageStats*);
+extern template std::vector<std::string> fast_ncv_colors<NarrowMoleculeIndex>(
+    const MoleculeData&, Eigen::MatrixXd, int, const NcvBasisModel*,
+    const MoleculeGraph<NarrowMoleculeIndex>*);
+extern template std::vector<std::string> fast_ncv_colors<WideMoleculeIndex>(
+    const MoleculeData&, Eigen::MatrixXd, int, const NcvBasisModel*,
+    const MoleculeGraph<WideMoleculeIndex>*);
 
 } // namespace baysor

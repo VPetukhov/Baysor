@@ -1,5 +1,6 @@
 #include "baysor/processing/data_processing/neighborhood_composition.h"
 #include "baysor/processing/data_processing/heap_knn_result_set.h"
+#include "baysor/processing/ncv_model.h"
 #include "baysor/processing/utils/kdtree.h"
 #include "baysor/processing/utils/utils.h"
 #include "baysor/utils/thread_pool.h"
@@ -774,7 +775,7 @@ void stream_projected_typed(
                 for (std::size_t g = 0; g < scratch.row_genes.size(); ++g) {
                     float value = scratch.row_values[g];
                     if (log_transform) {
-                        value = static_cast<float>(std::log(value * 10000.0f + 1e-5f));
+                        value = ncv_log_transform(value);
                     }
                     if (value > 1e-5f) col.noalias() += value * gene_emb_t.col(scratch.row_genes[g]);
                 }

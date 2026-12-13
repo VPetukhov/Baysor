@@ -62,73 +62,37 @@ Eigen::MatrixXf random_vecs(int rows, int cols, unsigned seed) {
 } // namespace
 
 // ============================================================================
-// color_utils: normalize_embedding_to_lab_range
-// ============================================================================
-
-TEST(Cov4ColorUtils, NormalizeEmbeddingWithLogColors) {
-    Eigen::MatrixXd emb(3, 60);
-    std::mt19937 rng(42);
-    std::normal_distribution<double> dist(0.0, 1.0);
-    for (int i = 0; i < 3; ++i)
-        for (int j = 0; j < 60; ++j) emb(i, j) = dist(rng);
-
-    baysor::normalize_embedding_to_lab_range(emb, 10.0, 90.0, 0.0125, /*log_colors=*/true);
-
-    for (int j = 0; j < 60; ++j) {
-        EXPECT_GE(emb(0, j), 10.0 - 1e-6);
-        EXPECT_LE(emb(0, j), 90.0 + 1e-6);
-        EXPECT_GE(emb(1, j), -100.0 - 1e-6);
-        EXPECT_LE(emb(1, j), 100.0 + 1e-6);
-        EXPECT_GE(emb(2, j), -100.0 - 1e-6);
-        EXPECT_LE(emb(2, j), 100.0 + 1e-6);
-    }
-    EXPECT_TRUE(emb.allFinite());
-}
-
-TEST(Cov4ColorUtils, NormalizeEmbeddingDegenerateAndEmptyInputs) {
-    // All-zero embedding: max quantile is 0 and per-row log range is 0.
-    Eigen::MatrixXd zeros = Eigen::MatrixXd::Zero(3, 10);
-    baysor::normalize_embedding_to_lab_range(zeros, 10.0, 90.0, 0.0125, true);
-    EXPECT_TRUE(zeros.allFinite());
-    for (int j = 0; j < 10; ++j) {
-        EXPECT_DOUBLE_EQ(zeros(0, j), 10.0);
-        EXPECT_DOUBLE_EQ(zeros(1, j), -100.0);
-        EXPECT_DOUBLE_EQ(zeros(2, j), -100.0);
-    }
-
-    Eigen::MatrixXd empty(3, 0);
-    baysor::normalize_embedding_to_lab_range(empty, 10.0, 90.0, 0.0125, true);
-    EXPECT_EQ(empty.cols(), 0);
-}
-
-// ============================================================================
 // color_utils: NCV colour embedding variants
 // ============================================================================
 
 TEST(Cov4ColorUtils, ReportEmbeddingReturnsAnchorDiagnostics) {
     Eigen::MatrixXf mol_vecs = random_vecs(8, 60, /*seed=*/42);
     std::vector<double> confidence(60, 0.99);
+    std::vector<std::int64_t> ids(60);
+    for (int i = 0; i < 60; ++i) ids[static_cast<std::size_t>(i)] = i;
 
-    auto res = baysor::gene_composition_report_embedding(
-        mol_vecs, confidence, /*sample_size=*/30, /*seed=*/5,
-        /*n_pca_dims=*/4, /*graph_k=*/10);
+    Eigen::MatrixXd lab;
+    const auto model = baysor::finalize_ncv_color_model(
+        ids, confidence, mol_vecs, /*sample_size=*/30, /*seed=*/5,
+        /*n_pca_dims=*/4, /*graph_k=*/10, /*include_report_umap=*/true, &lab);
 
-    ASSERT_EQ(res.colors.size(), 60u);
-    for (const auto& c : res.colors) {
+    const auto colors = baysor::embedding_to_hex(lab);
+    ASSERT_EQ(colors.size(), 60u);
+    for (const auto& c : colors) {
         ASSERT_EQ(c.size(), 7u);
         EXPECT_EQ(c[0], '#');
     }
-    ASSERT_EQ(res.sample_ids.size(), 30u);
-    ASSERT_EQ(res.sample_umap_x.size(), res.sample_ids.size());
-    ASSERT_EQ(res.sample_umap_y.size(), res.sample_ids.size());
-    EXPECT_EQ(res.anchor_count, 60);
-    EXPECT_DOUBLE_EQ(res.chosen_threshold, 0.95);
-    for (std::int64_t id : res.sample_ids) {
+    ASSERT_EQ(model.sample_ids.size(), 30u);
+    ASSERT_EQ(model.sample_umap_x.size(), model.sample_ids.size());
+    ASSERT_EQ(model.sample_umap_y.size(), model.sample_ids.size());
+    EXPECT_EQ(model.anchor_count, 60);
+    EXPECT_DOUBLE_EQ(model.chosen_threshold, 0.95);
+    for (std::int64_t id : model.sample_ids) {
         EXPECT_GE(id, 0);
         EXPECT_LT(id, 60);
     }
-    for (double v : res.sample_umap_x) EXPECT_TRUE(std::isfinite(v));
-    for (double v : res.sample_umap_y) EXPECT_TRUE(std::isfinite(v));
+    for (double v : model.sample_umap_x) EXPECT_TRUE(std::isfinite(v));
+    for (double v : model.sample_umap_y) EXPECT_TRUE(std::isfinite(v));
 }
 
 TEST(Cov4ColorUtils, ColorEmbeddingFallsBackWithTooFewComponents) {
@@ -136,30 +100,38 @@ TEST(Cov4ColorUtils, ColorEmbeddingFallsBackWithTooFewComponents) {
     Eigen::MatrixXf mol_vecs = random_vecs(2, 10, /*seed=*/7);
     std::vector<double> confidence(10, 0.99);
 
-    auto colors = baysor::gene_composition_color_embedding(mol_vecs, confidence,
-                                                           /*sample_size=*/5);
+    baysor::NcvFullOptions opts;
+    opts.sample_size = 5;
+    auto colors = baysor::ncv_colors_of_vectors(mol_vecs, confidence, opts);
     ASSERT_EQ(colors.size(), 10u);
     for (const auto& c : colors) EXPECT_EQ(c, "#808080");
 }
+
+namespace {
+
+baysor::NcvFullOptions small_full_options() {
+    baysor::NcvFullOptions opts;
+    opts.basis_sample_size = 48;
+    opts.sample_size = 24;
+    opts.seed = 7;
+    opts.n_pca_dims = 3;
+    opts.graph_k = 15;
+    return opts;
+}
+
+} // namespace
 
 TEST(Cov4ColorUtils, ReportEmbeddingStreamsWithFreshBasisFit) {
     const auto [pos, genes, confidence] = three_gene_groups();
     const size_t n = genes.size();
 
-    auto res = baysor::gene_composition_report_embedding_streaming(
-        pos, genes, /*n_genes=*/3, confidence,
-        /*k_neighbors=*/8, /*basis_sample_size=*/48, /*sample_size=*/24, /*seed=*/7, /*n_pca_dims=*/3,
-        /*graph_k=*/15);
+    baysor::NcvReportEmbedding res;
+    const auto colors = baysor::ncv_full_colors(pos, genes, /*n_genes=*/3, confidence,
+                                                /*k_neighbors=*/8, small_full_options(), nullptr, &res);
 
-    ASSERT_EQ(res.colors.size(), n);
-    std::set<std::string> unique(res.colors.begin(), res.colors.end());
+    ASSERT_EQ(colors.size(), n);
+    std::set<std::string> unique(colors.begin(), colors.end());
     EXPECT_GT(unique.size(), 1u);
-    ASSERT_EQ(res.sample_ids.size(), res.sample_umap_x.size());
-    ASSERT_EQ(res.sample_ids.size(), res.sample_umap_y.size());
-    EXPECT_GT(res.sample_ids.size(), 0u);
-    EXPECT_GT(res.anchor_count, 0);
-    for (double v : res.sample_umap_x) EXPECT_TRUE(std::isfinite(v));
-    for (double v : res.sample_umap_y) EXPECT_TRUE(std::isfinite(v));
 
     // One point per gene with molecules, in the same space, with a colour and
     // a molecule count. The three gene groups cover every molecule.
@@ -184,17 +156,14 @@ TEST(Cov4ColorUtils, ReportEmbeddingStreamsWithFreshBasisFit) {
 
 TEST(Cov4ColorUtils, ReportEmbeddingFillsGenesFromAProjectedModel) {
     const auto [pos, genes, confidence] = three_gene_groups();
-    const size_t n = genes.size();
 
     auto model = baysor::fit_ncv_projected_model(
         pos, genes, /*n_genes=*/3, confidence,
-        /*k_neighbors=*/8, /*basis_sample_size=*/48, /*n_components=*/20, /*include_full_projection=*/true);
-    ASSERT_EQ(model.mol_vecs.cols(), static_cast<Eigen::Index>(n));
+        /*k_neighbors=*/8, /*basis_sample_size=*/48, /*n_components=*/20, /*include_full_projection=*/false);
 
-    auto res = baysor::gene_composition_report_embedding_streaming(
-        pos, genes, /*n_genes=*/3, confidence,
-        /*k_neighbors=*/8, /*basis_sample_size=*/48, /*sample_size=*/24, /*seed=*/7, /*n_pca_dims=*/3,
-        /*graph_k=*/15, &model);
+    baysor::NcvReportEmbedding res;
+    baysor::ncv_full_colors(pos, genes, /*n_genes=*/3, confidence, /*k_neighbors=*/8,
+                            small_full_options(), &model.basis, &res);
 
     ASSERT_EQ(res.gene_ids.size(), 3u);
     for (size_t i = 0; i < res.gene_ids.size(); ++i) {
@@ -213,24 +182,26 @@ TEST(Cov4ColorUtils, ReportEmbeddingStreamsFallsBackWhenAnchorsBelowThreshold) {
     std::vector<int> genes = {1, 2, 1, 2};
     std::vector<double> confidence(n, 0.1);  // nothing passes the 0.5 floor
 
-    baysor::NcvProjectedModel model;
-    model.basis.spatial_k = 6;
-    model.basis.basis_ids = {0, 1};
-    model.basis.basis_vecs = Eigen::MatrixXf::Ones(3, 2);
-    model.basis.gene_emb_t = Eigen::MatrixXf::Ones(3, 3);
-    model.basis.distance_floor = 1.0;
-    model.mol_vecs = Eigen::MatrixXf::Ones(3, n);
+    baysor::NcvBasisModel basis;
+    basis.spatial_k = 6;
+    basis.basis_ids = {0, 1};
+    basis.basis_vecs = Eigen::MatrixXf::Ones(3, 2);
+    basis.gene_emb_t = Eigen::MatrixXf::Ones(3, 3);
+    basis.distance_floor = 1.0;
 
-    auto res = baysor::gene_composition_report_embedding_streaming(
-        pos, genes, /*n_genes=*/2, confidence,
-        /*k_neighbors=*/6, /*basis_sample_size=*/100, /*sample_size=*/20, /*seed=*/1, /*n_pca_dims=*/3,
-        /*graph_k=*/10, &model);
+    baysor::NcvFullOptions opts;
+    opts.basis_sample_size = 100;
+    opts.sample_size = 20;
+    opts.seed = 1;
+    opts.n_pca_dims = 3;
+    opts.graph_k = 10;
+    baysor::NcvReportEmbedding res;
+    const auto colors = baysor::ncv_full_colors(pos, genes, /*n_genes=*/2, confidence,
+                                                /*k_neighbors=*/6, opts, &basis, &res);
 
-    ASSERT_EQ(res.colors.size(), static_cast<size_t>(n));
-    for (const auto& c : res.colors) EXPECT_EQ(c, "#808080");
-    EXPECT_TRUE(res.sample_ids.empty());
-    EXPECT_EQ(res.anchor_count, 0);
-    EXPECT_DOUBLE_EQ(res.chosen_threshold, 0.5);
+    ASSERT_EQ(colors.size(), static_cast<size_t>(n));
+    for (const auto& c : colors) EXPECT_EQ(c, "#808080");
+    EXPECT_TRUE(res.gene_ids.empty());
 }
 
 TEST(Cov4ColorUtils, ReportEmbeddingStreamsRefitsWhenPrecomputedKDiffers) {
@@ -245,15 +216,13 @@ TEST(Cov4ColorUtils, ReportEmbeddingStreamsRefitsWhenPrecomputedKDiffers) {
 
     // Requested k differs from the precomputed model -> it is ignored and a
     // fresh basis is fitted.
-    auto res = baysor::gene_composition_report_embedding_streaming(
-        pos, genes, /*n_genes=*/3, confidence,
-        /*k_neighbors=*/10, /*basis_sample_size=*/48, /*sample_size=*/24, /*seed=*/7, /*n_pca_dims=*/3,
-        /*graph_k=*/15, &model);
+    const auto colors = baysor::ncv_full_colors(pos, genes, /*n_genes=*/3, confidence,
+                                                /*k_neighbors=*/10, small_full_options(),
+                                                &model.basis);
 
-    ASSERT_EQ(res.colors.size(), n);
-    std::set<std::string> unique(res.colors.begin(), res.colors.end());
+    ASSERT_EQ(colors.size(), n);
+    std::set<std::string> unique(colors.begin(), colors.end());
     EXPECT_GT(unique.size(), 1u);
-    EXPECT_GT(res.anchor_count, 0);
 }
 
 TEST(Cov4ColorUtils, FitNcvBasisModelDownsamplesSpatialGridSelection) {

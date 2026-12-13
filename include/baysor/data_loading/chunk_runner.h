@@ -252,12 +252,11 @@ ChunkSegFile read_chunk_seg(const std::string& path);
 /// averaged gene coordinates of its core rows (`chunk-<id>.ncvavg`, 3 float32
 /// per core row in the store's row order) are mapped to Lab with the piece's
 /// fitted map and written as `#RRGGBB` into the molecule records' colour field;
-/// `kSegHasNcv` is set. Halo rows get `#808080`. The file is rewritten through
-/// `chunk_seg_temp_path()` and renamed, so an interrupted stage leaves the old
-/// `.seg` intact and re-running it is idempotent. Returns the number of core
-/// rows coloured.
+/// halo rows get `#808080`. The records are patched in place and `kSegHasNcv`
+/// is set last, so an interrupted patch leaves a `.seg` without the flag and
+/// re-running it is idempotent. Returns the number of core rows coloured.
 std::int64_t patch_chunk_seg_ncv_colors(const std::string& dir, int chunk_id,
-                                        const FastNcvColourMap& map);
+                                        const FastNcvColorMap& map);
 
 /// Remove `chunk-*.seg` and their temporary files from a store directory. The
 /// driver calls it once before a fresh run; `segment_chunks()` itself never
