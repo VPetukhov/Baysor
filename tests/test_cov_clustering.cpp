@@ -403,6 +403,38 @@ TEST(Cov2Clust, MrfZeroInitGeneColumnProducesUniformProbabilities) {
     EXPECT_NEAR(result.assignment_probs(1, 0), 0.5, 1e-12);
 }
 
+// FITSB-3: the hash start is the gene frequency of the rows the fit sees. The
+// monolith counts its molecules' genes and the chunk fit its core rows; both
+// pass the same count vector, so a one-chunk piece starts where the monolith
+// does (it used to pass one id per gene, i.e. a uniform frequency).
+TEST(MrfHashInit, TheStartFollowsTheMoleculeGeneFrequencies) {
+    // One count per gene, built the way the monolith builds it.
+    std::vector<std::int64_t> counts(3, 0);
+    for (int g : kThreeGenes) counts[static_cast<std::size_t>(g - 1)] += 1;
+    ASSERT_EQ(counts, (std::vector<std::int64_t>{4, 4, 4}));
+    const Eigen::MatrixXd uniforms = baysor::detail::hash_initial_profiles(counts, 3);
+    // Frequencies, not totals: doubling every count gives the same matrix.
+    const Eigen::MatrixXd doubled =
+        baysor::detail::hash_initial_profiles({8, 8, 8}, 3);
+    EXPECT_EQ((uniforms - doubled).cwiseAbs().maxCoeff(), 0.0);
+    ASSERT_EQ(uniforms.rows(), 3);
+    ASSERT_EQ(uniforms.cols(), 3);
+    // An even panel gives nearly the same profile for every gene (the hash
+    // perturbation is up to 5 %); a skewed one does not.
+    for (int k = 0; k < 3; ++k) {
+        EXPECT_NEAR(uniforms(k, 0), uniforms(k, 1), 1e-4) << k;
+        EXPECT_NEAR(uniforms(k, 0), uniforms(k, 2), 1e-4) << k;
+    }
+    // A skewed panel is not the uniform one, and the frequent gene leads in
+    // every cluster (the hash perturbation is at most 5 % of the frequency).
+    const Eigen::MatrixXd skewed = baysor::detail::hash_initial_profiles({8, 1, 1}, 3);
+    EXPECT_GT((skewed - uniforms).cwiseAbs().maxCoeff(), 0.1);
+    for (int k = 0; k < 3; ++k) {
+        EXPECT_GT(skewed(k, 0), skewed(k, 1)) << k;
+        EXPECT_GT(skewed(k, 0), skewed(k, 2)) << k;
+    }
+}
+
 // Storing the probabilities as float must not change the hard labels of a
 // small fixture relative to the same algorithm with double storage.
 TEST(MrfNeighbourCopy, FloatProbabilitiesKeepDoubleHardLabels) {

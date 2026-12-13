@@ -399,11 +399,8 @@ Eigen::MatrixXd fast_ica(const SpMat& X, int k) {
 
 namespace detail {
 
-Eigen::MatrixXd ica_initial_profiles(const Eigen::MatrixXd& cor_mat,
-                                    const std::vector<int>& genes, int n_clusters,
-                                    bool verbose) {
-    int n_genes = 0;
-    for (int g : genes) if (g > n_genes) n_genes = g;
+Eigen::MatrixXd ica_initial_profiles(const Eigen::MatrixXd& cor_mat, int n_genes,
+                                    int n_clusters, bool verbose) {
     try {
         Eigen::MatrixXd W = fast_ica(cor_mat, n_clusters);
         // Julia: (abs.(ica_fit.W) ./ sum(abs.(ica_fit.W), dims=1))'
@@ -424,11 +421,8 @@ Eigen::MatrixXd ica_initial_profiles(const Eigen::MatrixXd& cor_mat,
     return {};
 }
 
-Eigen::MatrixXd ica_initial_profiles(const SpMat& cor_mat,
-                                    const std::vector<int>& genes, int n_clusters,
-                                    bool verbose) {
-    int n_genes = 0;
-    for (int g : genes) if (g > n_genes) n_genes = g;
+Eigen::MatrixXd ica_initial_profiles(const SpMat& cor_mat, int n_genes,
+                                    int n_clusters, bool verbose) {
     try {
         Eigen::MatrixXd W = fast_ica(cor_mat, n_clusters);
         Eigen::MatrixXd exprs(n_clusters, n_genes);
@@ -489,8 +483,8 @@ ClusteringResult cluster_molecules_ica(
     }
 
     Eigen::MatrixXd initial = truncated
-        ? detail::ica_initial_profiles(sparse_cor_mat, genes, n_clusters, verbose)
-        : detail::ica_initial_profiles(cor_mat, genes, n_clusters, verbose);
+        ? detail::ica_initial_profiles(sparse_cor_mat, n_genes, n_clusters, verbose)
+        : detail::ica_initial_profiles(cor_mat, n_genes, n_clusters, verbose);
     std::unique_ptr<Eigen::MatrixXd> exprs_init_ptr;
     if (initial.size() > 0)
         exprs_init_ptr = std::make_unique<Eigen::MatrixXd>(std::move(initial));

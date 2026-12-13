@@ -42,15 +42,12 @@ std::uint16_t mrf_quantise(float p) {
     return static_cast<std::uint16_t>(static_cast<double>(p) * max_level + 0.5);
 }
 
-Eigen::MatrixXd hash_initial_profiles(const std::vector<int>& genes, int n_clusters) {
-    int n_genes = 0;
-    for (int g : genes) if (g > n_genes) n_genes = g;
-    std::vector<double> gene_freq(n_genes, 0.0);
+Eigen::MatrixXd hash_initial_profiles(const std::vector<std::int64_t>& gene_counts,
+                                      int n_clusters) {
+    const int n_genes = static_cast<int>(gene_counts.size());
+    std::vector<double> gene_freq(gene_counts.begin(), gene_counts.end());
     std::int64_t n_valid = 0;
-    for (int g1b : genes) {
-        int g0 = g1b - 1;
-        if (g0 >= 0 && g0 < n_genes) { gene_freq[g0] += 1.0; ++n_valid; }
-    }
+    for (std::int64_t c : gene_counts) n_valid += c;
     if (n_valid > 0) for (double& f : gene_freq) f /= static_cast<double>(n_valid);
 
     Eigen::MatrixXd exprs(n_clusters, n_genes);
@@ -155,7 +152,11 @@ ClusteringResult cluster_molecules_on_mrf(
     } else {
         // Fallback: deterministic hash perturbation of global gene frequency
         // Mirrors Julia's init_cell_type_exprs (init_mod=10000 path)
-        exprs = detail::hash_initial_profiles(genes, n_clusters);
+        std::vector<std::int64_t> gene_counts(static_cast<std::size_t>(n_genes), 0);
+        for (int g : genes) {
+            if (g >= 1 && g <= n_genes) gene_counts[static_cast<std::size_t>(g - 1)] += 1;
+        }
+        exprs = detail::hash_initial_profiles(gene_counts, n_clusters);
     }
 
     // A fixed trajectory starts from its first profiles, exactly as the run

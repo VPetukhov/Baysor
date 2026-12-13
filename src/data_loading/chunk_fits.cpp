@@ -3491,7 +3491,6 @@ void write_chunk_labels(const std::string& dir, int chunk_id, const MrfInput& in
     if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
 }
 
-std::vector<int> gene_names_to_ids(const std::vector<std::string>& gene_names);
 
 /// Result of one profile fit over a list of chunks (shared piece or one chunk).
 struct ProfileFitResult {
@@ -3668,6 +3667,7 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
     Eigen::MatrixXd dense_matrix;
     Eigen::SparseMatrix<double> sparse_matrix;
     bool first_part = true;
+    std::vector<std::int64_t> gene_counts(static_cast<std::size_t>(n_genes), 0);
     // The gene-pair start streams every chunk, resident or not: its builders
     // size their row loops by the input vectors, so it reads exact vectors, and
     // running it before the resident set is loaded keeps the fit's largest
@@ -3683,6 +3683,15 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         const MrfInput* input = &temp_input;
         const MrfChunkGraph<IdxT>* chunk = &temp_graph;
         const std::vector<std::uint8_t>* core = all_rows_core ? nullptr : &chunk->core;
+        // The gene frequencies of the rows the fit sees: the hash start below
+        // must be the monolith's, which counts its molecules' genes.
+        for (std::int64_t i = 0; i < info.rows; ++i) {
+            if (core != nullptr && (*core)[static_cast<std::size_t>(i)] == 0) continue;
+            const int g = input->genes[static_cast<std::size_t>(i)];
+            if (g >= 1 && g <= n_genes) {
+                gene_counts[static_cast<std::size_t>(g - 1)] += 1;
+            }
+        }
         if (dense) {
             Eigen::MatrixXd part = detail::dense_gene_pair_weights<IdxT>(
                 input->genes, input->confidence, chunk->graph, core, 0.95, n_genes);
@@ -3699,19 +3708,19 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
     Eigen::MatrixXd exprs;
     if (dense) {
         detail::normalize_gene_pair_weights(&dense_matrix);
-        exprs = detail::ica_initial_profiles(dense_matrix, gene_names_to_ids(gene_names),
-                                             n_clusters, options.verbose);
+        exprs = detail::ica_initial_profiles(dense_matrix, n_genes, n_clusters,
+                                             options.verbose);
         dense_matrix = Eigen::MatrixXd();
     } else {
         const std::vector<double> sum_weight = detail::sparse_gene_pair_sum_weight(sparse_matrix);
         detail::normalize_gene_pair_weights(&sparse_matrix, sum_weight);
-        exprs = detail::ica_initial_profiles(sparse_matrix, gene_names_to_ids(gene_names),
-                                             n_clusters, options.verbose);
+        exprs = detail::ica_initial_profiles(sparse_matrix, n_genes, n_clusters,
+                                             options.verbose);
         Eigen::SparseMatrix<double>().swap(sparse_matrix);
     }
     release_free_heap();
     if (exprs.size() == 0)
-        exprs = detail::hash_initial_profiles(gene_names_to_ids(gene_names), n_clusters);
+        exprs = detail::hash_initial_profiles(gene_counts, n_clusters);
     // Now that the gene-pair start's fixed block is gone, take the resident
     // chunks' arrays; the EM iterations only add the streamed chunk on top.
     load_resident();
@@ -3926,11 +3935,6 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
     return result;
 }
 
-std::vector<int> gene_names_to_ids(const std::vector<std::string>& gene_names) {
-    std::vector<int> ids(gene_names.size());
-    for (std::size_t i = 0; i < ids.size(); ++i) ids[i] = static_cast<int>(i) + 1;
-    return ids;
-}
 
 /// The piece's dense gene-pair matrix, for the single-chunk control.
 template <class IdxT>
