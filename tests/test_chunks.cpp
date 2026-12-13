@@ -987,10 +987,6 @@ TEST(ChunksStore, ScratchEstimateCoversTheWholeRun) {
     ASSERT_GT(rows, 0);
     const std::int64_t record = 41;
     const std::int64_t chunks = static_cast<std::int64_t>(plan.chunks.size());
-    // The plan's estimate is the dry run's full component-wise estimate.
-    EXPECT_EQ(estimated_scratch_bytes(plan, record, /*expected_counts=*/false),
-              chunk_scratch_bytes(rows, static_cast<int>(chunks), record, kScratchEdgesPerRow,
-                                  /*expected_counts=*/false));
     const std::int64_t store_only = rows * record;
     const std::int64_t full = estimated_scratch_bytes(plan, record, false);
     EXPECT_GT(full, store_only + rows * 4);              // the gene side file

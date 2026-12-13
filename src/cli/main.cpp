@@ -2552,7 +2552,7 @@ static int run_chunked_run(
         // finalisation's freed pages are returned first, so the stage does
         // not inherit its peak.
         release_free_heap();
-        reset_process_high_water_rss();
+        // The stage resets the high-water mark itself and keeps the peak it clears.
         MemoryStage report_stage("report", 0, 0, total_core_molecules);
         try {
             ChunkedReportInputs ri;
@@ -2913,12 +2913,12 @@ static int dry_run(
     // the monolith peak (and its "crop" advice) says nothing about it.
     const bool chunk_plan_attempt = components && opts.chunks.enabled;
     std::cout << format_estimate_report(estimate, /*verdict=*/!chunk_plan_attempt);
+    const MemoryBudget budget = query_memory_budget();
     if (components) {
         const ComponentPeaks peaks = component_peaks(*components, summary, n_threads,
                                                      opts.plotting.ncv_method, args.plot, opts.segmentation);
         std::cout << "\n";
         for (const auto& line : format_component_table(*components, peaks)) std::cout << line << "\n";
-        const MemoryBudget budget = query_memory_budget();
         for (const auto& m : component_messages(*components, peaks,
                                                 budget.known ? budget.available_bytes : -1.0)) {
             if (m.warning) spdlog::warn("{}", m.text); else std::cout << m.text << "\n";
@@ -2957,18 +2957,11 @@ static int dry_run(
                                                           summary.n_genes)
                               << "\n";
                 }
-                // Every scratch file a chunked run writes (the store with its
-                // gene side file, the phase-1 and fit files, the segmentation
-                // and the finalisation streams): the same estimate the store's
-                // free-space check uses.
-                std::int64_t rows = 0;
-                for (const auto& c : chunks.plan.chunks) {
-                    rows += c.core_molecules + c.halo_molecules;
-                }
-                const std::int64_t record = store_record_bytes(coordinates, opts, summary.has_z);
-                const std::int64_t scratch = chunk_scratch_bytes(
-                    rows, static_cast<int>(chunks.plan.chunks.size()), record,
-                    kScratchEdgesPerRow, opts.segmentation.expected_counts);
+                // Every scratch file a chunked run writes: the same estimate
+                // the store's free-space check uses.
+                const std::int64_t scratch = estimated_scratch_bytes(
+                    chunks.plan, store_record_bytes(coordinates, opts, summary.has_z),
+                    opts.segmentation.expected_counts);
                 const double chunk_peak = static_cast<double>(chunks.plan.chunks.empty() ? 0
                     : std::max_element(chunks.plan.chunks.begin(), chunks.plan.chunks.end(),
                           [](const ChunkInfo& a, const ChunkInfo& b) {
@@ -2995,17 +2988,19 @@ static int dry_run(
                     std::cout << "NCV colours of the chunked pieces: full (one NCV model per "
                                  "piece, projected by every chunk).\n";
                 }
-                std::cout << format_estimate_verdict(estimate.peak_rss_bytes, chunk_peak);
+                std::cout << format_estimate_verdict(estimate.peak_rss_bytes, chunk_peak, 0.0, budget);
             } else {
                 // The plan decided against chunking after all: the run's own
                 // verdict is the monolith's, against the limit as well.
                 std::cout << format_estimate_verdict(
-                    estimate.peak_rss_bytes, -1.0, static_cast<double>(opts.chunks.memory_limit));
+                    estimate.peak_rss_bytes, -1.0,
+                    static_cast<double>(opts.chunks.memory_limit), budget);
             }
         } catch (const std::exception& e) {
             std::cerr << "warning: the chunk plan is not available: " << e.what() << "\n";
             std::cout << format_estimate_verdict(
-                estimate.peak_rss_bytes, -1.0, static_cast<double>(opts.chunks.memory_limit));
+                estimate.peak_rss_bytes, -1.0,
+                static_cast<double>(opts.chunks.memory_limit), budget);
         }
     }
     return 0;

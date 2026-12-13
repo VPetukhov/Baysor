@@ -663,14 +663,15 @@ TEST(EstimateVerdict, TheMemoryLimitBindsAPieceThatIsNotChunked) {
     constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
     const baysor::MemoryBudget budget = baysor::query_memory_budget();
     if (budget.known && budget.available_bytes < 2.0 * kGiB) GTEST_SKIP() << "less than 2 GiB free";
-    const std::string over = baysor::format_estimate_verdict(1.5 * kGiB, -1.0, 1.0 * kGiB);
+    const std::string over = baysor::format_estimate_verdict(1.5 * kGiB, -1.0, 1.0 * kGiB, budget);
     EXPECT_NE(over.find("does not fit the memory limit"), std::string::npos) << over;
     EXPECT_NE(over.find("--memory-limit"), std::string::npos) << over;
     // At the boundary: a peak equal to the limit does not exceed it.
-    const std::string at = baysor::format_estimate_verdict(1.0 * kGiB, -1.0, 1.0 * kGiB);
+    const std::string at = baysor::format_estimate_verdict(1.0 * kGiB, -1.0, 1.0 * kGiB, budget);
     EXPECT_EQ(at.find("memory limit"), std::string::npos) << at;
     // No limit, or a chunked plan: the verdict is the machine's alone.
-    EXPECT_EQ(baysor::format_estimate_verdict(1.5 * kGiB).find("memory limit"), std::string::npos);
-    EXPECT_EQ(baysor::format_estimate_verdict(1.5 * kGiB, 0.5 * kGiB, 1.0 * kGiB)
+    EXPECT_EQ(baysor::format_estimate_verdict(1.5 * kGiB, -1.0, 0.0, budget)
+                  .find("memory limit"), std::string::npos);
+    EXPECT_EQ(baysor::format_estimate_verdict(1.5 * kGiB, 0.5 * kGiB, 1.0 * kGiB, budget)
                   .find("memory limit"), std::string::npos);
 }
