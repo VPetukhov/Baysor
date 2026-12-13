@@ -29,7 +29,7 @@ baysor::Component<2> make_component(
     Eigen::Matrix2d sigma = Eigen::Matrix2d::Identity() * variance;
     baysor::MvNormal<2> pos_params(center, sigma);
     baysor::CategoricalSmoothed comp_params(1, 1.0);
-    comp_params.set_dense_counts({1.0f});
+    baysor_test::set_dense_counts(comp_params, {1.0f});
     baysor::Component<2> comp(pos_params, comp_params, std::nullopt, guid);
     comp.prior_probability = 1.0;
     comp.n_samples = n_samples;
@@ -162,7 +162,6 @@ TEST(RngDeterminism, BmmIsThreadCountIndependent) {
         baysor::BmmOptions opts;
         opts.n_iters = 6;
         opts.verbose = false;
-        opts.refine = false;
         baysor::bmm(data, opts);
         if (reference_assignment.empty()) {
             reference_assignment = data.assignment;

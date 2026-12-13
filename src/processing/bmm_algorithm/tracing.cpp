@@ -46,13 +46,12 @@ void trace_n_components(BmmData<N, IdxT>& data, int min_molecules_per_cell,
 double mean_change_frac_period3(const AssignmentVoteTable& history) {
     if (history.size() < 2) return NAN;
     const std::size_t steps = history.size() - 1;
-    const std::size_t use = (steps / 3) * 3;
+    const std::size_t use = (steps / kSplitPeriod) * kSplitPeriod;
     const std::int64_t n = history.n_molecules();
     if (use == 0 || n <= 0) return NAN;
 
-    // The connected-component split runs every 3rd iteration, so the
-    // per-iteration change fraction oscillates with period 3. Averaging over
-    // a whole number of periods removes the phase bias.
+    // The per-iteration change fraction oscillates with the split period;
+    // averaging over a whole number of periods removes the phase bias.
     std::int64_t changed = 0;
     for (std::size_t t = steps - use; t < steps; ++t) {
         changed += history.n_changed_after(t);
@@ -91,7 +90,7 @@ double cell_count_drift(const std::vector<std::unordered_map<int, int>>& trace,
 bool plateau_reached(const std::vector<double>& change_fracs,
                      const std::vector<std::unordered_map<int, int>>& trace,
                      int iter, int min_molecules_display, const PlateauRule& rule) {
-    if (iter < rule.min_iter || iter % 3 != 0) return false;
+    if (iter < rule.min_iter || iter % kSplitPeriod != 0) return false;
     const int w = rule.change_window;
     if (w <= 0 || static_cast<int>(change_fracs.size()) != iter || iter < 2 * w) return false;
     if (static_cast<int>(trace.size()) <= rule.cell_window) return false;
@@ -117,7 +116,7 @@ BmmStabilityStats estimate_stability(const AssignmentVoteTable& history,
     s.history_window = static_cast<int>(history.size());
     s.change_frac = mean_change_frac_period3(history);
     if (std::isfinite(s.change_frac)) {
-        s.change_iters = static_cast<int>(((history.size() - 1) / 3) * 3);
+        s.change_iters = static_cast<int>(((history.size() - 1) / kSplitPeriod) * kSplitPeriod);
     }
     s.cell_drift = cell_count_drift(trace, min_molecules_display, drift_lookback, &s.n_cells_end);
     if (std::isfinite(s.cell_drift) && trace.size() >= 2) {
@@ -130,8 +129,8 @@ BmmStabilityStats estimate_stability(const AssignmentVoteTable& history,
 std::string format_reassignment(const BmmStabilityStats& s) {
     if (!s.has_change()) return {};
     return fmt::format(
-        "Per-iteration reassignment (sampling noise, averaged over 3-iteration periods): {:.1f}%",
-        100.0 * s.change_frac);
+        "Per-iteration reassignment (sampling noise, averaged over {}-iteration periods): {:.1f}%",
+        kSplitPeriod, 100.0 * s.change_frac);
 }
 
 std::string format_cell_drift(const BmmStabilityStats& s) {

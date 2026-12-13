@@ -28,17 +28,11 @@ struct BmmHistorySummary {
 /// Parameters and hooks of one bmm() run: the loop knobs, then the checkpoint
 /// and interruption hooks, whose loop state bmm() reports back.
 struct BmmOptions {
-    int min_molecules_drop = 2;     ///< per-iteration drop threshold (Julia: min_n_samples=2 default)
     int n_iters = 500;
     int assignment_history_depth = 0;
     bool verbose = true;
-    int component_split_step = 3;
-    bool refine = true;
-    bool freeze_composition = false;
-    bool freeze_position = false;
-    bool freeze_components = false;
     /// Used by the verbose progress display (Julia: min_molecules_per_cell).
-    /// Set to 0 to match min_molecules_drop.
+    /// 0: the per-iteration drop threshold, 2.
     int min_molecules_display = 0;
 
     /// Above 1: the loop state after iteration start_iter - 1 was restored
@@ -65,13 +59,15 @@ struct BmmOptions {
 /// This is the core of Baysor: iterates E-step (molecule assignment) and
 /// M-step (component parameter estimation) for options.n_iters iterations.
 ///
-/// With `refine`, bmm() releases the MRF graph (data.adj_list) before the
-/// refinement; it always releases the assignment history and the loop scratch
-/// (data.workspace).
+/// bmm() releases the MRF graph (data.adj_list) before the refinement, the
+/// assignment history and the loop scratch (data.workspace).
 template<int N, class IdxT = NarrowMoleculeIndex>
 BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options);
 
 /// E-step: reassign molecules to components based on spatial + expression density.
+/// The loop does not call it (its phases run inside one parallel region per
+/// iteration); it is the tests' entry to the E-step, and `stochastic = false`
+/// takes the arg-max instead of sampling.
 /// `rng_salt` keys the multi-threaded per-chunk RNG streams (pass the iteration
 /// index so draws differ between iterations); it has no effect with 1 thread,
 /// where the global stream is used in index order.
@@ -81,15 +77,11 @@ EstepStats expect_dirichlet_spatial(BmmData<N, IdxT>& data, bool stochastic = tr
 
 /// M-step: re-estimate all component parameters from current assignments
 template<int N, class IdxT = NarrowMoleculeIndex>
-void maximize(BmmData<N, IdxT>& data, bool freeze_composition = false, bool freeze_position = false);
+void maximize(BmmData<N, IdxT>& data);
 
 /// Drop components with fewer than min_n_samples assigned molecules
 template<int N, class IdxT = NarrowMoleculeIndex>
 void drop_unused_components(BmmData<N, IdxT>& data, int min_n_samples = 2);
-
-/// Split cells that have disconnected spatial components
-template<int N, class IdxT = NarrowMoleculeIndex>
-void split_cells_by_connected_components(BmmData<N, IdxT>& data);
 
 /// Estimate final assignment by majority vote over history
 template<int N, class IdxT = NarrowMoleculeIndex>

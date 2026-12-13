@@ -13,6 +13,11 @@ namespace baysor {
 /// `lifespan`. At least 1.
 int vote_window_depth(int n_iters);
 
+/// The BMM loop splits cells into their connected components every
+/// kSplitPeriod-th iteration (and at the last one), so per-iteration
+/// statistics oscillate with this period.
+inline constexpr int kSplitPeriod = 3;
+
 /// Record number of components above various molecule-count thresholds;
 /// `ids_by_comp` is the grouping of the current assignment.
 template<int N, class IdxT = NarrowMoleculeIndex>
@@ -25,15 +30,15 @@ void trace_n_components(BmmData<N, IdxT>& data, int min_molecules_per_cell,
 /// cell count drifts slowly. The rule fires at the first iteration where both
 /// have levelled off; the defaults are the validated values.
 struct PlateauRule {
-    int change_window = 48;     ///< iterations per change-fraction window (multiple of 3)
+    int change_window = 48;     ///< iterations per change-fraction window (multiple of kSplitPeriod)
     double change_tol = 0.01;   ///< max relative decrease of the windowed mean change fraction
-    int cell_window = 99;       ///< iterations of the cell-count comparison (multiple of 3)
+    int cell_window = 99;       ///< iterations of the cell-count comparison (multiple of kSplitPeriod)
     double cell_tol = 0.02;     ///< max relative change of the cell count over cell_window
     int min_iter = 150;         ///< first iteration at which the rule may fire
 };
 
 /// Whether `rule` holds at iteration `iter` (1-based): `iter` is a multiple of
-/// 3 (the split period) and at least `rule.min_iter`; the mean change fraction
+/// kSplitPeriod and at least `rule.min_iter`; the mean change fraction
 /// over the last `change_window` iterations is at most `change_tol`
 /// (relative) below the mean over the `change_window` iterations before; and
 /// the cell count above `min_molecules_display` changed by at most `cell_tol`
@@ -50,7 +55,7 @@ bool plateau_reached(const std::vector<double>& change_fracs,
 /// missing.
 struct BmmStabilityStats {
     int history_window = 0;    ///< recorded iterations behind the final vote
-    int change_iters = 0;      ///< iterations in the change average (multiple of 3)
+    int change_iters = 0;      ///< iterations in the change average (multiple of kSplitPeriod)
     double change_frac = NAN;  ///< mean fraction of molecules changing per iteration
     int drift_iters = 0;       ///< iterations of the cell-count drift
     int n_cells_end = 0;       ///< cells above the display threshold at the end

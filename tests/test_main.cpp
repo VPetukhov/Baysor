@@ -364,7 +364,7 @@ static baysor::Component<2> make_one_gene_component(
     Eigen::Matrix2d sigma = Eigen::Matrix2d::Identity() * variance;
     baysor::MvNormal<2> pos_params(center, sigma);
     baysor::CategoricalSmoothed comp_params(1, 1.0);
-    comp_params.set_dense_counts({1.0f});
+    baysor_test::set_dense_counts(comp_params, {1.0f});
     baysor::Component<2> comp(pos_params, comp_params, std::nullopt, guid);
     comp.prior_probability = prior_probability;
     comp.n_samples = n_samples;
@@ -384,7 +384,7 @@ static baysor::Component<2> make_two_gene_component(
     Eigen::Matrix2d sigma = Eigen::Matrix2d::Identity() * variance;
     baysor::MvNormal<2> pos_params(center, sigma);
     baysor::CategoricalSmoothed comp_params(2, 1.0);
-    comp_params.set_dense_counts({1.0f, 1.0f});
+    baysor_test::set_dense_counts(comp_params, {1.0f, 1.0f});
     baysor::Component<2> comp(pos_params, comp_params, std::nullopt, guid);
     comp.prior_probability = prior_probability;
     comp.n_samples = n_samples;
@@ -693,15 +693,13 @@ TEST(Component, IndexedMaximizeMatchesTheSelectedMolecules) {
     const std::vector<int> gene_sel = {0, 1, 0};
     const int all_ids[] = {0, 1, 2};
 
-    contiguous.maximize_indexed(pos_sel, gene_sel, all_ids, /*n_points=*/3,
-                                /*freeze_position=*/false, /*freeze_composition=*/false);
-    indexed.maximize_indexed(pos_data, gene_ids, mol_ids, /*n_points=*/3,
-                             /*freeze_position=*/false, /*freeze_composition=*/false);
+    contiguous.maximize_indexed(pos_sel, gene_sel, all_ids, /*n_points=*/3);
+    indexed.maximize_indexed(pos_data, gene_ids, mol_ids, /*n_points=*/3);
 
     EXPECT_EQ(indexed.n_samples, contiguous.n_samples);
     EXPECT_EQ(indexed.composition_params.n_genes, contiguous.composition_params.n_genes);
     EXPECT_NEAR(indexed.composition_params.sum_counts, contiguous.composition_params.sum_counts, 1e-12);
-    expect_vector_near(indexed.composition_params.dense_counts(), contiguous.composition_params.dense_counts(), 1e-6);
+    expect_vector_near(baysor_test::dense_counts(indexed.composition_params), baysor_test::dense_counts(contiguous.composition_params), 1e-6);
     EXPECT_NEAR(indexed.position_params.mu(0), contiguous.position_params.mu(0), 1e-12);
     EXPECT_NEAR(indexed.position_params.mu(1), contiguous.position_params.mu(1), 1e-12);
     EXPECT_NEAR(indexed.position_params.sigma(0, 0), contiguous.position_params.sigma(0, 0), 1e-12);
@@ -3059,16 +3057,14 @@ TEST(BmmLoop, StableDisconnectedComponentsRemainStable) {
     opts.n_iters = 3;
     opts.assignment_history_depth = 3;
     opts.verbose = false;
-    opts.refine = false;
     opts.min_molecules_display = 2;
     const auto summary = baysor::bmm(data, opts);
 
     EXPECT_EQ(data.n_components(), 3);
     EXPECT_EQ(data.assignment, (std::vector<int>{1, 1, 1, 2, 2, 2, 3, 3}));
-    // Without the refinement nothing derives from the vote window, so bmm()
-    // releases it and the summary stays empty.
+    // The vote reads the window; bmm() then releases it.
     EXPECT_TRUE(data.assignment_history.empty());
-    EXPECT_FALSE(summary.from_history);
+    EXPECT_TRUE(summary.from_history);
     EXPECT_EQ(data.n_components_trace.size(), 4u);  // initial trace + one per iteration
 }
 
@@ -3102,19 +3098,25 @@ TEST(BmmLoop, EstepStatsReportsChangedAssignments) {
 }
 
 TEST(BmmLoop, ConnectedComponentSplitMatchesAcrossThreadCounts) {
-    auto one_thread = make_disconnected_bmm_data();
-    auto many_threads = make_disconnected_bmm_data();
-    one_thread.assignment.assign(one_thread.assignment.size(), 1);
-    many_threads.assignment = one_thread.assignment;
-
-    baysor_test::PoolSizeGuard pool(1);
-    baysor::split_cells_by_connected_components(one_thread);
-    baysor::set_thread_pool_size(4);
-    baysor::split_cells_by_connected_components(many_threads);
-
-    const std::vector<int> expected = {1, 1, 1, 0, 0, 0, 0, 0};
-    EXPECT_EQ(one_thread.assignment, expected);
-    EXPECT_EQ(many_threads.assignment, expected);
+    // One component over three disconnected groups: the split of the last
+    // (and only) iteration keeps the largest group and resets the others to
+    // noise, for any thread count.
+    std::vector<int> assignment[2];
+    for (int t = 0; t < 2; ++t) {
+        baysor_test::GlobalRngGuard rng_guard;
+        baysor_test::PoolSizeGuard pool(t == 0 ? 1 : 4);
+        auto data = make_disconnected_bmm_data();
+        data.components.erase(data.components.begin() + 1, data.components.end());
+        data.assignment.assign(data.assignment.size(), 1);
+        data.confidence.assign(data.confidence.size(), 1.0);
+        baysor::BmmOptions opts;
+        opts.n_iters = 1;
+        opts.verbose = false;
+        baysor::bmm(data, opts);
+        assignment[t] = data.assignment;
+    }
+    EXPECT_EQ(assignment[0], (std::vector<int>{1, 1, 1, 0, 0, 0, 0, 0}));
+    EXPECT_EQ(assignment[1], assignment[0]);
 }
 
 TEST(BmmLoop, ClusterPenaltyCanFlipWinner) {
@@ -3168,33 +3170,11 @@ TEST(BmmLoop, NoiseDensityCompetesWithComponents) {
 TEST(BmmLoop, NoiseDensitySkipsEmptyComponentsLikeJulia) {
     auto data = make_noise_density_skip_empty_component_data();
 
-    baysor::maximize(data, /*freeze_composition=*/false, /*freeze_position=*/true);
+    baysor::maximize(data);
 
     EXPECT_NEAR(data.noise_density, 1.0, 1e-12);
     EXPECT_EQ(data.components[0].composition_params.n_genes, 2);
     EXPECT_LE(data.components[1].composition_params.sum_counts, 1e-12);
-}
-
-TEST(BmmLoop, HigherDropThresholdPrunesStableSmallComponent) {
-    auto julia_like = make_disconnected_bmm_data();
-    auto cpp_like = make_disconnected_bmm_data();
-
-    baysor::BmmOptions opts;
-    opts.n_iters = 1;
-    opts.verbose = false;
-    opts.refine = false;
-    opts.min_molecules_display = 2;
-    baysor::bmm(julia_like, opts);
-
-    opts.min_molecules_drop = 3;
-    opts.min_molecules_display = 3;
-    baysor::bmm(cpp_like, opts);
-
-    EXPECT_EQ(julia_like.n_components(), 3);
-    EXPECT_EQ(julia_like.assignment, (std::vector<int>{1, 1, 1, 2, 2, 2, 3, 3}));
-
-    EXPECT_EQ(cpp_like.n_components(), 2);
-    EXPECT_EQ(cpp_like.assignment, (std::vector<int>{1, 1, 1, 2, 2, 2, 0, 0}));
 }
 
 TEST(NeighborhoodComposition, EstimateGeneVectorsMatchesReferencePerMolecule) {

@@ -165,8 +165,7 @@ static void update_noise_density(BmmData<N, IdxT>& data) {
 // cluster_per_cell must have one entry per component when molecule clusters
 // are used, and update_noise_density() must follow. Work-shared.
 template<int N, class IdxT>
-static void maximize_phase(ParallelRegion& region, BmmData<N, IdxT>& data,
-                           bool freeze_composition, bool freeze_position) {
+static void maximize_phase(ParallelRegion& region, BmmData<N, IdxT>& data) {
     BmmWorkspace<IdxT>& ws = data.workspace;
 
     // Small chunks of a few cells: per-cell work varies widely with the cell
@@ -175,13 +174,7 @@ static void maximize_phase(ParallelRegion& region, BmmData<N, IdxT>& data,
         const IdxT* mol_ids = ws.ids_by_comp.begin(ci);
         const std::int64_t np = ws.ids_by_comp.size(ci);
 
-        data.components[ci].maximize_indexed(
-            data.position_data,
-            data.composition_data,
-            mol_ids, np,
-            freeze_position,
-            freeze_composition
-        );
+        data.components[ci].maximize_indexed(data.position_data, data.composition_data, mol_ids, np);
 
         // cluster_per_cell: mode of cluster_per_molecule for this component
         // (0 for an empty one)
@@ -205,14 +198,14 @@ static void maximize_phase(ParallelRegion& region, BmmData<N, IdxT>& data,
 }
 
 template<int N, class IdxT>
-void maximize(BmmData<N, IdxT>& data, bool freeze_composition, bool freeze_position) {
+void maximize(BmmData<N, IdxT>& data) {
     prepare_workspace(data, /*estep_and_split=*/false);
     if (!data.cluster_per_molecule.empty()) {
         data.cluster_per_cell.resize(data.n_components());
     }
     parallel_region([&](ParallelRegion& region) {
         group_phase(region, data);
-        maximize_phase(region, data, freeze_composition, freeze_position);
+        maximize_phase(region, data);
     });
     update_noise_density(data);
 }
@@ -705,7 +698,7 @@ void drop_unused_components(BmmData<N, IdxT>& data, int min_n_samples) {
 }
 
 // ============================================================================
-// split_cells_by_connected_components
+// Connected-component split
 // ============================================================================
 
 // Reassign all but the largest connected component of every cell to noise.
@@ -793,16 +786,6 @@ static void split_phase(ParallelRegion& region, BmmData<N, IdxT>& data) {
         auto& dropped = ws.split_scratch[w].dropped;
         for (IdxT mol : dropped) data.assignment[static_cast<std::size_t>(mol)] = 0;
         dropped.clear();
-    });
-}
-
-template<int N, class IdxT>
-void split_cells_by_connected_components(BmmData<N, IdxT>& data) {
-    if (data.n_components() == 0) return;
-    prepare_workspace(data);
-    parallel_region([&](ParallelRegion& region) {
-        group_phase(region, data);
-        split_phase(region, data);
     });
 }
 
@@ -917,10 +900,11 @@ estimate_assignment_by_history(const BmmData<N, IdxT>& data) {
 template<int N, class IdxT>
 BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options)
 {
-    // Display threshold: matches Julia's min_molecules_per_cell for the progress bar.
-    // Drop threshold: matches Julia's hardcoded min_n_samples=2 in drop_unused_components!
+    // Display threshold: Julia's min_molecules_per_cell for the progress bar.
+    // Drop threshold: Julia's min_n_samples=2 of drop_unused_components!.
+    constexpr int kDropThreshold = 2;
     const int disp_thresh = (options.min_molecules_display > 0) ? options.min_molecules_display
-                                                                : options.min_molecules_drop;
+                                                                : kDropThreshold;
 
     BmmWorkspace<IdxT>& ws = data.workspace;
 
@@ -939,7 +923,7 @@ BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options)
         for (int c = 0; c < data.n_components(); ++c) {
             const std::int64_t m = ws.ids_by_comp.size(c);
             if (m >= 1)                   ++st.n1;
-            if (m >= options.min_molecules_drop)  ++st.nd;
+            if (m >= kDropThreshold)      ++st.nd;
             if (m >= disp_thresh)         ++st.ndisp;
         }
         const std::int64_t n_noise =
@@ -953,9 +937,8 @@ BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options)
         // Omit redundant columns when thresholds coincide.
         std::string s = fmt::format("noise={:.1f}%", st.noise_pct);
         s += fmt::format(", total={}", st.n1);
-        if (options.min_molecules_drop > 1)
-            s += fmt::format(", >={}_segs={}", options.min_molecules_drop, st.nd);
-        if (disp_thresh != options.min_molecules_drop)
+        s += fmt::format(", >={}_segs={}", kDropThreshold, st.nd);
+        if (disp_thresh != kDropThreshold)
             s += fmt::format(", >={}_cells={}", disp_thresh, st.ndisp);
         return s;
     };
@@ -995,7 +978,7 @@ BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options)
         check_plateau(start_iter - 1);
     } else {
         // Initial maximize to warm-start parameters + trace
-        maximize(data, options.freeze_composition, options.freeze_position);
+        maximize(data);
         trace_n_components(data, disp_thresh, ws.ids_by_comp);
     }
 
@@ -1013,17 +996,16 @@ BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options)
     };
 
     // Interactive progress bar (stderr is a terminal and verbose is on).
-    // Stats are averaged over the last 3 iterations: cells are split every
-    // 3rd iteration, so noise % and cell counts oscillate with that period.
+    // Stats are averaged over the last split period: noise % and cell counts
+    // oscillate with it.
     std::unique_ptr<progress::Bar> progress_bar;
     // A resumed run starts at start_iter; the ETA counts only this run's iterations.
     if (options.verbose) {
         progress_bar = std::make_unique<progress::Bar>("Segmentation", end_iter, start_iter - 1);
         progress_bar_set_total = [&](int total) { progress_bar->set_total(total); };
     }
-    constexpr int kStatWindow = 3;
     std::vector<DiagStats> recent_stats;
-    recent_stats.reserve(kStatWindow);
+    recent_stats.reserve(kSplitPeriod);
     auto averaged_values = [&]() -> std::string {
         if (recent_stats.empty()) return {};
         double cells = 0.0, noise = 0.0;
@@ -1039,7 +1021,7 @@ BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options)
     bool window_started = false;
     for (int iter = start_iter; iter <= end_iter; ++iter) {
         iters_done = iter;
-        const bool split_now = (iter % options.component_split_step == 0) || (iter == end_iter);
+        const bool split_now = (iter % kSplitPeriod == 0) || (iter == end_iter);
         // Only the last assignment_history_depth entries feed the vote.
         const bool record_history = iter > end_iter - options.assignment_history_depth;
         std::int64_t n_changed = 0;
@@ -1106,12 +1088,10 @@ BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options)
                 region.single([&]() { enforce_prior_consistency(data); });
             }
 
-            // Drop components with fewer than min_molecules_drop molecules
-            // (matches Julia's drop_unused_components!(data), which has
-            // hardcoded default min_n_samples=2). The grouping is also the one
-            // of the M-step.
+            // Drop components with fewer than kDropThreshold molecules. The
+            // grouping is also the one of the M-step.
             group_phase(region, data, [&]() {
-                ws.dropping = !options.freeze_components && drop_decide(data, options.min_molecules_drop);
+                ws.dropping = drop_decide(data, kDropThreshold);
             });
             drop_apply_phase(region, data);
 
@@ -1122,7 +1102,7 @@ BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options)
             }
 
             // M-step
-            maximize_phase(region, data, options.freeze_composition, options.freeze_position);
+            maximize_phase(region, data);
         });
         update_noise_density(data);
         if (record_history) data.assignment_history.end_push();
@@ -1138,7 +1118,7 @@ BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options)
 
         if (options.verbose) {
             const DiagStats diag = compute_diag();
-            if (recent_stats.size() == kStatWindow) recent_stats.erase(recent_stats.begin());
+            if (recent_stats.size() == kSplitPeriod) recent_stats.erase(recent_stats.begin());
             recent_stats.push_back(diag);
             if (progress_bar) {
                 progress_bar->set_values(averaged_values());
@@ -1162,59 +1142,52 @@ BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options)
 
     // Refinement phase
     BmmHistorySummary summary;
-    if (options.refine) {
-        // The refinement reads neither the MRF graph nor the loop scratch
-        // (maximize() below sizes and regroups only what the M-step needs).
-        data.adj_list = MoleculeGraph<IdxT>();
-        data.workspace = decltype(data.workspace)();
-        // GUID -> lifespan of the history summary; the per-component vector is
-        // filled after the last maximize(), when the component list is final.
-        std::unordered_map<int, int> lifespans;
-        summary.from_history = !data.assignment_history.empty();
-        if (!data.assignment_history.empty()) {
-            // The vote reads the history, the components and the molecule
-            // count only. Release the assignment it replaces first, so that
-            // it is not alive next to the history and the vote result.
-            std::vector<int>().swap(data.assignment);
-            auto [new_assign, conf] = estimate_assignment_by_history(data);
-            data.assignment = std::move(new_assign);
-            data.assignment_confidence = std::move(conf);
+    // The refinement reads neither the MRF graph nor the loop scratch
+    // (maximize() below sizes and regroups only what the M-step needs).
+    data.adj_list = MoleculeGraph<IdxT>();
+    data.workspace = decltype(data.workspace)();
+    // GUID -> lifespan of the history summary; the per-component vector is
+    // filled after the last maximize(), when the component list is final.
+    std::unordered_map<int, int> lifespans;
+    summary.from_history = !data.assignment_history.empty();
+    if (!data.assignment_history.empty()) {
+        // The vote reads the history, the components and the molecule
+        // count only. Release the assignment it replaces first, so that
+        // it is not alive next to the history and the vote result.
+        std::vector<int>().swap(data.assignment);
+        auto [new_assign, conf] = estimate_assignment_by_history(data);
+        data.assignment = std::move(new_assign);
+        data.assignment_confidence = std::move(conf);
 
-            // The stability and the lifespans are the only things derived from
-            // the assignment history (the largest per-molecule array alive at
-            // the end of the loop; nothing below reads it).
-            summary.stability = estimate_stability(
-                data.assignment_history, data.n_components_trace, disp_thresh);
-            lifespans = data.assignment_history.lifespans();
-            data.assignment_history = decltype(data.assignment_history)();
-
-            // Prior bookkeeping of the new assignment, for the enforcement below
-            data.update_n_mols_per_segment();
-            maximize(data);
-        }
-
-        if (!options.freeze_components) {
-            drop_unused_components(data, 1);  // keep any cell with >= 1 molecule (matches Julia)
-        }
-        // The history vote and the connectivity heuristic are not aware of
-        // the hard prior constraint; re-apply it to the final assignment.
-        enforce_prior_consistency(data);
-        maximize(data);
-
-        if (!lifespans.empty()) {
-            summary.cell_lifespan.resize(data.n_components(), -1);
-            for (int ci = 0; ci < data.n_components(); ++ci) {
-                const auto it = lifespans.find(data.components[ci].guid);
-                if (it != lifespans.end()) summary.cell_lifespan[ci] = it->second;
-            }
-        }
-
-        if (options.verbose) {
-            spdlog::info("Post-refine: {}", format_diag(compute_diag()));
-        }
-    } else {
-        // Without the refinement nothing derives from the assignment history.
+        // The stability and the lifespans are the only things derived from
+        // the assignment history (the largest per-molecule array alive at
+        // the end of the loop; nothing below reads it).
+        summary.stability = estimate_stability(
+            data.assignment_history, data.n_components_trace, disp_thresh);
+        lifespans = data.assignment_history.lifespans();
         data.assignment_history = decltype(data.assignment_history)();
+
+        // Prior bookkeeping of the new assignment, for the enforcement below
+        data.update_n_mols_per_segment();
+        maximize(data);
+    }
+
+    drop_unused_components(data, 1);  // keep any cell with >= 1 molecule (matches Julia)
+    // The history vote and the connectivity heuristic are not aware of
+    // the hard prior constraint; re-apply it to the final assignment.
+    enforce_prior_consistency(data);
+    maximize(data);
+
+    if (!lifespans.empty()) {
+        summary.cell_lifespan.resize(data.n_components(), -1);
+        for (int ci = 0; ci < data.n_components(); ++ci) {
+            const auto it = lifespans.find(data.components[ci].guid);
+            if (it != lifespans.end()) summary.cell_lifespan[ci] = it->second;
+        }
+    }
+
+    if (options.verbose) {
+        spdlog::info("Post-refine: {}", format_diag(compute_diag()));
     }
 
     // Close the interactive bar and log the stage summary (iterations, wall
@@ -1239,12 +1212,10 @@ BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options)
                                                          std::uint64_t);                 \
     template EstepStats expect_dirichlet_spatial<3, IDXT>(BmmData<3, IDXT>&, bool,        \
                                                          std::uint64_t);                 \
-    template void maximize<2, IDXT>(BmmData<2, IDXT>&, bool, bool);                       \
-    template void maximize<3, IDXT>(BmmData<3, IDXT>&, bool, bool);                       \
+    template void maximize<2, IDXT>(BmmData<2, IDXT>&);                                   \
+    template void maximize<3, IDXT>(BmmData<3, IDXT>&);                                   \
     template void drop_unused_components<2, IDXT>(BmmData<2, IDXT>&, int);                \
     template void drop_unused_components<3, IDXT>(BmmData<3, IDXT>&, int);                \
-    template void split_cells_by_connected_components<2, IDXT>(BmmData<2, IDXT>&);        \
-    template void split_cells_by_connected_components<3, IDXT>(BmmData<3, IDXT>&);        \
     template std::pair<std::vector<int>, std::vector<double>>                             \
     estimate_assignment_by_history<2, IDXT>(const BmmData<2, IDXT>&);                     \
     template std::pair<std::vector<int>, std::vector<double>>                             \

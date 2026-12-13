@@ -23,6 +23,7 @@
 #include <spdlog/sinks/base_sink.h>
 #include <spdlog/spdlog.h>
 
+#include "baysor/processing/distributions/categorical_smoothed.h"
 #include "baysor/processing/models/molecule_graph.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
@@ -42,6 +43,29 @@
         exception)
 
 namespace baysor_test {
+
+/// Explicit per-gene counts of `p` from a dense vector (one value per gene of
+/// the panel; values below 1e-10 are left out).
+inline void set_dense_counts(baysor::CategoricalSmoothed& p, const std::vector<float>& dense) {
+    p.gene_ids.clear();
+    p.counts.clear();
+    p.base_count = 0.0f;
+    p.sum_counts = 0.0;
+    for (int g = 0; g < static_cast<int>(dense.size()); ++g) {
+        if (dense[g] < 1e-10f) continue;
+        p.gene_ids.push_back(g);
+        p.counts.push_back(dense[g]);
+        p.sum_counts += static_cast<double>(dense[g]);
+    }
+    p.n_genes = static_cast<int>(p.gene_ids.size());
+}
+
+/// The counts of every gene of the panel.
+inline std::vector<float> dense_counts(const baysor::CategoricalSmoothed& p) {
+    std::vector<float> dense(static_cast<std::size_t>(p.size()));
+    for (int g = 0; g < p.size(); ++g) dense[static_cast<std::size_t>(g)] = p.count_for_gene(g);
+    return dense;
+}
 
 namespace fs = std::filesystem;
 

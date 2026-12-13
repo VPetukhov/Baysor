@@ -785,7 +785,7 @@ TEST(Cov3Data_Initialization, InitializeBmmData2DWithoutPriorAndDefaultConfidenc
         EXPECT_EQ(comp.guid, ci + 1);
         EXPECT_EQ(comp.n_samples, 1);
         EXPECT_EQ(comp.composition_params.size(), 2);
-        const auto counts = comp.composition_params.dense_counts();
+        const auto counts = baysor_test::dense_counts(comp.composition_params);
         ASSERT_EQ(counts.size(), 2u);
         for (float c : counts) EXPECT_FLOAT_EQ(c, 1.0f);
         ASSERT_TRUE(comp.shape_prior.has_value());
@@ -858,7 +858,7 @@ TEST(Cov3Data_Initialization, InitializeBmmData3DWithPriorSegmentationAndConfide
         EXPECT_TRUE(comp.position_params.sigma.isApprox(expected_cov, 1e-15));
         EXPECT_EQ(comp.composition_params.size(), 3);
         EXPECT_EQ(comp.guid > 0, true);
-        const auto counts = comp.composition_params.dense_counts();
+        const auto counts = baysor_test::dense_counts(comp.composition_params);
         ASSERT_EQ(counts.size(), 3u);
         for (float c : counts) EXPECT_FLOAT_EQ(c, 1.0f);
     }

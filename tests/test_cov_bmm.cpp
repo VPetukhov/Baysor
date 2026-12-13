@@ -96,7 +96,7 @@ BmmData<2> cov2_make_undersegmentation_data(bool with_prior_segmentation) {
     mu2 << 0.10, 0.0;
     const Eigen::Matrix2d sigma = Eigen::Matrix2d::Identity() * 0.04;
     CategoricalSmoothed comp_params(1, 1.0);
-    comp_params.set_dense_counts({1.0f});
+    baysor_test::set_dense_counts(comp_params, {1.0f});
     data.components.emplace_back(MvNormal<2>(mu1, sigma), comp_params, std::nullopt, 1);
     data.components.emplace_back(MvNormal<2>(mu2, sigma), comp_params, std::nullopt, 2);
 
@@ -160,7 +160,7 @@ BmmData<3> cov2_make_3d_data() {
     center_a << 0.0, 0.0, 0.0;
     center_b << 10.0, 0.0, 0.0;
     CategoricalSmoothed comp_params(2, 1.0);
-    comp_params.set_dense_counts({1.0f, 1.0f});
+    baysor_test::set_dense_counts(comp_params, {1.0f, 1.0f});
     data.components.emplace_back(MvNormal<3>(center_a, sigma), comp_params, prior, 1);
     data.components.emplace_back(MvNormal<3>(center_b, sigma), comp_params, prior, 2);
 
@@ -187,7 +187,7 @@ TEST(Cov2Bmm, MaximizeTracksClusterPerCellMode) {
     data.cluster_per_molecule = {1, 1, 1, 2, 2, 2, 1, 1};
     data.cluster_per_cell.clear();
 
-    baysor::maximize(data, /*freeze_composition=*/false, /*freeze_position=*/false);
+    baysor::maximize(data);
 
     // Mode of cluster_per_molecule per component: comp1 {1,1,1} -> 1,
     // comp2 {2,2,2} -> 2, comp3 {1,1} -> 1.
@@ -204,7 +204,7 @@ TEST(Cov2Bmm, NonFiniteNoiseDensityIsWarnedAndResetToZero) {
     auto nan_data = BmmData<2>{};
     nan_data.noise_position_density = std::numeric_limits<double>::infinity();
     nan_data.noise_density = 42.0;  // must be overwritten by the M-step
-    baysor::maximize(nan_data, /*freeze_composition=*/false, /*freeze_position=*/false);
+    baysor::maximize(nan_data);
     EXPECT_DOUBLE_EQ(nan_data.noise_density, 0.0);  // NaN was warned about and reset
     EXPECT_NE(sink->data().find("Unexpected noise density"), std::string::npos)
         << sink->data();
@@ -221,11 +221,11 @@ TEST(Cov2Bmm, NonFiniteNoiseDensityIsWarnedAndResetToZero) {
     inf_data.assignment = {1, 1};
     Eigen::Vector2d mu = Eigen::Vector2d::Zero();
     CategoricalSmoothed comp_params(2, 1.0);
-    comp_params.set_dense_counts({1.0f, 1.0f});
+    baysor_test::set_dense_counts(comp_params, {1.0f, 1.0f});
     inf_data.components.emplace_back(MvNormal<2>(mu, Eigen::Matrix2d::Identity()),
                                      comp_params, std::nullopt, 1);
 
-    baysor::maximize(inf_data, /*freeze_composition=*/false, /*freeze_position=*/false);
+    baysor::maximize(inf_data);
     EXPECT_DOUBLE_EQ(inf_data.noise_density, 0.0);
     EXPECT_NE(sink->data().find("Unexpected noise density"), std::string::npos)
         << sink->data();
@@ -356,16 +356,14 @@ TEST(Cov2Bmm, VerboseLoopWithHistoryAndRefineKeepsStableComponents) {
     }
 }
 
-TEST(Cov2Bmm, VerboseLoopWithDropOneOmitsRedundantDiagnosticColumns) {
+TEST(Cov2Bmm, VerboseLoopOmitsTheDisplayColumnAtTheDropThreshold) {
     baysor_test::GlobalRngGuard rng_guard;  // bmm() advances the global RNG
     auto sink = std::make_shared<baysor_test::CapturingSink>();
     baysor_test::LoggerGuard logger(sink);
     auto data = cov2_make_disconnected_data();
 
     baysor::BmmOptions opts;
-    opts.min_molecules_drop = 1;
     opts.n_iters = 1;
-    opts.refine = false;
     baysor::bmm(data, opts);  // min_molecules_display = 0: equals drop threshold
 
     EXPECT_EQ(data.n_components(), 3);
@@ -373,13 +371,13 @@ TEST(Cov2Bmm, VerboseLoopWithDropOneOmitsRedundantDiagnosticColumns) {
     EXPECT_EQ(data.n_components_trace.size(), 2u);  // initial + 1 iteration
 
     // Verbose diagnostics were captured: the per-iteration line must exist
-    // with its base columns, while the >=drop / >=disp columns are omitted
-    // because both thresholds coincide (min_molecules_drop == disp_thresh == 1).
+    // with its base columns and the >=2 column, while the >=disp column is
+    // omitted because both thresholds coincide (disp_thresh == 2).
     const std::string log = sink->data();
     EXPECT_NE(log.find("Iter"), std::string::npos) << log;
     EXPECT_NE(log.find("noise="), std::string::npos) << log;
     EXPECT_NE(log.find("total="), std::string::npos) << log;
-    EXPECT_EQ(log.find("_segs="), std::string::npos) << log;
+    EXPECT_NE(log.find(">=2_segs="), std::string::npos) << log;
     EXPECT_EQ(log.find("_cells="), std::string::npos) << log;
 }
 
