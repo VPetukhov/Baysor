@@ -3861,7 +3861,6 @@ struct OutChunk {
     /// The gene side file `chunk-<id>.gene`, flushed with the records.
     std::ofstream gene_file;
     std::vector<std::int32_t> gene_buffer;
-    std::int64_t buffered = 0;
     std::int64_t n_rows = 0;
     std::int64_t n_core = 0;
 };
@@ -4186,17 +4185,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         o.buffer.clear();
     };
     auto flush_all = [&]() {
-        for (int k = 1; k <= n_chunks; ++k) {
-            OutChunk& o = out[static_cast<std::size_t>(k)];
-            if (o.buffer.empty()) continue;
-            o.file.write(o.buffer.data(), static_cast<std::streamsize>(o.buffer.size()));
-            o.gene_file.write(reinterpret_cast<const char*>(o.gene_buffer.data()),
-                              static_cast<std::streamsize>(o.gene_buffer.size() *
-                                                           sizeof(std::int32_t)));
-            o.gene_buffer.clear();
-            o.buffer.clear();
-        }
-        buffered_bytes = 0;
+        for (int k = 1; k <= n_chunks; ++k) flush(k);
     };
 
     const int max_component = static_cast<int>(kept_z.size()) - 1;
@@ -4271,10 +4260,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         unique_molecules++;
         auto write_row = [&](int chunk_id, bool halo) {
             OutChunk& o = out[static_cast<std::size_t>(chunk_id)];
-            if (o.buffered >= buffer_rows || buffered_bytes >= total_limit) {
-                if (buffered_bytes >= total_limit) flush_all();
-                else flush(chunk_id);
-            }
+            if (buffered_bytes >= total_limit) flush_all();
             const std::size_t before = o.buffer.size();
             append_value(o.buffer, row.x);
             append_value(o.buffer, row.y);
@@ -4290,7 +4276,6 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
             }
             if (meta.flags & kChunkHasConfidence) append_value(o.buffer, row.confidence);
             if (meta.flags & kChunkHasCluster) append_value(o.buffer, row.cluster);
-            o.buffered++;
             if (!halo) o.n_core++;
             o.n_rows++;
             buffered_bytes += static_cast<std::int64_t>(o.buffer.size() - before);
