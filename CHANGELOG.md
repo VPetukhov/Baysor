@@ -98,6 +98,11 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Changed
 
+- **The checkpoint payload and the chunked run's summary files changed format**
+  while unreleased (checkpoint format 8, chunk summary format 3): a run resumes
+  only a checkpoint of the build that wrote it and a chunked run finalises only
+  its own scratch files; both are refused with a clear message. No released
+  version wrote either format.
 - **Default iterations: `--iters auto`** replaces the fixed 500. It stops after
   a plateau and a final 50-iteration vote, capped at 500; `--iters auto:N` sets
   another cap and `--iters N` still runs exactly N iterations. Validation found

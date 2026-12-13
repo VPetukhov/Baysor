@@ -86,10 +86,11 @@ ileum); it is absent with `--no-expected-counts`.
 
 Resume with the same Baysor version and the original input and result-affecting
 settings. Baysor refuses a checkpoint written by a different Baysor version or
-with another checkpoint format version (both older and newer ones). If
-possible, use the Baysor build that wrote the checkpoint; otherwise run
-without `--resume` to start again from the beginning (this replaces the
-checkpoint).
+with another checkpoint format version (both older and newer ones). The header
+records that format version, and it changes with the payload also between
+unreleased builds, so a checkpoint written by the build that started the run is
+the only one that resumes. If the build changed, run without `--resume` to start
+again from the beginning (this replaces the checkpoint).
 
 Rerun the same command with `--resume`. Baysor checks that the checkpoint
 belongs to this run:
