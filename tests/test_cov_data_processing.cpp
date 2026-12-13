@@ -1011,31 +1011,6 @@ TEST(Cov3Data_Boundary, AdmixtureSkipGuardKeepsConvexPentagonBorder) {
     EXPECT_NEAR(baysor::polygon_area(polys_with.at("1")), 20.0, 1e-9);
 }
 
-TEST(Cov3Data_Boundary, GridWithAbsentLabelAndSinglePointLabels) {
-    // Label 2 never appears in the grid (borders[1] stays empty -> the
-    // <2-points branch), labels 1 and 3 each produce a single border point
-    // -> also the <2-points branch.
-    Eigen::Matrix<uint32_t, Eigen::Dynamic, Eigen::Dynamic> grid(2, 2);
-    grid << 1u, 3u,
-            0u, 0u;
-
-    auto polys = baysor::boundary_polygons_from_grid(grid);
-    ASSERT_EQ(polys.size(), 3u);
-    for (const auto& p : polys) {
-        EXPECT_EQ(p.cols(), 0);
-    }
-
-    // Two adjacent pixels of one label: each contributes exactly one border
-    // point, so there are 2 border points but only 2 distinct (duplicate)
-    // locations -> no Delaunay faces -> empty polygon entry.
-    Eigen::Matrix<uint32_t, Eigen::Dynamic, Eigen::Dynamic> row(2, 2);
-    row << 1u, 1u,
-           0u, 0u;
-    auto polys_row = baysor::boundary_polygons_from_grid(row);
-    ASSERT_EQ(polys_row.size(), 1u);
-    EXPECT_EQ(polys_row[0].cols(), 0);
-}
-
 TEST(Cov3Data_Boundary, AutoBinnedZStackProducesTenLayers) {
     auto run = [](int n_mols) {
         Eigen::MatrixXd pos(3, n_mols);

@@ -1852,20 +1852,6 @@ TEST(BoundaryEstimation, BoundaryPolygonsAutoStableAcrossThreadCounts) {
     }
 }
 
-TEST(BoundaryEstimation, BoundaryPolygonsFromGridKeepsTouchingLabelsSeparate) {
-    Eigen::Matrix<uint32_t, Eigen::Dynamic, Eigen::Dynamic> grid(3, 4);
-    grid <<
-        1, 1, 2, 2,
-        1, 1, 2, 2,
-        0, 0, 0, 0;
-
-    auto polys = baysor::boundary_polygons_from_grid(grid);
-
-    ASSERT_GE(polys.size(), 2u);
-    EXPECT_GT(polys[0].cols(), 0);
-    EXPECT_GT(polys[1].cols(), 0);
-}
-
 TEST(Output, SavePolygonsGeoJsonKeepsTriangleFeature) {
     baysor::PolygonCollection polygons;
     Eigen::MatrixXd tri(2, 3);

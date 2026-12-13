@@ -60,12 +60,6 @@ PolygonCollection boundary_polygons(
     PolygonStyle style = PolygonStyle::Smooth
 );
 
-/// Estimate polygons from a grid-based segmentation mask
-std::vector<Eigen::MatrixXd> boundary_polygons_from_grid(
-    const Eigen::Matrix<uint32_t, Eigen::Dynamic, Eigen::Dynamic>& grid_labels,
-    int grid_step = 1
-);
-
 /// Auto boundary estimation with optional per-z-slice polygons for 3D data.
 /// When the data has more distinct z values than `max_z_slices`, the z-stack
 /// is binned into `max_z_slices` layers (`max_z_slices` must be >= 1).

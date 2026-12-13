@@ -205,34 +205,6 @@ std::vector<Triangle> extract_triangle_verts(CgalDelaunay& dt) {
     return triangles;
 }
 
-std::vector<Edge> extract_border_edges(const std::vector<Triangle>& triangles) {
-    std::unordered_map<std::uint64_t, int> edge_counts;
-    edge_counts.reserve(triangles.size() * 6 + 1);
-
-    std::vector<Edge> tri_edges;
-    tri_edges.reserve(triangles.size() * 3);
-    for (const auto& tri : triangles) {
-        const Edge e1 = canonical_edge(tri[0], tri[1]);
-        const Edge e2 = canonical_edge(tri[1], tri[2]);
-        const Edge e3 = canonical_edge(tri[2], tri[0]);
-        tri_edges.push_back(e1);
-        tri_edges.push_back(e2);
-        tri_edges.push_back(e3);
-        edge_counts[edge_key(e1.first, e1.second)]++;
-        edge_counts[edge_key(e2.first, e2.second)]++;
-        edge_counts[edge_key(e3.first, e3.second)]++;
-    }
-
-    std::vector<Edge> border_edges;
-    border_edges.reserve(tri_edges.size());
-    for (const auto& e : tri_edges) {
-        if (edge_counts[edge_key(e.first, e.second)] == 1) {
-            border_edges.push_back(e);
-        }
-    }
-    return border_edges;
-}
-
 } // namespace
 
 namespace internal {
@@ -525,37 +497,6 @@ PolygonCollection build_polygons_for_cells(
     }
 
     return polygons;
-}
-
-std::vector<std::vector<Eigen::Vector2d>> grid_borders_per_label(
-    const Eigen::Matrix<uint32_t, Eigen::Dynamic, Eigen::Dynamic>& grid_labels
-) {
-    const int n_labels = static_cast<int>(grid_labels.maxCoeff());
-    std::vector<std::vector<Eigen::Vector2d>> borders(n_labels);
-    const int n_rows = static_cast<int>(grid_labels.rows());
-    const int n_cols = static_cast<int>(grid_labels.cols());
-
-    static const int dr[4] = {-1, 0, 1, 0};
-    static const int dc[4] = {0, 1, 0, -1};
-
-    for (int row = 0; row < n_rows; ++row) {
-        for (int col = 0; col < n_cols; ++col) {
-            const uint32_t label = grid_labels(row, col);
-            if (label == 0) continue;
-
-            for (int k = 0; k < 4; ++k) {
-                const int nr = row + dr[k];
-                const int nc = col + dc[k];
-                if (nr < 0 || nc < 0 || nr >= n_rows || nc >= n_cols ||
-                    grid_labels(nr, nc) != label) {
-                    borders[label - 1].push_back(Eigen::Vector2d(col + 1.0, row + 1.0));
-                    break;
-                }
-            }
-        }
-    }
-
-    return borders;
 }
 
 // ---------------------------------------------------------------------------
@@ -1898,48 +1839,6 @@ PolygonCollection boundary_polygons(
     return build_partition_polygons(pos_data, cell_labels, cell_names, offset_rel,
                                     /*filter_labels=*/style != PolygonStyle::Strict,
                                     /*compact=*/style == PolygonStyle::Compact);
-}
-
-std::vector<Eigen::MatrixXd> boundary_polygons_from_grid(
-    const Eigen::Matrix<uint32_t, Eigen::Dynamic, Eigen::Dynamic>& grid_labels,
-    int grid_step
-) {
-    const auto borders = grid_borders_per_label(grid_labels);
-    std::vector<Eigen::MatrixXd> polys;
-    polys.reserve(borders.size());
-
-    for (const auto& border_pts : borders) {
-        if (border_pts.size() < 2) {
-            polys.emplace_back();
-            continue;
-        }
-
-        Eigen::MatrixXd coords(2, static_cast<int>(border_pts.size()));
-        std::vector<CgalPointWithInfo> pts;
-        pts.reserve(border_pts.size());
-        for (int i = 0; i < static_cast<int>(border_pts.size()); ++i) {
-            coords.col(i) = border_pts[i];
-            pts.push_back({CgalPoint(border_pts[i](0), border_pts[i](1)), i});
-        }
-
-        CgalDelaunay dt;
-        dt.insert(pts.begin(), pts.end());
-        auto triangles = extract_triangle_verts(dt);
-        auto border_edges = extract_border_edges(triangles);
-        auto poly_ids = internal::border_edges_to_poly(border_edges);
-        if (poly_ids.empty()) {
-            polys.emplace_back();
-            continue;
-        }
-
-        Eigen::MatrixXd poly(2, static_cast<int>(poly_ids.size()));
-        for (int i = 0; i < static_cast<int>(poly_ids.size()); ++i) {
-            poly.col(i) = coords.col(poly_ids[i]) * static_cast<double>(grid_step);
-        }
-        polys.push_back(std::move(poly));
-    }
-
-    return polys;
 }
 
 template<class IdxT>
