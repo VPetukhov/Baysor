@@ -102,12 +102,12 @@ std::string gene_manifold_figure(const Context& c) {
     }
 
     if (need_assignment_fallback && c.has_clusters && c.in.molecule_clusters &&
-        static_cast<int>(c.in.molecule_clusters->size()) == c.d.n_molecules()) {
+        static_cast<std::int64_t>(c.in.molecule_clusters->size()) == c.d.n_molecules()) {
         const int K = std::max(1, n_clusters);
         const int G = std::max(1, n_genes);
         std::vector<int> counts(static_cast<size_t>(G) * static_cast<size_t>(K + 1), 0);
         std::vector<int> cluster_total(static_cast<size_t>(K + 1), 0);
-        for (int i = 0; i < c.d.n_molecules(); ++i) {
+        for (std::int64_t i = 0; i < c.d.n_molecules(); ++i) {
             const int g = c.d.gene[static_cast<size_t>(i)] - 1;
             const int k = (*c.in.molecule_clusters)[static_cast<size_t>(i)];
             if (g < 0 || g >= G || k <= 0 || k > K) continue;
