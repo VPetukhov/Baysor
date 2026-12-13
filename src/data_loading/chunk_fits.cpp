@@ -2242,16 +2242,27 @@ MrfChunkGraph load_mrf_graph(const std::string& dir, const ChunkPhase1Info& info
 
 /// Add the core molecules' confidence-weighted probabilities to the profile
 /// sums, in molecule order (the order of the monolith's gene-wise M-step).
+/// Workers own disjoint genes (`gene % threads == worker`), so every
+/// (cluster, gene) sum sees its molecules in the same order at any thread
+/// count and the result is bitwise the monolith's.
 void accumulate_profile_sums(const MrfInput& input, const std::vector<std::uint8_t>* core,
                              const float* probs, int n_clusters, Eigen::MatrixXd* sums) {
-    for (std::int64_t i = 0; i < input.n_rows; ++i) {
-        if (core != nullptr && !(*core)[static_cast<std::size_t>(i)]) continue;
-        const int g0 = input.genes[static_cast<std::size_t>(i)] - 1;
-        if (g0 < 0) continue;
-        const double conf = input.confidence[static_cast<std::size_t>(i)];
-        for (int k = 0; k < n_clusters; ++k)
-            (*sums)(k, g0) += conf * probs[static_cast<std::size_t>(i) * n_clusters + k];
+    const int n_threads = std::max(1, thread_pool_size());
+    auto add_rows = [&](int worker) {
+        for (std::int64_t i = 0; i < input.n_rows; ++i) {
+            if (core != nullptr && !(*core)[static_cast<std::size_t>(i)]) continue;
+            const int g0 = input.genes[static_cast<std::size_t>(i)] - 1;
+            if (g0 < 0 || g0 % n_threads != worker) continue;
+            const double conf = input.confidence[static_cast<std::size_t>(i)];
+            for (int k = 0; k < n_clusters; ++k)
+                (*sums)(k, g0) += conf * probs[static_cast<std::size_t>(i) * n_clusters + k];
+        }
+    };
+    if (n_threads == 1) {
+        add_rows(0);
+        return;
     }
+    parallel_for_static(0, n_threads, add_rows);
 }
 
 void write_chunk_labels(const std::string& dir, int chunk_id, std::int64_t n_rows,
