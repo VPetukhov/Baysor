@@ -1794,11 +1794,11 @@ void write_noise_fit_cache_header(std::ofstream& out, const NoiseFitCacheHeader&
 }
 
 /// The bytes a chunk's `.nzg` cache takes in memory when the fit keeps it
-/// resident: the distances, the core and prior flags, the prior floor and the
-/// graph image.
+/// resident: the distances, the core flags, the prior floor and the graph
+/// image.
 std::int64_t noise_fit_cache_resident_bytes(const NoiseFitCacheHeader& h, bool has_prior) {
     std::int64_t bytes = h.n_rows * static_cast<std::int64_t>(sizeof(double)) + h.n_rows;
-    if (has_prior) bytes += h.n_rows * (1 + static_cast<std::int64_t>(sizeof(double)));
+    if (has_prior) bytes += h.n_rows * static_cast<std::int64_t>(sizeof(double));
     return bytes + h.image_bytes;
 }
 
@@ -2080,13 +2080,11 @@ NoiseFitCacheHeader read_noise_fit_cache_into(const std::string& dir, int chunk_
         const std::int64_t bytes = (rows + 7) / 8;
         std::vector<std::uint8_t> bitmap(static_cast<std::size_t>(bytes), 0);
         read_section(header.prior_offset, bitmap.size(), bitmap.data());
-        out->prior_mask.resize(rows);
         out->min_confidence.resize(rows);
         const double floor = header.prior_floor;
         for (std::size_t i = 0; i < rows; ++i) {
             const std::uint8_t bit =
                 static_cast<std::uint8_t>((bitmap[i >> 3] >> (i & 7)) & 1u);
-            out->prior_mask[i] = bit;
             out->min_confidence[i] = bit ? floor : 0.0;
         }
     }
@@ -2095,12 +2093,17 @@ NoiseFitCacheHeader read_noise_fit_cache_into(const std::string& dir, int chunk_
 }
 
 /// Read `chunk-<id>.nzg` and check it against the fit (the resident mode).
+/// The resident copy keeps the distances, the flags, the prior floor and the
+/// graph image; the distance dictionary's indices were only the read's way to
+/// get there and are released, so they do not sit in memory outside the
+/// residency budget.
 NoiseFitCache read_noise_fit_cache(const std::string& dir, int chunk_id, std::int64_t n_rows,
                                    double min_edge_length, bool has_prior,
                                    double prior_confidence) {
     NoiseFitCache out;
     out.header = read_noise_fit_cache_into(dir, chunk_id, n_rows, min_edge_length, has_prior,
                                            prior_confidence, &out.buffers);
+    std::vector<std::uint8_t>().swap(out.buffers.distance_indices);
     return out;
 }
 

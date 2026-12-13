@@ -189,7 +189,8 @@ struct StoreFixture {
 /// larger than the piece makes every halo cover the whole piece.
 StoreFixture build_store(const TempDir& dir, int n_side, double step, bool single_chunk,
                          double halo_um, std::int64_t budget, int min_molecules_per_gene = 1,
-                         int n_gene_names = 7, double quantum = 0.0, int n_isolated = 0) {
+                         int n_gene_names = 7, double quantum = 0.0, int n_isolated = 0,
+                         bool with_prior = true) {
     StoreFixture fixture;
     fixture.csv = write_tissue(dir, n_side, step, 1.2, 12, 7u, n_gene_names, quantum, n_isolated);
     fixture.budget = budget;
@@ -198,9 +199,11 @@ StoreFixture build_store(const TempDir& dir, int n_side, double step, bool singl
     mol.record_input_rows = true;
     mol.min_molecules_per_gene = min_molecules_per_gene;
     PriorInputOptions prior;
-    prior.type = PriorInputType::Column;
-    prior.column_name = "prior";
-    prior.min_molecules_per_segment = 3;
+    if (with_prior) {
+        prior.type = PriorInputType::Column;
+        prior.column_name = "prior";
+        prior.min_molecules_per_segment = 3;
+    }
     DatasetSummary summary;
     FineGrid fine;
     DensityGrid g16;
@@ -2762,4 +2765,46 @@ TEST(ChunkFits, TheNoiseFillRuleFillsTheBudgetAndKeepsTheResults) {
     EXPECT_EQ(files.noise_resident_bytes, 0);
     EXPECT_EQ(files.noise_em_budget_bytes, 0);
     EXPECT_EQ(files.noise_bytes_per_iteration, stream_total + 2 * probs_file_total);
+}
+
+// The resident `.nzg` cache holds the distances, the core flags, the prior
+// floor and the graph image; a prior costs one double per row (the confidence
+// floor) and no second per-row mask: the reader builds the floor from the
+// file's bitmap and the mask itself is not kept.
+TEST(ChunkFits, TheResidentNoiseCacheCountsThePriorFloorButNotAMask) {
+    TempDir plain_dir("noise_cache_plain");
+    TempDir prior_dir("noise_cache_prior");
+    const StoreFixture plain = build_store(plain_dir, 3, 60.0, /*single_chunk=*/false,
+                                           /*halo_um=*/40.0, /*budget=*/300, 1, 7, 0.0, 0,
+                                           /*with_prior=*/false);
+    const StoreFixture prior = build_store(prior_dir, 3, 60.0, /*single_chunk=*/false,
+                                           /*halo_um=*/40.0, /*budget=*/300, 1, 7, 0.0, 0,
+                                           /*with_prior=*/true);
+    const ChunkStore plain_store(plain.store);
+    const ChunkStore prior_store(prior.store);
+    ASSERT_FALSE((plain_store.meta().flags & kChunkHasPrior) != 0);
+    ASSERT_TRUE((prior_store.meta().flags & kChunkHasPrior) != 0);
+    ASSERT_GT(plain_store.meta().chunks.size(), 1u);
+    ASSERT_EQ(plain_store.meta().chunks.size(), prior_store.meta().chunks.size());
+    ChunkFitOptions opts = fit_options(10, /*shared=*/true);
+    opts.probabilities_in_memory = 1;
+    const ChunkComponentFit plain_fit = fit_chunk_component(plain.store, 1, opts);
+    const ChunkComponentFit prior_fit = fit_chunk_component(prior.store, 1, opts);
+    ASSERT_EQ(plain_fit.chunks.size(), prior_fit.chunks.size());
+    for (const auto& chunk : plain_fit.chunks) {
+        const std::int64_t rows = chunk.rows;
+        const auto prior_chunk = std::find_if(
+            prior_fit.chunks.begin(), prior_fit.chunks.end(),
+            [&](const ChunkFitChunk& c) { return c.chunk_id == chunk.chunk_id; });
+        ASSERT_NE(prior_chunk, prior_fit.chunks.end()) << chunk.chunk_id;
+        // The prior does not change the plan: the chunk's rows are the same.
+        ASSERT_EQ(prior_chunk->rows, rows) << chunk.chunk_id;
+        const ChunkEmDataBytes without_prior = noise_fit_data_bytes(plain.store, chunk.chunk_id);
+        const ChunkEmDataBytes with_prior = noise_fit_data_bytes(prior.store, chunk.chunk_id);
+        ASSERT_GT(without_prior.resident_bytes, 0) << chunk.chunk_id;
+        // The same graph image in both; the prior adds its floor only.
+        EXPECT_EQ(with_prior.resident_bytes - without_prior.resident_bytes,
+                  rows * static_cast<std::int64_t>(sizeof(double)))
+            << "chunk " << chunk.chunk_id;
+    }
 }

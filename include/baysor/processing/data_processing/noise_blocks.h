@@ -56,7 +56,6 @@ namespace baysor {
 struct NoiseLoadBuffers {
     std::vector<double> distances;
     std::vector<std::uint8_t> core;
-    std::vector<std::uint8_t> prior_mask;
     /// prior_confidence^2 where the molecule has a prior segment, 0 elsewhere.
     std::vector<double> min_confidence;
     GraphImageArrays graph;
