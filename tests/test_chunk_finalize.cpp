@@ -218,7 +218,7 @@ TEST(ChunkCli, SeveralChunksWriteOneSetOfOutputsAndResume) {
         EXPECT_TRUE(names.insert(fields[0]).second) << fields[0];
         const auto n = static_cast<std::int64_t>(std::stod(fields[n_at]));
         counted += n;
-        if (n == 0) continue;
+        EXPECT_GT(n, 0) << fields[0] << " has no molecule";  // CHUNKOUT-2
         const auto it = cell_rows.find(fields[0]);
         EXPECT_TRUE(it != cell_rows.end()) << fields[0] << " has " << n << " molecules in the stats";
         if (it != cell_rows.end()) EXPECT_EQ(it->second, n) << fields[0];

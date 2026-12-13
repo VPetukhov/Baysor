@@ -354,7 +354,8 @@ nlohmann::json stitch_record_json(const ChunkStitchResult& r) {
                          {"translated_molecules", d.translated_molecules},
                          {"orphaned_molecules", d.orphaned_molecules},
                          {"rescued_molecules", d.rescued_molecules},
-                         {"far_molecules", d.far_molecules}}},
+                         {"far_molecules", d.far_molecules},
+                         {"empty_cells", d.empty_cells}}},
     };
 }
 
@@ -393,6 +394,7 @@ ChunkStitchResult result_from_json(int component, const nlohmann::json& j) {
         r.diag.orphaned_molecules = d.value("orphaned_molecules", std::int64_t{0});
         r.diag.rescued_molecules = d.value("rescued_molecules", std::int64_t{0});
         r.diag.far_molecules = d.value("far_molecules", std::int64_t{0});
+        r.diag.empty_cells = d.value("empty_cells", std::int64_t{0});
     }
     return r;
 }
@@ -405,6 +407,7 @@ ChunkStitchResult result_from_json(int component, const nlohmann::json& j) {
 
 StitchLabeling stitch_labeling(
     const std::vector<StitchVersion>& versions,
+    int n_chunks,
     const std::function<void(const std::function<void(const StitchMolecule&)>&)>& visit,
     const std::function<int(double, double)>& chunk_of,
     const StitchRules& rules
@@ -421,11 +424,11 @@ StitchLabeling stitch_labeling(
 
     // Version index -> chunk, local cell, home and size. The index is
     // chunk-major (chunk order, then local order).
-    int n_chunks = 0;
-    for (const auto& v : versions) n_chunks = std::max(n_chunks, v.chunk + 1);
     std::vector<int> chunk_cells(static_cast<std::size_t>(n_chunks), 0);
     for (const auto& v : versions) {
-        if (v.chunk < 0) throw std::runtime_error("chunk stitch: a version without a chunk");
+        if (v.chunk < 0 || v.chunk >= n_chunks) {
+            throw std::runtime_error("chunk stitch: a version without a chunk");
+        }
         if (v.cell <= 0) throw std::runtime_error("chunk stitch: a version without a cell");
         chunk_cells[static_cast<std::size_t>(v.chunk)] =
             std::max(chunk_cells[static_cast<std::size_t>(v.chunk)], v.cell);
@@ -445,6 +448,7 @@ StitchLabeling stitch_labeling(
     std::vector<double> cx(static_cast<std::size_t>(total), 0.0);
     std::vector<double> cy(static_cast<std::size_t>(total), 0.0);
     std::vector<std::uint8_t> present(static_cast<std::size_t>(total), 0);
+    std::vector<std::uint8_t> has_core(static_cast<std::size_t>(total), 0);
     for (const auto& v : versions) {
         const std::int64_t idx =
             version_offsets[static_cast<std::size_t>(v.chunk)] + (v.cell - 1);
@@ -454,12 +458,12 @@ StitchLabeling stitch_labeling(
         cx[static_cast<std::size_t>(idx)] = v.x;
         cy[static_cast<std::size_t>(idx)] = v.y;
         present[static_cast<std::size_t>(idx)] = 1;
-        home[static_cast<std::size_t>(idx)] = chunk_of(v.x, v.y);
-        if (home[static_cast<std::size_t>(idx)] < 0 ||
-            home[static_cast<std::size_t>(idx)] >= n_chunks) {
-            throw std::runtime_error(
-                "chunk stitch: the centroid of a cell is outside the chunk plan");
-        }
+        has_core[static_cast<std::size_t>(idx)] = v.core > 0 ? 1 : 0;
+        // A centroid in no chunk of the piece (a hole in the tissue, a bin of another piece)
+        // has no home: the version is kept by the run that produced it.
+        const int home_chunk = chunk_of(v.x, v.y);
+        home[static_cast<std::size_t>(idx)] =
+            home_chunk >= 0 && home_chunk < n_chunks ? home_chunk : v.chunk;
     }
     for (std::int64_t i = 0; i < total; ++i) {
         if (!present[static_cast<std::size_t>(i)]) {
@@ -674,21 +678,57 @@ StitchLabeling stitch_labeling(
     out.diag.groups = n_groups;
 
     // Ids: chunk order, then local order (the version index is chunk-major).
-    out.global_size.clear();
-    out.global_chunk.clear();
-    std::int32_t next_id = 0;
-    for (std::int64_t i = 0; i < total; ++i) {
-        if (!keep[static_cast<std::size_t>(i)]) continue;
-        out.version_global[static_cast<std::size_t>(i)] = ++next_id;
-        out.global_size.push_back(size[static_cast<std::size_t>(i)]);
-        out.global_chunk.push_back(chunk_of_version[static_cast<std::size_t>(i)]);
+    const auto number_kept_versions = [&]() {
+        out.global_size.clear();
+        out.global_chunk.clear();
+        std::int32_t next_id = 0;
+        for (std::int64_t i = 0; i < total; ++i) {
+            out.version_global[static_cast<std::size_t>(i)] = 0;
+            if (!keep[static_cast<std::size_t>(i)]) continue;
+            out.version_global[static_cast<std::size_t>(i)] = ++next_id;
+            out.global_size.push_back(size[static_cast<std::size_t>(i)]);
+            out.global_chunk.push_back(chunk_of_version[static_cast<std::size_t>(i)]);
+        }
+        out.n_cells = next_id;
+        out.diag.kept_cells = next_id;
+        for (std::int64_t i = 0; i < total; ++i) {
+            const std::int32_t rep = out.version_rep[static_cast<std::size_t>(i)];
+            out.version_final[static_cast<std::size_t>(i)] =
+                rep >= 0 ? out.version_global[static_cast<std::size_t>(rep)] : 0;
+        }
+    };
+    number_kept_versions();
+
+    // A kept version that ends with no molecule its keeper's run processed
+    // gets no number: the cell tables would hold a row without molecules. A
+    // version with a core molecule of its own chunk always has one; for the
+    // others the molecules are counted by the labels just given.
+    bool maybe_empty = false;
+    for (std::int64_t i = 0; i < total && !maybe_empty; ++i) {
+        maybe_empty = keep[static_cast<std::size_t>(i)] && !has_core[static_cast<std::size_t>(i)];
     }
-    out.n_cells = next_id;
-    out.diag.kept_cells = next_id;
-    for (std::int64_t i = 0; i < total; ++i) {
-        const std::int32_t rep = out.version_rep[static_cast<std::size_t>(i)];
-        out.version_final[static_cast<std::size_t>(i)] =
-            rep >= 0 ? out.version_global[static_cast<std::size_t>(rep)] : 0;
+    if (maybe_empty) {
+        std::vector<std::int64_t> seen(static_cast<std::size_t>(out.n_cells), 0);
+        visit([&](const StitchMolecule& m) {
+            const std::int32_t label = stitch_molecule_label(out, m);
+            if (label <= 0) return;
+            const int keeper = out.global_chunk[static_cast<std::size_t>(label - 1)];
+            for (const auto& member : m.members) {
+                if (member.first == keeper) {
+                    ++seen[static_cast<std::size_t>(label - 1)];
+                    return;
+                }
+            }
+        });
+        std::int64_t dropped = 0;
+        for (std::int64_t i = 0; i < total; ++i) {
+            if (!keep[static_cast<std::size_t>(i)] || has_core[static_cast<std::size_t>(i)]) continue;
+            if (seen[static_cast<std::size_t>(out.version_global[static_cast<std::size_t>(i)] - 1)] > 0) continue;
+            keep[static_cast<std::size_t>(i)] = 0;
+            ++dropped;
+        }
+        if (dropped > 0) number_kept_versions();
+        out.diag.empty_cells = dropped;
     }
     return out;
 }
@@ -867,6 +907,7 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int component,
             v.x = cell.x;
             v.y = cell.y;
             v.size = cell.n_transcripts;
+            v.core = cell.n_core;
             versions.push_back(v);
         }
     }
@@ -880,11 +921,8 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int component,
     const ChunkMap& map = meta.map;
     const auto chunk_of = [&map, &dense_of_chunk](double x, double y) {
         const int id = map.chunk_of(x, y);
-        if (id <= 0 || static_cast<std::size_t>(id) >= dense_of_chunk.size() ||
-            dense_of_chunk[static_cast<std::size_t>(id)] < 0) {
-            throw std::runtime_error("chunk stitch: a cell centroid is outside the piece's chunks");
-        }
-        return dense_of_chunk[static_cast<std::size_t>(id)];
+        if (id <= 0 || static_cast<std::size_t>(id) >= dense_of_chunk.size()) return -1;
+        return dense_of_chunk[static_cast<std::size_t>(id)];  // -1: a bin of another piece
     };
 
     // The fingerprint of the inputs and the options.
@@ -954,14 +992,14 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int component,
     const auto t_read = std::chrono::steady_clock::now();
     StitchLabeling labeling;
     {
-        ChunkRowMerger merger(dir, chunk_ids);
         MoleculeGroup group;
         StitchMolecule m;
         m.members.reserve(kMaxMembers);
         const auto t_match = std::chrono::steady_clock::now();
         labeling = stitch_labeling(
-            versions,
+            versions, static_cast<int>(chunks.size()),
             [&](const std::function<void(const StitchMolecule&)>& fn) {
+                ChunkRowMerger merger(dir, chunk_ids);
                 while (merger.next(&group)) {
                     m.key = group.key;
                     m.owner = group.owner;
@@ -978,6 +1016,10 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int component,
     }
     result.n_cells = labeling.n_cells;
     result.diag = labeling.diag;
+    if (options.verbose && labeling.diag.empty_cells > 0) {
+        spdlog::info("Chunks of piece {}: {} kept cell(s) hold no molecule of their chunk after the "
+                     "stitch and get no number.", component, labeling.diag.empty_cells);
+    }
     result.read_seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t_read).count() -
         result.match_seconds;

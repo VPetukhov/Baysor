@@ -97,7 +97,7 @@ StitchLabeling run_stitch(const Problem& p,
     const auto visit = [&p](const std::function<void(const StitchMolecule&)>& fn) {
         for (std::size_t i = 0; i < p.members.size(); ++i) fn(molecule_of(p, i));
     };
-    return stitch_labeling(versions, visit, chunk_of, rules);
+    return stitch_labeling(versions, p.n_chunks, visit, chunk_of, rules);
 }
 
 /// The final label of every molecule (which the store's `.fin` holds).
@@ -508,6 +508,94 @@ TEST(ChunkStitch, AnUnmatchedVersionWhoseHomeIsItsOwnChunkIsKept) {
 // bucket list and runs the per-group work in parallel. The result must not
 // depend on the thread count, and every version must end in its group's
 // representative.
+// CHUNKOUT-2: a kept version none of whose molecules ends in it (here all its rows are halo
+// rows that their own chunk called noise) gets no number, and the numbers stay consecutive.
+TEST(ChunkStitch, AKeptVersionWithoutMoleculesGetsNoNumber) {
+    Problem p;
+    p.n_chunks = 2;
+    p.cells_per_chunk = {2, 1};
+    p.centroids[{0, 1}] = {10.0, 20.0};  // the empty one
+    p.centroids[{0, 2}] = {20.0, 20.0};
+    p.centroids[{1, 1}] = {60.0, 20.0};
+    for (int i = 0; i < 5; ++i) add_molecule(p, 1, {{0, 1}, {1, 0}});
+    for (int i = 0; i < 10; ++i) add_molecule(p, 0, {{0, 2}});
+    for (int i = 0; i < 10; ++i) add_molecule(p, 1, {{1, 1}});
+    const StitchLabeling l = run_stitch(p, chunk_of_x);
+    EXPECT_EQ(l.n_cells, 2);
+    EXPECT_EQ(l.diag.kept_cells, 2);
+    EXPECT_EQ(l.diag.empty_cells, 1);
+    EXPECT_EQ(l.version_global[static_cast<std::size_t>(version_of(p, 0, 1))], 0);
+    EXPECT_EQ(l.version_global[static_cast<std::size_t>(version_of(p, 0, 2))], 1);
+    EXPECT_EQ(l.version_global[static_cast<std::size_t>(version_of(p, 1, 1))], 2);
+    ASSERT_EQ(l.global_size.size(), 2u);
+    EXPECT_EQ(l.global_size[0], 10);
+    EXPECT_EQ(l.global_chunk, (std::vector<std::int32_t>{0, 1}));
+    const std::vector<std::int32_t> labels = molecule_labels(p, l);
+    for (int i = 0; i < 5; ++i) EXPECT_EQ(labels[static_cast<std::size_t>(i)], 0);
+    for (int i = 5; i < 15; ++i) EXPECT_EQ(labels[static_cast<std::size_t>(i)], 1);
+    for (int i = 15; i < 25; ++i) EXPECT_EQ(labels[static_cast<std::size_t>(i)], 2);
+    // Every numbered cell has a molecule the run of its keeper processed.
+    std::set<std::int32_t> used(labels.begin(), labels.end());
+    used.erase(0);
+    EXPECT_EQ(used.size(), static_cast<std::size_t>(l.n_cells));
+}
+
+// RUNNER-2: a centroid that the plan puts in no chunk (a hole in the tissue, a bin of another
+// piece) stopped the whole run after every chunk had been segmented.
+int chunk_of_left_half(double x, double) { return x < 100.0 ? (x < 50.0 ? 0 : 1) : -1; }
+
+TEST(ChunkStitch, AnUnmatchedVersionOutsideThePlanIsKeptByItsOwnRun) {
+    Problem p;
+    p.n_chunks = 2;
+    p.cells_per_chunk = {2, 0};
+    p.centroids[{0, 1}] = {10.0, 20.0};
+    p.centroids[{0, 2}] = {500.0, 20.0};  // in no chunk
+    for (int i = 0; i < 10; ++i) add_molecule(p, 0, {{0, 1}});
+    for (int i = 0; i < 10; ++i) add_molecule(p, 0, {{0, 2}});
+    const StitchLabeling l = run_stitch(p, chunk_of_left_half);
+    EXPECT_EQ(l.n_cells, 2);
+    const std::vector<std::int32_t> labels = molecule_labels(p, l);
+    EXPECT_GT(labels[0], 0);
+    EXPECT_GT(labels[10], 0);
+    EXPECT_NE(labels[0], labels[10]);
+}
+
+TEST(ChunkStitch, AMatchedPairWhoseMeanIsOutsideThePlanKeepsTheLargerVersion) {
+    Problem p;
+    p.n_chunks = 2;
+    p.cells_per_chunk = {1, 1};
+    p.centroids[{0, 1}] = {400.0, 20.0};
+    p.centroids[{1, 1}] = {600.0, 20.0};
+    for (int i = 0; i < 8; ++i) add_molecule(p, 0, {{0, 1}, {1, 1}});
+    for (int i = 0; i < 2; ++i) add_molecule(p, 0, {{0, 1}});  // version (0, 1) is larger
+    add_molecule(p, 1, {{1, 1}});
+    const StitchLabeling l = run_stitch(p, chunk_of_left_half);
+    EXPECT_EQ(l.n_cells, 1);
+    EXPECT_EQ(l.diag.matched_pairs, 1);
+    EXPECT_EQ(l.version_global[static_cast<std::size_t>(version_of(p, 0, 1))], 1);
+    EXPECT_EQ(l.version_global[static_cast<std::size_t>(version_of(p, 1, 1))], 0);
+    for (std::int32_t label : molecule_labels(p, l)) EXPECT_EQ(label, 1);
+}
+
+// RUNNER-3: the number of chunks is the caller's: a chunk without cells at the end of the piece
+// used to leave the offsets of a molecule that it processed past the end of the table.
+TEST(ChunkStitch, AChunkWithoutVersionsAtTheEndIsNotPastTheOffsets) {
+    Problem p;
+    p.n_chunks = 3;
+    p.cells_per_chunk = {1, 1, 0};
+    p.centroids[{0, 1}] = {10.0, 20.0};
+    p.centroids[{1, 1}] = {60.0, 20.0};
+    for (int i = 0; i < 10; ++i) add_molecule(p, 0, {{0, 1}});
+    for (int i = 0; i < 10; ++i) add_molecule(p, 1, {{1, 1}, {2, 0}});  // chunk 3 calls it noise
+    const StitchLabeling l = run_stitch(p, chunk_of_x);
+    EXPECT_EQ(l.n_cells, 2);
+    ASSERT_EQ(l.version_offsets.size(), 4u);
+    EXPECT_EQ(l.version_offsets.back(), 2);
+    const std::vector<std::int32_t> labels = molecule_labels(p, l);
+    for (int i = 0; i < 10; ++i) EXPECT_EQ(labels[static_cast<std::size_t>(i)], 1);
+    for (int i = 10; i < 20; ++i) EXPECT_EQ(labels[static_cast<std::size_t>(i)], 2);
+}
+
 TEST(ChunkStitch, ManyVersionsGroupDeterministicallyAcrossThreadCounts) {
     constexpr int kChunks = 8;
     constexpr int kCells = 2500;
@@ -559,11 +647,11 @@ TEST(ChunkStitch, ManyVersionsGroupDeterministicallyAcrossThreadCounts) {
         }
     };
     const StitchRules rules;
-    const StitchLabeling many = stitch_labeling(versions, visit, chunk_of, rules);
+    const StitchLabeling many = stitch_labeling(versions, kChunks, visit, chunk_of, rules);
     StitchLabeling single;
     {
         baysor_test::PoolSizeGuard guard(1);
-        single = stitch_labeling(versions, visit, chunk_of, rules);
+        single = stitch_labeling(versions, kChunks, visit, chunk_of, rules);
     }
     EXPECT_EQ(many.n_cells, single.n_cells);
     EXPECT_EQ(many.version_final, single.version_final);
@@ -716,6 +804,7 @@ TEST(ChunkStitch, BenchmarkGroupsAtKidneyScale) {
               jitter(rng);
         v.y = 20.0 + jitter(rng);
         v.size = 100;
+        v.core = 1;  // the visit below has no molecules: every version holds one of its own
         versions.push_back(v);
     }
     const auto chunk_of = [](double x, double) {
@@ -723,7 +812,8 @@ TEST(ChunkStitch, BenchmarkGroupsAtKidneyScale) {
     };
     const auto visit = [](const std::function<void(const StitchMolecule&)>& fn) { (void)fn; };
     const auto t_new = std::chrono::steady_clock::now();
-    const StitchLabeling labeling = stitch_labeling(versions, visit, chunk_of, StitchRules{});
+    const StitchLabeling labeling =
+        stitch_labeling(versions, kChunks, visit, chunk_of, StitchRules{});
     const double new_seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t_new).count();
     std::cout << "STITCH BENCH: old scan " << small.size() << " versions " << old_seconds

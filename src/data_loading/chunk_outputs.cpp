@@ -572,6 +572,13 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
                 static_cast<NarrowMoleculeIndex>(i));
         }
     }
+    for (int i = 0; i < m; ++i) {
+        if (ids_by_cell[static_cast<std::size_t>(i)].empty()) {
+            throw std::runtime_error("chunk finalize: cell " + std::to_string(g_first + i) +
+                                     " kept by chunk " + std::to_string(chunk.id) +
+                                     " has no molecule");
+        }
+    }
     if (!has_mol_cluster && !data.cluster.empty()) mol_cluster = data.cluster;
     std::vector<int> cluster_per_cell(static_cast<std::size_t>(m), 0);
     std::vector<int> lifespan(static_cast<std::size_t>(m), 0);

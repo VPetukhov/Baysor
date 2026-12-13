@@ -572,7 +572,11 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     ChunkStore store(dir);
     MoleculeData data = store.load_chunk(chunk.id);
     const std::int64_t n = data.n_molecules();
-    if (n != chunk.core_rows + chunk.halo_rows || n <= 0) {
+    if (n <= 0) {
+        throw std::runtime_error("chunk runner: chunk " + std::to_string(chunk.id) +
+                                 " has no rows");
+    }
+    if (n != chunk.core_rows + chunk.halo_rows) {
         throw std::runtime_error("chunk runner: chunk " + std::to_string(chunk.id) +
                                  " does not match the store's metadata");
     }
@@ -774,7 +778,10 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     result.n_cells = seg.n_cells;
     if (seg.n_cells <= 0) {
         throw std::runtime_error("chunk runner: chunk " + std::to_string(chunk.id) +
-                                 " finished with 0 cells");
+                                 " finished with 0 cells. This usually means the scale does not "
+                                 "match the coordinate units (for example a scale in pixels for "
+                                 "coordinates in um, or the reverse): check --scale and the input "
+                                 "units.");
     }
     // The per-chunk convergence trace of the HTML report (the report sums the
     // chunks' traces; a one-chunk piece gets the monolith's trace exactly).
