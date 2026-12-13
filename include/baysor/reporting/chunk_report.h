@@ -198,7 +198,6 @@ struct ChunkedReportInputs {
     std::int64_t memory_limit = 0;
     /// The run's true process peak (the report states it; 0 = unknown).
     std::int64_t peak_rss_bytes = 0;
-    PolygonStyle polygon_style = PolygonStyle::Legacy;
     std::vector<std::string> notes;
 };
 
