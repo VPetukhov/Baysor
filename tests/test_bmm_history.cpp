@@ -209,7 +209,6 @@ TEST(AssignmentVoteTable, CountsUpToTheMaximumNumberOfEntries) {
     const AssignmentVoteTable table = baysor_test::vote_table(rows);
     for (int i = 0; i < 3; ++i) EXPECT_EQ(table_values(table, i), reference_values(rows, i)) << i;
     EXPECT_EQ(table.n_changed_after(0), 2);
-    EXPECT_THROW(table.push_back(rows[0]), std::logic_error);
 }
 
 TEST(AssignmentVoteTable, RejectsMoreEntriesThanTheWindow) {
