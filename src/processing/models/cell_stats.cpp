@@ -6,7 +6,8 @@
 
 #include <Eigen/Dense>
 
-#include <unordered_map>
+#include <algorithm>
+#include <vector>
 
 namespace baysor {
 
@@ -50,23 +51,40 @@ CellMoleculeSums cell_molecule_sums(const MoleculeData& data,
     return sums;
 }
 
+/// Per-worker scratch of the cluster modes: one count per cluster ID of the
+/// run's label range, plus the IDs a cell touched.
+struct ClusterModeScratch {
+    std::vector<std::int64_t> counts;
+    std::vector<int> touched;
+};
+
 /// (largest, second largest) cluster count among the cell's molecules; both
-/// 0 for an empty cell.
+/// 0 for an empty cell. The counts of a cell are cleared as they are read, so
+/// the scratch holds no state after it and the order in which the touched
+/// clusters are visited does not change the two values.
 template<class IdxT>
 std::pair<std::int64_t, std::int64_t> cell_cluster_modes(
+    ClusterModeScratch& scratch, int min_cluster,
     const std::vector<int>& cluster_per_molecule, const IdxT* ids, std::int64_t n) {
-    std::unordered_map<int, std::int64_t> counts;
+    auto& counts = scratch.counts;
+    auto& touched = scratch.touched;
+    touched.clear();
     for (std::int64_t k = 0; k < n; ++k) {
-        counts[cluster_per_molecule[static_cast<std::size_t>(ids[k])]]++;
+        const int c = cluster_per_molecule[static_cast<std::size_t>(ids[k])];
+        const std::size_t i = static_cast<std::size_t>(c - min_cluster);
+        if (counts[i] == 0) touched.push_back(c);
+        counts[i]++;
     }
     std::int64_t mc = 0, mc2 = 0;
-    for (const auto& [cluster, count] : counts) {
+    for (int c : touched) {
+        std::int64_t& count = counts[static_cast<std::size_t>(c - min_cluster)];
         if (count > mc) {
             mc2 = mc;
             mc = count;
         } else if (count > mc2) {
             mc2 = count;
         }
+        count = 0;
     }
     return {mc, mc2};
 }
@@ -88,8 +106,21 @@ std::vector<CellStatsRow> compute_cell_stats_rows(
     const bool has_clmol = !cluster_per_molecule.empty();
     const bool has_lspan = !cell_lifespan.empty();
     std::vector<CellStatsRow> rows(ids_by_cell.size());
+    // Dense per-worker cluster counts over the label range the run uses: the
+    // modes need no map, and a cell clears its own entries.
+    int min_cluster = 0;
+    std::vector<ClusterModeScratch> mode_scratch;
+    if (has_clmol) {
+        const auto [lo, hi] = std::minmax_element(cluster_per_molecule.begin(),
+                                                  cluster_per_molecule.end());
+        min_cluster = *lo;
+        mode_scratch.resize(static_cast<std::size_t>(thread_pool_size()));
+        for (auto& scratch : mode_scratch) {
+            scratch.counts.assign(static_cast<std::size_t>(*hi - min_cluster + 1), 0);
+        }
+    }
     // Every row depends only on its own cell.
-    parallel_for(0, static_cast<std::int64_t>(ids_by_cell.size()), 16, [&](std::int64_t ci) {
+    parallel_for(0, static_cast<std::int64_t>(ids_by_cell.size()), 16, [&](std::int64_t ci, int w) {
         const auto& ids = ids_by_cell[static_cast<std::size_t>(ci)];
         const int np = static_cast<int>(ids.size());
         CellStatsRow& row = rows[static_cast<std::size_t>(ci)];
@@ -147,7 +178,8 @@ std::vector<CellStatsRow> compute_cell_stats_rows(
         // max_cluster_frac (and the second cluster's share for QC)
         if (has_clmol && np > 0) {
             const auto [mc, mc2] = cell_cluster_modes<IdxT>(
-                cluster_per_molecule, ids.data(), static_cast<std::int64_t>(ids.size()));
+                mode_scratch[static_cast<std::size_t>(w)], min_cluster, cluster_per_molecule,
+                ids.data(), static_cast<std::int64_t>(ids.size()));
             row.max_cluster_frac = static_cast<double>(mc) / np;
             row.second_cluster_count = static_cast<int>(mc2);
         }
