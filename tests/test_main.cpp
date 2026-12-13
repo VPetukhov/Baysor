@@ -1645,39 +1645,6 @@ TEST(KNN, 3DTieOrderIsDeterministic) {
 }
 
 // ============================================================================
-// count_array_sparse
-// ============================================================================
-
-TEST(SparseCount, Basic) {
-    // Gene IDs (1-based): {1, 2, 1, 3, 2}
-    int values[] = {1, 2, 1, 3, 2};
-    auto sv = baysor::count_array_sparse(values, 5, 3);
-
-    EXPECT_EQ(sv.size(), 3);
-    EXPECT_FLOAT_EQ(sv.coeff(0), 2.0f);  // gene 1: 2 counts
-    EXPECT_FLOAT_EQ(sv.coeff(1), 2.0f);  // gene 2: 2 counts
-    EXPECT_FLOAT_EQ(sv.coeff(2), 1.0f);  // gene 3: 1 count
-}
-
-TEST(SparseCount, Weighted) {
-    int values[] = {1, 1, 2};
-    double weights[] = {0.5, 1.5, 3.0};
-    auto sv = baysor::count_array_sparse(values, 3, 2, weights);
-
-    EXPECT_FLOAT_EQ(sv.coeff(0), 2.0f);  // gene 1: 0.5 + 1.5
-    EXPECT_FLOAT_EQ(sv.coeff(1), 3.0f);  // gene 2: 3.0
-}
-
-TEST(SparseCount, Normalized) {
-    int values[] = {1, 2, 2};
-    auto sv = baysor::count_array_sparse(values, 3, 2, nullptr, true);
-
-    // gene 1: 1/3, gene 2: 2/3
-    EXPECT_NEAR(sv.coeff(0), 1.0f / 3.0f, 1e-5f);
-    EXPECT_NEAR(sv.coeff(1), 2.0f / 3.0f, 1e-5f);
-}
-
-// ============================================================================
 // Triangulation
 // ============================================================================
 

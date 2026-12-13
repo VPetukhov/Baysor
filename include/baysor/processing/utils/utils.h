@@ -2,20 +2,13 @@
 
 #include "baysor/processing/models/molecule_index.h"
 
-#include <Eigen/Sparse>
+#include <Eigen/Dense>
 #include <cstdint>
 #include <memory>
 #include <utility>
 #include <vector>
 
 namespace baysor {
-
-/// Build a sparse count vector from gene IDs (like Julia's count_array_sparse)
-Eigen::SparseVector<float> count_array_sparse(
-    const int* values, int n, int total,
-    const double* weights = nullptr,
-    bool normalize = false
-);
 
 /// Parallel KNN query: for each column of query_points, find k nearest neighbors in tree_points.
 /// Row i of the result lives at [i*k, (i+1)*k) of `indices` / `distances`.
@@ -81,8 +74,6 @@ void sort_tied_runs_by_index(IdxT* indices, const double* distances, int k);
 extern template struct KnnResult<NarrowMoleculeIndex>;
 extern template struct KnnResult<WideMoleculeIndex>;
 extern template KnnResult<NarrowMoleculeIndex> knn_parallel<NarrowMoleculeIndex>(
-    const Eigen::MatrixXd&, const Eigen::MatrixXd&, int, bool);
-extern template KnnResult<WideMoleculeIndex> knn_parallel<WideMoleculeIndex>(
     const Eigen::MatrixXd&, const Eigen::MatrixXd&, int, bool);
 extern template KnnResult<WideMoleculeIndex> knn_parallel<WideMoleculeIndex>(
     const Eigen::MatrixXd&, const Eigen::MatrixXd&, int, bool);
