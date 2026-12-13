@@ -2,17 +2,35 @@
 
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/utils/convex_hull.h"
+#include "baysor/utils/thread_pool.h"
 
 #include <Eigen/Dense>
 
+#include <unordered_map>
+
 namespace baysor {
 
+namespace {
+
+/// Sums over the molecules of one cell.
+struct CellMoleculeSums {
+    double sum_x = 0;
+    double sum_y = 0;
+    double sum_z = 0;
+    double sum_confidence = 0;
+    double sum_assignment_confidence = 0;
+    /// Prior label -> molecules of this cell carrying it. The cell-stats
+    /// writer emits the pairs in this map's iteration order.
+    std::unordered_map<int, int> prior_counts;
+};
+
+/// Sums over `ids[0..n)`. `assignment_confidence` may be null (its sum stays
+/// 0); z is summed only when the data has it.
 template<class IdxT>
 CellMoleculeSums cell_molecule_sums(const MoleculeData& data,
                                     const std::vector<double>* assignment_confidence,
                                     const IdxT* ids, std::int64_t n) {
     CellMoleculeSums sums;
-    sums.n_molecules = n;
     const std::int64_t n_prior = static_cast<std::int64_t>(data.prior_segmentation.size());
     const bool has_z = !data.z.empty();
     for (std::int64_t k = 0; k < n; ++k) {
@@ -32,6 +50,8 @@ CellMoleculeSums cell_molecule_sums(const MoleculeData& data,
     return sums;
 }
 
+/// (largest, second largest) cluster count among the cell's molecules; both
+/// 0 for an empty cell.
 template<class IdxT>
 std::pair<std::int64_t, std::int64_t> cell_cluster_modes(
     const std::vector<int>& cluster_per_molecule, const IdxT* ids, std::int64_t n) {
@@ -51,6 +71,8 @@ std::pair<std::int64_t, std::int64_t> cell_cluster_modes(
     return {mc, mc2};
 }
 
+} // namespace
+
 template <class IdxT>
 std::vector<CellStatsRow> compute_cell_stats_rows(
     const MoleculeData& data,
@@ -66,10 +88,11 @@ std::vector<CellStatsRow> compute_cell_stats_rows(
     const bool has_clmol = !cluster_per_molecule.empty();
     const bool has_lspan = !cell_lifespan.empty();
     std::vector<CellStatsRow> rows(ids_by_cell.size());
-    for (std::size_t ci = 0; ci < ids_by_cell.size(); ++ci) {
-        const auto& ids = ids_by_cell[ci];
+    // Every row depends only on its own cell.
+    parallel_for(0, static_cast<std::int64_t>(ids_by_cell.size()), 16, [&](std::int64_t ci) {
+        const auto& ids = ids_by_cell[static_cast<std::size_t>(ci)];
         const int np = static_cast<int>(ids.size());
-        CellStatsRow& row = rows[ci];
+        CellStatsRow& row = rows[static_cast<std::size_t>(ci)];
 
         // --- Position means and per-cell sums ---
         const CellMoleculeSums sums = cell_molecule_sums<IdxT>(
@@ -90,7 +113,7 @@ std::vector<CellStatsRow> compute_cell_stats_rows(
         row.n_transcripts = np;
         row.avg_confidence = sum_conf / denom;
         if (has_ac) row.avg_assignment_confidence = sum_ac / denom;
-        if (has_cluster) row.cluster = cluster_per_cell[ci];
+        if (has_cluster) row.cluster = cluster_per_cell[static_cast<std::size_t>(ci)];
 
         // --- Convex hull metrics (only for cells with > 2 molecules) ---
         if (np > 2) {
@@ -129,19 +152,11 @@ std::vector<CellStatsRow> compute_cell_stats_rows(
             row.second_cluster_count = static_cast<int>(mc2);
         }
 
-        if (has_lspan) row.lifespan = cell_lifespan[ci];
-    }
+        if (has_lspan) row.lifespan = cell_lifespan[static_cast<std::size_t>(ci)];
+    });
     return rows;
 }
 
-template CellMoleculeSums cell_molecule_sums<NarrowMoleculeIndex>(
-    const MoleculeData&, const std::vector<double>*, const NarrowMoleculeIndex*, std::int64_t);
-template CellMoleculeSums cell_molecule_sums<WideMoleculeIndex>(
-    const MoleculeData&, const std::vector<double>*, const WideMoleculeIndex*, std::int64_t);
-template std::pair<std::int64_t, std::int64_t> cell_cluster_modes<NarrowMoleculeIndex>(
-    const std::vector<int>&, const NarrowMoleculeIndex*, std::int64_t);
-template std::pair<std::int64_t, std::int64_t> cell_cluster_modes<WideMoleculeIndex>(
-    const std::vector<int>&, const WideMoleculeIndex*, std::int64_t);
 template std::vector<CellStatsRow> compute_cell_stats_rows<NarrowMoleculeIndex>(
     const MoleculeData&, const std::vector<std::vector<NarrowMoleculeIndex>>&,
     const std::vector<double>*, const std::vector<int>&, const std::vector<int>&,
