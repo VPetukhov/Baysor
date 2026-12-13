@@ -804,9 +804,9 @@ public:
     const ChunkStoreMeta& meta() const { return meta_; }
     const std::string& dir() const { return dir_; }
     /// The chunk's rows as a MoleculeData equal to the monolith loader's data
-    /// restricted to them.
-    MoleculeData load_chunk(int chunk_id) const;
-    /// The rows of a chunk with their core/halo flags (true = core).
+    /// restricted to them; with `core`, also every row's core flag (1 = core).
+    MoleculeData load_chunk(int chunk_id, std::vector<std::uint8_t>* core = nullptr) const;
+    /// The core flag of every row of a chunk (1 = core, 0 = halo).
     void load_flags(int chunk_id, std::vector<std::uint8_t>* core) const;
 
 private:
@@ -829,6 +829,19 @@ struct ChunkStoreRow {
     std::int32_t cluster = 0;
 };
 
+/// The layout of one `.mol` record of a store with `flags` (ChunkStoreFlags),
+/// packed in this order: x, y, [z], gene (int32), [prior (int32)], input row
+/// (int64), the halo flag (uint8, 0 = core), [transcript id (uint64)],
+/// [confidence (double)], [cluster (int32)].
+struct ChunkRecordLayout {
+    int flags = 0;
+    std::int64_t bytes = 0;
+
+    static ChunkRecordLayout from_flags(int flags);
+    void encode(const ChunkStoreRow& row, char* out) const;
+    void decode(const char* in, ChunkStoreRow& row) const;
+};
+
 /// A streaming reader of one `chunk-<id>.mol` file: the records are in the
 /// store's row order (input row order within the piece), the memory is one
 /// block of records (about 1 MiB).
@@ -838,28 +851,17 @@ public:
     bool next();                        ///< false after the last row
     const ChunkStoreRow& row() const { return row_; }
     std::int64_t rows() const { return rows_total_; }    ///< from the header
-    std::int64_t core_rows() const { return core_total_; }
     int chunk_id() const { return chunk_id_; }
-    int component() const { return component_; }
-    int local_id() const { return local_id_; }
-    bool has_z() const { return (flags_ & kChunkHasZ) != 0; }
-    bool has_prior() const { return (flags_ & kChunkHasPrior) != 0; }
-    bool has_transcript_id() const { return (flags_ & kChunkHasTranscriptId) != 0; }
-    bool has_confidence() const { return (flags_ & kChunkHasConfidence) != 0; }
-    bool has_cluster() const { return (flags_ & kChunkHasCluster) != 0; }
+    int flags() const { return layout_.flags; }
 
 private:
     void fill();
 
     std::ifstream file_;
     std::string path_;
-    std::int32_t record_bytes_ = 0;
-    std::int32_t flags_ = 0;
+    ChunkRecordLayout layout_;
     std::int64_t rows_total_ = 0;
-    std::int64_t core_total_ = 0;
     int chunk_id_ = 0;
-    int component_ = 0;
-    int local_id_ = 0;
     std::int64_t block_records_ = 0;
     std::int64_t block_rows_ = 0;      ///< records in the block
     std::int64_t block_pos_ = 0;       ///< next record of the block

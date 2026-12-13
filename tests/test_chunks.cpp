@@ -768,9 +768,11 @@ void store_case(const TempDir& dir, const Table& t, bool parquet,
         return best;
     };
     for (const auto& c : store.meta().chunks) {
-        const MoleculeData chunk = store.load_chunk(c.id);
         std::vector<std::uint8_t> core_of_chunk;
-        store.load_flags(c.id, &core_of_chunk);
+        const MoleculeData chunk = store.load_chunk(c.id, &core_of_chunk);
+        std::vector<std::uint8_t> flags_only;
+        store.load_flags(c.id, &flags_only);
+        EXPECT_EQ(flags_only, core_of_chunk) << "chunk " << c.id;
         std::set<std::int64_t> present(chunk.input_row.begin(), chunk.input_row.end());
         for (std::int64_t i = 0; i < chunk.n_molecules(); ++i) {
             const std::size_t k = static_cast<std::size_t>(i);
@@ -833,6 +835,41 @@ TEST(ChunksPlanner, PlanDoesNotDependOnTheRowOrder) {
     for (std::size_t i = 0; i < a.chunks.size(); ++i) {
         EXPECT_EQ(a.chunks[i].core_molecules, b.chunks[i].core_molecules);
         EXPECT_EQ(a.chunks[i].halo_molecules, b.chunks[i].halo_molecules);
+    }
+}
+
+// The record layout of every combination of the store's optional columns: the
+// size is the sum of the fields, and a record decodes to what was encoded.
+TEST(ChunksStore, RecordLayoutRoundTripsEveryFlagCombination) {
+    const int all = kChunkHasZ | kChunkHasPrior | kChunkHasTranscriptId | kChunkHasConfidence |
+                    kChunkHasCluster;
+    for (int flags = 0; flags <= all; ++flags) {
+        const ChunkRecordLayout layout = ChunkRecordLayout::from_flags(flags);
+        const std::int64_t expected = 8 + 8 + ((flags & kChunkHasZ) ? 8 : 0) + 4 +
+            ((flags & kChunkHasPrior) ? 4 : 0) + 8 + 1 + ((flags & kChunkHasTranscriptId) ? 8 : 0) +
+            ((flags & kChunkHasConfidence) ? 8 : 0) + ((flags & kChunkHasCluster) ? 4 : 0);
+        EXPECT_EQ(layout.bytes, expected) << flags;
+        for (const bool core : {true, false}) {
+            ChunkStoreRow in;
+            in.x = 1.25; in.y = -3.5; in.z = 7.0; in.gene = 42; in.prior = 17;
+            in.input_row = (std::int64_t{1} << 40) + 3; in.core = core;
+            in.transcript_id = ~std::uint64_t{0} - 5; in.confidence = 0.75; in.cluster = -2;
+            std::vector<char> bytes(static_cast<std::size_t>(layout.bytes) + 1, '\x7f');
+            layout.encode(in, bytes.data());
+            EXPECT_EQ(bytes.back(), '\x7f') << "the encoder wrote past the record, flags " << flags;
+            ChunkStoreRow out;
+            layout.decode(bytes.data(), out);
+            EXPECT_EQ(out.x, in.x);
+            EXPECT_EQ(out.y, in.y);
+            EXPECT_EQ(out.z, (flags & kChunkHasZ) ? in.z : 0.0);
+            EXPECT_EQ(out.gene, in.gene);
+            EXPECT_EQ(out.prior, (flags & kChunkHasPrior) ? in.prior : 0);
+            EXPECT_EQ(out.input_row, in.input_row);
+            EXPECT_EQ(out.core, core);
+            EXPECT_EQ(out.transcript_id, (flags & kChunkHasTranscriptId) ? in.transcript_id : 0u);
+            EXPECT_EQ(out.confidence, (flags & kChunkHasConfidence) ? in.confidence : 0.0);
+            EXPECT_EQ(out.cluster, (flags & kChunkHasCluster) ? in.cluster : 0);
+        }
     }
 }
 

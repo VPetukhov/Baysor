@@ -2931,33 +2931,6 @@ namespace {
 constexpr char kChunkMagic[12] = "BAYSORCHUNK";
 constexpr std::int64_t kChunkHeaderBytes = 128;
 
-const ChunkComponentTable* find_table(const std::vector<ChunkComponentTable>& tables, int c) {
-    for (const auto& t : tables) if (t.component == c) return &t;
-    return nullptr;
-}
-
-void append_bytes(std::vector<char>& out, const void* data, std::size_t n) {
-    const char* p = static_cast<const char*>(data);
-    out.insert(out.end(), p, p + n);
-}
-
-template <class T>
-void append_value(std::vector<char>& out, const T& value) {
-    append_bytes(out, &value, sizeof(T));
-}
-
-std::int64_t record_bytes_of(int flags, bool has_z) {
-    std::int64_t n = 2 * 8;  // x, y
-    if (has_z) n += 8;
-    n += 4;  // gene
-    if (flags & kChunkHasPrior) n += 4;
-    n += 8;  // input row
-    n += 1;  // core/halo
-    if (flags & kChunkHasTranscriptId) n += 8;
-    if (flags & kChunkHasConfidence) n += 8;
-    if (flags & kChunkHasCluster) n += 4;
-    return n;
-}
 
 struct OutChunk {
     std::ofstream file;
@@ -3029,6 +3002,52 @@ std::string chunk_file_name(int id) { return "chunk-" + std::to_string(id) + ".m
 
 const char kChunkGeneMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'G', 'E',
                                   'N', 'E', 'S', '\0'};
+
+ChunkRecordLayout ChunkRecordLayout::from_flags(int flags) {
+    ChunkRecordLayout layout;
+    layout.flags = flags;
+    layout.bytes = 8 + 8 + ((flags & kChunkHasZ) ? 8 : 0) + 4 + ((flags & kChunkHasPrior) ? 4 : 0) +
+                   8 + 1 + ((flags & kChunkHasTranscriptId) ? 8 : 0) +
+                   ((flags & kChunkHasConfidence) ? 8 : 0) + ((flags & kChunkHasCluster) ? 4 : 0);
+    return layout;
+}
+
+void ChunkRecordLayout::encode(const ChunkStoreRow& row, char* out) const {
+    auto put = [&out](const auto& value) {
+        std::memcpy(out, &value, sizeof(value));
+        out += sizeof(value);
+    };
+    put(row.x);
+    put(row.y);
+    if (flags & kChunkHasZ) put(row.z);
+    put(row.gene);
+    if (flags & kChunkHasPrior) put(row.prior);
+    put(row.input_row);
+    put(static_cast<std::uint8_t>(row.core ? 0 : 1));
+    if (flags & kChunkHasTranscriptId) put(row.transcript_id);
+    if (flags & kChunkHasConfidence) put(row.confidence);
+    if (flags & kChunkHasCluster) put(row.cluster);
+}
+
+void ChunkRecordLayout::decode(const char* in, ChunkStoreRow& row) const {
+    auto get = [&in](auto& value) {
+        std::memcpy(&value, in, sizeof(value));
+        in += sizeof(value);
+    };
+    row = ChunkStoreRow{};
+    get(row.x);
+    get(row.y);
+    if (flags & kChunkHasZ) get(row.z);
+    get(row.gene);
+    if (flags & kChunkHasPrior) get(row.prior);
+    get(row.input_row);
+    std::uint8_t halo = 0;
+    get(halo);
+    row.core = halo == 0;
+    if (flags & kChunkHasTranscriptId) get(row.transcript_id);
+    if (flags & kChunkHasConfidence) get(row.confidence);
+    if (flags & kChunkHasCluster) get(row.cluster);
+}
 
 std::int64_t estimated_scratch_bytes(const ChunkPlan& plan, std::int64_t record_bytes,
                                      bool expected_counts) {
@@ -3171,7 +3190,8 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     if (spec.prior.type == PriorInputType::Column && !spec.prior.column_name.empty()) {
         meta.flags |= kChunkHasPrior;
     }
-    meta.record_bytes = static_cast<std::int32_t>(record_bytes_of(meta.flags, meta.has_z_column));
+    const ChunkRecordLayout layout = ChunkRecordLayout::from_flags(meta.flags);
+    meta.record_bytes = static_cast<std::int32_t>(layout.bytes);
     meta.grid.bin_um = plan.grid.bin_um;
     meta.grid.origin_x = plan.grid.origin_x;
     meta.grid.origin_y = plan.grid.origin_y;
@@ -3254,12 +3274,6 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
                     std::ios::binary | std::ios::trunc);
         if (!o.file) throw std::runtime_error("chunk store: cannot write '" +
                                               (fs::path(dir) / chunk_file_name(k)).string() + "'");
-        ChunkFileHeader h;
-        h.record_bytes = meta.record_bytes;
-        h.component = info.component;
-        h.chunk_id = k;
-        h.local_id = info.local_id;
-        h.flags = meta.flags;
         std::array<char, kChunkHeaderBytes> zeros{};
         o.file.write(zeros.data(), static_cast<std::streamsize>(zeros.size()));
         o.buffer.reserve(static_cast<std::size_t>(buffer_rows * meta.record_bytes));
@@ -3391,27 +3405,26 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         }
         note_z(kept_z[static_cast<std::size_t>(c)], row.z);
         unique_molecules++;
+        ChunkStoreRow record;
+        record.x = row.x;
+        record.y = row.y;
+        record.z = row.z;
+        record.gene = gene;
+        record.prior = prior;
+        record.input_row = row.row;
+        record.transcript_id = row.has_transcript_id ? row.transcript_id : 0;
+        record.confidence = row.confidence;
+        record.cluster = row.cluster;
         auto write_row = [&](int chunk_id, bool halo) {
             OutChunk& o = out[static_cast<std::size_t>(chunk_id)];
             if (buffered_bytes >= total_limit) flush_all();
-            const std::size_t before = o.buffer.size();
-            append_value(o.buffer, row.x);
-            append_value(o.buffer, row.y);
-            if (meta.has_z_column) append_value(o.buffer, row.z);
-            append_value(o.buffer, gene);
+            record.core = !halo;
+            o.buffer.resize(o.buffer.size() + static_cast<std::size_t>(layout.bytes));
+            layout.encode(record, o.buffer.data() + o.buffer.size() - layout.bytes);
             o.gene_buffer.push_back(gene);
-            if (meta.flags & kChunkHasPrior) append_value(o.buffer, prior);
-            append_value(o.buffer, row.row);
-            const std::uint8_t flag = halo ? 1 : 0;
-            append_value(o.buffer, flag);
-            if (meta.flags & kChunkHasTranscriptId) {
-                append_value(o.buffer, row.has_transcript_id ? row.transcript_id : std::uint64_t{0});
-            }
-            if (meta.flags & kChunkHasConfidence) append_value(o.buffer, row.confidence);
-            if (meta.flags & kChunkHasCluster) append_value(o.buffer, row.cluster);
             if (!halo) o.n_core++;
             o.n_rows++;
-            buffered_bytes += static_cast<std::int64_t>(o.buffer.size() - before);
+            buffered_bytes += layout.bytes;
             if (static_cast<std::int64_t>(o.buffer.size()) >= buffer_limit) flush(chunk_id);
         };
         write_row(core, false);
@@ -3653,31 +3666,12 @@ ChunkStore::ChunkStore(const std::string& dir) : dir_(dir) {
 }
 
 void ChunkStore::load_flags(int chunk_id, std::vector<std::uint8_t>* core) const {
-    if (!core) return;
-    const auto it = std::find_if(meta_.chunks.begin(), meta_.chunks.end(),
-                                 [chunk_id](const ChunkStoreChunk& c) { return c.id == chunk_id; });
-    if (it == meta_.chunks.end()) {
-        throw std::runtime_error("chunk store: no chunk " + std::to_string(chunk_id));
-    }
-    std::ifstream in(fs::path(dir_) / chunk_file_name(chunk_id), std::ios::binary);
-    if (!in) throw std::runtime_error("chunk store: missing file of chunk " +
-                                      std::to_string(chunk_id));
-    const ChunkFileHeader h = read_header(in);
-    core->assign(static_cast<std::size_t>(h.n_rows), 0);
-    std::vector<char> record(static_cast<std::size_t>(h.record_bytes));
-    for (std::int64_t i = 0; i < h.n_rows; ++i) {
-        in.read(record.data(), static_cast<std::streamsize>(record.size()));
-        if (!in) throw std::runtime_error("chunk store: truncated chunk file");
-        std::size_t off = 2 * sizeof(double) + (meta_.has_z_column ? sizeof(double) : 0) +
-                          sizeof(std::int32_t);
-        if (meta_.flags & kChunkHasPrior) off += sizeof(std::int32_t);
-        off += sizeof(std::int64_t);
-        (*core)[static_cast<std::size_t>(i)] =
-            static_cast<std::uint8_t>(record[off] == 0 ? 1 : 0);
-    }
+    ChunkRowStream rows((fs::path(dir_) / chunk_file_name(chunk_id)).string());
+    core->assign(static_cast<std::size_t>(rows.rows()), 0);
+    for (std::size_t i = 0; rows.next(); ++i) (*core)[i] = rows.row().core ? 1 : 0;
 }
 
-MoleculeData ChunkStore::load_chunk(int chunk_id) const {
+MoleculeData ChunkStore::load_chunk(int chunk_id, std::vector<std::uint8_t>* core) const {
     const auto it = std::find_if(meta_.chunks.begin(), meta_.chunks.end(),
                                  [chunk_id](const ChunkStoreChunk& c) { return c.id == chunk_id; });
     if (it == meta_.chunks.end()) {
@@ -3687,72 +3681,35 @@ MoleculeData ChunkStore::load_chunk(int chunk_id) const {
     for (const auto& c : meta_.components) if (c.id == it->component) component = &c;
     if (!component) throw std::runtime_error("chunk store: no component of chunk " +
                                              std::to_string(chunk_id));
-    std::ifstream in(fs::path(dir_) / chunk_file_name(chunk_id), std::ios::binary);
-    if (!in) throw std::runtime_error("chunk store: missing file of chunk " +
-                                      std::to_string(chunk_id));
-    const ChunkFileHeader h = read_header(in);
-    if (h.record_bytes != meta_.record_bytes || h.flags != meta_.flags) {
+    ChunkRowStream rows((fs::path(dir_) / chunk_file_name(chunk_id)).string());
+    if (rows.flags() != meta_.flags) {
         throw std::runtime_error("chunk store: the chunk file does not match chunks.json");
     }
     MoleculeData data;
-    const std::int64_t n = h.n_rows;
+    const std::size_t n = static_cast<std::size_t>(rows.rows());
     data.gene_names = component->gene_names;
-    data.x.resize(static_cast<std::size_t>(n));
-    data.y.resize(static_cast<std::size_t>(n));
-    data.gene.resize(static_cast<std::size_t>(n));
-    data.input_row.resize(static_cast<std::size_t>(n));
-    if (meta_.has_z_column && component->is_3d) data.z.resize(static_cast<std::size_t>(n));
-    if (meta_.flags & kChunkHasPrior) data.prior_segmentation.resize(static_cast<std::size_t>(n));
-    if (meta_.flags & kChunkHasTranscriptId) {
-        data.source_transcript_id.resize(static_cast<std::size_t>(n));
-    }
-    if (meta_.flags & kChunkHasConfidence) data.confidence.resize(static_cast<std::size_t>(n));
-    if (meta_.flags & kChunkHasCluster) data.cluster.resize(static_cast<std::size_t>(n));
-
-    std::vector<char> record(static_cast<std::size_t>(h.record_bytes));
-    for (std::int64_t i = 0; i < n; ++i) {
-        in.read(record.data(), static_cast<std::streamsize>(record.size()));
-        if (!in) throw std::runtime_error("chunk store: truncated chunk file");
-        std::size_t off = 0;
-        auto get = [&](void* p, std::size_t size) {
-            std::memcpy(p, record.data() + off, size);
-            off += size;
-        };
-        const std::size_t idx = static_cast<std::size_t>(i);
-        double x = 0, y = 0, z = 0;
-        get(&x, sizeof(x));
-        get(&y, sizeof(y));
-        if (meta_.has_z_column) get(&z, sizeof(z));
-        std::int32_t gene = 0;
-        get(&gene, sizeof(gene));
-        std::int32_t prior = 0;
-        if (meta_.flags & kChunkHasPrior) get(&prior, sizeof(prior));
-        std::int64_t row = 0;
-        get(&row, sizeof(row));
-        std::uint8_t flag = 0;
-        get(&flag, sizeof(flag));
-        (void)flag;
-        data.x[idx] = x;
-        data.y[idx] = y;
-        if (!data.z.empty()) data.z[idx] = z;
-        data.gene[idx] = gene;
-        data.input_row[idx] = row;
-        if (!data.prior_segmentation.empty()) data.prior_segmentation[idx] = prior;
-        if (meta_.flags & kChunkHasTranscriptId) {
-            std::uint64_t tid = 0;
-            get(&tid, sizeof(tid));
-            data.source_transcript_id[idx] = tid;
-        }
-        if (meta_.flags & kChunkHasConfidence) {
-            double confidence = 0;
-            get(&confidence, sizeof(confidence));
-            data.confidence[idx] = confidence;
-        }
-        if (meta_.flags & kChunkHasCluster) {
-            std::int32_t cluster = 0;
-            get(&cluster, sizeof(cluster));
-            data.cluster[idx] = cluster;
-        }
+    data.x.resize(n);
+    data.y.resize(n);
+    data.gene.resize(n);
+    data.input_row.resize(n);
+    if ((meta_.flags & kChunkHasZ) && component->is_3d) data.z.resize(n);
+    if (meta_.flags & kChunkHasPrior) data.prior_segmentation.resize(n);
+    if (meta_.flags & kChunkHasTranscriptId) data.source_transcript_id.resize(n);
+    if (meta_.flags & kChunkHasConfidence) data.confidence.resize(n);
+    if (meta_.flags & kChunkHasCluster) data.cluster.resize(n);
+    if (core) core->assign(n, 0);
+    for (std::size_t i = 0; rows.next(); ++i) {
+        const ChunkStoreRow& r = rows.row();
+        data.x[i] = r.x;
+        data.y[i] = r.y;
+        if (!data.z.empty()) data.z[i] = r.z;
+        data.gene[i] = r.gene;
+        data.input_row[i] = r.input_row;
+        if (!data.prior_segmentation.empty()) data.prior_segmentation[i] = r.prior;
+        if (!data.source_transcript_id.empty()) data.source_transcript_id[i] = r.transcript_id;
+        if (!data.confidence.empty()) data.confidence[i] = r.confidence;
+        if (!data.cluster.empty()) data.cluster[i] = r.cluster;
+        if (core) (*core)[i] = r.core ? 1 : 0;
     }
     return data;
 }
@@ -3766,14 +3723,13 @@ ChunkRowStream::ChunkRowStream(const std::string& path, std::int64_t block_recor
     file_.open(path, std::ios::binary);
     if (!file_) throw std::runtime_error("chunk store: missing file '" + path + "'");
     const ChunkFileHeader h = read_header(file_);
-    record_bytes_ = h.record_bytes;
-    flags_ = h.flags;
+    layout_ = ChunkRecordLayout::from_flags(h.flags);
+    if (h.record_bytes != layout_.bytes) {
+        throw std::runtime_error("chunk store: invalid file header of '" + path + "'");
+    }
     rows_total_ = h.n_rows;
-    core_total_ = h.n_core;
     chunk_id_ = h.chunk_id;
-    component_ = h.component;
-    local_id_ = h.local_id;
-    block_.resize(static_cast<std::size_t>(block_records_ * record_bytes_));
+    block_.resize(static_cast<std::size_t>(block_records_ * layout_.bytes));
 }
 
 void ChunkRowStream::fill() {
@@ -3781,8 +3737,8 @@ void ChunkRowStream::fill() {
     block_pos_ = 0;
     if (loaded_ >= rows_total_) return;
     const std::int64_t want = std::min(block_records_, rows_total_ - loaded_);
-    file_.read(block_.data(), static_cast<std::streamsize>(want * record_bytes_));
-    if (!file_ || file_.gcount() != want * record_bytes_) {
+    file_.read(block_.data(), static_cast<std::streamsize>(want * layout_.bytes));
+    if (!file_ || file_.gcount() != want * layout_.bytes) {
         throw std::runtime_error("chunk store: '" + path_ + "' is truncated");
     }
     block_rows_ = want;
@@ -3794,23 +3750,8 @@ bool ChunkRowStream::next() {
         fill();
         if (block_rows_ == 0) return false;
     }
-    const char* rec = block_.data() + block_pos_ * record_bytes_;
+    layout_.decode(block_.data() + block_pos_ * layout_.bytes, row_);
     ++block_pos_;
-    std::size_t off = 0;
-    auto get = [&](void* p, std::size_t n) { std::memcpy(p, rec + off, n); off += n; };
-    row_ = ChunkStoreRow{};
-    get(&row_.x, sizeof(row_.x));
-    get(&row_.y, sizeof(row_.y));
-    if (flags_ & kChunkHasZ) get(&row_.z, sizeof(row_.z));
-    get(&row_.gene, sizeof(row_.gene));
-    if (flags_ & kChunkHasPrior) get(&row_.prior, sizeof(row_.prior));
-    get(&row_.input_row, sizeof(row_.input_row));
-    std::uint8_t flag = 0;
-    get(&flag, sizeof(flag));
-    row_.core = flag == 0;
-    if (flags_ & kChunkHasTranscriptId) get(&row_.transcript_id, sizeof(row_.transcript_id));
-    if (flags_ & kChunkHasConfidence) get(&row_.confidence, sizeof(row_.confidence));
-    if (flags_ & kChunkHasCluster) get(&row_.cluster, sizeof(row_.cluster));
     return true;
 }
 

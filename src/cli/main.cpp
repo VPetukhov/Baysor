@@ -2876,36 +2876,33 @@ static std::string shell_quote(const std::string& arg) {
 // resource estimate from a cheap pass over the input. Writes nothing to disk.
 
 /// The `.mol` record `write_chunk_store` will write for this input: the
-/// columns the chunk tables pass finds (here from a schema peek, no scan) through
-/// `record_bytes_of()`'s layout. 72, the previous fixed guess (an upper bound
-/// per record), when the schema cannot be read.
+/// columns the chunk tables pass finds, here from a schema peek (no scan). 72,
+/// the previous fixed guess (an upper bound per record), when the schema
+/// cannot be read.
 static std::int64_t store_record_bytes(const std::string& input, const RunOptions& opts,
                                        bool has_z) {
     try {
-        const bool z = has_z && !opts.molecules.force_2d;
-        bool prior = opts.prior.type == PriorInputType::Column &&
-                     !opts.prior.column_name.empty();
-        bool transcript = false, confidence = false, cluster = false;
+        int flags = has_z && !opts.molecules.force_2d ? kChunkHasZ : 0;
+        const bool prior = opts.prior.type == PriorInputType::Column &&
+                           !opts.prior.column_name.empty();
         if (is_atera_transcripts(input)) {
-            transcript = true;
+            flags |= kChunkHasTranscriptId | (prior ? kChunkHasPrior : 0);
         } else {
             const std::vector<TableColumn> columns = peek_table_columns(input);
             auto find = [&](const std::string& name) -> const TableColumn* {
                 for (const auto& c : columns) if (c.name == name) return &c;
                 return nullptr;
             };
-            if (prior) prior = find(opts.prior.column_name) != nullptr;
+            if (prior && find(opts.prior.column_name) != nullptr) flags |= kChunkHasPrior;
             if (const TableColumn* c = find("transcript_id")) {
-                transcript = c->kind == ColumnKind::Integer || c->kind == ColumnKind::Float;
+                if (c->kind == ColumnKind::Integer || c->kind == ColumnKind::Float) {
+                    flags |= kChunkHasTranscriptId;
+                }
             }
-            confidence = find("confidence") != nullptr;
-            cluster = find("cluster") != nullptr;
+            if (find("confidence") != nullptr) flags |= kChunkHasConfidence;
+            if (find("cluster") != nullptr) flags |= kChunkHasCluster;
         }
-        std::int64_t n = 16 + (z ? 8 : 0) + 4 + (prior ? 4 : 0) + 8 + 1;
-        if (transcript) n += 8;
-        if (confidence) n += 8;
-        if (cluster) n += 4;
-        return n;
+        return ChunkRecordLayout::from_flags(flags).bytes;
     } catch (const std::exception&) {
         return 72;
     }
