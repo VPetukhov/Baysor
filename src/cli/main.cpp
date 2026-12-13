@@ -1586,7 +1586,7 @@ static int segment_dataset(
             seg = make_segmentation_result(bm_data, history_summary.cell_lifespan);
             seg.stability = stability;
 
-            // The BMM state is not read again after the result is copied out.
+            // The BMM state is not read again after the result is moved out.
             // Release the per-molecule arrays the result stage does not use
             // before the expected-count matrix is built, so that they do not
             // sit under the result stage peak.
@@ -1606,7 +1606,7 @@ static int segment_dataset(
                                        && !prior_labels.empty();
                 const size_t acc_mb = expected_acc->memory_bytes() >> 20;
                 seg.expected_counts = expected_count_matrix(
-                    *expected_acc, bm_data.cell_of_guid(), bm_data.assignment, bm_data.composition_data,
+                    *expected_acc, bm_data.cell_of_guid(), seg.assignment, bm_data.composition_data,
                     prior_labels, seg.n_cells, data.n_genes(), ec_params);
                 bm_data.expected_counts = nullptr;
                 expected_acc.reset();

@@ -248,7 +248,7 @@ MonolithReference run_monolith(MoleculeData data, int nn_id, double psc, int n_c
         ExpectedCountsParams ec_params;
         ec_params.hard_prior = bm_data.prior_seg_confidence >= 1.0 && !data.prior_segmentation.empty();
         out.seg.expected_counts = expected_count_matrix(
-            *expected_acc, bm_data.cell_of_guid(), bm_data.assignment, bm_data.composition_data,
+            *expected_acc, bm_data.cell_of_guid(), out.seg.assignment, bm_data.composition_data,
             data.prior_segmentation, out.seg.n_cells, data.n_genes(), ec_params);
     }
 

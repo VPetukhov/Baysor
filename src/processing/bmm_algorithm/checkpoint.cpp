@@ -174,19 +174,6 @@ std::string to_string(CheckpointStage stage) {
 // Sections
 // ============================================================================
 
-template<int N, class IdxT>
-SegmentationResult make_segmentation_result(BmmData<N, IdxT>& data,
-                                            const std::vector<int>& cell_lifespan) {
-    SegmentationResult r;
-    r.n_cells = data.n_components();
-    r.assignment = data.assignment;
-    r.assignment_confidence = data.assignment_confidence;
-    r.cluster_per_cell = data.cluster_per_cell;
-    r.cell_lifespan = cell_lifespan;
-    r.n_components_trace = data.n_components_trace;
-    return r;
-}
-
 void write_segmentation_result(CompressedWriter& w, const SegmentationResult& r) {
     w.pod(static_cast<std::int32_t>(r.n_cells));
     w.vec(r.assignment);
@@ -791,10 +778,6 @@ void RunCheckpoints::finish(bool keep) {
 }
 
 #define BAYSOR_INSTANTIATE_CHECKPOINT(IDXT)                                          \
-    template SegmentationResult make_segmentation_result<2, IDXT>(BmmData<2, IDXT>&,    \
-                                                                 const std::vector<int>&); \
-    template SegmentationResult make_segmentation_result<3, IDXT>(BmmData<3, IDXT>&,    \
-                                                                 const std::vector<int>&); \
     template void write_bmm_state<2, IDXT>(CompressedWriter&, const BmmData<2, IDXT>&); \
     template void write_bmm_state<3, IDXT>(CompressedWriter&, const BmmData<3, IDXT>&); \
     template void read_bmm_state<2, IDXT>(CompressedReader&, BmmData<2, IDXT>&);       \
