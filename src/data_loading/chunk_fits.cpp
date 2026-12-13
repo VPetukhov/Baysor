@@ -4496,37 +4496,13 @@ void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkCompon
                 {"iterations", chunk.iterations},
                 {"profile_iterations", chunk.profile_iterations},
                 {"normalization_factor", chunk.normalization_factor},
-                {"noise", {
-                    {"signal_mu", chunk.noise.signal_mu},
-                    {"signal_sigma", chunk.noise.signal_sigma},
-                    {"noise_mu", chunk.noise.noise_mu},
-                    {"noise_sigma", chunk.noise.noise_sigma},
-                    {"signal_count", chunk.noise.signal_count},
-                    {"molecule_count", chunk.noise.molecule_count},
-                }},
+                {"noise", noise_params_json(chunk.noise)},
             });
         }
         nlohmann::ordered_json noise = nullptr;
-        if (fit.params.noise) {
-            noise = {
-                {"signal_mu", fit.params.noise->signal_mu},
-                {"signal_sigma", fit.params.noise->signal_sigma},
-                {"noise_mu", fit.params.noise->noise_mu},
-                {"noise_sigma", fit.params.noise->noise_sigma},
-                {"signal_count", fit.params.noise->signal_count},
-                {"molecule_count", fit.params.noise->molecule_count},
-                {"q10", fit.params.noise->q10},
-                {"q90", fit.params.noise->q90},
-            };
-        }
+        if (fit.params.noise) noise = noise_params_json(*fit.params.noise);
         nlohmann::ordered_json graph = nullptr;
-        if (fit.params.graph) {
-            graph = {
-                {"long_edge_threshold_log", fit.params.graph->long_edge_threshold_log},
-                {"min_edge_length", fit.params.graph->min_edge_length},
-                {"normalization_factor", fit.params.graph->normalization_factor},
-            };
-        }
+        if (fit.params.graph) graph = graph_params_json(*fit.params.graph);
         pieces.push_back({
             {"component", fit.component},
             {"probabilities_in_memory", fit.probabilities_in_memory},

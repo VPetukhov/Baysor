@@ -9,6 +9,7 @@
 #include "baysor/processing/ncv_model.h"
 
 #include <Eigen/Dense>
+#include <nlohmann/json_fwd.hpp>
 
 #include <cstdint>
 #include <optional>
@@ -91,6 +92,11 @@ void write_global_params(const std::string& path, const GlobalParams& params);
 /// newer than kGlobalParamsVersion. Throws std::runtime_error with the path
 /// in the message on any error.
 GlobalParams read_global_params(const std::string& path);
+
+/// The `noise` and `graph` JSON objects of a parameters file, as
+/// `write_global_params()` writes them; `fits.json` uses the same objects.
+nlohmann::ordered_json noise_params_json(const NoiseParams& noise);
+nlohmann::ordered_json graph_params_json(const GraphParams& graph);
 
 /// Path of the binary trajectory written next to `json_path`:
 /// `foo.json` -> `foo.profiles.bin`, `foo` -> `foo.profiles.bin`.

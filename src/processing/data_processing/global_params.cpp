@@ -21,12 +21,6 @@ using ojson = nlohmann::ordered_json;
 
 constexpr char kTrajectoryMagic[8] = {'B', 'G', 'P', 'T', 'R', 'A', 'J', '\0'};
 
-std::string trajectory_file_name(const std::string& json_path) {
-    fs::path p(json_path);
-    p.replace_extension();
-    return p.filename().string() + ".profiles.bin";
-}
-
 template<class T>
 void write_pod(std::ostream& out, const T& value) {
     out.write(reinterpret_cast<const char*>(&value), sizeof(T));
@@ -38,101 +32,6 @@ T read_pod(std::istream& in, const std::string& path) {
     in.read(reinterpret_cast<char*>(&value), sizeof(T));
     if (!in) throw std::runtime_error("global params: truncated file '" + path + "'");
     return value;
-}
-
-void write_trajectory(const std::string& path, const ProfileTrajectory& trajectory) {
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out) throw std::runtime_error("global params: cannot open trajectory file '" + path + "'");
-    out.write(kTrajectoryMagic, sizeof(kTrajectoryMagic));
-    write_pod(out, static_cast<std::uint32_t>(kGlobalParamsVersion));
-    write_pod(out, static_cast<std::uint32_t>(0));
-    write_pod(out, static_cast<std::int64_t>(trajectory.steps.size()));
-    for (const auto& m : trajectory.steps) {
-        write_pod(out, static_cast<std::int64_t>(m.rows()));
-        write_pod(out, static_cast<std::int64_t>(m.cols()));
-        out.write(reinterpret_cast<const char*>(m.data()),
-                  static_cast<std::streamsize>(sizeof(double) *
-                                               static_cast<std::size_t>(m.size())));
-    }
-    out.flush();
-    if (!out) throw std::runtime_error("global params: cannot write trajectory file '" + path + "'");
-}
-
-ProfileTrajectory read_trajectory(const std::string& path,
-                                  const std::vector<std::string>& gene_names) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) throw std::runtime_error("global params: cannot open trajectory file '" + path + "'");
-    char magic[sizeof(kTrajectoryMagic)]{};
-    in.read(magic, sizeof(magic));
-    if (!in || std::memcmp(magic, kTrajectoryMagic, sizeof(magic)) != 0)
-        throw std::runtime_error("global params: '" + path + "' is not a Baysor profile trajectory");
-    const auto version = read_pod<std::uint32_t>(in, path);
-    if (version > static_cast<std::uint32_t>(kGlobalParamsVersion))
-        throw std::runtime_error("global params: trajectory file '" + path + "' has version " +
-                                 std::to_string(version) + ", newer than this Baysor (" +
-                                 std::to_string(kGlobalParamsVersion) + ")");
-    (void)read_pod<std::uint32_t>(in, path);  // reserved
-    const auto n_steps = read_pod<std::int64_t>(in, path);
-    if (n_steps < 0) throw std::runtime_error("global params: negative step count in '" + path + "'");
-
-    ProfileTrajectory trajectory;
-    trajectory.gene_names = gene_names;
-    trajectory.steps.reserve(static_cast<std::size_t>(n_steps));
-    for (std::int64_t step = 0; step < n_steps; ++step) {
-        const auto rows = read_pod<std::int64_t>(in, path);
-        const auto cols = read_pod<std::int64_t>(in, path);
-        if (rows < 0 || cols < 0 ||
-            (rows > 0 && cols > 0 &&
-             static_cast<std::uint64_t>(rows) >
-                 std::numeric_limits<std::size_t>::max() /
-                     (static_cast<std::uint64_t>(cols) * sizeof(double)))) {
-            throw std::runtime_error("global params: invalid matrix size in '" + path + "'");
-        }
-        Eigen::MatrixXd m(static_cast<Eigen::Index>(rows), static_cast<Eigen::Index>(cols));
-        in.read(reinterpret_cast<char*>(m.data()),
-                static_cast<std::streamsize>(sizeof(double) *
-                                             static_cast<std::size_t>(m.size())));
-        if (!in) throw std::runtime_error("global params: truncated trajectory file '" + path + "'");
-        if (cols != static_cast<std::int64_t>(gene_names.size()))
-            throw std::runtime_error("global params: trajectory file '" + path + "' has " +
-                                     std::to_string(cols) + " genes, the JSON lists " +
-                                     std::to_string(gene_names.size()));
-        trajectory.steps.push_back(std::move(m));
-    }
-    return trajectory;
-}
-
-constexpr char kNcvMagic[8] = {'B', 'N', 'C', 'V', 'M', 'O', 'D', '\0'};
-
-std::string ncv_file_name(const std::string& json_path) {
-    fs::path p(json_path);
-    p.replace_extension();
-    return p.filename().string() + ".ncv.bin";
-}
-
-template<class T>
-void write_vector(std::ostream& out, const std::vector<T>& values) {
-    if (!values.empty()) {
-        out.write(reinterpret_cast<const char*>(values.data()),
-                  static_cast<std::streamsize>(values.size() * sizeof(T)));
-    }
-}
-
-template<class T>
-void read_vector(std::istream& in, std::vector<T>& values, std::int64_t n,
-                 const std::string& path, const char* what) {
-    if (n < 0 || (n > 0 && static_cast<std::uint64_t>(n) >
-                          std::numeric_limits<std::size_t>::max() / sizeof(T))) {
-        throw std::runtime_error("global params: invalid " + std::string(what) +
-                                 " size in '" + path + "'");
-    }
-    values.resize(static_cast<std::size_t>(n));
-    if (!values.empty()) {
-        in.read(reinterpret_cast<char*>(values.data()),
-                static_cast<std::streamsize>(values.size() * sizeof(T)));
-        if (!in) throw std::runtime_error("global params: truncated " + std::string(what) +
-                                          " in '" + path + "'");
-    }
 }
 
 template<class MatrixT>
@@ -167,6 +66,76 @@ MatrixT read_eigen_matrix(std::istream& in, const std::string& path, const char*
                                           " in '" + path + "'");
     }
     return matrix;
+}
+
+void write_trajectory(const std::string& path, const ProfileTrajectory& trajectory) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) throw std::runtime_error("global params: cannot open trajectory file '" + path + "'");
+    out.write(kTrajectoryMagic, sizeof(kTrajectoryMagic));
+    write_pod(out, static_cast<std::uint32_t>(kGlobalParamsVersion));
+    write_pod(out, static_cast<std::uint32_t>(0));
+    write_pod(out, static_cast<std::int64_t>(trajectory.steps.size()));
+    for (const auto& m : trajectory.steps) write_eigen_matrix(out, m);
+    out.flush();
+    if (!out) throw std::runtime_error("global params: cannot write trajectory file '" + path + "'");
+}
+
+ProfileTrajectory read_trajectory(const std::string& path,
+                                  const std::vector<std::string>& gene_names) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) throw std::runtime_error("global params: cannot open trajectory file '" + path + "'");
+    char magic[sizeof(kTrajectoryMagic)]{};
+    in.read(magic, sizeof(magic));
+    if (!in || std::memcmp(magic, kTrajectoryMagic, sizeof(magic)) != 0)
+        throw std::runtime_error("global params: '" + path + "' is not a Baysor profile trajectory");
+    const auto version = read_pod<std::uint32_t>(in, path);
+    if (version > static_cast<std::uint32_t>(kGlobalParamsVersion))
+        throw std::runtime_error("global params: trajectory file '" + path + "' has version " +
+                                 std::to_string(version) + ", newer than this Baysor (" +
+                                 std::to_string(kGlobalParamsVersion) + ")");
+    (void)read_pod<std::uint32_t>(in, path);  // reserved
+    const auto n_steps = read_pod<std::int64_t>(in, path);
+    if (n_steps < 0) throw std::runtime_error("global params: negative step count in '" + path + "'");
+
+    ProfileTrajectory trajectory;
+    trajectory.gene_names = gene_names;
+    trajectory.steps.reserve(static_cast<std::size_t>(n_steps));
+    for (std::int64_t step = 0; step < n_steps; ++step) {
+        Eigen::MatrixXd m = read_eigen_matrix<Eigen::MatrixXd>(in, path, "trajectory matrix");
+        if (m.cols() != static_cast<Eigen::Index>(gene_names.size()))
+            throw std::runtime_error("global params: trajectory file '" + path + "' has " +
+                                     std::to_string(m.cols()) + " genes, the JSON lists " +
+                                     std::to_string(gene_names.size()));
+        trajectory.steps.push_back(std::move(m));
+    }
+    return trajectory;
+}
+
+constexpr char kNcvMagic[8] = {'B', 'N', 'C', 'V', 'M', 'O', 'D', '\0'};
+
+template<class T>
+void write_vector(std::ostream& out, const std::vector<T>& values) {
+    if (!values.empty()) {
+        out.write(reinterpret_cast<const char*>(values.data()),
+                  static_cast<std::streamsize>(values.size() * sizeof(T)));
+    }
+}
+
+template<class T>
+void read_vector(std::istream& in, std::vector<T>& values, std::int64_t n,
+                 const std::string& path, const char* what) {
+    if (n < 0 || (n > 0 && static_cast<std::uint64_t>(n) >
+                          std::numeric_limits<std::size_t>::max() / sizeof(T))) {
+        throw std::runtime_error("global params: invalid " + std::string(what) +
+                                 " size in '" + path + "'");
+    }
+    values.resize(static_cast<std::size_t>(n));
+    if (!values.empty()) {
+        in.read(reinterpret_cast<char*>(values.data()),
+                static_cast<std::streamsize>(values.size() * sizeof(T)));
+        if (!in) throw std::runtime_error("global params: truncated " + std::string(what) +
+                                          " in '" + path + "'");
+    }
 }
 
 void write_float_vector(std::ostream& out, const Eigen::VectorXf& values) {
@@ -322,7 +291,9 @@ NcvColorModel read_ncv_model(const std::string& path) {
     return model;
 }
 
-ojson noise_json(const NoiseParams& noise) {
+}  // namespace
+
+ojson noise_params_json(const NoiseParams& noise) {
     return ojson{
         {"signal_mu", noise.signal_mu},
         {"signal_sigma", noise.signal_sigma},
@@ -348,7 +319,7 @@ NoiseParams read_noise(const ojson& j) {
     return noise;
 }
 
-ojson graph_json(const GraphParams& graph) {
+ojson graph_params_json(const GraphParams& graph) {
     // edge_quantile is the quantile of the graph stage that defines
     // min_edge_length (0.3); it is recorded for a reader of the file.
     return ojson{
@@ -366,8 +337,6 @@ GraphParams read_graph(const ojson& j) {
     graph.normalization_factor = j.at("normalization_factor").get<double>();
     return graph;
 }
-
-}  // namespace
 
 std::string global_params_trajectory_path(const std::string& json_path) {
     fs::path p(json_path);
@@ -394,13 +363,13 @@ void write_global_params(const std::string& path, const GlobalParams& params) {
     j["n_cells_init"] = params.n_cells_init;
     j["molecule_count"] = params.molecule_count;
 
-    if (params.noise) j["noise"] = noise_json(*params.noise);
+    if (params.noise) j["noise"] = noise_params_json(*params.noise);
     else j["noise"] = nullptr;
-    if (params.graph) j["graph"] = graph_json(*params.graph);
+    if (params.graph) j["graph"] = graph_params_json(*params.graph);
     else j["graph"] = nullptr;
 
     if (params.cluster_profiles && !params.cluster_profiles->steps.empty()) {
-        const std::string file_name = trajectory_file_name(path);
+        const std::string file_name = global_params_trajectory_path(path);
         write_trajectory((fs::path(path).parent_path() / file_name).string(),
                          *params.cluster_profiles);
         j["cluster_profiles"] = {
@@ -417,7 +386,7 @@ void write_global_params(const std::string& path, const GlobalParams& params) {
     }
 
     if (params.ncv) {
-        const std::string file_name = ncv_file_name(path);
+        const std::string file_name = global_params_ncv_path(path);
         const std::string model_path = (fs::path(path).parent_path() / file_name).string();
         write_ncv_model(model_path, *params.ncv);
         j["ncv"] = {
