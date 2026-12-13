@@ -776,24 +776,31 @@ TEST(StreamingCsv, BatchBoundaryValidationProjectionAndPriorOrdering) {
     m.x_max = 20; m.min_qv = 20; m.exclude_genes = "Blank-*"; m.min_molecules_per_gene = 2;
     baysor::PriorInputOptions p;
     p.type = baysor::PriorInputType::Column; p.column_name = "cell"; p.fov_column = "fov";
-    p.min_molecules_per_segment = 4; // count includes the excluded/rare genes
+    // The prior labels are counted over the kept molecules (D-13 O1): "2_10"
+    // has two of them (its excluded and rare-gene rows do not count) and "2_2"
+    // none, so "2_10" is label 1 with a threshold of 2 and dropped with 3.
+    p.min_molecules_per_segment = 2;
     const auto d = baysor::load_molecules(tmp.file("t.csv"), m, p);
     EXPECT_EQ(d.x, (std::vector<double>{10, 15}));
     EXPECT_EQ(d.z, (std::vector<double>{1, 6}));
     EXPECT_EQ(d.gene_names, (std::vector<std::string>{"A"}));
-    EXPECT_EQ(d.prior_segmentation, (std::vector<int>{1, 1})); // sorted "2_10" before "2_2"
+    EXPECT_EQ(d.prior_segmentation, (std::vector<int>{1, 1}));
     EXPECT_EQ(d.cluster, (std::vector<int>{2, 2}));
     EXPECT_EQ(d.confidence, (std::vector<double>{0.7, 0.7}));
+    p.min_molecules_per_segment = 3;
+    EXPECT_EQ(baysor::load_molecules(tmp.file("t.csv"), m, p).prior_segmentation, (std::vector<int>{0, 0}));
 }
 
-TEST(StreamingCsv, GeneFilteringKeepsLegacyZCollapseOrder) {
+// LOAD-6 (D-13 O1): CSV decides 3D after the gene filter, as Parquet does: a
+// z that varies only on excluded genes makes the data 2D.
+TEST(StreamingCsv, GeneFilteringPrecedesZCollapse) {
     TempDir tmp("csv_z_order");
     const auto path = tmp.write("t.csv", "x,y,z,gene\n1,1,0,A\n2,2,0,A\n3,3,1,Blank-1\n");
     baysor::MoleculeInputOptions m;
     m.exclude_genes = "Blank-*";
     m.min_molecules_per_gene = 1;
     const auto d = baysor::load_molecules(path, m);
-    EXPECT_EQ(d.z, (std::vector<double>{0, 0})); // collapse precedes gene filtering, as before
+    EXPECT_TRUE(d.z.empty());
 }
 
 TEST(StreamingCsv, LateTextTranscriptIdsAreIgnoredEvenOutsideCrop) {
@@ -1448,6 +1455,50 @@ TEST(MissingColumn, SameMessageForCsvAndParquetLoaderAndScan) {
         p.column_name = "nope";
         EXPECT_THROW_MSG(baysor::load_molecules(path, baysor::MoleculeInputOptions{}, p), std::runtime_error,
                          "Column 'nope' not found in the data.");
+    }
+}
+
+// LOAD-6 (D-13 O1): one loading rule for every format. The same table as CSV,
+// TSV, CSV.gz and Parquet gives the same molecules, prior labels (a label near
+// the size threshold, a label only on an excluded gene) and dimensionality.
+TEST(StreamingCsv, SameRulesForCsvTsvGzAndParquet) {
+    TempDir tmp("csv_rules");
+    const std::vector<std::string> genes = {"A", "A", "A", "Blank-1", "Blank-1", "B", "B", "B", "A", "Rare"};
+    const std::vector<std::string> cells = {"c1", "c1", "c2", "c1", "c3", "c2", "c2", "0", "0", "c2"};
+    const std::vector<double> zs = {1, 1, 1, 5, 5, 1, 1, 1, 1, 7};
+    std::string csv = "x,y,z,gene,cell\n", tsv = "x\ty\tz\tgene\tcell\n";
+    std::vector<double> xs, ys;
+    for (std::size_t i = 0; i < genes.size(); ++i) {
+        xs.push_back(static_cast<double>(i));
+        ys.push_back(static_cast<double>(i % 3));
+        const std::string row[] = {std::to_string(i), std::to_string(i % 3), std::to_string(zs[i]), genes[i], cells[i]};
+        csv += row[0] + "," + row[1] + "," + row[2] + "," + row[3] + "," + row[4] + "\n";
+        tsv += row[0] + "\t" + row[1] + "\t" + row[2] + "\t" + row[3] + "\t" + row[4] + "\n";
+    }
+    const std::string plain = tmp.write("m.csv", csv);
+    const std::string tab = tmp.write("m.tsv", tsv);
+    write_gzip(tmp.path / "m.csv.gz", csv);
+    const std::string parquet = write_parquet(tmp, "m.parquet",
+        {{"x", arr_f64(xs)}, {"y", arr_f64(ys)}, {"z", arr_f64(zs)}, {"gene", arr_str(genes)}, {"cell", arr_str(cells)}});
+    baysor::MoleculeInputOptions m;
+    m.exclude_genes = "Blank-*";
+    m.min_molecules_per_gene = 2;
+    baysor::PriorInputOptions p;
+    p.type = baysor::PriorInputType::Column;
+    p.column_name = "cell";
+    p.min_molecules_per_segment = 3;
+    const auto ref = baysor::load_molecules(parquet, m, p);
+    EXPECT_TRUE(ref.z.empty());  // z varies only on excluded and dropped genes
+    // c1: two kept rows (< 3, dropped); c2: three kept rows ("c2" is label 2:
+    // the numbering counts c1, which is present); c3 only on an excluded gene.
+    EXPECT_EQ(ref.prior_segmentation, (std::vector<int>{0, 0, 2, 2, 2, 0, 0}));
+    for (const std::string& path : {plain, tab, (tmp.path / "m.csv.gz").string()}) {
+        const auto d = baysor::load_molecules(path, m, p);
+        EXPECT_EQ(d.x, ref.x) << path;
+        EXPECT_EQ(d.z, ref.z) << path;
+        EXPECT_EQ(d.gene, ref.gene) << path;
+        EXPECT_EQ(d.gene_names, ref.gene_names) << path;
+        EXPECT_EQ(d.prior_segmentation, ref.prior_segmentation) << path;
     }
 }
 

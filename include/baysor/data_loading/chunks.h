@@ -833,11 +833,6 @@ struct ChunkComponentTable {
     bool has_prior_column = false;
 };
 
-/// Which rows the loader counts for the prior label table: every row that
-/// passes the static filters (CSV), or only rows of kept genes (Parquet,
-/// Atera). The store reproduces the monolith loader of the input format.
-enum class ChunkPriorCount { AllStaticRows, KeptGenes };
-
 struct ChunkTableResult {
     std::vector<ChunkComponentTable> components;
     bool input_has_z = false;
@@ -884,11 +879,6 @@ struct ChunkScanSpec {
 /// rows: the kept-gene prior rule and the prior-cell geometry then cover the
 /// stored rows, not every row of a kept gene (`ChunkTableResult::passes`).
 ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec);
-
-/// The prior-count rule of an input format (CSV counts all static rows, the
-/// tabular-native and Atera loaders only rows of kept genes).
-ChunkPriorCount chunk_prior_count_rule(const std::string& path,
-                                       const PriorInputOptions& prior);
 
 /// Flatten the prior geometry of the scanned tables into the planner's input.
 /// A label that appears in more than one tissue piece is marked ineligible (its

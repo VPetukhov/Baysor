@@ -3297,25 +3297,6 @@ bool is_chunk_store(const std::string& dir) {
 
 namespace {
 
-bool path_is_parquet(const std::string& path) {
-    const auto dot = path.find_last_of('.');
-    if (dot == std::string::npos) return false;
-    std::string ext = path.substr(dot + 1);
-    std::transform(ext.begin(), ext.end(), ext.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return ext == "parquet" || ext == "pq";
-}
-
-bool path_is_csv(const std::string& path) {
-    std::string lower = path;
-    std::transform(lower.begin(), lower.end(), lower.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return lower.size() >= 4 &&
-        (lower.compare(lower.size() - 4, 4, ".csv") == 0 ||
-         lower.compare(lower.size() - 4, 4, ".tsv") == 0 ||
-         (lower.size() >= 7 && lower.compare(lower.size() - 7, 7, ".csv.gz") == 0));
-}
-
 /// One prior label's accumulator during the table pass: the coordinate sums
 /// of its stored rows (the scale estimate and the centroid), their bounding box,
 /// and the plan-grid bins they occupy (a compact inline list; the cells that matter
@@ -3424,14 +3405,6 @@ std::pair<double, double> scale_from_centres(const std::vector<std::array<double
 
 } // namespace
 
-ChunkPriorCount chunk_prior_count_rule(const std::string& path,
-                                       const PriorInputOptions& prior) {
-    if (prior.type != PriorInputType::Column || prior.column_name.empty()) {
-        return ChunkPriorCount::AllStaticRows;
-    }
-    return path_is_csv(path) ? ChunkPriorCount::AllStaticRows : ChunkPriorCount::KeptGenes;
-}
-
 ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     ChunkTableResult result;
     const int max_component = spec.components.n_components;
@@ -3455,8 +3428,10 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     }
     const bool need_prior = (spec.need_prior_counts || want_scale || need_prior_cells) &&
                             prior_column;
-    const ChunkPriorCount rule = chunk_prior_count_rule(spec.input, spec.prior);
-    const bool defer_prior = need_prior && rule == ChunkPriorCount::KeptGenes &&
+    // The prior labels are counted over the stored rows (the loader's rule):
+    // the counts of the first pass are final unless --min-molecules-per-gene
+    // drops genes, and the rescan below recounts them then.
+    const bool defer_prior = need_prior &&
                              spec.molecules.min_molecules_per_gene > 1;
 
     ScanColumns scan_cols;
@@ -3527,9 +3502,7 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         // The kept-gene rule's counts are exact only when every counted gene
         // survives the gene table (then the second scan selects exactly these
         // rows); otherwise the rescan recounts them.
-        if (need_prior && (rule == ChunkPriorCount::AllStaticRows || keep_gene)) {
-            add_prior(a, name, key, by_id);
-        }
+        if (need_prior && keep_gene) add_prior(a, name, key, by_id);
         if (keep_gene) add_centroid(a, row, name, key, by_id);
     });
     input.check_input(false);  // the store pass reports the dropped rows
@@ -4149,7 +4122,6 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     struct ZState { bool saw = false; double first = 0; bool varies = false; };
     std::vector<ZState> kept_z(static_cast<std::size_t>(plan.grid.component.empty()
         ? 0 : *std::max_element(plan.grid.component.begin(), plan.grid.component.end())) + 1);
-    std::vector<ZState> static_z(kept_z.size());
     auto note_z = [](ZState& s, double z) {
         if (!s.saw) { s.saw = true; s.first = z; }
         else if (z != s.first) s.varies = true;
@@ -4209,7 +4181,6 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         const auto lit = lookups.find(c);
         if (lit != lookups.end()) lookup = &lit->second;
         if (!lookup) return;
-        note_z(static_z[static_cast<std::size_t>(c)], row.z);
         // A molecule of a gene the piece does not keep is not stored: the
         // density grid counted only kept genes, so its 16-unit bin may hold no
         // molecule of the plan at all (and belong to no chunk). The gene check
@@ -4316,12 +4287,11 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     const std::int64_t n_input_rows = input.n_rows();
     flush_all();
 
-    // Per-component z collapse (CSV collapses over all static rows of the
-    // piece, Parquet/Atera over the kept rows) and per-chunk headers.
-    const bool csv = path_is_csv(spec.input);
+    // Per-component z collapse over the stored rows (the loader's rule) and
+    // per-chunk headers.
     for (auto& component : meta.components) {
         const std::size_t c = static_cast<std::size_t>(component.id);
-        const ZState& z = csv ? static_z[c] : kept_z[c];
+        const ZState& z = kept_z[c];
         component.is_3d = z.saw && z.varies;
         meta.is_3d = meta.is_3d || component.is_3d;
     }

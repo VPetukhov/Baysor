@@ -1387,38 +1387,29 @@ public:
 
     /// Number the labels of `labels` (provisional ids) 1..N in lexical order
     /// and zero those with fewer than `min_molecules_per_segment` molecules.
-    /// The counts are those of `labels` unless `counts` (by provisional id,
-    /// index 0 = unassigned) is given.
-    void finish(std::vector<int>& labels, int min_molecules_per_segment,
-                const std::vector<std::int64_t>* counts = nullptr) const {
-        std::vector<std::int64_t> own;
-        if (!counts) {
-            own.assign(names_.names().size() + 1, 0);
-            for (int l : labels) ++own[static_cast<std::size_t>(l)];
-            counts = &own;
-        }
+    void finish(std::vector<int>& labels, int min_molecules_per_segment) const {
+        std::vector<std::int64_t> counts(names_.names().size() + 1, 0);  // [0]: unassigned
+        for (int l : labels) ++counts[static_cast<std::size_t>(l)];
         std::vector<int> present;
-        for (std::size_t k = 1; k < counts->size(); ++k) {
-            if ((*counts)[k] > 0) present.push_back(static_cast<int>(k));
+        for (std::size_t k = 1; k < counts.size(); ++k) {
+            if (counts[k] > 0) present.push_back(static_cast<int>(k));
         }
         const auto& names = names_.names();
         std::sort(present.begin(), present.end(),
                   [&](int a, int b) { return names[static_cast<std::size_t>(a - 1)] < names[static_cast<std::size_t>(b - 1)]; });
-        std::vector<int> final_id(counts->size(), 0);
+        std::vector<int> final_id(counts.size(), 0);
         for (std::size_t rank = 0; rank < present.size(); ++rank) {
             const auto k = static_cast<std::size_t>(present[rank]);
-            final_id[k] = (*counts)[k] >= min_molecules_per_segment ? static_cast<int>(rank) + 1 : 0;
+            final_id[k] = counts[k] >= min_molecules_per_segment ? static_cast<int>(rank) + 1 : 0;
         }
         for (int& l : labels) l = final_id[static_cast<std::size_t>(l)];
-        const std::int64_t unassigned = (*counts)[0];
+        const std::int64_t unassigned = counts[0];
         if (unassigned == 0) {
             spdlog::warn("No unassigned molecules found in the prior segmentation. Did you specify the "
                          "unassigned label correctly ('{}')?", unassigned_label_);
         }
         spdlog::info("Parsed {} prior segments ({} unassigned molecules)", present.size(), unassigned);
     }
-
-    std::size_t size() const { return names_.names().size(); }
 
 private:
     int provisional(std::string_view name) {
@@ -1503,13 +1494,6 @@ MoleculeData load_molecules(
     }
 
     PriorLabels priors(prior_opts.unassigned_label);
-    // CSV priors are counted, and the z collapse is decided, over every row
-    // that passes the static filters, rows of excluded genes included.
-    const bool csv_static_rule = !census;
-    std::vector<std::int64_t> static_prior_counts;
-    std::int64_t static_kept = 0;
-    double first_static_z = 0.0;
-    bool static_z_varies = false;
     const bool has_z = table.has_z();
     table.for_each_row(columns, [&](const TableRow& r) {
         if (static_cast<std::size_t>(r.gene) >= gene_ids.size()) {
@@ -1526,21 +1510,6 @@ MoleculeData load_molecules(
             }
         }
         const int gene = gene_ids[static_cast<std::size_t>(r.gene)];
-        if (gene == 0 && !csv_static_rule) return;
-        const int prior = with_prior ? priors.add(r) : 0;
-        if (csv_static_rule) {
-            if (has_z) {
-                if (static_kept == 0) first_static_z = r.z;
-                else if (r.z != first_static_z) static_z_varies = true;
-            }
-            ++static_kept;
-            if (with_prior) {
-                if (static_cast<std::size_t>(prior) >= static_prior_counts.size()) {
-                    static_prior_counts.resize(priors.size() + 1, 0);
-                }
-                ++static_prior_counts[static_cast<std::size_t>(prior)];
-            }
-        }
         if (gene == 0) return;
         data.x.push_back(r.x);
         data.y.push_back(r.y);
@@ -1550,27 +1519,23 @@ MoleculeData load_molecules(
         if (r.has_transcript_id) data.source_transcript_id.push_back(r.transcript_id);
         if (r.has_confidence) data.confidence.push_back(r.confidence);
         if (r.has_cluster) data.cluster.push_back(r.cluster);
-        if (with_prior) data.prior_segmentation.push_back(prior);
+        if (with_prior) data.prior_segmentation.push_back(priors.add(r));
     });
     // An optional column that turned out to hold text is ignored whole.
     if (!table.numeric(OptionalColumn::TranscriptId)) std::vector<std::uint64_t>().swap(data.source_transcript_id);
     if (!table.numeric(OptionalColumn::Confidence)) std::vector<double>().swap(data.confidence);
     if (!table.numeric(OptionalColumn::Cluster)) std::vector<int>().swap(data.cluster);
 
-    if (census) {
-        drop_constant_z(data.z);
-        if (with_prior && data.n_molecules() > 0) {
-            priors.finish(data.prior_segmentation, prior_opts.min_molecules_per_segment);
-        }
-        return data;
+    if (!census) {
+        table.check_input(true);
+        filter_genes_by_count(data, opts.min_molecules_per_gene);
     }
-    table.check_input(true);
-    if (!static_z_varies) data.z.clear();
-    if (with_prior && static_kept > 0) {
-        static_prior_counts.resize(priors.size() + 1, 0);
-        priors.finish(data.prior_segmentation, prior_opts.min_molecules_per_segment, &static_prior_counts);
+    // One rule for every format (D-13 O1): the z collapse and the prior
+    // labels are decided over the molecules that are kept.
+    drop_constant_z(data.z);
+    if (with_prior && data.n_molecules() > 0) {
+        priors.finish(data.prior_segmentation, prior_opts.min_molecules_per_segment);
     }
-    filter_genes_by_count(data, opts.min_molecules_per_gene);
     return data;
 }
 
