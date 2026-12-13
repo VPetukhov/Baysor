@@ -370,11 +370,8 @@ struct ChunkPreparation {
 static ChunkPreparation prepare_chunks(
     const TissueComponents& tissue,
     const std::string& coordinates,
-    RunOptions& opts,
-    int n_threads,
+    const RunOptions& opts,
     bool need_tables,
-    const std::string& ncv_method,
-    bool plot,
     bool log_table = true
 ) {
     ChunkPreparation out;
@@ -392,8 +389,8 @@ static ChunkPreparation prepare_chunks(
         2.0 / static_cast<double>(std::max(opts.molecules.min_molecules_per_cell, 3));
     std::int64_t plan_budget = opts.chunks.molecules > 0
         ? option_core_cap
-        : chunk_core_cap(static_cast<double>(opts.chunks.memory_limit), kChunkHaloReserve,
-                         max_cells_per_row, tissue.n_dims, tissue.n_genes);
+        : chunk_core_cap(static_cast<double>(opts.chunks.memory_limit), max_cells_per_row,
+                         tissue.n_dims, tissue.n_genes);
     std::int64_t plan_row_cap = 0;
     const std::vector<std::int64_t> masses = tissue.plan_grid.component_masses();
     if (opts.chunks.force_single) {
@@ -535,8 +532,7 @@ static ChunkPreparation prepare_chunks(
         // limit's cap, with the per-cell term, is.
         if (opts.chunks.molecules <= 0) {
             core_cap = chunk_core_cap(static_cast<double>(opts.chunks.memory_limit),
-                                      kChunkHaloReserve, cells_per_row, tissue.n_dims,
-                                      tissue.n_genes);
+                                      cells_per_row, tissue.n_dims, tissue.n_genes);
         }
         plan_budget = core_cap;
         plan_row_cap = row_cap;
@@ -623,8 +619,7 @@ static ChunkPreparation prepare_chunks(
     }
     // The peak of every chunk by the chunk model: the chunk's share of the
     // piece's initial cells and the binding stage (core + halo rows).
-    predict_chunk_peaks(out.plan, tissue.n_genes, tissue.n_dims, n_threads, ncv_method != "no", plot,
-                        opts.segmentation, cells_per_row);
+    predict_chunk_peaks(out.plan, tissue.n_genes, tissue.n_dims, cells_per_row);
     if (log_table) {
         spdlog::info("{}", chunk_summary(out.plan));
         const std::string prior_line = chunk_prior_cells_summary(out.plan);
@@ -2446,10 +2441,10 @@ static int run_chunked_run(
     if (report_sample_stride > 1) {
         spdlog::info("Report sample: one in {} core rows ({} initial cells predicted, report model "
                      "{}, limit {}).", report_sample_stride, format_count(planned_cells),
-                     format_bytes(static_cast<double>(piece_wide_stage_peak_bytes(
-                         piece_wide_stage_model("report"),
+                     format_bytes(static_cast<double>(chunk_stage_peak_bytes(
+                         chunk_stage_model("report"),
                          (total_core_molecules + report_sample_stride - 1) / report_sample_stride,
-                         planned_cells, tissue.n_genes))),
+                         planned_cells, 0, tissue.n_genes))),
                      format_bytes(static_cast<double>(opts.chunks.memory_limit)));
     }
 
@@ -2808,8 +2803,7 @@ int cmd_run(
         // depends on the piece's initial cells per molecule, which the tables
         // pass supplies); a dataset below it runs as before.
         set_stage("planning the chunks");
-        chunk_work = prepare_chunks(*components, coordinates, opts, n_threads,
-                                     /*need_tables=*/true, opts.plotting.ncv_method, args.plot);
+        chunk_work = prepare_chunks(*components, coordinates, opts, /*need_tables=*/true);
     }
     if (chunk_work && chunk_work->needed && !opts.chunks.run_monolith &&
         opts.segmentation.cluster_method != ClusterMethod::None &&
@@ -2999,8 +2993,7 @@ static int dry_run(
             tissue.n_dims = n_dims;
             tissue.n_genes = summary.n_genes;
             const ChunkPreparation chunks = prepare_chunks(
-                tissue, coordinates, opts, n_threads, /*need_tables=*/false,
-                opts.plotting.ncv_method, args.plot, /*log_table=*/false);
+                tissue, coordinates, opts, /*need_tables=*/false, /*log_table=*/false);
             if (chunks.needed) {
                 std::cout << "\nChunk plan (dry run, written nowhere): "
                           << chunk_summary(chunks.plan) << "\n";

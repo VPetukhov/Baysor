@@ -1456,10 +1456,8 @@ TEST(ChunksPlanner, PredictChunkPeaksScalesTheCellsWithTheRows) {
     params.halo_um = 21.0;
     const ChunkPlan plan = plan_chunks(grid, params, -1.0);
     ASSERT_FALSE(plan.chunks.empty());
-    SegmentationOptions seg;
     ChunkPlan predicted = plan;
-    predict_chunk_peaks(predicted, /*n_genes=*/100, /*n_dims=*/3, /*n_threads=*/4,
-                        /*ncv_colors=*/true, /*plot=*/true, seg, 0.008);
+    predict_chunk_peaks(predicted, /*n_genes=*/100, /*n_dims=*/3, 0.008);
     for (const auto& c : predicted.chunks) {
         const std::int64_t rows = c.core_molecules + c.halo_molecules;
         EXPECT_EQ(c.predicted_cells_init,
@@ -1504,10 +1502,10 @@ TEST(ChunksPlanner, ReportModelReproducesTheTraces) {
         // The whole ovarian slide at 6 GiB (fix-s5 run2-ovarian).
         {"ovarian 6G", 5'755'064, 1'559'421, 2'856'000'000},
     };
-    const PieceWideStageModel& report = piece_wide_stage_model("report");
+    const ChunkStageModel& report = chunk_stage_model("report");
     for (const Trace& t : traces) {
         const std::int64_t predicted =
-            piece_wide_stage_peak_bytes(report, t.sample_rows, t.cells);
+            chunk_stage_peak_bytes(report, t.sample_rows, t.cells);
         const double ratio = static_cast<double>(predicted) / static_cast<double>(t.measured);
         EXPECT_GE(ratio, 0.95) << t.run;
         EXPECT_LE(ratio, 1.35) << t.run;
@@ -1534,7 +1532,7 @@ TEST(ChunksPlanner, ReportModelReproducesTheTraces) {
 // cells, and the report at that allowance fits the limit.
 TEST(ChunksPlanner, ReportSampleBudgetUsesTheCellTerm) {
     constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
-    const PieceWideStageModel& report = piece_wide_stage_model("report");
+    const ChunkStageModel& report = chunk_stage_model("report");
     const std::int64_t empty = report_sample_row_budget(6.0 * kGiB, 0);
     const std::int64_t small = report_sample_row_budget(6.0 * kGiB, 100'000);
     const std::int64_t large = report_sample_row_budget(6.0 * kGiB, 5'000'000);
@@ -1543,11 +1541,11 @@ TEST(ChunksPlanner, ReportSampleBudgetUsesTheCellTerm) {
     for (std::int64_t cells : {0, 100'000, 500'000}) {
         const std::int64_t rows = report_sample_row_budget(6.0 * kGiB, cells);
         EXPECT_GE(rows, 1) << cells;
-        EXPECT_LE(piece_wide_stage_peak_bytes(report, rows, cells),
+        EXPECT_LE(chunk_stage_peak_bytes(report, rows, cells),
                   static_cast<std::int64_t>(6.0 * kGiB) + 1) << cells;
         // The budget reserves the report's fixed floor, which may be above its
         // linear base: the allowance is then maximal within that slack.
-        EXPECT_GT(piece_wide_stage_peak_bytes(report, rows + 1, cells),
+        EXPECT_GT(chunk_stage_peak_bytes(report, rows + 1, cells),
                   static_cast<std::int64_t>(5.0 * kGiB)) << cells;
     }
     // A limit below the report's base cannot hold a row.

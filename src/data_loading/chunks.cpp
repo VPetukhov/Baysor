@@ -2068,35 +2068,60 @@ ChunkGrid chunk_grid_from_detection(const DensityGrid& density16, const FineGrid
     return g;
 }
 
+namespace {
+
+/// The named row of one of the model tables.
+template <class Table>
+const typename Table::value_type* find_stage(const Table& table, const std::string& stage) {
+    for (const auto& model : table) {
+        if (stage == model.stage) return &model;
+    }
+    return nullptr;
+}
+
+/// A stage of another dimension than `dims` does not apply.
+bool stage_applies(const ChunkStageModel& stage, int dims) {
+    return stage.dims == 0 || dims == 0 || stage.dims == dims;
+}
+
+}  // namespace
+
 std::int64_t chunk_stage_peak_bytes(const ChunkStageModel& stage, std::int64_t rows,
                                     std::int64_t cells, int dims, std::int64_t n_genes) {
-    if (stage.dims != 0 && dims != 0 && stage.dims != dims) return -1;
-    if (rows < 0) rows = 0;
-    if (cells < 0) cells = 0;
-    if (n_genes < 0) n_genes = 0;
+    if (!stage_applies(stage, dims)) return -1;
     const double own = stage.base_bytes + stage.bytes_per_row * static_cast<double>(rows) +
                        stage.bytes_per_cell * static_cast<double>(cells);
-    // The floor is paid on top of the stage's own work: it is a fixed block the
-    // stage allocates (the fits' gene matrices) plus what the process still
-    // holds from the piece before it (the measured 0.5-0.75 GiB).
+    // The fixed blocks are paid on top of the stage's own work: what the stage
+    // allocates whatever its rows (the fits' gene matrices, the report's
+    // raster state) and what the process still holds from the piece before it.
     const double floor = stage.floor_bytes +
                          stage.bytes_per_gene_squared * static_cast<double>(n_genes) *
                              static_cast<double>(n_genes);
-    return static_cast<std::int64_t>(std::llround(floor + own));
+    return static_cast<std::int64_t>(std::llround(floor + stage.raster_bytes + own));
+}
+
+double chunk_stage_fixed_bytes(const ChunkStageModel& stage, std::int64_t n_genes) {
+    return stage.floor_bytes +
+           stage.bytes_per_gene_squared * static_cast<double>(n_genes) *
+               static_cast<double>(n_genes) +
+           stage.base_bytes + stage.raster_bytes;
 }
 
 const ChunkStageModel& chunk_stage_model(const std::string& stage) {
-    for (const auto& model : kChunkStageModels) {
-        if (stage == model.stage) return model;
+    const ChunkStageModel* model = find_stage(kChunkStageModels, stage);
+    if (model == nullptr) model = find_stage(kPieceWideStageModels, stage);
+    if (model == nullptr) {
+        throw std::invalid_argument("chunk memory model: no stage '" + stage + "'");
     }
-    throw std::invalid_argument("chunk memory model: no stage '" + stage + "'");
+    return *model;
 }
 
 const ChunkEmStreamModel& chunk_em_stream_model(const std::string& stage) {
-    for (const auto& model : kChunkEmStreamModels) {
-        if (stage == model.stage) return model;
+    const ChunkEmStreamModel* model = find_stage(kChunkEmStreamModels, stage);
+    if (model == nullptr) {
+        throw std::invalid_argument("chunk memory model: no EM streamed chunk '" + stage + "'");
     }
-    throw std::invalid_argument("chunk memory model: no EM streamed chunk '" + stage + "'");
+    return *model;
 }
 
 ChunkEmLoopResidency plan_chunk_em_residency(
@@ -2107,16 +2132,15 @@ ChunkEmLoopResidency plan_chunk_em_residency(
     int chunks_mode) {
     ChunkEmLoopResidency out;
     out.limit_bytes = std::max<std::int64_t>(0, memory_limit_bytes);
-    out.streamed_bytes = static_cast<std::int64_t>(std::llround(
-        stream.bytes_per_row * static_cast<double>(std::max<std::int64_t>(0, largest_rows))));
+    out.streamed_bytes = static_cast<std::int64_t>(
+        std::llround(stream.bytes_per_row * static_cast<double>(largest_rows)));
     out.probabilities_resident.assign(chunk_probability_bytes.size(), 0);
     out.chunk_resident.assign(chunk_resident_bytes.size(), 0);
-    for (std::size_t c = 0; c < chunk_probability_bytes.size(); ++c)
-        out.probabilities_bytes += std::max<std::int64_t>(0, chunk_probability_bytes[c]);
+    for (const std::int64_t bytes : chunk_probability_bytes) out.probabilities_bytes += bytes;
     for (std::size_t c = 0; c < chunk_resident_bytes.size(); ++c) {
-        out.chunk_bytes += std::max<std::int64_t>(0, chunk_resident_bytes[c]);
-        out.chunk_stream_bytes += std::max<std::int64_t>(
-            0, c < chunk_stream_bytes.size() ? chunk_stream_bytes[c] : chunk_resident_bytes[c]);
+        out.chunk_bytes += chunk_resident_bytes[c];
+        out.chunk_stream_bytes +=
+            c < chunk_stream_bytes.size() ? chunk_stream_bytes[c] : chunk_resident_bytes[c];
     }
     // A negative or absent limit has no budget: the caller's fallback decides.
     // The classes are reported as streamed (the fallback may keep them).
@@ -2135,7 +2159,7 @@ ChunkEmLoopResidency plan_chunk_em_residency(
         used += out.probabilities_bytes;
     } else if (probabilities_mode != 0) {
         for (std::size_t c = 0; c < chunk_probability_bytes.size(); ++c) {
-            const std::int64_t bytes = std::max<std::int64_t>(0, chunk_probability_bytes[c]);
+            const std::int64_t bytes = chunk_probability_bytes[c];
             if (bytes == 0 || used + bytes > out.budget_bytes) continue;
             out.probabilities_resident[c] = 1;
             used += bytes;
@@ -2143,7 +2167,7 @@ ChunkEmLoopResidency plan_chunk_em_residency(
     }
     for (std::size_t c = 0; c < chunk_probability_bytes.size(); ++c) {
         if (!out.probabilities_resident[c]) continue;
-        out.resident_probability_bytes += std::max<std::int64_t>(0, chunk_probability_bytes[c]);
+        out.resident_probability_bytes += chunk_probability_bytes[c];
         ++out.resident_probability_chunks;
     }
     out.probabilities_in_memory =
@@ -2155,7 +2179,7 @@ ChunkEmLoopResidency plan_chunk_em_residency(
         used += out.chunk_bytes;
     } else if (chunks_mode != 0) {
         for (std::size_t c = 0; c < chunk_resident_bytes.size(); ++c) {
-            const std::int64_t bytes = std::max<std::int64_t>(0, chunk_resident_bytes[c]);
+            const std::int64_t bytes = chunk_resident_bytes[c];
             if (bytes == 0 || used + bytes > out.budget_bytes) continue;
             out.chunk_resident[c] = 1;
             used += bytes;
@@ -2166,9 +2190,8 @@ ChunkEmLoopResidency plan_chunk_em_residency(
         if (out.chunk_resident[c]) {
             ++out.resident_chunks;
         } else {
-            out.streamed_read_bytes += std::max<std::int64_t>(
-                0, c < chunk_stream_bytes.size() ? chunk_stream_bytes[c]
-                                                 : chunk_resident_bytes[c]);
+            out.streamed_read_bytes +=
+                c < chunk_stream_bytes.size() ? chunk_stream_bytes[c] : chunk_resident_bytes[c];
         }
     }
     out.streamed_read_bytes += out.probabilities_bytes - out.resident_probability_bytes;
@@ -2307,12 +2330,13 @@ std::vector<std::string> format_chunk_em_residency(const ChunkPlan& plan, int n_
 const ChunkStageModel& chunk_peak_stage(std::int64_t rows, std::int64_t cells, int dims,
                                         std::int64_t n_genes) {
     const ChunkStageModel* top = nullptr;
+    std::int64_t top_peak = 0;
     for (const auto& stage : kChunkStageModels) {
         const std::int64_t peak = chunk_stage_peak_bytes(stage, rows, cells, dims, n_genes);
         if (peak < 0) continue;
-        if (top == nullptr ||
-            peak > chunk_stage_peak_bytes(*top, rows, cells, dims, n_genes)) {
+        if (top == nullptr || peak > top_peak) {
             top = &stage;
+            top_peak = peak;
         }
     }
     if (top == nullptr) throw std::invalid_argument("chunk memory model: no stage for the dims");
@@ -2325,44 +2349,10 @@ std::int64_t chunk_peak_bytes(std::int64_t rows, std::int64_t cells, int dims,
                                   n_genes);
 }
 
-std::int64_t piece_wide_stage_peak_bytes(const PieceWideStageModel& stage, std::int64_t rows,
-                                         std::int64_t cells, std::int64_t n_genes) {
-    if (rows < 0) rows = 0;
-    if (cells < 0) cells = 0;
-    if (n_genes < 0) n_genes = 0;
-    const double own = stage.base_bytes + stage.bytes_per_row * static_cast<double>(rows) +
-                       stage.bytes_per_cell * static_cast<double>(cells);
-    // The floor is paid on top of the stage's own work, like the chunk stages'
-    // one: it is what the piece already holds when the stage starts (the
-    // store's rows, the cells, the polygons written so far), and the raster
-    // block is the report's own fixed state.
-    const double floor = stage.floor_bytes +
-                         stage.bytes_per_gene_squared * static_cast<double>(n_genes) *
-                             static_cast<double>(n_genes);
-    return static_cast<std::int64_t>(std::llround(floor + stage.raster_bytes + own));
-}
-
-const PieceWideStageModel& piece_wide_stage_model(const std::string& stage) {
-    for (const auto& model : kPieceWideStageModels) {
-        if (stage == model.stage) return model;
-    }
-    throw std::invalid_argument("chunk memory model: no piece-wide stage '" + stage + "'");
-}
-
 std::int64_t report_sample_row_budget(double memory_limit_bytes, std::int64_t cells,
                                       std::int64_t n_genes) {
-    const PieceWideStageModel& report = piece_wide_stage_model("report");
-    if (cells < 0) cells = 0;
-    if (n_genes < 0) n_genes = 0;
-    // The fixed part: the floor (never below the stage's own base) plus the
-    // raster block, both paid whatever the sample size.
-    const double fixed = std::max(report.floor_bytes,
-                                  std::max(report.bytes_per_gene_squared *
-                                               static_cast<double>(n_genes) *
-                                               static_cast<double>(n_genes),
-                                           report.base_bytes)) +
-                         report.raster_bytes;
-    const double room = memory_limit_bytes - fixed -
+    const ChunkStageModel& report = chunk_stage_model("report");
+    const double room = memory_limit_bytes - chunk_stage_fixed_bytes(report, n_genes) -
                         report.bytes_per_cell * static_cast<double>(cells);
     // The fixed block and the cells alone may already be over the limit: then
     // no sample size fits and the caller must report the smallest sample (the
@@ -2371,21 +2361,12 @@ std::int64_t report_sample_row_budget(double memory_limit_bytes, std::int64_t ce
     return static_cast<std::int64_t>(std::floor(room / report.bytes_per_row));
 }
 
-double chunk_stage_fixed_bytes(const ChunkStageModel& stage, std::int64_t n_genes) {
-    if (n_genes < 0) n_genes = 0;
-    return stage.floor_bytes +
-           stage.bytes_per_gene_squared * static_cast<double>(n_genes) *
-               static_cast<double>(n_genes) +
-           stage.base_bytes;
-}
-
 std::int64_t chunk_row_cap(double memory_limit_bytes, double cells_per_row, int dims,
                            std::int64_t n_genes) {
     if (!(cells_per_row >= 0) || !std::isfinite(cells_per_row)) cells_per_row = 0.0;
-    if (n_genes < 0) n_genes = 0;
     double rows = std::numeric_limits<double>::infinity();
     for (const auto& stage : kChunkStageModels) {
-        if (stage.dims != 0 && dims != 0 && stage.dims != dims) continue;
+        if (!stage_applies(stage, dims)) continue;
         const double fixed = chunk_stage_fixed_bytes(stage, n_genes);
         const double per_row = stage.bytes_per_row + stage.bytes_per_cell * cells_per_row;
         // The fixed part and one row do not fit: no chunk does.
@@ -2401,7 +2382,6 @@ std::int64_t chunk_row_cap(double memory_limit_bytes, double cells_per_row, int 
         const double cells = std::ceil(cells_per_row * static_cast<double>(r));
         double peak = 0;
         for (const auto& stage : kChunkStageModels) {
-            if (stage.dims != 0 && dims != 0 && stage.dims != dims) continue;
             peak = std::max(peak, static_cast<double>(chunk_stage_peak_bytes(stage, r,
                                      static_cast<std::int64_t>(cells), dims, n_genes)));
         }
@@ -2413,20 +2393,16 @@ std::int64_t chunk_row_cap(double memory_limit_bytes, double cells_per_row, int 
     return cap >= 1 && peak_at(cap) <= memory_limit_bytes ? cap : 0;
 }
 
-std::int64_t chunk_core_cap(double memory_limit_bytes, double halo_reserve,
-                            double cells_per_row, int dims, std::int64_t n_genes) {
-    if (!(halo_reserve >= 0) || !std::isfinite(halo_reserve)) {
-        halo_reserve = kChunkHaloReserve;
-    }
+std::int64_t chunk_core_cap(double memory_limit_bytes, double cells_per_row, int dims,
+                            std::int64_t n_genes) {
     const double rows = static_cast<double>(
         chunk_row_cap(memory_limit_bytes, cells_per_row, dims, n_genes));
     return std::max<std::int64_t>(
-        1, static_cast<std::int64_t>(std::floor(rows / (1.0 + halo_reserve))));
+        1, static_cast<std::int64_t>(std::floor(rows / (1.0 + kChunkHaloReserve))));
 }
 
 ChunkMinMemoryLimit chunk_min_memory_limit(std::int64_t min_rows, double cells_per_row,
                                            int dims, std::int64_t n_genes) {
-    if (min_rows < 1) min_rows = 1;
     if (!(cells_per_row >= 0) || !std::isfinite(cells_per_row)) cells_per_row = 0.0;
     ChunkMinMemoryLimit out;
     out.rows = min_rows;
@@ -2434,7 +2410,7 @@ ChunkMinMemoryLimit chunk_min_memory_limit(std::int64_t min_rows, double cells_p
     const std::int64_t cells = static_cast<std::int64_t>(
         std::ceil(cells_per_row * static_cast<double>(min_rows)));
     for (const auto& stage : kChunkStageModels) {
-        if (stage.dims != 0 && dims != 0 && stage.dims != dims) continue;
+        if (!stage_applies(stage, dims)) continue;
         const double fixed = chunk_stage_fixed_bytes(stage, n_genes);
         const std::int64_t need = static_cast<std::int64_t>(std::ceil(
             fixed + stage.bytes_per_row * static_cast<double>(min_rows) +
@@ -2448,13 +2424,7 @@ ChunkMinMemoryLimit chunk_min_memory_limit(std::int64_t min_rows, double cells_p
     return out;
 }
 
-void predict_chunk_peaks(ChunkPlan& plan, int n_genes, int n_dims, int n_threads,
-                         bool ncv_colors, bool plot, const SegmentationOptions& seg_opts,
-                         double cells_per_row) {
-    (void)n_threads;
-    (void)ncv_colors;
-    (void)plot;
-    (void)seg_opts;
+void predict_chunk_peaks(ChunkPlan& plan, int n_genes, int n_dims, double cells_per_row) {
     if (!(cells_per_row >= 0) || !std::isfinite(cells_per_row)) cells_per_row = 0.0;
     for (auto& chunk : plan.chunks) {
         const std::int64_t rows = std::max<std::int64_t>(
@@ -3916,7 +3886,7 @@ std::string chunk_piece_wide_summary(std::int64_t core_molecules, std::int64_t c
     for (const auto& stage : kPieceWideStageModels) {
         const std::int64_t rows = std::string(stage.stage) == "report" ? sample_rows
                                                                       : core_molecules;
-        const std::int64_t bytes = piece_wide_stage_peak_bytes(stage, rows, cells, n_genes);
+        const std::int64_t bytes = chunk_stage_peak_bytes(stage, rows, cells, 0, n_genes);
         if (bytes > largest) {
             largest = bytes;
             binding = stage.stage;

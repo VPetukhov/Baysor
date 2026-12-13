@@ -58,43 +58,38 @@
 
 namespace baysor {
 
-/// The peak of one per-chunk stage of a chunked run:
+/// The peak of one stage of a chunked run:
 ///
-///     floor_bytes + bytes_per_gene_squared x genes^2
-///         + base_bytes + bytes_per_row x (core + halo) rows
-///                      + bytes_per_cell x initial cells of the chunk
+///     floor_bytes + bytes_per_gene_squared x genes^2 + raster_bytes
+///         + base_bytes + bytes_per_row x rows + bytes_per_cell x cells
 ///
 /// `base_bytes` and the two slopes are the stage's own allocations, fitted on
 /// the large chunks; `floor_bytes` is a fixed block measured on a small piece
 /// that every run of that stage also pays (the gene-pair matrix of the MRF
 /// start, the NCV anchor block, the noisy high-water mark the trace reports for
-/// a stage that runs after a bigger one), and the gene-panel block is the
-/// second fixed term. Both are paid on top of the stage's own work, so the row
-/// cap subtracts them and the base from the limit before it divides the rest
-/// by the per-row slope.
+/// a stage that runs after a bigger one), the gene-panel block (the gene x gene
+/// matrices of the graph composition and the MRF start: a 18 k-gene panel pays
+/// 2.0-2.6 GiB, a 5 k one 0.2 GiB) and `raster_bytes` are further fixed terms.
+/// The fixed terms are paid on top of the stage's own work, so the row cap
+/// subtracts them and the base from the limit before it divides the rest by
+/// the per-row slope.
 ///
-/// `bytes_per_cell` is non-zero for the stages that hold per-cell state; the
-/// cell count is the chunk's initial cells (`n_cells_init` of the fit, which the
-/// planner predicts from the piece's cells per row). The finalisation's cell
-/// term uses the initial cells too: the kept cells are a fraction of them on
-/// every measured dataset, and the coefficient absorbs that ratio.
+/// For a per-chunk stage (kChunkStageModels) the rows are a chunk's core +
+/// halo rows and the cells its initial cells (`n_cells_init` of the fit, which
+/// the planner predicts from the piece's cells per row; the finalisation's
+/// coefficient absorbs the ratio of kept to initial cells). For a piece-wide
+/// stage (kPieceWideStageModels: they run once per piece and their peak is the
+/// whole resident set at that point) the rows are the piece's core rows (the
+/// report's: its sample rows) and the cells the piece's.
 ///
 /// `dims` selects a stage that has a different model in 2D and 3D (the phase-1
 /// graph); 0 means the row applies to both.
 ///
-/// The table is fitted to the stage peaks measured with
+/// The per-chunk rows are fitted to the stage peaks measured with
 /// `BAYSOR_CHUNK_MEM_TRACE` on the audit kidney crop, `medium`, the 25.1 M
-/// kidney crop and the whole ovarian slide, after the fixes of steps 1-5, and
-/// checked against the kidney run 4 trace (older code); see
-/// notes/limited-memory/chunks/impl-fix-s5-memory-model.md.
-///
-/// The two EM rows were lowered when the loops stopped rebuilding and copying
-/// their streams: the `.mrfg` cache became the compact graph image read
-/// straight into the graph (145 -> 105 B/row) and the `.nzg` image moves into
-/// the noise graph instead of being copied per load (185 -> 145 B/row). The
-/// rows stay above every measured EM peak (the 25.1 M crop traces the MRF fit
-/// at 2.02 GiB and the noise fit at 0.66 GiB); see
-/// notes/limited-memory/chunks/impl-io-1-streaming.md.
+/// kidney crop and the whole ovarian slide, and checked against the kidney run
+/// 4 trace; the two EM rows stay above every measured EM peak (the 25.1 M crop
+/// traces the MRF fit at 2.02 GiB and the noise fit at 0.66 GiB).
 struct ChunkStageModel {
     const char* stage;
     double floor_bytes;
@@ -102,11 +97,8 @@ struct ChunkStageModel {
     double bytes_per_row;
     double bytes_per_cell = 0.0;
     int dims = 0;  ///< 0: any, 2 or 3: the stage exists only in that dimension
-    /// Bytes per gene squared of the stage's fixed block: the gene x gene
-    /// matrices of the graph composition and the MRF start dominate the fixed
-    /// cost of a chunk (a 18 k-gene panel pays 2.0-2.6 GiB, a 5 k one 0.2 GiB).
-    /// The fixed block is `floor_bytes + bytes_per_gene_squared x genes^2`.
     double bytes_per_gene_squared = 0.0;
+    double raster_bytes = 0.0;
 };
 inline constexpr double kChunkModelGiB = 1024.0 * 1024.0 * 1024.0;
 inline constexpr std::array<ChunkStageModel, 16> kChunkStageModels = {{
@@ -116,16 +108,13 @@ inline constexpr std::array<ChunkStageModel, 16> kChunkStageModels = {{
     {"far distances", 0.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 80.0},
     {"quantiles", 0.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 5.0},
     // The streamed noise chunk: the `.nzg` image read into the graph's own
-    // arrays (no second copy), the distances, masks and pdf rows, and the
-    // block's probabilities. 145 B/row replaces the 185 of the half-list
-    // cache, which copied the image once per load.
+    // arrays, the distances, masks and pdf rows, and the block's probabilities.
     {"noise fit", 0.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 145.0},
     {"confidence", 0.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 80.0},
     {"initial cells", 0.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 33.0},
     // The streamed MRF chunk: the compact graph image (about 39 B/row) read
     // into the graph's own arrays, the input, the probabilities and the
-    // E-step's copies. The old half list plus the rebuilt plain CSR was
-    // 145 B/row; the image removes the CSR and its rebuild.
+    // E-step's copies.
     {"MRF fit", 0.30 * kChunkModelGiB, 0.20 * kChunkModelGiB, 105.0, 0.0, 0, 4.8},
     {"NCV fit", 0.30 * kChunkModelGiB, 0.50 * kChunkModelGiB, 120.0, 0.0, 0, 4.8},
     // The fast colours' calibration of T: the rows and the filtered graph of one
@@ -151,30 +140,8 @@ inline constexpr std::array<ChunkStageModel, 16> kChunkStageModels = {{
     {".seg write", 0.50 * kChunkModelGiB, 0.15 * kChunkModelGiB, 120.0, 8.3e3},
     {"finalisation", 0.50 * kChunkModelGiB, 0.15 * kChunkModelGiB, 160.0, 4.0e3},
 }};
-
-/// The peak of the piece-wide output stages (they run once per piece; their
-/// peak is the whole resident set at that point, so it also bounds the
-/// high-water mark a later per-chunk stage inherits):
-///
-///     floor_bytes + bytes_per_gene_squared x genes^2 + raster_bytes
-///         + base_bytes + bytes_per_row x core rows + bytes_per_cell x cells
-///
-/// The per-row term is the piece's core rows (the report's is its sample rows).
-/// `raster_bytes` is a second fixed block paid like the floor, on top of the
-/// linear part: the report's raster state (the inset windows' molecules and
-/// their indices), which does not scale with the sample rows, the cells or the
-/// genes.
-struct PieceWideStageModel {
-    const char* stage;
-    double floor_bytes;
-    double base_bytes;
-    double bytes_per_row;
-    double bytes_per_cell;
-    double bytes_per_gene_squared = 0.0;
-    double raster_bytes = 0.0;
-};
-inline constexpr std::array<PieceWideStageModel, 8> kPieceWideStageModels = {{
-    // stage, floor, base, per piece row, per cell, per gene^2
+inline constexpr std::array<ChunkStageModel, 8> kPieceWideStageModels = {{
+    // stage, floor, base, per piece row, per cell
     {"store", 2.40 * kChunkModelGiB, 0.10 * kChunkModelGiB, 2.0, 0.0},
     // The report holds a fixed block that does not grow with the sample rows,
     // the cells or the genes: 0.30 GiB of base state (the sample arrays' and the
@@ -183,9 +150,8 @@ inline constexpr std::array<PieceWideStageModel, 8> kPieceWideStageModels = {{
     // molecules of its window). The three traced runs of the current code (the
     // 25.1 M crop at 4 GiB, medium, the kidney run 5 log) determine the three
     // terms; the ovarian slide at 6 GiB (older report code) is the out-of-sample
-    // check at 1.20. See notes/limited-memory/chunks/impl-ncv-fast.md, "Report
-    // stage model".
-    {"report", 0.00 * kChunkModelGiB, 0.30 * kChunkModelGiB, 467.0, 101.0, 0.0,
+    // check at 1.20.
+    {"report", 0.00 * kChunkModelGiB, 0.30 * kChunkModelGiB, 467.0, 101.0, 0, 0.0,
      0.247 * kChunkModelGiB},
     {"stitch", 0.80 * kChunkModelGiB, 0.10 * kChunkModelGiB, 2.0, 300.0},
     {"cell stats", 0.75 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 900.0},
@@ -195,32 +161,26 @@ inline constexpr std::array<PieceWideStageModel, 8> kPieceWideStageModels = {{
     {"merge: pieces", 1.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 700.0},
 }};
 
-/// The predicted peak of one stage for a chunk of `rows` core + halo rows and
-/// `cells` initial cells (0 for a stage without a cell term). A stage that
-/// exists only in another dimension does not apply: -1, so that the caller
-/// can skip it.
+/// The predicted peak of one stage for `rows` rows and `cells` cells (see
+/// ChunkStageModel). A stage that exists only in another dimension than `dims`
+/// does not apply: -1, so that the caller can skip it.
 std::int64_t chunk_stage_peak_bytes(const ChunkStageModel& stage, std::int64_t rows,
                                     std::int64_t cells = 0, int dims = 0,
                                     std::int64_t n_genes = 0);
-/// The model of the named stage (std::invalid_argument for an unknown name).
+/// The fixed part of one stage's peak: its floor, the gene x gene block, its
+/// base and its raster block (what it holds before the first row).
+double chunk_stage_fixed_bytes(const ChunkStageModel& stage, std::int64_t n_genes = 0);
+/// The model of the named stage, per-chunk or piece-wide
+/// (std::invalid_argument for an unknown name).
 const ChunkStageModel& chunk_stage_model(const std::string& stage);
-/// The stage with the largest predicted peak for a chunk of `rows` rows and
-/// `cells` initial cells in `dims` (0: ignore the dimension-specific rows and
-/// use the larger of the two phase-1 rows).
+/// The per-chunk stage with the largest predicted peak for a chunk of `rows`
+/// rows and `cells` initial cells in `dims` (0: ignore the dimension-specific
+/// rows and use the larger of the two phase-1 rows).
 const ChunkStageModel& chunk_peak_stage(std::int64_t rows, std::int64_t cells = 0, int dims = 0,
                                         std::int64_t n_genes = 0);
-/// The predicted peak of the piece-wide output stage (the report and the
-/// merges), in bytes.
-std::int64_t piece_wide_stage_peak_bytes(const PieceWideStageModel& stage,
-                                         std::int64_t rows, std::int64_t cells,
-                                         std::int64_t n_genes = 0);
-/// The model of the named piece-wide stage (std::invalid_argument when
-/// unknown).
-const PieceWideStageModel& piece_wide_stage_model(const std::string& stage);
 /// The report's sample-row budget: how many sample rows the report stage can
 /// hold within `memory_limit_bytes` next to `cells` cells, or -1 when the
-/// limit cannot hold even one row. Uses the report row of
-/// `kPieceWideStageModels`.
+/// limit cannot hold even one row.
 std::int64_t report_sample_row_budget(double memory_limit_bytes, std::int64_t cells,
                                       std::int64_t n_genes = 0);
 // ============================================================================
@@ -352,9 +312,6 @@ inline constexpr double kChunkHaloReserve = 0.20;
 /// initial cells: the largest of its stages.
 std::int64_t chunk_peak_bytes(std::int64_t rows, std::int64_t cells = 0, int dims = 0,
                               std::int64_t n_genes = 0);
-/// The fixed part of one stage's peak: its floor, the gene x gene block and
-/// its base (what it holds before the first row).
-double chunk_stage_fixed_bytes(const ChunkStageModel& stage, std::int64_t n_genes = 0);
 /// The largest number of (core + halo) rows a chunk may hold within
 /// `memory_limit_bytes` by every stage of the model above, when the piece has
 /// `cells_per_row` initial cells per core molecule. 0 when the limit does not
@@ -362,10 +319,8 @@ double chunk_stage_fixed_bytes(const ChunkStageModel& stage, std::int64_t n_gene
 /// always has `chunk_peak_bytes(cap) <= memory_limit_bytes`).
 std::int64_t chunk_row_cap(double memory_limit_bytes, double cells_per_row = 0.0,
                            int dims = 0, std::int64_t n_genes = 0);
-/// The core cap a plan starts from: `chunk_row_cap() / (1 + halo_reserve)`.
-std::int64_t chunk_core_cap(double memory_limit_bytes,
-                            double halo_reserve = kChunkHaloReserve,
-                            double cells_per_row = 0.0, int dims = 0,
+/// The core cap a plan starts from: `chunk_row_cap() / (1 + kChunkHaloReserve)`.
+std::int64_t chunk_core_cap(double memory_limit_bytes, double cells_per_row = 0.0, int dims = 0,
                             std::int64_t n_genes = 0);
 /// The smallest memory limit that can hold a chunk of `min_rows` (core + halo)
 /// rows with `cells_per_row` initial cells and `n_genes` genes, and the stage
@@ -648,12 +603,9 @@ bool chunk_halo_contains(const ChunkPlan& plan, int chunk, double x, double y);
 /// Fill `predicted_peak_bytes`, `predicted_cells_init` and
 /// `predicted_binding_stage` of every chunk: the chunk's share of the piece's
 /// initial cells (`cells_per_row` x core + halo rows) and the largest stage of
-/// kChunkStageModels at those counts. `dims` selects the phase-1 row (0 keeps
-/// the larger of the two). The other arguments are kept for the callers of the
-/// earlier whole-run model and are unused.
-void predict_chunk_peaks(ChunkPlan& plan, int n_genes, int n_dims, int n_threads,
-                         bool ncv_colors, bool plot, const SegmentationOptions& seg_opts,
-                         double cells_per_row = 0.0);
+/// kChunkStageModels at those counts. `n_dims` selects the phase-1 row (0
+/// keeps the larger of the two).
+void predict_chunk_peaks(ChunkPlan& plan, int n_genes, int n_dims, double cells_per_row);
 
 /// Build the 16 µm plan grid from the detection: mass from the 16 µm density
 /// grid of the same pass, signal from the masked fine grid, component from the
