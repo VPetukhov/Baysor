@@ -14,10 +14,8 @@
 //
 // The fit calls NoiseFitBlock::load() before it touches a block and
 // release() after it, so only one block's arrays are live, whatever the piece.
-// The posteriors of every block live in memory when they fit next to one
-// block and otherwise in one file per block, written after an E-step and read
-// at the start of the next one. The result does not depend on which of the
-// two, nor on whether a block's graph and distances are resident (a block's
+// The posteriors of every block stay in memory (2 B/row). The result does not
+// depend on whether a block's graph and distances are resident (a block's
 // load() may read a compact cache or hand out resident arrays).
 //
 // A streamed fit reads the same block's arrays on every iteration, so the fit
@@ -87,8 +85,8 @@ public:
     /// are resident). The fit adds it to its per-iteration read count.
     virtual std::int64_t load_bytes() const { return 0; }
     /// The files load() will read for this block (empty when the block is
-    /// resident or its probabilities are in memory): the fit's prefetch of the
-    /// next streamed block warms them while this one computes.
+    /// resident): the fit's prefetch of the next streamed block warms them
+    /// while this one computes.
     virtual std::vector<std::string> prefetch_paths() const { return {}; }
     /// The block's graph and distances stay in memory across the iterations
     /// (the fill rule kept it resident, or the caller owns the arrays): load()
@@ -104,10 +102,6 @@ public:
     /// 1 for a core molecule, 0 for a halo molecule; nullptr means every
     /// molecule is core (the one-block case).
     virtual const std::vector<std::uint8_t>* core() const = 0;
-    /// Where the block's probabilities live between E-steps. Empty keeps them
-    /// in memory (only sensible when the block stays resident); otherwise the
-    /// file is written after an E-step and read at the start of the next one.
-    virtual const std::string& probabilities_path() const = 0;
 };
 
 /// The block of `fit_noise_probabilities()`: arrays the caller keeps resident.
@@ -129,13 +123,11 @@ public:
     const MoleculeGraph<IdxT>& graph() const override { return *graph_; }
     const std::vector<double>* min_confidence() const override { return min_confidence_; }
     const std::vector<std::uint8_t>* core() const override { return nullptr; }
-    const std::string& probabilities_path() const override { return probabilities_path_; }
 
 private:
     const std::vector<double>* distances_;
     const MoleculeGraph<IdxT>* graph_;
     const std::vector<double>* min_confidence_;
-    std::string probabilities_path_;
 };
 
 struct BlockNoiseFitOptions {
@@ -166,19 +158,13 @@ struct BlockNoiseFitResult {
     /// Distances in the fit (the core molecules).
     std::int64_t n_molecules = 0;
     /// The E-step loop's I/O: the bytes read (the blocks' graphs and
-    /// distances when they are in files, plus the probability files) and
-    /// written (the probability files) in one pass over the blocks, and the
-    /// totals over the iterations.
+    /// distances when they are in files) in one pass over the blocks, and the
+    /// total over the iterations.
     std::int64_t bytes_per_iteration = 0;
     std::int64_t bytes_read = 0;
-    std::int64_t bytes_written = 0;
 };
 
-/// Run the two-component EM over `blocks`. A block whose
-/// `NoiseFitBlock::probabilities_path()` is empty keeps its posteriors in
-/// memory (one n x 2 matrix per block); the others are read from and written to
-/// that file. The fill rule of the caller decides that per block, and both
-/// paths produce the same model.
+/// Run the two-component EM over `blocks`.
 ///
 /// One block whose `core()` is nullptr (what `fit_noise_probabilities()`
 /// builds) reproduces the historical in-memory fit bitwise, at any thread
@@ -227,17 +213,6 @@ private:
 
 /// Bytes of the per-block posteriors (n uint16 values).
 std::int64_t noise_probability_bytes(const std::vector<std::int64_t>& block_sizes);
-
-/// Length of the probability file of a block with `n` molecules.
-std::int64_t noise_probability_file_bytes(std::int64_t n);
-
-/// Write / read one block's n quantised signal posteriors. The file carries a
-/// header so that a stale or truncated file is an error, not a silent mix of
-/// two fits. Both are exposed for the tests.
-void write_noise_probabilities(const std::string& path,
-                               const std::vector<std::uint16_t>& signal);
-void read_noise_probabilities(const std::string& path, std::int64_t n,
-                              std::vector<std::uint16_t>* signal);
 
 /// The standard normal density of the noise model. Shared by the posterior
 /// (`noise_posterior`) and the EM so that both compute the same numbers.

@@ -2458,7 +2458,6 @@ static int run_chunked_run(
         fit_opts.scale = opts.segmentation.scale;
         fit_opts.scale_std = opts.segmentation.scale_std;
         fit_opts.keep_probabilities = opts.chunks.keep_scratch;
-        fit_opts.probabilities_in_memory = -1;
         fit_opts.profile_probabilities_in_memory = -1;
         fit_opts.cluster_method = opts.segmentation.cluster_method;
         fit_opts.n_clusters = opts.segmentation.n_clusters;

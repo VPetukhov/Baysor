@@ -483,63 +483,6 @@ TEST(NoiseBlocks, SeveralBlocksDoNotDependOnTheThreadCount) {
     }
 }
 
-TEST(NoiseBlocks, InMemoryAndFileProbabilitiesAgree) {
-    std::vector<std::unique_ptr<BlockData>> data;
-    for (int i = 0; i < 2; ++i) data.push_back(std::make_unique<BlockData>(make_block(
-        1200, 31u + static_cast<unsigned>(i), /*nn_id=*/5)));
-    std::vector<double> all_distances;
-    for (const auto& block : data) {
-        all_distances.insert(all_distances.end(), block->distances.begin(),
-                             block->distances.end());
-    }
-    const double q10 = quantile_of(all_distances, 0.1);
-    const double q90 = quantile_of(all_distances, 0.9);
-
-    auto run = [&](bool in_memory) {
-        TempDir scratch("noise_probs");
-        std::vector<InMemoryNoiseBlock<NarrowMoleculeIndex>> sources;
-        for (const auto& block : data) {
-            sources.emplace_back(block->distances, block->graph, &block->min_confidence);
-        }
-        std::vector<std::unique_ptr<NoiseFitBlock<NarrowMoleculeIndex>>> storage;
-        std::vector<NoiseFitBlock<NarrowMoleculeIndex>*> blocks;
-        for (std::size_t i = 0; i < sources.size(); ++i) {
-            if (in_memory) {
-                blocks.push_back(&sources[i]);
-            } else {
-                // A block whose probabilities live in a file: the same arrays,
-                // the file path instead of the in-memory matrix.
-                class FileBlock : public InMemoryNoiseBlock<NarrowMoleculeIndex> {
-                public:
-                    FileBlock(const std::vector<double>& d, const MoleculeGraph<NarrowMoleculeIndex>& g,
-                              const std::vector<double>* c, std::string path)
-                        : InMemoryNoiseBlock<NarrowMoleculeIndex>(d, g, c),
-                          path_(std::move(path)) {}
-                    const std::string& probabilities_path() const override { return path_; }
-                private:
-                    std::string path_;
-                };
-                storage.push_back(std::make_unique<FileBlock>(
-                    data[i]->distances, data[i]->graph, &data[i]->min_confidence,
-                    scratch.file("block-" + std::to_string(i) + ".probs")));
-                blocks.push_back(storage.back().get());
-            }
-        }
-        BlockNoiseFitOptions options;
-        options.q10 = q10;
-        options.q90 = q90;
-        return fit_noise_probabilities_blocks<NarrowMoleculeIndex>(blocks, options);
-    };
-    const BlockNoiseFitResult memory = run(true);
-    const BlockNoiseFitResult files = run(false);
-    expect_noise_bitwise(memory.params, files.params, "memory vs files");
-    EXPECT_EQ(memory.n_iters, files.n_iters);
-    ASSERT_EQ(memory.diffs.size(), files.diffs.size());
-    for (std::size_t i = 0; i < memory.diffs.size(); ++i) {
-        EXPECT_EQ(memory.diffs[i], files.diffs[i]) << i;
-    }
-}
-
 // ===========================================================================
 // Phase 1 and the exact quantiles
 // ===========================================================================
@@ -697,10 +640,9 @@ TEST(ChunkFits, NoiseCacheStorageModesAgreeAndReportTheirIo) {
     for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
     ASSERT_GE(ids.size(), 2u);
 
-    auto run = [&](int graphs_in_memory, int probs_in_memory) {
+    auto run = [&](int graphs_in_memory) {
         ChunkFitOptions opts = fit_options(10);
         opts.noise_graphs_in_memory = graphs_in_memory;
-        opts.probabilities_in_memory = probs_in_memory;
         const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
         const GlobalParams params =
             read_global_params(chunk_component_params_path(fixture.store, 1));
@@ -708,10 +650,10 @@ TEST(ChunkFits, NoiseCacheStorageModesAgreeAndReportTheirIo) {
     };
 
     // Resident graph and distances: the E-step does no I/O at all.
-    const auto [resident_fit, resident_noise] = run(1, 1);
-    // Files: one cache read per chunk per iteration, plus the probability
-    // read and write.
-    const auto [file_fit, file_noise] = run(0, 0);
+    const auto [resident_fit, resident_noise] = run(1);
+    // Files: one cache read per chunk per iteration (the posteriors are
+    // always in memory).
+    const auto [file_fit, file_noise] = run(0);
     ASSERT_TRUE(resident_noise.has_value());
     ASSERT_TRUE(file_noise.has_value());
     expect_noise_bitwise(*resident_noise, *file_noise, "noise cache storage");
@@ -722,21 +664,16 @@ TEST(ChunkFits, NoiseCacheStorageModesAgreeAndReportTheirIo) {
 
     std::int64_t rows = 0;
     std::int64_t cache_bytes = 0;
-    std::int64_t probs_file_bytes = 0;
     for (const auto& chunk : file_fit.chunks) {
         rows += chunk.rows;
-        probs_file_bytes += noise_probability_file_bytes(chunk.rows);
         std::error_code ec;
         cache_bytes += static_cast<std::int64_t>(
             std::filesystem::file_size(chunk_noise_cache_path(fixture.store, chunk.chunk_id), ec));
     }
     const std::int64_t iterations = file_fit.chunks.front().iterations;
-    EXPECT_EQ(file_fit.noise_bytes_per_iteration,
-              cache_bytes + 2 * probs_file_bytes)
+    EXPECT_EQ(file_fit.noise_bytes_per_iteration, cache_bytes)
         << "rows=" << rows << " blocks=" << file_fit.chunks.size() << " iters=" << iterations;
-    EXPECT_EQ(file_fit.noise_bytes_read,
-              (cache_bytes + probs_file_bytes) * iterations);
-    EXPECT_EQ(file_fit.noise_bytes_written, probs_file_bytes * iterations);
+    EXPECT_EQ(file_fit.noise_bytes_read, cache_bytes * iterations);
 
     // The cache is the compact image plus the distance dictionary and the
     // core and prior bitmaps, far below the phase-1 file the fit used to
@@ -2523,9 +2460,9 @@ TEST(MrfChunks, TheFillRuleFillsTheBudgetAndKeepsTheResults) {
     EXPECT_EQ(files.profile_bytes_per_iteration, stream_total + 2 * probs_bytes);
 }
 
-// The same for the noise fit: the posteriors and the `.nzg` caches under the
-// fill rule. All resident, partial (the posteriors and the first cache) and
-// files give bitwise the same model and confidences.
+// The same for the noise fit: the posteriors (always in memory, E-14) and the
+// `.nzg` caches under the fill rule. All resident, partial (the first cache)
+// and files give bitwise the same model and confidences.
 TEST(ChunkFits, TheNoiseFillRuleFillsTheBudgetAndKeepsTheResults) {
     TempDir dir("noise_fill");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
@@ -2535,12 +2472,7 @@ TEST(ChunkFits, TheNoiseFillRuleFillsTheBudgetAndKeepsTheResults) {
     for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
     ASSERT_GE(ids.size(), 2u);
 
-    ChunkComponentFit first;
-    {
-        ChunkFitOptions opts = fit_options(10);
-        opts.probabilities_in_memory = 1;
-        first = fit_chunk_component(fixture.store, 1, opts);
-    }
+    const ChunkComponentFit first = fit_chunk_component(fixture.store, 1, fit_options(10));
     ASSERT_EQ(first.chunks.size(), ids.size());
     std::int64_t rows = 0;
     std::int64_t largest_rows = 0;
@@ -2570,7 +2502,6 @@ TEST(ChunkFits, TheNoiseFillRuleFillsTheBudgetAndKeepsTheResults) {
     auto run = [&](std::int64_t memory_limit) {
         ChunkFitOptions opts = fit_options(10);
         opts.memory_limit_bytes = memory_limit;
-        opts.keep_probabilities = true;
         const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
         std::string confidences;
         for (int id : ids)
@@ -2616,29 +2547,17 @@ TEST(ChunkFits, TheNoiseFillRuleFillsTheBudgetAndKeepsTheResults) {
     EXPECT_EQ(partial.noise_em_budget_bytes, probs_bytes + chunk_resident.front());
     EXPECT_EQ(partial.noise_bytes_per_iteration,
               stream_total - noise_fit_data_bytes(fixture.store, ids.front()).stream_bytes);
-    EXPECT_FALSE(partial_probs.probabilities_in_memory);
-    EXPECT_EQ(partial_probs.noise_resident_probability_chunks, 1);
-    EXPECT_EQ(partial_probs.noise_resident_chunks, 0);
-    EXPECT_EQ(partial_probs.noise_resident_bytes, chunk_probs[0]);
-    // The probability files carry a header each: a pass reads and writes them.
-    std::int64_t probs_file_total = 0;
-    std::int64_t resident_probs_file = 0;
-    for (std::size_t i = 0; i < ids.size(); ++i) {
-        const std::int64_t size = static_cast<std::int64_t>(
-            std::filesystem::file_size(chunk_probabilities_path(fixture.store, ids[i])));
-        probs_file_total += size;
-        if (i == 0) resident_probs_file = size;
+    // A budget below the posteriors keeps them in memory anyway and streams
+    // every cache.
+    for (const ChunkComponentFit* fit : {&partial_probs, &files}) {
+        EXPECT_TRUE(fit->probabilities_in_memory);
+        EXPECT_FALSE(fit->noise_graphs_in_memory);
+        EXPECT_EQ(fit->noise_resident_probability_chunks, static_cast<int>(ids.size()));
+        EXPECT_EQ(fit->noise_resident_chunks, 0);
+        EXPECT_EQ(fit->noise_resident_bytes, probs_bytes);
+        EXPECT_EQ(fit->noise_bytes_per_iteration, stream_total);
     }
-    // The streamed posteriors are read and written; the first chunk's are
-    // resident (the fill's order).
-    EXPECT_EQ(partial_probs.noise_bytes_per_iteration,
-              stream_total + 2 * (probs_file_total - resident_probs_file));
-    EXPECT_FALSE(files.probabilities_in_memory);
-    EXPECT_FALSE(files.noise_graphs_in_memory);
-    EXPECT_EQ(files.noise_resident_chunks, 0);
-    EXPECT_EQ(files.noise_resident_bytes, 0);
     EXPECT_EQ(files.noise_em_budget_bytes, 0);
-    EXPECT_EQ(files.noise_bytes_per_iteration, stream_total + 2 * probs_file_total);
 }
 
 // The resident `.nzg` cache holds the distances, the core flags, the prior
@@ -2660,8 +2579,7 @@ TEST(ChunkFits, TheResidentNoiseCacheCountsThePriorFloorButNotAMask) {
     ASSERT_TRUE((prior_store.meta().flags & kChunkHasPrior) != 0);
     ASSERT_GT(plain_store.meta().chunks.size(), 1u);
     ASSERT_EQ(plain_store.meta().chunks.size(), prior_store.meta().chunks.size());
-    ChunkFitOptions opts = fit_options(10);
-    opts.probabilities_in_memory = 1;
+    const ChunkFitOptions opts = fit_options(10);
     const ChunkComponentFit plain_fit = fit_chunk_component(plain.store, 1, opts);
     const ChunkComponentFit prior_fit = fit_chunk_component(prior.store, 1, opts);
     ASSERT_EQ(plain_fit.chunks.size(), prior_fit.chunks.size());

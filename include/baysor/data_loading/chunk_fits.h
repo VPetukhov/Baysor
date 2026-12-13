@@ -75,9 +75,8 @@ struct ChunkPhase1Info {
 /// Paths of the files a chunked run leaves in the store.
 std::string chunk_nbr_path(const std::string& dir, int chunk_id);
 std::string chunk_confidence_path(const std::string& dir, int chunk_id);
-std::string chunk_probabilities_path(const std::string& dir, int chunk_id);
 /// The MRF cluster fit's scratch: the per-row gene/confidence input, the
-/// probabilities of an iteration (never the noise fit's `.probs`) and the
+/// probabilities of an iteration and the
 /// final cluster label of every row in the store's row order.
 std::string chunk_mrf_input_path(const std::string& dir, int chunk_id);
 std::string chunk_mrf_graph_path(const std::string& dir, int chunk_id);
@@ -248,10 +247,9 @@ struct ChunkFitOptions {
     /// Today's ICA switch: dense gene-pair matrix and dense whitening up to
     /// this many genes, the sparse matrix and truncated whitening above.
     int dense_whitening_max_genes = 3000;
-    /// -1: keep the probabilities in memory when the budget allows, else one
-    /// file per chunk; 0: always files; 1: always memory.
-    int probabilities_in_memory = -1;
-    /// The same decision for the MRF probabilities.
+    /// -1: keep the MRF probabilities in memory when the budget allows, else
+    /// one file per chunk; 0: always files; 1: always memory. (The noise
+    /// posteriors, 2 B/row, are always in memory.)
     int profile_probabilities_in_memory = -1;
     /// The same decision for the MRF filtered graph and inputs: -1 automatic,
     /// 0 files, 1 resident across the EM iterations.
@@ -269,7 +267,7 @@ struct ChunkFitOptions {
     /// limit the historical all-or-nothing fallback uses half of the memory
     /// available.
     std::int64_t memory_limit_bytes = 0;
-    /// Keep the E-step probability files after the fit (they are scratch).
+    /// Keep the MRF probability files after the fit (they are scratch).
     bool keep_probabilities = false;
     /// Fit and store the piece's shared NCV colour model (the run did not ask
     /// for --skip-ncv-color).
@@ -366,7 +364,6 @@ struct ChunkComponentFit {
     /// probabilities.
     std::int64_t noise_bytes_per_iteration = 0;
     std::int64_t noise_bytes_read = 0;
-    std::int64_t noise_bytes_written = 0;
     std::string params_path;
     /// The piece's initial cell centres (several chunks, shared mode): their
     /// number, the candidates (core molecules with confidence >= 0.25) and the
@@ -411,7 +408,7 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
 void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkComponentFit>& fits);
 
 /// Remove the fit scratch and the fitted parameters of a store: every
-/// `chunk-*` file with the extension `.nbr`, `.probs`, `.conf`, `.mrf`,
+/// `chunk-*` file with the extension `.nbr`, `.conf`, `.mrf`,
 /// `.mgraph`, `.mrfg`, `.nzg`, `.mrfprobs`, `.labels` or `.centre-keys`, every
 /// `chunk-*.params.*`, every `global-params-*` and `centres-*.bin`, and
 /// `fits.json`; the store's own `chunk-*.mol` and `chunks.json` are left to

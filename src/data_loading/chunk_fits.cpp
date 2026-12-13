@@ -1667,12 +1667,10 @@ public:
     /// (the caller owns it); otherwise load() reads it into the fit's shared
     /// load buffers.
     ChunkNoiseBlock(std::string dir, int chunk_id, std::int64_t n, double min_edge_length,
-                    bool has_prior, double prior_confidence, std::string probs_path,
-                    NoiseFitCache* resident)
+                    bool has_prior, double prior_confidence, NoiseFitCache* resident)
         : dir_(std::move(dir)), chunk_id_(chunk_id), n_(n),
           min_edge_length_(min_edge_length), has_prior_(has_prior),
-          prior_confidence_(prior_confidence), probs_path_(std::move(probs_path)),
-          resident_(resident) {}
+          prior_confidence_(prior_confidence), resident_(resident) {}
 
     std::int64_t n_molecules() const override { return n_; }
 
@@ -1727,13 +1725,9 @@ public:
     const std::vector<std::uint8_t>* core() const override {
         return all_core_ ? nullptr : &active().core;
     }
-    const std::string& probabilities_path() const override { return probs_path_; }
     std::vector<std::string> prefetch_paths() const override {
         if (resident_ != nullptr) return {};
-        std::vector<std::string> paths;
-        paths.push_back(chunk_noise_cache_path(dir_, chunk_id_));
-        if (!probs_path_.empty()) paths.push_back(probs_path_);
-        return paths;
+        return {chunk_noise_cache_path(dir_, chunk_id_)};
     }
 
 private:
@@ -1747,7 +1741,6 @@ private:
     double min_edge_length_ = 0.0;
     bool has_prior_ = false;
     double prior_confidence_ = 0.0;
-    std::string probs_path_;
     NoiseFitCache* resident_ = nullptr;
 
     NoiseFitCache* cache_ = nullptr;           // the resident cache, or null
@@ -3300,13 +3293,9 @@ BlockNoiseFitResult fit_shared_blocks(const std::string& dir,
     for (std::size_t i = 0; i < phase1.size(); ++i) {
         const ChunkPhase1Info& info = phase1[i];
         const double ratio = piece_factor / info.normalization_factor;
-        std::string probs_path;
-        if (!residency.probabilities_resident[i])
-            probs_path = chunk_probabilities_path(dir, info.chunk_id);
         storage.push_back(std::make_unique<ChunkNoiseBlock>(
             dir, info.chunk_id, info.rows, quantiles.noise_min_edge_length * ratio,
-            has_prior, prior_confidence, std::move(probs_path),
-            resident[i].get()));
+            has_prior, prior_confidence, resident[i].get()));
         blocks.push_back(storage.back().get());
     }
 
@@ -3878,10 +3867,6 @@ std::string chunk_confidence_path(const std::string& dir, int chunk_id) {
 
 std::string chunk_noise_cache_path(const std::string& dir, int chunk_id) {
     return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".nzg")).string();
-}
-
-std::string chunk_probabilities_path(const std::string& dir, int chunk_id) {
-    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".probs")).string();
 }
 
 std::string chunk_mrf_input_path(const std::string& dir, int chunk_id) {
@@ -5394,8 +5379,9 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         chunk_cache_stream.push_back(header.file_bytes);
         cache_bytes += header.file_bytes;
     }
-    // The fill rule of chunks.h: the posteriors first, then whole chunks'
-    // caches, within what the limit leaves after one streamed chunk.
+    // The fill rule of chunks.h: the posteriors (always in memory, 2 B/row),
+    // then whole chunks' caches, within what the limit leaves after one
+    // streamed chunk.
     std::vector<std::int64_t> noise_probability_chunk_bytes;
     noise_probability_chunk_bytes.reserve(sizes.size());
     for (std::int64_t rows : sizes)
@@ -5403,7 +5389,7 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
     const ChunkEmLoopResidency residency = em_residency(
         "EM streamed chunk (noise)", opts.memory_limit_bytes, largest_rows,
         noise_probability_chunk_bytes, chunk_cache_bytes, chunk_cache_stream,
-        opts.probabilities_in_memory, opts.noise_graphs_in_memory, opts.memory_reserve_bytes);
+        /*probabilities_mode=*/1, opts.noise_graphs_in_memory, opts.memory_reserve_bytes);
     const bool in_memory = residency.probabilities_in_memory;
     const bool graphs_in_memory = residency.resident_chunks == static_cast<int>(phase1.size());
     out.probabilities_in_memory = in_memory;
@@ -5440,14 +5426,12 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
     std::vector<ChunkFitChunk> chunks =
         shared_chunks(phase1, n_core, piece_cells, NoiseParams{});
     const auto t3 = clock_type::now();
-    stage.emplace(in_memory ? "noise fit (probabilities in memory)" : "noise fit",
-                  component, 0, largest_rows);
+    stage.emplace("noise fit", component, 0, largest_rows);
     const BlockNoiseFitResult fit =
         fit_shared_blocks(dir, phase1, out.quantiles, piece_factor, residency, opts,
                           opts.prior_confidence, inputs.has_prior, &chunks);
     out.noise_bytes_per_iteration = fit.bytes_per_iteration;
     out.noise_bytes_read = fit.bytes_read;
-    out.noise_bytes_written = fit.bytes_written;
     out.fit_seconds = seconds_since(t3);
     stage.reset();
     out.params = piece_global_params(inputs, opts, n_core, piece_cells, fit.params,
@@ -5461,9 +5445,6 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
                                opts.prior_confidence);
         if (opts.cluster_method == ClusterMethod::Mrf && opts.n_clusters > 1) {
             write_mrf_input(dir, chunk.chunk_id);
-        }
-        if (!opts.keep_probabilities) {
-            remove_if_exists(chunk_probabilities_path(dir, chunk.chunk_id));
         }
     }
     out.fit_seconds += seconds_since(tc);
@@ -5585,7 +5566,7 @@ void remove_chunk_fit_files(const std::string& dir) {
         const std::string name = entry.path().filename().string();
         const std::string ext = entry.path().extension().string();
         const bool chunk_file = name.rfind("chunk-", 0) == 0 &&
-            (ext == ".nbr" || ext == ".probs" || ext == ".conf" || ext == ".mrf" || ext == ".mgraph" ||
+            (ext == ".nbr" || ext == ".conf" || ext == ".mrf" || ext == ".mgraph" ||
              ext == ".mrfg" || ext == ".nzg" || ext == ".mrfprobs" || ext == ".labels");
         const bool chunk_params = name.rfind("chunk-", 0) == 0 &&
             (name.find(".params.") != std::string::npos);
@@ -5653,7 +5634,6 @@ void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkCompon
             {"noise_resident_bytes", fit.noise_resident_bytes},
             {"noise_bytes_per_iteration", fit.noise_bytes_per_iteration},
             {"noise_bytes_read", fit.noise_bytes_read},
-            {"noise_bytes_written", fit.noise_bytes_written},
             {"n_molecules", fit.n_molecules},
             {"n_cells_init", fit.n_cells_init},
             {"far_distances", fit.far_distances},
