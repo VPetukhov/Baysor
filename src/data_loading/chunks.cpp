@@ -3307,8 +3307,8 @@ bool path_is_csv(const std::string& path) {
 }
 
 /// One prior label's accumulator during the table pass: the coordinate sums
-/// for the scale estimate and centroid, the bounding box, and the plan-grid
-/// bins its stored rows occupy (a compact inline list; the cells that matter
+/// of its stored rows (the scale estimate and the centroid), their bounding box,
+/// and the plan-grid bins they occupy (a compact inline list; the cells that matter
 /// span at most a few 16-unit bins).
 struct CellBinCount {
     std::int32_t bin = 0;
@@ -3316,14 +3316,8 @@ struct CellBinCount {
 };
 
 struct LabelSum {
-    double x = 0, y = 0, z = 0;
-    double x_min = std::numeric_limits<double>::infinity();
-    double x_max = -std::numeric_limits<double>::infinity();
-    double y_min = std::numeric_limits<double>::infinity();
-    double y_max = -std::numeric_limits<double>::infinity();
-    std::int64_t n = 0;  ///< labelled rows used for the box/centroid
-    std::int64_t geometry_molecules = 0;  ///< stored rows of the scanned gene table
-    double gx = 0, gy = 0;                ///< centroid of the stored rows
+    std::int64_t n = 0;      ///< stored rows of the label (kept genes)
+    double gx = 0, gy = 0, gz = 0;  ///< coordinate sums of those rows
     double geom_x_min = std::numeric_limits<double>::infinity();
     double geom_x_max = -std::numeric_limits<double>::infinity();
     double geom_y_min = std::numeric_limits<double>::infinity();
@@ -3332,17 +3326,13 @@ struct LabelSum {
     std::uint8_t n_bins = 0;
     bool bin_overflow = false;
 
-    void note_point(double px, double py, double pz) {
-        x += px; y += py; z += pz;
-        x_min = std::min(x_min, px); x_max = std::max(x_max, px);
-        y_min = std::min(y_min, py); y_max = std::max(y_max, py);
+    /// One stored row; `bin` < 0 keeps no bin list (the scale estimate alone).
+    void note(double px, double py, double pz, std::int32_t bin) {
         ++n;
-    }
-    void note_geometry(double px, double py, std::int32_t bin) {
-        ++geometry_molecules;
-        gx += px; gy += py;
+        gx += px; gy += py; gz += pz;
         geom_x_min = std::min(geom_x_min, px); geom_x_max = std::max(geom_x_max, px);
         geom_y_min = std::min(geom_y_min, py); geom_y_max = std::max(geom_y_max, py);
+        if (bin < 0) return;
         for (std::uint8_t i = 0; i < n_bins; ++i) {
             if (bins[i].bin == bin) { ++bins[i].count; return; }
         }
@@ -3508,19 +3498,20 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         if (by_id) ++a.prior_id_counts[key];
         else ++a.prior_counts[name];
     };
-    // The per-label sums of the first pass: the scale estimate's centroids and,
-    // with `need_prior_cells`, the geometry of the stored rows. Both are read
-    // from the same scan; a row whose gene --min-molecules-per-gene drops is
-    // part of the geometry only when nothing is dropped (see the rescan below).
+    // The per-label sums of the first pass over the stored rows: the scale
+    // estimate's centroids and, with `need_prior_cells`, the geometry. Rows of
+    // excluded genes are not stored and never counted; a row whose gene
+    // --min-molecules-per-gene drops is counted only until the rescan below.
     auto add_centroid = [&](ComponentAcc& a, const ScannedRow& row, const std::string& name,
                             std::uint64_t key, bool by_id) {
         if (!want_scale && !need_prior_cells) return;
         LabelSum& sum = by_id ? a.prior_id_sums[key] : a.prior_sums[name];
-        sum.note_point(row.x, row.y, row.z);
+        std::int64_t bin = -1;
         if (need_prior_cells) {
-            const std::int64_t bin = spec.plan_grid->index_of(row.x, row.y);
-            if (bin >= 0) sum.note_geometry(row.x, row.y, static_cast<std::int32_t>(bin));
+            bin = spec.plan_grid->index_of(row.x, row.y);
+            if (bin < 0) return;
         }
+        sum.note(row.x, row.y, row.z, static_cast<std::int32_t>(bin));
     };
 
     result.n_rows = 0;
@@ -3549,7 +3540,7 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         if (need_prior && (rule == ChunkPriorCount::AllStaticRows || keep_gene)) {
             add_prior(a, name, key, by_id);
         }
-        add_centroid(a, row, name, key, by_id);
+        if (keep_gene) add_centroid(a, row, name, key, by_id);
     }, &result.n_rows, scan_cols);
 
     // Gene tables of the chunked components: the monolith loader's gene list
@@ -3577,10 +3568,10 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     }
 
     // A second pass is needed only when --min-molecules-per-gene drops rows:
-    // the kept-gene prior rule then counts only the stored rows, and the
-    // prior-cell geometry is the geometry of those rows. Without a drop the
-    // first pass already saw exactly the stored rows, so the tables (and the
-    // twenty-minute input pass) are complete.
+    // the kept-gene prior rule then counts only the stored rows, and the scale
+    // estimate and the prior-cell geometry are those of the stored rows.
+    // Without a drop the first pass already saw exactly the stored rows, so the
+    // tables (and the twenty-minute input pass) are complete.
     bool genes_dropped = false;
     for (int c = 0; c <= max_component; ++c) {
         const ComponentAcc& a = acc[static_cast<std::size_t>(c)];
@@ -3593,7 +3584,7 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         }
         if (genes_dropped) break;
     }
-    if ((defer_prior || need_prior_cells) && genes_dropped) {
+    if ((defer_prior || need_prior_cells || want_scale) && genes_dropped) {
         result.passes = 2;
         // Discard what the first pass counted under the wider row set; the
         // scan below recomputes it in the same (input) order.
@@ -3603,20 +3594,9 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
                 a.prior_id_counts.clear();
             }
             a.unassigned_prior_rows = 0;
-            auto reset = [](LabelSum& s) {
-                s.geometry_molecules = 0;
-                s.gx = 0; s.gy = 0;
-                s.geom_x_min = std::numeric_limits<double>::infinity();
-                s.geom_x_max = -std::numeric_limits<double>::infinity();
-                s.geom_y_min = std::numeric_limits<double>::infinity();
-                s.geom_y_max = -std::numeric_limits<double>::infinity();
-                s.bins = {};
-                s.n_bins = 0;
-                s.bin_overflow = false;
-            };
-            if (need_prior_cells) {
-                for (auto& [name, sum] : a.prior_sums) reset(sum);
-                for (auto& [key, sum] : a.prior_id_sums) reset(sum);
+            if (need_prior_cells || want_scale) {
+                for (auto& [name, sum] : a.prior_sums) sum = LabelSum{};
+                for (auto& [key, sum] : a.prior_id_sums) sum = LabelSum{};
             }
         }
         std::vector<std::unordered_map<std::string, int>> gene_ids(
@@ -3643,11 +3623,7 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
                 return;
             }
             if (defer_prior) add_prior(a, name, key, by_id);
-            if (!need_prior_cells) return;
-            const std::int64_t bin = spec.plan_grid->index_of(row.x, row.y);
-            if (bin < 0) return;
-            LabelSum& cell = by_id ? a.prior_id_sums[key] : a.prior_sums[name];
-            cell.note_geometry(row.x, row.y, static_cast<std::int32_t>(bin));
+            add_centroid(a, row, name, key, by_id);
         }, nullptr, scan_cols);
     }
 
@@ -3713,8 +3689,8 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
                 }
                 g.bin_offsets[i] = static_cast<std::int64_t>(g.bins.size());
                 if (cell == nullptr) continue;
-                if (cell->geometry_molecules > 0) {
-                    const double inv = 1.0 / static_cast<double>(cell->geometry_molecules);
+                if (cell->n > 0) {
+                    const double inv = 1.0 / static_cast<double>(cell->n);
                     g.cx[i] = cell->gx * inv;
                     g.cy[i] = cell->gy * inv;
                     g.x_min[i] = cell->geom_x_min;
@@ -3722,7 +3698,7 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
                     g.y_min[i] = cell->geom_y_min;
                     g.y_max[i] = cell->geom_y_max;
                 }
-                g.molecules[i] = cell->geometry_molecules;
+                g.molecules[i] = cell->n;
                 g.bin_overflow[i] = cell->bin_overflow ? 1 : 0;
                 for (std::uint8_t k = 0; k < cell->n_bins; ++k) {
                     g.bins.push_back(cell->bins[k].bin);
@@ -3738,19 +3714,19 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
             std::vector<std::array<double, 3>> centres;
             for (std::size_t i = 0; i < table.prior_names.size(); ++i) {
                 if (table.prior_ids[i] <= 0) continue;
-                if (table.prior_counts[i] < spec.min_molecules_per_cell) continue;
-                LabelSum sum;
+                const LabelSum* sum = nullptr;
                 if (!table.prior_keys.empty()) {
                     const auto it = a.prior_id_sums.find(table.prior_keys[i]);
-                    if (it == a.prior_id_sums.end()) continue;
-                    sum = it->second;
+                    if (it != a.prior_id_sums.end()) sum = &it->second;
                 } else {
                     const auto it = a.prior_sums.find(table.prior_names[i]);
-                    if (it == a.prior_sums.end()) continue;
-                    sum = it->second;
+                    if (it != a.prior_sums.end()) sum = &it->second;
                 }
-                const double n = static_cast<double>(table.prior_counts[i]);
-                centres.push_back({sum.x / n, sum.y / n, sum.z / n});
+                // The monolith's estimate: the centroid of the label's stored
+                // rows, for the labels with enough of them.
+                if (sum == nullptr || sum->n < spec.min_molecules_per_cell) continue;
+                const double n = static_cast<double>(sum->n);
+                centres.push_back({sum->gx / n, sum->gy / n, sum->gz / n});
             }
             const auto [scale, scale_std] = scale_from_centres(centres, 3);
             table.scale = scale;

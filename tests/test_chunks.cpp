@@ -27,6 +27,7 @@
 #include <algorithm>
 #include "baysor/data_loading/components.h"
 #include "baysor/data_loading/data.h"
+#include "baysor/data_loading/prior_segmentation.h"
 #include "baysor/utils/options.h"
 #include "baysor/utils/resource_estimate.h"
 #include <arrow/api.h>
@@ -1036,6 +1037,68 @@ TEST(ChunksStore, ScratchEstimateCoversTheWholeRun) {
     EXPECT_NO_THROW(ensure_scratch_space(dir.path.string(), 1024, 4096));
 }
 
+// STORE-1 / STORE-30: the scale the chunk tables estimate from a prior column is
+// the monolith's `estimate_scale_from_assignment` on the loaded molecules, also
+// when --exclude-genes removes rows of labelled cells and when
+// --min-molecules-per-gene drops a gene (the centroid sums and the divisor
+// used to cover different rows; 5.40 instead of 4.45 on the Xenium sample).
+void expect_prior_scale_equals_the_monoliths(bool parquet, int min_molecules_per_gene) {
+    TempDir dir;
+    Table t = synthetic_table(false, false);
+    t.gene[1] = "RARE";  // two rows of a gene that min_molecules_per_gene = 3 drops
+    t.gene[2] = "RARE";
+    const std::string path = write_table(dir, parquet ? "m.parquet" : "m.csv", t, parquet);
+    MoleculeInputOptions mol;
+    mol.record_input_rows = true;
+    mol.force_2d = true;
+    mol.exclude_genes = "MALAT1,CD3E";
+    mol.min_molecules_per_gene = min_molecules_per_gene;
+    PriorInputOptions prior;
+    prior.type = PriorInputType::Column;
+    prior.column_name = "prior";
+    prior.min_molecules_per_segment = 3;
+    prior.estimate_scale_from_prior = true;
+    DatasetSummary summary;
+    FineGrid fine;
+    DensityGrid g16;
+    const ComponentParams cparams;
+    scan_density_grid(path, mol, cparams, &summary, &fine, &g16);
+    const ComponentDetection det = detect_components(g16, &fine, cparams);
+    ASSERT_EQ(det.map.n_components, 1);
+    ChunkScanSpec spec;
+    spec.input = path;
+    spec.molecules = mol;
+    spec.prior = prior;
+    spec.components = det.map;
+    spec.min_molecules_per_segment = prior.min_molecules_per_segment;
+    spec.min_molecules_per_cell = 20;
+    spec.estimate_scale_from_prior = true;
+    spec.need_prior_counts = true;
+    spec.chunked_components = {1};
+    const ChunkTableResult info = scan_chunk_tables(spec);
+    ASSERT_EQ(info.components.size(), 1u);
+    const MoleculeData all = load_molecules(path, mol, prior);
+    const auto [scale, scale_std] = estimate_scale_from_assignment(all, all.prior_segmentation, 20);
+    EXPECT_NEAR(info.components[0].scale, scale, 1e-9)
+        << (parquet ? "parquet" : "csv") << ", min_molecules_per_gene " << min_molecules_per_gene;
+    EXPECT_NEAR(info.components[0].scale_std, scale_std, 1e-9);
+    // The excluded genes (a third of the rows) are what moved the estimate.
+    EXPECT_LT(all.n_molecules(), static_cast<std::int64_t>(t.x.size()) * 3 / 4);
+}
+
+TEST(ChunksStore, PriorScaleEqualsTheMonolithsWithExcludedGenesInCsv) {
+    expect_prior_scale_equals_the_monoliths(false, 1);
+}
+TEST(ChunksStore, PriorScaleEqualsTheMonolithsWithExcludedGenesInParquet) {
+    expect_prior_scale_equals_the_monoliths(true, 1);
+}
+TEST(ChunksStore, PriorScaleEqualsTheMonolithsWithExcludedAndDroppedGenesInCsv) {
+    expect_prior_scale_equals_the_monoliths(false, 3);
+}
+TEST(ChunksStore, PriorScaleEqualsTheMonolithsWithExcludedAndDroppedGenesInParquet) {
+    expect_prior_scale_equals_the_monoliths(true, 3);
+}
+
 TEST(ChunksPlanner, SlackTargetsOnTheStudySlides) {
     struct Cell {
         const char* fixture;
@@ -1253,6 +1316,58 @@ TEST(ChunksPlanner, MinimumMemoryLimitIsTheBindingStagesFixedPartPlusItsRows) {
         EXPECT_LE(need, static_cast<double>(minimum.bytes) + 1.0) << stage.stage;
     }
     EXPECT_GT(chunk_min_memory_limit(2).bytes, minimum.bytes);
+    EXPECT_GT(chunk_min_memory_limit(1, 0.0, 0, 18'000).bytes, minimum.bytes);
+    for (const std::int64_t genes : {0, 315, 5'000, 18'000}) {
+        for (const double cells_per_row : {0.0, 0.0288}) {
+            for (const int dims : {0, 2, 3}) {
+                for (const std::int64_t rows : {1, 1'000, 250'000}) {
+                    const ChunkMinMemoryLimit m =
+                        chunk_min_memory_limit(rows, cells_per_row, dims, genes);
+                    const std::string what = "genes " + std::to_string(genes) + ", cells " +
+                        std::to_string(cells_per_row) + ", dims " + std::to_string(dims) +
+                        ", rows " + std::to_string(rows);
+                    EXPECT_GE(chunk_row_cap(static_cast<double>(m.bytes), cells_per_row, dims,
+                                            genes), rows) << what;
+                    EXPECT_LT(chunk_row_cap(static_cast<double>(m.bytes - 4096), cells_per_row,
+                                            dims, genes), rows) << what;
+                }
+            }
+        }
+    }
+}
+
+// A limit that does not cover the segmentation stage's fixed part has no row cap
+// (700 MiB on 315 genes; 2 GiB on an 18 k-gene panel, where the gene block alone
+// is 1.45 GiB), and a limit that has one holds its chunks: the stage peak at the
+// cap is within the limit, for every dimension, gene count and cell density.
+TEST(ChunksPlanner, ARowCapImpliesThePeakWithinTheLimit) {
+    constexpr double kMiB = 1024.0 * 1024.0;
+    EXPECT_EQ(chunk_row_cap(700 * kMiB, 0.0288, 2, 315), 0);
+    EXPECT_EQ(chunk_row_cap(2048 * kMiB, 0.0288, 2, 18'000), 0);
+    EXPECT_GT(chunk_row_cap(6144 * kMiB, 0.0288, 2, 18'000), 1000);
+    std::int64_t refused = 0, accepted = 0;
+    for (const std::int64_t genes : {0, 315, 5'000, 18'000}) {
+        for (const double cells_per_row : {0.0, 0.0288, 0.2}) {
+            for (const int dims : {0, 2, 3}) {
+                for (double limit = 64 * kMiB; limit < 40000 * kMiB; limit *= 1.07) {
+                    const std::int64_t cap = chunk_row_cap(limit, cells_per_row, dims, genes);
+                    if (cap < 1) {
+                        ++refused;
+                        EXPECT_EQ(cap, 0);
+                        continue;
+                    }
+                    ++accepted;
+                    const std::int64_t cells = static_cast<std::int64_t>(
+                        std::ceil(cells_per_row * static_cast<double>(cap)));
+                    EXPECT_LE(static_cast<double>(chunk_peak_bytes(cap, cells, dims, genes)),
+                              limit)
+                        << "limit " << limit << ", genes " << genes << ", dims " << dims;
+                }
+            }
+        }
+    }
+    EXPECT_GT(refused, 0);
+    EXPECT_GT(accepted, 0);
 }
 
 // The model is the largest of the per-chunk stages: a chunk of the row cap
@@ -1316,58 +1431,6 @@ TEST(ChunksPlanner, SoftTargetKeepsEveryChunkWithinTheCap) {
             // cap-feasible window may need one more chunk.
             EXPECT_GE(static_cast<std::int64_t>(plan.chunks.size()), wanted);
             EXPECT_GT(plan.chunks.size(), exact_chunks) << "fraction " << fraction;
-    EXPECT_GT(chunk_min_memory_limit(1, 0.0, 0, 18'000).bytes, minimum.bytes);
-    for (const std::int64_t genes : {0, 315, 5'000, 18'000}) {
-        for (const double cells_per_row : {0.0, 0.0288}) {
-            for (const int dims : {0, 2, 3}) {
-                for (const std::int64_t rows : {1, 1'000, 250'000}) {
-                    const ChunkMinMemoryLimit m =
-                        chunk_min_memory_limit(rows, cells_per_row, dims, genes);
-                    const std::string what = "genes " + std::to_string(genes) + ", cells " +
-                        std::to_string(cells_per_row) + ", dims " + std::to_string(dims) +
-                        ", rows " + std::to_string(rows);
-                    EXPECT_GE(chunk_row_cap(static_cast<double>(m.bytes), cells_per_row, dims,
-                                            genes), rows) << what;
-                    EXPECT_LT(chunk_row_cap(static_cast<double>(m.bytes - 4096), cells_per_row,
-                                            dims, genes), rows) << what;
-                }
-            }
-        }
-    }
-}
-
-// A limit that does not cover the segmentation stage's fixed part has no row cap
-// (700 MiB on 315 genes; 2 GiB on an 18 k-gene panel, where the gene block alone
-// is 1.45 GiB), and a limit that has one holds its chunks: the stage peak at the
-// cap is within the limit, for every dimension, gene count and cell density.
-TEST(ChunksPlanner, ARowCapImpliesThePeakWithinTheLimit) {
-    constexpr double kMiB = 1024.0 * 1024.0;
-    EXPECT_EQ(chunk_row_cap(700 * kMiB, 0.0288, 2, 315), 0);
-    EXPECT_EQ(chunk_row_cap(2048 * kMiB, 0.0288, 2, 18'000), 0);
-    EXPECT_GT(chunk_row_cap(6144 * kMiB, 0.0288, 2, 18'000), 1000);
-    std::int64_t refused = 0, accepted = 0;
-    for (const std::int64_t genes : {0, 315, 5'000, 18'000}) {
-        for (const double cells_per_row : {0.0, 0.0288, 0.2}) {
-            for (const int dims : {0, 2, 3}) {
-                for (double limit = 64 * kMiB; limit < 40000 * kMiB; limit *= 1.07) {
-                    const std::int64_t cap = chunk_row_cap(limit, cells_per_row, dims, genes);
-                    if (cap < 1) {
-                        ++refused;
-                        EXPECT_EQ(cap, 0);
-                        continue;
-                    }
-                    ++accepted;
-                    const std::int64_t cells = static_cast<std::int64_t>(
-                        std::ceil(cells_per_row * static_cast<double>(cap)));
-                    EXPECT_LE(static_cast<double>(chunk_peak_bytes(cap, cells, dims, genes)),
-                              limit)
-                        << "limit " << limit << ", genes " << genes << ", dims " << dims;
-                }
-            }
-        }
-    }
-    EXPECT_GT(refused, 0);
-    EXPECT_GT(accepted, 0);
         }
         std::int64_t sum = 0;
         for (const auto& c : plan.chunks) {
