@@ -3171,6 +3171,14 @@ std::int64_t report_sample_row_budget(double memory_limit_bytes, std::int64_t ce
     return static_cast<std::int64_t>(std::floor(room / report.bytes_per_row));
 }
 
+double chunk_stage_fixed_bytes(const ChunkStageModel& stage, std::int64_t n_genes) {
+    if (n_genes < 0) n_genes = 0;
+    return stage.floor_bytes +
+           stage.bytes_per_gene_squared * static_cast<double>(n_genes) *
+               static_cast<double>(n_genes) +
+           stage.base_bytes;
+}
+
 std::int64_t chunk_row_cap(double memory_limit_bytes, double cells_per_row, int dims,
                            std::int64_t n_genes) {
     if (!(cells_per_row >= 0) || !std::isfinite(cells_per_row)) cells_per_row = 0.0;
@@ -3178,13 +3186,13 @@ std::int64_t chunk_row_cap(double memory_limit_bytes, double cells_per_row, int 
     double rows = std::numeric_limits<double>::infinity();
     for (const auto& stage : kChunkStageModels) {
         if (stage.dims != 0 && dims != 0 && stage.dims != dims) continue;
-        const double fixed = stage.floor_bytes +
-                             stage.bytes_per_gene_squared * static_cast<double>(n_genes) *
-                                 static_cast<double>(n_genes);
-        if (!(memory_limit_bytes > fixed + stage.base_bytes)) return 1;
+        const double fixed = chunk_stage_fixed_bytes(stage, n_genes);
         const double per_row = stage.bytes_per_row + stage.bytes_per_cell * cells_per_row;
-        rows = std::min(rows, (memory_limit_bytes - fixed - stage.base_bytes) / per_row);
+        // The fixed part and one row do not fit: no chunk does.
+        if (!(memory_limit_bytes > fixed + per_row)) return 0;
+        rows = std::min(rows, (memory_limit_bytes - fixed) / per_row);
     }
+    if (!std::isfinite(rows)) return 0;
     std::int64_t cap = std::max<std::int64_t>(1, static_cast<std::int64_t>(std::floor(rows)));
     // The planner rounds a chunk's cells up (`ceil(cells_per_row x rows)`), so
     // the cap is checked against that rounded count and lowered while a stage's
@@ -3199,10 +3207,10 @@ std::int64_t chunk_row_cap(double memory_limit_bytes, double cells_per_row, int 
         }
         return peak;
     };
-    for (int step = 0; step < 1024 && cap > 1 && peak_at(cap) > memory_limit_bytes; ++step) {
+    for (int step = 0; step < 1024 && cap >= 1 && peak_at(cap) > memory_limit_bytes; ++step) {
         --cap;
     }
-    return cap;
+    return cap >= 1 && peak_at(cap) <= memory_limit_bytes ? cap : 0;
 }
 
 std::int64_t chunk_core_cap(double memory_limit_bytes, double halo_reserve,
@@ -3217,7 +3225,7 @@ std::int64_t chunk_core_cap(double memory_limit_bytes, double halo_reserve,
 }
 
 ChunkMinMemoryLimit chunk_min_memory_limit(std::int64_t min_rows, double cells_per_row,
-                                           int dims) {
+                                           int dims, std::int64_t n_genes) {
     if (min_rows < 1) min_rows = 1;
     if (!(cells_per_row >= 0) || !std::isfinite(cells_per_row)) cells_per_row = 0.0;
     ChunkMinMemoryLimit out;
@@ -3227,13 +3235,13 @@ ChunkMinMemoryLimit chunk_min_memory_limit(std::int64_t min_rows, double cells_p
         std::ceil(cells_per_row * static_cast<double>(min_rows)));
     for (const auto& stage : kChunkStageModels) {
         if (stage.dims != 0 && dims != 0 && stage.dims != dims) continue;
-        // The linear part only: the floors are fixed blocks measured on a
-        // small piece and do not apply to the one-row chunk this asks about.
+        const double fixed = chunk_stage_fixed_bytes(stage, n_genes);
         const std::int64_t need = static_cast<std::int64_t>(std::ceil(
-            stage.base_bytes + stage.bytes_per_row * static_cast<double>(min_rows) +
+            fixed + stage.bytes_per_row * static_cast<double>(min_rows) +
             stage.bytes_per_cell * static_cast<double>(cells)));
         if (out.stage == nullptr || need > out.bytes) {
             out.bytes = need;
+            out.fixed_bytes = fixed;
             out.stage = &stage;
         }
     }

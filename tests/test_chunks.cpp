@@ -1239,24 +1239,19 @@ TEST(ChunksPlanner, MemoryLimitDerivesTheRowAndCoreCaps) {
     }
 }
 
-// A limit below every stage's base cannot hold a chunk. The smallest workable
-// limit is the binding stage's base plus one row, and the error names that
-// stage (the NCV fit's 0.50 GiB anchor-block base at the default model; the
-// fast colours' three NCV stages have smaller bases).
-TEST(ChunksPlanner, MinimumMemoryLimitIsTheBindingStagePlusOneRow) {
+// A limit below a stage's fixed part (floor, gene block and base) plus one row
+// cannot hold a chunk. The smallest workable limit is the binding stage's fixed
+// part plus its rows, for the dataset's gene count, and the row cap agrees: it
+// is 0 below that limit and at least `rows` at it (PLAN-2 = STORE-4: the cap
+// used to return 1 in the gap and the plan cut every molecule into a chunk).
+TEST(ChunksPlanner, MinimumMemoryLimitIsTheBindingStagesFixedPartPlusItsRows) {
     const ChunkMinMemoryLimit minimum = chunk_min_memory_limit();
     ASSERT_NE(minimum.stage, nullptr);
     EXPECT_EQ(minimum.rows, 1);
-    EXPECT_STREQ(minimum.stage->stage, "NCV fit");
-    // The floors of the model are fixed blocks measured on a small piece and do
-    // not apply to the one-row chunk this asks about: the linear part decides.
-    EXPECT_LE(static_cast<double>(minimum.bytes),
-              static_cast<double>(chunk_stage_peak_bytes(*minimum.stage, 1)) + 1.0);
     for (const auto& stage : kChunkStageModels) {
-        const double linear = stage.base_bytes + stage.bytes_per_row;
-        EXPECT_LE(linear, static_cast<double>(minimum.bytes) + 1.0) << stage.stage;
+        const double need = chunk_stage_fixed_bytes(stage) + stage.bytes_per_row;
+        EXPECT_LE(need, static_cast<double>(minimum.bytes) + 1.0) << stage.stage;
     }
-    EXPECT_LE(minimum.bytes, chunk_peak_bytes(1));
     EXPECT_GT(chunk_min_memory_limit(2).bytes, minimum.bytes);
 }
 
@@ -1321,6 +1316,58 @@ TEST(ChunksPlanner, SoftTargetKeepsEveryChunkWithinTheCap) {
             // cap-feasible window may need one more chunk.
             EXPECT_GE(static_cast<std::int64_t>(plan.chunks.size()), wanted);
             EXPECT_GT(plan.chunks.size(), exact_chunks) << "fraction " << fraction;
+    EXPECT_GT(chunk_min_memory_limit(1, 0.0, 0, 18'000).bytes, minimum.bytes);
+    for (const std::int64_t genes : {0, 315, 5'000, 18'000}) {
+        for (const double cells_per_row : {0.0, 0.0288}) {
+            for (const int dims : {0, 2, 3}) {
+                for (const std::int64_t rows : {1, 1'000, 250'000}) {
+                    const ChunkMinMemoryLimit m =
+                        chunk_min_memory_limit(rows, cells_per_row, dims, genes);
+                    const std::string what = "genes " + std::to_string(genes) + ", cells " +
+                        std::to_string(cells_per_row) + ", dims " + std::to_string(dims) +
+                        ", rows " + std::to_string(rows);
+                    EXPECT_GE(chunk_row_cap(static_cast<double>(m.bytes), cells_per_row, dims,
+                                            genes), rows) << what;
+                    EXPECT_LT(chunk_row_cap(static_cast<double>(m.bytes - 4096), cells_per_row,
+                                            dims, genes), rows) << what;
+                }
+            }
+        }
+    }
+}
+
+// A limit that does not cover the segmentation stage's fixed part has no row cap
+// (700 MiB on 315 genes; 2 GiB on an 18 k-gene panel, where the gene block alone
+// is 1.45 GiB), and a limit that has one holds its chunks: the stage peak at the
+// cap is within the limit, for every dimension, gene count and cell density.
+TEST(ChunksPlanner, ARowCapImpliesThePeakWithinTheLimit) {
+    constexpr double kMiB = 1024.0 * 1024.0;
+    EXPECT_EQ(chunk_row_cap(700 * kMiB, 0.0288, 2, 315), 0);
+    EXPECT_EQ(chunk_row_cap(2048 * kMiB, 0.0288, 2, 18'000), 0);
+    EXPECT_GT(chunk_row_cap(6144 * kMiB, 0.0288, 2, 18'000), 1000);
+    std::int64_t refused = 0, accepted = 0;
+    for (const std::int64_t genes : {0, 315, 5'000, 18'000}) {
+        for (const double cells_per_row : {0.0, 0.0288, 0.2}) {
+            for (const int dims : {0, 2, 3}) {
+                for (double limit = 64 * kMiB; limit < 40000 * kMiB; limit *= 1.07) {
+                    const std::int64_t cap = chunk_row_cap(limit, cells_per_row, dims, genes);
+                    if (cap < 1) {
+                        ++refused;
+                        EXPECT_EQ(cap, 0);
+                        continue;
+                    }
+                    ++accepted;
+                    const std::int64_t cells = static_cast<std::int64_t>(
+                        std::ceil(cells_per_row * static_cast<double>(cap)));
+                    EXPECT_LE(static_cast<double>(chunk_peak_bytes(cap, cells, dims, genes)),
+                              limit)
+                        << "limit " << limit << ", genes " << genes << ", dims " << dims;
+                }
+            }
+        }
+    }
+    EXPECT_GT(refused, 0);
+    EXPECT_GT(accepted, 0);
         }
         std::int64_t sum = 0;
         for (const auto& c : plan.chunks) {

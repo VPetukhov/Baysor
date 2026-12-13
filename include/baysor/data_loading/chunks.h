@@ -353,9 +353,14 @@ inline constexpr double kChunkHaloReserve = 0.20;
 /// initial cells: the largest of its stages.
 std::int64_t chunk_peak_bytes(std::int64_t rows, std::int64_t cells = 0, int dims = 0,
                               std::int64_t n_genes = 0);
+/// The fixed part of one stage's peak: its floor, the gene x gene block and
+/// its base (what it holds before the first row).
+double chunk_stage_fixed_bytes(const ChunkStageModel& stage, std::int64_t n_genes = 0);
 /// The largest number of (core + halo) rows a chunk may hold within
-/// `memory_limit_bytes` by every stage of the model above (at least 1), when
-/// the piece has `cells_per_row` initial cells per core molecule.
+/// `memory_limit_bytes` by every stage of the model above, when the piece has
+/// `cells_per_row` initial cells per core molecule. 0 when the limit does not
+/// cover a stage's fixed part and one row: no chunk fits it (a nonzero cap
+/// always has `chunk_peak_bytes(cap) <= memory_limit_bytes`).
 std::int64_t chunk_row_cap(double memory_limit_bytes, double cells_per_row = 0.0,
                            int dims = 0, std::int64_t n_genes = 0);
 /// The core cap a plan starts from: `chunk_row_cap() / (1 + halo_reserve)`.
@@ -364,17 +369,21 @@ std::int64_t chunk_core_cap(double memory_limit_bytes,
                             double cells_per_row = 0.0, int dims = 0,
                             std::int64_t n_genes = 0);
 /// The smallest memory limit that can hold a chunk of `min_rows` (core + halo)
-/// rows with `cells_per_row` initial cells, and the stage that sets it. A
-/// limit below this cannot hold even the smallest chunk: it stops a run or a
-/// dry run with an error that names this value and the stage.
+/// rows with `cells_per_row` initial cells and `n_genes` genes, and the stage
+/// that sets it: the stage's fixed part (floor, gene block and base) plus its
+/// per-row terms. A limit below this cannot hold even the smallest chunk: it
+/// stops a run or a dry run with an error that names this value and the stage.
+/// `chunk_row_cap(chunk_min_memory_limit(r, c, d, g).bytes, c, d, g) >= r`.
 struct ChunkMinMemoryLimit {
     std::int64_t bytes = 0;
     std::int64_t rows = 0;
     double cells_per_row = 0.0;
+    double fixed_bytes = 0.0;  ///< the binding stage's fixed part
     const ChunkStageModel* stage = nullptr;
 };
 ChunkMinMemoryLimit chunk_min_memory_limit(std::int64_t min_rows = 1,
-                                           double cells_per_row = 0.0, int dims = 0);
+                                           double cells_per_row = 0.0, int dims = 0,
+                                           std::int64_t n_genes = 0);
 
 /// The budgets and geometry of the chunk plan.
 struct ChunkParams {
