@@ -74,9 +74,7 @@
 
 using namespace baysor;
 
-#ifndef BAYSOR_GIT_COMMIT
-#define BAYSOR_GIT_COMMIT "unknown"
-#endif
+#include "git_commit.h"  // written at build time by cmake/git_commit.cmake
 
 // Thread-pool size: --threads (or config `threads`), else OMP_NUM_THREADS
 // (kept for existing scripts), else the physical cores.
