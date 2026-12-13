@@ -183,6 +183,34 @@ TEST(ChunkCli, ALimitWhoseRowCapIsBelowTheHaloScaleIsRefused) {
     }
 }
 
+// FITSB-2: the scratch of an earlier run (`--keep-scratch`, or an interrupted
+// one) holds `chunk-<id>.labels` and the centres of its MRF fit. A later run
+// into the same scratch that fits without MRF clustering must not segment with
+// them: its outputs are those of a run into an empty scratch.
+TEST(ChunkCli, FitFilesOfAnEarlierRunInTheSameScratchAreNotUsed) {
+    TempDir tmp("chunk_stale_fits");
+    const std::string f = write_field(tmp, "field.csv", 13);
+    const std::string common = " -m 5 -s 4 --iters 20 -t 1 --skip-ncv-color --chunk-size 8000";
+    const std::string stale = tmp.file("stale");
+    const std::string fresh = tmp.file("fresh");
+    const std::string scratch = tmp.file("scratch");
+    const std::string scratch_fresh = tmp.file("scratch_fresh");
+    auto r = run_cli(tmp, "run '" + f + "'" + common + " --n-clusters 2 --chunk-scratch '" +
+                              scratch + "' --keep-scratch -o '" + stale + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    // A second run without molecule clustering, into the same output and scratch.
+    r = run_cli(tmp, "run '" + f + "'" + common + " --cluster-method none --chunk-scratch '" +
+                         scratch + "' --keep-scratch -o '" + stale + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    r = run_cli(tmp, "run '" + f + "'" + common + " --cluster-method none --chunk-scratch '" +
+                         scratch_fresh + "' --keep-scratch -o '" + fresh + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv"}) {
+        EXPECT_EQ(read_text_file(fs::path(stale) / file), read_text_file(fs::path(fresh) / file))
+            << file;
+    }
+}
+
 TEST(ChunkCli, SeveralChunksWriteOneSetOfOutputsAndResume) {
     TempDir tmp("chunk_multi");
     const std::string f = write_field(tmp, "field.csv", 12);

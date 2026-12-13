@@ -2597,7 +2597,11 @@ static int run_chunked_run(
     }
 
     // The shared (or per chunk) parameters of every piece: phase 1, the exact
-    // graph thresholds, the noise model and the MRF profile trajectory.
+    // graph thresholds, the noise model and the MRF profile trajectory. The
+    // fits are recomputed on every run, resumed or not, so the fit files an
+    // earlier run left in the scratch are removed first: a fit that does not
+    // write a `.labels` or a centres file would leave the old one to the runner.
+    remove_chunk_fit_files(scratch_dir);
     set_stage("fitting the chunk parameters");
     // The NCV colours of a chunked piece: one model per piece. With
     // --ncv-method full every chunk projects its core rows with it; with fast
@@ -4158,7 +4162,7 @@ int main(int argc, char* argv[]) {
                         "chunks), or --no-chunks.",
                         format_bytes(static_cast<double>(opts.chunks.memory_limit)),
                         format_count(minimum.bytes), minimum.stage->stage,
-                        format_bytes(minimum.stage->base_bytes),
+                        format_bytes(minimum.fixed_bytes),
                         static_cast<std::int64_t>(minimum.stage->bytes_per_row), minimum.rows,
                         suggest_mib);
                     return 1;
