@@ -73,16 +73,25 @@ std::vector<std::vector<IdxT>> extract_ids_per_bbox(const Eigen::MatrixXd& coord
         return band < n_bands ? band : n_bands - 1;
     };
 
+    // The band of every row, computed once on the pool from the contiguous
+    // y column: the counting sort below then reads 4 bytes per row instead of
+    // the position matrix through the x order.
+    std::vector<std::int32_t> row_band(static_cast<std::size_t>(n));
+    parallel_for_static(0, n, [&](std::int64_t i) {
+        row_band[static_cast<std::size_t>(i)] = static_cast<std::int32_t>(band_of(coords(1, i)));
+    });
     std::vector<std::int64_t> band_start(static_cast<std::size_t>(n_bands) + 1, 0);
     for (std::int64_t rank = 0; rank < n; ++rank) {
-        ++band_start[static_cast<std::size_t>(band_of(coords(1, order[static_cast<std::size_t>(rank)]))) + 1];
+        const std::size_t row = static_cast<std::size_t>(order[static_cast<std::size_t>(rank)]);
+        ++band_start[static_cast<std::size_t>(row_band[row]) + 1];
     }
     for (std::int64_t b = 0; b < n_bands; ++b) band_start[b + 1] += band_start[b];
     std::vector<IdxT> band_ranks(static_cast<std::size_t>(n));
     {
         std::vector<std::int64_t> next(band_start.begin(), band_start.end() - 1);
         for (std::int64_t rank = 0; rank < n; ++rank) {
-            const auto b = static_cast<std::size_t>(band_of(coords(1, order[static_cast<std::size_t>(rank)])));
+            const std::size_t row = static_cast<std::size_t>(order[static_cast<std::size_t>(rank)]);
+            const auto b = static_cast<std::size_t>(row_band[row]);
             band_ranks[static_cast<std::size_t>(next[b]++)] = static_cast<IdxT>(rank);
         }
     }
