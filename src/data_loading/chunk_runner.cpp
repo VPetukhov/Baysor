@@ -40,7 +40,6 @@
 #include <optional>
 #include <sstream>
 #include <stdexcept>
-#include <type_traits>
 
 namespace baysor {
 
@@ -51,18 +50,6 @@ using clock_type = std::chrono::steady_clock;
 
 double seconds_since(const clock_type::time_point& t0) {
     return std::chrono::duration<double>(clock_type::now() - t0).count();
-}
-
-// The true process peak (`process_peak_rss_bytes`): the largest RSS so far,
-/// including the peaks the stage trace's VmHWM resets cleared.
-
-/// `BAYSOR_CHUNK_MEM_TRACE=1`: log the process peak RSS after each stage of a
-/// chunk (the runner's memory report; VmHWM, so a value that does not grow
-/// means the peak was earlier).
-void memory_trace(const char* what, int chunk_id) {
-    if (!MemoryStage::enabled()) return;
-    spdlog::info("Chunk {} memory after {}: peak RSS {}.", chunk_id, what,
-                 format_bytes(static_cast<double>(process_peak_rss_bytes())));
 }
 
 // ============================================================================
@@ -529,10 +516,11 @@ std::vector<T> read_pod_file(const std::string& path, std::int64_t n, const char
     return out;
 }
 
-template <int N, class IdxT>
+template <int N>
 ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
                            const ChunkParamsInput& params, const ChunkSegOptions& options,
                            std::uint64_t fingerprint) {
+    using IdxT = NarrowMoleculeIndex;  // a chunk has at most 2^31 - 1 rows (the phase-1 files)
     ChunkSegResult result;
     result.chunk_id = chunk.id;
     result.component = chunk.component;
@@ -644,13 +632,8 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     // piece's thresholds in the chunk's normalised units (ratio 1 for a piece
     // that fits one chunk, so that case is the monolith's graph bitwise).
     AdjacencyResult<IdxT> edges;
-    if constexpr (std::is_same_v<IdxT, std::int32_t>) {
-        edges.edge_src = std::move(edge_file.src);
-        edges.edge_dst = std::move(edge_file.dst);
-    } else {
-        edges.edge_src.assign(edge_file.src.begin(), edge_file.src.end());
-        edges.edge_dst.assign(edge_file.dst.begin(), edge_file.dst.end());
-    }
+    edges.edge_src = std::move(edge_file.src);
+    edges.edge_dst = std::move(edge_file.dst);
     edges.edge_dists = std::move(edge_file.lengths);
     edges.normalization_factor = edge_file.normalization_factor;
     filter_long_edges(edges, /*n_mads=*/2.0, &*params.params.graph,
@@ -661,7 +644,6 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     std::vector<IdxT>().swap(edges.edge_dst);
     std::vector<double>().swap(edges.edge_dists);
     result.load_seconds = seconds_since(t_load);
-    memory_trace("the inputs and the graph", chunk.id);
 
     // Today's segmentation stage, exactly the calls of the monolith after its
     // graph stage. The parameters the piece fitted replace the estimates.
@@ -693,7 +675,6 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     }
     std::vector<std::uint64_t>().swap(data.source_transcript_id);
     release_free_heap();
-    memory_trace("the BMM state owns the inputs", chunk.id);
 
     // The monolith's single-threaded E-step continues the global random
     // stream; every chunk starts from the stream a separate run starts from,
@@ -722,13 +703,10 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
         expected_acc.emplace();
         bm_data.expected_counts = &*expected_acc;
     }
-    memory_trace("the expected-count accumulator", chunk.id);
 
     bmm_options.n_iters = n_iters;
     bmm_options.assignment_history_depth = history_depth;
     const BmmHistorySummary history_summary = bmm(bm_data, bmm_options);
-
-    memory_trace("the segmentation loop", chunk.id);
 
     // Take the per-molecule inputs back from the BMM state (the monolith does
     // the same), so that the cell stats and the .seg see the run's arrays in
@@ -784,7 +762,6 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     bm_data.workspace = decltype(bm_data.workspace)();
     bm_data.adj_list = MoleculeGraph<IdxT>();
     release_free_heap();
-    memory_trace("the BMM state is released", chunk.id);
 
     // Expected counts, in the processing order the monolith computes them in.
     if (expected_acc) {
@@ -797,7 +774,6 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
         bm_data.expected_counts = nullptr;
         expected_acc.reset();
     }
-    memory_trace("the expected-count matrix", chunk.id);
 
     // The fast colours: the averaging over the chunk's graph (core + halo) with
     // the piece's calibrated number of rounds. The BMM loop drops its graph in
@@ -813,13 +789,8 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
         const auto t_average = clock_type::now();
         ChunkEdgeFile colour_edges = load_chunk_edge_file(dir, chunk.id);
         AdjacencyResult<IdxT> colour_adjacency;
-        if constexpr (std::is_same_v<IdxT, std::int32_t>) {
-            colour_adjacency.edge_src = std::move(colour_edges.src);
-            colour_adjacency.edge_dst = std::move(colour_edges.dst);
-        } else {
-            colour_adjacency.edge_src.assign(colour_edges.src.begin(), colour_edges.src.end());
-            colour_adjacency.edge_dst.assign(colour_edges.dst.begin(), colour_edges.dst.end());
-        }
+        colour_adjacency.edge_src = std::move(colour_edges.src);
+        colour_adjacency.edge_dst = std::move(colour_edges.dst);
         colour_adjacency.edge_dists = std::move(colour_edges.lengths);
         colour_adjacency.normalization_factor = colour_edges.normalization_factor;
         filter_long_edges(colour_adjacency, /*n_mads=*/2.0, &*params.params.graph,
@@ -852,7 +823,6 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
                          params.params.ncv->fast_rounds, result.ncv_average_seconds,
                          100.0 * average_stats.kept());
         }
-        memory_trace("the NCV averaging", chunk.id);
     }
 
     // The shared NCV colour of the piece, projected for this chunk's core
@@ -917,7 +887,6 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
                                       gene_molecules);
         }
         result.ncv_seconds = seconds_since(t_ncv);
-        memory_trace("the NCV colours", chunk.id);
     }
     std::vector<int>().swap(data.gene);
     result.segmentation_seconds =
@@ -1479,11 +1448,9 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
             }
             ChunkSegResult result;
             if (is_3d) {
-                result = segment_one<3, NarrowMoleculeIndex>(dir, chunk, params, options,
-                                                             fingerprint);
+                result = segment_one<3>(dir, chunk, params, options, fingerprint);
             } else {
-                result = segment_one<2, NarrowMoleculeIndex>(dir, chunk, params, options,
-                                                             fingerprint);
+                result = segment_one<2>(dir, chunk, params, options, fingerprint);
             }
             if (options.log) {
                 const std::int64_t peak = process_peak_rss_bytes();
