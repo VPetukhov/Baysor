@@ -73,7 +73,7 @@ TEST(CliCheckpoints, NormalRunLeavesNoCheckpointAndKeepWorks) {
     expect_same_outputs(tmp.path / "out", tmp.path / "none");
 
     const auto bad = run_cli(tmp, resume_run_args(csv, tmp.path / "x", " --checkpoint-interval 5q", 2));
-    EXPECT_EQ(bad.exit_code, 1);
+    EXPECT_EQ(bad.exit_code, 105);
     EXPECT_NE(bad.all().find("invalid duration '5q'"), std::string::npos) << bad.all();
     const auto both = run_cli(tmp, resume_run_args(csv, tmp.path / "x", " --resume --no-checkpoints", 2));
     EXPECT_NE(both.exit_code, 0);
@@ -483,9 +483,9 @@ TEST(CliCheckpoints, CropAutoWithResumeReusesTheCheckpointBounds) {
     EXPECT_EQ(uncropped.exit_code, 1) << uncropped.all();
     EXPECT_NE(uncropped.all().find("molecules.x_m"), std::string::npos) << uncropped.all();
 
-    // A malformed --crop is rejected before anything is written.
+    // A malformed --crop is rejected while parsing, before anything is written.
     const auto bad = run_cli(tmp, resume_run_args(csv, tmp.path / "bad", " --crop dense"));
-    EXPECT_EQ(bad.exit_code, 1);
+    EXPECT_EQ(bad.exit_code, 105);
     EXPECT_NE(bad.all().find("Invalid --crop value"), std::string::npos) << bad.all();
     EXPECT_FALSE(fs::exists(tmp.path / "bad"));
 }

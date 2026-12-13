@@ -2792,6 +2792,21 @@ static std::string shell_quote(const std::string& arg) {
     return out + "'";
 }
 
+/// A CLI11 check of an option value: `parse` throws for a bad value, and the
+/// message becomes the parse error. The value is then a parse error (exit code
+/// 105) like --iters or --polygon-format, not a run error (1).
+template<class Parse>
+static std::function<std::string(const std::string&)> checked_value(Parse parse) {
+    return [parse](const std::string& value) {
+        try {
+            parse(value);
+        } catch (const std::exception& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+}
+
 // `baysor run --dry-run`: the same option checks and crop as a run, then the
 // resource estimate from a cheap pass over the input. Writes nothing to disk.
 
@@ -3483,7 +3498,8 @@ int main(int argc, char* argv[]) {
                   "(N target molecules, default 150000). Writes the chosen bounds into the "
                   "params dump; combine with --x-min/... to crop inside a region"
                 : "Pick a representative window automatically: 'auto' or 'auto:N' "
-                  "(N target molecules, default 150000)");
+                  "(N target molecules, default 150000)")
+                ->check(checked_value([](const std::string& spec) { parse_crop_spec(spec); }));
         }
         sub->add_flag("--force-2d", opts.molecules.force_2d,
             "Ignore z-column in the data");
@@ -3528,7 +3544,8 @@ int main(int argc, char* argv[]) {
     run->add_option("--scale-std", opts.segmentation.scale_std,
         "Std of scale across cells. Number or 'N%' relative to scale (default: 25%)");
     run->add_option("--cluster-method", run_cluster_method,
-        "Molecule clustering prior: mrf, louvain, leiden, or none (default: mrf; legacy alias: ica_mrf)");
+        "Molecule clustering prior: mrf, louvain, leiden, or none (default: mrf; legacy alias: ica_mrf)")
+        ->check(checked_value([](const std::string& value) { parse_cluster_method(value); }));
     run->add_option("--n-clusters", opts.segmentation.n_clusters,
         "Target number of molecule clusters / major cell types (exact for mrf; merged target for louvain/leiden; default: 4 for mrf, 10 for louvain/leiden)");
     run->add_option("--cluster-resolution", opts.segmentation.cluster_resolution,
@@ -3559,7 +3576,10 @@ int main(int argc, char* argv[]) {
     run->add_option("--memory-limit", run_memory_limit,
         "Memory limit of one chunk (default 6G, a fixed plan for a 16 GB machine): a chunk's "
         "core + halo is predicted to run within it in every per-chunk stage, and the chunk "
-        "cap is derived from it; the run warns when the machine has less memory available");
+        "cap is derived from it; the run warns when the machine has less memory available")
+        ->check(checked_value([](const std::string& value) {
+            parse_memory_size(value, "--memory-limit");
+        }));
     run->add_option("--chunk-size", opts.chunks.molecules,
         "Molecules in a chunk core, the hard core cap: a tissue piece above it is cut into "
         "chunks whose cores and halos are written to a scratch store (default: derived from "
@@ -3586,7 +3606,8 @@ int main(int argc, char* argv[]) {
     run->add_option("-o,--output", run_output,
         "Output directory (default: segmentation)");
     run->add_option("--output-style", run_output_style,
-        "Output bundle style: legacy or parquet (default: legacy)");
+        "Output bundle style: legacy or parquet (default: legacy)")
+        ->check(checked_value([](const std::string& value) { parse_output_style(value); }));
     run->add_option("--polygon-format", run_polygon_format,
         "Polygon output format: FeatureCollection, GeometryCollection, "
         "GeometryCollectionLegacy, or none (default: FeatureCollection). "
@@ -3648,7 +3669,10 @@ int main(int argc, char* argv[]) {
     resume_flag->excludes(no_checkpoints_flag);
     run->add_option("--checkpoint-interval", run_checkpoint_interval,
         "Time between checkpoints during the segmentation iterations, e.g. 30m, 1h, 90s; "
-        "0 = checkpoints only after molecule clustering and after segmentation (default: 30m)");
+        "0 = checkpoints only after molecule clustering and after segmentation (default: 30m)")
+        ->check(checked_value([](const std::string& value) {
+            run_control::parse_duration_seconds(value);
+        }));
     run->add_option("--checkpoint-dir", run_checkpoint_dir,
         "Checkpoint directory (default: <output>/checkpoint)");
     run->add_flag("--keep-checkpoints", run_keep_checkpoints,
@@ -3761,22 +3785,11 @@ int main(int argc, char* argv[]) {
     // Dispatch
     try {
         if (run->parsed()) {
-            try {
-                opts.segmentation.cluster_method = parse_cluster_method(run_cluster_method);
-            } catch (const std::exception& e) {
-                spdlog::error("{}", e.what());
-                return 1;
-            }
+            opts.segmentation.cluster_method = parse_cluster_method(run_cluster_method);
             if (opts.segmentation.n_clusters <= 0) {
                 opts.segmentation.n_clusters = default_cluster_count(opts.segmentation.cluster_method);
             }
-            OutputStyle output_style;
-            try {
-                output_style = parse_output_style(run_output_style);
-            } catch (const std::exception& e) {
-                spdlog::error("{}", e.what());
-                return 1;
-            }
+            const OutputStyle output_style = parse_output_style(run_output_style);
             std::string resolved_run_input = run_coordinates;
             if (has_platform) {
                 // The positional arguments shift: the only one is the prior.
@@ -3855,17 +3868,7 @@ int main(int argc, char* argv[]) {
             if (run_chunks_force) opts.chunks.force_single = true;
             if (!run_chunk_scratch.empty()) opts.chunks.scratch = run_chunk_scratch;
             if (!run_memory_limit.empty()) {
-                try {
-                    opts.chunks.memory_limit = parse_memory_size(run_memory_limit, "--memory-limit");
-                } catch (const std::invalid_argument& e) {
-                    spdlog::error("{}", e.what());
-                    return 1;
-                }
-            }
-            if (opts.chunks.enabled && opts.chunks.memory_limit <= 0) {
-                spdlog::error("--memory-limit (config [chunks] memory_limit) must be a positive "
-                              "memory size.");
-                return 1;
+                opts.chunks.memory_limit = parse_memory_size(run_memory_limit, "--memory-limit");
             }
             if (opts.chunks.enabled) {
                 const ChunkMinMemoryLimit minimum = chunk_min_memory_limit();
@@ -3946,20 +3949,7 @@ int main(int argc, char* argv[]) {
             run_args.crop = run_crop;
             run_args.notes = platform_notes;
             CheckpointOptions checkpoint_opts;
-            try {
-                checkpoint_opts.interval_seconds = run_control::parse_duration_seconds(run_checkpoint_interval);
-            } catch (const std::exception& e) {
-                spdlog::error("--checkpoint-interval: {}", e.what());
-                return 1;
-            }
-            if (!run_crop.empty()) {
-                try {
-                    parse_crop_spec(run_crop);
-                } catch (const std::exception& e) {
-                    spdlog::error("{}", e.what());
-                    return 1;
-                }
-            }
+            checkpoint_opts.interval_seconds = run_control::parse_duration_seconds(run_checkpoint_interval);
             // After the option checks and before anything is written: a dry
             // run creates no output directory, log or checkpoint.
             if (run_dry_run) {

@@ -538,6 +538,21 @@ TEST(CliDryRun, RejectsInvalidCropSpec) {
     EXPECT_NE((r.out + r.err).find("Invalid --crop value"), std::string::npos);
 }
 
+TEST(CliDryRun, AcceptsTheBoundaryValueOfEveryCheckedOption) {
+    // E-19: five option values are checked by the parser; the valid boundary
+    // of each (the legacy alias, the largest non-default style, the smallest
+    // suffixed size that fits, no interval, the smallest crop target) is
+    // accepted and the dry run proceeds.
+    TempDir tmp("cli_option_values");
+    Table t = make_two_region_table(100, 100, 10.0, 50.0, 4);
+    const std::string path = write_table_csv(tmp, "molecules.csv", t);
+    const auto r = run_cli(tmp, "run '" + path + "' -m 3 -s 5 --dry-run --cluster-method ica_mrf"
+                                " --output-style legacy --memory-limit 6144M"
+                                " --checkpoint-interval 0 --crop auto:100");
+    ASSERT_EQ(r.exit_code, 0) << r.all();
+    EXPECT_NE(r.out.find("Dry run"), std::string::npos) << r.out;
+}
+
 TEST(CliDryRun, RejectsAMemoryLimitBelowAChunkStageBase) {
     TempDir tmp("cli_too_small_limit");
     Table t = make_two_region_table(100, 100, 10.0, 50.0, 4);
