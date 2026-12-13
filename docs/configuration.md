@@ -178,7 +178,6 @@ cross a seam and writes the piece's merged outputs.
 | `keep_scratch` | bool | `false` | Keep the store when it is no longer needed; `--keep-scratch`. |
 | `halo` | float | `-1` | Halo size; negative means `6 x scale`; `--chunk-halo`. |
 | `prior_cells` | bool | `true` | Snap every eligible prior cell whole into one chunk and prefer seams that cross few prior cells; `false` restores the geometric rule (`--no-chunk-prior-cells`). |
-| `force_single` | bool | `false` | Developer option: plan one chunk per piece whatever `molecules` says, so the chunk machinery runs on a single block; `--chunks-force`. |
 
 Like `[components]`, the section is written to the params dump only when a key
 differs from its default.

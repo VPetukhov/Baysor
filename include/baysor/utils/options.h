@@ -166,9 +166,9 @@ struct ChunkOptions {
     /// Snap every eligible prior cell whole into one chunk (`--no-chunk-prior-cells`
     /// sets false). On by default; without a column prior nothing changes.
     bool prior_cells = true;
-    /// Developer switch: one chunk per tissue piece, whatever the budget says
-    /// (the chunk machinery on a single block, which must reproduce the
-    /// monolith's parameters bitwise).
+    /// Developer switch (CLI only, undocumented): one chunk per tissue piece,
+    /// whatever the budget says (the chunk machinery on a single block, which
+    /// must reproduce the monolith's parameters bitwise).
     bool force_single = false;
 };
 

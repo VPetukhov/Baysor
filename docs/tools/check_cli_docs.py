@@ -63,6 +63,10 @@ MIGRATION_OPTIONS = {"docs/migrating.md": {"--tol"}}
 # --- flags the extractor does not see: CLI11's --help, set_version_flag ----
 UNIVERSAL_OPTIONS = {"--help", "--version"}
 
+# Developer options that are deliberately undocumented (E-11: the test suite
+# passes --chunks-force; it is not a supported flag and has no doc row).
+UNDOCUMENTED_OPTIONS = {"--chunks-force"}
+
 # --- snake_case identifiers that are not config keys ----------------------
 KNOWN_IDENTIFIERS = {
     # input / output column names
@@ -223,7 +227,7 @@ def main():
                         errors.append(f"{rel}: unknown config key '{span}'")
 
     # warnings for undocumented options / config keys
-    for opt in sorted(baysor_options - mentioned_options):
+    for opt in sorted(baysor_options - mentioned_options - UNDOCUMENTED_OPTIONS):
         warnings.append(f"undocumented CLI option: {opt}")
     for key in sorted(config_keys - mentioned_keys):
         warnings.append(f"undocumented config key: {key}")

@@ -73,4 +73,3 @@ scratch = "" # Scratch directory of the chunk store. Empty: <output>/chunks
 keep_scratch = false # Keep the chunk scratch after a successful run
 halo = -1.0 # Halo size in micrometres; negative means 6 x scale
 prior_cells = true # Keep every eligible prior cell whole in one chunk (--no-chunk-prior-cells sets false)
-force_single = false # Developer option: plan one chunk per piece, so the chunk machinery runs on a single block

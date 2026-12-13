@@ -733,7 +733,6 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
         opts.chunks.keep_scratch = toml_get_bool(sec, "keep_scratch", opts.chunks.keep_scratch);
         opts.chunks.halo = toml_get_double(sec, "halo", opts.chunks.halo);
         opts.chunks.prior_cells = toml_get_bool(sec, "prior_cells", opts.chunks.prior_cells);
-        opts.chunks.force_single = toml_get_bool(sec, "force_single", opts.chunks.force_single);
     }
 
     check_unread_config(doc, sections);
@@ -886,7 +885,6 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
         // The default is true; omit it like the other default keys so that a
         // no-prior run's params dump stays byte-identical.
         if (!opts.chunks.prior_cells) f << "prior_cells = false\n";
-        f << "force_single = " << (opts.chunks.force_single ? "true" : "false") << "\n";
     }
     return f.str();
 }
