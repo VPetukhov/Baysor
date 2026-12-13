@@ -1305,7 +1305,7 @@ TEST(Reports, IterationsRowAndConvergenceChartsCountIterations) {
     const auto out = baysor::generate_reports(run_inputs(s), true);
     const std::string stats = report_tab(out.html, "tab-stats");
     // The merged Summary sits above the tabs.
-    EXPECT_NE(out.html.find("<td>Iterations</td><td>30;"), std::string::npos);
+    EXPECT_NE(out.html.find("<td>Iterations</td><td>30</td>"), std::string::npos);
     EXPECT_EQ(out.html.find("<td>Iterations</td><td>31"), std::string::npos);
     // Both thresholds have a point in every entry, so the chart payload shares
     // one x list, which starts at the initial state (0) and ends at iteration 30.
