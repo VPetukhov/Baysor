@@ -125,9 +125,11 @@ std::vector<std::int32_t> nearest_source_bins(const std::vector<std::uint8_t>& s
         std::int64_t q = 0;
         for (std::int64_t j = 0; j < ny; ++j) {
             while (q < k && z[static_cast<std::size_t>(q + 1)] < static_cast<double>(j)) ++q;
-            const std::int32_t c =
-                col[static_cast<std::size_t>(v[static_cast<std::size_t>(q)] * nx + i)];
-            if (c >= 0) result[static_cast<std::size_t>(j * nx + i)] = c;
+            // The nearest source of (i, j) is in row v[q], at the column the row
+            // scan found for column i.
+            const std::int64_t row = v[static_cast<std::size_t>(q)];
+            const std::int32_t c = col[static_cast<std::size_t>(row * nx + i)];
+            if (c >= 0) result[static_cast<std::size_t>(j * nx + i)] = static_cast<std::int32_t>(row * nx + c);
         }
     }
     return result;
@@ -2105,7 +2107,11 @@ void finalize_plan(ChunkPlan& plan, const ChunkGrid& grid, const ChunkParams& pa
                 info.y_min = std::min(info.y_min, cy);
                 info.y_max = std::max(info.y_max, cy);
             }
-            bins_of[static_cast<std::size_t>(id)].push_back(static_cast<std::int32_t>(b));
+            // Only occupied bins are halo sources: a bin that got the label of
+            // its nearest occupied bin holds no molecule to reach from.
+            if (grid.mass[b] > 0) {
+                bins_of[static_cast<std::size_t>(id)].push_back(static_cast<std::int32_t>(b));
+            }
         }
     }
     // The chunk id is the plan's order; local ids count within a component.
@@ -2780,7 +2786,7 @@ bool ChunkHaloProbe::contains(int chunk, double x, double y) const {
         const std::int64_t j = cj + off[1];
         if (i < 0 || i >= plan.map.nx || j < 0 || j >= plan.map.ny) continue;
         const std::size_t b = static_cast<std::size_t>(j * plan.map.nx + i);
-        if (plan.map.labels[b] == chunk) {
+        if (plan.map.labels[b] == chunk && plan.grid.mass[b] > 0) {
             const double x0 = static_cast<double>(plan.grid.origin_x + i) * bin;
             const double y0 = static_cast<double>(plan.grid.origin_y + j) * bin;
             const double dx = x < x0 ? x0 - x : (x > x0 + bin ? x - x0 - bin : 0.0);
@@ -2818,7 +2824,7 @@ void ChunkHaloProbe::chunks_near(double x, double y, std::vector<int>& out) cons
         if (i < 0 || i >= plan.map.nx || j < 0 || j >= plan.map.ny) continue;
         const std::size_t b = static_cast<std::size_t>(j * plan.map.nx + i);
         const int label = plan.map.labels[b];
-        if (label > 0 && !seen(label)) {
+        if (label > 0 && plan.grid.mass[b] > 0 && !seen(label)) {
             const double x0 = static_cast<double>(plan.grid.origin_x + i) * bin;
             const double y0 = static_cast<double>(plan.grid.origin_y + j) * bin;
             const double dx = x < x0 ? x0 - x : (x > x0 + bin ? x - x0 - bin : 0.0);

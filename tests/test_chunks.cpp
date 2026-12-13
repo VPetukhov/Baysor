@@ -348,7 +348,9 @@ TEST(ChunksPlanner, ExactHaloCoversWithinHOnly) {
     for (std::int64_t j = 0; j < ny; ++j) {
         for (std::int64_t i = 0; i < nx; ++i) {
             const int id = plan.map.labels[static_cast<std::size_t>(j * nx + i)];
-            if (id <= 0) continue;
+            // Only occupied bins are halo sources (PLAN-1): an empty bin that
+            // got the label of its nearest occupied bin holds no molecule.
+            if (id <= 0 || g.mass[static_cast<std::size_t>(j * nx + i)] <= 0) continue;
             const double x0 = static_cast<double>(g.origin_x + i) * g.bin_um;
             const double y0 = static_cast<double>(g.origin_y + j) * g.bin_um;
             boxes[static_cast<std::size_t>(id)].push_back({x0, y0});
@@ -403,6 +405,98 @@ TEST(ChunksPlanner, ExactHaloCoversWithinHOnly) {
     EXPECT_GT(within, 0);
     EXPECT_EQ(missed, 0);
     EXPECT_EQ(beyond, 0);
+}
+
+// PLAN-1: the empty bins of a piece (a hole inside the tissue, a corner outside
+// it) carry the label of their nearest occupied bin. `nearest_source_bins` kept
+// only the nearest source's column, so the label was that of row 0 of the box at
+// the same column (0 or a far chunk): `ChunkMap::chunk_of` of a point in the hole
+// gave the wrong chunk and the stitch aborted on a cell centroid in an unlabelled
+// bin.
+TEST(ChunksPlanner, EmptyBinsCarryTheLabelOfTheirNearestOccupiedBin) {
+    constexpr std::int64_t nx = 60, ny = 44;
+    ChunkGrid g;
+    g.bin_um = 16;
+    g.origin_x = 5;
+    g.origin_y = -3;
+    g.nx = nx;
+    g.ny = ny;
+    g.mass.assign(static_cast<std::size_t>(nx * ny), 0);
+    g.signal.assign(static_cast<std::size_t>(nx * ny), 1);
+    g.component.assign(static_cast<std::size_t>(nx * ny), 1);
+    std::mt19937 rng(41);
+    for (std::int64_t j = 0; j < ny; ++j) {
+        for (std::int64_t i = 0; i < nx; ++i) {
+            const bool hole = i >= 20 && i < 32 && j >= 14 && j < 30;
+            const bool corner = i < 14 && j < 12;  // row 0 is empty up to column 14
+            if (hole || corner) continue;
+            g.mass[static_cast<std::size_t>(j * nx + i)] = 80 + static_cast<std::int64_t>(rng() % 120);
+        }
+    }
+    ChunkParams params;
+    params.molecule_budget = 30000;
+    params.halo_um = 21.0;
+    const ChunkPlan plan = plan_chunks(g, params, -1.0);
+    ASSERT_GE(plan.chunks.size(), 3u);
+    std::int64_t empty = 0, checked = 0;
+    for (std::int64_t j = 0; j < ny; ++j) {
+        for (std::int64_t i = 0; i < nx; ++i) {
+            const std::size_t b = static_cast<std::size_t>(j * nx + i);
+            if (g.mass[b] > 0) continue;
+            ++empty;
+            std::int64_t best = std::numeric_limits<std::int64_t>::max();
+            for (std::int64_t jj = 0; jj < ny; ++jj) {
+                for (std::int64_t ii = 0; ii < nx; ++ii) {
+                    if (g.mass[static_cast<std::size_t>(jj * nx + ii)] <= 0) continue;
+                    best = std::min(best, (ii - i) * (ii - i) + (jj - j) * (jj - j));
+                }
+            }
+            bool nearest_has_label = false;
+            for (std::int64_t jj = 0; jj < ny; ++jj) {
+                for (std::int64_t ii = 0; ii < nx; ++ii) {
+                    const std::size_t o = static_cast<std::size_t>(jj * nx + ii);
+                    if (g.mass[o] <= 0) continue;
+                    if ((ii - i) * (ii - i) + (jj - j) * (jj - j) != best) continue;
+                    nearest_has_label = nearest_has_label || plan.map.labels[o] == plan.map.labels[b];
+                }
+            }
+            EXPECT_GT(plan.map.labels[b], 0) << "empty bin " << i << ", " << j;
+            EXPECT_TRUE(nearest_has_label) << "empty bin " << i << ", " << j << " has label "
+                                           << plan.map.labels[b] << ", not that of a nearest occupied bin";
+            ++checked;
+        }
+    }
+    EXPECT_GT(empty, 300);
+    EXPECT_EQ(checked, empty);
+    // The halo of a chunk is measured from its occupied bins only: every molecule
+    // within h of an occupied bin of chunk k is in k's halo, and a chunk whose
+    // territory is only filled-in empty bins near the point is not.
+    const ChunkHaloProbe probe(plan);
+    std::vector<int> near;
+    for (std::int64_t j = 0; j < ny; ++j) {
+        for (std::int64_t i = 0; i < nx; ++i) {
+            if (g.mass[static_cast<std::size_t>(j * nx + i)] <= 0) continue;
+            const double x = (static_cast<double>(g.origin_x + i) + 0.5) * g.bin_um;
+            const double y = (static_cast<double>(g.origin_y + j) + 0.5) * g.bin_um;
+            probe.chunks_near(x, y, near);
+            for (int k : near) {
+                bool reached = false;
+                for (std::int64_t jj = 0; jj < ny && !reached; ++jj) {
+                    for (std::int64_t ii = 0; ii < nx && !reached; ++ii) {
+                        const std::size_t o = static_cast<std::size_t>(jj * nx + ii);
+                        if (g.mass[o] <= 0 || plan.map.labels[o] != k) continue;
+                        const double x0 = static_cast<double>(g.origin_x + ii) * g.bin_um;
+                        const double y0 = static_cast<double>(g.origin_y + jj) * g.bin_um;
+                        const double dx = x < x0 ? x0 - x : (x > x0 + g.bin_um ? x - x0 - g.bin_um : 0.0);
+                        const double dy = y < y0 ? y0 - y : (y > y0 + g.bin_um ? y - y0 - g.bin_um : 0.0);
+                        reached = dx * dx + dy * dy <= params.halo_um * params.halo_um + 1e-9;
+                    }
+                }
+                EXPECT_TRUE(reached) << "chunk " << k << " is near bin " << i << ", " << j
+                                     << " only through empty bins";
+            }
+        }
+    }
 }
 
 // The acceptance cells of the chunk task: the seam planner with exact balance
