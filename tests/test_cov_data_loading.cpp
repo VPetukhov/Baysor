@@ -1590,4 +1590,37 @@ TEST(Cov1Data_Prior, TiledTiffMaskIsRefusedWithAMessage) {
                      "Tiled TIFF masks are not supported");
 }
 
+
+// LOAD-10: boundary label_id values are read as exact integers and numbered
+// 1..n in ascending order: an id above 2^31 no longer wraps, adjacent 19-digit
+// ids stay distinct, and the counting arrays are sized by the number of
+// segments, not by the largest id. A read error is no longer taken for "no
+// label_id column".
+TEST(Cov1Data_Prior, BoundaryLabelIdsAreExactAndNumberedDensely) {
+    TempDir dir("boundary_ids");
+    std::ostringstream ss;
+    ss << "vertex_x,vertex_y,label_id\n";
+    auto square = [&](double x0, const std::string& lab) {
+        ss << x0 << ",0," << lab << "\n" << x0 + 3 << ",0," << lab << "\n"
+           << x0 + 3 << ",3," << lab << "\n" << x0 << ",3," << lab << "\n";
+    };
+    square(0, "1007090637102200036");
+    square(5, "1000000000000");
+    square(10, "1007090637102200035");
+    square(15, "5");
+    const std::string path = dir.write("b.csv", ss.str());
+    auto data = make_molecules({1, 1.5, 6, 6.5, 11, 11.5, 16, 16.5}, {1, 1.5, 1, 1.5, 1, 1.5, 1, 1.5});
+    auto prior = baysor::parse_prior_input_spec(path);
+    prior.min_molecules_per_segment = 1;
+    baysor::load_prior_segmentation(data, prior, 1);
+    // Ascending ids: 5 -> 1, 10^12 -> 2, ...035 -> 3, ...036 -> 4.
+    EXPECT_EQ(data.prior_segmentation, (std::vector<int>{4, 4, 2, 2, 3, 3, 1, 1}));
+
+    // A label_id that is not an integer is an error, not "use cell_id".
+    const std::string bad = dir.write("bad.csv", "vertex_x,vertex_y,label_id,cell_id\n0,0,abc,c1\n3,0,abc,c1\n3,3,abc,c1\n");
+    auto bad_prior = baysor::parse_prior_input_spec(bad);
+    EXPECT_THROW_MSG(baysor::load_prior_segmentation(data, bad_prior, 1), std::runtime_error,
+                     "label_id value 'abc' is not an integer id");
+}
+
 }  // namespace

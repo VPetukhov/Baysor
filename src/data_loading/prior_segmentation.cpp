@@ -4,6 +4,8 @@
 #include "baysor/utils/strings.h"
 
 #include <algorithm>
+#include <charconv>
+#include <cstdlib>
 #include <cmath>
 #include <limits>
 #include <set>
@@ -97,18 +99,51 @@ bool point_in_polygon(const BoundaryPolygon& poly, double x, double y) {
     return inside;
 }
 
+/// Segment numbers 1..n of integer `label_id` values, in ascending order of
+/// the ids (the identity for dense ids 1..n); a null, empty or non-positive id
+/// is 0 (no segment). Ids are parsed exactly (MERSCOPE ids have 19 digits) and
+/// nothing is sized by their value.
+std::vector<int> number_label_ids(const std::vector<std::string>& text) {
+    std::vector<std::int64_t> ids(text.size(), 0);
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const std::string& t = text[i];
+        if (t.empty()) continue;
+        std::int64_t id = 0;
+        const auto [end, ec] = std::from_chars(t.data(), t.data() + t.size(), id);
+        if (ec != std::errc() || end != t.data() + t.size()) {
+            char* stop = nullptr;
+            const double d = std::strtod(t.c_str(), &stop);
+            if (stop != t.c_str() + t.size() || !std::isfinite(d) || d != std::round(d) ||
+                std::abs(d) > 9.0e18) {
+                throw std::runtime_error("Boundary table: label_id value '" + t + "' is not an integer id");
+            }
+            id = static_cast<std::int64_t>(d);
+        }
+        ids[i] = id;
+    }
+    std::vector<std::int64_t> distinct;
+    for (std::int64_t id : ids) if (id > 0) distinct.push_back(id);
+    std::sort(distinct.begin(), distinct.end());
+    distinct.erase(std::unique(distinct.begin(), distinct.end()), distinct.end());
+    std::vector<int> labels(ids.size(), 0);
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        if (ids[i] <= 0) continue;
+        labels[i] = static_cast<int>(std::lower_bound(distinct.begin(), distinct.end(), ids[i]) - distinct.begin()) + 1;
+    }
+    return labels;
+}
+
 std::vector<BoundaryPolygon> load_boundary_polygons(const std::string& path) {
     std::vector<double> vx = read_double_column(path, "vertex_x");
     std::vector<double> vy = read_double_column(path, "vertex_y");
-    std::vector<int> labels;
-
-    try {
-        auto label_d = read_double_column(path, "label_id");
-        labels.resize(label_d.size());
-        for (size_t i = 0; i < label_d.size(); ++i) labels[i] = static_cast<int>(std::llround(label_d[i]));
-    } catch (...) {
-        labels = encode_prior_labels(read_string_column(path, "cell_id"), "");
-    }
+    // `label_id` when the table has it, else the `cell_id` text; a read
+    // error of either is reported as it is.
+    const auto columns = peek_table_columns(path);
+    const bool has_label_id = std::any_of(columns.begin(), columns.end(),
+                                          [](const TableColumn& c) { return c.name == "label_id"; });
+    const std::vector<int> labels = has_label_id
+        ? number_label_ids(read_string_column(path, "label_id"))
+        : encode_prior_labels(read_string_column(path, "cell_id"), "");
 
     if (vx.size() != vy.size() || vx.size() != labels.size()) {
         throw std::runtime_error("Boundary file columns have inconsistent lengths: " + path); // GCOVR_EXCL_LINE: unreachable
