@@ -509,6 +509,8 @@ merged and the run exits with code 3; `--resume` tries this piece again) or
 
 ## Parquet bundle
 
+The molecule and cell tables are written in row groups of 1,048,576 rows.
+
 ### `molecules.parquet`
 
 `N` rows, with the same column order as `segmentation.csv` except that the

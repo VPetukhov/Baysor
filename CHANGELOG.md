@@ -173,6 +173,8 @@ All notable changes to the C++ line of Baysor are documented here.
   with `--atera` and is otherwise refused with a hint.
 - Source builds need c-blosc2 for Atera input and OpenJPEG for JPEG 2000
   stains; conda, vcpkg/release and Docker dependencies include them.
+- `molecules.parquet` and `cells.parquet` are written in row groups of
+  1,048,576 rows (65,536 before); the content is unchanged.
 
 ### Fixed
 

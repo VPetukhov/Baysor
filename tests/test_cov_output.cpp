@@ -989,3 +989,54 @@ TEST_F(Cov4OutputFiles, StreamedTenXMatrixEqualsTheInMemoryWriter) {
         H5Fclose(b);
     }
 }
+
+namespace {
+
+std::vector<std::int64_t> parquet_row_groups(const std::string& file) {
+    const auto reader = parquet::ParquetFileReader::OpenFile(file);
+    std::vector<std::int64_t> rows;
+    for (int g = 0; g < reader->metadata()->num_row_groups(); ++g) {
+        rows.push_back(reader->metadata()->RowGroup(g)->num_rows());
+    }
+    return rows;
+}
+
+/// `n` cells of one column, streamed in the writer's blocks.
+class CountingCellRows : public baysor::CellStatsRowSource {
+public:
+    explicit CountingCellRows(std::int64_t n) : n_(n) {}
+    bool next(std::vector<baysor::CellStatsTableRow>* rows, std::size_t max_rows) override {
+        rows->clear();
+        for (; at_ < n_ && rows->size() < max_rows; ++at_) {
+            rows->push_back({"cell_" + std::to_string(at_ + 1), {static_cast<double>(at_)}, ""});
+        }
+        return !rows->empty();
+    }
+
+private:
+    std::int64_t n_ = 0;
+    std::int64_t at_ = 0;
+};
+
+}  // namespace
+
+// E-26: the Parquet tables of both run modes have row groups of kParquetRowGroupRows rows: a
+// table of exactly that many rows is one group, one more row opens a second group of one row.
+TEST_F(Cov4OutputFiles, ParquetTablesHaveOneRowGroupLength) {
+    constexpr std::int64_t k = baysor::kParquetRowGroupRows;
+    ASSERT_EQ(k, 1048576);
+    for (const std::int64_t n : {k, k + 1}) {
+        const std::vector<std::int64_t> expected =
+            n == k ? std::vector<std::int64_t>{k} : std::vector<std::int64_t>{k, 1};
+        const Eigen::MatrixXd stats = Eigen::MatrixXd::Zero(n, 1);
+        const std::vector<std::string> cells(static_cast<std::size_t>(n), "cell_1");
+        const std::string in_memory = path("memory_" + std::to_string(n) + ".parquet");
+        baysor::save_cell_stat_df_parquet(stats, cells, {"area"}, in_memory);
+        EXPECT_EQ(parquet_row_groups(in_memory), expected) << n;
+
+        CountingCellRows rows(n);
+        const std::string streamed = path("streamed_" + std::to_string(n) + ".parquet");
+        baysor::save_cell_stats_rows(rows, {"area"}, baysor::OutputStyle::Parquet, streamed);
+        EXPECT_EQ(parquet_row_groups(streamed), expected) << n;
+    }
+}

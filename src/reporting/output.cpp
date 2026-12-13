@@ -108,7 +108,7 @@ void write_parquet_table(const std::shared_ptr<arrow::Table>& table, const std::
             arrow_check(writer->AddKeyValueMetadata(table->schema()->metadata()),
                         "Attach parquet metadata");
         }
-        arrow_check(writer->WriteTable(*table, std::max<int64_t>(1, std::min<int64_t>(table->num_rows(), 65536))),
+        arrow_check(writer->WriteTable(*table, std::max<int64_t>(1, std::min(table->num_rows(), kParquetRowGroupRows))),
                     "Write parquet table");
         arrow_check(writer->Close(), "Close parquet writer");
         arrow_check(sink->Close(), "Close parquet output");
@@ -1354,8 +1354,6 @@ void save_cell_stat_df_parquet(const Eigen::MatrixXd& stats,
 
 void save_cell_stats_rows(CellStatsRowSource& rows, const std::vector<std::string>& col_names,
                           OutputStyle style, const std::string& path) {
-    // The row-group layout of save_cell_stat_df_parquet: parquet's arrow writer
-    // splits a table into record batches of this many rows.
     constexpr std::size_t kBatchRows = 65536;
     write_file_atomically(path, [&](const std::string& tmp) {
         if (style != OutputStyle::Parquet) {
@@ -1382,7 +1380,9 @@ void save_cell_stats_rows(CellStatsRowSource& rows, const std::vector<std::strin
         const auto schema = std::make_shared<arrow::Schema>(fields);
         auto sink = arrow_unwrap(arrow::io::FileOutputStream::Open(tmp), "Open parquet output");
         auto writer = arrow_unwrap(
-            parquet::arrow::FileWriter::Open(*schema, arrow::default_memory_pool(), sink),
+            parquet::arrow::FileWriter::Open(
+                *schema, arrow::default_memory_pool(), sink,
+                parquet::WriterProperties::Builder().max_row_group_length(kParquetRowGroupRows)->build()),
             "Open parquet writer");
         std::vector<CellStatsTableRow> block;
         while (rows.next(&block, kBatchRows)) {

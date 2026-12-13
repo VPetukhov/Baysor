@@ -1080,7 +1080,9 @@ public:
         auto sink = arrow::io::FileOutputStream::Open(tmp_);
         if (!sink.ok()) throw std::runtime_error("chunk finalize: cannot write '" + tmp_ + "'");
         sink_ = *sink;
-        auto writer = parquet::arrow::FileWriter::Open(*schema_, arrow::default_memory_pool(), sink_);
+        auto writer = parquet::arrow::FileWriter::Open(
+            *schema_, arrow::default_memory_pool(), sink_,
+            parquet::WriterProperties::Builder().max_row_group_length(kParquetRowGroupRows)->build());
         if (!writer.ok()) throw std::runtime_error("chunk finalize: cannot write '" + tmp_ + "'");
         writer_ = std::move(*writer);
         clear();

@@ -2,6 +2,7 @@
 
 #include "baysor/processing/data_processing/boundary_estimation.h"
 #include <Eigen/Sparse>
+#include <cstdint>
 #include <map>
 #include <string>
 #include <variant>
@@ -17,6 +18,10 @@ enum class OutputStyle {
 };
 
 OutputStyle parse_output_style(const std::string& style);
+
+/// The row-group length of the Parquet tables of both run modes (E-26): the
+/// molecule table and the cell stats of a monolith and of a chunked run.
+constexpr std::int64_t kParquetRowGroupRows = std::int64_t{1} << 20;
 std::string to_string(OutputStyle style);
 
 /// Polygon format of the legacy GeoJSON bundle.
@@ -101,10 +106,8 @@ public:
 };
 
 /// The streaming counterparts of the two writers above: the same columns, the
-/// same row order and the same bytes, written block by block. The row groups
-/// are not the 65,536-row batches of `save_cell_stat_df_parquet`: the parquet
-/// writer takes the batches as they come and makes its own row groups (the
-/// library's default of 1,048,576 rows).
+/// same row order and the same bytes (row groups of `kParquetRowGroupRows`),
+/// written block by block.
 void save_cell_stats_rows(CellStatsRowSource& rows, const std::vector<std::string>& col_names,
                           OutputStyle style, const std::string& path);
 
