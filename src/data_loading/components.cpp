@@ -23,6 +23,7 @@ namespace {
 // Base bin indices are clamped to +-2^30, far beyond any slide (2^30 bins of
 // 16 µm are 17 km), so that shifted and packed indices never overflow.
 constexpr std::int64_t kMaxBaseIndex = std::int64_t{1} << 30;
+constexpr double kPi = 3.14159265358979323846;
 
 std::int64_t base_bin_index(double v, double base_bin) {
     const double q = std::floor(v / base_bin);
@@ -296,25 +297,28 @@ WeightedTwoNormal fit_two_normals(std::vector<std::pair<double, double>> values)
     const double q10 = quantile(0.10), q90 = quantile(0.90);
     const double init_std = std::max((q90 - q10) / 4.0, 1e-12);
     const double outlier_threshold = q90 + 3.0 * init_std;
-    std::vector<std::pair<double, double>> kept;
-    kept.reserve(values.size());
-    for (const auto& v : values) {
-        if (v.first <= outlier_threshold) kept.push_back(v);
-    }
-    if (kept.empty()) return result;
+    // Values above the threshold are outliers (the values are sorted).
+    values.erase(std::upper_bound(values.begin(), values.end(), outlier_threshold,
+                                  [](double t, const auto& v) { return t < v.first; }),
+                 values.end());
+    if (values.empty()) return result;
     double mu[2] = {q10, q90}, sigma[2] = {init_std, init_std}, pi[2] = {0.5, 0.5};
     auto normal_pdf = [](double x, double m, double s) {
         const double d = x - m;
-        return std::exp(-0.5 * d * d / (s * s)) / (s * std::sqrt(2.0 * 3.14159265358979323846));
+        return std::exp(-0.5 * d * d / (s * s)) / (s * std::sqrt(2.0 * kPi));
     };
+    std::vector<std::pair<double, double>> resp;  // per kept value: (a0, a1) of this iteration
+    resp.reserve(values.size());
     for (int iter = 0; iter < 1000; ++iter) {
         double new_pi[2] = {0.0, 0.0}, new_mu[2] = {0.0, 0.0}, new_var[2] = {0.0, 0.0};
         double n[2] = {0.0, 0.0};
-        for (const auto& [x, w] : kept) {
+        resp.clear();
+        for (const auto& [x, w] : values) {
             const double p0 = pi[0] * normal_pdf(x, mu[0], sigma[0]);
             const double p1 = pi[1] * normal_pdf(x, mu[1], sigma[1]);
             const double s = p0 + p1;
             const double a0 = s > 0.0 ? p0 / s : 0.5, a1 = s > 0.0 ? p1 / s : 0.5;
+            resp.emplace_back(a0, a1);
             n[0] += a0 * w;
             n[1] += a1 * w;
             new_mu[0] += a0 * w * x;
@@ -324,11 +328,11 @@ WeightedTwoNormal fit_two_normals(std::vector<std::pair<double, double>> values)
             new_mu[c] = n[c] > 0.0 ? new_mu[c] / n[c] : 0.0;
             new_pi[c] = n[c] / std::max(n[0] + n[1], 1e-30);
         }
-        for (const auto& [x, w] : kept) {
-            const double p0 = pi[0] * normal_pdf(x, mu[0], sigma[0]);
-            const double p1 = pi[1] * normal_pdf(x, mu[1], sigma[1]);
-            const double s = p0 + p1;
-            const double a0 = s > 0.0 ? p0 / s : 0.5, a1 = s > 0.0 ? p1 / s : 0.5;
+        // The variances are sums of the same responsibilities around the new
+        // means: the second pass reuses them instead of recomputing them.
+        for (std::size_t k = 0; k < values.size(); ++k) {
+            const double x = values[k].first, w = values[k].second;
+            const double a0 = resp[k].first, a1 = resp[k].second;
             new_var[0] += a0 * w * (x - new_mu[0]) * (x - new_mu[0]);
             new_var[1] += a1 * w * (x - new_mu[1]) * (x - new_mu[1]);
         }
@@ -347,10 +351,7 @@ WeightedTwoNormal fit_two_normals(std::vector<std::pair<double, double>> values)
         }
         if (diff < 1e-4) break;
     }
-    if (mu[0] > mu[1]) {  // signal = the shorter distance (denser cells)
-        std::swap(mu[0], mu[1]);
-        std::swap(sigma[0], sigma[1]);
-    }
+    if (mu[0] > mu[1]) std::swap(mu[0], mu[1]);  // signal = the shorter distance (denser cells)
     if (!(std::isfinite(mu[0]) && std::isfinite(mu[1])) || !(mu[0] > 0.0) ||
         !(mu[1] > mu[0])) {
         return result;  // degenerate: no two distinct components
@@ -407,13 +408,13 @@ MaskCut mask_cut_with(const FineGrid& fine, const ComponentParams& params,
     values.reserve(hist.size());
     for (const auto& [l, w] : hist) {
         values.emplace_back(std::sqrt(params.mask_nn_k * area /
-                                      (3.14159265358979323846 * static_cast<double>(l))),
+                                      (kPi * static_cast<double>(l))),
                             static_cast<double>(w));
     }
     const WeightedTwoNormal fit = fit_two_normals(std::move(values));
     if (!fit.two_components) return cut;
     const double d_cut = fit.mu_signal * std::max(cut.factor, 1e-9);
-    const double rho = params.mask_nn_k / (3.14159265358979323846 * d_cut * d_cut);
+    const double rho = params.mask_nn_k / (kPi * d_cut * d_cut);
     if (!(rho > 0.0) || !std::isfinite(rho)) return cut;
     const std::int64_t l_cut = static_cast<std::int64_t>(std::ceil(rho * area - 1e-9));
     if (l_cut < 1) return cut;
