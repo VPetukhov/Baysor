@@ -333,8 +333,10 @@ only.
 - For `run`, the selected coordinate bounds are also applied to the prior; an
   image prior is sampled at the cropped molecule positions.
 - With [`--resume`](checkpoints.md#resume), include `--crop auto[:N]` again:
-  Baysor reuses the bounds saved with the checkpoint instead of selecting a
-  new window. Resuming without the crop option does not restore those bounds.
+  the window is chosen from the input as before, which gives the same bounds
+  as the interrupted run (the search is deterministic), so the checkpoint
+  still matches. Resuming without the crop option does not restore those
+  bounds.
 
 ## Disconnected tissue pieces {#tissue-pieces}
 

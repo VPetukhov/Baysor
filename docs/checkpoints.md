@@ -111,8 +111,8 @@ belongs to this run:
   expected counts are summed during the final vote window, where
   there are no checkpoints, so a checkpoint written without them cannot
   provide them; the coordinate bounds of [`--crop auto`](resources.md#choosing-a-crop-automatically-crop-auto)
-  are part of the check, and a resumed `--crop auto` run reuses them instead
-  of choosing the window again;
+  are part of the check, and a resumed `--crop auto` run chooses the same
+  window from the same input, so its bounds match the checkpoint's;
 - the same input after loading and filtering: number of molecules and genes
   and a fingerprint of the positions, genes and prior labels.
 

@@ -713,7 +713,9 @@ static ChunkStoreMeta store_chunks(
 /// Apply `--crop auto[:N]` to the molecule input options.
 ///
 /// The chosen window is written into the coordinate bounds, so loading, the
-/// prior and the parameter dump all see the same explicit bounds.
+/// prior and the parameter dump all see the same explicit bounds. `--crop auto`
+/// is deterministic for the same input, so a `--resume` of a cropped run picks
+/// the same window again and the checkpoint's bounds still match.
 static AutoCropResult apply_auto_crop(
     const std::string& path,
     const std::string& spec,
@@ -736,50 +738,6 @@ static AutoCropResult apply_auto_crop(
     spdlog::info("Auto crop bounds{}: {}", written_to_dump ? " (recorded in the params dump)" : "",
                  auto_crop_bounds_args(crop));
     return crop;
-}
-
-/// Coordinate bounds of a parameter dump (the `[molecules]` x_min ... z_max
-/// keys); false unless all six are present and parse.
-static bool read_dump_bounds(const std::string& params_text, MoleculeInputOptions& bounds) {
-    const auto values = parse_section_values(params_text);
-    const std::pair<const char*, double*> keys[] = {
-        {"x_min", &bounds.x_min}, {"x_max", &bounds.x_max}, {"y_min", &bounds.y_min},
-        {"y_max", &bounds.y_max}, {"z_min", &bounds.z_min}, {"z_max", &bounds.z_max}};
-    for (const auto& [name, target] : keys) {
-        const auto it = values.find(std::string("molecules.") + name);
-        if (it == values.end()) return false;
-        try {
-            *target = std::stod(it->second);
-        } catch (const std::exception&) {
-            return false;
-        }
-    }
-    return true;
-}
-
-/// `--crop auto[:N]` of `run`: picks the window, or, when resuming, reuses the
-/// bounds recorded in the checkpoint so that the resumed run sees exactly the
-/// molecules of the interrupted one.
-static void apply_run_crop(
-    const std::string& path,
-    const std::string& spec,
-    RunOptions& opts,
-    const RunCheckpoints& checkpoints
-) {
-    const std::string saved = checkpoints.resumable_params();
-    MoleculeInputOptions bounds = opts.molecules;
-    if (!saved.empty() && read_dump_bounds(saved, bounds)) {
-        std::tie(opts.molecules.x_min, opts.molecules.x_max,
-                 opts.molecules.y_min, opts.molecules.y_max,
-                 opts.molecules.z_min, opts.molecules.z_max) =
-            std::tuple{bounds.x_min, bounds.x_max, bounds.y_min, bounds.y_max,
-                       bounds.z_min, bounds.z_max};
-        spdlog::info("--crop {}: resuming, so the window is not chosen again; using the bounds of "
-                     "the checkpoint: x [{}, {}], y [{}, {}], z [{}, {}]", spec,
-                     bounds.x_min, bounds.x_max, bounds.y_min, bounds.y_max, bounds.z_min, bounds.z_max);
-        return;
-    }
-    apply_auto_crop(path, spec, opts, /*written_to_dump=*/true);
 }
 
 // ============================================================================
@@ -2654,7 +2612,7 @@ int cmd_run(
 
     if (!args.crop.empty()) {
         set_stage("choosing the automatic crop");
-        apply_run_crop(coordinates, args.crop, opts, checkpoints);
+        apply_auto_crop(coordinates, args.crop, opts, /*written_to_dump=*/true);
         save_params_toml(opts, cli_cmd, out_paths.params_dump);
     }
 

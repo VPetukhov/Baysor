@@ -457,22 +457,29 @@ TEST(CliCheckpoints, CorruptedPayloadIsRefusedWithoutAResumeHint) {
     EXPECT_EQ(resumed.all().find("To continue the run from it"), std::string::npos) << resumed.all();
 }
 
-TEST(CliCheckpoints, CropAutoWithResumeReusesTheCheckpointBounds) {
+TEST(CliCheckpoints, CropAutoWithResumeChoosesTheSameWindowAgain) {
     TempDir tmp("wave2_crop_resume");
     const auto csv = write_cells_csv(tmp, "mols.csv", 6, 6);
     const std::string extra = " --crop auto:600";
     const auto ref = run_cli(tmp, resume_run_args(csv, tmp.path / "ref", extra));
     ASSERT_EQ(ref.exit_code, 0) << ref.all();
     EXPECT_NE(ref.all().find("auto crop:"), std::string::npos) << ref.all();
+    // The bounds of the reference run, as the crop search reports them.
+    const auto bounds_at = ref.all().find("Auto crop bounds");
+    ASSERT_NE(bounds_at, std::string::npos) << ref.all();
+    const std::string ref_bounds = ref.all().substr(bounds_at, ref.all().find('\n', bounds_at) - bounds_at);
+    ASSERT_NE(ref_bounds.find("--x-min"), std::string::npos) << ref.all();
 
     const fs::path out = tmp.path / "out";
     const auto first = run_cli(tmp, resume_run_args(csv, out, extra), "BAYSOR_TEST_INTERRUPT_AT=bmm:10");
     ASSERT_EQ(first.exit_code, 143) << first.all();
     const auto resumed = run_cli(tmp, resume_run_args(csv, out, extra + " --resume"));
     ASSERT_EQ(resumed.exit_code, 0) << resumed.all();
-    EXPECT_NE(resumed.all().find("the window is not chosen again; using the bounds of the checkpoint"),
-              std::string::npos) << resumed.all();
-    EXPECT_EQ(resumed.all().find("Choosing an automatic crop"), std::string::npos) << resumed.all();
+    // The window is chosen again (E-12), and the choice is deterministic, so
+    // the resumed run sees the same bounds and passes the parameter check.
+    EXPECT_NE(resumed.all().find("Choosing an automatic crop"), std::string::npos) << resumed.all();
+    EXPECT_NE(resumed.all().find(ref_bounds), std::string::npos) << resumed.all();
+    EXPECT_EQ(resumed.all().find("the window is not chosen again"), std::string::npos) << resumed.all();
     EXPECT_NE(resumed.all().find("continuing with iteration 11"), std::string::npos) << resumed.all();
     expect_same_outputs(tmp.path / "ref", out);
 
