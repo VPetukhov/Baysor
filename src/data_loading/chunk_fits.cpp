@@ -313,7 +313,7 @@ bool same_double(double a, double b) {
 /// table, with the widths a record block and a word section can have.
 bool graph_sections_are_consistent(const EncodedGraphHeader& h) {
     if (h.n_rows < 0 || h.n_edges < 0 || h.n_weights < 1 || h.max_degree < 0) return false;
-    if (h.weight_index_bytes < 1 || h.weight_index_bytes > 4) return false;
+    if (h.weight_index_bytes < 2 || h.weight_index_bytes > 4) return false;
     const std::int64_t bitmap = (h.n_rows + 7) / 8;
     if (h.core_bytes != bitmap || h.records_offset != h.core_offset + h.core_bytes) return false;
     const std::int64_t blocks = (h.n_rows + 15) / 16;
@@ -1105,8 +1105,8 @@ bool read_noise_fit_cache_header(std::ifstream& in, NoiseFitCacheHeader* out) {
     const bool prior_flag = (h.flags & kNoiseFitCacheHasPrior) != 0;
     if (h.version != kNoiseFitCacheVersion || h.n_rows < 0 || h.n_edges < 0 ||
         h.n_core < 0 || h.n_core > h.n_rows || h.n_distances < 0 ||
-        h.distance_index_bytes < 1 || h.distance_index_bytes > 4 ||
-        h.graph.weight_index_bytes < 1 || h.graph.weight_index_bytes > 4 ||
+        h.distance_index_bytes < 2 || h.distance_index_bytes > 4 ||
+        h.graph.weight_index_bytes < 2 || h.graph.weight_index_bytes > 4 ||
         h.id_bytes != 4 ||
         h.distance_table_offset != kNoiseFitCacheHeaderBytes ||
         h.distance_index_offset !=
@@ -1565,10 +1565,6 @@ std::vector<std::int64_t> sum_prior_counts(const std::vector<ChunkPhase1Info>& p
 constexpr char kMrfInputMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'M', 'R', 'F', '\0', '\0', '\0'};
 constexpr std::int64_t kMrfInputHeaderBytes = 96;
 constexpr std::int32_t kMrfInputVersion = 2;
-/// The largest table index width: a chunk with more than 2^32 distinct
-/// confidences is not representable (it cannot have more rows than that).
-constexpr std::int32_t kMaxDictionaryIndexBytes = 4;
-
 /// The per-row inputs of the MRF fit, in the chunk's processing order: the
 /// gene id and the confidence phase 1/fit gave the molecule. The graph and the
 /// core flags come from `.mrfg`; the prior labels and the store-row map from
@@ -1640,8 +1636,9 @@ MrfInputHeader read_mrf_input_header(std::ifstream& in, const std::string& path)
     get(&h.confidence_table_offset, sizeof(h.confidence_table_offset));
     get(&h.file_bytes, sizeof(h.file_bytes));
     const bool gene_width_ok = h.gene_bytes == 2 || h.gene_bytes == 4;
-    const bool index_width_ok = h.confidence_index_bytes >= 1 &&
-        h.confidence_index_bytes <= kMaxDictionaryIndexBytes;
+    // dictionary_index_bytes(): 2, 3 or 4 bytes; the writer never makes less.
+    const bool index_width_ok = h.confidence_index_bytes >= 2 &&
+        h.confidence_index_bytes <= 4;
     if (h.version != kMrfInputVersion || h.n_rows < 0 || h.n_confidence < 0 ||
         !gene_width_ok || !index_width_ok ||
         h.gene_offset != kMrfInputHeaderBytes ||
@@ -2455,7 +2452,6 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
     // ---------------------------------------------------- the gene-pair start
     Eigen::MatrixXd dense_matrix;
     Eigen::SparseMatrix<double> sparse_matrix;
-    bool first_part = true;
     std::vector<std::int64_t> gene_counts(static_cast<std::size_t>(n_genes), 0);
     // The gene-pair start streams every chunk, resident or not: its builders
     // size their row loops by the input vectors, so it reads exact vectors, and
@@ -2484,15 +2480,14 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         if (dense) {
             Eigen::MatrixXd part = detail::dense_gene_pair_weights<Idx>(
                 input->genes, input->confidence, chunk->graph, core, 0.95, n_genes);
-            if (first_part) dense_matrix = std::move(part);
+            if (dense_matrix.size() == 0) dense_matrix = std::move(part);
             else dense_matrix += part;
         } else {
             Eigen::SparseMatrix<double> part = detail::sparse_gene_pair_weights<Idx>(
                 input->genes, input->confidence, chunk->graph, core, 0.95, n_genes);
-            if (first_part) sparse_matrix = std::move(part);
+            if (sparse_matrix.size() == 0) sparse_matrix = std::move(part);
             else sparse_matrix += part;
         }
-        first_part = false;
     }
     Eigen::MatrixXd exprs;
     if (dense) {
@@ -2548,7 +2543,6 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         ? options.cluster_max_iters
         : static_cast<int>(std::max<std::int64_t>(10000, n_core / 200));
     std::vector<std::int64_t> above_tol_counts;
-    above_tol_counts.reserve(static_cast<std::size_t>(max_iters));
     Eigen::MatrixXd sums = Eigen::MatrixXd::Zero(n_clusters, n_genes);
     bool converged = false;
     const std::int64_t iter_read_bytes = residency.streamed_read_bytes;
@@ -2733,15 +2727,13 @@ Eigen::MatrixXd chunk_gene_pair_matrix_dense_impl(
     if (n_genes > dense_whitening_max_genes)
         throw std::invalid_argument("chunk fits: the gene-pair matrix is too large to be dense");
     Eigen::MatrixXd matrix;
-    bool first_part = true;
     for (const auto& info : chunks) {
         MrfInput input = read_mrf_input(dir, info.chunk_id, info.rows);
         MrfChunkGraph chunk = load_mrf_graph(dir, info, quantiles);
         Eigen::MatrixXd part = detail::dense_gene_pair_weights<Idx>(
             input.genes, input.confidence, chunk.graph, &chunk.core, 0.95, n_genes);
-        if (first_part) matrix = std::move(part);
+        if (matrix.size() == 0) matrix = std::move(part);
         else matrix += part;
-        first_part = false;
     }
     detail::normalize_gene_pair_weights(&matrix);
     return matrix;
@@ -2757,15 +2749,13 @@ Eigen::SparseMatrix<double> chunk_gene_pair_matrix_sparse_impl(
         for (int g : input.genes) n_genes = std::max(n_genes, g);
     }
     Eigen::SparseMatrix<double> matrix;
-    bool first_part = true;
     for (const auto& info : chunks) {
         MrfInput input = read_mrf_input(dir, info.chunk_id, info.rows);
         MrfChunkGraph chunk = load_mrf_graph(dir, info, quantiles);
         Eigen::SparseMatrix<double> part = detail::sparse_gene_pair_weights<Idx>(
             input.genes, input.confidence, chunk.graph, &chunk.core, 0.95, n_genes);
-        if (first_part) matrix = std::move(part);
+        if (matrix.size() == 0) matrix = std::move(part);
         else matrix += part;
-        first_part = false;
     }
     const std::vector<double> sum_weight = detail::sparse_gene_pair_sum_weight(matrix);
     detail::normalize_gene_pair_weights(&matrix, sum_weight);
@@ -2844,11 +2834,6 @@ BlockNoiseFitResult fit_shared_blocks(const std::string& dir,
     BlockNoiseFitResult result = fit_noise_probabilities_blocks<Idx>(blocks, fit_options);
     for (auto& chunk : *chunks) chunk.iterations = result.n_iters;
     return result;
-}
-
-/// `global-params-<component>.json`.
-void write_piece_params(const std::string& path, const GlobalParams& params) {
-    write_global_params(path, params);
 }
 
 GlobalParams piece_global_params(const PieceInputs& inputs, const ChunkFitOptions& options,
@@ -4471,7 +4456,7 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         if (ncv.usable) out.params.ncv = std::move(ncv.model);
     }
     out.params_path = chunk_component_params_path(dir, component);
-    write_piece_params(out.params_path, out.params);
+    write_global_params(out.params_path, out.params);
     if (opts.log) {
         log_noise("Noise model of piece " + std::to_string(component) + ":",
                   fit.params, fit.n_iters);
