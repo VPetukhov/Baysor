@@ -1626,9 +1626,13 @@ void write_count_matrices(const std::string& dir, const ChunkStoreComponent& com
         col_attrs["qc_flags"] = qc_flags;
         auto counts = counts_rows();
         std::unique_ptr<ChunkStreamMatrixRows> expected;
-        if (has_expected) expected = expected_rows();
-        save_matrix_rows_to_loom(*counts, expected.get(), n_cells, n_genes,
-                                 component.gene_names, names, options.paths.counts, col_attrs);
+        LoomLayerRows layers;
+        if (has_expected) {
+            expected = expected_rows();
+            layers.emplace_back("expected", expected.get());
+        }
+        save_matrix_rows_to_loom(*counts, layers, n_cells, n_genes, component.gene_names, names,
+                                 options.paths.counts, col_attrs);
     }
 }
 

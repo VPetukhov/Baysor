@@ -466,8 +466,8 @@ TEST_F(Cov4OutputFiles, SaveCellStatDfParquetWritesColumns) {
 
 TEST_F(Cov4OutputFiles, SaveMatrixToTsvWritesDenseGeneRows) {
     // 3 cells x 2 genes; cell c2 is empty (no counts at all).
-    Eigen::SparseMatrix<double, Eigen::RowMajor, int> matrix(3, 2);
-    std::vector<Eigen::Triplet<double>> trips = {{0, 0, 2.0}, {2, 1, 5.0}};
+    Eigen::SparseMatrix<float, Eigen::RowMajor, int> matrix(3, 2);
+    std::vector<Eigen::Triplet<float>> trips = {{0, 0, 2.0f}, {2, 1, 5.0f}};
     matrix.setFromTriplets(trips.begin(), trips.end());
     matrix.makeCompressed();
 
@@ -483,8 +483,8 @@ TEST_F(Cov4OutputFiles, SaveMatrixToTsvWritesDenseGeneRows) {
 }
 
 TEST_F(Cov4OutputFiles, SaveMatrixToTsvRejectsMismatchedNames) {
-    Eigen::SparseMatrix<double, Eigen::RowMajor, int> matrix(2, 1);
-    matrix.insert(0, 0) = 1.0;
+    Eigen::SparseMatrix<float, Eigen::RowMajor, int> matrix(2, 1);
+    matrix.insert(0, 0) = 1.0f;
     matrix.makeCompressed();
 
     const std::string out = path("counts_bad.tsv");
@@ -493,7 +493,7 @@ TEST_F(Cov4OutputFiles, SaveMatrixToTsvRejectsMismatchedNames) {
     EXPECT_THROW_MSG(baysor::save_matrix_to_tsv(matrix, {"G1"}, {"c1", "c2", "c3"}, out),
                      std::runtime_error, "save_matrix_to_tsv: cell_names length mismatch");
     // Unwritable target (parent directory does not exist).
-    EXPECT_THROW_MSG(baysor::save_matrix_to_tsv(matrix, {"G1"}, {"c1"}, path("no_such_dir/counts.tsv")),
+    EXPECT_THROW_MSG(baysor::save_matrix_to_tsv(matrix, {"G1"}, {"c1", "c2"}, path("no_such_dir/counts.tsv")),
                      std::runtime_error, "save_matrix_to_tsv: cannot open");
 }
 

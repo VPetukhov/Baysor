@@ -116,26 +116,9 @@ void save_cell_stats_rows(CellStatsRowSource& rows, const std::vector<std::strin
 using LoomColAttrs = std::map<std::string,
     std::variant<std::vector<std::string>, std::vector<double>>>;
 
-/// Save count matrix to Loom (HDF5) format.
-/// matrix  : n_cells × n_genes  (rows = cells/NCVs, cols = genes)
-/// on disk : /matrix is n_genes × n_cells to match Loom row/column attributes
-/// col_attrs: optional extra per-cell attributes (e.g. ncv_color, confidence)
-void save_matrix_to_loom(const Eigen::SparseMatrix<float>& matrix,
-                         const std::vector<std::string>& gene_names,
-                         const std::vector<std::string>& cell_names,
-                         const std::string& path,
-                         const LoomColAttrs& col_attrs = {});
-
-/// Extra Loom layers (/layers/<name>), each n_cells x n_genes like `matrix`.
-/// The StorageIndex of the layers matches the main matrix: 32-bit for the
-/// NCV/preview matrices, 64-bit for whole-slide count matrices.
-template<class StorageIndex>
-using LoomLayersT = std::vector<
-    std::pair<std::string, const Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>*>>;
-
-/// One row of a count matrix from a streaming source: a 1-based cell id, genes
-/// ascending, 0-based. The streaming writers below take rows in increasing
-/// cell order, so a whole-slide matrix never has to be materialised.
+/// One row of a count matrix: a 1-based cell id, genes ascending, 0-based.
+/// The writers take rows in increasing cell order (cells without a row are
+/// empty), so a whole-slide matrix never has to be materialised.
 struct CountMatrixRow {
     std::int32_t cell = 0;
     std::vector<std::int32_t> genes;
@@ -150,17 +133,51 @@ public:
     virtual const CountMatrixRow& row() const = 0;
 };
 
-/// The streaming counterparts of the writers above. `matrix` and, when given,
-/// `expected` are consumed to the end; `nnz` is the number of non-zeros of the
-/// matrix (the 10x layout needs it before the stream starts). The bytes are the
-/// same as `save_matrix_to_*` for the same values.
-void save_matrix_rows_to_loom(CountMatrixRowSource& matrix, CountMatrixRowSource* expected,
+/// The rows of an Eigen row-major cells x genes matrix.
+template<class StorageIndex>
+class SparseMatrixRows : public CountMatrixRowSource {
+public:
+    using Matrix = Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>;
+    explicit SparseMatrixRows(const Matrix& m) : m_(m) {}
+    bool next() override {
+        if (at_ >= m_.rows()) return false;
+        row_.cell = static_cast<std::int32_t>(at_ + 1);
+        row_.genes.clear();
+        row_.values.clear();
+        for (typename Matrix::InnerIterator it(m_, at_); it; ++it) {
+            row_.genes.push_back(static_cast<std::int32_t>(it.col()));
+            row_.values.push_back(it.value());
+        }
+        ++at_;
+        return true;
+    }
+    const CountMatrixRow& row() const override { return row_; }
+
+private:
+    const Matrix& m_;
+    Eigen::Index at_ = 0;
+    CountMatrixRow row_;
+};
+
+/// Extra Loom layers (/layers/<name>), each a row source of the matrix's shape.
+using LoomLayerRows = std::vector<std::pair<std::string, CountMatrixRowSource*>>;
+
+/// Save a cells x genes count matrix as Loom (HDF5): /matrix is float32
+/// n_genes x n_cells (chunked, shuffle + deflate 3) to match the Loom row and
+/// column attributes; `col_attrs` are extra per-cell attributes; the /layers
+/// group is written only when there are layers. The sources are consumed to
+/// the end.
+void save_matrix_rows_to_loom(CountMatrixRowSource& matrix, const LoomLayerRows& layers,
                               std::int64_t n_cells, int n_genes,
                               const std::vector<std::string>& gene_names,
                               const std::vector<std::string>& cell_names,
                               const std::string& path,
                               const LoomColAttrs& col_attrs = {});
 
+/// Save a count matrix in the 10x Genomics HDF5 layout; `nnz` is the number of
+/// non-zeros of the matrix (the layout needs it before the stream starts). With
+/// `integer_values` (default) /matrix/data is int32 (values rounded); otherwise
+/// float32 (fractional matrices such as expected counts).
 void save_matrix_rows_to_10x_h5(CountMatrixRowSource& matrix, std::int64_t nnz,
                                 std::int64_t n_cells, int n_genes,
                                 const std::vector<std::string>& gene_names,
@@ -168,18 +185,19 @@ void save_matrix_rows_to_10x_h5(CountMatrixRowSource& matrix, std::int64_t nnz,
                                 const std::string& path,
                                 bool integer_values = true);
 
+/// Save a count matrix as a dense gene x cell TSV table.
 void save_matrix_rows_to_tsv(CountMatrixRowSource& matrix, std::int64_t n_cells, int n_genes,
                              const std::vector<std::string>& gene_names,
                              const std::vector<std::string>& cell_names,
                              const std::string& path);
 
-/// `layers`: optional /layers/<name> datasets with the same layout as /matrix
-/// (the group is written only when there are layers).
-///
-/// The count-matrix entry type is the sparse StorageIndex: Eigen's default
-/// int32 cannot hold more than 2^31 - 1 non-zeros, which whole slides with
-/// ~5,000 transcripts per cell can exceed. `run` builds 64-bit count matrices
-/// (12 bytes per cell, 4 more per non-zero than int32); results are identical.
+/// The same writers for an in-memory n_cells x n_genes matrix. The count-matrix
+/// entry type is the sparse StorageIndex: Eigen's default int32 cannot hold more
+/// than 2^31 - 1 non-zeros, which whole slides can exceed.
+template<class StorageIndex>
+using LoomLayersT = std::vector<
+    std::pair<std::string, const Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>*>>;
+
 template<class StorageIndex>
 void save_matrix_to_loom(const Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>& matrix,
                          const std::vector<std::string>& gene_names,
@@ -188,9 +206,13 @@ void save_matrix_to_loom(const Eigen::SparseMatrix<float, Eigen::RowMajor, Stora
                          const LoomColAttrs& col_attrs = {},
                          const LoomLayersT<StorageIndex>& layers = {});
 
-/// Save a count matrix in the 10x Genomics HDF5 layout. With
-/// `integer_values` (default) /matrix/data is int32 (values rounded); otherwise
-/// float32 (used for fractional matrices such as expected counts).
+/// A column-major matrix (the neighbourhood matrix of `segfree`).
+void save_matrix_to_loom(const Eigen::SparseMatrix<float>& matrix,
+                         const std::vector<std::string>& gene_names,
+                         const std::vector<std::string>& cell_names,
+                         const std::string& path,
+                         const LoomColAttrs& col_attrs = {});
+
 template<class StorageIndex>
 void save_matrix_to_10x_h5(
     const Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>& matrix,
@@ -199,10 +221,8 @@ void save_matrix_to_10x_h5(
     const std::string& path,
     bool integer_values = true);
 
-/// Save count matrix to TSV as a dense gene x cell table.
-/// Input matrix is n_cells x n_genes, matching the other count-matrix writers.
 template<class StorageIndex>
-void save_matrix_to_tsv(const Eigen::SparseMatrix<double, Eigen::RowMajor, StorageIndex>& matrix,
+void save_matrix_to_tsv(const Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>& matrix,
                         const std::vector<std::string>& gene_names,
                         const std::vector<std::string>& cell_names,
                         const std::string& path);

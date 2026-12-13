@@ -17,7 +17,9 @@
 #include <map>
 #include <string>
 #include <unordered_map>
+#include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace baysor {
@@ -36,6 +38,62 @@ bool run_optional_output_stage(const char* key, const char* stage, const std::st
     }
     return false;
 }
+
+namespace {
+
+/// The count matrix of the output stage, one cell at a time from its molecules.
+template<class IdxT>
+class CellGeneCountRows : public CountMatrixRowSource {
+public:
+    CellGeneCountRows(const std::vector<std::vector<IdxT>>& ids_by_cell,
+                      const std::vector<int>& genes, int n_genes)
+        : ids_by_cell_(ids_by_cell), genes_(genes), n_genes_(n_genes),
+          counts_(static_cast<std::size_t>(n_genes), 0.0f) {}
+
+    bool next() override {
+        if (cell_ >= ids_by_cell_.size()) return false;
+        row_.cell = static_cast<std::int32_t>(cell_ + 1);
+        row_.genes.clear();
+        row_.values.clear();
+        for (IdxT mol : ids_by_cell_[cell_++]) {
+            const int gene = genes_[static_cast<std::size_t>(mol)];
+            if (gene <= 0 || gene > n_genes_) continue;
+            if (counts_[static_cast<std::size_t>(gene - 1)]++ == 0.0f) row_.genes.push_back(gene - 1);
+        }
+        std::sort(row_.genes.begin(), row_.genes.end());
+        for (std::int32_t g : row_.genes) {
+            row_.values.push_back(std::exchange(counts_[static_cast<std::size_t>(g)], 0.0f));
+        }
+        return true;
+    }
+    const CountMatrixRow& row() const override { return row_; }
+
+    /// The non-zeros of the rows not read yet (consumes them).
+    std::int64_t nnz() {
+        std::int64_t n = 0;
+        while (next()) n += static_cast<std::int64_t>(row_.genes.size());
+        return n;
+    }
+
+private:
+    const std::vector<std::vector<IdxT>>& ids_by_cell_;
+    const std::vector<int>& genes_;
+    int n_genes_ = 0;
+    std::vector<float> counts_;
+    std::size_t cell_ = 0;
+    CountMatrixRow row_;
+};
+
+/// The expected-count matrix of either index width, or a null pointer.
+std::variant<const CountMatrix32*, const CountMatrix*> expected_matrix_pointer(
+    const std::optional<AnyCountMatrix>& m) {
+    if (!m) return static_cast<const CountMatrix32*>(nullptr);
+    return std::visit([](const auto& x) {
+        return std::variant<const CountMatrix32*, const CountMatrix*>(&x);
+    }, *m);
+}
+
+}  // namespace
 
 template<int N, class IdxT>
 OutputStageResult write_output_stage(const OutputStageInputs& in) {
@@ -257,93 +315,43 @@ run_control::set_stage("writing the count matrix");
 run_control::test_fail_point("counts");
 spdlog::info("Saving count matrix...");
 {
-    int ng = data.n_genes();
-    std::vector<std::string> cell_names_cm(n_cells);
-    for (int i = 0; i < n_cells; ++i)
-        cell_names_cm[i] = "cell_" + std::to_string(i + 1);
-
+    const int ng = data.n_genes();
+    std::vector<std::string> cell_names_cm(cell_names.begin(), cell_names.begin() + n_cells);
+    // The rows come straight from the cells' molecules (no triplets, no
+    // matrix); the 10x layout needs the non-zero count first, one more pass.
+    const auto ids_by_cell = split_ids<IdxT>(assignment, n_cells, true);
+    auto counts = [&]() { return CellGeneCountRows<IdxT>(ids_by_cell, data.gene, ng); };
     // The expected-count file of the Parquet and TSV styles is written
     // before the count matrix, which stays the last core output.
-    const auto& expected_matrix = expected_counts;
-    // Both matrices use the same sparse index width: 32-bit unless
-    // one of them needs more than 2^31 - 1 non-zeros (a whole-slide
-    // soft assignment) or there are more than 2^31 molecules. Below
-    // that, data pays nothing for the wide case (the base's 12-byte
-    // triplets and 4-byte sparse index), including the triplet list.
-    // When the two matrices differ in width, the smaller one is
-    // promoted (a copy).
-    const std::int64_t expected_nnz =
-        expected_matrix ? count_matrix_nnz(*expected_matrix) : 0;
-    const bool wide_counts =
-        !count_matrix_index_fits_int32(expected_nnz) ||
-        !count_matrix_index_fits_int32(data.n_molecules()) ||
-        force_wide_indices();
-    auto emit_counts = [&](auto si_tag) {
-        using SI = typename decltype(si_tag)::type;
-        using CM = Eigen::SparseMatrix<float, Eigen::RowMajor, SI>;
-        // Build the sparse count matrix (n_cells x n_genes, 0-based
-        // genes) with the molecule-ID type of the run: the per-cell ID
-        // lists are one entry per molecule.
-        std::vector<Eigen::Triplet<float, SI>> trips;
-        auto ids_by_cell_cm = split_ids<IdxT>(assignment, n_cells, true);
-        std::vector<float> gene_counts(static_cast<std::size_t>(ng), 0.0f);
-        std::vector<int> touched_genes;
-        for (std::int64_t ci = 0; ci < n_cells; ++ci) {
-            for (IdxT mol : ids_by_cell_cm[static_cast<std::size_t>(ci)]) {
-                const int gene = data.gene[static_cast<std::size_t>(mol)];
-                if (gene <= 0 || gene > ng) continue;
-                const int g = gene - 1;
-                if (gene_counts[static_cast<std::size_t>(g)] == 0.0f)
-                    touched_genes.push_back(g);
-                ++gene_counts[static_cast<std::size_t>(g)];
-            }
-            for (int g : touched_genes)
-                trips.emplace_back(static_cast<SI>(ci), static_cast<SI>(g),
-                                   std::exchange(gene_counts[static_cast<std::size_t>(g)], 0.0f));
-            touched_genes.clear();
-        }
-        CM cm(n_cells, ng);
-        cm.setFromTriplets(trips.begin(), trips.end());
-        const CM* expected = nullptr;
-        std::optional<CM> promoted;   // only when the widths differ
-        if (expected_matrix) {
-            if (const auto* same = std::get_if<CM>(&*expected_matrix)) {
-                expected = same;
-            } else {
-                promoted = as_count_matrix<SI>(*expected_matrix);
-                expected = &*promoted;
-            }
-        }
+    std::visit([&](const auto* expected) {
+        using Matrix = std::remove_cv_t<std::remove_pointer_t<decltype(expected)>>;
+        std::optional<SparseMatrixRows<typename Matrix::StorageIndex>> expected_rows;
+        if (expected) expected_rows.emplace(*expected);
+        auto rows = counts();
         if (in.output_style == OutputStyle::Parquet) {
             if (expected) {
-                save_matrix_to_10x_h5(*expected, data.gene_names, cell_names_cm,
-                                      paths.counts_expected, /*integer_values=*/false);
+                save_matrix_rows_to_10x_h5(*expected_rows, expected->nonZeros(), n_cells, ng,
+                                           data.gene_names, cell_names_cm, paths.counts_expected,
+                                           /*integer_values=*/false);
             }
-            save_matrix_to_10x_h5(cm, data.gene_names, cell_names_cm, paths.counts);
+            save_matrix_rows_to_10x_h5(rows, counts().nnz(), n_cells, ng, data.gene_names,
+                                       cell_names_cm, paths.counts);
         } else if (in.count_matrix_format == "tsv") {
             if (expected) {
-                Eigen::SparseMatrix<double, Eigen::RowMajor, SI> em_d =
-                    expected->template cast<double>();
-                save_matrix_to_tsv(em_d, data.gene_names, cell_names_cm,
-                                   paths.counts_expected);
+                save_matrix_rows_to_tsv(*expected_rows, n_cells, ng, data.gene_names,
+                                        cell_names_cm, paths.counts_expected);
             }
-            Eigen::SparseMatrix<double, Eigen::RowMajor, SI> cm_d =
-                cm.template cast<double>();
-            save_matrix_to_tsv(cm_d, data.gene_names, cell_names_cm, paths.counts);
+            save_matrix_rows_to_tsv(rows, n_cells, ng, data.gene_names, cell_names_cm,
+                                    paths.counts);
         } else {
             LoomColAttrs col_attrs;
             col_attrs["qc_flags"] = qc_flags;
-            LoomLayersT<SI> layers;
-            if (expected) layers.emplace_back("expected", expected);
-            save_matrix_to_loom(cm, data.gene_names, cell_names_cm, paths.counts,
-                                col_attrs, layers);
+            LoomLayerRows layers;
+            if (expected) layers.emplace_back("expected", &*expected_rows);
+            save_matrix_rows_to_loom(rows, layers, n_cells, ng, data.gene_names, cell_names_cm,
+                                     paths.counts, col_attrs);
         }
-    };
-    if (wide_counts) {
-        emit_counts(TypeTag<std::int64_t>{});
-    } else {
-        emit_counts(TypeTag<std::int32_t>{});
-    }
+    }, expected_matrix_pointer(expected_counts));
 }
 
     result.cell_stats = std::move(cell_stats_mat);

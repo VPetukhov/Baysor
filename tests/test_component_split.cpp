@@ -306,11 +306,9 @@ TEST(ComponentMerge, TenxH5AndTsv) {
     H5Fclose(b);
 
     // TSV: the same writer on the merged matrix.
-    Eigen::SparseMatrix<double, Eigen::RowMajor, int> d1 = m1.cast<double>(), d2 = m2.cast<double>(),
-                                                      d = m.cast<double>();
-    save_matrix_to_tsv(d1, {"A", "C"}, {"cell_1", "cell_2"}, tmp.file("a.tsv"));
-    save_matrix_to_tsv(d2, {"B", "C", "D"}, {"cell_1", "cell_2", "cell_3"}, tmp.file("b.tsv"));
-    save_matrix_to_tsv(d, {"A", "B", "C", "D"}, {"cell_1", "cell_2", "cell_3", "cell_4", "cell_5"},
+    save_matrix_to_tsv(m1, {"A", "C"}, {"cell_1", "cell_2"}, tmp.file("a.tsv"));
+    save_matrix_to_tsv(m2, {"B", "C", "D"}, {"cell_1", "cell_2", "cell_3"}, tmp.file("b.tsv"));
+    save_matrix_to_tsv(m, {"A", "B", "C", "D"}, {"cell_1", "cell_2", "cell_3", "cell_4", "cell_5"},
                        tmp.file("e.tsv"));
     merge_tsv_count_matrices({{tmp.file("a.tsv"), 1, 0}, {tmp.file("b.tsv"), 2, 2}}, tmp.file("m.tsv"));
     EXPECT_EQ(read_text_file(tmp.file("m.tsv")), read_text_file(tmp.file("e.tsv")));
