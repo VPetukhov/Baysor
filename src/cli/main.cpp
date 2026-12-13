@@ -2263,10 +2263,14 @@ static int merge_split_runs(
         item["status"] = component_status(run);
         list.push_back(item);
     }
-    write_run_info(out_paths.run_info, cli_cmd, n_threads, coordinates, opts.prior,
-                   {{"components", {{"count", n_components},
-                                    {"molecule_order", "grouped by component, input order within each"},
-                                    {"list", list}}}});
+    nlohmann::json extra = {{"components", {{"count", n_components},
+                                             {"molecule_order", "grouped by component, input order within each"},
+                                             {"list", list}}}};
+    if (!chunks_block.empty()) {  // a chunked run: its plan and the process peak, merges included
+        extra["chunks"] = chunks_block;
+        extra["peak_rss_bytes"] = process_peak_rss_bytes();
+    }
+    write_run_info(out_paths.run_info, cli_cmd, n_threads, coordinates, opts.prior, extra);
 
     if (args.plot && chunks_block.empty()) {
         optional_merge("overview report", [&]() {
