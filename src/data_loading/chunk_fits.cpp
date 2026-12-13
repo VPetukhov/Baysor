@@ -744,7 +744,8 @@ void expand_write_rows(const HalfList& half, const std::vector<std::uint32_t>& s
     const std::size_t owned = static_cast<std::size_t>(std::max<std::int64_t>(0, owner_end - owner_begin));
     // The owner's own rows' word and slot bases and its lower-entry cursors:
     // only this worker touches them, so they stay local and small.
-    std::vector<std::uint32_t> word_base(owned, 0), slot_base_local(owned, 0);
+    std::vector<std::uint64_t> word_base(owned, 0);
+    std::vector<std::uint32_t> slot_base_local(owned, 0);
     std::vector<std::uint16_t> low_cursor(owned, 0), bo_cursor(owned, 0);
     auto row_word_base = [&](std::int64_t i) {
         const std::uint8_t* rec = records + (i >> 4) * record_size;
@@ -760,7 +761,7 @@ void expand_write_rows(const HalfList& half, const std::vector<std::uint32_t>& s
         } else {
             base += Graph::prefix_bytes(rec + 16, in_block);
         }
-        return static_cast<std::uint32_t>(base);
+        return base;
     };
     for (std::int64_t i = owner_begin; i < owner_end; ++i) {
         const std::size_t k = static_cast<std::size_t>(i - owner_begin);
@@ -875,12 +876,15 @@ void expand_half_list(const HalfList& half, bool weight_index_slots,
     // The slot base of every row: one slot per non-unit edge, slot 0 = 1.0.
     buffers->slot_base.resize(rows + 1);
     {
-        std::uint32_t base = 1;
+        // The slot bases are 32-bit: a chunk with more than 2^32 - 1 weight
+        // slots would wrap them and overwrite other rows' words silently.
+        std::uint64_t base = 1;
         for (std::size_t i = 0; i < rows; ++i) {
-            buffers->slot_base[i] = base;
+            buffers->slot_base[i] = static_cast<std::uint32_t>(base);
             base += half.slot_count[i];
+            if (base > std::numeric_limits<std::uint32_t>::max()) fail("more than 2^32 - 1 weight slots");
         }
-        buffers->slot_base[rows] = base;
+        buffers->slot_base[rows] = static_cast<std::uint32_t>(base);
     }
     const int workers = std::max(1, thread_pool_size());
     auto owner_range = [&](std::int64_t w, std::int64_t* begin, std::int64_t* end) {
