@@ -506,6 +506,41 @@ TEST(ChunkCli, ThreeDChunksShareTheZLayersOfTheMonolith) {
     EXPECT_EQ(layers(chunked), expected);
 }
 
+TEST(ChunkCli, AFailedPolygonStageOfAChunkedPieceEndsWithExitCode3) {
+    // CHUNKOUT-7: the polygons of a multi-chunk piece were not an optional stage, so a failure
+    // ended the run with exit code 1 after every chunk had been segmented.
+    TempDir tmp("chunk_fail_polygons");
+    const std::string f = write_field(tmp, "field.csv", 16);
+    const std::string out = tmp.file("out");
+    const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color "
+                                "--n-clusters 2 --chunk-size 8000 -o '" + out + "'",
+                           "BAYSOR_TEST_FAIL_AT=polygons");
+    ASSERT_EQ(r.exit_code, 3) << r.out << r.err;
+    const fs::path o(out);
+    EXPECT_TRUE(fs::exists(o / "segmentation.csv"));
+    EXPECT_TRUE(fs::exists(o / "segmentation_cell_stats.csv"));
+    EXPECT_TRUE(fs::exists(o / "segmentation_counts.loom"));
+    EXPECT_FALSE(fs::exists(o / "segmentation_polygons_2d.json"));
+    EXPECT_NE((r.out + r.err).find("The polygon files are not written"), std::string::npos);
+}
+
+TEST(ChunkCli, TheCountMatrixIsTheLastOutputOfAChunkedPiece) {
+    // CHUNKOUT-6: the count matrix of a chunked piece was written before the molecule table
+    // and the polygons; a run that stops at it has every other file.
+    TempDir tmp("chunk_counts_last");
+    const std::string f = write_field(tmp, "field.csv", 17);
+    const std::string out = tmp.file("out");
+    const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color "
+                                "--n-clusters 2 --chunk-size 8000 -o '" + out + "'",
+                           "BAYSOR_TEST_FAIL_AT=counts");
+    EXPECT_NE(r.exit_code, 0) << r.out << r.err;
+    const fs::path o(out);
+    EXPECT_TRUE(fs::exists(o / "segmentation.csv"));
+    EXPECT_TRUE(fs::exists(o / "segmentation_cell_stats.csv"));
+    EXPECT_TRUE(fs::exists(o / "segmentation_polygons_2d.json"));
+    EXPECT_FALSE(fs::exists(o / "segmentation_counts.loom"));
+}
+
 /// Two tissue pieces whose prior cells differ in size (12 and 24 µm apart), `prior` = the cell.
 std::string write_two_prior_blobs(const TempDir& tmp, const std::string& name) {
     std::mt19937 rng(9);

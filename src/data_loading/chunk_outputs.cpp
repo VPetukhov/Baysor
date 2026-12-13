@@ -787,6 +787,11 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
     }
     const bool parquet = options.output_style == OutputStyle::Parquet;
     if (parquet || options.polygon_format != "none" || options.plot) {
+        // An optional stage like the monolith's: a failure is logged and the piece's other
+        // outputs are written; the marker then says so, and --resume traces the polygons of
+        // the chunk again.
+        const bool polygons_ok = run_optional_output_stage(
+            "polygons", "cell polygons", "The polygon files are not written.", [&]() {
         std::vector<std::string> cell_names(static_cast<std::size_t>(g_last));
         for (int g = 1; g <= g_last; ++g) {
             cell_names[static_cast<std::size_t>(g - 1)] = "cell_" + std::to_string(g);
@@ -816,6 +821,8 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
                 spdlog::warn("Chunk {}: cannot write the report outlines: {}", chunk.id, e.what());
             }
         }
+            });
+        out->polygons_failed = !polygons_ok;
     }
 
     t_polygons = since(mark);
@@ -824,6 +831,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         {"piece_fingerprint", piece_final_fingerprint(stitch_fingerprint, options)},
         {"chunk", chunk.id},
         {"local_id", chunk.local_id},
+        {"polygons", !out->polygons_failed},
         {"n_kept", m},
         {"first_cell", g_first},
         {"last_cell", g_last},
@@ -1778,22 +1786,41 @@ ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
         throw std::runtime_error("chunk finalize: the chunks keep " + std::to_string(total_kept) +
                                  " cells but the stitch numbered " + std::to_string(n_cells));
     }
-    run_control::set_stage("writing the piece outputs");
-    // The merge stages hold the piece's cells, not a chunk's rows: the trace
-    // labels them with the piece's molecules.
+    // The order of the monolith's output stage: the molecule table, the cell stats, the polygons
+    // and the count matrix last (pipelines such as sopa take it as the sign of a finished run).
+    // The merge stages hold the piece's cells, not a chunk's rows: the trace labels them with
+    // the piece's molecules.
     std::optional<MemoryStage> stage;
+    stage.emplace("molecule table", component, 0, molecules);
+    run_control::set_stage("writing the molecule table");
+    run_control::test_fail_point("molecule_table");
+    write_molecule_table(dir, meta, *piece, chunk_ids, options);
     stage.emplace("cell stats", component, 0, molecules);
+    run_control::set_stage("writing the cell stats");
+    run_control::test_fail_point("cell_stats");
     std::vector<std::string> qc_flags;
     const bool loom_flags =
         options.output_style != OutputStyle::Parquet && options.count_matrix_format != "tsv";
     write_cell_stats(dir, meta, *piece, chunk_ids, prior_totals, options, n_cells,
                      &result.qc_summary, loom_flags ? &qc_flags : nullptr);
-    stage.emplace("count matrices", component, 0, molecules);
-    write_count_matrices(dir, *piece, result.chunks, qc_flags, options, n_cells);
-    stage.emplace("molecule table", component, 0, molecules);
-    write_molecule_table(dir, meta, *piece, chunk_ids, options);
     stage.emplace("polygons", component, 0, molecules);
-    merge_polygons(dir, chunk_ids, piece->is_3d, options);
+    const bool polygons_traced = std::none_of(
+        result.chunks.begin(), result.chunks.end(),
+        [](const ChunkFinalizeChunk& c) { return c.polygons_failed; });
+    if (!polygons_traced) {
+        // The chunks' own failure was logged; a file made of some of the chunks would be
+        // wrong, so none is written.
+        ++result.n_optional_failures;
+    } else if (!run_optional_output_stage(
+                   "polygons_merge", "merging the cell polygons",
+                   "The polygon files are not written.",
+                   [&]() { merge_polygons(dir, chunk_ids, piece->is_3d, options); })) {
+        ++result.n_optional_failures;
+    }
+    stage.emplace("count matrices", component, 0, molecules);
+    run_control::set_stage("writing the count matrix");
+    run_control::test_fail_point("counts");
+    write_count_matrices(dir, *piece, result.chunks, qc_flags, options, n_cells);
     stage.reset();
     result.molecules = molecules;
     result.noise_molecules = noise;
