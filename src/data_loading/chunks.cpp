@@ -13,6 +13,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -2863,15 +2864,14 @@ ChunkPriorInput collect_chunk_prior_cells(std::vector<ChunkComponentTable>& tabl
         std::size_t table = 0;
         std::size_t index = 0;
     };
-    std::unordered_map<std::string, Ref> first;
+    // Every table of one input names its labels the same way (Atera cell ids
+    // or the prior column's values), so the names identify the labels.
+    std::unordered_map<std::string_view, Ref> first;
     for (std::size_t ti = 0; ti < tables.size(); ++ti) {
         ChunkComponentTable& table = tables[ti];
-        const bool by_id = !table.prior_keys.empty();
         table.prior_crosses_pieces.assign(table.prior_names.size(), 0);
         for (std::size_t i = 0; i < table.prior_names.size(); ++i) {
-            const std::string key =
-                (by_id ? "i:" : "s:") + table.prior_names[i];
-            const auto [it, inserted] = first.emplace(key, Ref{ti, i});
+            const auto [it, inserted] = first.emplace(table.prior_names[i], Ref{ti, i});
             if (inserted) continue;
             ChunkComponentTable& other = tables[it->second.table];
             if (other.component == table.component) continue;
