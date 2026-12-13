@@ -295,11 +295,9 @@ BmmData<N, IdxT> initialize_bmm_data(
         std::exp(-0.5 * N * 9.0)
         / std::pow(2.0 * kPi * scale * scale, N / 2.0);
 
-    // Build Component objects
-    // Each component: MvNormal(center_i, cov_i) + CategoricalSmoothed with all-ones counts
-    // shared ShapePrior (non-owning pointer, so we keep it alive in BmmData via a side structure)
-    // Each Component owns its ShapePrior by value (std::optional<ShapePrior<N>>),
-    // so there are no pointer lifetime concerns when BmmData is moved.
+    // Build Component objects: MvNormal(center_i, cov_i) + CategoricalSmoothed
+    // with all-ones counts, and its own copy of the ShapePrior, so nothing
+    // points into this function's locals when BmmData is moved.
     std::vector<Component<N>> components;
     components.reserve(actual_n_cells);
 
@@ -324,10 +322,8 @@ BmmData<N, IdxT> initialize_bmm_data(
     // The matrix of the initial placement is the same matrix; hand it over
     // instead of building a second copy of the coordinates.
     bm_data.position_data = std::move(pos);
-    bm_data.composition_data = mol_data.gene;  // 1-based gene IDs → pass as 0-based below
-
-    // Convert gene IDs from 1-based to 0-based for internal use
-    // CategoricalSmoothed uses 0-based gene IDs
+    // CategoricalSmoothed counts 0-based genes, the loaded rows are 1-based.
+    bm_data.composition_data = mol_data.gene;
     for (int& g : bm_data.composition_data) {
         g = (g > 0) ? g - 1 : -1;
     }
