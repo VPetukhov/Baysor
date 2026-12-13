@@ -244,21 +244,49 @@ public:
                                     : (r % chunk_rows_) * cols_ + c;
         return le(bytes_.data() + index * item_, static_cast<unsigned>(item_));
     }
-    double f32(std::uint64_t r, std::uint64_t c) {
-        const auto u = static_cast<std::uint32_t>(bits(r, c));
-        float f;
-        std::memcpy(&f, &u, 4);
-        return f;
-    }
-    double f16(std::uint64_t r) {
-        const auto u = bits(r);
-        const unsigned e = (u >> 10) & 31, m = u & 1023;
-        const double v = e == 31 ? (m ? std::numeric_limits<double>::quiet_NaN() :
-            std::numeric_limits<double>::infinity()) :
-            (e == 0 ? std::ldexp(double(m), -24) : std::ldexp(double(1024 + m), int(e) - 25));
-        return u & 0x8000 ? -v : v;
+
+    /// One decoded chunk: the values of the rows [`first`, `first + rows`) in
+    /// `data`. A caller that walks a tile in row order decodes each chunk once
+    /// and reads its values without another division per value.
+    struct Chunk {
+        const unsigned char* data = nullptr;
+        std::uint64_t first = 0;
+        std::uint64_t rows = 0;
+        std::uint64_t cols = 0;
+        std::uint64_t item = 0;
+        bool fortran = false;
+
+        std::uint64_t bits(std::uint64_t local_row, std::uint64_t c = 0) const {
+            const std::uint64_t index = fortran ? local_row + c * rows : local_row * cols + c;
+            return le(data + index * item, static_cast<unsigned>(item));
+        }
+        double f32(std::uint64_t local_row, std::uint64_t c) const {
+            const auto u = static_cast<std::uint32_t>(bits(local_row, c));
+            float f;
+            std::memcpy(&f, &u, 4);
+            return f;
+        }
+    };
+
+    /// The decoded chunk that holds `row`.
+    Chunk chunk(std::uint64_t row) {
+        if (row >= rows_) fail(path_ + ": array index out of bounds");
+        if (loaded_chunk_ != row / chunk_rows_) {
+            loaded_chunk_ = row / chunk_rows_;
+            load(loaded_chunk_);
+        }
+        return Chunk{bytes_.data(), loaded_chunk_ * chunk_rows_, chunk_rows_, cols_, item_, fortran_};
     }
 };
+
+/// A float16 value (Atera's quality_score) decoded from its bits.
+double f16_value(std::uint64_t u) {
+    const unsigned e = (u >> 10) & 31, m = u & 1023;
+    const double v = e == 31 ? (m ? std::numeric_limits<double>::quiet_NaN() :
+        std::numeric_limits<double>::infinity()) :
+        (e == 0 ? std::ldexp(double(m), -24) : std::ldexp(double(1024 + m), int(e) - 25));
+    return u & 0x8000 ? -v : v;
+}
 } // namespace
 
 struct AteraReader::Impl {
@@ -355,13 +383,31 @@ void AteraReader::scan(const std::function<void(const AteraRow&)>& callback, boo
             previous = end;
         }
         if (previous != n) fail(p + "gene_offset does not cover every transcript");
+        if (n == 0) continue;   // an empty tile: its metadata is validated, nothing to read
+        // One decoded chunk per array at a time (the chunks of the arrays of a
+        // tile need not be the same size), so a row's values cost no division.
+        Array::Chunk loc = location.chunk(0), qual = quality.chunk(0), id_chunk, cell_chunk;
+        if (ids && with_ids) id_chunk = ids->chunk(0);
+        if (with_prior) cell_chunk = cell->chunk(0);
+        auto refresh = [](Array::Chunk& chunk, Array* array, std::uint64_t row) {
+            if (array && row >= chunk.first + chunk.rows) chunk = array->chunk(row);
+        };
         std::size_t g = 0;
         for (std::uint64_t r = 0; r < n; ++r) {
             while (g < ends.size() && ends[g] <= r) ++g;
-            AteraRow row{location.f32(r, 0), location.f32(r, 1), location.f32(r, 2), quality.f16(r),
-                         !with_ids ? 0 : ids ? ids->bits(r) : offset + r, UINT64_MAX, g};
-            if (with_prior)
-                row.cell_id = cell->bits(r, 0) | (cell->bits(r, 1) << 32);
+            refresh(loc, &location, r);
+            refresh(qual, &quality, r);
+            refresh(id_chunk, ids && with_ids ? ids.get() : nullptr, r);
+            refresh(cell_chunk, with_prior ? cell.get() : nullptr, r);
+            const std::uint64_t lr = r - loc.first;
+            AteraRow row{loc.f32(lr, 0), loc.f32(lr, 1), loc.f32(lr, 2),
+                         f16_value(qual.bits(r - qual.first)),
+                         !with_ids ? 0 : ids ? id_chunk.bits(r - id_chunk.first) : offset + r,
+                         UINT64_MAX, g};
+            if (with_prior) {
+                const std::uint64_t cr = r - cell_chunk.first;
+                row.cell_id = cell_chunk.bits(cr, 0) | (cell_chunk.bits(cr, 1) << 32);
+            }
             callback(row);
         }
         offset += n;
