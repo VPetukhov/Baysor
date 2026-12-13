@@ -103,7 +103,8 @@ extern template void read_bmm_state<3, WideMoleculeIndex>(
 /// Fingerprint of the loaded molecules (positions, genes, prior labels...).
 std::uint64_t molecule_data_fingerprint(const MoleculeData& data);
 
-enum class CheckpointStage { None = 0, Clustering = 1, Bmm = 2, BmmFinal = 3 };
+/// The stage of the checkpoint; the manifest stores its name, not a number.
+enum class CheckpointStage { None, Clustering, Bmm, BmmFinal };
 
 std::string to_string(CheckpointStage stage);
 

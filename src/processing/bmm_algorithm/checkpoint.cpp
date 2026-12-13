@@ -346,9 +346,8 @@ std::optional<ClusteringResult> read_clustering_section(CompressedReader& r, std
         }
         r.vec(c.diffs);
         r.vec(c.change_fracs);
-        std::uint64_t expr_rows = 0, expr_cols = 0;
-        r.pod(expr_rows);
-        r.pod(expr_cols);
+        const auto expr_rows = r.pod<std::uint64_t>();
+        const auto expr_cols = r.pod<std::uint64_t>();
         if (expr_rows > (1U << 20) || expr_cols > (1U << 20)) {
             throw CheckpointFormatError("checkpoint is corrupted (clustering profiles)");
         }
@@ -356,18 +355,10 @@ std::optional<ClusteringResult> read_clustering_section(CompressedReader& r, std
         if (c.exprs.size() > 0) read_matrix(r, c.exprs);
         r.vec(c.above_tol_fracs);
         r.pod(c.stop_tolerance);
-        std::int32_t stop_window = 0;
-        r.pod(stop_window);
-        c.stop_window = static_cast<int>(stop_window);
-        std::uint8_t converged = 0;
-        r.pod(converged);
-        c.converged = converged != 0;
-        std::int32_t stop_iteration = 0;
-        r.pod(stop_iteration);
-        c.stop_iteration = static_cast<int>(stop_iteration);
-        std::uint8_t stopped_at_max_iters = 0;
-        r.pod(stopped_at_max_iters);
-        c.stopped_at_max_iters = stopped_at_max_iters != 0;
+        c.stop_window = r.pod<std::int32_t>();
+        c.converged = r.pod<std::uint8_t>() != 0;
+        c.stop_iteration = r.pod<std::int32_t>();
+        c.stopped_at_max_iters = r.pod<std::uint8_t>() != 0;
         out = std::move(c);
     }
     read_end_marker(r);
