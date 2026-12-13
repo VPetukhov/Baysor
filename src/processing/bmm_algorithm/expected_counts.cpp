@@ -7,6 +7,7 @@
 #include <numeric>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 
 namespace baysor {
 
@@ -118,16 +119,6 @@ AnyCountMatrix expected_count_matrix(
     });
     acc = ExpectedCountsAccumulator();
 
-    // The sparse index width follows the number of non-zeros, which is known
-    // here: 32-bit below 2^31 non-zeros (data that worked before pays nothing)
-    // and 64-bit above.
-    std::int64_t n_entries = 0;
-    for (const auto& be : block_entries) n_entries += static_cast<std::int64_t>(be.size());
-    // Data-size choice; the hidden force switch selects the 64-bit layout so
-    // that forced-wide runs exercise the marker-2 checkpoint path and the
-    // 64-bit writers end to end.
-    const bool narrow = count_matrix_index_fits_int32(n_entries) && !force_wide_indices();
-
     // Pass 2: bucket by cell (counting sort), then sum per (cell, gene)
     std::vector<std::int64_t> offsets(static_cast<size_t>(n_cells) + 1, 0);
     for (const auto& be : block_entries)
@@ -162,15 +153,30 @@ AnyCountMatrix expected_count_matrix(
         nnz[static_cast<std::size_t>(c)] = static_cast<std::int32_t>(out);
     });
 
+    // The sparse index width follows the number of non-zeros: 32-bit below
+    // 2^31, 64-bit above. The hidden force switch selects the 64-bit layout so
+    // that forced-wide runs exercise the marker-2 checkpoint path and the
+    // 64-bit writers end to end.
+    const std::int64_t total = std::accumulate(nnz.begin(), nnz.end(), std::int64_t{0});
+    const bool narrow = count_matrix_index_fits_int32(total) && !force_wide_indices();
+
+    // The compressed arrays directly: row starts from nnz, then every cell's
+    // merged run (genes ascending) copied in parallel.
     auto fill = [&](auto& mat) {
-        mat.reserve(nnz);
-        for (int c = 0; c < n_cells; ++c) {
+        using SI = typename std::decay_t<decltype(mat)>::StorageIndex;
+        mat.resizeNonZeros(static_cast<Eigen::Index>(total));
+        SI* outer = mat.outerIndexPtr();
+        outer[0] = 0;
+        for (int c = 0; c < n_cells; ++c) outer[c + 1] = outer[c] + nnz[static_cast<std::size_t>(c)];
+        parallel_for(0, n_cells, 64, [&](std::int64_t c) {
             const auto* row = by_cell.data() + offsets[c];
+            SI* inner = mat.innerIndexPtr() + outer[c];
+            float* values = mat.valuePtr() + outer[c];
             for (std::int32_t k = 0; k < nnz[static_cast<std::size_t>(c)]; ++k) {
-                mat.insert(c, row[k].first) = row[k].second;
+                inner[k] = row[k].first;
+                values[k] = row[k].second;
             }
-        }
-        mat.makeCompressed();
+        });
     };
     if (narrow) {
         CountMatrix32 mat(n_cells, n_genes);
