@@ -523,7 +523,6 @@ void read_graph_image(std::ifstream& in, const std::string& path, const EncodedG
     using Graph = MoleculeGraph<NarrowMoleculeIndex>;
     auto fail = [&](const char* what) { throw std::runtime_error(std::string("chunk fits: ") + what +
                                                                  " in '" + path + "'"); };
-    const auto t0 = clock_type::now();
     const std::size_t rows = static_cast<std::size_t>(std::max<std::int64_t>(0, h.n_rows));
     auto read_at = [&](std::int64_t offset, std::int64_t bytes, void* dst, const char* what) {
         if (bytes <= 0) return;
@@ -648,13 +647,6 @@ void read_graph_image(std::ifstream& in, const std::string& path, const EncodedG
         }
         arrays->weight_indices.clear();
         arrays->weight_table.clear();
-    }
-    if (test_expand_log()) {
-        const double seconds = seconds_since(t0);
-        spdlog::info("graph image: {} rows, {} edges, {} slots, {} file bytes; read and rebuilt "
-                     "in {:.3f} s ({:.1f} ns/row).",
-                     static_cast<std::int64_t>(rows), h.n_edges, slots, h.end_offset, seconds,
-                     rows == 0 ? 0.0 : seconds * 1e9 / static_cast<double>(rows));
     }
 }
 
@@ -902,8 +894,6 @@ void expand_half_list(const HalfList& half, bool weight_index_slots,
                             });
     };
 
-    const bool trace = test_expand_log();
-    const auto t0 = clock_type::now();
     // ---- pass A: the per-row entry and word counts, the long-row flags and
     // the back-offset escapes (whose slot base is known from the slot counts).
     buffers->n_words.assign(rows, 0);
@@ -913,7 +903,6 @@ void expand_half_list(const HalfList& half, bool weight_index_slots,
     run_workers([&](std::int64_t a, std::int64_t b) {
         expand_count_rows(half, buffers->slot_base, a, b, buffers);
     });
-    const double t_a = seconds_since(t0);
 
     // ---- the records: the block bases, the per-row counts and the long flags
     std::int64_t max_entries = 0, max_words = 0, max_slots = 0;
@@ -999,19 +988,10 @@ void expand_half_list(const HalfList& half, bool weight_index_slots,
     // right after the entry it belongs to.
     std::uint16_t* words = arrays->words.data();
     const std::uint8_t* records = arrays->records.data();
-    const double t_records = seconds_since(t0) - t_a;
     run_workers([&](std::int64_t a, std::int64_t b) {
         expand_write_rows(half, buffers->slot_base, a, b, records, record_size, wide,
                           buffers, words);
     });
-    if (trace) {
-        const double total = seconds_since(t0);
-        spdlog::info("graph image write: {} rows, {} edges, {} slots; pass A {:.3f} s, records "
-                     "and slots {:.3f} s, pass B {:.3f} s, total {:.3f} s, {} worker(s).",
-                     n, half.n_edges, half.slots.size() / std::size_t(half.index_bytes), t_a,
-                     t_records, total - t_a - t_records, total,
-                     std::max(1, thread_pool_size()));
-    }
 }
 
 std::int64_t graph_image_bytes(const GraphImageArrays& arrays) {
@@ -2081,7 +2061,6 @@ NoiseFitCacheHeader read_noise_fit_cache_into(const std::string& dir, int chunk_
             out->min_confidence[i] = bit ? floor : 0.0;
         }
     }
-    drop_page_cache(path);
     return header;
 }
 
@@ -2325,13 +2304,6 @@ ChunkEmLoopResidency em_residency(const char* loop, std::int64_t memory_limit_by
                                   const std::vector<std::int64_t>& chunk_stream_bytes,
                                   int probabilities_mode, int chunks_mode,
                                   std::int64_t reserve_bytes) {
-    // The test-only BAYSOR_TEST_EM_RESIDENT switch forces both classes at once
-    // (the residency measurements trace the streamed working set with it).
-    const int forced = test_em_resident_mode();
-    if (forced >= 0) {
-        probabilities_mode = forced;
-        chunks_mode = forced;
-    }
     const ChunkEmStreamModel& stream = chunk_em_stream_model(loop);
     if (memory_limit_bytes > 0) {
         return plan_chunk_em_residency(memory_limit_bytes, stream, largest_rows,
@@ -2709,7 +2681,6 @@ void read_mrf_input_into(const std::string& dir, int chunk_id, std::int64_t n_ro
         done += count;
     }
     input->n_rows = n_rows;
-    drop_page_cache(path);
 }
 
 MrfInput read_mrf_input(const std::string& dir, int chunk_id, std::int64_t n_rows) {
@@ -3151,7 +3122,6 @@ void read_mrf_fit_graph_into(const std::string& dir, const ChunkPhase1Info& info
     out->image = out->graph.take_image_arrays();
     read_graph_image(in, path, header.graph, &out->core, &out->image);
     if (out->image.n > 0) out->graph = MoleculeGraph<IdxT>::deserialize(std::move(out->image));
-    drop_page_cache(path);
 }
 
 /// The fit graph of one chunk (a convenience for the single-chunk callers).
@@ -3803,7 +3773,6 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
                         static_cast<std::streamsize>(prob_count * sizeof(float)));
                 if (!in) throw std::runtime_error("chunk fits: truncated '" + path + "'");
                 probs = streamed_probs.data();
-                drop_page_cache(path);
             }
             // Warm the next streamed chunk only now that this one's files are
             // read: issuing it first would put its device reads in front of
@@ -3828,7 +3797,6 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
                           static_cast<std::streamsize>(prob_count * sizeof(float)));
                 out.flush();
                 if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
-                drop_page_cache(path);
             }
         }
         mrf_m_step(&exprs, sums, /*pseudocount=*/true);

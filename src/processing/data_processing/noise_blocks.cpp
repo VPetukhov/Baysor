@@ -355,7 +355,6 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
                 probs = &memory[bi];
             } else {
                 read_noise_probabilities(block.probabilities_path(), n, &workspace.stored());
-                drop_page_cache(block.probabilities_path());
                 iter_read_bytes += noise_probability_file_bytes(n);
                 probs = &workspace;
             }
@@ -406,7 +405,6 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
 
             if (!in_memory(bi)) {
                 write_noise_probabilities(block.probabilities_path(), probs->stored());
-                drop_page_cache(block.probabilities_path());
                 iter_write_bytes += noise_probability_file_bytes(n);
             }
             block.release();
