@@ -528,13 +528,20 @@ TEST(NcvFast, NcvMethodConfig) {
                                     std::string("[plotting]\nncv_method = \"") + value + "\"\n");
         EXPECT_EQ(baysor::load_config(path).plotting.ncv_method, value);
     }
+    // The loader keeps the value; fill_and_check_plotting_options (which every
+    // run and the CLI call) is the one check, as for the other enum-like strings.
     for (const char* legacy : {"ri", "dense", "sparse"}) {
         const auto path = dir.write(std::string("l_") + legacy + ".toml",
                                     std::string("[plotting]\nncv_method = \"") + legacy + "\"\n");
-        EXPECT_THROW_MSG(baysor::load_config(path), std::runtime_error, "were the NCV methods of the Julia Baysor");
+        auto opts = baysor::load_config(path);
+        EXPECT_EQ(opts.plotting.ncv_method, legacy);
+        EXPECT_THROW_MSG(baysor::fill_and_check_plotting_options(opts.plotting, 3),
+                         std::runtime_error, "were the NCV methods of the Julia Baysor");
     }
     const auto bad = dir.write("bad.toml", "[plotting]\nncv_method = \"umap\"\n");
-    EXPECT_THROW_MSG(baysor::load_config(bad), std::runtime_error, "ncv_method");
+    auto bad_opts = baysor::load_config(bad);
+    EXPECT_THROW_MSG(baysor::fill_and_check_plotting_options(bad_opts.plotting, 3),
+                     std::runtime_error, "ncv_method");
 
     // The params dump writes the effective value and reads back.
     baysor::RunOptions opts;
