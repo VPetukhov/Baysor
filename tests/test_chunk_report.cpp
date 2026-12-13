@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <map>
 #include <random>
 #include <regex>
 #include <string>
@@ -102,8 +103,9 @@ nlohmann::json manifold_payload(const std::string& html) {
 }
 
 
-/// Two tissue blobs far enough apart for two pieces (`--component-gap 50`).
-std::string write_two_blobs(const TempDir& tmp, const std::string& name) {
+/// Two tissue blobs far enough apart for two pieces (`--component-gap 50`). `extra_gene`: a
+/// gene "A0" (sorting before G1) that only the second piece has.
+std::string write_two_blobs(const TempDir& tmp, const std::string& name, bool extra_gene = false) {
     std::mt19937 rng(7);
     std::normal_distribution<double> jitter(0.0, 2.5);
     std::ofstream f(tmp.path / name);
@@ -116,7 +118,9 @@ std::string write_two_blobs(const TempDir& tmp, const std::string& name) {
                 const int g0 = (ci + cj) % 2 == 0 ? 1 : 3;
                 for (int m = 0; m < 40; ++m) {
                     f << x0 + ci * 12.0 + 6.0 + jitter(rng) << ','
-                      << cj * 12.0 + 6.0 + jitter(rng) << ",G" << g0 << "\n";
+                      << cj * 12.0 + 6.0 + jitter(rng) << ",";
+                    if (extra_gene && blob == 1 && m % 8 == 0) f << "A0\n";
+                    else f << "G" << g0 << "\n";
                 }
             }
         }
@@ -443,6 +447,35 @@ TEST(ChunkReportCli, AFailedReportKeepsTheScratchAndResumeWritesIt) {
     ASSERT_EQ(resumed.exit_code, 0) << resumed.out << resumed.err;
     EXPECT_TRUE(fs::is_regular_file(fs::path(out) / "report.html"));
     EXPECT_FALSE(fs::exists(fs::path(out) / "chunks"));
+}
+
+TEST(ChunkReportCli, TheGeneManifoldColoursAreInTheReportsGeneOrder) {
+    // CHUNKOUT-5: the cluster colours of the gene manifold were read with the first piece's gene
+    // columns while the points are numbered in the union of the pieces' genes: a gene that only
+    // the second piece has shifted every later gene by one.
+    TempDir tmp("chunk_report_manifold_genes");
+    const std::string opts =
+        " -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 --chunk-size 3000 --component-gap 50 -p"
+        " --ncv-method full";
+    std::map<std::string, std::map<std::string, int>> cluster_of_gene;  // run -> gene -> k
+    for (const bool extra : {false, true}) {
+        const std::string name = extra ? "extra" : "plain";
+        const std::string f = write_two_blobs(tmp, name + ".csv", extra);
+        const auto r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + tmp.file(name) + "'");
+        ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+        const nlohmann::json mf =
+            manifold_payload(read_text_file(fs::path(tmp.file(name)) / "report.html"));
+        ASSERT_FALSE(mf.is_null());
+        for (std::size_t i = 0; i < mf.at("g").size(); ++i) {
+            cluster_of_gene[name][mf.at("g")[i].get<std::string>()] = mf.at("k")[i].get<int>();
+        }
+    }
+    ASSERT_TRUE(cluster_of_gene["plain"].count("G1") && cluster_of_gene["plain"].count("G3"));
+    EXPECT_NE(cluster_of_gene["plain"]["G1"], cluster_of_gene["plain"]["G3"]);
+    for (const char* gene : {"G1", "G3"}) {
+        ASSERT_TRUE(cluster_of_gene["extra"].count(gene)) << gene;
+        EXPECT_EQ(cluster_of_gene["extra"][gene], cluster_of_gene["plain"][gene]) << gene;
+    }
 }
 
 }  // namespace

@@ -1943,7 +1943,18 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
             has_clustering = true;
         }
         if (fit.profile_final.rows() > 0) {
-            clustering.exprs = fit.profile_final;  // P(gene | cluster), gene manifold colours
+            // P(gene | cluster) for the gene manifold's colours, in the report's gene order (the
+            // piece's columns are its own genes; the union of a split run has others).
+            const auto& mapping = gene_maps[static_cast<std::size_t>(fit.component)];
+            Eigen::MatrixXd exprs = Eigen::MatrixXd::Zero(
+                fit.profile_final.rows(), static_cast<Eigen::Index>(global_genes.size()));
+            for (Eigen::Index g = 0; g < fit.profile_final.cols(); ++g) {
+                const auto it = mapping.find(static_cast<int>(g));
+                if (it != mapping.end() && it->second > 0) {
+                    exprs.col(it->second - 1) = fit.profile_final.col(g);
+                }
+            }
+            clustering.exprs = std::move(exprs);
         }
         // The whole-piece gene manifold: the per-gene sums every chunk wrote
         // during its colour projection, added up here. The chunk boundaries
