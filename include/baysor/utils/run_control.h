@@ -32,12 +32,15 @@ void install_signal_handling();
 /// Whether a signal should wait for the next safe point (true only in stages
 /// that reach a safe point within seconds and write a checkpoint there).
 void set_deferrable(bool deferrable);
-bool deferrable();
 
 bool stop_requested();
 int stop_signal();
 
-/// Logs the interruption and exit_hint(), then exits with 128 + signal
+/// Throws RunInterrupted when a signal asked the run to stop at the next safe
+/// point (see set_deferrable()).
+void throw_if_stopped();
+
+/// Logs the interruption and the handler's hint, then exits with 128 + signal
 /// without running destructors.
 [[noreturn]] void exit_now(int signal);
 
@@ -45,14 +48,11 @@ int stop_signal();
 void set_stage(const std::string& name);
 std::string stage();
 
-/// Called by exit_now before it logs and exits (e.g. to wait for a
-/// checkpoint being flushed to disk); nullptr to remove. Removing it waits
-/// for a call in progress.
-void set_before_exit(std::function<void()> fn);
-
-/// Text logged when the process exits on a signal (how to resume).
-void set_exit_hint(const std::string& hint);
-std::string exit_hint();
+/// Called by exit_now before it logs and exits: returns the line to log under
+/// the interruption message (empty for none). A checkpointed run waits here
+/// for the checkpoint being flushed to disk and says how to resume. nullptr to
+/// remove; removing it waits for a call in progress.
+void set_exit_handler(std::function<std::string()> handler);
 /// A second line logged after the exit hint (empty: none), for what the
 /// checkpoint hint does not know: a split run sets which of its components
 /// are complete, a chunked run that its finished chunks are kept.

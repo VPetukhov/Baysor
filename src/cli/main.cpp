@@ -1290,7 +1290,6 @@ static int segment_dataset(
                 run_control::test_interrupt_point("clustering");
             }
         }
-        if (run_control::stop_requested()) throw RunInterrupted{run_control::stop_signal()};
 
         // The soft assignment matrix (n_clusters x n_molecules) is only read by
         // the clustering itself; the labels and the convergence traces are what
@@ -1524,7 +1523,6 @@ static int segment_dataset(
                 write_segmentation_result(w, seg);
             });
             run_control::test_interrupt_point("bmm_final");
-            if (run_control::stop_requested()) throw RunInterrupted{run_control::stop_signal()};
         }
 
         const int n_cells_final = seg.n_cells;
@@ -2149,7 +2147,7 @@ static int run_split(
             // the global random stream (duplicate-point jitter, the
             // single-threaded E-step) is reseeded.
             reset_global_xoshiro_rng();
-            RunCheckpoints comp_checkpoints(comp_ckpt_opts, checkpoints.resume_command(), coordinates,
+            RunCheckpoints comp_checkpoints(comp_ckpt_opts, checkpoints.resume_command(),
                                             BAYSOR_VERSION);
             try {
                 run.exit_code = segment_dataset(coordinates, comp_opts, comp_args, run.paths, cli_cmd,
@@ -3070,7 +3068,7 @@ static int run_command(
     start_thread_pool(n_threads, opts.threads);
     for (const auto& note : args.notes) spdlog::info("{}", note);
 
-    RunCheckpoints checkpoints(checkpoint_opts, resume_cmd, coordinates, BAYSOR_VERSION);
+    RunCheckpoints checkpoints(checkpoint_opts, resume_cmd, BAYSOR_VERSION);
     auto log_hint = [&]() {
         checkpoints.sync();
         const std::string hint = checkpoints.resume_hint();

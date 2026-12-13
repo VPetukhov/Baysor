@@ -713,7 +713,7 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     bmm_options.min_molecules_display = options.min_molecules_per_cell;
     if (options.iters_auto) bmm_options.plateau = PlateauRule{};
     bmm_options.after_iteration = [&](int, bool) {
-        if (run_control::stop_requested()) throw RunInterrupted{run_control::stop_signal()};
+        run_control::throw_if_stopped();
     };
     // The expected-count accumulator (36 B per molecule) is allocated after
     // the replay's position copy is gone, so the two do not overlap.
@@ -1392,125 +1392,124 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
                      meta.chunks.size(), meta.components.size(), dir);
     }
 
-    const bool was_deferrable = run_control::deferrable();
-    run_control::set_deferrable(true);
+    // A signal between two chunks stops the run at the next chunk boundary. The
+    // chunk loop is never entered inside a deferrable stage, so the flag is
+    // false again on the way out, whether the loop returns or throws.
+    struct DeferrableScope {
+        DeferrableScope() { run_control::set_deferrable(true); }
+        ~DeferrableScope() { run_control::set_deferrable(false); }
+    } deferrable_scope;
     std::vector<ChunkSegResult> results;
     results.reserve(meta.chunks.size());
     bool warned_no_ncv = false;
-    try {
-        for (std::size_t ci = 0; ci < meta.chunks.size(); ++ci) {
-            const ChunkStoreChunk& chunk = meta.chunks[ci];
-            if (options.component > 0 && chunk.component != options.component) continue;
-            if (run_control::stop_requested()) throw RunInterrupted{run_control::stop_signal()};
-            const auto fit_it = fits.find(chunk.component);
-            if (fit_it == fits.end()) {
-                throw std::runtime_error("chunk runner: fits.json has no piece " +
-                                         std::to_string(chunk.component));
-            }
-            const ChunkParamsInput params = read_chunk_params(dir, chunk, fit_it->second, options);
-            if (options.ncv && (!params.params.ncv || !params.params.ncv->usable()) &&
-                !warned_no_ncv) {
-                spdlog::warn(
-                    "Chunk NCV: the parameters of piece {} carry no usable NCV colour model "
-                    "(were the fits run with --ncv-method no?); the .seg files get no "
-                    "ncv_color.", chunk.component);
-                warned_no_ncv = true;
-            }
-            const std::uint64_t fingerprint =
-                chunk_seg_fingerprint(dir, meta, chunk, params, options);
-            const bool has_labels = has_file(chunk_labels_path(dir, chunk.id));
+    for (std::size_t ci = 0; ci < meta.chunks.size(); ++ci) {
+        const ChunkStoreChunk& chunk = meta.chunks[ci];
+        if (options.component > 0 && chunk.component != options.component) continue;
+        run_control::throw_if_stopped();
+        const auto fit_it = fits.find(chunk.component);
+        if (fit_it == fits.end()) {
+            throw std::runtime_error("chunk runner: fits.json has no piece " +
+                                     std::to_string(chunk.component));
+        }
+        const ChunkParamsInput params = read_chunk_params(dir, chunk, fit_it->second, options);
+        if (options.ncv && (!params.params.ncv || !params.params.ncv->usable()) &&
+            !warned_no_ncv) {
+            spdlog::warn(
+                "Chunk NCV: the parameters of piece {} carry no usable NCV colour model "
+                "(were the fits run with --ncv-method no?); the .seg files get no "
+                "ncv_color.", chunk.component);
+            warned_no_ncv = true;
+        }
+        const std::uint64_t fingerprint =
+            chunk_seg_fingerprint(dir, meta, chunk, params, options);
+        const bool has_labels = has_file(chunk_labels_path(dir, chunk.id));
 
-            run_control::set_stage("segmenting chunk " + std::to_string(chunk.id) + "/" +
-                                   std::to_string(meta.chunks.size()));
+        run_control::set_stage("segmenting chunk " + std::to_string(chunk.id) + "/" +
+                               std::to_string(meta.chunks.size()));
 
-            if (options.resume) {
-                std::error_code ec;
-                if (fs::is_regular_file(chunk_seg_path(dir, chunk.id), ec)) {
-                    try {
-                        const ChunkSegMeta seg =
-                            read_chunk_seg_meta(chunk_seg_path(dir, chunk.id));
-                        if (seg.chunk_id != chunk.id ||
-                            seg.n_rows != chunk.core_rows + chunk.halo_rows) {
-                            throw std::runtime_error("the file belongs to another chunk");
-                        }
-                        if (seg.fingerprint != fingerprint) {
-                            throw std::runtime_error(
-                                "chunk runner: '" + chunk_seg_path(dir, chunk.id) +
-                                "' was written with other parameters or another store; run "
-                                "without --resume to segment the chunks again");
-                        }
-                        ChunkSegResult skipped;
-                        skipped.chunk_id = chunk.id;
-                        skipped.component = chunk.component;
-                        skipped.local_id = chunk.local_id;
-                        skipped.rows = seg.n_rows;
-                        skipped.core_rows = seg.n_core;
-                        skipped.n_cells = seg.n_cells;
-                        skipped.n_expected = seg.n_expected;
-                        skipped.skipped = true;
-                        skipped.seg_bytes = seg.file_bytes;
-                        skipped.fingerprint = fingerprint;
-                        spdlog::info("Chunk {}/{}: finished by an earlier run ({} cells), kept.",
-                                     chunk.id, meta.chunks.size(), seg.n_cells);
-                        results.push_back(skipped);
-                        continue;
-                    } catch (const std::exception& e) {
-                        if (std::string(e.what()).find("run without --resume") !=
-                            std::string::npos) {
-                            throw;
-                        }
-                        spdlog::warn("Chunk {}/{}: the finished file cannot be kept ({}); "
-                                     "segmenting the chunk again.",
-                                     chunk.id, meta.chunks.size(), e.what());
+        if (options.resume) {
+            std::error_code ec;
+            if (fs::is_regular_file(chunk_seg_path(dir, chunk.id), ec)) {
+                try {
+                    const ChunkSegMeta seg =
+                        read_chunk_seg_meta(chunk_seg_path(dir, chunk.id));
+                    if (seg.chunk_id != chunk.id ||
+                        seg.n_rows != chunk.core_rows + chunk.halo_rows) {
+                        throw std::runtime_error("the file belongs to another chunk");
                     }
+                    if (seg.fingerprint != fingerprint) {
+                        throw std::runtime_error(
+                            "chunk runner: '" + chunk_seg_path(dir, chunk.id) +
+                            "' was written with other parameters or another store; run "
+                            "without --resume to segment the chunks again");
+                    }
+                    ChunkSegResult skipped;
+                    skipped.chunk_id = chunk.id;
+                    skipped.component = chunk.component;
+                    skipped.local_id = chunk.local_id;
+                    skipped.rows = seg.n_rows;
+                    skipped.core_rows = seg.n_core;
+                    skipped.n_cells = seg.n_cells;
+                    skipped.n_expected = seg.n_expected;
+                    skipped.skipped = true;
+                    skipped.seg_bytes = seg.file_bytes;
+                    skipped.fingerprint = fingerprint;
+                    spdlog::info("Chunk {}/{}: finished by an earlier run ({} cells), kept.",
+                                 chunk.id, meta.chunks.size(), seg.n_cells);
+                    results.push_back(skipped);
+                    continue;
+                } catch (const std::exception& e) {
+                    if (std::string(e.what()).find("run without --resume") !=
+                        std::string::npos) {
+                        throw;
+                    }
+                    spdlog::warn("Chunk {}/{}: the finished file cannot be kept ({}); "
+                                 "segmenting the chunk again.",
+                                 chunk.id, meta.chunks.size(), e.what());
                 }
             }
-
-            release_free_heap();
-            if (options.log) {
-                spdlog::info("Chunk {}/{} (piece {}, {} rows: {} core + {} halo): segmenting with "
-                             "the piece's parameters ({} initial cells, {}).",
-                             chunk.id, meta.chunks.size(), chunk.component,
-                             static_cast<std::int64_t>(chunk.core_rows + chunk.halo_rows),
-                             chunk.core_rows, chunk.halo_rows, params.n_cells,
-                             has_labels ? "MRF cluster labels" : "no molecule clustering");
-            }
-            bool is_3d = false;
-            for (const auto& component : meta.components) {
-                if (component.id == chunk.component) is_3d = component.is_3d;
-            }
-            ChunkSegResult result;
-            if (is_3d) {
-                result = segment_one<3, NarrowMoleculeIndex>(dir, chunk, params, options,
-                                                             fingerprint);
-            } else {
-                result = segment_one<2, NarrowMoleculeIndex>(dir, chunk, params, options,
-                                                             fingerprint);
-            }
-            if (options.log) {
-                const std::int64_t peak = process_peak_rss_bytes();
-                spdlog::info("Chunk {}/{}: {} cells, {} expected-count entries; {:.1f} s "
-                             "(load {:.1f}, NCV {:.1f}, averaging {:.1f}, segment {:.1f}, "
-                             "write {:.1f}); .seg {}{}.",
-                             chunk.id, meta.chunks.size(), result.n_cells, result.n_expected,
-                             result.seconds, result.load_seconds, result.ncv_seconds,
-                             result.ncv_average_seconds, result.segmentation_seconds,
-                             result.write_seconds,
-                             format_bytes(static_cast<double>(result.seg_bytes)),
-                             peak > 0 ? ", process peak RSS " +
-                                 format_bytes(static_cast<double>(peak)) : "");
-            }
-            results.push_back(result);
-            release_free_heap();
-            run_control::test_interrupt_point("chunk:" + std::to_string(chunk.id));
         }
-        // A signal that arrived during the last chunk (after its BMM loop) is not lost.
-        if (run_control::stop_requested()) throw RunInterrupted{run_control::stop_signal()};
-    } catch (...) {
-        run_control::set_deferrable(was_deferrable);
-        throw;
+
+        release_free_heap();
+        if (options.log) {
+            spdlog::info("Chunk {}/{} (piece {}, {} rows: {} core + {} halo): segmenting with "
+                         "the piece's parameters ({} initial cells, {}).",
+                         chunk.id, meta.chunks.size(), chunk.component,
+                         static_cast<std::int64_t>(chunk.core_rows + chunk.halo_rows),
+                         chunk.core_rows, chunk.halo_rows, params.n_cells,
+                         has_labels ? "MRF cluster labels" : "no molecule clustering");
+        }
+        bool is_3d = false;
+        for (const auto& component : meta.components) {
+            if (component.id == chunk.component) is_3d = component.is_3d;
+        }
+        ChunkSegResult result;
+        if (is_3d) {
+            result = segment_one<3, NarrowMoleculeIndex>(dir, chunk, params, options,
+                                                         fingerprint);
+        } else {
+            result = segment_one<2, NarrowMoleculeIndex>(dir, chunk, params, options,
+                                                         fingerprint);
+        }
+        if (options.log) {
+            const std::int64_t peak = process_peak_rss_bytes();
+            spdlog::info("Chunk {}/{}: {} cells, {} expected-count entries; {:.1f} s "
+                         "(load {:.1f}, NCV {:.1f}, averaging {:.1f}, segment {:.1f}, "
+                         "write {:.1f}); .seg {}{}.",
+                         chunk.id, meta.chunks.size(), result.n_cells, result.n_expected,
+                         result.seconds, result.load_seconds, result.ncv_seconds,
+                         result.ncv_average_seconds, result.segmentation_seconds,
+                         result.write_seconds,
+                         format_bytes(static_cast<double>(result.seg_bytes)),
+                         peak > 0 ? ", process peak RSS " +
+                             format_bytes(static_cast<double>(peak)) : "");
+        }
+        results.push_back(result);
+        release_free_heap();
+        run_control::test_interrupt_point("chunk:" + std::to_string(chunk.id));
     }
-    run_control::set_deferrable(was_deferrable);
+    // A signal that arrived during the last chunk (after its BMM loop) is not lost.
+    run_control::throw_if_stopped();
     return results;
 }
 

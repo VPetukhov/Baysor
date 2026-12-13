@@ -30,12 +30,11 @@ std::atomic<int> g_stop_signal{0};
 
 std::mutex g_text_mutex;
 std::string g_stage = "start-up";
-std::string g_exit_hint;
 std::string g_exit_note;
-// Held while g_before_exit runs: clearing it waits for a running call, so the
-// callback cannot outlive the object that registered it.
-std::mutex g_before_exit_mutex;
-std::function<void()> g_before_exit;
+// Held while g_exit_handler runs: clearing it waits for a running call, so the
+// handler cannot outlive the object that registered it.
+std::mutex g_exit_handler_mutex;
+std::function<std::string()> g_exit_handler;
 
 void handle_first_signal(int signal) {
     if (g_deferrable.load()) {
@@ -96,24 +95,25 @@ void install_signal_handling() {
 }
 
 void set_deferrable(bool deferrable) { g_deferrable.store(deferrable); }
-bool deferrable() { return g_deferrable.load(); }
 bool stop_requested() { return g_stop.load(); }
 int stop_signal() { return g_stop_signal.load(); }
 
+void throw_if_stopped() {
+    if (g_stop.load()) throw RunInterrupted{g_stop_signal.load()};
+}
+
 void exit_now(int signal) {
+    // The handler shuffles the checkpoint onto the disk and builds the hint, so
+    // the last checkpoint is not lost and the hint names it.
+    std::string hint;
     {
-        std::lock_guard<std::mutex> lock(g_before_exit_mutex);
-        if (g_before_exit) g_before_exit();
+        std::lock_guard<std::mutex> lock(g_exit_handler_mutex);
+        if (g_exit_handler) hint = g_exit_handler();
     }
     progress::clear_for_exit();
     spdlog::error("Interrupted by {} during {}.", signal_name(signal), stage());
-    const std::string hint = exit_hint();
     if (!hint.empty()) spdlog::error("{}", hint);
-    std::string note;
-    {
-        std::lock_guard<std::mutex> lock(g_text_mutex);
-        note = g_exit_note;
-    }
+    const std::string note = exit_note();
     if (!note.empty()) spdlog::error("{}", note);
     spdlog::default_logger()->flush();
     std::_Exit(128 + signal);
@@ -129,14 +129,9 @@ std::string stage() {
     return g_stage;
 }
 
-void set_before_exit(std::function<void()> fn) {
-    std::lock_guard<std::mutex> lock(g_before_exit_mutex);
-    g_before_exit = std::move(fn);
-}
-
-void set_exit_hint(const std::string& hint) {
-    std::lock_guard<std::mutex> lock(g_text_mutex);
-    g_exit_hint = hint;
+void set_exit_handler(std::function<std::string()> handler) {
+    std::lock_guard<std::mutex> lock(g_exit_handler_mutex);
+    g_exit_handler = std::move(handler);
 }
 
 std::string exit_note() {
@@ -147,11 +142,6 @@ std::string exit_note() {
 void set_exit_note(const std::string& note) {
     std::lock_guard<std::mutex> lock(g_text_mutex);
     g_exit_note = note;
-}
-
-std::string exit_hint() {
-    std::lock_guard<std::mutex> lock(g_text_mutex);
-    return g_exit_hint;
 }
 
 std::string signal_name(int signal) {

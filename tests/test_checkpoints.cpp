@@ -305,14 +305,14 @@ TEST(CheckpointIo, PayloadsAtTheBlockBoundaryAreResumed) {
         baysor::CheckpointOptions opts;
         opts.dir = tmp.file("ckpt_" + std::to_string(n));
         {
-            baysor::RunCheckpoints writer(opts, "resume", "in.csv", "test");
+            baysor::RunCheckpoints writer(opts, "resume", "test");
             writer.start(mols, "", 1);
             ASSERT_TRUE(writer.save(baysor::CheckpointStage::BmmFinal, 0, 0, [&](baysor::CompressedWriter& w) {
                 w.write(payload.data(), payload.size());
             }));
         }
         opts.resume = true;
-        baysor::RunCheckpoints reader(opts, "resume", "in.csv", "test");
+        baysor::RunCheckpoints reader(opts, "resume", "test");
         reader.start(mols, "", 1);
         ASSERT_EQ(reader.resume_stage(), baysor::CheckpointStage::BmmFinal);
         std::vector<unsigned char> back(n);

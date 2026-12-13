@@ -136,8 +136,7 @@ class RunCheckpoints {
 public:
     /// `resume_command`: the command line that resumes this run; `version`:
     /// the Baysor version (a checkpoint is resumed only by the same version).
-    RunCheckpoints(CheckpointOptions options, std::string resume_command, std::string input_path,
-                   std::string version);
+    RunCheckpoints(CheckpointOptions options, std::string resume_command, std::string version);
     ~RunCheckpoints();
 
     const CheckpointOptions& options() const { return opts_; }
@@ -197,13 +196,11 @@ public:
     void finish(bool keep);
 
 private:
-    void update_exit_hint() const;
     void commit(const std::string& tmp, const std::string& desc, double write_seconds,
                 std::uint64_t size, std::uint64_t raw);
 
     CheckpointOptions opts_;
     std::string resume_command_;
-    std::string input_path_;
     std::string version_;
     std::string params_text_;
     std::uint64_t data_hash_ = 0;
@@ -211,7 +208,6 @@ private:
     int n_genes_ = 0;
     int dim_ = 0;
     int n_threads_ = 0;
-    std::chrono::steady_clock::time_point run_start_;
     std::chrono::steady_clock::time_point last_save_;
     CheckpointStage resume_stage_ = CheckpointStage::None;
     int resume_iteration_ = 0;
