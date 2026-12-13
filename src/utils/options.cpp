@@ -733,7 +733,6 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
         opts.chunks.keep_scratch = toml_get_bool(sec, "keep_scratch", opts.chunks.keep_scratch);
         opts.chunks.halo = toml_get_double(sec, "halo", opts.chunks.halo);
         opts.chunks.prior_cells = toml_get_bool(sec, "prior_cells", opts.chunks.prior_cells);
-        opts.chunks.run_monolith = toml_get_bool(sec, "run_monolith", opts.chunks.run_monolith);
         opts.chunks.force_single = toml_get_bool(sec, "force_single", opts.chunks.force_single);
     }
 
@@ -760,7 +759,7 @@ bool chunk_options_are_default(const ChunkOptions& opts) {
            opts.molecules == def.molecules && opts.target == def.target &&
            opts.scratch == def.scratch && opts.keep_scratch == def.keep_scratch &&
            opts.halo == def.halo && opts.prior_cells == def.prior_cells &&
-           opts.run_monolith == def.run_monolith && opts.force_single == def.force_single;
+           opts.force_single == def.force_single;
 }
 
 std::string format_bound(double value) {
@@ -887,7 +886,6 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
         // The default is true; omit it like the other default keys so that a
         // no-prior run's params dump stays byte-identical.
         if (!opts.chunks.prior_cells) f << "prior_cells = false\n";
-        f << "run_monolith = " << (opts.chunks.run_monolith ? "true" : "false") << "\n";
         f << "force_single = " << (opts.chunks.force_single ? "true" : "false") << "\n";
     }
     return f.str();

@@ -2747,7 +2747,7 @@ int cmd_run(
         chunk_work = prepare_chunks(*components, coordinates, opts, n_threads,
                                      /*need_tables=*/true, opts.plotting.ncv_method, args.plot);
     }
-    if (chunk_work && chunk_work->needed && !opts.chunks.run_monolith &&
+    if (chunk_work && chunk_work->needed &&
         opts.segmentation.cluster_method != ClusterMethod::None &&
         opts.segmentation.cluster_method != ClusterMethod::Mrf) {
         chunk_work->needed = false;
@@ -2763,34 +2763,12 @@ int cmd_run(
 
     if (!checkpoints.options().resume) {
         const bool split = components && components->det.components.size() >= 2 &&
-                           !(chunk_work && chunk_work->needed && opts.chunks.run_monolith);
+                           !(chunk_work && chunk_work->needed);
         remove_stale_component_dirs(args.output, split ? components->det.components.size() : 0);
     }
     if (chunk_work && chunk_work->needed) {
-        if (!opts.chunks.run_monolith) {
-            return run_chunked_run(coordinates, opts, args, out_paths, cli_cmd, checkpoints,
-                                   n_threads, stain_specs, *components, *chunk_work);
-        }
-        set_stage("writing the chunk store");
-        const ChunkStoreMeta store = store_chunks(*components, *chunk_work, coordinates, opts,
-                                                   args.output);
-        const std::string scratch_dir = opts.chunks.scratch.empty()
-            ? (std::filesystem::path(args.output) / "chunks").string()
-            : opts.chunks.scratch;
-        spdlog::warn("--chunks-run-monolith: the store is written and the whole dataset is "
-                     "segmented in one run after it (the store uses disk, not the memory budget).");
-        const int rc = segment_dataset(coordinates, opts, args, out_paths, cli_cmd, checkpoints,
-                                       n_threads, stain_specs, nullptr);
-        if (!opts.chunks.keep_scratch) {
-            remove_chunk_segments(scratch_dir);
-            remove_chunk_fit_files(scratch_dir);
-            remove_chunk_store(scratch_dir);
-            std::error_code ec;
-            if (std::filesystem::is_empty(scratch_dir, ec) && !ec) {
-                std::filesystem::remove(scratch_dir, ec);
-            }
-        }
-        return rc;
+        return run_chunked_run(coordinates, opts, args, out_paths, cli_cmd, checkpoints,
+                               n_threads, stain_specs, *components, *chunk_work);
     }
     if (components && components->det.components.size() >= 2) {
         return run_split(coordinates, opts, args, out_paths, cli_cmd, checkpoints, n_threads, stain_specs,
@@ -3531,7 +3509,6 @@ int main(int argc, char* argv[]) {
     bool run_no_chunks = false;
     bool run_no_chunk_prior_cells = false;
     bool run_keep_scratch = false;
-    bool run_chunks_run_monolith = false;
     bool run_chunks_force = false;
     std::string run_chunk_scratch;
     std::string run_memory_limit;
@@ -3600,8 +3577,6 @@ int main(int argc, char* argv[]) {
     run->add_flag("--no-chunk-prior-cells", run_no_chunk_prior_cells,
         "Do not snap whole prior cells into one chunk: a cell may be cut by the geometric "
         "seams (the default keeps every eligible prior cell whole)");
-    run->add_flag("--chunks-run-monolith", run_chunks_run_monolith,
-        "Developer option: write the chunk store and then segment the whole dataset in one run");
     run->add_flag("--chunks-force", run_chunks_force,
         "Developer option: plan one chunk per tissue piece whatever --chunk-size says, so the "
         "chunk machinery runs on a single block (it must reproduce the monolith's parameters)");
@@ -3877,7 +3852,6 @@ int main(int argc, char* argv[]) {
             if (run_no_chunks) opts.chunks.enabled = false;
             if (run_no_chunk_prior_cells) opts.chunks.prior_cells = false;
             if (run_keep_scratch) opts.chunks.keep_scratch = true;
-            if (run_chunks_run_monolith) opts.chunks.run_monolith = true;
             if (run_chunks_force) opts.chunks.force_single = true;
             if (!run_chunk_scratch.empty()) opts.chunks.scratch = run_chunk_scratch;
             if (!run_memory_limit.empty()) {
