@@ -393,4 +393,34 @@ TEST(ChunkReportCli, TwoPiecesWriteOneReportForTheWholeRun) {
     EXPECT_FALSE(manifold_payload(html).is_null());
 }
 
+TEST(ChunkReportCli, ResumeKeepsTheChunksOfTheFinishedPieces) {
+    // RUNNER-1: starting piece 2 deleted the .seg files of piece 1, so a resumed run
+    // segmented the finished piece again.
+    TempDir tmp("chunk_two_pieces_resume");
+    const std::string f = write_two_blobs(tmp, "two.csv");
+    const std::string opts =
+        " -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 --chunk-size 3000 --component-gap 50"
+        " --ncv-method no";
+    const std::string out = tmp.file("out");
+    const std::string scratch = tmp.file("scratch");
+    const std::string run = "run '" + f + "'" + opts + " --chunk-scratch '" + scratch +
+                            "' --keep-scratch -o '" + out + "'";
+    // Chunks 1-2 are piece 1, chunks 3-4 piece 2: stop in the first chunk of piece 2.
+    auto first = run_cli(tmp, run, "BAYSOR_TEST_INTERRUPT_AT=chunk:3");
+    ASSERT_EQ(first.exit_code, 143) << first.out << first.err;
+    for (int chunk : {1, 2, 3}) {
+        EXPECT_TRUE(fs::exists(fs::path(scratch) / ("chunk-" + std::to_string(chunk) + ".seg")))
+            << chunk;
+    }
+    const auto resumed = run_cli(tmp, run + " --resume");
+    ASSERT_EQ(resumed.exit_code, 0) << resumed.out << resumed.err;
+    const std::string log = resumed.out + resumed.err;
+    for (int chunk : {1, 2, 3}) {
+        EXPECT_NE(log.find("Chunk " + std::to_string(chunk) + "/4: finished by an earlier run"),
+                  std::string::npos) << chunk << "\n" << log;
+    }
+    EXPECT_NE(log.find("Chunk 4/4"), std::string::npos);
+    EXPECT_EQ(log.find("Chunk 1/4 (piece 1"), std::string::npos) << log;
+}
+
 }  // namespace

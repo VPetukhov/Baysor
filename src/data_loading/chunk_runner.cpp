@@ -1424,7 +1424,6 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
     ChunkStore store(dir);
     const ChunkStoreMeta& meta = store.meta();
     const auto fits = read_piece_fits(dir);
-    if (!options.resume) remove_chunk_segments(dir);
     if (options.ncv) {
         spdlog::info("Neighborhood composition colors (NCV): every chunk applies the piece's "
                      "shared colour model (fast: the averaging over the chunk's graph; full: the "
