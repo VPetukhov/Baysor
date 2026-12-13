@@ -3028,7 +3028,6 @@ bool ensure_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
         old.index_bytes == static_cast<std::int32_t>(sizeof(IdxT)) &&
         old.flags == (second_graph ? kMrfFitGraphSecondGraph : 0) &&
         old.n_rows == info.rows &&
-        old.unfiltered_edges == info.edges &&
         same_double(old.long_edge_threshold_log, threshold) &&
         same_double(old.min_edge_length, min_edge_length) &&
         same_double(old.normalization_factor, info.normalization_factor)) {
@@ -3125,7 +3124,7 @@ MrfFitGraphHeader open_mrf_fit_graph(const std::string& dir, const ChunkPhase1In
     if (!read_mrf_fit_graph_header(path, &header) ||
         header.chunk_id != info.chunk_id || header.index_bytes != index_bytes ||
         header.flags != (second_graph ? kMrfFitGraphSecondGraph : 0) ||
-        header.n_rows != info.rows || header.unfiltered_edges != info.edges ||
+        header.n_rows != info.rows ||
         !same_double(header.long_edge_threshold_log, threshold) ||
         !same_double(header.min_edge_length, min_edge_length) ||
         !same_double(header.normalization_factor, info.normalization_factor)) {

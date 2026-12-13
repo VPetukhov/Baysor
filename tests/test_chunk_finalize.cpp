@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <numeric>
 #include <filesystem>
 #include <fstream>
@@ -148,6 +149,55 @@ TEST(ChunkCli, OneChunkPieceWithCoincidentMoleculesWritesTheMonolithsOutputs) {
     TempDir tmp("chunk_identity_dup");
     const std::string f = write_field(tmp, "field.csv", 11, /*coincident_pairs=*/2);
     const std::string opts = " -m 5 -s 6 --iters 60 -t 2 --skip-ncv-color";
+    const std::string mono = tmp.file("mono");
+    const std::string chunk = tmp.file("chunk");
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks -o '" + mono + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    r = run_cli(tmp, "run '" + f + "'" + opts + " --chunks-force -o '" + chunk + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv"}) {
+        EXPECT_EQ(read_text_file(fs::path(mono) / file), read_text_file(fs::path(chunk) / file))
+            << file;
+    }
+}
+
+/// A 3D field of 300 cells on a 20 µm lattice with copied molecules: the
+/// graph of 3D data is a kNN graph, so the confidence stage's and the graph
+/// stage's jitter draws give graphs with different edge counts.
+std::string write_field_3d_with_copies(const TempDir& tmp, const std::string& name,
+                                       unsigned seed, int copies) {
+    std::mt19937 rng(seed);
+    std::normal_distribution<double> jitter(0.0, 3.0), height(3.0, 1.0);
+    std::uniform_real_distribution<double> u(0.0, 1.0);
+    std::vector<std::string> rows;
+    char buffer[160];
+    for (int cj = 0; cj < 15; ++cj) {
+        for (int ci = 0; ci < 20; ++ci) {
+            const int g0 = (ci + cj) % 2 == 0 ? 1 : 3;
+            for (int m = 0; m < 30; ++m) {
+                std::snprintf(buffer, sizeof(buffer), "%.10g,%.10g,%.10g,G%d",
+                              ci * 20.0 + 10.0 + jitter(rng), cj * 20.0 + 10.0 + jitter(rng),
+                              height(rng), g0 + (u(rng) < 0.2 ? 1 : 0));
+                rows.push_back(buffer);
+            }
+        }
+    }
+    const std::size_t original = rows.size();
+    for (int c = 0; c < copies; ++c) rows.push_back(rows[rng() % original]);
+    std::ofstream f(tmp.path / name);
+    f << "x,y,z,gene\n";
+    for (const auto& row : rows) f << row << "\n";
+    return tmp.file(name);
+}
+
+// FITSB-1: a piece that is one chunk fits the MRF on the second adjacency, whose
+// edge count differs from the first one's in 3D when molecules share their
+// coordinates; the fit graph's check compared it with the first graph's count
+// and the run stopped with "does not match the fit graph".
+TEST(ChunkCli, OneChunkPieceOf3dDataWithCopiedMoleculesRunsAndWritesTheMonolithsOutputs) {
+    TempDir tmp("chunk_3d_copies");
+    const std::string f = write_field_3d_with_copies(tmp, "field.csv", 5, 1000);
+    const std::string opts = " -x x -y y -z z -g gene -m 5 -s 6 --iters 20 -t 1 --skip-ncv-color";
     const std::string mono = tmp.file("mono");
     const std::string chunk = tmp.file("chunk");
     auto r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks -o '" + mono + "'");
