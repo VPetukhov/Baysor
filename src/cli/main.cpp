@@ -694,14 +694,14 @@ static ChunkPreparation prepare_chunks(
             [](const ChunkInfo& a, const ChunkInfo& b) {
                 return a.predicted_peak_bytes < b.predicted_peak_bytes;
             })->predicted_peak_bytes;
-    if (!opts.chunks.force_single &&
+    if (budget.known && !opts.chunks.force_single &&
         static_cast<double>(opts.chunks.memory_limit) > budget.available_bytes) {
         spdlog::warn("Chunk plan: --memory-limit is {} but the machine has {} available; a chunk "
                      "that reaches the limit may not fit.",
                      format_bytes(static_cast<double>(opts.chunks.memory_limit)),
                      format_bytes(budget.available_bytes));
     }
-    if (largest > 0 && static_cast<double>(largest) > budget.available_bytes) {
+    if (budget.known && largest > 0 && static_cast<double>(largest) > budget.available_bytes) {
         spdlog::warn("Chunk plan: the largest chunk is predicted to peak at {} against {} "
                      "available; use a smaller --memory-limit or --chunk-size.",
                      format_bytes(static_cast<double>(largest)),
@@ -709,7 +709,7 @@ static ChunkPreparation prepare_chunks(
     }
     if (largest > 0 && static_cast<double>(largest) > static_cast<double>(opts.chunks.memory_limit)) {
         spdlog::warn("Chunk plan: the largest chunk is predicted to peak at {} above the memory "
-                     "limit of {}; it is split again.",
+                     "limit of {}; this chunk may exceed the limit.",
                      format_bytes(static_cast<double>(largest)),
                      format_bytes(static_cast<double>(opts.chunks.memory_limit)));
     }
