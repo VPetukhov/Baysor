@@ -3059,7 +3059,7 @@ TEST(BmmLoop, StableDisconnectedComponentsRemainStable) {
     EXPECT_EQ(data.assignment, (std::vector<int>{1, 1, 1, 2, 2, 2, 3, 3}));
     // The vote reads the window; bmm() then releases it.
     EXPECT_TRUE(data.assignment_history.empty());
-    EXPECT_TRUE(summary.from_history);
+    EXPECT_EQ(summary.stability.history_window, 3);
     EXPECT_EQ(data.n_components_trace.size(), 4u);  // initial trace + one per iteration
 }
 

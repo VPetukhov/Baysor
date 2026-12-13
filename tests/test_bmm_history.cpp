@@ -182,7 +182,7 @@ TEST(AssignmentVoteTable, HoldsFirstSeenValuesWithCountsAndChanges) {
         // Three blocks of the table, the last one partial.
         const int n = 2 * static_cast<int>(AssignmentVoteTable::kBlock) + 1234;
         const auto rows = random_rows(12, n, 9, 7u);
-        AssignmentVoteTable table(rows);
+        const AssignmentVoteTable table = baysor_test::vote_table(rows);
         ASSERT_EQ(table.size(), rows.size());
         ASSERT_EQ(table.n_molecules(), n);
         for (int i = 0; i < n; ++i) {
@@ -206,7 +206,7 @@ TEST(AssignmentVoteTable, CountsUpToTheMaximumNumberOfEntries) {
         rows[t][1] = 1000 + t;
         rows[t][2] = t % 2 ? 7 : 0;
     }
-    AssignmentVoteTable table(rows);
+    const AssignmentVoteTable table = baysor_test::vote_table(rows);
     for (int i = 0; i < 3; ++i) EXPECT_EQ(table_values(table, i), reference_values(rows, i)) << i;
     EXPECT_EQ(table.n_changed_after(0), 2);
     EXPECT_THROW(table.push_back(rows[0]), std::logic_error);
@@ -230,15 +230,15 @@ TEST(AssignmentVoteTable, RejectsMoreEntriesThanTheWindow) {
 
 TEST(AssignmentVoteTable, RejectsRowsOfDifferentLength) {
     AssignmentVoteTable h;
-    h.push_back({1, 2, 3});
-    EXPECT_THROW(h.push_back({1, 2}), std::invalid_argument);
+    baysor_test::push_row(h, {1, 2, 3});
+    EXPECT_THROW(baysor_test::push_row(h, {1, 2}), std::invalid_argument);
 }
 
 TEST(AssignmentVoteTable, LifespanMatchesRowBasedComputation) {
     for (unsigned seed : {1u, 2u, 3u}) {
         // Few guids that come and go, so streaks break at different depths.
         auto rows = random_rows(20, 300, 30, seed);
-        EXPECT_EQ(lifespan_map(AssignmentVoteTable(rows).lifespans()),
+        EXPECT_EQ(lifespan_map(baysor_test::vote_table(rows).lifespans()),
                   reference_lifespan(rows)) << "seed " << seed;
     }
     EXPECT_TRUE(AssignmentVoteTable().lifespans().empty());
@@ -256,11 +256,10 @@ void check_vote_without_assignment_and_workspace() {
             const int n = 20000;
             auto rows = random_rows(10, n, 7, seed);
             auto data = data_with_components<IdxT>(n, current);
-            data.assignment_history = AssignmentVoteTable(rows);
+            data.assignment_history = baysor_test::vote_table(rows);
             // A current assignment and filled loop scratch, as at the end of the loop.
             data.assignment = rows.back();
             data.workspace.new_assignment.assign(n, 3);
-            data.workspace.mol_pos.assign(n, IdxT{7});
             data.workspace.ids_by_comp.offsets = {0, n};
             data.workspace.ids_by_comp.ids.assign(n, IdxT{1});
 
@@ -308,7 +307,7 @@ void check_table_against_reference_history(const std::vector<std::pair<int, unsi
             PoolSizeGuard guard(n_threads);
             SCOPED_TRACE("threads " + std::to_string(n_threads));
             auto data = data_with_components<IdxT>(n, current);
-            data.assignment_history = AssignmentVoteTable(rows);
+            data.assignment_history = baysor_test::vote_table(rows);
             const auto [reassign, frac] = baysor::estimate_assignment_by_history(data.assignment_history, data.cell_of_guid());
             EXPECT_EQ(reassign, ref_reassign);
             EXPECT_EQ(frac, ref_frac);
@@ -356,7 +355,7 @@ TEST(BmmStability, ChangeFractionAveragesWholeSplitPeriods) {
     const int n = 100;
     std::vector<std::vector<int>> rows(8, std::vector<int>(n, 0));
     for (int t = 1; t < 8; ++t) rows[t].assign(n, 1);
-    EXPECT_DOUBLE_EQ(baysor::mean_change_frac_period3(AssignmentVoteTable(rows)), 0.0);
+    EXPECT_DOUBLE_EQ(baysor::mean_change_frac_period3(baysor_test::vote_table(rows)), 0.0);
 
     // Every step changes a quarter of the molecules; 8 rows -> 7 steps, the
     // last 6 of which are averaged. Every whole period changes 3 * 25.
@@ -364,12 +363,12 @@ TEST(BmmStability, ChangeFractionAveragesWholeSplitPeriods) {
     for (int t = 1; t < 8; ++t) {
         for (int i = 0; i < 25; ++i) toggling[t][i] = t % 2;
     }
-    EXPECT_DOUBLE_EQ(baysor::mean_change_frac_period3(AssignmentVoteTable(toggling)), 0.25);
+    EXPECT_DOUBLE_EQ(baysor::mean_change_frac_period3(baysor_test::vote_table(toggling)), 0.25);
 
     // Fewer than two entries: no change statistic.
     EXPECT_TRUE(std::isnan(baysor::mean_change_frac_period3(AssignmentVoteTable())));
     AssignmentVoteTable one;
-    one.push_back({1, 0, 0});
+    baysor_test::push_row(one, {1, 0, 0});
     EXPECT_TRUE(std::isnan(baysor::mean_change_frac_period3(one)));
 }
 
@@ -391,7 +390,7 @@ TEST(BmmStability, EstimateCombinesHistoryAndTrace) {
     std::vector<std::vector<int>> rows(11, std::vector<int>(40, 0));
     baysor::ComponentTrace trace{{2}, {}};
     for (int i = 0; i < 60; ++i) trace.counts.push_back(10 + i);
-    const auto s = baysor::estimate_stability(AssignmentVoteTable(rows), trace, /*min_molecules_display=*/2,
+    const auto s = baysor::estimate_stability(baysor_test::vote_table(rows), trace, /*min_molecules_display=*/2,
                                               /*drift_lookback=*/100);
     EXPECT_EQ(s.history_window, 11);
     EXPECT_EQ(s.change_iters, 9);  // (11 - 1) / 3 * 3

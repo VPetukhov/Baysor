@@ -21,8 +21,6 @@ struct BmmHistorySummary {
     /// Lifespan in iterations per component (see
     /// AssignmentVoteTable::lifespans); empty when it is unknown.
     std::vector<int> cell_lifespan;
-    /// False when the run had no assignment history (no refinement/vote).
-    bool from_history = false;
 };
 
 /// Parameters and hooks of one bmm() run: the loop knobs, then the checkpoint

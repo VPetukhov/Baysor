@@ -291,7 +291,7 @@ TEST(Cov2Bmm, EstimateAssignmentByHistoryMajorityVote) {
     data.components[0].guid = 10;
     data.components[1].guid = 20;
 
-    data.assignment_history = baysor::AssignmentVoteTable({
+    data.assignment_history = baysor_test::vote_table({
         {10, 10,  0, 99, 99},
         {10, 20,  0, 99, 99},
         {10, 10,  0, 20, 99},
@@ -329,7 +329,7 @@ TEST(Cov2Bmm, VerboseLoopWithHistoryAndRefineKeepsStableComponents) {
 
     EXPECT_EQ(data.n_components(), 3);
     EXPECT_EQ(data.assignment, (std::vector<int>{1, 1, 1, 2, 2, 2, 3, 3}));
-    EXPECT_TRUE(summary.from_history);
+    EXPECT_GT(summary.stability.history_window, 0);
     // bmm() released the vote window it derived the summary from.
     EXPECT_TRUE(data.assignment_history.empty());
     EXPECT_EQ(data.n_components_trace.size(), 4u);  // initial + 3 iterations
@@ -388,7 +388,6 @@ TEST(Cov2Bmm, ThreeDimensionalLoopWithSegmentsAndRefineStaysStable) {
     // The vote window is released; the summary holds what it carried: both
     // cells survived the whole 2-iteration window (GUIDs only, no noise).
     EXPECT_TRUE(data.assignment_history.empty());
-    EXPECT_TRUE(summary.from_history);
     EXPECT_EQ(summary.stability.history_window, 2);
     EXPECT_EQ(summary.cell_lifespan, (std::vector<int>{2, 2}));
     // Prior-segmentation bookkeeping was refreshed during the loop.
@@ -403,11 +402,11 @@ TEST(Cov2Bmm, ThreeDimensionalLoopWithSegmentsAndRefineStaysStable) {
 
 TEST(Cov2Trace, EstimateComponentLifespanHandlesUnbrokenAndBrokenStreaks) {
     EXPECT_TRUE(baysor::AssignmentVoteTable().lifespans().empty());
-    EXPECT_TRUE(baysor::AssignmentVoteTable({{0, 0}}).lifespans().empty());  // no cell in the newest entry
+    EXPECT_TRUE(baysor_test::vote_table({{0, 0}}).lifespans().empty());  // no cell in the newest entry
 
     // Unbroken streaks: guid 1 present in all three snapshots, guid 3 only in
     // the last two (it disappears going backward).
-    const baysor::AssignmentVoteTable unbroken({
+    const baysor::AssignmentVoteTable unbroken = baysor_test::vote_table({
         {1, 1, 2, 0},
         {1, 1, 3, 0},
         {1, 1, 3, 0},
@@ -417,7 +416,7 @@ TEST(Cov2Trace, EstimateComponentLifespanHandlesUnbrokenAndBrokenStreaks) {
 
     // Broken streaks: guid 2 vanishes in the oldest snapshot while guid 1 is
     // absent from the middle one, so neither survives the full history.
-    const baysor::AssignmentVoteTable broken({
+    const baysor::AssignmentVoteTable broken = baysor_test::vote_table({
         {1, 0, 0, 0},
         {2, 0, 0, 0},
         {1, 1, 2, 0},

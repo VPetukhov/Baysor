@@ -24,6 +24,7 @@
 #include <spdlog/spdlog.h>
 
 #include "baysor/processing/distributions/categorical_smoothed.h"
+#include "baysor/processing/models/assignment_vote_table.h"
 #include "baysor/processing/models/molecule_graph.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
@@ -58,6 +59,23 @@ inline void set_dense_counts(baysor::CategoricalSmoothed& p, const std::vector<f
         p.sum_counts += static_cast<double>(dense[g]);
     }
     p.n_genes = static_cast<int>(p.gene_ids.size());
+}
+
+/// Appends `row` (one value per molecule) to the vote table `t`.
+inline void push_row(baysor::AssignmentVoteTable& t, const std::vector<int>& row) {
+    const std::int64_t n = static_cast<std::int64_t>(row.size());
+    t.begin_push(n, baysor::AssignmentVoteTable::kMaxEntries);
+    baysor::parallel_region([&](baysor::ParallelRegion& region) {
+        t.push_rows(region, n, [&row](std::int64_t i) { return row[static_cast<std::size_t>(i)]; });
+    });
+    t.end_push();
+}
+
+/// A vote table of `rows`, oldest first.
+inline baysor::AssignmentVoteTable vote_table(const std::vector<std::vector<int>>& rows) {
+    baysor::AssignmentVoteTable t;
+    for (const auto& row : rows) push_row(t, row);
+    return t;
 }
 
 /// The counts of every gene of the panel.

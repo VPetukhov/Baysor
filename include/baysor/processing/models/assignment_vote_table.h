@@ -33,12 +33,6 @@ public:
     static constexpr std::size_t kMaxEntries = 255;
     static constexpr std::int64_t kBlock = 16384;
 
-    AssignmentVoteTable() = default;
-    /// push_back of every row, oldest first (for tests and small data).
-    explicit AssignmentVoteTable(const std::vector<std::vector<int>>& rows) {
-        for (const auto& row : rows) push_back(row);
-    }
-
     /// Number of recorded entries.
     std::size_t size() const { return n_entries_; }
     bool empty() const { return n_entries_ == 0; }
@@ -68,9 +62,6 @@ public:
     template <class F>
     void push_rows(ParallelRegion& region, std::int64_t n, F&& value_of);
     void end_push();
-
-    /// Append an entry. All rows must have the same length.
-    void push_back(const std::vector<int>& row);
 
 private:
     struct Slot {
@@ -237,15 +228,6 @@ inline void AssignmentVoteTable::end_push() {
         }
     }
     ++n_entries_;
-}
-
-inline void AssignmentVoteTable::push_back(const std::vector<int>& row) {
-    const std::int64_t n = static_cast<std::int64_t>(row.size());
-    begin_push(n, kMaxEntries);
-    parallel_region([&](ParallelRegion& region) {
-        push_rows(region, n, [&row](std::int64_t i) { return row[static_cast<std::size_t>(i)]; });
-    });
-    end_push();
 }
 
 } // namespace baysor

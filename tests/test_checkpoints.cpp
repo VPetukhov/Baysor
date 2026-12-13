@@ -481,8 +481,8 @@ TEST(BmmHistorySummary, MatchesTheHistoryItReleases) {
             };
             const auto summary = baysor::bmm(data, opts);
             EXPECT_TRUE(data.assignment_history.empty());
-            EXPECT_TRUE(summary.from_history);
             ASSERT_FALSE(history.empty());
+            EXPECT_EQ(summary.stability.history_window, static_cast<int>(history.size()));
 
             const auto ref_stability = baysor::estimate_stability(
                 history, data.n_components_trace, /*min_molecules_display=*/10);
