@@ -1,15 +1,13 @@
 #pragma once
 
 // Per-cell statistics of the `run` output stage, templated on the run's
-// molecule-ID type. The cell's molecule IDs come from split_ids<IdxT>, so they
-// are not truncated above 2^31 molecules.
+// molecule-ID type (the cell's molecule IDs come from split_ids<IdxT>).
 
 #include "baysor/processing/models/molecule_index.h"
 
 #include <cstdint>
 #include <limits>
 #include <string>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -17,48 +15,10 @@ namespace baysor {
 
 struct MoleculeData;
 
-/// Sums over the molecules of one cell (or of one group of molecules).
-struct CellMoleculeSums {
-    std::int64_t n_molecules = 0;
-    double sum_x = 0;
-    double sum_y = 0;
-    double sum_z = 0;
-    double sum_confidence = 0;
-    double sum_assignment_confidence = 0;
-    /// Prior label -> molecules of this cell carrying it. An unordered_map, as
-    /// in the original inline code: the cell-stats writer emits it in the
-    /// map's iteration order, which must not change.
-    std::unordered_map<int, int> prior_counts;
-};
-
-/// Sums over `ids[0..n)`, which are molecule IDs of the run's ID type.
-/// `assignment_confidence` may be empty (then its sum stays 0), and z is
-/// summed only when the data has it.
-template<class IdxT>
-CellMoleculeSums cell_molecule_sums(const MoleculeData& data,
-                                    const std::vector<double>* assignment_confidence,
-                                    const IdxT* ids, std::int64_t n);
-
-/// (largest, second largest) cluster count among the cell's molecules, i.e.
-/// the cell's cluster mode. Both 0 when the cell is empty.
-template<class IdxT>
-std::pair<std::int64_t, std::int64_t> cell_cluster_modes(
-    const std::vector<int>& cluster_per_molecule, const IdxT* ids, std::int64_t n);
-
-extern template CellMoleculeSums cell_molecule_sums<NarrowMoleculeIndex>(
-    const MoleculeData&, const std::vector<double>*, const NarrowMoleculeIndex*, std::int64_t);
-extern template CellMoleculeSums cell_molecule_sums<WideMoleculeIndex>(
-    const MoleculeData&, const std::vector<double>*, const WideMoleculeIndex*, std::int64_t);
-extern template std::pair<std::int64_t, std::int64_t> cell_cluster_modes<NarrowMoleculeIndex>(
-    const std::vector<int>&, const NarrowMoleculeIndex*, std::int64_t);
-extern template std::pair<std::int64_t, std::int64_t> cell_cluster_modes<WideMoleculeIndex>(
-    const std::vector<int>&, const WideMoleculeIndex*, std::int64_t);
-
-/// The per-cell numbers of the `segmentation_cell_stats.csv` row, computed by
-/// the exact statements of the run's cell-stats stage. The optional columns are
-/// NaN / false when the run has no such data, exactly as the matrix is
-/// pre-filled with NaN. The chunk runner stores this row in its `.seg` file, so
-/// a chunk's cell table is today's cell-stats arithmetic on the chunk.
+/// The per-cell numbers of the `segmentation_cell_stats.csv` row. The optional
+/// columns are NaN when the run has no such data, as the matrix is pre-filled
+/// with NaN. The chunk runner stores this row in its `.seg` file, so a chunk's
+/// cell table is the cell-stats arithmetic on the chunk.
 struct CellStatsRow {
     double x = std::numeric_limits<double>::quiet_NaN();
     double y = std::numeric_limits<double>::quiet_NaN();
@@ -99,13 +59,11 @@ struct CellStatsColumns {
 /// has no data or the cell has no value (the matrix's NaN pre-fill).
 std::vector<double> cell_stats_values(const CellStatsRow& row, const CellStatsColumns& columns);
 
-/// Compute one CellStatsRow per cell from the run's output-stage inputs.
-/// `ids_by_cell` are the cell's molecule IDs (split_ids of the final
-/// assignment); `assignment_confidence`, `cluster_per_molecule`,
-/// `cluster_per_cell` and `cell_lifespan` may be empty, which drops the same
-/// optional columns as the CSV writer does. The arithmetic is the inline loop
-/// of the output stage, statement for statement, so the values are bitwise the
-/// ones the run has always written.
+/// Compute one CellStatsRow per cell from the run's output-stage inputs, on
+/// the thread pool. `ids_by_cell` are the cell's molecule IDs (split_ids of the
+/// final assignment); `assignment_confidence` may be null and
+/// `cluster_per_molecule`, `cluster_per_cell` and `cell_lifespan` empty, which
+/// drops the same optional columns as the CSV writer does.
 template<class IdxT>
 std::vector<CellStatsRow> compute_cell_stats_rows(
     const MoleculeData& data,

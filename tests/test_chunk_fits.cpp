@@ -45,6 +45,7 @@
 #include "baysor/processing/bmm_algorithm/molecule_clustering.h"
 #include "baysor/processing/data_processing/triangulation.h"
 #include "baysor/processing/global_params.h"
+#include "baysor/processing/models/molecule_index.h"
 #include "baysor/processing/utils/utils.h"
 #include "baysor/reporting/gene_structure.h"
 #include "baysor/utils/options.h"
@@ -206,14 +207,14 @@ StoreFixture build_store(const TempDir& dir, int n_side, double step, bool singl
     }
     DatasetSummary summary;
     FineGrid fine;
-    DensityGrid g16;
     const ComponentParams cparams;
-    scan_density_grid(fixture.csv, mol, cparams, &summary, &fine, &g16);
-    const ComponentDetection det = detect_components(g16, &fine, cparams);
+    const DensityGrid density = scan_density_grid(fixture.csv, mol, cparams, &summary, &fine);
+    const ComponentDetection det = detect_components(density, &fine, cparams);
     EXPECT_EQ(det.map.n_components, 1);
-    const ChunkGrid grid = chunk_grid_from_detection(g16, fine, det);
+    const ChunkGrid grid = chunk_grid_from_detection(density, fine, det);
     ChunkParams params;
     params.molecule_budget = single_chunk ? 1 : budget;
+    params.single_chunk = single_chunk;
     params.halo_um = halo_um;
     ChunkScanSpec spec;
     spec.input = fixture.csv;
@@ -223,20 +224,12 @@ StoreFixture build_store(const TempDir& dir, int n_side, double step, bool singl
     spec.min_molecules_per_segment = prior.min_molecules_per_segment;
     spec.min_molecules_per_cell = 20;
     spec.need_prior_counts = true;
-    spec.chunked_components = {1};
     const ChunkTableResult info = scan_chunk_tables(spec);
-    class NoCutPlanner : public ChunkCutPlanner {
-    public:
-        std::vector<ChunkCut> plan_region(const ChunkRegionView&, std::int64_t) const override {
-            return {};
-        }
-    } no_cut;
-    const ChunkPlan plan =
-        plan_chunks(grid, params, /*scale=*/-1.0, single_chunk ? &no_cut : nullptr);
+    const ChunkPlan plan = plan_chunks(grid, params, /*scale=*/-1.0);
     EXPECT_FALSE(plan.chunks.empty());
     if (single_chunk) EXPECT_EQ(plan.chunks.size(), 1u);
     fixture.store = dir.file("store");
-    write_chunk_store(plan, spec, info.components, info, fixture.store);
+    write_chunk_store(plan, spec, info, fixture.store);
     return fixture;
 }
 
@@ -381,9 +374,10 @@ std::string read_file_text(const std::string& path) {
     return out.str();
 }
 
-/// What the EM fits write: the MRF trajectory, the labels and confidence files
-/// of every chunk (concatenated in the caller's id order) and the parameters
-/// file, for the byte-identity checks of the residency modes.
+/// What the EM fits give: the MRF trajectory (recorded through the test
+/// hook), the labels and confidence files of every chunk (concatenated in the
+/// caller's id order) and the parameters file, for the byte-identity checks
+/// of the residency modes.
 struct FitOutputs {
     std::vector<Eigen::MatrixXd> trajectory;
     std::vector<std::int32_t> labels;
@@ -392,10 +386,10 @@ struct FitOutputs {
 };
 
 FitOutputs collect_outputs(const std::string& dir, const ChunkStore& store,
-                           const std::vector<int>& ids) {
+                           const std::vector<int>& ids,
+                           std::vector<Eigen::MatrixXd> trajectory) {
     FitOutputs out;
-    const GlobalParams params = read_global_params(chunk_component_params_path(dir, 1));
-    if (params.cluster_profiles) out.trajectory = params.cluster_profiles->steps;
+    out.trajectory = std::move(trajectory);
     out.profiles = read_file_text(chunk_component_params_path(dir, 1));
     for (int id : ids) {
         const MoleculeData data = store.load_chunk(id);
@@ -479,63 +473,6 @@ TEST(NoiseBlocks, SeveralBlocksDoNotDependOnTheThreadCount) {
         for (std::size_t i = 0; i < hit.diffs.size(); ++i) {
             EXPECT_EQ(hit.diffs[i], first.diffs[i]) << i;
         }
-    }
-}
-
-TEST(NoiseBlocks, InMemoryAndFileProbabilitiesAgree) {
-    std::vector<std::unique_ptr<BlockData>> data;
-    for (int i = 0; i < 2; ++i) data.push_back(std::make_unique<BlockData>(make_block(
-        1200, 31u + static_cast<unsigned>(i), /*nn_id=*/5)));
-    std::vector<double> all_distances;
-    for (const auto& block : data) {
-        all_distances.insert(all_distances.end(), block->distances.begin(),
-                             block->distances.end());
-    }
-    const double q10 = quantile_of(all_distances, 0.1);
-    const double q90 = quantile_of(all_distances, 0.9);
-
-    auto run = [&](bool in_memory) {
-        TempDir scratch("noise_probs");
-        std::vector<InMemoryNoiseBlock<NarrowMoleculeIndex>> sources;
-        for (const auto& block : data) {
-            sources.emplace_back(block->distances, block->graph, &block->min_confidence);
-        }
-        std::vector<std::unique_ptr<NoiseFitBlock<NarrowMoleculeIndex>>> storage;
-        std::vector<NoiseFitBlock<NarrowMoleculeIndex>*> blocks;
-        for (std::size_t i = 0; i < sources.size(); ++i) {
-            if (in_memory) {
-                blocks.push_back(&sources[i]);
-            } else {
-                // A block whose probabilities live in a file: the same arrays,
-                // the file path instead of the in-memory matrix.
-                class FileBlock : public InMemoryNoiseBlock<NarrowMoleculeIndex> {
-                public:
-                    FileBlock(const std::vector<double>& d, const MoleculeGraph<NarrowMoleculeIndex>& g,
-                              const std::vector<double>* c, std::string path)
-                        : InMemoryNoiseBlock<NarrowMoleculeIndex>(d, g, c),
-                          path_(std::move(path)) {}
-                    const std::string& probabilities_path() const override { return path_; }
-                private:
-                    std::string path_;
-                };
-                storage.push_back(std::make_unique<FileBlock>(
-                    data[i]->distances, data[i]->graph, &data[i]->min_confidence,
-                    scratch.file("block-" + std::to_string(i) + ".probs")));
-                blocks.push_back(storage.back().get());
-            }
-        }
-        BlockNoiseFitOptions options;
-        options.q10 = q10;
-        options.q90 = q90;
-        return fit_noise_probabilities_blocks<NarrowMoleculeIndex>(blocks, options);
-    };
-    const BlockNoiseFitResult memory = run(true);
-    const BlockNoiseFitResult files = run(false);
-    expect_noise_bitwise(memory.params, files.params, "memory vs files");
-    EXPECT_EQ(memory.n_iters, files.n_iters);
-    ASSERT_EQ(memory.diffs.size(), files.diffs.size());
-    for (std::size_t i = 0; i < memory.diffs.size(); ++i) {
-        EXPECT_EQ(memory.diffs[i], files.diffs[i]) << i;
     }
 }
 
@@ -696,10 +633,9 @@ TEST(ChunkFits, NoiseCacheStorageModesAgreeAndReportTheirIo) {
     for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
     ASSERT_GE(ids.size(), 2u);
 
-    auto run = [&](int graphs_in_memory, int probs_in_memory) {
+    auto run = [&](int graphs_in_memory) {
         ChunkFitOptions opts = fit_options(10);
         opts.noise_graphs_in_memory = graphs_in_memory;
-        opts.probabilities_in_memory = probs_in_memory;
         const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
         const GlobalParams params =
             read_global_params(chunk_component_params_path(fixture.store, 1));
@@ -707,10 +643,10 @@ TEST(ChunkFits, NoiseCacheStorageModesAgreeAndReportTheirIo) {
     };
 
     // Resident graph and distances: the E-step does no I/O at all.
-    const auto [resident_fit, resident_noise] = run(1, 1);
-    // Files: one cache read per chunk per iteration, plus the probability
-    // read and write.
-    const auto [file_fit, file_noise] = run(0, 0);
+    const auto [resident_fit, resident_noise] = run(1);
+    // Files: one cache read per chunk per iteration (the posteriors are
+    // always in memory).
+    const auto [file_fit, file_noise] = run(0);
     ASSERT_TRUE(resident_noise.has_value());
     ASSERT_TRUE(file_noise.has_value());
     expect_noise_bitwise(*resident_noise, *file_noise, "noise cache storage");
@@ -721,21 +657,16 @@ TEST(ChunkFits, NoiseCacheStorageModesAgreeAndReportTheirIo) {
 
     std::int64_t rows = 0;
     std::int64_t cache_bytes = 0;
-    std::int64_t probs_file_bytes = 0;
     for (const auto& chunk : file_fit.chunks) {
         rows += chunk.rows;
-        probs_file_bytes += noise_probability_file_bytes(chunk.rows);
         std::error_code ec;
         cache_bytes += static_cast<std::int64_t>(
             std::filesystem::file_size(chunk_noise_cache_path(fixture.store, chunk.chunk_id), ec));
     }
     const std::int64_t iterations = file_fit.chunks.front().iterations;
-    EXPECT_EQ(file_fit.noise_bytes_per_iteration,
-              cache_bytes + 2 * probs_file_bytes)
+    EXPECT_EQ(file_fit.noise_bytes_per_iteration, cache_bytes)
         << "rows=" << rows << " blocks=" << file_fit.chunks.size() << " iters=" << iterations;
-    EXPECT_EQ(file_fit.noise_bytes_read,
-              (cache_bytes + probs_file_bytes) * iterations);
-    EXPECT_EQ(file_fit.noise_bytes_written, probs_file_bytes * iterations);
+    EXPECT_EQ(file_fit.noise_bytes_read, cache_bytes * iterations);
 
     // The cache is the compact image plus the distance dictionary and the
     // core and prior bitmaps, far below the phase-1 file the fit used to
@@ -745,8 +676,12 @@ TEST(ChunkFits, NoiseCacheStorageModesAgreeAndReportTheirIo) {
     // 49 B/row a v2 cache of the same image stored, and above the crop's
     // 28 B/row, where the weight indices pay for themselves 2.5 times over.
     ASSERT_GT(rows, 0);
+    // The cache stores the graph builder's image, so the test switch that
+    // forces the builder's wide record layout (208 B per 16 rows against 64)
+    // adds 9 B/row here: the bound follows the layout the builder made.
+    const double forced_layout = force_wide_indices() ? 9.0 : 0.0;
     const double bytes_per_row = static_cast<double>(cache_bytes) / static_cast<double>(rows);
-    EXPECT_LT(bytes_per_row, 55.0) << "cache bytes/row: " << bytes_per_row;
+    EXPECT_LT(bytes_per_row, 55.0 + forced_layout) << "cache bytes/row: " << bytes_per_row;
     std::int64_t nbr_bytes = 0;
     for (const auto& chunk : file_fit.chunks) {
         std::error_code ec;
@@ -974,14 +909,17 @@ TEST(MrfChunks, SingleChunkMatchesMonolithTrajectoryLabelsAndMatrix) {
         /*verbose=*/false);
     ASSERT_FALSE(expected.assignment.empty());
 
-    const ChunkFitOptions opts = mrf_fit_options();
+    ChunkFitOptions opts = mrf_fit_options();
+    std::vector<Eigen::MatrixXd> chunk_trajectory;
+    opts.recorded_trajectory = &chunk_trajectory;
     const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
     ASSERT_EQ(fit.chunks.size(), 1u);
 
-    const GlobalParams params = read_global_params(chunk_component_params_path(fixture.store, 1));
-    ASSERT_TRUE(params.cluster_profiles.has_value());
-    expect_trajectory_bitwise(params.cluster_profiles->steps, monolith_trajectory,
-                              "single chunk trajectory");
+    expect_trajectory_bitwise(chunk_trajectory, monolith_trajectory, "single chunk trajectory");
+    // E-13: the fit records no trajectory in the piece's parameters.
+    const std::string params_path = chunk_component_params_path(fixture.store, 1);
+    EXPECT_FALSE(read_global_params(params_path).cluster_profiles.has_value());
+    EXPECT_FALSE(std::filesystem::exists(global_params_trajectory_path(params_path)));
     EXPECT_EQ(fit.profile_iterations, static_cast<int>(monolith_trajectory.size()));
     expect_labels_match(fixture.store, fit.chunks.front().chunk_id, mono.data,
                         expected.assignment);
@@ -1017,10 +955,9 @@ TEST(MrfChunks, SeveralChunksDoNotDependOnThreadsOrProbabilityStorage) {
         PoolSizeGuard guard(threads);
         ChunkFitOptions opts = mrf_fit_options();
         opts.profile_probabilities_in_memory = in_memory;
+        std::vector<Eigen::MatrixXd> trajectory;
+        opts.recorded_trajectory = &trajectory;
         const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
-        const GlobalParams params =
-            read_global_params(chunk_component_params_path(fixture.store, 1));
-        EXPECT_TRUE(params.cluster_profiles.has_value());
         std::vector<std::int32_t> labels;
         for (int id : ids) {
             const MoleculeData data = store.load_chunk(id);
@@ -1029,10 +966,7 @@ TEST(MrfChunks, SeveralChunksDoNotDependOnThreadsOrProbabilityStorage) {
                             static_cast<std::size_t>(data.n_molecules()));
             labels.insert(labels.end(), part.begin(), part.end());
         }
-        return std::make_pair(
-            params.cluster_profiles ? params.cluster_profiles->steps
-                                    : std::vector<Eigen::MatrixXd>{},
-            labels);
+        return std::make_pair(trajectory, labels);
     };
 
     const auto first = run(1, 1);
@@ -1059,10 +993,9 @@ TEST(MrfChunks, GraphStorageModesMatchAndReportTheNewIo) {
         ChunkFitOptions opts = mrf_fit_options();
         opts.profile_graphs_in_memory = graphs_in_memory;
         opts.profile_probabilities_in_memory = probs_in_memory;
+        std::vector<Eigen::MatrixXd> trajectory;
+        opts.recorded_trajectory = &trajectory;
         const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
-        const GlobalParams params =
-            read_global_params(chunk_component_params_path(fixture.store, 1));
-        EXPECT_TRUE(params.cluster_profiles.has_value());
         std::vector<std::int32_t> labels;
         for (int id : ids) {
             const MoleculeData data = store.load_chunk(id);
@@ -1071,10 +1004,7 @@ TEST(MrfChunks, GraphStorageModesMatchAndReportTheNewIo) {
                             static_cast<std::size_t>(data.n_molecules()));
             labels.insert(labels.end(), part.begin(), part.end());
         }
-        return std::make_tuple(
-            params.cluster_profiles ? params.cluster_profiles->steps
-                                    : std::vector<Eigen::MatrixXd>{},
-            labels, fit);
+        return std::make_tuple(trajectory, labels, fit);
     };
 
     const auto [resident_trajectory, resident_labels, resident_fit] = run(1, 1);
@@ -1208,7 +1138,7 @@ TEST(MrfChunks, MrfInputStoresTheExactGenesAndConfidences) {
     EXPECT_LT(bytes_per_row, 12.0) << "input bytes/row: " << bytes_per_row;
 }
 
-TEST(MrfChunks, ImageCacheHoldsTheBuildersGraphExactly) {
+TEST(MrfChunks, TheImageCacheIsSmallerThanThePlainGraph) {
     TempDir dir("mrf_image");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
                                              /*halo_um=*/40.0, /*budget=*/300);
@@ -1217,29 +1147,16 @@ TEST(MrfChunks, ImageCacheHoldsTheBuildersGraphExactly) {
     for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
     ASSERT_GE(ids.size(), 2u);
     const std::vector<ChunkPhase1Info> phase1 = write_chunk_phase1(fixture.store, ids, 10);
-    const double piece_factor = piece_normalization_factor(phase1);
-    const ChunkQuantiles quantiles = compute_chunk_quantiles(
-        fixture.store, phase1, piece_factor);
 
-    // Write the caches, then check every chunk's image against the CSR the
-    // standard builder makes from the same filtered edge list: offsets,
-    // neighbour order and every weight must be bitwise the same.
+    // The cache is the core bitmap, the image's records and words, the weight
+    // indices and the table: well below the plain symmetric CSR the fit would
+    // otherwise rebuild (~78 B/row). The image is the builder's graph (see
+    // TheStoredImageRoundTripsEveryCodecPath and the trajectory tests).
     ChunkFitOptions opts = mrf_fit_options();
     opts.profile_graphs_in_memory = 0;
     opts.profile_probabilities_in_memory = 1;
     opts.cluster_max_iters = 1;
     fit_chunk_component(fixture.store, 1, opts);
-    for (const auto& info : phase1) {
-        std::string detail;
-        EXPECT_TRUE(mrf_fit_graph_matches_reference(fixture.store, info, quantiles,
-                                                    /*second_graph=*/false, &detail))
-            << "chunk " << info.chunk_id << ": " << detail;
-    }
-
-    // The cache is the encoded half list: the core bitmap, the row counts,
-    // the gap varints, the weight indices and the table. That is well below
-    // both the compact image a v3 cache stored (38 B/row) and the plain
-    // symmetric CSR the fit would otherwise rebuild (~78 B/row).
     std::int64_t cache_bytes = 0;
     std::int64_t rows = 0;
     std::int64_t edges = 0;
@@ -1251,12 +1168,23 @@ TEST(MrfChunks, ImageCacheHoldsTheBuildersGraphExactly) {
         edges += info.edges;
     }
     ASSERT_GT(rows, 0);
+    // The image is the builder's, so a forced wide record layout (see
+    // NoiseCacheStorageModesAgreeAndReportTheirIo) costs 9 B/row; the
+    // comparison against the plain CSR allows exactly that layout overhead.
+    const double forced_layout = force_wide_indices() ? 9.0 : 0.0;
     const double bytes_per_row = static_cast<double>(cache_bytes) / static_cast<double>(rows);
-    EXPECT_LT(bytes_per_row, 55.0) << "cache bytes/row: " << bytes_per_row;
+    EXPECT_LT(bytes_per_row, 55.0 + forced_layout) << "cache bytes/row: " << bytes_per_row;
+    std::int64_t forced_bytes = 0;
+    if (force_wide_indices()) {
+        for (const auto& info : phase1)
+            forced_bytes += (info.rows + 15) / 16 * (208 - 64);
+    }
     const std::int64_t plain_bytes = (rows + phase1.size()) *
             static_cast<std::int64_t>(sizeof(std::int64_t)) +
         edges * static_cast<std::int64_t>(sizeof(std::int32_t) + sizeof(double));
-    EXPECT_LT(cache_bytes, plain_bytes) << "encoded " << cache_bytes << " vs plain " << plain_bytes;
+    EXPECT_LT(cache_bytes, plain_bytes + forced_bytes)
+        << "encoded " << cache_bytes << " vs plain " << plain_bytes << " (+ " << forced_bytes
+        << " forced layout)";
 }
 
 TEST(MrfChunks, TheCacheStoresTheImageAndItsCounts) {
@@ -1401,114 +1329,6 @@ TEST(MrfChunks, TheStoredImageRoundTripsEveryCodecPath) {
     EXPECT_TRUE(graph_image_round_trip_for_tests(1000, {}, {}, {}, &detail)) << detail;
 }
 
-TEST(MrfChunks, TheWeightIndexImageKeepsTheBuildersGraphAndTheResults) {
-    TempDir dir("mrf_weight_index");
-    const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
-                                             /*halo_um=*/40.0, /*budget=*/300);
-    ChunkStore store(fixture.store);
-    std::vector<int> ids;
-    for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
-    ASSERT_GE(ids.size(), 2u);
-    const std::vector<ChunkPhase1Info> phase1 = write_chunk_phase1(fixture.store, ids, 10);
-    const double piece_factor = piece_normalization_factor(phase1);
-    const ChunkQuantiles quantiles = compute_chunk_quantiles(
-        fixture.store, phase1, piece_factor);
-
-    // The weight-index form of the image (the slots hold indices into the
-    // chunk's table, which the E-step and the sweep read through it) is the
-    // builder's graph too, and the fit keeps its bytes.
-    auto run = [&](bool weight_indices) {
-        if (weight_indices) setenv("BAYSOR_TEST_WEIGHT_INDEX_IMAGE", "1", 1);
-        else unsetenv("BAYSOR_TEST_WEIGHT_INDEX_IMAGE");
-        ChunkFitOptions opts = mrf_fit_options();
-        opts.profile_graphs_in_memory = 0;
-        opts.profile_probabilities_in_memory = 1;
-        opts.cluster_max_iters = 2;
-        const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
-        const GlobalParams params =
-            read_global_params(chunk_component_params_path(fixture.store, 1));
-        std::vector<std::int32_t> labels;
-        for (int id : ids) {
-            const MoleculeData data = store.load_chunk(id);
-            const std::vector<std::int32_t> part =
-                read_labels(chunk_labels_path(fixture.store, id),
-                            static_cast<std::size_t>(data.n_molecules()));
-            labels.insert(labels.end(), part.begin(), part.end());
-        }
-        return std::make_tuple(
-            params.cluster_profiles ? params.cluster_profiles->steps
-                                    : std::vector<Eigen::MatrixXd>{},
-            labels);
-    };
-    const auto [double_trajectory, double_labels] = run(false);
-    for (const auto& info : phase1) {
-        std::string detail;
-        EXPECT_TRUE(mrf_fit_graph_matches_reference(fixture.store, info, quantiles,
-                                                    /*second_graph=*/false, &detail))
-            << "chunk " << info.chunk_id << ": " << detail;
-    }
-    const auto [index_trajectory, index_labels] = run(true);
-    expect_trajectory_bitwise(index_trajectory, double_trajectory, "weight-index image");
-    EXPECT_EQ(index_labels, double_labels);
-    unsetenv("BAYSOR_TEST_WEIGHT_INDEX_IMAGE");
-    for (const auto& info : phase1) {
-        std::string detail;
-        EXPECT_TRUE(mrf_fit_graph_matches_reference(fixture.store, info, quantiles,
-                                                    /*second_graph=*/false, &detail))
-            << "chunk " << info.chunk_id << ": " << detail;
-    }
-}
-
-TEST(MrfChunks, ACacheOfAnOlderVersionIsRebuilt) {
-    TempDir dir("mrf_version");
-    const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
-                                             /*halo_um=*/40.0, /*budget=*/300);
-    ChunkStore store(fixture.store);
-    std::vector<int> ids;
-    for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
-    ASSERT_GE(ids.size(), 2u);
-    const std::vector<ChunkPhase1Info> phase1 = write_chunk_phase1(fixture.store, ids, 10);
-    const double piece_factor = piece_normalization_factor(phase1);
-    const ChunkQuantiles quantiles = compute_chunk_quantiles(
-        fixture.store, phase1, piece_factor);
-    ChunkFitOptions opts = mrf_fit_options();
-    opts.profile_graphs_in_memory = 0;
-    opts.profile_probabilities_in_memory = 1;
-    opts.cluster_max_iters = 1;
-    fit_chunk_component(fixture.store, 1, opts);
-
-    // Rewrite the version field (the 12-byte magic, then the int32) to the
-    // previous format's number: a resumed store holds such caches (version 4
-    // held the encoded half list), and the fit must rebuild them rather than
-    // read an image as a half list.
-    const std::int32_t old_version = 4;
-    for (const auto& info : phase1) {
-        const std::string path = chunk_mrf_fit_graph_path(fixture.store, info.chunk_id);
-        std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
-        ASSERT_TRUE(file) << path;
-        file.seekp(12);
-        file.write(reinterpret_cast<const char*>(&old_version), sizeof(old_version));
-        file.close();
-        ASSERT_TRUE(file) << path;
-    }
-    // The next fit rewrites every cache: the graph still matches the builder
-    // and the file carries the current version again.
-    fit_chunk_component(fixture.store, 1, opts);
-    for (const auto& info : phase1) {
-        std::string detail;
-        EXPECT_TRUE(mrf_fit_graph_matches_reference(fixture.store, info, quantiles,
-                                                    /*second_graph=*/false, &detail))
-            << "chunk " << info.chunk_id << ": " << detail;
-        const std::string path = chunk_mrf_fit_graph_path(fixture.store, info.chunk_id);
-        std::ifstream file(path, std::ios::binary);
-        ASSERT_TRUE(file) << path;
-        file.seekg(12);
-        std::int32_t version = 0;
-        file.read(reinterpret_cast<char*>(&version), sizeof(version));
-        EXPECT_EQ(version, 5) << path;
-    }
-}
-
 TEST(MrfChunks, ProfileAndNoiseLogEveryIterationWithoutVerbose) {
     TempDir dir("mrf_iteration_log");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
@@ -1558,8 +1378,6 @@ TEST(MrfChunks, ProfileAndNoiseLogEveryIterationWithoutVerbose) {
               static_cast<std::size_t>(fit.chunks.front().iterations));
     EXPECT_NE(logs.find("MB read"), std::string::npos) << logs;
     EXPECT_NE(logs.find("GB read"), std::string::npos) << logs;
-    // The prefetch runs in the file mode and reports its wait in both loops.
-    EXPECT_NE(logs.find("prefetch wait"), std::string::npos) << logs;
 }
 
 #if defined(__linux__)
@@ -1601,8 +1419,11 @@ TEST(ChunkIo, PrefetchWarmsThePageCache) {
     ASSERT_EQ(::posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED), 0);
     const std::int64_t cold = resident_pages();
     PageCachePrefetcher prefetcher;
+    const auto t0 = std::chrono::steady_clock::now();
     prefetcher.start({path});
-    EXPECT_LT(prefetcher.wait(), 1.0) << "issuing the read requests must not block";
+    prefetcher.wait();
+    EXPECT_LT(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), 1.0)
+        << "issuing the read requests must not block";
     // WILLNEED starts the reads and returns; the kernel fills the cache in the
     // background, so poll for the pages the helper asked for.
     // Every page of the file, not half of them: one request is clamped to the
@@ -1672,7 +1493,7 @@ TEST(MrfChunks, SingleChunkSparseMatrixMatchesMonolith) {
 // ===========================================================================
 //
 // `chunk_fits.cpp` counts a stream value into a bin with one floating-point
-// expression (`histogram_bin` / `sub_bin`) and, in an earlier version,
+// expression (`histogram_bin`) and, in an earlier version,
 // collected the refinement pass with a range test built from another one
 // (`[bin_log_lo, bin_log_hi)`). Near a bin edge the two disagree by one
 // rounding: a value counted in one bin was collected from its neighbour,
@@ -1708,14 +1529,6 @@ double q_bin_log_lo(std::int64_t bin) {
 double q_bin_log_hi(std::int64_t bin) {
     return kQLogLo + (kQLogHi - kQLogLo) * static_cast<double>(bin + 1) /
                      static_cast<double>(kQBins);
-}
-
-std::int64_t q_sub_bin(double logv, double lo, double hi) {
-    const double v = q_clamp_log(logv);
-    if (!(v > lo)) return 0;
-    if (!(v < hi)) return kQBins - 1;
-    const double x = (v - lo) / (hi - lo) * static_cast<double>(kQBins);
-    return std::clamp<std::int64_t>(static_cast<std::int64_t>(x), 0, kQBins - 1);
 }
 
 /// A raw value whose `log10(max(v, 1e-30))` is exactly `target`, so the
@@ -1864,14 +1677,6 @@ void expect_quantiles_equal(const ChunkQuantiles& got, const ChunkQuantiles& ref
     EXPECT_EQ(got.n_kept_edges, ref.n_kept_edges) << what;
 }
 
-/// RAII: restore the production collect cap even after a failed ASSERT.
-struct CollectCapGuard {
-    explicit CollectCapGuard(std::int64_t cap) { set_collect_cap_for_tests(cap); }
-    ~CollectCapGuard() { set_collect_cap_for_tests(0); }
-    CollectCapGuard(const CollectCapGuard&) = delete;
-    CollectCapGuard& operator=(const CollectCapGuard&) = delete;
-};
-
 // Values exactly on the computed top-level bin edges and their nextafter
 // neighbours. The default cap collects at the top level, where the old range
 // test disagreed with the counting index and threw "a refinement bin changed
@@ -1923,91 +1728,10 @@ TEST(ChunkFits, ExactQuantilesAtComputedBinEdges) {
     expect_quantiles_equal(q, ref, "bin edges");
 }
 
-// The same edge values with the collect cap forced down: the request has to
-// narrow through sub-bins, where the old code dropped a value counted in the
-// bin from the refinement pass and threw "a refinement rank is outside its
-// bin". The sub-bin edge values are included so the narrow arithmetic sees
-// values on `lo + (hi - lo) * k / N` as well.
-TEST(ChunkFits, ExactQuantilesAtComputedBinEdgesNarrowMode) {
-    TempDir dir("chunk_quant_edges_narrow");
-    std::vector<double> logs;
-    std::int64_t bin = 0;
-    constexpr double kInf = std::numeric_limits<double>::infinity();
-    for (std::int64_t b = 279621; b <= 279684 && logs.empty(); ++b) {
-        const double lo = q_bin_log_lo(b);
-        const double hi = q_bin_log_hi(b);
-        std::vector<double> cand;
-        for (double edge : {lo, hi}) {
-            for (double t : {std::nextafter(edge, -kInf), edge,
-                             std::nextafter(edge, kInf)}) {
-                if (q_histogram_bin(t) != b) continue;
-                if (std::find(cand.begin(), cand.end(), t) == cand.end()) {
-                    cand.push_back(t);
-                }
-            }
-        }
-        // Two values on a sub-bin edge inside the bin: they exercise the
-        // narrow-mode arithmetic and stay consistent for both versions.
-        const std::int64_t sub = kQBins / 2;
-        const double s = lo + (hi - lo) * static_cast<double>(sub) /
-                              static_cast<double>(kQBins);
-        for (double t : {s, std::nextafter(s, kInf)}) {
-            if (q_histogram_bin(t) == b && t >= lo && t < hi &&
-                std::find(cand.begin(), cand.end(), t) == cand.end()) {
-                cand.push_back(t);
-            }
-        }
-        std::int64_t missing = 0;
-        for (double t : cand) {
-            if (t < lo || !(t < hi)) ++missing;
-        }
-        // `missing` values are counted in bin b but lie outside the old
-        // range test's [lo, hi): the old narrow pass lost them, and with at
-        // most 11 values the q90 rank n-1 lands beyond what it counted.
-        if (missing >= 1 && cand.size() >= 4 && cand.size() <= 11) {
-            bin = b;
-            logs = cand;
-        }
-    }
-    ASSERT_GT(bin, 0) << "no bin with an edge value counted inside it from outside";
-    // The interior values sit on the sub-bin edge of sub = kQBins / 2, so the
-    // narrow pass sees values exactly on `lo + (hi - lo) * k / N` too.
-    {
-        const double lo = q_bin_log_lo(bin);
-        const double hi = q_bin_log_hi(bin);
-        const double sub_edge = lo + (hi - lo) * static_cast<double>(kQBins / 2) /
-                                    static_cast<double>(kQBins);
-        EXPECT_EQ(q_sub_bin(sub_edge, lo, hi), kQBins / 2);
-    }
-    std::vector<double> distances;
-    for (double t : logs) {
-        const double raw = raw_for_log(t);
-        ASSERT_GE(raw, 0.0) << "log10 value is not representable";
-        ASSERT_EQ(std::log10(std::max(raw, 1e-30)), t);
-        distances.push_back(raw);
-    }
-    ASSERT_GT(static_cast<std::int64_t>(distances.size()), 3);
-
-    const std::vector<double> lengths = {1e-3, 1e-2, 1e-1};
-    // Cap 3: the narrowed bin holds at most the three values of one edge
-    // group, so the fixed code collects at depth 1 (a sub-bin count above
-    // the cap would narrow forever -- the same for the old code), while the
-    // old code has already lost the `missing` value and the q90 rank falls
-    // outside what it counted.
-    const CollectCapGuard cap(3);   // forces the requests through narrow mode
-    const ChunkQuantiles q = quantiles_of_values(dir.path.string(), distances, lengths);
-    ChunkQuantiles ref;
-    reference_quantiles(distances, lengths, &ref);
-    expect_quantiles_equal(q, ref, "narrow bin edges");
-}
-
 // The streamed quantiles of random streams equal a full sort over many
-// seeds: heavy ties (a pool of magnitudes repeated five times) and values
-// clamped at kLogLo/kLogHi (0, 1e-300, 1e40, 1e300). Half the seeds run
-// with a collect cap of 16, under which the dense cluster of 70 distinct
-// values in one histogram bin forces the q90 requests through the narrow
-// path while every tie group (5 values) still collects directly -- a tie
-// group larger than the cap would narrow forever, the same for the old code.
+// seeds: heavy ties (a pool of magnitudes repeated five times), values
+// clamped at kLogLo/kLogHi (0, 1e-300, 1e40, 1e300) and a dense cluster of 70
+// distinct values in one histogram bin where the q90 ranks land.
 TEST(ChunkFits, StreamedQuantilesMatchFullSortOverSeeds) {
     constexpr double kInf = std::numeric_limits<double>::infinity();
     for (unsigned seed = 1; seed <= 12; ++seed) {
@@ -2026,10 +1750,8 @@ TEST(ChunkFits, StreamedQuantilesMatchFullSortOverSeeds) {
         for (int i = 0; i < 10; ++i) distances.push_back(std::pow(10.0, magnitude(rng)));
         for (double v : {0.0, 1e-30, 1e-300}) distances.push_back(v);
         // A dense cluster: 70 distinct values inside one histogram bin
-        // (log10 in [15, 16), spread 4e-5 around the bin centre, spacing far
-        // above a sub-bin width so each value sits in its own sub-bin). The
-        // q90 ranks land in the cluster, so with the cap the requests must
-        // narrow; without it they collect at the top level.
+        // (log10 in [15, 16), spread 4e-5 around the bin centre). The q90
+        // ranks land in the cluster.
         const double u_c = 15.0 + static_cast<double>(rng() % 1000) / 1000.0;
         const std::int64_t cluster_bin = q_histogram_bin(u_c);
         const double centre = 0.5 * (q_bin_log_lo(cluster_bin) + q_bin_log_hi(cluster_bin));
@@ -2063,9 +1785,6 @@ TEST(ChunkFits, StreamedQuantilesMatchFullSortOverSeeds) {
         for (int i = 0; i < 40; ++i) lengths.push_back(std::pow(10.0, magnitude(rng)));
         for (double v : {1e-30, 1e-300, 1e30, 1e40}) lengths.push_back(v);
 
-        // Odd seeds: cap 16 (the cluster's 70 values narrow, tie groups of
-        // 5 and every other bin collect); even seeds: the production cap.
-        const CollectCapGuard cap(seed % 2 == 1 ? 16 : 0);
         const ChunkQuantiles q = quantiles_of_values(dir.path.string(), distances, lengths);
         ChunkQuantiles ref;
         reference_quantiles(distances, lengths, &ref);
@@ -2154,12 +1873,9 @@ TEST(ChunkFits, PreparedAdjacencyMatchesTheFullBuild) {
     }
 }
 
-// The fast path (three passes) against the refinement path (six or more) on
-// the same values: every quantile must be bitwise equal and both must equal the
-// full sort. The collect cap is the switch between the two paths: with cap 1 no
-// bin qualifies for the fast collect and `compute_chunk_quantiles` falls back to
-// the refinement, with the production cap it takes the fast path.
-TEST(ChunkFits, FastQuantilesEqualTheRefinementOverSeeds) {
+// The quantiles of wide random streams with ties and clamped sentinels equal
+// the full sort bitwise, in two to four passes.
+TEST(ChunkFits, FastQuantilesEqualTheFullSortOverSeeds) {
     for (unsigned seed = 1; seed <= 16; ++seed) {
         TempDir dir("chunk_quant_fast");
         std::mt19937 rng(seed);
@@ -2184,41 +1900,23 @@ TEST(ChunkFits, FastQuantilesEqualTheRefinementOverSeeds) {
         for (double v : {0.0, 1e-30, 1e-300, 1e30, 1e300}) distances.push_back(v);
 
         const ChunkQuantiles fast = quantiles_of_values(dir.path.string(), distances, lengths);
-        ChunkPhase1Info info;
-        info.chunk_id = 1;
-        const ChunkQuantiles refined = compute_chunk_quantiles_refined_for_tests(
-            dir.path.string(), {info}, 1.0);
         ChunkQuantiles reference;
         reference_quantiles(distances, lengths, &reference);
         const std::string what = "seed " + std::to_string(seed);
-        // The fast path needs three passes (histogram, plain collect, derived
-        // collect), and one more when the MAD window's edges need a bin the
-        // first derived collect did not read; the refinement path needs six or
-        // more.
+        // The histogram and one collect pass, and one more when the MAD
+        // window's edges need a bin the first collect did not read.
         EXPECT_GE(fast.passes, 2) << what;
         EXPECT_LE(fast.passes, 4) << what;
-        EXPECT_GE(refined.passes, 6) << what;
         expect_quantiles_equal(fast, reference, what.c_str());
-        expect_quantiles_equal(refined, reference, what.c_str());
     }
 }
 
-// A stream with a single repeated length: the MAD is 0 and no length is kept.
-// The fast path resolves it from the bins the plain collect already read (two
-// passes); the refinement path must agree bitwise.
-// A rank whose bin holds more values than the collect cap: the fast path
-// refines the bin instead of handing the whole stream to the narrowing path.
-// The cluster's 6,000 values sit in one fine bin and agree to ~1e-12 in log,
-// so the first refinement level still holds them all and the second level is
-// what separates them: the fast path needs the histogram, the two refinement
-// passes and the collect pass (four), where the narrowing path answers with
-// one pass per level and stream (more than four on this stream).
-TEST(ChunkFits, FastQuantilesRefineAboveTheCollectCap) {
+// A rank in a crowded bin: 6,000 distinct values two ulps apart in one fine
+// bin (the lowest ranks, so q10 falls in them), below a background over 22
+// decades. The bin is collected whole in the one collect pass.
+TEST(ChunkFits, QuantilesOfACrowdedBinOfDistinctValues) {
     TempDir dir("chunk_quant_heavy");
     std::vector<double> distances, lengths;
-    // A background over 22 decades: the median, its MAD and their derived
-    // quantities sit in ordinary (sparse) bins, away from the cluster. Every
-    // value is distinct (a repeated value above the cap could not be refined).
     std::mt19937 rng(7);
     std::uniform_real_distribution<double> log_background(-20.0, 2.0);
     for (int i = 0; i < 20000; ++i) {
@@ -2226,65 +1924,33 @@ TEST(ChunkFits, FastQuantilesRefineAboveTheCollectCap) {
         distances.push_back(v);
         lengths.push_back(v);
     }
-    // 6,000 distinct values below the background, inside one fine bin (log10
-    // about -25), two ulps apart: their whole log range is far narrower than
-    // a level-1 sub-bin, so the first refinement still holds them all. They
-    // are the lowest ranks, so q10 falls in them and the median does not.
     const double base = std::pow(10.0, -25.0);
     for (int i = 0; i < 6000; ++i) {
         const double v = base * (1.0 + 2.0 * static_cast<double>(i) * 2.2204460492503131e-16);
         distances.push_back(v);
         lengths.push_back(v);
     }
-    ASSERT_EQ(static_cast<int>(distances.size()), 26000);
-
-    const CollectCapGuard cap(64);
-    const ChunkQuantiles fast = quantiles_of_values(dir.path.string(), distances, lengths);
-    ChunkPhase1Info info;
-    info.chunk_id = 1;
-    const ChunkQuantiles refined =
-        compute_chunk_quantiles_refined_for_tests(dir.path.string(), {info}, 1.0);
+    const ChunkQuantiles q = quantiles_of_values(dir.path.string(), distances, lengths);
     ChunkQuantiles ref;
     reference_quantiles(distances, lengths, &ref);
-    expect_quantiles_equal(fast, ref, "fast above the collect cap");
-    expect_quantiles_equal(refined, ref, "narrowing path");
-    // The bound: the histogram, a refinement pass, a second refinement pass
-    // and the collect pass.
-    EXPECT_LE(fast.passes, 4) << "fast passes: " << fast.passes;
-    EXPECT_GT(refined.passes, 4) << "narrowing passes: " << refined.passes;
-    std::fprintf(stderr, "FastQuantilesRefineAboveTheCollectCap: fast %d pass(es), narrowing %d\n",
-                 fast.passes, refined.passes);
-    // The production cap must take the same path with the same values.
-    set_collect_cap_for_tests(0);
-    const ChunkQuantiles production = quantiles_of_values(dir.path.string(), distances, lengths);
-    expect_quantiles_equal(production, ref, "fast at the production cap");
-    EXPECT_LE(production.passes, 2) << "production passes: " << production.passes;
-    std::fprintf(stderr, "FastQuantilesRefineAboveTheCollectCap: production %d pass(es)\n",
-                 production.passes);
+    expect_quantiles_equal(q, ref, "crowded bin");
+    EXPECT_LE(q.passes, 2) << "passes: " << q.passes;
 }
 
+// A stream with a single repeated length: the MAD is 0 and no length is kept.
 TEST(ChunkFits, FastQuantilesAgreeOnADegenerateStream) {
     TempDir dir("chunk_quant_degenerate");
     std::vector<double> distances(1000, 0.5);
     std::vector<double> lengths(2000, 0.25);
     const ChunkQuantiles fast = quantiles_of_values(dir.path.string(), distances, lengths);
-    ChunkPhase1Info info;
-    info.chunk_id = 1;
-    const ChunkQuantiles refined = compute_chunk_quantiles_refined_for_tests(
-        dir.path.string(), {info}, 1.0);
     ChunkQuantiles reference;
     reference_quantiles(distances, lengths, &reference);
     expect_quantiles_equal(fast, reference, "degenerate");
-    expect_quantiles_equal(refined, reference, "degenerate");
     EXPECT_LE(fast.passes, 3);
 }
 
-// FITSA-1: a value repeated more often than the collect cap at a wanted rank. The
-// refinement of a bin ends at cells that agree to ~15 digits, so the repeats of one
-// value stay in one cell above the cap; the fast path failed there and the
-// narrowing path, which cannot separate identical values, ran 128 passes over
-// all phase-1 files and threw "a quantile refinement did not converge". A cell
-// above the cap is now collected as distinct values with counts.
+// FITSA-1: a value repeated more often than the collect cap at a wanted rank:
+// its bin is collected as distinct values with counts.
 void expect_ties_above_the_cap(std::int64_t copies, int distinct, bool tie_lengths,
                                const char* what) {
     TempDir dir("chunk_quant_ties");
@@ -2301,14 +1967,7 @@ void expect_ties_above_the_cap(std::int64_t copies, int distinct, bool tie_lengt
     ChunkQuantiles ref;
     reference_quantiles(distances, lengths, &ref);
     expect_quantiles_equal(q, ref, what);
-    // The narrowing path would have needed 128 passes over all phase-1 files.
-    EXPECT_LE(q.passes, 8) << what << ": " << q.passes << " passes";
-}
-
-TEST(ChunkFits, FastQuantilesCollectRepeatedValuesAboveTheCollectCap) {
-    const CollectCapGuard cap(16);
-    expect_ties_above_the_cap(2000, 300, /*tie_lengths=*/true, "ties above a cap of 16");
-    expect_ties_above_the_cap(40, 300, /*tie_lengths=*/true, "ties just above a cap of 16");
+    EXPECT_LE(q.passes, 3) << what << ": " << q.passes << " passes";
 }
 
 TEST(ChunkFits, MoreThanFourMillionIdenticalValuesAtAWantedRank) {
@@ -2437,44 +2096,6 @@ TEST(ChunkFitsRealData, QuantilesOnStoredPhase1Files) {
     EXPECT_GT(q.passes, 1);
 }
 
-// The automatic in-memory/file decision of the two shared fits: with a
-// --memory-limit it follows the limit and the caller's model, never the host's
-// free memory, so two runs of the same plan choose the same mode on machines
-// with different free memory (step 3 of the S-fixes found the choice flipping).
-TEST(ChunkFits, InMemoryDecisionFollowsTheLimitNotTheHost) {
-    constexpr std::int64_t kMiB = std::int64_t{1} << 20;
-    MemoryBudget tight;
-    tight.known = true;
-    tight.available_bytes = 32 * kMiB;   // half of it is 16 MiB
-    MemoryBudget roomy;
-    roomy.known = true;
-    roomy.available_bytes = 64 * 1024 * kMiB;
-    const std::int64_t limit = 512 * kMiB;
-    // With a limit: the same answer on both hosts, from bytes + reserve alone.
-    for (std::int64_t bytes : {4 * kMiB, 16 * kMiB, 300 * kMiB, 600 * kMiB}) {
-        for (std::int64_t reserve : {std::int64_t{0}, 100 * kMiB}) {
-            const bool on_tight = decide_probabilities_in_memory(-1, bytes, reserve, limit, &tight);
-            const bool on_roomy = decide_probabilities_in_memory(-1, bytes, reserve, limit, &roomy);
-            EXPECT_EQ(on_tight, on_roomy)
-                << bytes << " + " << reserve << " under " << limit;
-            // A resident intermediate may not take more than a quarter
-            // of the limit (the per-chunk stages need the rest).
-            EXPECT_EQ(on_tight, bytes + reserve <= limit && bytes <= limit / 4);
-        }
-    }
-    // Without a limit (only an explicit --chunk-size): half of the machine's
-    // available memory is the documented fallback.
-    EXPECT_FALSE(decide_probabilities_in_memory(-1, 20 * kMiB, 0, 0, &tight));
-    EXPECT_TRUE(decide_probabilities_in_memory(-1, 20 * kMiB, 0, 0, &roomy));
-    // Forced modes win over both.
-    EXPECT_TRUE(decide_probabilities_in_memory(1, 1 << 30, 0, limit, &tight));
-    EXPECT_FALSE(decide_probabilities_in_memory(0, 1, 0, limit, &roomy));
-    // An unknown budget keeps the 2 GiB default.
-    MemoryBudget unknown;
-    EXPECT_TRUE(decide_probabilities_in_memory(-1, kMiB, 0, 0, &unknown));
-    EXPECT_FALSE(decide_probabilities_in_memory(-1, 3 * 1024 * kMiB, 0, 0, &unknown));
-}
-
 // ===========================================================================
 // The EM loops' residency: the fill rule at the fit level
 // ===========================================================================
@@ -2532,8 +2153,11 @@ TEST(MrfChunks, TheFillRuleFillsTheBudgetAndKeepsTheResults) {
     auto run = [&](std::int64_t memory_limit) {
         ChunkFitOptions opts = mrf_fit_options();
         opts.memory_limit_bytes = memory_limit;
+        std::vector<Eigen::MatrixXd> trajectory;
+        opts.recorded_trajectory = &trajectory;
         const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
-        return std::make_pair(fit, collect_outputs(fixture.store, store, ids));
+        return std::make_pair(fit,
+                              collect_outputs(fixture.store, store, ids, std::move(trajectory)));
     };
 
     const auto [all_resident, resident_out] =
@@ -2599,9 +2223,9 @@ TEST(MrfChunks, TheFillRuleFillsTheBudgetAndKeepsTheResults) {
     EXPECT_EQ(files.profile_bytes_per_iteration, stream_total + 2 * probs_bytes);
 }
 
-// The same for the noise fit: the posteriors and the `.nzg` caches under the
-// fill rule. All resident, partial (the posteriors and the first cache) and
-// files give bitwise the same model and confidences.
+// The same for the noise fit: the posteriors (always in memory, E-14) and the
+// `.nzg` caches under the fill rule. All resident, partial (the first cache)
+// and files give bitwise the same model and confidences.
 TEST(ChunkFits, TheNoiseFillRuleFillsTheBudgetAndKeepsTheResults) {
     TempDir dir("noise_fill");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
@@ -2611,12 +2235,7 @@ TEST(ChunkFits, TheNoiseFillRuleFillsTheBudgetAndKeepsTheResults) {
     for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
     ASSERT_GE(ids.size(), 2u);
 
-    ChunkComponentFit first;
-    {
-        ChunkFitOptions opts = fit_options(10);
-        opts.probabilities_in_memory = 1;
-        first = fit_chunk_component(fixture.store, 1, opts);
-    }
+    const ChunkComponentFit first = fit_chunk_component(fixture.store, 1, fit_options(10));
     ASSERT_EQ(first.chunks.size(), ids.size());
     std::int64_t rows = 0;
     std::int64_t largest_rows = 0;
@@ -2646,7 +2265,6 @@ TEST(ChunkFits, TheNoiseFillRuleFillsTheBudgetAndKeepsTheResults) {
     auto run = [&](std::int64_t memory_limit) {
         ChunkFitOptions opts = fit_options(10);
         opts.memory_limit_bytes = memory_limit;
-        opts.keep_probabilities = true;
         const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
         std::string confidences;
         for (int id : ids)
@@ -2692,29 +2310,17 @@ TEST(ChunkFits, TheNoiseFillRuleFillsTheBudgetAndKeepsTheResults) {
     EXPECT_EQ(partial.noise_em_budget_bytes, probs_bytes + chunk_resident.front());
     EXPECT_EQ(partial.noise_bytes_per_iteration,
               stream_total - noise_fit_data_bytes(fixture.store, ids.front()).stream_bytes);
-    EXPECT_FALSE(partial_probs.probabilities_in_memory);
-    EXPECT_EQ(partial_probs.noise_resident_probability_chunks, 1);
-    EXPECT_EQ(partial_probs.noise_resident_chunks, 0);
-    EXPECT_EQ(partial_probs.noise_resident_bytes, chunk_probs[0]);
-    // The probability files carry a header each: a pass reads and writes them.
-    std::int64_t probs_file_total = 0;
-    std::int64_t resident_probs_file = 0;
-    for (std::size_t i = 0; i < ids.size(); ++i) {
-        const std::int64_t size = static_cast<std::int64_t>(
-            std::filesystem::file_size(chunk_probabilities_path(fixture.store, ids[i])));
-        probs_file_total += size;
-        if (i == 0) resident_probs_file = size;
+    // A budget below the posteriors keeps them in memory anyway and streams
+    // every cache.
+    for (const ChunkComponentFit* fit : {&partial_probs, &files}) {
+        EXPECT_TRUE(fit->probabilities_in_memory);
+        EXPECT_FALSE(fit->noise_graphs_in_memory);
+        EXPECT_EQ(fit->noise_resident_probability_chunks, static_cast<int>(ids.size()));
+        EXPECT_EQ(fit->noise_resident_chunks, 0);
+        EXPECT_EQ(fit->noise_resident_bytes, probs_bytes);
+        EXPECT_EQ(fit->noise_bytes_per_iteration, stream_total);
     }
-    // The streamed posteriors are read and written; the first chunk's are
-    // resident (the fill's order).
-    EXPECT_EQ(partial_probs.noise_bytes_per_iteration,
-              stream_total + 2 * (probs_file_total - resident_probs_file));
-    EXPECT_FALSE(files.probabilities_in_memory);
-    EXPECT_FALSE(files.noise_graphs_in_memory);
-    EXPECT_EQ(files.noise_resident_chunks, 0);
-    EXPECT_EQ(files.noise_resident_bytes, 0);
     EXPECT_EQ(files.noise_em_budget_bytes, 0);
-    EXPECT_EQ(files.noise_bytes_per_iteration, stream_total + 2 * probs_file_total);
 }
 
 // The resident `.nzg` cache holds the distances, the core flags, the prior
@@ -2736,8 +2342,7 @@ TEST(ChunkFits, TheResidentNoiseCacheCountsThePriorFloorButNotAMask) {
     ASSERT_TRUE((prior_store.meta().flags & kChunkHasPrior) != 0);
     ASSERT_GT(plain_store.meta().chunks.size(), 1u);
     ASSERT_EQ(plain_store.meta().chunks.size(), prior_store.meta().chunks.size());
-    ChunkFitOptions opts = fit_options(10);
-    opts.probabilities_in_memory = 1;
+    const ChunkFitOptions opts = fit_options(10);
     const ChunkComponentFit plain_fit = fit_chunk_component(plain.store, 1, opts);
     const ChunkComponentFit prior_fit = fit_chunk_component(prior.store, 1, opts);
     ASSERT_EQ(plain_fit.chunks.size(), prior_fit.chunks.size());

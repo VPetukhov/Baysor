@@ -1,12 +1,12 @@
 #pragma once
 
 // The gene-pair matrix of the MRF ICA start, in the two forms the clustering
-// uses: the dense matrix (today's pairwise_gene_spatial_cor) and the sparse
-// matrix with only the gene pairs that are neighbours somewhere. The builders
-// return the raw summed edge weights; `normalize_*` applies today's
-// sqrt(row sum x column sum) normalisation. Splitting the two steps lets the
-// chunked fit sum the matrix over the chunks' core molecules and normalise the
-// piece's sum once, while a single chunk reproduces today's matrix bit for bit.
+// uses: the dense matrix (pairwise_gene_spatial_cor) and the sparse matrix
+// with only the gene pairs that are neighbours somewhere. The builders return
+// the raw summed edge weights; `normalize_*` divides every entry by
+// max(sqrt(sum_weight[row] x sum_weight[col]), 0.1), sum_weight being a gene's
+// row sum plus column sum. The chunked fit sums the raw matrices over the
+// chunks' core molecules and normalises the piece's sum once.
 
 #include "baysor/processing/models/molecule_graph.h"
 
@@ -33,7 +33,7 @@ Eigen::MatrixXd dense_gene_pair_weights(
     int n_genes = 0
 );
 
-/// Today's normalisation of a raw dense gene-pair matrix, in place.
+/// Normalisation of a raw dense gene-pair matrix, in place.
 void normalize_gene_pair_weights(Eigen::MatrixXd* matrix);
 
 /// Raw sparse gene-pair weights (only touched pairs stored).
@@ -47,11 +47,11 @@ Eigen::SparseMatrix<double> sparse_gene_pair_weights(
     int n_genes = 0
 );
 
-/// The `sum_weight` vector today's sparse normalisation uses: row sum plus
-/// column sum of the raw matrix, per gene.
+/// The `sum_weight` vector of the sparse normalisation: row sum plus column
+/// sum of the raw matrix, per gene.
 std::vector<double> sparse_gene_pair_sum_weight(const Eigen::SparseMatrix<double>& matrix);
 
-/// Today's normalisation of a raw sparse gene-pair matrix, in place.
+/// Normalisation of a raw sparse gene-pair matrix, in place.
 void normalize_gene_pair_weights(Eigen::SparseMatrix<double>* matrix,
                                  const std::vector<double>& sum_weight);
 

@@ -3,6 +3,7 @@
 #include "baysor/utils/general.h"
 #include "baysor/reporting/report_raster.h"
 #include "baysor/utils/jpeg2000.h"
+#include "baysor/utils/thread_pool.h"
 
 #include <tiffio.h>
 
@@ -262,35 +263,63 @@ std::vector<std::vector<float>> read_stain_windows(const StainImageSpec& spec,
                 const size_t band_stride = static_cast<size_t>(width) * px_bytes;
                 buf.assign(band_stride * th, 0);
                 const uint32_t ty0 = (static_cast<uint32_t>(row_first) / th) * th;
+                struct TileJob {
+                    uint32_t tx = 0;
+                    std::vector<uint8_t> raw, decoded;
+                };
+                std::vector<TileJob> jobs;
                 for (uint32_t ty = ty0; ty <= static_cast<uint32_t>(row_last); ty += th) {
                     std::fill(buf.begin(), buf.end(), 0);
+                    std::vector<uint32_t> cols;
                     for (uint32_t tx = 0; tx < width; tx += tw) {
-                        bool needed = false;
                         for (const auto& s : states) {
                             if (s.r_last < static_cast<int>(ty) || s.r_first >= static_cast<int>(ty + th)) continue;
                             if (s.c_last < static_cast<int>(tx) || s.c_first >= static_cast<int>(tx + tw)) continue;
-                            needed = true;
+                            cols.push_back(tx);
                             break;
                         }
-                        if (!needed) continue;
-                        if (jpeg2000) {
-                            const ttile_t index = TIFFComputeTile(tif.get(), tx, ty, 0, 0);
+                    }
+                    if (jpeg2000) {
+                        // The TIFF handle is not thread-safe: read every raw
+                        // tile of the band first, then decode them in parallel.
+                        jobs.clear();
+                        jobs.resize(cols.size());
+                        for (size_t k = 0; k < cols.size(); ++k) {
+                            TileJob& j = jobs[k];
+                            j.tx = cols[k];
+                            const ttile_t index = TIFFComputeTile(tif.get(), j.tx, ty, 0, 0);
                             const uint64_t size = TIFFGetStrileByteCount(tif.get(), index);
                             if (size == 0 || size > static_cast<uint64_t>(std::numeric_limits<tmsize_t>::max())) {
                                 throw std::runtime_error("Image '" + spec.name + "': invalid JPEG 2000 tile size");
                             }
-                            std::vector<uint8_t> raw(static_cast<size_t>(size));
-                            if (TIFFReadRawTile(tif.get(), index, raw.data(), static_cast<tmsize_t>(size)) != static_cast<tmsize_t>(size)) {
+                            j.raw.resize(static_cast<size_t>(size));
+                            if (TIFFReadRawTile(tif.get(), index, j.raw.data(), static_cast<tmsize_t>(size)) !=
+                                static_cast<tmsize_t>(size)) {
                                 throw std::runtime_error("Image '" + spec.name + "': cannot read raw JPEG 2000 tile");
                             }
-                            decode_jpeg2000(raw, tile, tw, th, static_cast<uint16_t>(used_spp), bits, format);
-                        } else if (TIFFReadTile(tif.get(), tile.data(), tx, ty, 0, 0) < 0) {
-                            throw std::runtime_error("Image '" + spec.name + "': cannot read tile");
                         }
-                        const uint32_t cw = std::min(tw, width - tx);
-                        for (uint32_t yy = 0; yy < th; ++yy) {
-                            std::memcpy(buf.data() + yy * band_stride + tx * px_bytes,
-                                        tile.data() + static_cast<size_t>(yy) * tw * px_bytes, cw * px_bytes);
+                        parallel_for(0, static_cast<std::int64_t>(jobs.size()), 1, [&](std::int64_t ki) {
+                            TileJob& j = jobs[static_cast<size_t>(ki)];
+                            j.decoded.resize(static_cast<size_t>(tile_size));
+                            decode_jpeg2000(j.raw, j.decoded, tw, th, static_cast<uint16_t>(used_spp), bits, format);
+                            const uint32_t cw = std::min(tw, width - j.tx);
+                            for (uint32_t yy = 0; yy < th; ++yy) {
+                                std::memcpy(buf.data() + yy * band_stride + j.tx * px_bytes,
+                                            j.decoded.data() + static_cast<size_t>(yy) * tw * px_bytes, cw * px_bytes);
+                            }
+                            std::vector<uint8_t>().swap(j.raw);
+                            std::vector<uint8_t>().swap(j.decoded);
+                        });
+                    } else {
+                        for (uint32_t tx : cols) {
+                            if (TIFFReadTile(tif.get(), tile.data(), tx, ty, 0, 0) < 0) {
+                                throw std::runtime_error("Image '" + spec.name + "': cannot read tile");
+                            }
+                            const uint32_t cw = std::min(tw, width - tx);
+                            for (uint32_t yy = 0; yy < th; ++yy) {
+                                std::memcpy(buf.data() + yy * band_stride + tx * px_bytes,
+                                            tile.data() + static_cast<size_t>(yy) * tw * px_bytes, cw * px_bytes);
+                            }
                         }
                     }
                     const uint32_t band_end = std::min(ty + th, height);
@@ -387,8 +416,9 @@ StainContrast estimate_stain_contrast(const std::vector<float>& values, double l
     StainContrast c;
     if (v.empty()) return c;
     // The report's one quantile rule (report_raster.h), not a floor index.
-    c.lo = finite_quantile(v, lo_q);
-    c.hi = finite_quantile(v, hi_q);
+    const std::vector<double> qs = finite_quantiles(v, {lo_q, hi_q});
+    c.lo = qs[0];
+    c.hi = qs[1];
     if (!(c.hi > c.lo)) c.hi = c.lo + 1.0;
     return c;
 }

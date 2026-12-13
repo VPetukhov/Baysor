@@ -71,6 +71,158 @@ Eigen::MatrixXd hash_initial_profiles(const std::vector<std::int64_t>& gene_coun
     return exprs;
 }
 
+void mrf_init_probs(const int* genes, std::int64_t n, const Eigen::MatrixXd& exprs,
+                    float* probs) {
+    const int n_clusters = static_cast<int>(exprs.rows());
+    parallel_for_static(0, n, [&](std::int64_t i) {
+        float* p = probs + static_cast<std::size_t>(i) * static_cast<std::size_t>(n_clusters);
+        const int g0 = genes[i] - 1;
+        double col_sum = 0.0;
+        for (int k = 0; k < n_clusters; ++k) {
+            const double v = (g0 >= 0) ? exprs(k, g0) : (1.0 / n_clusters);
+            p[k] = static_cast<float>(v);
+            col_sum += v;
+        }
+        if (col_sum > 1e-100)
+            for (int k = 0; k < n_clusters; ++k) p[k] /= col_sum;
+        else
+            for (int k = 0; k < n_clusters; ++k) p[k] = 1.0 / n_clusters;
+    });
+}
+
+template<class IdxT>
+MrfStepStats mrf_e_step(const int* genes, const double* confidence, std::int64_t n,
+                        const MoleculeGraph<IdxT>& graph, const Eigen::MatrixXd& exprs,
+                        double mrf_weight, double tolerance, const std::uint8_t* counted,
+                        float* probs, std::vector<std::uint16_t>* nbr_recs_buffer) {
+    MrfStepStats stats;
+    if (n == 0) return stats;
+    const int n_clusters = static_cast<int>(exprs.rows());
+    const std::size_t k_n = static_cast<std::size_t>(n_clusters);
+
+    // The neighbours' previous probabilities as a 16-bit copy (level =
+    // round(65535 p)) whose per-molecule record starts with the confidence (a
+    // double): a neighbour visit reads one cache line. Records are 8-byte
+    // aligned, the levels padded to a multiple of 4 slots.
+    constexpr double copy_levels = std::numeric_limits<std::uint16_t>::max();
+    constexpr std::size_t conf_slots = sizeof(double) / sizeof(std::uint16_t);
+    const std::size_t rec_len = conf_slots + (k_n + conf_slots - 1) / conf_slots * conf_slots;
+    std::vector<std::uint16_t>& nbr_recs = *nbr_recs_buffer;
+    if (nbr_recs.size() < rec_len * static_cast<std::size_t>(n))
+        nbr_recs.resize(rec_len * static_cast<std::size_t>(n));
+    parallel_for_static(0, n, [&](std::int64_t i) {
+        std::uint16_t* rec = nbr_recs.data() + static_cast<std::size_t>(i) * rec_len;
+        std::memcpy(rec, &confidence[i], sizeof(double));
+        for (int k = 0; k < n_clusters; ++k)
+            rec[conf_slots + static_cast<std::size_t>(k)] =
+                mrf_quantise(probs[static_cast<std::size_t>(i) * k_n + static_cast<std::size_t>(k)]);
+    });
+
+    // The statistics per fixed 512-row block: the reductions (a maximum and
+    // counts) are exact, so they do not depend on the thread count.
+    constexpr std::int64_t mol_chunk = 512;
+    const std::size_t n_blocks = static_cast<std::size_t>((n + mol_chunk - 1) / mol_chunk);
+    std::vector<MrfStepStats> block_stats(n_blocks);
+    const std::size_t workers = static_cast<std::size_t>(thread_pool_size());
+    std::vector<std::vector<double>> new_probs(workers, std::vector<double>(k_n));
+    // Per worker, one molecule's neighbours: edge weight x neighbour
+    // confidence, and the neighbour ids.
+    const std::size_t max_degree = static_cast<std::size_t>(graph.max_degree());
+    std::vector<std::vector<double>> nb_weights(workers, std::vector<double>(max_degree));
+    std::vector<std::vector<IdxT>> nb_ids_scratch(workers, std::vector<IdxT>(max_degree));
+
+    run_parallel_chunks(0, n, mol_chunk, Scheduling::Dynamic,
+                        [&](std::int64_t begin, std::int64_t end, int worker) {
+        MrfStepStats local;
+        double* p_new = new_probs[static_cast<std::size_t>(worker)].data();
+        double* nb_wt = nb_weights[static_cast<std::size_t>(worker)].data();
+        IdxT* nb_ids = nb_ids_scratch[static_cast<std::size_t>(worker)].data();
+        typename MoleculeGraph<IdxT>::Cursor cursor = graph.cursor(begin);
+        for (std::int64_t i = begin; i < end; ++i) {
+            const int g0 = genes[i] - 1;  // < 0: no gene
+            std::int64_t n_nb = 0;
+            graph.for_each_neighbor(i, cursor, [&](IdxT nb, double w) {
+                double nb_conf;
+                std::memcpy(&nb_conf, nbr_recs.data() + static_cast<std::size_t>(nb) * rec_len,
+                            sizeof(double));
+                nb_ids[n_nb] = nb;
+                nb_wt[n_nb] = w * nb_conf;
+                ++n_nb;
+            });
+            graph.advance(cursor, i);
+
+            double col_sum = 0.0;
+            for (int k = 0; k < n_clusters; ++k) {
+                // The MRF term: the weighted sum of the neighbours' previous
+                // probabilities. Level 0 adds nothing, which replaces the
+                // 1e-5 cut-off of the double values.
+                double c_d = 0.0;
+                for (std::int64_t j = 0; j < n_nb; ++j) {
+                    const std::uint16_t level = nbr_recs[
+                        static_cast<std::size_t>(nb_ids[j]) * rec_len + conf_slots +
+                        static_cast<std::size_t>(k)];
+                    c_d += nb_wt[j] * level;
+                }
+                const double mrf_prior = std::exp(mrf_weight * (c_d / copy_levels));
+                const double expr_ll = (g0 >= 0) ? exprs(k, g0) : 1.0;
+                p_new[k] = expr_ll * mrf_prior;
+                col_sum += p_new[k];
+            }
+            if (col_sum > 1e-100) {
+                for (int k = 0; k < n_clusters; ++k) p_new[k] /= col_sum;
+            } else {
+                for (int k = 0; k < n_clusters; ++k) p_new[k] = 1.0 / n_clusters;
+            }
+
+            // The largest confidence-weighted change of this molecule; probs
+            // still holds its previous value.
+            const double conf = confidence[i];
+            float* p = probs + static_cast<std::size_t>(i) * k_n;
+            double mol_max = 0.0;
+            for (int k = 0; k < n_clusters; ++k) {
+                const double d = std::abs(p_new[k] - p[k]) * conf;
+                if (d > mol_max) mol_max = d;
+                p[k] = static_cast<float>(p_new[k]);
+            }
+            const bool is_counted = counted == nullptr || counted[i] != 0;
+            if (mol_max > local.max_diff) local.max_diff = mol_max;
+            if (mol_max > 1e-7 && is_counted) ++local.changed;
+            if (mol_max >= tolerance) {
+                ++local.above_tol;
+                if (is_counted) ++local.above_tol_counted;
+            }
+        }
+        block_stats[static_cast<std::size_t>(begin / mol_chunk)] = local;
+    });
+
+    for (const MrfStepStats& b : block_stats) {
+        stats.max_diff = std::max(stats.max_diff, b.max_diff);
+        stats.changed += b.changed;
+        stats.above_tol += b.above_tol;
+        stats.above_tol_counted += b.above_tol_counted;
+    }
+    return stats;
+}
+
+template MrfStepStats mrf_e_step<NarrowMoleculeIndex>(
+    const int*, const double*, std::int64_t, const MoleculeGraph<NarrowMoleculeIndex>&,
+    const Eigen::MatrixXd&, double, double, const std::uint8_t*, float*,
+    std::vector<std::uint16_t>*);
+template MrfStepStats mrf_e_step<WideMoleculeIndex>(
+    const int*, const double*, std::int64_t, const MoleculeGraph<WideMoleculeIndex>&,
+    const Eigen::MatrixXd&, double, double, const std::uint8_t*, float*,
+    std::vector<std::uint16_t>*);
+
+void mrf_normalise_profiles(Eigen::MatrixXd* exprs, bool pseudocount) {
+    for (Eigen::Index k = 0; k < exprs->rows(); ++k) {
+        const double row_sum = exprs->row(k).sum();
+        if (!pseudocount && !(row_sum > 0)) continue;
+        const double norm = pseudocount ? row_sum + 1.0 : row_sum;
+        for (Eigen::Index g = 0; g < exprs->cols(); ++g)
+            (*exprs)(k, g) = pseudocount ? ((*exprs)(k, g) + 1.0) / norm : (*exprs)(k, g) / norm;
+    }
+}
+
 } // namespace detail
 
 // ============================================================================
@@ -146,19 +298,7 @@ ClusteringResult cluster_molecules_on_mrf(
     // assignment_probs[k][i] = exprs[k][gene[i]], then column-normalize
     // (matches Julia's init_assignment_probs_inner)
     Eigen::MatrixXf probs(n_clusters, n_mols);
-    for (std::int64_t i = 0; i < n_mols; ++i) {
-        int g0 = genes[i] - 1;
-        double col_sum = 0.0;
-        for (int k = 0; k < n_clusters; ++k) {
-            double p = (g0 >= 0) ? exprs(k, g0) : (1.0 / n_clusters);
-            probs(k, i) = p;
-            col_sum += p;
-        }
-        if (col_sum > 1e-100)
-            for (int k = 0; k < n_clusters; ++k) probs(k, i) /= col_sum;
-        else
-            for (int k = 0; k < n_clusters; ++k) probs(k, i) = 1.0 / n_clusters;
-    }
+    detail::mrf_init_probs(genes.data(), n_mols, exprs, probs.data());
 
     // Molecules grouped by gene in increasing molecule order (CSR), so that the
     // M-step runs in parallel over genes with the sums of a sequential pass.
@@ -179,50 +319,18 @@ ClusteringResult cluster_molecules_on_mrf(
         });
     };
 
-    // The E-step reads the previous probabilities from a 16-bit copy (level =
-    // round(65535 p)), whose per-molecule record starts with the confidence (a
-    // double): a neighbour visit reads one cache line. Records are 8-byte
-    // aligned, the levels padded to a multiple of 4 slots.
-    constexpr double copy_levels = std::numeric_limits<std::uint16_t>::max();
-    constexpr size_t conf_slots = sizeof(double) / sizeof(std::uint16_t);
-    const size_t rec_len = conf_slots + (static_cast<size_t>(n_clusters) + conf_slots - 1) / conf_slots * conf_slots;
-    std::vector<std::uint16_t> nbr_recs(rec_len * static_cast<size_t>(n_mols));
-    parallel_for_static(0, n_mols, [&](std::int64_t i) {
-        std::memcpy(nbr_recs.data() + static_cast<size_t>(i) * rec_len,
-                    &confidence[static_cast<std::size_t>(i)], sizeof(double));
-    });
-
+    std::vector<std::uint16_t> nbr_recs;
     std::vector<double> max_diffs;
     std::vector<double> change_fracs;
     std::vector<double> above_tol_fracs;
     std::vector<std::int64_t> above_tol_counts;
-
-    // Convergence statistics per E-step chunk: the boundaries are fixed and
-    // the reductions (a maximum and a count) exact, so they do not depend on
-    // the thread count.
-    constexpr std::int64_t mol_chunk = 512;
-    const std::int64_t n_chunks = (n_mols + mol_chunk - 1) / mol_chunk;
-    std::vector<double> chunk_max_diff(static_cast<size_t>(n_chunks));
-    std::vector<int> chunk_n_changed(static_cast<size_t>(n_chunks));
-    std::vector<int> chunk_n_above_tol(static_cast<size_t>(n_chunks));
-
-    // Per-worker scratch for one molecule's new probabilities.
-    std::vector<std::vector<double>> new_probs(
-        static_cast<size_t>(thread_pool_size()),
-        std::vector<double>(static_cast<size_t>(n_clusters)));
-    // Per-worker scratch for one molecule's neighbours: edge weight x
-    // neighbour confidence, the same double product the per-edge mirror held,
-    // and (compact graph) the decoded neighbour IDs.
-    std::vector<std::vector<double>> nb_weights(static_cast<size_t>(thread_pool_size()));
-    std::vector<std::vector<IdxT>> nb_ids_scratch(static_cast<size_t>(thread_pool_size()));
-    const bool compact_graph = adj_list.is_compact();
 
     // Interactive progress bar for the EM loop (verbose + stderr is a TTY).
     std::unique_ptr<progress::Bar> progress_bar;
     if (verbose) progress_bar = std::make_unique<progress::Bar>("Molecule clustering", max_iters);
 
     // ------------------------------------------------------------------
-    // Step 2: EM loop (E-step and statistics here, M-step below)
+    // Step 2: EM loop
     // ------------------------------------------------------------------
     int n_iters_done = 0;
     bool converged = false;
@@ -230,132 +338,20 @@ ClusteringResult cluster_molecules_on_mrf(
         n_iters_done = iter + 1;
         if (recorded_trajectory != nullptr)
             recorded_trajectory->push_back(exprs);
-        parallel_for_static(0, n_mols, [&](std::int64_t i) {
-            std::uint16_t* out = nbr_recs.data() + static_cast<size_t>(i) * rec_len + conf_slots;
-            for (int k = 0; k < n_clusters; ++k)
-                out[k] = detail::mrf_quantise(probs(k, i));
-        });
-
-        // ---- E-step and convergence statistics (parallel over molecules) ----
-        run_parallel_chunks(0, n_mols, mol_chunk, Scheduling::Dynamic,
-                            [&](std::int64_t chunk_begin, std::int64_t chunk_end, int worker) {
-            double chunk_max = 0.0;
-            int chunk_changed = 0;
-            int chunk_above_tol = 0;
-            std::vector<double>& p_new = new_probs[static_cast<size_t>(worker)];
-            std::vector<double>& nb_wt_buf = nb_weights[static_cast<size_t>(worker)];
-            std::vector<IdxT>& nb_id_buf = nb_ids_scratch[static_cast<size_t>(worker)];
-            typename MoleculeGraph<IdxT>::Cursor graph_cursor;
-            if (compact_graph) {
-                graph_cursor = adj_list.cursor(chunk_begin);
-                const auto need = static_cast<std::size_t>(adj_list.max_degree());
-                if (nb_wt_buf.size() < need) nb_wt_buf.resize(need);
-                if (nb_id_buf.size() < need) nb_id_buf.resize(need);
-            }
-            for (std::int64_t i = chunk_begin; i < chunk_end; ++i) {
-                int  g0    = genes[static_cast<std::size_t>(i)] - 1;  // 0-based gene (< 0 if missing)
-                const IdxT* nb_ids = nullptr;
-                double* nb_wt = nullptr;
-                std::int64_t n_nb = 0;
-                if (compact_graph) {
-                    nb_wt = nb_wt_buf.data();
-                    IdxT* ids = nb_id_buf.data();
-                    adj_list.for_each_neighbor(i, graph_cursor, [&](IdxT nb, double w) {
-                        double nb_conf;
-                        std::memcpy(&nb_conf, nbr_recs.data() + static_cast<size_t>(nb) * rec_len,
-                                    sizeof(double));
-                        ids[n_nb] = nb;
-                        nb_wt[n_nb] = w * nb_conf;
-                        ++n_nb;
-                    });
-                    adj_list.advance(graph_cursor, i);
-                    nb_ids = ids;
-                } else {
-                    const AdjList<IdxT>& plain = adj_list.plain_list();
-                    const std::int64_t start = plain.indptr[i];
-                    const std::int64_t end   = plain.indptr[i + 1];
-                    nb_ids = plain.indices.data() + start;
-                    const double* wt = plain.weights.data() + start;
-                    n_nb = end - start;
-                    if (nb_wt_buf.size() < static_cast<size_t>(n_nb)) nb_wt_buf.resize(static_cast<size_t>(n_nb));
-                    nb_wt = nb_wt_buf.data();
-                    for (std::int64_t j = 0; j < n_nb; ++j) {
-                        double nb_conf;
-                        std::memcpy(&nb_conf, nbr_recs.data() + static_cast<size_t>(nb_ids[j]) * rec_len,
-                                    sizeof(double));
-                        nb_wt[j] = wt[j] * nb_conf;
-                    }
-                }
-
-                double col_sum = 0.0;
-                for (int k = 0; k < n_clusters; ++k) {
-                    // MRF term: weighted sum of the neighbours' previous
-                    // probabilities. Level 0 adds nothing, which replaces the
-                    // 1e-5 cut-off of the double values.
-                    double c_d = 0.0;
-                    for (std::int64_t j = 0; j < n_nb; ++j) {
-                        const std::uint16_t level = nbr_recs[
-                            static_cast<size_t>(nb_ids[j]) * rec_len + conf_slots + static_cast<size_t>(k)];
-                        c_d += nb_wt[j] * level;
-                    }
-                    double mrf_prior = std::exp(mrf_weight * (c_d / copy_levels));
-
-                    // Expression likelihood (skip if gene unknown)
-                    double expr_ll = (g0 >= 0) ? exprs(k, g0) : 1.0;
-                    p_new[static_cast<size_t>(k)] = expr_ll * mrf_prior;
-                    col_sum += p_new[static_cast<size_t>(k)];
-                }
-
-                // Normalize column
-                if (col_sum > 1e-100) {
-                    for (int k = 0; k < n_clusters; ++k) p_new[static_cast<size_t>(k)] /= col_sum;
-                } else {
-                    for (int k = 0; k < n_clusters; ++k) p_new[static_cast<size_t>(k)] = 1.0 / n_clusters;
-                }
-
-                // Largest confidence-weighted probability change of this
-                // molecule; probs still holds its previous value.
-                double conf = confidence[static_cast<std::size_t>(i)];
-                double mol_max = 0.0;
-                for (int k = 0; k < n_clusters; ++k) {
-                    const double new_p = p_new[static_cast<size_t>(k)];
-                    double d = std::abs(new_p - probs(k, i)) * conf;
-                    if (d > mol_max) mol_max = d;
-                    probs(k, i) = static_cast<float>(new_p);
-                }
-                if (mol_max > chunk_max) chunk_max = mol_max;
-                if (mol_max > 1e-7) ++chunk_changed;
-                if (mol_max >= tolerance) ++chunk_above_tol;
-            }
-            const size_t chunk = static_cast<size_t>(chunk_begin / mol_chunk);
-            chunk_max_diff[chunk] = chunk_max;
-            chunk_n_changed[chunk] = chunk_changed;
-            chunk_n_above_tol[chunk] = chunk_above_tol;
-        });
+        const detail::MrfStepStats stats = detail::mrf_e_step<IdxT>(
+            genes.data(), confidence.data(), n_mols, adj_list, exprs, mrf_weight, tolerance,
+            /*counted=*/nullptr, probs.data(), &nbr_recs);
 
         // ---- M-step with pseudocount ----
         accumulate_exprs();
-        for (int k = 0; k < n_clusters; ++k) {
-            double row_sum = exprs.row(k).sum();
-            double norm = row_sum + 1.0;
-            for (int g = 0; g < n_genes; ++g) {
-                exprs(k, g) = (exprs(k, g) + 1.0) / norm;
-            }
-        }
+        detail::mrf_normalise_profiles(&exprs, /*pseudocount=*/true);
 
         // ---- Convergence check ----
-        double max_diff = 0.0;
-        std::int64_t n_changed = 0;
-        std::int64_t n_above_tol = 0;
-        for (std::int64_t c = 0; c < n_chunks; ++c) {
-            if (chunk_max_diff[c] > max_diff) max_diff = chunk_max_diff[c];
-            n_changed += chunk_n_changed[c];
-            n_above_tol += chunk_n_above_tol[c];
-        }
+        const double max_diff = stats.max_diff;
         max_diffs.push_back(max_diff);
-        change_fracs.push_back(static_cast<double>(n_changed) / static_cast<double>(n_mols));
-        above_tol_counts.push_back(n_above_tol);
-        above_tol_fracs.push_back(static_cast<double>(n_above_tol) / static_cast<double>(n_mols));
+        change_fracs.push_back(static_cast<double>(stats.changed) / static_cast<double>(n_mols));
+        above_tol_counts.push_back(stats.above_tol);
+        above_tol_fracs.push_back(static_cast<double>(stats.above_tol) / static_cast<double>(n_mols));
 
         if (verbose) {
             if (progress_bar) {
@@ -403,21 +399,13 @@ ClusteringResult cluster_molecules_on_mrf(
 
     // ---- Final M-step without pseudocount ----
     accumulate_exprs();
-    for (int k = 0; k < n_clusters; ++k) {
-        double row_sum = exprs.row(k).sum();
-        if (row_sum > 0) exprs.row(k) /= row_sum;
-    }
+    detail::mrf_normalise_profiles(&exprs, /*pseudocount=*/false);
 
     // ---- Hard assignment: 1-based cluster IDs ----
     std::vector<int> assignment(static_cast<std::size_t>(n_mols));
-    for (std::int64_t i = 0; i < n_mols; ++i) {
-        int best_k = 0;
-        double best_p = probs(0, i);
-        for (int k = 1; k < n_clusters; ++k) {
-            if (probs(k, i) > best_p) { best_p = probs(k, i); best_k = k; }
-        }
-        assignment[i] = best_k + 1;  // 1-based
-    }
+    parallel_for_static(0, n_mols, [&](std::int64_t i) {
+        assignment[static_cast<std::size_t>(i)] = detail::mrf_label(probs.data(), n_clusters, i);
+    });
 
     ClusteringResult result{
         std::move(exprs),

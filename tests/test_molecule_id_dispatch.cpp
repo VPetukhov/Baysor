@@ -89,7 +89,6 @@ baysor::BmmData<2, IdxT> make_blob_data() {
     data.adj_list = baysor::AdjList<IdxT>::from_edge_list(
         src.data(), dst.data(), wt.data(), static_cast<std::int64_t>(src.size()), n);
     data.assignment.assign(n, 1);
-    data.max_component_guid = 1;
     data.noise_position_density = 1e-6;
     data.noise_density = 1e-6;
     data.prior_seg_confidence = 0.5;
@@ -168,7 +167,6 @@ TEST(MoleculeIdDispatch, BmmMatchesNarrow) {
     EXPECT_EQ(narrow.assignment_confidence, wide.assignment_confidence);
     EXPECT_EQ(narrow.n_components(), wide.n_components());
     // Everything bmm() derives from the vote window (released by now).
-    EXPECT_EQ(narrow_summary.from_history, wide_summary.from_history);
     EXPECT_EQ(narrow_summary.cell_lifespan, wide_summary.cell_lifespan);
     EXPECT_EQ(narrow_summary.stability.history_window, wide_summary.stability.history_window);
     EXPECT_EQ(narrow_summary.stability.change_iters, wide_summary.stability.change_iters);
@@ -250,7 +248,7 @@ TEST(MoleculeIdDispatch, RelativeCountingSortFitsNarrowHistogram) {
     // 40 blocks x 3 groups, 1000 elements per block: 40000 elements in total
     // (above INT16_MAX) while every group stays far below it. The absolute
     // write positions do not fit an int16 histogram; the relative positions of
-    // counting_sort_offsets do, which is what lets the BMM loop keep its
+    // counting_sort_positions do, which is what lets the BMM loop keep its
     // per-block histogram 32-bit at whole-slide scale (and int64 in the dense
     // prior-segmentation pass without a second buffer).
     constexpr int n_blocks = 40;
@@ -287,7 +285,8 @@ TEST(MoleculeIdDispatch, RelativeCountingSortFitsNarrowHistogram) {
             }
         }
         std::vector<std::int64_t> offsets(n_groups + 1);
-        baysor::counting_sort_offsets<H>(hist.data(), n_blocks, n_groups, offsets.data());
+        baysor::counting_sort_positions<H>(hist.data(), n_blocks, n_groups, 0, n_groups, offsets.data() + 1);
+        for (int c = 0; c < n_groups; ++c) offsets[c + 1] += offsets[c];
         std::vector<int> out(static_cast<std::size_t>(offsets[n_groups]), -1);
         for (int blk = 0; blk < n_blocks; ++blk) {
             for (int k = 0; k < per_block; ++k) {
@@ -406,21 +405,19 @@ TEST(MoleculeIdDispatch, WideNcvMatchesNarrow) {
         for (int i = 0; i < 144; ++i) g[static_cast<std::size_t>(i)] = (i % 5) + 1;
         return g;
     }();
-    const std::vector<double> conf(144, 0.99);
-
     ForceWideGuard narrow_default(nullptr);
     const auto narrow_cm = baysor::neighborhood_count_matrix_subset(
-        pts, genes, std::vector<std::int64_t>{0, 5, 130}, 6, 5, &conf, true, true, -1.0);
+        pts, genes, std::vector<std::int64_t>{0, 5, 130}, 6, 5);
     const auto narrow_floor = baysor::neighborhood_distance_floor(pts);
     const auto narrow_vecs = baysor::project_neighborhood_vectors(
-        pts, genes, 6, Eigen::MatrixXf::Constant(3, 5, 0.5f), 5, nullptr, &conf);
+        pts, genes, 6, Eigen::MatrixXf::Constant(3, 5, 0.5f), 5, nullptr, narrow_floor);
 
     ForceWideGuard guard("1");   // restores narrow_default's state first
     const auto wide_cm = baysor::neighborhood_count_matrix_subset(
-        pts, genes, std::vector<std::int64_t>{0, 5, 130}, 6, 5, &conf, true, true, -1.0);
+        pts, genes, std::vector<std::int64_t>{0, 5, 130}, 6, 5);
     const auto wide_floor = baysor::neighborhood_distance_floor(pts);
     const auto wide_vecs = baysor::project_neighborhood_vectors(
-        pts, genes, 6, Eigen::MatrixXf::Constant(3, 5, 0.5f), 5, nullptr, &conf);
+        pts, genes, 6, Eigen::MatrixXf::Constant(3, 5, 0.5f), 5, nullptr, wide_floor);
 
     ASSERT_EQ(narrow_cm.rows(), wide_cm.rows());
     ASSERT_EQ(narrow_cm.cols(), wide_cm.cols());

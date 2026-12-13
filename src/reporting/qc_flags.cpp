@@ -10,17 +10,13 @@ std::map<int, long long> qc_prior_label_totals(
 ) {
     // Dataset-wide prior label sizes; labels missing from `prior_totals` (or
     // all labels, when it is empty) are summed over the cells instead.
-    std::map<int, long long> totals = prior_totals;
     std::map<int, long long> cell_sums;
     for (const auto& cell : cells) {
         for (const auto& [label, count] : cell.prior_counts) {
             if (label > 0 && count > 0) cell_sums[label] += count;
         }
     }
-    for (const auto& [label, sum] : cell_sums) {
-        if (totals.count(label) == 0) totals[label] = sum;
-    }
-    return totals;
+    return qc_prior_label_totals(cell_sums, prior_totals);
 }
 
 std::map<int, long long> qc_prior_label_totals(

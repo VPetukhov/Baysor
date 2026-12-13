@@ -1,5 +1,7 @@
 #include "baysor/reporting/report_raster.h"
 
+#include "baysor/processing/utils/stats.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -84,7 +86,7 @@ std::vector<std::int64_t> SpatialIndex::query(double xmin, double ymin, double x
 Image8 render_molecules(const RasterWindow& win,
                         const std::vector<double>& x,
                         const std::vector<double>& y,
-                        const std::vector<uint32_t>& rgb,
+                        const std::vector<uint32_t>* rgb,
                         const std::vector<std::int64_t>& ids,
                         int radius_px) {
     return render_molecules_scan(win, x, y, rgb, radius_px,
@@ -136,41 +138,27 @@ double finite_quantile(const std::vector<double>& values, double q) {
     v.reserve(values.size());
     for (double x : values) if (std::isfinite(x)) v.push_back(x);
     if (v.empty()) return std::numeric_limits<double>::quiet_NaN();
+    return quantile(std::move(v), q);
+}
+
+std::vector<double> finite_quantiles(const std::vector<double>& values, const std::vector<double>& qs) {
+    std::vector<double> v;
+    v.reserve(values.size());
+    for (double x : values) if (std::isfinite(x)) v.push_back(x);
+    std::vector<double> out(qs.size(), std::numeric_limits<double>::quiet_NaN());
+    if (v.empty()) return out;
     std::sort(v.begin(), v.end());
-    const double pos = std::clamp(q, 0.0, 1.0) * (v.size() - 1);
-    const size_t lo = static_cast<size_t>(std::floor(pos));
-    const size_t hi = std::min(lo + 1, v.size() - 1);
-    return v[lo] + (pos - lo) * (v[hi] - v[lo]);
+    for (size_t k = 0; k < qs.size(); ++k) {
+        const QuantileInterpolation q = quantile_interpolation(static_cast<std::int64_t>(v.size()), qs[k]);
+        out[k] = v[static_cast<size_t>(q.lo)] * (1.0 - q.frac) +
+                 v[static_cast<size_t>(q.hi)] * q.frac;
+    }
+    return out;
 }
 
 // ---------------------------------------------------------------------------
 // Polygons
 // ---------------------------------------------------------------------------
-
-PolygonCollection projected_polygons_2d(const std::vector<double>& x,
-                                        const std::vector<double>& y,
-                                        const std::vector<int>& assignment,
-                                        const std::vector<std::string>* cell_names,
-                                        PolygonStyle style) {
-    const std::size_t n = x.size();
-    if (n == 0 || y.size() != n || assignment.size() != n) return {};
-    if (n > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
-        // The polygon stage keeps per-molecule buffers indexed by 32-bit
-        // per-cell bookkeeping (see Component::maximize_indexed). Report it as
-        // the report limit it is, not as a bare length error.
-        throw std::length_error(
-            "the HTML report's cell outlines are not produced for more than "
-            "2,147,483,647 molecules (the polygon stage's per-cell bookkeeping "
-            "is 32-bit); the segmentation outputs themselves are complete. Use "
-            "--no-plot or split the slide.");
-    }
-    Eigen::MatrixXd pos(2, static_cast<Eigen::Index>(n));
-    for (std::size_t i = 0; i < n; ++i) {
-        pos(0, static_cast<Eigen::Index>(i)) = x[i];
-        pos(1, static_cast<Eigen::Index>(i)) = y[i];
-    }
-    return boundary_polygons(pos, assignment, cell_names, 0.01, style);
-}
 
 PolygonSet make_polygon_set(const PolygonCollection& polygons) {
     struct Item { int id; const std::string* name; const Eigen::MatrixXd* m; };
@@ -259,6 +247,18 @@ bool clip_segment(double& x0, double& y0, double& x1, double& y1, int w, int h) 
     return true;
 }
 
+// Median cell size (longer side of the polygon bounding box) in window pixels.
+double median_cell_size_px(const PolygonSet& polygons, const RasterWindow& win) {
+    std::vector<double> sizes;
+    for (size_t k = 0; k < polygons.coords.size(); ++k) {
+        double px0, py0, px1, py1;
+        if (!pixel_bounds(polygons.bbox[k], win, px0, py0, px1, py1)) continue;
+        sizes.push_back(std::max(px1 - px0, py1 - py0));
+    }
+    if (sizes.empty()) return 0.0;
+    return finite_quantile(sizes, 0.5);
+}
+
 // Bresenham line into a black-on-transparent RGBA image; `thick` write one
 // extra pixel to the right and down so that 2 px lines stay visible when the
 // report is printed or scaled.
@@ -270,7 +270,6 @@ void draw_line(Image8& img, double fx0, double fy0, double fx1, double fy1, int 
     const int dy = -std::abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
     int err = dx + dy;
     auto plot = [&](int x, int y) {
-        if (x < 0 || y < 0 || x >= img.width || y >= img.height) return;
         for (int oy = 0; oy < thick; ++oy) {
             for (int ox = 0; ox < thick; ++ox) {
                 if (x + ox >= img.width || y + oy >= img.height) continue;
@@ -320,24 +319,12 @@ bool outline_layer_state(const PolygonSet& polygons, const RasterWindow& win, bo
     return true;
 }
 
-double median_cell_size_px(const PolygonSet& polygons, const RasterWindow& win) {
-    std::vector<double> sizes;
-    for (size_t k = 0; k < polygons.coords.size(); ++k) {
-        double px0, py0, px1, py1;
-        if (!pixel_bounds(polygons.bbox[k], win, px0, py0, px1, py1)) continue;
-        sizes.push_back(std::max(px1 - px0, py1 - py0));
-    }
-    if (sizes.empty()) return 0.0;
-    return finite_quantile(sizes, 0.5);
-}
-
 std::string polygons_svg_path(const PolygonSet& polygons, const RasterWindow& win) {
     std::string d;
     char buf[64];
-    const double x1 = win.x1(), y1 = win.y1();
     for (size_t k = 0; k < polygons.coords.size(); ++k) {
-        const BBox& b = polygons.bbox[k];
-        if (b.xmax < win.x0 || b.xmin > x1 || b.ymax < win.y0 || b.ymin > y1) continue;
+        double px0, py0, px1, py1;
+        if (!pixel_bounds(polygons.bbox[k], win, px0, py0, px1, py1)) continue;
         const auto& c = polygons.coords[k];
         for (size_t i = 0; i + 1 < c.size(); i += 2) {
             const double px = (c[i] - win.x0) / win.um_per_px;

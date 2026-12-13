@@ -1,8 +1,10 @@
 #include "baysor/processing/data_processing/neighborhood_composition.h"
 #include "baysor/processing/data_processing/heap_knn_result_set.h"
+#include "baysor/processing/ncv_model.h"
 #include "baysor/processing/utils/kdtree.h"
 #include "baysor/processing/utils/utils.h"
 #include "baysor/utils/thread_pool.h"
+#include "baysor/processing/utils/stats.h"
 
 #include <third_party/nanoflann.hpp>
 #include <algorithm>
@@ -66,9 +68,7 @@ double median_positive(std::vector<double> values) {
                                 [](double d) { return d <= 1e-15; }),
                  values.end());
     if (values.empty()) return 1e-15;
-    auto mid = values.begin() + static_cast<std::ptrdiff_t>(values.size() / 2);
-    std::nth_element(values.begin(), mid, values.end());
-    return *mid;
+    return upper_median(std::move(values));
 }
 
 /// nanoflann KD-tree over all molecules; IndexT follows the run's molecule-ID
@@ -94,11 +94,13 @@ public:
         if (n_tree_ == 0 || n_query == 0 || k <= 0) return;
 
         k = static_cast<int>(std::min<std::int64_t>(k, n_tree_));
+        // The block's arrays are reused: only the last block is smaller.
+        std::vector<IndexT> indices(static_cast<size_t>(std::min<std::int64_t>(block_size, n_query)) *
+                                    static_cast<size_t>(k));
+        std::vector<double> distances(indices.size());
         for (std::int64_t block_start = 0; block_start < n_query; block_start += block_size) {
             const int block_n = static_cast<int>(
                 std::min<std::int64_t>(block_size, n_query - block_start));
-            std::vector<IndexT> indices(static_cast<size_t>(block_n) * static_cast<size_t>(k));
-            std::vector<double> distances(static_cast<size_t>(block_n) * static_cast<size_t>(k));
 
             parallel_for(0, block_n, 256, [&](int local_i) {
                 search_one(
@@ -186,9 +188,6 @@ void count_neighbourhood(
     const IndexT* idx_ptr,
     const double* dist_ptr,
     int k,
-    const std::vector<double>* confidences,
-    bool normalize_by_dist,
-    bool normalize,
     double med_closest_dist
 ) {
     const int mark = scratch.next_mark();
@@ -211,23 +210,15 @@ void count_neighbourhood(
             }
         }
 
-        float weight = 1.0f;
-        if (normalize_by_dist) {
-            weight = static_cast<float>(1.0 / std::max(dist_ptr[j], med_closest_dist));
-        } else if (confidences) {
-            weight = static_cast<float>((*confidences)[idx]);
-        }
-        scratch.counts[gene] += weight;
+        scratch.counts[gene] += static_cast<float>(1.0 / std::max(dist_ptr[j], med_closest_dist));
     }
 
     float total = 0.0f;
-    if (normalize) {
-        for (int bucket : scratch.touched_buckets) {
-            const int g0 = bucket * NeighborhoodScratch::bucket_width;
-            const int g1 = std::min(n_genes, g0 + NeighborhoodScratch::bucket_width);
-            for (int gene = g0; gene < g1; ++gene) {
-                if (scratch.marks[gene] == mark) total += scratch.counts[gene];
-            }
+    for (int bucket : scratch.touched_buckets) {
+        const int g0 = bucket * NeighborhoodScratch::bucket_width;
+        const int g1 = std::min(n_genes, g0 + NeighborhoodScratch::bucket_width);
+        for (int gene = g0; gene < g1; ++gene) {
+            if (scratch.marks[gene] == mark) total += scratch.counts[gene];
         }
     }
 
@@ -239,7 +230,7 @@ void count_neighbourhood(
             if (scratch.marks[gene] != mark) continue;
             float value = scratch.counts[gene];
             scratch.counts[gene] = 0.0f;
-            if (normalize && total > 0.0f) value /= total;
+            if (total > 0.0f) value /= total;
             if (value > 1e-5f) {
                 scratch.row_genes.push_back(gene);
                 scratch.row_values.push_back(value);
@@ -325,16 +316,13 @@ std::vector<double> exact_closest_nonzero_distances(
 }
 
 template<class IndexT, class Callback>
-void for_each_neighborhood_block_with_searcher(
+void for_each_neighborhood_block(
     const KnnBlockSearcher<IndexT>& searcher,
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
     const QueryIds<IndexT>& query_ids,
     int k,
     int n_genes,
-    const std::vector<double>* confidences,
-    bool normalize_by_dist,
-    bool normalize,
     double med_closest_dist,
     Callback&& callback
 ) {
@@ -354,8 +342,7 @@ void for_each_neighborhood_block_with_searcher(
                 const std::size_t offset =
                     static_cast<size_t>(local_i) * static_cast<size_t>(block_k);
                 count_neighbourhood(scratch, genes, n_genes, indices.data() + offset,
-                                    distances.data() + offset, block_k, confidences,
-                                    normalize_by_dist, normalize, med_closest_dist);
+                                    distances.data() + offset, block_k, med_closest_dist);
                 block_rows[local_i].assign(scratch.row_genes.begin(), scratch.row_genes.end());
                 block_vals[local_i].assign(scratch.row_values.begin(), scratch.row_values.end());
             });
@@ -366,31 +353,6 @@ void for_each_neighborhood_block_with_searcher(
 
 /// One dispatch on the molecule-ID type: the KD-tree stores one index per
 /// molecule, so a slide above 2^31 molecules needs 64-bit indices.
-template<class IndexT, class Callback>
-void for_each_neighborhood_block_typed(
-    const Eigen::MatrixXd& pos_data,
-    const std::vector<int>& genes,
-    const std::vector<std::int64_t>* query_ids,
-    int k,
-    int n_genes,
-    const std::vector<double>* confidences,
-    bool normalize_by_dist,
-    bool normalize,
-    double med_closest_dist,
-    Callback&& callback
-) {
-    std::vector<IndexT> basis;
-    const QueryIds<IndexT> view =
-        make_query_view<IndexT>(query_ids, basis,
-                                static_cast<std::int64_t>(pos_data.cols()));
-    KnnBlockSearcher<IndexT> searcher(pos_data);
-    for_each_neighborhood_block_with_searcher<IndexT>(
-        searcher, pos_data, genes, view, k, n_genes, confidences,
-        normalize_by_dist, normalize, med_closest_dist,
-        std::forward<Callback>(callback)
-    );
-}
-
 template<class Callback>
 void for_each_neighborhood_block(
     const Eigen::MatrixXd& pos_data,
@@ -398,22 +360,22 @@ void for_each_neighborhood_block(
     const std::vector<std::int64_t>* query_ids,
     int k,
     int n_genes,
-    const std::vector<double>* confidences,
-    bool normalize_by_dist,
-    bool normalize,
     double distance_floor,
     Callback&& callback
 ) {
-    double med_closest_dist = distance_floor;
-    if (normalize_by_dist && med_closest_dist <= 0.0) {
-        med_closest_dist = neighborhood_distance_floor(pos_data, query_ids);
-    }
+    const double med_closest_dist = distance_floor > 0.0 ? distance_floor : 1e-15;
     with_molecule_index(static_cast<std::int64_t>(pos_data.cols()), [&](auto tag) {
-        for_each_neighborhood_block_typed<decltype(tag)>(
-            pos_data, genes, query_ids, k, n_genes, confidences, normalize_by_dist,
-            normalize, med_closest_dist, std::forward<Callback>(callback));
+        using IndexT = decltype(tag);
+        std::vector<IndexT> basis;
+        const QueryIds<IndexT> view = make_query_view<IndexT>(
+            query_ids, basis, static_cast<std::int64_t>(pos_data.cols()));
+        const KnnBlockSearcher<IndexT> searcher(pos_data);
+        for_each_neighborhood_block<IndexT>(searcher, pos_data, genes, view, k, n_genes,
+                                            med_closest_dist, std::forward<Callback>(callback));
     });
 }
+
+} // namespace
 
 Eigen::MatrixXf dense_times_sparse(
     const Eigen::MatrixXf& left,
@@ -431,6 +393,8 @@ Eigen::MatrixXf dense_times_sparse(
     });
     return out;
 }
+
+namespace {
 
 Eigen::MatrixXf dense_times_sparse_transpose(
     const Eigen::MatrixXf& left,
@@ -514,9 +478,6 @@ Eigen::SparseMatrix<float> neighborhood_count_matrix_impl(
     const std::vector<std::int64_t>* query_ids,
     int k,
     int n_genes,
-    const std::vector<double>* confidences,
-    bool normalize_by_dist,
-    bool normalize,
     double distance_floor
 ) {
     const std::int64_t n_total = static_cast<std::int64_t>(pos_data.cols());
@@ -525,11 +486,7 @@ Eigen::SparseMatrix<float> neighborhood_count_matrix_impl(
     if (n_query == 0) return Eigen::SparseMatrix<float>(n_genes, 0);
 
     if (k < 3) k = 3;
-    if (!normalize) normalize_by_dist = false;
-    if (confidences && normalize_by_dist) confidences = nullptr;
-
     k = static_cast<int>(std::min<std::int64_t>(k, n_total));
-    if (n_genes <= 0) n_genes = *std::max_element(genes.begin(), genes.end());
 
     // CSC arrays assembled directly in the result's storage, growing it
     // geometrically across blocks.
@@ -537,8 +494,7 @@ Eigen::SparseMatrix<float> neighborhood_count_matrix_impl(
     Eigen::Index nnz = 0;
 
     for_each_neighborhood_block(
-        pos_data, genes, query_ids, k, n_genes, confidences,
-        normalize_by_dist, normalize, distance_floor,
+        pos_data, genes, query_ids, k, n_genes, distance_floor,
         [&](std::int64_t block_start, const auto& block_rows, const auto& block_vals) {
             size_t block_nnz = 0;
             for (const auto& rows : block_rows) block_nnz += rows.size();
@@ -570,10 +526,7 @@ Eigen::SparseMatrix<float> neighborhood_count_matrix(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
     int k,
-    int n_genes,
-    const std::vector<double>* confidences,
-    bool normalize_by_dist,
-    bool normalize
+    int n_genes
 ) {
     const std::int64_t n = static_cast<std::int64_t>(pos_data.cols());
     if (n == 0) return Eigen::SparseMatrix<float>(n_genes, 0);
@@ -587,8 +540,8 @@ Eigen::SparseMatrix<float> neighborhood_count_matrix(
             std::to_string(kMaxNarrowMolecules) + " molecules; this input has " +
             std::to_string(n) + " molecules. Use --crop to run on a window.");
     }
-    return neighborhood_count_matrix_impl(pos_data, genes, nullptr, k, n_genes, confidences,
-                                          normalize_by_dist, normalize, -1.0);
+    return neighborhood_count_matrix_impl(pos_data, genes, nullptr, k, n_genes,
+                                          neighborhood_distance_floor(pos_data));
 }
 
 Eigen::SparseMatrix<float> neighborhood_count_matrix_subset(
@@ -597,14 +550,9 @@ Eigen::SparseMatrix<float> neighborhood_count_matrix_subset(
     const std::vector<std::int64_t>& query_ids,
     int k,
     int n_genes,
-    const std::vector<double>* confidences,
-    bool normalize_by_dist,
-    bool normalize,
     double distance_floor
 ) {
-    return neighborhood_count_matrix_impl(pos_data, genes, &query_ids, k, n_genes,
-                                          confidences, normalize_by_dist, normalize,
-                                          distance_floor);
+    return neighborhood_count_matrix_impl(pos_data, genes, &query_ids, k, n_genes, distance_floor);
 }
 
 
@@ -632,15 +580,11 @@ double neighborhood_distance_floor(
 
 Eigen::MatrixXf estimate_gene_vectors(
     const Eigen::SparseMatrix<float>& count_matrix,
-    const std::vector<int>& gene_ids,
     int n_components,
-    const std::string& method,
     bool per_molecule
 ) {
     int n_genes = static_cast<int>(count_matrix.rows());
     int n_mols = static_cast<int>(count_matrix.cols());
-    (void)gene_ids;
-    (void)method;
 
     if (n_genes == 0 || n_mols == 0) return Eigen::MatrixXf();
 
@@ -697,13 +641,6 @@ Eigen::MatrixXf estimate_gene_vectors(
     return gene_emb_t;  // n_components x n_genes
 }
 
-Eigen::MatrixXf project_gene_vectors(
-    const Eigen::MatrixXf& gene_emb_t,
-    const Eigen::SparseMatrix<float>& count_matrix
-) {
-    return dense_times_sparse(gene_emb_t, count_matrix);
-}
-
 Eigen::MatrixXf project_neighborhood_vectors(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
@@ -711,11 +648,7 @@ Eigen::MatrixXf project_neighborhood_vectors(
     const Eigen::MatrixXf& gene_emb_t,
     int n_genes,
     const std::vector<std::int64_t>* query_ids,
-    const std::vector<double>* confidences,
-    bool normalize_by_dist,
-    bool normalize,
-    double distance_floor,
-    bool log_transform
+    double distance_floor
 ) {
     const std::int64_t n_total = static_cast<std::int64_t>(pos_data.cols());
     const std::int64_t n_query =
@@ -724,8 +657,8 @@ Eigen::MatrixXf project_neighborhood_vectors(
     Eigen::MatrixXf out = Eigen::MatrixXf::Zero(gene_emb_t.rows(),
                                                static_cast<Eigen::Index>(n_query));
     stream_projected_neighborhood_vectors(
-        pos_data, genes, k, gene_emb_t, n_genes, query_ids, confidences,
-        normalize_by_dist, normalize, distance_floor, log_transform, knn_block_size(k),
+        pos_data, genes, k, gene_emb_t, n_genes, query_ids,
+        distance_floor, knn_block_size(k),
         [&](std::int64_t block_start, const std::vector<std::int64_t>&,
             const Eigen::MatrixXf& block_vecs) {
             out.middleCols(block_start, block_vecs.cols()) = block_vecs;
@@ -744,11 +677,7 @@ void stream_projected_typed(
     const Eigen::MatrixXf& gene_emb_t,
     int n_genes,
     const QueryIds<IndexT>& ids,
-    const std::vector<double>* confidences,
-    bool normalize_by_dist,
-    bool normalize,
     double med_closest_dist,
-    bool log_transform,
     int block_size,
     const std::function<void(std::int64_t, const std::vector<std::int64_t>&,
                              const Eigen::MatrixXf&)>& callback
@@ -769,13 +698,9 @@ void stream_projected_typed(
 
                 Eigen::VectorXf col = Eigen::VectorXf::Zero(gene_emb_t.rows());
                 count_neighbourhood(scratch, genes, n_genes, indices.data() + offset,
-                                    distances.data() + offset, block_k, confidences,
-                                    normalize_by_dist, normalize, med_closest_dist);
+                                    distances.data() + offset, block_k, med_closest_dist);
                 for (std::size_t g = 0; g < scratch.row_genes.size(); ++g) {
-                    float value = scratch.row_values[g];
-                    if (log_transform) {
-                        value = static_cast<float>(std::log(value * 10000.0f + 1e-5f));
-                    }
+                    const float value = ncv_log_transform(scratch.row_values[g]);
                     if (value > 1e-5f) col.noalias() += value * gene_emb_t.col(scratch.row_genes[g]);
                 }
                 block_vecs.col(local_i) = col;
@@ -796,11 +721,7 @@ void stream_projected_neighborhood_vectors(
     const Eigen::MatrixXf& gene_emb_t,
     int n_genes,
     const std::vector<std::int64_t>* query_ids,
-    const std::vector<double>* confidences,
-    bool normalize_by_dist,
-    bool normalize,
     double distance_floor,
-    bool log_transform,
     int block_size,
     const std::function<void(std::int64_t, const std::vector<std::int64_t>&,
                              const Eigen::MatrixXf&)>& callback
@@ -809,23 +730,16 @@ void stream_projected_neighborhood_vectors(
     const std::int64_t n_query =
         query_ids == nullptr ? n_total : static_cast<std::int64_t>(query_ids->size());
     if (n_query == 0 || !callback) return;
-    if (n_genes <= 0) n_genes = *std::max_element(genes.begin(), genes.end());
-    if (confidences && normalize_by_dist) confidences = nullptr;
     k = static_cast<int>(std::min<std::int64_t>(std::max(k, 3), n_total));
-
-    double med_closest_dist = distance_floor;
-    if (normalize_by_dist && med_closest_dist <= 0.0) {
-        med_closest_dist = neighborhood_distance_floor(pos_data, query_ids);
-    }
+    const double med_closest_dist = distance_floor > 0.0 ? distance_floor : 1e-15;
 
     with_molecule_index(n_total, [&](auto tag) {
         using IndexT = decltype(tag);
         std::vector<IndexT> basis;
         stream_projected_typed<IndexT>(
             pos_data, genes, k, gene_emb_t, n_genes,
-            make_query_view<IndexT>(query_ids, basis, n_total), confidences,
-            normalize_by_dist, normalize, med_closest_dist, log_transform, block_size,
-            callback);
+            make_query_view<IndexT>(query_ids, basis, n_total),
+            med_closest_dist, block_size, callback);
     });
 }
 

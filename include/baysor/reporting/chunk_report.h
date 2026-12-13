@@ -53,7 +53,7 @@ struct ChunkReportMolecule {
 
 /// A chunk's convergence trace and end-of-run stability.
 struct ChunkReportTrace {
-    std::vector<std::unordered_map<int, int>> n_components;
+    ComponentTrace n_components;
     BmmStabilityStats stability;
 };
 

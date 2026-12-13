@@ -19,63 +19,44 @@ namespace baysor {
 
 namespace {
 
-constexpr char kProbsMagic[8] = {'B', 'N', 'P', 'R', 'O', 'B', 'S', '\0'};
-/// Version 2: one quantised signal probability per molecule (version 1 stored
-/// both posteriors as doubles).
-constexpr std::int32_t kProbsVersion = 2;
-/// magic + version + n + one reserved int32 + two reserved int64 words
-constexpr std::int64_t kProbsHeaderBytes = 8 + 4 + 4 + 8 + 8 + 8;
-
-/// The in-place E-step sweep of one block. This is the kernel of
-/// `fit_noise_probabilities()`: `n1` and `n2` are the global class sizes (the
-/// sums over the core molecules of every block), and only `updating_ids`
-/// (ascending: the molecules not hard-assigned to noise) are swept, so later
-/// molecules of the same pass see the already-updated neighbours.
+/// The in-place E-step sweep of one block (Julia's sweep): `n1` and `n2` are
+/// the global class sizes (the sums over the core molecules of every block),
+/// and the molecules not hard-assigned to noise (`distance <= threshold`) are
+/// updated in ascending order, so later molecules of the same pass see the
+/// already-updated neighbours.
 template<class IdxT>
 void sweep_block(
     NoisePosteriors& posteriors,
     const std::vector<double>& pdf1,
     const std::vector<double>& pdf2,
     const MoleculeGraph<IdxT>& adj_list,
-    const std::vector<IdxT>& updating_ids,
+    const std::vector<double>& distances,
+    double outlier_threshold,
     const std::vector<double>* min_confidence,
     double n1, double n2
 ) {
-    typename MoleculeGraph<IdxT>::Cursor graph_cursor;
-    std::int64_t cursor_row = 0;
-    if (adj_list.n_molecules() > 0) graph_cursor = adj_list.cursor(0);
-
-    const std::int64_t m = static_cast<std::int64_t>(updating_ids.size());
-    for (std::int64_t ui = 0; ui < m; ++ui) {
-        const std::int64_t i = static_cast<std::int64_t>(updating_ids[static_cast<std::size_t>(ui)]);
+    const std::int64_t n = adj_list.n_molecules();
+    typename MoleculeGraph<IdxT>::Cursor cursor;
+    if (n > 0) cursor = adj_list.cursor(0);
+    for (std::int64_t i = 0; i < n; ++i) {
+        const std::size_t r = static_cast<std::size_t>(i);
+        if (distances[r] > outlier_threshold) {
+            adj_list.advance(cursor, i);
+            continue;
+        }
         double c_d1 = 0.0, c_d2 = 0.0;
-        auto on_neighbor = [&](std::int64_t nb, double w) {
-            // Parity note (kept from the historical implementation): this is
-            // Julia's in-place sweep; later molecules of the same pass see the
-            // already-updated neighbours.
+        adj_list.for_each_neighbor(i, cursor, [&](std::int64_t nb, double w) {
             const double ap = posteriors.signal(nb);
             c_d1 += w * ap;
             c_d2 += w * (1.0 - ap);
-        };
-        // updating_ids is ascending: advance the running cursor over the rows
-        // that are not updated. The plain form's cursor does not move and
-        // for_each_neighbor() reads its list directly.
-        while (cursor_row < i) {
-            adj_list.advance(graph_cursor, cursor_row);
-            ++cursor_row;
-        }
-        adj_list.for_each_neighbor(i, graph_cursor, on_neighbor);
+        });
+        adj_list.advance(cursor, i);
 
-        double d1_val = n1 * std::exp(c_d1) * pdf1[static_cast<std::size_t>(i)];
-        double d2_val = n2 * std::exp(c_d2) * pdf2[static_cast<std::size_t>(i)];
+        double d1_val = n1 * std::exp(c_d1) * pdf1[r];
+        double d2_val = n2 * std::exp(c_d2) * pdf2[r];
         double denom = std::max(d1_val + d2_val, 1e-20);
         double p1 = d1_val / denom;
-
-        if (min_confidence) {
-            p1 = (*min_confidence)[static_cast<std::size_t>(i)] +
-                 p1 * (1.0 - (*min_confidence)[static_cast<std::size_t>(i)]);
-        }
-
+        if (min_confidence) p1 = (*min_confidence)[r] + p1 * (1.0 - (*min_confidence)[r]);
         posteriors.set_signal(i, p1);
     }
 }
@@ -135,74 +116,6 @@ std::int64_t noise_probability_bytes(const std::vector<std::int64_t>& block_size
     return total;
 }
 
-std::int64_t noise_probability_file_bytes(std::int64_t n) {
-    return kProbsHeaderBytes + static_cast<std::int64_t>(sizeof(std::uint16_t)) * n;
-}
-
-void write_noise_probabilities(const std::string& path,
-                               const std::vector<std::uint16_t>& signal) {
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out) throw std::runtime_error("noise fit: cannot write probabilities to '" + path + "'");
-    char header[kProbsHeaderBytes] = {};
-    std::memcpy(header, kProbsMagic, sizeof(kProbsMagic));
-    std::size_t off = sizeof(kProbsMagic);
-    auto put = [&](const void* p, std::size_t n) {
-        std::memcpy(header + off, p, n);
-        off += n;
-    };
-    const std::int32_t version = kProbsVersion;
-    put(&version, sizeof(version));
-    const std::int32_t reserved32 = 0;
-    put(&reserved32, sizeof(reserved32));
-    const std::int64_t n = static_cast<std::int64_t>(signal.size());
-    put(&n, sizeof(n));
-    const std::int64_t reserved64a = 0;
-    put(&reserved64a, sizeof(reserved64a));
-    const std::int64_t reserved64b = 0;
-    put(&reserved64b, sizeof(reserved64b));
-    out.write(header, static_cast<std::streamsize>(sizeof(header)));
-    out.write(reinterpret_cast<const char*>(signal.data()),
-              static_cast<std::streamsize>(signal.size() * sizeof(std::uint16_t)));
-    out.flush();
-    if (!out) throw std::runtime_error("noise fit: cannot write probabilities to '" + path + "'");
-}
-
-void read_noise_probabilities(const std::string& path, std::int64_t n,
-                              std::vector<std::uint16_t>* signal) {
-    if (signal == nullptr) throw std::invalid_argument("noise fit: null posterior vector");
-    std::ifstream in(path, std::ios::binary);
-    if (!in) throw std::runtime_error("noise fit: cannot read probabilities from '" + path + "'");
-    char header[kProbsHeaderBytes] = {};
-    in.read(header, static_cast<std::streamsize>(sizeof(header)));
-    if (!in || std::memcmp(header, kProbsMagic, sizeof(kProbsMagic)) != 0) {
-        throw std::runtime_error("noise fit: '" + path + "' is not a noise probability file");
-    }
-    std::size_t off = sizeof(kProbsMagic);
-    auto get = [&](void* p, std::size_t size) {
-        std::memcpy(p, header + off, size);
-        off += size;
-    };
-    std::int32_t version = 0;
-    get(&version, sizeof(version));
-    std::int32_t reserved32 = 0;
-    get(&reserved32, sizeof(reserved32));
-    std::int64_t stored_n = 0, reserved64a = 0, reserved64b = 0;
-    get(&stored_n, sizeof(stored_n));
-    get(&reserved64a, sizeof(reserved64a));
-    get(&reserved64b, sizeof(reserved64b));
-    if (version != kProbsVersion) {
-        throw std::runtime_error("noise fit: '" + path + "' has an unsupported format");
-    }
-    if (stored_n != n) {
-        throw std::runtime_error("noise fit: '" + path + "' holds " + std::to_string(stored_n) +
-                                 " molecules, the block has " + std::to_string(n));
-    }
-    signal->resize(static_cast<std::size_t>(n));
-    in.read(reinterpret_cast<char*>(signal->data()),
-            static_cast<std::streamsize>(signal->size() * sizeof(std::uint16_t)));
-    if (!in) throw std::runtime_error("noise fit: truncated probability file '" + path + "'");
-}
-
 template<class IdxT>
 BlockNoiseFitResult fit_noise_probabilities_blocks(
     const std::vector<NoiseFitBlock<IdxT>*>& blocks,
@@ -211,37 +124,19 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
     BlockNoiseFitResult result;
     if (blocks.empty()) return result;
 
-    std::int64_t n_molecules = 0;
     std::int64_t n_core = 0;
-    std::vector<std::int64_t> sizes;
-    sizes.reserve(blocks.size());
-    for (const auto* block : blocks) {
+    for (const auto* block : blocks)
         if (block == nullptr) throw std::invalid_argument("noise fit: null block");
-        const std::int64_t n = block->n_molecules();
-        sizes.push_back(n);
-        n_molecules += n;
-    }
-    (void)n_molecules;
-    // A block keeps its posteriors in memory when it has no probability file;
-    // the fill rule of the caller decides that per block.
-    const auto in_memory = [&](std::size_t bi) {
-        return blocks[bi]->probabilities_path().empty();
-    };
 
     const double q10 = options.q10;
     const double q90 = options.q90;
-    result.q10 = q10;
-    result.q90 = q90;
     const double init_std = (q90 - q10) / 4.0;
     double mu1 = q10, sigma1 = init_std;
     double mu2 = q90, sigma2 = init_std;
     const double outlier_threshold = q90 + 3.0 * init_std;
 
-    std::vector<NoisePosteriors> memory;   // in-memory posteriors per block
-    memory.resize(blocks.size());
-    NoisePosteriors workspace;             // the current block in file mode
+    std::vector<NoisePosteriors> memory(blocks.size());  // the posteriors per block
     std::vector<double> pdf1, pdf2;
-    std::vector<IdxT> updating_ids;
     // The streamed reads' buffers: one set for the whole fit, sized once to
     // the largest streamed block. A resident block ignores it, so a fit with
     // everything resident allocates none.
@@ -281,11 +176,11 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
     double n1 = 0.0;
     for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
         NoiseFitBlock<IdxT>& block = *blocks[bi];
-        block.load(&load_buffers);
+        // The initialisation needs the distances and the core flags only.
+        block.load(&load_buffers, /*with_graph=*/false);
         const std::int64_t n = block.n_molecules();
         const std::vector<double>& distances = block.distances();
-        if (static_cast<std::int64_t>(distances.size()) < n ||
-            block.graph().n_molecules() != n) {
+        if (static_cast<std::int64_t>(distances.size()) < n) {
             throw std::runtime_error("noise fit: a block's arrays disagree on the molecule count");
         }
         if (block.core() != nullptr && static_cast<std::int64_t>(block.core()->size()) < n) {
@@ -294,37 +189,21 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
         n_core += (block.core() == nullptr) ? n : count_core(*block.core(), n);
         if (bi == 0) historical_sums = blocks.size() == 1 && block.core() == nullptr;
 
-        NoisePosteriors* probs = nullptr;
-        if (in_memory(bi)) {
-            memory[bi].assign(n);
-            probs = &memory[bi];
-        } else {
-            workspace.assign(n);
-            probs = &workspace;
-        }
-        std::vector<double> row1(static_cast<std::size_t>(n));
-        std::vector<double> row2(static_cast<std::size_t>(n));
+        NoisePosteriors* probs = &memory[bi];
+        probs->assign(n);
         for (std::int64_t i = 0; i < n; ++i) {
             const double d = distances[static_cast<std::size_t>(i)];
-            row1[static_cast<std::size_t>(i)] = noise_normal_pdf(d, mu1, sigma1);
-            row2[static_cast<std::size_t>(i)] = noise_normal_pdf(d, mu2, sigma2);
-        }
-        for (std::int64_t i = 0; i < n; ++i) {
-            if (distances[static_cast<std::size_t>(i)] > outlier_threshold) {
-                row1[static_cast<std::size_t>(i)] = 0.0;
-                row2[static_cast<std::size_t>(i)] = 1.0;
+            double p1 = noise_normal_pdf(d, mu1, sigma1);
+            double p2 = noise_normal_pdf(d, mu2, sigma2);
+            if (d > outlier_threshold) {
+                p1 = 0.0;
+                p2 = 1.0;
             }
-        }
-        for (std::int64_t i = 0; i < n; ++i) {
-            const double p1 = row1[static_cast<std::size_t>(i)];
-            const double p2 = row2[static_cast<std::size_t>(i)];
             const double row_sum = p1 + p2;
             probs->set_signal(i, row_sum > 0.0 ? p1 / row_sum : p1);
         }
         if (historical_sums) n1 = whole_block_signal_sum(*probs, n);
         else n1 += core_signal_sum(*probs, block.core(), n);
-        if (!in_memory(bi))
-            write_noise_probabilities(block.probabilities_path(), probs->stored());
         block.release();
     }
 
@@ -333,32 +212,25 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
     // ------------------------------------------------------------- the EM
     int n_iters = options.max_iters;
     std::int64_t total_read_bytes = 0;
-    std::int64_t total_write_bytes = 0;
+    // The core molecules' signal weight of the last E-step (the mixture
+    // weight of the result), or of the initialisation when no step ran.
+    double signal_count = n1;
     for (int iter = 0; iter < options.max_iters; ++iter) {
         const auto iter_t0 = std::chrono::steady_clock::now();
-        double prefetch_wait = 0.0;
         std::int64_t iter_read_bytes = 0;
-        std::int64_t iter_write_bytes = 0;
-        std::int64_t loads_bytes = 0;
         double w1 = 0.0, wx1 = 0.0, wxx1 = 0.0;
         double w2 = 0.0, wx2 = 0.0, wxx2 = 0.0;
         double next_n1 = 0.0;
         for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
             NoiseFitBlock<IdxT>& block = *blocks[bi];
-            prefetch_wait += prefetcher.wait();
-            block.load(&load_buffers);
-            loads_bytes += block.load_bytes();
+            prefetcher.wait();
+            block.load(&load_buffers, /*with_graph=*/true);
+            iter_read_bytes += block.load_bytes();
             const std::int64_t n = static_cast<std::int64_t>(block.n_molecules());
             const std::vector<double>& distances = block.distances();
-            NoisePosteriors* probs = nullptr;
-            if (in_memory(bi)) {
-                probs = &memory[bi];
-            } else {
-                read_noise_probabilities(block.probabilities_path(), n, &workspace.stored());
-                drop_page_cache(block.probabilities_path());
-                iter_read_bytes += noise_probability_file_bytes(n);
-                probs = &workspace;
-            }
+            if (block.graph().n_molecules() != n)
+                throw std::runtime_error("noise fit: a block's arrays disagree on the molecule count");
+            NoisePosteriors* probs = &memory[bi];
             // Warm the next streamed block after this one's files are read
             // (see the same note in the MRF loop).
             prefetch_next(bi);
@@ -372,15 +244,7 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
                 pdf2[static_cast<std::size_t>(i)] = noise_normal_pdf(d, mu2, sigma2);
             });
 
-            updating_ids.clear();
-            updating_ids.reserve(static_cast<std::size_t>(n));
-            for (std::int64_t i = 0; i < n; ++i) {
-                if (!(distances[static_cast<std::size_t>(i)] > outlier_threshold)) {
-                    updating_ids.push_back(static_cast<IdxT>(i));
-                }
-            }
-
-            sweep_block(*probs, pdf1, pdf2, block.graph(), updating_ids,
+            sweep_block(*probs, pdf1, pdf2, block.graph(), distances, outlier_threshold,
                         block.min_confidence(), n1, static_cast<double>(n_core) - n1);
 
             // The M-step sums over the core molecules, ascending: the order of
@@ -403,18 +267,11 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
             // fixed order, so the fit does not depend on the thread count.
             if (historical_sums) next_n1 = whole_block_signal_sum(*probs, n);
             else next_n1 += core_signal_sum(*probs, core, n);
-
-            if (!in_memory(bi)) {
-                write_noise_probabilities(block.probabilities_path(), probs->stored());
-                drop_page_cache(block.probabilities_path());
-                iter_write_bytes += noise_probability_file_bytes(n);
-            }
             block.release();
         }
-        iter_read_bytes += loads_bytes;
         total_read_bytes += iter_read_bytes;
-        total_write_bytes += iter_write_bytes;
-        result.bytes_per_iteration = iter_read_bytes + iter_write_bytes;
+        result.bytes_per_iteration = iter_read_bytes;
+        signal_count = next_n1;
 
         const auto [new_mu1, raw_sigma1] = mean_std_from_sums(w1, wx1, wxx1);
         const auto [new_mu2, raw_sigma2] = mean_std_from_sums(w2, wx2, wxx2);
@@ -433,10 +290,9 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
         if (options.log) {
             const double iter_seconds = std::chrono::duration<double>(
                 std::chrono::steady_clock::now() - iter_t0).count();
-            spdlog::info("Noise iteration {}: max_rel_change={:.4g}, {:.1f} s, {:.1f} MB read, "
-                         "prefetch wait {:.2f} s.",
+            spdlog::info("Noise iteration {}: max_rel_change={:.4g}, {:.1f} s, {:.1f} MB read.",
                          iter + 1, param_diff, iter_seconds,
-                         static_cast<double>(iter_read_bytes) / 1e6, prefetch_wait);
+                         static_cast<double>(iter_read_bytes) / 1e6);
         }
         mu1 = new_mu1;
         sigma1 = new_sigma1;
@@ -451,7 +307,6 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
     }
     result.n_iters = n_iters;
     result.bytes_read = total_read_bytes;
-    result.bytes_written = total_write_bytes;
 
     if (options.verbose) {
         if (!result.diffs.empty()) {
@@ -468,19 +323,9 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
         std::swap(mu1, mu2);
         std::swap(sigma1, sigma2);
     }
-    double signal_count = 0.0;
-    for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
-        NoiseFitBlock<IdxT>& block = *blocks[bi];
-        block.load(&load_buffers);
-        const std::int64_t n = block.n_molecules();
-        if (in_memory(bi)) {
-            signal_count += core_signal_sum(memory[bi], block.core(), n);
-        } else {
-            read_noise_probabilities(block.probabilities_path(), n, &workspace.stored());
-            signal_count += core_signal_sum(workspace, block.core(), n);
-        }
-        block.release();
-    }
+    // The one-block fit's class sizes are the historical parallel sum; its
+    // mixture weight is the sequential one over its single resident block.
+    if (historical_sums) signal_count = core_signal_sum(memory[0], nullptr, memory[0].size());
     result.params = NoiseParams{mu1, sigma1, mu2, sigma2, signal_count,
                                 static_cast<double>(n_core), q10, q90};
     return result;

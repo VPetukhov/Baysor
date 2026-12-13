@@ -108,7 +108,8 @@ TEST(NcvFast, OneGeneEverywhereGivesOneColour) {
     const auto gc = baysor::fast_ncv_gene_coordinates(vecs, baysor::gene_molecule_counts(d.gene, 1));
     ASSERT_EQ(gc.n_used, 1);
     Eigen::MatrixXf avg = baysor::average_gene_coordinates(graph, d.gene, gc, 5);
-    const auto colors = baysor::fast_ncv_oriented_colors(std::move(avg));
+    const auto colors = baysor::embedding_to_hex(
+        baysor::apply_fast_ncv_color_map(avg, baysor::fit_fast_ncv_color_map(avg)));
     ASSERT_EQ(colors.size(), d.gene.size());
     EXPECT_EQ(std::set<std::string>(colors.begin(), colors.end()).size(), 1u);
 }
@@ -120,7 +121,8 @@ TEST(NcvFast, TwoBlocksGiveTwoColoursMixedOnlyAtTheBorder) {
     const Graph graph = segmentation_graph(d);
     const auto gc = manual_coords({Eigen::Vector3f(0.f, 0.f, 0.f), Eigen::Vector3f(1.f, 2.f, 3.f)});
     Eigen::MatrixXf avg = baysor::average_gene_coordinates(graph, d.gene, gc, rounds);
-    const auto colors = baysor::fast_ncv_oriented_colors(std::move(avg));
+    const auto colors = baysor::embedding_to_hex(
+        baysor::apply_fast_ncv_color_map(avg, baysor::fit_fast_ncv_color_map(avg)));
 
     std::set<std::string> left_far, right_far;
     for (int r = 0; r < ny; ++r) {
@@ -159,7 +161,7 @@ TEST(NcvFast, MiddleShiftIsTheMidpointOfTheTwoPercentQuantiles) {
             static_cast<float>(2.0 * normal(rng) - 3.0),
             static_cast<float>(0.5 * normal(rng) + 7.0));
     }
-    const auto map = baysor::fit_fast_ncv_colour_map(coords);
+    const auto map = baysor::fit_fast_ncv_color_map(coords);
     for (int r = 0; r < 3; ++r) {
         std::vector<double> u(static_cast<std::size_t>(n));
         for (int i = 0; i < n; ++i) {
@@ -195,8 +197,8 @@ TEST(NcvFast, RotationSearchIsDeterministicAndNotWorseThanUnrotated) {
         coords.col(i) = (R * latent + centre).cast<float>();
     }
 
-    const auto a = baysor::fit_fast_ncv_colour_map(coords);
-    const auto b = baysor::fit_fast_ncv_colour_map(coords);
+    const auto a = baysor::fit_fast_ncv_color_map(coords);
+    const auto b = baysor::fit_fast_ncv_color_map(coords);
     EXPECT_TRUE(a.center.isApprox(b.center, 0.0));
     EXPECT_TRUE(a.axes.isApprox(b.axes, 0.0));
     EXPECT_TRUE(a.middle.isApprox(b.middle, 0.0));
@@ -235,8 +237,8 @@ TEST(NcvFast, ColourMapUsesOneSharedScale) {
     for (int i = 0; i < n; ++i) {
         coords.col(i) = Eigen::Vector3f(4.0f * normal(rng), 2.0f * normal(rng), normal(rng));
     }
-    const auto map = baysor::fit_fast_ncv_colour_map(coords);
-    const Eigen::MatrixXd lab = baysor::apply_fast_ncv_colour_map(coords, map);
+    const auto map = baysor::fit_fast_ncv_color_map(coords);
+    const Eigen::MatrixXd lab = baysor::apply_fast_ncv_color_map(coords, map);
     const double theta = static_cast<double>(map.angle_degrees) * 3.14159265358979323846 / 180.0;
     const double c = std::cos(theta), s = std::sin(theta);
     for (int i = 0; i < n; ++i) {
@@ -259,9 +261,9 @@ TEST(NcvFast, GamutFitKeepsAtMostThreePercentOutside) {
     for (int i = 0; i < n; ++i) {
         coords.col(i) = Eigen::Vector3f(3.0f * normal(rng), 2.0f * normal(rng), normal(rng));
     }
-    const auto map = baysor::fit_fast_ncv_colour_map(coords);
+    const auto map = baysor::fit_fast_ncv_color_map(coords);
     EXPECT_GT(map.scale, 0.0);
-    const Eigen::MatrixXd lab = baysor::apply_fast_ncv_colour_map(coords, map);
+    const Eigen::MatrixXd lab = baysor::apply_fast_ncv_color_map(coords, map);
     const double outside = baysor::fast_ncv_outside_gamut_share(lab);
     EXPECT_LE(outside, baysor::kFastNcvGamutOutsideShare + 1e-12);
     EXPECT_GT(outside, 0.0);
@@ -270,19 +272,19 @@ TEST(NcvFast, GamutFitKeepsAtMostThreePercentOutside) {
     auto larger = map;
     larger.scale *= 1.01;
     EXPECT_GT(baysor::fast_ncv_outside_gamut_share(
-                  baysor::apply_fast_ncv_colour_map(coords, larger)),
+                  baysor::apply_fast_ncv_color_map(coords, larger)),
               baysor::kFastNcvGamutOutsideShare);
 }
 
 TEST(NcvFast, RotationSamplePositions) {
     // All molecules when the crop is smaller than the sample.
-    const auto all = baysor::fast_ncv_rotation_sample_ids(7, 200000);
+    const auto all = baysor::even_sample_ids(7, 200000);
     ASSERT_EQ(all.size(), 7u);
     for (std::int64_t i = 0; i < 7; ++i) EXPECT_EQ(all[static_cast<std::size_t>(i)], i);
 
     // floor(i * n / m), deterministic.
     const std::int64_t n = 1000001, m = 200000;
-    const auto sample = baysor::fast_ncv_rotation_sample_ids(n, m);
+    const auto sample = baysor::even_sample_ids(n, m);
     ASSERT_EQ(static_cast<std::int64_t>(sample.size()), m);
     EXPECT_EQ(sample.front(), 0);
     EXPECT_EQ(sample.back(), (m - 1) * n / m);
@@ -291,8 +293,8 @@ TEST(NcvFast, RotationSamplePositions) {
         if (i > 0) EXPECT_LT(sample[static_cast<std::size_t>(i - 1)],
                              sample[static_cast<std::size_t>(i)]);
     }
-    EXPECT_TRUE(baysor::fast_ncv_rotation_sample_ids(0, m).empty());
-    EXPECT_TRUE(baysor::fast_ncv_rotation_sample_ids(10, 0).empty());
+    EXPECT_TRUE(baysor::even_sample_ids(0, m).empty());
+    EXPECT_TRUE(baysor::even_sample_ids(10, 0).empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -349,7 +351,7 @@ TEST(NcvFast, ChunkedCalibrationCurveMatchesTheWholeGraph) {
     const double floor = 0.5;
     // The monolith's default sample is the whole piece below 20,000 molecules.
     const std::vector<std::int64_t> all =
-        baysor::fast_ncv_rotation_sample_ids(static_cast<std::int64_t>(pos.cols()),
+        baysor::even_sample_ids(static_cast<std::int64_t>(pos.cols()),
                                             static_cast<std::int64_t>(pos.cols()));
 
     // The monolith's path: target + rounds on the whole graph.
@@ -390,7 +392,7 @@ TEST(NcvFast, ChunkedCalibrationCurveKeepsTheOvershootRule) {
     EXPECT_EQ(whole.rounds, 1);
 
     const std::vector<std::int64_t> sample =
-        baysor::fast_ncv_rotation_sample_ids(static_cast<std::int64_t>(d.x.size()), 100);
+        baysor::even_sample_ids(static_cast<std::int64_t>(d.x.size()), 100);
     baysor::FastNcvCalibrationCurve curve;
     curve.target_sum =
         baysor::fast_ncv_target_spread_sum(d.position_matrix(), sample, 1, 1.0);

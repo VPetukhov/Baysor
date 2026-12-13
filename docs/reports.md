@@ -40,7 +40,7 @@ A link such as `report.html#qc-conf`, `#ds-insets`, `#ds-artifacts` or
 `#qc-manifold` selects the containing tab, opens the section and its parents,
 and scrolls below the header. The page paints before scrolling, avoiding a
 blank first paint while large images decode. The tab anchors are `#tab-stats`,
-`#tab-dataset` and `#tab-qc`. The former Summary anchors `#ds-summary` and
+`#tab-dataset` and `#tab-qc`. The Summary anchors `#ds-summary` and
 `#qc-summary` both open the merged Summary.
 
 Every figure or figure set has, in this order:
@@ -143,7 +143,7 @@ All automatic warnings are collected here. They are heuristics, not a verdict:
 | Unstable boundaries | median assignment confidence < 0.7, or > 20% of assigned molecules below 0.5 |
 | Admixture | median purity (`max_cluster_frac`) < 0.7 |
 | Poor prior agreement | < 50% of prior-labelled molecules agree (problem below 30%) |
-| Cell-count drift | > 5% over the last 100 iterations (last 10% when run stability statistics are unavailable) |
+| Cell-count drift | > 5% over the last 100 iterations (only when the run has stability statistics) |
 | Local noise | > 10% of supported tissue area has more than half its molecules unassigned |
 
 ## Segmentation Statistics
@@ -156,7 +156,6 @@ molecule threshold. Long tails are cut at the 99.5th percentile.
 
 **Confidence**: assignment confidence over assigned molecules, molecule
 confidence over all molecules (logarithmic y axes), and the noise-model fit.
-These are the only copies of the noise-model and molecule-confidence charts.
 The fit shows k-th-neighbour distances with intracellular/background components;
 molecule confidence is the probability of the intracellular component.
 Assignment confidence is the share of the last iterations agreeing with the
@@ -276,8 +275,8 @@ chunked pieces use the selected `--ncv-method`, `fast` by default).
 ## QC maps
 
 One pan/zoom map viewer with radio chips, thumbnails, support read-outs and the
-cell-outline toggle. **There are no QC insets, Gallery, or numbered spot boxes.**
-Use the Overview tab to inspect molecules, stains and cell outlines.
+cell-outline toggle. Use the Overview tab to inspect molecules, stains and
+cell outlines.
 
 Yellow is the worse end. Fraction maps always include fixed ranges (noise
 0–0.3, confidences and purity 0.5–0.6 to 1); other maps span the 2nd–98th
@@ -468,10 +467,8 @@ Fixed pixel budgets, not molecule count, bound the report:
 
 On the 2 × 2 mm Xenium pancreas crop (2.0 M molecules, two stains, smooth
 outlines), measured from the same kept checkpoint with four threads:
-**50.96 MB** for the former two files (35.77 + 15.19 MB) becomes **40.58 MB**
-for `report.html`, a **20.4% reduction**. Removing QC insets and sharing identical
-image payloads saves space; dataset insets and the full-resolution overview
-remain. Thumbnails and differently sized/cropped images still need separate
+`report.html` is **40.58 MB**. Sharing identical image payloads keeps it small;
+dataset insets and the full-resolution overview remain. Thumbnails and differently sized/cropped images still need separate
 payloads. The inset side follows tissue density (about 25,000 molecules per
 inset, 40–250 µm); large slides coarsen the overview rather than growing it
 without bound.

@@ -152,6 +152,53 @@ bool mrf_quantile_stop_reached(const std::vector<std::int64_t>& above_tol_counts
 /// 1e-5 cut-off of the neighbour sum (level 1 is 1.53e-5).
 std::uint16_t mrf_quantise(float p);
 
+// The MRF EM kernel, shared by cluster_molecules_on_mrf() and the chunked fit
+// (chunk_fits.cpp). `probs` is n_clusters x n with the cluster fastest (the
+// column-major `Eigen::MatrixXf(n_clusters, n)`), `genes` are 1-based (0: no
+// gene), `exprs` is n_clusters x n_genes.
+
+/// The initial probabilities: exprs(k, gene) normalised per molecule (Julia's
+/// init_assignment_probs_inner).
+void mrf_init_probs(const int* genes, std::int64_t n, const Eigen::MatrixXd& exprs,
+                    float* probs);
+
+/// The convergence statistics of one E-step, reduced over fixed 512-row
+/// blocks (independent of the thread count).
+struct MrfStepStats {
+    double max_diff = 0.0;
+    /// Counted rows whose confidence-weighted change exceeded 1e-7.
+    std::int64_t changed = 0;
+    /// All rows whose change is >= the tolerance (the stop rule's count).
+    std::int64_t above_tol = 0;
+    /// Counted rows whose change is >= the tolerance (the reported share).
+    std::int64_t above_tol_counted = 0;
+};
+
+/// One E-step: the new probabilities from the neighbours' previous ones (read
+/// from a 16-bit copy whose per-row record starts with the confidence) and
+/// the profiles. `counted` (nullable: every row) selects the rows of the
+/// `changed` and `above_tol_counted` counts. `nbr_recs` is the caller's
+/// buffer for the copy; it only grows.
+template<class IdxT>
+MrfStepStats mrf_e_step(const int* genes, const double* confidence, std::int64_t n,
+                        const MoleculeGraph<IdxT>& graph, const Eigen::MatrixXd& exprs,
+                        double mrf_weight, double tolerance, const std::uint8_t* counted,
+                        float* probs, std::vector<std::uint16_t>* nbr_recs);
+
+/// The M-step's normalisation of the summed profiles in place: (x + 1) /
+/// (row sum + 1) during the iterations, x / row sum for the final profiles
+/// (a row without mass stays as it is).
+void mrf_normalise_profiles(Eigen::MatrixXd* exprs, bool pseudocount);
+
+/// The arg max cluster (1-based) of row `i`.
+inline int mrf_label(const float* probs, int n_clusters, std::int64_t i) {
+    const float* p = probs + static_cast<std::size_t>(i) * static_cast<std::size_t>(n_clusters);
+    int best_k = 0;
+    for (int k = 1; k < n_clusters; ++k)
+        if (p[k] > p[best_k]) best_k = k;
+    return best_k + 1;
+}
+
 } // namespace detail
 
 /// Core MRF-based categorical EM for molecule clustering.

@@ -23,6 +23,8 @@
 #include <spdlog/sinks/base_sink.h>
 #include <spdlog/spdlog.h>
 
+#include "baysor/processing/distributions/categorical_smoothed.h"
+#include "baysor/processing/models/assignment_vote_table.h"
 #include "baysor/processing/models/molecule_graph.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
@@ -42,6 +44,46 @@
         exception)
 
 namespace baysor_test {
+
+/// Explicit per-gene counts of `p` from a dense vector (one value per gene of
+/// the panel; values below 1e-10 are left out).
+inline void set_dense_counts(baysor::CategoricalSmoothed& p, const std::vector<float>& dense) {
+    p.gene_ids.clear();
+    p.counts.clear();
+    p.base_count = 0.0f;
+    p.sum_counts = 0.0;
+    for (int g = 0; g < static_cast<int>(dense.size()); ++g) {
+        if (dense[g] < 1e-10f) continue;
+        p.gene_ids.push_back(g);
+        p.counts.push_back(dense[g]);
+        p.sum_counts += static_cast<double>(dense[g]);
+    }
+    p.n_genes = static_cast<int>(p.gene_ids.size());
+}
+
+/// Appends `row` (one value per molecule) to the vote table `t`.
+inline void push_row(baysor::AssignmentVoteTable& t, const std::vector<int>& row) {
+    const std::int64_t n = static_cast<std::int64_t>(row.size());
+    t.begin_push(n, baysor::AssignmentVoteTable::kMaxEntries);
+    baysor::parallel_region([&](baysor::ParallelRegion& region) {
+        t.push_rows(region, n, [&row](std::int64_t i) { return row[static_cast<std::size_t>(i)]; });
+    });
+    t.end_push();
+}
+
+/// A vote table of `rows`, oldest first.
+inline baysor::AssignmentVoteTable vote_table(const std::vector<std::vector<int>>& rows) {
+    baysor::AssignmentVoteTable t;
+    for (const auto& row : rows) push_row(t, row);
+    return t;
+}
+
+/// The counts of every gene of the panel.
+inline std::vector<float> dense_counts(const baysor::CategoricalSmoothed& p) {
+    std::vector<float> dense(static_cast<std::size_t>(p.size()));
+    for (int g = 0; g < p.size(); ++g) dense[static_cast<std::size_t>(g)] = p.count_for_gene(g);
+    return dense;
+}
 
 namespace fs = std::filesystem;
 

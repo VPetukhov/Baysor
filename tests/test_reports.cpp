@@ -324,7 +324,7 @@ struct Synthetic {
     baysor::PolygonCollection polygons;
     Eigen::MatrixXd cell_stats;
     std::vector<std::string> cell_names;
-    std::vector<std::unordered_map<int, int>> trace;
+    baysor::ComponentTrace trace{{15, 30}, {}};
     baysor::PriorInputOptions prior;
 };
 
@@ -385,7 +385,7 @@ Synthetic make_synthetic(bool with_z = true, unsigned seed = 7, double W = 200, 
               cy[c] - 4, cy[c] - 4, cy[c] + 4, cy[c] + 4;
         s.polygons["cell_" + std::to_string(c + 1)] = sq;
     }
-    for (int it = 0; it < 30; ++it) s.trace.push_back({{15, 300 - it}, {30, cell + (30 - it) / 3}});
+    for (int it = 0; it < 30; ++it) s.trace.counts.insert(s.trace.counts.end(), {300 - it, cell + (30 - it) / 3});
     s.prior.type = baysor::PriorInputType::Column;
     s.prior.column_name = "prior";
     return s;
@@ -407,7 +407,6 @@ baysor::ReportInputs run_inputs(const Synthetic& s) {
     in.cell_stats = &s.cell_stats;
     in.cell_stat_names = &s.cell_names;
     in.n_components_trace = &s.trace;
-    in.prior = &s.prior;
     in.scale = 4.0;
     in.scale_std = "25%";
     in.min_molecules_per_cell = 30;
@@ -730,8 +729,8 @@ TEST(ReportRaster, RenderAveragesOverlapsIndependentlyOfOrder) {
     baysor::RasterWindow w{0.0, 0.0, 1.0, 10, 8};
     const std::vector<double> x = {2.5, 2.5, 7.5, 100.0}, y = {2.5, 2.5, 5.5, 100.0};
     const std::vector<uint32_t> rgb = {0xff0000, 0x0000ff, 0x00ff00, 0xffffff};
-    const auto a = baysor::render_molecules(w, x, y, rgb, {0, 1, 2, 3}, 0);
-    const auto b = baysor::render_molecules(w, x, y, rgb, {3, 2, 1, 0}, 0);
+    const auto a = baysor::render_molecules(w, x, y, &rgb, {0, 1, 2, 3}, 0);
+    const auto b = baysor::render_molecules(w, x, y, &rgb, {3, 2, 1, 0}, 0);
     EXPECT_EQ(a.pixels, b.pixels);
     ASSERT_EQ(a.channels, 4);
     const uint8_t* p = a.at(2, 2);  // red and blue averaged
@@ -743,7 +742,7 @@ TEST(ReportRaster, RenderAveragesOverlapsIndependentlyOfOrder) {
     for (size_t i = 3; i < a.pixels.size(); i += 4) opaque += a.pixels[i] == 255;
     EXPECT_EQ(opaque, 2);  // the out-of-window molecule is skipped
     // Radius 1: a molecule covers its 3 x 3 neighbourhood.
-    const auto r1 = baysor::render_molecules(w, x, y, rgb, {2}, 1);
+    const auto r1 = baysor::render_molecules(w, x, y, &rgb, {2}, 1);
     opaque = 0;
     for (size_t i = 3; i < r1.pixels.size(); i += 4) opaque += r1.pixels[i] == 255;
     EXPECT_EQ(opaque, 9);
@@ -766,8 +765,8 @@ TEST(ReportRaster, WindowsAndGrids) {
     EXPECT_EQ(g.cell(0.9, 5.0), -1);
     EXPECT_EQ(g.cell(NAN, 5.0), -1);
     EXPECT_EQ(g.cell(100.0, 5.0), -1);
-    EXPECT_DOUBLE_EQ(g.center_x(1), 8.5);
-    EXPECT_DOUBLE_EQ(g.center_y(3), 9.5);  // bin 3 is in the second row
+    EXPECT_DOUBLE_EQ(g.x0 + (1 + 0.5) * g.bin, 8.5);
+    EXPECT_DOUBLE_EQ(g.y0 + (3 / g.nx + 0.5) * g.bin, 9.5);  // bin 3 is in the second row
     EXPECT_EQ(baysor::grid_cells(g, {1.0, 50.0}, {2.0, 2.0}), (std::vector<std::int64_t>{0, -1}));
 
     // A wrong-unit box (1e7 x 1e7 um in 2 um bins) would need 2.5e13 bins: the
@@ -800,7 +799,6 @@ TEST(ReportRaster, OutlineRasterDrawsRingsAndSkipsTinyCells) {
     set.coords = {{0, 0, 10, 0, 10, 10, 0, 10}, {12, 12, 22, 12, 22, 22, 12, 22}};
     set.bbox = {{0, 0, 10, 10}, {12, 12, 22, 22}};
     const baysor::RasterWindow w{0, 0, 1.0, 24, 24};
-    EXPECT_DOUBLE_EQ(baysor::median_cell_size_px(set, w), 10.0);
     const auto img = baysor::outline_raster(set, w);
     ASSERT_EQ(img.width, 24);
     ASSERT_EQ(img.channels, 4);
@@ -1186,9 +1184,6 @@ TEST(Reports, TabInventoryFoldsAndMergedSummary) {
     auto in = run_inputs(s);
     in.scale = 1;
     baysor::NcvReportEmbedding nr;
-    nr.sample_ids = {0, 1, 2};
-    nr.sample_umap_x = {0, 1, 2};
-    nr.sample_umap_y = {1, 0, 1};
     nr.gene_ids = {0, 1, 2};
     nr.gene_molecules = {10, 20, 30};
     nr.gene_umap_x = {0.0, 1.0, 2.0};
@@ -1242,9 +1237,6 @@ TEST(Reports, GeneManifoldHasOnePointPerGeneAndBothViews) {
     const Synthetic s = make_synthetic();
     auto in = run_inputs(s);
     baysor::NcvReportEmbedding nr;
-    nr.sample_ids = {0, 1, 2};
-    nr.sample_umap_x = {0.0, 1.0, 2.0};
-    nr.sample_umap_y = {1.0, 0.0, 1.0};
     nr.gene_ids = {0, 1, 2};
     nr.gene_molecules = {10, 20, 30};
     nr.gene_umap_x = {0.5, 1.5, 2.5};
@@ -1302,19 +1294,19 @@ TEST(Reports, IterationsRowAndConvergenceChartsCountIterations) {
     // The cell-count trace holds the state before the first iteration and one
     // entry per iteration: 31 entries are 30 iterations, plotted at x = 0..30.
     Synthetic s = make_synthetic();
-    s.trace.clear();
-    for (int it = 0; it <= 30; ++it) s.trace.push_back({{15, 300 - it}, {30, 50 + it / 3}});
+    s.trace.counts.clear();
+    for (int it = 0; it <= 30; ++it) s.trace.counts.insert(s.trace.counts.end(), {300 - it, 50 + it / 3});
     const auto out = baysor::generate_reports(run_inputs(s), true);
     const std::string stats = report_tab(out.html, "tab-stats");
     // The merged Summary sits above the tabs.
-    EXPECT_NE(out.html.find("<td>Iterations</td><td>30;"), std::string::npos);
+    EXPECT_NE(out.html.find("<td>Iterations</td><td>30</td>"), std::string::npos);
     EXPECT_EQ(out.html.find("<td>Iterations</td><td>31"), std::string::npos);
     // Both thresholds have a point in every entry, so the chart payload shares
     // one x list, which starts at the initial state (0) and ends at iteration 30.
     EXPECT_NE(stats.find("&quot;x&quot;:[0,1,2,3,"), std::string::npos);
     EXPECT_NE(stats.find("&quot;x1&quot;:30"), std::string::npos);
-    // The trace's own layout: the drift window is the last 10% (at least 3).
-    EXPECT_NE(out.html.find("cell count change over the last 3 iterations"), std::string::npos);
+    // Without the run's stability statistics the report shows no drift.
+    EXPECT_EQ(out.html.find("cell count change over the last"), std::string::npos);
 }
 
 TEST(Reports, ConvergenceChartUsesTheQuantileShareAndStopWindow) {
@@ -1436,7 +1428,7 @@ TEST(Reports, LocalLinksResolveWithoutNcvColoursAndClusters) {
         EXPECT_FALSE(loads_from_network(out.html));
         EXPECT_EQ(out.html.find("data-k=\"ncv\""), std::string::npos);
         EXPECT_EQ(out.html.find("data-k=\"cluster\""), std::string::npos);
-        EXPECT_NE(out.html.find("data-k=\"gene\""), std::string::npos);  // grey molecules
+        EXPECT_NE(out.html.find("data-k=\"plain\""), std::string::npos);  // grey molecules
         check_links(out.html);
     }
     {
@@ -2135,20 +2127,20 @@ TEST(KernelMaps, UniformPointsGiveDensityNeffAndRatio) {
         }
     const baysor::RasterWindow win{0.0, 0.0, 1.0, 100, 100};
     const double h = 3.0;
-    const auto e = baysor::kernel_estimate(win, x, y, &half, nullptr, h, true);
+    const auto e = baysor::kernel_estimate(win, x, y, &half, nullptr, h);
     const size_t c = 50 * 100 + 50;
     EXPECT_NEAR(e.density[c], 4.0, 0.2);
     EXPECT_NEAR(e.n_eff[c], 4.0 * M_PI * h * h * 4.0, 0.1 * 4.0 * M_PI * h * h * 4.0);
     EXPECT_NEAR(e.value[c], 0.5, 0.02);
-    const auto q = baysor::kernel_estimate(win, x, y, &quarter, &every_other, h, false);
+    const auto q = baysor::kernel_estimate(win, x, y, &quarter, &every_other, h);
     EXPECT_NEAR(q.value[c], 0.25, 1e-4);
     EXPECT_NEAR(q.density[c], 2.0, 0.1);
-    EXPECT_TRUE(q.n_eff.empty());
+    EXPECT_FALSE(q.n_eff.empty());
     // Near the raster edge the kernel loses mass: density drops, the ratio stays.
     EXPECT_LT(e.density[50 * 100], 3.0f);
     EXPECT_NEAR(e.value[50 * 100], 0.5, 0.05);
     // No points: density 0, value NaN.
-    const auto none = baysor::kernel_estimate(win, {}, {}, &quarter, nullptr, h, true);
+    const auto none = baysor::kernel_estimate(win, {}, {}, &quarter, nullptr, h);
     EXPECT_EQ(none.density[c], 0.0f);
     EXPECT_TRUE(std::isnan(none.value[c]));
     EXPECT_EQ(none.n_eff[c], 0.0f);
@@ -2164,11 +2156,11 @@ TEST(KernelMaps, IdenticalForAnyThreadCount) {
     baysor::KernelEstimate one, four;
     {
         baysor_test::PoolSizeGuard g(1);
-        one = baysor::kernel_estimate(win, x, y, &w, nullptr, 4.0, true);
+        one = baysor::kernel_estimate(win, x, y, &w, nullptr, 4.0);
     }
     {
         baysor_test::PoolSizeGuard g(4);
-        four = baysor::kernel_estimate(win, x, y, &w, nullptr, 4.0, true);
+        four = baysor::kernel_estimate(win, x, y, &w, nullptr, 4.0);
     }
     EXPECT_EQ(one.density, four.density);
     EXPECT_EQ(one.n_eff, four.n_eff);
@@ -2247,16 +2239,13 @@ TEST(Reports, MobileFriendlyAndLazyMarkup) {
 // Outlines of 3D runs
 // ===========================================================================
 
-// 3D runs draw their cell outlines as a 2D run would: the polygons of the
-// molecules projected onto x/y, estimated with the same assignment. The
-// per-layer outlines joined over z (the stored 3D polygon stack) must not
-// reach the reports.
+// A report draws the outlines the output stage stored, for 2D and 3D alike:
+// the polygon stage of the run already uses the x/y projection.
 
 namespace {
 
 using baysor::MoleculeData;
 
-// Two cells, 3 z layers each, plus noise; deterministic, no duplicate x/y.
 struct Data3d {
     MoleculeData data;
     std::vector<int> assignment;
@@ -2294,103 +2283,35 @@ baysor::ReportInputs report_inputs(const Data3d& d, const baysor::PolygonCollect
     return in;
 }
 
-// A polygon set far outside the data (x/y ~ 1000) for both cells.
-baysor::PolygonCollection far_polygons() {
-    Eigen::MatrixXd far(2, 4);
-    far << 1000, 1010, 1010, 1000,
-           1000, 1000, 1010, 1010;
-    return {{"cell_1", far}, {"cell_2", far}};
-}
-
-void expect_same_polygons(const baysor::PolygonCollection& a, const baysor::PolygonCollection& b) {
-    ASSERT_EQ(a.size(), b.size());
-    for (const auto& [name, poly] : a) {
-        const auto it = b.find(name);
-        ASSERT_NE(it, b.end()) << name;
-        ASSERT_EQ(poly.rows(), it->second.rows()) << name;
-        ASSERT_EQ(poly.cols(), it->second.cols()) << name;
-        EXPECT_EQ((poly - it->second).cwiseAbs().maxCoeff(), 0.0) << name;
-    }
+// A square outline around each cell, inside the inset windows.
+baysor::PolygonCollection cell_polygons() {
+    auto square = [](double cx) {
+        Eigen::MatrixXd p(2, 4);
+        p << cx - 5, cx + 5, cx + 5, cx - 5,
+             15, 15, 25, 25;
+        return p;
+    };
+    return {{"cell_1", square(20.0)}, {"cell_2", square(50.0)}};
 }
 
 } // namespace
 
-TEST(ReportOutlines3d, ProjectedPolygonsEqualThe2dEstimate) {
-    const Data3d d = make_data(/*with_z=*/true);
-    const Eigen::MatrixXd xy = d.data.position_matrix().topRows(2);
-
-    const auto report = baysor::projected_polygons_2d(d.data.x, d.data.y, d.assignment);
-    const auto two_d = baysor::boundary_polygons(xy, d.assignment);
-    ASSERT_EQ(report.size(), 2u);
-    expect_same_polygons(report, two_d);
-
-    // Passing the 3D positions to the boundary estimate changes nothing:
-    // exactly what a 2D run on the projected molecules produces.
-    const auto three_d = baysor::boundary_polygons(d.data.position_matrix(), d.assignment);
-    expect_same_polygons(report, three_d);
-}
-
-TEST(ReportOutlines3d, InvalidInputsGiveNoPolygons) {
-    const std::vector<double> x = {0.0, 1.0, 2.0, 3.0};
-    const std::vector<double> y = {0.0, 1.0, 2.0, 3.0};
-    const std::vector<int> labels = {1, 1, 1, 1};
-    EXPECT_TRUE(baysor::projected_polygons_2d({}, {}, {}).empty());
-    EXPECT_TRUE(baysor::projected_polygons_2d(x, {0.0, 1.0}, labels).empty());
-    EXPECT_TRUE(baysor::projected_polygons_2d(x, y, {1, 1}).empty());
-}
-
-// The reports recompute the outlines of 3D runs. Pass a "joined over z"
-// polygon set far outside the data: it must not be drawn.
-TEST(ReportOutlines3d, ReportIgnoresStoredPolygonsFor3dData) {
+TEST(ReportOutlines3d, ReportDrawsTheStoredPolygonsFor3dData) {
     Data3d d = make_data(/*with_z=*/true);
-    const auto stored = far_polygons();
+    const auto stored = cell_polygons();
     const auto out = baysor::generate_reports(report_inputs(d, &stored), /*with_segmentation_report=*/false);
-
-    // The recomputed outlines lie in the data, so the insets carry a path.
     EXPECT_NE(out.html.find("svg class=\"poly\""), std::string::npos);
 }
 
-// The 3D report draws the same outlines as a 2D report of the same projected
-// molecules with the same assignment.
-TEST(ReportOutlines3d, ReportOutlinesMatchA2dReport) {
-    const Data3d d3 = make_data(/*with_z=*/true);
-    Data3d d2 = make_data(/*with_z=*/false);
-    const auto projected = baysor::projected_polygons_2d(d2.data.x, d2.data.y, d2.assignment);
-
-    const auto three = baysor::generate_reports(report_inputs(d3), false);
-    const auto two = baysor::generate_reports(report_inputs(d2, &projected), false);
-
-    auto svg_paths = [](const std::string& html) {
-        std::vector<std::string> paths;
-        const std::string tag = "<svg class=\"poly\"";
-        for (size_t p = html.find(tag); p != std::string::npos; p = html.find(tag, p + 1)) {
-            const size_t d = html.find(" d=\"", p);
-            if (d == std::string::npos) continue;
-            const size_t begin = d + 4, end = html.find('"', begin);
-            if (end == std::string::npos) continue;
-            paths.push_back(html.substr(begin, end - begin));
-        }
-        return paths;
-    };
-    const auto p3 = svg_paths(three.html);
-    const auto p2 = svg_paths(two.html);
-    ASSERT_FALSE(p3.empty());
-    ASSERT_EQ(p3.size(), p2.size());
-    EXPECT_EQ(p3, p2);
-}
-
-// Outlines do not depend on the polygon files: a 3D report still draws them
-// when the run wrote none (e.g. a failed polygon stage).
-TEST(ReportOutlines3d, ReportComputesOutlinesWithoutStoredPolygons) {
+TEST(ReportOutlines3d, ReportDrawsNoOutlinesWithoutStoredPolygons) {
     Data3d d = make_data(/*with_z=*/true);
     const auto out = baysor::generate_reports(report_inputs(d), /*with_segmentation_report=*/false);
-    EXPECT_NE(out.html.find("svg class=\"poly\""), std::string::npos);
+    EXPECT_EQ(out.html.find("svg class=\"poly\""), std::string::npos);
 }
 
-// 2D data keeps using the polygons the run already wrote.
-TEST(ReportOutlines3d, ReportKeepsStoredPolygonsFor2dData) {
+TEST(ReportOutlines3d, ReportDrawsTheStoredPolygonsFor2dData) {
     Data3d d = make_data(/*with_z=*/false);
-    const auto stored = far_polygons();
+    const auto stored = cell_polygons();
     const auto out = baysor::generate_reports(report_inputs(d, &stored), /*with_segmentation_report=*/false);
-    EXPECT_EQ(out.html.find("svg class=\"poly\""), std::string::npos);
+    EXPECT_NE(out.html.find("svg class=\"poly\""), std::string::npos);
 }

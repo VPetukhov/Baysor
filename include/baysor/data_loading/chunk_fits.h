@@ -75,9 +75,8 @@ struct ChunkPhase1Info {
 /// Paths of the files a chunked run leaves in the store.
 std::string chunk_nbr_path(const std::string& dir, int chunk_id);
 std::string chunk_confidence_path(const std::string& dir, int chunk_id);
-std::string chunk_probabilities_path(const std::string& dir, int chunk_id);
 /// The MRF cluster fit's scratch: the per-row gene/confidence input, the
-/// probabilities of an iteration (never the noise fit's `.probs`) and the
+/// probabilities of an iteration and the
 /// final cluster label of every row in the store's row order.
 std::string chunk_mrf_input_path(const std::string& dir, int chunk_id);
 std::string chunk_mrf_graph_path(const std::string& dir, int chunk_id);
@@ -162,7 +161,7 @@ struct ChunkQuantiles {
     std::int64_t n_distances = 0;
     std::int64_t n_edges = 0;
     std::int64_t n_kept_edges = 0;
-    int passes = 0;  ///< reads of the stored values (histogram + refinements)
+    int passes = 0;  ///< reads of the stored values (the histogram and the collect passes)
     double seconds = 0;
 };
 
@@ -175,26 +174,6 @@ struct ChunkQuantiles {
 ChunkQuantiles compute_chunk_quantiles(const std::string& dir,
                                        const std::vector<ChunkPhase1Info>& chunks,
                                        double piece_factor);
-
-/// Test-only: the refinement path's quantiles (the fallback of
-/// `compute_chunk_quantiles` when the fast path cannot certify a value), so a
-/// test can compare the two paths on the same phase-1 files.
-ChunkQuantiles compute_chunk_quantiles_refined_for_tests(
-    const std::string& dir, const std::vector<ChunkPhase1Info>& chunks, double piece_factor);
-
-/// Test-only: set the refinement collect cap (a refinement bin with at most
-/// this many values is collected directly instead of narrowed) and return
-/// the previous cap. Pass 0 to restore the production cap. Forces narrow
-/// mode on small value sets in the quantile tests.
-std::int64_t set_collect_cap_for_tests(std::int64_t cap);
-
-/// Test-only: check a chunk's `.mrfg` image cache against the CSR the
-/// standard builder makes from the same filtered edge list. The graph's
-/// offsets, neighbour ids and weights must be bitwise equal; `detail` says
-/// what differed when the result is false.
-bool mrf_fit_graph_matches_reference(const std::string& dir, const ChunkPhase1Info& info,
-                                     const ChunkQuantiles& quantiles, bool second_graph,
-                                     std::string* detail = nullptr);
 
 /// Test-only: write one chunk's compact image (built from a sorted edge list
 /// with `src < dst`) as the cache stores it and read it back, comparing the
@@ -246,7 +225,7 @@ struct ChunkFitOptions {
     double scale = -1.0;               ///< the piece's scale (store / options)
     std::string scale_std;             ///< the run's scale_std spelling
     int n_cells_init = 0;              ///< --n-cells-init; 0 = infer per piece
-    /// The MRF cluster fit: today's method, cluster count and EM controls. A
+    /// The MRF cluster fit: method, cluster count and EM controls. A
     /// method other than MRF, or n_clusters <= 1, fits no profiles.
     ClusterMethod cluster_method = ClusterMethod::Mrf;
     int n_clusters = 4;
@@ -256,10 +235,9 @@ struct ChunkFitOptions {
     /// Today's ICA switch: dense gene-pair matrix and dense whitening up to
     /// this many genes, the sparse matrix and truncated whitening above.
     int dense_whitening_max_genes = 3000;
-    /// -1: keep the probabilities in memory when the budget allows, else one
-    /// file per chunk; 0: always files; 1: always memory.
-    int probabilities_in_memory = -1;
-    /// The same decision for the MRF probabilities.
+    /// -1: keep the MRF probabilities in memory when the budget allows, else
+    /// one file per chunk; 0: always files; 1: always memory. (The noise
+    /// posteriors, 2 B/row, are always in memory.)
     int profile_probabilities_in_memory = -1;
     /// The same decision for the MRF filtered graph and inputs: -1 automatic,
     /// 0 files, 1 resident across the EM iterations.
@@ -267,17 +245,14 @@ struct ChunkFitOptions {
     /// The same decision for the noise fit's graph and distances: -1
     /// automatic, 0 files, 1 resident across the noise EM iterations.
     int noise_graphs_in_memory = -1;
-    /// Bytes that must stay free for the rest of the fit when deciding.
-    std::int64_t memory_reserve_bytes = 0;
-    /// The run's `--memory-limit` (0 = none). With a limit the EM loops'
-    /// residency is the fill rule of chunks.h: the probabilities first, then
-    /// whole chunks' graphs and inputs (or `.nzg` caches), within `limit - 0.5
-    /// GiB - one streamed chunk`. It depends on the limit and the model alone,
-    /// so the same plan chooses the same residency on every machine; without a
-    /// limit the historical all-or-nothing fallback uses half of the memory
-    /// available.
+    /// The run's `--memory-limit` (0 = none). The EM loops' residency is the
+    /// fill rule of chunks.h: the probabilities first, then whole chunks'
+    /// graphs and inputs (or `.nzg` caches), within `limit - 0.5 GiB - one
+    /// streamed chunk`. It depends on the limit and the model alone, so the
+    /// same plan chooses the same residency on every machine; without a limit
+    /// the fill rule uses half of the memory available.
     std::int64_t memory_limit_bytes = 0;
-    /// Keep the E-step probability files after the fit (they are scratch).
+    /// Keep the MRF probability files after the fit (they are scratch).
     bool keep_probabilities = false;
     /// Fit and store the piece's shared NCV colour model (the run did not ask
     /// for --skip-ncv-color).
@@ -285,13 +260,17 @@ struct ChunkFitOptions {
     /// `--ncv-method fast`: fit the fast colours' gene vectors, gene
     /// coordinates and the piece-wide calibration of T (no anchor UMAP).
     bool ncv_fast = false;
-    int ncv_spatial_k = 0;          ///< 0 = today's automatic k
+    int ncv_spatial_k = 0;          ///< 0 = the automatic k
     int ncv_basis_sample_size = 100000;
     int ncv_sample_size = 20000;
     int ncv_graph_k = 15;
     int ncv_n_components = 20;
     bool verbose = false;
     bool log = true;
+    /// Test-only: when set, the MRF fit appends the profiles it enters every
+    /// iteration with (the monolith's `recorded_trajectory`). The fit does
+    /// not record or store a trajectory otherwise.
+    std::vector<Eigen::MatrixXd>* recorded_trajectory = nullptr;
 };
 
 /// One initial cell centre of a piece: the molecule's input row and its
@@ -370,7 +349,6 @@ struct ChunkComponentFit {
     /// probabilities.
     std::int64_t noise_bytes_per_iteration = 0;
     std::int64_t noise_bytes_read = 0;
-    std::int64_t noise_bytes_written = 0;
     std::string params_path;
     /// The piece's initial cell centres (several chunks, shared mode): their
     /// number, the candidates (core molecules with confidence >= 0.25) and the
@@ -415,24 +393,12 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
 void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkComponentFit>& fits);
 
 /// Remove the fit scratch and the fitted parameters of a store: every
-/// `chunk-*` file with the extension `.nbr`, `.probs`, `.conf`, `.mrf`,
+/// `chunk-*` file with the extension `.nbr`, `.conf`, `.mrf`,
 /// `.mgraph`, `.mrfg`, `.nzg`, `.mrfprobs`, `.labels` or `.centre-keys`, every
 /// `chunk-*.params.*`, every `global-params-*` and `centres-*.bin`, and
 /// `fits.json`; the store's own `chunk-*.mol` and `chunks.json` are left to
 /// remove_chunk_store(). Used when a run discards its scratch.
 void remove_chunk_fit_files(const std::string& dir);
-
-/// Whether a fit without `--memory-limit` keeps its per-row intermediate (the
-/// posteriors, the MRF probabilities, a graph cache) in memory or in files.
-/// `mode` is the option: 1 always memory, 0 always files, -1 automatic. This is
-/// the fallback of a run with no limit (only `--chunk-size`): the automatic
-/// mode keeps the resident data when it fits in half of what the machine has
-/// available, so it is not deterministic across machines -- a run with
-/// `--memory-limit` uses the fill rule of chunks.h instead and depends on the
-/// plan and the limit alone. `budget_override` exists for the tests.
-bool decide_probabilities_in_memory(int mode, std::int64_t bytes, std::int64_t reserve,
-                                    std::int64_t memory_limit,
-                                    const MemoryBudget* budget_override = nullptr);
 
 /// The n_cells_init a run computes for a piece: the default from the molecule
 /// count, then the prior-aware cap of the monolith (2.25 x active prior
