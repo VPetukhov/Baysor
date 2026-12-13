@@ -472,6 +472,11 @@ TEST(ChunkCli, SeveralChunksWriteOneSetOfOutputsAndResume) {
     r = run_cli(tmp, "run '" + f + "'" + opts + " --chunk-scratch '" + scratch +
                                "' --keep-scratch --resume -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    // CHUNKOUT-21: the piece's own marker keeps the merge of every finished
+    // piece (the chunks' markers only keep their fragments).
+    EXPECT_NE((r.out + r.err).find("finalised by an earlier run"), std::string::npos)
+        << r.out << r.err;
+    EXPECT_TRUE(fs::exists(fs::path(scratch) / "final" / "piece-1.json"));
     EXPECT_EQ(read_text_file(o / "segmentation.csv"), molecules);
     EXPECT_EQ(read_text_file(o / "segmentation_cell_stats.csv"), stats);
     // A piece of several chunks writes no chunk cell column: the tables are

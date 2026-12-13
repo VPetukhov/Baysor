@@ -1339,6 +1339,68 @@ std::string chunk_final_marker_path(const std::string& dir, int chunk_id) {
         .string();
 }
 
+namespace {
+
+/// `final/piece-<id>.json`: what a resumed run needs to keep a piece that an
+/// earlier run finalised (the chunks' markers only tell that their fragments
+/// exist; the merge is the expensive part).
+std::string piece_marker_path(const std::string& dir, int component) {
+    return (fs::path(chunk_final_dir(dir)) / ("piece-" + std::to_string(component) + ".json"))
+        .string();
+}
+
+/// The piece's output files that the merge stages write.
+bool piece_outputs_exist(const ChunkFinalizeOptions& options) {
+    std::error_code ec;
+    if (!fs::is_regular_file(options.paths.segmented_df, ec)) return false;
+    if (!fs::is_regular_file(options.paths.cell_stats, ec)) return false;
+    if (!fs::is_regular_file(options.paths.counts, ec)) return false;
+    const bool polygons = options.output_style == OutputStyle::Parquet ||
+                          options.polygon_format != "none";
+    if (polygons && !fs::is_regular_file(options.paths.polygons_2d, ec)) return false;
+    return true;
+}
+
+/// The result of a piece an earlier run finished, when `--resume` finds its
+/// marker and its files; otherwise nothing.
+std::optional<ChunkFinalizeResult> kept_piece(const std::string& dir, int component,
+                                              std::uint64_t fingerprint,
+                                              const ChunkFinalizeOptions& options) {
+    if (!options.resume) return std::nullopt;
+    const std::string marker = piece_marker_path(dir, component);
+    std::error_code ec;
+    if (!fs::is_regular_file(marker, ec)) return std::nullopt;
+    try {
+        std::ifstream in(marker);
+        const nlohmann::json j = nlohmann::json::parse(in);
+        if (j.value("fingerprint", std::uint64_t{0}) != fingerprint || !piece_outputs_exist(options)) {
+            return std::nullopt;
+        }
+        ChunkFinalizeResult kept;
+        kept.component = component;
+        kept.n_cells = j.value("n_cells", 0);
+        kept.molecules = j.value("molecules", std::int64_t{0});
+        kept.noise_molecules = j.value("noise_molecules", std::int64_t{0});
+        kept.far_molecules = j.value("far_molecules", std::int64_t{0});
+        kept.n_optional_failures = j.value("n_optional_failures", 0);
+        const nlohmann::json qc = j.value("qc", nlohmann::json::object());
+        kept.qc_summary.n_cells = qc.value("n_cells", 0);
+        kept.qc_summary.n_flagged_cells = qc.value("n_flagged_cells", 0);
+        for (const auto& [flag, count] : qc.value("per_flag", nlohmann::json::object()).items()) {
+            kept.qc_summary.per_flag[flag] = count.get<int>();
+        }
+        return kept;
+    } catch (const std::exception& e) {
+        if (options.log) {
+            spdlog::warn("Piece {}: the finalisation marker cannot be kept ({}); the piece is "
+                         "merged again.", component, e.what());
+        }
+        return std::nullopt;
+    }
+}
+
+}  // namespace
+
 void remove_chunk_final(const std::string& dir) {
     std::error_code ec;
     fs::remove_all(chunk_final_dir(dir), ec);
@@ -1372,11 +1434,20 @@ ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
     const int n_cells = stitched_cell_count(dir, component);
     const StitchDiagnostics stitch_diag = stitched_diagnostics(dir, component);
 
+    fs::create_directories(chunk_final_dir(dir));
+    const std::uint64_t piece_fingerprint = piece_final_fingerprint(stitch_fingerprint, options);
+    if (const std::optional<ChunkFinalizeResult> kept =
+            kept_piece(dir, component, piece_fingerprint, options)) {
+        if (options.log) {
+            spdlog::info("Piece {}: finalised by an earlier run ({} cells), kept.", component,
+                         kept->n_cells);
+        }
+        return *kept;
+    }
     ChunkFinalizeResult result;
     result.component = component;
     result.n_cells = n_cells;
     result.far_molecules = stitch_diag.far_molecules;
-    fs::create_directories(chunk_final_dir(dir));
     std::vector<double> z_breaks;
     if (piece->is_3d && (options.output_style == OutputStyle::Parquet ||
                          options.polygon_format != "none" || options.plot)) {
@@ -1465,6 +1536,19 @@ ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
     stage.reset();
     result.molecules = molecules;
     result.noise_molecules = noise;
+    nlohmann::json marker_json = {
+        {"fingerprint", piece_fingerprint},
+        {"component", component},
+        {"n_cells", n_cells},
+        {"molecules", molecules},
+        {"noise_molecules", noise},
+        {"far_molecules", result.far_molecules},
+        {"n_optional_failures", result.n_optional_failures},
+        {"qc", {{"n_cells", result.qc_summary.n_cells},
+                {"n_flagged_cells", result.qc_summary.n_flagged_cells},
+                {"per_flag", result.qc_summary.per_flag}}},
+    };
+    write_text_file_atomically(piece_marker_path(dir, component), marker_json.dump(2) + "\n");
     if (options.log) {
         spdlog::info("Piece {}: {} cells, {} molecules ({} noise) written to '{}' ({:.1f} s).",
                      component, n_cells, format_count(molecules), format_count(noise),
