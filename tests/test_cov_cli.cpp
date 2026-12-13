@@ -581,7 +581,9 @@ TEST(Cov5CliRun, ResumeAfterReportFailureWritesTheReportsWithNewImages) {
     auto resumed = run_cli(tmp, base + " --resume --image 'dapi=" + tif.string() + "' --image-pixel-size 1");
     ASSERT_TRUE(cli_success(resumed));
     EXPECT_NE(resumed.out.find("Segmentation restored from the checkpoint"), std::string::npos) << resumed.out;
-    EXPECT_NE(read_text_file(out / "report.html").find("data-k=\"dapi\" data-all=\"1\""), std::string::npos);
+    // The stain layer is keyed by position (HTML-10); its name is the label.
+    EXPECT_NE(read_text_file(out / "report.html").find("data-g=\"bg\" data-k=\"s0\" data-all=\"1\""),
+              std::string::npos);
     EXPECT_FALSE(fs::exists(out / "dataset_report.html"));
     EXPECT_FALSE(fs::exists(out / "segmentation_report.html"));
     EXPECT_FALSE(fs::exists(out / "checkpoint"));
@@ -871,7 +873,8 @@ TEST(Cov5CliPreview, StainImagesInTheReport) {
     ASSERT_TRUE(cli_success(r));
     EXPECT_NE(r.out.find("Stain 'dapi': 64x64 px"), std::string::npos) << r.out;
     const std::string html = read_text_file(out);
-    EXPECT_NE(html.find("data-k=\"dapi\" data-all=\"1\""), std::string::npos);
+    EXPECT_NE(html.find("data-g=\"bg\" data-k=\"s0\" data-all=\"1\""), std::string::npos);
+    EXPECT_NE(html.find("data-g=\"bg\" value=\"s0\"> dapi</label>"), std::string::npos);
     EXPECT_EQ(html.find("src=\"http"), std::string::npos);
 }
 
