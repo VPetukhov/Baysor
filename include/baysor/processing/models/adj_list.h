@@ -79,16 +79,6 @@ struct AdjList {
         const double* edge_weights, std::int64_t n_edges, std::int64_t n_verts
     );
 
-    /// Build from an undirected edge list with the weight implied by the edge
-    /// length (edge_weight_from_length). Same result as from_edge_list() with
-    /// those weights, without the n_edges x 8 byte weight array at the graph
-    /// build peak.
-    static AdjList from_edge_list_with_distances(
-        const IdxT* edges_src, const IdxT* edges_dst,
-        const double* edge_dists, double min_edge_length,
-        std::int64_t n_edges, std::int64_t n_verts
-    );
-
     /// Shared body of the builders: `weight_of(i)` is the weight of edge i.
     /// The weight is read twice (once per direction), so the callable must be
     /// pure. The caller checks the arguments with check_edge_list().

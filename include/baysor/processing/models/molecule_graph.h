@@ -147,11 +147,13 @@ public:
     /// Build from an undirected edge list (src < dst, sorted by (src, dst),
     /// no duplicates). `weight_of(i)` is the weight of edge i; it is called
     /// once per pass and must be pure. Falls back to the plain form when the
-    /// compact form would not be smaller.
+    /// compact form would not be smaller, unless `force_compact` (the fit
+    /// caches, which store only the compact form).
     template<class WeightOf>
     static MoleculeGraph from_sorted_edges(const IdxT* src, const IdxT* dst,
                                            const WeightOf& weight_of,
-                                           std::int64_t n_edges, std::int64_t n_verts) {
+                                           std::int64_t n_edges, std::int64_t n_verts,
+                                           bool force_compact = false) {
         check_edge_list<IdxT>(src, dst, &weight_of, n_edges, n_verts,
                               "MoleculeGraph::from_sorted_edges");
         if (n_verts == 0) return plain_from_edges(src, dst, weight_of, n_edges, n_verts);
@@ -286,7 +288,7 @@ public:
             checked_mul_i64(record_size, n_blocks, "records") +
             checked_mul_i64(static_cast<std::int64_t>(2), total_words + 8, "words") +
             checked_mul_i64(static_cast<std::int64_t>(sizeof(double)), total_slots + 2, "weights");
-        if (compact_bytes >= plain_bytes)
+        if (compact_bytes >= plain_bytes && !force_compact)
             return plain_from_edges(src, dst, weight_of, n_edges, n_verts);
 
         g.n_ = n_verts;

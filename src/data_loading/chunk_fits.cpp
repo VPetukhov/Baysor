@@ -1,7 +1,6 @@
 #include "baysor/data_loading/chunk_fits.h"
 
 #include "baysor/data_loading/chunk_graph_cache.h"
-
 #include "baysor/data_loading/chunk_io.h"
 #include "baysor/data_loading/chunk_ncv.h"
 #include "baysor/data_loading/chunks.h"
@@ -273,9 +272,9 @@ bool same_double(double a, double b) {
     return std::memcmp(&a, &b, sizeof(double)) == 0;
 }
 
-/// The weight the plain builder gives a kept edge: the exact expression of
-/// AdjList::from_edge_list_with_distances(), so a cached weight is the
-/// builder's double and every E-step sum keeps its bits.
+/// The weight the graph builder gives a kept edge: the exact expression of
+/// edge_weight_from_length(), so a cached weight is the builder's double and
+/// every E-step sum keeps its bits.
 double filtered_edge_weight(double length, double min_edge_length) {
     return min_edge_length / std::max(length, min_edge_length);
 }
@@ -374,19 +373,6 @@ private:
     std::int32_t index_bytes_ = 3;
 };
 
-void put_varint(std::vector<std::uint8_t>* out, std::uint64_t v) {
-    while (v >= 0x80) {
-        out->push_back(static_cast<std::uint8_t>(v | 0x80));
-        v >>= 7;
-    }
-    out->push_back(static_cast<std::uint8_t>(v));
-}
-
-/// Appends a little-endian `n`-byte value.
-void put_le(std::vector<std::uint8_t>* out, std::uint64_t v, std::int32_t n) {
-    for (std::int32_t b = 0; b < n; ++b) out->push_back(static_cast<std::uint8_t>(v >> (8 * b)));
-}
-
 /// Stores a little-endian `n`-byte value at `p`.
 void put_le_bytes(std::uint8_t* p, std::int32_t n, std::uint64_t v) {
     for (std::int32_t b = 0; b < n; ++b) p[b] = static_cast<std::uint8_t>(v >> (8 * b));
@@ -399,84 +385,63 @@ std::uint64_t read_le_bytes(const std::uint8_t* p, std::int32_t n) {
     return v;
 }
 
-/// Encodes an edge list (sorted by (src, dst), src < dst) into the half list's
-/// sections, which the expansion turns into the compact image.
-/// `weight_of(e)` must be the weight `from_sorted_edges()` gives edge e (it is
-/// called twice per edge here).
-template <class WeightOf>
-HalfList encode_half_list(std::int64_t n_rows, const std::int32_t* src,
-                          const std::int32_t* dst, const WeightOf& weight_of,
-                          std::int64_t n_edges) {
+/// One chunk's graph as a cache stores it: the compact form the graph builder
+/// makes of the sorted edge list, and the chunk's weight table.
+struct GraphImage {
+    GraphArrays arrays;
+    std::int64_t n_edges = 0;
+    std::int64_t n_slots = 0;  ///< the non-unit edges: one weight slot each
+    ChunkWeightTable table;
+};
+
+/// The compact image of an edge list (src < dst, sorted by (src, dst)) with
+/// `weights[e]` the weight of edge e: exactly `MoleculeGraph::from_sorted_edges()`'s
+/// graph, so every E-step sum keeps its bits.
+GraphImage build_graph_image(std::int64_t n_rows, const std::int32_t* src,
+                             const std::int32_t* dst, const double* weights,
+                             std::int64_t n_edges) {
     if (n_rows > std::numeric_limits<std::int32_t>::max())
         throw std::runtime_error("chunk fits: a chunk of " + std::to_string(n_rows) +
                                  " rows does not fit the 32-bit fit graph");
-    HalfList out;
-    out.n_rows = n_rows;
+    GraphImage out;
     out.n_edges = n_edges;
-
-    ChunkWeightTable table;
-    for (std::int64_t e = 0; e < n_edges; ++e) table.collect(weight_of(e));
-    table.finish();
-    out.n_weights = table.size();
-    out.index_bytes = table.index_bytes();
-    out.table = table.values();
-
-    const std::size_t rows = static_cast<std::size_t>(n_rows);
-    out.degree.assign(rows, 0);
-    out.slot_count.assign(rows, 0);
-    out.ids.clear();
-    out.ids.reserve(static_cast<std::size_t>(n_edges) * 2);
-    out.slots.clear();
-    out.slots.reserve(static_cast<std::size_t>(n_edges) * static_cast<std::size_t>(out.index_bytes));
-    std::int64_t e = 0;
-    for (std::int64_t i = 0; i < n_rows; ++i) {
-        std::int64_t prev = i;
-        std::uint32_t degree = 0;
-        std::uint32_t slots = 0;
-        while (e < n_edges && src[e] == i) {
-            const std::int64_t d = dst[e];
-            if (d <= prev || d >= n_rows)
-                throw std::runtime_error("chunk fits: the fit graph's edges are not sorted");
-            const double w = weight_of(e);
-            const bool unit = w == 1.0;
-            put_varint(&out.ids, (static_cast<std::uint64_t>(d - prev) << 1) | (unit ? 1u : 0u));
-            prev = d;
-            ++degree;
-            if (!unit) {
-                put_le(&out.slots, static_cast<std::uint64_t>(table.index_of(w)), out.index_bytes);
-                ++slots;
-            }
-            ++e;
-        }
-        if (degree > 0xffff)
-            throw std::runtime_error("chunk fits: a row of more than 65535 edges");
-        if (slots > 0xffff)
-            throw std::runtime_error("chunk fits: a row of more than 65535 weight slots");
-        out.degree[static_cast<std::size_t>(i)] = static_cast<std::uint16_t>(degree);
-        out.slot_count[static_cast<std::size_t>(i)] = static_cast<std::uint16_t>(slots);
+    for (std::int64_t e = 0; e < n_edges; ++e) {
+        if (weights[e] == 1.0) continue;
+        out.table.collect(weights[e]);
+        ++out.n_slots;
     }
-    if (e != n_edges)
-        throw std::runtime_error("chunk fits: the fit graph's edges are not sorted");
+    out.table.finish();
+    if (n_rows > 0) {
+        auto weight_of = [weights](std::int64_t e) { return weights[e]; };
+        out.arrays = MoleculeGraph<NarrowMoleculeIndex>::from_sorted_edges(
+                         src, dst, weight_of, n_edges, n_rows, /*force_compact=*/true)
+                         .take_arrays();
+    }
     return out;
+}
+
+/// The bytes a chunk's graph takes in memory once read: the records, the
+/// words (with the builder's eight trailing words) and one double per slot
+/// plus slot 0.
+std::int64_t graph_image_bytes(const EncodedGraphHeader& h) {
+    return h.records_bytes + h.words_bytes + 8 * static_cast<std::int64_t>(sizeof(std::uint16_t)) +
+           (h.slots_bytes / h.weight_index_bytes + 1) * static_cast<std::int64_t>(sizeof(double));
 }
 
 /// Writes a chunk's compact image at `base` and returns its layout: the core
 /// bitmap, the record blocks, the image's words, one weight index per slot and
-/// the weight table. `image` is the compact form's arrays, `half` the encoded
-/// half list whose slot indices and table the image's slots hold. The caller
-/// writes its own header before the sections and rewrites it with the returned
-/// offsets afterwards.
-void write_graph_image(std::ofstream& out, std::int64_t base,
-                       const std::vector<std::uint8_t>& core, const GraphArrays& image,
-                       const HalfList& half, EncodedGraphHeader* h) {
-    const std::int64_t rows = half.n_rows;
-    if (image.records.empty() != (rows <= 0))
+/// the weight table. The caller writes its own header before the sections and
+/// rewrites it with the returned offsets afterwards.
+void write_graph_image(std::ofstream& out, std::int64_t base, std::int64_t rows,
+                       const std::vector<std::uint8_t>& core, const GraphImage& image,
+                       EncodedGraphHeader* h) {
+    if (image.arrays.records.empty() != (rows <= 0))
         throw std::logic_error("chunk fits: the image's records do not cover its rows");
-    h->n_rows = half.n_rows;
-    h->n_edges = half.n_edges;
-    h->n_weights = half.n_weights;
-    h->weight_index_bytes = half.index_bytes;
-    h->max_degree = image.max_degree;
+    h->n_rows = rows;
+    h->n_edges = image.n_edges;
+    h->n_weights = image.table.size();
+    h->weight_index_bytes = image.table.index_bytes();
+    h->max_degree = image.arrays.max_degree;
     out.seekp(base);
     h->core_offset = base;
     h->core_bytes = (rows + 7) / 8;
@@ -490,24 +455,39 @@ void write_graph_image(std::ofstream& out, std::int64_t base,
                   static_cast<std::streamsize>(bitmap.size()));
     }
     h->records_offset = static_cast<std::int64_t>(out.tellp());
-    h->records_bytes = static_cast<std::int64_t>(image.records.size());
-    out.write(reinterpret_cast<const char*>(image.records.data()),
+    h->records_bytes = static_cast<std::int64_t>(image.arrays.records.size());
+    out.write(reinterpret_cast<const char*>(image.arrays.records.data()),
               static_cast<std::streamsize>(h->records_bytes));
     // The words beyond the counted ones (the builder's eight trailing words)
     // are not part of the image's bytes.
-    const std::int64_t total_words =
-        static_cast<std::int64_t>(image.words.size() >= 8 ? image.words.size() - 8 : 0);
+    const std::int64_t total_words = static_cast<std::int64_t>(
+        image.arrays.words.size() >= 8 ? image.arrays.words.size() - 8 : 0);
     h->words_offset = static_cast<std::int64_t>(out.tellp());
     h->words_bytes = total_words * static_cast<std::int64_t>(sizeof(std::uint16_t));
-    out.write(reinterpret_cast<const char*>(image.words.data()),
+    out.write(reinterpret_cast<const char*>(image.arrays.words.data()),
               static_cast<std::streamsize>(h->words_bytes));
+    // The slots 1..n_slots of the builder's weights (slot 0 is 1.0 and the
+    // builder keeps one spare slot), as indices into the table.
     h->slots_offset = static_cast<std::int64_t>(out.tellp());
-    h->slots_bytes = static_cast<std::int64_t>(half.slots.size());
-    out.write(reinterpret_cast<const char*>(half.slots.data()),
-              static_cast<std::streamsize>(h->slots_bytes));
+    const std::int32_t width = h->weight_index_bytes;
+    h->slots_bytes = image.n_slots * width;
+    std::vector<std::uint8_t> block;
+    constexpr std::int64_t kSlotBlock = 1 << 16;
+    for (std::int64_t begin = 0; begin < image.n_slots; begin += kSlotBlock) {
+        const std::int64_t count = std::min(kSlotBlock, image.n_slots - begin);
+        block.resize(static_cast<std::size_t>(count * width));
+        for (std::int64_t k = 0; k < count; ++k) {
+            const double w = image.arrays.weights[static_cast<std::size_t>(begin + k + 1)];
+            put_le_bytes(block.data() + k * width, width,
+                         static_cast<std::uint64_t>(image.table.index_of(w)));
+        }
+        out.write(reinterpret_cast<const char*>(block.data()),
+                  static_cast<std::streamsize>(block.size()));
+    }
+    const std::vector<double> table = image.table.values();
     h->table_offset = static_cast<std::int64_t>(out.tellp());
-    h->table_bytes = static_cast<std::int64_t>(half.table.size() * sizeof(double));
-    out.write(reinterpret_cast<const char*>(half.table.data()),
+    h->table_bytes = static_cast<std::int64_t>(table.size() * sizeof(double));
+    out.write(reinterpret_cast<const char*>(table.data()),
               static_cast<std::streamsize>(h->table_bytes));
     h->end_offset = static_cast<std::int64_t>(out.tellp());
     if (!out) throw std::runtime_error("chunk fits: cannot write the graph image");
@@ -621,341 +601,6 @@ void read_graph_image(std::ifstream& in, const std::string& path, const EncodedG
         raise_if_beyond_table(&index, 1);
         out[k] = t[index];
     }
-}
-
-/// One worker's pass over every row's ids, in `[owner_begin, owner_end)`.
-/// Every worker scans the whole id stream (the decode is a few nanoseconds per
-/// edge) and writes only its own rows' counts, so the wall time is one scan
-/// plus one worker's share of the writes - not the whole graph's. The
-/// destination rows of the lower entries are the only cross-row state; each
-/// row's belongs to exactly one worker, which is why the counts are disjoint.
-void expand_count_rows(const HalfList& half, const std::vector<std::uint32_t>& slot_base,
-                       std::int64_t owner_begin, std::int64_t owner_end,
-                       GraphImageBuffers* buffers) {
-    using Graph = MoleculeGraph<NarrowMoleculeIndex>;
-    constexpr std::int64_t kDeltaMax = Graph::kDeltaMax;
-    constexpr std::uint64_t kQEsc = Graph::kQEsc;
-    const std::int64_t n = half.n_rows;
-    const std::uint8_t* ids = half.ids.data();
-    std::size_t id_pos = 0;
-    for (std::int64_t i = 0; i < n; ++i) {
-        const bool mine = i >= owner_begin && i < owner_end;
-        std::int64_t prev = i;
-        std::uint32_t upper_words = 0;
-        std::uint32_t upper_entries = 0;
-        std::uint32_t row_slot = 0;
-        bool long_row = false;
-        for (std::uint16_t j = 0; j < half.degree[static_cast<std::size_t>(i)]; ++j) {
-            std::uint64_t v = 0;
-            int shift = 0;
-            while (true) {
-                const std::uint8_t b = ids[id_pos++];
-                v |= static_cast<std::uint64_t>(b & 0x7f) << shift;
-                if ((b & 0x80) == 0) break;
-                shift += 7;
-            }
-            const std::int64_t d = prev + static_cast<std::int64_t>(v >> 1);
-            const bool unit = (v & 1) != 0;
-            prev = d;
-            const bool escaped = d - i > kDeltaMax;
-            if (mine) {
-                ++upper_entries;
-                upper_words += escaped ? 5 : 1;
-                long_row = long_row || escaped;
-            }
-            const std::uint32_t q_next = unit ? 0u : row_slot++;
-            const std::size_t dst = static_cast<std::size_t>(d);
-            if (dst < static_cast<std::size_t>(owner_begin) ||
-                dst >= static_cast<std::size_t>(owner_end))
-                continue;
-            // The lower entry at row d, and its back-offset when the edge has
-            // a weight slot.
-            std::uint16_t& words = buffers->n_words[dst];
-            words = static_cast<std::uint16_t>(words + (escaped ? 5u : 1u));
-            if (escaped) buffers->long_row[dst] = 1;
-            ++buffers->n_entries[dst];
-            if (unit) continue;
-            const std::uint64_t q =
-                slot_base[dst] - (slot_base[static_cast<std::size_t>(i)] + q_next);
-            if (q >= kQEsc) {
-                words = static_cast<std::uint16_t>(words + 5u);
-                buffers->long_row[dst] = 1;
-            } else {
-                words = static_cast<std::uint16_t>(words + 1u);
-            }
-        }
-        if (!mine) continue;
-        std::uint16_t& words = buffers->n_words[static_cast<std::size_t>(i)];
-        words = static_cast<std::uint16_t>(words + upper_words);
-        std::uint16_t& entries = buffers->n_entries[static_cast<std::size_t>(i)];
-        entries = static_cast<std::uint16_t>(entries + upper_entries);
-        buffers->upper_words[static_cast<std::size_t>(i)] =
-            static_cast<std::uint16_t>(upper_words);
-        if (long_row) buffers->long_row[static_cast<std::size_t>(i)] = 1;
-    }
-}
-
-/// One worker's write pass: its own rows' upper entries and the lower entries
-/// of its own destination rows (with their back-offsets).
-void expand_write_rows(const HalfList& half, const std::vector<std::uint32_t>& slot_base,
-                       std::int64_t owner_begin, std::int64_t owner_end,
-                       const std::uint8_t* records, std::int64_t record_size, bool wide,
-                       GraphImageBuffers* buffers, std::uint16_t* words) {
-    using Graph = MoleculeGraph<NarrowMoleculeIndex>;
-    constexpr std::int64_t kDeltaMax = Graph::kDeltaMax;
-    constexpr std::int64_t kDeltaEsc = Graph::kDeltaEsc;
-    constexpr std::uint64_t kQEsc = Graph::kQEsc;
-    const std::int64_t n = half.n_rows;
-    const std::size_t owned = static_cast<std::size_t>(std::max<std::int64_t>(0, owner_end - owner_begin));
-    // The owner's own rows' word and slot bases and its lower-entry cursors:
-    // only this worker touches them, so they stay local and small.
-    std::vector<std::uint64_t> word_base(owned, 0);
-    std::vector<std::uint32_t> slot_base_local(owned, 0);
-    std::vector<std::uint16_t> low_cursor(owned, 0), bo_cursor(owned, 0);
-    auto row_word_base = [&](std::int64_t i) {
-        const std::uint8_t* rec = records + (i >> 4) * record_size;
-        const unsigned in_block = static_cast<unsigned>(i & 15);
-        std::uint64_t base = 0;
-        std::memcpy(&base, rec, sizeof(base));
-        if (wide) {
-            for (unsigned k = 0; k < in_block; ++k) {
-                std::uint32_t v = 0;
-                std::memcpy(&v, rec + 16 + static_cast<std::size_t>(k) * 4, 4);
-                base += v;
-            }
-        } else {
-            base += Graph::prefix_bytes(rec + 16, in_block);
-        }
-        return base;
-    };
-    for (std::int64_t i = owner_begin; i < owner_end; ++i) {
-        const std::size_t k = static_cast<std::size_t>(i - owner_begin);
-        word_base[k] = row_word_base(i);
-        slot_base_local[k] = slot_base[static_cast<std::size_t>(i)];
-    }
-    const std::uint8_t* ids = half.ids.data();
-    std::size_t id_pos = 0;
-    for (std::int64_t i = 0; i < n; ++i) {
-        const bool mine = i >= owner_begin && i < owner_end;
-        const std::uint64_t my_word_base =
-            mine ? word_base[static_cast<std::size_t>(i - owner_begin)] : 0;
-        std::int64_t prev = i;
-        std::uint32_t upper_pos = 0;
-        std::uint32_t row_slot = 0;
-        for (std::uint16_t j = 0; j < half.degree[static_cast<std::size_t>(i)]; ++j) {
-            std::uint64_t v = 0;
-            int shift = 0;
-            while (true) {
-                const std::uint8_t b = ids[id_pos++];
-                v |= static_cast<std::uint64_t>(b & 0x7f) << shift;
-                if ((b & 0x80) == 0) break;
-                shift += 7;
-            }
-            const std::int64_t d = prev + static_cast<std::int64_t>(v >> 1);
-            const bool unit = (v & 1) != 0;
-            prev = d;
-            // The upper entry at row i, in its own id order.
-            if (mine) {
-                const std::int64_t delta_up = d - i;
-                const std::int64_t code = delta_up > kDeltaMax ? kDeltaEsc : delta_up;
-                const std::uint64_t at = my_word_base + upper_pos;
-                words[at] = static_cast<std::uint16_t>(
-                    static_cast<std::int16_t>(code * 2 + (unit ? 1 : 0)));
-                std::uint64_t step = 1;
-                if (delta_up > kDeltaMax) {
-                    const std::uint64_t raw = static_cast<std::uint64_t>(delta_up);
-                    for (int k = 0; k < 4; ++k)
-                        words[at + 1 + static_cast<std::uint64_t>(k)] =
-                            static_cast<std::uint16_t>(raw >> (16 * k));
-                    step = 5;
-                }
-                upper_pos += static_cast<std::uint32_t>(step);
-            }
-            const std::uint32_t q_next = unit ? 0u : row_slot++;
-            const std::size_t dst = static_cast<std::size_t>(d);
-            if (dst < static_cast<std::size_t>(owner_begin) ||
-                dst >= static_cast<std::size_t>(owner_end))
-                continue;
-            const std::size_t k = static_cast<std::size_t>(d - owner_begin);
-            const bool long_row = buffers->long_row[dst] != 0 ||
-                                  buffers->n_entries[dst] > 127;
-            const std::uint64_t entry_at =
-                word_base[k] + buffers->upper_words[dst] + low_cursor[k];
-            const std::int64_t delta_down = i - d;
-            const std::int64_t down_code = delta_down < -kDeltaMax ? kDeltaEsc : delta_down;
-            words[entry_at] = static_cast<std::uint16_t>(
-                static_cast<std::int16_t>(down_code * 2 + (unit ? 1 : 0)));
-            std::uint64_t down_step = 1;
-            if (delta_down < -kDeltaMax) {
-                const std::uint64_t raw = static_cast<std::uint64_t>(delta_down);
-                for (int k2 = 0; k2 < 4; ++k2)
-                    words[entry_at + 1 + static_cast<std::uint64_t>(k2)] =
-                        static_cast<std::uint16_t>(raw >> (16 * k2));
-                down_step = 5;
-            }
-            low_cursor[k] = static_cast<std::uint16_t>(low_cursor[k] + down_step);
-            if (unit) continue;
-            // The back-offset: q slots back from the destination row's base.
-            const std::uint64_t q =
-                slot_base[dst] - (slot_base[static_cast<std::size_t>(i)] + q_next);
-            const std::uint64_t bo_at = long_row
-                ? entry_at + down_step
-                : word_base[k] + buffers->n_entries[dst] + bo_cursor[k];
-            words[bo_at] = static_cast<std::uint16_t>(q < kQEsc ? q : kQEsc);
-            std::uint64_t bo_step = 1;
-            if (q >= kQEsc) {
-                for (int k2 = 0; k2 < 4; ++k2)
-                    words[bo_at + 1 + static_cast<std::uint64_t>(k2)] =
-                        static_cast<std::uint16_t>(q >> (16 * k2));
-                bo_step = 5;
-            }
-            if (long_row) low_cursor[k] = static_cast<std::uint16_t>(low_cursor[k] + bo_step);
-            else bo_cursor[k] = static_cast<std::uint16_t>(bo_cursor[k] + bo_step);
-        }
-    }
-}
-
-/// Expand a half list into the compact image's arrays (records, entry words
-/// and weight slots): the form `MoleculeGraph` iterates and the noise sweep
-/// reads. The image is the graph `from_sorted_edges()` builds from the same
-/// edge list and weights, so every E-step sum keeps its bits. `arrays` is
-/// reused (its vectors are the output buffers), and `buffers` keeps the
-/// per-row counts and words of its records. The two passes are run
-/// by every worker over the whole id stream, each writing only its own row
-/// range: the id decode is a few nanoseconds per edge, so the wall cost is one
-/// scan per pass plus one worker's share of the writes. Only the writer runs
-/// this: a reader rebuilds the records from the stored counts and copies the
-/// words (see `read_graph_image()`).
-void expand_half_list(const HalfList& half,
-                      GraphArrays* arrays, GraphImageBuffers* buffers) {
-    using Graph = MoleculeGraph<NarrowMoleculeIndex>;
-    const std::int64_t n = half.n_rows;
-    const std::size_t rows = static_cast<std::size_t>(std::max<std::int64_t>(0, n));
-    auto fail = [](const char* what) {
-        throw std::runtime_error(std::string("chunk fits: the encoded graph has ") + what);
-    };
-    if (n == 0) {
-        *arrays = GraphArrays();
-        return;
-    }
-    // The slot base of every row: one slot per non-unit edge, slot 0 = 1.0.
-    buffers->slot_base.resize(rows + 1);
-    {
-        // The slot bases are 32-bit: a chunk with more than 2^32 - 1 weight
-        // slots would wrap them and overwrite other rows' words silently.
-        std::uint64_t base = 1;
-        for (std::size_t i = 0; i < rows; ++i) {
-            buffers->slot_base[i] = static_cast<std::uint32_t>(base);
-            base += half.slot_count[i];
-            if (base > std::numeric_limits<std::uint32_t>::max()) fail("more than 2^32 - 1 weight slots");
-        }
-        buffers->slot_base[rows] = static_cast<std::uint32_t>(base);
-    }
-    const int workers = std::max(1, thread_pool_size());
-    auto owner_range = [&](std::int64_t w, std::int64_t* begin, std::int64_t* end) {
-        *begin = n * w / workers;
-        *end = n * (w + 1) / workers;
-    };
-    auto run_workers = [&](auto&& task) {
-        run_parallel_chunks(0, workers, 1, Scheduling::Static,
-                            [&](std::int64_t begin, std::int64_t end, int) {
-                                for (std::int64_t w = begin; w < end; ++w) {
-                                    std::int64_t a = 0, b = 0;
-                                    owner_range(w, &a, &b);
-                                    task(a, b);
-                                }
-                            });
-    };
-
-    // ---- pass A: the per-row entry and word counts, the long-row flags and
-    // the back-offset escapes (whose slot base is known from the slot counts).
-    buffers->n_words.assign(rows, 0);
-    buffers->n_entries.assign(rows, 0);
-    buffers->upper_words.assign(rows, 0);
-    buffers->long_row.assign(rows, 0);
-    run_workers([&](std::int64_t a, std::int64_t b) {
-        expand_count_rows(half, buffers->slot_base, a, b, buffers);
-    });
-
-    // ---- the records: the block bases, the per-row counts and the long flags
-    std::int64_t max_entries = 0, max_words = 0, max_slots = 0;
-    for (std::size_t i = 0; i < rows; ++i) {
-        max_entries = std::max<std::int64_t>(max_entries, buffers->n_entries[i]);
-        max_words = std::max<std::int64_t>(max_words, buffers->n_words[i]);
-        max_slots = std::max<std::int64_t>(max_slots, half.slot_count[i]);
-    }
-    const bool wide = max_entries > 127 || max_words > 255 || max_slots > 255;
-    const std::int64_t record_size = wide ? Graph::kWideRecordSize : Graph::kByteRecordSize;
-    const std::int64_t blocks = (n + 15) / 16;
-    arrays->records.assign(static_cast<std::size_t>(blocks * record_size), 0);
-    arrays->n = n;
-    arrays->nnz = 2 * half.n_edges;
-    arrays->max_degree = max_entries;
-    arrays->wide_counts = wide;
-    std::int64_t total_words = 0;
-    for (std::size_t i = 0; i < rows; ++i) total_words += buffers->n_words[i];
-    arrays->words.assign(static_cast<std::size_t>(total_words + 8), 0);
-    std::uint64_t word_pos = 0, slot_pos = 1;
-    for (std::size_t i = 0; i < rows; ++i) {
-        std::uint8_t* rec = arrays->records.data() + (i >> 4) * record_size;
-        const unsigned row = static_cast<unsigned>(i & 15);
-        if (row == 0) {
-            std::memcpy(rec, &word_pos, sizeof(std::uint64_t));
-            std::memcpy(rec + 8, &slot_pos, sizeof(std::uint64_t));
-        }
-        const std::uint64_t entries = buffers->n_entries[i];
-        const std::uint64_t row_words = buffers->n_words[i];
-        const std::uint64_t row_slots = half.slot_count[i];
-        const bool long_row = buffers->long_row[i] != 0 || entries > 127;
-        if (wide) {
-            const std::uint32_t c0 = static_cast<std::uint32_t>(row_words);
-            const std::uint32_t c1 = static_cast<std::uint32_t>(entries) |
-                                     (long_row ? 0x80000000u : 0u);
-            const std::uint32_t c2 = static_cast<std::uint32_t>(row_slots);
-            std::memcpy(rec + 16 + static_cast<std::size_t>(row) * 4, &c0, 4);
-            std::memcpy(rec + 80 + static_cast<std::size_t>(row) * 4, &c1, 4);
-            std::memcpy(rec + 144 + static_cast<std::size_t>(row) * 4, &c2, 4);
-        } else {
-            rec[16 + row] = static_cast<std::uint8_t>(row_words);
-            rec[32 + row] = static_cast<std::uint8_t>(entries) |
-                            (long_row ? static_cast<std::uint8_t>(0x80) : 0);
-            rec[48 + row] = static_cast<std::uint8_t>(row_slots);
-        }
-        word_pos += row_words;
-        slot_pos += row_slots;
-    }
-
-    // The weight slots: the table's doubles, or its indices (the weight-index
-    // form). Slot 0 holds the table's 1.0 (a unit edge has no slot), so the
-    // file's first index is the array's second.
-    const std::size_t slots = half.slots.size() / static_cast<std::size_t>(half.index_bytes);
-    arrays->weights.resize(slots + 1);
-    arrays->weights[0] = 1.0;
-    for (std::size_t k = 0; k < slots; ++k) {
-        const std::size_t index = static_cast<std::size_t>(
-            read_le_bytes(half.slots.data() + k * static_cast<std::size_t>(half.index_bytes),
-                          half.index_bytes));
-        if (index >= half.table.size()) fail("a weight index beyond its table");
-        arrays->weights[k + 1] = half.table[index];
-    }
-
-    // ---- pass B: the entry words and the back-offsets of both directions.
-    // A row's upper entries follow its own ids from the start of its words; a
-    // lower entry is appended at its destination row after those upper words.
-    // A short row keeps its back-offsets after all its entries, a long row
-    // right after the entry it belongs to.
-    std::uint16_t* words = arrays->words.data();
-    const std::uint8_t* records = arrays->records.data();
-    run_workers([&](std::int64_t a, std::int64_t b) {
-        expand_write_rows(half, buffers->slot_base, a, b, records, record_size, wide,
-                          buffers, words);
-    });
-}
-
-std::int64_t graph_image_bytes(const GraphArrays& arrays) {
-    return static_cast<std::int64_t>(arrays.records.size()) +
-           static_cast<std::int64_t>(arrays.words.size() * sizeof(std::uint16_t)) +
-           static_cast<std::int64_t>(arrays.weights.size() * sizeof(double));
 }
 
 // ============================================================================
@@ -1856,8 +1501,8 @@ bool ensure_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
     // The graph weights are in this chunk's normalised units, the same
     // conversion the fit applied: the piece's quantile times the ratio. The
     // phase-1 edges are sorted by (src, dst) with src < dst, so the list is
-    // the graph builder's input as it is; the loop checks the order and counts
-    // the unit weights for the header.
+    // the graph builder's input as it is; the loop checks the order, turns the
+    // lengths into the weights and counts the unit weights for the header.
     std::int64_t n_unit = 0;
     for (std::int64_t e = 0; e < h.n_edges; ++e) {
         const std::int32_t lo = src[static_cast<std::size_t>(e)];
@@ -1871,8 +1516,9 @@ bool ensure_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
             throw std::runtime_error("chunk fits: '" + file.path() +
                                      "' has unsorted edges");
         }
-        if (filtered_edge_weight(lengths[static_cast<std::size_t>(e)], min_edge_length) == 1.0)
-            ++n_unit;
+        double& weight = lengths[static_cast<std::size_t>(e)];
+        weight = filtered_edge_weight(weight, min_edge_length);
+        if (weight == 1.0) ++n_unit;
     }
     header.n_unit = n_unit;
 
@@ -1900,15 +1546,8 @@ bool ensure_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
         put_le_bytes(at, header.distance_index_bytes, k);
     }
 
-    // The graph: the half list, expanded into the image the file stores.
-    auto weight_of = [&lengths, min_edge_length](std::int64_t e) {
-        return filtered_edge_weight(lengths[static_cast<std::size_t>(e)], min_edge_length);
-    };
-    HalfList half = encode_half_list(n_rows, src.data(), dst.data(), weight_of, h.n_edges);
-    GraphArrays arrays;
-    GraphImageBuffers scratch;
-    expand_half_list(half, &arrays, &scratch);
-    header.image_bytes = graph_image_bytes(arrays);
+    const GraphImage image =
+        build_graph_image(n_rows, src.data(), dst.data(), lengths.data(), h.n_edges);
 
     header.distance_table_offset = kNoiseFitCacheHeaderBytes;
     header.distance_index_offset =
@@ -1934,10 +1573,9 @@ bool ensure_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
         out.write(reinterpret_cast<const char*>(bitmap.data()),
                   static_cast<std::streamsize>(bitmap.size()));
     }
-    EncodedGraphHeader graph_header;
-    write_graph_image(out, header.graph.core_offset, core, arrays, half, &graph_header);
-    header.graph = graph_header;
-    header.file_bytes = graph_header.end_offset;
+    write_graph_image(out, header.graph.core_offset, n_rows, core, image, &header.graph);
+    header.image_bytes = graph_image_bytes(header.graph);
+    header.file_bytes = header.graph.end_offset;
     out.flush();
     if (!out) throw std::runtime_error("chunk fits: cannot write '" + tmp + "'");
     out.seekp(0);
@@ -2970,7 +2608,8 @@ bool ensure_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
     const std::int64_t unfiltered = edges.n_edges;
 
     // The filtered list keeps the phase-1 order, which is sorted by (src, dst)
-    // with src < dst: the graph builder's input as it is.
+    // with src < dst: the graph builder's input as it is. The kept lengths
+    // become the weights in place.
     std::int64_t kept = 0;
     auto log_dist = [](double d) { return std::log10(std::max(d, 1e-30)); };
     for (std::int64_t e = 0; e < unfiltered; ++e) {
@@ -2990,25 +2629,17 @@ bool ensure_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
         }
         edges.src[static_cast<std::size_t>(kept)] = lo;
         edges.dst[static_cast<std::size_t>(kept)] = hi;
-        edges.lengths[static_cast<std::size_t>(kept)] = length;
+        edges.lengths[static_cast<std::size_t>(kept)] =
+            filtered_edge_weight(length, min_edge_length);
         ++kept;
     }
-    edges.src.resize(static_cast<std::size_t>(kept));
-    edges.dst.resize(static_cast<std::size_t>(kept));
-    edges.lengths.resize(static_cast<std::size_t>(kept));
-    auto weight_of = [&edges, min_edge_length](std::int64_t e) {
-        return filtered_edge_weight(edges.lengths[static_cast<std::size_t>(e)],
-                                    min_edge_length);
-    };
     std::vector<std::uint8_t> core;
     {
         NbrFile file(chunk_nbr_path(dir, info.chunk_id));
         file.read(file.header().core_offset, 0, n_rows, &core);
     }
-    HalfList half = encode_half_list(n_rows, edges.src.data(), edges.dst.data(), weight_of, kept);
-    GraphArrays arrays;
-    GraphImageBuffers scratch;
-    expand_half_list(half, &arrays, &scratch);
+    const GraphImage image =
+        build_graph_image(n_rows, edges.src.data(), edges.dst.data(), edges.lengths.data(), kept);
 
     MrfFitGraphHeader header;
     header.chunk_id = info.chunk_id;
@@ -3020,15 +2651,13 @@ bool ensure_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
     header.long_edge_threshold_log = threshold;
     header.min_edge_length = min_edge_length;
     header.normalization_factor = info.normalization_factor;
-    header.image_bytes = graph_image_bytes(arrays);
     const std::string tmp = path + ".tmp";
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
     if (!out) throw std::runtime_error("chunk fits: cannot write '" + tmp + "'");
     write_mrf_fit_graph_header(out, header);
-    EncodedGraphHeader graph_header;
-    write_graph_image(out, kMrfFitGraphHeaderBytes, core, arrays, half, &graph_header);
-    header.graph = graph_header;
-    header.file_bytes = graph_header.end_offset;
+    write_graph_image(out, kMrfFitGraphHeaderBytes, n_rows, core, image, &header.graph);
+    header.image_bytes = graph_image_bytes(header.graph);
+    header.file_bytes = header.graph.end_offset;
     out.seekp(0);
     write_mrf_fit_graph_header(out, header);
     out.flush();
@@ -3098,76 +2727,6 @@ MrfChunkGraph<IdxT> load_mrf_graph(const std::string& dir, const ChunkPhase1Info
                                    bool prefer_second_graph = true) {
     ensure_mrf_fit_graph<IdxT>(dir, info, quantiles, prefer_second_graph);
     return read_mrf_fit_graph<IdxT>(dir, info, quantiles, prefer_second_graph);
-}
-
-/// Test-only: the graph from the `.mrfg` cache against the CSR the standard
-/// builder makes from the same filtered edge list. Both the offsets, the
-/// neighbour ids and the weights must be bitwise equal.
-template <class IdxT>
-bool mrf_fit_graph_matches_reference_impl(const std::string& dir, const ChunkPhase1Info& info,
-                                         const ChunkQuantiles& quantiles, bool second_graph,
-                                         std::string* detail) {
-    const MrfChunkGraph<IdxT> loaded =
-        read_mrf_fit_graph<IdxT>(dir, info, quantiles, second_graph);
-    const AdjList<IdxT> rebuilt = loaded.graph.to_adj_list();
-
-    const double ratio = quantiles.normalization_factor / info.normalization_factor;
-    double threshold = 0.0, min_edge_length = 0.0;
-    fit_graph_thresholds(quantiles, second_graph, ratio, &threshold, &min_edge_length);
-    UnfilteredEdges edges = read_unfiltered_edges(dir, info.chunk_id, second_graph);
-    std::int64_t kept = 0;
-    auto log_dist = [](double d) { return std::log10(std::max(d, 1e-30)); };
-    for (std::int64_t e = 0; e < edges.n_edges; ++e) {
-        if (log_dist(edges.lengths[static_cast<std::size_t>(e)]) < threshold) {
-            edges.src[static_cast<std::size_t>(kept)] = edges.src[static_cast<std::size_t>(e)];
-            edges.dst[static_cast<std::size_t>(kept)] = edges.dst[static_cast<std::size_t>(e)];
-            edges.lengths[static_cast<std::size_t>(kept)] =
-                edges.lengths[static_cast<std::size_t>(e)];
-            ++kept;
-        }
-    }
-    edges.src.resize(static_cast<std::size_t>(kept));
-    edges.dst.resize(static_cast<std::size_t>(kept));
-    edges.lengths.resize(static_cast<std::size_t>(kept));
-    AdjList<IdxT> reference;
-    if (kept > 0) {
-        if constexpr (std::is_same<IdxT, std::int32_t>::value) {
-            reference = AdjList<IdxT>::from_edge_list_with_distances(
-                edges.src.data(), edges.dst.data(), edges.lengths.data(), min_edge_length,
-                kept, info.rows);
-        } else {
-            const std::vector<IdxT> wide_src(edges.src.begin(), edges.src.end());
-            const std::vector<IdxT> wide_dst(edges.dst.begin(), edges.dst.end());
-            reference = AdjList<IdxT>::from_edge_list_with_distances(
-                wide_src.data(), wide_dst.data(), edges.lengths.data(), min_edge_length,
-                kept, info.rows);
-        }
-    } else {
-        reference.indptr.assign(static_cast<std::size_t>(info.rows) + 1, 0);
-    }
-
-    if (rebuilt.indptr != reference.indptr) {
-        if (detail) *detail = "CSR offsets differ";
-        return false;
-    }
-    if (rebuilt.indices != reference.indices) {
-        if (detail) *detail = "neighbour ids differ";
-        return false;
-    }
-    if (rebuilt.weights.size() != reference.weights.size()) {
-        if (detail) *detail = "weight counts differ";
-        return false;
-    }
-    for (std::size_t i = 0; i < rebuilt.weights.size(); ++i) {
-        if (std::memcmp(&rebuilt.weights[i], &reference.weights[i], sizeof(double)) != 0) {
-            if (detail)
-                *detail = "weight " + std::to_string(i) + " differs: " +
-                          std::to_string(rebuilt.weights[i]) + " vs " +
-                          std::to_string(reference.weights[i]);
-            return false;
-        }
-    }
-    return loaded.core.size() == static_cast<std::size_t>(info.rows);
 }
 
 /// The new probabilities from the current profiles exactly as
@@ -4442,16 +4001,6 @@ std::int64_t set_collect_cap_for_tests(std::int64_t cap) {
     return previous;
 }
 
-bool mrf_fit_graph_matches_reference(const std::string& dir, const ChunkPhase1Info& info,
-                                     const ChunkQuantiles& quantiles, bool second_graph,
-                                     std::string* detail) {
-    if (use_wide_molecule_ids(info.rows))
-        return mrf_fit_graph_matches_reference_impl<WideMoleculeIndex>(
-            dir, info, quantiles, second_graph, detail);
-    return mrf_fit_graph_matches_reference_impl<NarrowMoleculeIndex>(
-        dir, info, quantiles, second_graph, detail);
-}
-
 /// Test-only: build one chunk's compact image from an edge list (src < dst,
 /// sorted by (src, dst)), write it as the cache stores it, read it back and
 /// compare the two images bit for bit. The synthetic case is the one the
@@ -4471,15 +4020,9 @@ bool graph_image_round_trip_for_tests(std::int64_t n_rows,
     if (src.size() != dst.size() || src.size() != weights.size())
         return fail("the edge list's arrays have different sizes");
     const auto n_edges = static_cast<std::int64_t>(src.size());
-    auto weight_of = [&weights](std::int64_t e) {
-        return weights[static_cast<std::size_t>(e)];
-    };
-    HalfList half;
-    GraphArrays written;
-    GraphImageBuffers scratch;
+    GraphImage image;
     try {
-        half = encode_half_list(n_rows, src.data(), dst.data(), weight_of, n_edges);
-        expand_half_list(half, &written, &scratch);
+        image = build_graph_image(n_rows, src.data(), dst.data(), weights.data(), n_edges);
     } catch (const std::exception& e) {
         return fail(std::string("the writer threw: ") + e.what());
     }
@@ -4496,7 +4039,7 @@ bool graph_image_round_trip_for_tests(std::int64_t n_rows,
         if (!out) return fail("cannot create the scratch file");
         std::vector<std::uint8_t> core(static_cast<std::size_t>(n_rows), 1);
         for (std::int64_t i = 0; i < n_rows; i += 3) core[static_cast<std::size_t>(i)] = 0;
-        write_graph_image(out, 0, core, written, half, &h);
+        write_graph_image(out, 0, n_rows, core, image, &h);
         out.close();
         if (!out) return fail("cannot write the scratch file");
     }
@@ -4510,14 +4053,18 @@ bool graph_image_round_trip_for_tests(std::int64_t n_rows,
     }
     std::error_code ec;
     fs::remove(tmp, ec);
+    const GraphArrays& written = image.arrays;
     if (read.n != written.n || read.nnz != written.nnz ||
         read.max_degree != written.max_degree ||
         read.wide_counts != written.wide_counts)
         return fail("the image headers differ");
     if (read.records != written.records) return fail("the records differ");
     if (read.words != written.words) return fail("the words differ");
-    if (read.weights.size() != written.weights.size()) return fail("the weight counts differ");
-    for (std::size_t k = 0; k < written.weights.size(); ++k) {
+    // The builder keeps one spare slot after the last one.
+    if (static_cast<std::int64_t>(read.weights.size()) != image.n_slots + 1 ||
+        written.weights.size() < read.weights.size())
+        return fail("the weight counts differ");
+    for (std::size_t k = 0; k < read.weights.size(); ++k) {
         if (std::memcmp(&read.weights[k], &written.weights[k], sizeof(double)) != 0)
             return fail("weight " + std::to_string(k) + " differs");
     }

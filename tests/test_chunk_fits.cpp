@@ -1208,7 +1208,7 @@ TEST(MrfChunks, MrfInputStoresTheExactGenesAndConfidences) {
     EXPECT_LT(bytes_per_row, 12.0) << "input bytes/row: " << bytes_per_row;
 }
 
-TEST(MrfChunks, ImageCacheHoldsTheBuildersGraphExactly) {
+TEST(MrfChunks, TheImageCacheIsSmallerThanThePlainGraph) {
     TempDir dir("mrf_image");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
                                              /*halo_um=*/40.0, /*budget=*/300);
@@ -1217,29 +1217,16 @@ TEST(MrfChunks, ImageCacheHoldsTheBuildersGraphExactly) {
     for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
     ASSERT_GE(ids.size(), 2u);
     const std::vector<ChunkPhase1Info> phase1 = write_chunk_phase1(fixture.store, ids, 10);
-    const double piece_factor = piece_normalization_factor(phase1);
-    const ChunkQuantiles quantiles = compute_chunk_quantiles(
-        fixture.store, phase1, piece_factor);
 
-    // Write the caches, then check every chunk's image against the CSR the
-    // standard builder makes from the same filtered edge list: offsets,
-    // neighbour order and every weight must be bitwise the same.
+    // The cache is the core bitmap, the image's records and words, the weight
+    // indices and the table: well below the plain symmetric CSR the fit would
+    // otherwise rebuild (~78 B/row). The image is the builder's graph (see
+    // TheStoredImageRoundTripsEveryCodecPath and the trajectory tests).
     ChunkFitOptions opts = mrf_fit_options();
     opts.profile_graphs_in_memory = 0;
     opts.profile_probabilities_in_memory = 1;
     opts.cluster_max_iters = 1;
     fit_chunk_component(fixture.store, 1, opts);
-    for (const auto& info : phase1) {
-        std::string detail;
-        EXPECT_TRUE(mrf_fit_graph_matches_reference(fixture.store, info, quantiles,
-                                                    /*second_graph=*/false, &detail))
-            << "chunk " << info.chunk_id << ": " << detail;
-    }
-
-    // The cache is the encoded half list: the core bitmap, the row counts,
-    // the gap varints, the weight indices and the table. That is well below
-    // both the compact image a v3 cache stored (38 B/row) and the plain
-    // symmetric CSR the fit would otherwise rebuild (~78 B/row).
     std::int64_t cache_bytes = 0;
     std::int64_t rows = 0;
     std::int64_t edges = 0;
@@ -1433,14 +1420,10 @@ TEST(MrfChunks, ACacheOfAnOlderVersionIsRebuilt) {
         file.close();
         ASSERT_TRUE(file) << path;
     }
-    // The next fit rewrites every cache: the graph still matches the builder
-    // and the file carries the current version again.
+    // The next fit rewrites every cache: the file carries the current version
+    // again.
     fit_chunk_component(fixture.store, 1, opts);
     for (const auto& info : phase1) {
-        std::string detail;
-        EXPECT_TRUE(mrf_fit_graph_matches_reference(fixture.store, info, quantiles,
-                                                    /*second_graph=*/false, &detail))
-            << "chunk " << info.chunk_id << ": " << detail;
         const std::string path = chunk_mrf_fit_graph_path(fixture.store, info.chunk_id);
         std::ifstream file(path, std::ios::binary);
         ASSERT_TRUE(file) << path;

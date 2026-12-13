@@ -578,9 +578,14 @@ void check_real_builder(int dims, bool duplicates, bool filter, bool reused,
     baysor::GraphParams recorded;
     const auto compact = baysor::build_molecule_graph_compact_from_edges<IdxT>(
         edges, n, nullptr, &recorded);
-    const auto plain = AdjList<IdxT>::from_edge_list_with_distances(
-        edges.edge_src.data(), edges.edge_dst.data(), edges.edge_dists.data(),
-        recorded.min_edge_length, static_cast<std::int64_t>(edges.edge_src.size()), n);
+    const double* lengths = edges.edge_dists.data();
+    const double min_edge_length = recorded.min_edge_length;
+    const auto plain = AdjList<IdxT>::from_edge_list_weighted(
+        edges.edge_src.data(), edges.edge_dst.data(),
+        [lengths, min_edge_length](std::int64_t i) {
+            return baysor::edge_weight_from_length(lengths[i], min_edge_length);
+        },
+        static_cast<std::int64_t>(edges.edge_src.size()), n);
 
     expect_same_adj(plain, compact.to_adj_list());
     ASSERT_EQ(compact.n_molecules(), n);
