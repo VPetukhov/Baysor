@@ -180,12 +180,26 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+/// Whether z varies over the molecules of the kept genes, decided during one
+/// pass without holding them (the loader drops a constant z): per gene, its
+/// first z and whether another value was seen.
+class ZVariation {
+public:
+    void add(int gene, double z);
+    /// `kept(gene)` tells which genes the loader keeps.
+    bool varies(const std::function<bool(int)>& kept) const;
+
+private:
+    std::vector<double> first_;
+    std::vector<signed char> state_;  ///< 0: no row, 1: one value, 2: varies
+};
+
 /// Post-filter dataset size, used by `--dry-run` and the resource estimate.
 struct DatasetSummary {
     std::int64_t n_rows = 0;        ///< data rows in the file before any filter
     std::int64_t n_molecules = 0;   ///< rows that survive the filters and gene selection
     int n_genes = 0;                ///< genes after --min-molecules-per-gene / --exclude-genes
-    bool has_z = false;
+    bool has_z = false;             ///< z varies over the kept molecules
     bool rows_from_metadata = false;  ///< never set today: n_rows always comes from the scan
 };
 

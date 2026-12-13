@@ -1502,4 +1502,29 @@ TEST(StreamingCsv, SameRulesForCsvTsvGzAndParquet) {
     }
 }
 
+
+// LOAD-7: the dry-run summary is 3D only when z varies over the kept molecules,
+// as the loader decides (a constant z was reported and sized as 3D).
+TEST(DatasetSummaryZ, ConstantZIs2DLikeTheLoader) {
+    TempDir dir("summary_z");
+    const std::string constant = dir.write("c.csv", "x,y,z,gene\n1,1,5,A\n2,2,5,A\n3,3,5,B\n");
+    const std::string varied = dir.write("v.csv", "x,y,z,gene\n1,1,5,A\n2,2,5,A\n3,3,6,B\n");
+    const std::string parquet = write_parquet(dir, "c.parquet",
+        {{"x", arr_f64({1, 2, 3})}, {"y", arr_f64({1, 2, 3})}, {"z", arr_f64({5, 5, 5})},
+         {"gene", arr_str({"A", "A", "B"})}});
+    baysor::MoleculeInputOptions m;
+    m.min_molecules_per_gene = 1;
+    EXPECT_FALSE(baysor::summarize_dataset(constant, m).has_z);
+    EXPECT_FALSE(baysor::summarize_dataset(parquet, m).has_z);
+    EXPECT_TRUE(baysor::summarize_dataset(varied, m).has_z);
+    // z varies only on a gene the loader drops.
+    m.exclude_genes = "B";
+    EXPECT_FALSE(baysor::summarize_dataset(varied, m).has_z);
+    EXPECT_TRUE(baysor::load_molecules(varied, m).z.empty());
+    m.exclude_genes.clear();
+    m.min_molecules_per_gene = 2;
+    EXPECT_FALSE(baysor::summarize_dataset(varied, m).has_z);
+    EXPECT_TRUE(baysor::load_molecules(varied, m).z.empty());
+}
+
 }  // namespace

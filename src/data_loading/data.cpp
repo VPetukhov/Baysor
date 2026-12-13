@@ -1315,26 +1315,55 @@ std::function<bool(const std::string&)> gene_exclusion_predicate(const std::stri
     };
 }
 
+void ZVariation::add(int gene, double z) {
+    const auto g = static_cast<std::size_t>(gene);
+    if (g >= state_.size()) {
+        state_.resize(g + 1, 0);
+        first_.resize(g + 1, 0.0);
+    }
+    if (state_[g] == 0) {
+        state_[g] = 1;
+        first_[g] = z;
+    } else if (state_[g] == 1 && z != first_[g]) {
+        state_[g] = 2;
+    }
+}
+
+bool ZVariation::varies(const std::function<bool(int)>& kept) const {
+    bool any = false;
+    double first = 0.0;
+    for (std::size_t g = 0; g < state_.size(); ++g) {
+        if (state_[g] == 0 || !kept(static_cast<int>(g))) continue;
+        if (state_[g] == 2 || (any && first_[g] != first)) return true;
+        any = true;
+        first = first_[g];
+    }
+    return false;
+}
+
 DatasetSummary summarize_dataset(const std::string& path, const MoleculeInputOptions& opts) {
     DatasetSummary summary;
     MoleculeTable table(path, opts);
+    const bool has_z = table.has_z();
     std::vector<std::int64_t> counts;
-    bool any_row = false;
+    ZVariation z;
     table.for_each_row(ScanColumns{}, [&](const TableRow& row) {
-        any_row = true;
         if (static_cast<std::size_t>(row.gene) >= counts.size()) counts.resize(static_cast<std::size_t>(row.gene) + 1, 0);
         ++counts[static_cast<std::size_t>(row.gene)];
+        if (has_z) z.add(row.gene, row.z);
     });
     table.check_input(false);
     summary.n_rows = table.n_rows();
-    summary.has_z = any_row && table.has_z();
     const auto excluded = gene_exclusion_predicate(opts.exclude_genes);
+    std::vector<char> kept(counts.size(), 0);
     for (std::size_t g = 0; g < counts.size(); ++g) {
         if (counts[g] == 0 || counts[g] < opts.min_molecules_per_gene) continue;
         if (excluded(table.gene_names()[g])) continue;
+        kept[g] = 1;
         summary.n_genes++;
         summary.n_molecules += counts[g];
     }
+    summary.has_z = z.varies([&](int g) { return kept[static_cast<std::size_t>(g)] != 0; });
     return summary;
 }
 

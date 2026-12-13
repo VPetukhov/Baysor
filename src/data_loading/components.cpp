@@ -551,8 +551,9 @@ DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOption
     struct GeneState { bool known = false; bool excluded = false; std::int64_t count = 0; };
     std::vector<GeneState> genes;  // by table gene index
     const std::int64_t min_count = std::max(opts.min_molecules_per_gene, 1);
-    bool any_row = false;
     MoleculeTable table(path, opts);
+    const bool has_z = table.has_z();
+    ZVariation z;
     // Molecules of a gene that has not reached --min-molecules-per-gene yet,
     // held by their fine base-cell indices (8 bytes per molecule); the same
     // cell index gives both grids' cells, so nothing is stored twice.
@@ -571,7 +572,6 @@ DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOption
     // excluded genes are counted but not kept, and a gene's molecules enter
     // the grid once the gene reaches --min-molecules-per-gene.
     table.for_each_row(ScanColumns{}, [&](const TableRow& row) {
-        any_row = true;
         const auto id = static_cast<std::size_t>(row.gene);
         if (id >= genes.size()) genes.resize(id + 1);
         GeneState& g = genes[id];
@@ -581,6 +581,7 @@ DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOption
         }
         ++g.count;
         if (g.excluded) return;
+        if (has_z) z.add(row.gene, row.z);
         if (!hold) {
             builder.add_pending(row.x, row.y, row.gene, g.count, min_count);
             if (density16_builder) density16_builder->add_pending(row.x, row.y, row.gene, g.count, min_count);
@@ -605,7 +606,10 @@ DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOption
     if (summary) {
         *summary = DatasetSummary{};
         summary->n_rows = table.n_rows();
-        summary->has_z = any_row && table.has_z();
+        summary->has_z = z.varies([&](int gene) {
+            const GeneState& g = genes[static_cast<std::size_t>(gene)];
+            return g.count >= std::max(opts.min_molecules_per_gene, 1);
+        });
         for (const GeneState& g : genes) {
             if (!g.known || g.count < opts.min_molecules_per_gene || g.excluded) continue;
             summary->n_genes++;
