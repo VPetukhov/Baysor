@@ -104,17 +104,4 @@ private:
     double waited_ = 0.0;
 };
 
-/// True when the test-only `BAYSOR_TEST_WEIGHT_INDEX_IMAGE` switch is set: the
-/// expanded graph image keeps its weight slots as indices into the chunk's
-/// weight table (the weight-index form of `MoleculeGraph`) instead of the
-/// table's doubles, so the E-step and the noise sweep read every weight
-/// through the table. The fits keep the doubles (the index costs a dependent
-/// random table load per neighbour); the switch lets a test drive both forms
-/// through the same fit and compare the results. Read on every expansion, so a
-/// test may set it around one run. Product runs never set it.
-inline bool test_weight_index_image() {
-    const char* value = std::getenv("BAYSOR_TEST_WEIGHT_INDEX_IMAGE");
-    return value != nullptr && value[0] == '1';
-}
-
 }  // namespace baysor

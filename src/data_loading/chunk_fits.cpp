@@ -567,7 +567,7 @@ void read_graph_image(std::ifstream& in, const std::string& path, const EncodedG
     std::memset(arrays->words.data() + total_words, 0, 8 * sizeof(std::uint16_t));
 
     // The slots: one index per non-unit edge, resolved through the chunk's
-    // table (the doubles the E-step reads, or the weight-index form).
+    // table.
     std::vector<double> table(static_cast<std::size_t>(std::max<std::int64_t>(0, h.n_weights)));
     read_at(h.table_offset, static_cast<std::int64_t>(table.size() * sizeof(double)),
             table.data(), "truncated weight table");
@@ -588,65 +588,38 @@ void read_graph_image(std::ifstream& in, const std::string& path, const EncodedG
             if (idx[j] >= table.size()) fail("a weight index beyond its table");
         }
     };
-    if (test_weight_index_image()) {
-        arrays->weight_index_bytes = 4;
-        arrays->weight_indices.resize(slots + 1);
-        arrays->weight_indices[0] = 0;
-        std::uint32_t* out = arrays->weight_indices.data() + 1;
-        std::size_t k = 0;
-        for (; k + 8 <= slots; k += 8) {
-            std::size_t idx[8];
-            for (std::size_t j = 0; j < 8; ++j)
-                idx[j] = static_cast<std::size_t>(read_le_bytes(indices.data() + (k + j) * width,
-                                                                h.weight_index_bytes));
-            raise_if_beyond_table(idx, 8);
-            for (std::size_t j = 0; j < 8; ++j) out[k + j] = static_cast<std::uint32_t>(idx[j]);
-        }
-        for (; k < slots; ++k) {
-            const std::size_t index = static_cast<std::size_t>(read_le_bytes(
-                indices.data() + k * width, h.weight_index_bytes));
-            raise_if_beyond_table(&index, 1);
-            out[k] = static_cast<std::uint32_t>(index);
-        }
-        arrays->weight_table = table;
-        arrays->weights.clear();
-    } else {
-        arrays->weight_index_bytes = 0;
-        arrays->weights.resize(slots + 1);
-        arrays->weights[0] = 1.0;
-        double* out = arrays->weights.data() + 1;
-        const double* const t = table.data();
-        std::size_t k = 0;
-        for (; k + 8 <= slots; k += 8) {
-            std::size_t i0 = static_cast<std::size_t>(read_le_bytes(indices.data() + k * width, h.weight_index_bytes));
-            std::size_t i1 = static_cast<std::size_t>(read_le_bytes(indices.data() + (k + 1) * width, h.weight_index_bytes));
-            std::size_t i2 = static_cast<std::size_t>(read_le_bytes(indices.data() + (k + 2) * width, h.weight_index_bytes));
-            std::size_t i3 = static_cast<std::size_t>(read_le_bytes(indices.data() + (k + 3) * width, h.weight_index_bytes));
-            std::size_t i4 = static_cast<std::size_t>(read_le_bytes(indices.data() + (k + 4) * width, h.weight_index_bytes));
-            std::size_t i5 = static_cast<std::size_t>(read_le_bytes(indices.data() + (k + 5) * width, h.weight_index_bytes));
-            std::size_t i6 = static_cast<std::size_t>(read_le_bytes(indices.data() + (k + 6) * width, h.weight_index_bytes));
-            std::size_t i7 = static_cast<std::size_t>(read_le_bytes(indices.data() + (k + 7) * width, h.weight_index_bytes));
-            const std::size_t idx[8] = {i0, i1, i2, i3, i4, i5, i6, i7};
-            raise_if_beyond_table(idx, 8);
-            const double w0 = t[i0], w1 = t[i1], w2 = t[i2], w3 = t[i3];
-            const double w4 = t[i4], w5 = t[i5], w6 = t[i6], w7 = t[i7];
-            out[k] = w0;
-            out[k + 1] = w1;
-            out[k + 2] = w2;
-            out[k + 3] = w3;
-            out[k + 4] = w4;
-            out[k + 5] = w5;
-            out[k + 6] = w6;
-            out[k + 7] = w7;
-        }
-        for (; k < slots; ++k) {
-            const std::size_t index = static_cast<std::size_t>(read_le_bytes(
-                indices.data() + k * width, h.weight_index_bytes));
-            raise_if_beyond_table(&index, 1);
-            out[k] = t[index];
-        }
-        arrays->weight_indices.clear();
-        arrays->weight_table.clear();
+    arrays->weights.resize(slots + 1);
+    arrays->weights[0] = 1.0;
+    double* out = arrays->weights.data() + 1;
+    const double* const t = table.data();
+    std::size_t k = 0;
+    for (; k + 8 <= slots; k += 8) {
+        std::size_t i0 = static_cast<std::size_t>(read_le_bytes(indices.data() + k * width, h.weight_index_bytes));
+        std::size_t i1 = static_cast<std::size_t>(read_le_bytes(indices.data() + (k + 1) * width, h.weight_index_bytes));
+        std::size_t i2 = static_cast<std::size_t>(read_le_bytes(indices.data() + (k + 2) * width, h.weight_index_bytes));
+        std::size_t i3 = static_cast<std::size_t>(read_le_bytes(indices.data() + (k + 3) * width, h.weight_index_bytes));
+        std::size_t i4 = static_cast<std::size_t>(read_le_bytes(indices.data() + (k + 4) * width, h.weight_index_bytes));
+        std::size_t i5 = static_cast<std::size_t>(read_le_bytes(indices.data() + (k + 5) * width, h.weight_index_bytes));
+        std::size_t i6 = static_cast<std::size_t>(read_le_bytes(indices.data() + (k + 6) * width, h.weight_index_bytes));
+        std::size_t i7 = static_cast<std::size_t>(read_le_bytes(indices.data() + (k + 7) * width, h.weight_index_bytes));
+        const std::size_t idx[8] = {i0, i1, i2, i3, i4, i5, i6, i7};
+        raise_if_beyond_table(idx, 8);
+        const double w0 = t[i0], w1 = t[i1], w2 = t[i2], w3 = t[i3];
+        const double w4 = t[i4], w5 = t[i5], w6 = t[i6], w7 = t[i7];
+        out[k] = w0;
+        out[k + 1] = w1;
+        out[k + 2] = w2;
+        out[k + 3] = w3;
+        out[k + 4] = w4;
+        out[k + 5] = w5;
+        out[k + 6] = w6;
+        out[k + 7] = w7;
+    }
+    for (; k < slots; ++k) {
+        const std::size_t index = static_cast<std::size_t>(read_le_bytes(
+            indices.data() + k * width, h.weight_index_bytes));
+        raise_if_beyond_table(&index, 1);
+        out[k] = t[index];
     }
 }
 
@@ -853,7 +826,7 @@ void expand_write_rows(const HalfList& half, const std::vector<std::uint32_t>& s
 /// scan per pass plus one worker's share of the writes. Only the writer runs
 /// this: a reader rebuilds the records from the stored counts and copies the
 /// words (see `read_graph_image()`).
-void expand_half_list(const HalfList& half, bool weight_index_slots,
+void expand_half_list(const HalfList& half,
                       GraphImageArrays* arrays, GraphImageBuffers* buffers) {
     using Graph = MoleculeGraph<NarrowMoleculeIndex>;
     const std::int64_t n = half.n_rows;
@@ -956,29 +929,14 @@ void expand_half_list(const HalfList& half, bool weight_index_slots,
     // form). Slot 0 holds the table's 1.0 (a unit edge has no slot), so the
     // file's first index is the array's second.
     const std::size_t slots = half.slots.size() / static_cast<std::size_t>(half.index_bytes);
-    if (weight_index_slots) {
-        arrays->weight_index_bytes = 4;
-        arrays->weight_indices.resize(slots + 1);
-        arrays->weight_indices[0] = 0;
-        for (std::size_t k = 0; k < slots; ++k)
-            arrays->weight_indices[k + 1] = static_cast<std::uint32_t>(
-                read_le_bytes(half.slots.data() + k * static_cast<std::size_t>(half.index_bytes),
-                              half.index_bytes));
-        arrays->weight_table = half.table;
-        arrays->weights.clear();
-    } else {
-        arrays->weight_index_bytes = 0;
-        arrays->weights.resize(slots + 1);
-        arrays->weights[0] = 1.0;
-        for (std::size_t k = 0; k < slots; ++k) {
-            const std::size_t index = static_cast<std::size_t>(
-                read_le_bytes(half.slots.data() + k * static_cast<std::size_t>(half.index_bytes),
-                              half.index_bytes));
-            if (index >= half.table.size()) fail("a weight index beyond its table");
-            arrays->weights[k + 1] = half.table[index];
-        }
-        arrays->weight_indices.clear();
-        arrays->weight_table.clear();
+    arrays->weights.resize(slots + 1);
+    arrays->weights[0] = 1.0;
+    for (std::size_t k = 0; k < slots; ++k) {
+        const std::size_t index = static_cast<std::size_t>(
+            read_le_bytes(half.slots.data() + k * static_cast<std::size_t>(half.index_bytes),
+                          half.index_bytes));
+        if (index >= half.table.size()) fail("a weight index beyond its table");
+        arrays->weights[k + 1] = half.table[index];
     }
 
     // ---- pass B: the entry words and the back-offsets of both directions.
@@ -997,9 +955,7 @@ void expand_half_list(const HalfList& half, bool weight_index_slots,
 std::int64_t graph_image_bytes(const GraphImageArrays& arrays) {
     return static_cast<std::int64_t>(arrays.records.size()) +
            static_cast<std::int64_t>(arrays.words.size() * sizeof(std::uint16_t)) +
-           static_cast<std::int64_t>(arrays.weights.size() * sizeof(double)) +
-           static_cast<std::int64_t>(arrays.weight_indices.size() * sizeof(std::uint32_t)) +
-           static_cast<std::int64_t>(arrays.weight_table.size() * sizeof(double));
+           static_cast<std::int64_t>(arrays.weights.size() * sizeof(double));
 }
 
 // ============================================================================
@@ -1951,7 +1907,7 @@ bool ensure_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
     HalfList half = encode_half_list(n_rows, src.data(), dst.data(), weight_of, h.n_edges);
     GraphImageArrays arrays;
     GraphImageBuffers scratch;
-    expand_half_list(half, test_weight_index_image(), &arrays, &scratch);
+    expand_half_list(half, &arrays, &scratch);
     header.image_bytes = graph_image_bytes(arrays);
 
     header.distance_table_offset = kNoiseFitCacheHeaderBytes;
@@ -3052,7 +3008,7 @@ bool ensure_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
     HalfList half = encode_half_list(n_rows, edges.src.data(), edges.dst.data(), weight_of, kept);
     GraphImageArrays arrays;
     GraphImageBuffers scratch;
-    expand_half_list(half, test_weight_index_image(), &arrays, &scratch);
+    expand_half_list(half, &arrays, &scratch);
 
     MrfFitGraphHeader header;
     header.chunk_id = info.chunk_id;
@@ -4523,7 +4479,7 @@ bool graph_image_round_trip_for_tests(std::int64_t n_rows,
     GraphImageBuffers scratch;
     try {
         half = encode_half_list(n_rows, src.data(), dst.data(), weight_of, n_edges);
-        expand_half_list(half, /*weight_index_slots=*/false, &written, &scratch);
+        expand_half_list(half, &written, &scratch);
     } catch (const std::exception& e) {
         return fail(std::string("the writer threw: ") + e.what());
     }

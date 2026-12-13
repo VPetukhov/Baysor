@@ -1401,64 +1401,6 @@ TEST(MrfChunks, TheStoredImageRoundTripsEveryCodecPath) {
     EXPECT_TRUE(graph_image_round_trip_for_tests(1000, {}, {}, {}, &detail)) << detail;
 }
 
-TEST(MrfChunks, TheWeightIndexImageKeepsTheBuildersGraphAndTheResults) {
-    TempDir dir("mrf_weight_index");
-    const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
-                                             /*halo_um=*/40.0, /*budget=*/300);
-    ChunkStore store(fixture.store);
-    std::vector<int> ids;
-    for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
-    ASSERT_GE(ids.size(), 2u);
-    const std::vector<ChunkPhase1Info> phase1 = write_chunk_phase1(fixture.store, ids, 10);
-    const double piece_factor = piece_normalization_factor(phase1);
-    const ChunkQuantiles quantiles = compute_chunk_quantiles(
-        fixture.store, phase1, piece_factor);
-
-    // The weight-index form of the image (the slots hold indices into the
-    // chunk's table, which the E-step and the sweep read through it) is the
-    // builder's graph too, and the fit keeps its bytes.
-    auto run = [&](bool weight_indices) {
-        if (weight_indices) setenv("BAYSOR_TEST_WEIGHT_INDEX_IMAGE", "1", 1);
-        else unsetenv("BAYSOR_TEST_WEIGHT_INDEX_IMAGE");
-        ChunkFitOptions opts = mrf_fit_options();
-        opts.profile_graphs_in_memory = 0;
-        opts.profile_probabilities_in_memory = 1;
-        opts.cluster_max_iters = 2;
-        const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
-        const GlobalParams params =
-            read_global_params(chunk_component_params_path(fixture.store, 1));
-        std::vector<std::int32_t> labels;
-        for (int id : ids) {
-            const MoleculeData data = store.load_chunk(id);
-            const std::vector<std::int32_t> part =
-                read_labels(chunk_labels_path(fixture.store, id),
-                            static_cast<std::size_t>(data.n_molecules()));
-            labels.insert(labels.end(), part.begin(), part.end());
-        }
-        return std::make_tuple(
-            params.cluster_profiles ? params.cluster_profiles->steps
-                                    : std::vector<Eigen::MatrixXd>{},
-            labels);
-    };
-    const auto [double_trajectory, double_labels] = run(false);
-    for (const auto& info : phase1) {
-        std::string detail;
-        EXPECT_TRUE(mrf_fit_graph_matches_reference(fixture.store, info, quantiles,
-                                                    /*second_graph=*/false, &detail))
-            << "chunk " << info.chunk_id << ": " << detail;
-    }
-    const auto [index_trajectory, index_labels] = run(true);
-    expect_trajectory_bitwise(index_trajectory, double_trajectory, "weight-index image");
-    EXPECT_EQ(index_labels, double_labels);
-    unsetenv("BAYSOR_TEST_WEIGHT_INDEX_IMAGE");
-    for (const auto& info : phase1) {
-        std::string detail;
-        EXPECT_TRUE(mrf_fit_graph_matches_reference(fixture.store, info, quantiles,
-                                                    /*second_graph=*/false, &detail))
-            << "chunk " << info.chunk_id << ": " << detail;
-    }
-}
-
 TEST(MrfChunks, ACacheOfAnOlderVersionIsRebuilt) {
     TempDir dir("mrf_version");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
