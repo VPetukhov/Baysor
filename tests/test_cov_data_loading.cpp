@@ -1427,4 +1427,28 @@ TEST(StreamingCsv, TextColumnsDoNotKeepTheFirstBlockType) {
     EXPECT_EQ(std::count(d.prior_segmentation.begin(), d.prior_segmentation.end(), 0), n_empty);
 }
 
+
+// LOAD-11: a missing column gives one message for CSV and Parquet, in the
+// loader and in the scans (CSV gave a raw Arrow key error, the scan "Cannot
+// read ..." after up to 32 attempts).
+TEST(MissingColumn, SameMessageForCsvAndParquetLoaderAndScan) {
+    TempDir dir("missing_column");
+    const std::string csv = dir.write("m.csv", "x,y,gene\n1,2,A\n3,4,B\n");
+    const std::string parquet = write_parquet(dir, "m.parquet",
+        {{"x", arr_f64({1, 3})}, {"y", arr_f64({2, 4})}, {"gene", arr_str({"A", "B"})}});
+    for (const std::string& path : {csv, parquet}) {
+        baysor::MoleculeInputOptions m;
+        m.x_col = "xx";
+        EXPECT_THROW_MSG(baysor::load_molecules(path, m), std::runtime_error,
+                         "Column 'xx' not found in the data. Available columns: x:");
+        EXPECT_THROW_MSG(baysor::summarize_dataset(path, m), std::runtime_error,
+                         "Column 'xx' not found in the data. Available columns: x:");
+        baysor::PriorInputOptions p;
+        p.type = baysor::PriorInputType::Column;
+        p.column_name = "nope";
+        EXPECT_THROW_MSG(baysor::load_molecules(path, baysor::MoleculeInputOptions{}, p), std::runtime_error,
+                         "Column 'nope' not found in the data.");
+    }
+}
+
 }  // namespace
