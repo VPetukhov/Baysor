@@ -1337,52 +1337,6 @@ TEST(MrfChunks, TheStoredImageRoundTripsEveryCodecPath) {
     EXPECT_TRUE(graph_image_round_trip_for_tests(1000, {}, {}, {}, &detail)) << detail;
 }
 
-TEST(MrfChunks, ACacheOfAnOlderVersionIsRebuilt) {
-    TempDir dir("mrf_version");
-    const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
-                                             /*halo_um=*/40.0, /*budget=*/300);
-    ChunkStore store(fixture.store);
-    std::vector<int> ids;
-    for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
-    ASSERT_GE(ids.size(), 2u);
-    const std::vector<ChunkPhase1Info> phase1 = write_chunk_phase1(fixture.store, ids, 10);
-    const double piece_factor = piece_normalization_factor(phase1);
-    const ChunkQuantiles quantiles = compute_chunk_quantiles(
-        fixture.store, phase1, piece_factor);
-    ChunkFitOptions opts = mrf_fit_options();
-    opts.profile_graphs_in_memory = 0;
-    opts.profile_probabilities_in_memory = 1;
-    opts.cluster_max_iters = 1;
-    fit_chunk_component(fixture.store, 1, opts);
-
-    // Rewrite the version field (the 12-byte magic, then the int32) to the
-    // previous format's number: a resumed store holds such caches (version 4
-    // held the encoded half list), and the fit must rebuild them rather than
-    // read an image as a half list.
-    const std::int32_t old_version = 4;
-    for (const auto& info : phase1) {
-        const std::string path = chunk_mrf_fit_graph_path(fixture.store, info.chunk_id);
-        std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
-        ASSERT_TRUE(file) << path;
-        file.seekp(12);
-        file.write(reinterpret_cast<const char*>(&old_version), sizeof(old_version));
-        file.close();
-        ASSERT_TRUE(file) << path;
-    }
-    // The next fit rewrites every cache: the file carries the current version
-    // again.
-    fit_chunk_component(fixture.store, 1, opts);
-    for (const auto& info : phase1) {
-        const std::string path = chunk_mrf_fit_graph_path(fixture.store, info.chunk_id);
-        std::ifstream file(path, std::ios::binary);
-        ASSERT_TRUE(file) << path;
-        file.seekg(12);
-        std::int32_t version = 0;
-        file.read(reinterpret_cast<char*>(&version), sizeof(version));
-        EXPECT_EQ(version, 5) << path;
-    }
-}
-
 TEST(MrfChunks, ProfileAndNoiseLogEveryIterationWithoutVerbose) {
     TempDir dir("mrf_iteration_log");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
