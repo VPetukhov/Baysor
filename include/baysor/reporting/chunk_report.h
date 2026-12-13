@@ -75,7 +75,6 @@ struct ChunkReportTrace {
 
 /// A chunk's report summary, written during its finalisation.
 struct ChunkReportSummary {
-    std::int32_t version = 1;
     std::int32_t chunk_id = 0;
     std::int32_t component = 0;
     std::int32_t local_id = 0;

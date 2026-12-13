@@ -42,10 +42,26 @@ namespace {
 
 namespace fs = std::filesystem;
 
+// One magic and one version per file format: a file of one kind must not pass
+// the check of another.
 constexpr char kSummaryMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'R', 'E', 'P', '\0', '\0', '\0'};
 constexpr std::int32_t kSummaryVersion = 2;
+constexpr char kConvMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'C', 'O', 'N', 'V', '\0', '\0'};
+constexpr std::int32_t kConvVersion = 1;
+constexpr char kOutlineMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'O', 'U', 'T', 'L', '\0', '\0'};
+constexpr std::int32_t kOutlineVersion = 1;
 constexpr char kNcvSumsMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'N', 'C', 'S', '\0', '\0', '\0'};
 constexpr std::int32_t kNcvSumsVersion = 1;
+
+/// The magic and version of one format.
+struct FileKind {
+    const char* magic;
+    std::int32_t version;
+};
+constexpr FileKind kSummaryFile{kSummaryMagic, kSummaryVersion};
+constexpr FileKind kConvFile{kConvMagic, kConvVersion};
+constexpr FileKind kOutlineFile{kOutlineMagic, kOutlineVersion};
+constexpr FileKind kNcvSumsFile{kNcvSumsMagic, kNcvSumsVersion};
 constexpr std::int32_t kHasCells = 1 << 0;
 constexpr std::int32_t kHasPolygons = 1 << 1;
 constexpr std::int32_t kHasQc = 1 << 2;
@@ -79,6 +95,23 @@ std::string get_string(std::ifstream& in) {
     if (n > 0) in.read(s.data(), n);
     if (!in) throw std::runtime_error("chunk report: a summary is truncated");
     return s;
+}
+
+void write_header(std::ofstream& out, const FileKind& kind) {
+    out.write(kind.magic, 12);
+    put<std::int32_t>(out, kind.version);
+}
+
+void check_header(std::ifstream& in, const FileKind& kind, const std::string& path,
+                  const char* what) {
+    char magic[12] = {};
+    in.read(magic, sizeof(magic));
+    if (!in || std::memcmp(magic, kind.magic, sizeof(magic)) != 0) {
+        throw std::runtime_error("chunk report: '" + path + "' is not " + what);
+    }
+    if (get<std::int32_t>(in) != kind.version) {
+        throw std::runtime_error("chunk report: '" + path + "' has another format version");
+    }
 }
 
 std::uint32_t ncv_rgb(const std::array<char, 7>& hex) {
@@ -160,8 +193,7 @@ void write_summary(const std::string& path, const ChunkReportSummary& s) {
     const std::string tmp = path + ".tmp";
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
     if (!out) throw std::runtime_error("chunk report: cannot write '" + tmp + "'");
-    out.write(kSummaryMagic, sizeof(kSummaryMagic));
-    put<std::int32_t>(out, kSummaryVersion);
+    write_header(out, kSummaryFile);
     put(out, s.chunk_id);
     put(out, s.component);
     put(out, s.local_id);
@@ -272,8 +304,7 @@ void write_chunk_ncv_gene_sums(const std::string& path, const Eigen::MatrixXd& s
     const std::string tmp = path + ".tmp";
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
     if (!out) throw std::runtime_error("chunk report: cannot write '" + tmp + "'");
-    out.write(kNcvSumsMagic, sizeof(kNcvSumsMagic));
-    put<std::int32_t>(out, kNcvSumsVersion);
+    write_header(out, kNcvSumsFile);
     put<std::int32_t>(out, static_cast<std::int32_t>(sums.rows()));
     put<std::int32_t>(out, static_cast<std::int32_t>(sums.cols()));
     for (std::int64_t n : molecules) put<std::int64_t>(out, n);
@@ -295,14 +326,7 @@ void write_chunk_ncv_gene_sums(const std::string& path, const Eigen::MatrixXd& s
 ChunkNcvGeneSums read_chunk_ncv_gene_sums(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("chunk report: cannot read '" + path + "'");
-    char magic[sizeof(kNcvSumsMagic)] = {};
-    in.read(magic, sizeof(magic));
-    if (!in || std::memcmp(magic, kNcvSumsMagic, sizeof(magic)) != 0) {
-        throw std::runtime_error("chunk report: '" + path + "' is not an NCV gene-sum file");
-    }
-    if (get<std::int32_t>(in) != kNcvSumsVersion) {
-        throw std::runtime_error("chunk report: '" + path + "' has an unsupported version");
-    }
+    check_header(in, kNcvSumsFile, path, "an NCV gene-sum file");
     ChunkNcvGeneSums s;
     s.n_components = get<std::int32_t>(in);
     s.n_genes = get<std::int32_t>(in);
@@ -328,8 +352,7 @@ void write_chunk_outlines(const std::string& path, const PolygonCollection& poly
     const std::string tmp = path + ".tmp";
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
     if (!out) throw std::runtime_error("chunk report: cannot write '" + tmp + "'");
-    out.write(kSummaryMagic, sizeof(kSummaryMagic));
-    put<std::int32_t>(out, kSummaryVersion);
+    write_header(out, kOutlineFile);
     put<std::int32_t>(out, static_cast<std::int32_t>(polygons.size()));
     for (const auto& [name, poly] : polygons) {
         const int cell = cell_id_from_name(name);
@@ -364,14 +387,7 @@ namespace {
 std::ifstream open_outline_file(const std::string& path, std::int32_t* n_polygons) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return in;
-    char magic[sizeof(kSummaryMagic)] = {};
-    in.read(magic, sizeof(magic));
-    if (!in || std::memcmp(magic, kSummaryMagic, sizeof(magic)) != 0) {
-        throw std::runtime_error("chunk report: '" + path + "' is not an outline file");
-    }
-    if (get<std::int32_t>(in) != kSummaryVersion) {
-        throw std::runtime_error("chunk report: '" + path + "' has another format version");
-    }
+    check_header(in, kOutlineFile, path, "an outline file");
     *n_polygons = get<std::int32_t>(in);
     if (*n_polygons < 0 || *n_polygons > (1 << 26)) {
         throw std::runtime_error("chunk report: an outline file is invalid");
@@ -784,17 +800,8 @@ void write_chunk_report_summary(const std::string& path, const ChunkReportSummar
 ChunkReportSummary read_chunk_report_summary(const std::string& path, bool with_polygons) {
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("chunk report: cannot read '" + path + "'");
-    char magic[sizeof(kSummaryMagic)] = {};
-    in.read(magic, sizeof(magic));
-    if (!in || std::memcmp(magic, kSummaryMagic, sizeof(magic)) != 0) {
-        throw std::runtime_error("chunk report: '" + path + "' is not a report summary");
-    }
-    const std::int32_t version = get<std::int32_t>(in);
-    if (version != kSummaryVersion) {
-        throw std::runtime_error("chunk report: '" + path + "' has another format version");
-    }
+    check_header(in, kSummaryFile, path, "a report summary");
     ChunkReportSummary s;
-    s.version = version;
     s.chunk_id = get<std::int32_t>(in);
     s.component = get<std::int32_t>(in);
     s.local_id = get<std::int32_t>(in);
@@ -912,8 +919,7 @@ void write_chunk_convergence(const std::string& path, const ChunkReportTrace& tr
     const std::string tmp = path + ".tmp";
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
     if (!out) throw std::runtime_error("chunk report: cannot write '" + tmp + "'");
-    out.write(kSummaryMagic, sizeof(kSummaryMagic));
-    put<std::int32_t>(out, kSummaryVersion);
+    write_header(out, kConvFile);
     write_trace(out, trace);
     out.flush();
     if (!out) throw std::runtime_error("chunk report: cannot write '" + tmp + "'");
@@ -929,10 +935,11 @@ void write_chunk_convergence(const std::string& path, const ChunkReportTrace& tr
 bool read_chunk_convergence(const std::string& path, ChunkReportTrace* trace) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return false;
-    char magic[sizeof(kSummaryMagic)] = {};
-    in.read(magic, sizeof(magic));
-    if (!in || std::memcmp(magic, kSummaryMagic, sizeof(magic)) != 0) return false;
-    if (get<std::int32_t>(in) != kSummaryVersion) return false;
+    try {
+        check_header(in, kConvFile, path, "a convergence file");
+    } catch (const std::exception&) {
+        return false;
+    }
     *trace = read_trace(in);
     return true;
 }
