@@ -433,9 +433,6 @@ ChunkParamsInput read_chunk_params(const std::string& dir, const ChunkStoreChunk
     }
     out.scale = out.params.scale > 0 ? out.params.scale : options.scale;
     out.scale_std = !out.params.scale_std.empty() ? out.params.scale_std : options.scale_std;
-    // The trajectory is not read by phase 2 (the labels are in .labels); drop
-    // it so that a large piece does not keep it alive for every chunk.
-    out.params.cluster_profiles.reset();
     return out;
 }
 

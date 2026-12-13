@@ -2322,10 +2322,6 @@ static int run_chunked_run(
     std::sort(fitted_components.begin(), fitted_components.end());
     std::vector<ChunkComponentFit> fits;
     fits.reserve(fitted_components.size());
-    std::int64_t largest_chunk = 0;
-    for (const auto& chunk : store.chunks) {
-        largest_chunk = std::max(largest_chunk, chunk.core_rows + chunk.halo_rows);
-    }
     for (int component : fitted_components) {
         ChunkFitOptions fit_opts;
         fit_opts.nn_id = opts.molecules.confidence_nn_id;
@@ -2336,7 +2332,6 @@ static int run_chunked_run(
         fit_opts.scale = opts.segmentation.scale;
         fit_opts.scale_std = opts.segmentation.scale_std;
         fit_opts.keep_probabilities = opts.chunks.keep_scratch;
-        fit_opts.probabilities_in_memory = -1;
         fit_opts.profile_probabilities_in_memory = -1;
         fit_opts.cluster_method = opts.segmentation.cluster_method;
         fit_opts.n_clusters = opts.segmentation.n_clusters;
@@ -2347,13 +2342,6 @@ static int run_chunked_run(
         fit_opts.ncv_fast = opts.plotting.ncv_method == "fast";
         fit_opts.ncv_spatial_k = opts.plotting.gene_composition_neighborhood;
         fit_opts.ncv_graph_k = opts.segmentation.cluster_graph_k;
-        // The noise fit's own peak on the largest chunk: the reserve of the
-        // historical in-memory/file fallback, which a run without a
-        // --memory-limit uses. With a limit the EM loops' residency is the fill
-        // rule of chunks.h (limit - 0.5 GiB - one streamed chunk), which
-        // reserves the fixed part itself.
-        fit_opts.memory_reserve_bytes = chunk_stage_peak_bytes(chunk_stage_model("noise fit"),
-                                                             largest_chunk);
         fit_opts.memory_limit_bytes = opts.chunks.memory_limit;
         for (const auto& table : chunk_work.tables) {
             if (table.component != component) continue;

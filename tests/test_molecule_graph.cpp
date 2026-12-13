@@ -37,7 +37,7 @@
 namespace {
 
 using baysor::AdjList;
-using baysor::GraphImageArrays;
+using baysor::GraphArrays;
 using baysor::MoleculeGraph;
 using baysor::NarrowMoleculeIndex;
 using baysor::WideMoleculeIndex;
@@ -307,75 +307,38 @@ void expect_same_graph(const MoleculeGraph<IdxT>& a, const MoleculeGraph<IdxT>& 
     expect_same_adj(a.to_adj_list(), b.to_adj_list());
 }
 
-// The compact graph's byte image (the noise fit's scratch cache skips the
-// builder on a reload): the deserialized graph is bit-for-bit the same rows,
-// and a malformed image is refused.
-TEST(MoleculeGraph, ImageRoundTripMatchesTheGraph) {
+// The compact graph's arrays (the fit caches read them and the graph adopts
+// them): moved out and adopted again they give bit-for-bit the same rows, and
+// a truncated array set is refused.
+TEST(MoleculeGraph, ArraysRoundTripMatchTheGraph) {
     auto check = [](const Edges& edges, const std::vector<double>& weights, std::int64_t n,
                     bool force_wide) {
         const MoleculeGraph<NarrowMoleculeIndex> graph =
             graph_from<NarrowMoleculeIndex>(edges, weights, n, force_wide);
-        const std::vector<char> image = graph.serialize();
-        ASSERT_FALSE(image.empty());
-        const MoleculeGraph<NarrowMoleculeIndex> back =
-            MoleculeGraph<NarrowMoleculeIndex>::deserialize(image);
-        expect_same_graph(graph, back);
-        // The cache path: the arrays move out of the graph, are read into
-        // again (a cache keeps their storage) and are adopted without a copy.
         MoleculeGraph<NarrowMoleculeIndex> owned = graph;
-        GraphImageArrays arrays = owned.take_image_arrays();
-        if (graph.is_compact()) {
-            EXPECT_EQ(owned.n_molecules(), 0);
-            EXPECT_EQ(arrays.n, graph.n_molecules());
-            EXPECT_EQ(arrays.nnz, graph.nnz());
-            EXPECT_EQ(arrays.wide_counts, graph.wide_counts());
-            const MoleculeGraph<NarrowMoleculeIndex> adopted =
-                MoleculeGraph<NarrowMoleculeIndex>::deserialize(std::move(arrays));
-            expect_same_graph(graph, adopted);
-            // A truncated array set is refused, not read past its end.
-            MoleculeGraph<NarrowMoleculeIndex> again = graph;
-            GraphImageArrays short_arrays = again.take_image_arrays();
-            ASSERT_FALSE(short_arrays.records.empty());
-            short_arrays.records.pop_back();
-            EXPECT_THROW(MoleculeGraph<NarrowMoleculeIndex>::deserialize(
-                             std::move(short_arrays)),
-                         std::runtime_error);
-        } else {
+        GraphArrays arrays = owned.take_arrays();
+        if (!graph.is_compact()) {
             EXPECT_EQ(arrays.n, 0);
+            return;
         }
-        // Every byte participates: a flip anywhere in the header is refused,
-        // and so is a truncated body.
-        std::vector<char> bad = image;
-        bad[0] = 'X';
-        EXPECT_THROW(MoleculeGraph<NarrowMoleculeIndex>::deserialize(bad), std::runtime_error);
-        bad = image;
-        bad.resize(image.size() - 1);
-        EXPECT_THROW(MoleculeGraph<NarrowMoleculeIndex>::deserialize(bad), std::runtime_error);
-        bad = image;
-        bad[8] = 99;  // the version
-        EXPECT_THROW(MoleculeGraph<NarrowMoleculeIndex>::deserialize(bad), std::runtime_error);
+        EXPECT_EQ(owned.n_molecules(), 0);
+        EXPECT_EQ(arrays.n, graph.n_molecules());
+        EXPECT_EQ(arrays.nnz, graph.nnz());
+        EXPECT_EQ(arrays.wide_counts, graph.wide_counts());
+        const MoleculeGraph<NarrowMoleculeIndex> adopted =
+            MoleculeGraph<NarrowMoleculeIndex>::from_arrays(std::move(arrays));
+        expect_same_graph(graph, adopted);
+        // A truncated array set is refused, not read past its end.
+        MoleculeGraph<NarrowMoleculeIndex> again = graph;
+        GraphArrays short_arrays = again.take_arrays();
+        ASSERT_FALSE(short_arrays.records.empty());
+        short_arrays.records.pop_back();
+        EXPECT_THROW(MoleculeGraph<NarrowMoleculeIndex>::from_arrays(std::move(short_arrays)),
+                     std::runtime_error);
     };
 
     check({}, {}, 0, false);
     check({}, {}, 100, false);
-    {
-        // The plain form (an owned AdjList; the hidden BAYSOR_PLAIN_GRAPH
-        // switch that forced it in the builder is gone): the image carries
-        // the plain arrays and the same rows come back.
-        Edges e;
-        for (int i = 0; i + 2 < 60; ++i) e.emplace_back(i, i + 2);
-        const std::vector<double> w(e.size(), 0.5);
-        const MoleculeGraph<NarrowMoleculeIndex> plain(
-            plain_from<NarrowMoleculeIndex>(e, w, 60));
-        ASSERT_FALSE(plain.is_compact());
-        const std::vector<char> image = plain.serialize();
-        ASSERT_FALSE(image.empty());
-        expect_same_graph(plain,
-                          MoleculeGraph<NarrowMoleculeIndex>::deserialize(image));
-        // Another index width is refused rather than read as garbage.
-        EXPECT_THROW(MoleculeGraph<WideMoleculeIndex>::deserialize(image),
-                     std::runtime_error);
-    }
     {
         const Edges e = knn_like_edges(100000, 5);
         check(e, weights_of(e), 100000, false);
@@ -615,9 +578,14 @@ void check_real_builder(int dims, bool duplicates, bool filter, bool reused,
     baysor::GraphParams recorded;
     const auto compact = baysor::build_molecule_graph_compact_from_edges<IdxT>(
         edges, n, nullptr, &recorded);
-    const auto plain = AdjList<IdxT>::from_edge_list_with_distances(
-        edges.edge_src.data(), edges.edge_dst.data(), edges.edge_dists.data(),
-        recorded.min_edge_length, static_cast<std::int64_t>(edges.edge_src.size()), n);
+    const double* lengths = edges.edge_dists.data();
+    const double min_edge_length = recorded.min_edge_length;
+    const auto plain = AdjList<IdxT>::from_edge_list_weighted(
+        edges.edge_src.data(), edges.edge_dst.data(),
+        [lengths, min_edge_length](std::int64_t i) {
+            return baysor::edge_weight_from_length(lengths[i], min_edge_length);
+        },
+        static_cast<std::int64_t>(edges.edge_src.size()), n);
 
     expect_same_adj(plain, compact.to_adj_list());
     ASSERT_EQ(compact.n_molecules(), n);

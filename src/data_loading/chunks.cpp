@@ -2675,9 +2675,11 @@ ChunkEmResidencyPlan chunk_em_residency_plan(const ChunkPlan& plan, int componen
     out.mrf = plan_chunk_em_residency(memory_limit_bytes,
                                       chunk_em_stream_model("EM streamed chunk (MRF)"),
                                       out.largest_rows, mrf_probs, mrf_bytes, mrf_stream);
+    // The noise posteriors (2 B/row) are always in memory.
     out.noise = plan_chunk_em_residency(memory_limit_bytes,
                                         chunk_em_stream_model("EM streamed chunk (noise)"),
-                                        out.largest_rows, noise_probs, noise_bytes, noise_stream);
+                                        out.largest_rows, noise_probs, noise_bytes, noise_stream,
+                                        /*probabilities_mode=*/1);
     return out;
 }
 
