@@ -1,6 +1,6 @@
-// Tests of the chunk plan (data_loading/chunks.h): the seam planner against the
-// Python prototype of notes/limited-memory/chunks, the soft target, ownership,
-// the exact halo rule, determinism and the store round trip.
+// Tests of the chunk plan (data_loading/chunks.h): the seam planner on the
+// grids of the chunk-geometry study, the soft target, ownership, the exact halo
+// rule, determinism and the store round trip.
 
 #include <gtest/gtest.h>
 
@@ -90,46 +90,6 @@ ChunkGrid grid_of(const S2Fixture& f) {
     g.signal.assign(f.signal.begin(), f.signal.end());
     g.component.assign(static_cast<std::size_t>(g.n_bins()), 1);
     return g;
-}
-
-
-// Without a target the seam planner is the prototype's M2-noinf on the grids of
-// the geometry study (the task's parity list).
-TEST(ChunksPlanner, EqualsThePythonSeamPrototype) {
-    for (const auto& name : {
-             "m2n_xenium_prime_ovarian_T4M.bin",
-             "m2n_xenium_prime_ovarian_T16M.bin",
-             "m2n_xenium_breast_rep1_T4M.bin",
-             "m2n_atera_kidney_T16M.bin",
-         }) {
-        const S2Fixture f = read_fixture(name);
-        const ChunkGrid grid = grid_of(f);
-        ChunkParams params;
-        params.molecule_budget = f.budget;
-        params.bin_um = f.bin_um;
-        params.halo_um = 21.0;
-        params.seam_band = 0.10;
-        params.seam_step = 3;
-        params.seam_extra_chunk = 0;
-        params.seam_max_aspect = 2.5;
-        const ChunkPlan plan = plan_chunks(grid, params, -1.0);
-        ASSERT_EQ(plan.chunks.size(), static_cast<std::size_t>(
-                      *std::max_element(f.labels.begin(), f.labels.end())) + 1) << name;
-        std::int64_t compared = 0, mismatched = 0;
-        for (std::size_t b = 0; b < f.labels.size(); ++b) {
-            if (f.labels[b] < 0) continue;
-            ++compared;
-            if (plan.map.labels[b] != static_cast<std::int32_t>(f.labels[b]) + 1) {
-                if (mismatched < 3) {
-                    ADD_FAILURE() << name << ": bin " << b << " (" << (b % f.nx) << ", "
-                                  << (b / f.nx) << ") prototype " << f.labels[b] << " plan "
-                                  << plan.map.labels[b];
-                }
-                ++mismatched;
-            }
-        }
-        EXPECT_EQ(mismatched, 0) << name << ": " << compared << " occupied bins compared";
-    }
 }
 
 

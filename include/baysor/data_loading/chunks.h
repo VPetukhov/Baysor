@@ -30,11 +30,10 @@
 // cells snapped into it, so a core molecule of a snapped cell never loses a
 // neighbour.
 //
-// With a soft target below T (the run's default) the piece is cut into
-// ceil(mass / target) chunks and the seams may move mass between them as long as
-// every core stays within T (with no target the cut follows the prototype's
-// rules, the parity fixtures of the geometry study); after the exact halo a
-// chunk whose core + halo exceeds the memory limit's row cap is split again.
+// With a soft target at or below T the piece is cut into ceil(mass / target)
+// chunks and the seams may move mass between them as long as every core stays
+// within T; after the exact halo a chunk whose core + halo exceeds the memory
+// limit's row cap is split again.
 //
 // The store writes, in one streaming pass over the input, one columnar row per
 // core and per halo molecule of every chunk: coordinates, the global gene id of
@@ -394,8 +393,7 @@ struct ChunkParams {
     /// The soft target size of a chunk core in molecules: the plan aims at
     /// `ceil(mass / target_molecules)` chunks and lets the seams move mass up
     /// to `molecule_budget` per chunk (the target is a fraction of the cap
-    /// set by the memory limit). 0 reproduces the prototype of the geometry
-    /// study (the parity fixtures).
+    /// set by the memory limit). 0 aims at the cap itself.
     std::int64_t target_molecules = 0;
     /// The memory limit's cap on a chunk's rows (core + halo): after the exact
     /// halo, a chunk whose core + halo exceeds it is split again. 0 disables
@@ -413,9 +411,6 @@ struct ChunkParams {
     /// The seam parameters of the geometry report §7.4.
     double seam_band = 0.10;  ///< band half-width, fraction of the side
     int seam_step = 3;        ///< maximum staircase step, bins per row
-    /// 0: a cut may not raise the chunk count (the default); 1: one extra
-    /// chunk is allowed (the prototype's `extra_chunk`).
-    int seam_extra_chunk = 0;
     /// A leaf-sized side keeps an occupied-bbox aspect at most this.
     double seam_max_aspect = 2.5;
     /// Snap every eligible prior cell whole into one chunk (on by default; the
@@ -484,14 +479,12 @@ struct ChunkCutOptions {
     /// The molecule budget T (the hard cap of a chunk core; 0 disables the
     /// balance).
     std::int64_t molecule_budget = 0;
-    /// The soft target of a chunk core; 0 reproduces the prototype of the
-    /// geometry study (the parity fixtures).
+    /// The soft target of a chunk core (> 0).
     std::int64_t target_molecules = 0;
     /// Cuts are at least this many bins from either end of the region.
     int margin_bins = 0;
     double seam_band = 0.10;
     int seam_step = 3;
-    int seam_extra_chunk = 0;
     double seam_max_aspect = 2.5;
 };
 

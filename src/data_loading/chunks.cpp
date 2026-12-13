@@ -518,42 +518,6 @@ CountWindow count_window(std::int64_t mass, std::int64_t k_total, std::int64_t c
     return w;
 }
 
-/// The straight bin boundary closest to `target` whose left mass is in
-/// [lo_mass, hi_mass] and whose index is at least `min_b` (the prototype's
-/// `_boundary_bounded`). Returns -1 when there is no boundary at all.
-std::int64_t boundary_bounded(const std::vector<double>& axis_mass, double target,
-                              int margin, std::int64_t min_b, double lo_mass,
-                              double hi_mass, std::int64_t* left_out) {
-    const std::int64_t n = static_cast<std::int64_t>(axis_mass.size());
-    if (n < 2) return -1;
-    const std::int64_t m = std::min<std::int64_t>(margin, std::max<std::int64_t>(0, (n - 2) / 2));
-    std::int64_t first = std::max<std::int64_t>(1 + m, min_b);
-    std::int64_t last = std::max<std::int64_t>(1, n - m);
-    if (first > last) { first = 1; last = n - 1; }
-    if (first > last) return -1;
-    std::vector<double> cum(static_cast<std::size_t>(n), 0.0);
-    for (std::int64_t c = 1; c < n; ++c) {
-        cum[static_cast<std::size_t>(c)] = cum[static_cast<std::size_t>(c - 1)] +
-                                           axis_mass[static_cast<std::size_t>(c - 1)];
-    }
-    std::int64_t best_ok = -1, best_any = -1;
-    double best_ok_dev = std::numeric_limits<double>::infinity();
-    double best_any_dev = std::numeric_limits<double>::infinity();
-    for (std::int64_t c = first; c <= last; ++c) {
-        const double left = cum[static_cast<std::size_t>(c)];
-        const double dev = std::abs(left - target);
-        if (dev < best_any_dev) { best_any_dev = dev; best_any = c; }
-        if (left >= lo_mass && left <= hi_mass && dev < best_ok_dev) {
-            best_ok_dev = dev;
-            best_ok = c;
-        }
-    }
-    const std::int64_t best = best_ok >= 0 ? best_ok : best_any;
-    if (best < 0) return -1;
-    if (left_out) *left_out = static_cast<std::int64_t>(cum[static_cast<std::size_t>(best)]);
-    return best;
-}
-
 /// The last column whose left mass is at most `target`
 /// (max c with sum_{i<c} axis_mass[i] <= target), clamped to [cmin, cmax].
 /// The straight cut there, with one +1 jog of a suffix of its rows, adds the
@@ -804,9 +768,6 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
     const std::int64_t H = f.H, W = f.W;
     const double total = f.total;
     const std::int64_t budget = opts.molecule_budget;
-    // The soft target (the run always sets one): the window is the hard cap of
-    // every chunk. Without it the cut follows the prototype's rules (parity).
-    const bool soft = budget > 0 && opts.target_molecules > 0;
     CutPath none;
     if (W < 2 || H < 1) return none;
     const std::int64_t prev_min = *std::min_element(prev_left.begin(), prev_left.end());
@@ -815,58 +776,21 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
     const std::int64_t c0 = boundary_at(axis_mass, target, opts.margin_bins);
     if (c0 < 0) return none;
 
-    CountWindow window;
-    if (soft) {
-        window = count_window(f.total_mass, k_total, cum, k_i, prev_mass, budget,
-                              opts.target_molecules);
-    }
+    // The window is the hard cap of every chunk.
+    const CountWindow window = count_window(f.total_mass, k_total, cum, k_i, prev_mass, budget,
+                                            opts.target_molecules);
 
-    // The prototype's hard mass bounds and its loose `extra_chunk` variant; the
-    // soft target's count window replaces both.
-    double hard_lo = 0, hard_hi = total;
-    if (!soft && budget > 0) {
-        if (opts.seam_extra_chunk == 0) {
-            hard_lo = prev_mass + std::max(
-                (static_cast<double>(k_i) - 1) * static_cast<double>(budget) * 1.005, 1.0);
-            hard_lo = std::max(hard_lo, total - static_cast<double>(k_total - cum) *
-                                                     static_cast<double>(budget));
-            hard_hi = total - std::max(
-                (static_cast<double>(k_total - cum) - 1) * static_cast<double>(budget) * 1.005,
-                0.0);
-            hard_hi = std::min(hard_hi, prev_mass + static_cast<double>(k_i) *
-                                                      static_cast<double>(budget));
-            hard_hi = std::min(std::max(hard_hi, hard_lo + 1.0), total - 1.0);
-        } else {
-            hard_lo = prev_mass + std::max(
-                0.4 * static_cast<double>(budget) * static_cast<double>(k_i), 1.0);
-            hard_hi = total - 0.4 * static_cast<double>(budget) *
-                                  static_cast<double>(k_total - cum);
-            hard_hi = std::min(std::max(hard_hi, hard_lo + 1.0), total - 1.0);
-        }
-    }
-    // The straight cut: the prototype's `_boundary_bounded` fallback (parity)
-    // or the bracket column of the soft target.
+    // The straight cut at the bracket column of the target.
     auto straight_path = [&](const char* mode) -> CutPath {
         CutPath p;
-        if (soft) {
-            const std::int64_t m = std::min<std::int64_t>(
-                opts.margin_bins, std::max<std::int64_t>(0, (W - 2) / 2));
-            const std::int64_t cmin = std::max<std::int64_t>(1 + m, prev_max + 1);
-            const std::int64_t cmax = std::max<std::int64_t>(cmin, W - 1 - m);
-            const std::int64_t b = boundary_bracket(axis_mass, target, cmin, cmax);
-            if (b < 0 || b > W - 1) return p;
-            p.c.assign(static_cast<std::size_t>(H), b);
-            p = evaluate_path(f, p.c, budget);
-            p.mode = mode;
-            return p;
-        }
-        std::int64_t left = 0;
-        const std::int64_t b = boundary_bounded(axis_mass, target, opts.margin_bins,
-                                                prev_min + 1, hard_lo, hard_hi, &left);
+        const std::int64_t m = std::min<std::int64_t>(
+            opts.margin_bins, std::max<std::int64_t>(0, (W - 2) / 2));
+        const std::int64_t cmin = std::max<std::int64_t>(1 + m, prev_max + 1);
+        const std::int64_t cmax = std::max<std::int64_t>(cmin, W - 1 - m);
+        const std::int64_t b = boundary_bracket(axis_mass, target, cmin, cmax);
         if (b < 0 || b > W - 1) return p;
         p.c.assign(static_cast<std::size_t>(H), b);
         p = evaluate_path(f, p.c, budget);
-        p.left = static_cast<double>(left);
         p.mode = mode;
         return p;
     };
@@ -875,7 +799,7 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
     // candidates are not jogged).
     auto jogged_straight = [&](const char* mode) -> CutPath {
         CutPath p = straight_path(mode);
-        if (p.c.empty() || !soft) return p;
+        if (p.c.empty()) return p;
         jog_boundary(f, prev_left, target, window, &p);
         const CutPath after = evaluate_path(f, p.c, budget);
         const std::string m = p.mode;
@@ -983,68 +907,44 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
             lam_cache.emplace_back(lam, p);
             return p;
         };
-        if (!soft) {
-            // The prototype's schedule (parity).
-            solve(0.0);
-            double lo = 0.0, hi = lam_scale;
-            CutPath r = solve(hi);
-            int expansions = 0;
-            while (r.left < target && hi < 1e6 * lam_scale && expansions < 60) {
-                lo = hi;
-                hi *= 4.0;
-                r = solve(hi);
-                ++expansions;
+        // L(lam) is a step function that can start on
+        // either side of the target, and the prototype's one-sided
+        // expansion then never reaches the crossing (its first cut of the
+        // ovarian at T = 16 M sits 1 M above the quantile for that reason).
+        // Sweep lam in both directions, then bisect the bracketing interval.
+        solve(0.0);
+        std::vector<std::pair<double, double>> samples;  // lam, left
+        samples.emplace_back(0.0, solve(0.0).left);
+        for (int k = -14; k <= 14; ++k) {
+            const double lam = lam_scale * std::pow(4.0, k);
+            samples.emplace_back(lam, solve(lam).left);
+        }
+        std::size_t bracket = samples.size();
+        for (std::size_t i = 0; i + 1 < samples.size(); ++i) {
+            const double a = samples[i].second - target;
+            const double b = samples[i + 1].second - target;
+            if ((a < 0 && b > 0) || (a > 0 && b < 0)) {
+                bracket = i;
+                break;
             }
+        }
+        if (bracket < samples.size()) {
+            double lo = samples[bracket].first, hi = samples[bracket + 1].first;
+            double flo = samples[bracket].second - target;
             for (int it = 0; it < 40; ++it) {
                 const double mid = 0.5 * (lo + hi);
-                r = solve(mid);
-                if (r.left < target) lo = mid;
-                else hi = mid;
+                const CutPath p = solve(mid);
+                const double fm = p.left - target;
+                if (fm == 0) break;
+                if ((fm < 0) == (flo < 0)) {
+                    lo = mid;
+                    flo = fm;
+                } else {
+                    hi = mid;
+                }
                 if (std::abs(hi - lo) <=
-                    1e-3 * std::max(std::max(std::abs(lo), std::abs(hi)), 1e-300)) {
+                    1e-6 * std::max(std::max(std::abs(lo), std::abs(hi)), 1e-300)) {
                     break;
-                }
-            }
-        } else {
-            // Soft target: L(lam) is a step function that can start on
-            // either side of the target, and the prototype's one-sided
-            // expansion then never reaches the crossing (its first cut of the
-            // ovarian at T = 16 M sits 1 M above the quantile for that reason).
-            // Sweep lam in both directions, then bisect the bracketing interval.
-            solve(0.0);
-            std::vector<std::pair<double, double>> samples;  // lam, left
-            samples.emplace_back(0.0, solve(0.0).left);
-            for (int k = -14; k <= 14; ++k) {
-                const double lam = lam_scale * std::pow(4.0, k);
-                samples.emplace_back(lam, solve(lam).left);
-            }
-            std::size_t bracket = samples.size();
-            for (std::size_t i = 0; i + 1 < samples.size(); ++i) {
-                const double a = samples[i].second - target;
-                const double b = samples[i + 1].second - target;
-                if ((a < 0 && b > 0) || (a > 0 && b < 0)) {
-                    bracket = i;
-                    break;
-                }
-            }
-            if (bracket < samples.size()) {
-                double lo = samples[bracket].first, hi = samples[bracket + 1].first;
-                double flo = samples[bracket].second - target;
-                for (int it = 0; it < 40; ++it) {
-                    const double mid = 0.5 * (lo + hi);
-                    const CutPath p = solve(mid);
-                    const double fm = p.left - target;
-                    if (fm == 0) break;
-                    if ((fm < 0) == (flo < 0)) {
-                        lo = mid;
-                        flo = fm;
-                    } else {
-                        hi = mid;
-                    }
-                    if (std::abs(hi - lo) <=
-                        1e-6 * std::max(std::max(std::abs(lo), std::abs(hi)), 1e-300)) {
-                        break;
-                    }
                 }
             }
         }
@@ -1052,74 +952,34 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
         if (has_straight) candidates.push_back(&straight);
         for (const auto& entry : lam_cache) candidates.push_back(&entry.second);
         std::vector<const CutPath*> adm;
-        if (soft) {
-            // The cheapest seam inside the cap window wins. The window already
-            // keeps every chunk above 0.4 of its target and within the cap, so
-            // the seam may move mass to follow the sparse tissue (the geometry
-            // study's M2 gain); the fair share is only a tie-break, not a band
-            // that pins the seam to the quantile.
-            for (const CutPath* p : candidates) {
-                if (!(p->left > 0 && p->left < total)) continue;
-                if (p->left < window.lo || p->left > window.hi) continue;
-                adm.push_back(p);
+        // The cheapest seam inside the cap window wins. The window already
+        // keeps every chunk above 0.4 of its target and within the cap, so
+        // the seam may move mass to follow the sparse tissue (the geometry
+        // study's M2 gain); the fair share is only a tie-break, not a band
+        // that pins the seam to the quantile.
+        for (const CutPath* p : candidates) {
+            if (!(p->left > 0 && p->left < total)) continue;
+            if (p->left < window.lo || p->left > window.hi) continue;
+            adm.push_back(p);
+        }
+        const CutPath* best = nullptr;
+        double best_dev = 0;
+        for (const CutPath* p : adm) {
+            const double dev = std::abs(p->left - target);
+            const bool better = !best || p->weight < best->weight ||
+                (p->weight == best->weight && dev < best_dev) ||
+                (p->weight == best->weight && dev == best_dev &&
+                 p->fill > best->fill) ||
+                (p->weight == best->weight && dev == best_dev &&
+                 p->fill == best->fill && p->edges < best->edges);
+            if (better) {
+                best = p;
+                best_dev = dev;
             }
-            const CutPath* best = nullptr;
-            double best_dev = 0;
-            for (const CutPath* p : adm) {
-                const double dev = std::abs(p->left - target);
-                const bool better = !best || p->weight < best->weight ||
-                    (p->weight == best->weight && dev < best_dev) ||
-                    (p->weight == best->weight && dev == best_dev &&
-                     p->fill > best->fill) ||
-                    (p->weight == best->weight && dev == best_dev &&
-                     p->fill == best->fill && p->edges < best->edges);
-                if (better) {
-                    best = p;
-                    best_dev = dev;
-                }
-            }
-            if (best) {
-                chosen = *best;
-                have = true;
-            }
-        } else {
-            for (const CutPath* p : candidates) {
-                if (!(p->left > 0 && p->left < total)) continue;
-                const double right = total - p->left;
-                const bool ksum_ok = opts.seam_extra_chunk == 0
-                    ? (p->k_left + p->k_right == k_total)
-                    : (p->k_left + p->k_right <= k_total + opts.seam_extra_chunk);
-                const bool fill_ok = p->fill >= (opts.seam_extra_chunk == 0 ? 0.5 : 0.75);
-                if (fill_ok && ksum_ok && p->left >= hard_lo && right >= total - hard_hi) {
-                    adm.push_back(p);
-                }
-            }
-            if (adm.empty() && has_straight && straight.fill >= 0.375 &&
-                straight.left >= hard_lo && total - straight.left >= total - hard_hi) {
-                adm.push_back(&straight);
-            }
-            const CutPath* best = nullptr;
-            int best_ksum = 0, best_dev = 0;
-            for (const CutPath* p : adm) {
-                const int ksum = p->k_left + p->k_right;
-                const int dev = std::abs(p->k_left - static_cast<int>(cum));
-                const bool better = !best || p->weight < best->weight ||
-                    (p->weight == best->weight && ksum < best_ksum) ||
-                    (p->weight == best->weight && ksum == best_ksum && dev < best_dev) ||
-                    (p->weight == best->weight && ksum == best_ksum && dev == best_dev &&
-                     p->fill > best->fill) ||
-                    (p->weight == best->weight && ksum == best_ksum && dev == best_dev &&
-                     p->fill == best->fill && p->edges < best->edges);
-                if (better) {
-                    best = p;
-                    best_ksum = ksum;
-                    best_dev = dev;
-                }
-            }
-            if (best) {
-                chosen = *best;
-                have = true;
-            }
+        }
+        if (best) {
+            chosen = *best;
+            have = true;
         }
     }
     if (!have) {
@@ -1128,9 +988,9 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
         have = true;
     }
 
-    // The soft target clamps a cut to the previous one before the guard, so the
-    // balance is computed on the boundary that is really used.
-    if (have && soft) {
+    // The cut is clamped to the previous one before the guard, so the balance
+    // is computed on the boundary that is really used.
+    {
         for (std::int64_t j = 0; j < H; ++j) {
             chosen.c[static_cast<std::size_t>(j)] =
                 std::max(chosen.c[static_cast<std::size_t>(j)],
@@ -1151,7 +1011,7 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
     // of this boundary), and with 16 µm bins that can overshoot a narrow
     // cap window. Such a seam is replaced by the straight cut, which
     // stays at the floor column and always leaves the next one free.
-    if (have && soft && next_target > 0 && W > 0) {
+    if (next_target > 0) {
         const std::int64_t m = std::min<std::int64_t>(
             opts.margin_bins, std::max<std::int64_t>(0, (W - 2) / 2));
         const std::int64_t next_floor = boundary_bracket(
@@ -1166,7 +1026,7 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
     }
 
     // ---- the aspect guard of §7.2 ----------------------------------------
-    if (have && opts.seam_max_aspect > 0) {
+    if (opts.seam_max_aspect > 0) {
         bool guard = false;
         if (k_i == 1) guard = occupied_aspect(f, prev_left, chosen.c) > opts.seam_max_aspect;
         if (!guard && k_total - cum == 1) {
@@ -1175,14 +1035,13 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
         }
         if (guard) {
             const CutPath fallback = jogged_straight("straight_shape_guard");
-            if (!fallback.c.empty() && (!soft || fallback.in_window)) {
+            if (!fallback.c.empty() && fallback.in_window) {
                 chosen = fallback;
             }
         }
     }
 
-    if (soft && have && notes &&
-        (chosen.left < window.lo || chosen.left > window.hi)) {
+    if (notes && (chosen.left < window.lo || chosen.left > window.hi)) {
         notes->push_back(
             "cut " + std::to_string(cum) + " of " + std::to_string(k_total) +
             ": the left mass " +
@@ -1238,16 +1097,8 @@ std::vector<ChunkCut> plan_region_cuts(const ChunkRegionView& region, std::int64
             }
             return {};
         }
-        // The prototype clamps every cut to the previous one after the planner
-        // has chosen it (a row whose boundary would touch the previous cut is
-        // pushed one bin right). With the soft target this already happened
-        // inside the search, so the clamp is a no-op there.
-        for (std::int64_t j = 0; j < f.H; ++j) {
-            path.c[static_cast<std::size_t>(j)] =
-                std::max(path.c[static_cast<std::size_t>(j)],
-                         prev_left[static_cast<std::size_t>(j)] + 1);
-            if (path.c[static_cast<std::size_t>(j)] > f.W - 1) return {};
-        }
+        // search_cut returns a boundary right of the previous cut in every
+        // row and left of the last column.
         prev_left = path.c;
         prev_mass = path.left;
         ChunkCut cut;
@@ -1354,14 +1205,11 @@ std::vector<std::int64_t> distribute_leaves(const std::vector<std::int64_t>& mas
 /// Emit the leaves of one region: recursively cut it until every leaf is one
 /// chunk, and write the leaf label to every occupied bin of the leaf.
 ///
-/// `leaves` is the number of chunks the parent planned for this region. With
-/// `force_leaves` the strips keep the shape plan's own leaf counts (the soft
-/// target: a chunk may take more than its fair share, up to the cap); without
-/// it the leaf count of every strip is recomputed from its mass and
-/// `leaf_size`, which is the C3b/prototype recursion the earlier fixtures pin.
+/// `leaves` is the number of chunks the parent planned for this region; the
+/// strips keep the shape plan's own leaf counts (a chunk may take more than its
+/// fair share, up to the cap).
 void emit_leaves(const ChunkGrid& grid, PlanItem root, std::int64_t leaves,
-                 const ChunkCutPlanner& cutter, std::int64_t leaf_size,
-                 std::int64_t core_cap, bool force_leaves, std::int32_t* next_label,
+                 const ChunkCutPlanner& cutter, std::int64_t core_cap, std::int32_t* next_label,
                  std::vector<std::int32_t>* labels,
                  std::vector<std::string>* notes) {
     struct Frame {
@@ -1375,7 +1223,7 @@ void emit_leaves(const ChunkGrid& grid, PlanItem root, std::int64_t leaves,
         std::int64_t here = std::max<std::int64_t>(1, stack.back().leaves);
         stack.pop_back();
         const std::int64_t w = it.i1 - it.i0, h = it.j1 - it.j0;
-        if (force_leaves && core_cap > 0) {
+        if (core_cap > 0) {
             // The parent's cut may have left this region with more mass than
             // its planned chunks can hold (only when a cut had no feasible
             // window): give it the chunks the cap requires.
@@ -1484,10 +1332,8 @@ void emit_leaves(const ChunkGrid& grid, PlanItem root, std::int64_t leaves,
                                  " leaves stayed one chunk (no admissible cut)");
             }
         } else {
-            if (force_leaves) {
-                const StripPlan sp = make_strip_plan(here, w, h);
-                if (sp.leaves.size() == strips.size()) strip_leaves = sp.leaves;
-            }
+            const StripPlan sp = make_strip_plan(here, w, h);
+            if (sp.leaves.size() == strips.size()) strip_leaves = sp.leaves;
             if (strip_leaves.empty()) {
                 std::vector<std::int64_t> masses;
                 masses.reserve(strips.size());
@@ -1495,17 +1341,7 @@ void emit_leaves(const ChunkGrid& grid, PlanItem root, std::int64_t leaves,
                     masses.push_back(std::accumulate(strip.mass.begin(), strip.mass.end(),
                                                      std::int64_t{0}));
                 }
-                if (force_leaves) {
-                    strip_leaves = distribute_leaves(masses, here);
-                } else {
-                    strip_leaves.resize(strips.size());
-                    for (std::size_t s = 0; s < strips.size(); ++s) {
-                        strip_leaves[s] = std::max<std::int64_t>(
-                            1, static_cast<std::int64_t>(std::ceil(
-                                   static_cast<double>(masses[s]) /
-                                   static_cast<double>(leaf_size))));
-                    }
-                }
+                strip_leaves = distribute_leaves(masses, here);
             }
             for (std::size_t k = strips.size(); k-- > 0;) {
                 stack.push_back(Frame{std::move(strips[k]), strip_leaves[k]});
@@ -2141,23 +1977,20 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
         ? static_cast<int>(std::ceil(plan.halo_um / params.bin_um)) + 1 : 0;
     plan.margin_bins = plan.halo_um > 0
         ? static_cast<int>(std::ceil(4.0 * plan.halo_um / params.bin_um)) : 0;
+    // The plan aims at `target` molecules per chunk and lets the seams move
+    // mass up to `molecule_budget`; no target means the budget itself.
+    const std::int64_t target = params.target_molecules > 0 ? params.target_molecules
+                                                            : params.molecule_budget;
     ChunkCutOptions cut_opts;
     cut_opts.molecule_budget = params.molecule_budget;
-    cut_opts.target_molecules = params.target_molecules;
+    cut_opts.target_molecules = target;
     cut_opts.margin_bins = plan.margin_bins;
     cut_opts.seam_band = params.seam_band;
     cut_opts.seam_step = params.seam_step;
-    cut_opts.seam_extra_chunk = params.seam_extra_chunk;
     cut_opts.seam_max_aspect = params.seam_max_aspect;
     SeamChunkCutter seam_planner(cut_opts);
     const ChunkCutPlanner& cutter = planner ? *planner : seam_planner;
 
-    // The soft target: the plan aims at `target_molecules` per chunk and lets
-    // the seams move mass up to `molecule_budget`. Without a target the leaf
-    // size is the budget itself (the prototype's rules).
-    const bool soft = params.target_molecules > 0;
-    const std::int64_t leaf_size = soft ? params.target_molecules
-                                        : params.molecule_budget;
 
     std::int32_t max_component = 0;
     for (std::int32_t c : grid.component) max_component = std::max(max_component, c);
@@ -2223,9 +2056,8 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
         const std::int64_t roots = std::max<std::int64_t>(
             1, static_cast<std::int64_t>(std::ceil(
                    static_cast<double>(component_mass[static_cast<std::size_t>(c)]) /
-                   static_cast<double>(leaf_size))));
-        emit_leaves(grid, std::move(root), roots, cutter, leaf_size,
-                    params.molecule_budget, soft, &next_label,
+                   static_cast<double>(target))));
+        emit_leaves(grid, std::move(root), roots, cutter, params.molecule_budget, &next_label,
                     &plan.map.labels, &plan.notes);
         for (const auto& note : cutter.take_notes()) {
             plan.notes.push_back("component " + std::to_string(c) + ": " + note);
@@ -2256,12 +2088,9 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
             if (calibrated < params.molecule_budget) {
                 ChunkParams replanned_params = params;
                 replanned_params.molecule_budget = calibrated;
-                if (replanned_params.target_molecules > 0) {
-                    replanned_params.target_molecules = std::max<std::int64_t>(
-                        1, std::min(replanned_params.target_molecules,
-                                    static_cast<std::int64_t>(std::floor(
-                                        0.9 * static_cast<double>(calibrated)))));
-                }
+                replanned_params.target_molecules = std::max<std::int64_t>(
+                    1, std::min(target, static_cast<std::int64_t>(std::floor(
+                                            0.9 * static_cast<double>(calibrated)))));
                 ChunkPlan replanned = plan_chunks_impl(
                     grid, replanned_params, scale, planner, prior_cells, false);
                 replanned.params = params;
@@ -2278,7 +2107,6 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
     // already reserves a halo share, but a chunk whose actual halo is larger
     // is split again here (and the territory and halo are rebuilt).
     if (params.row_budget > 0) {
-        const std::int64_t leaf = soft ? params.target_molecules : params.molecule_budget;
         for (int round = 1; round <= 8 && !plan.chunks.empty(); ++round) {
             std::vector<int> offenders;
             for (const auto& info : plan.chunks) {
@@ -2306,7 +2134,7 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
                 const std::int64_t core = plan.chunks[static_cast<std::size_t>(id - 1)].core_molecules;
                 std::int64_t children = std::max<std::int64_t>(
                     2, static_cast<std::int64_t>(std::ceil(
-                           static_cast<double>(core) / static_cast<double>(leaf))));
+                           static_cast<double>(core) / static_cast<double>(target))));
                 children = std::max<std::int64_t>(
                     children, static_cast<std::int64_t>(std::ceil(
                                   static_cast<double>(core) /
@@ -2329,8 +2157,8 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
                     }
                 }
                 const std::int32_t before = next_label;
-                emit_leaves(grid, std::move(item), children, cutter, leaf,
-                            params.molecule_budget, true, &next_label,
+                emit_leaves(grid, std::move(item), children, cutter, params.molecule_budget,
+                            &next_label,
                             &plan.map.labels, &plan.notes);
                 // A region that admits no cut is re-emitted as one leaf with a
                 // new label: one label, not a split.
