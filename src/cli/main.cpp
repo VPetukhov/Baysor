@@ -699,9 +699,6 @@ static ChunkPreparation prepare_chunks(
         const std::string prior_line = chunk_prior_cells_summary(out.plan);
         if (!prior_line.empty()) spdlog::info("{}", prior_line);
         for (const auto& line : format_chunk_table(out.plan)) spdlog::info("{}", line);
-        for (const auto& line : format_chunk_em_residency(out.plan, opts.segmentation.n_clusters,
-                                                          opts.chunks.memory_limit))
-            spdlog::info("{}", line);
     }
     for (const auto& note : out.plan.notes) spdlog::warn("Chunk plan: {}", note);
     const MemoryBudget budget = query_memory_budget();

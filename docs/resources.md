@@ -624,8 +624,10 @@ chunks.
   without the trace `/usr/bin/time` is exact.
 
 A chunked `--dry-run` prints the plan: per chunk the predicted initial cells,
-the predicted peak and the stage that binds it, the piece-wide stages' peaks
-and the estimated scratch space:
+the predicted peak and the stage that binds it, the EM residency (what the
+noise and MRF fits are expected to keep in memory under the limit; a real run
+logs instead the residency the fits choose), the piece-wide stages' peaks and
+the estimated scratch space:
 
 ```
 chunk  component  core molecules  halo molecules  initial cells  predicted peak  binding stage
