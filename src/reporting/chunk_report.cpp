@@ -360,6 +360,18 @@ public:
     /// report's 1-based ids (0 = none), `ncv` the packed NCV colour.
     std::size_t rows() const { return out_->x.size(); }
 
+    /// Whether a drawn window holds the point: the test `add` applies. A caller
+    /// decodes the gene and the colour only for a wanted row.
+    bool wants(double x, double y) const {
+        for (std::size_t wi = 0; wi < windows_.size(); ++wi) {
+            const BBox& w = windows_[wi];
+            if (x >= w.xmin && x <= w.xmax && y >= w.ymin && y <= w.ymax) return true;
+            const BBox& d = drawn_[wi];
+            if (x >= d.xmin && x <= d.xmax && y >= d.ymin && y <= d.ymax) return true;
+        }
+        return false;
+    }
+
     void add(double x, double y, int gene, int cluster, bool noise, std::uint32_t ncv) {
         for (std::size_t wi = 0; wi < windows_.size(); ++wi) {
             const BBox& w = windows_[wi];
@@ -450,7 +462,7 @@ std::size_t read_store_insets(const std::string& dir, const ChunkStoreMeta& meta
             const std::int32_t cell = fin.next();
             const ChunkStoreRow& row = rows.row();
             const ChunkSegMolecule& mol = seg.row();
-            if (row.core) {
+            if (row.core && acc->wants(row.x, row.y)) {
                 const int gene = options.gene_of ? options.gene_of(chunk.component, row.gene) : 0;
                 const std::size_t before = out->x.size();
                 acc->add(row.x, row.y, gene, mol.cluster, cell == 0,
@@ -605,15 +617,18 @@ std::size_t read_table_insets(const std::string& path, const std::vector<BBox>& 
             }
         }
         for (std::int64_t i = 0; i < n; ++i) {
-            const std::int64_t ii = i;
-            const int g = gene ? options.gene_of_name(gene->GetString(ii)) : 0;
+            const double px = x->Value(i), py = y->Value(i);
+            // The window test comes first: a row outside every window never
+            // decodes its gene or colour.
+            if (!acc->wants(px, py)) continue;
+            const int g = gene ? options.gene_of_name(std::string(gene->GetView(i))) : 0;
             const int cluster = cluster_arr
-                ? static_cast<const arrow::Int32Array&>(*cluster_arr).Value(ii) : 0;
+                ? static_cast<const arrow::Int32Array&>(*cluster_arr).Value(i) : 0;
             const bool noise = noise_arr
-                ? static_cast<const arrow::BooleanArray&>(*noise_arr).Value(ii) : false;
+                ? static_cast<const arrow::BooleanArray&>(*noise_arr).Value(i) : false;
             const std::size_t before = acc->rows();
-            acc->add(x->Value(ii), y->Value(ii), g, cluster, noise,
-                     ncv ? packed_hex_color(ncv->GetString(ii)) : 0);
+            acc->add(px, py, g, cluster, noise,
+                     ncv ? packed_hex_color(ncv->GetView(i)) : 0);
             kept += acc->rows() - before;
         }
     }
@@ -918,13 +933,14 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     // for several (the merged outputs' convention).
     const bool one_component = inputs.components.size() == 1;
     std::vector<std::string> global_genes;
-    std::vector<std::map<int, int>> gene_maps(static_cast<std::size_t>(meta.components.size()) + 1);
+    // Each piece's gene index by its own 0-based gene id: the report's 1-based
+    // gene, or 0 when the report's table does not hold it.
+    std::vector<std::vector<int>> gene_maps(static_cast<std::size_t>(meta.components.size()) + 1);
     if (one_component && !meta.components.empty()) {
         global_genes = meta.components.front().gene_names;
-        for (std::size_t g = 0; g < global_genes.size(); ++g) {
-            gene_maps[static_cast<std::size_t>(meta.components.front().id)][static_cast<int>(g)] =
-                static_cast<int>(g) + 1;
-        }
+        std::vector<int>& mapping = gene_maps[static_cast<std::size_t>(meta.components.front().id)];
+        mapping.resize(global_genes.size());
+        for (std::size_t g = 0; g < global_genes.size(); ++g) mapping[g] = static_cast<int>(g) + 1;
     } else {
         std::set<std::string> names;
         for (const auto& c : meta.components) {
@@ -936,8 +952,10 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
         for (std::size_t g = 0; g < global_genes.size(); ++g) index[global_genes[g]] = static_cast<int>(g) + 1;
         for (const auto& c : meta.components) {
             if (!offsets.empty() && offsets.find(c.id) == offsets.end()) continue;
+            std::vector<int>& mapping = gene_maps[static_cast<std::size_t>(c.id)];
+            mapping.resize(c.gene_names.size());
             for (std::size_t g = 0; g < c.gene_names.size(); ++g) {
-                gene_maps[static_cast<std::size_t>(c.id)][static_cast<int>(g)] = index[c.gene_names[g]];
+                mapping[g] = index[c.gene_names[g]];
             }
         }
     }
@@ -988,11 +1006,8 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
             data.x.push_back(m.x);
             data.y.push_back(m.y);
             if (s.is_3d) data.z.push_back(m.z);
-            int gene = 0;
-            if (m.gene >= 1) {
-                const auto it = mapping.find(m.gene - 1);
-                if (it != mapping.end()) gene = it->second;
-            }
+            const int gene = m.gene >= 1 && m.gene <= static_cast<int>(mapping.size())
+                                 ? mapping[static_cast<std::size_t>(m.gene - 1)] : 0;
             data.gene.push_back(gene);
             data.confidence.push_back(m.confidence);
             data.cluster.push_back(m.cluster);
@@ -1218,10 +1233,9 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
             Eigen::MatrixXd exprs = Eigen::MatrixXd::Zero(
                 fit.profile_final.rows(), static_cast<Eigen::Index>(global_genes.size()));
             for (Eigen::Index g = 0; g < fit.profile_final.cols(); ++g) {
-                const auto it = mapping.find(static_cast<int>(g));
-                if (it != mapping.end() && it->second > 0) {
-                    exprs.col(it->second - 1) = fit.profile_final.col(g);
-                }
+                const int report_gene = g < static_cast<Eigen::Index>(mapping.size())
+                                            ? mapping[static_cast<std::size_t>(g)] : 0;
+                if (report_gene > 0) exprs.col(report_gene - 1) = fit.profile_final.col(g);
             }
             clustering.exprs = std::move(exprs);
         }
@@ -1267,9 +1281,10 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
                 std::vector<std::int64_t> global_counts(global_genes.size(), 0);
                 bool any = false;
                 for (int g = 0; g < n_piece_genes; ++g) {
-                    const auto it = mapping.find(g);
-                    if (it == mapping.end() || it->second <= 0) continue;
-                    const std::size_t col = static_cast<std::size_t>(it->second - 1);
+                    const int report_gene = g < static_cast<int>(mapping.size())
+                                                ? mapping[static_cast<std::size_t>(g)] : 0;
+                    if (report_gene <= 0) continue;
+                    const std::size_t col = static_cast<std::size_t>(report_gene - 1);
                     global_sums.col(static_cast<Eigen::Index>(col)) =
                         sums.col(static_cast<Eigen::Index>(g));
                     global_counts[col] = counts[static_cast<std::size_t>(g)];
@@ -1317,8 +1332,8 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
             ChunkInsetMoleculeOptions opt;
             opt.gene_of = [&gene_maps](int component, int gene) {
                 const auto& mapping = gene_maps[static_cast<std::size_t>(component)];
-                const auto it = mapping.find(gene - 1);
-                return it == mapping.end() ? 0 : it->second;
+                return gene >= 1 && gene <= static_cast<int>(mapping.size())
+                           ? mapping[static_cast<std::size_t>(gene - 1)] : 0;
             };
             opt.gene_of_name = [&gene_at](const std::string& name) {
                 const auto it = gene_at.find(name);
