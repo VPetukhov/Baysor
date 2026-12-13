@@ -2320,13 +2320,13 @@ TEST(ReportOutlines3d, ProjectedPolygonsEqualThe2dEstimate) {
     const Eigen::MatrixXd xy = d.data.position_matrix().topRows(2);
 
     const auto report = baysor::projected_polygons_2d(d.data.x, d.data.y, d.assignment);
-    const auto two_d = baysor::boundary_polygons(xy, d.assignment);
+    const auto two_d = baysor::boundary_polygons(xy, d.assignment, nullptr, 0.01, baysor::PolygonStyle::Smooth);
     ASSERT_EQ(report.size(), 2u);
     expect_same_polygons(report, two_d);
 
     // Passing the 3D positions to the boundary estimate changes nothing:
     // exactly what a 2D run on the projected molecules produces.
-    const auto three_d = baysor::boundary_polygons(d.data.position_matrix(), d.assignment);
+    const auto three_d = baysor::boundary_polygons(d.data.position_matrix(), d.assignment, nullptr, 0.01, baysor::PolygonStyle::Smooth);
     expect_same_polygons(report, three_d);
 }
 

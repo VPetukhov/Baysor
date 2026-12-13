@@ -931,7 +931,7 @@ TEST(Cov3Data_Boundary, UnsupportedDimensionReturnsEmpty) {
     Eigen::MatrixXd pos(1, 5);
     pos.setZero();
     std::vector<int> labels(5, 1);
-    auto polys = baysor::boundary_polygons(pos, labels);
+    auto polys = baysor::boundary_polygons(pos, labels, nullptr, 0.01, baysor::PolygonStyle::Smooth);
     EXPECT_TRUE(polys.empty());
 }
 
@@ -985,7 +985,8 @@ TEST(Cov3Data_Boundary, AutoWithoutPerZReturnsSingleLayer) {
     std::vector<int> labels = {1, 1, 1, 1};
 
     auto [joined, stack] = baysor::boundary_polygons_auto(
-        pos, labels, /*estimate_per_z=*/true, /*cell_names=*/nullptr, /*verbose=*/true);
+        pos, labels, /*estimate_per_z=*/true, /*cell_names=*/nullptr, /*verbose=*/true,
+        /*max_z_slices=*/10, baysor::PolygonStyle::Smooth);
 
     ASSERT_EQ(stack.size(), 1u);
     EXPECT_EQ(stack[0].first, "2d");
@@ -1065,7 +1066,8 @@ TEST(Cov3Data_Boundary, AutoBinnedZStackProducesTenLayers) {
         }
         std::vector<int> labels(n_mols, 1);
         return baysor::boundary_polygons_auto(
-            pos, labels, /*estimate_per_z=*/true, /*cell_names=*/nullptr, /*verbose=*/true);
+            pos, labels, /*estimate_per_z=*/true, /*cell_names=*/nullptr, /*verbose=*/true,
+            /*max_z_slices=*/10, baysor::PolygonStyle::Smooth);
     };
 
     // 41 molecules: the 2.5% quantile index (0.025 * 40 = 1.0) is integral.
@@ -1113,7 +1115,7 @@ TEST(Cov3Data_Boundary, AutoBinnedZStackHonoursCustomSliceLimit) {
     auto count_layers = [&](int max_z_slices) {
         auto [joined, stack] = baysor::boundary_polygons_auto(
             pos, labels, /*estimate_per_z=*/true, &cell_names, /*verbose=*/true,
-            max_z_slices);
+            max_z_slices, baysor::PolygonStyle::Smooth);
         EXPECT_EQ(joined.count("cell_1"), 1u);
         EXPECT_EQ(stack[0].first, "2d");
         std::set<std::string> names;

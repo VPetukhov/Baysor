@@ -71,8 +71,34 @@ inline Edge canonical_edge(int a, int b) {
     return {std::min(a, b), std::max(a, b)};
 }
 
-std::string default_cell_name(int cid) {
-    return std::to_string(cid);
+/// A cell's polygon name: the run's own name for the label, the molecule
+/// CSV's `cell_<label>` beyond the names.
+std::string cell_name(int cid, const std::vector<std::string>* cell_names) {
+    if (cell_names == nullptr) return std::to_string(cid);
+    return cid <= static_cast<int>(cell_names->size()) ? (*cell_names)[cid - 1]
+                                                       : "cell_" + std::to_string(cid);
+}
+
+/// The polygon of a cell that has no free-form one: its bounding box, padded
+/// by the offset, so that the segmentation CSV and the polygons agree and
+/// Xenium Ranger accepts the import.
+Eigen::MatrixXd padded_bbox_polygon(Eigen::Vector2d lo, Eigen::Vector2d hi, double offset) {
+    const double pad = std::max(offset, 1e-6);
+    lo.array() -= pad;
+    hi.array() += pad;
+    Eigen::MatrixXd poly(2, 4);
+    poly << lo.x(), hi.x(), hi.x(), lo.x(),
+            lo.y(), lo.y(), hi.y(), hi.y();
+    return poly;
+}
+
+/// `offset_rel` times the mean nearest-neighbour distance of the rows: the
+/// padding of a cell's fallback polygon. Computed only when a cell needs it.
+template<class IdxT = NarrowMoleculeIndex>
+double mean_nn_offset(const Eigen::MatrixXd& pos2d, double offset_rel) {
+    const std::vector<double> nn_dists = knn_kth_distances<IdxT>(pos2d, 2, 1);
+    return std::accumulate(nn_dists.begin(), nn_dists.end(), 0.0) /
+           static_cast<double>(pos2d.cols()) * offset_rel;
 }
 
 std::string format_double(double x) {
@@ -351,15 +377,17 @@ PolygonCollection build_polygons_for_cells(
     auto bboxes = boundary_boxes_per_cell<IdxT>(pos2d, mids_per_cell);
     auto ids_per_bbox = internal::extract_ids_per_bbox<IdxT>(pos2d, bboxes);
 
-    const std::vector<double> nn_dists = knn_kth_distances<IdxT>(pos2d, 2, 1);
-    const double mean_nn_dist =
-        std::accumulate(nn_dists.begin(), nn_dists.end(), 0.0) / static_cast<double>(n);
-    const double offset = mean_nn_dist * offset_rel;
+    double offset = -1.0;
+    auto cell_offset = [&]() {
+        if (offset < 0.0) offset = mean_nn_offset<IdxT>(pos2d, offset_rel);
+        return offset;
+    };
 
     // Free-form polygon of one cell; empty if the estimation fails.
     auto cell_polygon = [&](std::int64_t cid) -> Eigen::MatrixXd {
         const auto& cell_ids = mids_per_cell[cid - 1];
         if (cell_ids.size() == 1) {
+            const double offset = cell_offset();
             const Eigen::Vector2d p = pos2d.col(cell_ids[0]);
             Eigen::MatrixXd poly(2, 4);
             poly.col(0) = p + Eigen::Vector2d(offset, 0.0);
@@ -369,6 +397,7 @@ PolygonCollection build_polygons_for_cells(
             return poly;
         }
         if (cell_ids.size() == 2) {
+            const double offset = cell_offset();
             const Eigen::Vector2d p1 = pos2d.col(cell_ids[0]);
             const Eigen::Vector2d p2 = pos2d.col(cell_ids[1]);
             const Eigen::Vector2d center = (p1 + p2) / 2.0;
@@ -425,19 +454,11 @@ PolygonCollection build_polygons_for_cells(
         return subset_columns<int>(bbox_pos, internal::border_edges_to_poly(border_edges));
     };
 
-    // Bounding box of the cell's molecules, padded by the offset: every cell
-    // with a molecule needs a polygon, or the segmentation CSV and the
-    // polygons disagree and Xenium Ranger rejects the import.
     auto bbox_polygon = [&](std::int64_t cid) {
         const Eigen::MatrixXd pts =
             subset_columns<IdxT>(pos2d, mids_per_cell[static_cast<std::size_t>(cid - 1)]);
-        const double pad = std::max(offset, 1e-6);
-        const Eigen::Vector2d lo = pts.rowwise().minCoeff().array() - pad;
-        const Eigen::Vector2d hi = pts.rowwise().maxCoeff().array() + pad;
-        Eigen::MatrixXd poly(2, 4);
-        poly << lo.x(), hi.x(), hi.x(), lo.x(),
-                lo.y(), lo.y(), hi.y(), hi.y();
-        return poly;
+        return padded_bbox_polygon(pts.rowwise().minCoeff(), pts.rowwise().maxCoeff(),
+                                   cell_offset());
     };
 
     std::vector<Eigen::MatrixXd> polygons_by_cell(static_cast<std::size_t>(max_label));
@@ -454,13 +475,7 @@ PolygonCollection build_polygons_for_cells(
     polygons.reserve(max_label);
     for (int cid = 1; cid <= max_label; ++cid) {
         if (polygons_by_cell[cid - 1].cols() == 0) continue;
-        // Labels beyond `cell_names` get the molecule CSV's name, `cell_<n>`.
-        std::string cell_name = default_cell_name(cid);
-        if (cell_names) {
-            cell_name = cid <= static_cast<int>(cell_names->size()) ? (*cell_names)[cid - 1]
-                                                                    : "cell_" + cell_name;
-        }
-        polygons[cell_name] = std::move(polygons_by_cell[cid - 1]);
+        polygons[cell_name(cid, cell_names)] = std::move(polygons_by_cell[cid - 1]);
     }
 
     return polygons;
@@ -546,10 +561,8 @@ int mirror_edge(const Mesh& m, int t, int i) {
 }
 
 // Delaunay triangulation of the molecules with a background frame around them.
-// `mol_vertex[i]` is the vertex of molecule i (duplicates share one vertex).
 struct BaseTriangulation {
     Mesh mesh;
-    std::vector<int> mol_vertex;
     double gap = 1.0;            // gap limit L
 };
 
@@ -564,19 +577,21 @@ BaseTriangulation triangulate(const Eigen::MatrixXd& pos2d, const std::vector<in
     std::iota(order.begin(), order.end(), std::size_t{0});
     using SortTraits = CGAL::Spatial_sort_traits_adapter_2<
         CgalKernel, CGAL::Pointer_property_map<CgalPoint>::type>;
-    // Hilbert order without spatial_sort's random shuffle, whose generator is
-    // per thread: the triangulation numbering then depends on the input only.
+    // Explicit Hilbert order with hinted insertion, so that the triangulation
+    // numbering depends on the input only and every duplicate point records
+    // its vertex.
     CGAL::hilbert_sort(order.begin(), order.end(), SortTraits(CGAL::make_property_map(points)));
 
     Delaunay dt;
-    out.mol_vertex.assign(n, -1);
+    // `mol_vertex[i]` is the vertex of molecule i (duplicates share one vertex).
+    std::vector<int> mol_vertex(n, -1);
     Delaunay::Face_handle hint;
     int n_vert = 0;
     for (std::size_t idx : order) {
         const auto n_before = dt.number_of_vertices();
         auto vh = dt.insert(points[idx], hint);
         if (dt.number_of_vertices() != n_before) vh->info() = n_vert++;
-        out.mol_vertex[idx] = vh->info();
+        mol_vertex[idx] = vh->info();
         hint = vh->face();
     }
 
@@ -587,10 +602,10 @@ BaseTriangulation triangulate(const Eigen::MatrixXd& pos2d, const std::vector<in
     m.n_mol.assign(n_vert, 0);
     {
         std::vector<int> n_at(n_vert, 0);
-        for (int i = 0; i < n; ++i) n_at[out.mol_vertex[i]]++;
+        for (int i = 0; i < n; ++i) n_at[mol_vertex[i]]++;
         std::vector<std::pair<int, int>> shared; // (vertex, label)
         for (int i = 0; i < n; ++i) {
-            const int v = out.mol_vertex[i];
+            const int v = mol_vertex[i];
             if (n_at[v] == 1) {
                 m.lab[v] = std::max(labels[i], 0);
                 m.n_mol[v] = 1;
@@ -1657,7 +1672,6 @@ PolygonCollection build_partition_polygons(
     BaseTriangulation base = triangulate(pos2d, cell_labels, prm.gap_factor);
     // The subdivided mesh has up to 6 triangles per triangle of the base.
     detail::check_partition_polygon_size(n, static_cast<std::int64_t>(base.mesh.tri.size()));
-    base.mol_vertex = {};
     const double edge_len = base.gap / prm.gap_factor;
     std::unique_ptr<Envelopes> env;
     if (compact) {
@@ -1678,7 +1692,6 @@ PolygonCollection build_partition_polygons(
         mesh = subdivide(base.mesh, base.gap, env.get());
         part = build_partition(mesh, prm.outset * base.gap, std::max(prm.outset, prm.reach) * base.gap, prm,
                                env.get());
-        part.m = &mesh;
         cells = trace_cells(mesh, part, max_label, /*cut_corridors=*/round < 8);
         if (cells.corridors.empty() || round == 8) break;
         for (int v : cells.corridors) base.mesh.lab[v] = 0;
@@ -1755,24 +1768,12 @@ PolygonCollection build_partition_polygons(
         if (mids_per_cell[cid - 1].empty()) continue;
         Eigen::MatrixXd poly = std::move(polygons_by_cell[cid - 1]);
         if (poly.cols() < 3) {
-            if (offset < 0.0) {
-                const std::vector<double> nn_dists = knn_kth_distances(pos2d, 2, 1);
-                offset = std::accumulate(nn_dists.begin(), nn_dists.end(), 0.0) / static_cast<double>(n) * offset_rel;
-            }
+            if (offset < 0.0) offset = mean_nn_offset(pos2d, offset_rel);
             const Eigen::MatrixXd pts = subset_columns(pos2d, mids_per_cell[cid - 1]);
-            const double pad = std::max(offset, 1e-6);
-            const Eigen::Vector2d lo = pts.rowwise().minCoeff().array() - pad;
-            const Eigen::Vector2d hi = pts.rowwise().maxCoeff().array() + pad;
-            poly.resize(2, 4);
-            poly << lo.x(), hi.x(), hi.x(), lo.x(),
-                    lo.y(), lo.y(), hi.y(), hi.y();
+            poly = padded_bbox_polygon(pts.rowwise().minCoeff(), pts.rowwise().maxCoeff(),
+                                       offset);
         }
-        std::string cell_name = default_cell_name(cid);
-        if (cell_names) {
-            cell_name = cid <= static_cast<int>(cell_names->size()) ? (*cell_names)[cid - 1]
-                                                                    : "cell_" + cell_name;
-        }
-        polygons[cell_name] = std::move(poly);
+        polygons[cell_name(cid, cell_names)] = std::move(poly);
     }
     return polygons;
 }
@@ -1891,11 +1892,11 @@ std::pair<PolygonCollection, PolygonStack> boundary_polygons_auto(
         }
     }
 
-    // The layers are built one after another: normalization jitters duplicate
-    // points with the global RNG, so parallel layers would draw in a
+    // The layers are built one after another: the legacy style jitters
+    // duplicate points with the global RNG, so parallel layers would draw in a
     // scheduling-dependent order and give different polygons on every run.
-    // The chunk line's outputs must be reproducible (and identical to the
-    // sequential monolith), so the layers keep the sequential order.
+    // The partition styles draw nothing, but the layers keep one order so that
+    // the polygons do not depend on the thread count either way.
     std::vector<std::vector<IdxT>> layer_ids(layer_names.size());
     for (std::int64_t i = 0; i < n_molecules; ++i) {
         layer_ids[static_cast<std::size_t>(z_bins[static_cast<std::size_t>(i)])].push_back(static_cast<IdxT>(i));
