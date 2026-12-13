@@ -449,6 +449,22 @@ TEST(ChunkReportCli, AFailedReportKeepsTheScratchAndResumeWritesIt) {
     EXPECT_FALSE(fs::exists(fs::path(out) / "chunks"));
 }
 
+TEST(ChunkReportCli, AnInterruptionDuringTheLastChunkStopsTheRun) {
+    // RUNCTL-4: a signal that arrived while the last chunk was being segmented was never
+    // checked, and the run went on to the stitch and the outputs and exited 0.
+    TempDir tmp("chunk_last_interrupt");
+    const std::string f = write_two_blobs(tmp, "two.csv");
+    const std::string out = tmp.file("out");
+    const std::string run = "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 "
+                            "--chunk-size 3000 --component-gap 50 --ncv-method no -o '" + out + "'";
+    const auto first = run_cli(tmp, run, "BAYSOR_TEST_INTERRUPT_AT=chunk:4");
+    ASSERT_EQ(first.exit_code, 143) << first.out << first.err;
+    EXPECT_FALSE(fs::exists(fs::path(out) / "segmentation.csv"));
+    const auto resumed = run_cli(tmp, run + " --resume");
+    ASSERT_EQ(resumed.exit_code, 0) << resumed.out << resumed.err;
+    EXPECT_TRUE(fs::exists(fs::path(out) / "segmentation.csv"));
+}
+
 TEST(ChunkReportCli, TheGeneManifoldColoursAreInTheReportsGeneOrder) {
     // CHUNKOUT-5: the cluster colours of the gene manifold were read with the first piece's gene
     // columns while the points are numbered in the union of the pieces' genes: a gene that only

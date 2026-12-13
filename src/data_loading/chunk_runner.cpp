@@ -1553,6 +1553,8 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
             release_free_heap();
             run_control::test_interrupt_point("chunk:" + std::to_string(chunk.id));
         }
+        // A signal that arrived during the last chunk (after its BMM loop) is not lost.
+        if (run_control::stop_requested()) throw RunInterrupted{run_control::stop_signal()};
     } catch (...) {
         run_control::set_deferrable(was_deferrable);
         throw;

@@ -44,8 +44,9 @@ void handle_first_signal(int signal) {
     if (g_deferrable.load()) {
         g_stop_signal.store(signal);
         g_stop.store(true);
-        spdlog::warn("Received {}: stopping after the current iteration and saving a checkpoint. "
-                     "Send the signal again to exit immediately.", signal_name(signal));
+        spdlog::warn("Received {}: stopping at the next safe point (a checkpoint is saved where "
+                     "the run has one). Send the signal again to exit immediately.",
+                     signal_name(signal));
         return;
     }
     exit_now(signal);
