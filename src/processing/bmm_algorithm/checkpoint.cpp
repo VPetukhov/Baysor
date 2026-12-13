@@ -727,7 +727,7 @@ bool RunCheckpoints::save(CheckpointStage stage, int iteration, int n_iters,
         fs::remove(tmp, ec);
         CompressedWriter w(tmp, m.dump(1), n_threads_);
         write_payload(w);
-        w.finish(/*sync=*/false);
+        w.finish();
         size = w.bytes_written();
         raw = w.bytes_uncompressed();
     } catch (const std::bad_alloc&) {
