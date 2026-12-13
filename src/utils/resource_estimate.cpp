@@ -48,8 +48,8 @@ inline constexpr double rss_per_molecule_z_bytes = 8.0;  ///< extra per molecule
 /// The cost is proportional to the edges per molecule: a 2D Delaunay graph
 /// has ~3, a 3D Atera kNN graph 6. Measured: +32 B/molecule on a 2D Xenium
 /// slide, +62 B on a 13.4 M 3D Atera crop, +74 B at 1.08e9 (the Atera
-/// ladder, notes/size-limits/molecule-ids-64.md). 3D keeps the larger
-/// term (an upper bound for 2D, whose Delaunay graph has half the edges).
+/// ladder). 3D keeps the larger term (an upper bound for 2D, whose Delaunay
+/// graph has half the edges).
 inline constexpr double rss_per_molecule_wide_2d_bytes = 36.0;
 inline constexpr double rss_per_molecule_wide_3d_bytes = 68.0;
 /// Dense gene x gene ICA co-occurrence matrices (3 copies), only below
@@ -72,10 +72,9 @@ inline constexpr double cpu_size_minutes_per_million = 4.4;       ///< super-lin
 inline constexpr double cpu_size_exponent = 0.47;
 inline constexpr double cpu_ncv_fixed_seconds = 13.0;
 inline constexpr double cpu_ncv_seconds_per_million = 75.0;
-/// Deltas: 1.6 s at 19,297/141 and 14.8 s at 123,066/2,479 molecules/genes
-/// (.bench-data/runs/ncv-merge/est-check/{pan,pro}_{fast,no}.time); 64-77 s
-/// at 2.1 M/12,690 in notes/ncv-fast/perf_table.md; model splits capped
-/// rotation and ~21 s gene-UMAP costs (notes/ncv-fast/merge/REPORT.md).
+/// Deltas: 1.6 s at 19,297/141 and 14.8 s at 123,066/2,479 molecules/genes;
+/// 64-77 s at 2.1 M/12,690; the model splits the capped rotation from the
+/// ~21 s gene-UMAP cost.
 inline constexpr double cpu_ncv_fast_seconds_per_million = 20.0;
 inline constexpr double cpu_ncv_fast_rotation_seconds = 15.0;
 inline constexpr double cpu_ncv_fast_rotation_sample_molecules = 200000.0;

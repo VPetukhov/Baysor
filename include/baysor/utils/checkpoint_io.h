@@ -1,8 +1,8 @@
 #pragma once
 
 // Low-level file I/O for checkpoints and outputs: atomic replacement of files,
-// checked stream writes, a zlib-compressed binary stream with a readable JSON
-// header, and a fast 64-bit hash for input fingerprints.
+// checked stream writes, a block-compressed binary stream (c-blosc2 with zstd)
+// with a readable JSON header, and a fast 64-bit hash for input fingerprints.
 
 #include <cstddef>
 #include <cstdint>

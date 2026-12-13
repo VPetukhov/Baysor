@@ -3586,8 +3586,9 @@ int main(int argc, char* argv[]) {
         "core + halo is predicted to run within it in every per-chunk stage, and the chunk "
         "cap is derived from it; the run warns when the machine has less memory available");
     run->add_option("--chunk-size", opts.chunks.molecules,
-        "Molecules in a chunk core (T): a tissue piece above it is cut into chunks whose cores "
-        "and halos are written to a scratch store (default: derived from --memory-limit)");
+        "Molecules in a chunk core, the hard core cap: a tissue piece above it is cut into "
+        "chunks whose cores and halos are written to a scratch store (default: derived from "
+        "--memory-limit)");
     run->add_option("--chunk-target", opts.chunks.target,
         "Target size of a chunk core as a fraction of the memory limit's core cap (default "
         "0.9): the plan aims below the cap so the seams can move mass up to the cap; 1 "

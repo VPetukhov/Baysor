@@ -182,7 +182,7 @@ std::int64_t parse_memory_size(const std::string& text_raw, const std::string& o
     return static_cast<std::int64_t>(std::llround(bytes));
 }
 
-/// The config dump's spelling of a memory size: "6G", "6.5G", "512M".
+/// The config dump's spelling of a memory size in GiB: "6G", "6.5G", "0.5G".
 std::string format_memory_size(std::int64_t bytes) {
     constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
     if (bytes >= static_cast<std::int64_t>(kGiB) && bytes % static_cast<std::int64_t>(kGiB) == 0) {
@@ -802,8 +802,8 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
     f << "y_max = " << format_bound(opts.molecules.y_max) << "\n";
     f << "z_min = " << format_bound(opts.molecules.z_min) << "\n";
     f << "z_max = " << format_bound(opts.molecules.z_max) << "\n";
-    // Written only when set so that valid, non-ignoring runs keep the
-    // historical parameter dump byte-for-byte.
+    // Written only when set, so that a run that does not ignore bad rows keeps
+    // the dump of the earlier versions byte-for-byte.
     if (opts.molecules.ignore_input_errors) {
         f << "ignore_input_errors = true\n";
     }
@@ -842,7 +842,8 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
         f << "iters = " << opts.segmentation.iters << "\n";
     }
     f << "n_cells_init = " << opts.segmentation.n_cells_init << "\n";
-    // Written only when disabled, so that default dumps stay unchanged
+    // Written only when disabled (the default is on), so that default dumps
+    // stay unchanged
     if (!opts.segmentation.expected_counts) f << "expected_counts = false\n";
 
     f << "\n[plotting]\n";

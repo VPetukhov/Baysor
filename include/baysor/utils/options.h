@@ -148,9 +148,10 @@ struct ChunkOptions {
     /// core cap are derived from it; 6 GiB by default, a fixed plan that fits a
     /// 16 GB machine with headroom.
     std::int64_t memory_limit = std::int64_t{6} * 1024 * 1024 * 1024;
-    /// Molecules in a chunk core (T); 0 = derived from `memory_limit`
-    /// (`chunk_core_cap()`). An explicit `--chunk-size` overrides the derived
-    /// core cap, but never the memory limit's cap on core + halo.
+    /// Molecules in a chunk core, the hard core cap; 0 = derived from
+    /// `memory_limit` (`chunk_core_cap()`). An explicit `--chunk-size`
+    /// overrides the derived core cap, but never the memory limit's cap on
+    /// core + halo.
     std::int64_t molecules = 0;
     /// The soft target size of a chunk core as a fraction of the core cap
     /// (`--chunk-target`, `[chunks] target`): the plan aims below the cap so
@@ -209,12 +210,13 @@ int default_param_value(const std::string& param, int min_molecules_per_cell,
 void fill_and_check_molecule_input_options(MoleculeInputOptions& opts);
 void fill_and_check_prior_input_options(PriorInputOptions& opts, int min_molecules_per_cell);
 
-/// Fill plotting defaults
 /// `--ncv-method` / `[plotting] ncv_method`: "fast", "full" or "no". Throws
 /// std::runtime_error otherwise; the Julia NCV methods "ri", "dense" and
 /// "sparse" get their own message.
 void check_ncv_method(const std::string& method);
 
+/// Fill plotting defaults and check the plotting options (check_ncv_method
+/// among them).
 void fill_and_check_plotting_options(PlottingOptions& opts, int min_molecules_per_cell,
                                      int n_genes = -1);
 
