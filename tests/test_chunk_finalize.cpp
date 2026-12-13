@@ -541,6 +541,21 @@ TEST(ChunkCli, TheCountMatrixIsTheLastOutputOfAChunkedPiece) {
     EXPECT_FALSE(fs::exists(o / "segmentation_counts.loom"));
 }
 
+TEST(ChunkCli, AnErrorInAChunkedRunPrintsTheResumeHint) {
+    // MAIN-7: only the interruption printed the note that the finished chunks are kept; a failed
+    // or out-of-memory chunked run ended without a word about --resume.
+    TempDir tmp("chunk_error_hint");
+    const std::string f = write_field(tmp, "field.csv", 18);
+    const std::string out = tmp.file("out");
+    const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color "
+                                "--n-clusters 2 --chunk-size 8000 -o '" + out + "'",
+                           "BAYSOR_TEST_FAIL_AT=molecule_table");
+    EXPECT_EQ(r.exit_code, 1) << r.out << r.err;
+    const std::string log = r.out + r.err;
+    EXPECT_NE(log.find("Error during"), std::string::npos) << log;
+    EXPECT_NE(log.find("--resume"), std::string::npos) << log;
+}
+
 /// Two tissue pieces whose prior cells differ in size (12 and 24 µm apart), `prior` = the cell.
 std::string write_two_prior_blobs(const TempDir& tmp, const std::string& name) {
     std::mt19937 rng(9);

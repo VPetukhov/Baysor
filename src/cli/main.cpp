@@ -3332,7 +3332,9 @@ static int run_command(
     auto log_hint = [&]() {
         checkpoints.sync();
         const std::string hint = checkpoints.resume_hint();
+        const std::string note = run_control::exit_note();  // a chunked run keeps no checkpoint
         if (!hint.empty()) spdlog::error("{}", hint);
+        else if (!note.empty() && !g_split_resume_hint_logged) spdlog::error("{}", note);
     };
     try {
         return cmd_run(coordinates, opts, args, out_paths, cli_cmd, checkpoints, n_threads);
