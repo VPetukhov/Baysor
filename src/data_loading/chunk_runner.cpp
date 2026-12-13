@@ -1391,45 +1391,50 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
                                    std::to_string(meta.chunks.size()));
 
             if (options.resume) {
+                // A finished .seg is kept when it is this chunk's and was
+                // written with this run's parameters. A file that is not this
+                // chunk's (a stale or foreign file) is segmented again with a
+                // warning; a fingerprint mismatch is the one error, because
+                // segmenting on other fits is not what the user asked for.
+                std::optional<ChunkSegMeta> seg;
                 std::error_code ec;
                 if (fs::is_regular_file(chunk_seg_path(dir, chunk.id), ec)) {
                     try {
-                        const ChunkSegMeta seg =
-                            read_chunk_seg_meta(chunk_seg_path(dir, chunk.id));
-                        if (seg.chunk_id != chunk.id ||
-                            seg.n_rows != chunk.core_rows + chunk.halo_rows) {
-                            throw std::runtime_error("the file belongs to another chunk");
-                        }
-                        if (seg.fingerprint != fingerprint) {
-                            throw std::runtime_error(
-                                "chunk runner: '" + chunk_seg_path(dir, chunk.id) +
-                                "' was written with other parameters or another store; run "
-                                "without --resume to segment the chunks again");
-                        }
-                        ChunkSegResult skipped;
-                        skipped.chunk_id = chunk.id;
-                        skipped.component = chunk.component;
-                        skipped.local_id = chunk.local_id;
-                        skipped.rows = seg.n_rows;
-                        skipped.core_rows = seg.n_core;
-                        skipped.n_cells = seg.n_cells;
-                        skipped.n_expected = seg.n_expected;
-                        skipped.skipped = true;
-                        skipped.seg_bytes = seg.file_bytes;
-                        skipped.fingerprint = fingerprint;
-                        spdlog::info("Chunk {}/{}: finished by an earlier run ({} cells), kept.",
-                                     chunk.id, meta.chunks.size(), seg.n_cells);
-                        results.push_back(skipped);
-                        continue;
+                        seg = read_chunk_seg_meta(chunk_seg_path(dir, chunk.id));
                     } catch (const std::exception& e) {
-                        if (std::string(e.what()).find("run without --resume") !=
-                            std::string::npos) {
-                            throw;
-                        }
                         spdlog::warn("Chunk {}/{}: the finished file cannot be kept ({}); "
                                      "segmenting the chunk again.",
                                      chunk.id, meta.chunks.size(), e.what());
                     }
+                }
+                if (seg && (seg->chunk_id != chunk.id ||
+                            seg->n_rows != chunk.core_rows + chunk.halo_rows)) {
+                    spdlog::warn("Chunk {}/{}: the finished file belongs to another chunk; "
+                                 "segmenting the chunk again.", chunk.id, meta.chunks.size());
+                    seg.reset();
+                }
+                if (seg) {
+                    if (seg->fingerprint != fingerprint) {
+                        throw std::runtime_error(
+                            "chunk runner: '" + chunk_seg_path(dir, chunk.id) +
+                            "' was written with other parameters or another store; run "
+                            "without --resume to segment the chunks again");
+                    }
+                    ChunkSegResult skipped;
+                    skipped.chunk_id = chunk.id;
+                    skipped.component = chunk.component;
+                    skipped.local_id = chunk.local_id;
+                    skipped.rows = seg->n_rows;
+                    skipped.core_rows = seg->n_core;
+                    skipped.n_cells = seg->n_cells;
+                    skipped.n_expected = seg->n_expected;
+                    skipped.skipped = true;
+                    skipped.seg_bytes = seg->file_bytes;
+                    skipped.fingerprint = fingerprint;
+                    spdlog::info("Chunk {}/{}: finished by an earlier run ({} cells), kept.",
+                                 chunk.id, meta.chunks.size(), seg->n_cells);
+                    results.push_back(skipped);
+                    continue;
                 }
             }
 
