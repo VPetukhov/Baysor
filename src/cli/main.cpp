@@ -406,6 +406,9 @@ struct ChunkPreparation {
     ChunkTableResult table_info;
     bool has_tables = false;
     bool needed = false;
+    /// Set instead of `needed` when a piece is above the cap but the chunk line cannot
+    /// serve the run (an image or boundary prior): why, for the fall-back to the monolith.
+    std::string monolith_reason;
 };
 
 /// Plan the chunks of the pieces above the budget. For a store (`need_tables`)
@@ -451,13 +454,12 @@ static ChunkPreparation prepare_chunks(
     }
     std::vector<int> above = components_above_budget(tissue.plan_grid, plan_budget);
     if (above.empty()) return out;
-    out.needed = true;
     if (opts.prior.type == PriorInputType::Image || opts.prior.type == PriorInputType::Boundary) {
-        throw std::runtime_error(
-            "chunked pieces need a column prior or none: the image and boundary priors are "
-            "loaded with the molecules, after the chunk store. Pass --no-chunks to segment the "
-            "whole dataset in one run, or use a column prior.");
+        out.monolith_reason = "an image or boundary prior is loaded with the molecules, after "
+                              "the chunk store, so a chunked piece cannot have one";
+        return out;
     }
+    out.needed = true;
     const bool halo_from_scale = opts.chunks.halo <= 0;
     double scale = chunk_scale_from_options(opts);
     const bool prior_column = opts.prior.type == PriorInputType::Column &&
@@ -2944,6 +2946,29 @@ static int run_chunked_run(
     return rc;
 }
 
+/// A run that would be chunked but that the chunk line cannot serve (`reason`) segments each
+/// piece in one run, as in `cpp-0.9.0`: warn with the predicted peak of that run and stop only
+/// when the peak is above the memory the machine has available (false, error logged).
+static bool fall_back_to_the_monolith(const TissueComponents& tissue, const std::string& reason) {
+    const double peak = tissue.det.components.size() >= 2 && !tissue.peaks.per_component.empty()
+        ? *std::max_element(tissue.peaks.per_component.begin(), tissue.peaks.per_component.end())
+        : tissue.peaks.whole;
+    const MemoryBudget budget = query_memory_budget();
+    const std::string which = tissue.det.components.size() >= 2 ? "the largest piece" : "the dataset";
+    if (budget.known && peak > budget.available_bytes) {
+        spdlog::error(
+            "The run needs chunks, but {}. Segmenting {} in one run is predicted to peak at {}, "
+            "above the available memory ({}). Use a column prior and --cluster-method mrf or "
+            "none to keep the chunks, or run on a crop (--crop auto) or a machine with more "
+            "memory.", reason, which, format_bytes(peak), format_bytes(budget.available_bytes));
+        return false;
+    }
+    spdlog::warn(
+        "The run would be chunked, but {}. It falls back to segmenting {} in one run, predicted "
+        "to peak at {} (--memory-limit does not bind it).", reason, which, format_bytes(peak));
+    return true;
+}
+
 int cmd_run(
     const std::string& coordinates,
     RunOptions& opts,
@@ -2988,17 +3013,20 @@ int cmd_run(
         chunk_work = prepare_chunks(*components, coordinates, opts, n_threads,
                                      /*need_tables=*/true, opts.plotting.ncv_method, args.plot);
     }
+    if (chunk_work && chunk_work->needed && !opts.chunks.run_monolith &&
+        opts.segmentation.cluster_method != ClusterMethod::None &&
+        opts.segmentation.cluster_method != ClusterMethod::Mrf) {
+        chunk_work->needed = false;
+        chunk_work->monolith_reason = fmt::format(
+            "{} clustering is not supported for a tissue piece that is cut into chunks (the "
+            "shared molecule clusters of a chunked piece are fitted with the MRF method)",
+            cluster_method_to_string(opts.segmentation.cluster_method));
+    }
+    if (chunk_work && !chunk_work->monolith_reason.empty() &&
+        !fall_back_to_the_monolith(*components, chunk_work->monolith_reason)) {
+        return 1;
+    }
     if (chunk_work && chunk_work->needed) {
-        if (!opts.chunks.run_monolith &&
-            opts.segmentation.cluster_method != ClusterMethod::None &&
-            opts.segmentation.cluster_method != ClusterMethod::Mrf) {
-            spdlog::error(
-                "{} clustering is not supported for a tissue piece that is cut into chunks: the "
-                "shared molecule clusters of a chunked piece are fitted with the MRF method. Use "
-                "--cluster-method mrf or none, or --no-chunks to cluster the whole dataset in "
-                "one run.", cluster_method_to_string(opts.segmentation.cluster_method));
-            return 1;
-        }
         if (!opts.chunks.run_monolith) {
             return run_chunked_run(coordinates, opts, args, out_paths, cli_cmd, checkpoints,
                                    n_threads, stain_specs, *components, *chunk_work);

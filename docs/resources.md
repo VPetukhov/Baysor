@@ -704,8 +704,10 @@ in the cap and every chunk keeps at least 40 % of its target (the
   piece's molecules are accumulated in a streaming pass, and the median half
   distance to the nearest centroid (the same rule as the prior scale estimate)
   gives the scale. Image and boundary priors are loaded together with the
-  molecules after the store, so a chunked run with them stops with a clear
-  message; `--no-chunks` segments such a piece in one run.
+  molecules after the store, so the chunk line cannot run them: a run that
+  would be chunked falls back to segmenting each piece in one run, with a
+  warning that states the predicted peak memory, and stops only when that
+  peak is above the memory the machine has available.
 - **Store.** The gene and prior tables of a chunked piece come from one pass
   over the input, the same scan that collects the prior centroids, the prior
   counts and the prior-cell geometry; a second pass runs only when
@@ -906,8 +908,10 @@ in the cap and every chunk keeps at least 40 % of its target (the
   A single-chunk piece reproduces the monolith's colours bit for bit; in a cut
   piece a neighbourhood that crosses a seam sees only the chunk's halo, which
   is the remaining approximation. Louvain and Leiden clustering are not fitted
-  for a chunked piece: the run refuses them and asks for `mrf`, `none` or
-  `--no-chunks`.
+  for a chunked piece: a run that would be chunked falls back to segmenting
+  each piece in one run, with a warning that states the predicted peak memory,
+  and stops only when that peak is above the memory the machine has available.
+  Use `--cluster-method mrf` or `none` to keep the chunks.
 - **HTML reports.** With `-p`/`--plot`, each chunk writes a report summary next
   to its segmentation (a deterministic sample of its core molecules, exact
   counters and its convergence trace), and the report stage merges the

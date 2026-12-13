@@ -4,6 +4,17 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ## [Unreleased]
 
+### A run the chunk line cannot serve falls back to the monolith
+
+A default run is chunked when a tissue piece is above the chunk cap (about 16 M
+molecules at the default 6 GiB `--memory-limit`). A run with
+`--cluster-method louvain|leiden` or an image or boundary prior stopped with an
+error there, although the same command line worked in `cpp-0.9.0` on a machine
+with enough memory. It now segments each piece in one run and logs a warning with
+the predicted peak memory of that run; it stops only when the prediction exceeds
+the memory the machine has available. `--cluster-method mrf|none` and a column
+prior keep the chunks.
+
 ### Chunks of a large tissue piece: the fit graphs as the image they are read as
 
 - **The two EM fits' graph caches now store the compact image the E-step and

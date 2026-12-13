@@ -570,4 +570,20 @@ TEST(ChunkCli, EveryChunkedPieceHasItsOwnScaleFromItsPriorCells) {
               std::string::npos) << log;
 }
 
+TEST(ChunkCli, ARunTheChunkLineCannotServeFallsBackToTheMonolith) {
+    // E-32 (b): a run that would be chunked but asks for Leiden clustering (or has an image or
+    // boundary prior) stopped with an error; it now segments in one run and says so.
+    TempDir tmp("chunk_monolith_fallback");
+    const std::string f = write_field(tmp, "field.csv", 22);
+    const std::string out = tmp.file("out");
+    const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 6 -t 1 --skip-ncv-color "
+                                "--chunks-force --cluster-method leiden -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const std::string log = r.out + r.err;
+    EXPECT_NE(log.find("It falls back to segmenting"), std::string::npos) << log;
+    EXPECT_NE(log.find("predicted to peak at"), std::string::npos) << log;
+    EXPECT_TRUE(fs::exists(fs::path(out) / "segmentation.csv"));
+    EXPECT_FALSE(fs::exists(fs::path(out) / "chunks"));
+}
+
 }  // namespace
