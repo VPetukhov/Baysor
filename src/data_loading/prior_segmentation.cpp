@@ -236,13 +236,9 @@ PriorInputOptions parse_prior_input_spec(const std::string& prior_seg_arg) {
         opts.column_name = prior_seg_arg.substr(1);
         return opts;
     }
-    std::string ext = file_extension(prior_seg_arg);
     opts.path = prior_seg_arg;
-    if (ext == "csv" || ext == "parquet" || ext == "pq") {
-        opts.type = PriorInputType::Boundary;
-    } else {
-        opts.type = PriorInputType::Image;
-    }
+    // Boundary tables come in the molecule tables' formats (.csv.gz, .tsv, .zst, ...).
+    opts.type = is_table_path(prior_seg_arg) ? PriorInputType::Boundary : PriorInputType::Image;
     return opts;
 }
 

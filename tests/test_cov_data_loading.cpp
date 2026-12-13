@@ -468,11 +468,14 @@ TEST(Cov1Data_LoadParquet, MissingRequiredColumn) {
 // ============================================================================
 
 TEST(Cov1Data_Prior, SpecParsingEdgeCases) {
-    // Boundary detection covers .csv/.parquet/.pq; everything else is an image.
+    // Boundary detection covers the molecule-table formats (LOAD-8: .csv.gz,
+    // .tsv and .zst were taken for TIFF masks); everything else is an image.
     EXPECT_EQ(baysor::parse_prior_input_spec("/x/mask.tiff").type,
               baysor::PriorInputType::Image);
-    EXPECT_EQ(baysor::parse_prior_input_spec("/x/boundaries.pq").type,
-              baysor::PriorInputType::Boundary);
+    for (const char* table : {"/x/boundaries.pq", "/x/b.parquet", "/x/b.csv", "/x/b.CSV.GZ", "/x/b.tsv",
+                              "/x/b.tsv.gz", "/x/b.csv.zst"}) {
+        EXPECT_EQ(baysor::parse_prior_input_spec(table).type, baysor::PriorInputType::Boundary) << table;
+    }
     EXPECT_EQ(baysor::parse_prior_input_spec(":col").column_name, "col");
     EXPECT_EQ(baysor::parse_prior_input_spec("").type, baysor::PriorInputType::None);
 }
@@ -1532,6 +1535,26 @@ TEST(DatasetSummaryZ, ConstantZIs2DLikeTheLoader) {
     m.min_molecules_per_gene = 2;
     EXPECT_FALSE(baysor::summarize_dataset(varied, m).has_z);
     EXPECT_TRUE(baysor::load_molecules(varied, m).z.empty());
+}
+
+
+// LOAD-8: a compressed or tab-separated boundary table is read as a table
+// ("Cannot open TIFF mask file: bounds.csv.gz" before).
+TEST(Cov1Data_Prior, CompressedAndTabSeparatedBoundaryTables) {
+    TempDir dir("boundary_gz");
+    const std::string csv = baysor_test::read_text_file(write_boundary_csv(dir, "b.csv", "label_id", false));
+    write_gzip(dir.path / "b.csv.gz", csv);
+    std::string tsv = csv;
+    std::replace(tsv.begin(), tsv.end(), ',', '\t');
+    dir.write("b.tsv", tsv);
+    for (const std::string name : {"b.csv.gz", "b.tsv"}) {
+        auto data = make_molecules({1, 1.5, 2, 6, 6.5, 7}, {1, 1.5, 2, 1, 1.5, 2});
+        auto prior = baysor::parse_prior_input_spec(dir.file(name));
+        ASSERT_EQ(prior.type, baysor::PriorInputType::Boundary) << name;
+        prior.min_molecules_per_segment = 1;
+        baysor::load_prior_segmentation(data, prior, 1);
+        EXPECT_EQ(data.prior_segmentation, (std::vector<int>{1, 1, 1, 2, 2, 2})) << name;
+    }
 }
 
 }  // namespace

@@ -79,7 +79,9 @@ baysor run -m 30 --prior-segmentation-confidence 0.5 \
   -o out molecules.csv cell_boundaries.parquet
 ```
 
-Use a long-format table with one row per polygon vertex:
+A boundary table may be in any format of a molecule table (CSV or TSV, plain,
+`.gz` or `.zst`, or Parquet); any other file is read as a TIFF mask. Use a
+long-format table with one row per polygon vertex:
 
 | Column | Type | Meaning |
 | --- | --- | --- |

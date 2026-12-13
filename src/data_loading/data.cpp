@@ -947,6 +947,15 @@ void filter_genes_by_count(MoleculeData& data, int min_molecules_per_gene) {
     }
 }
 
+bool is_table_path(const std::string& path) {
+    try {
+        input_format(path);
+        return true;
+    } catch (const std::runtime_error&) {
+        return false;
+    }
+}
+
 // ============================================================================
 // Read a single string column (for prior segmentation column references)
 // ============================================================================

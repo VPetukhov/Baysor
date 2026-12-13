@@ -81,6 +81,10 @@ void encode_genes(MoleculeData& data, const std::vector<std::string>& gene_strin
 /// above 1) and their molecules.
 void filter_genes_by_count(MoleculeData& data, int min_molecules_per_gene);
 
+/// True for a path the table readers accept: CSV or TSV (plain, .gz or .zst)
+/// and Parquet (.parquet, .pq).
+bool is_table_path(const std::string& path);
+
 /// Read a string column from a CSV or Parquet file by name.
 /// Used for loading prior segmentation from a column in the molecule file.
 std::vector<std::string> read_string_column(const std::string& path, const std::string& col_name);
