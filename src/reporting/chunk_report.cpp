@@ -193,19 +193,9 @@ void write_summary(const std::string& path, const ChunkReportSummary& s) {
     write_header(out, kSummaryFile);
     put(out, s.chunk_id);
     put(out, s.component);
-    put(out, s.local_id);
     put<std::int32_t>(out, s.flags);
-    put(out, s.n_genes);
     put<std::int32_t>(out, s.is_3d ? 1 : 0);
-    put(out, s.n_rows);
     put(out, s.n_core);
-    put(out, s.x_min);
-    put(out, s.x_max);
-    put(out, s.y_min);
-    put(out, s.y_max);
-    put(out, s.sample_stride);
-    put<std::int32_t>(out, static_cast<std::int32_t>(s.gene_counts.size()));
-    for (std::int64_t v : s.gene_counts) put(out, v);
     put<std::int32_t>(out, static_cast<std::int32_t>(s.molecules.size()));
     for (const auto& m : s.molecules) {
         put(out, m.x);
@@ -222,14 +212,6 @@ void write_summary(const std::string& path, const ChunkReportSummary& s) {
     }
     put<std::int32_t>(out, static_cast<std::int32_t>(s.distances.size()));
     for (double v : s.distances) put(out, v);
-    put(out, s.confidence_sum);
-    put(out, s.n_min_noise);
-    put(out, s.n_noise);
-    put<std::int32_t>(out, static_cast<std::int32_t>(s.prior_totals.size()));
-    for (const auto& [label, count] : s.prior_totals) {
-        put<std::int32_t>(out, label);
-        put(out, count);
-    }
     write_trace(out, s.trace);
     out.flush();
     if (!out) throw std::runtime_error("chunk report: cannot write '" + tmp + "'");
@@ -742,21 +724,9 @@ ChunkReportSummary read_chunk_report_summary(const std::string& path) {
     ChunkReportSummary s;
     s.chunk_id = get<std::int32_t>(in);
     s.component = get<std::int32_t>(in);
-    s.local_id = get<std::int32_t>(in);
     s.flags = get<std::int32_t>(in);
-    s.n_genes = get<std::int32_t>(in);
     s.is_3d = get<std::int32_t>(in) != 0;
-    s.n_rows = get<std::int64_t>(in);
     s.n_core = get<std::int64_t>(in);
-    s.x_min = get<double>(in);
-    s.x_max = get<double>(in);
-    s.y_min = get<double>(in);
-    s.y_max = get<double>(in);
-    s.sample_stride = get<std::int64_t>(in);
-    const std::int32_t n_genes = get<std::int32_t>(in);
-    if (n_genes < 0 || n_genes > (1 << 26)) throw std::runtime_error("chunk report: a gene table is invalid");
-    s.gene_counts.resize(static_cast<std::size_t>(n_genes));
-    for (auto& v : s.gene_counts) v = get<std::int64_t>(in);
     const std::int32_t n_molecules = get<std::int32_t>(in);
     if (n_molecules < 0 || n_molecules > (1 << 28)) throw std::runtime_error("chunk report: a sample is invalid");
     s.molecules.resize(static_cast<std::size_t>(n_molecules));
@@ -777,15 +747,6 @@ ChunkReportSummary read_chunk_report_summary(const std::string& path) {
     if (n_distances < 0 || n_distances > (1 << 28)) throw std::runtime_error("chunk report: distances are invalid");
     s.distances.resize(static_cast<std::size_t>(n_distances));
     for (double& v : s.distances) v = get<double>(in);
-    s.confidence_sum = get<double>(in);
-    s.n_min_noise = get<std::int64_t>(in);
-    s.n_noise = get<std::int64_t>(in);
-    const std::int32_t n_prior = get<std::int32_t>(in);
-    if (n_prior < 0 || n_prior > (1 << 26)) throw std::runtime_error("chunk report: prior totals are invalid");
-    for (std::int32_t i = 0; i < n_prior; ++i) {
-        const std::int32_t label = get<std::int32_t>(in);
-        s.prior_totals[label] = get<long long>(in);
-    }
     s.trace = read_trace(in);
     s.has_trace = (s.flags & kHasTrace) != 0;
     return s;
@@ -837,13 +798,7 @@ void write_chunk_report_summary_from_files(const std::string& dir, const ChunkSt
     ChunkReportSummary s;
     s.chunk_id = chunk.id;
     s.component = chunk.component;
-    s.local_id = chunk.local_id;
-    s.n_genes = static_cast<std::int32_t>(component.gene_names.size());
     s.is_3d = component.is_3d;
-    s.sample_stride = stride;
-    s.gene_counts.assign(static_cast<std::size_t>(s.n_genes), 0);
-    s.x_min = s.y_min = std::numeric_limits<double>::infinity();
-    s.x_max = s.y_max = -std::numeric_limits<double>::infinity();
 
     const std::int64_t n_rows = chunk.core_rows + chunk.halo_rows;
     const std::vector<std::int32_t> fin =
@@ -858,17 +813,7 @@ void write_chunk_report_summary_from_files(const std::string& dir, const ChunkSt
         const ChunkStoreRow& row = rows.row();
         const ChunkSegMolecule& mol = seg.row();
         if (row.core) {
-            const int gene = row.gene;
-            if (gene >= 1 && gene <= s.n_genes) s.gene_counts[static_cast<std::size_t>(gene - 1)]++;
-            s.x_min = std::min(s.x_min, row.x);
-            s.x_max = std::max(s.x_max, row.x);
-            s.y_min = std::min(s.y_min, row.y);
-            s.y_max = std::max(s.y_max, row.y);
-            s.n_core++;
-            s.confidence_sum += mol.confidence;
-            s.n_min_noise += mol.confidence < 0.01;
-            if (i < static_cast<std::int64_t>(fin.size()) && fin[static_cast<std::size_t>(i)] == 0) ++s.n_noise;
-            if (row.prior > 0) s.prior_totals[row.prior]++;
+            ++s.n_core;
             if (report_sample_keeps(core_index, row.input_row, stride, extra_rows)) {
                 ChunkReportMolecule m;
                 m.x = row.x;
@@ -893,10 +838,6 @@ void write_chunk_report_summary_from_files(const std::string& dir, const ChunkSt
         ++i;
     }
     if (i != n_rows) throw std::runtime_error("chunk report: a chunk store is truncated");
-    s.n_rows = n_rows;
-    if (!std::isfinite(s.x_min)) {
-        s.x_min = s.x_max = s.y_min = s.y_max = 0.0;
-    }
     if (read_chunk_convergence(chunk_convergence_path(dir, chunk.id), &s.trace)) {
         s.has_trace = true;
     }
@@ -1133,7 +1074,6 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     for (auto& s : summaries) {
         std::vector<ChunkReportMolecule>().swap(s.molecules);
         std::vector<double>().swap(s.distances);
-        std::vector<std::int64_t>().swap(s.gene_counts);
     }
 
     // Cells: every piece's exact finalisation records (`final-<id>.cells`),
@@ -1271,7 +1211,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
         for (const auto* t : traces) {
             n_steps = std::max(n_steps, static_cast<int>(t->n_components.size()));
             for (const auto& step : t->n_components) {
-                for (const auto& [thr, count] : step) { (void)count; thresholds.insert(thr); }
+                for (const auto& [thr, unused] : step) thresholds.insert(thr);
             }
         }
         combined_trace.resize(static_cast<std::size_t>(n_steps));
@@ -1483,7 +1423,6 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     ri.min_molecules_per_cell = inputs.min_molecules_per_cell;
     ri.qc_flags = &qc;
     ri.stains = inputs.stains;
-    ri.settings = inputs.settings;
     ri.molecule_weight = weight;
     ri.total_molecules = total_core;
     ri.prefer_polygons = weight != 1.0;

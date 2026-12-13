@@ -51,7 +51,6 @@ struct ChunkFinalizeOptions {
     /// `--resume`: keep the fragments and the stitch of an earlier run whose
     /// fingerprint matches.
     bool resume = false;
-    bool verbose = true;
     bool log = true;
     /// Where the piece's output files go (the top-level files for a run of one
     /// piece, `components/<id>/` for a split run).
@@ -60,8 +59,6 @@ struct ChunkFinalizeOptions {
 
 struct ChunkFinalizeChunk {
     int chunk_id = 0;
-    std::int64_t rows = 0;
-    int local_cells = 0;
     int n_kept = 0;
     /// The first final cell this chunk keeps; its cells are `n_kept`
     /// consecutive ids from here.
@@ -73,18 +70,14 @@ struct ChunkFinalizeChunk {
     std::int64_t expected = 0;
     bool skipped = false;      ///< its fragments were kept (--resume)
     bool polygons_failed = false;  ///< its polygon stage failed (logged; the run ends with exit code 3)
-    double seconds = 0.0;
 };
 
 struct ChunkFinalizeResult {
     int component = 0;
-    int n_chunks = 0;
     int n_cells = 0;
     std::int64_t molecules = 0;        ///< core molecules of the piece
     std::int64_t noise_molecules = 0;
     std::int64_t far_molecules = 0;    ///< final cell not among the chunks that hold the molecule
-    bool direct = false;               ///< one chunk: written through the run's output stage
-    double seconds = 0.0;
     std::vector<ChunkFinalizeChunk> chunks;
     int n_optional_failures = 0;
     QcFlagSummary qc_summary;

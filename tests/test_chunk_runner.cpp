@@ -600,7 +600,6 @@ TEST(ChunkRunner, OneChunkPieceReportSummaryIsSampledWithTheRunsStride) {
         options.plot = true;
         options.report_sample_stride = stride;
         options.log = false;
-        options.verbose = false;
         options.paths = get_output_paths(dir.file("out_" + std::to_string(stride)),
                                          OutputStyle::Legacy, "");
         std::filesystem::create_directories(dir.file("out_" + std::to_string(stride)));
@@ -608,7 +607,6 @@ TEST(ChunkRunner, OneChunkPieceReportSummaryIsSampledWithTheRunsStride) {
         const ChunkReportSummary summary =
             read_chunk_report_summary(chunk_report_summary_path(fixture.store, 1));
         ASSERT_GT(summary.n_core, 0);
-        EXPECT_EQ(summary.sample_stride, stride);
         EXPECT_EQ(static_cast<std::int64_t>(summary.molecules.size()),
                   (summary.n_core + stride - 1) / stride) << stride;
         std::filesystem::remove(chunk_report_summary_path(fixture.store, 1));

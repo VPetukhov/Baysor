@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -39,7 +40,6 @@
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -378,8 +378,6 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
     const std::uint64_t fingerprint =
         final_fingerprint(stitch_fingerprint, seg_meta, chunk.id, options);
     out->chunk_id = chunk.id;
-    out->rows = seg_meta.n_rows;
-    out->local_cells = seg_meta.n_cells;
     const std::string marker = chunk_final_marker_path(dir, chunk.id);
     if (options.resume && fs::exists(marker)) {
         try {
@@ -1466,11 +1464,11 @@ ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
     stage.reset();
     result.molecules = molecules;
     result.noise_molecules = noise;
-    result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     if (options.log) {
         spdlog::info("Piece {}: {} cells, {} molecules ({} noise) written to '{}' ({:.1f} s).",
                      component, n_cells, format_count(molecules), format_count(noise),
-                     options.paths.segmented_df, result.seconds);
+                     options.paths.segmented_df,
+                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     }
     return result;
 }

@@ -54,26 +54,18 @@ struct ChunkReportTrace {
     BmmStabilityStats stability;
 };
 
-/// A chunk's report summary, written during its finalisation.
+/// A chunk's report summary, written during its finalisation: the run's sample
+/// of the chunk's core molecules, the distances the noise chart needs and the
+/// convergence trace.
 struct ChunkReportSummary {
     std::int32_t chunk_id = 0;
     std::int32_t component = 0;
-    std::int32_t local_id = 0;
     std::int32_t flags = 0;
-    std::int32_t n_genes = 0;
     bool is_3d = false;
-    std::int64_t n_rows = 0;
     std::int64_t n_core = 0;
-    double x_min = 0, x_max = 0, y_min = 0, y_max = 0;
-    std::int64_t sample_stride = 1;
 
-    std::vector<std::int64_t> gene_counts;  ///< all core rows
-    std::vector<ChunkReportMolecule> molecules;  ///< sample (all for one chunk)
+    std::vector<ChunkReportMolecule> molecules;  ///< the sample
     std::vector<double> distances;  ///< sampled k-th neighbour distances
-    double confidence_sum = 0;
-    std::int64_t n_min_noise = 0;
-    std::int64_t n_noise = 0;
-    std::map<int, long long> prior_totals;
 
     ChunkReportTrace trace;
     bool has_trace = false;
@@ -203,10 +195,8 @@ struct ChunkedReportInputs {
     std::int64_t memory_limit = 0;
     /// The run's true process peak (the report states it; 0 = unknown).
     std::int64_t peak_rss_bytes = 0;
-    std::int64_t sample_stride = 1;
     PolygonStyle polygon_style = PolygonStyle::Legacy;
     std::vector<std::string> notes;
-    ReportSettings settings;
 };
 
 struct ChunkedReportOutputs {

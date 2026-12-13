@@ -2705,7 +2705,6 @@ static int run_chunked_run(
             ri.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
             ri.confidence_nn_id = opts.molecules.confidence_nn_id;
             ri.memory_limit = opts.chunks.memory_limit;
-            ri.sample_stride = report_sample_stride;
             ri.peak_rss_bytes = run_peak_rss_bytes();
             ri.notes = chunk_work.plan.notes;
             ri.polygon_style = parse_polygon_style(opts.plotting.polygon_style);
