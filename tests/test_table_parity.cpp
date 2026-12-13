@@ -89,8 +89,8 @@ std::string as_text(const TextTable& t, char sep) {
 
 /// Parquet with typed columns: x and y double (text when a value is not a
 /// number), cell_id int64, transcript_id uint64, confidence double, and the
-/// gene and cluster as text.
-void write_parquet(const std::string& path, const TextTable& t) {
+/// gene and cluster as text; with `all_text` every column but x and y is text.
+void write_parquet(const std::string& path, const TextTable& t, bool all_text) {
     std::vector<std::shared_ptr<arrow::Field>> fields;
     std::vector<std::shared_ptr<arrow::Array>> arrays;
     auto finish = [&](const std::string& name, arrow::ArrayBuilder& b) {
@@ -103,7 +103,11 @@ void write_parquet(const std::string& path, const TextTable& t) {
         const std::string& name = t.header[c];
         bool numbers = true;
         for (const auto& r : t.rows) numbers = numbers && r[c].find_first_of("abcdefghijklmnopqrstuvwxyzACDEGHILMOPRST") == std::string::npos;
-        if (name == "cell_id") {
+        if (all_text && name != "x" && name != "y") {
+            arrow::StringBuilder b;
+            for (const auto& r : t.rows) ASSERT_TRUE(b.Append(r[c]).ok());
+            finish(name, b);
+        } else if (name == "cell_id") {
             arrow::Int64Builder b;
             for (const auto& r : t.rows) ASSERT_TRUE(b.Append(static_cast<std::int64_t>(std::stoull(r[c]))).ok());
             finish(name, b);
@@ -128,10 +132,11 @@ void write_parquet(const std::string& path, const TextTable& t) {
 }
 
 /// The table in `format` (csv, tsv, csv.gz, parquet) under `dir`.
-std::string write_table(const TempDir& dir, const TextTable& t, const std::string& format) {
+std::string write_table(const TempDir& dir, const TextTable& t, const std::string& format,
+                        bool all_text = false) {
     const std::string path = dir.file("m." + format);
     if (format == "parquet") {
-        write_parquet(path, t);
+        write_parquet(path, t, all_text);
     } else if (format == "csv.gz") {
         const std::string text = as_text(t, ',');
         gzFile f = gzopen(path.c_str(), "wb");
@@ -276,6 +281,23 @@ TEST_P(TableParity, SameMoleculesLabelsAndIds) {
     // The text column is ignored by both (#189); the numeric one is kept.
     EXPECT_TRUE(mono.cluster.empty());
     EXPECT_EQ(mono.confidence.size(), t.rows.size());
+}
+
+// LOAD-2 (= STORE-3): a text `confidence` (and `cluster`) column is ignored
+// by the chunked run as by the loader (the chunked run stopped with "not a
+// number"), and a text-typed Parquet `transcript_id` that holds numbers is
+// used by both (the chunked run dropped it).
+TEST_P(TableParity, TextOptionalColumnsFollowTheLoader) {
+    TempDir dir("parity_text");
+    TextTable t = synthetic(6000);
+    for (std::size_t i = 0; i < t.rows.size(); ++i) t.rows[i][5] = i % 2 ? "high" : "0.5";
+    const std::string path = write_table(dir, t, GetParam(), /*all_text=*/true);
+    MoleculeInputOptions mol;
+    mol.min_molecules_per_gene = 2;
+    const MoleculeData mono = expect_parity(dir, path, mol, column_prior("cell_id", "0"));
+    EXPECT_TRUE(mono.confidence.empty());
+    EXPECT_TRUE(mono.cluster.empty());
+    EXPECT_EQ(mono.source_transcript_id.size(), t.rows.size());
 }
 
 INSTANTIATE_TEST_SUITE_P(Formats, TableParity, ::testing::Values("csv", "tsv", "csv.gz", "parquet"),
