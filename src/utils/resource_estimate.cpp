@@ -233,13 +233,23 @@ std::string format_estimate_summary(const ResourceEstimate& e) {
     return os.str();
 }
 
-std::string format_estimate_verdict(double peak_rss_bytes, double chunk_peak_bytes) {
+std::string format_estimate_verdict(double peak_rss_bytes, double chunk_peak_bytes,
+                                    double limit_bytes) {
     const MemoryBudget budget = query_memory_budget();
-    if (!budget.known) return "";
     const bool chunked = chunk_peak_bytes >= 0.0;
     const double peak = chunked ? chunk_peak_bytes : peak_rss_bytes;
     const std::string label = chunked ? "Chunk verdict        " : "Verdict              ";
     std::ostringstream os;
+    // A piece below the chunk cap runs in one piece; the limit binds it as much as the machine.
+    if (!chunked && limit_bytes > 0 && peak > limit_bytes &&
+        (!budget.known || limit_bytes <= budget.available_bytes)) {
+        os << label << "does not fit the memory limit: the predicted peak " << format_bytes(peak)
+           << " is above --memory-limit " << format_bytes(limit_bytes) << ".\n"
+           << "                     The piece is below the chunk cap and runs in one piece: pass "
+              "--chunk-size N or lower -m to cut it into chunks, or raise --memory-limit.\n";
+        return os.str();
+    }
+    if (!budget.known) return "";
     if (peak > budget.available_bytes) {
         if (chunked) {
             os << label << "does not fit: the largest chunk is predicted to peak at "

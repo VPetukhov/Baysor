@@ -223,8 +223,17 @@ static spdlog::level::level_enum resolve_log_level() {
 static void warn_if_estimate_exceeds_memory(
     const ResourceEstimate& estimate,
     const std::string& stage,
-    bool include_plot_advice
+    bool include_plot_advice,
+    double memory_limit_bytes = 0.0
 ) {
+    // A piece below the chunk cap runs in one piece, whatever --memory-limit says.
+    if (memory_limit_bytes > 0 && estimate.peak_rss_bytes > memory_limit_bytes) {
+        spdlog::warn(
+            "{}: this piece is below the chunk cap and runs in one piece, but its predicted peak "
+            "memory ({}) exceeds --memory-limit ({}). Pass --chunk-size N or lower -m to cut it "
+            "into chunks.", stage, format_bytes(estimate.peak_rss_bytes),
+            format_bytes(memory_limit_bytes));
+    }
     const MemoryBudget budget = query_memory_budget();
     if (!budget.known) return;
     if (estimate.peak_rss_bytes <= budget.available_bytes) return;
@@ -1250,7 +1259,9 @@ static int segment_dataset(
             data.n_molecules(), data.n_genes(), data.n_dims(),
             n_threads, opts.plotting.ncv_method, plot, opts.segmentation);
         spdlog::info("{}", format_estimate_summary(estimate));
-        warn_if_estimate_exceeds_memory(estimate, "Resource check", plot);
+        warn_if_estimate_exceeds_memory(
+            estimate, "Resource check", plot,
+            opts.chunks.enabled ? static_cast<double>(opts.chunks.memory_limit) : 0.0);
     }
 
     // The parameters are final from here on.
@@ -3219,12 +3230,14 @@ static int dry_run(
                 std::cout << format_estimate_verdict(estimate.peak_rss_bytes, chunk_peak);
             } else {
                 // The plan decided against chunking after all: the run's own
-                // verdict is the monolith's.
-                std::cout << format_estimate_verdict(estimate.peak_rss_bytes);
+                // verdict is the monolith's, against the limit as well.
+                std::cout << format_estimate_verdict(
+                    estimate.peak_rss_bytes, -1.0, static_cast<double>(opts.chunks.memory_limit));
             }
         } catch (const std::exception& e) {
             std::cerr << "warning: the chunk plan is not available: " << e.what() << "\n";
-            std::cout << format_estimate_verdict(estimate.peak_rss_bytes);
+            std::cout << format_estimate_verdict(
+                estimate.peak_rss_bytes, -1.0, static_cast<double>(opts.chunks.memory_limit));
         }
     }
     return 0;
