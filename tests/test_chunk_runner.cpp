@@ -18,6 +18,8 @@
 #include <vector>
 
 #include "baysor/data_loading/chunk_fits.h"
+#include "baysor/data_loading/chunk_outputs.h"
+#include "baysor/data_loading/chunk_stitch.h"
 #include "baysor/data_loading/chunk_runner.h"
 #include "baysor/data_loading/chunks.h"
 #include "baysor/data_loading/components.h"
@@ -31,6 +33,8 @@
 #include "baysor/processing/data_processing/triangulation.h"
 #include "baysor/processing/models/cell_stats.h"
 #include "baysor/processing/models/expected_counts.h"
+#include "baysor/reporting/chunk_report.h"
+#include "baysor/reporting/output.h"
 #include "baysor/reporting/color_utils.h"
 #include "baysor/processing/global_params.h"
 #include "baysor/utils/general.h"
@@ -575,4 +579,40 @@ TEST(ChunkRunner, ResumeRejectsResultsOfAnotherRun) {
     other.resume = false;
     segment_chunks(fixture.store, other);
     EXPECT_NE(read_file(chunk_seg_path(fixture.store, 1)), before);
+}
+
+// CHUNKOUT-4: the summary of a one-chunk piece in a chunked run is sampled with the run's
+// stride like the cut pieces' (it held every molecule, and the report weighted them as if it
+// were sampled).
+TEST(ChunkRunner, OneChunkPieceReportSummaryIsSampledWithTheRunsStride) {
+    PoolSizeGuard guard(1);
+    TempDir dir("chunk_runner_sample");
+    const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
+                                             /*halo_um=*/100.0, /*budget=*/1);
+    const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, mrf_fit_options());
+    write_chunk_fits_json(fixture.store, {fit});
+    segment_chunks(fixture.store, seg_options());
+    ChunkStitchOptions stitch;
+    stitch.verbose = false;
+    stitch_chunks(fixture.store, 1, stitch);
+
+    for (const std::int64_t stride : {std::int64_t{1}, std::int64_t{10}}) {
+        ChunkFinalizeOptions options;
+        options.plot = true;
+        options.report_sample_stride = stride;
+        options.log = false;
+        options.verbose = false;
+        options.paths = get_output_paths(dir.file("out_" + std::to_string(stride)),
+                                         OutputStyle::Legacy, "");
+        std::filesystem::create_directories(dir.file("out_" + std::to_string(stride)));
+        finalize_chunks(fixture.store, 1, options);
+        const ChunkReportSummary summary =
+            read_chunk_report_summary(chunk_report_summary_path(fixture.store, 1));
+        ASSERT_GT(summary.n_core, 0);
+        EXPECT_EQ(summary.sample_stride, stride);
+        EXPECT_EQ(static_cast<std::int64_t>(summary.molecules.size()),
+                  (summary.n_core + stride - 1) / stride) << stride;
+        std::filesystem::remove(chunk_report_summary_path(fixture.store, 1));
+        remove_chunk_final(fixture.store);
+    }
 }

@@ -415,10 +415,13 @@ bool finalize_direct(const std::string& dir, const ChunkStoreMeta& meta,
             // report streams it and never reads the summary's polygon block.
             write_chunk_outlines(chunk_outline_path(dir, chunk.id), stage.polygons);
             const std::vector<double> distances = chunk_phase1_distances(dir, chunk.id);
+            // Sampled like a cut piece's summary (the run's stride and the manifold's extra
+            // rows), so that the report's weights are the same for every piece.
             write_chunk_report_summary_direct(
                 chunk_report_summary_path(dir, chunk.id), chunk.id, chunk.component, chunk.local_id,
                 piece, data, seg, fin, stage.cell_stats, stage.cell_stat_col_names, stage.polygons,
-                stage.qc_summary, distances);
+                stage.qc_summary, distances, options.report_sample_stride,
+                options.report_extra_rows);
         } catch (const std::exception& e) {
             spdlog::warn("Piece {}: cannot write the chunk report summary: {}", chunk.component,
                          e.what());

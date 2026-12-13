@@ -1031,14 +1031,17 @@ void write_chunk_report_summary_direct(const std::string& path, int chunk_id, in
                                        const std::vector<std::string>& cell_stat_names,
                                        const PolygonCollection& polygons,
                                        const QcFlagSummary& qc_summary,
-                                       const std::vector<double>& distances) {
+                                       const std::vector<double>& distances,
+                                       std::int64_t sample_stride,
+                                       const std::vector<std::int64_t>* extra_rows) {
+    const std::int64_t stride = std::max<std::int64_t>(1, sample_stride);
     ChunkReportSummary s;
     s.chunk_id = chunk_id;
     s.component = component;
     s.local_id = local_id;
     s.n_genes = static_cast<std::int32_t>(component_meta.gene_names.size());
     s.is_3d = component_meta.is_3d;
-    s.sample_stride = 1;
+    s.sample_stride = stride;
     s.gene_counts.assign(static_cast<std::size_t>(s.n_genes), 0);
     s.x_min = s.y_min = std::numeric_limits<double>::infinity();
     s.x_max = s.y_max = -std::numeric_limits<double>::infinity();
@@ -1059,6 +1062,9 @@ void write_chunk_report_summary_direct(const std::string& path, int chunk_id, in
         if (iu < data.prior_segmentation.size() && data.prior_segmentation[iu] > 0) {
             s.prior_totals[data.prior_segmentation[iu]]++;
         }
+        // The sample of a cut piece: every stride-th core row and the manifold's rows.
+        const std::int64_t input_row = iu < data.input_row.size() ? data.input_row[iu] : i;
+        if (!report_sample_keeps(i, input_row, stride, extra_rows)) continue;
         ChunkReportMolecule m;
         m.x = data.x[iu];
         m.y = data.y[iu];
@@ -1070,7 +1076,7 @@ void write_chunk_report_summary_direct(const std::string& path, int chunk_id, in
         m.prior = iu < data.prior_segmentation.size() ? data.prior_segmentation[iu] : 0;
         m.cell = i < static_cast<std::int64_t>(fin.size()) ? fin[iu] : 0;
         m.ncv_rgb = ncv_rgb(mol.ncv_color);
-        m.input_row = iu < data.input_row.size() ? data.input_row[iu] : i;
+        m.input_row = input_row;
         s.molecules.push_back(m);
         if (i < static_cast<std::int64_t>(distances.size())) s.distances.push_back(distances[iu]);
     }
