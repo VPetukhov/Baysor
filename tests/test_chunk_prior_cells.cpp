@@ -115,7 +115,6 @@ Fixture make_fixture(const TempDir& dir, const CellTable& t) {
     f.det = detect_components(density, &fine, cparams);
     f.grid = chunk_grid_from_detection(density, fine, f.det);
     f.spec.components = f.det.map;
-    f.spec.chunked_components = {1};
     f.spec.plan_grid = &f.grid;
     f.tables = scan_chunk_tables(f.spec);
     f.cells = collect_chunk_prior_cells(f.tables.components,
@@ -131,7 +130,6 @@ ChunkParams cell_params(const ChunkGrid& grid) {
     // guarantee is about.
     params.target_molecules = 1000;
     params.row_budget = 0;
-    params.bin_um = grid.bin_um;
     params.halo_um = 40.0;
     params.chunk_every_component = true;
     params.prior_cells = true;
@@ -201,7 +199,6 @@ TEST(ChunkPriorCells, TheRescanGeometryMatchesAScanWithoutTheDroppedRows) {
         spec.need_prior_counts = true;
         spec.need_prior_cells = true;
         spec.components = det.map;
-        spec.chunked_components = {1};
         spec.plan_grid = &grid;
         return scan_chunk_tables(spec);
     };
@@ -238,7 +235,7 @@ TEST(ChunkPriorCells, SnapsEligibleCellsWhole) {
     Fixture f = make_fixture(dir, t);
     ASSERT_GT(f.cells.cells.size(), 0u);
     const ChunkParams params = cell_params(f.grid);
-    f.plan = plan_chunks(f.grid, params, -1.0, nullptr, &f.cells);
+    f.plan = plan_chunks(f.grid, params, -1.0, &f.cells);
     ASSERT_GE(f.plan.chunks.size(), 4u);
     EXPECT_GT(f.plan.prior_stats.cells, 0);
     EXPECT_GT(f.plan.prior_stats.snapped, 0);
@@ -257,8 +254,7 @@ TEST(ChunkPriorCells, SnapsEligibleCellsWhole) {
     // The store sees the same cell -> chunk map: every core row of an
     // eligible prior cell is in exactly one chunk.
     const std::string store_dir = dir.file("chunks");
-    const ChunkStoreMeta meta = write_chunk_store(f.plan, f.spec, f.tables.components,
-                                                  f.tables, store_dir);
+    const ChunkStoreMeta meta = write_chunk_store(f.plan, f.spec, f.tables, store_dir);
     std::unordered_map<int, std::set<int>> core_chunks;
     std::unordered_map<int, int> expected_chunk;
     for (const auto& r : f.plan.prior_results) {
@@ -291,12 +287,11 @@ TEST(ChunkPriorCells, HaloCoversEverySnappedCore) {
     const CellTable t = make_cell_table();
     Fixture f = make_fixture(dir, t);
     const ChunkParams params = cell_params(f.grid);
-    f.plan = plan_chunks(f.grid, params, -1.0, nullptr, &f.cells);
+    f.plan = plan_chunks(f.grid, params, -1.0, &f.cells);
     ASSERT_GT(f.plan.prior_stats.snapped, 0);
     ASSERT_GT(f.plan.prior_stats.crossed, 0);
     const std::string store_dir = dir.file("chunks");
-    const ChunkStoreMeta meta = write_chunk_store(f.plan, f.spec, f.tables.components,
-                                                  f.tables, store_dir);
+    const ChunkStoreMeta meta = write_chunk_store(f.plan, f.spec, f.tables, store_dir);
     const double h = f.plan.halo_um;
 
     // A spatial hash of every input molecule.
@@ -381,7 +376,6 @@ TEST(ChunkPriorCells, HaloSourceIsTheSnappedCellBoxNotItsCentroid) {
     info.id = 1;
     info.component = 1;
     plan.chunks.push_back(info);
-    plan.halo_offsets.assign(n_bins + 1, 0);
 
     // One cell spanning x 100..120, y 100..101: bins (6..7, 6).
     ChunkHaloBox box;
@@ -418,7 +412,7 @@ TEST(ChunkPriorCells, PostSnapRowsStayWithinTheCap) {
     Fixture f = make_fixture(dir, t);
     ChunkParams params = cell_params(f.grid);
     params.row_budget = 3000;
-    f.plan = plan_chunks(f.grid, params, -1.0, nullptr, &f.cells);
+    f.plan = plan_chunks(f.grid, params, -1.0, &f.cells);
     ASSERT_FALSE(f.plan.chunks.empty());
     for (const auto& c : f.plan.chunks) {
         EXPECT_LE(c.core_molecules + c.halo_molecules, params.row_budget)
@@ -433,10 +427,9 @@ TEST(ChunkPriorCells, EmptyPriorKeepsThePlanUnchanged) {
     const ChunkParams params = cell_params(f.grid);
     const ChunkPlan without = plan_chunks(f.grid, params, -1.0);
     const ChunkPriorInput empty;
-    const ChunkPlan with = plan_chunks(f.grid, params, -1.0, nullptr, &empty);
+    const ChunkPlan with = plan_chunks(f.grid, params, -1.0, &empty);
     EXPECT_EQ(without.map, with.map);
-    EXPECT_EQ(without.halo_offsets, with.halo_offsets);
-    EXPECT_EQ(without.halo_chunks, with.halo_chunks);
+    EXPECT_EQ(without.near_other_chunk, with.near_other_chunk);
     EXPECT_EQ(without.snapped_offsets, with.snapped_offsets);
     EXPECT_EQ(without.snapped_chunks, with.snapped_chunks);
     EXPECT_EQ(without.snapped_boxes.size(), with.snapped_boxes.size());

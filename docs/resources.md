@@ -610,8 +610,9 @@ chunks.
   unless `--keep-scratch` is given. With `--resume`, a chunk whose result is
   complete and was written with the same inputs and options is kept, a
   matching stitch is kept, and a chunk whose finalisation matches is not
-  finalised again; the store and the fits are recomputed (they are
-  deterministic and identical).
+  finalised again; the store is kept when the input file, the options and the
+  plan are the same (otherwise it is written again), and the fits are
+  recomputed (they are deterministic and identical).
 - **Restrictions.** Louvain and Leiden clustering and image or boundary
   priors are not available for a chunked piece. A run with them that would be
   chunked falls back to segmenting each piece in one run, with a warning that
@@ -624,8 +625,10 @@ chunks.
   without the trace `/usr/bin/time` is exact.
 
 A chunked `--dry-run` prints the plan: per chunk the predicted initial cells,
-the predicted peak and the stage that binds it, the piece-wide stages' peaks
-and the estimated scratch space:
+the predicted peak and the stage that binds it, the EM residency (what the
+noise and MRF fits are expected to keep in memory under the limit; a real run
+logs instead the residency the fits choose), the piece-wide stages' peaks and
+the estimated scratch space:
 
 ```
 chunk  component  core molecules  halo molecules  initial cells  predicted peak  binding stage

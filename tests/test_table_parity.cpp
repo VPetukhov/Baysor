@@ -180,12 +180,11 @@ MoleculeData store_molecules(const TempDir& dir, const std::string& path, const 
     spec.min_molecules_per_segment = prior.min_molecules_per_segment;
     spec.min_molecules_per_cell = 1;
     spec.need_prior_counts = true;
-    spec.chunked_components = {1};
     const ChunkTableResult info = scan_chunk_tables(spec);
     const ChunkPlan plan = plan_chunks(grid, params, -1.0);
     if (summary.n_molecules > 1000) EXPECT_GE(plan.chunks.size(), 2u);
     const std::string store_dir = dir.file("chunks");
-    write_chunk_store(plan, spec, info.components, info, store_dir);
+    write_chunk_store(plan, spec, info, store_dir);
     ChunkStore store(store_dir);
 
     struct Row {
