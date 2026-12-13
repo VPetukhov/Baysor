@@ -1576,11 +1576,39 @@ TEST(ChunksPlanner, SoftTargetKeepsEveryChunkWithinTheCap) {
     }
 }
 
+// A chunk that no cut can split (one occupied bin above the row cap) is tried
+// once: the plan reports it as still above the cap and counts no split and no
+// round (the loop used to run all eight rounds on it, each with a "split 1
+// chunk(s) again" note).
+TEST(ChunksPlanner, AnUnsplittableChunkIsNotCountedAsSplit) {
+    ChunkGrid g;
+    g.bin_um = 16;
+    g.nx = 1;
+    g.ny = 3;
+    g.mass = {1000, 1000, 1000};
+    g.signal = {1000, 1000, 1000};
+    g.component = {1, 1, 1};
+    ChunkParams params;
+    params.molecule_budget = 1000;
+    params.row_budget = 2000;
+    params.halo_um = 0.0;  // no halo: a chunk's rows are its core
+    const ChunkPlan plan = plan_chunks(g, params, -1.0);
+    ASSERT_EQ(plan.chunks.size(), 1u);
+    EXPECT_EQ(plan.chunks.front().core_molecules, 3000);
+    EXPECT_EQ(plan.split_chunks, 0);
+    EXPECT_EQ(plan.split_rounds, 0);
+    std::size_t still = 0;
+    for (const auto& note : plan.notes) {
+        EXPECT_EQ(note.find("again after the exact halo"), std::string::npos) << note;
+        if (note.find("still hold more than the row cap") != std::string::npos) ++still;
+    }
+    EXPECT_EQ(still, 1u);
+}
+
 // The memory limit's cap is on core + halo: with a limit whose row cap is
 // near the planned rows, the post-halo check splits the chunks that do not
 // fit, and every final chunk fits.
-TEST(ChunksPlanner, PostHaloSplitMakesEveryChunkFitTheMemoryLimit) {
-    const S2Fixture f = read_fixture("grid_atera_breast.bin");
+TEST(ChunksPlanner, PostHaloSplitMakesEveryChunkFitTheMemoryLimit) {    const S2Fixture f = read_fixture("grid_atera_breast.bin");
     const ChunkGrid grid = grid_of(f);
     const std::int64_t budget = 16'000'000;
     const std::int64_t row_budget = 16'000'000;

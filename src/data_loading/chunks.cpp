@@ -2710,19 +2710,24 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
                 emit_leaves(grid, std::move(item), children, cutter, leaf,
                             params.molecule_budget, true, &next_label,
                             &plan.map.labels, &plan.notes);
-                if (next_label > before) split++;
+                // A region that admits no cut is re-emitted as one leaf with a
+                // new label: one label, not a split.
+                if (next_label - before >= 2) split++;
             }
+            const std::vector<std::string> cut_notes = cutter.take_notes();
+            // Nothing was split: the same chunk would be tried again with the
+            // same result, so stop without a note.
+            if (split == 0) break;
             plan.notes.push_back(
                 "split " + std::to_string(split) + " chunk(s) again after the exact halo: "
                 "core + halo above the row cap of " +
                 std::to_string(params.row_budget) + " molecules (round " +
                 std::to_string(round) + ")");
-            for (const auto& note : cutter.take_notes()) {
+            for (const auto& note : cut_notes) {
                 plan.notes.push_back("split: " + note);
             }
             plan.split_rounds = round;
             plan.split_chunks += split;
-            if (split == 0) break;
             finalize_plan(plan, grid, params, component_mass);
             if (snap_cells) {
                 apply_prior_cells(plan, grid, *prior_cells, prior_eligible, prior_status,
