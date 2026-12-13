@@ -258,8 +258,7 @@ TEST(ChunkPriorCells, SnapsEligibleCellsWhole) {
     // The store sees the same cell -> chunk map: every core row of an
     // eligible prior cell is in exactly one chunk.
     const std::string store_dir = dir.file("chunks");
-    const ChunkStoreMeta meta = write_chunk_store(f.plan, f.spec, f.tables.components,
-                                                  f.tables, store_dir);
+    const ChunkStoreMeta meta = write_chunk_store(f.plan, f.spec, f.tables, store_dir);
     std::unordered_map<int, std::set<int>> core_chunks;
     std::unordered_map<int, int> expected_chunk;
     for (const auto& r : f.plan.prior_results) {
@@ -296,8 +295,7 @@ TEST(ChunkPriorCells, HaloCoversEverySnappedCore) {
     ASSERT_GT(f.plan.prior_stats.snapped, 0);
     ASSERT_GT(f.plan.prior_stats.crossed, 0);
     const std::string store_dir = dir.file("chunks");
-    const ChunkStoreMeta meta = write_chunk_store(f.plan, f.spec, f.tables.components,
-                                                  f.tables, store_dir);
+    const ChunkStoreMeta meta = write_chunk_store(f.plan, f.spec, f.tables, store_dir);
     const double h = f.plan.halo_um;
 
     // A spatial hash of every input molecule.

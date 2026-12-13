@@ -350,11 +350,28 @@ static std::vector<int> components_above_budget(const std::vector<std::int64_t>&
     return out;
 }
 
+/// The input pass of the chunk tables and of the store: every piece of the
+/// detection, the run's filters and prior.
+static ChunkScanSpec chunk_scan_spec(const TissueComponents& tissue,
+                                     const std::string& coordinates, const RunOptions& opts) {
+    ChunkScanSpec spec;
+    spec.input = coordinates;
+    spec.molecules = opts.molecules;
+    spec.prior = opts.prior;
+    spec.components = tissue.det.map;
+    for (int c = 1; c <= tissue.det.map.n_components; ++c) spec.chunked_components.push_back(c);
+    spec.min_molecules_per_segment = opts.prior.min_molecules_per_segment;
+    spec.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
+    spec.need_prior_counts = opts.prior.type == PriorInputType::Column &&
+                             !opts.prior.column_name.empty();
+    spec.expected_counts = opts.segmentation.expected_counts;
+    return spec;
+}
+
 /// Everything a chunked run needs before the store:
 struct ChunkPreparation {
     ChunkPlan plan;
-    std::vector<ChunkComponentTable> tables;
-    ChunkTableResult table_info;
+    ChunkTableResult tables;  ///< the tables pass (empty when it did not run)
     bool has_tables = false;
     bool needed = false;
     /// Set instead of `needed` when a piece is above the cap but the chunk line cannot
@@ -417,35 +434,25 @@ static ChunkPreparation prepare_chunks(
     const bool need_scan = need_tables || (halo_from_scale && scale <= 0 && prior_column) ||
                            need_prior_cells;
     if (need_scan) {
-        ChunkScanSpec spec;
-        spec.input = coordinates;
-        spec.molecules = opts.molecules;
-        spec.prior = opts.prior;
-        spec.components = tissue.det.map;
-        spec.chunked_components.clear();
-        for (int c = 1; c <= tissue.det.map.n_components; ++c) spec.chunked_components.push_back(c);
-        spec.min_molecules_per_segment = opts.prior.min_molecules_per_segment;
-        spec.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
+        ChunkScanSpec spec = chunk_scan_spec(tissue, coordinates, opts);
         spec.estimate_scale_from_prior = opts.prior.estimate_scale_from_prior &&
                                          opts.prior.type == PriorInputType::Column &&
                                          opts.segmentation.scale <= 0;
         spec.table_scale = opts.segmentation.scale;
-        spec.need_prior_counts = prior_column;
         spec.need_prior_cells = need_prior_cells;
         spec.plan_grid = &tissue.plan_grid;
         const auto t0 = std::chrono::steady_clock::now();
         spdlog::info("Chunk tables: a pass over the input for the genes and the prior labels of "
                      "{} piece(s) above the budget...", above.size());
-        out.table_info = scan_chunk_tables(spec);
-        out.tables = std::move(out.table_info.components);
+        out.tables = scan_chunk_tables(spec);
         out.has_tables = true;
         const double seconds = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - t0).count();
         spdlog::info("Chunk tables read ({} rows, {} pass(es) over the input, {:.1f} s).",
-                     format_count(out.table_info.n_rows), out.table_info.passes, seconds);
+                     format_count(out.tables.n_rows), out.tables.passes, seconds);
         if (scale <= 0) {
             std::vector<double> scales;
-            for (const auto& t : out.tables) {
+            for (const auto& t : out.tables.components) {
                 if (t.scale > 0) scales.push_back(t.scale);
             }
             if (!scales.empty()) {
@@ -473,21 +480,20 @@ static ChunkPreparation prepare_chunks(
         const std::int64_t mass = masses[static_cast<std::size_t>(c)];
         if (mass <= 0) continue;
         std::vector<std::int64_t> prior_counts;
-        bool has_counts = false;
-        for (const auto& t : out.tables) {
+        for (const auto& t : out.tables.components) {
             if (t.component != c) continue;
             prior_counts = t.prior_counts;
-            has_counts = !prior_counts.empty();
+            break;
         }
+        const bool has_counts = !prior_counts.empty();
         if (has_counts) {
             // The tables pass counts the unassigned rows once for the whole
             // input (they carry no prior label to split by); the piece's share
             // is proportional to its molecules. The fits' piece_n_cells_init
             // reads the same number from the stored rows.
-            if (prior_counts.empty()) prior_counts.push_back(0);
             prior_counts[0] = above_mass > 0
                 ? static_cast<std::int64_t>(std::llround(
-                      static_cast<double>(out.table_info.unassigned_prior_rows) *
+                      static_cast<double>(out.tables.unassigned_prior_rows) *
                       static_cast<double>(mass) / static_cast<double>(above_mass)))
                 : 0;
         }
@@ -498,12 +504,12 @@ static ChunkPreparation prepare_chunks(
         if (ratio > cells_per_row) {
             cells_per_row = ratio;
             const std::int64_t active = has_counts ? static_cast<std::int64_t>(std::count_if(
-                prior_counts.begin() + std::min<std::size_t>(1, prior_counts.size()),
-                prior_counts.end(), [](std::int64_t n) { return n > 0; })) : 0;
+                prior_counts.begin() + 1, prior_counts.end(), [](std::int64_t n) { return n > 0; }))
+                : 0;
             spdlog::info("Chunk plan: piece {} has {} molecules and {} initial cells ({:.4f} per "
                          "molecule{}).", c, format_count(mass), format_count(cells), ratio,
                          has_counts ? ", " + format_count(active) + " prior label(s), " +
-                                          format_count(prior_counts.empty() ? 0 : prior_counts[0]) +
+                                          format_count(prior_counts[0]) +
                                           " unassigned molecules"
                                     : ", the CLI default without a prior column");
         }
@@ -579,11 +585,11 @@ static ChunkPreparation prepare_chunks(
     // read them from the table geometry of the same pass.
     ChunkPriorInput prior_input;
     if (need_prior_cells && out.has_tables) {
-        prior_input = collect_chunk_prior_cells(out.tables,
-                                                out.table_info.unassigned_prior_rows);
+        prior_input = collect_chunk_prior_cells(out.tables.components,
+                                                out.tables.unassigned_prior_rows);
         // The table geometry was only needed to build the planner input; the
         // store reads the gene/prior tables and the plan's assignments.
-        for (auto& table : out.tables) {
+        for (auto& table : out.tables.components) {
             table.prior_geometry = ChunkPriorGeometry{};
             table.prior_geometry_set = false;
         }
@@ -614,7 +620,7 @@ static ChunkPreparation prepare_chunks(
         out.plan.notes.push_back(
             "forced single chunk per piece (--chunks-force): the budget is not applied");
     }
-    for (auto& t : out.tables) {
+    for (auto& t : out.tables.components) {
         if (t.scale <= 0) t.scale = scale;
     }
     // The peak of every chunk by the chunk model: the chunk's share of the
@@ -661,32 +667,17 @@ static ChunkStoreMeta store_chunks(
     const TissueComponents& tissue,
     const ChunkPreparation& chunks,
     const std::string& coordinates,
-    RunOptions& opts,
+    const RunOptions& opts,
     const std::string& output
 ) {
-    ChunkScanSpec spec;
-    spec.input = coordinates;
-    spec.molecules = opts.molecules;
-    spec.prior = opts.prior;
-    spec.components = tissue.det.map;
-    for (const auto& c : chunks.plan.chunks) {
-        if (std::find(spec.chunked_components.begin(), spec.chunked_components.end(),
-                      c.component) == spec.chunked_components.end()) {
-            spec.chunked_components.push_back(c.component);
-        }
-    }
-    spec.min_molecules_per_segment = opts.prior.min_molecules_per_segment;
-    spec.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
-    spec.need_prior_counts = opts.prior.type == PriorInputType::Column;
-    spec.expected_counts = opts.segmentation.expected_counts;
+    const ChunkScanSpec spec = chunk_scan_spec(tissue, coordinates, opts);
     const std::string dir = opts.chunks.scratch.empty()
         ? (std::filesystem::path(output) / "chunks").string()
         : opts.chunks.scratch;
     const auto t0 = std::chrono::steady_clock::now();
     spdlog::info("Chunk store: writing the core and halo rows of {} chunk(s) into '{}'...",
                  chunks.plan.chunks.size(), dir);
-    ChunkStoreMeta meta = write_chunk_store(chunks.plan, spec, chunks.tables, chunks.table_info,
-                                            dir);
+    ChunkStoreMeta meta = write_chunk_store(chunks.plan, spec, chunks.tables, dir);
     const double seconds = std::chrono::duration<double>(
         std::chrono::steady_clock::now() - t0).count();
     spdlog::info("Chunk store written: {} rows ({} core, {} halo), {}, {:.1f} s.",
@@ -2400,7 +2391,7 @@ static int run_chunked_run(
         fit_opts.memory_reserve_bytes = chunk_stage_peak_bytes(chunk_stage_model("noise fit"),
                                                              largest_chunk);
         fit_opts.memory_limit_bytes = opts.chunks.memory_limit;
-        for (const auto& table : chunk_work.tables) {
+        for (const auto& table : chunk_work.tables.components) {
             if (table.component != component) continue;
             if (fit_opts.scale <= 0 && table.scale > 0) {
                 fit_opts.scale = table.scale;

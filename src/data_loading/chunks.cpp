@@ -2552,6 +2552,16 @@ std::pair<double, double> scale_from_centres(const std::vector<std::array<double
     return {median, 1.4826 * mad};
 }
 
+/// The columns of an input pass that read the column prior of `spec`.
+ScanColumns prior_scan_columns(const ChunkScanSpec& spec) {
+    ScanColumns cols;
+    cols.prior = spec.prior.type == PriorInputType::Column && !spec.prior.column_name.empty();
+    cols.prior_column = spec.prior.column_name;
+    cols.prior_fov_column = spec.prior.fov_column;
+    cols.prior_unassigned_label = spec.prior.unassigned_label;
+    return cols;
+}
+
 } // namespace
 
 ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
@@ -2583,11 +2593,7 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     const bool defer_prior = need_prior &&
                              spec.molecules.min_molecules_per_gene > 1;
 
-    ScanColumns scan_cols;
-    scan_cols.prior = prior_column;
-    scan_cols.prior_column = spec.prior.column_name;
-    scan_cols.prior_fov_column = spec.prior.fov_column;
-    scan_cols.prior_unassigned_label = spec.prior.unassigned_label;
+    ScanColumns scan_cols = prior_scan_columns(spec);
     // The optional columns are read only to apply the #189 rule (one text
     // value makes the whole column absent) before the store pass; Atera's ids
     // are always numbers.
@@ -3167,9 +3173,9 @@ void ensure_open_file_capacity(int n_chunks) {
 } // namespace
 
 ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spec,
-                                 const std::vector<ChunkComponentTable>& tables,
                                  const ChunkTableResult& table_info, const std::string& dir,
                                  std::int64_t buffer_rows, std::int64_t max_buffered_rows) {
+    const std::vector<ChunkComponentTable>& tables = table_info.components;
     if (plan.chunks.empty()) throw std::invalid_argument("chunk store: the plan has no chunks");
     std::error_code ec;
     fs::create_directories(dir, ec);
@@ -3333,11 +3339,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     };
 
     const int max_component = static_cast<int>(kept_z.size()) - 1;
-    ScanColumns scan_cols;
-    scan_cols.prior = (meta.flags & kChunkHasPrior) != 0;
-    scan_cols.prior_column = spec.prior.column_name;
-    scan_cols.prior_fov_column = spec.prior.fov_column;
-    scan_cols.prior_unassigned_label = spec.prior.unassigned_label;
+    ScanColumns scan_cols = prior_scan_columns(spec);
     scan_cols.transcript_id = table_info.input_has_transcript_id;
     scan_cols.confidence = table_info.input_has_confidence;
     scan_cols.cluster = table_info.input_has_cluster;
@@ -3513,8 +3515,8 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
 
     spdlog::debug("Chunk store: {} unique molecules written as {} rows", unique_molecules,
                   meta.n_molecules);
-    const auto json = chunks_json(plan, &meta);
-    write_text_file_atomically((fs::path(dir) / "chunks.json").string(), json + "\n");
+    write_text_file_atomically((fs::path(dir) / "chunks.json").string(),
+                               store_json(meta).dump(1) + "\n");
     return meta;
 }
 
@@ -3906,12 +3908,7 @@ nlohmann::ordered_json chunk_block_json(const ChunkPlan& plan, const ChunkStoreM
 
 } // namespace
 
-std::string chunks_json(const ChunkPlan& plan, const ChunkStoreMeta* store) {
-    if (store) {
-        return store_json(*store).dump(1);
-    }
-    return chunk_block_json(plan, nullptr).dump();
-}
+std::string chunks_json(const ChunkPlan& plan) { return chunk_block_json(plan, nullptr).dump(); }
 
 std::string chunks_run_info_json(const ChunkPlan& plan, const ChunkStoreMeta* store) {
     return chunk_block_json(plan, store).dump(1);

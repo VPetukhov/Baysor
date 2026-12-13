@@ -678,7 +678,7 @@ void store_case(const TempDir& dir, const Table& t, bool parquet,
     ChunkTableResult info = scan_chunk_tables(spec);
     ChunkPlan plan = plan_chunks(grid, params, -1.0);
     const std::string store_dir = dir.file("chunks");
-    write_chunk_store(plan, spec, info.components, info, store_dir, 257, 2000);
+    write_chunk_store(plan, spec, info, store_dir, 257, 2000);
 
     ChunkStore store(store_dir);
     // STORE-5: the territory boxes of the plan survive a reopen of the store (a
@@ -934,7 +934,7 @@ TEST(ChunksStore, AteraRoundTripEqualsTheMonolithLoader) {
     const ChunkPlan plan = plan_chunks(grid, params, -1.0);
     ASSERT_GE(plan.chunks.size(), 1u);
     const std::string store_dir = dir.file("chunks");
-    write_chunk_store(plan, spec, info.components, info, store_dir);
+    write_chunk_store(plan, spec, info, store_dir);
     ChunkStore store(store_dir);
     const MoleculeData all = load_molecules(path, mol, prior);
     ASSERT_GT(all.n_molecules(), 0);

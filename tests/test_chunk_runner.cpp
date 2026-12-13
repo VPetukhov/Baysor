@@ -138,7 +138,7 @@ StoreFixture build_store(const TempDir& dir, int n_side, double step, bool singl
     EXPECT_FALSE(plan.chunks.empty());
     if (single_chunk) EXPECT_EQ(plan.chunks.size(), 1u);
     fixture.store = dir.file("store");
-    write_chunk_store(plan, spec, info.components, info, fixture.store);
+    write_chunk_store(plan, spec, info, fixture.store);
     return fixture;
 }
 

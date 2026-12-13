@@ -792,8 +792,7 @@ struct ChunkStoreMeta {
 /// per-chunk buffers. The free space is checked first. Existing files of a
 /// previous store in `dir` are replaced. Returns the store metadata.
 ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spec,
-                                 const std::vector<ChunkComponentTable>& tables,
-                                 const ChunkTableResult& table_info, const std::string& dir,
+                                 const ChunkTableResult& tables, const std::string& dir,
                                  std::int64_t buffer_rows = 4096,
                                  std::int64_t max_buffered_rows = 1'000'000);
 
@@ -938,7 +937,7 @@ std::vector<std::string> format_chunk_em_residency(const ChunkPlan& plan, int n_
 /// A one-line summary ("78 chunks for 1.08e9 molecules, 8.0-16.0M per core...").
 std::string chunk_summary(const ChunkPlan& plan);
 /// The chunk block of components.json (empty when the plan has no chunks).
-std::string chunks_json(const ChunkPlan& plan, const ChunkStoreMeta* store = nullptr);
+std::string chunks_json(const ChunkPlan& plan);
 
 /// The chunks block of run_info.json: the budget, the halo and, per piece, the
 /// chunks (with the store's measured rows when `store` is given).
