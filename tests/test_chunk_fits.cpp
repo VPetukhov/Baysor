@@ -541,6 +541,16 @@ TEST(NoiseBlocks, InMemoryAndFileProbabilitiesAgree) {
 // Phase 1 and the exact quantiles
 // ===========================================================================
 
+// MAIN-20: the initial cell count from the prior (shared by the monolith and the chunk fits) counts the
+// unassigned molecules in 64 bits: 3e9 of them do not wrap around.
+TEST(ChunkFits, PriorAwareCellCountAbove2To31UnassignedMolecules) {
+    const std::int64_t unassigned = 3'000'000'000LL;
+    const std::vector<std::int64_t> counts = {unassigned, 1000, 1000, 1000, 1000, 1000};
+    const std::int64_t n = unassigned + 5000;
+    // default 2 x n / 10 = 600,001,000; prior-aware ceil(2.25 x 5 + 2 x 3e9 / 10) = 600,000,012
+    EXPECT_EQ(piece_n_cells_init(n, counts, 10), 600'000'012);
+}
+
 TEST(ChunkFits, ExactQuantilesMatchTheMonolith) {
     TempDir dir("chunk_quantiles");
     // A halo far larger than the piece: every chunk sees the whole graph, so

@@ -1190,38 +1190,20 @@ static int segment_dataset(
             "n_cells_init", opts.molecules.min_molecules_per_cell, data.n_molecules());
 
         if (!data.prior_segmentation.empty()) {
-            int max_label = *std::max_element(data.prior_segmentation.begin(), data.prior_segmentation.end());
+            const int max_label = *std::max_element(data.prior_segmentation.begin(), data.prior_segmentation.end());
             if (max_label > 0) {
-                std::vector<int> seg_counts(max_label + 1, 0);
-                int n_unassigned = 0;
-                for (int lab : data.prior_segmentation) {
-                    if (lab > 0) {
-                        seg_counts[lab]++;
-                    } else {
-                        ++n_unassigned;
-                    }
-                }
-
-                int n_active_prior_segments = 0;
-                for (int lab = 1; lab <= max_label; ++lab) {
-                    if (seg_counts[lab] > 0) ++n_active_prior_segments;
-                }
-
+                // 64-bit molecule counts per prior label; [0]: the unassigned molecules.
+                std::vector<std::int64_t> counts(static_cast<std::size_t>(max_label) + 1, 0);
+                for (int lab : data.prior_segmentation) ++counts[static_cast<std::size_t>(std::max(lab, 0))];
+                const auto n_active_prior_segments =
+                    std::count_if(counts.begin() + 1, counts.end(), [](std::int64_t c) { return c > 0; });
                 if (n_active_prior_segments > 0) {
-                    constexpr double prior_segment_multiplier = 2.25;
-                    constexpr double unassigned_multiplier = 2.0;
-                    int prior_based_n_cells_init = static_cast<int>(std::ceil(
-                        prior_segment_multiplier * static_cast<double>(n_active_prior_segments) +
-                        unassigned_multiplier * static_cast<double>(n_unassigned) /
-                            std::max(opts.molecules.min_molecules_per_cell, 1)
-                    ));
-                    prior_based_n_cells_init = std::max(prior_based_n_cells_init, n_active_prior_segments);
-                    inferred_n_cells_init = std::min(inferred_n_cells_init, prior_based_n_cells_init);
-
+                    inferred_n_cells_init = piece_n_cells_init(data.n_molecules(), counts,
+                                                               opts.molecules.min_molecules_per_cell);
                     spdlog::info( // GCOVR_EXCL_LINE: gcov artifact
                         "Using prior-aware n_cells_init={} (active prior segments={}, unassigned molecules={}, "
                         "default without prior would be {}).",
-                        inferred_n_cells_init, n_active_prior_segments, n_unassigned,
+                        inferred_n_cells_init, n_active_prior_segments, counts[0],
                         default_param_value("n_cells_init", opts.molecules.min_molecules_per_cell, data.n_molecules())
                     );
                 }
