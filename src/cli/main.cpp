@@ -2641,7 +2641,6 @@ static int run_chunked_run(
             ri.peak_rss_bytes = run_peak_rss_bytes();
             ri.notes = chunk_work.plan.notes;
             ri.polygon_style = parse_polygon_style(opts.plotting.polygon_style);
-            for (const auto& note : store.notes) ri.notes.push_back(note);
             std::int64_t offset = 0;
             for (const auto& run : runs) {
                 ChunkReportComponentOutputs c;

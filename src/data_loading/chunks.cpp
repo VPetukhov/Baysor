@@ -3330,7 +3330,6 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
             ? component_mass[idx(t.component)] : 0;
         c.gene_names = t.gene_names;
         c.gene_counts = t.gene_counts;
-        c.n_prior_labels = static_cast<std::int64_t>(t.prior_names.size());
         c.scale = t.scale;
         c.scale_std = t.scale_std;
         c.has_prior = t.has_prior_column;
@@ -3609,7 +3608,7 @@ nlohmann::ordered_json store_json(const ChunkStoreMeta& m) {
     for (const auto& c : m.components) {
         components.push_back({
             {"id", c.id}, {"n_molecules", c.n_molecules},
-            {"n_prior_labels", c.n_prior_labels}, {"scale", c.scale},
+            {"scale", c.scale},
             {"scale_std", c.scale_std}, {"has_prior", c.has_prior}, {"is_3d", c.is_3d},
             {"gene_names", c.gene_names}, {"gene_counts", c.gene_counts},
         });
@@ -3650,7 +3649,6 @@ nlohmann::ordered_json store_json(const ChunkStoreMeta& m) {
         {"map", nlohmann::json::parse(m.map.to_json())},
         {"components", components},
         {"chunks", chunks},
-        {"notes", m.notes},
     };
     if (m.prior_stats.cells > 0 || m.prior_stats.unassigned_molecules > 0) {
         out["prior_cells"] = prior_stats_json(m.prior_stats);
@@ -3692,7 +3690,6 @@ ChunkStoreMeta read_store_json(const nlohmann::json& j) {
         ChunkStoreComponent component;
         component.id = c.at("id").get<int>();
         component.n_molecules = c.value("n_molecules", std::int64_t{0});
-        component.n_prior_labels = c.value("n_prior_labels", std::int64_t{0});
         component.scale = c.value("scale", -1.0);
         component.scale_std = c.value("scale_std", -1.0);
         component.has_prior = c.value("has_prior", false);

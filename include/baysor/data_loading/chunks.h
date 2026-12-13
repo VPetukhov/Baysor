@@ -757,7 +757,6 @@ struct ChunkStoreComponent {
     std::int64_t n_molecules = 0;  ///< all molecules of the component
     std::vector<std::string> gene_names;
     std::vector<std::int64_t> gene_counts;
-    std::int64_t n_prior_labels = 0;
     double scale = -1;
     double scale_std = -1;
     bool has_prior = false;
@@ -784,7 +783,6 @@ struct ChunkStoreMeta {
     ChunkMap map;
     std::vector<ChunkStoreComponent> components;
     std::vector<ChunkStoreChunk> chunks;
-    std::vector<std::string> notes;
 };
 
 /// Write the store of `plan` into `dir` (one `chunk-<id>.mol` and
