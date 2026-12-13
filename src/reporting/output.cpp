@@ -168,6 +168,70 @@ std::shared_ptr<arrow::KeyValueMetadata> make_geoparquet_metadata(const std::str
     return arrow::key_value_metadata({"geo"}, {geo.dump()});
 }
 
+// The GeoParquet polygon files: one Arrow binary array for the whole file
+// holds at most 2^31 - 2 bytes of WKB, and one `smooth` polygon of 40 vertices
+// is 669 bytes, so a whole-slide 3D file (320,000 cells x 10 layers) would not
+// fit. Both writers therefore stream record batches of this many polygons.
+constexpr std::int64_t kGeoParquetPolygonBatch = 65536;
+
+struct GeoPolygonRef {
+    const std::string* cell;
+    const std::string* layer;      // null in the 2D file
+    const Eigen::MatrixXd* polygon;
+};
+
+bool is_polygon(const Eigen::MatrixXd& p) { return p.rows() == 2 && p.cols() >= 3; }
+
+// One writer for both files: `layer`, when set, adds the 3D column.
+void write_geoparquet_polygons(const std::string& path, const std::string& geometry_name,
+                               const std::vector<GeoPolygonRef>& polygons) {
+    const bool with_layer = !polygons.empty() && polygons.front().layer != nullptr;
+    bool any = false;
+    for (const GeoPolygonRef& r : polygons) any = any || is_polygon(*r.polygon);
+    if (!any) return;
+
+    auto metadata = make_geoparquet_metadata(geometry_name);
+    std::vector<std::shared_ptr<arrow::Field>> fields{arrow::field("cell", arrow::utf8())};
+    if (with_layer) fields.push_back(arrow::field("layer", arrow::utf8()));
+    fields.push_back(arrow::field("n_vertices", arrow::int32()));
+    fields.push_back(arrow::field(geometry_name, arrow::binary()));
+    const auto schema = arrow::schema(fields, metadata);
+
+    write_file_atomically(path, [&](const std::string& tmp) {
+        auto sink = arrow_unwrap(arrow::io::FileOutputStream::Open(tmp), "Open parquet output");
+        auto writer = arrow_unwrap(
+            parquet::arrow::FileWriter::Open(*schema, arrow::default_memory_pool(), sink),
+            "Open parquet writer");
+        arrow_check(writer->AddKeyValueMetadata(metadata), "Attach parquet metadata");
+        const std::int64_t n = static_cast<std::int64_t>(polygons.size());
+        for (std::int64_t k0 = 0; k0 < n; k0 += kGeoParquetPolygonBatch) {
+            const std::int64_t k1 = std::min(n, k0 + kGeoParquetPolygonBatch);
+            std::vector<std::string> cells, layers;
+            std::vector<int> n_vertices;
+            std::vector<std::string> wkbs;
+            for (std::int64_t k = k0; k < k1; ++k) {
+                const GeoPolygonRef& r = polygons[static_cast<std::size_t>(k)];
+                auto vertices = polygon_vertices(*r.polygon);
+                if (vertices.size() < 4) continue;
+                cells.push_back(*r.cell);
+                if (with_layer) layers.push_back(*r.layer);
+                n_vertices.push_back(static_cast<int>(vertices.size() - 1));
+                wkbs.push_back(polygon_to_wkb(vertices));
+            }
+            if (cells.empty()) continue;
+            std::vector<std::shared_ptr<arrow::Array>> arrays{build_string_array(cells)};
+            if (with_layer) arrays.push_back(build_string_array(layers));
+            arrays.push_back(build_int32_array(n_vertices));
+            arrays.push_back(build_binary_array(wkbs));
+            auto table = make_table(fields, arrays, metadata);
+            arrow_check(writer->WriteTable(*table, static_cast<std::int64_t>(cells.size())),
+                        "Write parquet record batch");
+        }
+        arrow_check(writer->Close(), "Close parquet writer");
+        arrow_check(sink->Close(), "Close parquet output");
+    });
+}
+
 } // namespace
 
 OutputStyle parse_output_style(const std::string& style) {
@@ -1431,39 +1495,10 @@ void save_polygons_geojson(const PolygonCollection& polygons,
 void save_polygons_geoparquet(const PolygonCollection& polygons,
                               const std::string& path,
                               const std::string& geometry_name) {
-    if (polygons.empty()) return;
-
-    std::vector<std::string> cells;
-    std::vector<int> n_vertices;
-    std::vector<std::string> wkbs;
-    cells.reserve(polygons.size());
-    n_vertices.reserve(polygons.size());
-    wkbs.reserve(polygons.size());
-
-    for (const auto& [cell_name, poly] : polygons) {
-        auto vertices = polygon_vertices(poly);
-        if (vertices.size() < 4) continue;
-        cells.push_back(cell_name);
-        n_vertices.push_back(static_cast<int>(vertices.size() - 1));
-        wkbs.push_back(polygon_to_wkb(vertices));
-    }
-    if (cells.empty()) return;
-
-    auto metadata = make_geoparquet_metadata(geometry_name);
-    auto table = make_table(
-        {
-            arrow::field("cell", arrow::utf8()),
-            arrow::field("n_vertices", arrow::int32()),
-            arrow::field(geometry_name, arrow::binary())
-        },
-        {
-            build_string_array(cells),
-            build_int32_array(n_vertices),
-            build_binary_array(wkbs)
-        },
-        metadata
-    );
-    write_parquet_table(table, path);
+    std::vector<GeoPolygonRef> rows;
+    rows.reserve(polygons.size());
+    for (const auto& entry : polygons) rows.push_back({&entry.first, nullptr, &entry.second});
+    write_geoparquet_polygons(path, geometry_name, rows);
 }
 
 void save_polygon_stack_geojson(const PolygonStack& polygons,
@@ -1495,49 +1530,20 @@ void save_polygon_stack_geoparquet(const PolygonStack& polygons,
                                    const std::string& geometry_name) {
     if (polygons.empty()) return;
 
-    PolygonCollection combined_2d;
-    std::vector<std::string> cells;
-    std::vector<std::string> layers;
-    std::vector<std::string> wkbs;
-    std::vector<int> n_vertices;
-
-    for (const auto& [layer_name, poly] : polygons) {
-        if (layer_name == "2d") {
-            combined_2d = poly;
+    const PolygonCollection* combined_2d = nullptr;
+    std::vector<GeoPolygonRef> rows;
+    for (const auto& layer : polygons) {
+        if (layer.first == "2d") {
+            combined_2d = &layer.second;
             continue;
         }
-        for (const auto& [cell_name, geom] : poly) {
-            auto vertices = polygon_vertices(geom);
-            if (vertices.size() < 4) continue;
-            cells.push_back(cell_name);
-            layers.push_back(layer_name);
-            n_vertices.push_back(static_cast<int>(vertices.size() - 1));
-            wkbs.push_back(polygon_to_wkb(vertices));
-        }
+        for (const auto& entry : layer.second) rows.push_back({&entry.first, &layer.first, &entry.second});
     }
 
-    if (!combined_2d.empty()) {
-        save_polygons_geoparquet(combined_2d, out_paths.polygons_2d, geometry_name);
+    if (combined_2d && !combined_2d->empty()) {
+        save_polygons_geoparquet(*combined_2d, out_paths.polygons_2d, geometry_name);
     }
-    if (cells.empty()) return;
-
-    auto metadata = make_geoparquet_metadata(geometry_name);
-    auto table = make_table(
-        {
-            arrow::field("cell", arrow::utf8()),
-            arrow::field("layer", arrow::utf8()),
-            arrow::field("n_vertices", arrow::int32()),
-            arrow::field(geometry_name, arrow::binary())
-        },
-        {
-            build_string_array(cells),
-            build_string_array(layers),
-            build_int32_array(n_vertices),
-            build_binary_array(wkbs)
-        },
-        metadata
-    );
-    write_parquet_table(table, out_paths.polygons_3d);
+    write_geoparquet_polygons(out_paths.polygons_3d, geometry_name, rows);
 }
 
 } // namespace baysor

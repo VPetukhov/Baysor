@@ -616,6 +616,55 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetSkipsDegenerate) {
     EXPECT_NE(geo.find("\"encoding\":\"WKB\""), std::string::npos);
 }
 
+// The polygon files are streamed in record batches: a file above one batch
+// (65,536 polygons, the old single Arrow binary array held about 3.2 M of the
+// 40-vertex `smooth` polygons before it threw) keeps every row, and the 3D
+// file above 2 GiB of WKB is no longer one array.
+TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetStreamsRecordBatches) {
+    constexpr int k_cells = 70000;  // above one batch of 65,536
+    baysor::PolygonCollection coll;
+    Eigen::MatrixXd tri(2, 3);
+    tri << 0.0, 1.0, 0.0,
+           0.0, 0.0, 1.0;
+    for (int i = 0; i < k_cells; ++i) coll["cell_" + std::to_string(i + 1)] = tri;
+
+    const std::string out = path("batched.parquet");
+    baysor::save_polygons_geoparquet(coll, out, "geom");
+    auto table = read_parquet(out);
+    ASSERT_NE(table, nullptr);
+    EXPECT_EQ(table->num_rows(), static_cast<int64_t>(k_cells));
+    EXPECT_EQ(field_names(*table), (std::vector<std::string>{"cell", "n_vertices", "geom"}));
+    // More than one record batch, hence more than one row group.
+    auto infile = unwrap_arrow(arrow::io::ReadableFile::Open(out));
+    auto pq_reader = parquet::ParquetFileReader::Open(infile);
+    EXPECT_GE(pq_reader->metadata()->num_row_groups(), 2);
+    const auto cells = table->GetColumnByName("cell");
+    ASSERT_NE(cells, nullptr);
+    int64_t rows = 0, vertices = 0;
+    for (const auto& chunk : cells->chunks()) rows += chunk->length();
+    for (const auto& chunk : table->GetColumnByName("n_vertices")->chunks()) {
+        const auto& n = static_cast<const arrow::Int32Array&>(*chunk);
+        for (int64_t i = 0; i < n.length(); ++i) vertices += n.Value(i);
+    }
+    EXPECT_EQ(rows, static_cast<int64_t>(k_cells));
+    EXPECT_EQ(vertices, 3 * static_cast<int64_t>(k_cells));
+    EXPECT_NE(parquet_footer_kv(out, "geo").find("\"primary_column\":\"geom\""), std::string::npos);
+
+    // The 3D file: two z layers of the same size span more than two batches.
+    baysor::OutputPaths paths;
+    paths.polygons_2d = path("batched_2d.parquet");
+    paths.polygons_3d = path("batched_3d.parquet");
+    baysor::PolygonStack stack = {{"2d", make_triangle_collection("cell_2d")}, {"z0", coll}, {"z1", coll}};
+    baysor::save_polygon_stack_geoparquet(stack, paths, "geom");
+    auto t3d = read_parquet(paths.polygons_3d);
+    ASSERT_NE(t3d, nullptr);
+    EXPECT_EQ(t3d->num_rows(), 2 * static_cast<int64_t>(k_cells));
+    EXPECT_EQ(field_names(*t3d), (std::vector<std::string>{"cell", "layer", "n_vertices", "geom"}));
+    auto t2d = read_parquet(paths.polygons_2d);
+    ASSERT_NE(t2d, nullptr);
+    EXPECT_EQ(t2d->num_rows(), 1);
+}
+
 TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetWritesNothingWithoutValidCells) {
     Eigen::MatrixXd bad(3, 3);
     bad.setZero();
