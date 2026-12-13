@@ -1297,13 +1297,6 @@ bool ensure_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
     return true;
 }
 
-/// One chunk's noise-fit cache in memory (the resident mode: the caller keeps
-/// it for the whole fit).
-struct NoiseFitCache {
-    NoiseFitCacheHeader header;
-    NoiseLoadBuffers buffers;
-};
-
 /// Read `chunk-<id>.nzg` into reusable buffers: the distances (through their
 /// dictionary), the core flags, the prior mask, the confidence floor the prior
 /// gives every row, and the graph (the stored compact image). The vectors only
@@ -1366,98 +1359,76 @@ NoiseFitCacheHeader read_noise_fit_cache_into(const std::string& dir, int chunk_
     return header;
 }
 
-/// Read `chunk-<id>.nzg` and check it against the fit (the resident mode).
-/// The resident copy keeps the distances, the flags, the prior floor and the
-/// graph image; the distance dictionary's indices were only the read's way to
-/// get there and are released, so they do not sit in memory outside the
-/// residency budget.
-NoiseFitCache read_noise_fit_cache(const std::string& dir, int chunk_id, std::int64_t n_rows,
-                                   double min_edge_length, bool has_prior,
-                                   double prior_confidence) {
-    NoiseFitCache out;
-    out.header = read_noise_fit_cache_into(dir, chunk_id, n_rows, min_edge_length, has_prior,
-                                           prior_confidence, /*with_graph=*/true, &out.buffers);
-    std::vector<std::uint8_t>().swap(out.buffers.distance_indices);
-    return out;
-}
-
 // ============================================================================
 // The chunk's noise-fit block: one chunk loaded per E-step
 // ============================================================================
 
 class ChunkNoiseBlock : public NoiseFitBlock<Idx> {
 public:
-    /// `resident` keeps the chunk's cache alive across the fit's iterations
-    /// (the caller owns it); otherwise load() reads it into the fit's shared
-    /// load buffers.
+    /// A `resident` block reads its cache once and keeps it across the fit's
+    /// iterations; a streamed one reads it into the fit's load buffers on every
+    /// load().
     ChunkNoiseBlock(std::string dir, int chunk_id, std::int64_t n, double min_edge_length,
-                    bool has_prior, double prior_confidence, NoiseFitCache* resident)
+                    bool has_prior, double prior_confidence, bool resident)
         : dir_(std::move(dir)), chunk_id_(chunk_id), n_(n),
           min_edge_length_(min_edge_length), has_prior_(has_prior),
-          prior_confidence_(prior_confidence), resident_(resident) {}
+          prior_confidence_(prior_confidence), resident_(resident) {
+        if (resident_) {
+            read(&own_, /*with_graph=*/true);
+            // The distance dictionary's indices were only the read's way to
+            // the distances: they do not stay outside the residency budget.
+            std::vector<std::uint8_t>().swap(own_.distance_indices);
+        }
+    }
 
     std::int64_t n_molecules() const override { return n_; }
 
     void load(NoiseLoadBuffers* buffers, bool with_graph) override {
-        if (resident_ != nullptr) {
-            // The cache is the caller's and stays across the iterations: the
-            // graph adopts the image's arrays and release() hands them back, so
-            // a resident block neither copies its image nor allocates per
-            // iteration (it would otherwise copy ~39 B/row every E-step).
-            cache_ = resident_;
-            buffers_ = nullptr;
-            header_ = cache_->header;
+        if (resident_) {
+            data_ = &own_;
         } else {
-            cache_ = nullptr;
-            buffers_ = buffers;
-            header_ = read_noise_fit_cache_into(dir_, chunk_id_, n_, min_edge_length_,
-                                                has_prior_, prior_confidence_, with_graph,
-                                                buffers_);
+            data_ = buffers;
+            read(data_, with_graph);
         }
-        const NoiseLoadBuffers& source = active();
-        if (static_cast<std::int64_t>(source.distances.size()) < n_ ||
-            (has_prior_ && static_cast<std::int64_t>(source.min_confidence.size()) < n_)) {
+        if (static_cast<std::int64_t>(data_->distances.size()) < n_ ||
+            (has_prior_ && static_cast<std::int64_t>(data_->min_confidence.size()) < n_)) {
             throw std::runtime_error("chunk fits: the noise graph cache of chunk " +
                                      std::to_string(chunk_id_) + " has the wrong size");
         }
-        all_core_ = header_.n_core == n_;
-        NoiseLoadBuffers& writable = resident_ != nullptr ? cache_->buffers : *buffers_;
-        graph_ = with_graph && writable.has_compact_graph()
-            ? MoleculeGraph<Idx>::from_arrays(std::move(writable.graph))
+        // The graph adopts the arrays and release() hands them back, so neither
+        // mode copies the image or allocates per iteration.
+        graph_ = with_graph && data_->has_compact_graph()
+            ? MoleculeGraph<Idx>::from_arrays(std::move(data_->graph))
             : MoleculeGraph<Idx>();
     }
 
     void release() override {
-        if (graph_.is_compact()) {
-            if (buffers_ != nullptr) buffers_->graph = graph_.take_arrays();
-            else if (cache_ != nullptr) cache_->buffers.graph = graph_.take_arrays();
-        }
+        if (graph_.is_compact()) data_->graph = graph_.take_arrays();
         graph_ = MoleculeGraph<Idx>();
-        cache_ = nullptr;
-        buffers_ = nullptr;
     }
 
-    std::int64_t load_bytes() const override {
-        return (resident_ != nullptr || buffers_ == nullptr) ? 0 : header_.file_bytes;
-    }
-    bool resident() const override { return resident_ != nullptr; }
+    std::int64_t load_bytes() const override { return resident_ ? 0 : file_bytes_; }
+    bool resident() const override { return resident_; }
 
-    const std::vector<double>& distances() const override { return active().distances; }
+    const std::vector<double>& distances() const override { return data_->distances; }
     const MoleculeGraph<Idx>& graph() const override { return graph_; }
     const std::vector<double>* min_confidence() const override {
-        return has_prior_ ? &active().min_confidence : nullptr;
+        return has_prior_ ? &data_->min_confidence : nullptr;
     }
     const std::vector<std::uint8_t>* core() const override {
-        return all_core_ ? nullptr : &active().core;
+        return all_core_ ? nullptr : &data_->core;
     }
     std::vector<std::string> prefetch_paths() const override {
-        if (resident_ != nullptr) return {};
+        if (resident_) return {};
         return {chunk_noise_cache_path(dir_, chunk_id_)};
     }
 
 private:
-    const NoiseLoadBuffers& active() const {
-        return buffers_ != nullptr ? *buffers_ : cache_->buffers;
+    void read(NoiseLoadBuffers* into, bool with_graph) {
+        const NoiseFitCacheHeader h = read_noise_fit_cache_into(
+            dir_, chunk_id_, n_, min_edge_length_, has_prior_, prior_confidence_, with_graph, into);
+        all_core_ = h.n_core == n_;
+        file_bytes_ = h.file_bytes;
     }
 
     std::string dir_;
@@ -1466,12 +1437,11 @@ private:
     double min_edge_length_ = 0.0;
     bool has_prior_ = false;
     double prior_confidence_ = 0.0;
-    NoiseFitCache* resident_ = nullptr;
-
-    NoiseFitCache* cache_ = nullptr;           // the resident cache, or null
-    NoiseLoadBuffers* buffers_ = nullptr;      // the fit's workspace, or null
-    NoiseFitCacheHeader header_;              // the cache in use (bytes, n_core)
+    bool resident_ = false;
+    NoiseLoadBuffers own_;               ///< a resident block's cache
+    NoiseLoadBuffers* data_ = nullptr;   ///< the arrays in use: own_ or the fit's buffers
     bool all_core_ = true;
+    std::int64_t file_bytes_ = 0;
     MoleculeGraph<Idx> graph_;
 };
 // ============================================================================
@@ -2995,20 +2965,8 @@ BlockNoiseFitResult fit_shared_blocks(const std::string& dir,
                                       const ChunkFitOptions& options,
                                       double prior_confidence, bool has_prior,
                                       std::vector<ChunkFitChunk>* chunks) {
-    // The graph-and-distance caches: written once here, held resident for the
-    // whole fit (the fill rule's resident chunks) or read per chunk per
-    // E-step. The resident caches are the fit's own, so the blocks' images are
-    // adopted and handed back, not copied.
-    std::vector<std::unique_ptr<NoiseFitCache>> resident(phase1.size());
-    for (std::size_t i = 0; i < phase1.size(); ++i) {
-        if (i >= residency.chunk_resident.size() || !residency.chunk_resident[i]) continue;
-        const ChunkPhase1Info& info = phase1[i];
-        const double ratio = piece_factor / info.normalization_factor;
-        resident[i] = std::make_unique<NoiseFitCache>(read_noise_fit_cache(
-            dir, info.chunk_id, info.rows, quantiles.noise_min_edge_length * ratio, has_prior,
-            prior_confidence));
-    }
-
+    // The graph-and-distance caches: held resident for the whole fit (the fill
+    // rule's resident chunks) or read per chunk per E-step.
     std::vector<std::unique_ptr<ChunkNoiseBlock>> storage;
     std::vector<NoiseFitBlock<Idx>*> blocks;
     storage.reserve(phase1.size());
@@ -3018,7 +2976,8 @@ BlockNoiseFitResult fit_shared_blocks(const std::string& dir,
         const double ratio = piece_factor / info.normalization_factor;
         storage.push_back(std::make_unique<ChunkNoiseBlock>(
             dir, info.chunk_id, info.rows, quantiles.noise_min_edge_length * ratio,
-            has_prior, prior_confidence, resident[i].get()));
+            has_prior, prior_confidence,
+            i < residency.chunk_resident.size() && residency.chunk_resident[i]));
         blocks.push_back(storage.back().get());
     }
 
