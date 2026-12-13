@@ -1,6 +1,7 @@
 #include "baysor/processing/data_processing/triangulation.h"
 #include "baysor/processing/utils/utils.h"
 #include "baysor/utils/general.h"
+#include "baysor/processing/utils/stats.h"
 
 #include <CGAL/Exact_predicates_inexact_constructions_kernel.h>
 #include <CGAL/Delaunay_triangulation_2.h>
@@ -112,34 +113,15 @@ void filter_long_edges(AdjacencyResult<IdxT>& result, double n_mads,
             ratio = fixed->normalization_factor / run_normalization_factor;
         threshold = fixed->long_edge_threshold_log + std::log10(ratio);
     } else if (n > 0) {
-        // Median and MAD from one scratch copy. nth_element permutes it, which
-        // is harmless: both statistics are order-free. The filter below
-        // recomputes log10 per edge instead of keeping a second array alive.
+        // Median and MAD of the log lengths. The filter below recomputes
+        // log10 per edge instead of keeping a second array alive.
         std::vector<double> scratch(static_cast<std::size_t>(n));
         for (std::int64_t i = 0; i < n; ++i) {
             scratch[static_cast<std::size_t>(i)] =
                 log_dist(result.edge_dists[static_cast<std::size_t>(i)]);
         }
 
-        auto median_of_scratch = [n](std::vector<double>& v) {
-            const auto mid = static_cast<std::ptrdiff_t>(n / 2);
-            std::nth_element(v.begin(), v.begin() + mid, v.end());
-            const double upper = v[static_cast<std::size_t>(mid)];
-            if (n % 2 == 0) {
-                const double lower = *std::max_element(v.begin(), v.begin() + mid);
-                return (lower + upper) / 2.0;
-            }
-            return upper;
-        };
-
-        const double median = median_of_scratch(scratch);
-        for (double& v : scratch) {
-            v = std::abs(v - median);
-        }
-        double mad = median_of_scratch(scratch);
-        mad *= 1.4826; // normalize=true (consistent estimator of std)
-        // The scratch copy is not needed for the compaction.
-        std::vector<double>().swap(scratch);
+        const auto [median, mad] = median_and_mad(std::move(scratch));
         threshold = median + n_mads * mad;
     }
 

@@ -3,6 +3,7 @@
 #include "baysor/processing/data_processing/umap_wrappers.h"
 #include "baysor/processing/utils/utils.h"
 #include "baysor/utils/thread_pool.h"
+#include "baysor/processing/utils/stats.h"
 
 #include <Eigen/Eigenvalues>
 #include <Eigen/SVD>
@@ -492,29 +493,15 @@ double median_axis(const Eigen::MatrixXf& coords, int row) {
     for (std::int64_t i = 0; i < n; ++i) {
         values[static_cast<std::size_t>(i)] = coords(row, static_cast<Eigen::Index>(i));
     }
-    std::sort(values.begin(), values.end());
-    const std::int64_t mid = n / 2;
-    if (n % 2 == 1) return values[static_cast<std::size_t>(mid)];
-    return 0.5 * (values[static_cast<std::size_t>(mid - 1)] + values[static_cast<std::size_t>(mid)]);
+    return median(std::move(values));
 }
 
-/// Quantile of one row, linear interpolation at p (n - 1), as
-/// color_utils.cpp's quantile_vec.
+/// quantile() of one row.
 double quantile_row(const Eigen::MatrixXd& values, int row, double p) {
     const std::int64_t n = static_cast<std::int64_t>(values.cols());
-    if (n == 0) return 0.0;
-    std::vector<double> sorted(static_cast<std::size_t>(n));
-    for (std::int64_t i = 0; i < n; ++i) {
-        sorted[static_cast<std::size_t>(i)] = values(row, static_cast<Eigen::Index>(i));
-    }
-    std::sort(sorted.begin(), sorted.end());
-    const double idx = p * static_cast<double>(n - 1);
-    const std::int64_t lo = std::clamp<std::int64_t>(
-        static_cast<std::int64_t>(std::floor(idx)), 0, n - 1);
-    const std::int64_t hi = std::min(lo + 1, n - 1);
-    const double frac = idx - static_cast<double>(lo);
-    return sorted[static_cast<std::size_t>(lo)] * (1.0 - frac) +
-           sorted[static_cast<std::size_t>(hi)] * frac;
+    std::vector<double> v(static_cast<std::size_t>(n));
+    for (std::int64_t i = 0; i < n; ++i) v[static_cast<std::size_t>(i)] = values(row, static_cast<Eigen::Index>(i));
+    return quantile(std::move(v), p);
 }
 
 /// u = axes^T (x - center), one column per molecule.

@@ -3,6 +3,7 @@
 #include "baysor/processing/utils/kdtree.h"
 #include "baysor/processing/utils/utils.h"
 #include "baysor/utils/thread_pool.h"
+#include "baysor/processing/utils/stats.h"
 
 #include <third_party/nanoflann.hpp>
 #include <algorithm>
@@ -66,9 +67,7 @@ double median_positive(std::vector<double> values) {
                                 [](double d) { return d <= 1e-15; }),
                  values.end());
     if (values.empty()) return 1e-15;
-    auto mid = values.begin() + static_cast<std::ptrdiff_t>(values.size() / 2);
-    std::nth_element(values.begin(), mid, values.end());
-    return *mid;
+    return upper_median(std::move(values));
 }
 
 /// nanoflann KD-tree over all molecules; IndexT follows the run's molecule-ID

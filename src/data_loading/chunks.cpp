@@ -32,6 +32,7 @@
 #include "baysor/processing/utils/utils.h"
 #include "baysor/utils/checkpoint_io.h"
 #include "baysor/utils/resource_estimate.h"
+#include "baysor/processing/utils/stats.h"
 
 namespace baysor {
 
@@ -3002,21 +3003,7 @@ std::pair<double, double> scale_from_centres(const std::vector<std::array<double
         const int nn = (knn.idx_row(i)[0] == i) ? 1 : 0;
         radii[static_cast<std::size_t>(i)] = knn.dist_row(i)[nn] / 2.0;
     }
-    std::sort(radii.begin(), radii.end());
-    const double median = n % 2 == 0 ? 0.5 * (radii[static_cast<std::size_t>(n / 2 - 1)] +
-                                              radii[static_cast<std::size_t>(n / 2)])
-                                     : radii[static_cast<std::size_t>(n / 2)];
-    std::vector<double> deviations(static_cast<std::size_t>(n));
-    for (int i = 0; i < n; ++i) {
-        deviations[static_cast<std::size_t>(i)] =
-            std::abs(radii[static_cast<std::size_t>(i)] - median);
-    }
-    std::sort(deviations.begin(), deviations.end());
-    const double mad = n % 2 == 0
-        ? 0.5 * (deviations[static_cast<std::size_t>(n / 2 - 1)] +
-                 deviations[static_cast<std::size_t>(n / 2)])
-        : deviations[static_cast<std::size_t>(n / 2)];
-    return {median, 1.4826 * mad};
+    return median_and_mad(std::move(radii));
 }
 
 } // namespace

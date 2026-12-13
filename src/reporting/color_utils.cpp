@@ -4,6 +4,7 @@
 #include "baysor/processing/models/adj_list.h"
 #include "baysor/processing/utils/utils.h"
 #include "baysor/utils/thread_pool.h"
+#include "baysor/processing/utils/stats.h"
 
 #include <Eigen/SVD>
 #include <spdlog/spdlog.h>
@@ -19,26 +20,6 @@
 namespace baysor {
 
 static constexpr const char* NCV_FALLBACK_COLOR = "#808080";
-
-// ============================================================================
-// Quantile helper (for internal use)
-// ============================================================================
-
-/// Quantile of a sorted copy; the vector can be per molecule (a colour
-/// statistic), so the index is 64-bit.
-static double quantile_vec(const std::vector<double>& v, double p) {
-    if (v.empty()) return 0.0;
-    std::vector<double> s = v;
-    std::sort(s.begin(), s.end());
-    const std::int64_t n = static_cast<std::int64_t>(s.size());
-    const double idx = p * static_cast<double>(n - 1);
-    const std::int64_t lo = std::clamp<std::int64_t>(
-        static_cast<std::int64_t>(std::floor(idx)), 0, n - 1);
-    const std::int64_t hi = std::min(lo + 1, n - 1);
-    const double frac = idx - static_cast<double>(lo);
-    return s[static_cast<std::size_t>(lo)] * (1.0 - frac) +
-           s[static_cast<std::size_t>(hi)] * frac;
-}
 
 // ============================================================================
 // normalize_embedding_to_lab_range
@@ -57,7 +38,7 @@ void normalize_embedding_to_lab_range(
     for (int r = 0; r < 3; ++r) {
         std::vector<double> row_vals(n);
         for (int i = 0; i < n; ++i) row_vals[i] = embedding(r, i);
-        double q_lo = quantile_vec(row_vals, trim_frac);
+        double q_lo = quantile(row_vals, trim_frac);
         for (int i = 0; i < n; ++i) {
             embedding(r, i) = std::max(embedding(r, i) - q_lo, 0.0);
         }
@@ -71,7 +52,7 @@ void normalize_embedding_to_lab_range(
             all_vals.push_back(embedding(r, i));
         }
     }
-    double max_val = quantile_vec(all_vals, 1.0 - trim_frac);
+    double max_val = quantile(all_vals, 1.0 - trim_frac);
     if (max_val > 0) {
         embedding /= max_val;
     }
@@ -85,7 +66,7 @@ void normalize_embedding_to_lab_range(
                 all_vals.push_back(embedding(r, i));
             }
         }
-        double q05 = std::max(quantile_vec(all_vals, 0.05), 1e-3);
+        double q05 = std::max(quantile(all_vals, 0.05), 1e-3);
         for (int r = 0; r < 3; ++r) {
             for (int i = 0; i < n; ++i) {
                 embedding(r, i) = std::log10(embedding(r, i) + q05);
@@ -573,7 +554,7 @@ LabNormalizationParams fit_lab_normalization_params(
     for (int r = 0; r < 3; ++r) {
         std::vector<double> row_vals(n);
         for (int i = 0; i < n; ++i) row_vals[i] = work(r, i);
-        params.row_q_lo[r] = quantile_vec(row_vals, trim_frac);
+        params.row_q_lo[r] = quantile(row_vals, trim_frac);
         for (int i = 0; i < n; ++i) {
             work(r, i) = std::max(work(r, i) - params.row_q_lo[r], 0.0);
         }
@@ -584,7 +565,7 @@ LabNormalizationParams fit_lab_normalization_params(
     for (int r = 0; r < 3; ++r)
         for (int i = 0; i < n; ++i)
             all_vals.push_back(work(r, i));
-    params.max_val = quantile_vec(all_vals, 1.0 - trim_frac);
+    params.max_val = quantile(all_vals, 1.0 - trim_frac);
     if (params.max_val <= 0.0) params.max_val = 1.0;
 
     return params;

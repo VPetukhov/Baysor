@@ -47,6 +47,7 @@
 #include "baysor/utils/xenium.h"
 #include "baysor/data_loading/platform.h"
 #include "baysor/utils/progress.h"
+#include "baysor/processing/utils/stats.h"
 
 #include <Eigen/Dense>
 #include <nlohmann/json.hpp>
@@ -1253,15 +1254,7 @@ static int segment_dataset(
             }
             double median_signal_nn = 0.0;
             if (!signal_dists.empty()) {
-                const std::size_t mid = signal_dists.size() / 2;
-                std::nth_element(signal_dists.begin(), signal_dists.begin() + mid, signal_dists.end());
-                median_signal_nn = signal_dists[mid];
-                if (signal_dists.size() % 2 == 0) {
-                    const double upper = median_signal_nn;
-                    std::nth_element(signal_dists.begin(), signal_dists.begin() + mid - 1,
-                                     signal_dists.begin() + mid);
-                    median_signal_nn = 0.5 * (upper + signal_dists[mid - 1]);
-                }
+                median_signal_nn = median(std::move(signal_dists));
             } else if (conf_details.fit_result.signal_mu > 0) {
                 median_signal_nn = conf_details.fit_result.signal_mu;
             }

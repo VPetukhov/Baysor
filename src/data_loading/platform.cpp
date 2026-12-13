@@ -5,6 +5,7 @@
 #include "baysor/utils/docs_links.h"
 #include "baysor/utils/jpeg2000.h"
 #include "baysor/utils/strings.h"
+#include "baysor/processing/utils/stats.h"
 
 #include <nlohmann/json.hpp>
 #include <tiffio.h>
@@ -506,9 +507,8 @@ double cosmx_pixel_size_from_fovs(const fs::path& fov_file) {
         }
     }
     if (ratios.empty()) return 0.0;
-    std::nth_element(ratios.begin(), ratios.begin() + ratios.size() / 2, ratios.end());
     // Rounded to the precision NanoString documents (0.12028 um).
-    return std::round(ratios[ratios.size() / 2] * 1e5) / 1e5;
+    return std::round(upper_median(std::move(ratios)) * 1e5) / 1e5;
 }
 
 PlatformPreset detect_cosmx(const fs::path& path) {
