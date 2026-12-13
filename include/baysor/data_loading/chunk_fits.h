@@ -161,7 +161,7 @@ struct ChunkQuantiles {
     std::int64_t n_distances = 0;
     std::int64_t n_edges = 0;
     std::int64_t n_kept_edges = 0;
-    int passes = 0;  ///< reads of the stored values (histogram + refinements)
+    int passes = 0;  ///< reads of the stored values (the histogram and the collect passes)
     double seconds = 0;
 };
 
@@ -174,18 +174,6 @@ struct ChunkQuantiles {
 ChunkQuantiles compute_chunk_quantiles(const std::string& dir,
                                        const std::vector<ChunkPhase1Info>& chunks,
                                        double piece_factor);
-
-/// Test-only: the refinement path's quantiles (the fallback of
-/// `compute_chunk_quantiles` when the fast path cannot certify a value), so a
-/// test can compare the two paths on the same phase-1 files.
-ChunkQuantiles compute_chunk_quantiles_refined_for_tests(
-    const std::string& dir, const std::vector<ChunkPhase1Info>& chunks, double piece_factor);
-
-/// Test-only: set the refinement collect cap (a refinement bin with at most
-/// this many values is collected directly instead of narrowed) and return
-/// the previous cap. Pass 0 to restore the production cap. Forces narrow
-/// mode on small value sets in the quantile tests.
-std::int64_t set_collect_cap_for_tests(std::int64_t cap);
 
 /// Test-only: write one chunk's compact image (built from a sorted edge list
 /// with `src < dst`) as the cache stores it and read it back, comparing the

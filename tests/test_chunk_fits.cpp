@@ -1530,7 +1530,7 @@ TEST(MrfChunks, SingleChunkSparseMatrixMatchesMonolith) {
 // ===========================================================================
 //
 // `chunk_fits.cpp` counts a stream value into a bin with one floating-point
-// expression (`histogram_bin` / `sub_bin`) and, in an earlier version,
+// expression (`histogram_bin`) and, in an earlier version,
 // collected the refinement pass with a range test built from another one
 // (`[bin_log_lo, bin_log_hi)`). Near a bin edge the two disagree by one
 // rounding: a value counted in one bin was collected from its neighbour,
@@ -1566,14 +1566,6 @@ double q_bin_log_lo(std::int64_t bin) {
 double q_bin_log_hi(std::int64_t bin) {
     return kQLogLo + (kQLogHi - kQLogLo) * static_cast<double>(bin + 1) /
                      static_cast<double>(kQBins);
-}
-
-std::int64_t q_sub_bin(double logv, double lo, double hi) {
-    const double v = q_clamp_log(logv);
-    if (!(v > lo)) return 0;
-    if (!(v < hi)) return kQBins - 1;
-    const double x = (v - lo) / (hi - lo) * static_cast<double>(kQBins);
-    return std::clamp<std::int64_t>(static_cast<std::int64_t>(x), 0, kQBins - 1);
 }
 
 /// A raw value whose `log10(max(v, 1e-30))` is exactly `target`, so the
@@ -1722,14 +1714,6 @@ void expect_quantiles_equal(const ChunkQuantiles& got, const ChunkQuantiles& ref
     EXPECT_EQ(got.n_kept_edges, ref.n_kept_edges) << what;
 }
 
-/// RAII: restore the production collect cap even after a failed ASSERT.
-struct CollectCapGuard {
-    explicit CollectCapGuard(std::int64_t cap) { set_collect_cap_for_tests(cap); }
-    ~CollectCapGuard() { set_collect_cap_for_tests(0); }
-    CollectCapGuard(const CollectCapGuard&) = delete;
-    CollectCapGuard& operator=(const CollectCapGuard&) = delete;
-};
-
 // Values exactly on the computed top-level bin edges and their nextafter
 // neighbours. The default cap collects at the top level, where the old range
 // test disagreed with the counting index and threw "a refinement bin changed
@@ -1781,91 +1765,10 @@ TEST(ChunkFits, ExactQuantilesAtComputedBinEdges) {
     expect_quantiles_equal(q, ref, "bin edges");
 }
 
-// The same edge values with the collect cap forced down: the request has to
-// narrow through sub-bins, where the old code dropped a value counted in the
-// bin from the refinement pass and threw "a refinement rank is outside its
-// bin". The sub-bin edge values are included so the narrow arithmetic sees
-// values on `lo + (hi - lo) * k / N` as well.
-TEST(ChunkFits, ExactQuantilesAtComputedBinEdgesNarrowMode) {
-    TempDir dir("chunk_quant_edges_narrow");
-    std::vector<double> logs;
-    std::int64_t bin = 0;
-    constexpr double kInf = std::numeric_limits<double>::infinity();
-    for (std::int64_t b = 279621; b <= 279684 && logs.empty(); ++b) {
-        const double lo = q_bin_log_lo(b);
-        const double hi = q_bin_log_hi(b);
-        std::vector<double> cand;
-        for (double edge : {lo, hi}) {
-            for (double t : {std::nextafter(edge, -kInf), edge,
-                             std::nextafter(edge, kInf)}) {
-                if (q_histogram_bin(t) != b) continue;
-                if (std::find(cand.begin(), cand.end(), t) == cand.end()) {
-                    cand.push_back(t);
-                }
-            }
-        }
-        // Two values on a sub-bin edge inside the bin: they exercise the
-        // narrow-mode arithmetic and stay consistent for both versions.
-        const std::int64_t sub = kQBins / 2;
-        const double s = lo + (hi - lo) * static_cast<double>(sub) /
-                              static_cast<double>(kQBins);
-        for (double t : {s, std::nextafter(s, kInf)}) {
-            if (q_histogram_bin(t) == b && t >= lo && t < hi &&
-                std::find(cand.begin(), cand.end(), t) == cand.end()) {
-                cand.push_back(t);
-            }
-        }
-        std::int64_t missing = 0;
-        for (double t : cand) {
-            if (t < lo || !(t < hi)) ++missing;
-        }
-        // `missing` values are counted in bin b but lie outside the old
-        // range test's [lo, hi): the old narrow pass lost them, and with at
-        // most 11 values the q90 rank n-1 lands beyond what it counted.
-        if (missing >= 1 && cand.size() >= 4 && cand.size() <= 11) {
-            bin = b;
-            logs = cand;
-        }
-    }
-    ASSERT_GT(bin, 0) << "no bin with an edge value counted inside it from outside";
-    // The interior values sit on the sub-bin edge of sub = kQBins / 2, so the
-    // narrow pass sees values exactly on `lo + (hi - lo) * k / N` too.
-    {
-        const double lo = q_bin_log_lo(bin);
-        const double hi = q_bin_log_hi(bin);
-        const double sub_edge = lo + (hi - lo) * static_cast<double>(kQBins / 2) /
-                                    static_cast<double>(kQBins);
-        EXPECT_EQ(q_sub_bin(sub_edge, lo, hi), kQBins / 2);
-    }
-    std::vector<double> distances;
-    for (double t : logs) {
-        const double raw = raw_for_log(t);
-        ASSERT_GE(raw, 0.0) << "log10 value is not representable";
-        ASSERT_EQ(std::log10(std::max(raw, 1e-30)), t);
-        distances.push_back(raw);
-    }
-    ASSERT_GT(static_cast<std::int64_t>(distances.size()), 3);
-
-    const std::vector<double> lengths = {1e-3, 1e-2, 1e-1};
-    // Cap 3: the narrowed bin holds at most the three values of one edge
-    // group, so the fixed code collects at depth 1 (a sub-bin count above
-    // the cap would narrow forever -- the same for the old code), while the
-    // old code has already lost the `missing` value and the q90 rank falls
-    // outside what it counted.
-    const CollectCapGuard cap(3);   // forces the requests through narrow mode
-    const ChunkQuantiles q = quantiles_of_values(dir.path.string(), distances, lengths);
-    ChunkQuantiles ref;
-    reference_quantiles(distances, lengths, &ref);
-    expect_quantiles_equal(q, ref, "narrow bin edges");
-}
-
 // The streamed quantiles of random streams equal a full sort over many
-// seeds: heavy ties (a pool of magnitudes repeated five times) and values
-// clamped at kLogLo/kLogHi (0, 1e-300, 1e40, 1e300). Half the seeds run
-// with a collect cap of 16, under which the dense cluster of 70 distinct
-// values in one histogram bin forces the q90 requests through the narrow
-// path while every tie group (5 values) still collects directly -- a tie
-// group larger than the cap would narrow forever, the same for the old code.
+// seeds: heavy ties (a pool of magnitudes repeated five times), values
+// clamped at kLogLo/kLogHi (0, 1e-300, 1e40, 1e300) and a dense cluster of 70
+// distinct values in one histogram bin where the q90 ranks land.
 TEST(ChunkFits, StreamedQuantilesMatchFullSortOverSeeds) {
     constexpr double kInf = std::numeric_limits<double>::infinity();
     for (unsigned seed = 1; seed <= 12; ++seed) {
@@ -1884,10 +1787,8 @@ TEST(ChunkFits, StreamedQuantilesMatchFullSortOverSeeds) {
         for (int i = 0; i < 10; ++i) distances.push_back(std::pow(10.0, magnitude(rng)));
         for (double v : {0.0, 1e-30, 1e-300}) distances.push_back(v);
         // A dense cluster: 70 distinct values inside one histogram bin
-        // (log10 in [15, 16), spread 4e-5 around the bin centre, spacing far
-        // above a sub-bin width so each value sits in its own sub-bin). The
-        // q90 ranks land in the cluster, so with the cap the requests must
-        // narrow; without it they collect at the top level.
+        // (log10 in [15, 16), spread 4e-5 around the bin centre). The q90
+        // ranks land in the cluster.
         const double u_c = 15.0 + static_cast<double>(rng() % 1000) / 1000.0;
         const std::int64_t cluster_bin = q_histogram_bin(u_c);
         const double centre = 0.5 * (q_bin_log_lo(cluster_bin) + q_bin_log_hi(cluster_bin));
@@ -1921,9 +1822,6 @@ TEST(ChunkFits, StreamedQuantilesMatchFullSortOverSeeds) {
         for (int i = 0; i < 40; ++i) lengths.push_back(std::pow(10.0, magnitude(rng)));
         for (double v : {1e-30, 1e-300, 1e30, 1e40}) lengths.push_back(v);
 
-        // Odd seeds: cap 16 (the cluster's 70 values narrow, tie groups of
-        // 5 and every other bin collect); even seeds: the production cap.
-        const CollectCapGuard cap(seed % 2 == 1 ? 16 : 0);
         const ChunkQuantiles q = quantiles_of_values(dir.path.string(), distances, lengths);
         ChunkQuantiles ref;
         reference_quantiles(distances, lengths, &ref);
@@ -2012,12 +1910,9 @@ TEST(ChunkFits, PreparedAdjacencyMatchesTheFullBuild) {
     }
 }
 
-// The fast path (three passes) against the refinement path (six or more) on
-// the same values: every quantile must be bitwise equal and both must equal the
-// full sort. The collect cap is the switch between the two paths: with cap 1 no
-// bin qualifies for the fast collect and `compute_chunk_quantiles` falls back to
-// the refinement, with the production cap it takes the fast path.
-TEST(ChunkFits, FastQuantilesEqualTheRefinementOverSeeds) {
+// The quantiles of wide random streams with ties and clamped sentinels equal
+// the full sort bitwise, in two to four passes.
+TEST(ChunkFits, FastQuantilesEqualTheFullSortOverSeeds) {
     for (unsigned seed = 1; seed <= 16; ++seed) {
         TempDir dir("chunk_quant_fast");
         std::mt19937 rng(seed);
@@ -2042,41 +1937,23 @@ TEST(ChunkFits, FastQuantilesEqualTheRefinementOverSeeds) {
         for (double v : {0.0, 1e-30, 1e-300, 1e30, 1e300}) distances.push_back(v);
 
         const ChunkQuantiles fast = quantiles_of_values(dir.path.string(), distances, lengths);
-        ChunkPhase1Info info;
-        info.chunk_id = 1;
-        const ChunkQuantiles refined = compute_chunk_quantiles_refined_for_tests(
-            dir.path.string(), {info}, 1.0);
         ChunkQuantiles reference;
         reference_quantiles(distances, lengths, &reference);
         const std::string what = "seed " + std::to_string(seed);
-        // The fast path needs three passes (histogram, plain collect, derived
-        // collect), and one more when the MAD window's edges need a bin the
-        // first derived collect did not read; the refinement path needs six or
-        // more.
+        // The histogram and one collect pass, and one more when the MAD
+        // window's edges need a bin the first collect did not read.
         EXPECT_GE(fast.passes, 2) << what;
         EXPECT_LE(fast.passes, 4) << what;
-        EXPECT_GE(refined.passes, 6) << what;
         expect_quantiles_equal(fast, reference, what.c_str());
-        expect_quantiles_equal(refined, reference, what.c_str());
     }
 }
 
-// A stream with a single repeated length: the MAD is 0 and no length is kept.
-// The fast path resolves it from the bins the plain collect already read (two
-// passes); the refinement path must agree bitwise.
-// A rank whose bin holds more values than the collect cap: the fast path
-// refines the bin instead of handing the whole stream to the narrowing path.
-// The cluster's 6,000 values sit in one fine bin and agree to ~1e-12 in log,
-// so the first refinement level still holds them all and the second level is
-// what separates them: the fast path needs the histogram, the two refinement
-// passes and the collect pass (four), where the narrowing path answers with
-// one pass per level and stream (more than four on this stream).
-TEST(ChunkFits, FastQuantilesRefineAboveTheCollectCap) {
+// A rank in a crowded bin: 6,000 distinct values two ulps apart in one fine
+// bin (the lowest ranks, so q10 falls in them), below a background over 22
+// decades. The bin is collected whole in the one collect pass.
+TEST(ChunkFits, QuantilesOfACrowdedBinOfDistinctValues) {
     TempDir dir("chunk_quant_heavy");
     std::vector<double> distances, lengths;
-    // A background over 22 decades: the median, its MAD and their derived
-    // quantities sit in ordinary (sparse) bins, away from the cluster. Every
-    // value is distinct (a repeated value above the cap could not be refined).
     std::mt19937 rng(7);
     std::uniform_real_distribution<double> log_background(-20.0, 2.0);
     for (int i = 0; i < 20000; ++i) {
@@ -2084,65 +1961,33 @@ TEST(ChunkFits, FastQuantilesRefineAboveTheCollectCap) {
         distances.push_back(v);
         lengths.push_back(v);
     }
-    // 6,000 distinct values below the background, inside one fine bin (log10
-    // about -25), two ulps apart: their whole log range is far narrower than
-    // a level-1 sub-bin, so the first refinement still holds them all. They
-    // are the lowest ranks, so q10 falls in them and the median does not.
     const double base = std::pow(10.0, -25.0);
     for (int i = 0; i < 6000; ++i) {
         const double v = base * (1.0 + 2.0 * static_cast<double>(i) * 2.2204460492503131e-16);
         distances.push_back(v);
         lengths.push_back(v);
     }
-    ASSERT_EQ(static_cast<int>(distances.size()), 26000);
-
-    const CollectCapGuard cap(64);
-    const ChunkQuantiles fast = quantiles_of_values(dir.path.string(), distances, lengths);
-    ChunkPhase1Info info;
-    info.chunk_id = 1;
-    const ChunkQuantiles refined =
-        compute_chunk_quantiles_refined_for_tests(dir.path.string(), {info}, 1.0);
+    const ChunkQuantiles q = quantiles_of_values(dir.path.string(), distances, lengths);
     ChunkQuantiles ref;
     reference_quantiles(distances, lengths, &ref);
-    expect_quantiles_equal(fast, ref, "fast above the collect cap");
-    expect_quantiles_equal(refined, ref, "narrowing path");
-    // The bound: the histogram, a refinement pass, a second refinement pass
-    // and the collect pass.
-    EXPECT_LE(fast.passes, 4) << "fast passes: " << fast.passes;
-    EXPECT_GT(refined.passes, 4) << "narrowing passes: " << refined.passes;
-    std::fprintf(stderr, "FastQuantilesRefineAboveTheCollectCap: fast %d pass(es), narrowing %d\n",
-                 fast.passes, refined.passes);
-    // The production cap must take the same path with the same values.
-    set_collect_cap_for_tests(0);
-    const ChunkQuantiles production = quantiles_of_values(dir.path.string(), distances, lengths);
-    expect_quantiles_equal(production, ref, "fast at the production cap");
-    EXPECT_LE(production.passes, 2) << "production passes: " << production.passes;
-    std::fprintf(stderr, "FastQuantilesRefineAboveTheCollectCap: production %d pass(es)\n",
-                 production.passes);
+    expect_quantiles_equal(q, ref, "crowded bin");
+    EXPECT_LE(q.passes, 2) << "passes: " << q.passes;
 }
 
+// A stream with a single repeated length: the MAD is 0 and no length is kept.
 TEST(ChunkFits, FastQuantilesAgreeOnADegenerateStream) {
     TempDir dir("chunk_quant_degenerate");
     std::vector<double> distances(1000, 0.5);
     std::vector<double> lengths(2000, 0.25);
     const ChunkQuantiles fast = quantiles_of_values(dir.path.string(), distances, lengths);
-    ChunkPhase1Info info;
-    info.chunk_id = 1;
-    const ChunkQuantiles refined = compute_chunk_quantiles_refined_for_tests(
-        dir.path.string(), {info}, 1.0);
     ChunkQuantiles reference;
     reference_quantiles(distances, lengths, &reference);
     expect_quantiles_equal(fast, reference, "degenerate");
-    expect_quantiles_equal(refined, reference, "degenerate");
     EXPECT_LE(fast.passes, 3);
 }
 
-// FITSA-1: a value repeated more often than the collect cap at a wanted rank. The
-// refinement of a bin ends at cells that agree to ~15 digits, so the repeats of one
-// value stay in one cell above the cap; the fast path failed there and the
-// narrowing path, which cannot separate identical values, ran 128 passes over
-// all phase-1 files and threw "a quantile refinement did not converge". A cell
-// above the cap is now collected as distinct values with counts.
+// FITSA-1: a value repeated more often than the collect cap at a wanted rank:
+// its bin is collected as distinct values with counts.
 void expect_ties_above_the_cap(std::int64_t copies, int distinct, bool tie_lengths,
                                const char* what) {
     TempDir dir("chunk_quant_ties");
@@ -2159,14 +2004,7 @@ void expect_ties_above_the_cap(std::int64_t copies, int distinct, bool tie_lengt
     ChunkQuantiles ref;
     reference_quantiles(distances, lengths, &ref);
     expect_quantiles_equal(q, ref, what);
-    // The narrowing path would have needed 128 passes over all phase-1 files.
-    EXPECT_LE(q.passes, 8) << what << ": " << q.passes << " passes";
-}
-
-TEST(ChunkFits, FastQuantilesCollectRepeatedValuesAboveTheCollectCap) {
-    const CollectCapGuard cap(16);
-    expect_ties_above_the_cap(2000, 300, /*tie_lengths=*/true, "ties above a cap of 16");
-    expect_ties_above_the_cap(40, 300, /*tie_lengths=*/true, "ties just above a cap of 16");
+    EXPECT_LE(q.passes, 3) << what << ": " << q.passes << " passes";
 }
 
 TEST(ChunkFits, MoreThanFourMillionIdenticalValuesAtAWantedRank) {

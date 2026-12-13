@@ -607,20 +607,30 @@ void read_graph_image(std::ifstream& in, const std::string& path, const EncodedG
 }
 
 // ============================================================================
-// Value streams and exact quantiles
+// Exact quantiles of the phase-1 values
 // ============================================================================
+//
+// A piece's quantiles are exact order statistics of up to billions of values
+// in the phase-1 files. Pass 1 counts every value into a fine histogram of its
+// log10 (2^20 bins over [-30, 30]); the next pass collects the exact values of
+// the bins the answers need, and a rank's value is read from its bin's sorted
+// values next to the histogram's exact counts. A bin with more values than the
+// collect cap is collected as its distinct values with their counts: on real
+// data a crowded bin holds few distinct values (the whole kidney's 5.9 M
+// values of one bin are 226 distinct). The plan needs only the histogram: the
+// plain ranks' bins (q10, q90, the 30 % edge length and the median), the
+// window of the MAD's order statistic (from the median's bin interval and the
+// certified bracket of its MAD), the long-edge threshold's bins and the kept
+// 30 % rank's bins. So the answers take two passes, or three when the
+// median's bracket needs the exact median first (all lengths in one bin).
 
 constexpr std::int64_t kHistogramBins = 1 << 20;
 constexpr double kLogLo = -30.0;
 constexpr double kLogHi = 30.0;
-/// A refinement bin larger than this narrows before collecting (a degenerate
-/// value set: all distances equal, ...).
+/// A bin with more values than this is collected as distinct values with
+/// counts. One with more distinct values than this is not supported (a piece
+/// of more than ~10^10 values of a continuous stream).
 constexpr std::int64_t kCollectCap = 4'000'000;
-/// The active collect cap. Mutable only for the tests, which force narrow
-/// mode on a handful of values (`set_collect_cap_for_tests()`); production
-/// runs never change it.
-std::int64_t g_collect_cap = kCollectCap;
-std::int64_t collect_cap() { return g_collect_cap; }
 constexpr std::int64_t kReadBlock = 1 << 20;
 
 double clamp_log(double v) {
@@ -644,14 +654,6 @@ double bin_log_lo(std::int64_t bin) {
 double bin_log_hi(std::int64_t bin) {
     return kLogLo + (kLogHi - kLogLo) * static_cast<double>(bin + 1) /
                     static_cast<double>(kHistogramBins);
-}
-
-std::int64_t sub_bin(double logv, double lo, double hi) {
-    const double v = clamp_log(logv);
-    if (!(v > lo)) return 0;
-    if (!(v < hi)) return kHistogramBins - 1;
-    const double x = (v - lo) / (hi - lo) * static_cast<double>(kHistogramBins);
-    return std::clamp<std::int64_t>(static_cast<std::int64_t>(x), 0, kHistogramBins - 1);
 }
 
 /// Walk every value of the phase-1 files, one chunk at a time:
@@ -716,285 +718,6 @@ void walk_chunk_values(const std::string& dir, const std::vector<ChunkPhase1Info
             }
         }
     }
-}
-
-/// The kinds of value stream the fits need.
-enum class ValueKind { Distances, LogLengths, LogDeviations, KeptLengths };
-
-/// One stream over the phase-1 files.
-struct ValueStream {
-    const std::string* dir = nullptr;
-    const std::vector<ChunkPhase1Info>* chunks = nullptr;
-    double piece_factor = 1.0;
-    ValueKind kind = ValueKind::Distances;
-    /// The median (LogDeviations) or the threshold (KeptLengths).
-    double origin = 0.0;
-
-    ValueStream with_kind(ValueKind k) const {
-        ValueStream s = *this;
-        s.kind = k;
-        return s;
-    }
-};
-
-/// Emit the stream's (log value, value) pairs, transformed to its kind.
-template <class Sink>
-void walk_stream(const ValueStream& stream, Sink&& sink) {
-    auto no_distance = [](double, double) {};
-    auto no_edge = [](double, double) {};
-    auto distance_sink = [&](double logv, double v) {
-        if (stream.kind == ValueKind::Distances) sink(logv, v);
-    };
-    auto edge_sink = [&](double logv, double v) {
-        switch (stream.kind) {
-            case ValueKind::LogLengths:
-                sink(logv, v);
-                break;
-            case ValueKind::LogDeviations: {
-                const double dev = std::abs(logv - stream.origin);
-                sink(dev, dev);
-                break;
-            }
-            case ValueKind::KeptLengths:
-                if (logv < stream.origin) sink(logv, v);
-                break;
-            case ValueKind::Distances:
-                break;
-        }
-    };
-    if (stream.kind == ValueKind::Distances) {
-        walk_chunk_values(*stream.dir, *stream.chunks, stream.piece_factor, distance_sink, no_edge);
-    } else {
-        walk_chunk_values(*stream.dir, *stream.chunks, stream.piece_factor, no_distance, edge_sink);
-    }
-}
-
-/// One narrowing step of a refinement: the parent range `sub_bin` was
-/// evaluated on (exactly the `lo`/`hi` the counting pass used) and the
-/// sub-bin the request followed into.
-struct RefineLevel {
-    double lo = 0.0;
-    double hi = 0.0;
-    std::int64_t bin = 0;
-};
-
-/// A rank of a stream that is being located: the value at `rank` lies in
-/// the refinement bin the request walked into (see `request_selects`).
-struct RankRequest {
-    std::int64_t rank = 0;
-    std::int64_t below = 0;   ///< values below the current bin
-    std::int64_t top_bin = 0; ///< the top-level histogram bin the rank fell into
-    std::vector<RefineLevel> path;  ///< the narrowings so far
-    double lo = kLogLo;       ///< the parent range of the next sub_bin() pass
-    double hi = kLogHi;
-    std::int64_t in_range = 0;
-    bool exact = false;
-    bool collect = false;     ///< the next pass gathers the values of the bin
-    double log_value = 0.0;
-    double raw_value = 0.0;
-    std::vector<std::uint64_t> sub_counts;
-    std::vector<std::pair<double, double>> collected;
-};
-
-/// Locate the bin of a rank in a finished histogram.
-RankRequest request_from_histogram(const std::vector<std::uint64_t>& counts,
-                                   std::int64_t rank) {
-    RankRequest request;
-    request.rank = rank;
-    std::int64_t below = 0;
-    for (std::int64_t bin = 0; bin < kHistogramBins; ++bin) {
-        const std::int64_t count = static_cast<std::int64_t>(counts[static_cast<std::size_t>(bin)]);
-        if (rank < below + count) {
-            request.below = below;
-            request.top_bin = bin;
-            request.lo = bin_log_lo(bin);
-            request.hi = bin_log_hi(bin);
-            request.in_range = count;
-            request.collect = count <= collect_cap();
-            return request;
-        }
-        below += count;
-    }
-    throw std::runtime_error("chunk fits: a quantile rank is outside its histogram");
-}
-
-/// Does `logv` belong to the request's current refinement bin?
-///
-/// Membership is decided by the very index functions that counted the bin
-/// (`histogram_bin` for the top level, `sub_bin` on the recorded parent range
-/// at every narrowing), so a value counted in a pass is collected in the next
-/// pass by construction. A range test against `bin_log_lo()`/`bin_log_hi()`
-/// (or against the recomputed sub-bin bounds) can disagree with the index
-/// functions by one rounding near a bin edge, which dropped or added a value
-/// and made `collected.size() != in_range` -- or, when the counts cancelled,
-/// silently selected a wrong rank.
-bool request_selects(const RankRequest& request, double logv) {
-    if (histogram_bin(logv) != request.top_bin) return false;
-    for (const auto& level : request.path) {
-        if (sub_bin(logv, level.lo, level.hi) != level.bin) return false;
-    }
-    return true;
-}
-
-/// Feed one value of a pass to a request.
-void feed_request(RankRequest& request, double logv, double value) {
-    if (request.exact) return;
-    if (!request_selects(request, logv)) return;
-    if (request.collect) {
-        request.collected.emplace_back(logv, value);
-    } else {
-        if (request.sub_counts.empty()) request.sub_counts.assign(kHistogramBins, 0);
-        ++request.sub_counts[static_cast<std::size_t>(sub_bin(logv, request.lo, request.hi))];
-    }
-}
-
-/// Finish a pass: collect mode sorts and reads the exact value; narrow mode
-/// moves to the sub-bin that holds the rank.
-void finish_request(RankRequest& request) {
-    if (request.exact) return;
-    if (request.collect) {
-        // By construction the pass collected exactly the values the counts
-        // attribute to this bin (see request_selects()); keep the check as a
-        // tripwire against a future member that diverges from the counts.
-        if (static_cast<std::int64_t>(request.collected.size()) != request.in_range) {
-            throw std::runtime_error("chunk fits: a refinement bin changed between passes");
-        }
-        // (log value, raw value): the order of the raw values (log10 is
-        // monotone), ties in the log broken by the value itself.
-        std::sort(request.collected.begin(), request.collected.end());
-        const auto& hit = request.collected[static_cast<std::size_t>(request.rank - request.below)];
-        request.log_value = hit.first;
-        request.raw_value = hit.second;
-        request.exact = true;
-        std::vector<std::pair<double, double>>().swap(request.collected);
-        std::vector<std::uint64_t>().swap(request.sub_counts);
-        return;
-    }
-    // Narrow to the sub-bin that holds the rank.
-    const std::int64_t rel = request.rank - request.below;
-    std::int64_t below = 0;
-    for (std::int64_t bin = 0; bin < kHistogramBins; ++bin) {
-        const std::int64_t count =
-            static_cast<std::int64_t>(request.sub_counts[static_cast<std::size_t>(bin)]);
-        if (rel < below + count) {
-            const double lo = request.lo;
-            const double hi = request.hi;
-            // Record the parent range exactly as this pass's sub_bin() saw it:
-            // the next pass counts and collects with the same evaluation.
-            request.path.push_back({lo, hi, bin});
-            request.below += below;
-            request.lo = lo + (hi - lo) * static_cast<double>(bin) /
-                               static_cast<double>(kHistogramBins);
-            request.hi = lo + (hi - lo) * static_cast<double>(bin + 1) /
-                               static_cast<double>(kHistogramBins);
-            request.in_range = count;
-            request.collect = count <= collect_cap();
-            if (request.collect) std::vector<std::uint64_t>().swap(request.sub_counts);
-            else std::fill(request.sub_counts.begin(), request.sub_counts.end(), 0u);
-            return;
-        }
-        below += count;
-    }
-    throw std::runtime_error("chunk fits: a refinement rank is outside its bin");
-}
-
-bool any_pending(const std::vector<RankRequest>& requests) {
-    for (const auto& r : requests) if (!r.exact) return true;
-    return false;
-}
-
-/// Resolve the requests of two streams that are both the plain value streams
-/// (distances, log lengths) with shared passes.
-void resolve_pair(const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
-                  double piece_factor,
-                  std::vector<RankRequest>* distance_requests,
-                  std::vector<RankRequest>* edge_requests, int* passes) {
-    for (int round = 0; round < 128; ++round) {
-        const bool want_distance = any_pending(*distance_requests);
-        const bool want_edge = any_pending(*edge_requests);
-        if (!want_distance && !want_edge) return;
-        auto dist_sink = [&](double logv, double v) {
-            for (auto& r : *distance_requests) feed_request(r, logv, v);
-        };
-        auto edge_sink = [&](double logv, double v) {
-            for (auto& r : *edge_requests) feed_request(r, logv, v);
-        };
-        auto no_distance = [](double, double) {};
-        auto no_edge = [](double, double) {};
-        if (want_distance && want_edge) {
-            walk_chunk_values(dir, chunks, piece_factor, dist_sink, edge_sink);
-        } else if (want_distance) {
-            walk_chunk_values(dir, chunks, piece_factor, dist_sink, no_edge);
-        } else {
-            walk_chunk_values(dir, chunks, piece_factor, no_distance, edge_sink);
-        }
-        ++*passes;
-        for (auto* list : {distance_requests, edge_requests}) {
-            for (auto& r : *list) finish_request(r);
-        }
-    }
-    throw std::runtime_error("chunk fits: a quantile refinement did not converge");
-}
-
-/// Resolve the requests of one (possibly derived) stream.
-void resolve_stream(const ValueStream& stream, std::vector<RankRequest>* requests, int* passes) {
-    for (int round = 0; round < 128; ++round) {
-        if (!any_pending(*requests)) return;
-        walk_stream(stream, [&](double logv, double v) {
-            for (auto& r : *requests) feed_request(r, logv, v);
-        });
-        ++*passes;
-        for (auto& r : *requests) finish_request(r);
-    }
-    throw std::runtime_error("chunk fits: a quantile refinement did not converge");
-}
-
-/// The histogram of a stream.
-std::vector<std::uint64_t> stream_histogram(const ValueStream& stream, std::int64_t* total,
-                                            int* passes) {
-    std::vector<std::uint64_t> counts(kHistogramBins, 0);
-    std::int64_t n = 0;
-    walk_stream(stream, [&](double logv, double) {
-        ++counts[static_cast<std::size_t>(histogram_bin(logv))];
-        ++n;
-    });
-    ++*passes;
-    *total = n;
-    return counts;
-}
-
-/// One quantile of a stream: the rank interpolation and the requests that
-/// resolve its two values.
-struct QuantileRequest {
-    QuantileInterpolation interpolation;
-    int first = 0;   ///< index in the request list
-    int count = 1;   ///< 1 when both ranks are the same value
-    bool log_space = false;
-};
-
-QuantileRequest make_quantile(const std::vector<std::uint64_t>& counts, std::int64_t total,
-                              double p, bool log_space, std::vector<RankRequest>* requests) {
-    QuantileRequest out;
-    out.interpolation = quantile_interpolation(total, p);
-    out.log_space = log_space;
-    out.first = static_cast<int>(requests->size());
-    requests->push_back(request_from_histogram(counts, out.interpolation.lo));
-    if (out.interpolation.lo != out.interpolation.hi) {
-        requests->push_back(request_from_histogram(counts, out.interpolation.hi));
-        out.count = 2;
-    }
-    return out;
-}
-
-/// The quantile value with `quantile_sorted()`'s interpolation.
-double interpolate_quantile(const std::vector<RankRequest>& requests,
-                            const QuantileRequest& q) {
-    const RankRequest& lo = requests[static_cast<std::size_t>(q.first)];
-    const double lo_value = q.log_space ? lo.log_value : lo.raw_value;
-    if (q.count == 1) return lo_value;
-    const RankRequest& hi = requests[static_cast<std::size_t>(q.first + 1)];
-    const double hi_value = q.log_space ? hi.log_value : hi.raw_value;
-    return lo_value * (1.0 - q.interpolation.frac) + hi_value * q.interpolation.frac;
 }
 
 // ============================================================================
@@ -3757,12 +3480,6 @@ std::string chunk_nbr_path(const std::string& dir, int chunk_id) {
     return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".nbr")).string();
 }
 
-std::int64_t set_collect_cap_for_tests(std::int64_t cap) {
-    const std::int64_t previous = g_collect_cap;
-    g_collect_cap = cap > 0 ? cap : kCollectCap;
-    return previous;
-}
-
 /// Test-only: build one chunk's compact image from an edge list (src < dst,
 /// sorted by (src, dst)), write it as the cache stores it, read it back and
 /// compare the two images bit for bit. The synthetic case is the one the
@@ -4020,169 +3737,29 @@ double piece_normalization_factor(const std::vector<ChunkPhase1Info>& chunks) {
     return mx > 0.0 ? mx * 1.1 : 1.0;
 }
 
-ChunkQuantiles compute_chunk_quantiles_refined(const std::string& dir,
-                                               const std::vector<ChunkPhase1Info>& chunks,
-                                               double piece_factor) {
-    const auto t0 = clock_type::now();
-    ChunkQuantiles out;
-    out.normalization_factor = piece_factor;
-    int passes = 0;
-
-    ValueStream distances;
-    distances.dir = &dir;
-    distances.chunks = &chunks;
-    distances.piece_factor = piece_factor;
-    distances.kind = ValueKind::Distances;
-    const ValueStream lengths = distances.with_kind(ValueKind::LogLengths);
-
-    // One pass over the distance and the edge sections: the two coarse
-    // histograms.
-    std::vector<std::uint64_t> distance_counts(kHistogramBins, 0);
-    std::vector<std::uint64_t> length_counts(kHistogramBins, 0);
-    std::int64_t n_distances = 0, n_edges = 0;
-    walk_chunk_values(dir, chunks, piece_factor,
-        [&](double logv, double) {
-            ++distance_counts[static_cast<std::size_t>(histogram_bin(logv))];
-            ++n_distances;
-        },
-        [&](double logv, double) {
-            ++length_counts[static_cast<std::size_t>(histogram_bin(logv))];
-            ++n_edges;
-        });
-    ++passes;
-    out.n_distances = n_distances;
-    out.n_edges = n_edges;
-    if (n_distances == 0) throw std::runtime_error("chunk fits: the piece has no molecule");
-    if (n_edges == 0) throw std::runtime_error("chunk fits: the piece has no graph edge");
-
-    // The start quantiles of the noise fit and the edge quantiles of the
-    // noise graph and of the segmentation graph.
-    std::vector<RankRequest> distance_requests;
-    std::vector<RankRequest> length_requests;
-    const QuantileRequest q10 =
-        make_quantile(distance_counts, n_distances, 0.1, false, &distance_requests);
-    const QuantileRequest q90 =
-        make_quantile(distance_counts, n_distances, 0.9, false, &distance_requests);
-    const QuantileRequest q30 =
-        make_quantile(length_counts, n_edges, 0.3, false, &length_requests);
-    const QuantileRequest log_median =
-        make_quantile(length_counts, n_edges, 0.5, true, &length_requests);
-    resolve_pair(dir, chunks, piece_factor, &distance_requests,
-                 &length_requests, &passes);
-    out.q10 = interpolate_quantile(distance_requests, q10);
-    out.q90 = interpolate_quantile(distance_requests, q90);
-    out.noise_min_edge_length = interpolate_quantile(length_requests, q30);
-    const double median_log = interpolate_quantile(length_requests, log_median);
-
-    // The long-edge threshold: median + 2 MAD of the log lengths, the rule of
-    // filter_long_edges() (MAD normalised by 1.4826).
-    ValueStream deviations = lengths.with_kind(ValueKind::LogDeviations);
-    deviations.origin = median_log;
-    std::int64_t n_deviations = 0;
-    const std::vector<std::uint64_t> deviation_counts =
-        stream_histogram(deviations, &n_deviations, &passes);
-    std::vector<RankRequest> deviation_requests;
-    const QuantileRequest mad =
-        make_quantile(deviation_counts, n_deviations, 0.5, false, &deviation_requests);
-    resolve_stream(deviations, &deviation_requests, &passes);
-    double mad_value = interpolate_quantile(deviation_requests, mad);
-    mad_value *= 1.4826;
-    out.long_edge_threshold_log = median_log + 2.0 * mad_value;
-
-    // The 30 % quantile of the kept lengths (the segmentation graph's
-    // min_edge_length).
-    ValueStream kept = lengths.with_kind(ValueKind::KeptLengths);
-    kept.origin = out.long_edge_threshold_log;
-    std::int64_t n_kept = 0;
-    const std::vector<std::uint64_t> kept_counts = stream_histogram(kept, &n_kept, &passes);
-    out.n_kept_edges = n_kept;
-    if (n_kept > 0) {
-        std::vector<RankRequest> kept_requests;
-        const QuantileRequest kept_q =
-            make_quantile(kept_counts, n_kept, 0.3, false, &kept_requests);
-        resolve_stream(kept, &kept_requests, &passes);
-        out.min_edge_length = interpolate_quantile(kept_requests, kept_q);
-    } else {
-        out.min_edge_length = out.noise_min_edge_length;
-    }
-
-    out.passes = passes;
-    out.seconds = seconds_since(t0);
-    return out;
-}
-
-// ============================================================================
-// The fast exact quantiles: fine histograms plus one collect pass per stream
-// ============================================================================
-//
-// The refinement path above reads the phase-1 files once per histogram and once
-// per narrowing round (six passes at best, twelve on the whole-kidney piece).
-// This path needs two:
-//  1. a fine histogram of the distances and of the log edge lengths, and the
-//     planning of every bin the answers need: the plain ranks' bins (q10, q90,
-//     the 30 % edge length and the median), the window of the MAD's order
-//     statistic, the long-edge threshold's bin (the kept count) and the kept
-//     30 % rank's bins. All of them follow from the counts alone: the derived
-//     ones use the median's bin interval and the certified bracket of its MAD;
-//  2. one collect pass over both sections that gathers the exact values of
-//     those bins (and, for a bin above the collect cap, its sub-histogram).
-//     If a rank was above the cap, a third pass collects the values of its
-//     sub-bin (and a fourth would only be needed for a value set concentrated
-//     into a single sub-bin: more than 4 M values agreeing to ~10 significant
-//     digits). The bound is four passes up to 2^31 values.
-// Every value is the same order statistic and interpolation as the refinement
-// path's; `count_lt`/`order_stat` read a cell's exact values next to the fine
-// histogram's exact counts, so a rank inside a collected cell is exact to the
-// last bit. When the fast path cannot certify a value (a bracket does not
-// exist, a bin cannot be refined within the budget, or a MAD-window bin is
-// above the cap) the function returns false and the caller runs the
-// refinement path (degenerate value sets: all lengths equal, ...).
-
 namespace {
-/// The number of sub-bins of one refinement level (2^20 over the parent's log
-/// range). A bin with up to 2^31 values refines to at most 2^31 / 2^20 values
-/// per sub-bin unless the values agree to about ten significant digits.
-constexpr std::int64_t kSubBins = 1 << 20;
-/// The most bins one fast path refines (4 B per sub-bin, so 96 MiB at most):
-/// a stream that needs more is pathological and hands over to the narrowing
-/// path.
-constexpr std::int64_t kRefineBinBudget = 24;
 
-/// One stream's exact counts: a fine histogram, the exact values of the cells
-/// a collect pass has read, and up to two levels of refinement inside a bin
-/// that holds more values than the collect cap.
-///
-/// A rank whose bin is above the cap is not a reason to hand the whole stream
-/// to the narrowing path: the same pass counts a sub-histogram of the bin
-/// (2^20 sub-bins over the bin's log range), the rank narrows to its sub-bin,
-/// and the next pass collects that sub-bin. A sub-bin still above the cap
-/// (more than 4 M values agreeing to ~10 significant digits) is refined once
-/// more, so up to 2^40 cells are distinguishable. Every level uses the same
-/// index function that counted it (`histogram_bin` at the top, `sub_bin` on
-/// the recorded parent range below), so a value counted into a cell is
-/// collected in it (the guarantee of `impl-quantile-fix.md`).
+/// One stream's exact counts: the fine histogram and the exact values of the
+/// bins a collect pass has read. A bin's membership is decided by the same
+/// `histogram_bin` that counted it, so a value counted into a bin is collected
+/// in it (the guarantee of `impl-quantile-fix.md`).
 class StreamBins {
 public:
-    void set_counts(std::vector<std::uint64_t> counts) {
-        counts_ = std::move(counts);
-        prefix_.assign(counts_.size() + 1, 0);
-        for (std::size_t b = 0; b < counts_.size(); ++b) {
-            prefix_[b + 1] = prefix_[b] + static_cast<std::int64_t>(counts_[b]);
-        }
+    void set_counts(const std::vector<std::uint64_t>& counts) {
+        prefix_.assign(counts.size() + 1, 0);
+        for (std::size_t b = 0; b < counts.size(); ++b)
+            prefix_[b + 1] = prefix_[b] + static_cast<std::int64_t>(counts[b]);
         total_ = prefix_.back();
-        flags_.assign(counts_.size(), 0);
+        flags_.assign(counts.size(), 0);
     }
 
     std::int64_t total() const { return total_; }
-    std::uint64_t count_in(std::int64_t bin) const {
-        return counts_[static_cast<std::size_t>(bin)];
+    std::int64_t count_in(std::int64_t bin) const {
+        return prefix_[static_cast<std::size_t>(bin) + 1] - prefix_[static_cast<std::size_t>(bin)];
     }
     /// The number of values below the whole bin.
-    std::int64_t below(std::int64_t bin) const {
-        return prefix_[static_cast<std::size_t>(bin)];
-    }
-    bool refined(std::int64_t bin) const { return sub_counts_.count(bin) != 0; }
-    bool pending() const { return pending_ != 0; }
+    std::int64_t below(std::int64_t bin) const { return prefix_[static_cast<std::size_t>(bin)]; }
+    bool pending() const { return !requested_.empty(); }
     bool failed() const { return fail_; }
     void fail() { fail_ = true; }
 
@@ -4204,305 +3781,137 @@ public:
         return true;
     }
 
-    /// The cell of the stream that holds the 0-based rank `k`.
-    struct RankCell {
-        std::int64_t bin = 0;
-        std::int64_t sub = -1;
-        std::int64_t subsub = -1;
-        std::int64_t at = 0;  ///< the rank's 0-based offset inside the cell
-    };
-
-    bool rank_cell(std::int64_t k, RankCell* cell) const {
-        std::int64_t bin = 0;
-        if (!bin_of_rank(k, &bin)) return false;
-        std::int64_t rel = k - below(bin);
-        cell->bin = bin;
-        cell->sub = -1;
-        cell->subsub = -1;
-        cell->at = rel;
-        // A bin collected whole (deduplicated above the cap) answers its ranks
-        // whatever refinement it also has.
-        if (cell_index_.count(key0(bin)) != 0) return true;
-        const auto subs = sub_counts_.find(bin);
-        if (subs == sub_counts_.end()) return true;
-        const std::int64_t sub = sub_of_rank(subs->second, rel);
-        rel -= counts_below(subs->second, sub);
-        cell->sub = sub;
-        cell->at = rel;
-        const auto subs2 = subsub_counts_.find(level_key(bin, sub));
-        if (subs2 == subsub_counts_.end()) return true;
-        const std::int64_t subsub = sub_of_rank(subs2->second, rel);
-        rel -= counts_below(subs2->second, subsub);
-        cell->subsub = subsub;
-        cell->at = rel;
-        return true;
+    /// Collect the bin's values in the next pass (as distinct values with
+    /// counts above the cap). A no-op for an empty or collected bin.
+    void request_bin(std::int64_t bin) {
+        if (bin < 0 || bin >= kHistogramBins) return;
+        if (count_in(bin) == 0 || flags_[static_cast<std::size_t>(bin)] != 0 ||
+            cells_.count(bin) != 0)
+            return;
+        flags_[static_cast<std::size_t>(bin)] = count_in(bin) > kCollectCap ? kDistinct : kCollect;
+        requested_.push_back(bin);
     }
 
-    /// True when the rank's cell has been collected.
-    bool exact(std::int64_t k) const {
-        RankCell cell;
-        return rank_cell(k, &cell) && collected(cell);
-    }
-
-    /// The exact value of the rank, or false when its cell is not collected.
-    bool order_stat(std::int64_t k, double* logv, double* raw) const {
-        RankCell cell;
-        if (!rank_cell(k, &cell)) return false;
-        const auto it = cell_index_.find(cell_key(cell));
-        if (it == cell_index_.end()) return false;
-        const auto& values = cells_[it->second];
-        std::size_t at = static_cast<std::size_t>(cell.at);
-        if (const auto* cum = cell_weights(cell)) {
-            // A deduplicated cell: the distinct value whose run holds the rank.
-            if (cell.at < 0 || cell.at >= static_cast<std::int64_t>(cum->back())) return false;
-            at = static_cast<std::size_t>(
-                std::upper_bound(cum->begin(), cum->end(),
-                                 static_cast<std::uint64_t>(cell.at)) - cum->begin());
-        } else if (cell.at < 0 || cell.at >= static_cast<std::int64_t>(values.size())) {
-            return false;
-        }
-        *logv = values[at].first;
-        *raw = values[at].second;
-        return true;
-    }
-
-    /// Schedule the pass that makes the rank's exact value available: collect
-    /// its cell, refining the bin (or the sub-bin) when its count is above the
-    /// cap. Idempotent; a stream that cannot certify the rank sets failed().
     void request_rank(std::int64_t k) {
-        RankCell cell;
-        if (!rank_cell(k, &cell)) {
+        std::int64_t bin = 0;
+        if (!bin_of_rank(k, &bin)) {
             fail_ = true;
             return;
         }
-        if (collected(cell)) return;
-        if (cell.subsub >= 0) {
-            // The deepest level: a cell above the cap holds values that agree to
-            // ~15 digits, mostly the same value repeated (coordinates on a coarse
-            // grid): collect it as distinct values with counts.
-            request_cell(cell, subsub_count(cell.bin, cell.sub, cell.subsub) > collect_cap());
-            return;
-        }
-        if (cell.sub >= 0) {
-            if (sub_count(cell.bin, cell.sub) > collect_cap()) {
-                request_subhist2(cell.bin, cell.sub);
-                return;
-            }
-            request_cell(cell);
-            return;
-        }
-        if (count_in(cell.bin) > collect_cap() && weighted_keys_.count(key0(cell.bin)) == 0) {
-            request_subhist(cell.bin);
-            return;
-        }
-        request_cell(cell);
-    }
-
-    /// Collect the whole bin (or, above the cap, its sub-histogram).
-    void request_bin_for_later(std::int64_t bin) {
-        if (bin < 0 || bin >= kHistogramBins) return;
-        if (counts_[static_cast<std::size_t>(bin)] == 0) return;
-        if (count_in(bin) > collect_cap() && weighted_keys_.count(key0(bin)) == 0) {
-            request_subhist(bin);
-            return;
-        }
-        RankCell cell;
-        cell.bin = bin;
-        request_cell(cell);
+        request_bin(bin);
     }
 
     /// Collect every bin overlapping [lo, hi] (a bin of margin at each end).
-    /// `refine` lets a bin above the cap be refined (a rank's use); the count
-    /// uses cannot read a refined bin and fail instead.
-    void request_range(double lo, double hi, bool refine) {
+    void request_range(double lo, double hi) {
         if (!(lo < hi)) return;
         if (hi <= kLogLo || lo >= kLogHi) return;
         const std::int64_t first = histogram_bin(std::max(lo, kLogLo));
         const std::int64_t last = histogram_bin(std::min(hi, nextafter(kLogHi, kLogLo)));
         for (std::int64_t bin = std::max<std::int64_t>(0, first - 1);
-             bin <= std::min<std::int64_t>(kHistogramBins - 1, last + 1); ++bin) {
-            if (refine) {
-                request_bin_for_later(bin);
-            } else {
-                RankCell cell;
-                cell.bin = bin;
-                request_cell(cell, count_in(bin) > collect_cap());
-            }
-        }
+             bin <= std::min<std::int64_t>(kHistogramBins - 1, last + 1); ++bin)
+            request_bin(bin);
     }
 
     /// Ask for the values within [low, high] of an origin known to lie in
-    /// [origin_lo, origin_hi] (the MAD candidates and their counting bins).
+    /// [origin_lo, origin_hi] (the MAD candidates and their counting bins):
+    /// an origin's negative side spans [origin - high, origin - low], so the
+    /// union over the origins is [origin_lo - high, origin_hi - low] (and the
+    /// positive side [origin_lo + low, origin_hi + high]).
     void request_magnitude_window(double origin_lo, double origin_hi, double low,
                                   double high) {
-        // The values within [low, high] of any origin in [origin_lo,
-        // origin_hi]: an origin's negative side spans [origin - high,
-        // origin - low], so the union over the origins is
-        // [origin_lo - high, origin_hi - low] (and the positive side
-        // [origin_lo + low, origin_hi + high]).
-        request_range(origin_lo - high, origin_hi - low, /*refine=*/false);
-        request_range(origin_lo + low, origin_hi + high, /*refine=*/false);
+        request_range(origin_lo - high, origin_hi - low);
+        request_range(origin_lo + low, origin_hi + high);
     }
 
-    /// Collect the value's cell in the next pass (for a count that needs it).
+    /// Collect the value's bin in the next pass (for a count that needs it).
     void request_at(double logv) {
         if (logv <= kLogLo || logv >= kLogHi) return;
-        const std::int64_t bin = histogram_bin(logv);
-        if (counts_[static_cast<std::size_t>(bin)] == 0) return;
-        if (!refined(bin)) {
-            request_bin_for_later(bin);
-            return;
-        }
-        const std::int64_t sub = sub_of_value(bin, logv);
-        if (sub_count(bin, sub) > collect_cap()) {
-            if (!has_subsub(bin, sub)) {
-                request_subhist2(bin, sub);
-            } else {
-                RankCell deep;
-                deep.bin = bin;
-                deep.sub = sub;
-                deep.subsub = subsub_index(bin_log_lo(bin), bin_log_hi(bin), logv, sub);
-                request_cell(deep, subsub_count(bin, sub, deep.subsub) > collect_cap());
-            }
-            return;
-        }
-        RankCell cell;
-        cell.bin = bin;
-        cell.sub = sub;
-        request_cell(cell);
+        request_bin(histogram_bin(logv));
     }
 
-    /// The collect sink of a pass: keep a value in the cell it belongs to, or
-    /// count it into the sub-histogram.
+    /// The exact value of the rank, or false when its bin is not collected.
+    bool order_stat(std::int64_t k, double* logv, double* raw) const {
+        std::int64_t bin = 0;
+        if (!bin_of_rank(k, &bin)) return false;
+        const auto it = cells_.find(bin);
+        if (it == cells_.end()) return false;
+        const Cell& cell = it->second;
+        const std::int64_t at = k - below(bin);
+        std::size_t index = static_cast<std::size_t>(at);
+        if (!cell.cum.empty()) {
+            // A distinct-value cell: the value whose run holds the rank.
+            index = static_cast<std::size_t>(
+                std::upper_bound(cell.cum.begin(), cell.cum.end(),
+                                 static_cast<std::uint64_t>(at)) - cell.cum.begin());
+        }
+        if (at < 0 || index >= cell.values.size()) return false;
+        *logv = cell.values[index].first;
+        *raw = cell.values[index].second;
+        return true;
+    }
+
+    /// The collect sink of a pass: keep a value of a requested bin.
     void offer(double logv, double raw) {
         const std::int64_t bin = histogram_bin(logv);
         const std::uint8_t f = flags_[static_cast<std::size_t>(bin)];
         if (f == 0) return;
-        if (f & kFlagCollect) {
-            add_collected(key0(bin), logv, raw);
-            // A bin asked for whole and for its sub-histogram in one pass counts too.
-            if (!(f & kFlagSub)) return;
-        }
-        const double lo = bin_log_lo(bin);
-        const double hi = bin_log_hi(bin);
-        const std::int64_t sub = sub_bin(logv, lo, hi);
-        if (f & kFlagSub) ++sub_counts_.at(bin)[static_cast<std::size_t>(sub)];
-        if (!(f & kFlagSubWork)) return;
-        const std::int64_t k1 = level_key(bin, sub);
-        const auto c1 = cell_flags1_.find(k1);
-        const std::uint8_t sub_flags = c1 == cell_flags1_.end() ? 0 : c1->second;
-        if (sub_flags & kFlagCollect) {
-            add_collected(k1, logv, raw);
+        Cell& cell = pass_[bin];
+        if (f == kCollect) {
+            cell.values.emplace_back(logv, raw);
             return;
         }
-        // A level-2 cell can be collected in a pass where the level-1 cell has
-        // its counts already and nothing asks for them again.
-        const std::int64_t ss = subsub_index(lo, hi, logv, sub);
-        if (sub_flags & kFlagSub) {
-            ++subsub_counts_.at(k1)[static_cast<std::size_t>(ss)];
+        std::uint64_t bits = 0;
+        std::memcpy(&bits, &raw, sizeof(bits));
+        const auto inserted = cell.repeats.try_emplace(bits, 0);
+        ++inserted.first->second;
+        if (!inserted.second) return;
+        if (static_cast<std::int64_t>(cell.values.size()) >= kCollectCap) {
+            fail_ = true;
+            return;
         }
-        const std::int64_t k2 = level2_key(bin, sub, ss);
-        const auto c2 = cell_flags2_.find(k2);
-        if (c2 != cell_flags2_.end()) add_collected(k2, logv, raw);
+        cell.values.emplace_back(logv, raw);
     }
 
-    /// Sort what the pass collected and check it against the counts: the
+    /// Sort what the pass collected and check it against the counts (the
     /// counting index and the collect sink select the same values by
-    /// construction (the same `histogram_bin`/`sub_bin` calls).
+    /// construction). False when a bin's values do not match its count.
     bool finish_pass() {
-        for (auto& values : cells_) std::sort(values.begin(), values.end());
-        for (const std::int64_t key : weighted_keys_) {
-            // The run lengths of the distinct values the pass counted, in order.
-            const auto it = cell_index_.find(key);
-            if (it == cell_index_.end()) continue;
-            const auto& counted = weighted_pass_[key];
-            auto& cum = cell_cum_[key];
-            cum.clear();
-            std::uint64_t total = 0;
-            for (const auto& value : cells_[it->second]) {
-                std::uint64_t bits = 0;
-                std::memcpy(&bits, &value.second, sizeof(bits));
-                const auto c = counted.find(bits);
-                total += c == counted.end() ? 0 : c->second;
-                cum.push_back(total);
-            }
-            if (cum.empty()) cell_cum_.erase(key);
-        }
-        weighted_keys_.clear();
-        weighted_pass_.clear();
         bool complete = !fail_;
-        for (const auto& entry : cell_index_) {
-            const std::int64_t key = entry.first;
-            const auto weights = cell_cum_.find(key);
-            const std::int64_t size = weights != cell_cum_.end()
-                ? static_cast<std::int64_t>(weights->second.back())
-                : static_cast<std::int64_t>(cells_[entry.second].size());
-            if (key < kLevel1Base) {
-                if (size != static_cast<std::int64_t>(counts_[static_cast<std::size_t>(key)]))
-                    complete = false;
-            } else if (key < kLevel2Base) {
-                const std::int64_t bin = (key - kLevel1Base) >> 20;
-                const std::int64_t sub = (key - kLevel1Base) & (kSubBins - 1);
-                if (size != static_cast<std::int64_t>(sub_count(bin, sub))) complete = false;
-            } else {
-                const std::int64_t bin = (key - kLevel2Base) >> 40;
-                const std::int64_t sub = ((key - kLevel2Base) >> 20) & (kSubBins - 1);
-                const std::int64_t subsub = (key - kLevel2Base) & (kSubBins - 1);
-                if (size != static_cast<std::int64_t>(subsub_count(bin, sub, subsub)))
-                    complete = false;
+        for (const std::int64_t bin : requested_) {
+            auto it = pass_.find(bin);
+            if (it == pass_.end()) {
+                complete = false;
+                continue;
             }
+            Cell& cell = it->second;
+            // (log value, raw value): the order of the raw values (log10 is
+            // monotone), ties in the log broken by the value itself.
+            std::sort(cell.values.begin(), cell.values.end());
+            std::int64_t size = static_cast<std::int64_t>(cell.values.size());
+            if (flags_[static_cast<std::size_t>(bin)] == kDistinct) {
+                // The run lengths of the distinct values, in order.
+                std::uint64_t total = 0;
+                cell.cum.reserve(cell.values.size());
+                for (const auto& value : cell.values) {
+                    std::uint64_t bits = 0;
+                    std::memcpy(&bits, &value.second, sizeof(bits));
+                    total += cell.repeats[bits];
+                    cell.cum.push_back(total);
+                }
+                std::unordered_map<std::uint64_t, std::uint64_t>().swap(cell.repeats);
+                size = static_cast<std::int64_t>(total);
+            }
+            if (size != count_in(bin)) complete = false;
+            flags_[static_cast<std::size_t>(bin)] = 0;
+            cells_.emplace(bin, std::move(cell));
         }
-        for (const auto& entry : sub_counts_) {
-            std::uint64_t sum = 0;
-            for (std::uint32_t c : entry.second) sum += c;
-            if (sum != count_in(entry.first)) complete = false;
-        }
-        for (const auto& entry : subsub_counts_) {
-            std::uint64_t sum = 0;
-            for (std::uint32_t c : entry.second) sum += c;
-            const std::int64_t bin = (entry.first - kLevel1Base) >> 20;
-            const std::int64_t sub = entry.first & (kSubBins - 1);
-            if (sum != sub_count(bin, sub)) complete = false;
-        }
-        std::fill(flags_.begin(), flags_.end(), 0);
-        cell_flags1_.clear();
-        cell_flags2_.clear();
-        pending_ = 0;
+        requested_.clear();
+        pass_.clear();
         return complete;
     }
 
-    /// The values collected for the bin (whole) — valid after finish_pass().
-    bool collected(std::int64_t bin) const { return cell_index_.count(key0(bin)) != 0; }
-    bool collected(const RankCell& cell) const {
-        return cell_index_.count(cell_key(cell)) != 0;
-    }
-
-    /// True when the values collected for a bin are exactly the bin's values or
-    /// one of its cells: used by count().
-    const std::vector<std::pair<double, double>>& cell_values(const RankCell& cell) const {
-        return cells_[cell_index_.at(cell_key(cell))];
-    }
-
-    /// The values with a log below `t` (strict) or at most `t` inside one
-    /// collected bin. `cell` must be collected; `bin`'s or cell's values are
-    /// sorted by (log, raw).
-    std::int64_t count_below(const RankCell& cell, double t, bool strict) const {
-        const auto& values = cell_values(cell);
-        std::int64_t position = 0;
-        if (strict) {
-            position = static_cast<std::int64_t>(std::lower_bound(
-                values.begin(), values.end(),
-                std::make_pair(t, -std::numeric_limits<double>::infinity())) - values.begin());
-        } else {
-            position = static_cast<std::int64_t>(std::upper_bound(
-                values.begin(), values.end(),
-                std::make_pair(t, std::numeric_limits<double>::infinity())) - values.begin());
-        }
-        return weight_below(cell, position);
-    }
-
-    /// Values with a log below `t` (`strict`) or at most `t`; false when a bin
-    /// the count needs is not collected (the want is scheduled).
+    /// Values with a log below `t` (`strict`) or at most `t`; false when the
+    /// bin the count needs is not collected (it is requested).
     bool count(double t, bool strict, std::int64_t* out) {
         if (t <= kLogLo) {
             *out = 0;
@@ -4514,64 +3923,31 @@ public:
         }
         const std::int64_t bin = histogram_bin(t);
         std::int64_t n = below(bin);
-        if (counts_[static_cast<std::size_t>(bin)] == 0) {
-            *out = n;
-            return true;
-        }
-        RankCell cell;
-        cell.bin = bin;
-        if (!refined(bin) || collected(bin)) {
-            if (!collected(bin)) {
-                request_bin_for_later(bin);
+        if (count_in(bin) != 0) {
+            const auto it = cells_.find(bin);
+            if (it == cells_.end()) {
+                request_bin(bin);
                 return false;
             }
-            n += count_below(cell, t, strict);
-            *out = n;
-            return true;
+            const auto& values = it->second.values;
+            const std::int64_t position = static_cast<std::int64_t>(
+                strict ? std::lower_bound(values.begin(), values.end(),
+                                          std::make_pair(t, -std::numeric_limits<double>::infinity())) -
+                             values.begin()
+                       : std::upper_bound(values.begin(), values.end(),
+                                          std::make_pair(t, std::numeric_limits<double>::infinity())) -
+                             values.begin());
+            n += weight_below(it->second, position);
         }
-        const double lo = bin_log_lo(bin);
-        const double hi = bin_log_hi(bin);
-        const std::int64_t sub = sub_bin(t, lo, hi);
-        n += static_cast<std::int64_t>(counts_below(sub_counts_.at(bin), sub));
-        cell.sub = sub;
-        if (sub_count(bin, sub) == 0) {
-            *out = n;
-            return true;
-        }
-        if (!has_subsub(bin, sub)) {
-            if (!collected(cell)) {
-                request_cell(cell, sub_count(bin, sub) > collect_cap());
-                return false;
-            }
-            n += count_below(cell, t, strict);
-            *out = n;
-            return true;
-        }
-        const auto& counts = subsub_counts_.at(level_key(bin, sub));
-        const std::int64_t ss = subsub_index(lo, hi, t, sub);
-        n += static_cast<std::int64_t>(counts_below(counts, ss));
-        cell.subsub = ss;
-        if (subsub_count(bin, sub, ss) == 0) {
-            *out = n;
-            return true;
-        }
-        if (!collected(cell)) {
-            request_cell(cell, subsub_count(bin, sub, ss) > collect_cap());
-            return false;
-        }
-        n += count_below(cell, t, strict);
         *out = n;
         return true;
     }
 
     bool count_lt(double t, std::int64_t* out) { return count(t, true, out); }
-    bool count_le(double t, std::int64_t* out) { return count(t, false, out); }
 
     /// The exact number of values within a distance `t` of `origin` (the MAD's
     /// count): whole bins from the prefix, the two edge bins by bisection plus
-    /// a check of the values within an ulp of the window's edges. An edge bin
-    /// above the cap cannot be counted this way: failed() is set (the
-    /// candidate window sits far from the stream's peak in practice).
+    /// a check of the values within an ulp of the window's edges.
     bool magnitude_count(double origin, double t, std::int64_t* out) {
         if (!(t >= 0.0)) {
             *out = 0;
@@ -4590,22 +3966,16 @@ public:
         std::int64_t inner_last = last;
         while (inner_last >= first && !(bin_log_hi(inner_last) < hi)) --inner_last;
         std::int64_t n = 0;
-        if (inner_last >= inner_first) {
-            n += prefix_[static_cast<std::size_t>(inner_last) + 1] -
-                 prefix_[static_cast<std::size_t>(inner_first)];
-        }
+        if (inner_last >= inner_first) n += below(inner_last + 1) - below(inner_first);
         for (std::int64_t bin = first; bin <= last; ++bin) {
             if (bin >= inner_first && bin <= inner_last) continue;
-            if (counts_[static_cast<std::size_t>(bin)] == 0) continue;
-            RankCell cell;
-            cell.bin = bin;
-            if (!collected(bin)) {
-                // A count cannot read a refined bin: collect the bin itself,
-                // as distinct values when it is above the cap.
-                request_cell(cell, count_in(bin) > collect_cap());
+            if (count_in(bin) == 0) continue;
+            const auto it = cells_.find(bin);
+            if (it == cells_.end()) {
+                request_bin(bin);
                 return false;
             }
-            n += edge_bin_count(cell, origin, t);
+            n += edge_bin_count(it->second, origin, t);
         }
         *out = n;
         return true;
@@ -4618,8 +3988,8 @@ public:
     bool magnitude_stat(double origin, std::int64_t k, double low, double high, double* out) {
         if (k < 0 || k >= total_) return false;
         std::vector<double> candidates;
-        for (const auto& entry : cell_index_) {
-            for (const auto& value : cells_[entry.second]) {
+        for (const auto& entry : cells_) {
+            for (const auto& value : entry.second.values) {
                 const double t = std::abs(value.first - origin);
                 if (t < low || t > high) continue;
                 candidates.push_back(t);
@@ -4643,8 +4013,9 @@ public:
     }
 
     /// The conservative bracket [low, high] of the k-th smallest distance from
-    /// an origin that is known only to lie in [origin_lo, origin_hi] (see the
-    /// refinement path's `magnitude_bracket`).
+    /// an origin that is known only to lie in [origin_lo, origin_hi]: the
+    /// smallest window whose possibly-inside count reaches k + 1 and the
+    /// smallest whose certainly-inside count does, by bin widths.
     bool magnitude_bracket(double origin_lo, double origin_hi, std::int64_t k,
                            double* low, double* high) const {
         const double width = bin_log_hi(0) - bin_log_lo(0);
@@ -4668,18 +4039,50 @@ public:
             if (upper_at(mid) <= k) lo_step = mid; else hi_step = mid - 1;
         }
         if (upper_at(lo_step) > k) return false;
-        std::int64_t high_ok = max_step;
-        if (lower_at(high_ok) <= k) return false;
+        if (lower_at(max_step) <= k) return false;
         std::int64_t a = 0, b = max_step;
         while (a < b) {
             const std::int64_t mid = a + (b - a) / 2;
             if (lower_at(mid) > k) b = mid; else a = mid + 1;
         }
-        high_ok = a;
         *low = static_cast<double>(std::max<std::int64_t>(0, lo_step - 1)) * width;
-        *high = static_cast<double>(high_ok + 1) * width;
+        *high = static_cast<double>(a + 1) * width;
         return *high >= *low;
     }
+
+    /// The number of values certainly below `t`: the bins whose whole range
+    /// ends at or before `t` (a value is in bin b only when b is the bin of its
+    /// log, so a bin that ends before t holds none of the values at or above t).
+    std::int64_t certainly_below(double t) const {
+        if (t <= kLogLo) return 0;
+        if (t >= kLogHi) return total_;
+        std::int64_t bin = histogram_bin(t);
+        while (bin > 0 && bin_log_hi(bin - 1) > t) --bin;
+        return below(bin);
+    }
+
+    /// The number of values that may be below `t`: every bin that starts
+    /// before it.
+    std::int64_t possibly_below(double t) const {
+        if (t <= kLogLo) return 0;
+        if (t >= kLogHi) return total_;
+        std::int64_t bin = histogram_bin(t);
+        while (bin + 1 < kHistogramBins && bin_log_lo(bin + 1) < t) ++bin;
+        return below(bin + 1);
+    }
+
+private:
+    static constexpr std::uint8_t kCollect = 1;
+    static constexpr std::uint8_t kDistinct = 2;
+
+    /// The collected values of one bin, sorted by (log, raw). A distinct-value
+    /// cell keeps one entry per value and `cum`, the cumulative run lengths;
+    /// `repeats` counts them while its pass runs.
+    struct Cell {
+        std::vector<std::pair<double, double>> values;
+        std::vector<std::uint64_t> cum;
+        std::unordered_map<std::uint64_t, std::uint64_t> repeats;
+    };
 
     /// The values guaranteed (whole bins inside) and possible (bins
     /// overlapping) in [lo, hi].
@@ -4694,171 +4097,27 @@ public:
         std::int64_t inner_last = last;
         if (bin_log_lo(first) < lo) ++inner_first;
         if (bin_log_hi(last) > hi) --inner_last;
-        if (inner_last >= inner_first) {
-            *lower = prefix_[static_cast<std::size_t>(inner_last) + 1] -
-                     prefix_[static_cast<std::size_t>(inner_first)];
-        }
-        *upper = prefix_[static_cast<std::size_t>(last) + 1] -
-                 prefix_[static_cast<std::size_t>(first)];
+        if (inner_last >= inner_first) *lower = below(inner_last + 1) - below(inner_first);
+        *upper = below(last + 1) - below(first);
     }
 
-private:
-    static constexpr std::int64_t kLevel1Base = std::int64_t{1} << 20;
-    static constexpr std::int64_t kLevel2Base = std::int64_t{1} << 41;
-    static constexpr std::uint8_t kFlagCollect = 1;
-    static constexpr std::uint8_t kFlagSub = 2;
-    /// The bin has work below the first level (a cell or a sub-histogram of a
-    /// sub-bin): `offer` must look at the sub-bin even when the top-level byte
-    /// asks for nothing.
-    static constexpr std::uint8_t kFlagSubWork = 4;
-
-    static std::int64_t key0(std::int64_t bin) { return bin; }
-    static std::int64_t level_key(std::int64_t bin, std::int64_t sub) {
-        return kLevel1Base + (bin << 20) + sub;
-    }
-    static std::int64_t level2_key(std::int64_t bin, std::int64_t sub, std::int64_t subsub) {
-        return kLevel2Base + (bin << 40) + (sub << 20) + subsub;
-    }
-    static std::int64_t cell_key(const RankCell& cell) {
-        if (cell.subsub >= 0) return level2_key(cell.bin, cell.sub, cell.subsub);
-        if (cell.sub >= 0) return level_key(cell.bin, cell.sub);
-        return key0(cell.bin);
-    }
-
-    std::int64_t sub_of_value(std::int64_t bin, double logv) const {
-        return sub_bin(logv, bin_log_lo(bin), bin_log_hi(bin));
-    }
-    /// The level-1 position of a value as `sub_bin` computes it, in [0, N]: the
-    /// exact `(v - lo) / (hi - lo) * N` of the counting pass (the subtraction
-    /// is exact, both values are close).
-    static double sub_position(double lo, double hi, double logv) {
-        const double v = clamp_log(logv);
-        if (!(v > lo)) return 0.0;
-        if (!(v < hi)) return static_cast<double>(kSubBins);
-        return (v - lo) / (hi - lo) * static_cast<double>(kSubBins);
-    }
-    /// The level-2 sub-bin of a value inside a level-1 sub-bin: the fractional
-    /// part of the level-1 position, not the recomputed sub-bin edges. The
-    /// edges `lo + (hi - lo) * k / N` differ from each other by a sub-bin width
-    /// after a subtraction of two large negative logs, which can collapse a
-    /// whole sub-histogram into one boundary sub-bin.
-    static std::int64_t subsub_index(double lo, double hi, double logv, std::int64_t sub) {
-        const double x = sub_position(lo, hi, logv);
-        const double y = (x - static_cast<double>(sub)) * static_cast<double>(kSubBins);
-        if (!(y > 0.0)) return 0;
-        if (!(y < static_cast<double>(kSubBins))) return kSubBins - 1;
-        return static_cast<std::int64_t>(y);
-    }
-    static std::int64_t sub_of_rank(const std::vector<std::uint32_t>& counts,
-                                    std::int64_t rel) {
-        std::int64_t below = 0;
-        for (std::int64_t s = 0; s < kSubBins; ++s) {
-            below += counts[static_cast<std::size_t>(s)];
-            if (rel < below) return s;
-        }
-        return kSubBins - 1;
-    }
-    static std::int64_t counts_below(const std::vector<std::uint32_t>& counts,
-                                     std::int64_t sub) {
-        std::int64_t below = 0;
-        for (std::int64_t s = 0; s < sub; ++s) below += counts[static_cast<std::size_t>(s)];
-        return below;
-    }
-
-    std::uint64_t sub_count(std::int64_t bin, std::int64_t sub) const {
-        const auto it = sub_counts_.find(bin);
-        return it == sub_counts_.end() ? 0
-                                       : it->second[static_cast<std::size_t>(sub)];
-    }
-    bool has_subsub(std::int64_t bin, std::int64_t sub) const {
-        return subsub_counts_.count(level_key(bin, sub)) != 0;
-    }
-    std::uint64_t subsub_count(std::int64_t bin, std::int64_t sub,
-                               std::int64_t subsub) const {
-        const auto it = subsub_counts_.find(level_key(bin, sub));
-        return it == subsub_counts_.end() ? 0
-                                          : it->second[static_cast<std::size_t>(subsub)];
-    }
-
-    std::vector<std::pair<double, double>>& cell(std::int64_t key) {
-        auto it = cell_index_.find(key);
-        if (it == cell_index_.end()) {
-            it = cell_index_.emplace(key, cells_.size()).first;
-            cells_.emplace_back();
-        }
-        return cells_[it->second];
-    }
-
-    void request_cell(const RankCell& cell, bool dedupe = false) {
-        if (collected(cell)) return;
-        // An empty cell collects nothing and would be "wanted" again by every
-        // pass: it answers without a pass (its count is known to be 0).
-        if (cell.subsub >= 0) {
-            if (subsub_count(cell.bin, cell.sub, cell.subsub) == 0) return;
-        } else if (cell.sub >= 0) {
-            if (sub_count(cell.bin, cell.sub) == 0) return;
-        } else if (count_in(cell.bin) == 0) {
-            return;
-        }
-        const std::int64_t key = cell_key(cell);
-        if (dedupe) weighted_keys_.insert(key);
-        if (cell.subsub >= 0) {
-            const auto [it, fresh] = cell_flags2_.emplace(key, kFlagCollect);
-            if (fresh) ++pending_;
-            it->second |= kFlagCollect;
-            flags_[static_cast<std::size_t>(cell.bin)] |= kFlagSubWork;
-            return;
-        }
-        if (cell.sub >= 0) {
-            const auto [it, fresh] = cell_flags1_.emplace(key, kFlagCollect);
-            if (fresh) ++pending_;
-            it->second |= kFlagCollect;
-            flags_[static_cast<std::size_t>(cell.bin)] |= kFlagSubWork;
-            return;
-        }
-        if (flags_[static_cast<std::size_t>(cell.bin)] == 0) ++pending_;
-        flags_[static_cast<std::size_t>(cell.bin)] |= kFlagCollect;
-    }
-
-    void request_subhist(std::int64_t bin) {
-        if (refined(bin)) return;
-        if (flags_[static_cast<std::size_t>(bin)] & (kFlagCollect | kFlagSub)) return;
-        if (refined_bins_ >= kRefineBinBudget) {
-            fail_ = true;
-            return;
-        }
-        sub_counts_.emplace(bin, std::vector<std::uint32_t>(static_cast<std::size_t>(kSubBins), 0));
-        ++refined_bins_;
-        flags_[static_cast<std::size_t>(bin)] |= kFlagSub;
-        ++pending_;
-    }
-
-    void request_subhist2(std::int64_t bin, std::int64_t sub) {
-        if (has_subsub(bin, sub)) return;
-        const std::int64_t key = level_key(bin, sub);
-        const auto it = cell_flags1_.find(key);
-        if (it != cell_flags1_.end() && (it->second & kFlagSub)) return;
-        if (refined_bins_ >= kRefineBinBudget) {
-            fail_ = true;
-            return;
-        }
-        subsub_counts_.emplace(key, std::vector<std::uint32_t>(static_cast<std::size_t>(kSubBins), 0));
-        ++refined_bins_;
-        cell_flags1_[key] |= kFlagSub;
-        flags_[static_cast<std::size_t>(bin)] |= kFlagSubWork;
-        ++pending_;
+    /// The number of values (not distinct values) before `position` of a
+    /// collected cell.
+    static std::int64_t weight_below(const Cell& cell, std::int64_t position) {
+        if (cell.cum.empty()) return position;
+        return position <= 0 ? 0
+                             : static_cast<std::int64_t>(cell.cum[static_cast<std::size_t>(position) - 1]);
     }
 
     /// The values of one collected bin that the candidate rule accepts
     /// (`|log - origin| <= t`): a bisection, then the values within a few ulps
     /// of the window's edges, where the rounding of `origin +/- t` can move one
     /// across, are tested one by one.
-    std::int64_t edge_bin_count(const RankCell& cell, double origin, double t) const {
-        const auto& values = cell_values(cell);
-        const auto* cum = cell_weights(cell);
+    static std::int64_t edge_bin_count(const Cell& cell, double origin, double t) {
+        const auto& values = cell.values;
         const auto weight = [&](std::size_t i) -> std::int64_t {
-            if (cum == nullptr) return 1;
-            return static_cast<std::int64_t>((*cum)[i] - (i == 0 ? 0 : (*cum)[i - 1]));
+            if (cell.cum.empty()) return 1;
+            return static_cast<std::int64_t>(cell.cum[i] - (i == 0 ? 0 : cell.cum[i - 1]));
         };
         const double lo = origin - t;
         const double hi = origin + t;
@@ -4873,132 +4132,44 @@ private:
         // The first and last few of the bisected range: an entry that the exact
         // rule rejects can only sit within an ulp of the window's edge.
         for (auto it = lower; it != upper && it != lower + 8; ++it) {
-            if (!(std::abs(it->first - origin) <= t)) {
+            if (!(std::abs(it->first - origin) <= t))
                 n -= weight(static_cast<std::size_t>(it - values.begin()));
-            }
         }
         for (auto it = upper; it != lower && it != upper - 8; --it) {
             const auto prev = std::prev(it);
-            if (!(std::abs(prev->first - origin) <= t)) {
+            if (!(std::abs(prev->first - origin) <= t))
                 n -= weight(static_cast<std::size_t>(prev - values.begin()));
-            }
         }
         // Just outside: entries the rule accepts (again within an ulp only).
         for (auto it = lower; it != values.begin() && lower - it <= 8; --it) {
-            if (std::abs(std::prev(it)->first - origin) <= t) {
-                n += weight(static_cast<std::size_t>(std::prev(it) - values.begin()));
-            } else {
-                break;
-            }
+            if (!(std::abs(std::prev(it)->first - origin) <= t)) break;
+            n += weight(static_cast<std::size_t>(std::prev(it) - values.begin()));
         }
         for (auto it = upper; it != values.end() && it - upper <= 8; ++it) {
-            if (std::abs(it->first - origin) <= t) {
-                n += weight(static_cast<std::size_t>(it - values.begin()));
-            } else {
-                break;
-            }
+            if (!(std::abs(it->first - origin) <= t)) break;
+            n += weight(static_cast<std::size_t>(it - values.begin()));
         }
         return n;
     }
 
-    /// The run lengths of a deduplicated cell (cumulative over its distinct
-    /// values), or null for a cell that holds every value once.
-    const std::vector<std::uint64_t>* cell_weights(const RankCell& cell) const {
-        const auto it = cell_cum_.find(cell_key(cell));
-        return it == cell_cum_.end() ? nullptr : &it->second;
-    }
-
-    /// The number of values (not distinct values) before position `position`
-    /// of a collected cell.
-    std::int64_t weight_below(const RankCell& cell, std::int64_t position) const {
-        const auto* cum = cell_weights(cell);
-        if (cum == nullptr) return position;
-        return position <= 0 ? 0 : static_cast<std::int64_t>((*cum)[static_cast<std::size_t>(position) - 1]);
-    }
-
-    /// A collected value into its cell. A cell asked for as `dedupe` keeps
-    /// one entry per distinct value and counts the repeats (a cell above the
-    /// cap is mostly the same few values; more than the cap of distinct ones
-    /// fails the stream instead).
-    void add_collected(std::int64_t key, double logv, double raw) {
-        if (weighted_keys_.empty() || weighted_keys_.count(key) == 0) {
-            cell(key).emplace_back(logv, raw);
-            return;
-        }
-        std::uint64_t bits = 0;
-        std::memcpy(&bits, &raw, sizeof(bits));
-        const auto inserted = weighted_pass_[key].try_emplace(bits, 0);
-        ++inserted.first->second;
-        if (!inserted.second) return;
-        auto& values = cell(key);
-        if (static_cast<std::int64_t>(values.size()) >= collect_cap()) {
-            fail_ = true;
-            return;
-        }
-        values.emplace_back(logv, raw);
-    }
-
-    std::vector<std::uint64_t> counts_;
     std::vector<std::int64_t> prefix_;
     std::int64_t total_ = 0;
-    std::vector<std::uint8_t> flags_;
-    std::int64_t pending_ = 0;
+    std::vector<std::uint8_t> flags_;  ///< the bins the pass in flight collects
+    std::vector<std::int64_t> requested_;
     bool fail_ = false;
-    std::int64_t refined_bins_ = 0;
-    std::unordered_map<std::int64_t, std::vector<std::uint32_t>> sub_counts_;
-    std::unordered_map<std::int64_t, std::vector<std::uint32_t>> subsub_counts_;
-    std::unordered_map<std::int64_t, std::uint8_t> cell_flags1_;
-    std::unordered_map<std::int64_t, std::uint8_t> cell_flags2_;
-    std::unordered_map<std::int64_t, std::size_t> cell_index_;
-    std::vector<std::vector<std::pair<double, double>>> cells_;
-    /// The cells collected as distinct values with counts: the cells to
-    /// dedupe in the pass in flight, their counts by the value's bits, and the
-    /// finished cells' cumulative run lengths.
-    std::unordered_set<std::int64_t> weighted_keys_;
-    std::unordered_map<std::int64_t, std::unordered_map<std::uint64_t, std::uint64_t>>
-        weighted_pass_;
-    std::unordered_map<std::int64_t, std::vector<std::uint64_t>> cell_cum_;
+    std::unordered_map<std::int64_t, Cell> cells_;  ///< the collected bins
+    std::unordered_map<std::int64_t, Cell> pass_;   ///< the pass in flight
 };
 
-/// The number of values certainly below `t`: the bins whose whole range ends
-/// at or before `t` (the counting index puts a value in bin b only when b is
-/// the bin of its log, so a bin that ends before t holds none of the values at
-/// or above t).
-std::int64_t certainly_below(const StreamBins& bins, double t) {
-    if (t <= kLogLo) return 0;
-    if (t >= kLogHi) return bins.total();
-    std::int64_t n = 0;
-    std::int64_t bin = histogram_bin(t);
-    while (bin > 0 && bin_log_hi(bin - 1) > t) --bin;
-    for (std::int64_t b = 0; b < bin; ++b) n += static_cast<std::int64_t>(bins.count_in(b));
-    return n;
-}
+}  // namespace
 
-/// The number of values that may be below `t`: every bin that starts before it.
-std::int64_t possibly_below(const StreamBins& bins, double t) {
-    if (t <= kLogLo) return 0;
-    if (t >= kLogHi) return bins.total();
-    std::int64_t bin = histogram_bin(t);
-    while (bin + 1 < kHistogramBins && bin_log_lo(bin + 1) < t) ++bin;
-    std::int64_t n = 0;
-    for (std::int64_t b = 0; b <= bin; ++b) n += static_cast<std::int64_t>(bins.count_in(b));
-    return n;
-}
-
-} // namespace
-
-bool compute_chunk_quantiles_fast(const std::string& dir,
-                                  const std::vector<ChunkPhase1Info>& chunks,
-                                  double piece_factor, ChunkQuantiles* out) {
+ChunkQuantiles compute_chunk_quantiles_of_edges(const std::string& dir,
+                                                const std::vector<ChunkPhase1Info>& chunks,
+                                                double piece_factor) {
     const auto t0 = clock_type::now();
+    ChunkQuantiles out;
+    out.normalization_factor = piece_factor;
     int passes = 0;
-    out->normalization_factor = piece_factor;
-
-    ValueStream distances;
-    distances.dir = &dir;
-    distances.chunks = &chunks;
-    distances.piece_factor = piece_factor;
-    distances.kind = ValueKind::Distances;
 
     // ---------------------------------------------------------------- pass 1
     std::vector<std::uint64_t> distance_counts(kHistogramBins, 0);
@@ -5014,59 +4185,50 @@ bool compute_chunk_quantiles_fast(const std::string& dir,
             ++n_edges;
         });
     ++passes;
-    out->n_distances = n_distances;
-    out->n_edges = n_edges;
+    out.n_distances = n_distances;
+    out.n_edges = n_edges;
     if (n_distances == 0) throw std::runtime_error("chunk fits: the piece has no molecule");
     if (n_edges == 0) throw std::runtime_error("chunk fits: the piece has no graph edge");
 
     StreamBins distance_bins;
     StreamBins length_bins;
-    distance_bins.set_counts(std::move(distance_counts));
-    length_bins.set_counts(std::move(length_counts));
+    distance_bins.set_counts(distance_counts);
+    length_bins.set_counts(length_counts);
+    std::vector<std::uint64_t>().swap(distance_counts);
+    std::vector<std::uint64_t>().swap(length_counts);
 
     const QuantileInterpolation q10_ranks = quantile_interpolation(n_distances, 0.1);
     const QuantileInterpolation q90_ranks = quantile_interpolation(n_distances, 0.9);
     const QuantileInterpolation q30_ranks = quantile_interpolation(n_edges, 0.3);
+    // The median of the log lengths, and the MAD: the median of the
+    // deviations from it, which has the same ranks.
     const QuantileInterpolation median_ranks = quantile_interpolation(n_edges, 0.5);
-    const QuantileInterpolation mad_ranks = quantile_interpolation(n_edges, 0.5);
     constexpr double kMadScale = 2.0 * 1.4826;
 
     // The conservative plan that needs only the histogram: the median's bin
     // interval and the MAD's certified window from the counts. Registering
     // them before the first collect pass lets one pass serve the plain ranks
-    // and the derived values; an oversized bin is refined in the same pass
-    // instead of falling back. A stream whose whole range is one bin (all
+    // and the derived values. A stream whose whole range is one bin (all
     // values equal) cannot certify this bracket; its exact median, collected
     // by the first pass, gives a point interval that can.
-    double median_bin_lo = 0.0, median_bin_hi = 0.0;
-    const bool have_bin_bracket = length_bins.bin_bracket(
-        median_ranks.lo, median_ranks.hi, &median_bin_lo, &median_bin_hi);
-
-    // The interval the derived planning uses: the median's possible values.
-    bool bracket_ready = false;
-    double origin_lo = 0.0, origin_hi = 0.0;
-    double mad_window_low = 0.0, mad_window_high = 0.0;
     auto plan_bracket = [&](double lo, double hi, double* low, double* high) {
-        if (!length_bins.magnitude_bracket(lo, hi, mad_ranks.lo, low, high)) return false;
+        if (!length_bins.magnitude_bracket(lo, hi, median_ranks.lo, low, high)) return false;
         // The MAD interpolates two order statistics; each needs its own
         // certified bracket (adjacent ranks can straddle a window's edge).
-        if (mad_ranks.hi != mad_ranks.lo) {
+        if (median_ranks.hi != median_ranks.lo) {
             double hi_low = 0.0, hi_high = 0.0;
-            if (!length_bins.magnitude_bracket(lo, hi, mad_ranks.hi, &hi_low, &hi_high))
+            if (!length_bins.magnitude_bracket(lo, hi, median_ranks.hi, &hi_low, &hi_high))
                 return false;
             *low = std::min(*low, hi_low);
             *high = std::max(*high, hi_high);
         }
         return true;
     };
-    if (have_bin_bracket) {
-        bracket_ready = plan_bracket(median_bin_lo, median_bin_hi, &mad_window_low,
-                                     &mad_window_high);
-        if (bracket_ready) {
-            origin_lo = median_bin_lo;
-            origin_hi = median_bin_hi;
-        }
-    }
+    bool bracket_ready = false;
+    double origin_lo = 0.0, origin_hi = 0.0;
+    double mad_window_low = 0.0, mad_window_high = 0.0;
+    if (length_bins.bin_bracket(median_ranks.lo, median_ranks.hi, &origin_lo, &origin_hi))
+        bracket_ready = plan_bracket(origin_lo, origin_hi, &mad_window_low, &mad_window_high);
 
     double q10 = 0.0, q90 = 0.0, noise_min_edge_length = 0.0, median_log = 0.0;
     bool have_q10 = false, have_q90 = false, have_q30 = false, have_median = false;
@@ -5079,9 +4241,11 @@ bool compute_chunk_quantiles_fast(const std::string& dir,
     bool have_min_edge = false;
 
     /// The quantile of two order statistics with `quantile_interpolation`'s
-    /// ranks, or false while one of them is not collected.
+    /// ranks, or false while one of them is not collected (it is requested).
     auto value_of = [](StreamBins& bins, const QuantileInterpolation& ranks,
                        double* raw_out, double* log_out) {
+        bins.request_rank(ranks.lo);
+        if (ranks.hi != ranks.lo) bins.request_rank(ranks.hi);
         double lo_log = 0.0, lo_raw = 0.0;
         if (!bins.order_stat(ranks.lo, &lo_log, &lo_raw)) return false;
         if (ranks.hi == ranks.lo) {
@@ -5097,18 +4261,8 @@ bool compute_chunk_quantiles_fast(const std::string& dir,
     };
 
     auto plan = [&]() {
-        // The plain ranks: the cell of each order statistic, or the refinement
-        // that the next pass needs to reach it.
-        distance_bins.request_rank(q10_ranks.lo);
-        if (q10_ranks.hi != q10_ranks.lo) distance_bins.request_rank(q10_ranks.hi);
-        distance_bins.request_rank(q90_ranks.lo);
-        if (q90_ranks.hi != q90_ranks.lo) distance_bins.request_rank(q90_ranks.hi);
-        length_bins.request_rank(q30_ranks.lo);
-        if (q30_ranks.hi != q30_ranks.lo) length_bins.request_rank(q30_ranks.hi);
-        length_bins.request_rank(median_ranks.lo);
-        if (median_ranks.hi != median_ranks.lo) length_bins.request_rank(median_ranks.hi);
-
-        // The values the collected cells already give.
+        // The plain ranks: the values the collected bins already give, the
+        // bins the next pass collects otherwise.
         double unused = 0.0;
         have_q10 = value_of(distance_bins, q10_ranks, &q10, &unused);
         have_q90 = value_of(distance_bins, q90_ranks, &q90, &unused);
@@ -5132,22 +4286,18 @@ bool compute_chunk_quantiles_fast(const std::string& dir,
                                                  mad_window_high);
             const double threshold_lo = origin_lo + kMadScale * mad_window_low;
             const double threshold_hi = origin_hi + kMadScale * mad_window_high;
-            length_bins.request_range(threshold_lo, threshold_hi, /*refine=*/false);
-            const std::int64_t kept_rank_lo = certainly_below(length_bins, threshold_lo);
-            const std::int64_t kept_rank_hi = possibly_below(length_bins, threshold_hi);
+            length_bins.request_range(threshold_lo, threshold_hi);
+            const std::int64_t kept_rank_lo = length_bins.certainly_below(threshold_lo);
+            const std::int64_t kept_rank_hi = length_bins.possibly_below(threshold_hi);
             if (kept_rank_lo > 0 && kept_rank_hi > 0) {
                 const auto lo_ranks = quantile_interpolation(kept_rank_lo, 0.3);
                 const auto hi_ranks = quantile_interpolation(kept_rank_hi, 0.3);
                 std::int64_t lo_bin = 0, hi_bin = 0;
                 if (length_bins.bin_of_rank(lo_ranks.lo, &lo_bin) &&
                     length_bins.bin_of_rank(hi_ranks.hi, &hi_bin)) {
-                    const std::int64_t first =
-                        std::max<std::int64_t>(0, std::min(lo_bin, hi_bin) - 1);
-                    const std::int64_t last = std::min<std::int64_t>(
-                        kHistogramBins - 1, std::max(lo_bin, hi_bin) + 1);
-                    for (std::int64_t bin = first; bin <= last; ++bin) {
-                        length_bins.request_bin_for_later(bin);
-                    }
+                    for (std::int64_t bin = std::min(lo_bin, hi_bin) - 1;
+                         bin <= std::max(lo_bin, hi_bin) + 1; ++bin)
+                        length_bins.request_bin(bin);
                 }
             }
         }
@@ -5156,13 +4306,13 @@ bool compute_chunk_quantiles_fast(const std::string& dir,
             if (!have_mad) {
                 double lo = 0.0, hi = 0.0;
                 const bool ok_lo = length_bins.magnitude_stat(
-                    median_log, mad_ranks.lo, mad_window_low, mad_window_high, &lo);
-                const bool ok_hi = mad_ranks.hi == mad_ranks.lo ||
-                    length_bins.magnitude_stat(median_log, mad_ranks.hi, mad_window_low,
+                    median_log, median_ranks.lo, mad_window_low, mad_window_high, &lo);
+                const bool ok_hi = median_ranks.hi == median_ranks.lo ||
+                    length_bins.magnitude_stat(median_log, median_ranks.hi, mad_window_low,
                                                mad_window_high, &hi);
                 if (ok_lo && ok_hi) {
-                    mad_value = mad_ranks.lo == mad_ranks.hi
-                        ? lo : lo * (1.0 - mad_ranks.frac) + hi * mad_ranks.frac;
+                    mad_value = median_ranks.lo == median_ranks.hi
+                        ? lo : lo * (1.0 - median_ranks.frac) + hi * median_ranks.frac;
                     have_mad = true;
                 }
             }
@@ -5177,75 +4327,47 @@ bool compute_chunk_quantiles_fast(const std::string& dir,
                 min_edge_length = noise_min_edge_length;
                 have_min_edge = have_q30;
             } else {
-                const auto kept_ranks = quantile_interpolation(n_kept, 0.3);
-                length_bins.request_rank(kept_ranks.lo);
-                if (kept_ranks.hi != kept_ranks.lo) length_bins.request_rank(kept_ranks.hi);
-                double lo_raw = 0.0, lo_log = 0.0;
-                if (length_bins.order_stat(kept_ranks.lo, &lo_log, &lo_raw)) {
-                    if (kept_ranks.hi == kept_ranks.lo) {
-                        min_edge_length = lo_raw;
-                        have_min_edge = true;
-                    } else {
-                        double hi_raw = 0.0, hi_log = 0.0;
-                        if (length_bins.order_stat(kept_ranks.hi, &hi_log, &hi_raw)) {
-                            min_edge_length =
-                                lo_raw * (1.0 - kept_ranks.frac) + hi_raw * kept_ranks.frac;
-                            have_min_edge = true;
-                        }
-                    }
-                }
+                double unused_log = 0.0;
+                have_min_edge = value_of(length_bins, quantile_interpolation(n_kept, 0.3),
+                                         &min_edge_length, &unused_log);
             }
         }
     };
 
-    // Up to three collect passes after the histogram: the first collects the
-    // planned bins (or sub-histograms), the second the cells of refined bins,
-    // and the third only a pathological leftover (a cell that the previous
-    // planning could not know). The bound is four passes up to 2^31 values.
-    // Values repeated above the collect cap chain one more step each (the
-    // median, then the MAD that needs its bin, then the threshold and the kept
-    // rank): up to six passes, then the narrowing path.
+    // Two collect passes at most in practice: the first collects the planned
+    // bins, a second one what the exact median or the MAD's count showed is
+    // still missing. The bound covers a chain of such steps.
     for (int round = 0; round < 6; ++round) {
         plan();
-        if (distance_bins.failed() || length_bins.failed()) return false;
+        if (distance_bins.failed() || length_bins.failed()) break;
         if (!distance_bins.pending() && !length_bins.pending()) break;
         walk_chunk_values(dir, chunks, piece_factor,
             [&](double logv, double v) { distance_bins.offer(logv, v); },
             [&](double logv, double v) { length_bins.offer(logv, v); });
         ++passes;
-        if (!distance_bins.finish_pass() || !length_bins.finish_pass()) return false;
+        if (!distance_bins.finish_pass() || !length_bins.finish_pass()) {
+            distance_bins.fail();
+            break;
+        }
     }
     plan();
-    if (distance_bins.failed() || length_bins.failed()) return false;
-    if (!have_q10 || !have_q90 || !have_q30 || !have_median || !have_mad ||
-        !have_kept || !have_min_edge) {
-        return false;
+    if (distance_bins.failed() || length_bins.failed() || !have_q10 || !have_q90 ||
+        !have_q30 || !have_median || !have_mad || !have_kept || !have_min_edge) {
+        throw std::runtime_error(
+            "chunk fits: the exact quantiles of the piece cannot be resolved (a histogram bin "
+            "holds more than " + std::to_string(kCollectCap) + " distinct values, or the values "
+            "changed between the passes over the phase-1 files)");
     }
 
-    out->q10 = q10;
-    out->q90 = q90;
-    out->noise_min_edge_length = noise_min_edge_length;
-    out->long_edge_threshold_log = threshold;
-    out->n_kept_edges = n_kept;
-    out->min_edge_length = min_edge_length;
-    out->passes = passes;
-    out->seconds = seconds_since(t0);
-    return true;
-}
-
-ChunkQuantiles compute_chunk_quantiles_refined_for_tests(
-    const std::string& dir, const std::vector<ChunkPhase1Info>& chunks, double piece_factor) {
-    return compute_chunk_quantiles_refined(dir, chunks, piece_factor);
-}
-
-/// The quantiles of a piece: the fast path (three passes) when it can certify
-/// every value, the refinement path otherwise.
-ChunkQuantiles compute_chunk_quantiles_of_edges(const std::string& dir,
-                                                const std::vector<ChunkPhase1Info>& chunks,
-                                                double piece_factor) {
-    ChunkQuantiles out;
-    if (compute_chunk_quantiles_fast(dir, chunks, piece_factor, &out)) return out;
-    return compute_chunk_quantiles_refined(dir, chunks, piece_factor);
+    out.q10 = q10;
+    out.q90 = q90;
+    out.noise_min_edge_length = noise_min_edge_length;
+    out.long_edge_threshold_log = threshold;
+    out.n_kept_edges = n_kept;
+    out.min_edge_length = min_edge_length;
+    out.passes = passes;
+    out.seconds = seconds_since(t0);
+    return out;
 }
 
 ChunkQuantiles compute_chunk_quantiles(const std::string& dir,
