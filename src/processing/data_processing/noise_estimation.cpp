@@ -16,55 +16,42 @@
 namespace baysor {
 
 // ============================================================================
-// Helpers
-// ============================================================================
-
-/// The density of the noise model, shared with the block-list EM (noise_blocks.h).
-static inline double normal_pdf(double x, double mu, double sigma) {
-    return noise_normal_pdf(x, mu, sigma);
-}
-
-// ============================================================================
 // noise_posterior
 // ============================================================================
 
-Eigen::MatrixXd noise_posterior(
+std::vector<double> noise_posterior(
     const std::vector<double>& distances,
     const NoiseParams& params,
     const std::vector<double>* min_confidence
 ) {
     const std::int64_t n = static_cast<std::int64_t>(distances.size());
-    Eigen::MatrixXd probs(n, 2);
-    if (n == 0) return probs;
+    std::vector<double> signal(static_cast<std::size_t>(n));
+    if (n == 0) return signal;
 
     const double init_std = (params.q90 - params.q10) / 4.0;
     const double outlier_threshold = params.q90 + 3.0 * init_std;
     const double n2 = params.molecule_count - params.signal_count;
 
-    for (std::int64_t i = 0; i < n; ++i) {
+    // The density, the fit's outlier hard assignment, the row normalisation
+    // and the prior-confidence floor, in one pass (the floor varies per row,
+    // so the normalisation stays per row).
+    parallel_for_static(0, n, [&](std::int64_t i) {
         const double d = distances[static_cast<std::size_t>(i)];
-        probs(i, 0) = params.signal_count * normal_pdf(d, params.signal_mu, params.signal_sigma);
-        probs(i, 1) = n2 * normal_pdf(d, params.noise_mu, params.noise_sigma);
-        // Re-apply the fit's outlier hard assignment.
-        if (d > outlier_threshold) probs(i, 1) = 1.0;
-    }
-    // Normalize rows
-    for (std::int64_t i = 0; i < n; ++i) {
-        const double row_sum = probs(i, 0) + probs(i, 1);
+        double p1 = params.signal_count * noise_normal_pdf(d, params.signal_mu, params.signal_sigma);
+        double p2 = n2 * noise_normal_pdf(d, params.noise_mu, params.noise_sigma);
+        if (d > outlier_threshold) p2 = 1.0;
+        const double row_sum = p1 + p2;
         if (row_sum > 0.0) {
-            probs(i, 0) /= row_sum;
-            probs(i, 1) /= row_sum;
+            p1 /= row_sum;
+            p2 /= row_sum;
         }
-    }
-    // Apply the prior-confidence floor
-    if (min_confidence) {
-        for (std::int64_t i = 0; i < n; ++i) {
-            probs(i, 0) = (*min_confidence)[static_cast<std::size_t>(i)] +
-                probs(i, 0) * (1.0 - (*min_confidence)[static_cast<std::size_t>(i)]);
-            probs(i, 1) = 1.0 - probs(i, 0);
+        if (min_confidence) {
+            const double floor = (*min_confidence)[static_cast<std::size_t>(i)];
+            p1 = floor + p1 * (1.0 - floor);
         }
-    }
-    return probs;
+        signal[static_cast<std::size_t>(i)] = p1;
+    });
+    return signal;
 }
 
 // ============================================================================
@@ -80,8 +67,6 @@ NoiseFitResult fit_noise_probabilities(
     double tolerance,
     bool verbose
 ) {
-    const std::int64_t n = static_cast<std::int64_t>(edge_lengths.size());
-
     // Initialization: two-component Gaussian from quantiles
     const double q10 = quantile(edge_lengths, 0.1);
     const double q90 = quantile(edge_lengths, 0.9);
@@ -102,32 +87,15 @@ NoiseFitResult fit_noise_probabilities(
 
     // Final posterior computation. The mixture weights are the fitted signal
     // count and the molecule count, exactly what a GlobalParams file stores.
-    const NoiseParams noise_params = block_fit.params;
-    Eigen::MatrixXd assignment_probs = noise_posterior(edge_lengths, noise_params, min_confidence);
-
-    // Assignment: 1 = signal, 2 = noise
-    std::vector<int> assignment(static_cast<std::size_t>(n));
-    for (std::int64_t i = 0; i < n; ++i) {
-        assignment[static_cast<std::size_t>(i)] = (assignment_probs(i, 1) > 0.5) ? 2 : 1;
-    }
-
     NoiseFitResult result;
-    result.assignment_probs = std::move(assignment_probs);
-    result.assignment = std::move(assignment);
-    result.signal_mu = noise_params.signal_mu;
-    result.signal_sigma = noise_params.signal_sigma;
-    result.noise_mu = noise_params.noise_mu;
-    result.noise_sigma = noise_params.noise_sigma;
-    result.q10 = q10;
-    result.q90 = q90;
-    result.signal_count = noise_params.signal_count;
-    result.molecule_count = noise_params.molecule_count;
+    result.signal_probs = noise_posterior(edge_lengths, block_fit.params, min_confidence);
+    result.params = block_fit.params;
     result.diffs = std::move(block_fit.diffs);
     return result;
 }
 
 // ============================================================================
-// append_confidence
+// estimate_confidence_details
 // ============================================================================
 
 template<class IdxT>
@@ -165,23 +133,12 @@ ConfidenceEstimationDetails<IdxT> estimate_confidence_details(
         // Injected model: the closed-form posterior of the stored distances.
         // No adjacency and no EM; the graph stage builds its own edges.
         NoiseFitResult result;
-        result.assignment_probs = noise_posterior(mean_dists, *fixed_noise, min_conf_ptr);
-        result.assignment.resize(static_cast<std::size_t>(n));
-        for (std::int64_t i = 0; i < n; ++i) {
-            result.assignment[static_cast<std::size_t>(i)] =
-                (result.assignment_probs(i, 1) > 0.5) ? 2 : 1;
-        }
-        result.signal_mu = fixed_noise->signal_mu;
-        result.signal_sigma = fixed_noise->signal_sigma;
-        result.noise_mu = fixed_noise->noise_mu;
-        result.noise_sigma = fixed_noise->noise_sigma;
-        result.q10 = fixed_noise->q10;
-        result.q90 = fixed_noise->q90;
-        result.signal_count = fixed_noise->signal_count;
-        result.molecule_count = fixed_noise->molecule_count;
+        result.signal_probs = noise_posterior(mean_dists, *fixed_noise, min_conf_ptr);
+        result.params = *fixed_noise;
         spdlog::info("Noise estimation: using the injected model; signal mu={:.4g}, sigma={:.4g}; "
                      "noise mu={:.4g}, sigma={:.4g}",
-                     result.signal_mu, result.signal_sigma, result.noise_mu, result.noise_sigma);
+                     result.params.signal_mu, result.params.signal_sigma,
+                     result.params.noise_mu, result.params.noise_sigma);
 
         ConfidenceEstimationDetails<IdxT> details;
         details.edge_lengths = std::move(mean_dists);
@@ -210,7 +167,8 @@ ConfidenceEstimationDetails<IdxT> estimate_confidence_details(
                                           /*max_iters=*/10000, /*tolerance=*/0.005, /*verbose=*/true);
 
     spdlog::info("Noise estimation: signal mu={:.4g}, sigma={:.4g}; noise mu={:.4g}, sigma={:.4g}",
-                 result.signal_mu, result.signal_sigma, result.noise_mu, result.noise_sigma);
+                 result.params.signal_mu, result.params.signal_sigma,
+                 result.params.noise_mu, result.params.noise_sigma);
 
     ConfidenceEstimationDetails<IdxT> details;
     details.edge_lengths = std::move(mean_dists);
@@ -223,12 +181,7 @@ ConfidenceEstimationDetails<IdxT> estimate_confidence_details(
 template<class IdxT>
 void append_confidence(MoleculeData& data, int nn_id, double prior_confidence) {
     auto details = estimate_confidence_details<IdxT>(data, nn_id, prior_confidence);
-    const std::int64_t n = data.n_molecules();
-    data.confidence.resize(static_cast<std::size_t>(n));
-    for (std::int64_t i = 0; i < n; ++i) {
-        data.confidence[static_cast<std::size_t>(i)] =
-            details.fit_result.assignment_probs(i, 0);
-    }
+    data.confidence = std::move(details.fit_result.signal_probs);
 }
 
 #define BAYSOR_INSTANTIATE_NOISE(IDXT)                                                  \

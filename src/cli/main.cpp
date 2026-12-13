@@ -1232,11 +1232,6 @@ static int segment_dataset(
         set_stage("confidence estimation");
         spdlog::info("Estimating confidence...");
         auto conf_details = estimate_confidence_details<IdxT>(data, opts.molecules.confidence_nn_id, psc);
-        data.confidence.resize(static_cast<std::size_t>(data.n_molecules()));
-        for (std::int64_t i = 0; i < data.n_molecules(); ++i) {
-            data.confidence[static_cast<std::size_t>(i)] =
-                conf_details.fit_result.assignment_probs(i, 0);
-        }
 
         // Scale/unit sanity (pain-points item 3). The signal nearest-neighbour
         // distance is in coordinate units, so its ratio to `scale` exposes a
@@ -1245,9 +1240,9 @@ static int segment_dataset(
         {
             std::vector<double> signal_dists;
             const std::int64_t n_fit =
-                static_cast<std::int64_t>(conf_details.fit_result.assignment.size());
+                static_cast<std::int64_t>(conf_details.fit_result.signal_probs.size());
             for (std::int64_t i = 0; i < n_fit; ++i) {
-                if (conf_details.fit_result.assignment[static_cast<std::size_t>(i)] == 1) {
+                if (conf_details.fit_result.signal_probs[static_cast<std::size_t>(i)] >= 0.5) {
                     signal_dists.push_back(conf_details.edge_lengths[static_cast<std::size_t>(i)]);
                 }
             }
@@ -1262,8 +1257,8 @@ static int segment_dataset(
                                      signal_dists.begin() + mid);
                     median_signal_nn = 0.5 * (upper + signal_dists[mid - 1]);
                 }
-            } else if (conf_details.fit_result.signal_mu > 0) {
-                median_signal_nn = conf_details.fit_result.signal_mu;
+            } else if (conf_details.fit_result.params.signal_mu > 0) {
+                median_signal_nn = conf_details.fit_result.params.signal_mu;
             }
 
             const double scale = opts.segmentation.scale;
@@ -1310,11 +1305,9 @@ static int segment_dataset(
             }
         }
 
-        // The per-molecule arrays of the confidence fit (posterior, hard call) are
-        // not read again; the reports use the edge lengths and the fitted
-        // parameters. Release them before the graph stage.
-        conf_details.fit_result.assignment_probs = Eigen::MatrixXd();
-        std::vector<int>().swap(conf_details.fit_result.assignment);
+        // The per-molecule posterior of the confidence fit is the confidence
+        // itself: hand the vector over instead of copying a column.
+        data.confidence = std::move(conf_details.fit_result.signal_probs);
         // The nearest-neighbour distances were read by the check above; only
         // the HTML report reads them again.
         if (!plot) std::vector<double>().swap(conf_details.edge_lengths);
@@ -3302,9 +3295,7 @@ int cmd_preview(
         auto adj_list    = build_molecule_graph_compact<IdxT>(data, false);
         noise_result = fit_noise_probabilities<IdxT>(edge_lengths, adj_list, nullptr, 100, 0.005, true);
 
-        data.confidence.resize(static_cast<std::size_t>(data.n_molecules()));
-        for (std::int64_t i = 0; i < data.n_molecules(); ++i)
-            data.confidence[static_cast<std::size_t>(i)] = noise_result->assignment_probs(i, 0);
+        data.confidence = std::move(noise_result->signal_probs);
 
         spdlog::info("Done. Noise estimation complete.");
 

@@ -14,22 +14,15 @@ struct MoleculeData;
 
 /// Result of noise probability fitting
 struct NoiseFitResult {
-    Eigen::MatrixXd assignment_probs;  // n_molecules x 2 (signal, noise)
-    std::vector<int> assignment;        // 1 = signal, 2 = noise
-    double signal_mu, signal_sigma;
-    double noise_mu, noise_sigma;
-    double q10 = 0.0;                   // start quantiles of the fit
-    double q90 = 0.0;
-    double signal_count = 0.0;          // sum of the signal probabilities
-    double molecule_count = 0.0;        // number of distances in the fit
-    std::vector<double> diffs;
-
-    /// The fitted noise model, in the form a GlobalParams file stores and
+    /// The signal probability of every molecule, in the input row order; the
+    /// noise probability is its complement.
+    std::vector<double> signal_probs;
+    /// The fitted model, in the form a GlobalParams file stores and
     /// noise_posterior() consumes.
-    NoiseParams noise_params() const {
-        return NoiseParams{signal_mu, signal_sigma, noise_mu, noise_sigma,
-                           signal_count, molecule_count, q10, q90};
-    }
+    NoiseParams params;
+    /// The convergence trace: the largest relative parameter change of every
+    /// iteration that ran.
+    std::vector<double> diffs;
 };
 
 /// Full details of confidence estimation, including per-molecule distances
@@ -40,16 +33,16 @@ struct ConfidenceEstimationDetails {
     NoiseFitResult fit_result;
     int nn_id = 0;
     /// Unfiltered molecule-graph edges of the noise-model MRF, for reuse by
-    /// build_molecule_graph()
+    /// build_molecule_graph_compact()
     AdjacencyResult<IdxT> adjacency;
 };
 
-/// Closed-form posterior of the two-component noise model for `distances`:
-/// n1 N(d; mu1, sigma1) / (n1 N(d; mu1, sigma1) + n2 N(d; mu2, sigma2)),
+/// Closed-form signal probability of the two-component noise model for
+/// `distances`: n1 N(d; mu1, sigma1) / (n1 N(d; mu1, sigma1) + n2 N(d; mu2, sigma2)),
 /// with the fit's outlier rule (distances above q90 + 3 (q90 - q10) / 4 are
 /// noise) and the optional prior-confidence floor. This is exactly the last
 /// block of fit_noise_probabilities(), also for an injected model.
-Eigen::MatrixXd noise_posterior(
+std::vector<double> noise_posterior(
     const std::vector<double>& distances,
     const NoiseParams& params,
     const std::vector<double>* min_confidence = nullptr

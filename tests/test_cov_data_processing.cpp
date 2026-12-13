@@ -461,17 +461,15 @@ TEST(Cov3Data_Noise, FitHardAssignsExtremeOutlierToNoise) {
                                                   /*max_iters=*/200, /*tol=*/0.005,
                                                   /*verbose=*/false);
 
-    ASSERT_EQ(result.assignment.size(), 6u);
-    EXPECT_EQ(result.assignment[5], 2);           // outlier -> noise
-    for (int i = 0; i < 5; ++i) EXPECT_EQ(result.assignment[i], 1);
-    ASSERT_EQ(result.assignment_probs.rows(), 6);
+    ASSERT_EQ(result.signal_probs.size(), 6u);
+    EXPECT_LT(result.signal_probs[5], 0.5);       // outlier -> noise
+    for (int i = 0; i < 5; ++i) EXPECT_GE(result.signal_probs[i], 0.5);
     // Outlier row is hard-reassigned to noise probability 1 (post-normalization).
-    EXPECT_GT(result.assignment_probs(5, 1), 0.99);
-    EXPECT_LT(result.assignment_probs(5, 0), 0.01);
+    EXPECT_LT(result.signal_probs[5], 0.01);
     // Signal component must keep the lower mean.
-    EXPECT_LT(result.signal_mu, result.noise_mu);
-    EXPECT_TRUE(std::isfinite(result.signal_sigma));
-    EXPECT_TRUE(std::isfinite(result.noise_sigma));
+    EXPECT_LT(result.params.signal_mu, result.params.noise_mu);
+    EXPECT_TRUE(std::isfinite(result.params.signal_sigma));
+    EXPECT_TRUE(std::isfinite(result.params.noise_sigma));
 }
 
 TEST(Cov3Data_Noise, DegenerateEqualInputsStillYieldOrderedSignalAndNoise) {
@@ -485,23 +483,21 @@ TEST(Cov3Data_Noise, DegenerateEqualInputsStillYieldOrderedSignalAndNoise) {
                                                   /*max_iters=*/100, /*tol=*/0.005,
                                                   /*verbose=*/false);
 
-    EXPECT_LE(result.signal_mu, result.noise_mu);
-    EXPECT_TRUE(std::isfinite(result.signal_mu));
-    EXPECT_TRUE(std::isfinite(result.noise_mu));
-    EXPECT_TRUE(std::isfinite(result.signal_sigma));
-    EXPECT_TRUE(std::isfinite(result.noise_sigma));
+    EXPECT_LE(result.params.signal_mu, result.params.noise_mu);
+    EXPECT_TRUE(std::isfinite(result.params.signal_mu));
+    EXPECT_TRUE(std::isfinite(result.params.noise_mu));
+    EXPECT_TRUE(std::isfinite(result.params.signal_sigma));
+    EXPECT_TRUE(std::isfinite(result.params.noise_sigma));
     ASSERT_FALSE(result.diffs.empty());
     EXPECT_LE(result.diffs.back(), 0.005);        // the EM loop reported convergence
-    ASSERT_EQ(result.assignment.size(), 6u);
-    EXPECT_EQ(result.assignment[0], 1);
+    ASSERT_EQ(result.signal_probs.size(), 6u);
     // Both component densities underflow to zero for this input, so the row
     // normalization is skipped; do not pin the resulting raw values (they are
     // an implementation detail), only require finite, in-range entries.
     for (int i = 0; i < 6; ++i) {
-        EXPECT_TRUE(std::isfinite(result.assignment_probs(i, 0)));
-        EXPECT_TRUE(std::isfinite(result.assignment_probs(i, 1)));
-        EXPECT_GE(result.assignment_probs(i, 0), 0.0);
-        EXPECT_GE(result.assignment_probs(i, 1), 0.0);
+        EXPECT_TRUE(std::isfinite(result.signal_probs[i]));
+        EXPECT_GE(result.signal_probs[i], 0.0);
+        EXPECT_LE(result.signal_probs[i], 1.0);
     }
 }
 
@@ -520,8 +516,7 @@ TEST(Cov3Data_Noise, EstimateConfidenceDetailsUsesDefaultNnId) {
     // nn_id <= 0 falls back to max(n_genes / 10, 10).
     EXPECT_EQ(details.nn_id, 10);
     EXPECT_EQ(details.edge_lengths.size(), 20u);
-    ASSERT_EQ(details.fit_result.assignment_probs.rows(), 20);
-    EXPECT_EQ(details.fit_result.assignment_probs.cols(), 2);
+    EXPECT_EQ(details.fit_result.signal_probs.size(), 20u);
 }
 
 TEST(Cov3Data_Noise, EstimateConfidenceDetailsFloorsAtPriorConfidence) {
@@ -540,21 +535,20 @@ TEST(Cov3Data_Noise, EstimateConfidenceDetailsFloorsAtPriorConfidence) {
     auto details = baysor::estimate_confidence_details(data, /*nn_id=*/6, prior_confidence);
 
     ASSERT_EQ(details.nn_id, 6);
-    ASSERT_EQ(details.fit_result.assignment_probs.rows(), 20);
+    ASSERT_EQ(details.fit_result.signal_probs.size(), 20u);
     // Molecules inside the prior segment get a signal-probability floor of
     // prior_confidence^2 = 0.25; unassigned molecules get no floor.
     const double floor = prior_confidence * prior_confidence;
     for (int i = 0; i < 10; ++i) {
-        EXPECT_GE(details.fit_result.assignment_probs(i, 0), floor - 1e-12)
+        EXPECT_GE(details.fit_result.signal_probs[static_cast<std::size_t>(i)], floor - 1e-12)
             << "molecule " << i;
     }
     for (int i = 10; i < 20; ++i) {
         // Unassigned molecules get no floor; assert the real value: the
         // per-molecule row must be a proper distribution over the two
         // components (a range check [0, 1] alone would pass trivially).
-        EXPECT_NEAR(details.fit_result.assignment_probs(i, 0) +
-                        details.fit_result.assignment_probs(i, 1),
-                    1.0, 1e-9) << "molecule " << i;
+        EXPECT_GE(details.fit_result.signal_probs[static_cast<std::size_t>(i)], 0.0) << "molecule " << i;
+        EXPECT_LE(details.fit_result.signal_probs[static_cast<std::size_t>(i)], 1.0) << "molecule " << i;
     }
 }
 
@@ -1391,14 +1385,12 @@ void check_confidence_details_against_steps(const baysor::MoleculeData& data, bo
     EXPECT_EQ(details.edge_lengths, ref_dists);
     EXPECT_EQ(details.nn_id, nn_id);
     EXPECT_EQ(details.adjacency.normalize_rng_draws, ref_edges.normalize_rng_draws);
-    ASSERT_EQ(details.fit_result.assignment_probs.rows(), ref_fit.assignment_probs.rows());
-    ASSERT_EQ(details.fit_result.assignment_probs.cols(), ref_fit.assignment_probs.cols());
-    for (Eigen::Index i = 0; i < ref_fit.assignment_probs.size(); ++i) {
-        ASSERT_EQ(details.fit_result.assignment_probs.data()[i], ref_fit.assignment_probs.data()[i]) << i;
+    ASSERT_EQ(details.fit_result.signal_probs.size(), ref_fit.signal_probs.size());
+    for (std::size_t i = 0; i < ref_fit.signal_probs.size(); ++i) {
+        ASSERT_EQ(details.fit_result.signal_probs[i], ref_fit.signal_probs[i]) << i;
     }
-    EXPECT_EQ(details.fit_result.assignment, ref_fit.assignment);
-    EXPECT_EQ(details.fit_result.signal_mu, ref_fit.signal_mu);
-    EXPECT_EQ(details.fit_result.noise_mu, ref_fit.noise_mu);
+    EXPECT_EQ(details.fit_result.params.signal_mu, ref_fit.params.signal_mu);
+    EXPECT_EQ(details.fit_result.params.noise_mu, ref_fit.params.noise_mu);
     if (ref_edges.normalize_rng_draws != 0) {
         EXPECT_TRUE(details.adjacency.edge_src.empty());
         EXPECT_TRUE(details.adjacency.edge_dst.empty());

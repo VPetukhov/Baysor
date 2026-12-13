@@ -2224,14 +2224,14 @@ void write_chunk_confidence(const std::string& dir, int chunk_id, const NoisePar
         }
         floor = &min_confidence;
     }
-    const Eigen::MatrixXd probs = noise_posterior(distances, params, floor);
+    const std::vector<double> probs = noise_posterior(distances, params, floor);
     std::vector<double> confidence(static_cast<std::size_t>(h.n_rows));
     for (std::int64_t i = 0; i < h.n_rows; ++i) {
         const std::int64_t row = store_row[static_cast<std::size_t>(i)];
         if (row < 0 || row >= h.n_rows) {
             throw std::runtime_error("chunk fits: '" + file.path() + "' has a bad store row");
         }
-        confidence[static_cast<std::size_t>(row)] = probs(i, 0);
+        confidence[static_cast<std::size_t>(row)] = probs[static_cast<std::size_t>(i)];
     }
     const std::string path = chunk_confidence_path(dir, chunk_id);
     std::ofstream out(path, std::ios::binary | std::ios::trunc);

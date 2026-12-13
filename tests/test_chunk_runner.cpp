@@ -210,10 +210,7 @@ MonolithReference run_monolith(MoleculeData data, int nn_id, double psc, int n_c
     }
     const std::int64_t n = data.n_molecules();
     auto details = estimate_confidence_details<NarrowMoleculeIndex>(data, nn_id, psc);
-    data.confidence.resize(static_cast<std::size_t>(n));
-    for (std::int64_t i = 0; i < n; ++i) {
-        data.confidence[static_cast<std::size_t>(i)] = details.fit_result.assignment_probs(i, 0);
-    }
+    data.confidence = details.fit_result.signal_probs;
     GraphParams graph_params;
     MoleculeGraph<NarrowMoleculeIndex> graph = build_molecule_graph_compact<NarrowMoleculeIndex>(
         data, /*filter=*/true, AdjacencyType::Auto, std::move(details.adjacency),

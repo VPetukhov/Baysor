@@ -81,6 +81,11 @@ void expect_noise_bitwise(const NoiseParams& a, const NoiseParams& b, const char
     EXPECT_EQ(std::memcmp(&a.q90, &b.q90, sizeof(double)), 0) << what;
 }
 
+void expect_vector_bitwise(const std::vector<double>& a, const std::vector<double>& b) {
+    ASSERT_EQ(a.size(), b.size());
+    EXPECT_EQ(std::memcmp(a.data(), b.data(), a.size() * sizeof(double)), 0);
+}
+
 void expect_probs_bitwise(const Eigen::MatrixXd& a, const Eigen::MatrixXd& b) {
     ASSERT_EQ(a.rows(), b.rows());
     ASSERT_EQ(a.cols(), b.cols());
@@ -274,9 +279,7 @@ MonolithRun run_monolith(MoleculeData data, int nn_id, double prior_confidence) 
     out.graph = graph;
     out.molecule_graph = std::move(adj);
     // What cmd_run() hands to the clustering: the posterior of the fit.
-    data.confidence.resize(static_cast<std::size_t>(out.fit.molecule_count));
-    for (std::int64_t i = 0; i < out.fit.molecule_count; ++i)
-        data.confidence[static_cast<std::size_t>(i)] = out.fit.assignment_probs(i, 0);
+    data.confidence = out.fit.signal_probs;
     out.data = std::move(data);
     return out;
 }
@@ -427,18 +430,18 @@ TEST(NoiseBlocks, OneBlockEqualsTheHistoricalFitBitwise) {
                                                        &block.min_confidence);
         std::vector<NoiseFitBlock<NarrowMoleculeIndex>*> blocks{&source};
         BlockNoiseFitOptions options;
-        options.q10 = reference.q10;
-        options.q90 = reference.q90;
+        options.q10 = reference.params.q10;
+        options.q90 = reference.params.q90;
         const BlockNoiseFitResult hit =
             fit_noise_probabilities_blocks<NarrowMoleculeIndex>(blocks, options);
-        expect_noise_bitwise(hit.params, reference.noise_params(), "one block");
+        expect_noise_bitwise(hit.params, reference.params, "one block");
         EXPECT_EQ(hit.n_iters, static_cast<int>(reference.diffs.size()));
         ASSERT_EQ(hit.diffs.size(), reference.diffs.size());
         for (std::size_t i = 0; i < hit.diffs.size(); ++i) {
             EXPECT_EQ(std::memcmp(&hit.diffs[i], &reference.diffs[i], sizeof(double)), 0) << i;
         }
-        expect_probs_bitwise(noise_posterior(block.distances, hit.params, &block.min_confidence),
-                             reference.assignment_probs);
+        expect_vector_bitwise(noise_posterior(block.distances, hit.params, &block.min_confidence),
+                              reference.signal_probs);
     }
 }
 
@@ -577,8 +580,8 @@ TEST(ChunkFits, ExactQuantilesMatchTheMonolith) {
     const double piece_factor = piece_normalization_factor(phase1);
     EXPECT_EQ(std::memcmp(&piece_factor, &mono.graph.normalization_factor, sizeof(double)), 0);
     const ChunkQuantiles q = compute_chunk_quantiles(fixture.store, phase1, piece_factor);
-    EXPECT_EQ(std::memcmp(&q.q10, &mono.fit.q10, sizeof(double)), 0);
-    EXPECT_EQ(std::memcmp(&q.q90, &mono.fit.q90, sizeof(double)), 0);
+    EXPECT_EQ(std::memcmp(&q.q10, &mono.fit.params.q10, sizeof(double)), 0);
+    EXPECT_EQ(std::memcmp(&q.q90, &mono.fit.params.q90, sizeof(double)), 0);
     EXPECT_EQ(std::memcmp(&q.long_edge_threshold_log, &mono.graph.long_edge_threshold_log,
                           sizeof(double)), 0);
     EXPECT_EQ(std::memcmp(&q.min_edge_length, &mono.graph.min_edge_length, sizeof(double)), 0);
@@ -589,7 +592,7 @@ TEST(ChunkFits, ExactQuantilesMatchTheMonolith) {
     const double noise_scale = quantile_of(mono.unfiltered_lengths, 0.3);
     EXPECT_EQ(std::memcmp(&q.noise_min_edge_length, &noise_scale, sizeof(double)), 0);
     // Each molecule and each edge of the piece exactly once.
-    EXPECT_EQ(q.n_distances, static_cast<std::int64_t>(mono.fit.molecule_count));
+    EXPECT_EQ(q.n_distances, static_cast<std::int64_t>(mono.fit.params.molecule_count));
     EXPECT_EQ(q.n_edges, static_cast<std::int64_t>(mono.unfiltered_lengths.size()));
 }
 
@@ -615,7 +618,7 @@ TEST(ChunkFits, SingleChunkReproducesTheMonolithParamsAndConfidences) {
     const GlobalParams params = read_global_params(chunk_component_params_path(fixture.store, 1));
     ASSERT_TRUE(params.noise.has_value());
     ASSERT_TRUE(params.graph.has_value());
-    expect_noise_bitwise(*params.noise, mono.fit.noise_params(), "piece noise");
+    expect_noise_bitwise(*params.noise, mono.fit.params, "piece noise");
     EXPECT_EQ(std::memcmp(&params.graph->long_edge_threshold_log,
                           &mono.graph.long_edge_threshold_log, sizeof(double)), 0);
     EXPECT_EQ(std::memcmp(&params.graph->min_edge_length, &mono.graph.min_edge_length,
@@ -639,7 +642,7 @@ TEST(ChunkFits, SingleChunkReproducesTheMonolithParamsAndConfidences) {
     // chunk's stored confidence.
     std::vector<double> expected(static_cast<std::size_t>(n));
     for (std::int64_t i = 0; i < n; ++i) {
-        expected[static_cast<std::size_t>(i)] = mono.fit.assignment_probs(i, 0);
+        expected[static_cast<std::size_t>(i)] = mono.fit.signal_probs[static_cast<std::size_t>(i)];
     }
     if (!mono.order.empty()) {
         permute_to_input_order(expected, mono.order);

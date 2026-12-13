@@ -627,7 +627,7 @@ void check_real_builder(int dims, bool duplicates, bool filter, bool reused,
     if (reused && !duplicates) {
         baysor::reset_global_xoshiro_rng();
         const auto direct = baysor::build_molecule_graph_compact<IdxT>(
-            data, filter, baysor::AdjacencyType::Auto);
+            data, filter);
         expect_same_adj(direct.to_adj_list(), compact.to_adj_list());
     }
 }
@@ -679,11 +679,10 @@ TEST(MoleculeGraph, ReadersAreIdenticalOnTheCompactAndPlainForms) {
             edge_lengths, compact, nullptr, 100, 0.005, false);
         const auto noise_plain = baysor::fit_noise_probabilities(
             edge_lengths, plain, nullptr, 100, 0.005, false);
-        expect_same_matrix(noise_compact.assignment_probs, noise_plain.assignment_probs);
-        EXPECT_EQ(noise_compact.assignment, noise_plain.assignment);
+        EXPECT_EQ(noise_compact.signal_probs, noise_plain.signal_probs);
         EXPECT_EQ(noise_compact.diffs, noise_plain.diffs);
-        EXPECT_TRUE(same_bits(noise_compact.signal_mu, noise_plain.signal_mu));
-        EXPECT_TRUE(same_bits(noise_compact.noise_mu, noise_plain.noise_mu));
+        EXPECT_TRUE(same_bits(noise_compact.params.signal_mu, noise_plain.params.signal_mu));
+        EXPECT_TRUE(same_bits(noise_compact.params.noise_mu, noise_plain.params.noise_mu));
 
         const auto mrf_compact = baysor::cluster_molecules_on_mrf(
             f.genes, compact, f.confidence, 4, 0.01, 1.0, 200, false);
