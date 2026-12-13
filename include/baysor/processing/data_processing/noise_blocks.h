@@ -57,8 +57,10 @@ struct NoiseLoadBuffers {
     /// prior_confidence^2 where the molecule has a prior segment, 0 elsewhere.
     std::vector<double> min_confidence;
     GraphArrays graph;
-    /// The distance dictionary's indices, decoded through its table.
-    std::vector<std::uint8_t> distance_indices;
+    /// The cache reader's decode scratch, reused across the reads: the bytes
+    /// of an index section or a bitmap, and a value table.
+    std::vector<std::uint8_t> read_bytes;
+    std::vector<double> read_table;
 
     bool has_compact_graph() const { return graph.n > 0; }
 };
