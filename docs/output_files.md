@@ -489,7 +489,9 @@ segmented one piece at a time. The output directory then holds:
 - `components/<id>/`: the complete outputs of component `<id>` in the selected
   style (as from a separate run on its molecules), with its own log,
   parameter dump, `run_info.json` (with `component`), its `report.html`
-  with `--plot`, and `component.json`, the marker `--resume` uses;
+  with `--plot`, and `component.json`, the marker `--resume` uses (a later
+  run into the same directory without `--resume` removes the directories of
+  pieces it does not have);
 - the top-level files, merged from them, in the formats above with these
   differences:
 

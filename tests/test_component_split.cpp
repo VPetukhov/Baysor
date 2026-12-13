@@ -550,6 +550,14 @@ TEST(ComponentSplitCli, SplitRunEqualsSeparateRunsAndMerges) {
     EXPECT_FALSE(fs::exists(fs::path(single) / "components"));
     EXPECT_EQ(lines_of(read_text_file(fs::path(single) / "segmentation.csv"))[0].find("component"),
               std::string::npos);
+
+    // PIECES-4: a run that is not split, into the directory of the split run, removes the stale pieces.
+    fs::create_directories(o / "components" / "notes");
+    r = run_cli(tmp, "run '" + f + "'" + opts + " --no-components -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    EXPECT_FALSE(fs::exists(o / "components" / "1"));
+    EXPECT_FALSE(fs::exists(o / "components" / "2"));
+    EXPECT_TRUE(fs::exists(o / "components" / "notes"));  // not named by a number: not Baysor's
 }
 
 /// The two pieces of write_two_pieces with a prior column: cells on the 12 µm lattice in piece 1, label 0

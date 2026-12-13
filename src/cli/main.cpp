@@ -2954,6 +2954,25 @@ static int run_chunked_run(
     return rc;
 }
 
+/// Removes <output>/components/<id> for every id above `n_pieces` (all of
+/// them for a run that is not split): what an earlier run with more tissue
+/// pieces left in the output directory. Only directories named by a number.
+static void remove_stale_component_dirs(const std::string& output, std::size_t n_pieces) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::path(output) / "components";
+    std::error_code ec;
+    std::vector<fs::path> stale;
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+        const std::string name = entry.path().filename().string();
+        if (!name.empty() && name.size() < 10 && name.find_first_not_of("0123456789") == std::string::npos &&
+            std::stoul(name) > n_pieces && entry.is_directory(ec)) {
+            stale.push_back(entry.path());
+        }
+    }
+    for (const auto& path : stale) fs::remove_all(path, ec);
+    if (!stale.empty() && fs::is_empty(dir, ec)) fs::remove(dir, ec);
+}
+
 int cmd_run(
     const std::string& coordinates,
     RunOptions& opts,
@@ -2997,6 +3016,11 @@ int cmd_run(
         set_stage("planning the chunks");
         chunk_work = prepare_chunks(*components, coordinates, opts, n_threads,
                                      /*need_tables=*/true, opts.plotting.ncv_method, args.plot);
+    }
+    if (!checkpoints.options().resume) {
+        const bool split = components && components->det.components.size() >= 2 &&
+                           !(chunk_work && chunk_work->needed && opts.chunks.run_monolith);
+        remove_stale_component_dirs(args.output, split ? components->det.components.size() : 0);
     }
     if (chunk_work && chunk_work->needed) {
         if (!opts.chunks.run_monolith &&
