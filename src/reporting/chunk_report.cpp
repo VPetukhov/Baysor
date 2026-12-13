@@ -970,24 +970,17 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
 
     // Every chunk's summary: a missing one would silently drop a part of the
     // run from the reports, so it is an error, not a warning.
-    std::vector<ChunkReportSummary> summaries;
+    std::vector<const ChunkStoreChunk*> report_chunks;
     for (const auto& chunk : meta.chunks) {
         if (!offsets.empty() && offsets.find(chunk.component) == offsets.end()) continue;
-        const std::string path = chunk_report_summary_path(inputs.scratch_dir, chunk.id);
-        try {
-            summaries.push_back(read_chunk_report_summary(path));
-        } catch (const std::exception& e) {
-            throw std::runtime_error("chunk report: chunk " + std::to_string(chunk.id) +
-                                     " has no readable report summary ('" + path + "'): " +
-                                     e.what());
-        }
+        report_chunks.push_back(&chunk);
     }
-    if (summaries.empty()) {
+    if (report_chunks.empty()) {
         throw std::runtime_error("chunk report: the store '" + inputs.scratch_dir +
                                  "' has no chunk of this run");
     }
-    std::sort(summaries.begin(), summaries.end(), [](const auto& a, const auto& b) {
-        return a.component != b.component ? a.component < b.component : a.chunk_id < b.chunk_id;
+    std::sort(report_chunks.begin(), report_chunks.end(), [](const auto* a, const auto* b) {
+        return a->component != b->component ? a->component < b->component : a->id < b->id;
     });
 
     MoleculeData data;
@@ -998,7 +991,32 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     bool any_ncv = false, any_cluster = false, any_ac = false;
     int n_clusters = 0;
     std::vector<double> edge_lengths;
-    for (const auto& s : summaries) {
+    // One summary at a time: its sample rows go into `data` (reserved for this
+    // summary's rows), and only its header and its trace stay.
+    std::vector<ChunkReportSummary> summaries;
+    for (const ChunkStoreChunk* chunk : report_chunks) {
+        const std::string path = chunk_report_summary_path(inputs.scratch_dir, chunk->id);
+        ChunkReportSummary s;
+        try {
+            s = read_chunk_report_summary(path);
+        } catch (const std::exception& e) {
+            throw std::runtime_error("chunk report: chunk " + std::to_string(chunk->id) +
+                                     " has no readable report summary ('" + path + "'): " +
+                                     e.what());
+        }
+        const std::size_t n = s.molecules.size();
+        data.x.reserve(data.x.size() + n);
+        data.y.reserve(data.y.size() + n);
+        data.gene.reserve(data.gene.size() + n);
+        data.confidence.reserve(data.confidence.size() + n);
+        data.cluster.reserve(data.cluster.size() + n);
+        data.prior_segmentation.reserve(data.prior_segmentation.size() + n);
+        data.input_row.reserve(data.input_row.size() + n);
+        assignment.reserve(assignment.size() + n);
+        ac.reserve(ac.size() + n);
+        clusters.reserve(clusters.size() + n);
+        ncv_color.reserve(ncv_color.size() + n);
+        if (s.is_3d) data.z.reserve(data.z.size() + n);
         edge_lengths.insert(edge_lengths.end(), s.distances.begin(), s.distances.end());
         const auto& mapping = gene_maps[static_cast<std::size_t>(s.component)];
         const std::int64_t off = offsets.count(s.component) ? offsets[s.component] : 0;
@@ -1024,18 +1042,16 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
             ncv_color.emplace_back(hex);
             any_ncv = any_ncv || m.ncv_rgb != 0;
         }
+        // The header and the trace stay; the sample does not.
+        std::vector<ChunkReportMolecule>().swap(s.molecules);
+        std::vector<double>().swap(s.distances);
+        summaries.push_back(std::move(s));
     }
     if (data.z.size() != data.x.size()) data.z.clear();
     if (!any_ncv) ncv_color.clear();
     const std::size_t sample_rows = data.x.size();
     const double weight = sample_rows > 0
         ? static_cast<double>(total_core) / static_cast<double>(sample_rows) : 1.0;
-    // The samples are copied into `data`; release the summaries' rows before
-    // the report rasters allocate.
-    for (auto& s : summaries) {
-        std::vector<ChunkReportMolecule>().swap(s.molecules);
-        std::vector<double>().swap(s.distances);
-    }
 
     // Cells: every piece's exact finalisation records (`final-<id>.cells`),
     // streamed into the one matrix the report draws from. Only the columns'
