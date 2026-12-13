@@ -145,6 +145,26 @@ bool output_only_param(const std::string& key) {
 
 } // namespace
 
+ParamDiffs compare_run_params(const std::string& saved_dump, const std::string& current_dump,
+                              const std::string& where) {
+    const auto saved = parse_params(saved_dump);
+    const auto now = parse_params(current_dump);
+    ParamDiffs d;
+    auto record = [&](const std::string& key, const std::string& old, const std::string& value) {
+        (output_only_param(key) ? d.output : d.result).push_back(key + " = " + old + " " + where + ", " +
+                                                                 value + " now");
+    };
+    for (const auto& [key, value] : now) {
+        const auto it = saved.find(key);
+        const std::string old = (it == saved.end()) ? "(not set)" : it->second;
+        if (old != value) record(key, old, value);
+    }
+    for (const auto& [key, value] : saved) {
+        if (!now.count(key)) record(key, value, "not set");
+    }
+    return d;
+}
+
 std::string to_string(CheckpointStage stage) {
     switch (stage) {
         case CheckpointStage::Clustering: return "clustering";
@@ -616,23 +636,7 @@ void RunCheckpoints::start(const MoleculeData& data, const std::string& params_t
     }
 
     // Parameters that affect the results
-    const auto saved = parse_params(m.value("params", std::string()));
-    const auto now = parse_params(params_text_);
-    std::vector<std::string> diffs, output_diffs;
-    auto record = [](std::vector<std::string>& into, const std::string& key, const std::string& old,
-                     const std::string& value) {
-        into.push_back(key + " = " + old + " in the checkpoint, " + value + " now");
-    };
-    for (const auto& [key, value] : now) {
-        const auto it = saved.find(key);
-        const std::string old = (it == saved.end()) ? "(not set)" : it->second;
-        if (old != value) record(output_only_param(key) ? output_diffs : diffs, key, old, value);
-    }
-    for (const auto& [key, value] : saved) {
-        if (!now.count(key)) {
-            record(output_only_param(key) ? output_diffs : diffs, key, value, "not set");
-        }
-    }
+    const auto [diffs, output_diffs] = compare_run_params(m.value("params", std::string()), params_text_);
     if (!diffs.empty()) {
         std::string msg = "the parameters differ: ";
         for (std::size_t i = 0; i < diffs.size(); ++i) msg += (i ? "; " : "") + diffs[i];

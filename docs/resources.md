@@ -715,8 +715,12 @@ component from its checkpoint (in `components/<id>/checkpoint/`, or
 `<checkpoint-dir>/component_<id>/` with `--checkpoint-dir`) and runs the
 remaining ones, then merges. A component whose NCV colours, polygons or
 report failed (exit code 3) gets no marker: `--resume` redoes those steps from
-its post-segmentation checkpoint. With other parameters a finished component is
-refused, as a checkpoint is.
+its post-segmentation checkpoint. A finished component is compared as a
+[checkpoint](checkpoints.md#resume) is: another thread count keeps it, other
+parameters that affect the results refuse the resume and are named, and other
+output options (the output-only keys, `--plot`, `--ncv-method`,
+`--output-style`, `--polygon-format`, `--count-matrix-format`) segment the
+component again, so that its outputs match them.
 
 The split works with every input (CSV, Parquet, Atera, the platform flags),
 2D and 3D data, priors from a column, an image mask or boundaries, a given or

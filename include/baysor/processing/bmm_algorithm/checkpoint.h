@@ -120,6 +120,17 @@ struct CheckpointMismatch : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+/// Differences between two parameter dumps (segmentation_params.dump.toml),
+/// as "key = <saved> <where>, <current> now": `result` lists the keys that can
+/// change the segmentation, `output` the output-only keys (`[plotting]`,
+/// `[qc]`). `threads` and the prior path are not compared.
+struct ParamDiffs {
+    std::vector<std::string> result;
+    std::vector<std::string> output;
+};
+ParamDiffs compare_run_params(const std::string& saved_dump, const std::string& current_dump,
+                              const std::string& where = "in the checkpoint");
+
 class RunCheckpoints {
 public:
     /// `resume_command`: the command line that resumes this run; `version`:

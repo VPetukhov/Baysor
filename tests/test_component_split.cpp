@@ -599,6 +599,49 @@ TEST(ComponentSplitCli, PieceThatFailsADatasetCheckIsReportedAndTheOthersAreMerg
               std::string::npos);
 }
 
+// PIECES-3 (E-17): --resume of a finished split run keeps the pieces with another thread count, segments
+// them again when an output option changed (in the parameter dump or not) and refuses other parameters,
+// naming them.
+TEST(ComponentSplitCli, ResumeOfAFinishedRunComparesParametersLikeACheckpoint) {
+    TempDir tmp("split_cli_resume_params");
+    const std::string f = write_two_pieces(tmp, "m.csv");
+    const std::string args = " -m 10 -s 6 --iters 10 --n-clusters 2";
+    const std::string out = tmp.file("out");
+    const fs::path o(out);
+    auto r = run_cli(tmp, "run '" + f + "'" + args + " -t 1 -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const std::string merged = read_text_file(o / "segmentation.csv");
+    std::size_t log_seen = read_text_file(o / "segmentation_log.log").size();
+    auto log_of_last_run = [&]() {
+        const std::string log = read_text_file(o / "segmentation_log.log");
+        const std::string last = log.substr(std::min(log_seen, log.size()));
+        log_seen = log.size();
+        return last;
+    };
+
+    r = run_cli(tmp, "run '" + f + "'" + args + " -t 2 --resume -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    EXPECT_EQ(read_text_file(o / "segmentation.csv"), merged);
+    EXPECT_NE(log_of_last_run().find("Component 2/2: finished by an earlier run"), std::string::npos);
+
+    r = run_cli(tmp, "run '" + f + "'" + args + " -t 1 --ncv-method no --resume -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    EXPECT_EQ(lines_of(read_text_file(o / "segmentation.csv"))[0].find("ncv_color"), std::string::npos);
+    const std::string ncv_log = log_of_last_run();
+    EXPECT_NE(ncv_log.find("plotting.ncv_method = \"fast\" in component 1, \"no\" now"), std::string::npos)
+        << ncv_log;
+
+    r = run_cli(tmp, "run '" + f + "'" + args + " -t 1 --ncv-method no -p --resume -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    EXPECT_TRUE(fs::exists(o / "components" / "2" / "report.html"));
+    EXPECT_EQ(log_of_last_run().find("finished by an earlier run ("), std::string::npos);
+
+    r = run_cli(tmp, "run '" + f + "' -m 10 -s 7 --iters 10 --n-clusters 2 -t 1 --ncv-method no -p --resume -o '" +
+                     out + "'");
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(r.all().find("segmentation.scale = 6 in component 1, 7 now"), std::string::npos) << r.all();
+}
+
 // MAIN-2: pieces whose NCV colours failed (exit code 3) are not finished: --resume redoes the colours from
 // their post-segmentation checkpoints, exits 0 and removes the checkpoints.
 TEST(ComponentSplitCli, ResumeAfterFailedOptionalStepsRedoesThem) {

@@ -2132,6 +2132,12 @@ static std::string relative_link(const std::string& path, const std::string& bas
     return ec ? path : rel.generic_string();
 }
 
+static std::string joined(const std::vector<std::string>& items) {
+    std::string s;
+    for (const auto& item : items) s += (s.empty() ? "" : "; ") + item;
+    return s;
+}
+
 static std::string component_status(const ComponentRun& run) {
     return !run.failure.empty() ? "failed: " + run.failure
          : run.kept ? "kept from an earlier run"
@@ -2354,9 +2360,13 @@ static int run_split(
     const int n_components = static_cast<int>(det.components.size());
     const auto map = std::make_shared<const ComponentMap>(det.map);
     const bool resume = checkpoints.options().resume;
-    // A finished component is kept by --resume only for the same parameters
-    // and the same partition.
+    // A finished component is kept by --resume only for the same partition and
+    // the same parameters, as a checkpoint is; with other output options (in
+    // the dump or not) it is segmented again.
     const std::string params_text = params_toml_string(opts, "");
+    const std::string outputs_text = fmt::format(
+        "style={} plot={} skip_ncv_color={} polygon_format={} count_matrix_format={}", to_string(args.output_style),
+        args.plot, args.skip_ncv_color, args.polygon_format, args.count_matrix_format);
     Hasher64 map_hasher;
     map_hasher.update_string(det.map.to_json());
     char map_hash[17];
@@ -2391,16 +2401,28 @@ static int run_split(
                 throw CheckpointMismatch("cannot read '" + marker.string() + "': " + e.what() +
                                          ". Remove it to segment component " + std::to_string(c) + " again.");
             }
-            if (done.value("params", "") != params_text || done.value("map", "") != map_hash) {
-                throw CheckpointMismatch(
-                    "component " + std::to_string(c) + " in '" + run.dir + "' was segmented with other "
-                    "parameters or another partition into tissue pieces; run without --resume to start "
-                    "again.");
+            if (done.value("map", "") != map_hash) {
+                throw CheckpointMismatch("component " + std::to_string(c) + " in '" + run.dir + "' was segmented "
+                                         "with another partition into tissue pieces; run without --resume to "
+                                         "start again.");
             }
-            run.kept = true;
-            spdlog::info("Component {}/{}: finished by an earlier run ({} molecules, {} cells), kept.", c,
-                         n_components, format_count(run.summary.n_molecules), format_count(run.summary.n_cells));
-            continue;
+            const auto diffs = compare_run_params(done.value("params", ""), params_text,
+                                                  "in component " + std::to_string(c));
+            if (!diffs.result.empty()) {
+                throw CheckpointMismatch("component " + std::to_string(c) + " in '" + run.dir + "' was segmented "
+                                         "with other parameters: " + joined(diffs.result) +
+                                         ". Rerun with its parameters, or without --resume to start again.");
+            }
+            if (diffs.output.empty() && done.value("outputs", "") == outputs_text) {
+                run.kept = true;
+                spdlog::info("Component {}/{}: finished by an earlier run ({} molecules, {} cells), kept.", c,
+                             n_components, format_count(run.summary.n_molecules),
+                             format_count(run.summary.n_cells));
+                continue;
+            }
+            spdlog::info("Component {}/{}: finished by an earlier run with other output options{}; it is "
+                         "segmented again to write its outputs.", c, n_components,
+                         diffs.output.empty() ? "" : " (" + joined(diffs.output) + ")");
         }
 
         std::error_code ec;
@@ -2491,8 +2513,8 @@ static int run_split(
         } else if (run.exit_code == 0) {
             // With failed optional steps (exit code 3) no marker: --resume
             // redoes them from the component's post-segmentation checkpoint.
-            nlohmann::json done = {{"component", c}, {"params", params_text}, {"map", map_hash},
-                                   {"summary", summary_to_json(run.summary)}};
+            nlohmann::json done = {{"component", c}, {"params", params_text}, {"outputs", outputs_text},
+                                   {"map", map_hash}, {"summary", summary_to_json(run.summary)}};
             write_text_file_atomically(marker.string(), done.dump(2) + "\n");
         }
         spdlog::info("Component {}/{} done: {} molecules, {} genes, {} cells, scale {:.2f} ({:.0f} s).", c,
