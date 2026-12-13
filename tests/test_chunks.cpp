@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -14,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <set>
 #include <string>
@@ -680,6 +682,37 @@ void store_case(const TempDir& dir, const Table& t, bool parquet,
     const std::string store_dir = dir.file("chunks");
     write_chunk_store(plan, spec, info, store_dir, 257, 2000);
 
+    // STORE-11: a resumed run finds the store of the same input, options and
+    // plan and keeps it; another option, a changed input, a truncated chunk
+    // file or a missing fingerprint make it write the store again.
+    {
+        namespace fs = std::filesystem;
+        const fs::path first = fs::path(store_dir) / "chunk-1.mol";
+        const auto written = fs::last_write_time(first);
+        const std::optional<ChunkStoreMeta> same = reuse_chunk_store(plan, spec, info, store_dir);
+        ASSERT_TRUE(same.has_value());
+        EXPECT_EQ(same->n_molecules, ChunkStore(store_dir).meta().n_molecules);
+        EXPECT_EQ(same->scratch_bytes, ChunkStore(store_dir).meta().scratch_bytes);
+        EXPECT_EQ(fs::last_write_time(first), written);
+        ChunkScanSpec other = spec;
+        other.molecules.exclude_genes = "no-such-gene";
+        EXPECT_FALSE(reuse_chunk_store(plan, other, info, store_dir).has_value());
+        const std::string copy = dir.file("chunks-copy");
+        fs::copy(store_dir, copy, fs::copy_options::recursive);
+        ASSERT_TRUE(reuse_chunk_store(plan, spec, info, copy).has_value());
+        fs::resize_file(fs::path(copy) / "chunk-1.mol", fs::file_size(first) - 1);
+        EXPECT_FALSE(reuse_chunk_store(plan, spec, info, copy).has_value());
+        fs::remove_all(copy);
+        fs::copy(store_dir, copy, fs::copy_options::recursive);
+        fs::remove(fs::path(copy) / "chunks.fingerprint");
+        EXPECT_FALSE(reuse_chunk_store(plan, spec, info, copy).has_value());
+        const auto input_time = fs::last_write_time(path);
+        fs::last_write_time(path, input_time + std::chrono::seconds(5));
+        EXPECT_FALSE(reuse_chunk_store(plan, spec, info, store_dir).has_value());
+        fs::last_write_time(path, input_time);
+        EXPECT_TRUE(reuse_chunk_store(plan, spec, info, store_dir).has_value());
+    }
+
     ChunkStore store(store_dir);
     // STORE-5: the territory boxes of the plan survive a reopen of the store (a
     // store read from disk had all zeros, so the report's inset reader skipped
@@ -1015,14 +1048,16 @@ TEST(ChunksStore, TheStoreRemovalCleansADirectoryWithoutTheMarker) {
     const std::string store = dir.file("store");
     std::filesystem::create_directories(store);
     const std::filesystem::path base(store);
-    for (const char* name : {"chunk-1.mol", "chunk-1.gene", "chunk-9.mol", "chunk-9.gene"}) {
+    for (const char* name : {"chunk-1.mol", "chunk-1.gene", "chunk-9.mol", "chunk-9.gene",
+                             "chunks.fingerprint"}) {
         std::ofstream(base / name, std::ios::binary) << "stale";
     }
     std::ofstream(base / "chunk-1.nbr", std::ios::binary) << "fit scratch";
     std::ofstream(base / "notes.txt") << "not the store";
     ASSERT_FALSE(std::filesystem::exists(base / "chunks.json"));
     remove_chunk_store(store);
-    for (const char* name : {"chunk-1.mol", "chunk-1.gene", "chunk-9.mol", "chunk-9.gene"}) {
+    for (const char* name : {"chunk-1.mol", "chunk-1.gene", "chunk-9.mol", "chunk-9.gene",
+                             "chunks.fingerprint"}) {
         EXPECT_FALSE(std::filesystem::exists(base / name)) << name;
     }
     // The fit scratch and a foreign file are not the store's.

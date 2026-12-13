@@ -2934,6 +2934,9 @@ ChunkPriorInput collect_chunk_prior_cells(std::vector<ChunkComponentTable>& tabl
 
 namespace {
 
+nlohmann::ordered_json store_json(const ChunkStoreMeta& m);
+nlohmann::ordered_json chunk_block_json(const ChunkPlan& plan, const ChunkStoreMeta* store);
+
 constexpr char kChunkMagic[12] = "BAYSORCHUNK";
 constexpr std::int64_t kChunkHeaderBytes = 128;
 
@@ -3075,6 +3078,7 @@ void remove_chunk_store(const std::string& dir) {
     // would stay until the final cleanup.
     std::error_code ec;
     fs::remove(fs::path(dir) / "chunks.json", ec);
+    fs::remove(fs::path(dir) / "chunks.fingerprint", ec);
     for (const auto& entry : fs::directory_iterator(dir, ec)) {
         if (!entry.is_regular_file(ec)) continue;
         const std::string name = entry.path().filename().string();
@@ -3170,7 +3174,108 @@ void ensure_open_file_capacity(int n_chunks) {
 #endif
 }
 
+void hash_doubles(Hasher64& h, std::initializer_list<double> values) {
+    for (const double v : values) h.update(&v, sizeof(v));
+}
+
+/// Everything that decides the bytes of a store: the input (the path and every
+/// regular file under it with its size and modification time), the options of
+/// the input pass, the plan (labels, chunks, halo, snapped cells) and the
+/// tables. A store with the same fingerprint holds the same rows.
+std::string store_fingerprint(const ChunkPlan& plan, const ChunkScanSpec& spec,
+                              const ChunkTableResult& tables) {
+    Hasher64 h;
+    std::error_code ec;
+    std::vector<fs::path> files;
+    if (fs::is_directory(spec.input, ec)) {
+        for (const auto& entry : fs::recursive_directory_iterator(spec.input, ec)) {
+            if (entry.is_regular_file(ec)) files.push_back(entry.path());
+        }
+        std::sort(files.begin(), files.end());
+    } else {
+        files.emplace_back(spec.input);
+    }
+    for (const fs::path& file : files) {
+        h.update_string(file.string());
+        const std::uint64_t size = fs::file_size(file, ec);
+        const std::int64_t time = fs::last_write_time(file, ec).time_since_epoch().count();
+        h.update(&size, sizeof(size));
+        h.update(&time, sizeof(time));
+    }
+    const MoleculeInputOptions& m = spec.molecules;
+    for (const std::string* text : {&m.x_col, &m.y_col, &m.z_col, &m.gene_col, &m.qv_col,
+                                    &m.exclude_genes, &spec.prior.column_name,
+                                    &spec.prior.unassigned_label, &spec.prior.fov_column}) {
+        h.update_string(*text);
+    }
+    hash_doubles(h, {m.min_qv, m.x_min, m.x_max, m.y_min, m.y_max, m.z_min, m.z_max,
+                     m.coordinate_scale, m.z_coordinate_scale});
+    const std::int64_t ints[] = {m.force_2d, m.min_molecules_per_gene, m.ignore_input_errors,
+                                 static_cast<std::int64_t>(spec.prior.type),
+                                 plan.params.chunk_every_component};
+    h.update(ints, sizeof(ints));
+    h.update_string(spec.components.to_json());
+    h.update_string(chunk_block_json(plan, nullptr).dump());
+    h.update_vector(plan.grid.mass);
+    h.update_vector(plan.near_other_chunk);
+    h.update_vector(plan.snapped_offsets);
+    h.update_vector(plan.snapped_chunks);
+    for (const ChunkHaloBox& box : plan.snapped_boxes) {
+        h.update(&box.chunk, sizeof(box.chunk));
+        hash_doubles(h, {box.x_min, box.x_max, box.y_min, box.y_max});
+    }
+    for (const ChunkPriorCellResult& r : plan.prior_results) {
+        const std::int64_t cell[] = {r.component, r.prior_index, r.chunk};
+        h.update(cell, sizeof(cell));
+    }
+    const std::int64_t columns[] = {tables.input_has_z, tables.input_has_transcript_id,
+                                    tables.input_has_confidence, tables.input_has_cluster};
+    h.update(columns, sizeof(columns));
+    for (const ChunkComponentTable& t : tables.components) {
+        h.update(&t.component, sizeof(t.component));
+        for (const auto* names : {&t.gene_names, &t.prior_names}) {
+            for (const std::string& name : *names) h.update_string(name);
+        }
+        h.update_vector(t.gene_counts);
+        h.update_vector(t.prior_keys);
+        h.update_vector(t.prior_ids);
+        hash_doubles(h, {t.scale, t.scale_std, t.has_prior_column ? 1.0 : 0.0});
+    }
+    char hex[17];
+    std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(h.digest()));
+    return hex;
+}
+
 } // namespace
+
+std::optional<ChunkStoreMeta> reuse_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spec,
+                                                const ChunkTableResult& tables,
+                                                const std::string& dir) {
+    std::ifstream saved(fs::path(dir) / "chunks.fingerprint");
+    std::string fingerprint;
+    if (!(saved >> fingerprint) || fingerprint != store_fingerprint(plan, spec, tables)) {
+        return std::nullopt;
+    }
+    ChunkStoreMeta meta;
+    try {
+        meta = ChunkStore(dir).meta();
+    } catch (const std::exception&) {
+        return std::nullopt;  // no chunks.json: the earlier pass did not finish
+    }
+    if (meta.chunks.size() != plan.chunks.size()) return std::nullopt;
+    for (const ChunkStoreChunk& chunk : meta.chunks) {
+        const std::int64_t rows = chunk.core_rows + chunk.halo_rows;
+        std::error_code ec, gene_ec;
+        const auto mol = fs::file_size(fs::path(dir) / chunk_file_name(chunk.id), ec);
+        const auto gene = fs::file_size(chunk_gene_path(dir, chunk.id), gene_ec);
+        if (ec || gene_ec ||
+            static_cast<std::int64_t>(mol) != kChunkHeaderBytes + rows * meta.record_bytes ||
+            static_cast<std::int64_t>(gene) != kChunkGeneHeaderBytes + rows * 4) {
+            return std::nullopt;
+        }
+    }
+    return meta;
+}
 
 ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spec,
                                  const ChunkTableResult& table_info, const std::string& dir,
@@ -3515,6 +3620,8 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
 
     spdlog::debug("Chunk store: {} unique molecules written as {} rows", unique_molecules,
                   meta.n_molecules);
+    write_text_file_atomically((fs::path(dir) / "chunks.fingerprint").string(),
+                               store_fingerprint(plan, spec, table_info) + "\n");
     write_text_file_atomically((fs::path(dir) / "chunks.json").string(),
                                store_json(meta).dump(1) + "\n");
     return meta;

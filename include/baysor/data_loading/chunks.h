@@ -49,6 +49,7 @@
 #include <cstdint>
 #include <fstream>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -787,7 +788,8 @@ struct ChunkStoreMeta {
     std::vector<std::string> notes;
 };
 
-/// Write the store of `plan` into `dir` (one `chunk-<id>.mol` per chunk plus a
+/// Write the store of `plan` into `dir` (one `chunk-<id>.mol` and
+/// `chunk-<id>.gene` per chunk, the fingerprint `chunks.fingerprint` and, last,
 /// `chunks.json`) in one streaming pass over `spec.input`, through bounded
 /// per-chunk buffers. The free space is checked first. Existing files of a
 /// previous store in `dir` are replaced. Returns the store metadata.
@@ -795,6 +797,14 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
                                  const ChunkTableResult& tables, const std::string& dir,
                                  std::int64_t buffer_rows = 4096,
                                  std::int64_t max_buffered_rows = 1'000'000);
+
+/// The store of an earlier attempt in `dir` when it was written for the same
+/// input, options, plan and tables (`chunks.fingerprint` matches) and every
+/// chunk file has its full size; nothing otherwise. A resumed run reuses it
+/// instead of writing the store again.
+std::optional<ChunkStoreMeta> reuse_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spec,
+                                                const ChunkTableResult& tables,
+                                                const std::string& dir);
 
 /// Read access to a written store.
 class ChunkStore {
@@ -869,8 +879,8 @@ private:
     ChunkStoreRow row_;
 };
 
-/// Remove the store files of `dir` (the chunks.json marker and the
-/// chunk-*.mol files) when it is a chunk store; leaves other files alone.
+/// Remove the store files of `dir` (chunks.json, chunks.fingerprint and the
+/// chunk-*.mol and chunk-*.gene files); leaves other files alone.
 void remove_chunk_store(const std::string& dir);
 
 /// `chunk-<id>.gene`: the store's gene column, one int32 per row in the same

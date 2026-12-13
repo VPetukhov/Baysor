@@ -661,26 +661,35 @@ static ChunkPreparation prepare_chunks(
     return out;
 }
 
-/// Write the store of a prepared plan and refresh components.json / .png with
-/// the chunk layout. Returns the store metadata.
+/// Write the store of a prepared plan (with `reuse`, a resumed run, keep the
+/// store of the earlier attempt when it was written for the same input, options
+/// and plan) and refresh components.json / .png with the chunk layout. Returns
+/// the store metadata.
 static ChunkStoreMeta store_chunks(
     const TissueComponents& tissue,
     const ChunkPreparation& chunks,
     const std::string& coordinates,
     const RunOptions& opts,
-    const std::string& output
+    const std::string& output,
+    bool reuse = false
 ) {
     const ChunkScanSpec spec = chunk_scan_spec(tissue, coordinates, opts);
     const std::string dir = opts.chunks.scratch.empty()
         ? (std::filesystem::path(output) / "chunks").string()
         : opts.chunks.scratch;
     const auto t0 = std::chrono::steady_clock::now();
-    spdlog::info("Chunk store: writing the core and halo rows of {} chunk(s) into '{}'...",
-                 chunks.plan.chunks.size(), dir);
-    ChunkStoreMeta meta = write_chunk_store(chunks.plan, spec, chunks.tables, dir);
+    std::optional<ChunkStoreMeta> reused;
+    if (reuse) reused = reuse_chunk_store(chunks.plan, spec, chunks.tables, dir);
+    if (!reused) {
+        spdlog::info("Chunk store: writing the core and halo rows of {} chunk(s) into '{}'...",
+                     chunks.plan.chunks.size(), dir);
+    }
+    const ChunkStoreMeta meta =
+        reused ? *reused : write_chunk_store(chunks.plan, spec, chunks.tables, dir);
     const double seconds = std::chrono::duration<double>(
         std::chrono::steady_clock::now() - t0).count();
-    spdlog::info("Chunk store written: {} rows ({} core, {} halo), {}, {:.1f} s.",
+    spdlog::info("Chunk store {}: {} rows ({} core, {} halo), {}, {:.1f} s.",
+                 reused ? "of the earlier attempt reused" : "written",
                  format_count(meta.n_molecules),
                  format_count(std::accumulate(meta.chunks.begin(), meta.chunks.end(), std::int64_t{0},
                      [](std::int64_t s, const ChunkStoreChunk& c) { return s + c.core_rows; })),
@@ -2303,7 +2312,8 @@ static int run_chunked_run(
     set_stage("writing the chunk store");
     std::optional<MemoryStage> store_stage;
     store_stage.emplace("store", 0, 0, 0);
-    const ChunkStoreMeta store = store_chunks(tissue, chunk_work, coordinates, opts, args.output);
+    const ChunkStoreMeta store =
+        store_chunks(tissue, chunk_work, coordinates, opts, args.output, resume);
     // The input passes leave their reader buffers in Arrow's pool (2 GiB after
     // the ovarian slide's store pass); every later stage would sit on them.
     release_reader_memory();
