@@ -2003,6 +2003,21 @@ TEST(Reports, EmptyMoleculeDataThrows) {
     EXPECT_THROW(baysor::generate_reports(none, false), std::invalid_argument);
 }
 
+// A run whose every cell is below min_molecules_per_cell: no cell statistics
+// to plot, and the Summary and the distributions must still render.
+TEST(Reports, RunWithoutCellsAboveTheMinimum) {
+    Synthetic s = make_synthetic();
+    for (int i = 0; i < s.cell_stats.rows(); ++i) s.cell_stats(i, 3) = 5;  // below min_molecules_per_cell
+    const auto out = baysor::generate_reports(run_inputs(s), true);
+    ASSERT_FALSE(out.html.empty());
+    EXPECT_NE(out.html.find("0 cells with ≥ 30 molecules"), std::string::npos);
+    const std::string all = std::to_string(s.cell_stats.rows());
+    EXPECT_NE(out.html.find(all + " rows in <code>segmentation_cell_stats.csv</code>"), std::string::npos);
+    EXPECT_NE(out.html.find("id=\"tab-stats\""), std::string::npos);
+    EXPECT_NE(out.html.find("Molecules per cell"), std::string::npos);  // the chart card, though empty of cells
+    EXPECT_FALSE(loads_from_network(out.html));
+}
+
 TEST(Reports, StainKeysIgnoreReservedAndDuplicateNames) {
     // `--image` accepts any stain name, including the fixed radio values `none`
     // and `all`, and two stains may share one name. The layers and their radio
