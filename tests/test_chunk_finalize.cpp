@@ -261,6 +261,23 @@ TEST(ChunkCli, FitFilesOfAnEarlierRunInTheSameScratchAreNotUsed) {
     }
 }
 
+// STORE-7: the store pass keeps two files open per chunk, so a plan of about 500
+// chunks needs more than the usual soft limit of 1,024 open files. The soft limit
+// is raised when the hard one allows it, and a hard limit that is too low stops the
+// run with the number to set instead of "cannot write 'chunk-31.mol'".
+TEST(ChunkCli, ThePlanRaisesTheSoftLimitOfOpenFilesForTheStore) {
+    TempDir tmp("chunk_open_files");
+    const std::string f = write_field(tmp, "field.csv", 15);
+    const std::string opts = " -m 5 -s 4 --iters 2 -t 1 --skip-ncv-color --chunk-size 2000";
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + tmp.file("soft") + "'", "",
+                     "ulimit -Sn 48");
+    EXPECT_EQ(r.exit_code, 0) << r.out << r.err;
+    r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + tmp.file("hard") + "'", "",
+                "ulimit -n 48");
+    EXPECT_NE(r.exit_code, 0) << r.out << r.err;
+    EXPECT_NE((r.out + r.err).find("ulimit -n"), std::string::npos) << r.out << r.err;
+}
+
 TEST(ChunkCli, SeveralChunksWriteOneSetOfOutputsAndResume) {
     TempDir tmp("chunk_multi");
     const std::string f = write_field(tmp, "field.csv", 12);

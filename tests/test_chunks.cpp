@@ -1129,18 +1129,38 @@ TEST(ChunksStore, ScratchEstimateCoversTheWholeRun) {
     EXPECT_GT(full, rows * (record + 100));
     // A directory with less free space than the estimate stops the store with
     // the estimate and the free space in the message.
+    TempDir scratch;  // empty: files already in the directory count as paid (STORE-6)
     bool threw = false;
     try {
-        ensure_scratch_space(dir.path.string(), full * 2, full * 2 - 1);
+        ensure_scratch_space(scratch.path.string(), full * 2, full * 2 - 1);
     } catch (const std::runtime_error& e) {
         threw = true;
         const std::string text = e.what();
-        EXPECT_NE(text.find("the store needs about"), std::string::npos) << text;
+        EXPECT_NE(text.find("the run's scratch needs about"), std::string::npos) << text;
         EXPECT_NE(text.find("--chunk-scratch"), std::string::npos) << text;
     }
     EXPECT_TRUE(threw);
     // Enough space passes.
-    EXPECT_NO_THROW(ensure_scratch_space(dir.path.string(), 1024, 4096));
+    EXPECT_NO_THROW(ensure_scratch_space(scratch.path.string(), 1024, 4096));
+}
+
+// STORE-6: on a resume the files of the earlier attempt are still in the scratch
+// directory and already paid for; the check asked for the whole estimate again.
+TEST(ChunksStore, ScratchCheckCountsTheFilesAlreadyInTheDirectory) {
+    TempDir dir;
+    const std::int64_t existing = 3000;
+    {
+        std::ofstream f(dir.path / "chunk-1.nbr", std::ios::binary);
+        f << std::string(static_cast<std::size_t>(existing), 'x');
+    }
+    const std::int64_t need = 10000;
+    EXPECT_NO_THROW(ensure_scratch_space(dir.path.string(), need, need - existing));
+    EXPECT_THROW(ensure_scratch_space(dir.path.string(), need, need - existing - 1),
+                 std::runtime_error);
+    // An empty directory still needs it all.
+    TempDir empty;
+    EXPECT_NO_THROW(ensure_scratch_space(empty.path.string(), need, need));
+    EXPECT_THROW(ensure_scratch_space(empty.path.string(), need, need - 1), std::runtime_error);
 }
 
 // STORE-1 / STORE-30: the scale the chunk tables estimate from a prior column is

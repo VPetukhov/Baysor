@@ -22,6 +22,10 @@
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/resource.h>
+#endif
+
 #include "baysor/data_loading/atera.h"
 #include "baysor/data_loading/prior_segmentation.h"
 #include "baysor/processing/utils/utils.h"
@@ -3942,8 +3946,29 @@ void remove_chunk_store(const std::string& dir) {
     }
 }
 
+namespace {
+
+/// The bytes of the regular files in a directory (not its subdirectories).
+std::int64_t regular_file_bytes(const std::string& dir) {
+    std::error_code ec;
+    std::int64_t total = 0;
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+        std::error_code entry_ec;
+        if (!entry.is_regular_file(entry_ec)) continue;
+        const std::uintmax_t size = entry.file_size(entry_ec);
+        if (!entry_ec) total += static_cast<std::int64_t>(size);
+    }
+    return total;
+}
+
+} // namespace
+
 void ensure_scratch_space(const std::string& dir, std::int64_t need_bytes,
                           std::int64_t available_override) {
+    // The estimate is the whole run's scratch. On a resume the fits' and the
+    // segmentation's files of the earlier attempt are still in the directory
+    // and already paid for: only what is missing has to fit.
+    need_bytes = std::max<std::int64_t>(0, need_bytes - regular_file_bytes(dir));
     std::int64_t available = available_override;
     if (available < 0) {
         std::error_code ec;
@@ -3954,10 +3979,39 @@ void ensure_scratch_space(const std::string& dir, std::int64_t need_bytes,
     if (available < need_bytes) {
         throw std::runtime_error(
             "chunk store: the scratch directory '" + dir + "' has " +
-            format_bytes(static_cast<double>(available)) + " free, the store needs about " +
+            format_bytes(static_cast<double>(available)) + " free, the run's scratch needs about " +
             format_bytes(static_cast<double>(need_bytes)) + " (--chunk-scratch, --keep-scratch)");
     }
 }
+
+namespace {
+
+/// The store pass keeps two files open per chunk (`.mol` and `.gene`). The usual
+/// soft limit of open files is 1,024, which a plan above about 500 chunks passes:
+/// raise the soft limit to what the pass needs when the hard limit allows it, and
+/// stop with the number to set otherwise (instead of "cannot write 'chunk-31.mol'").
+void ensure_open_file_capacity(int n_chunks) {
+#if defined(__unix__) || defined(__APPLE__)
+    const rlim_t need = static_cast<rlim_t>(2 * static_cast<std::int64_t>(n_chunks) + 64);
+    struct rlimit limit {};
+    if (::getrlimit(RLIMIT_NOFILE, &limit) != 0 || limit.rlim_cur >= need) return;
+    const bool hard_ok = limit.rlim_max == RLIM_INFINITY || limit.rlim_max >= need;
+    if (hard_ok) {
+        limit.rlim_cur = need;
+        if (::setrlimit(RLIMIT_NOFILE, &limit) == 0) return;
+    }
+    throw std::runtime_error(
+        "chunk store: the plan has " + std::to_string(n_chunks) + " chunks and the store pass "
+        "needs about " + std::to_string(static_cast<std::int64_t>(need)) + " open files, above "
+        "the limit of this process; raise it with `ulimit -n " +
+        std::to_string(static_cast<std::int64_t>(need)) + "` or plan fewer chunks (a larger "
+        "--memory-limit or --chunk-size)");
+#else
+    (void)n_chunks;
+#endif
+}
+
+} // namespace
 
 ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spec,
                                  const std::vector<ChunkComponentTable>& tables,
@@ -4049,6 +4103,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         if (c > 0) component_mass[static_cast<std::size_t>(c)] += plan.grid.mass[b];
     }
     const int n_chunks = static_cast<int>(plan.chunks.size());
+    ensure_open_file_capacity(n_chunks);
     std::vector<OutChunk> out(static_cast<std::size_t>(n_chunks) + 1);
     meta.components.reserve(tables.size());
     for (const auto& t : tables) {
