@@ -43,6 +43,8 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -5061,6 +5063,9 @@ public:
         cell->sub = -1;
         cell->subsub = -1;
         cell->at = rel;
+        // A bin collected whole (deduplicated above the cap) answers its ranks
+        // whatever refinement it also has.
+        if (cell_index_.count(key0(bin)) != 0) return true;
         const auto subs = sub_counts_.find(bin);
         if (subs == sub_counts_.end()) return true;
         const std::int64_t sub = sub_of_rank(subs->second, rel);
@@ -5089,9 +5094,18 @@ public:
         const auto it = cell_index_.find(cell_key(cell));
         if (it == cell_index_.end()) return false;
         const auto& values = cells_[it->second];
-        if (cell.at < 0 || cell.at >= static_cast<std::int64_t>(values.size())) return false;
-        *logv = values[static_cast<std::size_t>(cell.at)].first;
-        *raw = values[static_cast<std::size_t>(cell.at)].second;
+        std::size_t at = static_cast<std::size_t>(cell.at);
+        if (const auto* cum = cell_weights(cell)) {
+            // A deduplicated cell: the distinct value whose run holds the rank.
+            if (cell.at < 0 || cell.at >= static_cast<std::int64_t>(cum->back())) return false;
+            at = static_cast<std::size_t>(
+                std::upper_bound(cum->begin(), cum->end(),
+                                 static_cast<std::uint64_t>(cell.at)) - cum->begin());
+        } else if (cell.at < 0 || cell.at >= static_cast<std::int64_t>(values.size())) {
+            return false;
+        }
+        *logv = values[at].first;
+        *raw = values[at].second;
         return true;
     }
 
@@ -5106,11 +5120,10 @@ public:
         }
         if (collected(cell)) return;
         if (cell.subsub >= 0) {
-            if (subsub_count(cell.bin, cell.sub, cell.subsub) > collect_cap()) {
-                fail_ = true;
-                return;
-            }
-            request_cell(cell);
+            // The deepest level: a cell above the cap holds values that agree to
+            // ~15 digits, mostly the same value repeated (coordinates on a coarse
+            // grid): collect it as distinct values with counts.
+            request_cell(cell, subsub_count(cell.bin, cell.sub, cell.subsub) > collect_cap());
             return;
         }
         if (cell.sub >= 0) {
@@ -5121,7 +5134,7 @@ public:
             request_cell(cell);
             return;
         }
-        if (count_in(cell.bin) > collect_cap()) {
+        if (count_in(cell.bin) > collect_cap() && weighted_keys_.count(key0(cell.bin)) == 0) {
             request_subhist(cell.bin);
             return;
         }
@@ -5132,7 +5145,7 @@ public:
     void request_bin_for_later(std::int64_t bin) {
         if (bin < 0 || bin >= kHistogramBins) return;
         if (counts_[static_cast<std::size_t>(bin)] == 0) return;
-        if (count_in(bin) > collect_cap()) {
+        if (count_in(bin) > collect_cap() && weighted_keys_.count(key0(bin)) == 0) {
             request_subhist(bin);
             return;
         }
@@ -5153,12 +5166,10 @@ public:
              bin <= std::min<std::int64_t>(kHistogramBins - 1, last + 1); ++bin) {
             if (refine) {
                 request_bin_for_later(bin);
-            } else if (count_in(bin) > collect_cap()) {
-                fail_ = true;
             } else {
                 RankCell cell;
                 cell.bin = bin;
-                request_cell(cell);
+                request_cell(cell, count_in(bin) > collect_cap());
             }
         }
     }
@@ -5190,7 +5201,11 @@ public:
             if (!has_subsub(bin, sub)) {
                 request_subhist2(bin, sub);
             } else {
-                fail_ = true;
+                RankCell deep;
+                deep.bin = bin;
+                deep.sub = sub;
+                deep.subsub = subsub_index(bin_log_lo(bin), bin_log_hi(bin), logv, sub);
+                request_cell(deep, subsub_count(bin, sub, deep.subsub) > collect_cap());
             }
             return;
         }
@@ -5207,8 +5222,9 @@ public:
         const std::uint8_t f = flags_[static_cast<std::size_t>(bin)];
         if (f == 0) return;
         if (f & kFlagCollect) {
-            cell(key0(bin)).emplace_back(logv, raw);
-            return;
+            add_collected(key0(bin), logv, raw);
+            // A bin asked for whole and for its sub-histogram in one pass counts too.
+            if (!(f & kFlagSub)) return;
         }
         const double lo = bin_log_lo(bin);
         const double hi = bin_log_hi(bin);
@@ -5219,7 +5235,7 @@ public:
         const auto c1 = cell_flags1_.find(k1);
         const std::uint8_t sub_flags = c1 == cell_flags1_.end() ? 0 : c1->second;
         if (sub_flags & kFlagCollect) {
-            cell(k1).emplace_back(logv, raw);
+            add_collected(k1, logv, raw);
             return;
         }
         // A level-2 cell can be collected in a pass where the level-1 cell has
@@ -5230,7 +5246,7 @@ public:
         }
         const std::int64_t k2 = level2_key(bin, sub, ss);
         const auto c2 = cell_flags2_.find(k2);
-        if (c2 != cell_flags2_.end()) cell(k2).emplace_back(logv, raw);
+        if (c2 != cell_flags2_.end()) add_collected(k2, logv, raw);
     }
 
     /// Sort what the pass collected and check it against the counts: the
@@ -5238,10 +5254,32 @@ public:
     /// construction (the same `histogram_bin`/`sub_bin` calls).
     bool finish_pass() {
         for (auto& values : cells_) std::sort(values.begin(), values.end());
+        for (const std::int64_t key : weighted_keys_) {
+            // The run lengths of the distinct values the pass counted, in order.
+            const auto it = cell_index_.find(key);
+            if (it == cell_index_.end()) continue;
+            const auto& counted = weighted_pass_[key];
+            auto& cum = cell_cum_[key];
+            cum.clear();
+            std::uint64_t total = 0;
+            for (const auto& value : cells_[it->second]) {
+                std::uint64_t bits = 0;
+                std::memcpy(&bits, &value.second, sizeof(bits));
+                const auto c = counted.find(bits);
+                total += c == counted.end() ? 0 : c->second;
+                cum.push_back(total);
+            }
+            if (cum.empty()) cell_cum_.erase(key);
+        }
+        weighted_keys_.clear();
+        weighted_pass_.clear();
         bool complete = !fail_;
         for (const auto& entry : cell_index_) {
             const std::int64_t key = entry.first;
-            const std::int64_t size = static_cast<std::int64_t>(cells_[entry.second].size());
+            const auto weights = cell_cum_.find(key);
+            const std::int64_t size = weights != cell_cum_.end()
+                ? static_cast<std::int64_t>(weights->second.back())
+                : static_cast<std::int64_t>(cells_[entry.second].size());
             if (key < kLevel1Base) {
                 if (size != static_cast<std::int64_t>(counts_[static_cast<std::size_t>(key)]))
                     complete = false;
@@ -5291,18 +5329,19 @@ public:
     /// The values with a log below `t` (strict) or at most `t` inside one
     /// collected bin. `cell` must be collected; `bin`'s or cell's values are
     /// sorted by (log, raw).
-    static std::int64_t count_below(const std::vector<std::pair<double, double>>& values,
-                                    double t, bool strict) {
+    std::int64_t count_below(const RankCell& cell, double t, bool strict) const {
+        const auto& values = cell_values(cell);
+        std::int64_t position = 0;
         if (strict) {
-            const auto it = std::lower_bound(
+            position = static_cast<std::int64_t>(std::lower_bound(
                 values.begin(), values.end(),
-                std::make_pair(t, -std::numeric_limits<double>::infinity()));
-            return static_cast<std::int64_t>(it - values.begin());
+                std::make_pair(t, -std::numeric_limits<double>::infinity())) - values.begin());
+        } else {
+            position = static_cast<std::int64_t>(std::upper_bound(
+                values.begin(), values.end(),
+                std::make_pair(t, std::numeric_limits<double>::infinity())) - values.begin());
         }
-        const auto it = std::upper_bound(
-            values.begin(), values.end(),
-            std::make_pair(t, std::numeric_limits<double>::infinity()));
-        return static_cast<std::int64_t>(it - values.begin());
+        return weight_below(cell, position);
     }
 
     /// Values with a log below `t` (`strict`) or at most `t`; false when a bin
@@ -5324,12 +5363,12 @@ public:
         }
         RankCell cell;
         cell.bin = bin;
-        if (!refined(bin)) {
+        if (!refined(bin) || collected(bin)) {
             if (!collected(bin)) {
                 request_bin_for_later(bin);
                 return false;
             }
-            n += count_below(cell_values(cell), t, strict);
+            n += count_below(cell, t, strict);
             *out = n;
             return true;
         }
@@ -5344,14 +5383,10 @@ public:
         }
         if (!has_subsub(bin, sub)) {
             if (!collected(cell)) {
-                if (sub_count(bin, sub) > collect_cap()) {
-                    fail_ = true;
-                    return false;
-                }
-                request_cell(cell);
+                request_cell(cell, sub_count(bin, sub) > collect_cap());
                 return false;
             }
-            n += count_below(cell_values(cell), t, strict);
+            n += count_below(cell, t, strict);
             *out = n;
             return true;
         }
@@ -5364,14 +5399,10 @@ public:
             return true;
         }
         if (!collected(cell)) {
-            if (subsub_count(bin, sub, ss) > collect_cap()) {
-                fail_ = true;
-                return false;
-            }
-            request_cell(cell);
+            request_cell(cell, subsub_count(bin, sub, ss) > collect_cap());
             return false;
         }
-        n += count_below(cell_values(cell), t, strict);
+        n += count_below(cell, t, strict);
         *out = n;
         return true;
     }
@@ -5411,15 +5442,13 @@ public:
             if (counts_[static_cast<std::size_t>(bin)] == 0) continue;
             RankCell cell;
             cell.bin = bin;
-            if (refined(bin)) {
-                fail_ = true;
-                return false;
-            }
             if (!collected(bin)) {
-                request_bin_for_later(bin);
+                // A count cannot read a refined bin: collect the bin itself,
+                // as distinct values when it is above the cap.
+                request_cell(cell, count_in(bin) > collect_cap());
                 return false;
             }
-            n += edge_bin_count(cell_values(cell), origin, t);
+            n += edge_bin_count(cell, origin, t);
         }
         *out = n;
         return true;
@@ -5603,7 +5632,7 @@ private:
         return cells_[it->second];
     }
 
-    void request_cell(const RankCell& cell) {
+    void request_cell(const RankCell& cell, bool dedupe = false) {
         if (collected(cell)) return;
         // An empty cell collects nothing and would be "wanted" again by every
         // pass: it answers without a pass (its count is known to be 0).
@@ -5615,6 +5644,7 @@ private:
             return;
         }
         const std::int64_t key = cell_key(cell);
+        if (dedupe) weighted_keys_.insert(key);
         if (cell.subsub >= 0) {
             const auto [it, fresh] = cell_flags2_.emplace(key, kFlagCollect);
             if (fresh) ++pending_;
@@ -5666,8 +5696,13 @@ private:
     /// (`|log - origin| <= t`): a bisection, then the values within a few ulps
     /// of the window's edges, where the rounding of `origin +/- t` can move one
     /// across, are tested one by one.
-    static std::int64_t edge_bin_count(const std::vector<std::pair<double, double>>& values,
-                                       double origin, double t) {
+    std::int64_t edge_bin_count(const RankCell& cell, double origin, double t) const {
+        const auto& values = cell_values(cell);
+        const auto* cum = cell_weights(cell);
+        const auto weight = [&](std::size_t i) -> std::int64_t {
+            if (cum == nullptr) return 1;
+            return static_cast<std::int64_t>((*cum)[i] - (i == 0 ? 0 : (*cum)[i - 1]));
+        };
         const double lo = origin - t;
         const double hi = origin + t;
         const auto lower = std::lower_bound(
@@ -5676,26 +5711,74 @@ private:
         const auto upper = std::upper_bound(
             values.begin(), values.end(),
             std::make_pair(hi, std::numeric_limits<double>::infinity()));
-        std::int64_t n = static_cast<std::int64_t>(upper - lower);
+        std::int64_t n = weight_below(cell, upper - values.begin()) -
+                         weight_below(cell, lower - values.begin());
         // The first and last few of the bisected range: an entry that the exact
         // rule rejects can only sit within an ulp of the window's edge.
         for (auto it = lower; it != upper && it != lower + 8; ++it) {
-            if (!(std::abs(it->first - origin) <= t)) --n;
+            if (!(std::abs(it->first - origin) <= t)) {
+                n -= weight(static_cast<std::size_t>(it - values.begin()));
+            }
         }
         for (auto it = upper; it != lower && it != upper - 8; --it) {
             const auto prev = std::prev(it);
-            if (!(std::abs(prev->first - origin) <= t)) --n;
+            if (!(std::abs(prev->first - origin) <= t)) {
+                n -= weight(static_cast<std::size_t>(prev - values.begin()));
+            }
         }
         // Just outside: entries the rule accepts (again within an ulp only).
         for (auto it = lower; it != values.begin() && lower - it <= 8; --it) {
-            if (std::abs(std::prev(it)->first - origin) <= t) ++n;
-            else break;
+            if (std::abs(std::prev(it)->first - origin) <= t) {
+                n += weight(static_cast<std::size_t>(std::prev(it) - values.begin()));
+            } else {
+                break;
+            }
         }
         for (auto it = upper; it != values.end() && it - upper <= 8; ++it) {
-            if (std::abs(it->first - origin) <= t) ++n;
-            else break;
+            if (std::abs(it->first - origin) <= t) {
+                n += weight(static_cast<std::size_t>(it - values.begin()));
+            } else {
+                break;
+            }
         }
         return n;
+    }
+
+    /// The run lengths of a deduplicated cell (cumulative over its distinct
+    /// values), or null for a cell that holds every value once.
+    const std::vector<std::uint64_t>* cell_weights(const RankCell& cell) const {
+        const auto it = cell_cum_.find(cell_key(cell));
+        return it == cell_cum_.end() ? nullptr : &it->second;
+    }
+
+    /// The number of values (not distinct values) before position `position`
+    /// of a collected cell.
+    std::int64_t weight_below(const RankCell& cell, std::int64_t position) const {
+        const auto* cum = cell_weights(cell);
+        if (cum == nullptr) return position;
+        return position <= 0 ? 0 : static_cast<std::int64_t>((*cum)[static_cast<std::size_t>(position) - 1]);
+    }
+
+    /// A collected value into its cell. A cell asked for as `dedupe` keeps
+    /// one entry per distinct value and counts the repeats (a cell above the
+    /// cap is mostly the same few values; more than the cap of distinct ones
+    /// fails the stream instead).
+    void add_collected(std::int64_t key, double logv, double raw) {
+        if (weighted_keys_.empty() || weighted_keys_.count(key) == 0) {
+            cell(key).emplace_back(logv, raw);
+            return;
+        }
+        std::uint64_t bits = 0;
+        std::memcpy(&bits, &raw, sizeof(bits));
+        const auto inserted = weighted_pass_[key].try_emplace(bits, 0);
+        ++inserted.first->second;
+        if (!inserted.second) return;
+        auto& values = cell(key);
+        if (static_cast<std::int64_t>(values.size()) >= collect_cap()) {
+            fail_ = true;
+            return;
+        }
+        values.emplace_back(logv, raw);
     }
 
     std::vector<std::uint64_t> counts_;
@@ -5711,6 +5794,13 @@ private:
     std::unordered_map<std::int64_t, std::uint8_t> cell_flags2_;
     std::unordered_map<std::int64_t, std::size_t> cell_index_;
     std::vector<std::vector<std::pair<double, double>>> cells_;
+    /// The cells collected as distinct values with counts: the cells to
+    /// dedupe in the pass in flight, their counts by the value's bits, and the
+    /// finished cells' cumulative run lengths.
+    std::unordered_set<std::int64_t> weighted_keys_;
+    std::unordered_map<std::int64_t, std::unordered_map<std::uint64_t, std::uint64_t>>
+        weighted_pass_;
+    std::unordered_map<std::int64_t, std::vector<std::uint64_t>> cell_cum_;
 };
 
 /// The number of values certainly below `t`: the bins whose whole range ends
@@ -5956,7 +6046,10 @@ bool compute_chunk_quantiles_fast(const std::string& dir,
     // planned bins (or sub-histograms), the second the cells of refined bins,
     // and the third only a pathological leftover (a cell that the previous
     // planning could not know). The bound is four passes up to 2^31 values.
-    for (int round = 0; round < 3; ++round) {
+    // Values repeated above the collect cap chain one more step each (the
+    // median, then the MAD that needs its bin, then the threshold and the kept
+    // rank): up to six passes, then the narrowing path.
+    for (int round = 0; round < 6; ++round) {
         plan();
         if (distance_bins.failed() || length_bins.failed()) return false;
         if (!distance_bins.pending() && !length_bins.pending()) break;

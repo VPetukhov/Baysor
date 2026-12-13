@@ -2325,6 +2325,46 @@ TEST(ChunkFits, FastQuantilesAgreeOnADegenerateStream) {
     EXPECT_LE(fast.passes, 3);
 }
 
+// FITSA-1: a value repeated more often than the collect cap at a wanted rank. The
+// refinement of a bin ends at cells that agree to ~15 digits, so the repeats of one
+// value stay in one cell above the cap; the fast path failed there and the
+// narrowing path, which cannot separate identical values, ran 128 passes over
+// all phase-1 files and threw "a quantile refinement did not converge". A cell
+// above the cap is now collected as distinct values with counts.
+void expect_ties_above_the_cap(std::int64_t copies, int distinct, bool tie_lengths,
+                               const char* what) {
+    TempDir dir("chunk_quant_ties");
+    std::mt19937 rng(static_cast<unsigned>(copies));
+    std::uniform_real_distribution<double> magnitude(-8.0, 4.0);
+    std::vector<double> distances, lengths;
+    for (int i = 0; i < distinct; ++i) {
+        distances.push_back(std::pow(10.0, magnitude(rng)));
+        lengths.push_back(std::pow(10.0, magnitude(rng)));
+    }
+    distances.insert(distances.end(), static_cast<std::size_t>(copies), 0.5);
+    if (tie_lengths) lengths.insert(lengths.end(), static_cast<std::size_t>(copies), 0.25);
+    const ChunkQuantiles q = quantiles_of_values(dir.path.string(), distances, lengths);
+    ChunkQuantiles ref;
+    reference_quantiles(distances, lengths, &ref);
+    expect_quantiles_equal(q, ref, what);
+    // The narrowing path would have needed 128 passes over all phase-1 files.
+    EXPECT_LE(q.passes, 8) << what << ": " << q.passes << " passes";
+}
+
+TEST(ChunkFits, FastQuantilesCollectRepeatedValuesAboveTheCollectCap) {
+    const CollectCapGuard cap(16);
+    expect_ties_above_the_cap(2000, 300, /*tie_lengths=*/true, "ties above a cap of 16");
+    expect_ties_above_the_cap(40, 300, /*tie_lengths=*/true, "ties just above a cap of 16");
+}
+
+TEST(ChunkFits, MoreThanFourMillionIdenticalValuesAtAWantedRank) {
+    // The rank of q10 and q90 sits in 4,000,001 copies of one distance (500 k
+    // distinct values around them), the median and the 30 % length in as many
+    // copies of one length.
+    expect_ties_above_the_cap(4'000'001, 499'000, /*tie_lengths=*/true,
+                              "4,000,001 identical values");
+}
+
 // ===========================================================================
 // The real phase-1 files of a whole-slide run (test-only entry)
 // ===========================================================================
