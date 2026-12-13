@@ -234,8 +234,7 @@ std::int64_t report_sample_row_budget(double memory_limit_bytes, std::int64_t ce
 ///
 /// The slopes traced on the 25.1 M crop at two chunk sizes (6.8 and 9.6 M
 /// rows) are 84.9 (MRF) and 77.9 (noise) B/row; the rows carry a 3 % margin
-/// for the kidney's 135 M-row chunks, which are not traced. See
-/// residency study of the limited-memory work.
+/// for the kidney's 135 M-row chunks, which are not traced.
 struct ChunkEmStreamModel {
     const char* stage;
     double bytes_per_row;
@@ -310,10 +309,10 @@ ChunkEmLoopResidency plan_chunk_em_residency(
 
 /// The halo reserve of the core cap: the planner aims a chunk's core at
 /// `row_cap / (1 + kChunkHaloReserve)`. 0.20 covers the largest bin-level halo
-/// measured on the study slides (28 %) at the default target 0.9
-/// (0.9 x 1.28 = 1.15 < 1.20), so the default plan does not rely on the
-/// post-halo split; a chunk whose actual core + halo still exceeds the cap is
-/// split again after the plan (plan_chunks).
+/// measured (28 %) at the default target 0.9 (0.9 x 1.28 = 1.15 < 1.20), so
+/// the default plan does not rely on the post-halo split; a chunk whose actual
+/// core + halo still exceeds the cap is split again after the plan
+/// (plan_chunks).
 inline constexpr double kChunkHaloReserve = 0.20;
 
 /// The predicted peak of one chunk with `rows` core + halo rows and `cells`

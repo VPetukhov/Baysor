@@ -2832,6 +2832,7 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
 /// labels that appear in more than one tissue piece marked ineligible. The
 /// `prior_index` of every cell is its index in the component table's
 /// `prior_names`, which is how the store finds the snapped chunk of a row.
+/// Every vector of `prior_geometry` is parallel to `prior_names`.
 ChunkPriorInput collect_chunk_prior_cells(std::vector<ChunkComponentTable>& tables,
                                           std::int64_t unassigned_rows) {
     struct Ref {
@@ -2869,15 +2870,12 @@ ChunkPriorInput collect_chunk_prior_cells(std::vector<ChunkComponentTable>& tabl
             cell.x_max = g.x_max[i];
             cell.y_min = g.y_min[i];
             cell.y_max = g.y_max[i];
-            cell.crosses_pieces = i < table.prior_crosses_pieces.size() &&
-                                  table.prior_crosses_pieces[i] != 0;
-            cell.bin_overflow = i < g.bin_overflow.size() && g.bin_overflow[i] != 0;
+            cell.crosses_pieces = table.prior_crosses_pieces[i] != 0;
+            cell.bin_overflow = g.bin_overflow[i] != 0;
             cell.bin_begin = static_cast<std::int64_t>(out.bins.size());
-            if (!g.bin_offsets.empty()) {
-                for (std::int64_t b = g.bin_offsets[i]; b < g.bin_offsets[i + 1]; ++b) {
-                    out.bins.push_back(g.bins[idx(b)]);
-                    out.bin_counts.push_back(g.bin_counts[idx(b)]);
-                }
+            for (std::int64_t b = g.bin_offsets[i]; b < g.bin_offsets[i + 1]; ++b) {
+                out.bins.push_back(g.bins[idx(b)]);
+                out.bin_counts.push_back(g.bin_counts[idx(b)]);
             }
             cell.bin_end = static_cast<std::int64_t>(out.bins.size());
             out.cells.push_back(cell);
@@ -3309,10 +3307,6 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         }
         for (const auto& r : plan.prior_results) {
             if (r.component != t.component || r.chunk <= 0) continue;
-            if (r.prior_index < 0 ||
-                idx(r.prior_index) >= l.prior_chunk.size()) {
-                continue;
-            }
             l.prior_chunk[idx(r.prior_index)] = r.chunk;
         }
         lookups.emplace(t.component, std::move(l));
