@@ -2265,6 +2265,43 @@ void accumulate_profile_sums(const MrfInput& input, const std::vector<std::uint8
     parallel_for_static(0, n_threads, add_rows);
 }
 
+/// Read a probabilities file into `buffer`, which a streamed fit reuses.
+void read_probabilities(const std::string& path, std::size_t count,
+                        std::vector<float>* buffer) {
+    if (buffer->size() < count) buffer->resize(count);
+    std::ifstream in(path, std::ios::binary);
+    if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
+    in.read(reinterpret_cast<char*>(buffer->data()),
+            static_cast<std::streamsize>(count * sizeof(float)));
+    if (!in) throw std::runtime_error("chunk fits: truncated '" + path + "'");
+}
+
+/// Write a probabilities file (one float per row and cluster).
+void write_probabilities(const std::string& path, const float* data, std::size_t count) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
+    out.write(reinterpret_cast<const char*>(data),
+              static_cast<std::streamsize>(count * sizeof(float)));
+    out.flush();
+    if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
+}
+
+/// The fill rule's per-loop line: what stayed in memory, what one iteration
+/// reads, and the budget it filled.
+void log_em_residency(const char* loop, const char* probabilities, const char* chunks_name,
+                      int n_chunks, const ChunkEmLoopResidency& r) {
+    if (!r.planned) return;
+    spdlog::info("{}: {} in memory for {} of {} chunk(s) ({}), {} resident for {} of {} ({}); "
+                 "{} read per iteration; budget {} (limit - 0.5 GiB - one streamed chunk {}).",
+                 loop, probabilities, r.resident_probability_chunks, n_chunks,
+                 format_bytes(static_cast<double>(r.resident_probability_bytes)),
+                 chunks_name, r.resident_chunks, n_chunks,
+                 format_bytes(static_cast<double>(r.resident_bytes - r.resident_probability_bytes)),
+                 format_bytes(static_cast<double>(r.streamed_read_bytes)),
+                 format_bytes(static_cast<double>(r.budget_bytes)),
+                 format_bytes(static_cast<double>(r.streamed_bytes)));
+}
+
 void write_chunk_labels(const std::string& dir, int chunk_id, std::int64_t n_rows,
                         const std::vector<std::int32_t>& store_row, const float* probs,
                         int n_clusters) {
@@ -2399,19 +2436,8 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
                                             std::to_string(residency.resident_probability_chunks) +
                                             " of " + std::to_string(chunks.size()) + " chunk(s)"
                                       : "in files"));
-        if (residency.planned) {
-            spdlog::info("MRF fit: probabilities in memory for {} of {} chunk(s) ({}), graphs and "
-                         "inputs resident for {} of {} ({}); {} read per iteration; budget {} "
-                         "(limit - 0.5 GiB - one streamed chunk {}).",
-                         residency.resident_probability_chunks, static_cast<int>(chunks.size()),
-                         format_bytes(static_cast<double>(residency.resident_probability_bytes)),
-                         residency.resident_chunks, static_cast<int>(chunks.size()),
-                         format_bytes(static_cast<double>(residency.resident_bytes -
-                             residency.resident_probability_bytes)),
-                         format_bytes(static_cast<double>(residency.streamed_read_bytes)),
-                         format_bytes(static_cast<double>(residency.budget_bytes)),
-                         format_bytes(static_cast<double>(residency.streamed_bytes)));
-        }
+        log_em_residency("MRF fit", "probabilities", "graphs and inputs",
+                         static_cast<int>(chunks.size()), residency);
     }
 
     // The resident chunks' arrays. They are read after the gene-pair start (see
@@ -2522,15 +2548,9 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
             residency.probabilities_resident[c] ? &memory_probs[c] : &streamed_probs;
         probs->resize(static_cast<std::size_t>(info.rows) * n_clusters);
         detail::mrf_init_probs(input->genes.data(), input->n_rows, exprs, probs->data());
-        if (!residency.probabilities_resident[c]) {
-            const std::string path = chunk_mrf_probabilities_path(dir, info.chunk_id);
-            std::ofstream out(path, std::ios::binary | std::ios::trunc);
-            if (!out) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
-            out.write(reinterpret_cast<const char*>(probs->data()),
-                      static_cast<std::streamsize>(probs->size() * sizeof(float)));
-            out.flush();
-            if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
-        }
+        if (!residency.probabilities_resident[c])
+            write_probabilities(chunk_mrf_probabilities_path(dir, info.chunk_id),
+                                probs->data(), probs->size());
     }
 
     constexpr int stop_window = 21;
@@ -2589,12 +2609,8 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
             if (residency.probabilities_resident[c]) {
                 probs = memory_probs[c].data();
             } else {
-                const std::string path = chunk_mrf_probabilities_path(dir, info.chunk_id);
-                std::ifstream in(path, std::ios::binary);
-                if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
-                in.read(reinterpret_cast<char*>(streamed_probs.data()),
-                        static_cast<std::streamsize>(prob_count * sizeof(float)));
-                if (!in) throw std::runtime_error("chunk fits: truncated '" + path + "'");
+                read_probabilities(chunk_mrf_probabilities_path(dir, info.chunk_id), prob_count,
+                                   &streamed_probs);
                 probs = streamed_probs.data();
             }
             // Warm the next streamed chunk only now that this one's files are
@@ -2613,15 +2629,9 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
             total.above_tol_counted += stats.above_tol_counted;
             const std::vector<std::uint8_t>* core = &chunk->core;
             accumulate_profile_sums(*input, core, probs, n_clusters, &sums);
-            if (!residency.probabilities_resident[c]) {
-                const std::string path = chunk_mrf_probabilities_path(dir, info.chunk_id);
-                std::ofstream out(path, std::ios::binary | std::ios::trunc);
-                if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
-                out.write(reinterpret_cast<const char*>(probs),
-                          static_cast<std::streamsize>(prob_count * sizeof(float)));
-                out.flush();
-                if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
-            }
+            if (!residency.probabilities_resident[c])
+                write_probabilities(chunk_mrf_probabilities_path(dir, info.chunk_id), probs,
+                                    prob_count);
         }
         exprs = sums;
         detail::mrf_normalise_profiles(&exprs, /*pseudocount=*/true);
@@ -2686,14 +2696,9 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         if (residency.probabilities_resident[c]) {
             probs = memory_probs[c].data();
         } else {
-            const std::size_t prob_count = static_cast<std::size_t>(info.rows) * n_clusters;
-            if (streamed_probs.size() < prob_count) streamed_probs.resize(prob_count);
-            const std::string path = chunk_mrf_probabilities_path(dir, info.chunk_id);
-            std::ifstream in(path, std::ios::binary);
-            if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
-            in.read(reinterpret_cast<char*>(streamed_probs.data()),
-                    static_cast<std::streamsize>(prob_count * sizeof(float)));
-            if (!in) throw std::runtime_error("chunk fits: truncated '" + path + "'");
+            read_probabilities(chunk_mrf_probabilities_path(dir, info.chunk_id),
+                               static_cast<std::size_t>(info.rows) * n_clusters,
+                               &streamed_probs);
             probs = streamed_probs.data();
         }
         write_chunk_labels(dir, info.chunk_id, info.rows, store_row, probs, n_clusters);
@@ -4310,20 +4315,8 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
                      graphs_in_memory ? "in memory" : "in files",
                      format_bytes(static_cast<double>(probs_bytes)),
                      in_memory ? "in memory" : "in files");
-        if (residency.planned) {
-            spdlog::info("Noise fit: posteriors in memory for {} of {} chunk(s) ({}), caches "
-                         "resident for {} of {} ({}); {} read per iteration; budget {} "
-                         "(limit - 0.5 GiB - one streamed chunk {}).",
-                         residency.resident_probability_chunks,
-                         static_cast<int>(phase1.size()),
-                         format_bytes(static_cast<double>(residency.resident_probability_bytes)),
-                         residency.resident_chunks, static_cast<int>(phase1.size()),
-                         format_bytes(static_cast<double>(residency.resident_bytes -
-                             residency.resident_probability_bytes)),
-                         format_bytes(static_cast<double>(residency.streamed_read_bytes)),
-                         format_bytes(static_cast<double>(residency.budget_bytes)),
-                         format_bytes(static_cast<double>(residency.streamed_bytes)));
-        }
+        log_em_residency("Noise fit", "posteriors", "caches",
+                         static_cast<int>(phase1.size()), residency);
     }
 
     std::vector<ChunkFitChunk> chunks =
