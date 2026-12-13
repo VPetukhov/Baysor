@@ -1557,4 +1557,37 @@ TEST(Cov1Data_Prior, CompressedAndTabSeparatedBoundaryTables) {
     }
 }
 
+
+// LOAD-9 (E-20): a tiled TIFF mask is refused with a clear message (libtiff
+// cannot read it by scanlines: "Error reading TIFF scanline N" before).
+TEST(Cov1Data_Prior, TiledTiffMaskIsRefusedWithAMessage) {
+    TempDir dir("tiled_tiff");
+    const std::string path = dir.file("tiled.tif");
+    TIFF* tif = TIFFOpen(path.c_str(), "w");
+    ASSERT_NE(tif, nullptr);
+    const uint32_t side = 32, tile = 16;
+    TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, side);
+    TIFFSetField(tif, TIFFTAG_IMAGELENGTH, side);
+    TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, 1);
+    TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, 16);
+    TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
+    TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_MINISBLACK);
+    TIFFSetField(tif, TIFFTAG_TILEWIDTH, tile);
+    TIFFSetField(tif, TIFFTAG_TILELENGTH, tile);
+    std::vector<uint16_t> data(tile * tile, 0);
+    for (uint32_t ty = 0; ty < side; ty += tile) {
+        for (uint32_t tx = 0; tx < side; tx += tile) {
+            std::fill(data.begin(), data.end(), static_cast<uint16_t>(1 + tx / tile + 2 * (ty / tile)));
+            ASSERT_GE(TIFFWriteTile(tif, data.data(), tx, ty, 0, 0), 0);
+        }
+    }
+    TIFFClose(tif);
+    auto molecules = make_molecules({2, 20, 2, 20}, {2, 2, 20, 20});
+    baysor::PriorInputOptions prior = baysor::parse_prior_input_spec(path);
+    ASSERT_EQ(prior.type, baysor::PriorInputType::Image);
+    prior.min_molecules_per_segment = 1;
+    EXPECT_THROW_MSG(baysor::load_prior_segmentation(molecules, prior, 1), std::runtime_error,
+                     "Tiled TIFF masks are not supported");
+}
+
 }  // namespace

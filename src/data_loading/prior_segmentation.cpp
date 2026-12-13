@@ -530,6 +530,11 @@ static std::tuple<TIFF*, uint32_t, uint32_t, uint16_t> open_tiff_with_metadata(
         TIFFClose(tif);
         throw std::runtime_error("Only single-channel TIFF masks are supported");
     }
+    if (TIFFIsTiled(tif)) {
+        TIFFClose(tif);
+        throw std::runtime_error("Tiled TIFF masks are not supported (" + path + "); save the mask in "
+                                 "strips, e.g. with tifffile.imwrite(...) without tile=");
+    }
     return {tif, w, h, bps};
 }
 
