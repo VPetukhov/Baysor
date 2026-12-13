@@ -772,7 +772,7 @@ TEST(ComponentSplitCli, ParquetStyleTsvAndReport) {
     EXPECT_FALSE(fs::exists(o / "segmentation_report.html"));
 
     const std::string tsv = tmp.file("tsv");
-    r = run_cli(tmp, "run '" + f + "'" + opts + " --count-matrix-format tsv --polygon-format none -p -o '" + tsv +
+    r = run_cli(tmp, "run '" + f + "'" + opts + " --count-matrix-format TSV --polygon-format none -p -o '" + tsv +
                      "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     EXPECT_EQ(count_matrix_gene_names((fs::path(tsv) / "segmentation_counts.tsv").string()).size(), 8u);

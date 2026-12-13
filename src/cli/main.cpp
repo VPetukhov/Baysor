@@ -3902,7 +3902,9 @@ int main(int argc, char* argv[]) {
                 {"none", "none"}},
             CLI::ignore_case));
     run->add_option("--count-matrix-format", run_count_format,
-        "Count matrix format: loom or tsv (default: loom)");
+        "Count matrix format: loom or tsv (default: loom)")
+        ->transform(CLI::CheckedTransformer(std::map<std::string, std::string>{{"loom", "loom"}, {"tsv", "tsv"}},
+                                            CLI::ignore_case));
     run->add_flag("-p,--plot", run_plot,
         "Write the offline HTML report report.html (statistics, dataset and QC tabs)");
     run->add_flag("--no-expected-counts", run_no_expected_counts,
