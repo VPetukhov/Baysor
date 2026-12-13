@@ -689,6 +689,22 @@ TEST(ReportRaster, SpatialIndexOffsetsAreSixtyFourBit) {
     for (std::size_t k = 1; k < hits.size(); ++k) EXPECT_LT(hits[k - 1], hits[k]);
 }
 
+TEST(ReportRaster, SpatialIndexCapsTheGridForWrongUnitCoordinates) {
+    // Coordinates in nanometres read as micrometres: a 10^7 x 10^7 box with
+    // 200-unit cells would ask for 2.5e9 cells, a 20 GB offset array and a
+    // 32-bit flat cell index that wraps. The cell is widened to the grid cap
+    // instead, and every point is still found.
+    std::vector<double> x, y;
+    for (int i = 0; i < 100; ++i) {
+        x.push_back(i * 99731.0);
+        y.push_back(i * 79193.0);
+    }
+    const baysor::SpatialIndex idx(x, y, 200.0);
+    const auto hits = idx.query(-1.0, -1.0, 1e7, 1e7);
+    EXPECT_EQ(hits.size(), x.size());
+    EXPECT_TRUE(idx.query(1e6, 2e6, 1.5e6, 2.5e6).size() < x.size());
+}
+
 TEST(ReportRaster, SpatialIndexMatchesBruteForce) {
     std::mt19937 rng(11);
     std::uniform_real_distribution<double> u(-50, 150);

@@ -41,7 +41,7 @@ Context::Context(const ReportInputs& inputs) : in(inputs), d(*inputs.data), st(i
     if (box.height() <= 0) box.ymax = box.ymin + 1.0;
     const double area = box.width() * box.height();
 
-    index = SpatialIndex(d.x, d.y, std::clamp(std::sqrt(area / 40000.0), 5.0, 200.0));
+    index = SpatialIndex(d.x, d.y, std::max(5.0, std::sqrt(area / 40000.0)));
 
     has_ncv = inputs.ncv_color && static_cast<std::int64_t>(inputs.ncv_color->size()) == n && n > 0;
     if (has_ncv) {
@@ -821,7 +821,7 @@ ReportOutputs generate_reports(const ReportInputs& inputs, bool with_segmentatio
         const double inset_area = std::max(1.0, inset_box.width()) *
                                   std::max(1.0, inset_box.height());
         c.inset_index = SpatialIndex(inset_molecules.x, inset_molecules.y,
-                                     std::clamp(std::sqrt(inset_area / 40000.0), 5.0, 200.0));
+                                     std::max(5.0, std::sqrt(inset_area / 40000.0)));
         report::refresh_inset_details(c, insets);
     }
 
