@@ -21,6 +21,7 @@
 
 #include "baysor/data_loading/chunks.h"
 #include "baysor/data_loading/components.h"
+#include "baysor/data_loading/crop.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/utils/options.h"
 #include "test_cov_helpers.h"
@@ -298,6 +299,41 @@ TEST_P(TableParity, TextOptionalColumnsFollowTheLoader) {
     EXPECT_TRUE(mono.confidence.empty());
     EXPECT_TRUE(mono.cluster.empty());
     EXPECT_EQ(mono.source_transcript_id.size(), t.rows.size());
+}
+
+TEST_P(TableParity, OneBadRowIsDroppedByBothPaths) {
+    TempDir dir("parity_bad");
+    const TextTable t = synthetic(12000, 12000);
+    const std::string path = write_table(dir, t, GetParam());
+    MoleculeInputOptions mol;
+    mol.min_molecules_per_gene = 2;
+    const MoleculeData mono = expect_parity(dir, path, mol, column_prior("cell_id", "0"));
+    EXPECT_EQ(mono.n_molecules(), static_cast<std::int64_t>(t.rows.size()) - 1);
+    EXPECT_EQ(std::count(mono.input_row.begin(), mono.input_row.end(), 6001), 0);
+    // --dry-run and --crop auto read past it too (they stopped with an Arrow
+    // conversion error or "not a number").
+    EXPECT_EQ(summarize_dataset(path, mol).n_molecules, mono.n_molecules());
+    AutoCropRequest request;
+    request.target_molecules = 2000;
+    EXPECT_TRUE(select_auto_crop(path, mol, request).cropped);
+}
+
+// LOAD-3 (= STORE-2; E-18): 5 % invalid rows stop the loader and every pass
+// of a chunked run with the loader's message (the chunked run went on
+// silently), unless --ignore-input-errors.
+TEST_P(TableParity, FivePercentBadRowsStopBothPaths) {
+    TempDir dir("parity_bad5");
+    const TextTable t = synthetic(6000, 20);
+    const std::string path = write_table(dir, t, GetParam());
+    MoleculeInputOptions mol;
+    EXPECT_THROW_MSG(load_molecules(path, mol), InputValidationError, "300 of 6000 rows are invalid");
+    DatasetSummary summary;
+    EXPECT_THROW_MSG(scan_density_grid(path, mol, ComponentParams{}, &summary), InputValidationError,
+                     "300 of 6000 rows are invalid");
+    EXPECT_THROW_MSG(summarize_dataset(path, mol), InputValidationError, "300 of 6000 rows are invalid");
+    mol.ignore_input_errors = true;
+    const MoleculeData mono = expect_parity(dir, path, mol, column_prior("cell_id", "0"));
+    EXPECT_EQ(mono.n_molecules(), 5700);
 }
 
 INSTANTIATE_TEST_SUITE_P(Formats, TableParity, ::testing::Values("csv", "tsv", "csv.gz", "parquet"),

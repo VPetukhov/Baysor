@@ -90,8 +90,12 @@ full dataset for [Xenium Ranger import](xenium.md#xenium-explorer-handoff).
 Baysor checks every column it uses (`x`, `y`, `z` when used, `gene`, the
 quality column when `--min-qv` is enabled, a prior-label column and
 `confidence`) for missing (null) values, `NaN` / `inf` numbers, unparsable
-values and empty gene names. The same checks run for CSV and Parquet. Row
-numbers in messages are 1-based data rows (the CSV header is not counted).
+values and empty gene names. The same checks run for CSV and Parquet, and in
+every pass over the input: `--dry-run`, `--crop auto`, the tissue-piece
+detection and the chunk store of a chunked run read the rows by the same rules
+as the loader, so a chunked run drops, reports and limits invalid rows exactly
+as a run on the whole dataset does. Row numbers in messages are 1-based data
+rows (the CSV header is not counted).
 
 Broken rows are dropped together with a warning that reports the count per
 problem and a few example rows. When more than `max(10 rows, 0.1 % of rows)`

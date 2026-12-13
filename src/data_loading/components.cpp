@@ -598,6 +598,9 @@ DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOption
         }
         add_fine(fine_builder->base_index(row.x), fine_builder->base_index(row.y));
     });
+    // Too many invalid rows stop the run here, before any piece is planned
+    // (the loader or the chunk store reports the few it drops).
+    table.check_input(false);
 
     if (summary) {
         *summary = DatasetSummary{};

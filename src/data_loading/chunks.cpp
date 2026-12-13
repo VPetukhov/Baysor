@@ -3532,6 +3532,7 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         }
         if (keep_gene) add_centroid(a, row, name, key, by_id);
     });
+    input.check_input(false);  // the store pass reports the dropped rows
     result.n_rows = input.n_rows();
 
     // Gene tables of the chunked components: the monolith loader's gene list
@@ -4309,6 +4310,9 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
             write_halo(halo_chunk);
         }
     });
+    // The loader's verdict on the invalid rows: dropped with a warning, or the
+    // run stops above 0.1 % (unless --ignore-input-errors).
+    input.check_input(true);
     const std::int64_t n_input_rows = input.n_rows();
     flush_all();
 

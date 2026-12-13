@@ -1325,6 +1325,7 @@ DatasetSummary summarize_dataset(const std::string& path, const MoleculeInputOpt
         if (static_cast<std::size_t>(row.gene) >= counts.size()) counts.resize(static_cast<std::size_t>(row.gene) + 1, 0);
         ++counts[static_cast<std::size_t>(row.gene)];
     });
+    table.check_input(false);
     summary.n_rows = table.n_rows();
     summary.has_z = any_row && table.has_z();
     const auto excluded = gene_exclusion_predicate(opts.exclude_genes);
