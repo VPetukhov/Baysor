@@ -19,56 +19,44 @@ namespace baysor {
 
 namespace {
 
-/// The in-place E-step sweep of one block. This is the kernel of
-/// `fit_noise_probabilities()`: `n1` and `n2` are the global class sizes (the
-/// sums over the core molecules of every block), and only `updating_ids`
-/// (ascending: the molecules not hard-assigned to noise) are swept, so later
-/// molecules of the same pass see the already-updated neighbours.
+/// The in-place E-step sweep of one block (Julia's sweep): `n1` and `n2` are
+/// the global class sizes (the sums over the core molecules of every block),
+/// and the molecules not hard-assigned to noise (`distance <= threshold`) are
+/// updated in ascending order, so later molecules of the same pass see the
+/// already-updated neighbours.
 template<class IdxT>
 void sweep_block(
     NoisePosteriors& posteriors,
     const std::vector<double>& pdf1,
     const std::vector<double>& pdf2,
     const MoleculeGraph<IdxT>& adj_list,
-    const std::vector<IdxT>& updating_ids,
+    const std::vector<double>& distances,
+    double outlier_threshold,
     const std::vector<double>* min_confidence,
     double n1, double n2
 ) {
-    typename MoleculeGraph<IdxT>::Cursor graph_cursor;
-    std::int64_t cursor_row = 0;
-    if (adj_list.n_molecules() > 0) graph_cursor = adj_list.cursor(0);
-
-    const std::int64_t m = static_cast<std::int64_t>(updating_ids.size());
-    for (std::int64_t ui = 0; ui < m; ++ui) {
-        const std::int64_t i = static_cast<std::int64_t>(updating_ids[static_cast<std::size_t>(ui)]);
+    const std::int64_t n = adj_list.n_molecules();
+    typename MoleculeGraph<IdxT>::Cursor cursor;
+    if (n > 0) cursor = adj_list.cursor(0);
+    for (std::int64_t i = 0; i < n; ++i) {
+        const std::size_t r = static_cast<std::size_t>(i);
+        if (distances[r] > outlier_threshold) {
+            adj_list.advance(cursor, i);
+            continue;
+        }
         double c_d1 = 0.0, c_d2 = 0.0;
-        auto on_neighbor = [&](std::int64_t nb, double w) {
-            // Parity note (kept from the historical implementation): this is
-            // Julia's in-place sweep; later molecules of the same pass see the
-            // already-updated neighbours.
+        adj_list.for_each_neighbor(i, cursor, [&](std::int64_t nb, double w) {
             const double ap = posteriors.signal(nb);
             c_d1 += w * ap;
             c_d2 += w * (1.0 - ap);
-        };
-        // updating_ids is ascending: advance the running cursor over the rows
-        // that are not updated. The plain form's cursor does not move and
-        // for_each_neighbor() reads its list directly.
-        while (cursor_row < i) {
-            adj_list.advance(graph_cursor, cursor_row);
-            ++cursor_row;
-        }
-        adj_list.for_each_neighbor(i, graph_cursor, on_neighbor);
+        });
+        adj_list.advance(cursor, i);
 
-        double d1_val = n1 * std::exp(c_d1) * pdf1[static_cast<std::size_t>(i)];
-        double d2_val = n2 * std::exp(c_d2) * pdf2[static_cast<std::size_t>(i)];
+        double d1_val = n1 * std::exp(c_d1) * pdf1[r];
+        double d2_val = n2 * std::exp(c_d2) * pdf2[r];
         double denom = std::max(d1_val + d2_val, 1e-20);
         double p1 = d1_val / denom;
-
-        if (min_confidence) {
-            p1 = (*min_confidence)[static_cast<std::size_t>(i)] +
-                 p1 * (1.0 - (*min_confidence)[static_cast<std::size_t>(i)]);
-        }
-
+        if (min_confidence) p1 = (*min_confidence)[r] + p1 * (1.0 - (*min_confidence)[r]);
         posteriors.set_signal(i, p1);
     }
 }
@@ -159,7 +147,6 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
 
     std::vector<NoisePosteriors> memory(blocks.size());  // the posteriors per block
     std::vector<double> pdf1, pdf2;
-    std::vector<IdxT> updating_ids;
     // The streamed reads' buffers: one set for the whole fit, sized once to
     // the largest streamed block. A resident block ignores it, so a fit with
     // everything resident allocates none.
@@ -214,22 +201,14 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
 
         NoisePosteriors* probs = &memory[bi];
         probs->assign(n);
-        std::vector<double> row1(static_cast<std::size_t>(n));
-        std::vector<double> row2(static_cast<std::size_t>(n));
         for (std::int64_t i = 0; i < n; ++i) {
             const double d = distances[static_cast<std::size_t>(i)];
-            row1[static_cast<std::size_t>(i)] = noise_normal_pdf(d, mu1, sigma1);
-            row2[static_cast<std::size_t>(i)] = noise_normal_pdf(d, mu2, sigma2);
-        }
-        for (std::int64_t i = 0; i < n; ++i) {
-            if (distances[static_cast<std::size_t>(i)] > outlier_threshold) {
-                row1[static_cast<std::size_t>(i)] = 0.0;
-                row2[static_cast<std::size_t>(i)] = 1.0;
+            double p1 = noise_normal_pdf(d, mu1, sigma1);
+            double p2 = noise_normal_pdf(d, mu2, sigma2);
+            if (d > outlier_threshold) {
+                p1 = 0.0;
+                p2 = 1.0;
             }
-        }
-        for (std::int64_t i = 0; i < n; ++i) {
-            const double p1 = row1[static_cast<std::size_t>(i)];
-            const double p2 = row2[static_cast<std::size_t>(i)];
             const double row_sum = p1 + p2;
             probs->set_signal(i, row_sum > 0.0 ? p1 / row_sum : p1);
         }
@@ -276,15 +255,7 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
                 pdf2[static_cast<std::size_t>(i)] = noise_normal_pdf(d, mu2, sigma2);
             });
 
-            updating_ids.clear();
-            updating_ids.reserve(static_cast<std::size_t>(n));
-            for (std::int64_t i = 0; i < n; ++i) {
-                if (!(distances[static_cast<std::size_t>(i)] > outlier_threshold)) {
-                    updating_ids.push_back(static_cast<IdxT>(i));
-                }
-            }
-
-            sweep_block(*probs, pdf1, pdf2, block.graph(), updating_ids,
+            sweep_block(*probs, pdf1, pdf2, block.graph(), distances, outlier_threshold,
                         block.min_confidence(), n1, static_cast<double>(n_core) - n1);
 
             // The M-step sums over the core molecules, ascending: the order of
