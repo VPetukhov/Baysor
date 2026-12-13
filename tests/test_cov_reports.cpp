@@ -344,6 +344,24 @@ TEST(Cov4GeneStructure, EstimateEmbeddingWithPositiveCorrelations) {
     }
 }
 
+// A crop that leaves zero molecules reaches the gene-structure step with no
+// genes at all: `baysor preview` on such a window used to dereference the end
+// of the empty gene vector (SIGSEGV after "Estimating gene structure...").
+TEST(Cov4GeneStructure, EmptyInputGivesAnEmptyEmbedding) {
+    const baysor::MoleculeGraph<> empty;
+    const auto emb = baysor::estimate_gene_structure_embedding({}, {}, {}, empty);
+    EXPECT_TRUE(emb.x.empty());
+    EXPECT_TRUE(emb.y.empty());
+    EXPECT_TRUE(emb.gene_names.empty());
+    EXPECT_TRUE(emb.marker_sizes.empty());
+    // Gene names but no molecules: the names stay, at the zero count.
+    const std::vector<std::string> names = {"A", "B"};
+    const auto emb2 = baysor::estimate_gene_structure_embedding({}, names, {}, empty);
+    EXPECT_EQ(emb2.gene_names, names);
+    ASSERT_EQ(emb2.x.size(), 2u);
+    EXPECT_EQ(emb2.marker_sizes[0], 0.0);
+}
+
 TEST(Cov4GeneStructure, EstimateEmbeddingWithoutPositiveCorrelations) {
     constexpr int n = 12;
     // Last molecule carries gene id 0 (ignored by the counting loop) and all

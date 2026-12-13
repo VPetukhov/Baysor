@@ -21,8 +21,9 @@ Eigen::MatrixXd detail::dense_gene_pair_weights(
     int n_genes_arg
 ) {
     const std::int64_t n = static_cast<std::int64_t>(genes.size());
-    const int n_genes = n_genes_arg > 0
-        ? n_genes_arg : *std::max_element(genes.begin(), genes.end());  // 1-based max
+    // No molecules means no genes to take a maximum of (a crop can leave none).
+    const int n_genes = n_genes_arg > 0 ? n_genes_arg
+        : (genes.empty() ? 0 : *std::max_element(genes.begin(), genes.end()));  // 1-based max
 
     Eigen::MatrixXd cor_mat = Eigen::MatrixXd::Zero(n_genes, n_genes);
     std::vector<int> counts_per_gene(n_genes, 0);
@@ -108,8 +109,14 @@ GeneStructureEmbedding estimate_gene_structure_embedding(
     int seed
 ) {
     int n_genes = static_cast<int>(gene_names.size());
+    // No genes (a crop that leaves zero molecules): nothing to embed.
+    if (n_genes == 0) return {};
 
-    Eigen::MatrixXd cor_mat = pairwise_gene_spatial_cor<IdxT>(genes, confidence, adj_list);
+    // Sized by the gene names, not by the largest gene id seen: a window can
+    // hold no molecules of the highest-numbered genes (or none at all).
+    Eigen::MatrixXd cor_mat = detail::dense_gene_pair_weights<IdxT>(
+        genes, confidence, adj_list, nullptr, /*confidence_threshold=*/0.95, n_genes);
+    detail::normalize_gene_pair_weights(&cor_mat);
 
     // Convert correlation to distance, matching Julia:
     //   p_dists = 1 - clamp(cor, min_cor, max_cor) / max_cor
