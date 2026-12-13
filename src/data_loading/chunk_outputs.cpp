@@ -570,8 +570,11 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         try {
             std::ifstream f(marker);
             const nlohmann::json j = nlohmann::json::parse(f);
+            // A chunk finalised without --plot has no outline sidecar: a resumed run with --plot
+            // finalises it again.
             if (j.value("fingerprint", std::uint64_t{0}) == fingerprint &&
-                fs::exists(chunk_final_cells_path(dir, chunk.id))) {
+                fs::exists(chunk_final_cells_path(dir, chunk.id)) && j.value("polygons", true) &&
+                (!options.plot || fs::exists(chunk_outline_path(dir, chunk.id)))) {
                 out->skipped = true;
                 if (options.log) {
                     spdlog::info("Chunk {}/{}: finalised by an earlier run ({} cells), kept.",
@@ -1746,7 +1749,9 @@ ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
         if (options.plot) {
             const std::string summary = chunk_report_summary_path(dir, chunk.id);
             std::error_code ec;
-            if (!fs::exists(summary, ec)) {
+            // The summary of an earlier attempt holds the cell ids of an earlier stitch: it is
+            // kept only with the fragments of the chunk it was written for.
+            if (!info.skipped || !fs::exists(summary, ec)) {
                 try {
                     write_chunk_report_summary_from_files(
                         dir, meta, chunk, *piece, options.report_sample_stride,

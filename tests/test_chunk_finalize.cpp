@@ -570,6 +570,30 @@ TEST(ChunkCli, EveryChunkedPieceHasItsOwnScaleFromItsPriorCells) {
               std::string::npos) << log;
 }
 
+TEST(ChunkCli, AResumeWithPlotFinalisesTheChunksThatHaveNoOutlines) {
+    // CHUNKOUT-8: a chunk finalised without --plot was kept by a resumed run with --plot, and
+    // its outline sidecar and report summary were missing.
+    TempDir tmp("chunk_resume_plot");
+    const std::string f = write_field(tmp, "field.csv", 20);
+    const std::string out = tmp.file("out");
+    const std::string scratch = tmp.file("scratch");
+    const std::string run = "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color "
+                            "--n-clusters 2 --chunk-size 8000 --chunk-scratch '" + scratch +
+                            "' --keep-scratch -o '" + out + "'";
+    auto r = run_cli(tmp, run);
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    r = run_cli(tmp, run + " --resume -p");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    int outlines = 0, finals = 0;
+    for (const auto& entry : fs::directory_iterator(fs::path(scratch) / "final")) {
+        if (entry.path().extension() == ".outline") ++outlines;
+        if (entry.path().extension() == ".cells") ++finals;
+    }
+    EXPECT_GE(finals, 2);
+    EXPECT_EQ(outlines, finals);
+    EXPECT_TRUE(fs::exists(fs::path(out) / "report.html"));
+}
+
 TEST(ChunkCli, ARunTheChunkLineCannotServeFallsBackToTheMonolith) {
     // E-32 (b): a run that would be chunked but asks for Leiden clustering (or has an image or
     // boundary prior) stopped with an error; it now segments in one run and says so.
