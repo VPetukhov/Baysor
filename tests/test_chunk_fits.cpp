@@ -1622,15 +1622,17 @@ TEST(ChunkIo, PrefetchWarmsThePageCache) {
     EXPECT_LT(prefetcher.wait(), 1.0) << "issuing the read requests must not block";
     // WILLNEED starts the reads and returns; the kernel fills the cache in the
     // background, so poll for the pages the helper asked for.
+    // Every page of the file, not half of them: one request is clamped to the
+    // device's read-ahead size (128 KiB on the Projects disk), and the helper
+    // issues requests of that size.
+    const std::int64_t all_pages = static_cast<std::int64_t>(bytes / page);
     std::int64_t warm = 0;
-    for (int attempt = 0; attempt < 100 && warm < static_cast<std::int64_t>(bytes / page) / 2;
-         ++attempt) {
+    for (int attempt = 0; attempt < 250 && warm < all_pages; ++attempt) {
         warm = resident_pages();
-        if (warm < static_cast<std::int64_t>(bytes / page) / 2)
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        if (warm < all_pages) std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     ::close(fd);
-    EXPECT_GE(warm, static_cast<std::int64_t>(bytes / page) / 2)
+    EXPECT_GE(warm, all_pages)
         << "prefetch warmed " << warm << " of " << (bytes / page) << " pages (cold " << cold
         << ")";
 }

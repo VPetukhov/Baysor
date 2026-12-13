@@ -7,7 +7,7 @@
 // from the device runs at the device's rate and faults. Two helpers:
 //
 //  - `PageCachePrefetcher` warms the next streamed chunk's files on a helper
-//    thread (`posix_fadvise(POSIX_FADV_WILLNEED)` and `readahead(2)` on Linux;
+//    thread (one `posix_fadvise(POSIX_FADV_WILLNEED)` per 128 KiB on Linux;
 //    a read into a scratch buffer elsewhere), so the current chunk's compute
 //    hides the next chunk's device reads. It holds one request at a time;
 //    `wait()` returns after it, and the EM loops log the wait - the remaining
@@ -87,18 +87,20 @@ private:
         struct stat info {};
         if (::fstat(fd, &info) == 0 && S_ISREG(info.st_mode)) {
             // WILLNEED is a nonblocking request to read the range into the
-            // page cache; the kernel may clamp one call, so issue it in
-            // windows and let readahead() start each window's read.
-            // The kernel clamps one WILLNEED request to about 4 MiB, so a
-            // larger window leaves its tail unread (measured on this host).
-            constexpr std::int64_t kWindow = 4 << 20;
+            // page cache, and the kernel clamps one request to the device's
+            // request size or read-ahead size, whichever is larger: 128 KiB on
+            // the Projects disk, 4 MiB on the system disk. A 4 MiB window
+            // therefore warmed 128 KiB of it (3 % of a file). 128 KiB is the
+            // default read-ahead size and the smallest common clamp, so every
+            // request is read whole; a larger clamp only costs more calls than
+            // needed (8 per MiB). The requests run asynchronously and in
+            // parallel on the device.
+            constexpr std::int64_t kWindow = 128 << 10;
             for (std::int64_t offset = 0; offset < info.st_size; offset += kWindow) {
                 const std::int64_t length = std::min<std::int64_t>(kWindow,
                                                                    info.st_size - offset);
                 ::posix_fadvise(fd, static_cast<off_t>(offset), static_cast<off_t>(length),
                                 POSIX_FADV_WILLNEED);
-                ::readahead(fd, static_cast<off_t>(offset),
-                            static_cast<std::size_t>(length));
             }
         }
         ::close(fd);
