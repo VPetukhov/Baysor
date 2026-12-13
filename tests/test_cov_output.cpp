@@ -425,7 +425,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDfParquetWritesPriorSegmentation) {
 }
 
 // ============================================================================
-// save_cell_stat_df (CSV + Parquet)
+// save_cell_stats_rows (CSV + Parquet, from the run's matrix)
 // ============================================================================
 
 TEST_F(Cov4OutputFiles, SaveCellStatDfCsvWritesHeaderAndRows) {
@@ -436,17 +436,21 @@ TEST_F(Cov4OutputFiles, SaveCellStatDfCsvWritesHeaderAndRows) {
     std::vector<std::string> cols = {"area", "density", "elongation"};
 
     const std::string out = path("stats.csv");
-    baysor::save_cell_stat_df(stats, cells, cols, out);
+    baysor::CellStatsMatrixRows rows(stats, cells);
+    baysor::save_cell_stats_rows(rows, cols, baysor::OutputStyle::Legacy, out);
     EXPECT_EQ(read_text_file(out),
-              "cell,area,density,elongation\n"
-              "cell_1,1.5,2,3\n"
-              "cell_2,4,5,6.5\n");
+              "cell,area,density,elongation,qc_flags\n"
+              "cell_1,1.5,2,3,\n"
+              "cell_2,4,5,6.5,\n");
 
     // Empty (zero-row) table writes only the header.
     Eigen::MatrixXd empty_stats(0, 2);
+    const std::vector<std::string> no_names;
     const std::string out_empty = path("stats_empty.csv");
-    baysor::save_cell_stat_df(empty_stats, {}, {"area", "density"}, out_empty);
-    EXPECT_EQ(read_text_file(out_empty), "cell,area,density\n");
+    baysor::CellStatsMatrixRows empty_rows(empty_stats, no_names);
+    baysor::save_cell_stats_rows(empty_rows, {"area", "density"}, baysor::OutputStyle::Legacy,
+                                 out_empty);
+    EXPECT_EQ(read_text_file(out_empty), "cell,area,density,qc_flags\n");
 }
 
 TEST_F(Cov4OutputFiles, SaveCellStatDfParquetWritesColumns) {
@@ -457,13 +461,14 @@ TEST_F(Cov4OutputFiles, SaveCellStatDfParquetWritesColumns) {
     std::vector<std::string> cols = {"area", "density"};
 
     const std::string out = path("cells.parquet");
-    baysor::save_cell_stat_df_parquet(stats, cells, cols, out);
+    baysor::CellStatsMatrixRows rows(stats, cells);
+    baysor::save_cell_stats_rows(rows, cols, baysor::OutputStyle::Parquet, out);
 
     auto table = read_parquet(out);
     ASSERT_NE(table, nullptr);
     EXPECT_EQ(table->num_rows(), 2);
     EXPECT_EQ(field_names(*table),
-              (std::vector<std::string>{"cell", "area", "density"}));
+              (std::vector<std::string>{"cell", "area", "density", "qc_flags"}));
     EXPECT_EQ(string_column(*table, "cell"), cells);
     EXPECT_EQ(double_column(*table, "area"), (std::vector<double>{10.0, 20.0}));
     EXPECT_EQ(double_column(*table, "density"), (std::vector<double>{0.5, 1.5}));
@@ -871,7 +876,10 @@ TEST_F(Cov4OutputFiles, SaveLoomRejectsMismatchedNames) {
 TEST_F(Cov4OutputFiles, ParquetOpenFailureThrowsRuntimeError) {
     Eigen::MatrixXd stats(1, 1);
     stats << 1.0;
-    EXPECT_THROW_MSG(baysor::save_cell_stat_df_parquet(stats, {"c1"}, {"area"}, path("no_such_dir/cells.parquet")),
+    const std::vector<std::string> cells{"c1"};
+    baysor::CellStatsMatrixRows rows(stats, cells);
+    EXPECT_THROW_MSG(baysor::save_cell_stats_rows(rows, {"area"}, baysor::OutputStyle::Parquet,
+                                                  path("no_such_dir/cells.parquet")),
                      std::runtime_error,
                      "Could not write '" + path("no_such_dir/cells.parquet") + "': Open parquet output");
 }
@@ -895,8 +903,9 @@ TEST_F(Cov4OutputFiles, ParquetMidStreamWriteFailureThrowsRuntimeError) {
     std::vector<std::string> cells(5000, "cell");
 
     const std::string out = path("too_big.parquet");
+    baysor::CellStatsMatrixRows rows(stats, cells);
     try {
-        baysor::save_cell_stat_df_parquet(stats, cells, {"area"}, out);
+        baysor::save_cell_stats_rows(rows, {"area"}, baysor::OutputStyle::Parquet, out);
         FAIL() << "expected std::runtime_error once the file-size limit is hit";
     } catch (const std::runtime_error& e) {
         const std::string msg = e.what();
@@ -1040,7 +1049,8 @@ TEST_F(Cov4OutputFiles, ParquetTablesHaveOneRowGroupLength) {
         const Eigen::MatrixXd stats = Eigen::MatrixXd::Zero(n, 1);
         const std::vector<std::string> cells(static_cast<std::size_t>(n), "cell_1");
         const std::string in_memory = path("memory_" + std::to_string(n) + ".parquet");
-        baysor::save_cell_stat_df_parquet(stats, cells, {"area"}, in_memory);
+        baysor::CellStatsMatrixRows matrix_rows(stats, cells);
+        baysor::save_cell_stats_rows(matrix_rows, {"area"}, baysor::OutputStyle::Parquet, in_memory);
         EXPECT_EQ(parquet_row_groups(in_memory), expected) << n;
 
         CountingCellRows rows(n);

@@ -13,10 +13,10 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <map>
 #include <string>
-#include <unordered_map>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -93,225 +93,149 @@ std::variant<const CountMatrix32*, const CountMatrix*> expected_matrix_pointer(
     }, *m);
 }
 
-}  // namespace
-
-template<int N, class IdxT>
-OutputStageResult write_output_stage(const OutputStageInputs& in) {
-    MoleculeData& data = *in.data;
-    const std::vector<int>& assignment = *in.assignment;
-    static const std::vector<double> kNoConfidence;
-    static const std::vector<int> kNoClusters;
-    static const std::vector<int> kNoLifespan;
-    static const std::vector<std::string> kNoColor;
-    static const std::optional<AnyCountMatrix> kNoExpected;
-    const std::vector<double>& assignment_confidence =
-        in.assignment_confidence ? *in.assignment_confidence : kNoConfidence;
-    const std::vector<int>& cluster_per_molecule =
-        in.cluster_per_molecule ? *in.cluster_per_molecule : kNoClusters;
-    const std::vector<int>& cluster_per_cell =
-        in.cluster_per_cell ? *in.cluster_per_cell : kNoClusters;
-    const std::vector<int>& cell_lifespan =
-        in.cell_lifespan ? *in.cell_lifespan : kNoLifespan;
-    static std::vector<std::string> kUnusedColor;
-    std::vector<std::string>& ncv_color = in.ncv_color ? *in.ncv_color : kUnusedColor;
-    const std::optional<AnyCountMatrix>& expected_counts =
-        in.expected_counts ? *in.expected_counts : kNoExpected;
-    const int n_cells = in.n_cells;
-    const OutputPaths& paths = *in.paths;
-
-    OutputStageResult result;
-    int n_optional_failures = 0;
-    auto optional_stage = [&](const char* key, const char* stage, const std::string& consequence,
-                              const std::function<void()>& fn) {
-        const bool ok = run_optional_output_stage(key, stage, consequence, fn);
-        if (!ok) ++n_optional_failures;
-        return ok;
-    };
-
-// Save per-molecule segmentation table
-run_control::set_stage("writing the molecule table");
-run_control::test_fail_point("molecule_table");
-spdlog::info("Saving segmented molecule table...");
-save_molecule_table(data, assignment, data.gene_names, in.output_style, paths.segmented_df,
-                    &ncv_color, &assignment_confidence, &cluster_per_molecule);
-// Item 7: the molecule table is the last reader of the NCV colour
-// strings and the transcript IDs without --plot (the reports read
-// both). Release them before the polygon estimation, whose transient
-// is the outputs-stage peak.
-if (!in.plot) {
-    if (in.ncv_color) std::vector<std::string>().swap(*in.ncv_color);
-    std::vector<std::uint64_t>().swap(data.source_transcript_id);
-    release_free_heap();
-}
-
-// Save per-cell stats CSV
-run_control::set_stage("writing the cell stats");
-run_control::test_fail_point("cell_stats");
-spdlog::info("Saving cell stats...");
-Eigen::MatrixXd cell_stats_mat;
-std::vector<std::string> cell_stat_col_names;
-std::vector<std::string> qc_flags;
-QcFlagSummary qc_summary;
-// Names are indexed by cell id. They cover every assigned label so the
-// polygons are named exactly like the molecule table (#165); the cell-stats
-// writer reads only the first n_cells names.
-const int n_cell_names = in.n_cell_names > 0 ? in.n_cell_names : n_cells;
-std::vector<std::string> cell_names(n_cell_names);
-for (int i = 0; i < n_cell_names; ++i) {
-    cell_names[i] = "cell_" + std::to_string(i + 1);
-}
+std::vector<std::string> cell_names_of(int n)
 {
-    auto ids_by_cell = split_ids<IdxT>(assignment, n_cells, true);
-    const std::vector<double>* ac_for_stats =
-        assignment_confidence.empty() ? nullptr : &assignment_confidence;
+    std::vector<std::string> names(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i) names[static_cast<std::size_t>(i)] = cell_name(i + 1);
+    return names;
+}
 
-    // Column names — order matches Julia:
-    // cell, x, y, [z,] [cluster,] n_transcripts, density, elongation, area,
-    // avg_confidence, [avg_assignment_confidence,] [max_cluster_frac,] [lifespan]
-    bool has_cluster = !cluster_per_cell.empty();
-    bool has_ac      = !assignment_confidence.empty();
-    bool has_clmol   = !cluster_per_molecule.empty();
-    bool has_lspan   = !cell_lifespan.empty();
+/// The molecule table, the first output (a core one: a failure stops the run).
+void write_molecule_table(const OutputStageInputs& in, MoleculeData& data,
+                          const std::vector<int>& assignment,
+                          const std::vector<double>& assignment_confidence,
+                          const std::vector<int>& cluster_per_molecule,
+                          std::vector<std::string>& ncv_color) {
+    run_control::set_stage("writing the molecule table");
+    run_control::test_fail_point("molecule_table");
+    spdlog::info("Saving segmented molecule table...");
+    save_molecule_table(data, assignment, data.gene_names, in.output_style,
+                        in.paths->segmented_df, &ncv_color, &assignment_confidence,
+                        cluster_per_molecule.empty() ? nullptr : &cluster_per_molecule);
+    // The molecule table is the last reader of the NCV colour strings and the
+    // transcript IDs without --plot (the reports read both). Release them
+    // before the polygon estimation, whose transient is the outputs-stage peak.
+    if (!in.plot) {
+        if (in.ncv_color) std::vector<std::string>().swap(*in.ncv_color);
+        std::vector<std::uint64_t>().swap(data.source_transcript_id);
+        release_free_heap();
+    }
+}
 
-    cell_stat_col_names = {"x", "y"};
-    if (N == 3) cell_stat_col_names.push_back("z");
-    if (has_cluster) cell_stat_col_names.push_back("cluster");    // matches Julia position
-    cell_stat_col_names.push_back("n_transcripts");
-    cell_stat_col_names.push_back("density");
-    cell_stat_col_names.push_back("elongation");
-    cell_stat_col_names.push_back("area");
-    cell_stat_col_names.push_back("avg_confidence");
-    if (has_ac)    cell_stat_col_names.push_back("avg_assignment_confidence");
-    if (has_clmol) cell_stat_col_names.push_back("max_cluster_frac");
-    if (has_lspan) cell_stat_col_names.push_back("lifespan");
-
-    // Build name→index map so writing order is independent of names order
-    std::unordered_map<std::string, int> ci_map;
-    for (int i = 0; i < static_cast<int>(cell_stat_col_names.size()); ++i)
-        ci_map[cell_stat_col_names[i]] = i;
-
-    int n_cols = static_cast<int>(cell_stat_col_names.size());
-    cell_stats_mat.resize(n_cells, n_cols);
-    cell_stats_mat.fill(std::numeric_limits<double>::quiet_NaN());
+/// The cell stats (with the QC flags) as the run's matrix and its table.
+template<int N, class IdxT>
+void write_cell_stats(const OutputStageInputs& in, const MoleculeData& data,
+                      const std::vector<int>& assignment,
+                      const std::vector<double>& assignment_confidence,
+                      const std::vector<int>& cluster_per_molecule,
+                      const std::vector<int>& cluster_per_cell,
+                      const std::vector<int>& cell_lifespan,
+                      const std::vector<std::string>& cell_names, int n_cells,
+                      Eigen::MatrixXd* cell_stats, std::vector<std::string>* col_names,
+                      std::vector<std::string>* flags, QcFlagSummary* qc_summary) {
+    run_control::set_stage("writing the cell stats");
+    run_control::test_fail_point("cell_stats");
+    spdlog::info("Saving cell stats...");
+    const CellStatsColumns columns{N == 3, !cluster_per_cell.empty(),
+                                   !assignment_confidence.empty(), !cluster_per_molecule.empty(),
+                                   !cell_lifespan.empty()};
+    *col_names = columns.names();
+    cell_stats->resize(n_cells, static_cast<Eigen::Index>(col_names->size()));
+    cell_stats->fill(std::numeric_limits<double>::quiet_NaN());
 
     // Global prior-label sizes for the prior QC flags.
     std::map<int, long long> prior_totals;
     for (int lab : data.prior_segmentation) {
         if (lab > 0) prior_totals[lab]++;
     }
-    std::vector<QcCellStats> qc_cells(n_cells);
+    std::vector<QcCellStats> qc_cells(static_cast<std::size_t>(n_cells));
 
-    // The per-cell numbers are the cell-stats stage's own arithmetic,
-    // factored out so that the chunk runner computes the same rows.
+    const auto ids_by_cell = split_ids<IdxT>(assignment, n_cells, true);
+    const std::vector<double>* ac_for_stats =
+        assignment_confidence.empty() ? nullptr : &assignment_confidence;
     const std::vector<CellStatsRow> stat_rows = compute_cell_stats_rows<IdxT>(
-        data, ids_by_cell, ac_for_stats, cluster_per_molecule, cluster_per_cell,
-        cell_lifespan);
+        data, ids_by_cell, ac_for_stats, cluster_per_molecule, cluster_per_cell, cell_lifespan);
     for (int ci = 0; ci < n_cells; ++ci) {
         const CellStatsRow& row = stat_rows[static_cast<std::size_t>(ci)];
-
-        QcCellStats& qc = qc_cells[ci];
+        const std::vector<double> values = cell_stats_values(row, columns);
+        for (std::size_t c = 0; c < values.size(); ++c) {
+            (*cell_stats)(ci, static_cast<Eigen::Index>(c)) = values[c];
+        }
+        QcCellStats& qc = qc_cells[static_cast<std::size_t>(ci)];
         qc.n_transcripts = static_cast<int>(row.n_transcripts);
         qc.prior_counts = row.prior_counts;
         qc.second_cluster_count = row.second_cluster_count;
-
-        cell_stats_mat(ci, ci_map["x"]) = row.x;
-        cell_stats_mat(ci, ci_map["y"]) = row.y;
-        if (N == 3) cell_stats_mat(ci, ci_map["z"]) = row.z;
-
-        cell_stats_mat(ci, ci_map["n_transcripts"]) = row.n_transcripts;
-        cell_stats_mat(ci, ci_map["avg_confidence"]) = row.avg_confidence;
-        if (has_ac)      cell_stats_mat(ci, ci_map["avg_assignment_confidence"]) =
+        if (columns.assignment_confidence) qc.avg_assignment_confidence =
             row.avg_assignment_confidence;
-        if (has_cluster) cell_stats_mat(ci, ci_map["cluster"]) = row.cluster;
-        if (has_lspan)   cell_stats_mat(ci, ci_map["lifespan"]) = row.lifespan;
-
-        // The matrix is pre-filled with NaN; keep the same cells NaN
-        // by copying the hull metrics only where they were computed.
-        if (row.n_transcripts > 2) {
-            cell_stats_mat(ci, ci_map["area"]) = row.area;
-            cell_stats_mat(ci, ci_map["density"]) = row.density;
-            cell_stats_mat(ci, ci_map["elongation"]) = row.elongation;
-        }
-
-        if (has_clmol && row.n_transcripts > 0) {
-            cell_stats_mat(ci, ci_map["max_cluster_frac"]) = row.max_cluster_frac;
-        }
-
-        if (has_ac) qc.avg_assignment_confidence = row.avg_assignment_confidence;
     }
 
-    qc_flags = compute_qc_flags(qc_cells, prior_totals, &qc_summary);
+    *flags = compute_qc_flags(qc_cells, prior_totals, qc_summary);
     spdlog::info("QC flags: {}/{} cells flagged", // GCOVR_EXCL_LINE: gcov artifact
-                 qc_summary.n_flagged_cells, qc_summary.n_cells);
-    for (const auto& [flag_name, flag_count] : qc_summary.per_flag) {
+                 qc_summary->n_flagged_cells, qc_summary->n_cells);
+    for (const auto& [flag_name, flag_count] : qc_summary->per_flag) {
         spdlog::info("  QC flag '{}': {} cell(s) ({:.1f}%)", // GCOVR_EXCL_LINE: gcov artifact
                      flag_name, flag_count,
                      100.0 * static_cast<double>(flag_count) /
-                         static_cast<double>(std::max(1, qc_summary.n_cells)));
+                         static_cast<double>(std::max(1, qc_summary->n_cells)));
     }
 
-    if (in.output_style == OutputStyle::Parquet) {
-        save_cell_stat_df_parquet(cell_stats_mat, cell_names, cell_stat_col_names,
-                                  paths.cell_stats, &qc_flags);
-    } else {
-        save_cell_stat_df(cell_stats_mat, cell_names, cell_stat_col_names,
-                          paths.cell_stats, &qc_flags);
-    }
+    CellStatsMatrixRows rows(*cell_stats, *col_names, flags);
+    save_cell_stats_rows(rows, *col_names, in.output_style, in.paths->cell_stats);
 }
 
-// Save cell polygons as GeoJSON
-PolygonCollection poly_joined;
-PolygonStack poly_stack;
-bool have_polygons = false;
-if (in.output_style == OutputStyle::Parquet || in.polygon_format != "none" || in.plot) {
-    const bool ok = optional_stage("polygons", "cell polygons",
-        "The polygon files are not written.", [&]() {
-        auto pos = data.position_matrix();
-        auto polys = boundary_polygons_auto<IdxT>(
-            pos, assignment, /*estimate_per_z=*/(N == 3), &cell_names, /*verbose=*/true,
-            in.max_z_slices, in.polygon_style);
-        poly_joined = std::move(polys.first);
-        poly_stack = std::move(polys.second);
-        have_polygons = true;
+/// The polygon files (an optional stage: a failure is logged, the other
+/// outputs are still written and the run exits with code 3).
+template<int N, class IdxT>
+bool write_polygons(const OutputStageInputs& in, const MoleculeData& data,
+                    const std::vector<int>& assignment,
+                    const std::vector<std::string>& cell_names,
+                    PolygonCollection* poly_joined, PolygonStack* poly_stack) {
+    if (in.output_style != OutputStyle::Parquet && in.polygon_format == "none" && !in.plot) {
+        return false;
+    }
+    return run_optional_output_stage(
+        "polygons", "cell polygons", "The polygon files are not written.", [&]() {
+            auto pos = data.position_matrix();
+            auto polys = boundary_polygons_auto<IdxT>(
+                pos, assignment, /*estimate_per_z=*/(N == 3), &cell_names, /*verbose=*/true,
+                in.max_z_slices, in.polygon_style);
+            *poly_joined = std::move(polys.first);
+            *poly_stack = std::move(polys.second);
 
-        if (in.output_style == OutputStyle::Parquet || in.polygon_format != "none") {
-            spdlog::info("Saving cell polygons...");
-            if (in.output_style == OutputStyle::Parquet) {
-                if (N == 3) {
-                    save_polygon_stack_geoparquet(poly_stack, paths);
+            if (in.output_style == OutputStyle::Parquet || in.polygon_format != "none") {
+                spdlog::info("Saving cell polygons...");
+                if (in.output_style == OutputStyle::Parquet) {
+                    if (N == 3) save_polygon_stack_geoparquet(*poly_stack, *in.paths);
+                    else save_polygons_geoparquet(*poly_joined, in.paths->polygons_2d);
                 } else {
-                    save_polygons_geoparquet(poly_joined, paths.polygons_2d);
-                }
-            } else {
-                if (N == 3) {
-                    save_polygon_stack_geojson(poly_stack, paths, in.polygon_format);
-                } else {
-                    save_polygons_geojson(poly_joined, paths.polygons_2d, in.polygon_format);
+                    if (N == 3) save_polygon_stack_geojson(*poly_stack, *in.paths, in.polygon_format);
+                    else save_polygons_geojson(*poly_joined, in.paths->polygons_2d, in.polygon_format);
                 }
             }
-        }
-    });
-    if (!ok) {
-        poly_joined.clear();
-        poly_stack.clear();
-        have_polygons = false;
-    }
+        });
 }
 
-// Save count matrix: the last core output (pipelines such as sopa take
-// the count matrix as the sign of a finished run).
-run_control::set_stage("writing the count matrix");
-run_control::test_fail_point("counts");
-spdlog::info("Saving count matrix...");
-{
+/// The count matrix and its expected layer: the last core output (pipelines
+/// such as sopa take it as the sign of a finished run).
+template<class IdxT>
+void write_counts(const OutputStageInputs& in, const MoleculeData& data,
+                  const std::vector<int>& assignment,
+                  const std::vector<std::string>& cell_names,
+                  const std::vector<std::string>& qc_flags, int n_cells) {
+    run_control::set_stage("writing the count matrix");
+    run_control::test_fail_point("counts");
+    spdlog::info("Saving count matrix...");
     const int ng = data.n_genes();
-    std::vector<std::string> cell_names_cm(cell_names.begin(), cell_names.begin() + n_cells);
     // The rows come straight from the cells' molecules (no triplets, no
     // matrix); the 10x layout needs the non-zero count first, one more pass.
     const auto ids_by_cell = split_ids<IdxT>(assignment, n_cells, true);
     auto counts = [&]() { return CellGeneCountRows<IdxT>(ids_by_cell, data.gene, ng); };
-    // The expected-count file of the Parquet and TSV styles is written
-    // before the count matrix, which stays the last core output.
+    const std::vector<std::string> names(cell_names.begin(), cell_names.begin() + n_cells);
+    static const std::optional<AnyCountMatrix> kNoExpected;
+    const std::optional<AnyCountMatrix>& expected_counts =
+        in.expected_counts ? *in.expected_counts : kNoExpected;
+    // The expected-count file of the Parquet and TSV styles is written before
+    // the count matrix, which stays the last core output.
     std::visit([&](const auto* expected) {
         using Matrix = std::remove_cv_t<std::remove_pointer_t<decltype(expected)>>;
         std::optional<SparseMatrixRows<typename Matrix::StorageIndex>> expected_rows;
@@ -320,36 +244,70 @@ spdlog::info("Saving count matrix...");
         if (in.output_style == OutputStyle::Parquet) {
             if (expected) {
                 save_matrix_rows_to_10x_h5(*expected_rows, expected->nonZeros(), n_cells, ng,
-                                           data.gene_names, cell_names_cm, paths.counts_expected,
+                                           data.gene_names, names, in.paths->counts_expected,
                                            /*integer_values=*/false);
             }
-            save_matrix_rows_to_10x_h5(rows, counts().nnz(), n_cells, ng, data.gene_names,
-                                       cell_names_cm, paths.counts);
+            save_matrix_rows_to_10x_h5(rows, counts().nnz(), n_cells, ng, data.gene_names, names,
+                                       in.paths->counts);
         } else if (in.count_matrix_format == "tsv") {
             if (expected) {
-                save_matrix_rows_to_tsv(*expected_rows, n_cells, ng, data.gene_names,
-                                        cell_names_cm, paths.counts_expected);
+                save_matrix_rows_to_tsv(*expected_rows, n_cells, ng, data.gene_names, names,
+                                        in.paths->counts_expected);
             }
-            save_matrix_rows_to_tsv(rows, n_cells, ng, data.gene_names, cell_names_cm,
-                                    paths.counts);
+            save_matrix_rows_to_tsv(rows, n_cells, ng, data.gene_names, names, in.paths->counts);
         } else {
             LoomColAttrs col_attrs;
             col_attrs["qc_flags"] = qc_flags;
             LoomLayerRows layers;
             if (expected) layers.emplace_back("expected", &*expected_rows);
-            save_matrix_rows_to_loom(rows, layers, n_cells, ng, data.gene_names, cell_names_cm,
-                                     paths.counts, col_attrs);
+            save_matrix_rows_to_loom(rows, layers, n_cells, ng, data.gene_names, names,
+                                     in.paths->counts, col_attrs);
         }
     }, expected_matrix_pointer(expected_counts));
 }
 
-    result.cell_stats = std::move(cell_stats_mat);
-    result.cell_stat_col_names = std::move(cell_stat_col_names);
-    result.qc_flags = std::move(qc_flags);
-    result.qc_summary = qc_summary;
-    result.polygons = std::move(poly_joined);
-    result.polygon_stack = std::move(poly_stack);
-    result.have_polygons = have_polygons;
+}  // namespace
+
+template<int N, class IdxT>
+OutputStageResult write_output_stage(const OutputStageInputs& in) {
+    MoleculeData& data = *in.data;
+    const std::vector<int>& assignment = *in.assignment;
+    static const std::vector<double> kNoConfidence;
+    static const std::vector<int> kNoInts;
+    static const std::vector<std::string> kNoColor;
+    const std::vector<double>& assignment_confidence =
+        in.assignment_confidence ? *in.assignment_confidence : kNoConfidence;
+    const std::vector<int>& cluster_per_molecule =
+        in.cluster_per_molecule ? *in.cluster_per_molecule : kNoInts;
+    const std::vector<int>& cluster_per_cell =
+        in.cluster_per_cell ? *in.cluster_per_cell : kNoInts;
+    const std::vector<int>& cell_lifespan = in.cell_lifespan ? *in.cell_lifespan : kNoInts;
+    std::vector<std::string> unused_color;
+    std::vector<std::string>& ncv_color = in.ncv_color ? *in.ncv_color : unused_color;
+    const int n_cells = in.n_cells;
+    // Names are indexed by cell id. They cover every assigned label so the
+    // polygons are named exactly like the molecule table (#165); the cell-stats
+    // and count-matrix writers read the first n_cells names.
+    const std::vector<std::string> cell_names =
+        cell_names_of(in.n_cell_names > 0 ? in.n_cell_names : n_cells);
+
+    OutputStageResult result;
+    int n_optional_failures = 0;
+
+    write_molecule_table(in, data, assignment, assignment_confidence, cluster_per_molecule,
+                         ncv_color);
+    write_cell_stats<N, IdxT>(in, data, assignment, assignment_confidence, cluster_per_molecule,
+                              cluster_per_cell, cell_lifespan, cell_names, n_cells,
+                              &result.cell_stats, &result.cell_stat_col_names, &result.qc_flags,
+                              &result.qc_summary);
+    result.have_polygons = write_polygons<N, IdxT>(in, data, assignment, cell_names,
+                                                   &result.polygons, &result.polygon_stack);
+    if (!result.have_polygons) {
+        result.polygons.clear();
+        result.polygon_stack.clear();
+        ++n_optional_failures;
+    }
+    write_counts<IdxT>(in, data, assignment, cell_names, result.qc_flags, n_cells);
     result.n_optional_failures = n_optional_failures;
     return result;
 }

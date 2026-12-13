@@ -898,67 +898,27 @@ void save_molecule_table(const MoleculeData& data, const std::vector<int>& assig
 }
 
 // ============================================================================
-// save_cell_stat_df — per-cell CSV
+// The cell-stats table: one writer, from the run's matrix or a piece's cells
 // ============================================================================
 
-static void write_cell_stat_csv(const Eigen::MatrixXd& stats,
-                       const std::vector<std::string>& cell_names,
-                       const std::vector<std::string>& col_names,
-                       const std::string& path,
-                       const std::vector<std::string>* qc_flags) {
-    std::ofstream f(path);
-    if (!f) throw std::runtime_error("save_cell_stat_df: cannot open " + path);
+CellStatsMatrixRows::CellStatsMatrixRows(const Eigen::MatrixXd& stats,
+                                         const std::vector<std::string>& names,
+                                         const std::vector<std::string>* qc_flags)
+    : stats_(stats), names_(names), qc_flags_(qc_flags) {}
 
-    f << "cell";
-    for (const auto& c : col_names) f << ',' << c;
-    if (qc_flags) f << ",qc_flags";
-    f << '\n';
-
-    int nr = static_cast<int>(stats.rows());
-    int nc = static_cast<int>(stats.cols());
-    for (int r = 0; r < nr; ++r) {
-        f << cell_names[r];
-        for (int c = 0; c < nc; ++c) f << ',' << stats(r, c);
-        if (qc_flags) f << ',' << (*qc_flags)[r];
-        f << '\n';
+bool CellStatsMatrixRows::next(std::vector<CellStatsTableRow>* rows, std::size_t max_rows) {
+    rows->clear();
+    while (row_ < stats_.rows() && rows->size() < max_rows) {
+        CellStatsTableRow row;
+        const std::size_t r = static_cast<std::size_t>(row_);
+        row.name = r < names_.size() ? names_[r] : cell_name(row_ + 1);
+        row.values.resize(static_cast<std::size_t>(stats_.cols()));
+        for (Eigen::Index c = 0; c < stats_.cols(); ++c) row.values[static_cast<std::size_t>(c)] = stats_(row_, c);
+        if (qc_flags_ != nullptr && r < qc_flags_->size()) row.qc_flags = (*qc_flags_)[r];
+        rows->push_back(std::move(row));
+        ++row_;
     }
-    close_checked(f, path);
-}
-
-void save_cell_stat_df(const Eigen::MatrixXd& stats,
-                       const std::vector<std::string>& cell_names,
-                       const std::vector<std::string>& col_names,
-                       const std::string& path,
-                       const std::vector<std::string>* qc_flags) {
-    write_file_atomically(path, [&](const std::string& tmp) {
-        write_cell_stat_csv(stats, cell_names, col_names, tmp, qc_flags);
-    });
-}
-
-void save_cell_stat_df_parquet(const Eigen::MatrixXd& stats,
-                               const std::vector<std::string>& cell_names,
-                               const std::vector<std::string>& col_names,
-                               const std::string& path,
-                               const std::vector<std::string>* qc_flags) {
-    std::vector<std::shared_ptr<arrow::Field>> fields;
-    std::vector<std::shared_ptr<arrow::Array>> arrays;
-
-    fields.push_back(arrow::field("cell", arrow::utf8()));
-    arrays.push_back(build_array<arrow::StringBuilder>(cell_names));
-
-    for (int c = 0; c < stats.cols(); ++c) {
-        std::vector<double> col(stats.rows());
-        for (int r = 0; r < stats.rows(); ++r) col[r] = stats(r, c);
-        fields.push_back(arrow::field(col_names[c], arrow::float64()));
-        arrays.push_back(build_array<arrow::DoubleBuilder>(col));
-    }
-
-    if (qc_flags) {
-        fields.push_back(arrow::field("qc_flags", arrow::utf8()));
-        arrays.push_back(build_array<arrow::StringBuilder>(*qc_flags));
-    }
-
-    write_parquet_table(arrow::schema(fields), arrays, path);
+    return !rows->empty();
 }
 
 void save_cell_stats_rows(CellStatsRowSource& rows, const std::vector<std::string>& col_names,
@@ -967,7 +927,7 @@ void save_cell_stats_rows(CellStatsRowSource& rows, const std::vector<std::strin
     write_file_atomically(path, [&](const std::string& tmp) {
         if (style != OutputStyle::Parquet) {
             std::ofstream f(tmp);
-            if (!f) throw std::runtime_error("save_cell_stat_df: cannot open " + tmp);
+            if (!f) throw std::runtime_error("save_cell_stats: cannot open " + tmp);
             f << "cell";
             for (const auto& c : col_names) f << ',' << c;
             f << ",qc_flags\n";

@@ -133,22 +133,8 @@ void save_molecule_table(const MoleculeData& data,
 /// `cell_<id>`, or `0` for noise (id 0): the cell names of every output.
 std::string cell_name(std::int64_t id);
 
-/// Save cell statistics to CSV. When `qc_flags` is non-null it is appended as
-/// a final `qc_flags` string column (empty for clean cells).
-void save_cell_stat_df(const Eigen::MatrixXd& stats,
-                       const std::vector<std::string>& cell_names,
-                       const std::vector<std::string>& col_names,
-                       const std::string& path,
-                       const std::vector<std::string>* qc_flags = nullptr);
-
-void save_cell_stat_df_parquet(const Eigen::MatrixXd& stats,
-                               const std::vector<std::string>& cell_names,
-                               const std::vector<std::string>& col_names,
-                               const std::string& path,
-                               const std::vector<std::string>* qc_flags = nullptr);
-
-/// One cell of the streaming cell-stats writers: the `cell` name, the values
-/// of `col_names` in their order and the `qc_flags` string.
+/// One cell of the table: the `cell` name, the values of `col_names` in their
+/// order and the `qc_flags` string.
 struct CellStatsTableRow {
     std::string name;
     std::vector<double> values;
@@ -164,9 +150,26 @@ public:
     virtual bool next(std::vector<CellStatsTableRow>* rows, std::size_t max_rows) = 0;
 };
 
-/// The streaming counterparts of the two writers above: the same columns, the
-/// same row order and the same bytes (row groups of `kParquetRowGroupRows`),
-/// written block by block.
+/// The rows of an in-memory cell-stats matrix (the monolith's table), named by
+/// cell id: `names[i]` is cell `i + 1` and may be longer than the table (the
+/// polygons use the names of every assigned label). `qc_flags` is optional.
+class CellStatsMatrixRows : public CellStatsRowSource {
+public:
+    CellStatsMatrixRows(const Eigen::MatrixXd& stats, const std::vector<std::string>& names,
+                        const std::vector<std::string>* qc_flags = nullptr);
+    bool next(std::vector<CellStatsTableRow>* rows, std::size_t max_rows) override;
+
+private:
+    const Eigen::MatrixXd& stats_;
+    const std::vector<std::string>& names_;
+    const std::vector<std::string>* qc_flags_ = nullptr;
+    Eigen::Index row_ = 0;
+};
+
+/// The one cell-stats writer (the monolith's table and a piece's merged table):
+/// the rows in cell order, the columns in `col_names` order, a final `qc_flags`
+/// string column (empty for clean cells) and row groups of
+/// `kParquetRowGroupRows`.
 void save_cell_stats_rows(CellStatsRowSource& rows, const std::vector<std::string>& col_names,
                           OutputStyle style, const std::string& path);
 

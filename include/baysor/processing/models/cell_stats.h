@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -78,6 +79,25 @@ struct CellStatsRow {
     /// clustering did not run (the QC flag's convention).
     int second_cluster_count = -1;
 };
+
+/// The columns of the run's `segmentation_cell_stats.csv`, in the table's
+/// order (see `CellStatsRow`): the optional ones follow the data the run has.
+struct CellStatsColumns {
+    bool is_3d = false;
+    bool cluster = false;                ///< the cell-level cluster label
+    bool assignment_confidence = false;  ///< `avg_assignment_confidence`
+    bool molecule_clusters = false;      ///< `max_cluster_frac`
+    bool lifespan = false;
+
+    /// The names in the table's order: x, y [,z] [,cluster], n_transcripts,
+    /// density, elongation, area, avg_confidence [,avg_assignment_confidence]
+    /// [,max_cluster_frac] [,lifespan].
+    std::vector<std::string> names() const;
+};
+
+/// The values of `row` in `CellStatsColumns::names()` order: NaN where the run
+/// has no data or the cell has no value (the matrix's NaN pre-fill).
+std::vector<double> cell_stats_values(const CellStatsRow& row, const CellStatsColumns& columns);
 
 /// Compute one CellStatsRow per cell from the run's output-stage inputs.
 /// `ids_by_cell` are the cell's molecule IDs (split_ids of the final

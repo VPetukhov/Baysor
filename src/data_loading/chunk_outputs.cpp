@@ -37,6 +37,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -67,17 +68,14 @@ struct FragmentHeader {
     std::uint64_t fingerprint = 0;
 };
 
+/// The header is one 32-byte POD after the 16-byte magic.
 std::array<char, kFragmentHeaderBytes> serialise_fragment_header(const char* magic,
                                                                  const FragmentHeader& h) {
     std::array<char, kFragmentHeaderBytes> bytes{};
+    static_assert(sizeof(FragmentHeader) == 32, "the fragment header is one 32-byte block");
+    static_assert(std::is_trivially_copyable_v<FragmentHeader>);
     std::memcpy(bytes.data(), magic, 16);
-    std::size_t off = 16;
-    std::memcpy(bytes.data() + off, &h.version, sizeof(h.version)); off += 4;
-    std::memcpy(bytes.data() + off, &h.n_cells, sizeof(h.n_cells)); off += 4;
-    std::memcpy(bytes.data() + off, &h.n_genes, sizeof(h.n_genes)); off += 4;
-    std::memcpy(bytes.data() + off, &h.flags, sizeof(h.flags)); off += 4;
-    std::memcpy(bytes.data() + off, &h.entries, sizeof(h.entries)); off += 8;
-    std::memcpy(bytes.data() + off, &h.fingerprint, sizeof(h.fingerprint)); off += 8;
+    std::memcpy(bytes.data() + 16, &h, sizeof(h));
     return bytes;
 }
 
@@ -88,13 +86,7 @@ FragmentHeader parse_fragment_header(std::ifstream& in, const char* magic, const
         throw std::runtime_error("chunk finalize: '" + path + "' is not a fragment file");
     }
     FragmentHeader h;
-    std::size_t off = 16;
-    std::memcpy(&h.version, bytes.data() + off, sizeof(h.version)); off += 4;
-    std::memcpy(&h.n_cells, bytes.data() + off, sizeof(h.n_cells)); off += 4;
-    std::memcpy(&h.n_genes, bytes.data() + off, sizeof(h.n_genes)); off += 4;
-    std::memcpy(&h.flags, bytes.data() + off, sizeof(h.flags)); off += 4;
-    std::memcpy(&h.entries, bytes.data() + off, sizeof(h.entries)); off += 8;
-    std::memcpy(&h.fingerprint, bytes.data() + off, sizeof(h.fingerprint)); off += 8;
+    std::memcpy(&h, bytes.data() + 16, sizeof(h));
     if (h.version != kFinalVersion) {
         throw std::runtime_error("chunk finalize: '" + path + "' is of another format version");
     }
@@ -147,9 +139,9 @@ private:
     std::vector<char> buffer_;
 };
 
-/// One cell of a `final-<id>.cells` fragment: the cell-stats row plus the QC
-/// inputs. `global` is the piece's cell id (1-based).
-struct FinalCell {
+/// The fixed part of one `final-<id>.cells` record: the cell-stats row without
+/// its prior-label counts, written as one block.
+struct FinalCellRecord {
     std::int32_t global = 0;
     double x = 0, y = 0, z = 0;
     std::int64_t n_transcripts = 0;
@@ -158,11 +150,36 @@ struct FinalCell {
     double max_cluster_frac = 0, lifespan = 0;
     std::int32_t cluster = 0;
     std::int32_t second_cluster_count = -1;
+};
+
+/// One cell of a `final-<id>.cells` fragment: the cell-stats row plus the QC
+/// inputs. `global` is the piece's cell id (1-based).
+struct FinalCell : FinalCellRecord {
     std::vector<std::pair<std::int32_t, std::int32_t>> prior_counts;
+
+    /// The fixed fields of `row` (the cell-stats stage's own fields).
+    void set(const CellStatsRow& row) {
+        x = row.x;
+        y = row.y;
+        z = row.z;
+        n_transcripts = row.n_transcripts;
+        area = row.area;
+        density = row.density;
+        elongation = row.elongation;
+        avg_confidence = row.avg_confidence;
+        avg_assignment_confidence = row.avg_assignment_confidence;
+        max_cluster_frac = row.max_cluster_frac;
+        lifespan = row.lifespan;
+        cluster = row.cluster;
+        second_cluster_count = row.second_cluster_count;
+    }
 };
 
 void write_cells_fragment(const std::string& path, const std::vector<FinalCell>& cells,
                           int n_genes, std::uint64_t fingerprint) {
+    static_assert(std::is_trivially_copyable_v<FinalCellRecord>,
+                  "the .cells record is written as one block");
+    static_assert(sizeof(FinalCellRecord) == 104, "the .cells record is a 104-byte block");
     FragmentHeader header;
     header.n_cells = static_cast<std::int32_t>(cells.size());
     header.n_genes = n_genes;
@@ -170,20 +187,7 @@ void write_cells_fragment(const std::string& path, const std::vector<FinalCell>&
     header.fingerprint = fingerprint;
     BinWriter w(path, kCellsMagic, header);
     for (const auto& c : cells) {
-        w.pod(c.global);
-        w.pod(c.x);
-        w.pod(c.y);
-        w.pod(c.z);
-        w.pod(c.n_transcripts);
-        w.pod(c.area);
-        w.pod(c.density);
-        w.pod(c.elongation);
-        w.pod(c.avg_confidence);
-        w.pod(c.avg_assignment_confidence);
-        w.pod(c.max_cluster_frac);
-        w.pod(c.lifespan);
-        w.pod(c.cluster);
-        w.pod(c.second_cluster_count);
+        w.pod(static_cast<const FinalCellRecord&>(c));
         const std::int32_t n_prior = static_cast<std::int32_t>(c.prior_counts.size());
         w.pod(n_prior);
         for (const auto& [label, count] : c.prior_counts) {
@@ -213,20 +217,7 @@ public:
             in_.read(static_cast<char*>(p), static_cast<std::streamsize>(n));
             if (!in_) throw std::runtime_error("chunk finalize: '" + path_ + "' is truncated");
         };
-        get(&cell->global, sizeof(cell->global));
-        get(&cell->x, sizeof(cell->x));
-        get(&cell->y, sizeof(cell->y));
-        get(&cell->z, sizeof(cell->z));
-        get(&cell->n_transcripts, sizeof(cell->n_transcripts));
-        get(&cell->area, sizeof(cell->area));
-        get(&cell->density, sizeof(cell->density));
-        get(&cell->elongation, sizeof(cell->elongation));
-        get(&cell->avg_confidence, sizeof(cell->avg_confidence));
-        get(&cell->avg_assignment_confidence, sizeof(cell->avg_assignment_confidence));
-        get(&cell->max_cluster_frac, sizeof(cell->max_cluster_frac));
-        get(&cell->lifespan, sizeof(cell->lifespan));
-        get(&cell->cluster, sizeof(cell->cluster));
-        get(&cell->second_cluster_count, sizeof(cell->second_cluster_count));
+        get(static_cast<FinalCellRecord*>(cell), sizeof(FinalCellRecord));
         std::int32_t n_prior = 0;
         get(&n_prior, sizeof(n_prior));
         if (n_prior < 0 || n_prior > (1 << 20)) {
@@ -685,21 +676,10 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         const CellStatsRow& row = rows[static_cast<std::size_t>(i)];
         FinalCell& cell = cells[static_cast<std::size_t>(i)];
         cell.global = g_first + i;
-        cell.x = row.x;
-        cell.y = row.y;
-        cell.z = row.z;
-        cell.n_transcripts = row.n_transcripts;
-        cell.area = row.area;
-        cell.density = row.density;
-        cell.elongation = row.elongation;
-        cell.avg_confidence = row.avg_confidence;
-        cell.avg_assignment_confidence = row.avg_assignment_confidence;
-        cell.max_cluster_frac = row.max_cluster_frac;
-        cell.lifespan = row.lifespan;
+        cell.set(row);
         cell.cluster = has_cell_cluster
             ? seg.cells[static_cast<std::size_t>(kept_local[static_cast<std::size_t>(i)] - 1)].cluster
             : 0;
-        cell.second_cluster_count = row.second_cluster_count;
         for (const auto& [label, count] : row.prior_counts) {
             cell.prior_counts.emplace_back(static_cast<std::int32_t>(label),
                                            static_cast<std::int32_t>(count));
@@ -1021,36 +1001,17 @@ void write_molecule_table(const std::string& dir, const ChunkStoreMeta& meta,
                  format_count(rows));
 }
 
-/// The piece's cell-stats columns: which of them the run has, in the order of
-/// the run's own table.
-struct CellStatColumns {
-    std::vector<std::string> names;
-    bool has_z = false;
-    bool has_cluster = false;
-    bool has_ac = false;
-    bool has_clmol = false;
-    bool has_lspan = false;
-};
-
-CellStatColumns cell_stat_columns(const ChunkSegMeta& first, const ChunkStoreMeta& meta,
-                                  bool is_3d) {
-    CellStatColumns out;
-    out.has_z = is_3d;
-    out.has_cluster = (first.flags & kSegHasCellCluster) != 0;
-    out.has_ac = (first.flags & kSegHasAssignmentConfidence) != 0;
-    out.has_clmol = (first.flags & kSegHasCluster) != 0 || (meta.flags & kChunkHasCluster) != 0;
-    out.has_lspan = (first.flags & kSegHasLifespan) != 0;
-    out.names = {"x", "y"};
-    if (out.has_z) out.names.push_back("z");
-    if (out.has_cluster) out.names.push_back("cluster");
-    out.names.push_back("n_transcripts");
-    out.names.push_back("density");
-    out.names.push_back("elongation");
-    out.names.push_back("area");
-    out.names.push_back("avg_confidence");
-    if (out.has_ac) out.names.push_back("avg_assignment_confidence");
-    if (out.has_clmol) out.names.push_back("max_cluster_frac");
-    if (out.has_lspan) out.names.push_back("lifespan");
+/// The piece's cell-stats columns: the run's shared column rules, from the
+/// piece's own flags.
+CellStatsColumns cell_stat_columns(const ChunkSegMeta& first, const ChunkStoreMeta& meta,
+                                   bool is_3d) {
+    CellStatsColumns out;
+    out.is_3d = is_3d;
+    out.cluster = (first.flags & kSegHasCellCluster) != 0;
+    out.assignment_confidence = (first.flags & kSegHasAssignmentConfidence) != 0;
+    out.molecule_clusters = (first.flags & kSegHasCluster) != 0 ||
+                            (meta.flags & kChunkHasCluster) != 0;
+    out.lifespan = (first.flags & kSegHasLifespan) != 0;
     return out;
 }
 
@@ -1130,7 +1091,7 @@ class ChunkCellStatsRows : public CellStatsRowSource {
 public:
     ChunkCellStatsRows(const std::string& dir, const std::vector<int>& chunk_ids,
                        std::uint64_t piece_fingerprint, int n_cells,
-                       const CellStatColumns& columns, const std::map<int, long long>& totals,
+                       const CellStatsColumns& columns, const std::map<int, long long>& totals,
                        const std::map<int, long long>& label_sums, QcFlagSummary* qc,
                        std::vector<std::string>* flags)
         : columns_(columns), totals_(totals), label_sums_(label_sums), qc_(qc), flags_(flags),
@@ -1157,33 +1118,40 @@ public:
 private:
     CellStatsTableRow make_row(const FinalCell& cell) const {
         CellStatsTableRow row;
-        row.name = "cell_" + std::to_string(cell.global);
-        // Every column starts at NaN, as the run's matrix does; a cell with two
-        // molecules has no hull metrics.
-        row.values.assign(columns_.names.size(), std::numeric_limits<double>::quiet_NaN());
+        row.name = cell_name(cell.global);
+        const CellStatsRow values = cell_stats_row_of(cell);
+        row.values = cell_stats_values(values, columns_);
         QcCellStats qc;
         qc.n_transcripts = static_cast<int>(cell.n_transcripts);
         qc.second_cluster_count = cell.second_cluster_count;
-        if (columns_.has_ac) qc.avg_assignment_confidence = cell.avg_assignment_confidence;
-        qc.prior_counts = cell.prior_counts;
-        std::size_t at = 0;
-        row.values[at++] = cell.x;
-        row.values[at++] = cell.y;
-        if (columns_.has_z) row.values[at++] = cell.z;
-        if (columns_.has_cluster) row.values[at++] = cell.cluster;
-        row.values[at++] = static_cast<double>(cell.n_transcripts);
-        if (cell.n_transcripts > 2) {
-            row.values[at++] = cell.density;
-            row.values[at++] = cell.elongation;
-            row.values[at++] = cell.area;
-        } else {
-            at += 3;
+        if (columns_.assignment_confidence) {
+            qc.avg_assignment_confidence = cell.avg_assignment_confidence;
         }
-        row.values[at++] = cell.avg_confidence;
-        if (columns_.has_ac) row.values[at++] = cell.avg_assignment_confidence;
-        if (columns_.has_clmol) row.values[at++] = cell.max_cluster_frac;
-        if (columns_.has_lspan) row.values[at++] = cell.lifespan;
+        qc.prior_counts = values.prior_counts;
         row.qc_flags = qc_flag_string(qc_flags_of_cell(qc, totals_));
+        return row;
+    }
+
+    /// The cell-stats row of a fragment record (the QC inputs included).
+    static CellStatsRow cell_stats_row_of(const FinalCell& cell) {
+        CellStatsRow row;
+        row.x = cell.x;
+        row.y = cell.y;
+        row.z = cell.z;
+        row.n_transcripts = cell.n_transcripts;
+        row.area = cell.area;
+        row.density = cell.density;
+        row.elongation = cell.elongation;
+        row.avg_confidence = cell.avg_confidence;
+        row.avg_assignment_confidence = cell.avg_assignment_confidence;
+        row.max_cluster_frac = cell.max_cluster_frac;
+        row.lifespan = cell.lifespan;
+        row.cluster = cell.cluster;
+        row.second_cluster_count = cell.second_cluster_count;
+        row.prior_counts.reserve(cell.prior_counts.size());
+        for (const auto& [label, count] : cell.prior_counts) {
+            row.prior_counts.emplace_back(label, count);
+        }
         return row;
     }
 
@@ -1201,7 +1169,7 @@ private:
         }
     }
 
-    const CellStatColumns& columns_;
+    const CellStatsColumns& columns_;
     const std::map<int, long long>& totals_;
     const std::map<int, long long>& label_sums_;
     QcFlagSummary* qc_ = nullptr;
@@ -1219,7 +1187,7 @@ void write_cell_stats(const std::string& dir, const ChunkStoreMeta& meta,
                       const ChunkFinalizeOptions& options, int n_cells, QcFlagSummary* qc_out,
                       std::vector<std::string>* flags_out) {
     const ChunkSegMeta first = read_chunk_seg_meta(chunk_seg_path(dir, chunk_ids.front()));
-    const CellStatColumns columns = cell_stat_columns(first, meta, component.is_3d);
+    const CellStatsColumns columns = cell_stat_columns(first, meta, component.is_3d);
     const std::uint64_t piece_fingerprint =
         piece_final_fingerprint(stitched_fingerprint(dir, component.id), options);
 
@@ -1239,7 +1207,7 @@ void write_cell_stats(const std::string& dir, const ChunkStoreMeta& meta,
     qc_summary.n_cells = n_cells;
     ChunkCellStatsRows rows(dir, chunk_ids, piece_fingerprint, n_cells, columns, totals, label_sums,
                             &qc_summary, flags_out);
-    save_cell_stats_rows(rows, columns.names, options.output_style, options.paths.cell_stats);
+    save_cell_stats_rows(rows, columns.names(), options.output_style, options.paths.cell_stats);
     if (qc_out) *qc_out = qc_summary;
     spdlog::info("QC flags: {}/{} cells flagged", qc_summary.n_flagged_cells, n_cells);
 }
