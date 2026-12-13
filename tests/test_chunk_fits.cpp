@@ -2104,44 +2104,6 @@ TEST(ChunkFitsRealData, QuantilesOnStoredPhase1Files) {
     EXPECT_GT(q.passes, 1);
 }
 
-// The automatic in-memory/file decision of the two shared fits: with a
-// --memory-limit it follows the limit and the caller's model, never the host's
-// free memory, so two runs of the same plan choose the same mode on machines
-// with different free memory (step 3 of the S-fixes found the choice flipping).
-TEST(ChunkFits, InMemoryDecisionFollowsTheLimitNotTheHost) {
-    constexpr std::int64_t kMiB = std::int64_t{1} << 20;
-    MemoryBudget tight;
-    tight.known = true;
-    tight.available_bytes = 32 * kMiB;   // half of it is 16 MiB
-    MemoryBudget roomy;
-    roomy.known = true;
-    roomy.available_bytes = 64 * 1024 * kMiB;
-    const std::int64_t limit = 512 * kMiB;
-    // With a limit: the same answer on both hosts, from bytes + reserve alone.
-    for (std::int64_t bytes : {4 * kMiB, 16 * kMiB, 300 * kMiB, 600 * kMiB}) {
-        for (std::int64_t reserve : {std::int64_t{0}, 100 * kMiB}) {
-            const bool on_tight = decide_probabilities_in_memory(-1, bytes, reserve, limit, &tight);
-            const bool on_roomy = decide_probabilities_in_memory(-1, bytes, reserve, limit, &roomy);
-            EXPECT_EQ(on_tight, on_roomy)
-                << bytes << " + " << reserve << " under " << limit;
-            // A resident intermediate may not take more than a quarter
-            // of the limit (the per-chunk stages need the rest).
-            EXPECT_EQ(on_tight, bytes + reserve <= limit && bytes <= limit / 4);
-        }
-    }
-    // Without a limit (only an explicit --chunk-size): half of the machine's
-    // available memory is the documented fallback.
-    EXPECT_FALSE(decide_probabilities_in_memory(-1, 20 * kMiB, 0, 0, &tight));
-    EXPECT_TRUE(decide_probabilities_in_memory(-1, 20 * kMiB, 0, 0, &roomy));
-    // Forced modes win over both.
-    EXPECT_TRUE(decide_probabilities_in_memory(1, 1 << 30, 0, limit, &tight));
-    EXPECT_FALSE(decide_probabilities_in_memory(0, 1, 0, limit, &roomy));
-    // An unknown budget keeps the 2 GiB default.
-    MemoryBudget unknown;
-    EXPECT_TRUE(decide_probabilities_in_memory(-1, kMiB, 0, 0, &unknown));
-    EXPECT_FALSE(decide_probabilities_in_memory(-1, 3 * 1024 * kMiB, 0, 0, &unknown));
-}
-
 // ===========================================================================
 // The EM loops' residency: the fill rule at the fit level
 // ===========================================================================

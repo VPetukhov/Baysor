@@ -1504,94 +1504,31 @@ std::vector<int> component_chunks(const ChunkStore& store, int component) {
 
 }  // namespace
 
-bool decide_probabilities_in_memory(int mode, std::int64_t bytes, std::int64_t reserve,
-                                    std::int64_t memory_limit,
-                                    const MemoryBudget* budget_override) {
-    if (mode == 1) return true;
-    if (mode == 0) return false;
-    // A run with --memory-limit goes through the fill rule of chunks.h: its
-    // budget fills with the probabilities first and then with whole chunks, so
-    // no class is all-or-nothing any more. This rule (all of the class or none,
-    // at most a quarter of the limit) is what the fits used before it and is
-    // kept as the documented rule of this function and by its tests.
-    if (memory_limit > 0) {
-        // A per-row intermediate kept resident may not take a big share of the
-        // limit: the per-chunk stages and the fit's own working set need the
-        // rest. Beyond a quarter of the limit it goes to files (re-read per
-        // iteration) even when it would fit.
-        return bytes + reserve <= memory_limit && bytes <= memory_limit / 4;
-    }
-    // Without a limit (an explicit --chunk-size and no --memory-limit) there
-    // is nothing to promise; use half of what the machine has. This is the
-    // fallback the EM loops use when the plan has no limit.
-    const MemoryBudget budget = budget_override ? *budget_override : query_memory_budget();
-    if (!budget.known) return bytes + reserve <= (std::int64_t{2} << 30);
-    return static_cast<double>(bytes + reserve) <= 0.5 * budget.available_bytes;
-}
-
 namespace {
 
-/// The residency of one EM loop across its iterations. With a --memory-limit
-/// the fill rule (see chunks.h: budget = limit - 0.5 GiB - W x the largest
-/// chunk, probabilities first, then whole chunks) decides from the limit and
-/// the model alone. Without one there is no budget to fill, and the historical
-/// all-or-nothing fallback decides a class against `reserve` and half of what
-/// the machine has available. `probabilities_mode` / `chunks_mode` force a
-/// class: 1 memory, 0 files, -1 the decision.
+/// The residency of one EM loop across its iterations: the fill rule of
+/// chunks.h (budget = limit - 0.5 GiB - W x the largest chunk, probabilities
+/// first, then whole chunks). A run without a --memory-limit fills half of the
+/// machine's available memory (2 GiB when it is unknown).
+/// `probabilities_mode` / `chunks_mode` force a class: 1 memory, 0 files, -1
+/// the decision of the fill rule.
 ChunkEmLoopResidency em_residency(const char* loop, std::int64_t memory_limit_bytes,
                                   std::int64_t largest_rows,
                                   const std::vector<std::int64_t>& chunk_probability_bytes,
                                   const std::vector<std::int64_t>& chunk_resident_bytes,
                                   const std::vector<std::int64_t>& chunk_stream_bytes,
-                                  int probabilities_mode, int chunks_mode,
-                                  std::int64_t reserve_bytes) {
+                                  int probabilities_mode, int chunks_mode) {
     const ChunkEmStreamModel& stream = chunk_em_stream_model(loop);
-    if (memory_limit_bytes > 0) {
-        return plan_chunk_em_residency(memory_limit_bytes, stream, largest_rows,
-                                       chunk_probability_bytes, chunk_resident_bytes,
-                                       chunk_stream_bytes, probabilities_mode, chunks_mode);
+    std::int64_t limit = memory_limit_bytes;
+    if (limit <= 0) {
+        const MemoryBudget budget = query_memory_budget();
+        limit = budget.known
+            ? static_cast<std::int64_t>(0.5 * budget.available_bytes)
+            : (std::int64_t{2} << 30);
     }
-    ChunkEmLoopResidency out;
-    out.planned = true;
-    out.streamed_bytes = static_cast<std::int64_t>(std::llround(
-        stream.bytes_per_row * static_cast<double>(std::max<std::int64_t>(0, largest_rows))));
-    out.probabilities_resident.assign(chunk_probability_bytes.size(), 0);
-    for (std::int64_t bytes : chunk_probability_bytes)
-        out.probabilities_bytes += std::max<std::int64_t>(0, bytes);
-    out.chunk_resident.assign(chunk_resident_bytes.size(), 0);
-    for (std::size_t c = 0; c < chunk_resident_bytes.size(); ++c) {
-        out.chunk_bytes += std::max<std::int64_t>(0, chunk_resident_bytes[c]);
-        out.chunk_stream_bytes += std::max<std::int64_t>(
-            0, c < chunk_stream_bytes.size() ? chunk_stream_bytes[c] : chunk_resident_bytes[c]);
-    }
-    bool chunks_resident = chunks_mode == 1;
-    if (chunks_mode != 0 && chunks_mode != 1) {
-        chunks_resident = decide_probabilities_in_memory(
-            -1, out.chunk_bytes,
-            reserve_bytes + (probabilities_mode == 0 ? 0 : out.probabilities_bytes), 0);
-    }
-    bool probabilities_resident = probabilities_mode == 1;
-    if (probabilities_mode != 0 && probabilities_mode != 1) {
-        probabilities_resident = decide_probabilities_in_memory(
-            -1, out.probabilities_bytes,
-            reserve_bytes + (chunks_resident ? out.chunk_bytes : 0), 0);
-    }
-    if (probabilities_resident) {
-        std::fill(out.probabilities_resident.begin(), out.probabilities_resident.end(), 1);
-        out.resident_probability_bytes = out.probabilities_bytes;
-        out.resident_probability_chunks = static_cast<int>(chunk_probability_bytes.size());
-        out.probabilities_in_memory = true;
-    }
-    if (chunks_resident) {
-        std::fill(out.chunk_resident.begin(), out.chunk_resident.end(), 1);
-        out.resident_bytes += out.chunk_bytes;
-        out.resident_chunks = static_cast<int>(chunk_resident_bytes.size());
-    } else {
-        out.streamed_read_bytes += out.chunk_stream_bytes;
-    }
-    out.resident_bytes += out.resident_probability_bytes;
-    out.streamed_read_bytes += out.probabilities_bytes - out.resident_probability_bytes;
-    return out;
+    return plan_chunk_em_residency(limit, stream, largest_rows,
+                                   chunk_probability_bytes, chunk_resident_bytes,
+                                   chunk_stream_bytes, probabilities_mode, chunks_mode);
 }
 
 std::vector<std::int64_t> sum_prior_counts(const std::vector<ChunkPhase1Info>& phase1) {
@@ -2458,8 +2395,7 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
     const ChunkEmLoopResidency residency = em_residency(
         "EM streamed chunk (MRF)", options.memory_limit_bytes, largest_rows,
         chunk_probability_bytes, chunk_resident_bytes, chunk_stream_bytes,
-        options.profile_probabilities_in_memory, options.profile_graphs_in_memory,
-        options.memory_reserve_bytes);
+        options.profile_probabilities_in_memory, options.profile_graphs_in_memory);
     const bool in_memory = residency.probabilities_in_memory;
     const bool graphs_in_memory = residency.resident_chunks == static_cast<int>(chunks.size());
     const bool any_graphs_in_memory = residency.resident_chunks > 0;
@@ -4396,7 +4332,7 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
     const ChunkEmLoopResidency residency = em_residency(
         "EM streamed chunk (noise)", opts.memory_limit_bytes, largest_rows,
         noise_probability_chunk_bytes, chunk_cache_bytes, chunk_cache_stream,
-        /*probabilities_mode=*/1, opts.noise_graphs_in_memory, opts.memory_reserve_bytes);
+        /*probabilities_mode=*/1, opts.noise_graphs_in_memory);
     const bool in_memory = residency.probabilities_in_memory;
     const bool graphs_in_memory = residency.resident_chunks == static_cast<int>(phase1.size());
     out.probabilities_in_memory = in_memory;
