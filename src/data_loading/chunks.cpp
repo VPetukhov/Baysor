@@ -51,8 +51,7 @@ std::int64_t base_bin_index(double v, double bin) {
 /// The bin boundary at the cumulative mass closest to `target`, at least
 /// `margin` bins from either end of the extent (S2 of the geometry report).
 /// Returns -1 when the extent is too short.
-template <typename T>
-std::int64_t boundary_at(const std::vector<T>& axis_mass, double target, int margin) {
+std::int64_t boundary_at(const std::vector<double>& axis_mass, double target, int margin) {
     const std::int64_t n = static_cast<std::int64_t>(axis_mass.size());
     if (n < 2) return -1;
     const std::int64_t m = std::min<std::int64_t>(margin, std::max<std::int64_t>(0, (n - 2) / 2));
@@ -62,7 +61,7 @@ std::int64_t boundary_at(const std::vector<T>& axis_mass, double target, int mar
     double best_dev = std::numeric_limits<double>::infinity();
     double cum = 0;
     for (std::int64_t c = 1; c < n; ++c) {
-        cum += static_cast<double>(axis_mass[static_cast<std::size_t>(c - 1)]);
+        cum += axis_mass[static_cast<std::size_t>(c - 1)];
         if (c < clo || c > chi) continue;
         const double dev = std::abs(cum - target);
         if (dev < best_dev) {
@@ -406,17 +405,14 @@ double vertical_edge(const CutFrame& f, std::int64_t j, std::int64_t c) {
 
 /// One candidate cut: its boundary (region-local columns, one per row), the
 /// cut weight of the bin edges it crosses, the cumulative left mass and the
-/// leaf counts of the two sides.
+/// fill of the fuller side's chunks (with a budget).
 struct CutPath {
     std::vector<std::int64_t> c;
     double left = 0;
     double weight = 0;  ///< the signal weight of the bin edges it crosses
     int edges = 0;
-    int k_left = 0;
-    int k_right = 0;
     double fill = 0;
-    std::string mode = "seam";
-    bool in_window = false;
+    bool straight = false;  ///< the straight cut at the target column
 };
 
 CutPath evaluate_path(const CutFrame& f, const std::vector<std::int64_t>& c,
@@ -445,10 +441,10 @@ CutPath evaluate_path(const CutFrame& f, const std::vector<std::int64_t>& c,
     p.edges = edges;
     const double right = f.total - left;
     if (budget > 0) {
-        p.k_left = std::max(1, static_cast<int>(std::ceil(left / static_cast<double>(budget))));
-        p.k_right = std::max(1, static_cast<int>(std::ceil(right / static_cast<double>(budget))));
-        const double denom_l = static_cast<double>(p.k_left) * static_cast<double>(budget);
-        const double denom_r = static_cast<double>(p.k_right) * static_cast<double>(budget);
+        const int k_left = std::max(1, static_cast<int>(std::ceil(left / static_cast<double>(budget))));
+        const int k_right = std::max(1, static_cast<int>(std::ceil(right / static_cast<double>(budget))));
+        const double denom_l = static_cast<double>(k_left) * static_cast<double>(budget);
+        const double denom_r = static_cast<double>(k_right) * static_cast<double>(budget);
         p.fill = std::min(left / denom_l, right / denom_r);
     }
     return p;
@@ -744,251 +740,188 @@ void dp_seam(const std::vector<double>& vcost, const std::vector<double>& hpref,
     }
 }
 
-/// The per-cut search: seam, straight fallbacks, the aspect guard and the soft
-/// target. Mirrors `_cut_one`/`_monotone_cut` of the prototype.
+/// Move every row of `c` right of the previous cut; false when a row would
+/// leave the region (column W - 1 is the last a boundary may take).
+bool clamp_after(const std::vector<std::int64_t>& prev_left, std::int64_t W,
+                 std::vector<std::int64_t>& c) {
+    for (std::size_t j = 0; j < c.size(); ++j) {
+        c[j] = std::max(c[j], prev_left[j] + 1);
+        if (c[j] > W - 1) return false;
+    }
+    return true;
+}
+
+/// The seam candidates of one cut: the cheapest staircases through the band
+/// of columns around `c0` (kSeamBand of the side, at least `m` bins from either
+/// end and right of the previous cut) for the balance weights of a sweep over
+/// lambda and a bisection towards the target, in the order they were first
+/// computed. Empty when some row of the band has no column right of the
+/// previous cut.
+std::vector<CutPath> seam_candidates(const CutFrame& f, std::int64_t budget, double target,
+                                     std::int64_t c0, std::int64_t m,
+                                     const std::vector<std::int64_t>& prev_left,
+                                     std::int64_t prev_min, std::int64_t prev_max) {
+    const std::int64_t H = f.H, W = f.W;
+    const double total = f.total;
+    const std::int64_t band = std::max<std::int64_t>(
+        1, static_cast<std::int64_t>(std::nearbyint(kSeamBand * static_cast<double>(W))));
+    const std::int64_t c_lo = std::max({1 + m, c0 - band, prev_min + 1});
+    const std::int64_t c_hi = std::min<std::int64_t>(
+        std::max(std::min<std::int64_t>(W - 1 - m, c0 + band), prev_max + 1), W - 1);
+    if (c_lo > c_hi) return {};
+    const std::int64_t B = c_hi - c_lo + 1;
+    std::vector<double> vcost(static_cast<std::size_t>(H * B), 0.0);
+    std::vector<double> penalty(static_cast<std::size_t>(H * B), 0.0);
+    for (std::int64_t j = 0; j < H; ++j) {
+        const double row_mass = f.pre[static_cast<std::size_t>(j * (W + 1) + W)];
+        const double tgt = target * row_mass / std::max(total, 1e-12);
+        bool legal = false;
+        for (std::int64_t k = 0; k < B; ++k) {
+            const std::size_t at = static_cast<std::size_t>(j * B + k);
+            const std::int64_t c = c_lo + k;
+            if (c < prev_left[static_cast<std::size_t>(j)]) {
+                vcost[at] = std::numeric_limits<double>::infinity();
+            } else {
+                legal = true;
+                vcost[at] = vertical_edge(f, j, c);
+                penalty[at] = std::abs(f.pre[static_cast<std::size_t>(j * (W + 1) + c)] - tgt);
+            }
+        }
+        if (!legal) return {};
+    }
+    std::vector<double> hpref(static_cast<std::size_t>((H - 1) * B), 0.0);
+    for (std::int64_t j = 0; j + 1 < H; ++j) {
+        for (std::int64_t k = 0; k < B; ++k) {
+            hpref[static_cast<std::size_t>(j * B + k)] =
+                f.hp[static_cast<std::size_t>(j * W + c_lo + k)];
+        }
+    }
+    double vmax = 1.0;
+    for (double v : vcost) {
+        if (std::isfinite(v)) vmax = std::max(vmax, v);
+    }
+    const double lam_scale = vmax / std::max(total, 1e-12);
+    std::vector<std::pair<double, CutPath>> cache;
+    // The left mass of the staircase of one lambda (computed once per lambda).
+    auto solve = [&](double lam) -> double {
+        for (const auto& entry : cache) {
+            if (entry.first == lam) return entry.second.left;
+        }
+        std::vector<int> band_index;
+        dp_seam(vcost, hpref, penalty, H, B, lam, kSeamStep, &band_index);
+        std::vector<std::int64_t> c(static_cast<std::size_t>(H));
+        for (std::size_t j = 0; j < c.size(); ++j) c[j] = c_lo + band_index[j];
+        cache.emplace_back(lam, evaluate_path(f, c, budget));
+        return cache.back().second.left;
+    };
+    // L(lambda) is a step function that can start on either side of the
+    // target, and the prototype's one-sided expansion then never reaches the
+    // crossing (its first cut of the ovarian at T = 16 M sits 1 M above the
+    // quantile for that reason). Sweep lambda in both directions, then bisect
+    // the bracketing interval.
+    std::vector<std::pair<double, double>> samples;  // lambda, left
+    samples.emplace_back(0.0, solve(0.0));
+    for (int k = -14; k <= 14; ++k) {
+        const double lam = lam_scale * std::pow(4.0, k);
+        samples.emplace_back(lam, solve(lam));
+    }
+    for (std::size_t i = 0; i + 1 < samples.size(); ++i) {
+        const double a = samples[i].second - target;
+        const double b = samples[i + 1].second - target;
+        if (!((a < 0 && b > 0) || (a > 0 && b < 0))) continue;
+        double lo = samples[i].first, hi = samples[i + 1].first;
+        double flo = a;
+        for (int it = 0; it < 40; ++it) {
+            const double mid = 0.5 * (lo + hi);
+            const double fm = solve(mid) - target;
+            if (fm == 0) break;
+            if ((fm < 0) == (flo < 0)) {
+                lo = mid;
+                flo = fm;
+            } else {
+                hi = mid;
+            }
+            if (std::abs(hi - lo) <= 1e-6 * std::max(std::max(std::abs(lo), std::abs(hi)), 1e-300)) {
+                break;
+            }
+        }
+        break;
+    }
+    std::vector<CutPath> out;
+    out.reserve(cache.size());
+    for (auto& entry : cache) out.push_back(std::move(entry.second));
+    return out;
+}
+
+/// The per-cut search: the cheapest seam inside the cap window, the straight
+/// fallbacks, the guard against blocking the next cut and the aspect guard.
+/// Mirrors `_cut_one`/`_monotone_cut` of the prototype.
 CutPath search_cut(const CutFrame& f, const CutOptions& opts, std::int64_t k_total,
                    std::int64_t k_i, std::int64_t cum, double target,
                    const std::vector<std::int64_t>& prev_left, double prev_mass,
                    double next_target, std::vector<std::string>* notes) {
     const std::int64_t H = f.H, W = f.W;
-    const double total = f.total;
     const std::int64_t budget = opts.budget;
-    CutPath none;
-    if (W < 2 || H < 1) return none;
+    if (W < 2 || H < 1) return {};
     const std::int64_t prev_min = *std::min_element(prev_left.begin(), prev_left.end());
     const std::int64_t prev_max = *std::max_element(prev_left.begin(), prev_left.end());
+    const std::int64_t m = std::min<std::int64_t>(opts.margin, std::max<std::int64_t>(0, (W - 2) / 2));
     const std::vector<double> axis_mass = column_mass(f);
     const std::int64_t c0 = boundary_at(axis_mass, target, opts.margin);
-    if (c0 < 0) return none;
+    if (c0 < 0) return {};
 
     // The window is the hard cap of every chunk.
     const CountWindow window = count_window(f.total_mass, k_total, cum, k_i, prev_mass, budget,
                                             opts.target);
+    auto in_window = [&](const CutPath& p) { return p.left >= window.lo && p.left <= window.hi; };
 
-    // The straight cut at the bracket column of the target.
-    auto straight_path = [&](const char* mode) -> CutPath {
-        CutPath p;
-        const std::int64_t m = std::min<std::int64_t>(
-            opts.margin, std::max<std::int64_t>(0, (W - 2) / 2));
+    // The straight cut at the target's bracket column, refined by one jog into
+    // the cap window (the seam candidates are not jogged).
+    auto jogged_straight = [&]() -> CutPath {
         const std::int64_t cmin = std::max<std::int64_t>(1 + m, prev_max + 1);
-        const std::int64_t cmax = std::max<std::int64_t>(cmin, W - 1 - m);
-        const std::int64_t b = boundary_bracket(axis_mass, target, cmin, cmax);
-        if (b < 0 || b > W - 1) return p;
-        p.c.assign(static_cast<std::size_t>(H), b);
-        p = evaluate_path(f, p.c, budget);
-        p.mode = mode;
-        return p;
-    };
-
-    // A straight cut refined by one jog into the cap window (the seam
-    // candidates are not jogged).
-    auto jogged_straight = [&](const char* mode) -> CutPath {
-        CutPath p = straight_path(mode);
-        if (p.c.empty()) return p;
+        const std::int64_t b = boundary_bracket(axis_mass, target, cmin, std::max(cmin, W - 1 - m));
+        if (b < 0 || b > W - 1) return {};
+        CutPath p = evaluate_path(f, std::vector<std::int64_t>(static_cast<std::size_t>(H), b), budget);
         jog_boundary(f, prev_left, target, window, &p);
-        const CutPath after = evaluate_path(f, p.c, budget);
-        const std::string m = p.mode;
-        p = after;
-        p.mode = m;
-        p.in_window = p.left >= window.lo && p.left <= window.hi;
-        return p;
+        return evaluate_path(f, p.c, budget);
     };
 
-    // ---- the seam band and the DP -----------------------------------------
-    std::vector<std::int64_t> band_columns;
-    std::vector<double> vcost, hpref, penalty;
-    bool band_ok = false;
-    {
-        const std::int64_t band = std::max<std::int64_t>(
-            1, static_cast<std::int64_t>(std::nearbyint(
-                   kSeamBand * static_cast<double>(W))));
-        const std::int64_t m = std::min<std::int64_t>(
-            opts.margin, std::max<std::int64_t>(0, (W - 2) / 2));
-        std::int64_t c_lo = std::max<std::int64_t>(1 + m, c0 - band);
-        std::int64_t c_hi = std::min<std::int64_t>(W - 1 - m, c0 + band);
-        c_lo = std::max(c_lo, prev_min + 1);
-        c_hi = std::max(c_hi, *std::max_element(prev_left.begin(), prev_left.end()) + 1);
-        c_hi = std::min<std::int64_t>(c_hi, W - 1);
-        if (c_lo <= c_hi) {
-            const std::int64_t B = c_hi - c_lo + 1;
-            band_columns.resize(static_cast<std::size_t>(B));
-            for (std::int64_t k = 0; k < B; ++k) band_columns[static_cast<std::size_t>(k)] = c_lo + k;
-            vcost.assign(static_cast<std::size_t>(H * B), 0.0);
-            penalty.assign(static_cast<std::size_t>(H * B), 0.0);
-            bool any_row_without = false;
-            for (std::int64_t j = 0; j < H; ++j) {
-                const double row_mass = f.pre[static_cast<std::size_t>(j * (W + 1) + W)];
-                const double tgt = target * row_mass / std::max(total, 1e-12);
-                bool legal = false;
-                for (std::int64_t k = 0; k < B; ++k) {
-                    const std::size_t at = static_cast<std::size_t>(j * B + k);
-                    const std::int64_t c = band_columns[static_cast<std::size_t>(k)];
-                    if (c < prev_left[static_cast<std::size_t>(j)]) {
-                        vcost[at] = std::numeric_limits<double>::infinity();
-                        penalty[at] = 0.0;
-                    } else {
-                        legal = true;
-                        vcost[at] = vertical_edge(f, j, c);
-                        penalty[at] = std::abs(
-                            f.pre[static_cast<std::size_t>(j * (W + 1) + c)] - tgt);
-                    }
-                }
-                if (!legal) any_row_without = true;
-            }
-            if (!any_row_without) {
-                hpref.assign(static_cast<std::size_t>((H - 1) * B), 0.0);
-                for (std::int64_t j = 0; j + 1 < H; ++j) {
-                    for (std::int64_t k = 0; k < B; ++k) {
-                        const std::int64_t c = band_columns[static_cast<std::size_t>(k)];
-                        hpref[static_cast<std::size_t>(j * B + k)] =
-                            f.hp[static_cast<std::size_t>(j * W + c)];
-                    }
-                }
-                band_ok = true;
-            }
-        }
-    }
-
-    CutPath straight;
-    bool has_straight = false;
-    {
+    // The cheapest seam inside the cap window wins, the straight cut at the
+    // target column among them. The window already keeps every chunk above 0.4
+    // of its target and within the cap, so the seam may move mass to follow the
+    // sparse tissue (the geometry study's M2 gain); the fair share is only a
+    // tie-break, not a band that pins the seam to the quantile.
+    std::vector<CutPath> candidates =
+        seam_candidates(f, budget, target, c0, m, prev_left, prev_min, prev_max);
+    if (!candidates.empty()) {
         std::vector<std::int64_t> c(static_cast<std::size_t>(H), c0);
-        bool ok = true;
-        for (std::int64_t j = 0; j < H; ++j) {
-            c[static_cast<std::size_t>(j)] =
-                std::max(c[static_cast<std::size_t>(j)], prev_left[static_cast<std::size_t>(j)] + 1);
-            if (c[static_cast<std::size_t>(j)] > W - 1) ok = false;
-        }
-        if (ok) {
-            straight = evaluate_path(f, c, budget);
-            straight.mode = "straight";
-            has_straight = true;
+        if (clamp_after(prev_left, W, c)) {
+            candidates.insert(candidates.begin(), evaluate_path(f, c, budget));
+            candidates.front().straight = true;
         }
     }
+    const CutPath* best = nullptr;
+    std::tuple<double, double, double, int> best_key;
+    for (const CutPath& p : candidates) {
+        if (!(p.left > 0 && p.left < f.total) || !in_window(p)) continue;
+        const auto key = std::make_tuple(p.weight, std::abs(p.left - target), -p.fill, p.edges);
+        if (!best || key < best_key) {
+            best = &p;
+            best_key = key;
+        }
+    }
+    CutPath chosen = best ? *best : jogged_straight();
+    if (chosen.c.empty()) return {};
 
-    CutPath chosen;
-    bool have = false;
-    if (band_ok) {
-        const std::int64_t B = static_cast<std::int64_t>(band_columns.size());
-        double vmax = 1.0;
-        for (double v : vcost) {
-            if (std::isfinite(v)) vmax = std::max(vmax, v);
-        }
-        const double lam_scale = vmax / std::max(total, 1e-12);
-        std::vector<std::pair<double, CutPath>> lam_cache;
-        auto solve = [&](double lam) -> CutPath {
-            for (const auto& entry : lam_cache) {
-                if (entry.first == lam) return entry.second;
-            }
-            std::vector<int> band_index;
-            dp_seam(vcost, hpref, penalty, H, B, lam, kSeamStep, &band_index);
-            std::vector<std::int64_t> c(static_cast<std::size_t>(H));
-            for (std::int64_t j = 0; j < H; ++j) {
-                c[static_cast<std::size_t>(j)] =
-                    band_columns[static_cast<std::size_t>(band_index[static_cast<std::size_t>(j)])];
-            }
-            CutPath p = evaluate_path(f, c, budget);
-            p.mode = "seam";
-            lam_cache.emplace_back(lam, p);
-            return p;
-        };
-        // L(lam) is a step function that can start on
-        // either side of the target, and the prototype's one-sided
-        // expansion then never reaches the crossing (its first cut of the
-        // ovarian at T = 16 M sits 1 M above the quantile for that reason).
-        // Sweep lam in both directions, then bisect the bracketing interval.
-        solve(0.0);
-        std::vector<std::pair<double, double>> samples;  // lam, left
-        samples.emplace_back(0.0, solve(0.0).left);
-        for (int k = -14; k <= 14; ++k) {
-            const double lam = lam_scale * std::pow(4.0, k);
-            samples.emplace_back(lam, solve(lam).left);
-        }
-        std::size_t bracket = samples.size();
-        for (std::size_t i = 0; i + 1 < samples.size(); ++i) {
-            const double a = samples[i].second - target;
-            const double b = samples[i + 1].second - target;
-            if ((a < 0 && b > 0) || (a > 0 && b < 0)) {
-                bracket = i;
-                break;
-            }
-        }
-        if (bracket < samples.size()) {
-            double lo = samples[bracket].first, hi = samples[bracket + 1].first;
-            double flo = samples[bracket].second - target;
-            for (int it = 0; it < 40; ++it) {
-                const double mid = 0.5 * (lo + hi);
-                const CutPath p = solve(mid);
-                const double fm = p.left - target;
-                if (fm == 0) break;
-                if ((fm < 0) == (flo < 0)) {
-                    lo = mid;
-                    flo = fm;
-                } else {
-                    hi = mid;
-                }
-                if (std::abs(hi - lo) <=
-                    1e-6 * std::max(std::max(std::abs(lo), std::abs(hi)), 1e-300)) {
-                    break;
-                }
-            }
-        }
-        std::vector<const CutPath*> candidates;
-        if (has_straight) candidates.push_back(&straight);
-        for (const auto& entry : lam_cache) candidates.push_back(&entry.second);
-        std::vector<const CutPath*> adm;
-        // The cheapest seam inside the cap window wins. The window already
-        // keeps every chunk above 0.4 of its target and within the cap, so
-        // the seam may move mass to follow the sparse tissue (the geometry
-        // study's M2 gain); the fair share is only a tie-break, not a band
-        // that pins the seam to the quantile.
-        for (const CutPath* p : candidates) {
-            if (!(p->left > 0 && p->left < total)) continue;
-            if (p->left < window.lo || p->left > window.hi) continue;
-            adm.push_back(p);
-        }
-        const CutPath* best = nullptr;
-        double best_dev = 0;
-        for (const CutPath* p : adm) {
-            const double dev = std::abs(p->left - target);
-            const bool better = !best || p->weight < best->weight ||
-                (p->weight == best->weight && dev < best_dev) ||
-                (p->weight == best->weight && dev == best_dev &&
-                 p->fill > best->fill) ||
-                (p->weight == best->weight && dev == best_dev &&
-                 p->fill == best->fill && p->edges < best->edges);
-            if (better) {
-                best = p;
-                best_dev = dev;
-            }
-        }
-        if (best) {
-            chosen = *best;
-            have = true;
-        }
-    }
-    if (!have) {
-        chosen = jogged_straight("straight_fallback");
-        if (chosen.c.empty()) return none;
-        have = true;
-    }
-
-    // The cut is clamped to the previous one before the guard, so the balance
+    // The cut is clamped to the previous one before the guards, so the balance
     // is computed on the boundary that is really used.
-    {
-        for (std::int64_t j = 0; j < H; ++j) {
-            chosen.c[static_cast<std::size_t>(j)] =
-                std::max(chosen.c[static_cast<std::size_t>(j)],
-                         prev_left[static_cast<std::size_t>(j)] + 1);
-            if (chosen.c[static_cast<std::size_t>(j)] > W - 1) return none;
-        }
-        const std::string mode = chosen.mode;
-        chosen = evaluate_path(f, chosen.c, budget);
-        chosen.mode = mode;
-        if (chosen.left < window.lo || chosen.left > window.hi) {
-            const CutPath fallback = jogged_straight("straight_cap");
-            if (!fallback.c.empty() && fallback.in_window) chosen = fallback;
-        }
+    const bool straight = chosen.straight;
+    if (!clamp_after(prev_left, W, chosen.c)) return {};
+    chosen = evaluate_path(f, chosen.c, budget);
+    chosen.straight = straight;
+    if (!in_window(chosen)) {
+        const CutPath fallback = jogged_straight();
+        if (!fallback.c.empty() && in_window(fallback)) chosen = fallback;
     }
 
     // A seam whose rightmost bin reaches the next cut's quantile column would
@@ -996,46 +929,34 @@ CutPath search_cut(const CutFrame& f, const CutOptions& opts, std::int64_t k_tot
     // of this boundary), and with 16 µm bins that can overshoot a narrow
     // cap window. Such a seam is replaced by the straight cut, which
     // stays at the floor column and always leaves the next one free.
-    if (next_target > 0) {
-        const std::int64_t m = std::min<std::int64_t>(
-            opts.margin, std::max<std::int64_t>(0, (W - 2) / 2));
+    if (next_target > 0 && !chosen.straight) {
         const std::int64_t next_floor = boundary_bracket(
             axis_mass, next_target, std::max<std::int64_t>(1 + m, prev_max + 1), W - 1);
-        if (next_floor > 0) {
-            const auto it = std::max_element(chosen.c.begin(), chosen.c.end());
-            if (chosen.mode != "straight" && *it >= next_floor) {
-                const CutPath fallback = jogged_straight("straight_blocked");
-                if (!fallback.c.empty()) chosen = fallback;
-            }
+        if (next_floor > 0 && *std::max_element(chosen.c.begin(), chosen.c.end()) >= next_floor) {
+            const CutPath fallback = jogged_straight();
+            if (!fallback.c.empty()) chosen = fallback;
         }
     }
 
-    // ---- the aspect guard of §7.2 ----------------------------------------
-    {
-        bool guard = false;
-        if (k_i == 1) guard = occupied_aspect(f, prev_left, chosen.c) > kSeamMaxAspect;
-        if (!guard && k_total - cum == 1) {
-            const std::vector<std::int64_t> full(static_cast<std::size_t>(H), W);
-            guard = occupied_aspect(f, chosen.c, full) > kSeamMaxAspect;
-        }
-        if (guard) {
-            const CutPath fallback = jogged_straight("straight_shape_guard");
-            if (!fallback.c.empty() && fallback.in_window) {
-                chosen = fallback;
-            }
-        }
+    // The aspect guard of §7.2: a leaf-sized side keeps a compact shape.
+    bool guard = k_i == 1 && occupied_aspect(f, prev_left, chosen.c) > kSeamMaxAspect;
+    if (!guard && k_total - cum == 1) {
+        const std::vector<std::int64_t> full(static_cast<std::size_t>(H), W);
+        guard = occupied_aspect(f, chosen.c, full) > kSeamMaxAspect;
+    }
+    if (guard) {
+        const CutPath fallback = jogged_straight();
+        if (!fallback.c.empty() && in_window(fallback)) chosen = fallback;
     }
 
-    if (notes && (chosen.left < window.lo || chosen.left > window.hi)) {
-        notes->push_back(
-            "cut " + std::to_string(cum) + " of " + std::to_string(k_total) +
-            ": the left mass " +
-            std::to_string(static_cast<std::int64_t>(std::llround(chosen.left))) +
-            " is outside the cap window [" +
-            std::to_string(static_cast<std::int64_t>(window.lo)) + ", " +
-            std::to_string(static_cast<std::int64_t>(window.hi)) + "]");
+    if (!in_window(chosen)) {
+        notes->push_back("cut " + std::to_string(cum) + " of " + std::to_string(k_total) +
+                         ": the left mass " +
+                         std::to_string(static_cast<std::int64_t>(std::llround(chosen.left))) +
+                         " is outside the cap window [" +
+                         std::to_string(static_cast<std::int64_t>(window.lo)) + ", " +
+                         std::to_string(static_cast<std::int64_t>(window.hi)) + "]");
     }
-
     return chosen;
 }
 
