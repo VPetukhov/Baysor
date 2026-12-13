@@ -31,7 +31,7 @@ enum class PolygonFormat {
 /// Throws std::invalid_argument for unknown values.
 PolygonFormat parse_polygon_format(const std::string& format);
 
-/// Output file paths (mirrors Julia OutputPaths)
+/// Output file paths
 struct OutputPaths {
     std::string segmented_df;
     std::string cell_stats;

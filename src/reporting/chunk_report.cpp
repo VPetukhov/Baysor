@@ -2107,8 +2107,6 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     ri.settings = inputs.settings;
     ri.molecule_weight = weight;
     ri.total_molecules = total_core;
-    ri.prefer_polygons = weight != 1.0;
-    ri.polygon_style = inputs.polygon_style;
     ri.extra_sections_html = split_section_html(meta, inputs, total_core, sample_rows, weight);
 
     const ReportOutputs reports = generate_reports(ri, /*with_segmentation_report=*/true);
