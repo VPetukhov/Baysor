@@ -2893,6 +2893,7 @@ static int run_chunked_run(
                         {"peak_rss_bytes", run_peak_rss_bytes()}});
         spdlog::info("Results of the piece saved to '{}' in {} style ({} cells).", args.output,
                      to_string(args.output_style), format_count(total_cells));
+        rc = runs.front().exit_code;
     }
     // The true peak of the whole process: every stage was measured with the
     // trace's VmHWM resets, which forget the earlier peaks, so this line (and
@@ -2900,7 +2901,19 @@ static int run_chunked_run(
     spdlog::info("Run peak RSS {} (true process peak, report and merges included).",
                  format_bytes(static_cast<double>(run_peak_rss_bytes())));
     set_stage("finishing");
-    if (!opts.chunks.keep_scratch) {
+    // A run with a failed step keeps its scratch: --resume reuses the chunk results, the stitch
+    // and the finalisation of the pieces and redoes only what failed.
+    const bool failed = report_failed || rc != 0;
+    if (failed) {
+        if (!split) {
+            spdlog::error("The run completed with errors (see above). The molecule table, cell "
+                          "stats and count matrix are complete.");
+        }
+        spdlog::error("The chunk scratch is kept in '{}'. To redo the failed steps without "
+                      "repeating the segmentation, run: {}", scratch_dir,
+                      checkpoints.resume_command());
+    }
+    if (!opts.chunks.keep_scratch && !failed) {
         remove_chunk_segments(scratch_dir);
         remove_chunk_ncv_colours(scratch_dir);
         remove_chunk_report_files(scratch_dir);
@@ -2912,7 +2925,7 @@ static int run_chunked_run(
         if (std::filesystem::is_empty(scratch_dir, ec) && !ec) {
             std::filesystem::remove(scratch_dir, ec);
         }
-    } else {
+    } else if (!failed) {
         spdlog::info("The chunk scratch (store, fits, .seg, stitch and finalisation files) is kept "
                      "in '{}' (--keep-scratch).", scratch_dir);
     }

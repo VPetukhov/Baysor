@@ -423,4 +423,26 @@ TEST(ChunkReportCli, ResumeKeepsTheChunksOfTheFinishedPieces) {
     EXPECT_EQ(log.find("Chunk 1/4 (piece 1"), std::string::npos) << log;
 }
 
+TEST(ChunkReportCli, AFailedReportKeepsTheScratchAndResumeWritesIt) {
+    // MAIN-3: a chunked run that ended with exit code 3 deleted its scratch, so the failed step
+    // could only be redone by running everything again.
+    TempDir tmp("chunk_failed_report");
+    const std::string f = write_two_blobs(tmp, "two.csv");
+    const std::string out = tmp.file("out");
+    const std::string run = "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 "
+                            "--chunk-size 3000 --ncv-method no -p -o '" + out + "'";
+    fs::create_directories(fs::path(out) / "report.html");  // report.html cannot be written
+    const auto first = run_cli(tmp, run);
+    ASSERT_EQ(first.exit_code, 3) << first.out << first.err;
+    const std::string log = first.out + first.err;
+    EXPECT_NE(log.find("The HTML reports are not written"), std::string::npos);
+    EXPECT_NE(log.find("--resume"), std::string::npos) << log;
+    EXPECT_TRUE(fs::exists(fs::path(out) / "chunks"));
+    fs::remove_all(fs::path(out) / "report.html");
+    const auto resumed = run_cli(tmp, run + " --resume");
+    ASSERT_EQ(resumed.exit_code, 0) << resumed.out << resumed.err;
+    EXPECT_TRUE(fs::is_regular_file(fs::path(out) / "report.html"));
+    EXPECT_FALSE(fs::exists(fs::path(out) / "chunks"));
+}
+
 }  // namespace
