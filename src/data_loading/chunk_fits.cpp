@@ -496,9 +496,9 @@ void write_graph_image(std::ofstream& out, std::int64_t base, std::int64_t rows,
     if (!out) throw std::runtime_error("chunk fits: cannot write the graph image");
 }
 
-/// Read a cache's compact image into `arrays`, reusing the caller's buffers:
-/// the core flags, the record blocks, the words and the slots through the
-/// chunk's table. Nothing is decoded edge by edge: the records and the words
+/// Read a cache's compact image into `arrays` (null: the core flags only),
+/// reusing the caller's buffers: the core flags, the record blocks, the words
+/// and the slots through the chunk's table. Nothing is decoded edge by edge: the records and the words
 /// are copied and the slots are one table lookup each, so the result is what
 /// the writer had whatever the thread count.
 void read_graph_image(std::ifstream& in, const std::string& path, const EncodedGraphHeader& h,
@@ -522,6 +522,7 @@ void read_graph_image(std::ifstream& in, const std::string& path, const EncodedG
         for (std::size_t i = 0; i < rows; ++i)
             (*core)[i] = static_cast<std::uint8_t>((bitmap[i >> 3] >> (i & 7)) & 1u);
     }
+    if (arrays == nullptr) return;
     // The record blocks: their size says which of the two count layouts the
     // image uses (the reader needs the same record size the writer had).
     const std::int64_t blocks = (static_cast<std::int64_t>(rows) + 15) / 16;
@@ -1311,7 +1312,7 @@ struct NoiseFitCache {
 NoiseFitCacheHeader read_noise_fit_cache_into(const std::string& dir, int chunk_id,
                                               std::int64_t n_rows, double min_edge_length,
                                               bool has_prior, double prior_confidence,
-                                              NoiseLoadBuffers* out) {
+                                              bool with_graph, NoiseLoadBuffers* out) {
     const std::string path = chunk_noise_cache_path(dir, chunk_id);
     NoiseFitCacheHeader header;
     if (!read_noise_fit_cache_header(path, &header) || header.chunk_id != chunk_id ||
@@ -1349,7 +1350,7 @@ NoiseFitCacheHeader read_noise_fit_cache_into(const std::string& dir, int chunk_
     // The graph: the stored compact image, and the core flags out of its
     // bitmap. The per-row counts are this read's own buffers: they are not
     // held while the sweep runs, so the streamed working set is the image.
-    read_graph_image(in, path, header.graph, &out->core, &out->graph);
+    read_graph_image(in, path, header.graph, &out->core, with_graph ? &out->graph : nullptr);
     if (has_prior) {
         const std::int64_t bytes = (rows + 7) / 8;
         std::vector<std::uint8_t> bitmap(static_cast<std::size_t>(bytes), 0);
@@ -1375,7 +1376,7 @@ NoiseFitCache read_noise_fit_cache(const std::string& dir, int chunk_id, std::in
                                    double prior_confidence) {
     NoiseFitCache out;
     out.header = read_noise_fit_cache_into(dir, chunk_id, n_rows, min_edge_length, has_prior,
-                                           prior_confidence, &out.buffers);
+                                           prior_confidence, /*with_graph=*/true, &out.buffers);
     std::vector<std::uint8_t>().swap(out.buffers.distance_indices);
     return out;
 }
@@ -1397,7 +1398,7 @@ public:
 
     std::int64_t n_molecules() const override { return n_; }
 
-    void load(NoiseLoadBuffers* buffers) override {
+    void load(NoiseLoadBuffers* buffers, bool with_graph) override {
         if (resident_ != nullptr) {
             // The cache is the caller's and stays across the iterations: the
             // graph adopts the image's arrays and release() hands them back, so
@@ -1410,7 +1411,8 @@ public:
             cache_ = nullptr;
             buffers_ = buffers;
             header_ = read_noise_fit_cache_into(dir_, chunk_id_, n_, min_edge_length_,
-                                                has_prior_, prior_confidence_, buffers_);
+                                                has_prior_, prior_confidence_, with_graph,
+                                                buffers_);
         }
         const NoiseLoadBuffers& source = active();
         if (static_cast<std::int64_t>(source.distances.size()) < n_ ||
@@ -1420,7 +1422,7 @@ public:
         }
         all_core_ = header_.n_core == n_;
         NoiseLoadBuffers& writable = resident_ != nullptr ? cache_->buffers : *buffers_;
-        graph_ = writable.has_compact_graph()
+        graph_ = with_graph && writable.has_compact_graph()
             ? MoleculeGraph<Idx>::from_arrays(std::move(writable.graph))
             : MoleculeGraph<Idx>();
     }

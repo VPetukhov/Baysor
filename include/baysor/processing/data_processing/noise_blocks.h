@@ -74,11 +74,11 @@ public:
     virtual std::int64_t n_molecules() const = 0;
 
     /// Make the arrays below valid. Called once per E-step (and once for the
-    /// initialisation); throws std::runtime_error on read errors. `buffers` is
-    /// the fit's reusable load workspace (shared by every block and valid
-    /// until the next load); a streamed block fills it, a resident block
-    /// ignores it.
-    virtual void load(NoiseLoadBuffers* buffers) = 0;
+    /// initialisation, which needs no graph: `with_graph` false); throws
+    /// std::runtime_error on read errors. `buffers` is the fit's reusable load
+    /// workspace (shared by every block and valid until the next load); a
+    /// streamed block fills it, a resident block ignores it.
+    virtual void load(NoiseLoadBuffers* buffers, bool with_graph) = 0;
     /// Release what load() allocated. The fit holds no pointer afterwards.
     virtual void release() = 0;
     /// Bytes load() reads from disk (0 when the block's graph and distances
@@ -116,7 +116,7 @@ public:
     std::int64_t n_molecules() const override {
         return static_cast<std::int64_t>(distances_->size());
     }
-    void load(NoiseLoadBuffers*) override {}
+    void load(NoiseLoadBuffers*, bool) override {}
     void release() override {}
     bool resident() const override { return true; }
     const std::vector<double>& distances() const override { return *distances_; }

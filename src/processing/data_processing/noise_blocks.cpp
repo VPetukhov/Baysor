@@ -199,11 +199,11 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
     double n1 = 0.0;
     for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
         NoiseFitBlock<IdxT>& block = *blocks[bi];
-        block.load(&load_buffers);
+        // The initialisation needs the distances and the core flags only.
+        block.load(&load_buffers, /*with_graph=*/false);
         const std::int64_t n = block.n_molecules();
         const std::vector<double>& distances = block.distances();
-        if (static_cast<std::int64_t>(distances.size()) < n ||
-            block.graph().n_molecules() != n) {
+        if (static_cast<std::int64_t>(distances.size()) < n) {
             throw std::runtime_error("noise fit: a block's arrays disagree on the molecule count");
         }
         if (block.core() != nullptr && static_cast<std::int64_t>(block.core()->size()) < n) {
@@ -243,6 +243,9 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
     // ------------------------------------------------------------- the EM
     int n_iters = options.max_iters;
     std::int64_t total_read_bytes = 0;
+    // The core molecules' signal weight of the last E-step (the mixture
+    // weight of the result), or of the initialisation when no step ran.
+    double signal_count = n1;
     for (int iter = 0; iter < options.max_iters; ++iter) {
         const auto iter_t0 = std::chrono::steady_clock::now();
         double prefetch_wait = 0.0;
@@ -253,10 +256,12 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
         for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
             NoiseFitBlock<IdxT>& block = *blocks[bi];
             prefetch_wait += prefetcher.wait();
-            block.load(&load_buffers);
+            block.load(&load_buffers, /*with_graph=*/true);
             iter_read_bytes += block.load_bytes();
             const std::int64_t n = static_cast<std::int64_t>(block.n_molecules());
             const std::vector<double>& distances = block.distances();
+            if (block.graph().n_molecules() != n)
+                throw std::runtime_error("noise fit: a block's arrays disagree on the molecule count");
             NoisePosteriors* probs = &memory[bi];
             // Warm the next streamed block after this one's files are read
             // (see the same note in the MRF loop).
@@ -306,6 +311,7 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
         }
         total_read_bytes += iter_read_bytes;
         result.bytes_per_iteration = iter_read_bytes;
+        signal_count = next_n1;
 
         const auto [new_mu1, raw_sigma1] = mean_std_from_sums(w1, wx1, wxx1);
         const auto [new_mu2, raw_sigma2] = mean_std_from_sums(w2, wx2, wxx2);
@@ -358,13 +364,9 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
         std::swap(mu1, mu2);
         std::swap(sigma1, sigma2);
     }
-    double signal_count = 0.0;
-    for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
-        NoiseFitBlock<IdxT>& block = *blocks[bi];
-        block.load(&load_buffers);
-        signal_count += core_signal_sum(memory[bi], block.core(), block.n_molecules());
-        block.release();
-    }
+    // The one-block fit's class sizes are the historical parallel sum; its
+    // mixture weight is the sequential one over its single resident block.
+    if (historical_sums) signal_count = core_signal_sum(memory[0], nullptr, memory[0].size());
     result.params = NoiseParams{mu1, sigma1, mu2, sigma2, signal_count,
                                 static_cast<double>(n_core), q10, q90};
     return result;
