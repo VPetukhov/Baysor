@@ -723,40 +723,40 @@ ImageSegResult load_prior_from_image(
         // from a DAPI threshold).  Run 4-connected component labelling to
         // assign each nucleus a unique integer label.
         //
-        // Molecule-centric BFS: only the pixels actually containing molecules
-        // need explicit tracking; the BFS still floods the full nucleus area
-        // via the uint8 mask to merge molecules that share a nucleus.
+        // Molecule-centric BFS: the fill floods the full nucleus area through
+        // the uint8 mask, which merges molecules that share a nucleus, and only
+        // the pixels that hold a molecule are recorded (2 in the mask, then a
+        // (pixel, label) list): no map of vectors per pixel.
         // ---------------------------------------------------------------
         spdlog::info("Binary TIFF mask detected; running connected-component labelling...");
 
-        // Build pixel-index → molecule-list map (only for molecules inside the mask)
-        std::unordered_map<size_t, std::vector<std::int64_t>> pixel_to_mols;
+        // Mark the pixels of the molecules inside the mask.
         std::int64_t n_in_mask = 0;
         for (std::int64_t i = 0; i < n_mols; ++i) {
-            int c = mol_col(i), r = mol_row(i);
+            const int c = mol_col(i), r = mol_row(i);
             if (!in_bounds(r, c)) continue;
-            if (mask[static_cast<size_t>(r) * width + c] == 0) continue;
-            pixel_to_mols[static_cast<size_t>(r) * width + c].push_back(i);
+            const auto px = static_cast<size_t>(r) * width + c;
+            if (mask[px] == 0) continue;
+            mask[px] = 2;   // 2: this pixel holds at least one molecule
             ++n_in_mask;
         }
         spdlog::info("{}/{} molecules fall inside the binary mask", n_in_mask, n_mols);
 
-        // BFS flood-fill from each unlabelled molecule's pixel
+        // BFS flood-fill from each unvisited molecule's pixel
         // visited: separate uint8 array the same size as mask (1 byte/pixel)
         std::vector<uint8_t> visited(mask.size(), 0);
+        std::vector<std::pair<size_t, int>> labelled_pixels;   // (pixel, component label)
         int next_label = 1;
         // pixel_areas (foreground pixel count per CC label, 1-based) declared at function scope
 
         for (std::int64_t i = 0; i < n_mols; ++i) {
-            if (segment_per_molecule[i] != 0) continue;  // already labelled by a previous BFS
-
             int c0 = mol_col(i), r0 = mol_row(i);
             if (!in_bounds(r0, c0)) continue;
             size_t idx0 = static_cast<size_t>(r0) * width + c0;
             if (mask[idx0] == 0 || visited[idx0]) continue;
 
             // BFS
-            int cur_label = next_label++;
+            const int cur_label = next_label++;
             pixel_areas.push_back(0);  // slot for cur_label (1-based → index cur_label-1)
             std::queue<size_t> q;
             q.push(idx0);
@@ -765,17 +765,10 @@ ImageSegResult load_prior_from_image(
             while (!q.empty()) {
                 size_t px = q.front(); q.pop();
                 pixel_areas[cur_label - 1]++;  // count every foreground pixel in this CC
+                if (mask[px] == 2) labelled_pixels.emplace_back(px, cur_label);
 
                 int pr = static_cast<int>(px / width);
                 int pc = static_cast<int>(px % width);
-
-                // Label any molecules at this pixel
-                auto it = pixel_to_mols.find(px);
-                if (it != pixel_to_mols.end()) {
-                    for (std::int64_t mi : it->second) {
-                        segment_per_molecule[static_cast<std::size_t>(mi)] = cur_label;
-                    }
-                }
 
                 // 4-connected neighbours
                 const int dr[4] = {-1, 1,  0, 0};
@@ -789,6 +782,21 @@ ImageSegResult load_prior_from_image(
                         q.push(nidx);
                     }
                 }
+            }
+        }
+        // Every molecule gets the label of its pixel (the component numbering is
+        // the order the fill started in, as before).
+        std::sort(labelled_pixels.begin(), labelled_pixels.end());
+        for (std::int64_t i = 0; i < n_mols; ++i) {
+            const int c = mol_col(i), r = mol_row(i);
+            if (!in_bounds(r, c)) continue;
+            const auto px = static_cast<size_t>(r) * width + c;
+            if (mask[px] != 2) continue;
+            const auto it = std::lower_bound(
+                labelled_pixels.begin(), labelled_pixels.end(), px,
+                [](const std::pair<size_t, int>& l, size_t value) { return l.first < value; });
+            if (it != labelled_pixels.end() && it->first == px) {
+                segment_per_molecule[static_cast<std::size_t>(i)] = it->second;
             }
         }
 
