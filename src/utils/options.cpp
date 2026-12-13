@@ -486,7 +486,7 @@ const std::unordered_map<std::string, std::unordered_set<std::string>>& known_co
         {"components", {"detect", "gap", "mask"}},
         {"chunks", {"enabled", "memory_limit", "molecules", "target",
                     "scratch", "keep_scratch", "halo", "prior_cells",
-                    "shared_parameters", "run_monolith", "force_single"}},
+                    "run_monolith", "force_single"}},
     };
     return schema;
 }
@@ -754,8 +754,6 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
         opts.chunks.keep_scratch = toml_get_bool(sec, "keep_scratch", opts.chunks.keep_scratch);
         opts.chunks.halo = toml_get_double(sec, "halo", opts.chunks.halo);
         opts.chunks.prior_cells = toml_get_bool(sec, "prior_cells", opts.chunks.prior_cells);
-        opts.chunks.shared_parameters = toml_get_bool(
-            sec, "shared_parameters", opts.chunks.shared_parameters);
         opts.chunks.run_monolith = toml_get_bool(sec, "run_monolith", opts.chunks.run_monolith);
         opts.chunks.force_single = toml_get_bool(sec, "force_single", opts.chunks.force_single);
     }
@@ -903,7 +901,6 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
         // The default is true; omit it like the other default keys so that a
         // no-prior run's params dump stays byte-identical.
         if (!opts.chunks.prior_cells) f << "prior_cells = false\n";
-        f << "shared_parameters = " << (opts.chunks.shared_parameters ? "true" : "false") << "\n";
         f << "run_monolith = " << (opts.chunks.run_monolith ? "true" : "false") << "\n";
         f << "force_single = " << (opts.chunks.force_single ? "true" : "false") << "\n";
     }
@@ -921,7 +918,6 @@ bool chunk_options_are_default(const ChunkOptions& opts) {
            opts.molecules == def.molecules && opts.target == def.target &&
            opts.scratch == def.scratch && opts.keep_scratch == def.keep_scratch &&
            opts.halo == def.halo && opts.prior_cells == def.prior_cells &&
-           opts.shared_parameters == def.shared_parameters &&
            opts.run_monolith == def.run_monolith && opts.force_single == def.force_single;
 }
 

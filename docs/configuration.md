@@ -180,7 +180,6 @@ cross a seam and writes the piece's merged outputs.
 | `keep_scratch` | bool | `false` | Keep the store when it is no longer needed; `--keep-scratch`. |
 | `halo` | float | `-1` | Halo size; negative means `6 x scale`; `--chunk-halo`. |
 | `prior_cells` | bool | `true` | Snap every eligible prior cell whole into one chunk and prefer seams that cross few prior cells; `false` restores the geometric rule (`--no-chunk-prior-cells`). |
-| `shared_parameters` | bool | `true` | Chunks of one piece share their fitted parameters; `--chunks-independent-parameters` sets `false`. |
 | `run_monolith` | bool | `false` | Developer option: write the store and segment the whole dataset anyway; `--chunks-run-monolith`. |
 | `force_single` | bool | `false` | Developer option: plan one chunk per piece whatever `molecules` says, so the chunk machinery runs on a single block; `--chunks-force`. |
 

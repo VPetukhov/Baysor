@@ -98,8 +98,6 @@ std::string chunk_labels_path(const std::string& dir, int chunk_id);
 std::string chunk_component_centres_path(const std::string& dir, int component);
 /// `<store>/global-params-<component>.json` (the piece's parameters).
 std::string chunk_component_params_path(const std::string& dir, int component);
-/// `<store>/chunk-<id>.params.json` (a chunk's own parameters, independent mode).
-std::string chunk_params_path(const std::string& dir, int chunk_id);
 
 /// The chunk's unfiltered graph as phase 1 wrote it, in the chunk's processing
 /// order: the second (clustering) adjacency when phase 1 wrote one (the input
@@ -169,22 +167,20 @@ struct ChunkQuantiles {
 };
 
 /// Build the histograms of the phase-1 files and refine every quantile to full
-/// precision. With `all_rows_core` (the independent mode) every molecule and
-/// every edge of every chunk counts; otherwise only the core molecules'
-/// distances and the canonical edges (each piece edge once). `piece_factor`
-/// is the normalisation factor the quantiles are expressed in; the chunk
-/// values are multiplied by (chunk factor / piece factor), which is exactly
-/// 1.0 for a piece that fits one chunk.
+/// precision. Only the core molecules' distances and the canonical edges (each
+/// piece edge once) count. `piece_factor` is the normalisation factor the
+/// quantiles are expressed in; the chunk values are multiplied by (chunk
+/// factor / piece factor), which is exactly 1.0 for a piece that fits one
+/// chunk.
 ChunkQuantiles compute_chunk_quantiles(const std::string& dir,
                                        const std::vector<ChunkPhase1Info>& chunks,
-                                       double piece_factor, bool all_rows_core);
+                                       double piece_factor);
 
 /// Test-only: the refinement path's quantiles (the fallback of
 /// `compute_chunk_quantiles` when the fast path cannot certify a value), so a
 /// test can compare the two paths on the same phase-1 files.
 ChunkQuantiles compute_chunk_quantiles_refined_for_tests(
-    const std::string& dir, const std::vector<ChunkPhase1Info>& chunks, double piece_factor,
-    bool all_rows_core);
+    const std::string& dir, const std::vector<ChunkPhase1Info>& chunks, double piece_factor);
 
 /// Test-only: set the refinement collect cap (a refinement bin with at most
 /// this many values is collected directly instead of narrowed) and return
@@ -250,7 +246,6 @@ struct ChunkFitOptions {
     double scale = -1.0;               ///< the piece's scale (store / options)
     std::string scale_std;             ///< the run's scale_std spelling
     int n_cells_init = 0;              ///< --n-cells-init; 0 = infer per piece
-    bool shared = true;                ///< shared parameters over the piece
     /// The MRF cluster fit: today's method, cluster count and EM controls. A
     /// method other than MRF, or n_clusters <= 1, fits no profiles.
     ClusterMethod cluster_method = ClusterMethod::Mrf;
@@ -311,7 +306,6 @@ std::vector<PieceCentre> read_piece_centres(const std::string& path);
 
 struct ChunkComponentFit {
     int component = 0;
-    bool shared = true;
     bool probabilities_in_memory = true;
     /// The noise fit's graph and distances stayed resident across its
     /// iterations (otherwise one `.nzg` read per chunk per iteration).
@@ -325,8 +319,7 @@ struct ChunkComponentFit {
     std::int64_t noise_resident_bytes = 0;
     std::int64_t n_molecules = 0;  ///< core molecules of the piece
     int n_cells_init = 0;          ///< the piece's
-    /// The piece's parameters in the shared mode; empty in the independent
-    /// mode (every chunk has its own, see `chunks`).
+    /// The piece's parameters, shared by its chunks.
     GlobalParams params;
     ChunkQuantiles quantiles;
     std::vector<ChunkFitChunk> chunks;
@@ -410,9 +403,8 @@ Eigen::SparseMatrix<double> chunk_gene_pair_matrix_sparse(
 
 /// Phase 1, the far distances, the exact quantiles, the noise EM, the
 /// confidence, the initial cell centres, the MRF profile fit, the NCV colour
-/// fit and the parameters of one chunked component. Writes
-/// `global-params-<component>.json` (shared mode) or `chunk-<id>.params.json`
-/// per chunk (independent mode) into `dir`, and the final confidence of every
+/// fit and the parameters of one chunked component. Writes the piece's
+/// `global-params-<component>.json` into `dir` and the final confidence of every
 /// row to `chunk-<id>.conf`.
 ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
                                       const ChunkFitOptions& options);

@@ -171,9 +171,6 @@ struct ChunkOptions {
     /// Snap every eligible prior cell whole into one chunk (`--no-chunk-prior-cells`
     /// sets false). On by default; without a column prior nothing changes.
     bool prior_cells = true;
-    /// Chunks of one piece share their fitted parameters (recorded in the
-    /// store; the fits are a later task).
-    bool shared_parameters = true;
     /// Developer switch: write the store and continue the monolith run.
     bool run_monolith = false;
     /// Developer switch: one chunk per tissue piece, whatever the budget says

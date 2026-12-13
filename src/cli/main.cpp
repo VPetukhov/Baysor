@@ -619,7 +619,6 @@ static ChunkPreparation prepare_chunks(
     params.chunk_every_component = true;
     params.bin_um = 16.0;
     params.halo_um = opts.chunks.halo > 0 ? opts.chunks.halo : -1.0;
-    params.shared_parameters = opts.chunks.shared_parameters;
     params.prior_cells = opts.chunks.prior_cells;
     if (!opts.chunks.force_single) {
         const std::int64_t cap_cells = static_cast<std::int64_t>(
@@ -2639,7 +2638,6 @@ static int run_chunked_run(
         fit_opts.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
         fit_opts.min_molecules_per_gene = opts.molecules.min_molecules_per_gene;
         fit_opts.n_cells_init = opts.segmentation.n_cells_init;
-        fit_opts.shared = opts.chunks.shared_parameters;
         fit_opts.scale = opts.segmentation.scale;
         fit_opts.scale_std = opts.segmentation.scale_std;
         fit_opts.keep_probabilities = opts.chunks.keep_scratch;
@@ -2889,7 +2887,6 @@ static int run_chunked_run(
                 ? fits.front().params.scale_std : opts.segmentation.scale_std;
             ri.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
             ri.confidence_nn_id = opts.molecules.confidence_nn_id;
-            ri.shared_parameters = opts.chunks.shared_parameters;
             ri.memory_limit = opts.chunks.memory_limit;
             ri.sample_stride = report_sample_stride;
             ri.peak_rss_bytes = run_peak_rss_bytes();
@@ -3833,7 +3830,6 @@ int main(int argc, char* argv[]) {
     bool run_no_chunk_prior_cells = false;
     bool run_keep_scratch = false;
     bool run_chunks_run_monolith = false;
-    bool run_chunks_independent = false;
     bool run_chunks_force = false;
     std::string run_chunk_scratch;
     std::string run_memory_limit;
@@ -3903,8 +3899,6 @@ int main(int argc, char* argv[]) {
         "seams (the default keeps every eligible prior cell whole)");
     run->add_flag("--chunks-run-monolith", run_chunks_run_monolith,
         "Developer option: write the chunk store and then segment the whole dataset in one run");
-    run->add_flag("--chunks-independent-parameters", run_chunks_independent,
-        "Chunks of one tissue piece fit their parameters separately (default: they share them)");
     run->add_flag("--chunks-force", run_chunks_force,
         "Developer option: plan one chunk per tissue piece whatever --chunk-size says, so the "
         "chunk machinery runs on a single block (it must reproduce the monolith's parameters)");
@@ -4185,7 +4179,6 @@ int main(int argc, char* argv[]) {
             if (run_no_chunk_prior_cells) opts.chunks.prior_cells = false;
             if (run_keep_scratch) opts.chunks.keep_scratch = true;
             if (run_chunks_run_monolith) opts.chunks.run_monolith = true;
-            if (run_chunks_independent) opts.chunks.shared_parameters = false;
             if (run_chunks_force) opts.chunks.force_single = true;
             if (!run_chunk_scratch.empty()) opts.chunks.scratch = run_chunk_scratch;
             if (!run_memory_limit.empty()) {

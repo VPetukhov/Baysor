@@ -1072,27 +1072,27 @@ std::int64_t sub_bin(double logv, double lo, double hi) {
 
 /// Walk every value of the phase-1 files, one chunk at a time:
 ///  - `on_distance(log10(max(d, 1e-30)), d)` for the k-th neighbour distances
-///    of the core molecules (all molecules in the independent mode);
+///    of the core molecules;
 ///  - `on_edge(log10(max(v, 1e-30)), v)` for the length `v` of every canonical
-///    edge in the piece's normalised units (every edge in the independent
-///    mode); a chunk with `clustering_graph` reads them from its `.mgraph`.
+///    edge in the piece's normalised units; a chunk with `clustering_graph`
+///    reads them from its `.mgraph`.
 template <class DistSink, class EdgeSink>
 void walk_chunk_values(const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
-                       double piece_factor, bool all_rows_core,
+                       double piece_factor,
                        DistSink&& on_distance, EdgeSink&& on_edge) {
     std::vector<double> buffer;
     std::vector<std::uint8_t> flags;
     for (const auto& chunk : chunks) {
         NbrFile file(chunk_nbr_path(dir, chunk.chunk_id));
         const NbrHeader& h = file.header();
-        const double ratio = all_rows_core ? 1.0 : chunk.normalization_factor / piece_factor;
+        const double ratio = chunk.normalization_factor / piece_factor;
         if (h.n_rows > 0) {
-            if (!all_rows_core) file.read(h.core_offset, 0, h.n_rows, &flags);
+            file.read(h.core_offset, 0, h.n_rows, &flags);
             for (std::int64_t begin = 0; begin < h.n_rows; begin += kReadBlock) {
                 const std::int64_t count = std::min(kReadBlock, h.n_rows - begin);
                 file.read(h.distance_offset, begin, count, &buffer);
                 for (std::int64_t i = 0; i < count; ++i) {
-                    if (!all_rows_core && flags[static_cast<std::size_t>(begin + i)] == 0) continue;
+                    if (flags[static_cast<std::size_t>(begin + i)] == 0) continue;
                     const double d = buffer[static_cast<std::size_t>(i)];
                     on_distance(std::log10(std::max(d, 1e-30)), d);
                 }
@@ -1105,31 +1105,27 @@ void walk_chunk_values(const std::string& dir, const std::vector<ChunkPhase1Info
             MrfGraphFile graph(chunk_mrf_graph_path(dir, chunk.chunk_id), h.n_rows);
             std::vector<std::uint8_t> core;
             std::vector<std::int32_t> store_row, src, dst;
-            if (!all_rows_core) {
-                file.read(h.core_offset, 0, h.n_rows, &core);
-                file.read(h.row_offset, 0, h.n_rows, &store_row);
-            }
+            file.read(h.core_offset, 0, h.n_rows, &core);
+            file.read(h.row_offset, 0, h.n_rows, &store_row);
             for (std::int64_t begin = 0; begin < graph.n_edges(); begin += kReadBlock) {
                 const std::int64_t count = std::min(kReadBlock, graph.n_edges() - begin);
                 graph.read_lengths(begin, count, &buffer);
-                if (!all_rows_core) graph.read_endpoints(begin, count, &src, &dst);
+                graph.read_endpoints(begin, count, &src, &dst);
                 for (std::int64_t i = 0; i < count; ++i) {
-                    if (!all_rows_core) {
-                        const std::size_t lo = static_cast<std::size_t>(src[static_cast<std::size_t>(i)]);
-                        const std::size_t hi = static_cast<std::size_t>(dst[static_cast<std::size_t>(i)]);
-                        if (!core[store_row[lo] <= store_row[hi] ? lo : hi]) continue;
-                    }
+                    const std::size_t lo = static_cast<std::size_t>(src[static_cast<std::size_t>(i)]);
+                    const std::size_t hi = static_cast<std::size_t>(dst[static_cast<std::size_t>(i)]);
+                    if (!core[store_row[lo] <= store_row[hi] ? lo : hi]) continue;
                     const double v = buffer[static_cast<std::size_t>(i)] * ratio;
                     on_edge(std::log10(std::max(v, 1e-30)), v);
                 }
             }
         } else if (h.n_edges > 0) {
-            if (!all_rows_core) file.read(h.counted_offset, 0, h.n_edges, &flags);
+            file.read(h.counted_offset, 0, h.n_edges, &flags);
             for (std::int64_t begin = 0; begin < h.n_edges; begin += kReadBlock) {
                 const std::int64_t count = std::min(kReadBlock, h.n_edges - begin);
                 file.read(h.length_offset, begin, count, &buffer);
                 for (std::int64_t i = 0; i < count; ++i) {
-                    if (!all_rows_core && flags[static_cast<std::size_t>(begin + i)] == 0) continue;
+                    if (flags[static_cast<std::size_t>(begin + i)] == 0) continue;
                     const double v = buffer[static_cast<std::size_t>(i)] * ratio;
                     on_edge(std::log10(std::max(v, 1e-30)), v);
                 }
@@ -1146,7 +1142,6 @@ struct ValueStream {
     const std::string* dir = nullptr;
     const std::vector<ChunkPhase1Info>* chunks = nullptr;
     double piece_factor = 1.0;
-    bool all_rows_core = false;
     ValueKind kind = ValueKind::Distances;
     /// The median (LogDeviations) or the threshold (KeptLengths).
     double origin = 0.0;
@@ -1184,11 +1179,9 @@ void walk_stream(const ValueStream& stream, Sink&& sink) {
         }
     };
     if (stream.kind == ValueKind::Distances) {
-        walk_chunk_values(*stream.dir, *stream.chunks, stream.piece_factor,
-                          stream.all_rows_core, distance_sink, no_edge);
+        walk_chunk_values(*stream.dir, *stream.chunks, stream.piece_factor, distance_sink, no_edge);
     } else {
-        walk_chunk_values(*stream.dir, *stream.chunks, stream.piece_factor,
-                          stream.all_rows_core, no_distance, edge_sink);
+        walk_chunk_values(*stream.dir, *stream.chunks, stream.piece_factor, no_distance, edge_sink);
     }
 }
 
@@ -1329,7 +1322,7 @@ bool any_pending(const std::vector<RankRequest>& requests) {
 /// Resolve the requests of two streams that are both the plain value streams
 /// (distances, log lengths) with shared passes.
 void resolve_pair(const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
-                  double piece_factor, bool all_rows_core,
+                  double piece_factor,
                   std::vector<RankRequest>* distance_requests,
                   std::vector<RankRequest>* edge_requests, int* passes) {
     for (int round = 0; round < 128; ++round) {
@@ -1345,11 +1338,11 @@ void resolve_pair(const std::string& dir, const std::vector<ChunkPhase1Info>& ch
         auto no_distance = [](double, double) {};
         auto no_edge = [](double, double) {};
         if (want_distance && want_edge) {
-            walk_chunk_values(dir, chunks, piece_factor, all_rows_core, dist_sink, edge_sink);
+            walk_chunk_values(dir, chunks, piece_factor, dist_sink, edge_sink);
         } else if (want_distance) {
-            walk_chunk_values(dir, chunks, piece_factor, all_rows_core, dist_sink, no_edge);
+            walk_chunk_values(dir, chunks, piece_factor, dist_sink, no_edge);
         } else {
-            walk_chunk_values(dir, chunks, piece_factor, all_rows_core, no_distance, edge_sink);
+            walk_chunk_values(dir, chunks, piece_factor, no_distance, edge_sink);
         }
         ++*passes;
         for (auto* list : {distance_requests, edge_requests}) {
@@ -2114,18 +2107,16 @@ NoiseFitCache read_noise_fit_cache(const std::string& dir, int chunk_id, std::in
 template <class IdxT>
 class ChunkNoiseBlock : public NoiseFitBlock<IdxT> {
 public:
-    /// `every_row_core` makes the fit treat the chunk's rows as a run of their
-    /// own (the independent mode: the halo rows are the run's molecules).
     /// `resident` keeps the chunk's cache alive across the fit's iterations
     /// (the caller owns it); otherwise load() reads it into the fit's shared
     /// load buffers.
     ChunkNoiseBlock(std::string dir, int chunk_id, std::int64_t n, double min_edge_length,
                     bool has_prior, double prior_confidence, std::string probs_path,
-                    bool every_row_core, NoiseFitCache* resident)
+                    NoiseFitCache* resident)
         : dir_(std::move(dir)), chunk_id_(chunk_id), n_(n),
           min_edge_length_(min_edge_length), has_prior_(has_prior),
           prior_confidence_(prior_confidence), probs_path_(std::move(probs_path)),
-          every_row_core_(every_row_core), resident_(resident) {}
+          resident_(resident) {}
 
     std::int64_t n_molecules() const override { return n_; }
 
@@ -2150,7 +2141,7 @@ public:
             throw std::runtime_error("chunk fits: the noise graph cache of chunk " +
                                      std::to_string(chunk_id_) + " has the wrong size");
         }
-        all_core_ = every_row_core_ || header_.n_core == n_;
+        all_core_ = header_.n_core == n_;
         NoiseLoadBuffers& writable = resident_ != nullptr ? cache_->buffers : *buffers_;
         graph_ = writable.has_compact_graph()
             ? MoleculeGraph<IdxT>::deserialize(std::move(writable.graph))
@@ -2201,7 +2192,6 @@ private:
     bool has_prior_ = false;
     double prior_confidence_ = 0.0;
     std::string probs_path_;
-    bool every_row_core_ = false;
     NoiseFitCache* resident_ = nullptr;
 
     NoiseFitCache* cache_ = nullptr;           // the resident cache, or null
@@ -3273,8 +3263,7 @@ struct MrfEpochStats {
 template <class IdxT>
 MrfEpochStats<IdxT> mrf_e_step(const MrfInput& input, const MrfChunkGraph<IdxT>& chunk,
                                const Eigen::MatrixXd& exprs, int n_clusters,
-                               double mrf_weight, double tolerance,
-                               bool all_rows_core, float* probs,
+                               double mrf_weight, double tolerance, float* probs,
                                std::vector<std::uint16_t>* nbr_recs_buffer) {
     const std::int64_t n_mols = input.n_rows;
     MrfEpochStats<IdxT> stats;
@@ -3395,12 +3384,10 @@ MrfEpochStats<IdxT> mrf_e_step(const MrfInput& input, const MrfChunkGraph<IdxT>&
                 probs[static_cast<std::size_t>(i) * n_clusters + k] = static_cast<float>(new_p);
             }
             if (mol_max > chunk_max) chunk_max = mol_max;
-            if (mol_max > 1e-7 && (all_rows_core || chunk.core[static_cast<std::size_t>(i)]))
-                ++chunk_n_changed_core;
+            if (mol_max > 1e-7 && chunk.core[static_cast<std::size_t>(i)]) ++chunk_n_changed_core;
             if (mol_max >= tolerance) {
                 ++chunk_n_above;
-                if (all_rows_core || chunk.core[static_cast<std::size_t>(i)])
-                    ++chunk_n_above_core;
+                if (chunk.core[static_cast<std::size_t>(i)]) ++chunk_n_above_core;
             }
         }
         const size_t chunk = static_cast<size_t>(begin / mol_chunk);
@@ -3520,16 +3507,13 @@ struct ProfileFitResult {
     bool stopped_at_max_iters = false;
 };
 
-/// The synchronous EM over `chunks`. `quantiles` are the piece's when the
-/// chunks share parameters, the chunk's own in the independent mode, where
-/// `all_rows_core` also makes the halo rows part of the fit.
+/// The synchronous EM over `chunks`, with the piece's `quantiles`.
 template <class IdxT>
 ProfileFitResult fit_profile_chunks(const std::string& dir,
                                     const std::vector<ChunkPhase1Info>& chunks,
                                     const ChunkQuantiles& quantiles,
                                     const std::vector<std::string>& gene_names,
-                                    const ChunkFitOptions& options,
-                                    bool all_rows_core) {
+                                    const ChunkFitOptions& options) {
     ProfileFitResult result;
     const int n_clusters = options.n_clusters;
     const int n_genes = static_cast<int>(gene_names.size());
@@ -3540,13 +3524,13 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
     // A piece that is one chunk sees the graph stage's second (post-jitter)
     // adjacency; a piece cut into several chunks uses the confidence graph of
     // `.nbr`, which is the graph the shared thresholds were measured on.
-    const bool second_graph = all_rows_core || chunks.size() == 1;
+    const bool second_graph = chunks.size() == 1;
 
     std::int64_t total_rows = 0;
     std::int64_t n_core = 0;
     for (const auto& info : chunks) {
         total_rows += info.rows;
-        n_core += all_rows_core ? info.rows : info.core_rows;
+        n_core += info.core_rows;
         ensure_mrf_input(dir, info.chunk_id, info.rows);
     }
 
@@ -3682,7 +3666,7 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         temp_graph = read_mrf_fit_graph<IdxT>(dir, info, quantiles, second_graph);
         const MrfInput* input = &temp_input;
         const MrfChunkGraph<IdxT>* chunk = &temp_graph;
-        const std::vector<std::uint8_t>* core = all_rows_core ? nullptr : &chunk->core;
+        const std::vector<std::uint8_t>* core = &chunk->core;
         // The gene frequencies of the rows the fit sees: the hash start below
         // must be the monolith's, which counts its molecules' genes.
         for (std::int64_t i = 0; i < info.rows; ++i) {
@@ -3829,12 +3813,12 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
             prefetch_next(c);
             const MrfEpochStats<IdxT> stats = mrf_e_step<IdxT>(
                 *input, *chunk, exprs, n_clusters, options.cluster_mrf_weight,
-                options.cluster_tolerance, all_rows_core, probs, &e_step_records);
+                options.cluster_tolerance, probs, &e_step_records);
             total.max_diff = std::max(total.max_diff, stats.max_diff);
             total.changed += stats.changed;
             total.above_tol += stats.above_tol;
             total.above_tol_core += stats.above_tol_core;
-            const std::vector<std::uint8_t>* core = all_rows_core ? nullptr : &chunk->core;
+            const std::vector<std::uint8_t>* core = &chunk->core;
             accumulate_profile_sums(*input, core, probs, n_clusters, &sums);
             if (!residency.probabilities_resident[c]) {
                 const std::string path = chunk_mrf_probabilities_path(dir, info.chunk_id);
@@ -4000,22 +3984,6 @@ int round_share(std::int64_t part, std::int64_t whole, int total) {
     return std::max(1, static_cast<int>(std::llround(scaled)));
 }
 
-/// The prior counts of one chunk over all its rows: what a run on the chunk's
-/// core + halo would count (the independent mode).
-std::vector<std::int64_t> chunk_prior_counts_all(const std::string& dir, int chunk_id) {
-    NbrFile file(chunk_nbr_path(dir, chunk_id));
-    const NbrHeader& h = file.header();
-    std::vector<std::int32_t> prior;
-    file.read(h.prior_offset, 0, h.n_rows, &prior);
-    int max_label = 0;
-    for (int label : prior) max_label = std::max(max_label, label);
-    std::vector<std::int64_t> counts(static_cast<std::size_t>(max_label) + 1, 0);
-    for (int label : prior) {
-        if (label >= 0) ++counts[static_cast<std::size_t>(label)];
-    }
-    return counts;
-}
-
 /// The chunk's `ChunkFitChunk` entry with the piece's shared model.
 ChunkFitChunk shared_chunk_entry(const ChunkPhase1Info& info, int n_cells_init,
                                  const NoiseParams& noise) {
@@ -4081,7 +4049,7 @@ BlockNoiseFitResult fit_shared_blocks(const std::string& dir,
             probs_path = chunk_probabilities_path(dir, info.chunk_id);
         storage.push_back(std::make_unique<ChunkNoiseBlock<IdxT>>(
             dir, info.chunk_id, info.rows, quantiles.noise_min_edge_length * ratio,
-            has_prior, prior_confidence, std::move(probs_path), /*every_row_core=*/false,
+            has_prior, prior_confidence, std::move(probs_path),
             resident[i].get()));
         blocks.push_back(storage.back().get());
     }
@@ -4098,42 +4066,7 @@ BlockNoiseFitResult fit_shared_blocks(const std::string& dir,
     return result;
 }
 
-/// One chunk fitted on its own rows (the independent mode).
-template <class IdxT>
-BlockNoiseFitResult fit_independent_block(const std::string& dir, const ChunkPhase1Info& info,
-                                         const ChunkQuantiles& quantiles,
-                                         const ChunkEmLoopResidency& residency,
-                                         const ChunkFitOptions& options,
-                                         double prior_confidence, bool has_prior,
-                                         ChunkFitChunk* chunk) {
-    const bool resident = !residency.chunk_resident.empty() && residency.chunk_resident.front();
-    const bool probs_in_memory =
-        !residency.probabilities_resident.empty() && residency.probabilities_resident.front();
-    std::string probs_path;
-    if (!probs_in_memory) probs_path = chunk_probabilities_path(dir, info.chunk_id);
-    std::unique_ptr<NoiseFitCache> cache;
-    if (resident) {
-        cache = std::make_unique<NoiseFitCache>(read_noise_fit_cache(
-            dir, info.chunk_id, info.rows, quantiles.noise_min_edge_length, has_prior,
-            prior_confidence));
-    }
-    ChunkNoiseBlock<IdxT> block(dir, info.chunk_id, info.rows, quantiles.noise_min_edge_length,
-                                has_prior, prior_confidence, std::move(probs_path),
-                                /*every_row_core=*/true, cache.get());
-    std::vector<NoiseFitBlock<IdxT>*> blocks{&block};
-    BlockNoiseFitOptions fit_options;
-    fit_options.max_iters = options.max_iters;
-    fit_options.tolerance = options.tolerance;
-    fit_options.verbose = options.verbose;
-    fit_options.log = options.log;
-    fit_options.q10 = quantiles.q10;
-    fit_options.q90 = quantiles.q90;
-    BlockNoiseFitResult result = fit_noise_probabilities_blocks<IdxT>(blocks, fit_options);
-    chunk->iterations = result.n_iters;
-    return result;
-}
-
-/// `global-params-<component>.json` (or `chunk-<id>.params.json`).
+/// `global-params-<component>.json`.
 void write_piece_params(const std::string& path, const GlobalParams& params) {
     write_global_params(path, params);
 }
@@ -4761,9 +4694,6 @@ std::vector<PieceCentre> read_piece_centres(const std::string& path) {
     return out;
 }
 
-std::string chunk_params_path(const std::string& dir, int chunk_id) {
-    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".params.json")).string();
-}
 
 ChunkEdgeFile load_chunk_edge_file(const std::string& dir, int chunk_id) {
     NbrFile nbr(chunk_nbr_path(dir, chunk_id));
@@ -4877,7 +4807,7 @@ double piece_normalization_factor(const std::vector<ChunkPhase1Info>& chunks) {
 
 ChunkQuantiles compute_chunk_quantiles_refined(const std::string& dir,
                                                const std::vector<ChunkPhase1Info>& chunks,
-                                               double piece_factor, bool all_rows_core) {
+                                               double piece_factor) {
     const auto t0 = clock_type::now();
     ChunkQuantiles out;
     out.normalization_factor = piece_factor;
@@ -4887,7 +4817,6 @@ ChunkQuantiles compute_chunk_quantiles_refined(const std::string& dir,
     distances.dir = &dir;
     distances.chunks = &chunks;
     distances.piece_factor = piece_factor;
-    distances.all_rows_core = all_rows_core;
     distances.kind = ValueKind::Distances;
     const ValueStream lengths = distances.with_kind(ValueKind::LogLengths);
 
@@ -4896,7 +4825,7 @@ ChunkQuantiles compute_chunk_quantiles_refined(const std::string& dir,
     std::vector<std::uint64_t> distance_counts(kHistogramBins, 0);
     std::vector<std::uint64_t> length_counts(kHistogramBins, 0);
     std::int64_t n_distances = 0, n_edges = 0;
-    walk_chunk_values(dir, chunks, piece_factor, all_rows_core,
+    walk_chunk_values(dir, chunks, piece_factor,
         [&](double logv, double) {
             ++distance_counts[static_cast<std::size_t>(histogram_bin(logv))];
             ++n_distances;
@@ -4923,7 +4852,7 @@ ChunkQuantiles compute_chunk_quantiles_refined(const std::string& dir,
         make_quantile(length_counts, n_edges, 0.3, false, &length_requests);
     const QuantileRequest log_median =
         make_quantile(length_counts, n_edges, 0.5, true, &length_requests);
-    resolve_pair(dir, chunks, piece_factor, all_rows_core, &distance_requests,
+    resolve_pair(dir, chunks, piece_factor, &distance_requests,
                  &length_requests, &passes);
     out.q10 = interpolate_quantile(distance_requests, q10);
     out.q90 = interpolate_quantile(distance_requests, q90);
@@ -5845,7 +5774,7 @@ std::int64_t possibly_below(const StreamBins& bins, double t) {
 
 bool compute_chunk_quantiles_fast(const std::string& dir,
                                   const std::vector<ChunkPhase1Info>& chunks,
-                                  double piece_factor, bool all_rows_core, ChunkQuantiles* out) {
+                                  double piece_factor, ChunkQuantiles* out) {
     const auto t0 = clock_type::now();
     int passes = 0;
     out->normalization_factor = piece_factor;
@@ -5854,14 +5783,13 @@ bool compute_chunk_quantiles_fast(const std::string& dir,
     distances.dir = &dir;
     distances.chunks = &chunks;
     distances.piece_factor = piece_factor;
-    distances.all_rows_core = all_rows_core;
     distances.kind = ValueKind::Distances;
 
     // ---------------------------------------------------------------- pass 1
     std::vector<std::uint64_t> distance_counts(kHistogramBins, 0);
     std::vector<std::uint64_t> length_counts(kHistogramBins, 0);
     std::int64_t n_distances = 0, n_edges = 0;
-    walk_chunk_values(dir, chunks, piece_factor, all_rows_core,
+    walk_chunk_values(dir, chunks, piece_factor,
         [&](double logv, double) {
             ++distance_counts[static_cast<std::size_t>(histogram_bin(logv))];
             ++n_distances;
@@ -6066,7 +5994,7 @@ bool compute_chunk_quantiles_fast(const std::string& dir,
         plan();
         if (distance_bins.failed() || length_bins.failed()) return false;
         if (!distance_bins.pending() && !length_bins.pending()) break;
-        walk_chunk_values(dir, chunks, piece_factor, all_rows_core,
+        walk_chunk_values(dir, chunks, piece_factor,
             [&](double logv, double v) { distance_bins.offer(logv, v); },
             [&](double logv, double v) { length_bins.offer(logv, v); });
         ++passes;
@@ -6091,25 +6019,24 @@ bool compute_chunk_quantiles_fast(const std::string& dir,
 }
 
 ChunkQuantiles compute_chunk_quantiles_refined_for_tests(
-    const std::string& dir, const std::vector<ChunkPhase1Info>& chunks, double piece_factor,
-    bool all_rows_core) {
-    return compute_chunk_quantiles_refined(dir, chunks, piece_factor, all_rows_core);
+    const std::string& dir, const std::vector<ChunkPhase1Info>& chunks, double piece_factor) {
+    return compute_chunk_quantiles_refined(dir, chunks, piece_factor);
 }
 
 /// The quantiles of a piece: the fast path (three passes) when it can certify
 /// every value, the refinement path otherwise.
 ChunkQuantiles compute_chunk_quantiles_of_edges(const std::string& dir,
                                                 const std::vector<ChunkPhase1Info>& chunks,
-                                                double piece_factor, bool all_rows_core) {
+                                                double piece_factor) {
     ChunkQuantiles out;
-    if (compute_chunk_quantiles_fast(dir, chunks, piece_factor, all_rows_core, &out)) return out;
-    return compute_chunk_quantiles_refined(dir, chunks, piece_factor, all_rows_core);
+    if (compute_chunk_quantiles_fast(dir, chunks, piece_factor, &out)) return out;
+    return compute_chunk_quantiles_refined(dir, chunks, piece_factor);
 }
 
 ChunkQuantiles compute_chunk_quantiles(const std::string& dir,
                                        const std::vector<ChunkPhase1Info>& chunks,
-                                       double piece_factor, bool all_rows_core) {
-    ChunkQuantiles out = compute_chunk_quantiles_of_edges(dir, chunks, piece_factor, all_rows_core);
+                                       double piece_factor) {
+    ChunkQuantiles out = compute_chunk_quantiles_of_edges(dir, chunks, piece_factor);
     out.clustering_long_edge_threshold_log = out.long_edge_threshold_log;
     out.clustering_min_edge_length = out.min_edge_length;
     // A chunk with duplicate points segments on its second adjacency; the
@@ -6122,8 +6049,7 @@ ChunkQuantiles compute_chunk_quantiles(const std::string& dir,
         any = any || info.clustering_graph;
     }
     if (any) {
-        const ChunkQuantiles g = compute_chunk_quantiles_of_edges(dir, second, piece_factor,
-                                                                  all_rows_core);
+        const ChunkQuantiles g = compute_chunk_quantiles_of_edges(dir, second, piece_factor);
         out.clustering_long_edge_threshold_log = g.long_edge_threshold_log;
         out.clustering_min_edge_length = g.min_edge_length;
         out.n_kept_edges = g.n_kept_edges;
@@ -6138,7 +6064,6 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
     ChunkStore store(dir);
     ChunkComponentFit out;
     out.component = component;
-    out.shared = options.shared;
     const PieceInputs inputs = piece_inputs(store, component);
     const std::vector<int> ids = component_chunks(store, component);
 
@@ -6167,8 +6092,8 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
     }
 
     // The exact distances of the isolated core molecules whose neighbourhood
-    // reaches beyond their chunk's halo (several chunks, shared fit).
-    if (options.shared && phase1.size() > 1) {
+    // reaches beyond their chunk's halo (several chunks).
+    if (phase1.size() > 1) {
         const auto tf = clock_type::now();
         std::int64_t largest = 0;
         for (const auto& info : phase1) largest = std::max(largest, info.rows);
@@ -6203,413 +6128,237 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
     for (const auto& info : phase1) largest_rows = std::max(largest_rows, info.rows);
     std::optional<MemoryStage> stage;
 
-    if (options.shared) {
-        // -------------------------------------------------- the piece's fits
-        const double piece_factor = piece_normalization_factor(phase1);
-        const auto t2 = clock_type::now();
-        stage.emplace("quantiles", component, 0, largest_rows);
-        out.quantiles = compute_chunk_quantiles(dir, phase1, piece_factor,
-                                                /*all_rows_core=*/false);
-        stage.reset();
-        out.quantiles_seconds = seconds_since(t2);
-        if (opts.log) log_quantiles(out.quantiles);
+    // -------------------------------------------------- the piece's fits
+    const double piece_factor = piece_normalization_factor(phase1);
+    const auto t2 = clock_type::now();
+    stage.emplace("quantiles", component, 0, largest_rows);
+    out.quantiles = compute_chunk_quantiles(dir, phase1, piece_factor);
+    stage.reset();
+    out.quantiles_seconds = seconds_since(t2);
+    if (opts.log) log_quantiles(out.quantiles);
 
-        std::vector<std::int64_t> sizes;
-        sizes.reserve(phase1.size());
-        for (const auto& info : phase1) sizes.push_back(info.rows);
-        const std::int64_t probs_bytes = noise_probability_bytes(sizes);
-        // The graphs and distances, cached once next to the phase-1 files.
-        bool cache_written = false;
-        for (const auto& info : phase1) {
-            const double ratio = piece_factor / info.normalization_factor;
-            cache_written |= ensure_noise_fit_cache(
-                dir, info, out.quantiles.noise_min_edge_length * ratio, inputs.has_prior,
-                opts.prior_confidence);
+    std::vector<std::int64_t> sizes;
+    sizes.reserve(phase1.size());
+    for (const auto& info : phase1) sizes.push_back(info.rows);
+    const std::int64_t probs_bytes = noise_probability_bytes(sizes);
+    // The graphs and distances, cached once next to the phase-1 files.
+    bool cache_written = false;
+    for (const auto& info : phase1) {
+        const double ratio = piece_factor / info.normalization_factor;
+        cache_written |= ensure_noise_fit_cache(
+            dir, info, out.quantiles.noise_min_edge_length * ratio, inputs.has_prior,
+            opts.prior_confidence);
+    }
+    std::vector<std::int64_t> chunk_cache_bytes;
+    std::vector<std::int64_t> chunk_cache_stream;
+    chunk_cache_bytes.reserve(phase1.size());
+    chunk_cache_stream.reserve(phase1.size());
+    std::int64_t cache_bytes = 0;
+    for (const auto& info : phase1) {
+        NoiseFitCacheHeader header;
+        if (!read_noise_fit_cache_header(chunk_noise_cache_path(dir, info.chunk_id), &header))
+            throw std::runtime_error("chunk fits: cannot read the noise graph cache of chunk " +
+                                     std::to_string(info.chunk_id));
+        chunk_cache_bytes.push_back(
+            noise_fit_cache_resident_bytes(header, inputs.has_prior));
+        chunk_cache_stream.push_back(header.file_bytes);
+        cache_bytes += header.file_bytes;
+    }
+    // The fill rule of chunks.h: the posteriors first, then whole chunks'
+    // caches, within what the limit leaves after one streamed chunk.
+    std::vector<std::int64_t> noise_probability_chunk_bytes;
+    noise_probability_chunk_bytes.reserve(sizes.size());
+    for (std::int64_t rows : sizes)
+        noise_probability_chunk_bytes.push_back(rows * static_cast<std::int64_t>(sizeof(std::uint16_t)));
+    const ChunkEmLoopResidency residency = em_residency(
+        "EM streamed chunk (noise)", opts.memory_limit_bytes, largest_rows,
+        noise_probability_chunk_bytes, chunk_cache_bytes, chunk_cache_stream,
+        opts.probabilities_in_memory, opts.noise_graphs_in_memory, opts.memory_reserve_bytes);
+    const bool in_memory = residency.probabilities_in_memory;
+    const bool graphs_in_memory = residency.resident_chunks == static_cast<int>(phase1.size());
+    out.probabilities_in_memory = in_memory;
+    out.noise_graphs_in_memory = graphs_in_memory;
+    out.noise_em_budget_bytes = residency.budget_bytes;
+    out.noise_resident_chunks = residency.resident_chunks;
+    out.noise_resident_probability_chunks = residency.resident_probability_chunks;
+    out.noise_resident_bytes = residency.resident_bytes;
+    if (opts.log) {
+        spdlog::info("Noise fit of piece {}: {} chunk(s), {} of graph and distances{} ({}), "
+                     "{} of probabilities, kept {}.",
+                     component, static_cast<int>(phase1.size()),
+                     format_bytes(static_cast<double>(cache_bytes)),
+                     cache_written ? " written once" : " reused",
+                     graphs_in_memory ? "in memory" : "in files",
+                     format_bytes(static_cast<double>(probs_bytes)),
+                     in_memory ? "in memory" : "in files");
+        if (residency.planned) {
+            spdlog::info("Noise fit: posteriors in memory for {} of {} chunk(s) ({}), caches "
+                         "resident for {} of {} ({}); {} read per iteration; budget {} "
+                         "(limit - 0.5 GiB - one streamed chunk {}).",
+                         residency.resident_probability_chunks,
+                         static_cast<int>(phase1.size()),
+                         format_bytes(static_cast<double>(residency.resident_probability_bytes)),
+                         residency.resident_chunks, static_cast<int>(phase1.size()),
+                         format_bytes(static_cast<double>(residency.resident_bytes -
+                             residency.resident_probability_bytes)),
+                         format_bytes(static_cast<double>(residency.streamed_read_bytes)),
+                         format_bytes(static_cast<double>(residency.budget_bytes)),
+                         format_bytes(static_cast<double>(residency.streamed_bytes)));
         }
-        std::vector<std::int64_t> chunk_cache_bytes;
-        std::vector<std::int64_t> chunk_cache_stream;
-        chunk_cache_bytes.reserve(phase1.size());
-        chunk_cache_stream.reserve(phase1.size());
-        std::int64_t cache_bytes = 0;
-        for (const auto& info : phase1) {
-            NoiseFitCacheHeader header;
-            if (!read_noise_fit_cache_header(chunk_noise_cache_path(dir, info.chunk_id), &header))
-                throw std::runtime_error("chunk fits: cannot read the noise graph cache of chunk " +
-                                         std::to_string(info.chunk_id));
-            chunk_cache_bytes.push_back(
-                noise_fit_cache_resident_bytes(header, inputs.has_prior));
-            chunk_cache_stream.push_back(header.file_bytes);
-            cache_bytes += header.file_bytes;
-        }
-        // The fill rule of chunks.h: the posteriors first, then whole chunks'
-        // caches, within what the limit leaves after one streamed chunk.
-        std::vector<std::int64_t> noise_probability_chunk_bytes;
-        noise_probability_chunk_bytes.reserve(sizes.size());
-        for (std::int64_t rows : sizes)
-            noise_probability_chunk_bytes.push_back(rows * static_cast<std::int64_t>(sizeof(std::uint16_t)));
-        const ChunkEmLoopResidency residency = em_residency(
-            "EM streamed chunk (noise)", opts.memory_limit_bytes, largest_rows,
-            noise_probability_chunk_bytes, chunk_cache_bytes, chunk_cache_stream,
-            opts.probabilities_in_memory, opts.noise_graphs_in_memory, opts.memory_reserve_bytes);
-        const bool in_memory = residency.probabilities_in_memory;
-        const bool graphs_in_memory = residency.resident_chunks == static_cast<int>(phase1.size());
-        out.probabilities_in_memory = in_memory;
-        out.noise_graphs_in_memory = graphs_in_memory;
-        out.noise_em_budget_bytes = residency.budget_bytes;
-        out.noise_resident_chunks = residency.resident_chunks;
-        out.noise_resident_probability_chunks = residency.resident_probability_chunks;
-        out.noise_resident_bytes = residency.resident_bytes;
-        if (opts.log) {
-            spdlog::info("Noise fit of piece {}: {} chunk(s), {} of graph and distances{} ({}), "
-                         "{} of probabilities, kept {}.",
-                         component, static_cast<int>(phase1.size()),
-                         format_bytes(static_cast<double>(cache_bytes)),
-                         cache_written ? " written once" : " reused",
-                         graphs_in_memory ? "in memory" : "in files",
-                         format_bytes(static_cast<double>(probs_bytes)),
-                         in_memory ? "in memory" : "in files");
-            if (residency.planned) {
-                spdlog::info("Noise fit: posteriors in memory for {} of {} chunk(s) ({}), caches "
-                             "resident for {} of {} ({}); {} read per iteration; budget {} "
-                             "(limit - 0.5 GiB - one streamed chunk {}).",
-                             residency.resident_probability_chunks,
-                             static_cast<int>(phase1.size()),
-                             format_bytes(static_cast<double>(residency.resident_probability_bytes)),
-                             residency.resident_chunks, static_cast<int>(phase1.size()),
-                             format_bytes(static_cast<double>(residency.resident_bytes -
-                                 residency.resident_probability_bytes)),
-                             format_bytes(static_cast<double>(residency.streamed_read_bytes)),
-                             format_bytes(static_cast<double>(residency.budget_bytes)),
-                             format_bytes(static_cast<double>(residency.streamed_bytes)));
-            }
-        }
+    }
 
-        std::vector<ChunkFitChunk> chunks =
-            shared_chunks(phase1, n_core, piece_cells, NoiseParams{});
-        const auto t3 = clock_type::now();
-        stage.emplace(in_memory ? "noise fit (probabilities in memory)" : "noise fit",
-                      component, 0, largest_rows);
-        BlockNoiseFitResult fit;
-        if (use_wide_molecule_ids(phase1.front().rows)) {
-            fit = fit_shared_blocks<WideMoleculeIndex>(dir, phase1, out.quantiles, piece_factor,
-                                                       residency, opts, opts.prior_confidence,
-                                                       inputs.has_prior, &chunks);
-        } else {
-            fit = fit_shared_blocks<NarrowMoleculeIndex>(dir, phase1, out.quantiles, piece_factor,
-                                                         residency, opts, opts.prior_confidence,
-                                                         inputs.has_prior, &chunks);
-        }
-        out.noise_bytes_per_iteration = fit.bytes_per_iteration;
-        out.noise_bytes_read = fit.bytes_read;
-        out.noise_bytes_written = fit.bytes_written;
-        out.fit_seconds = seconds_since(t3);
-        stage.reset();
-        out.params = piece_global_params(inputs, opts, n_core, piece_cells, fit.params,
-                                        out.quantiles);
-        out.chunks = std::move(chunks);
-        for (auto& chunk : out.chunks) chunk.noise = fit.params;
-        const auto tc = clock_type::now();
-        stage.emplace("confidence", component, 0, largest_rows);
-        for (const auto& chunk : out.chunks) {
-            write_chunk_confidence(dir, chunk.chunk_id, chunk.noise, inputs.has_prior,
-                                   opts.prior_confidence);
-            if (opts.cluster_method == ClusterMethod::Mrf && opts.n_clusters > 1) {
-                write_mrf_input(dir, chunk.chunk_id);
-            }
-            if (!opts.keep_probabilities) {
-                remove_if_exists(chunk_probabilities_path(dir, chunk.chunk_id));
-            }
-        }
-        out.fit_seconds += seconds_since(tc);
-        stage.reset();
-        // Several chunks start from the monolith's initial cells: the piece's
-        // selection, each chunk the centres among its rows. One chunk selects
-        // them itself, exactly as the monolith does.
-        if (phase1.size() > 1 && piece_cells > 1) {
-            const auto tcen = clock_type::now();
-            const MemoryStage centre_stage("initial cells", component, 0, largest_rows);
-            const std::map<int, int> per_chunk = write_piece_centres(
-                dir, component, phase1, piece_cells, &out.centre_candidates);
-            for (auto& chunk : out.chunks) {
-                const auto it = per_chunk.find(chunk.chunk_id);
-                // A chunk without a centre (no confident molecule) starts
-                // from one cell of its own.
-                if (it != per_chunk.end()) chunk.n_cells_init = std::max(it->second, 1);
-            }
-            out.centres = std::min<std::int64_t>(piece_cells, out.centre_candidates);
-            out.centres_seconds = seconds_since(tcen);
-            if (opts.log) {
-                spdlog::info("Initial cells of piece {}: the monolith's {} centres among {} "
-                             "molecules with confidence >= {}; {:.1f} s.", component,
-                             format_count(out.centres), format_count(out.centre_candidates),
-                             kCentreConfidence, out.centres_seconds);
-            }
-        } else {
-            remove_if_exists(chunk_component_centres_path(dir, component));
-        }
+    std::vector<ChunkFitChunk> chunks =
+        shared_chunks(phase1, n_core, piece_cells, NoiseParams{});
+    const auto t3 = clock_type::now();
+    stage.emplace(in_memory ? "noise fit (probabilities in memory)" : "noise fit",
+                  component, 0, largest_rows);
+    BlockNoiseFitResult fit;
+    if (use_wide_molecule_ids(phase1.front().rows)) {
+        fit = fit_shared_blocks<WideMoleculeIndex>(dir, phase1, out.quantiles, piece_factor,
+                                                   residency, opts, opts.prior_confidence,
+                                                   inputs.has_prior, &chunks);
+    } else {
+        fit = fit_shared_blocks<NarrowMoleculeIndex>(dir, phase1, out.quantiles, piece_factor,
+                                                     residency, opts, opts.prior_confidence,
+                                                     inputs.has_prior, &chunks);
+    }
+    out.noise_bytes_per_iteration = fit.bytes_per_iteration;
+    out.noise_bytes_read = fit.bytes_read;
+    out.noise_bytes_written = fit.bytes_written;
+    out.fit_seconds = seconds_since(t3);
+    stage.reset();
+    out.params = piece_global_params(inputs, opts, n_core, piece_cells, fit.params,
+                                    out.quantiles);
+    out.chunks = std::move(chunks);
+    for (auto& chunk : out.chunks) chunk.noise = fit.params;
+    const auto tc = clock_type::now();
+    stage.emplace("confidence", component, 0, largest_rows);
+    for (const auto& chunk : out.chunks) {
+        write_chunk_confidence(dir, chunk.chunk_id, chunk.noise, inputs.has_prior,
+                               opts.prior_confidence);
         if (opts.cluster_method == ClusterMethod::Mrf && opts.n_clusters > 1) {
-            const auto tp = clock_type::now();
-            const MemoryStage mrf_stage("mrf fit", component, 0, largest_rows);
-            ProfileFitResult profile;
-            if (use_wide_molecule_ids(phase1.front().rows)) {
-                profile = fit_profile_chunks<WideMoleculeIndex>(
-                    dir, phase1, out.quantiles, inputs.gene_names, opts, /*all_rows_core=*/false);
-            } else {
-                profile = fit_profile_chunks<NarrowMoleculeIndex>(
-                    dir, phase1, out.quantiles, inputs.gene_names, opts, /*all_rows_core=*/false);
-            }
-            out.profile_seconds = seconds_since(tp);
-            out.profile_iterations = profile.iterations;
-            out.profile_probabilities_in_memory = profile.probabilities_in_memory;
-            out.profile_graphs_in_memory = profile.graphs_in_memory;
-            out.profile_em_budget_bytes = profile.em_budget_bytes;
-            out.profile_resident_chunks = profile.resident_chunks;
-            out.profile_resident_probability_chunks = profile.resident_probability_chunks;
-            out.profile_resident_bytes = profile.resident_bytes;
-            out.profile_bytes_per_iteration = profile.bytes_per_iteration;
-            out.profile_bytes_read = profile.bytes_read;
-            out.profile_bytes_written = profile.bytes_written;
-            out.profile_max_diffs = profile.max_diffs;
-            out.profile_change_fracs = profile.change_fracs;
-            out.profile_above_tol_fracs = profile.above_tol_fracs;
-            out.profile_stop_tolerance = profile.tolerance;
-            out.profile_stop_window = profile.stop_window;
-            out.profile_converged = profile.converged;
-            out.profile_stop_iteration = profile.iterations_run;
-            out.profile_stopped_at_max_iters = profile.stopped_at_max_iters;
-            out.profile_final = std::move(profile.final_exprs);
-            for (auto& chunk : out.chunks) chunk.profile_iterations = profile.iterations;
-            if (!profile.trajectory.empty()) {
-                out.params.cluster_profiles = ProfileTrajectory{
-                    inputs.gene_names, std::move(profile.trajectory)};
-            }
+            write_mrf_input(dir, chunk.chunk_id);
         }
-        if (opts.ncv) {
-            ChunkNcvOptions ncv_opts;
-            ncv_opts.fast = opts.ncv_fast;
-            ncv_opts.spatial_k = opts.ncv_spatial_k;
-            ncv_opts.min_molecules_per_cell = opts.min_molecules_per_cell;
-            ncv_opts.basis_sample_size = opts.ncv_basis_sample_size;
-            ncv_opts.sample_size = opts.ncv_sample_size;
-            ncv_opts.graph_k = opts.ncv_graph_k;
-            ncv_opts.n_components = opts.ncv_n_components;
-            ncv_opts.graph = out.params.graph ? &*out.params.graph : nullptr;
-            ncv_opts.log = opts.log;
-            ChunkNcvFitResult ncv;
-            {
-                // The stage ends before the calibration starts: a nested stage
-                // would reset the peak this one reports.
-                const MemoryStage ncv_stage("ncv fit", component, 0, largest_rows);
-                ncv = fit_chunk_ncv_model(dir, component, phase1, inputs.gene_names, ncv_opts);
-            }
-            out.ncv_seconds = ncv.seconds;
-            out.ncv_anchor_seconds = ncv.anchors_seconds;
-            out.ncv_basis_seconds = ncv.basis_seconds;
-            out.ncv_colour_seconds = ncv.colour_seconds;
-            out.ncv_anchors = ncv.n_anchors;
-            out.ncv_candidates = ncv.n_candidates;
-            if (ncv.usable && ncv.model.fast) {
-                // The fast colours' calibration over the chunks' graphs: its own
-                // stage, because it holds the rows and the graph of one chunk at
-                // a time on top of the fit's blocks.
-                {
-                    const MemoryStage cal_stage("ncv calibration", component, 0, largest_rows);
-                    ncv.calibration_seconds =
-                        calibrate_chunk_ncv_fast(dir, component, phase1, ncv_opts, ncv.model);
-                }
-                ncv.seconds += ncv.calibration_seconds;
-                out.ncv_seconds += ncv.calibration_seconds;
-                ncv.usable = ncv.model.usable();
-            }
-            out.ncv_fitted = ncv.usable;
-            if (ncv.usable) out.params.ncv = std::move(ncv.model);
+        if (!opts.keep_probabilities) {
+            remove_if_exists(chunk_probabilities_path(dir, chunk.chunk_id));
         }
-        out.params_path = chunk_component_params_path(dir, component);
-        write_piece_params(out.params_path, out.params);
+    }
+    out.fit_seconds += seconds_since(tc);
+    stage.reset();
+    // Several chunks start from the monolith's initial cells: the piece's
+    // selection, each chunk the centres among its rows. One chunk selects
+    // them itself, exactly as the monolith does.
+    if (phase1.size() > 1 && piece_cells > 1) {
+        const auto tcen = clock_type::now();
+        const MemoryStage centre_stage("initial cells", component, 0, largest_rows);
+        const std::map<int, int> per_chunk = write_piece_centres(
+            dir, component, phase1, piece_cells, &out.centre_candidates);
+        for (auto& chunk : out.chunks) {
+            const auto it = per_chunk.find(chunk.chunk_id);
+            // A chunk without a centre (no confident molecule) starts
+            // from one cell of its own.
+            if (it != per_chunk.end()) chunk.n_cells_init = std::max(it->second, 1);
+        }
+        out.centres = std::min<std::int64_t>(piece_cells, out.centre_candidates);
+        out.centres_seconds = seconds_since(tcen);
         if (opts.log) {
-            log_noise("Noise model of piece " + std::to_string(component) + ":",
-                      fit.params, fit.n_iters);
-            spdlog::info("Piece {}: {} molecules in {} chunk(s), n_cells_init={} "
-                         "({} prior label(s)), {} MRF profile step(s), parameters written to '{}'.",
-                         component, format_count(n_core), static_cast<int>(phase1.size()),
-                         piece_cells,
-                         prior_counts.size() > 1 ? static_cast<int>(prior_counts.size()) - 1 : 0,
-                         out.params.cluster_profiles ? out.params.cluster_profiles->steps.size() : 0,
-                         out.params_path);
+            spdlog::info("Initial cells of piece {}: the monolith's {} centres among {} "
+                         "molecules with confidence >= {}; {:.1f} s.", component,
+                         format_count(out.centres), format_count(out.centre_candidates),
+                         kCentreConfidence, out.centres_seconds);
         }
     } else {
-        // --------------------------------------------------- each chunk alone
-        out.chunks.reserve(phase1.size());
-        double quantile_seconds = 0.0;
-        double fit_seconds = 0.0;
-        for (const auto& info : phase1) {
-            const double chunk_factor = piece_normalization_factor({info});
-            const auto t2 = clock_type::now();
-            const ChunkQuantiles quantiles =
-                compute_chunk_quantiles(dir, {info}, chunk_factor, /*all_rows_core=*/true);
-            quantile_seconds += seconds_since(t2);
-            if (opts.log) log_quantiles(quantiles);
-            const std::vector<std::int64_t> chunk_prior =
-                chunk_prior_counts_all(dir, info.chunk_id);
-            const int cells = opts.n_cells_init > 0
-                ? opts.n_cells_init
-                : piece_n_cells_init(info.rows, chunk_prior, opts.min_molecules_per_cell);
-            std::vector<std::int64_t> sizes{info.rows};
-            const bool cache_written = ensure_noise_fit_cache(
-                dir, info, quantiles.noise_min_edge_length, inputs.has_prior,
-                opts.prior_confidence);
-            std::int64_t cache_bytes = 0;
-            NoiseFitCacheHeader noise_header;
-            if (!read_noise_fit_cache_header(chunk_noise_cache_path(dir, info.chunk_id),
-                                             &noise_header))
-                throw std::runtime_error(
-                    "chunk fits: cannot read the noise graph cache of chunk " +
-                    std::to_string(info.chunk_id));
-            cache_bytes = noise_header.file_bytes;
-            const ChunkEmLoopResidency noise_residency = em_residency(
-                "EM streamed chunk (noise)", opts.memory_limit_bytes, info.rows,
-                {noise_probability_bytes(sizes)},
-                {noise_fit_cache_resident_bytes(noise_header, inputs.has_prior)}, {cache_bytes},
-                opts.probabilities_in_memory, opts.noise_graphs_in_memory,
-                opts.memory_reserve_bytes);
-            const bool graphs_in_memory = noise_residency.resident_chunks == 1;
-            const bool in_memory = noise_residency.probabilities_in_memory;
-            out.probabilities_in_memory = in_memory;
-            out.noise_graphs_in_memory = graphs_in_memory;
-            out.noise_em_budget_bytes = noise_residency.budget_bytes;
-            out.noise_resident_chunks += noise_residency.resident_chunks;
-            out.noise_resident_probability_chunks += noise_residency.resident_probability_chunks;
-            out.noise_resident_bytes += noise_residency.resident_bytes;
-            if (opts.log) {
-                spdlog::info("Noise fit of chunk {}: {} of graph and distances{} ({}), {} of "
-                             "probabilities, kept {}.",
-                             info.chunk_id, format_bytes(static_cast<double>(cache_bytes)),
-                             cache_written ? " written once" : " reused",
-                             graphs_in_memory ? "in memory" : "in files",
-                             format_bytes(static_cast<double>(noise_probability_bytes(sizes))),
-                             in_memory ? "in memory" : "in files");
-            }
-
-            ChunkFitChunk chunk;
-            chunk.chunk_id = info.chunk_id;
-            chunk.component = info.component;
-            chunk.local_id = info.local_id;
-            chunk.rows = info.rows;
-            chunk.core_rows = info.core_rows;
-            chunk.edges = info.edges;
-            chunk.n_cells_init = cells;
-            chunk.normalization_factor = info.normalization_factor;
-            const auto t3 = clock_type::now();
-            BlockNoiseFitResult fit;
-            if (use_wide_molecule_ids(info.rows)) {
-                fit = fit_independent_block<WideMoleculeIndex>(
-                    dir, info, quantiles, noise_residency, opts, opts.prior_confidence,
-                    inputs.has_prior, &chunk);
-            } else {
-                fit = fit_independent_block<NarrowMoleculeIndex>(
-                    dir, info, quantiles, noise_residency, opts, opts.prior_confidence,
-                    inputs.has_prior, &chunk);
-            }
-            out.noise_bytes_per_iteration += fit.bytes_per_iteration;
-            out.noise_bytes_read += fit.bytes_read;
-            out.noise_bytes_written += fit.bytes_written;
-            fit_seconds += seconds_since(t3);
-            chunk.noise = fit.params;
-            GlobalParams params =
-                piece_global_params(inputs, opts, info.rows, cells, fit.params, quantiles);
-            const auto tc = clock_type::now();
-            write_chunk_confidence(dir, info.chunk_id, chunk.noise, inputs.has_prior,
-                                   opts.prior_confidence);
-            if (opts.cluster_method == ClusterMethod::Mrf && opts.n_clusters > 1) {
-                write_mrf_input(dir, info.chunk_id);
-            }
-            if (!opts.keep_probabilities) {
-                remove_if_exists(chunk_probabilities_path(dir, info.chunk_id));
-            }
-            fit_seconds += seconds_since(tc);
-            if (opts.cluster_method == ClusterMethod::Mrf && opts.n_clusters > 1) {
-                const auto tp = clock_type::now();
-                ProfileFitResult profile;
-                if (use_wide_molecule_ids(info.rows)) {
-                    profile = fit_profile_chunks<WideMoleculeIndex>(
-                        dir, {info}, quantiles, inputs.gene_names, opts, /*all_rows_core=*/true);
-                } else {
-                    profile = fit_profile_chunks<NarrowMoleculeIndex>(
-                        dir, {info}, quantiles, inputs.gene_names, opts, /*all_rows_core=*/true);
-                }
-                out.profile_seconds += seconds_since(tp);
-                out.profile_iterations += profile.iterations;
-                out.profile_probabilities_in_memory = profile.probabilities_in_memory;
-                out.profile_graphs_in_memory = profile.graphs_in_memory;
-                out.profile_em_budget_bytes = profile.em_budget_bytes;
-                out.profile_resident_chunks += profile.resident_chunks;
-                out.profile_resident_probability_chunks += profile.resident_probability_chunks;
-                out.profile_resident_bytes += profile.resident_bytes;
-                out.profile_bytes_per_iteration += profile.bytes_per_iteration;
-                out.profile_bytes_read += profile.bytes_read;
-                out.profile_bytes_written += profile.bytes_written;
-                if (out.profile_max_diffs.empty()) {
-                    out.profile_max_diffs = profile.max_diffs;
-                    out.profile_change_fracs = profile.change_fracs;
-                    out.profile_above_tol_fracs = profile.above_tol_fracs;
-                    out.profile_stop_tolerance = profile.tolerance;
-                    out.profile_stop_window = profile.stop_window;
-                    out.profile_converged = profile.converged;
-                    out.profile_stop_iteration = profile.iterations_run;
-                    out.profile_stopped_at_max_iters = profile.stopped_at_max_iters;
-                    out.profile_final = std::move(profile.final_exprs);
-                }
-                chunk.profile_iterations = profile.iterations;
-                if (!profile.trajectory.empty()) {
-                    params.cluster_profiles = ProfileTrajectory{
-                        inputs.gene_names, std::move(profile.trajectory)};
-                }
-            }
-            if (opts.ncv) {
-                ChunkNcvOptions ncv_opts;
-                ncv_opts.fast = opts.ncv_fast;
-                ncv_opts.spatial_k = opts.ncv_spatial_k;
-                ncv_opts.min_molecules_per_cell = opts.min_molecules_per_cell;
-                ncv_opts.basis_sample_size = opts.ncv_basis_sample_size;
-                ncv_opts.sample_size = opts.ncv_sample_size;
-                ncv_opts.graph_k = opts.ncv_graph_k;
-                ncv_opts.n_components = opts.ncv_n_components;
-                ncv_opts.graph = params.graph ? &*params.graph : nullptr;
-                ncv_opts.log = opts.log;
-                ChunkNcvFitResult ncv = fit_chunk_ncv_model(dir, component, {info},
-                                                           inputs.gene_names, ncv_opts);
-                out.ncv_seconds += ncv.seconds;
-                out.ncv_anchor_seconds += ncv.anchors_seconds;
-                out.ncv_basis_seconds += ncv.basis_seconds;
-                out.ncv_colour_seconds += ncv.colour_seconds;
-                out.ncv_anchors += ncv.n_anchors;
-                out.ncv_candidates += ncv.n_candidates;
-                if (ncv.usable && ncv.model.fast) {
-                    const MemoryStage cal_stage("ncv calibration", component, info.chunk_id,
-                                                info.rows);
-                    ncv.calibration_seconds =
-                        calibrate_chunk_ncv_fast(dir, component, {info}, ncv_opts, ncv.model);
-                    ncv.seconds += ncv.calibration_seconds;
-                    out.ncv_seconds += ncv.calibration_seconds;
-                    ncv.usable = ncv.model.usable();
-                }
-                out.ncv_fitted = out.ncv_fitted || ncv.usable;
-                if (ncv.usable) params.ncv = std::move(ncv.model);
-            }
-            write_piece_params(chunk_params_path(dir, info.chunk_id), params);
-            if (opts.log) {
-                log_noise("Noise model of chunk " + std::to_string(info.chunk_id) + ":",
-                          fit.params, fit.n_iters);
-                spdlog::info("Chunk {}: {} molecules, n_cells_init={}, {} MRF profile step(s), "
-                             "parameters written to '{}'.", info.chunk_id,
-                             format_count(info.rows), cells,
-                             params.cluster_profiles ? params.cluster_profiles->steps.size() : 0,
-                             chunk_params_path(dir, info.chunk_id));
-            }
-            out.chunks.push_back(std::move(chunk));
+        remove_if_exists(chunk_component_centres_path(dir, component));
+    }
+    if (opts.cluster_method == ClusterMethod::Mrf && opts.n_clusters > 1) {
+        const auto tp = clock_type::now();
+        const MemoryStage mrf_stage("mrf fit", component, 0, largest_rows);
+        ProfileFitResult profile;
+        if (use_wide_molecule_ids(phase1.front().rows)) {
+            profile = fit_profile_chunks<WideMoleculeIndex>(
+                dir, phase1, out.quantiles, inputs.gene_names, opts);
+        } else {
+            profile = fit_profile_chunks<NarrowMoleculeIndex>(
+                dir, phase1, out.quantiles, inputs.gene_names, opts);
         }
-        out.quantiles_seconds = quantile_seconds;
-        out.fit_seconds = fit_seconds;
+        out.profile_seconds = seconds_since(tp);
+        out.profile_iterations = profile.iterations;
+        out.profile_probabilities_in_memory = profile.probabilities_in_memory;
+        out.profile_graphs_in_memory = profile.graphs_in_memory;
+        out.profile_em_budget_bytes = profile.em_budget_bytes;
+        out.profile_resident_chunks = profile.resident_chunks;
+        out.profile_resident_probability_chunks = profile.resident_probability_chunks;
+        out.profile_resident_bytes = profile.resident_bytes;
+        out.profile_bytes_per_iteration = profile.bytes_per_iteration;
+        out.profile_bytes_read = profile.bytes_read;
+        out.profile_bytes_written = profile.bytes_written;
+        out.profile_max_diffs = profile.max_diffs;
+        out.profile_change_fracs = profile.change_fracs;
+        out.profile_above_tol_fracs = profile.above_tol_fracs;
+        out.profile_stop_tolerance = profile.tolerance;
+        out.profile_stop_window = profile.stop_window;
+        out.profile_converged = profile.converged;
+        out.profile_stop_iteration = profile.iterations_run;
+        out.profile_stopped_at_max_iters = profile.stopped_at_max_iters;
+        out.profile_final = std::move(profile.final_exprs);
+        for (auto& chunk : out.chunks) chunk.profile_iterations = profile.iterations;
+        if (!profile.trajectory.empty()) {
+            out.params.cluster_profiles = ProfileTrajectory{
+                inputs.gene_names, std::move(profile.trajectory)};
+        }
+    }
+    if (opts.ncv) {
+        ChunkNcvOptions ncv_opts;
+        ncv_opts.fast = opts.ncv_fast;
+        ncv_opts.spatial_k = opts.ncv_spatial_k;
+        ncv_opts.min_molecules_per_cell = opts.min_molecules_per_cell;
+        ncv_opts.basis_sample_size = opts.ncv_basis_sample_size;
+        ncv_opts.sample_size = opts.ncv_sample_size;
+        ncv_opts.graph_k = opts.ncv_graph_k;
+        ncv_opts.n_components = opts.ncv_n_components;
+        ncv_opts.graph = out.params.graph ? &*out.params.graph : nullptr;
+        ncv_opts.log = opts.log;
+        ChunkNcvFitResult ncv;
+        {
+            // The stage ends before the calibration starts: a nested stage
+            // would reset the peak this one reports.
+            const MemoryStage ncv_stage("ncv fit", component, 0, largest_rows);
+            ncv = fit_chunk_ncv_model(dir, component, phase1, inputs.gene_names, ncv_opts);
+        }
+        out.ncv_seconds = ncv.seconds;
+        out.ncv_anchor_seconds = ncv.anchors_seconds;
+        out.ncv_basis_seconds = ncv.basis_seconds;
+        out.ncv_colour_seconds = ncv.colour_seconds;
+        out.ncv_anchors = ncv.n_anchors;
+        out.ncv_candidates = ncv.n_candidates;
+        if (ncv.usable && ncv.model.fast) {
+            // The fast colours' calibration over the chunks' graphs: its own
+            // stage, because it holds the rows and the graph of one chunk at
+            // a time on top of the fit's blocks.
+            {
+                const MemoryStage cal_stage("ncv calibration", component, 0, largest_rows);
+                ncv.calibration_seconds =
+                    calibrate_chunk_ncv_fast(dir, component, phase1, ncv_opts, ncv.model);
+            }
+            ncv.seconds += ncv.calibration_seconds;
+            out.ncv_seconds += ncv.calibration_seconds;
+            ncv.usable = ncv.model.usable();
+        }
+        out.ncv_fitted = ncv.usable;
+        if (ncv.usable) out.params.ncv = std::move(ncv.model);
+    }
+    out.params_path = chunk_component_params_path(dir, component);
+    write_piece_params(out.params_path, out.params);
+    if (opts.log) {
+        log_noise("Noise model of piece " + std::to_string(component) + ":",
+                  fit.params, fit.n_iters);
+        spdlog::info("Piece {}: {} molecules in {} chunk(s), n_cells_init={} "
+                     "({} prior label(s)), {} MRF profile step(s), parameters written to '{}'.",
+                     component, format_count(n_core), static_cast<int>(phase1.size()),
+                     piece_cells,
+                     prior_counts.size() > 1 ? static_cast<int>(prior_counts.size()) - 1 : 0,
+                     out.params.cluster_profiles ? out.params.cluster_profiles->steps.size() : 0,
+                     out.params_path);
     }
 
     return out;
@@ -6683,7 +6432,6 @@ void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkCompon
         }
         pieces.push_back({
             {"component", fit.component},
-            {"shared_parameters", fit.shared},
             {"probabilities_in_memory", fit.probabilities_in_memory},
             {"noise_graphs_in_memory", fit.noise_graphs_in_memory},
             {"noise_em_budget_bytes", fit.noise_em_budget_bytes},

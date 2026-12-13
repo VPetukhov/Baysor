@@ -406,9 +406,6 @@ struct ChunkParams {
     /// The halo is h = halo_factor x scale; an explicit `halo_um > 0` wins.
     double halo_factor = 6.0;
     double halo_um = -1.0;
-    /// Chunks of one piece share their fitted parameters unless this is false
-    /// (recorded in the store; the fits are a later task).
-    bool shared_parameters = true;
     /// Plan every component of the piece, whatever its mass: a component at or
     /// below the budget becomes one chunk. A run that chunked a dataset uses
     /// this so that its small pieces are written by the same path.

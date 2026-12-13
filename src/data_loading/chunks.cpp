@@ -4080,7 +4080,6 @@ nlohmann::ordered_json store_json(const ChunkStoreMeta& m) {
                     {"bin_um", m.params.bin_um},
                     {"halo_factor", m.params.halo_factor},
                     {"halo_um", m.params.halo_um},
-                    {"shared_parameters", m.params.shared_parameters},
                     {"chunk_every_component", m.params.chunk_every_component}}},
         {"halo_um", m.halo_um},
         {"halo_bins", m.halo_bins},
@@ -4118,7 +4117,6 @@ ChunkStoreMeta read_store_json(const nlohmann::json& j) {
     m.params.bin_um = p.value("bin_um", 16.0);
     m.params.halo_factor = p.value("halo_factor", 6.0);
     m.params.halo_um = p.value("halo_um", -1.0);
-    m.params.shared_parameters = p.value("shared_parameters", true);
     m.params.chunk_every_component = p.value("chunk_every_component", false);
     m.halo_um = j.value("halo_um", 0.0);
     m.halo_bins = j.value("halo_bins", 0);
@@ -4469,7 +4467,6 @@ nlohmann::ordered_json chunk_block_json(const ChunkPlan& plan, const ChunkStoreM
         {"halo_um", plan.halo_um},
         {"halo_bins", plan.halo_bins},
         {"margin_bins", plan.margin_bins},
-        {"shared_parameters", plan.params.shared_parameters},
         {"n_chunks", plan.chunks.size()},
         {"largest_chunk_molecules", plan.largest_chunk_molecules()},
         {"map", nlohmann::json::parse(plan.map.to_json())},

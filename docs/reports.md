@@ -80,9 +80,8 @@ cell statistics, the QC maps over cells and every count are exact.
 
 The *Split run* section at the end of the Dataset Report tab shows the
 schematic of the tissue pieces and chunks (also `components.png`, with the
-piece and chunk ids), a table of the pieces and chunks, the shared or
-independent parameters, the memory limit and the report sample, and the chunk
-planner's notes.
+piece and chunk ids), a table of the pieces and chunks, the shared parameters,
+the memory limit and the report sample, and the chunk planner's notes.
 
 The **Number of cells** convergence chart shows one trace per chunk: it plots
 the sum of the chunks' cell counts at each iteration. The per-iteration

@@ -156,7 +156,6 @@ ChunkFitOptions mrf_fit_options() {
     opts.min_molecules_per_gene = 1;
     opts.scale = 6.0;
     opts.scale_std = "25%";
-    opts.shared = true;
     opts.n_clusters = 4;
     opts.cluster_method = ClusterMethod::Mrf;
     opts.cluster_tolerance = 0.01;

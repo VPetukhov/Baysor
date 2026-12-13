@@ -15,8 +15,8 @@
 // that choice.
 //
 // The report also carries the schematic of the tissue pieces and chunks
-// (`components.png`) and a short summary of the split: pieces, chunks, shared
-// or independent parameters, the memory limit and the report sample.
+// (`components.png`) and a short summary of the split: pieces, chunks, the
+// shared parameters, the memory limit and the report sample.
 
 #include "baysor/data_loading/chunk_fits.h"
 #include "baysor/data_loading/chunk_runner.h"
@@ -253,7 +253,6 @@ struct ChunkedReportInputs {
     std::string scale_std;
     int min_molecules_per_cell = 3;
     int confidence_nn_id = 0;
-    bool shared_parameters = true;
     std::int64_t memory_limit = 0;
     /// The run's true process peak (the report states it; 0 = unknown).
     std::int64_t peak_rss_bytes = 0;

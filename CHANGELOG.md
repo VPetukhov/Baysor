@@ -222,6 +222,11 @@ All notable changes to the C++ line of Baysor are documented here.
   shape-planned cuts) is gone; the seam planner is the only cut geometry.
 - The seam cost of crossing a prior cell (`[chunks]` had no key for it): the
   snapping keeps every eligible prior cell whole without it.
+- `--chunks-independent-parameters` / `[chunks] shared_parameters`: every chunk
+  of a piece is fitted with the piece's parameters (one noise model, graph
+  thresholds, MRF profiles and NCV model per piece), which is what the chunked
+  run was measured and documented with; the independent mode had no colour model
+  of its own.
 
 ## [cpp-0.9.0] — 2026-10-02
 

@@ -1540,10 +1540,8 @@ std::string split_section_html(const ChunkStoreMeta& meta, const ChunkedReportIn
     std::vector<std::pair<std::string, std::string>> rows;
     rows.push_back({"Pieces / chunks", std::to_string(meta.components.size()) + " / " +
                                           std::to_string(meta.chunks.size())});
-    rows.push_back({"Parameters", inputs.shared_parameters
-                                      ? "shared by the chunks of each piece (one noise model, graph "
-                                        "thresholds, MRF profiles and NCV model per piece)"
-                                      : "fitted independently for every chunk"});
+    rows.push_back({"Parameters", "shared by the chunks of each piece (one noise model, graph "
+                                  "thresholds, MRF profiles and NCV model per piece)"});
     if (inputs.memory_limit > 0) {
         rows.push_back({"Memory limit", format_bytes(static_cast<double>(inputs.memory_limit))});
     }
