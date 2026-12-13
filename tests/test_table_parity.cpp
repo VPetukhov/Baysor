@@ -359,4 +359,28 @@ TEST(TableParity, Atera) {
     EXPECT_FALSE(mono.source_transcript_id.empty());
 }
 
+// LOAD-OD-3 (E-20): float-looking CSV labels keep their text in a chunked run
+// as in the loader: "12.0" and "12" are two cells, "007" stays "007" (the
+// scan read the column as float64 and merged them).
+TEST(TableParity, FloatLookingCsvLabelsKeepTheirText) {
+    TempDir dir("parity_labels");
+    TextTable t = synthetic(6000);
+    for (std::size_t i = 0; i < t.rows.size(); ++i) {
+        if (t.rows[i][3] == "0") continue;
+        const auto cell = std::stoull(t.rows[i][3]) - kFirstCell;
+        // Cells 1 and 2 as "1.0"/"1" and "002"/"2" spellings by row parity.
+        t.rows[i][3] = cell == 1 ? (i % 2 ? "1.0" : "1") : cell == 2 ? (i % 2 ? "002" : "2")
+                                                         : std::to_string(cell) + ".0";
+    }
+    const std::string path = write_table(dir, t, "csv");
+    MoleculeInputOptions mol;
+    mol.min_molecules_per_gene = 2;
+    PriorInputOptions prior = column_prior("cell_id", "0");
+    prior.min_molecules_per_segment = 1;
+    const MoleculeData mono = expect_parity(dir, path, mol, prior);
+    // 31 cells, two of them written two ways: 33 labels.
+    ASSERT_EQ(n_labels(t), 33);
+    EXPECT_EQ(*std::max_element(mono.prior_segmentation.begin(), mono.prior_segmentation.end()), 33);
+}
+
 }  // namespace
