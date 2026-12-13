@@ -303,10 +303,8 @@ static TissueComponents report_tissue_components(
     DatasetSummary summary;
     const ComponentParams params = component_params(opts.components);
     FineGrid fine;
-    DensityGrid density16;
     const DensityGrid grid = scan_density_grid(
-        coordinates, opts.molecules, params, &summary, params.mask ? &fine : nullptr,
-        opts.chunks.enabled ? &density16 : nullptr);
+        coordinates, opts.molecules, params, &summary, params.mask ? &fine : nullptr);
     const ComponentDetection det = detect_components(grid, params.mask ? &fine : nullptr, params);
     const ComponentPeaks peaks = component_peaks(det, summary, n_threads, ncv_method, plot,
                                                  opts.segmentation);
@@ -324,7 +322,7 @@ static TissueComponents report_tissue_components(
     spdlog::info("Tissue pieces: components.png and components.json written ({:.1f} s).", seconds);
     ChunkGrid plan_grid;
     if (opts.chunks.enabled) {
-        plan_grid = chunk_grid_from_detection(density16, fine, det);
+        plan_grid = chunk_grid_from_detection(det.grid, fine, det);
     }
     return TissueComponents{det, peaks, std::move(plan_grid), summary.has_z ? 3 : 2,
                             summary.n_genes};
@@ -3010,13 +3008,11 @@ static int dry_run(
     if (opts.components.detect) {
         const ComponentParams params = component_params(opts.components);
         FineGrid fine;
-        DensityGrid density16;
         const DensityGrid grid = scan_density_grid(
-            coordinates, opts.molecules, params, &summary, params.mask ? &fine : nullptr,
-            opts.chunks.enabled ? &density16 : nullptr);
+            coordinates, opts.molecules, params, &summary, params.mask ? &fine : nullptr);
         components = detect_components(grid, params.mask ? &fine : nullptr, params);
         if (opts.chunks.enabled) {
-            plan_grid = chunk_grid_from_detection(density16, fine, *components);
+            plan_grid = chunk_grid_from_detection(components->grid, fine, *components);
         }
     } else {
         summary = summarize_dataset(coordinates, opts.molecules);

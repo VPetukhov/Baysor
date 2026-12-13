@@ -719,12 +719,11 @@ void store_case(const TempDir& dir, const Table& t, bool parquet,
     }
     DatasetSummary summary;
     FineGrid fine;
-    DensityGrid g16;
     const ComponentParams cparams;
-    scan_density_grid(path, mol, cparams, &summary, &fine, &g16);
-    const ComponentDetection det = detect_components(g16, &fine, cparams);
+    const DensityGrid density = scan_density_grid(path, mol, cparams, &summary, &fine);
+    const ComponentDetection det = detect_components(density, &fine, cparams);
     ASSERT_EQ(det.map.n_components, 1);
-    ChunkGrid grid = chunk_grid_from_detection(g16, fine, det);
+    ChunkGrid grid = chunk_grid_from_detection(density, fine, det);
     ChunkParams params;
     params.molecule_budget = 3500;
     params.halo_um = 24.0;
@@ -859,11 +858,10 @@ ChunkPlan plan_from_table(const TempDir& dir, const std::string& name, const Tab
     mol.force_2d = !t.with_z;
     DatasetSummary summary;
     FineGrid fine;
-    DensityGrid g16;
     const ComponentParams cparams;
-    scan_density_grid(path, mol, cparams, &summary, &fine, &g16);
-    const ComponentDetection det = detect_components(g16, &fine, cparams);
-    const ChunkGrid grid = chunk_grid_from_detection(g16, fine, det);
+    const DensityGrid density = scan_density_grid(path, mol, cparams, &summary, &fine);
+    const ComponentDetection det = detect_components(density, &fine, cparams);
+    const ChunkGrid grid = chunk_grid_from_detection(density, fine, det);
     ChunkParams params;
     params.molecule_budget = 3500;
     params.halo_um = 24.0;
@@ -938,11 +936,10 @@ TEST(ChunksStore, AteraRoundTripEqualsTheMonolithLoader) {
     prior.estimate_scale_from_prior = true;
     DatasetSummary summary;
     FineGrid fine;
-    DensityGrid g16;
     const ComponentParams cparams;
-    scan_density_grid(path, mol, cparams, &summary, &fine, &g16);
-    const ComponentDetection det = detect_components(g16, &fine, cparams);
-    const ChunkGrid grid = chunk_grid_from_detection(g16, fine, det);
+    const DensityGrid density = scan_density_grid(path, mol, cparams, &summary, &fine);
+    const ComponentDetection det = detect_components(density, &fine, cparams);
+    const ChunkGrid grid = chunk_grid_from_detection(density, fine, det);
     ChunkParams params;
     params.molecule_budget = 1;
     params.halo_um = 21.0;
@@ -1086,10 +1083,9 @@ void expect_prior_scale_equals_the_monoliths(bool parquet, int min_molecules_per
     prior.estimate_scale_from_prior = true;
     DatasetSummary summary;
     FineGrid fine;
-    DensityGrid g16;
     const ComponentParams cparams;
-    scan_density_grid(path, mol, cparams, &summary, &fine, &g16);
-    const ComponentDetection det = detect_components(g16, &fine, cparams);
+    const DensityGrid density = scan_density_grid(path, mol, cparams, &summary, &fine);
+    const ComponentDetection det = detect_components(density, &fine, cparams);
     ASSERT_EQ(det.map.n_components, 1);
     ChunkScanSpec spec;
     spec.input = path;

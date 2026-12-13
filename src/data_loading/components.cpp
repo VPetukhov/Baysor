@@ -434,11 +434,8 @@ DensityGrid masked_grid(const DensityGrid& all_molecules, const FineGrid& fine,
 }
 
 DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOptions& opts,
-                              const ComponentParams& params, DatasetSummary* summary, FineGrid* fine,
-                              DensityGrid* density16) {
+                              const ComponentParams& params, DatasetSummary* summary, FineGrid* fine) {
     DensityGridBuilder builder(params.base_bin, params.max_bins);
-    std::optional<DensityGridBuilder> density16_builder;
-    if (density16) density16_builder.emplace(16.0, params.max_bins);
     std::optional<FineGridBuilder> fine_builder;
     // The fine grid's base cells divide the density grid's base cells.
     const double ratio = params.base_bin / params.mask_bin;
@@ -468,7 +465,6 @@ DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOption
     auto add_molecule = [&](std::int64_t i0, std::int64_t j0) {
         const std::int64_t ci = floor_div(i0, hold_div), cj = floor_div(j0, hold_div);
         builder.add_binned(ci, cj);
-        if (density16_builder) density16_builder->add_binned(ci, cj);
         if (fine_builder) fine_builder->add_binned(i0, j0);
     };
 
@@ -514,7 +510,6 @@ DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOption
             summary->n_molecules += g.count;
         }
     }
-    if (density16_builder) *density16 = density16_builder->finish();
     if (fine_builder) *fine = fine_builder->finish();
     return builder.finish();
 }

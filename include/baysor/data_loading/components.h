@@ -243,13 +243,11 @@ DensityGrid density_grid_from_points(const std::vector<double>& x, const std::ve
 /// One streaming pass over the input (a `MoleculeTable` pass): the density grid of the
 /// molecules `load_molecules` keeps (row filters, gene exclusion patterns and
 /// --min-molecules-per-gene) and, in the same pass, the dataset summary that
-/// `summarize_dataset` gives.
-/// With `fine` non-null, the same pass also fills the mask's fine grid. With
-/// `density16` non-null it fills a second grid of 16 µm bins (the chunk plan's
-/// mass grid); both grids get exactly the rows `load_molecules` keeps.
+/// `summarize_dataset` gives. With `fine` non-null, the same pass also fills the
+/// mask's fine grid. The grid is the chunk plan's mass grid too.
 DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOptions& opts,
                               const ComponentParams& params, DatasetSummary* summary = nullptr,
-                              FineGrid* fine = nullptr, DensityGrid* density16 = nullptr);
+                              FineGrid* fine = nullptr);
 
 /// Detection parameters from the user options.
 ComponentParams component_params(const ComponentOptions& opts);

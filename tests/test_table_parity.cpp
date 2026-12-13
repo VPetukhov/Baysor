@@ -164,12 +164,11 @@ PriorInputOptions column_prior(const std::string& column, const std::string& una
 MoleculeData store_molecules(const TempDir& dir, const std::string& path, const MoleculeInputOptions& mol,
                              const PriorInputOptions& prior, DatasetSummary& summary) {
     FineGrid fine;
-    DensityGrid g16;
     const ComponentParams cparams;
-    scan_density_grid(path, mol, cparams, &summary, &fine, &g16);
-    const ComponentDetection det = detect_components(g16, &fine, cparams);
+    const DensityGrid density = scan_density_grid(path, mol, cparams, &summary, &fine);
+    const ComponentDetection det = detect_components(density, &fine, cparams);
     EXPECT_EQ(det.map.n_components, 1);
-    const ChunkGrid grid = chunk_grid_from_detection(g16, fine, det);
+    const ChunkGrid grid = chunk_grid_from_detection(density, fine, det);
     ChunkParams params;
     params.molecule_budget = std::max<std::int64_t>(1, summary.n_molecules / 3);
     params.halo_um = 24.0;
