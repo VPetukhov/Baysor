@@ -340,39 +340,12 @@ static double chunk_scale_from_options(const RunOptions& opts) {
     return opts.segmentation.scale > 0 ? opts.segmentation.scale : -1.0;
 }
 
-/// The smallest mass of a non-empty component of the grid.
-static std::int64_t smallest_component_mass(const ChunkGrid& grid) {
-    std::vector<std::int64_t> totals;
-    for (std::size_t b = 0; b < grid.mass.size(); ++b) {
-        const std::int32_t c = grid.component[b];
-        if (c <= 0 || grid.mass[b] <= 0) continue;
-        if (static_cast<std::size_t>(c) >= totals.size()) {
-            totals.resize(static_cast<std::size_t>(c) + 1, 0);
-        }
-        totals[static_cast<std::size_t>(c)] += grid.mass[b];
-    }
-    std::int64_t smallest = 0;
-    for (std::size_t c = 1; c < totals.size(); ++c) {
-        if (totals[c] <= 0) continue;
-        smallest = smallest == 0 ? totals[c] : std::min(smallest, totals[c]);
-    }
-    return smallest;
-}
-
 /// The components whose molecule count is above the chunk budget.
-static std::vector<int> components_above_budget(const ChunkGrid& grid, std::int64_t budget) {
-    std::vector<std::int64_t> totals;
-    for (std::size_t b = 0; b < grid.mass.size(); ++b) {
-        const std::int32_t c = grid.component[b];
-        if (c <= 0 || grid.mass[b] <= 0) continue;
-        if (static_cast<std::size_t>(c) >= totals.size()) {
-            totals.resize(static_cast<std::size_t>(c) + 1, 0);
-        }
-        totals[static_cast<std::size_t>(c)] += grid.mass[b];
-    }
+static std::vector<int> components_above_budget(const std::vector<std::int64_t>& masses,
+                                                std::int64_t budget) {
     std::vector<int> out;
-    for (std::size_t c = 1; c < totals.size(); ++c) {
-        if (totals[c] > budget) out.push_back(static_cast<int>(c));
+    for (std::size_t c = 1; c < masses.size(); ++c) {
+        if (masses[c] > budget) out.push_back(static_cast<int>(c));
     }
     return out;
 }
@@ -422,11 +395,16 @@ static ChunkPreparation prepare_chunks(
         : chunk_core_cap(static_cast<double>(opts.chunks.memory_limit), kChunkHaloReserve,
                          max_cells_per_row, tissue.n_dims, tissue.n_genes);
     std::int64_t plan_row_cap = 0;
+    const std::vector<std::int64_t> masses = tissue.plan_grid.component_masses();
     if (opts.chunks.force_single) {
-        const std::int64_t smallest = smallest_component_mass(tissue.plan_grid);
+        // The smallest piece with molecules.
+        std::int64_t smallest = 0;
+        for (std::size_t c = 1; c < masses.size(); ++c) {
+            if (masses[c] > 0 && (smallest == 0 || masses[c] < smallest)) smallest = masses[c];
+        }
         plan_budget = std::max<std::int64_t>(1, smallest - 1);
     }
-    std::vector<int> above = components_above_budget(tissue.plan_grid, plan_budget);
+    std::vector<int> above = components_above_budget(masses, plan_budget);
     if (above.empty()) return out;
     if (opts.prior.type == PriorInputType::Image || opts.prior.type == PriorInputType::Boundary) {
         out.monolith_reason = "an image or boundary prior is loaded with the molecules, after "
@@ -492,19 +470,10 @@ static ChunkPreparation prepare_chunks(
     // counts (or the CLI default without a prior column) and give every chunk
     // its share by row count, so the piece's ratio bounds every chunk's.
     std::int64_t above_mass = 0;
-    std::vector<std::int64_t> above_masses;
-    for (int c : above) {
-        std::int64_t mass = 0;
-        for (std::size_t b = 0; b < tissue.plan_grid.mass.size(); ++b) {
-            if (tissue.plan_grid.component[b] == c) mass += tissue.plan_grid.mass[b];
-        }
-        above_masses.push_back(mass);
-        above_mass += mass;
-    }
+    for (int c : above) above_mass += masses[static_cast<std::size_t>(c)];
     double cells_per_row = 0.0;
-    for (std::size_t ci = 0; ci < above.size(); ++ci) {
-        const int c = above[ci];
-        const std::int64_t mass = above_masses[ci];
+    for (int c : above) {
+        const std::int64_t mass = masses[static_cast<std::size_t>(c)];
         if (mass <= 0) continue;
         std::vector<std::int64_t> prior_counts;
         bool has_counts = false;
@@ -571,7 +540,7 @@ static ChunkPreparation prepare_chunks(
         }
         plan_budget = core_cap;
         plan_row_cap = row_cap;
-        const std::vector<int> still_above = components_above_budget(tissue.plan_grid, plan_budget);
+        const std::vector<int> still_above = components_above_budget(masses, plan_budget);
         if (still_above.empty()) {
             // The per-cell term brought the cap above every piece: it fits the
             // limit as it is.
@@ -649,34 +618,8 @@ static ChunkPreparation prepare_chunks(
         out.plan.notes.push_back(
             "forced single chunk per piece (--chunks-force): the budget is not applied");
     }
-    // Molecule counts and boxes of the piece, for the store and diagnostics.
-    std::vector<std::int64_t> masses(
-        static_cast<std::size_t>(std::max<int>(tissue.det.map.n_components, 1)) + 1, 0);
-    for (std::size_t b = 0; b < tissue.plan_grid.mass.size(); ++b) {
-        const std::int32_t c = tissue.plan_grid.component[b];
-        if (c > 0 && static_cast<std::size_t>(c) < masses.size()) {
-            masses[static_cast<std::size_t>(c)] += tissue.plan_grid.mass[b];
-        }
-    }
     for (auto& t : out.tables) {
-        if (static_cast<std::size_t>(t.component) < masses.size()) {
-            t.n_molecules = masses[static_cast<std::size_t>(t.component)];
-        }
         if (t.scale <= 0) t.scale = scale;
-        std::int64_t i0 = tissue.plan_grid.nx, j0 = tissue.plan_grid.ny, i1 = 0, j1 = 0;
-        for (std::int64_t j = 0; j < tissue.plan_grid.ny; ++j) {
-            for (std::int64_t i = 0; i < tissue.plan_grid.nx; ++i) {
-                const std::size_t b = static_cast<std::size_t>(j * tissue.plan_grid.nx + i);
-                if (tissue.plan_grid.component[b] != t.component ||
-                    tissue.plan_grid.mass[b] <= 0) continue;
-                i0 = std::min(i0, i); i1 = std::max(i1, i + 1);
-                j0 = std::min(j0, j); j1 = std::max(j1, j + 1);
-            }
-        }
-        t.x_min = (static_cast<double>(tissue.plan_grid.origin_x + i0)) * tissue.plan_grid.bin_um;
-        t.x_max = (static_cast<double>(tissue.plan_grid.origin_x + i1)) * tissue.plan_grid.bin_um;
-        t.y_min = (static_cast<double>(tissue.plan_grid.origin_y + j0)) * tissue.plan_grid.bin_um;
-        t.y_max = (static_cast<double>(tissue.plan_grid.origin_y + j1)) * tissue.plan_grid.bin_um;
     }
     // The peak of every chunk by the chunk model: the chunk's share of the
     // piece's initial cells and the binding stage (core + halo rows).

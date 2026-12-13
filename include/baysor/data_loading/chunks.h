@@ -449,6 +449,14 @@ struct ChunkGrid {
         return component[static_cast<std::size_t>(j * nx + i)];
     }
     std::int64_t index_of(double x, double y) const;
+    /// The molecules of every component, indexed by component (0: outside).
+    std::vector<std::int64_t> component_masses() const;
+    /// The occupied bounding box of every component in grid bins, half-open
+    /// (i1 <= i0 for a component without molecules), indexed by component.
+    struct Box {
+        std::int64_t i0, j0, i1, j1;
+    };
+    std::vector<Box> component_boxes() const;
 };
 
 /// One prior cell as the planner and the store see it: the exact rows of the
@@ -674,7 +682,6 @@ struct ChunkPriorGeometry {
 /// monolith loader would build them from the component's rows.
 struct ChunkComponentTable {
     int component = 0;
-    std::int64_t n_molecules = 0;          ///< grid molecules of the component
     std::vector<std::string> gene_names;   ///< sorted; gene id = index + 1
     std::vector<std::int64_t> gene_counts;
     std::vector<std::string> prior_names;  ///< sorted labels seen by the loader
@@ -692,7 +699,6 @@ struct ChunkComponentTable {
     std::vector<std::uint8_t> prior_crosses_pieces;
     double scale = -1;
     double scale_std = -1;
-    double x_min = 0, x_max = 0, y_min = 0, y_max = 0;
     bool has_prior_column = false;
 };
 

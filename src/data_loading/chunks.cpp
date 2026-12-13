@@ -176,6 +176,30 @@ PlanItem extract_item(const ChunkGrid& g, std::int64_t i0, std::int64_t j0, std:
 // Chunk grid and map
 // ============================================================================
 
+std::vector<std::int64_t> ChunkGrid::component_masses() const {
+    const std::int32_t n = component.empty() ? 0 : *std::max_element(component.begin(), component.end());
+    std::vector<std::int64_t> out(static_cast<std::size_t>(std::max(n, 0)) + 1, 0);
+    for (std::size_t b = 0; b < mass.size(); ++b) {
+        if (component[b] > 0) out[static_cast<std::size_t>(component[b])] += mass[b];
+    }
+    return out;
+}
+
+std::vector<ChunkGrid::Box> ChunkGrid::component_boxes() const {
+    const std::int32_t n = component.empty() ? 0 : *std::max_element(component.begin(), component.end());
+    std::vector<Box> out(static_cast<std::size_t>(std::max(n, 0)) + 1, Box{nx, ny, 0, 0});
+    for (std::int64_t j = 0; j < ny; ++j) {
+        for (std::int64_t i = 0; i < nx; ++i) {
+            const std::size_t b = static_cast<std::size_t>(j * nx + i);
+            if (component[b] <= 0 || mass[b] <= 0) continue;
+            Box& box = out[static_cast<std::size_t>(component[b])];
+            box.i0 = std::min(box.i0, i); box.i1 = std::max(box.i1, i + 1);
+            box.j0 = std::min(box.j0, j); box.j1 = std::max(box.j1, j + 1);
+        }
+    }
+    return out;
+}
+
 std::int64_t ChunkGrid::index_of(double x, double y) const {
     std::int64_t i = base_bin_index(x, bin_um) - origin_x;
     std::int64_t j = base_bin_index(y, bin_um) - origin_y;
@@ -1317,7 +1341,8 @@ void build_halo(ChunkPlan& plan, const ChunkGrid& grid,
 /// the same map (empty bins are cleared and refilled, labels renumbered to
 /// 1..n in their previous order).
 void finalize_plan(ChunkPlan& plan, const ChunkGrid& grid, const ChunkParams& params,
-                   const std::vector<std::int64_t>& component_mass) {
+                   const std::vector<std::int64_t>& component_mass,
+                   const std::vector<ChunkGrid::Box>& component_box) {
     std::vector<std::int32_t>& labels = plan.map.labels;
     for (std::size_t b = 0; b < grid.mass.size(); ++b) {
         if (grid.mass[b] <= 0) labels[b] = 0;
@@ -1332,15 +1357,7 @@ void finalize_plan(ChunkPlan& plan, const ChunkGrid& grid, const ChunkParams& pa
     // The territory: every empty bin inside a chunked component's occupied
     // bounding box gets the chunk of the nearest occupied bin of the component.
     for (int c : chunked_components) {
-        std::int64_t i0 = grid.nx, j0 = grid.ny, i1 = 0, j1 = 0;
-        for (std::int64_t j = 0; j < grid.ny; ++j) {
-            for (std::int64_t i = 0; i < grid.nx; ++i) {
-                const std::size_t b = static_cast<std::size_t>(j * grid.nx + i);
-                if (grid.component[b] != c || grid.mass[b] <= 0) continue;
-                i0 = std::min(i0, i); i1 = std::max(i1, i + 1);
-                j0 = std::min(j0, j); j1 = std::max(j1, j + 1);
-            }
-        }
+        const auto [i0, j0, i1, j1] = component_box[static_cast<std::size_t>(c)];
         if (i1 <= i0 || j1 <= j0) continue;
         const std::int64_t w = i1 - i0, h = j1 - j0;
         std::vector<std::uint8_t> source(static_cast<std::size_t>(w * h), 0);
@@ -1756,13 +1773,9 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
     const CutOptions cut_opts{params.molecule_budget, target, plan.margin_bins};
 
 
-    std::int32_t max_component = 0;
-    for (std::int32_t c : grid.component) max_component = std::max(max_component, c);
-    std::vector<std::int64_t> component_mass(static_cast<std::size_t>(max_component) + 1, 0);
-    for (std::size_t b = 0; b < grid.mass.size(); ++b) {
-        const std::int32_t c = grid.component[b];
-        if (c > 0) component_mass[static_cast<std::size_t>(c)] += grid.mass[b];
-    }
+    const std::vector<std::int64_t> component_mass = grid.component_masses();
+    const std::vector<ChunkGrid::Box> component_box = grid.component_boxes();
+    const std::int32_t max_component = static_cast<std::int32_t>(component_mass.size()) - 1;
 
     // The prior-cell geometry: classified once, then used by the snapping after
     // every plan (including the post-halo splits).
@@ -1789,16 +1802,7 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
             !params.chunk_every_component) {
             continue;
         }
-        // Occupied bounding box of the component.
-        std::int64_t i0 = grid.nx, j0 = grid.ny, i1 = 0, j1 = 0;
-        for (std::int64_t j = 0; j < grid.ny; ++j) {
-            for (std::int64_t i = 0; i < grid.nx; ++i) {
-                const std::size_t b = static_cast<std::size_t>(j * grid.nx + i);
-                if (grid.component[b] != c || grid.mass[b] <= 0) continue;
-                i0 = std::min(i0, i); i1 = std::max(i1, i + 1);
-                j0 = std::min(j0, j); j1 = std::max(j1, j + 1);
-            }
-        }
+        const auto [i0, j0, i1, j1] = component_box[static_cast<std::size_t>(c)];
         if (i1 <= i0 || j1 <= j0) {
             plan.notes.push_back("component " + std::to_string(c) +
                                  " is above the budget but has no occupied bin");
@@ -1828,7 +1832,7 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
             plan.notes.push_back("component " + std::to_string(c) + ": " + note);
         }
     }
-    finalize_plan(plan, grid, params, component_mass);
+    finalize_plan(plan, grid, params, component_mass, component_box);
     if (snap_cells) {
         apply_prior_cells(plan, grid, *prior_cells, prior_eligible, prior_status,
                           &prior_results);
@@ -1942,7 +1946,7 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
             }
             plan.split_rounds = round;
             plan.split_chunks += split;
-            finalize_plan(plan, grid, params, component_mass);
+            finalize_plan(plan, grid, params, component_mass, component_box);
             if (snap_cells) {
                 apply_prior_cells(plan, grid, *prior_cells, prior_eligible, prior_status,
                                   &prior_results);
@@ -3255,15 +3259,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         lookups.emplace(t.component, std::move(l));
     }
 
-    std::vector<std::int64_t> component_mass(
-        static_cast<std::size_t>(std::max<std::int32_t>(
-            plan.grid.component.empty()
-                ? 0 : *std::max_element(plan.grid.component.begin(), plan.grid.component.end()),
-            0)) + 1, 0);
-    for (std::size_t b = 0; b < plan.grid.mass.size(); ++b) {
-        const std::int32_t c = plan.grid.component[b];
-        if (c > 0) component_mass[static_cast<std::size_t>(c)] += plan.grid.mass[b];
-    }
+    const std::vector<std::int64_t> component_mass = plan.grid.component_masses();
     const int n_chunks = static_cast<int>(plan.chunks.size());
     ensure_open_file_capacity(n_chunks);
     std::vector<OutChunk> out(static_cast<std::size_t>(n_chunks) + 1);
@@ -3271,10 +3267,8 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     for (const auto& t : tables) {
         ChunkStoreComponent c;
         c.id = t.component;
-        c.n_molecules = t.n_molecules > 0
-            ? t.n_molecules
-            : (static_cast<std::size_t>(t.component) < component_mass.size()
-                   ? component_mass[static_cast<std::size_t>(t.component)] : 0);
+        c.n_molecules = static_cast<std::size_t>(t.component) < component_mass.size()
+            ? component_mass[static_cast<std::size_t>(t.component)] : 0;
         c.gene_names = t.gene_names;
         c.gene_counts = t.gene_counts;
         c.n_prior_labels = static_cast<std::int64_t>(t.prior_names.size());
@@ -3320,8 +3314,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
 
     // z variation per component, to reproduce the loader's z collapse.
     struct ZState { bool saw = false; double first = 0; bool varies = false; };
-    std::vector<ZState> kept_z(static_cast<std::size_t>(plan.grid.component.empty()
-        ? 0 : *std::max_element(plan.grid.component.begin(), plan.grid.component.end())) + 1);
+    std::vector<ZState> kept_z(component_mass.size());
     auto note_z = [](ZState& s, double z) {
         if (!s.saw) { s.saw = true; s.first = z; }
         else if (z != s.first) s.varies = true;
