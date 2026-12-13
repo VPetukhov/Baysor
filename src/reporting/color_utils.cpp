@@ -466,9 +466,7 @@ void project_ncv_colors_streaming(
     const KnnIndex anchor_index(interp.anchor_pca);
     stream_projected_neighborhood_vectors(
         pos_data, genes, model.spatial_k, model.gene_emb_t, n_genes, query_ids,
-        nullptr, /*normalize_by_dist=*/true, /*normalize=*/true,
-        model.distance_floor, /*log_transform=*/true,
-        block_size > 0 ? block_size : knn_block_size(model.spatial_k),
+        model.distance_floor, block_size > 0 ? block_size : knn_block_size(model.spatial_k),
         [&](std::int64_t block_start, const std::vector<std::int64_t>& block_ids,
             const Eigen::MatrixXf& block_vecs) {
             if (vecs_sink) vecs_sink(block_start, block_ids, block_vecs);
@@ -655,7 +653,7 @@ NcvBasisModel fit_ncv_basis_model(
     spdlog::info("NCV basis anchors: selected {} molecules for basis learning.", model.basis_ids.size());
     model.distance_floor = neighborhood_distance_floor(pos_data);
     auto anchor_cm = neighborhood_count_matrix_subset(
-        pos_data, genes, model.basis_ids, k_neighbors, n_genes, nullptr, true, true, model.distance_floor
+        pos_data, genes, model.basis_ids, k_neighbors, n_genes, model.distance_floor
     );
     for (int k = 0; k < anchor_cm.outerSize(); ++k) {
         for (Eigen::SparseMatrix<float>::InnerIterator it(anchor_cm, k); it; ++it) {
@@ -663,8 +661,8 @@ NcvBasisModel fit_ncv_basis_model(
         }
     }
 
-    model.gene_emb_t = estimate_gene_vectors(anchor_cm, genes, n_components, "ri", false);
-    if (project_basis) model.basis_vecs = project_gene_vectors(model.gene_emb_t, anchor_cm);
+    model.gene_emb_t = estimate_gene_vectors(anchor_cm, n_components, false);
+    if (project_basis) model.basis_vecs = dense_times_sparse(model.gene_emb_t, anchor_cm);
     return model;
 }
 
@@ -686,7 +684,7 @@ NcvProjectedModel fit_ncv_projected_model(
 
     model.mol_vecs = project_neighborhood_vectors(
         pos_data, genes, k_neighbors, model.basis.gene_emb_t, n_genes,
-        nullptr, nullptr, true, true, model.basis.distance_floor, true
+        nullptr, model.basis.distance_floor
     );
     return model;
 }

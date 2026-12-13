@@ -426,8 +426,6 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
     std::vector<std::vector<int>> column_genes(anchors.size());
     std::vector<std::vector<float>> column_values(anchors.size());
     std::vector<double> anchor_confidence(anchors.size(), 0.0);
-    std::vector<int> gene_ids(static_cast<std::size_t>(n_genes));
-    for (int g = 0; g < n_genes; ++g) gene_ids[static_cast<std::size_t>(g)] = g + 1;
 
     for (const auto& info : phase1) {
         NcvRows rows = load_rows(store, dir, info.chunk_id, /*processing_order=*/true);
@@ -451,8 +449,7 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
         if (local_ids.empty()) continue;
 
         Eigen::SparseMatrix<float> anchor_cm = neighborhood_count_matrix_subset(
-            pos, rows.data.gene, local_ids, spatial_k, n_genes,
-            nullptr, /*normalize_by_dist=*/true, /*normalize=*/true, distance_floor
+            pos, rows.data.gene, local_ids, spatial_k, n_genes, distance_floor
         );
         for (int col = 0; col < anchor_cm.outerSize(); ++col) {
             const std::size_t global = global_ids[static_cast<std::size_t>(col)];
@@ -483,9 +480,8 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
     column_genes = {};
     column_values = {};
 
-    Eigen::MatrixXf gene_emb_t = estimate_gene_vectors(
-        anchor_cm, gene_ids, options.n_components, "ri", /*per_molecule=*/false
-    );
+    Eigen::MatrixXf gene_emb_t =
+        estimate_gene_vectors(anchor_cm, options.n_components, /*per_molecule=*/false);
     result.basis_seconds = seconds_since(t_basis);
 
     // ------------------------------------------------------- the fast colours
@@ -548,7 +544,7 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
 
     // ------------------------------------------------------- the colour model
     const auto t_colour = clock_type::now();
-    Eigen::MatrixXf basis_vecs = project_gene_vectors(gene_emb_t, anchor_cm);
+    Eigen::MatrixXf basis_vecs = dense_times_sparse(gene_emb_t, anchor_cm);
     std::vector<std::int64_t> anchor_rows(anchors.size());
     std::vector<std::int64_t> anchor_ids(anchors.size());
     for (std::size_t i = 0; i < anchors.size(); ++i) {

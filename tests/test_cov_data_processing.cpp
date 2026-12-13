@@ -1208,44 +1208,6 @@ TEST(Cov3Data_Neighborhood, DistanceFloorRetriesWhenNearestNeighborsCoincide) {
     EXPECT_DOUBLE_EQ(floor, 5.0);
 }
 
-TEST(Cov3Data_Neighborhood, AutoDistanceFloorMatchesExplicitFloor) {
-    Eigen::MatrixXd pos(2, 12);
-    for (int i = 0; i < 12; ++i) {
-        pos(0, i) = static_cast<double>(i % 4) * 1.5;
-        pos(1, i) = static_cast<double>(i / 4) * 2.0 + 0.3 * (i % 3);
-    }
-    std::vector<int> genes = {1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3};
-    const int n_genes = 3;
-    const int k = 4;
-
-    Eigen::MatrixXf emb(2, n_genes);
-    emb << 1.0f, 0.0f, 0.0f,
-           0.0f, 1.0f, 0.0f;
-
-    // distance_floor <= 0 makes stream_projected_neighborhood_vectors compute
-    // the median closest distance itself; that must equal the explicit value.
-    const double explicit_floor = baysor::neighborhood_distance_floor(pos);
-    auto auto_floor = baysor::project_neighborhood_vectors(
-        pos, genes, k, emb, n_genes, /*query_ids=*/nullptr, /*confidences=*/nullptr,
-        /*normalize_by_dist=*/true, /*normalize=*/true, /*distance_floor=*/-1.0,
-        /*log_transform=*/false);
-    auto explicit_mat = baysor::project_neighborhood_vectors(
-        pos, genes, k, emb, n_genes, /*query_ids=*/nullptr, /*confidences=*/nullptr,
-        /*normalize_by_dist=*/true, /*normalize=*/true, explicit_floor,
-        /*log_transform=*/false);
-
-    ASSERT_EQ(auto_floor.rows(), explicit_mat.rows());
-    ASSERT_EQ(auto_floor.cols(), explicit_mat.cols());
-    EXPECT_EQ((auto_floor - explicit_mat).norm(), 0.0f);
-
-    // The floor actually matters: a huge floor changes the weighting.
-    auto huge_floor = baysor::project_neighborhood_vectors(
-        pos, genes, k, emb, n_genes, /*query_ids=*/nullptr, /*confidences=*/nullptr,
-        /*normalize_by_dist=*/true, /*normalize=*/true, 1000.0,
-        /*log_transform=*/false);
-    EXPECT_GT((auto_floor - huge_floor).norm(), 0.0f);
-}
-
 // ============================================================================
 // Molecule-graph reuse: the triangulation of the confidence step is reused for
 // the segmentation graph.

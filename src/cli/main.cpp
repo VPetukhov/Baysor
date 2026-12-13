@@ -3304,7 +3304,7 @@ int cmd_segfree(
 
     // Gene vectors via randomized indexing, then UMAP color embedding
     spdlog::info("Estimating gene colors...");
-    auto mol_vecs = estimate_gene_vectors(neighb_cm, data.gene, 20, "ri", true);
+    auto mol_vecs = estimate_gene_vectors(neighb_cm, 20, /*per_molecule=*/true);
     auto gene_colors = ncv_colors_of_vectors(mol_vecs, data.confidence);
 
     // Cell/NCV names: "V{i}" (1-based), matching Julia's get_cell_name(:ncv)

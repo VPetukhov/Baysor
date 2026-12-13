@@ -49,12 +49,12 @@ TEST(NcvKnnBlocks, CountMatrixOverSeveralBlocksMatchesPerQueryResults) {
 
     for (int k : {20, 600, 2000}) {  // one block / two blocks / three blocks
         Eigen::SparseMatrix<float> full = baysor::neighborhood_count_matrix_subset(
-            in.pos, in.genes, all_ids, k, in.n_genes, nullptr, true, true, floor);
+            in.pos, in.genes, all_ids, k, in.n_genes, floor);
         ASSERT_EQ(full.cols(), in.pos.cols());
         ASSERT_TRUE(full.isCompressed());
         for (int q : {0, 1, 2047, 2048, 2049, 4095, 4096, 4659, 4660, 4999}) {
             Eigen::SparseMatrix<float> one = baysor::neighborhood_count_matrix_subset(
-                in.pos, in.genes, std::vector<std::int64_t>{q}, k, in.n_genes, nullptr, true, true, floor);
+                in.pos, in.genes, std::vector<std::int64_t>{q}, k, in.n_genes, floor);
             std::vector<std::pair<int, float>> a, b;
             for (Eigen::SparseMatrix<float>::InnerIterator it(full, q); it; ++it) a.emplace_back(it.row(), it.value());
             for (Eigen::SparseMatrix<float>::InnerIterator it(one, 0); it; ++it) b.emplace_back(it.row(), it.value());
@@ -75,12 +75,12 @@ TEST(NcvKnnBlocks, ProjectedVectorsOverSeveralBlocksMatchPerQueryResults) {
 
     for (int k : {600, 2000}) {
         Eigen::MatrixXf full = baysor::project_neighborhood_vectors(
-            in.pos, in.genes, k, gene_emb_t, in.n_genes, nullptr, nullptr, true, true, floor, true);
+            in.pos, in.genes, k, gene_emb_t, in.n_genes, nullptr, floor);
         ASSERT_EQ(full.cols(), in.pos.cols());
         for (int q : {0, 2047, 2048, 4096, 4660, 4999}) {
             std::vector<std::int64_t> ids{q};
             Eigen::MatrixXf one = baysor::project_neighborhood_vectors(
-                in.pos, in.genes, k, gene_emb_t, in.n_genes, &ids, nullptr, true, true, floor, true);
+                in.pos, in.genes, k, gene_emb_t, in.n_genes, &ids, floor);
             for (int d = 0; d < gene_emb_t.rows(); ++d)
                 ASSERT_EQ(full(d, q), one(d, 0)) << "k=" << k << " query=" << q << " dim=" << d;
         }

@@ -2827,9 +2827,7 @@ TEST(NeighborhoodComposition, EstimateGeneVectors) {
     }
     cm.makeCompressed();
 
-    std::vector<int> gene_ids = {1, 2, 3, 1, 2, 3, 1, 2, 3, 1};
-
-    auto gene_vecs = baysor::estimate_gene_vectors(cm, gene_ids, 2, "ri", false);
+    auto gene_vecs = baysor::estimate_gene_vectors(cm, 2, false);
 
     // Should be 2 (components) x 3 (genes)
     EXPECT_EQ(gene_vecs.rows(), 2);
@@ -2843,8 +2841,7 @@ TEST(NeighborhoodComposition, EstimateGeneVectorsPerMolecule) {
     }
     cm.makeCompressed();
 
-    std::vector<int> gene_ids(10, 1);
-    auto mol_vecs = baysor::estimate_gene_vectors(cm, gene_ids, 5, "ri", true);
+    auto mol_vecs = baysor::estimate_gene_vectors(cm, 5, true);
 
     // Should be 5 (components) x 10 (molecules)
     EXPECT_EQ(mol_vecs.rows(), 5);
@@ -2865,7 +2862,7 @@ TEST(NeighborhoodComposition, ProjectNeighborhoodVectorsMatchesLoggedCountMatrix
     const double dist_floor = baysor::neighborhood_distance_floor(pos, &query_ids);
 
     auto cm = baysor::neighborhood_count_matrix_subset(
-        pos, genes, query_ids, k_neighbors, n_genes, nullptr, true, true, dist_floor
+        pos, genes, query_ids, k_neighbors, n_genes, dist_floor
     );
     for (int k = 0; k < cm.outerSize(); ++k) {
         for (Eigen::SparseMatrix<float>::InnerIterator it(cm, k); it; ++it) {
@@ -2873,10 +2870,10 @@ TEST(NeighborhoodComposition, ProjectNeighborhoodVectorsMatchesLoggedCountMatrix
         }
     }
 
-    auto gene_emb_t = baysor::estimate_gene_vectors(cm, genes, 4, "ri", false);
-    auto expected = baysor::project_gene_vectors(gene_emb_t, cm);
+    auto gene_emb_t = baysor::estimate_gene_vectors(cm, 4, false);
+    auto expected = baysor::dense_times_sparse(gene_emb_t, cm);
     auto actual = baysor::project_neighborhood_vectors(
-        pos, genes, k_neighbors, gene_emb_t, n_genes, &query_ids, nullptr, true, true, dist_floor, true
+        pos, genes, k_neighbors, gene_emb_t, n_genes, &query_ids, dist_floor
     );
 
     ASSERT_EQ(actual.rows(), expected.rows());
@@ -3202,9 +3199,7 @@ TEST(BmmLoop, HigherDropThresholdPrunesStableSmallComponent) {
 
 TEST(NeighborhoodComposition, EstimateGeneVectorsMatchesReferencePerMolecule) {
     Eigen::SparseMatrix<float> count_matrix = make_random_count_matrix(64, 320, 18, 123);
-    std::vector<int> gene_ids(count_matrix.cols(), 1);
-
-    Eigen::MatrixXf actual = baysor::estimate_gene_vectors(count_matrix, gene_ids, 8, "ri", true);
+    Eigen::MatrixXf actual = baysor::estimate_gene_vectors(count_matrix, 8, true);
     Eigen::MatrixXf expected = estimate_gene_vectors_reference(count_matrix, 8, true);
 
     ASSERT_EQ(actual.rows(), expected.rows());
@@ -3217,9 +3212,7 @@ TEST(NeighborhoodComposition, EstimateGeneVectorsMatchesReferencePerMolecule) {
 
 TEST(NeighborhoodComposition, EstimateGeneVectorsMatchesReferencePerGene) {
     Eigen::SparseMatrix<float> count_matrix = make_random_count_matrix(48, 180, 12, 456);
-    std::vector<int> gene_ids(count_matrix.cols(), 1);
-
-    Eigen::MatrixXf actual = baysor::estimate_gene_vectors(count_matrix, gene_ids, 6, "ri", false);
+    Eigen::MatrixXf actual = baysor::estimate_gene_vectors(count_matrix, 6, false);
     Eigen::MatrixXf expected = estimate_gene_vectors_reference(count_matrix, 6, false);
 
     ASSERT_EQ(actual.rows(), expected.rows());
