@@ -134,16 +134,17 @@ std::vector<int> number_label_ids(const std::vector<std::string>& text) {
 }
 
 std::vector<BoundaryPolygon> load_boundary_polygons(const std::string& path) {
-    std::vector<double> vx = read_double_column(path, "vertex_x");
-    std::vector<double> vy = read_double_column(path, "vertex_y");
-    // `label_id` when the table has it, else the `cell_id` text; a read
-    // error of either is reported as it is.
+    /// `label_id` when the table has it, else the `cell_id` text.
     const auto columns = peek_table_columns(path);
     const bool has_label_id = std::any_of(columns.begin(), columns.end(),
                                           [](const TableColumn& c) { return c.name == "label_id"; });
+    // One pass over the table, decoding only these three columns.
+    const auto arrays = read_table_columns(path, {"vertex_x", "vertex_y", has_label_id ? "label_id" : "cell_id"});
+    const std::vector<double> vx = column_numbers(arrays[0], "vertex_x");
+    const std::vector<double> vy = column_numbers(arrays[1], "vertex_y");
     const std::vector<int> labels = has_label_id
-        ? number_label_ids(read_string_column(path, "label_id"))
-        : encode_prior_labels(read_string_column(path, "cell_id"), "");
+        ? number_label_ids(column_text(arrays[2]))
+        : encode_prior_labels(column_text(arrays[2]), "");
 
     if (vx.size() != vy.size() || vx.size() != labels.size()) {
         throw std::runtime_error("Boundary file columns have inconsistent lengths: " + path); // GCOVR_EXCL_LINE: unreachable

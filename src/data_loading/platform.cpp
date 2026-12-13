@@ -487,14 +487,20 @@ double cosmx_pixel_size_from_fovs(const fs::path& fov_file) {
     } catch (const std::exception&) {
         return 0.0;
     }
-    std::vector<double> ratios;
+    // Both axes the file names in pixels and in millimetres, in one pass.
+    std::vector<std::string> names;
     for (const char* axis : {"x", "y"}) {
         const std::string px_col = std::string(axis) + "_global_px";
         const std::string mm_col = std::string(axis) + "_global_mm";
         if (!find_column(columns, px_col) || !find_column(columns, mm_col)) return 0.0;
-        const auto px = read_double_column(fov_file.string(), px_col);
-        const auto mm = read_double_column(fov_file.string(), mm_col);
-        for (size_t i = 0; i < px.size() && i < mm.size(); ++i) {
+        names.insert(names.end(), {px_col, mm_col});
+    }
+    const auto arrays = read_table_columns(fov_file.string(), names);
+    std::vector<double> ratios;
+    for (std::size_t a = 0; a < names.size(); a += 2) {
+        const auto px = column_numbers(arrays[a], names[a]);
+        const auto mm = column_numbers(arrays[a + 1], names[a + 1]);
+        for (std::size_t i = 0; i < px.size() && i < mm.size(); ++i) {
             if (std::isfinite(px[i]) && std::isfinite(mm[i]) && std::abs(px[i]) >= 1000.0) {
                 ratios.push_back(mm[i] * 1000.0 / px[i]);
             }

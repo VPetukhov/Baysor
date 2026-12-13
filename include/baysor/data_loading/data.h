@@ -10,6 +10,10 @@
 #include <Eigen/Dense>
 #include "baysor/utils/options.h"
 
+namespace arrow {
+class ChunkedArray;
+}
+
 namespace baysor {
 
 /// Core molecule-level data. Struct-of-arrays layout for cache efficiency.
@@ -88,6 +92,20 @@ bool is_table_path(const std::string& path);
 /// Read a string column from a CSV or Parquet file by name.
 /// Used for loading prior segmentation from a column in the molecule file.
 std::vector<std::string> read_string_column(const std::string& path, const std::string& col_name);
+
+/// The named columns of a CSV or Parquet table, decoded in one pass: only these
+/// columns are read (Parquet projects them, CSV decodes only them). Throws when
+/// one is absent, naming the columns the table has. A large side table such as
+/// a boundary prior is read once instead of once per column.
+std::vector<std::shared_ptr<arrow::ChunkedArray>> read_table_columns(
+    const std::string& path, const std::vector<std::string>& names);
+
+/// The values of a `read_table_columns` column: as text (any type is spelled;
+/// empty for a null) and as numbers (NaN for a null or an unparsable value,
+/// anything that is not numeric cast by Arrow).
+std::vector<std::string> column_text(const std::shared_ptr<arrow::ChunkedArray>& column);
+std::vector<double> column_numbers(const std::shared_ptr<arrow::ChunkedArray>& column,
+                                   const std::string& name = "");
 
 // ============================================================================
 // One reader for every pass over the input table

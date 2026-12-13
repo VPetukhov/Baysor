@@ -139,34 +139,6 @@ void drain(arrow::RecordBatchReader& reader) {
     while (reader.ReadNext(&batch).ok() && batch) {}
 }
 
-/// Read a CSV file into an Arrow Table
-std::shared_ptr<arrow::Table> read_csv_arrow(const std::string& path, const InputFormat& fmt) {
-    auto input = open_input_stream(path, fmt.compression);
-    // Let Arrow auto-detect types
-    auto reader = arrow_unwrap(
-        arrow::csv::TableReader::Make(arrow::io::default_io_context(), input,
-                                       arrow::csv::ReadOptions::Defaults(), fmt.parse_options(),
-                                       arrow::csv::ConvertOptions::Defaults()));
-    return arrow_unwrap(reader->Read());
-}
-
-/// Read a Parquet file into an Arrow Table
-std::shared_ptr<arrow::Table> read_parquet_arrow(const std::string& path) {
-    auto input = arrow_unwrap(arrow::io::ReadableFile::Open(path));
-    parquet::arrow::FileReaderBuilder builder;
-    ARROW_CHECK_OK(builder.Open(input));
-    auto reader = arrow_unwrap(builder.Build());
-    std::shared_ptr<arrow::Table> table;
-    ARROW_CHECK_OK(reader->ReadTable(&table));
-    return table;
-}
-
-/// Read a tabular file (detect format by extension, transparently gunzip `.gz`)
-std::shared_ptr<arrow::Table> read_table(const std::string& path) {
-    const InputFormat fmt = input_format(path);
-    return fmt.parquet() ? read_parquet_arrow(path) : read_csv_arrow(path, fmt);
-}
-
 int find_column_index(const std::shared_ptr<arrow::Schema>& schema, const std::string& name) {
     int idx = schema->GetFieldIndex(name);
     if (idx < 0) {
@@ -926,43 +898,6 @@ bool is_table_path(const std::string& path) {
     }
 }
 
-// ============================================================================
-// Read a single string column (for prior segmentation column references)
-// ============================================================================
-
-std::vector<std::string> read_string_column(const std::string& path, const std::string& col_name) {
-    auto table = read_table(path);
-    std::vector<std::string> values;
-    values.reserve(static_cast<size_t>(table->num_rows()));
-    for (const auto& chunk : table->column(find_column_index(table->schema(), col_name))->chunks()) {
-        StringArrayView view(chunk);
-        for (int64_t i = 0; i < chunk->length(); ++i) values.push_back(view.value(i));
-    }
-    return values;
-}
-
-/// Null and unparsable values become NaN.
-std::vector<double> read_double_column(const std::string& path, const std::string& col_name) {
-    auto table = read_table(path);
-    std::vector<double> values;
-    values.reserve(static_cast<size_t>(table->num_rows()));
-    for (auto chunk : table->column(find_column_index(table->schema(), col_name))->chunks()) {
-        if (!is_text_type(chunk->type_id()) &&
-                !visit_number_array(chunk->type_id(), *chunk, [](const auto&) {})) {
-            // Dictionaries, booleans, ...: Arrow's cast.
-            auto cast = arrow::compute::Cast(*chunk, arrow::TypeHolder(arrow::float64()));
-            if (!cast.ok()) {
-                throw std::runtime_error("Cannot convert column '" + col_name +
-                                         "' to double: " + cast.status().ToString());
-            }
-            chunk = *cast;
-        }
-        NumericArrayView view(chunk);
-        for (int64_t i = 0; i < chunk->length(); ++i) values.push_back(view.value_or_nan(i));
-    }
-    return values;
-}
-
 namespace {
 
 ColumnKind column_kind(const std::shared_ptr<arrow::DataType>& type) {
@@ -996,6 +931,95 @@ std::shared_ptr<arrow::Schema> csv_header(const std::string& path, const InputFo
 }
 
 }  // namespace
+
+// ============================================================================
+// Read single columns (for prior segmentation column references)
+// ============================================================================
+
+namespace {
+
+/// The named columns of a table, decoded in one pass: only these columns are
+/// read (Parquet projects them, CSV decodes only them). Throws when one is
+/// absent, naming the columns the table has.
+std::vector<std::shared_ptr<arrow::ChunkedArray>> project_columns(
+    const std::string& path, const std::vector<std::string>& names) {
+    const InputFormat fmt = input_format(path);
+    std::vector<std::shared_ptr<arrow::ChunkedArray>> columns;
+    columns.reserve(names.size());
+    if (fmt.parquet()) {
+        auto reader = open_parquet_reader(path);
+        const auto schema = get_parquet_schema(reader);
+        std::vector<int> indices;
+        indices.reserve(names.size());
+        for (const auto& name : names) indices.push_back(find_column_index(schema, name));
+        std::shared_ptr<arrow::Table> table;
+        ARROW_CHECK_OK(reader->ReadTable(indices, &table));
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            columns.push_back(table->column(static_cast<int>(i)));
+        }
+        return columns;
+    }
+    // The header, for the columns the message can name; then the projection.
+    const auto header = csv_header(path, fmt);
+    for (const auto& name : names) find_column_index(header, name);
+    auto convert = arrow::csv::ConvertOptions::Defaults();
+    convert.include_columns = names;
+    auto reader = arrow_unwrap(arrow::csv::TableReader::Make(
+        arrow::io::default_io_context(), open_input_stream(path, fmt.compression),
+        arrow::csv::ReadOptions::Defaults(), fmt.parse_options(), convert));
+    const auto table = arrow_unwrap(reader->Read());
+    for (const auto& name : names) {
+        columns.push_back(table->column(find_column_index(table->schema(), name)));
+    }
+    return columns;
+}
+
+}  // namespace
+
+std::vector<std::shared_ptr<arrow::ChunkedArray>> read_table_columns(
+    const std::string& path, const std::vector<std::string>& names) {
+    return project_columns(path, names);
+}
+
+std::vector<std::string> column_text(const std::shared_ptr<arrow::ChunkedArray>& column) {
+    std::vector<std::string> values;
+    values.reserve(static_cast<std::size_t>(column->length()));
+    for (const auto& chunk : column->chunks()) {
+        StringArrayView view(chunk);
+        for (int64_t i = 0; i < chunk->length(); ++i) values.push_back(view.value(i));
+    }
+    return values;
+}
+
+/// Null and unparsable values become NaN.
+std::vector<double> column_numbers(const std::shared_ptr<arrow::ChunkedArray>& column,
+                                   const std::string& name) {
+    std::vector<double> values;
+    values.reserve(static_cast<std::size_t>(column->length()));
+    for (auto chunk : column->chunks()) {
+        if (!is_text_type(chunk->type_id()) &&
+                !visit_number_array(chunk->type_id(), *chunk, [](const auto&) {})) {
+            // Dictionaries, booleans, lists, ...: Arrow's cast.
+            auto cast = arrow::compute::Cast(*chunk, arrow::TypeHolder(arrow::float64()));
+            if (!cast.ok()) {
+                throw std::runtime_error("Cannot convert column '" + name + "' to double: " +
+                                         cast.status().ToString());
+            }
+            chunk = *cast;
+        }
+        NumericArrayView view(chunk);
+        for (int64_t i = 0; i < chunk->length(); ++i) values.push_back(view.value_or_nan(i));
+    }
+    return values;
+}
+
+std::vector<std::string> read_string_column(const std::string& path, const std::string& col_name) {
+    return column_text(read_table_columns(path, {col_name}).front());
+}
+
+std::vector<double> read_double_column(const std::string& path, const std::string& col_name) {
+    return column_numbers(read_table_columns(path, {col_name}).front(), col_name);
+}
 
 std::vector<TableColumn> peek_table_columns(const std::string& path) {
     const InputFormat fmt = input_format(path);

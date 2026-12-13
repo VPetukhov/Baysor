@@ -206,6 +206,32 @@ TEST(Cov1Data_Readers, StringColumnTypes) {
     EXPECT_EQ(baysor::read_string_column(path, "num"), (std::vector<std::string>{"101", "202"}));
 }
 
+TEST(Cov1Data_Readers, TablesAreReadColumnByColumnInTheRequestedOrder) {
+    TempDir dir("cov1_data");
+    auto x = arr_f64({1.5, 2.5});
+    auto y = arr_i32({3, 4});
+    auto gene = arr_str({"G1", "G2"});
+    auto path = write_parquet(dir, "cols.parquet", {{"x", x}, {"gene", gene}, {"y", y}});
+
+    // One pass, the named columns in the order of the request (not the file's).
+    const auto arrays = baysor::read_table_columns(path, {"y", "gene"});
+    ASSERT_EQ(arrays.size(), 2u);
+    EXPECT_EQ(baysor::column_numbers(arrays[0], "y"), (std::vector<double>{3.0, 4.0}));
+    EXPECT_EQ(baysor::column_text(arrays[1]), (std::vector<std::string>{"G1", "G2"}));
+    // A missing column is an error, not an empty result.
+    EXPECT_THROW_MSG(baysor::read_table_columns(path, {"nope"}), std::runtime_error,
+                     "Column 'nope' not found in the data");
+
+    // The same for CSV, where the request also restricts what is decoded.
+    const auto csv = dir.write("cols.csv", "x,gene,y\n1.5,G1,3\n2.5,G2,4\n");
+    const auto from_csv = baysor::read_table_columns(csv, {"y", "gene"});
+    ASSERT_EQ(from_csv.size(), 2u);
+    EXPECT_EQ(baysor::column_numbers(from_csv[0], "y"), (std::vector<double>{3.0, 4.0}));
+    EXPECT_EQ(baysor::column_text(from_csv[1]), (std::vector<std::string>{"G1", "G2"}));
+    EXPECT_THROW_MSG(baysor::read_table_columns(csv, {"nope"}), std::runtime_error,
+                     "Column 'nope' not found in the data");
+}
+
 // ============================================================================
 // data.cpp — load_molecules (CSV)
 // ============================================================================
