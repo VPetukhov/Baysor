@@ -196,58 +196,46 @@ PolygonFormat parse_polygon_format(const std::string& format) {
         ". Expected one of FeatureCollection, GeometryCollection, GeometryCollectionLegacy, none");
 }
 
-static nlohmann::json polygons_to_geojson_json(
-    const PolygonCollection& polygons,
-    PolygonFormat format
-) {
-    nlohmann::json out;
+/// One polygon as the GeoJSON member of `format`; nlohmann's keys are sorted,
+/// as the hand-written merge of a split run writes them.
+nlohmann::json polygon_to_geojson_member(const std::string& cell_name,
+                                         const Eigen::MatrixXd& poly, PolygonFormat format) {
+    const auto vertices = polygon_vertices(poly);
+    const bool is_feature = format == PolygonFormat::FeatureCollection;
+    if (is_feature && vertices.size() < 3) return nlohmann::json();
 
-    const bool is_feature = (format == PolygonFormat::FeatureCollection);
-    const bool is_legacy = (format == PolygonFormat::GeometryCollectionLegacy);
+    nlohmann::json ring = nlohmann::json::array();
+    for (const auto& xy : vertices) ring.push_back({xy[0], xy[1]});
+
     if (is_feature) {
-        out["type"] = "FeatureCollection";
-        out["features"] = nlohmann::json::array();
-    } else {
-        out["type"] = "GeometryCollection";
-        out["geometries"] = nlohmann::json::array();
-    }
-
-    for (const auto& [cell_name, poly] : polygons) {
-        const auto vertices = polygon_vertices(poly);
-        if (is_feature && vertices.size() < 3) {
-            continue;
-        }
-
-        nlohmann::json ring = nlohmann::json::array();
-        for (const auto& xy : vertices) ring.push_back({xy[0], xy[1]});
-
-        nlohmann::json geom = {
-            {"type", "Polygon"},
-            {"coordinates", nlohmann::json::array({ring})}
+        return nlohmann::json{
+            {"type", "Feature"},
+            {"id", cell_name},
+            {"geometry", {{"type", "Polygon"}, {"coordinates", nlohmann::json::array({ring})}}},
+            {"properties", {{"cell", cell_name}}}
         };
-
-        if (is_feature) {
-            out["features"].push_back({
-                {"type", "Feature"},
-                {"id", cell_name},
-                {"geometry", geom},
-                {"properties", {
-                    {"cell", cell_name}
-                }}
-            });
-        } else {
-            nlohmann::json cell = is_legacy ? nlohmann::json(legacy_polygon_cell_id(cell_name))
-                                            : nlohmann::json(cell_name);
-            out["geometries"].push_back({
-                {"type", "Polygon"},
-                {"coordinates", nlohmann::json::array({ring})},
-                {"cell", cell}
-            });
-        }
     }
-
-    return out;
+    const nlohmann::json cell = format == PolygonFormat::GeometryCollectionLegacy
+                                    ? nlohmann::json(legacy_polygon_cell_id(cell_name))
+                                    : nlohmann::json(cell_name);
+    return nlohmann::json{
+        {"type", "Polygon"},
+        {"coordinates", nlohmann::json::array({ring})},
+        {"cell", cell}
+    };
 }
+
+/// Append the members of `polygons` to `out`, separated by commas.
+void write_geojson_members(std::ostream& out, const PolygonCollection& polygons,
+                           PolygonFormat format, bool* first) {
+    for (const auto& [name, poly] : polygons) {
+        const nlohmann::json member = polygon_to_geojson_member(name, poly, format);
+        if (member.is_null()) continue;
+        out << (*first ? "" : ",") << member.dump();
+        *first = false;
+    }
+}
+
 
 // ============================================================================
 // Count matrices (rows in cell order)
@@ -998,14 +986,32 @@ void save_cell_stats_rows(CellStatsRowSource& rows, const std::vector<std::strin
 // save_polygons_geojson
 // ============================================================================
 
+std::string geojson_head(PolygonFormat format) {
+    return format == PolygonFormat::FeatureCollection ? "{\"features\":[" : "{\"geometries\":[";
+}
+
+std::string geojson_tail(PolygonFormat format) {
+    return format == PolygonFormat::FeatureCollection ? "],\"type\":\"FeatureCollection\"}"
+                                                     : "],\"type\":\"GeometryCollection\"}";
+}
+
 void save_polygons_geojson(const PolygonCollection& polygons,
                             const std::string& path,
                             const std::string& format) {
     const PolygonFormat fmt = parse_polygon_format(format);
     if (fmt == PolygonFormat::None || polygons.empty()) return;
 
-    const std::string text = polygons_to_geojson_json(polygons, fmt).dump();
-    write_text_file_atomically(path, text);
+    // The file is written polygon by polygon: the tree of a whole-slide
+    // collection (about 100 B per vertex) never exists.
+    write_file_atomically(path, [&](const std::string& tmp) {
+        std::ofstream out(tmp, std::ios::binary);
+        if (!out) throw std::runtime_error("save_polygons_geojson: cannot write '" + tmp + "'");
+        out << geojson_head(fmt);
+        bool first = true;
+        write_geojson_members(out, polygons, fmt, &first);
+        out << geojson_tail(fmt);
+        close_checked(out, tmp);
+    });
 }
 
 void save_polygons_geoparquet(const PolygonCollection& polygons,
@@ -1023,22 +1029,30 @@ void save_polygon_stack_geojson(const PolygonStack& polygons,
     const PolygonFormat fmt = parse_polygon_format(format);
     if (fmt == PolygonFormat::None || polygons.empty()) return;
 
-    nlohmann::json by_layer = nlohmann::json::object();
-    bool has_3d = false;
-
+    // The 2D collection goes to its own file; each z layer is one collection
+    // of the 3D object, written in key order like nlohmann writes them.
+    std::map<std::string, const PolygonCollection*> layers;
     for (const auto& [layer_name, poly] : polygons) {
-        if (layer_name == "2d") {
-            save_polygons_geojson(poly, out_paths.polygons_2d, format);
-            continue;
-        }
-        by_layer[layer_name] = polygons_to_geojson_json(poly, fmt);
-        has_3d = true;
+        if (layer_name == "2d") save_polygons_geojson(poly, out_paths.polygons_2d, format);
+        else layers[layer_name] = &poly;
     }
+    if (layers.empty()) return;
 
-    if (!has_3d) return;
-
-    const std::string text = by_layer.dump();
-    write_text_file_atomically(out_paths.polygons_3d, text);
+    write_file_atomically(out_paths.polygons_3d, [&](const std::string& tmp) {
+        std::ofstream out(tmp, std::ios::binary);
+        if (!out) throw std::runtime_error("save_polygon_stack_geojson: cannot write '" + tmp + "'");
+        out << '{';
+        bool first_layer = true;
+        for (const auto& [layer, collection] : layers) {
+            out << (first_layer ? "" : ",") << nlohmann::json(layer).dump() << ':' << geojson_head(fmt);
+            bool first = true;
+            write_geojson_members(out, *collection, fmt, &first);
+            out << geojson_tail(fmt);
+            first_layer = false;
+        }
+        out << '}';
+        close_checked(out, tmp);
+    });
 }
 
 void save_polygon_stack_geoparquet(const PolygonStack& polygons,

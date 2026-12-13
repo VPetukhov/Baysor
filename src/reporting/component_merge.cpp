@@ -601,12 +601,10 @@ void for_each_polygon(const std::string& path, bool stack,
 
 void merge_geojson_polygons(const std::vector<ComponentFile>& inputs, const std::string& out_path,
                             const std::string& format, bool stack) {
-    const bool features = parse_polygon_format(format) == PolygonFormat::FeatureCollection;
-    const std::string key = features ? "features" : "geometries";
-    const std::string type = features ? "FeatureCollection" : "GeometryCollection";
+    const PolygonFormat fmt = parse_polygon_format(format);
     // The layout of save_polygons_geojson (nlohmann's sorted keys).
-    const std::string head = "{\"" + key + "\":[";
-    const std::string tail = "],\"type\":\"" + type + "\"}";
+    const std::string head = geojson_head(fmt);
+    const std::string tail = geojson_tail(fmt);
 
     if (!stack) {
         write_file_atomically(out_path, [&](const std::string& tmp) {

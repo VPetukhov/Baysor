@@ -293,6 +293,11 @@ void save_matrix_to_tsv(const Eigen::SparseMatrix<float, Eigen::RowMajor, Storag
                         const std::vector<std::string>& cell_names,
                         const std::string& path);
 
+/// The text before the first and after the last member of a GeoJSON document
+/// of `format` (nlohmann's sorted-key layout, the same as a split run's merge).
+std::string geojson_head(PolygonFormat format);
+std::string geojson_tail(PolygonFormat format);
+
 /// Convert polygons to GeoJSON and save
 void save_polygons_geojson(const PolygonCollection& polygons,
                            const std::string& path,

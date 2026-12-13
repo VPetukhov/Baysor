@@ -190,9 +190,6 @@ bool write_polygons(const OutputStageInputs& in, const MoleculeData& data,
                     const std::vector<int>& assignment,
                     const std::vector<std::string>& cell_names,
                     PolygonCollection* poly_joined, PolygonStack* poly_stack) {
-    if (in.output_style != OutputStyle::Parquet && in.polygon_format == "none" && !in.plot) {
-        return false;
-    }
     return run_optional_output_stage(
         "polygons", "cell polygons", "The polygon files are not written.", [&]() {
             auto pos = data.position_matrix();
@@ -300,12 +297,16 @@ OutputStageResult write_output_stage(const OutputStageInputs& in) {
                               cluster_per_cell, cell_lifespan, cell_names, n_cells,
                               &result.cell_stats, &result.cell_stat_col_names, &result.qc_flags,
                               &result.qc_summary);
-    result.have_polygons = write_polygons<N, IdxT>(in, data, assignment, cell_names,
-                                                   &result.polygons, &result.polygon_stack);
-    if (!result.have_polygons) {
-        result.polygons.clear();
-        result.polygon_stack.clear();
-        ++n_optional_failures;
+    // The polygon files are written for the Parquet style, a format other than
+    // `none`, or a report (the report draws the outlines); an optional stage.
+    if (in.output_style == OutputStyle::Parquet || in.polygon_format != "none" || in.plot) {
+        result.have_polygons = write_polygons<N, IdxT>(in, data, assignment, cell_names,
+                                                       &result.polygons, &result.polygon_stack);
+        if (!result.have_polygons) {
+            result.polygons.clear();
+            result.polygon_stack.clear();
+            ++n_optional_failures;
+        }
     }
     write_counts<IdxT>(in, data, assignment, cell_names, result.qc_flags, n_cells);
     result.n_optional_failures = n_optional_failures;
