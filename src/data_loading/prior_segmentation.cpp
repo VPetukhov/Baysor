@@ -2,6 +2,7 @@
 #include "baysor/processing/utils/utils.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/strings.h"
+#include "baysor/processing/utils/stats.h"
 
 #include <algorithm>
 #include <charconv>
@@ -187,9 +188,7 @@ double choose_boundary_grid_size(const std::vector<BoundaryPolygon>& polygons) {
     for (const auto& poly : polygons) {
         dims.push_back(std::max(poly.max_x - poly.min_x, poly.max_y - poly.min_y));
     }
-    std::sort(dims.begin(), dims.end());
-    double median = dims[dims.size() / 2];
-    return std::max(10.0, median * 2.0);
+    return std::max(10.0, upper_median(std::move(dims)) * 2.0);
 }
 
 long long boundary_grid_key(int gx, int gy) {
@@ -423,37 +422,15 @@ std::pair<double, double> estimate_scale_from_assignment(
 
     // For each center, find distance to nearest neighbor, then take radius = dist / 2.
     // With k >= 3 the kNN rows always hold a non-self neighbour.
-    auto knn = knn_parallel(center_mat, center_mat, std::min(8, n_centers), true);
+    auto knn = knn_parallel(center_mat, center_mat, std::min(8, n_centers));
     std::vector<double> radii(n_centers);
     for (int i = 0; i < n_centers; ++i) {
         const int nn = (knn.idx_row(i)[0] == i) ? 1 : 0;  // first non-self neighbour
         radii[i] = knn.dist_row(i)[nn] / 2.0;
     }
 
-    // Compute median and MAD (median absolute deviation, normalized)
-    std::sort(radii.begin(), radii.end());
-    double median_radius;
-    if (n_centers % 2 == 0) {
-        median_radius = (radii[n_centers / 2 - 1] + radii[n_centers / 2]) / 2.0;
-    } else {
-        median_radius = radii[n_centers / 2];
-    }
-
-    // MAD with normalization factor 1.4826 (for consistency with normal distribution)
-    std::vector<double> abs_devs(n_centers);
-    for (int i = 0; i < n_centers; ++i) {
-        abs_devs[i] = std::abs(radii[i] - median_radius);
-    }
-    std::sort(abs_devs.begin(), abs_devs.end());
-    double mad;
-    if (n_centers % 2 == 0) {
-        mad = (abs_devs[n_centers / 2 - 1] + abs_devs[n_centers / 2]) / 2.0;
-    } else {
-        mad = abs_devs[n_centers / 2];
-    }
-    mad *= 1.4826;  // normalize=true in Julia's mad()
-
-    return {median_radius, mad};
+    // Median and MAD (normalized as Julia's mad(normalize=true))
+    return median_and_mad(std::move(radii));
 }
 
 // ============================================================================
@@ -477,26 +454,7 @@ std::pair<double, double> estimate_scale_from_image_areas(
             std::to_string(n) + " < 3). Please specify scale manually.");
     }
 
-    std::sort(radii.begin(), radii.end());
-    double median_radius;
-    if (n % 2 == 0) {
-        median_radius = (radii[n / 2 - 1] + radii[n / 2]) / 2.0;
-    } else {
-        median_radius = radii[n / 2];
-    }
-
-    std::vector<double> abs_devs(n);
-    for (int i = 0; i < n; ++i) abs_devs[i] = std::abs(radii[i] - median_radius);
-    std::sort(abs_devs.begin(), abs_devs.end());
-    double mad;
-    if (n % 2 == 0) {
-        mad = (abs_devs[n / 2 - 1] + abs_devs[n / 2]) / 2.0;
-    } else {
-        mad = abs_devs[n / 2];
-    }
-    mad *= 1.4826;  // normalize to consistent with normal distribution
-
-    return {median_radius, mad};
+    return median_and_mad(std::move(radii));
 }
 
 static void filter_component_pixel_areas_by_molecules(

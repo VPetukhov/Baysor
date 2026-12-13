@@ -1,11 +1,12 @@
-// Tests of the chunk plan (data_loading/chunks.h): the seam planner against the
-// Python prototype of notes/limited-memory/chunks, the soft target, ownership,
-// the exact halo rule, determinism and the store round trip.
+// Tests of the chunk plan (data_loading/chunks.h): the seam planner on the
+// grids of the chunk-geometry study, the soft target, ownership, the exact halo
+// rule, determinism and the store round trip.
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -14,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <set>
 #include <string>
@@ -93,46 +95,6 @@ ChunkGrid grid_of(const S2Fixture& f) {
 }
 
 
-// Without a target the seam planner is the prototype's M2-noinf on the grids of
-// the geometry study (the task's parity list).
-TEST(ChunksPlanner, EqualsThePythonSeamPrototype) {
-    for (const auto& name : {
-             "m2n_xenium_prime_ovarian_T4M.bin",
-             "m2n_xenium_prime_ovarian_T16M.bin",
-             "m2n_xenium_breast_rep1_T4M.bin",
-             "m2n_atera_kidney_T16M.bin",
-         }) {
-        const S2Fixture f = read_fixture(name);
-        const ChunkGrid grid = grid_of(f);
-        ChunkParams params;
-        params.molecule_budget = f.budget;
-        params.bin_um = f.bin_um;
-        params.halo_um = 21.0;
-        params.seam_band = 0.10;
-        params.seam_step = 3;
-        params.seam_extra_chunk = 0;
-        params.seam_max_aspect = 2.5;
-        const ChunkPlan plan = plan_chunks(grid, params, -1.0);
-        ASSERT_EQ(plan.chunks.size(), static_cast<std::size_t>(
-                      *std::max_element(f.labels.begin(), f.labels.end())) + 1) << name;
-        std::int64_t compared = 0, mismatched = 0;
-        for (std::size_t b = 0; b < f.labels.size(); ++b) {
-            if (f.labels[b] < 0) continue;
-            ++compared;
-            if (plan.map.labels[b] != static_cast<std::int32_t>(f.labels[b]) + 1) {
-                if (mismatched < 3) {
-                    ADD_FAILURE() << name << ": bin " << b << " (" << (b % f.nx) << ", "
-                                  << (b / f.nx) << ") prototype " << f.labels[b] << " plan "
-                                  << plan.map.labels[b];
-                }
-                ++mismatched;
-            }
-        }
-        EXPECT_EQ(mismatched, 0) << name << ": " << compared << " occupied bins compared";
-    }
-}
-
-
 // The target at the cap on grids whose bin masses do not divide the quantiles:
 // every chunk fits the cap, the cores cover the piece, the count is at least
 // ceil(mass / T), and no cut reports a cap window whose bounds cross.
@@ -169,7 +131,6 @@ TEST(ChunksPlanner, TargetAtTheCapKeepsEveryChunkWithinTheBudget) {
         ChunkParams params;
         params.molecule_budget = budget;
         params.target_molecules = budget;  // the soft target at the cap
-        params.bin_um = 16;
         params.halo_um = 8;  // 2 bins: the margin is 2 bins, small grids
         const ChunkPlan plan = plan_chunks(g, params, -1.0);
         const std::int64_t exact = (mass + budget - 1) / budget;
@@ -246,12 +207,22 @@ TEST(ChunksPlanner, ExactHaloCoversWithinHOnly) {
         }
         return best;
     };
-    std::int64_t within = 0, missed = 0, beyond = 0;
+    std::int64_t within = 0, missed = 0, beyond = 0, skipped = 0;
+    const ChunkHaloProbe probe(plan);
+    std::vector<int> near;
     const double step = 3.7;  // a non-commensurate sample of the plane
     for (double y = -10; y < ny * g.bin_um; y += step) {
         for (double x = -10; x < nx * g.bin_um; x += step) {
             const int core = plan.map.chunk_of(x, y);
             if (core <= 0) continue;  // outside the piece
+            // The store skips the exact test in a bin not flagged as near
+            // another chunk: there, no chunk but the core one is within h.
+            const std::int64_t bin = g.index_of(x, y);
+            if (bin >= 0 && !plan.near_other_chunk[static_cast<std::size_t>(bin)]) {
+                ++skipped;
+                probe.chunks_near(x, y, near);
+                for (int k : near) EXPECT_EQ(k, core) << "(" << x << ", " << y << ")";
+            }
             for (std::size_t k = 1; k <= plan.chunks.size(); ++k) {
                 const double d = distance(static_cast<int>(k), x, y);
                 if (d <= params.halo_um - 1e-6) {
@@ -282,6 +253,7 @@ TEST(ChunksPlanner, ExactHaloCoversWithinHOnly) {
         }
     }
     EXPECT_GT(within, 0);
+    EXPECT_GT(skipped, 0);
     EXPECT_EQ(missed, 0);
     EXPECT_EQ(beyond, 0);
 }
@@ -380,9 +352,7 @@ TEST(ChunksPlanner, EmptyBinsCarryTheLabelOfTheirNearestOccupiedBin) {
 
 // The acceptance cells of the chunk task: the soft target at the cap gives at
 // least ceil(mass / T) chunks, every chunk fits the budget and the cores cover
-// the piece. With BAYSOR_CHUNK_LABELS_DIR set the label grid of every cell is
-// written there (the tables and maps of the implementation report are computed
-// from those dumps).
+// the piece.
 TEST(ChunksPlanner, TargetAtTheCapOnTheStudySlides) {
     struct Cell {
         const char* fixture;
@@ -401,14 +371,12 @@ TEST(ChunksPlanner, TargetAtTheCapOnTheStudySlides) {
         {"grid_xenium_lung_cancer.bin", "xenium_lung_cancer", 2'000'000},
         {"grid_xenium_lung_cancer.bin", "xenium_lung_cancer", 4'000'000},
     };
-    const char* dump_dir = std::getenv("BAYSOR_CHUNK_LABELS_DIR");
     for (const auto& cell : cells) {
         const S2Fixture f = read_fixture(cell.fixture);
         const ChunkGrid grid = grid_of(f);
         ChunkParams params;
         params.molecule_budget = cell.budget;
         params.target_molecules = cell.budget;  // the target at the cap
-        params.bin_um = f.bin_um;
         params.halo_um = 21.0;
         const ChunkPlan plan = plan_chunks(grid, params, -1.0);
         std::int64_t mass = 0;
@@ -429,34 +397,6 @@ TEST(ChunksPlanner, TargetAtTheCapOnTheStudySlides) {
                      cell.slide, static_cast<long long>(cell.budget / 1'000'000),
                      plan.chunks.size(), static_cast<double>(smallest) / 1e6,
                      static_cast<double>(largest) / 1e6, static_cast<long long>(sum));
-        if (dump_dir) {
-            const std::string path = std::string(dump_dir) + "/" + cell.slide + "_T" +
-                std::to_string(cell.budget / 1'000'000) + "M.plan";
-            std::ofstream out(path, std::ios::binary | std::ios::trunc);
-            ASSERT_TRUE(out.good()) << path;
-            const char magic[8] = {'C', 'P', 'L', 'A', 'N', 'L', 'B', 'L'};
-            out.write(magic, 8);
-            const std::int32_t version = 1;
-            const std::int32_t nx = static_cast<std::int32_t>(f.nx);
-            const std::int32_t ny = static_cast<std::int32_t>(f.ny);
-            const std::int32_t n_chunks = static_cast<std::int32_t>(plan.chunks.size());
-            const std::int32_t budget = static_cast<std::int32_t>(cell.budget);
-            const std::int64_t origin_x = f.origin_x, origin_y = f.origin_y;
-            out.write(reinterpret_cast<const char*>(&version), sizeof(version));
-            out.write(reinterpret_cast<const char*>(&nx), sizeof(nx));
-            out.write(reinterpret_cast<const char*>(&ny), sizeof(ny));
-            out.write(reinterpret_cast<const char*>(&n_chunks), sizeof(n_chunks));
-            out.write(reinterpret_cast<const char*>(&budget), sizeof(budget));
-            out.write(reinterpret_cast<const char*>(&origin_x), sizeof(origin_x));
-            out.write(reinterpret_cast<const char*>(&origin_y), sizeof(origin_y));
-            out.write(reinterpret_cast<const char*>(plan.map.labels.data()),
-                      static_cast<std::streamsize>(plan.map.labels.size() * sizeof(std::int32_t)));
-            for (const auto& c : plan.chunks) {
-                const std::int64_t core = c.core_molecules;
-                out.write(reinterpret_cast<const char*>(&core), sizeof(core));
-            }
-            out.close();
-        }
     }
 }
 
@@ -514,10 +454,11 @@ TEST(ChunksPlanner, PlanIsDeterministicAndHaloFollowsTheRule) {
     const ChunkPlan a = plan_chunks(g, params, -1.0);
     const ChunkPlan b = plan_chunks(g, params, -1.0);
     EXPECT_EQ(a.map, b.map);
-    EXPECT_EQ(a.halo_chunks, b.halo_chunks);
+    EXPECT_EQ(a.near_other_chunk, b.near_other_chunk);
 
-    // Every bin in the halo of chunk k is at most halo_bins Chebyshev bins from
-    // its territory, belongs to the same component, and is not its territory.
+    // Every bin flagged as near another chunk is at most halo_bins Chebyshev
+    // bins from the territory of a chunk other than its own.
+    std::vector<char> near_some(static_cast<std::size_t>(nx * ny), 0);
     for (const auto& chunk : a.chunks) {
         // Rebuild the bin list of the chunk from the label grid.
         std::set<std::int64_t> core;
@@ -530,14 +471,7 @@ TEST(ChunksPlanner, PlanIsDeterministicAndHaloFollowsTheRule) {
         }
         ASSERT_FALSE(core.empty());
         for (std::int64_t b = 0; b < nx * ny; ++b) {
-            bool listed = false;
-            for (std::int32_t h = a.halo_offsets[static_cast<std::size_t>(b)];
-                 h < a.halo_offsets[static_cast<std::size_t>(b) + 1]; ++h) {
-                if (a.halo_chunks[static_cast<std::size_t>(h)] == chunk.id) listed = true;
-            }
-            if (!listed) continue;
-            ASSERT_NE(a.map.labels[static_cast<std::size_t>(b)], chunk.id)
-                << "a chunk's own core bin in its halo";
+            if (a.map.labels[static_cast<std::size_t>(b)] == chunk.id) continue;
             const std::int64_t i = b % nx, j = b / nx;
             bool near = false;
             for (std::int64_t dj = -a.halo_bins; dj <= a.halo_bins && !near; ++dj) {
@@ -547,7 +481,12 @@ TEST(ChunksPlanner, PlanIsDeterministicAndHaloFollowsTheRule) {
                     if (core.count(jj * nx + ii)) near = true;
                 }
             }
-            EXPECT_TRUE(near) << "halo bin " << b << " of chunk " << chunk.id;
+            if (near) near_some[static_cast<std::size_t>(b)] = 1;
+        }
+    }
+    for (std::int64_t b = 0; b < nx * ny; ++b) {
+        if (a.near_other_chunk[static_cast<std::size_t>(b)]) {
+            EXPECT_TRUE(near_some[static_cast<std::size_t>(b)]) << "flagged bin " << b;
         }
     }
 }
@@ -719,12 +658,11 @@ void store_case(const TempDir& dir, const Table& t, bool parquet,
     }
     DatasetSummary summary;
     FineGrid fine;
-    DensityGrid g16;
     const ComponentParams cparams;
-    scan_density_grid(path, mol, cparams, &summary, &fine, &g16);
-    const ComponentDetection det = detect_components(g16, &fine, cparams);
+    const DensityGrid density = scan_density_grid(path, mol, cparams, &summary, &fine);
+    const ComponentDetection det = detect_components(density, &fine, cparams);
     ASSERT_EQ(det.map.n_components, 1);
-    ChunkGrid grid = chunk_grid_from_detection(g16, fine, det);
+    ChunkGrid grid = chunk_grid_from_detection(density, fine, det);
     ChunkParams params;
     params.molecule_budget = 3500;
     params.halo_um = 24.0;
@@ -737,11 +675,41 @@ void store_case(const TempDir& dir, const Table& t, bool parquet,
     spec.min_molecules_per_cell = 20;
     spec.estimate_scale_from_prior = with_prior;
     spec.need_prior_counts = with_prior;
-    spec.chunked_components = {1};
     ChunkTableResult info = scan_chunk_tables(spec);
     ChunkPlan plan = plan_chunks(grid, params, -1.0);
     const std::string store_dir = dir.file("chunks");
-    write_chunk_store(plan, spec, info.components, info, store_dir, 257, 2000);
+    write_chunk_store(plan, spec, info, store_dir, 257, 2000);
+
+    // STORE-11: a resumed run finds the store of the same input, options and
+    // plan and keeps it; another option, a changed input, a truncated chunk
+    // file or a missing fingerprint make it write the store again.
+    {
+        namespace fs = std::filesystem;
+        const fs::path first = fs::path(store_dir) / "chunk-1.mol";
+        const auto written = fs::last_write_time(first);
+        const std::optional<ChunkStoreMeta> same = reuse_chunk_store(plan, spec, info, store_dir);
+        ASSERT_TRUE(same.has_value());
+        EXPECT_EQ(same->n_molecules, ChunkStore(store_dir).meta().n_molecules);
+        EXPECT_EQ(same->scratch_bytes, ChunkStore(store_dir).meta().scratch_bytes);
+        EXPECT_EQ(fs::last_write_time(first), written);
+        ChunkScanSpec other = spec;
+        other.molecules.exclude_genes = "no-such-gene";
+        EXPECT_FALSE(reuse_chunk_store(plan, other, info, store_dir).has_value());
+        const std::string copy = dir.file("chunks-copy");
+        fs::copy(store_dir, copy, fs::copy_options::recursive);
+        ASSERT_TRUE(reuse_chunk_store(plan, spec, info, copy).has_value());
+        fs::resize_file(fs::path(copy) / "chunk-1.mol", fs::file_size(first) - 1);
+        EXPECT_FALSE(reuse_chunk_store(plan, spec, info, copy).has_value());
+        fs::remove_all(copy);
+        fs::copy(store_dir, copy, fs::copy_options::recursive);
+        fs::remove(fs::path(copy) / "chunks.fingerprint");
+        EXPECT_FALSE(reuse_chunk_store(plan, spec, info, copy).has_value());
+        const auto input_time = fs::last_write_time(path);
+        fs::last_write_time(path, input_time + std::chrono::seconds(5));
+        EXPECT_FALSE(reuse_chunk_store(plan, spec, info, store_dir).has_value());
+        fs::last_write_time(path, input_time);
+        EXPECT_TRUE(reuse_chunk_store(plan, spec, info, store_dir).has_value());
+    }
 
     ChunkStore store(store_dir);
     // STORE-5: the territory boxes of the plan survive a reopen of the store (a
@@ -831,9 +799,11 @@ void store_case(const TempDir& dir, const Table& t, bool parquet,
         return best;
     };
     for (const auto& c : store.meta().chunks) {
-        const MoleculeData chunk = store.load_chunk(c.id);
         std::vector<std::uint8_t> core_of_chunk;
-        store.load_flags(c.id, &core_of_chunk);
+        const MoleculeData chunk = store.load_chunk(c.id, &core_of_chunk);
+        std::vector<std::uint8_t> flags_only;
+        store.load_flags(c.id, &flags_only);
+        EXPECT_EQ(flags_only, core_of_chunk) << "chunk " << c.id;
         std::set<std::int64_t> present(chunk.input_row.begin(), chunk.input_row.end());
         for (std::int64_t i = 0; i < chunk.n_molecules(); ++i) {
             const std::size_t k = static_cast<std::size_t>(i);
@@ -859,11 +829,10 @@ ChunkPlan plan_from_table(const TempDir& dir, const std::string& name, const Tab
     mol.force_2d = !t.with_z;
     DatasetSummary summary;
     FineGrid fine;
-    DensityGrid g16;
     const ComponentParams cparams;
-    scan_density_grid(path, mol, cparams, &summary, &fine, &g16);
-    const ComponentDetection det = detect_components(g16, &fine, cparams);
-    const ChunkGrid grid = chunk_grid_from_detection(g16, fine, det);
+    const DensityGrid density = scan_density_grid(path, mol, cparams, &summary, &fine);
+    const ComponentDetection det = detect_components(density, &fine, cparams);
+    const ChunkGrid grid = chunk_grid_from_detection(density, fine, det);
     ChunkParams params;
     params.molecule_budget = 3500;
     params.halo_um = 24.0;
@@ -891,11 +860,46 @@ TEST(ChunksPlanner, PlanDoesNotDependOnTheRowOrder) {
     permute(shuffled.confidence); permute(shuffled.cluster);
     const ChunkPlan b = plan_from_table(dir, "b.csv", shuffled);
     EXPECT_EQ(a.map, b.map);
-    EXPECT_EQ(a.halo_chunks, b.halo_chunks);
+    EXPECT_EQ(a.near_other_chunk, b.near_other_chunk);
     ASSERT_EQ(a.chunks.size(), b.chunks.size());
     for (std::size_t i = 0; i < a.chunks.size(); ++i) {
         EXPECT_EQ(a.chunks[i].core_molecules, b.chunks[i].core_molecules);
         EXPECT_EQ(a.chunks[i].halo_molecules, b.chunks[i].halo_molecules);
+    }
+}
+
+// The record layout of every combination of the store's optional columns: the
+// size is the sum of the fields, and a record decodes to what was encoded.
+TEST(ChunksStore, RecordLayoutRoundTripsEveryFlagCombination) {
+    const int all = kChunkHasZ | kChunkHasPrior | kChunkHasTranscriptId | kChunkHasConfidence |
+                    kChunkHasCluster;
+    for (int flags = 0; flags <= all; ++flags) {
+        const ChunkRecordLayout layout = ChunkRecordLayout::from_flags(flags);
+        const std::int64_t expected = 8 + 8 + ((flags & kChunkHasZ) ? 8 : 0) + 4 +
+            ((flags & kChunkHasPrior) ? 4 : 0) + 8 + 1 + ((flags & kChunkHasTranscriptId) ? 8 : 0) +
+            ((flags & kChunkHasConfidence) ? 8 : 0) + ((flags & kChunkHasCluster) ? 4 : 0);
+        EXPECT_EQ(layout.bytes, expected) << flags;
+        for (const bool core : {true, false}) {
+            ChunkStoreRow in;
+            in.x = 1.25; in.y = -3.5; in.z = 7.0; in.gene = 42; in.prior = 17;
+            in.input_row = (std::int64_t{1} << 40) + 3; in.core = core;
+            in.transcript_id = ~std::uint64_t{0} - 5; in.confidence = 0.75; in.cluster = -2;
+            std::vector<char> bytes(static_cast<std::size_t>(layout.bytes) + 1, '\x7f');
+            layout.encode(in, bytes.data());
+            EXPECT_EQ(bytes.back(), '\x7f') << "the encoder wrote past the record, flags " << flags;
+            ChunkStoreRow out;
+            layout.decode(bytes.data(), out);
+            EXPECT_EQ(out.x, in.x);
+            EXPECT_EQ(out.y, in.y);
+            EXPECT_EQ(out.z, (flags & kChunkHasZ) ? in.z : 0.0);
+            EXPECT_EQ(out.gene, in.gene);
+            EXPECT_EQ(out.prior, (flags & kChunkHasPrior) ? in.prior : 0);
+            EXPECT_EQ(out.input_row, in.input_row);
+            EXPECT_EQ(out.core, core);
+            EXPECT_EQ(out.transcript_id, (flags & kChunkHasTranscriptId) ? in.transcript_id : 0u);
+            EXPECT_EQ(out.confidence, (flags & kChunkHasConfidence) ? in.confidence : 0.0);
+            EXPECT_EQ(out.cluster, (flags & kChunkHasCluster) ? in.cluster : 0);
+        }
     }
 }
 
@@ -938,11 +942,10 @@ TEST(ChunksStore, AteraRoundTripEqualsTheMonolithLoader) {
     prior.estimate_scale_from_prior = true;
     DatasetSummary summary;
     FineGrid fine;
-    DensityGrid g16;
     const ComponentParams cparams;
-    scan_density_grid(path, mol, cparams, &summary, &fine, &g16);
-    const ComponentDetection det = detect_components(g16, &fine, cparams);
-    const ChunkGrid grid = chunk_grid_from_detection(g16, fine, det);
+    const DensityGrid density = scan_density_grid(path, mol, cparams, &summary, &fine);
+    const ComponentDetection det = detect_components(density, &fine, cparams);
+    const ChunkGrid grid = chunk_grid_from_detection(density, fine, det);
     ChunkParams params;
     params.molecule_budget = 1;
     params.halo_um = 21.0;
@@ -955,12 +958,11 @@ TEST(ChunksStore, AteraRoundTripEqualsTheMonolithLoader) {
     spec.min_molecules_per_cell = 1;
     spec.estimate_scale_from_prior = true;
     spec.need_prior_counts = true;
-    spec.chunked_components = {1};
     const ChunkTableResult info = scan_chunk_tables(spec);
     const ChunkPlan plan = plan_chunks(grid, params, -1.0);
     ASSERT_GE(plan.chunks.size(), 1u);
     const std::string store_dir = dir.file("chunks");
-    write_chunk_store(plan, spec, info.components, info, store_dir);
+    write_chunk_store(plan, spec, info, store_dir);
     ChunkStore store(store_dir);
     const MoleculeData all = load_molecules(path, mol, prior);
     ASSERT_GT(all.n_molecules(), 0);
@@ -970,11 +972,6 @@ TEST(ChunksStore, AteraRoundTripEqualsTheMonolithLoader) {
     }
 }
 
-// The target fractions on the ten cells of the geometry study, with the cap
-// fixed at the study's T (the fractions are relative to it). With
-// BAYSOR_CHUNK_SLACK_DIR set every plan is dumped for the report's table:
-// `slack_<slide>_T<T>M_f<f>.plan` (labels, cores, halo molecules) and a JSON
-// summary of the chunk counts and the largest predicted peak.
 // The free-space check of the chunk store: the full scratch estimate (the same
 // number the dry run prints), the error when the directory is too small, and
 // the terms this series added (the gene side file, the two fit caches, the
@@ -1046,14 +1043,16 @@ TEST(ChunksStore, TheStoreRemovalCleansADirectoryWithoutTheMarker) {
     const std::string store = dir.file("store");
     std::filesystem::create_directories(store);
     const std::filesystem::path base(store);
-    for (const char* name : {"chunk-1.mol", "chunk-1.gene", "chunk-9.mol", "chunk-9.gene"}) {
+    for (const char* name : {"chunk-1.mol", "chunk-1.gene", "chunk-9.mol", "chunk-9.gene",
+                             "chunks.fingerprint"}) {
         std::ofstream(base / name, std::ios::binary) << "stale";
     }
     std::ofstream(base / "chunk-1.nbr", std::ios::binary) << "fit scratch";
     std::ofstream(base / "notes.txt") << "not the store";
     ASSERT_FALSE(std::filesystem::exists(base / "chunks.json"));
     remove_chunk_store(store);
-    for (const char* name : {"chunk-1.mol", "chunk-1.gene", "chunk-9.mol", "chunk-9.gene"}) {
+    for (const char* name : {"chunk-1.mol", "chunk-1.gene", "chunk-9.mol", "chunk-9.gene",
+                             "chunks.fingerprint"}) {
         EXPECT_FALSE(std::filesystem::exists(base / name)) << name;
     }
     // The fit scratch and a foreign file are not the store's.
@@ -1086,10 +1085,9 @@ void expect_prior_scale_equals_the_monoliths(bool parquet, int min_molecules_per
     prior.estimate_scale_from_prior = true;
     DatasetSummary summary;
     FineGrid fine;
-    DensityGrid g16;
     const ComponentParams cparams;
-    scan_density_grid(path, mol, cparams, &summary, &fine, &g16);
-    const ComponentDetection det = detect_components(g16, &fine, cparams);
+    const DensityGrid density = scan_density_grid(path, mol, cparams, &summary, &fine);
+    const ComponentDetection det = detect_components(density, &fine, cparams);
     ASSERT_EQ(det.map.n_components, 1);
     ChunkScanSpec spec;
     spec.input = path;
@@ -1100,7 +1098,6 @@ void expect_prior_scale_equals_the_monoliths(bool parquet, int min_molecules_per
     spec.min_molecules_per_cell = 20;
     spec.estimate_scale_from_prior = true;
     spec.need_prior_counts = true;
-    spec.chunked_components = {1};
     const ChunkTableResult info = scan_chunk_tables(spec);
     ASSERT_EQ(info.components.size(), 1u);
     const MoleculeData all = load_molecules(path, mol, prior);
@@ -1125,6 +1122,8 @@ TEST(ChunksStore, PriorScaleEqualsTheMonolithsWithExcludedAndDroppedGenesInParqu
     expect_prior_scale_equals_the_monoliths(true, 3);
 }
 
+// The target fractions on the ten cells of the geometry study, with the cap
+// fixed at the study's T (the fractions are relative to it).
 TEST(ChunksPlanner, SlackTargetsOnTheStudySlides) {
     struct Cell {
         const char* fixture;
@@ -1143,8 +1142,6 @@ TEST(ChunksPlanner, SlackTargetsOnTheStudySlides) {
         {"grid_xenium_lung_cancer.bin", "xenium_lung_cancer", 2'000'000},
         {"grid_xenium_lung_cancer.bin", "xenium_lung_cancer", 4'000'000},
     };
-    const char* dump_dir = std::getenv("BAYSOR_CHUNK_SLACK_DIR");
-    if (!dump_dir) dump_dir = std::getenv("BAYSOR_CHUNK_LABELS_DIR");
     for (const auto& cell : cells) {
         const S2Fixture f = read_fixture(cell.fixture);
         const ChunkGrid grid = grid_of(f);
@@ -1153,8 +1150,7 @@ TEST(ChunksPlanner, SlackTargetsOnTheStudySlides) {
         for (const double fraction : {0.9, 0.85, 0.8}) {
             ChunkParams params;
             params.molecule_budget = cell.budget;
-            params.bin_um = f.bin_um;
-            params.halo_um = 21.0;
+                params.halo_um = 21.0;
             params.target_molecules = static_cast<std::int64_t>(
                 std::llround(fraction * static_cast<double>(cell.budget)));
             const ChunkPlan plan = plan_chunks(grid, params, -1.0);
@@ -1162,62 +1158,14 @@ TEST(ChunksPlanner, SlackTargetsOnTheStudySlides) {
             const std::int64_t wanted = (mass + target - 1) / target;
             EXPECT_GE(static_cast<std::int64_t>(plan.chunks.size()), wanted)
                 << cell.slide << " T=" << cell.budget << " f=" << fraction;
-            std::int64_t sum = 0, largest = 0;
+            std::int64_t sum = 0;
             for (const auto& c : plan.chunks) {
                 sum += c.core_molecules;
-                largest = std::max(largest, c.core_molecules + c.halo_molecules);
                 EXPECT_LE(c.core_molecules, cell.budget)
                     << cell.slide << " T=" << cell.budget << " f=" << fraction
                     << " chunk " << c.id;
             }
             EXPECT_EQ(sum, mass) << cell.slide << " f=" << fraction;
-            if (dump_dir) {
-                const std::string stem = std::string(dump_dir) + "/slack_" + cell.slide +
-                    "_T" + std::to_string(cell.budget / 1'000'000) + "M_f" +
-                    std::to_string(static_cast<int>(std::llround(fraction * 100)));
-                std::ofstream out(stem + ".plan", std::ios::binary | std::ios::trunc);
-                ASSERT_TRUE(out.good()) << stem;
-                const char magic[8] = {'C', 'P', 'L', 'A', 'N', 'L', 'B', 'L'};
-                out.write(magic, 8);
-                const std::int32_t version = 1;
-                const std::int32_t nx = static_cast<std::int32_t>(f.nx);
-                const std::int32_t ny = static_cast<std::int32_t>(f.ny);
-                const std::int32_t n_chunks = static_cast<std::int32_t>(plan.chunks.size());
-                const std::int32_t budget = static_cast<std::int32_t>(cell.budget);
-                const std::int64_t origin_x = f.origin_x, origin_y = f.origin_y;
-                out.write(reinterpret_cast<const char*>(&version), sizeof(version));
-                out.write(reinterpret_cast<const char*>(&nx), sizeof(nx));
-                out.write(reinterpret_cast<const char*>(&ny), sizeof(ny));
-                out.write(reinterpret_cast<const char*>(&n_chunks), sizeof(n_chunks));
-                out.write(reinterpret_cast<const char*>(&budget), sizeof(budget));
-                out.write(reinterpret_cast<const char*>(&origin_x), sizeof(origin_x));
-                out.write(reinterpret_cast<const char*>(&origin_y), sizeof(origin_y));
-                out.write(reinterpret_cast<const char*>(plan.map.labels.data()),
-                          static_cast<std::streamsize>(plan.map.labels.size() * sizeof(std::int32_t)));
-                for (const auto& c : plan.chunks) {
-                    const std::int64_t core = c.core_molecules;
-                    out.write(reinterpret_cast<const char*>(&core), sizeof(core));
-                }
-                for (const auto& c : plan.chunks) {
-                    const std::int64_t halo = c.halo_molecules;
-                    out.write(reinterpret_cast<const char*>(&halo), sizeof(halo));
-                }
-                out.close();
-                nlohmann::ordered_json j;
-                j["slide"] = cell.slide;
-                j["T"] = cell.budget;
-                j["fraction"] = fraction;
-                j["target_molecules"] = target;
-                j["chunks"] = plan.chunks.size();
-                j["mass"] = mass;
-                j["largest_core_plus_halo"] = largest;
-                j["predicted_peak_bytes"] = chunk_peak_bytes(largest);
-                j["split_chunks"] = plan.split_chunks;
-                j["split_rounds"] = plan.split_rounds;
-                j["notes"] = plan.notes;
-                std::ofstream js(stem + ".json", std::ios::trunc);
-                js << j.dump(1) << "\n";
-            }
         }
     }
 }
@@ -1573,10 +1521,8 @@ TEST(ChunksPlanner, PredictChunkPeaksScalesTheCellsWithTheRows) {
     params.halo_um = 21.0;
     const ChunkPlan plan = plan_chunks(grid, params, -1.0);
     ASSERT_FALSE(plan.chunks.empty());
-    SegmentationOptions seg;
     ChunkPlan predicted = plan;
-    predict_chunk_peaks(predicted, /*n_genes=*/100, /*n_dims=*/3, /*n_threads=*/4,
-                        /*ncv_colors=*/true, /*plot=*/true, seg, 0.008);
+    predict_chunk_peaks(predicted, /*n_genes=*/100, /*n_dims=*/3, 0.008);
     for (const auto& c : predicted.chunks) {
         const std::int64_t rows = c.core_molecules + c.halo_molecules;
         EXPECT_EQ(c.predicted_cells_init,
@@ -1621,10 +1567,10 @@ TEST(ChunksPlanner, ReportModelReproducesTheTraces) {
         // The whole ovarian slide at 6 GiB (fix-s5 run2-ovarian).
         {"ovarian 6G", 5'755'064, 1'559'421, 2'856'000'000},
     };
-    const PieceWideStageModel& report = piece_wide_stage_model("report");
+    const ChunkStageModel& report = chunk_stage_model("report");
     for (const Trace& t : traces) {
         const std::int64_t predicted =
-            piece_wide_stage_peak_bytes(report, t.sample_rows, t.cells);
+            chunk_stage_peak_bytes(report, t.sample_rows, t.cells);
         const double ratio = static_cast<double>(predicted) / static_cast<double>(t.measured);
         EXPECT_GE(ratio, 0.95) << t.run;
         EXPECT_LE(ratio, 1.35) << t.run;
@@ -1651,7 +1597,7 @@ TEST(ChunksPlanner, ReportModelReproducesTheTraces) {
 // cells, and the report at that allowance fits the limit.
 TEST(ChunksPlanner, ReportSampleBudgetUsesTheCellTerm) {
     constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
-    const PieceWideStageModel& report = piece_wide_stage_model("report");
+    const ChunkStageModel& report = chunk_stage_model("report");
     const std::int64_t empty = report_sample_row_budget(6.0 * kGiB, 0);
     const std::int64_t small = report_sample_row_budget(6.0 * kGiB, 100'000);
     const std::int64_t large = report_sample_row_budget(6.0 * kGiB, 5'000'000);
@@ -1660,11 +1606,11 @@ TEST(ChunksPlanner, ReportSampleBudgetUsesTheCellTerm) {
     for (std::int64_t cells : {0, 100'000, 500'000}) {
         const std::int64_t rows = report_sample_row_budget(6.0 * kGiB, cells);
         EXPECT_GE(rows, 1) << cells;
-        EXPECT_LE(piece_wide_stage_peak_bytes(report, rows, cells),
+        EXPECT_LE(chunk_stage_peak_bytes(report, rows, cells),
                   static_cast<std::int64_t>(6.0 * kGiB) + 1) << cells;
         // The budget reserves the report's fixed floor, which may be above its
         // linear base: the allowance is then maximal within that slack.
-        EXPECT_GT(piece_wide_stage_peak_bytes(report, rows + 1, cells),
+        EXPECT_GT(chunk_stage_peak_bytes(report, rows + 1, cells),
                   static_cast<std::int64_t>(5.0 * kGiB)) << cells;
     }
     // A limit below the report's base cannot hold a row.

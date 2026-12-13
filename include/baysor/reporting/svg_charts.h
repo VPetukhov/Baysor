@@ -59,8 +59,7 @@ struct ChartMarker {
 /// vertical markers.
 std::string svg_histogram(const HistogramBins& bins, const ChartOptions& opts,
                           const std::vector<ChartLine>& lines = {},
-                          const std::vector<ChartMarker>& markers = {},
-                          const std::string& bar_color = "#4e79a7");
+                          const std::vector<ChartMarker>& markers = {});
 
 /// Line chart with a legend (series with fewer than two points are skipped).
 /// With `opts.interactive` the SVG is wrapped in `<div class="cbox">` with a

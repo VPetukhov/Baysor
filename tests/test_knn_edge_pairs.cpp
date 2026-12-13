@@ -41,7 +41,7 @@ Eigen::MatrixXd tied_cloud(int dims, int n, unsigned seed) {
 template<class IdxT>
 void check_pairs_one(int dims, int n, int k, unsigned seed) {
     const Eigen::MatrixXd points = tied_cloud(dims, n, seed);
-    const auto knn = baysor::knn_parallel<IdxT>(points, points, k, true);
+    const auto knn = baysor::knn_parallel<IdxT>(points, points, k);
 
     std::vector<std::pair<IdxT, IdxT>> got;
     baysor::knn_append_edge_pairs<IdxT>(points, k, got);

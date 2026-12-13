@@ -4,15 +4,15 @@
 // display raster.
 //
 // Points are splatted bilinearly onto the raster and blurred with a separable
-// Gaussian (a cascade of three box filters), so a map costs O(pixels) however
-// many points there are. With K_h the Gaussian of bandwidth h (standard
-// deviation, um) normalised to integrate to 1:
+// Gaussian (a cascade of three box filters in a raster pass, so a map costs
+// O(points + pixels) however many points there are). With K_h the Gaussian of
+// bandwidth h (standard deviation, um) normalised to integrate to 1:
 //
 //   density(x) = sum_i K_h(x - x_i)                      points per um^2
 //   value(x)   = sum_i w_i K_h(x - x_i) / sum_i K_h(x - x_i)
 //   n_eff(x)   = (sum_i K_h)^2 / sum_i K_h^2              effective points in the kernel
 //
-// sum_i K_h^2 is computed exactly from a second blur, using
+// sum_i K_h^2 is computed approximately from a second three-box blur, using
 // K_h(d)^2 = K_{h/sqrt 2}(d) / (4 pi h^2); for a uniform density rho,
 // n_eff = 4 pi h^2 rho.
 
@@ -40,7 +40,7 @@ struct KernelEstimate {
 /// comment) over the points with include[i] != 0 (all without `include`).
 KernelEstimate kernel_estimate(const RasterWindow& win, const std::vector<double>& x, const std::vector<double>& y,
                                const std::vector<float>* weights, const std::vector<uint8_t>* include,
-                               double h_um, bool with_n_eff = true);
+                               double h_um);
 
 /// Count rasters of one pass over the points: `total` counts every splatted
 /// point, `channels[c]` accumulates the weights of channel c.
@@ -51,15 +51,50 @@ struct SplatCounts {
 
 /// One pass writes several count rasters, so a map family that shares its
 /// points (one base count plus several weighted sums, or a label per point)
-/// needs one pass instead of one per map. Point i adds 1 to `total` (when
-/// `count`), weight[c][i] to channel c, and 1 to channel weights.size() +
-/// labels[i] when `labels` is given and labels[i] >= 0, for the points with
-/// include[i] != 0 (all without `include`). A non-finite weight skips the point
-/// for that channel only. Every raster receives its points in molecule order,
-/// so it equals the splat of the single map it replaces.
+/// needs one pass instead of one per map, without per-point weight or label
+/// vectors. `point(i, weights)` fills the `n_channels` values of point i and
+/// returns its label, or -1 for none and -2 to skip the point. Point i adds 1
+/// to `total`, weight[c] to channel c, and 1 to channel `n_channels + label`
+/// when label >= 0 and `n_labels` > 0. A non-finite weight skips the point for
+/// that channel only. Every raster receives its points in molecule order, so
+/// it equals the splat of the single map it replaces.
+template <class Point>
 void splat_rasters(const RasterWindow& win, const std::vector<double>& x, const std::vector<double>& y,
-                   const std::vector<const std::vector<float>*>& weights, const std::vector<int>* labels,
-                   int n_labels, bool count, const std::vector<uint8_t>* include, SplatCounts& out);
+                   int n_channels, int n_labels, Point&& point, SplatCounts& out) {
+    const int W = win.width, H = win.height;
+    const size_t n_px = static_cast<size_t>(W) * H;
+    out.total.assign(n_px, 0.0f);
+    out.channels.assign(static_cast<size_t>(n_channels) + (n_labels > 0 ? static_cast<size_t>(n_labels) : 0),
+                        std::vector<float>(n_px, 0.0f));
+    std::vector<float> weight(static_cast<size_t>(n_channels), 0.0f);
+    for (size_t i = 0; i < x.size(); ++i) {
+        const int label = point(i, weight.data());
+        if (label == -2) continue;
+        const double fx = (x[i] - win.x0) / win.um_per_px - 0.5;
+        const double fy = (y[i] - win.y0) / win.um_per_px - 0.5;
+        if (!(fx > -1.0 && fy > -1.0 && fx < W && fy < H)) continue;
+        const int ix = static_cast<int>(std::floor(fx)), iy = static_cast<int>(std::floor(fy));
+        const float tx = static_cast<float>(fx - ix), ty = static_cast<float>(fy - iy);
+        const float w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty), w01 = (1 - tx) * ty, w11 = tx * ty;
+        auto put = [&](std::vector<float>& r, float wt) {
+            auto add1 = [&](int xx, int yy, float f) {
+                if (xx >= 0 && yy >= 0 && xx < W && yy < H) r[static_cast<size_t>(yy) * W + xx] += wt * f;
+            };
+            add1(ix, iy, w00);
+            add1(ix + 1, iy, w10);
+            add1(ix, iy + 1, w01);
+            add1(ix + 1, iy + 1, w11);
+        };
+        put(out.total, 1.0f);
+        for (int c = 0; c < n_channels; ++c) {
+            if (std::isfinite(weight[static_cast<size_t>(c)])) put(out.channels[static_cast<size_t>(c)],
+                                                                  weight[static_cast<size_t>(c)]);
+        }
+        if (n_labels > 0 && label >= 0 && label < n_labels) {
+            put(out.channels[static_cast<size_t>(n_channels) + static_cast<size_t>(label)], 1.0f);
+        }
+    }
+}
 
 /// Blurred count rasters of SplatCounts (see the file comment).
 struct BlurredCounts {

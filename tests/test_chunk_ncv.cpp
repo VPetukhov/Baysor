@@ -81,15 +81,19 @@ TEST(ChunkNcv, FinalizedModelProjectsTheMonolithColors) {
 
     std::vector<std::int64_t> query_ids(static_cast<std::size_t>(data.genes.size()));
     for (std::size_t i = 0; i < query_ids.size(); ++i) query_ids[i] = static_cast<std::int64_t>(i);
-    const std::vector<std::string> ours = baysor::project_ncv_colors(
-        model, data.pos, data.genes, /*n_genes=*/3, query_ids);
+    std::vector<std::string> ours(query_ids.size());
+    baysor::project_ncv_colors_streaming(
+        model, data.pos, data.genes, /*n_genes=*/3, &query_ids,
+        [&](std::int64_t first, const std::vector<std::string>& block) {
+            std::copy(block.begin(), block.end(), ours.begin() + first);
+        });
 
-    baysor::NcvProjectedModel precomputed;
-    precomputed.basis = basis;
-    const std::vector<std::string> reference = baysor::gene_composition_color_embedding_streaming(
-        data.pos, data.genes, /*n_genes=*/3, data.confidence,
-        /*k_neighbors=*/8, /*basis_sample_size=*/100000, /*sample_size=*/24, /*seed=*/7,
-        /*n_pca_dims=*/3, /*graph_k=*/15, &precomputed);
+    baysor::NcvFullOptions opts;
+    opts.sample_size = 24;
+    opts.seed = 7;
+    opts.n_pca_dims = 3;
+    const std::vector<std::string> reference = baysor::ncv_full_colors(
+        data.pos, data.genes, /*n_genes=*/3, data.confidence, /*k_neighbors=*/8, opts, &basis);
     EXPECT_EQ(ours, reference);
 
     // The report data is the sample of the model, in the basis' global ids.
@@ -264,7 +268,7 @@ TEST(ChunkNcv, ReusableAnchorIndexMatchesKnnParallel) {
     }
     const baysor::KnnIndex index(anchors);
     for (int k : {1, 3, 15, 40}) {
-        const auto reference = baysor::knn_parallel(anchors, queries, k, /*sorted=*/true);
+        const auto reference = baysor::knn_parallel(anchors, queries, k);
         const auto got = index.knn(queries, k);
         ASSERT_EQ(got.n, reference.n);
         ASSERT_EQ(got.k, reference.k);

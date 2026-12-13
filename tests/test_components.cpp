@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -21,11 +22,14 @@
 #include "baysor/data_loading/components.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/utils/options.h"
+#include "test_components_helpers.h"
 #include "test_cov_helpers.h"
 
 namespace {
 
 using namespace baysor;
+using baysor_test::component_map_from_json;
+using baysor_test::density_grid_from_points;
 using baysor_test::TempDir;
 
 constexpr double kPi = 3.14159265358979323846;
@@ -62,7 +66,7 @@ void add_rect(Points& pts, std::mt19937& rng, double x0, double y0, double x1, d
 }
 
 ComponentDetection detect(const Points& pts, const ComponentParams& params = ComponentParams{}) {
-    return detect_components(density_grid_from_points(pts.x, pts.y, params), params);
+    return detect_components(density_grid_from_points(pts.x, pts.y, params), nullptr, params);
 }
 
 /// Component of every point; checks that every piece maps to one component.
@@ -318,32 +322,26 @@ TEST(Components, NumberedByDecreasingMolecules) {
     }
 }
 
-TEST(Components, SchematicFromTheMapAlone) {
+TEST(Components, SchematicOfTheDetection) {
     const Points pts = four_pieces(25);
     const auto det = detect(pts);
-    // From the map only (what a report can rebuild from components.json).
-    const Image8 img = component_schematic(det.map);
+    const Image8 img = component_schematic(det);
     EXPECT_EQ(img.channels, 3);
     const std::int64_t longest = std::max(det.map.nx, det.map.ny);
     EXPECT_GE(std::max(img.width, img.height), std::min<std::int64_t>(1000, 8 * longest));
     EXPECT_LE(std::max(img.width, img.height), 8 * longest);
-    // Deterministic, and the same from the JSON round trip.
-    const Image8 again = component_schematic(ComponentMap::from_json(components_json(det, {})));
+    // Deterministic, and the PNG of the same detection is its encoding.
+    const Image8 again = component_schematic(det);
     EXPECT_EQ(img.pixels, again.pixels);
+    EXPECT_EQ(components_png(det), encode_png_image(img));
     // One label position per component, inside the component.
-    const auto pos = component_label_positions(det.map);
-    ASSERT_EQ(pos.size(), 4u);
+    ASSERT_EQ(det.components.size(), 4u);
     for (int k = 0; k < 4; ++k) {
-        EXPECT_EQ(det.map.component_of(pos[static_cast<std::size_t>(k)].first,
-                                       pos[static_cast<std::size_t>(k)].second), k + 1);
+        const auto& c = det.components[static_cast<std::size_t>(k)];
+        EXPECT_EQ(det.map.component_of(c.label_x, c.label_y), k + 1);
     }
-    // Size limits are honoured.
-    ComponentSchematicOptions small;
-    small.min_size = 10;
-    small.max_size = 20;
-    const Image8 s = component_schematic(det.map, small);
-    EXPECT_LE(std::max(s.width, s.height), 20);
-    EXPECT_FALSE(component_schematic(ComponentMap{}).empty());
+    // A detection without molecules still gives an image.
+    EXPECT_FALSE(components_png(detect_components(DensityGrid{}, nullptr, ComponentParams{})).empty());
 }
 
 TEST(Components, HolesInsideAPieceDoNotMatter) {
@@ -405,11 +403,11 @@ TEST(Components, SparseTissueIsStillTissue) {
 
 TEST(Components, EmptyAndTinyInputs) {
     const auto empty = detect_components(density_grid_from_points({}, {}, ComponentParams{}),
-                                         ComponentParams{});
+                                         nullptr, ComponentParams{});
     EXPECT_EQ(empty.map.n_components, 0);
     EXPECT_EQ(empty.map.component_of(1, 2), 0);
     EXPECT_FALSE(components_png(empty).empty());
-    EXPECT_EQ(ComponentMap::from_json(empty.map.to_json()), empty.map);
+    EXPECT_EQ(component_map_from_json(empty.map.to_json()), empty.map);
     EXPECT_EQ(format_component_table(empty, ComponentPeaks{}).at(0), "Tissue pieces: no molecules.");
 
     // A few molecules (no bin reaches the tissue threshold): one component.
@@ -454,7 +452,7 @@ TEST(Components, IndependentOfRowOrder) {
         EXPECT_EQ(g1.counts, g2.counts);
         EXPECT_LE(g1.nx * g1.ny, max_bins);
         EXPECT_EQ(g1.n_molecules(), static_cast<std::int64_t>(pts.x.size()));
-        const auto d1 = detect_components(g1, params), d2 = detect_components(g2, params);
+        const auto d1 = detect_components(g1, nullptr, params), d2 = detect_components(g2, nullptr, params);
         EXPECT_EQ(d1.map, d2.map);
         EXPECT_EQ(components_json(d1, {}), components_json(d2, {}));
     }
@@ -477,19 +475,18 @@ TEST(Components, CoarseningMatchesDirectBinning) {
 }
 
 TEST(Components, PendingMoleculesOfRareGenes) {
-    // --min-molecules-per-gene: a gene's molecules enter the grid once the
-    // gene has enough of them, whatever the order.
-    DensityGridBuilder a(16, 1 << 20), b(16, 1 << 20);
-    // gene 0: 3 molecules (kept with min 3), gene 1: 2 molecules (dropped).
-    const std::vector<std::tuple<double, double, int>> rows = {
-        {0, 0, 0}, {100, 0, 1}, {200, 50, 0}, {300, 300, 1}, {50, 400, 0}};
-    std::map<int, std::int64_t> ca, cb;
-    for (const auto& [x, y, gene] : rows) a.add_pending(x, y, gene, ++ca[gene], 3);
-    for (auto it = rows.rbegin(); it != rows.rend(); ++it) {
-        const auto& [x, y, gene] = *it;
-        b.add_pending(x, y, gene, ++cb[gene], 3);
-    }
-    const auto ga = a.finish(), gb = b.finish();
+    // --min-molecules-per-gene: a gene's molecules enter the grid once the gene
+    // has enough of them, whatever the order of the rows (the scan holds them
+    // back by their cell, not the builder).
+    TempDir tmp("components_pending");
+    // A: 3 molecules (kept with min 3), B: 2 molecules (dropped).
+    const std::string forward = "x,y,gene\n0,0,A\n100,0,B\n200,50,A\n300,300,B\n50,400,A\n";
+    const std::string backward = "x,y,gene\n50,400,A\n300,300,B\n200,50,A\n100,0,B\n0,0,A\n";
+    MoleculeInputOptions opts;
+    opts.min_molecules_per_gene = 3;
+    const ComponentParams params;
+    const auto ga = scan_density_grid(tmp.write("a.csv", forward), opts, params);
+    const auto gb = scan_density_grid(tmp.write("b.csv", backward), opts, params);
     EXPECT_EQ(ga.n_molecules(), 3);
     EXPECT_EQ(ga.counts, gb.counts);
     EXPECT_EQ(ga.origin_x, gb.origin_x);
@@ -504,9 +501,9 @@ TEST(Components, JsonRoundTrip) {
     const Points pts = four_pieces(13);
     const auto det = detect(pts);
     ASSERT_EQ(det.map.n_components, 4);
-    const ComponentMap m1 = ComponentMap::from_json(det.map.to_json());
+    const ComponentMap m1 = component_map_from_json(det.map.to_json());
     EXPECT_EQ(m1, det.map);
-    const ComponentMap m2 = ComponentMap::from_json(components_json(det, {}));
+    const ComponentMap m2 = component_map_from_json(components_json(det, {}));
     EXPECT_EQ(m2, det.map);
     std::mt19937 rng(14);
     std::uniform_real_distribution<double> u(-2000, 2000);
@@ -522,13 +519,13 @@ TEST(Components, JsonRoundTrip) {
     params.max_bins = 200;
     const auto coarse = detect(pts, params);
     EXPECT_GT(coarse.map.level, 0);
-    EXPECT_EQ(ComponentMap::from_json(coarse.map.to_json()), coarse.map);
+    EXPECT_EQ(component_map_from_json(coarse.map.to_json()), coarse.map);
 
-    EXPECT_THROW(ComponentMap::from_json("{\"base_bin\": 16}"), std::exception);
-    EXPECT_THROW(ComponentMap::from_json(
+    EXPECT_THROW(component_map_from_json("{\"base_bin\": 16}"), std::exception);
+    EXPECT_THROW(component_map_from_json(
         R"({"base_bin":16,"level":0,"origin":[0,0],"shape":[2,1],"n_components":1,"labels_rle":[1,1]})"),
         std::runtime_error);
-    EXPECT_THROW(ComponentMap::from_json(
+    EXPECT_THROW(component_map_from_json(
         R"({"base_bin":16,"level":0,"origin":[0,0],"shape":[2,1],"n_components":1,"labels_rle":[2,2]})"),
         std::runtime_error);
 }
@@ -638,7 +635,7 @@ TEST(Components, ScanMatchesSummaryAndIsIndependentOf2D3DAndOrder) {
     // permutation of the rows.
     EXPECT_EQ(g2.counts, g3.counts);
     EXPECT_EQ(g3.counts, g3p.counts);
-    const auto d3 = detect_components(g3, params), d3p = detect_components(g3p, params);
+    const auto d3 = detect_components(g3, nullptr, params), d3p = detect_components(g3p, nullptr, params);
     EXPECT_EQ(d3.map, d3p.map);
     EXPECT_EQ(d3.map.n_components, 4);
 
@@ -778,7 +775,7 @@ TEST(ComponentsMask, SingleModeIsNotApplied) {
         return (i < 5 || i >= 15 || j < 5 || j >= 15) ? 0 : 300;
     });
     const ComponentDetection masked = detect_components(coarse, &fine, params);
-    const ComponentDetection plain = detect_components(coarse, params);
+    const ComponentDetection plain = detect_components(coarse, nullptr, params);
     EXPECT_TRUE(masked.mask.computed);
     EXPECT_FALSE(masked.mask.applied);
     EXPECT_EQ(masked.map, plain.map);
@@ -928,6 +925,103 @@ TEST(ComponentsMask, PieceWithoutDenseTissueIsDebris) {
     EXPECT_TRUE(reported);
 }
 
+TEST(Components, GapLinkingMatchesTheBruteForcePartition) {
+    // Only the tissue runs of the rows are linked, not every bin of a half
+    // disc: the partition must equal a union of every pair of tissue bins
+    // within the gap. Sixteen 15 x 15-bin clusters of 100 molecules per bin with
+    // holes, so that the runs have their own boundaries.
+    const std::int64_t kC = 15, kSide = 120;
+    std::mt19937 rng(41);
+    const auto occupied = [&](std::int64_t i, std::int64_t j) {
+        return (i / 30) % 2 == 0 && (j / 30) % 2 == 0 && (i % 30) < kC && (j % 30) < kC;
+    };
+    std::vector<std::int64_t> holes(static_cast<std::size_t>(kSide * kSide), 0);
+    for (auto& h : holes) h = static_cast<std::int64_t>(rng() % 5 == 0);
+    const DensityGrid grid = coarse_grid(kSide, kSide, [&](std::int64_t i, std::int64_t j) {
+        return occupied(i, j) && !holes[static_cast<std::size_t>(j * kSide + i)] ? std::int64_t{100}
+                                                                                : std::int64_t{0};
+    });
+    std::vector<std::size_t> bins;  // the occupied bins
+    for (std::int64_t j = 0; j < kSide; ++j) {
+        for (std::int64_t i = 0; i < kSide; ++i) {
+            if (grid.counts[static_cast<std::size_t>(j * kSide + i)] == 0) continue;
+            bins.push_back(static_cast<std::size_t>(j * kSide + i));
+        }
+    }
+    for (double gap_bins : {0.5, 3.0, 16.0, 40.0}) {
+        ComponentParams params;
+        params.gap = gap_bins * grid.bin_size();
+        const ComponentDetection det = detect_components(grid, nullptr, params);
+        // The reference: every pair of tissue bins within the gap, union-find.
+        std::map<std::size_t, std::size_t> parent;
+        for (auto b : bins) parent[b] = b;
+        std::function<std::size_t(std::size_t)> find = [&](std::size_t a) {
+            while (parent[a] != a) a = parent[a] = parent[parent[a]];
+            return a;
+        };
+        const double r = std::max(gap_bins, std::sqrt(2.0));
+        const auto ri = static_cast<std::int64_t>(std::floor(r));
+        for (auto a : bins) {
+            const std::int64_t ai = static_cast<std::int64_t>(a % kSide), aj = static_cast<std::int64_t>(a / kSide);
+            for (std::int64_t dj = 0; dj <= ri; ++dj) {
+                for (std::int64_t di = -ri; di <= ri; ++di) {
+                    if (dj == 0 && di <= 0) continue;
+                    if (static_cast<double>(di * di + dj * dj) > r * r + 1e-9) continue;
+                    const std::int64_t i2 = ai + di, j2 = aj + dj;
+                    if (i2 < 0 || i2 >= kSide || j2 >= kSide) continue;
+                    const auto b2 = static_cast<std::size_t>(j2 * kSide + i2);
+                    if (grid.counts[b2] == 0) continue;
+                    parent[find(a)] = find(b2);
+                }
+            }
+        }
+        std::map<std::size_t, int> reference;  // group -> component of the detection
+        for (auto b : bins) {
+            const std::size_t root = find(b);
+            const int label = det.map.labels[b];
+            const auto it = reference.find(root);
+            if (it == reference.end()) reference.emplace(root, label);
+            else EXPECT_EQ(it->second, label) << "gap " << gap_bins << " bin " << b;
+        }
+        std::set<int> labels;
+        for (auto b : bins) labels.insert(det.map.labels[b]);
+        EXPECT_EQ(labels.size(), reference.size()) << "gap " << gap_bins;
+    }
+}
+
+TEST(Components, LargeGapLinksTheRunsOfTheRows) {
+    // 25 blobs of 20 x 20 bins over a 2000 x 2000-bin extent (32 mm at 16 um),
+    // 400 bins apart: with --component-gap 5000 um (312 bins) the neighbours
+    // stay separate; the linking walks the runs of the rows, so the cost does
+    // not grow with the square of the gap.
+    const std::int64_t kBlob = 20, kPitch = 400;
+    std::vector<double> x, y;
+    for (std::int64_t bj = 0; bj < 5; ++bj) {
+        for (std::int64_t bi = 0; bi < 5; ++bi) {
+            for (std::int64_t j = 0; j < kBlob; ++j) {
+                for (std::int64_t i = 0; i < kBlob; ++i) {
+                    for (int m = 0; m < 8; ++m) {
+                        x.push_back((static_cast<double>(bi * kPitch + i) + 0.5 * (m % 2 + 0.5)) * 16.0);
+                        y.push_back((static_cast<double>(bj * kPitch + j) + 0.5 * (m / 2 + 0.5)) * 16.0);
+                    }
+                }
+            }
+        }
+    }
+    ComponentParams params;
+    params.gap = 5000.0;
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto det = detect_components(density_grid_from_points(x, y, params), nullptr, params);
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    EXPECT_EQ(det.map.n_components, 25);
+    EXPECT_LT(seconds, 10.0);
+    // A gap that reaches the next blob joins the row of blobs.
+    ComponentParams wide = params;
+    wide.gap = 1.1 * 16.0 * static_cast<double>(kPitch - kBlob);  // reaches the next blob
+    const auto joined = detect_components(density_grid_from_points(x, y, wide), nullptr, wide);
+    EXPECT_LT(joined.map.n_components, det.map.n_components);
+}
+
 TEST(ComponentsMask, GridCapAndDeterminism) {
     // The fine grid never exceeds the cap; a coarsened grid still gives a cut in
     // coordinate units, and the mask does not depend on the row order.
@@ -1021,7 +1115,7 @@ TEST(ComponentsCli, RunWritesMapAndTableIndependentOfThreads) {
         ++k;
     }
     EXPECT_EQ(json[0], json[1]);
-    const ComponentMap m = ComponentMap::from_json(json[0]);
+    const ComponentMap m = component_map_from_json(json[0]);
     EXPECT_EQ(m.n_components, 4);
 }
 
@@ -1046,8 +1140,8 @@ TEST(ComponentsCli, NoComponentMaskTurnsTheMaskOff) {
     const std::string log_off = read_text_file(std::filesystem::path(off) / "segmentation_log.log");
     EXPECT_NE(log_on.find("Tissue mask: "), std::string::npos) << log_on;
     EXPECT_EQ(log_off.find("Tissue mask: "), std::string::npos) << log_off;
-    EXPECT_EQ(ComponentMap::from_json(json_on).n_components,
-              ComponentMap::from_json(json_off).n_components);
+    EXPECT_EQ(component_map_from_json(json_on).n_components,
+              component_map_from_json(json_off).n_components);
 }
 
 TEST(ComponentsCli, ResumeReproducesTheMap) {

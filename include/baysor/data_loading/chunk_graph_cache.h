@@ -1,6 +1,6 @@
 #pragma once
 
-// The graph the two EM fit caches store (`.mrfg` v5, `.nzg` v4): the compact
+// The graph the two EM fit caches store: the compact
 // `MoleculeGraph` image the E-step and the noise sweep read, written as the
 // image itself instead of a form the reader has to rebuild.
 //
@@ -25,13 +25,8 @@
 // 38, and ~28 for `.nzg`. Reading is a read plus a copy of the records and the
 // words and one table lookup per non-unit edge: no edge is decoded and no
 // record is rebuilt, so the read costs a few nanoseconds per row on top of its
-// bytes. Step 3 stored the encoded half list instead (11 B/row) and transposed
-// it into the image on every read, which cost 135 ns/row, 3-4x the bytes it
-// saved, and slowed the streamed fits by 50-70 %; see
-// notes/limited-memory/chunks/impl-io-3-encodings.md.
-//
-// The structs live here because both fits' cache headers hold the layout; the
-// writer, the reader and the expansion are in `src/data_loading/chunk_fits.cpp`.
+// bytes. The writer builds the image with `MoleculeGraph::from_sorted_edges()`;
+// the writer and the reader are in `src/data_loading/chunk_fits.cpp`.
 
 #include "baysor/processing/models/molecule_graph.h"
 
@@ -63,37 +58,6 @@ struct EncodedGraphHeader {
     std::int64_t table_offset = 0;
     std::int64_t table_bytes = 0;
     std::int64_t end_offset = 0;
-};
-
-/// The encoded half list phase 1's edge list gives: every undirected edge once,
-/// in the row of its smaller end, with the weight table the slots index. The
-/// writer turns it into the compact image (its ids are gap varints: the gap
-/// from the previous id in the row, from the row's own index for the first,
-/// with the unit-weight flag in the low bit) and then writes the image; the
-/// file does not store it. The vectors are reused across the chunks of a fit
-/// and only grow.
-struct HalfList {
-    std::int64_t n_rows = 0;
-    std::int64_t n_edges = 0;
-    std::int64_t n_weights = 0;
-    std::int32_t index_bytes = 3;
-    std::vector<std::uint16_t> degree;      ///< per row: its edges
-    std::vector<std::uint8_t> ids;          ///< the gap-varint stream
-    std::vector<std::uint16_t> slot_count;  ///< per row: its non-unit edges
-    std::vector<std::uint8_t> slots;        ///< one index per non-unit edge
-    std::vector<double> table;              ///< the weights, 1.0 first
-};
-
-/// The scratch the expansion keeps across the chunks of a fit: the per-row
-/// counts it derives from the half list, the words of each row's own (upper)
-/// entries and the row's first weight slot. The vectors only grow. The reader
-/// needs none of it: the counts are in the record blocks it copies.
-struct GraphImageBuffers {
-    std::vector<std::uint16_t> n_words;    ///< the row's words
-    std::vector<std::uint16_t> n_entries;  ///< the row's entries
-    std::vector<std::uint8_t> long_row;    ///< 1: the row interleaves its back-offsets
-    std::vector<std::uint16_t> upper_words;
-    std::vector<std::uint32_t> slot_base;
 };
 
 }  // namespace baysor

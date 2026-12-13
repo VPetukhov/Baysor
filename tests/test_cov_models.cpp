@@ -3,6 +3,7 @@
 //   src/processing/distributions/{mv_normal,categorical_smoothed}.cpp
 //   plus the inline accessors in include/baysor/processing/{models,distributions}
 #include <gtest/gtest.h>
+#include "test_cov_helpers.h"
 
 #include "baysor/processing/distributions/categorical_smoothed.h"
 #include "baysor/utils/general.h"
@@ -30,7 +31,7 @@ using baysor::MvNormal;
 template<int N>
 Component<N> cov2_make_component(int guid) {
     CategoricalSmoothed comp_params(2, 1.0);
-    comp_params.set_dense_counts({1.0f, 1.0f});
+    baysor_test::set_dense_counts(comp_params, {1.0f, 1.0f});
     return Component<N>(MvNormal<N>(), comp_params, std::nullopt, guid);
 }
 
@@ -91,7 +92,6 @@ TEST(Cov2Models, UpdateNMolsPerSegmentBreaksTiesByLargerSegment) {
     data.composition_data = {0, 0, 0};
     data.confidence = {1.0, 1.0, 1.0};
     data.assignment = {1, 1, 1};
-    data.max_component_guid = 1;
     data.components.push_back(cov2_make_component<2>(1));
 
     // Segment 1 is fully inside the cell (1/1) and so is segment 2 (2/2):
@@ -138,14 +138,13 @@ TEST(Cov2Models, Component2DMaximizeWeighsEveryMoleculeEqually) {
     const double pos[] = {0.0, 0.0,   1.0, 2.0,   2.0, 4.0};
     const std::vector<int> genes = {0, 1, 0};
 
-    comp.maximize_indexed(cov2_points(pos, 2, 3), genes, cov2_all_ids(3).data(), /*n_points=*/3,
-                          /*freeze_position=*/false, /*freeze_composition=*/false);
+    comp.maximize_indexed(cov2_points(pos, 2, 3), genes, cov2_all_ids(3).data(), /*n_points=*/3);
 
     EXPECT_EQ(comp.n_samples, 3);
     // The cell centre is the plain mean of its molecules: 3/3 and 6/3.
     EXPECT_NEAR(comp.position_params.mu(0), 1.0, 1e-12);
     EXPECT_NEAR(comp.position_params.mu(1), 2.0, 1e-12);
-    const auto dense = comp.composition_params.dense_counts();
+    const auto dense = baysor_test::dense_counts(comp.composition_params);
     ASSERT_EQ(dense.size(), 2u);
     EXPECT_NEAR(dense[0], 2.0f, 1e-6);
     EXPECT_NEAR(dense[1], 1.0f, 1e-6);
@@ -160,14 +159,13 @@ TEST(Cov2Models, Component3DMaximizeFitsTheSample) {
                           3.0, 3.0, 3.0};
     const std::vector<int> genes = {0, 0, 1, 1};
 
-    comp.maximize_indexed(cov2_points(pos, 3, 4), genes, cov2_all_ids(4).data(), /*n_points=*/4,
-                          /*freeze_position=*/false, /*freeze_composition=*/false);
+    comp.maximize_indexed(cov2_points(pos, 3, 4), genes, cov2_all_ids(4).data(), /*n_points=*/4);
 
     EXPECT_EQ(comp.n_samples, 4);
     EXPECT_NEAR(comp.position_params.mu(0), 1.5, 1e-12);
     EXPECT_NEAR(comp.position_params.mu(1), 1.5, 1e-12);
     EXPECT_NEAR(comp.position_params.mu(2), 1.5, 1e-12);
-    const auto dense = comp.composition_params.dense_counts();
+    const auto dense = baysor_test::dense_counts(comp.composition_params);
     ASSERT_EQ(dense.size(), 2u);
     EXPECT_NEAR(dense[0], 2.0f, 1e-6);
     EXPECT_NEAR(dense[1], 2.0f, 1e-6);
@@ -204,7 +202,7 @@ TEST(Cov2Dist, MaximizeWithoutShapePriorKeepsSampleCovariance) {
     MvNormal<2> mv;
     const double pts[] = {0.0, 0.0,   1.0, 0.0,   0.0, 1.0,   1.0, 1.0};
     mv.maximize_indexed(cov2_points(pts, 2, 4), cov2_all_ids(4).data(), /*n_points=*/4,
-                        /*shape_prior=*/nullptr, /*n_samples=*/-1);
+                        /*shape_prior=*/nullptr);
 
     EXPECT_NEAR(mv.mu(0), 0.5, 1e-12);
     EXPECT_NEAR(mv.mu(1), 0.5, 1e-12);
@@ -223,7 +221,7 @@ TEST(Cov2Dist, MaximizeIndexedDoesNotDependOnTheIdOrder) {
 
     MvNormal<2> indexed;
     indexed.maximize_indexed(pm, ids, /*n_points=*/4,
-                             /*shape_prior=*/nullptr, /*n_samples=*/-1);
+                             /*shape_prior=*/nullptr);
 
     MvNormal<2> contiguous;
     contiguous.maximize_indexed(pm, cov2_all_ids(4).data(), /*n_points=*/4);
@@ -291,7 +289,7 @@ TEST(Cov2Dist, SmoothedCategoricalUninformedPriorIsUniform) {
 
 TEST(Cov2Dist, SmoothedCategoricalPdfWithoutSmoothingUsesRawFractions) {
     CategoricalSmoothed params(3, 1.0);
-    params.set_dense_counts({2.0f, 0.0f, 1.0f});
+    baysor_test::set_dense_counts(params, {2.0f, 0.0f, 1.0f});
 
     EXPECT_DOUBLE_EQ(params.pdf(0, /*use_smoothing=*/false), 2.0 / 3.0);
     EXPECT_DOUBLE_EQ(params.pdf(2, /*use_smoothing=*/false), 1.0 / 3.0);
@@ -304,7 +302,7 @@ TEST(Cov2Dist, SmoothedCategoricalPdfWithoutSmoothingUsesRawFractions) {
 
 TEST(Cov2Dist, SmoothedCategoricalSetUniformZeroClearsCounts) {
     CategoricalSmoothed params(4, 1.0);
-    params.set_dense_counts({1.0f, 1.0f, 1.0f, 1.0f});
+    baysor_test::set_dense_counts(params, {1.0f, 1.0f, 1.0f, 1.0f});
     ASSERT_GT(params.sum_counts, 0.0);
 
     params.set_uniform_counts(0.0f);
@@ -314,31 +312,3 @@ TEST(Cov2Dist, SmoothedCategoricalSetUniformZeroClearsCounts) {
     EXPECT_DOUBLE_EQ(params.pdf(0), 0.25);  // back to the uniform prior
 }
 
-TEST(Cov2Dist, SmoothedCategoricalSetDenseCountsRejectsMismatchedSize) {
-    CategoricalSmoothed params(3, 1.0);
-    try {
-        params.set_dense_counts({1.0f, 2.0f});
-        FAIL() << "expected std::runtime_error for size mismatch";
-    } catch (const std::runtime_error& e) {
-        EXPECT_STREQ(e.what(),
-                     "CategoricalSmoothed::set_dense_counts size mismatch");
-    }
-    // State is untouched by the rejected call.
-    EXPECT_DOUBLE_EQ(params.sum_counts, 0.0);
-    EXPECT_EQ(params.n_genes, 0);
-}
-
-TEST(Cov2Dist, SmoothedCategoricalResetClearsState) {
-    CategoricalSmoothed params(3, 1.0);
-    params.set_dense_counts({1.0f, 2.0f, 3.0f});
-    params.set_uniform_counts(0.5f);
-    ASSERT_EQ(params.n_genes, 3);
-
-    params.reset();
-    EXPECT_DOUBLE_EQ(params.sum_counts, 0.0);
-    EXPECT_EQ(params.n_genes, 0);
-    EXPECT_DOUBLE_EQ(params.base_count, 0.0);
-    EXPECT_TRUE(params.gene_ids.empty());
-    EXPECT_TRUE(params.counts.empty());
-    EXPECT_DOUBLE_EQ(params.pdf(2), 1.0 / 3.0);
-}

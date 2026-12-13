@@ -101,7 +101,6 @@ struct ReportInputs {
     const std::vector<int>* molecule_clusters = nullptr;
     const std::vector<double>* assignment_confidence = nullptr;
     const PolygonCollection* polygons = nullptr;
-    PolygonStyle polygon_style = PolygonStyle::Smooth;  ///< for outlines the report draws itself
     /// A streaming source of the cell outlines: called once with the windows
     /// the report draws magnified (the dataset and QC insets) and fills `out`
     /// with only the outlines that intersect them. A chunked run sets it so
@@ -119,14 +118,13 @@ struct ReportInputs {
                        InsetMolecules& out)> inset_molecule_loader;
     const Eigen::MatrixXd* cell_stats = nullptr;
     const std::vector<std::string>* cell_stat_names = nullptr;
-    const std::vector<std::unordered_map<int, int>>* n_components_trace = nullptr;
+    const ComponentTrace* n_components_trace = nullptr;
     const BmmStabilityStats* stability = nullptr;  ///< end-of-run loop stability
     const ClusteringResult* clustering = nullptr;
     const NcvReportEmbedding* ncv_report = nullptr;
     /// The NCV colours are the fast ones (`--ncv-method fast`): there is no
     /// molecule UMAP, so the NCV manifold section only points to `full`.
     bool ncv_fast = false;
-    const PriorInputOptions* prior = nullptr;
     double scale = 0.0;
     std::string scale_std;
     int min_molecules_per_cell = 0;
@@ -145,9 +143,6 @@ struct ReportInputs {
     /// Extra HTML (the split-run schematic and summary) inserted before the
     /// end of the main element of both reports.
     std::string extra_sections_html;
-    /// Draw `polygons` for 3D data instead of recomputing the projected
-    /// outlines from the (sampled) molecules.
-    bool prefer_polygons = false;
 };
 
 struct ReportOutputs {

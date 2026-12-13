@@ -1,7 +1,6 @@
 #include "baysor/data_loading/chunk_fits.h"
 
 #include "baysor/data_loading/chunk_graph_cache.h"
-
 #include "baysor/data_loading/chunk_io.h"
 #include "baysor/data_loading/chunk_ncv.h"
 #include "baysor/data_loading/chunks.h"
@@ -54,6 +53,9 @@ namespace {
 
 namespace fs = std::filesystem;
 using clock_type = std::chrono::steady_clock;
+/// The molecule index of the chunk fits: a chunk has at most 2^31 - 1 rows
+/// (phase 1 refuses more) and its files store 32-bit rows.
+using Idx = NarrowMoleculeIndex;
 
 double seconds_since(const clock_type::time_point& t0) {
     return std::chrono::duration<double>(clock_type::now() - t0).count();
@@ -273,13 +275,6 @@ bool same_double(double a, double b) {
     return std::memcmp(&a, &b, sizeof(double)) == 0;
 }
 
-/// The weight the plain builder gives a kept edge: the exact expression of
-/// AdjList::from_edge_list_with_distances(), so a cached weight is the
-/// builder's double and every E-step sum keeps its bits.
-double filtered_edge_weight(double length, double min_edge_length) {
-    return min_edge_length / std::max(length, min_edge_length);
-}
-
 // ============================================================================
 // The compact image the fit caches store (`.mrfg` v5, `.nzg` v4)
 // ============================================================================
@@ -301,26 +296,29 @@ double filtered_edge_weight(double length, double min_edge_length) {
 //     the distinct non-unit weights sorted by bit pattern, so a reader
 //     rebuilds the writer's double bit for bit.
 //
-// That is ~25 B/row for the 25.1 M crop's `.mrfg` against the compact image's
-// 38, and ~28 for `.nzg`. The records and the words are the image's own, so a
-// reader copies them and resolves one table index per non-unit edge: no edge
-// is decoded and no record is rebuilt. Step 3 stored the half list instead
-// (11 B/row) and transposed it into the image on every read, which cost
-// 135 ns/row, 3-4x the bytes it saved, and slowed the streamed fits by 50-70 %;
-// see notes/limited-memory/chunks/impl-io-3-encodings.md.
+// That is ~25 B/row for the 25.1 M crop's `.mrfg` and ~28 for `.nzg`, against
+// the compact image's 38 in memory. The records and the words are the image's
+// own, so a reader copies them and resolves one table index per non-unit edge:
+// no edge is decoded and no record is rebuilt.
+
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+#error "the chunk fit caches are read as little-endian words"
+#endif
 
 /// True when an encoded graph header's sections tile the file without gaps or
 /// overlaps: the core bitmap, the record blocks, the words, the slots and the
 /// table, with the widths a record block and a word section can have.
 bool graph_sections_are_consistent(const EncodedGraphHeader& h) {
-    if (h.n_rows < 0 || h.n_edges < 0 || h.n_weights < 0 || h.max_degree < 0) return false;
-    if (h.weight_index_bytes < 1 || h.weight_index_bytes > 4) return false;
+    if (h.n_rows < 0 || h.n_edges < 0 || h.n_weights < 1 || h.max_degree < 0) return false;
+    if (h.weight_index_bytes < 2 || h.weight_index_bytes > 4) return false;
     const std::int64_t bitmap = (h.n_rows + 7) / 8;
     if (h.core_bytes != bitmap || h.records_offset != h.core_offset + h.core_bytes) return false;
     const std::int64_t blocks = (h.n_rows + 15) / 16;
     if (h.records_bytes != blocks * 64 && h.records_bytes != blocks * 208) return false;
     if (h.words_offset != h.records_offset + h.records_bytes) return false;
-    if (h.words_bytes < 0 || h.words_bytes % 2 != 0 || h.slots_bytes < 0) return false;
+    if (h.words_bytes < 0 || h.words_bytes % 2 != 0 || h.slots_bytes < 0 ||
+        h.slots_bytes % h.weight_index_bytes != 0)
+        return false;
     if (h.slots_offset != h.words_offset + h.words_bytes) return false;
     if (h.table_offset != h.slots_offset + h.slots_bytes) return false;
     if (h.table_bytes != h.n_weights * static_cast<std::int64_t>(sizeof(double))) return false;
@@ -336,60 +334,73 @@ std::int32_t dictionary_index_bytes(std::int64_t n) {
     return 4;
 }
 
-/// The weights one chunk's graph uses, as the cache stores them: 1.0 at index
-/// 0 (a unit edge has no slot) and then the distinct non-unit weights, sorted
-/// by bit pattern so a rebuilt double is bit for bit the writer's.
-class ChunkWeightTable {
+/// A table of distinct double values by bit pattern, sorted so a rebuilt
+/// double is bit for bit the collected one. `unit_first` puts 1.0 at index 0
+/// and keeps it out of the collected values: the graph weight tables store a
+/// unit edge as index 0 (it has no slot), the confidence and distance tables
+/// keep every value.
+class DoubleDictionary {
 public:
-    void collect(double weight) {
-        if (weight == 1.0) return;
+    explicit DoubleDictionary(bool unit_first) : unit_first_(unit_first) {}
+
+    void collect(double value) {
+        if (unit_first_ && value == 1.0) return;
         std::uint64_t bits = 0;
-        std::memcpy(&bits, &weight, sizeof(bits));
+        std::memcpy(&bits, &value, sizeof(bits));
         bits_.push_back(bits);
     }
     void finish() {
         std::sort(bits_.begin(), bits_.end());
         bits_.erase(std::unique(bits_.begin(), bits_.end()), bits_.end());
-        index_bytes_ = dictionary_index_bytes(static_cast<std::int64_t>(bits_.size()) + 1);
+        index_bytes_ = dictionary_index_bytes(size());
     }
     std::int32_t index_bytes() const { return index_bytes_; }
-    std::int64_t size() const { return static_cast<std::int64_t>(bits_.size()) + 1; }
-    /// The slot index of a weight: 0 for a unit weight.
-    std::int64_t index_of(double weight) const {
-        if (weight == 1.0) return 0;
+    std::int64_t size() const {
+        return static_cast<std::int64_t>(bits_.size()) + (unit_first_ ? 1 : 0);
+    }
+    /// The index of a value: 0 for a unit weight of a `unit_first` table.
+    std::int64_t index_of(double value) const {
+        if (unit_first_ && value == 1.0) return 0;
         std::uint64_t bits = 0;
-        std::memcpy(&bits, &weight, sizeof(bits));
+        std::memcpy(&bits, &value, sizeof(bits));
         return static_cast<std::int64_t>(
-                   std::lower_bound(bits_.begin(), bits_.end(), bits) - bits_.begin()) + 1;
+                   std::lower_bound(bits_.begin(), bits_.end(), bits) - bits_.begin()) +
+               (unit_first_ ? 1 : 0);
     }
     std::vector<double> values() const {
-        std::vector<double> out(static_cast<std::size_t>(size()), 1.0);
+        std::vector<double> out(static_cast<std::size_t>(size()),
+                               unit_first_ ? 1.0 : 0.0);
+        const std::size_t shift = unit_first_ ? 1 : 0;
         for (std::size_t i = 0; i < bits_.size(); ++i)
-            std::memcpy(&out[i + 1], &bits_[i], sizeof(double));
+            std::memcpy(&out[i + shift], &bits_[i], sizeof(double));
         return out;
     }
 
 private:
+    bool unit_first_ = false;
     std::vector<std::uint64_t> bits_;
     std::int32_t index_bytes_ = 3;
 };
 
-void put_varint(std::vector<std::uint8_t>* out, std::uint64_t v) {
-    while (v >= 0x80) {
-        out->push_back(static_cast<std::uint8_t>(v | 0x80));
-        v >>= 7;
-    }
-    out->push_back(static_cast<std::uint8_t>(v));
-}
-
-/// Appends a little-endian `n`-byte value.
-void put_le(std::vector<std::uint8_t>* out, std::uint64_t v, std::int32_t n) {
-    for (std::int32_t b = 0; b < n; ++b) out->push_back(static_cast<std::uint8_t>(v >> (8 * b)));
-}
-
 /// Stores a little-endian `n`-byte value at `p`.
 void put_le_bytes(std::uint8_t* p, std::int32_t n, std::uint64_t v) {
     for (std::int32_t b = 0; b < n; ++b) p[b] = static_cast<std::uint8_t>(v >> (8 * b));
+}
+
+/// One bit per row, row i in bit (i & 7) of byte i >> 3.
+std::vector<std::uint8_t> pack_bits(const std::vector<std::uint8_t>& flags, std::int64_t n) {
+    std::vector<std::uint8_t> bitmap(static_cast<std::size_t>((n + 7) / 8), 0);
+    for (std::int64_t i = 0; i < n; ++i) {
+        if (i < static_cast<std::int64_t>(flags.size()) && flags[static_cast<std::size_t>(i)])
+            bitmap[static_cast<std::size_t>(i >> 3)] |= static_cast<std::uint8_t>(1u << (i & 7));
+    }
+    return bitmap;
+}
+
+void unpack_bits(const std::uint8_t* bitmap, std::int64_t n, std::vector<std::uint8_t>* flags) {
+    flags->resize(static_cast<std::size_t>(n));
+    for (std::size_t i = 0; i < flags->size(); ++i)
+        (*flags)[i] = static_cast<std::uint8_t>((bitmap[i >> 3] >> (i & 7)) & 1u);
 }
 
 /// Reads a little-endian `n`-byte value from `p`.
@@ -399,84 +410,63 @@ std::uint64_t read_le_bytes(const std::uint8_t* p, std::int32_t n) {
     return v;
 }
 
-/// Encodes an edge list (sorted by (src, dst), src < dst) into the half list's
-/// sections, which the expansion turns into the compact image.
-/// `weight_of(e)` must be the weight `from_sorted_edges()` gives edge e (it is
-/// called twice per edge here).
-template <class WeightOf>
-HalfList encode_half_list(std::int64_t n_rows, const std::int32_t* src,
-                          const std::int32_t* dst, const WeightOf& weight_of,
-                          std::int64_t n_edges) {
+/// One chunk's graph as a cache stores it: the compact form the graph builder
+/// makes of the sorted edge list, and the chunk's weight table.
+struct GraphImage {
+    GraphArrays arrays;
+    std::int64_t n_edges = 0;
+    std::int64_t n_slots = 0;  ///< the non-unit edges: one weight slot each
+    DoubleDictionary table{true};
+};
+
+/// The compact image of an edge list (src < dst, sorted by (src, dst)) with
+/// `weights[e]` the weight of edge e: exactly `MoleculeGraph::from_sorted_edges()`'s
+/// graph, so every E-step sum keeps its bits.
+GraphImage build_graph_image(std::int64_t n_rows, const std::int32_t* src,
+                             const std::int32_t* dst, const double* weights,
+                             std::int64_t n_edges) {
     if (n_rows > std::numeric_limits<std::int32_t>::max())
         throw std::runtime_error("chunk fits: a chunk of " + std::to_string(n_rows) +
                                  " rows does not fit the 32-bit fit graph");
-    HalfList out;
-    out.n_rows = n_rows;
+    GraphImage out;
     out.n_edges = n_edges;
-
-    ChunkWeightTable table;
-    for (std::int64_t e = 0; e < n_edges; ++e) table.collect(weight_of(e));
-    table.finish();
-    out.n_weights = table.size();
-    out.index_bytes = table.index_bytes();
-    out.table = table.values();
-
-    const std::size_t rows = static_cast<std::size_t>(n_rows);
-    out.degree.assign(rows, 0);
-    out.slot_count.assign(rows, 0);
-    out.ids.clear();
-    out.ids.reserve(static_cast<std::size_t>(n_edges) * 2);
-    out.slots.clear();
-    out.slots.reserve(static_cast<std::size_t>(n_edges) * static_cast<std::size_t>(out.index_bytes));
-    std::int64_t e = 0;
-    for (std::int64_t i = 0; i < n_rows; ++i) {
-        std::int64_t prev = i;
-        std::uint32_t degree = 0;
-        std::uint32_t slots = 0;
-        while (e < n_edges && src[e] == i) {
-            const std::int64_t d = dst[e];
-            if (d <= prev || d >= n_rows)
-                throw std::runtime_error("chunk fits: the fit graph's edges are not sorted");
-            const double w = weight_of(e);
-            const bool unit = w == 1.0;
-            put_varint(&out.ids, (static_cast<std::uint64_t>(d - prev) << 1) | (unit ? 1u : 0u));
-            prev = d;
-            ++degree;
-            if (!unit) {
-                put_le(&out.slots, static_cast<std::uint64_t>(table.index_of(w)), out.index_bytes);
-                ++slots;
-            }
-            ++e;
-        }
-        if (degree > 0xffff)
-            throw std::runtime_error("chunk fits: a row of more than 65535 edges");
-        if (slots > 0xffff)
-            throw std::runtime_error("chunk fits: a row of more than 65535 weight slots");
-        out.degree[static_cast<std::size_t>(i)] = static_cast<std::uint16_t>(degree);
-        out.slot_count[static_cast<std::size_t>(i)] = static_cast<std::uint16_t>(slots);
+    for (std::int64_t e = 0; e < n_edges; ++e) {
+        if (weights[e] == 1.0) continue;
+        out.table.collect(weights[e]);
+        ++out.n_slots;
     }
-    if (e != n_edges)
-        throw std::runtime_error("chunk fits: the fit graph's edges are not sorted");
+    out.table.finish();
+    if (n_rows > 0) {
+        auto weight_of = [weights](std::int64_t e) { return weights[e]; };
+        out.arrays = MoleculeGraph<NarrowMoleculeIndex>::from_sorted_edges(
+                         src, dst, weight_of, n_edges, n_rows, /*force_compact=*/true)
+                         .take_arrays();
+    }
     return out;
+}
+
+/// The bytes a chunk's graph takes in memory once read: the records, the
+/// words (with the builder's eight trailing words) and one double per slot
+/// plus slot 0.
+std::int64_t graph_image_bytes(const EncodedGraphHeader& h) {
+    return h.records_bytes + h.words_bytes + 8 * static_cast<std::int64_t>(sizeof(std::uint16_t)) +
+           (h.slots_bytes / h.weight_index_bytes + 1) * static_cast<std::int64_t>(sizeof(double));
 }
 
 /// Writes a chunk's compact image at `base` and returns its layout: the core
 /// bitmap, the record blocks, the image's words, one weight index per slot and
-/// the weight table. `image` is the compact form's arrays, `half` the encoded
-/// half list whose slot indices and table the image's slots hold. The caller
-/// writes its own header before the sections and rewrites it with the returned
-/// offsets afterwards.
-void write_graph_image(std::ofstream& out, std::int64_t base,
-                       const std::vector<std::uint8_t>& core, const GraphImageArrays& image,
-                       const HalfList& half, EncodedGraphHeader* h) {
-    const std::int64_t rows = half.n_rows;
-    if (image.records.empty() != (rows <= 0))
+/// the weight table. The caller writes its own header before the sections and
+/// rewrites it with the returned offsets afterwards.
+void write_graph_image(std::ofstream& out, std::int64_t base, std::int64_t rows,
+                       const std::vector<std::uint8_t>& core, const GraphImage& image,
+                       EncodedGraphHeader* h) {
+    if (image.arrays.records.empty() != (rows <= 0))
         throw std::logic_error("chunk fits: the image's records do not cover its rows");
-    h->n_rows = half.n_rows;
-    h->n_edges = half.n_edges;
-    h->n_weights = half.n_weights;
-    h->weight_index_bytes = half.index_bytes;
-    h->max_degree = image.max_degree;
+    h->n_rows = rows;
+    h->n_edges = image.n_edges;
+    h->n_weights = image.table.size();
+    h->weight_index_bytes = image.table.index_bytes();
+    h->max_degree = image.arrays.max_degree;
     out.seekp(base);
     h->core_offset = base;
     h->core_bytes = (rows + 7) / 8;
@@ -490,553 +480,140 @@ void write_graph_image(std::ofstream& out, std::int64_t base,
                   static_cast<std::streamsize>(bitmap.size()));
     }
     h->records_offset = static_cast<std::int64_t>(out.tellp());
-    h->records_bytes = static_cast<std::int64_t>(image.records.size());
-    out.write(reinterpret_cast<const char*>(image.records.data()),
+    h->records_bytes = static_cast<std::int64_t>(image.arrays.records.size());
+    out.write(reinterpret_cast<const char*>(image.arrays.records.data()),
               static_cast<std::streamsize>(h->records_bytes));
     // The words beyond the counted ones (the builder's eight trailing words)
     // are not part of the image's bytes.
-    const std::int64_t total_words =
-        static_cast<std::int64_t>(image.words.size() >= 8 ? image.words.size() - 8 : 0);
+    const std::int64_t total_words = static_cast<std::int64_t>(
+        image.arrays.words.size() >= 8 ? image.arrays.words.size() - 8 : 0);
     h->words_offset = static_cast<std::int64_t>(out.tellp());
     h->words_bytes = total_words * static_cast<std::int64_t>(sizeof(std::uint16_t));
-    out.write(reinterpret_cast<const char*>(image.words.data()),
+    out.write(reinterpret_cast<const char*>(image.arrays.words.data()),
               static_cast<std::streamsize>(h->words_bytes));
+    // The slots 1..n_slots of the builder's weights (slot 0 is 1.0 and the
+    // builder keeps one spare slot), as indices into the table.
     h->slots_offset = static_cast<std::int64_t>(out.tellp());
-    h->slots_bytes = static_cast<std::int64_t>(half.slots.size());
-    out.write(reinterpret_cast<const char*>(half.slots.data()),
-              static_cast<std::streamsize>(h->slots_bytes));
+    const std::int32_t width = h->weight_index_bytes;
+    h->slots_bytes = image.n_slots * width;
+    std::vector<std::uint8_t> block;
+    constexpr std::int64_t kSlotBlock = 1 << 16;
+    for (std::int64_t begin = 0; begin < image.n_slots; begin += kSlotBlock) {
+        const std::int64_t count = std::min(kSlotBlock, image.n_slots - begin);
+        block.resize(static_cast<std::size_t>(count * width));
+        for (std::int64_t k = 0; k < count; ++k) {
+            const double w = image.arrays.weights[static_cast<std::size_t>(begin + k + 1)];
+            put_le_bytes(block.data() + k * width, width,
+                         static_cast<std::uint64_t>(image.table.index_of(w)));
+        }
+        out.write(reinterpret_cast<const char*>(block.data()),
+                  static_cast<std::streamsize>(block.size()));
+    }
+    const std::vector<double> table = image.table.values();
     h->table_offset = static_cast<std::int64_t>(out.tellp());
-    h->table_bytes = static_cast<std::int64_t>(half.table.size() * sizeof(double));
-    out.write(reinterpret_cast<const char*>(half.table.data()),
+    h->table_bytes = static_cast<std::int64_t>(table.size() * sizeof(double));
+    out.write(reinterpret_cast<const char*>(table.data()),
               static_cast<std::streamsize>(h->table_bytes));
     h->end_offset = static_cast<std::int64_t>(out.tellp());
     if (!out) throw std::runtime_error("chunk fits: cannot write the graph image");
 }
 
-/// Read a cache's compact image into `arrays`, reusing the caller's buffers:
-/// the core flags, the record blocks, the words and the slots through the
-/// chunk's table. Nothing is decoded edge by edge: the records and the words
-/// are copied and the slots are one table lookup each, so the result is what
-/// the writer had whatever the thread count.
+/// Read a cache's compact image into `arrays` (null: the core flags only),
+/// reusing the caller's buffers and decode scratch (`bytes`, `table`, which
+/// only grow): the core flags, the record blocks, the words and the slots
+/// through the chunk's table. `h` is a header that passed
+/// graph_sections_are_consistent(). Nothing is decoded edge by edge: the
+/// records and the words are copied and the slots are one table lookup each.
 void read_graph_image(std::ifstream& in, const std::string& path, const EncodedGraphHeader& h,
-                      std::vector<std::uint8_t>* core, GraphImageArrays* arrays) {
+                      std::vector<std::uint8_t>* core, GraphArrays* arrays,
+                      std::vector<std::uint8_t>* bytes, std::vector<double>* table) {
     using Graph = MoleculeGraph<NarrowMoleculeIndex>;
     auto fail = [&](const char* what) { throw std::runtime_error(std::string("chunk fits: ") + what +
                                                                  " in '" + path + "'"); };
-    const auto t0 = clock_type::now();
-    const std::size_t rows = static_cast<std::size_t>(std::max<std::int64_t>(0, h.n_rows));
-    auto read_at = [&](std::int64_t offset, std::int64_t bytes, void* dst, const char* what) {
-        if (bytes <= 0) return;
+    const std::size_t rows = static_cast<std::size_t>(h.n_rows);
+    auto read_at = [&](std::int64_t offset, std::int64_t size, void* dst, const char* what) {
+        if (size <= 0) return;
         in.clear();
         in.seekg(offset);
-        in.read(reinterpret_cast<char*>(dst), static_cast<std::streamsize>(bytes));
+        in.read(reinterpret_cast<char*>(dst), static_cast<std::streamsize>(size));
         if (!in) fail(what);
     };
     if (core != nullptr) {
-        std::vector<std::uint8_t> bitmap(static_cast<std::size_t>((h.n_rows + 7) / 8), 0);
-        read_at(h.core_offset, static_cast<std::int64_t>(bitmap.size()), bitmap.data(),
-                "truncated core flags");
-        core->resize(rows);
-        for (std::size_t i = 0; i < rows; ++i)
-            (*core)[i] = static_cast<std::uint8_t>((bitmap[i >> 3] >> (i & 7)) & 1u);
+        bytes->resize(static_cast<std::size_t>(h.core_bytes));
+        read_at(h.core_offset, h.core_bytes, bytes->data(), "truncated core flags");
+        unpack_bits(bytes->data(), h.n_rows, core);
     }
+    if (arrays == nullptr) return;
     // The record blocks: their size says which of the two count layouts the
-    // image uses (the reader needs the same record size the writer had).
-    const std::int64_t blocks = (static_cast<std::int64_t>(rows) + 15) / 16;
-    bool wide = false;
-    if (h.records_bytes == blocks * Graph::kByteRecordSize) {
-        wide = false;
-    } else if (h.records_bytes == blocks * Graph::kWideRecordSize) {
-        wide = true;
-    } else {
-        fail("a record section that matches neither record layout");
-    }
-    const std::int64_t record_size = wide ? Graph::kWideRecordSize : Graph::kByteRecordSize;
+    // image uses.
+    const bool wide = h.records_bytes != (h.n_rows + 15) / 16 * Graph::kByteRecordSize;
     arrays->records.resize(static_cast<std::size_t>(h.records_bytes));
     read_at(h.records_offset, h.records_bytes, arrays->records.data(), "truncated records");
-    arrays->n = static_cast<std::int64_t>(rows);
+    arrays->n = h.n_rows;
     arrays->nnz = 2 * h.n_edges;
     arrays->max_degree = h.max_degree;
     arrays->wide_counts = wide;
 
     // The words: the image's own stream, straight into the graph's array
     // (whose eight trailing words the builder keeps).
-    if (h.words_bytes % 2 != 0) fail("an odd word section");
     const std::size_t total_words = static_cast<std::size_t>(h.words_bytes / 2);
     arrays->words.resize(total_words + 8);
     read_at(h.words_offset, h.words_bytes, arrays->words.data(), "truncated entry words");
     std::memset(arrays->words.data() + total_words, 0, 8 * sizeof(std::uint16_t));
 
     // The slots: one index per non-unit edge, resolved through the chunk's
-    // table (the doubles the E-step reads, or the weight-index form).
-    std::vector<double> table(static_cast<std::size_t>(std::max<std::int64_t>(0, h.n_weights)));
-    read_at(h.table_offset, static_cast<std::int64_t>(table.size() * sizeof(double)),
-            table.data(), "truncated weight table");
-    const std::size_t slots = static_cast<std::size_t>(std::max<std::int64_t>(0, h.slots_bytes)) /
-                              static_cast<std::size_t>(std::max<std::int32_t>(1, h.weight_index_bytes));
-    if (static_cast<std::int64_t>(slots) * h.weight_index_bytes != h.slots_bytes)
-        fail("a slot section that is not a whole number of indices");
-    std::vector<std::uint8_t> indices(
-        static_cast<std::size_t>(std::max<std::int64_t>(0, h.slots_bytes)));
-    read_at(h.slots_offset, h.slots_bytes, indices.data(), "truncated weight indices");
-    // Eight slots at a time: their index loads and their table loads are
-    // independent, so the table's (L2) latency hides behind the stores. One
-    // slot at a time is a dependent chain and costs 3-4x per slot, which on
-    // the 25.1 M crop's MRF graph is 0.5 s of the iteration's 0.9 s of decode.
+    // table. One masked little-endian 4-byte load per slot (the index buffer
+    // has 4 spare bytes): the iterations are independent, so the table's
+    // latency hides behind them, and a bad index is reported after the loop.
+    table->resize(static_cast<std::size_t>(h.n_weights));
+    read_at(h.table_offset, h.table_bytes, table->data(), "truncated weight table");
     const std::size_t width = static_cast<std::size_t>(h.weight_index_bytes);
-    auto raise_if_beyond_table = [&](const std::size_t* idx, std::size_t count) {
-        for (std::size_t j = 0; j < count; ++j) {
-            if (idx[j] >= table.size()) fail("a weight index beyond its table");
-        }
-    };
-    if (test_weight_index_image()) {
-        arrays->weight_index_bytes = 4;
-        arrays->weight_indices.resize(slots + 1);
-        arrays->weight_indices[0] = 0;
-        std::uint32_t* out = arrays->weight_indices.data() + 1;
-        std::size_t k = 0;
-        for (; k + 8 <= slots; k += 8) {
-            std::size_t idx[8];
-            for (std::size_t j = 0; j < 8; ++j)
-                idx[j] = static_cast<std::size_t>(read_le_bytes(indices.data() + (k + j) * width,
-                                                                h.weight_index_bytes));
-            raise_if_beyond_table(idx, 8);
-            for (std::size_t j = 0; j < 8; ++j) out[k + j] = static_cast<std::uint32_t>(idx[j]);
-        }
-        for (; k < slots; ++k) {
-            const std::size_t index = static_cast<std::size_t>(read_le_bytes(
-                indices.data() + k * width, h.weight_index_bytes));
-            raise_if_beyond_table(&index, 1);
-            out[k] = static_cast<std::uint32_t>(index);
-        }
-        arrays->weight_table = table;
-        arrays->weights.clear();
-    } else {
-        arrays->weight_index_bytes = 0;
-        arrays->weights.resize(slots + 1);
-        arrays->weights[0] = 1.0;
-        double* out = arrays->weights.data() + 1;
-        const double* const t = table.data();
-        std::size_t k = 0;
-        for (; k + 8 <= slots; k += 8) {
-            std::size_t i0 = static_cast<std::size_t>(read_le_bytes(indices.data() + k * width, h.weight_index_bytes));
-            std::size_t i1 = static_cast<std::size_t>(read_le_bytes(indices.data() + (k + 1) * width, h.weight_index_bytes));
-            std::size_t i2 = static_cast<std::size_t>(read_le_bytes(indices.data() + (k + 2) * width, h.weight_index_bytes));
-            std::size_t i3 = static_cast<std::size_t>(read_le_bytes(indices.data() + (k + 3) * width, h.weight_index_bytes));
-            std::size_t i4 = static_cast<std::size_t>(read_le_bytes(indices.data() + (k + 4) * width, h.weight_index_bytes));
-            std::size_t i5 = static_cast<std::size_t>(read_le_bytes(indices.data() + (k + 5) * width, h.weight_index_bytes));
-            std::size_t i6 = static_cast<std::size_t>(read_le_bytes(indices.data() + (k + 6) * width, h.weight_index_bytes));
-            std::size_t i7 = static_cast<std::size_t>(read_le_bytes(indices.data() + (k + 7) * width, h.weight_index_bytes));
-            const std::size_t idx[8] = {i0, i1, i2, i3, i4, i5, i6, i7};
-            raise_if_beyond_table(idx, 8);
-            const double w0 = t[i0], w1 = t[i1], w2 = t[i2], w3 = t[i3];
-            const double w4 = t[i4], w5 = t[i5], w6 = t[i6], w7 = t[i7];
-            out[k] = w0;
-            out[k + 1] = w1;
-            out[k + 2] = w2;
-            out[k + 3] = w3;
-            out[k + 4] = w4;
-            out[k + 5] = w5;
-            out[k + 6] = w6;
-            out[k + 7] = w7;
-        }
-        for (; k < slots; ++k) {
-            const std::size_t index = static_cast<std::size_t>(read_le_bytes(
-                indices.data() + k * width, h.weight_index_bytes));
-            raise_if_beyond_table(&index, 1);
-            out[k] = t[index];
-        }
-        arrays->weight_indices.clear();
-        arrays->weight_table.clear();
+    const std::size_t slots = static_cast<std::size_t>(h.slots_bytes) / width;
+    bytes->resize(static_cast<std::size_t>(h.slots_bytes) + 4);
+    read_at(h.slots_offset, h.slots_bytes, bytes->data(), "truncated weight indices");
+    const std::uint32_t mask = width >= 4 ? ~0u : (1u << (8 * width)) - 1u;
+    const std::uint32_t table_size = static_cast<std::uint32_t>(table->size());
+    arrays->weights.resize(slots + 1);
+    arrays->weights[0] = 1.0;
+    double* out = arrays->weights.data() + 1;
+    const double* const t = table->data();
+    const std::uint8_t* p = bytes->data();
+    bool bad = false;
+    for (std::size_t k = 0; k < slots; ++k) {
+        std::uint32_t v = 0;
+        std::memcpy(&v, p + k * width, sizeof(v));
+        v &= mask;
+        bad |= v >= table_size;
+        out[k] = t[v < table_size ? v : 0];
     }
-    if (test_expand_log()) {
-        const double seconds = seconds_since(t0);
-        spdlog::info("graph image: {} rows, {} edges, {} slots, {} file bytes; read and rebuilt "
-                     "in {:.3f} s ({:.1f} ns/row).",
-                     static_cast<std::int64_t>(rows), h.n_edges, slots, h.end_offset, seconds,
-                     rows == 0 ? 0.0 : seconds * 1e9 / static_cast<double>(rows));
-    }
-}
-
-/// One worker's pass over every row's ids, in `[owner_begin, owner_end)`.
-/// Every worker scans the whole id stream (the decode is a few nanoseconds per
-/// edge) and writes only its own rows' counts, so the wall time is one scan
-/// plus one worker's share of the writes - not the whole graph's. The
-/// destination rows of the lower entries are the only cross-row state; each
-/// row's belongs to exactly one worker, which is why the counts are disjoint.
-void expand_count_rows(const HalfList& half, const std::vector<std::uint32_t>& slot_base,
-                       std::int64_t owner_begin, std::int64_t owner_end,
-                       GraphImageBuffers* buffers) {
-    using Graph = MoleculeGraph<NarrowMoleculeIndex>;
-    constexpr std::int64_t kDeltaMax = Graph::kDeltaMax;
-    constexpr std::uint64_t kQEsc = Graph::kQEsc;
-    const std::int64_t n = half.n_rows;
-    const std::uint8_t* ids = half.ids.data();
-    std::size_t id_pos = 0;
-    for (std::int64_t i = 0; i < n; ++i) {
-        const bool mine = i >= owner_begin && i < owner_end;
-        std::int64_t prev = i;
-        std::uint32_t upper_words = 0;
-        std::uint32_t upper_entries = 0;
-        std::uint32_t row_slot = 0;
-        bool long_row = false;
-        for (std::uint16_t j = 0; j < half.degree[static_cast<std::size_t>(i)]; ++j) {
-            std::uint64_t v = 0;
-            int shift = 0;
-            while (true) {
-                const std::uint8_t b = ids[id_pos++];
-                v |= static_cast<std::uint64_t>(b & 0x7f) << shift;
-                if ((b & 0x80) == 0) break;
-                shift += 7;
-            }
-            const std::int64_t d = prev + static_cast<std::int64_t>(v >> 1);
-            const bool unit = (v & 1) != 0;
-            prev = d;
-            const bool escaped = d - i > kDeltaMax;
-            if (mine) {
-                ++upper_entries;
-                upper_words += escaped ? 5 : 1;
-                long_row = long_row || escaped;
-            }
-            const std::uint32_t q_next = unit ? 0u : row_slot++;
-            const std::size_t dst = static_cast<std::size_t>(d);
-            if (dst < static_cast<std::size_t>(owner_begin) ||
-                dst >= static_cast<std::size_t>(owner_end))
-                continue;
-            // The lower entry at row d, and its back-offset when the edge has
-            // a weight slot.
-            std::uint16_t& words = buffers->n_words[dst];
-            words = static_cast<std::uint16_t>(words + (escaped ? 5u : 1u));
-            if (escaped) buffers->long_row[dst] = 1;
-            ++buffers->n_entries[dst];
-            if (unit) continue;
-            const std::uint64_t q =
-                slot_base[dst] - (slot_base[static_cast<std::size_t>(i)] + q_next);
-            if (q >= kQEsc) {
-                words = static_cast<std::uint16_t>(words + 5u);
-                buffers->long_row[dst] = 1;
-            } else {
-                words = static_cast<std::uint16_t>(words + 1u);
-            }
-        }
-        if (!mine) continue;
-        std::uint16_t& words = buffers->n_words[static_cast<std::size_t>(i)];
-        words = static_cast<std::uint16_t>(words + upper_words);
-        std::uint16_t& entries = buffers->n_entries[static_cast<std::size_t>(i)];
-        entries = static_cast<std::uint16_t>(entries + upper_entries);
-        buffers->upper_words[static_cast<std::size_t>(i)] =
-            static_cast<std::uint16_t>(upper_words);
-        if (long_row) buffers->long_row[static_cast<std::size_t>(i)] = 1;
-    }
-}
-
-/// One worker's write pass: its own rows' upper entries and the lower entries
-/// of its own destination rows (with their back-offsets).
-void expand_write_rows(const HalfList& half, const std::vector<std::uint32_t>& slot_base,
-                       std::int64_t owner_begin, std::int64_t owner_end,
-                       const std::uint8_t* records, std::int64_t record_size, bool wide,
-                       GraphImageBuffers* buffers, std::uint16_t* words) {
-    using Graph = MoleculeGraph<NarrowMoleculeIndex>;
-    constexpr std::int64_t kDeltaMax = Graph::kDeltaMax;
-    constexpr std::int64_t kDeltaEsc = Graph::kDeltaEsc;
-    constexpr std::uint64_t kQEsc = Graph::kQEsc;
-    const std::int64_t n = half.n_rows;
-    const std::size_t owned = static_cast<std::size_t>(std::max<std::int64_t>(0, owner_end - owner_begin));
-    // The owner's own rows' word and slot bases and its lower-entry cursors:
-    // only this worker touches them, so they stay local and small.
-    std::vector<std::uint64_t> word_base(owned, 0);
-    std::vector<std::uint32_t> slot_base_local(owned, 0);
-    std::vector<std::uint16_t> low_cursor(owned, 0), bo_cursor(owned, 0);
-    auto row_word_base = [&](std::int64_t i) {
-        const std::uint8_t* rec = records + (i >> 4) * record_size;
-        const unsigned in_block = static_cast<unsigned>(i & 15);
-        std::uint64_t base = 0;
-        std::memcpy(&base, rec, sizeof(base));
-        if (wide) {
-            for (unsigned k = 0; k < in_block; ++k) {
-                std::uint32_t v = 0;
-                std::memcpy(&v, rec + 16 + static_cast<std::size_t>(k) * 4, 4);
-                base += v;
-            }
-        } else {
-            base += Graph::prefix_bytes(rec + 16, in_block);
-        }
-        return base;
-    };
-    for (std::int64_t i = owner_begin; i < owner_end; ++i) {
-        const std::size_t k = static_cast<std::size_t>(i - owner_begin);
-        word_base[k] = row_word_base(i);
-        slot_base_local[k] = slot_base[static_cast<std::size_t>(i)];
-    }
-    const std::uint8_t* ids = half.ids.data();
-    std::size_t id_pos = 0;
-    for (std::int64_t i = 0; i < n; ++i) {
-        const bool mine = i >= owner_begin && i < owner_end;
-        const std::uint64_t my_word_base =
-            mine ? word_base[static_cast<std::size_t>(i - owner_begin)] : 0;
-        std::int64_t prev = i;
-        std::uint32_t upper_pos = 0;
-        std::uint32_t row_slot = 0;
-        for (std::uint16_t j = 0; j < half.degree[static_cast<std::size_t>(i)]; ++j) {
-            std::uint64_t v = 0;
-            int shift = 0;
-            while (true) {
-                const std::uint8_t b = ids[id_pos++];
-                v |= static_cast<std::uint64_t>(b & 0x7f) << shift;
-                if ((b & 0x80) == 0) break;
-                shift += 7;
-            }
-            const std::int64_t d = prev + static_cast<std::int64_t>(v >> 1);
-            const bool unit = (v & 1) != 0;
-            prev = d;
-            // The upper entry at row i, in its own id order.
-            if (mine) {
-                const std::int64_t delta_up = d - i;
-                const std::int64_t code = delta_up > kDeltaMax ? kDeltaEsc : delta_up;
-                const std::uint64_t at = my_word_base + upper_pos;
-                words[at] = static_cast<std::uint16_t>(
-                    static_cast<std::int16_t>(code * 2 + (unit ? 1 : 0)));
-                std::uint64_t step = 1;
-                if (delta_up > kDeltaMax) {
-                    const std::uint64_t raw = static_cast<std::uint64_t>(delta_up);
-                    for (int k = 0; k < 4; ++k)
-                        words[at + 1 + static_cast<std::uint64_t>(k)] =
-                            static_cast<std::uint16_t>(raw >> (16 * k));
-                    step = 5;
-                }
-                upper_pos += static_cast<std::uint32_t>(step);
-            }
-            const std::uint32_t q_next = unit ? 0u : row_slot++;
-            const std::size_t dst = static_cast<std::size_t>(d);
-            if (dst < static_cast<std::size_t>(owner_begin) ||
-                dst >= static_cast<std::size_t>(owner_end))
-                continue;
-            const std::size_t k = static_cast<std::size_t>(d - owner_begin);
-            const bool long_row = buffers->long_row[dst] != 0 ||
-                                  buffers->n_entries[dst] > 127;
-            const std::uint64_t entry_at =
-                word_base[k] + buffers->upper_words[dst] + low_cursor[k];
-            const std::int64_t delta_down = i - d;
-            const std::int64_t down_code = delta_down < -kDeltaMax ? kDeltaEsc : delta_down;
-            words[entry_at] = static_cast<std::uint16_t>(
-                static_cast<std::int16_t>(down_code * 2 + (unit ? 1 : 0)));
-            std::uint64_t down_step = 1;
-            if (delta_down < -kDeltaMax) {
-                const std::uint64_t raw = static_cast<std::uint64_t>(delta_down);
-                for (int k2 = 0; k2 < 4; ++k2)
-                    words[entry_at + 1 + static_cast<std::uint64_t>(k2)] =
-                        static_cast<std::uint16_t>(raw >> (16 * k2));
-                down_step = 5;
-            }
-            low_cursor[k] = static_cast<std::uint16_t>(low_cursor[k] + down_step);
-            if (unit) continue;
-            // The back-offset: q slots back from the destination row's base.
-            const std::uint64_t q =
-                slot_base[dst] - (slot_base[static_cast<std::size_t>(i)] + q_next);
-            const std::uint64_t bo_at = long_row
-                ? entry_at + down_step
-                : word_base[k] + buffers->n_entries[dst] + bo_cursor[k];
-            words[bo_at] = static_cast<std::uint16_t>(q < kQEsc ? q : kQEsc);
-            std::uint64_t bo_step = 1;
-            if (q >= kQEsc) {
-                for (int k2 = 0; k2 < 4; ++k2)
-                    words[bo_at + 1 + static_cast<std::uint64_t>(k2)] =
-                        static_cast<std::uint16_t>(q >> (16 * k2));
-                bo_step = 5;
-            }
-            if (long_row) low_cursor[k] = static_cast<std::uint16_t>(low_cursor[k] + bo_step);
-            else bo_cursor[k] = static_cast<std::uint16_t>(bo_cursor[k] + bo_step);
-        }
-    }
-}
-
-/// Expand a half list into the compact image's arrays (records, entry words
-/// and weight slots): the form `MoleculeGraph` iterates and the noise sweep
-/// reads. The image is the graph `from_sorted_edges()` builds from the same
-/// edge list and weights, so every E-step sum keeps its bits. `arrays` is
-/// reused (its vectors are the output buffers), and `buffers` keeps the
-/// per-row counts and words of its records. The two passes are run
-/// by every worker over the whole id stream, each writing only its own row
-/// range: the id decode is a few nanoseconds per edge, so the wall cost is one
-/// scan per pass plus one worker's share of the writes. Only the writer runs
-/// this: a reader rebuilds the records from the stored counts and copies the
-/// words (see `read_graph_image()`).
-void expand_half_list(const HalfList& half, bool weight_index_slots,
-                      GraphImageArrays* arrays, GraphImageBuffers* buffers) {
-    using Graph = MoleculeGraph<NarrowMoleculeIndex>;
-    const std::int64_t n = half.n_rows;
-    const std::size_t rows = static_cast<std::size_t>(std::max<std::int64_t>(0, n));
-    auto fail = [](const char* what) {
-        throw std::runtime_error(std::string("chunk fits: the encoded graph has ") + what);
-    };
-    if (n == 0) {
-        *arrays = GraphImageArrays();
-        return;
-    }
-    // The slot base of every row: one slot per non-unit edge, slot 0 = 1.0.
-    buffers->slot_base.resize(rows + 1);
-    {
-        // The slot bases are 32-bit: a chunk with more than 2^32 - 1 weight
-        // slots would wrap them and overwrite other rows' words silently.
-        std::uint64_t base = 1;
-        for (std::size_t i = 0; i < rows; ++i) {
-            buffers->slot_base[i] = static_cast<std::uint32_t>(base);
-            base += half.slot_count[i];
-            if (base > std::numeric_limits<std::uint32_t>::max()) fail("more than 2^32 - 1 weight slots");
-        }
-        buffers->slot_base[rows] = static_cast<std::uint32_t>(base);
-    }
-    const int workers = std::max(1, thread_pool_size());
-    auto owner_range = [&](std::int64_t w, std::int64_t* begin, std::int64_t* end) {
-        *begin = n * w / workers;
-        *end = n * (w + 1) / workers;
-    };
-    auto run_workers = [&](auto&& task) {
-        run_parallel_chunks(0, workers, 1, Scheduling::Static,
-                            [&](std::int64_t begin, std::int64_t end, int) {
-                                for (std::int64_t w = begin; w < end; ++w) {
-                                    std::int64_t a = 0, b = 0;
-                                    owner_range(w, &a, &b);
-                                    task(a, b);
-                                }
-                            });
-    };
-
-    const bool trace = test_expand_log();
-    const auto t0 = clock_type::now();
-    // ---- pass A: the per-row entry and word counts, the long-row flags and
-    // the back-offset escapes (whose slot base is known from the slot counts).
-    buffers->n_words.assign(rows, 0);
-    buffers->n_entries.assign(rows, 0);
-    buffers->upper_words.assign(rows, 0);
-    buffers->long_row.assign(rows, 0);
-    run_workers([&](std::int64_t a, std::int64_t b) {
-        expand_count_rows(half, buffers->slot_base, a, b, buffers);
-    });
-    const double t_a = seconds_since(t0);
-
-    // ---- the records: the block bases, the per-row counts and the long flags
-    std::int64_t max_entries = 0, max_words = 0, max_slots = 0;
-    for (std::size_t i = 0; i < rows; ++i) {
-        max_entries = std::max<std::int64_t>(max_entries, buffers->n_entries[i]);
-        max_words = std::max<std::int64_t>(max_words, buffers->n_words[i]);
-        max_slots = std::max<std::int64_t>(max_slots, half.slot_count[i]);
-    }
-    const bool wide = max_entries > 127 || max_words > 255 || max_slots > 255;
-    const std::int64_t record_size = wide ? Graph::kWideRecordSize : Graph::kByteRecordSize;
-    const std::int64_t blocks = (n + 15) / 16;
-    arrays->records.assign(static_cast<std::size_t>(blocks * record_size), 0);
-    arrays->n = n;
-    arrays->nnz = 2 * half.n_edges;
-    arrays->max_degree = max_entries;
-    arrays->wide_counts = wide;
-    std::int64_t total_words = 0;
-    for (std::size_t i = 0; i < rows; ++i) total_words += buffers->n_words[i];
-    arrays->words.assign(static_cast<std::size_t>(total_words + 8), 0);
-    std::uint64_t word_pos = 0, slot_pos = 1;
-    for (std::size_t i = 0; i < rows; ++i) {
-        std::uint8_t* rec = arrays->records.data() + (i >> 4) * record_size;
-        const unsigned row = static_cast<unsigned>(i & 15);
-        if (row == 0) {
-            std::memcpy(rec, &word_pos, sizeof(std::uint64_t));
-            std::memcpy(rec + 8, &slot_pos, sizeof(std::uint64_t));
-        }
-        const std::uint64_t entries = buffers->n_entries[i];
-        const std::uint64_t row_words = buffers->n_words[i];
-        const std::uint64_t row_slots = half.slot_count[i];
-        const bool long_row = buffers->long_row[i] != 0 || entries > 127;
-        if (wide) {
-            const std::uint32_t c0 = static_cast<std::uint32_t>(row_words);
-            const std::uint32_t c1 = static_cast<std::uint32_t>(entries) |
-                                     (long_row ? 0x80000000u : 0u);
-            const std::uint32_t c2 = static_cast<std::uint32_t>(row_slots);
-            std::memcpy(rec + 16 + static_cast<std::size_t>(row) * 4, &c0, 4);
-            std::memcpy(rec + 80 + static_cast<std::size_t>(row) * 4, &c1, 4);
-            std::memcpy(rec + 144 + static_cast<std::size_t>(row) * 4, &c2, 4);
-        } else {
-            rec[16 + row] = static_cast<std::uint8_t>(row_words);
-            rec[32 + row] = static_cast<std::uint8_t>(entries) |
-                            (long_row ? static_cast<std::uint8_t>(0x80) : 0);
-            rec[48 + row] = static_cast<std::uint8_t>(row_slots);
-        }
-        word_pos += row_words;
-        slot_pos += row_slots;
-    }
-
-    // The weight slots: the table's doubles, or its indices (the weight-index
-    // form). Slot 0 holds the table's 1.0 (a unit edge has no slot), so the
-    // file's first index is the array's second.
-    const std::size_t slots = half.slots.size() / static_cast<std::size_t>(half.index_bytes);
-    if (weight_index_slots) {
-        arrays->weight_index_bytes = 4;
-        arrays->weight_indices.resize(slots + 1);
-        arrays->weight_indices[0] = 0;
-        for (std::size_t k = 0; k < slots; ++k)
-            arrays->weight_indices[k + 1] = static_cast<std::uint32_t>(
-                read_le_bytes(half.slots.data() + k * static_cast<std::size_t>(half.index_bytes),
-                              half.index_bytes));
-        arrays->weight_table = half.table;
-        arrays->weights.clear();
-    } else {
-        arrays->weight_index_bytes = 0;
-        arrays->weights.resize(slots + 1);
-        arrays->weights[0] = 1.0;
-        for (std::size_t k = 0; k < slots; ++k) {
-            const std::size_t index = static_cast<std::size_t>(
-                read_le_bytes(half.slots.data() + k * static_cast<std::size_t>(half.index_bytes),
-                              half.index_bytes));
-            if (index >= half.table.size()) fail("a weight index beyond its table");
-            arrays->weights[k + 1] = half.table[index];
-        }
-        arrays->weight_indices.clear();
-        arrays->weight_table.clear();
-    }
-
-    // ---- pass B: the entry words and the back-offsets of both directions.
-    // A row's upper entries follow its own ids from the start of its words; a
-    // lower entry is appended at its destination row after those upper words.
-    // A short row keeps its back-offsets after all its entries, a long row
-    // right after the entry it belongs to.
-    std::uint16_t* words = arrays->words.data();
-    const std::uint8_t* records = arrays->records.data();
-    const double t_records = seconds_since(t0) - t_a;
-    run_workers([&](std::int64_t a, std::int64_t b) {
-        expand_write_rows(half, buffers->slot_base, a, b, records, record_size, wide,
-                          buffers, words);
-    });
-    if (trace) {
-        const double total = seconds_since(t0);
-        spdlog::info("graph image write: {} rows, {} edges, {} slots; pass A {:.3f} s, records "
-                     "and slots {:.3f} s, pass B {:.3f} s, total {:.3f} s, {} worker(s).",
-                     n, half.n_edges, half.slots.size() / std::size_t(half.index_bytes), t_a,
-                     t_records, total - t_a - t_records, total,
-                     std::max(1, thread_pool_size()));
-    }
-}
-
-std::int64_t graph_image_bytes(const GraphImageArrays& arrays) {
-    return static_cast<std::int64_t>(arrays.records.size()) +
-           static_cast<std::int64_t>(arrays.words.size() * sizeof(std::uint16_t)) +
-           static_cast<std::int64_t>(arrays.weights.size() * sizeof(double)) +
-           static_cast<std::int64_t>(arrays.weight_indices.size() * sizeof(std::uint32_t)) +
-           static_cast<std::int64_t>(arrays.weight_table.size() * sizeof(double));
+    if (bad) fail("a weight index beyond its table");
 }
 
 // ============================================================================
-// Value streams and exact quantiles
+// Exact quantiles of the phase-1 values
 // ============================================================================
+//
+// A piece's quantiles are exact order statistics of up to billions of values
+// in the phase-1 files. Pass 1 counts every value into a fine histogram of its
+// log10 (2^20 bins over [-30, 30]); the next pass collects the exact values of
+// the bins the answers need, and a rank's value is read from its bin's sorted
+// values next to the histogram's exact counts. A bin with more values than the
+// collect cap is collected as its distinct values with their counts: on real
+// data a crowded bin holds few distinct values (the whole kidney's 5.9 M
+// values of one bin are 226 distinct). The plan needs only the histogram: the
+// plain ranks' bins (q10, q90, the 30 % edge length and the median), the
+// window of the MAD's order statistic (from the median's bin interval and the
+// certified bracket of its MAD), the long-edge threshold's bins and the kept
+// 30 % rank's bins. So the answers take two passes, or three when the
+// median's bracket needs the exact median first (all lengths in one bin).
 
 constexpr std::int64_t kHistogramBins = 1 << 20;
 constexpr double kLogLo = -30.0;
 constexpr double kLogHi = 30.0;
-/// A refinement bin larger than this narrows before collecting (a degenerate
-/// value set: all distances equal, ...).
+/// A bin with more values than this is collected as distinct values with
+/// counts. One with more distinct values than this is not supported (a piece
+/// of more than ~10^10 values of a continuous stream).
 constexpr std::int64_t kCollectCap = 4'000'000;
-/// The active collect cap. Mutable only for the tests, which force narrow
-/// mode on a handful of values (`set_collect_cap_for_tests()`); production
-/// runs never change it.
-std::int64_t g_collect_cap = kCollectCap;
-std::int64_t collect_cap() { return g_collect_cap; }
 constexpr std::int64_t kReadBlock = 1 << 20;
 
 double clamp_log(double v) {
@@ -1062,14 +639,6 @@ double bin_log_hi(std::int64_t bin) {
                     static_cast<double>(kHistogramBins);
 }
 
-std::int64_t sub_bin(double logv, double lo, double hi) {
-    const double v = clamp_log(logv);
-    if (!(v > lo)) return 0;
-    if (!(v < hi)) return kHistogramBins - 1;
-    const double x = (v - lo) / (hi - lo) * static_cast<double>(kHistogramBins);
-    return std::clamp<std::int64_t>(static_cast<std::int64_t>(x), 0, kHistogramBins - 1);
-}
-
 /// Walk every value of the phase-1 files, one chunk at a time:
 ///  - `on_distance(log10(max(d, 1e-30)), d)` for the k-th neighbour distances
 ///    of the core molecules;
@@ -1081,6 +650,7 @@ void walk_chunk_values(const std::string& dir, const std::vector<ChunkPhase1Info
                        double piece_factor,
                        DistSink&& on_distance, EdgeSink&& on_edge) {
     std::vector<double> buffer;
+    std::vector<double> logs;
     std::vector<std::uint8_t> flags;
     for (const auto& chunk : chunks) {
         NbrFile file(chunk_nbr_path(dir, chunk.chunk_id));
@@ -1091,10 +661,16 @@ void walk_chunk_values(const std::string& dir, const std::vector<ChunkPhase1Info
             for (std::int64_t begin = 0; begin < h.n_rows; begin += kReadBlock) {
                 const std::int64_t count = std::min(kReadBlock, h.n_rows - begin);
                 file.read(h.distance_offset, begin, count, &buffer);
+                // The logs on the pool, the sink's state in value order.
+                logs.resize(static_cast<std::size_t>(count));
+                parallel_for_static(0, count, [&](std::int64_t i) {
+                    logs[static_cast<std::size_t>(i)] =
+                        std::log10(std::max(buffer[static_cast<std::size_t>(i)], 1e-30));
+                });
                 for (std::int64_t i = 0; i < count; ++i) {
                     if (flags[static_cast<std::size_t>(begin + i)] == 0) continue;
-                    const double d = buffer[static_cast<std::size_t>(i)];
-                    on_distance(std::log10(std::max(d, 1e-30)), d);
+                    on_distance(logs[static_cast<std::size_t>(i)],
+                                buffer[static_cast<std::size_t>(i)]);
                 }
             }
         }
@@ -1111,12 +687,17 @@ void walk_chunk_values(const std::string& dir, const std::vector<ChunkPhase1Info
                 const std::int64_t count = std::min(kReadBlock, graph.n_edges() - begin);
                 graph.read_lengths(begin, count, &buffer);
                 graph.read_endpoints(begin, count, &src, &dst);
+                logs.resize(static_cast<std::size_t>(count));
+                parallel_for_static(0, count, [&](std::int64_t i) {
+                    logs[static_cast<std::size_t>(i)] = std::log10(std::max(
+                        buffer[static_cast<std::size_t>(i)] * ratio, 1e-30));
+                });
                 for (std::int64_t i = 0; i < count; ++i) {
                     const std::size_t lo = static_cast<std::size_t>(src[static_cast<std::size_t>(i)]);
                     const std::size_t hi = static_cast<std::size_t>(dst[static_cast<std::size_t>(i)]);
                     if (!core[store_row[lo] <= store_row[hi] ? lo : hi]) continue;
                     const double v = buffer[static_cast<std::size_t>(i)] * ratio;
-                    on_edge(std::log10(std::max(v, 1e-30)), v);
+                    on_edge(logs[static_cast<std::size_t>(i)], v);
                 }
             }
         } else if (h.n_edges > 0) {
@@ -1124,300 +705,25 @@ void walk_chunk_values(const std::string& dir, const std::vector<ChunkPhase1Info
             for (std::int64_t begin = 0; begin < h.n_edges; begin += kReadBlock) {
                 const std::int64_t count = std::min(kReadBlock, h.n_edges - begin);
                 file.read(h.length_offset, begin, count, &buffer);
+                logs.resize(static_cast<std::size_t>(count));
+                parallel_for_static(0, count, [&](std::int64_t i) {
+                    logs[static_cast<std::size_t>(i)] = std::log10(std::max(
+                        buffer[static_cast<std::size_t>(i)] * ratio, 1e-30));
+                });
                 for (std::int64_t i = 0; i < count; ++i) {
                     if (flags[static_cast<std::size_t>(begin + i)] == 0) continue;
                     const double v = buffer[static_cast<std::size_t>(i)] * ratio;
-                    on_edge(std::log10(std::max(v, 1e-30)), v);
+                    on_edge(logs[static_cast<std::size_t>(i)], v);
                 }
             }
         }
     }
 }
 
-/// The kinds of value stream the fits need.
-enum class ValueKind { Distances, LogLengths, LogDeviations, KeptLengths };
-
-/// One stream over the phase-1 files.
-struct ValueStream {
-    const std::string* dir = nullptr;
-    const std::vector<ChunkPhase1Info>* chunks = nullptr;
-    double piece_factor = 1.0;
-    ValueKind kind = ValueKind::Distances;
-    /// The median (LogDeviations) or the threshold (KeptLengths).
-    double origin = 0.0;
-
-    ValueStream with_kind(ValueKind k) const {
-        ValueStream s = *this;
-        s.kind = k;
-        return s;
-    }
-};
-
-/// Emit the stream's (log value, value) pairs, transformed to its kind.
-template <class Sink>
-void walk_stream(const ValueStream& stream, Sink&& sink) {
-    auto no_distance = [](double, double) {};
-    auto no_edge = [](double, double) {};
-    auto distance_sink = [&](double logv, double v) {
-        if (stream.kind == ValueKind::Distances) sink(logv, v);
-    };
-    auto edge_sink = [&](double logv, double v) {
-        switch (stream.kind) {
-            case ValueKind::LogLengths:
-                sink(logv, v);
-                break;
-            case ValueKind::LogDeviations: {
-                const double dev = std::abs(logv - stream.origin);
-                sink(dev, dev);
-                break;
-            }
-            case ValueKind::KeptLengths:
-                if (logv < stream.origin) sink(logv, v);
-                break;
-            case ValueKind::Distances:
-                break;
-        }
-    };
-    if (stream.kind == ValueKind::Distances) {
-        walk_chunk_values(*stream.dir, *stream.chunks, stream.piece_factor, distance_sink, no_edge);
-    } else {
-        walk_chunk_values(*stream.dir, *stream.chunks, stream.piece_factor, no_distance, edge_sink);
-    }
-}
-
-/// One narrowing step of a refinement: the parent range `sub_bin` was
-/// evaluated on (exactly the `lo`/`hi` the counting pass used) and the
-/// sub-bin the request followed into.
-struct RefineLevel {
-    double lo = 0.0;
-    double hi = 0.0;
-    std::int64_t bin = 0;
-};
-
-/// A rank of a stream that is being located: the value at `rank` lies in
-/// the refinement bin the request walked into (see `request_selects`).
-struct RankRequest {
-    std::int64_t rank = 0;
-    std::int64_t below = 0;   ///< values below the current bin
-    std::int64_t top_bin = 0; ///< the top-level histogram bin the rank fell into
-    std::vector<RefineLevel> path;  ///< the narrowings so far
-    double lo = kLogLo;       ///< the parent range of the next sub_bin() pass
-    double hi = kLogHi;
-    std::int64_t in_range = 0;
-    bool exact = false;
-    bool collect = false;     ///< the next pass gathers the values of the bin
-    double log_value = 0.0;
-    double raw_value = 0.0;
-    std::vector<std::uint64_t> sub_counts;
-    std::vector<std::pair<double, double>> collected;
-};
-
-/// Locate the bin of a rank in a finished histogram.
-RankRequest request_from_histogram(const std::vector<std::uint64_t>& counts,
-                                   std::int64_t rank) {
-    RankRequest request;
-    request.rank = rank;
-    std::int64_t below = 0;
-    for (std::int64_t bin = 0; bin < kHistogramBins; ++bin) {
-        const std::int64_t count = static_cast<std::int64_t>(counts[static_cast<std::size_t>(bin)]);
-        if (rank < below + count) {
-            request.below = below;
-            request.top_bin = bin;
-            request.lo = bin_log_lo(bin);
-            request.hi = bin_log_hi(bin);
-            request.in_range = count;
-            request.collect = count <= collect_cap();
-            return request;
-        }
-        below += count;
-    }
-    throw std::runtime_error("chunk fits: a quantile rank is outside its histogram");
-}
-
-/// Does `logv` belong to the request's current refinement bin?
-///
-/// Membership is decided by the very index functions that counted the bin
-/// (`histogram_bin` for the top level, `sub_bin` on the recorded parent range
-/// at every narrowing), so a value counted in a pass is collected in the next
-/// pass by construction. A range test against `bin_log_lo()`/`bin_log_hi()`
-/// (or against the recomputed sub-bin bounds) can disagree with the index
-/// functions by one rounding near a bin edge, which dropped or added a value
-/// and made `collected.size() != in_range` -- or, when the counts cancelled,
-/// silently selected a wrong rank.
-bool request_selects(const RankRequest& request, double logv) {
-    if (histogram_bin(logv) != request.top_bin) return false;
-    for (const auto& level : request.path) {
-        if (sub_bin(logv, level.lo, level.hi) != level.bin) return false;
-    }
-    return true;
-}
-
-/// Feed one value of a pass to a request.
-void feed_request(RankRequest& request, double logv, double value) {
-    if (request.exact) return;
-    if (!request_selects(request, logv)) return;
-    if (request.collect) {
-        request.collected.emplace_back(logv, value);
-    } else {
-        if (request.sub_counts.empty()) request.sub_counts.assign(kHistogramBins, 0);
-        ++request.sub_counts[static_cast<std::size_t>(sub_bin(logv, request.lo, request.hi))];
-    }
-}
-
-/// Finish a pass: collect mode sorts and reads the exact value; narrow mode
-/// moves to the sub-bin that holds the rank.
-void finish_request(RankRequest& request) {
-    if (request.exact) return;
-    if (request.collect) {
-        // By construction the pass collected exactly the values the counts
-        // attribute to this bin (see request_selects()); keep the check as a
-        // tripwire against a future member that diverges from the counts.
-        if (static_cast<std::int64_t>(request.collected.size()) != request.in_range) {
-            throw std::runtime_error("chunk fits: a refinement bin changed between passes");
-        }
-        // (log value, raw value): the order of the raw values (log10 is
-        // monotone), ties in the log broken by the value itself.
-        std::sort(request.collected.begin(), request.collected.end());
-        const auto& hit = request.collected[static_cast<std::size_t>(request.rank - request.below)];
-        request.log_value = hit.first;
-        request.raw_value = hit.second;
-        request.exact = true;
-        std::vector<std::pair<double, double>>().swap(request.collected);
-        std::vector<std::uint64_t>().swap(request.sub_counts);
-        return;
-    }
-    // Narrow to the sub-bin that holds the rank.
-    const std::int64_t rel = request.rank - request.below;
-    std::int64_t below = 0;
-    for (std::int64_t bin = 0; bin < kHistogramBins; ++bin) {
-        const std::int64_t count =
-            static_cast<std::int64_t>(request.sub_counts[static_cast<std::size_t>(bin)]);
-        if (rel < below + count) {
-            const double lo = request.lo;
-            const double hi = request.hi;
-            // Record the parent range exactly as this pass's sub_bin() saw it:
-            // the next pass counts and collects with the same evaluation.
-            request.path.push_back({lo, hi, bin});
-            request.below += below;
-            request.lo = lo + (hi - lo) * static_cast<double>(bin) /
-                               static_cast<double>(kHistogramBins);
-            request.hi = lo + (hi - lo) * static_cast<double>(bin + 1) /
-                               static_cast<double>(kHistogramBins);
-            request.in_range = count;
-            request.collect = count <= collect_cap();
-            if (request.collect) std::vector<std::uint64_t>().swap(request.sub_counts);
-            else std::fill(request.sub_counts.begin(), request.sub_counts.end(), 0u);
-            return;
-        }
-        below += count;
-    }
-    throw std::runtime_error("chunk fits: a refinement rank is outside its bin");
-}
-
-bool any_pending(const std::vector<RankRequest>& requests) {
-    for (const auto& r : requests) if (!r.exact) return true;
-    return false;
-}
-
-/// Resolve the requests of two streams that are both the plain value streams
-/// (distances, log lengths) with shared passes.
-void resolve_pair(const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
-                  double piece_factor,
-                  std::vector<RankRequest>* distance_requests,
-                  std::vector<RankRequest>* edge_requests, int* passes) {
-    for (int round = 0; round < 128; ++round) {
-        const bool want_distance = any_pending(*distance_requests);
-        const bool want_edge = any_pending(*edge_requests);
-        if (!want_distance && !want_edge) return;
-        auto dist_sink = [&](double logv, double v) {
-            for (auto& r : *distance_requests) feed_request(r, logv, v);
-        };
-        auto edge_sink = [&](double logv, double v) {
-            for (auto& r : *edge_requests) feed_request(r, logv, v);
-        };
-        auto no_distance = [](double, double) {};
-        auto no_edge = [](double, double) {};
-        if (want_distance && want_edge) {
-            walk_chunk_values(dir, chunks, piece_factor, dist_sink, edge_sink);
-        } else if (want_distance) {
-            walk_chunk_values(dir, chunks, piece_factor, dist_sink, no_edge);
-        } else {
-            walk_chunk_values(dir, chunks, piece_factor, no_distance, edge_sink);
-        }
-        ++*passes;
-        for (auto* list : {distance_requests, edge_requests}) {
-            for (auto& r : *list) finish_request(r);
-        }
-    }
-    throw std::runtime_error("chunk fits: a quantile refinement did not converge");
-}
-
-/// Resolve the requests of one (possibly derived) stream.
-void resolve_stream(const ValueStream& stream, std::vector<RankRequest>* requests, int* passes) {
-    for (int round = 0; round < 128; ++round) {
-        if (!any_pending(*requests)) return;
-        walk_stream(stream, [&](double logv, double v) {
-            for (auto& r : *requests) feed_request(r, logv, v);
-        });
-        ++*passes;
-        for (auto& r : *requests) finish_request(r);
-    }
-    throw std::runtime_error("chunk fits: a quantile refinement did not converge");
-}
-
-/// The histogram of a stream.
-std::vector<std::uint64_t> stream_histogram(const ValueStream& stream, std::int64_t* total,
-                                            int* passes) {
-    std::vector<std::uint64_t> counts(kHistogramBins, 0);
-    std::int64_t n = 0;
-    walk_stream(stream, [&](double logv, double) {
-        ++counts[static_cast<std::size_t>(histogram_bin(logv))];
-        ++n;
-    });
-    ++*passes;
-    *total = n;
-    return counts;
-}
-
-/// One quantile of a stream: the rank interpolation and the requests that
-/// resolve its two values.
-struct QuantileRequest {
-    QuantileInterpolation interpolation;
-    int first = 0;   ///< index in the request list
-    int count = 1;   ///< 1 when both ranks are the same value
-    bool log_space = false;
-};
-
-QuantileRequest make_quantile(const std::vector<std::uint64_t>& counts, std::int64_t total,
-                              double p, bool log_space, std::vector<RankRequest>* requests) {
-    QuantileRequest out;
-    out.interpolation = quantile_interpolation(total, p);
-    out.log_space = log_space;
-    out.first = static_cast<int>(requests->size());
-    requests->push_back(request_from_histogram(counts, out.interpolation.lo));
-    if (out.interpolation.lo != out.interpolation.hi) {
-        requests->push_back(request_from_histogram(counts, out.interpolation.hi));
-        out.count = 2;
-    }
-    return out;
-}
-
-/// The quantile value with `quantile_sorted()`'s interpolation.
-double interpolate_quantile(const std::vector<RankRequest>& requests,
-                            const QuantileRequest& q) {
-    const RankRequest& lo = requests[static_cast<std::size_t>(q.first)];
-    const double lo_value = q.log_space ? lo.log_value : lo.raw_value;
-    if (q.count == 1) return lo_value;
-    const RankRequest& hi = requests[static_cast<std::size_t>(q.first + 1)];
-    const double hi_value = q.log_space ? hi.log_value : hi.raw_value;
-    return lo_value * (1.0 - q.interpolation.frac) + hi_value * q.interpolation.frac;
-}
-
 // ============================================================================
 // Phase 1
 // ============================================================================
 
-template <class IdxT>
 ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int chunk_id,
                            int nn_id) {
     const auto t0 = clock_type::now();
@@ -1451,7 +757,7 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
 
     // The monolith's processing order, so that a piece that fits one chunk
     // reproduces the monolith's confidence stage bitwise.
-    std::vector<IdxT> order = spatial_molecule_order<IdxT>(data);
+    std::vector<Idx> order = spatial_molecule_order<Idx>(data);
     if (!order.empty()) {
         permute_molecules(data, order);
         permute_to_order(core, order);
@@ -1470,7 +776,7 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     // the monolith's graph, and the order the chunks are processed in does not
     // matter.
     Eigen::MatrixXd pos = data.position_matrix();
-    std::vector<double> distances = knn_kth_distances<IdxT>(pos, nn_id + 1, nn_id);
+    std::vector<double> distances = knn_kth_distances<Idx>(pos, nn_id + 1, nn_id);
     const std::array<std::uint64_t, 4> saved_rng_state = global_xoshiro_rng().state();
     reset_global_xoshiro_rng();
     // The normalization and the duplicate search of the confidence stage, once:
@@ -1482,7 +788,7 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     normalize_points_only(pos, &normalization_factor);
     const AdjacencyPreparation preparation = prepare_adjacency(pos);
     const double prepare_seconds = seconds_since(t_adjacency);
-    AdjacencyResult<IdxT> edges = adjacency_list_normalized<IdxT>(
+    AdjacencyResult<Idx> edges = adjacency_list_normalized<Idx>(
         pos, preparation, /*filter=*/false, normalization_factor);
     const double confidence_adjacency_seconds = seconds_since(t_adjacency) - prepare_seconds;
     const std::array<std::uint64_t, 4> after_confidence_adjacency =
@@ -1570,17 +876,6 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     header.counted_offset = header.length_offset + n_edges * static_cast<std::int64_t>(sizeof(double));
     header.row_offset = header.counted_offset + n_edges * static_cast<std::int64_t>(sizeof(std::uint8_t));
 
-    std::vector<std::int32_t> src(static_cast<std::size_t>(n_edges));
-    std::vector<std::int32_t> dst(static_cast<std::size_t>(n_edges));
-    for (std::int64_t e = 0; e < n_edges; ++e) {
-        src[static_cast<std::size_t>(e)] =
-            static_cast<std::int32_t>(edges.edge_src[static_cast<std::size_t>(e)]);
-        dst[static_cast<std::size_t>(e)] =
-            static_cast<std::int32_t>(edges.edge_dst[static_cast<std::size_t>(e)]);
-    }
-    std::vector<IdxT>().swap(edges.edge_src);
-    std::vector<IdxT>().swap(edges.edge_dst);
-
     const std::string path = chunk_nbr_path(dir, chunk_id);
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
@@ -1592,8 +887,8 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     write_section(distances.data(), n * static_cast<std::int64_t>(sizeof(double)));
     write_section(core.data(), n * static_cast<std::int64_t>(sizeof(std::uint8_t)));
     write_section(prior.data(), n * static_cast<std::int64_t>(sizeof(std::int32_t)));
-    write_section(src.data(), n_edges * static_cast<std::int64_t>(sizeof(std::int32_t)));
-    write_section(dst.data(), n_edges * static_cast<std::int64_t>(sizeof(std::int32_t)));
+    write_section(edges.edge_src.data(), n_edges * static_cast<std::int64_t>(sizeof(std::int32_t)));
+    write_section(edges.edge_dst.data(), n_edges * static_cast<std::int64_t>(sizeof(std::int32_t)));
     write_section(edges.edge_dists.data(), n_edges * static_cast<std::int64_t>(sizeof(double)));
     write_section(counted.data(), n_edges * static_cast<std::int64_t>(sizeof(std::uint8_t)));
     write_section(store_row.data(), n * static_cast<std::int64_t>(sizeof(std::int32_t)));
@@ -1605,6 +900,8 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     // clustering sees. Write it next to the confidence graph so the MRF fit
     // gets the monolith's graph. Without duplicate points the two graphs are
     // equal and `.nbr` stays the only edge list.
+    std::vector<Idx>().swap(edges.edge_src);
+    std::vector<Idx>().swap(edges.edge_dst);
     std::vector<double>().swap(edges.edge_dists);
     const std::string graph_path = chunk_mrf_graph_path(dir, chunk_id);
     {
@@ -1631,22 +928,13 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
                                      " changed its normalization factor between the two "
                                      "adjacencies");
         }
-        AdjacencyResult<IdxT> clustering_edges = adjacency_list_normalized<IdxT>(
+        AdjacencyResult<Idx> clustering_edges = adjacency_list_normalized<Idx>(
             std::move(graph_pos), preparation, /*filter=*/false, graph_factor);
         info.graph_adjacency_seconds = seconds_since(t_graph);
         global_xoshiro_rng().set_state(saved_rng_state);
-        const std::int64_t n_clustering_edges =
-            static_cast<std::int64_t>(clustering_edges.edge_src.size());
-        std::vector<std::int32_t> clustering_src(static_cast<std::size_t>(n_clustering_edges));
-        std::vector<std::int32_t> clustering_dst(static_cast<std::size_t>(n_clustering_edges));
-        for (std::int64_t e = 0; e < n_clustering_edges; ++e) {
-            clustering_src[static_cast<std::size_t>(e)] =
-                static_cast<std::int32_t>(clustering_edges.edge_src[static_cast<std::size_t>(e)]);
-            clustering_dst[static_cast<std::size_t>(e)] =
-                static_cast<std::int32_t>(clustering_edges.edge_dst[static_cast<std::size_t>(e)]);
-        }
         write_mrf_graph(dir, chunk_id, n, clustering_edges.normalization_factor,
-                        clustering_src, clustering_dst, clustering_edges.edge_dists);
+                        clustering_edges.edge_src, clustering_edges.edge_dst,
+                        clustering_edges.edge_dists);
     }
 
     info.seconds = seconds_since(t0);
@@ -1661,26 +949,18 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
 // The noise EM reads the same distances, core flags, prior floor and
 // unfiltered graph on every iteration. Phase 1's `.nbr` holds them next to the
 // sections only the MRF fit needs (the store row) and stores every edge twice
-// as (src, dst, length), so the fit used to re-read ~69 B/row per iteration.
-// This cache holds what the sweep reads once: the distances as a per-chunk
-// dictionary of their exact values, the core and prior flags as bitmaps, and
-// the unfiltered graph as the compact image (see the encoded adjacency section
-// above). It is written once when the noise fit starts (after the isolated
-// molecules' exact distances have been patched into the `.nbr`), and the fit
-// then reads only this file - or holds it resident, in which case the E-step's
-// loop does no I/O at all.
-//
-// Version 2 held the graph as the compact image and the distances as doubles
-// (48.6 B/row on the 25.1 M crop); version 3 stored the encoded half list and
-// the distance dictionary (14.8 B/row) but transposed the half list into the
-// image on every read (135 ns/row, which cost the streamed noise fit 56 %);
-// version 4 stores the image itself (~28 B/row) and reads it in one pass.
+// as (src, dst, length), so reading it per iteration costs ~69 B/row. This
+// cache holds what the sweep reads: the distances as a per-chunk dictionary of
+// their exact values, the core and prior flags as bitmaps, and the unfiltered
+// graph as the compact image (see the encoded adjacency section above). It is
+// written once when the noise fit starts (after the isolated molecules' exact
+// distances have been patched into the `.nbr`), and the fit then reads only
+// this file - or holds it resident, in which case the E-step's loop does no
+// I/O at all: ~28 B/row, read in one pass.
 
 constexpr char kNoiseFitCacheMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'N',
                                           'Z', 'G', 'R', 'F', '\0'};
 constexpr std::int64_t kNoiseFitCacheHeaderBytes = 320;
-/// Version 4 replaced version 3's encoded half list with the compact image it
-/// was expanded into on every read; the distance dictionary stays.
 constexpr std::int32_t kNoiseFitCacheVersion = 4;
 constexpr std::int32_t kNoiseFitCacheHasPrior = 1 << 0;
 
@@ -1726,7 +1006,6 @@ struct NoiseFitCacheHeader {
     std::int32_t flags = 0;
     std::int64_t n_rows = 0;
     std::int64_t n_edges = 0;
-    std::int64_t n_unit = 0;
     std::int64_t n_core = 0;
     double min_edge_length = 0.0;
     double prior_floor = 0.0;
@@ -1753,7 +1032,6 @@ void write_noise_fit_cache_header(std::ofstream& out, const NoiseFitCacheHeader&
     bytes.put(h.flags);
     bytes.put(h.n_rows);
     bytes.put(h.n_edges);
-    bytes.put(h.n_unit);
     bytes.put(h.n_core);
     bytes.put(h.min_edge_length);
     bytes.put(h.prior_floor);
@@ -1792,9 +1070,8 @@ std::int64_t noise_fit_cache_resident_bytes(const NoiseFitCacheHeader& h, bool h
     return bytes + h.image_bytes;
 }
 
-bool read_noise_fit_cache_header(const std::string& path, NoiseFitCacheHeader* out) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) return false;
+/// Read the header from an open stream (the reader opens the file once).
+bool read_noise_fit_cache_header(std::ifstream& in, NoiseFitCacheHeader* out) {
     std::vector<char> raw(static_cast<std::size_t>(kNoiseFitCacheHeaderBytes));
     in.read(raw.data(), static_cast<std::streamsize>(raw.size()));
     if (!in) return false;
@@ -1812,7 +1089,6 @@ bool read_noise_fit_cache_header(const std::string& path, NoiseFitCacheHeader* o
     get(&h.flags, sizeof(h.flags));
     get(&h.n_rows, sizeof(h.n_rows));
     get(&h.n_edges, sizeof(h.n_edges));
-    get(&h.n_unit, sizeof(h.n_unit));
     get(&h.n_core, sizeof(h.n_core));
     get(&h.min_edge_length, sizeof(h.min_edge_length));
     get(&h.prior_floor, sizeof(h.prior_floor));
@@ -1842,8 +1118,8 @@ bool read_noise_fit_cache_header(const std::string& path, NoiseFitCacheHeader* o
     const bool prior_flag = (h.flags & kNoiseFitCacheHasPrior) != 0;
     if (h.version != kNoiseFitCacheVersion || h.n_rows < 0 || h.n_edges < 0 ||
         h.n_core < 0 || h.n_core > h.n_rows || h.n_distances < 0 ||
-        h.distance_index_bytes < 1 || h.distance_index_bytes > 4 ||
-        h.graph.weight_index_bytes < 1 || h.graph.weight_index_bytes > 4 ||
+        h.distance_index_bytes < 2 || h.distance_index_bytes > 4 ||
+        h.graph.weight_index_bytes < 2 || h.graph.weight_index_bytes > 4 ||
         h.id_bytes != 4 ||
         h.distance_table_offset != kNoiseFitCacheHeaderBytes ||
         h.distance_index_offset !=
@@ -1858,20 +1134,19 @@ bool read_noise_fit_cache_header(const std::string& path, NoiseFitCacheHeader* o
     return true;
 }
 
-/// Write `chunk-<id>.nzg` from the chunk's `.nbr` when it is missing or does
-/// not match the fit's graph scale. Returns true when it was (re)written.
-bool ensure_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
-                            double min_edge_length, bool has_prior,
-                            double prior_confidence) {
+/// Read a header, or return false when the file is absent or not ours.
+bool read_noise_fit_cache_header(const std::string& path, NoiseFitCacheHeader* out) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    return read_noise_fit_cache_header(in, out);
+}
+
+/// Write `chunk-<id>.nzg` from the chunk's `.nbr`. Phase 1 removed the caches
+/// of every chunk it rewrote, so this always writes.
+void write_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
+                           double min_edge_length, bool has_prior,
+                           double prior_confidence) {
     const std::string path = chunk_noise_cache_path(dir, info.chunk_id);
-    NoiseFitCacheHeader old;
-    if (read_noise_fit_cache_header(path, &old) && old.chunk_id == info.chunk_id &&
-        old.n_rows == info.rows && old.n_edges == info.edges &&
-        old.flags == ((has_prior ? kNoiseFitCacheHasPrior : 0)) &&
-        same_double(old.min_edge_length, min_edge_length) &&
-        same_double(old.prior_floor, prior_confidence * prior_confidence)) {
-        return false;
-    }
 
     const std::int64_t n_rows = info.rows;
     if (n_rows > std::numeric_limits<std::int32_t>::max())
@@ -1917,9 +1192,8 @@ bool ensure_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
     // The graph weights are in this chunk's normalised units, the same
     // conversion the fit applied: the piece's quantile times the ratio. The
     // phase-1 edges are sorted by (src, dst) with src < dst, so the list is
-    // the graph builder's input as it is; the loop checks the order and counts
-    // the unit weights for the header.
-    std::int64_t n_unit = 0;
+    // the graph builder's input as it is; the loop checks the order and turns
+    // the lengths into the weights.
     for (std::int64_t e = 0; e < h.n_edges; ++e) {
         const std::int32_t lo = src[static_cast<std::size_t>(e)];
         const std::int32_t hi = dst[static_cast<std::size_t>(e)];
@@ -1932,44 +1206,29 @@ bool ensure_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
             throw std::runtime_error("chunk fits: '" + file.path() +
                                      "' has unsorted edges");
         }
-        if (filtered_edge_weight(lengths[static_cast<std::size_t>(e)], min_edge_length) == 1.0)
-            ++n_unit;
+        double& weight = lengths[static_cast<std::size_t>(e)];
+        weight = edge_weight_from_length(weight, min_edge_length);
     }
-    header.n_unit = n_unit;
 
     // The distance dictionary: the distinct values by bit pattern.
-    std::vector<std::uint64_t> dist_bits(static_cast<std::size_t>(n_rows));
+    DoubleDictionary dist_dictionary{false};
     for (std::int64_t i = 0; i < n_rows; ++i)
-        std::memcpy(&dist_bits[static_cast<std::size_t>(i)], &distances[static_cast<std::size_t>(i)],
-                    sizeof(std::uint64_t));
-    std::sort(dist_bits.begin(), dist_bits.end());
-    dist_bits.erase(std::unique(dist_bits.begin(), dist_bits.end()), dist_bits.end());
-    std::vector<double> dist_table(dist_bits.size());
-    for (std::size_t i = 0; i < dist_bits.size(); ++i)
-        std::memcpy(&dist_table[i], &dist_bits[i], sizeof(double));
-    header.n_distances = static_cast<std::int64_t>(dist_bits.size());
-    header.distance_index_bytes = dictionary_index_bytes(header.n_distances);
+        dist_dictionary.collect(distances[static_cast<std::size_t>(i)]);
+    dist_dictionary.finish();
+    header.n_distances = dist_dictionary.size();
+    header.distance_index_bytes = dist_dictionary.index_bytes();
     std::vector<std::uint8_t> dist_indices(
         static_cast<std::size_t>(n_rows) * static_cast<std::size_t>(header.distance_index_bytes));
     for (std::int64_t i = 0; i < n_rows; ++i) {
-        std::uint64_t bits = 0;
-        std::memcpy(&bits, &distances[static_cast<std::size_t>(i)], sizeof(std::uint64_t));
-        const std::size_t k = static_cast<std::size_t>(
-            std::lower_bound(dist_bits.begin(), dist_bits.end(), bits) - dist_bits.begin());
         std::uint8_t* at = dist_indices.data() + static_cast<std::size_t>(i) *
             static_cast<std::size_t>(header.distance_index_bytes);
-        put_le_bytes(at, header.distance_index_bytes, k);
+        put_le_bytes(at, header.distance_index_bytes,
+                     static_cast<std::uint64_t>(
+                         dist_dictionary.index_of(distances[static_cast<std::size_t>(i)])));
     }
 
-    // The graph: the half list, expanded into the image the file stores.
-    auto weight_of = [&lengths, min_edge_length](std::int64_t e) {
-        return filtered_edge_weight(lengths[static_cast<std::size_t>(e)], min_edge_length);
-    };
-    HalfList half = encode_half_list(n_rows, src.data(), dst.data(), weight_of, h.n_edges);
-    GraphImageArrays arrays;
-    GraphImageBuffers scratch;
-    expand_half_list(half, test_weight_index_image(), &arrays, &scratch);
-    header.image_bytes = graph_image_bytes(arrays);
+    const GraphImage image =
+        build_graph_image(n_rows, src.data(), dst.data(), lengths.data(), h.n_edges);
 
     header.distance_table_offset = kNoiseFitCacheHeaderBytes;
     header.distance_index_offset =
@@ -1982,6 +1241,7 @@ bool ensure_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
     if (!out) throw std::runtime_error("chunk fits: cannot write '" + tmp + "'");
     write_noise_fit_cache_header(out, header);
+    const std::vector<double> dist_table = dist_dictionary.values();
     out.write(reinterpret_cast<const char*>(dist_table.data()),
               static_cast<std::streamsize>(dist_table.size() * sizeof(double)));
     out.write(reinterpret_cast<const char*>(dist_indices.data()),
@@ -1995,10 +1255,9 @@ bool ensure_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
         out.write(reinterpret_cast<const char*>(bitmap.data()),
                   static_cast<std::streamsize>(bitmap.size()));
     }
-    EncodedGraphHeader graph_header;
-    write_graph_image(out, header.graph.core_offset, core, arrays, half, &graph_header);
-    header.graph = graph_header;
-    header.file_bytes = graph_header.end_offset;
+    write_graph_image(out, header.graph.core_offset, n_rows, core, image, &header.graph);
+    header.image_bytes = graph_image_bytes(header.graph);
+    header.file_bytes = header.graph.end_offset;
     out.flush();
     if (!out) throw std::runtime_error("chunk fits: cannot write '" + tmp + "'");
     out.seekp(0);
@@ -2009,15 +1268,7 @@ bool ensure_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
     std::error_code ec;
     fs::rename(tmp, path, ec);
     if (ec) throw std::runtime_error("chunk fits: cannot rename '" + tmp + "' to '" + path + "'");
-    return true;
 }
-
-/// One chunk's noise-fit cache in memory (the resident mode: the caller keeps
-/// it for the whole fit).
-struct NoiseFitCache {
-    NoiseFitCacheHeader header;
-    NoiseLoadBuffers buffers;
-};
 
 /// Read `chunk-<id>.nzg` into reusable buffers: the distances (through their
 /// dictionary), the core flags, the prior mask, the confidence floor the prior
@@ -2027,18 +1278,18 @@ struct NoiseFitCache {
 NoiseFitCacheHeader read_noise_fit_cache_into(const std::string& dir, int chunk_id,
                                               std::int64_t n_rows, double min_edge_length,
                                               bool has_prior, double prior_confidence,
-                                              NoiseLoadBuffers* out) {
+                                              bool with_graph, NoiseLoadBuffers* out) {
     const std::string path = chunk_noise_cache_path(dir, chunk_id);
+    std::ifstream in(path, std::ios::binary);
+    if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
     NoiseFitCacheHeader header;
-    if (!read_noise_fit_cache_header(path, &header) || header.chunk_id != chunk_id ||
+    if (!read_noise_fit_cache_header(in, &header) || header.chunk_id != chunk_id ||
         header.n_rows != n_rows ||
         header.flags != (has_prior ? kNoiseFitCacheHasPrior : 0) ||
         !same_double(header.min_edge_length, min_edge_length) ||
         !same_double(header.prior_floor, prior_confidence * prior_confidence)) {
         throw std::runtime_error("chunk fits: '" + path + "' does not match the noise fit");
     }
-    std::ifstream in(path, std::ios::binary);
-    if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
     auto read_section = [&](std::int64_t offset, std::size_t bytes, void* dst) {
         in.clear();
         in.seekg(offset);
@@ -2047,15 +1298,16 @@ NoiseFitCacheHeader read_noise_fit_cache_into(const std::string& dir, int chunk_
     };
     const std::size_t rows = static_cast<std::size_t>(header.n_rows);
     // The distances: the dictionary's table, then the indices through it.
-    std::vector<double> distance_table(static_cast<std::size_t>(header.n_distances));
+    std::vector<double>& distance_table = out->read_table;
+    distance_table.resize(static_cast<std::size_t>(header.n_distances));
     read_section(header.distance_table_offset, distance_table.size() * sizeof(double),
                  distance_table.data());
-    out->distance_indices.resize(rows * static_cast<std::size_t>(header.distance_index_bytes));
-    read_section(header.distance_index_offset, out->distance_indices.size(),
-                 out->distance_indices.data());
+    std::vector<std::uint8_t>& indices = out->read_bytes;
+    indices.resize(rows * static_cast<std::size_t>(header.distance_index_bytes));
+    read_section(header.distance_index_offset, indices.size(), indices.data());
     out->distances.resize(rows);
     for (std::size_t i = 0; i < rows; ++i) {
-        const std::uint8_t* at = out->distance_indices.data() +
+        const std::uint8_t* at = indices.data() +
             i * static_cast<std::size_t>(header.distance_index_bytes);
         const std::uint64_t index = read_le_bytes(at, header.distance_index_bytes);
         if (index >= distance_table.size())
@@ -2065,10 +1317,11 @@ NoiseFitCacheHeader read_noise_fit_cache_into(const std::string& dir, int chunk_
     // The graph: the stored compact image, and the core flags out of its
     // bitmap. The per-row counts are this read's own buffers: they are not
     // held while the sweep runs, so the streamed working set is the image.
-    read_graph_image(in, path, header.graph, &out->core, &out->graph);
+    read_graph_image(in, path, header.graph, &out->core, with_graph ? &out->graph : nullptr,
+                     &out->read_bytes, &out->read_table);
     if (has_prior) {
-        const std::int64_t bytes = (rows + 7) / 8;
-        std::vector<std::uint8_t> bitmap(static_cast<std::size_t>(bytes), 0);
+        std::vector<std::uint8_t>& bitmap = out->read_bytes;
+        bitmap.resize((rows + 7) / 8);
         read_section(header.prior_offset, bitmap.size(), bitmap.data());
         out->min_confidence.resize(rows);
         const double floor = header.prior_floor;
@@ -2078,108 +1331,80 @@ NoiseFitCacheHeader read_noise_fit_cache_into(const std::string& dir, int chunk_
             out->min_confidence[i] = bit ? floor : 0.0;
         }
     }
-    drop_page_cache(path);
     return header;
-}
-
-/// Read `chunk-<id>.nzg` and check it against the fit (the resident mode).
-/// The resident copy keeps the distances, the flags, the prior floor and the
-/// graph image; the distance dictionary's indices were only the read's way to
-/// get there and are released, so they do not sit in memory outside the
-/// residency budget.
-NoiseFitCache read_noise_fit_cache(const std::string& dir, int chunk_id, std::int64_t n_rows,
-                                   double min_edge_length, bool has_prior,
-                                   double prior_confidence) {
-    NoiseFitCache out;
-    out.header = read_noise_fit_cache_into(dir, chunk_id, n_rows, min_edge_length, has_prior,
-                                           prior_confidence, &out.buffers);
-    std::vector<std::uint8_t>().swap(out.buffers.distance_indices);
-    return out;
 }
 
 // ============================================================================
 // The chunk's noise-fit block: one chunk loaded per E-step
 // ============================================================================
 
-template <class IdxT>
-class ChunkNoiseBlock : public NoiseFitBlock<IdxT> {
+class ChunkNoiseBlock : public NoiseFitBlock<Idx> {
 public:
-    /// `resident` keeps the chunk's cache alive across the fit's iterations
-    /// (the caller owns it); otherwise load() reads it into the fit's shared
-    /// load buffers.
+    /// A `resident` block reads its cache once and keeps it across the fit's
+    /// iterations; a streamed one reads it into the fit's load buffers on every
+    /// load().
     ChunkNoiseBlock(std::string dir, int chunk_id, std::int64_t n, double min_edge_length,
-                    bool has_prior, double prior_confidence, std::string probs_path,
-                    NoiseFitCache* resident)
+                    bool has_prior, double prior_confidence, bool resident)
         : dir_(std::move(dir)), chunk_id_(chunk_id), n_(n),
           min_edge_length_(min_edge_length), has_prior_(has_prior),
-          prior_confidence_(prior_confidence), probs_path_(std::move(probs_path)),
-          resident_(resident) {}
+          prior_confidence_(prior_confidence), resident_(resident) {
+        if (resident_) {
+            read(&own_, /*with_graph=*/true);
+            // The read's decode scratch does not stay outside the residency
+            // budget.
+            std::vector<std::uint8_t>().swap(own_.read_bytes);
+            std::vector<double>().swap(own_.read_table);
+        }
+    }
 
     std::int64_t n_molecules() const override { return n_; }
 
-    void load(NoiseLoadBuffers* buffers) override {
-        if (resident_ != nullptr) {
-            // The cache is the caller's and stays across the iterations: the
-            // graph adopts the image's arrays and release() hands them back, so
-            // a resident block neither copies its image nor allocates per
-            // iteration (it would otherwise copy ~39 B/row every E-step).
-            cache_ = resident_;
-            buffers_ = nullptr;
-            header_ = cache_->header;
+    void load(NoiseLoadBuffers* buffers, bool with_graph) override {
+        if (resident_) {
+            data_ = &own_;
         } else {
-            cache_ = nullptr;
-            buffers_ = buffers;
-            header_ = read_noise_fit_cache_into(dir_, chunk_id_, n_, min_edge_length_,
-                                                has_prior_, prior_confidence_, buffers_);
+            data_ = buffers;
+            read(data_, with_graph);
         }
-        const NoiseLoadBuffers& source = active();
-        if (static_cast<std::int64_t>(source.distances.size()) < n_ ||
-            (has_prior_ && static_cast<std::int64_t>(source.min_confidence.size()) < n_)) {
+        if (static_cast<std::int64_t>(data_->distances.size()) < n_ ||
+            (has_prior_ && static_cast<std::int64_t>(data_->min_confidence.size()) < n_)) {
             throw std::runtime_error("chunk fits: the noise graph cache of chunk " +
                                      std::to_string(chunk_id_) + " has the wrong size");
         }
-        all_core_ = header_.n_core == n_;
-        NoiseLoadBuffers& writable = resident_ != nullptr ? cache_->buffers : *buffers_;
-        graph_ = writable.has_compact_graph()
-            ? MoleculeGraph<IdxT>::deserialize(std::move(writable.graph))
-            : MoleculeGraph<IdxT>();
+        // The graph adopts the arrays and release() hands them back, so neither
+        // mode copies the image or allocates per iteration.
+        graph_ = with_graph && data_->has_compact_graph()
+            ? MoleculeGraph<Idx>::from_arrays(std::move(data_->graph))
+            : MoleculeGraph<Idx>();
     }
 
     void release() override {
-        if (graph_.is_compact()) {
-            if (buffers_ != nullptr) buffers_->graph = graph_.take_image_arrays();
-            else if (cache_ != nullptr) cache_->buffers.graph = graph_.take_image_arrays();
-        }
-        graph_ = MoleculeGraph<IdxT>();
-        cache_ = nullptr;
-        buffers_ = nullptr;
+        if (graph_.is_compact()) data_->graph = graph_.take_arrays();
+        graph_ = MoleculeGraph<Idx>();
     }
 
-    std::int64_t load_bytes() const override {
-        return (resident_ != nullptr || buffers_ == nullptr) ? 0 : header_.file_bytes;
-    }
-    bool resident() const override { return resident_ != nullptr; }
+    std::int64_t load_bytes() const override { return resident_ ? 0 : file_bytes_; }
+    bool resident() const override { return resident_; }
 
-    const std::vector<double>& distances() const override { return active().distances; }
-    const MoleculeGraph<IdxT>& graph() const override { return graph_; }
+    const std::vector<double>& distances() const override { return data_->distances; }
+    const MoleculeGraph<Idx>& graph() const override { return graph_; }
     const std::vector<double>* min_confidence() const override {
-        return has_prior_ ? &active().min_confidence : nullptr;
+        return has_prior_ ? &data_->min_confidence : nullptr;
     }
     const std::vector<std::uint8_t>* core() const override {
-        return all_core_ ? nullptr : &active().core;
+        return all_core_ ? nullptr : &data_->core;
     }
-    const std::string& probabilities_path() const override { return probs_path_; }
     std::vector<std::string> prefetch_paths() const override {
-        if (resident_ != nullptr) return {};
-        std::vector<std::string> paths;
-        paths.push_back(chunk_noise_cache_path(dir_, chunk_id_));
-        if (!probs_path_.empty()) paths.push_back(probs_path_);
-        return paths;
+        if (resident_) return {};
+        return {chunk_noise_cache_path(dir_, chunk_id_)};
     }
 
 private:
-    const NoiseLoadBuffers& active() const {
-        return buffers_ != nullptr ? *buffers_ : cache_->buffers;
+    void read(NoiseLoadBuffers* into, bool with_graph) {
+        const NoiseFitCacheHeader h = read_noise_fit_cache_into(
+            dir_, chunk_id_, n_, min_edge_length_, has_prior_, prior_confidence_, with_graph, into);
+        all_core_ = h.n_core == n_;
+        file_bytes_ = h.file_bytes;
     }
 
     std::string dir_;
@@ -2188,14 +1413,12 @@ private:
     double min_edge_length_ = 0.0;
     bool has_prior_ = false;
     double prior_confidence_ = 0.0;
-    std::string probs_path_;
-    NoiseFitCache* resident_ = nullptr;
-
-    NoiseFitCache* cache_ = nullptr;           // the resident cache, or null
-    NoiseLoadBuffers* buffers_ = nullptr;      // the fit's workspace, or null
-    NoiseFitCacheHeader header_;              // the cache in use (bytes, n_core)
+    bool resident_ = false;
+    NoiseLoadBuffers own_;               ///< a resident block's cache
+    NoiseLoadBuffers* data_ = nullptr;   ///< the arrays in use: own_ or the fit's buffers
     bool all_core_ = true;
-    MoleculeGraph<IdxT> graph_;
+    std::int64_t file_bytes_ = 0;
+    MoleculeGraph<Idx> graph_;
 };
 // ============================================================================
 // The final confidence of a chunk (`chunk-<id>.conf`, store row order)
@@ -2281,101 +1504,31 @@ std::vector<int> component_chunks(const ChunkStore& store, int component) {
 
 }  // namespace
 
-bool decide_probabilities_in_memory(int mode, std::int64_t bytes, std::int64_t reserve,
-                                    std::int64_t memory_limit,
-                                    const MemoryBudget* budget_override) {
-    if (mode == 1) return true;
-    if (mode == 0) return false;
-    // A run with --memory-limit goes through the fill rule of chunks.h: its
-    // budget fills with the probabilities first and then with whole chunks, so
-    // no class is all-or-nothing any more. This rule (all of the class or none,
-    // at most a quarter of the limit) is what the fits used before it and is
-    // kept as the documented rule of this function and by its tests.
-    if (memory_limit > 0) {
-        // A per-row intermediate kept resident may not take a big share of the
-        // limit: the per-chunk stages and the fit's own working set need the
-        // rest. Beyond a quarter of the limit it goes to files (re-read per
-        // iteration) even when it would fit.
-        return bytes + reserve <= memory_limit && bytes <= memory_limit / 4;
-    }
-    // Without a limit (an explicit --chunk-size and no --memory-limit) there
-    // is nothing to promise; use half of what the machine has. This is the
-    // fallback the EM loops use when the plan has no limit.
-    const MemoryBudget budget = budget_override ? *budget_override : query_memory_budget();
-    if (!budget.known) return bytes + reserve <= (std::int64_t{2} << 30);
-    return static_cast<double>(bytes + reserve) <= 0.5 * budget.available_bytes;
-}
-
 namespace {
 
-/// The residency of one EM loop across its iterations. With a --memory-limit
-/// the fill rule (see chunks.h: budget = limit - 0.5 GiB - W x the largest
-/// chunk, probabilities first, then whole chunks) decides from the limit and
-/// the model alone. Without one there is no budget to fill, and the historical
-/// all-or-nothing fallback decides a class against `reserve` and half of what
-/// the machine has available. `probabilities_mode` / `chunks_mode` force a
-/// class: 1 memory, 0 files, -1 the decision.
+/// The residency of one EM loop across its iterations: the fill rule of
+/// chunks.h (budget = limit - 0.5 GiB - W x the largest chunk, probabilities
+/// first, then whole chunks). A run without a --memory-limit fills half of the
+/// machine's available memory (2 GiB when it is unknown).
+/// `probabilities_mode` / `chunks_mode` force a class: 1 memory, 0 files, -1
+/// the decision of the fill rule.
 ChunkEmLoopResidency em_residency(const char* loop, std::int64_t memory_limit_bytes,
                                   std::int64_t largest_rows,
                                   const std::vector<std::int64_t>& chunk_probability_bytes,
                                   const std::vector<std::int64_t>& chunk_resident_bytes,
                                   const std::vector<std::int64_t>& chunk_stream_bytes,
-                                  int probabilities_mode, int chunks_mode,
-                                  std::int64_t reserve_bytes) {
-    // The test-only BAYSOR_TEST_EM_RESIDENT switch forces both classes at once
-    // (the residency measurements trace the streamed working set with it).
-    const int forced = test_em_resident_mode();
-    if (forced >= 0) {
-        probabilities_mode = forced;
-        chunks_mode = forced;
-    }
+                                  int probabilities_mode, int chunks_mode) {
     const ChunkEmStreamModel& stream = chunk_em_stream_model(loop);
-    if (memory_limit_bytes > 0) {
-        return plan_chunk_em_residency(memory_limit_bytes, stream, largest_rows,
-                                       chunk_probability_bytes, chunk_resident_bytes,
-                                       chunk_stream_bytes, probabilities_mode, chunks_mode);
+    std::int64_t limit = memory_limit_bytes;
+    if (limit <= 0) {
+        const MemoryBudget budget = query_memory_budget();
+        limit = budget.known
+            ? static_cast<std::int64_t>(0.5 * budget.available_bytes)
+            : (std::int64_t{2} << 30);
     }
-    ChunkEmLoopResidency out;
-    out.planned = true;
-    out.streamed_bytes = static_cast<std::int64_t>(std::llround(
-        stream.bytes_per_row * static_cast<double>(std::max<std::int64_t>(0, largest_rows))));
-    out.probabilities_resident.assign(chunk_probability_bytes.size(), 0);
-    for (std::int64_t bytes : chunk_probability_bytes)
-        out.probabilities_bytes += std::max<std::int64_t>(0, bytes);
-    out.chunk_resident.assign(chunk_resident_bytes.size(), 0);
-    for (std::size_t c = 0; c < chunk_resident_bytes.size(); ++c) {
-        out.chunk_bytes += std::max<std::int64_t>(0, chunk_resident_bytes[c]);
-        out.chunk_stream_bytes += std::max<std::int64_t>(
-            0, c < chunk_stream_bytes.size() ? chunk_stream_bytes[c] : chunk_resident_bytes[c]);
-    }
-    bool chunks_resident = chunks_mode == 1;
-    if (chunks_mode != 0 && chunks_mode != 1) {
-        chunks_resident = decide_probabilities_in_memory(
-            -1, out.chunk_bytes,
-            reserve_bytes + (probabilities_mode == 0 ? 0 : out.probabilities_bytes), 0);
-    }
-    bool probabilities_resident = probabilities_mode == 1;
-    if (probabilities_mode != 0 && probabilities_mode != 1) {
-        probabilities_resident = decide_probabilities_in_memory(
-            -1, out.probabilities_bytes,
-            reserve_bytes + (chunks_resident ? out.chunk_bytes : 0), 0);
-    }
-    if (probabilities_resident) {
-        std::fill(out.probabilities_resident.begin(), out.probabilities_resident.end(), 1);
-        out.resident_probability_bytes = out.probabilities_bytes;
-        out.resident_probability_chunks = static_cast<int>(chunk_probability_bytes.size());
-        out.probabilities_in_memory = true;
-    }
-    if (chunks_resident) {
-        std::fill(out.chunk_resident.begin(), out.chunk_resident.end(), 1);
-        out.resident_bytes += out.chunk_bytes;
-        out.resident_chunks = static_cast<int>(chunk_resident_bytes.size());
-    } else {
-        out.streamed_read_bytes += out.chunk_stream_bytes;
-    }
-    out.resident_bytes += out.resident_probability_bytes;
-    out.streamed_read_bytes += out.probabilities_bytes - out.resident_probability_bytes;
-    return out;
+    return plan_chunk_em_residency(limit, stream, largest_rows,
+                                   chunk_probability_bytes, chunk_resident_bytes,
+                                   chunk_stream_bytes, probabilities_mode, chunks_mode);
 }
 
 std::vector<std::int64_t> sum_prior_counts(const std::vector<ChunkPhase1Info>& phase1) {
@@ -2400,8 +1553,8 @@ std::vector<std::int64_t> sum_prior_counts(const std::vector<ChunkPhase1Info>& p
 // ---------------------------------------------------------------------------
 //
 // The fit reads this once per chunk and iteration - or holds it resident.
-// Version 2 stores both columns in their exact domain encodings instead of the
-// raw (int32 gene, double confidence) pair of version 1 (12 B/row):
+// The columns are stored in their exact domain encodings (the encoding itself
+// is in the comment above):
 //
 //   header (96 B), the genes (2 B per row while the panel numbers them below
 //   65536, else 4 B), the confidence indices (2-4 B per row) and the chunk's
@@ -2419,10 +1572,6 @@ std::vector<std::int64_t> sum_prior_counts(const std::vector<ChunkPhase1Info>& p
 constexpr char kMrfInputMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'M', 'R', 'F', '\0', '\0', '\0'};
 constexpr std::int64_t kMrfInputHeaderBytes = 96;
 constexpr std::int32_t kMrfInputVersion = 2;
-/// The largest table index width: a chunk with more than 2^32 distinct
-/// confidences is not representable (it cannot have more rows than that).
-constexpr std::int32_t kMaxDictionaryIndexBytes = 4;
-
 /// The per-row inputs of the MRF fit, in the chunk's processing order: the
 /// gene id and the confidence phase 1/fit gave the molecule. The graph and the
 /// core flags come from `.mrfg`; the prior labels and the store-row map from
@@ -2494,8 +1643,9 @@ MrfInputHeader read_mrf_input_header(std::ifstream& in, const std::string& path)
     get(&h.confidence_table_offset, sizeof(h.confidence_table_offset));
     get(&h.file_bytes, sizeof(h.file_bytes));
     const bool gene_width_ok = h.gene_bytes == 2 || h.gene_bytes == 4;
-    const bool index_width_ok = h.confidence_index_bytes >= 1 &&
-        h.confidence_index_bytes <= kMaxDictionaryIndexBytes;
+    // dictionary_index_bytes(): 2, 3 or 4 bytes; the writer never makes less.
+    const bool index_width_ok = h.confidence_index_bytes >= 2 &&
+        h.confidence_index_bytes <= 4;
     if (h.version != kMrfInputVersion || h.n_rows < 0 || h.n_confidence < 0 ||
         !gene_width_ok || !index_width_ok ||
         h.gene_offset != kMrfInputHeaderBytes ||
@@ -2566,26 +1716,16 @@ void write_mrf_input(const std::string& dir, int chunk_id) {
     // The confidence table: the distinct bit patterns, sorted, so the table's
     // doubles are exactly the file's values (a -0.0 or a NaN stays distinct
     // from its neighbours and round-trips).
-    std::vector<std::uint64_t> bits(rows);
-    for (std::size_t i = 0; i < rows; ++i)
-        std::memcpy(&bits[i], &ordered[i], sizeof(std::uint64_t));
-    std::sort(bits.begin(), bits.end());
-    bits.erase(std::unique(bits.begin(), bits.end()), bits.end());
-    std::vector<double> table(bits.size());
-    for (std::size_t i = 0; i < bits.size(); ++i)
-        std::memcpy(&table[i], &bits[i], sizeof(std::uint64_t));
-    const std::int32_t index_bytes = dictionary_index_bytes(
-        static_cast<std::int64_t>(bits.size()));
+    DoubleDictionary confidence_table{false};
+    for (std::size_t i = 0; i < rows; ++i) confidence_table.collect(ordered[i]);
+    confidence_table.finish();
+    const std::int32_t index_bytes = confidence_table.index_bytes();
 
     std::vector<std::uint8_t> indices(rows * static_cast<std::size_t>(index_bytes));
     for (std::size_t i = 0; i < rows; ++i) {
-        std::uint64_t raw = 0;
-        std::memcpy(&raw, &ordered[i], sizeof(std::uint64_t));
-        const std::size_t k = static_cast<std::size_t>(
-            std::lower_bound(bits.begin(), bits.end(), raw) - bits.begin());
         std::uint8_t* out = indices.data() + i * static_cast<std::size_t>(index_bytes);
-        for (std::int32_t b = 0; b < index_bytes; ++b)
-            out[b] = static_cast<std::uint8_t>(k >> (8 * b));
+        put_le_bytes(out, index_bytes,
+                     static_cast<std::uint64_t>(confidence_table.index_of(ordered[i])));
     }
 
     MrfInputHeader header;
@@ -2593,7 +1733,7 @@ void write_mrf_input(const std::string& dir, int chunk_id) {
     header.gene_bytes = gene_bytes;
     header.confidence_index_bytes = index_bytes;
     header.n_rows = h.n_rows;
-    header.n_confidence = static_cast<std::int64_t>(bits.size());
+    header.n_confidence = confidence_table.size();
     header.confidence_offset =
         header.gene_offset + h.n_rows * static_cast<std::int64_t>(gene_bytes);
     header.confidence_table_offset =
@@ -2617,29 +1757,11 @@ void write_mrf_input(const std::string& dir, int chunk_id) {
     }
     out.write(reinterpret_cast<const char*>(indices.data()),
               static_cast<std::streamsize>(indices.size()));
+    const std::vector<double> table = confidence_table.values();
     out.write(reinterpret_cast<const char*>(table.data()),
               static_cast<std::streamsize>(table.size() * sizeof(double)));
     out.flush();
     if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
-}
-
-/// Create the input file when it is missing or belongs to another store state.
-void ensure_mrf_input(const std::string& dir, int chunk_id, std::int64_t n_rows) {
-    const std::string path = chunk_mrf_input_path(dir, chunk_id);
-    std::ifstream in(path, std::ios::binary);
-    if (in) {
-        try {
-            const MrfInputHeader h = read_mrf_input_header(in, path);
-            std::error_code ec;
-            const auto size = fs::file_size(path, ec);
-            if (!ec && h.chunk_id == chunk_id && h.n_rows == n_rows &&
-                static_cast<std::int64_t>(size) == h.file_bytes)
-                return;
-        } catch (const std::runtime_error&) {
-            // A stale or foreign file: rewritten below.
-        }
-    }
-    write_mrf_input(dir, chunk_id);
 }
 
 /// Read one chunk's input into `input`, which a streamed fit keeps across the
@@ -2706,7 +1828,6 @@ void read_mrf_input_into(const std::string& dir, int chunk_id, std::int64_t n_ro
         done += count;
     }
     input->n_rows = n_rows;
-    drop_page_cache(path);
 }
 
 MrfInput read_mrf_input(const std::string& dir, int chunk_id, std::int64_t n_rows) {
@@ -2715,10 +1836,10 @@ MrfInput read_mrf_input(const std::string& dir, int chunk_id, std::int64_t n_row
     return input;
 }
 
-/// The second unfiltered adjacency of phase 1: today's graph stage rebuilds
-/// the graph after the confidence stage's duplicate-point jitter when the
-/// input has duplicate coordinates, and that second draw is the graph the
-/// clustering actually sees. The file is written only then; without duplicate
+/// The second unfiltered adjacency of phase 1: the graph stage rebuilds the
+/// graph after the confidence stage's duplicate-point jitter when the input has
+/// duplicate coordinates, and that second draw is the graph the clustering
+/// actually sees. The file is written only then; without duplicate
 /// points the first adjacency is the second one and `.nbr` is used.
 struct MrfGraphHeader {
     std::int32_t version = kMrfGraphVersion;
@@ -2774,40 +1895,30 @@ bool has_mrf_graph(const std::string& dir, int chunk_id) {
 }
 
 /// The filtered MRF graph of one chunk and its core flags.
-template <class IdxT>
 struct MrfChunkGraph {
     std::int64_t n_rows = 0;
     std::int64_t n_edges = 0;
     std::vector<std::uint8_t> core;
-    MoleculeGraph<IdxT> graph;
+    MoleculeGraph<Idx> graph;
     /// The image's arrays, which the graph adopts and the next read of a
-    /// streamed chunk takes back (the per-row counts are the read's own
-    /// buffers: they are not held while the E-step runs).
-    GraphImageArrays image;
+    /// streamed chunk takes back.
+    GraphArrays image;
+    /// The reader's decode scratch (a streamed fit reuses it).
+    std::vector<std::uint8_t> read_bytes;
+    std::vector<double> read_table;
 };
 
-/// The unfiltered phase-1 graph of one chunk: the second (clustering)
-/// adjacency when phase 1 wrote one, the confidence adjacency otherwise. The
-/// endpoints are processing-order row indices and the lengths are in the
-/// chunk's normalised units.
-struct UnfilteredEdges {
-    std::int64_t n_rows = 0;
-    std::int64_t n_edges = 0;
-    double normalization_factor = 1.0;
-    bool second_graph = false;
-    std::vector<std::int32_t> src;
-    std::vector<std::int32_t> dst;
-    std::vector<double> lengths;
-};
-
-UnfilteredEdges read_unfiltered_edges(const std::string& dir, int chunk_id,
-                                      bool prefer_second_graph = true) {
+/// Read the unfiltered phase-1 graph of one chunk into `out`: the second
+/// (clustering) adjacency when phase 1 wrote one, the confidence adjacency
+/// otherwise. The endpoints are processing-order row indices and the lengths
+/// are in the chunk's normalised units; `out`'s core flags are left alone.
+void read_unfiltered_edges(const std::string& dir, int chunk_id, ChunkEdgeFile* out,
+                           bool prefer_second_graph = true) {
     NbrFile file(chunk_nbr_path(dir, chunk_id));
     const NbrHeader& h = file.header();
-    UnfilteredEdges out;
-    out.n_rows = h.n_rows;
-    out.n_edges = h.n_edges;
-    out.normalization_factor = h.normalization_factor;
+    out->n_rows = h.n_rows;
+    out->n_edges = h.n_edges;
+    out->normalization_factor = h.normalization_factor;
     if (prefer_second_graph && has_mrf_graph(dir, chunk_id)) {
         const std::string path = chunk_mrf_graph_path(dir, chunk_id);
         std::ifstream in(path, std::ios::binary);
@@ -2830,27 +1941,26 @@ UnfilteredEdges read_unfiltered_edges(const std::string& dir, int chunk_id,
         if (gh.version != kMrfGraphVersion || gh.chunk_id != chunk_id ||
             gh.n_rows != h.n_rows || gh.n_edges < 0)
             throw std::runtime_error("chunk fits: '" + path + "' does not match the chunk");
-        out.n_edges = gh.n_edges;
-        out.normalization_factor = gh.normalization_factor;
-        out.second_graph = true;
-        out.src.resize(static_cast<std::size_t>(out.n_edges));
-        out.dst.resize(static_cast<std::size_t>(out.n_edges));
-        out.lengths.resize(static_cast<std::size_t>(out.n_edges));
-        in.read(reinterpret_cast<char*>(out.src.data()),
-                static_cast<std::streamsize>(out.src.size() * sizeof(std::int32_t)));
-        in.read(reinterpret_cast<char*>(out.dst.data()),
-                static_cast<std::streamsize>(out.dst.size() * sizeof(std::int32_t)));
-        in.read(reinterpret_cast<char*>(out.lengths.data()),
-                static_cast<std::streamsize>(out.lengths.size() * sizeof(double)));
+        out->n_edges = gh.n_edges;
+        out->normalization_factor = gh.normalization_factor;
+        out->second_graph = true;
+        out->src.resize(static_cast<std::size_t>(out->n_edges));
+        out->dst.resize(static_cast<std::size_t>(out->n_edges));
+        out->lengths.resize(static_cast<std::size_t>(out->n_edges));
+        in.read(reinterpret_cast<char*>(out->src.data()),
+                static_cast<std::streamsize>(out->src.size() * sizeof(std::int32_t)));
+        in.read(reinterpret_cast<char*>(out->dst.data()),
+                static_cast<std::streamsize>(out->dst.size() * sizeof(std::int32_t)));
+        in.read(reinterpret_cast<char*>(out->lengths.data()),
+                static_cast<std::streamsize>(out->lengths.size() * sizeof(double)));
         if (!in) throw std::runtime_error("chunk fits: truncated MRF graph '" + path + "'");
     } else {
         // The confidence adjacency, read exactly once. A multi-chunk piece
         // must not read the unfiltered second graph first and throw it away.
-        file.read(h.src_offset, 0, h.n_edges, &out.src);
-        file.read(h.dst_offset, 0, h.n_edges, &out.dst);
-        file.read(h.length_offset, 0, h.n_edges, &out.lengths);
+        file.read(h.src_offset, 0, h.n_edges, &out->src);
+        file.read(h.dst_offset, 0, h.n_edges, &out->dst);
+        file.read(h.length_offset, 0, h.n_edges, &out->lengths);
     }
-    return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -2868,13 +1978,11 @@ UnfilteredEdges read_unfiltered_edges(const std::string& dir, int chunk_id,
 // Reading it is the file plus a linear pass over the rows, so no edge list is
 // decoded and no symmetric CSR is rebuilt per chunk and iteration. The image
 // is exactly the graph `from_sorted_edges()` builds from the filtered list
-// (src < dst, sorted by (src, dst)) with the same `filtered_edge_weight()`, so
+// (src < dst, sorted by (src, dst)) with the same `edge_weight_from_length()`, so
 // every E-step sum keeps its bits.
 //
-// Version 5 replaced version 4's encoded half list (11 B/row, transposed into
-// the image on every read at 135 ns/row) with the image itself (~25 B/row,
-// read and rebuilt at a few ns/row). A v4 cache fails the version check and is
-// rebuilt, which is what `--resume` of a store written by an older binary does.
+// The image is ~25 B/row and is read and rebuilt at a few ns/row; a file of
+// another layout fails the version check and is rebuilt.
 
 constexpr char kMrfFitGraphMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R',
                                         'M', 'R', 'F', 'G', 'R', 'F'};
@@ -2887,7 +1995,7 @@ constexpr std::int32_t kMrfFitGraphSecondGraph = 1 << 0;
 struct MrfFitGraphHeader {
     std::int32_t version = kMrfFitGraphVersion;
     std::int32_t chunk_id = 0;
-    std::int32_t index_bytes = 0;  ///< sizeof(IdxT) of the fit (in memory)
+    std::int32_t index_bytes = 0;  ///< sizeof(Idx) of the fit (in memory)
     std::int32_t flags = 0;
     std::int64_t n_rows = 0;
     std::int64_t n_edges = 0;           ///< kept undirected edges
@@ -2936,12 +2044,9 @@ void write_mrf_fit_graph_header(std::ofstream& out, const MrfFitGraphHeader& h) 
     out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
 }
 
-/// Read a header, or return false when the file is absent or not ours. A
-/// header that does not match the current thresholds or version is a stale
-/// cache and is rebuilt by ensure_mrf_fit_graph().
-bool read_mrf_fit_graph_header(const std::string& path, MrfFitGraphHeader* out) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) return false;
+/// Read a header from an open stream (the reader opens the file once), or
+/// return false when the bytes are not ours.
+bool read_mrf_fit_graph_header(std::ifstream& in, MrfFitGraphHeader* out) {
     std::vector<char> raw(static_cast<std::size_t>(kMrfFitGraphHeaderBytes));
     in.read(raw.data(), static_cast<std::streamsize>(raw.size()));
     if (!in) return false;
@@ -2992,6 +2097,13 @@ bool read_mrf_fit_graph_header(const std::string& path, MrfFitGraphHeader* out) 
     return true;
 }
 
+/// Read a header, or return false when the file is absent or not ours.
+bool read_mrf_fit_graph_header(const std::string& path, MrfFitGraphHeader* out) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    return read_mrf_fit_graph_header(in, out);
+}
+
 /// The bytes the fit holds for a chunk's graph when it keeps it resident: the
 /// core flags and the image. The streamed mode holds the same arrays; the
 /// per-row counts the reader rebuilds the records from are its own buffers and
@@ -3011,36 +2123,26 @@ void fit_graph_thresholds(const ChunkQuantiles& quantiles, bool second_graph, do
 }
 
 /// The filtered graph cache of one chunk, written once after the quantiles fix
-/// the thresholds. Returns true when the file was (re)written.
-template <class IdxT>
-bool ensure_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
-                          const ChunkQuantiles& quantiles, bool second_graph) {
+/// the thresholds. Phase 1 removed the caches of every chunk it rewrote, so
+/// this always writes.
+void write_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
+                         const ChunkQuantiles& quantiles, bool second_graph) {
     const double ratio = quantiles.normalization_factor / info.normalization_factor;
     double threshold = 0.0, min_edge_length = 0.0;
     fit_graph_thresholds(quantiles, second_graph, ratio, &threshold, &min_edge_length);
     const std::string path = chunk_mrf_fit_graph_path(dir, info.chunk_id);
 
-    MrfFitGraphHeader old;
-    if (read_mrf_fit_graph_header(path, &old) &&
-        old.chunk_id == info.chunk_id &&
-        old.index_bytes == static_cast<std::int32_t>(sizeof(IdxT)) &&
-        old.flags == (second_graph ? kMrfFitGraphSecondGraph : 0) &&
-        old.n_rows == info.rows &&
-        same_double(old.long_edge_threshold_log, threshold) &&
-        same_double(old.min_edge_length, min_edge_length) &&
-        same_double(old.normalization_factor, info.normalization_factor)) {
-        return false;
-    }
-
     const std::int64_t n_rows = info.rows;
     if (n_rows > std::numeric_limits<std::int32_t>::max())
         throw std::runtime_error("chunk fits: a chunk of " + std::to_string(n_rows) +
                                  " rows does not fit the 32-bit fit graph");
-    UnfilteredEdges edges = read_unfiltered_edges(dir, info.chunk_id, second_graph);
+    ChunkEdgeFile edges;
+    read_unfiltered_edges(dir, info.chunk_id, &edges, second_graph);
     const std::int64_t unfiltered = edges.n_edges;
 
     // The filtered list keeps the phase-1 order, which is sorted by (src, dst)
-    // with src < dst: the graph builder's input as it is.
+    // with src < dst: the graph builder's input as it is. The kept lengths
+    // become the weights in place.
     std::int64_t kept = 0;
     auto log_dist = [](double d) { return std::log10(std::max(d, 1e-30)); };
     for (std::int64_t e = 0; e < unfiltered; ++e) {
@@ -3060,29 +2162,21 @@ bool ensure_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
         }
         edges.src[static_cast<std::size_t>(kept)] = lo;
         edges.dst[static_cast<std::size_t>(kept)] = hi;
-        edges.lengths[static_cast<std::size_t>(kept)] = length;
+        edges.lengths[static_cast<std::size_t>(kept)] =
+            edge_weight_from_length(length, min_edge_length);
         ++kept;
     }
-    edges.src.resize(static_cast<std::size_t>(kept));
-    edges.dst.resize(static_cast<std::size_t>(kept));
-    edges.lengths.resize(static_cast<std::size_t>(kept));
-    auto weight_of = [&edges, min_edge_length](std::int64_t e) {
-        return filtered_edge_weight(edges.lengths[static_cast<std::size_t>(e)],
-                                    min_edge_length);
-    };
     std::vector<std::uint8_t> core;
     {
         NbrFile file(chunk_nbr_path(dir, info.chunk_id));
         file.read(file.header().core_offset, 0, n_rows, &core);
     }
-    HalfList half = encode_half_list(n_rows, edges.src.data(), edges.dst.data(), weight_of, kept);
-    GraphImageArrays arrays;
-    GraphImageBuffers scratch;
-    expand_half_list(half, test_weight_index_image(), &arrays, &scratch);
+    const GraphImage image =
+        build_graph_image(n_rows, edges.src.data(), edges.dst.data(), edges.lengths.data(), kept);
 
     MrfFitGraphHeader header;
     header.chunk_id = info.chunk_id;
-    header.index_bytes = static_cast<std::int32_t>(sizeof(IdxT));
+    header.index_bytes = static_cast<std::int32_t>(sizeof(Idx));
     header.flags = second_graph ? kMrfFitGraphSecondGraph : 0;
     header.n_rows = n_rows;
     header.n_edges = kept;
@@ -3090,15 +2184,13 @@ bool ensure_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
     header.long_edge_threshold_log = threshold;
     header.min_edge_length = min_edge_length;
     header.normalization_factor = info.normalization_factor;
-    header.image_bytes = graph_image_bytes(arrays);
     const std::string tmp = path + ".tmp";
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
     if (!out) throw std::runtime_error("chunk fits: cannot write '" + tmp + "'");
     write_mrf_fit_graph_header(out, header);
-    EncodedGraphHeader graph_header;
-    write_graph_image(out, kMrfFitGraphHeaderBytes, core, arrays, half, &graph_header);
-    header.graph = graph_header;
-    header.file_bytes = graph_header.end_offset;
+    write_graph_image(out, kMrfFitGraphHeaderBytes, n_rows, core, image, &header.graph);
+    header.image_bytes = graph_image_bytes(header.graph);
+    header.file_bytes = header.graph.end_offset;
     out.seekp(0);
     write_mrf_fit_graph_header(out, header);
     out.flush();
@@ -3107,365 +2199,117 @@ bool ensure_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
     std::error_code ec;
     fs::rename(tmp, path, ec);
     if (ec) throw std::runtime_error("chunk fits: cannot rename '" + tmp + "' to '" + path + "'");
-    return true;
-}
-
-/// Read a `.mrfg` cache, checking it against the chunk and the quantiles.
-MrfFitGraphHeader open_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
-                                    const ChunkQuantiles& quantiles, bool second_graph,
-                                    std::int32_t index_bytes) {
-    const double ratio = quantiles.normalization_factor / info.normalization_factor;
-    double threshold = 0.0, min_edge_length = 0.0;
-    fit_graph_thresholds(quantiles, second_graph, ratio, &threshold, &min_edge_length);
-    const std::string path = chunk_mrf_fit_graph_path(dir, info.chunk_id);
-    MrfFitGraphHeader header;
-    if (!read_mrf_fit_graph_header(path, &header) ||
-        header.chunk_id != info.chunk_id || header.index_bytes != index_bytes ||
-        header.flags != (second_graph ? kMrfFitGraphSecondGraph : 0) ||
-        header.n_rows != info.rows ||
-        !same_double(header.long_edge_threshold_log, threshold) ||
-        !same_double(header.min_edge_length, min_edge_length) ||
-        !same_double(header.normalization_factor, info.normalization_factor)) {
-        throw std::runtime_error("chunk fits: '" + path + "' does not match the fit graph");
-    }
-    return header;
 }
 
 /// Read the fit graph of one chunk into `out`: the stored image is rebuilt into
 /// the graph's own arrays (`out->graph` is replaced, not copied into) and the
-/// chunk's buffers are reused.
-template <class IdxT>
+/// chunk's buffers are reused. The cache was written by this fit (phase 1
+/// removed it), so only the chunk and its row count are checked.
 void read_mrf_fit_graph_into(const std::string& dir, const ChunkPhase1Info& info,
-                             const ChunkQuantiles& quantiles, bool second_graph,
-                             MrfChunkGraph<IdxT>* out) {
-    const MrfFitGraphHeader header = open_mrf_fit_graph(
-        dir, info, quantiles, second_graph, static_cast<std::int32_t>(sizeof(IdxT)));
+                             MrfChunkGraph* out) {
     const std::string path = chunk_mrf_fit_graph_path(dir, info.chunk_id);
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
+    MrfFitGraphHeader header;
+    if (!read_mrf_fit_graph_header(in, &header) ||
+        header.chunk_id != info.chunk_id || header.n_rows != info.rows) {
+        throw std::runtime_error("chunk fits: '" + path + "' does not match the fit graph");
+    }
     out->n_rows = header.n_rows;
     out->n_edges = header.n_edges;
-    out->image = out->graph.take_image_arrays();
-    read_graph_image(in, path, header.graph, &out->core, &out->image);
-    if (out->image.n > 0) out->graph = MoleculeGraph<IdxT>::deserialize(std::move(out->image));
-    drop_page_cache(path);
+    out->image = out->graph.take_arrays();
+    read_graph_image(in, path, header.graph, &out->core, &out->image, &out->read_bytes,
+                     &out->read_table);
+    if (out->image.n > 0) out->graph = MoleculeGraph<Idx>::from_arrays(std::move(out->image));
 }
 
 /// The fit graph of one chunk (a convenience for the single-chunk callers).
-template <class IdxT>
-MrfChunkGraph<IdxT> read_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
-                                       const ChunkQuantiles& quantiles,
-                                       bool second_graph) {
-    MrfChunkGraph<IdxT> out;
-    read_mrf_fit_graph_into(dir, info, quantiles, second_graph, &out);
+MrfChunkGraph read_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info) {
+    MrfChunkGraph out;
+    read_mrf_fit_graph_into(dir, info, &out);
+    std::vector<std::uint8_t>().swap(out.read_bytes);
+    std::vector<double>().swap(out.read_table);
     return out;
 }
 
-/// Load the filtered clustering graph, writing its cache when the thresholds
-/// or the cache version changed.
-template <class IdxT>
-MrfChunkGraph<IdxT> load_mrf_graph(const std::string& dir, const ChunkPhase1Info& info,
-                                   const ChunkQuantiles& quantiles,
-                                   bool prefer_second_graph = true) {
-    ensure_mrf_fit_graph<IdxT>(dir, info, quantiles, prefer_second_graph);
-    return read_mrf_fit_graph<IdxT>(dir, info, quantiles, prefer_second_graph);
-}
-
-/// Test-only: the graph from the `.mrfg` cache against the CSR the standard
-/// builder makes from the same filtered edge list. Both the offsets, the
-/// neighbour ids and the weights must be bitwise equal.
-template <class IdxT>
-bool mrf_fit_graph_matches_reference_impl(const std::string& dir, const ChunkPhase1Info& info,
-                                         const ChunkQuantiles& quantiles, bool second_graph,
-                                         std::string* detail) {
-    const MrfChunkGraph<IdxT> loaded =
-        read_mrf_fit_graph<IdxT>(dir, info, quantiles, second_graph);
-    const AdjList<IdxT> rebuilt = loaded.graph.to_adj_list();
-
-    const double ratio = quantiles.normalization_factor / info.normalization_factor;
-    double threshold = 0.0, min_edge_length = 0.0;
-    fit_graph_thresholds(quantiles, second_graph, ratio, &threshold, &min_edge_length);
-    UnfilteredEdges edges = read_unfiltered_edges(dir, info.chunk_id, second_graph);
-    std::int64_t kept = 0;
-    auto log_dist = [](double d) { return std::log10(std::max(d, 1e-30)); };
-    for (std::int64_t e = 0; e < edges.n_edges; ++e) {
-        if (log_dist(edges.lengths[static_cast<std::size_t>(e)]) < threshold) {
-            edges.src[static_cast<std::size_t>(kept)] = edges.src[static_cast<std::size_t>(e)];
-            edges.dst[static_cast<std::size_t>(kept)] = edges.dst[static_cast<std::size_t>(e)];
-            edges.lengths[static_cast<std::size_t>(kept)] =
-                edges.lengths[static_cast<std::size_t>(e)];
-            ++kept;
-        }
-    }
-    edges.src.resize(static_cast<std::size_t>(kept));
-    edges.dst.resize(static_cast<std::size_t>(kept));
-    edges.lengths.resize(static_cast<std::size_t>(kept));
-    AdjList<IdxT> reference;
-    if (kept > 0) {
-        if constexpr (std::is_same<IdxT, std::int32_t>::value) {
-            reference = AdjList<IdxT>::from_edge_list_with_distances(
-                edges.src.data(), edges.dst.data(), edges.lengths.data(), min_edge_length,
-                kept, info.rows);
-        } else {
-            const std::vector<IdxT> wide_src(edges.src.begin(), edges.src.end());
-            const std::vector<IdxT> wide_dst(edges.dst.begin(), edges.dst.end());
-            reference = AdjList<IdxT>::from_edge_list_with_distances(
-                wide_src.data(), wide_dst.data(), edges.lengths.data(), min_edge_length,
-                kept, info.rows);
-        }
-    } else {
-        reference.indptr.assign(static_cast<std::size_t>(info.rows) + 1, 0);
-    }
-
-    if (rebuilt.indptr != reference.indptr) {
-        if (detail) *detail = "CSR offsets differ";
-        return false;
-    }
-    if (rebuilt.indices != reference.indices) {
-        if (detail) *detail = "neighbour ids differ";
-        return false;
-    }
-    if (rebuilt.weights.size() != reference.weights.size()) {
-        if (detail) *detail = "weight counts differ";
-        return false;
-    }
-    for (std::size_t i = 0; i < rebuilt.weights.size(); ++i) {
-        if (std::memcmp(&rebuilt.weights[i], &reference.weights[i], sizeof(double)) != 0) {
-            if (detail)
-                *detail = "weight " + std::to_string(i) + " differs: " +
-                          std::to_string(rebuilt.weights[i]) + " vs " +
-                          std::to_string(reference.weights[i]);
-            return false;
-        }
-    }
-    return loaded.core.size() == static_cast<std::size_t>(info.rows);
-}
-
-/// The new probabilities from the current profiles exactly as
-/// cluster_molecules_on_mrf() computes them (same order, same 16-bit neighbour
-/// copy), for one chunk's rows. `probs` is n_clusters x n_rows, cluster fastest.
-template <class IdxT>
-struct MrfEpochStats {
-    double max_diff = 0.0;
-    /// Molecules whose confidence-weighted probability change exceeded the
-    /// 1e-7 report threshold, over core rows only: the same rows as the
-    /// `n_core` denominator of `change_frac` (the halo rows repeat a core
-    /// molecule's update and are not counted twice).
-    std::int64_t changed = 0;
-    std::int64_t above_tol = 0;
-    /// The stop statistic's count over core rows only (the monolith's share).
-    std::int64_t above_tol_core = 0;
-};
-
-template <class IdxT>
-MrfEpochStats<IdxT> mrf_e_step(const MrfInput& input, const MrfChunkGraph<IdxT>& chunk,
-                               const Eigen::MatrixXd& exprs, int n_clusters,
-                               double mrf_weight, double tolerance, float* probs,
-                               std::vector<std::uint16_t>* nbr_recs_buffer) {
-    const std::int64_t n_mols = input.n_rows;
-    MrfEpochStats<IdxT> stats;
-    if (n_mols == 0) return stats;
-
-    constexpr double copy_levels = std::numeric_limits<std::uint16_t>::max();
-    constexpr size_t conf_slots = sizeof(double) / sizeof(std::uint16_t);
-    const size_t rec_len = conf_slots +
-        (static_cast<size_t>(n_clusters) + conf_slots - 1) / conf_slots * conf_slots;
-    // The 16-bit neighbour copy (confidence + the current probabilities, 16 B
-    // per row): the fit keeps it across the chunks and iterations, so the
-    // E-step neither allocates nor faults a fresh zeroed buffer per chunk.
-    std::vector<std::uint16_t>& nbr_recs = *nbr_recs_buffer;
-    const std::size_t rec_bytes = rec_len * static_cast<std::size_t>(n_mols);
-    if (nbr_recs.size() < rec_bytes) nbr_recs.resize(rec_bytes);
-    parallel_for_static(0, n_mols, [&](std::int64_t i) {
-        std::memcpy(nbr_recs.data() + static_cast<size_t>(i) * rec_len,
-                    &input.confidence[static_cast<std::size_t>(i)], sizeof(double));
-        std::uint16_t* out = nbr_recs.data() + static_cast<size_t>(i) * rec_len + conf_slots;
-        for (int k = 0; k < n_clusters; ++k)
-            out[k] = detail::mrf_quantise(probs[static_cast<std::size_t>(i) * n_clusters + k]);
-    });
-
-    constexpr std::int64_t mol_chunk = 512;
-    const std::int64_t n_chunks = (n_mols + mol_chunk - 1) / mol_chunk;
-    std::vector<double> chunk_max_diff(static_cast<size_t>(n_chunks), 0.0);
-    std::vector<std::int64_t> chunk_changed_core(static_cast<size_t>(n_chunks), 0);
-    std::vector<std::int64_t> chunk_above_tol(static_cast<size_t>(n_chunks), 0);
-    std::vector<std::int64_t> chunk_above_tol_core(static_cast<size_t>(n_chunks), 0);
-    std::vector<std::vector<double>> new_probs(
-        static_cast<size_t>(thread_pool_size()), std::vector<double>(static_cast<size_t>(n_clusters)));
-    std::vector<std::vector<double>> nb_weights(static_cast<size_t>(thread_pool_size()));
-    std::vector<std::vector<IdxT>> nb_ids_scratch(static_cast<size_t>(thread_pool_size()));
-    const bool compact_graph = chunk.graph.is_compact();
-
-    run_parallel_chunks(0, n_mols, mol_chunk, Scheduling::Dynamic,
-                        [&](std::int64_t begin, std::int64_t end, int worker) {
-        double chunk_max = 0.0;
-        std::int64_t chunk_n_changed_core = 0;
-        std::int64_t chunk_n_above = 0;
-        std::int64_t chunk_n_above_core = 0;
-        std::vector<double>& p_new = new_probs[static_cast<size_t>(worker)];
-        std::vector<double>& nb_wt_buf = nb_weights[static_cast<size_t>(worker)];
-        std::vector<IdxT>& nb_id_buf = nb_ids_scratch[static_cast<size_t>(worker)];
-        typename MoleculeGraph<IdxT>::Cursor graph_cursor;
-        if (compact_graph) {
-            graph_cursor = chunk.graph.cursor(begin);
-            const auto need = static_cast<std::size_t>(chunk.graph.max_degree());
-            if (nb_wt_buf.size() < need) nb_wt_buf.resize(need);
-            if (nb_id_buf.size() < need) nb_id_buf.resize(need);
-        }
-        for (std::int64_t i = begin; i < end; ++i) {
-            const int g0 = input.genes[static_cast<std::size_t>(i)] - 1;
-            const IdxT* nb_ids = nullptr;
-            double* nb_wt = nullptr;
-            std::int64_t n_nb = 0;
-            if (compact_graph) {
-                nb_wt = nb_wt_buf.data();
-                IdxT* ids = nb_id_buf.data();
-                chunk.graph.for_each_neighbor(i, graph_cursor, [&](IdxT nb, double w) {
-                    double nb_conf;
-                    std::memcpy(&nb_conf, nbr_recs.data() + static_cast<size_t>(nb) * rec_len,
-                                sizeof(double));
-                    ids[n_nb] = nb;
-                    nb_wt[n_nb] = w * nb_conf;
-                    ++n_nb;
-                });
-                chunk.graph.advance(graph_cursor, i);
-                nb_ids = ids;
-            } else {
-                const AdjList<IdxT>& plain = chunk.graph.plain_list();
-                const std::int64_t start = plain.indptr[i];
-                const std::int64_t finish = plain.indptr[i + 1];
-                nb_ids = plain.indices.data() + start;
-                const double* wt = plain.weights.data() + start;
-                n_nb = finish - start;
-                if (nb_wt_buf.size() < static_cast<std::size_t>(n_nb))
-                    nb_wt_buf.resize(static_cast<std::size_t>(n_nb));
-                nb_wt = nb_wt_buf.data();
-                for (std::int64_t j = 0; j < n_nb; ++j) {
-                    double nb_conf;
-                    std::memcpy(&nb_conf,
-                                nbr_recs.data() + static_cast<size_t>(nb_ids[j]) * rec_len,
-                                sizeof(double));
-                    nb_wt[j] = wt[j] * nb_conf;
-                }
-            }
-
-            double col_sum = 0.0;
-            for (int k = 0; k < n_clusters; ++k) {
-                double c_d = 0.0;
-                for (std::int64_t j = 0; j < n_nb; ++j) {
-                    const std::uint16_t level = nbr_recs[
-                        static_cast<size_t>(nb_ids[j]) * rec_len + conf_slots +
-                        static_cast<size_t>(k)];
-                    c_d += nb_wt[j] * level;
-                }
-                const double mrf_prior = std::exp(mrf_weight * (c_d / copy_levels));
-                const double expr_ll = (g0 >= 0) ? exprs(k, g0) : 1.0;
-                p_new[static_cast<size_t>(k)] = expr_ll * mrf_prior;
-                col_sum += p_new[static_cast<size_t>(k)];
-            }
-            if (col_sum > 1e-100) {
-                for (int k = 0; k < n_clusters; ++k)
-                    p_new[static_cast<size_t>(k)] /= col_sum;
-            } else {
-                for (int k = 0; k < n_clusters; ++k)
-                    p_new[static_cast<size_t>(k)] = 1.0 / n_clusters;
-            }
-
-            const double conf = input.confidence[static_cast<std::size_t>(i)];
-            double mol_max = 0.0;
-            for (int k = 0; k < n_clusters; ++k) {
-                const double new_p = p_new[static_cast<size_t>(k)];
-                const double old_p = probs[static_cast<std::size_t>(i) * n_clusters + k];
-                const double d = std::abs(new_p - old_p) * conf;
-                if (d > mol_max) mol_max = d;
-                probs[static_cast<std::size_t>(i) * n_clusters + k] = static_cast<float>(new_p);
-            }
-            if (mol_max > chunk_max) chunk_max = mol_max;
-            if (mol_max > 1e-7 && chunk.core[static_cast<std::size_t>(i)]) ++chunk_n_changed_core;
-            if (mol_max >= tolerance) {
-                ++chunk_n_above;
-                if (chunk.core[static_cast<std::size_t>(i)]) ++chunk_n_above_core;
-            }
-        }
-        const size_t chunk = static_cast<size_t>(begin / mol_chunk);
-        chunk_max_diff[chunk] = chunk_max;
-        chunk_changed_core[chunk] = chunk_n_changed_core;
-        chunk_above_tol[chunk] = chunk_n_above;
-        chunk_above_tol_core[chunk] = chunk_n_above_core;
-    });
-
-    for (std::int64_t c = 0; c < n_chunks; ++c) {
-        stats.max_diff = std::max(stats.max_diff, chunk_max_diff[static_cast<size_t>(c)]);
-        stats.changed += chunk_changed_core[static_cast<size_t>(c)];
-        stats.above_tol += chunk_above_tol[static_cast<size_t>(c)];
-        stats.above_tol_core += chunk_above_tol_core[static_cast<size_t>(c)];
-    }
-    return stats;
-}
-
-/// Initialize n_clusters x n_rows probabilities from the profiles, exactly like
-/// cluster_molecules_on_mrf()'s init_assignment_probs_inner.
-void initialize_mrf_probs(const MrfInput& input, const Eigen::MatrixXd& exprs,
-                          int n_clusters, float* probs) {
-    for (std::int64_t i = 0; i < input.n_rows; ++i) {
-        const int g0 = input.genes[static_cast<std::size_t>(i)] - 1;
-        double col_sum = 0.0;
-        for (int k = 0; k < n_clusters; ++k) {
-            const double p = (g0 >= 0) ? exprs(k, g0) : (1.0 / n_clusters);
-            probs[static_cast<std::size_t>(i) * n_clusters + k] = static_cast<float>(p);
-            col_sum += p;
-        }
-        if (col_sum > 1e-100)
-            for (int k = 0; k < n_clusters; ++k)
-                probs[static_cast<std::size_t>(i) * n_clusters + k] /= col_sum;
-        else
-            for (int k = 0; k < n_clusters; ++k)
-                probs[static_cast<std::size_t>(i) * n_clusters + k] = 1.0 / n_clusters;
-    }
+/// Write the filtered clustering graph of one chunk and read it back: the
+/// cache is what every iteration of the fit reads.
+MrfChunkGraph load_mrf_graph(const std::string& dir, const ChunkPhase1Info& info,
+                             const ChunkQuantiles& quantiles,
+                             bool prefer_second_graph = true) {
+    write_mrf_fit_graph(dir, info, quantiles, prefer_second_graph);
+    return read_mrf_fit_graph(dir, info);
 }
 
 /// Add the core molecules' confidence-weighted probabilities to the profile
 /// sums, in molecule order (the order of the monolith's gene-wise M-step).
+/// Workers own disjoint genes (`gene % threads == worker`), so every
+/// (cluster, gene) sum sees its molecules in the same order at any thread
+/// count and the result is bitwise the monolith's.
 void accumulate_profile_sums(const MrfInput& input, const std::vector<std::uint8_t>* core,
                              const float* probs, int n_clusters, Eigen::MatrixXd* sums) {
-    for (std::int64_t i = 0; i < input.n_rows; ++i) {
-        if (core != nullptr && !(*core)[static_cast<std::size_t>(i)]) continue;
-        const int g0 = input.genes[static_cast<std::size_t>(i)] - 1;
-        if (g0 < 0) continue;
-        const double conf = input.confidence[static_cast<std::size_t>(i)];
-        for (int k = 0; k < n_clusters; ++k)
-            (*sums)(k, g0) += conf * probs[static_cast<std::size_t>(i) * n_clusters + k];
-    }
-}
-
-/// The M-step of cluster_molecules_on_mrf(): pseudocount smoothing during the
-/// iterations, plain row normalisation for the final profiles.
-void mrf_m_step(Eigen::MatrixXd* exprs, const Eigen::MatrixXd& sums, bool pseudocount) {
-    *exprs = sums;
-    for (int k = 0; k < exprs->rows(); ++k) {
-        const double row_sum = exprs->row(k).sum();
-        const double norm = pseudocount ? row_sum + 1.0 : row_sum;
-        if (!pseudocount && !(row_sum > 0)) continue;
-        for (int g = 0; g < exprs->cols(); ++g) {
-            (*exprs)(k, g) = pseudocount ? ((*exprs)(k, g) + 1.0) / norm
-                                         : (*exprs)(k, g) / norm;
+    const int n_threads = std::max(1, thread_pool_size());
+    auto add_rows = [&](int worker) {
+        for (std::int64_t i = 0; i < input.n_rows; ++i) {
+            if (core != nullptr && !(*core)[static_cast<std::size_t>(i)]) continue;
+            const int g0 = input.genes[static_cast<std::size_t>(i)] - 1;
+            if (g0 < 0 || g0 % n_threads != worker) continue;
+            const double conf = input.confidence[static_cast<std::size_t>(i)];
+            for (int k = 0; k < n_clusters; ++k)
+                (*sums)(k, g0) += conf * probs[static_cast<std::size_t>(i) * n_clusters + k];
         }
+    };
+    if (n_threads == 1) {
+        add_rows(0);
+        return;
     }
+    parallel_for_static(0, n_threads, add_rows);
 }
 
-void write_chunk_labels(const std::string& dir, int chunk_id, const MrfInput& input,
+/// Read a probabilities file into `buffer`, which a streamed fit reuses.
+void read_probabilities(const std::string& path, std::size_t count,
+                        std::vector<float>* buffer) {
+    if (buffer->size() < count) buffer->resize(count);
+    std::ifstream in(path, std::ios::binary);
+    if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
+    in.read(reinterpret_cast<char*>(buffer->data()),
+            static_cast<std::streamsize>(count * sizeof(float)));
+    if (!in) throw std::runtime_error("chunk fits: truncated '" + path + "'");
+}
+
+/// Write a probabilities file (one float per row and cluster).
+void write_probabilities(const std::string& path, const float* data, std::size_t count) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
+    out.write(reinterpret_cast<const char*>(data),
+              static_cast<std::streamsize>(count * sizeof(float)));
+    out.flush();
+    if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
+}
+
+/// The fill rule's per-loop line: what stayed in memory, what one iteration
+/// reads, and the budget it filled.
+void log_em_residency(const char* loop, const char* probabilities, const char* chunks_name,
+                      int n_chunks, const ChunkEmLoopResidency& r) {
+    if (!r.planned) return;
+    spdlog::info("{}: {} in memory for {} of {} chunk(s) ({}), {} resident for {} of {} ({}); "
+                 "{} read per iteration; budget {} (limit - 0.5 GiB - one streamed chunk {}).",
+                 loop, probabilities, r.resident_probability_chunks, n_chunks,
+                 format_bytes(static_cast<double>(r.resident_probability_bytes)),
+                 chunks_name, r.resident_chunks, n_chunks,
+                 format_bytes(static_cast<double>(r.resident_bytes - r.resident_probability_bytes)),
+                 format_bytes(static_cast<double>(r.streamed_read_bytes)),
+                 format_bytes(static_cast<double>(r.budget_bytes)),
+                 format_bytes(static_cast<double>(r.streamed_bytes)));
+}
+
+void write_chunk_labels(const std::string& dir, int chunk_id, std::int64_t n_rows,
                         const std::vector<std::int32_t>& store_row, const float* probs,
                         int n_clusters) {
-    std::vector<std::int32_t> labels(static_cast<std::size_t>(input.n_rows));
-    for (std::int64_t i = 0; i < input.n_rows; ++i) {
-        int best_k = 0;
-        float best_p = probs[static_cast<std::size_t>(i) * n_clusters];
-        for (int k = 1; k < n_clusters; ++k) {
-            const float p = probs[static_cast<std::size_t>(i) * n_clusters + k];
-            if (p > best_p) { best_p = p; best_k = k; }
-        }
-        labels[static_cast<std::size_t>(store_row[static_cast<std::size_t>(i)])] = best_k + 1;
-    }
+    std::vector<std::int32_t> labels(static_cast<std::size_t>(n_rows));
+    for (std::int64_t i = 0; i < n_rows; ++i)
+        labels[static_cast<std::size_t>(store_row[static_cast<std::size_t>(i)])] =
+            detail::mrf_label(probs, n_clusters, i);
     const std::string path = chunk_labels_path(dir, chunk_id);
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
@@ -3478,7 +2322,6 @@ void write_chunk_labels(const std::string& dir, int chunk_id, const MrfInput& in
 
 /// Result of one profile fit over a list of chunks (shared piece or one chunk).
 struct ProfileFitResult {
-    std::vector<Eigen::MatrixXd> trajectory;
     int iterations = 0;
     bool probabilities_in_memory = true;
     bool graphs_in_memory = true;
@@ -3505,7 +2348,6 @@ struct ProfileFitResult {
 };
 
 /// The synchronous EM over `chunks`, with the piece's `quantiles`.
-template <class IdxT>
 ProfileFitResult fit_profile_chunks(const std::string& dir,
                                     const std::vector<ChunkPhase1Info>& chunks,
                                     const ChunkQuantiles& quantiles,
@@ -3528,7 +2370,6 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
     for (const auto& info : chunks) {
         total_rows += info.rows;
         n_core += info.core_rows;
-        ensure_mrf_input(dir, info.chunk_id, info.rows);
     }
 
     // Write the filtered clustering graph once. Every later iteration reads
@@ -3536,7 +2377,6 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
     // `.nbr` and `.mgraph` again. The image is what the fit holds, so the
     // residency decision counts the image, not a rebuilt plain CSR.
     std::int64_t graph_file_bytes = 0;
-    bool graph_cache_written = false;
     // Per chunk: the bytes it holds when resident (the core flags, the compact
     // image and the input) and the bytes one iteration reads from its files.
     std::vector<std::int64_t> chunk_resident_bytes;
@@ -3545,7 +2385,7 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
     chunk_stream_bytes.reserve(chunks.size());
     std::int64_t largest_rows = 0;
     for (const auto& info : chunks) {
-        graph_cache_written |= ensure_mrf_fit_graph<IdxT>(dir, info, quantiles, second_graph);
+        write_mrf_fit_graph(dir, info, quantiles, second_graph);
         std::error_code ec;
         const std::int64_t graph_bytes = static_cast<std::int64_t>(fs::file_size(
             chunk_mrf_fit_graph_path(dir, info.chunk_id), ec));
@@ -3571,14 +2411,12 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
 
     // The residency of the two classes across the iterations: the fill rule
     // (budget = limit - 0.5 GiB - W x the largest chunk, filled with the
-    // probabilities chunk by chunk first, then whole chunks' graphs and inputs)
-    // when the fit has a --memory-limit, the historical all-or-nothing fallback
-    // otherwise.
+    // probabilities chunk by chunk first, then whole chunks' graphs and inputs;
+    // the limit is half of the available memory without --memory-limit).
     const ChunkEmLoopResidency residency = em_residency(
         "EM streamed chunk (MRF)", options.memory_limit_bytes, largest_rows,
         chunk_probability_bytes, chunk_resident_bytes, chunk_stream_bytes,
-        options.profile_probabilities_in_memory, options.profile_graphs_in_memory,
-        options.memory_reserve_bytes);
+        options.profile_probabilities_in_memory, options.profile_graphs_in_memory);
     const bool in_memory = residency.probabilities_in_memory;
     const bool graphs_in_memory = residency.resident_chunks == static_cast<int>(chunks.size());
     const bool any_graphs_in_memory = residency.resident_chunks > 0;
@@ -3589,9 +2427,8 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
     result.resident_probability_chunks = residency.resident_probability_chunks;
     result.resident_bytes = residency.resident_bytes;
     if (options.log) {
-        spdlog::info("MRF fit of {} chunk(s): filtered graph{} ({}), probabilities {}.",
+        spdlog::info("MRF fit of {} chunk(s): filtered graph written ({}), probabilities {}.",
                      static_cast<int>(chunks.size()),
-                     graph_cache_written ? " written once" : " reused",
                      format_bytes(static_cast<double>(graph_file_bytes)),
                      in_memory ? "in memory"
                                : (residency.resident_probability_chunks > 0
@@ -3599,32 +2436,21 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
                                             std::to_string(residency.resident_probability_chunks) +
                                             " of " + std::to_string(chunks.size()) + " chunk(s)"
                                       : "in files"));
-        if (residency.planned) {
-            spdlog::info("MRF fit: probabilities in memory for {} of {} chunk(s) ({}), graphs and "
-                         "inputs resident for {} of {} ({}); {} read per iteration; budget {} "
-                         "(limit - 0.5 GiB - one streamed chunk {}).",
-                         residency.resident_probability_chunks, static_cast<int>(chunks.size()),
-                         format_bytes(static_cast<double>(residency.resident_probability_bytes)),
-                         residency.resident_chunks, static_cast<int>(chunks.size()),
-                         format_bytes(static_cast<double>(residency.resident_bytes -
-                             residency.resident_probability_bytes)),
-                         format_bytes(static_cast<double>(residency.streamed_read_bytes)),
-                         format_bytes(static_cast<double>(residency.budget_bytes)),
-                         format_bytes(static_cast<double>(residency.streamed_bytes)));
-        }
+        log_em_residency("MRF fit", "probabilities", "graphs and inputs",
+                         static_cast<int>(chunks.size()), residency);
     }
 
     // The resident chunks' arrays. They are read after the gene-pair start (see
     // below), so the fit's largest fixed block never meets the resident set.
     std::vector<MrfInput> resident_inputs(chunks.size());
-    std::vector<MrfChunkGraph<IdxT>> resident_graphs(chunks.size());
+    std::vector<MrfChunkGraph> resident_graphs(chunks.size());
     auto load_resident = [&]() {
         if (!any_graphs_in_memory) return;
         for (std::size_t c = 0; c < chunks.size(); ++c) {
             if (!residency.chunk_resident[c]) continue;
             const ChunkPhase1Info& info = chunks[c];
             resident_inputs[c] = read_mrf_input(dir, info.chunk_id, info.rows);
-            resident_graphs[c] = read_mrf_fit_graph<IdxT>(dir, info, quantiles, second_graph);
+            resident_graphs[c] = read_mrf_fit_graph(dir, info);
         }
     };
 
@@ -3633,7 +2459,7 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
     // iteration a read lands in the same allocation with no zero-filled
     // vector and no page faults of a fresh mapping.
     MrfInput streamed_input;
-    MrfChunkGraph<IdxT> streamed_graph;
+    MrfChunkGraph streamed_graph;
     std::vector<float> streamed_probs;
     std::vector<std::uint16_t> e_step_records;
     if (!graphs_in_memory) {
@@ -3647,7 +2473,6 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
     // ---------------------------------------------------- the gene-pair start
     Eigen::MatrixXd dense_matrix;
     Eigen::SparseMatrix<double> sparse_matrix;
-    bool first_part = true;
     std::vector<std::int64_t> gene_counts(static_cast<std::size_t>(n_genes), 0);
     // The gene-pair start streams every chunk, resident or not: its builders
     // size their row loops by the input vectors, so it reads exact vectors, and
@@ -3658,11 +2483,11 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
     for (std::size_t c = 0; c < chunks.size(); ++c) {
         const ChunkPhase1Info& info = chunks[c];
         MrfInput temp_input;
-        MrfChunkGraph<IdxT> temp_graph;
+        MrfChunkGraph temp_graph;
         temp_input = read_mrf_input(dir, info.chunk_id, info.rows);
-        temp_graph = read_mrf_fit_graph<IdxT>(dir, info, quantiles, second_graph);
+        temp_graph = read_mrf_fit_graph(dir, info);
         const MrfInput* input = &temp_input;
-        const MrfChunkGraph<IdxT>* chunk = &temp_graph;
+        const MrfChunkGraph* chunk = &temp_graph;
         const std::vector<std::uint8_t>* core = &chunk->core;
         // The gene frequencies of the rows the fit sees: the hash start below
         // must be the monolith's, which counts its molecules' genes.
@@ -3674,17 +2499,16 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
             }
         }
         if (dense) {
-            Eigen::MatrixXd part = detail::dense_gene_pair_weights<IdxT>(
+            Eigen::MatrixXd part = detail::dense_gene_pair_weights<Idx>(
                 input->genes, input->confidence, chunk->graph, core, 0.95, n_genes);
-            if (first_part) dense_matrix = std::move(part);
+            if (dense_matrix.size() == 0) dense_matrix = std::move(part);
             else dense_matrix += part;
         } else {
-            Eigen::SparseMatrix<double> part = detail::sparse_gene_pair_weights<IdxT>(
+            Eigen::SparseMatrix<double> part = detail::sparse_gene_pair_weights<Idx>(
                 input->genes, input->confidence, chunk->graph, core, 0.95, n_genes);
-            if (first_part) sparse_matrix = std::move(part);
+            if (sparse_matrix.size() == 0) sparse_matrix = std::move(part);
             else sparse_matrix += part;
         }
-        first_part = false;
     }
     Eigen::MatrixXd exprs;
     if (dense) {
@@ -3708,32 +2532,25 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
 
     // ------------------------------------------------ initial probabilities
     // The resident chunks' probabilities stay in their own vectors; the others
-    // are written once here and read back by every iteration.
+    // are written once here and read back by every iteration from the same
+    // buffer the iterations stream into.
     std::vector<std::vector<float>> memory_probs(chunks.size());
-    std::vector<float> file_probs;
     for (std::size_t c = 0; c < chunks.size(); ++c) {
         const ChunkPhase1Info& info = chunks[c];
-        MrfInput temp_input;
         const MrfInput* input = nullptr;
         if (residency.chunk_resident[c]) {
             input = &resident_inputs[c];
         } else {
-            temp_input = read_mrf_input(dir, info.chunk_id, info.rows);
-            input = &temp_input;
+            read_mrf_input_into(dir, info.chunk_id, info.rows, &streamed_input);
+            input = &streamed_input;
         }
         std::vector<float>* probs =
-            residency.probabilities_resident[c] ? &memory_probs[c] : &file_probs;
+            residency.probabilities_resident[c] ? &memory_probs[c] : &streamed_probs;
         probs->resize(static_cast<std::size_t>(info.rows) * n_clusters);
-        initialize_mrf_probs(*input, exprs, n_clusters, probs->data());
-        if (!residency.probabilities_resident[c]) {
-            const std::string path = chunk_mrf_probabilities_path(dir, info.chunk_id);
-            std::ofstream out(path, std::ios::binary | std::ios::trunc);
-            if (!out) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
-            out.write(reinterpret_cast<const char*>(probs->data()),
-                      static_cast<std::streamsize>(probs->size() * sizeof(float)));
-            out.flush();
-            if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
-        }
+        detail::mrf_init_probs(input->genes.data(), input->n_rows, exprs, probs->data());
+        if (!residency.probabilities_resident[c])
+            write_probabilities(chunk_mrf_probabilities_path(dir, info.chunk_id),
+                                probs->data(), probs->size());
     }
 
     constexpr int stop_window = 21;
@@ -3741,7 +2558,6 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         ? options.cluster_max_iters
         : static_cast<int>(std::max<std::int64_t>(10000, n_core / 200));
     std::vector<std::int64_t> above_tol_counts;
-    above_tol_counts.reserve(static_cast<std::size_t>(max_iters));
     Eigen::MatrixXd sums = Eigen::MatrixXd::Zero(n_clusters, n_genes);
     bool converged = false;
     const std::int64_t iter_read_bytes = residency.streamed_read_bytes;
@@ -3770,21 +2586,21 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
 
     for (int iter = 0; iter < max_iters; ++iter) {
         const auto iter_t0 = clock_type::now();
-        result.trajectory.push_back(exprs);
+        if (options.recorded_trajectory != nullptr)
+            options.recorded_trajectory->push_back(exprs);
         sums.setZero();
-        MrfEpochStats<IdxT> total;
-        double prefetch_wait = 0.0;
+        detail::MrfStepStats total;
         for (std::size_t c = 0; c < chunks.size(); ++c) {
             const ChunkPhase1Info& info = chunks[c];
-            prefetch_wait += prefetcher.wait();
+            prefetcher.wait();
             const MrfInput* input = nullptr;
-            const MrfChunkGraph<IdxT>* chunk = nullptr;
+            const MrfChunkGraph* chunk = nullptr;
             if (residency.chunk_resident[c]) {
                 input = &resident_inputs[c];
                 chunk = &resident_graphs[c];
             } else {
                 read_mrf_input_into(dir, info.chunk_id, info.rows, &streamed_input);
-                read_mrf_fit_graph_into(dir, info, quantiles, second_graph, &streamed_graph);
+                read_mrf_fit_graph_into(dir, info, &streamed_graph);
                 input = &streamed_input;
                 chunk = &streamed_graph;
             }
@@ -3793,14 +2609,9 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
             if (residency.probabilities_resident[c]) {
                 probs = memory_probs[c].data();
             } else {
-                const std::string path = chunk_mrf_probabilities_path(dir, info.chunk_id);
-                std::ifstream in(path, std::ios::binary);
-                if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
-                in.read(reinterpret_cast<char*>(streamed_probs.data()),
-                        static_cast<std::streamsize>(prob_count * sizeof(float)));
-                if (!in) throw std::runtime_error("chunk fits: truncated '" + path + "'");
+                read_probabilities(chunk_mrf_probabilities_path(dir, info.chunk_id), prob_count,
+                                   &streamed_probs);
                 probs = streamed_probs.data();
-                drop_page_cache(path);
             }
             // Warm the next streamed chunk only now that this one's files are
             // read: issuing it first would put its device reads in front of
@@ -3808,47 +2619,41 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
             // the sums, and whatever is still in flight meets the next chunk's
             // read.
             prefetch_next(c);
-            const MrfEpochStats<IdxT> stats = mrf_e_step<IdxT>(
-                *input, *chunk, exprs, n_clusters, options.cluster_mrf_weight,
-                options.cluster_tolerance, probs, &e_step_records);
+            const detail::MrfStepStats stats = detail::mrf_e_step<Idx>(
+                input->genes.data(), input->confidence.data(), input->n_rows, chunk->graph,
+                exprs, options.cluster_mrf_weight, options.cluster_tolerance,
+                chunk->core.data(), probs, &e_step_records);
             total.max_diff = std::max(total.max_diff, stats.max_diff);
             total.changed += stats.changed;
             total.above_tol += stats.above_tol;
-            total.above_tol_core += stats.above_tol_core;
+            total.above_tol_counted += stats.above_tol_counted;
             const std::vector<std::uint8_t>* core = &chunk->core;
             accumulate_profile_sums(*input, core, probs, n_clusters, &sums);
-            if (!residency.probabilities_resident[c]) {
-                const std::string path = chunk_mrf_probabilities_path(dir, info.chunk_id);
-                std::ofstream out(path, std::ios::binary | std::ios::trunc);
-                if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
-                out.write(reinterpret_cast<const char*>(probs),
-                          static_cast<std::streamsize>(prob_count * sizeof(float)));
-                out.flush();
-                if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
-                drop_page_cache(path);
-            }
+            if (!residency.probabilities_resident[c])
+                write_probabilities(chunk_mrf_probabilities_path(dir, info.chunk_id), probs,
+                                    prob_count);
         }
-        mrf_m_step(&exprs, sums, /*pseudocount=*/true);
+        exprs = sums;
+        detail::mrf_normalise_profiles(&exprs, /*pseudocount=*/true);
         result.iterations = iter + 1;
         result.max_diffs.push_back(total.max_diff);
         result.change_fracs.push_back(static_cast<double>(total.changed) /
                                       static_cast<double>(std::max<std::int64_t>(1, n_core)));
-        const double above_tol_frac = static_cast<double>(total.above_tol_core) /
+        const double above_tol_frac = static_cast<double>(total.above_tol_counted) /
                                       static_cast<double>(std::max<std::int64_t>(1, n_core));
         result.above_tol_fracs.push_back(above_tol_frac);
         above_tol_counts.push_back(total.above_tol);
         if (options.log) {
             const double iter_seconds = seconds_since(iter_t0);
             spdlog::info("Profile iteration {}: max_diff={:.4f}, share_above_tol={:.2e}, "
-                         "change_frac={:.4f}, {:.1f} s, {:.3f} GB read{}, prefetch wait {:.2f} s.",
+                         "change_frac={:.4f}, {:.1f} s, {:.3f} GB read{}.",
                          iter + 1, total.max_diff, above_tol_frac,
                          static_cast<double>(total.changed) / static_cast<double>(n_core),
                          iter_seconds, static_cast<double>(iter_read_bytes) / 1e9,
                          residency.resident_chunks == static_cast<int>(chunks.size()) &&
                                  in_memory
                              ? " (graphs, inputs and probabilities resident)"
-                             : "",
-                         prefetch_wait);
+                             : "");
         }
         if (detail::mrf_quantile_stop_reached(above_tol_counts, n_core, stop_window)) {
             converged = true;
@@ -3866,7 +2671,8 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
                      above_tol_counts.empty() ? 0.0 :
                      static_cast<double>(above_tol_counts.back()) / static_cast<double>(n_core));
     // The final profiles without the pseudocount, exactly as the monolith.
-    mrf_m_step(&exprs, sums, /*pseudocount=*/false);
+    exprs = sums;
+    detail::mrf_normalise_profiles(&exprs, /*pseudocount=*/false);
     result.final_exprs = exprs;
     result.tolerance = options.cluster_tolerance;
     result.stop_window = stop_window;
@@ -3881,30 +2687,21 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
 
     for (std::size_t c = 0; c < chunks.size(); ++c) {
         const ChunkPhase1Info& info = chunks[c];
-        const MrfInput* input = nullptr;
-        if (residency.chunk_resident[c]) {
-            input = &resident_inputs[c];
-        } else {
-            read_mrf_input_into(dir, info.chunk_id, info.rows, &streamed_input);
-            input = &streamed_input;
-        }
-        NbrFile nbr(chunk_nbr_path(dir, info.chunk_id));
         std::vector<std::int32_t> store_row;
-        nbr.read(nbr.header().row_offset, 0, nbr.header().n_rows, &store_row);
-        float* probs = nullptr;
+        {
+            NbrFile nbr(chunk_nbr_path(dir, info.chunk_id));
+            nbr.read(nbr.header().row_offset, 0, nbr.header().n_rows, &store_row);
+        }
+        const float* probs = nullptr;
         if (residency.probabilities_resident[c]) {
             probs = memory_probs[c].data();
         } else {
-            const std::string path = chunk_mrf_probabilities_path(dir, info.chunk_id);
-            const std::size_t prob_count = static_cast<std::size_t>(info.rows) * n_clusters;
-            std::ifstream in(path, std::ios::binary);
-            if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
-            in.read(reinterpret_cast<char*>(streamed_probs.data()),
-                    static_cast<std::streamsize>(prob_count * sizeof(float)));
-            if (!in) throw std::runtime_error("chunk fits: truncated '" + path + "'");
+            read_probabilities(chunk_mrf_probabilities_path(dir, info.chunk_id),
+                               static_cast<std::size_t>(info.rows) * n_clusters,
+                               &streamed_probs);
             probs = streamed_probs.data();
         }
-        write_chunk_labels(dir, info.chunk_id, *input, store_row, probs, n_clusters);
+        write_chunk_labels(dir, info.chunk_id, info.rows, store_row, probs, n_clusters);
         if (!options.keep_probabilities) {
             std::error_code ec;
             // The probabilities are EM scratch; the labels are the piece's
@@ -3918,12 +2715,10 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
 
 
 /// The piece's dense gene-pair matrix, for the single-chunk control.
-template <class IdxT>
 Eigen::MatrixXd chunk_gene_pair_matrix_dense_impl(
     const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
     const ChunkQuantiles& quantiles, int dense_whitening_max_genes) {
     if (chunks.empty()) return {};
-    for (const auto& info : chunks) ensure_mrf_input(dir, info.chunk_id, info.rows);
     int n_genes = 0;
     for (const auto& info : chunks) {
         const MrfInput input = read_mrf_input(dir, info.chunk_id, info.rows);
@@ -3932,41 +2727,35 @@ Eigen::MatrixXd chunk_gene_pair_matrix_dense_impl(
     if (n_genes > dense_whitening_max_genes)
         throw std::invalid_argument("chunk fits: the gene-pair matrix is too large to be dense");
     Eigen::MatrixXd matrix;
-    bool first_part = true;
     for (const auto& info : chunks) {
         MrfInput input = read_mrf_input(dir, info.chunk_id, info.rows);
-        MrfChunkGraph<IdxT> chunk = load_mrf_graph<IdxT>(dir, info, quantiles);
-        Eigen::MatrixXd part = detail::dense_gene_pair_weights<IdxT>(
+        MrfChunkGraph chunk = load_mrf_graph(dir, info, quantiles);
+        Eigen::MatrixXd part = detail::dense_gene_pair_weights<Idx>(
             input.genes, input.confidence, chunk.graph, &chunk.core, 0.95, n_genes);
-        if (first_part) matrix = std::move(part);
+        if (matrix.size() == 0) matrix = std::move(part);
         else matrix += part;
-        first_part = false;
     }
     detail::normalize_gene_pair_weights(&matrix);
     return matrix;
 }
 
-template <class IdxT>
 Eigen::SparseMatrix<double> chunk_gene_pair_matrix_sparse_impl(
     const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
     const ChunkQuantiles& quantiles) {
     if (chunks.empty()) return {};
-    for (const auto& info : chunks) ensure_mrf_input(dir, info.chunk_id, info.rows);
     int n_genes = 0;
     for (const auto& info : chunks) {
         const MrfInput input = read_mrf_input(dir, info.chunk_id, info.rows);
         for (int g : input.genes) n_genes = std::max(n_genes, g);
     }
     Eigen::SparseMatrix<double> matrix;
-    bool first_part = true;
     for (const auto& info : chunks) {
         MrfInput input = read_mrf_input(dir, info.chunk_id, info.rows);
-        MrfChunkGraph<IdxT> chunk = load_mrf_graph<IdxT>(dir, info, quantiles);
-        Eigen::SparseMatrix<double> part = detail::sparse_gene_pair_weights<IdxT>(
+        MrfChunkGraph chunk = load_mrf_graph(dir, info, quantiles);
+        Eigen::SparseMatrix<double> part = detail::sparse_gene_pair_weights<Idx>(
             input.genes, input.confidence, chunk.graph, &chunk.core, 0.95, n_genes);
-        if (first_part) matrix = std::move(part);
+        if (matrix.size() == 0) matrix = std::move(part);
         else matrix += part;
-        first_part = false;
     }
     const std::vector<double> sum_weight = detail::sparse_gene_pair_sum_weight(matrix);
     detail::normalize_gene_pair_weights(&matrix, sum_weight);
@@ -4012,7 +2801,6 @@ std::vector<ChunkFitChunk> shared_chunks(const std::vector<ChunkPhase1Info>& pha
     return out;
 }
 
-template <class IdxT>
 BlockNoiseFitResult fit_shared_blocks(const std::string& dir,
                                       const std::vector<ChunkPhase1Info>& phase1,
                                       const ChunkQuantiles& quantiles, double piece_factor,
@@ -4020,34 +2808,19 @@ BlockNoiseFitResult fit_shared_blocks(const std::string& dir,
                                       const ChunkFitOptions& options,
                                       double prior_confidence, bool has_prior,
                                       std::vector<ChunkFitChunk>* chunks) {
-    // The graph-and-distance caches: written once here, held resident for the
-    // whole fit (the fill rule's resident chunks) or read per chunk per
-    // E-step. The resident caches are the fit's own, so the blocks' images are
-    // adopted and handed back, not copied.
-    std::vector<std::unique_ptr<NoiseFitCache>> resident(phase1.size());
-    for (std::size_t i = 0; i < phase1.size(); ++i) {
-        if (i >= residency.chunk_resident.size() || !residency.chunk_resident[i]) continue;
-        const ChunkPhase1Info& info = phase1[i];
-        const double ratio = piece_factor / info.normalization_factor;
-        resident[i] = std::make_unique<NoiseFitCache>(read_noise_fit_cache(
-            dir, info.chunk_id, info.rows, quantiles.noise_min_edge_length * ratio, has_prior,
-            prior_confidence));
-    }
-
-    std::vector<std::unique_ptr<ChunkNoiseBlock<IdxT>>> storage;
-    std::vector<NoiseFitBlock<IdxT>*> blocks;
+    // The graph-and-distance caches: held resident for the whole fit (the fill
+    // rule's resident chunks) or read per chunk per E-step.
+    std::vector<std::unique_ptr<ChunkNoiseBlock>> storage;
+    std::vector<NoiseFitBlock<Idx>*> blocks;
     storage.reserve(phase1.size());
     blocks.reserve(phase1.size());
     for (std::size_t i = 0; i < phase1.size(); ++i) {
         const ChunkPhase1Info& info = phase1[i];
         const double ratio = piece_factor / info.normalization_factor;
-        std::string probs_path;
-        if (!residency.probabilities_resident[i])
-            probs_path = chunk_probabilities_path(dir, info.chunk_id);
-        storage.push_back(std::make_unique<ChunkNoiseBlock<IdxT>>(
+        storage.push_back(std::make_unique<ChunkNoiseBlock>(
             dir, info.chunk_id, info.rows, quantiles.noise_min_edge_length * ratio,
-            has_prior, prior_confidence, std::move(probs_path),
-            resident[i].get()));
+            has_prior, prior_confidence,
+            i < residency.chunk_resident.size() && residency.chunk_resident[i]));
         blocks.push_back(storage.back().get());
     }
 
@@ -4058,14 +2831,9 @@ BlockNoiseFitResult fit_shared_blocks(const std::string& dir,
     fit_options.log = options.log;
     fit_options.q10 = quantiles.q10;
     fit_options.q90 = quantiles.q90;
-    BlockNoiseFitResult result = fit_noise_probabilities_blocks<IdxT>(blocks, fit_options);
+    BlockNoiseFitResult result = fit_noise_probabilities_blocks<Idx>(blocks, fit_options);
     for (auto& chunk : *chunks) chunk.iterations = result.n_iters;
     return result;
-}
-
-/// `global-params-<component>.json`.
-void write_piece_params(const std::string& path, const GlobalParams& params) {
-    write_global_params(path, params);
 }
 
 GlobalParams piece_global_params(const PieceInputs& inputs, const ChunkFitOptions& options,
@@ -4224,7 +2992,7 @@ std::int64_t exact_far_distances(const std::string& dir, const std::vector<Chunk
         }
         data = MoleculeData();
         const KnnResult<NarrowMoleculeIndex> knn =
-            knn_parallel<NarrowMoleculeIndex>(tree, queries, k, /*sorted=*/true);
+            knn_parallel<NarrowMoleculeIndex>(tree, queries, k);
         for (std::size_t u = 0; u < far.size(); ++u) {
             const double* d = knn.dist_row(static_cast<std::int64_t>(u));
             std::vector<double> merged;
@@ -4509,22 +3277,6 @@ std::string chunk_nbr_path(const std::string& dir, int chunk_id) {
     return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".nbr")).string();
 }
 
-std::int64_t set_collect_cap_for_tests(std::int64_t cap) {
-    const std::int64_t previous = g_collect_cap;
-    g_collect_cap = cap > 0 ? cap : kCollectCap;
-    return previous;
-}
-
-bool mrf_fit_graph_matches_reference(const std::string& dir, const ChunkPhase1Info& info,
-                                     const ChunkQuantiles& quantiles, bool second_graph,
-                                     std::string* detail) {
-    if (use_wide_molecule_ids(info.rows))
-        return mrf_fit_graph_matches_reference_impl<WideMoleculeIndex>(
-            dir, info, quantiles, second_graph, detail);
-    return mrf_fit_graph_matches_reference_impl<NarrowMoleculeIndex>(
-        dir, info, quantiles, second_graph, detail);
-}
-
 /// Test-only: build one chunk's compact image from an edge list (src < dst,
 /// sorted by (src, dst)), write it as the cache stores it, read it back and
 /// compare the two images bit for bit. The synthetic case is the one the
@@ -4544,15 +3296,9 @@ bool graph_image_round_trip_for_tests(std::int64_t n_rows,
     if (src.size() != dst.size() || src.size() != weights.size())
         return fail("the edge list's arrays have different sizes");
     const auto n_edges = static_cast<std::int64_t>(src.size());
-    auto weight_of = [&weights](std::int64_t e) {
-        return weights[static_cast<std::size_t>(e)];
-    };
-    HalfList half;
-    GraphImageArrays written;
-    GraphImageBuffers scratch;
+    GraphImage image;
     try {
-        half = encode_half_list(n_rows, src.data(), dst.data(), weight_of, n_edges);
-        expand_half_list(half, /*weight_index_slots=*/false, &written, &scratch);
+        image = build_graph_image(n_rows, src.data(), dst.data(), weights.data(), n_edges);
     } catch (const std::exception& e) {
         return fail(std::string("the writer threw: ") + e.what());
     }
@@ -4569,28 +3315,34 @@ bool graph_image_round_trip_for_tests(std::int64_t n_rows,
         if (!out) return fail("cannot create the scratch file");
         std::vector<std::uint8_t> core(static_cast<std::size_t>(n_rows), 1);
         for (std::int64_t i = 0; i < n_rows; i += 3) core[static_cast<std::size_t>(i)] = 0;
-        write_graph_image(out, 0, core, written, half, &h);
+        write_graph_image(out, 0, n_rows, core, image, &h);
         out.close();
         if (!out) return fail("cannot write the scratch file");
     }
-    GraphImageArrays read;
+    GraphArrays read;
     std::vector<std::uint8_t> core;
     {
         std::ifstream in(tmp, std::ios::binary);
         if (!in) return fail("cannot open the scratch file");
-        read_graph_image(in, tmp, h, &core, &read);
+        std::vector<std::uint8_t> bytes;
+        std::vector<double> table;
+        read_graph_image(in, tmp, h, &core, &read, &bytes, &table);
         in.close();
     }
     std::error_code ec;
     fs::remove(tmp, ec);
+    const GraphArrays& written = image.arrays;
     if (read.n != written.n || read.nnz != written.nnz ||
         read.max_degree != written.max_degree ||
         read.wide_counts != written.wide_counts)
         return fail("the image headers differ");
     if (read.records != written.records) return fail("the records differ");
     if (read.words != written.words) return fail("the words differ");
-    if (read.weights.size() != written.weights.size()) return fail("the weight counts differ");
-    for (std::size_t k = 0; k < written.weights.size(); ++k) {
+    // The builder keeps one spare slot after the last one.
+    if (static_cast<std::int64_t>(read.weights.size()) != image.n_slots + 1 ||
+        written.weights.size() < read.weights.size())
+        return fail("the weight counts differ");
+    for (std::size_t k = 0; k < read.weights.size(); ++k) {
         if (std::memcmp(&read.weights[k], &written.weights[k], sizeof(double)) != 0)
             return fail("weight " + std::to_string(k) + " differs");
     }
@@ -4631,10 +3383,6 @@ std::string chunk_confidence_path(const std::string& dir, int chunk_id) {
 
 std::string chunk_noise_cache_path(const std::string& dir, int chunk_id) {
     return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".nzg")).string();
-}
-
-std::string chunk_probabilities_path(const std::string& dir, int chunk_id) {
-    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".probs")).string();
 }
 
 std::string chunk_mrf_input_path(const std::string& dir, int chunk_id) {
@@ -4699,13 +3447,7 @@ ChunkEdgeFile load_chunk_edge_file(const std::string& dir, int chunk_id) {
     out.n_rows = h.n_rows;
     out.n_core = h.n_core;
     nbr.read(h.core_offset, 0, h.n_rows, &out.core);
-    UnfilteredEdges edges = read_unfiltered_edges(dir, chunk_id);
-    out.n_edges = edges.n_edges;
-    out.normalization_factor = edges.normalization_factor;
-    out.second_graph = edges.second_graph;
-    out.src = std::move(edges.src);
-    out.dst = std::move(edges.dst);
-    out.lengths = std::move(edges.lengths);
+    read_unfiltered_edges(dir, chunk_id, &out);
     return out;
 }
 
@@ -4713,24 +3455,14 @@ Eigen::MatrixXd chunk_gene_pair_matrix_dense(
     const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
     const ChunkQuantiles& quantiles, int dense_whitening_max_genes) {
     if (chunks.empty()) return {};
-    if (use_wide_molecule_ids(chunks.front().rows)) {
-        return chunk_gene_pair_matrix_dense_impl<WideMoleculeIndex>(
-            dir, chunks, quantiles, dense_whitening_max_genes);
-    }
-    return chunk_gene_pair_matrix_dense_impl<NarrowMoleculeIndex>(
-        dir, chunks, quantiles, dense_whitening_max_genes);
+    return chunk_gene_pair_matrix_dense_impl(dir, chunks, quantiles, dense_whitening_max_genes);
 }
 
 Eigen::SparseMatrix<double> chunk_gene_pair_matrix_sparse(
     const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
     const ChunkQuantiles& quantiles) {
     if (chunks.empty()) return {};
-    if (use_wide_molecule_ids(chunks.front().rows)) {
-        return chunk_gene_pair_matrix_sparse_impl<WideMoleculeIndex>(
-            dir, chunks, quantiles);
-    }
-    return chunk_gene_pair_matrix_sparse_impl<NarrowMoleculeIndex>(
-        dir, chunks, quantiles);
+    return chunk_gene_pair_matrix_sparse_impl(dir, chunks, quantiles);
 }
 
 int piece_n_cells_init(std::int64_t n_molecules,
@@ -4773,11 +3505,7 @@ std::vector<ChunkPhase1Info> write_chunk_phase1(const std::string& dir,
             throw std::runtime_error("chunk fits: the store has no chunk " + std::to_string(chunk_id));
         }
         const MemoryStage stage("phase 1", piece, chunk_id, rows);
-        if (use_wide_molecule_ids(rows)) {
-            out.push_back(phase1_one<WideMoleculeIndex>(dir, store, chunk_id, nn_id));
-        } else {
-            out.push_back(phase1_one<NarrowMoleculeIndex>(dir, store, chunk_id, nn_id));
-        }
+        out.push_back(phase1_one(dir, store, chunk_id, nn_id));
     }
     return out;
 }
@@ -4802,169 +3530,29 @@ double piece_normalization_factor(const std::vector<ChunkPhase1Info>& chunks) {
     return mx > 0.0 ? mx * 1.1 : 1.0;
 }
 
-ChunkQuantiles compute_chunk_quantiles_refined(const std::string& dir,
-                                               const std::vector<ChunkPhase1Info>& chunks,
-                                               double piece_factor) {
-    const auto t0 = clock_type::now();
-    ChunkQuantiles out;
-    out.normalization_factor = piece_factor;
-    int passes = 0;
-
-    ValueStream distances;
-    distances.dir = &dir;
-    distances.chunks = &chunks;
-    distances.piece_factor = piece_factor;
-    distances.kind = ValueKind::Distances;
-    const ValueStream lengths = distances.with_kind(ValueKind::LogLengths);
-
-    // One pass over the distance and the edge sections: the two coarse
-    // histograms.
-    std::vector<std::uint64_t> distance_counts(kHistogramBins, 0);
-    std::vector<std::uint64_t> length_counts(kHistogramBins, 0);
-    std::int64_t n_distances = 0, n_edges = 0;
-    walk_chunk_values(dir, chunks, piece_factor,
-        [&](double logv, double) {
-            ++distance_counts[static_cast<std::size_t>(histogram_bin(logv))];
-            ++n_distances;
-        },
-        [&](double logv, double) {
-            ++length_counts[static_cast<std::size_t>(histogram_bin(logv))];
-            ++n_edges;
-        });
-    ++passes;
-    out.n_distances = n_distances;
-    out.n_edges = n_edges;
-    if (n_distances == 0) throw std::runtime_error("chunk fits: the piece has no molecule");
-    if (n_edges == 0) throw std::runtime_error("chunk fits: the piece has no graph edge");
-
-    // The start quantiles of the noise fit and the edge quantiles of the
-    // noise graph and of the segmentation graph.
-    std::vector<RankRequest> distance_requests;
-    std::vector<RankRequest> length_requests;
-    const QuantileRequest q10 =
-        make_quantile(distance_counts, n_distances, 0.1, false, &distance_requests);
-    const QuantileRequest q90 =
-        make_quantile(distance_counts, n_distances, 0.9, false, &distance_requests);
-    const QuantileRequest q30 =
-        make_quantile(length_counts, n_edges, 0.3, false, &length_requests);
-    const QuantileRequest log_median =
-        make_quantile(length_counts, n_edges, 0.5, true, &length_requests);
-    resolve_pair(dir, chunks, piece_factor, &distance_requests,
-                 &length_requests, &passes);
-    out.q10 = interpolate_quantile(distance_requests, q10);
-    out.q90 = interpolate_quantile(distance_requests, q90);
-    out.noise_min_edge_length = interpolate_quantile(length_requests, q30);
-    const double median_log = interpolate_quantile(length_requests, log_median);
-
-    // The long-edge threshold: median + 2 MAD of the log lengths, the rule of
-    // filter_long_edges() (MAD normalised by 1.4826).
-    ValueStream deviations = lengths.with_kind(ValueKind::LogDeviations);
-    deviations.origin = median_log;
-    std::int64_t n_deviations = 0;
-    const std::vector<std::uint64_t> deviation_counts =
-        stream_histogram(deviations, &n_deviations, &passes);
-    std::vector<RankRequest> deviation_requests;
-    const QuantileRequest mad =
-        make_quantile(deviation_counts, n_deviations, 0.5, false, &deviation_requests);
-    resolve_stream(deviations, &deviation_requests, &passes);
-    double mad_value = interpolate_quantile(deviation_requests, mad);
-    mad_value *= 1.4826;
-    out.long_edge_threshold_log = median_log + 2.0 * mad_value;
-
-    // The 30 % quantile of the kept lengths (the segmentation graph's
-    // min_edge_length).
-    ValueStream kept = lengths.with_kind(ValueKind::KeptLengths);
-    kept.origin = out.long_edge_threshold_log;
-    std::int64_t n_kept = 0;
-    const std::vector<std::uint64_t> kept_counts = stream_histogram(kept, &n_kept, &passes);
-    out.n_kept_edges = n_kept;
-    if (n_kept > 0) {
-        std::vector<RankRequest> kept_requests;
-        const QuantileRequest kept_q =
-            make_quantile(kept_counts, n_kept, 0.3, false, &kept_requests);
-        resolve_stream(kept, &kept_requests, &passes);
-        out.min_edge_length = interpolate_quantile(kept_requests, kept_q);
-    } else {
-        out.min_edge_length = out.noise_min_edge_length;
-    }
-
-    out.passes = passes;
-    out.seconds = seconds_since(t0);
-    return out;
-}
-
-// ============================================================================
-// The fast exact quantiles: fine histograms plus one collect pass per stream
-// ============================================================================
-//
-// The refinement path above reads the phase-1 files once per histogram and once
-// per narrowing round (six passes at best, twelve on the whole-kidney piece).
-// This path needs two:
-//  1. a fine histogram of the distances and of the log edge lengths, and the
-//     planning of every bin the answers need: the plain ranks' bins (q10, q90,
-//     the 30 % edge length and the median), the window of the MAD's order
-//     statistic, the long-edge threshold's bin (the kept count) and the kept
-//     30 % rank's bins. All of them follow from the counts alone: the derived
-//     ones use the median's bin interval and the certified bracket of its MAD;
-//  2. one collect pass over both sections that gathers the exact values of
-//     those bins (and, for a bin above the collect cap, its sub-histogram).
-//     If a rank was above the cap, a third pass collects the values of its
-//     sub-bin (and a fourth would only be needed for a value set concentrated
-//     into a single sub-bin: more than 4 M values agreeing to ~10 significant
-//     digits). The bound is four passes up to 2^31 values.
-// Every value is the same order statistic and interpolation as the refinement
-// path's; `count_lt`/`order_stat` read a cell's exact values next to the fine
-// histogram's exact counts, so a rank inside a collected cell is exact to the
-// last bit. When the fast path cannot certify a value (a bracket does not
-// exist, a bin cannot be refined within the budget, or a MAD-window bin is
-// above the cap) the function returns false and the caller runs the
-// refinement path (degenerate value sets: all lengths equal, ...).
-
 namespace {
-/// The number of sub-bins of one refinement level (2^20 over the parent's log
-/// range). A bin with up to 2^31 values refines to at most 2^31 / 2^20 values
-/// per sub-bin unless the values agree to about ten significant digits.
-constexpr std::int64_t kSubBins = 1 << 20;
-/// The most bins one fast path refines (4 B per sub-bin, so 96 MiB at most):
-/// a stream that needs more is pathological and hands over to the narrowing
-/// path.
-constexpr std::int64_t kRefineBinBudget = 24;
 
-/// One stream's exact counts: a fine histogram, the exact values of the cells
-/// a collect pass has read, and up to two levels of refinement inside a bin
-/// that holds more values than the collect cap.
-///
-/// A rank whose bin is above the cap is not a reason to hand the whole stream
-/// to the narrowing path: the same pass counts a sub-histogram of the bin
-/// (2^20 sub-bins over the bin's log range), the rank narrows to its sub-bin,
-/// and the next pass collects that sub-bin. A sub-bin still above the cap
-/// (more than 4 M values agreeing to ~10 significant digits) is refined once
-/// more, so up to 2^40 cells are distinguishable. Every level uses the same
-/// index function that counted it (`histogram_bin` at the top, `sub_bin` on
-/// the recorded parent range below), so a value counted into a cell is
-/// collected in it (the guarantee of `impl-quantile-fix.md`).
+/// One stream's exact counts: the fine histogram and the exact values of the
+/// bins a collect pass has read. A bin's membership is decided by the same
+/// `histogram_bin` that counted it, so a value counted into a bin is collected
+/// in it (the guarantee of `impl-quantile-fix.md`).
 class StreamBins {
 public:
-    void set_counts(std::vector<std::uint64_t> counts) {
-        counts_ = std::move(counts);
-        prefix_.assign(counts_.size() + 1, 0);
-        for (std::size_t b = 0; b < counts_.size(); ++b) {
-            prefix_[b + 1] = prefix_[b] + static_cast<std::int64_t>(counts_[b]);
-        }
+    void set_counts(const std::vector<std::uint64_t>& counts) {
+        prefix_.assign(counts.size() + 1, 0);
+        for (std::size_t b = 0; b < counts.size(); ++b)
+            prefix_[b + 1] = prefix_[b] + static_cast<std::int64_t>(counts[b]);
         total_ = prefix_.back();
-        flags_.assign(counts_.size(), 0);
+        flags_.assign(counts.size(), 0);
     }
 
     std::int64_t total() const { return total_; }
-    std::uint64_t count_in(std::int64_t bin) const {
-        return counts_[static_cast<std::size_t>(bin)];
+    std::int64_t count_in(std::int64_t bin) const {
+        return prefix_[static_cast<std::size_t>(bin) + 1] - prefix_[static_cast<std::size_t>(bin)];
     }
     /// The number of values below the whole bin.
-    std::int64_t below(std::int64_t bin) const {
-        return prefix_[static_cast<std::size_t>(bin)];
-    }
-    bool refined(std::int64_t bin) const { return sub_counts_.count(bin) != 0; }
-    bool pending() const { return pending_ != 0; }
+    std::int64_t below(std::int64_t bin) const { return prefix_[static_cast<std::size_t>(bin)]; }
+    bool pending() const { return !requested_.empty(); }
     bool failed() const { return fail_; }
     void fail() { fail_ = true; }
 
@@ -4986,305 +3574,137 @@ public:
         return true;
     }
 
-    /// The cell of the stream that holds the 0-based rank `k`.
-    struct RankCell {
-        std::int64_t bin = 0;
-        std::int64_t sub = -1;
-        std::int64_t subsub = -1;
-        std::int64_t at = 0;  ///< the rank's 0-based offset inside the cell
-    };
-
-    bool rank_cell(std::int64_t k, RankCell* cell) const {
-        std::int64_t bin = 0;
-        if (!bin_of_rank(k, &bin)) return false;
-        std::int64_t rel = k - below(bin);
-        cell->bin = bin;
-        cell->sub = -1;
-        cell->subsub = -1;
-        cell->at = rel;
-        // A bin collected whole (deduplicated above the cap) answers its ranks
-        // whatever refinement it also has.
-        if (cell_index_.count(key0(bin)) != 0) return true;
-        const auto subs = sub_counts_.find(bin);
-        if (subs == sub_counts_.end()) return true;
-        const std::int64_t sub = sub_of_rank(subs->second, rel);
-        rel -= counts_below(subs->second, sub);
-        cell->sub = sub;
-        cell->at = rel;
-        const auto subs2 = subsub_counts_.find(level_key(bin, sub));
-        if (subs2 == subsub_counts_.end()) return true;
-        const std::int64_t subsub = sub_of_rank(subs2->second, rel);
-        rel -= counts_below(subs2->second, subsub);
-        cell->subsub = subsub;
-        cell->at = rel;
-        return true;
+    /// Collect the bin's values in the next pass (as distinct values with
+    /// counts above the cap). A no-op for an empty or collected bin.
+    void request_bin(std::int64_t bin) {
+        if (bin < 0 || bin >= kHistogramBins) return;
+        if (count_in(bin) == 0 || flags_[static_cast<std::size_t>(bin)] != 0 ||
+            cells_.count(bin) != 0)
+            return;
+        flags_[static_cast<std::size_t>(bin)] = count_in(bin) > kCollectCap ? kDistinct : kCollect;
+        requested_.push_back(bin);
     }
 
-    /// True when the rank's cell has been collected.
-    bool exact(std::int64_t k) const {
-        RankCell cell;
-        return rank_cell(k, &cell) && collected(cell);
-    }
-
-    /// The exact value of the rank, or false when its cell is not collected.
-    bool order_stat(std::int64_t k, double* logv, double* raw) const {
-        RankCell cell;
-        if (!rank_cell(k, &cell)) return false;
-        const auto it = cell_index_.find(cell_key(cell));
-        if (it == cell_index_.end()) return false;
-        const auto& values = cells_[it->second];
-        std::size_t at = static_cast<std::size_t>(cell.at);
-        if (const auto* cum = cell_weights(cell)) {
-            // A deduplicated cell: the distinct value whose run holds the rank.
-            if (cell.at < 0 || cell.at >= static_cast<std::int64_t>(cum->back())) return false;
-            at = static_cast<std::size_t>(
-                std::upper_bound(cum->begin(), cum->end(),
-                                 static_cast<std::uint64_t>(cell.at)) - cum->begin());
-        } else if (cell.at < 0 || cell.at >= static_cast<std::int64_t>(values.size())) {
-            return false;
-        }
-        *logv = values[at].first;
-        *raw = values[at].second;
-        return true;
-    }
-
-    /// Schedule the pass that makes the rank's exact value available: collect
-    /// its cell, refining the bin (or the sub-bin) when its count is above the
-    /// cap. Idempotent; a stream that cannot certify the rank sets failed().
     void request_rank(std::int64_t k) {
-        RankCell cell;
-        if (!rank_cell(k, &cell)) {
+        std::int64_t bin = 0;
+        if (!bin_of_rank(k, &bin)) {
             fail_ = true;
             return;
         }
-        if (collected(cell)) return;
-        if (cell.subsub >= 0) {
-            // The deepest level: a cell above the cap holds values that agree to
-            // ~15 digits, mostly the same value repeated (coordinates on a coarse
-            // grid): collect it as distinct values with counts.
-            request_cell(cell, subsub_count(cell.bin, cell.sub, cell.subsub) > collect_cap());
-            return;
-        }
-        if (cell.sub >= 0) {
-            if (sub_count(cell.bin, cell.sub) > collect_cap()) {
-                request_subhist2(cell.bin, cell.sub);
-                return;
-            }
-            request_cell(cell);
-            return;
-        }
-        if (count_in(cell.bin) > collect_cap() && weighted_keys_.count(key0(cell.bin)) == 0) {
-            request_subhist(cell.bin);
-            return;
-        }
-        request_cell(cell);
-    }
-
-    /// Collect the whole bin (or, above the cap, its sub-histogram).
-    void request_bin_for_later(std::int64_t bin) {
-        if (bin < 0 || bin >= kHistogramBins) return;
-        if (counts_[static_cast<std::size_t>(bin)] == 0) return;
-        if (count_in(bin) > collect_cap() && weighted_keys_.count(key0(bin)) == 0) {
-            request_subhist(bin);
-            return;
-        }
-        RankCell cell;
-        cell.bin = bin;
-        request_cell(cell);
+        request_bin(bin);
     }
 
     /// Collect every bin overlapping [lo, hi] (a bin of margin at each end).
-    /// `refine` lets a bin above the cap be refined (a rank's use); the count
-    /// uses cannot read a refined bin and fail instead.
-    void request_range(double lo, double hi, bool refine) {
+    void request_range(double lo, double hi) {
         if (!(lo < hi)) return;
         if (hi <= kLogLo || lo >= kLogHi) return;
         const std::int64_t first = histogram_bin(std::max(lo, kLogLo));
         const std::int64_t last = histogram_bin(std::min(hi, nextafter(kLogHi, kLogLo)));
         for (std::int64_t bin = std::max<std::int64_t>(0, first - 1);
-             bin <= std::min<std::int64_t>(kHistogramBins - 1, last + 1); ++bin) {
-            if (refine) {
-                request_bin_for_later(bin);
-            } else {
-                RankCell cell;
-                cell.bin = bin;
-                request_cell(cell, count_in(bin) > collect_cap());
-            }
-        }
+             bin <= std::min<std::int64_t>(kHistogramBins - 1, last + 1); ++bin)
+            request_bin(bin);
     }
 
     /// Ask for the values within [low, high] of an origin known to lie in
-    /// [origin_lo, origin_hi] (the MAD candidates and their counting bins).
+    /// [origin_lo, origin_hi] (the MAD candidates and their counting bins):
+    /// an origin's negative side spans [origin - high, origin - low], so the
+    /// union over the origins is [origin_lo - high, origin_hi - low] (and the
+    /// positive side [origin_lo + low, origin_hi + high]).
     void request_magnitude_window(double origin_lo, double origin_hi, double low,
                                   double high) {
-        // The values within [low, high] of any origin in [origin_lo,
-        // origin_hi]: an origin's negative side spans [origin - high,
-        // origin - low], so the union over the origins is
-        // [origin_lo - high, origin_hi - low] (and the positive side
-        // [origin_lo + low, origin_hi + high]).
-        request_range(origin_lo - high, origin_hi - low, /*refine=*/false);
-        request_range(origin_lo + low, origin_hi + high, /*refine=*/false);
+        request_range(origin_lo - high, origin_hi - low);
+        request_range(origin_lo + low, origin_hi + high);
     }
 
-    /// Collect the value's cell in the next pass (for a count that needs it).
+    /// Collect the value's bin in the next pass (for a count that needs it).
     void request_at(double logv) {
         if (logv <= kLogLo || logv >= kLogHi) return;
-        const std::int64_t bin = histogram_bin(logv);
-        if (counts_[static_cast<std::size_t>(bin)] == 0) return;
-        if (!refined(bin)) {
-            request_bin_for_later(bin);
-            return;
-        }
-        const std::int64_t sub = sub_of_value(bin, logv);
-        if (sub_count(bin, sub) > collect_cap()) {
-            if (!has_subsub(bin, sub)) {
-                request_subhist2(bin, sub);
-            } else {
-                RankCell deep;
-                deep.bin = bin;
-                deep.sub = sub;
-                deep.subsub = subsub_index(bin_log_lo(bin), bin_log_hi(bin), logv, sub);
-                request_cell(deep, subsub_count(bin, sub, deep.subsub) > collect_cap());
-            }
-            return;
-        }
-        RankCell cell;
-        cell.bin = bin;
-        cell.sub = sub;
-        request_cell(cell);
+        request_bin(histogram_bin(logv));
     }
 
-    /// The collect sink of a pass: keep a value in the cell it belongs to, or
-    /// count it into the sub-histogram.
+    /// The exact value of the rank, or false when its bin is not collected.
+    bool order_stat(std::int64_t k, double* logv, double* raw) const {
+        std::int64_t bin = 0;
+        if (!bin_of_rank(k, &bin)) return false;
+        const auto it = cells_.find(bin);
+        if (it == cells_.end()) return false;
+        const Cell& cell = it->second;
+        const std::int64_t at = k - below(bin);
+        std::size_t index = static_cast<std::size_t>(at);
+        if (!cell.cum.empty()) {
+            // A distinct-value cell: the value whose run holds the rank.
+            index = static_cast<std::size_t>(
+                std::upper_bound(cell.cum.begin(), cell.cum.end(),
+                                 static_cast<std::uint64_t>(at)) - cell.cum.begin());
+        }
+        if (at < 0 || index >= cell.values.size()) return false;
+        *logv = cell.values[index].first;
+        *raw = cell.values[index].second;
+        return true;
+    }
+
+    /// The collect sink of a pass: keep a value of a requested bin.
     void offer(double logv, double raw) {
         const std::int64_t bin = histogram_bin(logv);
         const std::uint8_t f = flags_[static_cast<std::size_t>(bin)];
         if (f == 0) return;
-        if (f & kFlagCollect) {
-            add_collected(key0(bin), logv, raw);
-            // A bin asked for whole and for its sub-histogram in one pass counts too.
-            if (!(f & kFlagSub)) return;
-        }
-        const double lo = bin_log_lo(bin);
-        const double hi = bin_log_hi(bin);
-        const std::int64_t sub = sub_bin(logv, lo, hi);
-        if (f & kFlagSub) ++sub_counts_.at(bin)[static_cast<std::size_t>(sub)];
-        if (!(f & kFlagSubWork)) return;
-        const std::int64_t k1 = level_key(bin, sub);
-        const auto c1 = cell_flags1_.find(k1);
-        const std::uint8_t sub_flags = c1 == cell_flags1_.end() ? 0 : c1->second;
-        if (sub_flags & kFlagCollect) {
-            add_collected(k1, logv, raw);
+        Cell& cell = pass_[bin];
+        if (f == kCollect) {
+            cell.values.emplace_back(logv, raw);
             return;
         }
-        // A level-2 cell can be collected in a pass where the level-1 cell has
-        // its counts already and nothing asks for them again.
-        const std::int64_t ss = subsub_index(lo, hi, logv, sub);
-        if (sub_flags & kFlagSub) {
-            ++subsub_counts_.at(k1)[static_cast<std::size_t>(ss)];
+        std::uint64_t bits = 0;
+        std::memcpy(&bits, &raw, sizeof(bits));
+        const auto inserted = cell.repeats.try_emplace(bits, 0);
+        ++inserted.first->second;
+        if (!inserted.second) return;
+        if (static_cast<std::int64_t>(cell.values.size()) >= kCollectCap) {
+            fail_ = true;
+            return;
         }
-        const std::int64_t k2 = level2_key(bin, sub, ss);
-        const auto c2 = cell_flags2_.find(k2);
-        if (c2 != cell_flags2_.end()) add_collected(k2, logv, raw);
+        cell.values.emplace_back(logv, raw);
     }
 
-    /// Sort what the pass collected and check it against the counts: the
+    /// Sort what the pass collected and check it against the counts (the
     /// counting index and the collect sink select the same values by
-    /// construction (the same `histogram_bin`/`sub_bin` calls).
+    /// construction). False when a bin's values do not match its count.
     bool finish_pass() {
-        for (auto& values : cells_) std::sort(values.begin(), values.end());
-        for (const std::int64_t key : weighted_keys_) {
-            // The run lengths of the distinct values the pass counted, in order.
-            const auto it = cell_index_.find(key);
-            if (it == cell_index_.end()) continue;
-            const auto& counted = weighted_pass_[key];
-            auto& cum = cell_cum_[key];
-            cum.clear();
-            std::uint64_t total = 0;
-            for (const auto& value : cells_[it->second]) {
-                std::uint64_t bits = 0;
-                std::memcpy(&bits, &value.second, sizeof(bits));
-                const auto c = counted.find(bits);
-                total += c == counted.end() ? 0 : c->second;
-                cum.push_back(total);
-            }
-            if (cum.empty()) cell_cum_.erase(key);
-        }
-        weighted_keys_.clear();
-        weighted_pass_.clear();
         bool complete = !fail_;
-        for (const auto& entry : cell_index_) {
-            const std::int64_t key = entry.first;
-            const auto weights = cell_cum_.find(key);
-            const std::int64_t size = weights != cell_cum_.end()
-                ? static_cast<std::int64_t>(weights->second.back())
-                : static_cast<std::int64_t>(cells_[entry.second].size());
-            if (key < kLevel1Base) {
-                if (size != static_cast<std::int64_t>(counts_[static_cast<std::size_t>(key)]))
-                    complete = false;
-            } else if (key < kLevel2Base) {
-                const std::int64_t bin = (key - kLevel1Base) >> 20;
-                const std::int64_t sub = (key - kLevel1Base) & (kSubBins - 1);
-                if (size != static_cast<std::int64_t>(sub_count(bin, sub))) complete = false;
-            } else {
-                const std::int64_t bin = (key - kLevel2Base) >> 40;
-                const std::int64_t sub = ((key - kLevel2Base) >> 20) & (kSubBins - 1);
-                const std::int64_t subsub = (key - kLevel2Base) & (kSubBins - 1);
-                if (size != static_cast<std::int64_t>(subsub_count(bin, sub, subsub)))
-                    complete = false;
+        for (const std::int64_t bin : requested_) {
+            auto it = pass_.find(bin);
+            if (it == pass_.end()) {
+                complete = false;
+                continue;
             }
+            Cell& cell = it->second;
+            // (log value, raw value): the order of the raw values (log10 is
+            // monotone), ties in the log broken by the value itself.
+            std::sort(cell.values.begin(), cell.values.end());
+            std::int64_t size = static_cast<std::int64_t>(cell.values.size());
+            if (flags_[static_cast<std::size_t>(bin)] == kDistinct) {
+                // The run lengths of the distinct values, in order.
+                std::uint64_t total = 0;
+                cell.cum.reserve(cell.values.size());
+                for (const auto& value : cell.values) {
+                    std::uint64_t bits = 0;
+                    std::memcpy(&bits, &value.second, sizeof(bits));
+                    total += cell.repeats[bits];
+                    cell.cum.push_back(total);
+                }
+                std::unordered_map<std::uint64_t, std::uint64_t>().swap(cell.repeats);
+                size = static_cast<std::int64_t>(total);
+            }
+            if (size != count_in(bin)) complete = false;
+            flags_[static_cast<std::size_t>(bin)] = 0;
+            cells_.emplace(bin, std::move(cell));
         }
-        for (const auto& entry : sub_counts_) {
-            std::uint64_t sum = 0;
-            for (std::uint32_t c : entry.second) sum += c;
-            if (sum != count_in(entry.first)) complete = false;
-        }
-        for (const auto& entry : subsub_counts_) {
-            std::uint64_t sum = 0;
-            for (std::uint32_t c : entry.second) sum += c;
-            const std::int64_t bin = (entry.first - kLevel1Base) >> 20;
-            const std::int64_t sub = entry.first & (kSubBins - 1);
-            if (sum != sub_count(bin, sub)) complete = false;
-        }
-        std::fill(flags_.begin(), flags_.end(), 0);
-        cell_flags1_.clear();
-        cell_flags2_.clear();
-        pending_ = 0;
+        requested_.clear();
+        pass_.clear();
         return complete;
     }
 
-    /// The values collected for the bin (whole) — valid after finish_pass().
-    bool collected(std::int64_t bin) const { return cell_index_.count(key0(bin)) != 0; }
-    bool collected(const RankCell& cell) const {
-        return cell_index_.count(cell_key(cell)) != 0;
-    }
-
-    /// True when the values collected for a bin are exactly the bin's values or
-    /// one of its cells: used by count().
-    const std::vector<std::pair<double, double>>& cell_values(const RankCell& cell) const {
-        return cells_[cell_index_.at(cell_key(cell))];
-    }
-
-    /// The values with a log below `t` (strict) or at most `t` inside one
-    /// collected bin. `cell` must be collected; `bin`'s or cell's values are
-    /// sorted by (log, raw).
-    std::int64_t count_below(const RankCell& cell, double t, bool strict) const {
-        const auto& values = cell_values(cell);
-        std::int64_t position = 0;
-        if (strict) {
-            position = static_cast<std::int64_t>(std::lower_bound(
-                values.begin(), values.end(),
-                std::make_pair(t, -std::numeric_limits<double>::infinity())) - values.begin());
-        } else {
-            position = static_cast<std::int64_t>(std::upper_bound(
-                values.begin(), values.end(),
-                std::make_pair(t, std::numeric_limits<double>::infinity())) - values.begin());
-        }
-        return weight_below(cell, position);
-    }
-
-    /// Values with a log below `t` (`strict`) or at most `t`; false when a bin
-    /// the count needs is not collected (the want is scheduled).
+    /// Values with a log below `t` (`strict`) or at most `t`; false when the
+    /// bin the count needs is not collected (it is requested).
     bool count(double t, bool strict, std::int64_t* out) {
         if (t <= kLogLo) {
             *out = 0;
@@ -5296,64 +3716,31 @@ public:
         }
         const std::int64_t bin = histogram_bin(t);
         std::int64_t n = below(bin);
-        if (counts_[static_cast<std::size_t>(bin)] == 0) {
-            *out = n;
-            return true;
-        }
-        RankCell cell;
-        cell.bin = bin;
-        if (!refined(bin) || collected(bin)) {
-            if (!collected(bin)) {
-                request_bin_for_later(bin);
+        if (count_in(bin) != 0) {
+            const auto it = cells_.find(bin);
+            if (it == cells_.end()) {
+                request_bin(bin);
                 return false;
             }
-            n += count_below(cell, t, strict);
-            *out = n;
-            return true;
+            const auto& values = it->second.values;
+            const std::int64_t position = static_cast<std::int64_t>(
+                strict ? std::lower_bound(values.begin(), values.end(),
+                                          std::make_pair(t, -std::numeric_limits<double>::infinity())) -
+                             values.begin()
+                       : std::upper_bound(values.begin(), values.end(),
+                                          std::make_pair(t, std::numeric_limits<double>::infinity())) -
+                             values.begin());
+            n += weight_below(it->second, position);
         }
-        const double lo = bin_log_lo(bin);
-        const double hi = bin_log_hi(bin);
-        const std::int64_t sub = sub_bin(t, lo, hi);
-        n += static_cast<std::int64_t>(counts_below(sub_counts_.at(bin), sub));
-        cell.sub = sub;
-        if (sub_count(bin, sub) == 0) {
-            *out = n;
-            return true;
-        }
-        if (!has_subsub(bin, sub)) {
-            if (!collected(cell)) {
-                request_cell(cell, sub_count(bin, sub) > collect_cap());
-                return false;
-            }
-            n += count_below(cell, t, strict);
-            *out = n;
-            return true;
-        }
-        const auto& counts = subsub_counts_.at(level_key(bin, sub));
-        const std::int64_t ss = subsub_index(lo, hi, t, sub);
-        n += static_cast<std::int64_t>(counts_below(counts, ss));
-        cell.subsub = ss;
-        if (subsub_count(bin, sub, ss) == 0) {
-            *out = n;
-            return true;
-        }
-        if (!collected(cell)) {
-            request_cell(cell, subsub_count(bin, sub, ss) > collect_cap());
-            return false;
-        }
-        n += count_below(cell, t, strict);
         *out = n;
         return true;
     }
 
     bool count_lt(double t, std::int64_t* out) { return count(t, true, out); }
-    bool count_le(double t, std::int64_t* out) { return count(t, false, out); }
 
     /// The exact number of values within a distance `t` of `origin` (the MAD's
     /// count): whole bins from the prefix, the two edge bins by bisection plus
-    /// a check of the values within an ulp of the window's edges. An edge bin
-    /// above the cap cannot be counted this way: failed() is set (the
-    /// candidate window sits far from the stream's peak in practice).
+    /// a check of the values within an ulp of the window's edges.
     bool magnitude_count(double origin, double t, std::int64_t* out) {
         if (!(t >= 0.0)) {
             *out = 0;
@@ -5372,22 +3759,16 @@ public:
         std::int64_t inner_last = last;
         while (inner_last >= first && !(bin_log_hi(inner_last) < hi)) --inner_last;
         std::int64_t n = 0;
-        if (inner_last >= inner_first) {
-            n += prefix_[static_cast<std::size_t>(inner_last) + 1] -
-                 prefix_[static_cast<std::size_t>(inner_first)];
-        }
+        if (inner_last >= inner_first) n += below(inner_last + 1) - below(inner_first);
         for (std::int64_t bin = first; bin <= last; ++bin) {
             if (bin >= inner_first && bin <= inner_last) continue;
-            if (counts_[static_cast<std::size_t>(bin)] == 0) continue;
-            RankCell cell;
-            cell.bin = bin;
-            if (!collected(bin)) {
-                // A count cannot read a refined bin: collect the bin itself,
-                // as distinct values when it is above the cap.
-                request_cell(cell, count_in(bin) > collect_cap());
+            if (count_in(bin) == 0) continue;
+            const auto it = cells_.find(bin);
+            if (it == cells_.end()) {
+                request_bin(bin);
                 return false;
             }
-            n += edge_bin_count(cell, origin, t);
+            n += edge_bin_count(it->second, origin, t);
         }
         *out = n;
         return true;
@@ -5400,8 +3781,8 @@ public:
     bool magnitude_stat(double origin, std::int64_t k, double low, double high, double* out) {
         if (k < 0 || k >= total_) return false;
         std::vector<double> candidates;
-        for (const auto& entry : cell_index_) {
-            for (const auto& value : cells_[entry.second]) {
+        for (const auto& entry : cells_) {
+            for (const auto& value : entry.second.values) {
                 const double t = std::abs(value.first - origin);
                 if (t < low || t > high) continue;
                 candidates.push_back(t);
@@ -5425,8 +3806,9 @@ public:
     }
 
     /// The conservative bracket [low, high] of the k-th smallest distance from
-    /// an origin that is known only to lie in [origin_lo, origin_hi] (see the
-    /// refinement path's `magnitude_bracket`).
+    /// an origin that is known only to lie in [origin_lo, origin_hi]: the
+    /// smallest window whose possibly-inside count reaches k + 1 and the
+    /// smallest whose certainly-inside count does, by bin widths.
     bool magnitude_bracket(double origin_lo, double origin_hi, std::int64_t k,
                            double* low, double* high) const {
         const double width = bin_log_hi(0) - bin_log_lo(0);
@@ -5450,18 +3832,50 @@ public:
             if (upper_at(mid) <= k) lo_step = mid; else hi_step = mid - 1;
         }
         if (upper_at(lo_step) > k) return false;
-        std::int64_t high_ok = max_step;
-        if (lower_at(high_ok) <= k) return false;
+        if (lower_at(max_step) <= k) return false;
         std::int64_t a = 0, b = max_step;
         while (a < b) {
             const std::int64_t mid = a + (b - a) / 2;
             if (lower_at(mid) > k) b = mid; else a = mid + 1;
         }
-        high_ok = a;
         *low = static_cast<double>(std::max<std::int64_t>(0, lo_step - 1)) * width;
-        *high = static_cast<double>(high_ok + 1) * width;
+        *high = static_cast<double>(a + 1) * width;
         return *high >= *low;
     }
+
+    /// The number of values certainly below `t`: the bins whose whole range
+    /// ends at or before `t` (a value is in bin b only when b is the bin of its
+    /// log, so a bin that ends before t holds none of the values at or above t).
+    std::int64_t certainly_below(double t) const {
+        if (t <= kLogLo) return 0;
+        if (t >= kLogHi) return total_;
+        std::int64_t bin = histogram_bin(t);
+        while (bin > 0 && bin_log_hi(bin - 1) > t) --bin;
+        return below(bin);
+    }
+
+    /// The number of values that may be below `t`: every bin that starts
+    /// before it.
+    std::int64_t possibly_below(double t) const {
+        if (t <= kLogLo) return 0;
+        if (t >= kLogHi) return total_;
+        std::int64_t bin = histogram_bin(t);
+        while (bin + 1 < kHistogramBins && bin_log_lo(bin + 1) < t) ++bin;
+        return below(bin + 1);
+    }
+
+private:
+    static constexpr std::uint8_t kCollect = 1;
+    static constexpr std::uint8_t kDistinct = 2;
+
+    /// The collected values of one bin, sorted by (log, raw). A distinct-value
+    /// cell keeps one entry per value and `cum`, the cumulative run lengths;
+    /// `repeats` counts them while its pass runs.
+    struct Cell {
+        std::vector<std::pair<double, double>> values;
+        std::vector<std::uint64_t> cum;
+        std::unordered_map<std::uint64_t, std::uint64_t> repeats;
+    };
 
     /// The values guaranteed (whole bins inside) and possible (bins
     /// overlapping) in [lo, hi].
@@ -5476,171 +3890,27 @@ public:
         std::int64_t inner_last = last;
         if (bin_log_lo(first) < lo) ++inner_first;
         if (bin_log_hi(last) > hi) --inner_last;
-        if (inner_last >= inner_first) {
-            *lower = prefix_[static_cast<std::size_t>(inner_last) + 1] -
-                     prefix_[static_cast<std::size_t>(inner_first)];
-        }
-        *upper = prefix_[static_cast<std::size_t>(last) + 1] -
-                 prefix_[static_cast<std::size_t>(first)];
+        if (inner_last >= inner_first) *lower = below(inner_last + 1) - below(inner_first);
+        *upper = below(last + 1) - below(first);
     }
 
-private:
-    static constexpr std::int64_t kLevel1Base = std::int64_t{1} << 20;
-    static constexpr std::int64_t kLevel2Base = std::int64_t{1} << 41;
-    static constexpr std::uint8_t kFlagCollect = 1;
-    static constexpr std::uint8_t kFlagSub = 2;
-    /// The bin has work below the first level (a cell or a sub-histogram of a
-    /// sub-bin): `offer` must look at the sub-bin even when the top-level byte
-    /// asks for nothing.
-    static constexpr std::uint8_t kFlagSubWork = 4;
-
-    static std::int64_t key0(std::int64_t bin) { return bin; }
-    static std::int64_t level_key(std::int64_t bin, std::int64_t sub) {
-        return kLevel1Base + (bin << 20) + sub;
-    }
-    static std::int64_t level2_key(std::int64_t bin, std::int64_t sub, std::int64_t subsub) {
-        return kLevel2Base + (bin << 40) + (sub << 20) + subsub;
-    }
-    static std::int64_t cell_key(const RankCell& cell) {
-        if (cell.subsub >= 0) return level2_key(cell.bin, cell.sub, cell.subsub);
-        if (cell.sub >= 0) return level_key(cell.bin, cell.sub);
-        return key0(cell.bin);
-    }
-
-    std::int64_t sub_of_value(std::int64_t bin, double logv) const {
-        return sub_bin(logv, bin_log_lo(bin), bin_log_hi(bin));
-    }
-    /// The level-1 position of a value as `sub_bin` computes it, in [0, N]: the
-    /// exact `(v - lo) / (hi - lo) * N` of the counting pass (the subtraction
-    /// is exact, both values are close).
-    static double sub_position(double lo, double hi, double logv) {
-        const double v = clamp_log(logv);
-        if (!(v > lo)) return 0.0;
-        if (!(v < hi)) return static_cast<double>(kSubBins);
-        return (v - lo) / (hi - lo) * static_cast<double>(kSubBins);
-    }
-    /// The level-2 sub-bin of a value inside a level-1 sub-bin: the fractional
-    /// part of the level-1 position, not the recomputed sub-bin edges. The
-    /// edges `lo + (hi - lo) * k / N` differ from each other by a sub-bin width
-    /// after a subtraction of two large negative logs, which can collapse a
-    /// whole sub-histogram into one boundary sub-bin.
-    static std::int64_t subsub_index(double lo, double hi, double logv, std::int64_t sub) {
-        const double x = sub_position(lo, hi, logv);
-        const double y = (x - static_cast<double>(sub)) * static_cast<double>(kSubBins);
-        if (!(y > 0.0)) return 0;
-        if (!(y < static_cast<double>(kSubBins))) return kSubBins - 1;
-        return static_cast<std::int64_t>(y);
-    }
-    static std::int64_t sub_of_rank(const std::vector<std::uint32_t>& counts,
-                                    std::int64_t rel) {
-        std::int64_t below = 0;
-        for (std::int64_t s = 0; s < kSubBins; ++s) {
-            below += counts[static_cast<std::size_t>(s)];
-            if (rel < below) return s;
-        }
-        return kSubBins - 1;
-    }
-    static std::int64_t counts_below(const std::vector<std::uint32_t>& counts,
-                                     std::int64_t sub) {
-        std::int64_t below = 0;
-        for (std::int64_t s = 0; s < sub; ++s) below += counts[static_cast<std::size_t>(s)];
-        return below;
-    }
-
-    std::uint64_t sub_count(std::int64_t bin, std::int64_t sub) const {
-        const auto it = sub_counts_.find(bin);
-        return it == sub_counts_.end() ? 0
-                                       : it->second[static_cast<std::size_t>(sub)];
-    }
-    bool has_subsub(std::int64_t bin, std::int64_t sub) const {
-        return subsub_counts_.count(level_key(bin, sub)) != 0;
-    }
-    std::uint64_t subsub_count(std::int64_t bin, std::int64_t sub,
-                               std::int64_t subsub) const {
-        const auto it = subsub_counts_.find(level_key(bin, sub));
-        return it == subsub_counts_.end() ? 0
-                                          : it->second[static_cast<std::size_t>(subsub)];
-    }
-
-    std::vector<std::pair<double, double>>& cell(std::int64_t key) {
-        auto it = cell_index_.find(key);
-        if (it == cell_index_.end()) {
-            it = cell_index_.emplace(key, cells_.size()).first;
-            cells_.emplace_back();
-        }
-        return cells_[it->second];
-    }
-
-    void request_cell(const RankCell& cell, bool dedupe = false) {
-        if (collected(cell)) return;
-        // An empty cell collects nothing and would be "wanted" again by every
-        // pass: it answers without a pass (its count is known to be 0).
-        if (cell.subsub >= 0) {
-            if (subsub_count(cell.bin, cell.sub, cell.subsub) == 0) return;
-        } else if (cell.sub >= 0) {
-            if (sub_count(cell.bin, cell.sub) == 0) return;
-        } else if (count_in(cell.bin) == 0) {
-            return;
-        }
-        const std::int64_t key = cell_key(cell);
-        if (dedupe) weighted_keys_.insert(key);
-        if (cell.subsub >= 0) {
-            const auto [it, fresh] = cell_flags2_.emplace(key, kFlagCollect);
-            if (fresh) ++pending_;
-            it->second |= kFlagCollect;
-            flags_[static_cast<std::size_t>(cell.bin)] |= kFlagSubWork;
-            return;
-        }
-        if (cell.sub >= 0) {
-            const auto [it, fresh] = cell_flags1_.emplace(key, kFlagCollect);
-            if (fresh) ++pending_;
-            it->second |= kFlagCollect;
-            flags_[static_cast<std::size_t>(cell.bin)] |= kFlagSubWork;
-            return;
-        }
-        if (flags_[static_cast<std::size_t>(cell.bin)] == 0) ++pending_;
-        flags_[static_cast<std::size_t>(cell.bin)] |= kFlagCollect;
-    }
-
-    void request_subhist(std::int64_t bin) {
-        if (refined(bin)) return;
-        if (flags_[static_cast<std::size_t>(bin)] & (kFlagCollect | kFlagSub)) return;
-        if (refined_bins_ >= kRefineBinBudget) {
-            fail_ = true;
-            return;
-        }
-        sub_counts_.emplace(bin, std::vector<std::uint32_t>(static_cast<std::size_t>(kSubBins), 0));
-        ++refined_bins_;
-        flags_[static_cast<std::size_t>(bin)] |= kFlagSub;
-        ++pending_;
-    }
-
-    void request_subhist2(std::int64_t bin, std::int64_t sub) {
-        if (has_subsub(bin, sub)) return;
-        const std::int64_t key = level_key(bin, sub);
-        const auto it = cell_flags1_.find(key);
-        if (it != cell_flags1_.end() && (it->second & kFlagSub)) return;
-        if (refined_bins_ >= kRefineBinBudget) {
-            fail_ = true;
-            return;
-        }
-        subsub_counts_.emplace(key, std::vector<std::uint32_t>(static_cast<std::size_t>(kSubBins), 0));
-        ++refined_bins_;
-        cell_flags1_[key] |= kFlagSub;
-        flags_[static_cast<std::size_t>(bin)] |= kFlagSubWork;
-        ++pending_;
+    /// The number of values (not distinct values) before `position` of a
+    /// collected cell.
+    static std::int64_t weight_below(const Cell& cell, std::int64_t position) {
+        if (cell.cum.empty()) return position;
+        return position <= 0 ? 0
+                             : static_cast<std::int64_t>(cell.cum[static_cast<std::size_t>(position) - 1]);
     }
 
     /// The values of one collected bin that the candidate rule accepts
     /// (`|log - origin| <= t`): a bisection, then the values within a few ulps
     /// of the window's edges, where the rounding of `origin +/- t` can move one
     /// across, are tested one by one.
-    std::int64_t edge_bin_count(const RankCell& cell, double origin, double t) const {
-        const auto& values = cell_values(cell);
-        const auto* cum = cell_weights(cell);
+    static std::int64_t edge_bin_count(const Cell& cell, double origin, double t) {
+        const auto& values = cell.values;
         const auto weight = [&](std::size_t i) -> std::int64_t {
-            if (cum == nullptr) return 1;
-            return static_cast<std::int64_t>((*cum)[i] - (i == 0 ? 0 : (*cum)[i - 1]));
+            if (cell.cum.empty()) return 1;
+            return static_cast<std::int64_t>(cell.cum[i] - (i == 0 ? 0 : cell.cum[i - 1]));
         };
         const double lo = origin - t;
         const double hi = origin + t;
@@ -5655,132 +3925,44 @@ private:
         // The first and last few of the bisected range: an entry that the exact
         // rule rejects can only sit within an ulp of the window's edge.
         for (auto it = lower; it != upper && it != lower + 8; ++it) {
-            if (!(std::abs(it->first - origin) <= t)) {
+            if (!(std::abs(it->first - origin) <= t))
                 n -= weight(static_cast<std::size_t>(it - values.begin()));
-            }
         }
         for (auto it = upper; it != lower && it != upper - 8; --it) {
             const auto prev = std::prev(it);
-            if (!(std::abs(prev->first - origin) <= t)) {
+            if (!(std::abs(prev->first - origin) <= t))
                 n -= weight(static_cast<std::size_t>(prev - values.begin()));
-            }
         }
         // Just outside: entries the rule accepts (again within an ulp only).
         for (auto it = lower; it != values.begin() && lower - it <= 8; --it) {
-            if (std::abs(std::prev(it)->first - origin) <= t) {
-                n += weight(static_cast<std::size_t>(std::prev(it) - values.begin()));
-            } else {
-                break;
-            }
+            if (!(std::abs(std::prev(it)->first - origin) <= t)) break;
+            n += weight(static_cast<std::size_t>(std::prev(it) - values.begin()));
         }
         for (auto it = upper; it != values.end() && it - upper <= 8; ++it) {
-            if (std::abs(it->first - origin) <= t) {
-                n += weight(static_cast<std::size_t>(it - values.begin()));
-            } else {
-                break;
-            }
+            if (!(std::abs(it->first - origin) <= t)) break;
+            n += weight(static_cast<std::size_t>(it - values.begin()));
         }
         return n;
     }
 
-    /// The run lengths of a deduplicated cell (cumulative over its distinct
-    /// values), or null for a cell that holds every value once.
-    const std::vector<std::uint64_t>* cell_weights(const RankCell& cell) const {
-        const auto it = cell_cum_.find(cell_key(cell));
-        return it == cell_cum_.end() ? nullptr : &it->second;
-    }
-
-    /// The number of values (not distinct values) before position `position`
-    /// of a collected cell.
-    std::int64_t weight_below(const RankCell& cell, std::int64_t position) const {
-        const auto* cum = cell_weights(cell);
-        if (cum == nullptr) return position;
-        return position <= 0 ? 0 : static_cast<std::int64_t>((*cum)[static_cast<std::size_t>(position) - 1]);
-    }
-
-    /// A collected value into its cell. A cell asked for as `dedupe` keeps
-    /// one entry per distinct value and counts the repeats (a cell above the
-    /// cap is mostly the same few values; more than the cap of distinct ones
-    /// fails the stream instead).
-    void add_collected(std::int64_t key, double logv, double raw) {
-        if (weighted_keys_.empty() || weighted_keys_.count(key) == 0) {
-            cell(key).emplace_back(logv, raw);
-            return;
-        }
-        std::uint64_t bits = 0;
-        std::memcpy(&bits, &raw, sizeof(bits));
-        const auto inserted = weighted_pass_[key].try_emplace(bits, 0);
-        ++inserted.first->second;
-        if (!inserted.second) return;
-        auto& values = cell(key);
-        if (static_cast<std::int64_t>(values.size()) >= collect_cap()) {
-            fail_ = true;
-            return;
-        }
-        values.emplace_back(logv, raw);
-    }
-
-    std::vector<std::uint64_t> counts_;
     std::vector<std::int64_t> prefix_;
     std::int64_t total_ = 0;
-    std::vector<std::uint8_t> flags_;
-    std::int64_t pending_ = 0;
+    std::vector<std::uint8_t> flags_;  ///< the bins the pass in flight collects
+    std::vector<std::int64_t> requested_;
     bool fail_ = false;
-    std::int64_t refined_bins_ = 0;
-    std::unordered_map<std::int64_t, std::vector<std::uint32_t>> sub_counts_;
-    std::unordered_map<std::int64_t, std::vector<std::uint32_t>> subsub_counts_;
-    std::unordered_map<std::int64_t, std::uint8_t> cell_flags1_;
-    std::unordered_map<std::int64_t, std::uint8_t> cell_flags2_;
-    std::unordered_map<std::int64_t, std::size_t> cell_index_;
-    std::vector<std::vector<std::pair<double, double>>> cells_;
-    /// The cells collected as distinct values with counts: the cells to
-    /// dedupe in the pass in flight, their counts by the value's bits, and the
-    /// finished cells' cumulative run lengths.
-    std::unordered_set<std::int64_t> weighted_keys_;
-    std::unordered_map<std::int64_t, std::unordered_map<std::uint64_t, std::uint64_t>>
-        weighted_pass_;
-    std::unordered_map<std::int64_t, std::vector<std::uint64_t>> cell_cum_;
+    std::unordered_map<std::int64_t, Cell> cells_;  ///< the collected bins
+    std::unordered_map<std::int64_t, Cell> pass_;   ///< the pass in flight
 };
 
-/// The number of values certainly below `t`: the bins whose whole range ends
-/// at or before `t` (the counting index puts a value in bin b only when b is
-/// the bin of its log, so a bin that ends before t holds none of the values at
-/// or above t).
-std::int64_t certainly_below(const StreamBins& bins, double t) {
-    if (t <= kLogLo) return 0;
-    if (t >= kLogHi) return bins.total();
-    std::int64_t n = 0;
-    std::int64_t bin = histogram_bin(t);
-    while (bin > 0 && bin_log_hi(bin - 1) > t) --bin;
-    for (std::int64_t b = 0; b < bin; ++b) n += static_cast<std::int64_t>(bins.count_in(b));
-    return n;
-}
+}  // namespace
 
-/// The number of values that may be below `t`: every bin that starts before it.
-std::int64_t possibly_below(const StreamBins& bins, double t) {
-    if (t <= kLogLo) return 0;
-    if (t >= kLogHi) return bins.total();
-    std::int64_t bin = histogram_bin(t);
-    while (bin + 1 < kHistogramBins && bin_log_lo(bin + 1) < t) ++bin;
-    std::int64_t n = 0;
-    for (std::int64_t b = 0; b <= bin; ++b) n += static_cast<std::int64_t>(bins.count_in(b));
-    return n;
-}
-
-} // namespace
-
-bool compute_chunk_quantiles_fast(const std::string& dir,
-                                  const std::vector<ChunkPhase1Info>& chunks,
-                                  double piece_factor, ChunkQuantiles* out) {
+ChunkQuantiles compute_chunk_quantiles_of_edges(const std::string& dir,
+                                                const std::vector<ChunkPhase1Info>& chunks,
+                                                double piece_factor) {
     const auto t0 = clock_type::now();
+    ChunkQuantiles out;
+    out.normalization_factor = piece_factor;
     int passes = 0;
-    out->normalization_factor = piece_factor;
-
-    ValueStream distances;
-    distances.dir = &dir;
-    distances.chunks = &chunks;
-    distances.piece_factor = piece_factor;
-    distances.kind = ValueKind::Distances;
 
     // ---------------------------------------------------------------- pass 1
     std::vector<std::uint64_t> distance_counts(kHistogramBins, 0);
@@ -5796,59 +3978,50 @@ bool compute_chunk_quantiles_fast(const std::string& dir,
             ++n_edges;
         });
     ++passes;
-    out->n_distances = n_distances;
-    out->n_edges = n_edges;
+    out.n_distances = n_distances;
+    out.n_edges = n_edges;
     if (n_distances == 0) throw std::runtime_error("chunk fits: the piece has no molecule");
     if (n_edges == 0) throw std::runtime_error("chunk fits: the piece has no graph edge");
 
     StreamBins distance_bins;
     StreamBins length_bins;
-    distance_bins.set_counts(std::move(distance_counts));
-    length_bins.set_counts(std::move(length_counts));
+    distance_bins.set_counts(distance_counts);
+    length_bins.set_counts(length_counts);
+    std::vector<std::uint64_t>().swap(distance_counts);
+    std::vector<std::uint64_t>().swap(length_counts);
 
     const QuantileInterpolation q10_ranks = quantile_interpolation(n_distances, 0.1);
     const QuantileInterpolation q90_ranks = quantile_interpolation(n_distances, 0.9);
     const QuantileInterpolation q30_ranks = quantile_interpolation(n_edges, 0.3);
+    // The median of the log lengths, and the MAD: the median of the
+    // deviations from it, which has the same ranks.
     const QuantileInterpolation median_ranks = quantile_interpolation(n_edges, 0.5);
-    const QuantileInterpolation mad_ranks = quantile_interpolation(n_edges, 0.5);
     constexpr double kMadScale = 2.0 * 1.4826;
 
     // The conservative plan that needs only the histogram: the median's bin
     // interval and the MAD's certified window from the counts. Registering
     // them before the first collect pass lets one pass serve the plain ranks
-    // and the derived values; an oversized bin is refined in the same pass
-    // instead of falling back. A stream whose whole range is one bin (all
+    // and the derived values. A stream whose whole range is one bin (all
     // values equal) cannot certify this bracket; its exact median, collected
     // by the first pass, gives a point interval that can.
-    double median_bin_lo = 0.0, median_bin_hi = 0.0;
-    const bool have_bin_bracket = length_bins.bin_bracket(
-        median_ranks.lo, median_ranks.hi, &median_bin_lo, &median_bin_hi);
-
-    // The interval the derived planning uses: the median's possible values.
-    bool bracket_ready = false;
-    double origin_lo = 0.0, origin_hi = 0.0;
-    double mad_window_low = 0.0, mad_window_high = 0.0;
     auto plan_bracket = [&](double lo, double hi, double* low, double* high) {
-        if (!length_bins.magnitude_bracket(lo, hi, mad_ranks.lo, low, high)) return false;
+        if (!length_bins.magnitude_bracket(lo, hi, median_ranks.lo, low, high)) return false;
         // The MAD interpolates two order statistics; each needs its own
         // certified bracket (adjacent ranks can straddle a window's edge).
-        if (mad_ranks.hi != mad_ranks.lo) {
+        if (median_ranks.hi != median_ranks.lo) {
             double hi_low = 0.0, hi_high = 0.0;
-            if (!length_bins.magnitude_bracket(lo, hi, mad_ranks.hi, &hi_low, &hi_high))
+            if (!length_bins.magnitude_bracket(lo, hi, median_ranks.hi, &hi_low, &hi_high))
                 return false;
             *low = std::min(*low, hi_low);
             *high = std::max(*high, hi_high);
         }
         return true;
     };
-    if (have_bin_bracket) {
-        bracket_ready = plan_bracket(median_bin_lo, median_bin_hi, &mad_window_low,
-                                     &mad_window_high);
-        if (bracket_ready) {
-            origin_lo = median_bin_lo;
-            origin_hi = median_bin_hi;
-        }
-    }
+    bool bracket_ready = false;
+    double origin_lo = 0.0, origin_hi = 0.0;
+    double mad_window_low = 0.0, mad_window_high = 0.0;
+    if (length_bins.bin_bracket(median_ranks.lo, median_ranks.hi, &origin_lo, &origin_hi))
+        bracket_ready = plan_bracket(origin_lo, origin_hi, &mad_window_low, &mad_window_high);
 
     double q10 = 0.0, q90 = 0.0, noise_min_edge_length = 0.0, median_log = 0.0;
     bool have_q10 = false, have_q90 = false, have_q30 = false, have_median = false;
@@ -5861,9 +4034,11 @@ bool compute_chunk_quantiles_fast(const std::string& dir,
     bool have_min_edge = false;
 
     /// The quantile of two order statistics with `quantile_interpolation`'s
-    /// ranks, or false while one of them is not collected.
+    /// ranks, or false while one of them is not collected (it is requested).
     auto value_of = [](StreamBins& bins, const QuantileInterpolation& ranks,
                        double* raw_out, double* log_out) {
+        bins.request_rank(ranks.lo);
+        if (ranks.hi != ranks.lo) bins.request_rank(ranks.hi);
         double lo_log = 0.0, lo_raw = 0.0;
         if (!bins.order_stat(ranks.lo, &lo_log, &lo_raw)) return false;
         if (ranks.hi == ranks.lo) {
@@ -5879,18 +4054,8 @@ bool compute_chunk_quantiles_fast(const std::string& dir,
     };
 
     auto plan = [&]() {
-        // The plain ranks: the cell of each order statistic, or the refinement
-        // that the next pass needs to reach it.
-        distance_bins.request_rank(q10_ranks.lo);
-        if (q10_ranks.hi != q10_ranks.lo) distance_bins.request_rank(q10_ranks.hi);
-        distance_bins.request_rank(q90_ranks.lo);
-        if (q90_ranks.hi != q90_ranks.lo) distance_bins.request_rank(q90_ranks.hi);
-        length_bins.request_rank(q30_ranks.lo);
-        if (q30_ranks.hi != q30_ranks.lo) length_bins.request_rank(q30_ranks.hi);
-        length_bins.request_rank(median_ranks.lo);
-        if (median_ranks.hi != median_ranks.lo) length_bins.request_rank(median_ranks.hi);
-
-        // The values the collected cells already give.
+        // The plain ranks: the values the collected bins already give, the
+        // bins the next pass collects otherwise.
         double unused = 0.0;
         have_q10 = value_of(distance_bins, q10_ranks, &q10, &unused);
         have_q90 = value_of(distance_bins, q90_ranks, &q90, &unused);
@@ -5914,22 +4079,18 @@ bool compute_chunk_quantiles_fast(const std::string& dir,
                                                  mad_window_high);
             const double threshold_lo = origin_lo + kMadScale * mad_window_low;
             const double threshold_hi = origin_hi + kMadScale * mad_window_high;
-            length_bins.request_range(threshold_lo, threshold_hi, /*refine=*/false);
-            const std::int64_t kept_rank_lo = certainly_below(length_bins, threshold_lo);
-            const std::int64_t kept_rank_hi = possibly_below(length_bins, threshold_hi);
+            length_bins.request_range(threshold_lo, threshold_hi);
+            const std::int64_t kept_rank_lo = length_bins.certainly_below(threshold_lo);
+            const std::int64_t kept_rank_hi = length_bins.possibly_below(threshold_hi);
             if (kept_rank_lo > 0 && kept_rank_hi > 0) {
                 const auto lo_ranks = quantile_interpolation(kept_rank_lo, 0.3);
                 const auto hi_ranks = quantile_interpolation(kept_rank_hi, 0.3);
                 std::int64_t lo_bin = 0, hi_bin = 0;
                 if (length_bins.bin_of_rank(lo_ranks.lo, &lo_bin) &&
                     length_bins.bin_of_rank(hi_ranks.hi, &hi_bin)) {
-                    const std::int64_t first =
-                        std::max<std::int64_t>(0, std::min(lo_bin, hi_bin) - 1);
-                    const std::int64_t last = std::min<std::int64_t>(
-                        kHistogramBins - 1, std::max(lo_bin, hi_bin) + 1);
-                    for (std::int64_t bin = first; bin <= last; ++bin) {
-                        length_bins.request_bin_for_later(bin);
-                    }
+                    for (std::int64_t bin = std::min(lo_bin, hi_bin) - 1;
+                         bin <= std::max(lo_bin, hi_bin) + 1; ++bin)
+                        length_bins.request_bin(bin);
                 }
             }
         }
@@ -5938,13 +4099,13 @@ bool compute_chunk_quantiles_fast(const std::string& dir,
             if (!have_mad) {
                 double lo = 0.0, hi = 0.0;
                 const bool ok_lo = length_bins.magnitude_stat(
-                    median_log, mad_ranks.lo, mad_window_low, mad_window_high, &lo);
-                const bool ok_hi = mad_ranks.hi == mad_ranks.lo ||
-                    length_bins.magnitude_stat(median_log, mad_ranks.hi, mad_window_low,
+                    median_log, median_ranks.lo, mad_window_low, mad_window_high, &lo);
+                const bool ok_hi = median_ranks.hi == median_ranks.lo ||
+                    length_bins.magnitude_stat(median_log, median_ranks.hi, mad_window_low,
                                                mad_window_high, &hi);
                 if (ok_lo && ok_hi) {
-                    mad_value = mad_ranks.lo == mad_ranks.hi
-                        ? lo : lo * (1.0 - mad_ranks.frac) + hi * mad_ranks.frac;
+                    mad_value = median_ranks.lo == median_ranks.hi
+                        ? lo : lo * (1.0 - median_ranks.frac) + hi * median_ranks.frac;
                     have_mad = true;
                 }
             }
@@ -5959,75 +4120,47 @@ bool compute_chunk_quantiles_fast(const std::string& dir,
                 min_edge_length = noise_min_edge_length;
                 have_min_edge = have_q30;
             } else {
-                const auto kept_ranks = quantile_interpolation(n_kept, 0.3);
-                length_bins.request_rank(kept_ranks.lo);
-                if (kept_ranks.hi != kept_ranks.lo) length_bins.request_rank(kept_ranks.hi);
-                double lo_raw = 0.0, lo_log = 0.0;
-                if (length_bins.order_stat(kept_ranks.lo, &lo_log, &lo_raw)) {
-                    if (kept_ranks.hi == kept_ranks.lo) {
-                        min_edge_length = lo_raw;
-                        have_min_edge = true;
-                    } else {
-                        double hi_raw = 0.0, hi_log = 0.0;
-                        if (length_bins.order_stat(kept_ranks.hi, &hi_log, &hi_raw)) {
-                            min_edge_length =
-                                lo_raw * (1.0 - kept_ranks.frac) + hi_raw * kept_ranks.frac;
-                            have_min_edge = true;
-                        }
-                    }
-                }
+                double unused_log = 0.0;
+                have_min_edge = value_of(length_bins, quantile_interpolation(n_kept, 0.3),
+                                         &min_edge_length, &unused_log);
             }
         }
     };
 
-    // Up to three collect passes after the histogram: the first collects the
-    // planned bins (or sub-histograms), the second the cells of refined bins,
-    // and the third only a pathological leftover (a cell that the previous
-    // planning could not know). The bound is four passes up to 2^31 values.
-    // Values repeated above the collect cap chain one more step each (the
-    // median, then the MAD that needs its bin, then the threshold and the kept
-    // rank): up to six passes, then the narrowing path.
+    // Two collect passes at most in practice: the first collects the planned
+    // bins, a second one what the exact median or the MAD's count showed is
+    // still missing. The bound covers a chain of such steps.
     for (int round = 0; round < 6; ++round) {
         plan();
-        if (distance_bins.failed() || length_bins.failed()) return false;
+        if (distance_bins.failed() || length_bins.failed()) break;
         if (!distance_bins.pending() && !length_bins.pending()) break;
         walk_chunk_values(dir, chunks, piece_factor,
             [&](double logv, double v) { distance_bins.offer(logv, v); },
             [&](double logv, double v) { length_bins.offer(logv, v); });
         ++passes;
-        if (!distance_bins.finish_pass() || !length_bins.finish_pass()) return false;
+        if (!distance_bins.finish_pass() || !length_bins.finish_pass()) {
+            distance_bins.fail();
+            break;
+        }
     }
     plan();
-    if (distance_bins.failed() || length_bins.failed()) return false;
-    if (!have_q10 || !have_q90 || !have_q30 || !have_median || !have_mad ||
-        !have_kept || !have_min_edge) {
-        return false;
+    if (distance_bins.failed() || length_bins.failed() || !have_q10 || !have_q90 ||
+        !have_q30 || !have_median || !have_mad || !have_kept || !have_min_edge) {
+        throw std::runtime_error(
+            "chunk fits: the exact quantiles of the piece cannot be resolved (a histogram bin "
+            "holds more than " + std::to_string(kCollectCap) + " distinct values, or the values "
+            "changed between the passes over the phase-1 files)");
     }
 
-    out->q10 = q10;
-    out->q90 = q90;
-    out->noise_min_edge_length = noise_min_edge_length;
-    out->long_edge_threshold_log = threshold;
-    out->n_kept_edges = n_kept;
-    out->min_edge_length = min_edge_length;
-    out->passes = passes;
-    out->seconds = seconds_since(t0);
-    return true;
-}
-
-ChunkQuantiles compute_chunk_quantiles_refined_for_tests(
-    const std::string& dir, const std::vector<ChunkPhase1Info>& chunks, double piece_factor) {
-    return compute_chunk_quantiles_refined(dir, chunks, piece_factor);
-}
-
-/// The quantiles of a piece: the fast path (three passes) when it can certify
-/// every value, the refinement path otherwise.
-ChunkQuantiles compute_chunk_quantiles_of_edges(const std::string& dir,
-                                                const std::vector<ChunkPhase1Info>& chunks,
-                                                double piece_factor) {
-    ChunkQuantiles out;
-    if (compute_chunk_quantiles_fast(dir, chunks, piece_factor, &out)) return out;
-    return compute_chunk_quantiles_refined(dir, chunks, piece_factor);
+    out.q10 = q10;
+    out.q90 = q90;
+    out.noise_min_edge_length = noise_min_edge_length;
+    out.long_edge_threshold_log = threshold;
+    out.n_kept_edges = n_kept;
+    out.min_edge_length = min_edge_length;
+    out.passes = passes;
+    out.seconds = seconds_since(t0);
+    return out;
 }
 
 ChunkQuantiles compute_chunk_quantiles(const std::string& dir,
@@ -6097,11 +4230,6 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         const MemoryStage far_stage("far distances", component, 0, largest);
         out.far_distances = exact_far_distances(dir, phase1, opts.nn_id, store.meta().halo_um);
         out.far_seconds = seconds_since(tf);
-        if (out.far_distances > 0) {
-            // The patches rewrote `.nbr` distances: a noise cache written by
-            // an earlier attempt would hold the unpatched ones.
-            for (const auto& info : phase1) remove_if_exists(chunk_noise_cache_path(dir, info.chunk_id));
-        }
         if (opts.log && out.far_distances > 0) {
             spdlog::info("Piece {}: {} core molecule(s) have a neighbourhood beyond their chunk's "
                          "halo; their k-th neighbour distances were recomputed over the piece "
@@ -6139,10 +4267,9 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
     for (const auto& info : phase1) sizes.push_back(info.rows);
     const std::int64_t probs_bytes = noise_probability_bytes(sizes);
     // The graphs and distances, cached once next to the phase-1 files.
-    bool cache_written = false;
     for (const auto& info : phase1) {
         const double ratio = piece_factor / info.normalization_factor;
-        cache_written |= ensure_noise_fit_cache(
+        write_noise_fit_cache(
             dir, info, out.quantiles.noise_min_edge_length * ratio, inputs.has_prior,
             opts.prior_confidence);
     }
@@ -6161,8 +4288,9 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         chunk_cache_stream.push_back(header.file_bytes);
         cache_bytes += header.file_bytes;
     }
-    // The fill rule of chunks.h: the posteriors first, then whole chunks'
-    // caches, within what the limit leaves after one streamed chunk.
+    // The fill rule of chunks.h: the posteriors (always in memory, 2 B/row),
+    // then whole chunks' caches, within what the limit leaves after one
+    // streamed chunk.
     std::vector<std::int64_t> noise_probability_chunk_bytes;
     noise_probability_chunk_bytes.reserve(sizes.size());
     for (std::int64_t rows : sizes)
@@ -6170,7 +4298,7 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
     const ChunkEmLoopResidency residency = em_residency(
         "EM streamed chunk (noise)", opts.memory_limit_bytes, largest_rows,
         noise_probability_chunk_bytes, chunk_cache_bytes, chunk_cache_stream,
-        opts.probabilities_in_memory, opts.noise_graphs_in_memory, opts.memory_reserve_bytes);
+        /*probabilities_mode=*/1, opts.noise_graphs_in_memory);
     const bool in_memory = residency.probabilities_in_memory;
     const bool graphs_in_memory = residency.resident_chunks == static_cast<int>(phase1.size());
     out.probabilities_in_memory = in_memory;
@@ -6180,48 +4308,26 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
     out.noise_resident_probability_chunks = residency.resident_probability_chunks;
     out.noise_resident_bytes = residency.resident_bytes;
     if (opts.log) {
-        spdlog::info("Noise fit of piece {}: {} chunk(s), {} of graph and distances{} ({}), "
+        spdlog::info("Noise fit of piece {}: {} chunk(s), {} of graph and distances written ({}), "
                      "{} of probabilities, kept {}.",
                      component, static_cast<int>(phase1.size()),
                      format_bytes(static_cast<double>(cache_bytes)),
-                     cache_written ? " written once" : " reused",
                      graphs_in_memory ? "in memory" : "in files",
                      format_bytes(static_cast<double>(probs_bytes)),
                      in_memory ? "in memory" : "in files");
-        if (residency.planned) {
-            spdlog::info("Noise fit: posteriors in memory for {} of {} chunk(s) ({}), caches "
-                         "resident for {} of {} ({}); {} read per iteration; budget {} "
-                         "(limit - 0.5 GiB - one streamed chunk {}).",
-                         residency.resident_probability_chunks,
-                         static_cast<int>(phase1.size()),
-                         format_bytes(static_cast<double>(residency.resident_probability_bytes)),
-                         residency.resident_chunks, static_cast<int>(phase1.size()),
-                         format_bytes(static_cast<double>(residency.resident_bytes -
-                             residency.resident_probability_bytes)),
-                         format_bytes(static_cast<double>(residency.streamed_read_bytes)),
-                         format_bytes(static_cast<double>(residency.budget_bytes)),
-                         format_bytes(static_cast<double>(residency.streamed_bytes)));
-        }
+        log_em_residency("Noise fit", "posteriors", "caches",
+                         static_cast<int>(phase1.size()), residency);
     }
 
     std::vector<ChunkFitChunk> chunks =
         shared_chunks(phase1, n_core, piece_cells, NoiseParams{});
     const auto t3 = clock_type::now();
-    stage.emplace(in_memory ? "noise fit (probabilities in memory)" : "noise fit",
-                  component, 0, largest_rows);
-    BlockNoiseFitResult fit;
-    if (use_wide_molecule_ids(phase1.front().rows)) {
-        fit = fit_shared_blocks<WideMoleculeIndex>(dir, phase1, out.quantiles, piece_factor,
-                                                   residency, opts, opts.prior_confidence,
-                                                   inputs.has_prior, &chunks);
-    } else {
-        fit = fit_shared_blocks<NarrowMoleculeIndex>(dir, phase1, out.quantiles, piece_factor,
-                                                     residency, opts, opts.prior_confidence,
-                                                     inputs.has_prior, &chunks);
-    }
+    stage.emplace("noise fit", component, 0, largest_rows);
+    const BlockNoiseFitResult fit =
+        fit_shared_blocks(dir, phase1, out.quantiles, piece_factor, residency, opts,
+                          opts.prior_confidence, inputs.has_prior, &chunks);
     out.noise_bytes_per_iteration = fit.bytes_per_iteration;
     out.noise_bytes_read = fit.bytes_read;
-    out.noise_bytes_written = fit.bytes_written;
     out.fit_seconds = seconds_since(t3);
     stage.reset();
     out.params = piece_global_params(inputs, opts, n_core, piece_cells, fit.params,
@@ -6235,9 +4341,6 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
                                opts.prior_confidence);
         if (opts.cluster_method == ClusterMethod::Mrf && opts.n_clusters > 1) {
             write_mrf_input(dir, chunk.chunk_id);
-        }
-        if (!opts.keep_probabilities) {
-            remove_if_exists(chunk_probabilities_path(dir, chunk.chunk_id));
         }
     }
     out.fit_seconds += seconds_since(tc);
@@ -6270,14 +4373,8 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
     if (opts.cluster_method == ClusterMethod::Mrf && opts.n_clusters > 1) {
         const auto tp = clock_type::now();
         const MemoryStage mrf_stage("mrf fit", component, 0, largest_rows);
-        ProfileFitResult profile;
-        if (use_wide_molecule_ids(phase1.front().rows)) {
-            profile = fit_profile_chunks<WideMoleculeIndex>(
-                dir, phase1, out.quantiles, inputs.gene_names, opts);
-        } else {
-            profile = fit_profile_chunks<NarrowMoleculeIndex>(
-                dir, phase1, out.quantiles, inputs.gene_names, opts);
-        }
+        ProfileFitResult profile =
+            fit_profile_chunks(dir, phase1, out.quantiles, inputs.gene_names, opts);
         out.profile_seconds = seconds_since(tp);
         out.profile_iterations = profile.iterations;
         out.profile_probabilities_in_memory = profile.probabilities_in_memory;
@@ -6299,10 +4396,6 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         out.profile_stopped_at_max_iters = profile.stopped_at_max_iters;
         out.profile_final = std::move(profile.final_exprs);
         for (auto& chunk : out.chunks) chunk.profile_iterations = profile.iterations;
-        if (!profile.trajectory.empty()) {
-            out.params.cluster_profiles = ProfileTrajectory{
-                inputs.gene_names, std::move(profile.trajectory)};
-        }
     }
     if (opts.ncv) {
         ChunkNcvOptions ncv_opts;
@@ -6345,16 +4438,16 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         if (ncv.usable) out.params.ncv = std::move(ncv.model);
     }
     out.params_path = chunk_component_params_path(dir, component);
-    write_piece_params(out.params_path, out.params);
+    write_global_params(out.params_path, out.params);
     if (opts.log) {
         log_noise("Noise model of piece " + std::to_string(component) + ":",
                   fit.params, fit.n_iters);
         spdlog::info("Piece {}: {} molecules in {} chunk(s), n_cells_init={} "
-                     "({} prior label(s)), {} MRF profile step(s), parameters written to '{}'.",
+                     "({} prior label(s)), {} MRF iteration(s), parameters written to '{}'.",
                      component, format_count(n_core), static_cast<int>(phase1.size()),
                      piece_cells,
                      prior_counts.size() > 1 ? static_cast<int>(prior_counts.size()) - 1 : 0,
-                     out.params.cluster_profiles ? out.params.cluster_profiles->steps.size() : 0,
+                     out.profile_iterations,
                      out.params_path);
     }
 
@@ -6369,7 +4462,7 @@ void remove_chunk_fit_files(const std::string& dir) {
         const std::string name = entry.path().filename().string();
         const std::string ext = entry.path().extension().string();
         const bool chunk_file = name.rfind("chunk-", 0) == 0 &&
-            (ext == ".nbr" || ext == ".probs" || ext == ".conf" || ext == ".mrf" || ext == ".mgraph" ||
+            (ext == ".nbr" || ext == ".conf" || ext == ".mrf" || ext == ".mgraph" ||
              ext == ".mrfg" || ext == ".nzg" || ext == ".mrfprobs" || ext == ".labels");
         const bool chunk_params = name.rfind("chunk-", 0) == 0 &&
             (name.find(".params.") != std::string::npos);
@@ -6396,37 +4489,13 @@ void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkCompon
                 {"iterations", chunk.iterations},
                 {"profile_iterations", chunk.profile_iterations},
                 {"normalization_factor", chunk.normalization_factor},
-                {"noise", {
-                    {"signal_mu", chunk.noise.signal_mu},
-                    {"signal_sigma", chunk.noise.signal_sigma},
-                    {"noise_mu", chunk.noise.noise_mu},
-                    {"noise_sigma", chunk.noise.noise_sigma},
-                    {"signal_count", chunk.noise.signal_count},
-                    {"molecule_count", chunk.noise.molecule_count},
-                }},
+                {"noise", noise_params_json(chunk.noise)},
             });
         }
         nlohmann::ordered_json noise = nullptr;
-        if (fit.params.noise) {
-            noise = {
-                {"signal_mu", fit.params.noise->signal_mu},
-                {"signal_sigma", fit.params.noise->signal_sigma},
-                {"noise_mu", fit.params.noise->noise_mu},
-                {"noise_sigma", fit.params.noise->noise_sigma},
-                {"signal_count", fit.params.noise->signal_count},
-                {"molecule_count", fit.params.noise->molecule_count},
-                {"q10", fit.params.noise->q10},
-                {"q90", fit.params.noise->q90},
-            };
-        }
+        if (fit.params.noise) noise = noise_params_json(*fit.params.noise);
         nlohmann::ordered_json graph = nullptr;
-        if (fit.params.graph) {
-            graph = {
-                {"long_edge_threshold_log", fit.params.graph->long_edge_threshold_log},
-                {"min_edge_length", fit.params.graph->min_edge_length},
-                {"normalization_factor", fit.params.graph->normalization_factor},
-            };
-        }
+        if (fit.params.graph) graph = graph_params_json(*fit.params.graph);
         pieces.push_back({
             {"component", fit.component},
             {"probabilities_in_memory", fit.probabilities_in_memory},
@@ -6437,7 +4506,6 @@ void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkCompon
             {"noise_resident_bytes", fit.noise_resident_bytes},
             {"noise_bytes_per_iteration", fit.noise_bytes_per_iteration},
             {"noise_bytes_read", fit.noise_bytes_read},
-            {"noise_bytes_written", fit.noise_bytes_written},
             {"n_molecules", fit.n_molecules},
             {"n_cells_init", fit.n_cells_init},
             {"far_distances", fit.far_distances},

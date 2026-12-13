@@ -68,11 +68,10 @@ NoiseFitResult fit_noise_probabilities(
     bool verbose
 ) {
     // Initialization: two-component Gaussian from quantiles
-    const double q10 = quantile(edge_lengths, 0.1);
-    const double q90 = quantile(edge_lengths, 0.9);
+    const auto [q10, q90] = quantiles(edge_lengths, 0.1, 0.9);
 
     // The fit itself is the one-block case of the block-list EM
-    // (noise_blocks.h): today's in-place sweep and M-step, with the
+    // (noise_blocks.h): the in-place sweep and M-step, with the
     // probabilities in memory.
     InMemoryNoiseBlock<IdxT> block(edge_lengths, adj_list, min_confidence);
     std::vector<NoiseFitBlock<IdxT>*> blocks{&block};

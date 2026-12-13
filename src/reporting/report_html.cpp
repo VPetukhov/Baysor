@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <sstream>
 #include <string_view>
 #include <unordered_map>
 
@@ -647,6 +646,15 @@ std::string figure_block(const std::string& id, const std::string& howto, const 
     return h + body + "</div>";
 }
 
+std::string cluster_legend(int n) {
+    std::string s;
+    for (int k = 1; k <= n; ++k) {
+        s += "<span><span class=\"sw\" style=\"background:" + to_hex(categorical_color(k - 1)) + "\"></span>" +
+             std::to_string(k) + "</span>";
+    }
+    return s;
+}
+
 std::string count_text(long long v) {
     std::string digits = std::to_string(v < 0 ? -v : v);
     for (std::ptrdiff_t i = static_cast<std::ptrdiff_t>(digits.size()) - 3; i > 0; i -= 3) digits.insert(i, 1, ',');
@@ -837,15 +845,10 @@ std::string inset_layers(const Context& c, const Inset& inset, const std::vector
 
 std::string inset_gallery(const Context& c, const std::vector<Inset>& insets, const std::string& id_prefix) {
     const size_t n = insets.size();
-    // Molecule layers: NCV and/or clusters.
-    std::vector<std::string> keys;
-    if (c.has_ncv) keys.push_back("ncv");
-    if (c.has_clusters) keys.push_back("cluster");
-    keys.push_back("gene");  // fallback: gray molecules when no colouring is available
-    if (c.has_ncv || c.has_clusters) keys.pop_back();
-
-    std::vector<Image8> images(n * keys.size());
-    std::vector<std::string> poly(n);
+    // Molecule layers: NCV and/or clusters, else one grey layer. A layer whose
+    // colour vector is missing draws the grey fallback (null).
+    struct InsetLayer { std::string key; const std::vector<uint32_t>* rgb; };
+    std::vector<InsetLayer> layers;
     // The insets draw the complete window rows of a sampled chunked report;
     // every other view keeps the report's own (sampled) molecules.
     const std::vector<double>& xs = c.inset_molecules ? c.inset_molecules->x : c.d.x;
@@ -857,23 +860,19 @@ std::string inset_gallery(const Context& c, const std::vector<Inset>& insets, co
         ? &c.inset_molecules->cluster_rgb : &c.cluster_rgb;
     if (ncv_rgb->size() != xs.size()) ncv_rgb = nullptr;
     if (cluster_rgb->size() != xs.size()) cluster_rgb = nullptr;
-    std::vector<uint32_t> grey;
-    bool needs_grey = false;
-    for (const auto& key : keys) {
-        needs_grey = needs_grey || (key == "ncv" && !ncv_rgb) ||
-                     (key == "cluster" && !cluster_rgb) || key == "gene";
-    }
-    if (needs_grey) grey.assign(xs.size(), 0x303030);
+    if (c.has_ncv) layers.push_back({"ncv", ncv_rgb});
+    if (c.has_clusters) layers.push_back({"cluster", cluster_rgb});
+    if (layers.empty()) layers.push_back({"plain", nullptr});
+
+    std::vector<Image8> images(n * layers.size());
+    std::vector<std::string> poly(n);
     parallel_for(0, static_cast<std::int64_t>(n), 1, [&](std::int64_t qi) {
         const size_t q = static_cast<size_t>(qi);
         const RasterWindow& w = insets[q].win;
         const double pad = (c.inset_radius + 1) * w.um_per_px;
         const auto ids = index.query(w.x0 - pad, w.y0 - pad, w.x1() + pad, w.y1() + pad);
-        for (size_t k = 0; k < keys.size(); ++k) {
-            const std::vector<uint32_t>* rgb = &grey;
-            if (keys[k] == "ncv" && ncv_rgb) rgb = ncv_rgb;
-            else if (keys[k] == "cluster" && cluster_rgb) rgb = cluster_rgb;
-            images[q * keys.size() + k] = render_molecules(w, xs, ys, *rgb, ids, c.inset_radius);
+        for (size_t k = 0; k < layers.size(); ++k) {
+            images[q * layers.size() + k] = render_molecules(w, xs, ys, layers[k].rgb, ids, c.inset_radius);
         }
         if (!c.polys.empty()) poly[q] = polygons_svg_path(c.polys, w);
     });
@@ -887,8 +886,12 @@ std::string inset_gallery(const Context& c, const std::vector<Inset>& insets, co
 
     std::string h = "<div class=\"grid\" style=\"--min:380px\">";
     for (size_t q = 0; q < n; ++q) {
-        std::vector<std::string> mol(keys.size());
-        for (size_t k = 0; k < keys.size(); ++k) mol[k] = uris[q * keys.size() + k];
+        std::vector<std::string> mol(layers.size());
+        std::vector<std::string> keys(layers.size());
+        for (size_t k = 0; k < layers.size(); ++k) {
+            mol[k] = uris[q * layers.size() + k];
+            keys[k] = layers[k].key;
+        }
         std::vector<std::string> stain_uris;
         for (size_t si = 0; si < c.stains.size(); ++si) stain_uris.push_back(stain_uris_all[si * n + q]);
         const RasterWindow& w = insets[q].win;
@@ -925,7 +928,7 @@ std::vector<std::pair<RasterWindow, std::string>> render_overview_tiles(const Co
         const double pad = (radius + 1) * t.um_per_px;
         // Stream the tile's molecules from the index: the tile would otherwise
         // hold the ids of every molecule it covers (all tiles at once).
-        imgs[static_cast<size_t>(k)] = render_molecules_scan(t, c.d.x, c.d.y, rgb, radius, [&](auto&& paint) {
+        imgs[static_cast<size_t>(k)] = render_molecules_scan(t, c.d.x, c.d.y, &rgb, radius, [&](auto&& paint) {
             c.index.for_each_in(t.x0 - pad, t.y0 - pad, t.x1() + pad, t.y1() + pad, [&](std::int64_t i) {
                 if (!include || (*include)[static_cast<std::size_t>(i)]) paint(i);
             });

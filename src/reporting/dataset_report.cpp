@@ -18,12 +18,6 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 
-std::string fmt(const char* f, double v) {
-    char buf[64];
-    std::snprintf(buf, sizeof buf, f, v);
-    return buf;
-}
-
 // Tissue mask on 20 um bins (bins with at least 10% of the 90th percentile count).
 struct TissueMask {
     Grid grid;
@@ -183,16 +177,16 @@ std::string noise_model_chart(const Context& c) {
     const double x_max = finite_quantile(el, 0.99);
     if (!(x_max > 0)) return "";
     const int n_bins = 50;
-    HistogramBins b = histogram_bins(el, n_bins, 0.0, x_max);
     const double bw = x_max / n_bins;
+    HistogramBins b;
+    b.edges.resize(n_bins + 1);
+    for (int i = 0; i <= n_bins; ++i) b.edges[i] = i * bw;
+    b.counts.assign(n_bins, 0.0);
+    // One pass: the bars are a density of the values < x_max (the clamped tail
+    // is dropped), and the confidence sum sets the component weights.
     double total = 0;
-    for (double v : el) if (v < x_max) total += 1;
-    // Drop the clamped tail so the bars are a density of the values < x_max.
-    {
-        b.counts.assign(n_bins, 0.0);
-        for (double v : el) if (v < x_max) b.counts[std::min(n_bins - 1, static_cast<int>(v / bw))] += 1;
-        for (double& v : b.counts) v /= std::max(1.0, total) * bw;
-    }
+    for (double v : el) if (v < x_max) { b.counts[std::min(n_bins - 1, static_cast<int>(v / bw))] += 1; total += 1; }
+    for (double& v : b.counts) v /= std::max(1.0, total) * bw;
     double n1 = 0;
     for (double v : c.d.confidence) n1 += v;
     const double w1 = n1 / std::max<size_t>(1, c.d.confidence.size()), w2 = 1.0 - w1;
@@ -284,12 +278,8 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
         OverviewLayer L{"mol", "cluster", "", render_overview_tiles(c, c.cluster_rgb, &inc, c.overview, c.overview_radius), {}, "mol"};
         layers.push_back(std::move(L));
         modes.push_back({"cluster", "cluster"});
-        legends += "<div class=\"legend\" data-g=\"mol\" data-k=\"cluster\"><span class=\"cap\">Clusters (assigned molecules):</span>";
-        for (int k = 1; k <= c.n_clusters; ++k) {
-            legends += "<span><span class=\"sw\" style=\"background:" + to_hex(categorical_color(k - 1)) + "\"></span>" +
-                       std::to_string(k) + "</span>";
-        }
-        legends += "</div>";
+        legends += "<div class=\"legend\" data-g=\"mol\" data-k=\"cluster\"><span class=\"cap\">Clusters (assigned molecules):</span>" +
+                   cluster_legend(c.n_clusters) + "</div>";
     }
     {
         // Smoothed maps on the map raster (kernel estimates, the Reports page "Maps").
@@ -493,7 +483,7 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
         std::vector<std::pair<std::string, std::string>> mm;
         if (c.has_ncv) mm.push_back({"ncv", "NCV colour"});
         if (c.has_clusters) mm.push_back({"cluster", c.has_assignment ? "cluster (noise grey)" : "cluster"});
-        if (mm.empty()) mm.push_back({"gene", "molecules"});
+        if (mm.empty()) mm.push_back({"plain", "molecules"});
         std::string insets_fig = layer_controls(c, "#ds-insets-g, #lightbox", "dsi", mm, !c.polys.empty());
         insets_fig += "<div id=\"ds-insets-g\">" + inset_gallery(c, insets, "ds-inset-") + "</div>";
         const std::string good = c.has_assignment
@@ -621,9 +611,11 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
     {
         const double bin = std::max(4.0, std::sqrt(area / 40000.0));
         const Grid g = make_grid(c.box, bin);
-        const auto cells_of = grid_cells(g, d.x, d.y);
         std::vector<double> total(g.size(), 0.0);
-        for (std::size_t i = 0; i < nm; ++i) if (cells_of[i] >= 0) total[cells_of[i]] += 1;
+        for (std::size_t i = 0; i < nm; ++i) {
+            const std::int64_t k = g.cell(d.x[i], d.y[i]);
+            if (k >= 0) total[static_cast<std::size_t>(k)] += 1;
+        }
         // Only the genes above min_count are scored; a bin-per-gene raster for
         // the others would be allocated and never read.
         const double min_count = std::max(100.0, static_cast<double>(n) / 5000.0);
@@ -631,7 +623,9 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
         for (int gi = 0; gi < G; ++gi) if (gene_cnt[gi] >= min_count) counts[gi].assign(g.size(), 0.0f);
         for (std::size_t i = 0; i < nm; ++i) {
             const int gi = d.gene[i] - 1;
-            if (gi >= 0 && gi < G && !counts[gi].empty() && cells_of[i] >= 0) counts[gi][cells_of[i]] += 1;
+            if (gi < 0 || gi >= G || counts[gi].empty()) continue;
+            const std::int64_t k = g.cell(d.x[i], d.y[i]);
+            if (k >= 0) counts[gi][static_cast<std::size_t>(k)] += 1;
         }
         // Rank genes by spatial structure beyond Poisson noise: chi-square of
         // the gene counts against the total density on bins of >= 16 um minus
@@ -691,16 +685,14 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
         const double hg = std::max(mr.h_cell, 2.0 * pg);
         const double hc = std::max(mr.h_mol, 2.0 * pg);
         // One pass fills the chosen genes' rasters and the all-molecule count
-        // the tissue mask blurs at its own bandwidth (REPORT-3, REPORT-22).
+        // the tissue mask blurs at its own bandwidth.
         std::vector<int> slot(G, -1);
         for (size_t q = 0; q < chosen.size(); ++q) slot[static_cast<size_t>(chosen[q])] = static_cast<int>(q);
-        std::vector<int> gene_labels(nm, -1);
-        for (std::size_t i = 0; i < nm; ++i) {
-            const int gi = d.gene[i] - 1;
-            gene_labels[i] = (gi >= 0 && gi < G) ? slot[static_cast<size_t>(gi)] : -1;
-        }
         SplatCounts gene_counts;
-        splat_rasters(gw, d.x, d.y, {}, &gene_labels, static_cast<int>(chosen.size()), true, nullptr, gene_counts);
+        splat_rasters(gw, d.x, d.y, 0, static_cast<int>(chosen.size()), [&](std::size_t i, float*) {
+            const int gi = d.gene[i] - 1;
+            return (gi >= 0 && gi < G) ? slot[static_cast<std::size_t>(gi)] : -1;
+        }, gene_counts);
         const std::vector<uint8_t> tissue_g = tissue_on(c, gw, hc, gene_counts.total);
         BlurredCounts gene_maps = blur_splats(gw, std::move(gene_counts), hg, false);
         for (auto& ch : gene_maps.channels) {
@@ -738,7 +730,7 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
             "follows the tissue architecture and agrees with the overview. Dots or empty holes mean the gene is too "
             "sparse for this bandwidth; straight edges mean tiles or bins.",
             map_viewer("ds-genev", gw, glayers, {}, c.st.map_tile,
-                       c.in.polygon_loader ? nullptr : &c.polys),
+                       c.outlines()),
             "Genes are ranked by the chi-square of their counts in ≥ 16 µm bins against the total molecule "
             "density, minus its Poisson expectation; genes whose map correlates above 0.85 with one already shown "
             "are skipped. Gaussian kernel density, h = " + fmt("%.2f", hg) + " µm, " + fmt("%.2f", pg) +
@@ -750,19 +742,15 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
         if (c.has_clusters) {
             h += section_start("ds-clusters", "Molecule clusters");
             std::vector<double> ccount(c.n_clusters + 1, 0.0);
-            std::vector<uint8_t> assigned(nm, 1);
             for (std::size_t i = 0; i < nm; ++i) {
                 const int k = (*c.in.molecule_clusters)[i];
                 if (k >= 1 && k <= c.n_clusters) ccount[k] += 1;
-                if (c.has_assignment) assigned[i] = (*c.in.assignment)[i] != 0;
-            }
-            // One pass: the assigned count and the K cluster counts.
-            std::vector<int> cluster_labels(nm, -1);
-            for (std::size_t i = 0; i < nm; ++i) {
-                if (assigned[static_cast<size_t>(i)]) cluster_labels[static_cast<size_t>(i)] = (*c.in.molecule_clusters)[i] - 1;
             }
             SplatCounts cluster_counts;
-            splat_rasters(gw, d.x, d.y, {}, &cluster_labels, c.n_clusters, true, &assigned, cluster_counts);
+            splat_rasters(gw, d.x, d.y, 0, c.n_clusters, [&](std::size_t i, float*) {
+                if (c.has_assignment && (*c.in.assignment)[i] == 0) return -2;
+                return (*c.in.molecule_clusters)[i] - 1;
+            }, cluster_counts);
             BlurredCounts cluster_maps = blur_splats(gw, std::move(cluster_counts), hc, true);
             channels_to_ratio(cluster_maps.channels, cluster_maps.total);
             std::vector<MapLayer> clayers(c.n_clusters);
@@ -791,7 +779,7 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
                 "cluster dominates. Clusters should form contiguous regions about a cell wide or larger. A speckled "
                 "mix means noisy clustering; a cluster that follows only tissue edges is an artifact.",
                 map_viewer("ds-clusterv", gw, clayers, {}, c.st.map_tile,
-                           c.in.polygon_loader ? nullptr : &c.polys),
+                           c.outlines()),
                 "Kernel share, h = " + fmt("%.2f", hc) + " µm; grey means fewer than " +
                     fmt("%.0f", kMinMolNeff) + " assigned molecules in the kernel. The <a href=\"#qc-maps\">QC maps</a> "
                     "tab's Dominant cluster map shows the winning cluster at each spot instead.",

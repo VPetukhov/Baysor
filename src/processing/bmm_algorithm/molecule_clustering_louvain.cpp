@@ -798,6 +798,7 @@ static ClusteringResult cluster_molecules_graph_backend(
     std::vector<int> membership = transfer_labels_from_anchor_vectors_exact(
         anchor_vecs, anchor_labels, ncv_model->mol_vecs, graph_k
     );
+    ncv_model->mol_vecs = Eigen::MatrixXf();  // the colours stream their own vectors
 
     if (verbose) {
         if (graph_stats.n_components > 1 || graph_stats.n_isolated > 0) {

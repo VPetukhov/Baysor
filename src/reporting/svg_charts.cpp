@@ -222,11 +222,16 @@ std::string chart_box(const std::string& svg, const std::string& payload) {
 
 HistogramBins histogram_bins(const std::vector<double>& values, int n_bins, double lo, double hi, double clip_q) {
     HistogramBins b;
+    if (n_bins < 1) return b;
+    bool any = false;
+    for (double x : values) any = any || std::isfinite(x);
+    if (!any) return b;
+    // Only the automatic range needs the finite values collected: a given
+    // range is binned in one pass over the input.
     std::vector<double> v;
-    v.reserve(values.size());
-    for (double x : values) if (std::isfinite(x)) v.push_back(x);
-    if (v.empty() || n_bins < 1) return b;
     if (!(hi > lo)) {
+        v.reserve(values.size());
+        for (double x : values) if (std::isfinite(x)) v.push_back(x);
         lo = *std::min_element(v.begin(), v.end());
         hi = (clip_q < 1.0) ? finite_quantile(v, clip_q) : *std::max_element(v.begin(), v.end());
         if (!(hi > lo)) { lo -= 0.5; hi += 0.5; }
@@ -235,7 +240,8 @@ HistogramBins histogram_bins(const std::vector<double>& values, int n_bins, doub
     b.edges.resize(n_bins + 1);
     for (int i = 0; i <= n_bins; ++i) b.edges[i] = lo + i * w;
     b.counts.assign(n_bins, 0.0);
-    for (double x : v) {
+    for (double x : (v.empty() ? values : v)) {
+        if (!std::isfinite(x)) continue;
         // Clamp in double first: a value far above the range would convert out
         // of int range (UB) before the clamp.
         const double t = std::clamp(std::floor((x - lo) / w), 0.0, static_cast<double>(n_bins - 1));
@@ -245,8 +251,7 @@ HistogramBins histogram_bins(const std::vector<double>& values, int n_bins, doub
 }
 
 std::string svg_histogram(const HistogramBins& bins, const ChartOptions& o,
-                          const std::vector<ChartLine>& lines, const std::vector<ChartMarker>& markers,
-                          const std::string& bar_color) {
+                          const std::vector<ChartLine>& lines, const std::vector<ChartMarker>& markers) {
     if (bins.counts.empty()) return empty_chart(o);
     Frame f{o.width, o.height};
     f.x0 = bins.edges.front();
@@ -270,7 +275,7 @@ std::string svg_histogram(const HistogramBins& bins, const ChartOptions& o,
     draw_axes(s, f, o, nice_ticks(f.x0, f.x1), yt, [&](double v) {
         return format_number(o.log_y ? std::round(std::pow(10.0, v) - 1.0) : v);
     });
-    s << "<g fill=\"" << bar_color << "\" fill-opacity=\"0.85\">";
+    s << "<g fill=\"#4e79a7\" fill-opacity=\"0.85\">";
     for (size_t i = 0; i < bins.counts.size(); ++i) {
         const double xa = f.sx(bins.edges[i]), xb = f.sx(bins.edges[i + 1]);
         const double ya = f.sy(ty(bins.counts[i]));

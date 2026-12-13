@@ -1,10 +1,9 @@
 #pragma once
 
 // The output stage of a run: the molecule table, the cell stats (with the QC
-// flags), the polygons and the count matrix, from a segmentation result. It
-// was the inline body of `run`'s output stage; the chunked path writes a
-// single-chunk piece through the same function, so that its files are the
-// monolith's byte for byte (C5b in notes/limited-memory/chunks/impl-stitch.md).
+// flags), the polygons and the count matrix, from a segmentation result. A
+// single-chunk piece goes through the same function, so its files are the
+// monolith's byte for byte.
 //
 // `n_cells` labels are 1..n_cells; `n_cell_names` covers labels above n_cells
 // (#165: the molecule table and the polygons are named like the cells).

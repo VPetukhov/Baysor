@@ -61,26 +61,29 @@ TEST(Bug5_NcvColor, EmbeddingWithFewerAnchorsThanPcaDimsExitsCleanly) {
     const Eigen::MatrixXf mol_vecs = random_mol_vecs(20, 9);
     const std::vector<double> confidence(9, 0.99);
 
-    auto colors = baysor::gene_composition_color_embedding(mol_vecs, confidence);
+    auto colors = baysor::ncv_colors_of_vectors(mol_vecs, confidence);
 
     expect_valid_hex_colors(colors, 9u);
 }
 
-// Same input through the report entry point (include_report_umap=true), which
-// additionally fits the 2D report UMAP on the same 9 anchors.
+// The same anchors with the 2D report UMAP (include_report_umap=true).
 TEST(Bug5_NcvColor, ReportEmbeddingWithFewerAnchorsThanPcaDimsExitsCleanly) {
     const Eigen::MatrixXf mol_vecs = random_mol_vecs(20, 9);
     const std::vector<double> confidence(9, 0.99);
+    std::vector<std::int64_t> ids(9);
+    for (int i = 0; i < 9; ++i) ids[static_cast<std::size_t>(i)] = i;
 
-    auto res = baysor::gene_composition_report_embedding(mol_vecs, confidence);
+    Eigen::MatrixXd lab;
+    const auto model = baysor::finalize_ncv_color_model(ids, confidence, mol_vecs, 20000, 42, 10, 15,
+                                                        /*include_report_umap=*/true, &lab);
 
-    expect_valid_hex_colors(res.colors, 9u);
-    EXPECT_GT(res.anchor_count, 1);
-    ASSERT_EQ(res.sample_ids.size(), 9u);
-    ASSERT_EQ(res.sample_umap_x.size(), res.sample_ids.size());
-    ASSERT_EQ(res.sample_umap_y.size(), res.sample_ids.size());
-    for (double v : res.sample_umap_x) EXPECT_TRUE(std::isfinite(v));
-    for (double v : res.sample_umap_y) EXPECT_TRUE(std::isfinite(v));
+    expect_valid_hex_colors(baysor::embedding_to_hex(lab), 9u);
+    EXPECT_GT(model.anchor_count, 1);
+    ASSERT_EQ(model.sample_ids.size(), 9u);
+    ASSERT_EQ(model.sample_umap_x.size(), model.sample_ids.size());
+    ASSERT_EQ(model.sample_umap_y.size(), model.sample_ids.size());
+    for (double v : model.sample_umap_x) EXPECT_TRUE(std::isfinite(v));
+    for (double v : model.sample_umap_y) EXPECT_TRUE(std::isfinite(v));
 }
 
 // The streaming entry point used by `baysor run` / `baysor preview`: all 9
@@ -92,15 +95,10 @@ TEST(Bug5_NcvColor, StreamingWithFewerAnchorsThanPcaDimsExitsCleanly) {
     for (int i = 0; i < n; ++i) genes[i] = i % 5;  // 5 genes, as in tiny.csv
     const std::vector<double> confidence(n, 0.99);
 
-    auto colors = baysor::gene_composition_color_embedding_streaming(
-        pos, genes, /*n_genes=*/5, confidence,
-        /*k_neighbors=*/8,
-        /*basis_sample_size=*/20000,
-        /*sample_size=*/20000,
-        /*seed=*/42,
-        /*n_pca_dims=*/10,
-        /*graph_k=*/15
-    );
+    baysor::NcvFullOptions opts;
+    opts.basis_sample_size = 20000;
+    auto colors = baysor::ncv_full_colors(pos, genes, /*n_genes=*/5, confidence,
+                                          /*k_neighbors=*/8, opts);
 
     expect_valid_hex_colors(colors, n);
 }
@@ -114,27 +112,23 @@ TEST(Bug5_NcvColor, StreamingWithTwoAnchorsExitsCleanly) {
     for (int i = 0; i < n; ++i) genes[i] = i % 2;
     const std::vector<double> confidence(n, 0.99);
 
-    auto colors = baysor::gene_composition_color_embedding_streaming(
-        pos, genes, /*n_genes=*/2, confidence,
-        /*k_neighbors=*/3,
-        /*basis_sample_size=*/2,
-        /*sample_size=*/2,
-        /*seed=*/42,
-        /*n_pca_dims=*/10,
-        /*graph_k=*/15
-    );
+    baysor::NcvFullOptions opts;
+    opts.basis_sample_size = 2;
+    opts.sample_size = 2;
+    auto colors = baysor::ncv_full_colors(pos, genes, /*n_genes=*/2, confidence,
+                                          /*k_neighbors=*/3, opts);
 
     expect_valid_hex_colors(colors, n);
 }
 
-// graph_k=0 must not leave the interpolation k-NN of compute_ncv_embedding empty.
+// graph_k=0 must not leave the interpolation k-NN empty.
 TEST(Bug5_NcvColor, ZeroGraphKDoesNotReadPastEmptyKnnResults) {
     const Eigen::MatrixXf mol_vecs = random_mol_vecs(10, 30);
     const std::vector<double> confidence(30, 0.99);
 
-    auto colors = baysor::gene_composition_color_embedding(
-        mol_vecs, confidence, /*sample_size=*/20000, /*seed=*/42,
-        /*n_pca_dims=*/10, /*graph_k=*/0);
+    baysor::NcvFullOptions opts;
+    opts.graph_k = 0;
+    auto colors = baysor::ncv_colors_of_vectors(mol_vecs, confidence, opts);
 
     expect_valid_hex_colors(colors, 30u);
 }
@@ -190,8 +184,7 @@ TEST(Bug5_Cli, TinyDatasetRunExitsCleanlyForAllClusterMethods) {
     }
 }
 
-// `baysor segfree` drives the non-streaming entry point
-// (gene_composition_color_embedding).
+// `baysor segfree` colours the NCV vectors it has computed (ncv_colors_of_vectors).
 TEST(Bug5_Cli, TinyDatasetSegfreeExitsCleanly) {
     TempDir tmp("bug5_segfree");
     const std::string csv = write_text(tmp, "tiny.csv", tiny_csv_content());

@@ -13,15 +13,20 @@
 #include <Eigen/Dense>
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
 namespace baysor {
 
-/// Version of the companion binary file written next to a parameters JSON.
-/// Version 2 adds the fast colours' gene coordinates (--ncv-method fast, see
-/// ncv_fast.h); a version 1 model is not read, so a chunked run of an older
-/// store refits instead of mixing two layouts.
+/// The log transform of the neighbourhood count matrix behind every NCV
+/// vector: a count per 10,000 neighbourhood pairs, plus a small floor.
+inline float ncv_log_transform(float value) {
+    return std::log(value * 10000.0f + 1e-5f);
+}
+
+/// Version of the companion binary file written next to a parameters JSON; a
+/// file of another version is not read.
 inline constexpr int kNcvModelVersion = 2;
 
 /// The LAB normalisation of `fit_lab_normalization_params` /
@@ -48,10 +53,9 @@ struct NcvLabParams {
 struct NcvColorModel {
     int version = kNcvModelVersion;
 
-    /// Neighbourhood size of the NCV vectors (today's
-    /// `gene_composition_neighborhood`).
+    /// Neighbourhood size of the NCV vectors (`gene_composition_neighborhood`).
     int spatial_k = 0;
-    /// Randomized-index dimensions of the gene embedding (20 today).
+    /// Randomized-index dimensions of the gene embedding.
     int n_components = 0;
     /// Distance floor of the neighbourhood weights, the median closest
     /// non-zero distance of the piece's core molecules.
@@ -64,8 +68,7 @@ struct NcvColorModel {
     Eigen::MatrixXf gene_emb_t;
     Eigen::MatrixXf basis_vecs;
 
-    /// Colour fit options, as the monolith passes them to
-    /// gene_composition_color_embedding_streaming().
+    /// Colour fit options (NcvFullOptions).
     int sample_size = 20000;
     int seed = 42;
     int n_pca_dims = 10;

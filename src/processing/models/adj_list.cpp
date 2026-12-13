@@ -24,22 +24,6 @@ AdjList<IdxT> AdjList<IdxT>::from_edge_list(
         n_edges, n_verts);
 }
 
-template<class IdxT>
-AdjList<IdxT> AdjList<IdxT>::from_edge_list_with_distances(
-    const IdxT* edges_src, const IdxT* edges_dst,
-    const double* edge_dists, double min_edge_length,
-    std::int64_t n_edges, std::int64_t n_verts
-) {
-    check_edge_list<IdxT>(edges_src, edges_dst, edge_dists, n_edges, n_verts,
-                          "AdjList::from_edge_list");
-    return from_edge_list_weighted(
-        edges_src, edges_dst,
-        [edge_dists, min_edge_length](std::int64_t i) {
-            return edge_weight_from_length(edge_dists[i], min_edge_length);
-        },
-        n_edges, n_verts);
-}
-
 template struct AdjList<NarrowMoleculeIndex>;
 template struct AdjList<WideMoleculeIndex>;
 

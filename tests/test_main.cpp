@@ -195,7 +195,6 @@ static baysor::BmmData<2> make_disconnected_bmm_data() {
     }
 
     data.assignment = {1, 1, 1, 2, 2, 2, 3, 3};
-    data.max_component_guid = 3;
     data.noise_position_density = 1e-6;
     data.noise_density = 1e-6;
     data.prior_seg_confidence = 0.2;
@@ -364,7 +363,7 @@ static baysor::Component<2> make_one_gene_component(
     Eigen::Matrix2d sigma = Eigen::Matrix2d::Identity() * variance;
     baysor::MvNormal<2> pos_params(center, sigma);
     baysor::CategoricalSmoothed comp_params(1, 1.0);
-    comp_params.set_dense_counts({1.0f});
+    baysor_test::set_dense_counts(comp_params, {1.0f});
     baysor::Component<2> comp(pos_params, comp_params, std::nullopt, guid);
     comp.prior_probability = prior_probability;
     comp.n_samples = n_samples;
@@ -384,7 +383,7 @@ static baysor::Component<2> make_two_gene_component(
     Eigen::Matrix2d sigma = Eigen::Matrix2d::Identity() * variance;
     baysor::MvNormal<2> pos_params(center, sigma);
     baysor::CategoricalSmoothed comp_params(2, 1.0);
-    comp_params.set_dense_counts({1.0f, 1.0f});
+    baysor_test::set_dense_counts(comp_params, {1.0f, 1.0f});
     baysor::Component<2> comp(pos_params, comp_params, std::nullopt, guid);
     comp.prior_probability = prior_probability;
     comp.n_samples = n_samples;
@@ -416,7 +415,6 @@ static baysor::BmmData<2> make_two_component_competition_data() {
         /*prior_probability=*/1.0, /*n_samples=*/1, /*guid=*/3));
 
     data.assignment = {0, 1, 1, 1, 2, 3};
-    data.max_component_guid = 3;
     data.cluster_penalty_mult = 0.25;
     data.use_gene_smoothing = true;
     data.mrf_strength = 0.1;
@@ -448,7 +446,6 @@ static baysor::BmmData<2> make_last_component_competition_data() {
         /*prior_probability=*/1.0, /*n_samples=*/1, /*guid=*/3));
 
     data.assignment = {0, 1, 1, 1, 3, 2};
-    data.max_component_guid = 3;
     data.cluster_penalty_mult = 0.25;
     data.use_gene_smoothing = true;
     data.mrf_strength = 0.1;
@@ -474,7 +471,6 @@ static baysor::BmmData<2> make_noise_competition_data() {
         /*prior_probability=*/1e-3, /*n_samples=*/1, /*guid=*/1));
 
     data.assignment = {0, 1};
-    data.max_component_guid = 1;
     data.use_gene_smoothing = true;
     data.mrf_strength = 0.1;
     return data;
@@ -497,7 +493,6 @@ static baysor::BmmData<2> make_noise_density_skip_empty_component_data() {
         /*prior_probability=*/1.0, /*n_samples=*/0, /*guid=*/2));
 
     data.assignment = {1, 1};
-    data.max_component_guid = 2;
     data.noise_position_density = 2.0;
     return data;
 }
@@ -693,15 +688,13 @@ TEST(Component, IndexedMaximizeMatchesTheSelectedMolecules) {
     const std::vector<int> gene_sel = {0, 1, 0};
     const int all_ids[] = {0, 1, 2};
 
-    contiguous.maximize_indexed(pos_sel, gene_sel, all_ids, /*n_points=*/3,
-                                /*freeze_position=*/false, /*freeze_composition=*/false);
-    indexed.maximize_indexed(pos_data, gene_ids, mol_ids, /*n_points=*/3,
-                             /*freeze_position=*/false, /*freeze_composition=*/false);
+    contiguous.maximize_indexed(pos_sel, gene_sel, all_ids, /*n_points=*/3);
+    indexed.maximize_indexed(pos_data, gene_ids, mol_ids, /*n_points=*/3);
 
     EXPECT_EQ(indexed.n_samples, contiguous.n_samples);
     EXPECT_EQ(indexed.composition_params.n_genes, contiguous.composition_params.n_genes);
     EXPECT_NEAR(indexed.composition_params.sum_counts, contiguous.composition_params.sum_counts, 1e-12);
-    expect_vector_near(indexed.composition_params.dense_counts(), contiguous.composition_params.dense_counts(), 1e-6);
+    expect_vector_near(baysor_test::dense_counts(indexed.composition_params), baysor_test::dense_counts(contiguous.composition_params), 1e-6);
     EXPECT_NEAR(indexed.position_params.mu(0), contiguous.position_params.mu(0), 1e-12);
     EXPECT_NEAR(indexed.position_params.mu(1), contiguous.position_params.mu(1), 1e-12);
     EXPECT_NEAR(indexed.position_params.sigma(0, 0), contiguous.position_params.sigma(0, 0), 1e-12);
@@ -1581,7 +1574,7 @@ TEST(KNN, SmallGrid) {
     pts.col(2) << 0.0, 1.0;
     pts.col(3) << 1.0, 1.0;
 
-    auto result = baysor::knn_parallel(pts, pts, 3, true);
+    auto result = baysor::knn_parallel(pts, pts, 3);
 
     ASSERT_EQ(result.n, 4);
     ASSERT_EQ(result.k, 3);
@@ -1601,7 +1594,7 @@ TEST(KNN, SelfQuery) {
     pts.col(1) << 3.0, 0.0;
     pts.col(2) << 0.0, 4.0;
 
-    auto result = baysor::knn_parallel(pts, pts, 2, true);
+    auto result = baysor::knn_parallel(pts, pts, 2);
 
     // First neighbor is always self
     for (int i = 0; i < 3; ++i) {
@@ -1615,7 +1608,7 @@ TEST(KNN, 3D) {
     pts.col(0) << 0.0, 0.0, 0.0;
     pts.col(1) << 3.0, 4.0, 0.0;
 
-    auto result = baysor::knn_parallel(pts, pts, 2, true);
+    auto result = baysor::knn_parallel(pts, pts, 2);
 
     EXPECT_NEAR(result.dist_row(0)[1], 5.0, 1e-10);
     EXPECT_NEAR(result.dist_row(1)[1], 5.0, 1e-10);
@@ -1631,7 +1624,7 @@ TEST(KNN, 3DTieOrderIsDeterministic) {
     Eigen::MatrixXd query(3, 1);
     query.col(0) = pts.col(0);
 
-    auto result = baysor::knn_parallel(pts, query, 4, true);
+    auto result = baysor::knn_parallel(pts, query, 4);
 
     ASSERT_EQ(result.n, 1);
     ASSERT_EQ(result.k, 4);
@@ -1642,39 +1635,6 @@ TEST(KNN, 3DTieOrderIsDeterministic) {
     EXPECT_NEAR(result.dist_row(0)[1], 1.0, 1e-10);
     EXPECT_NEAR(result.dist_row(0)[2], 1.0, 1e-10);
     EXPECT_NEAR(result.dist_row(0)[3], 1.0, 1e-10);
-}
-
-// ============================================================================
-// count_array_sparse
-// ============================================================================
-
-TEST(SparseCount, Basic) {
-    // Gene IDs (1-based): {1, 2, 1, 3, 2}
-    int values[] = {1, 2, 1, 3, 2};
-    auto sv = baysor::count_array_sparse(values, 5, 3);
-
-    EXPECT_EQ(sv.size(), 3);
-    EXPECT_FLOAT_EQ(sv.coeff(0), 2.0f);  // gene 1: 2 counts
-    EXPECT_FLOAT_EQ(sv.coeff(1), 2.0f);  // gene 2: 2 counts
-    EXPECT_FLOAT_EQ(sv.coeff(2), 1.0f);  // gene 3: 1 count
-}
-
-TEST(SparseCount, Weighted) {
-    int values[] = {1, 1, 2};
-    double weights[] = {0.5, 1.5, 3.0};
-    auto sv = baysor::count_array_sparse(values, 3, 2, weights);
-
-    EXPECT_FLOAT_EQ(sv.coeff(0), 2.0f);  // gene 1: 0.5 + 1.5
-    EXPECT_FLOAT_EQ(sv.coeff(1), 3.0f);  // gene 2: 3.0
-}
-
-TEST(SparseCount, Normalized) {
-    int values[] = {1, 2, 2};
-    auto sv = baysor::count_array_sparse(values, 3, 2, nullptr, true);
-
-    // gene 1: 1/3, gene 2: 2/3
-    EXPECT_NEAR(sv.coeff(0), 1.0f / 3.0f, 1e-5f);
-    EXPECT_NEAR(sv.coeff(1), 2.0f / 3.0f, 1e-5f);
 }
 
 // ============================================================================
@@ -2814,9 +2774,7 @@ TEST(NeighborhoodComposition, EstimateGeneVectors) {
     }
     cm.makeCompressed();
 
-    std::vector<int> gene_ids = {1, 2, 3, 1, 2, 3, 1, 2, 3, 1};
-
-    auto gene_vecs = baysor::estimate_gene_vectors(cm, gene_ids, 2, "ri", false);
+    auto gene_vecs = baysor::estimate_gene_vectors(cm, 2, false);
 
     // Should be 2 (components) x 3 (genes)
     EXPECT_EQ(gene_vecs.rows(), 2);
@@ -2830,8 +2788,7 @@ TEST(NeighborhoodComposition, EstimateGeneVectorsPerMolecule) {
     }
     cm.makeCompressed();
 
-    std::vector<int> gene_ids(10, 1);
-    auto mol_vecs = baysor::estimate_gene_vectors(cm, gene_ids, 5, "ri", true);
+    auto mol_vecs = baysor::estimate_gene_vectors(cm, 5, true);
 
     // Should be 5 (components) x 10 (molecules)
     EXPECT_EQ(mol_vecs.rows(), 5);
@@ -2852,7 +2809,7 @@ TEST(NeighborhoodComposition, ProjectNeighborhoodVectorsMatchesLoggedCountMatrix
     const double dist_floor = baysor::neighborhood_distance_floor(pos, &query_ids);
 
     auto cm = baysor::neighborhood_count_matrix_subset(
-        pos, genes, query_ids, k_neighbors, n_genes, nullptr, true, true, dist_floor
+        pos, genes, query_ids, k_neighbors, n_genes, dist_floor
     );
     for (int k = 0; k < cm.outerSize(); ++k) {
         for (Eigen::SparseMatrix<float>::InnerIterator it(cm, k); it; ++it) {
@@ -2860,10 +2817,10 @@ TEST(NeighborhoodComposition, ProjectNeighborhoodVectorsMatchesLoggedCountMatrix
         }
     }
 
-    auto gene_emb_t = baysor::estimate_gene_vectors(cm, genes, 4, "ri", false);
-    auto expected = baysor::project_gene_vectors(gene_emb_t, cm);
+    auto gene_emb_t = baysor::estimate_gene_vectors(cm, 4, false);
+    auto expected = baysor::dense_times_sparse(gene_emb_t, cm);
     auto actual = baysor::project_neighborhood_vectors(
-        pos, genes, k_neighbors, gene_emb_t, n_genes, &query_ids, nullptr, true, true, dist_floor, true
+        pos, genes, k_neighbors, gene_emb_t, n_genes, &query_ids, dist_floor
     );
 
     ASSERT_EQ(actual.rows(), expected.rows());
@@ -2874,32 +2831,6 @@ TEST(NeighborhoodComposition, ProjectNeighborhoodVectorsMatchesLoggedCountMatrix
 // ============================================================================
 // Color embedding
 // ============================================================================
-
-TEST(ColorUtils, NormalizeEmbedding) {
-    Eigen::MatrixXd emb(3, 100);
-    std::mt19937 rng(42);
-    std::normal_distribution<double> dist(0.0, 1.0);
-    for (int i = 0; i < 3; ++i) {
-        for (int j = 0; j < 100; ++j) {
-            emb(i, j) = dist(rng);
-        }
-    }
-
-    baysor::normalize_embedding_to_lab_range(emb);
-
-    // L channel should be in [~10, ~90]
-    for (int j = 0; j < 100; ++j) {
-        EXPECT_GE(emb(0, j), 0.0);
-        EXPECT_LE(emb(0, j), 100.0);
-    }
-    // a, b channels should be in [-100, 100]
-    for (int j = 0; j < 100; ++j) {
-        EXPECT_GE(emb(1, j), -110.0);
-        EXPECT_LE(emb(1, j), 110.0);
-        EXPECT_GE(emb(2, j), -110.0);
-        EXPECT_LE(emb(2, j), 110.0);
-    }
-}
 
 TEST(ColorUtils, EmbeddingToHex) {
     // Middle gray in LAB: L=50, a=0, b=0
@@ -2930,7 +2861,9 @@ TEST(ColorUtils, GeneCompositionColorEmbedding) {
     // The embedding helper fits on high-confidence molecules (>= 0.95).
     std::vector<double> confidence(50, 0.99);
 
-    auto colors = baysor::gene_composition_color_embedding(mol_vecs, confidence, 30);
+    baysor::NcvFullOptions opts;
+    opts.sample_size = 30;
+    auto colors = baysor::ncv_colors_of_vectors(mol_vecs, confidence, opts);
 
     ASSERT_EQ(colors.size(), 50u);
     for (const auto& c : colors) {
@@ -2950,7 +2883,9 @@ TEST(ColorUtils, GeneCompositionColorEmbeddingFallsBackWithoutHighConfidenceAnch
     }
 
     std::vector<double> confidence(mol_vecs.cols(), 0.20);
-    auto colors = baysor::gene_composition_color_embedding(mol_vecs, confidence, 30);
+    baysor::NcvFullOptions opts;
+    opts.sample_size = 30;
+    auto colors = baysor::ncv_colors_of_vectors(mol_vecs, confidence, opts);
 
     ASSERT_EQ(colors.size(), static_cast<size_t>(mol_vecs.cols()));
     for (const auto& c : colors) {
@@ -2971,7 +2906,9 @@ TEST(ColorUtils, GeneCompositionColorEmbeddingLowersThresholdWhenNeeded) {
     // No molecule reaches the historical 0.95 cutoff, but all molecules qualify
     // once the adaptive ladder relaxes to 0.90.
     std::vector<double> confidence(mol_vecs.cols(), 0.92);
-    auto colors = baysor::gene_composition_color_embedding(mol_vecs, confidence, 30);
+    baysor::NcvFullOptions opts;
+    opts.sample_size = 30;
+    auto colors = baysor::ncv_colors_of_vectors(mol_vecs, confidence, opts);
 
     ASSERT_EQ(colors.size(), static_cast<size_t>(mol_vecs.cols()));
     bool saw_non_fallback = false;
@@ -3001,14 +2938,13 @@ TEST(ColorUtils, GeneCompositionColorEmbeddingStreamingDoesNotCollapseToSingleCo
         }
     }
 
-    auto colors = baysor::gene_composition_color_embedding_streaming(
-        pos, genes, /*n_genes=*/3, confidence,
-        /*k_neighbors=*/8,
-        /*basis_sample_size=*/60,
-        /*sample_size=*/30,
-        /*seed=*/1,
-        /*n_pca_dims=*/3
-    );
+    baysor::NcvFullOptions opts;
+    opts.basis_sample_size = 60;
+    opts.sample_size = 30;
+    opts.seed = 1;
+    opts.n_pca_dims = 3;
+    auto colors = baysor::ncv_full_colors(pos, genes, /*n_genes=*/3, confidence,
+                                          /*k_neighbors=*/8, opts);
 
     ASSERT_EQ(colors.size(), static_cast<size_t>(n));
     std::set<std::string> unique(colors.begin(), colors.end());
@@ -3037,14 +2973,13 @@ TEST(ColorUtils, GeneCompositionColorEmbeddingStreamingMatchesPrecomputedModel) 
         }
     }
 
-    auto expected = baysor::gene_composition_color_embedding_streaming(
-        pos, genes, /*n_genes=*/3, confidence,
-        /*k_neighbors=*/8,
-        /*basis_sample_size=*/48,
-        /*sample_size=*/24,
-        /*seed=*/7,
-        /*n_pca_dims=*/3
-    );
+    baysor::NcvFullOptions opts;
+    opts.basis_sample_size = 48;
+    opts.sample_size = 24;
+    opts.seed = 7;
+    opts.n_pca_dims = 3;
+    auto expected = baysor::ncv_full_colors(pos, genes, /*n_genes=*/3, confidence,
+                                            /*k_neighbors=*/8, opts);
 
     auto model = baysor::fit_ncv_projected_model(
         pos, genes, /*n_genes=*/3, confidence,
@@ -3054,16 +2989,8 @@ TEST(ColorUtils, GeneCompositionColorEmbeddingStreamingMatchesPrecomputedModel) 
         /*include_full_projection=*/true
     );
 
-    auto actual = baysor::gene_composition_color_embedding_streaming(
-        pos, genes, /*n_genes=*/3, confidence,
-        /*k_neighbors=*/8,
-        /*basis_sample_size=*/48,
-        /*sample_size=*/24,
-        /*seed=*/7,
-        /*n_pca_dims=*/3,
-        /*graph_k=*/15,
-        &model
-    );
+    auto actual = baysor::ncv_full_colors(pos, genes, /*n_genes=*/3, confidence,
+                                          /*k_neighbors=*/8, opts, &model.basis);
 
     EXPECT_EQ(actual, expected);
 }
@@ -3079,16 +3006,14 @@ TEST(BmmLoop, StableDisconnectedComponentsRemainStable) {
     opts.n_iters = 3;
     opts.assignment_history_depth = 3;
     opts.verbose = false;
-    opts.refine = false;
     opts.min_molecules_display = 2;
     const auto summary = baysor::bmm(data, opts);
 
     EXPECT_EQ(data.n_components(), 3);
     EXPECT_EQ(data.assignment, (std::vector<int>{1, 1, 1, 2, 2, 2, 3, 3}));
-    // Without the refinement nothing derives from the vote window, so bmm()
-    // releases it and the summary stays empty.
+    // The vote reads the window; bmm() then releases it.
     EXPECT_TRUE(data.assignment_history.empty());
-    EXPECT_FALSE(summary.from_history);
+    EXPECT_EQ(summary.stability.history_window, 3);
     EXPECT_EQ(data.n_components_trace.size(), 4u);  // initial trace + one per iteration
 }
 
@@ -3122,19 +3047,25 @@ TEST(BmmLoop, EstepStatsReportsChangedAssignments) {
 }
 
 TEST(BmmLoop, ConnectedComponentSplitMatchesAcrossThreadCounts) {
-    auto one_thread = make_disconnected_bmm_data();
-    auto many_threads = make_disconnected_bmm_data();
-    one_thread.assignment.assign(one_thread.assignment.size(), 1);
-    many_threads.assignment = one_thread.assignment;
-
-    baysor_test::PoolSizeGuard pool(1);
-    baysor::split_cells_by_connected_components(one_thread);
-    baysor::set_thread_pool_size(4);
-    baysor::split_cells_by_connected_components(many_threads);
-
-    const std::vector<int> expected = {1, 1, 1, 0, 0, 0, 0, 0};
-    EXPECT_EQ(one_thread.assignment, expected);
-    EXPECT_EQ(many_threads.assignment, expected);
+    // One component over three disconnected groups: the split of the last
+    // (and only) iteration keeps the largest group and resets the others to
+    // noise, for any thread count.
+    std::vector<int> assignment[2];
+    for (int t = 0; t < 2; ++t) {
+        baysor_test::GlobalRngGuard rng_guard;
+        baysor_test::PoolSizeGuard pool(t == 0 ? 1 : 4);
+        auto data = make_disconnected_bmm_data();
+        data.components.erase(data.components.begin() + 1, data.components.end());
+        data.assignment.assign(data.assignment.size(), 1);
+        data.confidence.assign(data.confidence.size(), 1.0);
+        baysor::BmmOptions opts;
+        opts.n_iters = 1;
+        opts.verbose = false;
+        baysor::bmm(data, opts);
+        assignment[t] = data.assignment;
+    }
+    EXPECT_EQ(assignment[0], (std::vector<int>{1, 1, 1, 0, 0, 0, 0, 0}));
+    EXPECT_EQ(assignment[1], assignment[0]);
 }
 
 TEST(BmmLoop, ClusterPenaltyCanFlipWinner) {
@@ -3188,40 +3119,16 @@ TEST(BmmLoop, NoiseDensityCompetesWithComponents) {
 TEST(BmmLoop, NoiseDensitySkipsEmptyComponentsLikeJulia) {
     auto data = make_noise_density_skip_empty_component_data();
 
-    baysor::maximize(data, /*freeze_composition=*/false, /*freeze_position=*/true);
+    baysor::maximize(data);
 
     EXPECT_NEAR(data.noise_density, 1.0, 1e-12);
     EXPECT_EQ(data.components[0].composition_params.n_genes, 2);
     EXPECT_LE(data.components[1].composition_params.sum_counts, 1e-12);
 }
 
-TEST(BmmLoop, HigherDropThresholdPrunesStableSmallComponent) {
-    auto julia_like = make_disconnected_bmm_data();
-    auto cpp_like = make_disconnected_bmm_data();
-
-    baysor::BmmOptions opts;
-    opts.n_iters = 1;
-    opts.verbose = false;
-    opts.refine = false;
-    opts.min_molecules_display = 2;
-    baysor::bmm(julia_like, opts);
-
-    opts.min_molecules_drop = 3;
-    opts.min_molecules_display = 3;
-    baysor::bmm(cpp_like, opts);
-
-    EXPECT_EQ(julia_like.n_components(), 3);
-    EXPECT_EQ(julia_like.assignment, (std::vector<int>{1, 1, 1, 2, 2, 2, 3, 3}));
-
-    EXPECT_EQ(cpp_like.n_components(), 2);
-    EXPECT_EQ(cpp_like.assignment, (std::vector<int>{1, 1, 1, 2, 2, 2, 0, 0}));
-}
-
 TEST(NeighborhoodComposition, EstimateGeneVectorsMatchesReferencePerMolecule) {
     Eigen::SparseMatrix<float> count_matrix = make_random_count_matrix(64, 320, 18, 123);
-    std::vector<int> gene_ids(count_matrix.cols(), 1);
-
-    Eigen::MatrixXf actual = baysor::estimate_gene_vectors(count_matrix, gene_ids, 8, "ri", true);
+    Eigen::MatrixXf actual = baysor::estimate_gene_vectors(count_matrix, 8, true);
     Eigen::MatrixXf expected = estimate_gene_vectors_reference(count_matrix, 8, true);
 
     ASSERT_EQ(actual.rows(), expected.rows());
@@ -3234,9 +3141,7 @@ TEST(NeighborhoodComposition, EstimateGeneVectorsMatchesReferencePerMolecule) {
 
 TEST(NeighborhoodComposition, EstimateGeneVectorsMatchesReferencePerGene) {
     Eigen::SparseMatrix<float> count_matrix = make_random_count_matrix(48, 180, 12, 456);
-    std::vector<int> gene_ids(count_matrix.cols(), 1);
-
-    Eigen::MatrixXf actual = baysor::estimate_gene_vectors(count_matrix, gene_ids, 6, "ri", false);
+    Eigen::MatrixXf actual = baysor::estimate_gene_vectors(count_matrix, 6, false);
     Eigen::MatrixXf expected = estimate_gene_vectors_reference(count_matrix, 6, false);
 
     ASSERT_EQ(actual.rows(), expected.rows());
