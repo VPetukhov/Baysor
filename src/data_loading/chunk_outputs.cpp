@@ -415,11 +415,17 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
     }
     // What the per-chunk finalisation cost, step by step: the log line below is
     // the only place the split of a chunk's seconds is visible.
+    struct StepTimer {
+        std::chrono::steady_clock::time_point at = std::chrono::steady_clock::now();
+        /// The seconds since the previous step.
+        double step() {
+            const auto now = std::chrono::steady_clock::now();
+            const double seconds = std::chrono::duration<double>(now - at).count();
+            at = now;
+            return seconds;
+        }
+    } timer;
     double t_load = 0, t_rows = 0, t_cells = 0, t_counts = 0, t_expected = 0, t_polygons = 0;
-    auto since = [](std::chrono::steady_clock::time_point from) {
-        return std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count();
-    };
-    auto mark = std::chrono::steady_clock::now();
     MoleculeData data = ChunkStore(dir).load_chunk(chunk.id);
     ChunkSegFile seg = read_chunk_seg(chunk_seg_path(dir, chunk.id));
     const std::vector<std::int32_t> fin =
@@ -430,8 +436,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
     // own confidence column is the input's.
     data.confidence.resize(fin.size());
     for (std::size_t i = 0; i < fin.size(); ++i) data.confidence[i] = seg.molecules[i].confidence;
-    t_load = since(mark);
-    mark = std::chrono::steady_clock::now();
+    t_load = timer.step();
 
     // The cells this chunk keeps: the kept versions that are its local cells.
     // Their global ids are consecutive.
@@ -487,8 +492,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         lifespan[static_cast<std::size_t>(i)] =
             has_lifespan ? static_cast<int>(std::llround(cell.lifespan)) : 0;
     }
-    t_rows = since(mark);
-    mark = std::chrono::steady_clock::now();
+    t_rows = timer.step();
     std::vector<CellStatsRow> rows = compute_cell_stats_rows<NarrowMoleculeIndex>(
         data, ids_by_cell, &ac, mol_cluster,
         has_cell_cluster ? cluster_per_cell : std::vector<int>(),
@@ -511,8 +515,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         std::sort(cell.prior_counts.begin(), cell.prior_counts.end());
     }
     write_cells_fragment(chunk_final_cells_path(dir, chunk.id), cells, n_genes, fingerprint);
-    t_cells = since(mark);
-    mark = std::chrono::steady_clock::now();
+    t_cells = timer.step();
 
     // The count matrix rows of the cells this chunk keeps: only their sizes are
     // recorded here. The rows themselves are written once, straight from the
@@ -536,8 +539,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         }
     }
     out->counts = count_entries;
-    t_counts = since(mark);
-    mark = std::chrono::steady_clock::now();
+    t_counts = timer.step();
 
     // The expected rows of the versions this chunk keeps, one gene row at a
     // time (only their sizes are recorded; only the 10x layout needs them).
@@ -554,8 +556,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
     }
     out->expected = expected_entries;
     out->first_cell = g_first;
-    t_expected = since(mark);
-    mark = std::chrono::steady_clock::now();
+    t_expected = timer.step();
 
     FinalChunkStats stats;
     for (std::size_t i = 0; i < fin.size(); ++i) {
@@ -593,12 +594,11 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         // the chunk again.
         const bool polygons_ok = run_optional_output_stage(
             "polygons", "cell polygons", "The polygon files are not written.", [&]() {
-        std::vector<std::string> cell_names(static_cast<std::size_t>(g_last));
-        for (int g = 1; g <= g_last; ++g) {
-            cell_names[static_cast<std::size_t>(g - 1)] = cell_name(g);
-        }
+        // An empty name list: the tracer names every label `cell_<n>`, the
+        // same names a list of the piece's cells holds, without building it.
+        const std::vector<std::string> no_names;
         auto polys = boundary_polygons_auto<NarrowMoleculeIndex>(
-            pos, poly_assign, /*estimate_per_z=*/is_3d, &cell_names, /*verbose=*/false,
+            pos, poly_assign, /*estimate_per_z=*/is_3d, &no_names, /*verbose=*/false,
             options.max_z_slices, options.polygon_style,
             z_breaks.empty() ? nullptr : &z_breaks);
         OutputPaths frag;
@@ -626,7 +626,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         out->polygons_failed = !polygons_ok;
     }
 
-    t_polygons = since(mark);
+    t_polygons = timer.step();
     nlohmann::json marker_json = {
         {"fingerprint", fingerprint},
         {"piece_fingerprint", piece_final_fingerprint(stitch_fingerprint, options)},

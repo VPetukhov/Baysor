@@ -939,6 +939,11 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
 
     std::map<int, std::int64_t> offsets;
     for (const auto& c : inputs.components) offsets[c.component] = c.cell_offset;
+    // Whether a piece belongs to the report (a piece that failed its checks is
+    // absent from `inputs.components`).
+    const auto in_run = [&offsets](int component) {
+        return offsets.empty() || offsets.find(component) != offsets.end();
+    };
 
     // The report's gene table: the piece's own for one piece, the sorted union
     // for several (the merged outputs' convention).
@@ -955,14 +960,14 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     } else {
         std::set<std::string> names;
         for (const auto& c : meta.components) {
-            if (!offsets.empty() && offsets.find(c.id) == offsets.end()) continue;
+            if (!in_run(c.id)) continue;
             names.insert(c.gene_names.begin(), c.gene_names.end());
         }
         global_genes.assign(names.begin(), names.end());
         std::map<std::string, int> index;
         for (std::size_t g = 0; g < global_genes.size(); ++g) index[global_genes[g]] = static_cast<int>(g) + 1;
         for (const auto& c : meta.components) {
-            if (!offsets.empty() && offsets.find(c.id) == offsets.end()) continue;
+            if (!in_run(c.id)) continue;
             std::vector<int>& mapping = gene_maps[static_cast<std::size_t>(c.id)];
             mapping.resize(c.gene_names.size());
             for (std::size_t g = 0; g < c.gene_names.size(); ++g) {
@@ -975,7 +980,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     // weighted to it, whether the chunk kept one row in K or all of them.
     std::int64_t total_core = 0;
     for (const auto& chunk : meta.chunks) {
-        if (!offsets.empty() && offsets.find(chunk.component) == offsets.end()) continue;
+        if (!in_run(chunk.component)) continue;
         total_core += chunk.core_rows;
     }
 
@@ -983,7 +988,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     // run from the reports, so it is an error, not a warning.
     std::vector<const ChunkStoreChunk*> report_chunks;
     for (const auto& chunk : meta.chunks) {
-        if (!offsets.empty() && offsets.find(chunk.component) == offsets.end()) continue;
+        if (!in_run(chunk.component)) continue;
         report_chunks.push_back(&chunk);
     }
     if (report_chunks.empty()) {
@@ -1074,7 +1079,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     std::vector<CellStatsColumns> piece_columns;
     std::int64_t total_cells = 0;
     for (const auto& c : inputs.components) {
-        if (!offsets.empty() && offsets.find(c.component) == offsets.end()) continue;
+        if (!in_run(c.component)) continue;
         const CellStatsColumns columns =
             chunk_cell_stats_columns(inputs.scratch_dir, c.component);
         for (const auto& name : columns.names()) {
@@ -1092,7 +1097,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
         std::int64_t row = 0;
         std::size_t piece_at = 0;
         for (const auto& c : inputs.components) {
-            if (!offsets.empty() && offsets.find(c.component) == offsets.end()) continue;
+            if (!in_run(c.component)) continue;
             const CellStatsColumns& columns = piece_columns[piece_at++];
             std::vector<int> at;
             for (const auto& name : columns.names()) at.push_back(col_at[name]);
@@ -1127,7 +1132,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
             std::size_t kept = 0;
             std::int64_t missing = 0;
             for (const auto& chunk : meta.chunks) {
-                if (!offsets.empty() && offsets.find(chunk.component) == offsets.end()) continue;
+                if (!in_run(chunk.component)) continue;
                 const std::string path = chunk_outline_path(inputs.scratch_dir, chunk.id);
                 std::error_code ec;
                 if (!fs::is_regular_file(path, ec)) {
@@ -1376,7 +1381,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
             opt.want_clusters = any_cluster;
             std::vector<ChunkInsetMoleculeSource> sources;
             for (const auto& c : inputs.components) {
-                if (!offsets.empty() && offsets.find(c.component) == offsets.end()) continue;
+                if (!in_run(c.component)) continue;
                 sources.push_back({c.component, c.molecules});
             }
             const auto t_inset = clock::now();
