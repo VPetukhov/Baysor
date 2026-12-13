@@ -97,7 +97,10 @@ belongs to this run:
 - the same Baysor version;
 - the same parameters that affect the results: the CLI options and config
   values of the parameter dump, except `threads`, the output options, the
-  path of the prior and the output-only keys listed below (all `[plotting]`
+  path of the prior, the `[chunks]` and `[components]` keys (a checkpoint
+  belongs to the segmentation of the whole dataset or of one tissue piece,
+  which the chunk options do not reach; the molecules the component options
+  select are part of the input check below) and the output-only keys listed below (all `[plotting]`
   keys, including the stain image options and the
   [NCV colour method](reports.md#ncv-colours) `ncv_method` / `--ncv-method`);
   `--no-expected-counts` /

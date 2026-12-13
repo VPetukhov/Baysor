@@ -118,15 +118,22 @@ CheckpointStage parse_stage(const std::string& s) {
     return CheckpointStage::None;
 }
 
-// "section.key" -> value of a parameter dump. The CLI comment, `threads` and
-// the prior path are not compared: the thread count may change (the results
-// do not) and the prior labels are part of the data fingerprint. The
+// "section.key" -> value of a parameter dump. The CLI comment, `threads`, the
+// prior path and the `[chunks]` and `[components]` keys are not compared: the
+// thread count may change (the results do not), the prior labels are part of
+// the data fingerprint, and a checkpoint belongs to one monolith run (the
+// whole dataset or one tissue piece), which the chunk options do not reach
+// and whose molecules (what the component options choose) are in the data
+// fingerprint and, for a split run, in the partition hash of its marker. The
 // `[plotting]` keys (the NCV colour method and the stain images among them)
 // are compared as output-only keys (output_only_param).
 std::map<std::string, std::string> parse_params(const std::string& text) {
     auto out = parse_section_values(text);
     out.erase("threads");
     out.erase("prior.path");
+    std::erase_if(out, [](const auto& kv) {
+        return kv.first.rfind("chunks.", 0) == 0 || kv.first.rfind("components.", 0) == 0;
+    });
     return out;
 }
 
