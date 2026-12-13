@@ -477,19 +477,18 @@ TEST(Components, CoarseningMatchesDirectBinning) {
 }
 
 TEST(Components, PendingMoleculesOfRareGenes) {
-    // --min-molecules-per-gene: a gene's molecules enter the grid once the
-    // gene has enough of them, whatever the order.
-    DensityGridBuilder a(16, 1 << 20), b(16, 1 << 20);
-    // gene 0: 3 molecules (kept with min 3), gene 1: 2 molecules (dropped).
-    const std::vector<std::tuple<double, double, int>> rows = {
-        {0, 0, 0}, {100, 0, 1}, {200, 50, 0}, {300, 300, 1}, {50, 400, 0}};
-    std::map<int, std::int64_t> ca, cb;
-    for (const auto& [x, y, gene] : rows) a.add_pending(x, y, gene, ++ca[gene], 3);
-    for (auto it = rows.rbegin(); it != rows.rend(); ++it) {
-        const auto& [x, y, gene] = *it;
-        b.add_pending(x, y, gene, ++cb[gene], 3);
-    }
-    const auto ga = a.finish(), gb = b.finish();
+    // --min-molecules-per-gene: a gene's molecules enter the grid once the gene
+    // has enough of them, whatever the order of the rows (the scan holds them
+    // back by their cell, not the builder).
+    TempDir tmp("components_pending");
+    // A: 3 molecules (kept with min 3), B: 2 molecules (dropped).
+    const std::string forward = "x,y,gene\n0,0,A\n100,0,B\n200,50,A\n300,300,B\n50,400,A\n";
+    const std::string backward = "x,y,gene\n50,400,A\n300,300,B\n200,50,A\n100,0,B\n0,0,A\n";
+    MoleculeInputOptions opts;
+    opts.min_molecules_per_gene = 3;
+    const ComponentParams params;
+    const auto ga = scan_density_grid(tmp.write("a.csv", forward), opts, params);
+    const auto gb = scan_density_grid(tmp.write("b.csv", backward), opts, params);
     EXPECT_EQ(ga.n_molecules(), 3);
     EXPECT_EQ(ga.counts, gb.counts);
     EXPECT_EQ(ga.origin_x, gb.origin_x);

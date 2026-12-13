@@ -52,42 +52,45 @@ std::int64_t bbox_bins(std::int64_t min_i, std::int64_t max_i, std::int64_t min_
 // Density grid
 // ============================================================================
 
-double DensityGrid::bin_size() const { return base_bin * std::ldexp(1.0, level); }
+namespace {
 
-std::int64_t DensityGrid::n_molecules() const {
-    return std::accumulate(counts.begin(), counts.end(), std::int64_t{0});
+/// Sum of two counts, saturating at the type's maximum.
+template <class Count>
+Count count_sum(Count a, Count b) {
+    const Count max = std::numeric_limits<Count>::max();
+    return a > max - b ? max : static_cast<Count>(a + b);
 }
 
-DensityGridBuilder::DensityGridBuilder(double base_bin, std::int64_t max_bins)
+} // namespace
+
+template <class Count>
+double CountGrid<Count>::bin_size() const { return base_bin * std::ldexp(1.0, level); }
+
+template <class Count>
+std::int64_t CountGrid<Count>::n_molecules() const {
+    return std::accumulate(counts.begin(), counts.end(), std::int64_t{0},
+                           [](std::int64_t total, Count c) { return total + static_cast<std::int64_t>(c); });
+}
+
+template <class Count>
+CountGridBuilder<Count>::CountGridBuilder(double base_bin, std::int64_t max_bins)
     : base_bin_(base_bin), max_bins_(std::max<std::int64_t>(max_bins, 1)) {
     if (!(base_bin > 0) || !std::isfinite(base_bin)) {
         throw std::invalid_argument("component detection: the bin size must be positive");
     }
 }
 
-std::int64_t DensityGridBuilder::base_index(double v) const { return base_bin_index(v, base_bin_); }
+template <class Count>
+std::int64_t CountGridBuilder<Count>::base_index(double v) const { return base_bin_index(v, base_bin_); }
 
-void DensityGridBuilder::add(double x, double y) { add_base(base_index(x), base_index(y)); }
+template <class Count>
+void CountGridBuilder<Count>::add(double x, double y) { add_base(base_index(x), base_index(y)); }
 
-void DensityGridBuilder::add_binned(std::int64_t i0, std::int64_t j0) { add_base(i0, j0); }
+template <class Count>
+void CountGridBuilder<Count>::add_binned(std::int64_t i0, std::int64_t j0) { add_base(i0, j0); }
 
-void DensityGridBuilder::add_pending(double x, double y, int gene, std::int64_t gene_count,
-                                     std::int64_t min_count) {
-    if (gene_count >= min_count) {
-        if (gene_count == min_count && static_cast<std::size_t>(gene) < pending_.size()) {
-            auto& held = pending_[static_cast<std::size_t>(gene)];
-            for (const Key& k : held) add_base(k.i, k.j);
-            std::vector<Key>().swap(held);
-        }
-        add(x, y);
-        return;
-    }
-    if (static_cast<std::size_t>(gene) >= pending_.size()) pending_.resize(static_cast<std::size_t>(gene) + 1);
-    pending_[static_cast<std::size_t>(gene)].push_back(
-        Key{static_cast<std::int32_t>(base_index(x)), static_cast<std::int32_t>(base_index(y))});
-}
-
-void DensityGridBuilder::add_base(std::int64_t i0, std::int64_t j0) {
+template <class Count>
+void CountGridBuilder<Count>::add_base(std::int64_t i0, std::int64_t j0) {
     if (!any_) {
         any_ = true;
         min_i0_ = max_i0_ = i0;
@@ -103,30 +106,34 @@ void DensityGridBuilder::add_base(std::int64_t i0, std::int64_t j0) {
     }
     const std::int64_t i = shift_down(i0, level_), j = shift_down(j0, level_);
     if (i < cap_ox_ || i >= cap_ox_ + cap_w_ || j < cap_oy_ || j >= cap_oy_ + cap_h_) grow(i, j);
-    ++cap_counts_[static_cast<std::size_t>((j - cap_oy_) * cap_w_ + (i - cap_ox_))];
+    Count& c = cap_counts_[static_cast<std::size_t>((j - cap_oy_) * cap_w_ + (i - cap_ox_))];
+    c = count_sum(c, Count{1});
 }
 
-void DensityGridBuilder::coarsen() {
+template <class Count>
+void CountGridBuilder<Count>::coarsen() {
     ++level_;
     if (cap_w_ == 0) return;
     const std::int64_t ox = shift_down(cap_ox_, 1), oy = shift_down(cap_oy_, 1);
     const std::int64_t w = shift_down(cap_ox_ + cap_w_ - 1, 1) - ox + 1;
     const std::int64_t h = shift_down(cap_oy_ + cap_h_ - 1, 1) - oy + 1;
-    std::vector<std::int64_t> counts(static_cast<std::size_t>(w * h), 0);
+    std::vector<Count> counts(static_cast<std::size_t>(w * h), 0);
     for (std::int64_t j = 0; j < cap_h_; ++j) {
         for (std::int64_t i = 0; i < cap_w_; ++i) {
-            const std::int64_t c = cap_counts_[static_cast<std::size_t>(j * cap_w_ + i)];
+            const Count c = cap_counts_[static_cast<std::size_t>(j * cap_w_ + i)];
             if (c == 0) continue;
             const std::int64_t ni = shift_down(cap_ox_ + i, 1) - ox;
             const std::int64_t nj = shift_down(cap_oy_ + j, 1) - oy;
-            counts[static_cast<std::size_t>(nj * w + ni)] += c;
+            Count& t = counts[static_cast<std::size_t>(nj * w + ni)];
+            t = count_sum(t, c);
         }
     }
     cap_ox_ = ox; cap_oy_ = oy; cap_w_ = w; cap_h_ = h;
     cap_counts_.swap(counts);
 }
 
-void DensityGridBuilder::grow(std::int64_t i, std::int64_t j) {
+template <class Count>
+void CountGridBuilder<Count>::grow(std::int64_t i, std::int64_t j) {
     // New allocated rectangle: the union with (i, j), with slack on the sides
     // that grew so that a growing bounding box costs few reallocations. The
     // slack is dropped when it would make the rectangle much larger than the
@@ -150,7 +157,7 @@ void DensityGridBuilder::grow(std::int64_t i, std::int64_t j) {
         y1 = std::max(cap_h_ ? cap_oy_ + cap_h_ - 1 : j, j);
     }
     const std::int64_t w = x1 - x0 + 1, h = y1 - y0 + 1;
-    std::vector<std::int64_t> counts(static_cast<std::size_t>(w * h), 0);
+    std::vector<Count> counts(static_cast<std::size_t>(w * h), 0);
     for (std::int64_t r = 0; r < cap_h_; ++r) {
         std::copy_n(cap_counts_.begin() + r * cap_w_, cap_w_,
                     counts.begin() + (cap_oy_ + r - y0) * w + (cap_ox_ - x0));
@@ -159,8 +166,9 @@ void DensityGridBuilder::grow(std::int64_t i, std::int64_t j) {
     cap_counts_.swap(counts);
 }
 
-DensityGrid DensityGridBuilder::finish() const {
-    DensityGrid g;
+template <class Count>
+CountGrid<Count> CountGridBuilder<Count>::finish() {
+    CountGrid<Count> g;
     g.base_bin = base_bin_;
     g.level = level_;
     if (!any_) return g;
@@ -175,123 +183,17 @@ DensityGrid DensityGridBuilder::finish() const {
     }
     return g;
 }
+
+template struct CountGrid<std::int64_t>;
+template struct CountGrid<std::uint32_t>;
+template class CountGridBuilder<std::int64_t>;
+template class CountGridBuilder<std::uint32_t>;
 
 DensityGrid density_grid_from_points(const std::vector<double>& x, const std::vector<double>& y,
                                      const ComponentParams& params) {
     DensityGridBuilder builder(params.base_bin, params.max_bins);
     for (std::size_t k = 0; k < x.size(); ++k) builder.add(x[k], y[k]);
     return builder.finish();
-}
-
-// ============================================================================
-// Fine grid (the mask)
-// ============================================================================
-
-double FineGrid::bin_size() const { return base_bin * std::ldexp(1.0, level); }
-
-std::int64_t FineGrid::n_molecules() const {
-    return std::accumulate(counts.begin(), counts.end(), std::int64_t{0},
-                           [](std::int64_t a, std::uint32_t c) { return a + c; });
-}
-
-FineGridBuilder::FineGridBuilder(double base_bin, std::int64_t max_bins)
-    : base_bin_(base_bin), max_bins_(std::max<std::int64_t>(max_bins, 1)) {
-    if (!(base_bin > 0) || !std::isfinite(base_bin)) {
-        throw std::invalid_argument("component detection: the mask bin size must be positive");
-    }
-}
-
-std::int64_t FineGridBuilder::base_index(double v) const { return base_bin_index(v, base_bin_); }
-
-void FineGridBuilder::add(double x, double y) { add_base(base_index(x), base_index(y)); }
-
-void FineGridBuilder::add_binned(std::int64_t i0, std::int64_t j0) { add_base(i0, j0); }
-
-void FineGridBuilder::add_base(std::int64_t i0, std::int64_t j0) {
-    if (!any_) {
-        any_ = true;
-        min_i0_ = max_i0_ = i0;
-        min_j0_ = max_j0_ = j0;
-    } else if (i0 < min_i0_ || i0 > max_i0_ || j0 < min_j0_ || j0 > max_j0_) {
-        min_i0_ = std::min(min_i0_, i0);
-        max_i0_ = std::max(max_i0_, i0);
-        min_j0_ = std::min(min_j0_, j0);
-        max_j0_ = std::max(max_j0_, j0);
-        while (bbox_bins(min_i0_, max_i0_, min_j0_, max_j0_, level_) > max_bins_) coarsen();
-    }
-    const std::int64_t i = shift_down(i0, level_), j = shift_down(j0, level_);
-    if (i < cap_ox_ || i >= cap_ox_ + cap_w_ || j < cap_oy_ || j >= cap_oy_ + cap_h_) grow(i, j);
-    auto& c = cap_counts_[static_cast<std::size_t>((j - cap_oy_) * cap_w_ + (i - cap_ox_))];
-    c = c == std::numeric_limits<std::uint32_t>::max() ? c : c + 1;  // saturate
-}
-
-void FineGridBuilder::coarsen() {
-    ++level_;
-    if (cap_w_ == 0) return;
-    const std::int64_t ox = shift_down(cap_ox_, 1), oy = shift_down(cap_oy_, 1);
-    const std::int64_t w = shift_down(cap_ox_ + cap_w_ - 1, 1) - ox + 1;
-    const std::int64_t h = shift_down(cap_oy_ + cap_h_ - 1, 1) - oy + 1;
-    std::vector<std::uint32_t> counts(static_cast<std::size_t>(w * h), 0);
-    for (std::int64_t j = 0; j < cap_h_; ++j) {
-        for (std::int64_t i = 0; i < cap_w_; ++i) {
-            const std::uint32_t c = cap_counts_[static_cast<std::size_t>(j * cap_w_ + i)];
-            if (c == 0) continue;
-            const std::int64_t ni = shift_down(cap_ox_ + i, 1) - ox;
-            const std::int64_t nj = shift_down(cap_oy_ + j, 1) - oy;
-            auto& t = counts[static_cast<std::size_t>(nj * w + ni)];
-            const std::uint64_t sum = static_cast<std::uint64_t>(t) + c;
-            t = sum > std::numeric_limits<std::uint32_t>::max()
-                    ? std::numeric_limits<std::uint32_t>::max() : static_cast<std::uint32_t>(sum);
-        }
-    }
-    cap_ox_ = ox; cap_oy_ = oy; cap_w_ = w; cap_h_ = h;
-    cap_counts_.swap(counts);
-}
-
-void FineGridBuilder::grow(std::int64_t i, std::int64_t j) {
-    std::int64_t x0, x1, y0, y1;
-    if (cap_w_ == 0) {
-        x0 = i - 32; x1 = i + 32; y0 = j - 32; y1 = j + 32;
-    } else {
-        x0 = cap_ox_; x1 = cap_ox_ + cap_w_ - 1; y0 = cap_oy_; y1 = cap_oy_ + cap_h_ - 1;
-        const std::int64_t sx = std::max<std::int64_t>(32, cap_w_ / 2);
-        const std::int64_t sy = std::max<std::int64_t>(32, cap_h_ / 2);
-        if (i < x0) x0 = i - sx;
-        if (i > x1) x1 = i + sx;
-        if (j < y0) y0 = j - sy;
-        if (j > y1) y1 = j + sy;
-    }
-    if ((x1 - x0 + 1) * (y1 - y0 + 1) > 2 * max_bins_ + 4096) {
-        x0 = std::min(cap_w_ ? cap_ox_ : i, i);
-        x1 = std::max(cap_w_ ? cap_ox_ + cap_w_ - 1 : i, i);
-        y0 = std::min(cap_h_ ? cap_oy_ : j, j);
-        y1 = std::max(cap_h_ ? cap_oy_ + cap_h_ - 1 : j, j);
-    }
-    const std::int64_t w = x1 - x0 + 1, h = y1 - y0 + 1;
-    std::vector<std::uint32_t> counts(static_cast<std::size_t>(w * h), 0);
-    for (std::int64_t r = 0; r < cap_h_; ++r) {
-        std::copy_n(cap_counts_.begin() + r * cap_w_, cap_w_,
-                    counts.begin() + (cap_oy_ + r - y0) * w + (cap_ox_ - x0));
-    }
-    cap_ox_ = x0; cap_oy_ = y0; cap_w_ = w; cap_h_ = h;
-    cap_counts_.swap(counts);
-}
-
-FineGrid FineGridBuilder::finish() const {
-    FineGrid g;
-    g.base_bin = base_bin_;
-    g.level = level_;
-    if (!any_) return g;
-    g.origin_x = shift_down(min_i0_, level_);
-    g.origin_y = shift_down(min_j0_, level_);
-    g.nx = shift_down(max_i0_, level_) - g.origin_x + 1;
-    g.ny = shift_down(max_j0_, level_) - g.origin_y + 1;
-    g.counts.assign(static_cast<std::size_t>(g.nx * g.ny), 0);
-    for (std::int64_t j = 0; j < g.ny; ++j) {
-        std::copy_n(cap_counts_.begin() + (g.origin_y + j - cap_oy_) * cap_w_ + (g.origin_x - cap_ox_),
-                    g.nx, g.counts.begin() + j * g.nx);
-    }
-    return g;
 }
 
 // ============================================================================
@@ -555,16 +457,18 @@ DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOption
     const bool has_z = table.has_z();
     ZVariation z;
     // Molecules of a gene that has not reached --min-molecules-per-gene yet,
-    // held by their fine base-cell indices (8 bytes per molecule); the same
-    // cell index gives both grids' cells, so nothing is stored twice.
+    // held by the base-cell indices of the finest grid in use (16 bytes per
+    // molecule; the other grids' cells are derived from these).
     const bool hold = fine_builder.has_value();
+    const std::int64_t hold_div = hold ? cells_per_bin : 1;
+    auto hold_index = [&](double v) {
+        return fine_builder ? fine_builder->base_index(v) : builder.base_index(v);
+    };
     std::vector<std::vector<std::pair<std::int64_t, std::int64_t>>> pending;
-    auto add_fine = [&](std::int64_t i0, std::int64_t j0) {
-        builder.add_binned(floor_div(i0, cells_per_bin), floor_div(j0, cells_per_bin));
-        if (density16_builder) {
-            density16_builder->add_binned(floor_div(i0, cells_per_bin),
-                                          floor_div(j0, cells_per_bin));
-        }
+    auto add_molecule = [&](std::int64_t i0, std::int64_t j0) {
+        const std::int64_t ci = floor_div(i0, hold_div), cj = floor_div(j0, hold_div);
+        builder.add_binned(ci, cj);
+        if (density16_builder) density16_builder->add_binned(ci, cj);
         if (fine_builder) fine_builder->add_binned(i0, j0);
     };
 
@@ -582,22 +486,16 @@ DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOption
         ++g.count;
         if (g.excluded) return;
         if (has_z) z.add(row.gene, row.z);
-        if (!hold) {
-            builder.add_pending(row.x, row.y, row.gene, g.count, min_count);
-            if (density16_builder) density16_builder->add_pending(row.x, row.y, row.gene, g.count, min_count);
-            return;
-        }
-        if (g.count < min_count) {
+        if (g.count < min_count) {  // held back until the gene reaches the threshold
             if (id >= pending.size()) pending.resize(id + 1);
-            pending[id].emplace_back(
-                fine_builder->base_index(row.x), fine_builder->base_index(row.y));
+            pending[id].emplace_back(hold_index(row.x), hold_index(row.y));
             return;
         }
         if (g.count == min_count && id < pending.size()) {
-            for (const auto& [pi, pj] : pending[id]) add_fine(pi, pj);
+            for (const auto& [pi, pj] : pending[id]) add_molecule(pi, pj);
             std::vector<std::pair<std::int64_t, std::int64_t>>().swap(pending[id]);
         }
-        add_fine(fine_builder->base_index(row.x), fine_builder->base_index(row.y));
+        add_molecule(hold_index(row.x), hold_index(row.y));
     });
     // Too many invalid rows stop the run here, before any piece is planned
     // (the loader or the chunk store reports the few it drops).

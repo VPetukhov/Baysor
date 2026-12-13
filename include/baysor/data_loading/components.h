@@ -81,40 +81,44 @@ struct ComponentParams {
 
 /// Counts of kept molecules on a regular grid of square bins. Bin (i, j) holds
 /// the molecules with floor(x / base_bin) >> level == origin_x + i (same for y).
-struct DensityGrid {
+/// The count type saturates at its maximum: a 32-bit cell cannot overflow on a
+/// whole slide, and counting further would not change the partition.
+template <class Count>
+struct CountGrid {
     double base_bin = 16.0;
     int level = 0;
     std::int64_t origin_x = 0;   ///< first column, in bins of this level
     std::int64_t origin_y = 0;
     std::int64_t nx = 0;
     std::int64_t ny = 0;
-    std::vector<std::int64_t> counts;  ///< row-major, x fastest; nx * ny
+    std::vector<Count> counts;  ///< row-major, x fastest; nx * ny
 
     double bin_size() const;
     std::int64_t n_molecules() const;
 };
 
-/// Streaming builder of a DensityGrid. Molecules can be added in any order.
+/// Streaming builder of a CountGrid. Molecules can be added in any order.
 /// The grid level is the smallest one whose bounding box has at most
-/// `max_bins` bins, so the result does not depend on the order either.
-class DensityGridBuilder {
+/// `max_bins` bins, so the result does not depend on the order either (2 x 2
+/// merges above the cap).
+///
+/// The counts are kept in a rectangle with some slack around the bounding box,
+/// so that a growing box costs few reallocations; the rectangle never exceeds
+/// the grid cap, since the box never does.
+template <class Count>
+class CountGridBuilder {
 public:
-    DensityGridBuilder(double base_bin, std::int64_t max_bins);
+    CountGridBuilder(double base_bin, std::int64_t max_bins);
     void add(double x, double y);
     /// Add a molecule by its base-cell indices (floor(x / base_bin)).
     void add_binned(std::int64_t i0, std::int64_t j0);
-    /// Add a molecule that is kept only if its gene reaches the
-    /// --min-molecules-per-gene threshold: it is held back (8 bytes) until the
-    /// gene has `min_count` molecules, and dropped by finish() otherwise.
-    void add_pending(double x, double y, int gene, std::int64_t gene_count, std::int64_t min_count);
-    DensityGrid finish() const;
+    std::int64_t base_index(double v) const;
+    CountGrid<Count> finish();
 
 private:
-    struct Key { std::int32_t i, j; };
     void add_base(std::int64_t i0, std::int64_t j0);
     void coarsen();
     void grow(std::int64_t i, std::int64_t j);
-    std::int64_t base_index(double v) const;
 
     double base_bin_;
     std::int64_t max_bins_;
@@ -122,49 +126,18 @@ private:
     bool any_ = false;
     std::int64_t min_i0_ = 0, max_i0_ = 0, min_j0_ = 0, max_j0_ = 0;  // bounding box, base bins
     std::int64_t cap_ox_ = 0, cap_oy_ = 0, cap_w_ = 0, cap_h_ = 0;    // allocated rectangle, level bins
-    std::vector<std::int64_t> cap_counts_;
-    std::vector<std::vector<Key>> pending_;  // per gene, until it reaches the threshold
+    std::vector<Count> cap_counts_;
 };
 
-/// Counts of kept molecules on the fine grid of the mask (2 µm cells), 4 bytes
-/// per bin. Geometry as DensityGrid.
-struct FineGrid {
-    double base_bin = 2.0;
-    int level = 0;
-    std::int64_t origin_x = 0;
-    std::int64_t origin_y = 0;
-    std::int64_t nx = 0;
-    std::int64_t ny = 0;
-    std::vector<std::uint32_t> counts;  ///< row-major, x fastest; nx * ny
+/// The 16 µm density grid of the detection: one count per molecule, 8 bytes
+/// per bin (a whole slide stays far below the 64-bit maximum).
+using DensityGrid = CountGrid<std::int64_t>;
+using DensityGridBuilder = CountGridBuilder<std::int64_t>;
 
-    double bin_size() const;
-    std::int64_t n_molecules() const;
-};
-
-/// Streaming builder of a FineGrid, with the same order-independent
-/// coarsening as DensityGridBuilder (2 x 2 merges above `max_bins` bins).
-class FineGridBuilder {
-public:
-    FineGridBuilder(double base_bin, std::int64_t max_bins);
-    void add(double x, double y);
-    /// Add a molecule by its base-cell indices (floor(x / base_bin)).
-    void add_binned(std::int64_t i0, std::int64_t j0);
-    std::int64_t base_index(double v) const;
-    FineGrid finish() const;
-
-private:
-    void add_base(std::int64_t i0, std::int64_t j0);
-    void coarsen();
-    void grow(std::int64_t i, std::int64_t j);
-
-    double base_bin_;
-    std::int64_t max_bins_;
-    int level_ = 0;
-    bool any_ = false;
-    std::int64_t min_i0_ = 0, max_i0_ = 0, min_j0_ = 0, max_j0_ = 0;
-    std::int64_t cap_ox_ = 0, cap_oy_ = 0, cap_w_ = 0, cap_h_ = 0;
-    std::vector<std::uint32_t> cap_counts_;
-};
+/// The fine grid of the mask (2 µm cells), 4 bytes per bin; the counts
+/// saturate.
+using FineGrid = CountGrid<std::uint32_t>;
+using FineGridBuilder = CountGridBuilder<std::uint32_t>;
 
 /// The cut of the tissue mask: keep a fine cell (and its molecules) in the
 /// tissue map iff its local count reaches `local_cut`.
