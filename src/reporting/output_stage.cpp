@@ -87,9 +87,9 @@ if (in.output_style == OutputStyle::Parquet) {
         &ncv_color, ac_ptr, cluster_per_molecule.empty() ? nullptr : &cluster_per_molecule
     );
 }
-// Item 7: the molecule table is the last reader of the NCV colour
-// strings and the transcript IDs without --plot (the reports read
-// both). Release them before the polygon estimation, whose transient
+// The molecule table is the last reader of the NCV colour strings and
+// the transcript IDs without --plot (the reports read both). Release them
+// before the polygon estimation, whose transient
 // is the outputs-stage peak.
 if (!in.plot) {
     if (in.ncv_color) std::vector<std::string>().swap(*in.ncv_color);

@@ -75,59 +75,6 @@ void gaussian_blur(std::vector<float>& img, int width, int height, double sigma_
     });
 }
 
-namespace {
-
-// Splat core: calls add(i, put) for every point to draw, where put(raster, w)
-// adds w bilinearly to a raster.
-template <class Add>
-void splat_core(const RasterWindow& win, const std::vector<double>& x, const std::vector<double>& y,
-                const std::vector<uint8_t>* include, std::vector<float>* total, Add&& add) {
-    const int W = win.width, H = win.height;
-    const size_t n = x.size();
-    for (size_t i = 0; i < n; ++i) {
-        if (include && !(*include)[i]) continue;
-        const double fx = (x[i] - win.x0) / win.um_per_px - 0.5;
-        const double fy = (y[i] - win.y0) / win.um_per_px - 0.5;
-        if (!(fx > -1.0 && fy > -1.0 && fx < W && fy < H)) continue;
-        const int ix = static_cast<int>(std::floor(fx)), iy = static_cast<int>(std::floor(fy));
-        const float tx = static_cast<float>(fx - ix), ty = static_cast<float>(fy - iy);
-        const float w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty), w01 = (1 - tx) * ty, w11 = tx * ty;
-        auto put = [&](std::vector<float>& r, float wt) {
-            auto add1 = [&](int xx, int yy, float f) {
-                if (xx >= 0 && yy >= 0 && xx < W && yy < H) r[static_cast<size_t>(yy) * W + xx] += wt * f;
-            };
-            add1(ix, iy, w00);
-            add1(ix + 1, iy, w10);
-            add1(ix, iy + 1, w01);
-            add1(ix + 1, iy + 1, w11);
-        };
-        if (total) put(*total, 1.0f);
-        add(i, put);
-    }
-}
-
-} // namespace
-
-void splat_rasters(const RasterWindow& win, const std::vector<double>& x, const std::vector<double>& y,
-                   const std::vector<const std::vector<float>*>& weights, const std::vector<int>* labels,
-                   int n_labels, bool count, const std::vector<uint8_t>* include, SplatCounts& out) {
-    const size_t n_px = static_cast<size_t>(win.width) * win.height;
-    const size_t n_weight_channels = weights.size();
-    out.total.assign(count ? n_px : 0, 0.0f);
-    out.channels.assign(n_weight_channels + (labels ? static_cast<size_t>(n_labels) : 0),
-                        std::vector<float>(n_px, 0.0f));
-    splat_core(win, x, y, include, count ? &out.total : nullptr, [&](size_t i, auto&& put) {
-        for (size_t c = 0; c < n_weight_channels; ++c) {
-            const float wt = (*weights[c])[i];
-            if (std::isfinite(wt)) put(out.channels[c], wt);
-        }
-        if (labels) {
-            const int c = (*labels)[i];
-            if (c >= 0 && c < n_labels) put(out.channels[n_weight_channels + static_cast<size_t>(c)], 1.0f);
-        }
-    });
-}
-
 BlurredCounts blur_splats(const RasterWindow& win, SplatCounts counts, double h_um, bool with_n_eff) {
     BlurredCounts b;
     const size_t n_px = static_cast<size_t>(win.width) * win.height;
@@ -165,11 +112,14 @@ void to_density(std::vector<float>& blurred, const RasterWindow& win) {
 
 KernelEstimate kernel_estimate(const RasterWindow& win, const std::vector<double>& x, const std::vector<double>& y,
                                const std::vector<float>* weights, const std::vector<uint8_t>* include,
-                               double h_um, bool with_n_eff) {
+                               double h_um) {
     SplatCounts counts;
-    splat_rasters(win, x, y, weights ? std::vector<const std::vector<float>*>{weights} : std::vector<const std::vector<float>*>{},
-                  nullptr, 0, true, include, counts);
-    BlurredCounts b = blur_splats(win, std::move(counts), h_um, with_n_eff);
+    splat_rasters(win, x, y, weights ? 1 : 0, 0, [&](size_t i, float* w) {
+        if (include && !(*include)[i]) return -2;
+        if (weights) w[0] = (*weights)[i];
+        return -1;
+    }, counts);
+    BlurredCounts b = blur_splats(win, std::move(counts), h_um, true);
     KernelEstimate e;
     e.n_eff = std::move(b.n_eff);
     if (weights) {

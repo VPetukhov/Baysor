@@ -176,6 +176,10 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Fixed
 
+- A report without the run's stability statistics (a chunked piece) shows no
+  cell-count drift and no drift warning instead of the report's own estimate.
+- Report quantiles use the shared linear-interpolation helper; a report number
+  or colour limit can differ in the last digit.
 - A stain image larger than the molecule area (`--image` with `--crop` or a
   filtered table) failed with "Compression algorithm does not support random
   access" and no report; the reader now decodes whole TIFF strips.

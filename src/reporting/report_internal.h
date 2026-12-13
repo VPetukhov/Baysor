@@ -11,22 +11,31 @@
 #include "baysor/reporting/stain_image.h"
 
 #include <cmath>
+#include <cstdio>
 #include <string>
 #include <vector>
 
 namespace baysor::report {
+
+/// snprintf formatting of one double, for report labels.
+inline std::string fmt(const char* f, double v) {
+    char buf[64];
+    std::snprintf(buf, sizeof buf, f, v);
+    return buf;
+}
 
 /// Prior-label statistics of the report (filled once with the maps).
 struct PriorStats {
     bool present = false;
     double agreement = NAN;
     int n_prior = 0, n_split = 0;
+    std::vector<std::int64_t> main_cell;  ///< prior label -> dominant Baysor cell (0: none)
 };
 
 /// The molecule map rasters of the reports, all on the MapRaster window at
 /// h_mol: one splat per base (all molecules, assigned molecules, prior-labelled
-/// molecules) fills every channel that shares it (REPORT-2/REPORT-3). The
-/// channels are the finished value maps (channel / base, NaN without support).
+/// molecules) fills every channel that shares it. The channels are the
+/// finished value maps (channel / base, NaN without support).
 struct MoleculeMaps {
     std::vector<std::vector<float>> all;   ///< channels: noise weight, molecule confidence, mean z (3D)
     int ch_noise = -1, ch_confidence = -1, ch_z = -1;
@@ -49,9 +58,8 @@ struct Inset {
 
 /// Per-cell values from the cell-stats matrix (NaN when absent).
 struct CellTable {
-    std::vector<double> x, y, n, area, elongation, density, purity, assign_conf;
-    std::vector<int> cluster;  ///< 1-based, 0 = none
-    bool has_purity = false, has_cluster = false, has_assign_conf = false;
+    std::vector<double> x, y, n, area, elongation, density, purity;
+    bool has_purity = false;
     int size() const { return static_cast<int>(x.size()); }
 };
 
@@ -110,6 +118,8 @@ struct Context {
 
     explicit Context(const ReportInputs& inputs);
     int add_stain_window(const RasterWindow& w);
+    /// The stored outlines, unless a chunked run streams them.
+    const PolygonSet* outlines() const { return in.polygon_loader ? nullptr : &polys; }
 };
 
 /// Raster and bandwidths of the smoothed maps (the Reports page, "Maps").
@@ -135,14 +145,13 @@ constexpr double kMinMolNeff = 10.0;   ///< molecule maps: less support = low su
 constexpr double kMinCellNeff = 3.0;   ///< cell maps: fewer effective cells = low support
 constexpr double kTargetCellNeff = 10.0;  ///< h_cell gives this n_eff at the mean cell density
 
-MapRaster build_map_raster(const Context& c);
+MapRaster build_map_raster(Context& c);
 
 /// Fill `c.maps`: one pass per molecule base for the maps of both reports.
 void build_molecule_maps(Context& c);
 
-/// Prior-label statistics; `agree` and `labelled` (both optional) receive the
-/// per-molecule agreement (1/0) and the prior-labelled mask.
-PriorStats prior_stats(const Context& c, std::vector<float>* agree, std::vector<uint8_t>* labelled);
+/// Prior-label statistics, including the dominant cell of every prior label.
+PriorStats prior_stats(const Context& c);
 
 /// One layer of a map viewer: an index image (kernel_maps.h palette) on the raster.
 struct MapLayer {
@@ -203,6 +212,9 @@ using ::baysor::esc;  ///< svg_charts.h: escape &, <, >, " and ' for HTML / SVG 
 /// summaries (format_number() is too compact for a count that must be checked
 /// against a CSV).
 std::string count_text(long long v);
+
+/// Colour swatches 1..n of the molecule clusters.
+std::string cluster_legend(int n);
 
 /// Layer key of the i-th stain ("s0", "s1", ...). The stain's name is only its
 /// label: `--image` accepts any name, so a stain may be called "all" or
@@ -319,22 +331,6 @@ std::string noise_model_chart(const Context& c);
 /// inline JSON payload.
 std::string gene_manifold_figure(const Context& c);
 
-struct QcMap {
-    std::string name, title, caption;
-    bool high_good = false;
-    std::pair<double, double> span{NAN, NAN};
-    bool cell_level = false;
-    std::vector<float> value;
-    std::vector<uint8_t> state;  ///< MapState per pixel
-    double lo = 0.0, hi = 1.0;
-};
-struct QcPlan {
-    std::vector<QcMap> maps;
-    PriorStats prior;
-    std::vector<float> cell_n_eff;    ///< all cells used for the cell maps
-    std::vector<int> dominant;        ///< dominant cluster per pixel (-1 none), empty without clusters
-};
-QcPlan plan_segmentation_report(const Context& c);
-ReportSections segmentation_report_sections(Context& c, const QcPlan& plan);
+ReportSections segmentation_report_sections(Context& c);
 
 } // namespace baysor::report

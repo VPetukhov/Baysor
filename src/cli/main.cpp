@@ -1660,7 +1660,6 @@ static int segment_dataset(
             ri.molecule_clusters = mol_clusters.empty() ? nullptr : &mol_clusters;
             ri.assignment_confidence = &seg.assignment_confidence;
             ri.polygons = have_polygons ? &poly_joined : nullptr;
-            ri.polygon_style = parse_polygon_style(opts.plotting.polygon_style);
             ri.cell_stats = &cell_stats_mat;
             ri.cell_stat_names = &cell_stat_col_names;
             ri.n_components_trace = &seg.n_components_trace;
@@ -1668,7 +1667,6 @@ static int segment_dataset(
             ri.clustering = clustering_result ? &*clustering_result : nullptr;
             ri.ncv_report = ncv_report ? &*ncv_report : nullptr;
             ri.ncv_fast = fast_ncv && !ncv_color.empty();
-            ri.prior = &opts.prior;
             ri.scale = opts.segmentation.scale;
             ri.scale_std = opts.segmentation.scale_std;
             ri.min_molecules_per_cell = min_mols;
@@ -2588,7 +2586,6 @@ static int run_chunked_run(
             ri.sample_stride = report_sample_stride;
             ri.peak_rss_bytes = run_peak_rss_bytes();
             ri.notes = chunk_work.plan.notes;
-            ri.polygon_style = parse_polygon_style(opts.plotting.polygon_style);
             for (const auto& note : store.notes) ri.notes.push_back(note);
             std::int64_t offset = 0;
             for (const auto& run : runs) {

@@ -97,15 +97,15 @@ inline uint32_t pack_rgb(Rgb c) {
 
 /// Render the molecules a scan yields into an RGBA image of the window:
 /// `scan(paint)` must call `paint(id)` for each molecule to draw. Every
-/// molecule paints a disc of radius_px pixels (0 = one pixel) in its colour;
-/// where discs overlap, colours are averaged. Pixels without molecules stay
-/// fully transparent. Integer accumulation makes the result independent of the
-/// molecule order and of the thread count.
+/// molecule paints a disc of radius_px pixels (0 = one pixel) in its colour
+/// (`rgb` null: one grey colour); where discs overlap, colours are averaged.
+/// Pixels without molecules stay fully transparent. Integer accumulation makes
+/// the result independent of the molecule order and of the thread count.
 template <class Scan>
 Image8 render_molecules_scan(const RasterWindow& win,
                         const std::vector<double>& x,
                         const std::vector<double>& y,
-                        const std::vector<uint32_t>& rgb,
+                        const std::vector<uint32_t>* rgb,
                         int radius_px,
                         Scan&& scan) {
     Image8 img(win.width, win.height, 4, 0);
@@ -118,7 +118,7 @@ Image8 render_molecules_scan(const RasterWindow& win,
         const int px = static_cast<int>(std::floor((x[iu] - win.x0) / win.um_per_px));
         const int py = static_cast<int>(std::floor((y[iu] - win.y0) / win.um_per_px));
         if (px < -r || py < -r || px >= win.width + r || py >= win.height + r) return;
-        const uint32_t c = rgb[iu];
+        const uint32_t c = rgb ? (*rgb)[iu] : 0x303030u;
         const uint32_t cr = (c >> 16) & 255, cg = (c >> 8) & 255, cb = c & 255;
         for (int dy = -r; dy <= r; ++dy) {
             const int yy = py + dy;
@@ -148,7 +148,7 @@ Image8 render_molecules_scan(const RasterWindow& win,
 Image8 render_molecules(const RasterWindow& win,
                         const std::vector<double>& x,
                         const std::vector<double>& y,
-                        const std::vector<uint32_t>& rgb,
+                        const std::vector<uint32_t>* rgb,
                         const std::vector<std::int64_t>& ids,
                         int radius_px);
 
@@ -165,8 +165,6 @@ struct Grid {
     /// Flat bin index of a point (64-bit: bin products can outgrow int), or
     /// -1 outside the grid.
     std::int64_t cell(double x, double y) const;
-    double center_x(int i) const { return x0 + (i % nx + 0.5) * bin; }
-    double center_y(int i) const { return y0 + (i / nx + 0.5) * bin; }
 };
 
 Grid make_grid(const BBox& box, double bin);
@@ -177,6 +175,9 @@ std::vector<std::int64_t> grid_cells(const Grid& grid, const std::vector<double>
 /// Quantile (linear interpolation) of the finite values; NaN when there are none.
 double finite_quantile(const std::vector<double>& values, double q);
 
+/// Several quantiles of one vector: filters and orders the finite values once.
+std::vector<double> finite_quantiles(const std::vector<double>& values, const std::vector<double>& qs);
+
 /// Cell polygons with their bounding boxes, ordered by cell id.
 struct PolygonSet {
     std::vector<int> cell_id;     ///< numeric id parsed from names like "cell_12" (0 if none)
@@ -186,16 +187,6 @@ struct PolygonSet {
 };
 
 PolygonSet make_polygon_set(const PolygonCollection& polygons);
-
-/// Cell outlines of the molecules projected onto x/y: the boundary estimation
-/// a 2D run would use on these points with the given assignment. Reports of 3D
-/// runs draw these; the per-layer polygon stack is never drawn, so the outlines
-/// look the same as in a 2D report.
-PolygonCollection projected_polygons_2d(const std::vector<double>& x,
-                                        const std::vector<double>& y,
-                                        const std::vector<int>& assignment,
-                                        const std::vector<std::string>* cell_names = nullptr,
-                                        PolygonStyle style = PolygonStyle::Smooth);
 
 /// SVG path data ("M x y L ... Z") of the polygons that intersect the
 /// window, in window pixel coordinates rounded to 0.1 px.
@@ -209,10 +200,6 @@ std::string polygons_svg_path(const PolygonSet& polygons, const RasterWindow& wi
 /// report shows the layer white on dark backgrounds with a CSS filter.
 Image8 outline_raster(const PolygonSet& polygons, const RasterWindow& win, int line_px = 1,
                       double min_cell_px = 0.0);
-
-/// Median cell size (longer side of the polygon bounding box) in window
-/// pixels; 0 without polygons.
-double median_cell_size_px(const PolygonSet& polygons, const RasterWindow& win);
 
 /// Whether the outline layer of a whole-tissue view is worth drawing, and
 /// whether its toggle starts on: cells must be at least 3 px wide for an

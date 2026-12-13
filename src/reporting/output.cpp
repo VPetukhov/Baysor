@@ -314,12 +314,12 @@ static nlohmann::json polygons_to_geojson_json(
 }
 
 // ============================================================================
-// save_matrix_to_loom  —  C API implementation (avoids C++ ABI issues)
+// save_matrix_to_loom  —  C API implementation
 // ============================================================================
 //
 // Loom spec: https://linnarssonlab.org/loompy/format/index.html
 //
-// Layout produced (mirrors Julia's save_matrix_to_loom):
+// Layout produced:
 //   /matrix            float32  n_genes × n_cells  (chunked, shuffle+deflate)
 //   /row_attrs/Name    variable-length UTF-8 strings  [n_genes]
 //   /col_attrs/Name    variable-length UTF-8 strings  [n_cells]

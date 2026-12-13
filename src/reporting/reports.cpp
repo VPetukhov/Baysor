@@ -67,18 +67,7 @@ Context::Context(const ReportInputs& inputs) : in(inputs), d(*inputs.data), st(i
             cluster_rgb[i] = (noise || k <= 0) ? grey : pack_rgb(categorical_color(k - 1));
         }
     }
-    if (d.is_3d() && has_assignment && !inputs.prefer_polygons) {
-        // 3D runs store one outline per cell joined over z and one polygon per
-        // z layer; draw the xy projection the way a 2D run would instead. A
-        // sampled chunked report draws the stored outlines instead: the sample
-        // of the molecules would not cover a cell's z range.
-        const PolygonCollection projected =
-            projected_polygons_2d(d.x, d.y, *inputs.assignment, nullptr, inputs.polygon_style);
-        if (!projected.empty()) polys = make_polygon_set(projected);
-        else if (inputs.polygons) polys = make_polygon_set(*inputs.polygons);
-    } else if (inputs.polygons) {
-        polys = make_polygon_set(*inputs.polygons);
-    }
+    if (inputs.polygons) polys = make_polygon_set(*inputs.polygons);
 
     // Cell table from the cell-stats matrix.
     if (inputs.cell_stats && inputs.cell_stat_names) {
@@ -96,13 +85,7 @@ Context::Context(const ReportInputs& inputs) : in(inputs), d(*inputs.data), st(i
         cells.elongation = col("elongation");
         cells.density = col("density");
         cells.purity = col("max_cluster_frac");
-        cells.assign_conf = col("avg_assignment_confidence");
         cells.has_purity = column_index(inputs.cell_stat_names, "max_cluster_frac") >= 0;
-        cells.has_assign_conf = column_index(inputs.cell_stat_names, "avg_assignment_confidence") >= 0;
-        cells.has_cluster = column_index(inputs.cell_stat_names, "cluster") >= 0;
-        const auto cl = col("cluster");
-        cells.cluster.resize(cl.size());
-        for (size_t i = 0; i < cl.size(); ++i) cells.cluster[i] = std::isfinite(cl[i]) ? static_cast<int>(cl[i]) : 0;
     }
 
     // Tissue density from 20 um bins.
@@ -480,7 +463,7 @@ void load_stains(Context& c) {
 // Smoothed maps
 // ---------------------------------------------------------------------------
 
-MapRaster build_map_raster(const Context& c) {
+MapRaster build_map_raster(Context& c) {
     MapRaster m;
     const double min_n = std::max(1, c.in.min_molecules_per_cell);
 
@@ -528,9 +511,31 @@ MapRaster build_map_raster(const Context& c) {
     m.h_mol = h;
     m.win = window_for_bbox(b, p);
 
-    KernelEstimate e = kernel_estimate(m.win, c.d.x, c.d.y, nullptr, nullptr, h, true);
-    m.mol_density = std::move(e.density);
-    m.mol_n_eff = std::move(e.n_eff);
+    // One splat and blur of all molecules gives the density, the support and
+    // the all-molecule map channels (noise, confidence, mean z); the
+    // assigned and prior bases follow in build_molecule_maps().
+    {
+        const std::vector<int>* a = c.has_assignment ? c.in.assignment : nullptr;
+        const int n_ch = (a ? 1 : 0) + 1 + (c.d.is_3d() ? 1 : 0);
+        int ch = 0;
+        if (a) c.maps.ch_noise = ch++;
+        c.maps.ch_confidence = ch++;
+        if (c.d.is_3d()) c.maps.ch_z = ch;
+        SplatCounts counts;
+        splat_rasters(m.win, c.d.x, c.d.y, n_ch, 0, [&](std::size_t i, float* w) {
+            int k = 0;
+            if (a) w[k++] = (*a)[i] == 0 ? 1.0f : 0.0f;
+            w[k++] = static_cast<float>(c.d.confidence[i]);
+            if (c.d.is_3d()) w[k] = static_cast<float>(c.d.z[i]);
+            return -1;
+        }, counts);
+        BlurredCounts b = blur_splats(m.win, std::move(counts), h, true);
+        channels_to_ratio(b.channels, b.total);
+        to_density(b.total, m.win);
+        m.mol_density = std::move(b.total);
+        m.mol_n_eff = std::move(b.n_eff);
+        c.maps.all = std::move(b.channels);
+    }
     if (c.molecule_weight != 1.0) {
         for (float& v : m.mol_density) v = static_cast<float>(v * c.molecule_weight);
         for (float& v : m.mol_n_eff) v = static_cast<float>(v * c.molecule_weight);
@@ -561,49 +566,46 @@ MapRaster build_map_raster(const Context& c) {
     return m;
 }
 
-// Prior-label statistics. `agree` and `labelled` (both optional) receive the
-// per-molecule agreement (1/0) and the prior-labelled mask: the only users of
-// the per-molecule result, so no separate n-sized vector is kept.
-PriorStats prior_stats(const Context& c, std::vector<float>* agree, std::vector<uint8_t>* labelled) {
+// Prior-label statistics. The per-prior dominant cell stays with the
+// statistics: the prior map's callback reads it instead of keeping
+// molecule-length agreement and label vectors.
+PriorStats prior_stats(const Context& c) {
     PriorStats ps;
     const auto& pr = c.d.prior_segmentation;
     const std::int64_t n = c.d.n_molecules();
     if (static_cast<std::int64_t>(pr.size()) != n || !c.has_assignment) return ps;
     const auto& a = *c.in.assignment;
     std::unordered_map<long long, std::int64_t> pair_cnt;
-    std::unordered_map<int, std::int64_t> prior_total;
-    int max_prior = 0;
+    // Prior labels are dense 1..max, so a vector is cheaper than a map here.
+    std::vector<std::int64_t> prior_total(1, 0);
     for (std::size_t i = 0; i < pr.size(); ++i) {
         if (pr[i] <= 0) continue;
-        max_prior = std::max(max_prior, pr[i]);
-        prior_total[pr[i]]++;
+        if (static_cast<std::size_t>(pr[i]) >= prior_total.size()) prior_total.resize(static_cast<std::size_t>(pr[i]) + 1, 0);
+        prior_total[static_cast<std::size_t>(pr[i])]++;
         if (a[i] > 0) pair_cnt[(static_cast<long long>(pr[i]) << 32) | static_cast<unsigned>(a[i])]++;
     }
-    if (prior_total.empty()) return ps;
+    int n_prior = 0;
+    for (std::size_t p = 1; p < prior_total.size(); ++p) n_prior += prior_total[p] > 0;
+    if (n_prior == 0) return ps;
     ps.present = true;
-    // Prior labels are dense 1..max, so a vector is cheaper than a map here.
-    std::vector<std::pair<std::int64_t, std::int64_t>> main_cell(static_cast<size_t>(max_prior) + 1,
-                                                                 {0, 0});  // prior -> (cell, count)
+    ps.main_cell.assign(prior_total.size(), 0);
+    std::vector<std::int64_t> main_count(prior_total.size(), 0);
     std::unordered_map<int, int> prior_parts;
     for (const auto& [key, k] : pair_cnt) {
         const std::int64_t p = static_cast<std::int64_t>(key >> 32);
         const std::int64_t cell = static_cast<std::int64_t>(key & 0xffffffff);
-        auto& m = main_cell[static_cast<size_t>(p)];
-        if (k > m.second || (k == m.second && cell < m.first)) m = {cell, k};
-        if (k >= 0.2 * prior_total[p]) prior_parts[p]++;
+        auto& mc = ps.main_cell[static_cast<std::size_t>(p)];
+        auto& count = main_count[static_cast<std::size_t>(p)];
+        if (k > count || (k == count && cell < mc)) { mc = cell; count = k; }
+        if (k >= 0.2 * prior_total[static_cast<std::size_t>(p)]) prior_parts[p]++;
     }
-    ps.n_prior = static_cast<int>(prior_total.size());
+    ps.n_prior = n_prior;
     for (const auto& [p, k] : prior_parts) ps.n_split += k >= 2;
-    if (agree) agree->assign(static_cast<std::size_t>(n), 0.0f);
-    if (labelled) labelled->assign(static_cast<std::size_t>(n), 0);
     double s = 0;
     std::int64_t m = 0;
     for (std::size_t i = 0; i < pr.size(); ++i) {
         if (pr[i] <= 0) continue;
-        const auto& mc = main_cell[static_cast<size_t>(pr[i])];
-        const bool ok = a[i] > 0 && a[i] == mc.first;
-        if (labelled) (*labelled)[i] = 1;
-        if (agree) (*agree)[i] = ok ? 1.0f : 0.0f;
+        const bool ok = a[i] > 0 && a[i] == ps.main_cell[static_cast<std::size_t>(pr[i])];
         s += ok;
         ++m;
     }
@@ -612,63 +614,30 @@ PriorStats prior_stats(const Context& c, std::vector<float>* agree, std::vector<
 }
 
 // One pass per molecule base fills the molecule map rasters of both reports
-// (REPORT-2/REPORT-3): the "all molecules" pass carries the noise, confidence
+// the "all molecules" pass carries the noise, confidence
 // and mean-z channels, the "assigned" pass the assignment confidence and the
 // K cluster shares, and the "prior" pass the prior agreement.
 void build_molecule_maps(Context& c) {
     const MoleculeData& d = c.d;
     const MapRaster& mr = *c.mr;
     const std::size_t nm = static_cast<std::size_t>(d.n_molecules());
+    const std::vector<int>* a = c.has_assignment ? c.in.assignment : nullptr;
+    if (!a) return;
     {
-        std::vector<std::vector<float>> weights;
-        if (c.has_assignment) {
-            const auto& a = *c.in.assignment;
-            weights.emplace_back(nm);
-            for (std::size_t i = 0; i < nm; ++i) weights.back()[i] = a[i] == 0 ? 1.0f : 0.0f;
-            c.maps.ch_noise = static_cast<int>(weights.size()) - 1;
-        }
-        weights.emplace_back(nm);
-        for (std::size_t i = 0; i < nm; ++i) weights.back()[i] = static_cast<float>(d.confidence[i]);
-        c.maps.ch_confidence = static_cast<int>(weights.size()) - 1;
-        if (d.is_3d()) {
-            weights.emplace_back(nm);
-            for (std::size_t i = 0; i < nm; ++i) weights.back()[i] = static_cast<float>(d.z[i]);
-            c.maps.ch_z = static_cast<int>(weights.size()) - 1;
-        }
-        std::vector<const std::vector<float>*> channels;
-        for (const auto& w : weights) channels.push_back(&w);
-        SplatCounts counts;
-        splat_rasters(mr.win, d.x, d.y, channels, nullptr, 0, true, nullptr, counts);
-        BlurredCounts b = blur_splats(mr.win, std::move(counts), mr.h_mol, false);
-        channels_to_ratio(b.channels, b.total);
-        c.maps.all = std::move(b.channels);
-    }
-    if (!c.has_assignment) return;
-    const auto& a = *c.in.assignment;
-    {
-        std::vector<uint8_t> assigned(nm);
-        for (std::size_t i = 0; i < nm; ++i) assigned[i] = a[i] > 0;
-        std::vector<std::vector<float>> weights;
         const std::vector<double>* ac = c.in.assignment_confidence;
-        if (ac && ac->size() == nm) {
-            weights.emplace_back(nm);
-            for (std::size_t i = 0; i < nm; ++i) weights.back()[i] = static_cast<float>((*ac)[i]);
-            c.maps.ch_assign_conf = static_cast<int>(weights.size()) - 1;
-        }
-        std::vector<int> labels;
-        const std::vector<int>* label_ptr = nullptr;
+        const bool has_ac = ac && ac->size() == nm;
         const int n_labels = c.has_clusters ? c.n_clusters : 0;
-        if (n_labels > 0) {
-            const auto& k_of = *c.in.molecule_clusters;
-            labels.resize(nm);
-            for (std::size_t i = 0; i < nm; ++i) labels[i] = k_of[i] - 1;  // < 0: no cluster
-            label_ptr = &labels;
-            c.maps.ch_cluster0 = static_cast<int>(weights.size());
-        }
-        std::vector<const std::vector<float>*> channels;
-        for (const auto& w : weights) channels.push_back(&w);
+        const std::vector<int>* k_of = c.has_clusters ? c.in.molecule_clusters : nullptr;
+        const int n_ch = has_ac ? 1 : 0;
+        if (has_ac) c.maps.ch_assign_conf = 0;
+        if (n_labels > 0) c.maps.ch_cluster0 = n_ch;
         SplatCounts counts;
-        splat_rasters(mr.win, d.x, d.y, channels, label_ptr, n_labels, true, &assigned, counts);
+        splat_rasters(mr.win, d.x, d.y, n_ch, n_labels, [&](std::size_t i, float* w) {
+            if ((*a)[i] <= 0) return -2;
+            if (has_ac) w[0] = static_cast<float>((*ac)[i]);
+            if (!k_of) return -1;
+            return (*k_of)[i] - 1;  // < 0: no cluster
+        }, counts);
         BlurredCounts b = blur_splats(mr.win, std::move(counts), mr.h_mol, true);
         channels_to_ratio(b.channels, b.total);
         if (c.molecule_weight != 1.0) {
@@ -678,12 +647,16 @@ void build_molecule_maps(Context& c) {
         c.maps.assigned_n_eff = std::move(b.n_eff);
     }
     {
-        std::vector<float> agree;
-        std::vector<uint8_t> labelled;
-        const PriorStats ps = prior_stats(c, &agree, &labelled);
+        const PriorStats ps = prior_stats(c);
+        c.maps.prior_stats = ps;
         if (ps.present) {
+            const auto& pr = d.prior_segmentation;
             SplatCounts counts;
-            splat_rasters(mr.win, d.x, d.y, {&agree}, nullptr, 0, true, &labelled, counts);
+            splat_rasters(mr.win, d.x, d.y, 1, 0, [&](std::size_t i, float* w) {
+                if (pr[i] <= 0) return -2;
+                w[0] = (*a)[i] > 0 && (*a)[i] == ps.main_cell[static_cast<std::size_t>(pr[i])] ? 1.0f : 0.0f;
+                return -1;
+            }, counts);
             BlurredCounts b = blur_splats(mr.win, std::move(counts), mr.h_mol, true);
             channels_to_ratio(b.channels, b.total);
             if (c.molecule_weight != 1.0) {
@@ -693,7 +666,6 @@ void build_molecule_maps(Context& c) {
             c.maps.prior_n_eff = std::move(b.n_eff);
             c.maps.ch_agree = 0;
         }
-        c.maps.prior_stats = ps;
     }
 }
 
@@ -733,7 +705,8 @@ std::pair<double, double> map_range(const std::vector<float>& v, const std::vect
     for (size_t k = 0; k < v.size(); k += step) {
         if ((k >= state.size() || state[k] == kMapOk) && std::isfinite(v[k])) ok.push_back(v[k]);
     }
-    double lo = finite_quantile(ok, 0.02), hi = finite_quantile(ok, 0.98);
+    const std::vector<double> qs = finite_quantiles(ok, {0.02, 0.98});
+    double lo = qs[0], hi = qs[1];
     if (!std::isfinite(lo)) { lo = 0; hi = 1; }
     if (std::isfinite(span.first)) lo = std::min(lo, span.first);
     if (std::isfinite(span.second)) hi = std::max(hi, span.second);
@@ -782,14 +755,11 @@ ReportOutputs generate_reports(const ReportInputs& inputs, bool with_segmentatio
     report::build_molecule_maps(c);
 
     auto insets = report::plan_dataset_insets(c, inputs.settings.n_dataset_insets);
-    report::QcPlan plan;
     const bool qc = with_segmentation_report && c.has_assignment;
-    if (qc) plan = report::plan_segmentation_report(c);
 
-    // The outlines of the magnified windows only: the tabbed page has the
-    // dataset insets (the gallery was folded away), its overview and maps draw
-    // no outlines. A chunked run streams the sidecar files of its chunks; a
-    // monolith passes `inputs.polygons`.
+    // The outlines of the magnified windows only: the dataset insets draw
+    // them, the overview and maps do not. A chunked run streams the sidecar
+    // files of its chunks; a monolith passes `inputs.polygons`.
     std::vector<BBox> windows;
     windows.reserve(insets.size());
     for (const auto& in : insets) {
@@ -839,7 +809,7 @@ ReportOutputs generate_reports(const ReportInputs& inputs, bool with_segmentatio
 
     auto ds = report::dataset_report_sections(c, insets);
     report::ReportSections seg;
-    if (qc) seg = report::segmentation_report_sections(c, plan);
+    if (qc) seg = report::segmentation_report_sections(c);
     ds.rows.insert(ds.rows.end(), seg.rows.begin(), seg.rows.end());
     ds.warnings.insert(ds.warnings.end(), seg.warnings.begin(), seg.warnings.end());
 
