@@ -204,10 +204,7 @@ MonolithReference run_monolith(MoleculeData data, int nn_id, double psc, int n_c
     MonolithReference out;
     reset_global_xoshiro_rng();
     std::vector<NarrowMoleculeIndex> order = spatial_molecule_order<NarrowMoleculeIndex>(data);
-    if (!order.empty()) {
-        permute_molecules(data, order);
-        permute_to_order(data.input_row, order);
-    }
+    if (!order.empty()) permute_molecules(data, order);
     const std::int64_t n = data.n_molecules();
     auto details = estimate_confidence_details<NarrowMoleculeIndex>(data, nn_id, psc);
     data.confidence = details.fit_result.signal_probs;

@@ -71,7 +71,6 @@ NcvRows load_rows(const ChunkStore& store, const std::string& dir, int chunk_id)
     std::vector<NarrowMoleculeIndex> order = spatial_molecule_order<NarrowMoleculeIndex>(rows.data);
     if (!order.empty()) {
         permute_molecules(rows.data, order);
-        permute_to_order(rows.data.input_row, order);
         permute_to_order(rows.core, order);
         permute_to_order(rows.confidence, order);
     }

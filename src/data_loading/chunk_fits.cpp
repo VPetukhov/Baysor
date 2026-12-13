@@ -1455,7 +1455,6 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     if (!order.empty()) {
         permute_molecules(data, order);
         permute_to_order(core, order);
-        permute_to_order(data.input_row, order);
     }
     std::vector<std::int32_t> store_row(static_cast<std::size_t>(n));
     for (std::int64_t j = 0; j < n; ++j) {

@@ -262,12 +262,7 @@ struct MonolithRun {
 MonolithRun run_monolith(MoleculeData data, int nn_id, double prior_confidence) {
     MonolithRun out;
     out.order = spatial_molecule_order<NarrowMoleculeIndex>(data);
-    if (!out.order.empty()) {
-        permute_molecules(data, out.order);
-        // Phase 1 moves the input row with the molecule; the monolith's data
-        // keeps it for the output table.
-        permute_to_order(data.input_row, out.order);
-    }
+    if (!out.order.empty()) permute_molecules(data, out.order);
     auto details = estimate_confidence_details<NarrowMoleculeIndex>(
         data, nn_id, prior_confidence);
     out.unfiltered_lengths = details.adjacency.edge_dists;
@@ -839,10 +834,7 @@ void expect_monolith_initial_cells(double quantum) {
     }
     ASSERT_EQ(mono.n_molecules(), fit.n_molecules);
     const std::vector<NarrowMoleculeIndex> order = spatial_molecule_order<NarrowMoleculeIndex>(mono);
-    if (!order.empty()) {
-        permute_molecules(mono, order);
-        permute_to_order(mono.input_row, order);
-    }
+    if (!order.empty()) permute_molecules(mono, order);
     const InitialParams<2> init = cell_centers_uniformly<2, NarrowMoleculeIndex>(
         mono.position_matrix(), fit.n_cells_init, &mono.confidence, opts.scale);
     ASSERT_EQ(static_cast<std::int64_t>(init.centers.rows()), fit.centres);

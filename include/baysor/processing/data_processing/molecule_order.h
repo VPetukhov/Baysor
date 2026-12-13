@@ -20,14 +20,14 @@
 // same order.
 //
 // Memory: the order costs one index per molecule (4 B for the narrow molecule
-// IDs, 8 B for the wide ones) and one 8-byte Morton key, built at load time.
+// IDs, 8 B for the wide ones) and one 8-byte Morton key; `segment_dataset`
+// builds it after the load.
 
 #include <cstdint>
 #include <stdexcept>
 #include <vector>
 
 #include "baysor/data_loading/data.h"
-#include "baysor/utils/options.h"
 #include "baysor/utils/thread_pool.h"
 
 namespace baysor {
@@ -55,17 +55,16 @@ struct MoleculeOrderGrid {
 MoleculeOrderGrid molecule_order_grid(const MoleculeData& data);
 
 /// Edge of the Morton grid in coordinate units, chosen from the density of the
-/// loaded molecules: `sqrt(area * kMoleculesPerMortonCell / n)` in 2D, a line
-/// density for a degenerate (zero-width or zero-height) bounding box. The
-/// result is in the coordinate unit of the data, so no unit is assumed. 0 when
-/// the order is the input order: fewer than 2 molecules, or all molecules at
-/// one point.
-double molecule_order_cell_size(const MoleculeData& data);
-
-/// The same cell edge from a bounding box and a molecule count, without the
-/// loaded rows: a chunked piece uses the union of its chunks' boxes and its
-/// core count, so the key of a molecule is the monolith's key for a piece that
-/// fits one chunk and does not depend on the chunking otherwise.
+/// loaded molecules (`molecule_order_grid`): `sqrt(area * kMoleculesPerMortonCell
+/// / n)` in 2D, a line density for a degenerate (zero-width or zero-height)
+/// bounding box. The result is in the coordinate unit of the data, so no unit
+/// is assumed. 0 when the order is the input order: fewer than 2 molecules, or
+/// all molecules at one point.
+///
+/// The same edge from a bounding box and a molecule count, without the loaded
+/// rows: a chunked piece uses the union of its chunks' boxes and its core
+/// count, so the key of a molecule is the monolith's key for a piece that fits
+/// one chunk and does not depend on the chunking otherwise.
 double molecule_order_cell_size(double dx, double dy, std::int64_t n);
 
 /// The Morton key of a molecule in a grid with origin (min_x, min_y) and cells
@@ -131,7 +130,7 @@ void permute_to_input_order(std::vector<T>& v, const std::vector<IdxT>& order) {
 /// its inverse visit the same list.
 #define BAYSOR_FOR_EACH_MOLECULE_COLUMN(F) \
     F(x) F(y) F(z) F(gene) F(confidence) F(cluster) F(prior_segmentation) \
-    F(source_transcript_id)
+    F(source_transcript_id) F(input_row)
 
 /// Permute every per-molecule array of `data` (coordinates, gene, confidence,
 /// cluster, prior labels, source transcript IDs) into the processing order
