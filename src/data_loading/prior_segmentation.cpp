@@ -2,6 +2,7 @@
 #include "baysor/processing/utils/utils.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/strings.h"
+#include "baysor/utils/thread_pool.h"
 
 #include <algorithm>
 #include <charconv>
@@ -222,28 +223,31 @@ std::vector<int> assign_molecules_to_boundaries(
 
     std::vector<int> labels(mol_x.size(), 0);
     const std::int64_t n_molecules = static_cast<std::int64_t>(mol_x.size());
-    for (std::int64_t i = 0; i < n_molecules; ++i) {
-        int gx = static_cast<int>(std::floor(mol_x[i] / grid));
-        int gy = static_cast<int>(std::floor(mol_y[i] / grid));
-        auto it = grid_index.find(boundary_grid_key(gx, gy));
-        if (it == grid_index.end()) continue;
+    // One molecule per iteration, no shared writes: the result does not depend
+    // on the thread count.
+    parallel_for_static(0, n_molecules, [&](std::int64_t i) {
+        const auto iu = static_cast<std::size_t>(i);
+        const int gx = static_cast<int>(std::floor(mol_x[iu] / grid));
+        const int gy = static_cast<int>(std::floor(mol_y[iu] / grid));
+        const auto it = grid_index.find(boundary_grid_key(gx, gy));
+        if (it == grid_index.end()) return;
 
         int best_label = 0;
         double best_area = std::numeric_limits<double>::infinity();
         for (int pi : it->second) {
             const auto& poly = polygons[pi];
-            if (mol_x[i] < poly.min_x || mol_x[i] > poly.max_x ||
-                mol_y[i] < poly.min_y || mol_y[i] > poly.max_y) {
+            if (mol_x[iu] < poly.min_x || mol_x[iu] > poly.max_x ||
+                mol_y[iu] < poly.min_y || mol_y[iu] > poly.max_y) {
                 continue;
             }
-            if (!point_in_polygon(poly, mol_x[i], mol_y[i])) continue;
+            if (!point_in_polygon(poly, mol_x[iu], mol_y[iu])) continue;
             if (poly.bbox_area < best_area) {
                 best_area = poly.bbox_area;
                 best_label = poly.label;
             }
         }
-        labels[i] = best_label;
-    }
+        labels[iu] = best_label;
+    });
 
     filter_segmentation_labels(labels, min_molecules_per_segment);
     return labels;

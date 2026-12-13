@@ -232,6 +232,26 @@ TEST(Cov1Data_Readers, TablesAreReadColumnByColumnInTheRequestedOrder) {
                      "Column 'nope' not found in the data");
 }
 
+TEST(Cov1Data_Readers, FloatLabelColumnTextIsTheScalarsText) {
+    // A float-typed label column (pandas ids with missing values) is read
+    // without a Scalar per cell; the text must be the one Scalar::ToString
+    // gives, because the label names decide the numbering order.
+    TempDir dir("cov1_data");
+    const std::vector<double> values = {12.0, 1e16, -0.5, 0.0};
+    auto ids = arr_f64(values);
+    auto path = write_parquet(dir, "float_ids.parquet", {{"cell_id", ids}});
+    const auto text = baysor::read_string_column(path, "cell_id");
+    ASSERT_EQ(text.size(), values.size());
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        EXPECT_EQ(text[i], (*ids->GetScalar(static_cast<int64_t>(i)))->ToString()) << values[i];
+    }
+    // A NaN id is spelled as the Scalar spells it, too.
+    auto with_nan = arr_f64({std::numeric_limits<double>::quiet_NaN()});
+    auto nan_path = write_parquet(dir, "nan_ids.parquet", {{"cell_id", with_nan}});
+    EXPECT_EQ(baysor::read_string_column(nan_path, "cell_id")[0],
+              (*with_nan->GetScalar(0))->ToString());
+}
+
 // ============================================================================
 // data.cpp — load_molecules (CSV)
 // ============================================================================

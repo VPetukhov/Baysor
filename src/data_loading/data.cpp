@@ -12,6 +12,7 @@
 #include <arrow/status.h>
 #include <arrow/util/bit_util.h>
 #include <arrow/util/compression.h>
+#include <arrow/util/formatting.h>
 #include <arrow/util/value_parsing.h>
 #include <parquet/arrow/reader.h>
 #include <spdlog/spdlog.h>
@@ -340,7 +341,21 @@ struct StringArrayView : ArrayView {
                 })) {
             return text;
         }
+        if (type == arrow::Type::DOUBLE) return float_text<arrow::DoubleType>(i);
+        if (type == arrow::Type::FLOAT) return float_text<arrow::FloatType>(i);
         return scalar_text(*arr, i);
+    }
+
+    /// The text Arrow's Scalar::ToString gives a floating-point cell: the same
+    /// formatter, without a scalar per cell (a float-typed label column is
+    /// common: pandas turns integer ids with missing values into float64).
+    template <typename ArrowType>
+    std::string float_text(int64_t i) const {
+        static thread_local arrow::internal::StringFormatter<ArrowType> formatter;
+        std::string text;
+        formatter(static_cast<const arrow::NumericArray<ArrowType>&>(*arr).Value(i),
+                  [&text](std::string_view v) { text.assign(v); return true; });
+        return text;
     }
 
     /// The text of cell `i` without a copy for string, binary and dictionary
