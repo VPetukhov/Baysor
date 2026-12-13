@@ -1047,23 +1047,6 @@ std::size_t ChunkPlan::n_chunks_of_component(int component) const {
         [component](const ChunkInfo& c) { return c.component == component; }));
 }
 
-bool chunking_needed(const ChunkGrid& grid, std::int64_t molecule_budget) {
-    if (!(molecule_budget > 0)) return false;
-    std::vector<std::int64_t> totals;
-    for (std::size_t b = 0; b < grid.mass.size(); ++b) {
-        const std::int32_t c = grid.component[b];
-        if (c <= 0 || grid.mass[b] <= 0) continue;
-        if (static_cast<std::size_t>(c) >= totals.size()) {
-            totals.resize(static_cast<std::size_t>(c) + 1, 0);
-        }
-        totals[static_cast<std::size_t>(c)] += grid.mass[b];
-    }
-    for (std::int64_t t : totals) {
-        if (t > molecule_budget) return true;
-    }
-    return false;
-}
-
 namespace {
 
 /// Emit the leaves of one region: recursively cut it until every leaf is one
@@ -1200,8 +1183,6 @@ void build_halo(ChunkPlan& plan, const ChunkGrid& grid,
         c.halo_bins = 0;
         c.halo_molecules = 0;
     }
-    plan.halo_offsets.clear();
-    plan.halo_chunks.clear();
     std::vector<std::vector<std::int32_t>> halos(n_chunks + 1);
     const std::int64_t nbins = grid.n_bins();
     if (plan.halo_bins > 0 && plan.halo_um > 0) {
@@ -1325,23 +1306,9 @@ void build_halo(ChunkPlan& plan, const ChunkGrid& grid,
         plan.chunks[k - 1].halo_bins = static_cast<std::int64_t>(halo.size());
         plan.chunks[k - 1].halo_molecules = mass;
     }
-    plan.halo_offsets.assign(static_cast<std::size_t>(nbins) + 1, 0);
+    plan.near_other_chunk.assign(static_cast<std::size_t>(nbins), 0);
     for (std::size_t k = 1; k <= n_chunks; ++k) {
-        for (std::int32_t b : halos[k]) {
-            plan.halo_offsets[static_cast<std::size_t>(b) + 1]++;
-        }
-    }
-    for (std::int64_t b = 0; b < nbins; ++b) {
-        plan.halo_offsets[static_cast<std::size_t>(b) + 1] +=
-            plan.halo_offsets[static_cast<std::size_t>(b)];
-    }
-    plan.halo_chunks.resize(static_cast<std::size_t>(plan.halo_offsets.back()));
-    std::vector<std::int32_t> cursor(plan.halo_offsets.begin(), plan.halo_offsets.end() - 1);
-    for (std::size_t k = 1; k <= n_chunks; ++k) {
-        for (std::int32_t b : halos[k]) {
-            plan.halo_chunks[static_cast<std::size_t>(cursor[static_cast<std::size_t>(b)]++)] =
-                static_cast<std::int32_t>(k);
-        }
+        for (std::int32_t b : halos[k]) plan.near_other_chunk[static_cast<std::size_t>(b)] = 1;
     }
 }
 
@@ -1698,6 +1665,9 @@ void apply_prior_cells(ChunkPlan& plan, const ChunkGrid& grid,
                         snapped_cursor[gb]++);
                     plan.snapped_chunks[at] = k;
                     plan.snapped_boxes[at] = box;
+                    // A molecule of the cell in a bin of another chunk is in
+                    // that chunk's halo.
+                    if (plan.map.labels[gb] != k) plan.near_other_chunk[gb] = 1;
                 }
             }
         }
@@ -2025,39 +1995,6 @@ ChunkHaloProbe::ChunkHaloProbe(const ChunkPlan& plan) : plan_(&plan), radius_(pl
     });
 }
 
-bool ChunkHaloProbe::contains(int chunk, double x, double y) const {
-    if (!plan_ || offsets_.empty() || !(plan_->halo_um > 0)) return false;
-    const ChunkPlan& plan = *plan_;
-    const double bin = plan.grid.bin_um;
-    const double h2 = plan.halo_um * plan.halo_um;
-    const std::int64_t ci =
-        static_cast<std::int64_t>(std::floor(x / bin)) - plan.grid.origin_x;
-    const std::int64_t cj =
-        static_cast<std::int64_t>(std::floor(y / bin)) - plan.grid.origin_y;
-    for (const auto& off : offsets_) {
-        const std::int64_t i = ci + off[0];
-        const std::int64_t j = cj + off[1];
-        if (i < 0 || i >= plan.map.nx || j < 0 || j >= plan.map.ny) continue;
-        const std::size_t b = static_cast<std::size_t>(j * plan.map.nx + i);
-        if (plan.map.labels[b] == chunk && plan.grid.mass[b] > 0) {
-            const double x0 = static_cast<double>(plan.grid.origin_x + i) * bin;
-            const double y0 = static_cast<double>(plan.grid.origin_y + j) * bin;
-            const double dx = x < x0 ? x0 - x : (x > x0 + bin ? x - x0 - bin : 0.0);
-            const double dy = y < y0 ? y0 - y : (y > y0 + bin ? y - y0 - bin : 0.0);
-            if (dx * dx + dy * dy <= h2 + 1e-9) return true;
-        }
-        if (plan.snapped_offsets.empty()) continue;
-        for (std::int32_t h = plan.snapped_offsets[b];
-             h < plan.snapped_offsets[b + 1]; ++h) {
-            if (plan.snapped_chunks[static_cast<std::size_t>(h)] != chunk) continue;
-            if (static_cast<std::size_t>(h) >= plan.snapped_boxes.size()) continue;
-            const ChunkHaloBox& box = plan.snapped_boxes[static_cast<std::size_t>(h)];
-            if (box_distance_sq(box, x, y, x, y) <= h2 + 1e-9) return true;
-        }
-    }
-    return false;
-}
-
 void ChunkHaloProbe::chunks_near(double x, double y, std::vector<int>& out) const {
     out.clear();
     if (!plan_ || offsets_.empty() || !(plan_->halo_um > 0)) return;
@@ -2088,8 +2025,7 @@ void ChunkHaloProbe::chunks_near(double x, double y, std::vector<int>& out) cons
         for (std::int32_t h = plan.snapped_offsets[b];
              h < plan.snapped_offsets[b + 1]; ++h) {
             const int chunk = plan.snapped_chunks[static_cast<std::size_t>(h)];
-            if (chunk <= 0 || seen(chunk)) continue;
-            if (static_cast<std::size_t>(h) >= plan.snapped_boxes.size()) continue;
+            if (seen(chunk)) continue;
             const ChunkHaloBox& box = plan.snapped_boxes[static_cast<std::size_t>(h)];
             if (box_distance_sq(box, x, y, x, y) <= h2 + 1e-9) out.push_back(chunk);
         }
@@ -2097,8 +2033,9 @@ void ChunkHaloProbe::chunks_near(double x, double y, std::vector<int>& out) cons
 }
 
 bool chunk_halo_contains(const ChunkPlan& plan, int chunk, double x, double y) {
-    const ChunkHaloProbe probe(plan);
-    return probe.contains(chunk, x, y);
+    std::vector<int> near;
+    ChunkHaloProbe(plan).chunks_near(x, y, near);
+    return std::find(near.begin(), near.end(), chunk) != near.end();
 }
 
 // ============================================================================
@@ -3435,7 +3372,6 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     // within halo_um of the chunk's territory or of one of its snapped cells'
     // own boxes.
     const ChunkHaloProbe halo_probe(plan);
-    std::vector<int> halo_written;
     std::vector<int> halo_candidates;
     input.for_each_row(scan_cols, [&](const TableRow& row) {
         const int c = spec.components.component_of(row.x, row.y);
@@ -3515,29 +3451,20 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
             buffered_bytes += static_cast<std::int64_t>(o.buffer.size() - before);
             if (static_cast<std::int64_t>(o.buffer.size()) >= buffer_limit) flush(chunk_id);
         };
-        halo_written.clear();
-        auto write_halo = [&](int chunk_id) {
-            if (chunk_id <= 0 || chunk_id > n_chunks || chunk_id == core) return;
-            if (std::find(halo_written.begin(), halo_written.end(), chunk_id) !=
-                halo_written.end()) {
-                return;
-            }
-            halo_written.push_back(chunk_id);
-            write_row(chunk_id, true);
-        };
         write_row(core, false);
         // The territory bins and the snapped cells' boxes are both sources;
         // the probe measures the molecule's own distance to each. A molecule
         // in a snapped cell's bin but outside the cell's box is not its halo,
-        // which is what keeps the halo around a seam tight.
+        // which is what keeps the halo around a seam tight. A chunk's halo is
+        // inside its own tissue piece: another piece's molecules are segmented
+        // with that piece, never as a halo.
+        if (!plan.near_other_chunk[static_cast<std::size_t>(bin)]) return;
         halo_probe.chunks_near(row.x, row.y, halo_candidates);
         for (int halo_chunk : halo_candidates) {
-            if (halo_chunk == core) continue;
-            if (halo_chunk <= 0 || halo_chunk > n_chunks) continue;
-            // A chunk's halo is inside its own tissue piece: another piece's
-            // molecules are segmented with that piece, never as a halo.
-            if (meta.chunks[static_cast<std::size_t>(halo_chunk - 1)].component != c) continue;
-            write_halo(halo_chunk);
+            if (halo_chunk != core &&
+                meta.chunks[static_cast<std::size_t>(halo_chunk - 1)].component == c) {
+                write_row(halo_chunk, true);
+            }
         }
     });
     // The loader's verdict on the invalid rows: dropped with a warning, or the

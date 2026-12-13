@@ -382,7 +382,6 @@ TEST(ChunkPriorCells, HaloSourceIsTheSnappedCellBoxNotItsCentroid) {
     info.id = 1;
     info.component = 1;
     plan.chunks.push_back(info);
-    plan.halo_offsets.assign(n_bins + 1, 0);
 
     // One cell spanning x 100..120, y 100..101: bins (6..7, 6).
     ChunkHaloBox box;
@@ -436,8 +435,7 @@ TEST(ChunkPriorCells, EmptyPriorKeepsThePlanUnchanged) {
     const ChunkPriorInput empty;
     const ChunkPlan with = plan_chunks(f.grid, params, -1.0, &empty);
     EXPECT_EQ(without.map, with.map);
-    EXPECT_EQ(without.halo_offsets, with.halo_offsets);
-    EXPECT_EQ(without.halo_chunks, with.halo_chunks);
+    EXPECT_EQ(without.near_other_chunk, with.near_other_chunk);
     EXPECT_EQ(without.snapped_offsets, with.snapped_offsets);
     EXPECT_EQ(without.snapped_chunks, with.snapped_chunks);
     EXPECT_EQ(without.snapped_boxes.size(), with.snapped_boxes.size());

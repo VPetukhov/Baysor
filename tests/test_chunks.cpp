@@ -205,12 +205,22 @@ TEST(ChunksPlanner, ExactHaloCoversWithinHOnly) {
         }
         return best;
     };
-    std::int64_t within = 0, missed = 0, beyond = 0;
+    std::int64_t within = 0, missed = 0, beyond = 0, skipped = 0;
+    const ChunkHaloProbe probe(plan);
+    std::vector<int> near;
     const double step = 3.7;  // a non-commensurate sample of the plane
     for (double y = -10; y < ny * g.bin_um; y += step) {
         for (double x = -10; x < nx * g.bin_um; x += step) {
             const int core = plan.map.chunk_of(x, y);
             if (core <= 0) continue;  // outside the piece
+            // The store skips the exact test in a bin not flagged as near
+            // another chunk: there, no chunk but the core one is within h.
+            const std::int64_t bin = g.index_of(x, y);
+            if (bin >= 0 && !plan.near_other_chunk[static_cast<std::size_t>(bin)]) {
+                ++skipped;
+                probe.chunks_near(x, y, near);
+                for (int k : near) EXPECT_EQ(k, core) << "(" << x << ", " << y << ")";
+            }
             for (std::size_t k = 1; k <= plan.chunks.size(); ++k) {
                 const double d = distance(static_cast<int>(k), x, y);
                 if (d <= params.halo_um - 1e-6) {
@@ -241,6 +251,7 @@ TEST(ChunksPlanner, ExactHaloCoversWithinHOnly) {
         }
     }
     EXPECT_GT(within, 0);
+    EXPECT_GT(skipped, 0);
     EXPECT_EQ(missed, 0);
     EXPECT_EQ(beyond, 0);
 }
@@ -441,10 +452,11 @@ TEST(ChunksPlanner, PlanIsDeterministicAndHaloFollowsTheRule) {
     const ChunkPlan a = plan_chunks(g, params, -1.0);
     const ChunkPlan b = plan_chunks(g, params, -1.0);
     EXPECT_EQ(a.map, b.map);
-    EXPECT_EQ(a.halo_chunks, b.halo_chunks);
+    EXPECT_EQ(a.near_other_chunk, b.near_other_chunk);
 
-    // Every bin in the halo of chunk k is at most halo_bins Chebyshev bins from
-    // its territory, belongs to the same component, and is not its territory.
+    // Every bin flagged as near another chunk is at most halo_bins Chebyshev
+    // bins from the territory of a chunk other than its own.
+    std::vector<char> near_some(static_cast<std::size_t>(nx * ny), 0);
     for (const auto& chunk : a.chunks) {
         // Rebuild the bin list of the chunk from the label grid.
         std::set<std::int64_t> core;
@@ -457,14 +469,7 @@ TEST(ChunksPlanner, PlanIsDeterministicAndHaloFollowsTheRule) {
         }
         ASSERT_FALSE(core.empty());
         for (std::int64_t b = 0; b < nx * ny; ++b) {
-            bool listed = false;
-            for (std::int32_t h = a.halo_offsets[static_cast<std::size_t>(b)];
-                 h < a.halo_offsets[static_cast<std::size_t>(b) + 1]; ++h) {
-                if (a.halo_chunks[static_cast<std::size_t>(h)] == chunk.id) listed = true;
-            }
-            if (!listed) continue;
-            ASSERT_NE(a.map.labels[static_cast<std::size_t>(b)], chunk.id)
-                << "a chunk's own core bin in its halo";
+            if (a.map.labels[static_cast<std::size_t>(b)] == chunk.id) continue;
             const std::int64_t i = b % nx, j = b / nx;
             bool near = false;
             for (std::int64_t dj = -a.halo_bins; dj <= a.halo_bins && !near; ++dj) {
@@ -474,7 +479,12 @@ TEST(ChunksPlanner, PlanIsDeterministicAndHaloFollowsTheRule) {
                     if (core.count(jj * nx + ii)) near = true;
                 }
             }
-            EXPECT_TRUE(near) << "halo bin " << b << " of chunk " << chunk.id;
+            if (near) near_some[static_cast<std::size_t>(b)] = 1;
+        }
+    }
+    for (std::int64_t b = 0; b < nx * ny; ++b) {
+        if (a.near_other_chunk[static_cast<std::size_t>(b)]) {
+            EXPECT_TRUE(near_some[static_cast<std::size_t>(b)]) << "flagged bin " << b;
         }
     }
 }
@@ -818,7 +828,7 @@ TEST(ChunksPlanner, PlanDoesNotDependOnTheRowOrder) {
     permute(shuffled.confidence); permute(shuffled.cluster);
     const ChunkPlan b = plan_from_table(dir, "b.csv", shuffled);
     EXPECT_EQ(a.map, b.map);
-    EXPECT_EQ(a.halo_chunks, b.halo_chunks);
+    EXPECT_EQ(a.near_other_chunk, b.near_other_chunk);
     ASSERT_EQ(a.chunks.size(), b.chunks.size());
     for (std::size_t i = 0; i < a.chunks.size(); ++i) {
         EXPECT_EQ(a.chunks[i].core_molecules, b.chunks[i].core_molecules);

@@ -562,9 +562,8 @@ struct ChunkHaloBox {
     double x_min = 0, x_max = 0, y_min = 0, y_max = 0;
 };
 
-/// A chunk plan: the grids, the labels, the chunks and the candidate halo bins
-/// of every bin (a chunk id may appear in the halo of several bins; a bin is in
-/// the halo of at most one chunk per chunk, i.e. no duplicates).
+/// A chunk plan: the grids, the labels, the chunks and the bins whose molecules
+/// can be in the halo of another chunk.
 struct ChunkPlan {
     ChunkParams params;
     double halo_um = 0;
@@ -573,12 +572,12 @@ struct ChunkPlan {
     ChunkGrid grid;
     ChunkMap map;
     std::vector<ChunkInfo> chunks;
-    /// CSR over the grid bins: the chunks whose territory comes within
-    /// `halo_um` of the bin's rectangle (excluding the bin's own chunk). A row
-    /// is written only when the molecule itself is within `halo_um` of the
-    /// territory (`chunk_halo_contains`).
-    std::vector<std::int32_t> halo_offsets;  ///< n_bins + 1
-    std::vector<std::int32_t> halo_chunks;
+    /// Per grid bin: 1 when a molecule in it can be in the halo of a chunk
+    /// other than its core chunk (another chunk's territory or snapped cell
+    /// comes within `halo_um` of the bin's rectangle, or a cell snapped into
+    /// another chunk overlaps it). The store runs the exact test
+    /// (`ChunkHaloProbe::chunks_near`) only for the molecules of such bins.
+    std::vector<std::uint8_t> near_other_chunk;
     /// CSR over the grid bins: the snapped prior cells whose own bounding box
     /// overlaps the bin (a cell box may be in several bins). The exact halo
     /// test measures the distance to the cell's box, not to the whole bin, so
@@ -613,24 +612,17 @@ struct ChunkPlan {
 ChunkPlan plan_chunks(const ChunkGrid& grid, const ChunkParams& params, double scale,
                       const ChunkPriorInput* prior_cells = nullptr);
 
-/// True when the point (x, y) is within `halo_um` of a core source of `chunk`:
-/// the union of the rectangles of the chunk's 16 µm bins in `plan.map` and the
-/// boxes of the prior cells snapped into it. This is the exact halo test of the
-/// store (a bin-level candidate search, then the molecule's own distance to the
-/// source); it scans the `halo_bins` neighbourhood of the molecule's bin and
-/// returns false when no source of the chunk is within reach.
-bool chunk_halo_contains(const ChunkPlan& plan, int chunk, double x, double y);
-
-/// The same test for many points: precomputes the offset list of the halo
-/// neighbourhood and is what `write_chunk_store` uses. The sources are the
-/// chunk's territory bins and the boxes of its snapped prior cells.
+/// The exact halo test of the store: the chunks whose core sources -- the
+/// occupied 16 µm bins of their territory in `plan.map` and the boxes of the
+/// prior cells snapped into them -- are within `halo_um` of a point (a
+/// bin-level candidate search over the `halo_bins` neighbourhood of the
+/// point's bin, then the point's own distance to each source). The offset list
+/// of the neighbourhood is computed once per plan.
 class ChunkHaloProbe {
 public:
     explicit ChunkHaloProbe(const ChunkPlan& plan);
-    bool contains(int chunk, double x, double y) const;
-    /// Every chunk whose territory or snapped-cell box is within `halo_um` of
-    /// the point, without duplicates; `out` is cleared. This is the store's
-    /// halo lookup (the same sources as contains()).
+    /// Every chunk with a source within `halo_um` of the point, without
+    /// duplicates, nearest ring first; `out` is cleared.
     void chunks_near(double x, double y, std::vector<int>& out) const;
 
 private:
@@ -641,8 +633,9 @@ private:
     int radius_ = 0;
 };
 
-/// True when at least one component of the grid holds more than the budget.
-bool chunking_needed(const ChunkGrid& grid, std::int64_t molecule_budget);
+/// True when the point (x, y) is within `halo_um` of a core source of `chunk`
+/// (the tests' form of ChunkHaloProbe::chunks_near).
+bool chunk_halo_contains(const ChunkPlan& plan, int chunk, double x, double y);
 
 /// Fill `predicted_peak_bytes`, `predicted_cells_init` and
 /// `predicted_binding_stage` of every chunk: the chunk's share of the piece's
