@@ -1901,6 +1901,95 @@ TEST(Reports, StainLayersAndCoverageWarning) {
     EXPECT_THROW(baysor::generate_reports(none, false), std::invalid_argument);
 }
 
+TEST(Reports, TextsFollowTheFiguresTheyDescribe) {
+    // Five report texts (HTML-11): one period, no Markdown, the overview note
+    // follows the first layer, the outline sentence only with outlines, the 3D
+    // clause only for 3D, and "1 cell" in the singular.
+    const Synthetic s = make_synthetic(false);
+    {
+        const auto run = baysor::generate_reports(run_inputs(s), true);
+        // A 2D run has outlines, no 3D clause and no double period.
+        EXPECT_NE(run.html.find("Lines are the Baysor cell outlines"), std::string::npos);
+        EXPECT_EQ(run.html.find("as in a 2D run"), std::string::npos);
+        EXPECT_EQ(run.html.find("a 2D run.."), std::string::npos);
+        EXPECT_EQ(run.html.find("..</p>"), std::string::npos);
+        // NCV colours are the first layer here, so the overview describes them.
+        EXPECT_NE(run.html.find("coloured by the gene composition"), std::string::npos);
+        EXPECT_NE(run.html.find("NCV colour = the gene composition"), std::string::npos);
+    }
+    {
+        // One cell above min_molecules_per_cell: the row is singular.
+        Synthetic one = make_synthetic();
+        for (int i = 0; i < one.cell_stats.rows(); ++i) one.cell_stats(i, 3) = i == 0 ? 40 : 5;
+        const auto out = baysor::generate_reports(run_inputs(one), true);
+        EXPECT_NE(out.html.find("1 cell with ≥ 30 molecules"), std::string::npos);
+        EXPECT_EQ(out.html.find("1 cells"), std::string::npos);
+    }
+    {
+        // Without NCV colours the first layer is the clusters: no NCV sentence.
+        const Synthetic c = make_synthetic();
+        auto in = run_inputs(c);
+        in.ncv_color = nullptr;
+        const auto out = baysor::generate_reports(in, true);
+        EXPECT_EQ(out.html.find("coloured by the gene composition"), std::string::npos);
+        EXPECT_EQ(out.html.find("NCV colour = "), std::string::npos);
+        EXPECT_NE(out.html.find("coloured by its molecule cluster"), std::string::npos);
+        EXPECT_NE(out.html.find("Cluster colour = the molecule cluster"), std::string::npos);
+    }
+    {
+        // No colours and no clusters at all: the density layer is the first.
+        const Synthetic c = make_synthetic();
+        auto in = run_inputs(c);
+        in.ncv_color = nullptr;
+        in.molecule_clusters = nullptr;
+        const auto out = baysor::generate_reports(in, true);
+        EXPECT_EQ(out.html.find("NCV colour = "), std::string::npos);
+        EXPECT_NE(out.html.find("the first layer is the smoothed molecule density"), std::string::npos);
+        EXPECT_NE(out.html.find("The density layer is a Gaussian-kernel estimate"), std::string::npos);
+    }
+    {
+        // A preview has no cell outlines, so it must not promise them.
+        const Synthetic p = make_synthetic(false);
+        baysor::ReportInputs in;
+        in.data = &p.data;
+        in.ncv_color = &p.ncv;
+        in.edge_lengths = &p.edges;
+        in.noise = &p.noise;
+        in.confidence_nn_id = 5;
+        const auto out = baysor::generate_reports(in, false);
+        EXPECT_EQ(out.html.find("Lines are the Baysor cell outlines"), std::string::npos);
+        EXPECT_EQ(out.html.find("as in a 2D run"), std::string::npos);
+        EXPECT_EQ(out.html.find("..</p>"), std::string::npos);
+    }
+    {
+        // 3D: the outline sentence says how they are computed.
+        const Synthetic c = make_synthetic(true, 7, 400, 300);
+        const auto out = baysor::generate_reports(run_inputs(c), true);
+        EXPECT_NE(out.html.find("as in a 2D run"), std::string::npos);
+        EXPECT_EQ(out.html.find("a 2D run.."), std::string::npos);
+    }
+    {
+        // The sampled-report note uses <i>, not Markdown, and ends once.
+        const Synthetic c = make_synthetic();
+        auto in = run_inputs(c);
+        in.molecule_weight = 10.0;
+        in.total_molecules = static_cast<std::int64_t>(c.data.n_molecules()) * 10;
+        in.inset_molecule_loader = [&](const std::vector<baysor::BBox>& windows, const std::vector<baysor::BBox>&,
+                                       baysor::InsetMolecules& out) {
+            out.windows.resize(windows.size());
+            for (auto& st : out.windows) {
+                st.gene_counts.assign(static_cast<std::size_t>(c.data.n_genes()), 0);
+                st.cluster_counts.assign(16, 0);
+            }
+        };
+        const auto out = baysor::generate_reports(in, true);
+        EXPECT_NE(out.html.find("<i>Split run</i>"), std::string::npos);
+        EXPECT_EQ(out.html.find("*Split"), std::string::npos);
+        EXPECT_EQ(out.html.find("how many it shows..</p>"), std::string::npos);
+        EXPECT_NE(out.html.find("how many it shows.</p>"), std::string::npos);
+    }
+}
+
 TEST(Reports, StainKeysIgnoreReservedAndDuplicateNames) {
     // `--image` accepts any stain name, including the fixed radio values `none`
     // and `all`, and two stains may share one name. The layers and their radio

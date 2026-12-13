@@ -395,7 +395,7 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
         int n_cells = 0;
         for (int i = 0; i < c.cells.size(); ++i) n_cells += c.cells.n[i] >= m;
         const int n_rows = c.cells.size();
-        rows.push_back({"Cells", count_text(n_cells) + " cells with ≥ " + std::to_string(m) +
+        rows.push_back({"Cells", count_text(n_cells) + (n_cells == 1 ? " cell with ≥ " : " cells with ≥ ") + std::to_string(m) +
                                       " molecules (the cells of the warnings, QC maps and distributions)"});
         rows.push_back({"Cell statistics", count_text(n_rows) + " rows in <code>segmentation_cell_stats.csv</code>, " +
                                               "one per final cell: the " + count_text(n_rows - n_cells) +
@@ -462,14 +462,27 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
         overview_fig += overview_viewer(c, "ds-ov", c.overview, layers, insets, "ds-inset-", vh);
     }
     overview_fig += "<div id=\"ds-ov-leg\">" + legends + "</div>";
+    // The first molecule layer decides what a dot means: NCV colours, molecule
+    // clusters, or the smoothed density when neither is available.
+    const std::string dot_text = c.has_ncv
+        ? "Each dot is one molecule, coloured by the gene composition of its neighbourhood, not by cell type."
+        : c.has_clusters
+            ? "Each dot is one molecule, coloured by its molecule cluster (grey: noise or unclustered molecules), "
+              "not by cell type."
+            : "Each dot is one molecule; the first layer is the smoothed molecule density.";
+    const std::string colour_note = c.has_ncv
+        ? "NCV colour = the gene composition of the neighbourhood, so similar colours mean a similar local "
+          "composition."
+        : c.has_clusters
+            ? "Cluster colour = the molecule cluster, so similar colours mean molecules of one cluster."
+            : "The density layer is a Gaussian-kernel estimate of the molecules per µm² (see Maps).";
     h += figure_block(
         "ds-overview",
-        "Each dot is one molecule, coloured by the gene composition of its neighbourhood, not by cell type. Look "
-        "for smooth, coherent colour regions and for molecules that ignore the tissue. Regular stripes, or a stain "
-        "that does not line up with the molecules, mean tile seams or a wrong stain pixel size or origin.",
+        dot_text + " Look for smooth, coherent colour regions and for molecules that ignore the tissue. Regular "
+        "stripes, or a stain that does not line up with the molecules, mean tile seams or a wrong stain pixel "
+        "size or origin.",
         overview_fig,
-        "NCV colour = the gene composition of the neighbourhood, so similar colours mean a similar local "
-        "composition. The red numbered boxes mark the insets below. Orientation: image convention, y grows "
+        colour_note + " The red numbered boxes mark the insets below. Orientation: image convention, y grows "
         "downwards; 3D data is projected onto x/y.",
         "drag to pan, scroll or pinch to zoom, double-tap to reset; tap or hover a layer for its value; click a "
         "red box to jump to its inset.");
@@ -490,23 +503,27 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
             ? "Outlines that cut through a group, or most molecules outside every cell, mean the scale is wrong."
             : "Groups that blur into each other, or colours that look random, mean the colours or the windows "
               "need a closer look.";
+        std::string note =
+            "Windows cover the different tissue compositions: the overview windows are grouped by their molecule "
+            "composition (NCV colours" + std::string(c.has_ncv ? "" : " unavailable: clusters or genes") +
+            ") and position, and the most typical window of each group is shown, largest groups first";
+        if (!c.polys.empty()) {
+            note += ". Lines are the Baysor cell outlines" +
+                    std::string(d.is_3d() ? "; for 3D data they are computed from the molecules projected onto x/y "
+                                            "as in a 2D run" : "");
+        }
+        if (c.inset_molecules) {
+            note += ". This report's molecules are a sample (see <i>Split run</i>), but every inset streams its "
+                    "own window again and draws every molecule inside it; at most " +
+                    count_text(kInsetWindowMoleculeCap) +
+                    " molecules per window are drawn and a denser window says how many it shows";
+        }
         h += figure_block(
             "ds-insets",
             "Each inset is a full-resolution crop of one tissue type, from the molecules to the cell outlines. " +
                 good + " " + bad,
             insets_fig,
-            "Windows cover the different tissue compositions: the overview windows are grouped by their molecule "
-            "composition (NCV colours" + std::string(c.has_ncv ? "" : " unavailable: clusters or genes") +
-                ") and position, and the most typical window of each group is shown, largest groups first. "
-                "Lines are the Baysor cell outlines" +
-                std::string(c.run ? "; for 3D data they are computed from the molecules projected onto x/y as in "
-                                    "a 2D run" : "") +
-                (c.inset_molecules
-                     ? ". This report's molecules are a sample (see *Split run*), but every inset streams "
-                       "its own window again and draws every molecule inside it; at most " +
-                           count_text(kInsetWindowMoleculeCap) +
-                           " molecules per window are drawn and a denser window says how many it shows."
-                     : ".") + ".",
+            note + ".",
             "click an inset to open it in a zoomable view; the row above switches molecules and stains.");
     }
 
