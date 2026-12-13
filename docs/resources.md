@@ -535,8 +535,8 @@ their predicted peak next to the chunk's.
 chunk its core rows and the halo, and per piece its gene and prior tables built
 exactly as the monolith loader builds them. The piece's shared parameters are
 then fitted from all chunks with the monolith's rules and exact values: the
-k-th neighbour distances and the graph thresholds, one noise model, one MRF
-profile trajectory (with MRF clustering) and one NCV colour model. Each chunk
+k-th neighbour distances and the graph thresholds, one noise model, one set of
+MRF cluster profiles and labels (with MRF clustering) and one NCV colour model. Each chunk
 is segmented in memory with those parameters and with the piece's initial
 cells — the monolith's selection, merged from the chunks' candidates — and its
 local cells, confidences, clusters, cell statistics and expected counts are

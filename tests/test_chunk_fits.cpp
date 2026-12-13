@@ -381,9 +381,10 @@ std::string read_file_text(const std::string& path) {
     return out.str();
 }
 
-/// What the EM fits write: the MRF trajectory, the labels and confidence files
-/// of every chunk (concatenated in the caller's id order) and the parameters
-/// file, for the byte-identity checks of the residency modes.
+/// What the EM fits give: the MRF trajectory (recorded through the test
+/// hook), the labels and confidence files of every chunk (concatenated in the
+/// caller's id order) and the parameters file, for the byte-identity checks
+/// of the residency modes.
 struct FitOutputs {
     std::vector<Eigen::MatrixXd> trajectory;
     std::vector<std::int32_t> labels;
@@ -392,10 +393,10 @@ struct FitOutputs {
 };
 
 FitOutputs collect_outputs(const std::string& dir, const ChunkStore& store,
-                           const std::vector<int>& ids) {
+                           const std::vector<int>& ids,
+                           std::vector<Eigen::MatrixXd> trajectory) {
     FitOutputs out;
-    const GlobalParams params = read_global_params(chunk_component_params_path(dir, 1));
-    if (params.cluster_profiles) out.trajectory = params.cluster_profiles->steps;
+    out.trajectory = std::move(trajectory);
     out.profiles = read_file_text(chunk_component_params_path(dir, 1));
     for (int id : ids) {
         const MoleculeData data = store.load_chunk(id);
@@ -974,14 +975,17 @@ TEST(MrfChunks, SingleChunkMatchesMonolithTrajectoryLabelsAndMatrix) {
         /*verbose=*/false);
     ASSERT_FALSE(expected.assignment.empty());
 
-    const ChunkFitOptions opts = mrf_fit_options();
+    ChunkFitOptions opts = mrf_fit_options();
+    std::vector<Eigen::MatrixXd> chunk_trajectory;
+    opts.recorded_trajectory = &chunk_trajectory;
     const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
     ASSERT_EQ(fit.chunks.size(), 1u);
 
-    const GlobalParams params = read_global_params(chunk_component_params_path(fixture.store, 1));
-    ASSERT_TRUE(params.cluster_profiles.has_value());
-    expect_trajectory_bitwise(params.cluster_profiles->steps, monolith_trajectory,
-                              "single chunk trajectory");
+    expect_trajectory_bitwise(chunk_trajectory, monolith_trajectory, "single chunk trajectory");
+    // E-13: the fit records no trajectory in the piece's parameters.
+    const std::string params_path = chunk_component_params_path(fixture.store, 1);
+    EXPECT_FALSE(read_global_params(params_path).cluster_profiles.has_value());
+    EXPECT_FALSE(std::filesystem::exists(global_params_trajectory_path(params_path)));
     EXPECT_EQ(fit.profile_iterations, static_cast<int>(monolith_trajectory.size()));
     expect_labels_match(fixture.store, fit.chunks.front().chunk_id, mono.data,
                         expected.assignment);
@@ -1017,10 +1021,9 @@ TEST(MrfChunks, SeveralChunksDoNotDependOnThreadsOrProbabilityStorage) {
         PoolSizeGuard guard(threads);
         ChunkFitOptions opts = mrf_fit_options();
         opts.profile_probabilities_in_memory = in_memory;
+        std::vector<Eigen::MatrixXd> trajectory;
+        opts.recorded_trajectory = &trajectory;
         const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
-        const GlobalParams params =
-            read_global_params(chunk_component_params_path(fixture.store, 1));
-        EXPECT_TRUE(params.cluster_profiles.has_value());
         std::vector<std::int32_t> labels;
         for (int id : ids) {
             const MoleculeData data = store.load_chunk(id);
@@ -1029,10 +1032,7 @@ TEST(MrfChunks, SeveralChunksDoNotDependOnThreadsOrProbabilityStorage) {
                             static_cast<std::size_t>(data.n_molecules()));
             labels.insert(labels.end(), part.begin(), part.end());
         }
-        return std::make_pair(
-            params.cluster_profiles ? params.cluster_profiles->steps
-                                    : std::vector<Eigen::MatrixXd>{},
-            labels);
+        return std::make_pair(trajectory, labels);
     };
 
     const auto first = run(1, 1);
@@ -1059,10 +1059,9 @@ TEST(MrfChunks, GraphStorageModesMatchAndReportTheNewIo) {
         ChunkFitOptions opts = mrf_fit_options();
         opts.profile_graphs_in_memory = graphs_in_memory;
         opts.profile_probabilities_in_memory = probs_in_memory;
+        std::vector<Eigen::MatrixXd> trajectory;
+        opts.recorded_trajectory = &trajectory;
         const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
-        const GlobalParams params =
-            read_global_params(chunk_component_params_path(fixture.store, 1));
-        EXPECT_TRUE(params.cluster_profiles.has_value());
         std::vector<std::int32_t> labels;
         for (int id : ids) {
             const MoleculeData data = store.load_chunk(id);
@@ -1071,10 +1070,7 @@ TEST(MrfChunks, GraphStorageModesMatchAndReportTheNewIo) {
                             static_cast<std::size_t>(data.n_molecules()));
             labels.insert(labels.end(), part.begin(), part.end());
         }
-        return std::make_tuple(
-            params.cluster_profiles ? params.cluster_profiles->steps
-                                    : std::vector<Eigen::MatrixXd>{},
-            labels, fit);
+        return std::make_tuple(trajectory, labels, fit);
     };
 
     const auto [resident_trajectory, resident_labels, resident_fit] = run(1, 1);
@@ -2457,8 +2453,11 @@ TEST(MrfChunks, TheFillRuleFillsTheBudgetAndKeepsTheResults) {
     auto run = [&](std::int64_t memory_limit) {
         ChunkFitOptions opts = mrf_fit_options();
         opts.memory_limit_bytes = memory_limit;
+        std::vector<Eigen::MatrixXd> trajectory;
+        opts.recorded_trajectory = &trajectory;
         const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
-        return std::make_pair(fit, collect_outputs(fixture.store, store, ids));
+        return std::make_pair(fit,
+                              collect_outputs(fixture.store, store, ids, std::move(trajectory)));
     };
 
     const auto [all_resident, resident_out] =

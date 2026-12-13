@@ -2740,7 +2740,6 @@ void write_chunk_labels(const std::string& dir, int chunk_id, const MrfInput& in
 
 /// Result of one profile fit over a list of chunks (shared piece or one chunk).
 struct ProfileFitResult {
-    std::vector<Eigen::MatrixXd> trajectory;
     int iterations = 0;
     bool probabilities_in_memory = true;
     bool graphs_in_memory = true;
@@ -3031,7 +3030,8 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
 
     for (int iter = 0; iter < max_iters; ++iter) {
         const auto iter_t0 = clock_type::now();
-        result.trajectory.push_back(exprs);
+        if (options.recorded_trajectory != nullptr)
+            options.recorded_trajectory->push_back(exprs);
         sums.setZero();
         detail::MrfStepStats total;
         double prefetch_wait = 0.0;
@@ -5519,10 +5519,6 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         out.profile_stopped_at_max_iters = profile.stopped_at_max_iters;
         out.profile_final = std::move(profile.final_exprs);
         for (auto& chunk : out.chunks) chunk.profile_iterations = profile.iterations;
-        if (!profile.trajectory.empty()) {
-            out.params.cluster_profiles = ProfileTrajectory{
-                inputs.gene_names, std::move(profile.trajectory)};
-        }
     }
     if (opts.ncv) {
         ChunkNcvOptions ncv_opts;
@@ -5570,11 +5566,11 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         log_noise("Noise model of piece " + std::to_string(component) + ":",
                   fit.params, fit.n_iters);
         spdlog::info("Piece {}: {} molecules in {} chunk(s), n_cells_init={} "
-                     "({} prior label(s)), {} MRF profile step(s), parameters written to '{}'.",
+                     "({} prior label(s)), {} MRF iteration(s), parameters written to '{}'.",
                      component, format_count(n_core), static_cast<int>(phase1.size()),
                      piece_cells,
                      prior_counts.size() > 1 ? static_cast<int>(prior_counts.size()) - 1 : 0,
-                     out.params.cluster_profiles ? out.params.cluster_profiles->steps.size() : 0,
+                     out.profile_iterations,
                      out.params_path);
     }
 

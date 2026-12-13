@@ -284,6 +284,10 @@ struct ChunkFitOptions {
     int ncv_n_components = 20;
     bool verbose = false;
     bool log = true;
+    /// Test-only: when set, the MRF fit appends the profiles it enters every
+    /// iteration with (the monolith's `recorded_trajectory`). The fit does
+    /// not record or store a trajectory otherwise.
+    std::vector<Eigen::MatrixXd>* recorded_trajectory = nullptr;
 };
 
 /// One initial cell centre of a piece: the molecule's input row and its
