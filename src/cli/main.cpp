@@ -1604,8 +1604,6 @@ static int segment_dataset(
             // accumulator is released before the output stage. It is part of
             // the post-segmentation checkpoint.
             if (expected_acc) {
-                std::unordered_map<int, int> guid_to_cell;
-                for (int c = 0; c < seg.n_cells; ++c) guid_to_cell[bm_data.components[c].guid] = c + 1;
                 ExpectedCountsParams ec_params;
                 // The prior labels were handed back to MoleculeData after the
                 // loop; bmm() never modifies them, so this is the loop's copy.
@@ -1615,7 +1613,7 @@ static int segment_dataset(
                                        && !prior_labels.empty();
                 const size_t acc_mb = expected_acc->memory_bytes() >> 20;
                 seg.expected_counts = expected_count_matrix(
-                    *expected_acc, guid_to_cell, bm_data.assignment, bm_data.composition_data,
+                    *expected_acc, bm_data.cell_of_guid(), bm_data.assignment, bm_data.composition_data,
                     prior_labels, seg.n_cells, data.n_genes(), ec_params);
                 bm_data.expected_counts = nullptr;
                 expected_acc.reset();

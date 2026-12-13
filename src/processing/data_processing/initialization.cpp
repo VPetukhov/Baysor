@@ -375,7 +375,6 @@ BmmData<N, IdxT> initialize_bmm_data(
     bm_data.adj_list   = std::move(adj_list);
     bm_data.components = std::move(components);
     bm_data.assignment = std::move(init.assignment);
-    bm_data.max_component_guid = actual_n_cells;
 
     bm_data.noise_position_density = noise_position_density;
     bm_data.noise_density = 0.0;

@@ -92,7 +92,6 @@ TEST(Cov2Models, UpdateNMolsPerSegmentBreaksTiesByLargerSegment) {
     data.composition_data = {0, 0, 0};
     data.confidence = {1.0, 1.0, 1.0};
     data.assignment = {1, 1, 1};
-    data.max_component_guid = 1;
     data.components.push_back(cov2_make_component<2>(1));
 
     // Segment 1 is fully inside the cell (1/1) and so is segment 2 (2/2):

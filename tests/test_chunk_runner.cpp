@@ -245,12 +245,10 @@ MonolithReference run_monolith(MoleculeData data, int nn_id, double psc, int n_c
     const BmmHistorySummary history = bmm(bm_data, bmm_options);
     out.seg = make_segmentation_result(bm_data, history.cell_lifespan);
     {
-        std::unordered_map<int, int> guid_to_cell;
-        for (int c = 0; c < out.seg.n_cells; ++c) guid_to_cell[bm_data.components[c].guid] = c + 1;
         ExpectedCountsParams ec_params;
         ec_params.hard_prior = bm_data.prior_seg_confidence >= 1.0 && !data.prior_segmentation.empty();
         out.seg.expected_counts = expected_count_matrix(
-            *expected_acc, guid_to_cell, bm_data.assignment, bm_data.composition_data,
+            *expected_acc, bm_data.cell_of_guid(), bm_data.assignment, bm_data.composition_data,
             data.prior_segmentation, out.seg.n_cells, data.n_genes(), ec_params);
     }
 

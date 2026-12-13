@@ -6,7 +6,6 @@
 #include <cstdint>
 #include <limits>
 #include <variant>
-#include <unordered_map>
 #include <vector>
 
 namespace baysor {
@@ -67,15 +66,15 @@ struct ExpectedCountsParams {
 };
 
 /// Final weights of one molecule: (1-based final cell or 0 = noise, weight),
-/// summing to 1. Normalised over the surviving cells (`guid_to_cell`, GUID ->
-/// 1-based cell) and noise; mass of GUIDs that no longer exist is dropped.
+/// summing to 1. Normalised over the surviving cells (`cell_of_guid`: GUID ->
+/// 1-based cell, 0 or out of range: none; BmmData::cell_of_guid) and noise; mass of GUIDs that no longer exist is dropped.
 /// Cell weights below prune_below are removed and the rest renormalised; if
 /// nothing positive is left, the molecule gets its largest candidate. Without
 /// any recorded mass the molecule gets its hard assignment. With hard_prior a
 /// molecule with a prior segment gets a point mass on its hard assignment
 /// (the segment owner enforced by the hard prior).
 void expected_molecule_weights(const ExpectedCountsAccumulator& acc, std::int64_t mol,
-                               const std::unordered_map<int, int>& guid_to_cell,
+                               const std::vector<int>& cell_of_guid,
                                int hard_cell, bool has_prior_segment,
                                const ExpectedCountsParams& params,
                                std::vector<std::pair<int, float>>& out);
@@ -132,7 +131,7 @@ Eigen::SparseMatrix<float, Eigen::RowMajor, SI> as_count_matrix(const AnyCountMa
 /// that it is not alive next to the sort and the matrix.
 AnyCountMatrix expected_count_matrix(
     ExpectedCountsAccumulator& acc,
-    const std::unordered_map<int, int>& guid_to_cell,
+    const std::vector<int>& cell_of_guid,
     const std::vector<int>& assignment, const std::vector<int>& genes,
     const std::vector<int>& segment, int n_cells, int n_genes,
     const ExpectedCountsParams& params);

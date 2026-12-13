@@ -61,7 +61,6 @@ BmmData<2> cov2_make_disconnected_data() {
     }
 
     data.assignment = {1, 1, 1, 2, 2, 2, 3, 3};
-    data.max_component_guid = 3;
     data.noise_position_density = 1e-6;
     data.noise_density = 1e-6;
     data.prior_seg_confidence = 0.2;
@@ -101,7 +100,6 @@ BmmData<2> cov2_make_undersegmentation_data(bool with_prior_segmentation) {
     data.components.emplace_back(MvNormal<2>(mu2, sigma), comp_params, std::nullopt, 2);
 
     data.assignment = {1, 1, 2};
-    data.max_component_guid = 2;
     data.mrf_strength = 0.1;
     data.use_gene_smoothing = true;
     data.prior_seg_confidence = 0.5;
@@ -165,7 +163,6 @@ BmmData<3> cov2_make_3d_data() {
     data.components.emplace_back(MvNormal<3>(center_b, sigma), comp_params, prior, 2);
 
     data.assignment = {1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2};
-    data.max_component_guid = 2;
     data.noise_position_density = 1e-6;
     data.prior_seg_confidence = 0.3;
     data.cluster_penalty_mult = 0.25;
@@ -300,7 +297,7 @@ TEST(Cov2Bmm, EstimateAssignmentByHistoryMajorityVote) {
         {10, 10,  0, 20, 99},
     });
 
-    auto [reassign, match_frac] = baysor::estimate_assignment_by_history(data);
+    auto [reassign, match_frac] = baysor::estimate_assignment_by_history(data.assignment_history, data.cell_of_guid());
 
     ASSERT_EQ(reassign.size(), 5u);
     ASSERT_EQ(match_frac.size(), 5u);
@@ -314,19 +311,6 @@ TEST(Cov2Bmm, EstimateAssignmentByHistoryMajorityVote) {
     EXPECT_NEAR(match_frac[3], 1.0, 1e-12);
     EXPECT_EQ(reassign[4], 0);              // no valid history entry at all
     EXPECT_NEAR(match_frac[4], 0.0, 1e-12);
-}
-
-TEST(Cov2Bmm, EstimateAssignmentByHistoryFallsBackWithoutHistory) {
-    auto data = cov2_make_disconnected_data();
-    ASSERT_TRUE(data.assignment_history.empty());
-
-    auto [reassign, match_frac] = baysor::estimate_assignment_by_history(data);
-
-    EXPECT_EQ(reassign, data.assignment);
-    ASSERT_EQ(match_frac.size(), data.assignment.size());
-    for (double c : match_frac) {
-        EXPECT_DOUBLE_EQ(c, 0.5);
-    }
 }
 
 // ============================================================================
@@ -419,6 +403,7 @@ TEST(Cov2Bmm, ThreeDimensionalLoopWithSegmentsAndRefineStaysStable) {
 
 TEST(Cov2Trace, EstimateComponentLifespanHandlesUnbrokenAndBrokenStreaks) {
     EXPECT_TRUE(baysor::AssignmentVoteTable().lifespans().empty());
+    EXPECT_TRUE(baysor::AssignmentVoteTable({{0, 0}}).lifespans().empty());  // no cell in the newest entry
 
     // Unbroken streaks: guid 1 present in all three snapshots, guid 3 only in
     // the last two (it disappears going backward).
@@ -428,9 +413,7 @@ TEST(Cov2Trace, EstimateComponentLifespanHandlesUnbrokenAndBrokenStreaks) {
         {1, 1, 3, 0},
     });
     auto life = unbroken.lifespans();
-    ASSERT_EQ(life.size(), 2u);
-    EXPECT_EQ(life.at(1), 3);
-    EXPECT_EQ(life.at(3), 2);
+    EXPECT_EQ(life, (std::vector<int>{-1, 3, -1, 2}));  // guid 2 is not in the newest entry
 
     // Broken streaks: guid 2 vanishes in the oldest snapshot while guid 1 is
     // absent from the middle one, so neither survives the full history.
@@ -440,9 +423,7 @@ TEST(Cov2Trace, EstimateComponentLifespanHandlesUnbrokenAndBrokenStreaks) {
         {1, 1, 2, 0},
     });
     auto life_broken = broken.lifespans();
-    ASSERT_EQ(life_broken.size(), 2u);
-    EXPECT_EQ(life_broken.at(1), 1);
-    EXPECT_EQ(life_broken.at(2), 2);
+    EXPECT_EQ(life_broken, (std::vector<int>{-1, 1, 2}));
 }
 
 // ============================================================================

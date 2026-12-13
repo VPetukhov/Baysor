@@ -38,7 +38,6 @@ struct BmmData {
     // --- Components (cells) ---
     std::vector<Component<N>> components;
     std::vector<int> assignment;                     // molecule -> component index (0 = noise)
-    int max_component_guid = 0;
 
     // --- Noise model ---
     double noise_position_density = 0.0;
@@ -82,6 +81,9 @@ struct BmmData {
     }
     int n_components() const { return static_cast<int>(components.size()); }
     int n_genes() const { return components.empty() ? 0 : components[0].composition_params.size(); }
+    /// GUID -> 1-based component index, indexed by GUID (0: no component;
+    /// GUIDs are 1..n_cells_init).
+    std::vector<int> cell_of_guid() const;
 
     /// Assign molecule to component, updating segment bookkeeping
     void assign(std::int64_t mol_id, int component_id);

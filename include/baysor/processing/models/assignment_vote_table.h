@@ -5,7 +5,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
-#include <unordered_map>
 #include <vector>
 
 namespace baysor {
@@ -54,9 +53,10 @@ public:
     template <class F>
     void for_each_value(std::int64_t i, F&& fn) const;
 
-    /// GUID -> number of newest entries in a row that contain it, for every
-    /// GUID > 0 of the newest entry.
-    std::unordered_map<int, int> lifespans() const;
+    /// Indexed by GUID: the number of newest entries in a row that contain
+    /// it, for every GUID > 0 of the newest entry, -1 for the others. Empty
+    /// when the newest entry has no GUID > 0.
+    std::vector<int> lifespans() const;
 
     /// Append the entry with value `value_of(i)` (>= 0) for molecule i in
     /// [0, n), in three steps so that callers can place the parallel one in
@@ -111,13 +111,17 @@ void AssignmentVoteTable::for_each_value(std::int64_t i, F&& fn) const {
     }
 }
 
-inline std::unordered_map<int, int> AssignmentVoteTable::lifespans() const {
-    std::unordered_map<int, int> out;
-    if (empty()) return out;
+inline std::vector<int> AssignmentVoteTable::lifespans() const {
     const int newest = static_cast<int>(n_entries_) - 1;
+    std::vector<int> out(last_entry_.size(), -1);
+    bool any = false;
     for (std::size_t g = 1; g < last_entry_.size(); ++g) {
-        if (last_entry_[g] == newest) out[static_cast<int>(g)] = streak_[g];
+        if (last_entry_[g] == newest) {
+            out[g] = streak_[g];
+            any = true;
+        }
     }
+    if (!any) out.clear();
     return out;
 }
 

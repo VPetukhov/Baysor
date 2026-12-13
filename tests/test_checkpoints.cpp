@@ -501,9 +501,9 @@ TEST(BmmHistorySummary, MatchesTheHistoryItReleases) {
             ASSERT_FALSE(lifespans.empty());
             ASSERT_EQ(summary.cell_lifespan.size(), static_cast<std::size_t>(data.n_components()));
             for (int ci = 0; ci < data.n_components(); ++ci) {
-                const auto it = lifespans.find(data.components[ci].guid);
+                const int g = data.components[ci].guid;
                 EXPECT_EQ(summary.cell_lifespan[static_cast<std::size_t>(ci)],
-                          it != lifespans.end() ? it->second : -1);
+                          g < static_cast<int>(lifespans.size()) ? lifespans[g] : -1);
             }
         }
     }

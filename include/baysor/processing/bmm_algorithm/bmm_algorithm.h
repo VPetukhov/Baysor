@@ -18,7 +18,7 @@ struct EstepStats {
 struct BmmHistorySummary {
     /// The stability line (change fraction over the vote window, cell drift).
     BmmStabilityStats stability;
-    /// Lifespan in iterations per component (GUID lookup, see
+    /// Lifespan in iterations per component (see
     /// AssignmentVoteTable::lifespans); empty when it is unknown.
     std::vector<int> cell_lifespan;
     /// False when the run had no assignment history (no refinement/vote).
@@ -83,9 +83,11 @@ void maximize(BmmData<N, IdxT>& data);
 template<int N, class IdxT = NarrowMoleculeIndex>
 void drop_unused_components(BmmData<N, IdxT>& data, int min_n_samples = 2);
 
-/// Estimate final assignment by majority vote over history
-template<int N, class IdxT = NarrowMoleculeIndex>
+/// Final assignment by majority vote over the recorded window `votes`: per
+/// molecule the 1-based component (`cell_of_guid`, see BmmData::cell_of_guid;
+/// 0 = noise) and the fraction of the valid votes it got. Votes for GUIDs
+/// without a component are not counted.
 std::pair<std::vector<int>, std::vector<double>> estimate_assignment_by_history(
-    const BmmData<N, IdxT>& data);
+    const AssignmentVoteTable& votes, const std::vector<int>& cell_of_guid);
 
 } // namespace baysor

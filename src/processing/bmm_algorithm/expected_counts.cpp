@@ -38,7 +38,7 @@ void ExpectedCountsAccumulator::add_component(std::int64_t mol, std::int32_t gui
 }
 
 void expected_molecule_weights(const ExpectedCountsAccumulator& acc, std::int64_t mol,
-                               const std::unordered_map<int, int>& guid_to_cell,
+                               const std::vector<int>& cell_of_guid,
                                int hard_cell, bool has_prior_segment,
                                const ExpectedCountsParams& params,
                                std::vector<std::pair<int, float>>& out) {
@@ -52,12 +52,12 @@ void expected_molecule_weights(const ExpectedCountsAccumulator& acc, std::int64_
     if (acc.noise_sum(mol) > 0.0f) out.emplace_back(0, acc.noise_sum(mol));
     for (int k = 0; k < ExpectedCountsAccumulator::kSlots; ++k) {
         const std::int32_t g = acc.slot_guid(mol, k);
-        if (g == 0) continue;
-        auto it = guid_to_cell.find(g);
-        if (it == guid_to_cell.end()) continue;   // component vanished
+        const int cell = g > 0 && g < static_cast<std::int32_t>(cell_of_guid.size())
+                             ? cell_of_guid[static_cast<std::size_t>(g)] : 0;
+        if (cell == 0) continue;   // empty slot or the component vanished
         const float s = acc.slot_sum(mol, k);
         if (s <= 0.0f) continue;
-        out.emplace_back(it->second, s);
+        out.emplace_back(cell, s);
         total += s;
     }
     if (total <= 0.0) {
@@ -90,7 +90,7 @@ void expected_molecule_weights(const ExpectedCountsAccumulator& acc, std::int64_
 
 AnyCountMatrix expected_count_matrix(
     ExpectedCountsAccumulator& acc,
-    const std::unordered_map<int, int>& guid_to_cell,
+    const std::vector<int>& cell_of_guid,
     const std::vector<int>& assignment, const std::vector<int>& genes,
     const std::vector<int>& segment, int n_cells, int n_genes,
     const ExpectedCountsParams& params) {
@@ -110,7 +110,7 @@ AnyCountMatrix expected_count_matrix(
             const int g = genes[i];
             if (g < 0 || g >= n_genes) continue;
             const bool has_seg = !segment.empty() && segment[i] > 0;
-            expected_molecule_weights(acc, i, guid_to_cell, assignment[i], has_seg, params, wts);
+            expected_molecule_weights(acc, i, cell_of_guid, assignment[i], has_seg, params, wts);
             for (const auto& [c, w] : wts) {
                 if (c > 0 && c <= n_cells && w > 0.0f) out.push_back({c - 1, g, w});
             }

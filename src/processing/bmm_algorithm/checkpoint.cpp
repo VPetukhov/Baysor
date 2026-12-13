@@ -356,7 +356,6 @@ void write_bmm_state(CompressedWriter& w, const BmmData<N, IdxT>& d) {
     w.pod(static_cast<std::int32_t>(N));
     w.pod(global_xoshiro_rng().state());
     w.vec(d.assignment);
-    w.pod(d.max_component_guid);
     w.pod(d.noise_position_density);
     w.pod(d.noise_density);
     w.vec(d.cluster_per_cell);
@@ -408,7 +407,6 @@ void read_bmm_state(CompressedReader& r, BmmData<N, IdxT>& d) {
     const std::uint64_t max_mols = static_cast<std::uint64_t>(d.n_molecules());
     r.vec(d.assignment, max_mols);
     check_size(d.assignment.size(), static_cast<std::size_t>(d.n_molecules()), "number of molecules");
-    r.pod(d.max_component_guid);
     r.pod(d.noise_position_density);
     r.pod(d.noise_density);
     r.vec(d.cluster_per_cell);

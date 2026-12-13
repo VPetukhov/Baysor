@@ -749,7 +749,7 @@ TEST(Cov3Data_Initialization, InitializeBmmData2DWithoutPriorAndDefaultConfidenc
 
     EXPECT_EQ(bm.n_molecules(), 6);
     EXPECT_EQ(bm.n_components(), 6);           // n_cells_init clamped to n_mols
-    EXPECT_EQ(bm.max_component_guid, 6);
+    EXPECT_EQ(bm.cell_of_guid(), (std::vector<int>{0, 1, 2, 3, 4, 5, 6}));  // GUIDs 1..6
     ASSERT_EQ(bm.position_data.rows(), 2);
     ASSERT_EQ(bm.position_data.cols(), 6);
     EXPECT_DOUBLE_EQ(bm.position_data(0, 5), 4.0);
@@ -814,7 +814,7 @@ TEST(Cov3Data_Initialization, InitializeBmmData3DWithPriorSegmentationAndConfide
 
     EXPECT_EQ(bm.n_molecules(), 9);
     EXPECT_EQ(bm.n_components(), 3);
-    EXPECT_EQ(bm.max_component_guid, 3);
+    EXPECT_EQ(bm.cell_of_guid(), (std::vector<int>{0, 1, 2, 3}));
     ASSERT_EQ(bm.position_data.rows(), 3);
 
     // Provided confidence is copied verbatim.

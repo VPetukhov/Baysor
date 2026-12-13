@@ -195,7 +195,6 @@ static baysor::BmmData<2> make_disconnected_bmm_data() {
     }
 
     data.assignment = {1, 1, 1, 2, 2, 2, 3, 3};
-    data.max_component_guid = 3;
     data.noise_position_density = 1e-6;
     data.noise_density = 1e-6;
     data.prior_seg_confidence = 0.2;
@@ -416,7 +415,6 @@ static baysor::BmmData<2> make_two_component_competition_data() {
         /*prior_probability=*/1.0, /*n_samples=*/1, /*guid=*/3));
 
     data.assignment = {0, 1, 1, 1, 2, 3};
-    data.max_component_guid = 3;
     data.cluster_penalty_mult = 0.25;
     data.use_gene_smoothing = true;
     data.mrf_strength = 0.1;
@@ -448,7 +446,6 @@ static baysor::BmmData<2> make_last_component_competition_data() {
         /*prior_probability=*/1.0, /*n_samples=*/1, /*guid=*/3));
 
     data.assignment = {0, 1, 1, 1, 3, 2};
-    data.max_component_guid = 3;
     data.cluster_penalty_mult = 0.25;
     data.use_gene_smoothing = true;
     data.mrf_strength = 0.1;
@@ -474,7 +471,6 @@ static baysor::BmmData<2> make_noise_competition_data() {
         /*prior_probability=*/1e-3, /*n_samples=*/1, /*guid=*/1));
 
     data.assignment = {0, 1};
-    data.max_component_guid = 1;
     data.use_gene_smoothing = true;
     data.mrf_strength = 0.1;
     return data;
@@ -497,7 +493,6 @@ static baysor::BmmData<2> make_noise_density_skip_empty_component_data() {
         /*prior_probability=*/1.0, /*n_samples=*/0, /*guid=*/2));
 
     data.assignment = {1, 1};
-    data.max_component_guid = 2;
     data.noise_position_density = 2.0;
     return data;
 }

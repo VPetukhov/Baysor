@@ -83,6 +83,15 @@ std::unordered_map<int, int> reference_lifespan(const std::vector<std::vector<in
     return life;
 }
 
+// AssignmentVoteTable::lifespans() as GUID -> lifespan of the GUIDs it lists.
+std::unordered_map<int, int> lifespan_map(const std::vector<int>& by_guid) {
+    std::unordered_map<int, int> out;
+    for (std::size_t g = 0; g < by_guid.size(); ++g) {
+        if (by_guid[g] >= 0) out[static_cast<int>(g)] = by_guid[g];
+    }
+    return out;
+}
+
 // Mean change fraction over the last multiple-of-3 steps (NAN below 2 rows).
 double reference_change_frac(const std::vector<std::vector<int>>& rows) {
     if (rows.size() < 2) return NAN;
@@ -229,7 +238,7 @@ TEST(AssignmentVoteTable, LifespanMatchesRowBasedComputation) {
     for (unsigned seed : {1u, 2u, 3u}) {
         // Few guids that come and go, so streaks break at different depths.
         auto rows = random_rows(20, 300, 30, seed);
-        EXPECT_EQ(AssignmentVoteTable(rows).lifespans(),
+        EXPECT_EQ(lifespan_map(AssignmentVoteTable(rows).lifespans()),
                   reference_lifespan(rows)) << "seed " << seed;
     }
     EXPECT_TRUE(AssignmentVoteTable().lifespans().empty());
@@ -255,11 +264,11 @@ void check_vote_without_assignment_and_workspace() {
             data.workspace.ids_by_comp.offsets = {0, n};
             data.workspace.ids_by_comp.ids.assign(n, IdxT{1});
 
-            const auto [full_reassign, full_frac] = baysor::estimate_assignment_by_history(data);
+            const auto [full_reassign, full_frac] = baysor::estimate_assignment_by_history(data.assignment_history, data.cell_of_guid());
 
             data.workspace = decltype(data.workspace)();
             std::vector<int>().swap(data.assignment);
-            const auto [reassign, frac] = baysor::estimate_assignment_by_history(data);
+            const auto [reassign, frac] = baysor::estimate_assignment_by_history(data.assignment_history, data.cell_of_guid());
             EXPECT_EQ(reassign, full_reassign);
             EXPECT_EQ(frac, full_frac);
 
@@ -300,7 +309,7 @@ void check_table_against_reference_history(const std::vector<std::pair<int, unsi
             SCOPED_TRACE("threads " + std::to_string(n_threads));
             auto data = data_with_components<IdxT>(n, current);
             data.assignment_history = AssignmentVoteTable(rows);
-            const auto [reassign, frac] = baysor::estimate_assignment_by_history(data);
+            const auto [reassign, frac] = baysor::estimate_assignment_by_history(data.assignment_history, data.cell_of_guid());
             EXPECT_EQ(reassign, ref_reassign);
             EXPECT_EQ(frac, ref_frac);
 
@@ -311,7 +320,7 @@ void check_table_against_reference_history(const std::vector<std::pair<int, unsi
             EXPECT_EQ(s.change_iters, (n_rows - 1) / 3 * 3);
             EXPECT_EQ(s.change_frac, ref_change_frac);
 
-            EXPECT_EQ(data.assignment_history.lifespans(), ref_lifespan);
+            EXPECT_EQ(lifespan_map(data.assignment_history.lifespans()), ref_lifespan);
         }
     }
 }

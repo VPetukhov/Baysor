@@ -731,7 +731,6 @@ TEST(MoleculeGraph, ReadersAreIdenticalOnTheCompactAndPlainForms) {
             data.components.emplace_back(baysor::MvNormal<2>(center, sigma),
                                          comp_params, prior, c + 1);
         }
-        data.max_component_guid = 2;
         data.noise_position_density = 1e-6;
         data.noise_density = 1e-6;
         data.prior_seg_confidence = 0.2;

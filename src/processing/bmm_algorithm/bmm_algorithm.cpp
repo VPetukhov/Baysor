@@ -828,24 +828,12 @@ static void enforce_prior_consistency(BmmData<N, IdxT>& data) {
 // estimate_assignment_by_history
 // ============================================================================
 
-template<int N, class IdxT>
 std::pair<std::vector<int>, std::vector<double>>
-estimate_assignment_by_history(const BmmData<N, IdxT>& data) {
-    const std::int64_t n = data.n_molecules();
-
-    if (data.assignment_history.empty()) {
-        // Fallback: return current assignment with 0.5 confidence
-        std::vector<double> conf(static_cast<std::size_t>(n), 0.5);
-        return {data.assignment, std::move(conf)};
-    }
-
-    // Build guid → local 1-based ID map
-    std::unordered_map<int,int> guid_map;
-    for (int i = 0; i < data.n_components(); ++i) {
-        guid_map[data.components[i].guid] = i + 1;
-    }
-
-    const AssignmentVoteTable& votes = data.assignment_history;
+estimate_assignment_by_history(const AssignmentVoteTable& votes, const std::vector<int>& cell_of_guid) {
+    const std::int64_t n = votes.n_molecules();
+    const auto cell = [&cell_of_guid](int g) {
+        return g > 0 && g < static_cast<int>(cell_of_guid.size()) ? cell_of_guid[static_cast<std::size_t>(g)] : 0;
+    };
 
     std::vector<int> reassignment(static_cast<std::size_t>(n), 0);
     std::vector<double> match_frac(static_cast<std::size_t>(n), 0.0);
@@ -870,7 +858,7 @@ estimate_assignment_by_history(const BmmData<N, IdxT>& data) {
             std::pmr::unordered_map<int, int> freq(&res);
             int valid = 0;
             votes.for_each_value(i, [&](int g, int count) {
-                if (g == 0 || guid_map.count(g)) {
+                if (g == 0 || cell(g) > 0) {
                     freq[g] = count;
                     valid += count;
                 }
@@ -881,8 +869,7 @@ estimate_assignment_by_history(const BmmData<N, IdxT>& data) {
                 if (c > best_cnt) { best_cnt = c; best_guid = g; }
             }
 
-            auto it = guid_map.find(best_guid);
-            reassignment[static_cast<std::size_t>(i)] = (it != guid_map.end()) ? it->second : 0;
+            reassignment[static_cast<std::size_t>(i)] = cell(best_guid);
             match_frac[static_cast<std::size_t>(i)] =
                 (valid > 0) ? static_cast<double>(best_cnt) / valid : 0.0;
         }
@@ -1146,16 +1133,17 @@ BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options)
     // (maximize() below sizes and regroups only what the M-step needs).
     data.adj_list = MoleculeGraph<IdxT>();
     data.workspace = decltype(data.workspace)();
-    // GUID -> lifespan of the history summary; the per-component vector is
-    // filled after the last maximize(), when the component list is final.
-    std::unordered_map<int, int> lifespans;
+    // Lifespan per GUID; the per-component vector of the summary is filled
+    // after the last maximize(), when the component list is final.
+    std::vector<int> lifespans;
     summary.from_history = !data.assignment_history.empty();
     if (!data.assignment_history.empty()) {
         // The vote reads the history, the components and the molecule
         // count only. Release the assignment it replaces first, so that
         // it is not alive next to the history and the vote result.
         std::vector<int>().swap(data.assignment);
-        auto [new_assign, conf] = estimate_assignment_by_history(data);
+        auto [new_assign, conf] =
+            estimate_assignment_by_history(data.assignment_history, data.cell_of_guid());
         data.assignment = std::move(new_assign);
         data.assignment_confidence = std::move(conf);
 
@@ -1181,8 +1169,8 @@ BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options)
     if (!lifespans.empty()) {
         summary.cell_lifespan.resize(data.n_components(), -1);
         for (int ci = 0; ci < data.n_components(); ++ci) {
-            const auto it = lifespans.find(data.components[ci].guid);
-            if (it != lifespans.end()) summary.cell_lifespan[ci] = it->second;
+            const int g = data.components[ci].guid;
+            if (g > 0 && g < static_cast<int>(lifespans.size())) summary.cell_lifespan[ci] = lifespans[g];
         }
     }
 
@@ -1215,11 +1203,7 @@ BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options)
     template void maximize<2, IDXT>(BmmData<2, IDXT>&);                                   \
     template void maximize<3, IDXT>(BmmData<3, IDXT>&);                                   \
     template void drop_unused_components<2, IDXT>(BmmData<2, IDXT>&, int);                \
-    template void drop_unused_components<3, IDXT>(BmmData<3, IDXT>&, int);                \
-    template std::pair<std::vector<int>, std::vector<double>>                             \
-    estimate_assignment_by_history<2, IDXT>(const BmmData<2, IDXT>&);                     \
-    template std::pair<std::vector<int>, std::vector<double>>                             \
-    estimate_assignment_by_history<3, IDXT>(const BmmData<3, IDXT>&);
+    template void drop_unused_components<3, IDXT>(BmmData<3, IDXT>&, int);
 
 BAYSOR_INSTANTIATE_BMM(NarrowMoleculeIndex)
 BAYSOR_INSTANTIATE_BMM(WideMoleculeIndex)
