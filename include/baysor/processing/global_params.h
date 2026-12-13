@@ -1,13 +1,10 @@
 #pragma once
 
-// Global parameters of a Baysor run: the values every molecule of a tissue
-// piece shares, estimated once from the data and usable by another run.
-//
-// A run writes them with --save-global-params FILE (JSON plus up to two binary
-// files next to it: `<name>.profiles.bin` for the cluster-profile trajectory and
-// `<name>.ncv.bin` for the NCV colour model) and reads them with
-// --global-params FILE. The file is not an output of an ordinary run: without
-// the options nothing is written and no output changes.
+// Global parameters of a tissue piece: the values every molecule of the piece
+// shares, estimated once from the data. The chunked run writes them into its
+// scratch (`global-params-<piece>.json`, plus up to two binary files next to
+// it: `<name>.profiles.bin` for the cluster-profile trajectory and
+// `<name>.ncv.bin` for the NCV colour model) and its chunks read them.
 
 #include "baysor/processing/ncv_model.h"
 

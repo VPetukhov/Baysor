@@ -282,31 +282,6 @@ the first line. Keep the original config and command for reproducibility:
 not every setting is serialized. The Baysor version and git commit are in
 `run_info.json` rather than here, so default dumps stay byte-identical.
 
-### Global parameter files
-
-`--save-global-params FILE` (config `save_global_params`) writes two files
-next to each other; an ordinary run writes neither:
-
-- `FILE` is JSON with a format `version`, the gene list after
-  `min_molecules_per_gene` and the molecule count of every gene, `scale`,
-  `scale_std`, `n_cells_init` with the molecule count it refers to, the
-  two-component noise model (means, sigmas, the signal and molecule counts and
-  the q10/q90 start), the graph's long-edge threshold and `min_edge_length` in
-  normalised coordinates with their normalisation factor, and a pointer to the
-  profile-trajectory file.
-- The `FILE` stem with `.profiles.bin` (for example
-  `global.profiles.bin` next to `global.json`) holds every MRF E-step's cluster
-  profile matrix with the source gene names.
-
-`--global-params FILE` (config `global_params`) reads both files. The run then
-uses the stored scale and `scale_std`, scales `n_cells_init` by its own
-molecule count, computes confidence from the stored noise model, builds the
-graph with the stored thresholds (scaled by the ratio of normalisation factors)
-and replays the recorded MRF E-steps instead of fitting the profiles (no ICA,
-M-step or stopping rule). The log names every injected parameter. A run with
-its own file reproduces its outputs byte for byte; the same file can segment a
-smaller region with the parameters of the tissue piece that wrote it.
-
 ### `run_info.json`
 
 Small provenance record of the run, written at the start (so a failed run

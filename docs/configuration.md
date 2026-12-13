@@ -103,8 +103,6 @@ Use `[molecules]` in new configs. `[data]` is an alias; if both are present,
 | `iters` | int or string | `"auto"` | Stop at the plateau, capped at 500 iterations; `"auto:N"` sets cap *N*. An integer *N* runs exactly *N* iterations (`iters = 500` reproduces the previous default segmentation). Omitted keys keep `"auto"`; CLI values override this key. See [Choosing `--iters`](run.md#choosing-iters). The final vote uses the last 50 iterations, or all iterations for shorter runs. |
 | `n_cells_init` | int | `0` | Auto = `2 * floor(n_molecules / m)`, reduced when a prior is available. |
 | `expected_counts` | bool | `true` | Also write the [expected-count matrix](outputs.md#expected-counts); `false` is the same as `--no-expected-counts`. Written to the params dump only when `false`; part of the `--resume` parameter check. |
-| `global_params` | string | empty | Use the [global parameters](output_files.md#global-parameter-files) in this JSON file instead of estimating scale, `n_cells_init`, the noise model, the graph thresholds and the MRF profile trajectory. Same as `--global-params`. Written to the params dump only when set. |
-| `save_global_params` | string | empty | Write the estimated (or injected) global parameters to this JSON file and its `.profiles.bin` companion. Same as `--save-global-params`. Written to the params dump only when set. |
 | `estimate_scale_from_centers` | bool | `true` | Compatibility alias for `[prior].estimate_scale_from_prior`. |
 | `unassigned_prior_label` | string | `0` | Compatibility alias for `[prior].unassigned_label`. |
 
