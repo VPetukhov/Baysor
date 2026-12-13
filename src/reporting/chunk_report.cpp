@@ -62,9 +62,6 @@ constexpr FileKind kSummaryFile{kSummaryMagic, kSummaryVersion};
 constexpr FileKind kConvFile{kConvMagic, kConvVersion};
 constexpr FileKind kOutlineFile{kOutlineMagic, kOutlineVersion};
 constexpr FileKind kNcvSumsFile{kNcvSumsMagic, kNcvSumsVersion};
-constexpr std::int32_t kHasCells = 1 << 0;
-constexpr std::int32_t kHasPolygons = 1 << 1;
-constexpr std::int32_t kHasQc = 1 << 2;
 constexpr std::int32_t kHasTrace = 1 << 3;
 
 template <class T>
@@ -233,43 +230,6 @@ void write_summary(const std::string& path, const ChunkReportSummary& s) {
         put<std::int32_t>(out, label);
         put(out, count);
     }
-    put<std::int32_t>(out, static_cast<std::int32_t>(s.cells.size()));
-    put<std::int32_t>(out, static_cast<std::int32_t>(s.cell_stat_names.size()));
-    for (const auto& name : s.cell_stat_names) put_string(out, name);
-    for (const auto& c : s.cells) {
-        put(out, c.id);
-        put(out, c.x);
-        put(out, c.y);
-        put(out, c.z);
-        put(out, c.n);
-        put(out, c.area);
-        put(out, c.elongation);
-        put(out, c.density);
-        put(out, c.purity);
-        put(out, c.assign_conf);
-        put(out, c.avg_confidence);
-        put(out, c.lifespan);
-        put(out, c.cluster);
-        put(out, c.second_cluster_count);
-        put<std::int32_t>(out, static_cast<std::int32_t>(c.prior_counts.size()));
-        for (const auto& [label, count] : c.prior_counts) {
-            put(out, label);
-            put(out, count);
-        }
-    }
-    put<std::int32_t>(out, static_cast<std::int32_t>(s.polygons.size()));
-    for (const auto& p : s.polygons) {
-        put(out, p.cell);
-        put<std::int32_t>(out, static_cast<std::int32_t>(p.xy.size()));
-        for (double v : p.xy) put(out, v);
-    }
-    put<std::int32_t>(out, s.qc.n_cells);
-    put<std::int32_t>(out, s.qc.n_flagged_cells);
-    put<std::int32_t>(out, static_cast<std::int32_t>(s.qc.per_flag.size()));
-    for (const auto& [flag, count] : s.qc.per_flag) {
-        put_string(out, flag);
-        put<std::int32_t>(out, count);
-    }
     write_trace(out, s.trace);
     out.flush();
     if (!out) throw std::runtime_error("chunk report: cannot write '" + tmp + "'");
@@ -396,28 +356,6 @@ std::ifstream open_outline_file(const std::string& path, std::int32_t* n_polygon
 }
 
 }  // namespace
-
-std::vector<ChunkReportPolygon> read_chunk_outlines(const std::string& path) {
-    std::vector<ChunkReportPolygon> out;
-    std::int32_t n_polygons = 0;
-    std::ifstream in = open_outline_file(path, &n_polygons);
-    if (!in) return out;
-    out.reserve(static_cast<std::size_t>(n_polygons));
-    std::vector<double> xy;
-    for (std::int32_t i = 0; i < n_polygons; ++i) {
-        const std::int32_t cell = get<std::int32_t>(in);
-        const std::int32_t n = get<std::int32_t>(in);
-        if (n < 0 || n > (1 << 28)) throw std::runtime_error("chunk report: an outline is invalid");
-        xy.resize(static_cast<std::size_t>(2 * std::max<std::int32_t>(n, 0)));
-        for (double& v : xy) v = get<double>(in);
-        if (cell <= 0 || n == 0) continue;
-        ChunkReportPolygon p;
-        p.cell = cell;
-        p.xy = xy;
-        out.push_back(std::move(p));
-    }
-    return out;
-}
 
 std::size_t read_chunk_outlines_in_windows(const std::string& path, const std::vector<BBox>& windows,
                                            std::int64_t cell_offset,
@@ -797,7 +735,7 @@ void write_chunk_report_summary(const std::string& path, const ChunkReportSummar
     write_summary(path, summary);
 }
 
-ChunkReportSummary read_chunk_report_summary(const std::string& path, bool with_polygons) {
+ChunkReportSummary read_chunk_report_summary(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("chunk report: cannot read '" + path + "'");
     check_header(in, kSummaryFile, path, "a report summary");
@@ -848,69 +786,7 @@ ChunkReportSummary read_chunk_report_summary(const std::string& path, bool with_
         const std::int32_t label = get<std::int32_t>(in);
         s.prior_totals[label] = get<long long>(in);
     }
-    const std::int32_t n_cells = get<std::int32_t>(in);
-    if (n_cells < 0 || n_cells > (1 << 26)) throw std::runtime_error("chunk report: cells are invalid");
-    const std::int32_t n_cell_names = get<std::int32_t>(in);
-    if (n_cell_names < 0 || n_cell_names > (1 << 12)) {
-        throw std::runtime_error("chunk report: the cell-stat names are invalid");
-    }
-    s.cell_stat_names.resize(static_cast<std::size_t>(n_cell_names));
-    for (auto& name : s.cell_stat_names) name = get_string(in);
-    s.cells.resize(static_cast<std::size_t>(n_cells));
-    for (auto& c : s.cells) {
-        c.id = get<std::int32_t>(in);
-        c.x = get<double>(in);
-        c.y = get<double>(in);
-        c.z = get<double>(in);
-        c.n = get<double>(in);
-        c.area = get<double>(in);
-        c.elongation = get<double>(in);
-        c.density = get<double>(in);
-        c.purity = get<double>(in);
-        c.assign_conf = get<double>(in);
-        c.avg_confidence = get<double>(in);
-        c.lifespan = get<double>(in);
-        c.cluster = get<std::int32_t>(in);
-        c.second_cluster_count = get<std::int32_t>(in);
-        const std::int32_t n_counts = get<std::int32_t>(in);
-        if (n_counts < 0 || n_counts > (1 << 26)) throw std::runtime_error("chunk report: prior counts are invalid");
-        c.prior_counts.resize(static_cast<std::size_t>(n_counts));
-        for (auto& [label, count] : c.prior_counts) {
-            label = get<std::int32_t>(in);
-            count = get<std::int32_t>(in);
-        }
-    }
-    const std::int32_t n_polygons = get<std::int32_t>(in);
-    if (n_polygons < 0 || n_polygons > (1 << 26)) throw std::runtime_error("chunk report: polygons are invalid");
-    for (std::int32_t i = 0; i < n_polygons; ++i) {
-        const std::int32_t cell = get<std::int32_t>(in);
-        const std::int32_t n = get<std::int32_t>(in);
-        if (n < 0 || n > (1 << 28)) throw std::runtime_error("chunk report: a polygon is invalid");
-        const std::streamoff bytes = static_cast<std::streamoff>(2) * n * sizeof(double);
-        if (!with_polygons) {
-            // The report streams the outline sidecars instead, so a summary's
-            // polygons are read only by an explicit request (a one-chunk piece
-            // of an older scratch).
-            in.seekg(bytes, std::ios::cur);
-            if (!in) throw std::runtime_error("chunk report: a summary is truncated");
-            continue;
-        }
-        ChunkReportPolygon p;
-        p.cell = cell;
-        p.xy.resize(static_cast<std::size_t>(n));
-        for (double& v : p.xy) v = get<double>(in);
-        s.polygons.push_back(std::move(p));
-    }
-    s.qc.n_cells = get<std::int32_t>(in);
-    s.qc.n_flagged_cells = get<std::int32_t>(in);
-    const std::int32_t n_flags = get<std::int32_t>(in);
-    if (n_flags < 0 || n_flags > (1 << 26)) throw std::runtime_error("chunk report: QC flags are invalid");
-    for (std::int32_t i = 0; i < n_flags; ++i) {
-        const std::string flag = get_string(in);
-        s.qc.per_flag[flag] = get<std::int32_t>(in);
-    }
     s.trace = read_trace(in);
-    s.has_qc = (s.flags & kHasQc) != 0;
     s.has_trace = (s.flags & kHasTrace) != 0;
     return s;
 }
@@ -1024,116 +900,8 @@ void write_chunk_report_summary_from_files(const std::string& dir, const ChunkSt
     if (read_chunk_convergence(chunk_convergence_path(dir, chunk.id), &s.trace)) {
         s.has_trace = true;
     }
-    // The outlines of the cells this chunk keeps are in the finalisation's
-    // sidecar (`final-<id>.outline`); the report streams that file and keeps
-    // only the polygons of the windows it draws, so the summary carries a flag
-    // rather than the polygons.
-    std::error_code outline_ec;
-    if (fs::is_regular_file(chunk_outline_path(dir, chunk.id), outline_ec)) {
-        s.flags |= kHasPolygons;
-    }
-    s.flags |= (s.has_qc ? kHasQc : 0) | (s.has_trace ? kHasTrace : 0);
+    s.flags |= (s.has_trace ? kHasTrace : 0);
     write_summary(chunk_report_summary_path(dir, chunk.id), s);
-}
-
-void write_chunk_report_summary_direct(const std::string& path, int chunk_id, int component,
-                                       int local_id, const ChunkStoreComponent& component_meta,
-                                       const MoleculeData& data, const ChunkSegFile& seg,
-                                       const std::vector<std::int32_t>& fin,
-                                       const Eigen::MatrixXd& cell_stats,
-                                       const std::vector<std::string>& cell_stat_names,
-                                       const PolygonCollection& polygons,
-                                       const QcFlagSummary& qc_summary,
-                                       const std::vector<double>& distances,
-                                       std::int64_t sample_stride,
-                                       const std::vector<std::int64_t>* extra_rows) {
-    const std::int64_t stride = std::max<std::int64_t>(1, sample_stride);
-    ChunkReportSummary s;
-    s.chunk_id = chunk_id;
-    s.component = component;
-    s.local_id = local_id;
-    s.n_genes = static_cast<std::int32_t>(component_meta.gene_names.size());
-    s.is_3d = component_meta.is_3d;
-    s.sample_stride = stride;
-    s.gene_counts.assign(static_cast<std::size_t>(s.n_genes), 0);
-    s.x_min = s.y_min = std::numeric_limits<double>::infinity();
-    s.x_max = s.y_max = -std::numeric_limits<double>::infinity();
-    s.n_rows = data.n_molecules();
-    s.n_core = data.n_molecules();
-    for (std::int64_t i = 0; i < data.n_molecules(); ++i) {
-        const std::size_t iu = static_cast<std::size_t>(i);
-        const int gene = data.gene[iu];
-        if (gene >= 1 && gene <= s.n_genes) s.gene_counts[static_cast<std::size_t>(gene - 1)]++;
-        s.x_min = std::min(s.x_min, data.x[iu]);
-        s.x_max = std::max(s.x_max, data.x[iu]);
-        s.y_min = std::min(s.y_min, data.y[iu]);
-        s.y_max = std::max(s.y_max, data.y[iu]);
-        const ChunkSegMolecule& mol = seg.molecules[iu];
-        s.confidence_sum += mol.confidence;
-        s.n_min_noise += mol.confidence < 0.01;
-        if (i < static_cast<std::int64_t>(fin.size()) && fin[iu] == 0) ++s.n_noise;
-        if (iu < data.prior_segmentation.size() && data.prior_segmentation[iu] > 0) {
-            s.prior_totals[data.prior_segmentation[iu]]++;
-        }
-        // The sample of a cut piece: every stride-th core row and the manifold's rows.
-        const std::int64_t input_row = iu < data.input_row.size() ? data.input_row[iu] : i;
-        if (!report_sample_keeps(i, input_row, stride, extra_rows)) continue;
-        ChunkReportMolecule m;
-        m.x = data.x[iu];
-        m.y = data.y[iu];
-        m.z = data.is_3d() ? data.z[iu] : 0.0;
-        m.gene = gene;
-        m.confidence = static_cast<float>(mol.confidence);
-        m.cluster = mol.cluster;
-        m.assignment_confidence = static_cast<float>(mol.assignment_confidence);
-        m.prior = iu < data.prior_segmentation.size() ? data.prior_segmentation[iu] : 0;
-        m.cell = i < static_cast<std::int64_t>(fin.size()) ? fin[iu] : 0;
-        m.ncv_rgb = ncv_rgb(mol.ncv_color);
-        m.input_row = input_row;
-        s.molecules.push_back(m);
-        if (i < static_cast<std::int64_t>(distances.size())) s.distances.push_back(distances[iu]);
-    }
-    if (!std::isfinite(s.x_min)) s.x_min = s.x_max = s.y_min = s.y_max = 0.0;
-
-    auto col = [&](const std::string& name) {
-        for (std::size_t k = 0; k < cell_stat_names.size(); ++k) {
-            if (cell_stat_names[k] == name) return static_cast<int>(k);
-        }
-        return -1;
-    };
-    const int cx = col("x"), cy = col("y"), cz = col("z"), cn = col("n_transcripts");
-    const int carea = col("area"), cel = col("elongation"), cdens = col("density");
-    const int cpur = col("max_cluster_frac"), cac = col("avg_assignment_confidence");
-    const int cconf = col("avg_confidence"), clife = col("lifespan"), ccl = col("cluster");
-    auto value = [&](int row, int c) {
-        return (c >= 0 && c < cell_stats.cols() && row < cell_stats.rows())
-                   ? cell_stats(row, c) : std::numeric_limits<double>::quiet_NaN();
-    };
-    s.cells.resize(static_cast<std::size_t>(cell_stats.rows()));
-    s.cell_stat_names = cell_stat_names;
-    for (int r = 0; r < cell_stats.rows(); ++r) {
-        ChunkReportCell& c = s.cells[static_cast<std::size_t>(r)];
-        c.id = r + 1;
-        c.x = value(r, cx); c.y = value(r, cy); c.z = value(r, cz);
-        c.n = value(r, cn); c.area = value(r, carea); c.elongation = value(r, cel);
-        c.density = value(r, cdens); c.purity = value(r, cpur); c.assign_conf = value(r, cac);
-        c.avg_confidence = value(r, cconf); c.lifespan = value(r, clife);
-        const double cluster = value(r, ccl);
-        c.cluster = std::isfinite(cluster) ? static_cast<int>(cluster) : 0;
-    }
-    s.qc = qc_summary;
-    s.has_qc = true;
-    // The outlines are the finalisation's sidecar; the report streams them.
-    std::error_code outline_ec;
-    const bool has_outlines = fs::is_regular_file(
-        chunk_outline_path(fs::path(path).parent_path().string(), chunk_id), outline_ec);
-    s.flags = kHasCells | kHasQc | (has_outlines ? kHasPolygons : 0);
-    if (read_chunk_convergence(chunk_convergence_path(fs::path(path).parent_path().string(), chunk_id),
-                               &s.trace)) {
-        s.has_trace = true;
-        s.flags |= kHasTrace;
-    }
-    write_summary(path, s);
 }
 
 // ============================================================================
@@ -1141,336 +909,6 @@ void write_chunk_report_summary_direct(const std::string& path, int chunk_id, in
 // ============================================================================
 
 namespace {
-
-/// The cell-stats table of one piece: its columns' names and its row count. The
-/// rows are never held here: the report reads the columns it needs with the
-/// union of the pieces' names and streams every row straight into the final
-/// matrix, so a 2 M-cell piece costs one matrix instead of a vector per cell.
-struct CellTable {
-    std::vector<std::string> names;
-    std::int64_t rows = 0;
-    std::string path;                      ///< the file (empty for a summary)
-    const ChunkReportSummary* summary = nullptr;  ///< a one-chunk piece's summary
-};
-
-double parse_double(const std::string& s) {
-    if (s.empty()) return std::numeric_limits<double>::quiet_NaN();
-    try {
-        std::size_t used = 0;
-        const double v = std::stod(s, &used);
-        return used == s.size() ? v : std::numeric_limits<double>::quiet_NaN();
-    } catch (...) {
-        return std::numeric_limits<double>::quiet_NaN();
-    }
-}
-
-std::vector<std::string> split_csv(const std::string& line) {
-    std::vector<std::string> out;
-    std::string field;
-    for (char c : line) {
-        if (c == ',') {
-            out.push_back(field);
-            field.clear();
-        } else {
-            field += c;
-        }
-    }
-    out.push_back(field);
-    return out;
-}
-
-std::int64_t count_csv_rows(const std::string& path) {
-    std::ifstream in(path);
-    if (!in) return 0;
-    std::string line;
-    std::getline(in, line);  // the header
-    std::int64_t rows = 0;
-    while (std::getline(in, line)) {
-        if (!line.empty()) ++rows;
-    }
-    return rows;
-}
-
-CellTable describe_cell_table_csv(const std::string& path) {
-    std::ifstream in(path);
-    if (!in) throw std::runtime_error("chunk report: cannot read the cell stats '" + path + "'");
-    std::string line;
-    if (!std::getline(in, line)) throw std::runtime_error("chunk report: '" + path + "' is empty");
-    const std::vector<std::string> head = split_csv(line);
-    CellTable table;
-    table.path = path;
-    for (const auto& name : head) {
-        if (name == "cell" || name == "qc_flags") continue;
-        table.names.push_back(name);
-    }
-    table.rows = count_csv_rows(path);
-    return table;
-}
-
-/// The columns of a parquet cell table that the report may use (the same
-/// filter as the CSV: `cell` and `qc_flags` are not numeric data).
-CellTable describe_cell_table_parquet(const std::string& path) {
-    auto input = arrow::io::ReadableFile::Open(path);
-    if (!input.ok()) throw std::runtime_error("chunk report: cannot read the cell stats '" + path + "'");
-    parquet::arrow::FileReaderBuilder builder;
-    if (!builder.Open(input.ValueOrDie()).ok()) {
-        throw std::runtime_error("chunk report: cannot open the cell stats '" + path + "'");
-    }
-    auto reader = builder.Build();
-    if (!reader.ok()) throw std::runtime_error("chunk report: cannot read the cell stats '" + path + "'");
-    std::shared_ptr<arrow::Schema> schema;
-    if (!(*reader)->GetSchema(&schema).ok() || !schema) {
-        throw std::runtime_error("chunk report: cannot read the cell stats '" + path + "'");
-    }
-    CellTable table;
-    table.path = path;
-    table.rows = (*reader)->parquet_reader()->metadata()->num_rows();
-    for (int c = 0; c < schema->num_fields(); ++c) {
-        const std::string name = schema->field(c)->name();
-        if (name == "cell" || name == "qc_flags") continue;
-        table.names.push_back(name);
-    }
-    return table;
-}
-
-CellTable describe_cell_table(const std::string& path) {
-    const std::string ext = fs::path(path).extension().string();
-    if (ext == ".parquet" || ext == ".pq") return describe_cell_table_parquet(path);
-    return describe_cell_table_csv(path);
-}
-
-/// Append a piece's rows to `cell_stats`, which the caller allocated with the
-/// union's column order: `at` maps the piece's column index to the matrix's.
-/// `qc_flags` (the piece's qc_flags strings) is only read when `count_qc` is
-/// set, i.e. when the run has no exact QC summary (an older scratch).
-void fill_cell_table(const CellTable& piece, const std::vector<int>& at,
-                     Eigen::MatrixXd* cell_stats, std::int64_t row0, bool count_qc,
-                     QcFlagSummary* qc) {
-    const auto add_flags = [&](const std::string& flags) {
-        if (flags.empty()) return;
-        ++qc->n_flagged_cells;
-        std::string flag;
-        for (char ch : flags) {
-            if (ch == ';') {
-                if (!flag.empty()) {
-                    ++qc->per_flag[flag];
-                    flag.clear();
-                }
-            } else {
-                flag += ch;
-            }
-        }
-        if (!flag.empty()) ++qc->per_flag[flag];
-    };
-    if (piece.summary != nullptr) {
-        const ChunkReportSummary& s = *piece.summary;
-        const auto names = piece.names;
-        auto col = [&](const std::string& name) {
-            for (std::size_t k = 0; k < names.size(); ++k) {
-                if (names[k] == name) return static_cast<int>(k);
-            }
-            return -1;
-        };
-        const int cx = col("x"), cy = col("y"), cz = col("z"), cn = col("n_transcripts");
-        const int carea = col("area"), cel = col("elongation"), cdens = col("density");
-        const int cpur = col("max_cluster_frac"), cac = col("avg_assignment_confidence");
-        const int cconf = col("avg_confidence"), clife = col("lifespan"), ccl = col("cluster");
-        auto value = [&](const ChunkReportCell& c, int k) {
-            if (k == cx) return c.x;
-            if (k == cy) return c.y;
-            if (k == cz) return c.z;
-            if (k == cn) return c.n;
-            if (k == carea) return c.area;
-            if (k == cel) return c.elongation;
-            if (k == cdens) return c.density;
-            if (k == cpur) return c.purity;
-            if (k == cac) return c.assign_conf;
-            if (k == cconf) return c.avg_confidence;
-            if (k == clife) return c.lifespan;
-            if (k == ccl) return static_cast<double>(c.cluster);
-            return std::numeric_limits<double>::quiet_NaN();
-        };
-        for (std::size_t r = 0; r < s.cells.size(); ++r) {
-            for (std::size_t k = 0; k < names.size(); ++k) {
-                if (at[k] < 0) continue;
-                (*cell_stats)(static_cast<Eigen::Index>(row0 + static_cast<std::int64_t>(r)),
-                              at[k]) = value(s.cells[r], static_cast<int>(k));
-            }
-            // A one-chunk piece's summary carries the exact QC counts, not
-            // per-cell flags: nothing to count here.
-        }
-        return;
-    }
-    const std::string ext = fs::path(piece.path).extension().string();
-    if (ext == ".parquet" || ext == ".pq") {
-        auto input = arrow::io::ReadableFile::Open(piece.path);
-        if (!input.ok()) throw std::runtime_error("chunk report: cannot read the cell stats '" +
-                                                  piece.path + "'");
-        parquet::arrow::FileReaderBuilder builder;
-        if (!builder.Open(input.ValueOrDie()).ok()) {
-            throw std::runtime_error("chunk report: cannot open the cell stats '" + piece.path + "'");
-        }
-        auto reader = builder.Build();
-        if (!reader.ok()) throw std::runtime_error("chunk report: cannot read the cell stats '" +
-                                                   piece.path + "'");
-        auto schema = (*reader)->parquet_reader()->metadata()->schema();
-        // The columns this piece contributes to the union, by parquet index.
-        std::vector<int> indices;
-        std::vector<int> union_at;
-        for (int c = 0; c < schema->num_columns(); ++c) {
-            const std::string name = schema->Column(c)->name();
-            for (std::size_t k = 0; k < piece.names.size(); ++k) {
-                if (piece.names[k] == name && at[k] >= 0) {
-                    indices.push_back(c);
-                    union_at.push_back(at[k]);
-                    break;
-                }
-            }
-        }
-        int qc_index = -1;
-        if (count_qc) {
-            for (int c = 0; c < schema->num_columns(); ++c) {
-                if (schema->Column(c)->name() == "qc_flags") qc_index = c;
-            }
-            if (qc_index >= 0) indices.push_back(qc_index);
-        }
-        std::vector<int> row_groups;
-        const int n_row_groups = (*reader)->parquet_reader()->metadata()->num_row_groups();
-        for (int g = 0; g < n_row_groups; ++g) row_groups.push_back(g);
-        auto batches_result = (*reader)->GetRecordBatchReader(row_groups, indices);
-        if (!batches_result.ok()) {
-            throw std::runtime_error("chunk report: cannot read the cell stats '" + piece.path + "'");
-        }
-        std::unique_ptr<arrow::RecordBatchReader> batches = std::move(batches_result).ValueOrDie();
-        std::int64_t row = row0;
-        std::shared_ptr<arrow::RecordBatch> batch;
-        while (batches->ReadNext(&batch).ok() && batch) {
-            for (int j = 0; j < batch->num_columns(); ++j) {
-                const bool is_qc = qc_index >= 0 && indices[static_cast<std::size_t>(j)] == qc_index;
-                const auto col = batch->column(j);
-                if (is_qc) {
-                    const auto arr = std::dynamic_pointer_cast<arrow::StringArray>(col);
-                    if (!arr) continue;
-                    for (std::int64_t i = 0; i < arr->length(); ++i) {
-                        if (arr->IsValid(i)) add_flags(arr->GetString(i));
-                    }
-                    continue;
-                }
-                auto cast = arrow::compute::Cast(col, arrow::float64());
-                if (!cast.ok()) continue;
-                const auto arr = std::static_pointer_cast<arrow::DoubleArray>((*cast).make_array());
-                const int target = union_at[static_cast<std::size_t>(j)];
-                for (std::int64_t i = 0; i < arr->length(); ++i) {
-                    if (!arr->IsValid(i)) continue;
-                    (*cell_stats)(static_cast<Eigen::Index>(row + i), target) = arr->Value(i);
-                }
-            }
-            row += batch->num_rows();
-        }
-        if (qc) qc->n_cells = std::max(qc->n_cells, static_cast<int>(row));
-        return;
-    }
-    std::ifstream in(piece.path);
-    if (!in) throw std::runtime_error("chunk report: cannot read the cell stats '" + piece.path + "'");
-    std::string line;
-    std::getline(in, line);  // the header
-    const std::vector<std::string> head = split_csv(line);
-    std::vector<int> numeric;
-    int qc_at = -1;
-    for (const auto& name : head) {
-        if (name == "cell") continue;
-        if (name == "qc_flags") { qc_at = static_cast<int>(&name - head.data()); continue; }
-        numeric.push_back(static_cast<int>(&name - head.data()));
-    }
-    std::int64_t row = row0;
-    while (std::getline(in, line)) {
-        if (line.empty()) continue;
-        const std::vector<std::string> f = split_csv(line);
-        for (std::size_t k = 0; k < piece.names.size(); ++k) {
-            if (at[k] < 0) continue;
-            const std::size_t field = static_cast<std::size_t>(numeric[k]);
-            if (field >= f.size()) continue;
-            (*cell_stats)(static_cast<Eigen::Index>(row), at[k]) = parse_double(f[field]);
-        }
-        if (count_qc && qc_at >= 0 && static_cast<std::size_t>(qc_at) < f.size()) {
-            add_flags(f[static_cast<std::size_t>(qc_at)]);
-        }
-        ++row;
-    }
-    if (qc) qc->n_cells = std::max(qc->n_cells, static_cast<int>(row));
-}
-
-std::string html_escape(const std::string& s) {
-    std::string out;
-    out.reserve(s.size());
-    for (char c : s) {
-        switch (c) {
-            case '&': out += "&amp;"; break;
-            case '<': out += "&lt;"; break;
-            case '>': out += "&gt;"; break;
-            case '"': out += "&quot;"; break;
-            default: out += c; break;
-        }
-    }
-    return out;
-}
-
-std::vector<ChunkReportPolygon> read_geojson_polygons(const std::string& path, int component,
-                                                      std::int64_t offset) {
-    std::vector<ChunkReportPolygon> out;
-    std::ifstream in(path);
-    if (!in) return out;
-    nlohmann::json j;
-    try {
-        in >> j;
-    } catch (const std::exception&) {
-        spdlog::warn("Chunk report: '{}' cannot be parsed; the outlines are left out.", path);
-        return out;
-    }
-    auto add_ring = [&](const std::string& name, const nlohmann::json& ring) {
-        if (!ring.is_array() || ring.size() < 2) return;
-        ChunkReportPolygon p;
-        p.cell = cell_id_from_name(name);
-        if (p.cell <= 0) return;
-        p.cell += static_cast<std::int32_t>(offset);
-        for (const auto& point : ring) {
-            if (!point.is_array() || point.size() < 2) continue;
-            p.xy.push_back(point[0].get<double>());
-            p.xy.push_back(point[1].get<double>());
-        }
-        if (p.xy.size() >= 4) out.push_back(std::move(p));
-    };
-    auto cell_name = [](const nlohmann::json& v) -> std::string {
-        if (v.is_string()) return v.get<std::string>();
-        if (v.is_number_integer()) return "cell_" + std::to_string(v.get<std::int64_t>());
-        return {};
-    };
-    if (j.value("type", "") == "FeatureCollection" && j.contains("features")) {
-        for (const auto& f : j["features"]) {
-            std::string name;
-            if (f.contains("properties") && f["properties"].contains("cell")) {
-                name = cell_name(f["properties"]["cell"]);
-            } else if (f.contains("id")) {
-                name = cell_name(f["id"]);
-            }
-            if (name.empty() || !f.contains("geometry")) continue;
-            const auto& g = f["geometry"];
-            if (g.value("type", "") != "Polygon" || !g.contains("coordinates") ||
-                g["coordinates"].empty()) continue;
-            add_ring(name, g["coordinates"][0]);
-        }
-    } else if (j.value("type", "") == "GeometryCollection" && j.contains("geometries")) {
-        for (const auto& g : j["geometries"]) {
-            if (g.value("type", "") != "Polygon" || !g.contains("coordinates") ||
-                g["coordinates"].empty()) continue;
-            std::string name;
-            if (g.contains("cell")) name = cell_name(g["cell"]);
-            if (name.empty()) continue;
-            add_ring(name, g["coordinates"][0]);
-        }
-    }
-    return out;
-}
 
 std::string split_section_html(const ChunkStoreMeta& meta, const ChunkedReportInputs& inputs,
                                std::int64_t total_core, std::size_t sample_rows, double weight) {
@@ -1632,7 +1070,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
         if (!offsets.empty() && offsets.find(chunk.component) == offsets.end()) continue;
         const std::string path = chunk_report_summary_path(inputs.scratch_dir, chunk.id);
         try {
-            summaries.push_back(read_chunk_report_summary(path, /*with_polygons=*/false));
+            summaries.push_back(read_chunk_report_summary(path));
         } catch (const std::exception& e) {
             throw std::runtime_error("chunk report: chunk " + std::to_string(chunk.id) +
                                      " has no readable report summary ('" + path + "'): " +
@@ -1646,13 +1084,6 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     std::sort(summaries.begin(), summaries.end(), [](const auto& a, const auto& b) {
         return a.component != b.component ? a.component < b.component : a.chunk_id < b.chunk_id;
     });
-
-    bool summary_cells = true;
-    bool summary_polygons = true;
-    for (const auto& s : summaries) {
-        summary_cells = summary_cells && s.has_cells();
-        summary_polygons = summary_polygons && s.has_polygons();
-    }
 
     MoleculeData data;
     data.gene_names = global_genes;
@@ -1705,87 +1136,66 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
         std::vector<std::int64_t>().swap(s.gene_counts);
     }
 
-    std::function<void(const std::vector<BBox>&, PolygonCollection&)> ri_loader;
-
-    // Cells: the summaries of one-chunk pieces carry them; a cut piece reads
-    // its merged cell-stats table. Only the columns' names are collected
-    // first; every piece's rows are then streamed straight into the one matrix
+    // Cells: every piece's exact finalisation records (`final-<id>.cells`),
+    // streamed into the one matrix the report draws from. Only the columns'
+    // names are collected first; then each piece's rows go straight into it
     // (column-major, so each column is written once), never into a vector per
     // cell.
-    std::vector<CellTable> pieces;
-    if (summary_cells) {
-        for (const auto& s : summaries) {
-            CellTable table;
-            table.names = s.cell_stat_names;
-            if (table.names.empty()) {
-                table.names = {"x", "y", "n_transcripts", "density", "elongation", "area",
-                               "avg_confidence"};
-            }
-            table.rows = static_cast<std::int64_t>(s.cells.size());
-            table.summary = &s;
-            pieces.push_back(std::move(table));
-        }
-    } else {
-        for (const auto& c : inputs.components) {
-            if (c.cell_stats.empty()) {
-                spdlog::warn("Chunk report: piece {} has no cell-stats file.", c.component);
-                continue;
-            }
-            pieces.push_back(describe_cell_table(c.cell_stats));
-        }
-    }
     std::vector<std::string> cell_names;
     std::unordered_map<std::string, int> col_at;
-    for (const auto& piece : pieces) {
-        for (const auto& name : piece.names) {
+    std::vector<CellStatsColumns> piece_columns;
+    std::int64_t total_cells = 0;
+    for (const auto& c : inputs.components) {
+        if (!offsets.empty() && offsets.find(c.component) == offsets.end()) continue;
+        const CellStatsColumns columns =
+            chunk_cell_stats_columns(inputs.scratch_dir, c.component);
+        for (const auto& name : columns.names()) {
             if (col_at.emplace(name, static_cast<int>(cell_names.size())).second) {
                 cell_names.push_back(name);
             }
         }
+        piece_columns.push_back(columns);
+        total_cells += stitched_cell_count(inputs.scratch_dir, c.component);
     }
-    std::int64_t total_cells = 0;
-    for (const auto& piece : pieces) total_cells += piece.rows;
     Eigen::MatrixXd cell_stats(static_cast<Eigen::Index>(total_cells),
                                static_cast<Eigen::Index>(cell_names.size()));
     cell_stats.fill(std::numeric_limits<double>::quiet_NaN());
+    {
+        std::int64_t row = 0;
+        std::size_t piece_at = 0;
+        for (const auto& c : inputs.components) {
+            if (!offsets.empty() && offsets.find(c.component) == offsets.end()) continue;
+            const CellStatsColumns& columns = piece_columns[piece_at++];
+            std::vector<int> at;
+            for (const auto& name : columns.names()) at.push_back(col_at[name]);
+            for_each_final_cell(inputs.scratch_dir, c.component, [&](const ChunkFinalCell& cell) {
+                const std::vector<double> values = cell_stats_values(cell.row, columns);
+                for (std::size_t k = 0; k < values.size(); ++k) {
+                    cell_stats(static_cast<Eigen::Index>(row), at[k]) = values[k];
+                }
+                ++row;
+            });
+        }
+        if (row != total_cells) {
+            throw std::runtime_error("chunk report: the cell fragments hold " +
+                                     std::to_string(row) + " cells where the stitch numbered " +
+                                     std::to_string(total_cells));
+        }
+    }
 
     // QC: the pieces' exact summaries (the finalisation computed them from
-    // every cell, sampled or not). Older scratch results only have the
-    // per-cell qc_flags column, which the streaming pass counts.
+    // every cell, sampled or not).
     QcFlagSummary qc;
     for (const auto& c : inputs.components) {
         qc.n_cells += c.qc.n_cells;
         qc.n_flagged_cells += c.qc.n_flagged_cells;
         for (const auto& [flag, count] : c.qc.per_flag) qc.per_flag[flag] += count;
     }
-    if (qc.n_cells == 0 && summary_cells) {
-        for (const auto& s : summaries) {
-            qc.n_cells += s.qc.n_cells;
-            qc.n_flagged_cells += s.qc.n_flagged_cells;
-            for (const auto& [flag, count] : s.qc.per_flag) qc.per_flag[flag] += count;
-        }
-    }
-    const bool count_qc = qc.n_cells == 0;
-    {
-        std::int64_t row0 = 0;
-        for (const auto& piece : pieces) {
-            std::vector<int> at(piece.names.size(), -1);
-            for (std::size_t k = 0; k < piece.names.size(); ++k) {
-                at[k] = col_at[piece.names[k]];
-            }
-            fill_cell_table(piece, at, &cell_stats, row0, count_qc, &qc);
-            row0 += piece.rows;
-        }
-    }
-    // The rows are in the matrix: the summaries' per-cell structs can go
-    // before the rasters allocate.
-    for (auto& s : summaries) std::vector<ChunkReportCell>().swap(s.cells);
-    if (count_qc) qc.n_cells = static_cast<int>(total_cells);
 
     // Outlines: from the per-chunk sidecars, filtered to the windows the
-    // report draws (see `polygon_loader`); the summary no longer carries them.
-    if (summary_polygons) {
-        ri_loader = [&](const std::vector<BBox>& windows, PolygonCollection& out) {
+    // report draws (see `polygon_loader`).
+    std::function<void(const std::vector<BBox>&, PolygonCollection&)> ri_loader =
+        [&](const std::vector<BBox>& windows, PolygonCollection& out) {
             std::size_t kept = 0;
             std::int64_t missing = 0;
             for (const auto& chunk : meta.chunks) {
@@ -1807,51 +1217,13 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
             spdlog::info("Report outlines: {} of {} cells kept from the sidecars.", format_count(
                              static_cast<std::int64_t>(kept)), format_count(total_cells));
         };
-    } else {
-        // An older scratch without outlines: the piece's merged GeoJSON (or
-        // parquet) polygon file, filtered to the windows after it is read.
-        std::vector<ChunkReportPolygon> polygons;
-        for (const auto& c : inputs.components) {
-            if (c.polygons_2d.empty()) continue;
-            auto part = read_geojson_polygons(c.polygons_2d, c.component, c.cell_offset);
-            polygons.insert(polygons.end(), part.begin(), part.end());
-        }
-        ri_loader = [polygons = std::move(polygons)](const std::vector<BBox>& windows,
-                                                     PolygonCollection& out) {
-            for (const auto& p : polygons) {
-                if (p.xy.size() < 6 || p.xy.size() % 2 != 0) continue;
-                double x0 = p.xy[0], x1 = p.xy[0], y0 = p.xy[1], y1 = p.xy[1];
-                for (std::size_t k = 1; k < p.xy.size() / 2; ++k) {
-                    x0 = std::min(x0, p.xy[2 * k]);
-                    x1 = std::max(x1, p.xy[2 * k]);
-                    y0 = std::min(y0, p.xy[2 * k + 1]);
-                    y1 = std::max(y1, p.xy[2 * k + 1]);
-                }
-                bool visible = false;
-                for (const auto& w : windows) {
-                    if (x1 >= w.xmin && x0 <= w.xmax && y1 >= w.ymin && y0 <= w.ymax) {
-                        visible = true;
-                        break;
-                    }
-                }
-                if (!visible) continue;
-                const int n = static_cast<int>(p.xy.size() / 2);
-                Eigen::MatrixXd m(2, n);
-                for (int k = 0; k < n; ++k) {
-                    m(0, k) = p.xy[static_cast<std::size_t>(2 * k)];
-                    m(1, k) = p.xy[static_cast<std::size_t>(2 * k + 1)];
-                }
-                out["cell_" + std::to_string(p.cell)] = std::move(m);
-            }
-        };
-    }
 
     // A report with every molecule (a one-chunk piece, or a cut piece that
     // sampled nothing) is the monolith's report: load all outlines, so the
     // whole-tissue outline layers match the monolith's bytes. A cut piece with
     // a sample streams only its inset windows (the step-5 memory bound).
     PolygonCollection all_outlines;
-    if (weight == 1.0 && ri_loader) {
+    if (weight == 1.0) {
         const BBox everything{-1e300, -1e300, 1e300, 1e300};
         ri_loader({everything}, all_outlines);
     }
@@ -2044,7 +1416,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     if (any_cluster) ri.molecule_clusters = &clusters;
     if (any_ac) ri.assignment_confidence = &ac;
     if (weight == 1.0 && !all_outlines.empty()) ri.polygons = &all_outlines;
-    else if (ri_loader) ri.polygon_loader = std::move(ri_loader);
+    else ri.polygon_loader = std::move(ri_loader);
     if (weight > 1.0 + 1e-9) {
         // The insets of a sampled report draw every molecule of their windows:
         // each piece's final molecule table is read again, keeping only the row

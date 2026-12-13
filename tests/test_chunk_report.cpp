@@ -151,24 +151,12 @@ TEST(ChunkReport, SummaryRoundTrip) {
     s.n_min_noise = 1;
     s.n_noise = 3;
     s.prior_totals[9] = 4;
-    ChunkReportCell c;
-    c.id = 4; c.x = 1; c.y = 2; c.n = 5; c.area = 6; c.elongation = 7;
-    c.density = 8; c.purity = 0.9; c.assign_conf = 0.8; c.cluster = 2;
-    c.second_cluster_count = 1;
-    c.prior_counts = {{9, 3}};
-    s.cells.push_back(c);
-    s.cell_stat_names = {"x", "y", "n_transcripts", "density", "elongation", "area"};
-    s.polygons.push_back({4, {0, 0, 1, 0, 1, 1, 0, 0}});
-    s.qc.n_cells = 1;
-    s.qc.n_flagged_cells = 1;
-    s.qc.per_flag["fragment_prior"] = 1;
-    s.has_qc = true;
     s.trace.n_components = {{{10, 3}, {50, 1}}, {{10, 4}, {50, 1}}};
     s.trace.stability.history_window = 20;
     s.trace.stability.change_frac = 0.125;
     s.trace.stability.cell_drift = 0.02;
     s.has_trace = true;
-    s.flags = 1 | 2 | 4 | 8;
+    s.flags = 8;
 
     const std::string path = tmp.file("chunk-7.report");
     write_chunk_report_summary(path, s);
@@ -180,18 +168,9 @@ TEST(ChunkReport, SummaryRoundTrip) {
     ASSERT_EQ(r.molecules.size(), 1u);
     EXPECT_DOUBLE_EQ(r.molecules[0].x, 1.5);
     EXPECT_EQ(r.molecules[0].ncv_rgb, 0x112233u);
-    ASSERT_EQ(r.cells.size(), 1u);
-    EXPECT_DOUBLE_EQ(r.cells[0].purity, 0.9);
-    EXPECT_EQ(r.cell_stat_names, s.cell_stat_names);
-    ASSERT_EQ(r.polygons.size(), 1u);
-    EXPECT_EQ(r.polygons[0].xy.size(), 8u);
-    EXPECT_EQ(r.qc.per_flag.at("fragment_prior"), 1);
     ASSERT_EQ(r.trace.n_components.size(), 2u);
     EXPECT_EQ(r.trace.n_components[1].at(10), 4);
     EXPECT_DOUBLE_EQ(r.trace.stability.change_frac, 0.125);
-    EXPECT_TRUE(r.has_cells());
-    EXPECT_TRUE(r.has_polygons());
-    EXPECT_TRUE(r.has_qc);
     EXPECT_TRUE(r.has_trace);
 }
 
@@ -211,8 +190,6 @@ TEST(ChunkReport, OutlinesAreReadForTheWindowsOnly) {
     add(3, 1000, 1000);
     const std::string path = tmp.file("final.outline");
     write_chunk_outlines(path, all);
-    // Every outline, without a filter.
-    EXPECT_EQ(read_chunk_outlines(path).size(), 3u);
     // The two windows' outlines, plus the component's cell-id offset.
     std::vector<BBox> windows = {{-5, -5, 5, 5}, {990, 990, 1010, 1010}};
     PolygonCollection kept;

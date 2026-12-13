@@ -2715,8 +2715,6 @@ static int run_chunked_run(
                 ChunkReportComponentOutputs c;
                 c.component = run.id;
                 c.cell_offset = offset;
-                c.cell_stats = run.paths.cell_stats;
-                c.polygons_2d = run.paths.polygons_2d;
                 c.molecules = run.paths.segmented_df;
                 c.qc = run.qc;
                 ri.components.push_back(std::move(c));

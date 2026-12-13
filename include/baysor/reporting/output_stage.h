@@ -44,9 +44,6 @@ struct OutputStageInputs {
     const std::optional<AnyCountMatrix>* expected_counts = nullptr;
     int n_cells = 0;
     int n_cell_names = 0;
-    /// The piece's prior-label molecule totals for the QC flags; null = count
-    /// them over `data` (a single run's behaviour).
-    const std::map<int, long long>* prior_totals = nullptr;
     OutputStyle output_style = OutputStyle::Legacy;
     std::string polygon_format = "FeatureCollection";
     std::string count_matrix_format;

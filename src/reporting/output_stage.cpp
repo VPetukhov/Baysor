@@ -179,7 +179,7 @@ void write_cell_stats(const OutputStageInputs& in, const MoleculeData& data,
                          static_cast<double>(std::max(1, qc_summary->n_cells)));
     }
 
-    CellStatsMatrixRows rows(*cell_stats, *col_names, flags);
+    CellStatsMatrixRows rows(*cell_stats, cell_names, flags);
     save_cell_stats_rows(rows, *col_names, in.output_style, in.paths->cell_stats);
 }
 

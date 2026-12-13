@@ -3,10 +3,7 @@
 // Finalising the stitched chunks of a tissue piece and writing its outputs
 // (notes/limited-memory/design.md §3.6; C5b in impl-stitch.md).
 //
-// A piece of one chunk goes through the run's own output stage
-// (reporting/output_stage.h) on the chunk's stored molecules, so its files are
-// the monolith's byte for byte. A piece of several chunks is finalised chunk by
-// chunk:
+// Every piece is finalised chunk by chunk (a piece of one chunk included):
 //
 // - the chunk loads its core and halo rows with the final labels of the stitch
 //   (`chunk-<id>.fin`) and computes today's per-cell numbers for the cells it
@@ -24,11 +21,13 @@
 // `final-<id>.polygons3d.json|parquet`, the report's outline sidecar
 // `final-<id>.outline` and a `final-<id>.json` marker for --resume.
 
+#include "baysor/processing/models/cell_stats.h"
 #include "baysor/reporting/output.h"
 #include "baysor/reporting/qc_flags.h"
 #include "baysor/utils/options.h"
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -97,6 +96,22 @@ struct ChunkFinalizeResult {
 /// inconsistent fragment.
 ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
                                     const ChunkFinalizeOptions& options);
+
+/// One kept cell of a piece, as the finalisation wrote it (`final-<id>.cells`):
+/// the piece's 1-based cell id and the exact cell-stats row.
+struct ChunkFinalCell {
+    std::int32_t id = 0;
+    CellStatsRow row;
+};
+
+/// The cell-stats columns of a piece (the run's column rules, from the piece's
+/// flags): the report writes the cells' values in this order.
+CellStatsColumns chunk_cell_stats_columns(const std::string& dir, int component);
+
+/// Stream the kept cells of a piece in cell order from its `.cells` fragments.
+/// The exact doubles, as the finalisation computed them.
+void for_each_final_cell(const std::string& dir, int component,
+                         const std::function<void(const ChunkFinalCell&)>& fn);
 
 /// Where the fragments of a chunk live.
 std::string chunk_final_dir(const std::string& dir);
