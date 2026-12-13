@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "baysor/data_loading/chunks.h"
 #include "baysor/reporting/chunk_report.h"
 #include "test_cov_helpers.h"
 
@@ -244,6 +245,95 @@ TEST(ChunkReport, TheReportSampleForcesTheNcvManifoldRows) {
     const std::vector<std::int64_t> empty;
     EXPECT_TRUE(report_sample_keeps(0, 3, 1, &empty));
     EXPECT_FALSE(report_sample_keeps(3, 3, 2, &empty));
+}
+
+// STORE-5 (report side): a store opened from disk knows its chunks' boxes, and
+// the inset reader finds the chunks of a window away from the origin. The box is
+// the territory's, so it is padded by the halo: a chunk whose territory box no
+// longer reaches the window is still read.
+TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
+    TempDir tmp("chunk_report_store_insets");
+    const std::string f = write_field(tmp, "field.csv");
+    const std::string opts =
+        " -m 5 -s 6 --iters 10 -t 1 --n-clusters 2 --chunk-size 5000 --skip-ncv-color";
+    const std::string out = tmp.file("out");
+    const std::string scratch = tmp.file("scratch");
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " --chunk-scratch '" + scratch +
+                               "' --keep-scratch -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const ChunkStore store(scratch);
+    const ChunkStoreMeta& meta = store.meta();
+    ASSERT_GE(meta.chunks.size(), 2u);
+    ASSERT_GT(meta.halo_um, 20.0);
+    const auto mol_path = [&](int id) {
+        return (fs::path(scratch) / ("chunk-" + std::to_string(id) + ".mol")).string();
+    };
+    const auto count_core_in_window = [&](const BBox& w) {
+        std::size_t n = 0;
+        for (const auto& c : meta.chunks) {
+            ChunkRowStream rows(mol_path(c.id));
+            while (rows.next()) {
+                const ChunkStoreRow& row = rows.row();
+                if (!row.core) continue;
+                if (row.x < w.xmin || row.x > w.xmax || row.y < w.ymin || row.y > w.ymax) {
+                    continue;
+                }
+                ++n;
+            }
+        }
+        return n;
+    };
+    const auto read = [&](const ChunkStoreMeta& m, const BBox& w) {
+        const std::vector<BBox> windows{w};
+        const std::vector<BBox> drawn{w};
+        ChunkInsetMoleculeOptions options;
+        options.n_report_genes = 4;
+        options.n_clusters = 2;
+        InsetMolecules rows;
+        ChunkInsetMoleculeSource source;
+        source.component = 1;  // no molecule table: the store is the fallback
+        const std::size_t kept =
+            read_inset_molecules(scratch, m, {source}, windows, drawn, options, &rows);
+        EXPECT_EQ(rows.x.size(), kept);
+        for (std::size_t i = 0; i < rows.x.size(); ++i) {
+            EXPECT_GE(rows.x[i], w.xmin);
+            EXPECT_LE(rows.x[i], w.xmax);
+        }
+        return kept;
+    };
+    // A window in the middle of the field, far from the origin: a store whose
+    // boxes were all (0, 0, 0, 0) skipped every chunk here.
+    const ChunkStoreChunk& c = meta.chunks[1];
+    const BBox middle{(c.x_min + c.x_max) / 2 - 10, (c.y_min + c.y_max) / 2 - 10,
+                      (c.x_min + c.x_max) / 2 + 10, (c.y_min + c.y_max) / 2 + 10};
+    const std::size_t expected = count_core_in_window(middle);
+    ASSERT_GT(expected, 0u);
+    EXPECT_EQ(read(meta, middle), expected);
+
+    // The pad: shrink the first chunk's box by less than the halo on its right
+    // edge and read a window inside the removed sliver. Its rows are outside the
+    // box and are still found.
+    const double shrink = meta.halo_um / 2.0;
+    nlohmann::json j = nlohmann::json::parse(
+        read_text_file(fs::path(scratch) / "chunks.json"));
+    const int id = meta.chunks.front().id;
+    double x_max = 0;
+    for (auto& chunk : j["chunks"]) {
+        if (chunk.at("id").get<int>() != id) continue;
+        x_max = chunk.at("box").at(2).get<double>();
+        chunk["box"][2] = x_max - shrink;
+    }
+    ASSERT_GT(x_max, shrink + 1.0);
+    {
+        std::ofstream f(fs::path(scratch) / "chunks.json", std::ios::binary | std::ios::trunc);
+        f << j.dump() << "\n";
+    }
+    const ChunkStore shrunk(scratch);
+    const BBox sliver{x_max - shrink + 1.0, shrunk.meta().chunks.front().y_min + 1.0,
+                      x_max - 1.0, shrunk.meta().chunks.front().y_max - 1.0};
+    const std::size_t sliver_expected = count_core_in_window(sliver);
+    ASSERT_GT(sliver_expected, 0u);
+    EXPECT_EQ(read(shrunk.meta(), sliver), sliver_expected);
 }
 
 TEST(ChunkReportCli, OneChunkPlotReportMatchesTheMonoliths) {
