@@ -48,7 +48,7 @@ void check_partition_polygon_size(std::int64_t n_molecules, std::int64_t n_faces
 
 namespace {
 
-using BBox = std::array<double, 4>; // xmin, xmax, ymin, ymax
+using BBox = internal::BoundaryBox; // xmin, xmax, ymin, ymax
 using Edge = std::pair<int, int>;
 using Triangle = std::array<int, 3>;
 
@@ -126,46 +126,6 @@ std::vector<BBox> boundary_boxes_per_cell(
     }
 
     return bboxes;
-}
-
-/// Every molecule in a cell's bounding box: the molecules are ordered by x, so
-/// a cell's candidates are one contiguous x range of that order. `coords` is
-/// the 2 x n position matrix of the rows (column j is row j).
-template<class IdxT>
-std::vector<std::vector<IdxT>> extract_ids_per_bbox(
-    const Eigen::MatrixXd& coords,
-    const std::vector<BBox>& bboxes
-) {
-    const std::int64_t n = static_cast<std::int64_t>(coords.cols());
-    std::vector<IdxT> order(static_cast<std::size_t>(n));
-    std::iota(order.begin(), order.end(), IdxT{0});
-    std::sort(order.begin(), order.end(), [&](IdxT a, IdxT b) {
-        return coords(0, a) < coords(0, b);
-    });
-
-    std::vector<std::vector<IdxT>> ids_per_cell(bboxes.size());
-    // One cell per task: a cell's list does not depend on any other cell's, so
-    // the scan of each cell's x range runs in parallel (the order inside the
-    // list is the x order either way).
-    parallel_for(0, static_cast<std::int64_t>(bboxes.size()), 1, [&](std::int64_t cid) {
-        const auto& bb = bboxes[static_cast<std::size_t>(cid)];
-        if (!std::isfinite(bb[0])) return;
-        auto& ids = ids_per_cell[static_cast<std::size_t>(cid)];
-        const auto it = std::lower_bound(order.begin(), order.end(), bb[0], [&](IdxT idx, double x) {
-            return coords(0, idx) < x;
-        });
-        for (auto jt = it; jt != order.end(); ++jt) {
-            const IdxT idx = *jt;
-            const double x = coords(0, idx);
-            if (x > bb[1]) break;
-            const double y = coords(1, idx);
-            if (y >= bb[2] && y <= bb[3]) {
-                ids.push_back(idx);
-            }
-        }
-    });
-
-    return ids_per_cell;
 }
 
 int get_n_points_in_triangle(const Eigen::MatrixXd& points, const Eigen::Matrix<double, 2, 3>& tri) {
@@ -382,7 +342,7 @@ PolygonCollection build_polygons_for_cells(
 
     auto mids_per_cell = split_ids<IdxT>(cell_labels, max_label, /*drop_zero=*/true);
     auto bboxes = boundary_boxes_per_cell<IdxT>(pos2d, mids_per_cell);
-    auto ids_per_bbox = extract_ids_per_bbox<IdxT>(pos2d, bboxes);
+    auto ids_per_bbox = internal::extract_ids_per_bbox<IdxT>(pos2d, bboxes);
 
     const std::vector<double> nn_dists = knn_kth_distances<IdxT>(pos2d, 2, 1);
     const double mean_nn_dist =

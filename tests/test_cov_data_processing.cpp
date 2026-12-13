@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <numeric>
 #include <random>
 #include <set>
 #include <string>
@@ -932,6 +933,49 @@ TEST(Cov3Data_Boundary, UnsupportedDimensionReturnsEmpty) {
     std::vector<int> labels(5, 1);
     auto polys = baysor::boundary_polygons(pos, labels);
     EXPECT_TRUE(polys.empty());
+}
+
+TEST(Cov3Data_Boundary, ExtractIdsPerBboxMatchesTheStripScan) {
+    // The banded candidate scan must give every cell exactly the list the
+    // plain x-strip scan gives, in the same order (tied x values included).
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<double> xy(0.0, 100.0);
+    std::uniform_int_distribution<int> grid(0, 40);
+    Eigen::MatrixXd coords(2, 500);
+    for (int i = 0; i < 500; ++i) {
+        // A coarse grid: many tied x values, and some exact duplicate points.
+        coords(0, i) = static_cast<double>(grid(rng));
+        coords(1, i) = i % 7 == 0 ? static_cast<double>(grid(rng)) : xy(rng);
+    }
+    std::vector<baysor::internal::BoundaryBox> boxes;
+    for (int c = 0; c < 40; ++c) {
+        const double x0 = xy(rng), y0 = xy(rng);
+        const double w = (c % 5) * 4.0, h = (c % 3) * 2.0 + 0.5;
+        boxes.push_back({x0, x0 + w, y0, y0 + h});
+    }
+    // Cells without molecules (no box) and the tallest possible box.
+    boxes.push_back({1e9, 1e9 + 1.0, 1e9, 1e9 + 1.0});
+    boxes.push_back({-1.0, 101.0, -1.0, 101.0});
+
+    const auto got = baysor::internal::extract_ids_per_bbox<std::int32_t>(coords, boxes);
+    ASSERT_EQ(got.size(), boxes.size());
+
+    // The reference: every row of the x strip whose y fits.
+    std::vector<std::int32_t> order(500);
+    std::iota(order.begin(), order.end(), 0);
+    std::sort(order.begin(), order.end(),
+              [&](std::int32_t a, std::int32_t b) { return coords(0, a) < coords(0, b); });
+    for (std::size_t c = 0; c < boxes.size(); ++c) {
+        const auto& bb = boxes[c];
+        std::vector<std::int32_t> want;
+        for (std::int32_t i : order) {
+            const double x = coords(0, i);
+            if (x < bb[0] || x > bb[1]) continue;
+            const double y = coords(1, i);
+            if (y >= bb[2] && y <= bb[3]) want.push_back(i);
+        }
+        EXPECT_EQ(got[c], want) << "box " << c;
+    }
 }
 
 TEST(Cov3Data_Boundary, AutoWithoutPerZReturnsSingleLayer) {
