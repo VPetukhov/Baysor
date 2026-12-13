@@ -336,9 +336,19 @@ TomlDoc parse_toml_simple(const std::string& path) {
     std::string current_section;
     std::string line;
     while (std::getline(f, line)) {
-        // Strip comment
-        auto comment_pos = line.find('#');
-        if (comment_pos != std::string::npos) line = line.substr(0, comment_pos);
+        // Strip the comment: from the first '#' outside a quoted string.
+        char quote = 0;
+        for (std::size_t i = 0; i < line.size(); ++i) {
+            if (quote) {
+                if (line[i] == '\\' && quote == '"') ++i;
+                else if (line[i] == quote) quote = 0;
+            } else if (line[i] == '"' || line[i] == '\'') {
+                quote = line[i];
+            } else if (line[i] == '#') {
+                line.resize(i);
+                break;
+            }
+        }
         line = strip(line);
         if (line.empty()) continue;
 
@@ -356,9 +366,11 @@ TomlDoc parse_toml_simple(const std::string& path) {
         std::string val = strip(line.substr(eq_pos + 1));
 
         // Remove quotes from string values
-        if (val.size() >= 2 &&
-            ((val.front() == '"' && val.back() == '"') ||
-             (val.front() == '\'' && val.back() == '\''))) {
+        if (!val.empty() && (val.front() == '"' || val.front() == '\'')) {
+            if (val.size() < 2 || val.back() != val.front()) {
+                throw std::runtime_error("Invalid value " + val + " for config key '" + key +
+                                         "': the string has no closing quote");
+            }
             val = val.substr(1, val.size() - 2);
         }
 
