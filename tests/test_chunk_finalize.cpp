@@ -6,8 +6,11 @@
 
 #include <gtest/gtest.h>
 
+#include <arrow/api.h>
+#include <arrow/io/api.h>
 #include <hdf5.h>
 #include <nlohmann/json.hpp>
+#include <parquet/arrow/reader.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -79,6 +82,38 @@ std::vector<std::string> h5_strings(hid_t f, const char* name) {
     H5Sclose(space);
     H5Dclose(ds);
     return out;
+}
+
+/// Two tissue blobs far enough apart for two pieces (`--component-gap 50`), 4,000
+/// molecules each.
+std::string write_two_blobs(const TempDir& tmp, const std::string& name) {
+    std::mt19937 rng(7);
+    std::normal_distribution<double> jitter(0.0, 2.5);
+    std::ofstream f(tmp.path / name);
+    f.precision(10);
+    f << "x,y,gene\n";
+    for (int blob = 0; blob < 2; ++blob) {
+        for (int cj = 0; cj < 10; ++cj) {
+            for (int ci = 0; ci < 10; ++ci) {
+                const int g0 = (ci + cj) % 2 == 0 ? 1 : 3;
+                for (int m = 0; m < 40; ++m) {
+                    f << 240.0 * blob + ci * 12.0 + 6.0 + jitter(rng) << ','
+                      << cj * 12.0 + 6.0 + jitter(rng) << ",G" << g0 << "\n";
+                }
+            }
+        }
+    }
+    return tmp.file(name);
+}
+
+std::shared_ptr<arrow::Table> read_parquet_table(const std::string& path) {
+    auto infile = arrow::io::ReadableFile::Open(path);
+    EXPECT_TRUE(infile.ok()) << path;
+    auto reader = parquet::arrow::OpenFile(*infile, arrow::default_memory_pool());
+    EXPECT_TRUE(reader.ok()) << path;
+    std::shared_ptr<arrow::Table> table;
+    EXPECT_TRUE((*reader)->ReadTable(&table).ok()) << path;
+    return table;
 }
 
 TEST(ChunkCli, OneChunkPieceWritesTheMonolithsOutputs) {
@@ -387,6 +422,41 @@ TEST(ChunkCli, CountMatricesAreSizedByTheFinalisationMarkers) {
     ASSERT_GE(e, 0);
     EXPECT_EQ(dataset_length(e, "matrix/data"), expected);
     H5Fclose(e);
+}
+
+TEST(ChunkCli, SplitChunkedParquetMergesThePolygons) {
+    // CHUNKOUT-1: the polygon fragments of a chunked piece carried a `component` column that the
+    // piece merge of a split run refused, so the run ended with exit code 3 and no top-level
+    // polygon file.
+    TempDir tmp("chunk_split_parquet");
+    const std::string f = write_two_blobs(tmp, "two.csv");
+    const std::string out = tmp.file("out");
+    const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 "
+                                "--chunk-size 3000 --component-gap 50 --ncv-method no "
+                                "--output-style parquet -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const fs::path o(out);
+    const auto top = read_parquet_table((o / "cell_boundaries.parquet").string());
+    ASSERT_TRUE(top);
+    std::set<std::int32_t> components;
+    const auto component = top->GetColumnByName("component");
+    ASSERT_TRUE(component);
+    for (const auto& chunk : component->chunks()) {
+        const auto& values = static_cast<const arrow::Int32Array&>(*chunk);
+        for (std::int64_t i = 0; i < values.length(); ++i) components.insert(values.Value(i));
+    }
+    EXPECT_EQ(components, (std::set<std::int32_t>{1, 2}));
+    std::int64_t polygons = 0;
+    for (int piece = 1; piece <= 2; ++piece) {
+        const fs::path dir = o / "components" / std::to_string(piece);
+        const auto own = read_parquet_table((dir / "cell_boundaries.parquet").string());
+        EXPECT_EQ(own->schema()->GetFieldIndex("component"), -1) << piece;
+        EXPECT_GT(own->num_rows(), 0) << piece;
+        polygons += own->num_rows();
+        const auto cells = read_parquet_table((dir / "cells.parquet").string());
+        EXPECT_EQ(cells->num_rows(), own->num_rows()) << piece;
+    }
+    EXPECT_EQ(top->num_rows(), polygons);
 }
 
 }  // namespace

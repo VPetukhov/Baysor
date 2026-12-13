@@ -48,6 +48,11 @@ std::int64_t merge_csv_tables(const std::vector<ComponentFile>& inputs, const st
 /// first input is kept (the GeoParquet `geo` key).
 std::int64_t merge_parquet_tables(const std::vector<ComponentFile>& inputs, const std::string& out_path);
 
+/// Parquet files of one schema written one after the other (the polygon
+/// fragments of the chunks of a piece): no `component` column, no renaming.
+/// The schema metadata of the first file is kept. Returns the rows written.
+std::int64_t concat_parquet_tables(const std::vector<std::string>& paths, const std::string& out_path);
+
 /// GeoJSON polygons of --polygon-format (FeatureCollection,
 /// GeometryCollection or GeometryCollectionLegacy) with renamed cells.
 /// `stack`: the 3D file, an object of layer name -> collection; a layer gets

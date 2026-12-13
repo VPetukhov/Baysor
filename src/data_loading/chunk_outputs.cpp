@@ -1544,8 +1544,13 @@ void merge_polygons(const std::string& dir, const std::vector<int>& chunk_ids, b
         return;
     }
     if (parquet) {
-        merge_parquet_tables(files_2d, options.paths.polygons_2d);
-        if (!files_3d.empty()) merge_parquet_tables(files_3d, options.paths.polygons_3d);
+        const auto paths_of = [](const std::vector<ComponentFile>& files) {
+            std::vector<std::string> paths;
+            for (const auto& file : files) paths.push_back(file.path);
+            return paths;
+        };
+        concat_parquet_tables(paths_of(files_2d), options.paths.polygons_2d);
+        if (!files_3d.empty()) concat_parquet_tables(paths_of(files_3d), options.paths.polygons_3d);
     } else {
         merge_geojson_polygons(files_2d, options.paths.polygons_2d, options.polygon_format,
                                /*stack=*/false);

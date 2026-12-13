@@ -587,6 +587,45 @@ std::int64_t merge_parquet_tables(const std::vector<ComponentFile>& inputs, cons
     return n_rows;
 }
 
+std::int64_t concat_parquet_tables(const std::vector<std::string>& paths, const std::string& out_path) {
+    if (paths.empty()) throw std::runtime_error("no tables to concatenate");
+    std::shared_ptr<arrow::Schema> schema;
+    for (const auto& path : paths) {
+        std::shared_ptr<arrow::Schema> own;
+        arrow_check(open_parquet(path)->GetSchema(&own), "read parquet schema");
+        if (!schema) {
+            schema = own;
+        } else if (!schema->Equals(*own, /*check_metadata=*/false)) {
+            throw std::runtime_error("'" + path + "' has another schema than '" + paths.front() + "'");
+        }
+    }
+    std::int64_t n_rows = 0;
+    write_file_atomically(out_path, [&](const std::string& tmp) {
+        auto sink = arrow_unwrap(arrow::io::FileOutputStream::Open(tmp), "open parquet output");
+        auto writer = arrow_unwrap(
+            parquet::arrow::FileWriter::Open(*schema, arrow::default_memory_pool(), sink),
+            "open parquet writer");
+        if (schema->metadata()) arrow_check(writer->AddKeyValueMetadata(schema->metadata()), "attach parquet metadata");
+        for (const auto& path : paths) {
+            auto reader = open_parquet(path);
+            std::vector<int> groups(static_cast<std::size_t>(reader->num_row_groups()));
+            for (std::size_t g = 0; g < groups.size(); ++g) groups[g] = static_cast<int>(g);
+            auto batches = arrow_unwrap(reader->GetRecordBatchReader(groups), "parquet batches");
+            while (true) {
+                std::shared_ptr<arrow::RecordBatch> batch;
+                arrow_check(batches->ReadNext(&batch), "read parquet batch");
+                if (!batch) break;
+                arrow_check(writer->WriteRecordBatch(*batch), "write parquet batch");
+                n_rows += batch->num_rows();
+            }
+        }
+        arrow_check(writer->Close(), "close parquet writer");
+        arrow_check(sink->Close(), "close parquet output");
+    });
+    release_arrow_memory();
+    return n_rows;
+}
+
 // ============================================================================
 // GeoJSON polygons
 // ============================================================================
