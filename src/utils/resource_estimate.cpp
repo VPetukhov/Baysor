@@ -1,6 +1,7 @@
 #include "baysor/utils/resource_estimate.h"
 #include "baysor/processing/models/molecule_index.h"
 #include "baysor/utils/docs_links.h"
+#include "baysor/utils/general.h"
 
 #include <spdlog/spdlog.h>
 
@@ -428,7 +429,7 @@ bool reset_process_high_water_rss() {
 }
 
 bool MemoryStage::enabled() {
-    static const bool on = std::getenv("BAYSOR_CHUNK_MEM_TRACE") != nullptr;
+    static const bool on = env_flag("BAYSOR_CHUNK_MEM_TRACE");
     return on;
 }
 

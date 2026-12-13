@@ -620,6 +620,21 @@ TEST(ChunkCli, EveryChunkedPieceHasItsOwnScaleFromItsPriorCells) {
               std::string::npos) << log;
 }
 
+TEST(ChunkCli, TheMemoryTraceFollowsTheValueOfItsVariable) {
+    // XCUT-4: BAYSOR_CHUNK_MEM_TRACE=0 switched the trace on (any value did).
+    TempDir tmp("chunk_mem_trace");
+    const std::string f = write_field(tmp, "field.csv", 19);
+    const std::string args = "run '" + f + "' -m 5 -s 4 --iters 6 -t 1 --skip-ncv-color "
+                             "--chunks-force -o '" + tmp.file("out") + "'";
+    auto r = run_cli(tmp, args, "BAYSOR_CHUNK_MEM_TRACE=0");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    EXPECT_EQ((r.out + r.err).find("memory after"), std::string::npos);
+    EXPECT_EQ((r.out + r.err).find("Memory stage"), std::string::npos);
+    r = run_cli(tmp, args, "BAYSOR_CHUNK_MEM_TRACE=1");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    EXPECT_NE((r.out + r.err).find("Memory stage"), std::string::npos);
+}
+
 TEST(ChunkCli, AResumeWithPlotFinalisesTheChunksThatHaveNoOutlines) {
     // CHUNKOUT-8: a chunk finalised without --plot was kept by a resumed run with --plot, and
     // its outline sidecar and report summary were missing.

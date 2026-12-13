@@ -60,8 +60,7 @@ double seconds_since(const clock_type::time_point& t0) {
 /// chunk (the runner's memory report; VmHWM, so a value that does not grow
 /// means the peak was earlier).
 void memory_trace(const char* what, int chunk_id) {
-    static const bool enabled = std::getenv("BAYSOR_CHUNK_MEM_TRACE") != nullptr;
-    if (!enabled) return;
+    if (!MemoryStage::enabled()) return;
     spdlog::info("Chunk {} memory after {}: peak RSS {}.", chunk_id, what,
                  format_bytes(static_cast<double>(process_peak_rss_bytes())));
 }
