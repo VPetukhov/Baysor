@@ -287,6 +287,9 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
                 calibration_sample(ids, n_core), curve);
             ++calibration_chunks;
             calibration_seconds += seconds_since(t_cal);
+            // The graph and the rounds' moment buffers of this chunk are gone:
+            // hand their pages back, as a stage boundary between chunks would.
+            release_free_heap();
         }
     }
     const double distance_floor = global_distance_floor(chunk_floors, n_core);
