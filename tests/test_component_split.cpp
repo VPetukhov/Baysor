@@ -31,6 +31,7 @@
 #include "baysor/data_loading/platform.h"
 #include "baysor/reporting/component_merge.h"
 #include "baysor/reporting/output.h"
+#include "test_components_helpers.h"
 #include "test_cov_helpers.h"
 
 namespace {
@@ -462,7 +463,7 @@ TEST(ComponentSplitCli, SplitRunEqualsSeparateRunsAndMerges) {
     const fs::path o(out);
     ASSERT_TRUE(fs::exists(o / "components" / "1" / "component.json"));
     ASSERT_TRUE(fs::exists(o / "components" / "2" / "component.json"));
-    const ComponentMap map = ComponentMap::from_json(read_text_file(o / "components.json"));
+    const ComponentMap map = baysor_test::component_map_from_json(read_text_file(o / "components.json"));
     ASSERT_EQ(map.n_components, 2);
 
     // Each component equals a separate run on a table of its rows.
@@ -681,7 +682,7 @@ TEST(ComponentSplitCli, ResumeAfterFailedOptionalStepsRedoesThem) {
 /// stats as the split run's component directories.
 void expect_components_equal_separate_runs(const TempDir& tmp, const std::string& input,
                                            const std::string& args, const fs::path& split_out) {
-    const ComponentMap map = ComponentMap::from_json(read_text_file(split_out / "components.json"));
+    const ComponentMap map = baysor_test::component_map_from_json(read_text_file(split_out / "components.json"));
     const auto in_lines = lines_of(read_text_file(input));
     for (int c = 1; c <= map.n_components; ++c) {
         const std::string part = tmp.file("part" + std::to_string(c) + ".csv");

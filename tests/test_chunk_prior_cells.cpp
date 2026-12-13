@@ -110,11 +110,10 @@ Fixture make_fixture(const TempDir& dir, const CellTable& t) {
     f.spec.need_prior_cells = true;
     DatasetSummary summary;
     FineGrid fine;
-    DensityGrid g16;
     const ComponentParams cparams;
-    scan_density_grid(f.path, f.spec.molecules, cparams, &summary, &fine, &g16);
-    f.det = detect_components(g16, &fine, cparams);
-    f.grid = chunk_grid_from_detection(g16, fine, f.det);
+    const DensityGrid density = scan_density_grid(f.path, f.spec.molecules, cparams, &summary, &fine);
+    f.det = detect_components(density, &fine, cparams);
+    f.grid = chunk_grid_from_detection(density, fine, f.det);
     f.spec.components = f.det.map;
     f.spec.chunked_components = {1};
     f.spec.plan_grid = &f.grid;
@@ -174,17 +173,16 @@ TEST(ChunkPriorCells, TheRescanGeometryMatchesAScanWithoutTheDroppedRows) {
     // and the plan grid are identical; only the rows differ.
     DatasetSummary summary;
     FineGrid fine;
-    DensityGrid g16;
     const ComponentParams cparams;
-    scan_density_grid(full_path, [&] {
+    const DensityGrid density = scan_density_grid(full_path, [&] {
         MoleculeInputOptions mol;
         mol.record_input_rows = true;
         mol.min_molecules_per_gene = 1;
         mol.force_2d = true;
         return mol;
-    }(), cparams, &summary, &fine, &g16);
-    const ComponentDetection det = detect_components(g16, &fine, cparams);
-    const ChunkGrid grid = chunk_grid_from_detection(g16, fine, det);
+    }(), cparams, &summary, &fine);
+    const ComponentDetection det = detect_components(density, &fine, cparams);
+    const ChunkGrid grid = chunk_grid_from_detection(density, fine, det);
 
     auto scan = [&](const std::string& path, std::int64_t min_genes) {
         ChunkScanSpec spec;
