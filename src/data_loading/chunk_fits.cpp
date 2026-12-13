@@ -275,13 +275,6 @@ bool same_double(double a, double b) {
     return std::memcmp(&a, &b, sizeof(double)) == 0;
 }
 
-/// The weight the graph builder gives a kept edge: the exact expression of
-/// edge_weight_from_length(), so a cached weight is the builder's double and
-/// every E-step sum keeps its bits.
-double filtered_edge_weight(double length, double min_edge_length) {
-    return min_edge_length / std::max(length, min_edge_length);
-}
-
 // ============================================================================
 // The compact image the fit caches store (`.mrfg` v5, `.nzg` v4)
 // ============================================================================
@@ -1000,7 +993,6 @@ struct NoiseFitCacheHeader {
     std::int32_t flags = 0;
     std::int64_t n_rows = 0;
     std::int64_t n_edges = 0;
-    std::int64_t n_unit = 0;
     std::int64_t n_core = 0;
     double min_edge_length = 0.0;
     double prior_floor = 0.0;
@@ -1027,7 +1019,6 @@ void write_noise_fit_cache_header(std::ofstream& out, const NoiseFitCacheHeader&
     bytes.put(h.flags);
     bytes.put(h.n_rows);
     bytes.put(h.n_edges);
-    bytes.put(h.n_unit);
     bytes.put(h.n_core);
     bytes.put(h.min_edge_length);
     bytes.put(h.prior_floor);
@@ -1066,9 +1057,8 @@ std::int64_t noise_fit_cache_resident_bytes(const NoiseFitCacheHeader& h, bool h
     return bytes + h.image_bytes;
 }
 
-bool read_noise_fit_cache_header(const std::string& path, NoiseFitCacheHeader* out) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) return false;
+/// Read the header from an open stream (the reader opens the file once).
+bool read_noise_fit_cache_header(std::ifstream& in, NoiseFitCacheHeader* out) {
     std::vector<char> raw(static_cast<std::size_t>(kNoiseFitCacheHeaderBytes));
     in.read(raw.data(), static_cast<std::streamsize>(raw.size()));
     if (!in) return false;
@@ -1086,7 +1076,6 @@ bool read_noise_fit_cache_header(const std::string& path, NoiseFitCacheHeader* o
     get(&h.flags, sizeof(h.flags));
     get(&h.n_rows, sizeof(h.n_rows));
     get(&h.n_edges, sizeof(h.n_edges));
-    get(&h.n_unit, sizeof(h.n_unit));
     get(&h.n_core, sizeof(h.n_core));
     get(&h.min_edge_length, sizeof(h.min_edge_length));
     get(&h.prior_floor, sizeof(h.prior_floor));
@@ -1130,6 +1119,13 @@ bool read_noise_fit_cache_header(const std::string& path, NoiseFitCacheHeader* o
         return false;
     *out = h;
     return true;
+}
+
+/// Read a header, or return false when the file is absent or not ours.
+bool read_noise_fit_cache_header(const std::string& path, NoiseFitCacheHeader* out) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    return read_noise_fit_cache_header(in, out);
 }
 
 /// Write `chunk-<id>.nzg` from the chunk's `.nbr`. Phase 1 removed the caches
@@ -1183,9 +1179,8 @@ void write_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
     // The graph weights are in this chunk's normalised units, the same
     // conversion the fit applied: the piece's quantile times the ratio. The
     // phase-1 edges are sorted by (src, dst) with src < dst, so the list is
-    // the graph builder's input as it is; the loop checks the order, turns the
-    // lengths into the weights and counts the unit weights for the header.
-    std::int64_t n_unit = 0;
+    // the graph builder's input as it is; the loop checks the order and turns
+    // the lengths into the weights.
     for (std::int64_t e = 0; e < h.n_edges; ++e) {
         const std::int32_t lo = src[static_cast<std::size_t>(e)];
         const std::int32_t hi = dst[static_cast<std::size_t>(e)];
@@ -1199,10 +1194,8 @@ void write_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
                                      "' has unsorted edges");
         }
         double& weight = lengths[static_cast<std::size_t>(e)];
-        weight = filtered_edge_weight(weight, min_edge_length);
-        if (weight == 1.0) ++n_unit;
+        weight = edge_weight_from_length(weight, min_edge_length);
     }
-    header.n_unit = n_unit;
 
     // The distance dictionary: the distinct values by bit pattern.
     std::vector<std::uint64_t> dist_bits(static_cast<std::size_t>(n_rows));
@@ -1280,16 +1273,16 @@ NoiseFitCacheHeader read_noise_fit_cache_into(const std::string& dir, int chunk_
                                               bool has_prior, double prior_confidence,
                                               bool with_graph, NoiseLoadBuffers* out) {
     const std::string path = chunk_noise_cache_path(dir, chunk_id);
+    std::ifstream in(path, std::ios::binary);
+    if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
     NoiseFitCacheHeader header;
-    if (!read_noise_fit_cache_header(path, &header) || header.chunk_id != chunk_id ||
+    if (!read_noise_fit_cache_header(in, &header) || header.chunk_id != chunk_id ||
         header.n_rows != n_rows ||
         header.flags != (has_prior ? kNoiseFitCacheHasPrior : 0) ||
         !same_double(header.min_edge_length, min_edge_length) ||
         !same_double(header.prior_floor, prior_confidence * prior_confidence)) {
         throw std::runtime_error("chunk fits: '" + path + "' does not match the noise fit");
     }
-    std::ifstream in(path, std::ios::binary);
-    if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
     auto read_section = [&](std::int64_t offset, std::size_t bytes, void* dst) {
         in.clear();
         in.seekg(offset);
@@ -2002,7 +1995,7 @@ UnfilteredEdges read_unfiltered_edges(const std::string& dir, int chunk_id,
 // Reading it is the file plus a linear pass over the rows, so no edge list is
 // decoded and no symmetric CSR is rebuilt per chunk and iteration. The image
 // is exactly the graph `from_sorted_edges()` builds from the filtered list
-// (src < dst, sorted by (src, dst)) with the same `filtered_edge_weight()`, so
+// (src < dst, sorted by (src, dst)) with the same `edge_weight_from_length()`, so
 // every E-step sum keeps its bits.
 //
 // Version 5 replaced version 4's encoded half list (11 B/row, transposed into
@@ -2070,10 +2063,9 @@ void write_mrf_fit_graph_header(std::ofstream& out, const MrfFitGraphHeader& h) 
     out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
 }
 
-/// Read a header, or return false when the file is absent or not ours.
-bool read_mrf_fit_graph_header(const std::string& path, MrfFitGraphHeader* out) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) return false;
+/// Read a header from an open stream (the reader opens the file once), or
+/// return false when the bytes are not ours.
+bool read_mrf_fit_graph_header(std::ifstream& in, MrfFitGraphHeader* out) {
     std::vector<char> raw(static_cast<std::size_t>(kMrfFitGraphHeaderBytes));
     in.read(raw.data(), static_cast<std::streamsize>(raw.size()));
     if (!in) return false;
@@ -2122,6 +2114,13 @@ bool read_mrf_fit_graph_header(const std::string& path, MrfFitGraphHeader* out) 
         return false;
     *out = h;
     return true;
+}
+
+/// Read a header, or return false when the file is absent or not ours.
+bool read_mrf_fit_graph_header(const std::string& path, MrfFitGraphHeader* out) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    return read_mrf_fit_graph_header(in, out);
 }
 
 /// The bytes the fit holds for a chunk's graph when it keeps it resident: the
@@ -2182,7 +2181,7 @@ void write_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
         edges.src[static_cast<std::size_t>(kept)] = lo;
         edges.dst[static_cast<std::size_t>(kept)] = hi;
         edges.lengths[static_cast<std::size_t>(kept)] =
-            filtered_edge_weight(length, min_edge_length);
+            edge_weight_from_length(length, min_edge_length);
         ++kept;
     }
     std::vector<std::uint8_t> core;
@@ -2220,27 +2219,20 @@ void write_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
     if (ec) throw std::runtime_error("chunk fits: cannot rename '" + tmp + "' to '" + path + "'");
 }
 
-/// Read the filtered graph of one chunk. The cache was written by this fit
-/// (phase 1 removed it), so only the chunk and its row count are checked.
-MrfFitGraphHeader open_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info) {
-    const std::string path = chunk_mrf_fit_graph_path(dir, info.chunk_id);
-    MrfFitGraphHeader header;
-    if (!read_mrf_fit_graph_header(path, &header) ||
-        header.chunk_id != info.chunk_id || header.n_rows != info.rows) {
-        throw std::runtime_error("chunk fits: '" + path + "' does not match the fit graph");
-    }
-    return header;
-}
-
 /// Read the fit graph of one chunk into `out`: the stored image is rebuilt into
 /// the graph's own arrays (`out->graph` is replaced, not copied into) and the
-/// chunk's buffers are reused.
+/// chunk's buffers are reused. The cache was written by this fit (phase 1
+/// removed it), so only the chunk and its row count are checked.
 void read_mrf_fit_graph_into(const std::string& dir, const ChunkPhase1Info& info,
                              MrfChunkGraph* out) {
-    const MrfFitGraphHeader header = open_mrf_fit_graph(dir, info);
     const std::string path = chunk_mrf_fit_graph_path(dir, info.chunk_id);
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
+    MrfFitGraphHeader header;
+    if (!read_mrf_fit_graph_header(in, &header) ||
+        header.chunk_id != info.chunk_id || header.n_rows != info.rows) {
+        throw std::runtime_error("chunk fits: '" + path + "' does not match the fit graph");
+    }
     out->n_rows = header.n_rows;
     out->n_edges = header.n_edges;
     out->image = out->graph.take_arrays();

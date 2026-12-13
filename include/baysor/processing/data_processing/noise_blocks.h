@@ -31,7 +31,6 @@
 // that today's in-memory fit keeps its bytes (that sum is the one place where
 // the historical result depends on the thread count).
 
-#include "baysor/data_loading/chunk_graph_cache.h"
 #include "baysor/processing/global_params.h"
 #include "baysor/processing/models/molecule_graph.h"
 
@@ -151,8 +150,6 @@ struct BlockNoiseFitResult {
     /// the fit's molecules (every molecule once: the core molecules of all
     /// blocks), as the monolith's fit has them.
     NoiseParams params;
-    double q10 = 0.0;
-    double q90 = 0.0;
     /// The convergence trace: the largest relative parameter change of every
     /// iteration that ran.
     std::vector<double> diffs;

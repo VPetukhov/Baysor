@@ -124,22 +124,12 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
     BlockNoiseFitResult result;
     if (blocks.empty()) return result;
 
-    std::int64_t n_molecules = 0;
     std::int64_t n_core = 0;
-    std::vector<std::int64_t> sizes;
-    sizes.reserve(blocks.size());
-    for (const auto* block : blocks) {
+    for (const auto* block : blocks)
         if (block == nullptr) throw std::invalid_argument("noise fit: null block");
-        const std::int64_t n = block->n_molecules();
-        sizes.push_back(n);
-        n_molecules += n;
-    }
-    (void)n_molecules;
 
     const double q10 = options.q10;
     const double q90 = options.q90;
-    result.q10 = q10;
-    result.q90 = q90;
     const double init_std = (q90 - q10) / 4.0;
     double mu1 = q10, sigma1 = init_std;
     double mu2 = q90, sigma2 = init_std;
