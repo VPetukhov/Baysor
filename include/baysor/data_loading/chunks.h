@@ -2,16 +2,23 @@
 
 // Chunks of a tissue piece ("component") that is larger than a molecule budget.
 //
-// The plan is a pure function of two 16 µm grids of the piece -- the counts of
-// all kept molecules (the mass the budget counts) and the counts of the
-// ambient-RNA mask (the signal of the cut weight) -- and of the budget. It does
-// not depend on the input row order, the thread count or the machine. The cut
-// is the seam planner (M2-noinf of notes/limited-memory/chunks/REPORT.md §7):
-// shape-planned strips, each cut the cheapest monotone staircase through the
-// least connected tissue, admissible only when it keeps the planned chunk
-// count.
+// The plan is a pure function of two grids of 16-unit bins of the piece -- the
+// counts of all kept molecules (the mass the budget counts) and the counts of
+// the ambient-RNA mask (the signal of the cut weight) -- and of the budget. It
+// does not depend on the input row order, the thread count or the machine.
 //
-// Ownership is by 16 µm bin of the chunk label grid (`chunk_of`), like
+// The cut: a region that needs k chunks is cut across its longer side into
+// about sqrt(k x aspect) strips, each with its share of the k chunks, and every
+// strip is cut again until a region is one chunk. A cut is a seam: the cheapest
+// monotone staircase of bin edges through the least connected tissue (the edge
+// weight is the smaller smoothed signal of its two bins), within a band around
+// the cut's target quantile and with a balance penalty that pulls it towards
+// the target. A seam is admissible only when the chunks on both sides stay
+// within the cap and above 0.4 of their target; otherwise, and when the seam
+// would block the next cut or leave a leaf-sized side elongated, the cut is the
+// straight line at the target quantile, refined by one jog of a run of rows.
+//
+// Ownership is by 16-unit bin of the chunk label grid (`chunk_of`), like
 // `ComponentMap::component_of`. Bins of a component without molecules get the
 // label of the nearest occupied bin of the same component (the chunk
 // "territory"), so every molecule of the component belongs to exactly one
@@ -25,7 +32,7 @@
 // molecules are core in the chunk of the cell centroid's bin (or, when that bin
 // has no chunk, the chunk holding most of the cell's molecules), and in no other
 // chunk. The geometric seams still choose the bin labels; the cell-to-chunk map
-// is what gives the guarantee when a 16 µm seam cannot pass between 10 µm
+// is what gives the guarantee when a 16-unit seam cannot pass between 10-unit
 // cells. The halo of a chunk covers the union of its bins and the bins of the
 // cells snapped into it, so a core molecule of a snapped cell never loses a
 // neighbour.
@@ -228,7 +235,7 @@ std::int64_t report_sample_row_budget(double memory_limit_bytes, std::int64_t ce
 /// The slopes traced on the 25.1 M crop at two chunk sizes (6.8 and 9.6 M
 /// rows) are 84.9 (MRF) and 77.9 (noise) B/row; the rows carry a 3 % margin
 /// for the kidney's 135 M-row chunks, which are not traced. See
-/// notes/limited-memory/chunks/impl-io-2-residency.md.
+/// residency study of the limited-memory work.
 struct ChunkEmStreamModel {
     const char* stage;
     double bytes_per_row;
@@ -382,7 +389,7 @@ inline constexpr double kChunkHaloFactor = 6.0;
 /// reported as too many molecules.
 inline constexpr double kChunkPriorCellMassFraction = 0.05;
 
-/// 16 µm mass and signal grids and the component of every bin. Row-major, x
+/// 16-unit mass and signal grids and the component of every bin. Row-major, x
 /// fastest; bin (i, j) is floor(x / bin_um) = origin_x + i.
 struct ChunkGrid {
     double bin_um = 16.0;
@@ -491,13 +498,13 @@ struct ChunkInfo {
     std::int64_t core_bins = 0;
     std::int64_t halo_molecules = 0;   ///< grid mass of the halo bins (upper bound)
     std::int64_t halo_bins = 0;
-    double x_min = 0, x_max = 0, y_min = 0, y_max = 0;  ///< territory bbox, µm
+    double x_min = 0, x_max = 0, y_min = 0, y_max = 0;  ///< territory bbox, coordinate units
     std::int64_t predicted_peak_bytes = 0;  ///< filled by predict_chunk_peaks
     std::int64_t predicted_cells_init = 0;  ///< the chunk's share of the piece's cells
     const char* predicted_binding_stage = nullptr;  ///< the stage of the peak
 };
 
-/// The chunk label grid: one label per 16 µm bin (0 outside the chunked
+/// The chunk label grid: one label per 16-unit bin (0 outside the chunked
 /// components). Like ComponentMap, a coordinate outside the grid maps to the
 /// nearest edge bin.
 class ChunkMap {
@@ -574,7 +581,7 @@ ChunkPlan plan_chunks(const ChunkGrid& grid, const ChunkParams& params, double s
                       const ChunkPriorInput* prior_cells = nullptr);
 
 /// The exact halo test of the store: the chunks whose core sources -- the
-/// occupied 16 µm bins of their territory in `plan.map` and the boxes of the
+/// occupied 16-unit bins of their territory in `plan.map` and the boxes of the
 /// prior cells snapped into them -- are within `halo_um` of a point (a
 /// bin-level candidate search over the `halo_bins` neighbourhood of the
 /// point's bin, then the point's own distance to each source). The offset list
@@ -605,7 +612,7 @@ bool chunk_halo_contains(const ChunkPlan& plan, int chunk, double x, double y);
 /// keeps the larger of the two).
 void predict_chunk_peaks(ChunkPlan& plan, int n_genes, int n_dims, double cells_per_row);
 
-/// Build the 16 µm plan grid from the detection: mass from the 16 µm density
+/// Build the 16-unit plan grid from the detection: mass from the 16-unit density
 /// grid of the same pass, signal from the masked fine grid, component from the
 /// detection map.
 ChunkGrid chunk_grid_from_detection(const DensityGrid& density16, const FineGrid& fine,
@@ -731,10 +738,7 @@ enum ChunkStoreFlags : int {
     kChunkHasTranscriptId = 1 << 2,
     kChunkHasConfidence = 1 << 3,
     kChunkHasCluster = 1 << 4,
-    // 1 << 5 was the removed per-molecule nuclei probability column. The bit
-    // stays reserved: no writer sets it and no reader tests it, so the stored
-    // record layout of an older store (which kept the column as the last
-    // field) still parses and the store format needs no version bump.
+    // 1 << 5 is unused.
 };
 
 /// One chunk as the store records it (the plan plus the measured rows).

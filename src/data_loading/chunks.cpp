@@ -46,7 +46,7 @@ std::int64_t base_bin_index(double v, double bin) {
 }
 
 /// The bin boundary at the cumulative mass closest to `target`, at least
-/// `margin` bins from either end of the extent (S2 of the geometry report).
+/// `margin` bins from either end of the extent.
 /// Returns -1 when the extent is too short.
 std::int64_t boundary_at(const std::vector<double>& axis_mass, double target, int margin) {
     const std::int64_t n = static_cast<std::int64_t>(axis_mass.size());
@@ -296,7 +296,7 @@ struct CutOptions {
     int margin = 0;
 };
 
-/// (axis, leaves per strip) of the shape plan of REPORT.md §7.2.
+/// The shape plan of a region: its axis and the leaves of every strip.
 struct StripPlan {
     char axis = 'x';
     std::vector<std::int64_t> leaves;
@@ -323,9 +323,8 @@ StripPlan make_strip_plan(std::int64_t leaves, std::int64_t width, std::int64_t 
     return plan;
 }
 
-/// 3x3 mean with edge replication of the region-local signal (§7.4): the same
-/// separable convention as the prototype's uniform_filter (axis 0 first, each
-/// tap added in order, then divided by 3).
+/// 3x3 mean with edge replication of the region-local signal, separable (axis
+/// 0 first, each tap added in order, then divided by 3).
 std::vector<double> smooth3x3(const std::vector<double>& src, std::int64_t w,
                               std::int64_t h) {
     std::vector<double> tmp(src.size());
@@ -353,7 +352,8 @@ std::vector<double> smooth3x3(const std::vector<double>& src, std::int64_t w,
 /// the cut axis. `mass` and the 3x3-smoothed `signal` are row-major (H, W);
 /// `pre` holds the row prefix sums of the mass (H, W + 1) and `hp` the prefix
 /// sums of the horizontal edge weights ((H - 1), W), i.e. the cost of stepping
-/// between two columns (§7.4).
+/// between two columns. The weight of a bin edge is the smaller smoothed
+/// signal of its two bins, so a cut through sparse tissue is cheap.
 struct CutFrame {
     std::int64_t H = 0;
     std::int64_t W = 0;
@@ -484,10 +484,9 @@ CountWindow count_window(std::int64_t mass, std::int64_t k_total, std::int64_t c
                          std::int64_t k_i, double prev_mass, std::int64_t budget,
                          std::int64_t target) {
     CountWindow w;
-    // Every chunk may take up to the cap, but it keeps at
-    // least 0.4 of its target (the prototype's starvation guard, which is what
-    // let M2 follow the sparse tissue) and the remainder keeps the same room
-    // for its chunks.
+    // Every chunk may take up to the cap, but it keeps at least 0.4 of its
+    // target (the guard against starved chunks that still lets a seam follow
+    // the sparse tissue) and the remainder keeps the same room for its chunks.
     //
     // The caps are the hard constraint; the floors are a quality guard. A
     // region whose mass is already below the sum of its floors would have an
@@ -570,10 +569,6 @@ std::vector<double> column_mass(const CutFrame& f) {
     return m;
 }
 
-/// One jog of a boundary: `c[j] += dir` for a prefix or a suffix run of rows,
-/// chosen to put the left mass as close to `target` as possible while staying
-/// inside the cap window [lo, hi]. With 16 µm bins one row of bins is a fine
-/// enough adjustment.
 /// A staircase that follows a corridor can sit a whole column off the
 /// quantile: translate the whole boundary (it keeps the shape and the cost) to
 /// the position closest to the target, then `jog_boundary` supplies the last
@@ -621,6 +616,10 @@ void translate_boundary(const CutFrame& f, const std::vector<std::int64_t>& prev
     }
 }
 
+/// One jog of a boundary after its translation: `c[j] += dir` for a prefix or
+/// a suffix run of rows, chosen to put the left mass as close to `target` as
+/// possible while staying inside the cap window [lo, hi]. With 16-unit bins one
+/// row of bins is a fine enough adjustment.
 void jog_boundary(const CutFrame& f, const std::vector<std::int64_t>& prev_left,
                   double target, const CountWindow& window, CutPath* path) {
     const std::int64_t H = f.H, W = f.W;
@@ -685,13 +684,13 @@ void jog_boundary(const CutFrame& f, const std::vector<std::int64_t>& prev_left,
     path->edges = after.edges;
 }
 
-/// The minimum-weight monotone staircase of §7.4 (the prototype's `_dp_seam`).
+/// The minimum-weight monotone staircase through a band of columns.
 /// `vcost[j][k]` is the vertical edge crossed in row j at band position k,
 /// `hpref[j - 1][k]` the horizontal-edge prefix at the band column and
 /// `penalty[j][k]` the per-row balance penalty. A step from band position k' to
 /// k crosses every horizontal edge between the two columns, so diagonals are
 /// charged what they cross; ties go to the shorter step (then to the negative
-/// step), exactly as the prototype's eps tie-break.
+/// step) through an eps per bin of the step.
 void dp_seam(const std::vector<double>& vcost, const std::vector<double>& hpref,
              const std::vector<double>& penalty, std::int64_t H, std::int64_t B,
              double lam, int step, std::vector<int>* band_index) {
@@ -831,10 +830,8 @@ std::vector<CutPath> seam_candidates(const CutFrame& f, std::int64_t budget, dou
         return cache.back().second.left;
     };
     // L(lambda) is a step function that can start on either side of the
-    // target, and the prototype's one-sided expansion then never reaches the
-    // crossing (its first cut of the ovarian at T = 16 M sits 1 M above the
-    // quantile for that reason). Sweep lambda in both directions, then bisect
-    // the bracketing interval.
+    // target, so a one-sided expansion may never reach the crossing. Sweep
+    // lambda in both directions, then bisect the bracketing interval.
     std::vector<std::pair<double, double>> samples;  // lambda, left
     samples.emplace_back(0.0, solve(0.0));
     for (int k = -14; k <= 14; ++k) {
@@ -871,7 +868,6 @@ std::vector<CutPath> seam_candidates(const CutFrame& f, std::int64_t budget, dou
 
 /// The per-cut search: the cheapest seam inside the cap window, the straight
 /// fallbacks, the guard against blocking the next cut and the aspect guard.
-/// Mirrors `_cut_one`/`_monotone_cut` of the prototype.
 CutPath search_cut(const CutFrame& f, const CutOptions& opts, std::int64_t k_total,
                    std::int64_t k_i, std::int64_t cum, double target,
                    const std::vector<std::int64_t>& prev_left, double prev_mass,
@@ -905,7 +901,7 @@ CutPath search_cut(const CutFrame& f, const CutOptions& opts, std::int64_t k_tot
     // The cheapest seam inside the cap window wins, the straight cut at the
     // target column among them. The window already keeps every chunk above 0.4
     // of its target and within the cap, so the seam may move mass to follow the
-    // sparse tissue (the geometry study's M2 gain); the fair share is only a
+    // sparse tissue; the fair share is only a
     // tie-break, not a band that pins the seam to the quantile.
     std::vector<CutPath> candidates =
         seam_candidates(f, budget, target, c0, m, prev_left, prev_min, prev_max);
@@ -942,7 +938,7 @@ CutPath search_cut(const CutFrame& f, const CutOptions& opts, std::int64_t k_tot
 
     // A seam whose rightmost bin reaches the next cut's quantile column would
     // push that cut right (every row of the next straight cut must stay right
-    // of this boundary), and with 16 µm bins that can overshoot a narrow
+    // of this boundary), and with 16-unit bins that can overshoot a narrow
     // cap window. Such a seam is replaced by the straight cut, which
     // stays at the floor column and always leaves the next one free.
     if (next_target > 0 && !chosen.straight) {
@@ -954,7 +950,7 @@ CutPath search_cut(const CutFrame& f, const CutOptions& opts, std::int64_t k_tot
         }
     }
 
-    // The aspect guard of §7.2: a leaf-sized side keeps a compact shape.
+    // The aspect guard: a leaf-sized side keeps a compact shape.
     bool guard = k_i == 1 && occupied_aspect(f, prev_left, chosen.c) > kSeamMaxAspect;
     if (!guard && k_total - cum == 1) {
         const std::vector<std::int64_t> full(static_cast<std::size_t>(H), W);
@@ -2190,8 +2186,8 @@ namespace {
 
 // The EM files' bytes per (core + halo) row the dry run estimates the residency
 // with, before the fits write the files. The streamed sizes are the files
-// measured on the 25.1 M crop (`chunk-<id>.mrfg` v5 26.1 B/row, `.mrf` v2 4.06,
-// `.nzg` v4 30.4); the resident sizes are what the process holds: the compact
+// measured on the 25.1 M crop (`chunk-<id>.mrfg` 26.1 B/row, `.mrf` 4.06,
+// `.nzg` 30.4); the resident sizes are what the process holds: the compact
 // graph image (the record blocks, the entry words and the weight slots, 37.0
 // B/row for the MRF's graph and 39.0 for the noise graph), the core flags (1),
 // the MRF input in the E-step's form (12: a gene id and a confidence), and the
@@ -2679,7 +2675,7 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     // the kept-gene prior rule then counts only the stored rows, and the scale
     // estimate and the prior-cell geometry are those of the stored rows.
     // Without a drop the first pass already saw exactly the stored rows, so the
-    // tables (and the twenty-minute input pass) are complete.
+    // tables are complete.
     bool genes_dropped = false;
     for (int c = 0; c <= max_component; ++c) {
         const ComponentAcc& a = acc[static_cast<std::size_t>(c)];
