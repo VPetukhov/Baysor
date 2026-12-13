@@ -467,7 +467,7 @@ HalfList encode_half_list(std::int64_t n_rows, const std::int32_t* src,
 /// writes its own header before the sections and rewrites it with the returned
 /// offsets afterwards.
 void write_graph_image(std::ofstream& out, std::int64_t base,
-                       const std::vector<std::uint8_t>& core, const GraphImageArrays& image,
+                       const std::vector<std::uint8_t>& core, const GraphArrays& image,
                        const HalfList& half, EncodedGraphHeader* h) {
     const std::int64_t rows = half.n_rows;
     if (image.records.empty() != (rows <= 0))
@@ -519,7 +519,7 @@ void write_graph_image(std::ofstream& out, std::int64_t base,
 /// are copied and the slots are one table lookup each, so the result is what
 /// the writer had whatever the thread count.
 void read_graph_image(std::ifstream& in, const std::string& path, const EncodedGraphHeader& h,
-                      std::vector<std::uint8_t>* core, GraphImageArrays* arrays) {
+                      std::vector<std::uint8_t>* core, GraphArrays* arrays) {
     using Graph = MoleculeGraph<NarrowMoleculeIndex>;
     auto fail = [&](const char* what) { throw std::runtime_error(std::string("chunk fits: ") + what +
                                                                  " in '" + path + "'"); };
@@ -827,7 +827,7 @@ void expand_write_rows(const HalfList& half, const std::vector<std::uint32_t>& s
 /// this: a reader rebuilds the records from the stored counts and copies the
 /// words (see `read_graph_image()`).
 void expand_half_list(const HalfList& half,
-                      GraphImageArrays* arrays, GraphImageBuffers* buffers) {
+                      GraphArrays* arrays, GraphImageBuffers* buffers) {
     using Graph = MoleculeGraph<NarrowMoleculeIndex>;
     const std::int64_t n = half.n_rows;
     const std::size_t rows = static_cast<std::size_t>(std::max<std::int64_t>(0, n));
@@ -835,7 +835,7 @@ void expand_half_list(const HalfList& half,
         throw std::runtime_error(std::string("chunk fits: the encoded graph has ") + what);
     };
     if (n == 0) {
-        *arrays = GraphImageArrays();
+        *arrays = GraphArrays();
         return;
     }
     // The slot base of every row: one slot per non-unit edge, slot 0 = 1.0.
@@ -952,7 +952,7 @@ void expand_half_list(const HalfList& half,
     });
 }
 
-std::int64_t graph_image_bytes(const GraphImageArrays& arrays) {
+std::int64_t graph_image_bytes(const GraphArrays& arrays) {
     return static_cast<std::int64_t>(arrays.records.size()) +
            static_cast<std::int64_t>(arrays.words.size() * sizeof(std::uint16_t)) +
            static_cast<std::int64_t>(arrays.weights.size() * sizeof(double));
@@ -1905,7 +1905,7 @@ bool ensure_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
         return filtered_edge_weight(lengths[static_cast<std::size_t>(e)], min_edge_length);
     };
     HalfList half = encode_half_list(n_rows, src.data(), dst.data(), weight_of, h.n_edges);
-    GraphImageArrays arrays;
+    GraphArrays arrays;
     GraphImageBuffers scratch;
     expand_half_list(half, &arrays, &scratch);
     header.image_bytes = graph_image_bytes(arrays);
@@ -2079,14 +2079,14 @@ public:
         all_core_ = header_.n_core == n_;
         NoiseLoadBuffers& writable = resident_ != nullptr ? cache_->buffers : *buffers_;
         graph_ = writable.has_compact_graph()
-            ? MoleculeGraph<IdxT>::deserialize(std::move(writable.graph))
+            ? MoleculeGraph<IdxT>::from_arrays(std::move(writable.graph))
             : MoleculeGraph<IdxT>();
     }
 
     void release() override {
         if (graph_.is_compact()) {
-            if (buffers_ != nullptr) buffers_->graph = graph_.take_image_arrays();
-            else if (cache_ != nullptr) cache_->buffers.graph = graph_.take_image_arrays();
+            if (buffers_ != nullptr) buffers_->graph = graph_.take_arrays();
+            else if (cache_ != nullptr) cache_->buffers.graph = graph_.take_arrays();
         }
         graph_ = MoleculeGraph<IdxT>();
         cache_ = nullptr;
@@ -2713,7 +2713,7 @@ struct MrfChunkGraph {
     /// The image's arrays, which the graph adopts and the next read of a
     /// streamed chunk takes back (the per-row counts are the read's own
     /// buffers: they are not held while the E-step runs).
-    GraphImageArrays image;
+    GraphArrays image;
 };
 
 /// The unfiltered phase-1 graph of one chunk: the second (clustering)
@@ -3006,7 +3006,7 @@ bool ensure_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
         file.read(file.header().core_offset, 0, n_rows, &core);
     }
     HalfList half = encode_half_list(n_rows, edges.src.data(), edges.dst.data(), weight_of, kept);
-    GraphImageArrays arrays;
+    GraphArrays arrays;
     GraphImageBuffers scratch;
     expand_half_list(half, &arrays, &scratch);
 
@@ -3075,9 +3075,9 @@ void read_mrf_fit_graph_into(const std::string& dir, const ChunkPhase1Info& info
     if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
     out->n_rows = header.n_rows;
     out->n_edges = header.n_edges;
-    out->image = out->graph.take_image_arrays();
+    out->image = out->graph.take_arrays();
     read_graph_image(in, path, header.graph, &out->core, &out->image);
-    if (out->image.n > 0) out->graph = MoleculeGraph<IdxT>::deserialize(std::move(out->image));
+    if (out->image.n > 0) out->graph = MoleculeGraph<IdxT>::from_arrays(std::move(out->image));
 }
 
 /// The fit graph of one chunk (a convenience for the single-chunk callers).
@@ -4475,7 +4475,7 @@ bool graph_image_round_trip_for_tests(std::int64_t n_rows,
         return weights[static_cast<std::size_t>(e)];
     };
     HalfList half;
-    GraphImageArrays written;
+    GraphArrays written;
     GraphImageBuffers scratch;
     try {
         half = encode_half_list(n_rows, src.data(), dst.data(), weight_of, n_edges);
@@ -4500,7 +4500,7 @@ bool graph_image_round_trip_for_tests(std::int64_t n_rows,
         out.close();
         if (!out) return fail("cannot write the scratch file");
     }
-    GraphImageArrays read;
+    GraphArrays read;
     std::vector<std::uint8_t> core;
     {
         std::ifstream in(tmp, std::ios::binary);

@@ -50,7 +50,7 @@ namespace baysor {
 /// iterations of a streamed fit (a resident block ignores it). The vectors
 /// only grow: the fit sizes them to the largest block once, and every read
 /// writes the current block's first n entries. `graph` holds the compact
-/// graph image's arrays (see GraphImageArrays), which the block's graph adopts
+/// graph image's arrays (see GraphArrays), which the block's graph adopts
 /// and release() hands back. The per-row counts are the read's own buffers,
 /// so they are not held while the sweep runs.
 struct NoiseLoadBuffers {
@@ -58,7 +58,7 @@ struct NoiseLoadBuffers {
     std::vector<std::uint8_t> core;
     /// prior_confidence^2 where the molecule has a prior segment, 0 elsewhere.
     std::vector<double> min_confidence;
-    GraphImageArrays graph;
+    GraphArrays graph;
     /// The distance dictionary's indices, decoded through its table.
     std::vector<std::uint8_t> distance_indices;
 
