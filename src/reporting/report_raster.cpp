@@ -42,20 +42,26 @@ RasterWindow centered_window(double cx, double cy, double side_um, int side_px) 
 // ---------------------------------------------------------------------------
 
 SpatialIndex::SpatialIndex(const std::vector<double>& x, const std::vector<double>& y, double cell_um)
-    : x_(&x), y_(&y), cell_(cell_um > 0 ? cell_um : 1.0) {
+    : x_(&x), y_(&y) {
     const BBox b = points_bbox(x, y);
     x0_ = b.xmin;
     y0_ = b.ymin;
-    nx_ = std::max(1, static_cast<int>(b.width() / cell_) + 1);
-    ny_ = std::max(1, static_cast<int>(b.height() / cell_) + 1);
+    // The cell is widened until the grid fits kMaxGridBins, exactly as
+    // make_grid() does: coordinates in wrong units (nanometres read as
+    // micrometres) would ask for billions of cells and overflow both the
+    // offsets and the flat cell index below.
+    const Grid g = make_grid(b, cell_um > 0 ? cell_um : 1.0);
+    cell_ = g.bin;
+    nx_ = g.nx;
+    ny_ = g.ny;
     const std::int64_t n = static_cast<std::int64_t>(x.size());
-    auto cell_of = [&](std::int64_t i) {
+    auto cell_of = [&](std::int64_t i) -> std::size_t {
         const int cx = std::clamp(static_cast<int>((x[static_cast<std::size_t>(i)] - x0_) / cell_), 0, nx_ - 1);
         const int cy = std::clamp(static_cast<int>((y[static_cast<std::size_t>(i)] - y0_) / cell_), 0, ny_ - 1);
-        return cy * nx_ + cx;
+        return static_cast<std::size_t>(cy) * static_cast<std::size_t>(nx_) + static_cast<std::size_t>(cx);
     };
     start_.assign(static_cast<std::size_t>(nx_) * static_cast<std::size_t>(ny_) + 1, 0);
-    for (std::int64_t i = 0; i < n; ++i) start_[static_cast<std::size_t>(cell_of(i)) + 1]++;
+    for (std::int64_t i = 0; i < n; ++i) start_[cell_of(i) + 1]++;
     std::partial_sum(start_.begin(), start_.end(), start_.begin());
     ids_.resize(static_cast<std::size_t>(n));
     std::vector<Offset> pos(start_.begin(), start_.end() - 1);

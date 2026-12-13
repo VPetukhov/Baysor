@@ -146,16 +146,16 @@ QcPlan plan_segmentation_report(const Context& c) {
 ReportSections segmentation_report_sections(Context& c, const QcPlan& plan) {
     ReportSections out;
     const MoleculeData& d = c.d;
-    const int n = d.n_molecules();
+    const std::int64_t n = d.n_molecules();
     const auto& a = *c.in.assignment;
     const CellTable& ct = c.cells;
     const double min_n = std::max(1, c.in.min_molecules_per_cell);
     const double expected_area = c.in.scale > 0 ? kPi * c.in.scale * c.in.scale : NAN;
 
     // ---- summary numbers ------------------------------------------------
-    int n_noise = 0;
+    std::int64_t n_noise = 0;
     for (int v : a) n_noise += v == 0;
-    const double noise_frac = static_cast<double>(n_noise) / std::max(1, n);
+    const double noise_frac = static_cast<double>(n_noise) / std::max<std::int64_t>(1, n);
     std::vector<double> nmol, areas, elong, dens, pur, cac;
 
     for (int i = 0; i < ct.size(); ++i) {
@@ -168,18 +168,20 @@ ReportSections segmentation_report_sections(Context& c, const QcPlan& plan) {
         if (ct.has_assign_conf) cac.push_back(ct.assign_conf[i]);
     }
     std::vector<double> mol_ac;
-    if (c.in.assignment_confidence && static_cast<int>(c.in.assignment_confidence->size()) == n) {
+    if (c.in.assignment_confidence && static_cast<std::int64_t>(c.in.assignment_confidence->size()) == n) {
         // The same segmentation may be reached through different summation
         // orders (a monolith and a one-chunk piece): keep the last-bit noise
         // out of the histogram bins and of the read-out quantiles.
         auto stable = [](double v) { return std::round(v * 1e6) / 1e6; };
-        for (int i = 0; i < n; ++i) if (a[i] > 0) mol_ac.push_back(stable((*c.in.assignment_confidence)[i]));
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            if (a[i] > 0) mol_ac.push_back(stable((*c.in.assignment_confidence)[i]));
+        }
     }
     const double med_n = finite_quantile(nmol, 0.5), med_area = finite_quantile(areas, 0.5);
     const double med_pur = finite_quantile(pur, 0.5), med_ac = finite_quantile(mol_ac, 0.5);
     double frac_low_ac = NAN;
     if (!mol_ac.empty()) {
-        int k = 0;
+        std::int64_t k = 0;
         for (double v : mol_ac) k += v < 0.5;
         frac_low_ac = static_cast<double>(k) / mol_ac.size();
     }
@@ -202,16 +204,18 @@ ReportSections segmentation_report_sections(Context& c, const QcPlan& plan) {
     int n_iters = 0;
     if (c.in.n_components_trace && !c.in.n_components_trace->empty()) {
         const auto& tr = *c.in.n_components_trace;
-        n_iters = static_cast<int>(tr.size());
+        // The trace holds the state before the first iteration and one entry
+        // per iteration: iterations + 1 entries.
+        n_iters = static_cast<int>(tr.size()) - 1;
         std::vector<int> thr;
         for (const auto& [t, _] : tr.back()) thr.push_back(t);
         std::sort(thr.begin(), thr.end());
         for (size_t ti = 0; ti < thr.size(); ++ti) {
             ChartLine L{"≥ " + std::to_string(thr[ti]) + " molecules", to_hex(categorical_color(static_cast<int>(ti))), {}, {}};
-            for (int it = 0; it < n_iters; ++it) {
+            for (int it = 0; it < static_cast<int>(tr.size()); ++it) {
                 auto f = tr[it].find(thr[ti]);
                 if (f == tr[it].end()) continue;
-                L.x.push_back(it + 1);
+                L.x.push_back(it);  // 0 is the state before the first iteration
                 L.y.push_back(f->second);
             }
             conv_lines.push_back(std::move(L));
@@ -324,10 +328,19 @@ ReportSections segmentation_report_sections(Context& c, const QcPlan& plan) {
         rows.push_back({"QC flags", v + " (<code>qc_flags</code> column of the cell statistics)"});
     }
     if (ps.present) {
+        // The merge rule is the one of the merged_prior QC flag, printed in
+        // the row above: two prior labels with at least 20% of all the cell's
+        // molecules each.
+        int n_merged_prior = 0;
+        if (c.in.qc_flags) {
+            const auto it = c.in.qc_flags->per_flag.find(QC_FLAG_MERGED_PRIOR);
+            if (it != c.in.qc_flags->per_flag.end()) n_merged_prior = it->second;
+        }
         rows.push_back({"Prior", fmt("%.1f", 100 * ps.agreement) + "% of prior-labelled molecules agree; " +
                                      std::to_string(ps.n_split) + " of " + std::to_string(ps.n_prior) +
                                      " prior cells split (≥ 2 Baysor cells with ≥ 20% each); " +
-                                     std::to_string(ps.n_merged_cells) + " Baysor cells merge ≥ 2 prior cells"});
+                                     std::to_string(n_merged_prior) + " Baysor cells flagged <code>" +
+                                     QC_FLAG_MERGED_PRIOR + "</code> (≥ 2 prior cells with ≥ 20% of the cell each)"});
     }
     if (c.in.scale > 0) rows.push_back({"Scale", fmt("%.3g", c.in.scale) + " µm (scale_std " + esc(c.in.scale_std) + ")"});
     if (n_iters > 0) {

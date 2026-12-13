@@ -160,10 +160,14 @@ static std::string lab_to_hex(double L, double a, double b) {
 }
 
 std::vector<std::string> embedding_to_hex(const Eigen::MatrixXd& lab_embedding) {
-    int n = static_cast<int>(lab_embedding.cols());
+    // All molecules of a run can be here (the monolith's fast colours): the
+    // count is 64-bit, like every other molecule count of the pipeline.
+    const std::size_t n = static_cast<std::size_t>(lab_embedding.cols());
     std::vector<std::string> colors(n);
-    for (int i = 0; i < n; ++i) {
-        colors[i] = lab_to_hex(lab_embedding(0, i), lab_embedding(1, i), lab_embedding(2, i));
+    for (std::size_t i = 0; i < n; ++i) {
+        colors[i] = lab_to_hex(lab_embedding(0, static_cast<Eigen::Index>(i)),
+                               lab_embedding(1, static_cast<Eigen::Index>(i)),
+                               lab_embedding(2, static_cast<Eigen::Index>(i)));
     }
     return colors;
 }

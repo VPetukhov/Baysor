@@ -2,6 +2,7 @@
 
 #include "baysor/processing/models/molecule_index.h"
 
+#include <cstdint>
 #include <vector>
 #include <unordered_map>
 #include <string>
@@ -33,6 +34,19 @@ enum class PolygonStyle {
 
 /// Parses "smooth", "compact", "strict" or "legacy"; throws std::invalid_argument.
 PolygonStyle parse_polygon_style(const std::string& name);
+
+namespace detail {
+
+/// Refuses a partition polygon run whose molecule or triangle ids, or whose
+/// vertex-adjacency offsets, would not fit the 32-bit `int` the mesh uses. A
+/// Delaunay triangulation of n molecules has about 2n triangles and the
+/// adjacency holds three offsets per triangle (six after the subdivision of a
+/// long triangle), so the limit is about 179 M molecules per call. Throws
+/// std::length_error with the numbers and the way out. `n_faces` is 0 before
+/// the triangulation exists.
+void check_partition_polygon_size(std::int64_t n_molecules, std::int64_t n_faces);
+
+}  // namespace detail
 
 /// Estimate boundary polygons for all cells from molecule positions and
 /// assignments. IdxT is the run's molecule-ID type (the per-cell molecule-ID

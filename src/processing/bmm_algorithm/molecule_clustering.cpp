@@ -46,12 +46,12 @@ Eigen::MatrixXd hash_initial_profiles(const std::vector<int>& genes, int n_clust
     int n_genes = 0;
     for (int g : genes) if (g > n_genes) n_genes = g;
     std::vector<double> gene_freq(n_genes, 0.0);
-    int n_valid = 0;
+    std::int64_t n_valid = 0;
     for (int g1b : genes) {
         int g0 = g1b - 1;
         if (g0 >= 0 && g0 < n_genes) { gene_freq[g0] += 1.0; ++n_valid; }
     }
-    if (n_valid > 0) for (double& f : gene_freq) f /= n_valid;
+    if (n_valid > 0) for (double& f : gene_freq) f /= static_cast<double>(n_valid);
 
     Eigen::MatrixXd exprs(n_clusters, n_genes);
     // Julia's init_cell_type_exprs (init_mod=10000 path).

@@ -30,7 +30,7 @@ int column_index(const std::vector<std::string>* names, const std::string& targe
 } // namespace
 
 Context::Context(const ReportInputs& inputs) : in(inputs), d(*inputs.data), st(inputs.settings) {
-    const int n = d.n_molecules();
+    const std::int64_t n = d.n_molecules();
     molecule_weight = inputs.molecule_weight > 0 ? inputs.molecule_weight : 1.0;
     total_molecules = inputs.total_molecules > 0 ? inputs.total_molecules : n;
     run = inputs.assignment != nullptr;
@@ -41,27 +41,27 @@ Context::Context(const ReportInputs& inputs) : in(inputs), d(*inputs.data), st(i
     if (box.height() <= 0) box.ymax = box.ymin + 1.0;
     const double area = box.width() * box.height();
 
-    index = SpatialIndex(d.x, d.y, std::clamp(std::sqrt(area / 40000.0), 5.0, 200.0));
+    index = SpatialIndex(d.x, d.y, std::max(5.0, std::sqrt(area / 40000.0)));
 
-    has_ncv = inputs.ncv_color && static_cast<int>(inputs.ncv_color->size()) == n && n > 0;
+    has_ncv = inputs.ncv_color && static_cast<std::int64_t>(inputs.ncv_color->size()) == n && n > 0;
     if (has_ncv) {
-        ncv_rgb.resize(n);
-        for (int i = 0; i < n; ++i) {
+        ncv_rgb.resize(static_cast<std::size_t>(n));
+        for (std::size_t i = 0; i < ncv_rgb.size(); ++i) {
             Rgb c{150, 150, 150};
             parse_hex_color((*inputs.ncv_color)[i], c);
             ncv_rgb[i] = pack_rgb(c);
         }
     }
-    has_assignment = inputs.assignment && static_cast<int>(inputs.assignment->size()) == n;
-    has_clusters = inputs.molecule_clusters && static_cast<int>(inputs.molecule_clusters->size()) == n && n > 0;
+    has_assignment = inputs.assignment && static_cast<std::int64_t>(inputs.assignment->size()) == n;
+    has_clusters = inputs.molecule_clusters && static_cast<std::int64_t>(inputs.molecule_clusters->size()) == n && n > 0;
     if (has_clusters) {
         for (int k : *inputs.molecule_clusters) n_clusters = std::max(n_clusters, k);
         has_clusters = n_clusters > 0;
     }
     if (has_clusters) {
-        cluster_rgb.resize(n);
+        cluster_rgb.resize(static_cast<std::size_t>(n));
         const uint32_t grey = pack_rgb(Rgb{160, 160, 160});
-        for (int i = 0; i < n; ++i) {
+        for (std::size_t i = 0; i < cluster_rgb.size(); ++i) {
             const int k = (*inputs.molecule_clusters)[i];
             const bool noise = has_assignment && (*inputs.assignment)[i] == 0;
             cluster_rgb[i] = (noise || k <= 0) ? grey : pack_rgb(categorical_color(k - 1));
@@ -108,8 +108,8 @@ Context::Context(const ReportInputs& inputs) : in(inputs), d(*inputs.data), st(i
     // Tissue density from 20 um bins.
     const Grid g = make_grid(box, 20.0);
     std::vector<double> counts(g.size(), 0.0);
-    for (int i = 0; i < n; ++i) {
-        const int k = g.cell(d.x[i], d.y[i]);
+    for (std::size_t i = 0; i < static_cast<std::size_t>(n); ++i) {
+        const std::int64_t k = g.cell(d.x[i], d.y[i]);
         if (k >= 0) counts[k] += molecule_weight;
     }
     std::vector<double> nonzero;
@@ -157,7 +157,7 @@ int Context::add_stain_window(const RasterWindow& w) {
 
 std::vector<Inset> plan_dataset_insets(const Context& c, int n_insets) {
     std::vector<Inset> out;
-    const int n = c.d.n_molecules();
+    const std::int64_t n = c.d.n_molecules();
     if (n == 0 || n_insets <= 0) return out;
     const double side = c.inset_side;
     const double f = side / 4.0;
@@ -183,7 +183,7 @@ std::vector<Inset> plan_dataset_insets(const Context& c, int n_insets) {
         for (int r = 0; r < top; ++r) rank[order[r]] = r;
         K = top + 1;
     }
-    auto class_of = [&](int i) {
+    auto class_of = [&](std::size_t i) {
         if (c.has_ncv) {
             const uint32_t v = c.ncv_rgb[i];
             return static_cast<int>((((v >> 16) & 255) >> 6) * 16 + (((v >> 8) & 255) >> 6) * 4 + ((v & 255) >> 6));
@@ -194,7 +194,7 @@ std::vector<Inset> plan_dataset_insets(const Context& c, int n_insets) {
     };
 
     std::vector<float> hist(static_cast<size_t>(g.size()) * K, 0.0f);
-    for (int i = 0; i < n; ++i) {
+    for (std::size_t i = 0; i < static_cast<std::size_t>(n); ++i) {
         const std::int64_t b = g.cell(c.d.x[i], c.d.y[i]);
         if (b >= 0) hist[static_cast<size_t>(b) * K + class_of(i)] += 1.0f;
     }
@@ -482,7 +482,6 @@ void load_stains(Context& c) {
 
 MapRaster build_map_raster(const Context& c) {
     MapRaster m;
-    const int n = c.d.n_molecules();
     const double min_n = std::max(1, c.in.min_molecules_per_cell);
 
     // Molecule-level bandwidth: one cell radius; nothing smaller can be
@@ -536,7 +535,6 @@ MapRaster build_map_raster(const Context& c) {
         for (float& v : m.mol_density) v = static_cast<float>(v * c.molecule_weight);
         for (float& v : m.mol_n_eff) v = static_cast<float>(v * c.molecule_weight);
     }
-    (void)n;
 
     // Tissue: molecule density of at least 10% of its 90th percentile (over
     // pixels with any density) and enough molecules in the kernel.
@@ -569,41 +567,38 @@ MapRaster build_map_raster(const Context& c) {
 PriorStats prior_stats(const Context& c, std::vector<float>* agree, std::vector<uint8_t>* labelled) {
     PriorStats ps;
     const auto& pr = c.d.prior_segmentation;
-    const int n = c.d.n_molecules();
-    if (static_cast<int>(pr.size()) != n || !c.has_assignment) return ps;
+    const std::int64_t n = c.d.n_molecules();
+    if (static_cast<std::int64_t>(pr.size()) != n || !c.has_assignment) return ps;
     const auto& a = *c.in.assignment;
-    std::unordered_map<long long, int> pair_cnt;
-    std::unordered_map<int, int> prior_total, cell_total;
+    std::unordered_map<long long, std::int64_t> pair_cnt;
+    std::unordered_map<int, std::int64_t> prior_total;
     int max_prior = 0;
-    for (int i = 0; i < n; ++i) {
+    for (std::size_t i = 0; i < pr.size(); ++i) {
         if (pr[i] <= 0) continue;
         max_prior = std::max(max_prior, pr[i]);
         prior_total[pr[i]]++;
-        if (a[i] > 0) {
-            pair_cnt[(static_cast<long long>(pr[i]) << 32) | static_cast<unsigned>(a[i])]++;
-            cell_total[a[i]]++;
-        }
+        if (a[i] > 0) pair_cnt[(static_cast<long long>(pr[i]) << 32) | static_cast<unsigned>(a[i])]++;
     }
     if (prior_total.empty()) return ps;
     ps.present = true;
     // Prior labels are dense 1..max, so a vector is cheaper than a map here.
-    std::vector<std::pair<int, int>> main_cell(static_cast<size_t>(max_prior) + 1, {0, 0});  // prior -> (cell, count)
-    std::unordered_map<int, int> prior_parts, cell_parts;
+    std::vector<std::pair<std::int64_t, std::int64_t>> main_cell(static_cast<size_t>(max_prior) + 1,
+                                                                 {0, 0});  // prior -> (cell, count)
+    std::unordered_map<int, int> prior_parts;
     for (const auto& [key, k] : pair_cnt) {
-        const int p = static_cast<int>(key >> 32), cell = static_cast<int>(key & 0xffffffff);
+        const std::int64_t p = static_cast<std::int64_t>(key >> 32);
+        const std::int64_t cell = static_cast<std::int64_t>(key & 0xffffffff);
         auto& m = main_cell[static_cast<size_t>(p)];
         if (k > m.second || (k == m.second && cell < m.first)) m = {cell, k};
         if (k >= 0.2 * prior_total[p]) prior_parts[p]++;
-        if (k >= 0.2 * cell_total[cell]) cell_parts[cell]++;
     }
     ps.n_prior = static_cast<int>(prior_total.size());
     for (const auto& [p, k] : prior_parts) ps.n_split += k >= 2;
-    for (const auto& [cell, k] : cell_parts) ps.n_merged_cells += k >= 2;
-    if (agree) agree->assign(n, 0.0f);
-    if (labelled) labelled->assign(n, 0);
+    if (agree) agree->assign(static_cast<std::size_t>(n), 0.0f);
+    if (labelled) labelled->assign(static_cast<std::size_t>(n), 0);
     double s = 0;
-    int m = 0;
-    for (int i = 0; i < n; ++i) {
+    std::int64_t m = 0;
+    for (std::size_t i = 0; i < pr.size(); ++i) {
         if (pr[i] <= 0) continue;
         const auto& mc = main_cell[static_cast<size_t>(pr[i])];
         const bool ok = a[i] > 0 && a[i] == mc.first;
@@ -623,22 +618,21 @@ PriorStats prior_stats(const Context& c, std::vector<float>* agree, std::vector<
 void build_molecule_maps(Context& c) {
     const MoleculeData& d = c.d;
     const MapRaster& mr = *c.mr;
-    const int n = d.n_molecules();
-    if (n == 0) return;
+    const std::size_t nm = static_cast<std::size_t>(d.n_molecules());
     {
         std::vector<std::vector<float>> weights;
         if (c.has_assignment) {
             const auto& a = *c.in.assignment;
-            weights.emplace_back(n);
-            for (int i = 0; i < n; ++i) weights.back()[i] = a[i] == 0 ? 1.0f : 0.0f;
+            weights.emplace_back(nm);
+            for (std::size_t i = 0; i < nm; ++i) weights.back()[i] = a[i] == 0 ? 1.0f : 0.0f;
             c.maps.ch_noise = static_cast<int>(weights.size()) - 1;
         }
-        weights.emplace_back(n);
-        for (int i = 0; i < n; ++i) weights.back()[i] = static_cast<float>(d.confidence[i]);
+        weights.emplace_back(nm);
+        for (std::size_t i = 0; i < nm; ++i) weights.back()[i] = static_cast<float>(d.confidence[i]);
         c.maps.ch_confidence = static_cast<int>(weights.size()) - 1;
         if (d.is_3d()) {
-            weights.emplace_back(n);
-            for (int i = 0; i < n; ++i) weights.back()[i] = static_cast<float>(d.z[i]);
+            weights.emplace_back(nm);
+            for (std::size_t i = 0; i < nm; ++i) weights.back()[i] = static_cast<float>(d.z[i]);
             c.maps.ch_z = static_cast<int>(weights.size()) - 1;
         }
         std::vector<const std::vector<float>*> channels;
@@ -652,13 +646,13 @@ void build_molecule_maps(Context& c) {
     if (!c.has_assignment) return;
     const auto& a = *c.in.assignment;
     {
-        std::vector<uint8_t> assigned(n);
-        for (int i = 0; i < n; ++i) assigned[i] = a[i] > 0;
+        std::vector<uint8_t> assigned(nm);
+        for (std::size_t i = 0; i < nm; ++i) assigned[i] = a[i] > 0;
         std::vector<std::vector<float>> weights;
         const std::vector<double>* ac = c.in.assignment_confidence;
-        if (ac && static_cast<int>(ac->size()) == n) {
-            weights.emplace_back(n);
-            for (int i = 0; i < n; ++i) weights.back()[i] = static_cast<float>((*ac)[i]);
+        if (ac && ac->size() == nm) {
+            weights.emplace_back(nm);
+            for (std::size_t i = 0; i < nm; ++i) weights.back()[i] = static_cast<float>((*ac)[i]);
             c.maps.ch_assign_conf = static_cast<int>(weights.size()) - 1;
         }
         std::vector<int> labels;
@@ -666,8 +660,8 @@ void build_molecule_maps(Context& c) {
         const int n_labels = c.has_clusters ? c.n_clusters : 0;
         if (n_labels > 0) {
             const auto& k_of = *c.in.molecule_clusters;
-            labels.resize(n);
-            for (int i = 0; i < n; ++i) labels[i] = k_of[i] - 1;  // < 0: no cluster
+            labels.resize(nm);
+            for (std::size_t i = 0; i < nm; ++i) labels[i] = k_of[i] - 1;  // < 0: no cluster
             label_ptr = &labels;
             c.maps.ch_cluster0 = static_cast<int>(weights.size());
         }
@@ -774,6 +768,11 @@ std::vector<StainImageSpec> stain_specs_from_options(const PlottingOptions& opts
 
 ReportOutputs generate_reports(const ReportInputs& inputs, bool with_segmentation_report) {
     if (!inputs.data) throw std::invalid_argument("generate_reports: molecule data is required");
+    // Zero molecules leave the map channels unset (-1): there is no report to
+    // draw, and indexing them would read the last element.
+    if (inputs.data->n_molecules() == 0) {
+        throw std::invalid_argument("generate_reports: the molecule data has no molecules");
+    }
     using clock = std::chrono::steady_clock;
     const auto t0 = clock::now();
     ReportOutputs out;
@@ -822,7 +821,7 @@ ReportOutputs generate_reports(const ReportInputs& inputs, bool with_segmentatio
         const double inset_area = std::max(1.0, inset_box.width()) *
                                   std::max(1.0, inset_box.height());
         c.inset_index = SpatialIndex(inset_molecules.x, inset_molecules.y,
-                                     std::clamp(std::sqrt(inset_area / 40000.0), 5.0, 200.0));
+                                     std::max(5.0, std::sqrt(inset_area / 40000.0)));
         report::refresh_inset_details(c, insets);
     }
 

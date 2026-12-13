@@ -356,7 +356,7 @@ struct ChunkComponentFit {
     double ncv_basis_seconds = 0.0;
     double ncv_colour_seconds = 0.0;
     int ncv_anchors = 0;
-    int ncv_candidates = 0;
+    std::int64_t ncv_candidates = 0;
     bool ncv_fitted = false;
     /// The MRF fit's I/O: bytes read and written in one pass over the chunks
     /// (the graph, the inputs and the probabilities), and the totals.

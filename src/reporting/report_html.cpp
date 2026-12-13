@@ -787,9 +787,9 @@ std::string layer_controls(const Context& c, const std::string& scope, const std
     if (!c.stains.empty()) {
         s += "<div class=\"grp\"><span>Stain:</span><label><input type=\"radio\" name=\"" + prefix +
              "-bg\" data-g=\"bg\" value=\"none\" checked> none</label>";
-        for (const auto& st : c.stains) {
-            s += "<label><input type=\"radio\" name=\"" + prefix + "-bg\" data-g=\"bg\" value=\"" + esc(st.spec.name) +
-                 "\"> " + esc(st.spec.name) + "</label>";
+        for (size_t i = 0; i < c.stains.size(); ++i) {
+            s += "<label><input type=\"radio\" name=\"" + prefix + "-bg\" data-g=\"bg\" value=\"" + stain_key(i) +
+                 "\"> " + esc(c.stains[i].spec.name) + "</label>";
         }
         if (c.stains.size() > 1) {
             s += "<label title=\"additive colour composite\"><input type=\"radio\" name=\"" + prefix +
@@ -818,7 +818,7 @@ std::string inset_layers(const Context& c, const Inset& inset, const std::vector
                     std::to_string(w.height) + "\">";
     for (size_t i = 0; i < stain_uris.size() && i < c.stains.size(); ++i) {
         if (stain_uris[i].empty()) continue;
-        s += "<img class=\"stain s" + std::to_string(i % 4) + "\" data-g=\"bg\" data-k=\"" + esc(c.stains[i].spec.name) +
+        s += "<img class=\"stain s" + std::to_string(i % 4) + "\" data-g=\"bg\" data-k=\"" + stain_key(i) +
              "\" data-all=\"1\" style=\"display:none\" alt=\"\" loading=\"lazy\" decoding=\"async\" data-src=\"" +
              stain_uris[i] + "\">";
     }

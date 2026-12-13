@@ -20,7 +20,7 @@ namespace baysor::report {
 struct PriorStats {
     bool present = false;
     double agreement = NAN;
-    int n_prior = 0, n_split = 0, n_merged_cells = 0;
+    int n_prior = 0, n_split = 0;
 };
 
 /// The molecule map rasters of the reports, all on the MapRaster window at
@@ -203,6 +203,11 @@ using ::baysor::esc;  ///< svg_charts.h: escape &, <, >, " and ' for HTML / SVG 
 /// summaries (format_number() is too compact for a count that must be checked
 /// against a CSV).
 std::string count_text(long long v);
+
+/// Layer key of the i-th stain ("s0", "s1", ...). The stain's name is only its
+/// label: `--image` accepts any name, so a stain may be called "all" or
+/// "none" (the fixed values of the radio group) and two stains may share one.
+inline std::string stain_key(std::size_t i) { return "s" + std::to_string(i); }
 
 /// Key/value summary table.
 std::string kv_table(const std::vector<std::pair<std::string, std::string>>& rows);

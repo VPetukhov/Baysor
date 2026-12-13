@@ -62,7 +62,7 @@ struct ChunkNcvFitResult {
     NcvColorModel model;
     int spatial_k = 0;
     int n_anchors = 0;
-    int n_candidates = 0;
+    std::int64_t n_candidates = 0;
     double chosen_threshold = 0.95;
     double distance_floor = 0.0;
     double anchors_seconds = 0.0;

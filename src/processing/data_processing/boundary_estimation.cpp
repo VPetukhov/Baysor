@@ -30,6 +30,22 @@
 
 namespace baysor {
 
+namespace detail {
+
+void check_partition_polygon_size(std::int64_t n_molecules, std::int64_t n_faces) {
+    constexpr std::int64_t k_max = std::numeric_limits<int>::max();
+    if (n_molecules > k_max || 6 * n_faces > k_max) {
+        throw std::length_error(
+            "the partition cell polygons (polygon_style smooth, compact or strict) keep vertex and "
+            "triangle ids and their adjacency offsets in 32-bit integers: this call has " +
+            std::to_string(n_molecules) + " molecules and " + std::to_string(n_faces) +
+            " triangles, more than the " + std::to_string(k_max / 6) +
+            " adjacency entries they can hold. Use polygon_style = \"legacy\" or split the slide.");
+    }
+}
+
+}  // namespace detail
+
 namespace {
 
 using BBox = std::array<double, 4>; // xmin, xmax, ymin, ymax
@@ -590,6 +606,28 @@ struct Mesh {
 inline int next3(int i) { return i == 2 ? 0 : i + 1; }
 inline int prev3(int i) { return i == 0 ? 2 : i - 1; }
 
+// Vertex adjacency of the mesh (CSR), built once for the two label passes
+// below. The offsets are 64-bit: their 32-bit sum is what wrapped above about
+// 358 M molecules, and `check_partition_polygon_size` bounds it below that.
+struct VertexAdjacency {
+    std::vector<std::int64_t> off;  // n_vert + 1 offsets
+    std::vector<int> adj;           // the next vertex of every triangle corner
+};
+
+VertexAdjacency vertex_adjacency(const Mesh& m) {
+    VertexAdjacency a;
+    const std::size_t n_vert = m.pts.size();
+    a.off.assign(n_vert + 1, 0);
+    for (const auto& tr : m.tri) for (int i = 0; i < 3; ++i) a.off[static_cast<std::size_t>(tr[i]) + 1]++;
+    for (std::size_t v = 0; v < n_vert; ++v) a.off[v + 1] += a.off[v];
+    a.adj.resize(static_cast<std::size_t>(a.off[n_vert]));
+    std::vector<std::int64_t> fill(a.off.begin(), a.off.end() - 1);
+    for (const auto& tr : m.tri) {
+        for (int i = 0; i < 3; ++i) a.adj[static_cast<std::size_t>(fill[tr[i]]++)] = tr[next3(i)];
+    }
+    return a;
+}
+
 int mirror_edge(const Mesh& m, int t, int i) {
     const int n = m.nbr[t][i];
     const int u = m.tri[t][i];
@@ -773,45 +811,48 @@ BaseTriangulation triangulate(const Eigen::MatrixXd& pos2d, const std::vector<in
 // resets vertices to their own labels, so no other cell disappears with it.
 void smooth_labels(Mesh& m, double gap, int iterations, double self_weight) {
     if (iterations <= 0) return;
-    const int n_vert = static_cast<int>(m.pts.size());
+    const std::int64_t n_vert = static_cast<std::int64_t>(m.pts.size());
     const double gap2 = gap * gap;
-    std::vector<int> off(n_vert + 1, 0);
-    for (const auto& tr : m.tri) for (int i = 0; i < 3; ++i) off[tr[i] + 1]++;
-    for (int v = 0; v < n_vert; ++v) off[v + 1] += off[v];
-    std::vector<int> adj(off[n_vert]);
-    {
-        std::vector<int> pos(off.begin(), off.end() - 1);
-        for (const auto& tr : m.tri) for (int i = 0; i < 3; ++i) adj[pos[tr[i]]++] = tr[next3(i)];
-    }
+    const VertexAdjacency nb = vertex_adjacency(m);
     const std::vector<int> orig = m.lab;
-    std::vector<int> next(n_vert);
+    std::vector<int> next(static_cast<std::size_t>(n_vert));
     for (int it = 0; it < iterations; ++it) {
         parallel_for(0, n_vert, 4096, [&](std::int64_t v) {
-            next[v] = m.lab[v];
-            if (m.n_mol[v] == 0) return;
+            next[static_cast<std::size_t>(v)] = m.lab[static_cast<std::size_t>(v)];
+            if (m.n_mol[static_cast<std::size_t>(v)] == 0) return;
             std::array<std::pair<int, double>, 32> tally;
             int n_t = 0;
             auto add = [&](int l, double w) {
                 for (int k = 0; k < n_t; ++k) if (tally[k].first == l) { tally[k].second += w; return; }
                 if (n_t < 32) tally[n_t++] = {l, w};
             };
-            add(m.lab[v], self_weight);
-            for (int k = off[v]; k < off[v + 1]; ++k) {
-                const int u = adj[k];
-                if (m.n_mol[u] == 0 || (m.pts[u] - m.pts[v]).squaredNorm() > gap2) continue;
-                add(m.lab[u], 1.0);
+            add(m.lab[static_cast<std::size_t>(v)], self_weight);
+            for (std::int64_t k = nb.off[static_cast<std::size_t>(v)];
+                 k < nb.off[static_cast<std::size_t>(v) + 1]; ++k) {
+                const int u = nb.adj[static_cast<std::size_t>(k)];
+                if (m.n_mol[static_cast<std::size_t>(u)] == 0 ||
+                    (m.pts[static_cast<std::size_t>(u)] - m.pts[static_cast<std::size_t>(v)]).squaredNorm() > gap2) {
+                    continue;
+                }
+                add(m.lab[static_cast<std::size_t>(u)], 1.0);
             }
             int best = 0;
             for (int k = 1; k < n_t; ++k) if (tally[k].second > tally[best].second) best = k;
-            next[v] = tally[best].first;
+            next[static_cast<std::size_t>(v)] = tally[best].first;
         });
         m.lab.swap(next);
     }
     int max_label = 0;
     for (int l : orig) max_label = std::max(max_label, l);
-    std::vector<std::uint8_t> present(max_label + 1, 0);
-    for (int v = 0; v < n_vert; ++v) if (orig[v] > 0 && m.lab[v] == orig[v]) present[orig[v]] = 1;
-    for (int v = 0; v < n_vert; ++v) if (orig[v] > 0 && !present[orig[v]]) m.lab[v] = orig[v];
+    std::vector<std::uint8_t> present(static_cast<std::size_t>(max_label) + 1, 0);
+    for (std::int64_t v = 0; v < n_vert; ++v) {
+        const std::size_t iv = static_cast<std::size_t>(v);
+        if (orig[iv] > 0 && m.lab[iv] == orig[iv]) present[static_cast<std::size_t>(orig[iv])] = 1;
+    }
+    for (std::int64_t v = 0; v < n_vert; ++v) {
+        const std::size_t iv = static_cast<std::size_t>(v);
+        if (orig[iv] > 0 && !present[static_cast<std::size_t>(orig[iv])]) m.lab[iv] = orig[iv];
+    }
 }
 
 // Envelope of a cell (`compact` style): the convex hull of its molecules
@@ -927,29 +968,25 @@ Envelopes build_envelopes(const Eigen::MatrixXd& pos2d, const std::vector<int>& 
 // Noise molecules inside the envelope of exactly one neighbouring cell join
 // that cell for drawing, so they do not dent it.
 void absorb_noise(Mesh& m, const Envelopes& env) {
-    const int n_vert = static_cast<int>(m.pts.size());
-    std::vector<int> off(n_vert + 1, 0);
-    for (const auto& tr : m.tri) for (int i = 0; i < 3; ++i) off[tr[i] + 1]++;
-    for (int v = 0; v < n_vert; ++v) off[v + 1] += off[v];
-    std::vector<int> adj(off[n_vert]);
-    {
-        std::vector<int> pos(off.begin(), off.end() - 1);
-        for (const auto& tr : m.tri) for (int i = 0; i < 3; ++i) adj[pos[tr[i]]++] = tr[next3(i)];
-    }
+    const std::int64_t n_vert = static_cast<std::int64_t>(m.pts.size());
+    const VertexAdjacency nb = vertex_adjacency(m);
     std::vector<int> next(m.lab);
     parallel_for(0, n_vert, 4096, [&](std::int64_t v) {
-        if (m.lab[v] != 0 || m.n_mol[v] == 0) return;
+        const std::size_t iv = static_cast<std::size_t>(v);
+        if (m.lab[iv] != 0 || m.n_mol[iv] == 0) return;
         int found = 0, n_found = 0;
-        for (int k = off[v]; k < off[v + 1]; ++k) {
-            const int l = m.lab[adj[k]];
+        for (std::int64_t k = nb.off[iv]; k < nb.off[iv + 1]; ++k) {
+            const int l = m.lab[static_cast<std::size_t>(nb.adj[static_cast<std::size_t>(k)])];
             if (l <= 0 || l == found) continue;
             bool seen = false;
-            for (int k2 = off[v]; k2 < k; ++k2) seen |= m.lab[adj[k2]] == l;
-            if (seen || !env.contains(l, m.pts[v])) continue;
+            for (std::int64_t k2 = nb.off[iv]; k2 < k; ++k2) {
+                seen |= m.lab[static_cast<std::size_t>(nb.adj[static_cast<std::size_t>(k2)])] == l;
+            }
+            if (seen || !env.contains(l, m.pts[iv])) continue;
             found = l;
             ++n_found;
         }
-        if (n_found == 1) next[v] = found;
+        if (n_found == 1) next[iv] = found;
     });
     m.lab.swap(next);
 }
@@ -1701,14 +1738,17 @@ PolygonCollection build_partition_polygons(
     bool compact
 ) {
     using namespace partition;
-    const int n = static_cast<int>(pos_data.cols());
+    const std::int64_t n = pos_data.cols();
     if (n == 0) return {};
+    detail::check_partition_polygon_size(n, 0);  // the triangulation's vertex ids
     const int max_label = static_cast<int>(count_array(cell_labels, -1, /*drop_zero=*/true).size());
     if (max_label <= 0) return {};
     Params prm;
     if (!filter_labels) prm.label_iterations = 0;
     const Eigen::MatrixXd pos2d = pos_data.topRows(2);
     BaseTriangulation base = triangulate(pos2d, cell_labels, prm.gap_factor);
+    // The subdivided mesh has up to 6 triangles per triangle of the base.
+    detail::check_partition_polygon_size(n, static_cast<std::int64_t>(base.mesh.tri.size()));
     base.mol_vertex = {};
     const double edge_len = base.gap / prm.gap_factor;
     std::unique_ptr<Envelopes> env;
@@ -1809,7 +1849,7 @@ PolygonCollection build_partition_polygons(
         if (poly.cols() < 3) {
             if (offset < 0.0) {
                 const std::vector<double> nn_dists = knn_kth_distances(pos2d, 2, 1);
-                offset = std::accumulate(nn_dists.begin(), nn_dists.end(), 0.0) / n * offset_rel;
+                offset = std::accumulate(nn_dists.begin(), nn_dists.end(), 0.0) / static_cast<double>(n) * offset_rel;
             }
             const Eigen::MatrixXd pts = subset_columns(pos2d, mids_per_cell[cid - 1]);
             const double pad = std::max(offset, 1e-6);
@@ -1928,8 +1968,11 @@ std::pair<PolygonCollection, PolygonStack> boundary_polygons_auto(
     poly_stack.push_back({"2d", poly_joined});
     if (pos_data.rows() == 2) return {std::move(poly_joined), std::move(poly_stack)};
 
-    std::vector<double> z_vals(pos_data.cols());
-    for (int i = 0; i < pos_data.cols(); ++i) z_vals[i] = pos_data(2, i);
+    const std::int64_t n_molecules = pos_data.cols();
+    std::vector<double> z_vals(static_cast<std::size_t>(n_molecules));
+    for (std::int64_t i = 0; i < n_molecules; ++i) {
+        z_vals[static_cast<std::size_t>(i)] = pos_data(2, i);
+    }
 
     std::vector<double> unique_z = z_vals;
     std::sort(unique_z.begin(), unique_z.end());
@@ -1963,18 +2006,22 @@ std::pair<PolygonCollection, PolygonStack> boundary_polygons_auto(
             layer_names[i] = "[" + format_double(breaks[i]) + "," + format_double(breaks[i + 1]) + "]";
         }
 
-        for (int i = 0; i < static_cast<int>(z_vals.size()); ++i) {
-            int bin = static_cast<int>(std::upper_bound(breaks.begin() + 1, breaks.end() - 1, z_vals[i]) - (breaks.begin() + 1));
+        for (std::int64_t i = 0; i < n_molecules; ++i) {
+            int bin = static_cast<int>(std::upper_bound(breaks.begin() + 1, breaks.end() - 1,
+                                                        z_vals[static_cast<std::size_t>(i)]) -
+                                       (breaks.begin() + 1));
             bin = std::max(0, std::min(max_z_slices - 1, bin));
-            z_bins[i] = bin;
+            z_bins[static_cast<std::size_t>(i)] = bin;
         }
     } else {
         layer_names.resize(unique_z.size());
         for (int i = 0; i < static_cast<int>(unique_z.size()); ++i) {
             layer_names[i] = format_double(unique_z[i]);
         }
-        for (int i = 0; i < static_cast<int>(z_vals.size()); ++i) {
-            z_bins[i] = static_cast<int>(std::lower_bound(unique_z.begin(), unique_z.end(), z_vals[i]) - unique_z.begin());
+        for (std::int64_t i = 0; i < n_molecules; ++i) {
+            z_bins[static_cast<std::size_t>(i)] =
+                static_cast<int>(std::lower_bound(unique_z.begin(), unique_z.end(),
+                                                  z_vals[static_cast<std::size_t>(i)]) - unique_z.begin());
         }
     }
 
@@ -1984,15 +2031,17 @@ std::pair<PolygonCollection, PolygonStack> boundary_polygons_auto(
     // The chunk line's outputs must be reproducible (and identical to the
     // sequential monolith), so the layers keep the sequential order.
     std::vector<std::vector<IdxT>> layer_ids(layer_names.size());
-    for (int i = 0; i < static_cast<int>(z_bins.size()); ++i)
-        layer_ids[z_bins[i]].push_back(static_cast<IdxT>(i));
+    for (std::int64_t i = 0; i < n_molecules; ++i) {
+        layer_ids[static_cast<std::size_t>(z_bins[static_cast<std::size_t>(i)])].push_back(static_cast<IdxT>(i));
+    }
     for (int layer = 0; layer < static_cast<int>(layer_names.size()); ++layer) {
         const auto& ids = layer_ids[static_cast<std::size_t>(layer)];
         if (ids.empty()) continue;
         const Eigen::MatrixXd pos_layer = subset_columns<IdxT>(pos_data, ids);
         std::vector<int> ass_layer(ids.size());
-        for (int i = 0; i < static_cast<int>(ids.size()); ++i)
-            ass_layer[i] = assignment[static_cast<std::size_t>(ids[i])];
+        for (std::int64_t i = 0; i < static_cast<std::int64_t>(ids.size()); ++i) {
+            ass_layer[static_cast<std::size_t>(i)] = assignment[static_cast<std::size_t>(ids[static_cast<std::size_t>(i)])];
+        }
         poly_stack.push_back(
             {layer_names[static_cast<std::size_t>(layer)],
              boundary_polygons<IdxT>(pos_layer, ass_layer, cell_names, 0.01, style)});
