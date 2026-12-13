@@ -337,40 +337,50 @@ std::int32_t dictionary_index_bytes(std::int64_t n) {
     return 4;
 }
 
-/// The weights one chunk's graph uses, as the cache stores them: 1.0 at index
-/// 0 (a unit edge has no slot) and then the distinct non-unit weights, sorted
-/// by bit pattern so a rebuilt double is bit for bit the writer's.
-class ChunkWeightTable {
+/// A table of distinct double values by bit pattern, sorted so a rebuilt
+/// double is bit for bit the collected one. `unit_first` puts 1.0 at index 0
+/// and keeps it out of the collected values: the graph weight tables store a
+/// unit edge as index 0 (it has no slot), the confidence and distance tables
+/// keep every value.
+class DoubleDictionary {
 public:
-    void collect(double weight) {
-        if (weight == 1.0) return;
+    explicit DoubleDictionary(bool unit_first) : unit_first_(unit_first) {}
+
+    void collect(double value) {
+        if (unit_first_ && value == 1.0) return;
         std::uint64_t bits = 0;
-        std::memcpy(&bits, &weight, sizeof(bits));
+        std::memcpy(&bits, &value, sizeof(bits));
         bits_.push_back(bits);
     }
     void finish() {
         std::sort(bits_.begin(), bits_.end());
         bits_.erase(std::unique(bits_.begin(), bits_.end()), bits_.end());
-        index_bytes_ = dictionary_index_bytes(static_cast<std::int64_t>(bits_.size()) + 1);
+        index_bytes_ = dictionary_index_bytes(size());
     }
     std::int32_t index_bytes() const { return index_bytes_; }
-    std::int64_t size() const { return static_cast<std::int64_t>(bits_.size()) + 1; }
-    /// The slot index of a weight: 0 for a unit weight.
-    std::int64_t index_of(double weight) const {
-        if (weight == 1.0) return 0;
+    std::int64_t size() const {
+        return static_cast<std::int64_t>(bits_.size()) + (unit_first_ ? 1 : 0);
+    }
+    /// The index of a value: 0 for a unit weight of a `unit_first` table.
+    std::int64_t index_of(double value) const {
+        if (unit_first_ && value == 1.0) return 0;
         std::uint64_t bits = 0;
-        std::memcpy(&bits, &weight, sizeof(bits));
+        std::memcpy(&bits, &value, sizeof(bits));
         return static_cast<std::int64_t>(
-                   std::lower_bound(bits_.begin(), bits_.end(), bits) - bits_.begin()) + 1;
+                   std::lower_bound(bits_.begin(), bits_.end(), bits) - bits_.begin()) +
+               (unit_first_ ? 1 : 0);
     }
     std::vector<double> values() const {
-        std::vector<double> out(static_cast<std::size_t>(size()), 1.0);
+        std::vector<double> out(static_cast<std::size_t>(size()),
+                               unit_first_ ? 1.0 : 0.0);
+        const std::size_t shift = unit_first_ ? 1 : 0;
         for (std::size_t i = 0; i < bits_.size(); ++i)
-            std::memcpy(&out[i + 1], &bits_[i], sizeof(double));
+            std::memcpy(&out[i + shift], &bits_[i], sizeof(double));
         return out;
     }
 
 private:
+    bool unit_first_ = false;
     std::vector<std::uint64_t> bits_;
     std::int32_t index_bytes_ = 3;
 };
@@ -409,7 +419,7 @@ struct GraphImage {
     GraphArrays arrays;
     std::int64_t n_edges = 0;
     std::int64_t n_slots = 0;  ///< the non-unit edges: one weight slot each
-    ChunkWeightTable table;
+    DoubleDictionary table{true};
 };
 
 /// The compact image of an edge list (src < dst, sorted by (src, dst)) with
@@ -1198,27 +1208,20 @@ void write_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
     }
 
     // The distance dictionary: the distinct values by bit pattern.
-    std::vector<std::uint64_t> dist_bits(static_cast<std::size_t>(n_rows));
+    DoubleDictionary dist_dictionary{false};
     for (std::int64_t i = 0; i < n_rows; ++i)
-        std::memcpy(&dist_bits[static_cast<std::size_t>(i)], &distances[static_cast<std::size_t>(i)],
-                    sizeof(std::uint64_t));
-    std::sort(dist_bits.begin(), dist_bits.end());
-    dist_bits.erase(std::unique(dist_bits.begin(), dist_bits.end()), dist_bits.end());
-    std::vector<double> dist_table(dist_bits.size());
-    for (std::size_t i = 0; i < dist_bits.size(); ++i)
-        std::memcpy(&dist_table[i], &dist_bits[i], sizeof(double));
-    header.n_distances = static_cast<std::int64_t>(dist_bits.size());
-    header.distance_index_bytes = dictionary_index_bytes(header.n_distances);
+        dist_dictionary.collect(distances[static_cast<std::size_t>(i)]);
+    dist_dictionary.finish();
+    header.n_distances = dist_dictionary.size();
+    header.distance_index_bytes = dist_dictionary.index_bytes();
     std::vector<std::uint8_t> dist_indices(
         static_cast<std::size_t>(n_rows) * static_cast<std::size_t>(header.distance_index_bytes));
     for (std::int64_t i = 0; i < n_rows; ++i) {
-        std::uint64_t bits = 0;
-        std::memcpy(&bits, &distances[static_cast<std::size_t>(i)], sizeof(std::uint64_t));
-        const std::size_t k = static_cast<std::size_t>(
-            std::lower_bound(dist_bits.begin(), dist_bits.end(), bits) - dist_bits.begin());
         std::uint8_t* at = dist_indices.data() + static_cast<std::size_t>(i) *
             static_cast<std::size_t>(header.distance_index_bytes);
-        put_le_bytes(at, header.distance_index_bytes, k);
+        put_le_bytes(at, header.distance_index_bytes,
+                     static_cast<std::uint64_t>(
+                         dist_dictionary.index_of(distances[static_cast<std::size_t>(i)])));
     }
 
     const GraphImage image =
@@ -1235,6 +1238,7 @@ void write_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
     if (!out) throw std::runtime_error("chunk fits: cannot write '" + tmp + "'");
     write_noise_fit_cache_header(out, header);
+    const std::vector<double> dist_table = dist_dictionary.values();
     out.write(reinterpret_cast<const char*>(dist_table.data()),
               static_cast<std::streamsize>(dist_table.size() * sizeof(double)));
     out.write(reinterpret_cast<const char*>(dist_indices.data()),
@@ -1709,26 +1713,16 @@ void write_mrf_input(const std::string& dir, int chunk_id) {
     // The confidence table: the distinct bit patterns, sorted, so the table's
     // doubles are exactly the file's values (a -0.0 or a NaN stays distinct
     // from its neighbours and round-trips).
-    std::vector<std::uint64_t> bits(rows);
-    for (std::size_t i = 0; i < rows; ++i)
-        std::memcpy(&bits[i], &ordered[i], sizeof(std::uint64_t));
-    std::sort(bits.begin(), bits.end());
-    bits.erase(std::unique(bits.begin(), bits.end()), bits.end());
-    std::vector<double> table(bits.size());
-    for (std::size_t i = 0; i < bits.size(); ++i)
-        std::memcpy(&table[i], &bits[i], sizeof(std::uint64_t));
-    const std::int32_t index_bytes = dictionary_index_bytes(
-        static_cast<std::int64_t>(bits.size()));
+    DoubleDictionary confidence_table{false};
+    for (std::size_t i = 0; i < rows; ++i) confidence_table.collect(ordered[i]);
+    confidence_table.finish();
+    const std::int32_t index_bytes = confidence_table.index_bytes();
 
     std::vector<std::uint8_t> indices(rows * static_cast<std::size_t>(index_bytes));
     for (std::size_t i = 0; i < rows; ++i) {
-        std::uint64_t raw = 0;
-        std::memcpy(&raw, &ordered[i], sizeof(std::uint64_t));
-        const std::size_t k = static_cast<std::size_t>(
-            std::lower_bound(bits.begin(), bits.end(), raw) - bits.begin());
         std::uint8_t* out = indices.data() + i * static_cast<std::size_t>(index_bytes);
-        for (std::int32_t b = 0; b < index_bytes; ++b)
-            out[b] = static_cast<std::uint8_t>(k >> (8 * b));
+        put_le_bytes(out, index_bytes,
+                     static_cast<std::uint64_t>(confidence_table.index_of(ordered[i])));
     }
 
     MrfInputHeader header;
@@ -1736,7 +1730,7 @@ void write_mrf_input(const std::string& dir, int chunk_id) {
     header.gene_bytes = gene_bytes;
     header.confidence_index_bytes = index_bytes;
     header.n_rows = h.n_rows;
-    header.n_confidence = static_cast<std::int64_t>(bits.size());
+    header.n_confidence = confidence_table.size();
     header.confidence_offset =
         header.gene_offset + h.n_rows * static_cast<std::int64_t>(gene_bytes);
     header.confidence_table_offset =
@@ -1760,6 +1754,7 @@ void write_mrf_input(const std::string& dir, int chunk_id) {
     }
     out.write(reinterpret_cast<const char*>(indices.data()),
               static_cast<std::streamsize>(indices.size()));
+    const std::vector<double> table = confidence_table.values();
     out.write(reinterpret_cast<const char*>(table.data()),
               static_cast<std::streamsize>(table.size() * sizeof(double)));
     out.flush();
@@ -1910,28 +1905,17 @@ struct MrfChunkGraph {
     std::vector<double> read_table;
 };
 
-/// The unfiltered phase-1 graph of one chunk: the second (clustering)
-/// adjacency when phase 1 wrote one, the confidence adjacency otherwise. The
-/// endpoints are processing-order row indices and the lengths are in the
-/// chunk's normalised units.
-struct UnfilteredEdges {
-    std::int64_t n_rows = 0;
-    std::int64_t n_edges = 0;
-    double normalization_factor = 1.0;
-    bool second_graph = false;
-    std::vector<std::int32_t> src;
-    std::vector<std::int32_t> dst;
-    std::vector<double> lengths;
-};
-
-UnfilteredEdges read_unfiltered_edges(const std::string& dir, int chunk_id,
-                                      bool prefer_second_graph = true) {
+/// Read the unfiltered phase-1 graph of one chunk into `out`: the second
+/// (clustering) adjacency when phase 1 wrote one, the confidence adjacency
+/// otherwise. The endpoints are processing-order row indices and the lengths
+/// are in the chunk's normalised units; `out`'s core flags are left alone.
+void read_unfiltered_edges(const std::string& dir, int chunk_id, ChunkEdgeFile* out,
+                           bool prefer_second_graph = true) {
     NbrFile file(chunk_nbr_path(dir, chunk_id));
     const NbrHeader& h = file.header();
-    UnfilteredEdges out;
-    out.n_rows = h.n_rows;
-    out.n_edges = h.n_edges;
-    out.normalization_factor = h.normalization_factor;
+    out->n_rows = h.n_rows;
+    out->n_edges = h.n_edges;
+    out->normalization_factor = h.normalization_factor;
     if (prefer_second_graph && has_mrf_graph(dir, chunk_id)) {
         const std::string path = chunk_mrf_graph_path(dir, chunk_id);
         std::ifstream in(path, std::ios::binary);
@@ -1954,27 +1938,26 @@ UnfilteredEdges read_unfiltered_edges(const std::string& dir, int chunk_id,
         if (gh.version != kMrfGraphVersion || gh.chunk_id != chunk_id ||
             gh.n_rows != h.n_rows || gh.n_edges < 0)
             throw std::runtime_error("chunk fits: '" + path + "' does not match the chunk");
-        out.n_edges = gh.n_edges;
-        out.normalization_factor = gh.normalization_factor;
-        out.second_graph = true;
-        out.src.resize(static_cast<std::size_t>(out.n_edges));
-        out.dst.resize(static_cast<std::size_t>(out.n_edges));
-        out.lengths.resize(static_cast<std::size_t>(out.n_edges));
-        in.read(reinterpret_cast<char*>(out.src.data()),
-                static_cast<std::streamsize>(out.src.size() * sizeof(std::int32_t)));
-        in.read(reinterpret_cast<char*>(out.dst.data()),
-                static_cast<std::streamsize>(out.dst.size() * sizeof(std::int32_t)));
-        in.read(reinterpret_cast<char*>(out.lengths.data()),
-                static_cast<std::streamsize>(out.lengths.size() * sizeof(double)));
+        out->n_edges = gh.n_edges;
+        out->normalization_factor = gh.normalization_factor;
+        out->second_graph = true;
+        out->src.resize(static_cast<std::size_t>(out->n_edges));
+        out->dst.resize(static_cast<std::size_t>(out->n_edges));
+        out->lengths.resize(static_cast<std::size_t>(out->n_edges));
+        in.read(reinterpret_cast<char*>(out->src.data()),
+                static_cast<std::streamsize>(out->src.size() * sizeof(std::int32_t)));
+        in.read(reinterpret_cast<char*>(out->dst.data()),
+                static_cast<std::streamsize>(out->dst.size() * sizeof(std::int32_t)));
+        in.read(reinterpret_cast<char*>(out->lengths.data()),
+                static_cast<std::streamsize>(out->lengths.size() * sizeof(double)));
         if (!in) throw std::runtime_error("chunk fits: truncated MRF graph '" + path + "'");
     } else {
         // The confidence adjacency, read exactly once. A multi-chunk piece
         // must not read the unfiltered second graph first and throw it away.
-        file.read(h.src_offset, 0, h.n_edges, &out.src);
-        file.read(h.dst_offset, 0, h.n_edges, &out.dst);
-        file.read(h.length_offset, 0, h.n_edges, &out.lengths);
+        file.read(h.src_offset, 0, h.n_edges, &out->src);
+        file.read(h.dst_offset, 0, h.n_edges, &out->dst);
+        file.read(h.length_offset, 0, h.n_edges, &out->lengths);
     }
-    return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -2152,7 +2135,8 @@ void write_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
     if (n_rows > std::numeric_limits<std::int32_t>::max())
         throw std::runtime_error("chunk fits: a chunk of " + std::to_string(n_rows) +
                                  " rows does not fit the 32-bit fit graph");
-    UnfilteredEdges edges = read_unfiltered_edges(dir, info.chunk_id, second_graph);
+    ChunkEdgeFile edges;
+    read_unfiltered_edges(dir, info.chunk_id, &edges, second_graph);
     const std::int64_t unfiltered = edges.n_edges;
 
     // The filtered list keeps the phase-1 order, which is sorted by (src, dst)
@@ -3447,13 +3431,7 @@ ChunkEdgeFile load_chunk_edge_file(const std::string& dir, int chunk_id) {
     out.n_rows = h.n_rows;
     out.n_core = h.n_core;
     nbr.read(h.core_offset, 0, h.n_rows, &out.core);
-    UnfilteredEdges edges = read_unfiltered_edges(dir, chunk_id);
-    out.n_edges = edges.n_edges;
-    out.normalization_factor = edges.normalization_factor;
-    out.second_graph = edges.second_graph;
-    out.src = std::move(edges.src);
-    out.dst = std::move(edges.dst);
-    out.lengths = std::move(edges.lengths);
+    read_unfiltered_edges(dir, chunk_id, &out);
     return out;
 }
 
