@@ -116,7 +116,6 @@ Fixture make_fixture(const TempDir& dir, const CellTable& t) {
     f.det = detect_components(g16, &fine, cparams);
     f.grid = chunk_grid_from_detection(g16, fine, f.det);
     f.spec.components = f.det.map;
-    f.spec.chunked_components = {1};
     f.spec.plan_grid = &f.grid;
     f.tables = scan_chunk_tables(f.spec);
     f.cells = collect_chunk_prior_cells(f.tables.components,
@@ -202,7 +201,6 @@ TEST(ChunkPriorCells, TheRescanGeometryMatchesAScanWithoutTheDroppedRows) {
         spec.need_prior_counts = true;
         spec.need_prior_cells = true;
         spec.components = det.map;
-        spec.chunked_components = {1};
         spec.plan_grid = &grid;
         return scan_chunk_tables(spec);
     };

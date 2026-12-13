@@ -359,7 +359,6 @@ static ChunkScanSpec chunk_scan_spec(const TissueComponents& tissue,
     spec.molecules = opts.molecules;
     spec.prior = opts.prior;
     spec.components = tissue.det.map;
-    for (int c = 1; c <= tissue.det.map.n_components; ++c) spec.chunked_components.push_back(c);
     spec.min_molecules_per_segment = opts.prior.min_molecules_per_segment;
     spec.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
     spec.need_prior_counts = opts.prior.type == PriorInputType::Column &&

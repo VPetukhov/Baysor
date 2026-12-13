@@ -676,7 +676,6 @@ void store_case(const TempDir& dir, const Table& t, bool parquet,
     spec.min_molecules_per_cell = 20;
     spec.estimate_scale_from_prior = with_prior;
     spec.need_prior_counts = with_prior;
-    spec.chunked_components = {1};
     ChunkTableResult info = scan_chunk_tables(spec);
     ChunkPlan plan = plan_chunks(grid, params, -1.0);
     const std::string store_dir = dir.file("chunks");
@@ -962,7 +961,6 @@ TEST(ChunksStore, AteraRoundTripEqualsTheMonolithLoader) {
     spec.min_molecules_per_cell = 1;
     spec.estimate_scale_from_prior = true;
     spec.need_prior_counts = true;
-    spec.chunked_components = {1};
     const ChunkTableResult info = scan_chunk_tables(spec);
     const ChunkPlan plan = plan_chunks(grid, params, -1.0);
     ASSERT_GE(plan.chunks.size(), 1u);
@@ -1104,7 +1102,6 @@ void expect_prior_scale_equals_the_monoliths(bool parquet, int min_molecules_per
     spec.min_molecules_per_cell = 20;
     spec.estimate_scale_from_prior = true;
     spec.need_prior_counts = true;
-    spec.chunked_components = {1};
     const ChunkTableResult info = scan_chunk_tables(spec);
     ASSERT_EQ(info.components.size(), 1u);
     const MoleculeData all = load_molecules(path, mol, prior);

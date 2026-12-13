@@ -682,7 +682,6 @@ struct ChunkScanSpec {
     MoleculeInputOptions molecules;
     PriorInputOptions prior;
     ComponentMap components;
-    std::vector<int> chunked_components;  ///< components that need chunks
     int min_molecules_per_segment = 0;
     int min_molecules_per_cell = 3;
     /// Estimate the scale from the prior (column priors only): the radii of the

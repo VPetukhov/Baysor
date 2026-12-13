@@ -224,7 +224,6 @@ StoreFixture build_store(const TempDir& dir, int n_side, double step, bool singl
     spec.min_molecules_per_segment = prior.min_molecules_per_segment;
     spec.min_molecules_per_cell = 20;
     spec.need_prior_counts = true;
-    spec.chunked_components = {1};
     const ChunkTableResult info = scan_chunk_tables(spec);
     const ChunkPlan plan = plan_chunks(grid, params, /*scale=*/-1.0);
     EXPECT_FALSE(plan.chunks.empty());

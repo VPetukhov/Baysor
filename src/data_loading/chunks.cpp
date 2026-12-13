@@ -2451,7 +2451,6 @@ struct LabelSum {
 };
 
 struct ComponentAcc {
-    bool active = false;
     std::vector<std::int64_t> genes;  ///< by table gene index (kept genes only)
     std::unordered_map<std::string, std::int64_t> prior_counts;
     std::unordered_map<std::uint64_t, std::int64_t> prior_id_counts;
@@ -2527,113 +2526,14 @@ ScanColumns prior_scan_columns(const ChunkScanSpec& spec) {
     return cols;
 }
 
-} // namespace
-
-ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
-    ChunkTableResult result;
-    const int max_component = spec.components.n_components;
-    std::vector<ComponentAcc> acc(idx(max_component) + 1);
-    for (int c : spec.chunked_components) {
-        if (c <= 0 || c > max_component) continue;
-        acc[idx(c)].active = true;
-    }
-    const auto excluded = gene_exclusion_predicate(spec.molecules.exclude_genes);
-    MoleculeTable input(spec.input, spec.molecules);
-    const bool prior_column = spec.prior.type == PriorInputType::Column && !spec.prior.column_name.empty();
-    if (prior_column && !input.is_atera() && !input.has_column(spec.prior.column_name)) {
-        throw std::runtime_error("chunk tables: prior column '" + spec.prior.column_name +
-                                 "' not found in '" + spec.input + "'");
-    }
-    const bool want_scale = spec.estimate_scale_from_prior && prior_column;
-    const bool need_prior_cells = spec.need_prior_cells && prior_column;
-    if (need_prior_cells && spec.plan_grid == nullptr) {
-        throw std::invalid_argument(
-            "chunk tables: prior-cell geometry needs the plan grid (ChunkScanSpec::plan_grid)");
-    }
-    const bool need_prior = (spec.need_prior_counts || want_scale || need_prior_cells) &&
-                            prior_column;
-    // The prior labels are counted over the stored rows (the loader's rule):
-    // the counts of the first pass are final unless --min-molecules-per-gene
-    // drops genes, and the rescan below recounts them then.
-    const bool defer_prior = need_prior &&
-                             spec.molecules.min_molecules_per_gene > 1;
-
-    ScanColumns scan_cols = prior_scan_columns(spec);
-    // The optional columns are read only to apply the #189 rule (one text
-    // value makes the whole column absent) before the store pass; Atera's ids
-    // are always numbers.
-    scan_cols.transcript_id = !input.is_atera();
-    scan_cols.confidence = true;
-    scan_cols.cluster = true;
-    scan_cols.census = true;
-    const bool has_z = input.has_z();
-    // Excluded genes by table gene index (-1: not decided yet).
-    std::vector<signed char> gene_excluded;
-    auto is_excluded = [&](int gene) {
-        const auto g = idx(gene);
-        if (g >= gene_excluded.size()) gene_excluded.resize(g + 1, -1);
-        if (gene_excluded[g] < 0) gene_excluded[g] = excluded(input.gene_names()[g]) ? 1 : 0;
-        return gene_excluded[g] == 1;
-    };
-    auto add_prior = [&](ComponentAcc& a, const std::string& name, std::uint64_t key,
-                         bool by_id) {
-        if (by_id) ++a.prior_id_counts[key];
-        else ++a.prior_counts[name];
-    };
-    // The per-label sums of the first pass over the stored rows: the scale
-    // estimate's centroids and, with `need_prior_cells`, the geometry. Rows of
-    // excluded genes are not stored and never counted; a row whose gene
-    // --min-molecules-per-gene drops is counted only until the rescan below.
-    auto add_centroid = [&](ComponentAcc& a, const TableRow& row, const std::string& name,
-                            std::uint64_t key, bool by_id) {
-        if (!want_scale && !need_prior_cells) return;
-        LabelSum& sum = by_id ? a.prior_id_sums[key] : a.prior_sums[name];
-        std::int64_t bin = -1;
-        if (need_prior_cells) {
-            bin = spec.plan_grid->index_of(row.x, row.y);
-            if (bin < 0) return;
-        }
-        sum.note(row.x, row.y, row.z, static_cast<std::int32_t>(bin));
-    };
-
-    result.n_rows = 0;
-    result.passes = 1;
-    std::string name;
-    input.for_each_row(scan_cols, [&](const TableRow& row) {
-        const int c = spec.components.component_of(row.x, row.y);
-        if (c <= 0 || c > max_component || !acc[idx(c)].active) return;
-        ComponentAcc& a = acc[idx(c)];
-        const bool keep_gene = !is_excluded(row.gene);
-        if (keep_gene) {
-            const auto g = idx(row.gene);
-            if (g >= a.genes.size()) a.genes.resize(g + 1, 0);
-            ++a.genes[g];
-        }
-        if (has_z) a.note_z(row.z);
-        if (!need_prior && !need_prior_cells) return;
-        std::uint64_t key = 0;
-        bool by_id = false;
-        if (!prior_label(row, spec.prior, name, key, by_id)) {
-            if (need_prior_cells && (row.has_prior || row.has_prior_id)) {
-                ++a.unassigned_prior_rows;
-            }
-            return;
-        }
-        // The kept-gene rule's counts are exact only when every counted gene
-        // survives the gene table (then the second scan selects exactly these
-        // rows); otherwise the rescan recounts them.
-        if (need_prior && keep_gene) add_prior(a, name, key, by_id);
-        if (keep_gene) add_centroid(a, row, name, key, by_id);
-    });
-    input.check_input(false);  // the store pass reports the dropped rows
-    result.n_rows = input.n_rows();
-
-    // Gene tables of the chunked components: the monolith loader's gene list
-    // after --exclude-genes and --min-molecules-per-gene.
+/// The gene tables of the pieces: the monolith loader's gene list after
+/// --exclude-genes and --min-molecules-per-gene.
+void finish_gene_tables(const ChunkScanSpec& spec, const MoleculeTable& input,
+                        const std::vector<ComponentAcc>& acc, int max_component,
+                        bool prior_column, ChunkTableResult& result) {
     const std::int64_t min_genes = std::max<std::int64_t>(1, spec.molecules.min_molecules_per_gene);
-    for (int c = 0; c <= max_component; ++c) {
-        ComponentAcc& a = acc[idx(c)];
-        if (!a.active) continue;
+    for (int c = 1; c <= max_component; ++c) {
+        const ComponentAcc& a = acc[idx(c)];
         ChunkComponentTable table;
         table.component = c;
         std::vector<std::pair<std::string, std::int64_t>> genes;
@@ -2651,75 +2551,15 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         table.has_prior_column = prior_column;
         result.components.push_back(std::move(table));
     }
+}
 
-    // A second pass is needed only when --min-molecules-per-gene drops rows:
-    // the kept-gene prior rule then counts only the stored rows, and the scale
-    // estimate and the prior-cell geometry are those of the stored rows.
-    // Without a drop the first pass already saw exactly the stored rows, so the
-    // tables are complete.
-    bool genes_dropped = false;
-    for (int c = 0; c <= max_component; ++c) {
-        const ComponentAcc& a = acc[idx(c)];
-        if (!a.active) continue;
-        for (const std::int64_t count : a.genes) {
-            if (count > 0 && count < min_genes) {
-                genes_dropped = true;
-                break;
-            }
-        }
-        if (genes_dropped) break;
-    }
-    if ((defer_prior || need_prior_cells || want_scale) && genes_dropped) {
-        result.passes = 2;
-        // Discard what the first pass counted under the wider row set; the
-        // scan below recomputes it in the same (input) order.
-        for (auto& a : acc) {
-            if (defer_prior) {
-                a.prior_counts.clear();
-                a.prior_id_counts.clear();
-            }
-            a.unassigned_prior_rows = 0;
-            if (need_prior_cells || want_scale) {
-                for (auto& [name, sum] : a.prior_sums) sum = LabelSum{};
-                for (auto& [key, sum] : a.prior_id_sums) sum = LabelSum{};
-            }
-        }
-        // The genes each piece keeps, by table gene index: those its table
-        // lists (counted and above --min-molecules-per-gene).
-        const std::int64_t n_table_genes = static_cast<std::int64_t>(input.gene_names().size());
-        std::vector<std::vector<char>> kept_genes(idx(max_component) + 1);
-        for (int c = 0; c <= max_component; ++c) {
-            const ComponentAcc& a = acc[idx(c)];
-            if (!a.active) continue;
-            auto& kept = kept_genes[idx(c)];
-            kept.assign(idx(n_table_genes), 0);
-            for (std::size_t g = 0; g < a.genes.size(); ++g) kept[g] = a.genes[g] >= min_genes ? 1 : 0;
-        }
-        // The optional columns were decided by the first pass.
-        scan_cols.transcript_id = scan_cols.confidence = scan_cols.cluster = false;
-        input.for_each_row(scan_cols, [&](const TableRow& row) {
-            const int c = spec.components.component_of(row.x, row.y);
-            if (c <= 0 || c > max_component || !acc[idx(c)].active) return;
-            const auto& kept = kept_genes[idx(c)];
-            const auto g = idx(row.gene);
-            if (g >= kept.size() || !kept[g]) return;
-            ComponentAcc& a = acc[idx(c)];
-            std::uint64_t key = 0;
-            bool by_id = false;
-            if (!prior_label(row, spec.prior, name, key, by_id)) {
-                if (need_prior_cells && (row.has_prior || row.has_prior_id)) {
-                    ++a.unassigned_prior_rows;
-                }
-                return;
-            }
-            if (defer_prior) add_prior(a, name, key, by_id);
-            add_centroid(a, row, name, key, by_id);
-        });
-    }
-
-    // Prior tables and the scale estimate.
+/// The prior tables: the labels of every piece sorted by name, their ids and,
+/// when the scan asked for them, the geometry of the prior cells and the scale
+/// estimated from the cells' centroids.
+void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<ComponentAcc>& acc,
+                         bool need_prior_cells, bool want_scale, ChunkTableResult& result) {
     for (auto& table : result.components) {
-        ComponentAcc& a = acc[idx(table.component)];
+        const ComponentAcc& a = acc[idx(table.component)];
         table.prior_names.clear();
         table.prior_keys.clear();
         table.prior_counts.clear();
@@ -2825,6 +2665,160 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
             table.scale = spec.table_scale;
         }
     }
+}
+
+} // namespace
+
+ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
+    ChunkTableResult result;
+    const int max_component = spec.components.n_components;
+    std::vector<ComponentAcc> acc(idx(max_component) + 1);
+    const auto excluded = gene_exclusion_predicate(spec.molecules.exclude_genes);
+    MoleculeTable input(spec.input, spec.molecules);
+    const bool prior_column = spec.prior.type == PriorInputType::Column && !spec.prior.column_name.empty();
+    if (prior_column && !input.is_atera() && !input.has_column(spec.prior.column_name)) {
+        throw std::runtime_error("chunk tables: prior column '" + spec.prior.column_name +
+                                 "' not found in '" + spec.input + "'");
+    }
+    const bool want_scale = spec.estimate_scale_from_prior && prior_column;
+    const bool need_prior_cells = spec.need_prior_cells && prior_column;
+    if (need_prior_cells && spec.plan_grid == nullptr) {
+        throw std::invalid_argument(
+            "chunk tables: prior-cell geometry needs the plan grid (ChunkScanSpec::plan_grid)");
+    }
+    const bool need_prior = (spec.need_prior_counts || want_scale || need_prior_cells) &&
+                            prior_column;
+    // The prior labels are counted over the stored rows (the loader's rule):
+    // the counts of the first pass are final unless --min-molecules-per-gene
+    // drops genes, and the rescan below recounts them then.
+    const bool defer_prior = need_prior &&
+                             spec.molecules.min_molecules_per_gene > 1;
+
+    ScanColumns scan_cols = prior_scan_columns(spec);
+    // The optional columns are read only to apply the #189 rule (one text
+    // value makes the whole column absent) before the store pass; Atera's ids
+    // are always numbers.
+    scan_cols.transcript_id = !input.is_atera();
+    scan_cols.confidence = true;
+    scan_cols.cluster = true;
+    scan_cols.census = true;
+    const bool has_z = input.has_z();
+    // Excluded genes by table gene index (-1: not decided yet).
+    std::vector<signed char> gene_excluded;
+    auto is_excluded = [&](int gene) {
+        const auto g = idx(gene);
+        if (g >= gene_excluded.size()) gene_excluded.resize(g + 1, -1);
+        if (gene_excluded[g] < 0) gene_excluded[g] = excluded(input.gene_names()[g]) ? 1 : 0;
+        return gene_excluded[g] == 1;
+    };
+    // One prior label of a stored row: its count (the first pass counts the
+    // kept genes, the rescan the stored rows) and/or its coordinate sums (the
+    // scale estimate's centroids and, with `need_prior_cells`, the geometry),
+    // with the unassigned rows counted for the prior-cell geometry. Rows of
+    // excluded genes are not stored and are only counted until the rescan.
+    std::string name;
+    auto accumulate_prior = [&](ComponentAcc& a, const TableRow& row, bool count, bool centroid) {
+        std::uint64_t key = 0;
+        bool by_id = false;
+        if (!prior_label(row, spec.prior, name, key, by_id)) {
+            if (need_prior_cells && (row.has_prior || row.has_prior_id)) {
+                ++a.unassigned_prior_rows;
+            }
+            return;
+        }
+        if (count) {
+            if (by_id) ++a.prior_id_counts[key];
+            else ++a.prior_counts[name];
+        }
+        if (!centroid || (!want_scale && !need_prior_cells)) return;
+        LabelSum& sum = by_id ? a.prior_id_sums[key] : a.prior_sums[name];
+        std::int64_t bin = -1;
+        if (need_prior_cells) {
+            bin = spec.plan_grid->index_of(row.x, row.y);
+            if (bin < 0) return;
+        }
+        sum.note(row.x, row.y, row.z, static_cast<std::int32_t>(bin));
+    };
+
+    result.n_rows = 0;
+    result.passes = 1;
+    input.for_each_row(scan_cols, [&](const TableRow& row) {
+        const int c = spec.components.component_of(row.x, row.y);
+        if (c <= 0 || c > max_component) return;
+        ComponentAcc& a = acc[idx(c)];
+        const bool keep_gene = !is_excluded(row.gene);
+        if (keep_gene) {
+            const auto g = idx(row.gene);
+            if (g >= a.genes.size()) a.genes.resize(g + 1, 0);
+            ++a.genes[g];
+        }
+        if (has_z) a.note_z(row.z);
+        if (!need_prior && !need_prior_cells) return;
+        // The kept-gene rule's counts are exact only when every counted gene
+        // survives the gene table (then the second scan selects exactly these
+        // rows); otherwise the rescan recounts them.
+        accumulate_prior(a, row, need_prior && keep_gene, keep_gene);
+    });
+    input.check_input(false);  // the store pass reports the dropped rows
+    result.n_rows = input.n_rows();
+
+    // The gene tables decide which rows the store keeps.
+    const std::int64_t min_genes = std::max<std::int64_t>(1, spec.molecules.min_molecules_per_gene);
+    finish_gene_tables(spec, input, acc, max_component, prior_column, result);
+
+    // A second pass is needed only when --min-molecules-per-gene drops rows:
+    // the kept-gene prior rule then counts only the stored rows, and the scale
+    // estimate and the prior-cell geometry are those of the stored rows.
+    // Without a drop the first pass already saw exactly the stored rows, so the
+    // tables are complete.
+    bool genes_dropped = false;
+    for (int c = 1; c <= max_component && !genes_dropped; ++c) {
+        const ComponentAcc& a = acc[idx(c)];
+        for (const std::int64_t count : a.genes) {
+            if (count > 0 && count < min_genes) {
+                genes_dropped = true;
+                break;
+            }
+        }
+    }
+    if ((defer_prior || need_prior_cells || want_scale) && genes_dropped) {
+        result.passes = 2;
+        // Discard what the first pass counted under the wider row set; the
+        // scan below recomputes it in the same (input) order.
+        for (auto& a : acc) {
+            if (defer_prior) {
+                a.prior_counts.clear();
+                a.prior_id_counts.clear();
+            }
+            a.unassigned_prior_rows = 0;
+            if (need_prior_cells || want_scale) {
+                for (auto& [name, sum] : a.prior_sums) sum = LabelSum{};
+                for (auto& [key, sum] : a.prior_id_sums) sum = LabelSum{};
+            }
+        }
+        // The genes each piece keeps, by table gene index: those its table
+        // lists (counted and above --min-molecules-per-gene).
+        const std::int64_t n_table_genes = static_cast<std::int64_t>(input.gene_names().size());
+        std::vector<std::vector<char>> kept_genes(idx(max_component) + 1);
+        for (int c = 1; c <= max_component; ++c) {
+            const ComponentAcc& a = acc[idx(c)];
+            auto& kept = kept_genes[idx(c)];
+            kept.assign(idx(n_table_genes), 0);
+            for (std::size_t g = 0; g < a.genes.size(); ++g) kept[g] = a.genes[g] >= min_genes ? 1 : 0;
+        }
+        // The optional columns were decided by the first pass.
+        scan_cols.transcript_id = scan_cols.confidence = scan_cols.cluster = false;
+        input.for_each_row(scan_cols, [&](const TableRow& row) {
+            const int c = spec.components.component_of(row.x, row.y);
+            if (c <= 0 || c > max_component) return;
+            const auto& kept = kept_genes[idx(c)];
+            const auto g = idx(row.gene);
+            if (g >= kept.size() || !kept[g]) return;
+            accumulate_prior(acc[idx(c)], row, defer_prior, true);
+        });
+    }
+
+    finish_prior_tables(spec, acc, need_prior_cells, want_scale, result);
 
     result.input_has_z = false;
     for (const auto& a : acc) result.input_has_z = result.input_has_z || a.saw_z;
