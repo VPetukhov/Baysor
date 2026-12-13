@@ -424,7 +424,10 @@ static ChunkPreparation prepare_chunks(
     // the fits use). Until then, gate the scan with the largest cell count any
     // piece can have: `n_cells_init` is at most 2 x molecules / -m, so a piece
     // below the cap at that bound cannot need chunking.
-    const std::int64_t option_core_cap = chunk_core_cap_from_options(opts.chunks);
+    // The core cap of the plan: --chunk-size when given, else the limit's cap.
+    const std::int64_t option_core_cap = opts.chunks.molecules > 0
+        ? opts.chunks.molecules
+        : chunk_core_cap(static_cast<double>(opts.chunks.memory_limit));
     const double max_cells_per_row =
         2.0 / static_cast<double>(std::max(opts.molecules.min_molecules_per_cell, 3));
     std::int64_t plan_budget = opts.chunks.molecules > 0

@@ -1288,11 +1288,14 @@ TEST(ChunkMemoryOptions, MemorySizeGrammarAndCoreCapOverride) {
     EXPECT_EQ(cfg.chunks.memory_limit, 2 * kGiB);
     EXPECT_DOUBLE_EQ(cfg.chunks.target, 0.9);
 
+    // The core cap of the plan: --chunk-size when given, else the limit's cap.
     ChunkOptions opts;
-    EXPECT_EQ(chunk_core_cap_from_options(opts), chunk_core_cap(
-                  static_cast<double>(opts.memory_limit)));
+    const auto core_cap = [](const ChunkOptions& c) {
+        return c.molecules > 0 ? c.molecules : chunk_core_cap(static_cast<double>(c.memory_limit));
+    };
+    EXPECT_EQ(core_cap(opts), chunk_core_cap(static_cast<double>(opts.memory_limit)));
     opts.molecules = 123'456;
-    EXPECT_EQ(chunk_core_cap_from_options(opts), 123'456);
+    EXPECT_EQ(core_cap(opts), 123'456);
 }
 
 // The per-row model of the memory limit and the caps derived from it: a chunk

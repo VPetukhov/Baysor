@@ -1,7 +1,5 @@
 #include "baysor/utils/options.h"
 
-#include "baysor/data_loading/chunks.h"
-
 #include <limits>
 #include "baysor/utils/general.h"
 #include "baysor/utils/checkpoint_io.h"
@@ -182,11 +180,6 @@ std::int64_t parse_memory_size(const std::string& text_raw, const std::string& o
         throw std::invalid_argument(option + ": the memory size '" + text_raw + "' is too large");
     }
     return static_cast<std::int64_t>(std::llround(bytes));
-}
-
-std::int64_t chunk_core_cap_from_options(const ChunkOptions& opts) {
-    if (opts.molecules > 0) return opts.molecules;
-    return chunk_core_cap(static_cast<double>(opts.memory_limit));
 }
 
 /// The config dump's spelling of a memory size: "6G", "6.5G", "512M".
@@ -759,6 +752,17 @@ namespace {
 /// back from the checkpoint): at least 10 significant digits, more when 10 do
 /// not round-trip. Infinite bounds keep the plain `inf` / `-inf` text of
 /// earlier versions.
+/// True when every `[chunks]` option is still at its default value: the
+/// params dump writes the section only otherwise.
+bool chunk_options_are_default(const ChunkOptions& opts) {
+    const ChunkOptions def;
+    return opts.enabled == def.enabled && opts.memory_limit == def.memory_limit &&
+           opts.molecules == def.molecules && opts.target == def.target &&
+           opts.scratch == def.scratch && opts.keep_scratch == def.keep_scratch &&
+           opts.halo == def.halo && opts.prior_cells == def.prior_cells &&
+           opts.run_monolith == def.run_monolith && opts.force_single == def.force_single;
+}
+
 std::string format_bound(double value) {
     if (!std::isfinite(value)) return value > 0 ? "inf" : "-inf";
     std::string text;
@@ -891,15 +895,6 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
 bool component_options_are_default(const ComponentOptions& opts) {
     const ComponentOptions def;
     return opts.detect == def.detect && opts.gap == def.gap && opts.mask == def.mask;
-}
-
-bool chunk_options_are_default(const ChunkOptions& opts) {
-    const ChunkOptions def;
-    return opts.enabled == def.enabled && opts.memory_limit == def.memory_limit &&
-           opts.molecules == def.molecules && opts.target == def.target &&
-           opts.scratch == def.scratch && opts.keep_scratch == def.keep_scratch &&
-           opts.halo == def.halo && opts.prior_cells == def.prior_cells &&
-           opts.run_monolith == def.run_monolith && opts.force_single == def.force_single;
 }
 
 void save_params_toml(const RunOptions& opts, const std::string& cli_cmd,

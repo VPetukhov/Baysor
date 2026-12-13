@@ -173,9 +173,6 @@ struct ChunkOptions {
     bool force_single = false;
 };
 
-/// True when every `[chunks]` option is still at its default value.
-bool chunk_options_are_default(const ChunkOptions& opts);
-
 struct RunOptions {
     MoleculeInputOptions molecules;
     PriorInputOptions prior;
@@ -190,10 +187,6 @@ struct RunOptions {
 /// B, K/KiB, M/MiB, G/GiB, T/TiB scale a decimal number (e.g. "6G", "512MiB").
 /// Throws std::invalid_argument on a malformed or non-positive value.
 std::int64_t parse_memory_size(const std::string& text, const std::string& option);
-
-/// The resolved core cap of the chunk plan: `--chunk-size` when given,
-/// otherwise the memory limit's row cap divided by the halo reserve.
-std::int64_t chunk_core_cap_from_options(const ChunkOptions& opts);
 
 /// Parse scale_std: "25%" relative to scale, or absolute number like "5.0"
 double parse_scale_std(const std::string& scale_std, double scale);
