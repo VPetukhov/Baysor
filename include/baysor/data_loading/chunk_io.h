@@ -9,12 +9,11 @@
 // `PageCachePrefetcher` warms the next streamed chunk's files on a helper
 // thread (one `posix_fadvise(POSIX_FADV_WILLNEED)` per 128 KiB on Linux; a
 // read into a scratch buffer elsewhere), so the current chunk's compute hides
-// the next chunk's device reads. It holds one request at a time; `wait()`
-// returns after it, and the EM loops log the wait - the remaining device time
-// the compute did not cover.
+// the next chunk's device reads. It holds one request at a time. On Linux the
+// helper only issues asynchronous requests, so `wait()` joins it in
+// microseconds whether or not the pages have arrived.
 
 #include <algorithm>
-#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
@@ -31,10 +30,9 @@
 namespace baysor {
 
 /// Warms the page cache of the given files on a helper thread, one request at
-/// a time. `start()` joins the previous request, so the previous chunk's
-/// files are ready before its read and the caller's `wait()` only pays the
-/// remaining time. Paths that do not exist are skipped silently (a request may
-/// name a file an outer loop has not written yet).
+/// a time. `start()` joins the previous request. Paths that do not exist are
+/// skipped silently (a request may name a file an outer loop has not written
+/// yet).
 class PageCachePrefetcher {
 public:
     PageCachePrefetcher() = default;
@@ -51,21 +49,10 @@ public:
         });
     }
 
-    /// Wait for the request in flight and return the seconds spent waiting
-    /// (the tail the current chunk's compute did not hide). Adds to `waited()`.
-    double wait() {
-        if (!thread_.joinable()) return 0.0;
-        const auto t0 = std::chrono::steady_clock::now();
-        thread_.join();
-        const double seconds = std::chrono::duration<double>(
-            std::chrono::steady_clock::now() - t0).count();
-        waited_ += seconds;
-        return seconds;
+    /// Join the helper of the request in flight.
+    void wait() {
+        if (thread_.joinable()) thread_.join();
     }
-
-    /// The total time spent in wait() since the last reset().
-    double waited() const { return waited_; }
-    void reset() { waited_ = 0.0; }
 
 private:
     static void warm_file(const std::string& path) {
@@ -101,7 +88,6 @@ private:
     }
 
     std::thread thread_;
-    double waited_ = 0.0;
 };
 
 }  // namespace baysor

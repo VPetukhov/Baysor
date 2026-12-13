@@ -2752,10 +2752,9 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
             options.recorded_trajectory->push_back(exprs);
         sums.setZero();
         detail::MrfStepStats total;
-        double prefetch_wait = 0.0;
         for (std::size_t c = 0; c < chunks.size(); ++c) {
             const ChunkPhase1Info& info = chunks[c];
-            prefetch_wait += prefetcher.wait();
+            prefetcher.wait();
             const MrfInput* input = nullptr;
             const MrfChunkGraph* chunk = nullptr;
             if (residency.chunk_resident[c]) {
@@ -2819,15 +2818,14 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         if (options.log) {
             const double iter_seconds = seconds_since(iter_t0);
             spdlog::info("Profile iteration {}: max_diff={:.4f}, share_above_tol={:.2e}, "
-                         "change_frac={:.4f}, {:.1f} s, {:.3f} GB read{}, prefetch wait {:.2f} s.",
+                         "change_frac={:.4f}, {:.1f} s, {:.3f} GB read{}.",
                          iter + 1, total.max_diff, above_tol_frac,
                          static_cast<double>(total.changed) / static_cast<double>(n_core),
                          iter_seconds, static_cast<double>(iter_read_bytes) / 1e9,
                          residency.resident_chunks == static_cast<int>(chunks.size()) &&
                                  in_memory
                              ? " (graphs, inputs and probabilities resident)"
-                             : "",
-                         prefetch_wait);
+                             : "");
         }
         if (detail::mrf_quantile_stop_reached(above_tol_counts, n_core, stop_window)) {
             converged = true;

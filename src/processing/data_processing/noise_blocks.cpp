@@ -227,14 +227,13 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
     double signal_count = n1;
     for (int iter = 0; iter < options.max_iters; ++iter) {
         const auto iter_t0 = std::chrono::steady_clock::now();
-        double prefetch_wait = 0.0;
         std::int64_t iter_read_bytes = 0;
         double w1 = 0.0, wx1 = 0.0, wxx1 = 0.0;
         double w2 = 0.0, wx2 = 0.0, wxx2 = 0.0;
         double next_n1 = 0.0;
         for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
             NoiseFitBlock<IdxT>& block = *blocks[bi];
-            prefetch_wait += prefetcher.wait();
+            prefetcher.wait();
             block.load(&load_buffers, /*with_graph=*/true);
             iter_read_bytes += block.load_bytes();
             const std::int64_t n = static_cast<std::int64_t>(block.n_molecules());
@@ -301,10 +300,9 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
         if (options.log) {
             const double iter_seconds = std::chrono::duration<double>(
                 std::chrono::steady_clock::now() - iter_t0).count();
-            spdlog::info("Noise iteration {}: max_rel_change={:.4g}, {:.1f} s, {:.1f} MB read, "
-                         "prefetch wait {:.2f} s.",
+            spdlog::info("Noise iteration {}: max_rel_change={:.4g}, {:.1f} s, {:.1f} MB read.",
                          iter + 1, param_diff, iter_seconds,
-                         static_cast<double>(iter_read_bytes) / 1e6, prefetch_wait);
+                         static_cast<double>(iter_read_bytes) / 1e6);
         }
         mu1 = new_mu1;
         sigma1 = new_sigma1;

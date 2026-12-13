@@ -1416,8 +1416,6 @@ TEST(MrfChunks, ProfileAndNoiseLogEveryIterationWithoutVerbose) {
               static_cast<std::size_t>(fit.chunks.front().iterations));
     EXPECT_NE(logs.find("MB read"), std::string::npos) << logs;
     EXPECT_NE(logs.find("GB read"), std::string::npos) << logs;
-    // The prefetch runs in the file mode and reports its wait in both loops.
-    EXPECT_NE(logs.find("prefetch wait"), std::string::npos) << logs;
 }
 
 #if defined(__linux__)
@@ -1459,8 +1457,11 @@ TEST(ChunkIo, PrefetchWarmsThePageCache) {
     ASSERT_EQ(::posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED), 0);
     const std::int64_t cold = resident_pages();
     PageCachePrefetcher prefetcher;
+    const auto t0 = std::chrono::steady_clock::now();
     prefetcher.start({path});
-    EXPECT_LT(prefetcher.wait(), 1.0) << "issuing the read requests must not block";
+    prefetcher.wait();
+    EXPECT_LT(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), 1.0)
+        << "issuing the read requests must not block";
     // WILLNEED starts the reads and returns; the kernel fills the cache in the
     // background, so poll for the pages the helper asked for.
     // Every page of the file, not half of them: one request is clamped to the
