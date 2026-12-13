@@ -214,6 +214,7 @@ StoreFixture build_store(const TempDir& dir, int n_side, double step, bool singl
     const ChunkGrid grid = chunk_grid_from_detection(g16, fine, det);
     ChunkParams params;
     params.molecule_budget = single_chunk ? 1 : budget;
+    params.single_chunk = single_chunk;
     params.halo_um = halo_um;
     ChunkScanSpec spec;
     spec.input = fixture.csv;
@@ -225,14 +226,7 @@ StoreFixture build_store(const TempDir& dir, int n_side, double step, bool singl
     spec.need_prior_counts = true;
     spec.chunked_components = {1};
     const ChunkTableResult info = scan_chunk_tables(spec);
-    class NoCutPlanner : public ChunkCutPlanner {
-    public:
-        std::vector<ChunkCut> plan_region(const ChunkRegionView&, std::int64_t) const override {
-            return {};
-        }
-    } no_cut;
-    const ChunkPlan plan =
-        plan_chunks(grid, params, /*scale=*/-1.0, single_chunk ? &no_cut : nullptr);
+    const ChunkPlan plan = plan_chunks(grid, params, /*scale=*/-1.0);
     EXPECT_FALSE(plan.chunks.empty());
     if (single_chunk) EXPECT_EQ(plan.chunks.size(), 1u);
     fixture.store = dir.file("store");

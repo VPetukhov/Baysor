@@ -340,15 +340,6 @@ static double chunk_scale_from_options(const RunOptions& opts) {
     return opts.segmentation.scale > 0 ? opts.segmentation.scale : -1.0;
 }
 
-/// The planner of --chunks-force: every region stays one chunk, whatever its
-/// mass, so that the chunk machinery runs on a single block per piece.
-class SingleChunkPlanner : public ChunkCutPlanner {
-public:
-    std::vector<ChunkCut> plan_region(const ChunkRegionView&, std::int64_t) const override {
-        return {};
-    }
-};
-
 /// The smallest mass of a non-empty component of the grid.
 static std::int64_t smallest_component_mass(const ChunkGrid& grid) {
     std::vector<std::int64_t> totals;
@@ -415,9 +406,8 @@ static ChunkPreparation prepare_chunks(
 ) {
     ChunkPreparation out;
     // --chunks-force: one chunk per piece. The budget only has to be below
-    // every piece's mass for plan_chunks() to plan it; the planner returns no
-    // cut, so the piece stays a single chunk.
-    SingleChunkPlanner single_chunk_planner;
+    // every piece's mass for plan_chunks() to plan it; the plan cuts nothing,
+    // so the piece stays a single chunk.
     // The cap has a per-cell term (the segmentation and the finalisation hold
     // state per initial cell), so it needs the piece's initial cells per
     // molecule. That comes from the tables pass (the same `piece_n_cells_init`
@@ -432,11 +422,9 @@ static ChunkPreparation prepare_chunks(
         : chunk_core_cap(static_cast<double>(opts.chunks.memory_limit), kChunkHaloReserve,
                          max_cells_per_row, tissue.n_dims, tissue.n_genes);
     std::int64_t plan_row_cap = 0;
-    const ChunkCutPlanner* planner = nullptr;
     if (opts.chunks.force_single) {
         const std::int64_t smallest = smallest_component_mass(tissue.plan_grid);
         plan_budget = std::max<std::int64_t>(1, smallest - 1);
-        planner = &single_chunk_planner;
     }
     std::vector<int> above = components_above_budget(tissue.plan_grid, plan_budget);
     if (above.empty()) return out;
@@ -604,7 +592,7 @@ static ChunkPreparation prepare_chunks(
     // single chunk), so that a run with one big and one small piece writes all
     // of its outputs here.
     params.chunk_every_component = true;
-    params.bin_um = 16.0;
+    params.single_chunk = opts.chunks.force_single;
     params.halo_um = opts.chunks.halo > 0 ? opts.chunks.halo : -1.0;
     params.prior_cells = opts.chunks.prior_cells;
     if (!opts.chunks.force_single) {
@@ -635,7 +623,7 @@ static ChunkPreparation prepare_chunks(
             table.prior_geometry_set = false;
         }
     }
-    out.plan = plan_chunks(tissue.plan_grid, params, scale, planner,
+    out.plan = plan_chunks(tissue.plan_grid, params, scale,
                            prior_input.cells.empty() ? nullptr : &prior_input);
     if (!opts.chunks.force_single && plan_row_cap > 0 &&
         out.plan.largest_chunk_molecules() > plan_row_cap) {

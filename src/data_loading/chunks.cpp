@@ -171,37 +171,6 @@ PlanItem extract_item(const ChunkGrid& g, std::int64_t i0, std::int64_t j0, std:
     return it;
 }
 
-ChunkRegionView region_view(const PlanItem& it) {
-    ChunkRegionView v;
-    v.width = it.i1 - it.i0;
-    v.height = it.j1 - it.j0;
-    v.i0 = it.i0;
-    v.j0 = it.j0;
-    v.mass = it.mass.data();
-    v.signal = it.signal.empty() ? nullptr : it.signal.data();
-    v.occupied = it.occupied.data();
-    v.total_mass = std::accumulate(it.mass.begin(), it.mass.end(), std::int64_t{0});
-    return v;
-}
-
-/// The occupied bounding box of a mask, or false when it is empty.
-bool mask_bbox(const std::vector<std::uint8_t>& mask, std::int64_t w, std::int64_t h,
-               std::int64_t& i0, std::int64_t& j0, std::int64_t& i1, std::int64_t& j1) {
-    i0 = w; j0 = h; i1 = 0; j1 = 0;
-    bool any = false;
-    for (std::int64_t j = 0; j < h; ++j) {
-        for (std::int64_t i = 0; i < w; ++i) {
-            if (!mask[static_cast<std::size_t>(j * w + i)]) continue;
-            any = true;
-            i0 = std::min(i0, i);
-            i1 = std::max(i1, i + 1);
-            j0 = std::min(j0, j);
-            j1 = std::max(j1, j + 1);
-        }
-    }
-    return any;
-}
-
 } // namespace
 
 // ============================================================================
@@ -297,6 +266,21 @@ bool ChunkMap::operator==(const ChunkMap& o) const {
 
 namespace {
 
+/// The seam search: the band half-width around the target column (a fraction
+/// of the side), the largest staircase step (bins per row) and the largest
+/// occupied-bbox aspect of a leaf-sized side.
+constexpr double kSeamBand = 0.10;
+constexpr int kSeamStep = 3;
+constexpr double kSeamMaxAspect = 2.5;
+
+/// The budgets of the cut step: the hard cap of a chunk core, the soft target
+/// and the margin (cuts stay this many bins from either end of a region).
+struct CutOptions {
+    std::int64_t budget = 0;
+    std::int64_t target = 0;
+    int margin = 0;
+};
+
 /// (axis, leaves per strip) of the shape plan of REPORT.md §7.2.
 struct StripPlan {
     char axis = 'x';
@@ -366,11 +350,12 @@ struct CutFrame {
     std::int64_t total_mass = 0;
 };
 
-CutFrame make_cut_frame(const ChunkRegionView& region, char axis) {
+CutFrame make_cut_frame(const PlanItem& region, char axis) {
     CutFrame f;
     const bool x_axis = axis == 'x';
-    f.W = x_axis ? region.width : region.height;
-    f.H = x_axis ? region.height : region.width;
+    const std::int64_t width = region.i1 - region.i0, height = region.j1 - region.j0;
+    f.W = x_axis ? width : height;
+    f.H = x_axis ? height : width;
     const std::size_t n = static_cast<std::size_t>(f.W * f.H);
     f.mass.assign(n, 0);
     f.signal.assign(n, 0);
@@ -380,11 +365,11 @@ CutFrame make_cut_frame(const ChunkRegionView& region, char axis) {
             // The region is row-major (rows are y, columns x); in the cut frame
             // of axis 'y' the frame row is x and the frame column is y.
             const std::size_t global = x_axis
-                ? static_cast<std::size_t>(j * region.width + i)
-                : static_cast<std::size_t>(i * region.width + j);
+                ? static_cast<std::size_t>(j * width + i)
+                : static_cast<std::size_t>(i * width + j);
             f.mass[local] = static_cast<double>(region.mass[global]);
             f.total_mass += region.mass[global];
-            f.signal[local] = region.signal ? static_cast<double>(region.signal[global]) : 0.0;
+            f.signal[local] = static_cast<double>(region.signal[global]);
         }
     }
     f.total = std::accumulate(f.mass.begin(), f.mass.end(), 0.0);
@@ -761,30 +746,30 @@ void dp_seam(const std::vector<double>& vcost, const std::vector<double>& hpref,
 
 /// The per-cut search: seam, straight fallbacks, the aspect guard and the soft
 /// target. Mirrors `_cut_one`/`_monotone_cut` of the prototype.
-CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t k_total,
+CutPath search_cut(const CutFrame& f, const CutOptions& opts, std::int64_t k_total,
                    std::int64_t k_i, std::int64_t cum, double target,
                    const std::vector<std::int64_t>& prev_left, double prev_mass,
                    double next_target, std::vector<std::string>* notes) {
     const std::int64_t H = f.H, W = f.W;
     const double total = f.total;
-    const std::int64_t budget = opts.molecule_budget;
+    const std::int64_t budget = opts.budget;
     CutPath none;
     if (W < 2 || H < 1) return none;
     const std::int64_t prev_min = *std::min_element(prev_left.begin(), prev_left.end());
     const std::int64_t prev_max = *std::max_element(prev_left.begin(), prev_left.end());
     const std::vector<double> axis_mass = column_mass(f);
-    const std::int64_t c0 = boundary_at(axis_mass, target, opts.margin_bins);
+    const std::int64_t c0 = boundary_at(axis_mass, target, opts.margin);
     if (c0 < 0) return none;
 
     // The window is the hard cap of every chunk.
     const CountWindow window = count_window(f.total_mass, k_total, cum, k_i, prev_mass, budget,
-                                            opts.target_molecules);
+                                            opts.target);
 
     // The straight cut at the bracket column of the target.
     auto straight_path = [&](const char* mode) -> CutPath {
         CutPath p;
         const std::int64_t m = std::min<std::int64_t>(
-            opts.margin_bins, std::max<std::int64_t>(0, (W - 2) / 2));
+            opts.margin, std::max<std::int64_t>(0, (W - 2) / 2));
         const std::int64_t cmin = std::max<std::int64_t>(1 + m, prev_max + 1);
         const std::int64_t cmax = std::max<std::int64_t>(cmin, W - 1 - m);
         const std::int64_t b = boundary_bracket(axis_mass, target, cmin, cmax);
@@ -816,9 +801,9 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
     {
         const std::int64_t band = std::max<std::int64_t>(
             1, static_cast<std::int64_t>(std::nearbyint(
-                   opts.seam_band * static_cast<double>(W))));
+                   kSeamBand * static_cast<double>(W))));
         const std::int64_t m = std::min<std::int64_t>(
-            opts.margin_bins, std::max<std::int64_t>(0, (W - 2) / 2));
+            opts.margin, std::max<std::int64_t>(0, (W - 2) / 2));
         std::int64_t c_lo = std::max<std::int64_t>(1 + m, c0 - band);
         std::int64_t c_hi = std::min<std::int64_t>(W - 1 - m, c0 + band);
         c_lo = std::max(c_lo, prev_min + 1);
@@ -896,7 +881,7 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
                 if (entry.first == lam) return entry.second;
             }
             std::vector<int> band_index;
-            dp_seam(vcost, hpref, penalty, H, B, lam, opts.seam_step, &band_index);
+            dp_seam(vcost, hpref, penalty, H, B, lam, kSeamStep, &band_index);
             std::vector<std::int64_t> c(static_cast<std::size_t>(H));
             for (std::int64_t j = 0; j < H; ++j) {
                 c[static_cast<std::size_t>(j)] =
@@ -1013,7 +998,7 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
     // stays at the floor column and always leaves the next one free.
     if (next_target > 0) {
         const std::int64_t m = std::min<std::int64_t>(
-            opts.margin_bins, std::max<std::int64_t>(0, (W - 2) / 2));
+            opts.margin, std::max<std::int64_t>(0, (W - 2) / 2));
         const std::int64_t next_floor = boundary_bracket(
             axis_mass, next_target, std::max<std::int64_t>(1 + m, prev_max + 1), W - 1);
         if (next_floor > 0) {
@@ -1026,12 +1011,12 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
     }
 
     // ---- the aspect guard of §7.2 ----------------------------------------
-    if (opts.seam_max_aspect > 0) {
+    {
         bool guard = false;
-        if (k_i == 1) guard = occupied_aspect(f, prev_left, chosen.c) > opts.seam_max_aspect;
+        if (k_i == 1) guard = occupied_aspect(f, prev_left, chosen.c) > kSeamMaxAspect;
         if (!guard && k_total - cum == 1) {
             const std::vector<std::int64_t> full(static_cast<std::size_t>(H), W);
-            guard = occupied_aspect(f, chosen.c, full) > opts.seam_max_aspect;
+            guard = occupied_aspect(f, chosen.c, full) > kSeamMaxAspect;
         }
         if (guard) {
             const CutPath fallback = jogged_straight("straight_shape_guard");
@@ -1062,16 +1047,23 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
 
 namespace {
 
+/// The cuts of one region: the shape plan's axis and leaves per strip, and one
+/// boundary per cut (region-local; for axis 'x' one entry per row, the first
+/// bin of the right strip, for 'y' one per column). No boundary: no cut.
+struct RegionCuts {
+    char axis = 'x';
+    std::vector<std::int64_t> leaves;
+    std::vector<std::vector<std::int64_t>> boundaries;
+};
+
 /// The cuts of one region: the shape plan's strips, cut one after the other.
-std::vector<ChunkCut> plan_region_cuts(const ChunkRegionView& region, std::int64_t leaves,
-                                       const ChunkCutOptions& opts,
-                                       std::vector<std::string>* notes) {
-    std::vector<ChunkCut> out;
-    if (leaves < 2 || region.width < 2 || region.height < 2) return out;
-    const StripPlan plan = make_strip_plan(leaves, region.width, region.height);
-    if (plan.leaves.size() < 2) return out;
+RegionCuts plan_region_cuts(const PlanItem& region, std::int64_t leaves,
+                            const CutOptions& opts, std::vector<std::string>* notes) {
+    RegionCuts out;
+    const std::int64_t width = region.i1 - region.i0, height = region.j1 - region.j0;
+    if (leaves < 2 || width < 2 || height < 2) return out;
+    const StripPlan plan = make_strip_plan(leaves, width, height);
     const CutFrame f = make_cut_frame(region, plan.axis);
-    if (f.W < 2 || f.H < 2) return out;
     std::vector<std::int64_t> prev_left(static_cast<std::size_t>(f.H), 0);
     double prev_mass = 0;
     std::int64_t cum = 0;
@@ -1090,37 +1082,23 @@ std::vector<ChunkCut> plan_region_cuts(const ChunkRegionView& region, std::int64
         CutPath path = search_cut(f, opts, leaves, k_i, cum, target, prev_left, prev_mass,
                                   next_target, notes);
         if (path.c.empty()) {
-            if (notes) {
-                notes->push_back("a region of " + std::to_string(leaves) +
-                                 " leaves has no boundary for cut " +
-                                 std::to_string(s + 1));
-            }
-            return {};
+            notes->push_back("a region of " + std::to_string(leaves) +
+                             " leaves has no boundary for cut " + std::to_string(s + 1));
+            out.boundaries.clear();
+            return out;
         }
         // search_cut returns a boundary right of the previous cut in every
         // row and left of the last column.
         prev_left = path.c;
         prev_mass = path.left;
-        ChunkCut cut;
-        cut.axis = plan.axis;
-        cut.boundary = path.c;
-        out.push_back(std::move(cut));
+        out.boundaries.push_back(std::move(path.c));
     }
+    out.axis = plan.axis;
+    out.leaves = plan.leaves;
     return out;
 }
 
 } // namespace
-
-std::vector<ChunkCut> SeamChunkCutter::plan_region(const ChunkRegionView& region,
-                                                   std::int64_t leaves) const {
-    return plan_region_cuts(region, leaves, opts_, &notes_);
-}
-
-std::vector<std::string> SeamChunkCutter::take_notes() const {
-    std::vector<std::string> out;
-    out.swap(notes_);
-    return out;
-}
 
 // ============================================================================
 // The plan
@@ -1167,51 +1145,17 @@ bool chunking_needed(const ChunkGrid& grid, std::int64_t molecule_budget) {
 
 namespace {
 
-/// The leaf count of every strip of a region, when the cutter's own shape plan
-/// cannot be recovered (a custom `ChunkCutPlanner`): at least one leaf per
-/// strip, the rest proportional to the strip mass.
-std::vector<std::int64_t> distribute_leaves(const std::vector<std::int64_t>& masses,
-                                            std::int64_t leaves) {
-    const std::int64_t n = static_cast<std::int64_t>(masses.size());
-    std::vector<std::int64_t> out(static_cast<std::size_t>(std::max<std::int64_t>(n, 0)), 1);
-    if (n <= 0) return out;
-    if (leaves <= n) return out;
-    const double total = static_cast<double>(
-        std::accumulate(masses.begin(), masses.end(), std::int64_t{0}));
-    if (!(total > 0)) return out;
-    const std::int64_t extra = leaves - n;
-    std::vector<std::pair<double, std::int64_t>> fractions;
-    std::int64_t used = 0;
-    for (std::int64_t i = 0; i < n; ++i) {
-        const double share = static_cast<double>(extra) *
-                             static_cast<double>(masses[static_cast<std::size_t>(i)]) / total;
-        const std::int64_t whole = static_cast<std::int64_t>(std::floor(share));
-        out[static_cast<std::size_t>(i)] += whole;
-        used += whole;
-        fractions.emplace_back(share - static_cast<double>(whole), i);
-    }
-    std::sort(fractions.begin(), fractions.end(),
-              [](const std::pair<double, std::int64_t>& a,
-                 const std::pair<double, std::int64_t>& b) {
-                  if (a.first != b.first) return a.first > b.first;
-                  return a.second < b.second;
-              });
-    for (std::int64_t i = 0; i < extra - used; ++i) {
-        out[static_cast<std::size_t>(fractions[static_cast<std::size_t>(i)].second)]++;
-    }
-    return out;
-}
-
 /// Emit the leaves of one region: recursively cut it until every leaf is one
 /// chunk, and write the leaf label to every occupied bin of the leaf.
 ///
 /// `leaves` is the number of chunks the parent planned for this region; the
 /// strips keep the shape plan's own leaf counts (a chunk may take more than its
-/// fair share, up to the cap).
-void emit_leaves(const ChunkGrid& grid, PlanItem root, std::int64_t leaves,
-                 const ChunkCutPlanner& cutter, std::int64_t core_cap, std::int32_t* next_label,
-                 std::vector<std::int32_t>* labels,
-                 std::vector<std::string>* notes) {
+/// fair share, up to the cap `opts.budget`). With `single_chunk` no region is
+/// cut. The cut step's diagnostics go to `cut_notes`, the leaves' to `notes`.
+void emit_leaves(std::int64_t grid_nx, PlanItem root, std::int64_t leaves,
+                 const CutOptions& opts, bool single_chunk, std::int32_t* next_label,
+                 std::vector<std::int32_t>* labels, std::vector<std::string>* notes,
+                 std::vector<std::string>* cut_notes) {
     struct Frame {
         PlanItem item;
         std::int64_t leaves;
@@ -1223,129 +1167,72 @@ void emit_leaves(const ChunkGrid& grid, PlanItem root, std::int64_t leaves,
         std::int64_t here = std::max<std::int64_t>(1, stack.back().leaves);
         stack.pop_back();
         const std::int64_t w = it.i1 - it.i0, h = it.j1 - it.j0;
-        if (core_cap > 0) {
-            // The parent's cut may have left this region with more mass than
-            // its planned chunks can hold (only when a cut had no feasible
-            // window): give it the chunks the cap requires.
-            const std::int64_t total = std::accumulate(it.mass.begin(), it.mass.end(),
-                                                       std::int64_t{0});
-            const std::int64_t needed = std::max<std::int64_t>(
-                1, (total + core_cap - 1) / core_cap);
-            here = std::max(here, needed);
-        }
-        bool unsplit = here <= 1 || w < 2 || h < 2;
-        std::vector<PlanItem> strips;
-        std::vector<std::int64_t> strip_leaves;
-        if (!unsplit) {
-            const ChunkRegionView view = region_view(it);
-            const std::vector<ChunkCut> cuts = cutter.plan_region(view, here);
-            if (cuts.empty()) {
-                unsplit = true;
-            } else {
-                const char axis = cuts.front().axis;
-                if (axis != 'x' && axis != 'y') throw std::runtime_error(
-                    "chunk plan: the cutter returned an unknown axis");
-                std::vector<std::vector<std::uint8_t>> cumulative;
-                for (const auto& cut : cuts) {
-                    if (cut.axis != axis) throw std::runtime_error(
-                        "chunk plan: the cutter mixed cut axes in one region");
-                    const std::int64_t expect = axis == 'x' ? h : w;
-                    if (static_cast<std::int64_t>(cut.boundary.size()) != expect) {
-                        throw std::runtime_error(
-                            "chunk plan: a cut boundary has the wrong length");
-                    }
-                    std::vector<std::uint8_t> left(it.occupied.size(), 0);
-                    for (std::int64_t j = 0; j < h; ++j) {
-                        for (std::int64_t i = 0; i < w; ++i) {
-                            const std::size_t b = static_cast<std::size_t>(j * w + i);
-                            if (!it.occupied[b]) continue;
-                            const std::int64_t along = axis == 'x' ? i : j;
-                            const std::int64_t across = axis == 'x' ? j : i;
-                            const std::int64_t bnd =
-                                cut.boundary[static_cast<std::size_t>(across)];
-                            if (along < bnd) left[b] = 1;
-                        }
-                    }
-                    cumulative.push_back(std::move(left));
-                }
-                std::vector<std::vector<std::uint8_t>> masks;
-                std::vector<std::uint8_t> previous(it.occupied.size(), 0);
-                for (const auto& left : cumulative) {
-                    std::vector<std::uint8_t> strip(it.occupied.size(), 0);
-                    for (std::size_t b = 0; b < strip.size(); ++b) {
-                        strip[b] = static_cast<std::uint8_t>(left[b] && !previous[b]);
-                    }
-                    masks.push_back(std::move(strip));
-                    previous = left;
-                }
-                std::vector<std::uint8_t> last(it.occupied.size(), 0);
-                for (std::size_t b = 0; b < last.size(); ++b) {
-                    last[b] = static_cast<std::uint8_t>(it.occupied[b] && !previous[b]);
-                }
-                masks.push_back(std::move(last));
-                bool empty = false;
-                for (const auto& m : masks) {
-                    if (std::none_of(m.begin(), m.end(), [](std::uint8_t v) { return v != 0; })) {
-                        empty = true;
-                        break;
-                    }
-                }
-                if (empty) {
-                    unsplit = true;
-                } else {
-                    for (const auto& mask : masks) {
-                        std::int64_t mi0, mj0, mi1, mj1;
-                        if (!mask_bbox(mask, w, h, mi0, mj0, mi1, mj1)) continue;
-                        PlanItem sub = extract_item(grid, it.i0 + mi0, it.j0 + mj0,
-                                                    it.i0 + mi1, it.j0 + mj1);
-                        const std::int64_t sw = mi1 - mi0, sh = mj1 - mj0;
-                        for (std::int64_t j = 0; j < sh; ++j) {
-                            for (std::int64_t i = 0; i < sw; ++i) {
-                                const std::size_t dst = static_cast<std::size_t>(j * sw + i);
-                                const std::size_t src = static_cast<std::size_t>(
-                                    (mj0 + j) * w + (mi0 + i));
-                                if (!mask[src]) {
-                                    sub.occupied[dst] = 0;
-                                    sub.mass[dst] = 0;
-                                    sub.signal[dst] = 0;
-                                }
-                            }
-                        }
-                        strips.push_back(std::move(sub));
-                    }
-                }
+        // The parent's cut may have left this region with more mass than its
+        // planned chunks can hold (only when a cut had no feasible window):
+        // give it the chunks the cap requires.
+        const std::int64_t total = std::accumulate(it.mass.begin(), it.mass.end(),
+                                                   std::int64_t{0});
+        here = std::max(here, std::max<std::int64_t>(1, (total + opts.budget - 1) / opts.budget));
+        RegionCuts cuts;
+        if (here > 1 && !single_chunk) cuts = plan_region_cuts(it, here, opts, cut_notes);
+        // Every occupied bin's strip: the number of boundaries at or before it
+        // (the boundaries of one region increase in every row).
+        const std::size_t n_strips = cuts.boundaries.size() + 1;
+        std::vector<std::uint32_t> strip_of(it.occupied.size(), 0);
+        struct Box { std::int64_t i0, j0, i1, j1; std::int64_t bins = 0; };
+        std::vector<Box> boxes(n_strips, Box{w, h, 0, 0});
+        for (std::int64_t j = 0; j < h; ++j) {
+            for (std::int64_t i = 0; i < w; ++i) {
+                const std::size_t b = static_cast<std::size_t>(j * w + i);
+                if (!it.occupied[b]) continue;
+                const std::int64_t along = cuts.axis == 'x' ? i : j;
+                const std::size_t across = static_cast<std::size_t>(cuts.axis == 'x' ? j : i);
+                std::uint32_t k = 0;
+                while (k + 1 < n_strips && along >= cuts.boundaries[k][across]) ++k;
+                strip_of[b] = k;
+                Box& box = boxes[k];
+                box.i0 = std::min(box.i0, i); box.i1 = std::max(box.i1, i + 1);
+                box.j0 = std::min(box.j0, j); box.j1 = std::max(box.j1, j + 1);
+                ++box.bins;
             }
         }
+        const bool unsplit = n_strips == 1 ||
+            std::any_of(boxes.begin(), boxes.end(), [](const Box& box) { return box.bins == 0; });
         if (unsplit) {
             const std::int32_t label = ++(*next_label);
             for (std::int64_t j = 0; j < h; ++j) {
                 for (std::int64_t i = 0; i < w; ++i) {
-                    const std::size_t local = static_cast<std::size_t>(j * w + i);
-                    if (!it.occupied[local]) continue;
-                    const std::size_t global = static_cast<std::size_t>(
-                        (it.j0 + j) * grid.nx + (it.i0 + i));
-                    (*labels)[global] = label;
+                    if (!it.occupied[static_cast<std::size_t>(j * w + i)]) continue;
+                    (*labels)[static_cast<std::size_t>((it.j0 + j) * grid_nx + (it.i0 + i))] = label;
                 }
             }
-            if (here > 1 && notes) {
+            if (here > 1) {
                 notes->push_back("a region of " + std::to_string(here) +
                                  " leaves stayed one chunk (no admissible cut)");
             }
-        } else {
-            const StripPlan sp = make_strip_plan(here, w, h);
-            if (sp.leaves.size() == strips.size()) strip_leaves = sp.leaves;
-            if (strip_leaves.empty()) {
-                std::vector<std::int64_t> masses;
-                masses.reserve(strips.size());
-                for (const auto& strip : strips) {
-                    masses.push_back(std::accumulate(strip.mass.begin(), strip.mass.end(),
-                                                     std::int64_t{0}));
+            continue;
+        }
+        for (std::size_t k = n_strips; k-- > 0;) {
+            const Box& box = boxes[k];
+            PlanItem strip;
+            strip.i0 = it.i0 + box.i0; strip.i1 = it.i0 + box.i1;
+            strip.j0 = it.j0 + box.j0; strip.j1 = it.j0 + box.j1;
+            const std::int64_t sw = box.i1 - box.i0;
+            const std::size_t n = static_cast<std::size_t>(sw * (box.j1 - box.j0));
+            strip.mass.assign(n, 0);
+            strip.signal.assign(n, 0);
+            strip.occupied.assign(n, 0);
+            for (std::int64_t j = box.j0; j < box.j1; ++j) {
+                for (std::int64_t i = box.i0; i < box.i1; ++i) {
+                    const std::size_t src = static_cast<std::size_t>(j * w + i);
+                    if (!it.occupied[src] || strip_of[src] != k) continue;
+                    const std::size_t dst = static_cast<std::size_t>((j - box.j0) * sw + (i - box.i0));
+                    strip.mass[dst] = it.mass[src];
+                    strip.signal[dst] = it.signal[src];
+                    strip.occupied[dst] = 1;
                 }
-                strip_leaves = distribute_leaves(masses, here);
             }
-            for (std::size_t k = strips.size(); k-- > 0;) {
-                stack.push_back(Frame{std::move(strips[k]), strip_leaves[k]});
-            }
+            stack.push_back(Frame{std::move(strip), cuts.leaves[k]});
         }
     }
 }
@@ -1682,23 +1569,18 @@ void finalize_plan(ChunkPlan& plan, const ChunkGrid& grid, const ChunkParams& pa
     }
 }
 
-/// The cap of a snap-eligible cell's bounding-box diagonal: the explicit
-/// ChunkParams::prior_cell_cap_um or the halo h (6 x scale by default). A cell
-/// larger than the smoothing scale cannot be moved without distorting a chunk.
-double prior_cell_cap(const ChunkParams& params, double halo_um, double bin_um) {
-    if (params.prior_cell_cap_um > 0) return params.prior_cell_cap_um;
-    if (halo_um > 0) return halo_um;
-    return 2.0 * bin_um;
-}
+/// The cap of a snap-eligible cell's bounding-box diagonal: the halo h (6 x
+/// scale by default). A cell larger than the smoothing scale cannot be moved
+/// without distorting a chunk.
+double prior_cell_cap(double halo_um) { return halo_um > 0 ? halo_um : 2.0 * kChunkBinUm; }
 
 /// Classify every prior cell once: real assigned labels, one tissue piece, a
 /// bounded box, a bounded molecule count and a complete bin list are eligible.
 /// The status is the reason a cell keeps the geometric rule otherwise.
-void classify_prior_cells(const ChunkPriorInput& in, const ChunkGrid& grid,
-                          const ChunkParams& params, double halo_um,
+void classify_prior_cells(const ChunkPriorInput& in, const ChunkParams& params, double halo_um,
                           std::vector<std::uint8_t>* eligible,
                           std::vector<ChunkPriorStatus>* status) {
-    const double cap = prior_cell_cap(params, halo_um, grid.bin_um);
+    const double cap = prior_cell_cap(halo_um);
     const std::int64_t mass_cap = std::max<std::int64_t>(
         1, static_cast<std::int64_t>(std::floor(
                kChunkPriorCellMassFraction * static_cast<double>(params.molecule_budget))));
@@ -1943,22 +1825,21 @@ void apply_prior_cells(ChunkPlan& plan, const ChunkGrid& grid,
 } // namespace
 
 static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& params,
-                                  double scale, const ChunkCutPlanner* planner,
-                                  const ChunkPriorInput* prior_cells, bool calibrate);
+                                  double scale, const ChunkPriorInput* prior_cells,
+                                  bool calibrate);
 
 ChunkPlan plan_chunks(const ChunkGrid& grid, const ChunkParams& params, double scale,
-                      const ChunkCutPlanner* planner,
                       const ChunkPriorInput* prior_cells) {
-    return plan_chunks_impl(grid, params, scale, planner, prior_cells, true);
+    return plan_chunks_impl(grid, params, scale, prior_cells, true);
 }
 
 static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& params,
-                                  double scale, const ChunkCutPlanner* planner,
-                                  const ChunkPriorInput* prior_cells, bool calibrate) {
+                                  double scale, const ChunkPriorInput* prior_cells,
+                                  bool calibrate) {
     if (!(params.molecule_budget > 0)) {
         throw std::invalid_argument("chunk plan: the molecule budget must be positive");
     }
-    if (!(params.bin_um > 0) || grid.bin_um != params.bin_um) {
+    if (grid.bin_um != kChunkBinUm) {
         throw std::invalid_argument("chunk plan: inconsistent bin size");
     }
     ChunkPlan plan;
@@ -1971,25 +1852,17 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
             throw std::invalid_argument(
                 "chunk plan: the halo needs a positive scale or an explicit halo size");
         }
-        plan.halo_um = params.halo_factor * scale;
+        plan.halo_um = kChunkHaloFactor * scale;
     }
     plan.halo_bins = plan.halo_um > 0
-        ? static_cast<int>(std::ceil(plan.halo_um / params.bin_um)) + 1 : 0;
+        ? static_cast<int>(std::ceil(plan.halo_um / kChunkBinUm)) + 1 : 0;
     plan.margin_bins = plan.halo_um > 0
-        ? static_cast<int>(std::ceil(4.0 * plan.halo_um / params.bin_um)) : 0;
+        ? static_cast<int>(std::ceil(4.0 * plan.halo_um / kChunkBinUm)) : 0;
     // The plan aims at `target` molecules per chunk and lets the seams move
     // mass up to `molecule_budget`; no target means the budget itself.
     const std::int64_t target = params.target_molecules > 0 ? params.target_molecules
                                                             : params.molecule_budget;
-    ChunkCutOptions cut_opts;
-    cut_opts.molecule_budget = params.molecule_budget;
-    cut_opts.target_molecules = target;
-    cut_opts.margin_bins = plan.margin_bins;
-    cut_opts.seam_band = params.seam_band;
-    cut_opts.seam_step = params.seam_step;
-    cut_opts.seam_max_aspect = params.seam_max_aspect;
-    SeamChunkCutter seam_planner(cut_opts);
-    const ChunkCutPlanner& cutter = planner ? *planner : seam_planner;
+    const CutOptions cut_opts{params.molecule_budget, target, plan.margin_bins};
 
 
     std::int32_t max_component = 0;
@@ -2008,11 +1881,11 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
     std::vector<ChunkPriorStatus> prior_status;
     std::vector<ChunkPriorCellResult> prior_results;
     if (snap_cells) {
-        classify_prior_cells(*prior_cells, grid, params, plan.halo_um, &prior_eligible,
+        classify_prior_cells(*prior_cells, params, plan.halo_um, &prior_eligible,
                              &prior_status);
     }
 
-    plan.map.base_bin = params.bin_um;
+    plan.map.base_bin = kChunkBinUm;
     plan.map.origin_x = grid.origin_x;
     plan.map.origin_y = grid.origin_y;
     plan.map.nx = grid.nx;
@@ -2057,9 +1930,10 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
             1, static_cast<std::int64_t>(std::ceil(
                    static_cast<double>(component_mass[static_cast<std::size_t>(c)]) /
                    static_cast<double>(target))));
-        emit_leaves(grid, std::move(root), roots, cutter, params.molecule_budget, &next_label,
-                    &plan.map.labels, &plan.notes);
-        for (const auto& note : cutter.take_notes()) {
+        std::vector<std::string> cut_notes;
+        emit_leaves(grid.nx, std::move(root), roots, cut_opts, params.single_chunk, &next_label,
+                    &plan.map.labels, &plan.notes, &cut_notes);
+        for (const auto& note : cut_notes) {
             plan.notes.push_back("component " + std::to_string(c) + ": " + note);
         }
     }
@@ -2092,7 +1966,7 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
                     1, std::min(target, static_cast<std::int64_t>(std::floor(
                                             0.9 * static_cast<double>(calibrated)))));
                 ChunkPlan replanned = plan_chunks_impl(
-                    grid, replanned_params, scale, planner, prior_cells, false);
+                    grid, replanned_params, scale, prior_cells, false);
                 replanned.params = params;
                 replanned.notes.push_back(
                     "re-planned with a core budget of " + std::to_string(calibrated) +
@@ -2116,6 +1990,7 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
             }
             if (offenders.empty()) break;
             std::int64_t split = 0;
+            std::vector<std::string> cut_notes;
             for (int id : offenders) {
                 if (id <= 0 || static_cast<std::size_t>(id) > plan.chunks.size()) continue;
                 // The occupied bins of the chunk.
@@ -2157,14 +2032,12 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
                     }
                 }
                 const std::int32_t before = next_label;
-                emit_leaves(grid, std::move(item), children, cutter, params.molecule_budget,
-                            &next_label,
-                            &plan.map.labels, &plan.notes);
+                emit_leaves(grid.nx, std::move(item), children, cut_opts, params.single_chunk,
+                            &next_label, &plan.map.labels, &plan.notes, &cut_notes);
                 // A region that admits no cut is re-emitted as one leaf with a
                 // new label: one label, not a split.
                 if (next_label - before >= 2) split++;
             }
-            const std::vector<std::string> cut_notes = cutter.take_notes();
             // Nothing was split: the same chunk would be tried again with the
             // same result, so stop without a note.
             if (split == 0) break;
@@ -3873,8 +3746,8 @@ nlohmann::ordered_json store_json(const ChunkStoreMeta& m) {
         {"has_z_column", m.has_z_column},
         {"is_3d", m.is_3d},
         {"params", {{"molecule_budget", m.params.molecule_budget},
-                    {"bin_um", m.params.bin_um},
-                    {"halo_factor", m.params.halo_factor},
+                    {"bin_um", kChunkBinUm},
+                    {"halo_factor", kChunkHaloFactor},
                     {"halo_um", m.params.halo_um},
                     {"chunk_every_component", m.params.chunk_every_component}}},
         {"halo_um", m.halo_um},
@@ -3910,8 +3783,6 @@ ChunkStoreMeta read_store_json(const nlohmann::json& j) {
     m.is_3d = j.value("is_3d", false);
     const auto& p = j.at("params");
     m.params.molecule_budget = p.value("molecule_budget", std::int64_t{16'000'000});
-    m.params.bin_um = p.value("bin_um", 16.0);
-    m.params.halo_factor = p.value("halo_factor", 6.0);
     m.params.halo_um = p.value("halo_um", -1.0);
     m.params.chunk_every_component = p.value("chunk_every_component", false);
     m.halo_um = j.value("halo_um", 0.0);

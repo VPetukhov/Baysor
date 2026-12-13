@@ -129,7 +129,6 @@ TEST(ChunksPlanner, TargetAtTheCapKeepsEveryChunkWithinTheBudget) {
         ChunkParams params;
         params.molecule_budget = budget;
         params.target_molecules = budget;  // the soft target at the cap
-        params.bin_um = 16;
         params.halo_um = 8;  // 2 bins: the margin is 2 bins, small grids
         const ChunkPlan plan = plan_chunks(g, params, -1.0);
         const std::int64_t exact = (mass + budget - 1) / budget;
@@ -365,7 +364,6 @@ TEST(ChunksPlanner, TargetAtTheCapOnTheStudySlides) {
         ChunkParams params;
         params.molecule_budget = cell.budget;
         params.target_molecules = cell.budget;  // the target at the cap
-        params.bin_um = f.bin_um;
         params.halo_um = 21.0;
         const ChunkPlan plan = plan_chunks(grid, params, -1.0);
         std::int64_t mass = 0;
@@ -1077,8 +1075,7 @@ TEST(ChunksPlanner, SlackTargetsOnTheStudySlides) {
         for (const double fraction : {0.9, 0.85, 0.8}) {
             ChunkParams params;
             params.molecule_budget = cell.budget;
-            params.bin_um = f.bin_um;
-            params.halo_um = 21.0;
+                params.halo_um = 21.0;
             params.target_molecules = static_cast<std::int64_t>(
                 std::llround(fraction * static_cast<double>(cell.budget)));
             const ChunkPlan plan = plan_chunks(grid, params, -1.0);

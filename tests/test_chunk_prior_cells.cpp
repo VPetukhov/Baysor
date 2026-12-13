@@ -132,7 +132,6 @@ ChunkParams cell_params(const ChunkGrid& grid) {
     // guarantee is about.
     params.target_molecules = 1000;
     params.row_budget = 0;
-    params.bin_um = grid.bin_um;
     params.halo_um = 40.0;
     params.chunk_every_component = true;
     params.prior_cells = true;
@@ -240,7 +239,7 @@ TEST(ChunkPriorCells, SnapsEligibleCellsWhole) {
     Fixture f = make_fixture(dir, t);
     ASSERT_GT(f.cells.cells.size(), 0u);
     const ChunkParams params = cell_params(f.grid);
-    f.plan = plan_chunks(f.grid, params, -1.0, nullptr, &f.cells);
+    f.plan = plan_chunks(f.grid, params, -1.0, &f.cells);
     ASSERT_GE(f.plan.chunks.size(), 4u);
     EXPECT_GT(f.plan.prior_stats.cells, 0);
     EXPECT_GT(f.plan.prior_stats.snapped, 0);
@@ -293,7 +292,7 @@ TEST(ChunkPriorCells, HaloCoversEverySnappedCore) {
     const CellTable t = make_cell_table();
     Fixture f = make_fixture(dir, t);
     const ChunkParams params = cell_params(f.grid);
-    f.plan = plan_chunks(f.grid, params, -1.0, nullptr, &f.cells);
+    f.plan = plan_chunks(f.grid, params, -1.0, &f.cells);
     ASSERT_GT(f.plan.prior_stats.snapped, 0);
     ASSERT_GT(f.plan.prior_stats.crossed, 0);
     const std::string store_dir = dir.file("chunks");
@@ -420,7 +419,7 @@ TEST(ChunkPriorCells, PostSnapRowsStayWithinTheCap) {
     Fixture f = make_fixture(dir, t);
     ChunkParams params = cell_params(f.grid);
     params.row_budget = 3000;
-    f.plan = plan_chunks(f.grid, params, -1.0, nullptr, &f.cells);
+    f.plan = plan_chunks(f.grid, params, -1.0, &f.cells);
     ASSERT_FALSE(f.plan.chunks.empty());
     for (const auto& c : f.plan.chunks) {
         EXPECT_LE(c.core_molecules + c.halo_molecules, params.row_budget)
@@ -435,7 +434,7 @@ TEST(ChunkPriorCells, EmptyPriorKeepsThePlanUnchanged) {
     const ChunkParams params = cell_params(f.grid);
     const ChunkPlan without = plan_chunks(f.grid, params, -1.0);
     const ChunkPriorInput empty;
-    const ChunkPlan with = plan_chunks(f.grid, params, -1.0, nullptr, &empty);
+    const ChunkPlan with = plan_chunks(f.grid, params, -1.0, &empty);
     EXPECT_EQ(without.map, with.map);
     EXPECT_EQ(without.halo_offsets, with.halo_offsets);
     EXPECT_EQ(without.halo_chunks, with.halo_chunks);

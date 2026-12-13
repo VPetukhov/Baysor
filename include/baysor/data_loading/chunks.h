@@ -9,7 +9,7 @@
 // is the seam planner (M2-noinf of notes/limited-memory/chunks/REPORT.md §7):
 // shape-planned strips, each cut the cheapest monotone staircase through the
 // least connected tissue, admissible only when it keeps the planned chunk
-// count; the cut step is a virtual interface.
+// count.
 //
 // Ownership is by 16 µm bin of the chunk label grid (`chunk_of`), like
 // `ComponentMap::component_of`. Bins of a component without molecules get the
@@ -397,31 +397,29 @@ struct ChunkParams {
     std::int64_t target_molecules = 0;
     /// The memory limit's cap on a chunk's rows (core + halo): after the exact
     /// halo, a chunk whose core + halo exceeds it is split again. 0 disables
-    /// the check (the raw planner of the tests and C3b).
+    /// the check.
     std::int64_t row_budget = 0;
-    /// The plan's grid (design §3.3).
-    double bin_um = 16.0;
-    /// The halo is h = halo_factor x scale; an explicit `halo_um > 0` wins.
-    double halo_factor = 6.0;
+    /// The halo h; < 0: kChunkHaloFactor x scale.
     double halo_um = -1.0;
     /// Plan every component of the piece, whatever its mass: a component at or
     /// below the budget becomes one chunk. A run that chunked a dataset uses
     /// this so that its small pieces are written by the same path.
     bool chunk_every_component = false;
-    /// The seam parameters of the geometry report §7.4.
-    double seam_band = 0.10;  ///< band half-width, fraction of the side
-    int seam_step = 3;        ///< maximum staircase step, bins per row
-    /// A leaf-sized side keeps an occupied-bbox aspect at most this.
-    double seam_max_aspect = 2.5;
     /// Snap every eligible prior cell whole into one chunk (on by default; the
     /// run disables it with --no-chunk-prior-cells). Without a column prior
-    /// nothing is snapped and the plan is byte-identical.
+    /// nothing is snapped and the plan is byte-identical. A cell whose box
+    /// diagonal is above the halo h is not moved whole (it is reported as too
+    /// large).
     bool prior_cells = true;
-    /// The cap on an eligible cell's bounding-box diagonal in coordinate
-    /// units; <= 0 means the halo h (6 x scale by default). A larger label is
-    /// not moved whole (it is reported as too large).
-    double prior_cell_cap_um = -1.0;
+    /// --chunks-force: no region is cut, every piece is one chunk whatever its
+    /// mass (the plan notes say which pieces are above the budget).
+    bool single_chunk = false;
 };
+
+/// The plan grid's bin in coordinate units and the halo per unit of scale
+/// (h = kChunkHaloFactor x scale unless ChunkParams::halo_um is set).
+inline constexpr double kChunkBinUm = 16.0;
+inline constexpr double kChunkHaloFactor = 6.0;
 
 /// The largest share of the chunk budget one prior cell may take to be snapped
 /// whole: a cell above it could push a chunk over the cap by itself and is
@@ -451,71 +449,6 @@ struct ChunkGrid {
         return component[static_cast<std::size_t>(j * nx + i)];
     }
     std::int64_t index_of(double x, double y) const;
-};
-
-/// A region of a component: its occupied bounding box (absolute bins) and its
-/// mass/signal/occupied mask, row-major over the box.
-struct ChunkRegionView {
-    std::int64_t width = 0;   ///< bins along x
-    std::int64_t height = 0;  ///< bins along y
-    /// Absolute grid bin of the region's local bin (0, 0).
-    std::int64_t i0 = 0, j0 = 0;
-    const std::int64_t* mass = nullptr;
-    const std::int64_t* signal = nullptr;  ///< null when nothing has a signal
-    const std::uint8_t* occupied = nullptr;
-    std::int64_t total_mass = 0;
-};
-
-/// One cut of a region. For axis 'x' the boundary has one entry per row of the
-/// region (the first bin of the right strip); for axis 'y' one entry per
-/// column (the first bin of the lower strip), in region-local coordinates.
-struct ChunkCut {
-    char axis = 'x';
-    std::vector<std::int64_t> boundary;
-};
-
-/// The parameters of the cut step.
-struct ChunkCutOptions {
-    /// The molecule budget T (the hard cap of a chunk core; 0 disables the
-    /// balance).
-    std::int64_t molecule_budget = 0;
-    /// The soft target of a chunk core (> 0).
-    std::int64_t target_molecules = 0;
-    /// Cuts are at least this many bins from either end of the region.
-    int margin_bins = 0;
-    double seam_band = 0.10;
-    int seam_step = 3;
-    double seam_max_aspect = 2.5;
-};
-
-/// The replaceable cut step of the planner. `plan_region` returns the cuts that
-/// split a region holding `leaves = ceil(mass / T)` leaves into its strips, in
-/// order; a cut takes everything before its boundary. The seam planner
-/// (`SeamChunkCutter`) implements it.
-class ChunkCutPlanner {
-public:
-    virtual ~ChunkCutPlanner() = default;
-    virtual std::vector<ChunkCut> plan_region(const ChunkRegionView& region,
-                                              std::int64_t leaves) const = 0;
-    /// Diagnostics of the cuts planned since the last call (a guard fallback, a
-    /// cut outside the cap window). Drained by `plan_chunks`.
-    virtual std::vector<std::string> take_notes() const { return {}; }
-};
-
-/// The planner: the shape plan of §7.2 with the edge-weight seam DP of §7.4
-/// (the cheapest monotone staircase whose cut weight is the sum of the bin
-/// edges it crosses; λ-bisected per-row balance), the no-inflation
-/// admissibility rule and the aspect guard of §7.2.
-class SeamChunkCutter : public ChunkCutPlanner {
-public:
-    explicit SeamChunkCutter(ChunkCutOptions opts = {}) : opts_(opts) {}
-    std::vector<ChunkCut> plan_region(const ChunkRegionView& region,
-                                      std::int64_t leaves) const override;
-    std::vector<std::string> take_notes() const override;
-
-private:
-    ChunkCutOptions opts_;
-    mutable std::vector<std::string> notes_;
 };
 
 /// One prior cell as the planner and the store see it: the exact rows of the
@@ -672,12 +605,12 @@ struct ChunkPlan {
 };
 
 /// Plan the chunks of every component that holds more than
-/// `params.molecule_budget` molecules. `grid.component` must assign every bin
-/// to a component (0 only outside the detection). With `planner == nullptr` the
-/// seam planner is used. The halo needs a scale: pass `params.halo_um > 0` or
-/// set `params`' `halo_factor` and the resolved scale in `scale`.
+/// `params.molecule_budget` molecules (every component with
+/// `chunk_every_component`). `grid.component` must assign every bin to a
+/// component (0 only outside the detection); the grid's bin is kChunkBinUm. The
+/// halo needs a scale: pass `params.halo_um >= 0` or the resolved scale in
+/// `scale`.
 ChunkPlan plan_chunks(const ChunkGrid& grid, const ChunkParams& params, double scale,
-                      const ChunkCutPlanner* planner = nullptr,
                       const ChunkPriorInput* prior_cells = nullptr);
 
 /// True when the point (x, y) is within `halo_um` of a core source of `chunk`:
