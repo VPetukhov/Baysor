@@ -410,7 +410,7 @@ std::pair<double, double> estimate_scale_from_assignment(
                           static_cast<double>(count));
     }
 
-    int n_centers = static_cast<int>(centers.size());
+    const int n_centers = static_cast<int>(centers.size());
     if (n_centers < 3) {
         throw std::runtime_error(
             "Not enough prior cells pass the min_molecules_per_cell threshold (" +
@@ -421,40 +421,32 @@ std::pair<double, double> estimate_scale_from_assignment(
     for (int i = 0; i < n_centers; ++i) {
         center_mat.col(i) = centers[i];
     }
+    return scale_from_centres(center_mat);
+}
 
+std::pair<double, double> median_and_mad(std::vector<double> values) {
+    const int n = static_cast<int>(values.size());
+    std::sort(values.begin(), values.end());
+    const double median = n % 2 == 0 ? (values[n / 2 - 1] + values[n / 2]) / 2.0 : values[n / 2];
+    // MAD with normalization factor 1.4826 (for consistency with normal distribution)
+    std::vector<double> abs_devs(values.size());
+    for (int i = 0; i < n; ++i) abs_devs[static_cast<std::size_t>(i)] = std::abs(values[static_cast<std::size_t>(i)] - median);
+    std::sort(abs_devs.begin(), abs_devs.end());
+    const double mad = n % 2 == 0 ? (abs_devs[n / 2 - 1] + abs_devs[n / 2]) / 2.0 : abs_devs[n / 2];
+    return {median, 1.4826 * mad};  // normalize=true in Julia's mad()
+}
+
+std::pair<double, double> scale_from_centres(const Eigen::MatrixXd& centres) {
+    const int n_centers = static_cast<int>(centres.cols());
     // For each center, find distance to nearest neighbor, then take radius = dist / 2.
     // With k >= 3 the kNN rows always hold a non-self neighbour.
-    auto knn = knn_parallel(center_mat, center_mat, std::min(8, n_centers), true);
-    std::vector<double> radii(n_centers);
+    auto knn = knn_parallel(centres, centres, std::min(8, n_centers), true);
+    std::vector<double> radii(static_cast<std::size_t>(n_centers));
     for (int i = 0; i < n_centers; ++i) {
         const int nn = (knn.idx_row(i)[0] == i) ? 1 : 0;  // first non-self neighbour
-        radii[i] = knn.dist_row(i)[nn] / 2.0;
+        radii[static_cast<std::size_t>(i)] = knn.dist_row(i)[nn] / 2.0;
     }
-
-    // Compute median and MAD (median absolute deviation, normalized)
-    std::sort(radii.begin(), radii.end());
-    double median_radius;
-    if (n_centers % 2 == 0) {
-        median_radius = (radii[n_centers / 2 - 1] + radii[n_centers / 2]) / 2.0;
-    } else {
-        median_radius = radii[n_centers / 2];
-    }
-
-    // MAD with normalization factor 1.4826 (for consistency with normal distribution)
-    std::vector<double> abs_devs(n_centers);
-    for (int i = 0; i < n_centers; ++i) {
-        abs_devs[i] = std::abs(radii[i] - median_radius);
-    }
-    std::sort(abs_devs.begin(), abs_devs.end());
-    double mad;
-    if (n_centers % 2 == 0) {
-        mad = (abs_devs[n_centers / 2 - 1] + abs_devs[n_centers / 2]) / 2.0;
-    } else {
-        mad = abs_devs[n_centers / 2];
-    }
-    mad *= 1.4826;  // normalize=true in Julia's mad()
-
-    return {median_radius, mad};
+    return median_and_mad(std::move(radii));
 }
 
 // ============================================================================
@@ -471,33 +463,13 @@ std::pair<double, double> estimate_scale_from_image_areas(
         if (a > 0) radii.push_back(std::sqrt(static_cast<double>(a) / kPi));
     }
 
-    int n = static_cast<int>(radii.size());
+    const int n = static_cast<int>(radii.size());
     if (n < 3) {
         throw std::runtime_error(
             "Not enough prior cells for scale estimation from image areas (" +
             std::to_string(n) + " < 3). Please specify scale manually.");
     }
-
-    std::sort(radii.begin(), radii.end());
-    double median_radius;
-    if (n % 2 == 0) {
-        median_radius = (radii[n / 2 - 1] + radii[n / 2]) / 2.0;
-    } else {
-        median_radius = radii[n / 2];
-    }
-
-    std::vector<double> abs_devs(n);
-    for (int i = 0; i < n; ++i) abs_devs[i] = std::abs(radii[i] - median_radius);
-    std::sort(abs_devs.begin(), abs_devs.end());
-    double mad;
-    if (n % 2 == 0) {
-        mad = (abs_devs[n / 2 - 1] + abs_devs[n / 2]) / 2.0;
-    } else {
-        mad = abs_devs[n / 2];
-    }
-    mad *= 1.4826;  // normalize to consistent with normal distribution
-
-    return {median_radius, mad};
+    return median_and_mad(std::move(radii));
 }
 
 static void filter_component_pixel_areas_by_molecules(
@@ -948,13 +920,16 @@ std::pair<double, double> load_prior_segmentation(
     const PriorInputOptions& prior_opts,
     int min_molecules_per_cell
 ) {
-    auto seg_type = prior_opts.type;
+    const auto seg_type = prior_opts.type;
+    if (seg_type == PriorInputType::None) return {-1.0, -1.0};
 
-    if (seg_type == PriorInputType::None) {
-        return {-1.0, -1.0};
-    }
-
-    double scale = -1.0, scale_std = -1.0;
+    /// Pixel areas of an image prior's cells: its scale is estimated from them
+    /// instead of from the labels' centroids.
+    std::vector<size_t> pixel_areas;
+    /// A prior the user may run without a usable scale: a failed estimate is a
+    /// warning there (a column prior's labels come with the molecules, so it
+    /// cannot be missing one).
+    bool scale_is_optional = false;
 
     if (seg_type == PriorInputType::Column) {
         if (data.prior_segmentation.empty()) {
@@ -962,64 +937,36 @@ std::pair<double, double> load_prior_segmentation(
                 "Prior segmentation column '" + prior_opts.column_name +
                 "' was requested, but no prior labels were loaded from the molecule file");
         }
-
-        if (prior_opts.estimate_scale_from_prior) {
-            auto [s, s_std] = estimate_scale_from_assignment(
-                data, data.prior_segmentation, min_molecules_per_cell);
-            scale = s;
-            scale_std = s_std;
-            spdlog::info("Estimated scale from prior segmentation: {:.2f} (std: {:.2f})",
-                         scale, scale_std);
-        }
     } else if (seg_type == PriorInputType::Boundary) {
         auto polygons = load_boundary_polygons(prior_opts.path);
         filter_boundary_polygons_to_molecule_bounds(
             polygons, compute_molecule_bounds(data.x, data.y));
         data.prior_segmentation = assign_molecules_to_boundaries(
             data.x, data.y, polygons, prior_opts.min_molecules_per_segment);
-
-        if (prior_opts.estimate_scale_from_prior) {
-            try {
-                auto [s, s_std] = estimate_scale_from_assignment(
-                    data, data.prior_segmentation, min_molecules_per_cell);
-                scale = s;
-                scale_std = s_std;
-                spdlog::info("Estimated scale from prior segmentation: {:.2f} (std: {:.2f})",
-                             scale, scale_std);
-            } catch (const std::exception& e) {
-                spdlog::warn("Could not estimate scale from prior: {}", e.what());
-            }
-        }
+        scale_is_optional = true;
     } else {
-        // Image-based
         auto result = load_prior_from_image(
             prior_opts.path, data.x, data.y, prior_opts.min_molecules_per_segment);
         data.prior_segmentation = std::move(result.segment_per_molecule);
-
-        if (prior_opts.estimate_scale_from_prior) {
-            try {
-                if (!result.component_pixel_areas.empty()) {
-                    // Image prior: use sqrt(area/π) radii for both binary and labeled masks,
-                    // matching Julia's image-prior path.
-                    auto [s, s_std] = estimate_scale_from_image_areas(result.component_pixel_areas);
-                    scale = s;
-                    scale_std = s_std;
-                } else {
-                    // Fallback when no label areas survive filtering.
-                    auto [s, s_std] = estimate_scale_from_assignment( // GCOVR_EXCL_LINE: gcov artifact
-                        data, data.prior_segmentation, min_molecules_per_cell);
-                    scale = s; // GCOVR_EXCL_LINE: unreachable
-                    scale_std = s_std; // GCOVR_EXCL_LINE: unreachable
-                }
-                spdlog::info("Estimated scale from prior segmentation: {:.2f} (std: {:.2f})",
-                             scale, scale_std);
-            } catch (const std::exception& e) {
-                spdlog::warn("Could not estimate scale from prior: {}", e.what());
-            }
-        }
+        pixel_areas = std::move(result.component_pixel_areas);
+        scale_is_optional = true;
     }
 
-    return {scale, scale_std};
+    if (!prior_opts.estimate_scale_from_prior) return {-1.0, -1.0};
+    try {
+        // An image prior: sqrt(area/pi) radii of its cells, matching Julia's
+        // image-prior path, or the assignment when no cell area survived.
+        const auto [scale, scale_std] = pixel_areas.empty()
+            ? estimate_scale_from_assignment(data, data.prior_segmentation, min_molecules_per_cell)
+            : estimate_scale_from_image_areas(pixel_areas);
+        spdlog::info("Estimated scale from prior segmentation: {:.2f} (std: {:.2f})",
+                     scale, scale_std);
+        return {scale, scale_std};
+    } catch (const std::exception& e) {
+        if (!scale_is_optional) throw;
+        spdlog::warn("Could not estimate scale from prior: {}", e.what());
+    }
+    return {-1.0, -1.0};
 }
 
 } // namespace baysor

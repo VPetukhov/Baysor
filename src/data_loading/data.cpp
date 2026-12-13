@@ -936,12 +936,7 @@ std::shared_ptr<arrow::Schema> csv_header(const std::string& path, const InputFo
 // Read single columns (for prior segmentation column references)
 // ============================================================================
 
-namespace {
-
-/// The named columns of a table, decoded in one pass: only these columns are
-/// read (Parquet projects them, CSV decodes only them). Throws when one is
-/// absent, naming the columns the table has.
-std::vector<std::shared_ptr<arrow::ChunkedArray>> project_columns(
+std::vector<std::shared_ptr<arrow::ChunkedArray>> read_table_columns(
     const std::string& path, const std::vector<std::string>& names) {
     const InputFormat fmt = input_format(path);
     std::vector<std::shared_ptr<arrow::ChunkedArray>> columns;
@@ -972,13 +967,6 @@ std::vector<std::shared_ptr<arrow::ChunkedArray>> project_columns(
         columns.push_back(table->column(find_column_index(table->schema(), name)));
     }
     return columns;
-}
-
-}  // namespace
-
-std::vector<std::shared_ptr<arrow::ChunkedArray>> read_table_columns(
-    const std::string& path, const std::vector<std::string>& names) {
-    return project_columns(path, names);
 }
 
 std::vector<std::string> column_text(const std::shared_ptr<arrow::ChunkedArray>& column) {
@@ -1068,26 +1056,6 @@ bool column_sample_has_fraction(const std::string& path, const std::string& colu
 // ============================================================================
 
 namespace {
-
-/// Strings numbered in first-seen order; a lookup does not copy the string.
-class StringInterner {
-public:
-    int find_or_add(std::string_view s) {
-        const auto it = index_.find(s);
-        if (it != index_.end()) return it->second;
-        store_.emplace_back(s);
-        names_.push_back(store_.back());
-        const int id = static_cast<int>(names_.size()) - 1;
-        index_.emplace(store_.back(), id);
-        return id;
-    }
-    const std::vector<std::string>& names() const { return names_; }
-
-private:
-    std::deque<std::string> store_;  ///< stable storage of the keys
-    std::vector<std::string> names_;
-    std::unordered_map<std::string_view, int> index_;
-};
 
 constexpr std::array<const char*, 3> kOptionalNames = {"transcript_id", "confidence", "cluster"};
 constexpr std::array<Role, 3> kOptionalRoles = {kTranscriptId, kConfidence, kCluster};
@@ -1340,6 +1308,16 @@ bool ZVariation::varies(const std::function<bool(int)>& kept) const {
         first = first_[g];
     }
     return false;
+}
+
+int StringInterner::find_or_add(std::string_view s) {
+    const auto it = index_.find(s);
+    if (it != index_.end()) return it->second;
+    store_.emplace_back(s);
+    names_.push_back(store_.back());
+    const int id = static_cast<int>(names_.size()) - 1;
+    index_.emplace(store_.back(), id);
+    return id;
 }
 
 DatasetSummary summarize_dataset(const std::string& path, const MoleculeInputOptions& opts) {

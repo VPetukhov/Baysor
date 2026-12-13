@@ -2451,12 +2451,26 @@ struct LabelSum {
     }
 };
 
+/// One prior label of a piece, in the order the table pass first saw it.
+struct PriorLabel {
+    std::uint64_t key = 0;      ///< the Atera cell id (0 for a table's label)
+    int name = -1;              ///< its text in `ComponentAcc::label_names`
+    std::int64_t count = 0;     ///< the rows the tables keep
+    LabelSum sum;               ///< geometry and scale sums of its stored rows
+};
+
 struct ComponentAcc {
     std::vector<std::int64_t> genes;  ///< by table gene index (kept genes only)
-    std::unordered_map<std::string, std::int64_t> prior_counts;
-    std::unordered_map<std::uint64_t, std::int64_t> prior_id_counts;
-    std::unordered_map<std::string, LabelSum> prior_sums;
-    std::unordered_map<std::uint64_t, LabelSum> prior_id_sums;
+    /// The labels of the piece (see PriorLabel); a label the tables keep has an
+    /// entry, the unassigned one has none.
+    std::vector<PriorLabel> labels;
+    /// The label index of every distinct label the pass saw, -1 for the
+    /// unassigned one: by interned name (tabular) or by Atera cell id. The
+    /// unassigned test runs once per distinct label, not once per row.
+    std::vector<int> label_of_name;
+    std::unordered_map<std::uint64_t, int> label_of_id;
+    StringInterner label_names;
+    bool labels_are_ids = false;
     std::int64_t unassigned_prior_rows = 0;
     bool saw_z = false;
     double first_z = 0;
@@ -2466,56 +2480,6 @@ struct ComponentAcc {
         else if (z != first_z) z_varies = true;
     }
 };
-
-/// The label of a scanned row's prior, when the row has one.
-bool prior_label(const TableRow& row, const PriorInputOptions& prior, std::string& name,
-                 std::uint64_t& key, bool& by_id) {
-    by_id = false;
-    if (row.has_prior_id) {
-        if (row.prior_id == std::numeric_limits<std::uint64_t>::max()) return false;
-        name = atera_cell_label(row.prior_id);
-        key = row.prior_id;
-        by_id = true;
-        return !is_unassigned_prior_value(name, prior.unassigned_label);
-    }
-    if (!row.has_prior) return false;
-    name.assign(row.prior);
-    return !is_unassigned_prior_value(name, prior.unassigned_label);
-}
-
-/// Median and normalised MAD of half the nearest-centre distance, the rule of
-/// estimate_scale_from_assignment, on segment centroids gathered in a pass.
-std::pair<double, double> scale_from_centres(const std::vector<std::array<double, 3>>& centres,
-                                             int n_dims) {
-    if (centres.size() < 3) return {-1.0, -1.0};
-    const int n = static_cast<int>(centres.size());
-    Eigen::MatrixXd mat(n_dims, n);
-    for (int i = 0; i < n; ++i) {
-        mat(0, i) = centres[idx(i)][0];
-        mat(1, i) = centres[idx(i)][1];
-        if (n_dims >= 3) mat(2, i) = centres[idx(i)][2];
-    }
-    const auto knn = knn_parallel(mat, mat, std::min(8, n), true);
-    std::vector<double> radii(idx(n));
-    for (int i = 0; i < n; ++i) {
-        const int nn = (knn.idx_row(i)[0] == i) ? 1 : 0;
-        radii[idx(i)] = knn.dist_row(i)[nn] / 2.0;
-    }
-    std::sort(radii.begin(), radii.end());
-    const double median = n % 2 == 0 ? 0.5 * (radii[idx(n / 2 - 1)] +
-                                              radii[idx(n / 2)])
-                                     : radii[idx(n / 2)];
-    std::vector<double> deviations(idx(n));
-    for (int i = 0; i < n; ++i) {
-        deviations[idx(i)] = std::abs(radii[idx(i)] - median);
-    }
-    std::sort(deviations.begin(), deviations.end());
-    const double mad = n % 2 == 0
-        ? 0.5 * (deviations[idx(n / 2 - 1)] +
-                 deviations[idx(n / 2)])
-        : deviations[idx(n / 2)];
-    return {median, 1.4826 * mad};
-}
 
 /// The columns of an input pass that read the column prior of `spec`.
 ScanColumns prior_scan_columns(const ChunkScanSpec& spec) {
@@ -2565,106 +2529,92 @@ void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<ComponentA
         table.prior_keys.clear();
         table.prior_counts.clear();
         table.prior_ids.clear();
-        std::vector<std::pair<std::string, std::int64_t>> labels;
-        std::vector<std::uint64_t> keys;
-        if (!a.prior_id_counts.empty()) {
-            for (const auto& [key, count] : a.prior_id_counts) {
-                labels.emplace_back(atera_cell_label(key), count);
-                keys.push_back(key);
-            }
-            std::vector<std::size_t> order(labels.size());
-            std::iota(order.begin(), order.end(), 0);
-            std::sort(order.begin(), order.end(),
-                      [&](std::size_t l, std::size_t r) { return labels[l].first < labels[r].first; });
-            std::vector<std::pair<std::string, std::int64_t>> sorted;
-            std::vector<std::uint64_t> sorted_keys;
-            sorted.reserve(labels.size());
-            sorted_keys.reserve(keys.size());
-            for (std::size_t i : order) { sorted.push_back(labels[i]); sorted_keys.push_back(keys[i]); }
-            labels = std::move(sorted);
-            keys = std::move(sorted_keys);
-        } else {
-            for (const auto& [name, count] : a.prior_counts) labels.emplace_back(name, count);
-            std::sort(labels.begin(), labels.end(),
-                      [](const auto& l, const auto& r) { return l.first < r.first; });
+        // The labels the tables keep (a label may have lost every row to
+        // --min-molecules-per-gene), in the order of their names. The text of
+        // an Atera label is built here, once, not per row.
+        std::vector<std::string> names(a.labels.size());
+        std::vector<std::size_t> order;
+        order.reserve(a.labels.size());
+        for (std::size_t i = 0; i < a.labels.size(); ++i) {
+            if (a.labels[i].count == 0) continue;
+            names[i] = a.labels_are_ids ? atera_cell_label(a.labels[i].key)
+                                        : a.label_names.names()[idx(a.labels[i].name)];
+            order.push_back(i);
         }
-        table.prior_names.reserve(labels.size());
-        table.prior_counts.reserve(labels.size());
-        table.prior_keys = keys;
-        table.prior_ids.reserve(labels.size());
-        for (std::size_t i = 0; i < labels.size(); ++i) {
-            table.prior_names.push_back(labels[i].first);
-            table.prior_counts.push_back(labels[i].second);
-            table.prior_ids.push_back(
-                labels[i].second >= spec.min_molecules_per_segment ? static_cast<int>(i) + 1 : 0);
+        std::sort(order.begin(), order.end(),
+                  [&](std::size_t l, std::size_t r) { return names[l] < names[r]; });
+        const std::size_t n = order.size();
+        table.prior_names.reserve(n);
+        table.prior_counts.reserve(n);
+        table.prior_ids.reserve(n);
+        table.prior_keys.reserve(a.labels_are_ids ? n : 0);
+        for (std::size_t rank = 0; rank < n; ++rank) {
+            const PriorLabel& label = a.labels[order[rank]];
+            table.prior_names.push_back(std::move(names[order[rank]]));
+            table.prior_counts.push_back(label.count);
+            if (a.labels_are_ids) table.prior_keys.push_back(label.key);
+            table.prior_ids.push_back(label.count >= spec.min_molecules_per_segment
+                                      ? static_cast<int>(rank) + 1 : 0);
         }
         if (need_prior_cells) {
             ChunkPriorGeometry& g = table.prior_geometry;
-            g.cx.resize(labels.size(), 0.0);
-            g.cy.resize(labels.size(), 0.0);
-            g.x_min.resize(labels.size(), 0.0);
-            g.x_max.resize(labels.size(), 0.0);
-            g.y_min.resize(labels.size(), 0.0);
-            g.y_max.resize(labels.size(), 0.0);
-            g.molecules.resize(labels.size(), 0);
-            g.bin_overflow.assign(labels.size(), 0);
-            g.bin_offsets.assign(labels.size() + 1, 0);
-            for (std::size_t i = 0; i < labels.size(); ++i) {
-                const LabelSum* cell = nullptr;
-                if (!table.prior_keys.empty()) {
-                    const auto it = a.prior_id_sums.find(table.prior_keys[i]);
-                    if (it != a.prior_id_sums.end()) cell = &it->second;
-                } else {
-                    const auto it = a.prior_sums.find(table.prior_names[i]);
-                    if (it != a.prior_sums.end()) cell = &it->second;
+            g.cx.resize(n, 0.0);
+            g.cy.resize(n, 0.0);
+            g.x_min.resize(n, 0.0);
+            g.x_max.resize(n, 0.0);
+            g.y_min.resize(n, 0.0);
+            g.y_max.resize(n, 0.0);
+            g.molecules.resize(n, 0);
+            g.bin_overflow.assign(n, 0);
+            g.bin_offsets.assign(n + 1, 0);
+            for (std::size_t rank = 0; rank < n; ++rank) {
+                const LabelSum& cell = a.labels[order[rank]].sum;
+                g.bin_offsets[rank] = static_cast<std::int64_t>(g.bins.size());
+                if (cell.n > 0) {
+                    const double inv = 1.0 / static_cast<double>(cell.n);
+                    g.cx[rank] = cell.gx * inv;
+                    g.cy[rank] = cell.gy * inv;
+                    g.x_min[rank] = cell.geom_x_min;
+                    g.x_max[rank] = cell.geom_x_max;
+                    g.y_min[rank] = cell.geom_y_min;
+                    g.y_max[rank] = cell.geom_y_max;
                 }
-                g.bin_offsets[i] = static_cast<std::int64_t>(g.bins.size());
-                if (cell == nullptr) continue;
-                if (cell->n > 0) {
-                    const double inv = 1.0 / static_cast<double>(cell->n);
-                    g.cx[i] = cell->gx * inv;
-                    g.cy[i] = cell->gy * inv;
-                    g.x_min[i] = cell->geom_x_min;
-                    g.x_max[i] = cell->geom_x_max;
-                    g.y_min[i] = cell->geom_y_min;
-                    g.y_max[i] = cell->geom_y_max;
-                }
-                g.molecules[i] = cell->n;
-                g.bin_overflow[i] = cell->bin_overflow ? 1 : 0;
-                for (std::uint8_t k = 0; k < cell->n_bins; ++k) {
-                    g.bins.push_back(cell->bins[k].bin);
-                    g.bin_counts.push_back(cell->bins[k].count);
+                g.molecules[rank] = cell.n;
+                g.bin_overflow[rank] = cell.bin_overflow ? 1 : 0;
+                for (std::uint8_t k = 0; k < cell.n_bins; ++k) {
+                    g.bins.push_back(cell.bins[k].bin);
+                    g.bin_counts.push_back(cell.bins[k].count);
                 }
             }
-            g.bin_offsets[labels.size()] = static_cast<std::int64_t>(g.bins.size());
+            g.bin_offsets[n] = static_cast<std::int64_t>(g.bins.size());
             table.prior_geometry_set = true;
             result.unassigned_prior_rows += a.unassigned_prior_rows;
         }
 
-        if (want_scale) {
-            std::vector<std::array<double, 3>> centres;
-            for (std::size_t i = 0; i < table.prior_names.size(); ++i) {
-                if (table.prior_ids[i] <= 0) continue;
-                const LabelSum* sum = nullptr;
-                if (!table.prior_keys.empty()) {
-                    const auto it = a.prior_id_sums.find(table.prior_keys[i]);
-                    if (it != a.prior_id_sums.end()) sum = &it->second;
-                } else {
-                    const auto it = a.prior_sums.find(table.prior_names[i]);
-                    if (it != a.prior_sums.end()) sum = &it->second;
-                }
-                // The monolith's estimate: the centroid of the label's stored
-                // rows, for the labels with enough of them.
-                if (sum == nullptr || sum->n < spec.min_molecules_per_cell) continue;
-                const double n = static_cast<double>(sum->n);
-                centres.push_back({sum->gx / n, sum->gy / n, sum->gz / n});
-            }
-            const auto [scale, scale_std] = scale_from_centres(centres, 3);
-            table.scale = scale;
-            table.scale_std = scale_std;
-        } else {
-            table.scale = spec.table_scale;
+        table.scale = spec.table_scale;
+        if (!want_scale) continue;
+        // The monolith's estimate: the centroid of the label's stored rows, for
+        // the labels with enough of them.
+        std::vector<std::size_t> centres;
+        for (std::size_t rank = 0; rank < n; ++rank) {
+            if (table.prior_ids[rank] <= 0) continue;
+            if (a.labels[order[rank]].sum.n < spec.min_molecules_per_cell) continue;
+            centres.push_back(order[rank]);
         }
+        if (centres.size() < 3) {
+            table.scale = -1.0;
+            table.scale_std = -1.0;
+            continue;
+        }
+        Eigen::MatrixXd mat(3, static_cast<Eigen::Index>(centres.size()));
+        for (std::size_t i = 0; i < centres.size(); ++i) {
+            const LabelSum& sum = a.labels[centres[i]].sum;
+            const auto n_cell = static_cast<double>(sum.n);
+            mat(0, static_cast<Eigen::Index>(i)) = sum.gx / n_cell;
+            mat(1, static_cast<Eigen::Index>(i)) = sum.gy / n_cell;
+            mat(2, static_cast<Eigen::Index>(i)) = sum.gz / n_cell;
+        }
+        std::tie(table.scale, table.scale_std) = scale_from_centres(mat);
     }
 }
 
@@ -2712,33 +2662,63 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         if (gene_excluded[g] < 0) gene_excluded[g] = excluded(input.gene_names()[g]) ? 1 : 0;
         return gene_excluded[g] == 1;
     };
-    // One prior label of a stored row: its count (the first pass counts the
-    // kept genes, the rescan the stored rows) and/or its coordinate sums (the
-    // scale estimate's centroids and, with `need_prior_cells`, the geometry),
-    // with the unassigned rows counted for the prior-cell geometry. Rows of
-    // excluded genes are not stored and are only counted until the rescan.
-    std::string name;
+    /// One row's prior label: the index of its label in the piece's labels
+    /// (-1: no label, or the unassigned one). The label's text is interned once
+    /// per distinct label, the unassigned test runs once per distinct label, and
+    /// an Atera label is keyed by its number: no string per row.
+    auto label_index = [&](ComponentAcc& a, const TableRow& row) -> int {
+        if (row.has_prior_id) {
+            if (row.prior_id == std::numeric_limits<std::uint64_t>::max()) return -1;
+            a.labels_are_ids = true;
+            const auto it = a.label_of_id.find(row.prior_id);
+            if (it != a.label_of_id.end()) return it->second;
+            const int index = is_unassigned_prior_value(atera_cell_label(row.prior_id),
+                                                        spec.prior.unassigned_label)
+                ? -1 : static_cast<int>(a.labels.size());
+            a.label_of_id.emplace(row.prior_id, index);
+            if (index >= 0) {
+                PriorLabel label;
+                label.key = row.prior_id;
+                a.labels.push_back(label);
+            }
+            return index;
+        }
+        if (!row.has_prior) return -1;
+        const int id = a.label_names.find_or_add(row.prior);
+        if (static_cast<std::size_t>(id) == a.label_of_name.size()) {   // first sight
+            const bool unassigned = is_unassigned_prior_value(a.label_names.names()[idx(id)],
+                                                             spec.prior.unassigned_label);
+            a.label_of_name.push_back(unassigned ? -1 : static_cast<int>(a.labels.size()));
+            if (!unassigned) {
+                PriorLabel label;
+                label.name = id;
+                a.labels.push_back(label);
+            }
+        }
+        return a.label_of_name[idx(id)];
+    };
+    // One row's label: its count (the first pass counts the kept genes, the
+    // rescan the stored rows) and/or the sums of its stored row (the scale
+    // estimate's centroids and, with `need_prior_cells`, the geometry), with the
+    // unassigned rows counted for the prior-cell geometry. Rows of excluded
+    // genes are not stored and are only counted until the rescan.
     auto accumulate_prior = [&](ComponentAcc& a, const TableRow& row, bool count, bool centroid) {
-        std::uint64_t key = 0;
-        bool by_id = false;
-        if (!prior_label(row, spec.prior, name, key, by_id)) {
+        const int index = label_index(a, row);
+        if (index < 0) {
             if (need_prior_cells && (row.has_prior || row.has_prior_id)) {
                 ++a.unassigned_prior_rows;
             }
             return;
         }
-        if (count) {
-            if (by_id) ++a.prior_id_counts[key];
-            else ++a.prior_counts[name];
-        }
+        PriorLabel& label = a.labels[idx(index)];
+        if (count) ++label.count;
         if (!centroid || (!want_scale && !need_prior_cells)) return;
-        LabelSum& sum = by_id ? a.prior_id_sums[key] : a.prior_sums[name];
         std::int64_t bin = -1;
         if (need_prior_cells) {
             bin = spec.plan_grid->index_of(row.x, row.y);
             if (bin < 0) return;
         }
-        sum.note(row.x, row.y, row.z, static_cast<std::int32_t>(bin));
+        label.sum.note(row.x, row.y, row.z, static_cast<std::int32_t>(bin));
     };
 
     result.n_rows = 0;
@@ -2787,15 +2767,11 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         // Discard what the first pass counted under the wider row set; the
         // scan below recomputes it in the same (input) order.
         for (auto& a : acc) {
-            if (defer_prior) {
-                a.prior_counts.clear();
-                a.prior_id_counts.clear();
+            for (PriorLabel& label : a.labels) {
+                if (defer_prior) label.count = 0;
+                if (need_prior_cells || want_scale) label.sum = LabelSum{};
             }
             a.unassigned_prior_rows = 0;
-            if (need_prior_cells || want_scale) {
-                for (auto& [name, sum] : a.prior_sums) sum = LabelSum{};
-                for (auto& [key, sum] : a.prior_id_sums) sum = LabelSum{};
-            }
         }
         // The genes each piece keeps, by table gene index: those its table
         // lists (counted and above --min-molecules-per-gene).
@@ -3275,13 +3251,16 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         std::unordered_map<std::string, int> genes;
         /// The piece's gene id of every table gene index (-1: not looked up).
         std::vector<int> gene_of_table;
-        std::unordered_map<std::string, int> prior_by_name;
-        std::unordered_map<std::uint64_t, int> prior_by_id;
+        /// The piece's table, for the prior id of a label index.
+        const ChunkComponentTable* table = nullptr;
+        /// The label index of every prior label, by Atera id or by a string_view
+        /// of the table's name (the name lives in the table, which outlives the
+        /// pass), so one lookup per row and no string per row.
+        std::unordered_map<std::string_view, int> prior_index_by_name;
+        std::unordered_map<std::uint64_t, int> prior_index_by_id;
         /// The snapped chunk of every prior label, parallel to prior_names
         /// (0: the label keeps the geometric rule).
         std::vector<std::int32_t> prior_chunk;
-        std::unordered_map<std::string, int> prior_index_by_name;
-        std::unordered_map<std::uint64_t, int> prior_index_by_id;
         bool has_prior = false;
         bool by_id = false;
         bool is_3d = false;
@@ -3292,19 +3271,13 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         for (std::size_t i = 0; i < t.gene_names.size(); ++i) {
             l.genes.emplace(t.gene_names[i], static_cast<int>(i) + 1);
         }
+        l.table = &t;
         l.has_prior = t.has_prior_column;
         l.prior_chunk.assign(t.prior_names.size(), 0);
-        if (!t.prior_keys.empty()) {
-            l.by_id = true;
-            for (std::size_t i = 0; i < t.prior_keys.size(); ++i) {
-                l.prior_by_id.emplace(t.prior_keys[i], t.prior_ids[i]);
-                l.prior_index_by_id.emplace(t.prior_keys[i], static_cast<int>(i));
-            }
-        } else {
-            for (std::size_t i = 0; i < t.prior_names.size(); ++i) {
-                l.prior_by_name.emplace(t.prior_names[i], t.prior_ids[i]);
-                l.prior_index_by_name.emplace(t.prior_names[i], static_cast<int>(i));
-            }
+        l.by_id = !t.prior_keys.empty();
+        for (std::size_t i = 0; i < t.prior_names.size(); ++i) {
+            if (l.by_id) l.prior_index_by_id.emplace(t.prior_keys[i], static_cast<int>(i));
+            else l.prior_index_by_name.emplace(t.prior_names[i], static_cast<int>(i));
         }
         for (const auto& r : plan.prior_results) {
             if (r.component != t.component || r.chunk <= 0) continue;
@@ -3402,7 +3375,6 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     scan_cols.cluster = table_info.input_has_cluster;
 
     MoleculeTable input(spec.input, spec.molecules);
-    std::string prior_name;
     std::int64_t unique_molecules = 0;
     // The exact halo: a chunk is written only when the molecule itself is
     // within halo_um of the chunk's territory or of one of its snapped cells'
@@ -3441,18 +3413,14 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
             if (lookup->by_id) {
                 if (row.has_prior_id &&
                     row.prior_id != std::numeric_limits<std::uint64_t>::max()) {
-                    const auto it = lookup->prior_by_id.find(row.prior_id);
-                    if (it != lookup->prior_by_id.end()) prior = it->second;
-                    const auto ix = lookup->prior_index_by_id.find(row.prior_id);
-                    if (ix != lookup->prior_index_by_id.end()) prior_index = ix->second;
+                    const auto it = lookup->prior_index_by_id.find(row.prior_id);
+                    if (it != lookup->prior_index_by_id.end()) prior_index = it->second;
                 }
             } else if (row.has_prior) {
-                prior_name.assign(row.prior);
-                const auto it = lookup->prior_by_name.find(prior_name);
-                if (it != lookup->prior_by_name.end()) prior = it->second;
-                const auto ix = lookup->prior_index_by_name.find(prior_name);
-                if (ix != lookup->prior_index_by_name.end()) prior_index = ix->second;
+                const auto it = lookup->prior_index_by_name.find(row.prior);
+                if (it != lookup->prior_index_by_name.end()) prior_index = it->second;
             }
+            if (prior_index >= 0) prior = lookup->table->prior_ids[idx(prior_index)];
         }
         const int snapped = prior_index >= 0 &&
             idx(prior_index) < lookup->prior_chunk.size()

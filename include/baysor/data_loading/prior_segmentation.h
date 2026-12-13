@@ -69,6 +69,15 @@ std::pair<double, double> load_prior_segmentation(
 /// Filter segments with too few molecules. Zeros out labels for small segments.
 void filter_segmentation_labels(std::vector<int>& labels, int min_molecules_per_segment);
 
+/// Median and the normalised (× 1.4826) median absolute deviation of `values`
+/// (sorted in place).
+std::pair<double, double> median_and_mad(std::vector<double> values);
+
+/// Scale and its standard deviation from segment centroids (`dims` x n, one
+/// column per cell): the median of half the distance to the nearest other
+/// centre, and that median's normalised MAD. Throws below three centres.
+std::pair<double, double> scale_from_centres(const Eigen::MatrixXd& centres);
+
 /// Estimate scale from inter-center distances of prior segments, computed
 /// from the molecule coordinates of `data` and its `assignment` labels.
 /// Returns (median_radius, mad_radius).

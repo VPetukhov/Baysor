@@ -1,9 +1,11 @@
 #pragma once
 
+#include <deque>
 #include <functional>
 #include <memory>
 #include <string_view>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include <cstdint>
 #include <stdexcept>
@@ -74,6 +76,21 @@ public:
 /// The prior label of an Atera packed cell id: the decimal spelling of the
 /// signed 64-bit id (adjacent ids above 2^53 stay distinct).
 std::string atera_cell_label(std::uint64_t id);
+
+/// Strings numbered in first-seen order. A lookup hashes and compares the
+/// string_view without copying it; the stored keys stay valid while the
+/// interner lives (they are not moved by `store_`).
+class StringInterner {
+public:
+    int find_or_add(std::string_view s);
+    const std::vector<std::string>& names() const { return names_; }
+    std::size_t size() const { return names_.size(); }
+
+private:
+    std::deque<std::string> store_;  ///< stable storage of the keys
+    std::vector<std::string> names_;
+    std::unordered_map<std::string_view, int> index_;
+};
 
 /// Encode gene name strings to integer IDs (1-based).
 /// Sorts unique names alphabetically, assigns 1..N.
