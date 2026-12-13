@@ -8,6 +8,7 @@
 #include "baysor/data_loading/chunk_stitch.h"
 #include "baysor/data_loading/chunk_outputs.h"
 #include "baysor/reporting/report_image.h"
+#include "baysor/utils/checkpoint_io.h"
 #include "baysor/utils/resource_estimate.h"
 
 #include "report_internal.h"
@@ -187,41 +188,33 @@ ChunkReportTrace read_trace(std::ifstream& in) {
 }
 
 void write_summary(const std::string& path, const ChunkReportSummary& s) {
-    const std::string tmp = path + ".tmp";
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    if (!out) throw std::runtime_error("chunk report: cannot write '" + tmp + "'");
-    write_header(out, kSummaryFile);
-    put(out, s.chunk_id);
-    put(out, s.component);
-    put<std::int32_t>(out, s.flags);
-    put<std::int32_t>(out, s.is_3d ? 1 : 0);
-    put(out, s.n_core);
-    put<std::int32_t>(out, static_cast<std::int32_t>(s.molecules.size()));
-    for (const auto& m : s.molecules) {
-        put(out, m.x);
-        put(out, m.y);
-        put(out, m.z);
-        put(out, m.gene);
-        put(out, m.confidence);
-        put(out, m.cluster);
-        put(out, m.assignment_confidence);
-        put(out, m.prior);
-        put(out, m.cell);
-        put(out, m.ncv_rgb);
-        put(out, m.input_row);
-    }
-    put<std::int32_t>(out, static_cast<std::int32_t>(s.distances.size()));
-    for (double v : s.distances) put(out, v);
-    write_trace(out, s.trace);
-    out.flush();
-    if (!out) throw std::runtime_error("chunk report: cannot write '" + tmp + "'");
-    out.close();
-    std::error_code ec;
-    fs::rename(tmp, path, ec);
-    if (ec) {
-        fs::remove(tmp, ec);
-        throw std::runtime_error("chunk report: cannot rename '" + tmp + "' to '" + path + "'");
-    }
+    static_assert(std::is_trivially_copyable_v<ChunkReportMolecule>);
+    static_assert(sizeof(ChunkReportMolecule) == 64,
+                  "the sample record is one 64-byte block, padding included");
+    write_file_atomically(path, [&](const std::string& tmp) {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) throw std::runtime_error("chunk report: cannot write '" + tmp + "'");
+        write_header(out, kSummaryFile);
+        put(out, s.chunk_id);
+        put(out, s.component);
+        put<std::int32_t>(out, s.flags);
+        put<std::int32_t>(out, s.is_3d ? 1 : 0);
+        put(out, s.n_core);
+        put<std::int32_t>(out, static_cast<std::int32_t>(s.molecules.size()));
+        if (!s.molecules.empty()) {
+            out.write(reinterpret_cast<const char*>(s.molecules.data()),
+                      static_cast<std::streamsize>(s.molecules.size() * sizeof(ChunkReportMolecule)));
+            if (!out) throw std::runtime_error("chunk report: cannot write the summary");
+        }
+        put<std::int32_t>(out, static_cast<std::int32_t>(s.distances.size()));
+        if (!s.distances.empty()) {
+            out.write(reinterpret_cast<const char*>(s.distances.data()),
+                      static_cast<std::streamsize>(s.distances.size() * sizeof(double)));
+            if (!out) throw std::runtime_error("chunk report: cannot write the summary");
+        }
+        write_trace(out, s.trace);
+        close_checked(out, tmp);
+    });
 }
 
 }  // namespace
@@ -243,26 +236,19 @@ void write_chunk_ncv_gene_sums(const std::string& path, const Eigen::MatrixXd& s
     if (sums.cols() != static_cast<Eigen::Index>(molecules.size())) {
         throw std::runtime_error("chunk report: the NCV gene sums do not match the gene table");
     }
-    const std::string tmp = path + ".tmp";
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    if (!out) throw std::runtime_error("chunk report: cannot write '" + tmp + "'");
-    write_header(out, kNcvSumsFile);
-    put<std::int32_t>(out, static_cast<std::int32_t>(sums.rows()));
-    put<std::int32_t>(out, static_cast<std::int32_t>(sums.cols()));
-    for (std::int64_t n : molecules) put<std::int64_t>(out, n);
-    // Row-major, gene by gene: the report reads one gene at a time.
-    for (Eigen::Index g = 0; g < sums.cols(); ++g) {
-        for (Eigen::Index k = 0; k < sums.rows(); ++k) put<double>(out, sums(k, g));
-    }
-    out.flush();
-    if (!out) throw std::runtime_error("chunk report: cannot write '" + tmp + "'");
-    out.close();
-    std::error_code ec;
-    fs::rename(tmp, path, ec);
-    if (ec) {
-        fs::remove(tmp, ec);
-        throw std::runtime_error("chunk report: cannot rename '" + tmp + "' to '" + path + "'");
-    }
+    write_file_atomically(path, [&](const std::string& tmp) {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) throw std::runtime_error("chunk report: cannot write '" + tmp + "'");
+        write_header(out, kNcvSumsFile);
+        put<std::int32_t>(out, static_cast<std::int32_t>(sums.rows()));
+        put<std::int32_t>(out, static_cast<std::int32_t>(sums.cols()));
+        for (std::int64_t n : molecules) put<std::int64_t>(out, n);
+        // Row-major, gene by gene: the report reads one gene at a time.
+        for (Eigen::Index g = 0; g < sums.cols(); ++g) {
+            for (Eigen::Index k = 0; k < sums.rows(); ++k) put<double>(out, sums(k, g));
+        }
+        close_checked(out, tmp);
+    });
 }
 
 ChunkNcvGeneSums read_chunk_ncv_gene_sums(const std::string& path) {
@@ -291,36 +277,34 @@ std::string chunk_outline_path(const std::string& dir, int chunk_id) {
 }
 
 void write_chunk_outlines(const std::string& path, const PolygonCollection& polygons) {
-    const std::string tmp = path + ".tmp";
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    if (!out) throw std::runtime_error("chunk report: cannot write '" + tmp + "'");
-    write_header(out, kOutlineFile);
-    put<std::int32_t>(out, static_cast<std::int32_t>(polygons.size()));
-    for (const auto& [name, poly] : polygons) {
-        const int cell = cell_id_from_name(name);
-        if (cell <= 0 || poly.size() == 0) {
-            put<std::int32_t>(out, 0);
-            put<std::int32_t>(out, 0);
-            continue;
+    write_file_atomically(path, [&](const std::string& tmp) {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) throw std::runtime_error("chunk report: cannot write '" + tmp + "'");
+        write_header(out, kOutlineFile);
+        put<std::int32_t>(out, static_cast<std::int32_t>(polygons.size()));
+        for (const auto& [name, poly] : polygons) {
+            const int cell = cell_id_from_name(name);
+            if (cell <= 0 || poly.size() == 0) {
+                put<std::int32_t>(out, 0);
+                put<std::int32_t>(out, 0);
+                continue;
+            }
+            const bool cols = poly.rows() == 2;
+            const int n = static_cast<int>(cols ? poly.cols() : poly.rows());
+            put<std::int32_t>(out, cell);
+            put<std::int32_t>(out, n);
+            // The vertices as one block, without the per-vertex write.
+            std::vector<double> xy(static_cast<std::size_t>(2 * n));
+            for (int k = 0; k < n; ++k) {
+                xy[static_cast<std::size_t>(2 * k)] = cols ? poly(0, k) : poly(k, 0);
+                xy[static_cast<std::size_t>(2 * k) + 1] = cols ? poly(1, k) : poly(k, 1);
+            }
+            out.write(reinterpret_cast<const char*>(xy.data()),
+                      static_cast<std::streamsize>(xy.size() * sizeof(double)));
+            if (!out) throw std::runtime_error("chunk report: cannot write the outlines");
         }
-        const bool cols = poly.rows() == 2;
-        const int n = static_cast<int>(cols ? poly.cols() : poly.rows());
-        put<std::int32_t>(out, cell);
-        put<std::int32_t>(out, n);
-        for (int k = 0; k < n; ++k) {
-            put(out, cols ? poly(0, k) : poly(k, 0));
-            put(out, cols ? poly(1, k) : poly(k, 1));
-        }
-    }
-    out.flush();
-    if (!out) throw std::runtime_error("chunk report: cannot write '" + tmp + "'");
-    out.close();
-    std::error_code ec;
-    fs::rename(tmp, path, ec);
-    if (ec) {
-        fs::remove(tmp, ec);
-        throw std::runtime_error("chunk report: cannot rename '" + tmp + "' to '" + path + "'");
-    }
+        close_checked(out, tmp);
+    });
 }
 
 namespace {
@@ -354,7 +338,11 @@ std::size_t read_chunk_outlines_in_windows(const std::string& path, const std::v
         const std::int32_t n = get<std::int32_t>(in);
         if (n < 0 || n > (1 << 28)) throw std::runtime_error("chunk report: an outline is invalid");
         xy.resize(static_cast<std::size_t>(2 * std::max<std::int32_t>(n, 0)));
-        for (double& v : xy) v = get<double>(in);
+        if (!xy.empty()) {
+            in.read(reinterpret_cast<char*>(xy.data()),
+                    static_cast<std::streamsize>(xy.size() * sizeof(double)));
+            if (!in) throw std::runtime_error("chunk report: an outline is truncated");
+        }
         if (cell <= 0 || n == 0) continue;
         // The polygon's own bbox against the drawn windows: only the insets
         // that show it need it.
@@ -730,43 +718,32 @@ ChunkReportSummary read_chunk_report_summary(const std::string& path) {
     const std::int32_t n_molecules = get<std::int32_t>(in);
     if (n_molecules < 0 || n_molecules > (1 << 28)) throw std::runtime_error("chunk report: a sample is invalid");
     s.molecules.resize(static_cast<std::size_t>(n_molecules));
-    for (auto& m : s.molecules) {
-        m.x = get<double>(in);
-        m.y = get<double>(in);
-        m.z = get<double>(in);
-        m.gene = get<std::int32_t>(in);
-        m.confidence = get<float>(in);
-        m.cluster = get<std::int32_t>(in);
-        m.assignment_confidence = get<float>(in);
-        m.prior = get<std::int32_t>(in);
-        m.cell = get<std::int32_t>(in);
-        m.ncv_rgb = get<std::uint32_t>(in);
-        m.input_row = get<std::int64_t>(in);
+    if (n_molecules > 0) {
+        in.read(reinterpret_cast<char*>(s.molecules.data()),
+                static_cast<std::streamsize>(s.molecules.size() * sizeof(ChunkReportMolecule)));
+        if (!in) throw std::runtime_error("chunk report: a sample is truncated");
     }
     const std::int32_t n_distances = get<std::int32_t>(in);
     if (n_distances < 0 || n_distances > (1 << 28)) throw std::runtime_error("chunk report: distances are invalid");
     s.distances.resize(static_cast<std::size_t>(n_distances));
-    for (double& v : s.distances) v = get<double>(in);
+    if (n_distances > 0) {
+        in.read(reinterpret_cast<char*>(s.distances.data()),
+                static_cast<std::streamsize>(s.distances.size() * sizeof(double)));
+        if (!in) throw std::runtime_error("chunk report: a summary is truncated");
+    }
     s.trace = read_trace(in);
     s.has_trace = (s.flags & kHasTrace) != 0;
     return s;
 }
 
 void write_chunk_convergence(const std::string& path, const ChunkReportTrace& trace) {
-    const std::string tmp = path + ".tmp";
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    if (!out) throw std::runtime_error("chunk report: cannot write '" + tmp + "'");
-    write_header(out, kConvFile);
-    write_trace(out, trace);
-    out.flush();
-    if (!out) throw std::runtime_error("chunk report: cannot write '" + tmp + "'");
-    out.close();
-    std::error_code ec;
-    fs::rename(tmp, path, ec);
-    if (ec) {
-        fs::remove(tmp, ec);
-        throw std::runtime_error("chunk report: cannot rename '" + tmp + "' to '" + path + "'");
-    }
+    write_file_atomically(path, [&](const std::string& tmp) {
+            std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+            if (!out) throw std::runtime_error("chunk report: cannot write '" + tmp + "'");
+            write_header(out, kConvFile);
+            write_trace(out, trace);
+            close_checked(out, tmp);
+    });
 }
 
 bool read_chunk_convergence(const std::string& path, ChunkReportTrace* trace) {

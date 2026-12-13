@@ -35,17 +35,20 @@
 
 namespace baysor {
 
-/// One sampled core molecule of a chunk's report summary.
+/// One sampled core molecule of a chunk's report summary. The fields are
+/// ordered largest first and `reserved` is the explicit tail padding, so the
+/// struct has no implicit padding and the sample is written as one block.
 struct ChunkReportMolecule {
     double x = 0, y = 0, z = 0;
+    std::int64_t input_row = 0;
     std::int32_t gene = 0;
-    float confidence = 0;
     std::int32_t cluster = 0;
-    float assignment_confidence = 0;
     std::int32_t prior = 0;
     std::int32_t cell = 0;  ///< final cell id in the piece (0 = noise)
+    float confidence = 0;
+    float assignment_confidence = 0;
     std::uint32_t ncv_rgb = 0;  ///< packed 0xRRGGBB, 0 = no colour
-    std::int64_t input_row = 0;
+    std::uint32_t reserved = 0;  ///< padding only: always 0
 };
 
 /// A chunk's convergence trace and end-of-run stability.

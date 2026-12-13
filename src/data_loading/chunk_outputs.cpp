@@ -93,13 +93,14 @@ FragmentHeader parse_fragment_header(std::ifstream& in, const char* magic, const
     return h;
 }
 
-/// A buffered binary writer of a fragment body.
+/// A buffered binary writer of a fragment body (`path` is the temporary file of
+/// write_file_atomically).
 class BinWriter {
 public:
     BinWriter(const std::string& path, const char* magic, const FragmentHeader& header)
-        : path_(path), tmp_(path + ".tmp") {
-        out_.open(tmp_, std::ios::binary | std::ios::trunc);
-        if (!out_) throw std::runtime_error("chunk finalize: cannot write '" + tmp_ + "'");
+        : path_(path) {
+        out_.open(path, std::ios::binary | std::ios::trunc);
+        if (!out_) throw std::runtime_error("chunk finalize: cannot write '" + path + "'");
         const auto bytes = serialise_fragment_header(magic, header);
         out_.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
         buffer_.reserve(1 << 20);
@@ -111,18 +112,10 @@ public:
         buffer_.insert(buffer_.end(), p, p + sizeof(T));
     }
 
+    /// Flush the body; the caller renames the file.
     void finish() {
         flush();
-        out_.flush();
-        if (!out_) throw std::runtime_error("chunk finalize: cannot write '" + tmp_ + "'");
-        out_.close();
-        std::error_code ec;
-        fs::rename(tmp_, path_, ec);
-        if (ec) {
-            fs::remove(tmp_, ec);
-            throw std::runtime_error("chunk finalize: cannot rename '" + tmp_ + "' to '" + path_ +
-                                     "': " + ec.message());
-        }
+        close_checked(out_, path_);
     }
 
 private:
@@ -130,11 +123,10 @@ private:
         if (buffer_.empty()) return;
         out_.write(buffer_.data(), static_cast<std::streamsize>(buffer_.size()));
         buffer_.clear();
-        if (!out_) throw std::runtime_error("chunk finalize: cannot write '" + tmp_ + "'");
+        if (!out_) throw std::runtime_error("chunk finalize: cannot write '" + path_ + "'");
     }
 
     std::string path_;
-    std::string tmp_;
     std::ofstream out_;
     std::vector<char> buffer_;
 };
@@ -185,17 +177,19 @@ void write_cells_fragment(const std::string& path, const std::vector<FinalCell>&
     header.n_genes = n_genes;
     header.entries = static_cast<std::int64_t>(cells.size());
     header.fingerprint = fingerprint;
-    BinWriter w(path, kCellsMagic, header);
-    for (const auto& c : cells) {
-        w.pod(static_cast<const FinalCellRecord&>(c));
-        const std::int32_t n_prior = static_cast<std::int32_t>(c.prior_counts.size());
-        w.pod(n_prior);
-        for (const auto& [label, count] : c.prior_counts) {
-            w.pod(label);
-            w.pod(count);
+    write_file_atomically(path, [&](const std::string& tmp) {
+        BinWriter w(tmp, kCellsMagic, header);
+        for (const auto& c : cells) {
+            w.pod(static_cast<const FinalCellRecord&>(c));
+            const std::int32_t n_prior = static_cast<std::int32_t>(c.prior_counts.size());
+            w.pod(n_prior);
+            for (const auto& [label, count] : c.prior_counts) {
+                w.pod(label);
+                w.pod(count);
+            }
         }
-    }
-    w.finish();
+        w.finish();
+    });
 }
 
 /// Reads the cell records of one `final-<id>.cells` fragment one at a time, so
