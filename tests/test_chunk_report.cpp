@@ -505,7 +505,7 @@ TEST(ChunkReportCli, ResumeKeepsTheChunksOfTheFinishedPieces) {
     const std::string run = "run '" + f + "'" + opts + " --chunk-scratch '" + scratch +
                             "' --keep-scratch -o '" + out + "'";
     // Chunks 1-2 are piece 1, chunks 3-4 piece 2: stop in the first chunk of piece 2.
-    auto first = run_cli(tmp, run, "BAYSOR_TEST_INTERRUPT_AT=chunk:3");
+    auto first = run_cli(tmp, run, "BAYSOR_TEST=interrupt_at=chunk:3");
     ASSERT_EQ(first.exit_code, 143) << first.out << first.err;
     for (int chunk : {1, 2, 3}) {
         EXPECT_TRUE(fs::exists(fs::path(scratch) / ("chunk-" + std::to_string(chunk) + ".seg")))
@@ -552,7 +552,7 @@ TEST(ChunkReportCli, AnInterruptionDuringTheLastChunkStopsTheRun) {
     const std::string out = tmp.file("out");
     const std::string run = "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 "
                             "--chunk-size 3000 --component-gap 50 --ncv-method no -o '" + out + "'";
-    const auto first = run_cli(tmp, run, "BAYSOR_TEST_INTERRUPT_AT=chunk:4");
+    const auto first = run_cli(tmp, run, "BAYSOR_TEST=interrupt_at=chunk:4");
     ASSERT_EQ(first.exit_code, 143) << first.out << first.err;
     EXPECT_FALSE(fs::exists(fs::path(out) / "segmentation.csv"));
     const auto resumed = run_cli(tmp, run + " --resume");

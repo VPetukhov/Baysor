@@ -5,6 +5,7 @@
 // and failures at given points.
 
 #include <functional>
+#include <optional>
 #include <string>
 
 namespace baysor {
@@ -60,12 +61,18 @@ std::string exit_note();
 
 std::string signal_name(int signal);
 
-/// Test hook: if the environment variable BAYSOR_TEST_INTERRUPT_AT equals
-/// `point`, simulates SIGTERM there (the first-signal path).
+/// A test-only switch: the value of `name` in the `BAYSOR_TEST` list (a
+/// comma-separated list of `name` or `name=value`, parsed once), nullopt when
+/// the list does not set it. The switches are not a supported interface; they
+/// are documented in docs/development.md.
+std::optional<std::string> test_option(const std::string& name);
+
+/// Test hook: with `BAYSOR_TEST=interrupt_at=<point>`, simulates SIGTERM at
+/// that point (the first-signal path).
 void test_interrupt_point(const std::string& point);
 
-/// Test hook: if BAYSOR_TEST_FAIL_AT equals `point`, throws
-/// std::runtime_error; if it equals `point` + ":oom", throws std::bad_alloc.
+/// Test hook: with `BAYSOR_TEST=fail_at=<point>`, throws std::runtime_error;
+/// with `fail_at=<point>:oom`, throws std::bad_alloc.
 void test_fail_point(const std::string& point);
 
 /// Parses a duration: a number with an optional unit s, m (minutes) or h,

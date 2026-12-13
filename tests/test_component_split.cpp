@@ -658,7 +658,7 @@ TEST(ComponentSplitCli, ResumeAfterFailedOptionalStepsRedoesThem) {
     const std::string args = " -m 10 -s 6 --iters 10 -t 1 --n-clusters 2";
     const std::string out = tmp.file("out");
     const fs::path o(out);
-    auto r = run_cli(tmp, "run '" + f + "'" + args + " -o '" + out + "'", "BAYSOR_TEST_FAIL_AT=ncv");
+    auto r = run_cli(tmp, "run '" + f + "'" + args + " -o '" + out + "'", "BAYSOR_TEST=fail_at=ncv");
     ASSERT_EQ(r.exit_code, 3) << r.out << r.err;
     for (const char* c : {"1", "2"}) {
         EXPECT_FALSE(fs::exists(o / "components" / c / "component.json")) << c;

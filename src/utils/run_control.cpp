@@ -1,4 +1,5 @@
 #include "baysor/utils/run_control.h"
+#include "baysor/utils/general.h"
 #include "baysor/utils/progress.h"
 
 #include <spdlog/spdlog.h>
@@ -12,6 +13,7 @@
 #include <new>
 #include <stdexcept>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 
 #ifndef _WIN32
@@ -34,11 +36,6 @@ std::string g_exit_note;
 // callback cannot outlive the object that registered it.
 std::mutex g_before_exit_mutex;
 std::function<void()> g_before_exit;
-
-const char* env(const char* name) {
-    const char* v = std::getenv(name);
-    return (v && *v) ? v : nullptr;
-}
 
 void handle_first_signal(int signal) {
     if (g_deferrable.load()) {
@@ -165,20 +162,36 @@ std::string signal_name(int signal) {
     }
 }
 
+std::optional<std::string> test_option(const std::string& name) {
+    static const std::unordered_map<std::string, std::string> options = [] {
+        std::unordered_map<std::string, std::string> out;
+        const char* raw = std::getenv("BAYSOR_TEST");
+        if (raw == nullptr) return out;
+        for (const std::string& item : split_string_list(raw)) {
+            const std::size_t eq = item.find('=');
+            out[item.substr(0, eq)] = eq == std::string::npos ? "" : item.substr(eq + 1);
+        }
+        return out;
+    }();
+    const auto it = options.find(name);
+    if (it == options.end()) return std::nullopt;
+    return it->second;
+}
+
 void test_interrupt_point(const std::string& point) {
-    const char* v = env("BAYSOR_TEST_INTERRUPT_AT");
-    if (v && point == v) {
+    if (test_option("interrupt_at") == point) {
         spdlog::warn("Test hook: simulating SIGTERM at '{}'", point);
         simulate_signal(SIGTERM);
     }
 }
 
 void test_fail_point(const std::string& point) {
-    const char* v = env("BAYSOR_TEST_FAIL_AT");
-    if (!v) return;
-    const std::string value = v;
-    if (value == point) throw std::runtime_error("simulated failure (BAYSOR_TEST_FAIL_AT=" + value + ")");
-    if (value == point + ":oom") throw std::bad_alloc();
+    const std::optional<std::string> value = test_option("fail_at");
+    if (!value) return;
+    if (*value == point) {
+        throw std::runtime_error("simulated failure (BAYSOR_TEST=fail_at=" + *value + ")");
+    }
+    if (*value == point + ":oom") throw std::bad_alloc();
 }
 
 double parse_duration_seconds(const std::string& text) {
