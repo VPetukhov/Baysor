@@ -6,6 +6,7 @@
 #include "baysor/processing/utils/utils.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
+#include "baysor/processing/utils/stats.h"
 
 #include <Eigen/Eigenvalues>
 #include <Eigen/SVD>
@@ -450,10 +451,7 @@ double median_axis(const Eigen::MatrixXf& coords, int row) {
     for (std::int64_t i = 0; i < n; ++i) {
         values[static_cast<std::size_t>(i)] = coords(row, static_cast<Eigen::Index>(i));
     }
-    const auto mid = values.begin() + n / 2;
-    std::nth_element(values.begin(), mid, values.end());
-    if (n % 2 == 1) return *mid;
-    return 0.5 * (*std::max_element(values.begin(), mid) + *mid);
+    return median(std::move(values));
 }
 
 /// u = axes^T (x - center) of the columns [first, first + u.cols()) of coords.

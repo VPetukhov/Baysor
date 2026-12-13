@@ -4,6 +4,7 @@
 #include "baysor/processing/models/adj_list.h"
 #include "baysor/processing/utils/utils.h"
 #include "baysor/utils/thread_pool.h"
+#include "baysor/processing/utils/stats.h"
 
 #include <Eigen/SVD>
 #include <spdlog/spdlog.h>
@@ -204,7 +205,7 @@ LabNormalizationParams fit_lab_normalization_params(
     for (int r = 0; r < 3; ++r) {
         std::vector<double> row_vals(n);
         for (int i = 0; i < n; ++i) row_vals[i] = work(r, i);
-        params.row_q_lo[r] = quantile_inplace(row_vals, trim_frac);
+        params.row_q_lo[r] = quantile(std::move(row_vals), trim_frac);
         for (int i = 0; i < n; ++i) {
             work(r, i) = std::max(work(r, i) - params.row_q_lo[r], 0.0);
         }
@@ -215,7 +216,7 @@ LabNormalizationParams fit_lab_normalization_params(
     for (int r = 0; r < 3; ++r)
         for (int i = 0; i < n; ++i)
             all_vals.push_back(work(r, i));
-    params.max_val = quantile_inplace(all_vals, 1.0 - trim_frac);
+    params.max_val = quantile(std::move(all_vals), 1.0 - trim_frac);
     if (params.max_val <= 0.0) params.max_val = 1.0;
 
     return params;

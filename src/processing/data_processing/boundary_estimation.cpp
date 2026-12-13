@@ -729,11 +729,7 @@ BaseTriangulation triangulate(const Eigen::MatrixXd& pos2d, const std::vector<in
         } while (++c != done);
     }
     if (lens.empty()) lens.swap(all_lens);
-    double med = 1.0;
-    if (!lens.empty()) {
-        std::nth_element(lens.begin(), lens.begin() + lens.size() / 2, lens.end());
-        med = lens[lens.size() / 2];
-    }
+    double med = lens.empty() ? 1.0 : upper_median(std::move(lens));
     if (!(med > 0.0)) med = 1.0;
     out.gap = gap_factor * med;
 
@@ -914,10 +910,7 @@ Envelopes build_envelopes(const Eigen::MatrixXd& pos2d, const std::vector<int>& 
         std::vector<double> sp;
         for (int v : verts[c]) sp.push_back(sum[v] / cnt[v]);
         double spacing = edge_len;
-        if (!sp.empty()) {
-            std::nth_element(sp.begin(), sp.begin() + sp.size() / 2, sp.end());
-            spacing = std::clamp(sp[sp.size() / 2], edge_len, gap);
-        }
+        if (!sp.empty()) spacing = std::clamp(upper_median(std::move(sp)), edge_len, gap);
         const double margin = margin_factor * spacing;
         std::vector<CgalPoint> pts, hull;
         for (int i : ids[c]) pts.emplace_back(pos2d(0, i), pos2d(1, i));
@@ -1992,8 +1985,7 @@ std::pair<PolygonCollection, PolygonStack> boundary_polygons_auto(
                              unique_z.size(), max_z_slices);
             }
             const double clip = std::min(1.0 / max_z_slices / 4.0, 0.025);
-            const double lo = quantile(z_vals, clip);
-            const double hi = quantile(z_vals, 1.0 - clip);
+            const auto [lo, hi] = quantiles(z_vals, clip, 1.0 - clip);
             breaks.assign(max_z_slices + 1, lo);
             const double step = (hi - lo) / max_z_slices;
             for (int i = 0; i <= max_z_slices; ++i) {

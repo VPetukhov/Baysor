@@ -69,7 +69,7 @@ baysor::BmmData<2> make_overlapping_blobs(int n_per_blob) {
         center << 3.0 * b, 0.0;
         baysor::MvNormal<2> pos(center, Eigen::Matrix2d::Identity());
         baysor::CategoricalSmoothed comp(2, 1.0);
-        comp.set_dense_counts({b == 0 ? 3.0f : 1.0f, b == 0 ? 1.0f : 3.0f});
+        baysor_test::set_dense_counts(comp, {b == 0 ? 3.0f : 1.0f, b == 0 ? 1.0f : 3.0f});
         baysor::Component<2> c(pos, comp, std::nullopt, b + 1);
         c.prior_probability = 1.0;
         c.n_samples = n_per_blob;
@@ -78,7 +78,6 @@ baysor::BmmData<2> make_overlapping_blobs(int n_per_blob) {
     const std::vector<double> wt(src.size(), 1.0);
     data.adj_list = baysor::AdjList<>::from_edge_list(src.data(), dst.data(), wt.data(),
                                                     static_cast<int>(src.size()), n);
-    data.max_component_guid = 3;
     data.noise_density = 1e-3;
     return data;
 }
@@ -131,7 +130,8 @@ TEST(ExpectedCounts, WeightsNormaliseOverSurvivorsAndPruneSmallCells) {
     acc.add_component(0, 9, 0.5f);
     acc.add_component(0, 99, 0.5f);
     acc.add_noise(0, 0.5f);
-    const std::unordered_map<int, int> g2c = {{7, 1}, {8, 2}, {9, 3}};
+    std::vector<int> g2c(10, 0);  // GUID -> cell
+    g2c[7] = 1; g2c[8] = 2; g2c[9] = 3;
     std::vector<std::pair<int, float>> w;
 
     ExpectedCountsParams no_prune;
@@ -165,7 +165,7 @@ TEST(ExpectedCounts, FallbacksAndHardPrior) {
     // molecule 2: split, but has a prior segment
     acc.add_component(2, 1, 0.6f);
     acc.add_component(2, 2, 0.4f);
-    const std::unordered_map<int, int> g2c = {{1, 1}, {2, 2}, {3, 3}, {4, 4}};
+    const std::vector<int> g2c = {0, 1, 2, 3, 4};  // GUID -> cell
     std::vector<std::pair<int, float>> w;
     ExpectedCountsParams params;
     params.prune_below = 0.3;
@@ -199,7 +199,7 @@ TEST(ExpectedCounts, MatrixSumsCellWeightsPerGeneAndSkipsNoise) {
     acc.add_component(1, 1, 1.0f);                                  // gene 1
     acc.add_noise(2, 1.0f);                                         // gene 0, noise
     acc.add_component(3, 2, 0.5f); acc.add_noise(3, 0.5f);          // no gene
-    const std::unordered_map<int, int> g2c = {{1, 1}, {2, 2}};
+    const std::vector<int> g2c = {0, 1, 2};  // GUID -> cell
     const std::vector<int> assignment = {1, 1, 0, 2};
     const std::vector<int> genes = {0, 1, 0, -1};
     const auto any = baysor::expected_count_matrix(acc, g2c, assignment, genes, {}, 2, 2,
@@ -246,9 +246,7 @@ TEST(ExpectedCounts, BmmAccumulationDoesNotChangeTheSegmentation) {
     }
     EXPECT_TRUE(split);
 
-    std::unordered_map<int, int> g2c;
-    for (int c = 0; c < with.n_components(); ++c) g2c[with.components[c].guid] = c + 1;
-    const auto any = baysor::expected_count_matrix(acc, g2c, with.assignment, with.composition_data,
+    const auto any = baysor::expected_count_matrix(acc, with.cell_of_guid(), with.assignment, with.composition_data,
                                                    {}, with.n_components(), 2, ExpectedCountsParams{});
     // Expected cell mass is close to the hard cell mass
     int n_hard = 0;

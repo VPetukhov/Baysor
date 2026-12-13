@@ -2,7 +2,7 @@
 
 #include "baysor/processing/models/molecule_index.h"
 
-#include <Eigen/Sparse>
+#include <Eigen/Dense>
 #include <cstdint>
 #include <memory>
 #include <utility>
@@ -10,15 +10,9 @@
 
 namespace baysor {
 
-/// Build a sparse count vector from gene IDs (like Julia's count_array_sparse)
-Eigen::SparseVector<float> count_array_sparse(
-    const int* values, int n, int total,
-    const double* weights = nullptr,
-    bool normalize = false
-);
-
 /// Parallel KNN query: for each column of query_points, find k nearest neighbors in tree_points.
-/// Row i of the result lives at [i*k, (i+1)*k) of `indices` / `distances`.
+/// Row i of the result lives at [i*k, (i+1)*k) of `indices` / `distances`, ordered
+/// by (distance, index).
 ///
 /// The neighbour indices are molecule IDs, so their element type is IdxT (see
 /// molecule_index.h): the KD-tree and the result arrays hold one index per
@@ -42,13 +36,12 @@ template<class IdxT = NarrowMoleculeIndex>
 KnnResult<IdxT> knn_parallel(
     const Eigen::MatrixXd& tree_points,
     const Eigen::MatrixXd& query_points,
-    int k,
-    bool sorted = false
+    int k
 );
 
 /// Distance from each point to its kth (0-based) neighbor among `points`
-/// itself (the point is neighbor 0), as in knn_parallel(points, points, k,
-/// true), but computed in blocks without the n x k result. k is clamped to
+/// itself (the point is neighbor 0), as in knn_parallel(points, points, k),
+/// but computed in blocks without the n x k result. k is clamped to
 /// the number of points, kth to k - 1; returns {} for no points or k <= 0.
 /// The index type only sizes the KD-tree's own index array.
 template<class IdxT = NarrowMoleculeIndex>
@@ -62,7 +55,7 @@ std::vector<double> knn_kth_distances(
 /// neighbours (entry 0 of each row is the point itself) to `edges`, without
 /// building the n x k neighbour table. Queries run in blocks of
 /// knn_block_size<IdxT>(k) with the same tree, tie rule and sort as
-/// knn_parallel(points, points, k, true); the pairs are appended in query
+/// knn_parallel(points, points, k); the pairs are appended in query
 /// order within a block, so callers that need the canonical edge list sort it.
 template<class IdxT = NarrowMoleculeIndex>
 void knn_append_edge_pairs(const Eigen::MatrixXd& points, int k,
@@ -81,11 +74,9 @@ void sort_tied_runs_by_index(IdxT* indices, const double* distances, int k);
 extern template struct KnnResult<NarrowMoleculeIndex>;
 extern template struct KnnResult<WideMoleculeIndex>;
 extern template KnnResult<NarrowMoleculeIndex> knn_parallel<NarrowMoleculeIndex>(
-    const Eigen::MatrixXd&, const Eigen::MatrixXd&, int, bool);
+    const Eigen::MatrixXd&, const Eigen::MatrixXd&, int);
 extern template KnnResult<WideMoleculeIndex> knn_parallel<WideMoleculeIndex>(
-    const Eigen::MatrixXd&, const Eigen::MatrixXd&, int, bool);
-extern template KnnResult<WideMoleculeIndex> knn_parallel<WideMoleculeIndex>(
-    const Eigen::MatrixXd&, const Eigen::MatrixXd&, int, bool);
+    const Eigen::MatrixXd&, const Eigen::MatrixXd&, int);
 extern template std::vector<double> knn_kth_distances<NarrowMoleculeIndex>(
     const Eigen::MatrixXd&, int, int);
 extern template std::vector<double> knn_kth_distances<WideMoleculeIndex>(
@@ -105,7 +96,7 @@ extern template void sort_tied_runs_by_index<WideMoleculeIndex>(
 /// interpolation queries every block of a chunk's molecules against the same
 /// anchors, and a `knn_parallel` call per block rebuilt that tree each time.
 /// The tree is built once (the anchors are small: thousands, not molecules),
-/// and `knn()` gives the same rows as `knn_parallel(points, queries, k, true)`.
+/// and `knn()` gives the same rows as `knn_parallel(points, queries, k)`.
 class KnnIndex {
 public:
     /// `points` is dims x n; it is copied, so the caller may release it.
@@ -116,7 +107,7 @@ public:
 
     std::int64_t size() const;
     /// The k nearest points of every column of `query_points`, ordered by
-    /// (distance, index) like knn_parallel(..., true).
+    /// (distance, index) like knn_parallel(...).
     KnnResult<NarrowMoleculeIndex> knn(const Eigen::MatrixXd& query_points, int k) const;
 
 private:

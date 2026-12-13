@@ -271,6 +271,7 @@ add_library(baysor_lib
     src/processing/bmm_algorithm/bmm_algorithm.cpp
     src/processing/bmm_algorithm/checkpoint.cpp
     src/processing/bmm_algorithm/expected_counts.cpp
+    src/processing/bmm_algorithm/gene_pair_matrix.cpp
     src/processing/bmm_algorithm/molecule_clustering.cpp
     src/processing/bmm_algorithm/molecule_clustering_ica.cpp
     src/processing/bmm_algorithm/molecule_clustering_louvain.cpp

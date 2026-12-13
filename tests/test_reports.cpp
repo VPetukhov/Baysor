@@ -324,7 +324,7 @@ struct Synthetic {
     baysor::PolygonCollection polygons;
     Eigen::MatrixXd cell_stats;
     std::vector<std::string> cell_names;
-    std::vector<std::unordered_map<int, int>> trace;
+    baysor::ComponentTrace trace{{15, 30}, {}};
     baysor::PriorInputOptions prior;
 };
 
@@ -385,7 +385,7 @@ Synthetic make_synthetic(bool with_z = true, unsigned seed = 7, double W = 200, 
               cy[c] - 4, cy[c] - 4, cy[c] + 4, cy[c] + 4;
         s.polygons["cell_" + std::to_string(c + 1)] = sq;
     }
-    for (int it = 0; it < 30; ++it) s.trace.push_back({{15, 300 - it}, {30, cell + (30 - it) / 3}});
+    for (int it = 0; it < 30; ++it) s.trace.counts.insert(s.trace.counts.end(), {300 - it, cell + (30 - it) / 3});
     s.prior.type = baysor::PriorInputType::Column;
     s.prior.column_name = "prior";
     return s;
@@ -1294,8 +1294,8 @@ TEST(Reports, IterationsRowAndConvergenceChartsCountIterations) {
     // The cell-count trace holds the state before the first iteration and one
     // entry per iteration: 31 entries are 30 iterations, plotted at x = 0..30.
     Synthetic s = make_synthetic();
-    s.trace.clear();
-    for (int it = 0; it <= 30; ++it) s.trace.push_back({{15, 300 - it}, {30, 50 + it / 3}});
+    s.trace.counts.clear();
+    for (int it = 0; it <= 30; ++it) s.trace.counts.insert(s.trace.counts.end(), {300 - it, 50 + it / 3});
     const auto out = baysor::generate_reports(run_inputs(s), true);
     const std::string stats = report_tab(out.html, "tab-stats");
     // The merged Summary sits above the tabs.

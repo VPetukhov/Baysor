@@ -163,7 +163,7 @@ TEST(ChunkReport, SummaryRoundTrip) {
     s.qc.n_flagged_cells = 1;
     s.qc.per_flag["fragment_prior"] = 1;
     s.has_qc = true;
-    s.trace.n_components = {{{10, 3}, {50, 1}}, {{10, 4}, {50, 1}}};
+    s.trace.n_components = {{10, 50}, {3, 1, 4, 1}};
     s.trace.stability.history_window = 20;
     s.trace.stability.change_frac = 0.125;
     s.trace.stability.cell_drift = 0.02;
@@ -187,12 +187,47 @@ TEST(ChunkReport, SummaryRoundTrip) {
     EXPECT_EQ(r.polygons[0].xy.size(), 8u);
     EXPECT_EQ(r.qc.per_flag.at("fragment_prior"), 1);
     ASSERT_EQ(r.trace.n_components.size(), 2u);
-    EXPECT_EQ(r.trace.n_components[1].at(10), 4);
+    EXPECT_EQ(r.trace.n_components, s.trace.n_components);
+    EXPECT_EQ(r.trace.n_components.count(1, 0), 4);
     EXPECT_DOUBLE_EQ(r.trace.stability.change_frac, 0.125);
     EXPECT_TRUE(r.has_cells());
     EXPECT_TRUE(r.has_polygons());
     EXPECT_TRUE(r.has_qc);
     EXPECT_TRUE(r.has_trace);
+}
+
+// The summary carries a format version (3 since RUNCTL-14 / D-11 changed the
+// trace layout): the current one is read back, an older or newer one is
+// refused with the version message.
+TEST(ChunkReport, FormatVersionIsChecked) {
+    TempDir tmp("chunk_report_version");
+    ChunkReportSummary s;
+    s.chunk_id = 1;
+    s.trace.n_components = {{10}, {5}};
+    s.has_trace = true;
+    const std::string path = tmp.file("chunk-1.report");
+    write_chunk_report_summary(path, s);
+    EXPECT_EQ(read_chunk_report_summary(path).chunk_id, 1);
+
+    // The version is a little-endian int32 right after the 12-byte magic.
+    const std::string bytes = read_text_file(path);
+    ASSERT_GE(bytes.size(), 16u);
+    EXPECT_EQ(static_cast<unsigned char>(bytes[12]), 3u);
+    EXPECT_EQ(bytes[13] | bytes[14] | bytes[15], 0);
+    for (int version : {2, 4}) {
+        std::string other = bytes;
+        other[12] = static_cast<char>(version);
+        const std::string vpath = tmp.file("chunk-v" + std::to_string(version) + ".report");
+        std::ofstream(vpath, std::ios::binary)
+            .write(other.data(), static_cast<std::streamsize>(other.size()));
+        try {
+            read_chunk_report_summary(vpath);
+            FAIL() << "expected a format-version refusal of version " << version;
+        } catch (const std::runtime_error& e) {
+            EXPECT_NE(std::string(e.what()).find("another format version"), std::string::npos)
+                << e.what();
+        }
+    }
 }
 
 // The report streams the outline sidecars and keeps only the polygons of the

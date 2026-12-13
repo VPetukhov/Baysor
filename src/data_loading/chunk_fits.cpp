@@ -2995,7 +2995,7 @@ std::int64_t exact_far_distances(const std::string& dir, const std::vector<Chunk
         }
         data = MoleculeData();
         const KnnResult<NarrowMoleculeIndex> knn =
-            knn_parallel<NarrowMoleculeIndex>(tree, queries, k, /*sorted=*/true);
+            knn_parallel<NarrowMoleculeIndex>(tree, queries, k);
         for (std::size_t u = 0; u < far.size(); ++u) {
             const double* d = knn.dist_row(static_cast<std::int64_t>(u));
             std::vector<double> merged;

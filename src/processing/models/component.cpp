@@ -9,9 +9,7 @@ template<int N>
 template<class IdxT>
 void Component<N>::maximize_indexed(const Eigen::MatrixXd& pos_data,
                                     const std::vector<int>& gene_ids,
-                                    const IdxT* mol_ids, std::int64_t n_points,
-                                    bool freeze_position,
-                                    bool freeze_composition) {
+                                    const IdxT* mol_ids, std::int64_t n_points) {
     // Per-component molecule counts are 32-bit (n_samples, the per-segment
     // maps). A single cell with more than 2^31 - 1 molecules is not physical,
     // and the run would need the whole slide's molecules in one cell.
@@ -24,29 +22,20 @@ void Component<N>::maximize_indexed(const Eigen::MatrixXd& pos_data,
     }
     n_samples = static_cast<int>(n_points);
 
-    if (!freeze_composition) {
-        composition_params.maximize_indexed(gene_ids, mol_ids, n_points);
-    }
-
-    if (!freeze_position) {
-        const ShapePrior<N>* prior_ptr = shape_prior.has_value() ? &shape_prior.value() : nullptr;
-        position_params.maximize_indexed(pos_data, mol_ids, n_points, prior_ptr, n_samples);
-    }
+    composition_params.maximize_indexed(gene_ids, mol_ids, n_points);
+    position_params.maximize_indexed(pos_data, mol_ids, n_points,
+                                     shape_prior ? &*shape_prior : nullptr);
 }
 
 template struct Component<2>;
 template struct Component<3>;
 template void Component<2>::maximize_indexed<std::int32_t>(
-    const Eigen::MatrixXd&, const std::vector<int>&, const std::int32_t*, std::int64_t,
-    bool, bool);
+    const Eigen::MatrixXd&, const std::vector<int>&, const std::int32_t*, std::int64_t);
 template void Component<3>::maximize_indexed<std::int32_t>(
-    const Eigen::MatrixXd&, const std::vector<int>&, const std::int32_t*, std::int64_t,
-    bool, bool);
+    const Eigen::MatrixXd&, const std::vector<int>&, const std::int32_t*, std::int64_t);
 template void Component<2>::maximize_indexed<std::int64_t>(
-    const Eigen::MatrixXd&, const std::vector<int>&, const std::int64_t*, std::int64_t,
-    bool, bool);
+    const Eigen::MatrixXd&, const std::vector<int>&, const std::int64_t*, std::int64_t);
 template void Component<3>::maximize_indexed<std::int64_t>(
-    const Eigen::MatrixXd&, const std::vector<int>&, const std::int64_t*, std::int64_t,
-    bool, bool);
+    const Eigen::MatrixXd&, const std::vector<int>&, const std::int64_t*, std::int64_t);
 
 } // namespace baysor

@@ -114,14 +114,14 @@ StoreFixture build_store(const TempDir& dir, int n_side, double step, bool singl
     const PriorInputOptions prior = fixture_prior_options();
     DatasetSummary summary;
     FineGrid fine;
-    DensityGrid g16;
     const ComponentParams cparams;
-    scan_density_grid(fixture.csv, mol, cparams, &summary, &fine, &g16);
-    const ComponentDetection det = detect_components(g16, &fine, cparams);
+    const DensityGrid density = scan_density_grid(fixture.csv, mol, cparams, &summary, &fine);
+    const ComponentDetection det = detect_components(density, &fine, cparams);
     EXPECT_EQ(det.map.n_components, 1);
-    const ChunkGrid grid = chunk_grid_from_detection(g16, fine, det);
+    const ChunkGrid grid = chunk_grid_from_detection(density, fine, det);
     ChunkParams params;
     params.molecule_budget = single_chunk ? 1 : budget;
+    params.single_chunk = single_chunk;
     params.halo_um = halo_um;
     ChunkScanSpec spec;
     spec.input = fixture.csv;
@@ -131,20 +131,12 @@ StoreFixture build_store(const TempDir& dir, int n_side, double step, bool singl
     spec.min_molecules_per_segment = prior.min_molecules_per_segment;
     spec.min_molecules_per_cell = 20;
     spec.need_prior_counts = true;
-    spec.chunked_components = {1};
     const ChunkTableResult info = scan_chunk_tables(spec);
-    class NoCutPlanner : public ChunkCutPlanner {
-    public:
-        std::vector<ChunkCut> plan_region(const ChunkRegionView&, std::int64_t) const override {
-            return {};
-        }
-    } no_cut;
-    const ChunkPlan plan =
-        plan_chunks(grid, params, /*scale=*/-1.0, single_chunk ? &no_cut : nullptr);
+    const ChunkPlan plan = plan_chunks(grid, params, /*scale=*/-1.0);
     EXPECT_FALSE(plan.chunks.empty());
     if (single_chunk) EXPECT_EQ(plan.chunks.size(), 1u);
     fixture.store = dir.file("store");
-    write_chunk_store(plan, spec, info.components, info, fixture.store);
+    write_chunk_store(plan, spec, info, fixture.store);
     return fixture;
 }
 
@@ -245,12 +237,10 @@ MonolithReference run_monolith(MoleculeData data, int nn_id, double psc, int n_c
     const BmmHistorySummary history = bmm(bm_data, bmm_options);
     out.seg = make_segmentation_result(bm_data, history.cell_lifespan);
     {
-        std::unordered_map<int, int> guid_to_cell;
-        for (int c = 0; c < out.seg.n_cells; ++c) guid_to_cell[bm_data.components[c].guid] = c + 1;
         ExpectedCountsParams ec_params;
         ec_params.hard_prior = bm_data.prior_seg_confidence >= 1.0 && !data.prior_segmentation.empty();
         out.seg.expected_counts = expected_count_matrix(
-            *expected_acc, guid_to_cell, bm_data.assignment, bm_data.composition_data,
+            *expected_acc, bm_data.cell_of_guid(), out.seg.assignment, bm_data.composition_data,
             data.prior_segmentation, out.seg.n_cells, data.n_genes(), ec_params);
     }
 

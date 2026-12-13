@@ -13,8 +13,6 @@
 #include <string>
 #include <vector>
 
-#include <utility>
-
 #include "baysor/data_loading/data.h"
 #include "baysor/reporting/report_image.h"
 #include "baysor/utils/options.h"
@@ -81,40 +79,46 @@ struct ComponentParams {
 
 /// Counts of kept molecules on a regular grid of square bins. Bin (i, j) holds
 /// the molecules with floor(x / base_bin) >> level == origin_x + i (same for y).
-struct DensityGrid {
+/// The count type saturates at its maximum: a 32-bit cell cannot overflow on a
+/// whole slide, and counting further would not change the partition.
+template <class Count>
+struct CountGrid {
     double base_bin = 16.0;
     int level = 0;
     std::int64_t origin_x = 0;   ///< first column, in bins of this level
     std::int64_t origin_y = 0;
     std::int64_t nx = 0;
     std::int64_t ny = 0;
-    std::vector<std::int64_t> counts;  ///< row-major, x fastest; nx * ny
+    std::vector<Count> counts;  ///< row-major, x fastest; nx * ny
 
     double bin_size() const;
     std::int64_t n_molecules() const;
 };
 
-/// Streaming builder of a DensityGrid. Molecules can be added in any order.
+/// Streaming builder of a CountGrid. Molecules can be added in any order.
 /// The grid level is the smallest one whose bounding box has at most
-/// `max_bins` bins, so the result does not depend on the order either.
-class DensityGridBuilder {
+/// `max_bins` bins, so the result does not depend on the order either (2 x 2
+/// merges above the cap).
+///
+/// The counts are kept in a rectangle with some slack around the bounding box,
+/// so that a growing box costs few reallocations; the rectangle never exceeds
+/// the grid cap, since the box never does.
+template <class Count>
+class CountGridBuilder {
 public:
-    DensityGridBuilder(double base_bin, std::int64_t max_bins);
+    CountGridBuilder(double base_bin, std::int64_t max_bins);
     void add(double x, double y);
     /// Add a molecule by its base-cell indices (floor(x / base_bin)).
     void add_binned(std::int64_t i0, std::int64_t j0);
-    /// Add a molecule that is kept only if its gene reaches the
-    /// --min-molecules-per-gene threshold: it is held back (8 bytes) until the
-    /// gene has `min_count` molecules, and dropped by finish() otherwise.
-    void add_pending(double x, double y, int gene, std::int64_t gene_count, std::int64_t min_count);
-    DensityGrid finish() const;
+    std::int64_t base_index(double v) const;
+    /// The grid of the molecules added so far. The counts are moved out of the
+    /// builder (they are compacted in place), so the builder is spent after it.
+    CountGrid<Count> finish();
 
 private:
-    struct Key { std::int32_t i, j; };
     void add_base(std::int64_t i0, std::int64_t j0);
     void coarsen();
     void grow(std::int64_t i, std::int64_t j);
-    std::int64_t base_index(double v) const;
 
     double base_bin_;
     std::int64_t max_bins_;
@@ -122,49 +126,18 @@ private:
     bool any_ = false;
     std::int64_t min_i0_ = 0, max_i0_ = 0, min_j0_ = 0, max_j0_ = 0;  // bounding box, base bins
     std::int64_t cap_ox_ = 0, cap_oy_ = 0, cap_w_ = 0, cap_h_ = 0;    // allocated rectangle, level bins
-    std::vector<std::int64_t> cap_counts_;
-    std::vector<std::vector<Key>> pending_;  // per gene, until it reaches the threshold
+    std::vector<Count> cap_counts_;
 };
 
-/// Counts of kept molecules on the fine grid of the mask (2 µm cells), 4 bytes
-/// per bin. Geometry as DensityGrid.
-struct FineGrid {
-    double base_bin = 2.0;
-    int level = 0;
-    std::int64_t origin_x = 0;
-    std::int64_t origin_y = 0;
-    std::int64_t nx = 0;
-    std::int64_t ny = 0;
-    std::vector<std::uint32_t> counts;  ///< row-major, x fastest; nx * ny
+/// The 16 µm density grid of the detection: one count per molecule, 8 bytes
+/// per bin (a whole slide stays far below the 64-bit maximum).
+using DensityGrid = CountGrid<std::int64_t>;
+using DensityGridBuilder = CountGridBuilder<std::int64_t>;
 
-    double bin_size() const;
-    std::int64_t n_molecules() const;
-};
-
-/// Streaming builder of a FineGrid, with the same order-independent
-/// coarsening as DensityGridBuilder (2 x 2 merges above `max_bins` bins).
-class FineGridBuilder {
-public:
-    FineGridBuilder(double base_bin, std::int64_t max_bins);
-    void add(double x, double y);
-    /// Add a molecule by its base-cell indices (floor(x / base_bin)).
-    void add_binned(std::int64_t i0, std::int64_t j0);
-    std::int64_t base_index(double v) const;
-    FineGrid finish() const;
-
-private:
-    void add_base(std::int64_t i0, std::int64_t j0);
-    void coarsen();
-    void grow(std::int64_t i, std::int64_t j);
-
-    double base_bin_;
-    std::int64_t max_bins_;
-    int level_ = 0;
-    bool any_ = false;
-    std::int64_t min_i0_ = 0, max_i0_ = 0, min_j0_ = 0, max_j0_ = 0;
-    std::int64_t cap_ox_ = 0, cap_oy_ = 0, cap_w_ = 0, cap_h_ = 0;
-    std::vector<std::uint32_t> cap_counts_;
-};
+/// The fine grid of the mask (2 µm cells), 4 bytes per bin; the counts
+/// saturate.
+using FineGrid = CountGrid<std::uint32_t>;
+using FineGridBuilder = CountGridBuilder<std::uint32_t>;
 
 /// The cut of the tissue mask: keep a fine cell (and its molecules) in the
 /// tissue map iff its local count reaches `local_cut`.
@@ -210,7 +183,6 @@ public:
     int component_of(double x, double y) const;
     /// Run-length encoded labels and the grid geometry.
     std::string to_json() const;
-    static ComponentMap from_json(const std::string& text);
     bool operator==(const ComponentMap& other) const;
 };
 
@@ -253,30 +225,21 @@ struct ComponentDetection {
     std::int64_t n_molecules() const { return grid.n_molecules(); }
 };
 
-/// Detect the components of a density grid.
-ComponentDetection detect_components(const DensityGrid& grid, const ComponentParams& params);
-
-/// The same, with the grid-only tissue mask: `grid` holds all molecules (the
-/// size rule and every molecule count), `fine` the 2 µm cells the mask is
-/// fitted on and applied to. With `fine == nullptr` or `!params.mask` the
-/// result equals detect_components(grid, params) exactly.
+/// Detect the components of a density grid, with the grid-only tissue mask
+/// when `fine` is given: `grid` holds all molecules (the size rule and every
+/// molecule count), `fine` the 2 µm cells the mask is fitted on and applied to.
+/// With `fine == nullptr` or `!params.mask` there is no mask.
 ComponentDetection detect_components(const DensityGrid& grid, const FineGrid* fine,
-                                     const ComponentParams& params);
-
-/// Density grid of a point set (tests and in-memory data).
-DensityGrid density_grid_from_points(const std::vector<double>& x, const std::vector<double>& y,
                                      const ComponentParams& params);
 
 /// One streaming pass over the input (a `MoleculeTable` pass): the density grid of the
 /// molecules `load_molecules` keeps (row filters, gene exclusion patterns and
 /// --min-molecules-per-gene) and, in the same pass, the dataset summary that
-/// `summarize_dataset` gives.
-/// With `fine` non-null, the same pass also fills the mask's fine grid. With
-/// `density16` non-null it fills a second grid of 16 µm bins (the chunk plan's
-/// mass grid); both grids get exactly the rows `load_molecules` keeps.
+/// `summarize_dataset` gives. With `fine` non-null, the same pass also fills the
+/// mask's fine grid. The grid is the chunk plan's mass grid too.
 DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOptions& opts,
                               const ComponentParams& params, DatasetSummary* summary = nullptr,
-                              FineGrid* fine = nullptr, DensityGrid* density16 = nullptr);
+                              FineGrid* fine = nullptr);
 
 /// Detection parameters from the user options.
 ComponentParams component_params(const ComponentOptions& opts);
@@ -308,33 +271,16 @@ std::vector<ComponentMessage> component_messages(const ComponentDetection& det,
 /// components.json: the table, the parameters and the map.
 std::string components_json(const ComponentDetection& det, const ComponentPeaks& peaks,
                             const ChunkPlan* chunks = nullptr);
-/// Options of component_schematic.
-struct ComponentSchematicOptions {
-    /// Molecule counts on the map's grid: occupied bins are shaded by density
-    /// (without it, every bin is drawn in a light tint of its component).
-    const DensityGrid* density = nullptr;
-    /// Per bin, 0 for bins below the tissue density, drawn grey (with `density`).
-    const std::vector<std::uint8_t>* tissue = nullptr;
-    /// Where each component's id is drawn (coordinates); empty: the bin of the
-    /// component nearest to the centroid of its bins.
-    std::vector<std::pair<double, double>> label_positions;
-    /// Chunk labels of the same grid: draws the chunk borders and ids.
-    const ChunkMap* chunks = nullptr;
-    int min_size = 1000;  ///< pixels of the longer side (upscaled up to 8 px per bin)
-    int max_size = 2000;  ///< larger grids are averaged down to this
-};
 
 /// Schematic of the component locations: every bin of the map in the colour
 /// of its component (debris and background in the colour of the component
-/// they joined), the id of each component and a scale bar; y grows downwards,
-/// as in the HTML reports. Reusable by the reports (png_data_uri).
-Image8 component_schematic(const ComponentMap& map, const ComponentSchematicOptions& opts = {});
+/// they joined), occupied bins shaded by the molecule density, bins below the
+/// tissue density grey, the id of each component at its label position and a
+/// scale bar; y grows downwards, as in the HTML reports. With `chunks`, also
+/// the chunk borders and ids.
+Image8 component_schematic(const ComponentDetection& det, const ChunkMap* chunks = nullptr);
 
-/// Default label positions of component_schematic.
-std::vector<std::pair<double, double>> component_label_positions(const ComponentMap& map);
-
-/// components.png: the schematic with the molecule density, molecules below
-/// the tissue density in grey and the ids on the tissue.
+/// components.png: component_schematic, PNG-encoded.
 std::vector<std::uint8_t> components_png(const ComponentDetection& det,
                                          const ChunkMap* chunks = nullptr);
 

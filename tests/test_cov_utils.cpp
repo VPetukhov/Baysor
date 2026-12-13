@@ -636,7 +636,6 @@ TEST(Cov1Utils_JuliaIntDict, EStep3DCoversBmmInstance) {
         data.components.emplace_back(pos_params, comp_params, prior, ci + 1);
     }
     data.assignment = {1, 1, 2, 2, 3, 3};
-    data.max_component_guid = 3;
     data.noise_position_density = 1e-6;
     data.noise_density = 1e-6;
     data.prior_seg_confidence = 0.2;

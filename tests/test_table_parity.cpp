@@ -164,12 +164,11 @@ PriorInputOptions column_prior(const std::string& column, const std::string& una
 MoleculeData store_molecules(const TempDir& dir, const std::string& path, const MoleculeInputOptions& mol,
                              const PriorInputOptions& prior, DatasetSummary& summary) {
     FineGrid fine;
-    DensityGrid g16;
     const ComponentParams cparams;
-    scan_density_grid(path, mol, cparams, &summary, &fine, &g16);
-    const ComponentDetection det = detect_components(g16, &fine, cparams);
+    const DensityGrid density = scan_density_grid(path, mol, cparams, &summary, &fine);
+    const ComponentDetection det = detect_components(density, &fine, cparams);
     EXPECT_EQ(det.map.n_components, 1);
-    const ChunkGrid grid = chunk_grid_from_detection(g16, fine, det);
+    const ChunkGrid grid = chunk_grid_from_detection(density, fine, det);
     ChunkParams params;
     params.molecule_budget = std::max<std::int64_t>(1, summary.n_molecules / 3);
     params.halo_um = 24.0;
@@ -181,12 +180,11 @@ MoleculeData store_molecules(const TempDir& dir, const std::string& path, const 
     spec.min_molecules_per_segment = prior.min_molecules_per_segment;
     spec.min_molecules_per_cell = 1;
     spec.need_prior_counts = true;
-    spec.chunked_components = {1};
     const ChunkTableResult info = scan_chunk_tables(spec);
     const ChunkPlan plan = plan_chunks(grid, params, -1.0);
     if (summary.n_molecules > 1000) EXPECT_GE(plan.chunks.size(), 2u);
     const std::string store_dir = dir.file("chunks");
-    write_chunk_store(plan, spec, info.components, info, store_dir);
+    write_chunk_store(plan, spec, info, store_dir);
     ChunkStore store(store_dir);
 
     struct Row {

@@ -778,7 +778,7 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
         spdlog::warn("Chunk {}: cannot write the report convergence trace: {}", chunk.id, e.what());
     }
 
-    // The BMM state is not read again after the result is copied out; release
+    // The BMM state is not read again after the result is moved out; release
     // it before the expected-count matrix is built, exactly as the monolith
     // does, so that the matrix does not sit under the loop's peak.
     bm_data.workspace = decltype(bm_data.workspace)();
@@ -788,13 +788,11 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
 
     // Expected counts, in the processing order the monolith computes them in.
     if (expected_acc) {
-        std::unordered_map<int, int> guid_to_cell;
-        for (int c = 0; c < seg.n_cells; ++c) guid_to_cell[bm_data.components[c].guid] = c + 1;
         ExpectedCountsParams ec_params;
         const std::vector<int>& prior_labels = data.prior_segmentation;
         ec_params.hard_prior = bm_data.prior_seg_confidence >= 1.0 && !prior_labels.empty();
         seg.expected_counts = expected_count_matrix(
-            *expected_acc, guid_to_cell, bm_data.assignment, bm_data.composition_data,
+            *expected_acc, bm_data.cell_of_guid(), seg.assignment, bm_data.composition_data,
             prior_labels, seg.n_cells, data.n_genes(), ec_params);
         bm_data.expected_counts = nullptr;
         expected_acc.reset();
