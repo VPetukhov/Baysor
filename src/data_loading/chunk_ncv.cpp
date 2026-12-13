@@ -294,7 +294,7 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
     const double threshold = ladder[static_cast<std::size_t>(chosen)];
     const std::int64_t n_candidates = counts[static_cast<std::size_t>(chosen)];
     result.chosen_threshold = threshold;
-    result.n_candidates = static_cast<int>(n_candidates);
+    result.n_candidates = n_candidates;
     if (n_candidates <= 1) {
         spdlog::warn("Chunk NCV: piece {} has {} anchor candidate(s) at confidence >= {:.2f}; "
                      "no colour model is fitted.", component, n_candidates, threshold);
