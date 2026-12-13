@@ -203,11 +203,6 @@ IcaWhitening dense_whitening_with_centred(const Eigen::MatrixXd& X, int k,
     return out;
 }
 
-// The same whitening without the centred matrix.
-IcaWhitening ica_whitening_dense(const Eigen::MatrixXd& X, int k) {
-    return dense_whitening_with_centred(X, k, nullptr);
-}
-
 // Truncated SVD of the implicitly centred A = X': eigenvalues d^2 / (n - 1),
 // eigenvectors the right singular vectors. The sign of each vector is fixed
 // (largest-magnitude entry positive, the first one on ties) so that the
@@ -399,8 +394,14 @@ Eigen::MatrixXd fast_ica(const SpMat& X, int k) {
 
 namespace detail {
 
-Eigen::MatrixXd ica_initial_profiles(const Eigen::MatrixXd& cor_mat, int n_genes,
-                                    int n_clusters, bool verbose) {
+namespace {
+
+// The ICA start of the EM: the absolute loadings of the FastICA unmixing
+// matrix, normalised per component, for either the dense or the sparse
+// co-occurrence matrix.
+template<class Matrix>
+Eigen::MatrixXd ica_initial_profiles_impl(const Matrix& cor_mat, int n_genes,
+                                         int n_clusters, bool verbose) {
     try {
         Eigen::MatrixXd W = fast_ica(cor_mat, n_clusters);
         // Julia: (abs.(ica_fit.W) ./ sum(abs.(ica_fit.W), dims=1))'
@@ -421,25 +422,16 @@ Eigen::MatrixXd ica_initial_profiles(const Eigen::MatrixXd& cor_mat, int n_genes
     return {};
 }
 
+}  // namespace
+
+Eigen::MatrixXd ica_initial_profiles(const Eigen::MatrixXd& cor_mat, int n_genes,
+                                    int n_clusters, bool verbose) {
+    return ica_initial_profiles_impl(cor_mat, n_genes, n_clusters, verbose);
+}
+
 Eigen::MatrixXd ica_initial_profiles(const SpMat& cor_mat, int n_genes,
                                     int n_clusters, bool verbose) {
-    try {
-        Eigen::MatrixXd W = fast_ica(cor_mat, n_clusters);
-        Eigen::MatrixXd exprs(n_clusters, n_genes);
-        for (int k = 0; k < n_clusters; ++k) {
-            double col_sum = W.col(k).cwiseAbs().sum();
-            if (col_sum < 1e-10) col_sum = 1.0;
-            for (int g = 0; g < n_genes; ++g)
-                exprs(k, g) = std::abs(W(g, k)) / col_sum;
-        }
-        if (verbose) spdlog::info("ICA initialization succeeded ({} components).", n_clusters);
-        return exprs;
-    } catch (const std::exception& e) {
-        spdlog::warn("ICA did not converge ({}), falling back to hash initialization.", e.what());
-    } catch (...) {
-        spdlog::warn("ICA failed, falling back to hash initialization."); // GCOVR_EXCL_LINE: nothing throws non-std exceptions
-    }
-    return {};
+    return ica_initial_profiles_impl(cor_mat, n_genes, n_clusters, verbose);
 }
 
 } // namespace detail

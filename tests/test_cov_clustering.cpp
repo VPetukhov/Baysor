@@ -699,7 +699,7 @@ TEST(IcaTruncatedWhitening, MatchesDenseEigenDecomposition) {
     const Eigen::MatrixXd x = structured_matrix(300, 1);
     for (int k : {1, 4, 6}) {
         SCOPED_TRACE(k);
-        expect_same_eigenpairs(baysor::detail::ica_whitening_dense(x, k),
+        expect_same_eigenpairs(baysor::detail::dense_whitening_with_centred(x, k, nullptr),
                                baysor::detail::ica_whitening_truncated(x.sparseView(), k));
     }
 }
@@ -707,7 +707,7 @@ TEST(IcaTruncatedWhitening, MatchesDenseEigenDecomposition) {
 TEST(IcaTruncatedWhitening, SmallMatricesUseTheExactFallback) {
     // irlba switches to an exact SVD when 2k >= min(rows, cols).
     const Eigen::MatrixXd x = structured_matrix(6, 2);
-    expect_same_eigenpairs(baysor::detail::ica_whitening_dense(x, 3),
+    expect_same_eigenpairs(baysor::detail::dense_whitening_with_centred(x, 3, nullptr),
                            baysor::detail::ica_whitening_truncated(x.sparseView(), 3));
     EXPECT_THROW(baysor::detail::ica_whitening_truncated(x.sparseView(), 7), std::invalid_argument);
 }
@@ -775,7 +775,7 @@ TEST(IcaTruncatedWhitening, SparseCoOccurrenceMatchesDenseBuilder) {
     // Whitening of both matrices agrees.
     const Eigen::SparseMatrix<double> sparse =
         baysor::detail::sparse_gene_spatial_cor(in.genes, in.confidence, baysor_test::as_graph(in.adj));
-    expect_same_eigenpairs(baysor::detail::ica_whitening_dense(dense, 4),
+    expect_same_eigenpairs(baysor::detail::dense_whitening_with_centred(dense, 4, nullptr),
                            baysor::detail::ica_whitening_truncated(sparse, 4));
 }
 
@@ -826,13 +826,16 @@ TEST(Cov2Clust, LouvainBackendLogsAnchorDiagnostics) {
     LoggerGuard guard(sink);
 
     auto data = make_patch_data();
-    auto empty_adj = AdjList::from_edge_list(nullptr, nullptr, nullptr, 0, data.n);
+    baysor::ClusteringOptions options;
+    options.method = ClusterMethod::Louvain;
+    options.n_clusters = 3;
+    options.graph_k = 4;
+    options.n_dims = 20;
+    options.basis_sample_size = 100000;
 
-    auto result = baysor::cluster_molecules_louvain(
-        data.pos, data.genes, empty_adj, data.confidence,
-        /*resolution=*/1.0, /*graph_k=*/4, /*spatial_k=*/0,
-        /*target_clusters=*/3, /*n_dims=*/20, /*basis_sample_size=*/100000,
-        /*verbose=*/true);
+    auto result = baysor::cluster_molecules(
+        data.pos, data.genes, baysor::MoleculeGraph<baysor::NarrowMoleculeIndex>(),
+        data.confidence, options, /*verbose=*/true);
 
     ASSERT_EQ(result.assignment.size(), static_cast<size_t>(data.n));
     assert_labels_in_range(result.assignment, 1, 3);
@@ -848,15 +851,18 @@ TEST(Cov2Clust, LeidenBackendWithZeroGraphKWarnsAboutIsolatedAnchors) {
     LoggerGuard guard(sink);
 
     auto data = make_patch_data();
-    auto empty_adj = AdjList::from_edge_list(nullptr, nullptr, nullptr, 0, data.n);
+    baysor::ClusteringOptions options;
+    options.method = ClusterMethod::Leiden;
+    options.n_clusters = 3;
+    options.graph_k = 0;
+    options.n_dims = 20;
+    options.basis_sample_size = 100000;
 
     // graph_k = 0 makes build_knn_similarity_graph return an edgeless graph,
     // so every anchor is isolated and the backend logs its warning.
-    auto result = baysor::cluster_molecules_leiden(
-        data.pos, data.genes, empty_adj, data.confidence,
-        /*resolution=*/1.0, /*graph_k=*/0, /*spatial_k=*/0,
-        /*target_clusters=*/3, /*n_dims=*/20, /*basis_sample_size=*/100000,
-        /*verbose=*/true);
+    auto result = baysor::cluster_molecules(
+        data.pos, data.genes, baysor::MoleculeGraph<baysor::NarrowMoleculeIndex>(),
+        data.confidence, options, /*verbose=*/true);
 
     ASSERT_EQ(result.assignment.size(), static_cast<size_t>(data.n));
     assert_labels_in_range(result.assignment, 1, 3);

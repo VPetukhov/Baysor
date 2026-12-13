@@ -822,44 +822,6 @@ static ClusteringResult cluster_molecules_graph_backend(
     };
 }
 
-ClusteringResult cluster_molecules_louvain(
-    const Eigen::MatrixXd& pos_data,
-    const std::vector<int>& genes,
-    const AdjList<NarrowMoleculeIndex>&,
-    const std::vector<double>& confidence,
-    double resolution,
-    int graph_k,
-    int spatial_k,
-    int target_clusters,
-    int n_dims,
-    int basis_sample_size,
-    bool verbose
-) {
-    return cluster_molecules_graph_backend(
-        ClusterMethod::Louvain, pos_data, genes, confidence,
-        resolution, graph_k, spatial_k, target_clusters, n_dims, basis_sample_size, verbose
-    );
-}
-
-ClusteringResult cluster_molecules_leiden(
-    const Eigen::MatrixXd& pos_data,
-    const std::vector<int>& genes,
-    const AdjList<NarrowMoleculeIndex>&,
-    const std::vector<double>& confidence,
-    double resolution,
-    int graph_k,
-    int spatial_k,
-    int target_clusters,
-    int n_dims,
-    int basis_sample_size,
-    bool verbose
-) {
-    return cluster_molecules_graph_backend(
-        ClusterMethod::Leiden, pos_data, genes, confidence,
-        resolution, graph_k, spatial_k, target_clusters, n_dims, basis_sample_size, verbose
-    );
-}
-
 template<class IdxT>
 ClusteringResult cluster_molecules(
     const Eigen::MatrixXd& pos_data,
@@ -881,18 +843,13 @@ ClusteringResult cluster_molecules(
                 options.recorded_trajectory
             );
         case ClusterMethod::Louvain:
+        case ClusterMethod::Leiden:
             // Graph clustering runs on the NCV basis anchors, not on the
             // molecule graph, so it takes no molecule-ID-typed input.
-            return cluster_molecules_louvain(
-                pos_data, genes, AdjList<NarrowMoleculeIndex>{}, confidence,
-                options.resolution, options.graph_k, options.spatial_k, options.n_clusters,
-                options.n_dims, options.basis_sample_size, verbose
-            );
-        case ClusterMethod::Leiden:
-            return cluster_molecules_leiden(
-                pos_data, genes, AdjList<NarrowMoleculeIndex>{}, confidence,
-                options.resolution, options.graph_k, options.spatial_k, options.n_clusters,
-                options.n_dims, options.basis_sample_size, verbose
+            return cluster_molecules_graph_backend(
+                options.method, pos_data, genes, confidence, options.resolution,
+                options.graph_k, options.spatial_k, options.n_clusters, options.n_dims,
+                options.basis_sample_size, verbose
             );
     }
     return {};
