@@ -2623,7 +2623,6 @@ static int run_chunked_run(
                 if (table.scale_std > 0) fit_opts.scale_std = std::to_string(table.scale_std);
             }
         }
-        if (fit_opts.scale > 0) opts.segmentation.scale = fit_opts.scale;
         fits.push_back(fit_chunk_component(scratch_dir, component, fit_opts));
         release_free_heap();
     }
@@ -2688,6 +2687,17 @@ static int run_chunked_run(
         std::error_code ec;
         fs::create_directories(run.dir, ec);
         if (ec) throw std::runtime_error("cannot create '" + run.dir + "': " + ec.message());
+        // The piece's own parameters: the user's scale, else the one its prior cells give, and
+        // the initial cells of its fit. The piece's dump states them, as a single run's does.
+        const double piece_scale = fit && fit->params.scale > 0 ? fit->params.scale
+                                                                 : opts.segmentation.scale;
+        const std::string piece_scale_std = fit && !fit->params.scale_std.empty()
+            ? fit->params.scale_std : opts.segmentation.scale_std;
+        RunOptions piece_opts = opts;
+        piece_opts.segmentation.scale = piece_scale;
+        piece_opts.segmentation.scale_std = piece_scale_std;
+        if (fit && fit->n_cells_init > 0) piece_opts.segmentation.n_cells_init = fit->n_cells_init;
+        save_params_toml(piece_opts, cli_cmd, run.paths.params_dump);
         std::optional<ComponentLogScope> log_scope;
         if (split) {
             log_scope.emplace(run.paths.log_file, resume);
@@ -2703,14 +2713,13 @@ static int run_chunked_run(
                                  return chunk.component == c
                                      ? std::max(m, chunk.predicted_peak_bytes) : m;
                              }))));
-            save_params_toml(opts, cli_cmd, run.paths.params_dump);
             write_run_info(run.paths.run_info, cli_cmd, n_threads, coordinates, opts.prior,
                            {{"component", c}, {"components", n_components}});
         }
         // Phase 2: today's segmentation of every chunk of this piece.
         ChunkSegOptions seg_opts;
-        seg_opts.scale = opts.segmentation.scale;
-        seg_opts.scale_std = opts.segmentation.scale_std;
+        seg_opts.scale = piece_scale;
+        seg_opts.scale_std = piece_scale_std;
         seg_opts.prior_confidence = opts.segmentation.prior_segmentation_confidence;
         seg_opts.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
         seg_opts.iters = opts.segmentation.iters;
@@ -2771,8 +2780,8 @@ static int run_chunked_run(
         run.summary.n_cells = fin.n_cells;
         run.summary.max_cell_label = fin.n_cells;
         run.qc = fin.qc_summary;
-        run.summary.scale = opts.segmentation.scale;
-        run.summary.scale_std = opts.segmentation.scale_std;
+        run.summary.scale = piece_scale;
+        run.summary.scale_std = piece_scale_std;
         run.summary.n_cells_init = fit ? fit->n_cells_init : opts.segmentation.n_cells_init;
         run.summary.n_iters = opts.segmentation.iters;
         run.summary.seconds = std::chrono::duration<double>(
@@ -2824,8 +2833,10 @@ static int run_chunked_run(
             ri.input_path = coordinates;
             ri.command = cli_cmd;
             ri.stains = stain_specs;
+            // The report states one scale: the run's (--scale), else the first piece's.
             ri.scale = opts.segmentation.scale;
-            ri.scale_std = opts.segmentation.scale_std;
+            ri.scale_std = !fits.empty() && !fits.front().params.scale_std.empty()
+                ? fits.front().params.scale_std : opts.segmentation.scale_std;
             ri.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
             ri.confidence_nn_id = opts.molecules.confidence_nn_id;
             ri.shared_parameters = opts.chunks.shared_parameters;

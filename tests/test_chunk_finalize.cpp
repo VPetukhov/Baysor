@@ -506,4 +506,68 @@ TEST(ChunkCli, ThreeDChunksShareTheZLayersOfTheMonolith) {
     EXPECT_EQ(layers(chunked), expected);
 }
 
+/// Two tissue pieces whose prior cells differ in size (12 and 24 µm apart), `prior` = the cell.
+std::string write_two_prior_blobs(const TempDir& tmp, const std::string& name) {
+    std::mt19937 rng(9);
+    std::normal_distribution<double> jitter(0.0, 1.5);
+    std::ofstream f(tmp.path / name);
+    f.precision(10);
+    f << "x,y,gene,prior\n";
+    int cell = 0;
+    for (int blob = 0; blob < 2; ++blob) {
+        const double step = blob == 0 ? 12.0 : 24.0;
+        const int side = blob == 0 ? 10 : 6;
+        const int per_cell = blob == 0 ? 40 : 110;
+        for (int cj = 0; cj < side; ++cj) {
+            for (int ci = 0; ci < side; ++ci) {
+                ++cell;
+                const int g0 = (ci + cj) % 2 == 0 ? 1 : 3;
+                for (int m = 0; m < per_cell; ++m) {
+                    f << 400.0 * blob + ci * step + step / 2 + jitter(rng) << ','
+                      << cj * step + step / 2 + jitter(rng) << ",G" << g0 + m % 2 << ',' << cell
+                      << "\n";
+                }
+            }
+        }
+    }
+    return tmp.file(name);
+}
+
+std::string toml_value(const std::string& text, const std::string& key) {
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.rfind(key + " = ", 0) == 0) return line.substr(key.size() + 3);
+    }
+    return "";
+}
+
+TEST(ChunkCli, EveryChunkedPieceHasItsOwnScaleFromItsPriorCells) {
+    // MAIN-1: the pieces after the first got the first piece's scale (and the default
+    // scale_std); MAIN-8: the parameter dumps of the pieces did not state the effective values.
+    TempDir tmp("chunk_piece_scales");
+    const std::string f = write_two_prior_blobs(tmp, "two.csv");
+    const std::string out = tmp.file("out");
+    const auto r = run_cli(tmp, "run '" + f + "' :prior -m 5 --iters 8 -t 1 --n-clusters 2 "
+                                "--chunk-size 3000 --component-gap 50 --ncv-method no "
+                                "--unassigned-prior-label 0 -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const fs::path o(out);
+    const std::string dump1 =
+        read_text_file(o / "components" / "1" / "segmentation_params.dump.toml");
+    const std::string dump2 =
+        read_text_file(o / "components" / "2" / "segmentation_params.dump.toml");
+    const std::string scale1 = toml_value(dump1, "scale"), scale2 = toml_value(dump2, "scale");
+    ASSERT_FALSE(scale1.empty());
+    ASSERT_FALSE(scale2.empty());
+    EXPECT_GT(std::stod(scale1), 0.0);
+    EXPECT_GT(std::stod(scale2), std::stod(scale1) * 1.3) << scale1 << " vs " << scale2;
+    EXPECT_NE(toml_value(dump1, "scale_std"), toml_value(dump2, "scale_std"));
+    EXPECT_EQ(toml_value(dump2, "scale_std").find('%'), std::string::npos) << dump2;
+    // The chunks log the scale of their piece.
+    const std::string log = r.out + r.err;
+    EXPECT_NE(log.find("Scale: " + std::to_string(std::stod(scale1)).substr(0, 4)),
+              std::string::npos) << log;
+}
+
 }  // namespace
