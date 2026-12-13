@@ -427,7 +427,7 @@ is an upper bound), `box` is
 chunk model's peak of the chunk run alone (the largest of the per-chunk
 stage models of [chunks](resources.md#chunks), `base + bytes × core + halo
 rows`). `molecule_budget` is the hard core cap, `target_molecules` the soft
-target the plan aimed at (`0` with `--chunk-exact-balance`), `row_budget` the
+target the plan aimed at, `row_budget` the
 memory limit's cap on core + halo (0 when the check is off), and
 `split_chunks` / `split_rounds` count the chunks that were split again after
 the exact halo because the first plan exceeded the row cap. `notes` lists

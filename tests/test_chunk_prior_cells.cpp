@@ -127,9 +127,11 @@ Fixture make_fixture(const TempDir& dir, const CellTable& t) {
 ChunkParams cell_params(const ChunkGrid& grid) {
     ChunkParams params;
     params.molecule_budget = 2000;
-    params.target_molecules = 0;
+    // A target at half the budget: the seams of this fixture cut through the
+    // gaps between cells and cross some of them, which is what the snapping
+    // guarantee is about.
+    params.target_molecules = 1000;
     params.row_budget = 0;
-    params.exact_balance = true;
     params.bin_um = grid.bin_um;
     params.halo_um = 40.0;
     params.chunk_every_component = true;

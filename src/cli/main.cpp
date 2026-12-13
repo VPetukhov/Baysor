@@ -440,7 +440,6 @@ static ChunkPreparation prepare_chunks(
     const std::int64_t option_core_cap = chunk_core_cap_from_options(opts.chunks);
     const double max_cells_per_row =
         2.0 / static_cast<double>(std::max(opts.molecules.min_molecules_per_cell, 3));
-    const bool exact_balance = opts.chunks.exact_balance || opts.chunks.target >= 1.0;
     std::int64_t plan_budget = opts.chunks.molecules > 0
         ? option_core_cap
         : chunk_core_cap(static_cast<double>(opts.chunks.memory_limit), kChunkHaloReserve,
@@ -606,17 +605,14 @@ static ChunkPreparation prepare_chunks(
         }
         above = still_above;
     }
-    const std::int64_t target = exact_balance
-        ? 0
-        : std::max<std::int64_t>(
-              1, static_cast<std::int64_t>(std::llround(
-                     opts.chunks.target * static_cast<double>(core_cap))));
+    const std::int64_t target = std::max<std::int64_t>(
+        1, static_cast<std::int64_t>(std::llround(
+               opts.chunks.target * static_cast<double>(core_cap))));
     const std::int64_t plan_target = opts.chunks.force_single ? 0 : target;
     ChunkParams params;
     params.molecule_budget = plan_budget;
     params.target_molecules = plan_target;
     params.row_budget = plan_row_cap;
-    params.exact_balance = exact_balance;
     // Every piece of the dataset goes through this path (the small ones as a
     // single chunk), so that a run with one big and one small piece writes all
     // of its outputs here.
@@ -624,7 +620,6 @@ static ChunkPreparation prepare_chunks(
     params.bin_um = 16.0;
     params.halo_um = opts.chunks.halo > 0 ? opts.chunks.halo : -1.0;
     params.shared_parameters = opts.chunks.shared_parameters;
-    params.seam = opts.chunks.planner != "shape";
     params.prior_cells = opts.chunks.prior_cells;
     if (!opts.chunks.force_single) {
         const std::int64_t cap_cells = static_cast<std::int64_t>(
@@ -639,8 +634,7 @@ static ChunkPreparation prepare_chunks(
             format_count(row_cap), cells_per_row, binding.stage,
             format_bytes(binding.base_bytes), binding.bytes_per_row, binding.bytes_per_cell,
             format_count(core_cap), static_cast<int>(std::llround(100.0 * kChunkHaloReserve)),
-            exact_balance ? ", exact balance (minimal chunk count)"
-                          : ", soft target " + format_count(plan_target) + " molecules");
+            ", soft target " + format_count(plan_target) + " molecules");
     }
     // The prior cells of the chunked pieces: the snapping and the seam cost
     // read them from the table geometry of the same pass.
@@ -3842,8 +3836,6 @@ int main(int argc, char* argv[]) {
     bool run_chunks_independent = false;
     bool run_chunks_force = false;
     std::string run_chunk_scratch;
-    std::string run_chunk_planner;
-    bool run_chunk_exact_balance = false;
     std::string run_memory_limit;
     std::string run_crop;
 
@@ -3898,11 +3890,8 @@ int main(int argc, char* argv[]) {
         "and halos are written to a scratch store (default: derived from --memory-limit)");
     run->add_option("--chunk-target", opts.chunks.target,
         "Target size of a chunk core as a fraction of the memory limit's core cap (default "
-        "0.9): the plan aims below the cap so the seams can move mass up to the cap");
-    run->add_flag("--chunk-exact-balance", run_chunk_exact_balance,
-        "Plan the minimal number of chunks with the exact balance of C3b (every core at most "
-        "the core cap) instead of the soft target; a chunk whose halo still exceeds the "
-        "memory limit is split anyway");
+        "0.9): the plan aims below the cap so the seams can move mass up to the cap; 1 "
+        "targets the cap itself");
     run->add_option("--chunk-scratch", run_chunk_scratch,
         "Scratch directory of the chunk store (default: <output>/chunks)");
     run->add_flag("--keep-scratch", run_keep_scratch,
@@ -3912,9 +3901,6 @@ int main(int argc, char* argv[]) {
     run->add_flag("--no-chunk-prior-cells", run_no_chunk_prior_cells,
         "Do not snap whole prior cells into one chunk: a cell may be cut by the geometric "
         "seams (the default keeps every eligible prior cell whole)");
-    run->add_option("--chunk-planner", run_chunk_planner,
-        "Cut geometry of the chunks: 'seam' (default, the edge-weight seam planner) or 'shape' "
-        "(the straight shape-planned cut)")->check(CLI::IsMember({"seam", "shape"}));
     run->add_flag("--chunks-run-monolith", run_chunks_run_monolith,
         "Developer option: write the chunk store and then segment the whole dataset in one run");
     run->add_flag("--chunks-independent-parameters", run_chunks_independent,
@@ -4201,9 +4187,7 @@ int main(int argc, char* argv[]) {
             if (run_chunks_run_monolith) opts.chunks.run_monolith = true;
             if (run_chunks_independent) opts.chunks.shared_parameters = false;
             if (run_chunks_force) opts.chunks.force_single = true;
-            if (run_chunk_exact_balance) opts.chunks.exact_balance = true;
             if (!run_chunk_scratch.empty()) opts.chunks.scratch = run_chunk_scratch;
-            if (!run_chunk_planner.empty()) opts.chunks.planner = run_chunk_planner;
             if (!run_memory_limit.empty()) {
                 try {
                     opts.chunks.memory_limit = parse_memory_size(run_memory_limit, "--memory-limit");

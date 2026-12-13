@@ -484,8 +484,8 @@ const std::unordered_map<std::string, std::unordered_set<std::string>>& known_co
             "image_pixel_size", "image_origin_x", "image_origin_y",
         }},
         {"components", {"detect", "gap", "mask"}},
-        {"chunks", {"enabled", "memory_limit", "molecules", "target", "exact_balance",
-                    "scratch", "keep_scratch", "halo", "prior_cells", "planner",
+        {"chunks", {"enabled", "memory_limit", "molecules", "target",
+                    "scratch", "keep_scratch", "halo", "prior_cells",
                     "shared_parameters", "run_monolith", "force_single"}},
     };
     return schema;
@@ -750,13 +750,10 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
         }
         opts.chunks.molecules = toml_get_int64(sec, "molecules", opts.chunks.molecules);
         opts.chunks.target = toml_get_double(sec, "target", opts.chunks.target);
-        opts.chunks.exact_balance = toml_get_bool(
-            sec, "exact_balance", opts.chunks.exact_balance);
         opts.chunks.scratch = toml_get(sec, "scratch", opts.chunks.scratch);
         opts.chunks.keep_scratch = toml_get_bool(sec, "keep_scratch", opts.chunks.keep_scratch);
         opts.chunks.halo = toml_get_double(sec, "halo", opts.chunks.halo);
         opts.chunks.prior_cells = toml_get_bool(sec, "prior_cells", opts.chunks.prior_cells);
-        opts.chunks.planner = toml_get(sec, "planner", opts.chunks.planner);
         opts.chunks.shared_parameters = toml_get_bool(
             sec, "shared_parameters", opts.chunks.shared_parameters);
         opts.chunks.run_monolith = toml_get_bool(sec, "run_monolith", opts.chunks.run_monolith);
@@ -898,7 +895,6 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
           << "\"\n";
         f << "molecules = " << opts.chunks.molecules << "\n";
         f << "target = " << opts.chunks.target << "\n";
-        f << "exact_balance = " << (opts.chunks.exact_balance ? "true" : "false") << "\n";
         if (!opts.chunks.scratch.empty()) {
             f << "scratch = \"" << opts.chunks.scratch << "\"\n";
         }
@@ -907,7 +903,6 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
         // The default is true; omit it like the other default keys so that a
         // no-prior run's params dump stays byte-identical.
         if (!opts.chunks.prior_cells) f << "prior_cells = false\n";
-        f << "planner = \"" << opts.chunks.planner << "\"\n";
         f << "shared_parameters = " << (opts.chunks.shared_parameters ? "true" : "false") << "\n";
         f << "run_monolith = " << (opts.chunks.run_monolith ? "true" : "false") << "\n";
         f << "force_single = " << (opts.chunks.force_single ? "true" : "false") << "\n";
@@ -924,9 +919,8 @@ bool chunk_options_are_default(const ChunkOptions& opts) {
     const ChunkOptions def;
     return opts.enabled == def.enabled && opts.memory_limit == def.memory_limit &&
            opts.molecules == def.molecules && opts.target == def.target &&
-           opts.exact_balance == def.exact_balance && opts.scratch == def.scratch &&
-           opts.keep_scratch == def.keep_scratch && opts.halo == def.halo &&
-           opts.prior_cells == def.prior_cells && opts.planner == def.planner &&
+           opts.scratch == def.scratch && opts.keep_scratch == def.keep_scratch &&
+           opts.halo == def.halo && opts.prior_cells == def.prior_cells &&
            opts.shared_parameters == def.shared_parameters &&
            opts.run_monolith == def.run_monolith && opts.force_single == def.force_single;
 }
