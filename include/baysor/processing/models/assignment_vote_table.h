@@ -12,10 +12,8 @@ namespace baysor {
 /// Per-molecule votes of the assignment history window: for every molecule,
 /// each distinct value (global component GUID, 0 = noise) it took in the
 /// recorded entries, in first-seen order, with the number of entries that
-/// hold it. Next to the votes, the table keeps what else is read from the
-/// history: the number of molecules that changed between consecutive entries
-/// (the stability line) and, per GUID, the number of trailing entries in a
-/// row that contain it (the cell lifespans).
+/// hold it. Next to the votes, the table keeps, per GUID, the number of
+/// trailing entries in a row that contain it (the cell lifespans).
 ///
 /// Unlike the full history, the table cannot drop its oldest entry; the BMM
 /// loop records exactly the window. It stores no molecule IDs, so it is the
@@ -37,10 +35,6 @@ public:
     std::size_t size() const { return n_entries_; }
     bool empty() const { return n_entries_ == 0; }
     std::int64_t n_molecules() const { return static_cast<std::int64_t>(first_value_.size()); }
-
-    /// Number of molecules whose value differs between entry t and t + 1
-    /// (t in [0, size() - 1)).
-    std::int64_t n_changed_after(std::size_t t) const { return n_changed_[t]; }
 
     /// Calls fn(value, count) for every distinct value of molecule i, in
     /// first-seen order. The counts sum to size().
@@ -80,13 +74,11 @@ private:
     std::vector<std::uint32_t> head_;    // first further slot, kNone if none
     // Per block of kBlock molecules
     std::vector<std::vector<Slot>> slots_;
-    std::vector<std::int64_t> block_changed_;
     std::vector<std::vector<int>> block_present_;  // distinct values of the entry
     // Per worker: flags of the values already listed for the current block
     std::vector<std::vector<std::uint8_t>> worker_seen_;
 
     std::size_t n_entries_ = 0;
-    std::vector<std::int64_t> n_changed_;  // n_changed_[t]: entry t vs t + 1
     // Per GUID: last entry that contains it and the streak of entries up to it
     std::vector<int> last_entry_;
     std::vector<int> streak_;
@@ -132,7 +124,6 @@ inline void AssignmentVoteTable::begin_push(std::int64_t n, std::size_t max_size
         head_.resize(sn);
         slots_.resize(n_blocks);
     }
-    block_changed_.assign(n_blocks, 0);
     block_present_.resize(n_blocks);
 }
 
@@ -151,7 +142,6 @@ void AssignmentVoteTable::push_rows(ParallelRegion& region, std::int64_t n, F&& 
         auto& present = block_present_[blk];
         present.clear();
         auto& slots = slots_[blk];
-        std::int64_t changed = 0;
         for (std::int64_t i = b; i < e; ++i) {
             const int v = value_of(i);
             const std::size_t g = static_cast<std::size_t>(v);
@@ -179,7 +169,6 @@ void AssignmentVoteTable::push_rows(ParallelRegion& region, std::int64_t n, F&& 
                 else ++slots[k].link;
                 continue;
             }
-            ++changed;
             // Another value: count it in its slot, or append one.
             if (first_value_[m] == v) {
                 ++first_count_[m];
@@ -204,17 +193,11 @@ void AssignmentVoteTable::push_rows(ParallelRegion& region, std::int64_t n, F&& 
             latest_[m] = static_cast<std::uint8_t>(o);
         }
         for (int value : present) seen[static_cast<std::size_t>(value)] = 0;
-        block_changed_[blk] = changed;
     });
 }
 
 inline void AssignmentVoteTable::end_push() {
     const int t = static_cast<int>(n_entries_);
-    if (t > 0) {
-        std::int64_t changed = 0;
-        for (std::int64_t c : block_changed_) changed += c;
-        n_changed_.push_back(changed);
-    }
     for (const auto& present : block_present_) {
         for (int v : present) {
             const std::size_t g = static_cast<std::size_t>(v);

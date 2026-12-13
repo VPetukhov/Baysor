@@ -1,7 +1,5 @@
 #pragma once
 
-#include "baysor/processing/models/assignment_vote_table.h"
-
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -103,13 +101,6 @@ void for_each_stability_field(S& s, F&& field) {
     field(s.iters_cap);
 }
 
-/// Mean per-iteration fraction of molecules whose recorded assignment changed,
-/// over the last multiple-of-3 steps of `history`. The window is trimmed to a
-/// multiple of 3 because the connected-component split runs every 3rd
-/// iteration, which biases shorter (or phase-misaligned) windows. NAN without
-/// history.
-double mean_change_frac_period3(const AssignmentVoteTable& history);
-
 /// Relative change of the cell count above `min_molecules_display` over the
 /// last `lookback` entries of `trace` (`|last - first| / max(1, last)`). The
 /// trace threshold closest to `min_molecules_display` is used. Sets
@@ -118,8 +109,14 @@ double cell_count_drift(const ComponentTrace& trace, int min_molecules_display, 
                         int* n_cells_end);
 
 /// Combine the change fraction and the cell-count drift of a finished loop.
+/// `change_fracs` is the loop's own per-iteration series
+/// (BmmData::change_frac_trace); `history_window` is the number of recorded
+/// vote entries, so the change average covers the same number of steps (the
+/// window holds one entry per iteration after the first), trimmed to whole
+/// split periods, which the split biases otherwise.
 BmmStabilityStats estimate_stability(
-    const AssignmentVoteTable& history,
+    const std::vector<double>& change_fracs,
+    int history_window,
     const ComponentTrace& trace,
     int min_molecules_display,
     int drift_lookback = 100

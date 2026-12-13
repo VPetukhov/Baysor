@@ -459,10 +459,10 @@ TEST(BmmCheckpoint, NoCheckpointInsideTheHistoryWindow) {
     EXPECT_EQ(checkpointable.back(), kIters - kDepth);
 }
 
-// bmm() derives the stability line and the cell lifespans from the assignment
-// history right after the vote and releases the history there; nothing below
-// the vote reads it. The summary must equal the values derived from the history
-// itself.
+// bmm() derives the stability line from the loop's change series and the cell
+// lifespans from the assignment history right after the vote, then releases the
+// history; nothing below the vote reads it. The summary must equal the values
+// derived from those two.
 TEST(BmmHistorySummary, MatchesTheHistoryItReleases) {
     GlobalRngGuard rng_guard;
     for (int threads : {1, 4}) {
@@ -475,9 +475,13 @@ TEST(BmmHistorySummary, MatchesTheHistoryItReleases) {
             auto data = init_bmm(mols, 0.5);
             // A copy of the history the vote reads: the one of the last iteration.
             baysor::AssignmentVoteTable history;
+            std::vector<double> change_fracs;
             baysor::BmmOptions opts = bmm_options();
             opts.after_iteration = [&](int iter, bool) {
-                if (iter == kIters) history = data.assignment_history;
+                if (iter == kIters) {
+                    history = data.assignment_history;
+                    change_fracs = data.change_frac_trace;
+                }
             };
             const auto summary = baysor::bmm(data, opts);
             EXPECT_TRUE(data.assignment_history.empty());
@@ -485,7 +489,8 @@ TEST(BmmHistorySummary, MatchesTheHistoryItReleases) {
             EXPECT_EQ(summary.stability.history_window, static_cast<int>(history.size()));
 
             const auto ref_stability = baysor::estimate_stability(
-                history, data.n_components_trace, /*min_molecules_display=*/10);
+                change_fracs, static_cast<int>(history.size()), data.n_components_trace,
+                /*min_molecules_display=*/10);
             const auto& st = summary.stability;
             EXPECT_EQ(st.history_window, ref_stability.history_window);
             EXPECT_EQ(st.change_iters, ref_stability.change_iters);

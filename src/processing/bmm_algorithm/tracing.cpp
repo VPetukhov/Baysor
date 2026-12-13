@@ -41,22 +41,6 @@ void trace_n_components(ComponentTrace& trace, const std::vector<std::int64_t>& 
 // End-of-run stability diagnostics
 // ============================================================================
 
-double mean_change_frac_period3(const AssignmentVoteTable& history) {
-    if (history.size() < 2) return NAN;
-    const std::size_t steps = history.size() - 1;
-    const std::size_t use = (steps / kSplitPeriod) * kSplitPeriod;
-    const std::int64_t n = history.n_molecules();
-    if (use == 0 || n <= 0) return NAN;
-
-    // The per-iteration change fraction oscillates with the split period;
-    // averaging over a whole number of periods removes the phase bias.
-    std::int64_t changed = 0;
-    for (std::size_t t = steps - use; t < steps; ++t) {
-        changed += history.n_changed_after(t);
-    }
-    return static_cast<double>(changed) / (static_cast<double>(use) * static_cast<double>(n));
-}
-
 double cell_count_drift(const ComponentTrace& trace, int min_molecules_display, int lookback,
                         int* n_cells_end) {
     if (n_cells_end) *n_cells_end = 0;
@@ -103,14 +87,21 @@ bool plateau_reached(const std::vector<double>& change_fracs, const ComponentTra
     return std::isfinite(drift) && drift <= rule.cell_tol;
 }
 
-BmmStabilityStats estimate_stability(const AssignmentVoteTable& history,
-                                     const ComponentTrace& trace,
-                                     int min_molecules_display, int drift_lookback) {
+BmmStabilityStats estimate_stability(const std::vector<double>& change_fracs, int history_window,
+                                     const ComponentTrace& trace, int min_molecules_display,
+                                     int drift_lookback) {
     BmmStabilityStats s;
-    s.history_window = static_cast<int>(history.size());
-    s.change_frac = mean_change_frac_period3(history);
-    if (std::isfinite(s.change_frac)) {
-        s.change_iters = static_cast<int>(((history.size() - 1) / kSplitPeriod) * kSplitPeriod);
+    s.history_window = history_window;
+    // The vote window holds one entry per iteration after the first, so the
+    // average covers that many steps of the loop's series. The per-iteration
+    // change fraction oscillates with the split period: whole periods only.
+    const std::size_t steps = history_window > 1 ? static_cast<std::size_t>(history_window - 1) : 0;
+    const std::size_t use = std::min(steps, change_fracs.size()) / kSplitPeriod * kSplitPeriod;
+    if (use > 0) {
+        double sum = 0.0;
+        for (std::size_t k = change_fracs.size() - use; k < change_fracs.size(); ++k) sum += change_fracs[k];
+        s.change_frac = sum / static_cast<double>(use);
+        s.change_iters = static_cast<int>(use);
     }
     s.cell_drift = cell_count_drift(trace, min_molecules_display, drift_lookback, &s.n_cells_end);
     if (std::isfinite(s.cell_drift) && trace.size() >= 2) {

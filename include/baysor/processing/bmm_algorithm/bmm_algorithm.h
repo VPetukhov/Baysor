@@ -16,7 +16,8 @@ struct EstepStats {
 /// the assignment history is the only reason the caller needs the history
 /// after the loop, so bmm() derives them and then releases the history.
 struct BmmHistorySummary {
-    /// The stability line (change fraction over the vote window, cell drift).
+    /// The stability line (mean E-step change fraction over the last whole
+    /// split periods of the vote window, cell drift).
     BmmStabilityStats stability;
     /// Lifespan in iterations per component (see
     /// AssignmentVoteTable::lifespans); empty when it is unknown.

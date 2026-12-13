@@ -1156,11 +1156,13 @@ BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options)
         data.assignment = std::move(new_assign);
         data.assignment_confidence = std::move(conf);
 
-        // The stability and the lifespans are the only things derived from
-        // the assignment history (the largest per-molecule array alive at
-        // the end of the loop; nothing below reads it).
+        // The lifespans and the vote-window length are the only things read
+        // from the assignment history (the largest per-molecule array alive at
+        // the end of the loop; nothing below reads it); the change fraction is
+        // the loop's own per-iteration series, over the same number of steps.
         summary.stability = estimate_stability(
-            data.assignment_history, data.n_components_trace, disp_thresh);
+            data.change_frac_trace, static_cast<int>(data.assignment_history.size()),
+            data.n_components_trace, disp_thresh);
         lifespans = data.assignment_history.lifespans();
         data.assignment_history = decltype(data.assignment_history)();
 

@@ -92,6 +92,20 @@ std::unordered_map<int, int> lifespan_map(const std::vector<int>& by_guid) {
     return out;
 }
 
+// The loop's per-iteration change fractions of a row-based history: entry t
+// is the fraction of molecules whose value differs between rows[t - 1] and
+// rows[t]; entry 0 is outside the window the stability reads.
+std::vector<double> reference_change_trace(const std::vector<std::vector<int>>& rows) {
+    std::vector<double> out(rows.size(), 1.0);
+    const double n = static_cast<double>(rows.back().size());
+    for (std::size_t t = 1; t < rows.size(); ++t) {
+        std::int64_t changed = 0;
+        for (std::size_t i = 0; i < rows[t].size(); ++i) changed += rows[t][i] != rows[t - 1][i];
+        out[t] = static_cast<double>(changed) / n;
+    }
+    return out;
+}
+
 // Mean change fraction over the last multiple-of-3 steps (NAN below 2 rows).
 double reference_change_frac(const std::vector<std::vector<int>>& rows) {
     if (rows.size() < 2) return NAN;
@@ -176,7 +190,7 @@ BmmData<2, IdxT> data_with_components(int n, const std::vector<int>& guids) {
 
 } // namespace
 
-TEST(AssignmentVoteTable, HoldsFirstSeenValuesWithCountsAndChanges) {
+TEST(AssignmentVoteTable, HoldsFirstSeenValuesWithCounts) {
     for (int n_threads : {1, 4}) {
         PoolSizeGuard guard(n_threads);
         // Three blocks of the table, the last one partial.
@@ -187,11 +201,6 @@ TEST(AssignmentVoteTable, HoldsFirstSeenValuesWithCountsAndChanges) {
         ASSERT_EQ(table.n_molecules(), n);
         for (int i = 0; i < n; ++i) {
             ASSERT_EQ(table_values(table, i), reference_values(rows, i)) << "molecule " << i;
-        }
-        for (size_t t = 0; t + 1 < rows.size(); ++t) {
-            std::int64_t changed = 0;
-            for (int i = 0; i < n; ++i) changed += rows[t][i] != rows[t + 1][i];
-            EXPECT_EQ(table.n_changed_after(t), changed) << "step " << t;
         }
     }
 }
@@ -208,7 +217,6 @@ TEST(AssignmentVoteTable, CountsUpToTheMaximumNumberOfEntries) {
     }
     const AssignmentVoteTable table = baysor_test::vote_table(rows);
     for (int i = 0; i < 3; ++i) EXPECT_EQ(table_values(table, i), reference_values(rows, i)) << i;
-    EXPECT_EQ(table.n_changed_after(0), 2);
 }
 
 TEST(AssignmentVoteTable, RejectsMoreEntriesThanTheWindow) {
@@ -299,6 +307,7 @@ void check_table_against_reference_history(const std::vector<std::pair<int, unsi
 
         // The references do not depend on the thread count.
         const auto [ref_reassign, ref_frac] = reference_vote(rows, current);
+        const auto change_trace = reference_change_trace(rows);
         const double ref_change_frac = reference_change_frac(rows);
         const auto ref_lifespan = reference_lifespan(rows);
 
@@ -312,11 +321,13 @@ void check_table_against_reference_history(const std::vector<std::pair<int, unsi
             EXPECT_EQ(frac, ref_frac);
 
             const baysor::ComponentTrace trace{{2}, std::vector<int>(30, 10)};
-            const auto s = baysor::estimate_stability(data.assignment_history, trace,
+            const auto s = baysor::estimate_stability(change_trace, n_rows, trace,
                                                       /*min_molecules_display=*/2);
             EXPECT_EQ(s.history_window, n_rows);
             EXPECT_EQ(s.change_iters, (n_rows - 1) / 3 * 3);
-            EXPECT_EQ(s.change_frac, ref_change_frac);
+            // The series holds fractions, the reference counts molecules: the
+            // two sum in different orders, so compare to the last bits.
+            EXPECT_DOUBLE_EQ(s.change_frac, ref_change_frac);
 
             EXPECT_EQ(lifespan_map(data.assignment_history.lifespans()), ref_lifespan);
         }
@@ -349,26 +360,31 @@ TEST(BmmStability, VoteWindowIsFixedAt50Above50Iterations) {
 }
 
 TEST(BmmStability, ChangeFractionAveragesWholeSplitPeriods) {
-    // 8 rows -> 7 steps; only the first step changes molecules. The average
-    // over the last multiple-of-3 steps (steps 1..6, two whole periods) is 0.
-    const int n = 100;
-    std::vector<std::vector<int>> rows(8, std::vector<int>(n, 0));
-    for (int t = 1; t < 8; ++t) rows[t].assign(n, 1);
-    EXPECT_DOUBLE_EQ(baysor::mean_change_frac_period3(baysor_test::vote_table(rows)), 0.0);
+    // The change average comes from the loop's per-iteration series, over the
+    // last whole split periods of the vote window (8 entries = 7 steps, so the
+    // last 6 entries of the series).
+    const auto change = [](const std::vector<double>& series, int window) {
+        return baysor::estimate_stability(series, window, baysor::ComponentTrace{},
+                                          /*min_molecules_display=*/2);
+    };
 
-    // Every step changes a quarter of the molecules; 8 rows -> 7 steps, the
-    // last 6 of which are averaged. Every whole period changes 3 * 25.
-    std::vector<std::vector<int>> toggling(8, std::vector<int>(n, 0));
-    for (int t = 1; t < 8; ++t) {
-        for (int i = 0; i < 25; ++i) toggling[t][i] = t % 2;
-    }
-    EXPECT_DOUBLE_EQ(baysor::mean_change_frac_period3(baysor_test::vote_table(toggling)), 0.25);
+    // Only the steps outside the whole periods changed molecules.
+    EXPECT_DOUBLE_EQ(change({1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0}, 8).change_frac, 0.0);
 
-    // Fewer than two entries: no change statistic.
-    EXPECT_TRUE(std::isnan(baysor::mean_change_frac_period3(AssignmentVoteTable())));
-    AssignmentVoteTable one;
-    baysor_test::push_row(one, {1, 0, 0});
-    EXPECT_TRUE(std::isnan(baysor::mean_change_frac_period3(one)));
+    // Every averaged entry changes a quarter of the molecules.
+    const auto quarter = change({1.0, 1.0, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25}, 8);
+    EXPECT_DOUBLE_EQ(quarter.change_frac, 0.25);
+    EXPECT_EQ(quarter.change_iters, 6);
+
+    // A vote of fewer than two entries has no step; fewer than one whole
+    // period of steps has no change statistic either.
+    EXPECT_FALSE(change({}, 0).has_change());
+    EXPECT_FALSE(change({0.5}, 1).has_change());
+    EXPECT_FALSE(change({0.5, 0.5}, 3).has_change());
+    // A window longer than the series uses as much of it as forms a whole period.
+    const auto longer = change({0.5, 0.5, 0.5}, 100);
+    EXPECT_DOUBLE_EQ(longer.change_frac, 0.5);
+    EXPECT_EQ(longer.change_iters, 3);
 }
 
 TEST(BmmStability, CellCountDriftUsesTheRequestedLookback) {
@@ -385,11 +401,11 @@ TEST(BmmStability, CellCountDriftUsesTheRequestedLookback) {
     EXPECT_TRUE(std::isnan(baysor::cell_count_drift(one, 2, 100, nullptr)));
 }
 
-TEST(BmmStability, EstimateCombinesHistoryAndTrace) {
-    std::vector<std::vector<int>> rows(11, std::vector<int>(40, 0));
+TEST(BmmStability, EstimateCombinesChangeSeriesAndTrace) {
+    std::vector<double> change(11, 0.0);
     baysor::ComponentTrace trace{{2}, {}};
     for (int i = 0; i < 60; ++i) trace.counts.push_back(10 + i);
-    const auto s = baysor::estimate_stability(baysor_test::vote_table(rows), trace, /*min_molecules_display=*/2,
+    const auto s = baysor::estimate_stability(change, 11, trace, /*min_molecules_display=*/2,
                                               /*drift_lookback=*/100);
     EXPECT_EQ(s.history_window, 11);
     EXPECT_EQ(s.change_iters, 9);  // (11 - 1) / 3 * 3
