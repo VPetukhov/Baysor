@@ -36,7 +36,7 @@ template<class T>
 T read_pod(std::istream& in, const std::string& path) {
     T value{};
     in.read(reinterpret_cast<char*>(&value), sizeof(T));
-    if (!in) throw std::runtime_error("global params: truncated trajectory file '" + path + "'");
+    if (!in) throw std::runtime_error("global params: truncated file '" + path + "'");
     return value;
 }
 
@@ -410,6 +410,10 @@ void write_global_params(const std::string& path, const GlobalParams& params) {
         };
     } else {
         j["cluster_profiles"] = nullptr;
+        // A trajectory of an earlier write would sit next to the parameters as
+        // a stale companion (the NCV branch removes its own).
+        std::error_code ec;
+        fs::remove(global_params_trajectory_path(path), ec);
     }
 
     if (params.ncv) {

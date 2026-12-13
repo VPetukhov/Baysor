@@ -517,10 +517,15 @@ void init_inset_molecules(const std::vector<BBox>& windows,
     }
 }
 
-bool chunk_meets_windows(const ChunkStoreChunk& chunk, const std::vector<BBox>& drawn) {
+/// True when one of the drawn windows may hold molecules of the chunk. The box
+/// is the chunk territory's; a prior cell snapped into the chunk puts its core
+/// rows up to the cell cap (at most the halo) outside that box, so the box is
+/// padded by the halo.
+bool chunk_meets_windows(const ChunkStoreChunk& chunk, double pad,
+                         const std::vector<BBox>& drawn) {
     for (const auto& w : drawn) {
-        if (chunk.x_max < w.xmin || chunk.x_min > w.xmax || chunk.y_max < w.ymin ||
-            chunk.y_min > w.ymax) {
+        if (chunk.x_max + pad < w.xmin || chunk.x_min - pad > w.xmax ||
+            chunk.y_max + pad < w.ymin || chunk.y_min - pad > w.ymax) {
             continue;
         }
         return true;
@@ -535,9 +540,10 @@ std::size_t read_store_insets(const std::string& dir, const ChunkStoreMeta& meta
                               const ChunkInsetMoleculeOptions& options, InsetMolecules* out,
                               InsetWindowAccumulator* acc) {
     std::size_t kept = 0;
+    const double pad = std::max(0.0, meta.halo_um);
     for (const auto& chunk : meta.chunks) {
         if (component >= 0 && chunk.component != component) continue;
-        if (!chunk_meets_windows(chunk, drawn)) continue;
+        if (!chunk_meets_windows(chunk, pad, drawn)) continue;
         const std::int64_t n_rows = chunk.core_rows + chunk.halo_rows;
         ChunkRowStream rows((fs::path(dir) / ("chunk-" + std::to_string(chunk.id) + ".mol")).string());
         ChunkSegMoleculeStream seg(chunk_seg_path(dir, chunk.id));
@@ -1534,10 +1540,8 @@ std::string split_section_html(const ChunkStoreMeta& meta, const ChunkedReportIn
     std::vector<std::pair<std::string, std::string>> rows;
     rows.push_back({"Pieces / chunks", std::to_string(meta.components.size()) + " / " +
                                           std::to_string(meta.chunks.size())});
-    rows.push_back({"Parameters", inputs.shared_parameters
-                                      ? "shared by the chunks of each piece (one noise model, graph "
-                                        "thresholds, MRF profiles and NCV model per piece)"
-                                      : "fitted independently for every chunk"});
+    rows.push_back({"Parameters", "shared by the chunks of each piece (one noise model, graph "
+                                  "thresholds, MRF profiles and NCV model per piece)"});
     if (inputs.memory_limit > 0) {
         rows.push_back({"Memory limit", format_bytes(static_cast<double>(inputs.memory_limit))});
     }

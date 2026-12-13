@@ -155,13 +155,8 @@ struct ChunkOptions {
     /// The soft target size of a chunk core as a fraction of the core cap
     /// (`--chunk-target`, `[chunks] target`): the plan aims below the cap so
     /// the seams can move mass up to the cap. 0.9 by default; 1.0 targets the
-    /// cap and gives the minimal chunk count.
+    /// cap itself.
     double target = 0.9;
-    /// Plan the minimal number of chunks with the exact balance of C3b
-    /// (`--chunk-exact-balance`): every chunk core is at most the derived core
-    /// cap and the piece gets ceil(mass / core_cap) chunks. A chunk whose
-    /// actual halo still exceeds the memory cap is split anyway.
-    bool exact_balance = false;
     /// Scratch directory of the store; empty = <output>/chunks.
     std::string scratch;
     bool keep_scratch = false;        ///< `--keep-scratch`
@@ -170,12 +165,6 @@ struct ChunkOptions {
     /// Snap every eligible prior cell whole into one chunk (`--no-chunk-prior-cells`
     /// sets false). On by default; without a column prior nothing changes.
     bool prior_cells = true;
-    /// The cut step: "seam" (the default, the edge-weight seam planner) or
-    /// "shape" (the straight shape-planned cut, S2).
-    std::string planner = "seam";
-    /// Chunks of one piece share their fitted parameters (recorded in the
-    /// store; the fits are a later task).
-    bool shared_parameters = true;
     /// Developer switch: write the store and continue the monolith run.
     bool run_monolith = false;
     /// Developer switch: one chunk per tissue piece, whatever the budget says

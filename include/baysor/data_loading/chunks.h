@@ -5,12 +5,11 @@
 // The plan is a pure function of two 16 µm grids of the piece -- the counts of
 // all kept molecules (the mass the budget counts) and the counts of the
 // ambient-RNA mask (the signal of the cut weight) -- and of the budget. It does
-// not depend on the input row order, the thread count or the machine. The
-// default cut is the seam planner (M2-noinf of notes/limited-memory/chunks/
-// REPORT.md §7): shape-planned strips, each cut the cheapest monotone staircase
-// through the least connected tissue, admissible only when it keeps the planned
-// chunk count. The shape-planned straight cut (S2) is the alternative; the cut
-// step is a virtual interface.
+// not depend on the input row order, the thread count or the machine. The cut
+// is the seam planner (M2-noinf of notes/limited-memory/chunks/REPORT.md §7):
+// shape-planned strips, each cut the cheapest monotone staircase through the
+// least connected tissue, admissible only when it keeps the planned chunk
+// count; the cut step is a virtual interface.
 //
 // Ownership is by 16 µm bin of the chunk label grid (`chunk_of`), like
 // `ComponentMap::component_of`. Bins of a component without molecules get the
@@ -25,18 +24,16 @@
 // into one chunk (ChunkParams::prior_cells, on by default): all of its stored
 // molecules are core in the chunk of the cell centroid's bin (or, when that bin
 // has no chunk, the chunk holding most of the cell's molecules), and in no other
-// chunk. The geometric seams still choose the bin labels and stay cheap by
-// preferring not to cross prior cells; the cell-to-chunk map is what gives the
-// guarantee when a 16 µm seam cannot pass between 10 µm cells. The halo of a
-// chunk covers the union of its bins and the bins of the cells snapped into it,
-// so a core molecule of a snapped cell never loses a neighbour.
+// chunk. The geometric seams still choose the bin labels; the cell-to-chunk map
+// is what gives the guarantee when a 16 µm seam cannot pass between 10 µm
+// cells. The halo of a chunk covers the union of its bins and the bins of the
+// cells snapped into it, so a core molecule of a snapped cell never loses a
+// neighbour.
 //
-// With the exact balance (the default of this low-level interface, and
-// --chunk-exact-balance of the run) every cut places its target mass within one
-// row of bins, so a piece is cut into exactly ceil(mass / T) chunks unless the
-// shape guard forbids a cut. With a soft target below T (the run's default)
-// the piece is cut into ceil(mass / target) chunks and the seams may move mass
-// between them as long as every core stays within T; after the exact halo a
+// With a soft target below T (the run's default) the piece is cut into
+// ceil(mass / target) chunks and the seams may move mass between them as long as
+// every core stays within T (with no target the cut follows the prototype's
+// rules, the parity fixtures of the geometry study); after the exact halo a
 // chunk whose core + halo exceeds the memory limit's row cap is split again.
 //
 // The store writes, in one streaming pass over the input, one columnar row per
@@ -397,8 +394,8 @@ struct ChunkParams {
     /// The soft target size of a chunk core in molecules: the plan aims at
     /// `ceil(mass / target_molecules)` chunks and lets the seams move mass up
     /// to `molecule_budget` per chunk (the target is a fraction of the cap
-    /// set by the memory limit). 0 keeps the exact balance at
-    /// `molecule_budget` (minimal chunk count) and reproduces C3b.
+    /// set by the memory limit). 0 reproduces the prototype of the geometry
+    /// study (the parity fixtures).
     std::int64_t target_molecules = 0;
     /// The memory limit's cap on a chunk's rows (core + halo): after the exact
     /// halo, a chunk whose core + halo exceeds it is split again. 0 disables
@@ -409,27 +406,15 @@ struct ChunkParams {
     /// The halo is h = halo_factor x scale; an explicit `halo_um > 0` wins.
     double halo_factor = 6.0;
     double halo_um = -1.0;
-    /// Chunks of one piece share their fitted parameters unless this is false
-    /// (recorded in the store; the fits are a later task).
-    bool shared_parameters = true;
-    /// The seam planner ("M2-noinf" of notes/limited-memory/chunks/REPORT.md
-    /// §7) is the default; false selects the shape-planned straight cut (S2).
-    bool seam = true;
     /// Plan every component of the piece, whatever its mass: a component at or
     /// below the budget becomes one chunk. A run that chunked a dataset uses
     /// this so that its small pieces are written by the same path.
     bool chunk_every_component = false;
-    /// Exact balance: every cut places its target mass within one row of bins
-    /// and the piece gets exactly ceil(mass / T) chunks unless the shape guard
-    /// forbids it. With `target_molecules` below the budget it is the soft
-    /// target instead; with both off it reproduces the prototype of the
-    /// geometry study (parity fixtures).
-    bool exact_balance = true;
     /// The seam parameters of the geometry report §7.4.
     double seam_band = 0.10;  ///< band half-width, fraction of the side
     int seam_step = 3;        ///< maximum staircase step, bins per row
     /// 0: a cut may not raise the chunk count (the default); 1: one extra
-    /// chunk is allowed (the prototype's `extra_chunk`, exact balance off).
+    /// chunk is allowed (the prototype's `extra_chunk`).
     int seam_extra_chunk = 0;
     /// A leaf-sized side keeps an occupied-bbox aspect at most this.
     double seam_max_aspect = 2.5;
@@ -441,10 +426,6 @@ struct ChunkParams {
     /// units; <= 0 means the halo h (6 x scale by default). A larger label is
     /// not moved whole (it is reported as too large).
     double prior_cell_cap_um = -1.0;
-    /// The seam cost of crossing one prior cell, in units of the region's mean
-    /// occupied-bin signal: a cell crossing costs this many average signal
-    /// edges. 20 is the measured default of impl-prior-cells.md.
-    double prior_cell_weight = 20.0;
 };
 
 /// The largest share of the chunk budget one prior cell may take to be snapped
@@ -477,12 +458,6 @@ struct ChunkGrid {
     std::int64_t index_of(double x, double y) const;
 };
 
-/// The bounding box of one eligible prior cell in absolute plan bins
-/// (half-open), used by the seam cost of the cut planner.
-struct ChunkCellBox {
-    std::int32_t i0 = 0, i1 = 0, j0 = 0, j1 = 0;
-};
-
 /// A region of a component: its occupied bounding box (absolute bins) and its
 /// mass/signal/occupied mask, row-major over the box.
 struct ChunkRegionView {
@@ -494,9 +469,6 @@ struct ChunkRegionView {
     const std::int64_t* signal = nullptr;  ///< null when nothing has a signal
     const std::uint8_t* occupied = nullptr;
     std::int64_t total_mass = 0;
-    /// Eligible prior-cell boxes of the component (null without a prior).
-    const ChunkCellBox* cells = nullptr;
-    std::size_t n_cells = 0;
 };
 
 /// One cut of a region. For axis 'x' the boundary has one entry per row of the
@@ -507,64 +479,40 @@ struct ChunkCut {
     std::vector<std::int64_t> boundary;
 };
 
-/// The parameters of the cut step, shared by both planners.
+/// The parameters of the cut step.
 struct ChunkCutOptions {
     /// The molecule budget T (the hard cap of a chunk core; 0 disables the
-    /// exact/soft balance).
+    /// balance).
     std::int64_t molecule_budget = 0;
-    /// The soft target of a chunk core; 0 = the exact balance at the budget.
+    /// The soft target of a chunk core; 0 reproduces the prototype of the
+    /// geometry study (the parity fixtures).
     std::int64_t target_molecules = 0;
     /// Cuts are at least this many bins from either end of the region.
     int margin_bins = 0;
-    /// Exact balance (see ChunkParams::exact_balance); false with a target
-    /// below the budget selects the soft target.
-    bool exact_balance = true;
     double seam_band = 0.10;
     int seam_step = 3;
     int seam_extra_chunk = 0;
     double seam_max_aspect = 2.5;
-    /// The seam cost of crossing one prior cell, in units of the region's mean
-    /// occupied-bin signal (ChunkParams::prior_cell_weight).
-    double prior_cell_weight = 20.0;
 };
 
 /// The replaceable cut step of the planner. `plan_region` returns the cuts that
 /// split a region holding `leaves = ceil(mass / T)` leaves into its strips, in
 /// order; a cut takes everything before its boundary. The seam planner
-/// (`SeamChunkCutter`, the default) and the shape-planned straight cut
-/// (`ShapeChunkCutter`, S2) implement it.
+/// (`SeamChunkCutter`) implements it.
 class ChunkCutPlanner {
 public:
     virtual ~ChunkCutPlanner() = default;
     virtual std::vector<ChunkCut> plan_region(const ChunkRegionView& region,
                                               std::int64_t leaves) const = 0;
     /// Diagnostics of the cuts planned since the last call (a guard fallback, a
-    /// cut whose exact balance was unreachable). Drained by `plan_chunks`.
+    /// cut outside the cap window). Drained by `plan_chunks`.
     virtual std::vector<std::string> take_notes() const { return {}; }
 };
 
-/// S2 of notes/limited-memory/chunks/REPORT.md: an aspect-planned guillotine
-/// with straight cuts, at least `margin_bins` bins from either end of the
-/// region's occupied bounding box. With exact balance a cut gets one jog of a
-/// suffix of its rows so that the target mass is hit within one row of bins.
-class ShapeChunkCutter : public ChunkCutPlanner {
-public:
-    explicit ShapeChunkCutter(ChunkCutOptions opts = {}) : opts_(opts) {}
-    std::vector<ChunkCut> plan_region(const ChunkRegionView& region,
-                                      std::int64_t leaves) const override;
-    std::vector<std::string> take_notes() const override;
-
-private:
-    ChunkCutOptions opts_;
-    mutable std::vector<std::string> notes_;
-};
-
-/// The recommended planner: the shape plan of §7.2 with the edge-weight seam
-/// DP of §7.4 (the cheapest monotone staircase whose cut weight is the sum of
-/// the bin edges it crosses; λ-bisected per-row balance), the no-inflation
-/// admissibility rule and the aspect guard of §7.2. With exact balance the
-/// chosen staircase gets one jog of a suffix of its rows and the region keeps
-/// exactly ceil(mass / T) chunks.
+/// The planner: the shape plan of §7.2 with the edge-weight seam DP of §7.4
+/// (the cheapest monotone staircase whose cut weight is the sum of the bin
+/// edges it crosses; λ-bisected per-row balance), the no-inflation
+/// admissibility rule and the aspect guard of §7.2.
 class SeamChunkCutter : public ChunkCutPlanner {
 public:
     explicit SeamChunkCutter(ChunkCutOptions opts = {}) : opts_(opts) {}
@@ -733,9 +681,8 @@ struct ChunkPlan {
 /// Plan the chunks of every component that holds more than
 /// `params.molecule_budget` molecules. `grid.component` must assign every bin
 /// to a component (0 only outside the detection). With `planner == nullptr` the
-/// planner selected by `params` is used: the seam planner (default) or S2. The
-/// halo needs a scale: pass `params.halo_um > 0` or set `params`' `halo_factor`
-/// and the resolved scale in `scale`.
+/// seam planner is used. The halo needs a scale: pass `params.halo_um > 0` or
+/// set `params`' `halo_factor` and the resolved scale in `scale`.
 ChunkPlan plan_chunks(const ChunkGrid& grid, const ChunkParams& params, double scale,
                       const ChunkCutPlanner* planner = nullptr,
                       const ChunkPriorInput* prior_cells = nullptr);
@@ -786,9 +733,6 @@ void predict_chunk_peaks(ChunkPlan& plan, int n_genes, int n_dims, int n_threads
 /// detection map.
 ChunkGrid chunk_grid_from_detection(const DensityGrid& density16, const FineGrid& fine,
                                     const ComponentDetection& detection);
-
-/// True when the given store directory looks like a chunk store.
-bool is_chunk_store(const std::string& dir);
 
 // ============================================================================
 // Component tables of a chunked run

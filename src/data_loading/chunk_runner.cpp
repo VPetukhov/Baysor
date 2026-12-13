@@ -368,10 +368,9 @@ SegHeader read_header_and_trailer(std::ifstream& in, const std::string& path,
 
 /// The fitted `n_cells_init` of one piece and its chunks, from fits.json.
 struct PieceFitInfo {
-    bool shared = true;
     std::int64_t n_molecules = 0;
     int n_cells_init = 0;                  ///< the piece's own count
-    std::map<int, int> chunk_cells_init;   ///< chunk id -> its share (shared mode)
+    std::map<int, int> chunk_cells_init;   ///< chunk id -> its share
 };
 
 std::map<int, PieceFitInfo> read_piece_fits(const std::string& dir) {
@@ -394,7 +393,6 @@ std::map<int, PieceFitInfo> read_piece_fits(const std::string& dir) {
     }
     for (const auto& piece : j["pieces"]) {
         PieceFitInfo info;
-        info.shared = piece.value("shared_parameters", true);
         info.n_molecules = piece.value("n_molecules", std::int64_t{0});
         info.n_cells_init = piece.value("n_cells_init", 0);
         if (piece.contains("chunks") && piece["chunks"].is_array()) {
@@ -413,30 +411,22 @@ struct ChunkParamsInput {
     int n_cells = 0;
     double scale = 0.0;
     std::string scale_std;
-    bool shared = true;
 };
 
 ChunkParamsInput read_chunk_params(const std::string& dir, const ChunkStoreChunk& chunk,
                                    const PieceFitInfo& fit, const ChunkSegOptions& options) {
     ChunkParamsInput out;
-    out.shared = fit.shared;
-    const std::string path = fit.shared
-        ? chunk_component_params_path(dir, chunk.component)
-        : chunk_params_path(dir, chunk.id);
+    const std::string path = chunk_component_params_path(dir, chunk.component);
     out.params = read_global_params(path);
     if (!out.params.graph) {
         throw std::runtime_error("chunk runner: '" + path + "' has no graph thresholds");
     }
-    if (fit.shared) {
-        const auto it = fit.chunk_cells_init.find(chunk.id);
-        if (it == fit.chunk_cells_init.end()) {
-            throw std::runtime_error("chunk runner: fits.json has no n_cells_init for chunk " +
-                                     std::to_string(chunk.id));
-        }
-        out.n_cells = it->second;
-    } else {
-        out.n_cells = out.params.n_cells_init;
+    const auto it = fit.chunk_cells_init.find(chunk.id);
+    if (it == fit.chunk_cells_init.end()) {
+        throw std::runtime_error("chunk runner: fits.json has no n_cells_init for chunk " +
+                                 std::to_string(chunk.id));
     }
+    out.n_cells = it->second;
     if (out.n_cells <= 0) {
         throw std::runtime_error("chunk runner: chunk " + std::to_string(chunk.id) +
                                  " has no n_cells_init in its parameters");
@@ -497,8 +487,6 @@ std::uint64_t chunk_seg_fingerprint(const std::string& dir, const ChunkStoreMeta
     hash_file_contents(h, chunk_mrf_graph_path(dir, chunk.id));
     hash_file_contents(h, chunk_component_params_path(dir, chunk.component));
     hash_file_contents(h, global_params_ncv_path(chunk_component_params_path(dir, chunk.component)));
-    hash_file_contents(h, chunk_params_path(dir, chunk.id));
-    hash_file_contents(h, global_params_ncv_path(chunk_params_path(dir, chunk.id)));
     // The piece's initial cells (several chunks only; a one-chunk piece
     // selects them itself and keeps its fingerprint).
     if (has_file(chunk_component_centres_path(dir, chunk.component))) {

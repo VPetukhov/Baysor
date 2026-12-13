@@ -560,13 +560,12 @@ chunks.
 - **Soft target.** The number of chunks comes from `--chunk-target`
   (default 0.9) × the core cap, and the seams may move mass between chunks as
   long as every chunk core stays within the cap and every chunk keeps at least
-  40 % of its target. With 16-unit bins a cut cannot sit on a target exactly:
-  the balance step translates the boundary and jogs one row of bins, so a cut
-  lands within one row of the target. After the exact halo, a chunk whose core
-  and halo exceed the limit's row cap is split again and its halo rebuilt; with
-  a column prior the run re-plans once with the measured halo share, so that a
-  chunk just over the cap does not become two half-full chunks with two extra
-  seams. Both are reported in the plan's notes and in `components.json`.
+  40 % of its target; `--chunk-target 1` targets the cap itself. After the exact
+  halo, a chunk whose core and halo exceed the limit's row cap is split again
+  and its halo rebuilt; with a column prior the run re-plans once with the
+  measured halo share, so that a chunk just over the cap does not become two
+  half-full chunks with two extra seams. Both are reported in the plan's notes
+  and in `components.json`.
 - **Ownership and halo.** Every 16-unit bin of a chunked piece has one chunk
   label (`chunk_of(x, y)`, like `component_of`); empty bins inside a piece join
   the nearest occupied bin of the same piece, so every molecule belongs to

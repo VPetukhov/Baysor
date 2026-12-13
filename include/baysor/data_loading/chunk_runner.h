@@ -16,8 +16,7 @@
 //   thresholds;
 // - the molecule clusters are the final MRF labels of the piece's fit
 //   (`chunk-<id>.labels`); there is no ICA and no MRF EM;
-// - `n_cells_init` is the chunk's share of the piece's count (`fits.json`,
-//   or the chunk's own file in the independent mode).
+// - `n_cells_init` is the chunk's share of the piece's count (`fits.json`).
 //
 // Then today's segmentation and result stage run unchanged: initialize_bmm_data,
 // bmm(), make_segmentation_result() and expected_count_matrix(), followed by
@@ -315,8 +314,8 @@ struct ChunkSegResult {
 
 /// Segment every chunk of the store `dir`, one at a time, and write
 /// `chunk-<id>.seg` next to the store files. Reads `chunks.json`, `fits.json`
-/// and the piece's (or, in the independent mode, the chunk's) parameter file;
-/// throws std::runtime_error on a missing fit or a resume fingerprint mismatch.
+/// and the piece's parameter file; throws std::runtime_error on a missing fit
+/// or a resume fingerprint mismatch.
 std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
                                            const ChunkSegOptions& options);
 

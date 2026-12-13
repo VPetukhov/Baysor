@@ -179,6 +179,47 @@ TEST(GlobalParamsIo, JsonAndTrajectoryRoundTripIncludesTheVersion) {
         expect_probs_bitwise(read.cluster_profiles->steps[i], params.cluster_profiles->steps[i]);
 }
 
+// FITSB-5: the parameters written without a trajectory remove the one of an
+// earlier write, and a truncated NCV model is reported as a truncated file
+// (`read_pod` called every payload a "trajectory file").
+TEST(GlobalParamsIo, ParametersWithoutATrajectoryRemoveTheOldFile) {
+    baysor_test::TempDir tmp("global_params_stale");
+    const std::string path = tmp.file("params.json");
+    baysor::GlobalParams params;
+    params.version = baysor::kGlobalParamsVersion;
+    params.genes = {"ACTB", "CD3E"};
+    baysor::ProfileTrajectory trajectory;
+    trajectory.gene_names = params.genes;
+    trajectory.steps = {Eigen::MatrixXd::Constant(2, 2, 0.5)};
+    params.cluster_profiles = trajectory;
+    baysor::write_global_params(path, params);
+    const std::string profiles = baysor::global_params_trajectory_path(path);
+    ASSERT_TRUE(std::filesystem::exists(profiles));
+    params.cluster_profiles.reset();
+    baysor::write_global_params(path, params);
+    EXPECT_FALSE(std::filesystem::exists(profiles));
+    EXPECT_NE(baysor_test::read_text_file(path).find("\"cluster_profiles\": null"),
+              std::string::npos);
+}
+
+TEST(GlobalParamsIo, ATruncatedNcvModelIsReportedAsATruncatedFile) {
+    baysor_test::TempDir tmp("global_params_ncv_truncated");
+    const std::string path = tmp.file("params.json");
+    baysor::GlobalParams params;
+    params.version = baysor::kGlobalParamsVersion;
+    params.genes = {"ACTB"};
+    baysor::NcvColorModel model;
+    model.spatial_k = 5;
+    model.n_components = 3;
+    params.ncv = model;
+    baysor::write_global_params(path, params);
+    const std::string ncv = baysor::global_params_ncv_path(path);
+    ASSERT_TRUE(std::filesystem::exists(ncv));
+    // The magic, the version and the first field: the next one is cut.
+    std::filesystem::resize_file(ncv, 20);
+    EXPECT_THROW_MSG(baysor::read_global_params(path), std::runtime_error, "truncated file");
+}
+
 TEST(GlobalParamsIo, NewerVersionIsRejected) {
     baysor_test::TempDir tmp("global_params_version");
     const std::string path = tmp.write("params.json",

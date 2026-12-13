@@ -23,12 +23,14 @@
 #include <spdlog/spdlog.h>
 
 #if defined(__unix__) || defined(__APPLE__)
+#include <dirent.h>
 #include <sys/resource.h>
 #endif
 
 #include "baysor/data_loading/atera.h"
 #include "baysor/data_loading/prior_segmentation.h"
 #include "baysor/processing/utils/utils.h"
+#include "baysor/utils/checkpoint_io.h"
 #include "baysor/utils/resource_estimate.h"
 
 namespace baysor {
@@ -146,9 +148,6 @@ struct PlanItem {
     std::vector<std::int64_t> mass;
     std::vector<std::int64_t> signal;
     std::vector<std::uint8_t> occupied;
-    /// The eligible prior-cell boxes of the item's component (null without a
-    /// prior); every sub-item keeps the pointer.
-    const std::vector<ChunkCellBox>* cells = nullptr;
 };
 
 PlanItem extract_item(const ChunkGrid& g, std::int64_t i0, std::int64_t j0, std::int64_t i1,
@@ -181,8 +180,6 @@ ChunkRegionView region_view(const PlanItem& it) {
     v.mass = it.mass.data();
     v.signal = it.signal.empty() ? nullptr : it.signal.data();
     v.occupied = it.occupied.data();
-    v.cells = it.cells == nullptr ? nullptr : it.cells->data();
-    v.n_cells = it.cells == nullptr ? 0 : it.cells->size();
     v.total_mass = std::accumulate(it.mass.begin(), it.mass.end(), std::int64_t{0});
     return v;
 }
@@ -295,7 +292,7 @@ bool ChunkMap::operator==(const ChunkMap& o) const {
 }
 
 // ============================================================================
-// The cut step: shape plan, seam DP, exact balance
+// The cut step: shape plan, seam DP, soft target
 // ============================================================================
 
 namespace {
@@ -357,11 +354,7 @@ std::vector<double> smooth3x3(const std::vector<double>& src, std::int64_t w,
 /// the cut axis. `mass` and the 3x3-smoothed `signal` are row-major (H, W);
 /// `pre` holds the row prefix sums of the mass (H, W + 1) and `hp` the prefix
 /// sums of the horizontal edge weights ((H - 1), W), i.e. the cost of stepping
-/// between two columns (§7.4). `cell_v` and `cell_hp` are the same edge
-/// counts for the eligible prior cells: the vertical edge of row j at boundary
-/// c is spanned by `cell_v[j * W + c]` cells, and `cell_hp` prefixes the
-/// horizontal edges a step crosses. `cell_weight` is the signal-equivalent
-/// cost of one cell crossing.
+/// between two columns (§7.4).
 struct CutFrame {
     std::int64_t H = 0;
     std::int64_t W = 0;
@@ -369,15 +362,11 @@ struct CutFrame {
     std::vector<double> signal;
     std::vector<double> pre;
     std::vector<double> hp;
-    std::vector<double> cell_v;
-    std::vector<double> cell_hp;
-    double cell_weight = 0.0;
     double total = 0;
     std::int64_t total_mass = 0;
 };
 
-CutFrame make_cut_frame(const ChunkRegionView& region, char axis,
-                        double prior_cell_weight) {
+CutFrame make_cut_frame(const ChunkRegionView& region, char axis) {
     CutFrame f;
     const bool x_axis = axis == 'x';
     f.W = x_axis ? region.width : region.height;
@@ -420,92 +409,6 @@ CutFrame make_cut_frame(const ChunkRegionView& region, char axis,
             }
         }
     }
-
-    // The eligible prior cells' edge counts, from their absolute boxes with
-    // two 2D difference arrays over the region (O(cells + bins)). A vertical
-    // edge between bins c - 1 and c of row j is spanned when the box holds
-    // both bins; a diagonal step is charged the horizontal edges it crosses.
-    if (region.cells != nullptr && region.n_cells > 0 &&
-        prior_cell_weight > 0 && f.W >= 2 && f.H >= 2) {
-        double signal_sum = 0;
-        std::int64_t occupied = 0;
-        for (std::size_t b = 0; b < f.mass.size(); ++b) {
-            if (!(f.mass[b] > 0)) continue;
-            signal_sum += f.signal[b];
-            ++occupied;
-        }
-        const double mean_signal = occupied > 0 ? signal_sum / static_cast<double>(occupied)
-                                                : 0.0;
-        f.cell_weight = prior_cell_weight * (mean_signal > 0 ? mean_signal : 1.0);
-        const std::int64_t dw = f.W + 1, dh = f.H + 1;
-        std::vector<double> dv(static_cast<std::size_t>(dw * dh), 0.0);
-        std::vector<double> dhm(static_cast<std::size_t>(dw * dh), 0.0);
-        const bool x_axis = axis == 'x';
-        for (std::size_t ci = 0; ci < region.n_cells; ++ci) {
-            const ChunkCellBox& box = region.cells[ci];
-            // Absolute -> region-local columns and rows of the cut frame.
-            const std::int64_t c0a = x_axis ? box.i0 : box.j0;
-            const std::int64_t c1a = x_axis ? box.i1 : box.j1;
-            const std::int64_t r0a = x_axis ? box.j0 : box.i0;
-            const std::int64_t r1a = x_axis ? box.j1 : box.i1;
-            const std::int64_t c0 = std::max<std::int64_t>(c0a, region.i0) - region.i0;
-            const std::int64_t c1 = std::min<std::int64_t>(c1a, region.i0 + f.W) - region.i0;
-            const std::int64_t r0 = std::max<std::int64_t>(r0a, region.j0) - region.j0;
-            const std::int64_t r1 = std::min<std::int64_t>(r1a, region.j0 + f.H) - region.j0;
-            if (c1 <= c0 || r1 <= r0) continue;
-            // Vertical edges: c in [c0 + 1, c1 - 1], rows [r0, r1 - 1].
-            const std::int64_t vc0 = c0 + 1, vc1 = c1;  // [vc0, vc1)
-            const std::int64_t vr0 = r0, vr1 = r1;
-            if (vc0 < vc1) {
-                auto& d = dv;
-                d[static_cast<std::size_t>(vr0 * dw + vc0)] += 1.0;
-                d[static_cast<std::size_t>(vr0 * dw + vc1)] -= 1.0;
-                d[static_cast<std::size_t>(vr1 * dw + vc0)] -= 1.0;
-                d[static_cast<std::size_t>(vr1 * dw + vc1)] += 1.0;
-            }
-            // Horizontal edges: rows [r0 + 1, r1 - 1], columns [c0, c1 - 1].
-            const std::int64_t hr0 = r0 + 1, hr1 = r1;  // [hr0, hr1)
-            const std::int64_t hc0 = c0, hc1 = c1;
-            if (hr0 < hr1) {
-                auto& d = dhm;
-                d[static_cast<std::size_t>(hr0 * dw + hc0)] += 1.0;
-                d[static_cast<std::size_t>(hr0 * dw + hc1)] -= 1.0;
-                d[static_cast<std::size_t>(hr1 * dw + hc0)] -= 1.0;
-                d[static_cast<std::size_t>(hr1 * dw + hc1)] += 1.0;
-            }
-        }
-        for (std::int64_t r = 1; r < dh; ++r) {
-            for (std::int64_t c = 0; c < dw; ++c) {
-                dv[static_cast<std::size_t>(r * dw + c)] +=
-                    dv[static_cast<std::size_t>((r - 1) * dw + c)];
-                dhm[static_cast<std::size_t>(r * dw + c)] +=
-                    dhm[static_cast<std::size_t>((r - 1) * dw + c)];
-            }
-        }
-        for (std::int64_t r = 0; r < dh; ++r) {
-            for (std::int64_t c = 1; c < dw; ++c) {
-                dv[static_cast<std::size_t>(r * dw + c)] +=
-                    dv[static_cast<std::size_t>(r * dw + c - 1)];
-                dhm[static_cast<std::size_t>(r * dw + c)] +=
-                    dhm[static_cast<std::size_t>(r * dw + c - 1)];
-            }
-        }
-        f.cell_v.assign(static_cast<std::size_t>(f.H * f.W), 0.0);
-        for (std::int64_t r = 0; r < f.H; ++r) {
-            for (std::int64_t c = 1; c < f.W; ++c) {
-                f.cell_v[static_cast<std::size_t>(r * f.W + c)] =
-                    dv[static_cast<std::size_t>(r * dw + c)];
-            }
-        }
-        f.cell_hp.assign(static_cast<std::size_t>((f.H - 1) * f.W), 0.0);
-        for (std::int64_t j = 0; j + 1 < f.H; ++j) {
-            for (std::int64_t c = 1; c < f.W; ++c) {
-                const std::size_t at = static_cast<std::size_t>(j * f.W + c);
-                f.cell_hp[at] = f.cell_hp[at - 1] +
-                    dhm[static_cast<std::size_t>((j + 1) * dw + c)];
-            }
-        }
-    }
     return f;
 }
 
@@ -522,8 +425,7 @@ double vertical_edge(const CutFrame& f, std::int64_t j, std::int64_t c) {
 struct CutPath {
     std::vector<std::int64_t> c;
     double left = 0;
-    double weight = 0;  ///< signal weight + cell_weight x cell edge crossings
-    double cells = 0;   ///< prior-cell edge crossings (diagnostics)
+    double weight = 0;  ///< the signal weight of the bin edges it crosses
     int edges = 0;
     int k_left = 0;
     int k_right = 0;
@@ -544,21 +446,6 @@ CutPath evaluate_path(const CutFrame& f, const std::vector<std::int64_t>& c,
         const double b = f.hp[static_cast<std::size_t>(j * W + c[static_cast<std::size_t>(j + 1)])];
         weight += std::abs(a - b);
     }
-    double cells = 0;
-    if (!f.cell_v.empty()) {
-        for (std::int64_t j = 0; j < H; ++j) {
-            cells += f.cell_v[static_cast<std::size_t>(j * W + c[static_cast<std::size_t>(j)])];
-        }
-        for (std::int64_t j = 0; j + 1 < H; ++j) {
-            const double a =
-                f.cell_hp[static_cast<std::size_t>(j * W + c[static_cast<std::size_t>(j)])];
-            const double b =
-                f.cell_hp[static_cast<std::size_t>(j * W + c[static_cast<std::size_t>(j + 1)])];
-            cells += std::abs(a - b);
-        }
-        weight += f.cell_weight * cells;
-    }
-    p.cells = cells;
     p.weight = weight;
     double left = 0;
     for (std::int64_t j = 0; j < H; ++j) {
@@ -583,18 +470,10 @@ CutPath evaluate_path(const CutFrame& f, const std::vector<std::int64_t>& c,
 }
 
 /// The mass window of a cut with `cum` of the region's `k_total` leaves that
-/// takes `k_i` leaves itself.
-///
-/// Exact balance (minimal chunk count) keeps the per-strip count exact:
-///   * the strip just cut off holds (left - prev_mass) in ((k_i - 1) T, k_i T],
-///   * the remainder holds (mass - left) in ((k - cum - 1) T, (k - cum) T].
-/// The strip bound is what keeps the *middle* strips exact: constraining only
-/// the cumulative mass lets a strip between two cuts take an extra leaf, which
-/// is how the prototype reached 10 chunks instead of 8 on the ovarian.
-///
-/// The soft target caps a chunk at `budget` but lets the seams move mass: the
-/// strip may take anything up to `k_i` caps and the remainder must still fit
-/// in its `k_total - cum` caps (and every remaining chunk keeps a molecule):
+/// takes `k_i` leaves itself, for the soft target: a chunk is capped at `budget`
+/// but the seams may move mass. The strip may take anything up to `k_i` caps and
+/// the remainder must still fit in its `k_total - cum` caps (and every
+/// remaining chunk keeps a molecule):
 ///   * strip: prev_mass + 1 <= left <= prev_mass + k_i * budget,
 ///   * remainder: mass - (k_total - cum) * budget <= left <= mass - (k_total - cum - 1).
 /// A chunk smaller than the fair share is allowed; the selection still prefers
@@ -606,19 +485,9 @@ struct CountWindow {
 
 CountWindow count_window(std::int64_t mass, std::int64_t k_total, std::int64_t cum,
                          std::int64_t k_i, double prev_mass, std::int64_t budget,
-                         std::int64_t target, bool exact) {
+                         std::int64_t target) {
     CountWindow w;
-    if (exact) {
-        const std::int64_t lo_a = k_i == 0 ? 1 : static_cast<std::int64_t>(prev_mass) +
-                                                  (k_i - 1) * budget + 1;  // strip > (k_i - 1) T
-        const std::int64_t lo_b = mass - (k_total - cum) * budget;       // right <= (k - cum) T
-        const std::int64_t hi_a = static_cast<std::int64_t>(prev_mass) + k_i * budget;
-        const std::int64_t hi_b = mass - (k_total - cum - 1) * budget;   // right > (k - cum - 1) T
-        w.lo = static_cast<double>(std::max(lo_a, lo_b));
-        w.hi = static_cast<double>(std::min(hi_a, hi_b));
-        return w;
-    }
-    // The soft target: every chunk may take up to the cap, but it keeps at
+    // Every chunk may take up to the cap, but it keeps at
     // least 0.4 of its target (the prototype's starvation guard, which is what
     // let M2 follow the sparse tissue) and the remainder keeps the same room
     // for its chunks.
@@ -742,8 +611,8 @@ std::vector<double> column_mass(const CutFrame& f) {
 
 /// One jog of a boundary: `c[j] += dir` for a prefix or a suffix run of rows,
 /// chosen to put the left mass as close to `target` as possible while staying
-/// inside the exact-count window [lo, hi]. The jog is what makes the balance
-/// exact with 16 µm bins: one row of bins is a fine enough adjustment.
+/// inside the cap window [lo, hi]. With 16 µm bins one row of bins is a fine
+/// enough adjustment.
 /// A staircase that follows a corridor can sit a whole column off the
 /// quantile: translate the whole boundary (it keeps the shape and the cost) to
 /// the position closest to the target, then `jog_boundary` supplies the last
@@ -863,7 +732,6 @@ void jog_boundary(const CutFrame& f, const std::vector<std::int64_t>& prev_left,
 /// charged what they cross; ties go to the shorter step (then to the negative
 /// step), exactly as the prototype's eps tie-break.
 void dp_seam(const std::vector<double>& vcost, const std::vector<double>& hpref,
-             const std::vector<double>& hcell, double cell_weight,
              const std::vector<double>& penalty, std::int64_t H, std::int64_t B,
              double lam, int step, std::vector<int>* band_index) {
     const double eps = 1e-9;
@@ -886,8 +754,6 @@ void dp_seam(const std::vector<double>& vcost, const std::vector<double>& hpref,
                 const std::size_t kk = static_cast<std::size_t>(k);
                 cand[kk] = dp[kk - static_cast<std::size_t>(d)] +
                            std::abs(hpref[prow + kk] - hpref[prow + kk - static_cast<std::size_t>(d)]) +
-                           (hcell.empty() ? 0.0 : cell_weight * std::abs(
-                               hcell[prow + kk] - hcell[prow + kk - static_cast<std::size_t>(d)])) +
                            eps * d;
             }
             for (std::int64_t k = d; k < B; ++k) {
@@ -901,8 +767,6 @@ void dp_seam(const std::vector<double>& vcost, const std::vector<double>& hpref,
                 const std::size_t kk = static_cast<std::size_t>(k);
                 cand[kk] = dp[kk + static_cast<std::size_t>(d)] +
                            std::abs(hpref[prow + kk] - hpref[prow + kk + static_cast<std::size_t>(d)]) +
-                           (hcell.empty() ? 0.0 : cell_weight * std::abs(
-                               hcell[prow + kk] - hcell[prow + kk + static_cast<std::size_t>(d)])) +
                            eps * d;
             }
             for (std::int64_t k = 0; k + d < B; ++k) {
@@ -931,8 +795,8 @@ void dp_seam(const std::vector<double>& vcost, const std::vector<double>& hpref,
     }
 }
 
-/// The per-cut search: seam, straight fallbacks, the aspect guard and the exact
-/// balance. Mirrors `_cut_one`/`_monotone_cut` of the prototype.
+/// The per-cut search: seam, straight fallbacks, the aspect guard and the soft
+/// target. Mirrors `_cut_one`/`_monotone_cut` of the prototype.
 CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t k_total,
                    std::int64_t k_i, std::int64_t cum, double target,
                    const std::vector<std::int64_t>& prev_left, double prev_mass,
@@ -940,13 +804,9 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
     const std::int64_t H = f.H, W = f.W;
     const double total = f.total;
     const std::int64_t budget = opts.molecule_budget;
-    const bool exact = opts.exact_balance && budget > 0;
-    // The soft target (exact balance off, a target below the cap) uses the same
-    // window machinery, but the window is the hard cap of every chunk instead
-    // of the exact-count window of C3b.
-    const bool soft = !exact && budget > 0 && opts.target_molecules > 0 &&
-                      opts.target_molecules < budget;
-    const bool precise = exact || soft;
+    // The soft target (the run always sets one): the window is the hard cap of
+    // every chunk. Without it the cut follows the prototype's rules (parity).
+    const bool soft = budget > 0 && opts.target_molecules > 0;
     CutPath none;
     if (W < 2 || H < 1) return none;
     const std::int64_t prev_min = *std::min_element(prev_left.begin(), prev_left.end());
@@ -956,15 +816,15 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
     if (c0 < 0) return none;
 
     CountWindow window;
-    if (precise) {
+    if (soft) {
         window = count_window(f.total_mass, k_total, cum, k_i, prev_mass, budget,
-                                opts.target_molecules, exact);
+                              opts.target_molecules);
     }
 
-    // The prototype's hard mass bounds (exact balance off) and its loose
-    // `extra_chunk` variant; with exact balance the count window replaces both.
+    // The prototype's hard mass bounds and its loose `extra_chunk` variant; the
+    // soft target's count window replaces both.
     double hard_lo = 0, hard_hi = total;
-    if (!exact && budget > 0) {
+    if (!soft && budget > 0) {
         if (opts.seam_extra_chunk == 0) {
             hard_lo = prev_mass + std::max(
                 (static_cast<double>(k_i) - 1) * static_cast<double>(budget) * 1.005, 1.0);
@@ -985,10 +845,10 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
         }
     }
     // The straight cut: the prototype's `_boundary_bounded` fallback (parity)
-    // or the bracket column of the exact balance with one jog.
+    // or the bracket column of the soft target.
     auto straight_path = [&](const char* mode) -> CutPath {
         CutPath p;
-        if (precise) {
+        if (soft) {
             const std::int64_t m = std::min<std::int64_t>(
                 opts.margin_bins, std::max<std::int64_t>(0, (W - 2) / 2));
             const std::int64_t cmin = std::max<std::int64_t>(1 + m, prev_max + 1);
@@ -1011,9 +871,8 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
         return p;
     };
 
-    // A straight cut refined by one jog into the soft/cap window. The exact
-    // path jogs at the end of search_cut; the soft path needs the jog here
-    // because it does not jog the seam candidates.
+    // A straight cut refined by one jog into the cap window (the seam
+    // candidates are not jogged).
     auto jogged_straight = [&](const char* mode) -> CutPath {
         CutPath p = straight_path(mode);
         if (p.c.empty() || !soft) return p;
@@ -1028,7 +887,7 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
 
     // ---- the seam band and the DP -----------------------------------------
     std::vector<std::int64_t> band_columns;
-    std::vector<double> vcost, hpref, hcell, penalty;
+    std::vector<double> vcost, hpref, penalty;
     bool band_ok = false;
     {
         const std::int64_t band = std::max<std::int64_t>(
@@ -1060,10 +919,7 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
                         penalty[at] = 0.0;
                     } else {
                         legal = true;
-                        vcost[at] = vertical_edge(f, j, c) +
-                            (f.cell_v.empty() ? 0.0 :
-                             f.cell_weight *
-                                 f.cell_v[static_cast<std::size_t>(j * W + c)]);
+                        vcost[at] = vertical_edge(f, j, c);
                         penalty[at] = std::abs(
                             f.pre[static_cast<std::size_t>(j * (W + 1) + c)] - tgt);
                     }
@@ -1072,16 +928,11 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
             }
             if (!any_row_without) {
                 hpref.assign(static_cast<std::size_t>((H - 1) * B), 0.0);
-                if (!f.cell_hp.empty()) hcell.assign(static_cast<std::size_t>((H - 1) * B), 0.0);
                 for (std::int64_t j = 0; j + 1 < H; ++j) {
                     for (std::int64_t k = 0; k < B; ++k) {
                         const std::int64_t c = band_columns[static_cast<std::size_t>(k)];
                         hpref[static_cast<std::size_t>(j * B + k)] =
                             f.hp[static_cast<std::size_t>(j * W + c)];
-                        if (!hcell.empty()) {
-                            hcell[static_cast<std::size_t>(j * B + k)] =
-                                f.cell_hp[static_cast<std::size_t>(j * W + c)];
-                        }
                     }
                 }
                 band_ok = true;
@@ -1121,8 +972,7 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
                 if (entry.first == lam) return entry.second;
             }
             std::vector<int> band_index;
-            dp_seam(vcost, hpref, hcell, f.cell_weight, penalty, H, B, lam,
-                    opts.seam_step, &band_index);
+            dp_seam(vcost, hpref, penalty, H, B, lam, opts.seam_step, &band_index);
             std::vector<std::int64_t> c(static_cast<std::size_t>(H));
             for (std::int64_t j = 0; j < H; ++j) {
                 c[static_cast<std::size_t>(j)] =
@@ -1130,23 +980,10 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
             }
             CutPath p = evaluate_path(f, c, budget);
             p.mode = "seam";
-            if (exact) {
-                // Refine every candidate, not only the winner: the balance of a
-                // staircase is what decides whether it fits the exact-count
-                // window, so the selection has to see the jogged mass. The soft
-                // target must NOT jog here: moving the mass within the cap is
-                // exactly the freedom a seam needs to follow sparse tissue.
-                jog_boundary(f, prev_left, target, window, &p);
-                const CutPath after = evaluate_path(f, p.c, budget);
-                const std::string mode = p.mode;
-                p = after;
-                p.mode = mode;
-                p.in_window = p.left >= window.lo && p.left <= window.hi;
-            }
             lam_cache.emplace_back(lam, p);
             return p;
         };
-        if (!precise) {
+        if (!soft) {
             // The prototype's schedule (parity).
             solve(0.0);
             double lo = 0.0, hi = lam_scale;
@@ -1169,7 +1006,7 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
                 }
             }
         } else {
-            // Exact/soft balance: L(lam) is a step function that can start on
+            // Soft target: L(lam) is a step function that can start on
             // either side of the target, and the prototype's one-sided
             // expansion then never reaches the crossing (its first cut of the
             // ovarian at T = 16 M sits 1 M above the quantile for that reason).
@@ -1215,63 +1052,12 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
         if (has_straight) candidates.push_back(&straight);
         for (const auto& entry : lam_cache) candidates.push_back(&entry.second);
         std::vector<const CutPath*> adm;
-        if (exact) {
-            for (const CutPath* p : candidates) {
-                if (!(p->left > 0 && p->left < total)) continue;
-                if (p->left < window.lo || p->left > window.hi) continue;
-                adm.push_back(p);
-            }
-            // A cut may sit within one "slack leaf" of its planned quantile
-            // (the budget minus the average planned chunk is what is left per
-            // chunk); the cheapest cut in that band wins, so the seams keep
-            // their connectivity advantage. A bigger deviation would eat the
-            // room the later strips need and squeeze the last ones. With the
-            // soft target the band is the room between the target and the cap.
-            const double slack_leaf = budget > 0
-                ? std::max(1.0, static_cast<double>(budget) -
-                                 f.total / static_cast<double>(k_total))
-                : 1.0;
-            const CutPath* best = nullptr;
-            double best_dev = 0;
-            bool best_in_band = false;
-            for (const CutPath* p : adm) {
-                const double dev = std::abs(p->left - target);
-                const bool in_band = dev <= slack_leaf;
-                bool better = !best;
-                if (!better) {
-                    if (in_band != best_in_band) better = in_band;
-                    else if (in_band) {
-                        better = p->weight < best->weight ||
-                            (p->weight == best->weight && dev < best_dev) ||
-                            (p->weight == best->weight && dev == best_dev &&
-                             p->fill > best->fill) ||
-                            (p->weight == best->weight && dev == best_dev &&
-                             p->fill == best->fill && p->edges < best->edges);
-                    } else {
-                        better = dev < best_dev ||
-                            (dev == best_dev && p->weight < best->weight) ||
-                            (dev == best_dev && p->weight == best->weight &&
-                             p->fill > best->fill) ||
-                            (dev == best_dev && p->weight == best->weight &&
-                             p->fill == best->fill && p->edges < best->edges);
-                    }
-                }
-                if (better) {
-                    best = p;
-                    best_dev = dev;
-                    best_in_band = in_band;
-                }
-            }
-            if (best) {
-                chosen = *best;
-                have = true;
-            }
-        } else if (soft) {
-            // The soft target: the cheapest seam inside the cap window wins.
-            // The window already keeps every chunk above 0.4 of its target and
-            // within the cap, so the seam may move mass to follow the sparse
-            // tissue (the geometry study's M2 gain); the fair share is only a
-            // tie-break, not a band that pins the seam to the quantile.
+        if (soft) {
+            // The cheapest seam inside the cap window wins. The window already
+            // keeps every chunk above 0.4 of its target and within the cap, so
+            // the seam may move mass to follow the sparse tissue (the geometry
+            // study's M2 gain); the fair share is only a tie-break, not a band
+            // that pins the seam to the quantile.
             for (const CutPath* p : candidates) {
                 if (!(p->left > 0 && p->left < total)) continue;
                 if (p->left < window.lo || p->left > window.hi) continue;
@@ -1342,10 +1128,9 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
         have = true;
     }
 
-    // Exact balance: the prototype clamps a cut to the previous one after the
-    // shape guard; with exact balance the clamp precedes the guard and the jog,
-    // so the balance is computed on the boundary that is really used.
-    if (have && precise) {
+    // The soft target clamps a cut to the previous one before the guard, so the
+    // balance is computed on the boundary that is really used.
+    if (have && soft) {
         for (std::int64_t j = 0; j < H; ++j) {
             chosen.c[static_cast<std::size_t>(j)] =
                 std::max(chosen.c[static_cast<std::size_t>(j)],
@@ -1355,7 +1140,7 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
         const std::string mode = chosen.mode;
         chosen = evaluate_path(f, chosen.c, budget);
         chosen.mode = mode;
-        if (soft && (chosen.left < window.lo || chosen.left > window.hi)) {
+        if (chosen.left < window.lo || chosen.left > window.hi) {
             const CutPath fallback = jogged_straight("straight_cap");
             if (!fallback.c.empty() && fallback.in_window) chosen = fallback;
         }
@@ -1364,9 +1149,9 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
     // A seam whose rightmost bin reaches the next cut's quantile column would
     // push that cut right (every row of the next straight cut must stay right
     // of this boundary), and with 16 µm bins that can overshoot a narrow
-    // exact-count window. Such a seam is replaced by the straight cut, which
+    // cap window. Such a seam is replaced by the straight cut, which
     // stays at the floor column and always leaves the next one free.
-    if (have && precise && next_target > 0 && W > 0) {
+    if (have && soft && next_target > 0 && W > 0) {
         const std::int64_t m = std::min<std::int64_t>(
             opts.margin_bins, std::max<std::int64_t>(0, (W - 2) / 2));
         const std::int64_t next_floor = boundary_bracket(
@@ -1392,17 +1177,6 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
             const CutPath fallback = jogged_straight("straight_shape_guard");
             if (!fallback.c.empty() && (!soft || fallback.in_window)) {
                 chosen = fallback;
-                if (exact) {
-                    for (std::int64_t j = 0; j < H; ++j) {
-                        chosen.c[static_cast<std::size_t>(j)] =
-                            std::max(chosen.c[static_cast<std::size_t>(j)],
-                                     prev_left[static_cast<std::size_t>(j)] + 1);
-                        if (chosen.c[static_cast<std::size_t>(j)] > W - 1) return none;
-                    }
-                    const std::string mode = chosen.mode;
-                    chosen = evaluate_path(f, chosen.c, budget);
-                    chosen.mode = mode;
-                }
             }
         }
     }
@@ -1418,60 +1192,27 @@ CutPath search_cut(const CutFrame& f, const ChunkCutOptions& opts, std::int64_t 
             std::to_string(static_cast<std::int64_t>(window.hi)) + "]");
     }
 
-    // ---- the exact balance: one jog of a suffix (or prefix) --------------
-    if (exact) {
-        CutPath before = chosen;
-        jog_boundary(f, prev_left, target, window, &chosen);
-        const CutPath after = evaluate_path(f, chosen.c, budget);
-        chosen.left = after.left;
-        chosen.weight = after.weight;
-        chosen.edges = after.edges;
-        chosen.fill = after.fill;
-        chosen.k_left = after.k_left;
-        chosen.k_right = after.k_right;
-        chosen.in_window = chosen.left >= window.lo && chosen.left <= window.hi;
-        const bool was_in = before.left >= window.lo && before.left <= window.hi;
-        if (!chosen.in_window && notes) {
-            notes->push_back(
-                "cut " + std::to_string(cum) + " of " + std::to_string(k_total) +
-                ": the left mass " +
-                std::to_string(static_cast<std::int64_t>(std::llround(chosen.left))) +
-                " is outside the exact-count window [" +
-                std::to_string(static_cast<std::int64_t>(window.lo)) + ", " +
-                std::to_string(static_cast<std::int64_t>(window.hi)) + "]");
-        } else if (chosen.in_window && !was_in) {
-            chosen.mode += "+jog";
-        }
-    }
     return chosen;
 }
 
 } // namespace
 
 // ============================================================================
-// The two planners
+// The seam planner
 // ============================================================================
 
 namespace {
 
 /// The cuts of one region: the shape plan's strips, cut one after the other.
-/// Both planners share the frame, the exact balance and the bookkeeping; only
-/// the choice of the boundary differs.
 std::vector<ChunkCut> plan_region_cuts(const ChunkRegionView& region, std::int64_t leaves,
-                                       const ChunkCutOptions& opts, bool seam,
+                                       const ChunkCutOptions& opts,
                                        std::vector<std::string>* notes) {
     std::vector<ChunkCut> out;
     if (leaves < 2 || region.width < 2 || region.height < 2) return out;
     const StripPlan plan = make_strip_plan(leaves, region.width, region.height);
     if (plan.leaves.size() < 2) return out;
-    const CutFrame f = make_cut_frame(region, plan.axis, opts.prior_cell_weight);
+    const CutFrame f = make_cut_frame(region, plan.axis);
     if (f.W < 2 || f.H < 2) return out;
-    const bool exact = opts.exact_balance && opts.molecule_budget > 0;
-    const bool soft = !exact && opts.molecule_budget > 0 &&
-                      opts.target_molecules > 0 &&
-                      opts.target_molecules < opts.molecule_budget;
-    const bool precise = exact || soft;
-    const std::vector<double> axis_mass = column_mass(f);
     std::vector<std::int64_t> prev_left(static_cast<std::size_t>(f.H), 0);
     double prev_mass = 0;
     std::int64_t cum = 0;
@@ -1487,61 +1228,19 @@ std::vector<ChunkCut> plan_region_cuts(const ChunkRegionView& region, std::int64
             ? f.total * static_cast<double>(cum + plan.leaves[s + 1]) /
                   static_cast<double>(leaves)
             : -1.0;
-        CutPath path;
-        if (seam) {
-            path = search_cut(f, opts, leaves, k_i, cum, target, prev_left, prev_mass,
-                              next_target, notes);
-            if (path.c.empty()) {
-                if (notes) {
-                    notes->push_back("a region of " + std::to_string(leaves) +
-                                     " leaves has no boundary for cut " +
-                                     std::to_string(s + 1));
-                }
-                return {};
+        CutPath path = search_cut(f, opts, leaves, k_i, cum, target, prev_left, prev_mass,
+                                  next_target, notes);
+        if (path.c.empty()) {
+            if (notes) {
+                notes->push_back("a region of " + std::to_string(leaves) +
+                                 " leaves has no boundary for cut " +
+                                 std::to_string(s + 1));
             }
-        } else if (precise) {
-            const CountWindow window = count_window(f.total_mass, leaves, cum, k_i,
-                                                   prev_mass, opts.molecule_budget,
-                                                   opts.target_molecules, exact);
-            const std::int64_t m = std::min<std::int64_t>(
-                opts.margin_bins, std::max<std::int64_t>(0, (f.W - 2) / 2));
-            const std::int64_t cmin = 1 + m;
-            const std::int64_t cmax = std::max<std::int64_t>(cmin, f.W - 1 - m);
-            const std::int64_t b = boundary_bracket(axis_mass, target, cmin, cmax);
-            if (b < 0) return {};
-            path.c.assign(static_cast<std::size_t>(f.H), b);
-            path = evaluate_path(f, path.c, opts.molecule_budget);
-            path.mode = "straight";
-            for (std::int64_t j = 0; j < f.H; ++j) {
-                path.c[static_cast<std::size_t>(j)] =
-                    std::max(path.c[static_cast<std::size_t>(j)],
-                             prev_left[static_cast<std::size_t>(j)] + 1);
-                if (path.c[static_cast<std::size_t>(j)] > f.W - 1) return {};
-            }
-            path = evaluate_path(f, path.c, opts.molecule_budget);
-            jog_boundary(f, prev_left, target, window, &path);
-            path.mode = "straight";  // evaluate_path defaults to the seam mode
-            path = evaluate_path(f, path.c, opts.molecule_budget);
-            path.in_window = path.left >= window.lo && path.left <= window.hi;
-            if (!path.in_window && notes) {
-                notes->push_back(
-                    "cut " + std::to_string(cum) + " of " + std::to_string(leaves) +
-                    ": the left mass " +
-                    std::to_string(static_cast<std::int64_t>(std::llround(path.left))) +
-                    " is outside the " + (exact ? "exact-count" : "cap") +
-                    " window [" + std::to_string(static_cast<std::int64_t>(window.lo)) +
-                    ", " + std::to_string(static_cast<std::int64_t>(window.hi)) + "]");
-            }
-        } else {
-            const std::int64_t b = boundary_at(axis_mass, target, opts.margin_bins);
-            if (b < 0) return {};
-            path.c.assign(static_cast<std::size_t>(f.H), b);
-            path = evaluate_path(f, path.c, opts.molecule_budget);
-            path.mode = "straight";
+            return {};
         }
         // The prototype clamps every cut to the previous one after the planner
         // has chosen it (a row whose boundary would touch the previous cut is
-        // pushed one bin right). With exact balance this already happened
+        // pushed one bin right). With the soft target this already happened
         // inside the search, so the clamp is a no-op there.
         for (std::int64_t j = 0; j < f.H; ++j) {
             path.c[static_cast<std::size_t>(j)] =
@@ -1561,20 +1260,9 @@ std::vector<ChunkCut> plan_region_cuts(const ChunkRegionView& region, std::int64
 
 } // namespace
 
-std::vector<ChunkCut> ShapeChunkCutter::plan_region(const ChunkRegionView& region,
-                                                    std::int64_t leaves) const {
-    return plan_region_cuts(region, leaves, opts_, /*seam=*/false, &notes_);
-}
-
-std::vector<std::string> ShapeChunkCutter::take_notes() const {
-    std::vector<std::string> out;
-    out.swap(notes_);
-    return out;
-}
-
 std::vector<ChunkCut> SeamChunkCutter::plan_region(const ChunkRegionView& region,
                                                    std::int64_t leaves) const {
-    return plan_region_cuts(region, leaves, opts_, /*seam=*/true, &notes_);
+    return plan_region_cuts(region, leaves, opts_, &notes_);
 }
 
 std::vector<std::string> SeamChunkCutter::take_notes() const {
@@ -1762,7 +1450,6 @@ void emit_leaves(const ChunkGrid& grid, PlanItem root, std::int64_t leaves,
                         if (!mask_bbox(mask, w, h, mi0, mj0, mi1, mj1)) continue;
                         PlanItem sub = extract_item(grid, it.i0 + mi0, it.j0 + mj0,
                                                     it.i0 + mi1, it.j0 + mj1);
-                        sub.cells = it.cells;
                         const std::int64_t sw = mi1 - mi0, sh = mj1 - mj0;
                         for (std::int64_t j = 0; j < sh; ++j) {
                             for (std::int64_t i = 0; i < sw; ++i) {
@@ -2198,36 +1885,6 @@ void classify_prior_cells(const ChunkPriorInput& in, const ChunkGrid& grid,
     }
 }
 
-/// The bounding boxes of the eligible cells of every component, in absolute
-/// plan bins (the extent of the bins the cell's stored rows occupy).
-std::vector<std::vector<ChunkCellBox>> prior_cell_boxes(
-    const ChunkPriorInput& in, const std::vector<std::uint8_t>& eligible,
-    int max_component, const ChunkGrid& grid) {
-    std::vector<std::vector<ChunkCellBox>> out(
-        static_cast<std::size_t>(std::max(max_component, 0)) + 1);
-    for (std::size_t i = 0; i < in.cells.size(); ++i) {
-        if (!eligible[i]) continue;
-        const ChunkPriorCell& cell = in.cells[i];
-        if (cell.component <= 0 || cell.component > max_component) continue;
-        std::int64_t i0 = grid.nx, i1 = 0, j0 = grid.ny, j1 = 0;
-        for (std::int64_t b = cell.bin_begin; b < cell.bin_end; ++b) {
-            const std::int32_t bin = in.bins[static_cast<std::size_t>(b)];
-            if (bin < 0) continue;
-            const std::int64_t bi = bin % grid.nx, bj = bin / grid.nx;
-            i0 = std::min(i0, bi); i1 = std::max(i1, bi + 1);
-            j0 = std::min(j0, bj); j1 = std::max(j1, bj + 1);
-        }
-        if (i1 <= i0 || j1 <= j0) continue;
-        ChunkCellBox box;
-        box.i0 = static_cast<std::int32_t>(i0);
-        box.i1 = static_cast<std::int32_t>(i1);
-        box.j0 = static_cast<std::int32_t>(j0);
-        box.j1 = static_cast<std::int32_t>(j1);
-        out[static_cast<std::size_t>(cell.component)].push_back(box);
-    }
-    return out;
-}
-
 /// Snap every eligible cell whole into one chunk, recompute the actual core and
 /// halo counts of every chunk (the store's rows, not the bin territory) and
 /// rebuild the halo with the snapped cells' own boxes as extra core sources.
@@ -2488,24 +2145,17 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
     cut_opts.molecule_budget = params.molecule_budget;
     cut_opts.target_molecules = params.target_molecules;
     cut_opts.margin_bins = plan.margin_bins;
-    cut_opts.exact_balance = params.exact_balance;
     cut_opts.seam_band = params.seam_band;
     cut_opts.seam_step = params.seam_step;
     cut_opts.seam_extra_chunk = params.seam_extra_chunk;
     cut_opts.seam_max_aspect = params.seam_max_aspect;
-    cut_opts.prior_cell_weight = params.prior_cell_weight;
-    ShapeChunkCutter shape_planner(cut_opts);
     SeamChunkCutter seam_planner(cut_opts);
-    const ChunkCutPlanner& cutter = planner
-        ? *planner
-        : (params.seam ? static_cast<const ChunkCutPlanner&>(seam_planner)
-                       : static_cast<const ChunkCutPlanner&>(shape_planner));
+    const ChunkCutPlanner& cutter = planner ? *planner : seam_planner;
 
     // The soft target: the plan aims at `target_molecules` per chunk and lets
-    // the seams move mass up to `molecule_budget`. Without a target (or with
-    // the exact balance) the leaf size is the budget itself.
-    const bool soft = !params.exact_balance && params.target_molecules > 0 &&
-                      params.target_molecules < params.molecule_budget;
+    // the seams move mass up to `molecule_budget`. Without a target the leaf
+    // size is the budget itself (the prototype's rules).
+    const bool soft = params.target_molecules > 0;
     const std::int64_t leaf_size = soft ? params.target_molecules
                                         : params.molecule_budget;
 
@@ -2517,18 +2167,16 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
         if (c > 0) component_mass[static_cast<std::size_t>(c)] += grid.mass[b];
     }
 
-    // The prior-cell geometry: classified once, then used by the seam cost and
-    // by the snapping after every plan (including the post-halo splits).
+    // The prior-cell geometry: classified once, then used by the snapping after
+    // every plan (including the post-halo splits).
     const bool snap_cells = params.prior_cells && prior_cells != nullptr &&
                             !prior_cells->cells.empty();
     std::vector<std::uint8_t> prior_eligible;
     std::vector<ChunkPriorStatus> prior_status;
-    std::vector<std::vector<ChunkCellBox>> prior_boxes;
     std::vector<ChunkPriorCellResult> prior_results;
     if (snap_cells) {
         classify_prior_cells(*prior_cells, grid, params, plan.halo_um, &prior_eligible,
                              &prior_status);
-        prior_boxes = prior_cell_boxes(*prior_cells, prior_eligible, max_component, grid);
     }
 
     plan.map.base_bin = params.bin_um;
@@ -2560,7 +2208,6 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
             continue;
         }
         PlanItem root = extract_item(grid, i0, j0, i1, j1);
-        if (snap_cells) root.cells = &prior_boxes[static_cast<std::size_t>(c)];
         // The root mask keeps only the bins of this component.
         for (std::int64_t j = 0; j < j1 - j0; ++j) {
             for (std::int64_t i = 0; i < i1 - i0; ++i) {
@@ -2627,23 +2274,6 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
             }
         }
     }
-    // The exact balance is the minimal count: every chunked piece must have
-    // exactly ceil(mass / T) chunks unless the shape guard forbade a cut.
-    if (params.exact_balance) {
-        for (std::int32_t c = 1; c <= max_component; ++c) {
-            if (component_mass[static_cast<std::size_t>(c)] <= params.molecule_budget) continue;
-            const std::int64_t wanted = (component_mass[static_cast<std::size_t>(c)] +
-                                         params.molecule_budget - 1) / params.molecule_budget;
-            const std::int64_t got = static_cast<std::int64_t>(plan.n_chunks_of_component(c));
-            if (got != wanted) {
-                plan.notes.push_back(
-                    "component " + std::to_string(c) + ": " + std::to_string(got) +
-                    " chunks for ceil(mass / T) = " + std::to_string(wanted) +
-                    " (a cut was forbidden by the shape guard or the exact-balance window)");
-            }
-        }
-    }
-
     // The memory limit's cap is on a chunk's core + halo. The plan's core cap
     // already reserves a halo share, but a chunk whose actual halo is larger
     // is split again here (and the territory and halo are rebuilt).
@@ -2685,14 +2315,6 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
                                                   static_cast<std::int64_t>(bins.size()));
                 if (children < 2) continue;
                 PlanItem item = extract_item(grid, i0, j0, i1, j1);
-                if (snap_cells) {
-                    const int split_component =
-                        plan.chunks[static_cast<std::size_t>(id - 1)].component;
-                    if (split_component > 0 &&
-                        static_cast<std::size_t>(split_component) < prior_boxes.size()) {
-                        item.cells = &prior_boxes[static_cast<std::size_t>(split_component)];
-                    }
-                }
                 // Keep only this chunk's occupied bins.
                 for (std::int64_t j = 0; j < j1 - j0; ++j) {
                     for (std::int64_t i = 0; i < i1 - i0; ++i) {
@@ -2710,19 +2332,24 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
                 emit_leaves(grid, std::move(item), children, cutter, leaf,
                             params.molecule_budget, true, &next_label,
                             &plan.map.labels, &plan.notes);
-                if (next_label > before) split++;
+                // A region that admits no cut is re-emitted as one leaf with a
+                // new label: one label, not a split.
+                if (next_label - before >= 2) split++;
             }
+            const std::vector<std::string> cut_notes = cutter.take_notes();
+            // Nothing was split: the same chunk would be tried again with the
+            // same result, so stop without a note.
+            if (split == 0) break;
             plan.notes.push_back(
                 "split " + std::to_string(split) + " chunk(s) again after the exact halo: "
                 "core + halo above the row cap of " +
                 std::to_string(params.row_budget) + " molecules (round " +
                 std::to_string(round) + ")");
-            for (const auto& note : cutter.take_notes()) {
+            for (const auto& note : cut_notes) {
                 plan.notes.push_back("split: " + note);
             }
             plan.split_rounds = round;
             plan.split_chunks += split;
-            if (split == 0) break;
             finalize_plan(plan, grid, params, component_mass);
             if (snap_cells) {
                 apply_prior_cells(plan, grid, *prior_cells, prior_eligible, prior_status,
@@ -3279,17 +2906,6 @@ void predict_chunk_peaks(ChunkPlan& plan, int n_genes, int n_dims, int n_threads
     }
 }
 
-// ============================================================================
-// Store presence
-// ============================================================================
-
-bool is_chunk_store(const std::string& dir) {
-    std::error_code ec;
-    const fs::path marker = fs::path(dir) / "chunks.json";
-    return fs::is_regular_file(marker, ec);
-}
-
-
 
 // ============================================================================
 // Component tables of a chunked run
@@ -3816,7 +3432,6 @@ struct OutChunk {
     /// The gene side file `chunk-<id>.gene`, flushed with the records.
     std::ofstream gene_file;
     std::vector<std::int32_t> gene_buffer;
-    std::int64_t buffered = 0;
     std::int64_t n_rows = 0;
     std::int64_t n_core = 0;
 };
@@ -3841,6 +3456,10 @@ void write_header(OutChunk& out, const ChunkFileHeader& h) {
     out.file.seekp(0);
     out.file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
     out.file.flush();
+    if (!out.file) {
+        throw std::runtime_error("chunk store: writing the header of chunk " +
+                                 std::to_string(h.chunk_id) + " failed");
+    }
 }
 
 ChunkFileHeader read_header(std::ifstream& in) {
@@ -3893,8 +3512,10 @@ std::string chunk_gene_path(const std::string& dir, int chunk_id) {
 }
 
 void remove_chunk_store(const std::string& dir) {
+    // The marker goes even when a killed pass never wrote it: the chunk files
+    // of such a pass are what the next store overwrites, and the rest of them
+    // would stay until the final cleanup.
     std::error_code ec;
-    if (!is_chunk_store(dir)) return;
     fs::remove(fs::path(dir) / "chunks.json", ec);
     for (const auto& entry : fs::directory_iterator(dir, ec)) {
         if (!entry.is_regular_file(ec)) continue;
@@ -3946,15 +3567,35 @@ void ensure_scratch_space(const std::string& dir, std::int64_t need_bytes,
 
 namespace {
 
-/// The store pass keeps two files open per chunk (`.mol` and `.gene`). The usual
-/// soft limit of open files is 1,024, which a plan above about 500 chunks passes:
-/// raise the soft limit to what the pass needs when the hard limit allows it, and
-/// stop with the number to set otherwise (instead of "cannot write 'chunk-31.mol'").
+/// The descriptors the process already holds (0 where /proc is not mounted; the
+/// reserve below covers that).
+int open_descriptor_count() {
+#if defined(__unix__) || defined(__APPLE__)
+    int n = 0;
+    if (DIR* dir = ::opendir("/proc/self/fd")) {
+        while (const dirent* entry = ::readdir(dir)) {
+            if (entry->d_name[0] >= '0' && entry->d_name[0] <= '9') ++n;
+        }
+        ::closedir(dir);
+    }
+    return n;
+#else
+    return 0;
+#endif
+}
+
+/// The store pass keeps two files open per chunk (`.mol` and `.gene`) on top of
+/// the descriptors the process holds. The usual soft limit of open files is
+/// 1,024, which a plan above about 500 chunks passes: raise the soft limit to
+/// what the pass needs when the hard limit allows it, and stop with the number
+/// to set otherwise (instead of "cannot write 'chunk-31.mol'").
 void ensure_open_file_capacity(int n_chunks) {
 #if defined(__unix__) || defined(__APPLE__)
-    const rlim_t need = static_cast<rlim_t>(2 * static_cast<std::int64_t>(n_chunks) + 64);
     struct rlimit limit {};
-    if (::getrlimit(RLIMIT_NOFILE, &limit) != 0 || limit.rlim_cur >= need) return;
+    if (::getrlimit(RLIMIT_NOFILE, &limit) != 0) return;
+    const rlim_t need = static_cast<rlim_t>(
+        2 * static_cast<std::int64_t>(n_chunks) + 64 + open_descriptor_count());
+    if (limit.rlim_cur >= need) return;
     const bool hard_ok = limit.rlim_max == RLIM_INFINITY || limit.rlim_max >= need;
     if (hard_ok) {
         limit.rlim_cur = need;
@@ -4137,22 +3778,22 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         o.gene_file.write(reinterpret_cast<const char*>(o.gene_buffer.data()),
                           static_cast<std::streamsize>(o.gene_buffer.size() *
                                                        sizeof(std::int32_t)));
+        // A full disk passes the writes silently and every later write is a
+        // no-op: report it here, where the pass can stop.
+        if (!o.file) {
+            throw std::runtime_error("chunk store: writing '" +
+                                     (fs::path(dir) / chunk_file_name(k)).string() + "' failed");
+        }
+        if (!o.gene_file) {
+            throw std::runtime_error("chunk store: writing '" + chunk_gene_path(dir, k) +
+                                     "' failed");
+        }
         o.gene_buffer.clear();
         buffered_bytes -= static_cast<std::int64_t>(o.buffer.size());
         o.buffer.clear();
     };
     auto flush_all = [&]() {
-        for (int k = 1; k <= n_chunks; ++k) {
-            OutChunk& o = out[static_cast<std::size_t>(k)];
-            if (o.buffer.empty()) continue;
-            o.file.write(o.buffer.data(), static_cast<std::streamsize>(o.buffer.size()));
-            o.gene_file.write(reinterpret_cast<const char*>(o.gene_buffer.data()),
-                              static_cast<std::streamsize>(o.gene_buffer.size() *
-                                                           sizeof(std::int32_t)));
-            o.gene_buffer.clear();
-            o.buffer.clear();
-        }
-        buffered_bytes = 0;
+        for (int k = 1; k <= n_chunks; ++k) flush(k);
     };
 
     const int max_component = static_cast<int>(kept_z.size()) - 1;
@@ -4231,10 +3872,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         unique_molecules++;
         auto write_row = [&](int chunk_id, bool halo) {
             OutChunk& o = out[static_cast<std::size_t>(chunk_id)];
-            if (o.buffered >= buffer_rows || buffered_bytes >= total_limit) {
-                if (buffered_bytes >= total_limit) flush_all();
-                else flush(chunk_id);
-            }
+            if (buffered_bytes >= total_limit) flush_all();
             const std::size_t before = o.buffer.size();
             append_value(o.buffer, row.x);
             append_value(o.buffer, row.y);
@@ -4250,7 +3888,6 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
             }
             if (meta.flags & kChunkHasConfidence) append_value(o.buffer, row.confidence);
             if (meta.flags & kChunkHasCluster) append_value(o.buffer, row.cluster);
-            o.buffered++;
             if (!halo) o.n_core++;
             o.n_rows++;
             buffered_bytes += static_cast<std::int64_t>(o.buffer.size() - before);
@@ -4309,6 +3946,11 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         h.n_input_rows = n_input_rows;
         write_header(o, h);
         o.file.close();
+        if (!o.file) {
+            throw std::runtime_error("chunk store: writing '" +
+                                     (fs::path(dir) / chunk_file_name(k)).string() +
+                                     "' failed");
+        }
         // The gene side file's header: its row count is the store's.
         {
             std::array<char, kChunkGeneHeaderBytes> gene_header{};
@@ -4347,10 +3989,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     spdlog::debug("Chunk store: {} unique molecules written as {} rows", unique_molecules,
                   meta.n_molecules);
     const auto json = chunks_json(plan, &meta);
-    std::ofstream marker(fs::path(dir) / "chunks.json", std::ios::binary | std::ios::trunc);
-    if (!marker) throw std::runtime_error("chunk store: cannot write chunks.json");
-    marker << json << "\n";
-    marker.close();
+    write_text_file_atomically((fs::path(dir) / "chunks.json").string(), json + "\n");
     return meta;
 }
 
@@ -4409,10 +4048,7 @@ nlohmann::ordered_json store_json(const ChunkStoreMeta& m) {
                     {"bin_um", m.params.bin_um},
                     {"halo_factor", m.params.halo_factor},
                     {"halo_um", m.params.halo_um},
-                    {"shared_parameters", m.params.shared_parameters},
-                    {"planner", m.params.seam ? "seam" : "shape"},
-                    {"chunk_every_component", m.params.chunk_every_component},
-                    {"exact_balance", m.params.exact_balance}}},
+                    {"chunk_every_component", m.params.chunk_every_component}}},
         {"halo_um", m.halo_um},
         {"halo_bins", m.halo_bins},
         {"margin_bins", m.margin_bins},
@@ -4449,10 +4085,7 @@ ChunkStoreMeta read_store_json(const nlohmann::json& j) {
     m.params.bin_um = p.value("bin_um", 16.0);
     m.params.halo_factor = p.value("halo_factor", 6.0);
     m.params.halo_um = p.value("halo_um", -1.0);
-    m.params.shared_parameters = p.value("shared_parameters", true);
-    m.params.seam = p.value("planner", std::string("seam")) != "shape";
     m.params.chunk_every_component = p.value("chunk_every_component", false);
-    m.params.exact_balance = p.value("exact_balance", true);
     m.halo_um = j.value("halo_um", 0.0);
     m.halo_bins = j.value("halo_bins", 0);
     m.margin_bins = j.value("margin_bins", 0);
@@ -4802,9 +4435,6 @@ nlohmann::ordered_json chunk_block_json(const ChunkPlan& plan, const ChunkStoreM
         {"halo_um", plan.halo_um},
         {"halo_bins", plan.halo_bins},
         {"margin_bins", plan.margin_bins},
-        {"shared_parameters", plan.params.shared_parameters},
-        {"planner", plan.params.seam ? "seam" : "shape"},
-        {"exact_balance", plan.params.exact_balance},
         {"n_chunks", plan.chunks.size()},
         {"largest_chunk_molecules", plan.largest_chunk_molecules()},
         {"map", nlohmann::json::parse(plan.map.to_json())},

@@ -1,7 +1,6 @@
-// Tests of the chunk plan (data_loading/chunks.h): the seam planner and the S2
-// planner against the Python prototype of notes/limited-memory/chunks, the
-// exact balance, ownership, the exact halo rule, determinism and the store
-// round trip.
+// Tests of the chunk plan (data_loading/chunks.h): the seam planner against the
+// Python prototype of notes/limited-memory/chunks, the soft target, ownership,
+// the exact halo rule, determinism and the store round trip.
 
 #include <gtest/gtest.h>
 
@@ -93,42 +92,9 @@ ChunkGrid grid_of(const S2Fixture& f) {
     return g;
 }
 
-TEST(ChunksPlanner, EqualsThePythonS2Prototype) {
-    for (const auto& name : {
-             "s2_xenium_prime_ovarian_T4M.bin",
-             "s2_xenium_breast_rep1_T4M.bin",
-             "s2_atera_kidney_T16M.bin",
-         }) {
-        const S2Fixture f = read_fixture(name);
-        const ChunkGrid grid = grid_of(f);
-        ChunkParams params;
-        params.molecule_budget = f.budget;
-        params.bin_um = f.bin_um;
-        params.halo_um = 21.0;
-        params.seam = false;         // S2
-        params.exact_balance = false;  // the prototype's rule
-        const ChunkPlan plan = plan_chunks(grid, params, -1.0);
-        ASSERT_EQ(plan.chunks.size(), static_cast<std::size_t>(
-                      *std::max_element(f.labels.begin(), f.labels.end())) + 1) << name;
-        std::int64_t compared = 0, mismatched = 0;
-        for (std::size_t b = 0; b < f.labels.size(); ++b) {
-            if (f.labels[b] < 0) continue;  // empty bin: no prototype label
-            ++compared;
-            if (plan.map.labels[b] != static_cast<std::int32_t>(f.labels[b]) + 1) {
-                if (mismatched < 3) {
-                    ADD_FAILURE() << name << ": bin " << b << " (" << (b % f.nx) << ", "
-                                  << (b / f.nx) << ") prototype " << f.labels[b] << " plan "
-                                  << plan.map.labels[b];
-                }
-                ++mismatched;
-            }
-        }
-        EXPECT_EQ(mismatched, 0) << name << ": " << compared << " occupied bins compared";
-    }
-}
 
-// The seam planner with the exact balance off is the prototype's M2-noinf on
-// the grids of the geometry study (the task's parity list).
+// Without a target the seam planner is the prototype's M2-noinf on the grids of
+// the geometry study (the task's parity list).
 TEST(ChunksPlanner, EqualsThePythonSeamPrototype) {
     for (const auto& name : {
              "m2n_xenium_prime_ovarian_T4M.bin",
@@ -142,8 +108,6 @@ TEST(ChunksPlanner, EqualsThePythonSeamPrototype) {
         params.molecule_budget = f.budget;
         params.bin_um = f.bin_um;
         params.halo_um = 21.0;
-        params.seam = true;            // M2-noinf
-        params.exact_balance = false;  // the prototype's rule
         params.seam_band = 0.10;
         params.seam_step = 3;
         params.seam_extra_chunk = 0;
@@ -168,49 +132,11 @@ TEST(ChunksPlanner, EqualsThePythonSeamPrototype) {
     }
 }
 
-// Exact balance: on the grids of the study the seam planner produces exactly
-// ceil(mass / T) chunks (the prototype's 10 instead of 8 on the ovarian at
-// T = 16 M and 79 instead of 68 on the kidney were the 16 µm-bin overshoot).
-TEST(ChunksPlanner, ExactBalanceKeepsTheChunkCountOnTheStudyGrids) {
-    for (const auto& name : {
-             "m2n_xenium_prime_ovarian_T4M.bin",
-             "m2n_xenium_prime_ovarian_T16M.bin",
-             "m2n_xenium_breast_rep1_T4M.bin",
-             "m2n_atera_kidney_T16M.bin",
-         }) {
-        const S2Fixture f = read_fixture(name);
-        const ChunkGrid grid = grid_of(f);
-        ChunkParams params;
-        params.molecule_budget = f.budget;
-        params.bin_um = f.bin_um;
-        params.halo_um = 21.0;
-        ASSERT_TRUE(params.seam);
-        ASSERT_TRUE(params.exact_balance);
-        const ChunkPlan plan = plan_chunks(grid, params, -1.0);
-        std::int64_t mass = 0;
-        for (std::int32_t m : f.mass) mass += m;
-        const std::int64_t wanted = (mass + f.budget - 1) / f.budget;
-        EXPECT_EQ(static_cast<std::int64_t>(plan.chunks.size()), wanted) << name;
-        for (const auto& c : plan.chunks) {
-            EXPECT_LE(c.core_molecules, f.budget) << name << " chunk " << c.id;
-            EXPECT_GT(c.core_molecules, 0) << name << " chunk " << c.id;
-        }
-        std::int64_t sum = 0;
-        for (const auto& c : plan.chunks) sum += c.core_molecules;
-        EXPECT_EQ(sum, mass) << name;
-        for (const auto& note : plan.notes) {
-            EXPECT_EQ(note.find("outside the exact-count window"), std::string::npos)
-                << name << ": " << note;
-            EXPECT_EQ(note.find("chunks for ceil(mass / T)"), std::string::npos)
-                << name << ": " << note;
-        }
-    }
-}
 
-// Exact balance on grids whose bin masses do not divide the quantiles: every
-// chunk count is ceil(mass / T), every chunk fits and no cut reports a balance
-// failure.
-TEST(ChunksPlanner, ExactBalanceOnRandomGrids) {
+// The target at the cap on grids whose bin masses do not divide the quantiles:
+// every chunk fits the cap, the cores cover the piece, the count is at least
+// ceil(mass / T), and no cut reports a cap window whose bounds cross.
+TEST(ChunksPlanner, TargetAtTheCapKeepsEveryChunkWithinTheBudget) {
     std::mt19937 rng(17);
     for (int trial = 0; trial < 12; ++trial) {
         const std::int64_t nx = 60 + static_cast<std::int64_t>(rng() % 40);
@@ -236,85 +162,38 @@ TEST(ChunksPlanner, ExactBalanceOnRandomGrids) {
             mass += m;
         }
         // A budget whose slack per chunk (T - mass / K) is well above one bin,
-        // i.e. the regime of the acceptance slides: with a mass within one bin
-        // of K * T no guillotine cut can keep the exact count, and the planner
-        // reports that instead (the prototype inflated the count there).
+        // i.e. the regime of the acceptance slides.
         const std::int64_t wanted = 5 + static_cast<std::int64_t>(rng() % 8);
         const std::int64_t budget = static_cast<std::int64_t>(
             static_cast<double>(mass) / (static_cast<double>(wanted) - 0.5));
         ChunkParams params;
         params.molecule_budget = budget;
+        params.target_molecules = budget;  // the soft target at the cap
         params.bin_um = 16;
         params.halo_um = 8;  // 2 bins: the margin is 2 bins, small grids
         const ChunkPlan plan = plan_chunks(g, params, -1.0);
         const std::int64_t exact = (mass + budget - 1) / budget;
-        // The budget is chosen so that the exact count is reachable (slack per
-        // chunk well above a bin), hence exact == wanted.
-        EXPECT_EQ(exact, wanted) << "trial " << trial << " mass " << mass;
-        EXPECT_EQ(static_cast<std::int64_t>(plan.chunks.size()), exact)
+        EXPECT_GE(static_cast<std::int64_t>(plan.chunks.size()), exact)
             << "trial " << trial << " mass " << mass << " T " << budget;
-        std::int64_t sum = 0, largest = 0;
+        std::int64_t sum = 0;
         for (const auto& c : plan.chunks) {
             sum += c.core_molecules;
-            largest = std::max(largest, c.core_molecules);
             EXPECT_LE(c.core_molecules, budget) << "trial " << trial << " chunk " << c.id;
         }
         EXPECT_EQ(sum, mass) << "trial " << trial;
         for (const auto& note : plan.notes) {
-            EXPECT_EQ(note.find("outside the exact-count window"), std::string::npos)
-                << "trial " << trial << ": " << note;
-            EXPECT_EQ(note.find("chunks for ceil(mass / T)"), std::string::npos)
-                << "trial " << trial << ": " << note;
+            const std::size_t at = note.find("outside the cap window [");
+            if (at == std::string::npos) continue;
+            const std::size_t lo_at = note.find('[', at) + 1;
+            const std::size_t comma = note.find(',', lo_at);
+            ASSERT_NE(comma, std::string::npos) << note;
+            const double lo = std::stod(note.substr(lo_at, comma - lo_at));
+            const double hi = std::stod(note.substr(comma + 1, note.find(']', comma) - comma - 1));
+            EXPECT_LE(lo, hi) << "trial " << trial << ": " << note;
         }
     }
 }
 
-// The balance of a cut is within one row of bins: for a two-chunk piece the
-// cut puts the left mass within one bin of half the piece (the straight cut's
-// one-bin jog), on grids whose bin masses do not divide the quantile.
-TEST(ChunksPlanner, EveryCutPlacesTheMassWithinOneRowOfBins) {
-    std::mt19937 rng(31);
-    double worst = 0;
-    for (int trial = 0; trial < 10; ++trial) {
-        const std::int64_t nx = 30 + static_cast<std::int64_t>(rng() % 50);
-        const std::int64_t ny = 25 + static_cast<std::int64_t>(rng() % 40);
-        ChunkGrid g;
-        g.bin_um = 16;
-        g.nx = nx;
-        g.ny = ny;
-        g.mass.assign(static_cast<std::size_t>(nx * ny), 0);
-        g.signal.assign(static_cast<std::size_t>(nx * ny), 0);
-        g.component.assign(static_cast<std::size_t>(nx * ny), 1);
-        std::int64_t mass = 0, max_bin = 0;
-        for (std::size_t b = 0; b < g.mass.size(); ++b) {
-            const std::int64_t m = 100 + static_cast<std::int64_t>(rng() % 2000);
-            g.mass[b] = m;
-            g.signal[b] = m / 3;
-            mass += m;
-            max_bin = std::max(max_bin, m);
-        }
-        // K = 2 with a comfortable slack (the window is not a single point).
-        ChunkParams params;
-        params.molecule_budget = static_cast<std::int64_t>(
-            static_cast<double>(mass) * 1.01 / 2.0) + 1;
-        params.bin_um = 16;
-        params.halo_um = 8;
-        const ChunkPlan plan = plan_chunks(g, params, -1.0);
-        ASSERT_EQ(plan.chunks.size(), 2u) << "trial " << trial;
-        const double half = static_cast<double>(mass) / 2.0;
-        for (const auto& c : plan.chunks) {
-            const double residual = std::abs(static_cast<double>(c.core_molecules) - half);
-            worst = std::max(worst, residual);
-            EXPECT_LE(residual, static_cast<double>(max_bin)) << "trial " << trial;
-        }
-        for (const auto& note : plan.notes) {
-            EXPECT_EQ(note.find("outside the exact-count window"), std::string::npos)
-                << "trial " << trial << ": " << note;
-        }
-    }
-    std::fprintf(stderr, "MASSRESIDUAL worst %.1f molecules (largest generated bin 2099)\n", worst);
-    EXPECT_LE(worst, 2000.0);  // the largest bin of the generator
-}
 
 // The exact halo rule: a bin is a candidate of chunk k iff its rectangle comes
 // within h of k's territory, and the molecule test accepts a point iff its
@@ -499,12 +378,12 @@ TEST(ChunksPlanner, EmptyBinsCarryTheLabelOfTheirNearestOccupiedBin) {
     }
 }
 
-// The acceptance cells of the chunk task: the seam planner with exact balance
-// gives exactly ceil(mass / T) chunks, every chunk fits the budget and the
-// cores cover the piece. With BAYSOR_CHUNK_LABELS_DIR set the label grid of
-// every cell is written there (the tables and maps of the implementation report
-// are computed from those dumps).
-TEST(ChunksPlanner, ExactBalanceOnTheStudySlides) {
+// The acceptance cells of the chunk task: the soft target at the cap gives at
+// least ceil(mass / T) chunks, every chunk fits the budget and the cores cover
+// the piece. With BAYSOR_CHUNK_LABELS_DIR set the label grid of every cell is
+// written there (the tables and maps of the implementation report are computed
+// from those dumps).
+TEST(ChunksPlanner, TargetAtTheCapOnTheStudySlides) {
     struct Cell {
         const char* fixture;
         const char* slide;
@@ -528,6 +407,7 @@ TEST(ChunksPlanner, ExactBalanceOnTheStudySlides) {
         const ChunkGrid grid = grid_of(f);
         ChunkParams params;
         params.molecule_budget = cell.budget;
+        params.target_molecules = cell.budget;  // the target at the cap
         params.bin_um = f.bin_um;
         params.halo_um = 21.0;
         const ChunkPlan plan = plan_chunks(grid, params, -1.0);
@@ -543,14 +423,8 @@ TEST(ChunksPlanner, ExactBalanceOnTheStudySlides) {
                 << cell.slide << " T=" << cell.budget << " chunk " << c.id;
         }
         EXPECT_EQ(sum, mass) << cell.slide << " T=" << cell.budget;
-        EXPECT_EQ(static_cast<std::int64_t>(plan.chunks.size()), wanted)
+        EXPECT_GE(static_cast<std::int64_t>(plan.chunks.size()), wanted)
             << cell.slide << " T=" << cell.budget;
-        for (const auto& note : plan.notes) {
-            EXPECT_EQ(note.find("outside the exact-count window"), std::string::npos)
-                << cell.slide << " T=" << cell.budget << ": " << note;
-            EXPECT_EQ(note.find("chunks for ceil(mass / T)"), std::string::npos)
-                << cell.slide << " T=" << cell.budget << ": " << note;
-        }
         std::fprintf(stderr, "STUDY %-22s T=%2lldM  %3zu chunks  mass %.2f-%.2fM  sum %lld\n",
                      cell.slide, static_cast<long long>(cell.budget / 1'000'000),
                      plan.chunks.size(), static_cast<double>(smallest) / 1e6,
@@ -1163,6 +1037,32 @@ TEST(ChunksStore, ScratchCheckCountsTheFilesAlreadyInTheDirectory) {
     EXPECT_THROW(ensure_scratch_space(empty.path.string(), need, need - 1), std::runtime_error);
 }
 
+// STORE-8: the store's removal does not depend on `chunks.json`. A pass that
+// was killed before it wrote the marker leaves `chunk-*.mol` / `.gene` behind;
+// the next store used to overwrite only its own chunk ids and the rest stayed
+// until the final cleanup.
+TEST(ChunksStore, TheStoreRemovalCleansADirectoryWithoutTheMarker) {
+    TempDir dir;
+    const std::string store = dir.file("store");
+    std::filesystem::create_directories(store);
+    const std::filesystem::path base(store);
+    for (const char* name : {"chunk-1.mol", "chunk-1.gene", "chunk-9.mol", "chunk-9.gene"}) {
+        std::ofstream(base / name, std::ios::binary) << "stale";
+    }
+    std::ofstream(base / "chunk-1.nbr", std::ios::binary) << "fit scratch";
+    std::ofstream(base / "notes.txt") << "not the store";
+    ASSERT_FALSE(std::filesystem::exists(base / "chunks.json"));
+    remove_chunk_store(store);
+    for (const char* name : {"chunk-1.mol", "chunk-1.gene", "chunk-9.mol", "chunk-9.gene"}) {
+        EXPECT_FALSE(std::filesystem::exists(base / name)) << name;
+    }
+    // The fit scratch and a foreign file are not the store's.
+    EXPECT_TRUE(std::filesystem::exists(base / "chunk-1.nbr"));
+    EXPECT_TRUE(std::filesystem::exists(base / "notes.txt"));
+    // A directory that does not exist is not an error.
+    EXPECT_NO_THROW(remove_chunk_store(dir.file("missing")));
+}
+
 // STORE-1 / STORE-30: the scale the chunk tables estimate from a prior column is
 // the monolith's `estimate_scale_from_assignment` on the loaded molecules, also
 // when --exclude-genes removes rows of labelled cells and when
@@ -1250,26 +1150,18 @@ TEST(ChunksPlanner, SlackTargetsOnTheStudySlides) {
         const ChunkGrid grid = grid_of(f);
         std::int64_t mass = 0;
         for (std::int32_t m : f.mass) mass += m;
-        for (const double fraction : {1.0, 0.9, 0.85, 0.8}) {
+        for (const double fraction : {0.9, 0.85, 0.8}) {
             ChunkParams params;
             params.molecule_budget = cell.budget;
             params.bin_um = f.bin_um;
             params.halo_um = 21.0;
-            params.exact_balance = fraction >= 1.0;
-            params.target_molecules = fraction >= 1.0
-                ? 0
-                : static_cast<std::int64_t>(std::llround(fraction * cell.budget));
+            params.target_molecules = static_cast<std::int64_t>(
+                std::llround(fraction * static_cast<double>(cell.budget)));
             const ChunkPlan plan = plan_chunks(grid, params, -1.0);
-            const std::int64_t target = params.exact_balance
-                ? cell.budget : params.target_molecules;
+            const std::int64_t target = params.target_molecules;
             const std::int64_t wanted = (mass + target - 1) / target;
-            if (params.exact_balance) {
-                EXPECT_EQ(static_cast<std::int64_t>(plan.chunks.size()), wanted)
-                    << cell.slide << " T=" << cell.budget << " f=" << fraction;
-            } else {
-                EXPECT_GE(static_cast<std::int64_t>(plan.chunks.size()), wanted)
-                    << cell.slide << " T=" << cell.budget << " f=" << fraction;
-            }
+            EXPECT_GE(static_cast<std::int64_t>(plan.chunks.size()), wanted)
+                << cell.slide << " T=" << cell.budget << " f=" << fraction;
             std::int64_t sum = 0, largest = 0;
             for (const auto& c : plan.chunks) {
                 sum += c.core_molecules;
@@ -1358,7 +1250,6 @@ TEST(ChunksPlanner, DefaultMemoryLimitOnTheStudySlides) {
         params.target_molecules = target;
         params.row_budget = row_cap;
         params.halo_um = 21.0;
-        params.exact_balance = false;
         const ChunkPlan plan = plan_chunks(grid, params, -1.0);
         ASSERT_FALSE(plan.chunks.empty()) << name;
         std::int64_t sum = 0;
@@ -1397,10 +1288,9 @@ TEST(ChunkMemoryOptions, MemorySizeGrammarAndCoreCapOverride) {
     baysor_test::TempDir dir("chunk_memory");
     const RunOptions cfg = load_config(dir.write(
         "cfg.toml",
-        "[chunks]\nmemory_limit = \"2G\"\ntarget = 0.9\nexact_balance = true\n"));
+        "[chunks]\nmemory_limit = \"2G\"\ntarget = 0.9\n"));
     EXPECT_EQ(cfg.chunks.memory_limit, 2 * kGiB);
     EXPECT_DOUBLE_EQ(cfg.chunks.target, 0.9);
-    EXPECT_TRUE(cfg.chunks.exact_balance);
 
     ChunkOptions opts;
     EXPECT_EQ(chunk_core_cap_from_options(opts), chunk_core_cap(
@@ -1528,36 +1418,25 @@ TEST(ChunksPlanner, RowCapFitsEveryStageOfTheModel) {
     EXPECT_THROW(chunk_stage_model("no such stage"), std::invalid_argument);
 }
 
-// The soft target: the plan aims below the cap, every chunk stays within it,
-// the count comes from the target and is larger than the exact (minimal) one.
+// The soft target: the plan aims below the cap, every chunk stays within it and
+// the count comes from the target.
 TEST(ChunksPlanner, SoftTargetKeepsEveryChunkWithinTheCap) {
     const S2Fixture f = read_fixture("grid_xenium_breast_rep2.bin");
     const ChunkGrid grid = grid_of(f);
     std::int64_t mass = 0;
     for (std::int32_t m : f.mass) mass += m;
     const std::int64_t budget = 4'000'000;
-    std::size_t exact_chunks = 0;
-    for (const double fraction : {1.0, 0.9, 0.85, 0.8}) {
+    for (const double fraction : {0.9, 0.85, 0.8}) {
         ChunkParams params;
         params.molecule_budget = budget;
         params.halo_um = 21.0;
-        params.exact_balance = fraction >= 1.0;
-        params.target_molecules = fraction >= 1.0
-            ? 0
-            : static_cast<std::int64_t>(std::llround(fraction * budget));
+        params.target_molecules = static_cast<std::int64_t>(std::llround(fraction * budget));
         const ChunkPlan plan = plan_chunks(grid, params, -1.0);
-        const std::int64_t wanted = fraction >= 1.0
-            ? (mass + budget - 1) / budget
-            : (mass + params.target_molecules - 1) / params.target_molecules;
-        if (fraction >= 1.0) {
-            EXPECT_EQ(static_cast<std::int64_t>(plan.chunks.size()), wanted);
-            exact_chunks = plan.chunks.size();
-        } else {
-            // The target gives the minimum count; a region whose cut has no
-            // cap-feasible window may need one more chunk.
-            EXPECT_GE(static_cast<std::int64_t>(plan.chunks.size()), wanted);
-            EXPECT_GT(plan.chunks.size(), exact_chunks) << "fraction " << fraction;
-        }
+        const std::int64_t wanted =
+            (mass + params.target_molecules - 1) / params.target_molecules;
+        // The target gives the minimum count; a region whose cut has no
+        // cap-feasible window may need one more chunk.
+        EXPECT_GE(static_cast<std::int64_t>(plan.chunks.size()), wanted);
         std::int64_t sum = 0;
         for (const auto& c : plan.chunks) {
             sum += c.core_molecules;
@@ -1576,6 +1455,35 @@ TEST(ChunksPlanner, SoftTargetKeepsEveryChunkWithinTheCap) {
     }
 }
 
+// A chunk that no cut can split (one occupied bin above the row cap) is tried
+// once: the plan reports it as still above the cap and counts no split and no
+// round (the loop used to run all eight rounds on it, each with a "split 1
+// chunk(s) again" note).
+TEST(ChunksPlanner, AnUnsplittableChunkIsNotCountedAsSplit) {
+    ChunkGrid g;
+    g.bin_um = 16;
+    g.nx = 1;
+    g.ny = 3;
+    g.mass = {1000, 1000, 1000};
+    g.signal = {1000, 1000, 1000};
+    g.component = {1, 1, 1};
+    ChunkParams params;
+    params.molecule_budget = 1000;
+    params.row_budget = 2000;
+    params.halo_um = 0.0;  // no halo: a chunk's rows are its core
+    const ChunkPlan plan = plan_chunks(g, params, -1.0);
+    ASSERT_EQ(plan.chunks.size(), 1u);
+    EXPECT_EQ(plan.chunks.front().core_molecules, 3000);
+    EXPECT_EQ(plan.split_chunks, 0);
+    EXPECT_EQ(plan.split_rounds, 0);
+    std::size_t still = 0;
+    for (const auto& note : plan.notes) {
+        EXPECT_EQ(note.find("again after the exact halo"), std::string::npos) << note;
+        if (note.find("still hold more than the row cap") != std::string::npos) ++still;
+    }
+    EXPECT_EQ(still, 1u);
+}
+
 // The memory limit's cap is on core + halo: with a limit whose row cap is
 // near the planned rows, the post-halo check splits the chunks that do not
 // fit, and every final chunk fits.
@@ -1589,7 +1497,6 @@ TEST(ChunksPlanner, PostHaloSplitMakesEveryChunkFitTheMemoryLimit) {
     params.target_molecules = static_cast<std::int64_t>(std::llround(0.85 * budget));
     params.row_budget = row_budget;
     params.halo_um = 21.0;
-    params.exact_balance = false;
     const ChunkPlan plan = plan_chunks(grid, params, -1.0);
     ASSERT_FALSE(plan.chunks.empty());
     ASSERT_GT(plan.split_chunks, 0);
@@ -1608,29 +1515,6 @@ TEST(ChunksPlanner, PostHaloSplitMakesEveryChunkFitTheMemoryLimit) {
     EXPECT_TRUE(plan.notes.size() > 0);
 }
 
-// The exact balance is the minimal count: the target fraction is ignored and
-// the plan is the C3b plan of the same budget (the study tests pin it on the
-// real grids).
-TEST(ChunksPlanner, ExactBalanceIgnoresTheSoftTarget) {
-    const S2Fixture f = read_fixture("m2n_xenium_prime_ovarian_T4M.bin");
-    const ChunkGrid grid = grid_of(f);
-    ChunkParams base;
-    base.molecule_budget = f.budget;
-    base.halo_um = 21.0;
-    base.exact_balance = true;
-    const ChunkPlan minimal = plan_chunks(grid, base, -1.0);
-    ChunkParams soft;
-    soft.molecule_budget = f.budget;
-    soft.halo_um = 21.0;
-    soft.exact_balance = true;
-    soft.target_molecules = static_cast<std::int64_t>(0.8 * f.budget);
-    const ChunkPlan ignored = plan_chunks(grid, soft, -1.0);
-    EXPECT_TRUE(minimal.map == ignored.map);
-    EXPECT_EQ(minimal.chunks.size(), ignored.chunks.size());
-    for (std::size_t i = 0; i < minimal.chunks.size(); ++i) {
-        EXPECT_EQ(minimal.chunks[i].core_molecules, ignored.chunks[i].core_molecules);
-    }
-}
 
 // The corrected model: every stage of a chunk adds its per-cell term to the
 // rows and the fixed base. A piece with more initial cells per molecule has a

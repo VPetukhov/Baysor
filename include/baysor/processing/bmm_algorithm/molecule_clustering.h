@@ -125,18 +125,21 @@ std::vector<IdxT> molecules_by_gene(const std::vector<int>& genes, int n_genes,
 
 /// The MRF EM's initial expression profiles from an already normalised
 /// gene-pair matrix: FastICA, or an empty matrix when ICA fails (the caller
-/// then uses hash_initial_profiles()). The dense overload is today's dense
+/// then uses hash_initial_profiles()). `n_genes` is the gene panel's size (the
+/// profile matrix has one column per gene). The dense overload is today's dense
 /// whitening; the sparse overload uses the truncated eigenpairs.
-Eigen::MatrixXd ica_initial_profiles(const Eigen::MatrixXd& cor_mat,
-                                    const std::vector<int>& genes, int n_clusters,
-                                    bool verbose = true);
-Eigen::MatrixXd ica_initial_profiles(const Eigen::SparseMatrix<double>& cor_mat,
-                                    const std::vector<int>& genes, int n_clusters,
-                                    bool verbose = true);
+Eigen::MatrixXd ica_initial_profiles(const Eigen::MatrixXd& cor_mat, int n_genes,
+                                    int n_clusters, bool verbose = true);
+Eigen::MatrixXd ica_initial_profiles(const Eigen::SparseMatrix<double>& cor_mat, int n_genes,
+                                    int n_clusters, bool verbose = true);
 
 /// The deterministic hash-perturbed gene-frequency initialisation of
-/// cluster_molecules_on_mrf() when no ICA start is available.
-Eigen::MatrixXd hash_initial_profiles(const std::vector<int>& genes, int n_clusters);
+/// cluster_molecules_on_mrf() when no ICA start is available. `gene_counts`
+/// holds one count per gene of the panel (entry 0 = gene 1): the monolith counts
+/// the genes of every molecule, the chunk fit the core rows of its chunks, so
+/// both start from the same frequencies.
+Eigen::MatrixXd hash_initial_profiles(const std::vector<std::int64_t>& gene_counts,
+                                      int n_clusters);
 
 /// True when each of the last `window` entries of `above_tol_counts` is at
 /// most 0.1 % of `n_mols` (the quantile stop of the MRF EM).
