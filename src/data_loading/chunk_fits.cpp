@@ -2281,11 +2281,11 @@ void accumulate_profile_sums(const MrfInput& input, const std::vector<std::uint8
     }
 }
 
-void write_chunk_labels(const std::string& dir, int chunk_id, const MrfInput& input,
+void write_chunk_labels(const std::string& dir, int chunk_id, std::int64_t n_rows,
                         const std::vector<std::int32_t>& store_row, const float* probs,
                         int n_clusters) {
-    std::vector<std::int32_t> labels(static_cast<std::size_t>(input.n_rows));
-    for (std::int64_t i = 0; i < input.n_rows; ++i)
+    std::vector<std::int32_t> labels(static_cast<std::size_t>(n_rows));
+    for (std::int64_t i = 0; i < n_rows; ++i)
         labels[static_cast<std::size_t>(store_row[static_cast<std::size_t>(i)])] =
             detail::mrf_label(probs, n_clusters, i);
     const std::string path = chunk_labels_path(dir, chunk_id);
@@ -2524,21 +2524,20 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
 
     // ------------------------------------------------ initial probabilities
     // The resident chunks' probabilities stay in their own vectors; the others
-    // are written once here and read back by every iteration.
+    // are written once here and read back by every iteration from the same
+    // buffer the iterations stream into.
     std::vector<std::vector<float>> memory_probs(chunks.size());
-    std::vector<float> file_probs;
     for (std::size_t c = 0; c < chunks.size(); ++c) {
         const ChunkPhase1Info& info = chunks[c];
-        MrfInput temp_input;
         const MrfInput* input = nullptr;
         if (residency.chunk_resident[c]) {
             input = &resident_inputs[c];
         } else {
-            temp_input = read_mrf_input(dir, info.chunk_id, info.rows);
-            input = &temp_input;
+            read_mrf_input_into(dir, info.chunk_id, info.rows, &streamed_input);
+            input = &streamed_input;
         }
         std::vector<float>* probs =
-            residency.probabilities_resident[c] ? &memory_probs[c] : &file_probs;
+            residency.probabilities_resident[c] ? &memory_probs[c] : &streamed_probs;
         probs->resize(static_cast<std::size_t>(info.rows) * n_clusters);
         detail::mrf_init_probs(input->genes.data(), input->n_rows, exprs, probs->data());
         if (!residency.probabilities_resident[c]) {
@@ -2697,22 +2696,18 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
 
     for (std::size_t c = 0; c < chunks.size(); ++c) {
         const ChunkPhase1Info& info = chunks[c];
-        const MrfInput* input = nullptr;
-        if (residency.chunk_resident[c]) {
-            input = &resident_inputs[c];
-        } else {
-            read_mrf_input_into(dir, info.chunk_id, info.rows, &streamed_input);
-            input = &streamed_input;
-        }
-        NbrFile nbr(chunk_nbr_path(dir, info.chunk_id));
         std::vector<std::int32_t> store_row;
-        nbr.read(nbr.header().row_offset, 0, nbr.header().n_rows, &store_row);
-        float* probs = nullptr;
+        {
+            NbrFile nbr(chunk_nbr_path(dir, info.chunk_id));
+            nbr.read(nbr.header().row_offset, 0, nbr.header().n_rows, &store_row);
+        }
+        const float* probs = nullptr;
         if (residency.probabilities_resident[c]) {
             probs = memory_probs[c].data();
         } else {
-            const std::string path = chunk_mrf_probabilities_path(dir, info.chunk_id);
             const std::size_t prob_count = static_cast<std::size_t>(info.rows) * n_clusters;
+            if (streamed_probs.size() < prob_count) streamed_probs.resize(prob_count);
+            const std::string path = chunk_mrf_probabilities_path(dir, info.chunk_id);
             std::ifstream in(path, std::ios::binary);
             if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
             in.read(reinterpret_cast<char*>(streamed_probs.data()),
@@ -2720,7 +2715,7 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
             if (!in) throw std::runtime_error("chunk fits: truncated '" + path + "'");
             probs = streamed_probs.data();
         }
-        write_chunk_labels(dir, info.chunk_id, *input, store_row, probs, n_clusters);
+        write_chunk_labels(dir, info.chunk_id, info.rows, store_row, probs, n_clusters);
         if (!options.keep_probabilities) {
             std::error_code ec;
             // The probabilities are EM scratch; the labels are the piece's
