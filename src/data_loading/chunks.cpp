@@ -22,6 +22,10 @@
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/resource.h>
+#endif
+
 #include "baysor/data_loading/atera.h"
 #include "baysor/data_loading/prior_segmentation.h"
 #include "baysor/processing/utils/utils.h"
@@ -125,9 +129,11 @@ std::vector<std::int32_t> nearest_source_bins(const std::vector<std::uint8_t>& s
         std::int64_t q = 0;
         for (std::int64_t j = 0; j < ny; ++j) {
             while (q < k && z[static_cast<std::size_t>(q + 1)] < static_cast<double>(j)) ++q;
-            const std::int32_t c =
-                col[static_cast<std::size_t>(v[static_cast<std::size_t>(q)] * nx + i)];
-            if (c >= 0) result[static_cast<std::size_t>(j * nx + i)] = c;
+            // The nearest source of (i, j) is in row v[q], at the column the row
+            // scan found for column i.
+            const std::int64_t row = v[static_cast<std::size_t>(q)];
+            const std::int32_t c = col[static_cast<std::size_t>(row * nx + i)];
+            if (c >= 0) result[static_cast<std::size_t>(j * nx + i)] = static_cast<std::int32_t>(row * nx + c);
         }
     }
     return result;
@@ -2105,7 +2111,11 @@ void finalize_plan(ChunkPlan& plan, const ChunkGrid& grid, const ChunkParams& pa
                 info.y_min = std::min(info.y_min, cy);
                 info.y_max = std::max(info.y_max, cy);
             }
-            bins_of[static_cast<std::size_t>(id)].push_back(static_cast<std::int32_t>(b));
+            // Only occupied bins are halo sources: a bin that got the label of
+            // its nearest occupied bin holds no molecule to reach from.
+            if (grid.mass[b] > 0) {
+                bins_of[static_cast<std::size_t>(id)].push_back(static_cast<std::int32_t>(b));
+            }
         }
     }
     // The chunk id is the plan's order; local ids count within a component.
@@ -2780,7 +2790,7 @@ bool ChunkHaloProbe::contains(int chunk, double x, double y) const {
         const std::int64_t j = cj + off[1];
         if (i < 0 || i >= plan.map.nx || j < 0 || j >= plan.map.ny) continue;
         const std::size_t b = static_cast<std::size_t>(j * plan.map.nx + i);
-        if (plan.map.labels[b] == chunk) {
+        if (plan.map.labels[b] == chunk && plan.grid.mass[b] > 0) {
             const double x0 = static_cast<double>(plan.grid.origin_x + i) * bin;
             const double y0 = static_cast<double>(plan.grid.origin_y + j) * bin;
             const double dx = x < x0 ? x0 - x : (x > x0 + bin ? x - x0 - bin : 0.0);
@@ -2818,7 +2828,7 @@ void ChunkHaloProbe::chunks_near(double x, double y, std::vector<int>& out) cons
         if (i < 0 || i >= plan.map.nx || j < 0 || j >= plan.map.ny) continue;
         const std::size_t b = static_cast<std::size_t>(j * plan.map.nx + i);
         const int label = plan.map.labels[b];
-        if (label > 0 && !seen(label)) {
+        if (label > 0 && plan.grid.mass[b] > 0 && !seen(label)) {
             const double x0 = static_cast<double>(plan.grid.origin_x + i) * bin;
             const double y0 = static_cast<double>(plan.grid.origin_y + j) * bin;
             const double dx = x < x0 ? x0 - x : (x > x0 + bin ? x - x0 - bin : 0.0);
@@ -3171,6 +3181,14 @@ std::int64_t report_sample_row_budget(double memory_limit_bytes, std::int64_t ce
     return static_cast<std::int64_t>(std::floor(room / report.bytes_per_row));
 }
 
+double chunk_stage_fixed_bytes(const ChunkStageModel& stage, std::int64_t n_genes) {
+    if (n_genes < 0) n_genes = 0;
+    return stage.floor_bytes +
+           stage.bytes_per_gene_squared * static_cast<double>(n_genes) *
+               static_cast<double>(n_genes) +
+           stage.base_bytes;
+}
+
 std::int64_t chunk_row_cap(double memory_limit_bytes, double cells_per_row, int dims,
                            std::int64_t n_genes) {
     if (!(cells_per_row >= 0) || !std::isfinite(cells_per_row)) cells_per_row = 0.0;
@@ -3178,13 +3196,13 @@ std::int64_t chunk_row_cap(double memory_limit_bytes, double cells_per_row, int 
     double rows = std::numeric_limits<double>::infinity();
     for (const auto& stage : kChunkStageModels) {
         if (stage.dims != 0 && dims != 0 && stage.dims != dims) continue;
-        const double fixed = stage.floor_bytes +
-                             stage.bytes_per_gene_squared * static_cast<double>(n_genes) *
-                                 static_cast<double>(n_genes);
-        if (!(memory_limit_bytes > fixed + stage.base_bytes)) return 1;
+        const double fixed = chunk_stage_fixed_bytes(stage, n_genes);
         const double per_row = stage.bytes_per_row + stage.bytes_per_cell * cells_per_row;
-        rows = std::min(rows, (memory_limit_bytes - fixed - stage.base_bytes) / per_row);
+        // The fixed part and one row do not fit: no chunk does.
+        if (!(memory_limit_bytes > fixed + per_row)) return 0;
+        rows = std::min(rows, (memory_limit_bytes - fixed) / per_row);
     }
+    if (!std::isfinite(rows)) return 0;
     std::int64_t cap = std::max<std::int64_t>(1, static_cast<std::int64_t>(std::floor(rows)));
     // The planner rounds a chunk's cells up (`ceil(cells_per_row x rows)`), so
     // the cap is checked against that rounded count and lowered while a stage's
@@ -3199,10 +3217,10 @@ std::int64_t chunk_row_cap(double memory_limit_bytes, double cells_per_row, int 
         }
         return peak;
     };
-    for (int step = 0; step < 1024 && cap > 1 && peak_at(cap) > memory_limit_bytes; ++step) {
+    for (int step = 0; step < 1024 && cap >= 1 && peak_at(cap) > memory_limit_bytes; ++step) {
         --cap;
     }
-    return cap;
+    return cap >= 1 && peak_at(cap) <= memory_limit_bytes ? cap : 0;
 }
 
 std::int64_t chunk_core_cap(double memory_limit_bytes, double halo_reserve,
@@ -3217,7 +3235,7 @@ std::int64_t chunk_core_cap(double memory_limit_bytes, double halo_reserve,
 }
 
 ChunkMinMemoryLimit chunk_min_memory_limit(std::int64_t min_rows, double cells_per_row,
-                                           int dims) {
+                                           int dims, std::int64_t n_genes) {
     if (min_rows < 1) min_rows = 1;
     if (!(cells_per_row >= 0) || !std::isfinite(cells_per_row)) cells_per_row = 0.0;
     ChunkMinMemoryLimit out;
@@ -3227,13 +3245,13 @@ ChunkMinMemoryLimit chunk_min_memory_limit(std::int64_t min_rows, double cells_p
         std::ceil(cells_per_row * static_cast<double>(min_rows)));
     for (const auto& stage : kChunkStageModels) {
         if (stage.dims != 0 && dims != 0 && stage.dims != dims) continue;
-        // The linear part only: the floors are fixed blocks measured on a
-        // small piece and do not apply to the one-row chunk this asks about.
+        const double fixed = chunk_stage_fixed_bytes(stage, n_genes);
         const std::int64_t need = static_cast<std::int64_t>(std::ceil(
-            stage.base_bytes + stage.bytes_per_row * static_cast<double>(min_rows) +
+            fixed + stage.bytes_per_row * static_cast<double>(min_rows) +
             stage.bytes_per_cell * static_cast<double>(cells)));
         if (out.stage == nullptr || need > out.bytes) {
             out.bytes = need;
+            out.fixed_bytes = fixed;
             out.stage = &stage;
         }
     }
@@ -3299,8 +3317,8 @@ bool path_is_csv(const std::string& path) {
 }
 
 /// One prior label's accumulator during the table pass: the coordinate sums
-/// for the scale estimate and centroid, the bounding box, and the plan-grid
-/// bins its stored rows occupy (a compact inline list; the cells that matter
+/// of its stored rows (the scale estimate and the centroid), their bounding box,
+/// and the plan-grid bins they occupy (a compact inline list; the cells that matter
 /// span at most a few 16-unit bins).
 struct CellBinCount {
     std::int32_t bin = 0;
@@ -3308,14 +3326,8 @@ struct CellBinCount {
 };
 
 struct LabelSum {
-    double x = 0, y = 0, z = 0;
-    double x_min = std::numeric_limits<double>::infinity();
-    double x_max = -std::numeric_limits<double>::infinity();
-    double y_min = std::numeric_limits<double>::infinity();
-    double y_max = -std::numeric_limits<double>::infinity();
-    std::int64_t n = 0;  ///< labelled rows used for the box/centroid
-    std::int64_t geometry_molecules = 0;  ///< stored rows of the scanned gene table
-    double gx = 0, gy = 0;                ///< centroid of the stored rows
+    std::int64_t n = 0;      ///< stored rows of the label (kept genes)
+    double gx = 0, gy = 0, gz = 0;  ///< coordinate sums of those rows
     double geom_x_min = std::numeric_limits<double>::infinity();
     double geom_x_max = -std::numeric_limits<double>::infinity();
     double geom_y_min = std::numeric_limits<double>::infinity();
@@ -3324,17 +3336,13 @@ struct LabelSum {
     std::uint8_t n_bins = 0;
     bool bin_overflow = false;
 
-    void note_point(double px, double py, double pz) {
-        x += px; y += py; z += pz;
-        x_min = std::min(x_min, px); x_max = std::max(x_max, px);
-        y_min = std::min(y_min, py); y_max = std::max(y_max, py);
+    /// One stored row; `bin` < 0 keeps no bin list (the scale estimate alone).
+    void note(double px, double py, double pz, std::int32_t bin) {
         ++n;
-    }
-    void note_geometry(double px, double py, std::int32_t bin) {
-        ++geometry_molecules;
-        gx += px; gy += py;
+        gx += px; gy += py; gz += pz;
         geom_x_min = std::min(geom_x_min, px); geom_x_max = std::max(geom_x_max, px);
         geom_y_min = std::min(geom_y_min, py); geom_y_max = std::max(geom_y_max, py);
+        if (bin < 0) return;
         for (std::uint8_t i = 0; i < n_bins; ++i) {
             if (bins[i].bin == bin) { ++bins[i].count; return; }
         }
@@ -3500,19 +3508,20 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         if (by_id) ++a.prior_id_counts[key];
         else ++a.prior_counts[name];
     };
-    // The per-label sums of the first pass: the scale estimate's centroids and,
-    // with `need_prior_cells`, the geometry of the stored rows. Both are read
-    // from the same scan; a row whose gene --min-molecules-per-gene drops is
-    // part of the geometry only when nothing is dropped (see the rescan below).
+    // The per-label sums of the first pass over the stored rows: the scale
+    // estimate's centroids and, with `need_prior_cells`, the geometry. Rows of
+    // excluded genes are not stored and never counted; a row whose gene
+    // --min-molecules-per-gene drops is counted only until the rescan below.
     auto add_centroid = [&](ComponentAcc& a, const ScannedRow& row, const std::string& name,
                             std::uint64_t key, bool by_id) {
         if (!want_scale && !need_prior_cells) return;
         LabelSum& sum = by_id ? a.prior_id_sums[key] : a.prior_sums[name];
-        sum.note_point(row.x, row.y, row.z);
+        std::int64_t bin = -1;
         if (need_prior_cells) {
-            const std::int64_t bin = spec.plan_grid->index_of(row.x, row.y);
-            if (bin >= 0) sum.note_geometry(row.x, row.y, static_cast<std::int32_t>(bin));
+            bin = spec.plan_grid->index_of(row.x, row.y);
+            if (bin < 0) return;
         }
+        sum.note(row.x, row.y, row.z, static_cast<std::int32_t>(bin));
     };
 
     result.n_rows = 0;
@@ -3541,7 +3550,7 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         if (need_prior && (rule == ChunkPriorCount::AllStaticRows || keep_gene)) {
             add_prior(a, name, key, by_id);
         }
-        add_centroid(a, row, name, key, by_id);
+        if (keep_gene) add_centroid(a, row, name, key, by_id);
     }, &result.n_rows, scan_cols);
 
     // Gene tables of the chunked components: the monolith loader's gene list
@@ -3569,10 +3578,10 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     }
 
     // A second pass is needed only when --min-molecules-per-gene drops rows:
-    // the kept-gene prior rule then counts only the stored rows, and the
-    // prior-cell geometry is the geometry of those rows. Without a drop the
-    // first pass already saw exactly the stored rows, so the tables (and the
-    // twenty-minute input pass) are complete.
+    // the kept-gene prior rule then counts only the stored rows, and the scale
+    // estimate and the prior-cell geometry are those of the stored rows.
+    // Without a drop the first pass already saw exactly the stored rows, so the
+    // tables (and the twenty-minute input pass) are complete.
     bool genes_dropped = false;
     for (int c = 0; c <= max_component; ++c) {
         const ComponentAcc& a = acc[static_cast<std::size_t>(c)];
@@ -3585,7 +3594,7 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         }
         if (genes_dropped) break;
     }
-    if ((defer_prior || need_prior_cells) && genes_dropped) {
+    if ((defer_prior || need_prior_cells || want_scale) && genes_dropped) {
         result.passes = 2;
         // Discard what the first pass counted under the wider row set; the
         // scan below recomputes it in the same (input) order.
@@ -3595,20 +3604,9 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
                 a.prior_id_counts.clear();
             }
             a.unassigned_prior_rows = 0;
-            auto reset = [](LabelSum& s) {
-                s.geometry_molecules = 0;
-                s.gx = 0; s.gy = 0;
-                s.geom_x_min = std::numeric_limits<double>::infinity();
-                s.geom_x_max = -std::numeric_limits<double>::infinity();
-                s.geom_y_min = std::numeric_limits<double>::infinity();
-                s.geom_y_max = -std::numeric_limits<double>::infinity();
-                s.bins = {};
-                s.n_bins = 0;
-                s.bin_overflow = false;
-            };
-            if (need_prior_cells) {
-                for (auto& [name, sum] : a.prior_sums) reset(sum);
-                for (auto& [key, sum] : a.prior_id_sums) reset(sum);
+            if (need_prior_cells || want_scale) {
+                for (auto& [name, sum] : a.prior_sums) sum = LabelSum{};
+                for (auto& [key, sum] : a.prior_id_sums) sum = LabelSum{};
             }
         }
         std::vector<std::unordered_map<std::string, int>> gene_ids(
@@ -3635,11 +3633,7 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
                 return;
             }
             if (defer_prior) add_prior(a, name, key, by_id);
-            if (!need_prior_cells) return;
-            const std::int64_t bin = spec.plan_grid->index_of(row.x, row.y);
-            if (bin < 0) return;
-            LabelSum& cell = by_id ? a.prior_id_sums[key] : a.prior_sums[name];
-            cell.note_geometry(row.x, row.y, static_cast<std::int32_t>(bin));
+            add_centroid(a, row, name, key, by_id);
         }, nullptr, scan_cols);
     }
 
@@ -3705,8 +3699,8 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
                 }
                 g.bin_offsets[i] = static_cast<std::int64_t>(g.bins.size());
                 if (cell == nullptr) continue;
-                if (cell->geometry_molecules > 0) {
-                    const double inv = 1.0 / static_cast<double>(cell->geometry_molecules);
+                if (cell->n > 0) {
+                    const double inv = 1.0 / static_cast<double>(cell->n);
                     g.cx[i] = cell->gx * inv;
                     g.cy[i] = cell->gy * inv;
                     g.x_min[i] = cell->geom_x_min;
@@ -3714,7 +3708,7 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
                     g.y_min[i] = cell->geom_y_min;
                     g.y_max[i] = cell->geom_y_max;
                 }
-                g.molecules[i] = cell->geometry_molecules;
+                g.molecules[i] = cell->n;
                 g.bin_overflow[i] = cell->bin_overflow ? 1 : 0;
                 for (std::uint8_t k = 0; k < cell->n_bins; ++k) {
                     g.bins.push_back(cell->bins[k].bin);
@@ -3730,19 +3724,19 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
             std::vector<std::array<double, 3>> centres;
             for (std::size_t i = 0; i < table.prior_names.size(); ++i) {
                 if (table.prior_ids[i] <= 0) continue;
-                if (table.prior_counts[i] < spec.min_molecules_per_cell) continue;
-                LabelSum sum;
+                const LabelSum* sum = nullptr;
                 if (!table.prior_keys.empty()) {
                     const auto it = a.prior_id_sums.find(table.prior_keys[i]);
-                    if (it == a.prior_id_sums.end()) continue;
-                    sum = it->second;
+                    if (it != a.prior_id_sums.end()) sum = &it->second;
                 } else {
                     const auto it = a.prior_sums.find(table.prior_names[i]);
-                    if (it == a.prior_sums.end()) continue;
-                    sum = it->second;
+                    if (it != a.prior_sums.end()) sum = &it->second;
                 }
-                const double n = static_cast<double>(table.prior_counts[i]);
-                centres.push_back({sum.x / n, sum.y / n, sum.z / n});
+                // The monolith's estimate: the centroid of the label's stored
+                // rows, for the labels with enough of them.
+                if (sum == nullptr || sum->n < spec.min_molecules_per_cell) continue;
+                const double n = static_cast<double>(sum->n);
+                centres.push_back({sum->gx / n, sum->gy / n, sum->gz / n});
             }
             const auto [scale, scale_std] = scale_from_centres(centres, 3);
             table.scale = scale;
@@ -3952,8 +3946,29 @@ void remove_chunk_store(const std::string& dir) {
     }
 }
 
+namespace {
+
+/// The bytes of the regular files in a directory (not its subdirectories).
+std::int64_t regular_file_bytes(const std::string& dir) {
+    std::error_code ec;
+    std::int64_t total = 0;
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+        std::error_code entry_ec;
+        if (!entry.is_regular_file(entry_ec)) continue;
+        const std::uintmax_t size = entry.file_size(entry_ec);
+        if (!entry_ec) total += static_cast<std::int64_t>(size);
+    }
+    return total;
+}
+
+} // namespace
+
 void ensure_scratch_space(const std::string& dir, std::int64_t need_bytes,
                           std::int64_t available_override) {
+    // The estimate is the whole run's scratch. On a resume the fits' and the
+    // segmentation's files of the earlier attempt are still in the directory
+    // and already paid for: only what is missing has to fit.
+    need_bytes = std::max<std::int64_t>(0, need_bytes - regular_file_bytes(dir));
     std::int64_t available = available_override;
     if (available < 0) {
         std::error_code ec;
@@ -3964,10 +3979,39 @@ void ensure_scratch_space(const std::string& dir, std::int64_t need_bytes,
     if (available < need_bytes) {
         throw std::runtime_error(
             "chunk store: the scratch directory '" + dir + "' has " +
-            format_bytes(static_cast<double>(available)) + " free, the store needs about " +
+            format_bytes(static_cast<double>(available)) + " free, the run's scratch needs about " +
             format_bytes(static_cast<double>(need_bytes)) + " (--chunk-scratch, --keep-scratch)");
     }
 }
+
+namespace {
+
+/// The store pass keeps two files open per chunk (`.mol` and `.gene`). The usual
+/// soft limit of open files is 1,024, which a plan above about 500 chunks passes:
+/// raise the soft limit to what the pass needs when the hard limit allows it, and
+/// stop with the number to set otherwise (instead of "cannot write 'chunk-31.mol'").
+void ensure_open_file_capacity(int n_chunks) {
+#if defined(__unix__) || defined(__APPLE__)
+    const rlim_t need = static_cast<rlim_t>(2 * static_cast<std::int64_t>(n_chunks) + 64);
+    struct rlimit limit {};
+    if (::getrlimit(RLIMIT_NOFILE, &limit) != 0 || limit.rlim_cur >= need) return;
+    const bool hard_ok = limit.rlim_max == RLIM_INFINITY || limit.rlim_max >= need;
+    if (hard_ok) {
+        limit.rlim_cur = need;
+        if (::setrlimit(RLIMIT_NOFILE, &limit) == 0) return;
+    }
+    throw std::runtime_error(
+        "chunk store: the plan has " + std::to_string(n_chunks) + " chunks and the store pass "
+        "needs about " + std::to_string(static_cast<std::int64_t>(need)) + " open files, above "
+        "the limit of this process; raise it with `ulimit -n " +
+        std::to_string(static_cast<std::int64_t>(need)) + "` or plan fewer chunks (a larger "
+        "--memory-limit or --chunk-size)");
+#else
+    (void)n_chunks;
+#endif
+}
+
+} // namespace
 
 ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spec,
                                  const std::vector<ChunkComponentTable>& tables,
@@ -4059,6 +4103,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         if (c > 0) component_mass[static_cast<std::size_t>(c)] += plan.grid.mass[b];
     }
     const int n_chunks = static_cast<int>(plan.chunks.size());
+    ensure_open_file_capacity(n_chunks);
     std::vector<OutChunk> out(static_cast<std::size_t>(n_chunks) + 1);
     meta.components.reserve(tables.size());
     for (const auto& t : tables) {
@@ -4377,6 +4422,7 @@ nlohmann::ordered_json store_json(const ChunkStoreMeta& m) {
             {"id", c.id}, {"component", c.component}, {"local_id", c.local_id},
             {"core_rows", c.core_rows}, {"halo_rows", c.halo_rows},
             {"scratch_bytes", c.scratch_bytes},
+            {"box", {c.x_min, c.y_min, c.x_max, c.y_max}},
         });
     }
     nlohmann::ordered_json grid = {
@@ -4475,6 +4521,13 @@ ChunkStoreMeta read_store_json(const nlohmann::json& j) {
         chunk.core_rows = c.value("core_rows", std::int64_t{0});
         chunk.halo_rows = c.value("halo_rows", std::int64_t{0});
         chunk.scratch_bytes = c.value("scratch_bytes", std::int64_t{0});
+        if (c.contains("box") && c.at("box").size() == 4) {
+            const auto& box = c.at("box");
+            chunk.x_min = box.at(0).get<double>();
+            chunk.y_min = box.at(1).get<double>();
+            chunk.x_max = box.at(2).get<double>();
+            chunk.y_max = box.at(3).get<double>();
+        }
         m.chunks.push_back(chunk);
     }
     return m;

@@ -641,6 +641,41 @@ TEST(ChunkFits, SingleChunkReproducesTheMonolithParamsAndConfidences) {
     }
 }
 
+// XCUT-1: coordinates on a grid make duplicate points, so the monolith records
+// its graph thresholds on the second adjacency (the one it segments on). The
+// piece's `GraphParams` must be those, not the confidence graph's.
+TEST(ChunkFits, SingleChunkWithDuplicatePointsRecordsTheSecondAdjacencysThresholds) {
+    TempDir dir("chunk_single_dup");
+    const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
+                                             /*halo_um=*/100.0, /*budget=*/1,
+                                             /*min_molecules_per_gene=*/1, /*n_gene_names=*/7,
+                                             /*quantum=*/2.0);
+    MoleculeInputOptions mol;
+    mol.record_input_rows = true;
+    PriorInputOptions prior;
+    prior.type = PriorInputType::Column;
+    prior.column_name = "prior";
+    prior.min_molecules_per_segment = 3;
+    MoleculeData all = load_molecules(fixture.csv, mol, prior);
+    const MonolithRun mono = run_monolith(std::move(all), /*nn_id=*/10, 0.2);
+
+    const ChunkFitOptions opts = fit_options(10, /*shared=*/true);
+    const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
+    ASSERT_EQ(fit.chunks.size(), 1u);
+    EXPECT_TRUE(std::filesystem::exists(chunk_mrf_graph_path(fixture.store, 1)))
+        << "the fixture has no duplicate point";
+    const GlobalParams params = read_global_params(chunk_component_params_path(fixture.store, 1));
+    ASSERT_TRUE(params.graph.has_value());
+    EXPECT_EQ(std::memcmp(&params.graph->long_edge_threshold_log,
+                          &mono.graph.long_edge_threshold_log, sizeof(double)), 0);
+    EXPECT_EQ(std::memcmp(&params.graph->min_edge_length, &mono.graph.min_edge_length,
+                          sizeof(double)), 0);
+    // The fit graph of a piece that is not read from `.mgraph` keeps the first
+    // adjacency's thresholds: the two sets differ here.
+    EXPECT_NE(std::memcmp(&fit.quantiles.long_edge_threshold_log,
+                          &fit.quantiles.clustering_long_edge_threshold_log, sizeof(double)), 0);
+}
+
 TEST(ChunkFits, NoiseCacheStorageModesAgreeAndReportTheirIo) {
     TempDir dir("noise_cache_modes");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
@@ -1587,15 +1622,17 @@ TEST(ChunkIo, PrefetchWarmsThePageCache) {
     EXPECT_LT(prefetcher.wait(), 1.0) << "issuing the read requests must not block";
     // WILLNEED starts the reads and returns; the kernel fills the cache in the
     // background, so poll for the pages the helper asked for.
+    // Every page of the file, not half of them: one request is clamped to the
+    // device's read-ahead size (128 KiB on the Projects disk), and the helper
+    // issues requests of that size.
+    const std::int64_t all_pages = static_cast<std::int64_t>(bytes / page);
     std::int64_t warm = 0;
-    for (int attempt = 0; attempt < 100 && warm < static_cast<std::int64_t>(bytes / page) / 2;
-         ++attempt) {
+    for (int attempt = 0; attempt < 250 && warm < all_pages; ++attempt) {
         warm = resident_pages();
-        if (warm < static_cast<std::int64_t>(bytes / page) / 2)
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        if (warm < all_pages) std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     ::close(fd);
-    EXPECT_GE(warm, static_cast<std::int64_t>(bytes / page) / 2)
+    EXPECT_GE(warm, all_pages)
         << "prefetch warmed " << warm << " of " << (bytes / page) << " pages (cold " << cold
         << ")";
 }
@@ -2286,6 +2323,46 @@ TEST(ChunkFits, FastQuantilesAgreeOnADegenerateStream) {
     expect_quantiles_equal(fast, reference, "degenerate");
     expect_quantiles_equal(refined, reference, "degenerate");
     EXPECT_LE(fast.passes, 3);
+}
+
+// FITSA-1: a value repeated more often than the collect cap at a wanted rank. The
+// refinement of a bin ends at cells that agree to ~15 digits, so the repeats of one
+// value stay in one cell above the cap; the fast path failed there and the
+// narrowing path, which cannot separate identical values, ran 128 passes over
+// all phase-1 files and threw "a quantile refinement did not converge". A cell
+// above the cap is now collected as distinct values with counts.
+void expect_ties_above_the_cap(std::int64_t copies, int distinct, bool tie_lengths,
+                               const char* what) {
+    TempDir dir("chunk_quant_ties");
+    std::mt19937 rng(static_cast<unsigned>(copies));
+    std::uniform_real_distribution<double> magnitude(-8.0, 4.0);
+    std::vector<double> distances, lengths;
+    for (int i = 0; i < distinct; ++i) {
+        distances.push_back(std::pow(10.0, magnitude(rng)));
+        lengths.push_back(std::pow(10.0, magnitude(rng)));
+    }
+    distances.insert(distances.end(), static_cast<std::size_t>(copies), 0.5);
+    if (tie_lengths) lengths.insert(lengths.end(), static_cast<std::size_t>(copies), 0.25);
+    const ChunkQuantiles q = quantiles_of_values(dir.path.string(), distances, lengths);
+    ChunkQuantiles ref;
+    reference_quantiles(distances, lengths, &ref);
+    expect_quantiles_equal(q, ref, what);
+    // The narrowing path would have needed 128 passes over all phase-1 files.
+    EXPECT_LE(q.passes, 8) << what << ": " << q.passes << " passes";
+}
+
+TEST(ChunkFits, FastQuantilesCollectRepeatedValuesAboveTheCollectCap) {
+    const CollectCapGuard cap(16);
+    expect_ties_above_the_cap(2000, 300, /*tie_lengths=*/true, "ties above a cap of 16");
+    expect_ties_above_the_cap(40, 300, /*tie_lengths=*/true, "ties just above a cap of 16");
+}
+
+TEST(ChunkFits, MoreThanFourMillionIdenticalValuesAtAWantedRank) {
+    // The rank of q10 and q90 sits in 4,000,001 copies of one distance (500 k
+    // distinct values around them), the median and the 30 % length in as many
+    // copies of one length.
+    expect_ties_above_the_cap(4'000'001, 499'000, /*tie_lengths=*/true,
+                              "4,000,001 identical values");
 }
 
 // ===========================================================================

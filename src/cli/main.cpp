@@ -571,6 +571,22 @@ static ChunkPreparation prepare_chunks(
     std::int64_t core_cap = option_core_cap;
     std::int64_t row_cap = chunk_row_cap(static_cast<double>(opts.chunks.memory_limit),
                                          cells_per_row, tissue.n_dims, tissue.n_genes);
+    if (!opts.chunks.force_single && row_cap < 1) {
+        // The limit does not cover a stage's fixed part and one row: every
+        // chunk would be one molecule and the run would exceed the limit.
+        const ChunkMinMemoryLimit need = chunk_min_memory_limit(
+            1, cells_per_row, tissue.n_dims, tissue.n_genes);
+        const std::int64_t mib = 1LL << 20;
+        throw std::runtime_error(
+            "--memory-limit " + format_bytes(static_cast<double>(opts.chunks.memory_limit)) +
+            " is below the smallest workable limit " + format_count(need.bytes) +
+            " B for this dataset (" + format_count(tissue.n_genes) + " genes, " +
+            std::to_string(tissue.n_dims) + "D): the " + need.stage->stage + " stage needs " +
+            format_bytes(need.fixed_bytes) + " before the first row, then " +
+            format_count(static_cast<std::int64_t>(need.stage->bytes_per_row)) +
+            " B per row. Use --memory-limit " + std::to_string((need.bytes + mib - 1) / mib) +
+            "M or more, or --no-chunks.");
+    }
     if (!opts.chunks.force_single) {
         // An explicit --chunk-size is the user's core budget; otherwise the
         // limit's cap, with the per-cell term, is.
@@ -641,6 +657,26 @@ static ChunkPreparation prepare_chunks(
     }
     out.plan = plan_chunks(tissue.plan_grid, params, scale, planner,
                            prior_input.cells.empty() ? nullptr : &prior_input);
+    if (!opts.chunks.force_single && plan_row_cap > 0 &&
+        out.plan.largest_chunk_molecules() > plan_row_cap) {
+        // The core cap is not above the halo scale: after the post-halo splits a
+        // chunk still holds more rows than the limit allows, and every further
+        // split only adds halo.
+        const std::int64_t largest = out.plan.largest_chunk_molecules();
+        const ChunkMinMemoryLimit need = chunk_min_memory_limit(
+            largest, cells_per_row, tissue.n_dims, tissue.n_genes);
+        const std::int64_t mib = 1LL << 20;
+        throw std::runtime_error(
+            "--memory-limit " + format_bytes(static_cast<double>(opts.chunks.memory_limit)) +
+            " is too small for this dataset: its row cap is " + format_count(plan_row_cap) +
+            " molecules per chunk, but with a halo of " + format_count(
+                static_cast<std::int64_t>(std::llround(out.plan.halo_um))) +
+            " um the largest chunk of the plan (core + halo) holds " + format_count(largest) +
+            " (" + format_count(static_cast<std::int64_t>(out.plan.chunks.size())) +
+            " chunks). A limit of " + std::to_string((need.bytes + mib - 1) / mib) +
+            "M holds it; use that or more (a larger limit gives larger and fewer chunks), "
+            "or --no-chunks.");
+    }
     if (opts.chunks.force_single) {
         out.plan.notes.push_back(
             "forced single chunk per piece (--chunks-force): the budget is not applied");
@@ -2573,7 +2609,11 @@ static int run_chunked_run(
     }
 
     // The shared (or per chunk) parameters of every piece: phase 1, the exact
-    // graph thresholds, the noise model and the MRF profile trajectory.
+    // graph thresholds, the noise model and the MRF profile trajectory. The
+    // fits are recomputed on every run, resumed or not, so the fit files an
+    // earlier run left in the scratch are removed first: a fit that does not
+    // write a `.labels` or a centres file would leave the old one to the runner.
+    remove_chunk_fit_files(scratch_dir);
     set_stage("fitting the chunk parameters");
     // The NCV colours of a chunked piece: one model per piece. With
     // --ncv-method full every chunk projects its core rows with it; with fast
@@ -4185,12 +4225,13 @@ int main(int argc, char* argv[]) {
                     const std::int64_t suggest_mib = (minimum.bytes + mib - 1) / mib;
                     spdlog::error(
                         "--memory-limit {} is below the smallest workable limit {} B: the {} "
-                        "stage needs {} base plus {} B per row, so even a {}-row chunk does not "
-                        "fit. Use --memory-limit {}M or more (a larger limit gives larger and "
-                        "fewer chunks), or --no-chunks.",
+                        "stage needs {} before the first row plus {} B per row, so even a {}-row "
+                        "chunk does not fit (a dataset with many genes needs more). Use "
+                        "--memory-limit {}M or more (a larger limit gives larger and fewer "
+                        "chunks), or --no-chunks.",
                         format_bytes(static_cast<double>(opts.chunks.memory_limit)),
                         format_count(minimum.bytes), minimum.stage->stage,
-                        format_bytes(minimum.stage->base_bytes),
+                        format_bytes(minimum.fixed_bytes),
                         static_cast<std::int64_t>(minimum.stage->bytes_per_row), minimum.rows,
                         suggest_mib);
                     return 1;

@@ -67,6 +67,9 @@ struct ChunkPhase1Info {
     double confidence_adjacency_seconds = 0;
     double graph_adjacency_seconds = 0;
     int jittered_points = 0;
+    /// Set on a copy by `compute_chunk_quantiles`: measure this chunk's edge
+    /// lengths on its second adjacency (`.mgraph`) instead of `.nbr`.
+    bool clustering_graph = false;
 };
 
 /// Paths of the files a chunked run leaves in the store.
@@ -147,6 +150,13 @@ struct ChunkQuantiles {
     /// 30 % quantile of the kept edges (piece-normalised), the segmentation
     /// graph's min_edge_length.
     double min_edge_length = 0.0;
+    /// The same two thresholds measured on the graph the segmentation uses
+    /// (the second adjacency of a chunk with duplicate points, which is the
+    /// graph the monolith records them on); equal to the two above when no
+    /// chunk of the piece has one. The fit graphs that read `.mgraph` and the
+    /// piece's `GraphParams` use these.
+    double clustering_long_edge_threshold_log = 0.0;
+    double clustering_min_edge_length = 0.0;
     /// 30 % quantile of the unfiltered edges (piece-normalised), the noise
     /// model's graph weight scale.
     double noise_min_edge_length = 0.0;

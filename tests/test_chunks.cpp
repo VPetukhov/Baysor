@@ -27,6 +27,7 @@
 #include <algorithm>
 #include "baysor/data_loading/components.h"
 #include "baysor/data_loading/data.h"
+#include "baysor/data_loading/prior_segmentation.h"
 #include "baysor/utils/options.h"
 #include "baysor/utils/resource_estimate.h"
 #include <arrow/api.h>
@@ -347,7 +348,9 @@ TEST(ChunksPlanner, ExactHaloCoversWithinHOnly) {
     for (std::int64_t j = 0; j < ny; ++j) {
         for (std::int64_t i = 0; i < nx; ++i) {
             const int id = plan.map.labels[static_cast<std::size_t>(j * nx + i)];
-            if (id <= 0) continue;
+            // Only occupied bins are halo sources (PLAN-1): an empty bin that
+            // got the label of its nearest occupied bin holds no molecule.
+            if (id <= 0 || g.mass[static_cast<std::size_t>(j * nx + i)] <= 0) continue;
             const double x0 = static_cast<double>(g.origin_x + i) * g.bin_um;
             const double y0 = static_cast<double>(g.origin_y + j) * g.bin_um;
             boxes[static_cast<std::size_t>(id)].push_back({x0, y0});
@@ -402,6 +405,98 @@ TEST(ChunksPlanner, ExactHaloCoversWithinHOnly) {
     EXPECT_GT(within, 0);
     EXPECT_EQ(missed, 0);
     EXPECT_EQ(beyond, 0);
+}
+
+// PLAN-1: the empty bins of a piece (a hole inside the tissue, a corner outside
+// it) carry the label of their nearest occupied bin. `nearest_source_bins` kept
+// only the nearest source's column, so the label was that of row 0 of the box at
+// the same column (0 or a far chunk): `ChunkMap::chunk_of` of a point in the hole
+// gave the wrong chunk and the stitch aborted on a cell centroid in an unlabelled
+// bin.
+TEST(ChunksPlanner, EmptyBinsCarryTheLabelOfTheirNearestOccupiedBin) {
+    constexpr std::int64_t nx = 60, ny = 44;
+    ChunkGrid g;
+    g.bin_um = 16;
+    g.origin_x = 5;
+    g.origin_y = -3;
+    g.nx = nx;
+    g.ny = ny;
+    g.mass.assign(static_cast<std::size_t>(nx * ny), 0);
+    g.signal.assign(static_cast<std::size_t>(nx * ny), 1);
+    g.component.assign(static_cast<std::size_t>(nx * ny), 1);
+    std::mt19937 rng(41);
+    for (std::int64_t j = 0; j < ny; ++j) {
+        for (std::int64_t i = 0; i < nx; ++i) {
+            const bool hole = i >= 20 && i < 32 && j >= 14 && j < 30;
+            const bool corner = i < 14 && j < 12;  // row 0 is empty up to column 14
+            if (hole || corner) continue;
+            g.mass[static_cast<std::size_t>(j * nx + i)] = 80 + static_cast<std::int64_t>(rng() % 120);
+        }
+    }
+    ChunkParams params;
+    params.molecule_budget = 30000;
+    params.halo_um = 21.0;
+    const ChunkPlan plan = plan_chunks(g, params, -1.0);
+    ASSERT_GE(plan.chunks.size(), 3u);
+    std::int64_t empty = 0, checked = 0;
+    for (std::int64_t j = 0; j < ny; ++j) {
+        for (std::int64_t i = 0; i < nx; ++i) {
+            const std::size_t b = static_cast<std::size_t>(j * nx + i);
+            if (g.mass[b] > 0) continue;
+            ++empty;
+            std::int64_t best = std::numeric_limits<std::int64_t>::max();
+            for (std::int64_t jj = 0; jj < ny; ++jj) {
+                for (std::int64_t ii = 0; ii < nx; ++ii) {
+                    if (g.mass[static_cast<std::size_t>(jj * nx + ii)] <= 0) continue;
+                    best = std::min(best, (ii - i) * (ii - i) + (jj - j) * (jj - j));
+                }
+            }
+            bool nearest_has_label = false;
+            for (std::int64_t jj = 0; jj < ny; ++jj) {
+                for (std::int64_t ii = 0; ii < nx; ++ii) {
+                    const std::size_t o = static_cast<std::size_t>(jj * nx + ii);
+                    if (g.mass[o] <= 0) continue;
+                    if ((ii - i) * (ii - i) + (jj - j) * (jj - j) != best) continue;
+                    nearest_has_label = nearest_has_label || plan.map.labels[o] == plan.map.labels[b];
+                }
+            }
+            EXPECT_GT(plan.map.labels[b], 0) << "empty bin " << i << ", " << j;
+            EXPECT_TRUE(nearest_has_label) << "empty bin " << i << ", " << j << " has label "
+                                           << plan.map.labels[b] << ", not that of a nearest occupied bin";
+            ++checked;
+        }
+    }
+    EXPECT_GT(empty, 300);
+    EXPECT_EQ(checked, empty);
+    // The halo of a chunk is measured from its occupied bins only: every molecule
+    // within h of an occupied bin of chunk k is in k's halo, and a chunk whose
+    // territory is only filled-in empty bins near the point is not.
+    const ChunkHaloProbe probe(plan);
+    std::vector<int> near;
+    for (std::int64_t j = 0; j < ny; ++j) {
+        for (std::int64_t i = 0; i < nx; ++i) {
+            if (g.mass[static_cast<std::size_t>(j * nx + i)] <= 0) continue;
+            const double x = (static_cast<double>(g.origin_x + i) + 0.5) * g.bin_um;
+            const double y = (static_cast<double>(g.origin_y + j) + 0.5) * g.bin_um;
+            probe.chunks_near(x, y, near);
+            for (int k : near) {
+                bool reached = false;
+                for (std::int64_t jj = 0; jj < ny && !reached; ++jj) {
+                    for (std::int64_t ii = 0; ii < nx && !reached; ++ii) {
+                        const std::size_t o = static_cast<std::size_t>(jj * nx + ii);
+                        if (g.mass[o] <= 0 || plan.map.labels[o] != k) continue;
+                        const double x0 = static_cast<double>(g.origin_x + ii) * g.bin_um;
+                        const double y0 = static_cast<double>(g.origin_y + jj) * g.bin_um;
+                        const double dx = x < x0 ? x0 - x : (x > x0 + g.bin_um ? x - x0 - g.bin_um : 0.0);
+                        const double dy = y < y0 ? y0 - y : (y > y0 + g.bin_um ? y - y0 - g.bin_um : 0.0);
+                        reached = dx * dx + dy * dy <= params.halo_um * params.halo_um + 1e-9;
+                    }
+                }
+                EXPECT_TRUE(reached) << "chunk " << k << " is near bin " << i << ", " << j
+                                     << " only through empty bins";
+            }
+        }
+    }
 }
 
 // The acceptance cells of the chunk task: the seam planner with exact balance
@@ -775,6 +870,18 @@ void store_case(const TempDir& dir, const Table& t, bool parquet,
     write_chunk_store(plan, spec, info.components, info, store_dir, 257, 2000);
 
     ChunkStore store(store_dir);
+    // STORE-5: the territory boxes of the plan survive a reopen of the store (a
+    // store read from disk had all zeros, so the report's inset reader skipped
+    // every chunk).
+    ASSERT_EQ(store.meta().chunks.size(), plan.chunks.size());
+    for (const auto& c : store.meta().chunks) {
+        const ChunkInfo& info = plan.chunks[static_cast<std::size_t>(c.id - 1)];
+        EXPECT_EQ(c.x_min, info.x_min) << c.id;
+        EXPECT_EQ(c.x_max, info.x_max) << c.id;
+        EXPECT_EQ(c.y_min, info.y_min) << c.id;
+        EXPECT_EQ(c.y_max, info.y_max) << c.id;
+        EXPECT_GT(c.x_max, c.x_min) << c.id;
+    }
     const MoleculeData all = load_molecules(path, mol, prior);
     std::vector<std::uint8_t> core;
     std::vector<std::int64_t> core_rows;
@@ -1022,18 +1129,100 @@ TEST(ChunksStore, ScratchEstimateCoversTheWholeRun) {
     EXPECT_GT(full, rows * (record + 100));
     // A directory with less free space than the estimate stops the store with
     // the estimate and the free space in the message.
+    TempDir scratch;  // empty: files already in the directory count as paid (STORE-6)
     bool threw = false;
     try {
-        ensure_scratch_space(dir.path.string(), full * 2, full * 2 - 1);
+        ensure_scratch_space(scratch.path.string(), full * 2, full * 2 - 1);
     } catch (const std::runtime_error& e) {
         threw = true;
         const std::string text = e.what();
-        EXPECT_NE(text.find("the store needs about"), std::string::npos) << text;
+        EXPECT_NE(text.find("the run's scratch needs about"), std::string::npos) << text;
         EXPECT_NE(text.find("--chunk-scratch"), std::string::npos) << text;
     }
     EXPECT_TRUE(threw);
     // Enough space passes.
-    EXPECT_NO_THROW(ensure_scratch_space(dir.path.string(), 1024, 4096));
+    EXPECT_NO_THROW(ensure_scratch_space(scratch.path.string(), 1024, 4096));
+}
+
+// STORE-6: on a resume the files of the earlier attempt are still in the scratch
+// directory and already paid for; the check asked for the whole estimate again.
+TEST(ChunksStore, ScratchCheckCountsTheFilesAlreadyInTheDirectory) {
+    TempDir dir;
+    const std::int64_t existing = 3000;
+    {
+        std::ofstream f(dir.path / "chunk-1.nbr", std::ios::binary);
+        f << std::string(static_cast<std::size_t>(existing), 'x');
+    }
+    const std::int64_t need = 10000;
+    EXPECT_NO_THROW(ensure_scratch_space(dir.path.string(), need, need - existing));
+    EXPECT_THROW(ensure_scratch_space(dir.path.string(), need, need - existing - 1),
+                 std::runtime_error);
+    // An empty directory still needs it all.
+    TempDir empty;
+    EXPECT_NO_THROW(ensure_scratch_space(empty.path.string(), need, need));
+    EXPECT_THROW(ensure_scratch_space(empty.path.string(), need, need - 1), std::runtime_error);
+}
+
+// STORE-1 / STORE-30: the scale the chunk tables estimate from a prior column is
+// the monolith's `estimate_scale_from_assignment` on the loaded molecules, also
+// when --exclude-genes removes rows of labelled cells and when
+// --min-molecules-per-gene drops a gene (the centroid sums and the divisor
+// used to cover different rows; 5.40 instead of 4.45 on the Xenium sample).
+void expect_prior_scale_equals_the_monoliths(bool parquet, int min_molecules_per_gene) {
+    TempDir dir;
+    Table t = synthetic_table(false, false);
+    t.gene[1] = "RARE";  // two rows of a gene that min_molecules_per_gene = 3 drops
+    t.gene[2] = "RARE";
+    const std::string path = write_table(dir, parquet ? "m.parquet" : "m.csv", t, parquet);
+    MoleculeInputOptions mol;
+    mol.record_input_rows = true;
+    mol.force_2d = true;
+    mol.exclude_genes = "MALAT1,CD3E";
+    mol.min_molecules_per_gene = min_molecules_per_gene;
+    PriorInputOptions prior;
+    prior.type = PriorInputType::Column;
+    prior.column_name = "prior";
+    prior.min_molecules_per_segment = 3;
+    prior.estimate_scale_from_prior = true;
+    DatasetSummary summary;
+    FineGrid fine;
+    DensityGrid g16;
+    const ComponentParams cparams;
+    scan_density_grid(path, mol, cparams, &summary, &fine, &g16);
+    const ComponentDetection det = detect_components(g16, &fine, cparams);
+    ASSERT_EQ(det.map.n_components, 1);
+    ChunkScanSpec spec;
+    spec.input = path;
+    spec.molecules = mol;
+    spec.prior = prior;
+    spec.components = det.map;
+    spec.min_molecules_per_segment = prior.min_molecules_per_segment;
+    spec.min_molecules_per_cell = 20;
+    spec.estimate_scale_from_prior = true;
+    spec.need_prior_counts = true;
+    spec.chunked_components = {1};
+    const ChunkTableResult info = scan_chunk_tables(spec);
+    ASSERT_EQ(info.components.size(), 1u);
+    const MoleculeData all = load_molecules(path, mol, prior);
+    const auto [scale, scale_std] = estimate_scale_from_assignment(all, all.prior_segmentation, 20);
+    EXPECT_NEAR(info.components[0].scale, scale, 1e-9)
+        << (parquet ? "parquet" : "csv") << ", min_molecules_per_gene " << min_molecules_per_gene;
+    EXPECT_NEAR(info.components[0].scale_std, scale_std, 1e-9);
+    // The excluded genes (a third of the rows) are what moved the estimate.
+    EXPECT_LT(all.n_molecules(), static_cast<std::int64_t>(t.x.size()) * 3 / 4);
+}
+
+TEST(ChunksStore, PriorScaleEqualsTheMonolithsWithExcludedGenesInCsv) {
+    expect_prior_scale_equals_the_monoliths(false, 1);
+}
+TEST(ChunksStore, PriorScaleEqualsTheMonolithsWithExcludedGenesInParquet) {
+    expect_prior_scale_equals_the_monoliths(true, 1);
+}
+TEST(ChunksStore, PriorScaleEqualsTheMonolithsWithExcludedAndDroppedGenesInCsv) {
+    expect_prior_scale_equals_the_monoliths(false, 3);
+}
+TEST(ChunksStore, PriorScaleEqualsTheMonolithsWithExcludedAndDroppedGenesInParquet) {
+    expect_prior_scale_equals_the_monoliths(true, 3);
 }
 
 TEST(ChunksPlanner, SlackTargetsOnTheStudySlides) {
@@ -1239,25 +1428,72 @@ TEST(ChunksPlanner, MemoryLimitDerivesTheRowAndCoreCaps) {
     }
 }
 
-// A limit below every stage's base cannot hold a chunk. The smallest workable
-// limit is the binding stage's base plus one row, and the error names that
-// stage (the NCV fit's 0.50 GiB anchor-block base at the default model; the
-// fast colours' three NCV stages have smaller bases).
-TEST(ChunksPlanner, MinimumMemoryLimitIsTheBindingStagePlusOneRow) {
+// A limit below a stage's fixed part (floor, gene block and base) plus one row
+// cannot hold a chunk. The smallest workable limit is the binding stage's fixed
+// part plus its rows, for the dataset's gene count, and the row cap agrees: it
+// is 0 below that limit and at least `rows` at it (PLAN-2 = STORE-4: the cap
+// used to return 1 in the gap and the plan cut every molecule into a chunk).
+TEST(ChunksPlanner, MinimumMemoryLimitIsTheBindingStagesFixedPartPlusItsRows) {
     const ChunkMinMemoryLimit minimum = chunk_min_memory_limit();
     ASSERT_NE(minimum.stage, nullptr);
     EXPECT_EQ(minimum.rows, 1);
-    EXPECT_STREQ(minimum.stage->stage, "NCV fit");
-    // The floors of the model are fixed blocks measured on a small piece and do
-    // not apply to the one-row chunk this asks about: the linear part decides.
-    EXPECT_LE(static_cast<double>(minimum.bytes),
-              static_cast<double>(chunk_stage_peak_bytes(*minimum.stage, 1)) + 1.0);
     for (const auto& stage : kChunkStageModels) {
-        const double linear = stage.base_bytes + stage.bytes_per_row;
-        EXPECT_LE(linear, static_cast<double>(minimum.bytes) + 1.0) << stage.stage;
+        const double need = chunk_stage_fixed_bytes(stage) + stage.bytes_per_row;
+        EXPECT_LE(need, static_cast<double>(minimum.bytes) + 1.0) << stage.stage;
     }
-    EXPECT_LE(minimum.bytes, chunk_peak_bytes(1));
     EXPECT_GT(chunk_min_memory_limit(2).bytes, minimum.bytes);
+    EXPECT_GT(chunk_min_memory_limit(1, 0.0, 0, 18'000).bytes, minimum.bytes);
+    for (const std::int64_t genes : {0, 315, 5'000, 18'000}) {
+        for (const double cells_per_row : {0.0, 0.0288}) {
+            for (const int dims : {0, 2, 3}) {
+                for (const std::int64_t rows : {1, 1'000, 250'000}) {
+                    const ChunkMinMemoryLimit m =
+                        chunk_min_memory_limit(rows, cells_per_row, dims, genes);
+                    const std::string what = "genes " + std::to_string(genes) + ", cells " +
+                        std::to_string(cells_per_row) + ", dims " + std::to_string(dims) +
+                        ", rows " + std::to_string(rows);
+                    EXPECT_GE(chunk_row_cap(static_cast<double>(m.bytes), cells_per_row, dims,
+                                            genes), rows) << what;
+                    EXPECT_LT(chunk_row_cap(static_cast<double>(m.bytes - 4096), cells_per_row,
+                                            dims, genes), rows) << what;
+                }
+            }
+        }
+    }
+}
+
+// A limit that does not cover the segmentation stage's fixed part has no row cap
+// (700 MiB on 315 genes; 2 GiB on an 18 k-gene panel, where the gene block alone
+// is 1.45 GiB), and a limit that has one holds its chunks: the stage peak at the
+// cap is within the limit, for every dimension, gene count and cell density.
+TEST(ChunksPlanner, ARowCapImpliesThePeakWithinTheLimit) {
+    constexpr double kMiB = 1024.0 * 1024.0;
+    EXPECT_EQ(chunk_row_cap(700 * kMiB, 0.0288, 2, 315), 0);
+    EXPECT_EQ(chunk_row_cap(2048 * kMiB, 0.0288, 2, 18'000), 0);
+    EXPECT_GT(chunk_row_cap(6144 * kMiB, 0.0288, 2, 18'000), 1000);
+    std::int64_t refused = 0, accepted = 0;
+    for (const std::int64_t genes : {0, 315, 5'000, 18'000}) {
+        for (const double cells_per_row : {0.0, 0.0288, 0.2}) {
+            for (const int dims : {0, 2, 3}) {
+                for (double limit = 64 * kMiB; limit < 40000 * kMiB; limit *= 1.07) {
+                    const std::int64_t cap = chunk_row_cap(limit, cells_per_row, dims, genes);
+                    if (cap < 1) {
+                        ++refused;
+                        EXPECT_EQ(cap, 0);
+                        continue;
+                    }
+                    ++accepted;
+                    const std::int64_t cells = static_cast<std::int64_t>(
+                        std::ceil(cells_per_row * static_cast<double>(cap)));
+                    EXPECT_LE(static_cast<double>(chunk_peak_bytes(cap, cells, dims, genes)),
+                              limit)
+                        << "limit " << limit << ", genes " << genes << ", dims " << dims;
+                }
+            }
+        }
+    }
+    EXPECT_GT(refused, 0);
+    EXPECT_GT(accepted, 0);
 }
 
 // The model is the largest of the per-chunk stages: a chunk of the row cap

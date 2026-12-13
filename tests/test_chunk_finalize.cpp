@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <numeric>
 #include <filesystem>
 #include <fstream>
@@ -24,6 +25,7 @@
 #include <string>
 #include <vector>
 
+#include "baysor/data_loading/chunks.h"
 #include "baysor/data_loading/data.h"
 #include "test_cov_helpers.h"
 
@@ -44,8 +46,11 @@ std::vector<std::string> lines_of(const std::string& text) {
 }
 
 /// A 400 x 300 µm field of cells on a 20 µm lattice, two genes per cell type
-/// plus a little ambient RNA.
-std::string write_field(const TempDir& tmp, const std::string& name, unsigned seed) {
+/// plus a little ambient RNA. `coincident_pairs` pairs of molecules share their
+/// coordinates exactly (the graph stage jitters them, so the monolith builds
+/// its graph twice).
+std::string write_field(const TempDir& tmp, const std::string& name, unsigned seed,
+                        int coincident_pairs = 0) {
     std::mt19937 rng(seed);
     std::normal_distribution<double> jitter(0.0, 3.0);
     std::uniform_real_distribution<double> u(0.0, 1.0);
@@ -63,6 +68,11 @@ std::string write_field(const TempDir& tmp, const std::string& name, unsigned se
     }
     for (int m = 0; m < 1500; ++m) {
         f << 800.0 * u(rng) << ',' << 600.0 * u(rng) << ",G" << (1 + static_cast<int>(4 * u(rng))) << "\n";
+    }
+    for (int pair = 0; pair < coincident_pairs; ++pair) {
+        for (int copy = 0; copy < 2; ++copy) {
+            f << 100.5 + 37.25 * pair << ',' << 100.5 + 21.5 * pair << ",G1\n";
+        }
     }
     return tmp.file(name);
 }
@@ -164,6 +174,143 @@ TEST(ChunkCli, OneChunkPieceWritesTheMonolithsOutputs) {
     EXPECT_EQ(info["chunks"]["components"][0]["chunks"].size(), 1u);
     // The default scratch directory is removed when it is empty.
     EXPECT_FALSE(fs::exists(fs::path(chunk) / "chunks"));
+}
+
+// XCUT-1: with coincident molecules the monolith records the graph thresholds
+// on its second adjacency (the one it segments on). A one-chunk piece must do
+// the same, at several threads and for enough iterations that a drift of the
+// E-step shows in the labels.
+TEST(ChunkCli, OneChunkPieceWithCoincidentMoleculesWritesTheMonolithsOutputs) {
+    TempDir tmp("chunk_identity_dup");
+    const std::string f = write_field(tmp, "field.csv", 11, /*coincident_pairs=*/2);
+    const std::string opts = " -m 5 -s 6 --iters 60 -t 2 --skip-ncv-color";
+    const std::string mono = tmp.file("mono");
+    const std::string chunk = tmp.file("chunk");
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks -o '" + mono + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    r = run_cli(tmp, "run '" + f + "'" + opts + " --chunks-force -o '" + chunk + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv"}) {
+        EXPECT_EQ(read_text_file(fs::path(mono) / file), read_text_file(fs::path(chunk) / file))
+            << file;
+    }
+}
+
+/// A 3D field of 300 cells on a 20 µm lattice with copied molecules: the
+/// graph of 3D data is a kNN graph, so the confidence stage's and the graph
+/// stage's jitter draws give graphs with different edge counts.
+std::string write_field_3d_with_copies(const TempDir& tmp, const std::string& name,
+                                       unsigned seed, int copies) {
+    std::mt19937 rng(seed);
+    std::normal_distribution<double> jitter(0.0, 3.0), height(3.0, 1.0);
+    std::uniform_real_distribution<double> u(0.0, 1.0);
+    std::vector<std::string> rows;
+    char buffer[160];
+    for (int cj = 0; cj < 15; ++cj) {
+        for (int ci = 0; ci < 20; ++ci) {
+            const int g0 = (ci + cj) % 2 == 0 ? 1 : 3;
+            for (int m = 0; m < 30; ++m) {
+                std::snprintf(buffer, sizeof(buffer), "%.10g,%.10g,%.10g,G%d",
+                              ci * 20.0 + 10.0 + jitter(rng), cj * 20.0 + 10.0 + jitter(rng),
+                              height(rng), g0 + (u(rng) < 0.2 ? 1 : 0));
+                rows.push_back(buffer);
+            }
+        }
+    }
+    const std::size_t original = rows.size();
+    for (int c = 0; c < copies; ++c) rows.push_back(rows[rng() % original]);
+    std::ofstream f(tmp.path / name);
+    f << "x,y,z,gene\n";
+    for (const auto& row : rows) f << row << "\n";
+    return tmp.file(name);
+}
+
+// FITSB-1: a piece that is one chunk fits the MRF on the second adjacency, whose
+// edge count differs from the first one's in 3D when molecules share their
+// coordinates; the fit graph's check compared it with the first graph's count
+// and the run stopped with "does not match the fit graph".
+TEST(ChunkCli, OneChunkPieceOf3dDataWithCopiedMoleculesRunsAndWritesTheMonolithsOutputs) {
+    TempDir tmp("chunk_3d_copies");
+    const std::string f = write_field_3d_with_copies(tmp, "field.csv", 5, 1000);
+    const std::string opts = " -x x -y y -z z -g gene -m 5 -s 6 --iters 20 -t 1 --skip-ncv-color";
+    const std::string mono = tmp.file("mono");
+    const std::string chunk = tmp.file("chunk");
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks -o '" + mono + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    r = run_cli(tmp, "run '" + f + "'" + opts + " --chunks-force -o '" + chunk + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv"}) {
+        EXPECT_EQ(read_text_file(fs::path(mono) / file), read_text_file(fs::path(chunk) / file))
+            << file;
+    }
+}
+
+// PLAN-2: a limit that holds a stage's fixed part and a few hundred rows has a row
+// cap, but the halo (6 x scale) of a chunk that small is larger than the chunk
+// itself. The plan used to cut the piece into 10^2-10^5 chunks above the cap and
+// go on (144 chunks, halo 1164 % at 875 MiB on the Xenium sample); it now stops
+// and names the limit that holds the plan (a dry run says so in a warning).
+TEST(ChunkCli, ALimitWhoseRowCapIsBelowTheHaloScaleIsRefused) {
+    TempDir tmp("chunk_small_limit");
+    const std::string f = write_field(tmp, "field.csv", 14);
+    const ChunkMinMemoryLimit need = chunk_min_memory_limit(600, 0.4, 2, 4);
+    const std::int64_t mib = 1LL << 20;
+    const std::string limit = std::to_string((need.bytes + mib - 1) / mib) + "M";
+    for (const char* mode : {" --dry-run", ""}) {
+        const std::string out = tmp.file(std::string("out") + (mode[0] ? "_dry" : "_run"));
+        const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 6 --iters 5 -t 1 --skip-ncv-color "
+                                    "--memory-limit " + limit + mode + " -o '" + out + "'");
+        // A dry run reports that the chunk plan is not available and exits 0;
+        // the run itself stops.
+        if (mode[0] == '\0') EXPECT_NE(r.exit_code, 0) << limit << "\n" << r.out << r.err;
+        EXPECT_NE((r.out + r.err).find("too small for this dataset"), std::string::npos)
+            << limit << mode << "\n" << r.out << r.err;
+    }
+}
+
+// FITSB-2: the scratch of an earlier run (`--keep-scratch`, or an interrupted
+// one) holds `chunk-<id>.labels` and the centres of its MRF fit. A later run
+// into the same scratch that fits without MRF clustering must not segment with
+// them: its outputs are those of a run into an empty scratch.
+TEST(ChunkCli, FitFilesOfAnEarlierRunInTheSameScratchAreNotUsed) {
+    TempDir tmp("chunk_stale_fits");
+    const std::string f = write_field(tmp, "field.csv", 13);
+    const std::string common = " -m 5 -s 4 --iters 20 -t 1 --skip-ncv-color --chunk-size 8000";
+    const std::string stale = tmp.file("stale");
+    const std::string fresh = tmp.file("fresh");
+    const std::string scratch = tmp.file("scratch");
+    const std::string scratch_fresh = tmp.file("scratch_fresh");
+    auto r = run_cli(tmp, "run '" + f + "'" + common + " --n-clusters 2 --chunk-scratch '" +
+                              scratch + "' --keep-scratch -o '" + stale + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    // A second run without molecule clustering, into the same output and scratch.
+    r = run_cli(tmp, "run '" + f + "'" + common + " --cluster-method none --chunk-scratch '" +
+                         scratch + "' --keep-scratch -o '" + stale + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    r = run_cli(tmp, "run '" + f + "'" + common + " --cluster-method none --chunk-scratch '" +
+                         scratch_fresh + "' --keep-scratch -o '" + fresh + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv"}) {
+        EXPECT_EQ(read_text_file(fs::path(stale) / file), read_text_file(fs::path(fresh) / file))
+            << file;
+    }
+}
+
+// STORE-7: the store pass keeps two files open per chunk, so a plan of about 500
+// chunks needs more than the usual soft limit of 1,024 open files. The soft limit
+// is raised when the hard one allows it, and a hard limit that is too low stops the
+// run with the number to set instead of "cannot write 'chunk-31.mol'".
+TEST(ChunkCli, ThePlanRaisesTheSoftLimitOfOpenFilesForTheStore) {
+    TempDir tmp("chunk_open_files");
+    const std::string f = write_field(tmp, "field.csv", 15);
+    const std::string opts = " -m 5 -s 4 --iters 2 -t 1 --skip-ncv-color --chunk-size 2000";
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + tmp.file("soft") + "'", "",
+                     "ulimit -Sn 48");
+    EXPECT_EQ(r.exit_code, 0) << r.out << r.err;
+    r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + tmp.file("hard") + "'", "",
+                "ulimit -n 48");
+    EXPECT_NE(r.exit_code, 0) << r.out << r.err;
+    EXPECT_NE((r.out + r.err).find("ulimit -n"), std::string::npos) << r.out << r.err;
 }
 
 TEST(ChunkCli, SeveralChunksWriteOneSetOfOutputsAndResume) {
