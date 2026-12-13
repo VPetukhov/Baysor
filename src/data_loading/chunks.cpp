@@ -29,6 +29,7 @@
 #include "baysor/data_loading/atera.h"
 #include "baysor/data_loading/prior_segmentation.h"
 #include "baysor/processing/utils/utils.h"
+#include "baysor/utils/checkpoint_io.h"
 #include "baysor/utils/resource_estimate.h"
 
 namespace baysor {
@@ -3284,17 +3285,6 @@ void predict_chunk_peaks(ChunkPlan& plan, int n_genes, int n_dims, int n_threads
     }
 }
 
-// ============================================================================
-// Store presence
-// ============================================================================
-
-bool is_chunk_store(const std::string& dir) {
-    std::error_code ec;
-    const fs::path marker = fs::path(dir) / "chunks.json";
-    return fs::is_regular_file(marker, ec);
-}
-
-
 
 // ============================================================================
 // Component tables of a chunked run
@@ -3885,6 +3875,10 @@ void write_header(OutChunk& out, const ChunkFileHeader& h) {
     out.file.seekp(0);
     out.file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
     out.file.flush();
+    if (!out.file) {
+        throw std::runtime_error("chunk store: writing the header of chunk " +
+                                 std::to_string(h.chunk_id) + " failed");
+    }
 }
 
 ChunkFileHeader read_header(std::ifstream& in) {
@@ -3937,8 +3931,10 @@ std::string chunk_gene_path(const std::string& dir, int chunk_id) {
 }
 
 void remove_chunk_store(const std::string& dir) {
+    // The marker goes even when a killed pass never wrote it: the chunk files
+    // of such a pass are what the next store overwrites, and the rest of them
+    // would stay until the final cleanup.
     std::error_code ec;
-    if (!is_chunk_store(dir)) return;
     fs::remove(fs::path(dir) / "chunks.json", ec);
     for (const auto& entry : fs::directory_iterator(dir, ec)) {
         if (!entry.is_regular_file(ec)) continue;
@@ -4180,6 +4176,16 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         o.gene_file.write(reinterpret_cast<const char*>(o.gene_buffer.data()),
                           static_cast<std::streamsize>(o.gene_buffer.size() *
                                                        sizeof(std::int32_t)));
+        // A full disk passes the writes silently and every later write is a
+        // no-op: report it here, where the pass can stop.
+        if (!o.file) {
+            throw std::runtime_error("chunk store: writing '" +
+                                     (fs::path(dir) / chunk_file_name(k)).string() + "' failed");
+        }
+        if (!o.gene_file) {
+            throw std::runtime_error("chunk store: writing '" + chunk_gene_path(dir, k) +
+                                     "' failed");
+        }
         o.gene_buffer.clear();
         buffered_bytes -= static_cast<std::int64_t>(o.buffer.size());
         o.buffer.clear();
@@ -4331,6 +4337,11 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         h.n_input_rows = n_input_rows;
         write_header(o, h);
         o.file.close();
+        if (!o.file) {
+            throw std::runtime_error("chunk store: writing '" +
+                                     (fs::path(dir) / chunk_file_name(k)).string() +
+                                     "' failed");
+        }
         // The gene side file's header: its row count is the store's.
         {
             std::array<char, kChunkGeneHeaderBytes> gene_header{};
@@ -4369,10 +4380,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     spdlog::debug("Chunk store: {} unique molecules written as {} rows", unique_molecules,
                   meta.n_molecules);
     const auto json = chunks_json(plan, &meta);
-    std::ofstream marker(fs::path(dir) / "chunks.json", std::ios::binary | std::ios::trunc);
-    if (!marker) throw std::runtime_error("chunk store: cannot write chunks.json");
-    marker << json << "\n";
-    marker.close();
+    write_text_file_atomically((fs::path(dir) / "chunks.json").string(), json + "\n");
     return meta;
 }
 

@@ -1163,6 +1163,32 @@ TEST(ChunksStore, ScratchCheckCountsTheFilesAlreadyInTheDirectory) {
     EXPECT_THROW(ensure_scratch_space(empty.path.string(), need, need - 1), std::runtime_error);
 }
 
+// STORE-8: the store's removal does not depend on `chunks.json`. A pass that
+// was killed before it wrote the marker leaves `chunk-*.mol` / `.gene` behind;
+// the next store used to overwrite only its own chunk ids and the rest stayed
+// until the final cleanup.
+TEST(ChunksStore, TheStoreRemovalCleansADirectoryWithoutTheMarker) {
+    TempDir dir;
+    const std::string store = dir.file("store");
+    std::filesystem::create_directories(store);
+    const std::filesystem::path base(store);
+    for (const char* name : {"chunk-1.mol", "chunk-1.gene", "chunk-9.mol", "chunk-9.gene"}) {
+        std::ofstream(base / name, std::ios::binary) << "stale";
+    }
+    std::ofstream(base / "chunk-1.nbr", std::ios::binary) << "fit scratch";
+    std::ofstream(base / "notes.txt") << "not the store";
+    ASSERT_FALSE(std::filesystem::exists(base / "chunks.json"));
+    remove_chunk_store(store);
+    for (const char* name : {"chunk-1.mol", "chunk-1.gene", "chunk-9.mol", "chunk-9.gene"}) {
+        EXPECT_FALSE(std::filesystem::exists(base / name)) << name;
+    }
+    // The fit scratch and a foreign file are not the store's.
+    EXPECT_TRUE(std::filesystem::exists(base / "chunk-1.nbr"));
+    EXPECT_TRUE(std::filesystem::exists(base / "notes.txt"));
+    // A directory that does not exist is not an error.
+    EXPECT_NO_THROW(remove_chunk_store(dir.file("missing")));
+}
+
 // STORE-1 / STORE-30: the scale the chunk tables estimate from a prior column is
 // the monolith's `estimate_scale_from_assignment` on the loaded molecules, also
 // when --exclude-genes removes rows of labelled cells and when

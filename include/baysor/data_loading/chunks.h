@@ -787,9 +787,6 @@ void predict_chunk_peaks(ChunkPlan& plan, int n_genes, int n_dims, int n_threads
 ChunkGrid chunk_grid_from_detection(const DensityGrid& density16, const FineGrid& fine,
                                     const ComponentDetection& detection);
 
-/// True when the given store directory looks like a chunk store.
-bool is_chunk_store(const std::string& dir);
-
 // ============================================================================
 // Component tables of a chunked run
 // ============================================================================
