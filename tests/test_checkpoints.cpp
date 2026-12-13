@@ -119,6 +119,23 @@ TEST(CheckpointIo, TruncatedAndCorruptedFilesAreRejected) {
     EXPECT_THROW(baysor::CompressedReader r(tmp.file("missing.bin")), baysor::CheckpointFormatError);
 }
 
+#ifdef __linux__
+// RUNCTL-9: a reader whose constructor throws (not a checkpoint, truncated, another version) closes its file.
+TEST(CheckpointIo, RefusedOpenClosesTheFile) {
+    TempDir tmp("ckpt_fd");
+    const std::string path = tmp.write("text.bin", "hello world, this is not a checkpoint");
+    auto open_files = [] {
+        return std::distance(fs::directory_iterator("/proc/self/fd"), fs::directory_iterator{});
+    };
+    const auto before = open_files();
+    for (int i = 0; i < 10; ++i) {
+        EXPECT_THROW(baysor::CompressedReader r(path), baysor::CheckpointFormatError);
+        EXPECT_THROW(baysor::CompressedReader::read_manifest(path), baysor::CheckpointFormatError);
+    }
+    EXPECT_EQ(open_files(), before);
+}
+#endif
+
 // The format version guards changes to the payload: a file of another version
 // is refused with the clear version message instead of a misread or an
 // end-marker error.
