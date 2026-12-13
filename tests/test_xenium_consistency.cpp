@@ -137,7 +137,7 @@ TEST(Cov165Consistency, CsvAndPolygonsCellSetsMatchAllFormats) {
     };
     for (const auto& [format, expected_type] : formats) {
         const std::string json_path = tmp.file("poly_" + format + ".json");
-        baysor::save_polygons_geojson(joined, json_path, format);
+        baysor::save_polygons_geojson(joined, json_path, baysor::parse_polygon_format(format));
         const auto poly_cells = json_polygon_cells(json_path);
         EXPECT_EQ(poly_cells, csv_cells) << "format=" << format;
         EXPECT_EQ(json::parse(read_text(json_path)).at("type"), expected_type)
@@ -167,7 +167,7 @@ TEST(Cov165Consistency, CsvAndPolygonsCellSetsMatchIn3D) {
     baysor::OutputPaths paths;
     paths.polygons_2d = tmp.file("polygons_2d.json");
     paths.polygons_3d = tmp.file("polygons_3d.json");
-    baysor::save_polygon_stack_geojson(stack, paths, "FeatureCollection");
+    baysor::save_polygon_stack_geojson(stack, paths, baysor::PolygonFormat::FeatureCollection);
 
     // The 2D handoff file must contain every assigned cell.
     EXPECT_EQ(json_polygon_cells(paths.polygons_2d), csv_cells);

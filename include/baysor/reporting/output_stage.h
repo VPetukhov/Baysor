@@ -45,11 +45,11 @@ struct OutputStageInputs {
     int n_cells = 0;
     int n_cell_names = 0;
     OutputStyle output_style = OutputStyle::Legacy;
-    std::string polygon_format = "FeatureCollection";
+    PolygonFormat polygon_format = PolygonFormat::FeatureCollection;
     std::string count_matrix_format;
     const OutputPaths* paths = nullptr;
     int max_z_slices = 10;
-    PolygonStyle polygon_style = PolygonStyle::Smooth;
+    PolygonStyle polygon_style = PolygonStyle::Legacy;
     bool plot = false;
 };
 

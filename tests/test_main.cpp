@@ -1875,7 +1875,7 @@ TEST(Output, SavePolygonsGeoJsonKeepsTriangleFeature) {
     polygons["cell_1"] = tri;
 
     const std::string path = write_temp_csv("", ".json");
-    baysor::save_polygons_geojson(polygons, path, "FeatureCollection");
+    baysor::save_polygons_geojson(polygons, path, baysor::PolygonFormat::FeatureCollection);
 
     std::ifstream f(path);
     ASSERT_TRUE(f.good());

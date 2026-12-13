@@ -996,9 +996,7 @@ std::string geojson_tail(PolygonFormat format) {
 }
 
 void save_polygons_geojson(const PolygonCollection& polygons,
-                            const std::string& path,
-                            const std::string& format) {
-    const PolygonFormat fmt = parse_polygon_format(format);
+                            const std::string& path, PolygonFormat fmt) {
     if (fmt == PolygonFormat::None || polygons.empty()) return;
 
     // The file is written polygon by polygon: the tree of a whole-slide
@@ -1024,16 +1022,14 @@ void save_polygons_geoparquet(const PolygonCollection& polygons,
 }
 
 void save_polygon_stack_geojson(const PolygonStack& polygons,
-                                const OutputPaths& out_paths,
-                                const std::string& format) {
-    const PolygonFormat fmt = parse_polygon_format(format);
+                                const OutputPaths& out_paths, PolygonFormat fmt) {
     if (fmt == PolygonFormat::None || polygons.empty()) return;
 
     // The 2D collection goes to its own file; each z layer is one collection
     // of the 3D object, written in key order like nlohmann writes them.
     std::map<std::string, const PolygonCollection*> layers;
     for (const auto& [layer_name, poly] : polygons) {
-        if (layer_name == "2d") save_polygons_geojson(poly, out_paths.polygons_2d, format);
+        if (layer_name == "2d") save_polygons_geojson(poly, out_paths.polygons_2d, fmt);
         else layers[layer_name] = &poly;
     }
     if (layers.empty()) return;

@@ -259,7 +259,8 @@ std::uint64_t piece_final_fingerprint(std::uint64_t stitch_fingerprint,
     hasher.update(&stitch_fingerprint, sizeof(stitch_fingerprint));
     const std::int32_t style = static_cast<std::int32_t>(options.output_style);
     hasher.update(&style, sizeof(style));
-    hasher.update_string(options.polygon_format);
+    const std::int32_t polygon_format = static_cast<std::int32_t>(options.polygon_format);
+    hasher.update(&polygon_format, sizeof(polygon_format));
     const std::int32_t slices = options.max_z_slices;
     hasher.update(&slices, sizeof(slices));
     const std::int32_t poly_style = static_cast<std::int32_t>(options.polygon_style);
@@ -586,7 +587,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         if (fin[i] >= g_first && fin[i] <= g_last) poly_assign[i] = fin[i];
     }
     const bool parquet = options.output_style == OutputStyle::Parquet;
-    if (parquet || options.polygon_format != "none" || options.plot) {
+    if (parquet || options.polygon_format != PolygonFormat::None || options.plot) {
         // An optional stage like the monolith's: a failure is logged and the piece's other
         // outputs are written; the marker then says so, and --resume traces the polygons of
         // the chunk again.
@@ -1218,7 +1219,7 @@ void write_count_matrices(const std::string& dir, const ChunkStoreComponent& com
 void merge_polygons(const std::string& dir, const std::vector<int>& chunk_ids, bool is_3d,
                     const ChunkFinalizeOptions& options) {
     const bool parquet = options.output_style == OutputStyle::Parquet;
-    if (!parquet && options.polygon_format == "none") return;
+    if (!parquet && options.polygon_format == PolygonFormat::None) return;
     std::vector<ComponentFile> files_2d, files_3d;
     for (int id : chunk_ids) {
         const std::string p2 = polygon_fragment_path(dir, id, /*stack=*/false, parquet);
@@ -1338,7 +1339,7 @@ bool piece_outputs_exist(const ChunkFinalizeOptions& options) {
     if (!fs::is_regular_file(options.paths.cell_stats, ec)) return false;
     if (!fs::is_regular_file(options.paths.counts, ec)) return false;
     const bool polygons = options.output_style == OutputStyle::Parquet ||
-                          options.polygon_format != "none";
+                          options.polygon_format != PolygonFormat::None;
     if (polygons && !fs::is_regular_file(options.paths.polygons_2d, ec)) return false;
     return true;
 }
@@ -1432,7 +1433,7 @@ ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
     result.far_molecules = stitch_diag.far_molecules;
     std::vector<double> z_breaks;
     if (piece->is_3d && (options.output_style == OutputStyle::Parquet ||
-                         options.polygon_format != "none" || options.plot)) {
+                         options.polygon_format != PolygonFormat::None || options.plot)) {
         std::vector<int> all_ids;
         for (const auto& chunk : chunks) all_ids.push_back(chunk.id);
         z_breaks = piece_z_breaks(dir, all_ids, options.max_z_slices);

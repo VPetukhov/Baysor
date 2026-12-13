@@ -36,10 +36,10 @@ namespace baysor {
 
 struct ChunkFinalizeOptions {
     OutputStyle output_style = OutputStyle::Legacy;
-    std::string polygon_format = "FeatureCollection";
+    PolygonFormat polygon_format = PolygonFormat::FeatureCollection;
     std::string count_matrix_format;
     int max_z_slices = 10;
-    PolygonStyle polygon_style = PolygonStyle::Smooth;
+    PolygonStyle polygon_style = PolygonStyle::Legacy;
     bool plot = false;
     /// `--plot` writes a report summary per chunk: every this-many-th core row
     /// is kept in the report sample (1 for a one-chunk piece), plus every row

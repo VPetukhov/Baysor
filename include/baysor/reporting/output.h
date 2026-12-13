@@ -300,8 +300,7 @@ std::string geojson_tail(PolygonFormat format);
 
 /// Convert polygons to GeoJSON and save
 void save_polygons_geojson(const PolygonCollection& polygons,
-                           const std::string& path,
-                           const std::string& format = "FeatureCollection");
+                           const std::string& path, PolygonFormat format);
 
 void save_polygons_geoparquet(const PolygonCollection& polygons,
                               const std::string& path,
@@ -310,8 +309,7 @@ void save_polygons_geoparquet(const PolygonCollection& polygons,
 /// Save a 3D polygon stack as Julia-style split outputs:
 /// 2D polygons go to polygons_2d, per-z polygons go to polygons_3d.
 void save_polygon_stack_geojson(const PolygonStack& polygons,
-                                const OutputPaths& out_paths,
-                                const std::string& format = "FeatureCollection");
+                                const OutputPaths& out_paths, PolygonFormat format);
 
 void save_polygon_stack_geoparquet(const PolygonStack& polygons,
                                    const OutputPaths& out_paths,

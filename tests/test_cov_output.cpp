@@ -518,7 +518,7 @@ TEST_F(Cov4OutputFiles, SaveMatrixToTsvRejectsMismatchedNames) {
 TEST_F(Cov4OutputFiles, SavePolygonsGeoJsonGeometryCollection) {
     auto coll = make_triangle_collection("cell_1");
     const std::string out = path("geom.json");
-    baysor::save_polygons_geojson(coll, out, "GeometryCollection");
+    baysor::save_polygons_geojson(coll, out, baysor::PolygonFormat::GeometryCollection);
 
     auto json = nlohmann::json::parse(read_text_file(out));
     EXPECT_EQ(json["type"], "GeometryCollection");
@@ -547,7 +547,7 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoJsonSkipsTinyFeaturesAndRingsAreClosed) {
     coll["cell_closed"] = closed;
 
     const std::string out = path("features.json");
-    baysor::save_polygons_geojson(coll, out, "FeatureCollection");
+    baysor::save_polygons_geojson(coll, out, baysor::PolygonFormat::FeatureCollection);
 
     auto json = nlohmann::json::parse(read_text_file(out));
     EXPECT_EQ(json["type"], "FeatureCollection");
@@ -571,11 +571,12 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoJsonSkipsTinyFeaturesAndRingsAreClosed) {
 TEST_F(Cov4OutputFiles, SavePolygonsGeoJsonNoOpFormatsWriteNothing) {
     auto coll = make_triangle_collection("cell_1");
     const std::string none_out = path("none.json");
-    baysor::save_polygons_geojson(coll, none_out, "none");
+    baysor::save_polygons_geojson(coll, none_out, baysor::PolygonFormat::None);
     EXPECT_FALSE(fs::exists(none_out));
 
     const std::string empty_out = path("empty.json");
-    baysor::save_polygons_geojson(baysor::PolygonCollection{}, empty_out);
+    baysor::save_polygons_geojson(baysor::PolygonCollection{}, empty_out,
+                                  baysor::PolygonFormat::FeatureCollection);
     EXPECT_FALSE(fs::exists(empty_out));
 }
 
@@ -705,7 +706,7 @@ TEST_F(Cov4OutputFiles, SavePolygonStackGeoJsonWrites2dAnd3dOutputs) {
     paths.polygons_2d = path("stack_2d.json");
     paths.polygons_3d = path("stack_3d.json");
     baysor::PolygonStack stack = {{"2d", coll2d}, {"z0", coll_z}};
-    baysor::save_polygon_stack_geojson(stack, paths);
+    baysor::save_polygon_stack_geojson(stack, paths, baysor::PolygonFormat::FeatureCollection);
 
     auto j2d = nlohmann::json::parse(read_text_file(paths.polygons_2d));
     EXPECT_EQ(j2d["type"], "FeatureCollection");
@@ -724,7 +725,8 @@ TEST_F(Cov4OutputFiles, SavePolygonStackGeoJsonEdgeCases) {
     baysor::OutputPaths only2d;
     only2d.polygons_2d = path("only2d.json");
     only2d.polygons_3d = path("only2d_3d.json");
-    baysor::save_polygon_stack_geojson({{"2d", coll2d}}, only2d);
+    baysor::save_polygon_stack_geojson({{"2d", coll2d}}, only2d,
+                                       baysor::PolygonFormat::FeatureCollection);
     EXPECT_TRUE(fs::exists(only2d.polygons_2d));
     EXPECT_FALSE(fs::exists(only2d.polygons_3d));
 
@@ -732,10 +734,10 @@ TEST_F(Cov4OutputFiles, SavePolygonStackGeoJsonEdgeCases) {
     baysor::OutputPaths noop;
     noop.polygons_2d = path("noop_2d.json");
     noop.polygons_3d = path("noop_3d.json");
-    baysor::save_polygon_stack_geojson({}, noop);
+    baysor::save_polygon_stack_geojson({}, noop, baysor::PolygonFormat::FeatureCollection);
     EXPECT_FALSE(fs::exists(noop.polygons_2d));
     EXPECT_FALSE(fs::exists(noop.polygons_3d));
-    baysor::save_polygon_stack_geojson({{"2d", coll2d}}, noop, "none");
+    baysor::save_polygon_stack_geojson({{"2d", coll2d}}, noop, baysor::PolygonFormat::None);
     EXPECT_FALSE(fs::exists(noop.polygons_2d));
     EXPECT_FALSE(fs::exists(noop.polygons_3d));
 }

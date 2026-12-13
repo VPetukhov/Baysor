@@ -199,10 +199,11 @@ TEST(ComponentMerge, GeoJsonPolygons) {
     TempDir tmp("merge_geojson");
     using Cells = std::vector<std::pair<std::string, double>>;
     for (const std::string format : {"FeatureCollection", "GeometryCollection", "GeometryCollectionLegacy"}) {
-        save_polygons_geojson(square("cell_1", 0), tmp.file("a.json"), format);
-        save_polygons_geojson(square("cell_2", 10), tmp.file("b.json"), format);
+        const baysor::PolygonFormat fmt = baysor::parse_polygon_format(format);
+        save_polygons_geojson(square("cell_1", 0), tmp.file("a.json"), fmt);
+        save_polygons_geojson(square("cell_2", 10), tmp.file("b.json"), fmt);
         const auto out = tmp.file("m.json");
-        merge_geojson_polygons({{tmp.file("a.json"), 1, 0}, {tmp.file("b.json"), 2, 3}}, out, format, false);
+        merge_geojson_polygons({{tmp.file("a.json"), 1, 0}, {tmp.file("b.json"), 2, 3}}, out, fmt, false);
         const auto merged = nlohmann::json::parse(read_text_file(out));
         EXPECT_EQ(polygon_cells(merged), (Cells{{"cell_1", 0.0}, {"cell_5", 10.0}})) << format;
         // The layout of the writer: the one-polygon files differ only in the
@@ -221,10 +222,10 @@ TEST(ComponentMerge, GeoJsonPolygons) {
     pb.polygons_3d = tmp.file("b3.json");
     PolygonStack a = {{"2d", square("cell_1", 0)}, {"1.5", square("cell_1", 0)}, {"2.5", square("cell_1", 0)}};
     PolygonStack b = {{"2d", square("cell_1", 5)}, {"2.5", square("cell_1", 5)}, {"3.5", square("cell_1", 5)}};
-    save_polygon_stack_geojson(a, pa);
-    save_polygon_stack_geojson(b, pb);
+    save_polygon_stack_geojson(a, pa, baysor::PolygonFormat::FeatureCollection);
+    save_polygon_stack_geojson(b, pb, baysor::PolygonFormat::FeatureCollection);
     merge_geojson_polygons({{pa.polygons_3d, 1, 0}, {pb.polygons_3d, 2, 2}}, tmp.file("m3.json"),
-                           "FeatureCollection", true);
+                           baysor::PolygonFormat::FeatureCollection, true);
     const auto merged = nlohmann::json::parse(read_text_file(tmp.file("m3.json")));
     ASSERT_EQ(merged.size(), 3u);
     EXPECT_EQ(polygon_cells(merged["1.5"]), (Cells{{"cell_1", 0.0}}));

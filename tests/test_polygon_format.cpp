@@ -97,7 +97,7 @@ TEST(Cov165PolygonFormat, LegacyWritesIntegerCellIdsAndKeepsCellSetConsistent) {
 
     for (const std::string format : {"FeatureCollection", "GeometryCollection", "GeometryCollectionLegacy"}) {
         const std::string json_path = tmp.file(format + ".json");
-        baysor::save_polygons_geojson(joined, json_path, format);
+        baysor::save_polygons_geojson(joined, json_path, baysor::parse_polygon_format(format));
         EXPECT_EQ(json_polygon_cells(json_path), csv_cells) << "format=" << format;
     }
 
@@ -114,12 +114,13 @@ TEST(Cov165PolygonFormat, LegacyWritesIntegerCellIdsAndKeepsCellSetConsistent) {
 TEST(Cov165PolygonFormat, LegacyRejectsNonIntegerCellIds) {
     baysor_test::TempDir tmp("cov165_legacy_bad");
     EXPECT_THROW_MSG(baysor::save_polygons_geojson(triangle("not_a_number"), tmp.file("bad.json"),
-                                                   "GeometryCollectionLegacy"),
+                                                   baysor::PolygonFormat::GeometryCollectionLegacy),
                      std::runtime_error, "GeometryCollectionLegacy requires integer cell ids, got: not_a_number");
 }
 
 TEST(Cov165PolygonFormat, NoneFormatWritesNothingCaseInsensitively) {
     baysor_test::TempDir tmp("cov165_none");
-    baysor::save_polygons_geojson(triangle("cell_1"), tmp.file("nothing.json"), "NONE");
+    baysor::save_polygons_geojson(triangle("cell_1"), tmp.file("nothing.json"),
+                                  baysor::PolygonFormat::None);
     EXPECT_FALSE(std::filesystem::exists(tmp.file("nothing.json")));
 }

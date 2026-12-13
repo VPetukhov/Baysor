@@ -199,7 +199,7 @@ bool write_polygons(const OutputStageInputs& in, const MoleculeData& data,
             *poly_joined = std::move(polys.first);
             *poly_stack = std::move(polys.second);
 
-            if (in.output_style == OutputStyle::Parquet || in.polygon_format != "none") {
+            if (in.output_style == OutputStyle::Parquet || in.polygon_format != PolygonFormat::None) {
                 spdlog::info("Saving cell polygons...");
                 if (in.output_style == OutputStyle::Parquet) {
                     if (N == 3) save_polygon_stack_geoparquet(*poly_stack, *in.paths);
@@ -299,7 +299,8 @@ OutputStageResult write_output_stage(const OutputStageInputs& in) {
                               &result.qc_summary);
     // The polygon files are written for the Parquet style, a format other than
     // `none`, or a report (the report draws the outlines); an optional stage.
-    if (in.output_style == OutputStyle::Parquet || in.polygon_format != "none" || in.plot) {
+    if (in.output_style == OutputStyle::Parquet || in.polygon_format != PolygonFormat::None ||
+        in.plot) {
         result.have_polygons = write_polygons<N, IdxT>(in, data, assignment, cell_names,
                                                        &result.polygons, &result.polygon_stack);
         if (!result.have_polygons) {

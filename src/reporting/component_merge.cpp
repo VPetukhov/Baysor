@@ -600,8 +600,7 @@ void for_each_polygon(const std::string& path, bool stack,
 } // namespace
 
 void merge_geojson_polygons(const std::vector<ComponentFile>& inputs, const std::string& out_path,
-                            const std::string& format, bool stack) {
-    const PolygonFormat fmt = parse_polygon_format(format);
+                            PolygonFormat fmt, bool stack) {
     // The layout of save_polygons_geojson (nlohmann's sorted keys).
     const std::string head = geojson_head(fmt);
     const std::string tail = geojson_tail(fmt);
