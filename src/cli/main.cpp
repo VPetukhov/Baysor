@@ -2488,7 +2488,9 @@ static int run_split(
             spdlog::error("Component {}/{} failed (see '{}'); the outputs are not merged.", c, n_components,
                           run.paths.log_file);
             return run.exit_code;
-        } else {
+        } else if (run.exit_code == 0) {
+            // With failed optional steps (exit code 3) no marker: --resume
+            // redoes them from the component's post-segmentation checkpoint.
             nlohmann::json done = {{"component", c}, {"params", params_text}, {"map", map_hash},
                                    {"summary", summary_to_json(run.summary)}};
             write_text_file_atomically(marker.string(), done.dump(2) + "\n");

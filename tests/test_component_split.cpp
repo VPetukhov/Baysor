@@ -599,6 +599,32 @@ TEST(ComponentSplitCli, PieceThatFailsADatasetCheckIsReportedAndTheOthersAreMerg
               std::string::npos);
 }
 
+// MAIN-2: pieces whose NCV colours failed (exit code 3) are not finished: --resume redoes the colours from
+// their post-segmentation checkpoints, exits 0 and removes the checkpoints.
+TEST(ComponentSplitCli, ResumeAfterFailedOptionalStepsRedoesThem) {
+    TempDir tmp("split_cli_resume_exit3");
+    const std::string f = write_two_pieces(tmp, "m.csv");
+    const std::string args = " -m 10 -s 6 --iters 10 -t 1 --n-clusters 2";
+    const std::string out = tmp.file("out");
+    const fs::path o(out);
+    auto r = run_cli(tmp, "run '" + f + "'" + args + " -o '" + out + "'", "BAYSOR_TEST_FAIL_AT=ncv");
+    ASSERT_EQ(r.exit_code, 3) << r.out << r.err;
+    for (const char* c : {"1", "2"}) {
+        EXPECT_FALSE(fs::exists(o / "components" / c / "component.json")) << c;
+        EXPECT_TRUE(fs::exists(o / "components" / c / "checkpoint" / "checkpoint.bin")) << c;
+    }
+    EXPECT_EQ(lines_of(read_text_file(o / "segmentation.csv"))[0].find("ncv_color"), std::string::npos);
+
+    r = run_cli(tmp, "run '" + f + "'" + args + " -o '" + out + "' --resume");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    EXPECT_NE(lines_of(read_text_file(o / "segmentation.csv"))[0].find("ncv_color"), std::string::npos);
+    for (const char* c : {"1", "2"}) {
+        EXPECT_TRUE(fs::exists(o / "components" / c / "component.json")) << c;
+        EXPECT_FALSE(fs::exists(o / "components" / c / "checkpoint" / "checkpoint.bin")) << c;
+    }
+    EXPECT_EQ(read_text_file(o / "segmentation_log.log").find("finished by an earlier run"), std::string::npos);
+}
+
 /// Separate runs of `args` on tables of each component's rows (filtered with
 /// the split run's components.json) give the same molecule table and cell
 /// stats as the split run's component directories.

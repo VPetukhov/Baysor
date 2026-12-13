@@ -713,7 +713,9 @@ detection pass above), and the merge reads and writes the outputs once.
 parameters and the partition are unchanged, continues the interrupted
 component from its checkpoint (in `components/<id>/checkpoint/`, or
 `<checkpoint-dir>/component_<id>/` with `--checkpoint-dir`) and runs the
-remaining ones, then merges. With other parameters a finished component is
+remaining ones, then merges. A component whose NCV colours, polygons or
+report failed (exit code 3) gets no marker: `--resume` redoes those steps from
+its post-segmentation checkpoint. With other parameters a finished component is
 refused, as a checkpoint is.
 
 The split works with every input (CSV, Parquet, Atera, the platform flags),
