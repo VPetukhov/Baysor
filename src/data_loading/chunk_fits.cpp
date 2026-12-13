@@ -2707,187 +2707,6 @@ MrfChunkGraph load_mrf_graph(const std::string& dir, const ChunkPhase1Info& info
     return read_mrf_fit_graph(dir, info, quantiles, prefer_second_graph);
 }
 
-/// The new probabilities from the current profiles exactly as
-/// cluster_molecules_on_mrf() computes them (same order, same 16-bit neighbour
-/// copy), for one chunk's rows. `probs` is n_clusters x n_rows, cluster fastest.
-struct MrfEpochStats {
-    double max_diff = 0.0;
-    /// Molecules whose confidence-weighted probability change exceeded the
-    /// 1e-7 report threshold, over core rows only: the same rows as the
-    /// `n_core` denominator of `change_frac` (the halo rows repeat a core
-    /// molecule's update and are not counted twice).
-    std::int64_t changed = 0;
-    std::int64_t above_tol = 0;
-    /// The stop statistic's count over core rows only (the monolith's share).
-    std::int64_t above_tol_core = 0;
-};
-
-MrfEpochStats mrf_e_step(const MrfInput& input, const MrfChunkGraph& chunk,
-                               const Eigen::MatrixXd& exprs, int n_clusters,
-                               double mrf_weight, double tolerance, float* probs,
-                               std::vector<std::uint16_t>* nbr_recs_buffer) {
-    const std::int64_t n_mols = input.n_rows;
-    MrfEpochStats stats;
-    if (n_mols == 0) return stats;
-
-    constexpr double copy_levels = std::numeric_limits<std::uint16_t>::max();
-    constexpr size_t conf_slots = sizeof(double) / sizeof(std::uint16_t);
-    const size_t rec_len = conf_slots +
-        (static_cast<size_t>(n_clusters) + conf_slots - 1) / conf_slots * conf_slots;
-    // The 16-bit neighbour copy (confidence + the current probabilities, 16 B
-    // per row): the fit keeps it across the chunks and iterations, so the
-    // E-step neither allocates nor faults a fresh zeroed buffer per chunk.
-    std::vector<std::uint16_t>& nbr_recs = *nbr_recs_buffer;
-    const std::size_t rec_bytes = rec_len * static_cast<std::size_t>(n_mols);
-    if (nbr_recs.size() < rec_bytes) nbr_recs.resize(rec_bytes);
-    parallel_for_static(0, n_mols, [&](std::int64_t i) {
-        std::memcpy(nbr_recs.data() + static_cast<size_t>(i) * rec_len,
-                    &input.confidence[static_cast<std::size_t>(i)], sizeof(double));
-        std::uint16_t* out = nbr_recs.data() + static_cast<size_t>(i) * rec_len + conf_slots;
-        for (int k = 0; k < n_clusters; ++k)
-            out[k] = detail::mrf_quantise(probs[static_cast<std::size_t>(i) * n_clusters + k]);
-    });
-
-    constexpr std::int64_t mol_chunk = 512;
-    const std::int64_t n_chunks = (n_mols + mol_chunk - 1) / mol_chunk;
-    std::vector<double> chunk_max_diff(static_cast<size_t>(n_chunks), 0.0);
-    std::vector<std::int64_t> chunk_changed_core(static_cast<size_t>(n_chunks), 0);
-    std::vector<std::int64_t> chunk_above_tol(static_cast<size_t>(n_chunks), 0);
-    std::vector<std::int64_t> chunk_above_tol_core(static_cast<size_t>(n_chunks), 0);
-    std::vector<std::vector<double>> new_probs(
-        static_cast<size_t>(thread_pool_size()), std::vector<double>(static_cast<size_t>(n_clusters)));
-    std::vector<std::vector<double>> nb_weights(static_cast<size_t>(thread_pool_size()));
-    std::vector<std::vector<Idx>> nb_ids_scratch(static_cast<size_t>(thread_pool_size()));
-    const bool compact_graph = chunk.graph.is_compact();
-
-    run_parallel_chunks(0, n_mols, mol_chunk, Scheduling::Dynamic,
-                        [&](std::int64_t begin, std::int64_t end, int worker) {
-        double chunk_max = 0.0;
-        std::int64_t chunk_n_changed_core = 0;
-        std::int64_t chunk_n_above = 0;
-        std::int64_t chunk_n_above_core = 0;
-        std::vector<double>& p_new = new_probs[static_cast<size_t>(worker)];
-        std::vector<double>& nb_wt_buf = nb_weights[static_cast<size_t>(worker)];
-        std::vector<Idx>& nb_id_buf = nb_ids_scratch[static_cast<size_t>(worker)];
-        typename MoleculeGraph<Idx>::Cursor graph_cursor;
-        if (compact_graph) {
-            graph_cursor = chunk.graph.cursor(begin);
-            const auto need = static_cast<std::size_t>(chunk.graph.max_degree());
-            if (nb_wt_buf.size() < need) nb_wt_buf.resize(need);
-            if (nb_id_buf.size() < need) nb_id_buf.resize(need);
-        }
-        for (std::int64_t i = begin; i < end; ++i) {
-            const int g0 = input.genes[static_cast<std::size_t>(i)] - 1;
-            const Idx* nb_ids = nullptr;
-            double* nb_wt = nullptr;
-            std::int64_t n_nb = 0;
-            if (compact_graph) {
-                nb_wt = nb_wt_buf.data();
-                Idx* ids = nb_id_buf.data();
-                chunk.graph.for_each_neighbor(i, graph_cursor, [&](Idx nb, double w) {
-                    double nb_conf;
-                    std::memcpy(&nb_conf, nbr_recs.data() + static_cast<size_t>(nb) * rec_len,
-                                sizeof(double));
-                    ids[n_nb] = nb;
-                    nb_wt[n_nb] = w * nb_conf;
-                    ++n_nb;
-                });
-                chunk.graph.advance(graph_cursor, i);
-                nb_ids = ids;
-            } else {
-                const AdjList<Idx>& plain = chunk.graph.plain_list();
-                const std::int64_t start = plain.indptr[i];
-                const std::int64_t finish = plain.indptr[i + 1];
-                nb_ids = plain.indices.data() + start;
-                const double* wt = plain.weights.data() + start;
-                n_nb = finish - start;
-                if (nb_wt_buf.size() < static_cast<std::size_t>(n_nb))
-                    nb_wt_buf.resize(static_cast<std::size_t>(n_nb));
-                nb_wt = nb_wt_buf.data();
-                for (std::int64_t j = 0; j < n_nb; ++j) {
-                    double nb_conf;
-                    std::memcpy(&nb_conf,
-                                nbr_recs.data() + static_cast<size_t>(nb_ids[j]) * rec_len,
-                                sizeof(double));
-                    nb_wt[j] = wt[j] * nb_conf;
-                }
-            }
-
-            double col_sum = 0.0;
-            for (int k = 0; k < n_clusters; ++k) {
-                double c_d = 0.0;
-                for (std::int64_t j = 0; j < n_nb; ++j) {
-                    const std::uint16_t level = nbr_recs[
-                        static_cast<size_t>(nb_ids[j]) * rec_len + conf_slots +
-                        static_cast<size_t>(k)];
-                    c_d += nb_wt[j] * level;
-                }
-                const double mrf_prior = std::exp(mrf_weight * (c_d / copy_levels));
-                const double expr_ll = (g0 >= 0) ? exprs(k, g0) : 1.0;
-                p_new[static_cast<size_t>(k)] = expr_ll * mrf_prior;
-                col_sum += p_new[static_cast<size_t>(k)];
-            }
-            if (col_sum > 1e-100) {
-                for (int k = 0; k < n_clusters; ++k)
-                    p_new[static_cast<size_t>(k)] /= col_sum;
-            } else {
-                for (int k = 0; k < n_clusters; ++k)
-                    p_new[static_cast<size_t>(k)] = 1.0 / n_clusters;
-            }
-
-            const double conf = input.confidence[static_cast<std::size_t>(i)];
-            double mol_max = 0.0;
-            for (int k = 0; k < n_clusters; ++k) {
-                const double new_p = p_new[static_cast<size_t>(k)];
-                const double old_p = probs[static_cast<std::size_t>(i) * n_clusters + k];
-                const double d = std::abs(new_p - old_p) * conf;
-                if (d > mol_max) mol_max = d;
-                probs[static_cast<std::size_t>(i) * n_clusters + k] = static_cast<float>(new_p);
-            }
-            if (mol_max > chunk_max) chunk_max = mol_max;
-            if (mol_max > 1e-7 && chunk.core[static_cast<std::size_t>(i)]) ++chunk_n_changed_core;
-            if (mol_max >= tolerance) {
-                ++chunk_n_above;
-                if (chunk.core[static_cast<std::size_t>(i)]) ++chunk_n_above_core;
-            }
-        }
-        const size_t chunk = static_cast<size_t>(begin / mol_chunk);
-        chunk_max_diff[chunk] = chunk_max;
-        chunk_changed_core[chunk] = chunk_n_changed_core;
-        chunk_above_tol[chunk] = chunk_n_above;
-        chunk_above_tol_core[chunk] = chunk_n_above_core;
-    });
-
-    for (std::int64_t c = 0; c < n_chunks; ++c) {
-        stats.max_diff = std::max(stats.max_diff, chunk_max_diff[static_cast<size_t>(c)]);
-        stats.changed += chunk_changed_core[static_cast<size_t>(c)];
-        stats.above_tol += chunk_above_tol[static_cast<size_t>(c)];
-        stats.above_tol_core += chunk_above_tol_core[static_cast<size_t>(c)];
-    }
-    return stats;
-}
-
-/// Initialize n_clusters x n_rows probabilities from the profiles, exactly like
-/// cluster_molecules_on_mrf()'s init_assignment_probs_inner.
-void initialize_mrf_probs(const MrfInput& input, const Eigen::MatrixXd& exprs,
-                          int n_clusters, float* probs) {
-    for (std::int64_t i = 0; i < input.n_rows; ++i) {
-        const int g0 = input.genes[static_cast<std::size_t>(i)] - 1;
-        double col_sum = 0.0;
-        for (int k = 0; k < n_clusters; ++k) {
-            const double p = (g0 >= 0) ? exprs(k, g0) : (1.0 / n_clusters);
-            probs[static_cast<std::size_t>(i) * n_clusters + k] = static_cast<float>(p);
-            col_sum += p;
-        }
-        if (col_sum > 1e-100)
-            for (int k = 0; k < n_clusters; ++k)
-                probs[static_cast<std::size_t>(i) * n_clusters + k] /= col_sum;
-        else
-            for (int k = 0; k < n_clusters; ++k)
-                probs[static_cast<std::size_t>(i) * n_clusters + k] = 1.0 / n_clusters;
-    }
-}
-
 /// Add the core molecules' confidence-weighted probabilities to the profile
 /// sums, in molecule order (the order of the monolith's gene-wise M-step).
 void accumulate_profile_sums(const MrfInput& input, const std::vector<std::uint8_t>* core,
@@ -2902,34 +2721,13 @@ void accumulate_profile_sums(const MrfInput& input, const std::vector<std::uint8
     }
 }
 
-/// The M-step of cluster_molecules_on_mrf(): pseudocount smoothing during the
-/// iterations, plain row normalisation for the final profiles.
-void mrf_m_step(Eigen::MatrixXd* exprs, const Eigen::MatrixXd& sums, bool pseudocount) {
-    *exprs = sums;
-    for (int k = 0; k < exprs->rows(); ++k) {
-        const double row_sum = exprs->row(k).sum();
-        const double norm = pseudocount ? row_sum + 1.0 : row_sum;
-        if (!pseudocount && !(row_sum > 0)) continue;
-        for (int g = 0; g < exprs->cols(); ++g) {
-            (*exprs)(k, g) = pseudocount ? ((*exprs)(k, g) + 1.0) / norm
-                                         : (*exprs)(k, g) / norm;
-        }
-    }
-}
-
 void write_chunk_labels(const std::string& dir, int chunk_id, const MrfInput& input,
                         const std::vector<std::int32_t>& store_row, const float* probs,
                         int n_clusters) {
     std::vector<std::int32_t> labels(static_cast<std::size_t>(input.n_rows));
-    for (std::int64_t i = 0; i < input.n_rows; ++i) {
-        int best_k = 0;
-        float best_p = probs[static_cast<std::size_t>(i) * n_clusters];
-        for (int k = 1; k < n_clusters; ++k) {
-            const float p = probs[static_cast<std::size_t>(i) * n_clusters + k];
-            if (p > best_p) { best_p = p; best_k = k; }
-        }
-        labels[static_cast<std::size_t>(store_row[static_cast<std::size_t>(i)])] = best_k + 1;
-    }
+    for (std::int64_t i = 0; i < input.n_rows; ++i)
+        labels[static_cast<std::size_t>(store_row[static_cast<std::size_t>(i)])] =
+            detail::mrf_label(probs, n_clusters, i);
     const std::string path = chunk_labels_path(dir, chunk_id);
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
@@ -3187,7 +2985,7 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         std::vector<float>* probs =
             residency.probabilities_resident[c] ? &memory_probs[c] : &file_probs;
         probs->resize(static_cast<std::size_t>(info.rows) * n_clusters);
-        initialize_mrf_probs(*input, exprs, n_clusters, probs->data());
+        detail::mrf_init_probs(input->genes.data(), input->n_rows, exprs, probs->data());
         if (!residency.probabilities_resident[c]) {
             const std::string path = chunk_mrf_probabilities_path(dir, info.chunk_id);
             std::ofstream out(path, std::ios::binary | std::ios::trunc);
@@ -3235,7 +3033,7 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         const auto iter_t0 = clock_type::now();
         result.trajectory.push_back(exprs);
         sums.setZero();
-        MrfEpochStats total;
+        detail::MrfStepStats total;
         double prefetch_wait = 0.0;
         for (std::size_t c = 0; c < chunks.size(); ++c) {
             const ChunkPhase1Info& info = chunks[c];
@@ -3270,13 +3068,14 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
             // the sums, and whatever is still in flight meets the next chunk's
             // read.
             prefetch_next(c);
-            const MrfEpochStats stats = mrf_e_step(
-                *input, *chunk, exprs, n_clusters, options.cluster_mrf_weight,
-                options.cluster_tolerance, probs, &e_step_records);
+            const detail::MrfStepStats stats = detail::mrf_e_step<Idx>(
+                input->genes.data(), input->confidence.data(), input->n_rows, chunk->graph,
+                exprs, options.cluster_mrf_weight, options.cluster_tolerance,
+                chunk->core.data(), probs, &e_step_records);
             total.max_diff = std::max(total.max_diff, stats.max_diff);
             total.changed += stats.changed;
             total.above_tol += stats.above_tol;
-            total.above_tol_core += stats.above_tol_core;
+            total.above_tol_counted += stats.above_tol_counted;
             const std::vector<std::uint8_t>* core = &chunk->core;
             accumulate_profile_sums(*input, core, probs, n_clusters, &sums);
             if (!residency.probabilities_resident[c]) {
@@ -3289,12 +3088,13 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
                 if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
             }
         }
-        mrf_m_step(&exprs, sums, /*pseudocount=*/true);
+        exprs = sums;
+        detail::mrf_normalise_profiles(&exprs, /*pseudocount=*/true);
         result.iterations = iter + 1;
         result.max_diffs.push_back(total.max_diff);
         result.change_fracs.push_back(static_cast<double>(total.changed) /
                                       static_cast<double>(std::max<std::int64_t>(1, n_core)));
-        const double above_tol_frac = static_cast<double>(total.above_tol_core) /
+        const double above_tol_frac = static_cast<double>(total.above_tol_counted) /
                                       static_cast<double>(std::max<std::int64_t>(1, n_core));
         result.above_tol_fracs.push_back(above_tol_frac);
         above_tol_counts.push_back(total.above_tol);
@@ -3327,7 +3127,8 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
                      above_tol_counts.empty() ? 0.0 :
                      static_cast<double>(above_tol_counts.back()) / static_cast<double>(n_core));
     // The final profiles without the pseudocount, exactly as the monolith.
-    mrf_m_step(&exprs, sums, /*pseudocount=*/false);
+    exprs = sums;
+    detail::mrf_normalise_profiles(&exprs, /*pseudocount=*/false);
     result.final_exprs = exprs;
     result.tolerance = options.cluster_tolerance;
     result.stop_window = stop_window;
