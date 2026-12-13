@@ -264,7 +264,7 @@ TEST(ChunkNcv, ReusableAnchorIndexMatchesKnnParallel) {
     }
     const baysor::KnnIndex index(anchors);
     for (int k : {1, 3, 15, 40}) {
-        const auto reference = baysor::knn_parallel(anchors, queries, k, /*sorted=*/true);
+        const auto reference = baysor::knn_parallel(anchors, queries, k);
         const auto got = index.knn(queries, k);
         ASSERT_EQ(got.n, reference.n);
         ASSERT_EQ(got.k, reference.k);

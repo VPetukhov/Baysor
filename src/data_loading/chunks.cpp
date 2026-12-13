@@ -2997,7 +2997,7 @@ std::pair<double, double> scale_from_centres(const std::vector<std::array<double
         mat(1, i) = centres[static_cast<std::size_t>(i)][1];
         if (n_dims >= 3) mat(2, i) = centres[static_cast<std::size_t>(i)][2];
     }
-    const auto knn = knn_parallel(mat, mat, std::min(8, n), true);
+    const auto knn = knn_parallel(mat, mat, std::min(8, n));
     std::vector<double> radii(static_cast<std::size_t>(n));
     for (int i = 0; i < n; ++i) {
         const int nn = (knn.idx_row(i)[0] == i) ? 1 : 0;

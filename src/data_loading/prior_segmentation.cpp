@@ -422,7 +422,7 @@ std::pair<double, double> estimate_scale_from_assignment(
 
     // For each center, find distance to nearest neighbor, then take radius = dist / 2.
     // With k >= 3 the kNN rows always hold a non-self neighbour.
-    auto knn = knn_parallel(center_mat, center_mat, std::min(8, n_centers), true);
+    auto knn = knn_parallel(center_mat, center_mat, std::min(8, n_centers));
     std::vector<double> radii(n_centers);
     for (int i = 0; i < n_centers; ++i) {
         const int nn = (knn.idx_row(i)[0] == i) ? 1 : 0;  // first non-self neighbour

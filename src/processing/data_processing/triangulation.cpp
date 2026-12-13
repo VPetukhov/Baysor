@@ -50,7 +50,7 @@ void normalize_points_no_jitter(Eigen::MatrixXd& points, double* normalization_f
 template<class IdxT>
 void jitter_duplicate_points(Eigen::MatrixXd& out, int dims, std::int64_t n,
                              int* rng_draws) {
-    auto knn = knn_parallel<IdxT>(out, out, 2, true);
+    auto knn = knn_parallel<IdxT>(out, out, 2);
     auto& rng = global_xoshiro_rng();
     for (std::int64_t i = 0; i < n; ++i) {
         if (knn.k >= 2 && knn.dist_row(i)[1] < 1e-6) {
@@ -289,13 +289,13 @@ AdjacencyPreparation prepare_adjacency(const Eigen::MatrixXd& normalized_points)
     // every later jitter of the same cloud draws in the same ascending order.
     if (!use_wide_molecule_ids(n)) {
         const auto knn = knn_parallel<NarrowMoleculeIndex>(normalized_points, normalized_points,
-                                                           2, true);
+                                                           2);
         for (std::int64_t i = 0; i < n; ++i) {
             if (knn.k >= 2 && knn.dist_row(i)[1] < 1e-6) out.duplicates.push_back(i);
         }
     } else {
         const auto knn = knn_parallel<WideMoleculeIndex>(normalized_points, normalized_points,
-                                                         2, true);
+                                                         2);
         for (std::int64_t i = 0; i < n; ++i) {
             if (knn.k >= 2 && knn.dist_row(i)[1] < 1e-6) out.duplicates.push_back(i);
         }

@@ -53,10 +53,11 @@ KDTree<IdxT> make_tree(const EigenColMajorAdaptor& adaptor) {
                         nanoflann::KDTreeSingleIndexAdaptorParams(/* max_leaf = */ 10));
 }
 
-/// The rows of every column of `queries` against `tree` (`n_tree` points).
+/// The rows of every column of `queries` against `tree` (`n_tree` points),
+/// ordered by (distance, index).
 template<class IdxT>
 KnnResult<IdxT> knn_rows(const KDTree<IdxT>& tree, std::int64_t n_tree,
-                         const Eigen::MatrixXd& queries, int k, bool sort_ties) {
+                         const Eigen::MatrixXd& queries, int k) {
     const std::int64_t n_query = static_cast<std::int64_t>(queries.cols());
     KnnResult<IdxT> result;
     result.n = n_query;
@@ -67,7 +68,7 @@ KnnResult<IdxT> knn_rows(const KDTree<IdxT>& tree, std::int64_t n_tree,
     result.distances.resize(result_size);
     parallel_for(0, n_query, 256, [&](std::int64_t i) {
         const std::size_t offset = static_cast<std::size_t>(i) * static_cast<std::size_t>(result.k);
-        query_row(tree, queries.col(i).data(), result.k, sort_ties,
+        query_row(tree, queries.col(i).data(), result.k, /*sort_ties=*/true,
                   result.indices.data() + offset, result.distances.data() + offset);
     });
     return result;
@@ -108,12 +109,11 @@ template<class IdxT>
 KnnResult<IdxT> knn_parallel(
     const Eigen::MatrixXd& tree_points,
     const Eigen::MatrixXd& query_points,
-    int k,
-    bool sorted
+    int k
 ) {
     if (tree_points.cols() == 0 || query_points.cols() == 0 || k <= 0) return {};
     EigenColMajorAdaptor adaptor(tree_points);
-    return knn_rows(make_tree<IdxT>(adaptor), tree_points.cols(), query_points, k, sorted);
+    return knn_rows(make_tree<IdxT>(adaptor), tree_points.cols(), query_points, k);
 }
 
 template<class IdxT>
@@ -185,15 +185,15 @@ std::int64_t KnnIndex::size() const { return impl_->points.cols(); }
 
 KnnResult<NarrowMoleculeIndex> KnnIndex::knn(const Eigen::MatrixXd& query_points, int k) const {
     if (impl_->points.cols() == 0 || query_points.cols() == 0 || k <= 0) return {};
-    return knn_rows(*impl_->tree, impl_->points.cols(), query_points, k, /*sort_ties=*/true);
+    return knn_rows(*impl_->tree, impl_->points.cols(), query_points, k);
 }
 
 template struct KnnResult<NarrowMoleculeIndex>;
 template struct KnnResult<WideMoleculeIndex>;
 template KnnResult<NarrowMoleculeIndex> knn_parallel<NarrowMoleculeIndex>(
-    const Eigen::MatrixXd&, const Eigen::MatrixXd&, int, bool);
+    const Eigen::MatrixXd&, const Eigen::MatrixXd&, int);
 template KnnResult<WideMoleculeIndex> knn_parallel<WideMoleculeIndex>(
-    const Eigen::MatrixXd&, const Eigen::MatrixXd&, int, bool);
+    const Eigen::MatrixXd&, const Eigen::MatrixXd&, int);
 template std::vector<double> knn_kth_distances<NarrowMoleculeIndex>(
     const Eigen::MatrixXd&, int, int);
 template std::vector<double> knn_kth_distances<WideMoleculeIndex>(

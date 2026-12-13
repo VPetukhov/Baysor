@@ -1574,7 +1574,7 @@ TEST(KNN, SmallGrid) {
     pts.col(2) << 0.0, 1.0;
     pts.col(3) << 1.0, 1.0;
 
-    auto result = baysor::knn_parallel(pts, pts, 3, true);
+    auto result = baysor::knn_parallel(pts, pts, 3);
 
     ASSERT_EQ(result.n, 4);
     ASSERT_EQ(result.k, 3);
@@ -1594,7 +1594,7 @@ TEST(KNN, SelfQuery) {
     pts.col(1) << 3.0, 0.0;
     pts.col(2) << 0.0, 4.0;
 
-    auto result = baysor::knn_parallel(pts, pts, 2, true);
+    auto result = baysor::knn_parallel(pts, pts, 2);
 
     // First neighbor is always self
     for (int i = 0; i < 3; ++i) {
@@ -1608,7 +1608,7 @@ TEST(KNN, 3D) {
     pts.col(0) << 0.0, 0.0, 0.0;
     pts.col(1) << 3.0, 4.0, 0.0;
 
-    auto result = baysor::knn_parallel(pts, pts, 2, true);
+    auto result = baysor::knn_parallel(pts, pts, 2);
 
     EXPECT_NEAR(result.dist_row(0)[1], 5.0, 1e-10);
     EXPECT_NEAR(result.dist_row(1)[1], 5.0, 1e-10);
@@ -1624,7 +1624,7 @@ TEST(KNN, 3DTieOrderIsDeterministic) {
     Eigen::MatrixXd query(3, 1);
     query.col(0) = pts.col(0);
 
-    auto result = baysor::knn_parallel(pts, query, 4, true);
+    auto result = baysor::knn_parallel(pts, query, 4);
 
     ASSERT_EQ(result.n, 1);
     ASSERT_EQ(result.k, 4);
