@@ -221,7 +221,7 @@ InitialParams<N> cell_centers_uniformly(
         for (auto& c : covs) c = cov;
     } else {
         // Compute sample covariance per cluster
-        auto ids_by_cluster = split_ids<IdxT>(cluster_labels, n_clusters, /*drop_zero=*/true);
+        auto ids_by_cluster = split_ids<IdxT>(cluster_labels, n_clusters);
 
         // First pass: compute per-cluster sample covariances
         std::vector<bool> valid(n_clusters, false);
@@ -338,7 +338,7 @@ BmmData<N, IdxT> initialize_bmm_data(
     std::vector<Component<N>> components;
     components.reserve(actual_n_cells);
 
-    auto n_samples_per_cell = count_array(init.assignment, actual_n_cells, /*drop_zero=*/true);
+    auto n_samples_per_cell = count_array(init.assignment, actual_n_cells);
 
     for (int ci = 0; ci < actual_n_cells; ++ci) {
         Eigen::Matrix<double, N, 1> center = init.centers.row(ci).transpose();
@@ -392,7 +392,7 @@ BmmData<N, IdxT> initialize_bmm_data(
         int max_seg = *std::max_element(
             mol_data.prior_segmentation.begin(), mol_data.prior_segmentation.end());
         bm_data.n_molecules_per_segment = count_array(
-            mol_data.prior_segmentation, max_seg, /*drop_zero=*/true);
+            mol_data.prior_segmentation, max_seg);
         bm_data.update_n_mols_per_segment();
     }
 

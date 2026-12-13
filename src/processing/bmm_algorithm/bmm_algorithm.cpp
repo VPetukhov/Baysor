@@ -104,7 +104,7 @@ static void counting_sort_phase(ParallelRegion& region, IdxT* hist, int n_blocks
 
 // Group molecule ids by component into workspace.ids_by_comp (ids ascending
 // inside each group, i.e. the same groups as split_ids(assignment, nc,
-// drop_zero=true)) instead of nc freshly allocated vectors per call.
+// (its groups)) instead of nc freshly allocated vectors per call.
 // Parallel counting sort: per-block histograms, prefix sums, then each block
 // scatters its molecules in ascending order, so the result does not depend
 // on the number of workers. `after_prefix` runs in the single block of the

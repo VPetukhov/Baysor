@@ -212,24 +212,19 @@ int default_param_value(const std::string& param, int min_molecules_per_cell,
     if (min_molecules_per_cell <= 0) {
         throw std::runtime_error("Either '" + param + "' or 'min_molecules_per_cell' must be provided");
     }
-    min_molecules_per_cell = imax(min_molecules_per_cell, 3);
+    min_molecules_per_cell = std::max(min_molecules_per_cell, 3);
 
     if (param == "min_molecules_per_segment") {
-        // Use integer division (floor) to match Julia's round-half-to-even behaviour:
-        // round(10/4) = round(2.5) → 2 in Julia (banker's rounding), 3 in C++ std::round.
-        return imax(min_molecules_per_cell / 4, 2);
+        // Integer division (floor), as Julia's implicit round-half-to-even does for this case.
+        return std::max(min_molecules_per_cell / 4, 2);
     }
     if (param == "confidence_nn_id") {
-        return imax(min_molecules_per_cell / 2 + 1, 5);
+        return std::max(min_molecules_per_cell / 2 + 1, 5);
     }
     if (param == "composition_neighborhood") {
-        if (n_genes <= 0) return imax(min_molecules_per_cell, 3);
-        const int gene_driven = imin(n_genes / 10, kNcvMaxAutoNeighbors);
-        return imax(imax(gene_driven, min_molecules_per_cell), 3);
-    }
-    if (param == "n_gene_pcs") {
-        if (n_genes <= 0) throw std::runtime_error("Either 'n_gene_pcs' or 'n_genes' must be provided");
-        return imin(imax(n_genes / 3, 30), imin(100, n_genes));
+        if (n_genes <= 0) return std::max(min_molecules_per_cell, 3);
+        const int gene_driven = std::min(n_genes / 10, kNcvMaxAutoNeighbors);
+        return std::max(std::max(gene_driven, min_molecules_per_cell), 3);
     }
     if (param == "n_cells_init") {
         if (n_molecules <= 0) throw std::runtime_error("Either 'n_cells_init' or 'n_molecules' must be provided");

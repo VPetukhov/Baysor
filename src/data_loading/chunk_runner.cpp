@@ -961,7 +961,7 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     stage.emplace("seg write", chunk.component, chunk.id, n);
     const auto t_write = clock_type::now();
     const std::vector<std::vector<IdxT>> ids_by_cell =
-        split_ids<IdxT>(seg.assignment, seg.n_cells, /*drop_zero=*/true);
+        split_ids<IdxT>(seg.assignment, seg.n_cells);
     const std::vector<double>* ac = seg.assignment_confidence.empty()
         ? nullptr : &seg.assignment_confidence;
     const std::vector<CellStatsRow> rows = compute_cell_stats_rows<IdxT>(

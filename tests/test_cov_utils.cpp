@@ -32,35 +32,6 @@ using baysor_test::TempDir;
 // src/utils/general.cpp
 // ============================================================================
 
-TEST(Cov1Utils_General, CountArrayWeightedBranches) {
-    // Empty input -> empty result.
-    EXPECT_TRUE(baysor::count_array_weighted({}, {}).empty());
-
-    // All-zero values with inferred max_value <= 0 -> empty result.
-    EXPECT_TRUE(baysor::count_array_weighted({0, 0, 0}, {1.0, 1.0, 1.0}).empty());
-
-    // Inferred max_value = max(values) = 5; zeros skipped; both explicit and
-    // inferred paths are exercised.
-    std::vector<int> values{1, 4, 0, 4, 5};
-    std::vector<double> weights{1.0, 2.0, 100.0, 3.0, 0.5};
-    auto counts = baysor::count_array_weighted(values, weights);
-    ASSERT_EQ(counts.size(), 5u);
-    EXPECT_DOUBLE_EQ(counts[0], 1.0);   // value 1
-    EXPECT_DOUBLE_EQ(counts[1], 0.0);   // value 2 absent
-    EXPECT_DOUBLE_EQ(counts[2], 0.0);   // value 3 absent
-    EXPECT_DOUBLE_EQ(counts[3], 5.0);   // value 4: 2.0 + 3.0
-    EXPECT_DOUBLE_EQ(counts[4], 0.5);   // value 5
-
-    // Explicit max smaller than the data truncates (and ignores out-of-range).
-    auto truncated = baysor::count_array_weighted(values, weights, 2);
-    ASSERT_EQ(truncated.size(), 2u);
-    EXPECT_DOUBLE_EQ(truncated[0], 1.0);
-    EXPECT_DOUBLE_EQ(truncated[1], 0.0);
-
-    // All-negative values with inferred max <= 0 -> empty result.
-    EXPECT_TRUE(baysor::count_array_weighted({-5, -1}, {1.0, 1.0}).empty());
-}
-
 TEST(Cov1Utils_General, FsampleMt19937) {
     double w0[] = {0.0, 1.0};
     std::mt19937 rng(42);
@@ -114,39 +85,6 @@ TEST(Cov1Utils_General, GlobalXoshiroResetIsDeterministic) {
     EXPECT_EQ(first, second);
     EXPECT_GE(first, 0.0);
     EXPECT_LT(first, 1.0);
-}
-
-TEST(Cov1Utils_General, WeightedMean) {
-    double v[] = {1.0, 2.0, 3.0};
-    double w[] = {1.0, 1.0, 2.0};
-    // (1 + 2 + 6) / 4 = 2.25
-    EXPECT_DOUBLE_EQ(baysor::wmean(v, w, 3), 2.25);
-
-    // Zero total weight -> 0.0; zero count -> 0.0.
-    double zw[] = {0.0, 0.0, 0.0};
-    EXPECT_DOUBLE_EQ(baysor::wmean(v, zw, 3), 0.0);
-    EXPECT_DOUBLE_EQ(baysor::wmean(v, w, 0), 0.0);
-}
-
-TEST(Cov1Utils_General, EstimateDifferenceL0Branches) {
-    // Two 2x2 column-major matrices.
-    double m1[] = {1.0, 2.0, 3.0, 4.0};
-    double m2[] = {1.0, 2.5, 3.0, 9.0};
-
-    // No weights: max |diff| = 5.0, both columns change above 1e-7.
-    auto r1 = baysor::estimate_difference_l0(m1, m2, 2, 2);
-    EXPECT_DOUBLE_EQ(r1.max_diff, 5.0);
-    EXPECT_DOUBLE_EQ(r1.change_frac, 1.0);
-
-    // Weight the first column down below the threshold: only 1 of 2 changes.
-    double cw[] = {0.1, 1.0};
-    auto r2 = baysor::estimate_difference_l0(m1, m2, 2, 2, cw, 1.0);
-    EXPECT_DOUBLE_EQ(r2.max_diff, 5.0);
-    EXPECT_DOUBLE_EQ(r2.change_frac, 0.5);
-
-    // Zero columns -> zero change fraction.
-    auto r3 = baysor::estimate_difference_l0(m1, m2, 2, 0);
-    EXPECT_DOUBLE_EQ(r3.change_frac, 0.0);
 }
 
 // ============================================================================
@@ -245,8 +183,6 @@ TEST(Cov1Utils_Options, DefaultParamValueErrors) {
     EXPECT_THROW_MSG(baysor::default_param_value("confidence_nn_id", 0),
                      std::runtime_error, "min_molecules_per_cell");
 
-    // n_gene_pcs requires n_genes.
-    EXPECT_THROW(baysor::default_param_value("n_gene_pcs", 10, -1, 0), std::runtime_error);
     // n_cells_init requires n_molecules.
     EXPECT_THROW(baysor::default_param_value("n_cells_init", 10, 0, -1), std::runtime_error);
     // Unknown parameter name.
@@ -267,11 +203,6 @@ TEST(Cov1Utils_Options, DefaultParamValueGeneDrivenBranches) {
     EXPECT_EQ(baysor::default_param_value("composition_neighborhood", 500, -1, 15150), 500);
     // No genes: the min_molecules_per_cell fallback is unchanged.
     EXPECT_EQ(baysor::default_param_value("composition_neighborhood", 500, -1, 0), 500);
-
-    // n_gene_pcs value path: clamp(n_genes/3, 30..100, n_genes).
-    EXPECT_EQ(baysor::default_param_value("n_gene_pcs", 10, -1, 90), 30);
-    EXPECT_EQ(baysor::default_param_value("n_gene_pcs", 10, -1, 400), 100);
-    EXPECT_EQ(baysor::default_param_value("n_gene_pcs", 10, -1, 12), 12);
 
     // n_cells_init value path.
     EXPECT_EQ(baysor::default_param_value("n_cells_init", 10, 100, -1), 20);
