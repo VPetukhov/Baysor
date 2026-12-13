@@ -926,8 +926,7 @@ static std::vector<std::string> compute_fast_ncv_colors(
         Xoshiro256pp& rng = global_xoshiro_rng();
         const auto rng_state = rng.state();
         {
-            const AdjacencyResult<IdxT> edges = adjacency_list<IdxT>(
-                std::move(pos), /*filter=*/true, /*n_mads=*/2.0, /*k_adj=*/5, AdjacencyType::Auto);
+            const AdjacencyResult<IdxT> edges = adjacency_list<IdxT>(std::move(pos), /*filter=*/true);
             own_graph = build_molecule_graph_compact_from_edges<IdxT>(edges, data.n_molecules());
         }
         rng.set_state(rng_state);
@@ -1319,7 +1318,7 @@ static int segment_dataset(
             set_stage("building the molecule graph");
             spdlog::info("Building molecule graph...");
             adj_list = build_molecule_graph_compact<IdxT>(
-                data, /*filter=*/true, AdjacencyType::Auto, std::move(conf_details.adjacency));
+                data, /*filter=*/true, std::move(conf_details.adjacency));
             // The graph build frees a second adjacency, a position matrix and the
             // edge temporaries of the filter; hand those pages back before the
             // segmentation allocates its own.

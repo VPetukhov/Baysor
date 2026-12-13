@@ -150,13 +150,12 @@ ConfidenceEstimationDetails<IdxT> estimate_confidence_details(
     // Build molecule graph (unfiltered, matching Julia); the edges are
     // returned for reuse by the segmentation graph, so build them from the
     // matrix above, which is not read again.
-    auto adj_edges = adjacency_list<IdxT>(std::move(pos), /*filter=*/false, /*n_mads=*/2.0,
-                                          /*k_adj=*/5, AdjacencyType::Auto);
+    auto adj_edges = adjacency_list<IdxT>(std::move(pos), /*filter=*/false);
     auto adj_list = build_molecule_graph_compact_from_edges<IdxT>(adj_edges, n);
     // With jittered duplicates the segmentation graph recomputes its edges
-    // (build_molecule_graph_compact() looks at the draw count only), so the
+    // (build_molecule_graph_compact() looks at the duplicate list only), so the
     // edge list is dead from here on: release it before the noise-model fit.
-    if (adj_edges.normalize_rng_draws != 0) {
+    if (!adj_edges.duplicates.empty()) {
         std::vector<IdxT>().swap(adj_edges.edge_src);
         std::vector<IdxT>().swap(adj_edges.edge_dst);
         std::vector<double>().swap(adj_edges.edge_dists);

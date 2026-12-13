@@ -274,7 +274,7 @@ MonolithRun run_monolith(MoleculeData data, int nn_id, double prior_confidence) 
     out.fit = std::move(details.fit_result);
     GraphParams graph;
     MoleculeGraph<NarrowMoleculeIndex> adj = build_molecule_graph_compact<NarrowMoleculeIndex>(
-        data, /*filter=*/true, AdjacencyType::Auto, std::move(details.adjacency),
+        data, /*filter=*/true, std::move(details.adjacency),
         nullptr, &graph);
     out.graph = graph;
     out.molecule_graph = std::move(adj);
@@ -2116,16 +2116,14 @@ TEST(ChunkFits, PreparedAdjacencyMatchesTheFullBuild) {
             Eigen::MatrixXd first_points = normalized;
             AdjacencyResult<baysor::NarrowMoleculeIndex> prepared_first =
                 adjacency_list_normalized<baysor::NarrowMoleculeIndex>(
-                    std::move(first_points), preparation, /*filter=*/false,
-                    /*n_mads=*/2.0, /*k_adj=*/5, AdjacencyType::Auto, normalization_factor);
+                    std::move(first_points), preparation, /*filter=*/false, normalization_factor);
             const std::array<std::uint64_t, 4> after_prepared_first =
                 global_xoshiro_rng().state();
             Eigen::MatrixXd second_points = points;
             normalize_points_only(second_points);
             AdjacencyResult<baysor::NarrowMoleculeIndex> prepared_second =
                 adjacency_list_normalized<baysor::NarrowMoleculeIndex>(
-                    std::move(second_points), preparation, /*filter=*/false,
-                    /*n_mads=*/2.0, /*k_adj=*/5, AdjacencyType::Auto, normalization_factor);
+                    std::move(second_points), preparation, /*filter=*/false, normalization_factor);
             global_xoshiro_rng().set_state(saved);
 
             EXPECT_EQ(after_prepared_first, after_first);
@@ -2134,8 +2132,8 @@ TEST(ChunkFits, PreparedAdjacencyMatchesTheFullBuild) {
             // header and the segmentation's thresholds read it).
             EXPECT_DOUBLE_EQ(prepared_first.normalization_factor, first.normalization_factor);
             EXPECT_DOUBLE_EQ(prepared_second.normalization_factor, second.normalization_factor);
-            EXPECT_EQ(prepared_first.normalize_rng_draws, first.normalize_rng_draws);
-            EXPECT_EQ(preparation.rng_draws, first.normalize_rng_draws);
+            EXPECT_EQ(prepared_first.duplicates, first.duplicates);
+            EXPECT_EQ(preparation.duplicates, first.duplicates);
             EXPECT_EQ(prepared_first.edge_src, first.edge_src);
             EXPECT_EQ(prepared_first.edge_dst, first.edge_dst);
             EXPECT_EQ(std::memcmp(prepared_first.edge_dists.data(), first.edge_dists.data(),
@@ -2145,13 +2143,13 @@ TEST(ChunkFits, PreparedAdjacencyMatchesTheFullBuild) {
             EXPECT_EQ(std::memcmp(prepared_second.edge_dists.data(), second.edge_dists.data(),
                                   second.edge_dists.size() * sizeof(double)), 0);
             if (duplicates) {
-                EXPECT_GT(first.normalize_rng_draws, 0);
+                EXPECT_FALSE(first.duplicates.empty());
                 // The second build is a different graph (fresh draws).
                 EXPECT_GT(second.edge_src.size(), 0u);
                 EXPECT_FALSE(second.edge_src == first.edge_src &&
                              second.edge_dists == first.edge_dists);
             } else {
-                EXPECT_EQ(first.normalize_rng_draws, 0);
+                EXPECT_TRUE(first.duplicates.empty());
             }
         }
     }

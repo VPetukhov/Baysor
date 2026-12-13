@@ -1484,8 +1484,7 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     const AdjacencyPreparation preparation = prepare_adjacency(pos);
     const double prepare_seconds = seconds_since(t_adjacency);
     AdjacencyResult<IdxT> edges = adjacency_list_normalized<IdxT>(
-        pos, preparation, /*filter=*/false, /*n_mads=*/2.0, /*k_adj=*/5, AdjacencyType::Auto,
-        normalization_factor);
+        pos, preparation, /*filter=*/false, normalization_factor);
     const double confidence_adjacency_seconds = seconds_since(t_adjacency) - prepare_seconds;
     const std::array<std::uint64_t, 4> after_confidence_adjacency =
         global_xoshiro_rng().state();
@@ -1618,7 +1617,7 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
         fs::remove(chunk_mrf_fit_graph_path(dir, chunk_id), ec);
         fs::remove(chunk_noise_cache_path(dir, chunk_id), ec);
     }
-    if (edges.normalize_rng_draws != 0) {
+    if (!edges.duplicates.empty()) {
         global_xoshiro_rng().set_state(after_confidence_adjacency);
         const auto t_graph = clock_type::now();
         // The same cloud, normalized (the same divisor) and jittered with the
@@ -1634,8 +1633,7 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
                                      "adjacencies");
         }
         AdjacencyResult<IdxT> clustering_edges = adjacency_list_normalized<IdxT>(
-            std::move(graph_pos), preparation, /*filter=*/false, /*n_mads=*/2.0,
-            /*k_adj=*/5, AdjacencyType::Auto, graph_factor);
+            std::move(graph_pos), preparation, /*filter=*/false, graph_factor);
         info.graph_adjacency_seconds = seconds_since(t_graph);
         global_xoshiro_rng().set_state(saved_rng_state);
         const std::int64_t n_clustering_edges =

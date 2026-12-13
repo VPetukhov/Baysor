@@ -703,12 +703,13 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     // so a chunk's result does not depend on the ones before it (a resumed
     // run skips them). With duplicate coordinates the monolith's stream has
     // passed the duplicate-point jitter of its confidence and graph stages;
-    // replay those two passes on the BMM state's position matrix (the same
-    // values, and it does not sit under another copy of them).
+    // consume those two passes' draws (one duplicate search, no copy of the
+    // position matrix).
     reset_global_xoshiro_rng();
     if (edge_file.second_graph) {
-        replay_confidence_jitter_rng(bm_data.position_data);
-        replay_confidence_jitter_rng(bm_data.position_data);
+        // The confidence stage's jitter and the graph stage's: one duplicate
+        // search, then both passes' draws.
+        replay_confidence_jitter_rng(bm_data.position_data, /*passes=*/2);
     }
 
     BmmOptions bmm_options;

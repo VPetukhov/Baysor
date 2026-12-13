@@ -1,16 +1,17 @@
 #include "baysor/processing/data_processing/triangulation.h"
 #include "baysor/processing/utils/utils.h"
 #include "baysor/utils/general.h"
+#include "baysor/utils/thread_pool.h"
 
 #include <CGAL/Exact_predicates_inexact_constructions_kernel.h>
 #include <CGAL/Delaunay_triangulation_2.h>
 #include <CGAL/Triangulation_vertex_base_with_info_2.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <numeric>
-#include <random>
 
 namespace baysor {
 
@@ -24,11 +25,22 @@ namespace {
 /// this, so a pair's distance changes by at most twice the vector's length.
 constexpr double kJitterAmplitude = 1e-5;
 
-/// The shift and the scale of the normalization, without the jitter: subtract
-/// the per-row minimum, divide by 1.1 x the largest coordinate and move the
-/// cloud to [1.01, ~1.9]. No RNG draws, so a second adjacency of the same
-/// cloud can reuse the result.
-void normalize_points_no_jitter(Eigen::MatrixXd& points, double* normalization_factor) {
+/// The duplicate points of a normalized cloud: every point whose distance to
+/// its nearest other point is below 1e-6, in ascending order.
+template<class IdxT>
+std::vector<std::int64_t> duplicate_points(const Eigen::MatrixXd& points) {
+    const std::int64_t n = static_cast<std::int64_t>(points.cols());
+    const auto knn = knn_parallel<IdxT>(points, points, 2, true);
+    std::vector<std::int64_t> duplicates;
+    for (std::int64_t i = 0; i < n; ++i) {
+        if (knn.k >= 2 && knn.dist_row(i)[1] < 1e-6) duplicates.push_back(i);
+    }
+    return duplicates;
+}
+
+} // namespace
+
+void normalize_points_only(Eigen::MatrixXd& points, double* normalization_factor) {
     const int dims = static_cast<int>(points.rows());
     const std::int64_t n = static_cast<std::int64_t>(points.cols());
     if (normalization_factor != nullptr) *normalization_factor = 1.0;
@@ -44,49 +56,53 @@ void normalize_points_no_jitter(Eigen::MatrixXd& points, double* normalization_f
     points.array() += 1.01;
 }
 
-/// Jitter of duplicate points, with the kNN index type of the run: the KD-tree
-/// stores one index per point, so a >2^31-point cloud needs a 64-bit index.
-template<class IdxT>
-void jitter_duplicate_points(Eigen::MatrixXd& out, int dims, std::int64_t n,
-                             int* rng_draws) {
-    auto knn = knn_parallel<IdxT>(out, out, 2, true);
+AdjacencyPreparation prepare_adjacency(const Eigen::MatrixXd& normalized_points) {
+    AdjacencyPreparation out;
+    const std::int64_t n = static_cast<std::int64_t>(normalized_points.cols());
+    if (n <= 1) return out;
+    // The index type only sizes the KD-tree's own index array.
+    out.duplicates = use_wide_molecule_ids(n)
+        ? duplicate_points<WideMoleculeIndex>(normalized_points)
+        : duplicate_points<NarrowMoleculeIndex>(normalized_points);
+    return out;
+}
+
+void jitter_points(Eigen::MatrixXd& points, const AdjacencyPreparation& preparation) {
+    const int dims = static_cast<int>(points.rows());
     auto& rng = global_xoshiro_rng();
-    for (std::int64_t i = 0; i < n; ++i) {
-        if (knn.k >= 2 && knn.dist_row(i)[1] < 1e-6) {
-            for (int d = 0; d < dims; ++d) {
-                out(d, i) += (rng.rand_float64() - 0.5) * 2e-5;
-            }
-            if (rng_draws != nullptr) *rng_draws += dims;
+    for (std::int64_t i : preparation.duplicates) {
+        for (int d = 0; d < dims; ++d) {
+            points(d, i) += (rng.rand_float64() - 0.5) * (2.0 * kJitterAmplitude);
         }
     }
 }
 
-} // namespace
-
-Eigen::MatrixXd& normalize_points_inplace(Eigen::MatrixXd& points, int* rng_draws,
+Eigen::MatrixXd& normalize_points_inplace(Eigen::MatrixXd& points,
                                           double* normalization_factor) {
-    const int dims = static_cast<int>(points.rows());
-    const std::int64_t n = static_cast<std::int64_t>(points.cols());
-    if (rng_draws != nullptr) *rng_draws = 0;
-    normalize_points_no_jitter(points, normalization_factor);
-    // Jitter duplicate points (KNN with distance=0 creates self-loops)
-    if (n > 1) {
-        // One dispatch per run (BAYSOR_FORCE_WIDE_INDICES also selects the
-        // wide path): the index type only has to hold n - 1.
-        if (!use_wide_molecule_ids(n)) {
-            jitter_duplicate_points<NarrowMoleculeIndex>(points, dims, n, rng_draws);
-        } else {
-            jitter_duplicate_points<WideMoleculeIndex>(points, dims, n, rng_draws);
-        }
-    }
+    normalize_points_only(points, normalization_factor);
+    jitter_points(points, prepare_adjacency(points));
     return points;
 }
 
-Eigen::MatrixXd normalize_points(const Eigen::MatrixXd& points, int* rng_draws,
-                                 double* normalization_factor) {
+Eigen::MatrixXd normalize_points(const Eigen::MatrixXd& points, double* normalization_factor) {
     Eigen::MatrixXd out = points;
-    normalize_points_inplace(out, rng_draws, normalization_factor);
+    normalize_points_inplace(out, normalization_factor);
     return out;
+}
+
+void replay_confidence_jitter_rng(const Eigen::MatrixXd& points, int passes) {
+    if (points.cols() <= 1 || passes <= 0) return;
+    // The duplicate search is the same one normalize_points_inplace() makes;
+    // each pass then draws `dims` values per duplicate point. The values
+    // themselves are not used, only the stream position.
+    Eigen::MatrixXd copy = points;
+    normalize_points_only(copy);
+    const auto preparation = prepare_adjacency(copy);
+    auto& rng = global_xoshiro_rng();
+    const std::int64_t draws = static_cast<std::int64_t>(points.rows()) *
+                               static_cast<std::int64_t>(preparation.duplicates.size()) *
+                               passes;
+    for (std::int64_t i = 0; i < draws; ++i) rng.rand_float64();
 }
 
 // ============================================================================
@@ -99,7 +115,7 @@ void filter_long_edges(AdjacencyResult<IdxT>& result, double n_mads,
                        GraphParams* recorded) {
     const std::int64_t n = static_cast<std::int64_t>(result.edge_dists.size());
 
-    // log10 of the edge lengths, as stored by the historical implementation.
+    // log10 of the edge lengths, as the threshold is a median + MAD of them.
     auto log_dist = [](double d) { return std::log10(std::max(d, 1e-30)); };
 
     double threshold = 0.0;
@@ -116,10 +132,10 @@ void filter_long_edges(AdjacencyResult<IdxT>& result, double n_mads,
         // is harmless: both statistics are order-free. The filter below
         // recomputes log10 per edge instead of keeping a second array alive.
         std::vector<double> scratch(static_cast<std::size_t>(n));
-        for (std::int64_t i = 0; i < n; ++i) {
+        parallel_for_static(0, n, [&](std::int64_t i) {
             scratch[static_cast<std::size_t>(i)] =
                 log_dist(result.edge_dists[static_cast<std::size_t>(i)]);
-        }
+        });
 
         auto median_of_scratch = [n](std::vector<double>& v) {
             const auto mid = static_cast<std::ptrdiff_t>(n / 2);
@@ -133,9 +149,10 @@ void filter_long_edges(AdjacencyResult<IdxT>& result, double n_mads,
         };
 
         const double median = median_of_scratch(scratch);
-        for (double& v : scratch) {
-            v = std::abs(v - median);
-        }
+        parallel_for_static(0, n, [&](std::int64_t i) {
+            scratch[static_cast<std::size_t>(i)] =
+                std::abs(scratch[static_cast<std::size_t>(i)] - median);
+        });
         double mad = median_of_scratch(scratch);
         mad *= 1.4826; // normalize=true (consistent estimator of std)
         // The scratch copy is not needed for the compaction.
@@ -172,24 +189,64 @@ void filter_long_edges(AdjacencyResult<IdxT>& result, double n_mads,
 
 namespace {
 
-/// The edges and lengths of an already-normalized cloud (the type selection
-/// and everything after the normalization of `adjacency_list`). The jitter, if
-/// any, has been applied by the caller.
+/// The pairs are sorted and deduplicated on the pool: the pairs are bucketed
+/// by the high bits of their first id with an in-place permutation (no second
+/// array, so the graph stage's peak does not grow), each bucket is sorted on
+/// its own, and the order of the pairs is total, so the result is the serial
+/// std::sort's.
 template<class IdxT>
-AdjacencyResult<IdxT> adjacency_edges(Eigen::MatrixXd points, bool filter, double n_mads,
-                                      int k_adj, AdjacencyType type) {
+void sort_and_unique_pairs(std::vector<std::pair<IdxT, IdxT>>& edges) {
+    const std::int64_t n = static_cast<std::int64_t>(edges.size());
+    constexpr std::int64_t kBuckets = 4096;  // the counting sort's granularity
+    constexpr std::int64_t kParallelSortMin = 1 << 16;
+    if (n >= kParallelSortMin) {
+        int shift = 0;
+        while ((n >> shift) >= kBuckets) ++shift;
+        auto bucket_of = [shift](IdxT lo) {
+            return static_cast<std::int64_t>(static_cast<std::uint64_t>(lo) >> shift);
+        };
+        std::vector<std::int64_t> start(static_cast<std::size_t>(kBuckets) + 1, 0);
+        for (const auto& e : edges) {
+            ++start[static_cast<std::size_t>(bucket_of(e.first)) + 1];
+        }
+        for (std::int64_t b = 0; b < kBuckets; ++b) start[b + 1] += start[b];
+        // In-place permutation into the bucket ranges (the "American flag"
+        // scan): a pair that belongs to a later bucket is swapped with the
+        // pair the later bucket fills next.
+        std::vector<std::int64_t> next(start.begin(), start.end() - 1);
+        for (std::int64_t b = 0; b < kBuckets; ++b) {
+            const std::int64_t end = start[static_cast<std::size_t>(b) + 1];
+            while (next[static_cast<std::size_t>(b)] < end) {
+                const std::int64_t pos = next[static_cast<std::size_t>(b)];
+                const auto target =
+                    bucket_of(edges[static_cast<std::size_t>(pos)].first);
+                if (target == b) {
+                    ++next[static_cast<std::size_t>(b)];
+                } else {
+                    std::swap(edges[static_cast<std::size_t>(pos)],
+                              edges[static_cast<std::size_t>(
+                                  next[static_cast<std::size_t>(target)]++)]);
+                }
+            }
+        }
+        parallel_for_static(0, kBuckets, [&](std::int64_t b) {
+            std::sort(edges.begin() + start[static_cast<std::size_t>(b)],
+                      edges.begin() + start[static_cast<std::size_t>(b) + 1]);
+        });
+    } else {
+        std::sort(edges.begin(), edges.end());
+    }
+    edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+}
+
+/// The edges and lengths of an already-normalized and jittered cloud. The
+/// graph is the Delaunay triangulation in 2D and the kNN graph in 3D.
+template<class IdxT>
+AdjacencyResult<IdxT> adjacency_edges(Eigen::MatrixXd points, bool filter) {
     const int dims = static_cast<int>(points.rows());
     const std::int64_t n = static_cast<std::int64_t>(points.cols());
     AdjacencyResult<IdxT> result;
     if (n <= 1) return result;
-
-    // Auto-select type
-    if (type == AdjacencyType::Auto) {
-        type = (dims == 3) ? AdjacencyType::Knn : AdjacencyType::Triangulation;
-    }
-    if (dims == 3 && type == AdjacencyType::Triangulation) {
-        type = AdjacencyType::Knn; // 3D only supports KNN
-    }
 
     Eigen::MatrixXd& norm_pts = points;
 
@@ -198,23 +255,9 @@ AdjacencyResult<IdxT> adjacency_edges(Eigen::MatrixXd points, bool filter, doubl
     // molecule, and a second copy of the pair array is >20 GB at 2e9. The
     // reserve for the known bound removes the push_back growth step (up to 2x
     // on the last reallocation).
-    const bool has_tri = dims == 2 &&
-        (type == AdjacencyType::Triangulation || type == AdjacencyType::Both);
-    const bool has_knn = type == AdjacencyType::Knn || type == AdjacencyType::Both;
-    std::size_t expected_edges = 0;
-    if (has_tri) expected_edges += static_cast<std::size_t>(n) * 3;  // Delaunay: <= 3n - 6
-    if (has_knn) {
-        expected_edges += static_cast<std::size_t>(n) * static_cast<std::size_t>(std::max(k_adj, 0));
-    }
     std::vector<std::pair<IdxT, IdxT>> edges;
-    edges.reserve(expected_edges);
-
-    // --- Triangulation (2D only, using CGAL with vertex info) ---
-    if (has_tri) {
-        // We'll use CGAL with vertex info to store our original index
+    if (dims == 2) {
         using K = CGAL::Exact_predicates_inexact_constructions_kernel;
-
-        // Use Triangulation_vertex_base_with_info to store the original index
         using Vb = CGAL::Triangulation_vertex_base_with_info_2<IdxT, K>;
         using Fb = CGAL::Triangulation_face_base_2<K>;
         using Tds = CGAL::Triangulation_data_structure_2<Vb, Fb>;
@@ -222,16 +265,19 @@ AdjacencyResult<IdxT> adjacency_edges(Eigen::MatrixXd points, bool filter, doubl
         using Point = K::Point_2;
         using PointWithInfo = std::pair<Point, IdxT>;
 
-        std::vector<PointWithInfo> indexed_pts(static_cast<std::size_t>(n));
-        for (std::int64_t i = 0; i < n; ++i) {
-            indexed_pts[static_cast<std::size_t>(i)] = {
-                Point(norm_pts(0, i), norm_pts(1, i)), static_cast<IdxT>(i)};
+        DT dt;
+        {
+            // The indexed copy is only needed by the insertion: released
+            // before the edges are extracted.
+            std::vector<PointWithInfo> indexed_pts(static_cast<std::size_t>(n));
+            for (std::int64_t i = 0; i < n; ++i) {
+                indexed_pts[static_cast<std::size_t>(i)] = {
+                    Point(norm_pts(0, i), norm_pts(1, i)), static_cast<IdxT>(i)};
+            }
+            dt.insert(indexed_pts.begin(), indexed_pts.end());
         }
 
-        DT dt;
-        dt.insert(indexed_pts.begin(), indexed_pts.end());
-
-        // Extract edges
+        edges.reserve(static_cast<std::size_t>(n) * 3);  // Delaunay: <= 3n - 6
         for (auto eit = dt.finite_edges_begin(); eit != dt.finite_edges_end(); ++eit) {
             auto face = eit->first;
             int idx = eit->second;
@@ -239,141 +285,81 @@ AdjacencyResult<IdxT> adjacency_edges(Eigen::MatrixXd points, bool filter, doubl
             auto v2 = face->vertex((idx + 2) % 3);
             IdxT i1 = v1->info();
             IdxT i2 = v2->info();
-            IdxT lo = std::min(i1, i2);
-            IdxT hi = std::max(i1, i2);
-            edges.emplace_back(lo, hi);
+            edges.emplace_back(std::min(i1, i2), std::max(i1, i2));
         }
-    }
-
-    // --- KNN ---
-    if (has_knn) {
+    } else {
+        edges.reserve(static_cast<std::size_t>(n) * kAdjacencyKnnNeighbours);
         // The pairs of a block of queries are emitted right after that
         // block's parallel queries, so the n x k neighbour table (72
         // B/molecule narrow, 96 wide) never exists.
-        knn_append_edge_pairs<IdxT>(norm_pts, k_adj + 1, edges);
+        knn_append_edge_pairs<IdxT>(norm_pts, kAdjacencyKnnNeighbours + 1, edges);
     }
 
     // Sorted so that the graph is a function of the edge set: CGAL emits edges
     // in an order that depends on the heap addresses of its faces, and the
     // edge order sets the summation order of the MRF E-step.
-    std::sort(edges.begin(), edges.end());
-    edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+    sort_and_unique_pairs(edges);
 
     // The lengths first, then release the points (norm_pts is a reference to
     // `points`), then the two ID vectors: holding all three next to the points
     // costs the graph stage ~24 B/molecule more.
-    result.edge_dists.reserve(edges.size());
-    for (const auto& [lo, hi] : edges) {
-        result.edge_dists.push_back((norm_pts.col(lo) - norm_pts.col(hi)).norm());
-    }
+    const std::int64_t n_edges = static_cast<std::int64_t>(edges.size());
+    result.edge_dists.resize(static_cast<std::size_t>(n_edges));
+    parallel_for_static(0, n_edges, [&](std::int64_t e) {
+        const auto& [lo, hi] = edges[static_cast<std::size_t>(e)];
+        result.edge_dists[static_cast<std::size_t>(e)] = (norm_pts.col(lo) - norm_pts.col(hi)).norm();
+    });
     points = Eigen::MatrixXd();
-    result.edge_src.reserve(edges.size());
-    result.edge_dst.reserve(edges.size());
-    for (const auto& [lo, hi] : edges) {
-        result.edge_src.push_back(lo);
-        result.edge_dst.push_back(hi);
-    }
+    result.edge_src.resize(static_cast<std::size_t>(n_edges));
+    result.edge_dst.resize(static_cast<std::size_t>(n_edges));
+    parallel_for_static(0, n_edges, [&](std::int64_t e) {
+        const auto& [lo, hi] = edges[static_cast<std::size_t>(e)];
+        result.edge_src[static_cast<std::size_t>(e)] = lo;
+        result.edge_dst[static_cast<std::size_t>(e)] = hi;
+    });
     // Release the pair array.
     edges.clear();
     edges.shrink_to_fit();
 
-    if (filter) {
-        filter_long_edges(result, n_mads);
-    }
+    if (filter) filter_long_edges(result, /*n_mads=*/2.0);
 
     return result;
 }
 
 } // namespace
 
-void replay_confidence_jitter_rng(const Eigen::MatrixXd& points) {
-    if (points.cols() <= 1) return;
-    // normalize_points_inplace() is exactly the RNG part of the confidence
-    // stage's adjacency_list(filter=false): it jitters every duplicate point
-    // in ascending molecule order. The normalized copy is discarded.
-    Eigen::MatrixXd copy = points;
-    normalize_points_inplace(copy);
-}
-
-void normalize_points_only(Eigen::MatrixXd& points, double* normalization_factor) {
-    normalize_points_no_jitter(points, normalization_factor);
-}
-
-AdjacencyPreparation prepare_adjacency(const Eigen::MatrixXd& normalized_points) {
-    AdjacencyPreparation out;
-    const std::int64_t n = static_cast<std::int64_t>(normalized_points.cols());
-    if (n <= 1) return out;
-    // The duplicate search of jitter_duplicate_points(), kept as a list so that
-    // every later jitter of the same cloud draws in the same ascending order.
-    if (!use_wide_molecule_ids(n)) {
-        const auto knn = knn_parallel<NarrowMoleculeIndex>(normalized_points, normalized_points,
-                                                           2, true);
-        for (std::int64_t i = 0; i < n; ++i) {
-            if (knn.k >= 2 && knn.dist_row(i)[1] < 1e-6) out.duplicates.push_back(i);
-        }
-    } else {
-        const auto knn = knn_parallel<WideMoleculeIndex>(normalized_points, normalized_points,
-                                                         2, true);
-        for (std::int64_t i = 0; i < n; ++i) {
-            if (knn.k >= 2 && knn.dist_row(i)[1] < 1e-6) out.duplicates.push_back(i);
-        }
-    }
-    out.rng_draws = static_cast<int>(out.duplicates.size() *
-                                     static_cast<std::size_t>(normalized_points.rows()));
-    return out;
-}
-
-void jitter_points(Eigen::MatrixXd& points, const AdjacencyPreparation& preparation) {
-    const int dims = static_cast<int>(points.rows());
-    auto& rng = global_xoshiro_rng();
-    for (std::int64_t i : preparation.duplicates) {
-        for (int d = 0; d < dims; ++d) {
-            points(d, i) += (rng.rand_float64() - 0.5) * (2.0 * kJitterAmplitude);
-        }
-    }
-}
-
 template<class IdxT>
 AdjacencyResult<IdxT> adjacency_list_normalized(Eigen::MatrixXd points,
                                                 const AdjacencyPreparation& preparation,
-                                                bool filter, double n_mads, int k_adj,
-                                                AdjacencyType type, double normalization_factor) {
+                                                bool filter, double normalization_factor) {
     jitter_points(points, preparation);
-    AdjacencyResult<IdxT> result = adjacency_edges<IdxT>(std::move(points), filter, n_mads, k_adj,
-                                                         type);
-    result.normalize_rng_draws = preparation.rng_draws;
+    AdjacencyResult<IdxT> result = adjacency_edges<IdxT>(std::move(points), filter);
+    result.duplicates = preparation.duplicates;
     result.normalization_factor = normalization_factor;
     return result;
 }
 
 template<class IdxT>
-AdjacencyResult<IdxT> adjacency_list(
-    Eigen::MatrixXd points,
-    bool filter,
-    double n_mads,
-    int k_adj,
-    AdjacencyType type
-) {
+AdjacencyResult<IdxT> adjacency_list(Eigen::MatrixXd points, bool filter) {
     const std::int64_t n = static_cast<std::int64_t>(points.cols());
     if (n <= 1) return {};
 
-    // One jitter pass: the duplicate points are found once and moved with the
-    // next global-RNG draws, exactly as normalize_points_inplace() did.
+    // One normalization, one duplicate search and one jitter pass.
     double normalization_factor = 1.0;
     normalize_points_only(points, &normalization_factor);
     const AdjacencyPreparation preparation = prepare_adjacency(points);
-    return adjacency_list_normalized<IdxT>(std::move(points), preparation, filter, n_mads, k_adj,
-                                           type, normalization_factor);
+    return adjacency_list_normalized<IdxT>(std::move(points), preparation, filter,
+                                           normalization_factor);
 }
 
 template AdjacencyResult<NarrowMoleculeIndex> adjacency_list<NarrowMoleculeIndex>(
-    Eigen::MatrixXd, bool, double, int, AdjacencyType);
+    Eigen::MatrixXd, bool);
 template AdjacencyResult<WideMoleculeIndex> adjacency_list<WideMoleculeIndex>(
-    Eigen::MatrixXd, bool, double, int, AdjacencyType);
+    Eigen::MatrixXd, bool);
 template AdjacencyResult<NarrowMoleculeIndex> adjacency_list_normalized<NarrowMoleculeIndex>(
-    Eigen::MatrixXd, const AdjacencyPreparation&, bool, double, int, AdjacencyType, double);
+    Eigen::MatrixXd, const AdjacencyPreparation&, bool, double);
 template AdjacencyResult<WideMoleculeIndex> adjacency_list_normalized<WideMoleculeIndex>(
-    Eigen::MatrixXd, const AdjacencyPreparation&, bool, double, int, AdjacencyType, double);
+    Eigen::MatrixXd, const AdjacencyPreparation&, bool, double);
 template void filter_long_edges<NarrowMoleculeIndex>(
     AdjacencyResult<NarrowMoleculeIndex>&, double, const GraphParams*, double, GraphParams*);
 template void filter_long_edges<WideMoleculeIndex>(

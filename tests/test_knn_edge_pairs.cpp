@@ -24,7 +24,6 @@
 namespace {
 
 using baysor::AdjacencyResult;
-using baysor::AdjacencyType;
 using baysor::NarrowMoleculeIndex;
 using baysor::WideMoleculeIndex;
 

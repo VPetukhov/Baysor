@@ -138,30 +138,30 @@ template<class IdxT>
 MoleculeGraph<IdxT> build_molecule_graph_compact(
     const MoleculeData& data,
     bool filter,
-    AdjacencyType type,
     std::optional<AdjacencyResult<IdxT>> precomputed_edges,
     const GraphParams* fixed_graph,
     GraphParams* recorded_graph
 ) {
-    if (precomputed_edges.has_value() && precomputed_edges->normalize_rng_draws == 0) {
-        if (filter) {
-            filter_long_edges(*precomputed_edges, /*n_mads=*/2.0, fixed_graph,
-                              precomputed_edges->normalization_factor, recorded_graph);
-        }
-        return build_molecule_graph_compact_from_edges<IdxT>(
-            *precomputed_edges, data.n_molecules(), fixed_graph, recorded_graph);
+    // The confidence stage's edges are the segmentation graph's when nothing
+    // was jittered; otherwise the same duplicate points are moved again with
+    // the next draws, so only the duplicate search is not repeated.
+    if (!precomputed_edges.has_value()) {
+        precomputed_edges = adjacency_list<IdxT>(data.position_matrix(), /*filter=*/false);
+    } else if (!precomputed_edges->duplicates.empty()) {
+        AdjacencyPreparation preparation;
+        preparation.duplicates = std::move(precomputed_edges->duplicates);
+        Eigen::MatrixXd points = data.position_matrix();
+        double normalization_factor = 1.0;
+        normalize_points_only(points, &normalization_factor);
+        precomputed_edges = adjacency_list_normalized<IdxT>(
+            std::move(points), preparation, /*filter=*/false, normalization_factor);
     }
-
-    precomputed_edges.reset();
-    AdjacencyResult<IdxT> edges =
-        adjacency_list<IdxT>(data.position_matrix(), /*filter=*/false, /*n_mads=*/2.0,
-                             /*k_adj=*/5, type);
     if (filter) {
-        filter_long_edges(edges, /*n_mads=*/2.0, fixed_graph,
-                          edges.normalization_factor, recorded_graph);
+        filter_long_edges(*precomputed_edges, /*n_mads=*/2.0, fixed_graph,
+                          precomputed_edges->normalization_factor, recorded_graph);
     }
     return build_molecule_graph_compact_from_edges<IdxT>(
-        edges, data.n_molecules(), fixed_graph, recorded_graph);
+        *precomputed_edges, data.n_molecules(), fixed_graph, recorded_graph);
 }
 
 // ============================================================================
@@ -417,8 +417,8 @@ template InitialParams<3> cell_centers_uniformly<3, WideMoleculeIndex>(
     template MoleculeGraph<IDXT> build_molecule_graph_compact_from_edges<IDXT>(            \
         const AdjacencyResult<IDXT>&, std::int64_t, const GraphParams*, GraphParams*);     \
     template MoleculeGraph<IDXT> build_molecule_graph_compact<IDXT>(                       \
-        const MoleculeData&, bool, AdjacencyType,                                          \
-        std::optional<AdjacencyResult<IDXT>>, const GraphParams*, GraphParams*);           \
+        const MoleculeData&, bool, std::optional<AdjacencyResult<IDXT>>,                   \
+        const GraphParams*, GraphParams*);                                                 \
     template BmmData<2, IDXT> initialize_bmm_data<2, IDXT>(                                \
         const MoleculeData&, MoleculeGraph<IDXT>, int, double, const std::string&, double,  \
         int, bool, const std::vector<IDXT>*);                                              \

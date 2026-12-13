@@ -36,7 +36,6 @@
 namespace {
 
 using AdjList = baysor::AdjList<>;
-using baysor::AdjacencyType;
 
 // ---------------------------------------------------------------------------
 // Small local helpers
@@ -403,49 +402,6 @@ TEST(Cov3Data_Triangulation, FilterKeepsASubsetOfEdgesForIrregularPoints) {
         }
         EXPECT_TRUE(found) << "edge " << i << " not present in unfiltered result";
     }
-}
-
-TEST(Cov3Data_Triangulation, TriangulationTypeIsCoercedToKnnIn3D) {
-    Eigen::MatrixXd pts(3, 6);
-    pts << 0.0, 1.0, 0.0, 0.0, 1.0, 1.0,
-           0.0, 0.0, 1.0, 0.0, 1.0, 0.0,
-           0.0, 0.0, 0.0, 1.0, 0.0, 1.0;
-
-    auto knn = baysor::adjacency_list(pts, /*filter=*/false, 2.0, 3, AdjacencyType::Knn);
-    auto coerced = baysor::adjacency_list(pts, /*filter=*/false, 2.0, 3,
-                                          AdjacencyType::Triangulation);
-
-    // In 3D the Triangulation request is silently downgraded to KNN.
-    EXPECT_EQ(coerced.edge_src, knn.edge_src);
-    EXPECT_EQ(coerced.edge_dst, knn.edge_dst);
-    ASSERT_EQ(coerced.edge_dists.size(), knn.edge_dists.size());
-    for (size_t i = 0; i < knn.edge_dists.size(); ++i) {
-        EXPECT_DOUBLE_EQ(coerced.edge_dists[i], knn.edge_dists[i]);
-    }
-}
-
-// The Triangulation+KNN merge is the sorted union of both sources.
-TEST(Cov3Data_Triangulation, BothTypeIsSortedUnionOfKnnAndTriangulationEdges) {
-    Eigen::MatrixXd pts(2, 6);
-    pts << 0.0, 1.0, 2.0, 0.0, 1.0, 2.0,
-           0.0, 0.2, 0.1, 1.0, 1.2, 0.9;
-
-    auto knn = baysor::adjacency_list(pts, /*filter=*/false, 2.0, 2, AdjacencyType::Knn);
-    auto tri = baysor::adjacency_list(pts, /*filter=*/false, 2.0, 2, AdjacencyType::Triangulation);
-    auto both = baysor::adjacency_list(pts, /*filter=*/false, 2.0, 2, AdjacencyType::Both);
-
-    EXPECT_GT(knn.edge_src.size(), 0u);
-    EXPECT_GT(tri.edge_src.size(), 0u);
-
-    std::vector<std::pair<int, int>> merged;
-    for (size_t i = 0; i < both.edge_src.size(); ++i) merged.push_back(std::minmax(both.edge_src[i], both.edge_dst[i]));
-    EXPECT_EQ(std::adjacent_find(merged.begin(), merged.end(), std::greater_equal<>()), merged.end())
-        << "merged edges not strictly increasing";
-
-    auto union_set = edge_set(knn);
-    const auto tri_set = edge_set(tri);
-    union_set.insert(tri_set.begin(), tri_set.end());
-    EXPECT_EQ(edge_set(both), union_set);
 }
 
 // ============================================================================
@@ -1304,9 +1260,9 @@ TEST(Cov3Data_GraphReuse, PrecomputedEdgesMatchDirectBuild) {
     const auto direct = baysor::build_molecule_graph_compact(data, /*filter=*/true);
     auto edges = baysor::adjacency_list<>(data.position_matrix(), /*filter=*/false);
     // No duplicate coordinates: the reuse trigger holds.
-    ASSERT_EQ(edges.normalize_rng_draws, 0);
+    ASSERT_TRUE(edges.duplicates.empty());
     const auto reused = baysor::build_molecule_graph_compact<baysor::NarrowMoleculeIndex>(
-        data, /*filter=*/true, baysor::AdjacencyType::Auto, std::move(edges));
+        data, /*filter=*/true, std::move(edges));
 
     ASSERT_GT(direct.nnz(), 0);
     baysor_test::expect_same_adj(reused.to_adj_list(), direct.to_adj_list());
@@ -1316,7 +1272,7 @@ TEST(Cov3Data_GraphReuse, PrecomputedEdgesMatchDirectBuild) {
     const auto direct_unfiltered = baysor::build_molecule_graph_compact(data, /*filter=*/false);
     auto edges2 = baysor::adjacency_list<>(data.position_matrix(), /*filter=*/false);
     const auto reused_unfiltered = baysor::build_molecule_graph_compact<baysor::NarrowMoleculeIndex>(
-        data, /*filter=*/false, baysor::AdjacencyType::Auto, std::move(edges2));
+        data, /*filter=*/false, std::move(edges2));
     ASSERT_GT(direct_unfiltered.nnz(), 0);
     baysor_test::expect_same_adj(reused_unfiltered.to_adj_list(), direct_unfiltered.to_adj_list());
 }
@@ -1341,10 +1297,10 @@ TEST(Cov3Data_GraphReuse, PrecomputedEdgesPreserveGlobalRngStream) {
     // which detects the duplicates and recomputes instead of reusing.
     baysor::reset_global_xoshiro_rng();
     auto edges = baysor::adjacency_list<>(data.position_matrix(), /*filter=*/false);
-    ASSERT_GT(edges.normalize_rng_draws, 0);  // the duplicates really jittered
+    ASSERT_FALSE(edges.duplicates.empty());  // the duplicates really jittered
     (void)baysor::build_molecule_graph_compact_from_edges(edges, n);
     const auto reused_segmentation = baysor::build_molecule_graph_compact<baysor::NarrowMoleculeIndex>(
-        data, /*filter=*/true, baysor::AdjacencyType::Auto, std::move(edges));
+        data, /*filter=*/true, std::move(edges));
     const double after_reuse = baysor::global_xoshiro_rng().rand_float64();
 
     ASSERT_EQ(after_direct, after_reuse);
@@ -1384,14 +1340,14 @@ void check_confidence_details_against_steps(const baysor::MoleculeData& data, bo
     EXPECT_EQ(next, ref_next);
     EXPECT_EQ(details.edge_lengths, ref_dists);
     EXPECT_EQ(details.nn_id, nn_id);
-    EXPECT_EQ(details.adjacency.normalize_rng_draws, ref_edges.normalize_rng_draws);
+    EXPECT_EQ(details.adjacency.duplicates, ref_edges.duplicates);
     ASSERT_EQ(details.fit_result.signal_probs.size(), ref_fit.signal_probs.size());
     for (std::size_t i = 0; i < ref_fit.signal_probs.size(); ++i) {
         ASSERT_EQ(details.fit_result.signal_probs[i], ref_fit.signal_probs[i]) << i;
     }
     EXPECT_EQ(details.fit_result.params.signal_mu, ref_fit.params.signal_mu);
     EXPECT_EQ(details.fit_result.params.noise_mu, ref_fit.params.noise_mu);
-    if (ref_edges.normalize_rng_draws != 0) {
+    if (!ref_edges.duplicates.empty()) {
         EXPECT_TRUE(details.adjacency.edge_src.empty());
         EXPECT_TRUE(details.adjacency.edge_dst.empty());
         EXPECT_TRUE(details.adjacency.edge_dists.empty());
@@ -1409,7 +1365,7 @@ TEST(Cov3Data_GraphReuse, ConfidenceDetailsMatchTheStepByStepComputation) {
     {
         baysor_test::GlobalRngGuard rng_guard;
         baysor::reset_global_xoshiro_rng(5);
-        ASSERT_GT(baysor::adjacency_list<>(dups.position_matrix(), /*filter=*/false).normalize_rng_draws, 0);
+        ASSERT_FALSE(baysor::adjacency_list<>(dups.position_matrix(), /*filter=*/false).duplicates.empty());
     }
     for (int threads : {1, 4}) {
         baysor_test::PoolSizeGuard pool(threads);
@@ -1432,11 +1388,11 @@ TEST(Cov3Data_GraphReuse, ConfidenceDetailsAdjacencyBuildsSameGraph) {
     ASSERT_EQ(details.adjacency.edge_src, fresh_edges.edge_src);
     ASSERT_EQ(details.adjacency.edge_dst, fresh_edges.edge_dst);
     ASSERT_EQ(details.adjacency.edge_dists, fresh_edges.edge_dists);
-    EXPECT_EQ(details.adjacency.normalize_rng_draws, fresh_edges.normalize_rng_draws);
+    EXPECT_EQ(details.adjacency.duplicates, fresh_edges.duplicates);
 
     const auto direct = baysor::build_molecule_graph_compact(data, /*filter=*/true);
     const auto reused = baysor::build_molecule_graph_compact<baysor::NarrowMoleculeIndex>(
-        data, /*filter=*/true, baysor::AdjacencyType::Auto, std::move(details.adjacency));
+        data, /*filter=*/true, std::move(details.adjacency));
     ASSERT_GT(direct.nnz(), 0);
     baysor_test::expect_same_adj(reused.to_adj_list(), direct.to_adj_list());
 }
