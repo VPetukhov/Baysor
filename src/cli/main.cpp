@@ -2087,11 +2087,7 @@ static int merge_split_runs(
     if (args.plot && chunks_block.empty()) {
         optional_merge("overview report", [&]() {
             ComponentsReportInputs report;
-            ComponentSchematicOptions schematic;
-            schematic.density = &det.grid;
-            schematic.tissue = &det.tissue;
-            for (const auto& c : det.components) schematic.label_positions.emplace_back(c.label_x, c.label_y);
-            report.schematic_png_uri = png_data_uri(component_schematic(det.map, schematic));
+            report.schematic_png_uri = png_data_uri(component_schematic(det));
             report.input_path = coordinates;
             report.command = cli_cmd;
             for (const auto& run : runs) {

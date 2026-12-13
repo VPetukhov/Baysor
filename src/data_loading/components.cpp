@@ -202,13 +202,6 @@ template struct CountGrid<std::uint32_t>;
 template class CountGridBuilder<std::int64_t>;
 template class CountGridBuilder<std::uint32_t>;
 
-DensityGrid density_grid_from_points(const std::vector<double>& x, const std::vector<double>& y,
-                                     const ComponentParams& params) {
-    DensityGridBuilder builder(params.base_bin, params.max_bins);
-    for (std::size_t k = 0; k < x.size(); ++k) builder.add(x[k], y[k]);
-    return builder.finish();
-}
-
 // ============================================================================
 // Tissue mask: the cut
 // ============================================================================
@@ -607,39 +600,6 @@ nlohmann::ordered_json map_json(const ComponentMap& m) {
 
 std::string ComponentMap::to_json() const { return map_json(*this).dump(); }
 
-ComponentMap ComponentMap::from_json(const std::string& text) {
-    nlohmann::json j = nlohmann::json::parse(text);
-    if (j.contains("map")) j = j.at("map");
-    ComponentMap m;
-    m.base_bin = j.at("base_bin").get<double>();
-    m.level = j.at("level").get<int>();
-    m.origin_x = j.at("origin").at(0).get<std::int64_t>();
-    m.origin_y = j.at("origin").at(1).get<std::int64_t>();
-    m.nx = j.at("shape").at(0).get<std::int64_t>();
-    m.ny = j.at("shape").at(1).get<std::int64_t>();
-    m.n_components = j.at("n_components").get<int>();
-    if (!(m.base_bin > 0) || m.level < 0 || m.level > 40 || m.nx < 0 || m.ny < 0) {
-        throw std::runtime_error("components map: invalid grid geometry");
-    }
-    const auto& rle = j.at("labels_rle");
-    if (rle.size() % 2 != 0) throw std::runtime_error("components map: odd run-length list");
-    const std::int64_t n = m.nx * m.ny;
-    m.labels.reserve(static_cast<std::size_t>(n));
-    for (std::size_t k = 0; k < rle.size(); k += 2) {
-        const auto label = rle[k].get<std::int32_t>();
-        const auto run = rle[k + 1].get<std::int64_t>();
-        if (label < 0 || label > m.n_components || run <= 0 ||
-            static_cast<std::int64_t>(m.labels.size()) + run > n) {
-            throw std::runtime_error("components map: invalid run");
-        }
-        m.labels.insert(m.labels.end(), static_cast<std::size_t>(run), label);
-    }
-    if (static_cast<std::int64_t>(m.labels.size()) != n) {
-        throw std::runtime_error("components map: the runs do not cover the grid");
-    }
-    return m;
-}
-
 bool ComponentMap::operator==(const ComponentMap& o) const {
     return base_bin == o.base_bin && level == o.level && origin_x == o.origin_x &&
            origin_y == o.origin_y && nx == o.nx && ny == o.ny && n_components == o.n_components &&
@@ -857,10 +817,6 @@ TissuePieces find_tissue_pieces(const DensityGrid& grid, const ComponentParams& 
 }
 
 } // namespace
-
-ComponentDetection detect_components(const DensityGrid& grid, const ComponentParams& params) {
-    return detect_components(grid, nullptr, params);
-}
 
 ComponentDetection detect_components(const DensityGrid& grid_all, const FineGrid* fine,
                                      const ComponentParams& params) {
@@ -1428,70 +1384,32 @@ Rgb mix(Rgb a, Rgb b, double t) {
 
 } // namespace
 
-std::vector<std::pair<double, double>> component_label_positions(const ComponentMap& map) {
-    std::vector<std::pair<double, double>> pos(static_cast<std::size_t>(map.n_components));
-    if (map.labels.empty()) return pos;
-    const std::size_t k = static_cast<std::size_t>(map.n_components);
-    std::vector<double> si(k, 0), sj(k, 0), best(k, std::numeric_limits<double>::infinity());
-    std::vector<std::int64_t> nb(k, 0);
-    for (std::int64_t j = 0; j < map.ny; ++j) {
-        for (std::int64_t i = 0; i < map.nx; ++i) {
-            const std::int32_t l = map.labels[static_cast<std::size_t>(j * map.nx + i)];
-            if (l < 1) continue;
-            si[static_cast<std::size_t>(l - 1)] += static_cast<double>(i);
-            sj[static_cast<std::size_t>(l - 1)] += static_cast<double>(j);
-            ++nb[static_cast<std::size_t>(l - 1)];
-        }
-    }
-    const double bin = map.bin_size();
-    for (std::int64_t j = 0; j < map.ny; ++j) {
-        for (std::int64_t i = 0; i < map.nx; ++i) {
-            const std::int32_t l = map.labels[static_cast<std::size_t>(j * map.nx + i)];
-            if (l < 1) continue;
-            const std::size_t c = static_cast<std::size_t>(l - 1);
-            const double di = static_cast<double>(i) - si[c] / static_cast<double>(nb[c]);
-            const double dj = static_cast<double>(j) - sj[c] / static_cast<double>(nb[c]);
-            if (di * di + dj * dj < best[c]) {
-                best[c] = di * di + dj * dj;
-                pos[c] = {(static_cast<double>(map.origin_x + i) + 0.5) * bin,
-                          (static_cast<double>(map.origin_y + j) + 0.5) * bin};
-            }
-        }
-    }
-    return pos;
-}
-
-Image8 component_schematic(const ComponentMap& map, const ComponentSchematicOptions& opts) {
+Image8 component_schematic(const ComponentDetection& det, const ChunkMap* chunks) {
+    const ComponentMap& map = det.map;
     const Rgb white{255, 255, 255};
     if (map.labels.empty()) return Image8(64, 64, 3, 255);
     const std::int64_t nx = map.nx, ny = map.ny, longest = std::max(nx, ny);
     const std::size_t n = static_cast<std::size_t>(nx * ny);
-    const DensityGrid* grid = opts.density && opts.density->counts.size() == n ? opts.density : nullptr;
-    const std::vector<std::uint8_t>* tissue = opts.tissue && opts.tissue->size() == n ? opts.tissue : nullptr;
-    // Upscale small grids to at least `min_size` px (at most 8 px per bin),
-    // downscale large ones to at most `max_size`.
-    const std::int64_t min_size = std::max(1, opts.min_size), max_size = std::max(opts.max_size, 1);
-    const int up = static_cast<int>(std::clamp<std::int64_t>((min_size + longest - 1) / longest, 1, 8));
-    const int down = longest > max_size ? static_cast<int>((longest + max_size - 1) / max_size) : 1;
+    const DensityGrid& grid = det.grid;
+    // Upscale small grids to at least kMinSide px (at most 8 px per bin),
+    // downscale large ones to at most kMaxSide.
+    constexpr std::int64_t kMinSide = 1000, kMaxSide = 2000;
+    const int up = static_cast<int>(std::clamp<std::int64_t>((kMinSide + longest - 1) / longest, 1, 8));
+    const int down = longest > kMaxSide ? static_cast<int>((longest + kMaxSide - 1) / kMaxSide) : 1;
     const int width = static_cast<int>((nx * up + down - 1) / down);
     const int height = static_cast<int>((ny * up + down - 1) / down);
 
-    // Without a density grid every bin is drawn in a light tint of its
-    // component; with one, occupied bins are shaded by the molecule density
-    // (log scale), and bins below the tissue density are grey.
-    double log_max = 1.0;
-    if (grid) {
-        std::int64_t max_count = 1;
-        for (auto c : grid->counts) max_count = std::max(max_count, c);
-        log_max = std::log1p(static_cast<double>(max_count));
-    }
+    // Occupied bins are shaded by the molecule density (log scale); bins below
+    // the tissue density are grey.
+    std::int64_t max_count = 1;
+    for (auto c : grid.counts) max_count = std::max(max_count, c);
+    const double log_max = std::log1p(static_cast<double>(max_count));
     auto bin_color = [&](std::size_t b) {
         const Rgb comp = categorical_color(std::max(map.labels[b], 1) - 1);
-        if (!grid) return mix(white, comp, 0.45);
-        const std::int64_t c = grid->counts[b];
+        const std::int64_t c = grid.counts[b];
         if (c == 0) return mix(white, comp, 0.08);
         const double v = std::log1p(static_cast<double>(c)) / log_max;
-        if (tissue && (*tissue)[b] == 0) {
+        if (det.tissue[b] == 0) {
             const auto grey = static_cast<std::uint8_t>(std::lround(225.0 - 120.0 * v));
             return Rgb{grey, grey, grey};
         }
@@ -1526,8 +1444,8 @@ Image8 component_schematic(const ComponentMap& map, const ComponentSchematicOpti
 
     // Chunk borders and ids, when the piece is chunked. A border is drawn where
     // two neighbouring bins of the grid carry different nonzero chunk labels.
-    if (opts.chunks && opts.chunks->labels.size() == n && opts.chunks->n_chunks > 0) {
-        const ChunkMap& chunks = *opts.chunks;
+    if (chunks && chunks->labels.size() == n && chunks->n_chunks > 0) {
+        const ChunkMap& chunk_map = *chunks;
         const Rgb border{40, 40, 40};
         const auto bin_px_x = [&](std::int64_t i) {
             return std::clamp(static_cast<int>((i * up + down - 1) / down), 0, width - 1);
@@ -1543,24 +1461,24 @@ Image8 component_schematic(const ComponentMap& map, const ComponentSchematicOpti
         };
         for (std::int64_t j = 0; j < ny; ++j) {
             for (std::int64_t i = 0; i < nx; ++i) {
-                const std::int32_t id = chunks.labels[static_cast<std::size_t>(j * nx + i)];
+                const std::int32_t id = chunk_map.labels[static_cast<std::size_t>(j * nx + i)];
                 if (id <= 0) continue;
-                if (i + 1 < nx && chunks.labels[static_cast<std::size_t>(j * nx + i + 1)] != id) {
+                if (i + 1 < nx && chunk_map.labels[static_cast<std::size_t>(j * nx + i + 1)] != id) {
                     const int px = bin_px_x(i + 1);
                     for (int py = bin_px_y(j); py < bin_px_y_end(j); ++py) put_pixel(img, px, py, border);
                 }
-                if (j + 1 < ny && chunks.labels[static_cast<std::size_t>((j + 1) * nx + i)] != id) {
+                if (j + 1 < ny && chunk_map.labels[static_cast<std::size_t>((j + 1) * nx + i)] != id) {
                     const int py = bin_px_y(j + 1);
                     for (int px = bin_px_x(i); px < bin_px_x_end(i); ++px) put_pixel(img, px, py, border);
                 }
             }
         }
-        std::vector<double> si(static_cast<std::size_t>(chunks.n_chunks), 0);
-        std::vector<double> sj(static_cast<std::size_t>(chunks.n_chunks), 0);
-        std::vector<std::int64_t> nb(static_cast<std::size_t>(chunks.n_chunks), 0);
+        std::vector<double> si(static_cast<std::size_t>(chunk_map.n_chunks), 0);
+        std::vector<double> sj(static_cast<std::size_t>(chunk_map.n_chunks), 0);
+        std::vector<std::int64_t> nb(static_cast<std::size_t>(chunk_map.n_chunks), 0);
         for (std::int64_t j = 0; j < ny; ++j) {
             for (std::int64_t i = 0; i < nx; ++i) {
-                const std::int32_t id = chunks.labels[static_cast<std::size_t>(j * nx + i)];
+                const std::int32_t id = chunk_map.labels[static_cast<std::size_t>(j * nx + i)];
                 if (id <= 0) continue;
                 si[static_cast<std::size_t>(id - 1)] += static_cast<double>(i);
                 sj[static_cast<std::size_t>(id - 1)] += static_cast<double>(j);
@@ -1568,7 +1486,7 @@ Image8 component_schematic(const ComponentMap& map, const ComponentSchematicOpti
             }
         }
         const int chunk_scale = std::clamp(std::max(width, height) / 900, 1, 3);
-        for (int k = 0; k < chunks.n_chunks; ++k) {
+        for (int k = 0; k < chunk_map.n_chunks; ++k) {
             if (nb[static_cast<std::size_t>(k)] == 0) continue;
             const double lx = (static_cast<double>(map.origin_x) +
                                si[static_cast<std::size_t>(k)] / static_cast<double>(nb[static_cast<std::size_t>(k)]) + 0.5) * bin;
@@ -1586,11 +1504,11 @@ Image8 component_schematic(const ComponentMap& map, const ComponentSchematicOpti
 
     const int text_scale = std::clamp(std::max(width, height) / 300, 2, 6);
     const Rgb black{0, 0, 0};
-    const auto positions = opts.label_positions.size() == static_cast<std::size_t>(map.n_components)
-        ? opts.label_positions : component_label_positions(map);
     for (int k = 0; k < map.n_components; ++k) {
         const std::string s = std::to_string(k + 1);
-        const auto [lx, ly] = positions[static_cast<std::size_t>(k)];
+        const auto [lx, ly] = std::pair<double, double>{
+            det.components[static_cast<std::size_t>(k)].label_x,
+            det.components[static_cast<std::size_t>(k)].label_y};
         const int tw = text_width(s, text_scale), th = 7 * text_scale;
         const int px = std::clamp(static_cast<int>(std::lround((lx - x0) * px_per_unit)) - tw / 2,
                                   text_scale, std::max(text_scale, width - tw - text_scale));
@@ -1619,12 +1537,7 @@ Image8 component_schematic(const ComponentMap& map, const ComponentSchematicOpti
 }
 
 std::vector<std::uint8_t> components_png(const ComponentDetection& det, const ChunkMap* chunks) {
-    ComponentSchematicOptions opts;
-    opts.density = &det.grid;
-    opts.tissue = &det.tissue;
-    opts.chunks = chunks;
-    for (const auto& c : det.components) opts.label_positions.emplace_back(c.label_x, c.label_y);
-    return encode_png_image(component_schematic(det.map, opts));
+    return encode_png_image(component_schematic(det, chunks));
 }
 
 } // namespace baysor

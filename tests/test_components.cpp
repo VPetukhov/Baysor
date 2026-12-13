@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -21,11 +22,14 @@
 #include "baysor/data_loading/components.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/utils/options.h"
+#include "test_components_helpers.h"
 #include "test_cov_helpers.h"
 
 namespace {
 
 using namespace baysor;
+using baysor_test::component_map_from_json;
+using baysor_test::density_grid_from_points;
 using baysor_test::TempDir;
 
 constexpr double kPi = 3.14159265358979323846;
@@ -62,7 +66,7 @@ void add_rect(Points& pts, std::mt19937& rng, double x0, double y0, double x1, d
 }
 
 ComponentDetection detect(const Points& pts, const ComponentParams& params = ComponentParams{}) {
-    return detect_components(density_grid_from_points(pts.x, pts.y, params), params);
+    return detect_components(density_grid_from_points(pts.x, pts.y, params), nullptr, params);
 }
 
 /// Component of every point; checks that every piece maps to one component.
@@ -318,32 +322,26 @@ TEST(Components, NumberedByDecreasingMolecules) {
     }
 }
 
-TEST(Components, SchematicFromTheMapAlone) {
+TEST(Components, SchematicOfTheDetection) {
     const Points pts = four_pieces(25);
     const auto det = detect(pts);
-    // From the map only (what a report can rebuild from components.json).
-    const Image8 img = component_schematic(det.map);
+    const Image8 img = component_schematic(det);
     EXPECT_EQ(img.channels, 3);
     const std::int64_t longest = std::max(det.map.nx, det.map.ny);
     EXPECT_GE(std::max(img.width, img.height), std::min<std::int64_t>(1000, 8 * longest));
     EXPECT_LE(std::max(img.width, img.height), 8 * longest);
-    // Deterministic, and the same from the JSON round trip.
-    const Image8 again = component_schematic(ComponentMap::from_json(components_json(det, {})));
+    // Deterministic, and the PNG of the same detection is its encoding.
+    const Image8 again = component_schematic(det);
     EXPECT_EQ(img.pixels, again.pixels);
+    EXPECT_EQ(components_png(det), encode_png_image(img));
     // One label position per component, inside the component.
-    const auto pos = component_label_positions(det.map);
-    ASSERT_EQ(pos.size(), 4u);
+    ASSERT_EQ(det.components.size(), 4u);
     for (int k = 0; k < 4; ++k) {
-        EXPECT_EQ(det.map.component_of(pos[static_cast<std::size_t>(k)].first,
-                                       pos[static_cast<std::size_t>(k)].second), k + 1);
+        const auto& c = det.components[static_cast<std::size_t>(k)];
+        EXPECT_EQ(det.map.component_of(c.label_x, c.label_y), k + 1);
     }
-    // Size limits are honoured.
-    ComponentSchematicOptions small;
-    small.min_size = 10;
-    small.max_size = 20;
-    const Image8 s = component_schematic(det.map, small);
-    EXPECT_LE(std::max(s.width, s.height), 20);
-    EXPECT_FALSE(component_schematic(ComponentMap{}).empty());
+    // A detection without molecules still gives an image.
+    EXPECT_FALSE(components_png(detect_components(DensityGrid{}, nullptr, ComponentParams{})).empty());
 }
 
 TEST(Components, HolesInsideAPieceDoNotMatter) {
@@ -405,11 +403,11 @@ TEST(Components, SparseTissueIsStillTissue) {
 
 TEST(Components, EmptyAndTinyInputs) {
     const auto empty = detect_components(density_grid_from_points({}, {}, ComponentParams{}),
-                                         ComponentParams{});
+                                         nullptr, ComponentParams{});
     EXPECT_EQ(empty.map.n_components, 0);
     EXPECT_EQ(empty.map.component_of(1, 2), 0);
     EXPECT_FALSE(components_png(empty).empty());
-    EXPECT_EQ(ComponentMap::from_json(empty.map.to_json()), empty.map);
+    EXPECT_EQ(component_map_from_json(empty.map.to_json()), empty.map);
     EXPECT_EQ(format_component_table(empty, ComponentPeaks{}).at(0), "Tissue pieces: no molecules.");
 
     // A few molecules (no bin reaches the tissue threshold): one component.
@@ -454,7 +452,7 @@ TEST(Components, IndependentOfRowOrder) {
         EXPECT_EQ(g1.counts, g2.counts);
         EXPECT_LE(g1.nx * g1.ny, max_bins);
         EXPECT_EQ(g1.n_molecules(), static_cast<std::int64_t>(pts.x.size()));
-        const auto d1 = detect_components(g1, params), d2 = detect_components(g2, params);
+        const auto d1 = detect_components(g1, nullptr, params), d2 = detect_components(g2, nullptr, params);
         EXPECT_EQ(d1.map, d2.map);
         EXPECT_EQ(components_json(d1, {}), components_json(d2, {}));
     }
@@ -503,9 +501,9 @@ TEST(Components, JsonRoundTrip) {
     const Points pts = four_pieces(13);
     const auto det = detect(pts);
     ASSERT_EQ(det.map.n_components, 4);
-    const ComponentMap m1 = ComponentMap::from_json(det.map.to_json());
+    const ComponentMap m1 = component_map_from_json(det.map.to_json());
     EXPECT_EQ(m1, det.map);
-    const ComponentMap m2 = ComponentMap::from_json(components_json(det, {}));
+    const ComponentMap m2 = component_map_from_json(components_json(det, {}));
     EXPECT_EQ(m2, det.map);
     std::mt19937 rng(14);
     std::uniform_real_distribution<double> u(-2000, 2000);
@@ -521,13 +519,13 @@ TEST(Components, JsonRoundTrip) {
     params.max_bins = 200;
     const auto coarse = detect(pts, params);
     EXPECT_GT(coarse.map.level, 0);
-    EXPECT_EQ(ComponentMap::from_json(coarse.map.to_json()), coarse.map);
+    EXPECT_EQ(component_map_from_json(coarse.map.to_json()), coarse.map);
 
-    EXPECT_THROW(ComponentMap::from_json("{\"base_bin\": 16}"), std::exception);
-    EXPECT_THROW(ComponentMap::from_json(
+    EXPECT_THROW(component_map_from_json("{\"base_bin\": 16}"), std::exception);
+    EXPECT_THROW(component_map_from_json(
         R"({"base_bin":16,"level":0,"origin":[0,0],"shape":[2,1],"n_components":1,"labels_rle":[1,1]})"),
         std::runtime_error);
-    EXPECT_THROW(ComponentMap::from_json(
+    EXPECT_THROW(component_map_from_json(
         R"({"base_bin":16,"level":0,"origin":[0,0],"shape":[2,1],"n_components":1,"labels_rle":[2,2]})"),
         std::runtime_error);
 }
@@ -637,7 +635,7 @@ TEST(Components, ScanMatchesSummaryAndIsIndependentOf2D3DAndOrder) {
     // permutation of the rows.
     EXPECT_EQ(g2.counts, g3.counts);
     EXPECT_EQ(g3.counts, g3p.counts);
-    const auto d3 = detect_components(g3, params), d3p = detect_components(g3p, params);
+    const auto d3 = detect_components(g3, nullptr, params), d3p = detect_components(g3p, nullptr, params);
     EXPECT_EQ(d3.map, d3p.map);
     EXPECT_EQ(d3.map.n_components, 4);
 
@@ -777,7 +775,7 @@ TEST(ComponentsMask, SingleModeIsNotApplied) {
         return (i < 5 || i >= 15 || j < 5 || j >= 15) ? 0 : 300;
     });
     const ComponentDetection masked = detect_components(coarse, &fine, params);
-    const ComponentDetection plain = detect_components(coarse, params);
+    const ComponentDetection plain = detect_components(coarse, nullptr, params);
     EXPECT_TRUE(masked.mask.computed);
     EXPECT_FALSE(masked.mask.applied);
     EXPECT_EQ(masked.map, plain.map);
@@ -1020,7 +1018,7 @@ TEST(ComponentsCli, RunWritesMapAndTableIndependentOfThreads) {
         ++k;
     }
     EXPECT_EQ(json[0], json[1]);
-    const ComponentMap m = ComponentMap::from_json(json[0]);
+    const ComponentMap m = component_map_from_json(json[0]);
     EXPECT_EQ(m.n_components, 4);
 }
 
@@ -1045,8 +1043,8 @@ TEST(ComponentsCli, NoComponentMaskTurnsTheMaskOff) {
     const std::string log_off = read_text_file(std::filesystem::path(off) / "segmentation_log.log");
     EXPECT_NE(log_on.find("Tissue mask: "), std::string::npos) << log_on;
     EXPECT_EQ(log_off.find("Tissue mask: "), std::string::npos) << log_off;
-    EXPECT_EQ(ComponentMap::from_json(json_on).n_components,
-              ComponentMap::from_json(json_off).n_components);
+    EXPECT_EQ(component_map_from_json(json_on).n_components,
+              component_map_from_json(json_off).n_components);
 }
 
 TEST(ComponentsCli, ResumeReproducesTheMap) {

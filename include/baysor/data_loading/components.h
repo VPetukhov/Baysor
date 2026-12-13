@@ -13,8 +13,6 @@
 #include <string>
 #include <vector>
 
-#include <utility>
-
 #include "baysor/data_loading/data.h"
 #include "baysor/reporting/report_image.h"
 #include "baysor/utils/options.h"
@@ -183,7 +181,6 @@ public:
     int component_of(double x, double y) const;
     /// Run-length encoded labels and the grid geometry.
     std::string to_json() const;
-    static ComponentMap from_json(const std::string& text);
     bool operator==(const ComponentMap& other) const;
 };
 
@@ -226,18 +223,11 @@ struct ComponentDetection {
     std::int64_t n_molecules() const { return grid.n_molecules(); }
 };
 
-/// Detect the components of a density grid.
-ComponentDetection detect_components(const DensityGrid& grid, const ComponentParams& params);
-
-/// The same, with the grid-only tissue mask: `grid` holds all molecules (the
-/// size rule and every molecule count), `fine` the 2 µm cells the mask is
-/// fitted on and applied to. With `fine == nullptr` or `!params.mask` the
-/// result equals detect_components(grid, params) exactly.
+/// Detect the components of a density grid, with the grid-only tissue mask
+/// when `fine` is given: `grid` holds all molecules (the size rule and every
+/// molecule count), `fine` the 2 µm cells the mask is fitted on and applied to.
+/// With `fine == nullptr` or `!params.mask` there is no mask.
 ComponentDetection detect_components(const DensityGrid& grid, const FineGrid* fine,
-                                     const ComponentParams& params);
-
-/// Density grid of a point set (tests and in-memory data).
-DensityGrid density_grid_from_points(const std::vector<double>& x, const std::vector<double>& y,
                                      const ComponentParams& params);
 
 /// One streaming pass over the input (a `MoleculeTable` pass): the density grid of the
@@ -279,33 +269,16 @@ std::vector<ComponentMessage> component_messages(const ComponentDetection& det,
 /// components.json: the table, the parameters and the map.
 std::string components_json(const ComponentDetection& det, const ComponentPeaks& peaks,
                             const ChunkPlan* chunks = nullptr);
-/// Options of component_schematic.
-struct ComponentSchematicOptions {
-    /// Molecule counts on the map's grid: occupied bins are shaded by density
-    /// (without it, every bin is drawn in a light tint of its component).
-    const DensityGrid* density = nullptr;
-    /// Per bin, 0 for bins below the tissue density, drawn grey (with `density`).
-    const std::vector<std::uint8_t>* tissue = nullptr;
-    /// Where each component's id is drawn (coordinates); empty: the bin of the
-    /// component nearest to the centroid of its bins.
-    std::vector<std::pair<double, double>> label_positions;
-    /// Chunk labels of the same grid: draws the chunk borders and ids.
-    const ChunkMap* chunks = nullptr;
-    int min_size = 1000;  ///< pixels of the longer side (upscaled up to 8 px per bin)
-    int max_size = 2000;  ///< larger grids are averaged down to this
-};
 
 /// Schematic of the component locations: every bin of the map in the colour
 /// of its component (debris and background in the colour of the component
-/// they joined), the id of each component and a scale bar; y grows downwards,
-/// as in the HTML reports. Reusable by the reports (png_data_uri).
-Image8 component_schematic(const ComponentMap& map, const ComponentSchematicOptions& opts = {});
+/// they joined), occupied bins shaded by the molecule density, bins below the
+/// tissue density grey, the id of each component at its label position and a
+/// scale bar; y grows downwards, as in the HTML reports. With `chunks`, also
+/// the chunk borders and ids.
+Image8 component_schematic(const ComponentDetection& det, const ChunkMap* chunks = nullptr);
 
-/// Default label positions of component_schematic.
-std::vector<std::pair<double, double>> component_label_positions(const ComponentMap& map);
-
-/// components.png: the schematic with the molecule density, molecules below
-/// the tissue density in grey and the ids on the tissue.
+/// components.png: component_schematic, PNG-encoded.
 std::vector<std::uint8_t> components_png(const ComponentDetection& det,
                                          const ChunkMap* chunks = nullptr);
 
