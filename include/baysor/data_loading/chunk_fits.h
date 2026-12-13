@@ -225,7 +225,7 @@ struct ChunkFitOptions {
     double scale = -1.0;               ///< the piece's scale (store / options)
     std::string scale_std;             ///< the run's scale_std spelling
     int n_cells_init = 0;              ///< --n-cells-init; 0 = infer per piece
-    /// The MRF cluster fit: today's method, cluster count and EM controls. A
+    /// The MRF cluster fit: method, cluster count and EM controls. A
     /// method other than MRF, or n_clusters <= 1, fits no profiles.
     ClusterMethod cluster_method = ClusterMethod::Mrf;
     int n_clusters = 4;
@@ -260,7 +260,7 @@ struct ChunkFitOptions {
     /// `--ncv-method fast`: fit the fast colours' gene vectors, gene
     /// coordinates and the piece-wide calibration of T (no anchor UMAP).
     bool ncv_fast = false;
-    int ncv_spatial_k = 0;          ///< 0 = today's automatic k
+    int ncv_spatial_k = 0;          ///< 0 = the automatic k
     int ncv_basis_sample_size = 100000;
     int ncv_sample_size = 20000;
     int ncv_graph_k = 15;

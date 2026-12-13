@@ -296,13 +296,10 @@ bool same_double(double a, double b) {
 //     the distinct non-unit weights sorted by bit pattern, so a reader
 //     rebuilds the writer's double bit for bit.
 //
-// That is ~25 B/row for the 25.1 M crop's `.mrfg` against the compact image's
-// 38, and ~28 for `.nzg`. The records and the words are the image's own, so a
-// reader copies them and resolves one table index per non-unit edge: no edge
-// is decoded and no record is rebuilt. Step 3 stored the half list instead
-// (11 B/row) and transposed it into the image on every read, which cost
-// 135 ns/row, 3-4x the bytes it saved, and slowed the streamed fits by 50-70 %;
-// see notes/limited-memory/chunks/impl-io-3-encodings.md.
+// That is ~25 B/row for the 25.1 M crop's `.mrfg` and ~28 for `.nzg`, against
+// the compact image's 38 in memory. The records and the words are the image's
+// own, so a reader copies them and resolves one table index per non-unit edge:
+// no edge is decoded and no record is rebuilt.
 
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
 #error "the chunk fit caches are read as little-endian words"
@@ -955,26 +952,18 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
 // The noise EM reads the same distances, core flags, prior floor and
 // unfiltered graph on every iteration. Phase 1's `.nbr` holds them next to the
 // sections only the MRF fit needs (the store row) and stores every edge twice
-// as (src, dst, length), so the fit used to re-read ~69 B/row per iteration.
-// This cache holds what the sweep reads once: the distances as a per-chunk
-// dictionary of their exact values, the core and prior flags as bitmaps, and
-// the unfiltered graph as the compact image (see the encoded adjacency section
-// above). It is written once when the noise fit starts (after the isolated
-// molecules' exact distances have been patched into the `.nbr`), and the fit
-// then reads only this file - or holds it resident, in which case the E-step's
-// loop does no I/O at all.
-//
-// Version 2 held the graph as the compact image and the distances as doubles
-// (48.6 B/row on the 25.1 M crop); version 3 stored the encoded half list and
-// the distance dictionary (14.8 B/row) but transposed the half list into the
-// image on every read (135 ns/row, which cost the streamed noise fit 56 %);
-// version 4 stores the image itself (~28 B/row) and reads it in one pass.
+// as (src, dst, length), so reading it per iteration costs ~69 B/row. This
+// cache holds what the sweep reads: the distances as a per-chunk dictionary of
+// their exact values, the core and prior flags as bitmaps, and the unfiltered
+// graph as the compact image (see the encoded adjacency section above). It is
+// written once when the noise fit starts (after the isolated molecules' exact
+// distances have been patched into the `.nbr`), and the fit then reads only
+// this file - or holds it resident, in which case the E-step's loop does no
+// I/O at all: ~28 B/row, read in one pass.
 
 constexpr char kNoiseFitCacheMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'N',
                                           'Z', 'G', 'R', 'F', '\0'};
 constexpr std::int64_t kNoiseFitCacheHeaderBytes = 320;
-/// Version 4 replaced version 3's encoded half list with the compact image it
-/// was expanded into on every read; the distance dictionary stays.
 constexpr std::int32_t kNoiseFitCacheVersion = 4;
 constexpr std::int32_t kNoiseFitCacheHasPrior = 1 << 0;
 
@@ -1567,8 +1556,8 @@ std::vector<std::int64_t> sum_prior_counts(const std::vector<ChunkPhase1Info>& p
 // ---------------------------------------------------------------------------
 //
 // The fit reads this once per chunk and iteration - or holds it resident.
-// Version 2 stores both columns in their exact domain encodings instead of the
-// raw (int32 gene, double confidence) pair of version 1 (12 B/row):
+// The columns are stored in their exact domain encodings (the encoding itself
+// is in the comment above):
 //
 //   header (96 B), the genes (2 B per row while the panel numbers them below
 //   65536, else 4 B), the confidence indices (2-4 B per row) and the chunk's
@@ -1850,10 +1839,10 @@ MrfInput read_mrf_input(const std::string& dir, int chunk_id, std::int64_t n_row
     return input;
 }
 
-/// The second unfiltered adjacency of phase 1: today's graph stage rebuilds
-/// the graph after the confidence stage's duplicate-point jitter when the
-/// input has duplicate coordinates, and that second draw is the graph the
-/// clustering actually sees. The file is written only then; without duplicate
+/// The second unfiltered adjacency of phase 1: the graph stage rebuilds the
+/// graph after the confidence stage's duplicate-point jitter when the input has
+/// duplicate coordinates, and that second draw is the graph the clustering
+/// actually sees. The file is written only then; without duplicate
 /// points the first adjacency is the second one and `.nbr` is used.
 struct MrfGraphHeader {
     std::int32_t version = kMrfGraphVersion;
@@ -1995,10 +1984,8 @@ void read_unfiltered_edges(const std::string& dir, int chunk_id, ChunkEdgeFile* 
 // (src < dst, sorted by (src, dst)) with the same `edge_weight_from_length()`, so
 // every E-step sum keeps its bits.
 //
-// Version 5 replaced version 4's encoded half list (11 B/row, transposed into
-// the image on every read at 135 ns/row) with the image itself (~25 B/row,
-// read and rebuilt at a few ns/row). A v4 cache fails the version check and is
-// rebuilt, which is what `--resume` of a store written by an older binary does.
+// The image is ~25 B/row and is read and rebuilt at a few ns/row; a file of
+// another layout fails the version check and is rebuilt.
 
 constexpr char kMrfFitGraphMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R',
                                         'M', 'R', 'F', 'G', 'R', 'F'};
@@ -2427,9 +2414,8 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
 
     // The residency of the two classes across the iterations: the fill rule
     // (budget = limit - 0.5 GiB - W x the largest chunk, filled with the
-    // probabilities chunk by chunk first, then whole chunks' graphs and inputs)
-    // when the fit has a --memory-limit, the historical all-or-nothing fallback
-    // otherwise.
+    // probabilities chunk by chunk first, then whole chunks' graphs and inputs;
+    // the limit is half of the available memory without --memory-limit).
     const ChunkEmLoopResidency residency = em_residency(
         "EM streamed chunk (MRF)", options.memory_limit_bytes, largest_rows,
         chunk_probability_bytes, chunk_resident_bytes, chunk_stream_bytes,

@@ -1,6 +1,6 @@
 #pragma once
 
-// The graph the two EM fit caches store (`.mrfg` v5, `.nzg` v4): the compact
+// The graph the two EM fit caches store: the compact
 // `MoleculeGraph` image the E-step and the noise sweep read, written as the
 // image itself instead of a form the reader has to rebuild.
 //
