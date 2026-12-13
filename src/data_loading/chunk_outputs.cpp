@@ -522,35 +522,39 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
     // The count matrix rows of the cells this chunk keeps: only their sizes are
     // recorded here. The rows themselves are written once, straight from the
     // chunk streams, after every chunk has told the piece how many non-zeros
-    // its matrix has (chunk_counts_rows below).
+    // its matrix has (chunk_counts_rows below). Only the 10x layout needs the
+    // size before its first row; the distinct genes of a cell are counted with
+    // a stamp array over the gene ids, in one pass.
     std::int64_t count_entries = 0;
-    for (int i = 0; i < m; ++i) {
-        std::unordered_map<std::int32_t, float> counts;
-        for (const NarrowMoleculeIndex mol : ids_by_cell[static_cast<std::size_t>(i)]) {
-            const int g = data.gene[static_cast<std::size_t>(mol)];
-            if (g > 0 && g <= n_genes) counts[g - 1] += 1.0f;
+    if (options.output_style == OutputStyle::Parquet) {
+        std::vector<std::int32_t> seen(static_cast<std::size_t>(n_genes), 0);
+        std::int32_t stamp = 0;
+        for (int i = 0; i < m; ++i) {
+            ++stamp;
+            for (const NarrowMoleculeIndex mol : ids_by_cell[static_cast<std::size_t>(i)]) {
+                const int g = data.gene[static_cast<std::size_t>(mol)];
+                if (g > 0 && g <= n_genes && seen[static_cast<std::size_t>(g - 1)] != stamp) {
+                    seen[static_cast<std::size_t>(g - 1)] = stamp;
+                    ++count_entries;
+                }
+            }
         }
-        count_entries += static_cast<std::int64_t>(counts.size());
     }
     out->counts = count_entries;
     t_counts = since(mark);
     mark = std::chrono::steady_clock::now();
 
     // The expected rows of the versions this chunk keeps, one gene row at a
-    // time (only their sizes are recorded).
+    // time (only their sizes are recorded; only the 10x layout needs them).
+    // The `.seg` block is the row-major matrix's, so a version's (cell, gene)
+    // pairs are sorted and unique and its rows need no merge.
     std::int64_t expected_entries = 0;
-    if (seg.has_expected_counts()) {
-        std::size_t at = 0;
-        std::map<std::int32_t, float> merged;
-        for (int ci = 0; ci < seg.n_cells; ++ci) {
-            merged.clear();
-            while (at < seg.expected.size() &&
-                   seg.expected[at].cell == static_cast<std::int32_t>(ci + 1)) {
-                merged[seg.expected[at].gene] += seg.expected[at].weight;
-                ++at;
+    if (seg.has_expected_counts() && options.output_style == OutputStyle::Parquet) {
+        for (const auto& e : seg.expected) {
+            if (e.cell >= 1 && e.cell <= seg.n_cells &&
+                map[static_cast<std::size_t>(e.cell - 1)] > 0) {
+                ++expected_entries;
             }
-            if (map[static_cast<std::size_t>(ci)] <= 0) continue;
-            expected_entries += static_cast<std::int64_t>(merged.size());
         }
     }
     out->expected = expected_entries;
@@ -1123,30 +1127,27 @@ private:
             }
             return;
         }
-        // Expected counts: the `.seg` block of every version the chunk keeps,
-        // summed per gene exactly as the dense merge summed the fragments.
+        // Expected counts: the `.seg` block of every version the chunk keeps.
+        // The block is the row-major matrix's, so a version's (cell, gene)
+        // pairs are sorted and unique: its rows are the entries themselves.
         ChunkSegMeta seg_meta;
         std::vector<ChunkSegExpected> expected;
         read_chunk_seg_expected(chunk_seg_path(dir_, range.chunk_id), &seg_meta, &expected);
         const std::vector<std::int32_t> map =
             read_chunk_map(dir_, range.chunk_id, seg_meta.n_cells, stitch_fingerprint_);
         std::size_t at = 0;
-        std::map<std::int32_t, float> merged;
         for (int ci = 0; ci < seg_meta.n_cells; ++ci) {
-            merged.clear();
-            while (at < expected.size() && expected[at].cell == ci + 1) {
-                merged[expected[at].gene] += expected[at].weight;
-                ++at;
-            }
+            const std::size_t begin = at;
+            while (at < expected.size() && expected[at].cell == ci + 1) ++at;
             const std::int32_t g = map[static_cast<std::size_t>(ci)];
             if (g <= 0) continue;
             CountMatrixRow row;
             row.cell = g;
-            row.genes.reserve(merged.size());
-            row.values.reserve(merged.size());
-            for (const auto& [gene, value] : merged) {
-                row.genes.push_back(gene);
-                row.values.push_back(value);
+            row.genes.reserve(at - begin);
+            row.values.reserve(at - begin);
+            for (std::size_t k = begin; k < at; ++k) {
+                row.genes.push_back(expected[k].gene);
+                row.values.push_back(expected[k].weight);
             }
             rows_.push_back(std::move(row));
         }
