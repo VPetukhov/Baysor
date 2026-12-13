@@ -1400,4 +1400,31 @@ TEST(TranscriptIds, ExactAbove2To53And2To63InCsvGzAndParquet) {
     }
 }
 
+
+// LOAD-4: CSV text columns are read as text, whatever their first block holds:
+// a prior column that is empty for the first 8 MiB (unassigned molecules
+// first) failed with "CSV conversion error to null", and a gene column of
+// integers followed by "G14" failed too.
+TEST(StreamingCsv, TextColumnsDoNotKeepTheFirstBlockType) {
+    TempDir dir("csv_first_block");
+    std::ofstream f(dir.file("t.csv"));
+    f << "x,y,gene,cell_id\n";
+    const int n_empty = 500000;  // about 10 MB: more than one 8 MiB block
+    for (int i = 0; i < n_empty; ++i) f << i % 1000 << ".5," << i % 977 << ".25," << 1 + i % 13 << ",\n";
+    for (int i = 0; i < 30; ++i) f << i << ",1,G14," << 583 + i % 3 << "\n";
+    f.close();
+    baysor::MoleculeInputOptions m;
+    m.min_molecules_per_gene = 1;
+    baysor::PriorInputOptions p;
+    p.type = baysor::PriorInputType::Column;
+    p.column_name = "cell_id";
+    p.min_molecules_per_segment = 1;
+    const auto d = baysor::load_molecules(dir.file("t.csv"), m, p);
+    EXPECT_EQ(d.n_molecules(), n_empty + 30);
+    EXPECT_EQ(d.n_genes(), 14);
+    EXPECT_EQ(d.gene_names.back(), "G14");
+    EXPECT_EQ(*std::max_element(d.prior_segmentation.begin(), d.prior_segmentation.end()), 3);
+    EXPECT_EQ(std::count(d.prior_segmentation.begin(), d.prior_segmentation.end(), 0), n_empty);
+}
+
 }  // namespace
