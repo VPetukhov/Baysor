@@ -217,19 +217,6 @@ All notable changes to the C++ line of Baysor are documented here.
   `iters = "auto"`. See
   [Migrating](https://kharchenkolab.github.io/Baysor/latest/migrating/).
 - `--strict-config` and `[segmentation] strict_config`.
-- `--chunk-exact-balance` / `[chunks] exact_balance`, which planned the minimal
-  chunk count with the exact balance of the C3b study: the soft target at the
-  cap (the default, and `--chunk-target 1`) plans the same pieces with the slack
-  the seams need, and the exact balance cut 11 % more cells.
-- `--chunk-planner` / `[chunks] planner`: the `shape` value (straight
-  shape-planned cuts) is gone; the seam planner is the only cut geometry.
-- The seam cost of crossing a prior cell (`[chunks]` had no key for it): the
-  snapping keeps every eligible prior cell whole without it.
-- `--chunks-independent-parameters` / `[chunks] shared_parameters`: every chunk
-  of a piece is fitted with the piece's parameters (one noise model, graph
-  thresholds, MRF profiles and NCV model per piece), which is what the chunked
-  run was measured and documented with; the independent mode had no colour model
-  of its own.
 
 ## [cpp-0.9.0] — 2026-10-02
 
