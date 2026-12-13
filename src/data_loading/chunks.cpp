@@ -2,17 +2,14 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
-#include <map>
 #include <numeric>
 #include <optional>
-#include <queue>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -205,11 +202,6 @@ std::int64_t ChunkGrid::index_of(double x, double y) const {
     std::int64_t j = base_bin_index(y, bin_um) - origin_y;
     if (i < 0 || i >= nx || j < 0 || j >= ny) return -1;
     return j * nx + i;
-}
-
-int ChunkMap::chunk_at(std::int64_t i, std::int64_t j) const {
-    if (i < 0 || i >= nx || j < 0 || j >= ny) return 0;
-    return labels[static_cast<std::size_t>(j * nx + i)];
 }
 
 int ChunkMap::chunk_of(double x, double y) const {
@@ -1048,10 +1040,6 @@ RegionCuts plan_region_cuts(const PlanItem& region, std::int64_t leaves,
 // ============================================================================
 // The plan
 // ============================================================================
-
-std::int64_t ChunkPlan::total_molecules() const {
-    return std::accumulate(grid.mass.begin(), grid.mass.end(), std::int64_t{0});
-}
 
 std::int64_t ChunkPlan::chunked_molecules() const {
     std::int64_t n = 0;

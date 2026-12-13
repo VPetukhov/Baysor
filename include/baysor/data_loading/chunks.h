@@ -511,8 +511,6 @@ public:
     double bin_size() const { return base_bin; }
     /// Chunk of a molecule at (x, y): 1..n_chunks, 0 when the map is empty.
     int chunk_of(double x, double y) const;
-    /// The chunk of a bin (0 for an empty bin or an unlabelled one).
-    int chunk_at(std::int64_t i, std::int64_t j) const;
     std::string to_json() const;
     static ChunkMap from_json(const std::string& text);
     bool operator==(const ChunkMap& other) const;
@@ -561,7 +559,6 @@ struct ChunkPlan {
     std::vector<ChunkPriorCellResult> prior_results;
     ChunkPriorStats prior_stats;
 
-    std::int64_t total_molecules() const;            ///< all components of the grid
     std::int64_t chunked_molecules() const;          ///< the chunked components
     std::int64_t largest_chunk_molecules() const;    ///< core + halo
     std::size_t n_chunks_of_component(int component) const;
@@ -747,7 +744,6 @@ struct ChunkStoreChunk {
     int local_id = 0;
     std::int64_t core_rows = 0;
     std::int64_t halo_rows = 0;
-    std::int64_t predicted_peak_bytes = 0;
     std::int64_t scratch_bytes = 0;
     double x_min = 0, x_max = 0, y_min = 0, y_max = 0;
 };
