@@ -653,6 +653,7 @@ void walk_chunk_values(const std::string& dir, const std::vector<ChunkPhase1Info
                        double piece_factor,
                        DistSink&& on_distance, EdgeSink&& on_edge) {
     std::vector<double> buffer;
+    std::vector<double> logs;
     std::vector<std::uint8_t> flags;
     for (const auto& chunk : chunks) {
         NbrFile file(chunk_nbr_path(dir, chunk.chunk_id));
@@ -663,10 +664,16 @@ void walk_chunk_values(const std::string& dir, const std::vector<ChunkPhase1Info
             for (std::int64_t begin = 0; begin < h.n_rows; begin += kReadBlock) {
                 const std::int64_t count = std::min(kReadBlock, h.n_rows - begin);
                 file.read(h.distance_offset, begin, count, &buffer);
+                // The logs on the pool, the sink's state in value order.
+                logs.resize(static_cast<std::size_t>(count));
+                parallel_for_static(0, count, [&](std::int64_t i) {
+                    logs[static_cast<std::size_t>(i)] =
+                        std::log10(std::max(buffer[static_cast<std::size_t>(i)], 1e-30));
+                });
                 for (std::int64_t i = 0; i < count; ++i) {
                     if (flags[static_cast<std::size_t>(begin + i)] == 0) continue;
-                    const double d = buffer[static_cast<std::size_t>(i)];
-                    on_distance(std::log10(std::max(d, 1e-30)), d);
+                    on_distance(logs[static_cast<std::size_t>(i)],
+                                buffer[static_cast<std::size_t>(i)]);
                 }
             }
         }
@@ -683,12 +690,17 @@ void walk_chunk_values(const std::string& dir, const std::vector<ChunkPhase1Info
                 const std::int64_t count = std::min(kReadBlock, graph.n_edges() - begin);
                 graph.read_lengths(begin, count, &buffer);
                 graph.read_endpoints(begin, count, &src, &dst);
+                logs.resize(static_cast<std::size_t>(count));
+                parallel_for_static(0, count, [&](std::int64_t i) {
+                    logs[static_cast<std::size_t>(i)] = std::log10(std::max(
+                        buffer[static_cast<std::size_t>(i)] * ratio, 1e-30));
+                });
                 for (std::int64_t i = 0; i < count; ++i) {
                     const std::size_t lo = static_cast<std::size_t>(src[static_cast<std::size_t>(i)]);
                     const std::size_t hi = static_cast<std::size_t>(dst[static_cast<std::size_t>(i)]);
                     if (!core[store_row[lo] <= store_row[hi] ? lo : hi]) continue;
                     const double v = buffer[static_cast<std::size_t>(i)] * ratio;
-                    on_edge(std::log10(std::max(v, 1e-30)), v);
+                    on_edge(logs[static_cast<std::size_t>(i)], v);
                 }
             }
         } else if (h.n_edges > 0) {
@@ -696,10 +708,15 @@ void walk_chunk_values(const std::string& dir, const std::vector<ChunkPhase1Info
             for (std::int64_t begin = 0; begin < h.n_edges; begin += kReadBlock) {
                 const std::int64_t count = std::min(kReadBlock, h.n_edges - begin);
                 file.read(h.length_offset, begin, count, &buffer);
+                logs.resize(static_cast<std::size_t>(count));
+                parallel_for_static(0, count, [&](std::int64_t i) {
+                    logs[static_cast<std::size_t>(i)] = std::log10(std::max(
+                        buffer[static_cast<std::size_t>(i)] * ratio, 1e-30));
+                });
                 for (std::int64_t i = 0; i < count; ++i) {
                     if (flags[static_cast<std::size_t>(begin + i)] == 0) continue;
                     const double v = buffer[static_cast<std::size_t>(i)] * ratio;
-                    on_edge(std::log10(std::max(v, 1e-30)), v);
+                    on_edge(logs[static_cast<std::size_t>(i)], v);
                 }
             }
         }
